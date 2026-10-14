@@ -386,6 +386,24 @@ fn enable_ime(app: &mut CadApp, ctx: &egui::Context) {
     });
 }
 
+/// Append pasted clipboard text to the command line as editable single-line text: CR/LF/Tab
+/// become spaces (a CRLF pair becomes one space), and no character acts as Enter/Space/Tab input.
+fn paste_into_buffer(buffer: &mut String, text: &str) {
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                buffer.push(' ');
+            }
+            '\n' | '\t' => buffer.push(' '),
+            _ => buffer.push(c),
+        }
+    }
+}
+
 /// Handle keyboard input destined for the command line (with nothing or the drawing focused).
 /// While Tools ▸ Shortcuts records a key, every key is the recorder's, drawn later in the pass.
 pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
@@ -394,7 +412,27 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
         app.cmd.ime_on = false;
         return;
     }
-    let mut events = ctx.input(|i| i.events.clone());
+    // Bound clipboard-driven growth before cloning or normalising a hostile text payload.
+    const MAX_PASTED_BUFFER_BYTES: usize = 64 * 1024;
+    let available = MAX_PASTED_BUFFER_BYTES.saturating_sub(app.cmd.buffer.len());
+    let mut rejected_paste = false;
+    let mut events = ctx.input(|i| {
+        i.events
+            .iter()
+            .filter(|e| {
+                if matches!(e, egui::Event::Paste(t) if t.len() > available) {
+                    rejected_paste = true;
+                    false
+                } else {
+                    true
+                }
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+    });
+    if rejected_paste {
+        app.session.echo("Clipboard text is too long for the command line (64 KiB limit)");
+    }
     // With nothing focused, Escape is the window's cancel, which the runtime keeps out of egui's events.
     if crate::framework::window_cancel_pending(ctx) {
         events.push(egui::Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
@@ -441,11 +479,20 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
                 egui::Event::Key { key: Key::ArrowDown | Key::ArrowUp, pressed: true, .. } => {}
                 // Space arrives as a key and as text; the text picks.
                 egui::Event::Key { key: Key::Space, .. } => {}
-                egui::Event::Text(_) | egui::Event::Key { pressed: true, .. } => app.cmd.options = None,
+                egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Key { pressed: true, .. } => app.cmd.options = None,
                 _ => {}
             }
         }
         match ev {
+            egui::Event::Paste(t) => {
+                // Paste is editable text, never a sequence of Enter/Space/Tab key presses.
+                // Keep the single-line buffer readable without executing clipboard commands.
+                if t.len() > MAX_PASTED_BUFFER_BYTES.saturating_sub(app.cmd.buffer.len()) {
+                    app.session.echo("Clipboard text is too long for the command line (64 KiB limit)");
+                    continue;
+                }
+                paste_into_buffer(&mut app.cmd.buffer, &t);
+            }
             egui::Event::Text(t) => {
                 if t == " " && !space_is_text {
                     submit(app);

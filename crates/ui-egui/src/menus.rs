@@ -1104,9 +1104,15 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
             }
         }
     }
+    // A plain-text paste left in the events is for the command line; do not also run its chord.
+    let command_line_paste = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
     ctx.input_mut(|i| {
         for (s, id) in &pairs {
-            if i.consume_shortcut(s) && !(pasted_table && matches!(id.as_str(), "pasteclip" | "pasteblock")) && !seen_cmds.contains(id) {
+            if i.consume_shortcut(s)
+                && !(pasted_table && matches!(id.as_str(), "pasteclip" | "pasteblock"))
+                && !(command_line_paste && crate::clipboard::paste_id(id).is_some())
+                && !seen_cmds.contains(id)
+            {
                 seen_cmds.push(id.clone());
                 queue.push(QueuedShortcut::Command { id: id.clone(), from_clipboard: false });
             }
