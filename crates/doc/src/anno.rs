@@ -209,7 +209,9 @@ pub fn shift_position(k: &mut EntityKind, by: Vec2) {
 /// moves.
 pub fn is_position_grip(k: &EntityKind, index: usize) -> bool {
     match k {
-        EntityKind::Text(_) | EntityKind::MText(_) => true,
+        EntityKind::Text(_) => true,
+        // An MTEXT's other grips (width, column height) change its shape, not its position.
+        EntityKind::MText(_) => index == 0,
         EntityKind::Insert(_) => index == 0,
         EntityKind::Dimension(_) => index == 3,
         EntityKind::MLeader(m) => index == m.leaders.iter().map(Vec::len).sum::<usize>(),

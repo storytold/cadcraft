@@ -147,6 +147,7 @@ mod mocoro;
 mod modify_curves;
 mod move_copy_deferred_base;
 mod mtext_columns;
+mod mtext_grips;
 mod mtext_options;
 mod mtext_ortho;
 mod multiline_attributes;

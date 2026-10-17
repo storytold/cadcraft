@@ -116,7 +116,7 @@ fn grip_z(kind: &EntityKind, index: usize) -> Option<f64> {
             _ => None,
         },
         EntityKind::Text(t) => (index == 0).then(|| text_z(t)),
-        EntityKind::MText(t) => (index == 0).then_some(t.insert.z),
+        EntityKind::MText(t) => (index < 3).then_some(t.insert.z),
         EntityKind::AttDef(a) => (index == 0).then(|| text_z(&a.text)),
         EntityKind::Insert(i) => {
             if index == 0 {
@@ -164,7 +164,7 @@ fn base_point(s: &Session, cmd: &str, p: &Value, hs: &[Handle]) -> Result<Vec2> 
 /// The displayed grip's planar point and its Z, when the entity has one.
 pub(super) fn shown_grip_location(d: &Drawing, e: &Entity, index: usize, view: Option<f64>) -> Option<(Vec2, Option<f64>)> {
     let kind = d.anno_shown_in(e, view);
-    let point = kind.grips().get(index).copied()?;
+    let point = crate::grips::entity_grips(d, &kind).get(index).copied()?;
     Some((point, grip_z(&kind, index)))
 }
 

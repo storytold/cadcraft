@@ -70,18 +70,26 @@ pub(super) fn draw_selection_grips(app: &mut CadApp, painter: &egui::Painter, xf
                     let r = grip_rect(&e.kind, count, gi, sp, gs);
                     let hot = app.canvas.hot_grips.contains(&(*h, gi));
                     let warm = !hot && hover_pos.is_some_and(|hp| r.expand(2.0).contains(hp));
-                    painter.rect_filled(
-                        r,
-                        0.0,
-                        if hot {
-                            t.grip_hot
-                        } else if warm {
-                            Color32::from_rgb(0xff, 0x7f, 0x9f)
-                        } else {
-                            t.grip
-                        },
-                    );
-                    painter.rect_stroke(r, 0.0, Stroke::new(1.0, Color32::from_rgb(0x10, 0x30, 0x80)), egui::StrokeKind::Middle);
+                    let fill = if hot {
+                        t.grip_hot
+                    } else if warm {
+                        Color32::from_rgb(0xff, 0x7f, 0x9f)
+                    } else {
+                        t.grip
+                    };
+                    let outline = Stroke::new(1.0, Color32::from_rgb(0x10, 0x30, 0x80));
+                    if let cadcraft_doc::EntityKind::MText(m) = &e.kind
+                        && gi > 0
+                    {
+                        // The width and column-height grips point the way they stretch the frame.
+                        let axis = if gi == 1 { cadcraft_geom::Vec2::X } else { cadcraft_geom::Vec2::new(0.0, -1.0) }.rotate(m.rotation);
+                        let v = vec2(axis.x as f32, -axis.y as f32) * gs;
+                        let side = vec2(-v.y, v.x) * 0.8;
+                        painter.add(egui::Shape::convex_polygon(vec![sp + v, sp - v + side, sp - v - side], fill, outline));
+                    } else {
+                        painter.rect_filled(r, 0.0, fill);
+                        painter.rect_stroke(r, 0.0, outline, egui::StrokeKind::Middle);
+                    }
                 }
             }
         }

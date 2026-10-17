@@ -1,0 +1,112 @@
+//! MTEXT frame grips: the insertion point, the width of the first column and, when the text has
+//! columns, the height of the first column. The frame comes from the renderer's own layout, so
+//! the grips follow wrapped text, every attachment point and the rotation.
+
+use cadcraft_doc::{Drawing, EntityKind, MText, MTextColumnType};
+use cadcraft_geom::{EPS, Vec2, Vec3};
+
+use super::{set_xy, stretch_grip};
+
+/// Index of the width grip.
+const WIDTH: usize = 1;
+/// Index of the column-height grip (only text with columns has it).
+const COLUMN_HEIGHT: usize = 2;
+
+/// The frame of an MTEXT, in world coordinates.
+struct Frame {
+    /// Top-left corner of the whole box (all columns): what resizing keeps in place.
+    anchor: Vec2,
+    /// Top-left corner of the first column in the text's own flow (it is not the box's when the
+    /// columns run right to left).
+    column: Vec2,
+    /// Width of the first column.
+    width: f64,
+    /// Height of the first column.
+    height: f64,
+}
+
+fn frame(d: &Drawing, t: &MText) -> Option<Frame> {
+    let line = d.mtext_height(t);
+    if !t.insert.xy().is_finite() || !t.rotation.is_finite() || !t.width.is_finite() || !line.is_finite() || line <= EPS {
+        return None;
+    }
+    let mut local = t.clone();
+    local.insert = Vec3::ZERO;
+    local.rotation = 0.0;
+    let layout = cadcraft_render::layout_mtext_entity(d, &local);
+    let first = layout.column_bounds.first().copied().unwrap_or(layout.bounds);
+    if first.is_empty() || layout.bounds.is_empty() {
+        return None;
+    }
+    let to_world = |p: Vec2| t.insert.xy() + p.rotate(t.rotation);
+    let anchor = to_world(Vec2::new(layout.bounds.min.x, layout.bounds.max.y));
+    let column = to_world(Vec2::new(first.min.x, first.max.y));
+    // Width 0 means no wrapping: the frame is as wide as the text.
+    let width = if t.width > EPS { t.width } else { first.width() };
+    let ok = anchor.is_finite() && column.is_finite() && width.is_finite() && width > EPS && first.height().is_finite();
+    ok.then_some(Frame { anchor, column, width, height: first.height() })
+}
+
+/// The grips of an MTEXT as drawn: insertion, width and, with columns, column height.
+///
+/// A shape grip that would sit on the insertion point moves along its own edge, so every grip
+/// stays pickable. That happens to the width grip of plain text and of one column at attachment 3
+/// (the insertion point is the top-right corner), to the width grip of two columns without a
+/// gutter at attachment 2 (top middle), and to the height grip of one column at attachment 8
+/// (bottom middle).
+pub(super) fn grips(d: &Drawing, t: &MText) -> Option<Vec<Vec2>> {
+    let f = frame(d, t)?;
+    let at = |x: f64, y: f64| f.column + Vec2::new(x, y).rotate(t.rotation);
+    let insert = t.insert.xy();
+    let clear = |p: Vec2, other: Vec2| if p.near(insert, 1e-9 * (1.0 + insert.len())) { other } else { p };
+    let mut out = vec![insert, clear(at(f.width, 0.0), at(f.width, -f.height / 2.0))];
+    if t.columns.is_some() {
+        out.push(clear(at(f.width / 2.0, -f.height), at(f.width / 4.0, -f.height)));
+    }
+    out.iter().all(|p| p.is_finite()).then_some(out)
+}
+
+/// Stretch grip `index` of `t` to `to`. The width grip sets the column width and the height grip
+/// the height of the first column; character size never changes. A width or height that would
+/// be zero or negative is refused, as the radius of a circle is. The box's top-left corner stays
+/// where it was whatever the attachment point and column flow.
+pub(super) fn stretch(d: &Drawing, t: &MText, index: usize, to: Vec2) -> Option<EntityKind> {
+    if index == 0 {
+        return stretch_grip(&EntityKind::MText(t.clone()), 0, to);
+    }
+    if !to.is_finite() || (index == COLUMN_HEIGHT && t.columns.is_none()) {
+        return None;
+    }
+    let f = frame(d, t)?;
+    let local = (to - f.column).rotate(-t.rotation);
+    let mut n = t.clone();
+    match index {
+        WIDTH if local.x.is_finite() && local.x > EPS => n.width = local.x,
+        COLUMN_HEIGHT if local.y.is_finite() && -local.y >= d.mtext_height(t) => {
+            let height = -local.y;
+            let c = n.columns.as_mut()?;
+            match (c.kind, c.auto_height) {
+                // Manual dynamic heights: the grip is on the first column. The last height
+                // repeats for the columns after the list, so a one-entry list would give every
+                // column the new height: keep the old height for the columns after the first.
+                (MTextColumnType::Dynamic, false) => match c.heights.len() {
+                    0 => c.heights = vec![height, c.height],
+                    1 => c.heights = vec![height, c.heights[0]],
+                    _ => c.heights[0] = height,
+                },
+                _ => c.height = height,
+            }
+            if n.width <= EPS {
+                n.width = f.width;
+            }
+        }
+        _ => return None,
+    }
+    let new_anchor = frame(d, &n)?.anchor;
+    let insert = t.insert.xy() + f.anchor - new_anchor;
+    if !insert.is_finite() {
+        return None;
+    }
+    set_xy(&mut n.insert, insert);
+    Some(EntityKind::MText(n))
+}

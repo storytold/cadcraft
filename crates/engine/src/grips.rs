@@ -573,7 +573,27 @@ impl Session {
 /// the annotation scale it shows at and its position there. `view`: the active viewport's scale
 /// in MSPACE ([`crate::DocState::anno_view`]), else the current annotation scale applies.
 pub fn shown_grips(d: &Drawing, e: &Entity, view: Option<f64>) -> Vec<Vec2> {
-    d.anno_shown_in(e, view).grips()
+    entity_grips(d, &d.anno_shown_in(e, view))
+}
+
+/// The grips of `kind`. An MTEXT also has width and column-height grips, which depend on its
+/// layout, so they need the drawing (its text styles); every other kind is [`EntityKind::grips`].
+pub fn entity_grips(d: &Drawing, kind: &EntityKind) -> Vec<Vec2> {
+    if let EntityKind::MText(t) = kind
+        && let Some(g) = mtext::grips(d, t)
+    {
+        return g;
+    }
+    kind.grips()
+}
+
+/// `kind` with grip `index` of [`entity_grips`] moved to `to`, or `None` when that grip can't
+/// move there.
+pub fn stretch_entity_grip(d: &Drawing, kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityKind> {
+    match kind {
+        EntityKind::MText(t) => mtext::stretch(d, t, index, to),
+        _ => stretch_grip(kind, index, to),
+    }
 }
 
 /// `e` with grip `index` of [`shown_grips`] moved to `to`, or `None` when that grip can't move
@@ -583,10 +603,10 @@ pub fn shown_grips(d: &Drawing, e: &Entity, view: Option<f64>) -> Vec<Vec2> {
 pub fn stretch_shown(d: &Drawing, e: &Entity, index: usize, to: Vec2, view: Option<f64>) -> Option<Entity> {
     let with = |kind: EntityKind| Some(Entity { kind, ..e.clone() });
     let (Some(scale), cadcraft_doc::AnnoDraw::Scaled { factor, by }) = (d.anno_shown_scale_in(e, view), d.anno_draw_in(e, view)) else {
-        return with(stretch_grip(&e.kind, index, to)?);
+        return with(stretch_entity_grip(d, &e.kind, index, to)?);
     };
     let shown = d.anno_placed(e, factor, by).kind;
-    let from = *shown.grips().get(index)?;
+    let from = *entity_grips(d, &shown).get(index)?;
     let delta = to - from;
     if !delta.is_finite() {
         return None;
@@ -601,7 +621,7 @@ pub fn stretch_shown(d: &Drawing, e: &Entity, index: usize, to: Vec2, view: Opti
         return with(stretch_grip(&e.kind, index, stored + delta)?);
     }
     // A shape grip: stretch the object as it shows, then take it back to paper size.
-    let mut k = stretch_grip(&shown, index, to)?;
+    let mut k = stretch_entity_grip(d, &shown, index, to)?;
     cadcraft_doc::shift_position(&mut k, -by);
     let k = match (k, &e.kind) {
         (EntityKind::Dimension(mut dm), EntityKind::Dimension(old)) => {
@@ -625,10 +645,16 @@ pub fn stretch_shown(d: &Drawing, e: &Entity, index: usize, to: Vec2, view: Opti
 /// paper size. A multileader's text or a block attribute stored at 0 is drawn at its resolved
 /// height ([`Drawing::text_height`], [`Drawing::mtext_height`]); that height scaled back to paper
 /// would store a real height the user never set. Only a height the edit changed (`edited` differs
-/// from `shown`) is written back from the resolved one. A TEXT or MTEXT has no height grip, so its
-/// stretch never reaches this helper (`cadcraft_doc::is_position_grip`).
+/// from `shown`) is written back from the resolved one. An MTEXT's width and column-height grips never
+/// change its character height, so the height it stored comes back exactly, not rounded by the
+/// scale and its inverse.
 fn keep_unedited_heights(back: &mut EntityKind, stored: &EntityKind, shown: &EntityKind, edited: &EntityKind) {
     match (back, stored, shown, edited) {
+        (EntityKind::MText(b), EntityKind::MText(s), EntityKind::MText(sh), EntityKind::MText(k)) => {
+            if k.height == sh.height {
+                b.height = s.height;
+            }
+        }
         (EntityKind::MLeader(b), EntityKind::MLeader(s), EntityKind::MLeader(sh), EntityKind::MLeader(k)) => {
             if let (Some(bt), Some(st), Some(sht), Some(kt)) = (b.text.as_mut(), s.text.as_ref(), sh.text.as_ref(), k.text.as_ref())
                 && kt.height == sht.height
@@ -660,6 +686,8 @@ fn keep_unedited_heights(back: &mut EntityKind, stored: &EntityKind, shown: &Ent
 pub fn polyline_grip_count(p: &LwPolyline) -> usize {
     p.vertices.len() + Polyline { vertices: p.vertices.clone(), closed: p.closed }.segments().len().min(p.vertices.len())
 }
+
+mod mtext;
 
 #[cfg(test)]
 mod tests;
