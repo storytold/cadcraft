@@ -30,6 +30,11 @@ fn dimension() -> Dimension {
     }
 }
 
+/// The same dimension with its cached block and user-placed text at (20, 20).
+fn block_dimension() -> Dimension {
+    Dimension { block: Some("*D1".into()), text_mid: Vec3::new(20.0, 20.0, 0.0), user_text_pos: true, ..dimension() }
+}
+
 /// DIMGAP 0.5 leaves room above the text: a line at y = 5.4 passes under the background but
 /// clear of the text.
 fn style(fill: u8, color: Color) -> DimStyle {
@@ -153,7 +158,7 @@ fn a_dimension_read_with_its_block_keeps_the_block_and_gets_the_background() {
     };
     blk.entities.push(Entity::new(Handle(2), EntityKind::MText(text)));
     d.blocks.insert("*D1".into(), std::sync::Arc::new(blk));
-    d.add(&Space::Model, Common::default(), EntityKind::Dimension(Dimension { block: Some("*D1".into()), ..dimension() })).unwrap();
+    d.add(&Space::Model, Common::default(), EntityKind::Dimension(block_dimension())).unwrap();
     let list = build(&d, &Space::Model, &Options::default());
     let mask = list.prims.iter().position(|p| p.kind == Kind::Mask).expect("a background");
     let circle = list.prims.iter().position(|p| list.points(p).iter().any(|q| q.dist(Vec2::new(8.0, 5.0)) < 0.05)).expect("the block's circle");
@@ -187,7 +192,7 @@ fn every_text_of_a_block_gets_a_background() {
         blk.entities.push(Entity::new(Handle(i as u64 + 1), EntityKind::MText(text)));
     }
     d.blocks.insert("*D1".into(), std::sync::Arc::new(blk));
-    d.add(&Space::Model, Common::default(), EntityKind::Dimension(Dimension { block: Some("*D1".into()), ..dimension() })).unwrap();
+    d.add(&Space::Model, Common::default(), EntityKind::Dimension(block_dimension())).unwrap();
     let list = build(&d, &Space::Model, &Options::default());
     assert_eq!(list.prims.iter().filter(|p| p.kind == Kind::Mask).count(), 2);
 }
@@ -217,7 +222,7 @@ fn a_block_that_holds_its_background_gets_no_second_one() {
         };
         blk.entities.push(Entity::new(Handle(2), EntityKind::MText(text)));
         d.blocks.insert("*D1".into(), std::sync::Arc::new(blk));
-        d.add(&Space::Model, Common::default(), EntityKind::Dimension(Dimension { block: Some("*D1".into()), ..dimension() })).unwrap();
+        d.add(&Space::Model, Common::default(), EntityKind::Dimension(block_dimension())).unwrap();
         let list = build(&d, &Space::Model, &Options::default());
         list.prims.iter().filter(|p| p.kind == Kind::Mask).count()
     };
@@ -249,7 +254,7 @@ fn a_block_with_turned_text_gets_a_turned_background() {
     };
     blk.entities.push(Entity::new(Handle(1), EntityKind::Text(text)));
     d.blocks.insert("*D1".into(), std::sync::Arc::new(blk));
-    d.add(&Space::Model, Common::default(), EntityKind::Dimension(Dimension { block: Some("*D1".into()), ..dimension() })).unwrap();
+    d.add(&Space::Model, Common::default(), EntityKind::Dimension(block_dimension())).unwrap();
     let list = build(&d, &Space::Model, &Options::default());
     let mask = list.prims.iter().position(|p| p.kind == Kind::Mask).expect("a background");
     let quad = list.points(&list.prims[mask]);

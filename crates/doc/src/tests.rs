@@ -63,6 +63,8 @@ fn dimension_insertion_point_moves_its_block_in_extents() {
     let moved = |ins: Vec3| {
         let mut d = Drawing::new_metric();
         let mut blk = Block::new("*D1");
+        // An anchor keeps the cached block fresh; the far-away line makes the offset visible.
+        blk.entities.push(on_layer("0", line((0.0, 1.0), (10.0, 1.0)), 1));
         blk.entities.push(on_layer("0", line((850.0, 920.0), (860.0, 920.0)), 2));
         d.blocks.insert("*D1".into(), std::sync::Arc::new(blk));
         let dm = Dimension {
