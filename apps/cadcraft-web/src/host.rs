@@ -16,7 +16,8 @@
 //!   stores the file and reports failures itself. CADCraft doesn't tell the host which saves
 //!   make a file the document, so `saveAs` is always `false`.
 //! - `cadcraft:dirty` whenever unsaved changes appear or go away, `cadcraft:failed` when the app
-//!   couldn't start.
+//!   couldn't start and when a drawing couldn't be opened, including one the host sent with
+//!   `cadcraft:open`.
 //!
 //! In both host modes the app starts on the Start tab rather than an empty Drawing1, and the
 //! host guards leaving the page.
