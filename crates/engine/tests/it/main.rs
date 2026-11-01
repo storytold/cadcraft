@@ -15,6 +15,7 @@ mod array_live;
 mod assoc_array;
 mod attdef_command;
 mod attdef_justify_style;
+mod attdef_options;
 mod attdisp_attsync;
 mod attedit_prompts;
 mod attin_attout;
