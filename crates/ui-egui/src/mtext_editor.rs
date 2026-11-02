@@ -273,7 +273,7 @@ fn toolbar(ui: &mut egui::Ui, st: &mut State, base_h: f64) {
         ui.add_space(4.0);
         // Font
         let shown = cur.font.clone().unwrap_or_else(|| st.fmt.base_font.clone());
-        egui::ComboBox::from_id_salt("mtext_font")
+        craft_ui::ComboBox::from_id_salt("mtext_font")
             .width(120.0)
             .selected_text(shown.clone())
             .show_ui(ui, |ui| {
@@ -431,7 +431,7 @@ fn fraction_row(ui: &mut egui::Ui, st: &mut State) {
             .add(egui::TextEdit::singleline(&mut top).id_salt("mtext_stack_top").desired_width(w))
             .on_hover_text(crate::tl!("Upper text"))
             .changed();
-        egui::ComboBox::from_id_salt("mtext_stack_sep").width(36.0).selected_text(sep.to_string()).show_ui(ui, |ui| {
+        craft_ui::ComboBox::from_id_salt("mtext_stack_sep").width(36.0).selected_text(sep.to_string()).show_ui(ui, |ui| {
             for (c, tip) in [('/', crate::tl!("Horizontal bar")), ('#', crate::tl!("Diagonal bar")), ('^', crate::tl!("No bar (tolerance)"))] {
                 changed |= ui.selectable_value(&mut sep, c, format!("{c}  {tip}")).changed();
             }
