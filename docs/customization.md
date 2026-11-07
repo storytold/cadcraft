@@ -62,9 +62,9 @@ label.
 The files are read when the Tool Sets first show; `ui.toolsets.reload` reads them again and
 returns the tab names. Files are read in name order; a tab named like a built-in one or like an
 earlier file is skipped, and problems are reported on the command line. Sizes are capped (16
-files of 256 KB, 32 groups of 128 tools, 40-character names). The workspace remembers the
-built-in tabs only: a user tab shown when CADCraft closes opens on Drafting next time. There is no
-support folder on the web, so no user tabs there.
+files of 256 KB, 32 groups of 128 tools, 40-character names). The tab shown when CADCraft closes
+is shown again next time; if its file is gone, the Tool Sets open on Drafting. There is no support
+folder on the web, so no user tabs there.
 
 ## Command aliases
 

@@ -25,9 +25,16 @@ pub struct Workspace {
 
 fn snapshot(ui: &UiState) -> Result<Value, String> {
     cadcraft_ui_egui::docking::validate(&ui.docking)?;
-    // A tab read from the support folder (`user_toolsets`) may be gone next session: the
-    // workspace remembers the built-in tabs only, and a user tab opens on Drafting.
-    let toolset_tab = if matches!(ui.toolset_tab.as_str(), "Drafting" | "Modeling") { ui.toolset_tab.as_str() } else { "Drafting" };
+    // A tab read from the support folder (`user_toolsets`) is kept by name; if its file is gone
+    // next session the Tool Sets open on Drafting (`palettes::toolsets`). The name is bounded like
+    // a tool set name, so a hand-edited file cannot grow the workspace or put controls in it.
+    let toolset_tab = ui.toolset_tab.as_str();
+    if toolset_tab.trim().is_empty()
+        || toolset_tab.chars().count() > cadcraft_ui_egui::user_toolsets::MAX_NAME
+        || toolset_tab.chars().any(char::is_control)
+    {
+        return Err("toolsetTab must be a tool set name of 1 to 40 characters".into());
+    }
     if ui.collapsed_groups.len() > 64 || ui.collapsed_groups.iter().any(|name| name.len() > 256) {
         return Err("collapsedGroups exceeds the workspace size limit".into());
     }
@@ -91,10 +98,6 @@ fn read(path: &Path) -> Result<Option<UiState>, String> {
     // Old or hand-edited files cannot reopen a dialog or replace the active drawing view.
     ui.dialog = None;
     ui.start_tab = false;
-    // Saved workspaces hold a built-in tab only (`snapshot`).
-    if !matches!(ui.toolset_tab.as_str(), "Drafting" | "Modeling") {
-        return Err(format!("{}: toolsetTab must be Drafting or Modeling", path.display()));
-    }
     snapshot(&ui).map_err(|error| format!("{}: {error}", path.display()))?;
     Ok(Some(ui))
 }
@@ -213,6 +216,20 @@ mod tests {
     }
 
     #[test]
+    fn a_user_tool_set_tab_is_kept_by_name() {
+        let directory = temp_dir();
+        let path = directory.join("workspace.json");
+        let (mut store, _, _) = Workspace::at(Some(path.clone()));
+        let mut ui = UiState::default();
+        ui.toolset_tab = "P&ID".into();
+        store.save_if_changed(&ui, Instant::now()).unwrap();
+        let (_, restored, error) = Workspace::at(Some(path.clone()));
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(restored.unwrap().toolset_tab, "P&ID");
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn workspace_survives_new_store_without_transient_or_document_state() {
         let directory = temp_dir();
         let path = directory.join("workspace.json");
@@ -311,7 +328,9 @@ mod tests {
             b"{invalid".to_vec(),
             vec![b' '; MAX_BYTES as usize + 1],
             br#"{"version":2,"workspace":{}}"#.to_vec(),
-            br#"{"version":1,"workspace":{"toolsetTab":"unknown"}}"#.to_vec(),
+            br#"{"version":1,"workspace":{"toolsetTab":""}}"#.to_vec(),
+            br#"{"version":1,"workspace":{"toolsetTab":"tab\u0007"}}"#.to_vec(),
+            br#"{"version":1,"workspace":{"toolsetTab":"0123456789012345678901234567890123456789X"}}"#.to_vec(),
             br#"{"version":1,"workspace":{"historyLines":18446744073709551615}}"#.to_vec(),
         ] {
             fs::write(&path, &bytes).unwrap();

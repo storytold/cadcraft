@@ -41,8 +41,9 @@ const MAX_FILE_BYTES: u64 = 256 * 1024;
 /// Most groups in a tool set, and tools in a group.
 const MAX_GROUPS: usize = 32;
 const MAX_TOOLS: usize = 128;
-/// Longest name, label and command-line input kept (characters).
-const MAX_NAME: usize = 40;
+/// Longest name, label and command-line input kept (characters). The workspace refuses a saved
+/// tab name longer than `MAX_NAME`.
+pub const MAX_NAME: usize = 40;
 const MAX_INPUT: usize = 1024;
 /// Most block names a tool lists.
 const MAX_BLOCKS: usize = 8;
