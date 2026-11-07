@@ -76,13 +76,16 @@ pub struct Tool {
 /// The tool sets read, where from, and the block icons built for the current drawing.
 #[derive(Default)]
 pub struct Store {
-    pub sets: Vec<ToolSet>,
+    /// Shared so the tab body can hold one without copying it every frame.
+    pub sets: Vec<Arc<ToolSet>>,
     /// Problems found reading the files (shown once on the command line).
     pub errors: Vec<String>,
     /// The folder the sets were read from (`None`: not read yet).
     loaded_from: Option<Option<PathBuf>>,
-    /// Block icons by (drawing uid, revision, block name).
-    icons: HashMap<(u64, u64, String), Option<Arc<DisplayList>>>,
+    /// The drawing (uid, revision) the icons were built for; another one empties `icons`.
+    icons_for: Option<(u64, u64)>,
+    /// Block icons of that drawing by block name (upper case).
+    icons: HashMap<String, Option<Arc<DisplayList>>>,
 }
 
 // ---------------------------------------------------------------- file format
@@ -120,6 +123,8 @@ fn clip(s: &str, n: usize) -> String {
 /// Parse one tool set file. Unknown fields are ignored; sizes are capped; a set without a name
 /// or without tools is refused.
 pub fn parse(text: &str) -> Result<ToolSet, String> {
+    // Notepad and PowerShell 5 (`Out-File -Encoding utf8`) start UTF-8 files with a byte order mark.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let f: FileSet = serde_json::from_str(text).map_err(|e| format!("not a tool set: {e}"))?;
     let name = clip(&f.name, MAX_NAME).replace('\n', " ");
     if name.is_empty() {
@@ -162,7 +167,15 @@ pub fn parse(text: &str) -> Result<ToolSet, String> {
 pub fn load_dir(dir: &Path) -> (Vec<ToolSet>, Vec<String>) {
     let mut sets: Vec<ToolSet> = Vec::new();
     let mut errors = Vec::new();
-    let Ok(rd) = std::fs::read_dir(dir) else { return (sets, errors) };
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        // No toolsets folder is the usual case: nothing to say.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (sets, errors),
+        Err(e) => {
+            errors.push(format!("Tool Sets: {}: {e}", dir.display()));
+            return (sets, errors);
+        }
+    };
     let mut files: Vec<PathBuf> = rd
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("json")) && p.is_file())
@@ -179,8 +192,12 @@ pub fn load_dir(dir: &Path) -> (Vec<ToolSet>, Vec<String>) {
                 errors.push(format!("Tool Sets: {shown} is larger than {} KB", MAX_FILE_BYTES / 1024));
                 continue;
             }
-            Ok(_) => match std::fs::read(&p) {
-                Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+            Ok(_) => match read_capped(&p) {
+                Ok(Some(b)) => String::from_utf8_lossy(&b).into_owned(),
+                Ok(None) => {
+                    errors.push(format!("Tool Sets: {shown} is larger than {} KB", MAX_FILE_BYTES / 1024));
+                    continue;
+                }
                 Err(e) => {
                     errors.push(format!("Tool Sets: {shown}: {e}"));
                     continue;
@@ -202,6 +219,16 @@ pub fn load_dir(dir: &Path) -> (Vec<ToolSet>, Vec<String>) {
     (sets, errors)
 }
 
+/// The bytes of `path`, or `None` when it holds more than [`MAX_FILE_BYTES`] (it may have grown
+/// since its size was checked).
+#[cfg(not(target_arch = "wasm32"))]
+fn read_capped(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= MAX_FILE_BYTES).then_some(bytes))
+}
+
 #[cfg(target_arch = "wasm32")]
 pub fn load_dir(_dir: &Path) -> (Vec<ToolSet>, Vec<String>) {
     (Vec::new(), Vec::new())
@@ -218,10 +245,11 @@ impl Store {
             return;
         }
         let (sets, errors) = dir.as_deref().map(load_dir).unwrap_or_default();
-        self.sets = sets;
+        self.sets = sets.into_iter().map(Arc::new).collect();
         self.errors = errors;
         self.loaded_from = Some(dir);
         self.icons.clear();
+        self.icons_for = None;
     }
 
     /// Forget what was read, so the next frame reads the files again.
@@ -229,12 +257,13 @@ impl Store {
         self.loaded_from = None;
     }
 
-    pub fn get(&self, name: &str) -> Option<&ToolSet> {
-        self.sets.iter().find(|s| s.name == name)
+    pub fn get(&self, name: &str) -> Option<Arc<ToolSet>> {
+        self.sets.iter().find(|s| s.name == name).cloned()
     }
 }
 
-/// `ui.toolsets.reload`: read the tool set files again → `{toolsets: [names], errors}`.
+/// `ui.toolsets.reload`: read the tool set files again → `{toolsets: [names], folder}`; problems
+/// are echoed on the command line.
 pub fn reload(app: &mut CadApp) -> Result<Value, String> {
     app.user_toolsets.reload();
     let support = app.session.lisp_support_dir().map(Path::to_path_buf);
@@ -268,12 +297,16 @@ pub fn run_tool(app: &mut CadApp, input: &str) {
 fn icon(app: &mut CadApp, tool: &Tool) -> Option<Arc<DisplayList>> {
     let st = app.session.state().ok()?;
     let name = tool.blocks.iter().find(|b| st.doc.block(b).is_some())?;
-    let key = (st.uid, st.revision, name.to_ascii_uppercase());
+    // Icons are kept for one drawing revision: an edit or another drawing builds them again, and
+    // the old ones go.
+    let drawing = (st.uid, st.revision);
+    if app.user_toolsets.icons_for != Some(drawing) {
+        app.user_toolsets.icons.clear();
+        app.user_toolsets.icons_for = Some(drawing);
+    }
+    let key = name.to_ascii_uppercase();
     if let Some(v) = app.user_toolsets.icons.get(&key) {
         return v.clone();
-    }
-    if app.user_toolsets.icons.len() > 4096 {
-        app.user_toolsets.icons.clear();
     }
     let built = st.doc.block(name).map(|b| {
         // What an inserted block shows: no attribute definitions, nothing on layers that are off.
@@ -322,7 +355,7 @@ fn tool_button(ui: &mut egui::Ui, list: Option<&DisplayList>, tool: &Tool, id: e
 /// Returns the input of the tool clicked.
 pub fn body(app: &mut CadApp, ui: &mut egui::Ui, set_name: &str) -> Option<String> {
     let t = Tokens::get();
-    let set = app.user_toolsets.get(set_name)?.clone();
+    let set = app.user_toolsets.get(set_name)?;
     let mut clicked = None;
     let mut toggle = None;
     for (gi, g) in set.groups.iter().enumerate() {
@@ -367,10 +400,28 @@ pub fn body(app: &mut CadApp, ui: &mut egui::Ui, set_name: &str) -> Option<Strin
         if let Some(i) = app.ui.collapsed_groups.iter().position(|x| *x == k) {
             app.ui.collapsed_groups.remove(i);
         } else {
+            make_room_for_collapsed(app);
             app.ui.collapsed_groups.push(k);
         }
     }
     clicked
+}
+
+/// Most collapsed groups the workspace keeps (`apps/cadcraft/src/workspace.rs` refuses to save
+/// more), built-in and user groups together.
+pub const MAX_COLLAPSED: usize = 64;
+
+/// Before a user group is collapsed: forget collapsed user groups whose tool set or group is gone,
+/// then, if the list is still full, the oldest user group. Built-in groups are never dropped.
+fn make_room_for_collapsed(app: &mut CadApp) {
+    let sets = &app.user_toolsets.sets;
+    let alive = |key: &str| sets.iter().any(|s| s.groups.iter().any(|g| key == format!("{}/{}", s.name, g.name)));
+    app.ui.collapsed_groups.retain(|k| !k.contains('/') || alive(k));
+    if app.ui.collapsed_groups.len() >= MAX_COLLAPSED
+        && let Some(i) = app.ui.collapsed_groups.iter().position(|k| k.contains('/'))
+    {
+        app.ui.collapsed_groups.remove(i);
+    }
 }
 
 #[cfg(test)]
@@ -417,12 +468,40 @@ mod tests {
         assert_eq!(s.groups[0].tools[0].blocks.len(), MAX_BLOCKS);
     }
 
+    #[test]
+    fn reads_a_file_that_starts_with_a_byte_order_mark() {
+        let s = parse("\u{feff}{\"name\":\"P&ID\",\"groups\":[{\"name\":\"G\",\"tools\":[{\"input\":\"LINE\"}]}]}").unwrap();
+        assert_eq!(s.name, "P&ID");
+    }
+
+    /// A folder of its own under the temporary folder, removed when the test ends, pass or fail.
+    #[cfg(not(target_arch = "wasm32"))]
+    struct TempDir(PathBuf);
+
+    #[cfg(not(target_arch = "wasm32"))]
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let dir = std::env::temp_dir().join(format!("cc-toolsets-{tag}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn loads_json_files_in_order_and_refuses_built_in_or_repeated_names() {
-        let dir = std::env::temp_dir().join(format!("cc-toolsets-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = TempDir::new("load");
+        let dir = &tmp.0;
         let set = |n: &str| format!(r#"{{"name":"{n}","groups":[{{"name":"G","tools":[{{"input":"LINE"}}]}}]}}"#);
         std::fs::write(dir.join("b.json"), set("Second")).unwrap();
         std::fs::write(dir.join("a.json"), set("First")).unwrap();
@@ -430,11 +509,54 @@ mod tests {
         std::fs::write(dir.join("d.json"), set("first")).unwrap();
         std::fs::write(dir.join("e.json"), "not json").unwrap();
         std::fs::write(dir.join("f.txt"), set("Ignored")).unwrap();
-        let (sets, errors) = load_dir(&dir);
+        let (sets, errors) = load_dir(dir);
         let names: Vec<&str> = sets.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["First", "Second"]);
         assert_eq!(errors.len(), 3, "{errors:?}");
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_file_larger_than_the_cap_is_refused() {
+        let tmp = TempDir::new("big");
+        let pad = " ".repeat(MAX_FILE_BYTES as usize);
+        std::fs::write(tmp.0.join("big.json"), format!(r#"{{"name":"Big","groups":[{{"name":"G","tools":[{{"input":"LINE"}}]}}]}}{pad}"#)).unwrap();
+        let (sets, errors) = load_dir(&tmp.0);
+        assert!(sets.is_empty());
+        assert!(errors.iter().any(|e| e.contains("larger than")), "{errors:?}");
+    }
+
+    #[test]
+    fn a_tool_runs_a_lisp_expression() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        run_tool(&mut app, r#"(command "circle" "0,0" "5")"#);
+        let st = app.session.state().unwrap();
+        let circles = st.doc.model.iter().filter(|e| matches!(e.kind, EntityKind::Circle(_))).count();
+        assert_eq!(circles, 1);
+    }
+
+    fn set_with(name: &str, groups: &[&str]) -> Arc<ToolSet> {
+        let tool = Tool { label: "L".into(), input: "LINE".into(), blocks: Vec::new() };
+        Arc::new(ToolSet { name: name.into(), groups: groups.iter().map(|g| Group { name: (*g).into(), tools: vec![tool.clone()] }).collect() })
+    }
+
+    #[test]
+    fn collapsing_forgets_gone_user_groups_and_never_passes_the_workspace_limit() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.user_toolsets.sets = vec![set_with("P&ID", &["Valves", "Pumps"])];
+        app.ui.collapsed_groups = vec!["Draw".into(), "Old/Gone".into(), "P&ID/Pumps".into()];
+        make_room_for_collapsed(&mut app);
+        assert_eq!(app.ui.collapsed_groups, ["Draw", "P&ID/Pumps"], "a group of a set no longer read is forgotten");
+
+        let many: Vec<String> = (0..MAX_COLLAPSED as u32 - 1).map(|i| format!("G{i}")).collect();
+        app.user_toolsets.sets = vec![set_with("P&ID", &many.iter().map(String::as_str).collect::<Vec<_>>())];
+        app.ui.collapsed_groups = vec!["Draw".into()];
+        app.ui.collapsed_groups.extend(many.iter().map(|g| format!("P&ID/{g}")));
+        assert_eq!(app.ui.collapsed_groups.len(), MAX_COLLAPSED);
+        make_room_for_collapsed(&mut app);
+        assert_eq!(app.ui.collapsed_groups.len(), MAX_COLLAPSED - 1, "room is made for the next one");
+        assert_eq!(app.ui.collapsed_groups[0], "Draw", "built-in groups stay");
+        assert_eq!(app.ui.collapsed_groups[1], "P&ID/G1", "the oldest user group goes");
     }
 
     #[test]

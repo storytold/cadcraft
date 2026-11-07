@@ -158,22 +158,27 @@ pub fn toolsets(app: &mut CadApp, ui: &mut egui::Ui) {
         }
         let tab_h = 28.0;
         let mut x = r.left();
-        let w = ((r.width() - 28.0) / tabs.len() as f32).clamp(40.0, 92.0);
+        // The tabs share the strip left of the collapse button (28 points) and never run under it;
+        // a label wider than its tab is clipped and shown whole on hover.
+        let w = ((r.width() - 28.0).max(0.0) / tabs.len() as f32).min(92.0);
         let tab_gap = if w < 92.0 { 2.0 } else { 0.0 };
         for name in tabs.iter().map(String::as_str) {
-            let tr = Rect::from_min_size(pos2(x, r.top()), vec2(w - tab_gap, tab_h));
+            let tr = Rect::from_min_size(pos2(x, r.top()), vec2((w - tab_gap).max(0.0), tab_h));
             let active = app.ui.toolset_tab == name;
             let resp = ui.interact(tr, ui.scope_id().with(("ts", name)), Sense::click());
             p.rect_filled(tr, 0.0, if active { t.tab_active } else { t.chrome });
             let shown = if crate::user_toolsets::BUILT_IN.contains(&name) { crate::i18n::t(name).to_string() } else { name.to_string() };
-            p.text(
-                tr.center(),
-                egui::Align2::CENTER_CENTER,
-                &shown,
+            let galley = p.layout_no_wrap(
+                shown.clone(),
                 egui::FontId::proportional(if w < 92.0 { 12.0 } else { 13.5 }),
                 if active { t.text } else { t.text_dim },
             );
+            let clipped = galley.size().x > tr.width() - 4.0;
+            // Centred when it fits; otherwise from the left edge, so the start of the name shows.
+            let at = if clipped { pos2(tr.left() + 3.0, tr.center().y - galley.size().y / 2.0) } else { tr.center() - galley.size() / 2.0 };
+            p.with_clip_rect(tr.shrink2(vec2(1.0, 0.0))).galley(at, galley, t.text);
             icons::describe_control(ui, &resp, &shown, Some(active), true);
+            let resp = if clipped { resp.on_hover_text(&shown) } else { resp };
             if resp.clicked() {
                 app.ui.toolset_tab = name.into();
             }
