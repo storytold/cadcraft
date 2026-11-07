@@ -25,9 +25,9 @@ pub struct Workspace {
 
 fn snapshot(ui: &UiState) -> Result<Value, String> {
     cadcraft_ui_egui::docking::validate(&ui.docking)?;
-    if !matches!(ui.toolset_tab.as_str(), "Drafting" | "Modeling") {
-        return Err("toolsetTab must be Drafting or Modeling".into());
-    }
+    // A tab read from the support folder (`user_toolsets`) may be gone next session: the
+    // workspace remembers the built-in tabs only, and a user tab opens on Drafting.
+    let toolset_tab = if matches!(ui.toolset_tab.as_str(), "Drafting" | "Modeling") { ui.toolset_tab.as_str() } else { "Drafting" };
     if ui.collapsed_groups.len() > 64 || ui.collapsed_groups.iter().any(|name| name.len() > 256) {
         return Err("collapsedGroups exceeds the workspace size limit".into());
     }
@@ -45,7 +45,7 @@ fn snapshot(ui: &UiState) -> Result<Value, String> {
         "showCommandLine": ui.show_command_line,
         "showViewcube": ui.show_viewcube,
         "showLayerList": ui.show_layer_list,
-        "toolsetTab": ui.toolset_tab,
+        "toolsetTab": toolset_tab,
         "collapsedGroups": ui.collapsed_groups,
         "propertiesAll": ui.properties_all,
         "inWindowMenu": ui.in_window_menu,
@@ -91,6 +91,10 @@ fn read(path: &Path) -> Result<Option<UiState>, String> {
     // Old or hand-edited files cannot reopen a dialog or replace the active drawing view.
     ui.dialog = None;
     ui.start_tab = false;
+    // Saved workspaces hold a built-in tab only (`snapshot`).
+    if !matches!(ui.toolset_tab.as_str(), "Drafting" | "Modeling") {
+        return Err(format!("{}: toolsetTab must be Drafting or Modeling", path.display()));
+    }
     snapshot(&ui).map_err(|error| format!("{}: {error}", path.display()))?;
     Ok(Some(ui))
 }

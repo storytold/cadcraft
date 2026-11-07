@@ -147,23 +147,33 @@ pub fn toolsets(app: &mut CadApp, ui: &mut egui::Ui) {
     egui::Frame::NONE.fill(t.panel).show(ui, |ui| {
         let r = ui.max_rect();
         let p = ui.painter().clone();
-        // Tabs.
+        // Tabs: the built-in ones, then the user's (`user_toolsets`), narrower when they don't fit.
+        let support = app.session.lisp_support_dir().map(std::path::Path::to_path_buf);
+        app.user_toolsets.ensure(support.as_deref());
+        crate::user_toolsets::report_errors(app);
+        let mut tabs: Vec<String> = crate::user_toolsets::BUILT_IN.iter().map(|s| s.to_string()).collect();
+        tabs.extend(app.user_toolsets.sets.iter().map(|s| s.name.clone()));
+        if !tabs.contains(&app.ui.toolset_tab) {
+            app.ui.toolset_tab = "Drafting".into();
+        }
         let tab_h = 28.0;
         let mut x = r.left();
-        for name in ["Drafting", "Modeling"] {
-            let w = 92.0;
-            let tr = Rect::from_min_size(pos2(x, r.top()), vec2(w, tab_h));
+        let w = ((r.width() - 28.0) / tabs.len() as f32).clamp(40.0, 92.0);
+        let tab_gap = if w < 92.0 { 2.0 } else { 0.0 };
+        for name in tabs.iter().map(String::as_str) {
+            let tr = Rect::from_min_size(pos2(x, r.top()), vec2(w - tab_gap, tab_h));
             let active = app.ui.toolset_tab == name;
             let resp = ui.interact(tr, ui.scope_id().with(("ts", name)), Sense::click());
             p.rect_filled(tr, 0.0, if active { t.tab_active } else { t.chrome });
+            let shown = if crate::user_toolsets::BUILT_IN.contains(&name) { crate::i18n::t(name).to_string() } else { name.to_string() };
             p.text(
                 tr.center(),
                 egui::Align2::CENTER_CENTER,
-                crate::i18n::t(name),
-                egui::FontId::proportional(13.5),
+                &shown,
+                egui::FontId::proportional(if w < 92.0 { 12.0 } else { 13.5 }),
                 if active { t.text } else { t.text_dim },
             );
-            icons::describe_control(ui, &resp, crate::i18n::t(name), Some(active), true);
+            icons::describe_control(ui, &resp, &shown, Some(active), true);
             if resp.clicked() {
                 app.ui.toolset_tab = name.into();
             }
@@ -182,6 +192,20 @@ pub fn toolsets(app: &mut CadApp, ui: &mut egui::Ui) {
         let mut toggle_group = None;
         let mut tool_visible: Option<(String, bool)> = None;
         let mut restore: Vec<String> = Vec::new();
+        let user_tab = (!crate::user_toolsets::BUILT_IN.contains(&app.ui.toolset_tab.as_str())).then(|| app.ui.toolset_tab.clone());
+        if let Some(tab) = user_tab {
+            let mut input = None;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    input = crate::user_toolsets::body(app, ui, &tab);
+                });
+            });
+            if let Some(text) = input {
+                crate::user_toolsets::run_tool(app, &text);
+            }
+            return;
+        }
         ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);

@@ -80,6 +80,7 @@ pub mod theme;
 pub mod title_bar;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod updates_ui;
+pub mod user_toolsets;
 pub mod viewcube;
 pub mod vpscale;
 pub mod wblock;
@@ -442,6 +443,8 @@ pub struct CadApp {
     pub wblock: wblock::State,
     /// A file dialog shown with [`Services::start_pick`]: its answer, and what to do with it.
     pending_pick: Option<PendingPick>,
+    /// Tool Sets tabs read from the support folder ([`user_toolsets`]).
+    pub user_toolsets: user_toolsets::Store,
     /// The startup update check and its prompt (desktop; [`updates_ui`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub updates_rt: updates_ui::Runtime,
@@ -521,6 +524,7 @@ impl CadApp {
             attedit: attedit::State::default(),
             bedit: bedit::State::default(),
             wblock: wblock::State::default(),
+            user_toolsets: user_toolsets::Store::default(),
             #[cfg(not(target_arch = "wasm32"))]
             updates_rt: updates_ui::Runtime::default(),
             pending_pick: None,
