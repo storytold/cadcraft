@@ -409,6 +409,7 @@ fn read_budgeted(
     rx.check()?;
     draw_kept_dimensions_from_their_blocks(&mut d);
     number_unknown_viewport_ids(&mut d, &dropped_paper_views(&rx, &paper_block_for, &first_layout));
+    attribs_follow_definitions(&mut d);
     apply_sortents(&mut d, &objs.sortents, &rx.brs, &paper_block_for, &first_layout);
     // IMAGEFRAME is the RASTERVARIABLES object's group 70, not a HEADER variable: the mode the
     // parser selected there, from the file's own spelling, else the default (1). A `$IMAGEFRAME`
@@ -526,6 +527,65 @@ fn remember_text_fits(d: &mut Drawing) {
     let foreign = std::sync::Arc::make_mut(&mut d.foreign);
     foreign.text_fits = fits;
     foreign.text_fit_tags = tags;
+}
+
+/// An attribute's own visibility, read from its ATTRIB, is kept only where it differs from its
+/// definition's (the block's first ATTDEF with its tag, as drawing finds it): the others follow
+/// their definitions, so a dynamic block's visibility state still shows and hides them.
+fn attribs_follow_definitions(d: &mut Drawing) {
+    /// The attributes of `e` whose visibility follows the definition, by index.
+    fn redundant(d: &Drawing, e: &Entity) -> Vec<usize> {
+        let EntityKind::Insert(ins) = &e.kind else { return Vec::new() };
+        let block = d.block(&ins.block);
+        let def_visible = |tag: &str| {
+            block
+                .and_then(|b| {
+                    b.entities.iter().find_map(|be| match &be.kind {
+                        EntityKind::AttDef(ad) if ad.tag.eq_ignore_ascii_case(tag) => Some(be.common.visible),
+                        _ => None,
+                    })
+                })
+                .unwrap_or(true)
+        };
+        ins.attribs.iter().enumerate().filter(|(_, a)| a.props.visible.is_some_and(|v| v == def_visible(&a.tag))).map(|(k, _)| k).collect()
+    }
+    fn clear(e: &mut Entity, ks: &[usize]) {
+        if let EntityKind::Insert(ins) = &mut e.kind {
+            for k in ks {
+                if let Some(a) = ins.attribs.get_mut(*k) {
+                    a.props.visible = None;
+                }
+            }
+        }
+    }
+    let spaces: Vec<cadcraft_doc::Space> =
+        std::iter::once(cadcraft_doc::Space::Model).chain(d.layouts.iter().map(|l| cadcraft_doc::Space::Paper(l.name.clone()))).collect();
+    for space in spaces {
+        let changes: Vec<(Handle, Vec<usize>)> =
+            d.space(&space).into_iter().flat_map(|s| s.iter()).map(|e| (e.handle, redundant(d, e))).filter(|(_, ks)| !ks.is_empty()).collect();
+        if let Some(store) = d.space_mut(&space) {
+            for (h, ks) in changes {
+                store.modify(h, |e| clear(e, &ks));
+            }
+        }
+    }
+    let names: Vec<String> = d.blocks.keys().cloned().collect();
+    for name in names {
+        let changes: Vec<(Handle, Vec<usize>)> = d
+            .blocks
+            .get(&name)
+            .into_iter()
+            .flat_map(|b| b.entities.iter())
+            .map(|e| (e.handle, redundant(d, e)))
+            .filter(|(_, ks)| !ks.is_empty())
+            .collect();
+        if let Some(b) = d.blocks.get_mut(&name).filter(|_| !changes.is_empty()) {
+            let b = std::sync::Arc::make_mut(b);
+            for (h, ks) in changes {
+                b.entities.modify(h, |e| clear(e, &ks));
+            }
+        }
+    }
 }
 
 /// An entity from the groups of a DXF record of type `kind` (without its `0` group), as the
