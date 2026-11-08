@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use cadcraft_doc::TagKey;
 
-use super::draw::entity;
+use super::draw::{claim_layer, common_layer, entity, named_layer};
 use super::props::{resolve, resolve_common, transparency};
 use super::text_entity::{mtext, place_text_entity};
 use super::{Builder, Clip, Color, Ctx, Entity, EntityKind, Ink, Lineweight, Mat3, Vec2, append_clipped_keep, clip, pen};
@@ -107,9 +107,11 @@ fn draws_past_box(b: &Builder, ctx: &Ctx, e: &Entity) -> bool {
     })
 }
 
-/// `own` is the reference's resolved transparency without its locked-layer fade: what ByBlock
-/// children inherit (a child fades only for its own layer).
-pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert, rgb: Ink, own: u8) {
+/// Draw block reference `e`. `own` is the reference's resolved transparency without its
+/// locked-layer fade: what ByBlock children inherit (a child fades only for its own layer).
+/// `shown`: the reference itself is visible; when not (its layer is off), only the block's objects
+/// and attributes on layers of their own are drawn, and no clip frame.
+pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert, rgb: Ink, own: u8, shown: bool) {
     if ctx.depth >= cadcraft_doc::MAX_BLOCK_DEPTH {
         return;
     }
@@ -204,7 +206,9 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
                 if !append_clipped_keep(&mut b.list, &part.list, &if *inverted { Clip::Outside(region) } else { Clip::Poly(region) }, limits) {
                     b.spend();
                 }
-                xclip_frame(b, ctx, region, rgb);
+                if shown {
+                    xclip_frame(b, ctx, region, rgb);
+                }
             }
             if stop {
                 break 'copies;
@@ -352,8 +356,17 @@ fn attributes(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert
             // on insertion), except those set on the attribute itself: ByBlock = the reference's,
             // layer 0 from the definition = the reference's layer.
             let def = defs.get(&a.tag.to_ascii_lowercase()).copied();
+            // In plots each attribute is on its own layer (that of the reference when it follows
+            // the reference): what the reference drew before it is the reference's.
+            let reference_layer = common_layer(ctx, &e.common);
+            claim_layer(b, ctx, reference_layer);
             let (ink, lw, shown, t, attr_ctx, attr_layer) = match (def, a.props.is_empty()) {
-                (None, true) => (rgb, resolve(ctx, e, b.plotting).1, true, reference, sub_ctx(ctx, e, Mat3::IDENTITY), e.common.layer.clone()),
+                // Without a definition or properties of its own it follows the reference, hidden
+                // with it (on a layer that is off).
+                (None, true) => {
+                    let (_, lw, _, _, shown, _, _) = resolve(ctx, e, b.plotting);
+                    (rgb, lw, shown, reference, sub_ctx(ctx, e, Mat3::IDENTITY), e.common.layer.clone())
+                }
                 (def, _) => {
                     let c = a.props.over(&def.map(|d| d.common.clone()).unwrap_or_else(by_block));
                     let mut sub = sub_ctx(ctx, e, Mat3::IDENTITY);
@@ -377,6 +390,7 @@ fn attributes(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert
                     (None, Some(sh)) => b.shaped(ctx, ink, lw, sh),
                     (None, None) => {}
                 }
+                claim_layer(b, ctx, named_layer(&attr_ctx, &attr_layer));
             }
         }
         (b.transparency, b.own_transparency) = reference;
