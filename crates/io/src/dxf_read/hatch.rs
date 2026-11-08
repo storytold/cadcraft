@@ -77,6 +77,12 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
             verts.pop();
         }
         let sources = boundary_sources(tags, &mut i);
+        // Bit 32 marks a loop that isn't closed (ObjectARX `kNotClosed`), such as edges that
+        // don't meet. It encloses nothing; joined into one polygon it would fill whatever lies
+        // between its edges.
+        if flags & 32 != 0 {
+            continue;
+        }
         // Stored as read (#4061), except Derived (4) cleared when the hatch brought
         // no pixel size (group 47) with it — AutoCAD rejects the bit without one
         // (observed, #3664), and the writer clears it too (#3972).
