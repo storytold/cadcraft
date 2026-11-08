@@ -344,6 +344,10 @@ fn attributes(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert
                 }
             }
         }
+        // In plots each attribute is on its own layer (that of the reference when it follows the
+        // reference): what the reference drew before them is the reference's.
+        let reference_layer = common_layer(ctx, &e.common);
+        claim_layer(b, ctx, reference_layer);
         for a in &ins.attribs {
             // Hidden by a visibility state: hidden whatever ATTDISP says, as its definition is.
             if !attribute_shown(a.invisible, attmode) || a.modes.hidden {
@@ -356,10 +360,6 @@ fn attributes(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert
             // on insertion), except those set on the attribute itself: ByBlock = the reference's,
             // layer 0 from the definition = the reference's layer.
             let def = defs.get(&a.tag.to_ascii_lowercase()).copied();
-            // In plots each attribute is on its own layer (that of the reference when it follows
-            // the reference): what the reference drew before it is the reference's.
-            let reference_layer = common_layer(ctx, &e.common);
-            claim_layer(b, ctx, reference_layer);
             let (ink, lw, shown, t, attr_ctx, attr_layer) = match (def, a.props.is_empty()) {
                 // Without a definition or properties of its own it follows the reference, hidden
                 // with it (on a layer that is off).
