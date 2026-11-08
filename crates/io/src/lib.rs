@@ -136,13 +136,9 @@ fn read_source_with(bytes: &[u8], name: &Path, control: &ReadControl) -> Result<
         // A cancel that came while the DWG was converted wins over the conversion's own failure.
         stop()?;
         let (dxf, notes) = decoded.map_err(dwg_error)?;
-        let mut d = dxf_read::read_with_origin(&dxf, true, control).map_err(|e| match e {
-            IoError::Cancelled => IoError::Cancelled,
-            e => IoError::Format(format!("{e} (in the DXF converted from this DWG)")),
-        })?;
+        let mut d = read_dwg_rendition(&dxf, control)?;
         // As for the other formats below: a cancel after the reader's last check is still a cancel.
         stop()?;
-        sheet_viewport_first(&mut d);
         d.read_notes = notes.into_iter().map(|note| cadcraft_dwg_message(&note)).collect();
         return Ok((d, Some(dxf)));
     }
@@ -159,6 +155,25 @@ fn read_source_with(bytes: &[u8], name: &Path, control: &ReadControl) -> Result<
     Ok((d, None))
 }
 
+/// A drawing from the DXF rendition the DWG reader made of a DWG: read, then with the reader's
+/// viewport numbering put right ([`sheet_viewport_first`]). Only DWG goes through here; a DXF
+/// file keeps its own ids.
+fn read_dwg_rendition(dxf: &[u8], control: &ReadControl) -> Result<Drawing> {
+    let mut d = dxf_read::read_with_origin(dxf, true, control).map_err(|e| match e {
+        IoError::Cancelled => IoError::Cancelled,
+        e => IoError::Format(format!("{e} (in the DXF converted from this DWG)")),
+    })?;
+    sheet_viewport_first(&mut d);
+    Ok(d)
+}
+
+/// Whether viewport `v` shows the sheet itself: its view is its own rectangle on paper (same
+/// centre and height), within a millionth of its height (at least of one paper unit).
+fn shows_itself(v: &cadcraft_doc::Viewport) -> bool {
+    let tol = 1e-6 * v.height.abs().max(1.0);
+    (v.view_center.x - v.center.x).abs() <= tol && (v.view_center.y - v.center.y).abs() <= tol && (v.view_height - v.height).abs() <= tol
+}
+
 /// A DWG stores no viewport ids, and the DWG reader numbers a layout's viewports itself: when the
 /// layout lists no viewports it takes the layout's last active viewport for the sheet (id 1),
 /// though that is the floating viewport a user last worked in. The sheet would then not be drawn,
@@ -167,10 +182,6 @@ fn read_source_with(bytes: &[u8], name: &Path, control: &ReadControl) -> Result<
 /// view is its own rectangle on paper): where the first viewport is such and the one numbered 1
 /// isn't, the two swap ids.
 fn sheet_viewport_first(d: &mut Drawing) {
-    fn shows_itself(v: &cadcraft_doc::Viewport) -> bool {
-        let tol = 1e-6 * v.height.abs().max(1.0);
-        (v.view_center.x - v.center.x).abs() <= tol && (v.view_center.y - v.center.y).abs() <= tol && (v.view_height - v.height).abs() <= tol
-    }
     for l in &mut d.layouts {
         let vps: Vec<(cadcraft_doc::Handle, u32, bool)> = l
             .entities
