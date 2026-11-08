@@ -15,7 +15,12 @@ pub(crate) fn resolve(ctx: &Ctx, e: &Entity, plotting: bool) -> Resolved {
 /// The layer an object with properties `c` is drawn on: layer "0" inside a block takes the block
 /// reference's layer.
 fn effective_layer<'a>(ctx: &'a Ctx, c: &'a cadcraft_doc::Common) -> &'a str {
-    if c.layer == "0" { ctx.block_layer.as_deref().unwrap_or("0") } else { c.layer.as_str() }
+    layer_drawn_on(ctx, &c.layer)
+}
+
+/// [`effective_layer`] for an object on layer `layer`.
+pub(crate) fn layer_drawn_on<'a>(ctx: &'a Ctx, layer: &'a str) -> &'a str {
+    if layer == "0" { ctx.block_layer.as_deref().unwrap_or("0") } else { layer }
 }
 
 /// Whether a block reference that [`resolve`] finds hidden still shows the objects of its block

@@ -5,7 +5,7 @@ use super::dim_draw::{
 };
 use super::display::{NO_LAYER, VIEWPORT_CONTENT};
 use super::linetype::Layout;
-use super::props::{contents_outlive_layer, resolve, transparency};
+use super::props::{contents_outlive_layer, layer_drawn_on, resolve, transparency};
 use super::text_entity::{mtext, place_text_entity};
 use super::{
     Builder, Ctx, DimGeometry, Drawing, Entity, EntityKind, Handle, Ink, Mat3, Polyline, Prim, Vec2, dim, fill, hatch, linetype, linetype_text,
@@ -21,7 +21,7 @@ pub(crate) fn common_layer(ctx: &Ctx, c: &cadcraft_doc::Common) -> u32 {
 
 /// [`common_layer`] for an object on layer `layer`.
 pub(crate) fn named_layer(ctx: &Ctx, layer: &str) -> u32 {
-    let name = if layer == "0" { ctx.block_layer.as_deref().unwrap_or("0") } else { layer };
+    let name = layer_drawn_on(ctx, layer);
     ctx.d.layers.iter().position(|l| l.name.eq_ignore_ascii_case(name)).and_then(|i| u32::try_from(i).ok()).unwrap_or(NO_LAYER)
 }
 
