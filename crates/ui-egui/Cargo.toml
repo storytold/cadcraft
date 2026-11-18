@@ -15,6 +15,8 @@ craft-behavior = { workspace = true }
 craft-host = { workspace = true }
 craft-keymap = { workspace = true, features = ["egui"] }
 craft-theme = { workspace = true }
+# Vendor-neutral cloud types (Entry, EntryKind, Capability) the CloudApp contract passes around.
+craft-cloud = { workspace = true }
 cadcraft-geom = { workspace = true }
 cadcraft-color = { workspace = true }
 cadcraft-doc = { workspace = true }
@@ -41,6 +43,13 @@ craft-update = { workspace = true }
 [dev-dependencies]
 # `Updater::ready_for_tests`.
 craft-update = { workspace = true, features = ["screen-testing"] }
+# craft-libs migrated the old native-windows Cargo feature to a runtime DockConfig builder
+# (DockConfig::native_windows) plus WindowHost capability checks; no feature needed here now.
+craft-ui = { workspace = true }
+# The reference CloudBackend the cloud tests drive the CloudApp contract through. Only ever
+# used from tests: no concrete backend is wired in apps/cadcraft or apps/cadcraft-web.
+craft-cloud-local = { workspace = true }
+tempfile = "3"
 # The workspace `egui` dependency enables `default_fonts` and `monochrome_emoji_fonts` in
 # production too; the tests exercise the same installed chain as the app.
 egui_kittest = { workspace = true, features = ["wgpu", "snapshot"] }
