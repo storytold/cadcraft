@@ -22,6 +22,8 @@ use super::{CommandSpec, bad, point_value, str_param};
 
 use crate::{EngineError, Result, Session};
 
+mod gis;
+
 /// Formats EXPORT writes (the io layer picks the writer from the extension).
 pub const EXPORT_FORMATS: &[&str] = &["dxf", "dwg", "svg", "png", "pdf"];
 /// Default and largest plot preview width, in pixels.
@@ -31,11 +33,11 @@ const MAX_PREVIEW_PX: u64 = 4096;
 const MAX_SHEETS: usize = 256;
 
 pub fn specs() -> Vec<CommandSpec> {
-    vec![
+    let mut v = vec![
         CommandSpec::new("import", "Import...", run_import)
             .menu(&["File", "Import..."])
             .alias(&["imp"])
-            .params("{path | data: base64, name?: \"x.dwg\"} (DXF or DWG; PDF pages can be imported too), at?: [x,y] (default 0,0), scale?: (default 1) → {imported, handles, layers, styles, blocks}"),
+            .params("{path | data: base64, name?: \"x.dwg\"} (DXF or DWG; PDF pages can be imported too; .shp and .geojson go to IMPORTGIS), at?: [x,y] (default 0,0), scale?: (default 1) → {imported, handles, layers, styles, blocks}"),
         CommandSpec::new("pdfimport", "Import PDF...", run_pdfimport)
             .menu(&["File", "Import PDF..."])
             .alias(&["pdfi"])
@@ -73,7 +75,9 @@ pub fn specs() -> Vec<CommandSpec> {
             .alias(&["3do", "orbit"])
             .params("not available yet")
             .noundo(),
-    ]
+    ];
+    v.extend(gis::specs());
+    v
 }
 
 fn extension(path: &str) -> String {
@@ -197,7 +201,7 @@ pub(super) fn open_pdf(bytes: &[u8]) -> Option<std::result::Result<Drawing, Stri
 /// Read an import source from a path or base64 data.
 fn source_file(cmd: &str, p: &Value, default_name: &str) -> Result<(Vec<u8>, String)> {
     if let Some(path) = str_param(p, "path") {
-        return Ok((read_file(path)?, path.to_string()));
+        return Ok((read_file(cmd, path)?, path.to_string()));
     }
     let data = str_param(p, "data").ok_or_else(|| bad(cmd, "`path` or `data` (base64) is required"))?;
     Ok((base64_decode(data).ok_or_else(|| bad(cmd, "invalid base64"))?, str_param(p, "name").unwrap_or(default_name).to_string()))
@@ -223,6 +227,9 @@ fn source_name(name: &str) -> String {
 }
 
 fn run_import(s: &mut Session, p: &Value) -> Result<Value> {
+    if str_param(p, "path").or_else(|| str_param(p, "name")).is_some_and(gis::is_gis_name) {
+        return gis::run(s, p);
+    }
     let (at, scale) = placement("import", p)?;
     let (bytes, name) = source_file("import", p, "import.dxf")?;
     if is_pdf(&bytes) {
@@ -357,15 +364,15 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
 }
 
 /// The bytes of the file to import, held to the automation roots.
-fn read_file(_path: &str) -> Result<Vec<u8>> {
+fn read_file(cmd: &str, _path: &str) -> Result<Vec<u8>> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        crate::file_access::check_read(_path).map_err(|e| bad("import", e))?;
+        crate::file_access::check_read(_path).map_err(|e| bad(cmd, e))?;
         crate::capped_read::read_capped(std::path::Path::new(_path), crate::cmd::file::MAX_DRAWING_BYTES)
-            .map_err(|e| bad("import", format!("{_path}: {e}")))
+            .map_err(|e| bad(cmd, format!("{_path}: {e}")))
     }
     #[cfg(target_arch = "wasm32")]
-    Err(bad("import", "paths are not available on the web; pass `data`"))
+    Err(bad(cmd, "paths are not available on the web; pass `data`"))
 }
 
 /// Add the source's layers, linetypes and styles that this drawing doesn't have (a name that
