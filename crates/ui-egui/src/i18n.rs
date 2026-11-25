@@ -55,9 +55,13 @@ pub enum Preference {
     Vietnamese,
     #[serde(rename = "ta")]
     Tamil,
+    #[serde(rename = "nl")]
+    Dutch,
+    #[serde(rename = "pt-PT")]
+    Portuguese,
 }
 impl Preference {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 24] = [
         Self::Auto,
         Self::English,
         Self::Greek,
@@ -80,6 +84,8 @@ impl Preference {
         Self::Bosnian,
         Self::Vietnamese,
         Self::Tamil,
+        Self::Dutch,
+        Self::Portuguese,
     ];
 
     /// Every preference in the order the Interface Language dialog lists them: Auto, then English
@@ -132,6 +138,8 @@ impl Preference {
             Self::Bosnian => "bs",
             Self::Vietnamese => "vi",
             Self::Tamil => "ta",
+            Self::Dutch => "nl",
+            Self::Portuguese => "pt-PT",
         }
     }
 
@@ -188,6 +196,8 @@ impl Preference {
                     "Tamil"
                 }
             }
+            Self::Dutch => "Nederlands",
+            Self::Portuguese => "Português (Portugal)",
         }
     }
 
@@ -223,7 +233,9 @@ impl Preference {
             Self::Bosnian => "bs",
             Self::Vietnamese => "vi",
             Self::Tamil => "ta",
-            Self::Auto => locales.iter().find_map(|s| locale_language(s)).unwrap_or("en"),
+            Self::Dutch => "nl",
+            Self::Portuguese => "pt-PT",
+            Self::Auto => locales.iter().find_map(|s| resolve_locale(s, language_is_available)).unwrap_or("en"),
         }
     }
 }
@@ -239,7 +251,7 @@ pub struct Language {
     catalog: OnceLock<Catalog<'static>>,
 }
 
-pub static LANGUAGES: [Language; 21] = [
+pub static LANGUAGES: [Language; 23] = [
     Language { code: "en", name: "English", source: "", plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
     Language { code: "pl", name: "Polski", source: include_str!("i18n/pl.tsv"), plural: plural_pl, plural_forms: 3, catalog: OnceLock::new() },
     // Greek: one for exactly 1; other for zero and all other integer counts.
@@ -304,13 +316,68 @@ pub static LANGUAGES: [Language; 21] = [
     Language {
         code: "ta", name: "தமிழ்", source: include_str!("i18n/ta.tsv"), plural: plural_en, plural_forms: 2, catalog: OnceLock::new()
     },
+    // Dutch integer plurals follow the English rule: one (1), other.
+    // Catalog lives in storytold/craft-i18n (`locales/nl/cadcraft.tsv`); falls back to English until cutover.
+    Language { code: "nl", name: "Nederlands", source: "", plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
+    // European Portuguese integer plurals (CLDR `pt-PT`): one (1), other.
+    // Catalog lives in storytold/craft-i18n (`locales/pt-pt/cadcraft.tsv`); falls back to English until cutover.
+    Language { code: "pt-PT", name: "Português (Portugal)", source: "", plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
 ];
 
-/// BCP 47 and POSIX locale tags, including `uk-UA`, `uk_UA.UTF-8` and `pt_BR.UTF-8`.
-/// A catalog is chosen by the tag's primary language, so any `pt-*` tag selects `pt-BR`.
+/// BCP 47 and POSIX locale tags, including `uk-UA`, `uk_UA.UTF-8`, `pt_BR.UTF-8`, `pt-PT`
+/// and `pt-Latn-PT`. An exact `<language>-<region>` catalog (e.g. `pt-PT`) wins over the
+/// primary-language fallback (`pt-BR`). Region matching is restricted to the language portion
+/// before any BCP 47 extension or private-use singleton (`x`, `u`, `t`, …) per RFC 5646 §2.1.
 pub fn locale_language(tag: &str) -> Option<&'static str> {
-    let primary = tag.trim().split(['-', '_', '.', '@']).next()?;
-    LANGUAGES.iter().find(|l| l.code.split('-').next().is_some_and(|p| p.eq_ignore_ascii_case(primary))).map(|l| l.code)
+    resolve_locale(tag, |_| true)
+}
+
+/// Whether `Auto` may select `language`: English itself, or a registered language whose catalog
+/// is loaded in this build. Locales registered ahead of `craft-i18n` cutover (`source: ""`) stay
+/// selectable explicitly while `Auto` keeps existing translated fallbacks (e.g. `nl-NL, de-DE` →
+/// `de`, `pt-PT` → `pt-BR`).
+fn language_is_available(language: &Language) -> bool {
+    language.code == "en" || !language.source.is_empty()
+}
+
+fn resolve_locale(tag: &str, eligible: impl Fn(&Language) -> bool) -> Option<&'static str> {
+    let base = tag.trim().split(['.', '@']).next()?;
+    let mut parts = base.split(['-', '_']);
+    let primary = parts.next()?;
+    if let Some(reg) = bcp47_region(parts)
+        && let Some(exact) = LANGUAGES
+            .iter()
+            .filter(|l| eligible(l))
+            .find(|l| l.code.split_once('-').is_some_and(|(p, r)| p.eq_ignore_ascii_case(primary) && r.eq_ignore_ascii_case(reg)))
+    {
+        return Some(exact.code);
+    }
+    LANGUAGES.iter().filter(|l| eligible(l)).find(|l| l.code.split('-').next().is_some_and(|p| p.eq_ignore_ascii_case(primary))).map(|l| l.code)
+}
+
+/// Extract the BCP 47 region subtag (2 ASCII letters or 3 ASCII digits) from subtags following the
+/// primary language, skipping optional extlang (3 ASCII letters, up to 3) and script (4 ASCII
+/// letters) subtags, and stopping before variants or extension/private-use singletons (`len == 1`).
+fn bcp47_region<'a>(subtags: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let mut extlangs = 0usize;
+    let mut saw_script = false;
+    for subtag in subtags {
+        if subtag.len() == 1 {
+            return None;
+        }
+        if !saw_script && extlangs < 3 && subtag.len() == 3 && subtag.bytes().all(|b| b.is_ascii_alphabetic()) {
+            extlangs += 1;
+            continue;
+        }
+        if !saw_script && subtag.len() == 4 && subtag.bytes().all(|b| b.is_ascii_alphabetic()) {
+            saw_script = true;
+            continue;
+        }
+        let is_region = (subtag.len() == 2 && subtag.bytes().all(|b| b.is_ascii_alphabetic()))
+            || (subtag.len() == 3 && subtag.bytes().all(|b| b.is_ascii_digit()));
+        return is_region.then_some(subtag);
+    }
+    None
 }
 
 thread_local! {
