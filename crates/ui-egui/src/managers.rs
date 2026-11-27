@@ -1048,6 +1048,30 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
     p
 }
 
+/// Parameters sent to `pagesetup` when the user clicks "Apply to Layout" in the Plot dialog.
+fn apply_to_layout_params(st: &PlotState) -> Value {
+    let page = &st.page;
+    let mut params = json!({
+        "layout": st.target,
+        "device": device_label(page),
+        "paper": page.paper,
+        "landscape": page.landscape,
+        "plotArea": page.plot_area,
+        "scale": page.scale,
+        "scaleToFit": page.plot_area != "layout" && page.scale_to_fit,
+        "center": page.center,
+        "lineweights": page.lineweights,
+        "plotTransparency": page.plot_transparency,
+        "plotStyleTable": style_label(page),
+    });
+    if page.plot_area == "window"
+        && let Some(o) = params.as_object_mut()
+    {
+        o.insert("plotWindow".into(), json!(st.window));
+    }
+    params
+}
+
 /// The Plot dialog: what to plot, on which paper and at what scale; OK asks where to save the PDF
 /// (where the host has a file dialog) and runs `plot` with those settings.
 fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
@@ -1130,24 +1154,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         ui.separator();
         ui.horizontal(|ui| {
             if !model && ui.button("Apply to Layout").on_hover_text("Save these settings in the layout's page setup").clicked() {
-                let page = &st.page;
-                let mut params = json!({
-                    "layout": st.target,
-                    "paper": page.paper,
-                    "landscape": page.landscape,
-                    "plotArea": page.plot_area,
-                    "scale": page.scale,
-                    "scaleToFit": page.plot_area != "layout" && page.scale_to_fit,
-                    "center": page.center,
-                    "lineweights": page.lineweights,
-                    "plotTransparency": page.plot_transparency,
-                });
-                if page.plot_area == "window"
-                    && let Some(o) = params.as_object_mut()
-                {
-                    o.insert("plotWindow".into(), json!(st.window));
-                }
-                action = Some(("pagesetup", params));
+                action = Some(("pagesetup", apply_to_layout_params(&st)));
             }
             preview = ui.button("Preview").on_hover_text("The sheet as these settings plot it").clicked();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1438,6 +1445,13 @@ mod plot_dialog_tests {
         assert_eq!(layout_params["plotArea"], json!("layout"));
         assert_eq!(layout_params["fit"], json!(false));
         assert_eq!(layout_params["scale"], json!(0.5));
+
+        // Apply to Layout saves device and plotStyleTable alongside the rest of the page setup.
+        svg_st.page.plot_style_table = "monochrome.ctb".into();
+        let applied = apply_to_layout_params(&svg_st);
+        assert_eq!(applied["device"], json!(svg.name));
+        assert_eq!(applied["plotStyleTable"], json!("monochrome.ctb"));
+        assert_eq!(applied["scaleToFit"], json!(false));
     }
 
     #[test]
