@@ -375,6 +375,46 @@ pub fn right_palettes(app: &mut CadApp, ui: &mut egui::Ui) {
     });
 }
 
+/// One of a layer row's On/Off, Freeze/Thaw or Lock/Unlock buttons, named with the layer as well,
+/// so a screen reader tells the rows' buttons apart.
+fn layer_row_icon(ui: &mut egui::Ui, icon: Icon, tip: &str, layer: &str) -> egui::Response {
+    let r = icons::button(ui, icon, 18.0, tip, false);
+    let enabled = ui.is_enabled();
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, false, format!("{}, {layer}", crate::i18n::t(tip))));
+    r
+}
+
+/// Up and Down in the current layer list move the focus from layer name to layer name, scrolling
+/// it into view, instead of down a column of row buttons (#3400). From the combo, Down goes to the
+/// current layer. `rows` holds each row's name and whether anything in the row has the focus.
+fn arrow_through_layer_names(ui: &mut egui::Ui, rows: &[(egui::Response, bool)], combo_focused: bool, current: Option<usize>) {
+    let step = ui.input(|i| {
+        let plain = |k| i.key_pressed(k) && !i.modifiers.any();
+        if plain(egui::Key::ArrowDown) {
+            1
+        } else if plain(egui::Key::ArrowUp) {
+            -1
+        } else {
+            0
+        }
+    });
+    if step == 0 || rows.is_empty() {
+        return;
+    }
+    let target = match rows.iter().position(|(_, focused)| *focused) {
+        Some(i) => i.saturating_add_signed(step).min(rows.len() - 1),
+        None if combo_focused && step > 0 => current.unwrap_or(0),
+        None => return,
+    };
+    let label = &rows[target].0;
+    ui.memory_mut(|m| {
+        // Instead of egui's own move to the nearest control below or above.
+        m.move_focus(egui::FocusDirection::None);
+        m.request_focus(label.id);
+    });
+    label.scroll_to_me(None);
+}
+
 /// Tallest a drop-down list of layers (or linetypes) grows before it scrolls.
 const LAYER_MENU_HEIGHT: f32 = 300.0;
 
@@ -443,27 +483,36 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
         if let Some((name, ..)) = &cur_info {
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, name));
         }
+        let combo_focused = resp.has_focus();
         egui::Popup::from_toggle_button_response(&resp).width(w).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
             // Scrolls, so layers past the bottom of the screen can still be reached (#3400).
             egui::ScrollArea::vertical().id_salt("layers_current_menu").max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
+                let mut rows = Vec::with_capacity(layers.len());
                 for (name, on, frozen, locked, color) in &layers {
                     ui.horizontal(|ui| {
-                        if icons::button(ui, if *on { Icon::Bulb } else { Icon::BulbOff }, 18.0, "On/Off", false).clicked() {
+                        let on_off = layer_row_icon(ui, if *on { Icon::Bulb } else { Icon::BulbOff }, "On/Off", name);
+                        if on_off.clicked() {
                             toggle = Some((name.clone(), "on", !*on));
                         }
-                        if icons::button(ui, if *frozen { Icon::Snowflake } else { Icon::Sun }, 18.0, "Freeze/Thaw", false).clicked() {
+                        let freeze = layer_row_icon(ui, if *frozen { Icon::Snowflake } else { Icon::Sun }, "Freeze/Thaw", name);
+                        if freeze.clicked() {
                             toggle = Some((name.clone(), "frozen", !*frozen));
                         }
-                        if icons::button(ui, if *locked { Icon::Lock } else { Icon::Unlock }, 18.0, "Lock/Unlock", false).clicked() {
+                        let lock = layer_row_icon(ui, if *locked { Icon::Lock } else { Icon::Unlock }, "Lock/Unlock", name);
+                        if lock.clicked() {
                             toggle = Some((name.clone(), "locked", !*locked));
                         }
                         let (sr, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
                         swatch(ui.painter(), sr, *color);
-                        if ui.selectable_label(name.eq_ignore_ascii_case(&cur), name).clicked() {
+                        let label = ui.selectable_label(name.eq_ignore_ascii_case(&cur), name);
+                        if label.clicked() {
                             set_current = Some(name.clone());
                         }
+                        let focused = [&on_off, &freeze, &lock, &label].iter().any(|r| r.has_focus());
+                        rows.push((label, focused));
                     });
                 }
+                arrow_through_layer_names(ui, &rows, combo_focused, layers.iter().position(|l| l.0.eq_ignore_ascii_case(&cur)));
             });
         });
     });
