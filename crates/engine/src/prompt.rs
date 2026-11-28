@@ -37,6 +37,7 @@ const NO_OR: &[&str] = &[
     "Choose mode for selected object conversion",
     "Create annotative block",
     "Enter a configuration option",
+    "Enter a copy mode option",
     "Enter a plotting preference",
     "Enter an annotation option",
     "Enter an option",
@@ -79,7 +80,7 @@ pub struct Prompt {
     /// pick arrives as the plain point it was picked at.
     pub deferred: bool,
     /// The base is a rectangle's first corner (ZOOM Window, PLOTWINDOW, RECTANG, ARRAYRECT's unit
-    /// cell): ortho does not bend the opposite corner, so the rectangle keeps its area.
+    /// cell, MTEXT): ortho does not bend the opposite corner, so the rectangle keeps its area.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub corner: bool,
     /// The grip this prompt stretches (one hot grip at the STRETCH prompt), as (object, grip
@@ -103,6 +104,10 @@ pub struct Prompt {
     /// the routine writes, so it cannot be read for the word "Select" (#1598).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub picks_one: bool,
+    /// The value asked for is an angle about the base (a rotation grip): Dynamic Input shows one
+    /// angle box, with the command's live value ([`Interactive::live_value`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub angle: bool,
     /// The prompt takes a block's name as well as its keywords: a Greek word that is an existing
     /// block's name is that block, not a keyword read from its Latin keys.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -152,6 +157,11 @@ impl Prompt {
     /// The grip being stretched (the `grip` field).
     pub fn grip(mut self, g: (Handle, usize)) -> Self {
         self.grip = Some(g);
+        self
+    }
+    /// An angle about the base is asked for (the `angle` field).
+    pub fn angle(mut self) -> Self {
+        self.angle = true;
         self
     }
     /// The visual chooser the UI can show (the `picker` field).
@@ -326,6 +336,24 @@ pub trait Interactive: Send {
     fn preview_objects(&self, _s: &Session, _cursor: Vec2) -> Vec<cadcraft_doc::Entity> {
         Vec::new()
     }
+    /// The value the cursor would give, as the prompt asks for it (an angle as the drawing
+    /// shows angles): what Dynamic Input shows in its box before anything is typed.
+    fn live_value(&self, _s: &Session, _cursor: Vec2) -> Option<String> {
+        None
+    }
+    /// What the rollover highlight shows of the object `h` under the cursor, when it is not the
+    /// whole object (TRIM: the piece a click there removes; EXTEND: what it adds). `None`: the
+    /// whole object, as for any other command.
+    fn highlight(&self, _s: &Session, _h: cadcraft_doc::Handle, _cursor: Vec2) -> Option<Vec<EntityKind>> {
+        None
+    }
+    /// What the running command will change wherever the cursor is, highlighted in place of the
+    /// object under it (TRIM's Fence and Crossing: every piece the fence or the window will
+    /// remove), each with the handle of the object it is part of. `None`: nothing of the kind,
+    /// and the object under the cursor is highlighted as [`Interactive::highlight`] says.
+    fn highlight_all(&self, _s: &Session, _cursor: Vec2) -> Option<Vec<(cadcraft_doc::Handle, EntityKind)>> {
+        None
+    }
     /// The preview as existing objects under one transform, when it is that (MOVE, COPY,
     /// ROTATE, SCALE). The UI then draws them from geometry uploaded once instead of rebuilding
     /// the transformed copies every frame; `None` falls back to [`Interactive::preview`].
@@ -338,10 +366,37 @@ pub trait Interactive: Send {
     fn editing_mtext(&self) -> Option<cadcraft_doc::MText> {
         None
     }
+    /// The text the in-place editor edits: where, how, its current contents and what kind of
+    /// object holds it. By default the new multiline text of [`Interactive::editing_mtext`].
+    fn text_editor(&self) -> Option<TextEditor> {
+        self.editing_mtext().map(|mtext| TextEditor { mtext, kind: EditorKind::NewMText, key: String::new(), extents: None })
+    }
     /// What the drawing area shows in place of the drawing while the command runs (DVIEW draws
     /// only its preview set); `None` shows the drawing.
     fn display_only(&self, _s: &Session) -> Option<DisplayOnly> {
         None
+    }
+    /// The attribute values the command waits for, all at once, when the UI should ask for them
+    /// in the Edit Attributes dialog (INSERT with ATTDIA 1). Typed answers still work.
+    fn attribute_entry(&self) -> Option<AttribEntry> {
+        None
+    }
+    /// The live parameters of the running array (ARRAYRECT / ARRAYPOLAR), for the array window.
+    fn array_live(&self) -> Option<crate::ArrayLive> {
+        None
+    }
+    /// Replace the running array's live parameters, as the array window's fields change them.
+    fn set_array_live(&mut self, _s: &mut Session, _v: &crate::ArrayLive) -> Result<()> {
+        Err(crate::EngineError::Other("this command has no live array parameters".into()))
+    }
+    /// Put the command back at its Main option loop (the state eXit/Enter finishes from).
+    /// False when the command cannot commit yet (e.g. the polar centre is still unspecified).
+    fn array_set_main(&mut self) -> bool {
+        false
+    }
+    /// Ask the next canvas point to be the polar centre. False when the command has no centre.
+    fn array_pick_center(&mut self) -> bool {
+        false
     }
 }
 
@@ -354,6 +409,76 @@ pub struct DisplayOnly {
     /// Geometry that is not in the drawing (DVIEW's sample house, or an insert of the drawing's
     /// DVIEWBLOCK block), with its own properties.
     pub extra: Vec<cadcraft_doc::Entity>,
+}
+
+/// What the in-place text editor edits ([`Interactive::text_editor`]). The editor answers the
+/// command's text prompt with the new contents (`Input::Text`), or Enter to keep the old text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextEditor {
+    /// Where the box sits (insertion point, attachment, rotation), its width (0: grows with the
+    /// text), text height and style; `contents` is the text to start from.
+    pub mtext: cadcraft_doc::MText,
+    pub kind: EditorKind,
+    /// Which object is being edited: a new key means a new text to load.
+    pub key: String,
+    /// The drawn text's extents in drawing units, when known (one line of text): the box covers
+    /// them, whatever the justification.
+    pub extents: Option<cadcraft_geom::Bounds2>,
+}
+
+/// The kind of text the in-place editor edits.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EditorKind {
+    /// Multiline text being created (MTEXT).
+    NewMText,
+    /// Existing multiline text: an MTEXT, a multileader's text.
+    MText,
+    /// One line of plain text (TEXT, attribute definition): no formatting, Enter finishes.
+    Line,
+    /// A dimension's text: `<>` stands for the measured value, shown as `measured`.
+    Dimension { measured: String },
+}
+
+/// See [`Interactive::attribute_entry`]: the block being inserted and the attributes asked for,
+/// in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttribEntry {
+    pub block: String,
+    pub rows: Vec<AttribAsk>,
+    /// The drawing the command runs in ([`crate::DocState::uid`]) and its number in
+    /// [`Session::commands_started`], stamped by [`Session::attribute_entry`]: a dialog draft
+    /// belongs to one command, so a command started afterwards never takes it.
+    pub drawing: u64,
+    pub command: u64,
+}
+
+/// One attribute an INSERT asks for: its tag, prompt and default value; the value of a Verify
+/// one is asked again once every value is in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AttribAsk {
+    pub tag: String,
+    pub prompt: String,
+    pub default: String,
+    pub verify: bool,
+}
+
+impl AttribEntry {
+    /// An entry as the command builds it, before [`Session::attribute_entry`] stamps the drawing
+    /// and command number it belongs to.
+    pub(crate) fn idle(block: String, rows: Vec<AttribAsk>) -> Self {
+        AttribEntry { block, rows, drawing: 0, command: 0 }
+    }
+
+    /// The answers that give the attributes `values` (one per row, in order; a missing one is
+    /// the default) when typed in turn: every value, then each Verify attribute's again, as
+    /// INSERT asks them once the dialog has shown the values.
+    pub fn answers(&self, values: &[String]) -> Vec<String> {
+        let value = |i: usize| values.get(i).cloned().unwrap_or_else(|| self.rows.get(i).map(|r| r.default.clone()).unwrap_or_default());
+        let mut out: Vec<String> = (0..self.rows.len()).map(value).collect();
+        let verify: Vec<String> = self.rows.iter().enumerate().filter(|(_, r)| r.verify).map(|(i, _)| value(i)).collect();
+        out.extend(verify);
+        out
+    }
 }
 
 /// See [`Interactive::drag`].
