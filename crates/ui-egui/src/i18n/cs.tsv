@@ -1660,3 +1660,22 @@ menu	Modify	Modifikace
 	Zero suppression	Potlačení nul
 	{count} differences	Počet rozdílů: {count}
 	{property}: that value can't be used here.	{property}: tuto hodnotu zde nelze použít.
+	Rows	Řádky
+	Levels	Úrovně
+	Row spacing	Rozteč řádků
+	Level spacing	Rozteč úrovní
+	Row elevation	Převýšení řádku
+	Column spacing	Rozteč sloupců
+	Pick center	Vybrat střed
+	Items	Prvky
+	Angle between	Úhel mezi
+	Fill angle	Úhel výplně
+	Rotate items	Otočit prvky
+	Select objects first	Nejprve vyberte objekty
+	Check for updates when CADCraft starts	Kontrolovat aktualizace při spuštění CADCraftu
+	Turned off, CADCraft never offers an update on its own; Help ▸ Check for Updates… still looks.	Při vypnuté volbě CADCraft sám žádnou aktualizaci nenabízí; Nápověda ▸ Zkontrolovat aktualizace… ji přesto zkontroluje.
+	With no command running, a quick click repeats the last command or runs what was typed.	Když neběží žádný příkaz, krátké kliknutí zopakuje poslední příkaz nebo spustí to, co bylo zadáno.
+	Unnamed	Bez názvu
+	Don't Save	Neukládat
+	Save changes to {name}?	Uložit změny do {name}?
+	Your changes will be lost if you don't save them.	Pokud změny neuložíte, budou ztraceny.
