@@ -2265,3 +2265,18 @@ menu	Dimension	Размеры
 menu	Draw	Рисование
 menu	Modify	Модификация
 menu	View	Вид
+	Rows	Ряды
+	Levels	Уровни
+	Row spacing	Расстояние между рядами
+	Level spacing	Расстояние между уровнями
+	Row elevation	Приращение отметки ряда
+	Column spacing	Расстояние между столбцами
+	Pick center	Указать центр
+	Items	Элементы
+	Angle between	Угол между
+	Fill angle	Угол заполнения
+	Rotate items	Поворачивать элементы
+	Select objects first	Сначала выберите объекты
+	Check for updates when CADCraft starts	Проверять обновления при запуске CADCraft
+	Turned off, CADCraft never offers an update on its own; Help ▸ Check for Updates… still looks.	Если выключено, CADCraft сам никогда не предлагает обновление; Справка ▸ Проверить обновления… по-прежнему проверяет.
+	With no command running, a quick click repeats the last command or runs what was typed.	Если команда не выполняется, короткий щелчок повторяет последнюю команду или запускает введённый текст.
