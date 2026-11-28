@@ -43,8 +43,8 @@ conventions and an independent review pass; it has not yet been proofread by a n
 Russian has 2,274 catalog rows (counted 2026-11-28). The original catalog was contributed by
 @pechnikov2026-star; this update adds the remaining rows, Linux desktop, AppStream and MIME
 strings, and 15 later UI labels (the Array dialog, and the update and right-click option hints).
-Four `menu` entries are present. Wording corrections from @JaffarSk24 on #2296 are included.
-Native-speaker polish on the new rows is welcome.
+Four `menu` entries are present. Wording corrections from @JaffarSk24 on #2296 are included,
+and @JaffarSk24, a native speaker, has since proofread the added rows. The catalog writes е, not ё.
 
 
 Korean has **1,235 rows**: 1,229 ordinary labels, four contextual menu headings, and
