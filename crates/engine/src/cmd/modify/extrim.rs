@@ -465,12 +465,17 @@ fn midpoint(pts: &[Vec2]) -> Option<Vec2> {
     pts.last().copied()
 }
 
-/// The length of an object's drawn outline.
-/// Whether `e` has no length to speak of: shorter than f64 can tell apart where it is.
+/// Whether `e` has no length at all: every point of its outline the same f64 point.
 fn degenerate(d: &Drawing, e: &Entity, tol: f64) -> bool {
-    let b = entity_bounds(d, e, 0);
-    let size = [b.min.len(), b.max.len()].into_iter().filter(|v| v.is_finite()).fold(0.0, f64::max);
-    length(d, e, tol) <= 64.0 * f64::EPSILON * (1.0 + size)
+    length(d, e, tol) <= 0.0
+}
+
+/// The length of an object's drawn outline.
+/// Whether TRIM would pass over a cut at `st`'s end (within ON_CUT of its pick) and run on to the
+/// next one, taking more than `st`: such a stretch is left, by the trim and by its preview.
+fn too_short(st: &Stretch) -> bool {
+    let ends = st.parts.first().and_then(|p| p.first()).into_iter().chain(st.parts.last().and_then(|p| p.last()));
+    ends.into_iter().any(|e| e.dist(st.pick) <= 2.0 * ON_CUT)
 }
 
 fn length(d: &Drawing, e: &Entity, tol: f64) -> f64 {
@@ -515,8 +520,7 @@ fn trim_side(s: &mut Session, edge: &Edge, side: Side) -> Result<Value> {
         for st in stretches {
             // TRIM passes over a cut within ON_CUT of the pick and runs on to the next one, which
             // would take more than this stretch: a stretch that short is left, and said so.
-            let ends = st.parts.first().and_then(|p| p.first()).into_iter().chain(st.parts.last().and_then(|p| p.last()));
-            if ends.into_iter().any(|e| e.dist(st.pick) <= 2.0 * ON_CUT) {
+            if too_short(&st) {
                 if !uncut.contains(&h) {
                     uncut.push(h);
                 }
@@ -633,7 +637,7 @@ fn preview(d: &Drawing, space: &cadcraft_doc::Space, frozen: &[String], edge: &E
     let mut out = Vec::new();
     for (h, stretches) in plan.work {
         let Some(e) = d.entity(h) else { continue };
-        for part in stretches.into_iter().flat_map(|st| st.parts).filter(|p| p.len() >= 2) {
+        for part in stretches.into_iter().filter(|st| !too_short(st)).flat_map(|st| st.parts).filter(|p| p.len() >= 2) {
             let mut ent = Entity::new(Handle(0), lwpoly(part.into_iter().map(cadcraft_geom::PolyVertex::new).collect(), false));
             ent.common.color = Color::Index(1);
             ent.common.layer = e.common.layer.clone();
@@ -647,8 +651,9 @@ fn preview(d: &Drawing, space: &cadcraft_doc::Space, frozen: &[String], edge: &E
 /// with the parts that will go shown red as the cursor moves.
 pub(super) struct ExtrimM {
     edge: Option<Edge>,
-    /// The preview for each side (left, right), worked out once.
-    previews: RefCell<[Option<Vec<Entity>>; 2]>,
+    /// The preview for each side (left, right), worked out once for the layers the active
+    /// viewport freezes then: a VPLAYER or MSPACE run meanwhile changes what the trim leaves.
+    previews: RefCell<[Option<(Vec<String>, Vec<Entity>)>; 2]>,
 }
 
 impl ExtrimM {
@@ -725,14 +730,15 @@ impl Interactive for ExtrimM {
         let Some(edge) = &self.edge else { return Vec::new() };
         let Some(side) = edge.side(cursor) else { return Vec::new() };
         let slot = usize::from(side == Side::Right);
-        let cached = self.previews.borrow().get(slot).cloned().flatten();
+        let frozen = s.viewport_frozen();
+        let cached = self.previews.borrow().get(slot).cloned().flatten().filter(|(f, _)| f.as_slice() == frozen).map(|(_, v)| v);
         let mut v = match cached {
             Some(v) => v,
             None => {
                 let Ok(d) = s.doc() else { return Vec::new() };
-                let v = preview(d, &s.space(), s.viewport_frozen(), edge, side);
+                let v = preview(d, &s.space(), frozen, edge, side);
                 if let Some(c) = self.previews.borrow_mut().get_mut(slot) {
-                    *c = Some(v.clone());
+                    *c = Some((frozen.to_vec(), v.clone()));
                 }
                 v
             }

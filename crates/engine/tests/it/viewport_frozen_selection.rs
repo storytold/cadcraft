@@ -795,3 +795,19 @@ fn extrim_through_a_viewport_leaves_layers_frozen_there() {
         assert_eq!(edited(&s, hidden), hidden_trimmed, "frozen in this viewport: {frozen_here}");
     }
 }
+
+/// #3526 review: EXTRIM's preview follows a change of the frozen layers while it runs.
+#[test]
+fn extrims_preview_follows_the_frozen_layers_while_it_runs() {
+    let Sheet { mut s, b, .. } = sheet();
+    enter(&mut s, &b);
+    let edge = line(&mut s, [5.0, -5.0], [5.0, 5.0]);
+    s.set_selection(Vec::new());
+    s.start("extrim").unwrap();
+    s.input(cadcraft_engine::Input::Pick(vec![edge])).unwrap();
+    let side = Vec2::new(8.0, 1.0);
+    assert_eq!(s.preview(side).len(), 2, "both lines lose their right half");
+    s.execute("vplayer", &json!({ "handles": [b], "freeze": ["Hidden"] })).unwrap();
+    assert!(s.running.is_some(), "EXTRIM is still running");
+    assert_eq!(s.preview(side).len(), 1, "the line now frozen here is left, and not previewed");
+}

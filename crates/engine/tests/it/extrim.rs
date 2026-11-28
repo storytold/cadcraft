@@ -568,3 +568,47 @@ fn the_preview_cap_counts_drawn_parts_not_objects() {
         assert!(top_but(&s, &edge) <= 1e-6, "{k} teeth: {}", top_but(&s, &edge));
     }
 }
+
+#[test]
+fn a_short_piece_far_from_the_origin_stays_too() {
+    // #3526 review: the deletion test is no tolerance that grows with the distance from the
+    // origin. Near x = 1e9 a 1e-5 piece is a real piece.
+    let mut s = Session::new();
+    let edge = line(&mut s, [1e9, 0.0], [1e9 + 10.0, 0.0]);
+    line(&mut s, [1e9 + 5.0, -1e-5], [1e9 + 5.0, 5.0]);
+    let v = extrim(&mut s, &edge, [1e9 + 5.0, 3.0]);
+    assert_eq!(v["trimmed"], 1, "{v}");
+    let d = s.doc().unwrap();
+    let kept: Vec<f64> = d
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Line(l) if (l.a.x - (1e9 + 5.0)).abs() < 1e-6 => Some(l.a.xy().dist(l.b.xy())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!((kept[0] - 1e-5).abs() < 1e-9, "{kept:?}");
+}
+
+#[test]
+fn the_preview_leaves_out_a_stretch_the_trim_leaves() {
+    // #3526 review: the poke too short for TRIM to cut alone is not previewed as going.
+    let mut s = Session::new();
+    let edge = line(&mut s, [0.0, 0.0], [0.01, 0.0]);
+    let verts = json!([[0.003, -5.0], [0.003, 4e-7], [0.0031, -5.0], [0.0031, 5.0]]);
+    s.execute("pline", &json!({ "vertices": verts })).unwrap();
+    s.set_selection(Vec::new());
+    s.start("extrim").unwrap();
+    s.input(Input::Pick(vec![Handle::parse_hex(&edge).unwrap()])).unwrap();
+    let shown = s.preview(Vec2::new(0.005, 3.0));
+    let xs: Vec<f64> = shown
+        .iter()
+        .flat_map(|e| match &e.kind {
+            EntityKind::LwPolyline(p) => p.vertices.iter().map(|v| v.p.x).collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    assert!(!xs.is_empty(), "the rise is previewed");
+    assert!(xs.iter().all(|x| *x > 0.00305), "the poke is not: {xs:?}");
+}
