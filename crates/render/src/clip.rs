@@ -53,53 +53,105 @@ pub fn clip_infinite(base: Vec2, dir: Vec2, ray: bool, r: &Bounds2) -> Option<(V
     Some((base + dir * t0, base + dir * t1))
 }
 
+/// Most a clip may produce: points in all, and pieces (each one primitive). Clipping can cut one
+/// primitive into many pieces with more points than it had; a clip within a cap stops at it and
+/// says so, so it never builds more than the list it goes into has room for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cap {
+    pub points: usize,
+    pub pieces: usize,
+}
+
+impl Cap {
+    /// No cap.
+    pub const NONE: Cap = Cap { points: usize::MAX, pieces: usize::MAX };
+}
+
+/// The pieces of a clipped polyline, built up to a [`Cap`].
+struct Pieces {
+    out: Vec<Vec<Vec2>>,
+    cur: Vec<Vec2>,
+    /// The points in `out` and `cur`.
+    points: usize,
+    cap: Cap,
+    /// Whether the cap stopped the pieces.
+    cut: bool,
+}
+
+impl Pieces {
+    fn new(cap: Cap) -> Pieces {
+        Pieces { out: Vec::new(), cur: Vec::new(), points: 0, cap, cut: false }
+    }
+    /// End the current piece: kept when it has two points or more and the cap has room for it. (A
+    /// piece has fewer only once the cap refused a point, and then nothing more is added.)
+    fn end(&mut self) {
+        let cur = std::mem::take(&mut self.cur);
+        if cur.len() >= 2 {
+            if self.out.len() < self.cap.pieces {
+                self.out.push(cur);
+            } else {
+                self.cut = true;
+            }
+        }
+    }
+    /// Add `p` to the current piece, unless the cap has no room for it (the pieces are then cut).
+    fn point(&mut self, p: Vec2) {
+        if self.points >= self.cap.points {
+            self.cut = true;
+        } else {
+            self.points += 1;
+            self.cur.push(p);
+        }
+    }
+    /// Add the segment `p`→`q`: to the current piece when it starts where that one ends, else as
+    /// a new piece.
+    fn segment(&mut self, p: Vec2, q: Vec2) {
+        if !self.cur.last().is_some_and(|l| l.near(p, 1e-12)) {
+            self.end();
+            self.point(p);
+        }
+        self.point(q);
+    }
+    /// The pieces, and whether they are all there (the cap did not stop them). Cut pieces are a
+    /// prefix: the last one may end early.
+    fn finish(mut self) -> (Vec<Vec<Vec2>>, bool) {
+        self.end();
+        (self.out, !self.cut)
+    }
+}
+
 /// Clip a polyline to `r`; returns the visible pieces (each with at least two points).
 pub fn clip_polyline(pts: &[Vec2], r: &Bounds2) -> Vec<Vec<Vec2>> {
-    let mut out: Vec<Vec<Vec2>> = Vec::new();
+    clip_polyline_within(pts, r, Cap::NONE).0
+}
+
+/// [`clip_polyline`] within `cap`; false with the pieces when the cap stopped them.
+pub fn clip_polyline_within(pts: &[Vec2], r: &Bounds2, cap: Cap) -> (Vec<Vec<Vec2>>, bool) {
     if r.is_empty() {
-        return out;
+        return (Vec::new(), true);
     }
     // Fast path: everything inside.
-    if pts.iter().all(|p| r.contains(*p)) {
-        if pts.len() >= 2 {
-            out.push(pts.to_vec());
-        }
-        return out;
+    if pts.len() <= cap.points && cap.pieces > 0 && pts.iter().all(|p| r.contains(*p)) {
+        return (if pts.len() >= 2 { vec![pts.to_vec()] } else { Vec::new() }, true);
     }
-    let mut cur: Vec<Vec2> = Vec::new();
+    let mut out = Pieces::new(cap);
     for w in pts.windows(2) {
+        if out.cut {
+            break;
+        }
         let (Some(a), Some(b)) = (w.first(), w.get(1)) else { continue };
         match clip_segment(*a, *b, r) {
             Some((p, q)) => {
-                let joined = cur.last().is_some_and(|l| l.near(p, 1e-12));
-                if !joined {
-                    if cur.len() >= 2 {
-                        out.push(std::mem::take(&mut cur));
-                    }
-                    cur.clear();
-                    cur.push(p);
-                }
-                cur.push(q);
+                out.segment(p, q);
                 // Leaving the rectangle ends the piece.
                 if !q.near(*b, 1e-12) {
-                    if cur.len() >= 2 {
-                        out.push(std::mem::take(&mut cur));
-                    }
-                    cur.clear();
+                    out.end();
                 }
             }
-            None => {
-                if cur.len() >= 2 {
-                    out.push(std::mem::take(&mut cur));
-                }
-                cur.clear();
-            }
+            None => out.end(),
         }
     }
-    if cur.len() >= 2 {
-        out.push(cur);
-    }
-    out
+    out.finish()
 }
 
 /// Clip a convex polygon to `r` (Sutherland–Hodgman).
@@ -149,22 +201,38 @@ pub fn clip_polygon(poly: &[Vec2], r: &Bounds2) -> Vec<Vec2> {
 
 /// Clip a triangle list (three vertices per triangle) to `r`, re-triangulating as fans.
 pub fn clip_triangles(tris: &[Vec2], r: &Bounds2) -> Vec<Vec2> {
+    clip_triangles_within(tris, r, usize::MAX).0
+}
+
+/// [`clip_triangles`] up to `max` points; false with the triangles that fit when it stopped there.
+pub fn clip_triangles_within(tris: &[Vec2], r: &Bounds2, max: usize) -> (Vec<Vec2>, bool) {
     let mut out = Vec::new();
     for t in tris.as_chunks::<3>().0 {
-        if t.iter().all(|p| r.contains(*p)) {
-            out.extend_from_slice(t);
-            continue;
-        }
-        let poly = clip_polygon(t, r);
-        if let Some(first) = poly.first().copied() {
-            for w in poly.get(1..).unwrap_or(&[]).windows(2) {
-                if let (Some(b), Some(c)) = (w.first(), w.get(1)) {
-                    out.extend_from_slice(&[first, *b, *c]);
-                }
-            }
+        let fits = if t.iter().all(|p| r.contains(*p)) { push_triangle(&mut out, *t, max) } else { push_fan(&mut out, &clip_polygon(t, r), max) };
+        if !fits {
+            return (out, false);
         }
     }
-    out
+    (out, true)
+}
+
+/// Append triangle `t` to `out` when that keeps it within `max` points.
+fn push_triangle(out: &mut Vec<Vec2>, t: [Vec2; 3], max: usize) -> bool {
+    if out.len().saturating_add(3) > max {
+        return false;
+    }
+    out.extend_from_slice(&t);
+    true
+}
+
+/// Append the convex polygon `poly` to `out` as a fan of triangles, while they fit within `max`
+/// points; false at the first that doesn't.
+fn push_fan(out: &mut Vec<Vec2>, poly: &[Vec2], max: usize) -> bool {
+    let Some(first) = poly.first().copied() else { return true };
+    poly.get(1..).unwrap_or(&[]).windows(2).all(|w| match (w.first(), w.get(1)) {
+        (Some(b), Some(c)) => push_triangle(out, [first, *b, *c], max),
+        _ => true,
+    })
 }
 
 /// Most vertices a clip boundary keeps (denser outlines are thinned; hostile files).
@@ -355,34 +423,34 @@ impl PolyClip {
     }
     /// Clip a polyline; returns the visible pieces (each with at least two points).
     pub fn clip_polyline(&self, pts: &[Vec2]) -> Vec<Vec<Vec2>> {
-        let mut out: Vec<Vec<Vec2>> = Vec::new();
-        let mut cur: Vec<Vec2> = Vec::new();
+        self.clip_polyline_within(pts, Cap::NONE).0
+    }
+    /// [`PolyClip::clip_polyline`] within `cap`; false with the pieces when the cap stopped them.
+    /// A segment can cross the outline at each of its edges, so the pieces can have far more
+    /// points than the polyline.
+    pub fn clip_polyline_within(&self, pts: &[Vec2], cap: Cap) -> (Vec<Vec<Vec2>>, bool) {
+        self.cut_polyline(pts, cap, PolyClip::clip_segment)
+    }
+    /// The pieces of polyline `pts` that `segment` keeps of each of its segments, joined where
+    /// they meet, within `cap`.
+    fn cut_polyline(&self, pts: &[Vec2], cap: Cap, segment: fn(&PolyClip, Vec2, Vec2, &mut Vec<(Vec2, Vec2)>)) -> (Vec<Vec<Vec2>>, bool) {
+        let mut out = Pieces::new(cap);
         let mut pieces = Vec::new();
         for w in pts.windows(2) {
+            if out.cut {
+                break;
+            }
             let (Some(a), Some(b)) = (w.first(), w.get(1)) else { continue };
             pieces.clear();
-            self.clip_segment(*a, *b, &mut pieces);
+            segment(self, *a, *b, &mut pieces);
             if pieces.is_empty() {
-                if cur.len() >= 2 {
-                    out.push(std::mem::take(&mut cur));
-                }
-                cur.clear();
+                out.end();
             }
             for (p, q) in pieces.drain(..) {
-                if !cur.last().is_some_and(|l| l.near(p, 1e-12)) {
-                    if cur.len() >= 2 {
-                        out.push(std::mem::take(&mut cur));
-                    }
-                    cur.clear();
-                    cur.push(p);
-                }
-                cur.push(q);
+                out.segment(p, q);
             }
         }
-        if cur.len() >= 2 {
-            out.push(cur);
-        }
-        out
+        out.finish()
     }
     /// Clip an infinite line (or a ray when `ray`) to the region.
     pub fn clip_infinite(&self, base: Vec2, dir: Vec2, ray: bool) -> Vec<Vec<Vec2>> {
@@ -393,6 +461,11 @@ impl PolyClip {
     }
     /// Clip a triangle list (three vertices per triangle) to the region, re-triangulating as fans.
     pub fn clip_triangles(&self, tris: &[Vec2]) -> Vec<Vec2> {
+        self.clip_triangles_within(tris, usize::MAX).0
+    }
+    /// [`PolyClip::clip_triangles`] up to `max` points; false with the triangles that fit when it
+    /// stopped there (or past 6,000,000 points, for hostile files).
+    pub fn clip_triangles_within(&self, tris: &[Vec2], max: usize) -> (Vec<Vec2>, bool) {
         let mut out = Vec::new();
         for t in tris.as_chunks::<3>().0 {
             let tb = Bounds2::from_points(t.iter().copied());
@@ -401,27 +474,21 @@ impl PolyClip {
             }
             // Wholly inside: no outline edge crosses it.
             if t.iter().all(|p| self.contains(*p)) && (0..3).all(|i| self.crossings(t[i], t[(i + 1) % 3]).is_empty()) {
-                out.extend_from_slice(t);
+                if !push_triangle(&mut out, *t, max) {
+                    return (out, false);
+                }
                 continue;
             }
             for (c, cb) in &self.tris {
                 if !cb.intersects(&tb) {
                     continue;
                 }
-                let poly = clip_convex(t, c);
-                if let Some(first) = poly.first().copied() {
-                    for w in poly.get(1..).unwrap_or(&[]).windows(2) {
-                        if let (Some(b), Some(c)) = (w.first(), w.get(1)) {
-                            out.extend_from_slice(&[first, *b, *c]);
-                        }
-                    }
-                }
-                if out.len() > 6_000_000 {
-                    return out;
+                if !push_fan(&mut out, &clip_convex(t, c), max) || out.len() > 6_000_000 {
+                    return (out, false);
                 }
             }
         }
-        out
+        (out, true)
     }
 
     /// Clip a segment the other way round (an inverted XCLIP): the pieces outside the region.
@@ -444,34 +511,12 @@ impl PolyClip {
     }
     /// Clip a polyline to outside the region (an inverted XCLIP); the visible pieces.
     pub fn clip_polyline_outside(&self, pts: &[Vec2]) -> Vec<Vec<Vec2>> {
-        let mut out: Vec<Vec<Vec2>> = Vec::new();
-        let mut cur: Vec<Vec2> = Vec::new();
-        let mut pieces = Vec::new();
-        for w in pts.windows(2) {
-            let (Some(a), Some(b)) = (w.first(), w.get(1)) else { continue };
-            pieces.clear();
-            self.clip_segment_outside(*a, *b, &mut pieces);
-            if pieces.is_empty() {
-                if cur.len() >= 2 {
-                    out.push(std::mem::take(&mut cur));
-                }
-                cur.clear();
-            }
-            for (p, q) in pieces.drain(..) {
-                if !cur.last().is_some_and(|l| l.near(p, 1e-12)) {
-                    if cur.len() >= 2 {
-                        out.push(std::mem::take(&mut cur));
-                    }
-                    cur.clear();
-                    cur.push(p);
-                }
-                cur.push(q);
-            }
-        }
-        if cur.len() >= 2 {
-            out.push(cur);
-        }
-        out
+        self.clip_polyline_outside_within(pts, Cap::NONE).0
+    }
+    /// [`PolyClip::clip_polyline_outside`] within `cap`; false with the pieces when the cap
+    /// stopped them.
+    pub fn clip_polyline_outside_within(&self, pts: &[Vec2], cap: Cap) -> (Vec<Vec<Vec2>>, bool) {
+        self.cut_polyline(pts, cap, PolyClip::clip_segment_outside)
     }
     /// Clip an infinite line (or a ray) to outside the region: the line cut where it crosses.
     pub fn clip_infinite_outside(&self, base: Vec2, dir: Vec2, ray: bool) -> Vec<Vec<Vec2>> {
@@ -488,14 +533,19 @@ impl PolyClip {
     /// Fill triangles outside the region (an inverted XCLIP). A triangle wholly inside goes; one
     /// the outline crosses stays whole (fills are not cut against the outside).
     pub fn clip_triangles_outside(&self, tris: &[Vec2]) -> Vec<Vec2> {
+        self.clip_triangles_outside_within(tris, usize::MAX).0
+    }
+    /// [`PolyClip::clip_triangles_outside`] up to `max` points; false with the triangles that fit
+    /// when it stopped there.
+    pub fn clip_triangles_outside_within(&self, tris: &[Vec2], max: usize) -> (Vec<Vec2>, bool) {
         let mut out = Vec::new();
         for t in tris.as_chunks::<3>().0 {
             let inside = t.iter().all(|p| self.contains(*p)) && (0..3).all(|i| self.crossings(t[i], t[(i + 1) % 3]).is_empty());
-            if !inside {
-                out.extend_from_slice(t);
+            if !inside && !push_triangle(&mut out, *t, max) {
+                return (out, false);
             }
         }
-        out
+        (out, true)
     }
 }
 
@@ -601,6 +651,69 @@ mod tests {
         assert!(c.polygon().len() <= MAX_CLIP_POINTS);
         assert!(c.contains(Vec2::ZERO));
         assert!(c.clip_polyline(&[Vec2::new(f64::NAN, 0.0), Vec2::new(1.0, 1.0)]).is_empty());
+    }
+
+    #[test]
+    fn clips_stop_at_their_cap_and_say_so() {
+        // A zigzag across the rectangle's top edge: a piece for each dip below it.
+        let zig: Vec<Vec2> = (0..41).map(|i| Vec2::new(0.25 * f64::from(i), if i % 2 == 0 { 9.0 } else { 11.0 })).collect();
+        let all = clip_polyline(&zig, &r());
+        let n: usize = all.iter().map(Vec::len).sum();
+        assert!(all.len() > 10 && n > all.len() * 2, "{} pieces, {n} points", all.len());
+        assert_eq!(clip_polyline_within(&zig, &r(), Cap { points: n, pieces: all.len() }), (all.clone(), true));
+        // Cut by points: a prefix of the pieces, the last of which may end early.
+        let (cut, whole) = clip_polyline_within(&zig, &r(), Cap { points: n - 2, pieces: usize::MAX });
+        assert!(!whole && cut.iter().map(Vec::len).sum::<usize>() <= n - 2);
+        let last = cut.len() - 1;
+        assert!(cut[..last] == all[..last] && all[last].starts_with(&cut[last]), "{cut:?}");
+        // Cut by pieces.
+        assert_eq!(clip_polyline_within(&zig, &r(), Cap { points: usize::MAX, pieces: 3 }), (all[..3].to_vec(), false));
+        // Wholly inside but past the cap: not copied whole.
+        let inside = [Vec2::new(1.0, 1.0), Vec2::new(2.0, 1.0), Vec2::new(3.0, 1.0), Vec2::new(4.0, 1.0)];
+        assert_eq!(clip_polyline_within(&inside, &r(), Cap { points: 3, pieces: 1 }), (vec![inside[..3].to_vec()], false));
+
+        // A comb of 1,000 teeth: a line across it is cut into 1,000 pieces, so the pieces of a
+        // polyline can have about 1,000 times its points.
+        let teeth = 1000;
+        let mut comb = vec![Vec2::new(0.0, 0.0), Vec2::new(2.0 * f64::from(teeth) - 1.0, 0.0)];
+        for k in (0..teeth).rev() {
+            let x = 2.0 * f64::from(k);
+            comb.extend([Vec2::new(x + 1.0, 10.0), Vec2::new(x, 10.0)]);
+            if k > 0 {
+                comb.extend([Vec2::new(x, 1.0), Vec2::new(x - 1.0, 1.0)]);
+            }
+        }
+        let c = PolyClip::new(&comb).unwrap();
+        let line = [Vec2::new(-1.0, 5.0), Vec2::new(2.0 * f64::from(teeth), 5.0)];
+        assert_eq!(c.clip_polyline(&line).len(), 1000);
+        let (cut, whole) = c.clip_polyline_within(&line, Cap { points: 101, pieces: usize::MAX });
+        assert!(!whole && cut.len() == 50 && cut.iter().all(|p| p.len() == 2), "{}", cut.len());
+        assert_eq!(c.clip_polyline_within(&line, Cap { points: usize::MAX, pieces: 10 }).0.len(), 10);
+        // Outside it: the gaps between the teeth and both ends.
+        assert_eq!(c.clip_polyline_outside(&line).len(), 1001);
+        let (cut, whole) = c.clip_polyline_outside_within(&line, Cap { points: usize::MAX, pieces: 10 });
+        assert!(!whole && cut.len() == 10);
+
+        // Triangles over the rectangle's corner: each becomes a fan of three.
+        let corner = [Vec2::new(-0.5, -0.5), Vec2::new(1.5, 0.5), Vec2::new(0.5, 1.5)];
+        let tris: Vec<Vec2> = corner.iter().copied().cycle().take(300).collect();
+        let all = clip_triangles(&tris, &r());
+        assert_eq!(all.len(), 900);
+        assert_eq!(clip_triangles_within(&tris, &r(), 900), (all.clone(), true));
+        assert_eq!(clip_triangles_within(&tris, &r(), 100), (all[..99].to_vec(), false));
+        let c = notched();
+        let all = c.clip_triangles(&tris);
+        let (cut, whole) = c.clip_triangles_within(&tris, 30);
+        assert!(!whole && cut.len() == 30 && all.len() > 30 && all.starts_with(&cut), "{} of {}", cut.len(), all.len());
+        assert_eq!(c.clip_triangles_within(&tris, all.len()), (all, true));
+        // Triangles wholly inside are kept whole, up to the cap too.
+        let inside: Vec<Vec2> = [Vec2::new(1.0, 1.0), Vec2::new(2.0, 1.0), Vec2::new(1.0, 2.0)].iter().copied().cycle().take(30).collect();
+        assert_eq!(c.clip_triangles_within(&inside, 10), (inside[..9].to_vec(), false));
+        assert_eq!(c.clip_triangles_within(&inside, 30), (inside.clone(), true));
+        // Outside the notched square, triangles away from it are kept whole.
+        let away: Vec<Vec2> = [Vec2::new(20.0, 20.0), Vec2::new(21.0, 20.0), Vec2::new(20.0, 21.0)].iter().copied().cycle().take(30).collect();
+        assert_eq!(c.clip_triangles_outside_within(&away, 10), (away[..9].to_vec(), false));
+        assert_eq!(c.clip_triangles_outside_within(&away, 30), (away.clone(), true));
     }
 
     #[test]

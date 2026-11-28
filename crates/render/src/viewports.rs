@@ -224,9 +224,10 @@ pub fn viewport_clip(d: &Drawing, handle: Handle, vp: &cadcraft_doc::Viewport) -
 }
 
 /// `list` clipped to `clip` (a clipped viewport's outline in the list's own units), for a list
-/// drawn inside a clipped viewport apart from its contents.
+/// drawn inside a clipped viewport apart from its contents. It says what `list` left out
+/// (`truncated`, `undashed`) and counts its block copies, as viewport contents do.
 pub fn clip_list(list: &DisplayList, clip: &clip::PolyClip) -> DisplayList {
-    let mut out = DisplayList::default();
+    let mut out = DisplayList { truncated: list.truncated, undashed: list.undashed, expanded: list.expanded, ..DisplayList::default() };
     append_clipped(&mut out, list, &Clip::Poly(clip), Limits::BUILD);
     out
 }
@@ -254,6 +255,21 @@ impl Limits {
         }
         ok
     }
+
+    /// The room `list` has left: what a clip appending to it may produce.
+    fn left(self, list: &DisplayList) -> clip::Cap {
+        let pieces = self.prims.saturating_sub(list.prims.len());
+        let points = if pieces == 0 { 0 } else { self.points.saturating_sub(list.verts.len().saturating_add(list.tris.len())) };
+        clip::Cap { points, pieces }
+    }
+}
+
+/// `whole`, marking `list` truncated when it is false (a clip stopped at the room `list` had).
+fn whole(list: &mut DisplayList, whole: bool) -> bool {
+    if !whole {
+        list.truncated = true;
+    }
+    whole
 }
 
 /// What viewport contents are clipped to.
@@ -311,16 +327,24 @@ pub(crate) fn append_clipped_keep(dst: &mut DisplayList, src: &DisplayList, clip
 
 /// Append primitive `p` of `src` to `dst`, clipped to `clip`, within `limits`; false when a piece
 /// did not fit (the pieces after it are not appended).
+///
+/// Lines and fills are clipped within the room `dst` has left, since a clip can make far more
+/// points than `p` has: the pieces, or the triangles, that fit are appended and the rest is left
+/// out, without building it first.
 fn clip_prim(dst: &mut DisplayList, src: &DisplayList, p: &DPrim, clip: &Clip, limits: Limits) -> bool {
     let pts = src.points(p);
-    let pieces = |dst: &mut DisplayList, cut: Vec<Vec<Vec2>>| cut.iter().all(|piece| push_raw(dst, p, Kind::Polyline, piece, limits));
+    let cap = limits.left(dst);
+    let pieces = |dst: &mut DisplayList, (cut, all): (Vec<Vec<Vec2>>, bool)| {
+        cut.iter().all(|piece| push_raw(dst, p, Kind::Polyline, piece, limits)) && whole(dst, all)
+    };
+    let fill = |dst: &mut DisplayList, (cut, all): (Vec<Vec2>, bool)| push_raw(dst, p, p.kind, &cut, limits) && whole(dst, all);
     match (p.kind, clip) {
-        (Kind::Polyline, Clip::Rect(rect)) => pieces(dst, clip::clip_polyline(pts, rect)),
-        (Kind::Polyline, Clip::Poly(c)) => pieces(dst, c.clip_polyline(pts)),
-        (Kind::Polyline, Clip::Outside(c)) => pieces(dst, c.clip_polyline_outside(pts)),
-        (Kind::Tris | Kind::Mask, Clip::Rect(rect)) => push_raw(dst, p, p.kind, &clip::clip_triangles(pts, rect), limits),
-        (Kind::Tris | Kind::Mask, Clip::Poly(c)) => push_raw(dst, p, p.kind, &c.clip_triangles(pts), limits),
-        (Kind::Tris | Kind::Mask, Clip::Outside(c)) => push_raw(dst, p, p.kind, &c.clip_triangles_outside(pts), limits),
+        (Kind::Polyline, Clip::Rect(rect)) => pieces(dst, clip::clip_polyline_within(pts, rect, cap)),
+        (Kind::Polyline, Clip::Poly(c)) => pieces(dst, c.clip_polyline_within(pts, cap)),
+        (Kind::Polyline, Clip::Outside(c)) => pieces(dst, c.clip_polyline_outside_within(pts, cap)),
+        (Kind::Tris | Kind::Mask, Clip::Rect(rect)) => fill(dst, clip::clip_triangles_within(pts, rect, cap.points)),
+        (Kind::Tris | Kind::Mask, Clip::Poly(c)) => fill(dst, c.clip_triangles_within(pts, cap.points)),
+        (Kind::Tris | Kind::Mask, Clip::Outside(c)) => fill(dst, c.clip_triangles_outside_within(pts, cap.points)),
         (Kind::Point, _) => {
             let inside = |q: Vec2| match clip {
                 Clip::Rect(rect) => rect.contains(q),
@@ -343,8 +367,9 @@ fn clip_prim(dst: &mut DisplayList, src: &DisplayList, p: &DPrim, clip: &Clip, l
                     Some((a, c)) => push_raw(dst, p, Kind::Polyline, &[a, c], limits),
                     None => true,
                 },
-                Clip::Poly(c) => pieces(dst, c.clip_infinite(*base, *dir, ray)),
-                Clip::Outside(c) => pieces(dst, c.clip_infinite_outside(*base, *dir, ray)),
+                // A line or ray has two points: its pieces are at most one per outline edge.
+                Clip::Poly(c) => pieces(dst, (c.clip_infinite(*base, *dir, ray), true)),
+                Clip::Outside(c) => pieces(dst, (c.clip_infinite_outside(*base, *dir, ray), true)),
             }
         }
     }

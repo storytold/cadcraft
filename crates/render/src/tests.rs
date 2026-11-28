@@ -1693,6 +1693,72 @@ fn pieces_cut_by_a_clip_stop_at_the_list_limits_and_say_so() {
     }
 }
 
+/// The zigzag drawn 0.2 wide: one primitive of triangles, seen through a viewport whose model
+/// window starts at y = 1, and a point after it on the layout.
+fn wide_zigzag_through_viewport() -> Drawing {
+    let mut d = Drawing::new_imperial();
+    let EntityKind::LwPolyline(mut wide) = zigzag() else { panic!("a polyline") };
+    wide.const_width = 0.2;
+    d.add(&Space::Model, Common::default(), EntityKind::LwPolyline(wide)).unwrap();
+    let paper = Space::Paper("Layout1".into());
+    d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(5.0, 4.0), 4.0, 4.0, Vec2::new(5.0, 5.0), 8.0, 2))).unwrap();
+    d.add(&paper, Common::default(), point_at(5.0)).unwrap();
+    d
+}
+
+#[test]
+fn fills_cut_by_a_clip_stop_at_the_list_limits_and_say_so() {
+    // Each triangle the window's edge crosses becomes a fan with more points. With room for part
+    // of the clipped fill, the triangles that fit are drawn up to the limit, the rest is not built,
+    // and the list says it was left out; the point after the viewport is not drawn either.
+    let d = wide_zigzag_through_viewport();
+    let paper = Space::Paper("Layout1".into());
+    let build =
+        |max_points| crate::pipeline::build_space_within(&d, &paper, &Options::default(), false, max_points, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS);
+    let full = build(MAX_DISPLAY_POINTS);
+    let fills = full.prims.iter().filter(|p| p.kind == Kind::Tris).count();
+    // The build charges the fill's points before it is clipped: fewer than the clip makes.
+    let charged =
+        crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS);
+    assert!(
+        !full.truncated && fills == 1 && full.tris.len() > charged.tris.len() + 100,
+        "{fills} fills, {} of {}",
+        full.tris.len(),
+        charged.tris.len()
+    );
+    // Limits the charge passes and the clipped fill does not fit.
+    for limit in [points(&full) - (full.tris.len() - charged.tris.len()) / 2, full.verts.len() + charged.tris.len()] {
+        let l = build(limit);
+        assert!(l.truncated && !l.tris.is_empty() && full.tris.starts_with(&l.tris), "{limit}: {}", l.tris.len());
+        // Whole triangles, up to the limit.
+        assert!(l.tris.len() % 3 == 0 && points(&l) <= limit && points(&l) + 3 > limit, "{limit}: {}", points(&l));
+        assert!(l.prims.iter().all(|p| p.kind != Kind::Point), "{limit}");
+    }
+    // Clipped into a list of its own (as a preview's clipped copy is, with no build to stop), the
+    // cut fill marks that list truncated too.
+    let mut list = DisplayList::default();
+    let window = crate::viewports::Clip::Rect(Bounds2::new(Vec2::new(1.0, 1.0), Vec2::new(9.0, 9.0)));
+    let fits = crate::viewports::append_clipped(&mut list, &charged, &window, crate::viewports::Limits { points: 300, prims: 10 });
+    assert!(!fits && list.truncated && list.tris.len() == 300, "{}", list.tris.len());
+}
+
+#[test]
+fn a_clipped_preview_keeps_what_its_list_left_out() {
+    // A point, then a zigzag the point budget leaves out: the list says so, and so does its copy
+    // clipped to a viewport's outline (the preview of a command inside a clipped viewport).
+    let mut d = Drawing::new_imperial();
+    d.add(&Space::Model, Common::default(), point_at(5.0)).unwrap();
+    d.add(&Space::Model, Common::default(), zigzag()).unwrap();
+    let mut l = crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, 100, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS);
+    assert!(l.truncated && l.prims.len() == 1, "{} prims", l.prims.len());
+    (l.undashed, l.expanded) = (2, 3);
+    let square = [Vec2::new(-100.0, -100.0), Vec2::new(100.0, -100.0), Vec2::new(100.0, 100.0), Vec2::new(-100.0, 100.0)];
+    let c = crate::clip_list(&l, &crate::clip::PolyClip::new(&square).unwrap());
+    assert_eq!(c.prims.len(), 1);
+    assert!(c.truncated);
+    assert_eq!((c.undashed, c.expanded), (2, 3));
+}
+
 /// A block reference clipped (XCLIP, frame off) to a large rectangle, of block "Z" holding `kind`.
 fn xclipped_ref(d: &mut Drawing, kind: EntityKind, at: Vec3) -> EntityKind {
     if d.block("Z").is_none() {
