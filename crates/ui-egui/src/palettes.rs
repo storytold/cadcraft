@@ -375,6 +375,9 @@ pub fn right_palettes(app: &mut CadApp, ui: &mut egui::Ui) {
     });
 }
 
+/// Tallest a drop-down list of layers (or linetypes) grows before it scrolls.
+const LAYER_MENU_HEIGHT: f32 = 300.0;
+
 pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
     section_header(ui, "Layers");
@@ -436,25 +439,32 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
             p.text(pos2(x + 20.0, rect.center().y), egui::Align2::LEFT_CENTER, name, crate::theme::body(), t.text);
         }
         icons::paint(p, Rect::from_center_size(pos2(rect.right() - 12.0, rect.center().y), vec2(12.0, 12.0)), Icon::ChevronDown, false);
+        // The combo shows the current layer's name, so that is its name for screen readers too.
+        if let Some((name, ..)) = &cur_info {
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, name));
+        }
         egui::Popup::from_toggle_button_response(&resp).width(w).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-            for (name, on, frozen, locked, color) in &layers {
-                ui.horizontal(|ui| {
-                    if icons::button(ui, if *on { Icon::Bulb } else { Icon::BulbOff }, 18.0, "On/Off", false).clicked() {
-                        toggle = Some((name.clone(), "on", !*on));
-                    }
-                    if icons::button(ui, if *frozen { Icon::Snowflake } else { Icon::Sun }, 18.0, "Freeze/Thaw", false).clicked() {
-                        toggle = Some((name.clone(), "frozen", !*frozen));
-                    }
-                    if icons::button(ui, if *locked { Icon::Lock } else { Icon::Unlock }, 18.0, "Lock/Unlock", false).clicked() {
-                        toggle = Some((name.clone(), "locked", !*locked));
-                    }
-                    let (sr, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                    swatch(ui.painter(), sr, *color);
-                    if ui.selectable_label(name.eq_ignore_ascii_case(&cur), name).clicked() {
-                        set_current = Some(name.clone());
-                    }
-                });
-            }
+            // Scrolls, so layers past the bottom of the screen can still be reached (#3400).
+            egui::ScrollArea::vertical().id_salt("layers_current_menu").max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
+                for (name, on, frozen, locked, color) in &layers {
+                    ui.horizontal(|ui| {
+                        if icons::button(ui, if *on { Icon::Bulb } else { Icon::BulbOff }, 18.0, "On/Off", false).clicked() {
+                            toggle = Some((name.clone(), "on", !*on));
+                        }
+                        if icons::button(ui, if *frozen { Icon::Snowflake } else { Icon::Sun }, 18.0, "Freeze/Thaw", false).clicked() {
+                            toggle = Some((name.clone(), "frozen", !*frozen));
+                        }
+                        if icons::button(ui, if *locked { Icon::Lock } else { Icon::Unlock }, 18.0, "Lock/Unlock", false).clicked() {
+                            toggle = Some((name.clone(), "locked", !*locked));
+                        }
+                        let (sr, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                        swatch(ui.painter(), sr, *color);
+                        if ui.selectable_label(name.eq_ignore_ascii_case(&cur), name).clicked() {
+                            set_current = Some(name.clone());
+                        }
+                    });
+                }
+            });
         });
     });
     ui.add_space(4.0);
@@ -599,12 +609,15 @@ fn pick_menu(ui: &mut egui::Ui, current: &str, items: impl IntoIterator<Item = S
     let shown = |s: &str| if ["ByLayer", "ByBlock"].contains(&s) { crate::i18n::t(s).to_string() } else { s.to_string() };
     let mut out = None;
     ui.menu_button(shown(current), |ui| {
-        for it in items {
-            if ui.button(shown(&it)).clicked() {
-                out = Some(it);
-                ui.close();
+        // A drawing can have more layers or linetypes than fit on the screen (#3400).
+        egui::ScrollArea::vertical().max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
+            for it in items {
+                if ui.button(shown(&it)).clicked() {
+                    out = Some(it);
+                    ui.close();
+                }
             }
-        }
+        });
     });
     out
 }
@@ -1021,7 +1034,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
     });
     prop_row(ui, "Layer", |ui| {
         ui.menu_button(layer.clone(), |ui| {
-            egui::ScrollArea::vertical().id_salt("properties_layer_menu").max_height(300.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("properties_layer_menu").max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
                 for l in &layers {
                     if ui.button(l).clicked() {
                         set = Some(json!({ "handles": ids, "layer": l }));
