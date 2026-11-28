@@ -4071,6 +4071,9 @@ fn svg_rounded_rect_percentage_radii() {
     let mm_page = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="10mm">"#;
     assert_eq!(outline(&read_rect(mm_page, "rx=\"5%\"")).1, 0);
     assert_eq!(outline(&read_rect(mm_page, "rx=\"5%\"")).0.len(), 4);
+    // Those square corners are named in a read note.
+    let notes = read_rect(mm_page, "rx=\"5%\"").read_notes;
+    assert!(notes.iter().any(|n| n.contains("percentage corner radius")), "{notes:?}");
 }
 
 /// Elliptical corners (`rx` ≠ `ry`), and circular ones under a non-uniform transform, aren't
@@ -4434,6 +4437,26 @@ fn svg_too_large_shapes_are_noted_apart_from_unread_content() {
             "SVG: 1 shape was left out as invalid: its coordinates or size are too large to represent"
         ]
     );
+}
+
+/// A path's elliptical arc (`rx` ≠ `ry`) isn't a circular arc even when the transform keeps
+/// circles circular: it is traced on its ellipse, inside the same closed outline as the rest of
+/// the path.
+#[test]
+fn svg_path_elliptical_arc_is_traced_within_its_closed_outline() {
+    let svg = format!("{SVG_PAGE}<path d=\"M1 5 L5 5 A2 1 0 0 0 5 7 L1 7 Z\"/></svg>");
+    let d = read(svg.as_bytes(), "arc.svg").unwrap();
+    assert_eq!(kinds(&d), ["Polyline"]);
+    let (p, mids) = polyline_and_arc_midpoints(&d);
+    assert!(p.closed && mids.is_empty() && p.vertices.len() > 4, "{p:?}");
+    // The page flips Y (y' = 10 - y). Each traced vertex is on the arc's ellipse
+    // ((x-5)/2)² + (y-4)² = 1, or on a straight side.
+    for v in &p.vertices {
+        let (x, y) = (v.p.x, v.p.y);
+        let on_ellipse = (((x - 5.0) / 2.0).powi(2) + (y - 4.0).powi(2) - 1.0).abs() < 1e-6;
+        let on_side = (x - 1.0).abs() < 1e-9 || (y - 5.0).abs() < 1e-9 || (y - 3.0).abs() < 1e-9;
+        assert!(on_ellipse || on_side, "{:?} is off the path", v.p);
+    }
 }
 
 #[test]
