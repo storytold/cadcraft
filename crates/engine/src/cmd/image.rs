@@ -455,7 +455,8 @@ fn pixels(s: &Session, p: &Value, path: &str) -> Result<Arc<Raster>> {
 }
 
 fn run_image(s: &mut Session, p: &Value) -> Result<Value> {
-    if p.get("option").is_some_and(|o| !o.is_null()) {
+    // `names` alone is a filtered listing, so it goes through the options too.
+    if ["option", "names"].iter().any(|k| p.get(k).is_some_and(|o| !o.is_null())) {
         return refs::run(s, p, "image");
     }
     let host = s.state()?.path.clone();

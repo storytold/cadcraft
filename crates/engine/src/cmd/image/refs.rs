@@ -56,7 +56,7 @@ fn dispatch(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             let found = resolve(&definitions(s.doc()?), &pats, cmd)?;
             let files: Vec<String> = found.iter().map(|(_, f)| f.clone()).collect();
             load(s, &files, true)?;
-            report(s, &found)
+            report(s, &files)
         }
         "path" | "p" => {
             let path = str_param(p, "path").map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad(cmd, "`path` is required"))?.to_string();
@@ -78,8 +78,8 @@ fn dispatch(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             });
             drop_unused(d, &old);
             load(s, std::slice::from_ref(&path), false)?;
-            let moved: Vec<(String, String)> = found.iter().map(|(n, _)| (n.clone(), path.clone())).collect();
-            report(s, &moved)
+            // The new file may already be another definition's, which then names the row.
+            report(s, std::slice::from_ref(&path))
         }
         "detach" | "d" => {
             let pats = patterns(p, cmd)?.ok_or_else(|| bad(cmd, "`names` is required"))?;
@@ -203,13 +203,12 @@ fn load(s: &mut Session, files: &[String], again: bool) -> Result<()> {
     Ok(())
 }
 
-/// The listing rows (as IMAGE lists them) of the definitions `found` (name, file), echoed.
-fn report(s: &mut Session, found: &[(String, String)]) -> Result<Value> {
+/// The listing rows (as IMAGE lists them) of the definitions of `files`, echoed. A definition is
+/// one file, so its file picks its row whatever name the listing gives it.
+fn report(s: &mut Session, files: &[String]) -> Result<Value> {
     let all = run_image(s, &json!({}))?;
-    let rows: Vec<Value> = all["images"]
-        .as_array()
-        .map(|a| a.iter().filter(|r| found.iter().any(|(n, f)| r["name"] == json!(n) && r["path"] == json!(f))).cloned().collect())
-        .unwrap_or_default();
+    let rows: Vec<Value> =
+        all["images"].as_array().map(|a| a.iter().filter(|r| files.iter().any(|f| r["path"] == json!(f))).cloned().collect()).unwrap_or_default();
     for r in &rows {
         let f = |k: &str| r[k].as_str().unwrap_or_default().to_string();
         s.echo(format!("Image \"{}\": {} ({})", f("name"), f("status"), f("path")));

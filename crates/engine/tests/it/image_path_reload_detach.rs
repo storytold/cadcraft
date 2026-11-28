@@ -210,3 +210,31 @@ fn reload_and_listing_leave_no_undo_step_and_the_saved_drawing_unmodified() {
     assert!(st.is_dirty());
     assert!(st.undo.len() > steps);
 }
+
+#[test]
+fn names_filter_the_listing_without_an_option() {
+    let dir = folder("names-list");
+    let mut s = session_in(&dir);
+    put(&mut s, "a.png", "a");
+    put(&mut s, "b.png", "b");
+    let names = |r: &Value| -> Vec<Value> { r["images"].as_array().unwrap().iter().map(|r| r["name"].clone()).collect() };
+    let bare = s.execute("image", &json!({ "names": "a" })).unwrap();
+    let asked = s.execute("image", &json!({ "option": "?", "names": "a" })).unwrap();
+    assert_eq!(names(&bare), names(&asked), "`names` alone lists as `?` with names does");
+    assert_eq!(names(&bare), vec![json!("a")]);
+    assert!(s.execute("image", &json!({ "names": "nope" })).is_err(), "and a name nothing has is refused");
+}
+
+#[test]
+fn path_onto_a_file_another_image_uses_reports_that_definition() {
+    let dir = folder("coalesce");
+    std::fs::write(dir.join("b.png"), png(4)).unwrap();
+    let mut s = session_in(&dir);
+    put(&mut s, "b.png", "b");
+    put(&mut s, "a.png", "a");
+    let r = s.execute("image", &json!({ "option": "path", "names": "a", "path": "b.png" })).unwrap();
+    let rows = r["images"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "the one definition both now share: {r}");
+    assert_eq!((rows[0]["path"].clone(), rows[0]["status"].clone()), (json!("b.png"), json!("Loaded")));
+    assert!(rows[0]["references"].as_u64().is_some_and(|n| n > 1), "it counts both images: {r}");
+}
