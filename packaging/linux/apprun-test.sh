@@ -21,9 +21,14 @@ chmod +x "$APPDIR/usr/bin/cadcraft"
 out="$(env -u APPDIR "$APPDIR/AppRun" drawing.dxf --control 7979)" || fail "app launch exited non-zero"
 [ "$out" = "stub: drawing.dxf --control 7979" ] || fail "app arguments not forwarded: $out"
 
-# 2. APPDIR from the AppImage runtime wins over the script's own location.
-out="$(env APPDIR="$APPDIR" "$APPDIR/AppRun" x)" || fail "launch with APPDIR set exited non-zero"
-[ "$out" = "stub: x" ] || fail "APPDIR launch: $out"
+# 2. APPDIR from the AppImage runtime wins over the script's own location: a different app stub
+# in a second directory is the one that runs.
+RUNTIME_APPDIR="$TMP/mounted"
+mkdir -p "$RUNTIME_APPDIR/usr/bin"
+printf '#!/bin/sh\necho "runtime stub: $*"\n' >"$RUNTIME_APPDIR/usr/bin/cadcraft"
+chmod +x "$RUNTIME_APPDIR/usr/bin/cadcraft"
+out="$(env APPDIR="$RUNTIME_APPDIR" "$APPDIR/AppRun" x)" || fail "launch with APPDIR set exited non-zero"
+[ "$out" = "runtime stub: x" ] || fail "runtime APPDIR ignored: $out"
 
 # 3. `cli <args>` runs cadcraft-cli with the remaining arguments.
 out="$(env -u APPDIR "$APPDIR/AppRun" cli mcp --connect 127.0.0.1:7979 2>&1)" && fail "cli ran without cadcraft-cli in the AppDir"
