@@ -288,6 +288,7 @@ fn mirroring_a_rotated_dimension_reflects_its_direction() {
             text_rotation: 0.0,
             user_text_pos: false,
             block: None,
+            insertion_point: Vec3::ZERO,
             overrides: Default::default(),
             assoc: vec![],
             marks,
