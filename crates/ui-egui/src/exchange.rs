@@ -88,6 +88,7 @@ pub fn pdf_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     egui::Window::new(crate::tl!("Import PDF")).id(egui::Id::unique("cc_pdf_import")).open(open).collapsible(false).resizable(false).show(
         ctx,
         |ui| {
+            crate::dialogs::disable_while_dialog(app, ui);
             ui.label(&name);
             ui.horizontal(|ui| {
                 let label = ui.label(crate::tl!("Page number"));
@@ -225,6 +226,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     };
     let (mut close, mut print) = (false, false);
     egui::Window::new("Plot Preview").open(open).collapsible(false).resizable(false).show(ctx, |ui| {
+        crate::dialogs::disable_while_dialog(app, ui);
         match &preview.shown {
             Ok((tex, info)) => {
                 ui.label(info);

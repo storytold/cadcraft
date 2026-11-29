@@ -62,6 +62,7 @@ pub fn authoring_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) 
         .pivot(egui::Align2::CENTER_CENTER)
         .default_pos(ctx.content_rect().center())
         .show(ctx, |ui| {
+            crate::dialogs::disable_while_dialog(app, ui);
             ui.set_max_width(420.0);
             ui.label(format!("{name} {}", crate::i18n::t("contains authoring elements. Open in Block Editor?")));
             ui.add_space(8.0);
@@ -178,6 +179,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         .pivot(egui::Align2::CENTER_CENTER)
         .default_pos(ctx.content_rect().center())
         .show(ctx, |ui| {
+            crate::dialogs::disable_while_dialog(app, ui);
             let name_label = ui.label(crate::tl!("Block to create or edit"));
             let edit = ui.add(egui::TextEdit::singleline(&mut app.bedit.name).desired_width(460.0)).labelled_by(name_label.id);
             if edit.changed() {
@@ -254,6 +256,7 @@ fn save_question(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         .pivot(egui::Align2::CENTER_CENTER)
         .default_pos(ctx.content_rect().center())
         .show(ctx, |ui| {
+            crate::dialogs::disable_while_dialog(app, ui);
             ui.set_max_width(420.0);
             ui.label(crate::tf!("Save changes to block \"{name}\"?", name = current));
             ui.add_space(8.0);

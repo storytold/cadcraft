@@ -40,6 +40,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
         .pivot(egui::Align2::CENTER_CENTER)
         .default_pos(center)
         .show(ctx, |ui| {
+            crate::dialogs::disable_while_dialog(app, ui);
             ui.set_width(WIDTH);
             ui.horizontal_wrapped(|ui| {
                 for (id, label) in TABS {
@@ -446,7 +447,7 @@ fn selection(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) 
         }
     });
     if effects {
-        visual_effects(ui.ctx(), st, &mut effects, changes);
+        visual_effects(app, ui.ctx(), st, &mut effects, changes);
     }
     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(VISUAL_EFFECTS), effects));
 }
@@ -461,7 +462,7 @@ fn heading(ui: &mut egui::Ui, text: &str) -> egui::Response {
 
 /// Visual Effect Settings: the selection area (window and crossing fills) and the objects the
 /// cursor never highlights (PREVIEWFILTER). Changes apply at once, as on the Options tabs.
-fn visual_effects(ctx: &egui::Context, st: &cadcraft_engine::Settings, open: &mut bool, changes: &mut Map<String, Value>) {
+fn visual_effects(app: &CadApp, ctx: &egui::Context, st: &cadcraft_engine::Settings, open: &mut bool, changes: &mut Map<String, Value>) {
     let mut close = false;
     egui::Window::new(crate::tl!("Visual Effect Settings"))
         .id(egui::Id::unique("cc_visual_effects"))
@@ -471,6 +472,7 @@ fn visual_effects(ctx: &egui::Context, st: &cadcraft_engine::Settings, open: &mu
         .pivot(egui::Align2::CENTER_CENTER)
         .default_pos(ctx.content_rect().center())
         .show(ctx, |ui| {
+            crate::dialogs::disable_while_dialog(app, ui);
             ui.columns(2, |cols| {
                 let [left, right] = cols else { return };
                 heading(left, crate::tl!("Selection Area Effect"));
@@ -576,7 +578,7 @@ fn preferences(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>
         right_click = true;
     }
     if right_click {
-        right_click_window(&app.options, ui.ctx(), &mut right_click, changes);
+        right_click_window(app, ui.ctx(), &app.options, &mut right_click, changes);
     }
     // The web build is always the latest: there is nothing to check for there.
     if !cfg!(target_arch = "wasm32") {
@@ -596,7 +598,7 @@ const RIGHT_CLICK: &str = "cc_options_right_click";
 /// Right-Click Customization (Options ▸ User Preferences): the time-sensitive right-click and its
 /// duration, and what a right-click does in Default, Edit and Command modes. Changes apply at
 /// once, as on the Options tabs.
-fn right_click_window(o: &super::UiOptions, ctx: &egui::Context, open: &mut bool, changes: &mut Map<String, Value>) {
+fn right_click_window(app: &CadApp, ctx: &egui::Context, o: &super::UiOptions, open: &mut bool, changes: &mut Map<String, Value>) {
     use super::{CommandClick, IdleClick};
     let mut close = false;
     egui::Window::new(crate::tl!("Right-Click Customization"))
@@ -607,6 +609,7 @@ fn right_click_window(o: &super::UiOptions, ctx: &egui::Context, open: &mut bool
         .pivot(egui::Align2::CENTER_CENTER)
         .default_pos(ctx.content_rect().center())
         .show(ctx, |ui| {
+            crate::dialogs::disable_while_dialog(app, ui);
             ui.set_width(460.0);
             let mut timed = o.time_sensitive_right_click;
             if ui.checkbox(&mut timed, crate::tl!("Turn on time-sensitive right-click")).changed() {

@@ -11,6 +11,20 @@ use crate::theme::Tokens;
 
 mod dcl;
 
+/// Draw the content of a floating window that can change the drawing, the selection or the
+/// session settings. While a DCL dialog owns the input it is disabled from this one rule, so no
+/// window can keep its own copy, and all of them work again when the form ends.
+pub(crate) fn disable_while_dialog(app: &CadApp, ui: &mut egui::Ui) {
+    disable_if(app.session.dialog_active(), ui);
+}
+
+/// The rule above, for a window whose closure cannot borrow the whole app (a field is borrowed).
+pub(crate) fn disable_if(modal: bool, ui: &mut egui::Ui) {
+    if modal {
+        ui.disable();
+    }
+}
+
 pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     crate::mtext_editor::show(app, ctx);
     crate::attentry::show(app, ctx);
@@ -32,7 +46,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         "aliasedit" => crate::aliasdlg::dialog(app, ctx, &mut open),
         "find" => crate::finddlg::dialog(app, ctx, &mut open),
         crate::keys::DIALOG => crate::keys::dialog(app, ctx, &mut open),
-        "about" => about(ctx, &mut open),
+        "about" => about(app, ctx, &mut open),
         "preview" => crate::exchange::dialog(app, ctx, &mut open),
         "pdfimport" => crate::exchange::pdf_dialog(app, ctx, &mut open),
         "commands" => commands(app, ctx, &mut open),
@@ -61,6 +75,7 @@ fn dsettings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     // screen; the window still takes the height of its contents when they fit.
     let window = window.min_height(ctx.content_rect().height());
     window.show(ctx, |ui| {
+        disable_while_dialog(app, ui);
         egui::ScrollArea::vertical().show(ui, |ui| {
             let s = &mut app.session.settings;
             ui.heading(crate::tl!("Snap and Grid"));
@@ -284,6 +299,7 @@ fn units(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     });
     let (mut apply, mut cancel) = (false, false);
     egui::Window::new("Drawing Units").open(open).resizable(false).collapsible(false).show(ctx, |ui| {
+        disable_while_dialog(app, ui);
         let [lu, lp, au, ap, ins] = &mut v;
         let types = |t: &[(i64, &str)]| t.iter().map(|(k, l)| (*k, l.to_string())).collect::<Vec<_>>();
         egui::Grid::new("units_grid").num_columns(2).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
@@ -337,7 +353,7 @@ fn units(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
 }
 
 /// About window with About, Contributors and Models tabs, version, licence and project links.
-fn about(ctx: &egui::Context, open: &mut bool) {
+fn about(app: &CadApp, ctx: &egui::Context, open: &mut bool) {
     let t = Tokens::get();
     let tab_id = egui::Id::unique("about_tab");
     egui::Window::new(crate::tl!("About CADCraft"))
@@ -346,6 +362,7 @@ fn about(ctx: &egui::Context, open: &mut bool) {
         .default_size(vec2(820.0, 420.0))
         .collapsible(false)
         .show(ctx, |ui| {
+            disable_while_dialog(app, ui);
             let mut tab = ui.data_mut(|d| d.get_temp::<u8>(tab_id)).unwrap_or(0);
             ui.horizontal(|ui| {
                 for (i, l) in ["About", "Contributors", "Models"].iter().enumerate() {
@@ -381,6 +398,7 @@ fn commands(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     egui::Window::new(crate::tl!("Command Reference")).id(egui::Id::unique("Command Reference")).open(open).default_size(vec2(640.0, 480.0)).show(
         ctx,
         |ui| {
+            disable_while_dialog(app, ui);
             let id = ui.scope_id().with("cmdfilter");
             let mut filter = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_default();
             ui.horizontal(|ui| {
@@ -419,6 +437,7 @@ fn commands(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
 /// Interface Language combo; selecting a language runs `ui.language` with its code.
 fn language(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     egui::Window::new(crate::tl!("Interface Language")).id(egui::Id::unique("interface_language")).open(open).resizable(false).show(ctx, |ui| {
+        disable_while_dialog(app, ui);
         egui::ComboBox::from_id_salt("interface_language_choice").selected_text(app.ui.interface_language.name()).show_ui(ui, |ui| {
             for preference in crate::i18n::Preference::for_picker() {
                 if ui.selectable_label(app.ui.interface_language == preference, preference.name()).clicked() {

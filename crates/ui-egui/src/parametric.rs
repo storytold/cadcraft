@@ -664,6 +664,7 @@ pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool)
         .default_size(vec2(560.0, 300.0))
         .resizable(true)
         .show(ctx, |ui| {
+            crate::dialogs::disable_while_dialog(app, ui);
             ui.horizontal(|ui| {
                 if ui.button(crate::tl!("ƒx  New User Parameter")).on_hover_text(crate::tl!("Creates a user parameter")).clicked() {
                     let mut n = 1;

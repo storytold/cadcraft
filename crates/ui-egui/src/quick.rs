@@ -84,6 +84,7 @@ pub fn qselect_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         .resizable(false)
         .default_width(380.0)
         .show(ctx, |ui| {
+            crate::dialogs::disable_while_dialog(app, ui);
             egui::Grid::new("qs_grid").num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
                 ui.label(crate::tl!("Apply to:"));
                 egui::ComboBox::from_id_salt("qs_apply")
@@ -310,6 +311,7 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
         .title_bar(true)
         .default_width(250.0)
         .show(ctx, |ui| {
+            crate::dialogs::disable_while_dialog(app, ui);
             egui::Grid::new("qp_grid").num_columns(2).spacing(vec2(10.0, 4.0)).min_col_width(80.0).show(ui, |ui| {
                 ui.label(RichText::new(crate::tl!("Color")).color(Tokens::get().text_dim));
                 let cur = color.unwrap_or(cadcraft_color::Color::ByLayer);

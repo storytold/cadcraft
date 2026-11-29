@@ -48,6 +48,21 @@ it runs. A routine that waits for input (`getpoint`, `pause`) lets the window wo
 Esc stops it with "Function cancelled", which `*error*` receives. A long loop runs a slice per
 frame, so the window stays live and Esc stops it too.
 
+### DCL dialogs
+
+`(load_dialog "name")` loads a DCL file under the same file-access rules as `load`. `new_dialog`
+prepares one definition, `start_dialog` shows it, and `action_tile`, `get_tile`, `set_tile` and
+`mode_tile` run its actions and read or change its tiles: mode 0 enables a tile, 1 disables it,
+and 2, 3 and 4 focus, select or highlight it. A tile the file declares `is_enabled = false;`
+starts disabled, as do its children, until `mode_tile` enables it.
+
+While a form is showing it owns the drawing input. Other app windows are drawn disabled, so
+they change neither the drawing, the selection nor the session settings, and they work again
+when the form ends. `ssget` still reads a selection a mode or a preselection gives it, but one
+that would ask the user to select objects fails with a catchable error — "ssget cannot ask for a
+selection while a DCL dialog is active" — instead of waiting for a selection the form cannot
+deliver.
+
 ## The language
 
 Integers are 32-bit and wrap as AutoLISP's do; any real makes arithmetic real. A whole number

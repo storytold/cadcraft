@@ -258,9 +258,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         .min_width(640.0)
         .resizable(true)
         .show(ctx, |ui| {
-            if modal {
-                ui.disable();
-            }
+            crate::dialogs::disable_while_dialog(app, ui);
             // ----- tool row -----
             ui.horizontal(|ui| {
                 if icons::button(ui, Icon::Plus, 24.0, "New Layer", false).clicked() {

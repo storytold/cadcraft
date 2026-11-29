@@ -284,6 +284,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         .resizable(true)
         .max_size(ctx.input(|i| i.viewport_rect()).size() - egui::vec2(16.0, 16.0))
         .show(ctx, |ui| {
+            crate::dialogs::disable_while_dialog(app, ui);
             // The parameter fields scroll; the error, hint and buttons stay outside.
             egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
                 let fields = ui.add_enabled_ui(!selecting, |ui| {

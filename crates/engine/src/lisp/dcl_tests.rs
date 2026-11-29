@@ -2652,6 +2652,94 @@ box : dialog {
         assert_eq!(image_lines(&s, "img"), vec![(1, 0, 15, 15, 0)]);
         assert_eq!(ok(&mut s, "(+ 1 2)"), "3");
     }
+
+    /// A dialog action cannot ask the user to select objects: `ssget` reports a catchable error
+    /// instead of leaving SELECT waiting for input the dialog will never deliver.
+    #[test]
+    fn dcl_dialog_refuses_an_ssget_that_would_ask_for_a_selection() {
+        let mut s = session();
+        let dir = TempDir::new("dialog-ssget");
+        let id = load_source(&mut s, &dir, "probe.dcl", &probe_source(0));
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        let code = format!(
+            "(progn (new_dialog \"probe\" {id}) \
+             (action_tile \"go\" \"(setq err (vl-catch-all-apply '(lambda () (ssget)) nil)) \
+               (if (vl-catch-all-error-p err) (setq msg (vl-catch-all-error-message err)) (setq got err)) \
+               (sssetfirst nil (ssget \\\"X\\\")) (setq pre (ssget))\") \
+             (setq st (start_dialog)))"
+        );
+        start_interactive(&mut s, &code);
+        assert_eq!(tile_event(&mut s, "go", 1).unwrap(), DialogEventOutcome::Applied);
+        assert!(s.dialog_active(), "the caught error leaves the form open");
+        assert!(!s.lisp_running() || s.dialog_waiting_for_tile(), "the form waits for the next tile");
+        assert!(s.running.is_none(), "no SELECT command starts");
+        assert!(s.lisp_prompt().is_none(), "no prompt is left waiting");
+        assert_eq!(shown(&s, "GOT"), "nil");
+        assert!(shown(&s, "MSG").to_ascii_lowercase().contains("dcl dialog"), "the error names the reason: {}", shown(&s, "MSG"));
+        assert!(shown(&s, "PRE").starts_with("<Selection set:"), "a preselection still answers ssget: {}", shown(&s, "PRE"));
+
+        assert_eq!(tile_event(&mut s, "accept", 1).unwrap(), DialogEventOutcome::Applied);
+        assert_eq!(shown(&s, "ST"), "1");
+        assert!(!s.dialog_active());
+        assert_eq!(ok(&mut s, "(+ 3 4)"), "7", "the engine stays usable");
+    }
+
+    /// `is_enabled = false` in the file is the tile's starting state: drawn and acting disabled,
+    /// inherited by children, and cleared by `mode_tile` mode 0.
+    #[test]
+    fn dcl_dialog_starts_a_tile_with_is_enabled_false_disabled() {
+        const DISABLED: &str = r#"disabled : dialog {
+  label = "Disabled";
+  : edit_box { key = "name"; value = "old"; is_enabled = false; }
+  : button { key = "go"; is_enabled = false; action = "(setq saw 1)"; }
+  : row {
+    key = "group";
+    is_enabled = false;
+    : button { key = "child"; action = "(setq child_saw 1)"; }
+  }
+  : button { key = "only"; action = "(mode_tile \"go\" 0) (mode_tile \"name\" 0)"; }
+  : button { key = "open"; action = "(mode_tile \"group\" 0)"; }
+  ok_cancel;
+}
+"#;
+        let mut s = session();
+        let dir = TempDir::new("dialog-is-enabled");
+        let id = load_source(&mut s, &dir, "disabled.dcl", DISABLED);
+        assert_eq!(ok(&mut s, &format!("(new_dialog \"disabled\" {id})")), "T");
+        for key in ["name", "go", "group", "child"] {
+            assert_eq!(s.dialog_tile_enabled(key), Some(false), "{key} starts disabled");
+        }
+        for key in ["only", "open", "accept", "cancel"] {
+            assert_eq!(s.dialog_tile_enabled(key), Some(true), "{key} starts enabled");
+        }
+        assert_eq!(ok(&mut s, "(mode_tile \"child\" 0)"), "nil");
+        assert_eq!(s.dialog_tile_enabled("child"), Some(false), "a disabled parent keeps its children disabled");
+
+        let code = format!("(progn (new_dialog \"disabled\" {id}) (setq st (start_dialog)))");
+        start_interactive(&mut s, &code);
+        assert_eq!(edit_event(&mut s, "name", Some("new"), None).unwrap(), DialogEventOutcome::Ignored);
+        assert_eq!(tile_value(&s, "name"), "old", "a disabled edit box takes no edit");
+        assert_eq!(tile_event(&mut s, "go", 1).unwrap(), DialogEventOutcome::Ignored);
+        assert_eq!(shown(&s, "SAW"), "nil", "a disabled button runs no action");
+        assert_eq!(tile_event(&mut s, "child", 1).unwrap(), DialogEventOutcome::Ignored);
+        assert_eq!(shown(&s, "CHILD_SAW"), "nil");
+
+        assert_eq!(tile_event(&mut s, "open", 1).unwrap(), DialogEventOutcome::Applied);
+        assert_eq!(s.dialog_tile_enabled("group"), Some(true));
+        assert_eq!(s.dialog_tile_enabled("child"), Some(true), "enabling the parent enables its children");
+        assert_eq!(tile_event(&mut s, "child", 1).unwrap(), DialogEventOutcome::Applied);
+        assert_eq!(shown(&s, "CHILD_SAW"), "1");
+
+        assert_eq!(tile_event(&mut s, "only", 1).unwrap(), DialogEventOutcome::Applied);
+        assert_eq!(s.dialog_tile_enabled("go"), Some(true), "mode 0 enables a tile the file disabled");
+        assert_eq!(s.dialog_tile_enabled("name"), Some(true));
+        assert_eq!(tile_event(&mut s, "go", 1).unwrap(), DialogEventOutcome::Applied);
+        assert_eq!(shown(&s, "SAW"), "1");
+        assert_eq!(edit_event(&mut s, "name", Some("new"), None).unwrap(), DialogEventOutcome::Applied);
+        assert_eq!(tile_value(&s, "name"), "new");
+        assert_eq!(tile_event(&mut s, "accept", 1).unwrap(), DialogEventOutcome::Applied);
+        assert_eq!(shown(&s, "ST"), "1");
+    }
 }
 
 #[cfg(target_arch = "wasm32")]

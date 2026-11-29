@@ -105,6 +105,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         .order(egui::Order::Foreground)
         .fixed_pos(pos2(x, y))
         .show(ctx, |ui| {
+            crate::dialogs::disable_while_dialog(app, ui);
             egui::Frame::NONE
                 .fill(t.panel)
                 .stroke(Stroke::new(1.0, t.accent))

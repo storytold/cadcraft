@@ -5,7 +5,7 @@ use cadcraft_engine::Session;
 use cadcraft_engine::lisp::{DialogControl, DialogEvent, DialogEventOutcome, DialogPrimitive};
 use egui::{Rect, Shape, vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::{Queryable, by};
+use egui_kittest::kittest::{NodeT, Queryable, by};
 use serde_json::json;
 
 use crate::control::{ControlRequest, Outcome};
@@ -59,6 +59,18 @@ grouped : dialog {
   : text { key = "message"; value = "Notice"; }
   cancel_button;
 }
+disabled_tiles : dialog {
+  label = "Disabled tiles";
+  : button { key = "off"; label = "Off"; is_enabled = false; action = "(done_dialog 7)"; }
+  : button { key = "on"; label = "On"; action = "(mode_tile \"off\" 0)"; }
+  : row {
+    key = "group";
+    is_enabled = false;
+    : button { key = "child"; label = "Child"; action = "(setq child 1)"; }
+  }
+  : button { key = "open"; label = "Open group"; action = "(mode_tile \"group\" 0)"; }
+  ok_cancel;
+}
 "#;
 
 struct Scratch {
@@ -107,6 +119,21 @@ fn harness_with_contents(app: CadApp, step_dt: f32, contents: fn(&mut CadApp, &m
             crate::control::begin_frame(&ctx);
             contents(app, ui);
             super::dcl(app, &ctx);
+        },
+        app,
+    );
+    h.run_steps(4);
+    h
+}
+
+/// The floating windows `dialogs::show` draws, for the modal guard they share.
+fn harness_dialogs(app: CadApp) -> Harness<'static, CadApp> {
+    let mut h = Harness::builder().with_size(vec2(1200.0, 800.0)).with_step_dt(0.25).build_ui_state(
+        move |ui, app: &mut CadApp| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            crate::control::begin_frame(&ctx);
+            crate::dialogs::show(app, &ctx);
         },
         app,
     );
@@ -1364,4 +1391,102 @@ fn native_dialog_draws_a_slide_refreshes_it_and_uses_both_exits() {
     assert_eq!(lisp(h.state(), "ST"), "0");
     assert_eq!(line_count(h.state()), 1);
     let _ = std::fs::remove_dir_all(&path);
+}
+
+#[test]
+fn native_dialog_draws_a_tile_with_is_enabled_false_disabled() {
+    let (_scratch, mut h) = start(r#"(new_dialog "disabled_tiles" id) (setq status (start_dialog))"#);
+    let off = element(&mut h, "Off", "button");
+    assert_eq!(off["enabled"], false, "a file-disabled tile starts disabled: {off}");
+    let child = element(&mut h, "Child", "button");
+    assert_eq!(child["enabled"], false, "a disabled parent disables its children: {child}");
+    h.get_by_label("Off").click();
+    h.run_steps(2);
+    assert!(h.state().session.dialog_active(), "a disabled button runs no action");
+    assert_eq!(lisp(h.state(), "STATUS"), "nil");
+
+    h.get_by_label("Open group").click();
+    h.run_steps(3);
+    assert_eq!(element(&mut h, "Child", "button")["enabled"], true, "mode_tile 0 enables a tile the file disabled");
+    h.get_by_label("Child").click();
+    h.run_steps(2);
+    assert_eq!(lisp(h.state(), "CHILD"), "1");
+
+    h.get_by_label("On").click();
+    h.run_steps(3);
+    assert_eq!(element(&mut h, "Off", "button")["enabled"], true);
+    h.get_by_label("Off").click();
+    h.run_steps(3);
+    assert_eq!(lisp(h.state(), "STATUS"), "7");
+    assert!(!h.state().session.dialog_active());
+}
+
+#[test]
+fn native_dialog_disables_drafting_settings_until_it_ends() {
+    let scratch = Scratch::new();
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.ui.dialog = Some("dsettings".into());
+    let code = format!("(progn (setq id (load_dialog \"{}\")) (new_dialog \"parts\" id) (setq st (start_dialog)))", scratch.dcl());
+    assert!(app.cmdline(&code).is_none());
+    assert!(app.session.dialog_active());
+    let before = app.session.settings.snapmode;
+    let mut h = harness_dialogs(app);
+
+    let snap = h.get_by_label("Snap On (F9)");
+    assert!(snap.accesskit_node().is_disabled(), "Drafting Settings is drawn disabled while the form waits");
+    snap.click();
+    h.run_steps(2);
+    assert_eq!(h.state().session.settings.snapmode, before, "the disabled window changes no session setting");
+
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(!h.state().session.dialog_active());
+    let snap = h.get_by_label("Snap On (F9)");
+    assert!(!snap.accesskit_node().is_disabled(), "the window works again when the form ends");
+    snap.click();
+    h.run_steps(2);
+    assert_ne!(h.state().session.settings.snapmode, before, "the checkbox changes the setting after the form");
+}
+
+#[test]
+fn native_dialog_disables_find_until_it_ends() {
+    let scratch = Scratch::new();
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.session.execute("text", &json!({ "at": [0.0, 0.0], "text": "needle", "height": 1.0 })).unwrap();
+    app.ui.dialog = Some("find".into());
+    let mut h = harness_dialogs(app);
+
+    let text_input = egui::accesskit::Role::TextInput;
+    h.get_all(by().role(text_input)).next().expect("the find field").click();
+    h.run_steps(2);
+    h.get_all(by().role(text_input)).next().expect("the find field").type_text("needle");
+    h.run_steps(2);
+    h.get_by_label("Find All").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.selection().len(), 1, "Find All selected its match: {:?}", h.state().session.log);
+    // FIND selects its matches; a click on a result row is the change this test watches.
+    h.state_mut().session.set_selection(Vec::new());
+    h.run_steps(2);
+    assert!(h.state().session.selection().is_empty());
+
+    let code = format!("(progn (setq id (load_dialog \"{}\")) (new_dialog \"parts\" id) (setq st (start_dialog)))", scratch.dcl());
+    assert!(h.state_mut().cmdline(&code).is_none());
+    h.run_steps(3);
+    assert!(h.state().session.dialog_active());
+
+    let label = egui::accesskit::Role::Label;
+    let row = h.get_all(by().role(label).label_contains("needle")).next().expect("a find result");
+    assert!(row.accesskit_node().is_disabled(), "Find is drawn disabled while the form waits");
+    row.click();
+    h.run_steps(3);
+    assert!(h.state().session.selection().is_empty(), "a result click changes nothing during the form");
+
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(!h.state().session.dialog_active());
+    let row = h.get_all(by().role(label).label_contains("needle")).next().expect("a find result");
+    assert!(!row.accesskit_node().is_disabled(), "the window works again when the form ends");
+    row.click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.selection().len(), 1, "the result click selects after the form");
 }

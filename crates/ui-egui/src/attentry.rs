@@ -88,6 +88,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
         .show(ctx, |ui| {
+            crate::dialogs::disable_while_dialog(app, ui);
             ui.horizontal(|ui| {
                 ui.label(crate::tl!("Block name:"));
                 ui.label(RichText::new(&entry.block).strong());

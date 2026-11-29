@@ -47,6 +47,7 @@ fn window(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let title = crate::tl!("Plot Style Manager");
     let Ok(d) = app.session.doc() else {
         egui::Window::new(title).open(open).collapsible(false).resizable(false).show(ctx, |ui| {
+            crate::dialogs::disable_while_dialog(app, ui);
             ui.label(crate::tl!("Open a drawing first."));
         });
         return None;
@@ -67,6 +68,7 @@ fn window(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let mut action: Action = None;
     let set = |table: &str, style: Value| Some(("stylesmanager", json!({ "action": "set", "name": table, "style": style })));
     egui::Window::new(title).id(egui::Id::unique("Plot Style Manager")).open(open).default_size(vec2(760.0, 460.0)).resizable(true).show(ctx, |ui| {
+        crate::dialogs::disable_while_dialog(app, ui);
         ui.horizontal(|ui| {
             ui.label(crate::tl!("Plot style table"));
             egui::ComboBox::from_id_salt("pstyle_table").selected_text(sel.as_str()).width(200.0).show_ui(ui, |ui| {

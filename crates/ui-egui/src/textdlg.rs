@@ -96,6 +96,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, spec: &str, open: &mut bool
         .resizable(true)
         .default_width(440.0)
         .show(ctx, |ui| {
+            crate::dialogs::disable_while_dialog(app, ui);
             let head = format!("{} · {}", crate::i18n::t(&st.kind), st.handle);
             ui.label(RichText::new(head).color(t.text_faint).small());
             let edit = if st.multiline { egui::TextEdit::multiline(&mut st.text).desired_rows(3) } else { egui::TextEdit::singleline(&mut st.text) };

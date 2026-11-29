@@ -365,6 +365,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         .collapsible(false)
         .default_size(vec2(600.0, 520.0))
         .show(ctx, |ui| {
+            crate::dialogs::disable_while_dialog(app, ui);
             ui.horizontal(|ui| {
                 ui.label(crate::tl!("Filter"));
                 ui.text_edit_singleline(&mut filter);

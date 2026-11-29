@@ -816,6 +816,12 @@ pub fn ssget(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
 
 /// `ssget` asking the user: the SELECT command collects the objects.
 fn interactive_ssget(ctx: &mut Ctx<'_>, filter: Option<Value>) -> Result<Flow, LispError> {
+    // A dialog owns the input: SELECT could never receive a selection, so say why instead of
+    // leaving the routine paused until Escape. During a callback the run's environment is held
+    // by the machine, so ask it rather than the session.
+    if ctx.env.dialog.active() || ctx.s.dialog_active() {
+        return Err(LispError::new("ssget cannot ask for a selection while a DCL dialog is active"));
+    }
     if ctx.s.running.is_some() {
         return Ok(Flow::Value(Value::Nil));
     }

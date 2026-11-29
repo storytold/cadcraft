@@ -52,6 +52,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
     let t = Tokens::get();
     let Ok(d) = app.session.doc() else {
         egui::Window::new("Block Attribute Manager").open(open).collapsible(false).resizable(false).show(ctx, |ui| {
+            crate::dialogs::disable_while_dialog(app, ui);
             ui.label("Open a drawing first.");
         });
         return None;
@@ -97,6 +98,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
         Some(("battman", p))
     };
     egui::Window::new("Block Attribute Manager").open(open).default_width(460.0).resizable(false).show(ctx, |ui| {
+        crate::dialogs::disable_while_dialog(app, ui);
         if blocks.is_empty() {
             ui.label("This drawing has no blocks with attributes.");
             return;

@@ -65,6 +65,9 @@ struct DialogNode {
     /// Rows of a keyless list or popup. A keyed control reads the live rows instead.
     rows: Arc<Vec<Arc<str>>>,
     multiple: bool,
+    /// The tile's state from the file. A keyed tile reads the `disabled` set instead, so
+    /// `mode_tile` can change it.
+    enabled: bool,
     children: Vec<DialogNode>,
 }
 
@@ -397,7 +400,11 @@ impl PreparedDialog {
     }
 
     fn node_enabled(&self, node: &DialogNode, parent_enabled: bool) -> bool {
-        parent_enabled && node.key.as_deref().is_none_or(|key| !self.disabled.contains(key))
+        let own = match node.key.as_deref() {
+            Some(key) => !self.disabled.contains(key),
+            None => node.enabled,
+        };
+        parent_enabled && own
     }
 
     pub(crate) fn take_requests(&mut self) -> Vec<DialogRequest> {
@@ -823,7 +830,7 @@ pub fn prepare(
         dcl_actions,
         overrides: HashMap::new(),
         override_bytes: 0,
-        disabled: HashSet::new(),
+        disabled: walk.disabled.into_iter().map(Cow::into_owned).collect(),
         requests: Vec::new(),
         extents,
         images: HashMap::new(),
@@ -843,6 +850,7 @@ struct TileValues<'a> {
     width: Option<&'a AttributeValue>,
     height: Option<&'a AttributeValue>,
     aspect: Option<&'a AttributeValue>,
+    enabled: Option<&'a AttributeValue>,
 }
 
 /// Documented key and child tiles of a standard exit button or cluster.
@@ -879,6 +887,7 @@ struct Kept<'a> {
     unkeyed_value: Option<&'a AttributeValue>,
     rows: Option<&'a str>,
     multiple: bool,
+    enabled: bool,
 }
 
 struct ListSpec<'a> {
@@ -899,6 +908,8 @@ struct Walk<'a> {
     retained_rows: usize,
     actions: HashMap<Cow<'a, str>, Cow<'a, str>>,
     action_bytes: usize,
+    /// Keys whose file says `is_enabled = false`.
+    disabled: HashSet<Cow<'a, str>>,
     steps_left: usize,
     tiles_left: usize,
     extents: HashMap<Cow<'a, str>, ImageExtent>,
@@ -921,6 +932,7 @@ impl<'a> Walk<'a> {
             retained_rows: 0,
             actions: HashMap::new(),
             action_bytes: 0,
+            disabled: HashSet::new(),
             steps_left: MAX_WALK_STEPS,
             tiles_left: MAX_EXPANDED_TILES,
             extents: HashMap::new(),
@@ -978,6 +990,7 @@ impl<'a> Walk<'a> {
             resolved.values.width = resolved.values.width.or(base.values.width);
             resolved.values.height = resolved.values.height.or(base.values.height);
             resolved.values.aspect = resolved.values.aspect.or(base.values.aspect);
+            resolved.values.enabled = resolved.values.enabled.or(base.values.enabled);
             if resolved.standard.key.is_none() {
                 resolved.standard.key = base.standard.key;
             }
@@ -1007,6 +1020,7 @@ impl<'a> Walk<'a> {
                 Element::Attribute { name, value, .. } if name == "width" => values.width = Some(value),
                 Element::Attribute { name, value, .. } if name == "height" => values.height = Some(value),
                 Element::Attribute { name, value, .. } if name == "aspect_ratio" => values.aspect = Some(value),
+                Element::Attribute { name, value, .. } if name == "is_enabled" => values.enabled = Some(value),
                 Element::Tile(_) => has_children = true,
                 _ => {}
             }
@@ -1101,11 +1115,15 @@ impl<'a> Walk<'a> {
             return None;
         }
         let value_bytes = if is_popup && value.is_none() { 1 } else { attribute_bytes(value, None)? };
+        let enabled = values.enabled.is_none_or(attribute_is_true);
+        // A file-disabled keyed tile keeps its key in the disabled set; that copy is retained text.
+        let disabled_bytes = if enabled || !keyed { 0 } else { attribute_bytes(values.key, standard_key)? };
         // A prototype can expand the same text many times. Count defaults and formatted values
         // before allocating their strings, including values originally written as numbers.
         let retained = self
             .retained
             .checked_add(attribute_bytes(values.key, standard_key)?)?
+            .checked_add(disabled_bytes)?
             .checked_add(attribute_bytes(values.label, default_label)?)?
             .checked_add(value_bytes)?
             .checked_add(row_bytes)?;
@@ -1124,8 +1142,11 @@ impl<'a> Walk<'a> {
         let multiple = is_list && kind == "list_box" && values.multiple == Some(true);
         let Some(key) = key else {
             // The display value stays borrowed until preparation pays the Lisp run's budget.
-            return Some(Kept { key: None, label, unkeyed_value: value, rows: row_text, multiple });
+            return Some(Kept { key: None, label, unkeyed_value: value, rows: row_text, multiple, enabled });
         };
+        if !enabled {
+            self.disabled.insert(key.clone());
+        }
         if let Some(action) = action {
             self.actions.insert(key.clone(), attribute_text(action));
         }
@@ -1139,12 +1160,12 @@ impl<'a> Walk<'a> {
         if is_list {
             self.lists.insert(key.clone(), ListSpec { rows: row_text, bytes: row_bytes, multiple, popup: is_popup });
         }
-        Some(Kept { key: Some(key), label, unkeyed_value: None, rows: None, multiple })
+        Some(Kept { key: Some(key), label, unkeyed_value: None, rows: None, multiple, enabled })
     }
 }
 
 fn own_node(node: LayoutNode<'_>, tiles: &HashMap<Arc<str>, Option<Arc<str>>>) -> DialogNode {
-    let Kept { key, label, unkeyed_value, rows, multiple } = node.text;
+    let Kept { key, label, unkeyed_value, rows, multiple, enabled } = node.text;
     DialogNode {
         kind: Arc::from(node.kind),
         key: key.as_deref().and_then(|key| tiles.get_key_value(key)).map(|(key, _)| key.clone()),
@@ -1153,6 +1174,7 @@ fn own_node(node: LayoutNode<'_>, tiles: &HashMap<Arc<str>, Option<Arc<str>>>) -
         row: node.row,
         rows: copy_list_rows(rows),
         multiple,
+        enabled,
         children: node.children.into_iter().map(|child| own_node(child, tiles)).collect(),
     }
 }
