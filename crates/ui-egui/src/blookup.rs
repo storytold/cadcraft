@@ -231,7 +231,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     ui.label(crate::tl!("Action name:"));
                     let current = st.actions.iter().find(|(id, _)| *id == st.action).map(|(_, n)| n.clone()).unwrap_or_default();
                     if st.actions.len() > 1 {
-                        craft_ui::ComboBox::from_id_salt("blookup-action").selected_text(current).show_ui(ui, |ui| {
+                        egui::ComboBox::from_id_salt("blookup-action").selected_text(current).show_ui(ui, |ui| {
                             for (id, n) in &st.actions {
                                 if ui.selectable_label(*id == st.action, n.as_str()).clicked() && *id != st.action {
                                     switch = Some(*id);
@@ -443,7 +443,7 @@ fn pane(ui: &mut egui::Ui, st: &mut State, title: &str, cols: std::ops::Range<us
                 } else {
                     ui.scope_builder(egui::UiBuilder::new().max_rect(cr.shrink2(vec2(4.0, 1.0))), |ui| {
                         flat(ui);
-                        craft_ui::ComboBox::from_id_salt(("blookup-state", r, j)).width(cr.width() - 8.0).selected_text(cell.as_str()).show_ui(
+                        egui::ComboBox::from_id_salt(("blookup-state", r, j)).width(cr.width() - 8.0).selected_text(cell.as_str()).show_ui(
                             ui,
                             |ui| {
                                 for s in &c.states {
@@ -489,7 +489,7 @@ fn pane(ui: &mut egui::Ui, st: &mut State, title: &str, cols: std::ops::Range<us
             ui.scope_builder(egui::UiBuilder::new().max_rect(rr.shrink2(vec2(4.0, 1.0))), |ui| {
                 flat(ui);
                 ui.add_enabled_ui(can, |ui| {
-                    craft_ui::ComboBox::from_id_salt(("blookup-reverse", j)).width(rr.width() - 8.0).selected_text(shown).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt(("blookup-reverse", j)).width(rr.width() - 8.0).selected_text(shown).show_ui(ui, |ui| {
                         if ui.selectable_label(c.reverse, crate::tl!("Allow reverse lookup")).clicked() {
                             c.reverse = true;
                         }
