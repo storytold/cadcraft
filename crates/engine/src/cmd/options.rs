@@ -169,6 +169,7 @@ pub fn reset(s: &mut Session) {
     st.selectionpreview = d.selectionpreview;
     st.previeweffect = d.previeweffect;
     st.previewfilter = d.previewfilter;
+    st.selectionannodisplay = d.selectionannodisplay;
     st.grips = d.grips;
     st.gripobjlimit = d.gripobjlimit;
     st.selectionarea = d.selectionarea;
