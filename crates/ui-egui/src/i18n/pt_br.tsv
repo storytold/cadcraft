@@ -1496,3 +1496,12 @@ menu	View	Exibir
 
 # ArtCraft feature naming
 	Additional Tools	Ferramentas adicionais
+
+# Keyboard Shortcuts dialog
+	Keyboard Shortcuts...	Atalhos de teclado...
+	Keyboard Shortcuts	Atalhos de teclado
+	Press the keys	Pressione as teclas
+	Needs Ctrl, Alt or a function key	Use Ctrl, Alt ou uma tecla de função
+	Replaces the shortcut of {commands}	Substitui o atalho de {commands}
+	Back to CADCraft's shortcut	Restaurar o atalho do CADCraft
+	A shortcut you give wins over CADCraft's own. Changes apply at once and are kept for next time.	O atalho que você definir tem prioridade sobre o do CADCraft. As alterações são aplicadas de imediato e mantidas para a próxima vez.
