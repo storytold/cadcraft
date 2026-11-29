@@ -82,16 +82,13 @@ impl Pieces {
     fn new(cap: Cap) -> Pieces {
         Pieces { out: Vec::new(), cur: Vec::new(), points: 0, cap, cut: false }
     }
-    /// End the current piece: kept when it has two points or more and the cap has room for it. (A
-    /// piece has fewer only once the cap refused a point, and then nothing more is added.)
+    /// End the current piece: kept when it has two points or more. (A piece is started only when
+    /// the cap has room for it, and has fewer points only once the cap refused one, and then
+    /// nothing more is added.)
     fn end(&mut self) {
         let cur = std::mem::take(&mut self.cur);
         if cur.len() >= 2 {
-            if self.out.len() < self.cap.pieces {
-                self.out.push(cur);
-            } else {
-                self.cut = true;
-            }
+            self.out.push(cur);
         }
     }
     /// Add `p` to the current piece, unless the cap has no room for it (the pieces are then cut).
@@ -104,10 +101,15 @@ impl Pieces {
         }
     }
     /// Add the segment `p`→`q`: to the current piece when it starts where that one ends, else as
-    /// a new piece.
+    /// a new piece. With no piece left in the cap, the pieces are cut there: the new piece is not
+    /// started, so its points are not copied only to be dropped.
     fn segment(&mut self, p: Vec2, q: Vec2) {
         if !self.cur.last().is_some_and(|l| l.near(p, 1e-12)) {
             self.end();
+            if self.out.len() >= self.cap.pieces {
+                self.cut = true;
+                return;
+            }
             self.point(p);
         }
         self.point(q);
@@ -714,6 +716,26 @@ mod tests {
         let away: Vec<Vec2> = [Vec2::new(20.0, 20.0), Vec2::new(21.0, 20.0), Vec2::new(20.0, 21.0)].iter().copied().cycle().take(30).collect();
         assert_eq!(c.clip_triangles_outside_within(&away, 10), (away[..9].to_vec(), false));
         assert_eq!(c.clip_triangles_outside_within(&away, 30), (away.clone(), true));
+    }
+
+    #[test]
+    fn a_piece_the_cap_has_no_room_for_is_not_built() {
+        // One piece fits the cap; the next one stops the pieces before any of its points are
+        // copied.
+        let mut pieces = Pieces::new(Cap { points: 1_000, pieces: 1 });
+        pieces.segment(Vec2::new(1.0, 1.0), Vec2::new(10.0, 1.0));
+        pieces.end();
+        pieces.segment(Vec2::new(10.0, 2.0), Vec2::new(1.0, 2.0));
+        assert!(pieces.cut && pieces.cur.is_empty() && pieces.points == 2, "{} points", pieces.points);
+        // Through the rectangle: out past its right edge, back in, and on inside for 1,000 points.
+        let back: Vec<Vec2> = [Vec2::new(1.0, 1.0), Vec2::new(11.0, 1.0), Vec2::new(11.0, 2.0), Vec2::new(1.0, 2.0)]
+            .into_iter()
+            .chain((0..1000).map(|i| Vec2::new(1.0 + f64::from(i % 2), 3.0 + f64::from(i) * 0.005)))
+            .collect();
+        let first = vec![Vec2::new(1.0, 1.0), Vec2::new(10.0, 1.0)];
+        assert_eq!(clip_polyline_within(&back, &r(), Cap { points: usize::MAX, pieces: 1 }), (vec![first.clone()], false));
+        // A piece that fits exactly, with nothing visible after it, is whole.
+        assert_eq!(clip_polyline_within(&back[..3], &r(), Cap { points: 2, pieces: 1 }), (vec![first], true));
     }
 
     #[test]
