@@ -232,9 +232,9 @@ fn normal_matrix(jac: &[f64], inverse_weights: &[f64], rows: usize) -> Vec<f64> 
         terms.extend(row.iter().enumerate().filter(|(_, value)| **value != 0.0).map(|(col, &value)| (col, value, inverse_weights[col])));
         for (k, other) in jac.chunks_exact(width).enumerate().skip(i) {
             let sum = if terms.len() == width {
-                row.iter().zip(other).zip(inverse_weights).map(|((&v, &other_v), &weight)| v * other_v * weight).sum()
+                row.iter().zip(other).zip(inverse_weights).fold(0.0, |sum, ((&v, &other_v), &weight)| sum + v * other_v * weight)
             } else {
-                terms.iter().map(|&(col, v, weight)| v * other[col] * weight).sum()
+                terms.iter().fold(0.0, |sum, &(col, v, weight)| sum + v * other[col] * weight)
             };
             matrix[i * rows + k] = sum;
             matrix[k * rows + i] = sum;
@@ -319,13 +319,13 @@ mod tests {
     #[test]
     fn sparse_and_dense_constraints_keep_their_weighted_cross_terms() {
         // Includes an empty row, an unconstrained column in a sparse row, and a tiny derivative.
-        let rows = [[0., 0., 0., 0.], [2., 0., -3., 0.], [0., 0., 0., 1e-12], [1., 3., 2., -5.]];
+        let rows = [[-0., 0., -0., -0.], [2., 0., -3., 0.], [0., 0., 0., 1e-12], [1., 3., 2., -5.]];
         let weights = [1., 0.25, 0.5, 2.];
         let matrix = normal_matrix(&rows.concat(), &weights, rows.len());
         for (i, row) in rows.iter().enumerate() {
             for (k, other) in rows.iter().enumerate() {
                 let reference = (0..weights.len()).fold(0.0, |sum, c| sum + row[c] * other[c] * weights[c]);
-                assert_eq!(matrix[i * rows.len() + k], reference);
+                assert_eq!(matrix[i * rows.len() + k].to_bits(), reference.to_bits());
             }
         }
     }
