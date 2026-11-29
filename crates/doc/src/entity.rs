@@ -619,7 +619,8 @@ impl EntityKind {
             EntityKind::Polyline3d(p) => p.points.iter().map(|q| q.xy()).collect(),
             EntityKind::Spline(s) => {
                 if s.fit.is_empty() {
-                    s.control.clone()
+                    // One grip per control vertex: a closed spline's repeats have none (#3566).
+                    s.control.iter().take(s.distinct_controls()).copied().collect()
                 } else {
                     s.fit.clone()
                 }
