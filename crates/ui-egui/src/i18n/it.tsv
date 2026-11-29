@@ -1437,3 +1437,220 @@ menu	Modify	Edita
 	Block name:	Nome blocco:
 	Tag: {tag}	Etichetta: {tag}
 	Values typed at the command line work too	Anche i valori digitati nella riga di comando vengono accettati
+# Dimension Style Manager, Keyboard Shortcuts, Command Aliases, Options and other rows the translation report listed.
+	3 Point	3 punti
+	<style overrides>	<sostituzioni di stile>
+	A dimension style with this name already exists.	Esiste già uno stile di quota con questo nome.
+	A shortcut you give wins over CADCraft's own. Changes apply at once and are kept for next time.	Una scorciatoia che assegni prevale su quella di CADCraft. Le modifiche si applicano subito e restano per la volta successiva.
+	Above text	Sopra il testo
+	Aliases are saved in your CADCraft profile and survive restarts.	Gli alias sono salvati nel tuo profilo CADCraft e restano dopo il riavvio.
+	All properties of {style}	Tutte le proprietà di {style}
+	All styles	Tutti gli stili
+	Alt enabled	Unità alternative attive
+	Alt format	Formato alternativo
+	Alt precision	Precisione alternativa
+	Alt prefix	Prefisso alternativo
+	Alt prefix and suffix	Prefisso e suffisso alternativi
+	Alt round	Arrotondamento alternativo
+	Alt scale factor	Fattore di scala alternativo
+	Alt suffix	Suffisso alternativo
+	Alt zero suppression	Soppressione zeri alternativa
+	Alternate Units	Unità alternative
+	Angle between	Angolo tra
+	Angle format	Formato angolo
+	Angle precision	Precisione angolo
+	Angular zero suppression	Soppressione zeri angolari
+	Annotative	Annotativo
+	Arc length symbol	Simbolo lunghezza arco
+	Architectural stacked	Architettonico sovrapposto
+	Architectural tick	Tratto architettonico
+	Arrow 1	Freccia 1
+	Arrow 2	Freccia 2
+	Arrowheads	Punte di freccia
+	Arrows	Frecce
+	At Ext Line 1	Sulla linea di estensione 1
+	At Ext Line 2	Sulla linea di estensione 2
+	At least	Almeno
+	Back to CADCraft's shortcut	Torna alla scorciatoia di CADCraft
+	Backup copy	Copia di backup
+	Baseline spacing	Spaziatura linea di base
+	Before text	Prima del testo
+	Below	Sotto
+	Best fit	Adattamento migliore
+	Bottom center	In basso al centro
+	Box blank	Riquadro vuoto
+	Box filled	Riquadro pieno
+	Center mark size	Dimensione contrassegno del centro
+	Change	Cambia
+	Closed blank	Chiusa vuota
+	Closed filled	Chiusa piena
+	Column spacing	Spaziatura colonne
+	Columns	Colonne
+	Comma	Virgola
+	Compare	Confronta
+	Compare Dimension Styles	Confronta stili di quota
+	Compare...	Confronta...
+	Create New Dimension Style	Crea nuovo stile di quota
+	Create backup copy with each save	Crea una copia di backup a ogni salvataggio
+	Current dimension style: {style}	Stile di quota corrente: {style}
+	DView	DView
+	Datum triangle	Triangolo di riferimento
+	Datum triangle filled	Triangolo di riferimento pieno
+	Degrees Minutes Seconds	Gradi minuti secondi
+	Diagonal stacking	Sovrapposizione diagonale
+	Dim line color	Colore linea di quota
+	Dim line ext	Estensione linea di quota
+	Dim line forced	Linea di quota forzata
+	Dim line linetype	Tipo di linea della linea di quota
+	Dim line lineweight	Spessore della linea di quota
+	Dim prefix	Prefisso quota
+	Dim roundoff	Arrotondamento quota
+	Dim scale linear	Scala lineare quota
+	Dim suffix	Suffisso quota
+	Dim units	Unità di quota
+	Dimension Style	Stile di quota
+	Dimension Style Manager	Gestore stili di quota
+	Dimension Style Overrides	Sostituzioni stile di quota
+	Dot	Punto
+	Dot blank	Punto vuoto
+	Dot small	Punto piccolo
+	Exactly	Esattamente
+	Ext line 1 linetype	Tipo di linea della linea di estensione 1
+	Ext line 2 linetype	Tipo di linea della linea di estensione 2
+	Ext line color	Colore linee di estensione
+	Ext line ext	Estensione oltre la linea di quota
+	Ext line fixed	Linee di estensione a lunghezza fissa
+	Ext line length	Lunghezza linee di estensione
+	Ext line lineweight	Spessore linee di estensione
+	Ext line offset	Offset dall'origine
+	Extended Trim	Taglia esteso
+	Fill angle	Angolo di riempimento
+	Fit	Adatta
+	Fraction format	Formato frazione
+	Fractional stacked	Frazionario sovrapposto
+	Generate Boundary	Genera contorno
+	Hide dim line 1	Nascondi linea di quota 1
+	Hide dim line 2	Nascondi linea di quota 2
+	Hide ext line 1	Nascondi linea di estensione 1
+	Hide ext line 2	Nascondi linea di estensione 2
+	Horizontal stacking	Sovrapposizione orizzontale
+	Import PDF...	Importa PDF...
+	Import and replace	Importa e sostituisci
+	Import: there is no file dialog here; run ALIASEDIT with the file's contents using its text parameter.	Importa: qui non c'è una finestra di selezione file; esegui ALIASEDIT con il contenuto del file nel suo parametro text.
+	Importing a file replaces your {n} aliases, and any changes not applied yet.	L'importazione di un file sostituisce i tuoi {n} alias e le modifiche non ancora applicate.
+	Import…	Importa…
+	Integral	Integrale
+	Items	Elementi
+	Jog angle	Angolo di spezzata
+	Justification	Giustificazione
+	Keep dim line with text	Mantieni la linea di quota con il testo
+	Keep my aliases	Mantieni i miei alias
+	Keyboard Shortcuts	Scorciatoie da tastiera
+	Keyboard Shortcuts...	Scorciatoie da tastiera...
+	Leader arrow	Freccia direttrice
+	Leading	Iniziali
+	Level spacing	Spaziatura livelli
+	Levels	Livelli
+	Line space distance	Distanza interlinea
+	Line space factor	Fattore interlinea
+	Line space style	Stile interlinea
+	Lines	Linee
+	Lines & Arrows	Linee e frecce
+	Lower tolerance	Tolleranza inferiore
+	Measurement	Misura
+	Menu Bar	Barra dei menu
+	Middle	Al centro
+	Middle center	Al centro
+	Middle left	Al centro a sinistra
+	Middle right	Al centro a destra
+	Misc	Varie
+	Modify Dimension Style: {style}	Modifica stile di quota: {style}
+	Modify...	Modifica...
+	Move text, add leader	Sposta il testo, aggiungi direttrice
+	Move text, no leader	Sposta il testo, senza direttrice
+	Multiple Insert	Inserimento multiplo
+	Needs Ctrl, Alt or a function key	Richiede Ctrl, Alt o un tasto funzione
+	New Dimension Style: {style}	Nuovo stile di quota: {style}
+	New UCS	Nuovo UCS
+	New style name	Nome del nuovo stile
+	New...	Nuovo...
+	Not stacked	Non sovrapposto
+	Obliquing	Inclinazione
+	Open 30	Aperta 30
+	Open arrow	Freccia aperta
+	Origin	Origine
+	Origin indicator	Indicatore di origine
+	Origin indicator 2	Indicatore di origine 2
+	Over Ext Line 1	Sopra la linea di estensione 1
+	Over Ext Line 2	Sopra la linea di estensione 2
+	Override Current Style: {style}	Sostituisci lo stile corrente: {style}
+	Override...	Sostituisci...
+	Overrides the dimension style. Right-click to use the style's value.	Sostituisce lo stile di quota. Fai clic destro per usare il valore dello stile.
+	Paste Table	Incolla tabella
+	Period	Punto
+	Pick center	Seleziona il centro
+	Prefix and suffix	Prefisso e suffisso
+	Preview of: {style}	Anteprima di: {style}
+	Preview of: {style} (overrides)	Anteprima di: {style} (sostituzioni)
+	Primary Units	Unità primarie
+	Quick Leader	Direttrice rapida
+	Raster Images	Immagini raster
+	Remove Style Overrides	Rimuovi sostituzioni di stile
+	Replaces the shortcut of {commands}	Sostituisce la scorciatoia di {commands}
+	Right angle	Angolo retto
+	Rotate items	Ruota elementi
+	Row elevation	Elevazione righe
+	Row spacing	Spaziatura righe
+	Rows	Righe
+	Run ALIASEDIT with the file's contents using its text parameter.	Esegui ALIASEDIT con il contenuto del file nel suo parametro text.
+	Save as New Style...	Salva come nuovo stile...
+	Save changes to block "{name}"?	Salvare le modifiche al blocco "{name}"?
+	Save to current style	Salva nello stile corrente
+	Select objects first	Seleziona prima gli oggetti
+	Set by text style "{style}", which has a fixed height. Give the style a height of 0 to use the dimension text height.	Impostato dallo stile di testo "{style}", che ha un'altezza fissa. Assegna allo stile un'altezza pari a 0 per usare l'altezza del testo di quota.
+	Small	Piccolo
+	Some of these dimensions take their text height from a fixed-height text style.	Alcune di queste quote prendono l'altezza del testo da uno stile di testo ad altezza fissa.
+	Start with	Inizia con
+	Style	Stile
+	Styles	Stili
+	Styles in use	Stili in uso
+	Suppress arrows	Sopprimi frecce
+	Symbols and Arrows	Simboli e frecce
+	Text alignment X	Allineamento testo X
+	Text alignment Y	Allineamento testo Y
+	Text and arrows	Testo e frecce
+	Text inside	Testo all'interno
+	Text inside align	Allineamento testo interno
+	Text movement	Spostamento del testo
+	Text offset	Offset del testo
+	Text outside align	Allineamento testo esterno
+	Text pos hor	Posizione orizzontale testo
+	Text pos vert	Posizione verticale testo
+	Text position X	Posizione testo X
+	Text position Y	Posizione testo Y
+	Text rotation	Rotazione testo
+	Text vertical position	Posizione verticale del testo
+	Tick size	Dimensione tratto
+	Tolerance height	Altezza tolleranza
+	Tolerance pos vert	Posizione verticale tolleranza
+	Tolerance precision	Precisione tolleranza
+	Tolerance zero suppression	Soppressione zeri tolleranza
+	Tolerances	Tolleranze
+	Top center	In alto al centro
+	Trailing	Finali
+	Turned off, a right-click while a command runs does what Right-Click Customization sets for Command mode.	Se disattivato, un clic destro durante un comando fa ciò che Personalizzazione pulsante destro imposta per la modalità Comando.
+	UCS	UCS
+	UCS Icon at Origin	Icona UCS sull'origine
+	Units	Unità
+	Upper tolerance	Tolleranza superiore
+	Use the style's value	Usa il valore dello stile
+	Variable	Variabile
+	With	Con
+	With no command running, a quick click repeats the last command or runs what was typed.	Senza comandi in corso, un clic rapido ripete l'ultimo comando o esegue ciò che è stato digitato.
+	World	Mondo
+	Write Block Pick	Selezione per Scrivi blocco
+	Xref	Xrif
+	Z	Z
+	{count} differences	{count} differenze
+	{n} more warnings; see the command line.	Altri {n} avvisi; vedi la riga di comando.
+	{property}: that value can't be used here.	{property}: quel valore non può essere usato qui.
