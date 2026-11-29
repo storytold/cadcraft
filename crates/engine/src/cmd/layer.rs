@@ -251,6 +251,7 @@ fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     *l = updated;
     if let Some(nn) = new_name {
         l.name = nn.clone();
+        cadcraft_doc::foreign::Foreign::rename_shared(&mut d.foreign, &["LAYER"], &old, &nn);
         // Re-point entities in model space, every layout and every block definition.
         repoint(&mut d.model, &old, &nn);
         for layout in &mut d.layouts {
@@ -297,7 +298,7 @@ fn run_layerp(s: &mut Session, _p: &Value) -> Result<Value> {
     let d = s.doc_mut()?;
     let snap = d.header.str("CADCRAFT_LAYERP", "");
     let layers: Vec<Layer> = serde_json::from_str(&snap).map_err(|_| bad("layerp", "No previous layer state."))?;
-    d.layers = layers;
+    d.layers = layers.into();
     Ok(json!({"message": "Restored previous layer states."}))
 }
 
@@ -375,7 +376,7 @@ fn run_layuniso(s: &mut Session, _p: &Value) -> Result<Value> {
     let d = s.doc_mut()?;
     let snap = d.header.str("CADCRAFT_LAYISO", "");
     let layers: Vec<Layer> = serde_json::from_str(&snap).map_err(|_| bad("layuniso", "No isolated layers."))?;
-    d.layers = layers;
+    d.layers = layers.into();
     ok()
 }
 

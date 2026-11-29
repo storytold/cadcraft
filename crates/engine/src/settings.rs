@@ -78,12 +78,17 @@ pub struct Settings {
     /// BVMODE: objects the Block Editor's visibility state hides are hidden (false, 0) or shown
     /// dimmed and can be picked (true, 1), as BVSHOW needs them.
     pub bvmode: bool,
+    /// COPYMODE: COPY makes one copy and ends (true, 1), or copies until Enter (false, 0).
+    pub copymode: bool,
     /// PICKDRAG: false = two-click windows (0), true = clicks or dragging (2).
     /// Drag-only mode (1) is not supported yet.
     pub pickdrag: bool,
     /// PICKSTYLE: bit 1 picks whole selectable groups ([`cmd::groups`]), bit 2 associative hatches
     /// with their boundaries (stored, not used yet).
     pub pickstyle: u8,
+    /// GROUPDISPLAYMODE: how groups are displayed when selected:
+    /// 0 individual object grips only, 1 single center grip and bounding box, 2 both (default).
+    pub groupdisplaymode: u8,
     pub gripsize: f64,
     pub cursorsize: f64,
     /// MAXARRAY: the most objects one array command creates (items × selected objects).
@@ -184,8 +189,10 @@ impl Default for Settings {
             filedia: true,
             pickadd: true,
             bvmode: false,
+            copymode: false,
             pickdrag: true,
             pickstyle: 1,
+            groupdisplaymode: 2,
             gripsize: 5.0,
             cursorsize: 5.0,
             maxarray: 100_000,
