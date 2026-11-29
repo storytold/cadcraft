@@ -1202,28 +1202,11 @@ fn a_proxy_in_a_block_counts_by_the_graphics_the_viewport_draws() {
     assert_eq!(picked(&d, &[], [5.0, 5.0]), Some(reference), "and the same pick");
 }
 
-/// A dimension is picked anywhere inside the box of its text, and that text is a part of its
-/// block. Through a viewport that freezes the text's layer the text is not drawn: a pick in its
-/// box finds nothing there and selection cycling lists nothing, while the lines of the dimension
-/// are picked as before and a window around all of it takes it. Where the text is drawn a pick
-/// in its middle takes the dimension. AutoCAD 2022 was given this dimension, with the text of
-/// its block moved to "Hidden", and answers every case asserted here the same way. The block is
-/// the one it made, without the arrowheads and the definition points. The frozen layers are
-/// given to the selection as a viewport gives them.
-///
-/// A crossing window inside the box of that text takes nothing through the viewport, as it took
-/// nothing before a selection counted the viewport's layers and as AutoCAD answers: the rectangle
-/// around the dimension, which is hit along its sides as the rectangle around a block reference
-/// is (#2991), keeps the room of the text the viewport leaves out, so no side of it runs through
-/// that box. Its top side, at the top of that room, is hit by a pick, selection cycling, a
-/// crossing window, a fence and a crossing polygon beside the text, as where the text is drawn. A
-/// window polygon takes what a window of the same shape takes.
-///
-/// One answer of AutoCAD is not matched and not asserted: with the layer frozen for the whole
-/// drawing or turned off it picks nothing in that box either, where CADCraft picks the dimension
-/// as it did before this change, which leaves what a drawing-wide layer state does alone.
-#[test]
-fn a_dimension_is_not_picked_on_text_that_is_not_drawn() {
+/// A horizontal dimension from (0, 5) and (40, 15), its line along y = 40, drawn from a block
+/// built by hand with the coordinates of the block AutoCAD made, without the arrowheads and the
+/// definition points: two extension lines and the two halves of the dimension line on layer 0,
+/// and between them the text, 3 high, on the layer "Hidden". The drawing and the dimension.
+fn dimension_with_its_text_on_hidden() -> (cadcraft_engine::doc::Drawing, Handle) {
     use cadcraft_engine::doc::{Block, Common, DimKind, Dimension, Drawing, Entity, EntityKind, Line, MText, Space};
     use cadcraft_engine::geom::Vec3;
     let mut d = Drawing::new_metric();
@@ -1273,6 +1256,32 @@ fn a_dimension_is_not_picked_on_text_that_is_not_drawn() {
         marks: Default::default(),
     };
     let dim = d.add(&Space::Model, Common::default(), EntityKind::Dimension(dimension)).unwrap();
+    (d, dim)
+}
+
+/// A dimension is picked anywhere inside the box of its text, and that text is a part of its
+/// block. Through a viewport that freezes the text's layer the text is not drawn: a pick in its
+/// box finds nothing there and selection cycling lists nothing, while the lines of the dimension
+/// are picked as before and a window around all of it takes it. Where the text is drawn a pick
+/// in its middle takes the dimension. AutoCAD 2022 was given this dimension, with the text of
+/// its block moved to "Hidden", and answers every case asserted here the same way
+/// ([`dimension_with_its_text_on_hidden`]). The frozen layers are given to the selection as a
+/// viewport gives them.
+///
+/// A crossing window inside the box of that text takes nothing through the viewport, as it took
+/// nothing before a selection counted the viewport's layers and as AutoCAD answers: the rectangle
+/// around the dimension, which is hit along its sides (#2991), keeps the room of the text the
+/// viewport leaves out, so no side of it runs through that box. Its top side, at the top of that room, is hit by a pick, selection cycling, a
+/// crossing window, a fence and a crossing polygon beside the text, as where the text is drawn. A
+/// window polygon takes what a window of the same shape takes.
+///
+/// One answer of AutoCAD is not matched and not asserted: with the layer frozen for the whole
+/// drawing or turned off it picks nothing in that box either, where CADCraft picks the dimension
+/// as it did before this change, which leaves what a drawing-wide layer state does alone.
+#[test]
+fn a_dimension_is_not_picked_on_text_that_is_not_drawn() {
+    use cadcraft_engine::doc::Space;
+    let (d, dim) = dimension_with_its_text_on_hidden();
     let through = ["Hidden".to_string()];
     let (middle, dimension_line, extension_line) = ([20.0, 40.0], [3.0, 40.0], [0.0, 20.0]);
     let cycled = |frozen: &[String], p: [f64; 2]| select::pick_all_in(&d, &Space::Model, frozen, Vec2::new(p[0], p[1]), 0.2);
@@ -1313,6 +1322,41 @@ fn a_dimension_is_not_picked_on_text_that_is_not_drawn() {
         for frozen in [&through[..], &[]] {
             let window_polygon = select::select_polygon_in(&d, &Space::Model, frozen, &poly(a, b), false);
             assert_eq!(window_polygon, windowed(&d, frozen, a, b), "a window polygon from {a:?} to {b:?}, {frozen:?} frozen");
+        }
+    }
+}
+
+/// Text the drawing itself hides (its layer frozen for the whole drawing, or turned off) had no
+/// room in the rectangle a dimension is hit along before a viewport was counted, and a viewport
+/// that freezes the layer as well gives it none: the selections that take the dimension by the
+/// top side of that rectangle while only the viewport hides the text
+/// ([`a_dimension_is_not_picked_on_text_that_is_not_drawn`]) take nothing there, through that
+/// viewport as through one that freezes nothing, and the dimension line is hit as before. The
+/// frozen layers are given to the selection as a viewport gives them.
+#[test]
+fn text_the_drawing_hides_keeps_no_room_in_a_dimensions_rectangle() {
+    use cadcraft_engine::doc::Space;
+    let (mut d, dim) = dimension_with_its_text_on_hidden();
+    let through = ["Hidden".to_string()];
+    let (top_side, dimension_line) = ([31.0, 42.49], [3.0, 40.0]);
+    let poly = |a: [f64; 2], b: [f64; 2]| [Vec2::new(a[0], a[1]), Vec2::new(b[0], a[1]), Vec2::new(b[0], b[1]), Vec2::new(a[0], b[1])];
+    for off in [false, true] {
+        let layer = d.layer_mut("Hidden").unwrap();
+        (layer.frozen, layer.on) = (!off, !off);
+        for frozen in [&through[..], &[]] {
+            let near = |dx: f64, dy: f64| [top_side[0] + dx, top_side[1] + dy];
+            let hidden = format!("the layer {}, {frozen:?} frozen in the viewport", if off { "turned off" } else { "frozen for the drawing" });
+            assert_eq!(picked(&d, frozen, top_side), None, "a pick on the top side, {hidden}");
+            assert_eq!(
+                select::pick_all_in(&d, &Space::Model, frozen, Vec2::new(top_side[0], top_side[1]), 0.2),
+                [],
+                "selection cycling there, {hidden}"
+            );
+            assert_eq!(crossed(&d, frozen, near(-1.0, -0.5), near(1.0, 0.5)), [], "a crossing window over it, {hidden}");
+            assert_eq!(fenced(&d, frozen, near(0.0, -0.5), near(0.0, 0.5)), [], "a fence across it, {hidden}");
+            let crossing_polygon = select::select_polygon_in(&d, &Space::Model, frozen, &poly(near(-1.0, -0.5), near(1.0, 0.5)), true);
+            assert_eq!(crossing_polygon, [], "a crossing polygon over it, {hidden}");
+            assert_eq!(picked(&d, frozen, dimension_line), Some(dim), "the dimension line, {hidden}");
         }
     }
 }

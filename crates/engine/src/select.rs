@@ -138,12 +138,14 @@ fn hit_polylines_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a
 /// The rectangle a selection through the layout viewport `view` hits `e` along, where `b` is the
 /// box of what that viewport draws of it ([`bounds_in`]): `b`, and for a dimension drawn from a
 /// block also the room of the text in that block that the viewport leaves out
-/// ([`ViewportBounds::leaves_out`]). Without the text the box ends at the dimension line, so a
-/// side of the rectangle would run through the place of the text, and a crossing window there,
-/// which touched nothing while the rectangle held the text, would take the dimension by that
-/// side. A selection that only has to touch the dimension tests this rectangle, its box test first
-/// included ([`touch_box_in`]). A window and a window polygon still need only what the viewport
-/// draws inside them ([`in_window_in`], [`select_polygon_in`]).
+/// ([`ViewportBounds::leaves_out`]) and the drawing itself shows. Without the text the box ends at
+/// the dimension line, so a side of the rectangle would run through the place of the text, and a
+/// crossing window there, which touched nothing while the rectangle held the text, would take the
+/// dimension by that side. Text the drawing hides (its own invisible flag, a layer frozen for the
+/// whole drawing or turned off) had no room in the rectangle before a viewport was counted, and
+/// has none here. A selection that only has to touch the dimension tests this rectangle, its box
+/// test first included ([`touch_box_in`]). A window and a window polygon still need only what the
+/// viewport draws inside them ([`in_window_in`], [`select_polygon_in`]).
 fn outline_in(d: &Drawing, e: &Entity, view: &ViewportBounds<'_>, b: Bounds2) -> Bounds2 {
     let EntityKind::Dimension(dm) = &e.kind else { return b };
     if view.frozen().is_empty() {
@@ -151,8 +153,11 @@ fn outline_in(d: &Drawing, e: &Entity, view: &ViewportBounds<'_>, b: Bounds2) ->
     }
     let Some(blk) = dm.block.as_ref().and_then(|n| d.block(n)) else { return b };
     let at = dm.insertion_point.xy();
+    let shown = |part: &Entity| part.common.visible && d.layer(&part.common.layer).is_none_or(|l| !l.frozen && l.on);
     let mut out = b;
-    for part in blk.entities.iter().filter(|part| matches!(part.kind, EntityKind::Text(_) | EntityKind::MText(_)) && view.leaves_out(part)) {
+    for part in
+        blk.entities.iter().filter(|part| matches!(part.kind, EntityKind::Text(_) | EntityKind::MText(_)) && view.leaves_out(part) && shown(part))
+    {
         let t = entity_bounds(d, part, 0);
         if !t.is_empty() {
             out = out.union(&Bounds2::from_points([t.min + at, t.max + at]));
