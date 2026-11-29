@@ -2,7 +2,7 @@
 	  Cancel  	  ביטול  
 	  OK  	  אישור  
 	 or [	 או [
-	% of all commits	% מכלל הקומיטים
+	% of all commits	% מכלל ההפקדות
 	(1, 2, 4, 8, 16, 32, 64, 128, or 256)	(1, 2, 4, 8, 16, 32, 64, 128 או 256)
 	* Wildcard Match	* התאמת תווים כלליים
 	*VARIES*	*משתנה*
@@ -35,7 +35,7 @@
 	<Offset>	<היסט>
 	= Equals	= שווה ל-
 	> Greater than	> גדול מ-
-	>> Expression	<< ביטוי
+	>> Expression	>> ביטוי
 	A built-in table: editing it keeps an edited copy in the drawing.	טבלה מובנית: עריכתה שומרת עותק ערוך בשרטוט.
 	A drawing opened from a file keeps that file's format.	שרטוט שנפתח מקובץ שומר על תבנית הקובץ.
 	A shortcut you give wins over CADCraft's own. Changes apply at once and are kept for next time.	קיצור מקלדת שיוגדר גובר על ברירת המחדל של CADCraft. השינויים חלים מיד ונשמרים לפעם הבאה.
@@ -263,7 +263,7 @@
 	Command line	שורת פקודה
 	Command line history	היסטוריית שורת פקודה
 	Commands	פקודות
-	Commits	קומיטים
+	Commits	הפקדות
 	Company	חברה
 	Compare Drawings...	השוואת שרטוטים...
 	Computer-aided design and drafting: an open-source, clean-room CAD application written in pure Rust.	תיכון ושרטוט בעזרת מחשב: יישום CAD בקוד פתוח שנכתב מאפס ב-Rust טהור.
@@ -725,7 +725,7 @@
 	Find what:	חיפוש אחר:
 	Find...	חיפוש...
 	First	ראשון
-	First commit	הקומיט הראשון
+	First commit	ההפקדה הראשונה
 	First point of mid	נקודה ראשונה של אמצע
 	First tracking point	נקודת מעקב ראשונה
 	Fit	התאמה
@@ -892,7 +892,7 @@
 	Large Icons	סמלים גדולים
 	Largest array	מערך מרבי
 	Last	אחרון
-	Last commit	הקומיט האחרון
+	Last commit	ההפקדה האחרונה
 	Layer	שכבה
 	Layer Delete	מחיקת שכבה
 	Layer Match	התאמת שכבה
@@ -2039,7 +2039,7 @@
 	−Bin	−Bin
 	−LOC	−שורות קוד
 	⌘↩ to finish	⌘↩ לסיום
-@plural	{n} commit	{n} קומיט|{n} קומיטים|{n} קומיטים
+@plural	{n} commit	{n} הפקדה|{n} הפקדות|{n} הפקדות
 @plural	{n} contributor	{n} תורם|{n} תורמים|{n} תורמים
 menu	Dimension	מידות
 menu	Draw	ציור
