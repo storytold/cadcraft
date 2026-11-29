@@ -787,6 +787,7 @@ fn arabic_tells_stretch_trim_and_point_from_their_neighbours() {
     }
 }
 
+#[test]
 fn finnish_locales_preferences_and_plural_forms() {
     for tag in ["fi", "fi-FI", "fi_FI.UTF-8", "FI-fi", " fi-FI "] {
         assert_eq!(locale_language(tag), Some("fi"), "{tag}");
