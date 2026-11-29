@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use cadcraft_geom::{Arc, Bounds2, EPS, Polyline, Vec2, band_edges, band_ends, band_joins, bulge_to_arc};
+use cadcraft_geom::{Arc, Bounds2, EPS, PolyVertex, Polyline, Vec2, band_edges, band_ends, band_joins, bulge_to_arc};
 
 use crate::{Drawing, Entity, EntityKind, LwPolyline, Prim};
 
@@ -620,9 +620,15 @@ fn lwpolyline_bounds(p: &LwPolyline) -> Bounds2 {
     let count = if p.closed { n } else { n.saturating_sub(1) };
     // The constant width wins, as when drawing; non-finite or negative widths count as zero.
     let half = |w: f64| if w.is_finite() && w > 0.0 { w / 2.0 } else { 0.0 };
+    let halves =
+        |v: &PolyVertex| if p.const_width > 0.0 { (half(p.const_width), half(p.const_width)) } else { (half(v.start_width), half(v.end_width)) };
+    // A wholly thin polyline has no band and no miter: its centre line is its extent.
+    if p.vertices.iter().take(count).all(|v| halves(v) == (0.0, 0.0)) {
+        return b;
+    }
     for i in 0..count {
         let (Some(v), Some(w)) = (p.vertices.get(i), p.vertices.get((i + 1) % n)) else { continue };
-        let (h0, h1) = if p.const_width > 0.0 { (half(p.const_width), half(p.const_width)) } else { (half(v.start_width), half(v.end_width)) };
+        let (h0, h1) = halves(v);
         // Where this segment's band starts and ends, for the miters with its neighbours; a thin
         // segment has ends too, as a wide neighbour still mitres against it.
         let centre_line = match bulge_to_arc(v.p, w.p, v.bulge) {
