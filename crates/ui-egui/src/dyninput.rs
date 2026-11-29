@@ -573,6 +573,7 @@ mod tests {
     fn option_rows_are_dropped_when_the_tooltip_is_not_drawn() {
         let mut app = crate::CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         run_frame(&mut app, &ctx, Vec::new());
         let center = app.canvas.rect.map_or(egui::pos2(700.0, 450.0), |r| r.center());
         app.cmdline("circle");
