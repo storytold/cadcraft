@@ -489,4 +489,22 @@ mod entity_list_tests {
         assert!(matches!(entity_list(usize::MAX / 2, usize::MAX), Err(IoError::Format(m)) if m.contains("out of memory")));
         Ok(())
     }
+
+    /// Past the reservation cap a list grows as entities come, but no further than its records
+    /// can fill: a last doubling would leave up to half of it spare, memory a drawing near the
+    /// limit doesn't have.
+    #[test]
+    fn a_long_entity_list_ends_within_its_record_count() -> Result<()> {
+        let n = document::MAX_RESERVED_ENTITIES + 100;
+        let line = vec![Tag::s(8, "0"), Tag::f(11, 1.0)];
+        let recs: Vec<(String, &[Tag])> = (0..n).map(|_| ("LINE".to_string(), line.as_slice())).collect();
+        let mut d = Drawing::new_imperial();
+        let (mut rx, mut skipped, mut cells) = (Rx::default(), 0, 100);
+        let (mut seen, reserved) = (HashSet::new(), HashSet::new());
+        let mut hp = HandlePolicy { seen: &mut seen, reserved: &reserved, source_wins: true };
+        let out = parse_entities(&recs, &mut d, &mut rx, &mut skipped, &mut cells, &mut hp)?;
+        assert_eq!(out.len(), n);
+        assert!(out.capacity() <= recs.len(), "room for {} entities from {} records", out.capacity(), recs.len());
+        Ok(())
+    }
 }
