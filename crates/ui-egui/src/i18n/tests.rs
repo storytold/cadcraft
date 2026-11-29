@@ -846,6 +846,7 @@ fn live_finnish_switch_preserves_drawing_command_and_saved_choice() {
     app.ui.in_window_menu = true;
     app.session.state_mut().unwrap().title = "Open".into();
     let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
     app.logic(&ctx);
     assert!(render(&mut app, &ctx).contains("Properties"));
     app.start("line");
@@ -880,6 +881,7 @@ fn finnish_dialogs_render_with_stable_ids() {
         app.ui.interface_language = Preference::Finnish;
         app.ui.dialog = Some(dialog.into());
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         app.logic(&ctx);
         let text = render(&mut app, &ctx);
         assert!(text.contains(heading), "{dialog}: {text}");
