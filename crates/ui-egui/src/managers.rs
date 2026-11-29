@@ -1270,17 +1270,14 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                             egui::Grid::new("plot_layout_grid").num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
                                 ui.label("Layout");
                                 ui.horizontal(|ui| {
-                                    egui::ComboBox::from_id_salt("plot_layout").selected_text(st.target.as_str()).width(190.0).show_ui(
-                                        ui,
-                                        |ui| {
-                                            for n in &targets {
-                                                if ui.selectable_label(*n == st.target, n).clicked() && *n != st.target {
-                                                    st.page = plot_page(d, n);
-                                                    st.target = n.clone();
-                                                }
+                                    egui::ComboBox::from_id_salt("plot_layout").selected_text(st.target.as_str()).width(190.0).show_ui(ui, |ui| {
+                                        for n in &targets {
+                                            if ui.selectable_label(*n == st.target, n).clicked() && *n != st.target {
+                                                st.page = plot_page(d, n);
+                                                st.target = n.clone();
                                             }
-                                        },
-                                    );
+                                        }
+                                    });
                                     ui.add_enabled(false, egui::Button::new("Add…")).on_hover_text("Named page setups are not available yet.");
                                 });
                                 ui.end_row();
@@ -1356,20 +1353,13 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                                     ui.end_row();
                                 });
                             } else {
-                                let note = if model {
-                                    crate::tl!("Choose Window to set the corners")
-                                } else {
-                                    crate::tl!("Layouts plot the whole sheet")
-                                };
-                                ui.allocate_ui_with_layout(
-                                    vec2(ui.available_width(), 90.0),
-                                    egui::Layout::top_down(egui::Align::Center),
-                                    |ui| {
-                                        ui.add_space(30.0);
-                                        ui.label(note);
-                                        ui.add_space(30.0);
-                                    },
-                                );
+                                let note =
+                                    if model { crate::tl!("Choose Window to set the corners") } else { crate::tl!("Layouts plot the whole sheet") };
+                                ui.allocate_ui_with_layout(vec2(ui.available_width(), 90.0), egui::Layout::top_down(egui::Align::Center), |ui| {
+                                    ui.add_space(30.0);
+                                    ui.label(note);
+                                    ui.add_space(30.0);
+                                });
                             }
                             if let Some(warning) = plot_blocker(&st) {
                                 ui.label(RichText::new(warning).color(t.warn));
@@ -1380,8 +1370,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                         // Both columns share this origin, which moves with the scroll position.
                         let left_origin = left.min_rect().top();
                         let row_top = left.cursor().top();
-                        let row_h = temp::<f32>(ctx, "plot_right_height")
-                            .map_or(0.0, |right_height| (left_origin + right_height - row_top).max(0.0));
+                        let row_h = temp::<f32>(ctx, "plot_right_height").map_or(0.0, |right_height| (left_origin + right_height - row_top).max(0.0));
                         left.columns(if model { 2 } else { 1 }, |cols| {
                             let scale_col = cols.len() - 1;
                             if model {
@@ -1714,12 +1703,7 @@ fn sheet_sketch_accessibility_description(page: &cadcraft_doc::PageSetup) -> Str
     } else {
         crate::tl!("No printable area")
     };
-    format!(
-        "{}: {}; {w:.1} × {h:.1} mm. {}: {printable}",
-        crate::tl!("Paper preview"),
-        page.paper,
-        crate::tl!("Printable area"),
-    )
+    format!("{}: {}; {w:.1} × {h:.1} mm. {}: {printable}", crate::tl!("Paper preview"), page.paper, crate::tl!("Printable area"),)
 }
 
 fn sheet_sketch(ui: &mut egui::Ui, page: &cadcraft_doc::PageSetup, t: &Tokens) {
@@ -1728,9 +1712,7 @@ fn sheet_sketch(ui: &mut egui::Ui, page: &cadcraft_doc::PageSetup, t: &Tokens) {
     ui.vertical(|ui| {
         // The dimension lines and their labels take the space the sheet leaves on its bottom and right.
         let (rect, response) = ui.allocate_exact_size(vec2(140.0, 124.0), Sense::hover());
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Label, false, sheet_sketch_accessibility_description(page))
-        });
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, false, sheet_sketch_accessibility_description(page)));
         let area = egui::Rect::from_min_size(rect.min, rect.size() - vec2(30.0, 30.0));
         let k = (area.width() / w.max(1.0) as f32).min(area.height() / h.max(1.0) as f32);
         let sheet = egui::Rect::from_center_size(area.center(), vec2(w as f32 * k, h as f32 * k));

@@ -427,10 +427,7 @@ pub(super) fn page_setup(t: &T, tags: &[Tag]) -> PageSetup {
             p.paper = cadcraft_render::PAPER_SIZES
                 .iter()
                 .find(|paper| matches_size(paper))
-                .map_or_else(
-                    || format!("User ({paper_width:.2} x {paper_height:.2} MM)"),
-                    |paper| paper.name.into(),
-                );
+                .map_or_else(|| format!("User ({paper_width:.2} x {paper_height:.2} MM)"), |paper| paper.name.into());
         } else if cadcraft_render::paper_size(&p.paper).is_some_and(|paper| !matches_size(paper)) {
             // A named standard does not describe custom dimensions in groups 44/45.
             p.paper = format!("User ({paper_width:.2} x {paper_height:.2} MM)");
