@@ -1202,6 +1202,58 @@ fn a_proxy_in_a_block_counts_by_the_graphics_the_viewport_draws() {
     assert_eq!(picked(&d, &[], [5.0, 5.0]), Some(reference), "and the same pick");
 }
 
+/// A constant attribute's value is drawn by every reference to its block, from the definition,
+/// and counts in the reference's box. With the definition on a layer frozen in the viewport the
+/// value is not drawn there: a window around the reference's line alone takes the reference and
+/// a pick on the value finds nothing. Where the layer is drawn that window misses the reference
+/// and the pick takes it. The frozen layers are given to the selection as a viewport gives them.
+#[test]
+fn a_constant_attribute_value_counts_where_the_viewport_draws_it() {
+    use cadcraft_engine::doc::{Attrib, Block, Common, Drawing, Entity, EntityKind, HAlign, Insert, Line, Space, Text, VAlign};
+    use cadcraft_engine::geom::Vec3;
+    let mut d = Drawing::new_metric();
+    d.ensure_layer("Hidden");
+    let value = Text {
+        insert: Vec3::new(0.0, 5.0, 0.0),
+        align_pt: None,
+        height: 2.0,
+        value: "HHHH".into(),
+        rotation: 0.0,
+        width_factor: 1.0,
+        oblique: 0.0,
+        style: "Standard".into(),
+        halign: HAlign::Left,
+        valign: VAlign::Baseline,
+    };
+    let constant = Attrib {
+        tag: "TAG".into(),
+        text: value,
+        invisible: false,
+        constant: true,
+        prompt: String::new(),
+        props: Default::default(),
+        multiline: None,
+        modes: Default::default(),
+    };
+    let mut definition = Entity::new(Handle(2), EntityKind::AttDef(constant));
+    definition.common.layer = "Hidden".into();
+    let mut line = Entity::new(Handle(1), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(10.0, 0.0, 0.0) }));
+    line.common.layer = "0".into();
+    let mut block = Block::new("BC");
+    block.entities.push(line);
+    block.entities.push(definition);
+    d.blocks.insert("BC".into(), std::sync::Arc::new(block));
+    let reference = d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "BC".into(), ..Insert::default() })).unwrap();
+    let through = ["Hidden".to_string()];
+    let (around_the_line, on_the_value) = (([-1.0, -1.0], [11.0, 1.0]), [1.0, 6.0]);
+    assert_eq!(windowed(&d, &through, around_the_line.0, around_the_line.1), [reference], "a window around the reference's line alone");
+    assert_eq!(picked(&d, &through, on_the_value), None, "a pick on the value that is not drawn");
+    assert_eq!(picked(&d, &through, [5.0, 0.0]), Some(reference), "a pick on the line");
+    assert_eq!(windowed(&d, &[], around_the_line.0, around_the_line.1), [], "where the layer is drawn, the same window");
+    assert_eq!(picked(&d, &[], on_the_value), Some(reference), "and the same pick");
+    assert_eq!(windowed(&d, &[], [-1.0, -1.0], [11.0, 9.0]), [reference], "and a window around the line and the value");
+}
+
 /// A horizontal dimension from (0, 5) and (40, 15), its line along y = 40, drawn from a block
 /// built by hand with the coordinates of the block AutoCAD made, without the arrowheads and the
 /// definition points: two extension lines and the two halves of the dimension line on layer 0,
