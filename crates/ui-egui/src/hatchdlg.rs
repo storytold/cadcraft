@@ -47,6 +47,7 @@ pub struct Fill {
 #[derive(Clone, Debug, PartialEq)]
 pub struct HatchDlgState {
     pub fill: Fill,
+    custom: Option<CustomPattern>,
     /// The fill as the dialog opened: edit mode sends only what changed.
     pub opened: Fill,
     /// The hatches being edited; empty in create mode.
@@ -61,6 +62,8 @@ pub struct HatchDlgState {
     pub remove_loops: Vec<usize>,
     /// A HATCHPICK the dialog started that hasn't ended yet.
     pub picking: Option<PickMode>,
+    /// The next point pick defines a repeating tile for the custom pattern.
+    capture_tile: bool,
     /// The last command error, shown in the dialog.
     pub error: Option<String>,
     /// The drawing the dialog belongs to (`DocState::uid`).
@@ -68,6 +71,62 @@ pub struct HatchDlgState {
     /// The space its picks were made in (`DocState::edit_space`, where HATCH adds the hatch): a
     /// switch to another layout drops the dialog.
     pub space: Space,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct CustomPattern {
+    name: String,
+    families: Vec<PatternFamily>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct PatternFamily {
+    origin: (f64, f64),
+    shift: f64,
+    angle: f64,
+    spacing: f64,
+    dashes: String,
+}
+
+impl Default for PatternFamily {
+    fn default() -> Self {
+        Self { origin: (0., 0.), shift: 0., angle: 45.0, spacing: 5.0, dashes: String::new() }
+    }
+}
+
+impl Default for CustomPattern {
+    fn default() -> Self {
+        Self { name: "MY_PATTERN".into(), families: vec![PatternFamily::default()] }
+    }
+}
+
+impl CustomPattern {
+    fn encode(&self) -> Option<(String, String)> {
+        let name = self.name.trim().to_ascii_uppercase();
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') || cadcraft_doc::library::pattern(&name).is_some() {
+            return None;
+        }
+        let mut text = format!("*{name}, Custom pattern\n");
+        for family in &self.families {
+            if !family.angle.is_finite() || !family.spacing.is_finite() || family.spacing <= 0.0 {
+                return None;
+            }
+            text.push_str(&format!("{},{},{},{},{}", family.angle, family.origin.0, family.origin.1, family.shift, family.spacing));
+            if !family.dashes.trim().is_empty() {
+                let dashes: Vec<_> =
+                    family.dashes.split_whitespace().map(|value| value.parse::<f64>().ok().filter(|v| v.is_finite())).collect::<Option<_>>()?;
+                if dashes.iter().all(|d| *d == 0.0) {
+                    return None;
+                }
+                for dash in dashes {
+                    text.push_str(&format!(",{dash}"));
+                }
+            }
+            text.push('\n');
+        }
+        let parsed = cadcraft_doc::library::files::parse_pat(&text);
+        (parsed.items.len() == 1 && parsed.warnings.is_empty()).then_some((name, text))
+    }
 }
 
 /// Create mode, from the drawing's HATCH settings (HPNAME, HPSCALE, HPANG, HPASSOC, HPSEPARATE,
@@ -98,6 +157,7 @@ pub fn create_state(d: &Drawing, uid: u64, gradient: bool) -> HatchDlgState {
     HatchDlgState {
         opened: fill.clone(),
         fill,
+        custom: None,
         edit: Vec::new(),
         separate: h.i64("HPSEPARATE", 0) != 0,
         points: Vec::new(),
@@ -105,6 +165,7 @@ pub fn create_state(d: &Drawing, uid: u64, gradient: bool) -> HatchDlgState {
         loop_outer: Vec::new(),
         remove_loops: Vec::new(),
         picking: None,
+        capture_tile: false,
         error: None,
         uid,
         space: Space::Model,
@@ -189,7 +250,14 @@ pub fn ok_call(st: &HatchDlgState) -> Option<(&'static str, Value)> {
             p.insert("color2".into(), json!(f.color2.name()));
             p.insert("centered".into(), json!(f.centered));
         } else {
-            p.insert("pattern".into(), json!(f.pattern));
+            let pattern = if let Some(custom) = &st.custom {
+                let (name, text) = custom.encode()?;
+                p.insert("patternText".into(), json!(text));
+                name
+            } else {
+                f.pattern.clone()
+            };
+            p.insert("pattern".into(), json!(pattern));
             p.insert("scale".into(), json!(f.scale));
         }
         p.insert("angle".into(), json!(f.angle));
@@ -260,7 +328,7 @@ pub fn ok_call(st: &HatchDlgState) -> Option<(&'static str, Value)> {
 /// Take a HATCHPICK's picks into the dialog (Hatch picks are taken by `resume`).
 pub fn merge_picks(st: &mut HatchDlgState, picks: HatchPicks) {
     match picks.mode {
-        PickMode::Points | PickMode::Objects => {
+        PickMode::Points | PickMode::TileRect | PickMode::Objects => {
             st.points.extend(picks.points.iter().map(|q| [q.x, q.y]));
             for h in picks.handles {
                 if !st.handles.contains(&h) {
@@ -324,6 +392,7 @@ pub fn start_pick(app: &mut CadApp, mode: PickMode) {
     app.start("hatchpick");
     let kw = match mode {
         PickMode::Points => "Points",
+        PickMode::TileRect => "TileRect",
         PickMode::Objects => "Objects",
         PickMode::Origin => "oRigin",
         PickMode::Hatch => "Hatch",
@@ -333,6 +402,141 @@ pub fn start_pick(app: &mut CadApp, mode: PickMode) {
     {
         app.session.echo(e.to_string());
     }
+}
+
+/// A PAT family repeats along an integer combination of the two tile edges.
+/// The perpendicular neighbour is a second combination with determinant one.
+fn captured_family(
+    start: cadcraft_geom::Vec2,
+    end: cadcraft_geom::Vec2,
+    u: cadcraft_geom::Vec2,
+    v: cadcraft_geom::Vec2,
+    m: i32,
+    n: i32,
+) -> PatternFamily {
+    let along = u * f64::from(m) + v * f64::from(n);
+    let period = along.len();
+    let dir = along / period;
+    // Extended Euclid: a*m + b*n = 1, so the neighbour is -b*u + a*v.
+    let (mut r, mut t) = (m, n);
+    let (mut a, mut b, mut c, mut d) = (1, 0, 0, 1);
+    while t != 0 {
+        let k = r / t;
+        (r, t) = (t, r % t);
+        (a, c) = (c, a - k * c);
+        (b, d) = (d, b - k * d);
+    }
+    let neighbour = (v * f64::from(a) - u * f64::from(b)) / f64::from(r);
+    let len = start.dist(end);
+    PatternFamily {
+        origin: (start.x, start.y),
+        angle: dir.y.atan2(dir.x).to_degrees(),
+        shift: neighbour.dot(dir),
+        spacing: u.cross(v) / period,
+        dashes: if len >= period { String::new() } else { format!("{len} {}", len - period) },
+    }
+}
+
+fn capture_lines(d: &Drawing, space: &Space, a: cadcraft_geom::Vec2, b: cadcraft_geom::Vec2) -> Result<CustomPattern, &'static str> {
+    use cadcraft_geom::Vec2;
+    let low = Vec2::new(a.x.min(b.x), a.y.min(b.y));
+    let w = (a.x - b.x).abs();
+    let h = (a.y - b.y).abs();
+    if !w.is_finite() || !h.is_finite() || w < 1e-9 || h < 1e-9 {
+        return Err(crate::tl!("Pick two opposite corners for the tile"));
+    }
+    let entities = || d.space(space).into_iter().flat_map(|store| store.iter());
+    let (mut origin, mut u, mut v) = (low, Vec2::new(w, 0.), Vec2::new(0., h));
+    let mut guides = Vec::new();
+    for entity in entities() {
+        let EntityKind::LwPolyline(p) = &entity.kind else { continue };
+        if !p.closed || p.vertices.len() != 4 || p.vertices.iter().any(|q| q.bulge != 0.) {
+            continue;
+        }
+        let mut corners = [None; 4];
+        for vertex in &p.vertices {
+            let q = vertex.p;
+            let right = q.x > low.x + w / 2.;
+            let top = q.y > low.y + h / 2.;
+            let target = low + Vec2::new(if right { w } else { 0. }, if top { h } else { 0. });
+            if (q.x - target.x).abs() <= w * 0.002 && (q.y - target.y).abs() <= h * 0.002 {
+                corners[usize::from(right) + 2 * usize::from(top)] = Some(q);
+            }
+        }
+        if let [Some(bl), Some(br), Some(tl), Some(tr)] = corners
+            && (bl + (br - bl) + (tl - bl)).dist(tr) < w.min(h) * 1e-8
+        {
+            (origin, u, v) = (bl, br - bl, tl - bl);
+            guides.push(entity.handle);
+        }
+    }
+    let area = u.cross(v);
+    let coords = |p: Vec2| Vec2::new(p.cross(v) / area, u.cross(p) / area);
+    let world = |p: Vec2| u * p.x + v * p.y;
+    let mut families = Vec::new();
+    let mut add = |a: Vec2, b: Vec2, grid: bool| {
+        let (mut start, mut end) = (a - origin, b - origin);
+        let (s, e) = (coords(start), coords(end));
+        let inside = |q: Vec2| (-1e-8..=1.00000001).contains(&q.x) && (-1e-8..=1.00000001).contains(&q.y);
+        if !inside(s) || !inside(e) || start == end {
+            return;
+        }
+        let delta = e - s;
+        // Simple LINE geometry retains its original coordinates and short dash period.
+        let simple = if delta.x.abs() < 1e-14 {
+            Some((0, delta.y.signum() as i32))
+        } else {
+            (1..=128).find_map(|m| {
+                let m = m * delta.x.signum() as i32;
+                let n = f64::from(m) * delta.y / delta.x;
+                (n.abs() <= 128. && (n - n.round()).abs() < 1e-10).then_some((m, n.round() as i32))
+            })
+        };
+        let (mut m, mut n) = if let Some(dir) = simple.filter(|_| !grid) {
+            dir
+        } else {
+            // Shared vertices round identically, including on neighbouring tiles.
+            let snap = |p: Vec2| Vec2::new((p.x * 2048.).round(), (p.y * 2048.).round());
+            let (s, e) = (snap(s), snap(e));
+            if s == e {
+                return;
+            }
+            start = world(s / 2048.);
+            end = world(e / 2048.);
+            ((e.x - s.x) as i32, (e.y - s.y) as i32)
+        };
+        if m < 0 || (m == 0 && n < 0) {
+            std::mem::swap(&mut start, &mut end);
+            (m, n) = (-m, -n);
+        }
+        let (mut gcd, mut k) = (m.abs(), n.abs());
+        while k != 0 {
+            (gcd, k) = (k, gcd % k);
+        }
+        if gcd != 0 {
+            families.push(captured_family(start, end, u, v, m / gcd, n / gcd));
+        }
+    };
+    for entity in entities() {
+        match &entity.kind {
+            EntityKind::Line(l) => add(l.a.xy(), l.b.xy(), false),
+            EntityKind::LwPolyline(p) if !guides.contains(&entity.handle) => {
+                for (i, vertex) in p.vertices.iter().enumerate() {
+                    let next = p.vertices.get(i + 1).or_else(|| if p.closed { p.vertices.first() } else { None });
+                    if let Some(next) = next
+                        && vertex.bulge == 0.
+                    {
+                        add(vertex.p, next.p, true);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if families.is_empty() {
+        return Err(crate::tl!("No complete line segments in the selected tile."));
+    }
+    Ok(CustomPattern { name: "CAPTURED_TILE".into(), families })
 }
 
 /// Every frame: once a HATCHPICK the dialog started has ended, take its picks and bring the
@@ -356,7 +560,19 @@ pub fn resume(app: &mut CadApp) {
         next.space = st.space.clone();
         st = next;
     } else if let Some(p) = picks {
-        merge_picks(&mut st, p);
+        if st.capture_tile && mode == PickMode::TileRect {
+            st.capture_tile = false;
+            if let [a, b] = p.points.as_slice()
+                && let Ok(d) = app.session.doc()
+            {
+                match capture_lines(d, &st.space, *a, *b) {
+                    Ok(pattern) => st.custom = Some(pattern),
+                    Err(message) => st.error = Some(message.into()),
+                }
+            }
+        } else {
+            merge_picks(&mut st, p);
+        }
     }
     app.hatch_dlg = Some(st);
     app.ui.dialog = Some("hatch".into());
@@ -429,12 +645,16 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         return;
     };
     let title = if st.edit.is_empty() { crate::tl!("Hatch and Gradient") } else { crate::tl!("Hatch Edit") };
-    let mut action = Action::None;
+    // Esc cancels, as the Cancel button does.
+    let mut action = if ctx.input(|i| i.key_pressed(egui::Key::Escape)) { Action::Cancel } else { Action::None };
     egui::Window::new(title).id(egui::Id::unique("hatch_dialog")).open(open).collapsible(false).resizable(false).show(ctx, |ui| {
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(340.0);
                 fill_ui(ui, &mut st.fill, &mut action);
+                if st.edit.is_empty() && !st.fill.gradient {
+                    custom_pattern_ui(ui, &mut st.custom, &mut st.capture_tile, &mut action);
+                }
             });
             // Space, not a vertical separator: a separator takes the height available, and the
             // window grew by it every frame until the buttons left the screen.
@@ -449,7 +669,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         }
         ui.separator();
         ui.horizontal(|ui| {
-            let ready = !st.edit.is_empty() || !(st.points.is_empty() && st.handles.is_empty());
+            let valid = st.fill.gradient || st.custom.as_ref().is_none_or(|draft| draft.encode().is_some());
+            let ready = valid && (!st.edit.is_empty() || !(st.points.is_empty() && st.handles.is_empty()));
             if ui.add_enabled(ready, egui::Button::new(crate::tl!("OK"))).clicked() {
                 action = Action::Ok;
             }
@@ -475,6 +696,56 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 app.hatch_dlg = None;
             }
         }
+    }
+}
+
+fn custom_pattern_ui(ui: &mut egui::Ui, custom: &mut Option<CustomPattern>, capture_tile: &mut bool, action: &mut Action) {
+    let mut enabled = custom.is_some();
+    if ui.checkbox(&mut enabled, crate::tl!("Create a custom hatch pattern")).changed() {
+        *custom = enabled.then(CustomPattern::default);
+    }
+    let Some(draft) = custom else { return };
+    if ui
+        .button(crate::tl!("Capture square tile from drawing"))
+        .on_hover_text(crate::tl!("Pick two opposite corners to define the repeating tile"))
+        .clicked()
+    {
+        // The two corners become the horizontal and vertical repeat steps.
+        // The normal boundary picker remains available separately.
+        *capture_tile = true;
+        *action = Action::Pick(PickMode::TileRect);
+    }
+    let name = ui.label(crate::tl!("Pattern name"));
+    ui.add(egui::TextEdit::singleline(&mut draft.name).char_limit(31)).labelled_by(name.id);
+    ui.label(crate::tl!("Use spaces between dashes: positive draws, negative skips, zero marks a dot."));
+    let mut remove = None;
+    egui::ScrollArea::vertical().id_salt("custom-hatch-families").max_height(125.0).show(ui, |ui| {
+        for (index, family) in draft.families.iter_mut().enumerate() {
+            ui.push_id(index, |ui| {
+                ui.horizontal(|ui| {
+                    let angle = ui.label(crate::tl!("Angle"));
+                    ui.add(egui::DragValue::new(&mut family.angle).suffix("°")).labelled_by(angle.id);
+                    let spacing = ui.label(crate::tl!("Spacing"));
+                    ui.add(egui::DragValue::new(&mut family.spacing).range(0.0001..=1e6)).labelled_by(spacing.id);
+                    let dashes = ui.label(crate::tl!("Dashes"));
+                    ui.add(egui::TextEdit::singleline(&mut family.dashes).char_limit(120).desired_width(70.0)).labelled_by(dashes.id);
+                    if ui.small_button("×").on_hover_text(crate::tl!("Remove")).clicked() {
+                        remove = Some(index);
+                    }
+                })
+            });
+        }
+    });
+    if let Some(index) = remove
+        && draft.families.len() > 1
+    {
+        draft.families.remove(index);
+    }
+    if ui.add_enabled(draft.families.len() < 16, egui::Button::new(crate::tl!("Add line family"))).clicked() {
+        draft.families.push(PatternFamily::default());
+    }
+    if draft.encode().is_none() {
+        ui.colored_label(Tokens::get().warn, crate::tl!("Check the pattern name, spacing and dash values."));
     }
 }
 

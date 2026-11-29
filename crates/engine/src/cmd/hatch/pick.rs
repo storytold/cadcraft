@@ -14,7 +14,7 @@ use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 pub(crate) const MAX_PICKS: usize = 1000;
 
 /// The first prompt's keywords: what to pick.
-const MODES: [&str; 4] = ["Points", "Objects", "oRigin", "Hatch"];
+const MODES: [&str; 5] = ["Points", "Objects", "oRigin", "Hatch", "TileRect"];
 
 /// What HATCHPICK picks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -22,6 +22,8 @@ pub enum PickMode {
     /// Internal points, each inside a closed boundary.
     #[default]
     Points,
+    /// Two opposite corners of a rectangular custom-pattern tile.
+    TileRect,
     /// Closed boundary objects.
     Objects,
     /// One point: the pattern origin.
@@ -44,6 +46,7 @@ pub struct HatchPicks {
 fn mode_named(t: &str) -> Option<PickMode> {
     Some(match t.trim().to_ascii_lowercase().as_str() {
         "points" | "p" => PickMode::Points,
+        "tilerect" | "tile" => PickMode::TileRect,
         "objects" | "o" => PickMode::Objects,
         "origin" | "r" => PickMode::Origin,
         "hatch" | "h" => PickMode::Hatch,
@@ -134,6 +137,9 @@ impl Interactive for HatchPickM {
         match self.mode {
             None => Prompt::new("Enter what to pick", Accept::TEXT).kw(&MODES),
             Some(PickMode::Points) => Prompt::new("Pick internal point", Accept::POINT).kw(&["Undo"]),
+            Some(PickMode::TileRect) => {
+                Prompt::new(if self.picks.is_empty() { "Pick first corner of tile" } else { "Pick opposite corner of tile" }, Accept::POINT)
+            }
             Some(PickMode::Objects) => Prompt::new("Select objects", Accept::SELECT).kw(&["Undo"]),
             Some(PickMode::Origin) => Prompt::new("Specify the pattern origin", Accept::POINT),
             Some(PickMode::Hatch) => Prompt::new("Select hatch object", Accept::SELECT),
@@ -150,13 +156,13 @@ impl Interactive for HatchPickM {
         };
         match (mode, i) {
             (_, Input::Cancel) => Ok(Step::Cancel),
-            (PickMode::Points | PickMode::Objects, Input::Keyword(k)) if k == "Undo" => {
+            (PickMode::Points | PickMode::TileRect | PickMode::Objects, Input::Keyword(k)) if k == "Undo" => {
                 if self.picks.pop().is_none() {
                     s.echo("Nothing to undo.");
                 }
                 Ok(Step::Continue)
             }
-            (PickMode::Points | PickMode::Objects, Input::Enter) => {
+            (PickMode::Points | PickMode::TileRect | PickMode::Objects, Input::Enter) => {
                 self.keep(s, mode);
                 Ok(Step::Done)
             }
@@ -173,6 +179,17 @@ impl Interactive for HatchPickM {
                     Err(e) => s.echo(e.to_string()),
                 }
                 Ok(Step::Continue)
+            }
+            (PickMode::TileRect, Input::Point(q)) => {
+                if self.count() < 2 {
+                    self.picks.push(Pick::Point(q, Vec::new()));
+                }
+                if self.count() >= 2 {
+                    self.keep(s, mode);
+                    Ok(Step::Done)
+                } else {
+                    Ok(Step::Continue)
+                }
             }
             (PickMode::Objects, Input::Pick(hs)) => {
                 let room = MAX_PICKS.saturating_sub(self.count());
