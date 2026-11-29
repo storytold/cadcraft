@@ -96,15 +96,15 @@ fn is_pointer(code: i32) -> bool {
 }
 
 /// The records of a run of tags: (type, index of the record's `0` group, groups after it).
-fn split(tags: &[Tag]) -> Vec<(String, usize, &[Tag])> {
+fn split(tags: &[Tag]) -> Recs<'_> {
     let mut out = Vec::new();
-    let mut open: Option<(String, usize)> = None;
+    let mut open: Option<(&str, usize)> = None;
     for (i, t) in tags.iter().enumerate() {
         if t.code == 0 {
             if let Some((k, s)) = open.take() {
                 out.push((k, s, tags.get(s + 1..i).unwrap_or(&[])));
             }
-            open = Some((t.str(), i));
+            open = Some((t.str_ref().unwrap_or_default(), i));
         }
     }
     if let Some((k, s)) = open {
@@ -113,7 +113,7 @@ fn split(tags: &[Tag]) -> Vec<(String, usize, &[Tag])> {
     out
 }
 
-type Recs<'a> = Vec<(String, usize, &'a [Tag])>;
+type Recs<'a> = Vec<(&'a str, usize, &'a [Tag])>;
 
 /// A record's handle, owner, reactors and extension dictionary (groups before its xdata).
 #[derive(Default)]
@@ -131,21 +131,27 @@ fn head(tags: &[Tag]) -> Head {
     for t in tags.iter().take_while(|t| t.code < 1000) {
         match (t.code, group.as_deref()) {
             (102, _) => {
-                let v = t.str();
-                group = v.trim().strip_prefix('{').map(str::to_string);
+                group = t.str_ref().and_then(|v| v.trim().strip_prefix('{')).map(str::to_string);
                 h.has_reactors |= group.as_deref() == Some("ACAD_REACTORS");
             }
-            (_, Some("ACAD_REACTORS")) => h.reactors.push(norm(&t.str())),
+            (_, Some("ACAD_REACTORS")) => h.reactors.extend(t.str_ref().map(norm)),
             (_, Some("ACAD_XDICTIONARY")) if h.xdict.is_none() => {
-                h.xdict = Some(norm(&t.str()));
+                h.xdict = t.str_ref().map(norm);
             }
             (_, Some(_)) => {}
-            (5 | 105, None) if h.handle.is_none() => h.handle = Some(norm(&t.str())),
-            (330, None) if h.owner.is_none() => h.owner = Some(norm(&t.str())),
+            (5 | 105, None) if h.handle.is_none() => h.handle = t.str_ref().map(norm),
+            (330, None) if h.owner.is_none() => h.owner = t.str_ref().map(norm),
             _ => {}
         }
     }
     h
+}
+
+/// Whether a record has any `102` group (reactors, an extension dictionary or an application's
+/// own group). Without one [`head`] finds no reactors and no extension dictionary, so the scan
+/// and its handle text are spared: most entities of a large drawing have none (#1076).
+fn has_groups(tags: &[Tag]) -> bool {
+    tags.iter().take_while(|t| t.code < 1000).any(|t| t.code == 102)
 }
 
 fn val(tags: &[Tag], code: i32) -> Option<String> {
@@ -190,13 +196,13 @@ fn identities(tables: &Recs, blocks: &Recs, objects: &Recs) -> HashMap<String, F
     };
     for (kind, _, t) in tables {
         let name = up(&val(t, 2).unwrap_or_default());
-        if kind == "TABLE" || !name.is_empty() {
-            put(head(t).handle, (if kind == "TABLE" { "TABLE".into() } else { kind.clone() }, name));
+        if *kind == "TABLE" || !name.is_empty() {
+            put(head(t).handle, (if *kind == "TABLE" { "TABLE".into() } else { kind.to_string() }, name));
         }
     }
     let mut block = String::new();
     for (kind, _, t) in blocks {
-        match kind.as_str() {
+        match *kind {
             "BLOCK" => {
                 block = up(&val(t, 2).unwrap_or_default());
                 put(head(t).handle, ("BLOCK".into(), block.clone()));
@@ -207,7 +213,7 @@ fn identities(tables: &Recs, blocks: &Recs, objects: &Recs) -> HashMap<String, F
     }
     let Some((_, _, root)) = objects.first().filter(|(k, _, _)| is_dictionary(k)) else { return out };
     put(head(root).handle, ("NOD".into(), String::new()));
-    let by_handle: HashMap<String, (&str, &[Tag])> = objects.iter().filter_map(|(k, _, t)| Some((head(t).handle?, (k.as_str(), *t)))).rev().collect();
+    let by_handle: HashMap<String, (&str, &[Tag])> = objects.iter().filter_map(|(k, _, t)| Some((head(t).handle?, (*k, *t)))).rev().collect();
     for (key, h) in entries(root) {
         put(Some(h.clone()), ("NOD".into(), up(&key)));
         if let Some((k, t)) = by_handle.get(&h)
@@ -232,7 +238,7 @@ fn foreign_xdata(kind: &str, tags: &[Tag]) -> Vec<RawTag> {
         let len = rest.get(i + 1..).map_or(0, |r| r.iter().position(|t| t.code == 1001).unwrap_or(r.len()));
         let chunk = rest.get(i..i + 1 + len).unwrap_or(&[]);
         i += 1 + len;
-        let app = up(&first.str());
+        let app = first.str_ref().map(up).unwrap_or_default();
         let own = OWN_APPS.contains(&app.as_str()) || (app == "ACAD" && matches!(kind, "DIMENSION" | "DIMSTYLE"));
         if app.is_empty() || own || out.len() + chunk.len() > MAX_XDATA_GROUPS {
             continue;
@@ -240,10 +246,10 @@ fn foreign_xdata(kind: &str, tags: &[Tag]) -> Vec<RawTag> {
         let mut depth = 0i32;
         let mut ok = true;
         for t in chunk.iter().skip(1) {
-            match (t.code, t.str().trim()) {
+            match (t.code, t.str_ref().map(str::trim)) {
                 (c, _) if c < 1000 => ok = false,
-                (1002, "{") => depth += 1,
-                (1002, "}") => {
+                (1002, Some("{")) => depth += 1,
+                (1002, Some("}")) => {
                     depth -= 1;
                     ok &= depth >= 0;
                 }
@@ -259,7 +265,7 @@ fn foreign_xdata(kind: &str, tags: &[Tag]) -> Vec<RawTag> {
 
 /// The groups of an entity's AcDbEntity subclass (after `100 AcDbEntity`, up to the next `100`).
 fn entity_groups(tags: &[Tag]) -> &[Tag] {
-    let Some(start) = tags.iter().position(|t| t.code == 100 && t.str().trim() == "AcDbEntity") else { return &[] };
+    let Some(start) = tags.iter().position(|t| t.code == 100 && t.str_ref().is_some_and(|s| s.trim() == "AcDbEntity")) else { return &[] };
     let rest = tags.get(start + 1..).unwrap_or(&[]);
     let end = rest.iter().position(|t| t.code == 100 || t.code >= 1000).unwrap_or(rest.len());
     rest.get(..end).unwrap_or(&[])
@@ -268,7 +274,7 @@ fn entity_groups(tags: &[Tag]) -> &[Tag] {
 /// What an entity record (`entity`) or a table record carries beyond the model; reactors and
 /// the extension dictionary only when kept (`kept`).
 fn extra(kind: &str, tags: &[Tag], entity: bool, unknown: bool, kept: &HashSet<String>) -> ForeignExtra {
-    let h = head(tags);
+    let h = if has_groups(tags) { head(tags) } else { Head::default() };
     let mut x = ForeignExtra {
         xdict: h.xdict.filter(|x| kept.contains(x)).and_then(|x| handle(&x)),
         reactors: h.reactors.iter().filter(|r| kept.contains(*r)).filter_map(|r| handle(r)).collect(),
@@ -334,7 +340,7 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
     // Objects by handle: the first of each, and none that has an entity's handle.
     let mut by_handle: HashMap<String, usize> = HashMap::new();
     for (i, (_, _, t)) in objects.iter().enumerate() {
-        if let Some(h) = head(t).handle.filter(|h| handle(h).is_some() && !ents.contains_key(h)) {
+        if let Some(h) = head(t).handle.filter(|h| handle(h).is_some_and(|hh| !ents.contains_key(&hh))) {
             by_handle.entry(h).or_insert(i);
         }
     }
@@ -347,7 +353,7 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
         let Some((_, _, t)) = objects.get(k) else { return false };
         let hd = head(t);
         let (Some(h), Some(o)) = (hd.handle, hd.owner) else { return false };
-        !by_handle.contains_key(&o) && xdict_of.get(&o) == Some(&h) && (ents.contains_key(&o) || ids.contains_key(&o))
+        !by_handle.contains_key(&o) && xdict_of.get(&o) == Some(&h) && (handle(&o).is_some_and(|oh| ents.contains_key(&oh)) || ids.contains_key(&o))
     };
     let memo = retained_objects(&objects, &ents, &ids, &by_handle, root.as_deref(), &root_entries, &xdict_of);
     let mut f = Foreign::default();
@@ -367,18 +373,17 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
             f.dictionary.push((key, h));
         }
         kept.insert(h.hex());
-        f.objects.push(ForeignObject { handle: h, kind: kind.clone(), tags });
+        f.objects.push(ForeignObject { handle: h, kind: kind.to_string(), tags });
     }
     // Extras of entities, tables, table records and blocks.
     let mut xdata_of: HashMap<Handle, Vec<RawTag>> = HashMap::new();
     for (kind, _, t) in blocks.iter().chain(&entities) {
-        if matches!(kind.as_str(), "BLOCK" | "ENDBLK") {
+        if matches!(*kind, "BLOCK" | "ENDBLK") {
             continue;
         }
-        let Some(h) = head(t).handle else { continue };
-        let Some(&unknown) = ents.get(&h) else { continue };
+        let Some(hh) = head(t).handle.as_deref().and_then(handle) else { continue };
+        let Some(&unknown) = ents.get(&hh) else { continue };
         let mut x = extra(kind, t, true, unknown, &kept);
-        let Some(hh) = handle(&h) else { continue };
         // Xdata belongs to the entity itself (it follows the entity's copies).
         let xd = std::mem::take(&mut x.xdata);
         if !xd.is_empty() {
@@ -389,9 +394,9 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
         }
     }
     put_xdata(d, xdata_of);
-    for (kind, _, t) in tables.iter().chain(blocks.iter().filter(|(k, _, _)| k == "BLOCK")) {
+    for (kind, _, t) in tables.iter().chain(blocks.iter().filter(|(k, _, _)| *k == "BLOCK")) {
         let Some(key) = head(t).handle.and_then(|h| ids.get(&h).cloned()) else { continue };
-        let x = extra(kind, t, kind == "BLOCK", false, &kept);
+        let x = extra(kind, t, *kind == "BLOCK", false, &kept);
         if !x.is_empty() {
             f.records.entry(key).or_insert(x);
         }
@@ -405,7 +410,7 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
     // A proxy's class is the one its group 91 numbers in the file's CLASSES: keep it too, and the
     // file's class order, by which saving renumbers the proxy.
     let class_order: Vec<String> =
-        classes.iter().filter(|(k, _, _)| k == "CLASS").take(MAX_OBJECTS).map(|(_, _, t)| up(&val(t, 1).unwrap_or_default())).collect();
+        classes.iter().filter(|(k, _, _)| *k == "CLASS").take(MAX_OBJECTS).map(|(_, _, t)| up(&val(t, 1).unwrap_or_default())).collect();
     let mut proxies = false;
     let proxy_tags = f.objects.iter().filter(|o| is_proxy(&o.kind)).map(|o| &o.tags);
     let proxy_tags = proxy_tags.chain(all_entities(d).filter_map(|e| match &e.kind {
@@ -419,11 +424,11 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
         }
     }
     if proxies {
-        f.complete_class_table = classes.iter().filter(|(k, _, _)| k == "CLASS").count() <= MAX_OBJECTS;
+        f.complete_class_table = classes.iter().filter(|(k, _, _)| *k == "CLASS").count() <= MAX_OBJECTS;
         f.class_order = class_order;
     }
     for (kind, _, t) in &classes {
-        if kind == "CLASS" && (f.complete_class_table || val(t, 1).is_some_and(|n| types.contains(&up(&n)))) && f.classes.len() < MAX_OBJECTS {
+        if *kind == "CLASS" && (f.complete_class_table || val(t, 1).is_some_and(|n| types.contains(&up(&n)))) && f.classes.len() < MAX_OBJECTS {
             f.classes.push(t.iter().map(raw).collect());
         }
     }
@@ -459,10 +464,16 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
     }
     // Added after the version: registered applications alone are no kept objects whose groups
     // the DWG writer must read as the file's version, and nearly every file has some (ACAD).
-    let appids = tables.iter().filter(|(k, _, _)| k == "APPID").filter_map(|(_, _, t)| val(t, 2)).map(|n| n.trim().to_string());
+    let appids = tables.iter().filter(|(k, _, _)| *k == "APPID").filter_map(|(_, _, t)| val(t, 2)).map(|n| n.trim().to_string());
     f.appids = appids.take(MAX_OBJECTS).collect();
     // The file's handles of the objects CADCraft writes itself (AutoLISP's `handent`).
-    f.handles = ids.iter().filter(|(h, _)| !ents.contains_key(*h)).filter_map(|(h, k)| Some((handle(h)?, k.clone()))).take(MAX_OBJECTS).collect();
+    f.handles = ids
+        .iter()
+        .filter_map(|(h, k)| Some((handle(h)?, k)))
+        .filter(|(h, _)| !ents.contains_key(h))
+        .map(|(h, k)| (h, k.clone()))
+        .take(MAX_OBJECTS)
+        .collect();
     if !f.is_empty() || !f.handles.is_empty() {
         d.foreign = Arc::new(f);
     }
@@ -478,22 +489,22 @@ fn file_version(secs: &[SectionRef<'_>]) -> Option<String> {
     (!value.is_empty()).then(|| value.to_string())
 }
 
-fn entity_types(drawing: &Drawing) -> HashMap<String, bool> {
+fn entity_types(drawing: &Drawing) -> HashMap<Handle, bool> {
     let mut types = HashMap::new();
     for entity in all_entities(drawing) {
-        types.entry(entity.handle.hex()).or_insert(matches!(entity.kind, EntityKind::Unknown(_)));
+        types.entry(entity.handle).or_insert(matches!(entity.kind, EntityKind::Unknown(_)));
     }
     types
 }
 
 fn extension_dictionaries(
-    tables: &[(String, usize, &[Tag])],
-    blocks: &[(String, usize, &[Tag])],
-    entities: &[(String, usize, &[Tag])],
+    tables: &[(&str, usize, &[Tag])],
+    blocks: &[(&str, usize, &[Tag])],
+    entities: &[(&str, usize, &[Tag])],
 ) -> HashMap<String, String> {
     let mut dictionaries = HashMap::new();
     for (kind, _, tags) in tables.iter().chain(blocks).chain(entities) {
-        if kind == "ENDBLK" {
+        if *kind == "ENDBLK" || !has_groups(tags) {
             continue;
         }
         let header = head(tags);
@@ -516,8 +527,8 @@ fn root_key_index(root_entries: &[(String, String)]) -> HashMap<&str, &str> {
 
 /// Determine which objects belong to unmodelled dictionary entries or owners.
 fn retained_objects(
-    objects: &[(String, usize, &[Tag])],
-    entities: &HashMap<String, bool>,
+    objects: &[(&str, usize, &[Tag])],
+    entities: &HashMap<Handle, bool>,
     records: &HashMap<String, ForeignKey>,
     by_handle: &HashMap<String, usize>,
     root: Option<&str>,
@@ -530,7 +541,9 @@ fn retained_objects(
         let Some((_, _, tags)) = objects.get(index) else { return false };
         let header = head(tags);
         let (Some(handle), Some(owner)) = (header.handle, header.owner) else { return false };
-        !by_handle.contains_key(&owner) && xdict_of.get(&owner) == Some(&handle) && (entities.contains_key(&owner) || records.contains_key(&owner))
+        !by_handle.contains_key(&owner)
+            && xdict_of.get(&owner) == Some(&handle)
+            && (self::handle(&owner).is_some_and(|owner| entities.contains_key(&owner)) || records.contains_key(&owner))
     };
     let modelled_entry = |tags: &[Tag], handle: &str| {
         entries(tags).iter().any(|(key, entry_handle)| entry_handle == handle && MODELLED_XDICT_KEYS.contains(&up(key).as_str()))
@@ -578,7 +591,7 @@ fn retained_objects(
                 if is_xdict(current) {
                     break entries(tags).iter().any(|(key, _)| !MODELLED_XDICT_KEYS.contains(&up(key).as_str()));
                 }
-                break entities.get(&owner) == Some(&true);
+                break self::handle(&owner).and_then(|owner| entities.get(&owner)) == Some(&true);
             };
             for visited in path {
                 retained.insert(visited, keep);
@@ -868,7 +881,7 @@ fn written_records(tags: &[Tag]) -> Vec<Rec> {
         if kind == "SECTION" {
             sec = body.iter().find(|t| t.code == 2).map(Tag::str).unwrap_or_default();
         }
-        out.push(Rec { sec: sec.clone(), kind, start, end: start + 1 + body.len() });
+        out.push(Rec { sec: sec.clone(), kind: kind.to_string(), start, end: start + 1 + body.len() });
         if out.last().is_some_and(|r| r.kind == "ENDSEC") {
             sec.clear();
         }
@@ -890,17 +903,84 @@ pub fn object_records(d: &Drawing) -> Vec<ObjectRecord> {
     let recs = written_records(&tags);
     let body = |r: &Rec| tags.get(r.start + 1..r.end).unwrap_or(&[]);
     let by_sec = |name: &str| -> Recs {
-        recs.iter().filter(|r| r.sec == name && r.kind != "SECTION" && r.kind != "ENDSEC").map(|r| (r.kind.clone(), r.start, body(r))).collect()
+        recs.iter().filter(|r| r.sec == name && r.kind != "SECTION" && r.kind != "ENDSEC").map(|r| (r.kind.as_str(), r.start, body(r))).collect()
     };
     let (tables, blocks, objects) = (by_sec("TABLES"), by_sec("BLOCKS"), by_sec("OBJECTS"));
     let ids = identities(&tables, &blocks, &objects);
-    let tables = tables.iter().filter(|(k, _, _)| k != "ENDTAB");
-    let blocks = blocks.iter().filter(|(k, _, _)| k == "BLOCK");
+    let tables = tables.iter().filter(|(k, _, _)| *k != "ENDTAB");
+    let blocks = blocks.iter().filter(|(k, _, _)| *k == "BLOCK");
     tables
         .chain(blocks)
         .chain(objects.iter())
-        .map(|(kind, _, t)| (kind.clone(), t.to_vec(), head(t).handle.and_then(|h| ids.get(&h).cloned())))
+        .map(|(kind, _, t)| (kind.to_string(), t.to_vec(), head(t).handle.and_then(|h| ids.get(&h).cloned())))
         .collect()
+}
+
+/// The `dependentOnObject` handle (first group 330 inside the `AcDbAssocDependency` subclass) of
+/// a kept associative dependency, when it is non-null.
+fn assoc_dependency_target(o: &ForeignObject) -> Option<String> {
+    let mut in_dep = false;
+    for r in &o.tags {
+        if r.code == 100 {
+            if in_dep {
+                break;
+            }
+            in_dep = r.value.trim().eq_ignore_ascii_case("AcDbAssocDependency");
+        } else if in_dep && r.code == 330 {
+            let v = norm(&r.value);
+            return (!v.is_empty() && v != "0").then_some(v);
+        }
+    }
+    None
+}
+
+/// The groups of an `AcDbAssocAction` subclass before its dependency count: `100 AcDbAssocAction`,
+/// `90` version, `90` status, `330` network, `360` body, `90` index and `90` highest dependency index.
+const ASSOC_ACTION_HEADER: [i32; 7] = [100, 90, 90, 330, 360, 90, 90];
+
+/// If `tags[at]` is the dependency count (group 90) of an `AcDbAssocAction` subclass, returns the count.
+/// The count is followed by one group per dependency: 360 for an owned dependency, 330 for one the
+/// action does not own. acadrust writes this layout (`write_assoc_action` in acadrust 0.6.6's
+/// `io/dxf/writer/section_writer/associative.rs`) and reads it back (`read_action` in
+/// `io/dxf/reader/section_reader/associative.rs`). A DWG reaches this code through that writer, so a
+/// kept action from a DWG has this form too.
+///
+/// The match is positional on purpose. When the class version is above 1, the list is followed by
+/// `90 0`, `90 n` and n group-360 owned parameters. A loose match on a group 90 before handles also
+/// takes that second list.
+fn assoc_action_dep_count(tags: &[RawTag], at: usize) -> Option<usize> {
+    if at < ASSOC_ACTION_HEADER.len() || tags.get(at)?.code != 90 {
+        return None;
+    }
+    let start = at - ASSOC_ACTION_HEADER.len();
+    if !tags[start].value.trim().eq_ignore_ascii_case("AcDbAssocAction") {
+        return None;
+    }
+    if !ASSOC_ACTION_HEADER.iter().enumerate().all(|(k, &c)| tags[start + k].code == c) {
+        return None;
+    }
+    let count = usize::try_from(tags[at].value.trim().parse::<i64>().ok()?).ok()?;
+    let deps = tags.get(at + 1..at + 1 + count)?;
+    deps.iter().all(|t| matches!(t.code, 330 | 360)).then_some(count)
+}
+
+/// The index of a kept object's `100 AcDbAssocAction` marker. An associative network derives from
+/// an action, so it has one too.
+fn assoc_action_marker(tags: &[RawTag]) -> Option<usize> {
+    tags.iter().position(|t| t.code == 100 && t.value.trim().eq_ignore_ascii_case("AcDbAssocAction"))
+}
+
+/// The dependency list of a kept action that [`assoc_action_dep_count`] recognizes: the index of
+/// its count group and the count.
+fn assoc_action_list(tags: &[RawTag]) -> Option<(usize, usize)> {
+    let at = assoc_action_marker(tags)? + ASSOC_ACTION_HEADER.len();
+    Some((at, assoc_action_dep_count(tags, at)?))
+}
+
+/// Whether a kept object is an action whose dependency list has a form we do not know. Its list
+/// cannot be rewritten, so the dependencies it owns are not pruned.
+fn is_unknown_assoc_action(tags: &[RawTag]) -> bool {
+    assoc_action_marker(tags).is_some() && assoc_action_list(tags).is_none()
 }
 
 /// Remaps the kept data's handles onto a written file.
@@ -954,6 +1034,7 @@ impl Map<'_> {
     fn object(&self, o: &ForeignObject, out: &mut Vec<Tag>) {
         out.push(Tag::s(0, o.kind.clone()));
         let dict = is_dictionary(&o.kind);
+        let list = assoc_action_list(&o.tags);
         let mut i = 0;
         while let Some(r) = o.tags.get(i) {
             i += 1;
@@ -995,6 +1076,16 @@ impl Map<'_> {
                     out.push(tag(r));
                     out.push(Tag::s(code, h));
                 }
+                continue;
+            }
+            if let Some((_, count)) = list.filter(|&(at, _)| at == i - 1) {
+                // An entry keeps its own group code. A null entry stays null, because [`Map::get`]
+                // gives "0" only for a null handle. An entry whose object is gone is left out, and
+                // the count follows.
+                let live: Vec<Tag> = o.tags[i..i + count].iter().filter_map(|n| self.get(&n.value).map(|h| Tag::s(n.code, h))).collect();
+                out.push(Tag::i(90, i64::try_from(live.len()).unwrap_or(i64::MAX)));
+                out.extend(live);
+                i += count;
                 continue;
             }
             if r.code == 5 {
@@ -1100,7 +1191,7 @@ pub(crate) fn finish(
     let recs = written_records(tags);
     let body = |r: &Rec| tags.get(r.start + 1..r.end).unwrap_or(&[]);
     let by_sec = |name: &str| -> Recs {
-        recs.iter().filter(|r| r.sec == name && r.kind != "SECTION" && r.kind != "ENDSEC").map(|r| (r.kind.clone(), r.start, body(r))).collect()
+        recs.iter().filter(|r| r.sec == name && r.kind != "SECTION" && r.kind != "ENDSEC").map(|r| (r.kind.as_str(), r.start, body(r))).collect()
     };
     let (tables, blocks, objects) = (by_sec("TABLES"), by_sec("BLOCKS"), by_sec("OBJECTS"));
     let mut roles: HashMap<ForeignKey, String> = HashMap::new();
@@ -1166,7 +1257,7 @@ pub(crate) fn finish(
             (o.handle.hex(), head(&t).owner)
         })
         .collect();
-    let alive_memo = settle(&hard, |kept: &HashMap<String, bool>| {
+    let mut alive_memo = settle(&hard, |kept: &HashMap<String, bool>| {
         // Keep established live paths available to descendants during this pass as well.
         let mut alive_memo: HashMap<String, bool> = kept.iter().filter(|(_, live)| **live).map(|(h, &live)| (h.clone(), live)).collect();
         let kept = |h: &str| kept.get(h) == Some(&true);
@@ -1207,6 +1298,64 @@ pub(crate) fn finish(
         }
         alive_memo
     });
+    // Drop kept AcDbAssocDependency objects whose dependentOnObject is no longer written. Also drop
+    // the kept objects whose owner, as [`owner_of`] finds it, is a dropped dependency. Leaving an
+    // active dependency with its group 330 remapped to "0" breaks the associative reactor invariant.
+    let entities: HashSet<String> = all_entities(d).map(|e| e.handle.hex()).filter(|h| written.contains(h)).collect();
+    // A dependency stays when an action of unknown form names it by group 330 or 360, or is its
+    // owner. That action's list and count stay as read, and only the dangling target becomes null.
+    // Each kept action is classified once, here.
+    let unknown_actions: Vec<&ForeignObject> = f.objects.iter().filter(|o| is_unknown_assoc_action(&o.tags)).collect();
+    let unknown_handles: HashSet<String> = unknown_actions.iter().map(|o| o.handle.hex()).collect();
+    let unknown_refs: HashSet<String> = unknown_actions
+        .iter()
+        .flat_map(|o| o.tags.iter().take_while(|t| t.code < 1000).filter(|t| matches!(t.code, 330 | 360)).map(|t| norm(&t.value)))
+        .collect();
+    let in_unknown_action =
+        |h: &str| unknown_refs.contains(h) || own.get(h).and_then(Option::as_deref).is_some_and(|owner| unknown_handles.contains(owner));
+    // Each pass that changes something drops at least one live object, so the loop ends.
+    loop {
+        let mut changed = false;
+        for o in &f.objects {
+            let h = o.handle.hex();
+            if alive_memo.get(&h) != Some(&true) || in_unknown_action(&h) {
+                continue;
+            }
+            let dead_target = assoc_dependency_target(o).is_some_and(|t| {
+                if objs.contains_key(&t) {
+                    alive_memo.get(&t) != Some(&true)
+                } else if let Some(role) = handle(&t).and_then(|th| f.targets.get(&th)) {
+                    !roles.contains_key(role)
+                } else {
+                    !entities.contains(&t)
+                }
+            });
+            if dead_target {
+                alive_memo.insert(h, false);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+        // The owner is found as for the first liveness pass ([`owner_of`]). A null-owner child goes
+        // with its hard owner, and a child with another live hard owner stays.
+        let mut cascade = true;
+        while cascade {
+            cascade = false;
+            for o in &f.objects {
+                let h = o.handle.hex();
+                if alive_memo.get(&h) != Some(&true) {
+                    continue;
+                }
+                let owner = owner_of(own.get(&h).cloned().flatten(), &h, &hard, |x| alive_memo.get(x) == Some(&true));
+                if owner.is_some_and(|owner| objs.contains_key(&owner) && alive_memo.get(&owner) != Some(&true)) {
+                    alive_memo.insert(h, false);
+                    cascade = true;
+                }
+            }
+        }
+    }
     // New handles for the written kept objects, above every written handle and the seed.
     let mut fresh = Fresh::new(tags);
     // The entities of unmodeled types join the records only below, so their handles are not in
@@ -1224,7 +1373,6 @@ pub(crate) fn finish(
         }
     }
     let merged_into: HashMap<String, &ForeignObject> = merged.iter().filter_map(|(kept, own)| Some((own.clone(), *objs.get(kept)?))).collect();
-    let entities: HashSet<String> = all_entities(d).map(|e| e.handle.hex()).filter(|h| written.contains(h)).collect();
     let map = Map { f, alive, raw: objs.keys().cloned().collect(), roles, entities };
     let mut out: Vec<Tag> = Vec::with_capacity(tags.len() + f.objects.iter().map(|o| o.tags.len() + 1).sum::<usize>());
     let mut block = String::new();
@@ -1263,7 +1411,9 @@ pub(crate) fn finish(
         let x = extra_for(f, &xd, r, b, &block);
         let joined = joined_into(&merged_into, b);
         if x.is_none() && Some(r.start) != root && joined.is_none() {
-            out.extend(b.iter().cloned());
+            out.extend(b.iter().map(|tag| {
+                if r.kind == "LAYOUT" && tag.code == 333 { Tag::s(333, map.get(&tag.str()).unwrap_or_else(|| "0".into())) } else { tag.clone() }
+            }));
             continue;
         }
         record(&map, r, b, x.as_deref(), None, Some(r.start) == root, &mut out);
@@ -1379,6 +1529,8 @@ fn plan_unknown(
     };
     let br = |name: &str| roles.get(&("BLOCK_RECORD".to_string(), up(name))).cloned();
     let first_at = |s: &cadcraft_doc::EntityStore| s.iter().find_map(|e| at.get(&e.handle.hex()).copied());
+    // The LAYER table as written: proxy graphics name layers by their index in it (#3094).
+    let written_layers: Vec<String> = recs.iter().filter(|r| r.sec == "TABLES" && r.kind == "LAYER").filter_map(|r| val(body(r), 2)).collect();
     let layouts = d.paper_space_layouts();
     // (entities, owner, paper space, end of the space, section)
     let mut stores: Vec<(&cadcraft_doc::EntityStore, Option<String>, bool, Option<usize>, &str)> = Vec::new();
@@ -1406,7 +1558,8 @@ fn plan_unknown(
                     {
                         continue;
                     }
-                    let t = unknown_entity(u, e, &owner, paper);
+                    let remapped = u.with_proxy_layers(&d.proxy_layers, &written_layers).map(|tags| Unknown { tags, ..u.clone() });
+                    let t = unknown_entity(remapped.as_ref().unwrap_or(u), e, &owner, paper);
                     if !t.is_empty() {
                         pending.push((sec.to_string(), t));
                     }

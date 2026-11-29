@@ -335,9 +335,14 @@ fn clicks_and_the_select_command_see_the_parts_the_viewport_draws() {
 /// A clipped reference (XCLIP) with every part on the frozen layer is still selected by its clip
 /// boundary, as AutoCAD 2022 selects it: a pick, a crossing window and a fence on the boundary
 /// and a window around it take the reference, a pick on the part that is not drawn does not, and
-/// a window must hold the whole boundary. Hiding the frames (XCLIPFRAME 0) changes none of that.
-/// The viewport draws the frame and nothing else of the reference. The viewport that draws the
-/// layer selects it on its part too.
+/// a window must hold the whole boundary. The viewport draws the frame and nothing else of the
+/// reference. The viewport that draws the layer selects it on its part too.
+///
+/// With the frames hidden (XCLIPFRAME 0) the boundary is not drawn, and a reference is hit on
+/// what is drawn (#3445), in any viewport: a pick, a crossing window and a fence on the boundary
+/// take nothing, in the viewport that draws the layer as in the one that freezes it, and the
+/// window around the boundary still takes the reference. AutoCAD 2022 selected it by the hidden
+/// boundary too; that answer is not matched since #3445, here or outside a viewport.
 #[test]
 fn a_clipped_reference_with_no_part_drawn_is_selected_by_its_boundary() {
     /// [`parts`] with one more reference to the block of `h`, at (20, 20), where its line runs
@@ -368,7 +373,7 @@ fn a_clipped_reference_with_no_part_drawn_is_selected_by_its_boundary() {
         [v.x - 18.0, v.x - 32.0, v.y - 18.0, v.y - 22.0].iter().any(|d| d.abs() < 1e-9)
     }
     for crowded in [false, true] {
-        let (Parts { mut s, a, .. }, c) = clipped(crowded);
+        let (Parts { mut s, a, b, .. }, c) = clipped(crowded);
         assert_eq!(found(&s), [vec![c], vec![c], vec![c], vec![c], vec![c], vec![]], "where the layer is drawn (indexed: {crowded})");
         enter(&mut s, &a);
         let by_its_boundary = [vec![], vec![c], vec![c], vec![c], vec![c], vec![]];
@@ -386,9 +391,12 @@ fn a_clipped_reference_with_no_part_drawn_is_selected_by_its_boundary() {
             assert!(!drawn.verts.is_empty(), "the frame is drawn (indexed: {crowded})");
             assert!(drawn.verts.iter().all(|v| on_the_frame(Vec2::new(v.x, v.y))), "nothing but the frame is drawn (indexed: {crowded})");
         }
-        // With the frames hidden the boundary selects all the same.
+        // With the frames hidden nothing of the reference is drawn here, so nothing of it is hit;
+        // the boundary is hit in neither viewport, and the window around it holds in both.
         s.execute("xclipframe", &json!({ "value": 0 })).unwrap();
-        assert_eq!(found(&s), by_its_boundary, "with the frames hidden (indexed: {crowded})");
+        assert_eq!(found(&s), [vec![], vec![], vec![], vec![], vec![c], vec![]], "with the frames hidden (indexed: {crowded})");
+        enter(&mut s, &b);
+        assert_eq!(found(&s), [vec![c], vec![], vec![], vec![], vec![c], vec![]], "the frames hidden, where the layer is drawn (indexed: {crowded})");
     }
 }
 

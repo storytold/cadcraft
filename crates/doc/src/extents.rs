@@ -1,10 +1,10 @@
 //! Approximate entity bounds (used for extents, zoom and selection pre-filtering).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use cadcraft_geom::{Arc, Bounds2, EPS, Polyline, Vec2, bulge_to_arc};
 
-use crate::{Drawing, Entity, EntityKind, LwPolyline, Prim};
+use crate::{Drawing, Entity, EntityKind, LwPolyline, Prim, TagKey};
 
 /// Nested block references deeper than this are ignored (cyclic or hostile files).
 pub const MAX_BLOCK_DEPTH: usize = 16;
@@ -283,7 +283,8 @@ pub fn point_on_defpoints(e: &Entity) -> bool {
 /// point on the layer Defpoints counts whatever that viewport freezes ([`point_on_defpoints`]).
 fn in_block_visible(d: &Drawing, e: &Entity, off_counts: bool, frozen: &[String]) -> bool {
     let frozen: &[String] = if point_on_defpoints(e) { &[] } else { frozen };
-    // Attribute definitions are not drawn in an insert (its attribs are, see below).
+    // Attribute definitions are not drawn in an insert (its attribs are, see below), except
+    // constant ones, which the insert's bounds add on their own.
     !matches!(e.kind, EntityKind::AttDef(_)) && e.common.visible && layer_counts(d, &e.common.layer, off_counts, frozen)
 }
 
@@ -301,52 +302,101 @@ fn frozen_in(frozen: &[String], layer: &str) -> bool {
     frozen.iter().any(|f| f.eq_ignore_ascii_case(layer))
 }
 
-/// The box of the contents of the block `blk`, referenced at `depth`, in the block's coordinates:
-/// the parts that count there ([`in_block_visible`]). It is read from `blocks`, or measured and
-/// kept there, so a block is measured once per depth and not again for every reference to it
-/// ([`bounds_in`] says what the maps hold and why the depth is part of the key).
-fn block_contents_box<'a>(
+/// The layer an insert's attribute draws on, as the renderer takes it: its own, else its
+/// definition's, from the block's definitions by tag `defs` (layer "0" being the insert's).
+fn attrib_layer<'a>(defs: Option<&BTreeMap<TagKey<'a>, &'a Entity>>, a: &'a crate::Attrib) -> &'a str {
+    a.props.layer.as_deref().unwrap_or_else(|| defs.and_then(|defs| defs.get(&TagKey(&a.tag))).map_or("0", |be| be.common.layer.as_str()))
+}
+
+/// The bounds of a block's contents, in block coordinates: its geometry, which every reference to
+/// the block shows, and the value of each constant attribute definition ATTMODE shows, by tag, which
+/// only a block reference draws (a dimension's block does not), and only when the reference
+/// carries no attribute of that tag. They are kept apart so that the one cache serves every
+/// reference, whichever asks first. Also the block's attribute definitions by tag, for the layer
+/// of an attribute that has none of its own.
+struct Contents<'a> {
+    geometry: Bounds2,
+    constants: Vec<(&'a str, Bounds2)>,
+    defs: BTreeMap<TagKey<'a>, &'a Entity>,
+}
+
+impl Contents<'_> {
+    /// What reference `ins` shows of the block: its geometry and the constant values `ins` has
+    /// no attribute for (that attribute is drawn instead, and counted with the attributes).
+    fn in_reference(&self, ins: &crate::Insert) -> Bounds2 {
+        if self.constants.is_empty() {
+            return self.geometry;
+        }
+        // The reference's tags are gathered once, not scanned again for each constant (#1923).
+        let carried = ins.attribs_by_tag();
+        self.constants.iter().filter(|(tag, _)| !carried.contains_key(&TagKey(tag))).fold(self.geometry, |b, (_, c)| b.union(c))
+    }
+}
+
+/// [`Contents`] of `blk` referenced at `depth`, measured once and kept in `blocks`: the parts that
+/// count there ([`in_block_visible`], and a constant value by its layer as [`layer_counts`] says),
+/// so those on a layer in `frozen` are left out ([`bounds_in`] says what the maps hold and why the
+/// depth is part of the key).
+fn contents<'a, 'm>(
     d: &'a Drawing,
     blk: &'a crate::Block,
     depth: usize,
-    blocks: &mut HashMap<(&'a str, usize), Bounds2>,
-    in_drawing: &mut HashMap<(&'a str, usize), Bounds2>,
+    blocks: &'m mut HashMap<(&'a str, usize), Contents<'a>>,
+    in_drawing: &mut HashMap<(&'a str, usize), Contents<'a>>,
     off_counts: bool,
     frozen: &[String],
-) -> Bounds2 {
-    if let Some(known) = blocks.get(&(blk.name.as_str(), depth)) {
-        return *known;
+) -> Option<&'m Contents<'a>> {
+    let key = (blk.name.as_str(), depth);
+    if !blocks.contains_key(&key) {
+        let mut c = Contents { geometry: Bounds2::EMPTY, constants: Vec::new(), defs: blk.attdefs_by_tag() };
+        // ATTMODE, as the renderer applies it to a constant value: 0 shows none, 1 the visible
+        // ones, 2 all of them.
+        let attmode = d.header.i64("ATTMODE", 1);
+        for be in blk.entities.iter() {
+            match &be.kind {
+                EntityKind::AttDef(a)
+                    if a.constant
+                        && attmode != 0
+                        && (!a.invisible || attmode == 2)
+                        && be.common.visible
+                        && layer_counts(d, &be.common.layer, off_counts, frozen) =>
+                {
+                    c.constants.push((a.tag.as_str(), constant_box(a, be.common.matches_layout_orientation())));
+                }
+                _ if in_block_visible(d, be, off_counts, frozen) => {
+                    c.geometry = c.geometry.union(&bounds_in(d, be, depth + 1, blocks, in_drawing, off_counts, frozen));
+                }
+                _ => {}
+            }
+        }
+        blocks.insert(key, c);
     }
-    let mut inner = Bounds2::EMPTY;
-    for be in blk.entities.iter().filter(|be| in_block_visible(d, be, off_counts, frozen)) {
-        inner = inner.union(&bounds_in(d, be, depth + 1, blocks, in_drawing, off_counts, frozen));
-    }
-    blocks.insert((blk.name.as_str(), depth), inner);
-    inner
+    blocks.get(&key)
 }
 
-/// The box of the contents of the block `blk`, referenced at `depth`, as the drawing shows them:
-/// no viewport's frozen layers are left out. For a clipped reference measured through a viewport
-/// ([`bounds_in`]). `in_drawing` keeps these boxes, apart from that viewport's own block bounds.
-fn drawing_block_box<'a>(
+/// [`Contents`] of the block `blk`, referenced at `depth`, as the drawing shows them: no viewport's
+/// frozen layers are left out. For a clipped reference measured through a viewport ([`bounds_in`]).
+/// `in_drawing` keeps them, apart from that viewport's own block bounds.
+fn drawing_contents<'a, 'm>(
     d: &'a Drawing,
     blk: &'a crate::Block,
     depth: usize,
     off_counts: bool,
-    in_drawing: &mut HashMap<(&'a str, usize), Bounds2>,
-) -> Bounds2 {
+    in_drawing: &'m mut HashMap<(&'a str, usize), Contents<'a>>,
+) -> Option<&'m Contents<'a>> {
     // With no layer left out, the measure never asks for the drawing's boxes itself.
-    block_contents_box(d, blk, depth, in_drawing, &mut HashMap::new(), off_counts, &[])
+    contents(d, blk, depth, in_drawing, &mut HashMap::new(), off_counts, &[])
 }
 
-/// The layer an insert's attribute draws on, as the renderer takes it: its own, else its
-/// definition's (layer "0" being the insert's).
-fn attrib_layer<'a>(d: &'a Drawing, ins: &crate::Insert, a: &'a crate::Attrib) -> &'a str {
-    a.props.layer.as_deref().unwrap_or_else(|| {
-        d.block(&ins.block)
-            .and_then(|blk| blk.entities.iter().find(|be| matches!(&be.kind, EntityKind::AttDef(ad) if ad.tag.eq_ignore_ascii_case(&a.tag))))
-            .map_or("0", |be| be.common.layer.as_str())
-    })
+/// The box of a constant attribute definition's value, as a block reference draws it: upright
+/// when the definition matches the layout's orientation, like other text (#2498).
+fn constant_box(a: &crate::Attrib, upright: bool) -> Bounds2 {
+    let turn = |r: f64| if upright { 0.0 } else { r };
+    match a.multiline_text() {
+        Some(m) if !blank(&m.contents) => mtext_box(&crate::MText { rotation: turn(m.rotation), ..m }),
+        None if !blank(&a.text.value) => text_box(&crate::Text { rotation: turn(a.text.rotation), ..a.text.clone() }, a.text.value.chars().count()),
+        _ => Bounds2::EMPTY,
+    }
 }
 
 /// A text that draws no glyph (empty, or only blanks and non-breaking spaces) takes no room.
@@ -402,9 +452,9 @@ pub fn extent_bounds(d: &Drawing, e: &Entity) -> Bounds2 {
 #[derive(Default)]
 pub struct BlockBoundsCache<'a> {
     /// By block name and depth, block contents on layers turned off left out ([`entity_bounds`]).
-    drawn: HashMap<(&'a str, usize), Bounds2>,
+    drawn: HashMap<(&'a str, usize), Contents<'a>>,
     /// The same with those contents counted ([`extent_bounds`]).
-    extents: HashMap<(&'a str, usize), Bounds2>,
+    extents: HashMap<(&'a str, usize), Contents<'a>>,
 }
 
 /// [`entity_bounds`] reusing the block bounds `cache` holds from earlier calls on drawing `d`.
@@ -429,10 +479,10 @@ pub struct ViewportBounds<'a> {
     /// The layers frozen in the viewport.
     frozen: &'a [String],
     /// By block name and depth, the box of the block contents the viewport draws.
-    blocks: HashMap<(&'a str, usize), Bounds2>,
+    blocks: HashMap<(&'a str, usize), Contents<'a>>,
     /// The same with no layer of the viewport left out: the box the drawing gives the contents,
     /// which a clipped reference keeps.
-    in_drawing: HashMap<(&'a str, usize), Bounds2>,
+    in_drawing: HashMap<(&'a str, usize), Contents<'a>>,
 }
 
 impl<'a> ViewportBounds<'a> {
@@ -471,8 +521,8 @@ fn bounds_of<'a>(
     depth: usize,
     off_counts: bool,
     frozen: &[String],
-    blocks: &mut HashMap<(&'a str, usize), Bounds2>,
-    in_drawing: &mut HashMap<(&'a str, usize), Bounds2>,
+    blocks: &mut HashMap<(&'a str, usize), Contents<'a>>,
+    in_drawing: &mut HashMap<(&'a str, usize), Contents<'a>>,
 ) -> Bounds2 {
     // A top-level annotative object measures as it draws at the current annotation scale.
     if depth == 0 {
@@ -494,8 +544,8 @@ fn unknown_bounds<'a>(
     d: &'a Drawing,
     u: &crate::Unknown,
     depth: usize,
-    blocks: &mut HashMap<(&'a str, usize), Bounds2>,
-    in_drawing: &mut HashMap<(&'a str, usize), Bounds2>,
+    blocks: &mut HashMap<(&'a str, usize), Contents<'a>>,
+    in_drawing: &mut HashMap<(&'a str, usize), Contents<'a>>,
     off_counts: bool,
     frozen: &[String],
 ) -> Bounds2 {
@@ -520,13 +570,13 @@ fn unknown_bounds<'a>(
 /// `blocks` depend on `off_counts` and on `frozen` (see [`layer_counts`]), so one map goes with
 /// one value of each. `in_drawing` is the map that goes with the same `off_counts` and no frozen
 /// layer: a measure through a viewport takes from it the box the drawing gives the block of a
-/// clipped reference ([`drawing_block_box`]). A measure with no frozen layer does not use it.
+/// clipped reference ([`drawing_contents`]). A measure with no frozen layer does not use it.
 fn bounds_in<'a>(
     d: &'a Drawing,
     e: &Entity,
     depth: usize,
-    blocks: &mut HashMap<(&'a str, usize), Bounds2>,
-    in_drawing: &mut HashMap<(&'a str, usize), Bounds2>,
+    blocks: &mut HashMap<(&'a str, usize), Contents<'a>>,
+    in_drawing: &mut HashMap<(&'a str, usize), Contents<'a>>,
     off_counts: bool,
     frozen: &[String],
 ) -> Bounds2 {
@@ -550,9 +600,12 @@ fn bounds_in<'a>(
             // one draws nothing, so it contributes nothing: ZOOM Extents must not fly off to its
             // insertion point. Attributes below still count.
             let mut b = Bounds2::EMPTY;
+            let mut defs = None;
             if let Some(blk) = d.block(&ins.block) {
                 let m = ins.transform(blk.base.xy());
-                let mut inner = block_contents_box(d, blk, depth, blocks, in_drawing, off_counts, frozen);
+                let c = contents(d, blk, depth, blocks, in_drawing, off_counts, frozen);
+                defs = c.map(|c| &c.defs);
+                let mut inner = c.map_or(Bounds2::EMPTY, |c| c.in_reference(ins));
                 // XCLIP: the reference app selects a clipped reference by its boundary whatever a
                 // viewport draws inside it, so a clipped reference keeps the box the drawing gives it.
                 // One that is not inverted and has a part drawn gets the boundary's box below as it is.
@@ -560,7 +613,7 @@ fn bounds_in<'a>(
                     && let Some(c) = ins.clip.as_ref().filter(|c| c.active())
                     && (c.inverted || inner.is_empty())
                 {
-                    inner = drawing_block_box(d, blk, depth, off_counts, in_drawing);
+                    inner = drawing_contents(d, blk, depth, off_counts, in_drawing).map_or(Bounds2::EMPTY, |c| c.in_reference(ins));
                 }
                 b = if inner.is_empty() { Bounds2::EMPTY } else { Bounds2::from_points(inner.corners().map(|c| m.apply(c))) };
                 // XCLIP: the reference app takes the boundary's box, also where it reaches past the
@@ -583,7 +636,7 @@ fn bounds_in<'a>(
                 }
             }
             for a in &ins.attribs {
-                if !a.invisible && layer_counts(d, attrib_layer(d, ins, a), off_counts, frozen) {
+                if !a.invisible && layer_counts(d, attrib_layer(defs, a), off_counts, frozen) {
                     b = b.union(&match a.multiline_text() {
                         Some(m) => mtext_box(&m),
                         None => text_box(&a.text, a.text.value.chars().count()),
@@ -620,7 +673,7 @@ fn bounds_in<'a>(
                 // Reuse the shared block-bounds cache (as the Insert branch does) so a dimension
                 // block with branching or self-referencing children costs one pass per definition
                 // per depth, not one per reference (which grows exponentially) (CWE-400).
-                let inner = block_contents_box(d, blk, depth, blocks, in_drawing, off_counts, frozen);
+                let inner = contents(d, blk, depth, blocks, in_drawing, off_counts, frozen).map_or(Bounds2::EMPTY, |c| c.geometry);
                 // The block draws translated by the insertion point (group 12), so its bounds
                 // move with it (#2634); the cache above keeps the block's own bounds.
                 let off = dm.insertion_point.xy();
