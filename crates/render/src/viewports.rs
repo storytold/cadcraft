@@ -299,6 +299,8 @@ fn clip_prim(dst: &mut DisplayList, src: &DisplayList, p: &DPrim, clip: &Clip) {
             }
             (Kind::Tris | Kind::Mask, Clip::Poly(c)) => {
                 let t = c.clip_triangles(pts);
+                // Cut against region triangles that stop short: drawn as far as they reach (#3636).
+                dst.truncated |= c.may_leave_out(pts);
                 push_raw(dst, p, p.kind, &t);
             }
             (Kind::Tris | Kind::Mask, Clip::Outside(c)) => {
