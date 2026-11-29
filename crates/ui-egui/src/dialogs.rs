@@ -280,7 +280,7 @@ fn units(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     });
     let (mut apply, mut cancel) = (false, false);
     let title = crate::tl!("Drawing Units");
-    egui::Window::new(title).id(egui::Id::new("Drawing Units")).open(open).resizable(false).collapsible(false).show(ctx, |ui| {
+    egui::Window::new(title).id(egui::Id::unique("Drawing Units")).open(open).resizable(false).collapsible(false).show(ctx, |ui| {
         let [lu, lp, au, ap, ins] = &mut v;
         let types = |t: &[(i64, &str)]| t.iter().map(|(k, l)| (*k, crate::i18n::t(l).to_string())).collect::<Vec<_>>();
         egui::Grid::new("units_grid").num_columns(2).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
