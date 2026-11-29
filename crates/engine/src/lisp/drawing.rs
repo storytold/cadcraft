@@ -281,7 +281,7 @@ fn convert_angles(kind: &str, tags: &mut [Tag], f: fn(f64) -> f64) {
 
 fn tag_value(t: &Tag) -> Value {
     match &t.value {
-        craft_dxf::Value::Str(s) | craft_dxf::Value::Hex(s) => Value::str(s),
+        craft_dxf::Value::Str(s) | craft_dxf::Value::Hex(s) | craft_dxf::Value::Invalid(s) => Value::str(s),
         craft_dxf::Value::Real(r) => Value::Real(*r),
         craft_dxf::Value::Int(i) => Value::Int(i32::try_from(*i).unwrap_or(if *i < 0 { i32::MIN } else { i32::MAX })),
         craft_dxf::Value::Bool(b) => Value::Int(i32::from(*b)),

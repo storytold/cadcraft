@@ -121,7 +121,7 @@ fn duplicate_names_keep_distinct_classes_for_entities_and_dictionary_objects() {
     cadcraft_io::dwg_worker::allow_in_process();
     let source = duplicate_class_dxf();
     for binary in [false, true] {
-        let input = if binary { craft_dxf::write_binary(&craft_dxf::parse(&source).unwrap(), true) } else { source.clone() };
+        let input = if binary { craft_dxf::write_binary(&craft_dxf::parse(&source).unwrap(), true).unwrap() } else { source.clone() };
         let mut drawing = cadcraft_io::read(&input, "source.dxf").unwrap();
         for _ in 0..3 {
             for name in ["copy.dxf", "copy.dwg"] {

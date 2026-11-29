@@ -134,8 +134,8 @@ pub fn write_with(d: &Drawing, name: impl AsRef<Path>, opts: &SaveOptions) -> Re
             // Before 2007 the text is in the code page the header declares.
             let code_page = dxf_write::code_page(d, version);
             Ok(match (opts.binary, version.utf8()) {
-                (true, true) => craft_dxf::write_binary(&tags, true),
-                (true, false) => craft_dxf::write_binary_in(&tags, &code_page),
+                (true, true) => craft_dxf::write_binary(&tags, true).map_err(|e| IoError::Format(e.to_string()))?,
+                (true, false) => craft_dxf::write_binary_in(&tags, &code_page).map_err(|e| IoError::Format(e.to_string()))?,
                 (false, true) => craft_dxf::write_ascii_as(&tags, true).into_bytes(),
                 (false, false) => craft_dxf::write_ascii_in(&tags, &code_page),
             })
