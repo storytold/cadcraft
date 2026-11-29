@@ -1631,6 +1631,54 @@ fn an_expression_at_a_prompt_has_a_short_allowance() {
     assert_eq!(circles(&s), 0);
 }
 
+/// #3635: a script's next input goes to a routine an earlier input started only once that routine
+/// has run on to its end or to the input it waits for: where there is no window, nothing else
+/// carries on a routine that gave the interface a frame. Each loop here takes more than a slice.
+#[test]
+fn a_script_runs_a_long_routine_on_before_its_next_input() {
+    let mut s = session();
+    let circles = |s: &Session| s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Circle(_))).count();
+    let n = super::SLICE;
+    // CIRCLE's radius (a `pause`) and the `getint` answer come on the next lines, after a loop
+    // each; the last line's routine runs on before the script returns.
+    let script = format!(
+        "(progn (repeat {n} (setq x 1)) (command \"circle\" \"0,0\" pause) (setq k (getint \"Count: \")) (repeat {n} (setq x 2)))\n\
+         5\n\
+         42\n\
+         (setq after (list x k))\n\
+         (progn (repeat {n} (setq x 3)) (setq last x))\n"
+    );
+    s.script(&script).unwrap();
+    assert!(!s.lisp_running(), "{:?}", s.log);
+    assert_eq!(circles(&s), 1, "{:?}", s.log);
+    assert_eq!(ok(&mut s, "after"), "(2 42)");
+    assert_eq!(ok(&mut s, "last"), "3");
+}
+
+/// #3635: a routine a script runs on gets no frames, so nothing can stop it by hand: an endless
+/// one is stopped with an error once it has taken the steps it may, an endless `*error*` handler
+/// in turn, and the script goes on.
+#[test]
+fn a_script_stops_an_endless_routine() {
+    let mut s = session();
+    let slice = super::SLICE;
+    // How far an endless count gets with a cap of `cap` steps; the line after it still runs.
+    let count = |s: &mut Session, cap: u64| {
+        s.lisp.limits.frameless_steps = cap;
+        s.script("(setq i 0)\n(while T (setq i (1+ i)))\n(setq after i)\n").unwrap();
+        assert!(!s.lisp_running(), "{:?}", s.log);
+        ok(s, "after").parse::<i64>().unwrap()
+    };
+    // Stopped after its first slice, and after five: about five times as far, not unbounded.
+    let first = count(&mut s, 0);
+    let five = count(&mut s, 4 * slice);
+    assert!(first > 0 && five > 3 * first && five < 7 * first, "{first} {five}");
+    assert!(s.log.iter().any(|l| l.starts_with("; error: routine stopped after")), "{:?}", s.log);
+    s.script("(defun *error* (msg) (setq caught msg) (while T))\n(while T)\n").unwrap();
+    assert!(!s.lisp_running(), "the routine and its handler were stopped: {:?}", s.log);
+    assert!(ok(&mut s, "caught").contains("routine stopped after"));
+}
+
 /// #1933: a whole number past 32 bits is a real, as the reader and `fix` make one, not a wrapped
 /// or clamped integer: `atoi` gives the number its digits read as, `gcd` the true divisor.
 #[test]

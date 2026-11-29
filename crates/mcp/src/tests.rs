@@ -78,6 +78,28 @@ fn agent_draws_a_plate_with_holes() {
     assert!(img["data"].as_str().unwrap().len() > 100);
 }
 
+/// #3635: headless, nothing gives a LISP routine frames: a long one in a script or typed at the
+/// command line runs to its end before the call returns, and the next LISP line runs.
+#[test]
+fn headless_lisp_routines_run_to_their_end() {
+    let mut s = Server::new(Box::new(Headless::default()));
+    let long = "(progn (repeat 1000000 (setq x 1)) (princ \"done\"))";
+    let lines = |r: &Value| r["output"].as_array().cloned().unwrap_or_default();
+    let r = tool(&mut s, "script", json!({"text": format!("{long}\n(setq y (+ x 1))\n")}));
+    assert!(lines(&r).contains(&json!("done")) && r.get("error").is_none(), "{r}");
+    let r = tool(&mut s, "command_line", json!({"text": long}));
+    assert!(lines(&r).contains(&json!("done")) && r.get("error").is_none(), "{r}");
+    let r = tool(&mut s, "command_line", json!({"text": "!y"}));
+    assert!(lines(&r).contains(&json!("2")), "{r}");
+    // Enter repeats a LISP command; the control method runs it on as a typed line does.
+    let mut h = Headless::default();
+    let mut call = |method: &str, params: Value| crate::Backend::call(&mut h, method, params).unwrap();
+    call("cmdline.input", json!({"text": format!("(defun c:spin () {long})")}));
+    assert!(lines(&call("cmdline.input", json!({"text": "spin"}))).contains(&json!("done")));
+    let r = call("cmdline.key", json!({"key": "enter"}));
+    assert!(lines(&r).contains(&json!("done")) && r.get("error").is_none(), "{r}");
+}
+
 /// Guards that bad input is reported, not fatal: a refused command and a screenshot without a
 /// UI are `isError` results, and malformed JSON is a parse error (-32700).
 #[test]

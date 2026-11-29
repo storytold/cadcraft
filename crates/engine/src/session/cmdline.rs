@@ -25,6 +25,11 @@ impl Session {
         let mut rest = line;
         let mut first = true;
         loop {
+            // A script's next input goes to what the routine an earlier one started waits for, or
+            // comes after that routine: carry it on first, as the window's frames would.
+            if script {
+                self.lisp_run_until_input();
+            }
             if self.running.is_none() {
                 if !script && !first {
                     return Ok(());
@@ -188,6 +193,9 @@ impl Session {
         }
         self.in_script = true;
         let r = self.script_lines(text);
+        // The routine the last input started or answered runs on too: with no window, nothing
+        // would carry it on once the script returns.
+        self.lisp_run_until_input();
         self.in_script = false;
         r
     }

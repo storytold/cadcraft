@@ -48,6 +48,14 @@ it runs. A routine that waits for input (`getpoint`, `pause`) lets the window wo
 Esc stops it with "Function cancelled", which `*error*` receives. A long loop runs a slice per
 frame, so the window stays live and Esc stops it too.
 
+A script (SCRIPT, `cadcraft-cli run --script`, the control channel's and MCP's `script`) lets a
+routine it starts or answers run on to its end, or to the input it waits for, before it gives its
+next input, since that input answers the routine or comes after it. The headless MCP server
+(`cadcraft-cli mcp`), which has no frames, runs a routine typed at its command line on the same
+way. Nothing can stop such a routine by hand, so one that takes more than 500 million steps stops
+with an error, as a programmatic call does. In the window, a script holds the window until it
+ends, its routines included.
+
 ## The language
 
 Integers are 32-bit and wrap as AutoLISP's do; any real makes arithmetic real. A whole number
