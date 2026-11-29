@@ -679,6 +679,12 @@ fn style_label(page: &cadcraft_doc::PageSetup) -> &str {
     if cadcraft_doc::no_plot_style_table(&page.plot_style_table) { "None" } else { page.plot_style_table.as_str() }
 }
 
+/// Whether the selected standard paper still describes the dimensions stored on this page.
+fn page_paper_is_standard(page: &cadcraft_doc::PageSetup) -> bool {
+    let Some(paper) = cadcraft_render::paper_size(&page.paper) else { return false };
+    (paper.width_mm - page.width_mm).abs() <= 0.01 && (paper.height_mm - page.height_mm).abs() <= 0.01
+}
+
 fn area_label(a: &str) -> &str {
     match a {
         "layout" => "Layout",
@@ -716,7 +722,7 @@ fn page_rows(
             PageRowLabels::PlotDialog => "Name",
         });
         ui.horizontal(|ui| {
-            craft_ui::ComboBox::from_id_salt(salt.with("device")).selected_text(device_label(page)).width(190.0).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt(salt.with("device")).selected_text(device_label(page)).width(190.0).show_ui(ui, |ui| {
                 if ui.selectable_label(device_label(page) == "None", "None").on_hover_text("PDF on the paper chosen below").clicked()
                     && device_label(page) != "None"
                 {
@@ -745,7 +751,7 @@ fn page_rows(
         let device = choices.devices.iter().find(|dv| dv.name.eq_ignore_ascii_case(&page.device));
         ui.label("Paper size");
         ui.horizontal(|ui| {
-            craft_ui::ComboBox::from_id_salt(salt.with("paper")).selected_text(page.paper.as_str()).width(190.0).show_ui(ui, |ui| match device {
+            egui::ComboBox::from_id_salt(salt.with("paper")).selected_text(page.paper.as_str()).width(190.0).show_ui(ui, |ui| match device {
                 Some(dev) => {
                     for p in &dev.papers {
                         if ui.selectable_label(p.name == page.paper, &p.name).clicked() && p.name != page.paper {
@@ -811,7 +817,7 @@ fn page_rows(
             PageRowLabels::PlotDialog => "What to plot",
         });
         ui.add_enabled_ui(rows.areas.len() > 1, |ui| {
-            craft_ui::ComboBox::from_id_salt(salt.with("area")).selected_text(area_label(&page.plot_area)).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt(salt.with("area")).selected_text(area_label(&page.plot_area)).show_ui(ui, |ui| {
                 for a in rows.areas {
                     if ui.selectable_label(page.plot_area == *a, area_label(a)).clicked() && page.plot_area != *a {
                         change = Some(("plotArea", json!(a)));
@@ -899,7 +905,7 @@ fn page_rows(
             PageRowLabels::PlotDialog => "Table",
         });
         ui.horizontal(|ui| {
-            craft_ui::ComboBox::from_id_salt(salt.with("styles")).selected_text(style_label(page)).width(190.0).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt(salt.with("styles")).selected_text(style_label(page)).width(190.0).show_ui(ui, |ui| {
                 if ui.selectable_label(style_label(page) == "None", "None").clicked() && style_label(page) != "None" {
                     change = Some(("plotStyleTable", json!("None")));
                 }
@@ -1071,7 +1077,7 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
                 o.insert("device".into(), json!(page.device));
                 o.insert("paper".into(), json!(page.paper));
             }
-            None if cadcraft_render::paper_size(&page.paper).is_some() => {
+            None if page_paper_is_standard(page) => {
                 o.insert("device".into(), json!("None"));
                 o.insert("paper".into(), json!(page.paper));
             }
@@ -1120,7 +1126,7 @@ fn apply_to_layout_params(st: &PlotState) -> Value {
     if device_label(page) != "None" {
         object.insert("device".into(), json!(page.device));
         object.insert("paper".into(), json!(page.paper));
-    } else if cadcraft_render::paper_size(&page.paper).is_some() {
+    } else if page_paper_is_standard(page) {
         object.insert("device".into(), json!("None"));
         object.insert("paper".into(), json!(page.paper));
     } else {
@@ -1145,6 +1151,59 @@ fn plot_section_filled(ui: &mut egui::Ui, heading: &str, min_height: f32, conten
         ui.label(RichText::new(heading).strong());
         ui.add_space(4.0);
         content(ui);
+    });
+}
+
+fn plot_device_controls(ui: &mut egui::Ui, st: &mut PlotState, choices: &PageChoices) {
+    ui.vertical(|ui| {
+        egui::Grid::new("plot_device_grid").num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
+            if let Some((k, v)) = page_rows(
+                ui,
+                egui::Id::unique(("plot", st.target.as_str())),
+                &st.page,
+                &PageRows {
+                    device: true,
+                    device_properties: true,
+                    paper: true,
+                    copies: true,
+                    orientation: false,
+                    areas: &[],
+                    fit: false,
+                    scale: false,
+                    center: false,
+                    lineweights: false,
+                    plot_transparency: false,
+                    plot_style_table: false,
+                    plot_style_edit: false,
+                    paper_mm: None,
+                    labels: PageRowLabels::PlotDialog,
+                },
+                choices,
+                None,
+            ) {
+                apply_page_change(&mut st.page, k, &v);
+            }
+        });
+        let device = choices.devices.iter().find(|dv| dv.name.eq_ignore_ascii_case(&st.page.device));
+        egui::Grid::new("plot_device_details").num_columns(2).spacing(vec2(10.0, 4.0)).show(ui, |ui| {
+            ui.label("Plotter");
+            ui.label(device.map_or("CADCraft PDF", |dv| dv.name.as_str()));
+            ui.end_row();
+            ui.label("Where");
+            ui.label("File");
+            ui.end_row();
+            ui.label("Description");
+            ui.label(device.map_or("PDF output to selected paper", |dv| dv.description.as_str()));
+            ui.end_row();
+        });
+        ui.horizontal(|ui| {
+            let mut to_file = true;
+            ui.add_enabled(false, egui::Checkbox::new(&mut to_file, "Plot to file"))
+                .on_hover_text("CADCraft writes each plot to a file selected after OK.");
+            if device.is_none_or(|dv| dv.output.as_str() == "pdf") {
+                ui.add_enabled(false, egui::Button::new("PDF Options…")).on_hover_text("PDF-specific output options are not available yet.");
+            }
+        });
     });
 }
 
@@ -1211,7 +1270,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                             egui::Grid::new("plot_layout_grid").num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
                                 ui.label("Layout");
                                 ui.horizontal(|ui| {
-                                    craft_ui::ComboBox::from_id_salt("plot_layout").selected_text(st.target.as_str()).width(190.0).show_ui(
+                                    egui::ComboBox::from_id_salt("plot_layout").selected_text(st.target.as_str()).width(190.0).show_ui(
                                         ui,
                                         |ui| {
                                             for n in &targets {
@@ -1229,61 +1288,18 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                         });
 
                         plot_section(left, "Printer/plotter", |ui| {
-                            ui.horizontal_top(|ui| {
-                                ui.vertical(|ui| {
-                                    egui::Grid::new("plot_device_grid").num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
-                                        if let Some((k, v)) = page_rows(
-                                            ui,
-                                            egui::Id::unique(("plot", st.target.as_str())),
-                                            &st.page,
-                                            &PageRows {
-                                                device: true,
-                                                device_properties: true,
-                                                paper: true,
-                                                copies: true,
-                                                orientation: false,
-                                                areas: &[],
-                                                fit: false,
-                                                scale: false,
-                                                center: false,
-                                                lineweights: false,
-                                                plot_transparency: false,
-                                                plot_style_table: false,
-                                                plot_style_edit: false,
-                                                paper_mm: None,
-                                                labels: PageRowLabels::PlotDialog,
-                                            },
-                                            &choices,
-                                            None,
-                                        ) {
-                                            apply_page_change(&mut st.page, k, &v);
-                                        }
-                                    });
-                                    let device = choices.devices.iter().find(|dv| dv.name.eq_ignore_ascii_case(&st.page.device));
-                                    egui::Grid::new("plot_device_details").num_columns(2).spacing(vec2(10.0, 4.0)).show(ui, |ui| {
-                                        ui.label("Plotter");
-                                        ui.label(device.map_or("CADCraft PDF", |dv| dv.name.as_str()));
-                                        ui.end_row();
-                                        ui.label("Where");
-                                        ui.label("File");
-                                        ui.end_row();
-                                        ui.label("Description");
-                                        ui.label(device.map_or("PDF output to selected paper", |dv| dv.description.as_str()));
-                                        ui.end_row();
-                                    });
-                                    ui.horizontal(|ui| {
-                                        let mut to_file = true;
-                                        ui.add_enabled(false, egui::Checkbox::new(&mut to_file, "Plot to file"))
-                                            .on_hover_text("CADCraft writes each plot to a file selected after OK.");
-                                        if device.is_none_or(|dv| dv.output.as_str() == "pdf") {
-                                            ui.add_enabled(false, egui::Button::new("PDF Options…"))
-                                                .on_hover_text("PDF-specific output options are not available yet.");
-                                        }
-                                    });
-                                });
+                            // The sketch stays below the selectors until the left column can fit both side by side.
+                            if ui.available_width() < 520.0 {
+                                plot_device_controls(ui, &mut st, &choices);
                                 ui.add_space(8.0);
                                 sheet_sketch(ui, &st.page, &t);
-                            });
+                            } else {
+                                ui.horizontal_top(|ui| {
+                                    plot_device_controls(ui, &mut st, &choices);
+                                    ui.add_space(8.0);
+                                    sheet_sketch(ui, &st.page, &t);
+                                });
+                            }
                         });
 
                         plot_section(left, "Plot area", |ui| {
@@ -1315,13 +1331,10 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                                     apply_page_change(&mut st.page, k, &v);
                                 }
                             });
-                            // The corners only apply to Window. Outside it their space stays with a note instead of values that
-                            // would not be plotted, so the section keeps its height.
+                            // The corners only apply to Window. Reserve their space and expose an
+                            // instruction while another area is selected.
                             let window_rows = model && st.page.plot_area == "window";
-                            let corners = ui.scope(|ui| {
-                                if !window_rows {
-                                    ui.set_invisible();
-                                }
+                            if window_rows {
                                 egui::Grid::new("plot_corner_grid").num_columns(2).min_col_width(90.0).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
                                     for (i, label) in [(0, "First corner"), (2, "Opposite corner")] {
                                         ui.label(label);
@@ -1342,25 +1355,33 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                                     pick = ui.button("Window <").on_hover_text("Pick the window's corners in the drawing").clicked();
                                     ui.end_row();
                                 });
-                            });
+                            } else {
+                                let note = if model {
+                                    crate::tl!("Choose Window to set the corners")
+                                } else {
+                                    crate::tl!("Layouts plot the whole sheet")
+                                };
+                                ui.allocate_ui_with_layout(
+                                    vec2(ui.available_width(), 90.0),
+                                    egui::Layout::top_down(egui::Align::Center),
+                                    |ui| {
+                                        ui.add_space(30.0);
+                                        ui.label(note);
+                                        ui.add_space(30.0);
+                                    },
+                                );
+                            }
                             if let Some(warning) = plot_blocker(&st) {
                                 ui.label(RichText::new(warning).color(t.warn));
                             }
-                            if !window_rows {
-                                let note = if model { "Choose Window to set the corners" } else { "Layouts plot the whole sheet" };
-                                ui.painter().text(
-                                    corners.response.rect.left_top(),
-                                    egui::Align2::LEFT_TOP,
-                                    note,
-                                    egui::FontId::proportional(13.0),
-                                    t.text_dim,
-                                );
-                            }
                         });
 
-                        // The right column is laid out after this row, so the row reads its bottom from the previous pass.
+                        // The right column is laid out after this row, so the row reads its height from the previous pass.
+                        // Both columns share this origin, which moves with the scroll position.
+                        let left_origin = left.min_rect().top();
                         let row_top = left.cursor().top();
-                        let row_h = temp::<f32>(ctx, "plot_right_bottom").map_or(0.0, |bottom| (bottom - row_top).max(0.0));
+                        let row_h = temp::<f32>(ctx, "plot_right_height")
+                            .map_or(0.0, |right_height| (left_origin + right_height - row_top).max(0.0));
                         left.columns(if model { 2 } else { 1 }, |cols| {
                             let scale_col = cols.len() - 1;
                             if model {
@@ -1473,12 +1494,12 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                             egui::Grid::new("plot_shade_grid").num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
                                 ui.label("Shade plot");
                                 ui.add_enabled_ui(false, |ui| {
-                                    craft_ui::ComboBox::from_id_salt("plot_shade").selected_text("As displayed").show_ui(ui, |_| {});
+                                    egui::ComboBox::from_id_salt("plot_shade").selected_text("As displayed").show_ui(ui, |_| {});
                                 });
                                 ui.end_row();
                                 ui.label("Quality");
                                 ui.add_enabled_ui(false, |ui| {
-                                    craft_ui::ComboBox::from_id_salt("plot_quality").selected_text("Normal").show_ui(ui, |_| {});
+                                    egui::ComboBox::from_id_salt("plot_quality").selected_text("Normal").show_ui(ui, |_| {});
                                 });
                                 ui.end_row();
                                 ui.label("DPI");
@@ -1581,9 +1602,10 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                                 ui.end_row();
                             });
                         });
-                        let bottom = right.min_rect().bottom();
-                        if temp::<f32>(ctx, "plot_right_bottom") != Some(bottom) {
-                            set_temp(ctx, "plot_right_bottom", bottom);
+                        // Store a relative height, not an absolute bottom from a previous scroll offset.
+                        let right_height = (right.min_rect().bottom() - right.min_rect().top()).max(0.0);
+                        if temp::<f32>(ctx, "plot_right_height") != Some(right_height) {
+                            set_temp(ctx, "plot_right_height", right_height);
                             ctx.request_repaint();
                         }
                     });
@@ -1676,12 +1698,39 @@ fn run_plot(app: &mut CadApp, params: Value, target: &str) {
 }
 
 /// The sheet in the chosen orientation with its printable area, and its size.
+fn sheet_sketch_accessibility_description(page: &cadcraft_doc::PageSetup) -> String {
+    let (w, h) = if page.landscape { (page.height_mm, page.width_mm) } else { (page.width_mm, page.height_mm) };
+    let [left, bottom, right, top] = page.margins_mm;
+    let printable_width = w - left - right;
+    let printable_height = h - bottom - top;
+    let printable = if printable_width > 0.0 && printable_height > 0.0 {
+        format!(
+            "{printable_width:.1} × {printable_height:.1} mm; {} {left:.1} mm, {} {bottom:.1} mm, {} {right:.1} mm, {} {top:.1} mm",
+            crate::tl!("left"),
+            crate::tl!("bottom"),
+            crate::tl!("right"),
+            crate::tl!("top"),
+        )
+    } else {
+        crate::tl!("No printable area")
+    };
+    format!(
+        "{}: {}; {w:.1} × {h:.1} mm. {}: {printable}",
+        crate::tl!("Paper preview"),
+        page.paper,
+        crate::tl!("Printable area"),
+    )
+}
+
 fn sheet_sketch(ui: &mut egui::Ui, page: &cadcraft_doc::PageSetup, t: &Tokens) {
     const PAPER: Color32 = Color32::from_rgb(250, 250, 247);
     let (w, h) = if page.landscape { (page.height_mm, page.width_mm) } else { (page.width_mm, page.height_mm) };
     ui.vertical(|ui| {
         // The dimension lines and their labels take the space the sheet leaves on its bottom and right.
-        let (rect, _) = ui.allocate_exact_size(vec2(140.0, 124.0), Sense::hover());
+        let (rect, response) = ui.allocate_exact_size(vec2(140.0, 124.0), Sense::hover());
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Label, false, sheet_sketch_accessibility_description(page))
+        });
         let area = egui::Rect::from_min_size(rect.min, rect.size() - vec2(30.0, 30.0));
         let k = (area.width() / w.max(1.0) as f32).min(area.height() / h.max(1.0) as f32);
         let sheet = egui::Rect::from_center_size(area.center(), vec2(w as f32 * k, h as f32 * k));
@@ -1891,6 +1940,52 @@ mod plot_dialog_tests {
         let mut s = Session::new();
         s.execute("pagesetup", &params).unwrap();
         assert_eq!(plot_page(s.doc().unwrap(), "Layout1").margins_mm, cadcraft_doc::PageSetup::default().margins_mm);
+    }
+
+    #[test]
+    fn apply_to_layout_keeps_custom_dimensions_when_the_name_is_a_standard_paper() {
+        let mut st = state("Layout1");
+        st.page.paper = cadcraft_doc::PageSetup::default().paper;
+        st.page.width_mm = 333.3;
+        st.page.height_mm = 444.4;
+
+        let plot = plot_params(&st, None);
+        assert_eq!(plot["width"], json!(333.3));
+        assert_eq!(plot["height"], json!(444.4));
+        assert!(plot.get("paper").is_none());
+
+        let params = apply_to_layout_params(&st);
+        assert_eq!(params["device"], json!("None"));
+        assert_eq!(params["width"], json!(333.3));
+        assert_eq!(params["height"], json!(444.4));
+        assert!(params.get("paper").is_none());
+
+        let mut session = Session::new();
+        session.execute("pagesetup", &params).unwrap();
+        let saved = &session.doc().unwrap().layout("Layout1").unwrap().page;
+        assert_eq!((saved.width_mm, saved.height_mm), (333.3, 444.4));
+        assert_eq!(saved.paper, "User (333.30 x 444.40 MM)");
+    }
+
+    #[test]
+    fn sheet_sketch_accessibility_description_tracks_size_orientation_and_margins() {
+        let mut page = cadcraft_doc::PageSetup {
+            paper: "Custom sheet".into(),
+            width_mm: 300.0,
+            height_mm: 400.0,
+            margins_mm: [10.0, 20.0, 30.0, 40.0],
+            landscape: false,
+            ..Default::default()
+        };
+        let portrait = sheet_sketch_accessibility_description(&page);
+        assert!(portrait.contains("Custom sheet; 300.0 × 400.0 mm"));
+        assert!(portrait.contains("260.0 × 340.0 mm"));
+
+        page.landscape = true;
+        let landscape = sheet_sketch_accessibility_description(&page);
+        assert!(landscape.contains("Custom sheet; 400.0 × 300.0 mm"));
+        assert!(landscape.contains("360.0 × 240.0 mm"));
+        assert_ne!(portrait, landscape, "the accessible description follows orientation");
     }
 
     #[test]

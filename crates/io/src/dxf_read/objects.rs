@@ -411,8 +411,30 @@ pub(super) fn page_setup(t: &T, tags: &[Tag]) -> PageSetup {
     } else if t.i(73).is_some() {
         p.landscape = rotated;
     }
-    if let Some(name) = t.s(4).filter(|n| !n.is_empty()) {
-        p.paper = name.replace('_', " ");
+    let named_paper = t.s(4).filter(|n| !n.is_empty()).map(|name| name.replace('_', " "));
+    if let Some(name) = &named_paper {
+        p.paper = name.clone();
+    }
+    if w > 0.0 && h > 0.0 {
+        let (paper_width, paper_height) = (p.width_mm, p.height_mm);
+        let matches_size = |paper: &cadcraft_render::paper::PaperSize| {
+            (paper.width_mm - paper_width).abs() <= 0.01 && (paper.height_mm - paper_height).abs() <= 0.01
+        };
+        if named_paper.is_none() {
+            // With no group 4, the default ANSI A name is only a placeholder. Resolve a standard
+            // size from groups 44/45 when possible; otherwise use the same name pagesetup uses
+            // for a custom sheet so Plot and Apply to Layout retain the dimensions.
+            p.paper = cadcraft_render::PAPER_SIZES
+                .iter()
+                .find(|paper| matches_size(paper))
+                .map_or_else(
+                    || format!("User ({paper_width:.2} x {paper_height:.2} MM)"),
+                    |paper| paper.name.into(),
+                );
+        } else if cadcraft_render::paper_size(&p.paper).is_some_and(|paper| !matches_size(paper)) {
+            // A named standard does not describe custom dimensions in groups 44/45.
+            p.paper = format!("User ({paper_width:.2} x {paper_height:.2} MM)");
+        }
     }
     if let Some(dev) = t.s(2).map(|s| s.trim().to_string()) {
         p.device = if dev.is_empty() || dev.eq_ignore_ascii_case("none_device") { "None".into() } else { dev };

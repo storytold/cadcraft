@@ -98,3 +98,51 @@ fn accesskit_root_carries_the_interface_language() {
     assert_eq!(h.state().language(), "de");
     assert_eq!(h.root().accesskit_node().data().language(), Some("de"), "the root node carries the shown language");
 }
+
+fn plot_sheet_description(h: &Harness<'_, CadApp>) -> String {
+    let paper_label = i18n::t("Paper preview");
+    let printable_label = i18n::t("Printable area");
+    h.query_all_by_role(Role::Label)
+        .find_map(|node| {
+            node.accesskit_node()
+                .value()
+                .filter(|value| value.starts_with(&format!("{paper_label}: ")) && value.contains(&format!("{printable_label}: ")))
+        })
+        .expect("the sheet sketch is named with its paper and printable area")
+}
+
+#[test]
+fn plot_sheet_preview_has_a_read_only_accessible_description() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    menus::activate(&mut app, "plot");
+    let mut h = Harness::builder()
+        .with_context_setup(cadcraft_ui_egui::framework::install_headless)
+        .with_size(egui::vec2(1400.0, 900.0))
+        .with_accessibility_check(false)
+        .build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(3);
+    let description = plot_sheet_description(&h);
+    assert!(description.contains("mm"), "the sketch exposes its dimensions: {description}");
+
+    h.query_all_by_role(Role::ComboBox)
+        .find(|node| node.accesskit_node().value().as_deref() == Some("ANSI A (8.50 x 11.00 Inches)"))
+        .expect("the paper-size selector is accessible")
+        .click();
+    h.run_steps(3);
+    h.get_by_label("ISO A4 (210.00 x 297.00 MM)").click();
+    h.run_steps(3);
+    let changed_paper = plot_sheet_description(&h);
+    assert!(changed_paper.contains("ISO A4"), "the accessible description follows the selected paper: {changed_paper}");
+    assert_ne!(description, changed_paper, "the accessible description follows the selected paper");
+
+    h.get_by_label("Portrait").click();
+    h.run_steps(3);
+    let changed_orientation = plot_sheet_description(&h);
+    assert_ne!(changed_paper, changed_orientation, "the accessible description follows the selected orientation");
+}
