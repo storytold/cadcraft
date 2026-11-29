@@ -4,7 +4,7 @@
 mod patfile;
 pub(super) use edit::{set_pattern, takes_pattern};
 pub(super) use patfile::run_patterns;
-pub use patfile::{PatternChoice, pattern_choices};
+pub use patfile::{PatternChoice, pattern_choices, register_drawing_patterns};
 
 use cadcraft_color::Color;
 use cadcraft_doc::{Drawing, Entity, EntityKind, Gradient, Handle, Hatch, HatchLoop, Space, entity_bounds};

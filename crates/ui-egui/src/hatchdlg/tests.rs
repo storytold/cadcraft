@@ -533,6 +533,9 @@ fn tile_corners_do_not_require_closed_boundaries() {
     assert!(app.session.prompt_text().contains("first corner"));
     app.session.input(cadcraft_engine::Input::Point(Vec2::new(20.0, 30.0))).unwrap();
     assert!(app.session.prompt_text().contains("opposite corner"));
+    app.session.cmdline("Undo").unwrap();
+    assert!(app.session.prompt_text().contains("first corner"));
+    app.session.input(cadcraft_engine::Input::Point(Vec2::new(20.0, 30.0))).unwrap();
     app.session.input(cadcraft_engine::Input::Point(Vec2::new(40.0, 50.0))).unwrap();
     assert!(app.session.running.is_none());
     assert_eq!(app.session.hatch_picks.as_ref().unwrap().points.len(), 2);
@@ -553,6 +556,22 @@ fn a_custom_hatch_created_in_the_dialog_stores_its_line_families() {
     let hatch = drawing.model.iter().find_map(|e| if let EntityKind::Hatch(hatch) = &e.kind { Some(hatch) } else { None }).unwrap();
     assert_eq!(hatch.pattern, "DIEVART_TEST_HATCH");
     assert_eq!(hatch.pattern_lines.len(), 2);
+    let expected = hatch.pattern_lines.clone();
+    let prefs = app.prefs_json();
+    let mut restarted = CadApp::new(Session::new(), Services::default());
+    // Replace the in-memory definition so success requires reading the saved families.
+    restarted.session.execute("hatch.patterns", &json!({"text":"*DIEVART_TEST_HATCH, temporary\n0,0,0,0,7\n"})).unwrap();
+    restarted.load_prefs(&prefs);
+    let restored = cadcraft_engine::pattern_choices().into_iter().find(|p| p.name == hatch.pattern).unwrap();
+    assert_eq!(restored.lines, expected);
+    assert_ne!(available_name(&hatch.pattern), hatch.pattern);
+    assert_eq!(restarted.ui.hatch_patterns, app.ui.hatch_patterns);
+    // An older DXF has an embedded definition, even on a machine without the author's preferences.
+    let dxf = cadcraft_io::write_dxf(drawing).replace("DIEVART_TEST_HATCH", "OLDER_EMBEDDED_TEST");
+    let reopened = cadcraft_io::read_dxf(dxf.as_bytes()).unwrap();
+    create_state(&reopened, 99, false);
+    let embedded = cadcraft_engine::pattern_choices().into_iter().find(|p| p.name == "OLDER_EMBEDDED_TEST").unwrap();
+    assert_eq!(embedded.lines.len(), expected.len());
 }
 
 #[test]
@@ -608,4 +627,94 @@ fn stone_tile_excludes_skewed_frame_and_repeats_open_and_closed_polylines() {
             );
         }
     }
+}
+
+#[test]
+fn crossed_four_corner_polyline_is_part_of_the_motif() {
+    use cadcraft_doc::{Common, LwPolyline};
+    use cadcraft_geom::PolyVertex;
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let corners = [Vec2::ZERO, Vec2::new(10., 10.), Vec2::new(0., 10.), Vec2::new(10., 0.)];
+    let poly =
+        LwPolyline { vertices: corners.into_iter().map(PolyVertex::new).collect(), closed: true, const_width: 0., elevation: 0., plinegen: false };
+    app.session.doc_mut().unwrap().add(&Space::Model, Common::default(), EntityKind::LwPolyline(poly)).unwrap();
+    let custom = capture_lines(app.session.doc().unwrap(), &Space::Model, Vec2::ZERO, corners[1]).unwrap();
+    assert_eq!(custom.families.len(), 4);
+}
+
+#[test]
+fn shallow_captured_edge_repeats_over_a_hundred_by_a_hundred_tiles() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let tile = 10.;
+    let a = Vec2::new(0., 2.);
+    let b = a + Vec2::new(2047., 1.) * (tile / 2048.);
+    let f = captured_family(a, b, Vec2::new(tile, 0.), Vec2::new(0., tile), 2047, 1);
+    let (_, text) = CustomPattern { name: "SHALLOW_CAPTURE_TEST".into(), families: vec![f] }.encode().unwrap();
+    let r = app.session.execute("rectang", &json!({"p1":[0,0],"p2":[1000,1000]})).unwrap();
+    app.session.execute("hatch", &json!({"handles":[r["handle"]],"pattern":"SHALLOW_CAPTURE_TEST","patternText":text})).unwrap();
+    let d = app.session.doc().unwrap();
+    let h = d.model.iter().find(|e| matches!(e.kind, EntityKind::Hatch(_))).unwrap().handle;
+    let list = cadcraft_render::build(d, &Space::Model, &Default::default());
+    let runs = list.prims.iter().filter(|p| p.handle == h && p.kind == cadcraft_render::Kind::Polyline);
+    let full = runs
+        .filter(|p| {
+            let seg = &list.verts[p.start as usize..(p.start + p.len) as usize];
+            seg.len() == 2 && (seg[0].dist(seg[1]) - a.dist(b)).abs() < 1e-6
+        })
+        .count();
+    assert_eq!(full, 10000);
+}
+
+#[test]
+fn save_pattern_without_applying_it_then_use_it_in_a_new_drawing() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    open_create(&mut app, false);
+    app.hatch_dlg.as_mut().unwrap().custom = Some(CustomPattern { name: "UNAPPLIED_TILE_TEST".into(), families: vec![PatternFamily::default()] });
+    save_pattern(&mut app);
+    let st = app.hatch_dlg.as_ref().unwrap();
+    assert_eq!(st.fill.pattern, "UNAPPLIED_TILE_TEST");
+    assert!(st.custom.is_none() && st.error.is_none() && app.session.doc().unwrap().model.iter().next().is_none());
+    let (mut reopened, boundary) = app_with_rect();
+    reopened.load_prefs(&app.prefs_json());
+    open_create(&mut reopened, false);
+    let st = reopened.hatch_dlg.as_mut().unwrap();
+    st.fill.pattern = cadcraft_engine::pattern_choices().into_iter().find(|p| p.name == "UNAPPLIED_TILE_TEST").unwrap().name;
+    st.handles.push(boundary);
+    assert!(ok(&mut reopened));
+    assert!(
+        reopened
+            .session
+            .doc()
+            .unwrap()
+            .model
+            .iter()
+            .any(|e| matches!(&e.kind, EntityKind::Hatch(h) if h.pattern=="UNAPPLIED_TILE_TEST" && h.pattern_lines.len()==1))
+    );
+}
+
+#[test]
+fn gallery_filters_by_description_and_selects_the_pattern_in_list_view() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    let mut session = Session::new();
+    session.execute("hatch.patterns", &json!({"text":"*GALLERY_TEST, Quarry sample\n0,0,0,0,1\n"})).unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(360., 420.)).build_ui_state(
+        |ui, selected: &mut String| {
+            if let Some(name) = crate::palettes::patterns::manager(ui, selected) {
+                *selected = name;
+            }
+        },
+        String::new(),
+    );
+    h.get_by_label("Filter").click();
+    h.run_steps(3);
+    h.get_by_role(egui::accesskit::Role::TextInput).type_text("quarry");
+    h.run_steps(3);
+    assert!(h.query_by_label("ANSI31").is_none());
+    h.get_by_role(egui::accesskit::Role::ComboBox).click();
+    h.run_steps(3);
+    h.get_by_label("List").click();
+    h.run_steps(3);
+    h.get_by_label("GALLERY_TEST").click();
+    h.run_steps(3);
+    assert_eq!(h.state(), "GALLERY_TEST");
 }

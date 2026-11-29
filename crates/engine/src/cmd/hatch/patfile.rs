@@ -70,6 +70,24 @@ pub fn pattern_choices() -> Vec<PatternChoice> {
     v
 }
 
+/// Make embedded custom definitions available when opening the hatch manager in an older drawing.
+pub fn register_drawing_patterns(d: &cadcraft_doc::Drawing) {
+    let stores = std::iter::once(&d.model)
+        .chain(d.layouts.iter().map(|l| &l.entities))
+        .chain(d.blocks.values().filter(|b| b.xref_path.is_none()).map(|b| &b.entities));
+    let mut user = store();
+    let mut known: std::collections::HashSet<_> = user.iter().map(|p| p.name.to_ascii_uppercase()).collect();
+    for entity in stores.flat_map(|s| s.iter()) {
+        let cadcraft_doc::EntityKind::Hatch(h) = &entity.kind else { continue };
+        if user.len() >= MAX_USER_PATTERNS {
+            break;
+        }
+        if !h.pattern_lines.is_empty() && known.insert(h.pattern.to_ascii_uppercase()) && pattern(&h.pattern).is_none() {
+            user.push(UserPattern { name: h.pattern.clone(), description: String::new(), lines: h.pattern_lines.clone() });
+        }
+    }
+}
+
 /// Add the patterns of a `.pat` file's text (a pattern loaded before under the same name is
 /// replaced). Returns the names added and the file's problems.
 pub(crate) fn load(text: &str) -> (Vec<String>, Vec<String>) {

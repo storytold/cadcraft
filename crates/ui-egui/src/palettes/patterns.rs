@@ -29,8 +29,8 @@ struct Swatch {
     solid: bool,
 }
 
-/// The patterns' names and line family counts, and their swatches.
-type Swatches = (Vec<(String, usize)>, Arc<Vec<Swatch>>);
+/// The complete definitions used to build the cached swatches.
+type Swatches = (Vec<PatternChoice>, Arc<Vec<Swatch>>);
 
 thread_local! {
     static SWATCHES: RefCell<Swatches> = RefCell::new((Vec::new(), Arc::new(Vec::new())));
@@ -40,25 +40,25 @@ thread_local! {
 /// file loaded more patterns).
 fn swatches() -> Arc<Vec<Swatch>> {
     let choices = pattern_choices();
-    let key: Vec<(String, usize)> = choices.iter().map(|c| (c.name.clone(), c.lines.len())).collect();
     SWATCHES.with(|cell| {
         let mut cache = cell.borrow_mut();
-        if cache.0 != key {
-            *cache = (key, Arc::new(choices.into_iter().map(swatch).collect()));
+        if cache.0 != choices {
+            let previews = choices.iter().map(swatch).collect();
+            *cache = (choices, Arc::new(previews));
         }
         cache.1.clone()
     })
 }
 
-fn swatch(c: PatternChoice) -> Swatch {
+fn swatch(c: &PatternChoice) -> Swatch {
     let solid = c.lines.is_empty();
-    Swatch { runs: cadcraft_engine::render::pattern_swatch(&c.lines, 1.0), name: c.name, description: c.description, solid }
+    Swatch { runs: cadcraft_engine::render::pattern_swatch(&c.lines, 1.0), name: c.name.clone(), description: c.description.clone(), solid }
 }
 
 /// Draw one swatch in `r` (the square and the name under it).
 fn paint(p: &egui::Painter, r: Rect, s: &Swatch, selected: bool, hovered: bool) {
     let t = Tokens::get();
-    let square = Rect::from_min_size(r.min, vec2(CELL, CELL));
+    let square = Rect::from_min_size(r.min, vec2(r.width(), r.width()));
     p.rect_filled(square, 3.0, t.field);
     let inner = square.shrink(3.0);
     if s.solid {
@@ -92,17 +92,60 @@ fn paint(p: &egui::Painter, r: Rect, s: &Swatch, selected: bool, hovered: bool) 
 /// The swatches whose name or description holds `filter`, `current` marked; returns the
 /// pattern clicked.
 pub fn grid(ui: &mut egui::Ui, current: &str, filter: &str) -> Option<String> {
+    gallery(ui, current, filter, Some(CELL), false)
+}
+
+pub(crate) fn manager(ui: &mut egui::Ui, current: &str) -> Option<String> {
+    use crate::blocks_palette::View;
+    let id = ui.make_persistent_id("hatch-gallery-settings");
+    let (mut view, mut filtering, mut filter): (View, bool, String) = ui.data_mut(|data| data.get_temp(id)).unwrap_or_default();
+    ui.horizontal(|ui| {
+        let label = ui.label(crate::tl!("View"));
+        egui::ComboBox::from_id_salt("hatch-view")
+            .selected_text(view.label())
+            .show_ui(ui, |ui| {
+                for v in View::ALL {
+                    ui.selectable_value(&mut view, v, v.label());
+                }
+            })
+            .response
+            .labelled_by(label.id);
+        ui.toggle_value(&mut filtering, crate::tl!("Filter"));
+    });
+    if filtering {
+        ui.add(egui::TextEdit::singleline(&mut filter).hint_text(crate::tl!("Search for pattern")));
+    }
+    let chosen = egui::ScrollArea::vertical()
+        .id_salt("hatch_swatches")
+        .max_height(220.0)
+        .show(ui, |ui| gallery(ui, current, if filtering { &filter } else { "" }, view.tile(), view == View::Details))
+        .inner;
+    ui.data_mut(|data| data.insert_temp(id, (view, filtering, filter)));
+    chosen
+}
+
+fn gallery(ui: &mut egui::Ui, current: &str, filter: &str, side: Option<f32>, details: bool) -> Option<String> {
     let filter = filter.trim().to_lowercase();
     let mut chosen = None;
+    let row_width = ui.available_width();
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(GAP, GAP);
         let shown = swatches();
         for s in
             shown.iter().filter(|s| filter.is_empty() || s.name.to_lowercase().contains(&filter) || s.description.to_lowercase().contains(&filter))
         {
-            let (r, resp) = ui.allocate_exact_size(vec2(CELL, CELL + LABEL_H), Sense::click());
+            let Some(side) = side else {
+                let label = if details { format!("{}    {}", s.name, s.description) } else { s.name.clone() };
+                if ui.add_sized([row_width, LABEL_H + GAP], egui::Button::selectable(s.name.eq_ignore_ascii_case(current), label)).clicked() {
+                    chosen = Some(s.name.clone());
+                }
+                continue;
+            };
+            let (r, resp) = ui.allocate_exact_size(vec2(side, side + LABEL_H), Sense::click());
+            let selected = s.name.eq_ignore_ascii_case(current);
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, resp.enabled(), selected, &s.name));
             if ui.is_rect_visible(r) {
-                paint(ui.painter(), r, s, s.name.eq_ignore_ascii_case(current), resp.hovered());
+                paint(ui.painter(), r, s, selected, resp.hovered() || resp.has_focus());
             }
             let tip = if s.description.is_empty() { s.name.clone() } else { format!("{}\n{}", s.name, s.description) };
             if resp.on_hover_text(tip).clicked() {

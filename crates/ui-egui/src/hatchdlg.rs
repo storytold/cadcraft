@@ -94,9 +94,21 @@ impl Default for PatternFamily {
     }
 }
 
+fn available_name(base: &str) -> String {
+    let choices = cadcraft_engine::pattern_choices();
+    let used = |name: &str| choices.iter().any(|p| p.name.eq_ignore_ascii_case(name));
+    let mut name = base.to_owned();
+    let mut suffix = 2;
+    while used(&name) {
+        name = format!("{base}_{suffix}");
+        suffix += 1;
+    }
+    name
+}
+
 impl Default for CustomPattern {
     fn default() -> Self {
-        Self { name: "MY_PATTERN".into(), families: vec![PatternFamily::default()] }
+        Self { name: available_name("MY_PATTERN"), families: vec![PatternFamily::default()] }
     }
 }
 
@@ -132,6 +144,7 @@ impl CustomPattern {
 /// Create mode, from the drawing's HATCH settings (HPNAME, HPSCALE, HPANG, HPASSOC, HPSEPARATE,
 /// HPORIGINMODE, HPISLANDDETECTION); values a file got wrong fall back to the defaults.
 pub fn create_state(d: &Drawing, uid: u64, gradient: bool) -> HatchDlgState {
+    cadcraft_engine::register_drawing_patterns(d);
     let h = &d.header;
     let scale = Some(h.f64("HPSCALE", 1.0)).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0);
     let angle = Some(h.f64("HPANG", 0.0).to_degrees()).filter(|v| v.is_finite()).unwrap_or(0.0);
@@ -454,16 +467,19 @@ fn capture_lines(d: &Drawing, space: &Space, a: cadcraft_geom::Vec2, b: cadcraft
             continue;
         }
         let mut corners = [None; 4];
-        for vertex in &p.vertices {
+        let mut order = [0usize; 4];
+        for (index, vertex) in p.vertices.iter().enumerate() {
             let q = vertex.p;
             let right = q.x > low.x + w / 2.;
             let top = q.y > low.y + h / 2.;
             let target = low + Vec2::new(if right { w } else { 0. }, if top { h } else { 0. });
             if (q.x - target.x).abs() <= w * 0.002 && (q.y - target.y).abs() <= h * 0.002 {
-                corners[usize::from(right) + 2 * usize::from(top)] = Some(q);
+                order[index] = usize::from(right) + 2 * usize::from(top);
+                corners[order[index]] = Some(q);
             }
         }
         if let [Some(bl), Some(br), Some(tl), Some(tr)] = corners
+            && order.iter().zip(order.iter().cycle().skip(1)).all(|(a, b)| (a ^ b).count_ones() == 1)
             && (bl + (br - bl) + (tl - bl)).dist(tr) < w.min(h) * 1e-8
         {
             (origin, u, v) = (bl, br - bl, tl - bl);
@@ -536,7 +552,7 @@ fn capture_lines(d: &Drawing, space: &Space, a: cadcraft_geom::Vec2, b: cadcraft
     if families.is_empty() {
         return Err(crate::tl!("No complete line segments in the selected tile."));
     }
-    Ok(CustomPattern { name: "CAPTURED_TILE".into(), families })
+    Ok(CustomPattern { name: available_name("CAPTURED_TILE"), families })
 }
 
 /// Every frame: once a HATCHPICK the dialog started has ended, take its picks and bring the
@@ -586,8 +602,12 @@ pub fn ok(app: &mut CadApp) -> bool {
         app.hatch_dlg = None;
         return true;
     };
+    let authored = p["pattern"].as_str().zip(p["patternText"].as_str()).map(|(n, t)| (n.to_owned(), t.to_owned()));
     match app.run(cmd, p) {
         Ok(_) => {
+            if let Some((name, text)) = authored {
+                app.ui.hatch_patterns.insert(name, text);
+            }
             app.hatch_dlg = None;
             true
         }
@@ -600,7 +620,27 @@ pub fn ok(app: &mut CadApp) -> bool {
     }
 }
 
+/// Register a finished draft even when the user has not picked a surface to fill.
+fn save_pattern(app: &mut CadApp) {
+    let Some((name, text)) = app.hatch_dlg.as_ref().and_then(|s| s.custom.as_ref()).and_then(CustomPattern::encode) else { return };
+    let result = app.run("hatch.patterns", json!({"text": text}));
+    let Some(st) = app.hatch_dlg.as_mut() else { return };
+    match result {
+        Ok(value) if value["added"].as_array().is_some_and(|a| a.iter().any(|n| n.as_str() == Some(&name))) => {
+            app.ui.hatch_patterns.insert(name.clone(), text);
+            st.fill.pattern = name;
+            st.custom = None;
+            st.error = None;
+        }
+        Ok(value) => {
+            st.error = Some(value["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("\n"));
+        }
+        Err(error) => st.error = Some(error),
+    }
+}
+
 enum Action {
+    SavePattern,
     None,
     Ok,
     Cancel,
@@ -690,6 +730,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             app.hatch_dlg = None;
             *open = false;
         }
+        Action::SavePattern => save_pattern(app),
         Action::Pick(mode) => start_pick(app, mode),
         Action::None => {
             if !*open {
@@ -726,7 +767,7 @@ fn custom_pattern_ui(ui: &mut egui::Ui, custom: &mut Option<CustomPattern>, capt
                     let angle = ui.label(crate::tl!("Angle"));
                     ui.add(egui::DragValue::new(&mut family.angle).suffix("°")).labelled_by(angle.id);
                     let spacing = ui.label(crate::tl!("Spacing"));
-                    ui.add(egui::DragValue::new(&mut family.spacing).range(0.0001..=1e6)).labelled_by(spacing.id);
+                    ui.add(egui::DragValue::new(&mut family.spacing).range(0.0001..=1e6).clamp_existing_to_range(false)).labelled_by(spacing.id);
                     let dashes = ui.label(crate::tl!("Dashes"));
                     ui.add(egui::TextEdit::singleline(&mut family.dashes).char_limit(120).desired_width(70.0)).labelled_by(dashes.id);
                     if ui.small_button("×").on_hover_text(crate::tl!("Remove")).clicked() {
@@ -744,7 +785,11 @@ fn custom_pattern_ui(ui: &mut egui::Ui, custom: &mut Option<CustomPattern>, capt
     if ui.add_enabled(draft.families.len() < 16, egui::Button::new(crate::tl!("Add line family"))).clicked() {
         draft.families.push(PatternFamily::default());
     }
-    if draft.encode().is_none() {
+    let valid = draft.encode().is_some();
+    if ui.add_enabled(valid, egui::Button::new(crate::tl!("Save pattern"))).clicked() {
+        *action = Action::SavePattern;
+    }
+    if !valid {
         ui.colored_label(Tokens::get().warn, crate::tl!("Check the pattern name, spacing and dash values."));
     }
 }
@@ -786,11 +831,9 @@ fn fill_ui(ui: &mut egui::Ui, f: &mut Fill, action: &mut Action) {
             ui.end_row();
         });
     } else {
-        egui::ScrollArea::vertical().id_salt("hatch_swatches").max_height(220.0).show(ui, |ui| {
-            if let Some(name) = crate::palettes::patterns::grid(ui, &f.pattern, "") {
-                f.pattern = name;
-            }
-        });
+        if let Some(name) = crate::palettes::patterns::manager(ui, &f.pattern) {
+            f.pattern = name;
+        }
         egui::Grid::new("hatch_pattern").num_columns(2).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
             ui.label(crate::tl!("Angle"));
             ui.add(egui::DragValue::new(&mut f.angle).speed(1.0).range(-360.0..=360.0).clamp_existing_to_range(false).suffix("°"));

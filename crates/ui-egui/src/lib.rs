@@ -142,6 +142,7 @@ pub struct UiState {
     pub save_version: String,
     /// Drawings opened from a path, newest first (File ▸ Open Recent and the Start page).
     pub recent_files: Vec<String>,
+    pub(crate) hatch_patterns: std::collections::BTreeMap<String, String>,
     /// The folder the last APPLOAD file came from: the next pick starts there.
     pub last_lisp_dir: Option<String>,
     /// The folder the Command Aliases dialog last imported a `.pgp` file from.
@@ -223,6 +224,7 @@ impl Default for UiState {
             save_format: SaveFormat::default(),
             save_version: SaveVersion::default().year().to_string(),
             recent_files: Vec::new(),
+            hatch_patterns: Default::default(),
             last_lisp_dir: None,
             last_pgp_dir: None,
         }
@@ -746,6 +748,9 @@ impl CadApp {
         if self.spacemouse.settings != spacemouse::Settings::default() {
             prefs["spacemouse"] = json!(self.spacemouse.settings);
         }
+        if !self.ui.hatch_patterns.is_empty() {
+            prefs["hatchPatterns"] = json!(self.ui.hatch_patterns);
+        }
         if !self.ui.recent_files.is_empty() {
             prefs["recentFiles"] = json!(self.ui.recent_files);
         }
@@ -764,6 +769,19 @@ impl CadApp {
     /// Restore preferences saved by [`Self::prefs_json`]; unknown or malformed values are ignored.
     pub fn load_prefs(&mut self, json: &str) {
         let Ok(v) = serde_json::from_str::<Value>(json) else { return };
+        if let Some(patterns) = v["hatchPatterns"].as_object() {
+            for (name, text) in patterns {
+                if let Some(text) = text.as_str()
+                    && self
+                        .session
+                        .execute("hatch.patterns", &json!({"text":text}))
+                        .ok()
+                        .is_some_and(|v| v["added"].as_array().is_some_and(|a| a.iter().any(|n| n.as_str() == Some(name))))
+                {
+                    self.ui.hatch_patterns.insert(name.clone(), text.to_owned());
+                }
+            }
+        }
         if let Some(calculator) = v.get("quickcalc") {
             self.quickcalc.load_prefs(calculator);
         }

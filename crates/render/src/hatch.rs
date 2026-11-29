@@ -557,11 +557,22 @@ const MAX_SWATCH_WORK: u64 = 2_000_000;
 
 /// A preview of a pattern for a pattern picker: the runs of its line families `lines` inside the
 /// `side` × `side` square with a corner at the origin, at a scale that shows a few repeats of the
-/// pattern (each family's line spacing or dash repeat, whichever is longer). Empty for a pattern
+/// pattern. For sparse, staggered tile edges the area per mark sets the preview scale. Empty for a pattern
 /// with no lines (SOLID).
 pub fn pattern_swatch(lines: &[PatternLine], side: f64) -> Vec<Vec<Vec2>> {
-    let repeat =
-        lines.iter().map(|l| l.delta.1.abs().max(l.dashes.iter().map(|d| d.abs()).sum::<f64>())).filter(|r| r.is_finite()).fold(0.0, f64::max);
+    let repeat = lines
+        .iter()
+        .map(|l| {
+            let spacing = l.delta.1.abs();
+            let period = l.dashes.iter().map(|d| d.abs()).sum::<f64>();
+            if l.delta.0 != 0. && matches!(l.dashes.as_slice(), [ink, gap] if *ink > 0. && -*gap > 32. * spacing) {
+                (period * spacing).sqrt()
+            } else {
+                spacing.max(period)
+            }
+        })
+        .filter(|r| r.is_finite())
+        .fold(0.0, f64::max);
     if !side.is_finite() || side <= 0.0 || repeat < 1e-9 {
         return Vec::new();
     }
@@ -648,14 +659,18 @@ impl Family<'_> {
         let k0 = (lo.y / self.spacing).floor() as i64;
         let k1 = (hi.y / self.spacing).ceil() as i64;
         let max_lines = if view.is_some() { MAX_VIEW_FAMILY_LINES } else { MAX_FAMILY_LINES };
-        if k1.saturating_sub(k0) > max_lines {
-            return;
-        }
+        let many_rows = k1.saturating_sub(k0) > max_lines;
         let pat_len: f64 = self.dashes.iter().map(|d| d.abs()).sum();
         // Level of detail: a whole repeat under two pixels reads as a continuous line (when the
         // family draws anything at all).
         let draws = self.dashes.iter().any(|d| *d >= 0.0);
         let solid_line = self.dashes.is_empty() || pat_len < 1e-12 || (px > 0.0 && pat_len < 2.0 * px && draws);
+        // Captured tile edges can have many tightly spaced rows, each with a long empty gap.
+        // Reject empty rows by dash phase before walking or sorting any boundary edges.
+        let sparse = matches!(self.dashes, [ink, gap] if *ink >= 0. && -*gap > hi.x - lo.x) && !solid_line;
+        if many_rows && (!sparse || k1.abs_diff(k0) >= *work) {
+            return;
+        }
         // Each scanline visits every boundary edge and sorts the intersections. Charge both the
         // traversal and an n*ceil(log2(n)) upper bound for sorting, scaled to one unit per eight
         // operations, whether or not any dash is made.
@@ -666,10 +681,20 @@ impl Family<'_> {
             if out.len() >= self.max_runs || crossings_charge > *work || is_set(cancel) {
                 return;
             }
+            let offset = shift_per_line * k as f64;
+            if many_rows {
+                *work -= 1;
+                let phase = (lo.x - offset).rem_euclid(pat_len);
+                if phase > self.dashes[0] && pat_len - phase > hi.x - lo.x {
+                    continue;
+                }
+                if crossings_charge > *work {
+                    return;
+                }
+            }
             *work -= crossings_charge;
             let y = k as f64 * self.spacing;
             let xs = crossings(&local, y);
-            let offset = shift_per_line * k as f64;
             for span in xs.chunks(2) {
                 let [x0, x1] = span else { continue };
                 let (x0, x1) = match span_cut {
