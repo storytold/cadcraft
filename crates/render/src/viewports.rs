@@ -97,6 +97,12 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
     if b.list.expanded >= MAX_BLOCK_EXPANSION || !vp.on {
         return;
     }
+    // A spent build draws nothing more: once its list says so, the model is not scanned (and its
+    // objects' bounds worked out) for nothing. A build spent by a list filled exactly has left
+    // nothing out yet: the scan still marks the list for the contents it can't draw.
+    if b.spent() && b.list.truncated {
+        return;
+    }
     let center = vp.center.xy();
     let ok = |v: f64| v.is_finite() && v > 0.0;
     if !(ok(vp.width) && ok(vp.height) && ok(vp.view_height) && center.is_finite() && vp.view_center.is_finite()) {

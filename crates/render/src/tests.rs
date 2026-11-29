@@ -1919,6 +1919,52 @@ fn runs_seen_through_a_viewport_are_counted_and_spend_the_layout_dash_budget() {
     assert_eq!(l.undashed, 2);
 }
 
+/// Viewports after a spent layout build draw nothing, and the list says what they leave out: also
+/// when the build was spent by a list filled exactly, before anything was left out. A list that
+/// left out only dashes still draws them.
+#[test]
+fn viewports_after_a_spent_layout_build_say_what_they_leave_out() {
+    // A point seen through a rectangular viewport and then through a clipped one (which has no
+    // border), on a layout with a dashed line and the clip outline first: nothing on the layout
+    // after the viewports marks the list.
+    let paper = Space::Paper("Layout1".into());
+    let layout = |second_on: bool| {
+        let mut d = dashed_lines(&[]);
+        let point = EntityKind::Point(cadcraft_doc::Point { p: Vec3::new(5.0, 5.0, 0.0), angle: 0.0 });
+        d.add(&Space::Model, Common::default(), point).unwrap();
+        let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(0.0, 12.0, 0.0), b: Vec3::new(750.0, 12.0, 0.0) });
+        d.add(&paper, Common { linetype: "DASHED".into(), ..Default::default() }, line).unwrap();
+        let vertices = [(20.0, 0.0), (30.0, 0.0), (30.0, 10.0), (20.0, 10.0)].map(|(x, y)| PolyVertex::new(Vec2::new(x, y))).to_vec();
+        let square = cadcraft_doc::LwPolyline { vertices, closed: true, const_width: 0.0, elevation: 0.0, plinegen: false };
+        let outline = d.add(&paper, Common::default(), EntityKind::LwPolyline(square)).unwrap();
+        d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(5.0, 5.0), 10.0, 10.0, Vec2::new(5.0, 5.0), 10.0, 2))).unwrap();
+        let mut clipped = vp(Vec2::new(25.0, 5.0), 10.0, 10.0, Vec2::new(5.0, 5.0), 10.0, 3);
+        clipped.clip = Some(outline);
+        clipped.on = second_on;
+        d.add(&paper, Common::default(), EntityKind::Viewport(clipped)).unwrap();
+        d
+    };
+    let build = |d: &Drawing, max_points, max_dashes| {
+        crate::pipeline::build_space_within(d, &paper, &Options::default(), false, max_points, MAX_DISPLAY_PRIMS, max_dashes)
+    };
+    let shown = |l: &DisplayList| l.prims.iter().filter(|p| p.handle == VIEWPORT_CONTENT).count();
+    let (both, first) = (layout(true), layout(false));
+    let full = build(&both, MAX_DISPLAY_POINTS, MAX_DASH_ELEMENTS);
+    assert!(!full.truncated && shown(&full) == 2, "{}", shown(&full));
+    // The layout up to the first viewport's point fills the list exactly: whole when the second
+    // viewport is off, and its point said to be left out when it is on.
+    let exact = points(&build(&first, MAX_DISPLAY_POINTS, MAX_DASH_ELEMENTS));
+    let l = build(&first, exact, MAX_DASH_ELEMENTS);
+    assert!(!l.truncated && shown(&l) == 1, "{}", shown(&l));
+    let l = build(&both, exact, MAX_DASH_ELEMENTS);
+    assert!(l.truncated && shown(&l) == 1, "{}", shown(&l));
+    let l = build(&both, exact - 1, MAX_DASH_ELEMENTS);
+    assert!(l.truncated && shown(&l) == 0, "{}", shown(&l));
+    // The dashed line past the dash budget: drawn continuous, and both viewports drawn.
+    let l = build(&both, MAX_DISPLAY_POINTS, 100);
+    assert!(l.truncated && l.undashed == 1 && shown(&l) == 2, "{} {}", l.undashed, shown(&l));
+}
+
 /// A block reference cut by an XCLIP boundary is drawn apart and then joined: a run in it drawn
 /// continuous is still counted.
 #[test]
