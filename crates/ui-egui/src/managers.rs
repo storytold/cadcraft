@@ -1701,7 +1701,7 @@ fn sheet_sketch_accessibility_description(page: &cadcraft_doc::PageSetup) -> Str
             crate::tl!("top"),
         )
     } else {
-        crate::tl!("No printable area")
+        crate::tl!("No printable area").to_string()
     };
     format!("{}: {}; {w:.1} × {h:.1} mm. {}: {printable}", crate::tl!("Paper preview"), page.paper, crate::tl!("Printable area"),)
 }
