@@ -398,14 +398,14 @@ impl Headless {
                 s.execute(&id, &params).map_err(|e| e.to_string())
             }
             "cmdline.input" => {
-                let before = s.log.len();
+                let before = s.log_mark();
                 let r = s.cmdline(&str_p("text").unwrap_or_default());
                 // Like the app: a refused line is echoed to the history (and `output`), and also
                 // reported in `error`.
                 if let Err(e) = &r {
                     s.echo(e.to_string());
                 }
-                let out: Vec<String> = s.log.iter().skip(before).cloned().collect();
+                let out: Vec<String> = s.log_since(before).to_vec();
                 let mut st = state(s);
                 if let Some(o) = st.as_object_mut() {
                     o.insert("output".into(), json!(out));
@@ -416,13 +416,13 @@ impl Headless {
                 Ok(st)
             }
             "cmdline.script" => {
-                let before = s.log.len();
+                let before = s.log_mark();
                 s.script(&str_p("text").unwrap_or_default()).map_err(|e| e.to_string())?;
-                let out: Vec<String> = s.log.iter().skip(before).cloned().collect();
+                let out: Vec<String> = s.log_since(before).to_vec();
                 Ok(json!({"output": out, "state": state(s)}))
             }
             "cmdline.key" => {
-                let before = s.log.len();
+                let before = s.log_mark();
                 let r = if str_p("key").is_some_and(|k| k.eq_ignore_ascii_case("escape") || k.eq_ignore_ascii_case("esc")) {
                     s.cancel();
                     Ok(())
@@ -434,7 +434,7 @@ impl Headless {
                 if let Err(e) = &r {
                     s.echo(e.to_string());
                 }
-                let out: Vec<String> = s.log.iter().skip(before).cloned().collect();
+                let out: Vec<String> = s.log_since(before).to_vec();
                 let mut st = state(s);
                 if let Some(o) = st.as_object_mut() {
                     o.insert("output".into(), json!(out));

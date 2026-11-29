@@ -78,6 +78,46 @@ fn agent_draws_a_plate_with_holes() {
     assert!(img["data"].as_str().unwrap().len() > 100);
 }
 
+/// #3643: headless, each command-line request reports the lines it printed, also when the command
+/// history is trimmed from the front meanwhile.
+#[test]
+fn headless_output_survives_the_history_trim() {
+    // Echo lines until the next one trims the history: grow it to its first trim, then back up to
+    // the length it had just before it.
+    fn fill(h: &mut Headless) {
+        let mut top = 0;
+        loop {
+            let len = h.session.log.len();
+            h.session.echo("filler");
+            if h.session.log.len() < len {
+                break;
+            }
+            top = h.session.log.len();
+        }
+        while h.session.log.len() < top {
+            h.session.echo("filler");
+        }
+    }
+    // The `y` lines a request reports; it reports nothing from before it.
+    fn ys(h: &mut Headless, method: &str, params: Value) -> usize {
+        let r = crate::Backend::call(h, method, params).unwrap();
+        let out = r["output"].as_array().cloned().unwrap_or_default();
+        assert!(!out.contains(&json!("filler")), "{method}: {r}");
+        out.iter().filter(|l| *l == "y").count()
+    }
+    let mut h = Headless::default();
+    let lines = "(repeat 20 (princ \"y\") (terpri))";
+    fill(&mut h);
+    assert_eq!(ys(&mut h, "cmdline.script", json!({"text": format!("{lines}\n")})), 20);
+    fill(&mut h);
+    assert_eq!(ys(&mut h, "cmdline.input", json!({"text": lines})), 20);
+    // Enter repeats a LISP command that prints them.
+    ys(&mut h, "cmdline.input", json!({"text": format!("(defun c:ys () {lines} (princ))")}));
+    ys(&mut h, "cmdline.input", json!({"text": "ys"}));
+    fill(&mut h);
+    assert_eq!(ys(&mut h, "cmdline.key", json!({"key": "enter"})), 20);
+}
+
 /// Guards that bad input is reported, not fatal: a refused command and a screenshot without a
 /// UI are `isError` results, and malformed JSON is a parse error (-32700).
 #[test]
