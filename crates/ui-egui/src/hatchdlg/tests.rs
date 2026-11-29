@@ -707,6 +707,8 @@ fn gallery_filters_by_description_and_selects_the_pattern_in_list_view() {
     );
     h.get_by_label("Filter").click();
     h.run_steps(3);
+    h.get_by_role(egui::accesskit::Role::TextInput).click();
+    h.run_steps(2);
     h.get_by_role(egui::accesskit::Role::TextInput).type_text("quarry");
     h.run_steps(3);
     assert!(h.query_by_label("ANSI31").is_none());
