@@ -264,6 +264,15 @@ fn draw_control(ui: &mut egui::Ui, control: &DialogControl, state: &mut DclState
     }
 }
 
+/// A keyless input tile takes no input. What the file gave it still shows, disabled.
+fn draw_inert_label(ui: &mut egui::Ui, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    let response = ui.add_enabled(false, egui::Label::new(text));
+    crate::control::record_widget(ui, &response, text, "label", None);
+}
+
 fn draw_label(ui: &mut egui::Ui, control: &DialogControl) -> Option<egui::Id> {
     if control.label.is_empty() {
         return None;
@@ -323,7 +332,13 @@ fn slide_color(color: u8, background: Rgb) -> egui::Color32 {
 }
 
 fn draw_edit(ui: &mut egui::Ui, control: &DialogControl, state: &mut DclState, input: &mut PendingInput) {
-    let Some(key) = control.key.as_ref() else { return };
+    let Some(key) = control.key.as_ref() else {
+        ui.horizontal(|ui| {
+            draw_inert_label(ui, control.label.as_ref());
+            draw_inert_label(ui, control.value.as_ref());
+        });
+        return;
+    };
     ui.horizontal(|ui| {
         let label_id = draw_label(ui, control);
         let mut text = state.drafts.remove(key).unwrap_or_else(|| control.value.to_string());
@@ -352,7 +367,30 @@ fn draw_edit(ui: &mut egui::Ui, control: &DialogControl, state: &mut DclState, i
 }
 
 fn draw_list(ui: &mut egui::Ui, control: &DialogControl, state: &mut DclState, input: &mut PendingInput) {
-    let Some(key) = control.key.clone() else { return };
+    let Some(key) = control.key.clone() else {
+        // A keyless list has no key to select with: show its rows, disabled.
+        ui.vertical(|ui| {
+            draw_inert_label(ui, control.label.as_ref());
+            let row_height = list_row_height(ui);
+            let rows = &control.rows;
+            let id = ui.next_auto_id();
+            ui.add_enabled_ui(false, |ui| {
+                ui.set_min_width(180.0);
+                egui::ScrollArea::vertical()
+                    .id_salt(("cadcraft-dcl-inert-list", id))
+                    .max_height(row_height * 8.0)
+                    .auto_shrink([false, true])
+                    .show_rows(ui, row_height, rows.len(), |ui, range| {
+                        for index in range {
+                            let text = rows.get(index).map_or("", |row| row.as_ref());
+                            let response = draw_list_row(ui, false, text, row_height);
+                            crate::control::record_widget(ui, &response, text, "listbox", Some(false));
+                        }
+                    });
+            });
+        });
+        return;
+    };
     ui.vertical(|ui| {
         let _ = draw_label(ui, control);
         let row_height = list_row_height(ui);
@@ -413,7 +451,14 @@ fn draw_list(ui: &mut egui::Ui, control: &DialogControl, state: &mut DclState, i
 }
 
 fn draw_popup(ui: &mut egui::Ui, control: &DialogControl, state: &mut DclState, input: &mut PendingInput) {
-    let Some(key) = control.key.clone() else { return };
+    let Some(key) = control.key.clone() else {
+        ui.horizontal(|ui| {
+            draw_inert_label(ui, control.label.as_ref());
+            let chosen = row_index(control.value.trim()).and_then(|index| control.rows.get(index)).map_or("", |row| row.as_ref());
+            draw_inert_label(ui, chosen);
+        });
+        return;
+    };
     ui.horizontal(|ui| {
         let _ = draw_label(ui, control);
         let rows = control.rows.len();
@@ -497,7 +542,12 @@ fn toggle_row(picked: &HashSet<usize>, index: usize) -> String {
 }
 
 fn draw_toggle(ui: &mut egui::Ui, control: &DialogControl, state: &mut DclState, input: &mut PendingInput) {
-    let Some(key) = control.key.as_ref() else { return };
+    let Some(key) = control.key.as_ref() else {
+        let mut on = control.value.as_ref() == "1";
+        let response = ui.add_enabled(false, egui::Checkbox::new(&mut on, control.label.as_ref()));
+        crate::control::record_widget(ui, &response, control.label.as_ref(), "checkbox", Some(on));
+        return;
+    };
     let mut on = control.value.as_ref() == "1";
     let response = ui.add_enabled(control.enabled, egui::Checkbox::new(&mut on, control.label.as_ref()));
     apply_mode(ui, &response, key, "", state);
@@ -509,7 +559,12 @@ fn draw_toggle(ui: &mut egui::Ui, control: &DialogControl, state: &mut DclState,
 }
 
 fn draw_button(ui: &mut egui::Ui, control: &DialogControl, state: &mut DclState, input: &mut PendingInput) {
-    let Some(key) = control.key.as_ref() else { return };
+    let Some(key) = control.key.as_ref() else {
+        let text = control.label.as_ref();
+        let response = ui.add_enabled(false, egui::Button::new(text).min_size(vec2(72.0, 24.0)));
+        crate::control::record_widget(ui, &response, text, "button", None);
+        return;
+    };
     let text = if control.label.is_empty() { key } else { control.label.as_ref() };
     let response = ui.add_enabled(control.enabled, egui::Button::new(text).min_size(vec2(72.0, 24.0)));
     apply_mode(ui, &response, key, "", state);

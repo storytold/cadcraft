@@ -343,10 +343,14 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         Action::PickCenter => {
             app.session.array_pick_center();
         }
-        // The window's X: Cancel.
+        // The window's X: Cancel, unless a DCL dialog owns the input; then the window stays.
         Action::None if !*open => {
-            app.session.cancel();
-            app.array_dlg = None;
+            if app.session.dialog_active() {
+                *open = true;
+            } else {
+                app.session.cancel();
+                app.array_dlg = None;
+            }
         }
         Action::None => {}
     }

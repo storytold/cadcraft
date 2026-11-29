@@ -58,6 +58,8 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         return;
     };
     let t = Tokens::get();
+    // A DCL dialog owns the input: read no click or key, submit nothing, keep the values.
+    let modal = app.session.dialog_active();
     let now = ctx.input(|i| i.time);
     let mut st = match ctx.data_mut(|d| d.get_temp::<State>(state_id())).filter(|s| s.owns(&entry)) {
         Some(st) => st,
@@ -107,7 +109,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
                             resp.request_focus();
                         }
                         // Enter in a field is OK, the dialog's default button.
-                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        if !modal && resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                             done = Done::Ok;
                         }
                         ui.end_row();
@@ -125,7 +127,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
                 ui.label(RichText::new(crate::tl!("Values typed at the command line work too")).small().color(t.text_dim));
             });
         });
-    if crate::framework::escape_pressed(ctx) {
+    if !modal && crate::framework::escape_pressed(ctx) {
         done = Done::Cancel;
     }
     if fresh {

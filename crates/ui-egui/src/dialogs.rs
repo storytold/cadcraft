@@ -25,7 +25,26 @@ pub(crate) fn disable_if(modal: bool, ui: &mut egui::Ui) {
     }
 }
 
+/// egui temp-data key: the dialog whose start already closed the popups other windows left open.
+fn closed_popups_id() -> egui::Id {
+    egui::Id::unique("cadcraft-dcl-closed-popups")
+}
+
 pub fn show(app: &mut CadApp, ctx: &egui::Context) {
+    // A drop-down another window left open must not stay live over the form. Close them once,
+    // when the dialog starts, so the form's own drop-downs still work.
+    let dialog = app.session.dialog_id();
+    let previous: Option<u64> = ctx.data_mut(|d| d.get_temp(closed_popups_id()));
+    if dialog.is_some() && dialog != previous {
+        egui::Popup::close_all(ctx);
+    }
+    ctx.data_mut(|d| {
+        if let Some(id) = dialog {
+            d.insert_temp(closed_popups_id(), id);
+        } else {
+            d.remove::<u64>(closed_popups_id());
+        }
+    });
     crate::mtext_editor::show(app, ctx);
     crate::attentry::show(app, ctx);
     crate::line_editor::show(app, ctx);

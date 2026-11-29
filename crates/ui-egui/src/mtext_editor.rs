@@ -108,6 +108,8 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         return;
     };
     let t = Tokens::get();
+    // A DCL dialog owns the input: read no key, submit nothing, keep the draft.
+    let modal = app.session.dialog_active();
     let (rect, scale) = app.canvas.xf.map_or((ctx.content_rect(), 20.0), |x| (x.rect, x.scale.max(1e-6)));
     let target = (mt.insert, mt.contents.clone());
     let kept = ctx.data_mut(|d| d.get_temp::<State>(state_id())).filter(|st| st.target.as_ref() == Some(&target));
@@ -160,10 +162,13 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
             });
         });
     });
-    if crate::framework::escape_pressed(ctx) {
-        done = Done::Cancel;
-    } else if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter)) {
-        done = Done::Ok;
+    // The form keeps the draft; its own Escape or Enter belongs to the dialog.
+    if !modal {
+        if crate::framework::escape_pressed(ctx) {
+            done = Done::Cancel;
+        } else if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter)) {
+            done = Done::Ok;
+        }
     }
     match done {
         Done::No => {

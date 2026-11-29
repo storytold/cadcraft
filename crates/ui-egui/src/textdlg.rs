@@ -81,6 +81,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, spec: &str, open: &mut bool
         None => initial(app, &hex),
     };
     st.pass = pass;
+    // A DCL dialog owns the input: read no key, submit nothing, keep the draft.
+    let modal = app.session.dialog_active();
     // The window's own close button and the two buttons below all decide the same thing, so the
     // decision stays in a local until the window is gone: `open` is borrowed for the title bar.
     let mut keep = *open;
@@ -104,7 +106,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, spec: &str, open: &mut bool
             // Ctrl+Enter commits from inside the field, so a multiline text can keep plain Enter;
             // a one-line field commits on Enter too.
             let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (r.has_focus() && enter && ui.input(|i| i.modifiers.ctrl)) || (!st.multiline && r.lost_focus() && enter) {
+            if !modal && ((r.has_focus() && enter && ui.input(|i| i.modifiers.ctrl)) || (!st.multiline && r.lost_focus() && enter)) {
                 commit = true;
             }
             ui.horizontal(|ui| {
@@ -120,10 +122,14 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, spec: &str, open: &mut bool
                 ui.label(RichText::new(st.message.as_str()).color(t.warn).small());
             }
         });
-    if cancel {
+    if modal {
+        // The window stays open with its draft, and the form keeps Escape and Enter.
+        keep = true;
+    }
+    if !modal && cancel {
         keep = false;
     }
-    if commit {
+    if !modal && commit {
         // Typing and undoing back to the same text is not an edit: closing without a command
         // keeps the undo stack honest.
         if st.text == st.original {

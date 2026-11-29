@@ -1094,7 +1094,9 @@ impl<'a> Walk<'a> {
     fn record(&mut self, values: TileValues<'a>, standard_key: Option<&'a str>, kind: &str) -> Option<Kept<'a>> {
         let keyed = values.key.is_some() || standard_key.is_some();
         let default_label = standard_label(kind);
-        let value = values.value.filter(|_| keyed || is_text_tile(kind));
+        // A keyless text tile shows its value as text. A keyless input tile shows it disabled, so
+        // the file's value still has to be kept.
+        let value = values.value.filter(|_| keyed || is_text_tile(kind) || matches!(kind, "edit_box" | "popup_list" | "toggle"));
         let action = values.action.filter(|_| keyed);
         let is_popup = kind == "popup_list";
         let is_list = kind == "list_box" || is_popup;

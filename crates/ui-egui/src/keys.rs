@@ -333,8 +333,10 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let mut recording: Option<String> = ctx.data(|m| m.get_temp(rec_id));
     let mut filter: String = ctx.data(|m| m.get_temp(filter_id)).unwrap_or_default();
     let mut note: Option<(String, bool)> = ctx.data(|m| m.get_temp(note_id));
+    // A DCL dialog owns the input: record nothing and leave the key events for the form.
+    let modal = app.session.dialog_active();
     // A key pressed while recording becomes that command's shortcut; Esc stops recording.
-    if let Some(id) = recording.clone() {
+    if !modal && let Some(id) = recording.clone() {
         let pressed = ctx.input(|inp| {
             inp.events.iter().find_map(|e| match e {
                 egui::Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
@@ -696,5 +698,37 @@ mod tests {
         assert_eq!(app.session.summary()["running"], Value::Null);
         assert_eq!(app.ui.shortcuts.get("circle").map(String::as_str), Some("F6"));
         assert!(!recording(&ctx));
+    }
+
+    #[test]
+    fn a_dcl_dialog_takes_no_key_for_a_recorded_shortcut() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        let dir = std::env::temp_dir().join(format!("cadcraft-keys-dcl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("probe.dcl");
+        std::fs::write(&path, "probe : dialog { : button { key = \"go\"; } ok_cancel; }\n").unwrap();
+        let quoted = path.display().to_string().replace('\\', "\\\\").replace('"', "\\\"");
+        let code = format!("(progn (setq id (load_dialog \"{quoted}\")) (new_dialog \"probe\" id) (start_dialog))");
+        assert!(app.cmdline(&code).is_none());
+        assert!(app.session.dialog_active(), "{:?}", app.session.log);
+        app.ui.dialog = Some(DIALOG.into());
+        ctx.data_mut(|m| m.insert_temp(egui::Id::unique(RECORDING), "circle".to_string()));
+        let press = egui::RawInput {
+            events: vec![egui::Event::Key { key: Key::F6, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }],
+            ..Default::default()
+        };
+        let mut kept = false;
+        let mut out = ctx.run_ui(press, |ui| {
+            let mut open = true;
+            dialog(&mut app, ui.ctx(), &mut open);
+            kept = ui.ctx().input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })));
+        });
+        out.textures_delta.clear();
+        assert!(app.session.dialog_active(), "the form is still waiting");
+        assert!(!app.ui.shortcuts.contains_key("circle"), "no shortcut is assigned while the form owns the input");
+        assert!(kept, "the key event is left for the form");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

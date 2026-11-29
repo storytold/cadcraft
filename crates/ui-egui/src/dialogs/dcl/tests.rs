@@ -71,6 +71,15 @@ disabled_tiles : dialog {
   : button { key = "open"; label = "Open group"; action = "(mode_tile \"group\" 0)"; }
   ok_cancel;
 }
+keyless : dialog {
+  label = "Keyless tiles";
+  : edit_box { label = "Name"; value = "bolt"; }
+  : list_box { list = "One\nTwo"; }
+  : popup_list { list = "Oak\nPine"; value = "1"; }
+  : toggle { label = "In stock"; value = "1"; }
+  : button { label = "Apply"; }
+  ok_cancel;
+}
 "#;
 
 struct Scratch {
@@ -1489,4 +1498,60 @@ fn native_dialog_disables_find_until_it_ends() {
     row.click();
     h.run_steps(3);
     assert_eq!(h.state().session.selection().len(), 1, "the result click selects after the form");
+}
+
+#[test]
+fn native_dialog_closes_a_dropdown_another_window_left_open() {
+    let scratch = Scratch::new();
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.ui.dialog = Some("dsettings".into());
+    let mut h = harness_dialogs(app);
+
+    let combo = h.get_all(by().role(egui::accesskit::Role::ComboBox)).next().expect("the increment angle drop-down");
+    combo.click();
+    h.run_steps(2);
+    assert!(h.ctx.any_popup_open(), "the drop-down is open");
+    let option = h.get_by_label("45").rect().center();
+    let before = h.state().session.settings.polarang;
+
+    let code = format!("(progn (setq id (load_dialog \"{}\")) (new_dialog \"parts\" id) (setq st (start_dialog)))", scratch.dcl());
+    assert!(h.state_mut().cmdline(&code).is_none());
+    h.run_steps(3);
+    assert!(h.state().session.dialog_active());
+    assert!(!h.ctx.any_popup_open(), "a drop-down from another window does not stay open");
+
+    h.event(egui::Event::PointerMoved(option));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: option, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.step();
+    }
+    assert_eq!(h.state().session.settings.polarang, before, "the closed drop-down writes no setting");
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+}
+
+#[test]
+fn native_dialog_draws_keyless_tiles_disabled() {
+    let (_scratch, mut h) = start(r#"(new_dialog "keyless" id) (setq status (start_dialog))"#);
+    for (label, role) in [
+        ("Name", "label"),
+        ("bolt", "label"),
+        ("One", "listbox"),
+        ("Two", "listbox"),
+        ("Pine", "label"),
+        ("In stock", "checkbox"),
+        ("Apply", "button"),
+    ] {
+        let e = element(&mut h, label, role);
+        assert_eq!(e["visible"], true, "{label}: {e}");
+        assert_eq!(e["enabled"], false, "{label}: {e}");
+    }
+    h.get_by_label("Apply").click();
+    h.run_steps(2);
+    assert!(h.state().session.dialog_active(), "an inert button takes no click");
+    assert_eq!(lisp(h.state(), "STATUS"), "nil");
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+    assert_eq!(lisp(h.state(), "STATUS"), "0");
 }
