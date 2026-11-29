@@ -167,7 +167,7 @@ pub(crate) fn build_space_within(
     }
     // A layout is drawn in paper units, so its pens become geometry now.
     if let Some(sheet) = b.list.sheet {
-        pen::apply(&mut b.list, sheet.unit_mm);
+        pen::apply_within(&mut b.list, sheet.unit_mm, b.max_points);
     }
     b.list
 }

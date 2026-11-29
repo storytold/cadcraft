@@ -204,7 +204,7 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
         }
     }
     // The contents are in paper units now: draw their pens before clipping.
-    pen::apply(&mut sub.list, unit_mm);
+    pen::apply_within(&mut sub.list, unit_mm, sub.max_points);
     b.list.expanded = b.list.expanded.saturating_add(sub.list.expanded);
     b.list.truncated |= sub.list.truncated;
     b.list.undashed = b.list.undashed.saturating_add(sub.list.undashed);
