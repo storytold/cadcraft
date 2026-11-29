@@ -273,13 +273,14 @@ fn the_visual_effect_choices_set_their_variables() {
     let mut a = app();
     a.cmdline("options");
     a.ui.dialog = Some("options:selection".into());
-    let mut h = Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).build_ui_state(
-        |ui, app: &mut CadApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        a,
-    );
+    let mut h =
+        Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            a,
+        );
     h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("cc_options_visual_effects"), true));
     h.run_steps(2);
     for (label, v) in [("Thicken", 1), ("Both", 2), ("Dash", 0)] {
