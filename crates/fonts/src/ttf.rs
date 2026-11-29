@@ -1588,13 +1588,30 @@ mod family_tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn reading_a_user_fonts_names_keeps_no_font_bytes() {
-        let path = std::env::temp_dir().join(format!("cadcraft-face-names-{}.ttf", std::process::id()));
+        /// A folder of this test's own, made here so nothing else put it there first, and removed
+        /// with the font in it when the test ends, also when it fails.
+        struct TestDir(std::path::PathBuf);
+        impl Drop for TestDir {
+            /// Removes the folder and all it holds.
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let mut attempt = 0u32;
+        let dir = loop {
+            let dir = std::env::temp_dir().join(format!("cadcraft-face-names-{}-{attempt}", std::process::id()));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => break TestDir(dir),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => attempt += 1,
+                Err(e) => panic!("{}: {e}", dir.display()),
+            }
+        };
+        let path = dir.0.join("face.ttf");
         std::fs::write(&path, font_with_names(&[(3, 1, 0x409, 1, utf16("Face Family"))])).unwrap();
         let mut db = Db::default();
         db.user.insert("face".into());
-        db.paths.insert("face".into(), Source::File(path.clone()));
+        db.paths.insert("face".into(), Source::File(path));
         let family = db.face_names("face").and_then(|n| n.family.clone());
-        let _ = std::fs::remove_file(&path);
         assert_eq!(family.as_deref(), Some("Face Family"), "the names are read from the file");
         assert!(db.files.is_empty() && db.loaded_bytes == 0);
     }
