@@ -222,6 +222,27 @@ pub(crate) fn null_space(m: &[f64], rows: usize, cols: usize) -> (usize, Vec<Vec
     (rank, basis)
 }
 
+/// Weighted normal matrix J W⁻¹ Jᵀ. Most constraint rows depend on only a few free coordinates.
+fn normal_matrix(jac: &[f64], inverse_weights: &[f64], rows: usize) -> Vec<f64> {
+    let mut matrix = vec![0.0; rows * rows];
+    let mut terms = Vec::new();
+    let width = inverse_weights.len();
+    for (i, row) in jac.chunks_exact(width).enumerate() {
+        terms.clear();
+        terms.extend(row.iter().enumerate().filter(|(_, value)| **value != 0.0).map(|(col, &value)| (col, value, inverse_weights[col])));
+        for (k, other) in jac.chunks_exact(width).enumerate().skip(i) {
+            let sum = if terms.len() == width {
+                row.iter().zip(other).zip(inverse_weights).map(|((&v, &other_v), &weight)| v * other_v * weight).sum()
+            } else {
+                terms.iter().map(|&(col, v, weight)| v * other[col] * weight).sum()
+            };
+            matrix[i * rows + k] = sum;
+            matrix[k * rows + i] = sum;
+        }
+    }
+    matrix
+}
+
 /// Run the solver from `x0`. Only `free` parameters change.
 pub(crate) fn solve(f: &dyn Fn(&[f64], &mut Vec<f64>), x0: &[f64], free: &[usize], weights: &[f64], tol: f64, max_iter: usize) -> Outcome {
     let mut x = x0.to_vec();
@@ -243,22 +264,7 @@ pub(crate) fn solve(f: &dyn Fn(&[f64], &mut Vec<f64>), x0: &[f64], free: &[usize
     while iter < max_iter {
         iter += 1;
         let jac = jacobian(f, &x, free, rows);
-        // A = J W⁻¹ Jᵀ
-        let mut a = vec![0.0; rows * rows];
-        for i in 0..rows {
-            for k in i..rows {
-                let mut s = 0.0;
-                for (c, w) in winv.iter().enumerate() {
-                    s += jac.get(i * nf + c).copied().unwrap_or(0.0) * jac.get(k * nf + c).copied().unwrap_or(0.0) * w;
-                }
-                if let Some(v) = a.get_mut(i * rows + k) {
-                    *v = s;
-                }
-                if let Some(v) = a.get_mut(k * rows + i) {
-                    *v = s;
-                }
-            }
-        }
+        let a = normal_matrix(&jac, &winv, rows);
         let diag_max = (0..rows).map(|i| a.get(i * rows + i).copied().unwrap_or(0.0)).fold(0.0f64, f64::max).max(1e-12);
         let mut improved = false;
         for _ in 0..12 {
@@ -309,6 +315,20 @@ pub(crate) fn solve(f: &dyn Fn(&[f64], &mut Vec<f64>), x0: &[f64], free: &[usize
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sparse_and_dense_constraints_keep_their_weighted_cross_terms() {
+        // Includes an empty row, an unconstrained column in a sparse row, and a tiny derivative.
+        let rows = [[0., 0., 0., 0.], [2., 0., -3., 0.], [0., 0., 0., 1e-12], [1., 3., 2., -5.]];
+        let weights = [1., 0.25, 0.5, 2.];
+        let matrix = normal_matrix(&rows.concat(), &weights, rows.len());
+        for (i, row) in rows.iter().enumerate() {
+            for (k, other) in rows.iter().enumerate() {
+                let reference = (0..weights.len()).fold(0.0, |sum, c| sum + row[c] * other[c] * weights[c]);
+                assert_eq!(matrix[i * rows.len() + k], reference);
+            }
+        }
+    }
 
     #[test]
     fn dense_and_rank() {
