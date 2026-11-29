@@ -72,9 +72,8 @@ impl App {
     /// The system cursor is hidden over the drawing area, where the drawn crosshair is the pointer.
     /// macOS shake-to-locate reveals a transparent cursor, so hide it with AppKit only while this window is focused.
     fn update_system_cursor(&mut self, ctx: &egui::Context) {
-        let hide = !SYSTEM_CURSOR_FORCE_SHOWN.load(std::sync::atomic::Ordering::Relaxed)
-            && self.cad.canvas.hide_system_cursor
-            && ctx.input(|i| i.focused);
+        let hide =
+            !SYSTEM_CURSOR_FORCE_SHOWN.load(std::sync::atomic::Ordering::Relaxed) && self.cad.canvas.hide_system_cursor && ctx.input(|i| i.focused);
         apply_system_cursor(hide);
     }
 }
@@ -274,11 +273,15 @@ pub fn install_io() {
 fn services() -> Services {
     Services {
         pick_open: Some(Box::new(|| with_system_cursor(|| file_dialog(&Pick::Open).pick_file().map(|p| p.to_string_lossy().to_string())))),
-        pick_save: Some(Box::new(|name: &str| with_system_cursor(|| file_dialog(&Pick::Save(name.into())).save_file().map(|p| p.to_string_lossy().to_string())))),
+        pick_save: Some(Box::new(|name: &str| {
+            with_system_cursor(|| file_dialog(&Pick::Save(name.into())).save_file().map(|p| p.to_string_lossy().to_string()))
+        })),
         // macOS shows the dialogs as sheets (`sheet::start_pick`), set once the window exists.
         start_pick: None,
         // APPLOAD: AutoLISP routines only, starting where the last one was loaded from.
-        pick_lisp: Some(Box::new(|dir: &str| with_system_cursor(|| file_dialog(&Pick::Lisp(dir.into())).pick_file().map(|p| p.to_string_lossy().to_string())))),
+        pick_lisp: Some(Box::new(|dir: &str| {
+            with_system_cursor(|| file_dialog(&Pick::Lisp(dir.into())).pick_file().map(|p| p.to_string_lossy().to_string()))
+        })),
         no_file_system: false,
         pick_pgp: Some(Box::new(|dir: Option<&str>| {
             with_system_cursor(|| file_dialog(&Pick::Pgp(dir.unwrap_or_default().into())).pick_file().map(|p| p.to_string_lossy().to_string()))
@@ -812,8 +815,8 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::{
-        STENCIL_BITS, filters_for_save, follow_desktop, nightly_version_line, saved_window, stencil_bits, system_cursor_must_show,
-        version_string, window_options, without_tiny_window,
+        STENCIL_BITS, filters_for_save, follow_desktop, nightly_version_line, saved_window, stencil_bits, system_cursor_must_show, version_string,
+        window_options, without_tiny_window,
     };
 
     #[test]
