@@ -474,9 +474,10 @@ impl<'a> Parser<'a> {
             b'n' => b'\n',
             b't' => b'\t',
             _ => {
-                // An escape DCL does not define loads as the backslash and the character.
+                // An escape DCL does not define loads as the backslash and the character. A
+                // physical CRLF is one line break, like an unescaped one.
                 self.push_text(out, b'\\', open)?;
-                return self.push_text(out, next, open);
+                return self.push_text(out, if next == b'\r' { b'\n' } else { next }, open);
             }
         };
         self.push_text(out, decoded, open)
@@ -704,6 +705,14 @@ def shown : dialog
                 _ => assert!(text.starts_with("a\\"), "an unknown escape keeps the backslash: {text:?}"),
             }
         }
+    }
+
+    #[test]
+    fn escaped_physical_crlf_is_one_line_break() {
+        let crlf = "box : dialog { label = \"a\\\r\nb\"; }";
+        let lf = "box : dialog { label = \"a\\\nb\"; }";
+        assert_eq!(outline(&parsed(crlf)), outline(&parsed(lf)));
+        assert!(outline(&parsed(crlf)).contains("label=text:a\\\nb"));
     }
 
     #[test]

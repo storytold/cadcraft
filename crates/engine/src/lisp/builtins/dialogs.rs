@@ -2,7 +2,9 @@
 //! `mode_tile`, `start_list`, `add_list`, `end_list`, `dimx_tile`, `dimy_tile`, `start_image`,
 //! `slide_image`, `end_image`, `start_dialog`, `done_dialog`, and `term_dialog`.
 //!
-//! A load failure returns a negative integer and does not change the drawing's handle store.
+//! A load failure returns a negative integer and does not change the drawing's handle store. If
+//! the bytes read exhaust the run's text budget, the load raises a Lisp error instead; neither
+//! outcome adds a handle.
 //! `unload_dialog` removes only the handle it is given and always returns nil. When that handle
 //! is the prepared dialog, the tile values are cleared too.
 //!

@@ -791,7 +791,14 @@ impl Ctx<'_> {
                 Outcome::Done(v) => return Ok(v),
                 Outcome::Error(e) => return Err(e),
                 Outcome::Wait(Need::Yield) => {}
-                Outcome::Wait(_) => return Err(LispError::new("this function can't ask for input here")),
+                Outcome::Wait(_) => {
+                    let error = LispError::new("this function can't ask for input here");
+                    // Pop the callback's frames so its bindings are restored, as any error does.
+                    match m.unwind(&mut sub, error) {
+                        Some(Outcome::Error(error)) => return Err(error),
+                        _ => return Err(LispError::new("this function can't ask for input here")),
+                    }
+                }
             }
         }
     }

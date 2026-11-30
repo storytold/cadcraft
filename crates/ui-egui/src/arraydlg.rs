@@ -109,7 +109,7 @@ enum Action {
 
 /// A clamped 1..=1_000_000 DragValue; returns the widget response so the caller can label it.
 fn count_field(ui: &mut egui::Ui, v: &mut u32) -> egui::Response {
-    ui.add(egui::DragValue::new(v).range(1..=1_000_000))
+    ui.add(egui::DragValue::new(v).range(1..=1_000_000).clamp_existing_to_range(false))
 }
 
 /// The fields both kinds have; the counts come back through the caller's locals.

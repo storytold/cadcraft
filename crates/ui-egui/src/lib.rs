@@ -1032,6 +1032,8 @@ impl CadApp {
     /// pass index is zero. `current_pass_index() == 0` is therefore the frame guard: true on the
     /// first pass and every hidden tick, false on later passes.
     pub fn logic(&mut self, ctx: &egui::Context) {
+        // Who owns Escape for this pass, before any key handling can close the form.
+        crate::framework::note_dialog_owns_pass(ctx, self.session.dialog_active());
         // Consume-based queues: each item is handled once, whichever callback delivers it. A
         // reply arriving during a later pass is never starved until the next frame.
         self.drain_control(ctx);

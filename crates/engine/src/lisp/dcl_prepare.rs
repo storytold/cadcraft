@@ -68,9 +68,11 @@ struct DialogNode {
     /// The tile's state from the file. A keyed tile reads the `disabled` set instead, so
     /// `mode_tile` can change it.
     enabled: bool,
-    is_default: bool,
-    is_cancel: bool,
+    is_default: Option<bool>,
+    is_cancel: Option<bool>,
     allow_accept: bool,
+    /// Size of a keyless image tile. A keyed one reads `extents` instead.
+    extent: Option<ImageExtent>,
     children: Vec<DialogNode>,
 }
 
@@ -209,12 +211,14 @@ pub(crate) struct DialogRun {
     id: u64,
     in_action: bool,
     close_status: Option<i32>,
+    /// This action is the form's cancel button: close with 0 after it if it did not close.
+    close_on_finish: bool,
     position: (f64, f64),
 }
 
 impl Default for DialogRun {
     fn default() -> Self {
-        Self { active: false, id: 0, in_action: false, close_status: None, position: (0.0, 0.0) }
+        Self { active: false, id: 0, in_action: false, close_status: None, close_on_finish: false, position: (0.0, 0.0) }
     }
 }
 
@@ -236,6 +240,7 @@ impl DialogRun {
         self.id = id;
         self.in_action = false;
         self.close_status = None;
+        self.close_on_finish = false;
         self.position = position.unwrap_or((0.0, 0.0));
     }
 
@@ -251,12 +256,22 @@ impl DialogRun {
         self.in_action = true;
     }
 
+    /// The action about to run is the form's cancel button.
+    pub(crate) fn set_close_on_finish(&mut self, close: bool) {
+        self.close_on_finish = close;
+    }
+
     /// The callback finished. `Some` is the status `start_dialog` returns.
     pub(crate) fn finish_action(&mut self) -> Option<i32> {
         self.in_action = false;
         let status = self.close_status.take();
+        let close_on_finish = std::mem::take(&mut self.close_on_finish);
         if status.is_some() {
             self.active = false;
+        } else if close_on_finish && self.active {
+            // A cancel button whose action did not close the form closes it with 0.
+            self.active = false;
+            return Some(0);
         }
         status
     }
@@ -412,15 +427,45 @@ impl PreparedDialog {
         true
     }
 
-    /// Whether `set_tile` can store `len` bytes for `key` without changing the dialog.
-    pub(crate) fn can_set_tile(&self, key: &str, len: usize) -> bool {
-        if len > dcl::MAX_STRING_BYTES {
-            return false;
+    /// Whether `set_tile(key, value)` would fit. `None` refuses the value or key, `Some(false)`
+    /// is a text-limit refusal, and `Some(true)` means every value it stores fits.
+    pub(crate) fn can_set_tile(&self, key: &str, value: &str) -> Option<bool> {
+        if value.len() > dcl::MAX_STRING_BYTES {
+            return Some(false);
         }
-        let Some(tile) = self.tiles.get(key) else { return false };
-        let Some(without) = self.retained.checked_sub(tile.as_ref().map_or(0, |text| text.len())) else { return false };
-        let Some(next) = without.checked_add(len) else { return false };
-        next <= MAX_RETAINED_TEXT
+        let values = self.planned_tile_values(key, value)?;
+        let mut retained = self.retained;
+        for (key, value) in values {
+            let tile = self.tiles.get(&key)?;
+            retained = retained.checked_sub(tile.as_ref().map_or(0, |text| text.len()))?;
+            retained = retained.checked_add(value.len())?;
+        }
+        Some(retained <= MAX_RETAINED_TEXT)
+    }
+
+    /// The values `set_tile` would store, without changing the dialog.
+    fn planned_tile_values(&self, key: &str, value: &str) -> Option<Vec<(Arc<str>, Arc<str>)>> {
+        let Some(group) = self.radio_group_of.get(key).copied() else {
+            let (stored, _) = self.tiles.get_key_value(key)?;
+            return Some(vec![(stored.clone(), Arc::from(value))]);
+        };
+        let group_key = self.radio_groups.get(group)?.key.clone();
+        if group_key.as_deref() == Some(key) {
+            return self.radio_values(group, value);
+        }
+        let on = radio_switch(value)?;
+        if self.tile_enabled(key) != Some(true) {
+            return None;
+        }
+        if on {
+            return self.radio_values(group, key);
+        }
+        let button = self.radio_groups.get(group)?.buttons.iter().find(|button| button.as_ref() == key).cloned()?;
+        let mut values = vec![(button, Arc::from("0"))];
+        if let Some(group_key) = group_key.filter(|group_key| self.tiles.get(group_key).and_then(Option::as_deref) == Some(key)) {
+            values.push((group_key, Arc::from("")));
+        }
+        Some(values)
     }
 
     pub(crate) fn list_rows_current(&self, key: &str, rows: &Arc<Vec<Arc<str>>>, commit_at: Option<usize>) -> bool {
@@ -524,6 +569,11 @@ impl PreparedDialog {
         first(&self.root)
     }
 
+    /// Whether Escape presses `key` for this form.
+    pub(crate) fn is_cancel_key(&self, key: &str) -> bool {
+        self.cancel_key.as_deref() == Some(key)
+    }
+
     /// The layout with the values and enabled state held now.
     ///
     /// Preparation already capped the tile count and the nesting, so this walk stays inside that tree.
@@ -564,7 +614,11 @@ impl PreparedDialog {
             enabled,
             row: node.row,
             children: node.children.iter().map(|child| self.control(child, enabled)).collect(),
-            image: node.key.as_ref().and_then(|key| self.image_for(key)),
+            image: node
+                .key
+                .as_ref()
+                .and_then(|key| self.image_for(key))
+                .or_else(|| node.extent.map(|extent| DialogImage { dim_x: extent.dim_x, dim_y: extent.dim_y, picture: None })),
         }
     }
 
@@ -728,7 +782,8 @@ impl PreparedDialog {
         let Some(new_bytes) = pending_bytes.checked_sub(replaced).and_then(|count| count.checked_add(text.len())) else { return Ok(None) };
         let Some(without) = self.retained.checked_sub(replaced) else { return Ok(None) };
         let Some(retained) = without.checked_add(text.len()) else { return Ok(None) };
-        if retained > MAX_RETAINED_TEXT {
+        // A popup may still need one byte for the selection `end_list` writes.
+        if retained.saturating_add(usize::from(list.popup)) > MAX_RETAINED_TEXT {
             return Ok(None);
         }
         // The dialog keeps its own copy. Pay for it before the copy exists.
@@ -868,6 +923,7 @@ struct ListTile {
     popup: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ImageExtent {
     dim_x: i32,
     dim_y: i32,
@@ -990,10 +1046,13 @@ fn exit_keys(root: &DialogNode) -> (Option<Arc<str>>, Option<Arc<str>>) {
     fn has_kind(node: &DialogNode, kind: &str) -> bool {
         node.kind.as_ref() == kind || node.children.iter().any(|child| has_kind(child, kind))
     }
-    let default_key = first_keyed(root, |node| node.is_default).or_else(|| first_keyed(root, |node| node.kind.as_ref() == "ok_button"));
-    let cancel_key = first_keyed(root, |node| node.is_cancel)
-        .or_else(|| first_keyed(root, |node| node.kind.as_ref() == "cancel_button"))
-        .or_else(|| has_kind(root, "ok_only").then(|| first_keyed(root, |node| node.kind.as_ref() == "ok_button")).flatten());
+    let standard_default = |node: &DialogNode| matches!(node.kind.as_ref(), "ok_button" | "default_button") && node.is_default != Some(false);
+    let default_key = first_keyed(root, |node| node.is_default == Some(true)).or_else(|| first_keyed(root, standard_default));
+    let cancel_key = first_keyed(root, |node| node.is_cancel == Some(true))
+        .or_else(|| first_keyed(root, |node| node.kind.as_ref() == "cancel_button" && node.is_cancel != Some(false)))
+        .or_else(|| {
+            has_kind(root, "ok_only").then(|| first_keyed(root, |node| node.kind.as_ref() == "ok_button" && node.is_cancel != Some(false))).flatten()
+        });
     (default_key, cancel_key)
 }
 
@@ -1140,9 +1199,10 @@ struct Kept<'a> {
     rows: Option<&'a str>,
     multiple: bool,
     enabled: bool,
-    is_default: bool,
-    is_cancel: bool,
+    is_default: Option<bool>,
+    is_cancel: Option<bool>,
     allow_accept: bool,
+    extent: Option<ImageExtent>,
 }
 
 struct ListSpec<'a> {
@@ -1379,9 +1439,10 @@ impl<'a> Walk<'a> {
         }
         let value_bytes = if is_popup && value.is_none() { 1 } else { attribute_bytes(value, None)? };
         let enabled = values.enabled.is_none_or(attribute_is_true);
-        let is_default = values.is_default.is_some_and(attribute_is_true);
-        let is_cancel = values.is_cancel.is_some_and(attribute_is_true);
+        let is_default = values.is_default.map(attribute_is_true);
+        let is_cancel = values.is_cancel.map(attribute_is_true);
         let allow_accept = values.allow_accept.is_some_and(attribute_is_true);
+        let extent = matches!(kind, "image" | "image_button").then(|| image_extent(&values)).flatten();
         // A file-disabled keyed tile keeps its key in the disabled set; that copy is retained text.
         let disabled_bytes = if enabled || !keyed { 0 } else { attribute_bytes(values.key, standard_key)? };
         // A prototype can expand the same text many times. Count defaults and formatted values
@@ -1408,7 +1469,18 @@ impl<'a> Walk<'a> {
         let multiple = is_list && kind == "list_box" && values.multiple == Some(true);
         let Some(key) = key else {
             // The display value stays borrowed until preparation pays the Lisp run's budget.
-            return Some(Kept { key: None, label, unkeyed_value: value, rows: row_text, multiple, enabled, is_default, is_cancel, allow_accept });
+            return Some(Kept {
+                key: None,
+                label,
+                unkeyed_value: value,
+                rows: row_text,
+                multiple,
+                enabled,
+                is_default,
+                is_cancel,
+                allow_accept,
+                extent,
+            });
         };
         if !enabled {
             self.disabled.insert(key.clone());
@@ -1418,20 +1490,18 @@ impl<'a> Walk<'a> {
         }
         let stored = if is_popup && value.is_none() { Some(Cow::Borrowed("0")) } else { value.map(attribute_text) };
         self.tiles.insert(key.clone(), stored);
-        if matches!(kind, "image" | "image_button")
-            && let Some(extent) = image_extent(&values)
-        {
+        if let Some(extent) = extent {
             self.extents.insert(key.clone(), extent);
         }
         if is_list {
             self.lists.insert(key.clone(), ListSpec { rows: row_text, bytes: row_bytes, multiple, popup: is_popup });
         }
-        Some(Kept { key: Some(key), label, unkeyed_value: None, rows: None, multiple, enabled, is_default, is_cancel, allow_accept })
+        Some(Kept { key: Some(key), label, unkeyed_value: None, rows: None, multiple, enabled, is_default, is_cancel, allow_accept, extent })
     }
 }
 
 fn own_node(node: LayoutNode<'_>, tiles: &HashMap<Arc<str>, Option<Arc<str>>>) -> DialogNode {
-    let Kept { key, label, unkeyed_value, rows, multiple, enabled, is_default, is_cancel, allow_accept } = node.text;
+    let Kept { key, label, unkeyed_value, rows, multiple, enabled, is_default, is_cancel, allow_accept, extent } = node.text;
     DialogNode {
         kind: Arc::from(node.kind),
         key: key.as_deref().and_then(|key| tiles.get_key_value(key)).map(|(key, _)| key.clone()),
@@ -1444,6 +1514,7 @@ fn own_node(node: LayoutNode<'_>, tiles: &HashMap<Arc<str>, Option<Arc<str>>>) -
         is_default,
         is_cancel,
         allow_accept,
+        extent,
         children: node.children.into_iter().map(|child| own_node(child, tiles)).collect(),
     }
 }

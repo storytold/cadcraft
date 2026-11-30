@@ -773,12 +773,11 @@ impl Session {
             && !matches!(dispatch, dcl_prepare::DialogDispatch::Missing | dcl_prepare::DialogDispatch::Ignore)
             && let Some(dialog) = env.prepared.as_ref()
         {
-            let rejection = if !dialog.can_set_tile(event.key, text.len()) {
-                Some(DialogEventOutcome::TextLimit)
-            } else if !dialog.valid_event_value(event.key, text) {
-                Some(DialogEventOutcome::Ignored)
-            } else {
-                None
+            let rejection = match dialog.can_set_tile(event.key, text) {
+                None => Some(DialogEventOutcome::Ignored),
+                Some(false) => Some(DialogEventOutcome::TextLimit),
+                Some(true) if !dialog.valid_event_value(event.key, text) => Some(DialogEventOutcome::Ignored),
+                Some(true) => None,
             };
             if let Some(outcome) = rejection {
                 self.lisp_env_put(uid, env);
@@ -797,11 +796,21 @@ impl Session {
                     self.raise_dialog_error(run, env, error);
                     return Ok(DialogEventOutcome::Ignored);
                 }
-                apply_dialog_edit(&mut env, event.key, event.value, event.position);
+                if !apply_dialog_edit(&mut env, event.key, event.value, event.position) {
+                    self.lisp_env_put(uid, env);
+                    self.lisp.run = Some(run);
+                    return Ok(DialogEventOutcome::TextLimit);
+                }
+                let cancel = env.prepared.as_ref().is_some_and(|dialog| dialog.is_cancel_key(event.key));
                 if let dcl_prepare::DialogDispatch::Close(status) = dispatch {
                     env.dialog.deactivate();
                     run.waiting = None;
                     run.machine.resume(Value::Int(status));
+                } else if cancel {
+                    // A cancel button with no action (or an update) closes with 0.
+                    env.dialog.deactivate();
+                    run.waiting = None;
+                    run.machine.resume(Value::Int(0));
                 }
                 self.lisp_env_put(uid, env);
                 let resume = run.waiting.is_none();
@@ -814,6 +823,8 @@ impl Session {
             dcl_prepare::DialogDispatch::Run { action, key } => {
                 // A tile's own action sees its key; a radio group's action sees the group's key.
                 let callback_key = key.as_deref().unwrap_or(event.key);
+                let cancel = env.prepared.as_ref().is_some_and(|dialog| dialog.is_cancel_key(event.key));
+                env.dialog.set_close_on_finish(cancel);
                 match self.prepare_dialog_action(&mut env, &mut run, &event, callback_key, &action) {
                     Ok(()) => {
                         self.lisp_env_put(uid, env);
@@ -841,7 +852,7 @@ impl Session {
     ) -> Result<(), LispError> {
         charge_dialog_event(run, self.lisp.limits.string_bytes, key.len(), event.value, Some(action))?;
         let forms = read::read_all(action)?;
-        apply_dialog_edit(env, event.key, event.value, event.position);
+        let _ = apply_dialog_edit(env, event.key, event.value, event.position);
         let value = env.prepared.as_ref().and_then(|dialog| dialog.get_tile(key)).unwrap_or_else(|| Arc::from(""));
         let saved = bind_dialog_action(env, key, value, event.reason, event.image_position);
         env.dialog.begin_action();
@@ -1093,14 +1104,14 @@ fn charge_dialog_event(run: &mut Run, budget: u64, key_bytes: usize, value: Opti
 }
 
 /// Store an accepted edit and the dialog position. Rejected events never call this.
-fn apply_dialog_edit(env: &mut Env, key: &str, value: Option<&str>, position: Option<(f64, f64)>) {
+/// `false` means the prepared dialog refused the value; the position still moves.
+fn apply_dialog_edit(env: &mut Env, key: &str, value: Option<&str>, position: Option<(f64, f64)>) -> bool {
     if let Some(position) = position {
         env.dialog.set_position(position);
     }
-    if let Some(text) = value
-        && let Some(dialog) = env.prepared.as_mut()
-    {
-        let _ = dialog.set_tile(key, Arc::from(text));
+    match (value, env.prepared.as_mut()) {
+        (Some(text), Some(dialog)) => dialog.set_tile(key, Arc::from(text)).is_some(),
+        _ => true,
     }
 }
 

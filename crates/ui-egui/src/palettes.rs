@@ -572,22 +572,11 @@ fn value_box(ui: &mut egui::Ui, text: &str, combo: bool, enabled: bool) -> egui:
 
 /// An editable numeric/text field that commits on Enter or focus loss.
 fn edit_field(ui: &mut egui::Ui, id: egui::Id, value: String) -> Option<String> {
-    let mut buf = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.clone());
+    let mut buf = crate::control::field_buffer(ui, id, &value);
     let w = ui.available_width() - 10.0;
     let te = id.with("te");
     let resp = ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut buf).id(te).font(crate::theme::body()));
-    let mut out = None;
-    // Keyboard focus from memory: `Response::has_focus` is false while the window itself is
-    // unfocused, which dropped the typed text every frame.
-    if ui.memory(|m| m.has_focus(te)) {
-        ui.data_mut(|d| d.insert_temp(id, buf.clone()));
-    } else {
-        ui.data_mut(|d| d.remove::<String>(id));
-    }
-    if resp.lost_focus() && buf != value {
-        out = Some(buf);
-    }
-    out
+    crate::control::field_result(ui, &resp, id, &buf, &value)
 }
 
 /// A committed numeric field read as the command line reads numbers (`36`, `3'`, `3'-6 1/2"`,
@@ -1099,7 +1088,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
             let mut pct = ui.data_mut(|d| d.get_temp::<u8>(tid)).or(cur).unwrap_or(0);
             ui.horizontal(|ui| {
                 ui.label(crate::tl!("Percent"));
-                let r = ui.add(egui::DragValue::new(&mut pct).range(0..=90).speed(0.5));
+                let r = ui.add(egui::DragValue::new(&mut pct).range(0..=90).clamp_existing_to_range(false).speed(0.5));
                 if r.dragged() || r.has_focus() {
                     ui.data_mut(|d| d.insert_temp(tid, pct));
                 }
@@ -1842,5 +1831,38 @@ mod tests {
         assert_eq!(rows.remove(0).0, "0", "the combo above the list shows the current layer");
         let order: Vec<&str> = rows.iter().map(|(t, _)| t.as_str()).collect();
         assert_eq!(order, names, "the list runs from top to bottom by name");
+    }
+    #[test]
+    fn a_pending_property_edit_survives_a_disabled_dialog_frame() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("pending-property-edit");
+        let value = "old";
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            ui.memory_mut(|memory| memory.request_focus(id.with("te")));
+            let _ = edit_field(ui, id, value.to_string());
+        });
+        out.textures_delta.clear();
+        let mut out =
+            ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events: vec![egui::Event::Text("new".into())], ..Default::default() }, |ui| {
+                let _ = edit_field(ui, id, value.to_string());
+            });
+        out.textures_delta.clear();
+        assert_eq!(ctx.data(|data| data.get_temp::<String>(id)).as_deref(), Some("oldnew"));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            ui.disable();
+            let _ = edit_field(ui, id, value.to_string());
+        });
+        out.textures_delta.clear();
+        assert_eq!(ctx.data(|data| data.get_temp::<String>(id)).as_deref(), Some("oldnew"), "the typed text is kept");
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            let _ = edit_field(ui, id, value.to_string());
+        });
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            let _ = edit_field(ui, id, value.to_string());
+        });
+        out.textures_delta.clear();
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(id.with("te")), "the kept field gets focus again");
     }
 }

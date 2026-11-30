@@ -144,7 +144,7 @@ pub fn color_palette(ui: &mut egui::Ui, id: egui::Id, current: Color, by: bool) 
             for (i, l) in ["R", "G", "B"].iter().enumerate() {
                 ui.label(*l);
                 if let Some(v) = c.get_mut(i) {
-                    ui.add(egui::DragValue::new(v).range(0..=255));
+                    ui.add(egui::DragValue::new(v).range(0..=255).clamp_existing_to_range(false));
                 }
             }
         });
@@ -570,7 +570,7 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
     // Transparency (commits when the drag or edit ends).
     let tid = egui::Id::unique(("lpm_tr", &name));
     let mut tr = ui.data_mut(|d| d.get_temp::<u8>(tid)).unwrap_or(l.transparency);
-    let r = ui.add(egui::DragValue::new(&mut tr).range(0..=90).speed(0.5));
+    let r = ui.add(egui::DragValue::new(&mut tr).range(0..=90).clamp_existing_to_range(false).speed(0.5));
     if r.dragged() || r.has_focus() {
         ui.data_mut(|d| d.insert_temp(tid, tr));
     }
@@ -617,7 +617,7 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
                 r.request_focus();
             }
             if r.lost_focus() {
-                if !ui.input(|i| i.key_pressed(egui::Key::Escape)) && buf != l.description {
+                if !crate::framework::dialog_owns_pass(ui.ctx()) && !ui.input(|i| i.key_pressed(egui::Key::Escape)) && buf != l.description {
                     actions.push(("layer.set", json!({ "name": name, "description": buf })));
                 }
                 st.describing = None;
@@ -674,7 +674,7 @@ fn layer_identity(
                 r.request_focus();
             }
             if r.lost_focus() {
-                let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                let cancel = !crate::framework::dialog_owns_pass(ui.ctx()) && ui.input(|i| i.key_pressed(egui::Key::Escape));
                 if !cancel && buf.trim() != name && !buf.trim().is_empty() {
                     actions.push(("layer.set", json!({ "name": name, "newName": buf.trim() })));
                     st.selected = Some(buf.trim().to_string());

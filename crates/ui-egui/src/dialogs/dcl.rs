@@ -399,6 +399,10 @@ fn send_pending(app: &mut CadApp, ctx: &egui::Context, state: &mut DclState) {
             Ok(DialogEventOutcome::TextLimit) => {
                 if event.edit {
                     state.focus = Some(event.key.to_string());
+                    if let Some(value) = event.value.as_ref() {
+                        // Keep the rejected text so the user can shorten it.
+                        state.drafts.insert(event.key.clone(), value.clone());
+                    }
                 }
                 state.text_limit = Some(event.key.clone());
             }
@@ -406,8 +410,9 @@ fn send_pending(app: &mut CadApp, ctx: &egui::Context, state: &mut DclState) {
             _ => {}
         }
         if event.edit && !matches!(result, Ok(DialogEventOutcome::Applied)) {
-            // The draft did not reach Lisp. Keep independent edits and allow Cancel to discard it.
-            state.pending.retain(|queued| queued.edit || queued.key.as_ref() == "cancel");
+            // The draft did not reach Lisp. Keep independent edits and the form's own cancel key.
+            let cancel = app.session.dialog_view().and_then(|view| view.cancel_key);
+            state.pending.retain(|queued| queued.edit || cancel.as_deref() == Some(queued.key.as_ref()));
         }
         // A double-click on a list row commits it with reason 4 after its selection. An image
         // button's double-click is already a reason 4 event. With `allow_accept`, the form's
@@ -663,6 +668,9 @@ fn draw_edit(ui: &mut egui::Ui, control: &DialogControl, state: &mut DclState, i
         if let Some(label) = label_id {
             response = response.labelled_by(label);
         }
+        if label_id.is_none() {
+            ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(key.as_ref()));
+        }
         apply_mode(ui, &response, key, &text, state);
         mark(ui, &response, control.label.as_ref(), "textbox", state, key);
         input.focus_targets.insert(response.id, FocusTarget { key: key.clone(), row: None });
@@ -737,7 +745,7 @@ fn draw_list(ui: &mut egui::Ui, control: &DialogControl, state: &mut DclState, i
             if let Some(row) = focus_row.and_then(|index| u16::try_from(index.min(rows.saturating_sub(8))).ok()) {
                 scroll = scroll.vertical_scroll_offset(f32::from(row) * (row_height + spacing));
             }
-            scroll.show_rows(ui, row_height, rows, |ui, range| {
+            let shown = scroll.show_rows(ui, row_height, rows, |ui, range| {
                 for index in range {
                     let text = control.rows.get(index).map(|row| row.as_ref()).unwrap_or("");
                     let selected = picked.contains(&index);
@@ -774,6 +782,9 @@ fn draw_list(ui: &mut egui::Ui, control: &DialogControl, state: &mut DclState, i
                     });
                 }
             });
+            if control.label.is_empty() {
+                ui.ctx().accesskit_node_builder(shown.id, |node| node.set_label(key.as_ref()));
+            }
         });
     });
 }

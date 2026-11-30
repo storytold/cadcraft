@@ -334,7 +334,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let mut filter: String = ctx.data(|m| m.get_temp(filter_id)).unwrap_or_default();
     let mut note: Option<(String, bool)> = ctx.data(|m| m.get_temp(note_id));
     // A DCL dialog owns the input: record nothing and leave the key events for the form.
-    let modal = app.session.dialog_active();
+    let modal = app.session.dialog_active() || crate::framework::dialog_owns_pass(ctx);
     // A key pressed while recording becomes that command's shortcut; Esc stops recording.
     if !modal && let Some(id) = recording.clone() {
         let pressed = ctx.input(|inp| {

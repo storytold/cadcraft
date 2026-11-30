@@ -50,7 +50,9 @@ frame, so the window stays live and Esc stops it too.
 
 ### DCL dialogs
 
-`(load_dialog "name")` loads a DCL file under the same file-access rules as `load`. `new_dialog`
+`(load_dialog "name")` loads a DCL file under the same file-access rules as `load`. A rejected
+file returns a negative integer; exhausting the run's text budget raises a Lisp error. Neither
+adds a handle. `new_dialog`
 prepares one definition, `start_dialog` shows it, and `action_tile`, `get_tile`, `set_tile` and
 `mode_tile` run its actions and read or change its tiles: mode 0 enables a tile, 1 disables it,
 and 2, 3 and 4 focus, select or highlight it. A tile the file declares `is_enabled = false;`
@@ -94,11 +96,22 @@ button. If the form has no default button, or it is disabled, Enter does nothing
 the tile with `is_cancel = true`, otherwise the
 standard cancel button (including the Cancel inside `ok_cancel`), otherwise `ok_only`'s OK; without
 a cancel button, or with it disabled, Escape stops the routine as before. An open drop-down takes
-its own Enter and Escape first.
+its own Enter and Escape first. When a cancel button's action does not close the form, the form
+closes with status 0 after the whole action, including any prompt inside it. A status the action
+sets itself wins.
 
 A label's `&` marks a keyboard shortcut letter and is not shown: `&Next` shows `Next`, and `&&`
-shows one `&`. A lone or trailing `&` before a space stays as written. The stored tile value that
-Lisp reads or writes keeps the marker.
+shows one `&`. A lone or trailing `&` before a space stays as written. The marker is hidden for
+compatibility only; it installs no keyboard shortcut yet. The stored tile value that Lisp reads
+or writes keeps the marker.
+
+An omitted `is_default` or `is_cancel` keeps the standard OK or cancel fallback. An explicit
+`is_default = false` or `is_cancel = false` on that standard button opts it out; a file prototype
+may inherit the explicit false.
+
+A script cannot run while a form waits for a tile: it returns an error that a dialog is waiting
+instead of silently discarding its input. A script still answers a callback's own prompt, and
+scripts run normally after the form closes.
 
 A form sizes to its content, up to the main window less a small margin, and scrolls inside when
 the content is bigger. The title bar and frame stay inside the main window, so every control,

@@ -583,7 +583,7 @@ fn act_take(app: &mut CadApp, act: Option<Act>, ui: &mut egui::Ui) -> Option<()>
                         state.store(ui.ctx(), te_id);
                     }
                 }
-                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if !crate::framework::dialog_owns_pass(ui.ctx()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     done = Some(false);
                 } else if r.lost_focus() {
                     let trimmed = edit.buf.trim();

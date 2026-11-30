@@ -111,6 +111,11 @@ edit_accept : dialog {
   : edit_box { key = "field"; label = "Field"; value = ""; allow_accept = true; }
   ok_cancel;
 }
+unlabeled_edit : dialog {
+  label = "Unlabeled edit";
+  : edit_box { key = "quantity"; value = "1"; }
+  ok_only;
+}
 bare_radio : dialog {
   label = "Bare radio";
   : row {
@@ -489,6 +494,13 @@ fn native_dialog_edits_a_field_toggles_and_accepts() {
     assert_eq!(lisp(h.state(), "PART"), "\"Clamp\"");
     assert_eq!(lisp(h.state(), "STOCK"), "\"1\"");
     let name = "Clamp";
+    {
+        let doc = h.state().session.doc().unwrap();
+        assert!(doc.layers.iter().any(|layer| layer.name == name), "the Clamp layer exists");
+        let on_layer: Vec<_> = doc.model.iter().filter(|entity| entity.common.layer == name).collect();
+        assert_eq!(on_layer.iter().filter(|entity| matches!(entity.kind, EntityKind::Line(_))).count(), 1);
+        assert_eq!(on_layer.iter().filter(|entity| matches!(entity.kind, EntityKind::Circle(_))).count(), 1);
+    }
     h.state_mut().session.execute("style", &json!({"name": name, "height": 2.5, "current": true})).unwrap();
     let before = snapshot(h.state().session.doc().unwrap());
     let picture = render(h.state_mut());
@@ -590,13 +602,13 @@ fn native_dialog_keeps_open_when_the_edit_exceeds_the_total_text_limit() {
     let count = MAX_INPUT_BYTES / MAX_STRING_BYTES;
     let mut fixture = format!(
         "Filler : spacer {{ value = \"{}\"; }}\n\
-         limited : dialog {{ ok_cancel; : edit_box {{ key = \"part\"; label = \"Part\"; value = \"bolt\"; }}\n",
+         limited : dialog {{ ok_cancel; : button {{ key = \"dismiss\"; label = \"Dismiss\"; is_cancel = true; }} : edit_box {{ key = \"part\"; label = \"Part\"; value = \"bolt\"; }}\n",
         "x".repeat(MAX_STRING_BYTES)
     );
     for index in 1..count {
         writeln!(fixture, ": Filler {{ key = \"k{index:02}\"; }}").unwrap();
     }
-    let field_bytes: usize = ["accept", "OK", "cancel", "Cancel", "part", "Part", "bolt"].iter().map(|text| text.len()).sum();
+    let field_bytes: usize = ["accept", "OK", "cancel", "Cancel", "part", "Part", "bolt", "dismiss", "Dismiss"].iter().map(|text| text.len()).sum();
     // Filler keys are three bytes each.
     let remainder = MAX_INPUT_BYTES - (count - 1) * MAX_STRING_BYTES - count * 3 - field_bytes;
     writeln!(fixture, ": spacer {{ key = \"end\"; value = \"{}\"; }} }}", "x".repeat(remainder)).unwrap();
@@ -609,11 +621,11 @@ fn native_dialog_keeps_open_when_the_edit_exceeds_the_total_text_limit() {
     h.run_steps(3);
     assert!(h.state().session.dialog_active());
     assert_eq!(lisp(h.state(), "ST"), "nil");
-    h.get(by().role(egui::accesskit::Role::TextInput).value("bolt"));
+    h.get(by().role(egui::accesskit::Role::TextInput).value("clamp"));
     assert_eq!(element(&mut h, "The edit exceeded the dialog text limit.", "label")["visible"], true);
-    h.get_by_label("Cancel").click();
+    h.key_press(egui::Key::Escape);
     h.run_steps(3);
-    assert_eq!(lisp(h.state(), "ST"), "0");
+    assert_eq!(lisp(h.state(), "ST"), "0", "the configured cancel key survives the refused edit");
     assert_eq!(lisp(h.state(), "TEXT"), "\"bolt\"");
 }
 
@@ -2109,6 +2121,7 @@ fn native_dialog_callback_enter_does_not_press_the_default_button() {
     h.key_press(egui::Key::Enter);
     h.run_steps(2);
     assert_eq!(lisp(h.state(), "TYPED"), "\"hello\"");
+    assert!(h.state().session.dialog_waiting_for_tile(), "the first Enter returned to the form");
     assert!(h.state().session.dialog_active(), "the Enter that answers the prompt must not press OK");
     assert_eq!(lisp(h.state(), "ST"), "nil");
     h.key_press(egui::Key::Enter);
@@ -2138,6 +2151,7 @@ fn native_dialog_empty_enter_ending_getpoint_does_not_press_the_default_button()
     h.key_press(egui::Key::Enter);
     h.run_steps(2);
     assert_eq!(lisp(h.state(), "PICKED"), "nil");
+    assert!(h.state().session.dialog_waiting_for_tile(), "the first Enter returned to the form");
     assert!(h.state().session.dialog_active(), "the Enter that ends the point prompt must not press OK");
     assert_eq!(lisp(h.state(), "ST"), "nil");
     h.key_press(egui::Key::Enter);
@@ -2172,6 +2186,7 @@ fn native_dialog_enter_in_the_pass_after_a_prompt_appears_only_answers_it() {
     });
     h.key_press(egui::Key::Enter);
     h.run_steps(2);
+    assert!(h.state().session.dialog_waiting_for_tile(), "the first Enter returned to the form");
     assert!(h.state().session.dialog_active(), "the Enter that ends the point prompt must not press OK");
     assert_eq!(lisp(h.state(), "ST"), "nil");
 }
@@ -2254,6 +2269,7 @@ fn native_dialog_list_double_click_dropped_commit_queues_no_default() {
     h.get_by_label("Panel").click();
     h.get_by_label("Panel").click();
     h.run_steps(6);
+    assert_eq!(lisp(h.state(), "PICKS"), "2", "the second selection reached the row callback");
     assert_eq!(lisp(h.state(), "OK_RUNS"), "0", "a dropped commit presses no default button");
     assert!(h.state().session.dialog_active());
     h.get_by_label("Cancel").click();
@@ -2548,4 +2564,50 @@ fn native_dialog_stays_inside_a_narrow_window() {
     let window = h.ctx.memory(|memory| memory.area_rect(egui::Id::unique(("cadcraft-dcl-dialog", id)))).expect("form window");
     let screen = h.ctx.content_rect();
     assert!(screen.contains_rect(window), "the form {window:?} stays inside {screen:?}");
+}
+
+#[test]
+fn native_dialog_owned_escape_is_not_read_by_another_window() {
+    let ctx = egui::Context::default();
+    let escape = |ctx: &egui::Context, owns: bool| {
+        crate::framework::note_dialog_owns_pass(ctx, owns);
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 600.0))),
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let mut seen = false;
+        let mut out = ctx.run_ui(raw, |ui| seen = crate::framework::escape_pressed(ui.ctx()));
+        out.textures_delta.clear();
+        seen
+    };
+    assert!(!escape(&ctx, true), "a DCL-owned Escape is left for the form");
+    assert!(escape(&ctx, false), "without a DCL run Escape behaves as before");
+}
+
+#[test]
+fn native_dialog_keyed_edit_without_a_label_is_named_by_its_key() {
+    let (_scratch, mut h) = start(r#"(new_dialog "unlabeled_edit" id) (setq st (start_dialog))"#);
+    h.get(by().role(egui::accesskit::Role::TextInput).label("quantity"));
+    h.get_by_label("OK").click();
+    h.run_steps(2);
+}
+
+#[test]
+fn native_dialog_polar_distance_does_not_clamp_while_disabled() {
+    let scratch = Scratch::new();
+    let app = app_with_dialog(&scratch, r#"(new_dialog "parts" id) (setq st (start_dialog))"#);
+    let mut app = app;
+    app.session.settings.polarsnap = true;
+    app.session.settings.polardist = 5_000_000.0;
+    app.ui.dialog = Some("dsettings".into());
+    let mut h = harness_dialogs(app);
+    h.run_steps(2);
+    assert_eq!(h.state().session.settings.polardist, 5_000_000.0, "drawing a disabled window changes nothing");
 }

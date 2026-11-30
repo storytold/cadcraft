@@ -1383,7 +1383,8 @@ live : dialog { ok_button; cancel_button; }
         s.cmdline("LINE 1,1 2,2 ").unwrap();
         let json_line = r#"line {"points":[[1,1],[2,2]]}"#;
         s.cmdline(json_line).unwrap();
-        s.script(json_line).unwrap();
+        let script_error = s.script(json_line).unwrap_err().to_string();
+        assert!(script_error.contains("dialog is waiting"), "{script_error}");
         let undo_before = s.state().unwrap().undo.len();
         let space_before = s.layout_space();
         for (id, params) in
@@ -3037,6 +3038,152 @@ word : dialog {
             assert_eq!(view.default_key.as_deref(), default, "{name} default");
             assert_eq!(view.cancel_key.as_deref(), cancel, "{name} cancel");
         }
+    }
+
+    /// A cancel button's action that does not close the form closes it with 0 after it finishes,
+    /// including when the action prompts. A status the action sets itself wins.
+    #[test]
+    fn dcl_cancel_button_closes_after_its_action_finishes() {
+        let mut s = session();
+        let dir = TempDir::new("cancel-action");
+        let id = load_source(
+            &mut s,
+            &dir,
+            "cancel.dcl",
+            "cancel_action : dialog {\n  : button { key = \"dismiss\"; label = \"Dismiss\"; is_cancel = true; action = \"(setq ran T)\"; }\n  ok_only;\n}\n\
+             cancel_prompt : dialog {\n  : button { key = \"dismiss\"; label = \"Dismiss\"; is_cancel = true; action = \"(setq ran T) (setq typed (getstring \\\"Name: \\\" ))\"; }\n  ok_only;\n}\n\
+             cancel_done : dialog {\n  : button { key = \"dismiss\"; label = \"Dismiss\"; is_cancel = true; action = \"(done_dialog 7)\"; }\n  ok_only;\n}\n",
+        );
+        let action = format!("(progn (new_dialog \"cancel_action\" {id}) (setq st (start_dialog)))");
+        start_interactive(&mut s, &action);
+        tile_event(&mut s, "dismiss", 1).unwrap();
+        assert!(!s.lisp_running());
+        assert!(!s.dialog_active());
+        assert_eq!(shown(&s, "ST"), "0");
+        assert_eq!(shown(&s, "RAN"), "T");
+
+        let prompt = format!("(progn (new_dialog \"cancel_prompt\" {id}) (setq st (start_dialog)))");
+        start_interactive(&mut s, &prompt);
+        tile_event(&mut s, "dismiss", 1).unwrap();
+        assert!(s.lisp_prompt().is_some(), "the action prompts first");
+        s.cmdline("answer").unwrap();
+        assert!(!s.lisp_running());
+        assert_eq!(shown(&s, "ST"), "0", "the form closes after the prompted callback");
+        assert_eq!(shown(&s, "TYPED"), "\"answer\"");
+
+        let done = format!("(progn (new_dialog \"cancel_done\" {id}) (setq st (start_dialog)))");
+        start_interactive(&mut s, &done);
+        tile_event(&mut s, "dismiss", 1).unwrap();
+        assert!(!s.lisp_running());
+        assert_eq!(shown(&s, "ST"), "7", "a status set by the action wins");
+    }
+
+    /// Explicit false on a standard button opts it out of the fallback; omitted keeps it.
+    #[test]
+    fn dcl_explicit_false_opts_out_of_standard_exits() {
+        let mut s = session();
+        let dir = TempDir::new("exit-opt-out");
+        let id = load_source(
+            &mut s,
+            &dir,
+            "exits.dcl",
+            "typed : ok_button { key = \"accept\"; is_default = false; }\n\
+             proto : ok_button { is_default = false; }\n\
+             inherited : proto { key = \"go\"; }\n\
+             not_cancel : cancel_button { is_default = false; is_cancel = false; }\n\
+             form1 : dialog { typed; }\n\
+             form2 : dialog { inherited; }\n\
+             form3 : dialog { not_cancel; }\n\
+             form4 : dialog { ok_cancel; }\n\
+             defaultness : dialog { : default_button { key = \"go\"; } : button { key = \"other\"; } }\n\
+             keyless_image : dialog { : image { width = 2; height = 1; } ok_only; }\n",
+        );
+        assert_eq!(ok(&mut s, &format!("(new_dialog \"form1\" {id})")), "T");
+        assert_eq!(prepared_dialog(&s).view(0).default_key, None);
+        assert_eq!(prepared_dialog(&s).view(0).cancel_key, None);
+        assert_eq!(ok(&mut s, &format!("(new_dialog \"form4\" {id})")), "T");
+        assert_eq!(prepared_dialog(&s).view(0).default_key.as_deref(), Some("accept"));
+        assert_eq!(prepared_dialog(&s).view(0).cancel_key.as_deref(), Some("cancel"));
+        assert_eq!(ok(&mut s, &format!("(new_dialog \"form2\" {id})")), "T");
+        assert_eq!(prepared_dialog(&s).view(0).default_key, None);
+        assert_eq!(ok(&mut s, &format!("(new_dialog \"form3\" {id})")), "T");
+        assert_eq!(prepared_dialog(&s).view(0).cancel_key, None);
+        assert_eq!(ok(&mut s, &format!("(new_dialog \"defaultness\" {id})")), "T");
+        assert_eq!(prepared_dialog(&s).view(0).default_key.as_deref(), Some("go"));
+        assert_eq!(ok(&mut s, &format!("(new_dialog \"keyless_image\" {id})")), "T");
+        let view = prepared_dialog(&s).view(0);
+        let image = find_control(&view.controls, "accept")
+            .and_then(|_| {
+                fn image(controls: &[crate::lisp::DialogControl]) -> Option<crate::lisp::DialogImage> {
+                    controls.iter().find_map(|c| c.image.clone().or_else(|| image(&c.children)))
+                }
+                image(&view.controls)
+            })
+            .expect("keyless image");
+        assert_eq!((image.dim_x, image.dim_y), (15, 15));
+        assert_eq!(ok(&mut s, "(get_tile \"\")"), "nil");
+    }
+
+    /// A radio update that would overflow only through its group key is refused before it runs.
+    #[test]
+    fn dcl_radio_group_key_size_is_checked_before_the_event() {
+        let mut s = session();
+        let dir = TempDir::new("radio-size");
+        let filler = "x".repeat(50_000);
+        let long_key = "m".repeat(45_000);
+        let mut source = String::from("box : dialog {\n");
+        for index in 0..20 {
+            source.push_str(&format!("  : text {{ key = \"f{index}\"; value = \"{filler}\"; }}\n"));
+        }
+        source.push_str(&format!(
+            "  : boxed_radio_row {{ key = \"group\"; : radio_button {{ key = \"a\"; value = \"1\"; }} : radio_button {{ key = \"{long_key}\"; }} }}\n  ok_cancel;\n}}\n"
+        ));
+        assert!(source.len() < dcl::MAX_INPUT_BYTES, "source {} bytes", source.len());
+        let id = load_source(&mut s, &dir, "radio.dcl", &source);
+        let code = format!("(progn (new_dialog \"box\" {id}) (action_tile \"group\" \"(setq seen $value)\") (setq st (start_dialog)))");
+        start_interactive(&mut s, &code);
+        assert_eq!(tile_value(&s, "group"), "a");
+        assert_eq!(edit_event(&mut s, &long_key, Some("1"), None).unwrap(), DialogEventOutcome::TextLimit);
+        assert_eq!(tile_value(&s, "group"), "a", "the refused change stores nothing");
+        assert_eq!(shown(&s, "SEEN"), "nil", "the callback did not run");
+        assert!(s.dialog_active());
+        tile_event(&mut s, "cancel", 1).unwrap();
+    }
+
+    /// A synchronous callback refused for asking input restores its bindings.
+    #[test]
+    fn dcl_input_inside_a_comparator_unwinds_bindings() {
+        let mut s = session();
+        let dir = TempDir::new("callback-unwind");
+        let id = load_source(&mut s, &dir, "probe.dcl", &probe_source(0));
+        let code = format!(
+            "(progn (setq x \"outer\") (new_dialog \"probe\" {id}) \
+             (action_tile \"go\" \"(vl-sort '(2 1) '(lambda (x y) (setq x \\\"inner\\\") (getpoint \\\"Pick: \\\")))\") \
+             (setq st (start_dialog)))"
+        );
+        start_interactive(&mut s, &code);
+        tile_event(&mut s, "go", 1).unwrap();
+        assert_eq!(shown(&s, "X"), "\"outer\"", "the comparator's bindings were restored");
+        assert!(s.log.iter().any(|line| line.contains("can't ask for input")), "{:?}", s.log);
+        tile_event(&mut s, "cancel", 1).unwrap();
+    }
+
+    /// A script cannot silently discard input while a form waits for a tile.
+    #[test]
+    fn dcl_script_refuses_while_a_form_waits_for_a_tile() {
+        let mut s = session();
+        let dir = TempDir::new("script-dialog");
+        let id = load_source(&mut s, &dir, "probe.dcl", &probe_source(0));
+        let code = format!("(progn (new_dialog \"probe\" {id}) (setq st (start_dialog)))");
+        start_interactive(&mut s, &code);
+        let error = s.script("LINE 0,0 10,0\n").unwrap_err().to_string();
+        assert!(error.contains("dialog is waiting"), "{error}");
+        assert!(s.dialog_active());
+        assert_eq!(kind_count(&s, is_line), 0);
+        tile_event(&mut s, "cancel", 1).unwrap();
+        assert!(!s.dialog_active());
+        s.script("LINE 0,0 10,0\n").unwrap();
+        assert_eq!(kind_count(&s, is_line), 1, "a script runs after the form closes");
     }
 }
 

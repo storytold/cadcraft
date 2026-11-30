@@ -27,7 +27,13 @@ impl Session {
         loop {
             // A callback prompt takes one answer while the dialog owns command-line input.
             if self.dialog_active() {
-                return if self.lisp_prompt().is_some() { self.typed(rest) } else { Ok(()) };
+                if self.lisp_prompt().is_some() {
+                    return self.typed(rest);
+                }
+                if script {
+                    return Err(EngineError::Other("a script cannot run while a dialog is waiting for input".into()));
+                }
+                return Ok(());
             }
             if self.running.is_none() {
                 if !script && !first {

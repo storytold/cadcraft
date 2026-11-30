@@ -32,14 +32,9 @@ fn set_temp<T: Clone + Send + Sync + 'static>(ctx: &egui::Context, id: &str, v: 
 ///
 /// `label` is the visible row label's widget id, so the field has an accessible name.
 fn text_field(ui: &mut egui::Ui, id: egui::Id, value: &str, label: egui::Id) -> Option<String> {
-    let mut buf = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.to_string());
+    let mut buf = crate::control::field_buffer(ui, id, value);
     let resp = ui.add(egui::TextEdit::singleline(&mut buf).id(id.with("te")).desired_width(180.0)).labelled_by(label);
-    if resp.has_focus() {
-        ui.data_mut(|d| d.insert_temp(id, buf.clone()));
-    } else {
-        ui.data_mut(|d| d.remove::<String>(id));
-    }
-    (resp.lost_focus() && buf != value).then_some(buf)
+    crate::control::field_result(ui, &resp, id, &buf, value)
 }
 
 fn fmt_num(v: f64) -> String {
@@ -218,4 +213,38 @@ fn count_references(d: &cadcraft_doc::Drawing, name: &str) -> usize {
     let spaces = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities));
     let blocks = d.blocks.iter().filter(|(k, _)| !k.eq_ignore_ascii_case(name)).map(|(_, b)| &b.entities);
     spaces.chain(blocks).map(|st| st.iter().filter(|e| is_ref(e)).count()).sum()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::*;
+
+    #[test]
+    fn a_pending_attribute_edit_survives_a_disabled_dialog_frame() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("pending-attribute-edit");
+        let label = egui::Id::unique("pending-attribute-label");
+        let value = "old";
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            ui.memory_mut(|memory| memory.request_focus(id.with("te")));
+            let _ = text_field(ui, id, value, label);
+        });
+        out.textures_delta.clear();
+        let mut out =
+            ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events: vec![egui::Event::Text("new".into())], ..Default::default() }, |ui| {
+                let _ = text_field(ui, id, value, label);
+            });
+        out.textures_delta.clear();
+        assert_eq!(ctx.data(|data| data.get_temp::<String>(id)).as_deref(), Some("oldnew"));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            ui.disable();
+            let _ = text_field(ui, id, value, label);
+        });
+        out.textures_delta.clear();
+        assert_eq!(ctx.data(|data| data.get_temp::<String>(id)).as_deref(), Some("oldnew"), "the typed text is kept");
+        assert!(ctx.data(|data| data.get_temp::<bool>(id.with("pending_focus"))).unwrap_or(false));
+    }
 }

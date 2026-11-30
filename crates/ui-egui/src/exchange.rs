@@ -92,7 +92,7 @@ pub fn pdf_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             ui.label(&name);
             ui.horizontal(|ui| {
                 let label = ui.label(crate::tl!("Page number"));
-                let page = ui.add(egui::DragValue::new(&mut state.page).range(1..=100_000)).labelled_by(label.id);
+                let page = ui.add(egui::DragValue::new(&mut state.page).range(1..=100_000).clamp_existing_to_range(false)).labelled_by(label.id);
                 if state.focus_page {
                     page.request_focus();
                     state.focus_page = false;

@@ -221,9 +221,26 @@ pub(crate) fn widget_has_keyboard(ctx: &egui::Context) -> bool {
     ctx.egui_wants_keyboard_input() && !ctx.memory(|memory| memory.has_focus(drawing_id()))
 }
 
+fn dialog_owns_pass_id() -> egui::Id {
+    egui::Id::unique("cadcraft-dcl-owns-pass")
+}
+
+/// Record whether a DCL run owned input when this pass's key handling began.
+pub(crate) fn note_dialog_owns_pass(ctx: &egui::Context, owns: bool) {
+    ctx.data_mut(|data| data.insert_temp(dialog_owns_pass_id(), owns));
+}
+
+/// Whether a DCL run owned input when this pass began. Later windows must leave its Escape alone.
+pub(crate) fn dialog_owns_pass(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(dialog_owns_pass_id())).unwrap_or(false)
+}
+
 /// Whether Escape was pressed in this pass: from egui while one of CADCraft's own widgets or popups has the keyboard,
 /// otherwise the window's cancel, which the runtime routes to no component. Leaves it for later readers.
 pub(crate) fn escape_pressed(ctx: &egui::Context) -> bool {
+    if dialog_owns_pass(ctx) {
+        return false;
+    }
     ctx.input(|i| i.key_pressed(egui::Key::Escape)) || window_cancel_pending(ctx)
 }
 

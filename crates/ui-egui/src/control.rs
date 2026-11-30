@@ -134,6 +134,61 @@ pub(crate) fn begin_frame(ctx: &egui::Context) {
 }
 
 /// Observe a real response. This never assigns focus or changes input routing.
+/// The text a field shows: its kept draft, or the value it was given.
+pub(crate) fn field_buffer(ui: &egui::Ui, id: egui::Id, value: &str) -> String {
+    ui.data_mut(|data| data.get_temp::<String>(id)).unwrap_or_else(|| value.to_string())
+}
+
+/// One editable field's commit rule. While the window is disabled (a DCL form owns the input)
+/// the draft is kept and marked for focus later. When it is enabled again, the draft is shown
+/// and gets keyboard focus once, so the user's Enter or Tab applies it.
+pub(crate) fn field_result(ui: &mut egui::Ui, response: &egui::Response, id: egui::Id, buf: &str, value: &str) -> Option<String> {
+    let pending = id.with("pending_focus");
+    if !ui.is_enabled() {
+        if buf != value {
+            ui.data_mut(|data| {
+                data.insert_temp(id, buf.to_string());
+                data.insert_temp(pending, true);
+            });
+        }
+        return None;
+    }
+    if ui.memory(|memory| memory.has_focus(response.id)) {
+        ui.data_mut(|data| {
+            if buf != value {
+                data.insert_temp(id, buf.to_string());
+            } else {
+                data.remove::<String>(id);
+            }
+            data.remove::<bool>(pending);
+        });
+        return None;
+    }
+    if ui.data(|data| data.get_temp::<bool>(pending).unwrap_or(false)) {
+        // The dialog that took the focus is gone: show the kept text and focus it, do not commit.
+        ui.data_mut(|data| {
+            if buf != value {
+                data.insert_temp(id, buf.to_string());
+            }
+            data.remove::<bool>(pending);
+        });
+        response.request_focus();
+        return None;
+    }
+    if response.lost_focus() && buf != value {
+        ui.data_mut(|data| {
+            data.remove::<String>(id);
+            data.remove::<bool>(pending);
+        });
+        return Some(buf.to_string());
+    }
+    if ui.data(|data| data.get_temp::<bool>(pending).unwrap_or(false)) {
+        ui.data_mut(|data| data.remove::<bool>(pending));
+        response.request_focus();
+    }
+    None
+}
+
 pub(crate) fn record_widget(ui: &egui::Ui, response: &egui::Response, label: &str, role: &'static str, selected: Option<bool>) {
     if !response.rect.is_finite() || !response.rect.is_positive() {
         return;
