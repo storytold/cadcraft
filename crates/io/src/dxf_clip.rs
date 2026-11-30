@@ -228,9 +228,12 @@ fn parse_filter(o: &ForeignObject, boundary: Option<&[Vec2]>) -> Option<ClipBoun
         }
         other => other,
     };
-    let points: Vec<Vec2> = outline.iter().map(|p| net.apply(*p)).collect();
+    let mut points: Vec<Vec2> = outline.iter().map(|p| net.apply(*p)).collect();
     if !points.iter().all(|p| p.is_finite()) {
         return None;
+    }
+    if let [a, b] = points.as_slice() {
+        points = vec![Vec2::new(a.x.min(b.x), a.y.min(b.y)), Vec2::new(a.x.max(b.x), a.y.max(b.y))];
     }
     let inverted = boundary.is_some() || number(&o.tags, 290).is_some_and(|v| v != 0.0);
     let clip = ClipBoundary { points, enabled: number(&o.tags, 71).unwrap_or(1.0) != 0.0, inverted };
@@ -346,6 +349,25 @@ fn dictionary(h: Handle, owner: Handle) -> ForeignObject {
     }
 }
 
+/// The boundary transform (`boundary_xf`) and boundary-space vertices for `clip`.
+///
+/// A 2-vertex `SPATIAL_FILTER` defines an axis-aligned rectangle in `boundary_xf` space, with
+/// vertices ordered lower-left then upper-right per the DXF specification. When the reference is
+/// rotated, a 2-point block-space rectangle is axis-aligned in a frame rotated by
+/// `-to_world.rotation()` (orthogonal even under non-uniform or mirrored scale), and the two
+/// transformed corners are canonicalized to `(min_x, min_y)` then `(max_x, max_y)` in that
+/// boundary frame. Polyline boundaries (`len > 2`) keep their transformed vertex order.
+fn filter_geometry(clip: &ClipBoundary, to_world: &Mat3) -> (Mat3, Vec<Vec2>) {
+    let block_space_rect = clip.points.len() == 2 && (to_world.b.abs() > 1e-9 || to_world.c.abs() > 1e-9);
+    let boundary_xf = if block_space_rect { Mat3::rotate(-to_world.rotation()) } else { Mat3::IDENTITY };
+    let pts_xf = to_world.then(boundary_xf);
+    let mut points: Vec<Vec2> = clip.points.iter().map(|p| pts_xf.apply(*p)).collect();
+    if let [a, b] = points.as_slice() {
+        points = vec![Vec2::new(a.x.min(b.x), a.y.min(b.y)), Vec2::new(a.x.max(b.x), a.y.max(b.y))];
+    }
+    (boundary_xf, points)
+}
+
 /// The SPATIAL_FILTER of `clip`; `xdict` is its extension dictionary (an inverted clip's).
 /// No group 290: the reference app discards a file whose filter has one.
 fn spatial_filter(h: Handle, owner: Handle, clip: &ClipBoundary, to_world: &Mat3, inverse: &Mat3, xdict: Option<Handle>) -> ForeignObject {
@@ -354,15 +376,8 @@ fn spatial_filter(h: Handle, owner: Handle, clip: &ClipBoundary, to_world: &Mat3
         tags.extend([raw(102, "{ACAD_XDICTIONARY"), raw(360, x.hex()), raw(102, "}")]);
     }
     tags.extend([raw(330, owner.hex()), raw(100, "AcDbFilter"), raw(100, "AcDbSpatialFilter"), raw(70, clip.points.len())]);
-    // A 2-vertex SPATIAL_FILTER defines an axis-aligned rectangle in `boundary_xf` space.
-    // When the reference is rotated, a 2-point block-space rectangle is axis-aligned in a frame
-    // rotated by the reference's angle (`Mat3::rotate(-to_world.rotation())`), which remains
-    // strictly orthogonal even when the reference has non-uniform X/Y scale.
-    let block_space_rect = clip.points.len() == 2 && (to_world.b.abs() > 1e-9 || to_world.c.abs() > 1e-9);
-    let boundary_xf = if block_space_rect { Mat3::rotate(-to_world.rotation()) } else { Mat3::IDENTITY };
-    let pts_xf = to_world.then(boundary_xf);
-    for p in &clip.points {
-        let q = pts_xf.apply(*p);
+    let (boundary_xf, points) = filter_geometry(clip, to_world);
+    for q in points {
         tags.push(raw(10, q.x));
         tags.push(raw(20, q.y));
     }
@@ -452,10 +467,7 @@ pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
             let mut own = dictionary(x, sf);
             own.tags.extend([raw(3, ROUNDTRIP_KEY), raw(360, r.hex())]);
             add(own);
-            let block_space_rect = clip.points.len() == 2 && (to_world.b.abs() > 1e-9 || to_world.c.abs() > 1e-9);
-            let boundary_xf = if block_space_rect { Mat3::rotate(-to_world.rotation()) } else { Mat3::IDENTITY };
-            let pts_xf = to_world.then(boundary_xf);
-            let world: Vec<Vec2> = clip.points.iter().map(|p| pts_xf.apply(*p)).collect();
+            let (_, world) = filter_geometry(&clip, &to_world);
             add(roundtrip_record(r, x, &world));
         }
     }
@@ -746,5 +758,68 @@ mod tests {
                 assert!(e01.dot(e12).abs() < 1e-9, "right angle preserved at {deg}°");
             }
         }
+    }
+
+    #[test]
+    fn spatial_filter_canonicalizes_mirrored_two_point_corners_in_boundary_space() {
+        let clip = ClipBoundary::new(vec![Vec2::new(-1.0, 0.5), Vec2::new(3.0, 2.5)]);
+        for (sx, sy, rot) in [(-2.0, 3.0, 0.0), (2.0, -3.0, 0.0), (-2.0, -3.0, 0.0), (-2.0, 3.0, 0.3)] {
+            let to_world = Mat3::translate(Vec2::new(10.0, 20.0)).then_before(Mat3::rotate(rot)).then_before(Mat3::scale(sx, sy));
+            let inverse = to_world.inverse().unwrap();
+            let sf = spatial_filter(Handle(0x10), Handle(0x1), &clip, &to_world, &inverse, None);
+            let verts = vertices(&sf.tags, 2).unwrap();
+            assert_eq!(verts.len(), 2);
+            assert!(verts[0].x < verts[1].x && verts[0].y < verts[1].y, "expected lower-left < upper-right for ({sx},{sy},{rot}): {verts:?}");
+        }
+
+        // Polyline boundaries (> 2 vertices) must preserve their transformed vertex order.
+        let poly = ClipBoundary::new(vec![Vec2::new(3.0, 2.5), Vec2::new(-1.0, 2.5), Vec2::new(1.0, -1.0)]);
+        let to_world = Mat3::scale(-2.0, 3.0);
+        let (_, pts) = filter_geometry(&poly, &to_world);
+        assert_eq!(pts, vec![Vec2::new(-6.0, 7.5), Vec2::new(2.0, 7.5), Vec2::new(-2.0, -3.0)]);
+    }
+
+    #[test]
+    fn prepare_canonicalizes_inverted_mirrored_companion_record() {
+        let mut d = Drawing::new_metric();
+        d.blocks.insert("B".into(), Arc::new(cadcraft_doc::Block::new("B")));
+        let clip = ClipBoundary { inverted: true, ..ClipBoundary::new(vec![Vec2::new(-1.0, 0.5), Vec2::new(3.0, 2.5)]) };
+        let ins = cadcraft_doc::Insert {
+            block: "B".into(),
+            insert: cadcraft_geom::Vec3::new(10.0, 20.0, 0.0),
+            scale: cadcraft_geom::Vec3::new(-2.0, 3.0, 1.0),
+            rotation: 0.3,
+            clip: Some(clip),
+            ..Default::default()
+        };
+        d.add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), EntityKind::Insert(ins)).unwrap();
+
+        let out = prepare(&d).unwrap();
+        let sf = out.foreign.objects.iter().find(|o| o.kind == "SPATIAL_FILTER").unwrap();
+        let sf_verts = vertices(&sf.tags, 2).unwrap();
+        assert!(sf_verts[0].x < sf_verts[1].x && sf_verts[0].y < sf_verts[1].y);
+
+        let xr = out.foreign.objects.iter().find(|o| o.kind == "XRECORD").unwrap();
+        let xrec_list = |marker: &str| -> Vec<Vec2> {
+            let start = xr.tags.iter().position(|t| t.code == 102 && t.value == marker).unwrap() + 1;
+            let end = xr.tags[start..].iter().position(|t| t.code == 102).map_or(xr.tags.len(), |n| start + n);
+            let mut pts = Vec::new();
+            let mut x = None;
+            for t in &xr.tags[start..end] {
+                if t.code == 10 {
+                    x = t.value.parse::<f64>().ok();
+                } else if t.code == 20
+                    && let (Some(px), Ok(py)) = (x.take(), t.value.parse::<f64>())
+                {
+                    pts.push(Vec2::new(px, py));
+                }
+            }
+            pts
+        };
+        let rt = xrec_list(ROUNDTRIP);
+        let cmp = xrec_list(COMPARE);
+        assert_eq!((rt.len(), cmp.len()), (2, 2));
+        assert!(rt[0].near(sf_verts[0], 1e-9) && rt[1].near(sf_verts[1], 1e-9));
+        assert!(cmp[0].near(sf_verts[0], 1e-9) && cmp[1].near(sf_verts[1], 1e-9));
     }
 }
