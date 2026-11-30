@@ -427,7 +427,7 @@ fn mirrored_rectangular_clip_writes_canonical_corners_and_preserves_visible_regi
         assert!(dxf_bounds.min.near(expected_bounds.min, 1e-4) && dxf_bounds.max.near(expected_bounds.max, 1e-4));
 
         let ord_dwg = save(&ordinary, "ord_mirror.dwg", v);
-        let (ord_dwg_dxf, _) = cadcraft_dwg::decode(&ord_dwg, cadcraft_dwg::Limits::DEFAULT).unwrap();
+        let ord_dwg_dxf = craft_dwg::dwg_to_dxf(&ord_dwg).unwrap();
         assert_canonical_raw_two_point_clips(&String::from_utf8(ord_dwg_dxf).unwrap(), 1, 0);
         let ord_dwg_back = read(&ord_dwg, "ord_mirror.dwg").unwrap();
         let dwg_bounds = cadcraft_render::build(&ord_dwg_back, &Space::Model, &cadcraft_render::Options::default()).bounds;
@@ -440,7 +440,7 @@ fn mirrored_rectangular_clip_writes_canonical_corners_and_preserves_visible_regi
         same(&clips(&comb_dxf_back), &clips(&combined));
 
         let comb_dwg = save(&combined, "comb_mirror.dwg", v);
-        let (comb_dwg_dxf, _) = cadcraft_dwg::decode(&comb_dwg, cadcraft_dwg::Limits::DEFAULT).unwrap();
+        let comb_dwg_dxf = craft_dwg::dwg_to_dxf(&comb_dwg).unwrap();
         assert_canonical_raw_two_point_clips(&String::from_utf8(comb_dwg_dxf).unwrap(), filter_count, inverted_count);
         let comb_dwg_back = read(&comb_dwg, "comb_mirror.dwg").unwrap();
         same(&clips(&comb_dwg_back), &clips(&combined));
