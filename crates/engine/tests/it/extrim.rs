@@ -644,3 +644,17 @@ fn a_stretch_trim_can_cut_alone_is_cut_however_short() {
     assert_eq!(v["skipped"]["uncut"], 0, "{v}");
     assert!(top_but(&s, &edge) <= 1e-12, "{}", top_but(&s, &edge));
 }
+
+#[test]
+fn a_folded_stretch_is_measured_along_itself() {
+    // #3526 review: the pick of this stretch is 1.5e-6 from its end straight across, where the
+    // polyline folds back, but two units from the cut along it: TRIM cuts it, and so does EXTRIM.
+    let mut s = Session::new();
+    let edge = line(&mut s, [0.0, 0.0], [10.0, 0.0]);
+    let verts = json!([[1.0, -1.0], [1.0, 2.0], [1.5, 2.0], [1.5, 2.5], [1.0, 2.5], [1.0, 2.000001]]);
+    s.execute("pline", &json!({ "vertices": verts })).unwrap();
+    let v = extrim(&mut s, &edge, [5.0, 3.0]);
+    assert_eq!(v["trimmed"], 1, "{v}");
+    assert_eq!(v["skipped"]["uncut"], 0, "{v}");
+    assert!(top_but(&s, &edge) <= 1e-9, "the stretch above the edge is gone: {}", top_but(&s, &edge));
+}

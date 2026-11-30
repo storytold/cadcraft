@@ -479,9 +479,12 @@ fn degenerate(d: &Drawing, e: &Entity, tol: f64) -> bool {
 /// next one, taking more than `st`: such a stretch is left, by the trim and by its preview. The
 /// ends and the pick lie on the outline traced within `tol` (and the pick is then brought onto
 /// the object), so a true cut can be up to 3 `tol` nearer than the end found: that is the margin.
+/// TRIM measures along the object, and so does this: the pick is the middle of the stretch's
+/// longest part, half of that part from the nearer of its ends along the outline (straight across,
+/// a folded polyline can bring an end next to the pick however far away it is along it).
 fn too_short(st: &Stretch, tol: f64) -> bool {
-    let ends = st.parts.first().and_then(|p| p.first()).into_iter().chain(st.parts.last().and_then(|p| p.last()));
-    ends.into_iter().any(|e| e.dist(st.pick) <= ON_CUT + 3.0 * tol)
+    let longest = st.parts.iter().map(|p| arc_length(p)).fold(0.0, f64::max);
+    longest / 2.0 <= ON_CUT + 3.0 * tol
 }
 
 /// The length of an object's drawn outline.
