@@ -400,6 +400,8 @@ impl Headless {
             "cmdline.input" => {
                 let before = s.log_mark();
                 let r = s.cmdline(&str_p("text").unwrap_or_default());
+                // No frames here: a LISP routine the line started or answered runs on now.
+                s.lisp_run_until_input();
                 // Like the app: a refused line is echoed to the history (and `output`), and also
                 // reported in `error`.
                 if let Err(e) = &r {
@@ -427,7 +429,10 @@ impl Headless {
                     s.cancel();
                     Ok(())
                 } else {
-                    s.input(cadcraft_engine::Input::Enter)
+                    let r = s.input(cadcraft_engine::Input::Enter);
+                    // Enter can repeat a LISP command or answer a routine's prompt.
+                    s.lisp_run_until_input();
+                    r
                 };
                 // Like the app: a refused Enter is echoed to the history (and `output`), and also
                 // reported in `error`; the call itself succeeds.
