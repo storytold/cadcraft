@@ -1066,9 +1066,45 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         return Err(bad(cmd, "`layouts` with several sheets needs PDF output; PNG and SVG hold one sheet, so plot each layout separately"));
     }
     let (bytes, notes) = super::file::plot_noted(hook, s.doc()?, &space, &opts).map_err(|e| bad(cmd, e))?;
+    let layout = match &sheets {
+        Some(names) => names.first().cloned().unwrap_or_default(),
+        None => space.tab_name().to_string(),
+    };
+    let pages = sheets.as_ref().map_or(1, Vec::len);
+    let format = opts.get("output").and_then(Value::as_str).map(str::to_ascii_lowercase).unwrap_or_else(|| "pdf".into());
+    let r = match str_param(p, "path") {
+        Some(_path) => {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let path = _path;
+                // Exclusively create a fresh temporary file and rename it into place so a planted
+                // `<path>.cadcraft-tmp` symlink cannot redirect the plot write (CWE-59).
+                crate::file_access::check_write(path).map_err(|e| bad(cmd, e))?;
+                let folder = super::file::new_folder(path);
+                crate::atomic_write::write_atomic_making_folders(std::path::Path::new(path), &bytes).map_err(|e| bad(cmd, format!("{path}: {e}")))?;
+                let mut r = json!({ "path": path, "bytes": bytes.len(), "layout": layout, "pages": pages, "format": format });
+                super::file::report_new_folder(s, &mut r, folder);
+                super::file::report_notes(s, &mut r, notes);
+                r
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                super::exchange::deliver_file(cmd, _path, &bytes, super::file::deliver())?;
+                let mut r = json!({ "path": _path, "bytes": bytes.len(), "layout": layout, "pages": pages, "format": format });
+                super::file::report_notes(s, &mut r, notes);
+                r
+            }
+        }
+        None => {
+            let mut r = json!({ "data": base64_encode(&bytes), "bytes": bytes.len(), "layout": layout, "pages": pages, "format": format });
+            super::file::report_notes(s, &mut r, notes);
+            r
+        }
+    };
     // A table from the user's plot style folder that a plot used travels with the drawing, as
     // one chosen in a page setup does, and Model, which has no page setup dialog of its own,
-    // remembers the table it last plotted with. A preview (an image with no file) changes nothing.
+    // remembers the table it last plotted with. A preview (an image with no file) changes nothing,
+    // and so does a plot whose output was refused or failed: this runs only once it is written.
     if let Some(table) = str_param(p, "plotStyleTable")
         && (p.get("path").is_some() || !is_image)
     {
@@ -1083,41 +1119,7 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             s.touch();
         }
     }
-    let layout = match &sheets {
-        Some(names) => names.first().cloned().unwrap_or_default(),
-        None => space.tab_name().to_string(),
-    };
-    let pages = sheets.as_ref().map_or(1, Vec::len);
-    let format = opts.get("output").and_then(Value::as_str).map(str::to_ascii_lowercase).unwrap_or_else(|| "pdf".into());
-    match str_param(p, "path") {
-        Some(_path) => {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                let path = _path;
-                // Exclusively create a fresh temporary file and rename it into place so a planted
-                // `<path>.cadcraft-tmp` symlink cannot redirect the plot write (CWE-59).
-                crate::file_access::check_write(path).map_err(|e| bad(cmd, e))?;
-                let folder = super::file::new_folder(path);
-                crate::atomic_write::write_atomic_making_folders(std::path::Path::new(path), &bytes).map_err(|e| bad(cmd, format!("{path}: {e}")))?;
-                let mut r = json!({ "path": path, "bytes": bytes.len(), "layout": layout, "pages": pages, "format": format });
-                super::file::report_new_folder(s, &mut r, folder);
-                super::file::report_notes(s, &mut r, notes);
-                Ok(r)
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                super::exchange::deliver_file(cmd, _path, &bytes, super::file::deliver())?;
-                let mut r = json!({ "path": _path, "bytes": bytes.len(), "layout": layout, "pages": pages, "format": format });
-                super::file::report_notes(s, &mut r, notes);
-                Ok(r)
-            }
-        }
-        None => {
-            let mut r = json!({ "data": base64_encode(&bytes), "bytes": bytes.len(), "layout": layout, "pages": pages, "format": format });
-            super::file::report_notes(s, &mut r, notes);
-            Ok(r)
-        }
-    }
+    Ok(r)
 }
 
 /// The model-space rectangle a plot of `plotArea` covers: `extents` (default) plots everything,

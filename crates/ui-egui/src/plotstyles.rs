@@ -159,10 +159,10 @@ fn pop_window(app: &mut CadApp, ctx: &egui::Context) -> Action {
                         }
                     });
                     ui.end_row();
-                    ui.label(crate::tl!("Start from"));
+                    let from_label = ui.label(crate::tl!("Start from"));
                     let empty = crate::tl!("No table: object properties").to_string();
                     let shown = if f.from.is_empty() { empty.clone() } else { f.from.clone() };
-                    egui::ComboBox::from_id_salt("pstyle_new_from").selected_text(shown).width(240.0).show_ui(ui, |ui| {
+                    let from = egui::ComboBox::from_id_salt("pstyle_new_from").selected_text(shown).width(240.0).show_ui(ui, |ui| {
                         if ui.selectable_label(f.from.is_empty(), &empty).clicked() {
                             f.from.clear();
                         }
@@ -172,6 +172,7 @@ fn pop_window(app: &mut CadApp, ctx: &egui::Context) -> Action {
                             }
                         }
                     });
+                    from.response.labelled_by(from_label.id);
                     ui.end_row();
                     let l = ui.label(crate::tl!("Description"));
                     ui.add(egui::TextEdit::singleline(&mut f.description).desired_width(240.0)).labelled_by(l.id);
@@ -357,9 +358,9 @@ fn window(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let set = |table: &str, style: Value| Some(("stylesmanager", json!({ "action": "set", "name": table, "style": style })));
     egui::Window::new(title).id(egui::Id::unique("Plot Style Manager")).open(open).default_size(vec2(760.0, 460.0)).resizable(true).show(ctx, |ui| {
         ui.horizontal(|ui| {
-            ui.label(crate::tl!("Plot style table"));
+            let table_label = ui.label(crate::tl!("Plot style table"));
             let shown = format!("{sel}  ({})", source(place));
-            egui::ComboBox::from_id_salt("pstyle_table").selected_text(shown).width(260.0).show_ui(ui, |ui| {
+            let picker = egui::ComboBox::from_id_salt("pstyle_table").selected_text(shown).width(260.0).show_ui(ui, |ui| {
                 for (n, w) in &entries {
                     let on = n.eq_ignore_ascii_case(&sel) && *w == place;
                     if ui.selectable_label(on, format!("{n}  ({})", source(w))).clicked() {
@@ -368,6 +369,7 @@ fn window(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                     }
                 }
             });
+            picker.response.labelled_by(table_label.id);
             let named_sel = table.as_ref().is_some_and(|x| !x.is_color_dependent());
             if ui.add_enabled(!busy, egui::Button::new(crate::tl!("New..."))).clicked() {
                 set_temp(
@@ -476,16 +478,18 @@ fn window(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                             }
                         }
                     });
+                    // Each cell is named by its column and its style, as a screen reader needs both.
+                    let cell = |column: &str| format!("{column} {}", st.name);
                     let mut gray = st.grayscale;
-                    if ui.checkbox(&mut gray, "").changed() {
+                    if ui.checkbox(&mut gray, "").accessible_name(cell(crate::tl!("Grayscale"))).changed() {
                         action = set(&table.name, style("grayscale", json!(gray)));
                     }
                     let mut screen = st.screening.min(100);
-                    if ui.add(egui::DragValue::new(&mut screen).range(0..=100).suffix(" %")).changed() {
+                    if ui.add(egui::DragValue::new(&mut screen).range(0..=100).suffix(" %")).accessible_name(cell(crate::tl!("Screening"))).changed() {
                         action = set(&table.name, style("screening", json!(screen)));
                     }
                     let lt = st.linetype.clone().unwrap_or_else(|| crate::tl!("Use object linetype").to_string());
-                    egui::ComboBox::from_id_salt(("pstyle_lt", &st.name)).selected_text(lt).width(140.0).show_ui(ui, |ui| {
+                    let linetype = egui::ComboBox::from_id_salt(("pstyle_lt", &st.name)).selected_text(lt).width(140.0).show_ui(ui, |ui| {
                         if ui.selectable_label(st.linetype.is_none(), crate::tl!("Use object linetype")).clicked() {
                             action = set(&table.name, style("linetype", Value::Null));
                         }
@@ -495,11 +499,12 @@ fn window(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                             }
                         }
                     });
+                    linetype.response.accessible_name(cell(crate::tl!("Linetype")));
                     let lw = st
                         .lineweight
                         .map(|w| format!("{:.2} mm", f64::from(w) / 100.0))
                         .unwrap_or_else(|| crate::tl!("Use object lineweight").to_string());
-                    egui::ComboBox::from_id_salt(("pstyle_lw", &st.name)).selected_text(lw).width(140.0).show_ui(ui, |ui| {
+                    let lineweight = egui::ComboBox::from_id_salt(("pstyle_lw", &st.name)).selected_text(lw).width(140.0).show_ui(ui, |ui| {
                         if ui.selectable_label(st.lineweight.is_none(), crate::tl!("Use object lineweight")).clicked() {
                             action = set(&table.name, style("lineweight", Value::Null));
                         }
@@ -510,6 +515,7 @@ fn window(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                             }
                         }
                     });
+                    lineweight.response.accessible_name(cell(crate::tl!("Lineweight")));
                     if named {
                         let normal = st.name.eq_ignore_ascii_case(cadcraft_doc::NORMAL_STYLE);
                         if ui.add_enabled(!normal, egui::Button::new(crate::tl!("Remove"))).clicked() {

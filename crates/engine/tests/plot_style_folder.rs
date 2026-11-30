@@ -257,3 +257,22 @@ fn a_pdf_of_model_alone_remembers_its_table_from_a_layout_tab() {
     s.execute("plot", &json!({"layouts": ["Model"], "plotStyleTable": "frompaper.ctb"})).unwrap();
     assert_eq!(model_table(&s), "frompaper.ctb", "Model is the sheet plotted");
 }
+
+#[test]
+fn a_refused_plot_leaves_the_drawing_as_it_was() {
+    let mut s = with_io();
+    s.execute("stylesmanager", &json!({"action": "new", "name": "refused.ctb", "where": "folder"})).unwrap();
+    let dir = TempDir::new("refused");
+    let out = std::path::PathBuf::from(dir.path_str("out"));
+    std::fs::create_dir(&out).unwrap();
+    let roots = cadcraft_engine::file_access::AutomationRoots::new(None, Some(&out)).unwrap();
+    let undo = s.state().unwrap().undo.len();
+    cadcraft_engine::file_access::confine(roots.as_ref(), || {
+        let outside = dir.path_str("elsewhere.pdf");
+        assert!(s.execute("plot", &json!({"layout": "Model", "path": outside, "plotStyleTable": "refused.ctb"})).is_err());
+        assert!(s.execute("plot", &json!({"layout": "Layout1", "path": outside, "plotStyleTable": "refused.ctb"})).is_err());
+    });
+    assert_eq!(model_table(&s), "", "Model still has no table");
+    assert_eq!(source(&mut s, "refused.ctb").as_deref(), Some("folder"), "the drawing took no copy");
+    assert_eq!(s.state().unwrap().undo.len(), undo, "and no undo step");
+}
