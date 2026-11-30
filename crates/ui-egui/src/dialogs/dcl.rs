@@ -27,6 +27,10 @@ struct DclState {
     /// The form was waiting for a tile and drew on the previous pass. A key that ended a callback
     /// wait must not also press the freshly waiting form.
     armed: bool,
+    /// The edit box Enter must commit with the text the editor holds after this pass's input.
+    enter_edit: Option<Arc<str>>,
+    /// A double-click's default press waits here while its callback prompts or yields.
+    pending_accept: Option<Arc<str>>,
     select: HashSet<String>,
     highlight: Vec<String>,
     drafts: HashMap<Arc<str>, String>,
@@ -48,6 +52,8 @@ struct TileInput {
     list: Option<ListChoice>,
     /// Picture coordinates for an image button press.
     image: Option<(i32, i32)>,
+    /// After this event applies, press the form's default button once.
+    accept: bool,
 }
 
 #[derive(Clone)]
@@ -151,6 +157,12 @@ fn dcl_window(app: &mut CadApp, ctx: &egui::Context, state: &mut DclState, singl
         }
     }
     let mut input = PendingInput { single_release, ..PendingInput::default() };
+    if let Some(tile) = state.pending_accept.take()
+        && find_control(&view.controls, &tile).is_some_and(|control| control.allow_accept)
+        && let Some(key) = view.default_key.as_deref().filter(|key| control_enabled(&view, key))
+    {
+        input.activations.push(press(Arc::from(key), 1, None));
+    }
     let popup_id = state.popup.filter(|id| egui::ComboBox::is_open(ctx, *id));
     state.popup = None;
     handle_keys(app, ctx, state, &view, &mut input, popup_id);
@@ -171,27 +183,39 @@ fn dcl_window(app: &mut CadApp, ctx: &egui::Context, state: &mut DclState, singl
         ),
         _ => (egui::Align2::CENTER_CENTER, content.center()),
     };
+    // Size to the content, up to the main window less a small margin.
+    let max_size = vec2((content.width() - 16.0).max(160.0), (content.height() - 16.0).max(120.0));
+    let area = vec2((max_size.x - 16.0).max(300.0), (max_size.y - 16.0).max(80.0));
     let window = egui::Window::new(view.title.as_ref())
         .id(egui::Id::unique(("cadcraft-dcl-dialog", view.id)))
         .collapsible(false)
         .resizable(false)
+        .max_size(max_size)
         .pivot(pivot)
         .default_pos(position)
         .show(ctx, |ui| {
+            ui.set_max_width(area.x);
+            ui.set_max_height(area.y);
             // A callback can grow a tile after the window opens. Keep the exit controls reachable.
-            egui::ScrollArea::both().min_scrolled_width(0.0).min_scrolled_height(0.0).show(ui, |ui| {
-                ui.set_min_width(300.0);
-                ui.vertical(|ui| {
-                    for control in &view.controls {
-                        draw_control(ui, control, state, &mut input);
-                    }
-                    if state.text_limit.is_some() {
-                        let text = crate::tl!("The edit exceeded the dialog text limit.");
-                        let response = ui.colored_label(ui.visuals().error_fg_color, text);
-                        crate::control::record_widget(ui, &response, text, "label", None);
-                    }
+            egui::ScrollArea::both()
+                .auto_shrink([true, true])
+                .max_width(area.x)
+                .max_height(area.y)
+                .min_scrolled_width(0.0)
+                .min_scrolled_height(0.0)
+                .show(ui, |ui| {
+                    ui.set_min_width(300.0);
+                    ui.vertical(|ui| {
+                        for control in &view.controls {
+                            draw_control(ui, control, state, &mut input);
+                        }
+                        if state.text_limit.is_some() {
+                            let text = crate::tl!("The edit exceeded the dialog text limit.");
+                            let response = ui.colored_label(ui.visuals().error_fg_color, text);
+                            crate::control::record_widget(ui, &response, text, "label", None);
+                        }
+                    });
                 });
-            });
         });
     if let Some(window) = window {
         // A button can appear before an edit box in the layout. Finish the edit before running
@@ -204,6 +228,7 @@ fn dcl_window(app: &mut CadApp, ctx: &egui::Context, state: &mut DclState, singl
                 edit: true,
                 list: None,
                 image: None,
+                accept: false,
             }));
         }
         state.focused = input.focused.take();
@@ -260,14 +285,14 @@ fn handle_keys(
     let focused = state.focused.as_ref().and_then(|key| find_control(&view.controls, key)).cloned();
     let mut press_default = true;
     let mut press_focused = false;
-    let mut commit_text = None;
     let mut commit_press = None;
     if let Some(control) = focused.as_ref().filter(|control| control.enabled) {
         let key = control.key.clone().unwrap_or_default();
         match control.kind.as_ref() {
             "edit_box" => {
-                let text = state.drafts.remove(&key).unwrap_or_else(|| control.value.to_string());
-                commit_text = Some(TileInput { key, value: Some(text), reason: 1, edit: true, list: None, image: None });
+                // The editor has not applied this pass's text yet. Let it do that, then commit
+                // the final text once, with reason 1.
+                state.enter_edit = Some(key);
                 press_default = control.allow_accept;
             }
             "image_button" => {
@@ -288,9 +313,6 @@ fn handle_keys(
             _ => {}
         }
     }
-    if let Some(event) = commit_text {
-        input.edits.push(event);
-    }
     if let Some(event) = commit_press {
         input.activations.push(event);
     }
@@ -303,7 +325,7 @@ fn handle_keys(
 }
 
 fn press(key: Arc<str>, reason: i32, image: Option<(i32, i32)>) -> TileInput {
-    TileInput { key, value: None, reason, edit: false, list: None, image }
+    TileInput { key, value: None, reason, edit: false, list: None, image, accept: false }
 }
 
 fn find_control<'a>(controls: &'a [cadcraft_engine::lisp::DialogControl], key: &str) -> Option<&'a cadcraft_engine::lisp::DialogControl> {
@@ -365,30 +387,40 @@ fn send_pending(app: &mut CadApp, ctx: &egui::Context, state: &mut DclState) {
         {
             state.last_list_click.clone_from(&choice.click);
             if choice.commit {
-                state.pending.push_front(TileInput { reason: 4, image: None, ..event.clone() });
+                let mut committed = event.clone();
+                committed.reason = 4;
+                // The commit carries the default press; the selection event does not.
+                if let Some(choice) = committed.list.as_mut() {
+                    choice.commit = false;
+                }
+                state.pending.push_front(committed);
             }
         }
-        let double_image = event.image.is_some() && event.reason == 4;
-        if (commit || double_image)
-            && matches!(result, Ok(DialogEventOutcome::Applied))
-            && app.session.dialog_id() == Some(state.dialog)
-            && app.session.dialog_waiting_for_tile()
-            && let Some(view) = app.session.dialog_view()
-            && find_control(&view.controls, &event.key).is_some_and(|control| control.allow_accept)
-            && let Some(key) = view.default_key.as_deref().filter(|key| control_enabled(&view, key))
-        {
-            let press = TileInput { key: Arc::from(key), value: None, reason: 1, edit: false, list: None, image: None };
-            if commit {
-                // The reason 4 commit is at the front; the default button follows it.
-                state.pending.insert(1.min(state.pending.len()), press);
+        if event.accept && !commit && matches!(result, Ok(DialogEventOutcome::Applied)) && app.session.dialog_id() == Some(state.dialog) {
+            if app.session.dialog_waiting_for_tile() {
+                queue_accept(app, state, &event.key);
             } else {
-                state.pending.push_front(press);
+                // The callback is prompting or yielding. Press its double-click's default when
+                // the form waits again.
+                state.pending_accept = Some(event.key.clone());
             }
         }
         ctx.request_repaint();
     }
     if app.session.dialog_id() != Some(state.dialog) || !app.session.dialog_waiting_for_tile() {
         resume_drawing_input(ctx);
+    }
+}
+
+/// Queue the form's default button once for an accepted tile, when it still allows accept and
+/// the default exists and is enabled.
+fn queue_accept(app: &CadApp, state: &mut DclState, tile: &str) {
+    let Some(view) = app.session.dialog_view() else { return };
+    if !find_control(&view.controls, tile).is_some_and(|control| control.allow_accept) {
+        return;
+    }
+    if let Some(key) = view.default_key.as_deref().filter(|key| control_enabled(&view, key)) {
+        state.pending.push_front(press(Arc::from(key), 1, None));
     }
 }
 
@@ -470,11 +502,11 @@ fn draw_image_button(ui: &mut egui::Ui, control: &DialogControl, state: &mut Dcl
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, control.enabled && response.enabled(), name));
         crate::control::record_widget(ui, &response, name, "button", None);
         apply_mode(ui, &response, key, "", state);
-        if response.has_focus() {
+        if ui.memory(|memory| memory.has_focus(response.id)) {
             input.focused = Some(key.clone());
         }
         paint_picture(ui, rect, image);
-        if response.has_focus() {
+        if ui.memory(|memory| memory.has_focus(response.id)) {
             ui.painter().rect_stroke(rect.expand(1.0), 2.0, egui::Stroke::new(2.0, Tokens::get().accent), egui::StrokeKind::Inside);
         }
         (rect, response)
@@ -492,7 +524,7 @@ fn draw_image_button(ui: &mut egui::Ui, control: &DialogControl, state: &mut Dcl
     let space = ui.input(|input| {
         input.events.iter().any(|event| matches!(event, egui::Event::Key { key: egui::Key::Space, pressed: true, repeat: false, .. }))
     });
-    if space && response.has_focus() {
+    if space && ui.memory(|memory| memory.has_focus(response.id)) {
         ui.input_mut(|input| {
             input.consume_key(egui::Modifiers::NONE, egui::Key::Space);
         });
@@ -502,7 +534,9 @@ fn draw_image_button(ui: &mut egui::Ui, control: &DialogControl, state: &mut Dcl
     }
     if response.double_clicked() {
         let at = response.interact_pointer_pos().map_or((image.dim_x / 2, image.dim_y / 2), position);
-        input.activations.push(press(key.clone(), 4, Some(at)));
+        let mut event = press(key.clone(), 4, Some(at));
+        event.accept = control.allow_accept;
+        input.activations.push(event);
     } else if response.clicked() {
         let at = response.interact_pointer_pos().map_or((image.dim_x / 2, image.dim_y / 2), position);
         input.activations.push(press(key.clone(), 1, Some(at)));
@@ -549,13 +583,24 @@ fn draw_radio_button(ui: &mut egui::Ui, control: &DialogControl, state: &mut Dcl
     };
     let on = control.value.as_ref() == "1";
     let response = ui.add_enabled(control.enabled, egui::RadioButton::new(on, control.label.as_ref()));
+    if control.label.is_empty() {
+        ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(key.as_ref()));
+    }
     apply_mode(ui, &response, key, "", state);
     mark(ui, &response, control.label.as_ref(), "radio", state, key);
-    if response.has_focus() {
+    if ui.memory(|memory| memory.has_focus(response.id)) {
         input.focused = Some(key.clone());
     }
     if response.clicked() && control.enabled && !on {
-        input.activations.push(TileInput { key: key.clone(), value: Some("1".to_owned()), reason: 1, edit: false, list: None, image: None });
+        input.activations.push(TileInput {
+            key: key.clone(),
+            value: Some("1".to_owned()),
+            reason: 1,
+            edit: false,
+            list: None,
+            image: None,
+            accept: false,
+        });
     }
 }
 
@@ -592,17 +637,28 @@ fn draw_edit(ui: &mut egui::Ui, control: &DialogControl, state: &mut DclState, i
         }
         apply_mode(ui, &response, key, &text, state);
         mark(ui, &response, control.label.as_ref(), "textbox", state, key);
-        if response.has_focus() {
+        if ui.memory(|memory| memory.has_focus(response.id)) {
             input.focused = Some(key.clone());
         }
-        if !control.enabled || text == control.value.as_ref() {
+        let commit_enter = state.enter_edit.as_deref() == Some(key.as_ref());
+        if commit_enter {
+            state.enter_edit = None;
+        }
+        if !control.enabled {
+            return;
+        }
+        if commit_enter {
+            input.edits.push(TileInput { key: key.clone(), value: Some(text), reason: 1, edit: true, list: None, image: None, accept: false });
+            return;
+        }
+        if text == control.value.as_ref() {
             return;
         }
         // The editor uses logical focus when it handles input. Response::has_focus also depends
         // on OS window focus and can discard text the editor has already accepted.
         if response.lost_focus() || !ui.memory(|memory| memory.has_focus(response.id)) {
             let reason = if ui.input(|input| input.key_pressed(egui::Key::Enter)) { 1 } else { 2 };
-            input.edits.push(TileInput { key: key.clone(), value: Some(text), reason, edit: true, list: None, image: None });
+            input.edits.push(TileInput { key: key.clone(), value: Some(text), reason, edit: true, list: None, image: None, accept: false });
         } else {
             state.drafts.insert(key.clone(), text);
         }
@@ -661,7 +717,7 @@ fn draw_list(ui: &mut egui::Ui, control: &DialogControl, state: &mut DclState, i
                     let selected = picked.contains(&index);
                     ui.set_min_width(180.0);
                     let response = draw_list_row(ui, selected, text, row_height);
-                    if response.has_focus() {
+                    if ui.memory(|memory| memory.has_focus(response.id)) {
                         input.focused = Some(key.clone());
                     }
                     if focus_row == Some(index) {
@@ -690,6 +746,7 @@ fn draw_list(ui: &mut egui::Ui, control: &DialogControl, state: &mut DclState, i
                         edit: false,
                         list: Some(ListChoice { rows: control.rows.clone(), click, commit }),
                         image: None,
+                        accept: control.allow_accept && commit,
                     });
                 }
             });
@@ -729,6 +786,11 @@ fn draw_popup(ui: &mut egui::Ui, control: &DialogControl, state: &mut DclState, 
                                 let response = draw_list_row(ui, selected == Some(index), row, row_height);
                                 crate::control::record_widget(ui, &response, row, "option", Some(selected == Some(index)));
                                 if response.clicked() {
+                                    if ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                                        ui.input_mut(|input| {
+                                            input.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+                                        });
+                                    }
                                     input.activations.push(TileInput {
                                         key: key.clone(),
                                         value: Some(index.to_string()),
@@ -736,6 +798,7 @@ fn draw_popup(ui: &mut egui::Ui, control: &DialogControl, state: &mut DclState, 
                                         edit: false,
                                         list: Some(ListChoice { rows: control.rows.clone(), click: None, commit: false }),
                                         image: None,
+                                        accept: false,
                                     });
                                 }
                             }
@@ -745,7 +808,7 @@ fn draw_popup(ui: &mut egui::Ui, control: &DialogControl, state: &mut DclState, 
                 state.popup = Some(shown.response.id);
             }
             apply_mode(ui, &shown.response, &key, text, state);
-            if shown.response.has_focus() {
+            if ui.memory(|memory| memory.has_focus(shown.response.id)) {
                 input.focused = Some(key.clone());
             }
             let name = if control.label.is_empty() { key.as_ref() } else { control.label.as_ref() };
@@ -803,12 +866,20 @@ fn draw_toggle(ui: &mut egui::Ui, control: &DialogControl, state: &mut DclState,
     let response = ui.add_enabled(control.enabled, egui::Checkbox::new(&mut on, control.label.as_ref()));
     apply_mode(ui, &response, key, "", state);
     mark(ui, &response, control.label.as_ref(), "checkbox", state, key);
-    if response.has_focus() {
+    if ui.memory(|memory| memory.has_focus(response.id)) {
         input.focused = Some(key.clone());
     }
     if response.changed() && control.enabled {
         let value = if on { "1" } else { "0" };
-        input.activations.push(TileInput { key: key.clone(), value: Some(value.to_owned()), reason: 1, edit: false, list: None, image: None });
+        input.activations.push(TileInput {
+            key: key.clone(),
+            value: Some(value.to_owned()),
+            reason: 1,
+            edit: false,
+            list: None,
+            image: None,
+            accept: false,
+        });
     }
 }
 
@@ -823,11 +894,11 @@ fn draw_button(ui: &mut egui::Ui, control: &DialogControl, state: &mut DclState,
     let response = ui.add_enabled(control.enabled, egui::Button::new(text).min_size(vec2(72.0, 24.0)));
     apply_mode(ui, &response, key, "", state);
     mark(ui, &response, text, "button", state, key);
-    if response.has_focus() {
+    if ui.memory(|memory| memory.has_focus(response.id)) {
         input.focused = Some(key.clone());
     }
     if response.clicked() && control.enabled {
-        input.activations.push(TileInput { key: key.clone(), value: None, reason: 1, edit: false, list: None, image: None });
+        input.activations.push(TileInput { key: key.clone(), value: None, reason: 1, edit: false, list: None, image: None, accept: false });
     }
 }
 

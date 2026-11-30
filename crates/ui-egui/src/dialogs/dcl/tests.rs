@@ -106,6 +106,74 @@ buttons : dialog {
   : button { key = "lock"; label = "Lock"; action = "(mode_tile \"pick\" 1)"; }
   ok_cancel;
 }
+edit_accept : dialog {
+  label = "Edit accept";
+  : edit_box { key = "field"; label = "Field"; value = ""; allow_accept = true; }
+  ok_cancel;
+}
+bare_radio : dialog {
+  label = "Bare radio";
+  : row {
+    : radio_button { key = "bare"; }
+  }
+  ok_only;
+}
+edit_plain : dialog {
+  label = "Edit plain";
+  : edit_box { key = "field"; label = "Field"; value = ""; }
+  ok_cancel;
+}
+wide_form : dialog {
+  label = "Wide form";
+  : row {
+    : boxed_column {
+      : text { label = "Left column heading with a long caption"; }
+      : button { key = "l1"; label = "Left one"; }
+      : image_button { key = "l2"; label = "Left two"; width = 80; height = 2; }
+    }
+    : boxed_column {
+      : text { label = "Right column heading with a long caption"; }
+      : image_button { key = "r1"; label = "Right one"; width = 80; height = 2; }
+      : image_button { key = "r2"; label = "Right two"; width = 80; height = 2; }
+    }
+  }
+  ok_cancel;
+}
+tall_form : dialog {
+  label = "Tall form";
+  : boxed_column {
+    : button { key = "t01"; label = "Row 01"; }
+    : button { key = "t02"; label = "Row 02"; }
+    : button { key = "t03"; label = "Row 03"; }
+    : button { key = "t04"; label = "Row 04"; }
+    : button { key = "t05"; label = "Row 05"; }
+    : button { key = "t06"; label = "Row 06"; }
+    : button { key = "t07"; label = "Row 07"; }
+    : button { key = "t08"; label = "Row 08"; }
+    : button { key = "t09"; label = "Row 09"; }
+    : button { key = "t10"; label = "Row 10"; }
+    : button { key = "t11"; label = "Row 11"; }
+    : button { key = "t12"; label = "Row 12"; }
+    : button { key = "t13"; label = "Row 13"; }
+    : button { key = "t14"; label = "Row 14"; }
+    : button { key = "t15"; label = "Row 15"; }
+    : button { key = "t16"; label = "Row 16"; }
+    : button { key = "t17"; label = "Row 17"; }
+    : button { key = "t18"; label = "Row 18"; }
+  }
+  ok_cancel;
+}
+ampersands : dialog {
+  label = "&Form";
+  : button { key = "next"; label = "&Next"; }
+  : button { key = "both"; label = "&&Both"; }
+  : text { key = "text"; value = "&Text"; }
+  : edit_box { key = "field"; label = "&Field"; value = "v"; }
+  : toggle { key = "opt"; label = "&Opt"; value = "0"; }
+  : radio_button { key = "radio"; label = "&Choice"; }
+  : list_box { key = "list"; label = "&List"; list = "A\nB"; }
+  ok_only;
+}
 bare_popup : dialog {
   label = "Bare popup";
   : popup_list { list = "Oak\nPine"; }
@@ -188,6 +256,37 @@ fn harness_dialogs(app: CadApp) -> Harness<'static, CadApp> {
             app.logic(&ctx);
             crate::control::begin_frame(&ctx);
             crate::dialogs::show(app, &ctx);
+        },
+        app,
+    );
+    h.run_steps(4);
+    h
+}
+
+/// [`harness_dialogs`] without the accessibility check another window fails.
+fn harness_dialogs_unchecked(app: CadApp) -> Harness<'static, CadApp> {
+    let mut h = Harness::builder().with_size(vec2(1200.0, 800.0)).with_step_dt(0.25).with_accessibility_check(false).build_ui_state(
+        move |ui, app: &mut CadApp| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            crate::control::begin_frame(&ctx);
+            crate::dialogs::show(app, &ctx);
+        },
+        app,
+    );
+    h.run_steps(4);
+    h
+}
+
+/// [`harness_with_contents`] at a chosen window size.
+fn harness_sized(app: CadApp, width: f32, height: f32) -> Harness<'static, CadApp> {
+    let mut h = Harness::builder().with_size(vec2(width, height)).with_step_dt(0.25).build_ui_state(
+        move |ui, app: &mut CadApp| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            crate::control::begin_frame(&ctx);
+            crate::chrome::file_tabs(app, ui);
+            super::dcl(app, &ctx);
         },
         app,
     );
@@ -2048,4 +2147,297 @@ fn native_dialog_enter_in_the_pass_after_a_prompt_appears_only_answers_it() {
     h.run_steps(2);
     assert!(h.state().session.dialog_active(), "the Enter that ends the point prompt must not press OK");
     assert_eq!(lisp(h.state(), "ST"), "nil");
+}
+
+#[test]
+fn native_dialog_edit_enter_commits_its_final_text_once_then_accepts() {
+    let scratch = Scratch::new();
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let code = format!(
+        "(progn (setq id (load_dialog \"{}\")) (new_dialog \"edit_accept\" id) \
+         (setq calls 0 ok_runs 0) \
+         (action_tile \"field\" \"(setq calls (1+ calls)) (setq seen (strcat (itoa $reason) \\\":\\\" $value))\") \
+         (action_tile \"accept\" \"(setq ok_runs (1+ ok_runs)) (done_dialog 1)\") \
+         (setq st (start_dialog)))",
+        scratch.dcl()
+    );
+    assert!(app.cmdline(&code).is_none(), "{:?}", app.session.log);
+    assert!(app.session.dialog_active(), "{:?}", app.session.log);
+    let ctx = egui::Context::default();
+    let id = app.session.dialog_id().expect("dialog id");
+    let frame = |app: &mut CadApp, events: Vec<egui::Event>| {
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 800.0))),
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            app.logic(ui.ctx());
+            crate::control::begin_frame(ui.ctx());
+            super::dcl(app, ui.ctx());
+        });
+        out.textures_delta.clear();
+    };
+    frame(&mut app, Vec::new());
+    ctx.memory_mut(|memory| memory.request_focus(super::control_id(id, "field")));
+    frame(&mut app, Vec::new());
+    frame(&mut app, vec![egui::Event::Text("cl".into())]);
+    let enter = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    // The rest of the text and the Enter are read in this one pass.
+    frame(&mut app, vec![egui::Event::Text("amp".into()), enter(true), enter(false)]);
+    assert_eq!(cadcraft_engine::lisp::value::to_text(&app.session.lisp_var("CALLS"), true), "1", "one field callback");
+    assert_eq!(cadcraft_engine::lisp::value::to_text(&app.session.lisp_var("SEEN"), true), "\"1:clamp\"", "the final text with reason 1");
+    assert_eq!(cadcraft_engine::lisp::value::to_text(&app.session.lisp_var("OK_RUNS"), true), "1");
+    assert_eq!(cadcraft_engine::lisp::value::to_text(&app.session.lisp_var("ST"), true), "1");
+    assert!(!app.session.dialog_active());
+}
+
+#[test]
+fn native_dialog_list_double_click_queues_one_default_press() {
+    let (_scratch, mut h) = open_lists_paced(
+        "rows_ok : dialog {\n  : list_box { key = \"rows\"; list = \"Panel\\nBeam\"; allow_accept = true; }\n  ok_cancel;\n}\n",
+        r#"(new_dialog "rows_ok" id)
+           (setq picks 0 ok_runs 0)
+           (action_tile "rows" "(setq picks (1+ picks))")
+           (action_tile "accept" "(setq ok_runs (1+ ok_runs))")
+           (setq st (start_dialog))"#,
+        0.05,
+    );
+    h.get_by_label("Panel").click();
+    h.get_by_label("Panel").click();
+    h.run_steps(6);
+    assert_eq!(lisp(h.state(), "OK_RUNS"), "1", "the default button runs once for one double-click");
+    assert!(h.state().session.dialog_active());
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+}
+
+#[test]
+fn native_dialog_list_double_click_dropped_commit_queues_no_default() {
+    let (_scratch, mut h) = open_lists_paced(
+        "rows_ok : dialog {\n  : list_box { key = \"rows\"; list = \"Panel\\nBeam\"; allow_accept = true; }\n  ok_cancel;\n}\n",
+        r#"(new_dialog "rows_ok" id)
+           (setq picks 0 ok_runs 0)
+           (action_tile "rows" "(setq picks (1+ picks)) (if (= picks 2) (progn (start_list \"rows\" 1 0) (add_list \"Panel\") (end_list)))")
+           (action_tile "accept" "(setq ok_runs (1+ ok_runs))")
+           (setq st (start_dialog))"#,
+        0.05,
+    );
+    h.get_by_label("Panel").click();
+    h.get_by_label("Panel").click();
+    h.run_steps(6);
+    assert_eq!(lisp(h.state(), "OK_RUNS"), "0", "a dropped commit presses no default button");
+    assert!(h.state().session.dialog_active());
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+}
+
+#[test]
+fn native_dialog_image_double_click_accept_waits_for_its_prompt() {
+    let scratch = Scratch::new();
+    let slide = scratch.path.join("pick.sld");
+    std::fs::write(&slide, ui_slide(1, 0, 0, 15, 15)).unwrap();
+    let code = format!(
+        "(progn (setq id (load_dialog \"{}\")) (new_dialog \"buttons\" id) \
+         (start_image \"pick\") (slide_image 0 0 15 15 {}) (end_image) \
+         (setq ok_runs 0 typed nil) \
+         (action_tile \"pick\" \"(if (= $reason 4) (setq typed (getstring \\\"Name: \\\")))\") \
+         (action_tile \"accept\" \"(setq ok_runs (1+ ok_runs)) (done_dialog 1)\") \
+         (setq st (start_dialog)))",
+        scratch.dcl(),
+        quote_lisp(&slide.display().to_string())
+    );
+    let mut app = CadApp::new(Session::new(), Services::default());
+    assert!(app.cmdline(&code).is_none(), "{:?}", app.session.log);
+    let mut h = harness_with_contents(app, 0.05, crate::canvas::show);
+    h.get(by().role(egui::accesskit::Role::Button).label("Pick")).click();
+    h.get(by().role(egui::accesskit::Role::Button).label("Pick")).click();
+    h.run_steps(3);
+    assert!(h.state().session.prompt_text().contains("Name:"));
+    h.ctx.memory_mut(|memory| {
+        if let Some(id) = memory.focused() {
+            memory.surrender_focus(id);
+        }
+    });
+    h.event(egui::Event::Text("clamp".into()));
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(lisp(h.state(), "TYPED"), "\"clamp\"");
+    assert_eq!(lisp(h.state(), "OK_RUNS"), "1", "the double-click's default press is delivered once");
+    assert_eq!(lisp(h.state(), "ST"), "1");
+    assert!(!h.state().session.dialog_active());
+}
+
+#[test]
+fn native_dialog_popup_enter_is_not_read_by_the_shortcuts_window() {
+    let scratch = Scratch::new();
+    std::fs::write(scratch.path.join("parts.dcl"), LISTS).unwrap();
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let code = format!(
+        "(progn (setq id (load_dialog \"{}\")) (new_dialog \"choices\" id) (action_tile \"finish\" \"(done_dialog 3)\") (setq st (start_dialog)))",
+        scratch.dcl()
+    );
+    assert!(app.cmdline(&code).is_none(), "{:?}", app.session.log);
+    assert!(app.session.dialog_active(), "{:?}", app.session.log);
+    let mut h = harness_dialogs_unchecked(app);
+    h.get(by().role(egui::accesskit::Role::ComboBox).label("finish").value("Oak")).click();
+    h.run_steps(3);
+    assert_eq!(element(&mut h, "Pine", "option")["visible"], true);
+    h.state_mut().ui.dialog = Some(crate::keys::DIALOG.into());
+    h.ctx.data_mut(|m| m.insert_temp(egui::Id::unique("user_keys_recording"), "circle".to_string()));
+    h.run_steps(2);
+    h.get_by_label("Pine").focus();
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(lisp(h.state(), "ST"), "3");
+    assert!(!h.state().session.dialog_active());
+    assert!(crate::keys::recording(&h.ctx), "the shortcuts recorder did not take the drop-down's Enter");
+    assert!(!h.state().ui.shortcuts.contains_key("circle"));
+}
+
+#[test]
+fn native_dialog_keyed_radio_without_a_label_has_its_key_as_its_name() {
+    let (_scratch, mut h) = start(r#"(new_dialog "bare_radio" id) (setq st (start_dialog))"#);
+    h.get(by().role(egui::accesskit::Role::RadioButton).label("bare"));
+    h.get_by_label("OK").click();
+    h.run_steps(2);
+    assert_eq!(lisp(h.state(), "ST"), "1");
+}
+
+#[test]
+fn native_dialog_unfocused_window_enter_commits_a_plain_field_once() {
+    let (_scratch, mut h) = start(
+        r#"(new_dialog "edit_plain" id)
+           (setq calls 0)
+           (action_tile "field" "(setq calls (1+ calls)) (setq seen (strcat (itoa $reason) \":\" $value))")
+           (setq st (start_dialog))"#,
+    );
+    h.get(by().role(egui::accesskit::Role::TextInput).value("")).focus();
+    h.run_steps(1);
+    h.event(egui::Event::Text("clamp".into()));
+    h.run_steps(1);
+    h.input_mut().focused = false;
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().session.dialog_active(), "Enter on a focused edit box without allow_accept must only commit it");
+    assert_eq!(lisp(h.state(), "ST"), "nil");
+    assert_eq!(lisp(h.state(), "CALLS"), "1");
+    assert_eq!(lisp(h.state(), "SEEN"), "\"1:clamp\"");
+}
+
+#[test]
+fn native_dialog_unfocused_window_space_presses_a_focused_image_button() {
+    let scratch = Scratch::new();
+    let slide = scratch.path.join("pick.sld");
+    std::fs::write(&slide, ui_slide(1, 0, 0, 15, 15)).unwrap();
+    let code = format!(
+        "(progn (setq id (load_dialog \"{}\")) (new_dialog \"buttons\" id) \
+         (start_image \"pick\") (slide_image 0 0 15 15 {}) (end_image) \
+         (action_tile \"pick\" \"(setq seen (strcat (itoa $reason) \\\":\\\" $key))\") \
+         (setq st (start_dialog)))",
+        scratch.dcl(),
+        quote_lisp(&slide.display().to_string())
+    );
+    let mut app = CadApp::new(Session::new(), Services::default());
+    assert!(app.cmdline(&code).is_none(), "{:?}", app.session.log);
+    let mut h = harness(app);
+    h.get(by().role(egui::accesskit::Role::Button).label("Pick")).focus();
+    h.run_steps(1);
+    h.input_mut().focused = false;
+    h.run_steps(1);
+    h.key_press(egui::Key::Space);
+    h.run_steps(2);
+    assert_eq!(lisp(h.state(), "SEEN"), "\"1:pick\"");
+    assert!(h.state().session.dialog_active());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+}
+
+#[test]
+fn native_dialog_wide_form_shows_both_columns_at_the_window_size() {
+    let scratch = Scratch::new();
+    let app = app_with_dialog(&scratch, r#"(new_dialog "wide_form" id) (setq st (start_dialog))"#);
+    let mut h = harness_sized(app, 1440.0, 1000.0);
+    for (label, role) in [
+        ("Left column heading with a long caption", "label"),
+        ("Right column heading with a long caption", "label"),
+        ("Left one", "button"),
+        ("Left two", "button"),
+        ("Right one", "button"),
+        ("Right two", "button"),
+        ("OK", "button"),
+        ("Cancel", "button"),
+    ] {
+        let e = element(&mut h, label, role);
+        assert_eq!(e["visible"], true, "{label}: {e}");
+    }
+}
+
+#[test]
+fn native_dialog_tall_form_shows_its_last_row_and_buttons() {
+    let scratch = Scratch::new();
+    let app = app_with_dialog(&scratch, r#"(new_dialog "tall_form" id) (setq st (start_dialog))"#);
+    let mut h = harness_sized(app, 1440.0, 1000.0);
+    for (label, role) in [("Row 18", "button"), ("OK", "button"), ("Cancel", "button")] {
+        let e = element(&mut h, label, role);
+        assert_eq!(e["visible"], true, "{label}: {e}");
+    }
+}
+
+#[test]
+fn native_dialog_form_taller_than_the_window_still_scrolls_to_its_buttons() {
+    let scratch = Scratch::new();
+    let mut source = String::from("too_tall : dialog {\n  : boxed_column {\n");
+    for index in 0..80 {
+        source.push_str(&format!("    : button {{ key = \"k{index:02}\"; label = \"Row {index:02}\"; }}\n"));
+    }
+    source.push_str("  }\n  ok_cancel;\n}\n");
+    std::fs::write(scratch.path.join("parts.dcl"), source).unwrap();
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let code = format!("(progn (setq id (load_dialog \"{}\")) (new_dialog \"too_tall\" id) (setq st (start_dialog)))", scratch.dcl());
+    assert!(app.cmdline(&code).is_none(), "{:?}", app.session.log);
+    let mut h = harness_sized(app, 1440.0, 1000.0);
+    assert_ne!(element(&mut h, "OK", "button")["visible"], true, "the form is taller than the window");
+    let center = h.ctx.content_rect().center();
+    h.event(egui::Event::PointerMoved(center));
+    h.run_steps(1);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, -10000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(8);
+    assert_eq!(element(&mut h, "OK", "button")["visible"], true, "scrolling reaches the exit buttons");
+}
+
+#[test]
+fn native_dialog_labels_hide_the_shortcut_marker() {
+    let (_scratch, mut h) = start(
+        r#"(new_dialog "ampersands" id)
+           (setq stored (get_tile "text"))
+           (setq st (start_dialog))"#,
+    );
+    assert_eq!(h.state().session.dialog_view().expect("dialog").title.as_ref(), "Form");
+    assert_eq!(lisp(h.state(), "STORED"), "\"&Text\"", "the stored value keeps its marker");
+    for (label, role) in
+        [("Next", "button"), ("&Both", "button"), ("Text", "label"), ("Field", "label"), ("Opt", "checkbox"), ("Choice", "radio"), ("List", "label")]
+    {
+        let e = element(&mut h, label, role);
+        assert_eq!(e["visible"], true, "{label}: {e}");
+    }
+    for (label, role) in [
+        ("Next", egui::accesskit::Role::Button),
+        ("&Both", egui::accesskit::Role::Button),
+        ("Field", egui::accesskit::Role::TextInput),
+        ("Opt", egui::accesskit::Role::CheckBox),
+        ("Choice", egui::accesskit::Role::RadioButton),
+    ] {
+        h.get(by().role(role).label(label));
+    }
 }

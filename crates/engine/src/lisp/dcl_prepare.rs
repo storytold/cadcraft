@@ -528,7 +528,8 @@ impl PreparedDialog {
     ///
     /// Preparation already capped the tile count and the nesting, so this walk stays inside that tree.
     pub fn view(&self, id: u64) -> DialogView {
-        let title = if self.root.label.is_empty() { self.name.clone() } else { self.root.label.clone() };
+        let title: Arc<str> =
+            if self.root.label.is_empty() { self.name.clone() } else { Arc::from(display_label(self.root.label.as_ref()).as_ref()) };
         let enabled = self.node_enabled(&self.root, true);
         DialogView {
             id,
@@ -546,7 +547,8 @@ impl PreparedDialog {
         if node.kind.as_ref() == "popup_list" && value.is_empty() {
             value = Arc::from("0");
         }
-        let label: &str = if is_text_tile(&node.kind) { stored.map_or(node.label.as_ref(), |text| &**text) } else { node.label.as_ref() };
+        let label = if is_text_tile(&node.kind) { stored.map_or(node.label.as_ref(), |text| &**text) } else { node.label.as_ref() };
+        let label = display_label(label);
         let listed = node.key.as_ref().and_then(|key| self.lists.get(key));
         let rows = listed.map(|list| list.rows.clone()).unwrap_or_else(|| node.rows.clone());
         let multiple = listed.map(|list| list.multiple).unwrap_or(node.multiple);
@@ -554,7 +556,7 @@ impl PreparedDialog {
         DialogControl {
             kind: node.kind.clone(),
             key: node.key.clone(),
-            label: Arc::from(label),
+            label: Arc::from(label.as_ref()),
             value,
             rows,
             multiple,
@@ -1444,6 +1446,31 @@ fn own_node(node: LayoutNode<'_>, tiles: &HashMap<Arc<str>, Option<Arc<str>>>) -
         allow_accept,
         children: node.children.into_iter().map(|child| own_node(child, tiles)).collect(),
     }
+}
+
+/// A DCL label without its shortcut markers: `&Next` shows `Next`, `&&` shows one `&`, and a
+/// trailing or lone `&` before a space stays as written. The stored tile value is not changed.
+fn display_label(text: &str) -> Cow<'_, str> {
+    if !text.contains('&') {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '&' {
+            out.push(c);
+            continue;
+        }
+        match chars.peek() {
+            Some('&') => {
+                out.push('&');
+                chars.next();
+            }
+            Some(next) if !next.is_whitespace() => {}
+            _ => out.push('&'),
+        }
+    }
+    Cow::Owned(out)
 }
 
 fn is_text_tile(kind: &str) -> bool {
