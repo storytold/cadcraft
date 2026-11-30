@@ -470,6 +470,7 @@
 	New Drawing...	新建图形...
 	New Layer	新图层
 	New Layout	新布局
+	New Layout from Area...	从区域新建布局...
 	New VP Freeze	新视口冻结
 	New Viewports...	新视口...
 	New layout	新布局
@@ -985,6 +986,7 @@
 	Window	窗口
 	Wipeout	区域覆盖
 	Workspace Switching	工作空间切换
+	Who Has	谁打开了图纸
 	Write Block	写块
 	Write Block Pick	写块选取
 	Xline	构造线

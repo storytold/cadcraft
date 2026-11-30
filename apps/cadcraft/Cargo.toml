@@ -24,6 +24,7 @@ serde_json = { workspace = true }
 serde = { workspace = true }
 log = { workspace = true }
 clap = { workspace = true }
+craft-nightly = { workspace = true }
 thiserror = { workspace = true }
 chrono = { workspace = true }
 # Reads eframe's app.ron to tell whether a window state was saved (main.rs `saved_window`).
