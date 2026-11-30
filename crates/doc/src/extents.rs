@@ -261,9 +261,16 @@ fn text_box(t: &crate::Text, len: usize) -> Bounds2 {
     let wf = if usable { t.width_factor.abs() } else { 1.0 };
     let height = if t.height.is_finite() && t.height > 0.0 { t.height } else { 1.0 };
     let shaped = height * 0.9 * wf * len.max(1) as f64;
+    // Fit text is stretched by scaling its width factor by span / shaped width and shaping again.
+    // When the scaled factor is one the fonts cannot use (the stored one is, or the span is a tiny
+    // part of the text's width), the text is not stretched: it is drawn at a factor of 1.
+    let fits = |d: f64| {
+        let fitted = wf * d / shaped;
+        usable && fitted.is_finite() && fitted > 1e-6
+    };
+    let unstretched = height * 0.9 * len.max(1) as f64;
     let (w, h, rotation) = match (span, second) {
-        // Fit text with an unusable width factor is not stretched: it is drawn at its own width.
-        (Some(_), Some(p)) if t.halign == HAlign::Fit && !usable => (shaped, height, origin.angle_to(p)),
+        (Some(d), Some(p)) if t.halign == HAlign::Fit && !fits(d) => (unstretched, height, origin.angle_to(p)),
         (Some(d), Some(p)) if t.halign == HAlign::Fit => (d, height, origin.angle_to(p)),
         (Some(d), Some(p)) => (d, height * d / shaped, origin.angle_to(p)),
         _ => (natural, t.height, t.rotation),
