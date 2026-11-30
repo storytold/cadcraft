@@ -530,8 +530,10 @@ fn tile_corners_do_not_require_closed_boundaries() {
     let mut app = CadApp::new(Session::new(), Services::default());
     open_create(&mut app, false);
     start_pick(&mut app, PickMode::TileRect);
+    app.session.input(cadcraft_engine::Input::Enter).unwrap();
     assert!(app.session.prompt_text().contains("first corner"));
     app.session.input(cadcraft_engine::Input::Point(Vec2::new(20.0, 30.0))).unwrap();
+    app.session.input(cadcraft_engine::Input::Enter).unwrap();
     assert!(app.session.prompt_text().contains("opposite corner"));
     app.session.cmdline("Undo").unwrap();
     assert!(app.session.prompt_text().contains("first corner"));
@@ -699,7 +701,7 @@ fn gallery_filters_by_description_and_selects_the_pattern_in_list_view() {
     session.execute("hatch.patterns", &json!({"text":"*GALLERY_TEST, Quarry sample\n0,0,0,0,1\n"})).unwrap();
     let mut h = Harness::builder().with_size(egui::vec2(360., 420.)).build_ui_state(
         |ui, selected: &mut String| {
-            if let Some(name) = crate::palettes::patterns::manager(ui, selected) {
+            if let Some(name) = crate::palettes::patterns::manager(ui, selected, &cadcraft_engine::pattern_choices()) {
                 *selected = name;
             }
         },
@@ -719,4 +721,44 @@ fn gallery_filters_by_description_and_selects_the_pattern_in_list_view() {
     h.get_by_label("GALLERY_TEST").click();
     h.run_steps(3);
     assert_eq!(h.state(), "GALLERY_TEST");
+}
+
+#[test]
+fn same_name_in_two_drawings_uses_the_active_drawings_geometry() {
+    let name = "SHARED_DXF_NAME_TEST";
+    let make = |spacing| {
+        let (mut app, boundary) = app_with_rect();
+        app.run("hatch", json!({"handles":[boundary.hex()],"pattern":name,"patternText":format!("*{name}, local\n0,0,0,0,{spacing}\n")})).unwrap();
+        let reopened = cadcraft_io::read_dxf(cadcraft_io::write_dxf(app.session.doc().unwrap()).as_bytes()).unwrap();
+        app.session.open_drawing(reopened, "Reopened", None);
+        (app, boundary, spacing)
+    };
+    let first = make(3);
+    let second = make(7);
+    for (mut app, boundary, spacing) in [first, second] {
+        open_create(&mut app, false);
+        let st = app.hatch_dlg.as_mut().unwrap();
+        let choice = st.choices.iter().find(|c| c.name == name).unwrap();
+        assert_eq!(choice.lines[0].delta.1, f64::from(spacing));
+        st.fill.pattern = name.into();
+        st.handles.push(boundary);
+        assert!(ok(&mut app));
+        let drawing = app.session.doc().unwrap();
+        let hatches: Vec<_> = drawing
+            .model
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntityKind::Hatch(h) => Some(h),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(hatches.len(), 2);
+        assert!(hatches.iter().all(|h| h.pattern_lines[0].delta.1 == f64::from(spacing)));
+    }
+}
+
+#[test]
+fn aligned_sparse_marks_still_get_a_visible_swatch() {
+    let family = cadcraft_doc::library::PatternLine { angle: 0., origin: (70., 0.), delta: (100., 1.), dashes: vec![1., -99.] };
+    assert!(!cadcraft_render::pattern_swatch(&[family], 1.).is_empty());
 }

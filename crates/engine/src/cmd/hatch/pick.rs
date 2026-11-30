@@ -163,7 +163,8 @@ impl Interactive for HatchPickM {
                 }
                 Ok(Step::Continue)
             }
-            (PickMode::Points | PickMode::TileRect | PickMode::Objects, Input::Enter) => {
+            (PickMode::TileRect, Input::Enter) => Ok(Step::Continue),
+            (PickMode::Points | PickMode::Objects, Input::Enter) => {
                 self.keep(s, mode);
                 Ok(Step::Done)
             }

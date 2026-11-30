@@ -560,23 +560,26 @@ const MAX_SWATCH_WORK: u64 = 2_000_000;
 /// pattern. For sparse, staggered tile edges the area per mark sets the preview scale. Empty for a pattern
 /// with no lines (SOLID).
 pub fn pattern_swatch(lines: &[PatternLine], side: f64) -> Vec<Vec<Vec2>> {
-    let repeat = lines
-        .iter()
-        .map(|l| {
-            let spacing = l.delta.1.abs();
-            let period = l.dashes.iter().map(|d| d.abs()).sum::<f64>();
-            if l.delta.0 != 0. && matches!(l.dashes.as_slice(), [ink, gap] if *ink > 0. && -*gap > 32. * spacing) {
-                (period * spacing).sqrt()
-            } else {
-                spacing.max(period)
-            }
-        })
-        .filter(|r| r.is_finite())
-        .fold(0.0, f64::max);
+    let estimate = |sparse: bool| {
+        lines
+            .iter()
+            .map(|l| {
+                let spacing = l.delta.1.abs();
+                let period = l.dashes.iter().map(|d| d.abs()).sum::<f64>();
+                if sparse && l.delta.0 != 0. && matches!(l.dashes.as_slice(), [ink, gap] if *ink > 0. && -*gap > 32. * spacing) {
+                    (period * spacing).sqrt()
+                } else {
+                    spacing.max(period)
+                }
+            })
+            .filter(|r| r.is_finite())
+            .fold(0.0, f64::max)
+    };
+    let repeat = estimate(true);
     if !side.is_finite() || side <= 0.0 || repeat < 1e-9 {
         return Vec::new();
     }
-    let h = Hatch {
+    let mut h = Hatch {
         pattern: String::new(),
         solid: false,
         loops: Vec::new(),
@@ -593,7 +596,16 @@ pub fn pattern_swatch(lines: &[PatternLine], side: f64) -> Vec<Vec<Vec2>> {
     let square = vec![Vec2::new(0.0, 0.0), Vec2::new(side, 0.0), Vec2::new(side, side), Vec2::new(0.0, side)];
     // The generator stops at the swatch's own limits, so a compact pattern is never made in full
     // (about a million runs) to keep a few thousand.
-    let mut runs = pattern_lines_within(&Drawing::default(), &h, &[square], 0.0, None, None, MAX_SWATCH_RUNS, MAX_SWATCH_WORK);
+    let loops = [square];
+    let render = |h: &Hatch| pattern_lines_within(&Drawing::default(), h, &loops, 0.0, None, None, MAX_SWATCH_RUNS, MAX_SWATCH_WORK);
+    let mut runs = render(&h);
+    if runs.is_empty() {
+        let full = estimate(false);
+        if full > repeat {
+            h.scale = side / (SWATCH_REPEATS * full);
+            runs = render(&h);
+        }
+    }
     runs.truncate(MAX_SWATCH_RUNS);
     runs.shrink_to_fit();
     runs

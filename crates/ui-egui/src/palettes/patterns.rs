@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use cadcraft_engine::geom::Vec2;
-use cadcraft_engine::{Input, PatternChoice, Picker, pattern_choices};
+use cadcraft_engine::{Input, PatternChoice, Picker, pattern_choices_in};
 use egui::{Align2, Rect, Sense, Stroke, pos2, vec2};
 
 use crate::CadApp;
@@ -38,13 +38,12 @@ thread_local! {
 
 /// The swatches of the patterns offered now, made again only when the list changes (a `.pat`
 /// file loaded more patterns).
-fn swatches() -> Arc<Vec<Swatch>> {
-    let choices = pattern_choices();
+fn swatches(choices: &[PatternChoice]) -> Arc<Vec<Swatch>> {
     SWATCHES.with(|cell| {
         let mut cache = cell.borrow_mut();
         if cache.0 != choices {
             let previews = choices.iter().map(swatch).collect();
-            *cache = (choices, Arc::new(previews));
+            *cache = (choices.to_vec(), Arc::new(previews));
         }
         cache.1.clone()
     })
@@ -91,11 +90,11 @@ fn paint(p: &egui::Painter, r: Rect, s: &Swatch, selected: bool, hovered: bool) 
 
 /// The swatches whose name or description holds `filter`, `current` marked; returns the
 /// pattern clicked.
-pub fn grid(ui: &mut egui::Ui, current: &str, filter: &str) -> Option<String> {
-    gallery(ui, current, filter, Some(CELL), false)
+pub fn grid(ui: &mut egui::Ui, current: &str, filter: &str, choices: &[PatternChoice]) -> Option<String> {
+    gallery(ui, current, filter, Some(CELL), false, choices)
 }
 
-pub(crate) fn manager(ui: &mut egui::Ui, current: &str) -> Option<String> {
+pub(crate) fn manager(ui: &mut egui::Ui, current: &str, choices: &[PatternChoice]) -> Option<String> {
     use crate::blocks_palette::View;
     let id = ui.make_persistent_id("hatch-gallery-settings");
     let (mut view, mut filtering, mut filter): (View, bool, String) = ui.data_mut(|data| data.get_temp(id)).unwrap_or_default();
@@ -118,19 +117,19 @@ pub(crate) fn manager(ui: &mut egui::Ui, current: &str) -> Option<String> {
     let chosen = egui::ScrollArea::vertical()
         .id_salt("hatch_swatches")
         .max_height(220.0)
-        .show(ui, |ui| gallery(ui, current, if filtering { &filter } else { "" }, view.tile(), view == View::Details))
+        .show(ui, |ui| gallery(ui, current, if filtering { &filter } else { "" }, view.tile(), view == View::Details, choices))
         .inner;
     ui.data_mut(|data| data.insert_temp(id, (view, filtering, filter)));
     chosen
 }
 
-fn gallery(ui: &mut egui::Ui, current: &str, filter: &str, side: Option<f32>, details: bool) -> Option<String> {
+fn gallery(ui: &mut egui::Ui, current: &str, filter: &str, side: Option<f32>, details: bool, choices: &[PatternChoice]) -> Option<String> {
     let filter = filter.trim().to_lowercase();
     let mut chosen = None;
     let row_width = ui.available_width();
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(GAP, GAP);
-        let shown = swatches();
+        let shown = swatches(choices);
         for s in
             shown.iter().filter(|s| filter.is_empty() || s.name.to_lowercase().contains(&filter) || s.description.to_lowercase().contains(&filter))
         {
@@ -158,9 +157,9 @@ fn gallery(ui: &mut egui::Ui, current: &str, filter: &str, side: Option<f32>, de
 
 /// The Properties palette's pattern menu: the swatch grid, scrolling; returns the pattern
 /// clicked.
-pub fn menu(ui: &mut egui::Ui, current: &str) -> Option<String> {
+pub fn menu(ui: &mut egui::Ui, current: &str, d: &cadcraft_doc::Drawing) -> Option<String> {
     ui.set_width(MENU_COLUMNS * (CELL + GAP));
-    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| grid(ui, current, "")).inner
+    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| grid(ui, current, "", &pattern_choices_in(d))).inner
 }
 
 /// The picker window while the prompt offers one (HATCH's boundary and pattern prompts,
@@ -182,7 +181,9 @@ pub fn prompt_picker(app: &mut CadApp, ctx: &egui::Context) {
                 .on_hover_text(crate::tl!("Search for pattern"));
             ui.add_space(4.0);
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                chosen = grid(ui, &current, &filter);
+                if let Ok(d) = app.session.doc() {
+                    chosen = grid(ui, &current, &filter, &pattern_choices_in(d));
+                }
             });
         });
     ctx.data_mut(|d| d.insert_temp(filter_id, filter));

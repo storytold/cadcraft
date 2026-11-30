@@ -203,6 +203,7 @@ fn set_override(dm: &mut cadcraft_doc::Dimension, field: &'static str, v: Value)
 /// A `properties.set` call, checked before any object changes: the values every object takes,
 /// and what the edits need to know beforehand.
 struct Call<'a> {
+    hatch_lines: Option<Vec<cadcraft_doc::library::PatternLine>>,
     p: &'a Value,
     color: Option<Color>,
     transparency: Option<Transparency>,
@@ -324,8 +325,10 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         .map(|n| d.text_style(n).map(|st| st.name.clone()).ok_or_else(|| bad("properties.set", format!("text style `{n}` not found"))))
         .transpose()?;
     let dim_vars = DimVars::new(d, p)?;
+    let hatch_lines = str_param(p, "pattern").and_then(|n| crate::cmd::hatch::drawing_lines(d, n.trim()));
     // A pattern must be one each hatch can take, as HATCHEDIT refuses others.
     if let Some(v) = str_param(p, "pattern").filter(|v| !v.trim().is_empty())
+        && hatch_lines.is_none()
         && hs.iter().any(|h| matches!(d.entity(*h).map(|e| &e.kind), Some(EntityKind::Hatch(x)) if !crate::cmd::hatch::takes_pattern(x, v)))
     {
         return Err(bad("properties.set", format!("unknown pattern {}", v.trim().to_ascii_uppercase())));
@@ -336,7 +339,7 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let prep = Prepared::new(d, p, &hs);
     let anno_scale = d.current_anno_scale();
-    let c = Call { p, color, transparency, thickness, lineweight, linetype, dim_style, text_style, dim_vars, prep, anno_scale };
+    let c = Call { hatch_lines, p, color, transparency, thickness, lineweight, linetype, dim_style, text_style, dim_vars, prep, anno_scale };
     // A failed call changes nothing (a command's error doesn't undo what it did), so the drawing
     // is taken for writing, and the layer made, only after every check.
     let d = s.doc_mut()?;
@@ -766,7 +769,7 @@ fn dimension_posts(dm: &mut Dimension, c: &Call<'_>, used: &mut Used<'_>) {
 fn hatch(ha: &mut Hatch, c: &Call<'_>, used: &mut Used<'_>) {
     // HATCHEDIT's pattern edit (a blank name changes nothing, so it's ignored).
     if let Some(v) = str_param(c.p, "pattern")
-        && crate::cmd::hatch::set_pattern(ha, v)
+        && crate::cmd::hatch::set_pattern(ha, v, c.hatch_lines.as_deref())
     {
         used.insert("pattern");
     }
