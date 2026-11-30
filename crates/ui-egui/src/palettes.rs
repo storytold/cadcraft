@@ -803,6 +803,8 @@ fn shown_part(s: &str) -> String {
 
 /// Properties palette: the selection's common properties, or the current defaults when nothing is selected; formats lengths per drawing units and dispatches setter commands.
 pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
+    // The fields show this drawing's values, so its drafts belong to this drawing.
+    crate::control::note_field_drawing(ui.ctx(), app.session.state().map(|state| state.uid).unwrap_or(0));
     let modal = app.session.dialog_active();
     if modal {
         ui.disable();
@@ -879,7 +881,9 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
             }
         });
         prop_row(ui, "Linetype scale", |ui| {
-            if let Some(f) = number(edit_field(ui, ui.scope_id().with("cur_celtscale"), format!("{:.4}", h.f64("CELTSCALE", 1.0))), &mut bad) {
+            if let Some(f) =
+                number(edit_field(ui, egui::Id::unique("cadcraft-prop-cur-celtscale"), format!("{:.4}", h.f64("CELTSCALE", 1.0))), &mut bad)
+            {
                 act("setvar", json!({ "name": "CELTSCALE", "value": f }));
             }
         });
@@ -901,7 +905,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
         });
         prop_row(ui, "Transparency", |ui| unavailable(ui, "ByLayer"));
         prop_row(ui, "Thickness", |ui| {
-            if let Some(f) = number(edit_field(ui, ui.scope_id().with("cur_thickness"), len(h.f64("THICKNESS", 0.0))), &mut bad) {
+            if let Some(f) = number(edit_field(ui, egui::Id::unique("cadcraft-prop-cur-thickness"), len(h.f64("THICKNESS", 0.0))), &mut bad) {
                 act("setvar", json!({ "name": "THICKNESS", "value": f }));
             }
         });
@@ -927,7 +931,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
         });
         prop_row(ui, "Annotation scale", |ui| unavailable(ui, "1:1"));
         prop_row(ui, "Text height", |ui| {
-            if let Some(f) = number(edit_field(ui, ui.scope_id().with("cur_textsize"), len(h.f64("TEXTSIZE", 0.2))), &mut bad) {
+            if let Some(f) = number(edit_field(ui, egui::Id::unique("cadcraft-prop-cur-textsize"), len(h.f64("TEXTSIZE", 0.2))), &mut bad) {
                 act("setvar", json!({ "name": "TEXTSIZE", "value": f }));
             }
         });
@@ -1947,31 +1951,92 @@ mod tests {
 
     #[test]
     fn a_block_description_draft_belongs_to_its_block() {
-        let ctx = egui::Context::default();
-        let scope = egui::Id::unique("description-scope");
-        let first = scope.with(("block_description", "First"));
-        let second = scope.with(("block_description", "Second"));
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0));
-        crate::control::note_field_drawing(&ctx, 1);
-        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
-            ui.memory_mut(|memory| memory.request_focus(first.with("te")));
-            let _ = edit_field(ui, first, "first text".to_string());
-        });
-        out.textures_delta.clear();
-        let mut out =
-            ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events: vec![egui::Event::Text(" typed".into())], ..Default::default() }, |ui| {
-                let _ = edit_field(ui, first, "first text".to_string());
-            });
-        out.textures_delta.clear();
-        assert_eq!(crate::control::field_draft(&ctx, first).as_deref(), Some("first text typed"));
-        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("elsewhere")));
-        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |_ui| {});
-        out.textures_delta.clear();
-        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
-            assert_eq!(edit_field(ui, second, "second text".to_string()), None);
-            assert_ne!(ui.memory(|memory| memory.focused()), Some(second.with("te")));
-        });
-        out.textures_delta.clear();
-        assert_eq!(crate::control::field_draft(&ctx, second), None);
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::by;
+
+        let mut app = CadApp::new(Session::new(), Services::default());
+        {
+            let state = app.session.state_mut().unwrap();
+            let doc = std::sync::Arc::make_mut(&mut state.doc);
+            for (name, description) in [("AlphaBlock", "Alpha description"), ("BetaBlock", "Beta description")] {
+                let mut block = cadcraft_doc::Block::new(name);
+                block.description = description.into();
+                doc.blocks.insert(name.into(), block.into());
+            }
+        }
+        app.session.execute("bedit", &json!({"name": "AlphaBlock"})).unwrap();
+        let mut h = Harness::builder().with_size(vec2(900.0, 700.0)).with_step_dt(0.25).build_ui_state(
+            move |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                crate::control::begin_frame(ui.ctx());
+                super::properties_section(app, ui);
+            },
+            app,
+        );
+        h.run_steps(2);
+        let field = h.get(by().role(egui::accesskit::Role::TextInput).value("Alpha description"));
+        field.focus();
+        h.run_steps(1);
+        h.get(by().role(egui::accesskit::Role::TextInput).value("Alpha description")).type_text(" typed");
+        h.run_steps(2);
+        h.state_mut().session.execute("bedit", &json!({"name": "BetaBlock"})).unwrap();
+        h.run_steps(2);
+        let beta = h.get(by().role(egui::accesskit::Role::TextInput).value("Beta description"));
+        assert!(!beta.is_focused(), "the draft of the first block gives no focus");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        let description = h.state().session.doc().unwrap().block("BetaBlock").map(|block| block.description.clone());
+        assert_eq!(description.as_deref(), Some("Beta description"), "nothing from the first block is written");
+    }
+
+    #[test]
+    fn a_property_draft_belongs_to_the_drawing_its_fields_show() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::by;
+
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.execute("setvar", &json!({"name": "TEXTSIZE", "value": 1.0})).unwrap();
+        app.session.execute("new", &json!({})).unwrap();
+        app.session.execute("setvar", &json!({"name": "TEXTSIZE", "value": 2.0})).unwrap();
+        app.session.execute("document.switch", &json!({"index": 0})).unwrap();
+        let switch = Rc::new(Cell::new(false));
+        let do_switch = switch.clone();
+        let mut h = Harness::builder().with_size(vec2(900.0, 700.0)).with_step_dt(0.25).build_ui_state(
+            move |ui, app: &mut CadApp| {
+                if ui.ctx().current_pass_index() == 0 {
+                    app.logic(ui.ctx());
+                    crate::control::begin_frame(ui.ctx());
+                    crate::chrome::file_tabs(app, ui);
+                    if do_switch.replace(false) {
+                        app.session.execute("document.switch", &json!({"index": 1})).unwrap();
+                    }
+                }
+                super::properties_section(app, ui);
+            },
+            app,
+        );
+        h.run_steps(3);
+        let field = h.get(by().role(egui::accesskit::Role::TextInput).label("Text height"));
+        field.focus();
+        h.run_steps(1);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(1);
+        h.get(by().role(egui::accesskit::Role::TextInput).label("Text height")).type_text("9");
+        h.run_steps(2);
+        assert_eq!(
+            h.get(by().role(egui::accesskit::Role::TextInput).label("Text height")).value(),
+            Some("9".to_string()),
+            "the draft is in the field"
+        );
+        switch.set(true);
+        h.run_steps(2);
+        let field = h.get(by().role(egui::accesskit::Role::TextInput).label("Text height"));
+        assert_eq!(field.value(), Some("2.0000".to_string()), "the new drawing shows its own value");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        assert_eq!(h.state().session.doc().unwrap().header.f64("TEXTSIZE", 0.0), 2.0);
     }
 }

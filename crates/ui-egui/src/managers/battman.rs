@@ -45,6 +45,8 @@ fn fmt_num(v: f64) -> String {
 /// Show the dialog; returns the command to run.
 pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<(&'static str, Value)> {
     let t = Tokens::get();
+    // The fields show this drawing's attributes, so its drafts belong to this drawing.
+    crate::control::note_field_drawing(ctx, app.session.state().map(|state| state.uid).unwrap_or(0));
     let Ok(d) = app.session.doc() else {
         egui::Window::new("Block Attribute Manager").open(open).collapsible(false).resizable(false).show(ctx, |ui| {
             crate::dialogs::disable_while_dialog(app, ui);
