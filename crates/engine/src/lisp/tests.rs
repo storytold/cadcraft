@@ -908,6 +908,48 @@ fn appload_and_load() {
     assert!(r["error"].as_str().is_some_and(|e| e.contains("bad argument type")));
 }
 
+/// Echo lines until the next one trims the command history from the front.
+fn fill_history(s: &mut Session) {
+    // Grow it to its first trim, then back up to the length it had just before it.
+    let mut top = 0;
+    loop {
+        let len = s.log.len();
+        s.echo("filler");
+        if s.log.len() < len {
+            break;
+        }
+        top = s.log.len();
+    }
+    while s.log.len() < top {
+        s.echo("filler");
+    }
+}
+
+/// #3643: the `lisp` and `appload` JSON commands report the lines their run printed, also when
+/// the command history is trimmed from the front while it runs.
+#[test]
+fn a_lisp_calls_output_survives_the_history_trim() {
+    let mut s = session();
+    // The `y` lines a reply reports; it reports nothing from before the call.
+    let ys = |r: &serde_json::Value| {
+        let out = r["output"].as_array().cloned().unwrap_or_default();
+        assert!(!out.contains(&serde_json::json!("filler")), "{r}");
+        out.iter().filter(|l| *l == "y").count()
+    };
+    let lines = |n: usize| format!("(repeat {n} (princ \"y\") (terpri))");
+    fill_history(&mut s);
+    let r = s.execute("lisp", &serde_json::json!({"code": lines(20)})).unwrap();
+    assert_eq!(ys(&r), 20, "{r}");
+    fill_history(&mut s);
+    let r = s.execute("appload", &serde_json::json!({"name": "ys.lsp", "text": lines(20)})).unwrap();
+    assert_eq!(ys(&r), 20, "{r}");
+    // A run that prints more than the history holds reports every line still held: all its own.
+    fill_history(&mut s);
+    let held = s.log.len();
+    let r = s.execute("lisp", &serde_json::json!({"code": lines(held + 100)})).unwrap();
+    assert_eq!(ys(&r), s.log.len(), "{r}");
+}
+
 /// `command` gives an entity name, alone or as `entsel` returns it (name and point), to a prompt
 /// picking one object: the point picks that object, and a bare name stands at its DXF group 10
 /// point. Each call and its numbers are AutoCAD 2024's (accoreconsole, read back with `entget`);
