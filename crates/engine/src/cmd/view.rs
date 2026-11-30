@@ -752,6 +752,18 @@ fn default_orbit_pivot(s: &Session) -> cadcraft_geom::Vec3 {
                 cadcraft_doc::EntityKind::Insert(i) => add_z(i.insert.z),
                 cadcraft_doc::EntityKind::Text(t) => add_z(t.insert.z),
                 cadcraft_doc::EntityKind::MText(t) => add_z(t.insert.z),
+                // Terrain surfaces (TINs) are often 3D faces or polyface meshes alone: without
+                // them the pivot would sit at Z 0, far below or above a surface at its elevation.
+                cadcraft_doc::EntityKind::Face3d(f) => {
+                    for c in &f.corners {
+                        add_z(c.z);
+                    }
+                }
+                cadcraft_doc::EntityKind::PolyfaceMesh(m) => {
+                    for v in &m.vertices {
+                        add_z(v.z);
+                    }
+                }
                 _ => {}
             }
         }
