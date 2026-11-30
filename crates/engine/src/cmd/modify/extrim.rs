@@ -147,6 +147,11 @@ struct Edge {
 
 impl Edge {
     /// The cutting edge `h`: a line, arc, circle, ellipse, polyline or spline of the current space.
+    /// Whether the edge is still an object of the space being edited (MSPACE and PSPACE change
+    /// it while EXTRIM runs): only there can TRIM cut with it.
+    fn in_space(&self, s: &Session) -> bool {
+        s.doc().is_ok_and(|d| d.space_of(self.handle).as_ref() == Some(&s.space()))
+    }
     fn new(s: &Session, h: Handle) -> Result<Edge> {
         let d = s.doc()?;
         let e = d.entity(h).ok_or_else(|| bad("extrim", format!("no object {}", h.hex())))?;
@@ -470,14 +475,16 @@ fn degenerate(d: &Drawing, e: &Entity, tol: f64) -> bool {
     length(d, e, tol) <= 0.0
 }
 
-/// The length of an object's drawn outline.
 /// Whether TRIM would pass over a cut at `st`'s end (within ON_CUT of its pick) and run on to the
-/// next one, taking more than `st`: such a stretch is left, by the trim and by its preview.
-fn too_short(st: &Stretch) -> bool {
+/// next one, taking more than `st`: such a stretch is left, by the trim and by its preview. The
+/// ends and the pick lie on the outline traced within `tol` (and the pick is then brought onto
+/// the object), so a true cut can be up to 3 `tol` nearer than the end found: that is the margin.
+fn too_short(st: &Stretch, tol: f64) -> bool {
     let ends = st.parts.first().and_then(|p| p.first()).into_iter().chain(st.parts.last().and_then(|p| p.last()));
-    ends.into_iter().any(|e| e.dist(st.pick) <= 2.0 * ON_CUT)
+    ends.into_iter().any(|e| e.dist(st.pick) <= ON_CUT + 3.0 * tol)
 }
 
+/// The length of an object's drawn outline.
 fn length(d: &Drawing, e: &Entity, tol: f64) -> f64 {
     crate::select::hit_polylines(d, e, tol).iter().flat_map(|pl| pl.windows(2).filter_map(|w| Some(w.first()?.dist(*w.get(1)?)))).sum()
 }
@@ -503,6 +510,9 @@ pub(super) fn run_extrim(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Trim every object crossing `edge` on `side`: one undo step, everything checked first.
 fn trim_side(s: &mut Session, edge: &Edge, side: Side) -> Result<Value> {
+    if !edge.in_space(s) {
+        return Err(bad("extrim", "the cutting edge is not in the space being edited; pick it again there"));
+    }
     let space = s.space();
     let plan = plan(s.doc()?, &space, s.viewport_frozen(), edge, side)?;
     let edges = Edges { only: Some(std::slice::from_ref(&edge.handle)), implied: false };
@@ -520,7 +530,7 @@ fn trim_side(s: &mut Session, edge: &Edge, side: Side) -> Result<Value> {
         for st in stretches {
             // TRIM passes over a cut within ON_CUT of the pick and runs on to the next one, which
             // would take more than this stretch: a stretch that short is left, and said so.
-            if too_short(&st) {
+            if too_short(&st, tol) {
                 if !uncut.contains(&h) {
                     uncut.push(h);
                 }
@@ -629,16 +639,17 @@ fn on_outline(segs: &[cadcraft_geom::Segment], p: Vec2) -> Vec2 {
 /// The parts the trim would remove, drawn red.
 fn preview(d: &Drawing, space: &cadcraft_doc::Space, frozen: &[String], edge: &Edge, side: Side) -> Vec<Entity> {
     let Ok(plan) = plan(d, space, frozen, edge, side) else { return Vec::new() };
+    let tol = edge.gap / 20.0;
     // What costs is what is drawn: an object can lose many stretches, each of several parts.
     let parts: usize =
-        plan.work.iter().flat_map(|(_, st)| st).filter(|st| !too_short(st)).map(|st| st.parts.iter().filter(|p| p.len() >= 2).count()).sum();
+        plan.work.iter().flat_map(|(_, st)| st).filter(|st| !too_short(st, tol)).map(|st| st.parts.iter().filter(|p| p.len() >= 2).count()).sum();
     if parts > MAX_PREVIEW {
         return Vec::new();
     }
     let mut out = Vec::new();
     for (h, stretches) in plan.work {
         let Some(e) = d.entity(h) else { continue };
-        for part in stretches.into_iter().filter(|st| !too_short(st)).flat_map(|st| st.parts).filter(|p| p.len() >= 2) {
+        for part in stretches.into_iter().filter(|st| !too_short(st, tol)).flat_map(|st| st.parts).filter(|p| p.len() >= 2) {
             let mut ent = Entity::new(Handle(0), lwpoly(part.into_iter().map(cadcraft_geom::PolyVertex::new).collect(), false));
             ent.common.color = Color::Index(1);
             ent.common.layer = e.common.layer.clone();
@@ -733,6 +744,10 @@ impl Interactive for ExtrimM {
     }
     fn preview_objects(&self, s: &Session, cursor: Vec2) -> Vec<Entity> {
         let Some(edge) = &self.edge else { return Vec::new() };
+        // An edge left in another space cuts nothing here, so nothing is shown going.
+        if !edge.in_space(s) {
+            return Vec::new();
+        }
         let Some(side) = edge.side(cursor) else { return Vec::new() };
         let slot = usize::from(side == Side::Right);
         let (space, frozen) = (s.space(), s.viewport_frozen());

@@ -812,14 +812,14 @@ fn extrims_preview_follows_the_frozen_layers_while_it_runs() {
     assert_eq!(s.preview(side).len(), 1, "the line now frozen here is left, and not previewed");
 }
 
-/// #3526 review: with nothing frozen before or after, EXTRIM's preview still follows MSPACE from
-/// paper space into a viewport: it shows what the trim takes in the space being edited.
+/// #3526 review: a cutting edge picked in paper space cuts nothing once MSPACE moves into a
+/// viewport, so EXTRIM previews nothing there and the trim is refused with the drawing unchanged.
 #[test]
-fn extrims_preview_follows_mspace_with_no_layer_frozen() {
-    let Sheet { mut s, b, .. } = sheet();
+fn an_extrim_edge_left_in_paper_space_previews_and_cuts_nothing_in_a_viewport() {
+    let Sheet { mut s, shown, hidden, b, .. } = sheet();
     // In paper space: an edge and one line crossing it, where model space has two.
     let edge = line(&mut s, [5.0, -5.0], [5.0, 5.0]);
-    line(&mut s, [0.0, 0.0], [10.0, 0.0]);
+    let paper = line(&mut s, [0.0, 0.0], [10.0, 0.0]);
     s.set_selection(Vec::new());
     s.start("extrim").unwrap();
     s.input(cadcraft_engine::Input::Pick(vec![edge])).unwrap();
@@ -829,5 +829,7 @@ fn extrims_preview_follows_mspace_with_no_layer_frozen() {
     assert_eq!(s.space(), Space::Model);
     assert!(s.viewport_frozen().is_empty(), "the viewport freezes nothing");
     assert!(s.running.is_some(), "EXTRIM is still running");
-    assert_eq!(s.preview(side).len(), 2, "model space: both of its lines");
+    assert!(s.preview(side).is_empty(), "the edge is not in model space: nothing previewed");
+    let _ = s.input(cadcraft_engine::Input::Point(side));
+    assert!(untouched(&s, shown) && untouched(&s, hidden) && untouched(&s, paper), "nothing was trimmed");
 }

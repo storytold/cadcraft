@@ -630,3 +630,17 @@ fn the_preview_cap_counts_only_parts_it_draws() {
     let shown = s.preview(Vec2::new(0.005, 3.0));
     assert_eq!(shown.len(), 1, "only the rise is drawn, under the cap");
 }
+
+#[test]
+fn a_stretch_trim_can_cut_alone_is_cut_however_short() {
+    // #3526 review: a stretch is left only where TRIM would pass over its cut (within 5e-7 of the
+    // pick, plus the tracing's margin), not twice that. This one is 1.5e-6 long: the pick is
+    // 7.5e-7 from the cut, and TRIM cuts it.
+    let mut s = Session::new();
+    let edge = line(&mut s, [0.0, 0.0], [0.01, 0.0]);
+    line(&mut s, [0.005, -0.005], [0.005, 1.5e-6]);
+    let v = extrim(&mut s, &edge, [0.005, 3.0]);
+    assert_eq!(v["trimmed"], 1, "{v}");
+    assert_eq!(v["skipped"]["uncut"], 0, "{v}");
+    assert!(top_but(&s, &edge) <= 1e-12, "{}", top_but(&s, &edge));
+}
