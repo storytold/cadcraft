@@ -40,7 +40,7 @@ const GROUP: &[&str] = &["group", "ungroup"];
 /// With a selection: selection tools.
 const SELECT: &[&str] = &["addselected", "selectsimilar", "ai_deselect"];
 const VIEW: &[&str] = &["u", "redo", "pan", "zoom"];
-const TOOLS: &[&str] = &["qselect", "quickcalc", "find"];
+const TOOLS: &[&str] = &["qselect", "find"];
 /// Last in the menu: Properties with a selection, Options always.
 const SETTINGS: &[&str] = &["options"];
 
