@@ -1716,7 +1716,7 @@ fn rotated_and_reversed_copies_of_a_curved_loop_fill_once() {
     assert_eq!(loops_of(&h).len(), 2);
 }
 
-// ---------- point budget (#1922) ----------
+// ---------- point and primitive budgets (#1922, #1603) ----------
 
 fn circle() -> EntityKind {
     EntityKind::Circle(cadcraft_doc::Circle { center: Vec3::ZERO, radius: 100.0 })
@@ -1744,7 +1744,15 @@ fn block_copies_stop_at_the_point_budget_and_say_so() {
     let d = arrayed_circles();
     let full = build(&d, &Space::Model, &Options::default());
     assert!(!full.truncated && points(&full) > 100_000, "{}", points(&full));
-    let l = crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, 10_000, crate::MAX_DASH_ELEMENTS);
+    let l = crate::pipeline::build_space_within(
+        &d,
+        &Space::Model,
+        &Options::default(),
+        false,
+        10_000,
+        crate::MAX_DISPLAY_PRIMS,
+        crate::MAX_DASH_ELEMENTS,
+    );
     assert!(l.truncated);
     assert!(points(&l) > 0 && points(&l) <= 10_000, "{}", points(&l));
     assert!(l.prims.iter().all(|p| p.start as usize + p.len as usize <= l.verts.len()));
@@ -1757,9 +1765,253 @@ fn objects_built_on_all_cores_stop_at_the_point_budget_and_say_so() {
     for _ in 0..600 {
         d.add(&Space::Model, Common::default(), circle()).unwrap();
     }
-    let l = crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, 10_000, crate::MAX_DASH_ELEMENTS);
+    let l = crate::pipeline::build_space_within(
+        &d,
+        &Space::Model,
+        &Options::default(),
+        false,
+        10_000,
+        crate::MAX_DISPLAY_PRIMS,
+        crate::MAX_DASH_ELEMENTS,
+    );
     assert!(l.truncated);
     assert!(points(&l) > 0 && points(&l) <= 10_000, "{}", points(&l));
+}
+
+fn point_at(x: f64) -> EntityKind {
+    EntityKind::Point(cadcraft_doc::Point { p: Vec3::new(x, 0.0, 0.0), angle: 0.0 })
+}
+
+/// A block of one point referenced as 1,000 copies in place: every copy is one primitive of one
+/// point, so the point budget holds far more of them than a 32-bit target's primitive vector
+/// (#1603).
+fn arrayed_points() -> Drawing {
+    let mut d = Drawing::new_imperial();
+    let mut blk = cadcraft_doc::Block::new("B");
+    blk.entities.push(block_entity(1, Common::default(), point_at(0.0)));
+    d.blocks.insert("B".into(), std::sync::Arc::new(blk));
+    let EntityKind::Insert(mut ins) = insert_of("B") else { panic!("an insert") };
+    ins.cols = 1000;
+    d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+    d
+}
+
+#[test]
+fn one_point_primitives_stop_at_the_primitive_budget_and_say_so() {
+    let d = arrayed_points();
+    let full = crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, 10_000, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS);
+    assert!(!full.truncated && full.prims.len() >= 1000, "{}", full.prims.len());
+    let l = crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, 10_000, 100, MAX_DASH_ELEMENTS);
+    assert!(l.truncated);
+    assert!(!l.prims.is_empty() && l.prims.len() <= 100, "{}", l.prims.len());
+    // And the copies past it are not visited.
+    assert!(l.expanded < full.expanded / 2, "{} of {}", l.expanded, full.expanded);
+}
+
+#[test]
+fn primitives_built_on_all_cores_stop_at_the_primitive_budget_and_say_so() {
+    // Enough references of a one-point block for the parallel build: the parts share one
+    // primitive count, and stop visiting their blocks once it is spent.
+    let mut d = Drawing::new_imperial();
+    let mut blk = cadcraft_doc::Block::new("B");
+    blk.entities.push(block_entity(1, Common::default(), point_at(0.0)));
+    d.blocks.insert("B".into(), std::sync::Arc::new(blk));
+    for i in 0..600 {
+        let EntityKind::Insert(mut ins) = insert_of("B") else { panic!("an insert") };
+        ins.insert = Vec3::new(f64::from(i), 0.0, 0.0);
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+    }
+    let full = crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, 10_000, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS);
+    assert_eq!(full.prims.len(), 600);
+    let l = crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, 10_000, 100, MAX_DASH_ELEMENTS);
+    assert!(l.truncated);
+    assert!(!l.prims.is_empty() && l.prims.len() <= 100, "{}", l.prims.len());
+    assert!(l.expanded < full.expanded / 2, "{} of {}", l.expanded, full.expanded);
+    // A limit no one part reaches (parts of 256 objects): only the shared count stops the parts
+    // at the limit together. Counted per part, each would build its whole chunk, and the join
+    // would keep the first part alone.
+    let l = crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, 10_000, 300, MAX_DASH_ELEMENTS);
+    assert!(l.truncated);
+    assert_eq!(l.prims.len(), 300);
+}
+
+/// A polyline of 200 points zigzagging across y = 1 between x = 1.5 and 8.5: a clip whose edge
+/// is y = 1 cuts it into about 100 pieces of three points each.
+fn zigzag() -> EntityKind {
+    let vertices = (0..200).map(|i| PolyVertex::new(Vec2::new(1.5 + 7.0 * f64::from(i) / 199.0, if i % 2 == 0 { 0.0 } else { 2.0 }))).collect();
+    EntityKind::LwPolyline(cadcraft_doc::LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 0.0, plinegen: false })
+}
+
+#[test]
+fn pieces_cut_by_a_clip_stop_at_the_list_limits_and_say_so() {
+    // Seen through a viewport whose model window starts at y = 1, the zigzag and then a point
+    // inside the window. Each drawing ends with a point the budgets alone would still take after
+    // the pieces: a full list stops the build.
+    let mut through_viewport = Drawing::new_imperial();
+    through_viewport.add(&Space::Model, Common::default(), zigzag()).unwrap();
+    through_viewport
+        .add(&Space::Model, Common::default(), EntityKind::Point(cadcraft_doc::Point { p: Vec3::new(5.0, 5.0, 0.0), angle: 0.0 }))
+        .unwrap();
+    let paper = Space::Paper("Layout1".into());
+    through_viewport.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(5.0, 4.0), 4.0, 4.0, Vec2::new(5.0, 5.0), 8.0, 2))).unwrap();
+    through_viewport.add(&paper, Common::default(), point_at(5.0)).unwrap();
+    // In a block reference clipped (XCLIP) to a rectangle from y = 1 up, without its frame.
+    let mut xclipped = Drawing::new_imperial();
+    xclipped.header.set_i64("XCLIPFRAME", 0);
+    let mut blk = cadcraft_doc::Block::new("Z");
+    blk.entities.push(block_entity(1, Common::default(), zigzag()));
+    blk.entities.push(block_entity(2, Common::default(), EntityKind::Point(cadcraft_doc::Point { p: Vec3::new(5.0, 5.0, 0.0), angle: 0.0 })));
+    xclipped.blocks.insert("Z".into(), std::sync::Arc::new(blk));
+    let EntityKind::Insert(mut ins) = insert_of("Z") else { panic!("an insert") };
+    ins.clip = Some(cadcraft_doc::ClipBoundary::new(vec![Vec2::new(0.0, 1.0), Vec2::new(10.0, 10.0)]));
+    xclipped.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+    xclipped.add(&Space::Model, Common::default(), point_at(5.0)).unwrap();
+    for (d, space) in [(&through_viewport, &paper), (&xclipped, &Space::Model)] {
+        let build = |max_points, max_prims| {
+            crate::pipeline::build_space_within(d, space, &Options::default(), false, max_points, max_prims, MAX_DASH_ELEMENTS)
+        };
+        // The one polyline the build charges becomes many pieces with more points.
+        let full = build(MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS);
+        assert!(!full.truncated && full.prims.len() > 50 && points(&full) > 250, "{space:?}: {} prims, {} points", full.prims.len(), points(&full));
+        let l = build(10_000, 20);
+        assert!(l.truncated && !l.prims.is_empty() && l.prims.len() <= 20, "{space:?}: {}", l.prims.len());
+        // The pieces stop at the first that doesn't fit: neither point comes after them.
+        let l = build(220, MAX_DISPLAY_PRIMS);
+        assert!(l.truncated && points(&l) > 0 && points(&l) <= 220, "{space:?}: {}", points(&l));
+        assert!(full.prims.iter().any(|p| p.kind == Kind::Point) && l.prims.iter().all(|p| p.kind != Kind::Point), "{space:?}");
+        // Pieces that fill the list exactly leave no room for the last point.
+        for l in [build(MAX_DISPLAY_POINTS, full.prims.len() - 1), build(points(&full) - 1, MAX_DISPLAY_PRIMS)] {
+            assert!(l.truncated && l.prims.len() == full.prims.len() - 1, "{space:?}: {} of {}", l.prims.len(), full.prims.len());
+        }
+    }
+}
+
+/// The zigzag drawn 0.2 wide: one primitive of triangles, seen through a viewport whose model
+/// window starts at y = 1, and a point after it on the layout.
+fn wide_zigzag_through_viewport() -> Drawing {
+    let mut d = Drawing::new_imperial();
+    let EntityKind::LwPolyline(mut wide) = zigzag() else { panic!("a polyline") };
+    wide.const_width = 0.2;
+    d.add(&Space::Model, Common::default(), EntityKind::LwPolyline(wide)).unwrap();
+    let paper = Space::Paper("Layout1".into());
+    d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(5.0, 4.0), 4.0, 4.0, Vec2::new(5.0, 5.0), 8.0, 2))).unwrap();
+    d.add(&paper, Common::default(), point_at(5.0)).unwrap();
+    d
+}
+
+#[test]
+fn fills_cut_by_a_clip_stop_at_the_list_limits_and_say_so() {
+    // Each triangle the window's edge crosses becomes a fan with more points. With room for part
+    // of the clipped fill, the triangles that fit are drawn up to the limit, the rest is not built,
+    // and the list says it was left out; the point after the viewport is not drawn either.
+    let d = wide_zigzag_through_viewport();
+    let paper = Space::Paper("Layout1".into());
+    let build =
+        |max_points| crate::pipeline::build_space_within(&d, &paper, &Options::default(), false, max_points, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS);
+    let full = build(MAX_DISPLAY_POINTS);
+    let fills = full.prims.iter().filter(|p| p.kind == Kind::Tris).count();
+    // The build charges the fill's points before it is clipped: fewer than the clip makes.
+    let charged =
+        crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS);
+    assert!(
+        !full.truncated && fills == 1 && full.tris.len() > charged.tris.len() + 100,
+        "{fills} fills, {} of {}",
+        full.tris.len(),
+        charged.tris.len()
+    );
+    // Limits the charge passes and the clipped fill does not fit.
+    for limit in [points(&full) - (full.tris.len() - charged.tris.len()) / 2, full.verts.len() + charged.tris.len()] {
+        let l = build(limit);
+        assert!(l.truncated && !l.tris.is_empty() && full.tris.starts_with(&l.tris), "{limit}: {}", l.tris.len());
+        // Whole triangles, up to the limit.
+        assert!(l.tris.len() % 3 == 0 && points(&l) <= limit && points(&l) + 3 > limit, "{limit}: {}", points(&l));
+        assert!(l.prims.iter().all(|p| p.kind != Kind::Point), "{limit}");
+    }
+    // Clipped into a list of its own (as a preview's clipped copy is, with no build to stop), the
+    // cut fill marks that list truncated too.
+    let mut list = DisplayList::default();
+    let window = crate::viewports::Clip::Rect(Bounds2::new(Vec2::new(1.0, 1.0), Vec2::new(9.0, 9.0)));
+    let fits = crate::viewports::append_clipped(&mut list, &charged, &window, crate::viewports::Limits { points: 300, prims: 10 });
+    assert!(!fits && list.truncated && list.tris.len() == 300, "{}", list.tris.len());
+}
+
+#[test]
+fn a_clipped_preview_keeps_what_its_list_left_out() {
+    // A point, then a zigzag the point budget leaves out: the list says so, and so does its copy
+    // clipped to a viewport's outline (the preview of a command inside a clipped viewport).
+    let mut d = Drawing::new_imperial();
+    d.add(&Space::Model, Common::default(), point_at(5.0)).unwrap();
+    d.add(&Space::Model, Common::default(), zigzag()).unwrap();
+    let mut l = crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, 100, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS);
+    assert!(l.truncated && l.prims.len() == 1, "{} prims", l.prims.len());
+    (l.undashed, l.expanded) = (2, 3);
+    let square = [Vec2::new(-100.0, -100.0), Vec2::new(100.0, -100.0), Vec2::new(100.0, 100.0), Vec2::new(-100.0, 100.0)];
+    let c = crate::clip_list(&l, &crate::clip::PolyClip::new(&square).unwrap());
+    assert_eq!(c.prims.len(), 1);
+    assert!(c.truncated);
+    assert_eq!((c.undashed, c.expanded), (2, 3));
+}
+
+/// A block reference clipped (XCLIP, frame off) to a large rectangle, of block "Z" holding `kind`.
+fn xclipped_ref(d: &mut Drawing, kind: EntityKind, at: Vec3) -> EntityKind {
+    if d.block("Z").is_none() {
+        let mut blk = cadcraft_doc::Block::new("Z");
+        blk.entities.push(block_entity(1, Common::default(), kind));
+        d.blocks.insert("Z".into(), std::sync::Arc::new(blk));
+    }
+    let EntityKind::Insert(mut ins) = insert_of("Z") else { panic!("an insert") };
+    ins.insert = at;
+    ins.clip = Some(cadcraft_doc::ClipBoundary::new(vec![Vec2::new(-100.0, 1.0), Vec2::new(100.0, 100.0)]));
+    EntityKind::Insert(ins)
+}
+
+#[test]
+fn attributes_cut_by_a_clip_say_what_the_budget_left_out() {
+    // The last object of the drawing: a clipped reference whose attribute text runs out of points.
+    let mut d = Drawing::new_imperial();
+    d.header.set_i64("XCLIPFRAME", 0);
+    let kind = xclipped_ref(&mut d, line_common(Common::default()).1, Vec3::ZERO);
+    let EntityKind::Insert(mut ins) = kind else { panic!("an insert") };
+    let mut a = attrib("TAG");
+    a.text.insert = Vec3::new(1.0, 2.0, 0.0);
+    a.text.value = "ABCDEFGHIJKLMNOP".into();
+    ins.attribs.push(a);
+    d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+    let build = |max_points| {
+        crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, max_points, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS)
+    };
+    let full = build(MAX_DISPLAY_POINTS);
+    assert!(!full.truncated && points(&full) > 20, "{}", points(&full));
+    let l = build(points(&full) - 1);
+    assert!(l.truncated && points(&l) < points(&full), "{} of {}", points(&l), points(&full));
+}
+
+#[test]
+fn parts_built_on_all_cores_are_joined_within_the_list_limits() {
+    // Two clipped zigzags in different parts of the parallel build: each part fits the list's
+    // limits and the build's counts, which hold the zigzags and not their pieces; together they
+    // don't fit.
+    let mut d = Drawing::new_imperial();
+    d.header.set_i64("XCLIPFRAME", 0);
+    for i in 0..600 {
+        let kind = if i == 0 || i == 300 { xclipped_ref(&mut d, zigzag(), Vec3::ZERO) } else { point_at(f64::from(i)) };
+        d.add(&Space::Model, Common::default(), kind).unwrap();
+    }
+    let build = |max_points, max_prims| {
+        crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, max_points, max_prims, MAX_DASH_ELEMENTS)
+    };
+    let full = build(MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS);
+    assert!(!full.truncated && full.prims.len() > 700 && points(&full) > 1000, "{} prims, {} points", full.prims.len(), points(&full));
+    let max = full.prims.len() - 50;
+    let l = build(MAX_DISPLAY_POINTS, max);
+    assert!(l.truncated && l.prims.len() <= max, "{} of {max}", l.prims.len());
+    let max = points(&full) - 50;
+    let l = build(max, MAX_DISPLAY_PRIMS);
+    assert!(l.truncated && points(&l) <= max, "{} of {max}", points(&l));
+    // Exactly as much as the parts hold is joined whole.
+    for l in [build(MAX_DISPLAY_POINTS, full.prims.len()), build(points(&full), MAX_DISPLAY_PRIMS)] {
+        assert!(!l.truncated && l.prims.len() == full.prims.len(), "{} of {}", l.prims.len(), full.prims.len());
+    }
 }
 
 // ---------- dash budget (#1069, #1923) ----------
@@ -1812,11 +2064,12 @@ fn a_run_past_its_dash_limit_is_drawn_continuous_and_says_so() {
 #[test]
 fn dashed_runs_past_the_build_dash_budget_are_drawn_continuous_and_counted() {
     let d = dashed_lines(&[1000.0; 40]);
-    let full = crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), true, MAX_DISPLAY_POINTS, MAX_DASH_ELEMENTS);
+    let full =
+        crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), true, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS);
     assert!(!full.truncated && full.undashed == 0);
     let each = prims_per_entity(&full);
     assert!(each.len() == 40 && each.iter().all(|n| *n > 1000), "{each:?}");
-    let l = crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), true, MAX_DISPLAY_POINTS, 40_000);
+    let l = crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), true, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS, 40_000);
     let dashed = 40 - l.undashed;
     assert!(l.truncated && l.undashed > 0 && dashed > 0, "{}", l.undashed);
     assert!(dashed * 2004 <= 40_000, "{dashed} lines dashed");
@@ -1831,7 +2084,7 @@ fn dashed_runs_past_the_build_dash_budget_are_drawn_continuous_and_counted() {
 fn dashed_runs_built_on_all_cores_share_the_dash_budget() {
     // 600 lines of 100 periods (204 elements each): enough for the parallel build.
     let d = dashed_lines(&[100.0; 600]);
-    let l = crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, MAX_DISPLAY_POINTS, 20_000);
+    let l = crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS, 20_000);
     let dashed = 600 - l.undashed;
     assert!(l.truncated && l.undashed > 0 && dashed > 0, "{}", l.undashed);
     assert!(dashed * 204 <= 20_000, "{dashed} lines dashed");
@@ -1855,8 +2108,54 @@ fn runs_seen_through_a_viewport_are_counted_and_spend_the_layout_dash_budget() {
     let l = build_plot(&d, &paper, &Options::default());
     assert!(l.prims.iter().any(|p| p.handle == VIEWPORT_CONTENT), "the lines show in the viewport");
     assert!(l.truncated && l.undashed == 1, "{}", l.undashed);
-    let l = crate::pipeline::build_space_within(&d, &paper, &Options::default(), true, MAX_DISPLAY_POINTS, 100);
+    let l = crate::pipeline::build_space_within(&d, &paper, &Options::default(), true, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS, 100);
     assert_eq!(l.undashed, 2);
+}
+
+/// Viewports after a spent layout build draw nothing, and the list says what they leave out: also
+/// when the build was spent by a list filled exactly, before anything was left out. A list that
+/// left out only dashes still draws them.
+#[test]
+fn viewports_after_a_spent_layout_build_say_what_they_leave_out() {
+    // A point seen through a rectangular viewport and then through a clipped one (which has no
+    // border), on a layout with a dashed line and the clip outline first: nothing on the layout
+    // after the viewports marks the list.
+    let paper = Space::Paper("Layout1".into());
+    let layout = |second_on: bool| {
+        let mut d = dashed_lines(&[]);
+        let point = EntityKind::Point(cadcraft_doc::Point { p: Vec3::new(5.0, 5.0, 0.0), angle: 0.0 });
+        d.add(&Space::Model, Common::default(), point).unwrap();
+        let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(0.0, 12.0, 0.0), b: Vec3::new(750.0, 12.0, 0.0) });
+        d.add(&paper, Common { linetype: "DASHED".into(), ..Default::default() }, line).unwrap();
+        let vertices = [(20.0, 0.0), (30.0, 0.0), (30.0, 10.0), (20.0, 10.0)].map(|(x, y)| PolyVertex::new(Vec2::new(x, y))).to_vec();
+        let square = cadcraft_doc::LwPolyline { vertices, closed: true, const_width: 0.0, elevation: 0.0, plinegen: false };
+        let outline = d.add(&paper, Common::default(), EntityKind::LwPolyline(square)).unwrap();
+        d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(5.0, 5.0), 10.0, 10.0, Vec2::new(5.0, 5.0), 10.0, 2))).unwrap();
+        let mut clipped = vp(Vec2::new(25.0, 5.0), 10.0, 10.0, Vec2::new(5.0, 5.0), 10.0, 3);
+        clipped.clip = Some(outline);
+        clipped.on = second_on;
+        d.add(&paper, Common::default(), EntityKind::Viewport(clipped)).unwrap();
+        d
+    };
+    let build = |d: &Drawing, max_points, max_dashes| {
+        crate::pipeline::build_space_within(d, &paper, &Options::default(), false, max_points, MAX_DISPLAY_PRIMS, max_dashes)
+    };
+    let shown = |l: &DisplayList| l.prims.iter().filter(|p| p.handle == VIEWPORT_CONTENT).count();
+    let (both, first) = (layout(true), layout(false));
+    let full = build(&both, MAX_DISPLAY_POINTS, MAX_DASH_ELEMENTS);
+    assert!(!full.truncated && shown(&full) == 2, "{}", shown(&full));
+    // The layout up to the first viewport's point fills the list exactly: whole when the second
+    // viewport is off, and its point said to be left out when it is on.
+    let exact = points(&build(&first, MAX_DISPLAY_POINTS, MAX_DASH_ELEMENTS));
+    let l = build(&first, exact, MAX_DASH_ELEMENTS);
+    assert!(!l.truncated && shown(&l) == 1, "{}", shown(&l));
+    let l = build(&both, exact, MAX_DASH_ELEMENTS);
+    assert!(l.truncated && shown(&l) == 1, "{}", shown(&l));
+    let l = build(&both, exact - 1, MAX_DASH_ELEMENTS);
+    assert!(l.truncated && shown(&l) == 0, "{}", shown(&l));
+    // The dashed line past the dash budget: drawn continuous, and both viewports drawn.
+    let l = build(&both, MAX_DISPLAY_POINTS, 100);
+    assert!(l.truncated && l.undashed == 1 && shown(&l) == 2, "{} {}", l.undashed, shown(&l));
 }
 
 /// A block reference cut by an XCLIP boundary is drawn apart and then joined: a run in it drawn
@@ -1889,7 +2188,7 @@ fn linetype_text_is_left_off_a_run_past_the_dash_budget() {
         let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(95.0, y, 0.0) });
         d.add(&Space::Model, Common { linetype: "GAS".into(), ..Default::default() }, line).unwrap();
     }
-    let l = crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), true, MAX_DISPLAY_POINTS, 400);
+    let l = crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), true, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS, 400);
     let each = prims_per_entity(&l);
     assert!(matches!(each.as_slice(), [first, 1] if *first > 101), "{each:?}");
     assert_eq!(l.undashed, 1);

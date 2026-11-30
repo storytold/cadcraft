@@ -1,11 +1,9 @@
-#[cfg(not(target_arch = "wasm32"))]
-use super::display::append;
 use super::display::{DisplayList, Kind, NO_LAYER, PlotText, VIEWPORT_CONTENT};
 use super::draw::entity;
 use super::viewports::{MAX_VIEWPORTS, viewport};
 use super::{
-    Bounds2, Builder, Color, Ctx, Drawing, Entity, EntityKind, Fade, Handle, Lineweight, MAX_DASH_ELEMENTS, MAX_DISPLAY_POINTS, Mat3, Space, Vec2,
-    paper, pen, plotstyle, point,
+    Bounds2, Builder, Color, Ctx, Drawing, Entity, EntityKind, Fade, Handle, Lineweight, MAX_DASH_ELEMENTS, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS,
+    Mat3, Space, Vec2, paper, pen, plotstyle, point,
 };
 
 /// Build options.
@@ -108,15 +106,24 @@ pub(crate) fn top_ctx<'a>(d: &'a Drawing, xf: Mat3, top: Handle, frozen: &'a [St
 }
 
 fn build_space(d: &Drawing, space: &Space, opts: &Options, plotting: bool) -> DisplayList {
-    build_space_within(d, space, opts, plotting, MAX_DISPLAY_POINTS, MAX_DASH_ELEMENTS)
+    build_space_within(d, space, opts, plotting, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS)
 }
 
-/// [`build_space`] holding at most `max_points` points and laying out at most `max_dashes` dash
-/// pattern elements.
-pub(crate) fn build_space_within(d: &Drawing, space: &Space, opts: &Options, plotting: bool, max_points: usize, max_dashes: usize) -> DisplayList {
+/// [`build_space`] holding at most `max_points` points and `max_prims` primitives, and laying out
+/// at most `max_dashes` dash pattern elements.
+pub(crate) fn build_space_within(
+    d: &Drawing,
+    space: &Space,
+    opts: &Options,
+    plotting: bool,
+    max_points: usize,
+    max_prims: usize,
+    max_dashes: usize,
+) -> DisplayList {
     let opts = &with_point_view(d, space, opts);
     let styler = style_table(d, space, opts, plotting).map(|t| plotstyle::Styler::new(d, t));
-    let (points, dashes) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+    let (points, prims, dashes) =
+        (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
     let loops = std::sync::OnceLock::new();
     let fade = Fade::of(d);
     let mut b = Builder {
@@ -129,6 +136,8 @@ pub(crate) fn build_space_within(d: &Drawing, space: &Space, opts: &Options, plo
         transparency: 0,
         points: &points,
         max_points,
+        prims: &prims,
+        max_prims,
         dashes: &dashes,
         max_dashes,
         loops: &loops,
@@ -180,8 +189,8 @@ fn build_parallel(b: &mut Builder, d: &Drawing, store: &cadcraft_doc::EntityStor
     use rayon::prelude::*;
     let ents: Vec<&std::sync::Arc<Entity>> = store.iter().collect();
     let budget = std::sync::atomic::AtomicUsize::new(0);
-    let (opts, plotting, points, max_points, dashes, max_dashes, loops, fade) =
-        (b.opts, b.plotting, b.points, b.max_points, b.dashes, b.max_dashes, b.loops, b.fade);
+    let (opts, plotting, points, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
+        (b.opts, b.plotting, b.points, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
     let parts: Vec<DisplayList> = ents
         .par_chunks(PARALLEL_CHUNK)
         .map(|chunk| {
@@ -195,6 +204,8 @@ fn build_parallel(b: &mut Builder, d: &Drawing, store: &cadcraft_doc::EntityStor
                 transparency: 0,
                 points,
                 max_points,
+                prims,
+                max_prims,
                 dashes,
                 max_dashes,
                 loops,
@@ -206,13 +217,11 @@ fn build_parallel(b: &mut Builder, d: &Drawing, store: &cadcraft_doc::EntityStor
             part.list
         })
         .collect();
-    // One allocation per array for the joined list.
-    b.list.prims.reserve(parts.iter().map(|p| p.prims.len()).sum());
-    b.list.verts.reserve(parts.iter().map(|p| p.verts.len()).sum());
-    b.list.tris.reserve(parts.iter().map(|p| p.tris.len()).sum());
-    for part in parts {
-        append(&mut b.list, part);
-    }
+    // One allocation per array for the joined list, within what it may hold.
+    b.list.prims.reserve(parts.iter().map(|p| p.prims.len()).sum::<usize>().min(b.max_prims));
+    b.list.verts.reserve(parts.iter().map(|p| p.verts.len()).sum::<usize>().min(b.max_points));
+    b.list.tris.reserve(parts.iter().map(|p| p.tris.len()).sum::<usize>().min(b.max_points));
+    b.join(parts);
 }
 
 /// The plot style table a build draws with: the one in `opts`, else (on screen) the layout's
@@ -262,7 +271,8 @@ pub fn build_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity>>(d: &Dr
     } else {
         opts
     };
-    let (points, dashes) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+    let (points, prims, dashes) =
+        (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
     let loops = std::sync::OnceLock::new();
     let fade = Fade::of(d);
     let mut b = Builder {
@@ -275,6 +285,8 @@ pub fn build_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity>>(d: &Dr
         transparency: 0,
         points: &points,
         max_points: MAX_DISPLAY_POINTS,
+        prims: &prims,
+        max_prims: MAX_DISPLAY_PRIMS,
         dashes: &dashes,
         max_dashes: MAX_DASH_ELEMENTS,
         loops: &loops,
