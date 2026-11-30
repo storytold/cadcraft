@@ -70,6 +70,76 @@ fn text_produces_strokes() {
     assert!(l.prims.len() >= 3);
 }
 
+/// What is drawn of one TEXT whose two points are `span` apart, and the drawing's extents.
+fn drawn_and_extents(
+    halign: cadcraft_doc::HAlign,
+    value: &str,
+    height: f64,
+    width_factor: f64,
+    span: f64,
+) -> (cadcraft_geom::Bounds2, cadcraft_geom::Bounds2) {
+    let mut d = Drawing::new_imperial();
+    let text = cadcraft_doc::Text {
+        insert: Vec3::ZERO,
+        align_pt: Some(Vec3::new(span, 0.0, 0.0)),
+        height,
+        value: value.into(),
+        rotation: 0.0,
+        width_factor,
+        oblique: 0.0,
+        style: "Standard".into(),
+        halign,
+        valign: Default::default(),
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Text(text)).unwrap();
+    let l = build(&d, &Space::Model, &Options::default());
+    let drawn = cadcraft_geom::Bounds2::from_points(l.prims.iter().flat_map(|p| l.points(p).iter().copied()));
+    assert!(!drawn.is_empty(), "{value:?} over {span}: the text is drawn");
+    (drawn, d.extents(&Space::Model))
+}
+
+/// Fit text whose two points are so close that the fitted width factor is too small to shape
+/// is drawn unstretched, far wider than the span between its points: the drawing's extents hold
+/// what is drawn, as they do for the same text fitted over a span it can be stretched to.
+#[test]
+fn fit_text_extents_hold_the_drawn_text_when_the_span_is_too_short_to_fit() {
+    for span in [1e-7, 10.0] {
+        let (drawn, extents) = drawn_and_extents(cadcraft_doc::HAlign::Fit, "AB", 1.0, 1.0, span);
+        let slack = 1e-6;
+        assert!(
+            drawn.min.x >= extents.min.x - slack
+                && drawn.max.x <= extents.max.x + slack
+                && drawn.min.y >= extents.min.y - slack
+                && drawn.max.y <= extents.max.y + slack,
+            "span {span}: drawn {drawn:?} outside extents {extents:?}"
+        );
+    }
+    // The short span is the case the fitted factor falls back in: the text is wider than its span.
+    assert!(drawn_and_extents(cadcraft_doc::HAlign::Fit, "AB", 1.0, 1.0, 1e-7).0.width() > 1e-7 * 1000.0);
+}
+
+/// The extents estimate a line's width where the fonts measure it, so near the fonts' cutoffs
+/// the two could decide differently. The extents then take the larger outcome, and stay near
+/// what is drawn in each of these cases.
+#[test]
+fn aligned_and_fit_text_extents_stay_near_the_drawn_text_at_the_cutoffs() {
+    use cadcraft_doc::HAlign::{Aligned, Fit};
+    // Wide letters over a span just where the fitted factor reaches the cutoff: the estimate says
+    // the text is stretched, the fonts draw it unstretched, a million times wider than its span.
+    let (drawn, extents) = drawn_and_extents(Fit, "AAAAAAAAA", 1.0, 1.0, 8.12e-6);
+    assert!(drawn.width() > 1.0, "drawn unstretched: {drawn:?}");
+    assert!(extents.width() > drawn.width() * 0.9, "drawn {drawn:?}, extents {extents:?}");
+    // A narrow letter shrunk into a short span by Aligned stays about as tall as it was.
+    let (drawn, extents) = drawn_and_extents(Aligned, "I", 1.0, 1.0, 1.0 / 3.0);
+    assert!(extents.max.y >= drawn.max.y - 1e-6, "drawn {drawn:?}, extents {extents:?}");
+    // A line of next to no width is left as it is: the extents do not reach for the second point.
+    for halign in [Aligned, Fit] {
+        let (drawn, extents) = drawn_and_extents(halign, "I", 1e-8, 1e-5, 10.0);
+        assert!(drawn.width() < 1e-3 && drawn.height() < 1e-3, "{halign:?}: drawn as it is: {drawn:?}");
+        assert!(extents.width() < 1e-3 && extents.height() < 1e-3, "{halign:?}: extents {extents:?}");
+    }
+}
+
 #[test]
 fn hatch_pattern_and_solid() {
     let mut d = Drawing::new_imperial();
