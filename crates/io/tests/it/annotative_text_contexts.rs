@@ -863,10 +863,12 @@ fn a_multileader_moved_at_one_scale_keeps_it_through_dxf() {
     }
 }
 
+/// A multileader moved at one scale alone is there again after a DWG round trip, carried by
+/// CADCraft's own record (the DWG bridge doesn't convert contexts yet, storytold/craft-libs#2005).
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-#[ignore = "needs the DWG bridge's annotation context conversion (storytold/craft-libs#2005) in the pinned craft-dwg"]
 fn a_multileader_moved_at_one_scale_keeps_it_through_dwg() {
+    cadcraft_io::dwg_worker::allow_in_process();
     let (mut d, h) = with_mleader();
     d.modify_entity(h, |e| e.common.move_at("1:1", cadcraft_geom::Vec2::new(2.0, -1.0))).unwrap();
     let dwg = cadcraft_io::write(&d, "x.dwg").unwrap();
