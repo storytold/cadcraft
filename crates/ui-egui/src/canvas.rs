@@ -303,10 +303,11 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) ->
         let d = nav.response.drag_delta();
         let _ = app.session.realtime_pan(f64::from(d.x), f64::from(d.y));
     }
-    // 3DORBIT: dragging with the primary button rotates the 3D view.
+    // 3DORBIT: dragging with the primary button rotates the 3D view. The model follows the
+    // pointer, as if grabbed: dragging right turns its near side to the right (hence -x).
     if pressed_here && nav.response.dragged_by(egui::PointerButton::Primary) && app.session.orbit_active() {
         let d = nav.response.drag_delta();
-        let _ = app.session.orbit_drag(f64::from(d.x), f64::from(d.y));
+        let _ = app.session.orbit_drag(-f64::from(d.x), f64::from(d.y));
     }
     if p.pressed_primary
         && let Some(at) = p.hover_pos
@@ -374,7 +375,8 @@ fn handle_button_navigation(app: &mut CadApp, nav: &Navigation<'_>, inside: bool
         if let Some(last) = app.canvas.pan_last {
             let delta = at - last;
             if p.mods.shift && app.session.state().ok().is_some_and(|st| matches!(st.edit_space(), cadcraft_doc::Space::Model)) {
-                let _ = app.session.orbit_drag(f64::from(delta.x), f64::from(delta.y));
+                // Shift + middle drag orbits like 3DORBIT: the model follows the pointer.
+                let _ = app.session.orbit_drag(-f64::from(delta.x), f64::from(delta.y));
             } else if let Ok(st) = app.session.state_mut() {
                 let view = st.view();
                 st.set_view_quiet(cadcraft_engine::View {

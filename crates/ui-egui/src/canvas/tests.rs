@@ -531,3 +531,40 @@ fn a_fence_point_taken_back_with_undo_updates_the_highlight_at_once() {
     painted_text(&mut app, &ctx, below);
     assert!(app.canvas.hover_part.list.as_ref().is_none_or(|l| l.prims.is_empty()), "nothing is crossed");
 }
+
+/// 3DORBIT: the model follows the pointer, as if grabbed. Dragging right turns the near side of
+/// the model to the right on screen, and the view keeps turning the same way each frame.
+#[test]
+fn orbit_drag_right_turns_the_near_side_right() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("line", &serde_json::json!({"points": [[0, 0], [100, 0]]})).unwrap();
+    app.session.execute("line", &serde_json::json!({"points": [[0, 100], [100, 100]]})).unwrap();
+    app.session.execute("3dorbit", &serde_json::json!({"preset": "swiso"})).unwrap();
+    let ctx = egui::Context::default();
+    let run = |app: &mut CadApp, events: Vec<egui::Event>| {
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0))), events, ..Default::default() };
+        ctx.run_ui(raw, |ui| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        })
+        .textures_delta
+        .clear();
+    };
+    let at = pos2(700.0, 450.0);
+    run(&mut app, vec![egui::Event::PointerMoved(at)]);
+    app.session.cmdline("3dorbit").unwrap();
+    // The near side (south, low Y) relative to the pivot, as seen on screen.
+    let near_x = |app: &CadApp| {
+        let o = app.session.state().unwrap().orbit;
+        o.project(o.pivot + cadcraft_geom::Vec3::new(0.0, -50.0, 0.0)).x - o.project(o.pivot).x
+    };
+    let before = near_x(&app);
+    let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    run(&mut app, vec![press(at, true)]);
+    for k in 1..=6 {
+        run(&mut app, vec![egui::Event::PointerMoved(at + vec2(10.0 * k as f32, 0.0))]);
+    }
+    run(&mut app, vec![press(at + vec2(60.0, 0.0), false)]);
+    let after = near_x(&app);
+    assert!(after > before, "dragging right moves the near side right on screen: {before} -> {after}");
+}
