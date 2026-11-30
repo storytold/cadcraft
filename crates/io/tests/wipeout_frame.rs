@@ -62,11 +62,51 @@ fn wipeout_frame_setting_survives_a_save_in_dxf_and_dwg() {
         names.push("a.dwg");
     }
     for name in names {
-        for frame in [0, 1, 2] {
+        for frame in [0, 1] {
             let back = saved(Some(frame), name);
             assert_eq!(back.header.i64("WIPEOUTFRAME", 1), frame, "{name}: frame {frame}");
         }
+        // "Shown but not plotted" has no documented place in the object: the frames stay shown.
+        assert_ne!(saved(Some(2), name).header.i64("WIPEOUTFRAME", 1), 0, "{name}: frame 2 keeps the frames shown");
         let untouched = saved(None, name);
         assert_eq!(untouched.header.i64("WIPEOUTFRAME", 1), 1, "{name}: default");
     }
+}
+
+/// Group 70 of the WIPEOUTVARIABLES object in a written DXF.
+fn written_flag(dxf: &str) -> Option<i64> {
+    let lines: Vec<&str> = dxf.lines().map(str::trim).collect();
+    let mut pairs = lines.chunks(2).skip_while(|pair| **pair != ["0", "WIPEOUTVARIABLES"]).skip(1);
+    pairs.by_ref().take_while(|pair| pair.first() != Some(&"0")).find(|pair| pair.first() == Some(&"70")).and_then(|pair| pair.get(1)?.parse().ok())
+}
+
+/// The DXF Reference gives the object's group 70 two values, 0 (no frame) and 1 (display frame),
+/// so no setting writes another one.
+#[test]
+fn the_written_flag_is_one_the_format_documents() {
+    for frame in [0, 1, 2] {
+        let mut d = cadcraft_doc::Drawing::new_metric();
+        d.header.set_i64("WIPEOUTFRAME", frame);
+        let dxf = String::from_utf8(cadcraft_io::write(&d, "a.dxf").unwrap()).unwrap();
+        let flag = written_flag(&dxf);
+        assert!(matches!(flag, Some(0 | 1)), "frame {frame} writes {flag:?}");
+        assert_eq!(flag == Some(0), frame == 0, "frame {frame}: only hidden frames write 0");
+    }
+}
+
+/// A file's own WIPEOUTVARIABLES object, listed in its named object dictionary, is replaced by the
+/// drawing's setting when the setting changed: the saved file has one object, with the new value.
+#[test]
+fn a_changed_setting_replaces_the_objects_of_the_file() {
+    let file = "  0\nSECTION\n  2\nENTITIES\n  0\nENDSEC\n  0\nSECTION\n  2\nOBJECTS\n\
+  0\nDICTIONARY\n  5\nC\n330\n0\n100\nAcDbDictionary\n281\n1\n  3\nACAD_WIPEOUT_VARS\n350\nA1\n\
+  0\nWIPEOUTVARIABLES\n  5\nA1\n102\n{ACAD_REACTORS\n330\nC\n102\n}\n330\nC\n100\nAcDbWipeoutVariables\n 70\n0\n\
+  0\nENDSEC\n  0\nEOF\n";
+    let mut d = cadcraft_io::read_dxf(file.as_bytes()).unwrap();
+    assert_eq!(d.header.i64("WIPEOUTFRAME", 1), 0, "as the file says");
+    d.header.set_i64("WIPEOUTFRAME", 1);
+    let saved = String::from_utf8(cadcraft_io::write(&d, "a.dxf").unwrap()).unwrap();
+    assert_eq!(count(&saved, "0", "WIPEOUTVARIABLES"), 1, "one object");
+    assert_eq!(count(&saved, "3", "ACAD_WIPEOUT_VARS"), 1, "one dictionary entry");
+    assert_eq!(cadcraft_io::read_dxf(saved.as_bytes()).unwrap().header.i64("WIPEOUTFRAME", 0), 1, "the changed setting");
 }

@@ -628,7 +628,7 @@ struct ObjectWritePlan<'a> {
     table_style_dict: &'a String,
     pstyle_dict: &'a String,
     scale_dict: &'a String,
-    /// The WIPEOUTVARIABLES object's handle and the WIPEOUTFRAME it holds, when the drawing sets one.
+    /// The WIPEOUTVARIABLES object's handle and its frame flag (0 or 1), when the drawing sets WIPEOUTFRAME.
     wipeout_vars: Option<(&'a String, i64)>,
     model_layout: &'a String,
     ms_br: &'a String,
@@ -849,7 +849,7 @@ fn write_named_objects(w: &mut W, plan: &ObjectWritePlan<'_>) {
         }
     }
     scale_list(w, scales, scale_dict, root_dict);
-    // WIPEOUTFRAME: 0 frames hidden, 1 shown, 2 shown but not plotted (#3440).
+    // The wipeout frame flag (#3440): 0 no frame, 1 display frame.
     if let Some((h, frame)) = plan.wipeout_vars {
         w.s(0, "WIPEOUTVARIABLES");
         w.s(5, h.clone());
@@ -1191,8 +1191,11 @@ pub(super) fn tags_kept_for(
     }
     // The annotation scale list: the ACAD_SCALELIST dictionary of SCALE objects.
     let scale_dict = w.h();
-    // Only a drawing that holds WIPEOUTFRAME (set, or read from a file) gets the object.
-    let wipeout_frame = d.header.get("WIPEOUTFRAME").and_then(HVal::as_i64).filter(|v| (0..=2).contains(v));
+    // Only a drawing that holds WIPEOUTFRAME (set, or read from a file) gets the object. The DXF
+    // Reference gives its flag two values, 0 (no frame) and 1 (display frame). "Shown but not
+    // plotted" (2) displays the frames, so it is written as 1: where a file keeps the third state
+    // is not documented.
+    let wipeout_frame = d.header.get("WIPEOUTFRAME").and_then(HVal::as_i64).filter(|v| (0..=2).contains(v)).map(|v| v.min(1));
     let wipeout_handle = wipeout_frame.map(|_| w.h());
     let scales: Vec<(&cadcraft_doc::AnnoScale, String)> = d.scales.iter().filter(|s| s.is_valid()).map(|s| (s, w.h())).collect();
     // Plot style names used by layers and objects (Normal always), each a placeholder object; in
