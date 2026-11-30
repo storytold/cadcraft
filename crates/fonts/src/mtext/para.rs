@@ -203,15 +203,24 @@ impl ParaProps {
     /// The `\p…;` code for these properties: the indents, then the right indent, spacing and
     /// alignment where they aren't the default, then the tab stops.
     pub fn code(&self) -> String {
+        self.code_after(&Self::default())
+    }
+
+    /// The `\p…;` code for these properties following `prev`: emits explicit resets (`s*`, `b0`,
+    /// `a0`) when a paragraph drops an earlier override back to the default.
+    pub fn code_after(&self, prev: &Self) -> String {
         let n = |v: f64| {
             let s = format!("{v:.4}");
             let s = s.trim_end_matches('0').trim_end_matches('.');
             if s == "-0" { "0".to_string() } else { s.to_string() }
         };
         let mut items = vec![format!("i{}", n(self.first)), format!("l{}", n(self.left))];
-        for (key, v) in [('r', self.right), ('b', self.before), ('a', self.after)] {
-            if v > 0.0 {
-                items.push(format!("{key}{}", n(v)));
+        if self.right > 0.0 {
+            items.push(format!("r{}", n(self.right)));
+        }
+        for (key, v, prev_v) in [('b', self.before, prev.before), ('a', self.after, prev.after)] {
+            if v > 0.0 || prev_v > 0.0 {
+                items.push(format!("{key}{}", n(v.max(0.0))));
             }
         }
         let q = match self.align {
@@ -227,6 +236,7 @@ impl ParaProps {
             Some(ParaLineSpacing::Multiple(v)) => Some(format!("sm{}", n(v))),
             Some(ParaLineSpacing::Exact(v)) => Some(format!("se{}", n(v))),
             Some(ParaLineSpacing::AtLeast(v)) => Some(format!("sd{}", n(v))),
+            None if prev.line_spacing.is_some() => Some("s*".to_string()),
             None => None,
         };
         items.extend(s);
@@ -858,5 +868,14 @@ mod tests {
         let reset = super::super::layout_mtext_with("\\pxsm1;A\\PB\\P\\pxs*;C", &p_08);
         let all_one = super::super::layout_mtext_with("\\pxsm1;A\\PB\\PC", &p_08);
         assert!(reset.bounds.height() < all_one.bounds.height() - 0.05);
+
+        // `code_after` emits explicit resets (`s*`, `b0`, `a0`) when dropping overrides from `prev`.
+        let mut prev = ParaProps::default();
+        prev.apply("sm1.5,sb0.25,sa0.75");
+        let default = ParaProps::default();
+        let reset_code = default.code_after(&prev);
+        let mut applied = prev.clone();
+        applied.apply(reset_code.trim_start_matches("\\p").trim_end_matches(';'));
+        assert_eq!(applied, default, "reset code: {reset_code}");
     }
 }
