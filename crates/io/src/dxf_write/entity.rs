@@ -692,7 +692,7 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
             w.i(78, lines.len() as i64);
             // The scale the renderer and the reader use: one too small to draw is 1, so a resave
             // writes the lines it read back.
-            let k = if h.scale.is_finite() && h.scale > 1e-9 { h.scale } else { 1.0 };
+            let k = cadcraft_doc::library::effective_hatch_pattern_scale(h.scale);
             for pl in lines {
                 let ang = pl.angle.to_radians() + h.angle;
                 w.f(53, ang.to_degrees());

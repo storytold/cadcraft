@@ -261,6 +261,19 @@ pub fn is_user_pattern(name: &str) -> bool {
     name.eq_ignore_ascii_case(USER_PATTERN)
 }
 
+/// Hatch pattern scales must be greater than this limit. For a user-defined hatch, the scale is its line spacing.
+pub const MIN_HATCH_PATTERN_SCALE: f64 = 1e-9;
+
+/// Whether the scale can be used for hatch pattern lines.
+pub fn is_supported_hatch_pattern_scale(scale: f64) -> bool {
+    scale.is_finite() && scale > MIN_HATCH_PATTERN_SCALE
+}
+
+/// The effective scale of a stored hatch. Use unit scale when its scale is unusable.
+pub fn effective_hatch_pattern_scale(scale: f64) -> f64 {
+    if is_supported_hatch_pattern_scale(scale) { scale } else { 1.0 }
+}
+
 /// The line families of a user-defined hatch at unit scale, as a pattern definition has them: lines
 /// along the hatch's angle, its scale apart, and with `double` a second family at right angles to
 /// them. The hatch's angle turns the families and its scale spaces them, so a hatch of spacing

@@ -7,6 +7,7 @@ pub(super) use patfile::run_patterns;
 pub use patfile::{PatternChoice, pattern_choices};
 
 use cadcraft_color::Color;
+use cadcraft_doc::library::{MIN_HATCH_PATTERN_SCALE, is_supported_hatch_pattern_scale};
 use cadcraft_doc::{Drawing, Entity, EntityKind, Gradient, Handle, Hatch, HatchLoop, Space, entity_bounds};
 use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Vec2, point_in_polygon};
 use serde_json::{Value, json};
@@ -692,19 +693,21 @@ impl HatchM {
                     return Ok(false);
                 }
             }
-            // Scale and spacing must be positive and finite. The renderer bounds the line count.
-            HatchAsk::Scale | HatchAsk::Spacing => {
+            HatchAsk::Scale => {
                 let Some(v) = super::machines::number(t).filter(|v| v.is_finite() && *v > 0.0) else {
                     s.echo("Value must be positive and nonzero.");
                     return Ok(false);
                 };
-                if a == HatchAsk::Spacing {
-                    self.settings.user_spacing = v;
-                    s.last_used.hatch_spacing = v;
-                } else {
-                    s.doc_mut()?.header.set_f64("HPSCALE", v);
-                    self.settings.scale = v;
-                }
+                s.doc_mut()?.header.set_f64("HPSCALE", v);
+                self.settings.scale = v;
+            }
+            HatchAsk::Spacing => {
+                let Some(spacing) = super::machines::number(t).filter(|v| is_supported_hatch_pattern_scale(*v)) else {
+                    s.echo(format!("Hatch spacing must be greater than {MIN_HATCH_PATTERN_SCALE:e} drawing units."));
+                    return Ok(false);
+                };
+                self.settings.user_spacing = spacing;
+                s.last_used.hatch_spacing = spacing;
             }
             HatchAsk::Angle | HatchAsk::UserAngle => {
                 // Turns the pattern from the X axis (not from ANGBASE), clockwise when ANGDIR is 1.
@@ -806,7 +809,7 @@ impl Interactive for HatchM {
             Some(HatchAsk::Angle) => return self.angle_prompt(s, "Specify an angle for the hatch pattern"),
             Some(HatchAsk::UserAngle) => return self.angle_prompt(s, "Specify an angle for the hatch lines"),
             Some(HatchAsk::Spacing) => {
-                return Prompt::new("Specify a spacing between the lines", Accept::NUMBER).default(format!("{:.4}", self.settings.user_spacing));
+                return Prompt::new("Specify a spacing between the lines", Accept::NUMBER).default(self.settings.user_spacing.to_string());
             }
             Some(HatchAsk::Double) => {
                 return Prompt::new("Double hatch area?", Accept::TEXT).kw(&["Yes", "No"]).default(if self.settings.double { "Y" } else { "N" });
@@ -1228,15 +1231,50 @@ mod tests {
         assert_eq!(hatch_count(&s), before);
     }
 
-    /// A tiny spacing is stored (the renderer bounds the lines it draws) and is not a panic or a
-    /// refused number.
     #[test]
-    fn a_very_small_user_defined_spacing_makes_a_hatch() {
+    fn user_hatch_spacing_at_the_limit_is_refused_and_just_above_it_draws_and_saves() {
+        let limit = MIN_HATCH_PATTERN_SCALE;
+        let spacing = limit.next_up();
         let mut s = Session::new();
         lisp_rectangle(&mut s);
-        s.cmdline("(command \"_.hatch\" \"_u\" 0 \"1e-9\" \"_n\" \"_l\" \"\")").unwrap();
-        let h = only_hatch(&s).1;
-        assert!((h.scale - 1e-9).abs() < 1e-15, "{}", h.scale);
+        s.execute("setvar", &json!({ "name": "HPSPACE", "value": spacing })).unwrap();
+        for value in [limit / 2.0, limit] {
+            let result = s.execute("setvar", &json!({ "name": "HPSPACE", "value": value }));
+            assert!(result.unwrap_err().to_string().contains("greater than"));
+        }
+
+        s.cmdline("(command \"_.hatch\" \"_u\" 0)").unwrap();
+        for value in [limit / 2.0, limit] {
+            s.cmdline(&value.to_string()).unwrap();
+            assert!(s.prompt_text().contains("Specify a spacing"), "{}", s.prompt_text());
+        }
+        assert!(s.log.iter().any(|line| line.contains("Hatch spacing must be greater than")), "{:?}", s.log);
+        let default = s.current_prompt().unwrap().default.unwrap().parse::<f64>().unwrap();
+        assert_eq!(default, spacing);
+        assert_eq!(crate::sysvars::get(&s, "HPSPACE"), Some(json!(spacing)));
+        for answer in ["", "_n", "_l", ""] {
+            s.cmdline(answer).unwrap();
+        }
+
+        // Draw a strip with room for a few lines so the sweep stays within its line budget.
+        let opts = cadcraft_render::Options { view: Some(Bounds2::from_points([Vec2::ZERO, Vec2::new(1.0, spacing * 5.0)])), ..Default::default() };
+        let original = s.doc().unwrap();
+        let reopened = cadcraft_io::read_dxf(cadcraft_io::write_dxf(original).as_bytes()).unwrap();
+        for drawing in [original, &reopened] {
+            let hatch = drawing.model.iter().find(|e| matches!(e.kind, EntityKind::Hatch(_))).unwrap();
+            let display = cadcraft_render::build(drawing, &Space::Model, &opts);
+            let lines: Vec<_> = display
+                .prims
+                .iter()
+                .filter(|p| p.handle == hatch.handle && p.kind == cadcraft_render::Kind::Polyline)
+                .map(|p| display.points(p)[0].y)
+                .collect();
+            assert!(lines.len() >= 2, "expected multiple hatch lines, got {lines:?}");
+            for pair in lines.windows(2) {
+                let measured = (pair[1] - pair[0]).abs();
+                assert!((measured / spacing - 1.0).abs() < 1e-12, "drawn spacing {measured}, requested {spacing}");
+            }
+        }
     }
 
     /// A script's own HATCH line is not a routine's call: it keeps the interface's prompts and picks

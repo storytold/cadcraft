@@ -334,7 +334,7 @@ const MAX_PATTERN_DASHES: usize = 256;
 /// non-finite values are skipped.
 fn pattern_definition(tags: &[Tag], scale: f64, angle: f64, origin: Vec2) -> Vec<cadcraft_doc::library::PatternLine> {
     let Some(at) = tags.iter().position(|x| x.code == 78) else { return Vec::new() };
-    let scale = if scale.is_finite() && scale > 1e-9 { scale } else { 1.0 };
+    let scale = cadcraft_doc::library::effective_hatch_pattern_scale(scale);
     let angle = if angle.is_finite() { angle } else { 0.0 };
     // Raw lines: angle (degrees), base, offset, dashes.
     let mut raw: Vec<(f64, Vec2, Vec2, Vec<f64>)> = Vec::new();
