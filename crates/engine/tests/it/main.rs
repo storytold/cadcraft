@@ -20,6 +20,7 @@ mod block_authoring;
 mod block_description;
 mod block_elements;
 mod block_keep;
+mod block_lookup;
 mod block_redefine;
 mod blockreplace;
 mod break_closed_polyline;
