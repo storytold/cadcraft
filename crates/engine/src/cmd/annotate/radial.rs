@@ -1,4 +1,4 @@
-use super::common::{DimText, add_dim, circle_of, dim, pick_at, text_at};
+use super::common::{DimText, add_dim, circle_at_pick, dim, pick_at, radial_of, text_at};
 use super::{Accept, DimKind, EntityKind, Input, Interactive, Prompt, Result, Session, Step, Value, Vec2, bad, json, point_param, targets};
 
 fn radial(s: &mut Session, p: &Value, diameter: bool) -> Result<Value> {
@@ -7,7 +7,7 @@ fn radial(s: &mut Session, p: &Value, diameter: bool) -> Result<Value> {
         (c, pt, None)
     } else {
         let h = targets(s, p)?.first().copied().ok_or_else(|| bad(id, "`handle` of a circle/arc, or {center, point}"))?;
-        let (c, r) = circle_of(s, h).ok_or_else(|| bad(id, "object is not a circle or arc"))?;
+        let (c, r) = radial_of(s, h, point_param(p, "point")).ok_or_else(|| bad(id, "object is not a circle or arc"))?;
         let at = point_param(p, "at");
         let dir = at.unwrap_or(c + Vec2::from_angle(std::f64::consts::FRAC_PI_4));
         (c, c + (dir - c).normalized() * r, at)
@@ -75,7 +75,7 @@ impl Interactive for RadialM {
         }
         match (self.target, i) {
             (None, Input::Point(p)) => {
-                match pick_at(s, p).and_then(|h| circle_of(s, h)) {
+                match pick_at(s, p).and_then(|h| circle_at_pick(s, h, p)) {
                     Some(t) => self.target = Some(t),
                     None => s.echo("Object selected is not a circle or arc."),
                 }

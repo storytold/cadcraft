@@ -99,6 +99,38 @@ pub(super) fn circle_of(s: &Session, h: Handle) -> Option<(Vec2, f64)> {
     }
 }
 
+/// Centre and radius of a circle, arc, or polyline arc segment picked at `p`.
+pub(super) fn circle_at_pick(s: &Session, h: Handle, p: Vec2) -> Option<(Vec2, f64)> {
+    if let Some(cr) = circle_of(s, h) {
+        return Some(cr);
+    }
+    match segment_at(s, h, p) {
+        Some(Segment::Arc { arc, .. }) => Some((arc.center, arc.radius)),
+        _ => None,
+    }
+}
+
+/// Centre and radius of `h` for programmatic radial dimensions: a circle or arc, the polyline arc
+/// segment at `pick`, or a polyline's sole arc segment when `pick` is omitted.
+pub(super) fn radial_of(s: &Session, h: Handle, pick: Option<Vec2>) -> Option<(Vec2, f64)> {
+    if let Some(cr) = circle_of(s, h) {
+        return Some(cr);
+    }
+    if let Some(p) = pick {
+        return match segment_at(s, h, p) {
+            Some(Segment::Arc { arc, .. }) => Some((arc.center, arc.radius)),
+            _ => None,
+        };
+    }
+    let EntityKind::LwPolyline(pl) = &s.doc().ok()?.entity(h)?.kind else { return None };
+    let mut arcs = cadcraft_geom::Polyline { vertices: pl.vertices.clone(), closed: pl.closed }.segments().into_iter().filter_map(|seg| match seg {
+        Segment::Arc { arc, .. } => Some((arc.center, arc.radius)),
+        Segment::Line(_) => None,
+    });
+    let first = arcs.next()?;
+    arcs.next().is_none().then_some(first)
+}
+
 /// The dimension line location of a radius/diameter dimension puts the text there, inside or
 /// outside the circle, as a user-positioned text (DXF flag 70 bit 128), like AutoCAD.
 pub(super) fn text_at(mut k: EntityKind, at: Vec2) -> EntityKind {

@@ -615,3 +615,64 @@ fn linetype_rename_updates_references() {
     assert!(s.execute("rename", &json!({ "table": "linetype", "from": "ByLayer", "to": "X" })).is_err());
     assert_eq!(s.doc().unwrap().entity(by_layer).unwrap().common.linetype, "ByLayer");
 }
+
+#[test]
+fn radial_dimensions_accept_polyline_arc_segments_and_trimmed_polyline_arcs() {
+    let mut s = Session::new();
+    // Open U-shaped polyline: straight leg (0,0)->(10,0), CCW semicircle (10,0)->(10,10) of
+    // centre (10,5) and radius 5 passing through (15,5), then straight leg (10,10)->(0,10).
+    let pl = h(&s.execute("pline", &json!({ "vertices": [[0, 0], { "p": [10, 0], "bulge": 1.0 }, [10, 10], [0, 10]] })).unwrap());
+
+    // Picking a straight segment of the polyline is still refused.
+    s.cmdline("dimradius").unwrap();
+    s.input(Input::Point(Vec2::new(5.0, 0.0))).unwrap();
+    assert_eq!(s.log.last().map(String::as_str), Some("Object selected is not a circle or arc."));
+    assert!(s.execute("dimradius", &json!({ "handle": pl.hex(), "point": [5, 0], "at": [5, -3] })).is_err());
+
+    // Picking the arc segment succeeds for DIMRADIUS, DIMDIAMETER and DIMJOGGED.
+    s.input(Input::Point(Vec2::new(15.0, 5.0))).unwrap();
+    s.input(Input::Point(Vec2::new(18.0, 5.0))).unwrap();
+    assert!(s.running.is_none());
+    let dr = dim(&s, s.last_dim.unwrap());
+    assert!(matches!(dr.kind, DimKind::Radius));
+    assert!((dr.measurement - 5.0).abs() < 1e-9, "{}", dr.measurement);
+    assert!(near(dr.defpt.xy(), Vec2::new(10.0, 5.0)));
+
+    s.cmdline("dimdiameter").unwrap();
+    s.input(Input::Point(Vec2::new(13.0, 9.0))).unwrap();
+    s.input(Input::Point(Vec2::new(16.0, 13.0))).unwrap();
+    let dd = dim(&s, s.last_dim.unwrap());
+    assert!(matches!(dd.kind, DimKind::Diameter));
+    assert!((dd.measurement - 10.0).abs() < 1e-9, "{}", dd.measurement);
+
+    s.cmdline("dimjogged").unwrap();
+    s.input(Input::Point(Vec2::new(13.0, 1.0))).unwrap();
+    s.input(Input::Point(Vec2::new(11.0, 4.0))).unwrap();
+    s.input(Input::Point(Vec2::new(16.0, -3.0))).unwrap();
+    s.input(Input::Point(Vec2::new(14.0, -1.0))).unwrap();
+    let dj = dim(&s, s.last_dim.unwrap());
+    assert!((dj.measurement - 5.0).abs() < 1e-9, "{}", dj.measurement);
+
+    let json_r = h(&s.execute("dimradius", &json!({ "handle": pl.hex(), "point": [14, 8], "at": [18, 11] })).unwrap());
+    assert!((dim(&s, json_r).measurement - 5.0).abs() < 1e-9);
+
+    // Trimming away both straight legs leaves a single-arc LwPolyline; DIMRADIUS and DIMDIAMETER
+    // still accept it interactively and by handle.
+    let mut s = Session::new();
+    let pl = h(&s.execute("pline", &json!({ "vertices": [[0, 0], { "p": [10, 0], "bulge": 1.0 }, [10, 10], [0, 10]] })).unwrap());
+    let cutter = line(&mut s, [10.0, -2.0], [10.0, 12.0]);
+    s.cmdline("trim").unwrap();
+    s.input(Input::Point(Vec2::new(5.0, 0.0))).unwrap();
+    s.input(Input::Point(Vec2::new(5.0, 10.0))).unwrap();
+    s.input(Input::Enter).unwrap();
+    s.execute("erase", &json!({ "handles": [cutter.hex()] })).unwrap();
+    assert!(matches!(s.doc().unwrap().entity(pl).map(|e| &e.kind), Some(EntityKind::LwPolyline(p)) if p.vertices.len() == 2));
+
+    s.cmdline("dimradius").unwrap();
+    s.input(Input::Point(Vec2::new(15.0, 5.0))).unwrap();
+    s.input(Input::Point(Vec2::new(18.0, 5.0))).unwrap();
+    assert!((dim(&s, s.last_dim.unwrap()).measurement - 5.0).abs() < 1e-9);
+
+    let trimmed_d = h(&s.execute("dimdiameter", &json!({ "handle": pl.hex(), "at": [18, 5] })).unwrap());
+    assert!((dim(&s, trimmed_d).measurement - 10.0).abs() < 1e-9);
+}
