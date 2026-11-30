@@ -873,14 +873,19 @@ fn bring_symbols(host: &Drawing, src: &mut Drawing, prefix: &str, mut wanted: Ve
     // names the edit brings in are checked: a reference the file already had (named `xref|name`
     // in the host) is written as it was, even to a block the file doesn't define.
     if let Some(name) = blocks.iter().find(|n| src.block(n).is_none()) {
-        return Err(bad(
-            "refclose",
-            format!(
-                "the edit uses block \"{name}\", which can't be written into the xref's drawing (an xref of this drawing, or a block it doesn't define); remove it from the working set (REFSET) or use REFCLOSE Discard"
-            ),
-        ));
+        return Err(unwritable_block(name));
     }
     Ok(())
+}
+
+/// The refusal for a block the edit uses that the xref's drawing can't take.
+fn unwritable_block(name: &str) -> crate::EngineError {
+    bad(
+        "refclose",
+        format!(
+            "the edit uses block \"{name}\", which can't be written into the xref's drawing (an xref of this drawing, or a block it doesn't define); remove it from the working set (REFSET) or use REFCLOSE Discard"
+        ),
+    )
 }
 
 /// The blocks dimension style `t` of `host` draws its arrowheads with: the names `host` defines as
@@ -890,8 +895,10 @@ fn arrow_blocks(host: &Drawing, t: &cadcraft_doc::DimStyle, prefix: &str) -> Vec
     [&t.arrow_block, &t.arrow_block1, &t.arrow_block2, &t.leader_arrow_block]
         .into_iter()
         .map(|n| n.trim())
-        .filter(|n| !n.is_empty() && host.block(n).is_some())
-        .map(|n| (Sym::Block, if load::has_prefix(n, prefix) { n.get(prefix.len()..).unwrap_or(n).to_string() } else { n.to_string() }))
+        // A name with the xref's prefix is a block of the xref's own file: nothing to bring, and
+        // its bare name must not be taken for a block (or an xref) of the host with that name.
+        .filter(|n| !n.is_empty() && !load::has_prefix(n, prefix) && host.block(n).is_some())
+        .map(|n| (Sym::Block, n.to_string()))
         .collect()
 }
 
@@ -955,7 +962,12 @@ fn bring_symbol(host: &Drawing, src: &mut Drawing, prefix: &str, sym: Sym, name:
                 }
             }
             Sym::Block => {
-                let Some(b) = host.block(&name).filter(|b| b.xref_path.is_none()) else { return Ok(()) };
+                let Some(b) = host.block(&name) else { return Ok(()) };
+                // An xref of the host can't go into the file, whether or not the file has a block
+                // of that name: with one, the reference would be written and show the file's block.
+                if b.xref_path.is_some() {
+                    return Err(unwritable_block(&name));
+                }
                 if let Some(have) = src.block(&name) {
                     // The same block (its objects may name blocks that differ in turn): kept.
                     let mut uses = Vec::new();
