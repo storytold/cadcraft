@@ -282,27 +282,33 @@ fn text_box(t: &crate::Text, len: usize) -> Bounds2 {
     // wide on a cap height of 6, with 1.6 units between characters. The height from that width
     // holds whatever the line is made of, also shrunk into a span shorter than its width.
     let narrowest = height * wf * (2.6 * len.max(1) as f64 - 1.6) / 6.0;
-    let (w, h, rotation) = match (span, second) {
-        (Some(_), Some(p)) if no_width => (shaped, height, origin.angle_to(p)),
+    // The most width it gives one (its widest characters are 4 units wide), for the least height
+    // the line can be drawn at.
+    let widest = height * wf * (5.6 * len.max(1) as f64 - 1.6) / 6.0;
+    // Width, the most and the least height the line is drawn at, and its direction.
+    let (w, h, low, rotation) = match (span, second) {
+        (Some(_), Some(p)) if no_width => (shaped, height, height, origin.angle_to(p)),
         // Unstretched is the larger outcome: a span this near the cutoff is far shorter than the text.
-        (Some(d), Some(p)) if t.halign == HAlign::Fit && !fits(d) => (unstretched, height, origin.angle_to(p)),
-        (Some(d), Some(p)) if t.halign == HAlign::Fit => (d, height, origin.angle_to(p)),
-        (Some(d), Some(p)) => (d, height * d / narrowest, origin.angle_to(p)),
-        _ => (natural, t.height, t.rotation),
+        (Some(d), Some(p)) if t.halign == HAlign::Fit && !fits(d) => (unstretched, height, height, origin.angle_to(p)),
+        (Some(d), Some(p)) if t.halign == HAlign::Fit => (d, height, height, origin.angle_to(p)),
+        (Some(d), Some(p)) => (d, height * d / narrowest, height * d / widest, origin.angle_to(p)),
+        _ => (natural, t.height, t.height, t.rotation),
     };
     let dx = match t.halign {
         HAlign::Left | HAlign::Aligned | HAlign::Fit => 0.0,
         HAlign::Center | HAlign::Middle => -w / 2.0,
         HAlign::Right => -w,
     };
-    let dy = match (t.halign, t.valign) {
-        (HAlign::Middle, _) => -h / 2.0,
-        (_, VAlign::Baseline) => 0.0,
-        (_, VAlign::Bottom) => h / 3.0,
-        (_, VAlign::Middle) => -h / 2.0,
-        (_, VAlign::Top) => -h,
+    // The box from its bottom to its top. Bottom justification lifts the line by a third of the
+    // height it is drawn at: the box starts where the shortest line would and ends where the
+    // tallest would.
+    let (y0, y1) = match (t.halign, t.valign) {
+        (HAlign::Middle, _) | (_, VAlign::Middle) => (-h / 2.0, h / 2.0),
+        (_, VAlign::Baseline) => (0.0, h),
+        (_, VAlign::Bottom) => (low / 3.0, h / 3.0 + h),
+        (_, VAlign::Top) => (-h, 0.0),
     };
-    let local = [Vec2::new(dx, dy), Vec2::new(dx + w, dy), Vec2::new(dx + w, dy + h), Vec2::new(dx, dy + h)];
+    let local = [Vec2::new(dx, y0), Vec2::new(dx + w, y0), Vec2::new(dx + w, y1), Vec2::new(dx, y1)];
     Bounds2::from_points(local.map(|p| origin + p.rotate(rotation)))
 }
 

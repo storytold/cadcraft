@@ -78,6 +78,18 @@ fn drawn_and_extents(
     width_factor: f64,
     span: f64,
 ) -> (cadcraft_geom::Bounds2, cadcraft_geom::Bounds2) {
+    drawn_and_extents_at(halign, Default::default(), value, height, width_factor, span)
+}
+
+/// The same for a vertical justification.
+fn drawn_and_extents_at(
+    halign: cadcraft_doc::HAlign,
+    valign: cadcraft_doc::VAlign,
+    value: &str,
+    height: f64,
+    width_factor: f64,
+    span: f64,
+) -> (cadcraft_geom::Bounds2, cadcraft_geom::Bounds2) {
     let mut d = Drawing::new_imperial();
     let text = cadcraft_doc::Text {
         insert: Vec3::ZERO,
@@ -89,7 +101,7 @@ fn drawn_and_extents(
         oblique: 0.0,
         style: "Standard".into(),
         halign,
-        valign: Default::default(),
+        valign,
     };
     d.add(&Space::Model, Common::default(), EntityKind::Text(text)).unwrap();
     let l = build(&d, &Space::Model, &Options::default());
@@ -150,6 +162,23 @@ fn aligned_text_extents_hold_narrow_letters_stretched_over_a_long_span() {
         assert!(drawn.height() > 1.0, "{value:?}: stretched taller than its own height: {drawn:?}");
         assert!(extents.max.y >= drawn.max.y - 1e-6, "{value:?}: drawn {drawn:?} above extents {extents:?}");
         assert!(extents.height() < drawn.height() * 5.0, "{value:?}: drawn {drawn:?}, extents {extents:?}");
+    }
+}
+
+/// The fitted height also sets how far a vertical justification moves Aligned text, and the box
+/// does not know that height exactly: it holds the text from its lowest possible bottom to its
+/// highest possible top, whichever way it is justified.
+#[test]
+fn aligned_text_extents_hold_the_text_at_every_vertical_justification() {
+    use cadcraft_doc::VAlign::{Baseline, Bottom, Middle, Top};
+    for valign in [Baseline, Bottom, Middle, Top] {
+        for value in ["I", "W", "WWWW"] {
+            let (drawn, extents) = drawn_and_extents_at(cadcraft_doc::HAlign::Aligned, valign, value, 1.0, 1.0, 20.0);
+            assert!(
+                extents.min.y <= drawn.min.y + 1e-6 && extents.max.y >= drawn.max.y - 1e-6,
+                "{valign:?} {value:?}: drawn {drawn:?} outside extents {extents:?}"
+            );
+        }
     }
 }
 
