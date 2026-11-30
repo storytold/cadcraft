@@ -744,3 +744,43 @@ fn an_attribute_s_contexts_stay_when_the_reference_s_attributes_are_reordered() 
     actx.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(actx, [("1:1".to_string(), Vec2::new(11.0, 22.0)), ("1:5".to_string(), Vec2::new(15.0, 30.0))]);
 }
+
+/// Each written block reference context's elevation (group 30), by scale name.
+fn context_heights(text: &str) -> Vec<(String, f64)> {
+    let recs = records(text);
+    let scales: std::collections::HashMap<&str, &str> =
+        recs.iter().filter(|(k, _)| k == "SCALE").filter_map(|(_, t)| Some((get(t, 5)?, get(t, 300)?))).collect();
+    let mut out: Vec<(String, f64)> = recs
+        .iter()
+        .filter(|(k, _)| k == "ACDB_BLKREFOBJECTCONTEXTDATA_CLASS")
+        .map(|(_, t)| {
+            let scale = get(t, 340).and_then(|h| scales.get(h)).map_or("?", |s| s).to_string();
+            (scale, get(t, 30).and_then(|v| v.parse::<f64>().ok()).unwrap_or(f64::NAN))
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+#[test]
+fn a_reference_moved_only_in_elevation_takes_its_contexts_along_at_their_own_heights() {
+    // The 1:1 context 2 units above the reference, as read.
+    let src = FIXTURE.replace("10 10\n20 20\n30 0\n41 1\n", "10 10\n20 20\n30 2\n41 1\n");
+    assert_ne!(src, FIXTURE);
+    let mut d = read_dxf(dxf(&src).as_bytes()).unwrap();
+    let r = Handle::parse_hex("40").unwrap();
+    d.modify_entity(r, |e| {
+        if let cadcraft_doc::EntityKind::Insert(i) = &mut e.kind {
+            i.insert.z += 3.0;
+        }
+    })
+    .unwrap();
+    let written = write_dxf(&d);
+    let near = |h: &[(String, f64)], scale: &str, z: f64| h.iter().any(|(s, v)| s == scale && (v - z).abs() < 1e-9);
+    let h = context_heights(&written);
+    assert!(near(&h, "1:5", 3.0) && near(&h, "1:1", 5.0), "both rise by 3, the 1:1 one staying 2 above: {h:?}");
+    // Saved and opened again, then saved unchanged: the heights stay.
+    let again = write_dxf(&read_dxf(written.as_bytes()).unwrap());
+    let h = context_heights(&again);
+    assert!(near(&h, "1:5", 3.0) && near(&h, "1:1", 5.0), "{h:?}");
+}
