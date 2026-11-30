@@ -50,6 +50,98 @@ fn vertical_measures_dy() {
     assert!((g.measurement - 3.0).abs() < 1e-12, "{}", g.measurement);
 }
 
+/// #1055: `\X` in the text puts what follows below the dimension line, on the other side of
+/// it from the rest, at the same distance; the measured value is the part above.
+#[test]
+fn text_after_backslash_x_goes_below_the_line() {
+    for (d, on) in [
+        (lin((0.0, 0.0), (10.0, 0.0), (5.0, 3.0), 0.0), Vec2::new(5.0, 3.0)),
+        (lin((0.0, 0.0), (0.0, 10.0), (4.0, 5.0), std::f64::consts::FRAC_PI_2), Vec2::new(4.0, 5.0)),
+    ] {
+        let mut d = d;
+        d.text = "30 MIN.\\X50 MAX.".into();
+        for tad in [0, 1] {
+            let st = st_with(|s| s.text_above = tad);
+            let g = dimension_geometry(&d, &st, 1.0);
+            assert_eq!(g.value, "30 MIN.", "tad {tad}");
+            let (below, at) = g.below.clone().expect("a part below the line");
+            assert_eq!(below, "50 MAX.");
+            let n = Vec2::from_angle(g.text_angle).perp();
+            let (above_side, below_side) = ((g.text_pos - on).dot(n), (at - on).dot(n));
+            assert!(above_side > 0.0 && below_side < 0.0, "opposite sides of the line (tad {tad}): {above_side} {below_side}");
+            assert!((above_side + below_side).abs() < 1e-9, "same distance: {above_side} {below_side}");
+        }
+    }
+    // Text moved far off the line with DIMTMOVE 1's leader: the part below still goes just under
+    // the dimension line, not along the leader nor as far below as the text is above.
+    let mut moved = lin((0.0, 0.0), (10.0, 0.0), (5.0, 3.0), 0.0);
+    moved.text = "30 MIN.\\X50 MAX.".into();
+    moved.user_text_pos = true;
+    moved.text_mid = Vec3::new(5.0, 30.0, 0.0);
+    let g = dimension_geometry(&moved, &st_with(|s| s.text_move = 1), 1.0);
+    assert!(g.text_leader.is_some(), "a leader to the moved text");
+    let (_, at) = g.below.clone().expect("a part below the line");
+    assert!(at.y < 3.0 && at.y > 2.5 && (at.x - 5.0).abs() < 1e-6, "{at:?}");
+    // Without `\X` nothing goes below.
+    assert!(dimension_geometry(&lin((0.0, 0.0), (10.0, 0.0), (5.0, 3.0), 0.0), &DimStyle::default(), 1.0).below.is_none());
+}
+
+/// `\X` with both halves of the dimension line suppressed (DIMSD1, DIMSD2): nothing of the line
+/// is drawn, but both parts of the text still sit by it, one on each side, apart.
+#[test]
+fn text_after_backslash_x_survives_a_suppressed_dimension_line() {
+    let mut d = lin((0.0, 0.0), (10.0, 5.0), (-3.0 / 5f64.sqrt(), 6.0 / 5f64.sqrt()), 0.0);
+    d.kind = DimKind::Aligned;
+    d.text = "30 MIN.\\X50 MAX.".into();
+    let on = Vec2::new(-3.0 / 5f64.sqrt(), 6.0 / 5f64.sqrt());
+    let ln = Vec2::new(10.0, 5.0).normalized().perp();
+    for tad in [0, 1] {
+        let st = st_with(|s| {
+            s.suppress_dim1 = true;
+            s.suppress_dim2 = true;
+            s.text_inside_horizontal = false;
+            s.text_above = tad;
+        });
+        let g = dimension_geometry(&d, &st, 1.0);
+        assert_eq!(g.lines_of(LineRole::Dim).count(), 0, "no dimension line drawn (tad {tad})");
+        assert_eq!(g.value, "30 MIN.");
+        let (below, at) = g.below.clone().expect("a part below the line");
+        assert_eq!(below, "50 MAX.");
+        let (above_side, below_side) = ((g.text_pos - on).dot(ln), (at - on).dot(ln));
+        assert!(above_side * below_side < 0.0, "opposite sides of the line (tad {tad}): {above_side} {below_side}");
+        assert!((above_side - below_side).abs() >= g.text_height - 1e-9, "apart (tad {tad}): {above_side} {below_side}");
+        assert!((at - on).dot(ln.perp()).abs() - (g.text_pos - on).dot(ln.perp()).abs() < 1e-9, "under the text (tad {tad})");
+    }
+}
+
+/// `\X` with DIMJUST 3 and 4: the text runs along an extension line, beside it, and stays
+/// there; the part below goes under it in its own frame, not onto the dimension line.
+#[test]
+fn text_after_backslash_x_stays_by_the_extension_line() {
+    let mut d = lin((0.0, 0.0), (10.0, 0.0), (5.0, 3.0), 0.0);
+    d.text = "30 MIN.\\X50 MAX.".into();
+    for just in [3, 4] {
+        for tad in [1, 2] {
+            let st = st_with(|s| {
+                s.text_just = just;
+                s.text_above = tad;
+            });
+            let g = dimension_geometry(&d, &st, 1.0);
+            assert!((g.text_angle - std::f64::consts::FRAC_PI_2).abs() < 1e-9, "along the extension line");
+            let beside = if just == 3 { g.text_pos.x < 0.0 } else { g.text_pos.x > 10.0 };
+            assert!(
+                beside && g.text_pos.y > 3.0 + g.text_height,
+                "beside the extension line, off the dimension line (just {just}, tad {tad}): {:?}",
+                g.text_pos
+            );
+            let (_, at) = g.below.clone().expect("a part below the text");
+            let (x, n) = (Vec2::from_angle(g.text_angle), Vec2::from_angle(g.text_angle).perp());
+            assert!((at - g.text_pos).dot(x).abs() < 1e-9, "stacked (just {just}, tad {tad}): {at:?}");
+            assert!((g.text_pos - at).dot(n) >= g.text_height - 1e-9, "under it, apart (just {just}, tad {tad}): {at:?} {:?}", g.text_pos);
+        }
+    }
+}
+
 #[test]
 fn override_text() {
     let mut d = lin((0.0, 0.0), (10.0, 0.0), (0.0, 5.0), 0.0);
@@ -167,6 +259,159 @@ fn dimtvp_uses_the_dimension_text_height() {
     assert!((g.text_pos.y - 6.6).abs() < 1e-6, "text y={} height={}", g.text_pos.y, g.text_height);
 }
 
+/// The last four lines of `g` as a frame: four sides, each starting where the one before ends.
+fn frame_of(g: &DimGeometry) -> Vec<Vec<Vec2>> {
+    let sides: Vec<Vec<Vec2>> = g.lines.iter().rev().take(4).rev().cloned().collect();
+    assert_eq!(sides.len(), 4);
+    for (a, b) in sides.iter().zip(sides.iter().cycle().skip(1)) {
+        assert_eq!(a.len(), 2);
+        assert!(a[1].dist(b[0]) < 1e-9, "{sides:?}");
+    }
+    sides
+}
+
+#[test]
+fn negative_dimgap_draws_a_frame_around_the_text() {
+    let d = lin((0.0, 0.0), (10.0, 0.0), (0.0, 5.0), 0.0);
+    let plain = dimension_geometry(&d, &st_with(|s| s.text_gap = 0.09), 1.0);
+    let framed = dimension_geometry(&d, &st_with(|s| s.text_gap = -0.09), 1.0);
+    // The same text place and dimension line break as DIMGAP 0.09, and four more lines.
+    assert!(framed.text_pos.dist(plain.text_pos) < 1e-12);
+    assert_eq!(framed.lines.len(), plain.lines.len() + 4);
+    assert_eq!(framed.lines_of(LineRole::Dim).count(), plain.lines_of(LineRole::Dim).count() + 4);
+    // The frame is the text box widened by 0.09 on every side, around the text.
+    let frame = bbox(&frame_of(&framed));
+    let l = cadcraft_fonts::layout_mtext_with(&framed.mtext, &MTextParams { attach: 5, ..MTextParams::new(Vec2::ZERO, 0.18) });
+    assert!((frame.width() - (l.bounds.width() + 0.18)).abs() < 1e-9, "{frame:?}");
+    assert!((frame.height() - (l.bounds.height() + 0.18)).abs() < 1e-9, "{frame:?}");
+    let text = bbox(&framed.text);
+    assert!(frame.min.x < text.min.x && text.max.x < frame.max.x && frame.min.y < text.min.y && text.max.y < frame.max.y);
+    assert!((frame.center().dist(framed.text_pos)) < 1e-9, "{frame:?}");
+    // DIMGAP 0 and above: no frame.
+    assert_eq!(dimension_geometry(&d, &st_with(|s| s.text_gap = 0.0), 1.0).lines.len(), plain.lines.len());
+}
+
+#[test]
+fn the_dimgap_frame_holds_every_line_of_a_multi_line_text() {
+    let mut d = lin((0.0, 0.0), (10.0, 0.0), (0.0, 5.0), 0.0);
+    let one = frame_of(&dimension_geometry(&d, &st_with(|s| s.text_gap = -0.09), 1.0));
+    d.text = "<>\\PTYP".into();
+    let g = dimension_geometry(&d, &st_with(|s| s.text_gap = -0.09), 1.0);
+    let frame = bbox(&frame_of(&g));
+    let l = cadcraft_fonts::layout_mtext_with(&g.mtext, &MTextParams { attach: 5, ..MTextParams::new(Vec2::ZERO, 0.18) });
+    assert!(l.bounds.height() > 0.18 * 1.5, "two lines: {:?}", l.bounds);
+    assert!((frame.height() - (l.bounds.height() + 0.18)).abs() < 1e-9, "{frame:?}");
+    assert!(frame.height() > bbox(&one).height(), "{frame:?}");
+    let text = bbox(&g.text);
+    assert!(frame.min.x < text.min.x && text.max.x < frame.max.x && frame.min.y < text.min.y && text.max.y < frame.max.y, "{frame:?} {text:?}");
+}
+
+#[test]
+fn the_dimgap_frame_is_drawn_over_a_text_background() {
+    let d = lin((0.0, 0.0), (10.0, 0.0), (0.0, 5.0), 0.0);
+    let g = dimension_geometry(
+        &d,
+        &st_with(|s| {
+            s.text_gap = -0.09;
+            s.text_fill = 1;
+        }),
+        1.0,
+    );
+    assert_eq!(g.text_fill.len(), 4);
+    // The four sides are text marks, which are drawn after the background.
+    let n = g.lines.len();
+    for i in n - 4..n {
+        assert!(g.text_marks.contains(&i), "{:?}", g.text_marks);
+    }
+}
+
+#[test]
+fn the_frame_turns_with_the_text() {
+    let d = lin((0.0, 0.0), (0.0, 10.0), (5.0, 0.0), std::f64::consts::FRAC_PI_2);
+    let g = dimension_geometry(
+        &d,
+        &st_with(|s| {
+            s.text_gap = -0.09;
+            s.text_inside_horizontal = false;
+        }),
+        1.0,
+    );
+    assert!((g.text_angle.abs() - std::f64::consts::FRAC_PI_2).abs() < 1e-9, "{}", g.text_angle);
+    // Two sides along the text, two across it, the long ones along the dimension line.
+    for s in frame_of(&g) {
+        let v = s[1] - s[0];
+        assert!(v.x.abs() < 1e-9 || v.y.abs() < 1e-9, "{v:?}");
+    }
+    let frame = bbox(&frame_of(&g));
+    assert!(frame.height() > frame.width(), "{frame:?}");
+    assert!(bbox(&g.text).max.y < frame.max.y && frame.min.y < bbox(&g.text).min.y);
+}
+
+#[test]
+fn the_frame_takes_in_the_arc_symbol_over_the_text() {
+    let mut d = lin((10.0, 0.0), (0.0, 10.0), (12.0, 0.0), 0.0);
+    d.kind = DimKind::ArcLength;
+    let g = dimension_geometry(
+        &d,
+        &st_with(|s| {
+            s.text_gap = -0.09;
+            s.arc_symbol = 1;
+            s.text_inside_horizontal = true;
+        }),
+        1.0,
+    );
+    let frame = bbox(&frame_of(&g));
+    // The arc symbol is the line drawn just before the frame.
+    let sym = &g.lines[g.lines.len() - 5];
+    assert_eq!(sym.len(), 13);
+    let s = bbox(std::slice::from_ref(sym));
+    assert!((frame.max.y - (s.max.y + 0.09)).abs() < 1e-9, "{frame:?} {s:?}");
+    assert!(frame.min.x < s.min.x && s.max.x < frame.max.x, "{frame:?} {s:?}");
+    let text = bbox(&g.text);
+    assert!(frame.min.y < text.min.y && text.max.y < frame.max.y, "{frame:?} {text:?}");
+}
+
+#[test]
+fn the_arc_symbol_and_the_frame_turn_with_a_text_angle() {
+    let mut d = lin((10.0, 0.0), (0.0, 10.0), (12.0, 0.0), 0.0);
+    d.kind = DimKind::ArcLength;
+    d.text_rotation = 0.5;
+    let g = dimension_geometry(
+        &d,
+        &st_with(|s| {
+            s.text_gap = -0.09;
+            s.arc_symbol = 1;
+        }),
+        1.0,
+    );
+    assert!((g.text_angle - 0.5).abs() < 1e-12);
+    // In the text's own axes, the frame is upright and holds the symbol 0.09 below its top.
+    let (x, y) = (Vec2::from_angle(0.5), Vec2::from_angle(0.5).perp());
+    let local = |pts: &[Vec<Vec2>]| -> Vec<Vec<Vec2>> {
+        pts.iter().map(|l| l.iter().map(|p| Vec2::new((*p - g.text_pos).dot(x), (*p - g.text_pos).dot(y))).collect()).collect()
+    };
+    let frame = bbox(&local(&frame_of(&g)));
+    let sym = bbox(&local(std::slice::from_ref(&g.lines[g.lines.len() - 5])));
+    assert!((frame.max.y - (sym.max.y + 0.09)).abs() < 1e-9, "{frame:?} {sym:?}");
+    assert!(frame.min.x < sym.min.x && sym.max.x < frame.max.x, "{frame:?} {sym:?}");
+    // The symbol's ends sit level in the text's axes.
+    let s = &local(std::slice::from_ref(&g.lines[g.lines.len() - 5]))[0];
+    assert!((s[0].y - s[12].y).abs() < 1e-9, "{s:?}");
+}
+
+#[test]
+fn an_inspection_frame_takes_the_place_of_the_dimgap_frame() {
+    let mut d = lin((0.0, 0.0), (10.0, 0.0), (0.0, 5.0), 0.0);
+    d.marks.inspect = Some(cadcraft_doc::Inspection { shape: 0, label: "A".into(), rate: "50%".into() });
+    let st = |gap: f64| st_with(|s| s.text_gap = gap);
+    let inspected = dimension_geometry(&d, &st(0.09), 1.0).lines.len();
+    assert_eq!(dimension_geometry(&d, &st(-0.09), 1.0).lines.len(), inspected);
+    // Shape none draws no inspection frame, so DIMGAP's frame is drawn.
+    d.marks.inspect = Some(cadcraft_doc::Inspection { shape: 2, label: String::new(), rate: String::new() });
+    let none = dimension_geometry(&d, &st(0.09), 1.0).lines.len();
+    assert_eq!(dimension_geometry(&d, &st(-0.09), 1.0).lines.len(), none + 4);
+}
+
 #[test]
 fn dimtad_one_uses_autocad_text_clearance() {
     let d = lin((0.0, 0.10), (0.0, 0.70), (0.30, 0.40), std::f64::consts::FRAC_PI_2);
@@ -199,6 +444,21 @@ fn text_alignment_vertical_dimension() {
     assert!(h.text_angle.abs() < 1e-12, "DIMTIH on: horizontal");
     let a = dimension_geometry(&d, &st_with(|s| s.text_inside_horizontal = false), 1.0);
     assert!((a.text_angle - std::f64::consts::FRAC_PI_2).abs() < 1e-9, "aligned: {}", a.text_angle);
+}
+
+#[test]
+fn explicit_text_rotation_widens_the_dimension_line_gap() {
+    // A vertical dimension's text, horizontal by DIMTIH, turned along the line (DIMTEDIT Angle,
+    // the Properties palette's Text rotation): the line's gap fits the text as turned.
+    let mut d = lin((0.0, 0.0), (0.0, 40.0), (5.0, 0.0), std::f64::consts::FRAC_PI_2);
+    d.text_rotation = std::f64::consts::FRAC_PI_2;
+    let g = dimension_geometry(&d, &DimStyle::default(), 1.0);
+    let text = bbox(&g.text);
+    assert!(text.height() > 2.0 * text.width(), "turned along the line: {text:?}");
+    for l in g.lines_of(LineRole::Dim) {
+        let b = bbox(std::slice::from_ref(l));
+        assert!(b.max.y <= text.min.y + 1e-9 || b.min.y >= text.max.y - 1e-9, "the dimension line {l:?} crosses the text {text:?}");
+    }
 }
 
 #[test]
