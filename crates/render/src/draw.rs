@@ -329,6 +329,16 @@ fn draw_3d_wire(b: &mut Builder, ctx: &Ctx, kind: &EntityKind, rgb: Ink, lw: f32
             b.polyline_3d(ctx, rgb, lw, &[c[0], c[1], c[2], c[3], c[0]]);
             true
         }
+        // A polyface mesh (a TIN or a waste dump as one object): each face's visible edges at
+        // their own Z, as in plan; drawn flat, it would sit at Z 0 away from the rest.
+        EntityKind::PolyfaceMesh(m) => {
+            for f in m.faces3d() {
+                for (a, c) in f.visible_edges() {
+                    b.polyline_3d(ctx, rgb, lw, &[a, c]);
+                }
+            }
+            true
+        }
         _ => false,
     }
 }
