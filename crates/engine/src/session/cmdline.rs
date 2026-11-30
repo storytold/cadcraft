@@ -178,7 +178,8 @@ impl Session {
 
     /// Run a script, as AutoCAD reads one: a space or a line end ends an input, and an empty
     /// input (two spaces in a row, a space at the end of a line, an empty line) is Enter. At
-    /// free-text prompts spaces are part of the text. Lines starting with `;` are comments.
+    /// free-text prompts spaces are part of the text, and an input in double quotes keeps its
+    /// spaces (a file name). Lines starting with `;` are comments.
     ///
     /// A script cannot run a script: the SCRIPT command (or another `cmd {json}` call) inside a
     /// running one is refused, so two files that run each other cannot recurse until the stack dies.
@@ -213,7 +214,10 @@ fn lisp_expression(t: &str) -> bool {
 }
 
 /// The next command-line input in `rest` and what follows it: up to a space or tab, except that
-/// a LISP expression runs to its closing parenthesis (spaces and quoted strings inside it).
+/// a LISP expression runs to its closing parenthesis (spaces and quoted strings inside it) and an
+/// input that starts with a double quote keeps the spaces up to its closing quote, so a file name
+/// with spaces is one input (`-IMAGE Path logo "site plans\logo.png"`). The prompt that takes it
+/// removes the quotes. Without a closing quote, spaces split it as they split any input.
 fn next_token(rest: &str) -> (&str, Option<&str>) {
     let lead = rest.len() - rest.trim_start_matches('!').len();
     if rest.get(lead..).is_some_and(|r| r.starts_with('(')) {
@@ -246,8 +250,10 @@ fn next_token(rest: &str) -> (&str, Option<&str>) {
         // Unbalanced: all of it (the reader reports the error).
         return (rest, None);
     }
-    match rest.split_once([' ', '\t']) {
-        Some((tok, more)) => (tok, Some(more)),
+    // A quoted input ends at the first space or tab after its closing quote.
+    let from = rest.strip_prefix('"').and_then(|r| r.find('"')).map_or(0, |close| close + 2);
+    match rest[from..].find([' ', '\t']) {
+        Some(i) => (&rest[..from + i], Some(&rest[from + i + 1..])),
         None => (rest, None),
     }
 }

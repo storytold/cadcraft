@@ -165,6 +165,19 @@ fn the_command_line_form_reaches_the_options() {
 }
 
 #[test]
+fn the_command_line_form_keeps_a_quoted_path_with_spaces() {
+    let dir = folder("cmdline-spaces");
+    std::fs::create_dir_all(dir.join("site plans")).unwrap();
+    std::fs::write(dir.join("site plans").join("north logo.png"), png(4)).unwrap();
+    let mut s = session_in(&dir);
+    put(&mut s, "old/logo.png", "logo");
+    s.cmdline("-image path logo \"site plans/north logo.png\"").unwrap();
+    assert!(s.current_prompt().is_none(), "the command ended");
+    let r = row(&mut s, "logo");
+    assert_eq!((r["path"].clone(), r["status"].clone()), (json!("site plans/north logo.png"), json!("Loaded")), "the whole path, read: {r}");
+}
+
+#[test]
 fn path_and_detach_are_undone() {
     let dir = folder("undo");
     std::fs::write(dir.join("logo.png"), png(4)).unwrap();
