@@ -246,25 +246,61 @@ pub fn ole_frame_accepts(m: &cadcraft_geom::Mat3) -> bool {
 /// the same way the renderer places it (the stroke font is about 0.88 of the height per character).
 fn text_box(t: &crate::Text, len: usize) -> Bounds2 {
     use crate::{HAlign, VAlign};
-    let w = t.height * 0.9 * t.width_factor.abs().max(0.01) * len.max(1) as f64;
+    let natural = t.height * 0.9 * t.width_factor.abs().max(0.01) * len.max(1) as f64;
     // Justified text (TL, ML and BL too) hangs from its alignment point (DXF group 11).
     let origin = t.justify_point();
+    // Aligned and Fit text span their two points (groups 10 and 11) whatever rotation is stored:
+    // the line runs from the first to the second, Fit at its own height with its width stretched,
+    // Aligned at the height that keeps its proportions. With no second point, or one on the
+    // first, they are placed like left-justified text, as the renderer places them.
+    let second = t.align_pt.map(|p| p.xy()).filter(|_| matches!(t.halign, HAlign::Aligned | HAlign::Fit));
+    let span = second.map(|p| origin.dist(p)).filter(|d| d.is_finite() && *d > 1e-12);
+    // The fonts shape with the width factor as it is, not floored like the fallback width above,
+    // with 1 when it is unusable, and with a height of 1 when the height is.
+    let usable = t.width_factor.is_finite() && t.width_factor.abs() > 1e-6;
+    let wf = if usable { t.width_factor.abs() } else { 1.0 };
+    let height = if t.height.is_finite() && t.height > 0.0 { t.height } else { 1.0 };
+    let shaped = height * 0.9 * wf * len.max(1) as f64;
+    // Fit text is stretched by scaling its width factor by span / shaped width and shaping again.
+    // When the scaled factor is one the fonts cannot use (the stored one is, or the span is a tiny
+    // part of the text's width), the text is not stretched: it is drawn at a factor of 1.
+    // The shaped width here is an estimate, and the fonts decide by their own: it is taken to be
+    // within this factor of the estimate. Where the fonts decide by a cutoff, the box is the larger
+    // of the two outcomes unless the estimate is clear of the cutoff by this factor.
+    const MARGIN: f64 = 4.0;
+    let fits = |d: f64| {
+        let fitted = wf * d / shaped;
+        usable && fitted.is_finite() && fitted > 1e-6 * MARGIN
+    };
+    let unstretched = height * 0.9 * len.max(1) as f64;
+    // The fonts leave a line of next to no width as it is, neither stretched nor scaled.
+    let no_width = shaped * MARGIN <= 1e-12;
+    let (w, h, rotation) = match (span, second) {
+        (Some(_), Some(p)) if no_width => (shaped, height, origin.angle_to(p)),
+        // Unstretched is the larger outcome: a span this near the cutoff is far shorter than the text.
+        (Some(d), Some(p)) if t.halign == HAlign::Fit && !fits(d) => (unstretched, height, origin.angle_to(p)),
+        (Some(d), Some(p)) if t.halign == HAlign::Fit => (d, height, origin.angle_to(p)),
+        // Shrunk into a span shorter than its width, Aligned text is no taller than its own height,
+        // however narrow its characters are.
+        (Some(d), Some(p)) => (d, (height * d / shaped).max(height), origin.angle_to(p)),
+        _ => (natural, t.height, t.rotation),
+    };
     let dx = match t.halign {
         HAlign::Left | HAlign::Aligned | HAlign::Fit => 0.0,
         HAlign::Center | HAlign::Middle => -w / 2.0,
         HAlign::Right => -w,
     };
     let dy = match (t.halign, t.valign) {
-        (HAlign::Middle, _) => -t.height / 2.0,
+        (HAlign::Middle, _) => -h / 2.0,
         (_, VAlign::Baseline) => 0.0,
-        (_, VAlign::Bottom) => t.height / 3.0,
-        (_, VAlign::Middle) => -t.height / 2.0,
-        (_, VAlign::Top) => -t.height,
+        (_, VAlign::Bottom) => h / 3.0,
+        (_, VAlign::Middle) => -h / 2.0,
+        (_, VAlign::Top) => -h,
     };
-    let local = [Vec2::new(dx, dy), Vec2::new(dx + w, dy), Vec2::new(dx + w, dy + t.height), Vec2::new(dx, dy + t.height)];
+    let local = [Vec2::new(dx, dy), Vec2::new(dx + w, dy), Vec2::new(dx + w, dy + h), Vec2::new(dx, dy + h)];
     // Backwards and upside-down text is mirrored about the point it is placed by.
     let (mx, my) = (if t.backwards { -1.0 } else { 1.0 }, if t.upside_down { -1.0 } else { 1.0 });
-    Bounds2::from_points(local.map(|p| origin + Vec2::new(p.x * mx, p.y * my).rotate(t.rotation)))
+    Bounds2::from_points(local.map(|p| origin + Vec2::new(p.x * mx, p.y * my).rotate(rotation)))
 }
 
 /// Whether an entity inside a block definition shows: its own invisible flag and its layer count,
