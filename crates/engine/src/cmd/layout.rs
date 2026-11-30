@@ -977,7 +977,7 @@ fn display_view_window(s: &Session, space: &Space) -> Result<Bounds2> {
 
 /// Parse and validate an explicit caller-supplied `window: [[x1, y1], [x2, y2]]`.
 fn parse_explicit_window(v: &Value, cmd: &str) -> Result<Bounds2> {
-    let corners = v.as_array();
+    let corners = v.as_array().filter(|c| c.len() == 2);
     let a = corners.and_then(|c| c.first()).and_then(point_value);
     let b = corners.and_then(|c| c.get(1)).and_then(point_value);
     let (Some(a), Some(b)) = (a, b) else {

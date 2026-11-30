@@ -507,7 +507,10 @@ fn plot_layout_saved_area_and_explicit_window_precedence() {
     let text = opts(s.execute("plot", &json!({"layout": "Layout1", "window": [[15, 25], [85, 75]]})).unwrap());
     assert!(text.contains(r#""window":[[15.0,25.0],[85.0,75.0]]"#), "explicit window beats saved display default: {text}");
     let text = opts(s.execute("plot", &json!({"layout": "Layout1", "plotArea": "display", "window": [[15, 25], [85, 75]]})).unwrap());
-    assert!(!text.contains(r#""window":[[15,25],[85,75]]"#), "explicit plotArea display still resolves current view: {text}");
+    assert!(
+        text.contains(r#""window":[["#) && !text.contains(r#""window":[[15.0,25.0],[85.0,75.0]]"#) && !text.contains(r#""window":[[15,25],[85,75]]"#),
+        "explicit plotArea display still resolves current view: {text}"
+    );
 
     // Multi-sheet plot when active tab has saved `plotArea: "display"`: view window is scoped
     // under `displayWindows` for that layout rather than leaking into shared `window`.
@@ -569,11 +572,15 @@ fn plot_rejects_invalid_explicit_window_even_when_saved_plot_window_exists() {
     // falling back to the layout's saved `plot_window`, in both single-sheet and multi-sheet plots.
     for p in [
         json!({"layout": "Layout1", "plotArea": "window", "window": [[1, 2], [1, 5]]}),
+        json!({"layout": "Layout1", "plotArea": "window", "window": [[1, 2], [3, 4], [5, 6]]}),
         json!({"layout": "Layout1", "plotArea": "window", "window": "bad"}),
         json!({"layout": "Layout1", "window": [[1, 2], [1, 5]]}),
+        json!({"layout": "Layout1", "window": [[1, 2], [3, 4], [5, 6]]}),
         json!({"layouts": ["Layout1", "Layout2"], "plotArea": "window", "window": [[1, 2], [1, 5]]}),
+        json!({"layouts": ["Layout1", "Layout2"], "plotArea": "window", "window": [[1, 2], [3, 4], [5, 6]]}),
         json!({"layouts": ["Layout1", "Layout2"], "plotArea": "window", "window": "bad"}),
         json!({"layouts": ["Layout1", "Layout2"], "window": [[1, 2], [1, 5]]}),
+        json!({"layouts": ["Layout1", "Layout2"], "window": [[1, 2], [3, 4], [5, 6]]}),
     ] {
         assert!(s.execute("plot", &p).is_err(), "invalid explicit window should error: {p}");
     }
