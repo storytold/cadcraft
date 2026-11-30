@@ -3,6 +3,7 @@
 //!
 //! Its own test binary, like `plotters.rs`: the folder is process-wide and must be the in-memory
 //! one before any session reads the real settings folder. Each test uses its own table names.
+//! The folder here treats names as macOS and Windows disks do: `a.json` and `A.json` are one file.
 
 #[path = "support/temp_dir.rs"]
 mod temp_dir;
@@ -13,8 +14,37 @@ use cadcraft_engine::cmd::plotstyle_folder::{PlotStyleStore, set_plot_style_stor
 use serde_json::{Value, json};
 use temp_dir::TempDir;
 
+static FILES: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// A folder in memory whose names ignore case, as on a default macOS or Windows disk: writing
+/// `a.json` over an existing `A.json` replaces that file and keeps its spelling.
+fn folder() -> PlotStyleStore {
+    fn files() -> std::sync::MutexGuard<'static, Vec<(String, String)>> {
+        FILES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    PlotStyleStore {
+        location: || None,
+        list: || Ok(files().iter().map(|(n, _)| n.clone()).collect()),
+        read: |n| files().iter().find(|(f, _)| f.eq_ignore_ascii_case(n)).map(|(_, t)| t.clone()).ok_or_else(|| format!("{n}: no such file")),
+        write: |n, t| {
+            let mut f = files();
+            match f.iter_mut().find(|(x, _)| x.eq_ignore_ascii_case(n)) {
+                Some(x) => x.1 = t.to_string(),
+                None => f.push((n.to_string(), t.to_string())),
+            }
+            Ok(())
+        },
+        delete: |n| {
+            let mut f = files();
+            let before = f.len();
+            f.retain(|(x, _)| !x.eq_ignore_ascii_case(n));
+            if f.len() == before { Err(format!("{n}: no such file")) } else { Ok(()) }
+        },
+    }
+}
+
 fn session() -> Session {
-    set_plot_style_store(PlotStyleStore::memory());
+    set_plot_style_store(folder());
     Session::new()
 }
 
@@ -112,7 +142,7 @@ fn delete_from_the_folder_leaves_the_drawings_copy() {
 #[test]
 fn reload_reads_files_added_outside_and_skips_bad_ones() {
     let mut s = session();
-    let store = PlotStyleStore::memory();
+    let store = folder();
     let named = PlotStyleTable::named("whatever", "", Vec::new());
     (store.write)("outside.json", &named.to_file_text()).unwrap();
     (store.write)("wrongkind.ctb.json", &named.to_file_text()).unwrap();
@@ -187,4 +217,43 @@ fn saving_puts_the_folder_tables_the_layouts_use_into_the_file() {
     let dir = TempDir::new("carried");
     s.execute("saveas", &json!({"path": dir.path_str("carried.dxf")})).unwrap();
     assert_eq!(source(&mut s, "carried.ctb").as_deref(), Some("drawing"), "the save took the table into the drawing");
+}
+
+#[test]
+fn renaming_a_folder_table_by_case_keeps_it() {
+    let mut s = session();
+    s.execute("stylesmanager", &json!({"action": "new", "name": "Office.ctb", "where": "folder", "from": "monochrome.ctb"})).unwrap();
+    s.execute("stylesmanager", &json!({"action": "rename", "name": "Office.ctb", "to": "office.ctb", "where": "folder"})).unwrap();
+    let names: Vec<String> = tables(&mut s).iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect();
+    assert!(names.iter().any(|n| n == "office.ctb"), "the table is still there, spelt the new way: {names:?}");
+    assert!(style_color(&s, "office.ctb", 1).is_some(), "with its styles");
+}
+
+#[test]
+fn a_file_named_without_its_kind_is_edited_and_deleted_in_place() {
+    let mut s = session();
+    (folder().write)("loose.json", &PlotStyleTable::named("whatever", "", Vec::new()).to_file_text()).unwrap();
+    s.execute("stylesmanager", &json!({"action": "reload"})).unwrap();
+    s.execute("stylesmanager", &json!({"action": "set", "name": "loose.stb", "where": "folder", "description": "edited"})).unwrap();
+    assert_eq!(cadcraft_doc::plot_style_folder_table("loose.stb").unwrap().description, "edited", "the edit is the table the folder holds");
+    s.execute("stylesmanager", &json!({"action": "delete", "name": "loose.stb", "where": "folder"})).unwrap();
+    assert!(source(&mut s, "loose.stb").is_none(), "no file holds it any more");
+}
+
+#[test]
+fn renaming_the_drawings_table_moves_model_with_it() {
+    let mut s = session();
+    s.execute("stylesmanager", &json!({"action": "new", "name": "modelold.ctb"})).unwrap();
+    s.execute("pagesetup", &json!({"layout": "Model", "plotStyleTable": "modelold.ctb"})).unwrap();
+    s.execute("stylesmanager", &json!({"action": "rename", "name": "modelold.ctb", "to": "modelnew"})).unwrap();
+    assert_eq!(model_table(&s), "modelnew.ctb");
+}
+
+#[test]
+fn a_pdf_of_model_alone_remembers_its_table_from_a_layout_tab() {
+    let mut s = with_io();
+    s.execute("stylesmanager", &json!({"action": "new", "name": "frompaper.ctb", "where": "folder"})).unwrap();
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    s.execute("plot", &json!({"layouts": ["Model"], "plotStyleTable": "frompaper.ctb"})).unwrap();
+    assert_eq!(model_table(&s), "frompaper.ctb", "Model is the sheet plotted");
 }

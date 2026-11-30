@@ -1072,7 +1072,11 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     if let Some(table) = str_param(p, "plotStyleTable")
         && (p.get("path").is_some() || !is_image)
     {
-        let model = matches!(space, Space::Model) && sheets.as_deref().is_none_or(|n| matches!(n, [only] if only.eq_ignore_ascii_case("model")));
+        // Model is the sheet plotted when `layouts` names it alone, whatever tab is showing.
+        let model = match sheets.as_deref() {
+            Some(names) => matches!(names, [only] if only.eq_ignore_ascii_case("model")),
+            None => matches!(space, Space::Model),
+        };
         let d = s.doc_mut()?;
         let changed = if model { plotstyle::set_model_table(d, table) } else { plotstyle::keep_folder_copy(d, table) };
         if changed {

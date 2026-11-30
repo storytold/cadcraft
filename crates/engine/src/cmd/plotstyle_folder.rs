@@ -35,6 +35,9 @@ static STORE: OnceLock<PlotStyleStore> = OnceLock::new();
 static MEMORY: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 /// Files skipped by the last read, with the reason.
 static WARNINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Which file holds each table the last read found: (table name, file name). A file need not be
+/// named after its table (`studio.json` holds `studio.ctb`), and edits go back to that file.
+static SOURCES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 static READ_ONCE: OnceLock<()> = OnceLock::new();
 /// Held through a whole read, so a read that started before a change can't hand `cadcraft_doc`
 /// its older list after the read that follows the change.
@@ -112,11 +115,8 @@ impl PlotStyleStore {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
                     Err(e) => return Err(e.to_string()),
                 };
-                Ok(rd
-                    .filter_map(|e| e.ok()?.file_name().into_string().ok())
-                    .filter(|n| n.ends_with(FILE_EXT) && !n.starts_with('.'))
-                    .take(MAX_FILES)
-                    .collect())
+                // All of them: `reload` keeps the first [`MAX_FILES`] in name order and says so.
+                Ok(rd.filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| n.ends_with(FILE_EXT) && !n.starts_with('.')).collect())
             },
             read: |n| {
                 let p = file(n)?;
@@ -190,15 +190,22 @@ pub fn reload() -> Vec<PlotStyleTable> {
     let st = store();
     let mut warn = Vec::new();
     let mut tables: Vec<PlotStyleTable> = Vec::new();
+    let mut sources = Vec::new();
     match (st.list)() {
         Ok(mut files) => {
             files.sort();
+            if files.len() > MAX_FILES {
+                warn.push(format!("only the first {MAX_FILES} files by name are read; {} more were left out", files.len() - MAX_FILES));
+            }
             for f in files.iter().take(MAX_FILES) {
                 match (st.read)(f).and_then(|text| table_from_file(f, &text)) {
                     Ok(t) if tables.iter().any(|x| x.name.eq_ignore_ascii_case(&t.name)) => {
                         warn.push(format!("{f}: another file already holds `{}`", t.name));
                     }
-                    Ok(t) => tables.push(t),
+                    Ok(t) => {
+                        sources.push((t.name.clone(), f.clone()));
+                        tables.push(t);
+                    }
                     Err(e) => warn.push(format!("{f}: {e}")),
                 }
             }
@@ -208,6 +215,9 @@ pub fn reload() -> Vec<PlotStyleTable> {
     tables.sort_by_key(|t| t.name.to_lowercase());
     if let Ok(mut w) = WARNINGS.lock() {
         *w = warn;
+    }
+    if let Ok(mut x) = SOURCES.lock() {
+        *x = sources;
     }
     cadcraft_doc::set_plot_style_folder(tables.clone());
     let _ = READ_ONCE.set(());
@@ -221,31 +231,57 @@ pub fn read_once() {
     }
 }
 
-/// Write `t` to the folder (replacing the file that holds a table of the same name) and read the
-/// folder again.
+/// The file that holds table `name`: the one the last read found it in, else one named after it
+/// in any case.
+fn held_by(st: &PlotStyleStore, name: &str) -> Option<String> {
+    let known = SOURCES.lock().ok().and_then(|x| x.iter().find(|(t, _)| t.eq_ignore_ascii_case(name)).map(|(_, f)| f.clone()));
+    known.or_else(|| {
+        let file = file_name(name);
+        (st.list)().unwrap_or_default().into_iter().find(|f| f.eq_ignore_ascii_case(&file))
+    })
+}
+
+/// Write `t` to the folder and read it again. The file that held a table of the same name (under
+/// another file name, or another case of it) is replaced, not doubled.
 pub fn write(t: &PlotStyleTable) -> std::result::Result<(), String> {
     if !valid_table_name(&t.name) {
         return Err(format!("`{}` can't be a file name in the plot style folder (no / \\ : < > \" | ? * or leading dot)", t.name));
     }
     let st = store();
     let file = file_name(&t.name);
-    // A file that holds the table under another case of its name is replaced, not doubled.
-    let old = (st.list)().unwrap_or_default().into_iter().find(|f| f.eq_ignore_ascii_case(&file) && *f != file);
-    (st.write)(&file, &t.to_file_text())?;
-    if let Some(old) = old {
-        let _ = (st.delete)(&old);
-    }
+    let text = t.to_file_text();
+    let old = held_by(&st, &t.name).filter(|f| *f != file);
+    (st.write)(&file, &text)?;
+    let result = match old {
+        None => Ok(()),
+        Some(old) => {
+            let files = (st.list)().unwrap_or_default();
+            if files.contains(&old) && files.contains(&file) {
+                // Two files: the old one would still win the next read.
+                (st.delete)(&old).map_err(|e| format!("{file} was written, but {old} still holds the old `{}`: {e}", t.name))
+            } else {
+                // One file under two spellings (a disk that ignores case): the write went to the
+                // old file. Remove it and write again, so the file takes the new spelling; if
+                // that fails, put the table back under the old one.
+                (st.delete)(&old).and_then(|()| match (st.write)(&file, &text) {
+                    Ok(()) => Ok(()),
+                    Err(e) => {
+                        let _ = (st.write)(&old, &text);
+                        Err(e)
+                    }
+                })
+            }
+        }
+    };
     reload();
-    Ok(())
+    result
 }
 
 /// Remove table `name` from the folder and read it again.
 pub fn delete(name: &str) -> std::result::Result<(), String> {
     let st = store();
-    let file = file_name(name.trim());
-    let found =
-        (st.list)()?.into_iter().find(|f| f.eq_ignore_ascii_case(&file)).ok_or_else(|| format!("the plot style folder has no table `{name}`"))?;
-    (st.delete)(&found)?;
+    let found = held_by(&st, name.trim()).ok_or_else(|| format!("the plot style folder has no table `{name}`"))?;
+    let result = (st.delete)(&found);
     reload();
-    Ok(())
+    result
 }

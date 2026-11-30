@@ -73,8 +73,9 @@ Tables can also be kept as files on the computer, so every drawing can use them.
 - Each table is one file in the format below, named after the table plus `.json`:
   `studio.ctb.json` holds `studio.ctb`. The file name wins over the `name` inside, so renaming
   the file renames the table. A file without `.ctb`/`.stb` gets its kind's ending; a file whose
-  ending doesn't match its kind is skipped, as is any file we can't read. STYLESMANAGER `list`
-  reports the skipped files in `warnings`.
+  ending doesn't match its kind is skipped, as is any file we can't read. Saving a change to a
+  table moves it to the file named after it (`studio.json` becomes `studio.ctb.json`). The first
+  1000 files by name are read. STYLESMANAGER `list` reports the skipped files in `warnings`.
 - The folder is read when CADCraft starts and each time the Plot Style Manager opens.
 - A layout that chooses a folder table takes a copy of it into the drawing. From then on the
   drawing plots with its copy: editing, renaming or deleting the file doesn't change it, and the

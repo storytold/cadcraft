@@ -139,17 +139,19 @@ fn where_param(cmd: &str, p: &Value) -> Result<Option<Where>> {
     }
 }
 
-/// `name` with the ending a table of `t`'s kind needs (added when it has none).
+/// `name` with the ending a table of `t`'s kind needs (added when it has none), at most 255
+/// characters with it: the length every action that looks a table up reads (`table_name`).
 fn with_ending(cmd: &str, t: &PlotStyleTable, name: &str) -> Result<String> {
     let ext = if t.is_color_dependent() { ".ctb" } else { ".stb" };
     let lower = name.to_ascii_lowercase();
-    if lower.ends_with(ext) {
-        return Ok(name.to_string());
-    }
-    if lower.ends_with(".ctb") || lower.ends_with(".stb") {
+    if !lower.ends_with(ext) && (lower.ends_with(".ctb") || lower.ends_with(".stb")) {
         return Err(bad(cmd, format!("a {} table's name ends in {ext}", if ext == ".ctb" { "colour-dependent" } else { "named" })));
     }
-    Ok(format!("{name}{ext}"))
+    let full = if lower.ends_with(ext) { name.to_string() } else { format!("{name}{ext}") };
+    if full.chars().count() > 255 {
+        return Err(bad(cmd, "a plot style table's name is at most 255 characters, with its ending"));
+    }
+    Ok(full)
 }
 
 /// Write `t` to the plot style folder.
@@ -514,8 +516,8 @@ fn run_stylesmanager(s: &mut Session, p: &Value) -> Result<Value> {
     }
 }
 
-/// STYLESMANAGER rename: the folder's file, or the drawing's table and the layouts of this
-/// drawing that use it. Renaming the file leaves the drawings' copies as they are.
+/// STYLESMANAGER rename: the folder's file, or the drawing's table and the layouts (and Model)
+/// of this drawing that use it. Renaming the file leaves the drawings' copies as they are.
 fn run_rename(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let name = table_name(cmd, p)?;
     let to = str_param(p, "to").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "`to` (the new name) is required"))?;
@@ -527,7 +529,7 @@ fn run_rename(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     };
     let mut t = table_at(cmd, s.doc()?, &name, Some(place))?;
     let old = t.name.clone();
-    let to = with_ending(cmd, &t, &to.chars().take(255).collect::<String>())?;
+    let to = with_ending(cmd, &t, to)?;
     let same = to.eq_ignore_ascii_case(&old);
     let taken = match place {
         Where::Folder => in_folder(&to),
@@ -554,6 +556,9 @@ fn run_rename(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             for l in d.layouts.iter_mut().filter(|l| l.page.plot_style_table.trim().eq_ignore_ascii_case(&old)) {
                 l.page.plot_style_table = to.clone();
                 layouts += 1;
+            }
+            if let Some(m) = d.model_page.as_mut().filter(|m| m.plot_style_table.trim().eq_ignore_ascii_case(&old)) {
+                m.plot_style_table = to.clone();
             }
         }
     }

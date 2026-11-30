@@ -341,9 +341,12 @@ fn window(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         FOLDER => crate::tl!("folder"),
         _ => crate::tl!("built-in"),
     };
-    let mut description = temp::<(String, String)>(ctx, "pstyle_desc")
-        .filter(|(n, _)| n.eq_ignore_ascii_case(&sel))
-        .map(|(_, v)| v)
+    // The description being typed belongs to one entry: a drawing table and a folder table can
+    // share a name, so the draft is kept with both.
+    let (shown_sel, shown_place) = (sel.clone(), place);
+    let mut description = temp::<(String, String, String)>(ctx, "pstyle_desc")
+        .filter(|(n, w, _)| n.eq_ignore_ascii_case(&sel) && *w == place)
+        .map(|(_, _, v)| v)
         .unwrap_or_else(|| table.as_ref().map(|x| x.description.clone()).unwrap_or_default());
     let busy = !matches!(temp::<Pop>(ctx, POP).unwrap_or_default(), Pop::None);
     let linetypes: Vec<String> =
@@ -547,7 +550,13 @@ fn window(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
             ui.label(RichText::new(crate::tf!("Skipped: {why}", why = w.as_str())).color(t.text_faint));
         }
     });
-    set_temp(ctx, "pstyle_desc", (sel.clone(), description));
+    // A draft typed for the entry shown this frame stays with that entry; another one chosen
+    // now starts from its own table's description next frame.
+    if sel == shown_sel && place == shown_place {
+        set_temp(ctx, "pstyle_desc", (sel.clone(), place.to_string(), description));
+    } else {
+        ctx.data_mut(|d| d.remove_temp::<(String, String, String)>(egui::Id::unique("pstyle_desc")));
+    }
     set_temp(ctx, "pstyle_sel", sel);
     set_temp(ctx, "pstyle_where", place.to_string());
     // The grid's and the description's edits work on the selected entry's place.
