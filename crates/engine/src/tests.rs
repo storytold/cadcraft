@@ -598,6 +598,15 @@ fn hot_grip_scale_scales_heights_and_thickness() {
     let mut s = Session::new();
     let r = s.execute("text", &json!({"at": [10, 0], "height": 2.0, "text": "H"})).unwrap();
     let h = cadcraft_doc::Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    let h2 = s
+        .doc_mut()
+        .unwrap()
+        .add(
+            &cadcraft_doc::Space::Model,
+            cadcraft_doc::Common::default(),
+            EntityKind::Line(cadcraft_doc::Line { a: cadcraft_geom::Vec3::new(10.0, 0.0, 5.0), b: cadcraft_geom::Vec3::new(15.0, 0.0, 8.0) }),
+        )
+        .unwrap();
     s.doc_mut()
         .unwrap()
         .modify_entity(h, |e| {
@@ -607,7 +616,7 @@ fn hot_grip_scale_scales_heights_and_thickness() {
             }
         })
         .unwrap();
-    s.set_selection(vec![h]);
+    s.set_selection(vec![h, h2]);
     s.start_grip_edit(&[(h, 0)]).unwrap();
     // STRETCH -> MOVE -> ROTATE -> SCALE
     for _ in 0..3 {
@@ -620,7 +629,22 @@ fn hot_grip_scale_scales_heights_and_thickness() {
     assert_eq!(e.common.thickness, 6.0);
     let EntityKind::Text(t) = &e.kind else { panic!("expected text") };
     assert_eq!(t.height, 4.0);
-    assert_eq!(t.insert.z, 10.0);
+    // Selected grip is the SCALE base point and must remain stationary in all three coordinates.
+    assert!((t.insert.x - 10.0).abs() < 1e-9);
+    assert!(t.insert.y.abs() < 1e-9);
+    assert!((t.insert.z - 5.0).abs() < 1e-9);
+
+    let EntityKind::Line(l) = &s.doc().unwrap().entity(h2).unwrap().kind else { panic!("expected line") };
+    assert!((l.a.x - 10.0).abs() < 1e-9 && l.a.y.abs() < 1e-9 && (l.a.z - 5.0).abs() < 1e-9);
+    assert!((l.b.x - 20.0).abs() < 1e-9 && l.b.y.abs() < 1e-9 && (l.b.z - 11.0).abs() < 1e-9);
+
+    // JSON `grip.scale` using `index` also keeps the selected grip stationary in 3D.
+    s.execute("grip.scale", &json!({"handles": [h.hex()], "index": 0, "factor": 0.5})).unwrap();
+    let e = s.doc().unwrap().entity(h).unwrap();
+    assert_eq!(e.common.thickness, 3.0);
+    let EntityKind::Text(t) = &e.kind else { panic!("expected text") };
+    assert_eq!(t.height, 2.0);
+    assert!((t.insert.x - 10.0).abs() < 1e-9 && t.insert.y.abs() < 1e-9 && (t.insert.z - 5.0).abs() < 1e-9);
 }
 
 #[test]
