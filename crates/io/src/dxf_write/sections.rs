@@ -1223,8 +1223,10 @@ pub(super) fn tags_kept_for(
     let mut cx = Ctx { paper_views: paper_views(d), target, frozen_341, modern_table_values: !bridge && version >= Version::R2007, ..Ctx::default() };
     cx.block_records = user_blocks.iter().map(|(n, h, _)| (n.to_ascii_uppercase(), h.clone())).collect();
     let all_spaces: Vec<&EntityStore> = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).collect();
-    // Annotation scale contexts (from AutoCAD 2008, the 2007 format).
-    let contexts = target >= Version::R2007;
+    // Annotation scale contexts (from AutoCAD 2008, the 2007 format). Not through the DWG bridge
+    // yet, which doesn't convert them (storytold/craft-libs#2005): a DWG keeps CADCraft's own
+    // record of the scales instead, as an older format does.
+    let contexts = target >= Version::R2007 && !bridge;
     let (mut dim_defs, anno_dim_blocks) = dimension_block_definitions(d, &all_spaces, (&dim_plan, contexts), &mut w, &mut cx);
     // Every entity, including block contents (for arrows, tables and overrides).
     let every: Vec<&Entity> = all_spaces
