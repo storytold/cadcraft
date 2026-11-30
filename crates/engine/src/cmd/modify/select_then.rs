@@ -20,6 +20,18 @@ pub(super) enum Op {
     Join,
 }
 
+/// COPY's Array option: asking how many items, then where the second one goes (or, with Fit, the
+/// last one).
+#[derive(Clone, Copy, PartialEq)]
+enum CopyArray {
+    Off,
+    Count,
+    Items { n: u16, fit: bool },
+}
+
+/// The most items COPY's Array option makes, the original included, as in AutoCAD.
+const MAX_COPY_ITEMS: u16 = 32767;
+
 /// Select objects, then collect the points/values the operation needs.
 pub(super) struct SelectThen {
     op: Op,
@@ -27,16 +39,20 @@ pub(super) struct SelectThen {
     objs: Vec<Handle>,
     pts: Vec<Vec2>,
     reference: bool,
-    /// ROTATE Reference: the reference angle (radians), once known. Its first point, and the
-    /// first of the two new-angle points, are kept in `ref_from`.
+    /// ROTATE Reference: the reference angle (radians), once known.
     ref_angle: Option<f64>,
-    /// ROTATE Reference: the new angle is given by two points (the `Points` option).
+    /// ROTATE/SCALE Reference: the new angle/length is given by two points (the `Points` option).
     ref_points: bool,
-    /// SCALE Reference: first point of a reference length given by two points.
+    /// ROTATE/SCALE Reference: first point of a reference or `Points` pair given by two points.
     ref_from: Option<Vec2>,
     /// SCALE Reference: the reference length, once known.
     ref_len: Option<f64>,
     copy_mode: bool,
+    /// COPY: one copy and done (COPYMODE 1, until the Multiple option), else copies until Exit.
+    copy_single: bool,
+    /// COPY: the objects each placement made, so Undo takes back the last one.
+    copies: Vec<Vec<Handle>>,
+    copy_array: CopyArray,
     ask_erase: bool,
     /// JOIN of a single arc or elliptical arc: the prompt asks for arcs to join to it, or cLose.
     join_source: Option<Handle>,
@@ -57,6 +73,9 @@ impl SelectThen {
             ref_from: None,
             ref_len: None,
             copy_mode: false,
+            copy_single: false,
+            copies: Vec::new(),
+            copy_array: CopyArray::Off,
             ask_erase: false,
             join_source: None,
             ask_circle: false,
@@ -85,6 +104,109 @@ impl SelectThen {
             }
             _ => Ok(Step::Continue),
         }
+    }
+
+    /// COPY's prompt once the base point is known, as AutoCAD 2024 asks it.
+    fn copy_prompt(&self, base: Option<Vec2>) -> Prompt {
+        match self.copy_array {
+            CopyArray::Count => Prompt::new("Enter number of items to array", Accept::NUMBER),
+            CopyArray::Items { fit: false, .. } => Prompt::new("Specify second point", Accept::POINT).kw(&["Fit"]).base_opt(base),
+            CopyArray::Items { fit: true, .. } => Prompt::new("Specify second point", Accept::POINT).kw(&["Array"]).base_opt(base),
+            CopyArray::Off if self.copies.is_empty() => {
+                Prompt::new("Specify second point", Accept::POINT).kw(&["Array"]).default("use first point as displacement").base_opt(base)
+            }
+            CopyArray::Off => Prompt::new("Specify second point", Accept::POINT).kw(&["Array", "Exit", "Undo"]).default("Exit").base_opt(base),
+        }
+    }
+
+    /// COPY once the base point is known (AutoCAD 2024, measured): a point places a copy; Enter
+    /// at the first prompt copies by the base point taken as a displacement, and after a copy
+    /// ends the command; Array asks for a number of items, the original included, then puts
+    /// them a second point apart (or, with Fit, spread up to it, Enter keeping them at the
+    /// base); Undo takes back the last placement. One placement ends a single-copy COPY.
+    fn copy_input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        let Some(base) = self.pts.first().copied() else { return Ok(Step::Continue) };
+        let placed = match (self.copy_array, i) {
+            (CopyArray::Count, Input::Enter) => return self.copy_done(s),
+            (CopyArray::Count, i) => {
+                // A whole number as typed, from 2 to 32767 whatever the selection: AutoCAD 2024 takes
+                // +3 and 03 here, refuses 4.0, 1e1, 8/2, 1', 3", 50002 and a point, and doesn't
+                // apply MAXARRAY (with MAXARRAY 100000, four lines and 26000 items made 104000
+                // lines; measured).
+                let n = match i {
+                    Input::Text(t) => t.trim().parse::<u16>().ok().filter(|v| (2..=MAX_COPY_ITEMS).contains(v)),
+                    _ => None,
+                }
+                .ok_or_else(|| EngineError::Other(format!("Requires an integer between 2 and {MAX_COPY_ITEMS}.")))?;
+                // Not AutoCAD's: the copies (items after the first, times the objects) stay within
+                // ARRAY's own limit, whatever MAXARRAY says, so a large selection can't run out of
+                // memory.
+                let copies = u64::from(n - 1).saturating_mul(u64::try_from(self.objs.len()).unwrap_or(u64::MAX));
+                if copies > cadcraft_doc::MAX_ARRAY_ITEMS {
+                    return Err(EngineError::Other(format!(
+                        "The array would create {copies} objects; the limit is {}. Use fewer items or select fewer objects.",
+                        cadcraft_doc::MAX_ARRAY_ITEMS
+                    )));
+                }
+                self.copy_array = CopyArray::Items { n, fit: false };
+                return Ok(Step::Continue);
+            }
+            (CopyArray::Items { n, fit }, Input::Keyword(kw)) if kw == if fit { "Array" } else { "Fit" } => {
+                self.copy_array = CopyArray::Items { n, fit: !fit };
+                return Ok(Step::Continue);
+            }
+            (CopyArray::Items { n, fit }, i @ (Input::Point(_) | Input::Enter)) => {
+                let p = if let Input::Point(p) = i { p } else { base };
+                let step = if fit { (p - base) * (1.0 / f64::from(n - 1)) } else { p - base };
+                self.copy_array = CopyArray::Off;
+                let mut made = Vec::new();
+                for k in 1..n {
+                    match transform_entities(s, &self.objs, &Mat3::translate(step * f64::from(k)), true) {
+                        Ok(hs) => made.extend(hs),
+                        Err(e) => {
+                            // The items made so far are a placement Undo takes back.
+                            self.copies.push(made);
+                            return Err(e);
+                        }
+                    }
+                }
+                made
+            }
+            (CopyArray::Off, Input::Keyword(kw)) if kw == "Array" => {
+                self.copy_array = CopyArray::Count;
+                return Ok(Step::Continue);
+            }
+            (CopyArray::Off, Input::Keyword(kw)) if kw == "Undo" => {
+                if let Some(last) = self.copies.pop() {
+                    let d = s.doc_mut()?;
+                    for h in last {
+                        d.remove_entity(h);
+                    }
+                    if self.copies.is_empty() {
+                        s.echo("Command has been completely undone.");
+                    }
+                }
+                return Ok(Step::Continue);
+            }
+            (CopyArray::Off, Input::Keyword(kw)) if kw == "Exit" => return self.copy_done(s),
+            (CopyArray::Off, Input::Enter) if !self.copies.is_empty() => return self.copy_done(s),
+            (CopyArray::Off, Input::Enter) => {
+                transform_entities(s, &self.objs, &Mat3::translate(base), true)?;
+                return self.copy_done(s);
+            }
+            (CopyArray::Off, Input::Point(p)) => transform_entities(s, &self.objs, &Mat3::translate(p - base), true)?,
+            _ => return Ok(Step::Continue),
+        };
+        self.copies.push(placed);
+        if self.copy_single {
+            return self.copy_done(s);
+        }
+        Ok(Step::Continue)
+    }
+
+    fn copy_done(&mut self, s: &mut Session) -> Result<Step> {
+        s.set_selection(Vec::new());
+        Ok(Step::Done)
     }
 
     /// JOIN the selected objects and report what they became. Arcs that make a circle ask first,
@@ -142,34 +264,71 @@ impl SelectThen {
         }
     }
 
-    /// SCALE Reference: reference length (typed, or two points), then new length (typed, or a
-    /// point measured from the base point). The scale factor is new length / reference length.
+    /// SCALE Reference: reference length (typed, or two points), then new length (typed, a point
+    /// measured from the base point, or two points after `Points`). The scale factor is new length /
+    /// reference length.
     fn scale_reference(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         let Some(base) = self.pts.first().copied() else { return Ok(Step::Done) };
-        match (self.ref_len, self.ref_from, i) {
-            (None, None, Input::Point(p)) => {
+        if matches!(&i, Input::Keyword(k) if k == "Copy") {
+            self.copy_mode = true;
+            s.echo("Scaling a copy of the selected objects.");
+            return Ok(Step::Continue);
+        }
+        let Some(r) = self.ref_len else {
+            match (self.ref_from, i) {
+                (None, Input::Point(p)) => self.ref_from = Some(p),
+                (None, Input::Text(t)) => self.ref_len = Some(require_length(number(&t))?),
+                (None, Input::Enter) => self.ref_len = Some(1.0),
+                (Some(a), Input::Point(p)) => {
+                    self.ref_len = Some(require_length(Some(a.dist(p)))?);
+                    self.ref_from = None;
+                }
+                (_, Input::Enter) => return Ok(Step::Done),
+                _ => {}
+            }
+            return Ok(Step::Continue);
+        };
+        match (self.ref_points, self.ref_from, i) {
+            (false, _, Input::Keyword(k)) if k == "Points" => {
+                self.ref_points = true;
+                self.ref_from = None;
+                Ok(Step::Continue)
+            }
+            (false, _, Input::Point(p)) => self.scale_by(s, base, base.dist(p) / r),
+            (false, _, Input::Text(t)) => {
+                let n = require_length(number(&t))?;
+                self.scale_by(s, base, n / r)
+            }
+            (true, None, Input::Point(p)) => {
                 self.ref_from = Some(p);
                 Ok(Step::Continue)
             }
-            (None, None, Input::Text(t)) => {
-                self.ref_len = Some(require_length(number(&t))?);
-                Ok(Step::Continue)
-            }
-            (None, None, Input::Enter) => {
-                self.ref_len = Some(1.0);
-                Ok(Step::Continue)
-            }
-            (None, Some(a), Input::Point(p)) => {
-                self.ref_len = Some(require_length(Some(a.dist(p)))?);
-                Ok(Step::Continue)
-            }
-            (Some(r), _, Input::Point(p)) => self.scale_by(s, base, base.dist(p) / r),
-            (Some(r), _, Input::Text(t)) => {
-                let n = require_length(number(&t))?;
+            (true, Some(a), Input::Point(p)) => {
+                let n = require_length(Some(a.dist(p)))?;
                 self.scale_by(s, base, n / r)
             }
             (_, _, Input::Enter) => Ok(Step::Done),
             _ => Ok(Step::Continue),
+        }
+    }
+
+    /// The prompt while SCALE Reference collects its lengths.
+    fn scale_reference_prompt(&self) -> Prompt {
+        let base = self.pts.first().copied();
+        match (self.ref_len, self.ref_points, self.ref_from) {
+            (None, _, None) => Prompt::new("Specify reference length", Accept::POINT_OR_NUMBER).kw(&["Copy"]).default("1"),
+            (None, _, Some(p)) | (Some(_), true, Some(p)) => Prompt::new("Specify second point", Accept::POINT).base(p),
+            (Some(_), false, _) => Prompt::new("Specify new length", Accept::POINT_OR_NUMBER).kw(&["Points", "Copy"]).base_opt(base).distance(),
+            (Some(_), true, None) => Prompt::new("Specify first point", Accept::POINT),
+        }
+    }
+
+    /// Live factor and rubber-band anchor while SCALE Reference previews with the cursor at `c`.
+    fn scale_reference_factor(&self, base: Vec2, c: Vec2) -> Option<(f64, Vec2)> {
+        match (self.ref_len, self.ref_points, self.ref_from) {
+            (Some(r), false, _) => positive_length(Some(base.dist(c) / r)).map(|f| (f, base)),
+            (Some(r), true, Some(a)) => positive_length(Some(a.dist(c) / r)).map(|f| (f, a)),
+            _ => None,
         }
     }
 
@@ -334,11 +493,7 @@ impl Interactive for SelectThen {
         let k = self.pts.len();
         let base = self.pts.first().copied();
         if self.op == Op::Scale && self.reference {
-            return match (self.ref_len, self.ref_from) {
-                (Some(_), _) => Prompt::new("Specify new length", Accept::POINT_OR_NUMBER).base_opt(base),
-                (None, Some(p)) => Prompt::new("Specify second point", Accept::POINT).base(p),
-                (None, None) => Prompt::new("Specify reference length", Accept::POINT_OR_NUMBER).default("1"),
-            };
+            return self.scale_reference_prompt();
         }
         if self.op == Op::Rotate && self.reference {
             return self.rotate_reference_prompt();
@@ -346,7 +501,7 @@ impl Interactive for SelectThen {
         match (self.op, k) {
             (Op::Move | Op::Copy, 0) => Prompt::new("Specify base point", Accept::POINT).kw(&["Displacement"]),
             (Op::Move, _) => Prompt::new("Specify second point or <use first point as displacement>", Accept::POINT).base_opt(base),
-            (Op::Copy, _) => Prompt::new("Specify second point", Accept::POINT).kw(&["Array", "Exit", "Undo"]).base_opt(base),
+            (Op::Copy, _) => self.copy_prompt(base),
             (Op::Rotate | Op::Scale, 0) => Prompt::new("Specify base point", Accept::POINT),
             // ROTATE and SCALE offer the angle/factor used last time.
             (Op::Rotate, _) => {
@@ -414,10 +569,6 @@ impl Interactive for SelectThen {
                 self.reference = true;
                 Ok(Step::Continue)
             }
-            (Op::Copy, _, Input::Keyword(kw)) if kw == "Exit" => {
-                s.set_selection(Vec::new());
-                Ok(Step::Done)
-            }
             (_, 0, Input::Point(p)) => {
                 self.pts.push(p);
                 Ok(Step::Continue)
@@ -434,15 +585,7 @@ impl Interactive for SelectThen {
                 s.set_selection(Vec::new());
                 Ok(Step::Done)
             }
-            (Op::Copy, _, Input::Point(p)) => {
-                let d = p - self.pts[0];
-                transform_entities(s, &self.objs, &Mat3::translate(d), true)?;
-                Ok(Step::Continue)
-            }
-            (Op::Copy, _, Input::Enter) => {
-                s.set_selection(Vec::new());
-                Ok(Step::Done)
-            }
+            (Op::Copy, _, i) => self.copy_input(s, i),
             (Op::Rotate, 1, inp @ (Input::Point(_) | Input::Text(_) | Input::Enter)) => {
                 let a = match inp {
                     Input::Point(p) => self.pts[0].angle_to(p),
@@ -494,16 +637,15 @@ impl Interactive for SelectThen {
             return Vec::new();
         }
         let Some(base) = self.pts.first().copied() else { return Vec::new() };
-        let m = match self.op {
-            Op::Move | Op::Copy => Mat3::translate(c - base),
-            Op::Rotate => Mat3::rotate_about(base, base.angle_to(c)),
-            Op::Scale if !self.reference => Mat3::scale_about(base, base.dist(c).max(1e-9)),
-            Op::Scale => match self.ref_len.and_then(|r| positive_length(Some(base.dist(c) / r))) {
-                Some(f) => Mat3::scale_about(base, f),
-                None if self.ref_len.is_some() => return Vec::new(),
+        let (m, rubber_from) = match self.op {
+            Op::Move | Op::Copy => (Mat3::translate(c - base), base),
+            Op::Rotate => (Mat3::rotate_about(base, base.angle_to(c)), base),
+            Op::Scale if !self.reference => (Mat3::scale_about(base, base.dist(c).max(1e-9)), base),
+            Op::Scale => match self.scale_reference_factor(base, c) {
+                Some((f, from)) => (Mat3::scale_about(base, f), from),
                 None => return self.ref_from.map(|a| vec![line(a, c)]).unwrap_or_default(),
             },
-            Op::Mirror if !self.ask_erase => Mat3::mirror(base, c),
+            Op::Mirror if !self.ask_erase => (Mat3::mirror(base, c), base),
             _ => return Vec::new(),
         };
         let Ok(d) = s.doc() else { return Vec::new() };
@@ -522,7 +664,7 @@ impl Interactive for SelectThen {
                 k
             })
             .collect();
-        out.push(line(base, c));
+        out.push(line(rubber_from, c));
         out
     }
     /// Separate shared GPU transforms from objects that need an individual MIRROR preview.
@@ -531,15 +673,18 @@ impl Interactive for SelectThen {
             return None;
         }
         let base = self.pts.first().copied()?;
-        let matrix = match self.op {
-            Op::Move | Op::Copy => Mat3::translate(c - base),
-            Op::Rotate => Mat3::rotate_about(base, base.angle_to(c)),
-            Op::Scale if !self.reference => Mat3::scale_about(base, base.dist(c).max(1e-9)),
-            Op::Scale => Mat3::scale_about(base, self.ref_len.and_then(|r| positive_length(Some(base.dist(c) / r)))?),
-            Op::Mirror if !self.ask_erase => Mat3::mirror(base, c),
+        let (matrix, rubber_from) = match self.op {
+            Op::Move | Op::Copy => (Mat3::translate(c - base), base),
+            Op::Rotate => (Mat3::rotate_about(base, base.angle_to(c)), base),
+            Op::Scale if !self.reference => (Mat3::scale_about(base, base.dist(c).max(1e-9)), base),
+            Op::Scale => {
+                let (f, from) = self.scale_reference_factor(base, c)?;
+                (Mat3::scale_about(base, f), from)
+            }
+            Op::Mirror if !self.ask_erase => (Mat3::mirror(base, c), base),
             _ => return None,
         };
-        let mut extra = vec![line(base, c)];
+        let mut extra = vec![line(rubber_from, c)];
         if self.op != Op::Mirror {
             return Some(crate::prompt::Drag { handles: self.objs.clone(), matrix, extra, clipboard: false });
         }
@@ -568,11 +713,13 @@ impl Interactive for SelectThen {
 pub(super) struct DisplaceM {
     inner: SelectThen,
     displacement: bool,
+    /// COPY's mOde option: asking Single or Multiple.
+    ask_mode: bool,
 }
 
 impl DisplaceM {
     pub(super) fn new(op: Op) -> Self {
-        DisplaceM { inner: SelectThen::new(op), displacement: false }
+        DisplaceM { inner: SelectThen::new(op), displacement: false, ask_mode: false }
     }
     /// At "Specify base point": objects selected, no point yet.
     fn at_base(&self) -> bool {
@@ -585,14 +732,26 @@ impl Interactive for DisplaceM {
         self.inner.name()
     }
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
+        self.inner.copy_single = self.inner.op == Op::Copy && s.settings.copymode;
         self.inner.begin(s)
     }
     fn prompt(&self, s: &Session) -> Prompt {
         if self.displacement {
             return Prompt::new("Specify displacement", Accept::POINT).default("0,0");
         }
+        if self.ask_mode {
+            let current = if s.settings.copymode { "Single" } else { "Multiple" };
+            return Prompt::new("Enter a copy mode option", crate::cmd::curves::KW).kw(&["Single", "Multiple"]).default(current);
+        }
         if self.at_base() {
-            return Prompt::new("Specify base point", Accept::POINT).kw(&["Displacement"]).default("Displacement");
+            // COPY: mOde sets COPYMODE; Multiple, offered while it is single, copies until Exit
+            // this once.
+            let kw: &[&str] = match self.inner.op {
+                Op::Copy if self.inner.copy_single => &["Displacement", "mOde", "Multiple"],
+                Op::Copy => &["Displacement", "mOde"],
+                _ => &["Displacement"],
+            };
+            return Prompt::new("Specify base point", Accept::POINT).kw(kw).default("Displacement");
         }
         self.inner.prompt(s)
     }
@@ -609,9 +768,33 @@ impl Interactive for DisplaceM {
             s.set_selection(Vec::new());
             return Ok(Step::Done);
         }
+        if self.ask_mode {
+            match &i {
+                Input::Keyword(k) if k == "Single" || k == "Multiple" => s.settings.copymode = k == "Single",
+                Input::Enter => {}
+                _ => return Ok(Step::Continue),
+            }
+            // The mode shown is the mode this COPY runs in, Enter keeping it.
+            self.inner.copy_single = s.settings.copymode;
+            self.ask_mode = false;
+            return Ok(Step::Continue);
+        }
         if self.at_base() && (matches!(&i, Input::Enter) || matches!(&i, Input::Keyword(k) if k == "Displacement")) {
             self.displacement = true;
             return Ok(Step::Continue);
+        }
+        if self.at_base() && self.inner.op == Op::Copy {
+            match &i {
+                Input::Keyword(k) if k == "mOde" => {
+                    self.ask_mode = true;
+                    return Ok(Step::Continue);
+                }
+                Input::Keyword(k) if k == "Multiple" => {
+                    self.inner.copy_single = false;
+                    return Ok(Step::Continue);
+                }
+                _ => {}
+            }
         }
         self.inner.input(s, i)
     }

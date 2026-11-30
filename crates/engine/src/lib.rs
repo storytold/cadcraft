@@ -19,6 +19,7 @@ pub mod blockedit;
 pub mod capped_read;
 pub mod cmd;
 pub mod doc_path;
+pub mod drawlock;
 pub mod file_access;
 mod finite;
 pub mod grip_dims;
@@ -378,6 +379,11 @@ impl Session {
     pub fn pixel_size(&self) -> f64 {
         let v = self.state().map(DocState::view).unwrap_or_default();
         v.height / self.viewport_px.1.max(1.0)
+    }
+
+    /// The running interactive command id, or `None` if the command line is idle.
+    pub fn active_command_id(&self) -> Option<&str> {
+        self.running.as_ref().map(|r| r.id.as_str())
     }
 
     /// Serializable summary for inspect/automation.
