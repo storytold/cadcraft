@@ -23,10 +23,10 @@ struct LpmState {
     renaming: Option<(String, String)>,
     /// (layer, buffer) while editing the description.
     describing: Option<(String, String)>,
-    /// The drawing, and its revision, when the window last drew unlocked.
+    /// The drawing, and its revision, that an open name or description editor was typed against.
     drawing: Option<(u64, u64)>,
-    /// A DCL form had the window locked on the last pass.
-    locked: bool,
+    /// A DCL form has had the window locked since that editor opened.
+    held: bool,
     sort_desc: bool,
     state_name: String,
     state_sel: Option<String>,
@@ -232,15 +232,16 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         *open = false;
         return;
     };
-    // Layers are known by name, so unfinished text must not outlive what the name meant: it goes
-    // when another drawing is shown, or when the drawing changed while a form had the window.
-    if st.drawing.is_some_and(|(uid, revision)| uid != dst.uid || (st.locked && revision != dst.revision)) {
-        (st.renaming, st.describing) = (None, None);
+    // Layers are known by name, so unfinished text must not outlive what the name meant. It goes
+    // when another drawing is shown. Once a form has held it, any change to the drawing drops it
+    // too, until the user finishes it: the routine may still be running after its form.
+    st.held = (st.held || modal) && (st.renaming.is_some() || st.describing.is_some());
+    if st.drawing.is_some_and(|(uid, revision)| uid != dst.uid || (st.held && revision != dst.revision)) {
+        (st.renaming, st.describing, st.held) = (None, None, false);
     }
-    if !modal {
+    if !st.held {
         st.drawing = Some((dst.uid, dst.revision));
     }
-    st.locked = modal;
     let d = &dst.doc;
     let cur = d.header.str("CLAYER", "0");
     let used = used_layers(d);
@@ -282,6 +283,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     let name = format!("Layer{n}");
                     actions.push(("layer.new", json!({ "name": name })));
                     st.renaming = Some((name.clone(), name.clone()));
+                    st.held = false;
                     st.selected = Some(name);
                 }
                 if icons::button(ui, Icon::Close, 24.0, "Delete Layer", false).clicked()
@@ -644,6 +646,7 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
             let r = ui.add_sized([200.0, 20.0], egui::Label::new(text).sense(Sense::click()).truncate());
             if r.on_hover_text(crate::tl!("Double-click to edit the description")).double_clicked() {
                 st.describing = Some((name.clone(), l.description.clone()));
+                st.held = false;
             }
         }
     }
@@ -719,6 +722,7 @@ fn layer_identity(
             }
             if r.double_clicked() && name != "0" && !name.eq_ignore_ascii_case("Defpoints") {
                 st.renaming = Some((name.clone(), name.clone()));
+                st.held = false;
             }
             r.context_menu(|ui| {
                 if ui.button(crate::tl!("Set Current")).clicked() {
@@ -727,6 +731,7 @@ fn layer_identity(
                 }
                 if ui.button(crate::tl!("Rename Layer")).clicked() {
                     st.renaming = Some((name.clone(), name.clone()));
+                    st.held = false;
                     ui.close();
                 }
                 if ui.button(crate::tl!("Delete Layer")).clicked() {
@@ -911,12 +916,23 @@ mod tests {
         let swap = r#"(command "-LAYER" "Rename" "Walls" "OldWalls" "New" "Walls" "")"#;
         // The last routine is still running after its form, so its end can't be what drops the text.
         let prompt = r#"(getpoint "Pick: ")"#;
-        for (tag, before, after) in [("swap-before", swap, ""), ("swap-after", "", swap), ("swap-then-prompt", swap, prompt)] {
+        // This one swaps only after the box has been unlocked again for some frames.
+        let later = format!("(repeat 1000000 (setq wait 1)) {swap} {prompt}");
+        let cases = [("swap-before", swap, ""), ("swap-after", "", swap), ("swap-then-prompt", swap, prompt), ("swap-later", "", later.as_str())];
+        for (tag, before, after) in cases {
             for renaming in [false, true] {
                 let mut h = typing_in_the_layer_window(renaming);
                 open_form(&mut h, &format!("{tag}-{renaming}"), before, after);
                 h.key_press(egui::Key::Escape);
                 h.run_steps(6);
+                // A long routine runs one slice each frame.
+                for _ in 0..40 {
+                    if !h.state().session.lisp_busy() {
+                        break;
+                    }
+                    h.step();
+                }
+                h.run_steps(2);
                 h.key_press(egui::Key::Enter);
                 h.run_steps(3);
                 let session = &h.state().session;
@@ -929,16 +945,25 @@ mod tests {
         }
     }
 
-    /// "New Layer" changes the drawing and then takes the new name. A change made with no form
-    /// open must not close that box.
+    /// "New Layer" changes the drawing and then takes the new name. That change must not close
+    /// the box, also when a form held the text that was open before it.
     #[test]
     fn new_layer_leaves_its_name_box_open() {
         use egui_kittest::kittest::Queryable as _;
-        let mut h = typing_in_the_layer_window(false);
-        h.get_by_label("New Layer").click();
-        h.run_steps(4);
-        assert!(h.state().session.state().unwrap().doc.layer("Layer1").is_some());
-        assert_eq!(held_text(&h.ctx, true).as_deref(), Some("Layer1"));
+        for held in [false, true] {
+            let mut h = typing_in_the_layer_window(false);
+            if held {
+                open_form(&mut h, "new-layer", "", "");
+                h.key_press(egui::Key::Escape);
+                h.run_steps(6);
+            }
+            h.get_by_label("New Layer").click();
+            h.run_steps(4);
+            let doc = &h.state().session.state().unwrap().doc;
+            assert!(doc.layer("Layer1").is_some(), "held {held}");
+            assert_eq!(doc.layer("Walls").map(|l| l.description.as_str()), Some("Roof"), "held {held}: leaving the box applied it");
+            assert_eq!(held_text(&h.ctx, true).as_deref(), Some("Layer1"), "held {held}");
+        }
     }
 
     /// A description that was waiting behind a form must not follow the user into another drawing,
