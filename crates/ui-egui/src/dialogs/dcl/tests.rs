@@ -1959,3 +1959,63 @@ fn native_dialog_canvas_escape_closes_the_dropdown_with_nothing_focused() {
     h.run_steps(3);
     assert!(!h.state().session.dialog_active());
 }
+
+#[test]
+fn native_dialog_callback_enter_does_not_press_the_default_button() {
+    let scratch = Scratch::new();
+    let app = app_with_dialog(
+        &scratch,
+        r#"(new_dialog "parts" id)
+           (action_tile "apply" "(setq typed (getstring \"Name: \"))")
+           (setq st (start_dialog))"#,
+    );
+    let mut h = harness_with_contents(app, 0.25, crate::canvas::show);
+    h.get_by_label("Apply").click();
+    h.run_steps(2);
+    assert!(h.state().session.prompt_text().contains("Name:"));
+    h.ctx.memory_mut(|memory| {
+        if let Some(id) = memory.focused() {
+            memory.surrender_focus(id);
+        }
+    });
+    h.event(egui::Event::Text("hello".into()));
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert_eq!(lisp(h.state(), "TYPED"), "\"hello\"");
+    assert!(h.state().session.dialog_active(), "the Enter that answers the prompt must not press OK");
+    assert_eq!(lisp(h.state(), "ST"), "nil");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(!h.state().session.dialog_active(), "a later Enter presses the default button");
+    assert_eq!(lisp(h.state(), "ST"), "1");
+}
+
+#[test]
+fn native_dialog_empty_enter_ending_getpoint_does_not_press_the_default_button() {
+    let scratch = Scratch::new();
+    let app = app_with_dialog(
+        &scratch,
+        r#"(new_dialog "parts" id)
+           (action_tile "apply" "(setq picked (getpoint \"Pick: \"))")
+           (setq st (start_dialog))"#,
+    );
+    let mut h = harness_with_contents(app, 0.25, crate::canvas::show);
+    h.get_by_label("Apply").click();
+    h.run_steps(2);
+    assert!(h.state().session.prompt_text().contains("Pick:"));
+    h.ctx.memory_mut(|memory| {
+        if let Some(id) = memory.focused() {
+            memory.surrender_focus(id);
+        }
+    });
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert_eq!(lisp(h.state(), "PICKED"), "nil");
+    assert!(h.state().session.dialog_active(), "the Enter that ends the point prompt must not press OK");
+    assert_eq!(lisp(h.state(), "ST"), "nil");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(!h.state().session.dialog_active(), "a later Enter presses the default button");
+    assert_eq!(lisp(h.state(), "ST"), "1");
+}

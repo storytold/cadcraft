@@ -24,8 +24,9 @@ struct DclState {
     focus: Option<String>,
     /// The tile with keyboard focus on the last drawn frame.
     focused: Option<Arc<str>>,
-    /// The form has not drawn yet: the key that opened it must not also press it.
-    first_frame: bool,
+    /// The form was waiting for a tile and drew on the previous pass. A key that ended a callback
+    /// wait must not also press the freshly waiting form.
+    armed: bool,
     select: HashSet<String>,
     highlight: Vec<String>,
     drafts: HashMap<Arc<str>, String>,
@@ -93,15 +94,21 @@ pub(super) fn dcl(app: &mut CadApp, ctx: &egui::Context) {
         previous
     } else {
         forget_editors(ctx, previous.editors);
-        DclState { dialog, first_frame: true, ..DclState::default() }
+        DclState { dialog, ..DclState::default() }
     };
+    let waiting = app.session.dialog_waiting_for_tile();
+    // Any pass where the form was not waiting (a callback ran or prompted) disarms it. The next
+    // pass may be waiting again, but only a drawn pass arms it for the key after that.
+    if !waiting {
+        state.armed = false;
+    }
     // Count every release, including releases during a callback wait. A widget
     // response summarizes the update, so only a lone release can establish a click.
     let releases =
         ctx.input(|input| input.raw.events.iter().filter(|event| matches!(event, egui::Event::PointerButton { pressed: false, .. })).count());
     state.pointer_releases = state.pointer_releases.saturating_add(u64::try_from(releases).unwrap_or(u64::MAX));
     let single_release = (releases == 1).then_some(state.pointer_releases);
-    if app.session.dialog_waiting_for_tile() {
+    if waiting {
         dcl_window(app, ctx, &mut state, single_release);
     }
     if app.session.dialog_id() == Some(dialog) {
@@ -196,7 +203,7 @@ fn dcl_window(app: &mut CadApp, ctx: &egui::Context, state: &mut DclState, singl
             }));
         }
         state.focused = input.focused.take();
-        state.first_frame = false;
+        state.armed = true;
         let corner = window.response.rect.min;
         state.position = Some((f64::from(corner.x) + f64::from(origin.x), f64::from(corner.y) + f64::from(origin.y)));
         state.pending.extend(input.edits.into_iter().chain(input.activations));
@@ -219,8 +226,8 @@ fn handle_keys(
     let key_escape = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
     let window_escape = crate::framework::take_window_cancel(ctx);
     if key_escape || window_escape {
-        // The first frame may carry the key that opened the form. Take it, do not act on it.
-        if state.first_frame {
+        // Take the key, but act only if the form was already waiting and drawn last pass.
+        if !state.armed {
             return;
         }
         if popup_open {
@@ -243,7 +250,7 @@ fn handle_keys(
     if popup_open || !ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
         return;
     }
-    if state.first_frame {
+    if !state.armed {
         return;
     }
     let focused = state.focused.as_ref().and_then(|key| find_control(&view.controls, key)).cloned();
