@@ -53,6 +53,10 @@ pub struct State {
     pub adding: Option<Adding>,
     /// Audit's verdict or why OK was refused (`true`: a problem).
     pub message: Option<(String, bool)>,
+    /// The tables of the other lookup actions shown since the dialog opened, as last edited: the
+    /// Action name list switches between them without losing what was typed, and OK writes every
+    /// one that changed.
+    drafts: std::collections::BTreeMap<i32, State>,
 }
 
 impl State {
@@ -121,6 +125,31 @@ impl State {
 
     fn removable(&self, j: usize) -> bool {
         j != self.inputs() && j < self.columns.len()
+    }
+
+    /// Show action `id`: the current table is kept as a draft, and `id`'s draft, if it has one,
+    /// comes back as it was left; otherwise its table is loaded from block `m`.
+    fn switch_to(&mut self, m: &DynamicBlock, id: i32) {
+        if id == self.action {
+            return;
+        }
+        let mut drafts = std::mem::take(&mut self.drafts);
+        let mut next = drafts.remove(&id).unwrap_or_else(|| State::load(m, id));
+        let mut current = std::mem::take(self);
+        (current.adding, current.message) = (None, None);
+        drafts.insert(current.action, current);
+        next.drafts = drafts;
+        *self = next;
+    }
+
+    /// The tables OK writes: each other action's draft that differs from block `m`'s table, then
+    /// the one shown (always, as before there were drafts).
+    fn to_write(&self, m: &DynamicBlock) -> Vec<&State> {
+        let saved = |st: &State| {
+            let s = State::load(m, st.action);
+            s.columns == st.columns && s.rows == st.rows
+        };
+        self.drafts.values().filter(|d| !saved(d)).chain(std::iter::once(self)).collect()
     }
 
     /// The `blookuptable` parameters writing this table.
@@ -279,7 +308,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         add_dialog(ctx, &mut st, &m);
     }
     if let Some(id) = switch {
-        st = State::load(&m, id);
+        st.switch_to(&m, id);
     }
     if audit {
         st.message = Some(match st.audit(&app.session.state().map(|s| s.doc.clone()).unwrap_or_default(), &block) {
@@ -288,9 +317,11 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         });
     }
     if ok {
-        match app.run("blookuptable", st.params()) {
-            Ok(_) => *open = false,
-            Err(e) => {
+        match write_tables(app, &st, &m, &block) {
+            Ok(()) => *open = false,
+            Err((action, e)) => {
+                // The table that was refused is shown with the reason.
+                st.switch_to(&m, action);
                 st.message = Some((e, true));
                 app.blookup = st;
                 return;
@@ -301,6 +332,21 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         *open = false;
     }
     app.blookup = st;
+}
+
+/// OK: write the changed tables of `st` (every edited action's, then the one shown). Each is
+/// audited first, so a table AutoCAD would refuse stops OK before anything is written; `Err`
+/// names its action and the reason.
+fn write_tables(app: &mut CadApp, st: &State, m: &DynamicBlock, block: &str) -> Result<(), (i32, String)> {
+    let tables = st.to_write(m);
+    let doc = app.session.state().map(|s| s.doc.clone()).unwrap_or_default();
+    for t in &tables {
+        t.audit(&doc, block).map_err(|e| (t.action, e))?;
+    }
+    for t in tables {
+        app.run("blookuptable", t.params()).map_err(|e| (t.action, e))?;
+    }
+    Ok(())
 }
 
 /// The grid's row height, header height and row-number column width.
@@ -686,6 +732,32 @@ mod tests {
         route(&mut app, "blookuptable", &Value::Null).unwrap().unwrap();
         assert_eq!(app.blookup.rows.len(), 2);
         assert!(app.blookup.columns[3].reverse);
+    }
+
+    #[test]
+    fn switching_actions_keeps_each_tables_edits_and_ok_writes_them_all() {
+        let mut app = editing();
+        let size = app.session.execute("baction", &json!({ "parameter": "Size" })).unwrap()["node"].as_i64().unwrap() as i32;
+        app.session.execute("bparameter", &json!({ "type": "lookup", "at": [-2, 9], "label": "Finish" })).unwrap();
+        let finish = app.session.execute("baction", &json!({ "parameter": "Finish" })).unwrap()["node"].as_i64().unwrap() as i32;
+        assert!(open(&mut app, size));
+        let m = dynamic_block(&app.session.state().unwrap().doc, "B").unwrap();
+        // A row typed into Size's table, then Finish shown and edited too.
+        app.blookup.rows = vec![vec!["Big".into()]];
+        app.blookup.switch_to(&m, finish);
+        assert!(app.blookup.rows.is_empty(), "Finish's own table");
+        app.blookup.rows = vec![vec!["Matt".into()]];
+        // Back to Size: its row is still there; and Finish's too, when it is shown again.
+        app.blookup.switch_to(&m, size);
+        assert_eq!(app.blookup.rows, [vec!["Big".to_string()]]);
+        app.blookup.switch_to(&m, finish);
+        assert_eq!(app.blookup.rows, [vec!["Matt".to_string()]]);
+        // OK writes both tables.
+        let st = app.blookup.clone();
+        write_tables(&mut app, &st, &m, "B").unwrap();
+        let rows = |app: &mut CadApp, action: i32| app.session.execute("blookuptable", &json!({ "action": action })).unwrap()["rows"].clone();
+        assert_eq!(rows(&mut app, size), json!([["Big"]]));
+        assert_eq!(rows(&mut app, finish), json!([["Matt"]]));
     }
 
     #[test]
