@@ -1,3 +1,6 @@
+#[path = "../support/temp_dir.rs"]
+mod temp_dir;
+
 mod angle_prompts;
 mod angle_settings;
 mod annotate_options;
@@ -11,6 +14,7 @@ mod attdef_command;
 mod attdisp_attsync;
 mod attedit_prompts;
 mod attrib_modes;
+mod attrib_names;
 mod attrib_props;
 mod attribute_tag_matching;
 mod attribute_tools;

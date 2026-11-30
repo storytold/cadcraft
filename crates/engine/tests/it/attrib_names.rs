@@ -11,10 +11,7 @@ use cadcraft_engine::doc::{Block, Common, Drawing, Entity, EntityKind, Handle, L
 use cadcraft_engine::lisp::value::to_text;
 use serde_json::json;
 
-#[path = "support/temp_dir.rs"]
-mod temp_dir;
-
-use temp_dir::TempDir;
+use crate::temp_dir::TempDir;
 
 fn session() -> Session {
     set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });
