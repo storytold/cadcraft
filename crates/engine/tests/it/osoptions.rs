@@ -121,12 +121,15 @@ fn typed_endpoint_override_uses_the_same_filter() {
     let p = points[0];
     s.cmdline("line").unwrap();
     s.cmdline("end").unwrap();
-    s.cmdline(&format!("{},{}", p.x, p.y)).unwrap();
-    assert!(s.prompt_text().contains("first point"));
-    assert!(s.log.last().unwrap().contains("No Endpoint"));
+    for rejected in [p, Vec2::new(50.0, 50.0)] {
+        s.cmdline(&format!("{},{}", rejected.x, rejected.y)).unwrap();
+        assert!(s.prompt_text().ends_with("Endpoint of:"));
+        assert!(s.log.last().unwrap().contains("No Endpoint"));
+    }
     set(&mut s, "OSOPTIONS", json!(3));
-    s.cmdline(&format!("{},{}", p.x, p.y)).unwrap();
+    s.cmdline(&format!("{},{}", p.x + 0.01, p.y)).unwrap();
     assert_eq!(s.current_prompt().unwrap().base, Some(p));
+    assert_eq!(s.snap_override(), None);
     s.cancel();
 }
 
@@ -161,6 +164,59 @@ fn imported_dimension_blocks_filter_extension_lines_but_keep_dimension_lines() {
         set(&mut s, "OSOPTIONS", json!(7));
     }
     assert_eq!(pick(&mut s, Vec2::new(10.0, 3.0), mode::END).unwrap().point, Vec2::new(10.0, 3.0));
+}
+
+#[test]
+fn imported_dimension_inside_a_transformed_insert_filters_only_its_extension_endpoints() {
+    let (mut s, h, points) = fixture();
+    let d = s.doc_mut().unwrap();
+    let mut entity = std::sync::Arc::unwrap_or_clone(d.model.remove(h).unwrap());
+    let EntityKind::Dimension(dm) = &mut entity.kind else { panic!("dimension fixture") };
+    let geometry = cadcraft_render::dimension_in(d, dm);
+    let offset = Vec3::new(4.0, 2.0, 0.0);
+    let mut dim_block = Block::new("DIMGEOM");
+    for line in &geometry.lines {
+        for pair in line.windows(2) {
+            let [a, b] = [pair[0], pair[1]].map(|p| Vec3::new(p.x, p.y, 0.0) - offset);
+            dim_block.entities.push(Entity { handle: d.new_handle(), common: Common::default(), kind: EntityKind::Line(Line { a, b }) });
+        }
+    }
+    dm.block = Some(dim_block.name.clone());
+    dm.insertion_point = offset;
+    d.blocks.insert(dim_block.name.clone(), std::sync::Arc::new(dim_block));
+
+    let mut part = Block::new("PART");
+    part.base = Vec3::new(2.0, 1.0, 0.0);
+    part.entities.push(entity);
+    // This ordinary line lies on the same axis as one of the extension lines.
+    let ordinary_end = Vec3::new(0.0, 5.0, 0.0);
+    part.entities.push(Entity {
+        handle: d.new_handle(),
+        common: Common::default(),
+        kind: EntityKind::Line(Line { a: ordinary_end, b: Vec3::new(0.0, 6.0, 0.0) }),
+    });
+    let insert =
+        Insert { block: part.name.clone(), insert: Vec3::new(80.0, 30.0, 0.0), scale: Vec3::new(2.0, 0.5, 1.0), rotation: 0.7, ..Insert::default() };
+    let transform = insert.transform(part.base.xy());
+    d.blocks.insert(part.name.clone(), std::sync::Arc::new(part));
+    d.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).unwrap();
+
+    for bits in [3, 7] {
+        set(&mut s, "OSOPTIONS", json!(bits));
+        for &p in &points {
+            let p = transform.apply(p);
+            let hit = pick(&mut s, p, mode::END);
+            if bits == 7 {
+                assert!(hit.is_none(), "nested extension endpoint at {p:?}: {hit:?}");
+            } else {
+                assert!(hit.is_some_and(|h| h.point.near(p, 1e-9)), "missing nested extension endpoint at {p:?}");
+            }
+        }
+        for p in [Vec2::new(10.0, 3.0), ordinary_end.xy()] {
+            let p = transform.apply(p);
+            assert!(pick(&mut s, p, mode::END).is_some_and(|h| h.point.near(p, 1e-9)), "missing visible endpoint at {p:?}");
+        }
+    }
 }
 
 /// Covers imported blocks containing a mix of extension and dimension segments in one entity.

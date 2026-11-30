@@ -72,9 +72,8 @@ fn nothing_to_snap_to_rejects_the_point() {
     let mut s = drawing();
     s.cmdline("line end 50,50").unwrap();
     assert!(s.log.iter().any(|l| l == "No Endpoint found for specified point."), "{:?}", s.log);
-    assert!(s.prompt_text().contains("Specify first point"), "{}", s.prompt_text());
+    assert!(s.prompt_text().ends_with("Endpoint of:"), "{}", s.prompt_text());
     // A picked point goes through the same override.
-    s.cmdline("end").unwrap();
     s.input(Input::Point(Vec2::new(10.04, 9.96))).unwrap();
     assert!(s.prompt_text().contains("Specify next point"), "{}", s.prompt_text());
     assert!(near(s.last_point, 10.0, 10.0));

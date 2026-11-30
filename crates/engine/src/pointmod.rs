@@ -349,6 +349,7 @@ impl Session {
                         Some(h) if self.point_mods.is_empty() => return self.input_snapped(h),
                         Some(h) => p = h.point,
                         None => {
+                            self.point_mods.push(Frame::Snap { mode });
                             self.echo(format!("No {} found for specified point.", snap_name(mode)));
                             return Ok(());
                         }
