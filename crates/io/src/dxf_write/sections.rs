@@ -451,6 +451,16 @@ fn plot_layout_flags(page: &PageSetup, standard: bool, model: bool) -> i64 {
     kept | if page.lineweights { 128 } else { 0 } | if page.center { 4 } else { 0 } | if page.show_plot_styles { 2 } else { 0 }
 }
 
+/// A LAYOUT object's own flags (group 70 after AcDbLayout; DXF Reference, LAYOUT: 1 is the
+/// layout's PSLTSCALE and 2 its LIMCHECK, each the value while it is current): the bits the file
+/// had, else the drawing's PSLTSCALE, which CADCraft draws every layout with, and LIMCHECK off, as
+/// CADCraft has no limits check. Other bits have no meaning in the Reference and are not written.
+fn layout_flags(d: &Drawing, kept: Option<i64>) -> i64 {
+    const PSLTSCALE: i64 = 1;
+    const LIMCHECK: i64 = 2;
+    kept.unwrap_or_else(|| if d.header.i64("PSLTSCALE", 1) != 0 { PSLTSCALE } else { 0 }) & (PSLTSCALE | LIMCHECK)
+}
+
 fn layout_obj(w: &mut W, context: LayoutWriteContext<'_>, data: LayoutWriteData<'_>) {
     let d = context.drawing;
     let layout_dict = context.dictionary;
@@ -675,7 +685,7 @@ fn write_layout_objects(w: &mut W, plan: &ObjectWritePlan<'_>) {
             name: "Model",
             tab: 0,
             block_record: ms_br,
-            flags: 1,
+            flags: layout_flags(d, d.model_layout_flags),
             page: d.model_page.as_ref().unwrap_or(&model_page),
             view: None,
             ucs: None,
@@ -693,7 +703,7 @@ fn write_layout_objects(w: &mut W, plan: &ObjectWritePlan<'_>) {
                 name: &l.name,
                 tab: i64::from(l.tab_order.max(1)),
                 block_record: brh,
-                flags: 1,
+                flags: layout_flags(d, l.flags),
                 page: &l.page,
                 view: l.view,
                 ucs: l.ucs.as_ref(),

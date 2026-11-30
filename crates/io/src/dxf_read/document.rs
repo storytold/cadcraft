@@ -278,13 +278,22 @@ pub(super) fn read_objects<'a>(tags: &'a [Tag], objs: &mut Objects<'a>, layout_o
         objs.add(&k, tg);
         if k == "LAYOUT" {
             // Fields after the AcDbLayout marker (AcDbPlotSettings also has a code 1).
-            let start = tg.iter().position(|x| x.code == 100 && x.str() == "AcDbLayout").unwrap_or(0);
+            let marker = tg.iter().position(|x| x.code == 100 && x.str() == "AcDbLayout");
+            let start = marker.unwrap_or(0);
             let tail = tg.get(start..).unwrap_or(&[]);
             let t = T(tail);
             // LAYOUT has two 330s: owner dict and the block record; take the last.
             let br = tg.iter().rfind(|x| x.code == 330).map(Tag::str).unwrap_or_default();
             let plot = T(tg.get(..start).unwrap_or(&[]));
-            layout_objs.push((t.s(1).unwrap_or_default(), t.i(71).unwrap_or(0) as u32, br.to_ascii_uppercase(), page_setup(&plot, tg), limits(&t)));
+            layout_objs.push((
+                t.s(1).unwrap_or_default(),
+                t.i(71).unwrap_or(0) as u32,
+                br.to_ascii_uppercase(),
+                page_setup(&plot, tg),
+                limits(&t),
+                // Its own flags only after the marker: without it, the first 70 is the plot flags.
+                marker.and_then(|_| t.i(70)),
+            ));
         }
     }
 }
@@ -302,12 +311,13 @@ fn limits(t: &T) -> Option<(Vec2, Vec2)> {
 pub(super) fn setup_layouts(d: &mut Drawing, layout_objs: &mut [LayoutDef], rx: &Rx) -> (HashMap<String, String>, String) {
     let mut paper_block_for: HashMap<String, String> = HashMap::new();
     layout_objs.sort_by_key(|l| l.1);
-    for (name, order, br, page, limits) in layout_objs.iter() {
+    for (name, order, br, page, limits, flags) in layout_objs.iter() {
         if name.eq_ignore_ascii_case("Model") {
             d.model_page = Some(page.clone());
+            d.model_layout_flags = *flags;
             continue;
         }
-        d.layouts.push(Layout { page: page.clone(), limits: *limits, ..Layout::new(name, *order) });
+        d.layouts.push(Layout { page: page.clone(), limits: *limits, flags: *flags, ..Layout::new(name, *order) });
         if let Some(bname) = rx.brs.get(br) {
             paper_block_for.insert(bname.to_ascii_uppercase(), name.clone());
         }
