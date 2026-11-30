@@ -561,7 +561,7 @@ fn window(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     if let Some(dir) = open_folder
         && let Some(Err(e)) = app.services.open_folder.as_ref().map(|open| open(&dir))
     {
-        app.set_status(crate::tf!("Can't open the plot styles folder: {why}", why = e.as_str()).to_string());
+        app.set_status(crate::tf!("Can't open the plot styles folder: {why}", why = e.to_string()).to_string());
     }
     action
 }
