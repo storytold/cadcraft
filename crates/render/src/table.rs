@@ -392,6 +392,28 @@ fn style_ink(c: Color, table: Ink) -> Ink {
     }
 }
 
+/// Resolve the [`cadcraft_fonts::MTextParams`] the renderer uses for a table cell's text style,
+/// alignment point, text height, attachment, and horizontal wrap width.
+pub fn table_text_mtext_params(d: &Drawing, style: &str, at: Vec2, height: f64, attach: u8, wrap_width: f64) -> cadcraft_fonts::MTextParams {
+    let ts = crate::text_style(d, style);
+    let font = crate::style_font(&ts);
+    cadcraft_fonts::MTextParams {
+        attach,
+        width: wrap_width,
+        font,
+        width_factor: ts.width_factor,
+        oblique: ts.oblique,
+        ..cadcraft_fonts::MTextParams::new(at, height)
+    }
+}
+
+/// Lay out a [`TableText`] with the exact resolved text style, font, width factor, and oblique
+/// angle used when drawing the table.
+pub fn layout_table_text(d: &Drawing, tx: &TableText) -> cadcraft_fonts::MTextLayout {
+    let mp = table_text_mtext_params(d, &tx.style, tx.at, tx.height, tx.attach, tx.wrap_width);
+    cadcraft_fonts::layout_mtext_with(&tx.text, &mp)
+}
+
 /// Draw a table into the display list.
 pub(crate) fn draw(b: &mut Builder, ctx: &Ctx, t: &Table, rgb: Ink, lw: f32) {
     let g = table_geometry(ctx.d, t);
@@ -413,19 +435,9 @@ pub(crate) fn draw(b: &mut Builder, ctx: &Ctx, t: &Table, rgb: Ink, lw: f32) {
         return;
     }
     for tx in &g.texts {
-        let ts = crate::text_style(ctx.d, &tx.style);
-        let font = crate::style_font(&ts);
         // Cell content is MTEXT (`\P`, `{\Q15;…}`, `\F…;`): laid out as such, at the cell's
         // alignment point (its numbering is MTEXT's attachment).
-        let mp = cadcraft_fonts::MTextParams {
-            attach: tx.attach,
-            width: tx.wrap_width,
-            font,
-            width_factor: ts.width_factor,
-            oblique: ts.oblique,
-            ..cadcraft_fonts::MTextParams::new(tx.at, tx.height)
-        };
-        let layout = cadcraft_fonts::layout_mtext_with(&tx.text, &mp);
+        let layout = layout_table_text(ctx.d, tx);
         for piece in &layout.pieces {
             b.shaped(ctx, style_ink(tx.color, rgb), lw, &piece.shaped);
         }
