@@ -2019,3 +2019,33 @@ fn native_dialog_empty_enter_ending_getpoint_does_not_press_the_default_button()
     assert!(!h.state().session.dialog_active(), "a later Enter presses the default button");
     assert_eq!(lisp(h.state(), "ST"), "1");
 }
+
+#[test]
+fn native_dialog_enter_in_the_pass_after_a_prompt_appears_only_answers_it() {
+    let scratch = Scratch::new();
+    let app = app_with_dialog(
+        &scratch,
+        r#"(new_dialog "parts" id)
+           (action_tile "apply" "(setq picked (getpoint \"Pick: \"))")
+           (setq st (start_dialog))"#,
+    );
+    let mut h = harness_with_contents(app, 0.25, crate::canvas::show);
+    h.get_by_label("Apply").click();
+    // Stop at the first pass that leaves the prompt, so no pass runs between it and the key.
+    for _ in 0..8 {
+        if h.state().session.prompt_text().contains("Pick:") {
+            break;
+        }
+        h.step();
+    }
+    assert!(h.state().session.prompt_text().contains("Pick:"));
+    h.ctx.memory_mut(|memory| {
+        if let Some(id) = memory.focused() {
+            memory.surrender_focus(id);
+        }
+    });
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().session.dialog_active(), "the Enter that ends the point prompt must not press OK");
+    assert_eq!(lisp(h.state(), "ST"), "nil");
+}

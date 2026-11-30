@@ -748,12 +748,17 @@ mod tests {
         assert!(app.cmdline(&code).is_none(), "{:?}", app.session.log);
         assert!(app.session.dialog_active(), "{:?}", app.session.log);
         app.ui.dialog = Some(DIALOG.into());
+        let screen = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0)));
+        // A form takes keys only after it has drawn once.
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: screen, ..Default::default() }, |ui| crate::dialogs::show(&mut app, ui.ctx()));
+        out.textures_delta.clear();
         ctx.data_mut(|m| m.insert_temp(egui::Id::unique(RECORDING), "circle".to_string()));
         let press = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0))),
+            screen_rect: screen,
             events: vec![egui::Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }],
             ..Default::default()
         };
+        // The form delivers the press to Lisp on the pass after it reads it.
         let mut out = ctx.run_ui(press, |ui| crate::dialogs::show(&mut app, ui.ctx()));
         out.textures_delta.clear();
         assert!(!app.session.dialog_active(), "Enter pressed the form's OK button");

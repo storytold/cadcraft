@@ -110,6 +110,10 @@ pub(super) fn dcl(app: &mut CadApp, ctx: &egui::Context) {
     let single_release = (releases == 1).then_some(state.pointer_releases);
     if waiting {
         dcl_window(app, ctx, &mut state, single_release);
+        // An event delivered during this pass can leave a callback waiting; the next key is its.
+        if !app.session.dialog_waiting_for_tile() {
+            state.armed = false;
+        }
     }
     if app.session.dialog_id() == Some(dialog) {
         ctx.data_mut(|data| data.insert_temp(dcl_state_id(), state));
