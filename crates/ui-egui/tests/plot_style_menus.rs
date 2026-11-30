@@ -1,0 +1,128 @@
+//! The plot style table menus of Page Setup, the Plot dialog and the Properties palette lead to
+//! the Plot Style Manager (#3387): "New..." makes a table and uses it there, "Edit..." opens the
+//! manager on the chosen table, and closing the manager brings back the dialog it came from.
+//!
+//! Its own test binary: the plot style folder is process-wide and must be the in-memory one
+//! before anything reads the real settings folder (as in the engine's `plot_style_folder.rs`).
+
+use cadcraft_engine::Session;
+use cadcraft_engine::cmd::plotstyle_folder::{PlotStyleStore, set_plot_style_store};
+use cadcraft_ui_egui::{CadApp, Services};
+use egui::vec2;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use serde_json::json;
+
+fn harness(app: CadApp) -> Harness<'static, CadApp> {
+    // The page setup rows' combo boxes have no accessible name yet; that is not what these test.
+    let mut h = Harness::builder()
+        .with_context_setup(cadcraft_ui_egui::framework::install_headless)
+        .with_size(vec2(1600.0, 1000.0))
+        .with_accessibility_check(false)
+        .build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(5);
+    h
+}
+
+fn app() -> CadApp {
+    set_plot_style_store(PlotStyleStore::memory());
+    let mut app = CadApp::new(Session::new(), Services::default());
+    // The Properties palette has a plot style table menu of its own.
+    app.run("ui.dock", json!({ "operation": "close", "panel": "properties" })).unwrap();
+    app
+}
+
+/// Open a dialog's plot style table menu.
+fn open_menu(h: &mut Harness<'_, CadApp>) {
+    h.get_by_label("Plot style table").click();
+    h.run_steps(2);
+}
+
+fn layout_table(h: &Harness<'_, CadApp>) -> String {
+    h.state().session.doc().unwrap().layout("Layout1").unwrap().page.plot_style_table.clone()
+}
+
+/// Make a table in the manager's New window: `name`, kept in the folder or in the drawing.
+fn create(h: &mut Harness<'_, CadApp>, name: &str, folder: bool) {
+    h.get_by_label("Name").type_text(name);
+    h.run_steps(2);
+    h.get_by_label(if folder { "Plot styles folder: every drawing can use it" } else { "This drawing only" }).click();
+    h.run_steps(2);
+    h.get_by_label("Create").click();
+    h.run_steps(5);
+}
+
+/// Close the manager with its window's close button.
+fn close_manager(h: &mut Harness<'_, CadApp>) {
+    h.get_by_label("Close window").click();
+    h.run_steps(5);
+}
+
+#[test]
+fn new_in_page_setup_makes_a_table_the_layout_then_uses() {
+    let mut app = app();
+    app.run("pagesetup", json!({ "layout": "Layout1", "plotStyleTable": "monochrome.ctb" })).unwrap();
+    app.start("pagesetup");
+    let mut h = harness(app);
+    open_menu(&mut h);
+    h.get_by_label("New...").click();
+    h.run_steps(5);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("stylesmanager:pagesetup"));
+    create(&mut h, "fromsetup", true);
+    assert_eq!(layout_table(&h), "fromsetup.ctb", "the layout uses the new table");
+    let d = h.state().session.doc().unwrap();
+    assert!(d.plot_style_tables.iter().any(|t| t.name == "fromsetup.ctb"), "a folder table is copied into the drawing the layout plots with");
+    close_manager(&mut h);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("pagesetup"), "Page Setup comes back");
+}
+
+#[test]
+fn edit_in_page_setup_opens_the_manager_on_the_layouts_table() {
+    let mut app = app();
+    app.run("stylesmanager", json!({ "action": "new", "name": "edited.ctb", "from": "monochrome.ctb" })).unwrap();
+    app.run("pagesetup", json!({ "layout": "Layout1", "plotStyleTable": "edited.ctb" })).unwrap();
+    app.start("pagesetup");
+    let mut h = harness(app);
+    h.get_by_label("Edit...").click();
+    h.run_steps(5);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("stylesmanager:pagesetup"));
+    assert!(h.query_by_value("edited.ctb  (drawing)").is_some(), "the manager shows the layout's table");
+}
+
+#[test]
+fn new_in_the_plot_dialog_is_kept_with_its_settings() {
+    let mut app = app();
+    app.start("plot");
+    let mut h = harness(app);
+    open_menu(&mut h);
+    h.get_by_label("New...").click();
+    h.run_steps(5);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("stylesmanager:plot"));
+    create(&mut h, "forplot", false);
+    assert!(h.state().session.doc().unwrap().model_page.is_none(), "nothing is set before the plot");
+    close_manager(&mut h);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("plot"), "the Plot dialog comes back");
+    assert!(h.query_by_value("forplot.ctb").is_some(), "with the new table chosen");
+}
+
+#[test]
+fn new_in_the_properties_palette_is_used_by_model() {
+    set_plot_style_store(PlotStyleStore::memory());
+    // Nothing selected in Model: the palette shows Model's plot style table.
+    let mut h = harness(CadApp::new(Session::new(), Services::default()));
+    // The palette's menu is a button showing Model's table, which starts as None.
+    h.get_by_label("None").click();
+    h.run_steps(2);
+    h.get_by_label("New...").click();
+    h.run_steps(5);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("stylesmanager"));
+    create(&mut h, "formodel", false);
+    let model = h.state().session.doc().unwrap().model_page.as_ref().map(|m| m.plot_style_table.clone());
+    assert_eq!(model.as_deref(), Some("formodel.ctb"), "Model plots with the new table");
+}

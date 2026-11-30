@@ -939,23 +939,29 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
             }),
             None => prop_row(ui, "Plot style", |ui| read_only(ui, "ByColor")),
         }
-        match &layout {
-            Some((name, current)) => prop_row(ui, "Plot style table", |ui| {
-                let shown = if current.trim().is_empty() { "None".to_string() } else { current.clone() };
-                let items = std::iter::once("None".to_string()).chain(cadcraft_doc::plot_style_table_names(d));
-                if let Some(n) = pick_menu(ui, &shown, items) {
-                    act("pagesetup", json!({ "layout": name, "plotStyleTable": n }));
-                }
-            }),
-            None => prop_row(ui, "Plot style table", |ui| {
-                let current = d.model_page.as_ref().map(|m| m.plot_style_table.trim().to_string()).unwrap_or_default();
-                let shown = if current.is_empty() { "None".to_string() } else { current };
-                let items = std::iter::once("None".to_string()).chain(cadcraft_doc::plot_style_table_names(d));
-                if let Some(n) = pick_menu(ui, &shown, items) {
-                    act("pagesetup", json!({ "layout": "Model", "plotStyleTable": n }));
-                }
-            }),
-        }
+        // The sheet whose page setup the row sets: the layout shown, else Model.
+        let (sheet, current) = match &layout {
+            Some((name, current)) => (name.clone(), current.trim().to_string()),
+            None => ("Model".to_string(), d.model_page.as_ref().map(|m| m.plot_style_table.trim().to_string()).unwrap_or_default()),
+        };
+        // New... and Edit... open the Plot Style Manager (after this palette's own command).
+        let mut manager: Option<(Option<String>, Option<crate::plotstyles::Assign>)> = None;
+        prop_row(ui, "Plot style table", |ui| {
+            let shown = if current.is_empty() { "None".to_string() } else { current.clone() };
+            let new_item = crate::tl!("New...").to_string();
+            let items = std::iter::once("None".to_string()).chain(cadcraft_doc::plot_style_table_names(d)).chain(std::iter::once(new_item.clone()));
+            match pick_menu(ui, &shown, items) {
+                Some(n) if n == new_item => manager = Some((None, Some(crate::plotstyles::Assign::Page(sheet.clone())))),
+                Some(n) => act("pagesetup", json!({ "layout": sheet, "plotStyleTable": n })),
+                None => {}
+            }
+            let edit = ui
+                .add_enabled(!current.is_empty() && !cadcraft_doc::no_plot_style_table(&current), egui::Button::new(crate::tl!("Edit...")).small())
+                .on_hover_text(crate::tl!("Edit this plot style table in the Plot Style Manager"));
+            if edit.clicked() {
+                manager = Some((Some(current.clone()), None));
+            }
+        });
         let attached = layout.as_ref().map(|(n, _)| n.clone()).unwrap_or_else(|| "Model".into());
         prop_row(ui, "Plot style attached to", |ui| read_only(ui, &attached));
         let kind = match &table {
@@ -966,6 +972,11 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
         prop_row(ui, "Plot table type", |ui| read_only(ui, kind));
         if let Some((c, p)) = action {
             let _ = app.run(c, p);
+        }
+        if let Some((table, new_for)) = manager {
+            // A dialog open beside the palette comes back when the manager closes.
+            let back = app.ui.dialog.clone().filter(|d| d != "stylesmanager" && !d.starts_with("stylesmanager:"));
+            crate::plotstyles::open_from(app, ui.ctx(), table.as_deref(), new_for, back.as_deref());
         }
         report_bad(app, bad);
         return;

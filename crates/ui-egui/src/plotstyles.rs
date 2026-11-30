@@ -24,6 +24,35 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
     Some(Ok(Value::Null))
 }
 
+/// Where a table made with "New..." from a plot style table menu is used.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Assign {
+    /// The page setup of a layout, or of Model (`"Model"`): set at once with PAGESETUP.
+    Page(String),
+    /// The Plot dialog's settings, which it keeps until OK.
+    PlotDialog,
+}
+
+/// Open the manager from a plot style table menu: on `table` (its Edit... button), or with the New
+/// window open (`new_for`, its New... item), whose table is then used where `new_for` says.
+/// Closing the manager brings back `back`, the dialog the menu is in.
+pub(crate) fn open_from(app: &mut CadApp, ctx: &egui::Context, table: Option<&str>, new_for: Option<Assign>, back: Option<&str>) {
+    let _ = app.run("stylesmanager", json!({ "action": "reload" }));
+    if let Some(n) = table.filter(|n| !cadcraft_doc::no_plot_style_table(n)) {
+        set_temp(ctx, "pstyle_sel", n.trim().to_string());
+        // The drawing's table when it has one: the one the menu's layout plots with.
+        set_temp(ctx, "pstyle_where", DRAWING.to_string());
+    }
+    if let Some(assign) = new_for {
+        let has_folder = cadcraft_engine::cmd::plotstyle_folder::location().is_some();
+        set_temp(ctx, POP, Pop::New(NewForm { folder: has_folder, assign: Some(assign), ..NewForm::default() }));
+    }
+    app.ui.dialog = Some(match back {
+        Some(b) => format!("stylesmanager:{b}"),
+        None => "stylesmanager".into(),
+    });
+}
+
 /// The small window open over the manager, if any.
 #[derive(Clone, Default)]
 enum Pop {
@@ -44,7 +73,7 @@ enum Pop {
 }
 
 /// The New plot style table window's fields.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct NewForm {
     name: String,
     named: bool,
@@ -54,6 +83,8 @@ struct NewForm {
     folder: bool,
     error: String,
     focused: bool,
+    /// Opened from a plot style table menu: where the new table is used.
+    assign: Option<Assign>,
 }
 
 const POP: &str = "pstyle_pop";
@@ -80,7 +111,9 @@ const LINEWEIGHTS: [f64; 12] = [0.0, 0.09, 0.13, 0.18, 0.25, 0.3, 0.35, 0.5, 0.7
 /// A command to run after the dialog is drawn.
 type Action = Option<(&'static str, Value)>;
 
-pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
+/// The manager, shown as dialog `name`: `stylesmanager`, or `stylesmanager:<dialog>` when it was
+/// opened from that dialog's plot style table menu ([`open_from`]), which comes back when it closes.
+pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool) {
     let mut action = window(app, ctx, open);
     if action.is_none() {
         action = pop_window(app, ctx);
@@ -95,12 +128,23 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             }
             (Pop::Rename { from, to, folder, .. }, Err(e)) => set_temp(ctx, POP, Pop::Rename { from, to, folder, error: e }),
             (pop @ (Pop::New(_) | Pop::Rename { .. }), Ok(v)) => {
-                let folder = match pop {
-                    Pop::New(f) => f.folder,
-                    Pop::Rename { folder, .. } => folder,
-                    _ => false,
+                let (mut folder, assign) = match pop {
+                    Pop::New(f) => (f.folder, f.assign),
+                    Pop::Rename { folder, .. } => (folder, None),
+                    _ => (false, None),
                 };
                 if let Some(n) = v.get("name").and_then(Value::as_str) {
+                    match assign {
+                        // The layout takes a copy of a folder table: the manager then shows the
+                        // drawing's copy, the one the layout plots with and edits must reach.
+                        Some(Assign::Page(layout)) => {
+                            if app.run("pagesetup", json!({ "layout": layout, "plotStyleTable": n })).is_ok() {
+                                folder = false;
+                            }
+                        }
+                        Some(Assign::PlotDialog) => crate::managers::set_plot_style_table(ctx, n),
+                        None => {}
+                    }
                     set_temp(ctx, "pstyle_sel", n.to_string());
                     set_temp(ctx, "pstyle_where", if folder { FOLDER } else { DRAWING }.to_string());
                 }
@@ -109,6 +153,12 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             (Pop::Delete { .. }, _) => set_temp(ctx, POP, Pop::None),
             _ => {}
         }
+    }
+    if !*open {
+        if let Some(back) = name.strip_prefix("stylesmanager:") {
+            app.ui.dialog = Some(back.to_string());
+        }
+        set_temp(ctx, POP, Pop::None);
     }
 }
 
@@ -373,15 +423,7 @@ fn window(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                 set_temp(
                     ctx,
                     POP,
-                    Pop::New(NewForm {
-                        name: String::new(),
-                        named: named_sel,
-                        from: sel.clone(),
-                        description: String::new(),
-                        folder: folder.is_some(),
-                        error: String::new(),
-                        focused: false,
-                    }),
+                    Pop::New(NewForm { named: named_sel, from: sel.clone(), folder: folder.is_some(), ..NewForm::default() }),
                 );
             }
             if ui.add_enabled(!busy && (in_folder || in_drawing), egui::Button::new(crate::tl!("Rename..."))).clicked() {
