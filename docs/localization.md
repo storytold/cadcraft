@@ -64,16 +64,18 @@ a count takes one form because a Hungarian numeral is followed by the singular. 
 was written from the meaning of CADCraft's English strings; no other product's localization was
 used as a source. It has not yet been proofread by an independent native speaker.
 
-Turkish has **1,330 rows**: the union of the existing catalogs, four contextual menu headings
-(**Ölçülendirme** for the Dimension menu, **Ölçü** for the object) and two single-form count
-templates, since a Turkish noun stays singular after a number ("3 commit"). No marked UI literal
+Turkish has **2,248 rows** (2,242 ordinary labels, four contextual menu headings —
+**Ölçülendirme** for the Dimension menu, **Ölçü** for the object — and two single-form count
+templates, since a Turkish noun stays singular after a number, "3 commit"). No marked UI literal
 falls back to English. Prompts read "… girin" for Enter and "… belirtin" for Specify, and clickable
 keywords (`Top`, `Zero`, `Bottom`, `_tan to`, `nX`/`nXP`) keep the spelling the engine accepts.
-The translation is original, AI-assisted work by @ogzhnklvz, written from the English strings with
-Turkish desktop-CAD vocabulary (Katman, Tarama, Yuvarlatma, Pah, Öteleme, Nesne Kenetleme,
-Görünüm Penceresi); the running app was reviewed by a native speaker, and line-by-line
-proofreading is still to do. The bundled
-egui fonts cover `Ç Ğ İ Ö Ş Ü ç ğ ı ö ş ü`.
+The original catalog is AI-assisted work by @ogzhnklvz, written from the English strings
+with Turkish desktop-CAD vocabulary (Katman, Tarama, Yuvarlatma, Pah, Öteleme, Nesne Kenetleme,
+Görünüm Penceresi); the running app for that original catalog was reviewed by a native speaker, and
+line-by-line proofreading is still to do. The 870 additional rows added in #3291 are original,
+AI-assisted translations by @HolyZephyros written from CADCraft's English strings (no other catalog
+or proprietary localization used as a source) and have not yet been reviewed by a native speaker.
+The bundled egui fonts cover `Ç Ğ İ Ö Ş Ü ç ğ ı ö ş ü`.
 
 Drawing titles, layer/layout/block/style names, parameter names and expressions, text in a
 drawing, and command-line input are user data and retain their original spelling. Clickable
