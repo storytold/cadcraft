@@ -368,8 +368,10 @@ pub fn install_fonts(ctx: &egui::Context, language: &str) {
         }
         // עברית: an installed Hebrew face after the Latin ones (egui's bundled faces carry no
         // Hebrew glyphs), loaded in every interface so the language picker can show עברית.
-        if let Some(bytes) = hebrew_font().and_then(|p| read_capped(p, MAX_UI_FONT_BYTES)) {
-            added.push(("system-hebrew".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes))));
+        if let Some(face) = hebrew_font() {
+            let mut data = egui::FontData::from_owned(face.bytes.as_ref().clone());
+            data.index = face.index;
+            added.push(("system-hebrew".into(), std::sync::Arc::new(data)));
         }
         // தமிழ்: likewise an installed Tamil face, for the Tamil interface.
         if language == "ta"
@@ -645,17 +647,47 @@ pub fn arabic_font() -> Option<&'static std::path::Path> {
     None
 }
 
+/// The Hebrew letters the עברית interface shows: its catalog and its own name.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn hebrew_letters() -> &'static std::collections::BTreeSet<char> {
+    static LETTERS: std::sync::OnceLock<std::collections::BTreeSet<char>> = std::sync::OnceLock::new();
+    LETTERS.get_or_init(|| {
+        include_str!("i18n/he.tsv")
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .filter_map(|line| line.split('\t').nth(2))
+            .flat_map(str::chars)
+            .chain("עברית".chars())
+            .filter(|c| ('\u{05d0}'..='\u{05ea}').contains(c))
+            .collect()
+    })
+}
+
+/// Whether `face` has every Hebrew letter the עברית interface shows (rejects malformed fonts and
+/// Latin-only faces).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn covers_hebrew(face: &cadcraft_fonts::ttf::Face) -> bool {
+    hebrew_letters().iter().all(|c| face.has_glyph(*c))
+}
+
+/// The first face of a font file (the one egui uses) when it covers the עברית interface.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn hebrew_face(bytes: std::sync::Arc<Vec<u8>>) -> Option<cadcraft_fonts::ttf::Face> {
+    cadcraft_fonts::ttf::faces(&bytes).into_iter().find(covers_hebrew)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
-fn first_readable_capped(candidates: &[&str], max_bytes: u64) -> Option<std::path::PathBuf> {
-    installed(candidates).find(|p| read_capped(p, max_bytes).is_some())
+fn first_hebrew_face(paths: impl IntoIterator<Item = std::path::PathBuf>, max_bytes: u64) -> Option<cadcraft_fonts::ttf::Face> {
+    paths.into_iter().find_map(|p| read_capped(&p, max_bytes).and_then(|bytes| hebrew_face(std::sync::Arc::new(bytes))))
 }
 
 /// An installed font with Hebrew glyphs, for the עברית interface; fonts are never bundled
-/// (only looked for where the OS or common packages put them). Checked once.
-pub fn hebrew_font() -> Option<&'static std::path::Path> {
+/// (only looked for where the OS or common packages put them). Caches the validated face so
+/// capability checks (`can_show("he")`) and `install_fonts` observe the exact same font data.
+pub fn hebrew_font() -> Option<&'static cadcraft_fonts::ttf::Face> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        static FOUND: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+        static FOUND: std::sync::OnceLock<Option<cadcraft_fonts::ttf::Face>> = std::sync::OnceLock::new();
         FOUND
             .get_or_init(|| {
                 let candidates: &[&str] = if cfg!(target_os = "macos") {
@@ -684,9 +716,9 @@ pub fn hebrew_font() -> Option<&'static std::path::Path> {
                         "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
                     ]
                 };
-                first_readable_capped(candidates, MAX_UI_FONT_BYTES)
+                first_hebrew_face(installed(candidates), MAX_UI_FONT_BYTES)
             })
-            .as_deref()
+            .as_ref()
     }
     #[cfg(target_arch = "wasm32")]
     None
@@ -1092,19 +1124,36 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn first_readable_capped_skips_empty_or_oversized_candidates() {
+    fn hebrew_font_rejects_invalid_or_glyphless_files_and_keeps_usable_face() {
+        let latin_only = egui::FontDefinitions::default().font_data["Hack"].font.as_ref().as_ref().to_vec();
+        for bytes in [vec![], vec![0xff; 32], vec![0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], latin_only.clone()] {
+            assert!(super::hebrew_face(std::sync::Arc::new(bytes)).is_none());
+        }
+
         let dir = std::env::temp_dir().join(format!("cadcraft-hebrew-font-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let empty = dir.join("empty.ttf");
-        let big = dir.join("big.ttf");
-        let ok = dir.join("ok.ttf");
-        std::fs::write(&empty, b"").unwrap();
-        std::fs::write(&big, vec![1u8; 32]).unwrap();
-        std::fs::write(&ok, b"ttf").unwrap();
         let missing = dir.join("missing.ttf");
-        let candidates = [missing.to_str().unwrap(), empty.to_str().unwrap(), big.to_str().unwrap(), ok.to_str().unwrap()];
-        assert_eq!(super::first_readable_capped(&candidates, 16), Some(ok));
+        let empty = dir.join("empty.ttf");
+        let oversized = dir.join("oversized.ttf");
+        let corrupt = dir.join("corrupt.ttf");
+        let glyphless = dir.join("latin_only.ttf");
+        std::fs::write(&empty, b"").unwrap();
+        std::fs::write(&oversized, vec![1u8; 64]).unwrap();
+        std::fs::write(&corrupt, b"not-a-ttf").unwrap();
+        std::fs::write(&glyphless, &latin_only).unwrap();
+
+        assert!(super::first_hebrew_face([missing.clone(), empty.clone(), oversized.clone(), corrupt.clone(), glyphless.clone()], 32).is_none());
+
+        if let Some(host_face) = super::hebrew_font() {
+            let valid_copy = dir.join("valid_hebrew.ttf");
+            std::fs::write(&valid_copy, host_face.bytes.as_slice()).unwrap();
+            let chosen = super::first_hebrew_face([missing, empty, corrupt, glyphless, valid_copy], super::MAX_UI_FONT_BYTES)
+                .expect("skips invalid and glyphless files to pick the valid Hebrew copy");
+            assert_eq!(chosen.index, host_face.index);
+            assert!(super::covers_hebrew(&chosen));
+        }
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
