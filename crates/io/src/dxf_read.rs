@@ -168,8 +168,9 @@ pub fn read(bytes: &[u8]) -> Result<Drawing> {
 type BlockDef = (String, Vec3, String, Vec<(Option<String>, bool, Entity)>, i64);
 
 /// A layout read from OBJECTS: name, tab order, paper block handle and page setup.
-/// A LAYOUT object: name, tab order, block record, page setup and its limits (groups 10/11).
-type LayoutDef = (String, u32, String, PageSetup, Option<(Vec2, Vec2)>);
+/// A LAYOUT object: name, tab order, block record, page setup, its limits (groups 10/11) and
+/// its own flags (group 70 after the AcDbLayout marker).
+type LayoutDef = (String, u32, String, PageSetup, Option<(Vec2, Vec2)>, Option<i64>);
 
 /// Import DXF sections while sharing one materialized-table-cell budget and one hatch curve-point
 /// budget across blocks and entity sections.

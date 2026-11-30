@@ -121,6 +121,9 @@ pub struct Drawing {
     pub model: EntityStore,
     /// Model layout's page setup, or the default extents-to-fit setup for a new drawing.
     pub model_page: Option<PageSetup>,
+    /// The Model layout's own flags as the file had them (see [`Layout::flags`]); `None` for a
+    /// new drawing.
+    pub model_layout_flags: Option<i64>,
     /// Layouts in list order (`tab_order` orders the tabs); [`Drawing::layout`] looks them up by name.
     pub layouts: NamedList<Layout>,
     /// The layout a file marks active (its block is `*Paper_Space`, the others `*Paper_SpaceN`),
@@ -219,6 +222,7 @@ impl Drawing {
             blocks: NamedMap::default(),
             model: EntityStore::new(),
             model_page: None,
+            model_layout_flags: None,
             layouts: vec![Layout::new("Layout1", 1), Layout::new("Layout2", 2)].into(),
             active_layout: None,
             views: Vec::new(),
