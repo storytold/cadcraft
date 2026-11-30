@@ -94,19 +94,38 @@ fn the_written_flag_is_one_the_format_documents() {
     }
 }
 
-/// A file's own WIPEOUTVARIABLES object, listed in its named object dictionary, is replaced by the
-/// drawing's setting when the setting changed: the saved file has one object, with the new value.
+/// A file whose named object dictionary lists a WIPEOUTVARIABLES object with `flag` in group 70.
+fn file_with(flag: i64) -> String {
+    format!(
+        "  0\nSECTION\n  2\nENTITIES\n  0\nENDSEC\n  0\nSECTION\n  2\nOBJECTS\n\
+  0\nDICTIONARY\n  5\nC\n330\n0\n100\nAcDbDictionary\n281\n1\n  3\nACAD_WIPEOUT_VARS\n350\nA1\n\
+  0\nWIPEOUTVARIABLES\n  5\nA1\n102\n{{ACAD_REACTORS\n330\nC\n102\n}}\n330\nC\n100\nAcDbWipeoutVariables\n 70\n{flag}\n\
+  0\nENDSEC\n  0\nEOF\n"
+    )
+}
+
+/// A file's own WIPEOUTVARIABLES object is replaced by the drawing's setting when the setting
+/// changed: the saved file has one object, and it no longer hides the frames.
 #[test]
 fn a_changed_setting_replaces_the_objects_of_the_file() {
-    let file = "  0\nSECTION\n  2\nENTITIES\n  0\nENDSEC\n  0\nSECTION\n  2\nOBJECTS\n\
-  0\nDICTIONARY\n  5\nC\n330\n0\n100\nAcDbDictionary\n281\n1\n  3\nACAD_WIPEOUT_VARS\n350\nA1\n\
-  0\nWIPEOUTVARIABLES\n  5\nA1\n102\n{ACAD_REACTORS\n330\nC\n102\n}\n330\nC\n100\nAcDbWipeoutVariables\n 70\n0\n\
-  0\nENDSEC\n  0\nEOF\n";
-    let mut d = cadcraft_io::read_dxf(file.as_bytes()).unwrap();
-    assert_eq!(d.header.i64("WIPEOUTFRAME", 1), 0, "as the file says");
-    d.header.set_i64("WIPEOUTFRAME", 1);
+    for shown in [1, 2] {
+        let mut d = cadcraft_io::read_dxf(file_with(0).as_bytes()).unwrap();
+        assert_eq!(d.header.i64("WIPEOUTFRAME", 1), 0, "as the file says");
+        d.header.set_i64("WIPEOUTFRAME", shown);
+        let saved = String::from_utf8(cadcraft_io::write(&d, "a.dxf").unwrap()).unwrap();
+        assert_eq!(count(&saved, "0", "WIPEOUTVARIABLES"), 1, "set to {shown}: one object");
+        assert_eq!(count(&saved, "3", "ACAD_WIPEOUT_VARS"), 1, "set to {shown}: one dictionary entry");
+        assert_ne!(cadcraft_io::read_dxf(saved.as_bytes()).unwrap().header.i64("WIPEOUTFRAME", 0), 0, "set to {shown}: the frames are shown");
+    }
+}
+
+/// A file that came with flag 2 in its object keeps it through a save, as every object CADCraft
+/// does not write itself is kept: opening and saving a drawing does not change its setting.
+#[test]
+fn a_file_that_holds_flag_2_keeps_it() {
+    let d = cadcraft_io::read_dxf(file_with(2).as_bytes()).unwrap();
     let saved = String::from_utf8(cadcraft_io::write(&d, "a.dxf").unwrap()).unwrap();
     assert_eq!(count(&saved, "0", "WIPEOUTVARIABLES"), 1, "one object");
-    assert_eq!(count(&saved, "3", "ACAD_WIPEOUT_VARS"), 1, "one dictionary entry");
-    assert_eq!(cadcraft_io::read_dxf(saved.as_bytes()).unwrap().header.i64("WIPEOUTFRAME", 0), 1, "the changed setting");
+    assert_eq!(written_flag(&saved), Some(2), "the file's own flag");
+    assert_eq!(cadcraft_io::read_dxf(saved.as_bytes()).unwrap().header.i64("WIPEOUTFRAME", 1), d.header.i64("WIPEOUTFRAME", 1));
 }
