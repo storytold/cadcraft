@@ -418,28 +418,24 @@ fn kept_contexts(d: &Drawing) -> Vec<(f64, f64)> {
     d.foreign.objects.iter().filter(|o| o.kind == "ACDB_BLKREFOBJECTCONTEXTDATA_CLASS").map(|o| (num(o, 50), num(o, 41))).collect()
 }
 
+/// A DWG save leaves the reference's contexts out, and the block's annotative flag with them:
+/// the DWG bridge doesn't convert block reference contexts yet (storytold/craft-libs#2005), and
+/// the flag without them would have AutoCAD scale the reference by the annotation scale once
+/// more. The reference comes back at its own scale; DXF keeps both.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-#[ignore = "needs the DWG bridge's annotation context conversion (storytold/craft-libs#2005) in the pinned craft-dwg"]
-fn a_reference_s_contexts_survive_dwg() {
-    // Turned 30° first, so the rotation's unit shows (DXF degrees, DWG radians).
-    let mut d = read();
+fn a_dwg_save_leaves_the_reference_s_contexts_out() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let d = read();
     let r = Handle::parse_hex("40").unwrap();
-    d.modify_entity(r, |e| {
-        if let cadcraft_doc::EntityKind::Insert(i) = &mut e.kind {
-            i.rotation = 30f64.to_radians();
-        }
-    })
-    .unwrap();
-    let back =
-        cadcraft_io::read(&cadcraft_io::read_dxf(write_dxf(&d).as_bytes()).map(|d| cadcraft_io::write(&d, "x.dwg").unwrap()).unwrap(), "x.dwg")
-            .unwrap();
-    let mut ctx = kept_contexts(&back);
-    ctx.sort_by(|a, b| a.1.total_cmp(&b.1));
-    assert_eq!(ctx.len(), 2, "{ctx:?}");
-    for ((rot, sx), want) in ctx.iter().zip([1.0, 5.0]) {
-        assert!((rot - 30.0).abs() < 1e-9 && (sx - want).abs() < 1e-9, "{ctx:?}");
-    }
+    let scale = |d: &Drawing| match d.entity(r).map(|e| &e.kind) {
+        Some(cadcraft_doc::EntityKind::Insert(i)) => i.scale.x,
+        _ => f64::NAN,
+    };
+    let back = cadcraft_io::read(&cadcraft_io::write(&d, "x.dwg").unwrap(), "x.dwg").unwrap();
+    assert!(kept_contexts(&back).is_empty(), "{:?}", kept_contexts(&back));
+    assert!((scale(&back) - scale(&d)).abs() < 1e-9, "{} vs {}", scale(&back), scale(&d));
+    assert!(!kept_contexts(&read_dxf(write_dxf(&d).as_bytes()).unwrap()).is_empty(), "DXF keeps them");
 }
 
 /// Every written ACDB_ANNOTATIONSCALES dictionary entry names a written context, and every

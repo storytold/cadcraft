@@ -1322,6 +1322,38 @@ fn reconcile(
     out
 }
 
+/// The kept annotation scale context objects (each `AcDbContextDataManager` an extension
+/// dictionary lists, and everything owned below it), by handle: what a DWG save leaves out. The
+/// dictionaries that list them drop the entry when the manager isn't written.
+fn kept_context_objects(f: &Foreign, own: &HashMap<String, Option<String>>) -> HashSet<String> {
+    let mut managers: HashSet<String> = HashSet::new();
+    for o in f.objects.iter().filter(|o| is_dictionary(&o.kind)) {
+        for w in o.tags.windows(2) {
+            if let [k, v] = w
+                && k.code == 3
+                && up(&k.value) == CONTEXTS_KEY
+                && matches!(v.code, 350 | 360)
+            {
+                managers.insert(norm(&v.value));
+            }
+        }
+    }
+    let under = |h: &str| {
+        let mut cur = h.to_string();
+        for _ in 0..MAX_DEPTH {
+            if managers.contains(&cur) {
+                return true;
+            }
+            match own.get(&cur).cloned().flatten() {
+                Some(o) => cur = o,
+                None => return false,
+            }
+        }
+        false
+    };
+    f.objects.iter().map(|o| o.handle.hex()).filter(|h| under(h)).collect()
+}
+
 /// Drop an extension dictionary's modelled entries (key and handle) from its groups (`of_insert`:
 /// it is a block reference's).
 fn strip_entries(tags: &mut Vec<RawTag>, of_insert: bool) {
@@ -1749,6 +1781,7 @@ pub(crate) fn finish(
     modern: bool,
     target_modern: bool,
     strings: bool,
+    bridge: bool,
 ) -> HashSet<Handle> {
     let f = d.foreign.as_ref();
     let unknown = unknown_handles(d);
@@ -1827,7 +1860,10 @@ pub(crate) fn finish(
     // Annotation scale contexts brought up to date follow owner chains by group 330, and give the
     // records they add an owner.
     let mut owners: HashMap<String, String> = own.iter().filter_map(|(h, o)| Some((h.clone(), o.clone()?))).collect();
-    let (contexts, rec) = refreshed_contexts(f, d, &mut owners, &roles, tags);
+    // The DWG bridge doesn't carry annotation scale contexts through to a DWG yet
+    // (storytold/craft-libs#2005): a DWG save leaves the kept block reference and attribute
+    // contexts out, as before they were kept.
+    let (contexts, rec) = if bridge { (HashMap::new(), Reconciled::default()) } else { refreshed_contexts(f, d, &mut owners, &roles, tags) };
     for o in &rec.added {
         own.insert(o.handle.hex(), owners.get(&o.handle.hex()).cloned());
     }
@@ -1876,6 +1912,9 @@ pub(crate) fn finish(
         alive_memo
     });
     alive_memo.extend(rec.dropped.iter().map(|h| (h.clone(), false)));
+    if bridge {
+        alive_memo.extend(kept_context_objects(f, &own).into_iter().map(|h| (h, false)));
+    }
     // Drop kept AcDbAssocDependency objects whose dependentOnObject is no longer written. Also drop
     // the kept objects whose owner, as [`owner_of`] finds it, is a dropped dependency. Leaving an
     // active dependency with its group 330 remapped to "0" breaks the associative reactor invariant.
