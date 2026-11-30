@@ -1856,13 +1856,53 @@ mod tests {
         out.textures_delta.clear();
         assert_eq!(ctx.data(|data| data.get_temp::<String>(id)).as_deref(), Some("oldnew"), "the typed text is kept");
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
-            let _ = edit_field(ui, id, value.to_string());
+            assert_eq!(edit_field(ui, id, value.to_string()), None, "the dialog closing does not write");
         });
         out.textures_delta.clear();
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
-            let _ = edit_field(ui, id, value.to_string());
+            assert_eq!(edit_field(ui, id, value.to_string()), None, "still waiting for the user");
         });
         out.textures_delta.clear();
         assert_eq!(ctx.memory(|memory| memory.focused()), Some(id.with("te")), "the kept field gets focus again");
+        let enter =
+            |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events: vec![enter(true), enter(false)], ..Default::default() }, |ui| {
+            assert_eq!(edit_field(ui, id, value.to_string()), Some("oldnew".into()), "Enter writes the kept text once")
+        });
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            assert_eq!(edit_field(ui, id, value.to_string()), None, "and not again");
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn an_unfocused_field_forgets_a_stale_draft() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("stale-property-edit");
+        let value = "old";
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            ui.memory_mut(|memory| memory.request_focus(id.with("te")));
+            let _ = edit_field(ui, id, value.to_string());
+        });
+        out.textures_delta.clear();
+        let mut out =
+            ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events: vec![egui::Event::Text("draft".into())], ..Default::default() }, |ui| {
+                let _ = edit_field(ui, id, value.to_string());
+            });
+        out.textures_delta.clear();
+        assert_eq!(ctx.data(|data| data.get_temp::<String>(id)).as_deref(), Some("olddraft"));
+        // The field is not drawn for a pass, then comes back without focus.
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |_ui| {});
+        out.textures_delta.clear();
+        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("elsewhere")));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |_ui| {});
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            assert_eq!(edit_field(ui, id, value.to_string()), None);
+        });
+        out.textures_delta.clear();
+        assert_eq!(ctx.data(|data| data.get_temp::<String>(id)), None, "the stale draft is gone");
     }
 }

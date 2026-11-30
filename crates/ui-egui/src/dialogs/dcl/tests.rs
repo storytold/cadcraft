@@ -2611,3 +2611,50 @@ fn native_dialog_polar_distance_does_not_clamp_while_disabled() {
     h.run_steps(2);
     assert_eq!(h.state().session.settings.polardist, 5_000_000.0, "drawing a disabled window changes nothing");
 }
+
+fn prompt_app(action: &str) -> CadApp {
+    let scratch = Scratch::new();
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let code = format!(
+        "(progn (setq id (load_dialog \"{}\")) (new_dialog \"parts\" id) (action_tile \"apply\" {}) (setq st (start_dialog)))",
+        scratch.dcl(),
+        quote_lisp(action)
+    );
+    assert!(app.cmdline(&code).is_none(), "{:?}", app.session.log);
+    assert!(app.session.dialog_active());
+    let id = app.session.dialog_id().expect("dialog id");
+    app.session.dialog_event(DialogEvent { id, key: "apply", reason: 1, value: None, position: None, image_position: None }).unwrap();
+    assert!(!app.session.prompt_text().is_empty(), "{:?}", app.session.log);
+    app
+}
+
+fn canvas_frame(app: &mut CadApp, events: Vec<egui::Event>) {
+    let ctx = egui::Context::default();
+    let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 800.0))), events, ..Default::default() };
+    let mut out = ctx.run_ui(raw, |ui| {
+        app.logic(ui.ctx());
+        crate::control::begin_frame(ui.ctx());
+        crate::canvas::show(app, ui);
+        super::dcl(app, ui.ctx());
+    });
+    out.textures_delta.clear();
+}
+
+#[test]
+fn native_dialog_prompt_enter_stops_later_command_line_events() {
+    let mut app = prompt_app("(setq typed (getstring \"Name: \"))");
+    let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    canvas_frame(&mut app, vec![key(egui::Key::Enter), egui::Event::Text("x".into())]);
+    assert!(app.session.dialog_waiting_for_tile(), "the callback returned to the form");
+    assert!(app.cmd.buffer.is_empty(), "the later text did not reach the command line");
+}
+
+#[test]
+fn native_dialog_prompt_options_pick_stops_later_command_line_events() {
+    let mut app = prompt_app("(progn (initget \"Yes No\") (setq picked (getkword \"Pick [Yes/No]: \")))");
+    app.cmd.options = crate::dyninput::OptionsMenu::open(&["Yes".into(), "No".into()]);
+    let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    canvas_frame(&mut app, vec![enter, egui::Event::Text("x".into())]);
+    assert!(app.session.dialog_waiting_for_tile(), "the keyword answer returned to the form");
+    assert!(app.cmd.buffer.is_empty(), "the later text did not reach the command line");
+}

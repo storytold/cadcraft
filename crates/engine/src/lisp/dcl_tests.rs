@@ -3158,7 +3158,7 @@ word : dialog {
         let id = load_source(&mut s, &dir, "probe.dcl", &probe_source(0));
         let code = format!(
             "(progn (setq x \"outer\") (new_dialog \"probe\" {id}) \
-             (action_tile \"go\" \"(vl-sort '(2 1) '(lambda (x y) (setq x \\\"inner\\\") (getpoint \\\"Pick: \\\")))\") \
+             (action_tile \"go\" \"(vl-sort '(2 1) '(lambda (x y) (setq x \\\"inner\\\") (vl-catch-all-apply '(lambda () (getpoint \\\"Pick: \\\")) nil)))\") \
              (setq st (start_dialog)))"
         );
         start_interactive(&mut s, &code);
@@ -3166,6 +3166,31 @@ word : dialog {
         assert_eq!(shown(&s, "X"), "\"outer\"", "the comparator's bindings were restored");
         assert!(s.log.iter().any(|line| line.contains("can't ask for input")), "{:?}", s.log);
         tile_event(&mut s, "cancel", 1).unwrap();
+    }
+
+    /// add_list refuses a popup row that end_list could not commit for want of the selection byte.
+    #[test]
+    fn dcl_add_list_reserves_the_popup_selection_byte() {
+        let mut s = session();
+        let dir = TempDir::new("popup-cap");
+        let filler = "x".repeat(50_000);
+        let mut source = String::from("box : dialog {\n");
+        for index in 0..20 {
+            source.push_str(&format!("  : text {{ key = \"f{index}\"; value = \"{filler}\"; }}\n"));
+        }
+        source.push_str("  : popup_list { key = \"p\"; list = \"A\\nB\"; }\n  ok_only;\n}\n");
+        let id = load_source(&mut s, &dir, "popup.dcl", &source);
+        assert_eq!(ok(&mut s, &format!("(new_dialog \"box\" {id})")), "T");
+        assert_eq!(ok(&mut s, "(set_tile \"p\" \"\")"), "\"\"");
+        let gap = dcl::MAX_INPUT_BYTES - prepared_dialog(&s).retained_len();
+        assert!(gap > 0 && gap <= dcl::MAX_STRING_BYTES, "gap {gap}");
+        let row = "y".repeat(gap);
+        assert_eq!(ok(&mut s, "(start_list \"p\" 3)"), "\"p\"");
+        assert_eq!(ok(&mut s, &format!("(add_list \"{row}\")")), "nil", "the row cannot commit");
+        let view = prepared_dialog(&s).view(0);
+        assert_eq!(find_control(&view.controls, "p").map(|control| control.rows.len()), Some(2));
+        assert_eq!(prepared_dialog(&s).get_tile("p").as_deref(), Some(""));
+        assert_eq!(ok(&mut s, "(end_list)"), "nil");
     }
 
     /// A script cannot silently discard input while a form waits for a tile.

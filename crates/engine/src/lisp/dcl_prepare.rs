@@ -427,6 +427,11 @@ impl PreparedDialog {
         true
     }
 
+    #[cfg(test)]
+    pub(crate) fn retained_len(&self) -> usize {
+        self.retained
+    }
+
     /// Whether `set_tile(key, value)` would fit. `None` refuses the value or key, `Some(false)`
     /// is a text-limit refusal, and `Some(true)` means every value it stores fits.
     pub(crate) fn can_set_tile(&self, key: &str, value: &str) -> Option<bool> {

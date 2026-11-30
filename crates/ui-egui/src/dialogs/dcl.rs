@@ -745,7 +745,7 @@ fn draw_list(ui: &mut egui::Ui, control: &DialogControl, state: &mut DclState, i
             if let Some(row) = focus_row.and_then(|index| u16::try_from(index.min(rows.saturating_sub(8))).ok()) {
                 scroll = scroll.vertical_scroll_offset(f32::from(row) * (row_height + spacing));
             }
-            let shown = scroll.show_rows(ui, row_height, rows, |ui, range| {
+            scroll.show_rows(ui, row_height, rows, |ui, range| {
                 for index in range {
                     let text = control.rows.get(index).map(|row| row.as_ref()).unwrap_or("");
                     let selected = picked.contains(&index);
@@ -782,9 +782,6 @@ fn draw_list(ui: &mut egui::Ui, control: &DialogControl, state: &mut DclState, i
                     });
                 }
             });
-            if control.label.is_empty() {
-                ui.ctx().accesskit_node_builder(shown.id, |node| node.set_label(key.as_ref()));
-            }
         });
     });
 }

@@ -246,5 +246,14 @@ mod tests {
         out.textures_delta.clear();
         assert_eq!(ctx.data(|data| data.get_temp::<String>(id)).as_deref(), Some("oldnew"), "the typed text is kept");
         assert!(ctx.data(|data| data.get_temp::<bool>(id.with("pending_focus"))).unwrap_or(false));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            assert_eq!(text_field(ui, id, value, label), None);
+        });
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            assert_eq!(text_field(ui, id, value, label), None);
+        });
+        out.textures_delta.clear();
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(id.with("te")), "the kept field gets focus again");
     }
 }

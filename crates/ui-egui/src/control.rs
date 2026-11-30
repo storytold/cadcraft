@@ -133,7 +133,6 @@ pub(crate) fn begin_frame(ctx: &egui::Context) {
     ctx.data_mut(|data| data.remove::<Vec<Widget>>(widgets_id()));
 }
 
-/// Observe a real response. This never assigns focus or changes input routing.
 /// The text a field shows: its kept draft, or the value it was given.
 pub(crate) fn field_buffer(ui: &egui::Ui, id: egui::Id, value: &str) -> String {
     ui.data_mut(|data| data.get_temp::<String>(id)).unwrap_or_else(|| value.to_string())
@@ -182,13 +181,16 @@ pub(crate) fn field_result(ui: &mut egui::Ui, response: &egui::Response, id: egu
         });
         return Some(buf.to_string());
     }
-    if ui.data(|data| data.get_temp::<bool>(pending).unwrap_or(false)) {
-        ui.data_mut(|data| data.remove::<bool>(pending));
-        response.request_focus();
-    }
+    // Not focused, not disabled, not pending and not losing focus: the field is not being used,
+    // so a draft left from an earlier pass must not come back as stale text.
+    ui.data_mut(|data| {
+        data.remove::<String>(id);
+        data.remove::<bool>(pending);
+    });
     None
 }
 
+/// Observe a real response. This never assigns focus or changes input routing.
 pub(crate) fn record_widget(ui: &egui::Ui, response: &egui::Response, label: &str, role: &'static str, selected: Option<bool>) {
     if !response.rect.is_finite() || !response.rect.is_positive() {
         return;

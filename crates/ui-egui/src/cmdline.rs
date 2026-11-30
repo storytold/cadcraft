@@ -385,6 +385,11 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
     }
     options_still_fit(app);
     for ev in events {
+        // A previous event in this batch can hand input back to the form, including through the
+        // options menu's `continue` paths. Do not pass later events to the command line.
+        if app.session.dialog_waiting_for_tile() {
+            break;
+        }
         app.cmd.forget_stale_first(dyn_frame(app).is_some());
         // The options menu takes the arrows, Enter and Escape; typing closes it.
         if app.cmd.options.is_some() {
@@ -489,10 +494,6 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
             _ => {}
         }
         app.cmd.note_typing();
-        // An event that returned input to the form must not pass later events to the command line.
-        if app.session.dialog_waiting_for_tile() {
-            break;
-        }
     }
     app.cmd.forget_stale_first(dyn_frame(app).is_some());
 }
