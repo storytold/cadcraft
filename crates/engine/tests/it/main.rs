@@ -99,6 +99,7 @@ mod layoff_repeat;
 mod layout_prompts;
 mod leader_command;
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod leader_text_scale;
 mod lisp_corpus;
 mod lisp_findfile;
 mod lisp_undo_in_routine;
@@ -157,6 +158,7 @@ mod recent_commands;
 mod rectang_ortho;
 mod rectang_polygon_order;
 mod refedit;
+mod refedit_xref;
 mod region;
 mod rename_cmdline;
 mod revcloud_recognised;

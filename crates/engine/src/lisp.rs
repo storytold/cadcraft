@@ -720,6 +720,15 @@ impl Session {
         Some(label)
     }
 
+    /// Why U may not take back the running routine's last step: it would undo a REFCLOSE Save
+    /// that already wrote an xref's file ([`crate::cmd::blocks::refedit::undo_barrier`]).
+    pub(crate) fn lisp_undo_barrier(&self) -> Option<String> {
+        let uid = self.routine_steps()?;
+        let st = self.docs.iter().find(|d| d.uid == uid)?;
+        let snap = self.lisp.steps.undo.back()?;
+        crate::cmd::blocks::refedit::undo_barrier(&st.doc, &snap.doc)
+    }
+
     /// U or REDO inside the running routine went on to the drawing's steps before it: the
     /// routine's own undo step starts from the drawing as that left it, and REDO brings back that
     /// step before what U took back of the routine's.
