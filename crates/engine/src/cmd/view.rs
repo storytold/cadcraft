@@ -1,7 +1,7 @@
 //! View menu: ZOOM (with Realtime and Dynamic), PAN, REGEN, REDRAW, named views (VIEW), the view
 //! twist (DVIEW TWist), layout switching.
 
-use cadcraft_doc::{Space, entity_bounds};
+use cadcraft_doc::{BlockBoundsCache, Drawing, Space, entity_bounds, entity_bounds_cached};
 use cadcraft_geom::{Bounds2, Vec2};
 use serde_json::{Value, json};
 
@@ -306,6 +306,21 @@ fn run_view_set(s: &mut Session, p: &Value) -> Result<Value> {
     ok()
 }
 
+/// Bounds of the currently visible entities in `space`, excluding entities and block contents
+/// on layers that are turned off or frozen.
+fn visible_extents(doc: &Drawing, space: &Space) -> Bounds2 {
+    let mut b = Bounds2::EMPTY;
+    let mut cache = BlockBoundsCache::default();
+    if let Some(store) = doc.space(space) {
+        for e in store.iter() {
+            if doc.is_visible(e) {
+                b = b.union(&entity_bounds_cached(doc, e, 0, &mut cache));
+            }
+        }
+    }
+    b
+}
+
 fn run_layout_set(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").unwrap_or("Model");
     let space = if name.eq_ignore_ascii_case("model") {
@@ -323,7 +338,10 @@ fn run_layout_set(s: &mut Session, p: &Value) -> Result<Value> {
     if let Space::Paper(n) = &space
         && !st.views.iter().any(|(sp, _)| sp == &space)
     {
-        let ext = st.doc.extents(&space);
+        // Why: fit only visible content on the automatic initial switch so far-away geometry on
+        // turned-off layers does not push the visible title block out of sight; explicit
+        // ZOOM Extents continues to use `Drawing::extents` (which includes turned-off layers).
+        let ext = visible_extents(&st.doc, &space);
         if !ext.is_empty() && ext.width().is_finite() && ext.height().is_finite() {
             let aspect = st.zoom_aspect(vw / vh.max(1.0));
             let (center, bw, bh) = View::twisted_box(ext, 0.0);
