@@ -26,12 +26,12 @@ fn with_formats(cell: &'static std::sync::OnceLock<String>, before: &str, list: 
 /// The drawing an input argument names.
 fn read_help() -> &'static str {
     static C: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    with_formats(&C, "The drawing to read ", Format::READ, "")
+    with_formats(&C, "The drawing to read ", Format::READ, ", or a PDF whose first page opens as editable vector content")
 }
 
 fn open_help() -> &'static str {
     static C: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    with_formats(&C, "Drawings to open ", Format::READ, "")
+    with_formats(&C, "Drawings to open ", Format::READ, ", or PDFs (their first page)")
 }
 
 fn write_help() -> &'static str {
@@ -66,7 +66,7 @@ fn convert_long_about() -> &'static str {
 
 /// cadcraft-cli: headless CADCraft
 #[derive(Parser)]
-#[command(name = "cadcraft-cli", version = cadcraft_engine::build_version(), arg_required_else_help = true)]
+#[command(name = "cadcraft-cli", version = cadcraft_engine::build_version(), propagate_version = true, arg_required_else_help = true)]
 pub(crate) struct Cli {
     #[command(subcommand)]
     pub(crate) command: Command,
