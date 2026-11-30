@@ -193,7 +193,7 @@ fn dcl_window(app: &mut CadApp, ctx: &egui::Context, state: &mut DclState, singl
     // Size to the content, up to the main window less a small margin.
     let max_size = vec2((content.width() - 16.0).max(160.0), (content.height() - 16.0).max(120.0));
     // Leave room for the title bar and the window's frame around the scrolling content.
-    let area = vec2((max_size.x - 24.0).max(300.0), (max_size.y - 64.0).max(80.0));
+    let area = vec2((max_size.x - 24.0).max(80.0), (max_size.y - 64.0).max(80.0));
     let window = egui::Window::new(view.title.as_ref())
         .id(egui::Id::unique(("cadcraft-dcl-dialog", view.id)))
         .collapsible(false)
@@ -213,7 +213,8 @@ fn dcl_window(app: &mut CadApp, ctx: &egui::Context, state: &mut DclState, singl
                 .min_scrolled_width(0.0)
                 .min_scrolled_height(0.0)
                 .show(ui, |ui| {
-                    ui.set_min_width(300.0);
+                    // A narrow window gets a narrow form that scrolls, never one wider than the window.
+                    ui.set_min_width(300.0_f32.min(area.x));
                     ui.vertical(|ui| {
                         for control in &view.controls {
                             draw_control(ui, control, state, &mut input);

@@ -2536,3 +2536,16 @@ fn native_dialog_enter_uses_the_button_arrow_focus_moved_to() {
     assert_eq!(lisp(h.state(), "FIRST_RUNS"), "0");
     assert!(h.state().session.dialog_active());
 }
+
+#[test]
+fn native_dialog_stays_inside_a_narrow_window() {
+    let (scratch, extra) = (Scratch::new(), "(new_dialog \"parts\" id) (setq st (start_dialog))");
+    let app = app_with_dialog(&scratch, extra);
+    // A 900-point window at the largest interface scale leaves about 300 points.
+    let mut h = harness_sized(app, 300.0, 600.0);
+    h.run_steps(4);
+    let id = h.state().session.dialog_view().expect("dialog").id;
+    let window = h.ctx.memory(|memory| memory.area_rect(egui::Id::unique(("cadcraft-dcl-dialog", id)))).expect("form window");
+    let screen = h.ctx.content_rect();
+    assert!(screen.contains_rect(window), "the form {window:?} stays inside {screen:?}");
+}
