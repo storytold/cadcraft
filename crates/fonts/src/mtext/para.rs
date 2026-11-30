@@ -655,12 +655,13 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextL
         let line_height = if line.max_h > 0.0 { line.max_h } else { height };
         let new_para = prev_para != Some(line.para);
         let before = if new_para && prev_para.is_some() { pp.before * height } else { 0.0 };
-        let (exact, factor) = match pp.line_spacing {
-            Some(ParaLineSpacing::Multiple(v) | ParaLineSpacing::AtLeast(v)) => (false, super::sane_line_spacing(v)),
-            Some(ParaLineSpacing::Exact(v)) => (true, super::sane_line_spacing(v)),
-            None => (params.line_spacing_exact, line_spacing),
+        let (exact, factor, floor) = match pp.line_spacing {
+            Some(ParaLineSpacing::Multiple(v)) => (false, super::sane_line_spacing(v), 0.0),
+            Some(ParaLineSpacing::AtLeast(v)) => (false, super::sane_line_spacing(v), height),
+            Some(ParaLineSpacing::Exact(v)) => (true, super::sane_line_spacing(v), 0.0),
+            None => (params.line_spacing_exact, line_spacing, 0.0),
         };
-        let step_h = if exact { height } else { line_height };
+        let step_h = if exact { height } else { line_height.max(floor) };
         let pitch = |first: bool| if first { line_height } else { step_h * 5.0 / 3.0 * factor + before };
         let column_height = col_height(column);
         if !first_in_col && column + 1 < max_cols && (force || (column_height > 0.0 && current_y + pitch(false) > column_height + 1e-9)) {
@@ -863,6 +864,13 @@ mod tests {
         assert!(exact_para.bounds.min.dist(exact_ref.bounds.min) < 1e-9);
         let at_least_para = super::super::layout_mtext_with("\\pxsd1;A\\P{\\H2x;B}\\PC", &p_08);
         assert!(at_least_para.bounds.height() > exact_para.bounds.height() + 0.1);
+
+        // AtLeast floors step height at entity height when inline runs are shorter; Multiple scales down.
+        let at_least_short = super::super::layout_mtext_with("\\pxsd1;A\\P{\\H0.5x;B}\\PC", &p_08);
+        let multiple_short = super::super::layout_mtext_with("\\pxsm1;A\\P{\\H0.5x;B}\\PC", &p_08);
+        let at_least_plain = super::super::layout_mtext_with("\\pxsd1;A\\PB\\PC", &p_08);
+        assert!((at_least_short.bounds.height() - at_least_plain.bounds.height()).abs() < 1e-9);
+        assert!(multiple_short.bounds.height() < at_least_short.bounds.height() - 0.05);
 
         // `\pxs*;` reverts to the entity's line spacing factor for subsequent paragraphs.
         let reset = super::super::layout_mtext_with("\\pxsm1;A\\PB\\P\\pxs*;C", &p_08);
