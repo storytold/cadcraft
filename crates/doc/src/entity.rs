@@ -399,7 +399,9 @@ impl EntityKind {
                     t3(p);
                 }
                 if let DimKind::Linear { rotation } = &mut d.kind {
-                    *rotation = cadcraft_geom::norm_angle(*rotation + rot);
+                    // A mirror reflects the dimension line's direction about the mirror line:
+                    // `rot` is twice the mirror line's angle, so `a` lands at `rot - a`.
+                    *rotation = cadcraft_geom::norm_angle(if mirror { rot - *rotation } else { *rotation + rot });
                 }
                 d.marks.transform(&t3, rot, s, mirror);
                 d.block = None;
@@ -617,7 +619,8 @@ impl EntityKind {
             EntityKind::Polyline3d(p) => p.points.iter().map(|q| q.xy()).collect(),
             EntityKind::Spline(s) => {
                 if s.fit.is_empty() {
-                    s.control.clone()
+                    // One grip per control vertex: a closed spline's repeats have none (#3566).
+                    s.control.iter().take(s.distinct_controls()).copied().collect()
                 } else {
                     s.fit.clone()
                 }
