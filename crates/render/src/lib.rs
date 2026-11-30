@@ -484,6 +484,7 @@ mod table;
 pub use table::{MAX_LAYOUT_CELLS, TableFill, TableGeom, TableLine, TableText, table_covered, table_geometry, table_style_of};
 
 mod blocks;
+pub use blocks::attribute_shown;
 mod dim_draw;
 mod display;
 mod draw;

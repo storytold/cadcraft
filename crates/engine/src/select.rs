@@ -246,10 +246,12 @@ fn text_outlines(d: &Drawing, e: &Entity) -> Vec<Vec<Vec2>> {
         },
         EntityKind::MLeader(m) => m.text.as_ref().and_then(mtext).into_iter().collect(),
         EntityKind::Insert(ins) => {
+            // The attributes ATTDISP shows, as the renderer draws them.
+            let attmode = d.header.i64("ATTMODE", 1);
             let mut out: Vec<Vec<Vec2>> = ins
                 .attribs
                 .iter()
-                .filter(|a| !a.invisible)
+                .filter(|a| cadcraft_render::attribute_shown(a.invisible, attmode))
                 .filter_map(|a| match a.multiline_text() {
                     Some(t) => mtext(&t),
                     None => plain(&Entity::new(e.handle, EntityKind::Text(a.text.clone()))),

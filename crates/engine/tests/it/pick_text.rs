@@ -242,3 +242,29 @@ fn block_fills_are_hit_on_their_closed_outline() {
     assert_eq!(crossing(134.0, 104.0, 136.0, 106.0), [h], "over the slope");
     assert!(crossing(144.0, 99.0, 146.0, 101.0).is_empty(), "between the fills");
 }
+
+/// A block reference is picked on its attributes only where ATTDISP shows them, as they are drawn:
+/// Normal shows the visible attribute, ON also the invisible one, OFF neither.
+#[test]
+fn attribute_text_picks_only_what_attdisp_shows() {
+    use cadcraft_engine::select::select_window;
+    let mut s = Session::new();
+    let l = s.execute("line", &json!({"points": [[0, 0], [10, 10]]})).unwrap()["handles"][0].clone();
+    let shown = s.execute("attdef", &json!({"tag": "ID", "default": "A1", "at": [20, 0], "height": 2})).unwrap()["handle"].clone();
+    let hidden =
+        s.execute("attdef", &json!({"tag": "KEY", "default": "K9", "at": [20, 5], "height": 2, "invisible": true})).unwrap()["handle"].clone();
+    s.execute("block", &json!({"name": "Tagged", "base": [0, 0], "handles": [l, shown, hidden]})).unwrap();
+    let r = s.execute("insert", &json!({"name": "Tagged", "at": [100, 100]})).unwrap();
+    let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    // A crossing box inside each attribute's text, well right of the block's line.
+    let inside_shown = Bounds2::new(Vec2::new(121.0, 100.5), Vec2::new(122.0, 101.5));
+    let inside_hidden = Bounds2::new(Vec2::new(121.0, 105.5), Vec2::new(122.0, 106.5));
+    let picks = |s: &Session, bx: Bounds2| !select_window(s.doc().unwrap(), &Space::Model, bx, true).is_empty();
+    assert!(picks(&s, inside_shown) && !picks(&s, inside_hidden), "Normal: the visible attribute only");
+    s.cmdline("attdisp on").unwrap();
+    assert!(picks(&s, inside_shown) && picks(&s, inside_hidden), "ON: both");
+    s.cmdline("attdisp off").unwrap();
+    assert!(!picks(&s, inside_shown) && !picks(&s, inside_hidden), "OFF: neither");
+    // The block's own line is still there to pick.
+    assert_eq!(pick(s.doc().unwrap(), &Space::Model, Vec2::new(105.0, 105.0), 0.01), Some(h));
+}

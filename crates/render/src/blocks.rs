@@ -143,11 +143,7 @@ fn constant_attribute<'i>(
     attmode: i64,
     carried: &mut Option<BTreeMap<TagKey<'i>, &'i cadcraft_doc::Attrib>>,
 ) -> Option<Entity> {
-    if !a.constant
-        || attmode == 0
-        || (a.invisible && attmode != 2)
-        || carried.get_or_insert_with(|| ins.attribs_by_tag()).contains_key(&TagKey(&a.tag))
-    {
+    if !a.constant || !attribute_shown(a.invisible, attmode) || carried.get_or_insert_with(|| ins.attribs_by_tag()).contains_key(&TagKey(&a.tag)) {
         return None;
     }
     let kind = match a.multiline_text() {
@@ -182,6 +178,13 @@ fn xclip_frame(b: &mut Builder, ctx: &Ctx, region: &clip::PolyClip, rgb: Ink) {
     b.polyline(&top, rgb, 0.0, &frame);
 }
 
+/// Whether an attribute (or a constant attribute definition) is drawn under ATTMODE (ATTDISP):
+/// 0 shows no attributes, 1 the visible ones, 2 all of them, the invisible ones included. Picking
+/// follows the same rule, so what can't be seen can't be picked.
+pub fn attribute_shown(invisible: bool, attmode: i64) -> bool {
+    attmode != 0 && (!invisible || attmode == 2)
+}
+
 /// The attributes of block reference `e` (`ins`).
 fn attributes(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert, rgb: Ink, own: u8) {
     if b.opts.text {
@@ -201,7 +204,7 @@ fn attributes(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert
             }
         }
         for a in &ins.attribs {
-            if attmode == 0 || (a.invisible && attmode != 2) {
+            if !attribute_shown(a.invisible, attmode) {
                 continue;
             }
             // A multiline attribute is drawn as its multiline text.
