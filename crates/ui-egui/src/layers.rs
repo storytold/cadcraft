@@ -23,8 +23,10 @@ struct LpmState {
     renaming: Option<(String, String)>,
     /// (layer, buffer) while editing the description.
     describing: Option<(String, String)>,
-    /// The drawing an unfinished name or description was typed in.
-    drawing: Option<u64>,
+    /// The drawing, and its revision, when the window last drew unlocked.
+    drawing: Option<(u64, u64)>,
+    /// A DCL form had the window locked on the last pass.
+    locked: bool,
     sort_desc: bool,
     state_name: String,
     state_sel: Option<String>,
@@ -230,10 +232,15 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         *open = false;
         return;
     };
-    // An unfinished name or description must not reach a same-named layer of another drawing.
-    if st.drawing.replace(dst.uid).is_some_and(|uid| uid != dst.uid) {
+    // Layers are known by name, so unfinished text must not outlive what the name meant: it goes
+    // when another drawing is shown, or when the drawing changed while a form had the window.
+    if st.drawing.is_some_and(|(uid, revision)| uid != dst.uid || (st.locked && revision != dst.revision)) {
         (st.renaming, st.describing) = (None, None);
     }
+    if !modal {
+        st.drawing = Some((dst.uid, dst.revision));
+    }
+    st.locked = modal;
     let d = &dst.doc;
     let cur = d.header.str("CLAYER", "0");
     let used = used_layers(d);
@@ -816,53 +823,67 @@ mod tests {
         assert!(first > 0.0 && first < 700.0 && (last - first).abs() < 0.5, "window height drifted: {heights:?}");
     }
 
+    /// The layer window with its `Walls` name or description editor open and "Roof" typed in it.
+    fn typing_in_the_layer_window(renaming: bool) -> egui_kittest::Harness<'static, CadApp> {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.session.execute("layer.new", &json!({ "name": "Walls" })).unwrap();
+        app.ui.dialog = Some("layers".into());
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1600.0, 1000.0)).with_accessibility_check(false).build_ui_state(
+            |ui, app: &mut CadApp| {
+                let ctx = ui.ctx().clone();
+                // The sort mark is in the app's fonts, which a test context doesn't load.
+                ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+                app.logic(&ctx);
+                crate::control::begin_frame(&ctx);
+                crate::dialogs::show(app, &ctx);
+            },
+            app,
+        );
+        let state = egui::Id::unique("lpm_state");
+        let mut st: LpmState = h.ctx.data_mut(|d| d.get_temp(state)).unwrap_or_default();
+        *(if renaming { &mut st.renaming } else { &mut st.describing }) = Some(("Walls".into(), String::new()));
+        h.ctx.data_mut(|d| d.insert_temp(state, st));
+        h.run_steps(3);
+        h.event(egui::Event::Text("Roof".into()));
+        h.run_steps(2);
+        assert_eq!(held_text(&h.ctx, renaming).as_deref(), Some("Roof"), "renaming {renaming}: the text was typed");
+        h
+    }
+
+    fn held_text(ctx: &egui::Context, renaming: bool) -> Option<String> {
+        let st: LpmState = ctx.data_mut(|d| d.get_temp(egui::Id::unique("lpm_state"))).unwrap_or_default();
+        (if renaming { st.renaming } else { st.describing }).map(|(_, text)| text)
+    }
+
+    /// A routine, with `before` and `after` around the form it opens. `tag` names its scratch folder.
+    fn open_form(h: &mut egui_kittest::Harness<'static, CadApp>, tag: &str, before: &str, after: &str) {
+        let dir = std::env::temp_dir().join(format!("cadcraft-layer-draft-{}-{tag}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("form.dcl");
+        std::fs::write(&file, "form : dialog { label = \"Form\"; ok_cancel; }").unwrap();
+        let path = file.display().to_string().replace('\\', "/");
+        let code = format!("(progn (setq id (load_dialog \"{path}\")) {before} (new_dialog \"form\" id) (start_dialog) {after} (princ))");
+        let err = h.state_mut().cmdline(&code);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(err.is_none(), "{err:?}");
+        h.run_steps(6);
+        assert!(h.state().session.dialog_active(), "{tag}: the form is open");
+    }
+
     /// An unfinished name or description stays in its box while a DCL form owns the input, the
     /// form keeps the keyboard, and the edit is applied only when the user finishes it.
     #[test]
     fn an_unfinished_layer_edit_waits_while_a_form_is_open() {
         for renaming in [false, true] {
-            let dir = std::env::temp_dir().join(format!("cadcraft-layer-draft-{}-{renaming}", std::process::id()));
-            std::fs::create_dir_all(&dir).unwrap();
-            let file = dir.join("form.dcl");
-            std::fs::write(&file, "form : dialog { label = \"Form\"; ok_cancel; }").unwrap();
-            let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
-            app.session.execute("layer.new", &json!({ "name": "Walls" })).unwrap();
-            app.ui.dialog = Some("layers".into());
-            let mut h = egui_kittest::Harness::builder().with_size(vec2(1600.0, 1000.0)).with_accessibility_check(false).build_ui_state(
-                |ui, app: &mut CadApp| {
-                    let ctx = ui.ctx().clone();
-                    // The sort mark is in the app's fonts, which a test context doesn't load.
-                    ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
-                    app.logic(&ctx);
-                    crate::control::begin_frame(&ctx);
-                    crate::dialogs::show(app, &ctx);
-                },
-                app,
-            );
-            let state = egui::Id::unique("lpm_state");
+            let mut h = typing_in_the_layer_window(renaming);
             let editor = egui::Id::unique((if renaming { "lpm_rename" } else { "lpm_desc" }, "Walls"));
-            let mut st = LpmState::default();
-            *(if renaming { &mut st.renaming } else { &mut st.describing }) = Some(("Walls".into(), String::new()));
-            h.ctx.data_mut(|d| d.insert_temp(state, st));
-            h.run_steps(3);
-            h.event(egui::Event::Text("Roof".into()));
-            h.run_steps(2);
-            let draft = |ctx: &egui::Context| {
-                let st: LpmState = ctx.data_mut(|d| d.get_temp(state)).unwrap_or_default();
-                (if renaming { st.renaming } else { st.describing }).map(|(_, text)| text)
-            };
             let stored = |app: &CadApp| {
                 let doc = &app.session.state().unwrap().doc;
                 (doc.layer("Walls").map(|l| l.description.clone()), doc.layer("Roof").is_some())
             };
-            assert_eq!(draft(&h.ctx).as_deref(), Some("Roof"), "renaming {renaming}: the text was typed");
 
-            let path = file.display().to_string().replace('\\', "/");
-            let err = h.state_mut().cmdline(&format!("(progn (setq id (load_dialog \"{path}\")) (new_dialog \"form\" id) (start_dialog))"));
-            assert!(err.is_none(), "{err:?}");
-            h.run_steps(6);
-            assert!(h.state().session.dialog_active(), "renaming {renaming}: the form is open");
-            assert_eq!(draft(&h.ctx).as_deref(), Some("Roof"), "renaming {renaming}: the unfinished text is kept");
+            open_form(&mut h, &format!("waits-{renaming}"), "", "");
+            assert_eq!(held_text(&h.ctx, renaming).as_deref(), Some("Roof"), "renaming {renaming}: the unfinished text is kept");
             assert_eq!(stored(h.state()), (Some(String::new()), false), "renaming {renaming}: nothing is applied behind the form");
             // Tab reaches a control of the form, and the waiting box doesn't take the keyboard back.
             h.key_press(egui::Key::Tab);
@@ -875,13 +896,49 @@ mod tests {
             h.key_press(egui::Key::Escape);
             h.run_steps(6);
             assert!(!h.state().session.dialog_active(), "renaming {renaming}: Escape closed the form");
-            assert_eq!(draft(&h.ctx).as_deref(), Some("Roof"), "renaming {renaming}: the text comes back");
+            assert_eq!(held_text(&h.ctx, renaming).as_deref(), Some("Roof"), "renaming {renaming}: the text comes back");
             h.key_press(egui::Key::Enter);
             h.run_steps(3);
             let want = if renaming { (None, true) } else { (Some("Roof".to_string()), false) };
             assert_eq!(stored(h.state()), want, "renaming {renaming}: Enter applies it");
-            let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// A routine can rename the layer being edited behind its form and give the old name to a new
+    /// layer. The held text must not move to that new layer.
+    #[test]
+    fn held_layer_text_does_not_move_to_a_layer_that_takes_the_name() {
+        let swap = r#"(command "-LAYER" "Rename" "Walls" "OldWalls" "New" "Walls" "")"#;
+        // The last routine is still running after its form, so its end can't be what drops the text.
+        let prompt = r#"(getpoint "Pick: ")"#;
+        for (tag, before, after) in [("swap-before", swap, ""), ("swap-after", "", swap), ("swap-then-prompt", swap, prompt)] {
+            for renaming in [false, true] {
+                let mut h = typing_in_the_layer_window(renaming);
+                open_form(&mut h, &format!("{tag}-{renaming}"), before, after);
+                h.key_press(egui::Key::Escape);
+                h.run_steps(6);
+                h.key_press(egui::Key::Enter);
+                h.run_steps(3);
+                let session = &h.state().session;
+                let doc = &session.state().unwrap().doc;
+                assert!(doc.layer("OldWalls").is_some(), "{tag}: the routine swapped the layers: {:?}", session.log);
+                let taken = doc.layer("Walls").map(|l| l.description.clone());
+                assert_eq!(taken, Some(String::new()), "{tag}, renaming {renaming}: the new layer is untouched");
+                assert!(doc.layer("Roof").is_none(), "{tag}: nothing took the typed name");
+            }
+        }
+    }
+
+    /// "New Layer" changes the drawing and then takes the new name. A change made with no form
+    /// open must not close that box.
+    #[test]
+    fn new_layer_leaves_its_name_box_open() {
+        use egui_kittest::kittest::Queryable as _;
+        let mut h = typing_in_the_layer_window(false);
+        h.get_by_label("New Layer").click();
+        h.run_steps(4);
+        assert!(h.state().session.state().unwrap().doc.layer("Layer1").is_some());
+        assert_eq!(held_text(&h.ctx, true).as_deref(), Some("Layer1"));
     }
 
     /// A description that was waiting behind a form must not follow the user into another drawing,
