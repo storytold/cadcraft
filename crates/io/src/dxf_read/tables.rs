@@ -224,6 +224,7 @@ pub(super) fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) {
                     d.header.set("SNAPBASE", HVal::Point(Vec3::new(x, y, 0.0)));
                 }
                 ucsicon(d, &t);
+                circle_sides(d, &t);
                 if let Some(a) = t.f(50).filter(|a| a.is_finite()) {
                     d.header.set_f64("SNAPANG", a);
                 }
@@ -350,6 +351,14 @@ fn index_table_handles(recs: &[(String, &[Tag])], rx: &mut Rx) {
 fn ucsicon(d: &mut Drawing, t: &T) {
     if let Some(v) = t.i(74) {
         d.header.set_i64("UCSICON", v.clamp(0, 3));
+    }
+}
+
+/// The `*ACTIVE` VPORT's group 72 ("Circle sides"), kept so that a save writes it back
+/// ([`crate::dxf_ext::VPORT_CIRCLE_SIDES_KEY`]); one that is not a 16-bit integer is left out.
+fn circle_sides(d: &mut Drawing, t: &T) {
+    if let Some(v) = t.i(72).and_then(crate::dxf_ext::circle_sides) {
+        d.header.set_i64(crate::dxf_ext::VPORT_CIRCLE_SIDES_KEY, v);
     }
 }
 
