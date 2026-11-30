@@ -1529,3 +1529,11 @@ menu	View	视图
 	Additional Tools	其他工具
 	Parameter	参数
 	Action	动作
+	Visibility States	可见性状态
+	Make Visible	使可见
+	Make Invisible	使不可见
+	Pick Parameters and Actions	拾取参数和动作
+	Erase Parameters and Actions	擦除参数和动作
+	Move Parameters and Actions	移动参数和动作
+	Move a Parameter's Point	移动参数的点
+	Parameter Points	参数点
