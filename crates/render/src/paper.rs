@@ -1,7 +1,9 @@
 //! Paper sizes and the layout sheet (paper rectangle, printable area) for paper space.
 //!
-//! Paper-space units are millimetres in metric drawings (`MEASUREMENT` = 1) and on layouts whose
-//! page setup is in millimetres, and inches otherwise. The sheet's lower-left corner is the paper-space origin.
+//! Paper-space units follow a layout's explicit page-setup choice (millimetres or inches), and
+//! otherwise `MEASUREMENT` (millimetres when 1, inches otherwise). The sheet's lower-left corner is the paper-space origin.
+//! Model-space plots have no stored page setup, so they take their units from the paper itself
+//! ([`model_page`], [`model_unit_mm`]).
 
 use cadcraft_doc::{Drawing, PageSetup};
 use cadcraft_geom::{Bounds2, Vec2};
@@ -29,7 +31,11 @@ const fn inch(name: &'static str, aliases: &'static [&'static str], w: f64, h: f
     PaperSize { name, aliases, width_mm: w * 25.4, height_mm: h * 25.4, imperial: true }
 }
 
-/// Common ISO (A0–A6, B0–B5) and ANSI/ARCH sheet sizes (ISO 216, ANSI/ASME Y14.1).
+/// Common ISO (A0–A6, B0–B6), JIS (B4–B6), Japanese stationery and ANSI/ARCH sheet sizes
+/// (ISO 216, JIS P 0138, ANSI/ASME Y14.1).
+///
+/// The bare names `B4`/`B5`/`B6` are the ISO sizes (250×353, 176×250 and 125×176 mm); the JIS
+/// sheets (257×364, 182×257 and 128×182 mm) need explicit names (`JIS B4`, `B4 (JIS)`…).
 pub const PAPER_SIZES: &[PaperSize] = &[
     iso("ISO A0 (841.00 x 1189.00 MM)", &["A0", "ISO A0"], 841.0, 1189.0),
     iso("ISO A1 (594.00 x 841.00 MM)", &["A1", "ISO A1"], 594.0, 841.0),
@@ -42,8 +48,22 @@ pub const PAPER_SIZES: &[PaperSize] = &[
     iso("ISO B1 (707.00 x 1000.00 MM)", &["B1", "ISO B1"], 707.0, 1000.0),
     iso("ISO B2 (500.00 x 707.00 MM)", &["B2", "ISO B2"], 500.0, 707.0),
     iso("ISO B3 (353.00 x 500.00 MM)", &["B3", "ISO B3"], 353.0, 500.0),
-    iso("ISO B4 (250.00 x 353.00 MM)", &["B4", "ISO B4"], 250.0, 353.0),
-    iso("ISO B5 (176.00 x 250.00 MM)", &["B5", "ISO B5"], 176.0, 250.0),
+    iso("ISO B4 (250.00 x 353.00 MM)", &["B4", "ISO B4", "B4 (ISO)"], 250.0, 353.0),
+    iso("ISO B5 (176.00 x 250.00 MM)", &["B5", "ISO B5", "B5 (ISO)"], 176.0, 250.0),
+    iso("ISO B6 (125.00 x 176.00 MM)", &["B6", "ISO B6", "B6 (ISO)"], 125.0, 176.0),
+    // JIS B4–B6 (JIS P 0138): the sheets Japanese drafting and Excel call B4/B5/B6, a few
+    // millimetres larger than the ISO ones. Explicit names only, so the bare names stay ISO.
+    iso("JIS B4 (257.00 x 364.00 MM)", &["B4 (JIS)", "JIS B4"], 257.0, 364.0),
+    iso("JIS B5 (182.00 x 257.00 MM)", &["B5 (JIS)", "JIS B5"], 182.0, 257.0),
+    iso("JIS B6 (128.00 x 182.00 MM)", &["B6 (JIS)", "JIS B6"], 128.0, 182.0),
+    // Japanese stationery: postcards, the long (chou) and square (kaku) envelopes and 四六判, the
+    // 127×188 mm book/paper trade size. No bare `Postcard`: postcard sizes differ by country, so
+    // the name (and はがき) say which one is meant.
+    iso("Japanese Postcard (100.00 x 148.00 MM)", &["Japanese Postcard", "はがき"], 100.0, 148.0),
+    iso("Japanese Double Postcard (148.00 x 200.00 MM)", &["Japanese Double Postcard", "往復はがき"], 148.0, 200.0),
+    iso("Japanese Envelope #3 (120.00 x 235.00 MM)", &["Japanese Envelope #3", "Envelope #3", "長形3号"], 120.0, 235.0),
+    iso("Japanese Envelope Kaku #2 (240.00 x 332.00 MM)", &["Japanese Envelope Kaku #2", "Kaku #2", "角形2号"], 240.0, 332.0),
+    iso("Japanese Shirokuban (127.00 x 188.00 MM)", &["Shirokuban", "Yotsuro", "四六判"], 127.0, 188.0),
     inch("ANSI A (8.50 x 11.00 Inches)", &["ANSI A", "Letter", "A-size"], 8.5, 11.0),
     inch("Legal (8.50 x 14.00 Inches)", &["Legal"], 8.5, 14.0),
     inch("ANSI B (11.00 x 17.00 Inches)", &["ANSI B", "Tabloid", "Ledger", "B-size"], 11.0, 17.0),
@@ -66,9 +86,22 @@ impl PaperSize {
     }
 }
 
-/// Look up a paper size by canonical name or alias (case- and space-insensitive).
+/// Look up a paper size by canonical name or alias (case-insensitive; spaces, underscores, hyphens
+/// and parentheses are ignored, so `B5 (JIS)`, `b5-jis` and `b5jis` are one name).
 pub fn paper_size(name: &str) -> Option<&'static PaperSize> {
-    let norm = |s: &str| s.chars().filter(|c| !c.is_whitespace() && *c != '_' && *c != '-').collect::<String>().to_ascii_lowercase();
+    // Full-width forms are what a Japanese keyboard or IME produces (`Ｂ５ (ＪＩＳ)`), so fold them
+    // to ASCII before the rest of the normalisation: U+FF01..U+FF5E are ASCII + 0xFEE0.
+    let norm = |s: &str| {
+        s.chars()
+            .map(|c| match c {
+                '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
+                '\u{3000}' => ' ',
+                _ => c,
+            })
+            .filter(|c| !c.is_whitespace() && !matches!(c, '_' | '-' | '(' | ')'))
+            .collect::<String>()
+            .to_ascii_lowercase()
+    };
     let n = norm(name);
     if n.is_empty() {
         return None;
@@ -81,11 +114,70 @@ pub fn paper_unit_mm(d: &Drawing) -> f64 {
     if d.header.i64("MEASUREMENT", 0) == 1 { 1.0 } else { 25.4 }
 }
 
-/// Millimetres per paper-space unit on a layout with page setup `page`: millimetres when the
-/// page says so (plot paper units mm), else as the drawing's MEASUREMENT says. Drawings from
-/// AutoCAD often have MEASUREMENT 0 with layouts in millimetres (#1058).
+/// Whether the drawing's length unit is metric: `INSUNITS` millimetres to kilometres and
+/// angstroms to parsecs (4..=7, 11..=20) are metric, inches to US survey units (1, 2, 3, 8, 9,
+/// 10, 21, 22, 23, 24) imperial. A unitless drawing (`INSUNITS` 0, absent or unknown, as files
+/// without `$INSUNITS` are read, #1209) falls back to `MEASUREMENT` = 1.
+///
+/// `MEASUREMENT` only chooses the imperial or ISO hatch and linetype libraries (#1649, #1826),
+/// so it is not what says a drawing is metric: a drawing whose units are millimetres but whose
+/// MEASUREMENT is 0 — what UNITS leaves when the user picks millimetres, and what AutoCAD writes
+/// for many metric drawings — is metric by this test (#1828).
+pub fn metric_length_unit(d: &Drawing) -> bool {
+    match d.header.i64("INSUNITS", 0) {
+        // Inches, feet, miles, microinches, mils, yards and US survey units.
+        1 | 2 | 3 | 8 | 9 | 10 | 21 | 22 | 23 | 24 => false,
+        // Millimetres, centimetres, metres, kilometres, angstroms, nanometres, microns,
+        // decimetres to gigametres, astronomical units, light years and parsecs.
+        4..=7 | 11..=20 => true,
+        // Unitless: as MEASUREMENT says.
+        _ => d.header.i64("MEASUREMENT", 0) == 1,
+    }
+}
+
+/// Millimetres per paper unit of the paper named by `page`, from the paper itself: 1.0 for ISO
+/// and user-defined millimetre sizes, 25.4 for the ANSI, ARCH and Legal sheets. A name that is
+/// no known paper size is treated as a user millimetre size (1.0).
+pub fn model_unit_mm(page: &PageSetup) -> f64 {
+    match paper_size(&page.paper) {
+        Some(p) if p.imperial => 25.4,
+        _ => 1.0,
+    }
+}
+
+/// The page a model-space plot starts from: ISO A4 in a drawing whose length unit is metric,
+/// ANSI A otherwise. Model space has no stored page setup, so the plot takes its sheet (and its
+/// units) from here unless the caller picks another paper.
+pub fn model_page(d: &Drawing) -> PageSetup {
+    let mut page = PageSetup::default();
+    if let Some(p) = paper_size(if metric_length_unit(d) { "A4" } else { "ANSI A" }) {
+        page.paper = p.name.into();
+        page.width_mm = p.width_mm;
+        page.height_mm = p.height_mm;
+    }
+    apply_model_paper_units(&mut page);
+    page
+}
+
+/// Set a model-space plot's paper units once its paper is known: the paper's own units decide
+/// (ISO and user millimetre sizes are millimetres, ANSI and ARCH sheets inches), as a model-space
+/// page setup's "plot paper units" would. Layouts keep their stored page setup and go through
+/// [`page_unit_mm`]; only model-space callers use this. The units are set explicitly either
+/// way: an inch sheet left to follow `MEASUREMENT` would plot in millimetres in a drawing whose
+/// `MEASUREMENT` is 1.
+pub fn apply_model_paper_units(page: &mut PageSetup) {
+    page.paper_mm = Some(model_unit_mm(page) == 1.0);
+}
+
+/// Millimetres per paper-space unit on a layout with page setup `page`: `1.0` when the page
+/// chooses millimetres, `25.4` when it chooses inches, else as the drawing's `MEASUREMENT`
+/// says. Drawings from AutoCAD often have `MEASUREMENT` 0 with layouts in millimetres (#1058).
 pub fn page_unit_mm(d: &Drawing, page: &PageSetup) -> f64 {
-    if page.paper_mm { 1.0 } else { paper_unit_mm(d) }
+    match page.paper_mm {
+        Some(true) => 1.0,
+        Some(false) => 25.4,
+        None => paper_unit_mm(d),
+    }
 }
 
 /// Millimetres per paper-space unit on the layout holding the paper-space entity `h` (the
@@ -140,6 +232,159 @@ mod tests {
     use super::*;
 
     #[test]
+    fn jis_and_japanese_paper_sizes() {
+        // The bare names B4/B5/B6 are the ISO sizes, as they were before the JIS sheets arrived.
+        for (name, w, h) in [
+            ("B4", 250.0, 353.0),
+            ("b4", 250.0, 353.0),
+            ("ISO B4", 250.0, 353.0),
+            ("B4 (ISO)", 250.0, 353.0),
+            ("B5", 176.0, 250.0),
+            ("b5-iso", 176.0, 250.0),
+            ("B6", 125.0, 176.0),
+            ("B6 (ISO)", 125.0, 176.0),
+        ] {
+            let p = paper_size(name).unwrap_or_else(|| panic!("{name}"));
+            assert_eq!((p.width_mm, p.height_mm), (w, h), "{name}");
+            assert!(!p.imperial, "{name} is a metric sheet");
+        }
+        assert_eq!(paper_size("B4").map(|p| p.name), Some("ISO B4 (250.00 x 353.00 MM)"));
+        assert_eq!(paper_size("B6").map(|p| p.name), Some("ISO B6 (125.00 x 176.00 MM)"));
+        // The JIS sizes (JIS P 0138) are reachable by their explicit names only.
+        for (name, w, h) in [
+            ("B4 (JIS)", 257.0, 364.0),
+            ("b4-jis", 257.0, 364.0),
+            ("JIS B4", 257.0, 364.0),
+            ("B5 (JIS)", 182.0, 257.0),
+            ("b5 (jis)", 182.0, 257.0),
+            ("JIS B5", 182.0, 257.0),
+            ("B6 (JIS)", 128.0, 182.0),
+            ("b6jis", 128.0, 182.0),
+            ("JIS B6", 128.0, 182.0),
+        ] {
+            let p = paper_size(name).unwrap_or_else(|| panic!("{name}"));
+            assert_eq!((p.width_mm, p.height_mm), (w, h), "{name}");
+            assert!(!p.imperial, "{name} is a metric sheet");
+        }
+        assert_eq!(paper_size("JIS B5").map(|p| p.name), Some("JIS B5 (182.00 x 257.00 MM)"));
+        // A page setup stores the canonical name; the ISO and JIS names both keep resolving, so a
+        // drawing keeps the sheet it stored.
+        for name in ["ISO B4 (250.00 x 353.00 MM)", "JIS B4 (257.00 x 364.00 MM)"] {
+            assert_eq!(paper_size(name).map(|p| p.name), Some(name), "{name}");
+        }
+        // Japanese postcards, envelopes and 四六判.
+        for (name, w, h) in [
+            ("Japanese Postcard", 100.0, 148.0),
+            ("はがき", 100.0, 148.0),
+            ("Japanese Double Postcard", 148.0, 200.0),
+            ("往復はがき", 148.0, 200.0),
+            ("Japanese Envelope #3", 120.0, 235.0),
+            ("長形3号", 120.0, 235.0),
+            ("Japanese Envelope Kaku #2", 240.0, 332.0),
+            ("kaku #2", 240.0, 332.0),
+            ("角形2号", 240.0, 332.0),
+            ("Shirokuban", 127.0, 188.0),
+            ("四六判", 127.0, 188.0),
+        ] {
+            let p = paper_size(name).unwrap_or_else(|| panic!("{name}"));
+            assert_eq!((p.width_mm, p.height_mm), (w, h), "{name}");
+        }
+        // The bare postcard aliases are ambiguous and gone.
+        assert!(paper_size("Postcard").is_none());
+        assert!(paper_size("Double Postcard").is_none());
+        // A6 was already an ISO sheet.
+        assert_eq!(paper_size("A6").map(|p| (p.width_mm, p.height_mm)), Some((105.0, 148.0)));
+        // Unknown names still fail.
+        assert!(paper_size("Z9").is_none());
+    }
+
+    #[test]
+    fn metric_length_unit_reads_the_length_unit() {
+        // Metric units, whatever MEASUREMENT says.
+        let mut d = Drawing::new_imperial();
+        d.header.set_i64("MEASUREMENT", 0);
+        for u in [4, 5, 6, 7, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20] {
+            d.header.set_i64("INSUNITS", u);
+            assert!(metric_length_unit(&d), "INSUNITS {u} is metric");
+        }
+        // Imperial units, even with MEASUREMENT 1.
+        d.header.set_i64("MEASUREMENT", 1);
+        for u in [1, 2, 3, 8, 9, 10, 21, 22, 23, 24] {
+            d.header.set_i64("INSUNITS", u);
+            assert!(!metric_length_unit(&d), "INSUNITS {u} is imperial");
+        }
+        // Unitless: as MEASUREMENT says.
+        for u in [0, 25] {
+            d.header.set_i64("INSUNITS", u);
+            d.header.set_i64("MEASUREMENT", 1);
+            assert!(metric_length_unit(&d), "unitless with MEASUREMENT 1 is metric");
+            d.header.set_i64("MEASUREMENT", 0);
+            assert!(!metric_length_unit(&d), "unitless with MEASUREMENT 0 is imperial");
+        }
+        d.header.vars.remove("INSUNITS");
+        d.header.vars.remove("MEASUREMENT");
+        assert!(!metric_length_unit(&d), "no units at all is imperial, as before");
+    }
+
+    #[test]
+    fn paper_unit_mm_still_follows_measurement() {
+        let mut m = Drawing::new_metric();
+        assert_eq!(paper_unit_mm(&m), 1.0);
+        m.header.set_i64("MEASUREMENT", 0);
+        assert_eq!(paper_unit_mm(&m), 25.4, "layouts stay on MEASUREMENT (page setups in inches fit)");
+        let mut i = Drawing::new_imperial();
+        assert_eq!(paper_unit_mm(&i), 25.4);
+        i.header.set_i64("INSUNITS", 4);
+        assert_eq!(paper_unit_mm(&i), 25.4, "a metric length unit does not move layout paper units");
+        i.header.set_i64("MEASUREMENT", 1);
+        assert_eq!(paper_unit_mm(&i), 1.0);
+    }
+
+    #[test]
+    fn model_unit_mm_reads_the_paper() {
+        let page = |name: &str| PageSetup { paper: name.into(), ..PageSetup::default() };
+        assert_eq!(model_unit_mm(&page("ISO A4")), 1.0);
+        assert_eq!(model_unit_mm(&page("ISO A0")), 1.0);
+        assert_eq!(model_unit_mm(&page("ANSI A")), 25.4);
+        assert_eq!(model_unit_mm(&page("ARCH D")), 25.4);
+        assert_eq!(model_unit_mm(&page("User (300.00 x 400.00 MM)")), 1.0);
+        assert_eq!(model_unit_mm(&page("nope")), 1.0, "an unknown paper is a user millimetre size");
+        assert_eq!(model_unit_mm(&PageSetup::default()), 25.4, "the default page is ANSI A");
+    }
+
+    #[test]
+    fn model_page_is_a4_for_metric_drawings() {
+        let mut d = Drawing::new_metric();
+        let page = model_page(&d);
+        assert_eq!(page.paper, "ISO A4 (210.00 x 297.00 MM)");
+        assert_eq!((page.width_mm, page.height_mm), (210.0, 297.0));
+        assert_eq!(page.paper_mm, Some(true), "A4 in a metric drawing is in millimetres");
+        // The length unit decides, not MEASUREMENT.
+        d.header.set_i64("MEASUREMENT", 0);
+        assert_eq!(model_page(&d).paper, "ISO A4 (210.00 x 297.00 MM)");
+        // An imperial drawing starts on ANSI A.
+        let page = model_page(&Drawing::new_imperial());
+        assert_eq!(page.paper, "ANSI A (8.50 x 11.00 Inches)");
+        assert!((page.width_mm - 215.9).abs() < 1e-9 && (page.height_mm - 279.4).abs() < 1e-9);
+        assert_eq!(page.paper_mm, Some(false), "ANSI A in an imperial drawing is in inches");
+    }
+
+    #[test]
+    fn model_paper_units_follow_the_chosen_paper() {
+        // The sheet decides, whatever the drawing's length unit is.
+        let mut a4 = PageSetup { paper: "ISO A4 (210.00 x 297.00 MM)".into(), ..PageSetup::default() };
+        apply_model_paper_units(&mut a4);
+        assert_eq!(a4.paper_mm, Some(true), "ISO A4 is a millimetre sheet");
+        let mut ansi = PageSetup { paper: "ANSI A (8.50 x 11.00 Inches)".into(), ..PageSetup::default() };
+        apply_model_paper_units(&mut ansi);
+        assert_eq!(ansi.paper_mm, Some(false), "ANSI A is an inch sheet");
+        // A user size in millimetres is one to one.
+        let mut user = PageSetup { paper: "User (300.00 x 400.00 MM)".into(), ..PageSetup::default() };
+        apply_model_paper_units(&mut user);
+        assert_eq!(user.paper_mm, Some(true));
+    }
+
+    #[test]
     fn lookup_and_sheet() {
         assert_eq!(paper_size("a4").map(|p| p.width_mm), Some(210.0));
         assert_eq!(paper_size("ansi b").map(|p| p.height_mm), Some(17.0 * 25.4));
@@ -153,5 +398,68 @@ mod tests {
         let hostile = PageSetup { width_mm: f64::NAN, height_mm: -1.0, margins_mm: [1e9; 4], ..PageSetup::default() };
         let s = Sheet::from_page(&hostile, 0.0);
         assert!(s.size.x > 0.0 && s.printable == s.bounds());
+    }
+
+    #[test]
+    fn page_unit_mm_honours_explicit_choice_and_falls_back_to_measurement() {
+        let mut imperial = Drawing::new_imperial();
+        imperial.header.set_i64("MEASUREMENT", 0);
+        let mut metric = Drawing::new_metric();
+        metric.header.set_i64("MEASUREMENT", 1);
+        let unset = PageSetup::default();
+        let mm = PageSetup { paper_mm: Some(true), ..PageSetup::default() };
+        let inches = PageSetup { paper_mm: Some(false), ..PageSetup::default() };
+        assert_eq!(page_unit_mm(&imperial, &unset), 25.4);
+        assert_eq!(page_unit_mm(&imperial, &mm), 1.0);
+        assert_eq!(page_unit_mm(&imperial, &inches), 25.4);
+        assert_eq!(page_unit_mm(&metric, &unset), 1.0);
+        assert_eq!(page_unit_mm(&metric, &mm), 1.0);
+        assert_eq!(page_unit_mm(&metric, &inches), 25.4);
+    }
+}
+
+/// What a layout's saved page setup says about how to plot it, for a plot that was not given the
+/// matching options (#2493): the plot window, whether to scale to fit, the saved scale, and
+/// centring.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SavedPlot {
+    /// The saved plot window, when the plot area is "window" and its corners are a real box.
+    pub window: Option<Bounds2>,
+    /// Scale to fit the window (or the extents) on the printable area.
+    pub fit: bool,
+    /// The saved plot scale, paper units per drawing unit, when it isn't scale to fit or 1:1.
+    pub scale: Option<f64>,
+    /// Centre the plot on the printable area.
+    pub center: bool,
+}
+
+/// The saved plot settings of `page`. A layout plotted over its whole sheet ("layout" plot area)
+/// has nothing to fit, so scale to fit only counts for a window or the extents.
+pub fn saved_plot(page: &PageSetup) -> SavedPlot {
+    let [x1, y1, x2, y2] = page.plot_window;
+    let window = (page.plot_area.eq_ignore_ascii_case("window") && [x1, y1, x2, y2].iter().all(|v| v.is_finite()))
+        .then(|| Bounds2::new(Vec2::new(x1, y1), Vec2::new(x2, y2)))
+        .filter(|w| w.width() > 0.0 && w.height() > 0.0);
+    let fit = page.scale_to_fit && (window.is_some() || page.plot_area.eq_ignore_ascii_case("extents"));
+    let scale = Some(page.scale).filter(|s| !page.scale_to_fit && s.is_finite() && *s > 0.0 && (*s - 1.0).abs() > 1e-9);
+    SavedPlot { window, fit, scale, center: page.center }
+}
+
+#[cfg(test)]
+mod wide_name_tests {
+    use super::*;
+
+    /// A name typed on a Japanese keyboard arrives in full-width forms (`Ｂ５ (ＪＩＳ)`); it must
+    /// resolve to the same sheet as `B5 (JIS)`.
+    #[test]
+    fn full_width_names_resolve_like_their_ascii_forms() {
+        for (wide, ascii) in [("Ｂ５ (ＪＩＳ)", "B5 (JIS)"), ("Ａ４", "A4"), ("Ｂ４", "B4")] {
+            let w = paper_size(wide).unwrap_or_else(|| panic!("{wide}"));
+            let a = paper_size(ascii).unwrap_or_else(|| panic!("{ascii}"));
+            assert_eq!(w.name, a.name, "{wide} vs {ascii}");
+        }
+        // The Japanese spellings still work, and the ideographic space is a separator.
+        assert_eq!(paper_size("はがき").map(|p| p.name), paper_size("Japanese Postcard").map(|p| p.name));
+        assert_eq!(paper_size("　Ｂ５　").map(|p| p.name), Some(paper_size("B5").unwrap().name));
     }
 }

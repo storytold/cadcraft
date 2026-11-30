@@ -13,8 +13,8 @@ use std::collections::HashMap;
 
 use cadcraft_color::Color;
 use cadcraft_doc::{ArrayParams, AssocSnap, Constraint, DimAssoc, DimStyle, Handle, LayerState, Parametric, PlotStyleTable};
-use cadcraft_dxf::{Tag, Version};
 use cadcraft_render::Arrowhead;
+use craft_dxf::{Tag, Version};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -35,6 +35,121 @@ pub(crate) const PLOT_STYLE_NAMES_KEY: &str = "ACAD_PLOTSTYLENAME";
 pub(crate) const HANDSEED_KEY: &str = "CADCRAFT_HANDSEED";
 /// Named-object-dictionary key of the XRECORD holding the current multileader style.
 pub(crate) const MLEADER_STYLE_KEY: &str = "CADCRAFT_MLEADERSTYLE";
+/// Named-object-dictionary key of the XRECORD holding model space's current UCS name ($UCSNAME,
+/// which the DWG bridge drops).
+pub(crate) const UCS_NAME_KEY: &str = "CADCRAFT_UCSNAME";
+/// Header-value key of the `*Active` VPORT records' group 72 ("Circle sides" in the DXF
+/// Reference, VPORT), kept as the file has it so that a save writes it back. CADCraft gives it no
+/// meaning of its own, and a drawing that stores none is written without it.
+pub(crate) const VPORT_CIRCLE_SIDES_KEY: &str = "CADCRAFT_VPORT_CIRCLE_SIDES";
+
+/// `v` when a VPORT group 72 can hold it: a 16-bit integer, the type of groups 60-79 (DXF
+/// Reference, Group Code Value Types).
+pub(crate) fn circle_sides(v: i64) -> Option<i64> {
+    i16::try_from(v).ok().map(i64::from)
+}
+
+/// Whether the UCS at `origin` with axes `x`, `y` is exactly the named UCS `u` (to rounding):
+/// only then is the current UCS still that named one, read or written. The origin may differ by
+/// printing round-off only: we write the shortest exact form and other programs 15–16
+/// significant digits (half a unit in the 15th is 5e-16 of the value), so 1e-14 of the value,
+/// plus 1e-9 near the World origin, covers it while even 1e12 away a 0.5 move is a different UCS.
+/// The axes match to 1e-9 of their length, so short axes turned to another direction don't.
+pub(crate) fn is_named_frame(u: &cadcraft_doc::Ucs, origin: cadcraft_geom::Vec3, x: cadcraft_geom::Vec3, y: cadcraft_geom::Vec3) -> bool {
+    let axis = |a: cadcraft_geom::Vec3, b: cadcraft_geom::Vec3| (a - b).len() <= 1e-9 * a.len().max(b.len());
+    (origin - u.origin).len() <= 1e-9 + 1e-14 * origin.len() && axis(x, u.x_axis) && axis(y, u.y_axis)
+}
+
+/// The UCS table record named `name` whose frame the UCS at `origin`, `x`, `y` still is: the only
+/// case in which a current UCS (model space's or a layout's, read or written) keeps that name.
+pub(crate) fn named_ucs<'a>(
+    ucss: &'a [cadcraft_doc::Ucs],
+    name: &str,
+    origin: cadcraft_geom::Vec3,
+    x: cadcraft_geom::Vec3,
+    y: cadcraft_geom::Vec3,
+) -> Option<&'a cadcraft_doc::Ucs> {
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    ucss.iter().find(|u| u.name.eq_ignore_ascii_case(name) && is_named_frame(u, origin, x, y))
+}
+
+/// The drawing's UCSs by name with its ASCII letters lower-cased, each name with its positions in
+/// table order, so the named UCS of each of many layouts is found without scanning every UCS: a
+/// file of N layouts each naming one of N UCSs cost N² name comparisons (#1924).
+pub(crate) struct UcsNames<'a> {
+    ucss: &'a [cadcraft_doc::Ucs],
+    at: std::collections::BTreeMap<String, Vec<usize>>,
+}
+
+impl<'a> UcsNames<'a> {
+    pub(crate) fn new(ucss: &'a [cadcraft_doc::Ucs]) -> Self {
+        let mut at: std::collections::BTreeMap<String, Vec<usize>> = std::collections::BTreeMap::new();
+        for (i, u) in ucss.iter().enumerate() {
+            at.entry(u.name.to_ascii_lowercase()).or_default().push(i);
+        }
+        UcsNames { ucss, at }
+    }
+
+    /// What [`named_ucs`] finds: the first UCS named `name` (without case) whose frame is
+    /// `origin`, `x`, `y`.
+    pub(crate) fn named(
+        &self,
+        name: &str,
+        origin: cadcraft_geom::Vec3,
+        x: cadcraft_geom::Vec3,
+        y: cadcraft_geom::Vec3,
+    ) -> Option<&'a cadcraft_doc::Ucs> {
+        let name = name.trim();
+        if name.is_empty() {
+            return None;
+        }
+        let ucss = self.ucss;
+        self.at.get(&name.to_ascii_lowercase())?.iter().filter_map(|&i| ucss.get(i)).find(|u| is_named_frame(u, origin, x, y))
+    }
+}
+
+/// The entries of a list (a table's records, a drawing's styles), by name with its ASCII letters
+/// lower-cased, each name at the position of its first entry. A later record of a name replaces
+/// the first, which keeps its place and takes the later record's name. Each record or lookup is
+/// then a map lookup, not a scan of the list: a file of N records, or of N objects each naming one
+/// of N styles, cost N² name comparisons (#1924). Ordered by name rather than hashed, so its cost
+/// does not depend on hash keys.
+#[derive(Default)]
+pub(crate) struct ByName(std::collections::BTreeMap<String, usize>);
+
+impl ByName {
+    /// The entries the list starts with; the first of a name is the one kept.
+    pub(crate) fn new<T>(list: &[T], name: impl Fn(&T) -> &str) -> Self {
+        ByName(list.iter().enumerate().rev().map(|(i, t)| (name(t).to_ascii_lowercase(), i)).collect())
+    }
+
+    /// Put `item`, named `name`, in place of the first entry of that name, else at the end.
+    pub(crate) fn put<T>(&mut self, list: &mut Vec<T>, name: &str, item: T) {
+        let key = name.to_ascii_lowercase();
+        match self.0.get(&key).and_then(|&i| list.get_mut(i)) {
+            Some(x) => *x = item,
+            None => {
+                self.0.insert(key, list.len());
+                list.push(item);
+            }
+        }
+    }
+
+    /// The position of the first entry named `name` (ignoring ASCII case), while the list has
+    /// changed only through [`ByName::put`] since [`ByName::new`].
+    pub(crate) fn position(&self, name: &str) -> Option<usize> {
+        self.0.get(&name.to_ascii_lowercase()).copied()
+    }
+}
+
+/// Whether `x` and `y` can be a UCS's axes: finite, not zero and not along each other (relative
+/// to their lengths, so short but square axes are fine). Read and written by the same rule.
+pub(crate) fn usable_axes(x: cadcraft_geom::Vec3, y: cadcraft_geom::Vec3) -> bool {
+    x.is_finite() && y.is_finite() && x.len() > 1e-12 && y.len() > 1e-12 && x.cross(y).len() > 1e-9 * x.len() * y.len()
+}
 /// Most plot style tables and plot style names read from a file.
 pub(crate) const MAX_PLOT_STYLE_TABLES: usize = 1000;
 pub(crate) const MAX_PLOT_STYLE_NAMES: usize = 100_000;
@@ -118,6 +233,10 @@ pub(crate) const DIM_CODES: &[(&str, i32, K)] = &[
     ("arrowBlock2", 344, K::Block),
     ("fixedExtLength", 49, K::Real),
     ("jogAngle", 50, K::Angle),
+    // DIMTFILL and DIMTFILLCLR (Open Design Specification for .dwg files 5.4.1, DIMSTYLE). In a
+    // DIMSTYLE record 70 also holds the record's flags, which come first.
+    ("textFill", 69, K::Int),
+    ("textFillColor", 70, K::Color),
     ("angularZeroSuppression", 79, K::Int),
     ("arcSymbol", 90, K::Int),
     ("textVerticalPos", 145, K::Real),
@@ -143,14 +262,23 @@ pub(crate) const DIMSAH: i32 = 173;
 /// DIMPOST's group in DIMSTYLE records.
 pub(crate) const DIMPOST: i32 = 3;
 
-/// Variables newer than R2000: DIMFXL, DIMJOGANG, DIMARCSYM, DIMFXLON, DIMLTYPE, DIMLTEX1,
-/// DIMLTEX2. Files of [`NEWER_SINCE`] or later get them as DIMSTYLE groups; R2000 files get them
-/// in a style's `CADCRAFT` "DIMVARS" xdata (`1070 <code>` then the value, like DSTYLE) instead of
-/// groups an R2000 reader doesn't expect. The reader takes both.
-pub(crate) const NEWER_CODES: &[i32] = &[49, 50, 90, 290, 345, 346, 347];
-/// The first version with [`NEWER_CODES`] as DIMSTYLE groups: all came with AutoCAD 2006, whose
-/// files are the 2004 format (AC1018).
+/// Variables newer than R2000: DIMFXL, DIMJOGANG, DIMTFILL, DIMTFILLCLR, DIMARCSYM, DIMFXLON,
+/// DIMLTYPE, DIMLTEX1, DIMLTEX2. Files of a variable's [`newer_since`] version or later get it as
+/// a DIMSTYLE group (R2004, and R2007 for DIMTFILL and DIMTFILLCLR); older files get it in a
+/// style's `CADCRAFT` "DIMVARS" xdata (`1070 <code>` then the value, like DSTYLE) instead of a
+/// group an older reader doesn't expect. The reader takes both.
+pub(crate) const NEWER_CODES: &[i32] = &[49, 50, 69, 70, 90, 290, 345, 346, 347];
+/// The first version with [`NEWER_CODES`] as DIMSTYLE groups, except DIMTFILL and DIMTFILLCLR
+/// (see [`newer_since`]): the others came with AutoCAD 2006, whose files are the 2004 format
+/// (AC1018).
 pub(crate) const NEWER_SINCE: Version = Version::R2004;
+
+/// The first version that has `code` (one of [`NEWER_CODES`]) as a DIMSTYLE group: R2007 for
+/// DIMTFILL and DIMTFILLCLR (Open Design Specification for .dwg files 5.4.1), else
+/// [`NEWER_SINCE`].
+pub(crate) fn newer_since(code: i32) -> Version {
+    if matches!(code, 69 | 70) { Version::R2007 } else { NEWER_SINCE }
+}
 /// Xdata list name of [`NEWER_CODES`] values.
 pub(crate) const DIMVARS_LIST: &str = "DIMVARS";
 
@@ -285,7 +413,7 @@ pub(crate) fn arrow_block_name(name: &str) -> Option<(String, Arrowhead)> {
         return None;
     }
     let kind = Arrowhead::parse(n);
-    let norm: String = n.trim_start_matches('_').chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+    let norm: String = n.trim_start_matches('_').chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
     if kind == Arrowhead::ClosedFilled && !matches!(norm.as_str(), "closedfilled" | "filled") {
         return None;
     }
@@ -831,15 +959,33 @@ pub(crate) fn apply_anno(d: &mut cadcraft_doc::Drawing, p: AnnoPayload) {
             std::sync::Arc::make_mut(b).annotative = true;
         }
     }
+    // Which layout holds each paper space object, found once: `modify_entity` searches every
+    // layout for a handle model space lacks, which a long list of missing handles made quadratic.
+    let mut in_layout: std::collections::HashMap<Handle, usize> = Default::default();
+    if !p.objects.is_empty() {
+        // First layout wins, as `modify_entity` did.
+        for (i, l) in d.layouts.iter().enumerate() {
+            for h in l.entities.handles() {
+                in_layout.entry(h).or_insert(i);
+            }
+        }
+    }
     for o in p.objects {
         let Some(h) = Handle::parse_hex(&o.handle) else { continue };
+        let store = if d.model.contains(h) {
+            &mut d.model
+        } else if let Some(l) = in_layout.get(&h).and_then(|&i| d.layouts.get_mut(i)) {
+            &mut l.entities
+        } else {
+            continue;
+        };
         let mut scales: Vec<cadcraft_doc::AnnoScale> = Vec::new();
         for s in o.scales.into_iter().filter(|s| s.is_valid() && !s.name.trim().is_empty()) {
             if scales.len() < cadcraft_doc::MAX_SCALES && !scales.iter().any(|x| x.name.eq_ignore_ascii_case(&s.name)) {
                 scales.push(s);
             }
         }
-        let _ = d.modify_entity(h, |e| {
+        store.modify(h, |e| {
             if cadcraft_doc::can_be_annotative(&e.kind) {
                 e.common.anno_scales = scales;
             }
@@ -868,6 +1014,23 @@ pub(crate) fn parse_constraints(text: &str) -> Option<(Vec<Constraint>, Parametr
     Some((p.constraints, p.parametric))
 }
 
+/// A view centre as a file stores it (VIEWPORT and VPORT group 12, VIEW group 10), as the
+/// drawing point at the middle of the view. The stored centre is in display coordinates: their
+/// origin is the view's `target` (VIEWPORT and VPORT group 17, VIEW group 12) and their axes are
+/// turned by the view's `twist` (radians). Turning back keeps a twisted view on its part of the
+/// drawing however far that is from the origin; a non-finite result keeps the stored centre.
+pub(crate) fn dcs_center_to_model(c: cadcraft_geom::Vec2, twist: f64, target: cadcraft_geom::Vec2) -> cadcraft_geom::Vec2 {
+    let m = c.rotate(-twist) + if target.is_finite() { target } else { cadcraft_geom::Vec2::ZERO };
+    if m.is_finite() { m } else { c }
+}
+
+/// The display-coordinate view centre a file stores for the drawing point `m` at the middle of
+/// a view with `twist`, its target at the origin (the inverse of [`dcs_center_to_model`]).
+pub(crate) fn model_center_to_dcs(m: cadcraft_geom::Vec2, twist: f64) -> cadcraft_geom::Vec2 {
+    let c = m.rotate(twist);
+    if c.is_finite() { c } else { m }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -886,5 +1049,19 @@ mod tests {
         assert!(arrow_block_name("").is_none());
         assert!(arrow_block_name("nonsense").is_none());
         assert!(is_standard_arrow("_dot"));
+    }
+
+    /// A named UCS with very short axes is matched by its own axes only, not by the same short
+    /// axes turned another way; unit axes still match to rounding.
+    #[test]
+    fn named_frame_axes_match_relative_to_their_length() {
+        use cadcraft_geom::Vec3;
+        let ucs = |x: Vec3, y: Vec3| cadcraft_doc::Ucs { name: "A".into(), origin: Vec3::ZERO, x_axis: x, y_axis: y };
+        let tiny = ucs(Vec3::new(1e-10, 0.0, 0.0), Vec3::new(0.0, 1e-10, 0.0));
+        assert!(is_named_frame(&tiny, Vec3::ZERO, tiny.x_axis, tiny.y_axis));
+        assert!(!is_named_frame(&tiny, Vec3::ZERO, Vec3::new(0.0, 1e-10, 0.0), Vec3::new(-1e-10, 0.0, 0.0)));
+        let unit = ucs(Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        assert!(is_named_frame(&unit, Vec3::ZERO, Vec3::new(1.0, 1e-12, 0.0), Vec3::new(-1e-12, 1.0, 0.0)));
+        assert!(!is_named_frame(&unit, Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0), Vec3::new(-1.0, 0.0, 0.0)));
     }
 }

@@ -15,10 +15,10 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use cadcraft_doc::{Block, DimStyle, Drawing, Entity, EntityKind, EntityStore, Space, entity_bounds};
+use cadcraft_doc::{Block, BlockBoundsCache, DimStyle, Drawing, Entity, EntityKind, EntityStore, Space, entity_bounds_cached};
 use cadcraft_geom::Bounds2;
 use rstar::primitives::{GeomWithData, Rectangle};
-use rstar::{AABB, RTree};
+use rstar::{AABB, Envelope, RTree, RTreeObject};
 
 /// Spaces with fewer entities than this are scanned directly (building an index costs more).
 pub const MIN_INDEXED: usize = 256;
@@ -39,11 +39,28 @@ struct ChunkIx {
     bounds: Vec<Bounds2>,
     /// Local indices of xlines and rays (unbounded; always candidates for pick and crossing).
     infinite: Vec<u32>,
+    /// The union of the chunk's tree items (`None` when none is bounded): [`TopDown`] skips a
+    /// chunk whose union misses the query.
+    envelope: Option<AABB<[f64; 2]>>,
+}
+
+/// The tree envelope of an entity's bounds, as [`ChunkIx::items`] stores it (`None` when empty).
+fn rect(b: &Bounds2) -> Option<AABB<[f64; 2]>> {
+    (!b.is_empty()).then(|| Rectangle::from_corners([b.min.x, b.min.y], [b.max.x, b.max.y]).envelope())
+}
+
+/// Whether the tree item for bounds `b` touches `env`, by the tree's own (closed) intersection
+/// test, without building the item.
+fn touches(b: &Bounds2, env: &AABB<[f64; 2]>) -> bool {
+    let (lo, hi) = (env.lower(), env.upper());
+    !b.is_empty() && b.min.x <= hi[0] && b.max.x >= lo[0] && b.min.y <= hi[1] && b.max.y >= lo[1]
 }
 
 impl ChunkIx {
     fn build(d: &Drawing, key: usize, items: &[Arc<Entity>]) -> ChunkIx {
         let mut infinite = Vec::new();
+        // One block-bounds cache for the chunk: references to the same block measure it once.
+        let mut cache = BlockBoundsCache::default();
         let bounds = items
             .iter()
             .enumerate()
@@ -51,11 +68,13 @@ impl ChunkIx {
                 if matches!(e.kind, EntityKind::XLine(_) | EntityKind::Ray(_)) {
                     infinite.push(u32::try_from(i).unwrap_or(u32::MAX));
                 }
-                entity_bounds(d, e, 0)
+                let b = entity_bounds_cached(d, e, 0, &mut cache);
+                crate::select::pick_bounds(d, e, b)
             })
-            .collect();
+            .collect::<Vec<_>>();
+        let envelope = bounds.iter().filter_map(rect).reduce(|a, b| a.merged(&b));
         let serial = NEXT_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        ChunkIx { serial, key, ents: items.to_vec(), bounds, infinite }
+        ChunkIx { serial, key, ents: items.to_vec(), bounds, infinite, envelope }
     }
     fn items(&self) -> impl Iterator<Item = Item> + '_ {
         self.bounds.iter().enumerate().filter(|(_, b)| !b.is_empty()).map(|(i, b)| {
@@ -71,6 +90,8 @@ pub struct SpatialIndex {
     blocks: BTreeMap<String, Arc<Block>>,
     dim_styles: Vec<DimStyle>,
     dimscale: f64,
+    /// ATTMODE: a block reference takes room for the constant attribute values it shows.
+    attmode: i64,
     /// Annotation scale factor and ANNOALLVISIBLE: annotative objects measure at that scale.
     anno: (u64, bool),
     /// Layers turned off or frozen: block contents on them take no room in their inserts.
@@ -94,6 +115,28 @@ fn hidden_layers(d: &Drawing) -> impl Iterator<Item = &str> {
     d.layers.iter().filter(|l| !l.visible()).map(|l| l.name.as_str())
 }
 
+/// A copy of `tree` with `removed` taken out and `inserted` added, or `None` when the caller must
+/// bulk-load instead. rstar 0.13 can panic ("This is a bug in rstar.") when inserting after removals
+/// in a bulk-loaded tree (#2468), and picking is outside the command guard, so that panic would end
+/// the app. The web build can't catch a panic, so it always bulk-loads.
+fn patch_tree(tree: &RTree<Item>, removed: impl Iterator<Item = Item>, inserted: impl Iterator<Item = Item>) -> Option<RTree<Item>> {
+    if cfg!(target_arch = "wasm32") {
+        return None;
+    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut tree = tree.clone();
+        for it in removed {
+            tree.remove(&it);
+        }
+        for it in inserted {
+            tree.insert(it);
+        }
+        tree
+    }))
+    .map_err(|_| log::warn!("spatial index: rstar failed to patch the tree; rebuilding it"))
+    .ok()
+}
+
 impl SpatialIndex {
     /// Build an index over a store (no caching).
     pub fn build(d: &Drawing, store: &EntityStore) -> SpatialIndex {
@@ -101,7 +144,7 @@ impl SpatialIndex {
     }
 
     /// Build, reusing `prev` for chunks the two stores share (only when the bounds context —
-    /// blocks, dimension styles, DIMSCALE, hidden layers — is the same).
+    /// blocks, dimension styles, DIMSCALE, ATTMODE, hidden layers — is the same).
     fn build_from(d: &Drawing, store: &EntityStore, prev: Option<&SpatialIndex>) -> SpatialIndex {
         let prev = prev.filter(|p| p.same_context(d));
         let old: std::collections::HashMap<usize, Arc<ChunkIx>> =
@@ -127,30 +170,19 @@ impl SpatialIndex {
             offset = offset.saturating_add(n);
         }
         // Patch the previous tree when most of it survives; otherwise bulk-load.
-        let tree = match prev {
-            Some(p) if kept.len() * 2 >= chunks.len().max(1) => {
-                let mut tree = p.tree.clone();
-                for (_, c) in p.chunks.iter().filter(|(_, c)| !kept.contains(&c.serial)) {
-                    for it in c.items() {
-                        tree.remove(&it);
-                    }
-                }
-                for c in &fresh {
-                    for it in c.items() {
-                        tree.insert(it);
-                    }
-                }
-                tree
-            }
-            _ => RTree::bulk_load(chunks.iter().flat_map(|(_, c)| c.items()).collect()),
-        };
+        let patched = prev.filter(|_| kept.len() * 2 >= chunks.len().max(1)).and_then(|p| {
+            let removed = p.chunks.iter().filter(|(_, c)| !kept.contains(&c.serial)).flat_map(|(_, c)| c.items());
+            patch_tree(&p.tree, removed, fresh.iter().flat_map(|c| c.items()))
+        });
+        let tree = patched.unwrap_or_else(|| RTree::bulk_load(chunks.iter().flat_map(|(_, c)| c.items()).collect()));
         let offsets = chunks.iter().map(|(off, c)| (c.serial, *off)).collect();
         let infinite = chunks.iter().flat_map(|(off, c)| c.infinite.iter().map(move |i| off + i)).collect();
         SpatialIndex {
             store: store.clone(),
-            blocks: d.blocks.clone(),
-            dim_styles: d.dim_styles.clone(),
+            blocks: (*d.blocks).clone(),
+            dim_styles: d.dim_styles.to_vec(),
             dimscale: d.header.f64("DIMSCALE", 1.0),
+            attmode: d.header.i64("ATTMODE", 1),
             anno: anno_key(d),
             hidden_layers: hidden_layers(d).map(str::to_owned).collect(),
             chunks,
@@ -165,7 +197,8 @@ impl SpatialIndex {
         self.blocks.len() == d.blocks.len()
             && self.blocks.iter().zip(&d.blocks).all(|((ka, a), (kb, b))| ka == kb && Arc::ptr_eq(a, b))
             && self.dimscale.to_bits() == d.header.f64("DIMSCALE", 1.0).to_bits()
-            && self.dim_styles == d.dim_styles
+            && self.attmode == d.header.i64("ATTMODE", 1)
+            && self.dim_styles == *d.dim_styles
             && self.anno == anno_key(d)
             && self.hidden_layers.iter().map(String::as_str).eq(hidden_layers(d))
     }
@@ -190,7 +223,7 @@ impl SpatialIndex {
         let (c, l) = self.locate(i)?;
         c.ents.get(l)
     }
-    /// The bounds of the entity at draw index `i` (as [`entity_bounds`] computes them).
+    /// The bounds of the entity at draw index `i` (as [`cadcraft_doc::entity_bounds`] computes them).
     pub fn bounds(&self, i: u32) -> Bounds2 {
         self.locate(i).and_then(|(c, l)| c.bounds.get(l).copied()).unwrap_or(Bounds2::EMPTY)
     }
@@ -198,23 +231,120 @@ impl SpatialIndex {
     /// Draw indices (ascending) of entities whose bounds touch `b`, optionally with the infinite
     /// lines. Returns `None` for a non-finite query box (callers fall back to a full scan).
     pub fn query(&self, b: &Bounds2, with_infinite: bool) -> Option<Vec<u32>> {
+        self.query_at_most(b, with_infinite, usize::MAX).map(Option::unwrap_or_default)
+    }
+
+    /// [`Self::query`], giving up (`Some(None)`) as soon as more than `cap` tree items touch `b`,
+    /// so a caller can choose another way to read a large result.
+    pub fn query_at_most(&self, b: &Bounds2, with_infinite: bool, cap: usize) -> Option<Option<Vec<u32>>> {
         if b.is_empty() {
-            return Some(if with_infinite { self.infinite.clone() } else { Vec::new() });
+            return Some(Some(if with_infinite { self.infinite.clone() } else { Vec::new() }));
         }
-        if !(b.min.is_finite() && b.max.is_finite()) {
-            return None;
+        let env = query_envelope(b)?;
+        let mut out: Vec<u32> = Vec::new();
+        for it in self.tree.locate_in_envelope_intersecting(env) {
+            if out.len() >= cap {
+                return Some(None);
+            }
+            if let Some(off) = self.offsets.get(&it.data.0) {
+                out.push(off + it.data.1);
+            }
         }
-        // Pad a little so rounding in the callers' own predicates never loses a candidate.
-        let pad = (b.width() + b.height()) * 1e-9 + (b.min.x.abs() + b.min.y.abs() + b.max.x.abs() + b.max.y.abs()) * 1e-12 + 1e-300;
-        let env = AABB::from_corners([b.min.x - pad, b.min.y - pad], [b.max.x + pad, b.max.y + pad]);
-        let mut out: Vec<u32> =
-            self.tree.locate_in_envelope_intersecting(&env).filter_map(|it| self.offsets.get(&it.data.0).map(|off| off + it.data.1)).collect();
         if with_infinite {
             out.extend_from_slice(&self.infinite);
         }
         out.sort_unstable();
         out.dedup();
-        Some(out)
+        Some(Some(out))
+    }
+
+    /// The entities [`Self::query`] finds for `b`, topmost (highest draw index) first, read from
+    /// the chunks from the last one down instead of collected from the tree and sorted, examining
+    /// at most `budget` entities. A pick wants only the topmost hit: when the drawing is shown
+    /// small, its aperture covers most of it and the tree returns nearly every entity on each
+    /// pointer move, while the topmost hit is usually among the first few examined here. `None`
+    /// for an empty or non-finite box (callers use `query`'s own handling of those).
+    pub fn top_down(&self, b: &Bounds2, with_infinite: bool, budget: usize) -> Option<TopDown<'_>> {
+        if b.is_empty() {
+            return None;
+        }
+        let env = query_envelope(b)?;
+        let len = u32::try_from(self.len).unwrap_or(u32::MAX);
+        Some(TopDown { ix: self, env, infinite: with_infinite, next_chunk: self.chunks.len(), cur: None, floor: len, budget })
+    }
+}
+
+/// The padded tree envelope [`SpatialIndex::query`] searches for `b`; `None` when `b` isn't finite.
+fn query_envelope(b: &Bounds2) -> Option<AABB<[f64; 2]>> {
+    if !(b.min.is_finite() && b.max.is_finite()) {
+        return None;
+    }
+    // Pad a little so rounding in the callers' own predicates never loses a candidate.
+    let pad = (b.width() + b.height()) * 1e-9 + (b.min.x.abs() + b.min.y.abs() + b.max.x.abs() + b.max.y.abs()) * 1e-12 + 1e-300;
+    Some(AABB::from_corners([b.min.x - pad, b.min.y - pad], [b.max.x + pad, b.max.y + pad]))
+}
+
+/// Candidates of a query box, topmost first, with their draw index and bounds (see
+/// [`SpatialIndex::top_down`]). It stops when every entity is examined or the budget runs out;
+/// [`TopDown::floor`] then says where the rest of the candidates begin.
+pub struct TopDown<'a> {
+    ix: &'a SpatialIndex,
+    env: AABB<[f64; 2]>,
+    infinite: bool,
+    /// Chunks not entered yet: `chunks[..next_chunk]`.
+    next_chunk: usize,
+    /// The chunk being read and how many of its entities are left to examine.
+    cur: Option<(usize, usize)>,
+    /// Every entity at or above this draw index has been examined.
+    floor: u32,
+    budget: usize,
+}
+
+impl TopDown<'_> {
+    /// The draw index below which nothing has been examined: candidates still to test are the
+    /// ones [`SpatialIndex::query`] returns below it. 0 once every entity has been examined.
+    pub fn floor(&self) -> u32 {
+        self.floor
+    }
+}
+
+impl<'a> Iterator for TopDown<'a> {
+    type Item = (u32, &'a Arc<Entity>, Bounds2);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let ix = self.ix;
+        loop {
+            if let Some((c, left)) = self.cur
+                && left > 0
+            {
+                if self.budget == 0 {
+                    return None;
+                }
+                self.budget -= 1;
+                let local = left - 1;
+                self.cur = Some((c, local));
+                let (off, chunk) = ix.chunks.get(c)?;
+                let i = off.saturating_add(u32::try_from(local).unwrap_or(u32::MAX));
+                self.floor = i;
+                let e = chunk.ents.get(local)?;
+                let b = chunk.bounds.get(local).copied().unwrap_or(Bounds2::EMPTY);
+                let touches = touches(&b, &self.env);
+                if touches || (self.infinite && matches!(e.kind, EntityKind::XLine(_) | EntityKind::Ray(_))) {
+                    return Some((i, e, b));
+                }
+                continue;
+            }
+            let c = self.next_chunk.checked_sub(1)?;
+            self.next_chunk = c;
+            let (off, chunk) = ix.chunks.get(c)?;
+            let touches = chunk.envelope.is_some_and(|r| r.intersects(&self.env)) || (self.infinite && !chunk.infinite.is_empty());
+            if touches {
+                self.cur = Some((c, chunk.ents.len()));
+            } else {
+                self.cur = None;
+                self.floor = *off;
+            }
+        }
     }
 }
 
@@ -299,6 +429,7 @@ mod tests {
             explodable: true,
             units: 0,
             array: None,
+            xref_stamp: None,
         };
         blk.entities
             .push(Entity::new(cadcraft_doc::Handle(1_000_000), EntityKind::Circle(cadcraft_doc::Circle { center: v3(0.0, 0.0), radius: 1.0 })));
@@ -352,6 +483,7 @@ mod tests {
                     rows: 1,
                     col_spacing: 0.0,
                     row_spacing: 0.0,
+                    clip: None,
                 }),
                 8 if i % 40 == 8 => EntityKind::XLine(cadcraft_doc::RayLine { base: v3(x, y), dir: v3(r.r(-1.0, 1.0), 1.0) }),
                 8 if i % 40 == 18 => EntityKind::Ray(cadcraft_doc::RayLine { base: v3(x, y), dir: v3(1.0, r.r(-1.0, 1.0)) }),
@@ -367,6 +499,40 @@ mod tests {
         Some(Arc::new(SpatialIndex::build(d, &d.model)))
     }
 
+    /// The edits of #2468, on rstar alone: its insert panics for seed 8. A failed patch falls back
+    /// to a bulk load, and every tree holds exactly the live items.
+    #[test]
+    fn rstar_patch_failures_fall_back_to_a_rebuild() {
+        fn item(r: &mut Rng, s: u32, i: u32) -> Item {
+            let (x, y, w, h) = (r.f() * 1000.0, r.f() * 1000.0, r.f() * 50.0, r.f() * 50.0);
+            GeomWithData::new(Rectangle::from_corners([x, y], [x + w, y + h]), (s, i))
+        }
+        for seed in 1..=10u64 {
+            let mut r = Rng(seed * 7919);
+            let n_chunks = 4 + (r.f() * 20.0) as u32;
+            let mut chunks: Vec<Vec<Item>> = (0..n_chunks)
+                .map(|s| {
+                    let n = 1 + (r.f() * 60.0) as u32;
+                    (0..n).map(|i| item(&mut r, s, i)).collect()
+                })
+                .collect();
+            let mut tree = RTree::bulk_load(chunks.iter().flatten().cloned().collect());
+            for serial in (n_chunks..).take(300) {
+                let c = (r.f() * chunks.len() as f64) as usize;
+                let n = (chunks[c].len() as i64 + if r.f() < 0.5 { -1 } else { 1 }).max(0) as u32;
+                let fresh: Vec<Item> = (0..n).map(|i| item(&mut r, serial, i)).collect();
+                let patched = patch_tree(&tree, chunks[c].iter().cloned(), fresh.iter().cloned());
+                chunks[c] = fresh;
+                tree = patched.unwrap_or_else(|| RTree::bulk_load(chunks.iter().flatten().cloned().collect()));
+                let mut held: Vec<(u32, u32)> = tree.iter().map(|it| it.data).collect();
+                let mut live: Vec<(u32, u32)> = chunks.iter().flatten().map(|it| it.data).collect();
+                held.sort_unstable();
+                live.sort_unstable();
+                assert_eq!(held, live, "seed {seed}, serial {serial}");
+            }
+        }
+    }
+
     #[test]
     fn pick_parity_with_scan() {
         for seed in [3, 11, 97] {
@@ -377,12 +543,97 @@ mod tests {
             for k in 0..400 {
                 let p = Vec2::new(r.r(-5.0, 105.0), r.r(-5.0, 105.0));
                 let ap = [0.05, 0.3, 1.5][k % 3];
-                let a = select::pick_with(&d, &Space::Model, &ix, p, ap);
-                let b = select::pick_with(&d, &Space::Model, &None, p, ap);
+                let a = select::pick_with(&d, &Space::Model, &ix, &[], p, ap);
+                let b = select::pick_with(&d, &Space::Model, &None, &[], p, ap);
                 assert_eq!(a, b, "seed {seed} p {p:?} ap {ap}");
                 hits += usize::from(a.is_some());
             }
             assert!(hits > 20, "test should exercise hits ({hits})");
+        }
+    }
+
+    /// A drawing added in spatial order (rows of short lines), so most chunks cover a small area.
+    fn rows(n: usize) -> Drawing {
+        let mut d = Drawing::new_imperial();
+        for i in 0..n {
+            let (x, y) = ((i % 100) as f64, (i / 100) as f64);
+            d.add(&Space::Model, Common::default(), EntityKind::Line(cadcraft_doc::Line { a: v3(x, y), b: v3(x + 0.6, y + 0.3) })).unwrap();
+        }
+        d
+    }
+
+    /// Reading candidates topmost first from the chunks finds exactly what the tree finds, in
+    /// reverse draw order, and `floor` marks where an interrupted read stopped.
+    #[test]
+    fn top_down_matches_query_in_reverse() {
+        for d in [drawing(13, 3000), rows(5000)] {
+            let ix = SpatialIndex::build(&d, &d.model);
+            assert!(ix.chunks.len() > 2, "test needs several chunks ({})", ix.chunks.len());
+            let mut r = Rng(77);
+            for k in 0..60 {
+                let c = Vec2::new(r.r(-10.0, 110.0), r.r(-10.0, 110.0));
+                let half = [0.2, 3.0, 40.0, 500.0][k % 4];
+                let b = Bounds2::new(c, c).expand(half);
+                let all: Vec<u32> = ix.query(&b, true).unwrap().into_iter().rev().collect();
+                let got: Vec<u32> = ix.top_down(&b, true, usize::MAX).unwrap().map(|(i, _, _)| i).collect();
+                assert_eq!(got, all, "box {b:?}");
+                for budget in [0, 1, 37, 1500] {
+                    let mut top = ix.top_down(&b, true, budget).unwrap();
+                    let seen: Vec<u32> = top.by_ref().map(|(i, _, _)| i).collect();
+                    let floor = top.floor();
+                    let mut joined = seen;
+                    joined.extend(all.iter().copied().filter(|i| *i < floor));
+                    assert_eq!(joined, all, "box {b:?} budget {budget}");
+                }
+            }
+        }
+    }
+
+    /// Picks with any sorting limit and top-down budget, including apertures covering most of the drawing (a
+    /// drawing shown small), match the scan without an index.
+    #[test]
+    fn pick_parity_with_scan_at_every_budget() {
+        for d in [drawing(29, 3000), rows(5000)] {
+            let ix = forced(&d);
+            let mut r = Rng(31);
+            let mut hits = 0;
+            for k in 0..240 {
+                let p = Vec2::new(r.r(-5.0, 105.0), r.r(-5.0, 105.0));
+                let ap = [0.05, 0.3, 1.5, 30.0][k % 4];
+                let want = select::pick_with(&d, &Space::Model, &None, &[], p, ap);
+                for (sorted_max, budget) in [(0, 0), (0, 1), (0, 50), (0, usize::MAX), (3, 7), (1024, 4096), (usize::MAX, 0)] {
+                    let got = select::pick_scanning(&d, &Space::Model, &ix, &[], p, ap, sorted_max, budget);
+                    assert_eq!(got, want, "p {p:?} ap {ap} sorted_max {sorted_max} budget {budget}");
+                }
+                hits += usize::from(want.is_some());
+            }
+            assert!(hits > 40, "test should exercise hits ({hits})");
+        }
+    }
+
+    /// Past 1,024 candidates a pick through a viewport skips the layers frozen there, both where
+    /// it reads the index topmost first and where it sorts the candidates below those it read.
+    #[test]
+    fn a_frozen_layer_is_skipped_on_the_topmost_first_path() {
+        let mut d = Drawing::new_imperial();
+        d.ensure_layer("FROZEN");
+        let mut handles = Vec::new();
+        for i in 0..2000 {
+            let common = if i >= 1990 { Common { layer: "FROZEN".into(), ..Common::default() } } else { Common::default() };
+            let y = f64::from(i) * 1e-4;
+            handles.push(d.add(&Space::Model, common, EntityKind::Line(cadcraft_doc::Line { a: v3(0.0, y), b: v3(10.0, y) })).unwrap());
+        }
+        let (topmost, shown) = (handles[1999], handles[1989]);
+        let ix = forced(&d);
+        let (p, ap) = (Vec2::new(5.0, 0.1), 0.5);
+        let query = Bounds2::new(p, p).expand(2.0 * ap);
+        assert!(matches!(ix.as_ref().unwrap().query_at_most(&query, true, 1024), Some(None)), "test needs more than 1024 candidates");
+        let frozen = ["frozen".to_string()];
+        assert_eq!(select::pick_with(&d, &Space::Model, &ix, &[], p, ap), Some(topmost));
+        assert_eq!(select::pick_with(&d, &Space::Model, &ix, &frozen, p, ap), Some(shown), "topmost-first read");
+        assert_eq!(select::pick_with(&d, &Space::Model, &None, &frozen, p, ap), Some(shown), "no index");
+        for budget in [0, 1, 3, 9] {
+            assert_eq!(select::pick_scanning(&d, &Space::Model, &ix, &frozen, p, ap, 1024, budget), Some(shown), "below the floor, budget {budget}");
         }
     }
 
@@ -397,12 +648,15 @@ mod tests {
                 let b = a + Vec2::new(r.r(-40.0, 40.0), r.r(-40.0, 40.0));
                 let bx = Bounds2::new(a, b);
                 for crossing in [false, true] {
-                    let x = select::select_window_with(&d, &Space::Model, &ix, bx, crossing);
-                    let y = select::select_window_with(&d, &Space::Model, &None, bx, crossing);
+                    let x = select::select_window_with(&d, &Space::Model, &ix, &[], bx, crossing);
+                    let y = select::select_window_with(&d, &Space::Model, &None, &[], bx, crossing);
                     assert_eq!(x, y, "seed {seed} box {bx:?} crossing {crossing}");
                 }
                 let fence: Vec<Vec2> = (0..(2 + k % 3)).map(|_| Vec2::new(r.r(0.0, 100.0), r.r(0.0, 100.0))).collect();
-                assert_eq!(select::select_fence_with(&d, &Space::Model, &ix, &fence), select::select_fence_with(&d, &Space::Model, &None, &fence));
+                assert_eq!(
+                    select::select_fence_with(&d, &Space::Model, &ix, &[], &fence),
+                    select::select_fence_with(&d, &Space::Model, &None, &[], &fence)
+                );
             }
         }
     }
@@ -437,10 +691,13 @@ mod tests {
         for (p, ap) in
             [(Vec2::new(f64::NAN, 1.0), 1.0), (Vec2::new(1.0, 1.0), f64::NAN), (Vec2::new(f64::INFINITY, 0.0), 1.0), (Vec2::new(50.0, 50.0), 1e300)]
         {
-            assert_eq!(select::pick_with(&d, &Space::Model, &ix, p, ap), select::pick_with(&d, &Space::Model, &None, p, ap));
+            assert_eq!(select::pick_with(&d, &Space::Model, &ix, &[], p, ap), select::pick_with(&d, &Space::Model, &None, &[], p, ap));
         }
         let bx = Bounds2 { min: Vec2::new(f64::NEG_INFINITY, 0.0), max: Vec2::new(f64::INFINITY, 50.0) };
-        assert_eq!(select::select_window_with(&d, &Space::Model, &ix, bx, true), select::select_window_with(&d, &Space::Model, &None, bx, true));
+        assert_eq!(
+            select::select_window_with(&d, &Space::Model, &ix, &[], bx, true),
+            select::select_window_with(&d, &Space::Model, &None, &[], bx, true)
+        );
     }
 
     #[test]
@@ -500,6 +757,7 @@ mod tests {
             rows: 1,
             col_spacing: 0.0,
             row_spacing: 0.0,
+            clip: None,
         };
         let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).unwrap();
         let small = Bounds2::new(Vec2::new(-2.0, -2.0), Vec2::new(2.0, 2.0));
@@ -515,6 +773,74 @@ mod tests {
         assert_eq!(select::select_window(&d, &Space::Model, small, false), vec![h]);
     }
 
+    /// ATTMODE decides whether a reference shows its block's constant attribute values, and so
+    /// whether they take room in its bounds, without touching the space or the block table: the
+    /// index must not be reused across a change of it.
+    #[test]
+    fn index_follows_attmode_for_constant_attribute_values() {
+        let mut d = Drawing::new_imperial();
+        let mut blk = (**drawing(1, 0).blocks.get("B").unwrap()).clone();
+        let text = cadcraft_doc::Text {
+            insert: v3(0.0, 500.0),
+            align_pt: None,
+            height: 1.0,
+            value: "C4".into(),
+            rotation: 0.0,
+            width_factor: 1.0,
+            oblique: 0.0,
+            style: "Standard".into(),
+            halign: Default::default(),
+            valign: Default::default(),
+        };
+        let def = cadcraft_doc::Attrib {
+            tag: "C".into(),
+            text,
+            invisible: false,
+            constant: true,
+            prompt: String::new(),
+            props: Default::default(),
+            multiline: None,
+            modes: Default::default(),
+        };
+        blk.entities.push(Entity { handle: cadcraft_doc::Handle(2_000_000), common: Common::default(), kind: EntityKind::AttDef(def) });
+        d.blocks.insert("B".into(), Arc::new(blk));
+        for i in 0..MIN_INDEXED {
+            let x = 1000.0 + i as f64;
+            d.add(&Space::Model, Common::default(), EntityKind::Line(cadcraft_doc::Line { a: v3(x, 0.0), b: v3(x, 1.0) })).unwrap();
+        }
+        let insert = Insert {
+            block: "B".into(),
+            insert: v3(0.0, 0.0),
+            scale: Vec3::new(1.0, 1.0, 1.0),
+            rotation: 0.0,
+            attribs: Vec::new(),
+            cols: 1,
+            rows: 1,
+            col_spacing: 0.0,
+            row_spacing: 0.0,
+            clip: None,
+        };
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).unwrap();
+        d.header.set_i64("ATTMODE", 0);
+        let hidden = SpatialIndex::build(&d, &d.model);
+
+        d.header.set_i64("ATTMODE", 1);
+        assert!(!hidden.matches(&d, &d.model));
+        let reused = SpatialIndex::build_from(&d, &d.model, Some(&hidden));
+        let fresh = SpatialIndex::build(&d, &d.model);
+        let last = u32::try_from(MIN_INDEXED).unwrap();
+        assert_eq!(reused.bounds(last), fresh.bounds(last));
+        assert_ne!(fresh.bounds(last), hidden.bounds(last), "the value shown at ATTMODE 1 takes room");
+
+        // The top-down picker skips a chunk whose cached envelope misses the query: a box at the
+        // value, far above everything else, must reach the reference through the reused index.
+        let at_value = Bounds2::new(Vec2::new(-1.0, 499.0), Vec2::new(3.0, 502.0));
+        let top = |ix: &SpatialIndex| ix.top_down(&at_value, false, usize::MAX).unwrap().map(|(i, _, _)| i).collect::<Vec<u32>>();
+        assert_eq!(top(&reused), vec![last], "the reference is found at its value");
+        assert_eq!(top(&reused), top(&fresh));
+        assert_eq!(Some(top(&reused)), reused.query(&at_value, false), "as the tree finds it");
+        assert!(top(&hidden).is_empty(), "nothing is there while the value is hidden");
+    }
     #[test]
     fn small_spaces_are_scanned() {
         let d = drawing(1, MIN_INDEXED - 1);
