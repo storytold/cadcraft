@@ -280,8 +280,10 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) ->
             }
         }
     });
-    // The wheel over a menu the canvas paints (a long options menu) scrolls the menu, not the view.
-    handle_scroll_zoom(app, ui, nav, inside && !on_menu);
+    // The wheel over an options menu that scrolls moves the menu, not the view; over a short one,
+    // or the selection cycling list, it zooms as before.
+    let on_scrolling_menu = p.hover_pos.is_some_and(|at| app.cmd.on_scrolling_options_menu(at));
+    handle_scroll_zoom(app, ui, nav, inside && !on_scrolling_menu);
     handle_button_navigation(app, nav, inside);
     if nav.response.dragged_by(egui::PointerButton::Primary) && app.session.realtime_zoom_active() {
         let _ = app.session.realtime_zoom(f64::from(nav.response.drag_delta().y));

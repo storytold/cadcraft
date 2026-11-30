@@ -493,11 +493,9 @@ mod tests {
         assert!(app.cmd.options.is_none());
     }
 
-    /// A long menu opened near the bottom of the drawing area stays inside it, the highlighted row
-    /// on show wherever the arrows take it, and a click on its scroll bar keeps it open and places
-    /// no point.
-    #[test]
-    fn a_long_menu_opened_near_the_bottom_stays_in_the_drawing_area() {
+    /// A long menu opened with the pointer at `at(drawing area)` stays inside the drawing area, the highlighted row on show wherever the arrows take it, and a
+    /// click on its scroll bar keeps it open and places no point.
+    fn long_menu_stays_in_the_drawing_area(at: impl Fn(egui::Rect) -> egui::Pos2) {
         let mut app = crate::CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
         let ctx = egui::Context::default();
         run_frame(&mut app, &ctx, Vec::new());
@@ -505,12 +503,12 @@ mod tests {
         let kws: Vec<String> = (0..40).map(|i| format!("K{i:02}")).collect();
         app.cmdline(&format!("(defun c:many () (initget \"{}\") (getkword \"Pick [{}]: \"))", kws.join(" "), kws.join("/")));
         app.cmdline("many");
-        // Left of the floating command line, which takes the pointer at the bottom centre.
-        let near_bottom = vec![egui::Event::PointerMoved(egui::pos2(area.left() + area.width() * 0.15, area.bottom() - 30.0))];
-        run_frame(&mut app, &ctx, near_bottom.clone());
-        assert!(app.canvas.cursor.is_some(), "the pointer is on the drawing");
+        let pointer = at(area);
+        let hover = vec![egui::Event::PointerMoved(pointer)];
+        run_frame(&mut app, &ctx, hover.clone());
+        assert!(app.canvas.cursor.is_some(), "the pointer at {pointer:?} is on the drawing");
         run_frame(&mut app, &ctx, key(egui::Key::ArrowDown));
-        run_frame(&mut app, &ctx, near_bottom.clone());
+        run_frame(&mut app, &ctx, hover.clone());
         let in_area = |app: &crate::CadApp| {
             let menu = app.cmd.option_rows.iter().find(|(_, k)| k.is_empty()).map(|(r, _)| *r).expect("the menu is drawn");
             assert!(area.contains_rect(menu), "menu {menu:?} outside the drawing area {area:?}");
@@ -524,18 +522,81 @@ mod tests {
         assert!(m.scrolls() && m.fit >= 3, "fit {}", m.fit);
         // Up wraps to the last keyword, and the window follows it.
         run_frame(&mut app, &ctx, key(egui::Key::ArrowUp));
-        run_frame(&mut app, &ctx, near_bottom.clone());
+        run_frame(&mut app, &ctx, hover.clone());
         let (m, menu) = in_area(&app);
         assert_eq!(m.current(), Some("K39"));
-        // A click on the scroll bar: still open, nothing picked, no point placed.
-        let at = egui::pos2(menu.right() - 4.0, menu.center().y);
-        let click = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-        run_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+        // A click on the scroll bar, at the menu's right edge: still open, nothing picked, no point placed.
+        let bar = egui::pos2(menu.right() - 4.0, menu.center().y);
+        assert!(area.contains(bar), "the scroll bar is reachable");
+        let click =
+            |pressed| egui::Event::PointerButton { pos: bar, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        run_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(bar)]);
         run_frame(&mut app, &ctx, vec![click(true)]);
         run_frame(&mut app, &ctx, vec![click(false)]);
         assert!(app.cmd.options.is_some(), "the menu stays open");
         assert!(app.session.current_prompt().is_some_and(|p| p.message.starts_with("Pick")), "no keyword was sent");
         assert!(app.session.doc().unwrap().model.iter().next().is_none());
+    }
+
+    /// One wheel notch with `keywords` in the options menu and the pointer on its first row: the
+    /// view height before over after, once the zoom has played out, and the menu's first row then.
+    fn wheel_on_menu(keywords: usize) -> (f64, usize) {
+        let mut app = crate::CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.system_animations = Some(false);
+        let ctx = egui::Context::default();
+        run_frame(&mut app, &ctx, Vec::new());
+        let area = app.canvas.rect.expect("the canvas is laid out");
+        let kws: Vec<String> = (0..keywords).map(|i| format!("K{i:02}")).collect();
+        app.cmdline(&format!("(defun c:many () (initget \"{}\") (getkword \"Pick [{}]: \"))", kws.join(" "), kws.join("/")));
+        app.cmdline("many");
+        // Near the top, so that a long menu opens below and scrolls.
+        let hover = vec![egui::Event::PointerMoved(egui::pos2(area.left() + area.width() * 0.3, area.top() + 40.0))];
+        run_frame(&mut app, &ctx, hover.clone());
+        run_frame(&mut app, &ctx, key(egui::Key::ArrowDown));
+        run_frame(&mut app, &ctx, hover);
+        let row = app.cmd.option_rows.iter().find(|(_, k)| k == "K00").map(|(r, _)| r.center()).expect("the menu is drawn");
+        run_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(row)]);
+        run_frame(&mut app, &ctx, Vec::new());
+        let height = |app: &crate::CadApp| app.session.state().map(|s| s.view().height).unwrap();
+        let before = height(&app);
+        let notch = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, -1.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run_frame(&mut app, &ctx, vec![notch]);
+        for _ in 0..30 {
+            run_frame(&mut app, &ctx, Vec::new());
+        }
+        assert!(app.cmd.options.is_some(), "the menu stays open");
+        (before / height(&app), app.cmd.options.as_ref().unwrap().first)
+    }
+
+    /// The wheel over a short options menu, which has nothing to scroll, zooms the drawing as it did
+    /// before menus scrolled; over a long one it scrolls the menu and leaves the view alone.
+    #[test]
+    fn the_wheel_zooms_over_a_short_menu_and_scrolls_a_long_one() {
+        let (zoom, first) = wheel_on_menu(3);
+        assert!((zoom - 1.0).abs() > 1e-6, "a short menu: the drawing zooms ({zoom})");
+        assert_eq!(first, 0);
+        let (zoom, first) = wheel_on_menu(40);
+        assert!((zoom - 1.0).abs() < 1e-9, "a long menu: the view stays ({zoom})");
+        assert!(first > 0, "a long menu scrolls");
+    }
+
+    /// Near the bottom, left of the floating command line (which takes the pointer at the bottom
+    /// centre).
+    #[test]
+    fn a_long_menu_opened_near_the_bottom_stays_in_the_drawing_area() {
+        long_menu_stays_in_the_drawing_area(|a| egui::pos2(a.left() + a.width() * 0.15, a.bottom() - 30.0));
+    }
+
+    /// Near the bottom-right corner, where the tooltip's left edge leaves no room for the menu.
+    #[test]
+    fn a_long_menu_opened_near_the_bottom_right_stays_in_the_drawing_area() {
+        long_menu_stays_in_the_drawing_area(|a| egui::pos2(a.right() - 10.0, a.bottom() - 30.0));
     }
 
     #[test]

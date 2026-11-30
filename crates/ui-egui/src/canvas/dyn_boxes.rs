@@ -80,7 +80,8 @@ fn options_hint(p: &egui::Painter, r: Rect) {
     p.add(Shape::convex_polygon(vec![pos2(c.x - 4.0, c.y - 2.5), pos2(c.x + 4.0, c.y - 2.5), pos2(c.x, c.y + 2.5)], t.text_dim, Stroke::NONE));
 }
 
-/// The options menu under the tooltip `r` (DYNPROMPT), or over it when there is more room above:
+/// The options menu under the tooltip `r` (DYNPROMPT), or over it when there is more room above,
+/// kept inside the drawing area on every side:
 /// one row per keyword, the highlighted one marked; the rows are kept for clicks. A list taller
 /// than that room shows the rows that fit inside the drawing area, with a scroll bar; the wheel
 /// scrolls it while the pointer is on the menu (the canvas does not zoom then), and the arrow keys
@@ -111,7 +112,10 @@ fn options_menu(app: &mut CadApp, p: &egui::Painter, r: Rect, hover: Pos2) {
     let top = if up { r.top() - 2.0 - h } else { r.bottom() + 2.0 };
     // A drawing area too short even for one row: keep the menu's bottom on show.
     let top = top.min(area.bottom() - h).max(area.top().min(area.bottom() - h));
-    let m = Rect::from_min_size(pos2(r.left(), top), vec2(w, h));
+    // Under the tooltip's left edge, moved left as far as it takes to end inside the drawing area
+    // (the tooltip sits to the right of the pointer, so near the right edge it would run off).
+    let left = r.left().min(area.right() - w).max(area.left());
+    let m = Rect::from_min_size(pos2(left, top), vec2(w, h));
     // The wheel over the menu scrolls it, a row per notch (or per row height of smooth scrolling).
     if menu.scrolls() && m.contains(hover) {
         let opts = p.ctx().options(|o| o.input_options);

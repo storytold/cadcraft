@@ -205,6 +205,10 @@ impl CmdLine {
     pub fn on_options_menu(&self, at: Pos2) -> bool {
         self.options.is_some() && self.option_rows.iter().any(|(r, _)| r.contains(at))
     }
+    /// Whether `at` is on the open options menu and the menu scrolls: the wheel there is the menu's.
+    pub fn on_scrolling_options_menu(&self, at: Pos2) -> bool {
+        self.options.as_ref().is_some_and(|m| m.scrolls()) && self.on_options_menu(at)
+    }
 }
 
 /// Keep the options menu only while its prompt is on screen with Dynamic Input and DYNPROMPT on.
