@@ -1478,6 +1478,23 @@ fn refreshed_contexts(
     (contexts, rec)
 }
 
+/// The kept annotation scale contexts as [`finish`] writes them: brought up to date
+/// ([`refreshed_contexts`]), or for the DWG bridge, which doesn't carry them into a DWG yet
+/// (storytold/craft-libs#2005), all of them dropped, as before they were kept.
+fn contexts_for(
+    f: &Foreign,
+    d: &Drawing,
+    (owners, own): (&mut HashMap<String, String>, &HashMap<String, Option<String>>),
+    roles: &HashMap<ForeignKey, String>,
+    tags: &[Tag],
+    bridge: bool,
+) -> (HashMap<String, ForeignObject>, Reconciled) {
+    if bridge {
+        return (HashMap::new(), Reconciled { dropped: kept_context_objects(f, own), ..Reconciled::default() });
+    }
+    refreshed_contexts(f, d, owners, roles, tags)
+}
+
 fn written_records(tags: &[Tag]) -> Vec<Rec> {
     let mut out: Vec<Rec> = Vec::new();
     let mut sec = String::new();
@@ -1879,10 +1896,7 @@ pub(crate) fn finish(
     // Annotation scale contexts brought up to date follow owner chains by group 330, and give the
     // records they add an owner.
     let mut owners: HashMap<String, String> = own.iter().filter_map(|(h, o)| Some((h.clone(), o.clone()?))).collect();
-    // The DWG bridge doesn't carry annotation scale contexts through to a DWG yet
-    // (storytold/craft-libs#2005): a DWG save leaves the kept block reference and attribute
-    // contexts out, as before they were kept.
-    let (contexts, rec) = if bridge { (HashMap::new(), Reconciled::default()) } else { refreshed_contexts(f, d, &mut owners, &roles, tags) };
+    let (contexts, rec) = contexts_for(f, d, (&mut owners, &own), &roles, tags, bridge);
     for o in &rec.added {
         own.insert(o.handle.hex(), owners.get(&o.handle.hex()).cloned());
     }
@@ -1931,9 +1945,6 @@ pub(crate) fn finish(
         alive_memo
     });
     alive_memo.extend(rec.dropped.iter().map(|h| (h.clone(), false)));
-    if bridge {
-        alive_memo.extend(kept_context_objects(f, &own).into_iter().map(|h| (h, false)));
-    }
     // Drop kept AcDbAssocDependency objects whose dependentOnObject is no longer written. Also drop
     // the kept objects whose owner, as [`owner_of`] finds it, is a dropped dependency. Leaving an
     // active dependency with its group 330 remapped to "0" breaks the associative reactor invariant.
