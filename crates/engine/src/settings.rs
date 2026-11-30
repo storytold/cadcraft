@@ -75,6 +75,9 @@ pub struct Settings {
     /// FILEDIA: kept for routines that switch file dialogs off around a script; no command reads it yet.
     pub filedia: bool,
     pub pickadd: bool,
+    /// BVMODE: objects the Block Editor's visibility state hides are hidden (false, 0) or shown
+    /// dimmed and can be picked (true, 1), as BVSHOW needs them.
+    pub bvmode: bool,
     /// COPYMODE: COPY makes one copy and ends (true, 1), or copies until Enter (false, 0).
     pub copymode: bool,
     /// PICKDRAG: false = two-click windows (0), true = clicks or dragging (2).
@@ -185,6 +188,7 @@ impl Default for Settings {
             cmdecho: true,
             filedia: true,
             pickadd: true,
+            bvmode: false,
             copymode: false,
             pickdrag: true,
             pickstyle: 1,
