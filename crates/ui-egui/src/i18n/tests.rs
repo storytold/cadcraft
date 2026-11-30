@@ -40,6 +40,35 @@ fn catalog_is_valid_and_preserves_placeholders_and_ellipses() {
     assert_eq!(tr("unknown", "Open"), "Open");
 }
 
+#[test]
+fn chinese_supplement_fills_only_missing_ordinary_labels() {
+    let (mut entries, _) = parse("\tExisting label\tlocal\nmenu\tExisting label\tlocal menu\n");
+    merge_ordinary_zh(&mut entries, "\tExisting label\tshared\n\tMissing label\tshared\nmenu\tIgnored label\tshared menu\n");
+    assert_eq!(entries.get(&("", "Existing label")).copied(), Some("local"));
+    assert_eq!(entries.get(&("menu", "Existing label")).copied(), Some("local menu"));
+    assert_eq!(entries.get(&("", "Missing label")).copied(), Some("shared"));
+    assert!(!entries.contains_key(&("menu", "Ignored label")));
+}
+
+#[test]
+fn installed_chinese_supplement_serves_ordinary_and_menu_lookups() {
+    const KEY: &str = "Construction Geometry";
+    let (projection, errors) = parse(include_str!("zh_shared.tsv"));
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(projection.len(), 1);
+    let translated = projection[&("", KEY)];
+    assert_ne!(translated, KEY);
+    assert_eq!(tr("zh", KEY), translated);
+    assert_eq!(tr_menu("zh", KEY), translated);
+    with_language("zh", || {
+        assert_eq!(t(KEY), translated);
+        assert_eq!(menu(KEY), translated);
+        assert_eq!(t("Construction Line"), "构造线");
+        assert_eq!(t("a future untranslated label"), "a future untranslated label");
+    });
+    assert_eq!(tr("en", KEY), KEY);
+}
+
 /// A prompt with options is translated without its own "or": the command line adds the
 /// translated " or [" before the options ("Select polyline or [Multiple]").
 #[test]
@@ -792,4 +821,23 @@ fn arabic_tells_stretch_trim_and_point_from_their_neighbours() {
     ] {
         assert!(tr("ar", prompt).contains(verb), "{prompt}");
     }
+}
+
+#[test]
+fn traditional_chinese_selection_and_locale_distinguish_from_simplified() {
+    assert_eq!(Preference::parse("zh-TW"), Some(Preference::TraditionalChinese));
+    assert_eq!(Preference::TraditionalChinese.resolve(&[]), "zh-TW");
+    assert_eq!(Preference::Chinese.resolve(&[]), "zh");
+
+    assert_eq!(Preference::Auto.resolve(&["zh-Hant".into()]), "zh-TW");
+    assert_eq!(Preference::Auto.resolve(&["zh-TW".into()]), "zh-TW");
+    assert_eq!(Preference::Auto.resolve(&["zh_TW.UTF-8".into()]), "zh-TW");
+    assert_eq!(Preference::Auto.resolve(&["zh-HK".into()]), "zh-TW");
+    assert_eq!(Preference::Auto.resolve(&["zh-MO".into()]), "zh-TW");
+    assert_eq!(Preference::Auto.resolve(&["zh-TW-u-nu-hanidec".into()]), "zh-TW");
+
+    assert_eq!(Preference::Auto.resolve(&["zh-Hans".into()]), "zh");
+    assert_eq!(Preference::Auto.resolve(&["zh-Hans-TW".into()]), "zh");
+    assert_eq!(Preference::Auto.resolve(&["zh-CN".into()]), "zh");
+    assert_eq!(Preference::Auto.resolve(&["zh".into()]), "zh");
 }
