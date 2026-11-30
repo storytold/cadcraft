@@ -22,11 +22,13 @@
 //! Fonts) are searched first: a font placed there wins over an installed one with the same file
 //! name.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 
-use cadcraft_geom::Vec2;
+use cadcraft_geom::{Bounds2, Vec2};
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::raw::FileRef;
@@ -498,6 +500,8 @@ pub fn rescan() {
     g.face_names.clear();
     drop(g);
     GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // The per-thread lookup caches start over too: the folders' fonts are gone from the shared tables.
+    changed();
     // SHX files in the same folders: the SHX font table looks there too.
     crate::shx::set_font_dirs(shx_dirs(&user_dirs()));
 }
@@ -835,6 +839,7 @@ pub fn register(name: &str, bytes: Vec<u8>) {
     g.registered.insert(k);
     g.resolved.clear();
     g.fallback = Fallback::default();
+    changed();
 }
 
 /// Register font bytes that live for the whole process under a name; they are copied only when
@@ -848,6 +853,7 @@ pub(crate) fn register_static(name: &str, bytes: &'static [u8]) {
     g.paths.insert(k, Source::Static(bytes));
     g.resolved.clear();
     g.fallback = Fallback::default();
+    changed();
 }
 
 /// Normalise a style font name ("arial.ttf", "Arial", "ARIALBD.TTF") to a lookup key.
@@ -867,9 +873,98 @@ fn is_stroke_name(k: &str) -> bool {
         || k == "romans"
 }
 
+/// Bumped whenever a font lookup can answer differently (a font registered, FONTALT or
+/// FONTFALLBACK changed), so the per-thread caches start over.
+static LOOKUP_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn changed() {
+    // Release: a thread that sees the new generation also sees what changed.
+    LOOKUP_GENERATION.fetch_add(1, Ordering::Release);
+}
+
+/// The generation now, taken before a lookup whose answer [`keep`] may cache.
+fn lookup_generation() -> u64 {
+    LOOKUP_GENERATION.load(Ordering::Acquire)
+}
+
+/// `f` on this thread's cache, only when lookups haven't changed since `seen` ([`lookup_generation`]
+/// before the lookup): an answer found while a font was being registered may be the old one, and
+/// is used once but not kept.
+fn keep(seen: u64, f: impl FnOnce(&mut Local)) {
+    LOCAL.with(|l| {
+        let mut l = l.borrow_mut();
+        // Kept under `seen` itself: should lookups change after this check, the next lookup
+        // finds a newer generation and starts over without it.
+        if lookup_generation() != seen {
+            return;
+        }
+        if l.generation != seen {
+            *l = Local { generation: seen, ..Local::default() };
+        }
+        f(&mut l);
+    });
+}
+
+/// Most entries each per-thread cache holds before it starts over.
+const MAX_LOCAL: usize = 8192;
+
+/// Per-thread answers of [`find`] (by the name as given) and [`fallback_for`]. Display lists are
+/// built on all cores and look a font up for every text and a fallback for every character a
+/// text's font lacks (all of a CJK text's): through the shared tables each lookup took global
+/// locks, so text-heavy drawings spent most of their build waiting on them (#662, #666).
+#[derive(Default)]
+struct Local {
+    generation: u64,
+    find: HashMap<String, Option<Face>>,
+    fallback: HashMap<char, Option<Face>>,
+    /// FONTALT, asked for every text whose font isn't installed.
+    alt: Option<String>,
+    /// Glyph outlines, in front of the shared [`glyph_cache`] (whose lock every core reads).
+    glyphs: HashMap<GlyphCacheKey, Arc<GlyphOutline>>,
+    /// The points of the outlines in `glyphs`, held within [`MAX_LOCAL_GLYPH_POINTS`].
+    glyph_points: usize,
+}
+
+/// Most outline points each thread keeps in front of the shared cache: a part of its budget, since
+/// every core has its own and they keep outlines alive after the shared cache lets them go. An
+/// outline above a quarter of it is read from the shared cache each time.
+const MAX_LOCAL_GLYPH_POINTS: usize = MAX_SHAPED_POINTS / 16;
+
+thread_local! {
+    static LOCAL: RefCell<Local> = RefCell::new(Local::default());
+}
+
+/// `f` on this thread's cache, emptied first when lookups changed since it was filled.
+fn local<R>(f: impl FnOnce(&mut Local) -> R) -> R {
+    LOCAL.with(|l| {
+        let mut l = l.borrow_mut();
+        let generation = lookup_generation();
+        if l.generation != generation {
+            *l = Local { generation, ..Local::default() };
+        }
+        f(&mut l)
+    })
+}
+
 /// A face of an installed (or registered) font by file name or family name. Stroke-font names
 /// (".shx", empty) return `None`.
 pub fn find(name: &str) -> Option<Face> {
+    if let Some(r) = local(|l| l.find.get(name).cloned()) {
+        return r;
+    }
+    let seen = lookup_generation();
+    let r = find_shared(name);
+    keep(seen, |l| {
+        if l.find.len() >= MAX_LOCAL {
+            l.find.clear();
+        }
+        l.find.insert(name.to_string(), r.clone());
+    });
+    r
+}
+
+/// [`find`] through the shared table.
+fn find_shared(name: &str) -> Option<Face> {
     let k = key(name);
     if is_stroke_name(&k) {
         return None;
@@ -919,12 +1014,19 @@ fn split_list(s: &str) -> Vec<String> {
 /// FONTALT: the font used for a text style font that can't be found. Empty = the built-in
 /// stroke font.
 pub fn font_alt() -> String {
-    prefs().alt.clone()
+    if let Some(a) = local(|l| l.alt.clone()) {
+        return a;
+    }
+    let seen = lookup_generation();
+    let a = prefs().alt.clone();
+    keep(seen, |l| l.alt = Some(a.clone()));
+    a
 }
 
 /// Set FONTALT ("" or "." clears it).
 pub fn set_font_alt(name: &str) {
     prefs().alt = clean_name(name);
+    changed();
 }
 
 /// FONTFALLBACK: fonts tried first for characters a text's font lacks, comma-separated.
@@ -935,6 +1037,7 @@ pub fn fallback_fonts() -> String {
 /// Set FONTFALLBACK from a comma- or semicolon-separated list ("" or "." clears it).
 pub fn set_fallback_fonts(list: &str) {
     prefs().fallback = split_list(list);
+    changed();
 }
 
 /// Characters worth a fallback search (not spaces, controls or private-use code points).
@@ -949,6 +1052,22 @@ pub fn fallback_for(c: char) -> Option<Face> {
     if !wants_fallback(c) {
         return None;
     }
+    if let Some(r) = local(|l| l.fallback.get(&c).cloned()) {
+        return r;
+    }
+    let seen = lookup_generation();
+    let r = fallback_shared(c);
+    keep(seen, |l| {
+        if l.fallback.len() >= MAX_LOCAL {
+            l.fallback.clear();
+        }
+        l.fallback.insert(c, r.clone());
+    });
+    r
+}
+
+/// [`fallback_for`] through the shared tables.
+fn fallback_shared(c: char) -> Option<Face> {
     let (list, alt) = {
         let p = prefs();
         (p.fallback.clone(), p.alt.clone())
@@ -969,6 +1088,8 @@ pub fn fallback_for(c: char) -> Option<Face> {
 pub(crate) struct GlyphOutline {
     pub(crate) contours: Arc<[Vec<Vec2>]>,
     pub(crate) points: usize,
+    /// The extent of `contours`, found once as the outline is built (empty when it has none).
+    bounds: Bounds2,
     pub(crate) advance: f64,
     pub(crate) cap: f64,
     /// The font maps the character (false: the missing-glyph shape).
@@ -988,9 +1109,10 @@ enum GlyphKey {
 /// Cached glyph outlines keyed by (font bytes address, length, face, glyph). Fonts live for the
 /// whole process in the font table, so the address identifies them. A read-write lock: display
 /// lists are built on all cores and nearly every lookup is a hit, which a mutex serialized.
+type GlyphCacheKey = (usize, usize, u32, GlyphKey);
 #[derive(Default)]
 struct GlyphCache {
-    glyphs: HashMap<(usize, usize, u32, GlyphKey), Arc<GlyphOutline>>,
+    glyphs: HashMap<GlyphCacheKey, Arc<GlyphOutline>>,
     points: usize,
 }
 
@@ -1163,10 +1285,45 @@ pub fn glyph_contours(face: &Face, gid: u16) -> Arc<[Vec<Vec2>]> {
     glyph_by_id(face, u32::from(gid)).contours.clone()
 }
 
+/// The extent of [`glyph_contours`] in the same font units (empty for a glyph without ink), so
+/// renderers can test a placement against a view without visiting the outline's points.
+pub fn glyph_bounds(face: &Face, gid: u16) -> Bounds2 {
+    glyph_by_id(face, u32::from(gid)).bounds
+}
+
 /// Load or build a glyph outline with bounded flattening, retaining its advance even when contours are discarded.
 /// Cache insertion clears existing entries when the glyph-count or aggregate point allowance would be exceeded.
 fn outline(face: &Face, k: GlyphKey) -> Arc<GlyphOutline> {
     let key = (face.bytes.as_ptr() as usize, face.bytes.len(), face.index, k);
+    if let Some(g) = local(|l| l.glyphs.get(&key).cloned()) {
+        return g;
+    }
+    let g = outline_shared(face, key);
+    local(|l| l.keep_glyph(key, &g));
+    g
+}
+
+impl Local {
+    /// Keep an outline in front of the shared cache, within [`MAX_LOCAL`] entries and
+    /// [`MAX_LOCAL_GLYPH_POINTS`] points (started over when either would be passed); an outline
+    /// above a quarter of the points isn't kept.
+    fn keep_glyph(&mut self, key: GlyphCacheKey, g: &Arc<GlyphOutline>) {
+        if g.points > MAX_LOCAL_GLYPH_POINTS / 4 {
+            return;
+        }
+        if self.glyphs.len() >= MAX_LOCAL || self.glyph_points.saturating_add(g.points) > MAX_LOCAL_GLYPH_POINTS {
+            self.glyphs.clear();
+            self.glyph_points = 0;
+        }
+        if self.glyphs.insert(key, g.clone()).is_none() {
+            self.glyph_points = self.glyph_points.saturating_add(g.points);
+        }
+    }
+}
+
+/// [`outline`] through the shared cache.
+fn outline_shared(face: &Face, key: GlyphCacheKey) -> Arc<GlyphOutline> {
+    let k = key.3;
     if let Some(g) = glyph_cache().read().unwrap_or_else(PoisonError::into_inner).glyphs.get(&key) {
         return g.clone();
     }
@@ -1184,7 +1341,8 @@ fn outline(face: &Face, k: GlyphKey) -> Arc<GlyphOutline> {
     let advance = f64::from(f.glyph_metrics(Size::new(UPEM), LocationRef::default()).advance_width(gid).unwrap_or(UPEM * 0.5));
     let (cap, mapped, gid) = (cap_height(&f), mapped.is_some(), gid.to_u32());
     let points = pen.contours.iter().map(Vec::len).sum();
-    let g = Arc::new(GlyphOutline { points, contours: pen.contours.into(), advance, cap, mapped, gid, face: Some(face.clone()) });
+    let bounds = Bounds2::from_points(pen.contours.iter().flatten().copied());
+    let g = Arc::new(GlyphOutline { points, bounds, contours: pen.contours.into(), advance, cap, mapped, gid, face: Some(face.clone()) });
     let mut cache = glyph_cache().write().unwrap_or_else(PoisonError::into_inner);
     if cache.glyphs.len() >= MAX_CACHED_GLYPHS || cache.points.saturating_add(points) > MAX_SHAPED_POINTS {
         cache.glyphs.clear();
@@ -1203,13 +1361,32 @@ pub(crate) fn fallback_glyph(c: char) -> Option<Arc<GlyphOutline>> {
     Some(glyph(&f, c)).filter(|g| g.mapped)
 }
 
-/// The glyph of `c` in `face`, or from a fallback font when `face` lacks it.
-fn glyph_or_fallback(face: &Face, c: char) -> Arc<GlyphOutline> {
+/// The glyph of `c` in `face`, or from a fallback font when `face` lacks it, and the character
+/// it shows: a character the face lacks is one of its [`crate::substitutes`] in the face when it
+/// has one, before a fallback font is tried.
+fn glyph_or_fallback(face: &Face, c: char) -> (Arc<GlyphOutline>, char) {
     let g = glyph(face, c);
     if g.mapped || c.is_whitespace() {
-        return g;
+        return (g, c);
     }
-    fallback_glyph(c).unwrap_or(g)
+    if let Some(s) = crate::substitutes(c).iter().copied().find(|&s| face.has_glyph(s)) {
+        return (glyph(face, s), s);
+    }
+    (fallback_glyph(c).unwrap_or(g), c)
+}
+
+/// The stroke font's glyph of `c`, when no font has it (`g` is a missing-glyph shape): drawn in
+/// place of the face's box.
+fn stroke_glyph(g: &GlyphOutline, c: char) -> Option<&'static str> {
+    if g.mapped || c.is_whitespace() {
+        return None;
+    }
+    crate::stroke::glyph(c).map(|(_, spec)| spec)
+}
+
+/// Advance of `c` drawn as `g`, or by the stroke font when no font has it.
+fn advance(g: &GlyphOutline, c: char, h: f64, wf: f64) -> f64 {
+    if stroke_glyph(g, c).is_some() { crate::char_advance(c) * h * wf } else { g.advance * h / g.cap * wf }
 }
 
 /// The [`crate::TextGlyph`] of a glyph placed like [`place_glyph`] does (its outline index is
@@ -1265,7 +1442,9 @@ pub(crate) fn place_glyph_at(g: &GlyphOutline, origin: Vec2, scale: f64, wf: f64
 
 /// Shape one line with a TrueType face: closed glyph contours grouped per glyph (baseline at
 /// y = 0, x from 0) plus `%%u`/`%%o` decorations as strokes. Text height = cap height.
-/// Characters the face lacks come from a fallback font, scaled to its own cap height.
+/// Characters the face lacks come from a fallback font, scaled to its own cap height; those no
+/// font has are drawn by the stroke font when it has them (as strokes), else as the face's
+/// missing-glyph shape.
 pub fn shape(face: &Face, s: &str, height: f64, width_factor: f64, oblique: f64) -> Option<Shaped> {
     shape_dir(face, s, height, width_factor, oblique, None)
 }
@@ -1293,14 +1472,16 @@ pub fn shape_dir(face: &Face, s: &str, height: f64, width_factor: f64, oblique: 
         if crate::bidi::is_format_control(c) {
             continue;
         }
-        let g = glyph_or_fallback(face, c);
-        if !c.is_whitespace()
+        let (g, shown) = glyph_or_fallback(face, c);
+        if let Some(spec) = stroke_glyph(&g, c) {
+            crate::draw_stroke_glyph(&mut out, spec, x, h / crate::stroke::CAP, wf, shear);
+        } else if !c.is_whitespace()
             && let Some(contours) = place_glyph_budgeted(&g, x, h, wf, shear, &mut points_left)
         {
             // Even an empty mapped glyph needs a valid outline slot for text export.
-            out.push_glyph(contours, text_glyph(&g, c, x, h, wf, shear));
+            out.push_glyph(contours, text_glyph(&g, shown, x, h, wf, shear));
         }
-        let adv = g.advance * h / g.cap * wf;
+        let adv = advance(&g, c, h, wf);
         spans.push((x, x + adv, under, over));
         x += adv;
     }
@@ -1322,10 +1503,7 @@ pub fn width(face: &Face, s: &str, height: f64, width_factor: f64) -> Option<f64
         crate::decode_controls(s)
             .iter()
             .filter(|(c, _, _)| !crate::bidi::is_format_control(*c))
-            .map(|(c, _, _)| {
-                let g = glyph_or_fallback(face, *c);
-                g.advance * height / g.cap * wf
-            })
+            .map(|(c, _, _)| advance(&glyph_or_fallback(face, *c).0, *c, height, wf))
             .sum(),
     )
 }
@@ -1336,6 +1514,24 @@ pub fn layout_line(face: &Face, s: &str, height: f64, width_factor: f64, oblique
     let mut strokes: Vec<Vec<Vec2>> = sh.glyphs.into_iter().flatten().collect();
     strokes.extend(sh.strokes);
     Some(Run { strokes, width: sh.width })
+}
+
+#[cfg(test)]
+mod missing_glyph_tests {
+    use super::*;
+
+    /// A character no font has is drawn by the stroke font when it has it (with the stroke
+    /// font's advance), else as the face's missing-glyph shape.
+    #[test]
+    fn stroke_font_draws_what_no_font_has() {
+        let missing = GlyphOutline { advance: 500.0, cap: 700.0, ..Default::default() };
+        assert!(stroke_glyph(&missing, '\u{2300}').is_some());
+        assert!((advance(&missing, '\u{2300}', 2.0, 0.5) - crate::char_advance('\u{2300}')).abs() < 1e-9);
+        assert!(stroke_glyph(&missing, '\u{E000}').is_none() && stroke_glyph(&missing, ' ').is_none());
+        assert!((advance(&missing, '\u{E000}', 2.0, 0.5) - 500.0 * 2.0 / 700.0 * 0.5).abs() < 1e-9);
+        let mapped = GlyphOutline { mapped: true, ..missing };
+        assert!(stroke_glyph(&mapped, '\u{2300}').is_none());
+    }
 }
 
 #[cfg(test)]
@@ -1598,6 +1794,46 @@ mod geometry_budget_tests {
         assert!(!shaped.is_empty());
         assert_eq!(shaped.glyphs, vec![contours]);
         assert!(shaped.text.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod local_cache_tests {
+    use super::*;
+
+    /// An answer looked up while lookups changed (a font registered meanwhile) is not kept: the
+    /// thread asks again instead of keeping a stale "not found".
+    #[test]
+    fn a_lookup_overtaken_by_a_change_is_not_kept() {
+        let seen = lookup_generation();
+        changed();
+        keep(seen, |l| l.alt = Some("stale".into()));
+        assert_ne!(local(|l| l.alt.clone()), Some("stale".to_string()));
+        let now = lookup_generation();
+        keep(now, |l| l.alt = Some("fresh".into()));
+        // Kept unless yet another change came in between (other tests may register fonts).
+        let cached = local(|l| l.alt.clone());
+        if lookup_generation() == now {
+            assert_eq!(cached, Some("fresh".to_string()));
+        }
+    }
+
+    /// Each thread's outlines stay within [`MAX_LOCAL_GLYPH_POINTS`], and an outline too large
+    /// for it isn't kept.
+    #[test]
+    fn a_threads_outlines_stay_within_their_point_budget() {
+        let mut l = Local::default();
+        let key = |i: u32| (0usize, 0usize, 0u32, GlyphKey::Id(i));
+        let big = MAX_LOCAL_GLYPH_POINTS / 8;
+        let g = Arc::new(GlyphOutline { points: big, cap: 1.0, ..Default::default() });
+        for i in 0..100 {
+            l.keep_glyph(key(i), &g);
+            assert!(l.glyph_points <= MAX_LOCAL_GLYPH_POINTS, "{}", l.glyph_points);
+            assert_eq!(l.glyph_points, l.glyphs.len() * big);
+        }
+        let huge = Arc::new(GlyphOutline { points: MAX_LOCAL_GLYPH_POINTS / 2, cap: 1.0, ..Default::default() });
+        l.keep_glyph(key(500), &huge);
+        assert!(!l.glyphs.contains_key(&key(500)), "an outline above a quarter of the budget isn't kept");
     }
 }
 
