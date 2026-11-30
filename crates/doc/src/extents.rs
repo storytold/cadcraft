@@ -273,16 +273,21 @@ fn text_box(t: &crate::Text, len: usize) -> Bounds2 {
         usable && fitted.is_finite() && fitted > 1e-6 * MARGIN
     };
     let unstretched = height * 0.9 * len.max(1) as f64;
-    // The fonts leave a line of next to no width as it is, neither stretched nor scaled.
-    let no_width = shaped * MARGIN <= 1e-12;
+    // The fonts leave a line of next to no width as it is, neither stretched nor scaled: the same
+    // cutoff as theirs, with no margin, since a box scaled for text that is left alone is
+    // enormous.
+    let no_width = shaped <= 1e-12;
+    // Aligned text is scaled by span / shaped width, so the narrower the line, the taller it is
+    // drawn. The least width the stroke font gives a line: its narrowest characters are 1 unit
+    // wide on a cap height of 6, with 1.6 units between characters. The height from that width
+    // holds whatever the line is made of, also shrunk into a span shorter than its width.
+    let narrowest = height * wf * (2.6 * len.max(1) as f64 - 1.6) / 6.0;
     let (w, h, rotation) = match (span, second) {
         (Some(_), Some(p)) if no_width => (shaped, height, origin.angle_to(p)),
         // Unstretched is the larger outcome: a span this near the cutoff is far shorter than the text.
         (Some(d), Some(p)) if t.halign == HAlign::Fit && !fits(d) => (unstretched, height, origin.angle_to(p)),
         (Some(d), Some(p)) if t.halign == HAlign::Fit => (d, height, origin.angle_to(p)),
-        // Shrunk into a span shorter than its width, Aligned text is no taller than its own height,
-        // however narrow its characters are.
-        (Some(d), Some(p)) => (d, (height * d / shaped).max(height), origin.angle_to(p)),
+        (Some(d), Some(p)) => (d, height * d / narrowest, origin.angle_to(p)),
         _ => (natural, t.height, t.rotation),
     };
     let dx = match t.halign {

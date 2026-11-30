@@ -140,6 +140,30 @@ fn aligned_and_fit_text_extents_stay_near_the_drawn_text_at_the_cutoffs() {
     }
 }
 
+/// Aligned text is as tall as its span makes it, and narrow letters over a long span are drawn far
+/// taller than their own height: the extents hold them, without growing out of proportion for
+/// wide letters.
+#[test]
+fn aligned_text_extents_hold_narrow_letters_stretched_over_a_long_span() {
+    for value in ["I", "IIII", "W", "WWWW", "AB"] {
+        let (drawn, extents) = drawn_and_extents(cadcraft_doc::HAlign::Aligned, value, 1.0, 1.0, 20.0);
+        assert!(drawn.height() > 1.0, "{value:?}: stretched taller than its own height: {drawn:?}");
+        assert!(extents.max.y >= drawn.max.y - 1e-6, "{value:?}: drawn {drawn:?} above extents {extents:?}");
+        assert!(extents.height() < drawn.height() * 5.0, "{value:?}: drawn {drawn:?}, extents {extents:?}");
+    }
+}
+
+/// Text of next to no width is left as it is by the fonts, neither stretched nor scaled, and its
+/// extents stay its own size: they follow the fonts' own cutoff.
+#[test]
+fn unfitted_text_of_next_to_no_width_keeps_extents_of_its_own_size() {
+    for halign in [cadcraft_doc::HAlign::Aligned, cadcraft_doc::HAlign::Fit] {
+        let (drawn, extents) = drawn_and_extents(halign, "I", 1e-7, 1e-5, 10.0);
+        assert!(drawn.width() < 1e-3 && drawn.height() < 1e-3, "{halign:?}: drawn as it is: {drawn:?}");
+        assert!(extents.width() < 1e-3 && extents.height() < 1e-3, "{halign:?}: extents {extents:?}");
+    }
+}
+
 #[test]
 fn hatch_pattern_and_solid() {
     let mut d = Drawing::new_imperial();
