@@ -454,6 +454,23 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
     Some(launch.passthrough_args)
 }
 
+/// Leaves wgpu's check of indirect draw and dispatch arguments out of the window's instance, unless
+/// `WGPU_VALIDATION_INDIRECT_CALL` turns it on (any value but `0`, as for wgpu's other flags).
+/// Neither CADCraft nor egui issues indirect draws or dispatches, so the check only adds two compute
+/// pipelines that wgpu builds while it creates the device. The Metal compiler of older Intel Macs
+/// fails on them ("Compiler encountered an internal error") and the device is lost before the
+/// window opens (#2146, #1538). Without the check wgpu also stops capping the adapter's buffer size
+/// at 4 GiB, so the buffer limit asked for in `main` can be larger on Vulkan and Metal; DirectX 12
+/// and OpenGL adapters report just under 2 GiB either way. Code that adds an indirect draw or
+/// dispatch must bring the check back: without it, bad indirect arguments are undefined behaviour.
+fn skip_indirect_call_validation(options: &mut eframe::NativeOptions) {
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup {
+        let flags = &mut create.instance_descriptor.flags;
+        *flags = flags.difference(eframe::wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL).with_env();
+        log::info!("graphics: wgpu instance flags {flags:?}");
+    }
+}
+
 /// Parse CLI options (`--control`, `--sample`, files, `--version`), install logging and I/O hooks, build the services and app, and run eframe.
 fn main() -> eframe::Result {
     // A copy of this program started to read or write a DWG file does only that. It is started
@@ -571,6 +588,7 @@ fn main() -> eframe::Result {
     // Before eframe creates the wgpu instance: default Windows to DirectX 12 with FXC (see graphics.rs).
     #[cfg(target_os = "windows")]
     graphics::configure(&mut options, eframe::wgpu::Backends::from_env(), eframe::wgpu::Dx12Compiler::from_env());
+    skip_indirect_call_validation(&mut options);
     // Command previews (COPY, MOVE...) of large selections are tessellated by egui, whose index
     // buffer outgrew wgpu's default 256 MiB cap; the validation error is fatal. Ask for what the
     // adapter actually supports.
@@ -841,6 +859,26 @@ mod tests {
         let mut raw = egui::RawInput::default();
         follow_desktop(&mut raw, None);
         assert_eq!(raw.system_theme, None);
+    }
+
+    /// The window's wgpu instance leaves out the indirect-call check unless
+    /// `WGPU_VALIDATION_INDIRECT_CALL` turns it on (wgpu's own rule, asked through an empty set),
+    /// and keeps every other flag eframe chose.
+    #[test]
+    fn the_window_skips_indirect_call_validation_unless_asked() {
+        use eframe::egui_wgpu::WgpuSetup;
+        use eframe::wgpu::InstanceFlags;
+        let flags = |options: &eframe::NativeOptions| match &options.wgpu_options.wgpu_setup {
+            WgpuSetup::CreateNew(create) => create.instance_descriptor.flags,
+            WgpuSetup::Existing(_) => panic!("eframe creates its own wgpu setup"),
+        };
+        let mut options = eframe::NativeOptions::default();
+        let before = flags(&options);
+        super::skip_indirect_call_validation(&mut options);
+        let after = flags(&options);
+        let asked = InstanceFlags::empty().with_env().contains(InstanceFlags::VALIDATION_INDIRECT_CALL);
+        assert_eq!(after.contains(InstanceFlags::VALIDATION_INDIRECT_CALL), asked, "{before:?} -> {after:?}");
+        assert_eq!(after - InstanceFlags::VALIDATION_INDIRECT_CALL, before - InstanceFlags::VALIDATION_INDIRECT_CALL);
     }
 }
 
