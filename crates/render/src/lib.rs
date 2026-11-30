@@ -144,6 +144,24 @@ struct Builder<'a> {
     /// The loops of the drawing's block graph, worked out once for the whole build when a search
     /// near a dimension's block does not settle whether it leads back (see [`loops`]).
     loops: &'a std::sync::OnceLock<loops::BlockLoops>,
+    /// While a reference is edited in place: what is drawn faded ([`Fade::of`]).
+    fade: Option<&'a Fade>,
+}
+
+/// While a reference is edited in place (REFEDIT), everything outside the working set is drawn
+/// faded by XFADECTL percent on screen. Built once per display list: a lookup per object drawn
+/// would scan the working set each time.
+struct Fade {
+    working: std::collections::HashSet<Handle>,
+    percent: u8,
+}
+
+impl Fade {
+    fn of(d: &Drawing) -> Option<Fade> {
+        let r = d.refedit.as_ref()?;
+        let percent = u8::try_from(d.header.i64("XFADECTL", 50).clamp(0, 90)).unwrap_or(50);
+        Some(Fade { working: r.items.iter().map(|i| i.copy).collect(), percent })
+    }
 }
 
 /// Upper bound on the block contents drawn per display list (each block reference, MINSERT copy
@@ -412,6 +430,7 @@ impl<'a> Builder<'a> {
             dashes: self.dashes,
             max_dashes: self.max_dashes,
             loops: self.loops,
+            fade: self.fade,
         }
     }
     /// Whether block `to` leads back to block `from` in `d`, the drawing being built (see
@@ -484,7 +503,10 @@ fn image_clip(i: &cadcraft_doc::Image, place: impl Fn(Vec2) -> Vec2) -> Option<V
 }
 
 mod table;
-pub use table::{MAX_LAYOUT_CELLS, TableFill, TableGeom, TableLine, TableText, table_covered, table_geometry, table_style_of};
+pub use table::{
+    MAX_LAYOUT_CELLS, TableFill, TableGeom, TableLine, TableText, layout_table_text, table_covered, table_geometry, table_style_of,
+    table_text_mtext_params,
+};
 
 mod blocks;
 mod dim_draw;
