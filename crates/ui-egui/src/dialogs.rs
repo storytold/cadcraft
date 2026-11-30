@@ -119,7 +119,8 @@ fn dsettings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             ui.add_enabled_ui(s.polarsnap, |ui| {
                 ui.horizontal(|ui| {
                     let label = ui.label(crate::tl!("Polar distance"));
-                    ui.add(egui::DragValue::new(&mut s.polardist).speed(0.05).range(0.0..=1e6).clamp_existing_to_range(false)).labelled_by(label.id);
+                    ui.add(egui::DragValue::new(&mut s.polardist).speed(0.05).range(0.0..=1e6).clamp_existing_to_range(ui.is_enabled()))
+                        .labelled_by(label.id);
                 });
             });
             ui.checkbox(&mut s.gridmode, crate::tl!("Grid On (F7)"));
@@ -127,7 +128,7 @@ fn dsettings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 let grid_label = ui.label(crate::tl!("Grid spacing"));
                 ui.add(egui::DragValue::new(&mut gridunit.x).speed(0.05).range(0.0..=1e6).clamp_existing_to_range(false)).labelled_by(grid_label.id);
                 let major_label = ui.label(crate::tl!("Major line every"));
-                ui.add(egui::DragValue::new(&mut s.gridmajor).range(1..=100).clamp_existing_to_range(false)).labelled_by(major_label.id);
+                ui.add(egui::DragValue::new(&mut s.gridmajor).range(1..=100).clamp_existing_to_range(ui.is_enabled())).labelled_by(major_label.id);
             });
             ui.separator();
             ui.heading(crate::tl!("Polar Tracking"));

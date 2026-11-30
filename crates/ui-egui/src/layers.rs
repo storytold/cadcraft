@@ -144,7 +144,7 @@ pub fn color_palette(ui: &mut egui::Ui, id: egui::Id, current: Color, by: bool) 
             for (i, l) in ["R", "G", "B"].iter().enumerate() {
                 ui.label(*l);
                 if let Some(v) = c.get_mut(i) {
-                    ui.add(egui::DragValue::new(v).range(0..=255).clamp_existing_to_range(false));
+                    ui.add(egui::DragValue::new(v).range(0..=255).clamp_existing_to_range(ui.is_enabled()));
                 }
             }
         });
@@ -570,7 +570,7 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
     // Transparency (commits when the drag or edit ends).
     let tid = egui::Id::unique(("lpm_tr", &name));
     let mut tr = ui.data_mut(|d| d.get_temp::<u8>(tid)).unwrap_or(l.transparency);
-    let r = ui.add(egui::DragValue::new(&mut tr).range(0..=90).clamp_existing_to_range(false).speed(0.5));
+    let r = ui.add(egui::DragValue::new(&mut tr).range(0..=90).clamp_existing_to_range(ui.is_enabled()).speed(0.5));
     if r.dragged() || r.has_focus() {
         ui.data_mut(|d| d.insert_temp(tid, tr));
     }

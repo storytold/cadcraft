@@ -196,7 +196,7 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
                 .add(egui::Slider::new(&mut size, 1.0..=100.0).integer().clamping(egui::SliderClamping::Edits).show_value(false))
                 .labelled_by(crosshair_caption.id);
             let field = ui
-                .add(egui::DragValue::new(&mut size).range(1.0..=100.0).clamp_existing_to_range(false).max_decimals(0).suffix(" %"))
+                .add(egui::DragValue::new(&mut size).range(1.0..=100.0).clamp_existing_to_range(ui.is_enabled()).max_decimals(0).suffix(" %"))
                 .labelled_by(crosshair_caption.id);
             if slider.changed() || field.changed() {
                 changes.insert("CURSORSIZE".into(), json!(size));
@@ -207,7 +207,7 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
         let history_caption = ui.label(crate::tl!("Command line history"));
         let mut lines = app.ui.history_lines;
         if ui
-            .add(egui::DragValue::new(&mut lines).range(0..=crate::cmdline::MAX_LINES).clamp_existing_to_range(false))
+            .add(egui::DragValue::new(&mut lines).range(0..=crate::cmdline::MAX_LINES).clamp_existing_to_range(ui.is_enabled()))
             .labelled_by(history_caption.id)
             .changed()
         {
@@ -292,7 +292,7 @@ fn autosave_row(ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
     let mut minutes = cadcraft_engine::autosave::savetime();
     let max = cadcraft_engine::autosave::MAX_SAVETIME;
     if ui
-        .add(egui::DragValue::new(&mut minutes).range(0..=max).clamp_existing_to_range(false).suffix(format!(" {}", crate::tl!("min"))))
+        .add(egui::DragValue::new(&mut minutes).range(0..=max).clamp_existing_to_range(ui.is_enabled()).suffix(format!(" {}", crate::tl!("min"))))
         .labelled_by(minutes_caption.id)
         .changed()
     {
@@ -338,7 +338,7 @@ fn drafting(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>, s
                 .add(egui::Slider::new(&mut size, super::SNAP_MARKER_SIZES).integer().clamping(egui::SliderClamping::Edits).show_value(false))
                 .labelled_by(marker_caption.id);
             let field = ui
-                .add(egui::DragValue::new(&mut size).range(super::SNAP_MARKER_SIZES).clamp_existing_to_range(false).max_decimals(0))
+                .add(egui::DragValue::new(&mut size).range(super::SNAP_MARKER_SIZES).clamp_existing_to_range(ui.is_enabled()).max_decimals(0))
                 .labelled_by(marker_caption.id);
             if slider.changed() || field.changed() {
                 changes.insert("snapMarkerSize".into(), json!(size));
@@ -354,7 +354,7 @@ fn drafting(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>, s
                 .add(egui::Slider::new(&mut aperture, 1.0..=50.0).integer().clamping(egui::SliderClamping::Edits).show_value(false))
                 .labelled_by(aperture_caption.id);
             let field = ui
-                .add(egui::DragValue::new(&mut aperture).range(1.0..=50.0).clamp_existing_to_range(false).max_decimals(0).suffix(" px"))
+                .add(egui::DragValue::new(&mut aperture).range(1.0..=50.0).clamp_existing_to_range(ui.is_enabled()).max_decimals(0).suffix(" px"))
                 .labelled_by(aperture_caption.id);
             if slider.changed() || field.changed() {
                 changes.insert("APERTURE".into(), json!(aperture));
@@ -388,7 +388,7 @@ fn selection(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) 
                 .add(egui::Slider::new(&mut pickbox, 0.0..=50.0).integer().clamping(egui::SliderClamping::Edits).show_value(false))
                 .labelled_by(pickbox_caption.id);
             let field = ui
-                .add(egui::DragValue::new(&mut pickbox).range(0.0..=50.0).clamp_existing_to_range(false).max_decimals(0).suffix(" px"))
+                .add(egui::DragValue::new(&mut pickbox).range(0.0..=50.0).clamp_existing_to_range(ui.is_enabled()).max_decimals(0).suffix(" px"))
                 .labelled_by(pickbox_caption.id);
             if slider.changed() || field.changed() {
                 changes.insert("PICKBOX".into(), json!(pickbox));
@@ -440,7 +440,7 @@ fn selection(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) 
                 .add(egui::Slider::new(&mut grip, 1.0..=20.0).integer().clamping(egui::SliderClamping::Edits).show_value(false))
                 .labelled_by(grip_caption.id);
             let field = ui
-                .add(egui::DragValue::new(&mut grip).range(1.0..=20.0).clamp_existing_to_range(false).max_decimals(0).suffix(" px"))
+                .add(egui::DragValue::new(&mut grip).range(1.0..=20.0).clamp_existing_to_range(ui.is_enabled()).max_decimals(0).suffix(" px"))
                 .labelled_by(grip_caption.id);
             if slider.changed() || field.changed() {
                 changes.insert("GRIPSIZE".into(), json!(grip));
@@ -455,7 +455,7 @@ fn selection(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) 
         }
         right.horizontal(|ui| {
             let mut limit = st.gripobjlimit;
-            let field = ui.add_enabled(st.grips > 0, egui::DragValue::new(&mut limit).range(0..=32_767).clamp_existing_to_range(false));
+            let field = ui.add_enabled(st.grips > 0, egui::DragValue::new(&mut limit).range(0..=32_767).clamp_existing_to_range(ui.is_enabled()));
             let caption = ui.label(crate::tl!("Object selection limit for display of grips"));
             if field.labelled_by(caption.id).changed() {
                 changes.insert("GRIPOBJLIMIT".into(), json!(limit));
@@ -517,8 +517,9 @@ fn visual_effects(app: &CadApp, ctx: &egui::Context, st: &cadcraft_engine::Setti
                     ui.horizontal(|ui| {
                         let mut opacity = st.selectionareaopacity;
                         let slider = ui.add(egui::Slider::new(&mut opacity, 0..=100).show_value(false)).labelled_by(opacity_caption.id);
-                        let field =
-                            ui.add(egui::DragValue::new(&mut opacity).range(0..=100).clamp_existing_to_range(false)).labelled_by(opacity_caption.id);
+                        let field = ui
+                            .add(egui::DragValue::new(&mut opacity).range(0..=100).clamp_existing_to_range(ui.is_enabled()))
+                            .labelled_by(opacity_caption.id);
                         if slider.changed() || field.changed() {
                             changes.insert("SELECTIONAREAOPACITY".into(), json!(opacity));
                         }
@@ -563,7 +564,7 @@ fn aci_row(ui: &mut egui::Ui, current: u8, key: &str, changes: &mut Map<String, 
         ui.painter().rect_filled(r, 2.0, Color32::from_rgb(c.0, c.1, c.2));
         let mut v = current;
         if ui
-            .add(egui::DragValue::new(&mut v).range(1..=255).clamp_existing_to_range(false).prefix(format!("{} ", crate::tl!("Color"))))
+            .add(egui::DragValue::new(&mut v).range(1..=255).clamp_existing_to_range(ui.is_enabled()).prefix(format!("{} ", crate::tl!("Color"))))
             .labelled_by(label)
             .changed()
         {
@@ -595,7 +596,7 @@ fn preferences(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>
             .add(
                 egui::DragValue::new(&mut max)
                     .range(100..=10_000_000)
-                    .clamp_existing_to_range(false)
+                    .clamp_existing_to_range(ui.is_enabled())
                     .speed(1000.0)
                     .suffix(format!(" {}", crate::tl!("objects"))),
             )
@@ -660,7 +661,10 @@ fn right_click_window(app: &CadApp, ctx: &egui::Context, o: &super::UiOptions, o
                     let caption = ui.label(crate::tl!("Longer click duration:"));
                     let mut ms = o.right_click_hold_ms;
                     let range = super::RIGHT_CLICK_DURATIONS;
-                    if ui.add(egui::DragValue::new(&mut ms).range(range).clamp_existing_to_range(false).speed(10.0)).labelled_by(caption.id).changed()
+                    if ui
+                        .add(egui::DragValue::new(&mut ms).range(range).clamp_existing_to_range(ui.is_enabled()).speed(10.0))
+                        .labelled_by(caption.id)
+                        .changed()
                     {
                         changes.insert("rightClickDuration".into(), json!(ms));
                     }

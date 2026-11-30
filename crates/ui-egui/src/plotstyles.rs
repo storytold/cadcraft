@@ -158,7 +158,7 @@ fn window(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                         action = set(&table.name, style("grayscale", json!(gray)));
                     }
                     let mut screen = st.screening.min(100);
-                    if ui.add(egui::DragValue::new(&mut screen).range(0..=100).clamp_existing_to_range(false).suffix(" %")).changed() {
+                    if ui.add(egui::DragValue::new(&mut screen).range(0..=100).clamp_existing_to_range(ui.is_enabled()).suffix(" %")).changed() {
                         action = set(&table.name, style("screening", json!(screen)));
                     }
                     let lt = st.linetype.clone().unwrap_or_else(|| crate::tl!("Use object linetype").to_string());

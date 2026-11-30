@@ -426,10 +426,16 @@ fn formatting_button(ui: &mut egui::Ui, icon: FormattingIcon, label: &str, selec
 /// The MTEXT toolbar's height field. It has no visible caption, so the AccessKit label carries
 /// the meaning of its hover tooltip; a tooltip alone leaves an unnamed spin button.
 fn height_field(ui: &mut egui::Ui, height: &mut f64, base_h: f64) -> bool {
-    ui.add(egui::DragValue::new(height).speed(base_h * 0.02).range(base_h * 0.05..=base_h * 50.0).clamp_existing_to_range(false).max_decimals(4))
-        .on_hover_text(crate::tl!("Text height"))
-        .accessible_name(crate::tl!("Text height"))
-        .changed()
+    ui.add(
+        egui::DragValue::new(height)
+            .speed(base_h * 0.02)
+            .range(base_h * 0.05..=base_h * 50.0)
+            .clamp_existing_to_range(ui.is_enabled())
+            .max_decimals(4),
+    )
+    .on_hover_text(crate::tl!("Text height"))
+    .accessible_name(crate::tl!("Text height"))
+    .changed()
 }
 
 /// The MTEXT Diameter button. U+2300 is absent from every bundled face (including the

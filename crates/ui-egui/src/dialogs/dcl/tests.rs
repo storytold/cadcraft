@@ -2629,6 +2629,24 @@ fn drawing_the_options_sliders_changes_no_stored_value() {
     }
 }
 
+#[test]
+fn arrow_keys_stay_inside_a_number_box_limit() {
+    for (dialog, label, key) in [("dsettings", "Polar distance", egui::Key::ArrowDown), ("options:selection", "Grip size", egui::Key::ArrowUp)] {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.settings.polarsnap = true;
+        app.session.settings.polardist = 0.0;
+        app.session.settings.gripsize = 20.0;
+        app.ui.dialog = Some(dialog.into());
+        let mut h = harness_dialogs(app);
+        h.get(egui_kittest::kittest::by().role(egui::accesskit::Role::SpinButton).label(label)).focus();
+        h.run_steps(2);
+        h.key_press(key);
+        h.run_steps(2);
+        let s = &h.state().session.settings;
+        assert!(s.polardist >= 0.0 && s.gripsize <= 20.0, "{dialog}: polar distance {}, grip size {}", s.polardist, s.gripsize);
+    }
+}
+
 fn prompt_app(action: &str) -> CadApp {
     let scratch = Scratch::new();
     let mut app = CadApp::new(Session::new(), Services::default());

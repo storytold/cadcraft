@@ -1090,7 +1090,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
             let mut pct = ui.data_mut(|d| d.get_temp::<u8>(tid)).or(cur).unwrap_or(0);
             ui.horizontal(|ui| {
                 ui.label(crate::tl!("Percent"));
-                let r = ui.add(egui::DragValue::new(&mut pct).range(0..=90).clamp_existing_to_range(false).speed(0.5));
+                let r = ui.add(egui::DragValue::new(&mut pct).range(0..=90).clamp_existing_to_range(ui.is_enabled()).speed(0.5));
                 if r.dragged() || r.has_focus() {
                     ui.data_mut(|d| d.insert_temp(tid, pct));
                 }
