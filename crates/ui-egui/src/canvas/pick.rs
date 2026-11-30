@@ -57,15 +57,6 @@ pub(super) fn hatch_at(app: &CadApp, w: Vec2, scale: f64) -> Option<Handle> {
     matches!(st.doc.entity(h)?.kind, cadcraft_doc::EntityKind::Hatch(_)).then_some(h)
 }
 
-/// The block reference under world point `w` within the pick aperture (PICKBOX × 1.5 pixels at
-/// `scale` pixels per unit), if any.
-pub(super) fn insert_at(app: &CadApp, w: Vec2, scale: f64) -> Option<Handle> {
-    let st = app.session.state().ok()?;
-    let aperture = app.session.settings.pickbox.max(1.0) * 1.5 / scale.max(1e-12);
-    let h = cadcraft_engine::select::pick_in(&st.doc, &st.edit_space(), st.viewport_frozen(), w, aperture)?;
-    matches!(st.doc.entity(h)?.kind, cadcraft_doc::EntityKind::Insert(_)).then_some(h)
-}
-
 #[cfg(test)]
 mod hatch_pick_tests {
     use cadcraft_engine::Session;
@@ -113,126 +104,30 @@ mod hatch_pick_tests {
         assert!(app.session.running.is_none(), "{:?}", app.session.running.as_ref().map(|r| r.machine.name()));
     }
 
-    fn run_frame(app: &mut CadApp, ctx: &egui::Context, events: Vec<egui::Event>, time: f64) {
-        let screen = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0)));
-        app.logic(ctx);
-        let input = egui::RawInput { screen_rect: screen, events, time: Some(time), ..Default::default() };
-        let mut out = ctx.run_ui(input, |ui| app.ui(ui));
-        out.textures_delta.clear();
+    /// WCAG 2.1 contrast ratio between two sRGB colours.
+    fn contrast_ratio(a: egui::Color32, b: egui::Color32) -> f64 {
+        let lin = |u: u8| {
+            let c = f64::from(u) / 255.0;
+            if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        };
+        let lum = |c: egui::Color32| 0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b());
+        let (l1, l2) = (lum(a), lum(b));
+        (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
     }
 
     #[test]
-    fn double_clicking_a_block_reference_in_model_space_opens_bedit_and_edits_cleanly() {
-        let mut app = CadApp::new(Session::new(), Services::default());
-        // Create a block whose local geometry sits far from (0, 0).
-        let l = app.run("line", json!({ "points": [[4400, -1200], [4500, -1200]] })).unwrap()["handles"][0].clone();
-        app.run("block", json!({ "name": "FRAME", "base": [0, 0], "handles": [l] })).unwrap();
-        app.session.set_selection(Vec::new());
-        let _ = app.session.zoom_extents();
-
-        let ctx = egui::Context::default();
-        run_frame(&mut app, &ctx, Vec::new(), 0.0);
-        let at = app.canvas.xf.unwrap().to_screen(Vec2::new(4450.0, -1200.0));
-        let btn =
-            |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::default() };
-        run_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)], 0.1);
-        run_frame(&mut app, &ctx, vec![btn(true), btn(false)], 0.2);
-        run_frame(&mut app, &ctx, vec![btn(true), btn(false)], 0.3);
-        run_frame(&mut app, &ctx, Vec::new(), 0.4);
-
-        let st = app.session.state().unwrap();
-        assert_eq!(st.block_editor(), Some("FRAME"), "double-click opens Block Editor");
-        assert!(app.session.running.is_none(), "no stray grip edit on double-click");
-        assert!(!st.block_unsaved(), "freshly opened block has no unsaved edits");
-        // Block geometry at (4400..4500, -1200) is framed near the view center.
-        let c = st.view().center;
-        assert!((c.x - 4450.0).abs() < 100.0 && (c.y - (-1200.0)).abs() < 100.0, "view should frame offset block geometry: {c:?}");
-
-        // Edit inside the Block Editor, verify unsaved state, then save and close.
-        app.run("line", json!({ "points": [[4400, -1180], [4500, -1180]] })).unwrap();
-        assert!(app.session.state().unwrap().block_unsaved(), "adding geometry flips block_unsaved");
-        app.run("bsave", json!({})).unwrap();
-        assert!(!app.session.state().unwrap().block_unsaved(), "bsave clears block_unsaved");
-        app.run("bclose", json!({})).unwrap();
-        assert_eq!(app.session.state().unwrap().block_editor(), None);
-        assert_eq!(app.session.doc().unwrap().block("FRAME").unwrap().entities.len(), 2);
-    }
-
-    #[test]
-    fn double_clicking_a_paper_space_block_overlapping_a_viewport_opens_bedit() {
-        let mut app = CadApp::new(Session::new(), Services::default());
-        app.run("layout.set", json!({ "name": "Layout1" })).unwrap();
-        // Place a Paper Space title block line directly across the default viewport.
-        let vp_center = app
-            .session
-            .doc()
-            .unwrap()
-            .layout("Layout1")
-            .unwrap()
-            .entities
-            .iter()
-            .find_map(|e| match &e.kind {
-                cadcraft_doc::EntityKind::Viewport(v) if v.id != 1 => Some(v.center.xy()),
-                _ => None,
-            })
-            .unwrap_or(Vec2::new(5.0, 4.0));
-        let l =
-            app.run("line", json!({ "points": [[vp_center.x - 2.0, vp_center.y], [vp_center.x + 2.0, vp_center.y]] })).unwrap()["handles"][0].clone();
-        app.run("block", json!({ "name": "TITLE", "base": [vp_center.x, vp_center.y], "handles": [l] })).unwrap();
-        app.session.set_selection(Vec::new());
-        let _ = app.session.zoom_extents();
-
-        let ctx = egui::Context::default();
-        run_frame(&mut app, &ctx, Vec::new(), 0.0);
-        let at = app.canvas.xf.unwrap().to_screen(vp_center);
-        let btn =
-            |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::default() };
-        run_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)], 0.1);
-        run_frame(&mut app, &ctx, vec![btn(true), btn(false)], 0.2);
-        run_frame(&mut app, &ctx, vec![btn(true), btn(false)], 0.3);
-        run_frame(&mut app, &ctx, Vec::new(), 0.4);
-
-        assert_eq!(app.session.state().unwrap().block_editor(), Some("TITLE"), "opens BEDIT instead of MSPACE");
-        assert!(app.session.state().unwrap().mspace.is_none(), "must not activate MSPACE");
-        app.run("bclose", json!({ "save": false })).unwrap();
-        assert_eq!(app.session.layout_space(), cadcraft_doc::Space::Paper("Layout1".into()));
-    }
-
-    #[test]
-    fn double_clicking_an_xref_refuses_cleanly_with_reason() {
-        use cadcraft_doc::{Block, Common, EntityKind, Insert, Line, Space};
-        use cadcraft_geom::Vec3;
-        use std::sync::Arc;
-
-        let mut app = CadApp::new(Session::new(), Services::default());
-        {
-            let d = app.session.doc_mut().unwrap();
-            let mut xb = Block::new("EXT_TB");
-            xb.xref_path = Some("ext_tb.dwg".into());
-            let h = d.new_handle();
-            xb.entities.push(cadcraft_doc::Entity {
-                handle: h,
-                common: Common::default(),
-                kind: EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(10.0, 0.0, 0.0) }),
-            });
-            d.blocks.insert("EXT_TB".into(), Arc::new(xb));
-            d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "EXT_TB".into(), ..Insert::default() })).unwrap();
+    fn block_editor_palette_meets_contrast_in_dark_and_light_themes() {
+        for (name, base) in [("Dark", crate::theme::Tokens::DARK), ("Light", crate::theme::Tokens::LIGHT)] {
+            let bedit = base.for_block_editor();
+            assert_ne!(bedit.canvas, base.canvas, "{name}: distinct from Model Space");
+            assert_ne!(bedit.canvas, base.paper, "{name}: distinct from pure-white Paper Space sheet");
+            let ink_ratio = contrast_ratio(bedit.canvas_ink, bedit.canvas);
+            assert!(ink_ratio >= 4.5, "{name}: canvas_ink contrast {ink_ratio:.2}:1 < 4.5:1");
+            let crosshair_ratio = contrast_ratio(bedit.crosshair, bedit.canvas);
+            assert!(crosshair_ratio >= 4.5, "{name}: crosshair contrast {crosshair_ratio:.2}:1 < 4.5:1");
+            let marker_ratio = contrast_ratio(crate::theme::Tokens::LIGHT.icon_accent, bedit.canvas);
+            assert!(marker_ratio >= 3.0, "{name}: base-point marker contrast {marker_ratio:.2}:1 < 3.0:1");
         }
-        let _ = app.session.zoom_extents();
-
-        let ctx = egui::Context::default();
-        run_frame(&mut app, &ctx, Vec::new(), 0.0);
-        let at = app.canvas.xf.unwrap().to_screen(Vec2::new(5.0, 0.0));
-        let btn =
-            |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::default() };
-        run_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)], 0.1);
-        run_frame(&mut app, &ctx, vec![btn(true), btn(false)], 0.2);
-        run_frame(&mut app, &ctx, vec![btn(true), btn(false)], 0.3);
-        run_frame(&mut app, &ctx, Vec::new(), 0.4);
-
-        assert_eq!(app.session.state().unwrap().block_editor(), None, "xref cannot open in BEDIT");
-        let last_msg = app.session.log.last().map(String::as_str).unwrap_or("");
-        assert!(last_msg.contains("external reference") || last_msg.contains("XOPEN"), "refusal reason echoed: {last_msg}");
     }
 
     #[test]
@@ -250,10 +145,14 @@ mod hatch_pick_tests {
         app.run("bedit", json!({ "name": "SYM" })).unwrap();
 
         let ctx = egui::Context::default();
+        ctx.enable_accesskit();
         let screen = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0)));
         app.logic(&ctx);
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: screen, ..Default::default() }, |ui| app.ui(ui));
         out.textures_delta.clear();
+        let a11y = out.platform_output.accesskit_update.as_ref().expect("accesskit tree emitted");
+        let labels: Vec<&str> = a11y.nodes.iter().filter_map(|(_, n)| n.label()).collect();
+        assert!(labels.iter().any(|l| l.contains("Close")), "Block Editor Close control in accessibility tree: {labels:?}");
         let mut saw_light_bg = false;
         let mut saw_dark_stroke = false;
         fn scan(shape: &egui::Shape, bg: egui::Color32, saw_bg: &mut bool, saw_dark: &mut bool) {

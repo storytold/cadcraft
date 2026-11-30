@@ -644,9 +644,7 @@ impl CadApp {
         }
         self.sync_bars();
         if let Err(e) = self.session.start(name) {
-            let msg = e.to_string();
-            self.session.echo(msg.clone());
-            self.set_status(msg);
+            self.session.echo(e.to_string());
         }
     }
 
