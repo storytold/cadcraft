@@ -898,6 +898,11 @@ pub(crate) struct AnnoPayload {
 struct AnnoObject {
     handle: String,
     scales: Vec<cadcraft_doc::AnnoScale>,
+    /// Where the object sits at a scale when it was moved there alone (see `Common::anno_moves`):
+    /// a format without annotation scale contexts (or a DWG, whose bridge doesn't convert them
+    /// yet) keeps them here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    moves: Vec<cadcraft_doc::AnnoMove>,
 }
 
 /// Most annotative objects read from one file.
@@ -915,7 +920,7 @@ pub(crate) fn anno_chunks(d: &cadcraft_doc::Drawing, contexts: bool) -> Option<V
         .iter()
         .chain(d.layouts.iter().flat_map(|l| l.entities.iter()))
         .filter(|e| cadcraft_doc::is_annotative(e) && !(contexts && crate::dxf_anno::has_contexts(e)))
-        .map(|e| AnnoObject { handle: e.handle.hex(), scales: e.common.anno_scales.clone() })
+        .map(|e| AnnoObject { handle: e.handle.hex(), scales: e.common.anno_scales.clone(), moves: e.common.anno_moves.clone() })
         .collect();
     if cannoscale == "1:1" && annoallvisible == 1 && blocks.is_empty() && objects.is_empty() {
         return None;
@@ -976,9 +981,18 @@ pub(crate) fn apply_anno(d: &mut cadcraft_doc::Drawing, p: AnnoPayload) {
                 scales.push(s);
             }
         }
+        // Each move once, for a scale the object keeps, by a finite offset.
+        let mut moves: Vec<cadcraft_doc::AnnoMove> = Vec::new();
+        for m in o.moves.into_iter().take(cadcraft_doc::MAX_SCALES) {
+            let known = scales.iter().any(|s| s.name.eq_ignore_ascii_case(&m.scale));
+            if known && m.by.is_finite() && !moves.iter().any(|x| x.scale.eq_ignore_ascii_case(&m.scale)) {
+                moves.push(m);
+            }
+        }
         store.modify(h, |e| {
             if cadcraft_doc::can_be_annotative(&e.kind) {
                 e.common.anno_scales = scales;
+                e.common.anno_moves = moves;
             }
         });
     }
