@@ -44,7 +44,7 @@ fn tab_cycles_through_every_endpoint_under_the_aperture() {
             assert!(seen.first().is_some_and(|q| q.near(p, 1e-9)), "the fourth Tab comes back round");
         }
         seen.push(p);
-        h.event(Event::Text("\t".into()));
+        h.key_press(egui::Key::Tab);
         h.run_steps(2);
     }
     for want in [Vec2::new(0.0, 0.0), Vec2::new(0.06, 0.05), Vec2::new(0.03, -0.06)] {
@@ -95,7 +95,7 @@ fn hover(h: &mut Harness<'_, CadApp>, p: Vec2) -> Pos2 {
 
 /// Tab, as the command line receives it (`cmdline::capture_tab`).
 fn tab(h: &mut Harness<'_, CadApp>) {
-    h.event(Event::Text("\t".into()));
+    h.key_press(egui::Key::Tab);
     h.run_steps(3);
 }
 
