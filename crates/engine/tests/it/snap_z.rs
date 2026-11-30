@@ -231,3 +231,38 @@ fn ellipse_snaps_take_the_ellipses_z() {
     click(&mut s, Vec2::new(310.01, 0.01), mode::QUA);
     assert_eq!(points(&s), vec![Vec3::new(300.0, 0.0, 3.0), Vec3::new(310.0, 0.0, 3.0)]);
 }
+
+#[test]
+fn closing_a_line_preserves_its_first_and_last_z() {
+    let mut s = Session::new();
+    survey(&mut s);
+    s.cmdline("line").unwrap();
+    click(&mut s, Vec2::new(0.01, 0.0), mode::NOD);
+    click(&mut s, Vec2::new(10.0, 0.01), mode::END);
+    s.cmdline("20,10,1885").unwrap();
+    s.cmdline("close").unwrap();
+
+    let a = Vec3::new(0.0, 0.0, 1880.0);
+    let b = Vec3::new(10.0, 0.0, 1881.0);
+    let c = Vec3::new(20.0, 10.0, 1885.0);
+    assert_eq!(lines(&s), vec![(a, b), (b, c), (c, a)]);
+}
+
+#[test]
+fn undoing_a_line_segment_restores_the_previous_points_z() {
+    let mut s = Session::new();
+    survey(&mut s);
+    s.cmdline("line").unwrap();
+    click(&mut s, Vec2::new(0.01, 0.0), mode::NOD);
+    click(&mut s, Vec2::new(10.0, 0.01), mode::END);
+    s.cmdline("20,10,1885").unwrap();
+    s.cmdline("undo").unwrap();
+
+    let a = Vec3::new(0.0, 0.0, 1880.0);
+    let b = Vec3::new(10.0, 0.0, 1881.0);
+    assert_eq!(lines(&s), vec![(a, b)]);
+
+    s.cmdline("20,20,1889").unwrap();
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    assert_eq!(lines(&s), vec![(a, b), (b, Vec3::new(20.0, 20.0, 1889.0))]);
+}
