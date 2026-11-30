@@ -18,6 +18,7 @@ mod attribute_tools;
 mod attribute_value_baseline;
 mod block_authoring;
 mod block_description;
+mod block_elements;
 mod block_keep;
 mod block_redefine;
 mod blockreplace;
