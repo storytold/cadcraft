@@ -139,6 +139,11 @@ impl Preference {
         }
     }
 
+    /// Picker label for Hebrew given whether a Hebrew UI font is available.
+    pub(crate) fn hebrew_picker_name(can_show: bool) -> &'static str {
+        if can_show { "עברית" } else { "Hebrew" }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Auto => t("Auto (system language)"),
@@ -163,13 +168,7 @@ impl Preference {
             }
             Self::Swedish => "Svenska",
             Self::Arabic => "العربية",
-            Self::Hebrew => {
-                if crate::theme::can_show("he") {
-                    "עברית"
-                } else {
-                    "Hebrew"
-                }
-            }
+            Self::Hebrew => Self::hebrew_picker_name(crate::theme::can_show("he")),
             Self::Hungarian => "Magyar",
             Self::Turkish => "Türkçe",
             // Georgian letters come from the craft-fonts Georgian face; a build without it shows
