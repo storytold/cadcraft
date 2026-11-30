@@ -46,7 +46,8 @@ with a downloaded drawing does not run.
 Each drawing has its own variables and functions. A routine is one undo step, whatever commands
 it runs. A routine that waits for input (`getpoint`, `pause`) lets the window work meanwhile;
 Esc stops it with "Function cancelled", which `*error*` receives. A long loop runs a slice per
-frame, so the window stays live and Esc stops it too.
+frame, so the window stays live and Esc stops it too, also inside a function that `vl-sort`,
+`vl-remove-if`, `vl-remove-if-not`, `vl-member-if`, `vl-every` or `vl-some` calls.
 
 ## The language
 

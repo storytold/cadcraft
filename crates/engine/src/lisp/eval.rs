@@ -6,6 +6,7 @@
 //! Variables are dynamically scoped, as in AutoLISP: a function's arguments and locals are bound
 //! on entry and restored when it returns, or when an error unwinds through it.
 
+use super::builtins::{Next, Walk};
 use super::value::{BuiltinKind, Func, Sym, Value, to_text};
 use super::{Env, LispError};
 use crate::Session;
@@ -93,6 +94,11 @@ pub enum Frame {
         f: Value,
         args: Vec<Value>,
     },
+    /// A call of `f` that `walk` asked for (`vl-sort`'s comparator…) is under way.
+    Walk {
+        f: Value,
+        walk: Box<Walk>,
+    },
 }
 
 /// Special forms: their arguments are not evaluated first.
@@ -130,6 +136,8 @@ pub enum Flow {
     Wait(Need),
     /// Stop, then call the function with these arguments.
     WaitThen(Need, Value, Vec<Value>),
+    /// Call the function as often as the walk asks (`vl-sort`, `vl-remove-if`…).
+    Walk(Value, Box<Walk>),
 }
 
 /// Why the machine stopped before finishing.
@@ -154,17 +162,14 @@ pub enum Outcome {
 pub struct Ctx<'a> {
     pub s: &'a mut Session,
     pub env: &'a mut Env,
-    /// Nesting depth of [`Ctx::call_sync`].
-    pub depth: usize,
 }
 
 /// Deepest stack the machine allows, in frames: well above real routines, well below memory
 /// trouble.
 pub const MAX_STACK: usize = 100_000;
-/// Nesting depth of synchronous callbacks (`vl-sort` comparing with a LISP function, …).
-const MAX_SYNC_DEPTH: usize = 32;
-/// Steps per slice while driving a synchronous callback ([`Ctx::call_sync`]).
-const SYNC_SLICE: u64 = 400_000;
+/// Walks ([`Flow::Walk`]: `vl-sort` comparing with a LISP function…) waiting for a call each,
+/// nested in each other's calls. Each may hold a copy of its list.
+const MAX_WALK_DEPTH: usize = 32;
 enum State {
     Eval(Value),
     Ret(Value),
@@ -177,17 +182,25 @@ pub struct Machine {
     need: Option<Need>,
     /// Steps the last [`Machine::run`] took, with the work done inside them.
     pub(crate) used: u64,
+    /// [`Frame::Walk`]s on the stack.
+    walks: usize,
 }
 
 impl Machine {
     /// A machine evaluating `forms` in turn.
     pub fn forms(forms: Vec<Value>) -> Machine {
-        Machine { stack: vec![Frame::Forms { rest: forms.into_iter().rev().collect() }], state: State::Ret(Value::Nil), need: None, used: 0 }
+        Machine {
+            stack: vec![Frame::Forms { rest: forms.into_iter().rev().collect() }],
+            state: State::Ret(Value::Nil),
+            need: None,
+            used: 0,
+            walks: 0,
+        }
     }
 
     /// A machine calling `f` with `args`.
     pub fn calling(f: Value, args: Vec<Value>) -> Machine {
-        Machine { stack: Vec::new(), state: State::Call(f, args), need: None, used: 0 }
+        Machine { stack: Vec::new(), state: State::Call(f, args), need: None, used: 0, walks: 0 }
     }
 
     /// Give the value a [`Need`] waited for, and carry on.
@@ -195,36 +208,22 @@ impl Machine {
         self.state = State::Ret(v);
     }
 
-    /// Run until done, waiting, or `budget` steps. A step that walks a long list (`length`) or
-    /// runs a synchronous callback counts that work too, so one slice stays short.
+    /// Run until done, waiting, or `budget` steps. A step that walks a long list (`length`)
+    /// counts that work too, so one slice stays short.
     pub fn run(&mut self, ctx: &mut Ctx<'_>, budget: u64) -> Outcome {
         let mut n = 0u64;
         let outcome = self.run_counted(ctx, budget, &mut n);
         // The last step's work too, so nothing is left for the next run.
-        self.used = n.saturating_add(Machine::take_step_work(ctx));
+        self.used = n.saturating_add(super::value::take_work());
         outcome
-    }
-
-    /// The work the last step did besides itself: the lists it walked, which count against a
-    /// callback's allowance too, and the callbacks it ran, which were counted there as they ran.
-    fn take_step_work(ctx: &mut Ctx<'_>) -> u64 {
-        let walked = super::value::take_work();
-        let callbacks = std::mem::take(&mut ctx.s.lisp.callback_work);
-        if ctx.depth > 0 {
-            ctx.s.lisp.callback_used = ctx.s.lisp.callback_used.saturating_add(walked);
-        }
-        walked.saturating_add(callbacks)
     }
 
     fn run_counted(&mut self, ctx: &mut Ctx<'_>, budget: u64, n: &mut u64) -> Outcome {
         loop {
-            *n = n.saturating_add(1).saturating_add(Machine::take_step_work(ctx));
+            // The lists the last step walked count as steps too.
+            *n = n.saturating_add(1).saturating_add(super::value::take_work());
             if *n > budget {
                 return Outcome::Wait(Need::Yield);
-            }
-            // Charge a callback's step as it runs, so callbacks it calls see what it already spent.
-            if ctx.depth > 0 {
-                ctx.s.lisp.callback_used = ctx.s.lisp.callback_used.saturating_add(1);
             }
             let r = match std::mem::replace(&mut self.state, State::Ret(Value::Nil)) {
                 State::Eval(expr) => self.eval(ctx, expr),
@@ -258,6 +257,7 @@ impl Machine {
             match frame {
                 Frame::Unbind { saved } => restore(ctx.env, saved),
                 Frame::Foreach { var, saved, .. } => restore(ctx.env, vec![(var, saved)]),
+                Frame::Walk { .. } => self.walks = self.walks.saturating_sub(1),
                 Frame::Catch if !e.quit => {
                     self.state = State::Ret(super::builtins::catch_all_error(&e.msg));
                     return None;
@@ -406,8 +406,44 @@ impl Machine {
             },
             Frame::Catch => self.state = State::Ret(v),
             Frame::Resume { f, args } => self.state = State::Call(f, args),
+            Frame::Walk { f, walk } => {
+                self.walks = self.walks.saturating_sub(1);
+                return self.walk_on(f, walk, Some(v));
+            }
         }
         Ok(())
+    }
+
+    /// Carry on `walk`, whose last call of `f` returned `last` (`None` before the first): make
+    /// the next call it asks for, or return its value. A built-in's own function (`'<`) is called
+    /// right here, inside the step that called the walk's built-in or returned the last value; a
+    /// LISP function runs as steps of this machine, so a slice can end inside it.
+    fn walk_on(&mut self, f: Value, mut walk: Box<Walk>, mut last: Option<Value>) -> Result<(), LispError> {
+        loop {
+            let args = match walk.advance(last.take()) {
+                Next::Call(args) => args,
+                Next::Done(v) => {
+                    super::value::charge_result(&v)?;
+                    self.state = State::Ret(v);
+                    return Ok(());
+                }
+            };
+            if let Value::Subr(b) = &f
+                && let BuiltinKind::Pure(func) = b.kind
+            {
+                let v = func(&args)?;
+                super::value::charge_result(&v)?;
+                last = Some(v);
+                continue;
+            }
+            if self.walks >= MAX_WALK_DEPTH {
+                return Err(LispError::new("internal stack limit reached"));
+            }
+            self.walks += 1;
+            self.stack.push(Frame::Walk { f: f.clone(), walk });
+            self.state = State::Call(f, args);
+            return Ok(());
+        }
     }
 
     /// Evaluate the forms of `body` in turn; `last` is the value when there are none.
@@ -554,7 +590,7 @@ impl Machine {
                     if let Flow::Value(v) = &flow {
                         super::value::charge_result(v)?;
                     }
-                    self.flow(flow);
+                    self.flow(flow)?;
                 }
                 BuiltinKind::Special(_) => return Err(LispError::new(format!("bad function: {}", b.name))),
             },
@@ -582,7 +618,7 @@ impl Machine {
         Ok(())
     }
 
-    fn flow(&mut self, flow: Flow) {
+    fn flow(&mut self, flow: Flow) -> Result<(), LispError> {
         match flow {
             Flow::Value(v) => self.state = State::Ret(v),
             Flow::Call(f, args) => self.state = State::Call(f, args),
@@ -614,7 +650,9 @@ impl Machine {
                 self.state = State::Ret(Value::Nil);
                 self.need = Some(need);
             }
+            Flow::Walk(f, walk) => return self.walk_on(f, walk, None),
         }
+        Ok(())
     }
 }
 
@@ -655,74 +693,4 @@ fn make_func(name: Option<Sym>, def: Value) -> Result<Value, LispError> {
         }
     }
     Ok(Value::Func(std::sync::Arc::new(Func { name, params, locals, body: def.cdr() })))
-}
-
-impl Ctx<'_> {
-    /// Call `f` to completion here (a comparison for `vl-sort`, a test for `vl-remove-if`…).
-    /// It may not wait for input.
-    pub fn call_sync(&mut self, f: &Value, args: Vec<Value>) -> Result<Value, LispError> {
-        if self.depth >= MAX_SYNC_DEPTH {
-            return Err(LispError::new("internal stack limit reached"));
-        }
-        if let Value::Subr(b) = f
-            && let BuiltinKind::Pure(func) = b.kind
-        {
-            let v = func(&args)?;
-            super::value::charge_result(&v)?;
-            return Ok(v);
-        }
-        let cap = self.s.lisp.limits.callback_steps;
-        // Work the caller queued before this call (its list walks, earlier callbacks of the same
-        // step) is not this callback's: set it aside and hand it back with this callback's.
-        let pending = super::value::take_work();
-        let pending_callbacks = std::mem::take(&mut self.s.lisp.callback_work);
-        let start = self.s.lisp.callback_used;
-        // This callback may run until `callback_used` reaches `ceiling`: `cap` steps from now, or
-        // sooner where a caller's allowance ends, so callbacks nested in callbacks share one
-        // allowance instead of each taking a fresh one (an exponential tree otherwise).
-        let outer = self.s.lisp.callback_ceiling;
-        let ceiling = start.saturating_add(cap).min(outer.unwrap_or(u64::MAX));
-        self.s.lisp.callback_ceiling = Some(ceiling);
-        let mut spent: u64 = 0;
-        let r = self.drive_callback(f, args, ceiling, &mut spent);
-        self.s.lisp.callback_ceiling = outer;
-        super::value::charge_work(pending);
-        // Its steps, nested callbacks' included, are work done inside the caller's one step: they
-        // count against the caller's slice and every enclosing callback's. They are in
-        // `callback_used` already, so they reach the caller apart from its list walks.
-        self.s.lisp.callback_work = pending_callbacks.saturating_add(spent);
-        r
-    }
-
-    /// Run callback `f` in slices until it finishes or `callback_used` reaches `ceiling`, adding
-    /// the work each slice did to `spent`.
-    fn drive_callback(&mut self, f: &Value, args: Vec<Value>, ceiling: u64, spent: &mut u64) -> Result<Value, LispError> {
-        let cap = self.s.lisp.limits.callback_steps;
-        let mut m = Machine::calling(f.clone(), args);
-        let mut sub = Ctx { s: &mut *self.s, env: &mut *self.env, depth: self.depth + 1 };
-        // Drive the callback in bounded slices instead of granting it `u64::MAX` fuel. A `Yield`
-        // (the step budget ran out) is retried until the ceiling, so a constant-memory infinite
-        // loop inside a comparator or predicate terminates with an error rather than hanging the
-        // thread and bypassing the blocking execution cap (CWE-400). The steps of callbacks this
-        // one calls are counted in `callback_used` too.
-        loop {
-            let remaining = ceiling.saturating_sub(sub.s.lisp.callback_used);
-            if remaining == 0 {
-                return Err(LispError::new(format!("callback stopped after {cap} steps")));
-            }
-            let slice = remaining.min(SYNC_SLICE);
-            let outcome = m.run(&mut sub, slice);
-            *spent = spent.saturating_add(m.used);
-            match outcome {
-                // The steps were charged as they ran; finishing past the shared allowance is a failure too.
-                Outcome::Done(_) if sub.s.lisp.callback_used > ceiling => {
-                    return Err(LispError::new(format!("callback stopped after {cap} steps")));
-                }
-                Outcome::Done(v) => return Ok(v),
-                Outcome::Error(e) => return Err(e),
-                Outcome::Wait(Need::Yield) => {}
-                Outcome::Wait(_) => return Err(LispError::new("this function can't ask for input here")),
-            }
-        }
-    }
 }

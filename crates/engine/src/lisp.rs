@@ -136,16 +136,6 @@ pub struct LispState {
     acad_loaded: bool,
     /// Memory caps (lowered by tests).
     pub(crate) limits: Limits,
-    /// Interpreter steps all synchronous callbacks have run, nested ones included. A callback's
-    /// allowance counts what ran since it started, so the callbacks it calls spend its steps.
-    pub(crate) callback_used: u64,
-    /// Work synchronous callbacks did inside the running step, already counted in `callback_used`:
-    /// the step is charged it without charging the enclosing callback a second time.
-    pub(crate) callback_work: u64,
-    /// The `callback_used` value the callback running now (and so every one it calls) must not
-    /// pass: the lowest of its own and its callers' allowances, and of what is left to an
-    /// expression typed at a prompt.
-    pub(crate) callback_ceiling: Option<u64>,
 }
 
 /// What U and REDO inside the running routine take back: the commands it ran, each as the drawing
@@ -168,14 +158,12 @@ pub(crate) struct Limits {
     pub cells: usize,
     /// Bytes of strings, printed text and files read per run.
     pub string_bytes: u64,
-    /// Maximum interpreter steps per synchronous callback.
-    pub callback_steps: u64,
 }
 
 impl Default for Limits {
-    /// Provide finite cons-cell, string-byte, and synchronous-callback limits for a LISP run.
+    /// Provide finite cons-cell and string-byte limits for a LISP run.
     fn default() -> Self {
-        Limits { cells: value::MAX_CELLS, string_bytes: value::STRING_BUDGET, callback_steps: 500_000_000 }
+        Limits { cells: value::MAX_CELLS, string_bytes: value::STRING_BUDGET }
     }
 }
 
@@ -385,13 +373,9 @@ impl Session {
             // [`Session::typed`] first, never opens a dialog. Restored after the slice, a panic
             // in it included, so a person's later command keeps its own origin.
             let program_input = std::mem::replace(&mut self.program_input, true);
-            // Set for every slice (callbacks run only inside one). An answer's callbacks
-            // (`vl-sort`'s comparator…) run inside one of its steps: they share what is left of
-            // its allowance instead of each taking a callback's own.
-            self.lisp.callback_ceiling = run.answer.then(|| self.lisp.callback_used.saturating_add(ANSWER_CAP.saturating_sub(run.steps)));
             let outcome = {
                 let machine = &mut run.machine;
-                let mut ctx = Ctx { s: self, env: &mut env, depth: 0 };
+                let mut ctx = Ctx { s: self, env: &mut env };
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| machine.run(&mut ctx, SLICE)))
             };
             self.program_input = program_input;
@@ -416,13 +400,8 @@ impl Session {
             // The work the slice did, which one step can take far past the slice. After a panic
             // `used` is still the previous slice's; the run ends with the error anyway.
             run.steps = run.steps.saturating_add(run.machine.used);
-            // An answer that failed past its cap was stopped by the cap too: a callback that ran
-            // out of what was left ends here past the cap, since the step that called it counts.
-            let past_cap = if run.answer {
-                run.steps > ANSWER_CAP && matches!(outcome, Outcome::Wait(_) | Outcome::Error(_))
-            } else {
-                run.steps > BLOCKING_CAP && matches!(outcome, Outcome::Wait(_))
-            };
+            let cap = if run.answer { ANSWER_CAP } else { BLOCKING_CAP };
+            let past_cap = run.steps > cap && matches!(outcome, Outcome::Wait(_));
             if run.blocking && past_cap {
                 let msg = if run.answer {
                     format!("expression at a prompt stopped after {ANSWER_CAP} steps; run long routines at Command:, where Esc stops them")

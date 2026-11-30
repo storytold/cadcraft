@@ -235,16 +235,93 @@ fn runaway_routines_are_errors_not_crashes() {
     assert_eq!(r, Ok("3000000".into()));
 }
 
-/// An infinite comparator stops at its callback cap, and a later finite comparator still succeeds.
+/// #3634: the function `vl-sort`, `vl-remove-if`, `vl-remove-if-not`, `vl-member-if`, `vl-every`
+/// or `vl-some` calls runs as steps of the routine, a slice per frame, so the window keeps drawing
+/// and Esc stops the routine inside the call; a later call still works. Each loop here takes
+/// several slices.
 #[test]
-fn synchronous_callback_loop_is_an_error_not_a_hang() {
-    // A comparator with an infinite loop used to run with u64::MAX fuel and hang the thread; it
-    // now terminates at the synchronous-callback step cap (CWE-400, finding row 2).
+fn a_callback_runs_a_slice_at_a_time_and_esc_stops_it() {
+    let count = |s: &Session| to_text(&s.lisp_var("I"), true).parse::<i64>().unwrap();
+    let n = 1_000_000;
+    let body = format!("(repeat {n} (setq i (1+ i)))");
+    let cases = [
+        format!("(vl-sort '(1 2) '(lambda (a b) {body} (< a b)))"),
+        format!("(vl-remove-if '(lambda (x) {body} nil) '(1))"),
+        format!("(vl-remove-if-not '(lambda (x) {body} t) '(1))"),
+        format!("(vl-member-if '(lambda (x) {body} nil) '(1))"),
+        format!("(vl-every '(lambda (x) {body} t) '(1))"),
+        format!("(vl-some '(lambda (x) {body} nil) '(1))"),
+        // A callback inside a callback inside a callback.
+        format!("(vl-every '(lambda (x) (vl-sort '(1 2) '(lambda (a b) (vl-some '(lambda (y) {body} nil) '(1))))) '(1))"),
+    ];
+    for code in cases {
+        let mut s = session();
+        ok(&mut s, "(setq i 0)");
+        let r = s.lisp_eval(&code, false, false, Vec::new()).unwrap();
+        assert!(r.is_none() && s.lisp_busy(), "{code}: the routine gave the interface a frame");
+        let first = count(&s);
+        assert!(first > 0 && first < n, "{code}: the first frame came inside the callback ({first})");
+        s.lisp_tick();
+        let second = count(&s);
+        assert!(second > first && second < n, "{code}: the next frame carried on inside it ({second})");
+        s.cancel();
+        assert!(!s.lisp_running(), "{code}: Esc ended the routine");
+        assert!(s.log.iter().any(|l| l.contains("Function cancelled")), "{code}: {:?}", s.log);
+        s.lisp_tick();
+        assert_eq!(count(&s), second, "{code}: nothing ran after Esc");
+        assert_eq!(ok(&mut s, "(vl-sort '(3 1 2) '(lambda (a b) (< a b)))"), "(1 2 3)");
+    }
+}
+
+/// Carried on over frames, these functions give what they give run in one go, with the same
+/// calls: `vl-sort` keeps its merge (equal items keep their order), the others their place in
+/// their lists. Each call takes about a slice.
+#[test]
+fn callbacks_carried_on_over_frames_give_the_same_values() {
+    let calls = |s: &Session| to_text(&s.lisp_var("CALLS"), true).parse::<i64>().unwrap();
+    let slow = "(defun slow (v) (repeat 100000 (setq k 1)) (setq calls (1+ calls)) v)";
+    let cases = [
+        ("(vl-sort '((3 a) (1 b) (3 c) (2 d) (1 e) (2 f)) '(lambda (p q) (< (slow (car p)) (car q))))", "((1 B) (1 E) (2 D) (2 F) (3 A) (3 C))"),
+        ("(vl-remove-if '(lambda (x) (zerop (rem (slow x) 2))) '(1 2 3 4 5 6))", "(1 3 5)"),
+        ("(vl-remove-if-not '(lambda (x) (zerop (rem (slow x) 2))) '(1 2 3 4 5 6))", "(2 4 6)"),
+        ("(vl-member-if '(lambda (x) (> (slow x) 3)) '(1 2 3 4 5 6))", "(4 5 6)"),
+        ("(vl-member-if '(lambda (x) (> (slow x) 9)) '(1 2 3))", "nil"),
+        ("(vl-every '(lambda (x y) (< (slow x) y)) '(1 2 3) '(2 3 4))", "T"),
+        ("(vl-every '(lambda (x y) (< (slow x) y)) '(1 5 3) '(2 3 4))", "nil"),
+        ("(vl-some '(lambda (x) (if (> (slow x) 2) (* x 10))) '(1 2 3 4))", "30"),
+        ("(vl-some '(lambda (x) (if (> (slow x) 9) (* x 10))) '(1 2 3))", "nil"),
+    ];
+    for (code, value) in cases {
+        let mut s = session();
+        ok(&mut s, slow);
+        // In one go, as a programmatic call runs it.
+        assert_eq!(ok(&mut s, &format!("(setq calls 0) {code}")), value, "{code}");
+        let all = calls(&s);
+        // At Command:, a slice per frame.
+        ok(&mut s, "(setq calls 0)");
+        let r = s.lisp_eval(&format!("(setq result {code})"), false, false, Vec::new()).unwrap();
+        assert!(r.is_none() && calls(&s) < all, "{code}: the first frame came before the last call");
+        for _ in 0..100 {
+            if !s.lisp_busy() {
+                break;
+            }
+            s.lisp_tick();
+        }
+        assert!(!s.lisp_running(), "{code}: the routine ended");
+        assert_eq!(to_text(&s.lisp_var("RESULT"), true), value, "{code}");
+        assert_eq!(calls(&s), all, "{code}: the same calls");
+    }
+}
+
+/// A function these call may ask for input, as `mapcar`'s may: a programmatic run answers it from
+/// its inputs, and with none left it gets nil, as `mapcar`'s does.
+#[test]
+fn a_callback_may_ask_for_input() {
     let mut s = session();
-    s.lisp.limits.callback_steps = 1_000;
-    assert!(eval(&mut s, "(vl-sort '(1 2) (function (lambda (a b) (while t))))").is_err());
-    // A well-behaved comparator still works afterwards.
-    assert_eq!(ok(&mut s, "(vl-sort '(3 1 2) '<)"), "(1 2 3)");
+    let inputs = vec![Value::Int(2), Value::Int(5), Value::Int(3)];
+    assert_eq!(eval_with(&mut s, "(vl-remove-if '(lambda (x) (= x (getint))) '(1 2 3))", inputs), Ok("(1 2)".into()));
+    let none_left = "(list (vl-remove-if '(lambda (x) (getint)) '(1 2)) (mapcar '(lambda (x) (getint)) '(1 2)))";
+    assert_eq!(eval_with(&mut s, none_left, Vec::new()), Ok("((1 2) (nil nil))".into()));
 }
 
 /// A step that walks a long list counts its work: one `length` of 32768 cells is past a 1000-step
@@ -255,7 +332,7 @@ fn walking_a_long_list_counts_against_the_slice() {
     let _heavy = super::value::HEAVY_CELLS.lock().unwrap_or_else(|e| e.into_inner());
     let mut s = session();
     let mut env = super::Env::default();
-    let mut ctx = Ctx { s: &mut s, env: &mut env, depth: 0 };
+    let mut ctx = Ctx { s: &mut s, env: &mut env };
     // Built before the measured run, so only the `length` is counted.
     let mut build = Machine::forms(super::read::read_all("(setq l '(1)) (repeat 15 (setq l (append l l)))").unwrap());
     assert!(matches!(build.run(&mut ctx, u64::MAX), Outcome::Done(_)));
@@ -301,126 +378,93 @@ fn the_last_steps_list_walk_is_charged_to_its_run() {
     let mut env = super::Env::default();
     env.globals.insert(super::value::Sym::new("L"), Value::list(vec![Value::Int(1); 100_000]));
     let mut m = super::eval::Machine::forms(super::read::read_all("(acad_strlsort l)").unwrap());
-    let mut ctx = super::eval::Ctx { s: &mut s, env: &mut env, depth: 0 };
+    let mut ctx = super::eval::Ctx { s: &mut s, env: &mut env };
     assert!(matches!(m.run(&mut ctx, u64::MAX), super::eval::Outcome::Error(_)));
     assert!(m.used > 100_000, "{}", m.used);
     assert_eq!(super::value::take_work(), 0, "nothing is left for the next run");
 }
 
-/// Nested callbacks share one cap: an inner endless callback retried by an outer one stops.
+/// A sort's comparisons are steps of the run that sorts: all their work reaches it.
 #[test]
-fn nested_callback_steps_count_against_the_outer_callback() {
+fn a_sorts_comparisons_are_steps_of_its_run() {
     let mut s = session();
-    s.lisp.limits.callback_steps = 10_000;
-    // Each level retried the endless level inside it with a fresh cap: 10000^3 steps, a hang.
-    let code = "(defun g (a b) (while t)) \
-                (defun f (a b) (while t (vl-catch-all-apply 'vl-sort (list '(1 2) 'g)))) \
-                (defun h (a b) (while t (vl-catch-all-apply 'vl-sort (list '(1 2) 'f)))) \
-                (vl-sort '(1 2) 'h)";
-    assert_eq!(eval(&mut s, code), Err("callback stopped after 10000 steps".into()));
-    // A callback's own steps count once, however many slices it runs in: three slices do three
-    // times the work of one.
-    let counts: Vec<u64> = [400_000, 1_200_000]
-        .into_iter()
-        .map(|cap| {
-            s.lisp.limits.callback_steps = cap;
-            ok(&mut s, "(setq n 0)");
-            assert!(eval(&mut s, "(vl-remove-if '(lambda (x) (while t (setq n (1+ n)))) '(1))").is_err());
-            ok(&mut s, "n").parse().unwrap()
-        })
-        .collect();
-    assert!(counts[1] * 10 >= counts[0] * 29, "{counts:?}");
-}
-
-/// The callback cap holds for each callback: a sort's comparisons together take more steps than
-/// it, and all their work still reaches the enclosing run.
-#[test]
-fn each_callback_has_its_own_cap_and_its_work_reaches_the_caller() {
-    let mut s = session();
-    s.lisp.limits.callback_steps = 1_000;
     let mut env = super::Env::default();
     env.globals.insert(super::value::Sym::new("L"), Value::list((0..300).rev().map(Value::Int)));
     let mut m = super::eval::Machine::forms(super::read::read_all("(vl-sort l (function (lambda (a b) (< a b))))").unwrap());
-    let mut ctx = super::eval::Ctx { s: &mut s, env: &mut env, depth: 0 };
+    let mut ctx = super::eval::Ctx { s: &mut s, env: &mut env };
     let v = match m.run(&mut ctx, u64::MAX) {
         super::eval::Outcome::Done(v) => v,
         super::eval::Outcome::Error(e) => panic!("the sort failed: {e:?}"),
         super::eval::Outcome::Wait(_) => panic!("the sort waited"),
     };
     assert_eq!(to_text(&v, true), to_text(&Value::list((0..300).map(Value::Int)), true));
-    // Over a thousand comparisons of several steps each, together well past the cap.
+    // Over a thousand comparisons of several steps each.
     assert!(m.used > 3_000, "{}", m.used);
     assert_eq!(super::value::take_work(), 0, "nothing is left for the next run");
+    // A built-in comparator is called inside the sort's own step: the sort costs its walks of the
+    // list (in and out, about 600), not a step for each of its more than a thousand comparisons.
+    let mut m = super::eval::Machine::forms(super::read::read_all("(vl-sort l '<)").unwrap());
+    let v = match m.run(&mut ctx, u64::MAX) {
+        super::eval::Outcome::Done(v) => v,
+        _ => panic!("the sort did not finish"),
+    };
+    assert_eq!(to_text(&v, true), to_text(&Value::list((0..300).map(Value::Int)), true));
+    assert!(m.used < 3 * 300, "{}", m.used);
 }
 
-/// A zero-step callback limit prevents even the first callback side effect.
+/// A callback's steps are steps of the machine running its caller: a slice of no steps doesn't
+/// start it, a slice of 1,000 ends inside one that counts to 1,000, sooner after an outer
+/// callback's own steps, and the next slice carries on from there.
 #[test]
-fn a_zero_callback_budget_does_not_run_the_callback() {
-    let mut s = session();
-    s.lisp.limits.callback_steps = 0;
-    ok(&mut s, "(setq callback-ran nil)");
-    let result = eval(&mut s, "(vl-remove-if '(lambda (x) (setq callback-ran t)) '(1))");
-    assert_eq!(result, Err("callback stopped after 0 steps".into()));
-    assert_eq!(ok(&mut s, "callback-ran"), "nil");
-}
-
-/// A callback stops at a cap smaller than one scheduling slice without completing all its assignments.
-#[test]
-fn a_callback_must_fit_within_a_partial_slice() {
-    let mut s = session();
-    s.lisp.limits.callback_steps = 1_000;
-    ok(&mut s, "(setq callback-count 0)");
-    let result = eval(&mut s, "(vl-remove-if '(lambda (x) (repeat 1000 (setq callback-count (1+ callback-count)))) '(1))");
-    assert_eq!(result, Err("callback stopped after 1000 steps".into()));
-    assert_eq!(ok(&mut s, "(and (> callback-count 0) (< callback-count 1000))"), "T");
-}
-
-/// Crossing a scheduling boundary grants only the additional configured step, rather than another slice.
-#[test]
-fn reaching_a_callback_slice_boundary_does_not_grant_another_slice() {
-    let counts: Vec<u64> = [399_999, 400_000]
+fn a_callback_runs_within_its_callers_slice() {
+    use super::eval::{Ctx, Machine, Need, Outcome};
+    let count = |env: &super::Env| to_text(&env.get("C"), true).parse::<i64>().unwrap();
+    let cases = [
+        "(vl-remove-if '(lambda (x) (repeat 1000 (setq c (1+ c)))) '(1))",
+        "(vl-remove-if '(lambda (x) (repeat 150 (setq a 1)) (vl-remove-if '(lambda (y) (repeat 1000 (setq c (1+ c)))) '(1)) nil) '(1))",
+    ];
+    let parts: Vec<i64> = cases
         .into_iter()
-        .map(|cap| {
+        .map(|code| {
             let mut s = session();
-            s.lisp.limits.callback_steps = cap;
-            ok(&mut s, "(setq callback-count 0)");
-            let result = eval(&mut s, "(vl-remove-if '(lambda (x) (while t (setq callback-count (1+ callback-count)))) '(1))");
-            assert_eq!(result, Err(format!("callback stopped after {cap} steps")));
-            ok(&mut s, "callback-count").parse().unwrap()
+            let mut env = super::Env::default();
+            env.set(&super::value::Sym::new("C"), Value::Int(0));
+            let mut m = Machine::forms(super::read::read_all(code).unwrap());
+            let mut ctx = Ctx { s: &mut s, env: &mut env };
+            assert!(matches!(m.run(&mut ctx, 0), Outcome::Wait(Need::Yield)));
+            assert_eq!(count(ctx.env), 0, "{code}: a slice of no steps didn't start it");
+            assert!(matches!(m.run(&mut ctx, 1_000), Outcome::Wait(Need::Yield)));
+            let part = count(ctx.env);
+            assert!(part > 0 && part < 1_000, "{code}: {part}");
+            assert!(matches!(m.run(&mut ctx, u64::MAX), Outcome::Done(_)));
+            assert_eq!(count(ctx.env), 1_000, "{code}: the next slice carried on where it stopped");
+            part
         })
         .collect();
-    // One additional VM step can perform at most one assignment, even at SYNC_SLICE's boundary.
-    assert!(counts[0] > 0);
-    assert!(counts[1] >= counts[0] && counts[1] - counts[0] <= 1, "{counts:?}");
+    assert!(parts[1] < parts[0], "the outer callback's steps came out of the same slice: {parts:?}");
 }
 
-/// Callbacks that call callbacks share one allowance: a branching routine can't multiply it.
+/// `vl-sort` asks its comparator what a recursive merge sort asks, in the same order: each half
+/// sorted, left first, before the two merge, the right half's item first.
 #[test]
-fn nested_callbacks_share_one_step_allowance() {
+fn vl_sort_compares_in_merge_sort_order() {
     let mut s = session();
-    s.lisp.limits.callback_steps = 1_000_000;
-    // 4^14 leaf calls if every callback took a fresh allowance; the whole tree gets one.
-    let started = std::time::Instant::now();
-    let e = eval(&mut s, "(defun f (n) (if (> n 0) (vl-every '(lambda (x) (f (1- n)) t) '(1 2 3 4)) t)) (f 14)").unwrap_err();
-    assert!(e.contains("callback stopped after 1000000 steps"), "{e}");
-    assert!(started.elapsed() < std::time::Duration::from_secs(60));
-    // The next run starts afresh.
-    assert_eq!(ok(&mut s, "(f 1)"), "T");
+    let code = "(setq asked nil) (vl-sort '(5 3 8 1 9 2 7) '(lambda (a b) (setq asked (cons (list a b) asked)) (< a b))) (reverse asked)";
+    assert_eq!(ok(&mut s, code), "((8 3) (3 5) (8 5) (9 1) (7 2) (2 1) (2 9) (7 9) (1 3) (2 3) (7 3) (7 5) (7 8) (9 8))");
 }
 
-/// An outer callback's own steps count against the allowance before the callbacks it calls run.
+/// Callbacks nest only a few dozen deep (a `vl-sort` holds a copy of its list meanwhile): deeper
+/// is the error deep recursion gets, long before the machine's stack is full. A callback an error
+/// left, caught or not, no longer counts.
 #[test]
-fn an_outer_callbacks_steps_are_charged_before_a_nested_one() {
+fn callbacks_nest_a_bounded_depth() {
     let mut s = session();
-    s.lisp.limits.callback_steps = 1_000;
-    ok(&mut s, "(setq inner-steps 0)");
-    // The outer callback spends ~600 steps, then a nested one tries to spend ~600 more.
-    let r = eval(
-        &mut s,
-        "(vl-remove-if '(lambda (x) (repeat 150 (setq a 1)) (vl-remove-if '(lambda (y) (repeat 150 (setq inner-steps (1+ inner-steps)))) '(1)) nil) '(1))",
-    );
-    assert_eq!(r, Err("callback stopped after 1000 steps".into()));
-    assert!(ok(&mut s, "inner-steps").parse::<i64>().unwrap() < 150);
+    ok(&mut s, "(defun f (n) (if (> n 0) (vl-every '(lambda (x) (f (1- n))) '(1)) t))");
+    assert_eq!(ok(&mut s, "(f 30)"), "T");
+    assert_eq!(eval(&mut s, "(f 1000)"), Err("internal stack limit reached".into()));
+    assert_eq!(ok(&mut s, "(f 2)"), "T");
+    let caught = "(repeat 100 (vl-catch-all-apply 'vl-some (list '(lambda (x) (/ x 0)) '(1))))";
+    assert_eq!(ok(&mut s, &format!("{caught} (f 30)")), "T");
 }
 
 /// System-variable conversion rejects a shared list whose owned JSON expansion would exceed its budget.
