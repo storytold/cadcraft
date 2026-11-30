@@ -379,9 +379,10 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
     options_still_fit(app);
     for ev in events {
         app.cmd.forget_stale_first(dyn_frame(app).is_some());
+        let space_is_text = app.session.space_is_text(&app.cmd.buffer);
         // The options menu takes the arrows, Enter and Escape; typing closes it.
         if app.cmd.options.is_some() {
-            let space = matches!(&ev, egui::Event::Text(t) if t == " ") && !text_prompt;
+            let space = matches!(&ev, egui::Event::Text(t) if t == " ") && !space_is_text;
             match &ev {
                 _ if space => {
                     if let Some(k) = app.cmd.options.as_ref().and_then(|m| m.current()).map(str::to_owned) {
@@ -412,7 +413,7 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
         }
         match ev {
             egui::Event::Text(t) => {
-                if t == " " && !text_prompt {
+                if t == " " && !space_is_text {
                     submit(app);
                 } else {
                     app.cmd.preedit.clear();
@@ -1354,5 +1355,87 @@ mod dyn_tab_tests {
         run_frame(&mut app, &ctx, typed("40<90"));
         assert!(!app.cmd.second_locked());
         assert!(!app.cmd.first_active());
+    }
+}
+
+#[cfg(test)]
+mod lisp_space_tests {
+    use super::*;
+    use cadcraft_doc::EntityKind;
+    use cadcraft_geom::Vec2;
+
+    fn run_frame(app: &mut CadApp, ctx: &egui::Context, events: Vec<egui::Event>) {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn space_types_inside_an_open_lisp_expression_and_submits_once_closed() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.session.settings.dynmode = true;
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        run_frame(&mut app, &ctx, Vec::new());
+
+        let send = |app: &mut CadApp, text: &str| {
+            let mut events = Vec::new();
+            for c in text.chars() {
+                if c == ' ' {
+                    events.push(egui::Event::Key {
+                        key: egui::Key::Space,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                events.push(egui::Event::Text(c.to_string()));
+            }
+            run_frame(app, &ctx, events);
+        };
+
+        // Nested forms, an escaped quote, a `)` inside a string and a `;| ... |;` block comment
+        // stay open across spaces; once the outer `)` closes the form, Space evaluates it.
+        send(&mut app, "(defun c:greet () (princ \"hi \\\" ) there\") ;| ) |; (princ))");
+        assert_eq!(app.cmd.buffer, "(defun c:greet () (princ \"hi \\\" ) there\") ;| ) |; (princ))");
+        send(&mut app, " ");
+        assert!(app.cmd.buffer.is_empty());
+        send(&mut app, "greet ");
+        assert_eq!(app.session.log.last().map(String::as_str), Some("hi \" ) there"));
+
+        // At point and number prompts (including with the Dynamic Input options menu open),
+        // spaces stay inside `(...)` and Space after `)` answers the prompt.
+        send(&mut app, "(setq r 5) ");
+        send(&mut app, "circle ");
+        run_frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::Key { key: egui::Key::ArrowDown, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+        );
+        assert!(app.cmd.options.is_some());
+        send(&mut app, "(list 3 4) (* 2 r) ");
+        assert!(app.session.running.is_none());
+        let circle = app.session.doc().unwrap().model.iter().find_map(|e| match &e.kind {
+            EntityKind::Circle(c) => Some((c.center.xy(), c.radius)),
+            _ => None,
+        });
+        assert_eq!(circle, Some((Vec2::new(3.0, 4.0), 10.0)));
+
+        // A `)` inside a `;` line comment does not close the form, so Space keeps typing text.
+        send(&mut app, "(+ 1 ; ) ");
+        assert_eq!(app.cmd.buffer, "(+ 1 ; ) ");
+        escape(&mut app);
+
+        // A free-text prompt still keeps spaces after a closing parenthesis as text.
+        send(&mut app, "-text 0,0 2.5 0 (3+4) 5");
+        assert_eq!(app.cmd.buffer, "(3+4) 5");
     }
 }
