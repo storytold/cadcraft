@@ -975,27 +975,33 @@ fn display_view_window(s: &Session, space: &Space) -> Result<Bounds2> {
     Ok(Bounds2::new(v.center - half, v.center + half))
 }
 
+/// Parse and validate an explicit caller-supplied `window: [[x1, y1], [x2, y2]]`.
+fn parse_explicit_window(v: &Value, cmd: &str) -> Result<Bounds2> {
+    let corners = v.as_array();
+    let a = corners.and_then(|c| c.first()).and_then(point_value);
+    let b = corners.and_then(|c| c.get(1)).and_then(point_value);
+    let (Some(a), Some(b)) = (a, b) else {
+        return Err(bad(cmd, "`plotArea` window needs `window`: [[x1, y1], [x2, y2]]"));
+    };
+    let w = Bounds2::new(a, b);
+    if w.min.is_finite() && w.max.is_finite() && w.width() > 1e-9 && w.height() > 1e-9 { Ok(w) } else { Err(bad(cmd, "the plot area is empty")) }
+}
+
 /// Resolve `plotArea` / `window` for a multi-sheet (`layouts`) plot without leaking one tab's
 /// view or saved window onto other sheets.
 fn apply_multi_sheet_plot_area(s: &Session, p: &Value, cmd: &str, names: &[String], o: &mut serde_json::Map<String, Value>) -> Result<()> {
     let area = str_param(p, "plotArea").map(str::to_ascii_lowercase);
-    let explicit_corners = || {
-        let corners = p.get("window").and_then(Value::as_array)?;
-        let a = corners.first().and_then(point_value)?;
-        let b = corners.get(1).and_then(point_value)?;
-        let w = Bounds2::new(a, b);
-        (w.min.is_finite() && w.max.is_finite() && w.width() > 1e-9 && w.height() > 1e-9).then_some(w)
-    };
+    let explicit_window = p.get("window").filter(|v| !v.is_null());
     let has_paper = names.iter().any(|n| !n.eq_ignore_ascii_case("model"));
     let has_model = names.iter().any(|n| n.eq_ignore_ascii_case("model"));
     match area.as_deref() {
         None => {
-            if p.get("window").is_some() {
-                if let Some(w) = explicit_corners() {
-                    o.insert("window".into(), json!([[w.min.x, w.min.y], [w.max.x, w.max.y]]));
-                }
+            if let Some(raw) = explicit_window {
+                let w = parse_explicit_window(raw, cmd)?;
+                o.insert("window".into(), json!([[w.min.x, w.min.y], [w.max.x, w.max.y]]));
                 return Ok(());
             }
+            o.remove("window");
             let plain_sheet = p.get("fit").and_then(Value::as_bool) == Some(false) && p.get("scale").is_none();
             if !plain_sheet {
                 let mut map = serde_json::Map::new();
@@ -1029,7 +1035,8 @@ fn apply_multi_sheet_plot_area(s: &Session, p: &Value, cmd: &str, names: &[Strin
             }
         }
         Some("window") => {
-            if let Some(w) = explicit_corners() {
+            if let Some(raw) = explicit_window {
+                let w = parse_explicit_window(raw, cmd)?;
                 o.insert("window".into(), json!([[w.min.x, w.min.y], [w.max.x, w.max.y]]));
             } else {
                 o.remove("window");
@@ -1081,16 +1088,18 @@ fn apply_multi_sheet_plot_area(s: &Session, p: &Value, cmd: &str, names: &[Strin
 /// saved `plot_window`), and `layout` the layout sheet.
 fn plot_window(s: &Session, p: &Value, cmd: &str, space: &Space) -> Result<Option<Bounds2>> {
     let area = str_param(p, "plotArea").map(str::to_ascii_lowercase);
-    let plain_sheet = p.get("fit").and_then(Value::as_bool) == Some(false) && p.get("scale").is_none() && p.get("window").is_none();
+    let explicit_window = p.get("window").filter(|v| !v.is_null());
+    let plain_sheet = p.get("fit").and_then(Value::as_bool) == Some(false) && p.get("scale").is_none() && explicit_window.is_none();
     let effective = match (&area, space) {
         (Some(a), _) => Some(a.as_str()),
-        (None, Space::Paper(name)) if !plain_sheet && p.get("window").is_none() => {
+        (None, Space::Paper(name)) if !plain_sheet && explicit_window.is_none() => {
             s.doc()?.layout(name).filter(|l| l.page.plot_area.eq_ignore_ascii_case("display")).map(|_| "display")
         }
         (None, _) => None,
     };
     let w = match (space, effective) {
-        (_, None) | (Space::Model, Some("extents")) | (Space::Paper(_), Some("layout" | "extents")) => return Ok(None),
+        (_, None) => return explicit_window.map(|raw| parse_explicit_window(raw, cmd)).transpose(),
+        (Space::Model, Some("extents")) | (Space::Paper(_), Some("layout" | "extents")) => return Ok(None),
         (_, Some("display")) => display_view_window(s, space)?,
         (Space::Model, Some("limits")) => {
             let d = s.doc()?;
@@ -1100,11 +1109,8 @@ fn plot_window(s: &Session, p: &Value, cmd: &str, space: &Space) -> Result<Optio
         }
         (Space::Paper(_), Some("limits")) => return Err(bad(cmd, "`plotArea` limits is only available in Model space")),
         (_, Some("window")) => {
-            let corners = p.get("window").and_then(Value::as_array);
-            let a = corners.and_then(|c| c.first()).and_then(point_value);
-            let b = corners.and_then(|c| c.get(1)).and_then(point_value);
-            if let (Some(a), Some(b)) = (a, b) {
-                Bounds2::new(a, b)
+            if let Some(raw) = explicit_window {
+                parse_explicit_window(raw, cmd)?
             } else if let Space::Paper(name) = space
                 && let Some(l) = s.doc()?.layout(name)
                 && let Some(saved) = saved_window_corners(&l.page)

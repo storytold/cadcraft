@@ -505,7 +505,7 @@ fn plot_layout_saved_area_and_explicit_window_precedence() {
     let text = opts(s.execute("plot", &json!({"layout": "Layout1", "fit": false, "scale": 0.5})).unwrap());
     assert!(text.contains(r#""fit":false"#) && text.contains(r#""scale":0.5"#), "explicit fit/scale preserved: {text}");
     let text = opts(s.execute("plot", &json!({"layout": "Layout1", "window": [[15, 25], [85, 75]]})).unwrap());
-    assert!(text.contains(r#""window":[[15,25],[85,75]]"#), "explicit window beats saved display default: {text}");
+    assert!(text.contains(r#""window":[[15.0,25.0],[85.0,75.0]]"#), "explicit window beats saved display default: {text}");
     let text = opts(s.execute("plot", &json!({"layout": "Layout1", "plotArea": "display", "window": [[15, 25], [85, 75]]})).unwrap());
     assert!(!text.contains(r#""window":[[15,25],[85,75]]"#), "explicit plotArea display still resolves current view: {text}");
 
@@ -549,4 +549,36 @@ fn plot_layout_saved_area_and_explicit_window_precedence() {
         s.execute("plot", &json!({"layouts": ["Model", "Layout1"], "plotArea": "limits"})).is_err(),
         "limits is invalid when any target sheet is a layout"
     );
+}
+
+#[test]
+fn plot_rejects_invalid_explicit_window_even_when_saved_plot_window_exists() {
+    super::super::file::set_io(super::super::file::IoHooks {
+        read: |_, _| Err("no reader in tests".into()),
+        write: |_, _| Err("no writer in tests".into()),
+        plot: Some(fake_plot),
+    });
+    if io().and_then(|h| h.plot).is_none() {
+        return; // another test installed hooks without a plotter first
+    }
+    let mut s = session_with_model();
+    s.execute("pagesetup", &json!({"layout": "Layout1", "plotArea": "window", "plotWindow": [10.0, 20.0, 110.0, 80.0]})).unwrap();
+    s.execute("pagesetup", &json!({"layout": "Layout2", "plotArea": "window", "plotWindow": [1.0, 2.0, 50.0, 40.0]})).unwrap();
+
+    // Supplied-but-invalid `window` (degenerate zero-width or malformed) must error instead of
+    // falling back to the layout's saved `plot_window`, in both single-sheet and multi-sheet plots.
+    for p in [
+        json!({"layout": "Layout1", "plotArea": "window", "window": [[1, 2], [1, 5]]}),
+        json!({"layout": "Layout1", "plotArea": "window", "window": "bad"}),
+        json!({"layout": "Layout1", "window": [[1, 2], [1, 5]]}),
+        json!({"layouts": ["Layout1", "Layout2"], "plotArea": "window", "window": [[1, 2], [1, 5]]}),
+        json!({"layouts": ["Layout1", "Layout2"], "plotArea": "window", "window": "bad"}),
+        json!({"layouts": ["Layout1", "Layout2"], "window": [[1, 2], [1, 5]]}),
+    ] {
+        assert!(s.execute("plot", &p).is_err(), "invalid explicit window should error: {p}");
+    }
+
+    // Explicit `window: null` is treated as absent and still falls back to saved `plot_window`.
+    assert!(s.execute("plot", &json!({"layout": "Layout1", "plotArea": "window", "window": null})).is_ok());
+    assert!(s.execute("plot", &json!({"layouts": ["Layout1", "Layout2"], "plotArea": "window", "window": null})).is_ok());
 }
