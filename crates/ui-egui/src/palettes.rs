@@ -1128,7 +1128,10 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
         });
     });
     prop_row(ui, "Transparency", |ui| {
-        ui.menu_button(crate::i18n::t(&tr), |ui| {
+        // A click inside leaves the menu open, so a click on the percentage box starts typing in
+        // it instead of closing the menu (#3573); ByLayer and ByBlock close it themselves.
+        let keep_open = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        egui::containers::menu::MenuButton::new(crate::i18n::t(&tr)).config(keep_open).ui(ui, |ui| {
             for v in ["ByLayer", "ByBlock"] {
                 if ui.button(crate::i18n::t(v)).clicked() {
                     set = Some(json!({ "handles": ids, "transparency": v }));
@@ -1141,8 +1144,9 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
             let cur = tr.parse::<u8>().ok();
             let mut pct = ui.data_mut(|d| d.get_temp::<u8>(tid)).or(cur).unwrap_or(0);
             ui.horizontal(|ui| {
-                ui.label(crate::tl!("Percent"));
-                let r = ui.add(egui::DragValue::new(&mut pct).range(0..=90).speed(0.5));
+                let label = ui.label(crate::tl!("Percent"));
+                // A slider shows the 0 to 90 range; its box takes a typed value.
+                let r = ui.add(egui::Slider::new(&mut pct, 0..=90)).labelled_by(label.id);
                 if r.dragged() || r.has_focus() {
                     ui.data_mut(|d| d.insert_temp(tid, pct));
                 }
@@ -1779,6 +1783,33 @@ mod tests {
                 app.run("circle", p).unwrap()["handle"].as_str().unwrap().to_string()
             })
             .collect()
+    }
+
+    /// #3573: a click on the Transparency menu's percentage box leaves the menu open and lets a
+    /// value be typed into it.
+    #[test]
+    fn a_transparency_percentage_can_be_typed() {
+        let mut app = CadApp::new(Session::default(), Services::default());
+        let line = app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        let handle = line["handles"][0].as_str().unwrap().to_string();
+        app.run("select", json!({ "handles": [handle.clone()] })).unwrap();
+        let mut h = palette(app);
+        // The menu button shows its value (ByLayer, as other rows do); take the one on the
+        // Transparency row.
+        let row = h.get_by_role_and_label(egui::accesskit::Role::Label, "Transparency").rect();
+        h.query_all_by_label("ByLayer").find(|n| n.rect().center().y > row.top() && n.rect().center().y < row.bottom()).unwrap().click();
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Percent").click();
+        h.run_steps(3);
+        let field = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Percent");
+        assert!(field.is_focused(), "the click leaves the menu open, with the percentage box focused");
+        field.type_text("50");
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        let h0 = cadcraft_engine::doc::Handle::parse_hex(&handle).unwrap();
+        let shown = h.state().session.doc().unwrap().entity(h0).map(|e| e.common.transparency);
+        assert_eq!(shown, Some(cadcraft_engine::doc::Transparency::Percent(50)), "the typed percentage reaches the line");
     }
 
     /// A value typed into the palette goes to every selected object, not just the first.
