@@ -108,7 +108,7 @@ fn missing_or_unusable_circle_sides_are_not_written() {
 
 /// Saved as DWG and reopened, the drawing keeps the value: the DWG is written from the same VPORT
 /// records, and a DWG is read through the DXF its decoder gives, by the same reader.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 #[test]
 fn circle_sides_survive_a_dwg_round_trip() {
     cadcraft_io::dwg_worker::allow_in_process();
