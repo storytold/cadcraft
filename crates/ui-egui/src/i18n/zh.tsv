@@ -271,6 +271,7 @@
 	Export to PDF...	导出为 PDF...
 	Expression	表达式
 	Extend	延伸
+	Extended Trim	扩展修剪
 	Extension	延伸线
 	Extents	范围
 	Extrude	拉伸
@@ -468,6 +469,7 @@
 	New Drawing...	新建图形...
 	New Layer	新图层
 	New Layout	新布局
+	New Layout from Area...	从区域新建布局...
 	New VP Freeze	新视口冻结
 	New Viewports...	新视口...
 	New layout	新布局
@@ -525,6 +527,7 @@
 	Parameters Manager	参数管理器
 	Parametric	参数化
 	Paste	粘贴
+	Paste Table	粘贴表格
 	Paste as Block	粘贴为块
 	Paste to Original Coordinates	粘贴到原坐标
 	Path Array	路径阵列
@@ -590,6 +593,7 @@
 	Query Entities	查询实体
 	Quick	快速
 	Quick Dimension	快速标注
+	Quick Leader	快速引线
 	Quick Properties	快速特性
 	Quick Select	快速选择
 	Quick Select Properties	快速选择特性
@@ -1035,6 +1039,7 @@
 	Not a number or distance: {text}	不是数字或距离：{text}
 	Plotter Manager...	绘图仪管理器...
 	Import...	导入...
+	Import PDF...	导入 PDF...
 	Export...	导出...
 	Batch Publish...	批量发布...
 	New from Template...	根据样板新建...
@@ -1519,8 +1524,6 @@ menu	View	视图
 	Ctrl+Enter to apply	Ctrl+Enter 应用
 	Edit Text	编辑文字
 	The drawing changed. Close the window and open it again.	图纸已切换。请关闭窗口后重新打开。
-	Minimize	最小化
-	Maximize	最大化
 	Use system title bar	使用系统标题栏
 	Show a basic title bar for the window buttons above CADCraft's own. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme.	在 CADCraft 自己的标题栏上方显示带窗口按钮的基本标题栏。GNOME 不为应用绘制标题栏，因此此标题栏不跟随其主题。
 
