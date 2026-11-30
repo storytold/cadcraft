@@ -110,5 +110,6 @@ mod view_target;
 mod viewport_clip_roundtrip;
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 mod visualstyle_dwg;
+mod vport_circle_sides;
 mod xclip_roundtrip;
 mod xref_roundtrip;
