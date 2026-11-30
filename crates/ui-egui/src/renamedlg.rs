@@ -1,0 +1,180 @@
+//! Browse named drawing objects and apply the registered RENAME command.
+use crate::{CadApp, theme::Tokens};
+use cadcraft_doc::Drawing;
+use serde_json::json;
+
+const TABLES: &[(&str, &str)] = &[
+    ("block", "Blocks"),
+    ("layer", "Layers"),
+    ("linetype", "Linetype"),
+    ("style", "Text style"),
+    ("dimstyle", "Dimension style"),
+    ("mleaderstyle", "Multileader style"),
+    ("tablestyle", "Table style"),
+    ("ucs", "Named UCS"),
+    ("view", "View"),
+    ("vport", "Viewport Configurations"),
+];
+
+pub(super) struct State {
+    uid: u64,
+    table: &'static str,
+    filter: String,
+    selected: String,
+    new_name: String,
+    error: Option<String>,
+}
+
+fn names<'a>(d: &'a Drawing, table: &str, filter: &str) -> Vec<&'a str> {
+    let mut names: Vec<&str> = match table {
+        "block" => d.blocks.values().filter(|b| !b.anonymous && !b.name.starts_with('*')).map(|b| b.name.as_str()).collect(),
+        "layer" => d.layers.iter().map(|x| x.name.as_str()).filter(|n| *n != "0" && !n.eq_ignore_ascii_case("Defpoints")).collect(),
+        "linetype" => d
+            .linetypes
+            .iter()
+            .map(|x| x.name.as_str())
+            .filter(|n| !["ByLayer", "ByBlock", "Continuous"].iter().any(|p| n.eq_ignore_ascii_case(p)))
+            .collect(),
+        "style" => d.text_styles.iter().map(|x| x.name.as_str()).collect(),
+        "dimstyle" => d.dim_styles.iter().map(|x| x.name.as_str()).collect(),
+        "mleaderstyle" => d.mleader_styles.iter().map(|x| x.name.as_str()).collect(),
+        "tablestyle" => d.table_styles.iter().map(|x| x.name.as_str()).collect(),
+        "ucs" => d.ucss.iter().map(|x| x.name.as_str()).collect(),
+        "view" => d.views.iter().map(|x| x.name.as_str()).collect(),
+        "vport" => d.vports.iter().filter(|v| !v.is_active()).map(|v| v.name.as_str()).collect(),
+        _ => Vec::new(),
+    };
+    let filter = filter.trim().to_lowercase();
+    let styles = matches!(table, "style" | "dimstyle" | "mleaderstyle" | "tablestyle");
+    names.retain(|n| !(styles && n.eq_ignore_ascii_case("Standard")) && n.to_lowercase().contains(&filter));
+    names.sort_by_cached_key(|n| n.to_lowercase());
+    names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    names
+}
+
+pub(super) fn open(app: &mut CadApp) {
+    let Ok(doc) = app.session.state() else { return };
+    app.rename_dlg =
+        Some(State { uid: doc.uid, table: "block", filter: String::new(), selected: String::new(), new_name: String::new(), error: None });
+    app.ui.dialog = Some("rename".into());
+}
+
+impl State {
+    fn apply(&mut self, app: &mut CadApp) {
+        let to = self.new_name.trim();
+        match app.run("rename", json!({"table":self.table,"from":self.selected,"to":to})) {
+            Ok(_) => {
+                self.selected = to.to_owned();
+                self.filter.clear();
+                self.error = None;
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+}
+
+pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
+    let Some(mut st) = app.rename_dlg.take() else {
+        *open = false;
+        return;
+    };
+    if app.session.state().ok().map(|d| d.uid) != Some(st.uid) {
+        *open = false;
+        return;
+    }
+    let Ok(d) = app.session.doc() else {
+        *open = false;
+        return;
+    };
+    let mut apply = false;
+    let mut close = false;
+    egui::Window::new(crate::tl!("Rename")).id(egui::Id::unique("rename_objects")).open(open).show(ctx, |ui| {
+        ui.columns(2, |cols| {
+            for &(table, label) in TABLES {
+                if cols[0].selectable_label(st.table == table, crate::i18n::t(label)).clicked() && st.table != table {
+                    st.table = table;
+                    st.selected.clear();
+                    st.new_name.clear();
+                    st.filter.clear();
+                    st.error = None;
+                }
+            }
+            let ui = &mut cols[1];
+            let label = ui.label(crate::tl!("Filter"));
+            ui.text_edit_singleline(&mut st.filter).labelled_by(label.id);
+            let entries = names(d, st.table, &st.filter);
+            if !entries.contains(&st.selected.as_str()) {
+                st.selected.clear();
+                st.new_name.clear();
+            }
+            egui::ScrollArea::vertical().max_height(220.).show(ui, |ui| {
+                for name in entries {
+                    if ui.selectable_label(st.selected == name, name).clicked() {
+                        st.selected = name.to_owned();
+                        st.new_name = name.to_owned();
+                        st.error = None;
+                    }
+                }
+            });
+        });
+        let label = ui.label(crate::tl!("New name"));
+        let edit = ui.text_edit_singleline(&mut st.new_name).labelled_by(label.id);
+        if let Some(msg) = &st.error {
+            ui.colored_label(Tokens::get().warn, msg);
+        }
+        ui.horizontal(|ui| {
+            let ready = !st.selected.is_empty() && !st.new_name.trim().is_empty() && st.new_name.trim() != st.selected;
+            apply = ui.add_enabled(ready, egui::Button::new(crate::tl!("Rename"))).clicked()
+                || (ready && edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+            close = ui.button(crate::tl!("Close")).clicked();
+        });
+    });
+    if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        *open = false;
+    }
+    if *open {
+        if apply {
+            st.apply(app);
+        }
+        app.rename_dlg = Some(st);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Services;
+    use cadcraft_engine::Session;
+    #[test]
+    fn rename_dialog_uses_the_active_drawing_and_keeps_prompt_and_json_forms() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        for name in ["Zulu", "alpha"] {
+            app.run("layer.new", json!({"name":name})).unwrap();
+        }
+        app.cmdline("RENAME");
+        assert_eq!(app.ui.dialog.as_deref(), Some("rename"));
+        let mut st = app.rename_dlg.take().unwrap();
+        let circle = app.run("circle", json!({"center":[0,0], "radius":1})).unwrap();
+        app.run("block", json!({"name":"Window 01","base":[0,0],"handles":[circle["handle"]],"keep":"convert"})).unwrap();
+        assert_eq!(names(app.session.doc().unwrap(), st.table, "WINDOW"), ["Window 01"]);
+        st.selected = "Window 01".into();
+        st.new_name = "Window A".into();
+        st.apply(&mut app);
+        assert!(st.error.is_none());
+        assert!(app.session.doc().unwrap().model.iter().any(|e| matches!(&e.kind,cadcraft_doc::EntityKind::Insert(i) if i.block == "Window A")));
+        st.table = "layer";
+        assert_eq!(names(app.session.doc().unwrap(), st.table, "ALP"), ["alpha"]);
+        st.selected = "alpha".into();
+        st.new_name = "Zulu".into();
+        st.apply(&mut app);
+        assert!(st.error.is_some());
+        st.new_name = "Atelier".into();
+        st.apply(&mut app);
+        assert!(st.error.is_none());
+        assert!(app.session.doc().unwrap().layer("Atelier").is_some());
+        app.ui.dialog = None;
+        app.cmdline("-RENAME");
+        assert!(app.session.prompting());
+        assert!(app.ui.dialog.is_none());
+    }
+}

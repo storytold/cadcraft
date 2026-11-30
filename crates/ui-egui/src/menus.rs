@@ -615,6 +615,10 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             Ok(Value::Null)
         }
         // Typed or from the Tools menu: the Command Aliases dialog. JSON calls keep the JSON form.
+        "rename" | "ren" if params.is_null() && app.session.doc().is_ok() => {
+            crate::renamedlg::open(app);
+            Ok(Value::Null)
+        }
         "aliasedit" if params.is_null() => {
             crate::aliasdlg::open(app);
             Ok(Value::Null)

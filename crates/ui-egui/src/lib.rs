@@ -40,6 +40,7 @@ pub mod framework;
 pub mod arraydlg;
 pub mod finddlg;
 pub mod hatchdlg;
+mod renamedlg;
 mod line_editor;
 mod mtext_editor;
 mod panel_state;
@@ -386,6 +387,7 @@ pub struct CadApp {
     pub alias_dlg: Option<aliasdlg::AliasDlgState>,
     /// The Hatch and Gradient dialog while open or picking ([`hatchdlg`]).
     pub hatch_dlg: Option<hatchdlg::HatchDlgState>,
+    rename_dlg: Option<renamedlg::State>,
     /// The Array dialog while open or picking ([`arraydlg`]).
     pub array_dlg: Option<arraydlg::ArrayDlgState>,
     /// The Edit Block Definition dialog ([`bedit`]).
@@ -455,6 +457,7 @@ impl CadApp {
             autosave_notice: None,
             alias_dlg: None,
             hatch_dlg: None,
+            rename_dlg: None,
             array_dlg: None,
             bedit: bedit::State::default(),
             wblock: wblock::State::default(),
