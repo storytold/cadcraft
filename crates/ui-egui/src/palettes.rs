@@ -881,9 +881,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
             }
         });
         prop_row(ui, "Linetype scale", |ui| {
-            if let Some(f) =
-                number(edit_field(ui, egui::Id::unique("cadcraft-prop-cur-celtscale"), format!("{:.4}", h.f64("CELTSCALE", 1.0))), &mut bad)
-            {
+            if let Some(f) = number(edit_field(ui, ui.scope_id().with("cur_celtscale"), format!("{:.4}", h.f64("CELTSCALE", 1.0))), &mut bad) {
                 act("setvar", json!({ "name": "CELTSCALE", "value": f }));
             }
         });
@@ -905,7 +903,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
         });
         prop_row(ui, "Transparency", |ui| unavailable(ui, "ByLayer"));
         prop_row(ui, "Thickness", |ui| {
-            if let Some(f) = number(edit_field(ui, egui::Id::unique("cadcraft-prop-cur-thickness"), len(h.f64("THICKNESS", 0.0))), &mut bad) {
+            if let Some(f) = number(edit_field(ui, ui.scope_id().with("cur_thickness"), len(h.f64("THICKNESS", 0.0))), &mut bad) {
                 act("setvar", json!({ "name": "THICKNESS", "value": f }));
             }
         });
@@ -931,7 +929,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
         });
         prop_row(ui, "Annotation scale", |ui| unavailable(ui, "1:1"));
         prop_row(ui, "Text height", |ui| {
-            if let Some(f) = number(edit_field(ui, egui::Id::unique("cadcraft-prop-cur-textsize"), len(h.f64("TEXTSIZE", 0.2))), &mut bad) {
+            if let Some(f) = number(edit_field(ui, ui.scope_id().with("cur_textsize"), len(h.f64("TEXTSIZE", 0.2))), &mut bad) {
                 act("setvar", json!({ "name": "TEXTSIZE", "value": f }));
             }
         });
@@ -2032,7 +2030,8 @@ mod tests {
             "the draft is in the field"
         );
         switch.set(true);
-        h.run_steps(2);
+        // One step only: in this frame the tabs have switched the drawing before the palette draws.
+        h.run_steps(1);
         let field = h.get(by().role(egui::accesskit::Role::TextInput).label("Text height"));
         assert_eq!(field.value(), Some("2.0000".to_string()), "the new drawing shows its own value");
         h.key_press(egui::Key::Enter);
