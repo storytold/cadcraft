@@ -166,6 +166,7 @@ mod scale_offset_z;
 mod select_keywords;
 mod select_similar;
 mod select_underscore_keywords;
+mod selection_anno_display;
 mod selection_cycling;
 mod selection_modes;
 mod setvar_cecolor;
