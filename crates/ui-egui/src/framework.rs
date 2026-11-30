@@ -237,6 +237,11 @@ pub(crate) fn window_cancel_pending(ctx: &egui::Context) -> bool {
     pending
 }
 
+/// Take the window's cancel, so the caller handles that Escape once and no later window does.
+pub(crate) fn take_window_cancel(ctx: &egui::Context) -> bool {
+    with_window_intents(ctx, false, |intents| intents.take(Intent::Cancel))
+}
+
 /// The window frame the app decides, for the main window's builder and the runtime.
 pub use craft_window::policy::Decision;
 

@@ -24,6 +24,8 @@ struct DclState {
     focus: Option<String>,
     /// The tile with keyboard focus on the last drawn frame.
     focused: Option<Arc<str>>,
+    /// The form has not drawn yet: the key that opened it must not also press it.
+    first_frame: bool,
     select: HashSet<String>,
     highlight: Vec<String>,
     drafts: HashMap<Arc<str>, String>,
@@ -91,7 +93,7 @@ pub(super) fn dcl(app: &mut CadApp, ctx: &egui::Context) {
         previous
     } else {
         forget_editors(ctx, previous.editors);
-        DclState { dialog, ..DclState::default() }
+        DclState { dialog, first_frame: true, ..DclState::default() }
     };
     // Count every release, including releases during a callback wait. A widget
     // response summarizes the update, so only a lone release can establish a click.
@@ -120,12 +122,9 @@ fn forget_editors(ctx: &egui::Context, editors: HashSet<egui::Id>) {
 }
 
 fn dcl_window(app: &mut CadApp, ctx: &egui::Context, state: &mut DclState, single_release: Option<u64>) {
-    // An open dropdown handles Enter and Escape before the dialog itself can take them.
-    let popup_open = state.popup.is_some_and(|id| egui::ComboBox::is_open(ctx, id));
     // Deliver a saved button click once the edit callback has returned to this dialog.
     send_pending(app, ctx, state);
     let Some(view) = app.session.dialog_view().filter(|view| view.id == state.dialog) else { return };
-    state.popup = None;
     for request in app.session.take_dialog_requests() {
         match request {
             DialogRequest::Focus(key) => state.focus = Some(key),
@@ -141,12 +140,12 @@ fn dcl_window(app: &mut CadApp, ctx: &egui::Context, state: &mut DclState, singl
         }
     }
     let mut input = PendingInput { single_release, ..PendingInput::default() };
-    if !popup_open {
-        handle_keys(app, ctx, state, &view, &mut input);
-        // Escape with no cancel button stops the routine before it draws again.
-        if app.session.dialog_id() != Some(state.dialog) {
-            return;
-        }
+    let popup_id = state.popup.filter(|id| egui::ComboBox::is_open(ctx, *id));
+    state.popup = None;
+    handle_keys(app, ctx, state, &view, &mut input, popup_id);
+    // Escape with no cancel button stops the routine before it draws again.
+    if app.session.dialog_id() != Some(state.dialog) {
+        return;
     }
     let content = ctx.content_rect();
     // egui uses logical points. Include the viewport's screen offset when the platform has it.
@@ -197,6 +196,7 @@ fn dcl_window(app: &mut CadApp, ctx: &egui::Context, state: &mut DclState, singl
             }));
         }
         state.focused = input.focused.take();
+        state.first_frame = false;
         let corner = window.response.rect.min;
         state.position = Some((f64::from(corner.x) + f64::from(origin.x), f64::from(corner.y) + f64::from(origin.y)));
         state.pending.extend(input.edits.into_iter().chain(input.activations));
@@ -204,10 +204,32 @@ fn dcl_window(app: &mut CadApp, ctx: &egui::Context, state: &mut DclState, singl
     }
 }
 
-/// Enter and Escape for the form. Both keys are consumed here when the form takes them, so no
-/// other window in the same frame reads them.
-fn handle_keys(app: &mut CadApp, ctx: &egui::Context, state: &mut DclState, view: &cadcraft_engine::lisp::DialogView, input: &mut PendingInput) {
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+/// Enter and Escape for the form. Both keys are taken here from their two sources — an egui key
+/// event and the window's cancel intent — so the form handles the press once and no other window
+/// sees it.
+fn handle_keys(
+    app: &mut CadApp,
+    ctx: &egui::Context,
+    state: &mut DclState,
+    view: &cadcraft_engine::lisp::DialogView,
+    input: &mut PendingInput,
+    popup: Option<egui::Id>,
+) {
+    let popup_open = popup.is_some();
+    let key_escape = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    let window_escape = crate::framework::take_window_cancel(ctx);
+    if key_escape || window_escape {
+        // The first frame may carry the key that opened the form. Take it, do not act on it.
+        if state.first_frame {
+            return;
+        }
+        if popup_open {
+            // An open drop-down closes first, even when no form widget has the keyboard.
+            if let Some(id) = popup {
+                egui::Popup::close_id(ctx, id.with("popup"));
+            }
+            return;
+        }
         if let Some(key) = view.cancel_key.as_deref().filter(|key| control_enabled(view, key)) {
             input.activations.push(press(Arc::from(key), 1, None));
         } else {
@@ -217,7 +239,11 @@ fn handle_keys(app: &mut CadApp, ctx: &egui::Context, state: &mut DclState, view
         }
         return;
     }
-    if !ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
+    // An open drop-down keeps its own Enter.
+    if popup_open || !ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
+        return;
+    }
+    if state.first_frame {
         return;
     }
     let focused = state.focused.as_ref().and_then(|key| find_control(&view.controls, key)).cloned();

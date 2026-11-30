@@ -1859,3 +1859,103 @@ fn native_dialog_enter_commit_that_closes_skips_the_default_button() {
     assert_eq!(lisp(h.state(), "ST"), "5", "the closing action's status wins over the default button");
     assert!(!h.state().session.dialog_active());
 }
+
+#[test]
+fn native_dialog_escape_runs_cancel_from_the_canvas_with_nothing_focused() {
+    let scratch = Scratch::new();
+    let app = app_with_dialog(
+        &scratch,
+        r#"(new_dialog "early_exit" id)
+           (action_tile "cancel" "(setq cancel_ran 1) (done_dialog 4)")
+           (setq st (start_dialog))"#,
+    );
+    let mut h = harness_with_contents(app, 0.25, crate::canvas::show);
+    crate::framework::install_headless(&h.ctx);
+    h.run_steps(2);
+    h.ctx.memory_mut(|memory| {
+        if let Some(id) = memory.focused() {
+            memory.surrender_focus(id);
+        }
+    });
+    h.run_steps(1);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(lisp(h.state(), "CANCEL_RAN"), "1");
+    assert_eq!(lisp(h.state(), "ST"), "4");
+    assert!(!h.state().session.dialog_active());
+}
+
+#[test]
+fn native_dialog_callback_getstring_still_reads_the_canvas_command_line() {
+    let scratch = Scratch::new();
+    let app = app_with_dialog(
+        &scratch,
+        r#"(new_dialog "parts" id)
+           (action_tile "apply" "(setq typed (getstring \"Name: \")) (done_dialog 2)")
+           (setq st (start_dialog))"#,
+    );
+    let mut h = harness_with_contents(app, 0.25, crate::canvas::show);
+    h.get_by_label("Apply").click();
+    h.run_steps(2);
+    assert!(h.state().session.prompt_text().contains("Name:"));
+    h.ctx.memory_mut(|memory| {
+        if let Some(id) = memory.focused() {
+            memory.surrender_focus(id);
+        }
+    });
+    h.event(egui::Event::Text("hello".into()));
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(lisp(h.state(), "TYPED"), "\"hello\"");
+    assert_eq!(lisp(h.state(), "ST"), "2");
+    assert!(!h.state().session.dialog_active());
+}
+
+#[test]
+fn native_dialog_ignores_the_enter_that_opened_it() {
+    let scratch = Scratch::new();
+    let expression = format!("(progn(setq id(load_dialog\"{}\"))(new_dialog\"early_exit\"id)(setq st(start_dialog)))", scratch.dcl());
+    let app = CadApp::new(Session::new(), Services::default());
+    let mut h = harness_with_contents(app, 0.25, crate::canvas::show);
+    h.event(egui::Event::Text(expression));
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(1);
+    assert!(h.state().session.dialog_active(), "the Enter that opened the form must not press its OK button");
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(!h.state().session.dialog_active(), "the next Enter presses OK");
+    assert_eq!(lisp(h.state(), "ST"), "1");
+}
+
+#[test]
+fn native_dialog_canvas_escape_closes_the_dropdown_with_nothing_focused() {
+    let scratch = Scratch::new();
+    std::fs::write(scratch.path.join("parts.dcl"), LISTS).unwrap();
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let code = format!("(progn (setq id (load_dialog \"{}\")) (new_dialog \"choices\" id) (start_dialog))", scratch.dcl());
+    assert!(app.cmdline(&code).is_none(), "{:?}", app.session.log);
+    assert!(app.session.dialog_active(), "{:?}", app.session.log);
+    let mut h = harness_with_contents(app, 0.25, crate::canvas::show);
+    crate::framework::install_headless(&h.ctx);
+    h.run_steps(2);
+    h.get(by().role(egui::accesskit::Role::ComboBox).label("finish").value("Oak")).click();
+    h.run_steps(3);
+    assert_eq!(element(&mut h, "Pine", "option")["visible"], true);
+    h.ctx.memory_mut(|memory| {
+        if let Some(id) = memory.focused() {
+            memory.surrender_focus(id);
+        }
+    });
+    h.run_steps(1);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().session.dialog_active(), "the drop-down closes before the form");
+    assert_ne!(element(&mut h, "Pine", "option")["visible"], true);
+    assert_eq!(tile_value(&h, "finish"), "0");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(!h.state().session.dialog_active());
+}

@@ -355,6 +355,13 @@ fn enable_ime(app: &mut CadApp, ctx: &egui::Context) {
 
 /// Handle keyboard input destined for the command line (with nothing or the drawing focused).
 pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
+    // A form waiting for a tile owns Enter and Escape. Leave both for it, including the window's
+    // cancel intent, so the form handles them once.
+    if app.session.dialog_waiting_for_tile() {
+        app.cmd.preedit.clear();
+        app.cmd.ime_on = false;
+        return;
+    }
     if crate::framework::widget_has_keyboard(ctx) {
         app.cmd.preedit.clear();
         app.cmd.ime_on = false;
