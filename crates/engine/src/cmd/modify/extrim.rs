@@ -630,7 +630,8 @@ fn on_outline(segs: &[cadcraft_geom::Segment], p: Vec2) -> Vec2 {
 fn preview(d: &Drawing, space: &cadcraft_doc::Space, frozen: &[String], edge: &Edge, side: Side) -> Vec<Entity> {
     let Ok(plan) = plan(d, space, frozen, edge, side) else { return Vec::new() };
     // What costs is what is drawn: an object can lose many stretches, each of several parts.
-    let parts: usize = plan.work.iter().flat_map(|(_, st)| st).map(|st| st.parts.iter().filter(|p| p.len() >= 2).count()).sum();
+    let parts: usize =
+        plan.work.iter().flat_map(|(_, st)| st).filter(|st| !too_short(st)).map(|st| st.parts.iter().filter(|p| p.len() >= 2).count()).sum();
     if parts > MAX_PREVIEW {
         return Vec::new();
     }
@@ -649,11 +650,15 @@ fn preview(d: &Drawing, space: &cadcraft_doc::Space, frozen: &[String], edge: &E
 
 /// EXTRIM at the prompts: the cutting edge (or the one object selected beforehand), then the side,
 /// with the parts that will go shown red as the cursor moves.
+/// What a cached EXTRIM preview was worked out for: the space being edited and the frozen layers.
+type PreviewFor = (cadcraft_doc::Space, Vec<String>);
+
 pub(super) struct ExtrimM {
     edge: Option<Edge>,
-    /// The preview for each side (left, right), worked out once for the layers the active
-    /// viewport freezes then: a VPLAYER or MSPACE run meanwhile changes what the trim leaves.
-    previews: RefCell<[Option<(Vec<String>, Vec<Entity>)>; 2]>,
+    /// The preview for each side (left, right), worked out once for the space being edited and the
+    /// layers the active viewport freezes then: a VPLAYER or MSPACE run meanwhile changes what the
+    /// trim works on.
+    previews: RefCell<[Option<(PreviewFor, Vec<Entity>)>; 2]>,
 }
 
 impl ExtrimM {
@@ -730,15 +735,16 @@ impl Interactive for ExtrimM {
         let Some(edge) = &self.edge else { return Vec::new() };
         let Some(side) = edge.side(cursor) else { return Vec::new() };
         let slot = usize::from(side == Side::Right);
-        let frozen = s.viewport_frozen();
-        let cached = self.previews.borrow().get(slot).cloned().flatten().filter(|(f, _)| f.as_slice() == frozen).map(|(_, v)| v);
+        let (space, frozen) = (s.space(), s.viewport_frozen());
+        let cached =
+            self.previews.borrow().get(slot).cloned().flatten().filter(|((sp, f), _)| *sp == space && f.as_slice() == frozen).map(|(_, v)| v);
         let mut v = match cached {
             Some(v) => v,
             None => {
                 let Ok(d) = s.doc() else { return Vec::new() };
-                let v = preview(d, &s.space(), frozen, edge, side);
+                let v = preview(d, &space, frozen, edge, side);
                 if let Some(c) = self.previews.borrow_mut().get_mut(slot) {
-                    *c = Some((frozen.to_vec(), v.clone()));
+                    *c = Some(((space.clone(), frozen.to_vec()), v.clone()));
                 }
                 v
             }

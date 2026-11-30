@@ -811,3 +811,23 @@ fn extrims_preview_follows_the_frozen_layers_while_it_runs() {
     assert!(s.running.is_some(), "EXTRIM is still running");
     assert_eq!(s.preview(side).len(), 1, "the line now frozen here is left, and not previewed");
 }
+
+/// #3526 review: with nothing frozen before or after, EXTRIM's preview still follows MSPACE from
+/// paper space into a viewport: it shows what the trim takes in the space being edited.
+#[test]
+fn extrims_preview_follows_mspace_with_no_layer_frozen() {
+    let Sheet { mut s, b, .. } = sheet();
+    // In paper space: an edge and one line crossing it, where model space has two.
+    let edge = line(&mut s, [5.0, -5.0], [5.0, 5.0]);
+    line(&mut s, [0.0, 0.0], [10.0, 0.0]);
+    s.set_selection(Vec::new());
+    s.start("extrim").unwrap();
+    s.input(cadcraft_engine::Input::Pick(vec![edge])).unwrap();
+    let side = Vec2::new(8.0, 1.0);
+    assert_eq!(s.preview(side).len(), 1, "paper space: its one line");
+    s.execute("mspace", &json!({ "handle": b })).unwrap();
+    assert_eq!(s.space(), Space::Model);
+    assert!(s.viewport_frozen().is_empty(), "the viewport freezes nothing");
+    assert!(s.running.is_some(), "EXTRIM is still running");
+    assert_eq!(s.preview(side).len(), 2, "model space: both of its lines");
+}

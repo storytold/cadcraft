@@ -612,3 +612,21 @@ fn the_preview_leaves_out_a_stretch_the_trim_leaves() {
     assert!(!xs.is_empty(), "the rise is previewed");
     assert!(xs.iter().all(|x| *x > 0.00305), "the poke is not: {xs:?}");
 }
+
+#[test]
+fn the_preview_cap_counts_only_parts_it_draws() {
+    // #3526 review: stretches too short to trim are not drawn, so they don't count toward the cap.
+    // 2001 pokes 4e-7 above a short edge, and one line rising well above it.
+    let mut s = Session::new();
+    let edge = line(&mut s, [0.0, 0.0], [0.01, 0.0]);
+    for i in 0..2001 {
+        let x = 0.0005 + i as f64 * 4e-6;
+        line(&mut s, [x, -5.0], [x, 4e-7]);
+    }
+    line(&mut s, [0.009, -5.0], [0.009, 5.0]);
+    s.set_selection(Vec::new());
+    s.start("extrim").unwrap();
+    s.input(Input::Pick(vec![Handle::parse_hex(&edge).unwrap()])).unwrap();
+    let shown = s.preview(Vec2::new(0.005, 3.0));
+    assert_eq!(shown.len(), 1, "only the rise is drawn, under the cap");
+}
