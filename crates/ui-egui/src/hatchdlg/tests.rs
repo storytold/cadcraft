@@ -603,7 +603,7 @@ fn stone_tile_excludes_skewed_frame_and_repeats_open_and_closed_polylines() {
             LwPolyline { vertices: points.iter().copied().map(PolyVertex::new).collect(), closed, const_width: 0., elevation: 0., plinegen: false };
         app.session.doc_mut().unwrap().add(&Space::Model, Common::default(), EntityKind::LwPolyline(poly)).unwrap();
     }
-    let custom = capture_lines(app.session.doc().unwrap(), &Space::Model, u + v, Vec2::ZERO).unwrap();
+    let custom = capture_draft(&mut app, u + v, Vec2::ZERO).unwrap();
     assert_eq!(custom.families.len(), 5);
     open_create(&mut app, false);
     let rect = app.session.execute("rectang", &json!({"p1":[0,0],"p2":[1400,700]})).unwrap();
@@ -640,7 +640,7 @@ fn crossed_four_corner_polyline_is_part_of_the_motif() {
     let poly =
         LwPolyline { vertices: corners.into_iter().map(PolyVertex::new).collect(), closed: true, const_width: 0., elevation: 0., plinegen: false };
     app.session.doc_mut().unwrap().add(&Space::Model, Common::default(), EntityKind::LwPolyline(poly)).unwrap();
-    let custom = capture_lines(app.session.doc().unwrap(), &Space::Model, Vec2::ZERO, corners[1]).unwrap();
+    let custom = capture_draft(&mut app, Vec2::ZERO, corners[1]).unwrap();
     assert_eq!(custom.families.len(), 4);
 }
 
@@ -650,8 +650,9 @@ fn shallow_captured_edge_repeats_over_a_hundred_by_a_hundred_tiles() {
     let tile = 10.;
     let a = Vec2::new(0., 2.);
     let b = a + Vec2::new(2047., 1.) * (tile / 2048.);
-    let f = captured_family(a, b, Vec2::new(tile, 0.), Vec2::new(0., tile), 2047, 1);
-    let (_, text) = CustomPattern { name: "SHALLOW_CAPTURE_TEST".into(), families: vec![f] }.encode().unwrap();
+    app.session.execute("line", &json!({"points":[[a.x,a.y],[b.x,b.y]]})).unwrap();
+    let capture = app.session.execute("hatch.capture", &json!({"first":[0,0],"second":[tile,tile],"name":"SHALLOW_CAPTURE_TEST"})).unwrap();
+    let text = &capture["patternText"];
     let r = app.session.execute("rectang", &json!({"p1":[0,0],"p2":[1000,1000]})).unwrap();
     app.session.execute("hatch", &json!({"handles":[r["handle"]],"pattern":"SHALLOW_CAPTURE_TEST","patternText":text})).unwrap();
     let d = app.session.doc().unwrap();

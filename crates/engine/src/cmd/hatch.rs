@@ -1,6 +1,7 @@
 //! HATCH, GRADIENT, BOUNDARY, REGION: boundaries from pick points or selected closed objects.
 //! HATCHGENERATEBOUNDARY: polylines around existing hatches.
 
+mod capture;
 mod patfile;
 pub(super) use edit::{set_pattern, takes_pattern};
 pub use patfile::{PatternChoice, pattern_choices, pattern_choices_in, register_drawing_patterns};
@@ -41,6 +42,10 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("hatchgenerateboundary", "Generate Boundary", edit::run_hatchgenerateboundary)
             .params("{handles?} (a closed polyline around each boundary loop of the hatches, which stay as they are) → handles")
             .interactive(|_| Ok(Box::new(SelectRun::new("hatchgenerateboundary", "HATCHGENERATEBOUNDARY")))),
+        CommandSpec::new("hatch.capture", "Capture hatch tile", capture::run)
+            .params("{first:[x,y], second:[x,y], name?:string} → {pattern, patternText}; capture line segments inside the tile in the active space")
+            .enabled(has_doc)
+            .noundo(),
         CommandSpec::new("hatchpick", "Hatch Pick", pick::run_hatchpick)
             .params("{points?: [[x,y]] (internal points), handles?: [hex] (closed objects)} (typed: Points, Objects, oRigin or Hatch, then the picks): the Hatch and Gradient dialog's picks, kept in the session; changes nothing")
             .enabled(has_doc)

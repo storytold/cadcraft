@@ -419,142 +419,24 @@ pub fn start_pick(app: &mut CadApp, mode: PickMode) {
     }
 }
 
-/// A PAT family repeats along an integer combination of the two tile edges.
-/// The perpendicular neighbour is a second combination with determinant one.
-fn captured_family(
-    start: cadcraft_geom::Vec2,
-    end: cadcraft_geom::Vec2,
-    u: cadcraft_geom::Vec2,
-    v: cadcraft_geom::Vec2,
-    m: i32,
-    n: i32,
-) -> PatternFamily {
-    let along = u * f64::from(m) + v * f64::from(n);
-    let period = along.len();
-    let dir = along / period;
-    // Extended Euclid: a*m + b*n = 1, so the neighbour is -b*u + a*v.
-    let (mut r, mut t) = (m, n);
-    let (mut a, mut b, mut c, mut d) = (1, 0, 0, 1);
-    while t != 0 {
-        let k = r / t;
-        (r, t) = (t, r % t);
-        (a, c) = (c, a - k * c);
-        (b, d) = (d, b - k * d);
-    }
-    let neighbour = (v * f64::from(a) - u * f64::from(b)) / f64::from(r);
-    let len = start.dist(end);
-    PatternFamily {
-        origin: (start.x, start.y),
-        angle: dir.y.atan2(dir.x).to_degrees(),
-        shift: neighbour.dot(dir),
-        spacing: u.cross(v) / period,
-        dashes: if len >= period { String::new() } else { format!("{len} {}", len - period) },
-    }
-}
-
-fn capture_lines(d: &Drawing, space: &Space, a: cadcraft_geom::Vec2, b: cadcraft_geom::Vec2) -> Result<CustomPattern, &'static str> {
-    use cadcraft_geom::Vec2;
-    let low = Vec2::new(a.x.min(b.x), a.y.min(b.y));
-    let w = (a.x - b.x).abs();
-    let h = (a.y - b.y).abs();
-    if !w.is_finite() || !h.is_finite() || w < 1e-9 || h < 1e-9 {
-        return Err(crate::tl!("Pick two opposite corners for the tile"));
-    }
-    let entities = || d.space(space).into_iter().flat_map(|store| store.iter());
-    let (mut origin, mut u, mut v) = (low, Vec2::new(w, 0.), Vec2::new(0., h));
-    let mut guides = Vec::new();
-    for entity in entities() {
-        let EntityKind::LwPolyline(p) = &entity.kind else { continue };
-        if !p.closed || p.vertices.len() != 4 || p.vertices.iter().any(|q| q.bulge != 0.) {
-            continue;
-        }
-        let mut corners = [None; 4];
-        let mut order = [0usize; 4];
-        for (index, vertex) in p.vertices.iter().enumerate() {
-            let q = vertex.p;
-            let right = q.x > low.x + w / 2.;
-            let top = q.y > low.y + h / 2.;
-            let target = low + Vec2::new(if right { w } else { 0. }, if top { h } else { 0. });
-            if (q.x - target.x).abs() <= w * 0.002 && (q.y - target.y).abs() <= h * 0.002 {
-                order[index] = usize::from(right) + 2 * usize::from(top);
-                corners[order[index]] = Some(q);
-            }
-        }
-        if let [Some(bl), Some(br), Some(tl), Some(tr)] = corners
-            && order.iter().zip(order.iter().cycle().skip(1)).all(|(a, b)| (a ^ b).count_ones() == 1)
-            && (bl + (br - bl) + (tl - bl)).dist(tr) < w.min(h) * 1e-8
-        {
-            (origin, u, v) = (bl, br - bl, tl - bl);
-            guides.push(entity.handle);
-        }
-    }
-    let area = u.cross(v);
-    let coords = |p: Vec2| Vec2::new(p.cross(v) / area, u.cross(p) / area);
-    let world = |p: Vec2| u * p.x + v * p.y;
-    let mut families = Vec::new();
-    let mut add = |a: Vec2, b: Vec2, grid: bool| {
-        let (mut start, mut end) = (a - origin, b - origin);
-        let (s, e) = (coords(start), coords(end));
-        let inside = |q: Vec2| (-1e-8..=1.00000001).contains(&q.x) && (-1e-8..=1.00000001).contains(&q.y);
-        if !inside(s) || !inside(e) || start == end {
-            return;
-        }
-        let delta = e - s;
-        // Simple LINE geometry retains its original coordinates and short dash period.
-        let simple = if delta.x.abs() < 1e-14 {
-            Some((0, delta.y.signum() as i32))
-        } else {
-            (1..=128).find_map(|m| {
-                let m = m * delta.x.signum() as i32;
-                let n = f64::from(m) * delta.y / delta.x;
-                (n.abs() <= 128. && (n - n.round()).abs() < 1e-10).then_some((m, n.round() as i32))
-            })
-        };
-        let (mut m, mut n) = if let Some(dir) = simple.filter(|_| !grid) {
-            dir
-        } else {
-            // Shared vertices round identically, including on neighbouring tiles.
-            let snap = |p: Vec2| Vec2::new((p.x * 2048.).round(), (p.y * 2048.).round());
-            let (s, e) = (snap(s), snap(e));
-            if s == e {
-                return;
-            }
-            start = world(s / 2048.);
-            end = world(e / 2048.);
-            ((e.x - s.x) as i32, (e.y - s.y) as i32)
-        };
-        if m < 0 || (m == 0 && n < 0) {
-            std::mem::swap(&mut start, &mut end);
-            (m, n) = (-m, -n);
-        }
-        let (mut gcd, mut k) = (m.abs(), n.abs());
-        while k != 0 {
-            (gcd, k) = (k, gcd % k);
-        }
-        if gcd != 0 {
-            families.push(captured_family(start, end, u, v, m / gcd, n / gcd));
-        }
-    };
-    for entity in entities() {
-        match &entity.kind {
-            EntityKind::Line(l) => add(l.a.xy(), l.b.xy(), false),
-            EntityKind::LwPolyline(p) if !guides.contains(&entity.handle) => {
-                for (i, vertex) in p.vertices.iter().enumerate() {
-                    let next = p.vertices.get(i + 1).or_else(|| if p.closed { p.vertices.first() } else { None });
-                    if let Some(next) = next
-                        && vertex.bulge == 0.
-                    {
-                        add(vertex.p, next.p, true);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    if families.is_empty() {
-        return Err(crate::tl!("No complete line segments in the selected tile."));
-    }
-    Ok(CustomPattern { name: available_name("CAPTURED_TILE"), families })
+/// Convert the engine's PAT result into editable fields in the dialog.
+fn capture_draft(app: &mut CadApp, a: cadcraft_geom::Vec2, b: cadcraft_geom::Vec2) -> Result<CustomPattern, String> {
+    let result = app.run("hatch.capture", json!({"first":[a.x,a.y], "second":[b.x,b.y], "name":available_name("CAPTURED_TILE")}))?;
+    let text = result["patternText"].as_str().ok_or_else(|| "Missing captured PAT definition".to_owned())?;
+    let parsed = cadcraft_doc::library::files::parse_pat(text);
+    let pattern = parsed.items.into_iter().next().ok_or_else(|| "Invalid captured PAT definition".to_owned())?;
+    let families = pattern
+        .lines
+        .into_iter()
+        .map(|line| PatternFamily {
+            origin: line.origin,
+            shift: line.delta.0,
+            angle: line.angle,
+            spacing: line.delta.1,
+            dashes: line.dashes.iter().map(ToString::to_string).collect::<Vec<_>>().join(" "),
+        })
+        .collect();
+    Ok(CustomPattern { name: pattern.name, families })
 }
 
 /// Every frame: once a HATCHPICK the dialog started has ended, take its picks and bring the
@@ -580,12 +462,10 @@ pub fn resume(app: &mut CadApp) {
     } else if let Some(p) = picks {
         if st.capture_tile && mode == PickMode::TileRect {
             st.capture_tile = false;
-            if let [a, b] = p.points.as_slice()
-                && let Ok(d) = app.session.doc()
-            {
-                match capture_lines(d, &st.space, *a, *b) {
+            if let [a, b] = p.points.as_slice() {
+                match capture_draft(app, *a, *b) {
                     Ok(pattern) => st.custom = Some(pattern),
-                    Err(message) => st.error = Some(message.into()),
+                    Err(message) => st.error = Some(message),
                 }
             }
         } else {
