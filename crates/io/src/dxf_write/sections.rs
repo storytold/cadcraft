@@ -1213,12 +1213,14 @@ pub(super) fn tags_kept_for(
         w.s(340, layout.unwrap_or("0"));
         // User blocks: insertion units (70), explodability (280), uniform scaling (281) and
         // whether references are annotative (`AcadAnnotative` xdata: without it AutoCAD scales
-        // the references by their units instead of the annotation scale).
+        // the references by their units instead of the annotation scale). Not in a DWG yet: the
+        // bridge drops the references' contexts, and the flag alone would have AutoCAD scale them
+        // by the annotation scale once more (storytold/craft-libs#2005).
         if let Some(b) = blk {
             w.i(70, i64::from(b.units));
             w.i(280, i64::from(b.explodable));
             w.i(281, i64::from(b.scale_uniformly));
-            if b.annotative {
+            if b.annotative && !bridge {
                 annotative_xdata(w);
             }
             if let Some(a) = &b.array {
@@ -1354,7 +1356,7 @@ pub(super) fn tags_kept_for(
     // no data store, so a solid whose geometry is only there is left out of it.
     // The DWG bridge keeps proxies in the DWG's own layout.
     let strings = bridge || version >= Version::R2007;
-    let kept = crate::dxf_raw::finish(&mut w.t, d, &w.reactors, version >= Version::R2013, target >= Version::R2013, strings);
+    let kept = crate::dxf_raw::finish(&mut w.t, d, &w.reactors, version >= Version::R2013, target >= Version::R2013, strings, bridge);
     // Kept constraint groups go in the order their reader expects: a DXF's own version. The
     // bridge's R2000 text is read as the version its kept groups came from when that is newer
     // (craft-dwg's `encode_kept_noted` declares it), so there they stay as read.
