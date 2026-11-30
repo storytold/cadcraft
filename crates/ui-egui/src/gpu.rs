@@ -412,6 +412,7 @@ struct Layer {
     uniform: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     key: Option<u64>,
+    uploads: u64,
     lines: Vec<Batch>,
     tris: Vec<Batch>,
     quads: Vec<Batch>,
@@ -565,7 +566,7 @@ impl Resources {
                 layout: &bgl,
                 entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }],
             });
-            Layer { uniform, bind_group, key: None, lines: Vec::new(), tris: Vec::new(), quads: Vec::new(), breaks: Vec::new() }
+            Layer { uniform, bind_group, key: None, uploads: 0, lines: Vec::new(), tris: Vec::new(), quads: Vec::new(), breaks: Vec::new() }
         };
         // A render pass with a stencil buffer needs every pipeline to name its format; only the
         // clipped-viewport pipelines read or write it.
@@ -727,6 +728,12 @@ pub fn install(rs: &egui_wgpu::RenderState, faults: &Arc<GpuFaults>, stencil: Op
     target
 }
 
+/// Number of GPU mesh uploads completed on `layer` since [`install`].
+#[doc(hidden)]
+pub fn layer_uploads(rs: &egui_wgpu::RenderState, layer: usize) -> u64 {
+    rs.renderer.read().callback_resources.get::<Resources>().and_then(|r| r.layers.get(layer)).map_or(0, |l| l.uploads)
+}
+
 impl egui_wgpu::CallbackTrait for CanvasCallback {
     fn prepare(
         &self,
@@ -750,6 +757,7 @@ impl egui_wgpu::CallbackTrait for CanvasCallback {
                 }
                 res.breaks = m.breaks;
                 res.key = Some(self.key);
+                res.uploads = res.uploads.saturating_add(1);
             }
         }
         let ppp = screen.pixels_per_point;

@@ -45,9 +45,9 @@ pub(super) struct VpContent {
     motion: Option<(f64, Vec2)>,
     /// Bumped on each rebuild.
     pub(super) builds: u64,
-    mesh_key: Option<u64>,
+    pub(super) mesh_key: Option<u64>,
     mesh_slot: crate::gpu::MeshSlot,
-    mesh_origin: Vec2,
+    pub(super) mesh_origin: Vec2,
     /// A clipped viewport's outline on the GPU (see [`draw_vp_mask`]).
     mask_key: Option<u64>,
     mask_slot: crate::gpu::MeshSlot,
