@@ -228,7 +228,7 @@ fn lisp_expression(t: &str) -> bool {
 }
 
 /// The next command-line input in `rest` and what follows it: up to a space or tab, except that
-/// a LISP expression runs to its closing parenthesis (spaces, quoted strings and block comments
+/// a LISP expression runs to its closing parenthesis (spaces, quoted strings and comments
 /// inside it).
 fn next_token(rest: &str) -> (&str, Option<&str>) {
     match lisp_token_end(rest) {
@@ -278,6 +278,13 @@ fn lisp_token_end(rest: &str) -> Option<Option<usize>> {
                     }
                 }
             }
+            ';' => {
+                for (_, lc) in chars.by_ref() {
+                    if lc == '\n' {
+                        break;
+                    }
+                }
+            }
             '"' => in_str = true,
             '(' => depth += 1,
             ')' => {
@@ -304,10 +311,13 @@ mod tests {
         assert!(s.space_is_text("!(+ 1"));
         assert!(s.space_is_text("(princ \"a ) b\""));
         assert!(s.space_is_text("(princ ;| ) |; 1"));
+        assert!(s.space_is_text("(+ 1 ; )"));
+        assert!(!s.space_is_text("(+ 1 ; )\n 2)"));
         assert!(!s.space_is_text("(+ 1 2)"));
         assert!(!s.space_is_text("!x"));
         assert!(!s.space_is_text("line"));
         assert_eq!(next_token("(+ 1 ;| ) |; 2) rest"), ("(+ 1 ;| ) |; 2)", Some("rest")));
+        assert_eq!(next_token("(+ 1 ; )\n 2) rest"), ("(+ 1 ; )\n 2)", Some("rest")));
 
         s.cmdline("circle").unwrap();
         assert!(s.space_is_text("(list 1"));

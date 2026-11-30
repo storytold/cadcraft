@@ -1429,6 +1429,11 @@ mod lisp_space_tests {
         });
         assert_eq!(circle, Some((Vec2::new(3.0, 4.0), 10.0)));
 
+        // A `)` inside a `;` line comment does not close the form, so Space keeps typing text.
+        send(&mut app, "(+ 1 ; ) ");
+        assert_eq!(app.cmd.buffer, "(+ 1 ; ) ");
+        escape(&mut app);
+
         // A free-text prompt still keeps spaces after a closing parenthesis as text.
         send(&mut app, "-text 0,0 2.5 0 (3+4) 5");
         assert_eq!(app.cmd.buffer, "(3+4) 5");
