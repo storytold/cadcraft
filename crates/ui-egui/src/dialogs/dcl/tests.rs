@@ -2608,6 +2608,27 @@ fn native_dialog_polar_distance_does_not_clamp_while_disabled() {
     assert_eq!(h.state().session.settings.polardist, 5_000_000.0, "drawing a disabled window changes nothing");
 }
 
+#[test]
+fn drawing_the_options_sliders_changes_no_stored_value() {
+    for tab in ["options:display", "options:drafting", "options:selection"] {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.settings.cursorsize = 5.4;
+        app.session.settings.aperture = 10.4;
+        app.session.settings.pickbox = 3.4;
+        app.session.settings.gripsize = 5.4;
+        app.options.snap_marker_size = 11.4;
+        let stored = |app: &CadApp| {
+            let s = &app.session.settings;
+            (s.cursorsize, s.aperture, s.pickbox, s.gripsize, app.options.snap_marker_size)
+        };
+        let before = stored(&app);
+        app.ui.dialog = Some(tab.into());
+        let mut h = harness_dialogs(app);
+        h.run_steps(2);
+        assert_eq!(stored(h.state()), before, "{tab}");
+    }
+}
+
 fn prompt_app(action: &str) -> CadApp {
     let scratch = Scratch::new();
     let mut app = CadApp::new(Session::new(), Services::default());
