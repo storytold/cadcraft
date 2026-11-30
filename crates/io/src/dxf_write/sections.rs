@@ -1194,8 +1194,9 @@ pub(super) fn tags_kept_for(
     // Only a drawing that holds WIPEOUTFRAME (set, or read from a file) gets the object. The DXF
     // Reference gives its flag two values, 0 (no frame) and 1 (display frame). "Shown but not
     // plotted" (2) displays the frames, so it is written as 1: where a file keeps the third state
-    // is not documented. A file that came with flag 2 keeps its own object instead (the kept
-    // objects are written back as read), so opening and saving it changes nothing.
+    // is not documented. A file whose own object already says what the drawing holds, or what
+    // would be written for it, keeps that object instead (the kept objects are written back as
+    // read, with what other applications hung on them), so opening and saving it changes nothing.
     let file_flag = d
         .foreign
         .objects
@@ -1208,8 +1209,9 @@ pub(super) fn tags_kept_for(
         .get("WIPEOUTFRAME")
         .and_then(HVal::as_i64)
         .filter(|v| (0..=2).contains(v))
-        .filter(|v| !(*v == 2 && file_flag == Some(2)))
-        .map(|v| v.min(1));
+        .filter(|v| file_flag != Some(*v))
+        .map(|v| v.min(1))
+        .filter(|flag| file_flag != Some(*flag));
     let wipeout_handle = wipeout_frame.map(|_| w.h());
     let scales: Vec<(&cadcraft_doc::AnnoScale, String)> = d.scales.iter().filter(|s| s.is_valid()).map(|s| (s, w.h())).collect();
     // Plot style names used by layers and objects (Normal always), each a placeholder object; in

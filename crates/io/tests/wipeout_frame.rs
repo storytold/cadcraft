@@ -119,6 +119,27 @@ fn a_changed_setting_replaces_the_objects_of_the_file() {
     }
 }
 
+/// A file's own object is written back as read while the setting is what the file said: what
+/// another application hung on it (here an extension dictionary with one record) is still there.
+#[test]
+fn an_unchanged_setting_keeps_the_objects_of_the_file_as_read() {
+    for flag in [0, 1, 2] {
+        let extra = "102\n{ACAD_XDICTIONARY\n360\nB1\n102\n}\n102\n{ACAD_REACTORS";
+        let file = file_with(flag).replacen("102\n{ACAD_REACTORS", extra, 1).replacen(
+            "0\nENDSEC\n  0\nEOF\n",
+            "0\nDICTIONARY\n  5\nB1\n330\nA1\n100\nAcDbDictionary\n281\n1\n  3\nSOME_APP_DATA\n360\nB2\n\
+  0\nXRECORD\n  5\nB2\n330\nB1\n100\nAcDbXrecord\n280\n1\n  1\nkept\n  0\nENDSEC\n  0\nEOF\n",
+            1,
+        );
+        assert_eq!(count(&file, "3", "SOME_APP_DATA"), 1, "the file has the record");
+        let d = cadcraft_io::read_dxf(file.as_bytes()).unwrap();
+        let saved = String::from_utf8(cadcraft_io::write(&d, "a.dxf").unwrap()).unwrap();
+        assert_eq!(count(&saved, "0", "WIPEOUTVARIABLES"), 1, "flag {flag}: one object");
+        assert_eq!(written_flag(&saved), Some(flag), "flag {flag}: as the file said");
+        assert_eq!(count(&saved, "3", "SOME_APP_DATA"), 1, "flag {flag}: its extension dictionary is kept");
+    }
+}
+
 /// A file that came with flag 2 in its object keeps it through a save, as every object CADCraft
 /// does not write itself is kept: opening and saving a drawing does not change its setting.
 #[test]
