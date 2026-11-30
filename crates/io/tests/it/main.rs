@@ -2,8 +2,10 @@ mod acad_interop;
 #[cfg(not(target_arch = "wasm32"))]
 mod acis_data_store;
 mod angle_header;
+mod annotative_block_contexts;
 mod annotative_orientation;
 mod annotative_roundtrip;
+mod annotative_text_contexts;
 mod assoc_array_roundtrip;
 mod assoc_dependency_prune;
 mod attdef_insert_dwg;
