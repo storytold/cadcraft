@@ -3169,8 +3169,9 @@ word : dialog {
     }
 
     /// add_list refuses a popup row that end_list could not commit for want of the selection byte.
+    /// An append that exactly fills the cap is refused when the empty popup needs its selection byte.
     #[test]
-    fn dcl_add_list_reserves_the_popup_selection_byte() {
+    fn dcl_add_list_reserves_the_popup_selection_byte_on_append() {
         let mut s = session();
         let dir = TempDir::new("popup-cap");
         let filler = "x".repeat(50_000);
@@ -3185,15 +3186,39 @@ word : dialog {
         let gap = dcl::MAX_INPUT_BYTES - prepared_dialog(&s).retained_len();
         assert!(gap > 0 && gap <= dcl::MAX_STRING_BYTES, "gap {gap}");
         let row = "y".repeat(gap);
-        assert_eq!(ok(&mut s, "(start_list \"p\" 3)"), "\"p\"");
+        assert_eq!(ok(&mut s, "(start_list \"p\" 2)"), "\"p\"");
         assert_eq!(ok(&mut s, &format!("(add_list \"{row}\")")), "nil", "the row cannot commit");
-        let view = prepared_dialog(&s).view(0);
-        assert_eq!(find_control(&view.controls, "p").map(|control| control.rows.len()), Some(2));
-        assert_eq!(prepared_dialog(&s).get_tile("p").as_deref(), Some(""));
         assert_eq!(ok(&mut s, "(end_list)"), "nil");
+        let view = prepared_dialog(&s).view(0);
+        assert_eq!(find_control(&view.controls, "p").map(|control| control.rows.len()), Some(2), "the list holds what add_list accepted");
+        assert_eq!(prepared_dialog(&s).get_tile("p").as_deref(), Some(""));
     }
 
-    /// A popup storing "0" needs no extra byte: a row that exactly fills the cap commits.
+    /// Replacing all rows frees their bytes, so the empty popup needs no selection byte.
+    #[test]
+    fn dcl_add_list_accepts_replace_all_when_old_rows_free_the_byte() {
+        let mut s = session();
+        let dir = TempDir::new("popup-cap-replace");
+        let filler = "x".repeat(50_000);
+        let mut source = String::from("box : dialog {\n");
+        for index in 0..20 {
+            source.push_str(&format!("  : text {{ key = \"f{index}\"; value = \"{filler}\"; }}\n"));
+        }
+        source.push_str("  : popup_list { key = \"p\"; list = \"A\\nB\"; }\n  ok_only;\n}\n");
+        let id = load_source(&mut s, &dir, "popup.dcl", &source);
+        assert_eq!(ok(&mut s, &format!("(new_dialog \"box\" {id})")), "T");
+        assert_eq!(ok(&mut s, "(set_tile \"p\" \"\")"), "\"\"");
+        let gap = dcl::MAX_INPUT_BYTES - prepared_dialog(&s).retained_len();
+        assert!(gap > 0 && gap <= dcl::MAX_STRING_BYTES, "gap {gap}");
+        let row = "y".repeat(gap);
+        assert_eq!(ok(&mut s, "(start_list \"p\" 3)"), "\"p\"");
+        assert_ne!(ok(&mut s, &format!("(add_list \"{row}\")")), "nil", "the old rows free the byte");
+        assert_eq!(ok(&mut s, "(end_list)"), "nil");
+        let view = prepared_dialog(&s).view(0);
+        assert_eq!(find_control(&view.controls, "p").map(|control| control.rows.len()), Some(1));
+        assert_eq!(prepared_dialog(&s).get_tile("p").as_deref(), Some("0"));
+    }
+
     #[test]
     fn dcl_add_list_accepts_a_row_when_the_popup_needs_no_selection_byte() {
         let mut s = session();

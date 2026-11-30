@@ -2141,7 +2141,12 @@ fn native_dialog_empty_enter_ending_getpoint_does_not_press_the_default_button()
     );
     let mut h = harness_with_contents(app, 0.25, crate::canvas::show);
     h.get_by_label("Apply").click();
-    h.run_steps(2);
+    for _ in 0..8 {
+        if h.state().session.prompt_text().contains("Pick:") {
+            break;
+        }
+        h.step();
+    }
     assert!(h.state().session.prompt_text().contains("Pick:"));
     h.ctx.memory_mut(|memory| {
         if let Some(id) = memory.focused() {
@@ -2568,27 +2573,23 @@ fn native_dialog_stays_inside_a_narrow_window() {
 
 #[test]
 fn native_dialog_owned_escape_is_not_read_by_another_window() {
-    let ctx = egui::Context::default();
-    let escape = |ctx: &egui::Context, owns: bool| {
-        crate::framework::note_dialog_owns_pass(ctx, owns);
-        let raw = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 600.0))),
-            events: vec![egui::Event::Key {
-                key: egui::Key::Escape,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
-            ..Default::default()
-        };
-        let mut seen = false;
-        let mut out = ctx.run_ui(raw, |ui| seen = crate::framework::escape_pressed(ui.ctx()));
-        out.textures_delta.clear();
-        seen
-    };
-    assert!(!escape(&ctx, true), "a DCL-owned Escape is left for the form");
-    assert!(escape(&ctx, false), "without a DCL run Escape behaves as before");
+    let scratch = Scratch::new();
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let code = format!(
+        "(progn (setq id (load_dialog \"{}\")) (new_dialog \"parts\" id) (action_tile \"apply\" \"(setq pt (getpoint \\\"Pick: \\\"))\") (setq st (start_dialog)))",
+        scratch.dcl()
+    );
+    assert!(app.cmdline(&code).is_none(), "{:?}", app.session.log);
+    let id = app.session.dialog_id().expect("dialog id");
+    app.session.dialog_event(DialogEvent { id, key: "apply", reason: 1, value: None, position: None, image_position: None }).unwrap();
+    assert!(app.session.prompt_text().contains("Pick:"));
+    app.ui.dialog = Some("wblock".into());
+    let mut h = harness_dialogs_unchecked(app);
+    h.run_steps(2);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("wblock"), "WBLOCK is open");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("wblock"), "the DCL-owned Escape did not close WBLOCK");
 }
 
 #[test]

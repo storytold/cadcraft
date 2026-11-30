@@ -764,6 +764,7 @@ impl PreparedDialog {
         let Some(update) = self.pending.as_ref() else { return Ok(None) };
         let key = update.key.clone();
         let op = update.op;
+        let index = update.index;
         let pending_rows = update.rows.len();
         let pending_bytes = update.bytes;
         let new_row = usize::from(op != 1 || pending_rows == 0);
@@ -787,9 +788,16 @@ impl PreparedDialog {
         let Some(new_bytes) = pending_bytes.checked_sub(replaced).and_then(|count| count.checked_add(text.len())) else { return Ok(None) };
         let Some(without) = self.retained.checked_sub(replaced) else { return Ok(None) };
         let Some(retained) = without.checked_add(text.len()) else { return Ok(None) };
-        // An empty popup selection needs one byte for the "0" that `end_list` writes.
-        let empty_popup = list.popup && self.tiles.get(&key).and_then(Option::as_deref).is_some_and(str::is_empty);
-        if retained.saturating_add(usize::from(empty_popup)) > MAX_RETAINED_TEXT {
+        // An empty popup selection needs one byte for the "0" that `end_list` writes, unless
+        // this update frees old row bytes.
+        let stored_empty = self.tiles.get(&key).and_then(Option::as_deref).is_some_and(str::is_empty);
+        let frees_rows = match op {
+            1 => list.rows.get(index).is_some_and(|row| !row.is_empty()),
+            3 => list.bytes > 0,
+            _ => false,
+        };
+        let needs_selection_byte = list.popup && stored_empty && !frees_rows;
+        if retained.saturating_add(usize::from(needs_selection_byte)) > MAX_RETAINED_TEXT {
             return Ok(None);
         }
         // The dialog keeps its own copy. Pay for it before the copy exists.
