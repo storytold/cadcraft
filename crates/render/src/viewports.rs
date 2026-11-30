@@ -156,8 +156,8 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
             // As `build_parallel`: chunks built side by side, joined in drawing order.
             use rayon::prelude::*;
             let ents: Vec<&std::sync::Arc<Entity>> = d.model.iter().collect();
-            let (opts, points, max_points, dashes, max_dashes, loops) = (b.opts, b.points, b.max_points, b.dashes, b.max_dashes, b.loops);
-            let (opts, points, max_points, fade) = (b.opts, b.points, b.max_points, b.fade);
+            let (opts, points, max_points, dashes, max_dashes, loops, fade) =
+                (b.opts, b.points, b.max_points, b.dashes, b.max_dashes, b.loops, b.fade);
             let parts: Vec<DisplayList> = ents
                 .par_chunks(PARALLEL_CHUNK)
                 .map(|chunk| {
