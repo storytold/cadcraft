@@ -12,6 +12,7 @@ use egui::{Color32, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
 use crate::CadApp;
 use crate::theme::Tokens;
 
+mod area_fill;
 mod cursor;
 mod cycle;
 mod draw;
@@ -24,6 +25,7 @@ mod press;
 mod viewport;
 mod widgets;
 
+use area_fill::{AreaPreviewCache, area_preview_fill};
 use cursor::{draw_crosshair, draw_snap_marker, draw_tracking, effective_point, override_cursor};
 use cycle::{CycleList, cycle_badge, cycle_click, cycle_list, over_canvas_menu, shift_space_cycle};
 pub(crate) use draw::{Look, draw_highlight, draw_list};
@@ -31,7 +33,7 @@ use draw::{dashed_polygon, dashed_rect, draw_drag_gpu, draw_highlight_gpu, draw_
 use dyn_boxes::dynamic_input;
 pub(crate) use dyn_boxes::length_units;
 use grid::draw_grid;
-use grips::{click_grip, grip_at, grip_menu, grip_options, grip_rect};
+use grips::{click_grip, draw_selection_grips, grip_at, grip_menu, grip_options};
 use list::{OnlyList, PrimIndex, ensure_list, rebuilt_preview};
 #[cfg(test)]
 use list::{preview_options, prims_of};
@@ -102,6 +104,8 @@ fn same_content(a: &ListKey, b: &ListKey) -> bool {
 #[derive(Default)]
 pub struct CanvasState {
     pub list: Option<DisplayList>,
+    /// AREA's fixed selected-edge validation, reused across cursor movements.
+    area_preview_cache: AreaPreviewCache,
     /// The font set the list was drawn with ([`cadcraft_fonts::ttf::generation`] and
     /// [`cadcraft_fonts::shx::generation`]): a new font folder redraws the text.
     font_generation: u64,
@@ -1270,50 +1274,13 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
     } else {
         crate::parametric::dismiss_inline(app, ui.ctx());
     }
-    // Grips on selected objects (when idle or editing grips).
-    let grip_edit = app.session.running.as_ref().is_some_and(|r| r.id == "grip");
-    if (!grip_edit && (app.canvas.grip_editing || app.session.prompting())) || sel.is_empty() {
-        app.canvas.hot_grips.clear();
+    draw_selection_grips(app, painter, &xf, rect, hover_pos, t);
+    // Do not retain AREA validation across separate commands. The exact
+    // coordinates in the cache key also cover Undo and changed selections.
+    if app.session.active_command_id() != Some("area") {
+        app.canvas.area_preview_cache.clear();
     }
-    if !grip_edit {
-        app.canvas.dyn_hot = None;
-    }
-    app.canvas.grip_editing = grip_edit;
-    if (!app.session.prompting() || grip_edit)
-        && app.session.shows_grips(sel.len())
-        && let Ok(st) = app.session.state()
-    {
-        let gs = app.session.settings.gripsize as f32;
-        for h in sel.iter().take(200) {
-            if let Some(e) = st.doc.entity(*h)
-                && st.shows(e)
-            {
-                let grips = e.kind.grips();
-                let count = grips.len();
-                for (gi, g) in grips.into_iter().enumerate() {
-                    let sp = xf.to_screen(g);
-                    if rect.contains(sp) {
-                        let r = grip_rect(&e.kind, count, gi, sp, gs);
-                        let hot = app.canvas.hot_grips.contains(&(*h, gi));
-                        let warm = !hot && hover_pos.is_some_and(|hp| r.expand(2.0).contains(hp));
-                        painter.rect_filled(
-                            r,
-                            0.0,
-                            if hot {
-                                t.grip_hot
-                            } else if warm {
-                                Color32::from_rgb(0xff, 0x7f, 0x9f)
-                            } else {
-                                t.grip
-                            },
-                        );
-                        painter.rect_stroke(r, 0.0, Stroke::new(1.0, Color32::from_rgb(0x10, 0x30, 0x80)), egui::StrokeKind::Middle);
-                    }
-                }
-            }
-        }
-        crate::dyngrips::draw(app, painter, &xf, rect, hover_pos);
-    }
+
     // Rubber band preview of the active command.
     // `xf` is the space being edited: paper space, or model space inside the active viewport.
     // While the Array window is open the pointer is over it, so fall back to the last canvas
@@ -1337,6 +1304,10 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
         if !ents.is_empty()
             && let Ok(st) = app.session.state()
         {
+            // Paint translucent AREA fill below the unchanged rubber-band outline.
+            if let Some(mesh) = area_preview_fill(app.session.active_command_id(), &ents, &xf, &mut app.canvas.area_preview_cache) {
+                painter.add(Shape::mesh(mesh));
+            }
             let list = rebuilt_preview(&st.doc, ents.iter(), scale);
             draw_list(painter, &xf, &list, bg, false);
         }
