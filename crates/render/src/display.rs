@@ -110,7 +110,8 @@ pub struct DisplayList {
     /// The block-expansion budget, the point budget ([`crate::MAX_DISPLAY_POINTS`]) or the
     /// primitive budget ([`crate::MAX_DISPLAY_PRIMS`]) was spent: block contents or objects past it
     /// are not in the list; or a dashed run was drawn continuous past a dash limit
-    /// ([`DisplayList::undashed`]). The screen,
+    /// ([`DisplayList::undashed`]); or plot style ends, joins or fill patterns were left out past
+    /// the point budget ([`pen::apply`]). The screen,
     /// plots and exports draw what is here; the control channel and the MCP render report this,
     /// so an output that leaves contents out is never silent (#1070).
     pub truncated: bool,

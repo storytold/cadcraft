@@ -213,12 +213,16 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
             b.list.texts.push(PlotText { prim: PlotText::NONE, ..t });
         }
     }
-    // The contents are in paper units now: draw their pens before clipping.
-    pen::apply(&mut sub.list, unit_mm);
+    // The contents are in paper units now: draw their pens before clipping, within the room the
+    // layout's list has left rather than the build's whole limit. Outlines that fit the contents'
+    // own list but not the layout's would stop the append part-way and spend the build, leaving
+    // out contents and layout objects whose plain lines fit.
+    let limits = b.limits();
+    let room = limits.points.saturating_sub(b.list.verts.len().saturating_add(b.list.tris.len()));
+    pen::apply_within(&mut sub.list, unit_mm, room);
     b.list.expanded = b.list.expanded.saturating_add(sub.list.expanded);
     b.list.truncated |= sub.list.truncated;
     b.list.undashed = b.list.undashed.saturating_add(sub.list.undashed);
-    let limits = b.limits();
     if !append_clipped(&mut b.list, &sub.list, clip, limits) {
         b.spend();
     }

@@ -1952,6 +1952,87 @@ fn a_clipped_preview_keeps_what_its_list_left_out() {
     assert_eq!((c.undashed, c.expanded), (2, 3));
 }
 
+#[test]
+fn layout_plot_style_outlines_stop_at_the_list_limits_and_say_so() {
+    // A plot style's line ends turn each wide line into a filled outline after the build, outside
+    // its budgets (#1603). Drawn on a layout or inside one of its viewports, the outlines stop at
+    // the build's point limit: every line is still drawn, those past it as plain lines.
+    let round = cadcraft_doc::PlotStyleTable::color_dependent("round.ctb", "", |i| {
+        (i == 1).then(|| cadcraft_doc::PlotStyle { lineweight: Some(100), end: cadcraft_doc::EndStyle::Round, ..Default::default() })
+    });
+    let opts = Options { plot_style_table: Some(std::sync::Arc::new(round)), lineweights: true, ..Default::default() };
+    let paper = Space::Paper("Layout1".into());
+    for space in [paper.clone(), Space::Model] {
+        let mut d = Drawing::new_metric();
+        for k in 0..20 {
+            let y = 10.0 + 4.0 * f64::from(k);
+            let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(10.0, y, 0.0), b: Vec3::new(90.0, y, 0.0) });
+            d.add(&space, Common { color: Color::Index(1), ..Default::default() }, line).unwrap();
+        }
+        if space == Space::Model {
+            d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(50.0, 50.0), 100.0, 100.0, Vec2::new(50.0, 50.0), 100.0, 2))).unwrap();
+        }
+        let build = |max_points| crate::pipeline::build_space_within(&d, &paper, &opts, false, max_points, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS);
+        let full = build(MAX_DISPLAY_POINTS);
+        let outlines = full.prims.iter().filter(|p| p.kind == Kind::Tris).count();
+        assert!(!full.truncated && outlines == 20, "{space:?}: {outlines} outlines");
+        let limit = points(&full) / 2;
+        let l = build(limit);
+        let plain = l.prims.iter().filter(|p| p.kind == Kind::Polyline).count();
+        assert!(l.truncated && points(&l) <= limit, "{space:?}: {} of {limit}", points(&l));
+        assert!(l.prims.len() == full.prims.len() && plain > 0 && plain < 20, "{space:?}: {plain} plain of {}", l.prims.len());
+    }
+}
+
+#[test]
+fn viewport_outlines_stop_at_the_room_the_layout_has_left() {
+    // Viewport contents get their plot style outlines before they are clipped into the layout's
+    // list, which already holds the objects drawn before the viewport. Outlines made within the
+    // build's whole limit could fit the contents' own list but not the layout's: the append then
+    // stopped part-way and spent the build, so the last line in the viewport and the layout
+    // objects after it were left out, though their plain lines fit. Within the room the layout's
+    // list has left, every object is drawn and only outlines are left out.
+    let round = cadcraft_doc::PlotStyleTable::color_dependent("round.ctb", "", |i| {
+        (i == 1).then(|| cadcraft_doc::PlotStyle { lineweight: Some(100), end: cadcraft_doc::EndStyle::Round, ..Default::default() })
+    });
+    let opts = Options { plot_style_table: Some(std::sync::Arc::new(round)), lineweights: true, ..Default::default() };
+    let paper = Space::Paper("Layout1".into());
+    let line = |y: f64| EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(10.0, y, 0.0), b: Vec3::new(90.0, y, 0.0) });
+    let plain = || Common { color: Color::Index(2), ..Default::default() };
+    let mut d = Drawing::new_metric();
+    // Before the viewport: 40 plain lines and 10 solids on the layout.
+    for k in 0..40 {
+        d.add(&paper, plain(), line(150.0 + f64::from(k))).unwrap();
+    }
+    for k in 0..10 {
+        let x = 120.0 + 5.0 * f64::from(k);
+        let corners = [Vec3::new(x, 0.0, 0.0), Vec3::new(x + 4.0, 0.0, 0.0), Vec3::new(x, 4.0, 0.0), Vec3::new(x + 4.0, 4.0, 0.0)];
+        d.add(&paper, plain(), EntityKind::Solid(cadcraft_doc::Solid { corners })).unwrap();
+    }
+    // 20 round-ended lines seen through the viewport, and 5 plain lines on the layout after it.
+    for k in 0..20 {
+        d.add(&Space::Model, Common { color: Color::Index(1), ..Default::default() }, line(10.0 + 4.0 * f64::from(k))).unwrap();
+    }
+    d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(50.0, 50.0), 100.0, 100.0, Vec2::new(50.0, 50.0), 100.0, 2))).unwrap();
+    let after = [200.0, 201.0, 202.0, 203.0, 204.0];
+    for y in after {
+        d.add(&paper, plain(), line(y)).unwrap();
+    }
+    let build = |max_points| crate::pipeline::build_space_within(&d, &paper, &opts, false, max_points, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS);
+    let plain_lines = |l: &DisplayList| l.prims.iter().filter(|p| p.kind == Kind::Polyline).count();
+    let full = build(MAX_DISPLAY_POINTS);
+    assert!(!full.truncated && full.prims.iter().filter(|p| p.kind == Kind::Tris).count() == 30);
+    // Room for every object but the last outline. The contents' own list (their plain lines'
+    // vertices and every outline) fits that limit; after the objects before the viewport it
+    // doesn't.
+    let tail: usize = full.prims.iter().rev().take(after.len()).map(|p| full.points(p).len()).sum();
+    let limit = points(&full) - tail - 1;
+    let l = build(limit);
+    assert!(l.truncated && points(&l) <= limit, "{} of {limit}", points(&l));
+    assert_eq!(l.prims.len(), full.prims.len(), "every object is drawn");
+    assert!(plain_lines(&l) > plain_lines(&full), "some lines in the viewport keep their plain line");
+}
+
 /// A block reference clipped (XCLIP, frame off) to a large rectangle, of block "Z" holding `kind`.
 fn xclipped_ref(d: &mut Drawing, kind: EntityKind, at: Vec3) -> EntityKind {
     if d.block("Z").is_none() {
