@@ -8,10 +8,11 @@
 
     # Optional build input of the repository: the fonts that the build embeds when `CRAFT_FONTS_DIR`
     # is set. Official releases always build with them; without them everything works but some
-    # scripts have no glyphs. Pinned to the revision the release workflow uses — bump deliberately
-    # (`nix flake update craft-fonts`).
+    # scripts have no glyphs. Pinned to the revision the release workflow uses (`craft-fonts-ref`
+    # in `.github/workflows/release.yml`): when that moves, move this with it and run
+    # `nix flake update craft-fonts`.
     craft-fonts = {
-      url = "github:storytold/craft-fonts/3d9ab3a132ed0eff457e424226a435a901da30d3";
+      url = "github:storytold/craft-fonts/b076417b5880bd4154bd22f00695b1d28c6bea83";
       flake = false;
     };
   };
