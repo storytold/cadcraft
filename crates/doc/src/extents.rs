@@ -264,15 +264,25 @@ fn text_box(t: &crate::Text, len: usize) -> Bounds2 {
     // Fit text is stretched by scaling its width factor by span / shaped width and shaping again.
     // When the scaled factor is one the fonts cannot use (the stored one is, or the span is a tiny
     // part of the text's width), the text is not stretched: it is drawn at a factor of 1.
+    // The shaped width here is an estimate, and the fonts decide by their own: it is taken to be
+    // within this factor of the estimate. Where the fonts decide by a cutoff, the box is the larger
+    // of the two outcomes unless the estimate is clear of the cutoff by this factor.
+    const MARGIN: f64 = 4.0;
     let fits = |d: f64| {
         let fitted = wf * d / shaped;
-        usable && fitted.is_finite() && fitted > 1e-6
+        usable && fitted.is_finite() && fitted > 1e-6 * MARGIN
     };
     let unstretched = height * 0.9 * len.max(1) as f64;
+    // The fonts leave a line of next to no width as it is, neither stretched nor scaled.
+    let no_width = shaped * MARGIN <= 1e-12;
     let (w, h, rotation) = match (span, second) {
+        (Some(_), Some(p)) if no_width => (shaped, height, origin.angle_to(p)),
+        // Unstretched is the larger outcome: a span this near the cutoff is far shorter than the text.
         (Some(d), Some(p)) if t.halign == HAlign::Fit && !fits(d) => (unstretched, height, origin.angle_to(p)),
         (Some(d), Some(p)) if t.halign == HAlign::Fit => (d, height, origin.angle_to(p)),
-        (Some(d), Some(p)) => (d, height * d / shaped, origin.angle_to(p)),
+        // Shrunk into a span shorter than its width, Aligned text is no taller than its own height,
+        // however narrow its characters are.
+        (Some(d), Some(p)) => (d, (height * d / shaped).max(height), origin.angle_to(p)),
         _ => (natural, t.height, t.rotation),
     };
     let dx = match t.halign {
