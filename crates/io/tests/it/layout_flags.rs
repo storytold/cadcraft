@@ -65,16 +65,28 @@ fn source() -> String {
     text
 }
 
-#[test]
-fn layout_flags_are_saved_as_read() {
-    cadcraft_io::dwg_worker::allow_in_process();
+/// The flags each layout of [`source`] has after it is read, saved as `name` and read back, and
+/// the flags it was made with.
+fn after_save(name: &str) -> (Vec<(String, i64)>, Vec<(String, i64)>) {
     let text = source();
     let d = read_dxf(text.as_bytes()).expect("read");
-    for name in ["sheet.dxf", "sheet.dwg"] {
-        let saved = write(&d, name).expect("save");
-        let back = read(&saved, name).expect("reopen");
-        assert_eq!(sorted(&write_dxf(&back)), sorted(&text), "{name}");
-    }
+    let back = read(&write(&d, name).expect("save"), name).expect("reopen");
+    (sorted(&write_dxf(&back)), sorted(&text))
+}
+
+#[test]
+fn layout_flags_are_saved_as_read() {
+    let (saved, made) = after_save("sheet.dxf");
+    assert_eq!(saved, made);
+}
+
+// The DWG bridge is unavailable on wasm and FreeBSD ARM64 (#2526); DWG saving fails there.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn layout_flags_survive_a_dwg_save() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let (saved, made) = after_save("sheet.dwg");
+    assert_eq!(saved, made);
 }
 
 #[test]
