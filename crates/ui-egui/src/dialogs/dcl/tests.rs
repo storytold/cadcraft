@@ -2141,12 +2141,7 @@ fn native_dialog_empty_enter_ending_getpoint_does_not_press_the_default_button()
     );
     let mut h = harness_with_contents(app, 0.25, crate::canvas::show);
     h.get_by_label("Apply").click();
-    for _ in 0..8 {
-        if h.state().session.prompt_text().contains("Pick:") {
-            break;
-        }
-        h.step();
-    }
+    h.run_steps(2);
     assert!(h.state().session.prompt_text().contains("Pick:"));
     h.ctx.memory_mut(|memory| {
         if let Some(id) = memory.focused() {
