@@ -933,20 +933,29 @@ fn block_contexts(f: &Foreign, d: &Drawing, owners: &HashMap<String, String>) ->
         let Some(EntityKind::Insert(ins)) = d.entity(h).map(|e| &e.kind) else { continue };
         // The reference as read: kept when it was read, else (data made before that was kept)
         // its default context.
-        let (at0, rot0, scale0) = match f.placements.get(&h) {
-            Some(p) => (p.insert.xy(), p.rotation, [p.scale.x, p.scale.y, p.scale.z]),
+        let (at0, z0, rot0, scale0) = match f.placements.get(&h) {
+            Some(p) => (p.insert.xy(), p.insert.z, p.rotation, [p.scale.x, p.scale.y, p.scale.z]),
             None => {
                 let def = list.iter().find(|o| is_default(o)).unwrap_or(first);
                 let (Some(x0), Some(y0)) = (num(def, 10), num(def, 20)) else { continue };
                 let s = |code: i32, now: f64| num(def, code).unwrap_or(now);
                 let rot = num(def, 50).unwrap_or(0.0).to_radians();
-                (cadcraft_doc::geom::Vec2::new(x0, y0), rot, [s(41, ins.scale.x), s(42, ins.scale.y), s(43, ins.scale.z)])
+                (
+                    cadcraft_doc::geom::Vec2::new(x0, y0),
+                    num(def, 30).unwrap_or(0.0),
+                    rot,
+                    [s(41, ins.scale.x), s(42, ins.scale.y), s(43, ins.scale.z)],
+                )
             }
         };
         let turn = ins.rotation - rot0;
         let ratio = |then: f64, now: f64| if then.abs() > 1e-12 { now / then } else { 1.0 };
         let ratios = [(41, ratio(scale0[0], ins.scale.x)), (42, ratio(scale0[1], ins.scale.y)), (43, ratio(scale0[2], ins.scale.z))];
-        let unchanged = (ins.insert.xy() - at0).len() < 1e-9 && turn.abs() < 1e-12 && ratios.iter().all(|(_, r)| (r - 1.0).abs() < 1e-12);
+        // A move in elevation alone is a change too.
+        let unchanged = (ins.insert.xy() - at0).len() < 1e-9
+            && (ins.insert.z - z0).abs() < 1e-9
+            && turn.abs() < 1e-12
+            && ratios.iter().all(|(_, r)| (r - 1.0).abs() < 1e-12);
         if unchanged || !ratios.iter().all(|(_, r)| r.is_finite()) || !turn.is_finite() {
             continue;
         }
@@ -961,11 +970,13 @@ fn block_contexts(f: &Foreign, d: &Drawing, owners: &HashMap<String, String>) ->
                 }
                 _ => ins.insert.xy(),
             };
+            // Its height above or below the reference as read is kept, scaled with it.
+            let z = num(c, 30).map_or(ins.insert.z, |cz| ins.insert.z + (cz - z0) * ratios[2].1);
             for t in &mut o.tags {
                 let v = match t.code {
                     10 => Some(at.x),
                     20 => Some(at.y),
-                    30 => Some(ins.insert.z),
+                    30 => Some(z),
                     50 => num(c, 50).map(|r| r + turn.to_degrees()),
                     41..=43 => ratios.iter().find(|(k, _)| *k == t.code).and_then(|(k, r)| num(c, *k).map(|s| s * r)),
                     _ => None,
