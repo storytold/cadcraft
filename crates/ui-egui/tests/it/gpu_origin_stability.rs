@@ -11,6 +11,7 @@ use cadcraft_engine::geom::{Vec2, Vec3};
 use cadcraft_ui_egui::gpu::{self, LAYER_DRAWING, LAYER_HIGHLIGHT, LAYER_VIEWPORT};
 use cadcraft_ui_egui::{CadApp, Services};
 use egui::{Pos2, Rect, pos2, vec2};
+use egui_kittest::Harness;
 use egui_wgpu::{ScreenDescriptor, wgpu};
 use serde_json::json;
 
@@ -143,15 +144,30 @@ fn render_callbacks_and_measure(
     PixelStats { lit, centroid }
 }
 
-fn step_and_render(app: &mut CadApp, ctx: &egui::Context, rs: &egui_wgpu::RenderState, drawing_cb_index: usize) -> FrameRender {
-    let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(WIDTH as f32, HEIGHT as f32))), ..Default::default() };
-    let mut out = ctx.run_ui(raw, |ui| {
-        app.logic(ui.ctx());
-        app.ui(ui);
-    });
-    out.textures_delta.clear();
-    let canvas_rect = app.canvas.rect.expect("canvas rect");
-    let primitives = ctx.tessellate(out.shapes, 1.0);
+/// The app driven through the standard headless UI runtime, as `file_tab_titles.rs` drives it.
+fn harness(app: CadApp) -> Harness<'static, CadApp> {
+    Harness::builder()
+        .with_context_setup(cadcraft_ui_egui::framework::install_headless)
+        .with_size(vec2(WIDTH as f32, HEIGHT as f32))
+        .with_pixels_per_point(1.0)
+        .build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            app,
+        )
+}
+
+/// One frame through the headless runtime, then the drawing and highlight callbacks rendered and measured.
+fn step_and_render(h: &mut Harness<'static, CadApp>, rs: &egui_wgpu::RenderState, drawing_cb_index: usize) -> FrameRender {
+    let ctx = h.ctx.clone();
+    // The desktop app sets the runtime's frame input in `raw_input_hook`, before the frame's passes.
+    h.state_mut().before_input(&ctx);
+    h.step();
+    let out = h.output();
+    let canvas_rect = h.state().canvas.rect.expect("canvas rect");
+    let primitives = ctx.tessellate(out.shapes.clone(), 1.0);
     let cb_primitives: Vec<egui::epaint::ClippedPrimitive> =
         primitives.into_iter().filter(|p| matches!(p.primitive, egui::epaint::Primitive::Callback(_))).collect();
     assert!(cb_primitives.len() > drawing_cb_index + 1, "expected drawing + highlight GPU callbacks, got {}", cb_primitives.len());
@@ -169,7 +185,7 @@ fn step_and_render(app: &mut CadApp, ctx: &egui::Context, rs: &egui_wgpu::Render
     let draw = render_callbacks_and_measure(rs, &[cb_primitives[drawing_cb_index].clone()], wgpu::Color::TRANSPARENT, canvas_rect);
     let hl = render_callbacks_and_measure(rs, &[cb_primitives[cb_primitives.len() - 1].clone()], wgpu::Color::TRANSPARENT, canvas_rect);
     let _combined = render_callbacks_and_measure(rs, &cb_primitives, wgpu::Color::WHITE, canvas_rect);
-    assert_eq!(app.gpu_faults.take(), None, "wgpu reported GPU faults");
+    assert_eq!(h.state().gpu_faults.take(), None, "wgpu reported GPU faults");
     FrameRender { draw, hl }
 }
 
@@ -202,75 +218,75 @@ fn model_space_far_from_origin_reuses_mesh_recenters_and_keeps_highlight_aligned
     let mut app = CadApp::new(session, Services::default());
     app.canvas.zoom_pending = false;
     app.set_wgpu(&rs, None);
-    let ctx = egui::Context::default();
+    let mut h = harness(app);
 
     // Warm up one frame to measure the exact canvas height and settle copy-on-write.
-    let _ = step_and_render(&mut app, &ctx, &rs, 0);
-    let canvas_h = f64::from(app.canvas.rect.unwrap().height());
+    let _ = step_and_render(&mut h, &rs, 0);
+    let canvas_h = f64::from(h.state().canvas.rect.unwrap().height());
     let k = (1.0 / canvas_h).log2().floor() as i32;
     let band_lo = canvas_h * 2.0_f64.powi(k);
     let band_hi = canvas_h * 2.0_f64.powi(k + 1);
     let h_base = (band_lo + band_hi) * 0.5;
-    let list_bounds = app.canvas.list.as_ref().unwrap().bounds;
+    let list_bounds = h.state().canvas.list.as_ref().unwrap().bounds;
     let base_origin = gpu::choose_origin(&list_bounds, TARGET1, h_base);
     let h_zoom =
         [band_lo * 1.05, band_hi * 0.95].into_iter().find(|&h| gpu::choose_origin(&list_bounds, TARGET1, h) != base_origin).unwrap_or(h_base * 0.9);
 
     {
-        let st = app.session.state_mut().unwrap();
+        let st = h.state_mut().session.state_mut().unwrap();
         st.set_view_quiet(cadcraft_engine::View { center: TARGET1, height: h_base, twist: 0.0 });
     }
-    let _ = step_and_render(&mut app, &ctx, &rs, 0);
-    while app.canvas.building() {
+    let _ = step_and_render(&mut h, &rs, 0);
+    while h.state().canvas.building() {
         std::thread::sleep(std::time::Duration::from_millis(5));
-        let _ = step_and_render(&mut app, &ctx, &rs, 0);
+        let _ = step_and_render(&mut h, &rs, 0);
     }
 
-    let r0 = step_and_render(&mut app, &ctx, &rs, 0);
-    let s0 = app.canvas.gpu_mesh_state();
+    let r0 = step_and_render(&mut h, &rs, 0);
+    let s0 = h.state().canvas.gpu_mesh_state();
     let draw_uploads0 = gpu::layer_uploads(&rs, LAYER_DRAWING);
     let hl_uploads0 = gpu::layer_uploads(&rs, LAYER_HIGHLIGHT);
     assert!((s0.drawing_origin.x - TARGET1.x).abs() <= 128.0 && (s0.drawing_origin.y - TARGET1.y).abs() <= 128.0);
     assert_eq!(s0.drawing_origin, s0.highlight_origin);
-    assert_aligned(&app, &r0, TARGET1, "model initial");
+    assert_aligned(h.state(), &r0, TARGET1, "model initial");
 
     // Zoom and pan inside the hysteresis window: GPU meshes must be reused without re-uploading.
     {
-        let st = app.session.state_mut().unwrap();
+        let st = h.state_mut().session.state_mut().unwrap();
         st.set_view_quiet(cadcraft_engine::View { center: TARGET1 + Vec2::new(0.12, -0.08), height: h_zoom, twist: 0.0 });
     }
-    let r1 = step_and_render(&mut app, &ctx, &rs, 0);
-    let s1 = app.canvas.gpu_mesh_state();
+    let r1 = step_and_render(&mut h, &rs, 0);
+    let s1 = h.state().canvas.gpu_mesh_state();
     assert_eq!(s1.drawing_key, s0.drawing_key);
     assert_eq!(s1.drawing_origin, s0.drawing_origin);
     assert_eq!(s1.highlight_key, s0.highlight_key);
     assert_eq!(s1.highlight_origin, s0.highlight_origin);
     assert_eq!(gpu::layer_uploads(&rs, LAYER_DRAWING), draw_uploads0);
     assert_eq!(gpu::layer_uploads(&rs, LAYER_HIGHLIGHT), hl_uploads0);
-    assert_aligned(&app, &r1, TARGET1, "model hysteresis");
+    assert_aligned(h.state(), &r1, TARGET1, "model hysteresis");
 
     // Pan across the recenter boundary (> 512 * view_height): both layers must recenter and re-upload.
     {
-        let st = app.session.state_mut().unwrap();
+        let st = h.state_mut().session.state_mut().unwrap();
         st.set_view_quiet(cadcraft_engine::View { center: TARGET2, height: h_base, twist: 0.0 });
     }
-    let r2 = step_and_render(&mut app, &ctx, &rs, 0);
-    let s2 = app.canvas.gpu_mesh_state();
+    let r2 = step_and_render(&mut h, &rs, 0);
+    let s2 = h.state().canvas.gpu_mesh_state();
     assert_ne!(s2.drawing_origin, s0.drawing_origin);
     assert_ne!(s2.highlight_origin, s0.highlight_origin);
     assert!((s2.drawing_origin.x - TARGET2.x).abs() <= 128.0 && (s2.drawing_origin.y - TARGET2.y).abs() <= 128.0);
     assert!((s2.highlight_origin.x - TARGET2.x).abs() <= 128.0 && (s2.highlight_origin.y - TARGET2.y).abs() <= 128.0);
     assert!(gpu::layer_uploads(&rs, LAYER_DRAWING) > draw_uploads0);
     assert!(gpu::layer_uploads(&rs, LAYER_HIGHLIGHT) > hl_uploads0);
-    assert_aligned(&app, &r2, TARGET2, "model recentered");
+    assert_aligned(h.state(), &r2, TARGET2, "model recentered");
 
     // Wait for any background display-list rebuild to land and re-verify alignment.
-    while app.canvas.building() {
+    while h.state().canvas.building() {
         std::thread::sleep(std::time::Duration::from_millis(5));
-        let _ = step_and_render(&mut app, &ctx, &rs, 0);
+        let _ = step_and_render(&mut h, &rs, 0);
     }
-    let r3 = step_and_render(&mut app, &ctx, &rs, 0);
-    assert_aligned(&app, &r3, TARGET2, "model post-rebuild");
+    let r3 = step_and_render(&mut h, &rs, 0);
+    assert_aligned(h.state(), &r3, TARGET2, "model post-rebuild");
 }
 
 #[test]
@@ -318,37 +334,37 @@ fn layout_viewport_far_from_origin_reuses_mesh_recenters_and_keeps_highlight_ali
     let mut app = CadApp::new(session, Services::default());
     app.canvas.zoom_pending = false;
     app.set_wgpu(&rs, None);
-    let ctx = egui::Context::default();
+    let mut h = harness(app);
 
     // Settle initial copy-on-write and measure initial GPU state.
-    let _ = step_and_render(&mut app, &ctx, &rs, 0);
+    let _ = step_and_render(&mut h, &rs, 0);
     {
-        let st = app.session.state_mut().unwrap();
+        let st = h.state_mut().session.state_mut().unwrap();
         let v = st.view();
         st.set_view_quiet(v);
     }
-    let r0 = step_and_render(&mut app, &ctx, &rs, 0);
-    let (_, builds0) = app.canvas.viewport_content().expect("active viewport content");
-    let s0 = app.canvas.gpu_mesh_state();
+    let r0 = step_and_render(&mut h, &rs, 0);
+    let (_, builds0) = h.state().canvas.viewport_content().expect("active viewport content");
+    let s0 = h.state().canvas.gpu_mesh_state();
     let vp_uploads0 = gpu::layer_uploads(&rs, LAYER_VIEWPORT);
     let hl_uploads0 = gpu::layer_uploads(&rs, LAYER_HIGHLIGHT);
     assert!((s0.viewport_origin.x - 1_000_000.0).abs() <= 128.0 && (s0.viewport_origin.y - 2_000_000.0).abs() <= 128.0);
     assert!((s0.highlight_origin.x - TARGET1.x).abs() <= 128.0 && (s0.highlight_origin.y - TARGET1.y).abs() <= 128.0);
-    assert_aligned(&app, &r0, TARGET1, "viewport initial");
+    assert_aligned(h.state(), &r0, TARGET1, "viewport initial");
 
     // Zoom & pan within MSPACE hysteresis and within the same VpHighlight tolerance band.
-    let scale0 = app.canvas.xf.unwrap().scale;
+    let scale0 = h.state().canvas.xf.unwrap().scale;
     let band_k = (1.0 / scale0).log2().floor() as i32;
     let band_max_scale = 2.0_f64.powi(-band_k);
     let zoom_factor = (band_max_scale / scale0 * 0.9).clamp(1.02, 1.3);
     {
-        let st = app.session.state_mut().unwrap();
+        let st = h.state_mut().session.state_mut().unwrap();
         let v = st.view();
         st.set_view_quiet(cadcraft_engine::View { center: TARGET1 + Vec2::new(0.12, -0.08), height: v.height / zoom_factor, twist: 0.0 });
     }
-    let r1 = step_and_render(&mut app, &ctx, &rs, 0);
-    let (_, builds1) = app.canvas.viewport_content().expect("active viewport content");
-    let s1 = app.canvas.gpu_mesh_state();
+    let r1 = step_and_render(&mut h, &rs, 0);
+    let (_, builds1) = h.state().canvas.viewport_content().expect("active viewport content");
+    let s1 = h.state().canvas.gpu_mesh_state();
     assert_eq!(builds1, builds0);
     assert_eq!(s1.viewport_key, s0.viewport_key);
     assert_eq!(s1.viewport_origin, s0.viewport_origin);
@@ -356,20 +372,20 @@ fn layout_viewport_far_from_origin_reuses_mesh_recenters_and_keeps_highlight_ali
     assert_eq!(s1.highlight_origin, s0.highlight_origin);
     assert_eq!(gpu::layer_uploads(&rs, LAYER_VIEWPORT), vp_uploads0);
     assert_eq!(gpu::layer_uploads(&rs, LAYER_HIGHLIGHT), hl_uploads0);
-    assert_aligned(&app, &r1, TARGET1, "viewport hysteresis");
+    assert_aligned(h.state(), &r1, TARGET1, "viewport hysteresis");
 
     // Pan inside MSPACE across the recenter boundary (> 512 * view_height, still inside VpContent margin).
     {
-        let st = app.session.state_mut().unwrap();
+        let st = h.state_mut().session.state_mut().unwrap();
         st.set_view_quiet(cadcraft_engine::View { center: TARGET2, height: 1.0, twist: 0.0 });
     }
-    let r2 = step_and_render(&mut app, &ctx, &rs, 0);
-    let (_, builds2) = app.canvas.viewport_content().expect("active viewport content");
-    let s2 = app.canvas.gpu_mesh_state();
+    let r2 = step_and_render(&mut h, &rs, 0);
+    let (_, builds2) = h.state().canvas.viewport_content().expect("active viewport content");
+    let s2 = h.state().canvas.gpu_mesh_state();
     assert_eq!(builds2, builds0, "VpContent list must not rebuild within its margin");
     assert_ne!(s2.viewport_origin, s0.viewport_origin);
     assert_ne!(s2.highlight_origin, s0.highlight_origin);
     assert!(gpu::layer_uploads(&rs, LAYER_VIEWPORT) > vp_uploads0);
     assert!(gpu::layer_uploads(&rs, LAYER_HIGHLIGHT) > hl_uploads0);
-    assert_aligned(&app, &r2, TARGET2, "viewport recentered");
+    assert_aligned(h.state(), &r2, TARGET2, "viewport recentered");
 }
