@@ -830,6 +830,15 @@ mod tests {
         let last = u32::try_from(MIN_INDEXED).unwrap();
         assert_eq!(reused.bounds(last), fresh.bounds(last));
         assert_ne!(fresh.bounds(last), hidden.bounds(last), "the value shown at ATTMODE 1 takes room");
+
+        // The top-down picker skips a chunk whose cached envelope misses the query: a box at the
+        // value, far above everything else, must reach the reference through the reused index.
+        let at_value = Bounds2::new(Vec2::new(-1.0, 499.0), Vec2::new(3.0, 502.0));
+        let top = |ix: &SpatialIndex| ix.top_down(&at_value, false, usize::MAX).unwrap().map(|(i, _, _)| i).collect::<Vec<u32>>();
+        assert_eq!(top(&reused), vec![last], "the reference is found at its value");
+        assert_eq!(top(&reused), top(&fresh));
+        assert_eq!(Some(top(&reused)), reused.query(&at_value, false), "as the tree finds it");
+        assert!(top(&hidden).is_empty(), "nothing is there while the value is hidden");
     }
     #[test]
     fn small_spaces_are_scanned() {
