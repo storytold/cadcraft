@@ -274,12 +274,12 @@ pub(super) fn layer_and_props(w: &mut W, c: &Common, base: Option<&Common>) {
     }
 }
 
-/// Attribute `a` takes its own properties over its definition's. Layer 0 takes the layer of
-/// block reference `e`. Return the effective and definition properties.
+/// Attribute `a` takes its own properties over its definition's. A layer 0 inherited from the
+/// definition takes the reference's layer; an explicit layer 0 stays. Return both properties.
 pub(super) fn attrib_common(e: &Entity, a: &Attrib, base: Option<&Common>) -> (Common, Common) {
     let base = base.cloned().unwrap_or_default();
     let mut c = a.props.over(&base);
-    if c.layer == "0" {
+    if a.props.layer.is_none() && c.layer == "0" {
         c.layer.clone_from(&e.common.layer);
     }
     (c, base)

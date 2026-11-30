@@ -216,20 +216,34 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
             w.s(0, "SPLINE");
             common(w, e, owner, paper, "AcDbSpline");
             let flags = 8 | i64::from(s.closed) | if s.is_periodic() { 2 } else { 0 } | if s.weights.is_empty() { 0 } else { 4 };
+            // AutoCAD 2024 rebuilds a spline with fit data from its fit points and end tangents,
+            // whatever its flags say. A closed one starts at its first fit point, has it again at
+            // the end and its tangent where it closes at both ends: without the point AutoCAD
+            // opens it, and without the tangents its ends are free. A closed spline without a
+            // stored tangent (periodic knots, a fit tolerance, a kink where it closes) gives the
+            // curve's own. The reader drops one closing point, so it goes after a list that ends
+            // with the first point already (a kink where it closes) too; only three points ending
+            // so, which the reader keeps as they are, go without it.
+            let ends_at_first = s.fit.first().zip(s.fit.last()).is_some_and(|(a, b)| a.near(*b, 1e-12));
+            let closing = s.closed && s.fit.len() > 2 && !(s.fit.len() == 3 && ends_at_first);
             w.i(70, flags);
             w.i(71, s.degree as i64);
             w.i(72, s.knots.len() as i64);
             w.i(73, s.control.len() as i64);
-            w.i(74, s.fit.len() as i64);
+            w.i(74, (s.fit.len() + usize::from(closing)) as i64);
             w.f(42, 1e-10);
             w.f(43, 1e-10);
             // Fit data: tolerance and end tangents (the knot parametrisation is implied by the knots).
             if !s.fit.is_empty() {
                 w.f(44, s.fit_opts.tolerance);
-                if let Some(t) = s.fit_opts.start_tangent {
+                let (lo, hi) = s.domain();
+                let seam = |t: f64| Some(s.unit_tangent(t)).filter(|d| *d != Vec2::ZERO);
+                let (t0, t1) = (s.fit_opts.start_tangent, s.fit_opts.end_tangent);
+                let (t0, t1) = if s.closed { (t0.or_else(|| seam(lo)), t1.or_else(|| seam(hi))) } else { (t0, t1) };
+                if let Some(t) = t0 {
                     w.p(12, t.to3(0.0));
                 }
-                if let Some(t) = s.fit_opts.end_tangent {
+                if let Some(t) = t1 {
                     w.p(13, t.to3(0.0));
                 }
             }
@@ -242,7 +256,7 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
                     w.f(41, *wt);
                 }
             }
-            for f in &s.fit {
+            for f in s.fit.iter().chain(s.fit.first().filter(|_| closing)) {
                 w.p(11, f.to3(0.0));
             }
         }
@@ -556,7 +570,7 @@ fn write_table_entity(w: &mut W, _d: &Drawing, e: &Entity, owner: &str, paper: b
                     w.i(93, 4);
                     w.i(90, 4);
                 }
-                let chars: Vec<char> = cell.filter(|_| !cx.modern_table_values || !covered).map(|x| x.text.chars().collect()).unwrap_or_default();
+                let chars: Vec<char> = cell.map(|x| x.text.chars().collect()).unwrap_or_default();
                 let chunks: Vec<String> = chars.chunks(250).map(|c| c.iter().collect()).collect();
                 let n = chunks.len();
                 for (i, ch) in chunks.iter().enumerate() {
@@ -598,6 +612,7 @@ fn write_annotations_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, pap
             common(w, e, owner, paper, "AcDbMLeader");
             let refs = crate::dxf_mleader::Refs {
                 style: cx.mleader_style(&m.style),
+                style_def: cx.mleader_style_def(d, &m.style),
                 text_style: m.text.as_ref().and_then(|t| cx.style(&t.style)),
                 block: m.block.as_ref().and_then(|b| cx.block_records.get(&b.block.to_ascii_uppercase()).cloned()),
             };
@@ -660,7 +675,11 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         w.i(71, i64::from(h.associative));
         w.i(91, h.loops.len() as i64);
         for l in &h.loops {
-            w.i(92, 2 | i64::from(l.outer) | (l.boundary_flags.unwrap_or(0) & (4 | 8 | 16)));
+            // Polyline (2), External (1) from `outer`, and Textbox (8) and Outermost (16) as read.
+            // Not Derived (4): a derived path needs the hatch's pixel size (group 47) before its
+            // seed points, and a hatch does not keep one. As reported in #3664, AutoCAD refuses a
+            // file with the bit and no size, and draws pattern fills solid with a stand-in size.
+            w.i(92, 2 | i64::from(l.outer) | (l.boundary_flags.unwrap_or(0) & (8 | 16)));
             let has_bulge = l.vertices.iter().any(|v| v.bulge != 0.0);
             w.i(72, i64::from(has_bulge));
             w.i(73, 1);
