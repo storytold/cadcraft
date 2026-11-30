@@ -563,7 +563,7 @@ impl Tracker {
         // 2. A path crossing an object.
         if cfg.running(mode::INT | mode::APP) {
             let ix = crate::spatial::index(d, space);
-            let prims = super::gather_in(d, space, &ix, cursor, aperture, mode::NEA, frozen).map(|(_, p)| p).unwrap_or_default();
+            let prims = super::gather_in(d, space, &ix, cursor, aperture, mode::NEA, frozen, None).map(|(_, p)| p).unwrap_or_default();
             for prim in prims.iter().take(200) {
                 let extend = cfg.running(mode::APP) && super::extendable(prim);
                 for seg in super::prim_segments(prim) {
@@ -632,7 +632,7 @@ pub(crate) fn candidate_with_frozen(
         return None;
     }
     let ix = crate::spatial::index(d, space);
-    let prims = super::gather_in(d, space, &ix, cursor, aperture, mode::NEA, frozen).map(|(_, p)| p).unwrap_or_default();
+    let prims = super::gather_in(d, space, &ix, cursor, aperture, mode::NEA, frozen, None).map(|(_, p)| p).unwrap_or_default();
     candidate_from_prims(cursor, hit, aperture, cfg, base, &prims)
 }
 
