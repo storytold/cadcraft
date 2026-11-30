@@ -62,6 +62,9 @@ pub use prompt::{Accept, AttribAsk, AttribEntry, DisplayOnly, Drag, EditorKind, 
 /// The most selected objects [`Session::selection_anno_others`] shows at their other scales (as
 /// grips, a big selection is drawn without them).
 pub const MAX_ANNO_OTHERS: usize = 200;
+/// The most faded representations [`Session::selection_anno_others`] makes for a whole selection
+/// (each selected object can support many scales).
+pub const MAX_ANNO_FADED: usize = 1000;
 
 mod doc_state;
 mod error;

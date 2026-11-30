@@ -106,8 +106,34 @@ fn hostile_scales_give_bounded_representations() {
         e.common.anno_scales.push(AnnoScale::new(&format!("dup{i}"), 1.0, 10.0));
     }
     for view in [1.0, 10.0, f64::NAN, -1.0, 0.0, f64::INFINITY] {
-        let others = cadcraft_engine::doc::anno_others(&e, view, true);
+        let others = cadcraft_engine::doc::anno_others(&e, view, true, &mut usize::MAX.clone());
         assert!(others.len() <= 2, "{view}: {}", others.len());
     }
-    assert!(cadcraft_engine::doc::anno_others(&e, 3.0, false).is_empty(), "not shown in that view");
+    assert!(cadcraft_engine::doc::anno_others(&e, 3.0, false, &mut usize::MAX.clone()).is_empty(), "not shown in that view");
+}
+
+#[test]
+fn a_selection_shares_one_budget_of_faded_representations() {
+    let (mut s, h, _) = moved_at_one_to_ten();
+    // An object supporting many distinct scales: each gives a representation.
+    let mut e = entity(&s, h);
+    for i in 2..300 {
+        e.common.anno_scales.push(AnnoScale::new(&format!("1:{i}"), 1.0, f64::from(i)));
+    }
+    let many = cadcraft_engine::doc::anno_others(&e, 1.0, true, &mut usize::MAX.clone()).len();
+    assert!(many > 200, "{many}");
+    // A small budget stops it, used up, and the next object gets none.
+    let mut budget = 5;
+    assert_eq!(cadcraft_engine::doc::anno_others(&e, 1.0, true, &mut budget).len(), 5);
+    assert_eq!(budget, 0);
+    assert!(cadcraft_engine::doc::anno_others(&e, 1.0, true, &mut budget).is_empty());
+    // Ten such objects selected: the selection's representations stay within the shared budget,
+    // fewer than the objects would make one by one.
+    let mut hs = Vec::new();
+    for _ in 0..10 {
+        hs.push(s.doc_mut().unwrap().add(&cadcraft_engine::doc::Space::Model, e.common.clone(), e.kind.clone()).unwrap());
+    }
+    s.set_selection(hs.clone());
+    let shown = s.selection_anno_others().len();
+    assert!(shown <= cadcraft_engine::MAX_ANNO_FADED && shown < many * hs.len(), "{shown}");
 }

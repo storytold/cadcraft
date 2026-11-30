@@ -645,7 +645,8 @@ impl Session {
     /// (SELECTIONANNODISPLAY): each at that scale's size and position, as
     /// [`cadcraft_doc::anno_others`] gives them. In model space the current scale is CANNOSCALE;
     /// inside an active viewport it is the viewport's scale. Empty with SELECTIONANNODISPLAY 0. At
-    /// most [`MAX_ANNO_OTHERS`] selected objects are looked at.
+    /// most [`MAX_ANNO_OTHERS`] selected objects are looked at, and at most [`MAX_ANNO_FADED`]
+    /// representations made for all of them together.
     pub fn selection_anno_others(&self) -> Vec<Entity> {
         let Ok(st) = self.state() else { return Vec::new() };
         if !self.settings.selectionannodisplay {
@@ -654,16 +655,20 @@ impl Session {
         let d = &st.doc;
         let vp_scale = st.anno_view();
         let mut out = Vec::new();
+        let mut budget = crate::MAX_ANNO_FADED;
         for h in st.selection.iter().take(crate::MAX_ANNO_OTHERS) {
+            if budget == 0 {
+                break;
+            }
             match vp_scale {
                 Some(f) => {
                     if let Some(e) = d.model.get(*h) {
-                        out.extend(cadcraft_doc::anno_others(e, f, d.anno_all_visible()));
+                        out.extend(cadcraft_doc::anno_others(e, f, d.anno_all_visible(), &mut budget));
                     }
                 }
                 None => {
                     if let Some(e) = d.entity(*h) {
-                        out.extend(d.anno_others(e));
+                        out.extend(d.anno_others(e, &mut budget));
                     }
                 }
             }
