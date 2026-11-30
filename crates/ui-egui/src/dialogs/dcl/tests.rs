@@ -163,6 +163,24 @@ tall_form : dialog {
   }
   ok_cancel;
 }
+list_no_accept : dialog {
+  label = "List no accept";
+  : list_box { key = "rows"; list = "Panel\nBeam"; value = "0"; }
+  ok_cancel;
+}
+list_accept : dialog {
+  label = "List accept";
+  : list_box { key = "rows"; list = "Panel\nBeam"; value = "0"; allow_accept = true; }
+  ok_cancel;
+}
+focus_buttons : dialog {
+  label = "Focus buttons";
+  : row {
+    : button { key = "first"; label = "First"; }
+    : button { key = "second"; label = "Second"; }
+  }
+  ok_only;
+}
 ampersands : dialog {
   label = "&Form";
   : button { key = "next"; label = "&Next"; }
@@ -350,6 +368,15 @@ fn element(h: &mut Harness<'static, CadApp>, label: &str, role: &str) -> serde_j
         Outcome::Done(value) => value["result"].as_array().and_then(|items| items.first().cloned()).unwrap_or(json!({})),
         Outcome::Screenshot { .. } => json!({}),
     }
+}
+
+fn contained(h: &mut Harness<'static, CadApp>, label: &str, role: &str) -> bool {
+    let e = element(h, label, role);
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(e["rect"][0].as_f64().unwrap_or(f64::NAN) as f32, e["rect"][1].as_f64().unwrap_or(f64::NAN) as f32),
+        vec2(e["rect"][2].as_f64().unwrap_or(f64::NAN) as f32, e["rect"][3].as_f64().unwrap_or(f64::NAN) as f32),
+    );
+    h.ctx.content_rect().contains_rect(rect)
 }
 
 fn outline(controls: &[DialogControl], out: &mut Vec<String>) {
@@ -2374,6 +2401,7 @@ fn native_dialog_wide_form_shows_both_columns_at_the_window_size() {
     ] {
         let e = element(&mut h, label, role);
         assert_eq!(e["visible"], true, "{label}: {e}");
+        assert!(contained(&mut h, label, role), "{label} is fully inside the window: {e}");
     }
 }
 
@@ -2385,6 +2413,7 @@ fn native_dialog_tall_form_shows_its_last_row_and_buttons() {
     for (label, role) in [("Row 18", "button"), ("OK", "button"), ("Cancel", "button")] {
         let e = element(&mut h, label, role);
         assert_eq!(e["visible"], true, "{label}: {e}");
+        assert!(contained(&mut h, label, role), "{label} is fully inside the window: {e}");
     }
 }
 
@@ -2414,6 +2443,7 @@ fn native_dialog_form_taller_than_the_window_still_scrolls_to_its_buttons() {
     });
     h.run_steps(8);
     assert_eq!(element(&mut h, "OK", "button")["visible"], true, "scrolling reaches the exit buttons");
+    assert!(contained(&mut h, "OK", "button"), "the exit button is fully inside the window");
 }
 
 #[test]
@@ -2440,4 +2470,69 @@ fn native_dialog_labels_hide_the_shortcut_marker() {
     ] {
         h.get(by().role(role).label(label));
     }
+}
+
+#[test]
+fn native_dialog_enter_on_a_focused_list_row_selects_it_without_accept() {
+    let (_scratch, mut h) = start(
+        r#"(new_dialog "list_no_accept" id)
+           (setq row_runs 0 ok_runs 0)
+           (action_tile "rows" "(setq row_runs (1+ row_runs)) (setq seen (strcat (itoa $reason) \":\" $value))")
+           (action_tile "accept" "(setq ok_runs (1+ ok_runs))")
+           (setq st (start_dialog))"#,
+    );
+    h.get_by_label("Beam").focus();
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(tile_value(&h, "rows"), "1", "the focused row is selected");
+    assert_eq!(lisp(h.state(), "ROW_RUNS"), "1");
+    assert_eq!(lisp(h.state(), "SEEN"), "\"1:1\"");
+    assert_eq!(lisp(h.state(), "OK_RUNS"), "0", "a list without allow_accept presses no default");
+    assert!(h.state().session.dialog_active());
+}
+
+#[test]
+fn native_dialog_enter_on_a_focused_list_row_selects_it_then_accepts() {
+    let (_scratch, mut h) = start(
+        r#"(new_dialog "list_accept" id)
+           (setq row_runs 0 ok_runs 0)
+           (action_tile "rows" "(setq row_runs (1+ row_runs)) (setq seen (strcat (itoa $reason) \":\" $value))")
+           (action_tile "accept" "(setq ok_runs (1+ ok_runs))")
+           (setq st (start_dialog))"#,
+    );
+    h.get_by_label("Beam").focus();
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(tile_value(&h, "rows"), "1");
+    assert_eq!(lisp(h.state(), "ROW_RUNS"), "1");
+    assert_eq!(lisp(h.state(), "SEEN"), "\"1:1\"");
+    assert_eq!(lisp(h.state(), "OK_RUNS"), "1", "allow_accept presses the default once");
+    assert!(h.state().session.dialog_active());
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+}
+
+#[test]
+fn native_dialog_enter_uses_the_button_arrow_focus_moved_to() {
+    let (_scratch, mut h) = start(
+        r#"(new_dialog "focus_buttons" id)
+           (setq first_runs 0 second_runs 0)
+           (action_tile "first" "(setq first_runs (1+ first_runs))")
+           (action_tile "second" "(setq second_runs (1+ second_runs))")
+           (setq st (start_dialog))"#,
+    );
+    h.get_by_label("First").focus();
+    h.run_steps(1);
+    let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    // One raw press per frame: no release frame lets the saved focus catch up with the arrow move.
+    h.input_mut().events.push(key(egui::Key::ArrowRight));
+    h.step();
+    h.input_mut().events.push(key(egui::Key::Enter));
+    h.step();
+    h.run_steps(1);
+    assert_eq!(lisp(h.state(), "SECOND_RUNS"), "1", "Enter presses the button focus moved to");
+    assert_eq!(lisp(h.state(), "FIRST_RUNS"), "0");
+    assert!(h.state().session.dialog_active());
 }

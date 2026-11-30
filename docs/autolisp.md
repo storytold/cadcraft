@@ -85,14 +85,24 @@ parent stop it taking input.
 
 The form's default button is the tile with `is_default = true`; without one, it is the standard OK
 button (`ok_button`, including the OK inside `ok_only` and the `ok_cancel` family). Enter presses a
-focused button, and otherwise presses the default button. In an `edit_box` Enter commits the field;
-with `allow_accept = true` it then presses the default button. A `list_box`, `popup_list` or
-`image_button` with `allow_accept = true` does the same, and a double-click on a list box or image
-button commits it and presses the default button. If the form has no default button, or it is
-disabled, Enter does nothing. Escape presses the tile with `is_cancel = true`, otherwise the
+focused button, and otherwise presses the default button. Enter on a focused list row selects that
+row as a click does, with the same multi-select handling; with `allow_accept = true` it then
+presses the default button. In an `edit_box` Enter commits the field; with `allow_accept = true` it
+then presses the default button. A `popup_list` or `image_button` with `allow_accept = true` does
+the same, and a double-click on a list box or image button commits it and presses the default
+button. If the form has no default button, or it is disabled, Enter does nothing. Escape presses
+the tile with `is_cancel = true`, otherwise the
 standard cancel button (including the Cancel inside `ok_cancel`), otherwise `ok_only`'s OK; without
 a cancel button, or with it disabled, Escape stops the routine as before. An open drop-down takes
 its own Enter and Escape first.
+
+A label's `&` marks a keyboard shortcut letter and is not shown: `&Next` shows `Next`, and `&&`
+shows one `&`. A lone or trailing `&` before a space stays as written. The stored tile value that
+Lisp reads or writes keeps the marker.
+
+A form sizes to its content, up to the main window less a small margin, and scrolls inside when
+the content is bigger. The title bar and frame stay inside the main window, so every control,
+including a tall form's exit buttons after scrolling, remains reachable.
 
 A DCL file may end with a DOS end byte (`0x1A`) followed only by spaces, tabs, line ends, NULs or
 more end bytes, in an included file too. A backslash before a character that is not one of the
