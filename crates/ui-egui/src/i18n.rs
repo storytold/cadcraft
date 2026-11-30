@@ -277,7 +277,7 @@ pub static LANGUAGES: [Language; 22] = [
     // Chinese has no grammatical plural: both `@plural` forms read the same. Its glyphs come from
     // an installed CJK font (`theme::cjk_font`); without one the interface stays English.
     Language { code: "zh", name: "简体中文", source: include_str!("i18n/zh.tsv"), plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
-    Language { code: "zh-TW", name: "繁體中文", source: "", plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
+    Language { code: "zh-TW", name: "繁體中文", source: include_str!("i18n/zh_tw.tsv"), plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
     // Italian integer plurals (CLDR `it`) follow the English rule: one (1), other.
     Language { code: "it", name: "Italiano", source: include_str!("i18n/it.tsv"), plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
     // Korean has one integer plural form and needs a Hangul-capable interface font.
