@@ -186,6 +186,14 @@ pub fn has_selection(s: &Session) -> std::result::Result<(), String> {
 // instructions here at startup, before or after the catalog was first read. Its commands then go
 // through the same paths as built-in ones: the command line, `engine.execute`, the control
 // channel, scripts, the CLI and MCP.
+//
+// Scope and trust: these registries are for add-ons compiled into the host app. The host decides
+// what to register and calls these functions itself, at startup. Nothing a drawing, a script, the
+// command line or an MCP client sends can register a command, tool or instructions. A registered
+// command or tool runs with the rights of built-in code, and deciding who may run what stays the
+// host's job: a registered command goes through the same paths and policy as a built-in one.
+// Installable extensions (user-installed packages, WASM, LISP) are a separate design, and should
+// not register code the host has not vetted through these functions.
 
 /// Add commands to the catalog. An id the catalog already has (built in, or registered before)
 /// is refused and returned, so an add-on can never replace a built-in command. So is an id with

@@ -90,6 +90,10 @@ fn after_command_registry() -> &'static std::sync::RwLock<Vec<AfterCommand>> {
 /// passes (groups, constraints, associativity), so its edits land in the command's own undo
 /// step. An add-on keeps what it derives from the drawing up to date this way (results it
 /// recalculates when an entity it depends on changes).
+///
+/// For add-ons compiled into the host app: the host registers its passes itself, at startup, and
+/// nothing a drawing, a script or an MCP client sends can add one. A pass runs with the rights of
+/// built-in code. Installable extensions are a separate design and should not register here.
 pub fn register_after_command(pass: AfterCommand) {
     let mut r = after_command_registry().write().unwrap_or_else(std::sync::PoisonError::into_inner);
     if !r.iter().any(|p| std::ptr::fn_addr_eq(*p, pass)) {

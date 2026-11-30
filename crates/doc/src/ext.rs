@@ -4,6 +4,11 @@
 //!
 //! Persistence: a value that returns JSON from [`ExtData::to_json`] is written to the file by the
 //! io crate under its key and read back through the loader registered with [`register_loader`].
+//!
+//! Scope and trust: loaders are registered by the host app, at startup, for add-ons compiled into
+//! it. Opening a file supplies data only: a stored value is JSON handed to the loader registered
+//! for its exact key, and a value whose key has no loader is skipped, so a file can never choose
+//! which code runs. Installable extensions are a separate design and should not register here.
 
 use std::any::Any;
 use std::collections::BTreeMap;
