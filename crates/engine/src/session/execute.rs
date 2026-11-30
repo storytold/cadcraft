@@ -104,10 +104,17 @@ impl Session {
     /// Take the last step back. Inside a LISP routine, the routine's last command first; past
     /// those, the drawing's step before the routine, which then starts from there.
     pub fn undo(&mut self) -> Result<Option<String>> {
+        // A REFCLOSE Save that wrote an xref's file stops U inside a routine as it does outside.
+        if let Some(why) = self.lisp_undo_barrier() {
+            return Err(EngineError::Other(why));
+        }
         if let Some(label) = self.lisp_take_back(false) {
             return Ok(Some(label));
         }
         let st = self.state_mut()?;
+        if let Some(why) = st.undo.last().and_then(|snap| cmd::blocks::refedit::undo_barrier(&st.doc, &snap.doc)) {
+            return Err(EngineError::Other(why));
+        }
         let Some(snap) = st.undo.pop() else { return Ok(None) };
         let cur = st.swap_in(snap);
         let label = cur.label.clone();
