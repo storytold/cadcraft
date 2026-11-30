@@ -45,6 +45,7 @@ mod hatch_pattern_def;
 mod helix_roundtrip;
 mod large_radial_dimension;
 mod layer_states_acad;
+mod layout_flags;
 mod layout_limits_roundtrip;
 mod layout_paper_units;
 mod layout_plot_flags;
@@ -111,5 +112,6 @@ mod view_target;
 mod viewport_clip_roundtrip;
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 mod visualstyle_dwg;
+mod vport_circle_sides;
 mod xclip_roundtrip;
 mod xref_roundtrip;

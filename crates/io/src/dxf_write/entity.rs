@@ -557,7 +557,7 @@ fn write_table_entity(w: &mut W, _d: &Drawing, e: &Entity, owner: &str, paper: b
                     w.i(93, 4);
                     w.i(90, 4);
                 }
-                let chars: Vec<char> = cell.filter(|_| !cx.modern_table_values || !covered).map(|x| x.text.chars().collect()).unwrap_or_default();
+                let chars: Vec<char> = cell.map(|x| x.text.chars().collect()).unwrap_or_default();
                 let chunks: Vec<String> = chars.chunks(250).map(|c| c.iter().collect()).collect();
                 let n = chunks.len();
                 for (i, ch) in chunks.iter().enumerate() {
@@ -662,7 +662,11 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         w.i(71, i64::from(h.associative));
         w.i(91, h.loops.len() as i64);
         for l in &h.loops {
-            w.i(92, 2 | i64::from(l.outer) | (l.boundary_flags.unwrap_or(0) & (4 | 8 | 16)));
+            // Polyline (2), External (1) from `outer`, and Textbox (8) and Outermost (16) as read.
+            // Not Derived (4): a derived path needs the hatch's pixel size (group 47) before its
+            // seed points, and a hatch does not keep one. As reported in #3664, AutoCAD refuses a
+            // file with the bit and no size, and draws pattern fills solid with a stand-in size.
+            w.i(92, 2 | i64::from(l.outer) | (l.boundary_flags.unwrap_or(0) & (8 | 16)));
             let has_bulge = l.vertices.iter().any(|v| v.bulge != 0.0);
             w.i(72, i64::from(has_bulge));
             w.i(73, 1);
