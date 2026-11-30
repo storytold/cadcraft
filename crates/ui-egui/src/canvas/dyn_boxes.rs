@@ -80,22 +80,26 @@ fn options_hint(p: &egui::Painter, r: Rect) {
     p.add(Shape::convex_polygon(vec![pos2(c.x - 4.0, c.y - 2.5), pos2(c.x + 4.0, c.y - 2.5), pos2(c.x, c.y + 2.5)], t.text_dim, Stroke::NONE));
 }
 
-/// The options menu under the tooltip `r` (DYNPROMPT): one row per keyword, the highlighted one
-/// marked; the rows are kept for clicks. A list taller than the room down to the bottom of the
-/// canvas shows the rows that fit, with a scroll bar; the wheel scrolls it while the pointer is on
-/// the menu (the canvas does not zoom then), and the arrow keys keep the highlight in view.
+/// The options menu under the tooltip `r` (DYNPROMPT), or over it when there is more room above:
+/// one row per keyword, the highlighted one marked; the rows are kept for clicks. A list taller
+/// than that room shows the rows that fit inside the drawing area, with a scroll bar; the wheel
+/// scrolls it while the pointer is on the menu (the canvas does not zoom then), and the arrow keys
+/// keep the highlight in view. The whole menu is kept too, keyword-less, so a click on its scroll
+/// bar or border neither closes it nor reaches the drawing.
 fn options_menu(app: &mut CadApp, p: &egui::Painter, r: Rect, hover: Pos2) {
     let Some(mut menu) = app.cmd.options.clone() else { return };
     let t = Tokens::get();
     let font = crate::theme::small();
     let rows: Vec<_> = menu.keywords.iter().map(|k| p.layout_no_wrap(k.clone(), font.clone(), t.text)).collect();
     let row_h = rows.iter().map(|g| g.size().y).fold(12.0, f32::max) + 6.0;
-    let top = r.bottom() + 2.0;
-    // Rows that fit between the tooltip and the bottom of the drawing area, above the command
-    // line (always a few).
-    let bottom = app.canvas.rect.map_or(p.clip_rect().bottom(), |c| c.bottom().min(p.clip_rect().bottom()));
-    let room = bottom - top - 8.0;
-    let fit = ((room - 4.0) / row_h).floor().max(3.0) as usize;
+    // The drawing area, above the command line: the menu stays inside it.
+    let clip = p.clip_rect();
+    let area = app.canvas.rect.map_or(clip, |c| c.intersect(clip));
+    let rows_in = |room: f32| ((room - 4.0 - MENU_MARGIN) / row_h).floor().max(0.0) as usize;
+    let (below, above) = (rows_in(area.bottom() - r.bottom() - 2.0), rows_in(r.top() - 2.0 - area.top()));
+    // Below the tooltip when the list fits there or there is no more room above; at least one row.
+    let up = below < menu.keywords.len() && above > below;
+    let fit = (if up { above } else { below }).max(1);
     let first_draw = menu.fit == menu.keywords.len() && fit < menu.keywords.len();
     menu.set_fit(fit);
     if first_draw {
@@ -104,6 +108,9 @@ fn options_menu(app: &mut CadApp, p: &egui::Painter, r: Rect, hover: Pos2) {
     let bar = if menu.scrolls() { SCROLL_BAR_W } else { 0.0 };
     let w = rows.iter().map(|g| g.size().x).fold(60.0, f32::max) + 28.0 + bar;
     let h = row_h * menu.fit as f32 + 4.0;
+    let top = if up { r.top() - 2.0 - h } else { r.bottom() + 2.0 };
+    // A drawing area too short even for one row: keep the menu's bottom on show.
+    let top = top.min(area.bottom() - h).max(area.top().min(area.bottom() - h));
     let m = Rect::from_min_size(pos2(r.left(), top), vec2(w, h));
     // The wheel over the menu scrolls it, a row per notch (or per row height of smooth scrolling).
     if menu.scrolls() && m.contains(hover) {
@@ -139,14 +146,17 @@ fn options_menu(app: &mut CadApp, p: &egui::Painter, r: Rect, hover: Pos2) {
         let thumb_y = track.top() + (track.height() - thumb_h) * menu.first as f32 / (n - menu.fit as f32).max(1.0);
         p.rect_filled(track, 2.0, t.cmd_border);
         p.rect_filled(Rect::from_min_size(pos2(track.left(), thumb_y), vec2(track.width(), thumb_h)), 2.0, t.text_dim);
-        // The whole menu catches the pointer, bar included, so the wheel and clicks there stay off the drawing.
-        app.cmd.option_rows.push((Rect::from_min_max(track.left_top(), track.right_bottom()), String::new()));
     }
+    // The whole menu catches the pointer, bar and border included, so the wheel and clicks there
+    // stay off the drawing; it has no keyword, so a click there picks none.
+    app.cmd.option_rows.push((m, String::new()));
     app.cmd.options = Some(menu);
 }
 
 /// Room for the options menu's scroll bar.
 const SCROLL_BAR_W: f32 = 8.0;
+/// Room the options menu leaves between itself and the edge of the drawing area.
+const MENU_MARGIN: f32 = 8.0;
 
 /// The tooltip background, matching the command line bar; returns its rectangle.
 fn tooltip_frame(p: &egui::Painter, at: Pos2, size: egui::Vec2) -> Rect {

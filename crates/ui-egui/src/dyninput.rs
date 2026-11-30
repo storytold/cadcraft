@@ -493,6 +493,51 @@ mod tests {
         assert!(app.cmd.options.is_none());
     }
 
+    /// A long menu opened near the bottom of the drawing area stays inside it, the highlighted row
+    /// on show wherever the arrows take it, and a click on its scroll bar keeps it open and places
+    /// no point.
+    #[test]
+    fn a_long_menu_opened_near_the_bottom_stays_in_the_drawing_area() {
+        let mut app = crate::CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let ctx = egui::Context::default();
+        run_frame(&mut app, &ctx, Vec::new());
+        let area = app.canvas.rect.expect("the canvas is laid out");
+        let kws: Vec<String> = (0..40).map(|i| format!("K{i:02}")).collect();
+        app.cmdline(&format!("(defun c:many () (initget \"{}\") (getkword \"Pick [{}]: \"))", kws.join(" "), kws.join("/")));
+        app.cmdline("many");
+        // Left of the floating command line, which takes the pointer at the bottom centre.
+        let near_bottom = vec![egui::Event::PointerMoved(egui::pos2(area.left() + area.width() * 0.15, area.bottom() - 30.0))];
+        run_frame(&mut app, &ctx, near_bottom.clone());
+        assert!(app.canvas.cursor.is_some(), "the pointer is on the drawing");
+        run_frame(&mut app, &ctx, key(egui::Key::ArrowDown));
+        run_frame(&mut app, &ctx, near_bottom.clone());
+        let in_area = |app: &crate::CadApp| {
+            let menu = app.cmd.option_rows.iter().find(|(_, k)| k.is_empty()).map(|(r, _)| *r).expect("the menu is drawn");
+            assert!(area.contains_rect(menu), "menu {menu:?} outside the drawing area {area:?}");
+            let m = app.cmd.options.clone().expect("the menu is open");
+            let current = m.current().unwrap().to_string();
+            let row = app.cmd.option_rows.iter().find(|(_, k)| *k == current).map(|(r, _)| *r);
+            assert!(row.is_some_and(|r| area.contains_rect(r)), "{current} is not on show: {row:?}");
+            (m, menu)
+        };
+        let (m, _) = in_area(&app);
+        assert!(m.scrolls() && m.fit >= 3, "fit {}", m.fit);
+        // Up wraps to the last keyword, and the window follows it.
+        run_frame(&mut app, &ctx, key(egui::Key::ArrowUp));
+        run_frame(&mut app, &ctx, near_bottom.clone());
+        let (m, menu) = in_area(&app);
+        assert_eq!(m.current(), Some("K39"));
+        // A click on the scroll bar: still open, nothing picked, no point placed.
+        let at = egui::pos2(menu.right() - 4.0, menu.center().y);
+        let click = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        run_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+        run_frame(&mut app, &ctx, vec![click(true)]);
+        run_frame(&mut app, &ctx, vec![click(false)]);
+        assert!(app.cmd.options.is_some(), "the menu stays open");
+        assert!(app.session.current_prompt().is_some_and(|p| p.message.starts_with("Pick")), "no keyword was sent");
+        assert!(app.session.doc().unwrap().model.iter().next().is_none());
+    }
+
     #[test]
     fn empty_text_is_an_empty_entry() {
         let f = second_point(Vec2::ZERO);

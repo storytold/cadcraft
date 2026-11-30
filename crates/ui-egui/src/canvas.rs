@@ -852,7 +852,8 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
 
     let (raw_world, dyn_frame) = update_canvas_cursor(app, ui, &xf, inside, hover_pos);
 
-    // A click on the Dynamic Input options menu picks the keyword; elsewhere it closes the menu.
+    // A click on a row of the Dynamic Input options menu picks its keyword; one on the rest of the
+    // menu (the scroll bar, the border) does nothing; elsewhere it closes the menu.
     let mut picked = false;
     if pressed_primary && app.cmd.options.is_some() {
         match hover_pos.and_then(|h| app.cmd.option_at(h)) {
@@ -860,6 +861,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                 crate::cmdline::pick_option(app, k);
                 picked = true;
             }
+            None if hover_pos.is_some_and(|h| app.cmd.on_options_menu(h)) => picked = true,
             None => app.cmd.options = None,
         }
     }
