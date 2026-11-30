@@ -249,6 +249,9 @@ pub struct Services {
     pub no_file_system: bool,
     /// Pick a `.pgp` alias file, starting in the folder given (the last import's).
     pub pick_pgp: Option<Box<dyn Fn(Option<&str>) -> Option<String>>>,
+    /// Show a folder in the system's file manager, creating it first if needed. `None` where
+    /// there is no file manager to open (the web).
+    pub open_folder: Option<Box<dyn Fn(&str) -> Result<(), String>>>,
     /// The app binary's last step as the app leaves, run once at the end of its `on_exit`. On
     /// macOS every quit ends the process inside AppKit's terminate, after `on_exit`, so code
     /// after `eframe::run_native` never runs there (the Nightly session record is finished here).

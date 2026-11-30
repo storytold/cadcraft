@@ -1,9 +1,16 @@
 //! Plot styles: PLOTSTYLE (an object's or the current named plot style) and STYLESMANAGER (the
-//! plot style tables: list, view, create, edit, delete, load and save in our own file format).
+//! plot style tables: list, view, create, edit, rename, delete, load and save in our own file
+//! format).
 //!
-//! Tables the drawing keeps live in `Drawing::plot_style_tables` and are saved with it; they
-//! shadow built-in tables of the same name. Editing a built-in table stores an edited copy in
-//! the drawing.
+//! A table lives in the user's plot style folder ([`super::super::plotstyle_folder`]), which
+//! every drawing can use, or in the drawing (`Drawing::plot_style_tables`, saved with it). The
+//! drawing's table wins over a folder's of the same name, and both over a built-in one. A page
+//! setup (a layout's or Model's) or a plot that uses a folder table takes a copy of it into the
+//! drawing, which from then on plots with its copy whatever happens to the file. Editing a
+//! built-in table stores an edited copy in the drawing.
+//!
+//! Changes to the folder's files are written at once: UNDO takes back the drawing's copy, not the
+//! file.
 
 use cadcraft_doc::{Drawing, PlotStyle, PlotStyleKind, PlotStyleTable};
 use serde_json::{Value, json};
@@ -21,7 +28,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("stylesmanager", "Plot Style Manager...", run_stylesmanager)
             .menu(&["File", "Plot Styles..."])
             .params(
-                "{action?: list (default)|get|new|set|delete|load|save, name?: table (\"x.ctb\"/\"x.stb\"), kind?: colorDependent|named (new), from?: table to copy (new), description?, style?: {name, color?: \"#rrggbb\"|null, grayscale?, screening?: 0-100, linetype?: name|null, lineweight?: mm|null, end?, join?, fill?, description?} (set), removeStyle?: name (set, named tables), path? (load/save; save without one returns `text`), text? (load)}",
+                "{action?: list (default)|get|new|set|rename|delete|load|save|reload, name?: table (\"x.ctb\"/\"x.stb\"), where?: folder|drawing (new, load: default drawing; get, set, rename, delete: default the drawing's table, else the folder's), kind?: colorDependent|named (new), from?: table to copy (new), description?, style?: {name, color?: \"#rrggbb\"|null, grayscale?, screening?: 0-100, linetype?: name|null, lineweight?: mm|null, end?, join?, fill?, description?} (set), removeStyle?: name (set, named tables), to?: new name (rename), path? (load/save; save without one returns `text`), text? (load)} (folder tables are files in the settings folder's `plotstyles` folder; list reports it in `folder`)",
             ),
     ]
 }
@@ -93,16 +100,134 @@ fn run_plotstyle(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ---------- STYLESMANAGER ----------
 
+fn in_drawing(d: &Drawing, name: &str) -> bool {
+    d.plot_style_tables.iter().any(|x| x.name.eq_ignore_ascii_case(name.trim()))
+}
+
+fn in_folder(name: &str) -> bool {
+    cadcraft_doc::plot_style_folder_table(name).is_some()
+}
+
 fn table_summary(d: &Drawing, t: &PlotStyleTable) -> Value {
-    let in_drawing = d.plot_style_tables.iter().any(|x| x.name.eq_ignore_ascii_case(&t.name));
+    let drawing = in_drawing(d, &t.name);
+    let folder = in_folder(&t.name);
     json!({
         "name": t.name,
         "description": t.description,
         "kind": if t.is_color_dependent() { "colorDependent" } else { "named" },
         "styles": t.styles.len(),
-        "inDrawing": in_drawing,
-        "builtin": PlotStyleTable::builtin(&t.name).is_some() && !in_drawing,
+        "source": if drawing { "drawing" } else if folder { "folder" } else { "builtin" },
+        "inFolder": folder,
+        "inDrawing": drawing,
+        "builtin": PlotStyleTable::builtin(&t.name).is_some() && !drawing && !folder,
     })
+}
+
+/// Where a table goes or comes from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Where {
+    Folder,
+    Drawing,
+}
+
+fn where_param(cmd: &str, p: &Value) -> Result<Option<Where>> {
+    match str_param(p, "where").map(str::to_ascii_lowercase).as_deref() {
+        None => Ok(None),
+        Some("folder") => Ok(Some(Where::Folder)),
+        Some("drawing") => Ok(Some(Where::Drawing)),
+        Some(_) => Err(bad(cmd, "`where` must be folder or drawing")),
+    }
+}
+
+/// `name` with the ending a table of `t`'s kind needs (added when it has none).
+fn with_ending(cmd: &str, t: &PlotStyleTable, name: &str) -> Result<String> {
+    let ext = if t.is_color_dependent() { ".ctb" } else { ".stb" };
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(ext) {
+        return Ok(name.to_string());
+    }
+    if lower.ends_with(".ctb") || lower.ends_with(".stb") {
+        return Err(bad(cmd, format!("a {} table's name ends in {ext}", if ext == ".ctb" { "colour-dependent" } else { "named" })));
+    }
+    Ok(format!("{name}{ext}"))
+}
+
+/// Write `t` to the plot style folder.
+fn write_folder(cmd: &str, t: &PlotStyleTable) -> Result<()> {
+    super::super::plotstyle_folder::write(t).map_err(|e| bad(cmd, e))
+}
+
+/// Copy the folder's table `name` into `d` when `d` has no table of that name: a layout that
+/// chooses a folder table takes it into the drawing, and the drawing then plots with its copy
+/// whatever later happens to the file. A table the drawing already has is left as it is.
+/// Returns whether a copy was taken.
+pub(super) fn keep_folder_copy(d: &mut Drawing, name: &str) -> bool {
+    let name = name.trim();
+    if cadcraft_doc::no_plot_style_table(name) || in_drawing(d, name) {
+        return false;
+    }
+    match cadcraft_doc::plot_style_folder_table(name) {
+        Some(t) => {
+            store(d, t);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Remember `name` as Model's plot style table. Model keeps no other page settings here, so its
+/// page setup is the one the DXF writer gives it otherwise, with this table; `"None"` or an empty
+/// name clears it. A folder table is copied into the drawing. Returns whether anything changed.
+pub(crate) fn set_model_table(d: &mut Drawing, name: &str) -> bool {
+    let name: String = name.trim().chars().take(260).collect();
+    let name = if cadcraft_doc::no_plot_style_table(&name) { String::new() } else { name };
+    let current = d.model_page.as_ref().map(|p| p.plot_style_table.trim().to_string()).unwrap_or_default();
+    let changed = !current.eq_ignore_ascii_case(&name);
+    if changed {
+        d.model_page
+            .get_or_insert_with(|| cadcraft_doc::PageSetup { plot_area: "extents".into(), scale_to_fit: true, ..Default::default() })
+            .plot_style_table = name.clone();
+    }
+    keep_folder_copy(d, &name) || changed
+}
+
+/// Copy into `d` every folder table its page setups (each layout's and Model's) use that it
+/// doesn't have yet, so a saved drawing carries all its plot style tables (like the built-in
+/// ones, it then plots the same on a computer without the files). Returns whether anything was
+/// copied.
+pub(crate) fn keep_used_folder_copies(d: &mut Drawing) -> bool {
+    let used: Vec<String> = d.layouts.iter().map(|l| &l.page).chain(d.model_page.as_ref()).map(|page| page.plot_style_table.clone()).collect();
+    let mut copied = false;
+    for name in used {
+        copied |= keep_folder_copy(d, &name);
+    }
+    copied
+}
+
+/// Which table `name` an action works on: `where` when given, else the drawing's (the one its
+/// layouts plot with), else the folder's. `None` for a table in neither (a built-in one).
+fn place_of(cmd: &str, s: &Session, p: &Value, name: &str) -> Result<Option<Where>> {
+    Ok(match where_param(cmd, p)? {
+        Some(w) => Some(w),
+        None if in_drawing(s.doc()?, name) => Some(Where::Drawing),
+        None if in_folder(name) => Some(Where::Folder),
+        None => None,
+    })
+}
+
+/// Table `name` from `place`, or as the drawing sees it when `place` is `None`.
+fn table_at(cmd: &str, d: &Drawing, name: &str, place: Option<Where>) -> Result<PlotStyleTable> {
+    let found = match place {
+        Some(Where::Drawing) => d.plot_style_tables.iter().find(|t| t.name.eq_ignore_ascii_case(name.trim())).cloned(),
+        Some(Where::Folder) => cadcraft_doc::plot_style_folder_table(name.trim()),
+        None => cadcraft_doc::plot_style_table(d, name),
+    };
+    let here = match place {
+        Some(Where::Drawing) => " in the drawing",
+        Some(Where::Folder) => " in the plot style folder",
+        None => "",
+    };
+    found.ok_or_else(|| bad(cmd, format!("no plot style table `{name}`{here}")))
 }
 
 fn table_name(cmd: &str, p: &Value) -> Result<String> {
@@ -192,18 +317,30 @@ fn run_stylesmanager(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "stylesmanager";
     let action = str_param(p, "action").unwrap_or("list").to_ascii_lowercase();
     match action.as_str() {
-        "list" => {
+        "list" | "reload" => {
+            if action == "reload" {
+                super::super::plotstyle_folder::reload();
+                for st in &mut s.docs {
+                    st.revision += 1;
+                }
+            }
             let d = s.doc()?;
             let tables: Vec<Value> = cadcraft_doc::plot_style_table_names(d)
                 .iter()
                 .filter_map(|n| cadcraft_doc::plot_style_table(d, n))
                 .map(|t| table_summary(d, &t))
                 .collect();
-            Ok(json!({ "tables": tables }))
+            Ok(json!({
+                "tables": tables,
+                "folder": super::super::plotstyle_folder::location(),
+                "warnings": super::super::plotstyle_folder::warnings(),
+            }))
         }
         "get" => {
+            let name = table_name(cmd, p)?;
+            let place = where_param(cmd, p)?;
             let d = s.doc()?;
-            let t = find_table(cmd, d, &table_name(cmd, p)?)?;
+            let t = table_at(cmd, d, &name, place)?;
             let mut v = serde_json::to_value(&t).unwrap_or(Value::Null);
             if let (Some(o), Value::Object(sum)) = (v.as_object_mut(), table_summary(d, &t)) {
                 o.insert("inDrawing".into(), sum.get("inDrawing").cloned().unwrap_or(Value::Null));
@@ -226,15 +363,13 @@ fn run_stylesmanager(s: &mut Session, p: &Value) -> Result<Value> {
                     if named { PlotStyleTable::named("", "", Vec::new()) } else { PlotStyleTable::color_dependent("", "", |_| None) }
                 }
             };
-            let ext = if t.is_color_dependent() { ".ctb" } else { ".stb" };
-            let lower = name.to_ascii_lowercase();
-            if !lower.ends_with(ext) {
-                if lower.ends_with(".ctb") || lower.ends_with(".stb") {
-                    return Err(bad(cmd, format!("a {} table's name ends in {ext}", if ext == ".ctb" { "colour-dependent" } else { "named" })));
-                }
-                name.push_str(ext);
-            }
-            if d.plot_style_tables.iter().any(|x| x.name.eq_ignore_ascii_case(&name)) {
+            name = with_ending(cmd, &t, &name)?;
+            let place = where_param(cmd, p)?.unwrap_or(Where::Drawing);
+            let taken = match place {
+                Where::Folder => in_folder(&name),
+                Where::Drawing => in_drawing(d, &name),
+            };
+            if taken {
                 return Err(bad(cmd, format!("plot style table `{name}` already exists")));
             }
             t.name = name;
@@ -242,13 +377,19 @@ fn run_stylesmanager(s: &mut Session, p: &Value) -> Result<Value> {
                 t.description = desc.chars().take(255).collect();
             }
             let t = t.sanitized();
-            let out = table_summary(d, &t);
-            store(s.doc_mut()?, t);
-            Ok(out)
+            match place {
+                Where::Folder => {
+                    write_folder(cmd, &t)?;
+                    s.touch();
+                }
+                Where::Drawing => store(s.doc_mut()?, t.clone()),
+            }
+            Ok(table_summary(s.doc()?, &t))
         }
         "set" => {
             let name = table_name(cmd, p)?;
-            let mut t = find_table(cmd, s.doc()?, &name)?;
+            let place = place_of(cmd, s, p, &name)?;
+            let mut t = table_at(cmd, s.doc()?, &name, place)?;
             if let Some(desc) = str_param(p, "description") {
                 t.description = desc.chars().take(255).collect();
             }
@@ -306,19 +447,18 @@ fn run_stylesmanager(s: &mut Session, p: &Value) -> Result<Value> {
                     o.insert("removedStyle".into(), json!(r.trim()));
                 }
             }
-            store(s.doc_mut()?, t);
+            // The folder's file is written, and the drawings that keep a copy of it keep their copy;
+            // a built-in table edited keeps an edited copy in the drawing.
+            if place == Some(Where::Folder) {
+                write_folder(cmd, &t)?;
+                s.touch();
+            } else {
+                store(s.doc_mut()?, t);
+            }
             Ok(out)
         }
-        "delete" => {
-            let name = table_name(cmd, p)?;
-            let d = s.doc_mut()?;
-            let before = d.plot_style_tables.len();
-            d.plot_style_tables.retain(|t| !t.name.eq_ignore_ascii_case(&name));
-            if d.plot_style_tables.len() == before {
-                return Err(bad(cmd, format!("the drawing keeps no plot style table `{name}` (built-in tables can't be deleted)")));
-            }
-            Ok(json!({ "deleted": name }))
-        }
+        "rename" => run_rename(s, p, cmd),
+        "delete" => run_delete(s, p, cmd),
         "load" => {
             let text = match (str_param(p, "text"), str_param(p, "path")) {
                 (Some(t), _) => t.to_string(),
@@ -342,9 +482,15 @@ fn run_stylesmanager(s: &mut Session, p: &Value) -> Result<Value> {
             if t.name.is_empty() {
                 return Err(bad(cmd, "the table has no name: pass `name`"));
             }
-            let out = table_summary(s.doc()?, &t);
-            store(s.doc_mut()?, t);
-            Ok(out)
+            t.name = with_ending(cmd, &t, &t.name.clone())?;
+            match where_param(cmd, p)?.unwrap_or(Where::Drawing) {
+                Where::Folder => {
+                    write_folder(cmd, &t)?;
+                    s.touch();
+                }
+                Where::Drawing => store(s.doc_mut()?, t.clone()),
+            }
+            Ok(table_summary(s.doc()?, &t))
         }
         "save" => {
             let name = table_name(cmd, p)?;
@@ -364,6 +510,80 @@ fn run_stylesmanager(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
         }
-        other => Err(bad(cmd, format!("unknown action `{other}` (list, get, new, set, delete, load, save)"))),
+        other => Err(bad(cmd, format!("unknown action `{other}` (list, get, new, set, rename, delete, load, save, reload)"))),
     }
+}
+
+/// STYLESMANAGER rename: the folder's file, or the drawing's table and the layouts of this
+/// drawing that use it. Renaming the file leaves the drawings' copies as they are.
+fn run_rename(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
+    let name = table_name(cmd, p)?;
+    let to = str_param(p, "to").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "`to` (the new name) is required"))?;
+    let Some(place) = place_of(cmd, s, p, &name)? else {
+        return Err(bad(
+            cmd,
+            format!("no plot style table `{name}` in the folder or the drawing (built-in tables can't be renamed: copy one with `new` and `from`)"),
+        ));
+    };
+    let mut t = table_at(cmd, s.doc()?, &name, Some(place))?;
+    let old = t.name.clone();
+    let to = with_ending(cmd, &t, &to.chars().take(255).collect::<String>())?;
+    let same = to.eq_ignore_ascii_case(&old);
+    let taken = match place {
+        Where::Folder => in_folder(&to),
+        Where::Drawing => in_drawing(s.doc()?, &to),
+    };
+    if !same && taken {
+        return Err(bad(cmd, format!("plot style table `{to}` already exists")));
+    }
+    t.name = to.clone();
+    let mut layouts = 0usize;
+    match place {
+        Where::Folder => {
+            write_folder(cmd, &t)?;
+            if !same {
+                super::super::plotstyle_folder::delete(&old).map_err(|e| bad(cmd, e))?;
+            }
+            s.touch();
+        }
+        Where::Drawing => {
+            let d = s.doc_mut()?;
+            for x in d.plot_style_tables.iter_mut().filter(|x| x.name.eq_ignore_ascii_case(&old)) {
+                x.name = to.clone();
+            }
+            for l in d.layouts.iter_mut().filter(|l| l.page.plot_style_table.trim().eq_ignore_ascii_case(&old)) {
+                l.page.plot_style_table = to.clone();
+                layouts += 1;
+            }
+        }
+    }
+    Ok(json!({ "name": to, "renamed": old, "layouts": layouts, "where": if place == Where::Folder { "folder" } else { "drawing" } }))
+}
+
+/// STYLESMANAGER delete: the drawing's table or the folder's file.
+fn run_delete(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
+    let name = table_name(cmd, p)?;
+    let place = match where_param(cmd, p)? {
+        Some(w) => w,
+        None if in_drawing(s.doc()?, &name) => Where::Drawing,
+        None if in_folder(&name) => Where::Folder,
+        None => {
+            return Err(bad(cmd, format!("no plot style table `{name}` in the folder or the drawing (built-in tables can't be deleted)")));
+        }
+    };
+    match place {
+        Where::Folder => {
+            super::super::plotstyle_folder::delete(&name).map_err(|e| bad(cmd, e))?;
+            s.touch();
+        }
+        Where::Drawing => {
+            let d = s.doc_mut()?;
+            let before = d.plot_style_tables.len();
+            d.plot_style_tables.retain(|t| !t.name.eq_ignore_ascii_case(&name));
+            if d.plot_style_tables.len() == before {
+                return Err(bad(cmd, format!("the drawing keeps no plot style table `{name}` (built-in tables can't be deleted)")));
+            }
+        }
+    }
+    Ok(json!({ "deleted": name, "where": if place == Where::Folder { "folder" } else { "drawing" } }))
 }

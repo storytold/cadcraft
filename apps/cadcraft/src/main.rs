@@ -218,9 +218,23 @@ fn services() -> Services {
         pick_pgp: Some(Box::new(|dir: Option<&str>| {
             file_dialog(&Pick::Pgp(dir.unwrap_or_default().into())).pick_file().map(|p| p.to_string_lossy().to_string())
         })),
+        open_folder: Some(Box::new(open_folder)),
         // Set in `main` once the Nightly session record exists.
         at_exit: None,
     }
+}
+
+/// Show `dir` in the system's file manager (Finder, Explorer or the desktop's own), creating it
+/// first so a folder nothing was saved in yet still opens.
+fn open_folder(dir: &str) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{dir}: {e}"))?;
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(target_os = "windows")]
+    let program = "explorer";
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let program = "xdg-open";
+    std::process::Command::new(program).arg(dir).spawn().map(|_| ()).map_err(|e| format!("{program}: {e}"))
 }
 
 /// The file types `pick` offers: (label, extensions). Shared by the blocking dialogs and the

@@ -628,6 +628,14 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs) -> Result<(usi
     if s.doc()?.refedit.is_some() {
         return Err(bad(cmd, "A block reference is being edited in place: finish with REFCLOSE (Save or Discard) before saving."));
     }
+    // A saved drawing carries the folder's plot style tables its layouts use.
+    if is_drawing_file(path) {
+        let st = s.state_mut()?;
+        let mut d = st.drawing().clone();
+        if super::layout::keep_used_folder_copies(std::sync::Arc::make_mut(&mut d)) {
+            *st.drawing_arc_mut() = d;
+        }
+    }
     let (bytes, notes) = write_bytes(s, cmd, path, opts)?;
     let n = commit_save(s, path, &bytes, store)?;
     if is_drawing_file(path) {

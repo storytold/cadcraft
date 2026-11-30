@@ -923,10 +923,13 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
                 act("setvar", json!({ "name": "TEXTSIZE", "value": f }));
             }
         });
-        // The current layout's plot style table; named tables give the current plot style.
+        // The current layout's (or Model's) plot style table; named tables give the current plot style.
         let space = app.session.layout_space();
         let layout = space.layout().and_then(|n| d.layout(n).map(|l| (n.to_string(), l.page.plot_style_table.clone())));
-        let table = layout.as_ref().and_then(|(_, t)| cadcraft_doc::plot_style_table(d, t));
+        let table = match &layout {
+            Some((_, t)) => cadcraft_doc::plot_style_table(d, t),
+            None => d.model_page.as_ref().and_then(|m| cadcraft_doc::plot_style_table(d, &m.plot_style_table)),
+        };
         match table.as_ref().filter(|t| !t.is_color_dependent()) {
             Some(t) => prop_row(ui, "Plot style", |ui| {
                 let items = ["ByLayer", "ByBlock"].map(String::from).into_iter().chain(t.styles.iter().map(|s| s.name.clone()));
@@ -944,7 +947,14 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
                     act("pagesetup", json!({ "layout": name, "plotStyleTable": n }));
                 }
             }),
-            None => prop_row(ui, "Plot style table", |ui| unavailable(ui, "None")),
+            None => prop_row(ui, "Plot style table", |ui| {
+                let current = d.model_page.as_ref().map(|m| m.plot_style_table.trim().to_string()).unwrap_or_default();
+                let shown = if current.is_empty() { "None".to_string() } else { current };
+                let items = std::iter::once("None".to_string()).chain(cadcraft_doc::plot_style_table_names(d));
+                if let Some(n) = pick_menu(ui, &shown, items) {
+                    act("pagesetup", json!({ "layout": "Model", "plotStyleTable": n }));
+                }
+            }),
         }
         let attached = layout.as_ref().map(|(n, _)| n.clone()).unwrap_or_else(|| "Model".into());
         prop_row(ui, "Plot style attached to", |ui| read_only(ui, &attached));
