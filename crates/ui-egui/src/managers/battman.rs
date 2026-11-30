@@ -238,14 +238,13 @@ mod tests {
                 let _ = text_field(ui, id, value, label);
             });
         out.textures_delta.clear();
-        assert_eq!(ctx.data(|data| data.get_temp::<String>(id)).as_deref(), Some("oldnew"));
+        assert_eq!(crate::control::field_draft(&ctx, id).as_deref(), Some("oldnew"));
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
             ui.disable();
             let _ = text_field(ui, id, value, label);
         });
         out.textures_delta.clear();
-        assert_eq!(ctx.data(|data| data.get_temp::<String>(id)).as_deref(), Some("oldnew"), "the typed text is kept");
-        assert!(ctx.data(|data| data.get_temp::<bool>(id.with("pending_focus"))).unwrap_or(false));
+        assert_eq!(crate::control::field_draft(&ctx, id).as_deref(), Some("oldnew"), "the typed text is kept");
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
             assert_eq!(text_field(ui, id, value, label), None);
         });
@@ -255,5 +254,39 @@ mod tests {
         });
         out.textures_delta.clear();
         assert_eq!(ctx.memory(|memory| memory.focused()), Some(id.with("te")), "the kept field gets focus again");
+    }
+    #[test]
+    fn an_attribute_draft_belongs_to_its_drawing() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("drawing-attribute-edit");
+        let label = egui::Id::unique("drawing-attribute-label");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0));
+        crate::control::note_field_drawing(&ctx, 1);
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            ui.memory_mut(|memory| memory.request_focus(id.with("te")));
+            let _ = text_field(ui, id, "mine", label);
+        });
+        out.textures_delta.clear();
+        let mut out =
+            ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events: vec![egui::Event::Text(" typed".into())], ..Default::default() }, |ui| {
+                let _ = text_field(ui, id, "mine", label);
+            });
+        out.textures_delta.clear();
+        assert_eq!(crate::control::field_draft(&ctx, id).as_deref(), Some("mine typed"));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            ui.disable();
+            let _ = text_field(ui, id, "mine", label);
+        });
+        out.textures_delta.clear();
+        crate::control::note_field_drawing(&ctx, 2);
+        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("elsewhere")));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |_ui| {});
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            assert_eq!(text_field(ui, id, "other", label), None);
+            assert_ne!(ui.memory(|memory| memory.focused()), Some(id.with("te")));
+        });
+        out.textures_delta.clear();
+        assert_eq!(crate::control::field_draft(&ctx, id), None);
     }
 }

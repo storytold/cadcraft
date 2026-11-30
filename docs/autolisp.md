@@ -91,8 +91,10 @@ focused button, and otherwise presses the default button. Enter on a focused lis
 row as a click does, with the same multi-select handling; with `allow_accept = true` it then
 presses the default button. In an `edit_box` Enter commits the field; with `allow_accept = true` it
 then presses the default button. A `popup_list` or `image_button` with `allow_accept = true` does
-the same, and a double-click on a list box or image button commits it and presses the default
-button. If the form has no default button, or it is disabled, Enter does nothing. Escape presses
+the same. A double-click on a list box or image button commits it and presses the default button
+only when the tile has `allow_accept = true`, and never in a `multiple_select` list box; without
+that it only runs the tile's own action. If the form has no default button, or it is disabled,
+Enter does nothing. Escape presses
 the tile with `is_cancel = true`, otherwise the
 standard cancel button (including the Cancel inside `ok_cancel`), otherwise `ok_only`'s OK; without
 a cancel button, or with it disabled, Escape stops the routine as before. An open drop-down takes

@@ -1034,6 +1034,8 @@ impl CadApp {
     pub fn logic(&mut self, ctx: &egui::Context) {
         // Who owns Escape for this pass, before any key handling can close the form.
         crate::framework::note_dialog_owns_pass(ctx, self.session.dialog_active());
+        // A field draft belongs to the drawing that showed it.
+        crate::control::note_field_drawing(ctx, self.session.state().map(|state| state.uid).unwrap_or(0));
         // Consume-based queues: each item is handled once, whichever callback delivers it. A
         // reply arriving during a later pass is never starved until the next frame.
         self.drain_control(ctx);

@@ -133,20 +133,42 @@ pub(crate) fn begin_frame(ctx: &egui::Context) {
     ctx.data_mut(|data| data.remove::<Vec<Widget>>(widgets_id()));
 }
 
+fn drawing_id() -> egui::Id {
+    egui::Id::unique("cadcraft-field-drawing")
+}
+
+/// Record the drawing a field draft belongs to for this pass.
+pub(crate) fn note_field_drawing(ctx: &egui::Context, uid: u64) {
+    ctx.data_mut(|data| data.insert_temp(drawing_id(), uid));
+}
+
+fn field_key(ctx: &egui::Context, id: egui::Id) -> egui::Id {
+    let drawing = ctx.data(|data| data.get_temp::<u64>(drawing_id())).unwrap_or(0);
+    id.with(drawing)
+}
+
 /// The text a field shows: its kept draft, or the value it was given.
 pub(crate) fn field_buffer(ui: &egui::Ui, id: egui::Id, value: &str) -> String {
-    ui.data_mut(|data| data.get_temp::<String>(id)).unwrap_or_else(|| value.to_string())
+    let key = field_key(ui.ctx(), id);
+    ui.data_mut(|data| data.get_temp::<String>(key)).unwrap_or_else(|| value.to_string())
+}
+
+#[cfg(test)]
+pub(crate) fn field_draft(ctx: &egui::Context, id: egui::Id) -> Option<String> {
+    let key = field_key(ctx, id);
+    ctx.data(|data| data.get_temp::<String>(key))
 }
 
 /// One editable field's commit rule. While the window is disabled (a DCL form owns the input)
 /// the draft is kept and marked for focus later. When it is enabled again, the draft is shown
 /// and gets keyboard focus once, so the user's Enter or Tab applies it.
 pub(crate) fn field_result(ui: &mut egui::Ui, response: &egui::Response, id: egui::Id, buf: &str, value: &str) -> Option<String> {
-    let pending = id.with("pending_focus");
+    let key = field_key(ui.ctx(), id);
+    let pending = key.with("pending_focus");
     if !ui.is_enabled() {
         if buf != value {
             ui.data_mut(|data| {
-                data.insert_temp(id, buf.to_string());
+                data.insert_temp(key, buf.to_string());
                 data.insert_temp(pending, true);
             });
         }
@@ -155,9 +177,9 @@ pub(crate) fn field_result(ui: &mut egui::Ui, response: &egui::Response, id: egu
     if ui.memory(|memory| memory.has_focus(response.id)) {
         ui.data_mut(|data| {
             if buf != value {
-                data.insert_temp(id, buf.to_string());
+                data.insert_temp(key, buf.to_string());
             } else {
-                data.remove::<String>(id);
+                data.remove::<String>(key);
             }
             data.remove::<bool>(pending);
         });
@@ -167,7 +189,7 @@ pub(crate) fn field_result(ui: &mut egui::Ui, response: &egui::Response, id: egu
         // The dialog that took the focus is gone: show the kept text and focus it, do not commit.
         ui.data_mut(|data| {
             if buf != value {
-                data.insert_temp(id, buf.to_string());
+                data.insert_temp(key, buf.to_string());
             }
             data.remove::<bool>(pending);
         });
@@ -176,7 +198,7 @@ pub(crate) fn field_result(ui: &mut egui::Ui, response: &egui::Response, id: egu
     }
     if response.lost_focus() && buf != value {
         ui.data_mut(|data| {
-            data.remove::<String>(id);
+            data.remove::<String>(key);
             data.remove::<bool>(pending);
         });
         return Some(buf.to_string());
@@ -184,7 +206,7 @@ pub(crate) fn field_result(ui: &mut egui::Ui, response: &egui::Response, id: egu
     // Not focused, not disabled, not pending and not losing focus: the field is not being used,
     // so a draft left from an earlier pass must not come back as stale text.
     ui.data_mut(|data| {
-        data.remove::<String>(id);
+        data.remove::<String>(key);
         data.remove::<bool>(pending);
     });
     None

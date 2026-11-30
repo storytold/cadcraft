@@ -3193,6 +3193,32 @@ word : dialog {
         assert_eq!(ok(&mut s, "(end_list)"), "nil");
     }
 
+    /// A popup storing "0" needs no extra byte: a row that exactly fills the cap commits.
+    #[test]
+    fn dcl_add_list_accepts_a_row_when_the_popup_needs_no_selection_byte() {
+        let mut s = session();
+        let dir = TempDir::new("popup-cap-zero");
+        let filler = "x".repeat(50_000);
+        let mut source = String::from("box : dialog {\n");
+        for index in 0..20 {
+            source.push_str(&format!("  : text {{ key = \"f{index}\"; value = \"{filler}\"; }}\n"));
+        }
+        source.push_str("  : popup_list { key = \"p\"; list = \"A\\nB\"; }\n  ok_only;\n}\n");
+        let id = load_source(&mut s, &dir, "popup.dcl", &source);
+        assert_eq!(ok(&mut s, &format!("(new_dialog \"box\" {id})")), "T");
+        assert_eq!(tile_value(&s, "p"), "0");
+        let gap = dcl::MAX_INPUT_BYTES - prepared_dialog(&s).retained_len();
+        assert!(gap > 0 && gap <= dcl::MAX_STRING_BYTES, "gap {gap}");
+        let row = "y".repeat(gap);
+        assert_eq!(ok(&mut s, "(start_list \"p\" 3)"), "\"p\"");
+        let added = ok(&mut s, &format!("(add_list \"{row}\")"));
+        assert_ne!(added, "nil", "the row fits because the selection needs no byte");
+        assert_eq!(ok(&mut s, "(end_list)"), "nil");
+        let view = prepared_dialog(&s).view(0);
+        assert_eq!(find_control(&view.controls, "p").map(|control| control.rows.len()), Some(1));
+        assert_eq!(tile_value(&s, "p"), "0");
+    }
+
     /// A script cannot silently discard input while a form waits for a tile.
     #[test]
     fn dcl_script_refuses_while_a_form_waits_for_a_tile() {

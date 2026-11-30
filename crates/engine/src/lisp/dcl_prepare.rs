@@ -787,8 +787,9 @@ impl PreparedDialog {
         let Some(new_bytes) = pending_bytes.checked_sub(replaced).and_then(|count| count.checked_add(text.len())) else { return Ok(None) };
         let Some(without) = self.retained.checked_sub(replaced) else { return Ok(None) };
         let Some(retained) = without.checked_add(text.len()) else { return Ok(None) };
-        // A popup may still need one byte for the selection `end_list` writes.
-        if retained.saturating_add(usize::from(list.popup)) > MAX_RETAINED_TEXT {
+        // An empty popup selection needs one byte for the "0" that `end_list` writes.
+        let empty_popup = list.popup && self.tiles.get(&key).and_then(Option::as_deref).is_some_and(str::is_empty);
+        if retained.saturating_add(usize::from(empty_popup)) > MAX_RETAINED_TEXT {
             return Ok(None);
         }
         // The dialog keeps its own copy. Pay for it before the copy exists.
