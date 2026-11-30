@@ -421,10 +421,20 @@ pub fn start_pick(app: &mut CadApp, mode: PickMode) {
 
 /// Convert the engine's PAT result into editable fields in the dialog.
 fn capture_draft(app: &mut CadApp, a: cadcraft_geom::Vec2, b: cadcraft_geom::Vec2) -> Result<CustomPattern, String> {
-    let result = app.run("hatch.capture", json!({"first":[a.x,a.y], "second":[b.x,b.y], "name":available_name("CAPTURED_TILE")}))?;
-    let text = result["patternText"].as_str().ok_or_else(|| "Missing captured PAT definition".to_owned())?;
+    let params = json!({"first":[a.x,a.y], "second":[b.x,b.y], "name":available_name("CAPTURED_TILE")});
+    let result = app.session.execute("hatch.capture", &params).map_err(|error| {
+        if let cadcraft_engine::EngineError::BadParams { msg, .. } = &error {
+            match msg.as_str() {
+                "Pick two opposite corners for the tile" => return crate::tl!("Pick two opposite corners for the tile").to_owned(),
+                "No complete line segments in the selected tile." => return crate::tl!("No complete line segments in the selected tile.").to_owned(),
+                _ => {}
+            }
+        }
+        error.to_string()
+    })?;
+    let text = result["patternText"].as_str().ok_or_else(|| crate::tl!("Missing captured PAT definition").to_owned())?;
     let parsed = cadcraft_doc::library::files::parse_pat(text);
-    let pattern = parsed.items.into_iter().next().ok_or_else(|| "Invalid captured PAT definition".to_owned())?;
+    let pattern = parsed.items.into_iter().next().ok_or_else(|| crate::tl!("Invalid captured PAT definition").to_owned())?;
     let families = pattern
         .lines
         .into_iter()

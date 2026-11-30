@@ -18,7 +18,11 @@ pub(super) fn run(s: &mut Session, p: &Value) -> Result<Value> {
     }
     .trim()
     .to_ascii_uppercase();
-    if name.is_empty() || name.len() > 31 || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') || cadcraft_doc::library::pattern(&name).is_some() {
+    if name.is_empty()
+        || name.len() > 31
+        || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        || cadcraft_doc::library::pattern(&name).is_some()
+    {
         return Err(bad(COMMAND, "use a custom pattern name of 1 to 31 letters, digits or underscores"));
     }
     let lines = capture_lines(s.doc()?, &s.space(), a, b).map_err(|e| bad(COMMAND, e))?;
@@ -65,7 +69,7 @@ fn capture_lines(d: &Drawing, space: &Space, a: Vec2, b: Vec2) -> std::result::R
     if !w.is_finite() || !h.is_finite() || w < 1e-9 || h < 1e-9 {
         return Err("Pick two opposite corners for the tile");
     }
-    let entities = || d.space(space).into_iter().flat_map(|store| store.iter());
+    let entities = || d.space(space).into_iter().flat_map(|store| store.iter()).filter(|entity| d.is_visible(entity));
     let (mut origin, mut u, mut v) = (low, Vec2::new(w, 0.), Vec2::new(0., h));
     let mut guides = Vec::new();
     for entity in entities() {
@@ -173,6 +177,14 @@ mod tests {
         for (a, b) in [([32, 42], [35, 42]), ([32, 42], [32, 46]), ([50, 60], [57, 60])] {
             s.execute("line", &json!({"points":[a,b]})).unwrap();
         }
+        // An almost coincident hidden guide would shift the origin if it were used.
+        let guide = s.execute("rectang", &json!({"p1":[30.01,40.01],"p2":[40.01,50.01]})).unwrap();
+        s.execute("hideobjects", &json!({"handles":[guide["handle"]]})).unwrap();
+        s.execute("layer.new", &json!({"name":"Hidden detail","current":true})).unwrap();
+        s.execute("line", &json!({"points":[[33,43],[36,43]]})).unwrap();
+        let detail = s.doc().unwrap().model.iter().last().unwrap().handle.hex();
+        s.execute("layer.current", &json!({"name":"0"})).unwrap();
+        s.execute("layoff", &json!({"handles":[detail]})).unwrap();
         let result = s.execute(COMMAND, &json!({"first":[40,50],"second":[30,40],"name":"HEADLESS_L"})).unwrap();
         let dest = s.execute("rectang", &json!({"p1":[0,0],"p2":[30,20]})).unwrap();
         let mut apply = result;

@@ -20,6 +20,13 @@ fn app_with_rect() -> (CadApp, Handle) {
 }
 
 #[test]
+fn capture_errors_use_the_dialog_translation_keys() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    assert_eq!(capture_draft(&mut app, Vec2::ZERO, Vec2::ZERO).unwrap_err(), crate::tl!("Pick two opposite corners for the tile"));
+    assert_eq!(capture_draft(&mut app, Vec2::ZERO, Vec2::new(10., 10.)).unwrap_err(), crate::tl!("No complete line segments in the selected tile."));
+}
+
+#[test]
 fn pick_points_hides_the_dialog_and_brings_it_back_with_the_points() {
     let (mut app, _) = app_with_rect();
     open_create(&mut app, false);
