@@ -907,11 +907,15 @@ mod tests {
         frame(&mut app, &ctx, vec![Event::Text("3".into())]);
         assert_eq!(app.cmd.buffer, "2.5,3");
 
-        // A prompt collecting text keeps the comma the layout types.
+        // A prompt collecting text keeps the comma the layout types. TEXT's "Enter text" asks at
+        // the command line (TEXTEDIT on a TEXT opens the in-place editor instead, #842).
         let mut app = CadApp::new(Session::new(), crate::Services::default());
-        app.run("text", serde_json::json!({"at": [0, 0], "text": "HELLO", "height": 2.5})).unwrap();
-        app.start("textedit");
-        app.session.input(Input::Point(Vec2::new(1.0, 1.0))).unwrap();
+        app.start("text");
+        app.session.input(Input::Point(Vec2::new(0.0, 0.0))).unwrap();
+        app.session.input(Input::Enter).unwrap();
+        app.session.input(Input::Enter).unwrap();
+        assert_eq!(app.session.current_prompt().map(|p| p.message.clone()).as_deref(), Some("Enter text"));
+        assert!(app.session.text_editor().is_none(), "no in-place editor at this prompt");
         frame(&mut app, &ctx, vec![Event::Text("2".into())]);
         frame(&mut app, &ctx, keypad());
         frame(&mut app, &ctx, vec![Event::Text("5".into())]);
