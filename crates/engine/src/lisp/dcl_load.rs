@@ -163,7 +163,17 @@ fn read_text(path: &Path, budget: &mut usize) -> Result<String, LoadError> {
     charge_bytes(bytes.len()).map_err(LoadError::RunBudget)?;
     read.map_err(|_| LoadError::Rejected)?;
     *budget -= bytes.len();
-    String::from_utf8(bytes).map_err(|_| LoadError::Rejected)
+    let text = trim_dos_end(&bytes);
+    String::from_utf8(text.to_vec()).map_err(|_| LoadError::Rejected)
+}
+
+/// Text before a DOS end byte that only blanks follow. A file may pad its end with spaces, tabs,
+/// line ends, NULs or further end bytes; anything else after the end byte stays part of the file.
+#[cfg(not(target_arch = "wasm32"))]
+fn trim_dos_end(bytes: &[u8]) -> &[u8] {
+    let Some(end) = bytes.iter().position(|byte| *byte == 0x1a) else { return bytes };
+    let blank = |byte: &u8| matches!(*byte, b' ' | b'\t' | b'\r' | b'\n' | 0 | 0x1a);
+    if bytes.get(end..).is_some_and(|rest| rest.iter().all(blank)) { &bytes[..end] } else { bytes }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -12,9 +12,9 @@
 //! - [`MAX_TOKENS`]: words, numbers, strings, punctuation, and comments.
 //! - [`MAX_DEPTH`]: open `{` groups.
 //!
-//! Quoted text decodes the DCL escapes for quotes, backslashes, newlines, and tabs.
-//! Any other backslash sequence is an error. `//` and `/* */` comments are ignored outside
-//! strings. A diagnostic carries a 1-based line and column.
+//! Quoted text decodes the DCL escapes for quotes, backslashes, newlines, and tabs. A backslash
+//! before any other character is kept with that character. `//` and `/* */` comments are ignored
+//! outside strings. A diagnostic carries a 1-based line and column.
 
 /// Largest source the parser will scan, in bytes.
 pub const MAX_INPUT_BYTES: usize = 1 << 20;
@@ -460,7 +460,6 @@ impl<'a> Parser<'a> {
     }
 
     fn string_escape(&mut self, out: &mut String, open: Location) -> Result<(), Error> {
-        let at = self.location();
         self.bump()?;
         let Some(next) = self.peek() else {
             return Err(Error { message: "unclosed string".into(), line: open.line, column: open.column });
@@ -474,7 +473,11 @@ impl<'a> Parser<'a> {
             b'"' => b'"',
             b'n' => b'\n',
             b't' => b'\t',
-            _ => return Err(Error { message: "unknown string escape".into(), line: at.line, column: at.column }),
+            _ => {
+                // An escape DCL does not define loads as the backslash and the character.
+                self.push_text(out, b'\\', open)?;
+                return self.push_text(out, next, open);
+            }
         };
         self.push_text(out, decoded, open)
     }
@@ -683,10 +686,24 @@ def shown : dialog
         let duplicate = parse("Big : tile { }\nBig : dialog { label = \"x\"; }\n").unwrap_err();
         assert_eq!((duplicate.line, duplicate.column), (2, 1));
         assert!(duplicate.message.contains("duplicate"));
+    }
 
-        let unknown_escape = parse("box : dialog {\n  label = \"a\\qb\";\n}\n").unwrap_err();
-        assert_eq!((unknown_escape.line, unknown_escape.column), (2, 13));
-        assert!(unknown_escape.message.contains("unknown string escape"));
+    #[test]
+    fn unknown_string_escapes_keep_the_backslash_and_the_character() {
+        for byte in 0..0x80u8 {
+            let escaped = if byte == b'\r' { "\\q".to_string() } else { format!("\\{}", char::from(byte)) };
+            let source = format!("box : dialog {{ label = \"a{escaped}b\"; }}");
+            let dcl = parsed(&source);
+            let Item::Definition(definition) = &dcl.items[0] else { panic!("definition") };
+            let Element::Attribute { value: AttributeValue::Text(text), .. } = &definition.body[0] else { panic!("attribute") };
+            match byte {
+                b'\\' => assert_eq!(text, "a\\b"),
+                b'"' => assert_eq!(text, "a\"b"),
+                b'n' => assert_eq!(text, "a\nb"),
+                b't' => assert_eq!(text, "a\tb"),
+                _ => assert!(text.starts_with("a\\"), "an unknown escape keeps the backslash: {text:?}"),
+            }
+        }
     }
 
     #[test]

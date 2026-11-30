@@ -427,8 +427,10 @@ fn decode_slide(bytes: &[u8]) -> Option<cadcraft_engine::lisp::SlideSource> {
 
 impl CadApp {
     /// Construct `CadApp` from a session and services with default UI state, options, canvas and command line; no control channel, capture geometry or pending shots are installed.
-    pub fn new(session: Session, services: Services) -> Self {
+    pub fn new(mut session: Session, services: Services) -> Self {
         install_slide_decoder();
+        // The egui window is what shows a DCL form.
+        session.enable_dialog_window();
         CadApp {
             system_languages: Vec::new(),
             system_animations: None,

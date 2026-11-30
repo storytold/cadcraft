@@ -8,7 +8,10 @@ pub(super) fn session() -> Session {
     set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });
     // ... and non-graphic objects (tables, dictionaries, layouts) as DXF records.
     set_object_records(cadcraft_io::object_records);
-    Session::new()
+    let mut session = Session::new();
+    // These tests drive a form as the desktop window does.
+    session.enable_dialog_window();
+    session
 }
 
 /// Evaluate `code` to the end; its value as `prin1` shows it, or the error message.

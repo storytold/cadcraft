@@ -63,6 +63,41 @@ that would ask the user to select objects fails with a catchable error — "ssge
 selection while a DCL dialog is active" — instead of waiting for a selection the form cannot
 deliver.
 
+A form needs the desktop window. A headless session (the CLI, a headless MCP server, or a Lisp
+library caller) refuses `start_dialog` with the catchable error "a dialog needs the CADCraft
+desktop window", so a typed line cannot leave an invisible form waiting for input. The script and
+blocking-call refusals keep their own messages.
+
+Radio buttons that share one direct parent tile form a group: a radio row or column, or a plain
+row or column, boxed or not. One button is on at a time. A button starts on only with the value
+`1`; if a file starts more than one on, the last in source order stays on. A keyed parent holds
+the selected button's key. `set_tile` on a button with `1` (or `true`) selects it, `0` (or
+`false`) clears it, and on the parent's key selects the button that key names. A disabled button
+or group takes no change. The desktop draws and operates the buttons; a button's own action runs,
+otherwise its group's action runs with `$key` set to the group's key and `$value` to the chosen
+button's key.
+
+An image button is drawn like an image tile and can receive a slide through `start_image`,
+`slide_image` and `end_image`. A click or a double-click, or Space while it has keyboard focus,
+runs its action with `$key`, `$value`, `$x`, `$y` (its position in the tile's picture units, zero
+based) and `$reason` (1 for a click or Space, 4 for a double-click). `mode_tile` and a disabled
+parent stop it taking input.
+
+The form's default button is the tile with `is_default = true`; without one, it is the standard OK
+button (`ok_button`, including the OK inside `ok_only` and the `ok_cancel` family). Enter presses a
+focused button, and otherwise presses the default button. In an `edit_box` Enter commits the field;
+with `allow_accept = true` it then presses the default button. A `list_box`, `popup_list` or
+`image_button` with `allow_accept = true` does the same, and a double-click on a list box or image
+button commits it and presses the default button. If the form has no default button, or it is
+disabled, Enter does nothing. Escape presses the tile with `is_cancel = true`, otherwise the
+standard cancel button (including the Cancel inside `ok_cancel`), otherwise `ok_only`'s OK; without
+a cancel button, or with it disabled, Escape stops the routine as before. An open drop-down takes
+its own Enter and Escape first.
+
+A DCL file may end with a DOS end byte (`0x1A`) followed only by spaces, tabs, line ends, NULs or
+more end bytes, in an included file too. A backslash before a character that is not one of the
+known escapes is kept as written inside a quoted string.
+
 ## The language
 
 Integers are 32-bit and wrap as AutoLISP's do; any real makes arithmetic real. A whole number

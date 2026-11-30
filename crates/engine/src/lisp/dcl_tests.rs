@@ -912,12 +912,12 @@ parts : dialog {
     /// Send one event to the dialog that is waiting. An idle session ignores id 0.
     fn tile_event(s: &mut Session, key: &str, reason: i32) -> crate::Result<DialogEventOutcome> {
         let id = s.dialog_id().unwrap_or(0);
-        s.dialog_event(DialogEvent { id, key, reason, value: None, position: None })
+        s.dialog_event(DialogEvent { id, key, reason, value: None, position: None, image_position: None })
     }
 
     fn edit_event(s: &mut Session, key: &str, value: Option<&str>, position: Option<(f64, f64)>) -> crate::Result<DialogEventOutcome> {
         let id = s.dialog_id().unwrap_or(0);
-        s.dialog_event(DialogEvent { id, key, reason: 1, value, position })
+        s.dialog_event(DialogEvent { id, key, reason: 1, value, position, image_position: None })
     }
 
     #[test]
@@ -1186,7 +1186,8 @@ parts : dialog {
         tile_event(&mut s, "accept", 1).unwrap();
         let second = s.dialog_id().unwrap();
         assert_ne!(first, second);
-        s.dialog_event(DialogEvent { id: first, key: "accept", reason: 1, value: Some("stale"), position: Some((9.0, 9.0)) }).unwrap();
+        s.dialog_event(DialogEvent { id: first, key: "accept", reason: 1, value: Some("stale"), position: Some((9.0, 9.0)), image_position: None })
+            .unwrap();
         assert!(s.dialog_active());
         assert_eq!(shown(&s, "N"), "0");
         assert_eq!(shown(&s, "B"), "nil");
@@ -1516,19 +1517,18 @@ live : dialog { ok_button; cancel_button; }
         assert_eq!(s.execute("drawing.inspect", &json!({})).unwrap(), before);
     }
 
+    /// A slider still has no desktop implementation. Radio and image buttons now start.
     #[test]
-    fn dcl_dialog_refuses_unsupported_interactive_controls() {
+    fn dcl_dialog_refuses_an_unsupported_slider() {
         let mut s = session();
         let dir = TempDir::new("unsupported-control");
-        for kind in ["radio_button", "slider", "image_button"] {
-            let source = format!("probe : dialog {{ : column {{ : {kind} {{ key = \"unsupported\"; }} }} ok_cancel; }}");
-            let id = load_source(&mut s, &dir, "probe.dcl", &source);
-            assert_eq!(ok(&mut s, &format!("(new_dialog \"probe\" {id})")), "T");
-            let result = s.lisp_eval("(start_dialog)", false, false, Vec::new()).unwrap();
-            assert!(matches!(result, Some(Err(message)) if message == format!("unsupported dialog control: {kind}")));
-            assert!(!s.dialog_active());
-            assert_eq!(ok(&mut s, "(+ 1 2)"), "3");
-        }
+        let source = "probe : dialog { : column { : slider { key = \"unsupported\"; } } ok_cancel; }";
+        let id = load_source(&mut s, &dir, "probe.dcl", source);
+        assert_eq!(ok(&mut s, &format!("(new_dialog \"probe\" {id})")), "T");
+        let result = s.lisp_eval("(start_dialog)", false, false, Vec::new()).unwrap();
+        assert!(matches!(result, Some(Err(message)) if message == "unsupported dialog control: slider"));
+        assert!(!s.dialog_active());
+        assert_eq!(ok(&mut s, "(+ 1 2)"), "3");
     }
 
     #[test]
@@ -1968,7 +1968,7 @@ live : dialog { ok_button; cancel_button; }
             }
             None
         }
-        walk(&s.dialog_view().expect("dialog is showing").controls, key).unwrap_or_else(|| panic!("missing tile {key}"))
+        walk(&prepared_dialog(s).view(0).controls, key).unwrap_or_else(|| panic!("missing tile {key}"))
     }
 
     /// Inherited and local rows keep their text, and the list calls report the key, the row, and nil.
@@ -2202,7 +2202,7 @@ box : dialog {
         assert_eq!(kind_count(&s, is_line), 1);
         assert!(s.doc().unwrap().layers.iter().any(|layer| layer.name == "L0_2"));
         assert_eq!(
-            s.dialog_event(DialogEvent { id: stale, key: "k", reason: 1, value: Some("1"), position: None }).unwrap(),
+            s.dialog_event(DialogEvent { id: stale, key: "k", reason: 1, value: Some("1"), position: None, image_position: None }).unwrap(),
             DialogEventOutcome::Ignored
         );
         assert_eq!(kind_count(&s, is_line), 1);
@@ -2739,6 +2739,304 @@ box : dialog {
         assert_eq!(tile_value(&s, "name"), "new");
         assert_eq!(tile_event(&mut s, "accept", 1).unwrap(), DialogEventOutcome::Applied);
         assert_eq!(shown(&s, "ST"), "1");
+    }
+
+    /// Two radio groups: a keyed row and a plain boxed column. `both` starts two buttons on, and
+    /// `word` writes a value other than `1`.
+    const RADIO_DCL: &str = r#"speed : dialog {
+  label = "Speed";
+  : boxed_radio_row {
+    key = "pace";
+    : radio_button { key = "quick"; label = "Quick"; value = "1"; }
+    : radio_button { key = "careful"; label = "Careful"; }
+  }
+  : boxed_column {
+    : radio_button { key = "left"; label = "Left"; }
+    : radio_button { key = "right"; label = "Right"; }
+  }
+  ok_cancel;
+}
+both : dialog {
+  : boxed_radio_column {
+    key = "pick";
+    : radio_button { key = "red"; label = "Red"; value = "1"; }
+    : radio_button { key = "blue"; label = "Blue"; value = "1"; }
+  }
+  ok_cancel;
+}
+word : dialog {
+  : boxed_radio_row {
+    key = "choice";
+    : radio_button { key = "maybe"; label = "Maybe"; value = "true"; }
+    : radio_button { key = "certain"; label = "Certain"; }
+  }
+  ok_cancel;
+}
+"#;
+
+    #[test]
+    fn dcl_radio_choice_keeps_one_button_on_in_its_group() {
+        let mut s = session();
+        let dir = TempDir::new("radio-click");
+        let id = load_source(&mut s, &dir, "radio.dcl", RADIO_DCL);
+        let code = format!(
+            "(progn (new_dialog \"speed\" {id}) \
+               (action_tile \"pace\" \"(setq fired T saw-key $key saw-value $value saw-reason $reason)\") \
+               (action_tile \"quick\" \"(setq own T own-key $key own-value $value)\") \
+               (setq status (start_dialog)))"
+        );
+        start_interactive(&mut s, &code);
+        assert_eq!(tile_value(&s, "quick"), "1");
+        assert_ne!(tile_value(&s, "careful"), "1");
+        assert_eq!(tile_value(&s, "pace"), "quick");
+
+        assert_eq!(edit_event(&mut s, "careful", Some("1"), None).unwrap(), DialogEventOutcome::Applied);
+        assert_eq!(tile_value(&s, "careful"), "1");
+        assert_ne!(tile_value(&s, "quick"), "1");
+        assert_eq!(tile_value(&s, "pace"), "careful");
+        assert_eq!(shown(&s, "SAW-KEY"), "\"pace\"");
+        assert_eq!(shown(&s, "SAW-VALUE"), "\"careful\"");
+        assert_eq!(shown(&s, "SAW-REASON"), "1");
+        assert_eq!(shown(&s, "FIRED"), "T");
+
+        assert_eq!(shown(&s, "OWN"), "nil");
+        assert_eq!(edit_event(&mut s, "quick", Some("1"), None).unwrap(), DialogEventOutcome::Applied);
+        assert_eq!(shown(&s, "OWN"), "T");
+        assert_eq!(shown(&s, "OWN-KEY"), "\"quick\"");
+        assert_eq!(shown(&s, "OWN-VALUE"), "\"1\"");
+        assert_eq!(shown(&s, "SAW-KEY"), "\"pace\"", "the group action did not run for the button's own");
+        assert_eq!(tile_value(&s, "quick"), "1");
+        assert_ne!(tile_value(&s, "careful"), "1");
+
+        assert_ne!(tile_value(&s, "right"), "1");
+        assert_eq!(edit_event(&mut s, "right", Some("1"), None).unwrap(), DialogEventOutcome::Applied);
+        assert_eq!(tile_value(&s, "right"), "1");
+        assert_ne!(tile_value(&s, "left"), "1");
+        assert_eq!(tile_value(&s, "quick"), "1", "a choice in one group leaves the other alone");
+
+        tile_event(&mut s, "cancel", 1).unwrap();
+        assert_eq!(shown(&s, "STATUS"), "0");
+    }
+
+    #[test]
+    fn dcl_set_tile_selects_one_radio_button_per_group() {
+        let mut s = session();
+        let dir = TempDir::new("radio-set");
+        let id = load_source(&mut s, &dir, "radio.dcl", RADIO_DCL);
+        assert_eq!(ok(&mut s, &format!("(new_dialog \"speed\" {id})")), "T");
+        assert_eq!(tile_value(&s, "pace"), "quick");
+
+        assert_eq!(ok(&mut s, "(set_tile \"careful\" \"1\")"), "\"1\"");
+        assert_eq!(tile_value(&s, "careful"), "1");
+        assert_ne!(tile_value(&s, "quick"), "1");
+        assert_eq!(tile_value(&s, "pace"), "careful");
+
+        assert_eq!(ok(&mut s, "(set_tile \"pace\" \"quick\")"), "\"quick\"");
+        assert_eq!(tile_value(&s, "quick"), "1");
+        assert_ne!(tile_value(&s, "careful"), "1");
+
+        assert_eq!(ok(&mut s, "(set_tile \"pace\" \"missing\")"), "nil");
+        assert_eq!(tile_value(&s, "pace"), "quick");
+        assert_eq!(ok(&mut s, "(set_tile \"careful\" \"9\")"), "nil");
+        assert_ne!(tile_value(&s, "careful"), "1");
+
+        assert_eq!(ok(&mut s, "(set_tile \"right\" \"1\")"), "\"1\"");
+        assert_eq!(tile_value(&s, "right"), "1");
+        assert_ne!(tile_value(&s, "left"), "1");
+        assert_eq!(tile_value(&s, "quick"), "1", "the other group keeps its choice");
+
+        assert_eq!(ok(&mut s, "(set_tile \"quick\" \"0\")"), "\"0\"");
+        assert_ne!(tile_value(&s, "quick"), "1");
+        assert_ne!(tile_value(&s, "pace"), "quick");
+    }
+
+    #[test]
+    fn dcl_radio_group_takes_no_change_while_disabled() {
+        let mut s = session();
+        let dir = TempDir::new("radio-disabled");
+        let id = load_source(&mut s, &dir, "radio.dcl", RADIO_DCL);
+        assert_eq!(ok(&mut s, &format!("(new_dialog \"speed\" {id})")), "T");
+        assert_eq!(tile_value(&s, "quick"), "1");
+        assert_eq!(ok(&mut s, "(mode_tile \"pace\" 1)"), "nil");
+
+        assert_eq!(ok(&mut s, "(set_tile \"careful\" \"1\")"), "nil");
+        assert_eq!(ok(&mut s, "(set_tile \"pace\" \"careful\")"), "nil");
+        assert_eq!(tile_value(&s, "quick"), "1", "the disabled group keeps its buttons");
+        assert_ne!(tile_value(&s, "careful"), "1");
+
+        assert_eq!(ok(&mut s, "(mode_tile \"pace\" 0)"), "nil");
+        assert_eq!(ok(&mut s, "(set_tile \"careful\" \"1\")"), "\"1\"");
+        assert_eq!(tile_value(&s, "careful"), "1");
+        assert_ne!(tile_value(&s, "quick"), "1");
+    }
+
+    #[test]
+    fn dcl_radio_group_keeps_the_last_button_that_starts_on() {
+        let mut s = session();
+        let dir = TempDir::new("radio-start");
+        let id = load_source(&mut s, &dir, "radio.dcl", RADIO_DCL);
+        assert_eq!(ok(&mut s, &format!("(new_dialog \"both\" {id})")), "T");
+        assert_eq!(tile_value(&s, "blue"), "1");
+        assert_ne!(tile_value(&s, "red"), "1", "only the last button that starts on stays on");
+        assert_eq!(tile_value(&s, "pick"), "blue");
+    }
+
+    #[test]
+    fn dcl_radio_start_value_other_than_one_leaves_the_button_off() {
+        let mut s = session();
+        let dir = TempDir::new("radio-start-true");
+        let id = load_source(&mut s, &dir, "radio.dcl", RADIO_DCL);
+        assert_eq!(ok(&mut s, &format!("(new_dialog \"word\" {id})")), "T");
+        assert_eq!(tile_value(&s, "maybe"), "true", "the stored value stays as the file wrote it");
+        assert_ne!(tile_value(&s, "certain"), "1");
+        assert_eq!(tile_value(&s, "choice"), "", "only the value 1 starts a radio button on, so the group picks nothing");
+    }
+
+    /// A session with no dialog window refuses a typed `start_dialog` and keeps running.
+    #[test]
+    fn dcl_headless_session_refuses_start_dialog_with_a_reason() {
+        let mut s = Session::new();
+        let dir = TempDir::new("headless-dialog");
+        let id = load_source(&mut s, &dir, "probe.dcl", &probe_source(0));
+        let code = format!(
+            "(progn (new_dialog \"probe\" {id}) \
+             (setq err (vl-catch-all-apply '(lambda () (start_dialog)) nil)) \
+             (setq msg (vl-catch-all-error-message err)))"
+        );
+        s.cmdline(&code).unwrap();
+        assert_eq!(shown(&s, "MSG"), "\"a dialog needs the CADCraft desktop window\"");
+        assert!(!s.dialog_active());
+        s.cmdline("(setq after 42)").unwrap();
+        assert_eq!(shown(&s, "AFTER"), "42");
+
+        // A typed line that does not catch the refusal also ends at once.
+        let plain = format!("(progn (new_dialog \"probe\" {id}) (start_dialog))");
+        s.cmdline(&plain).unwrap();
+        assert!(!s.dialog_active());
+        assert!(s.log.iter().any(|line| line.contains("a dialog needs the CADCraft desktop window")));
+        s.cmdline("(setq after2 43)").unwrap();
+        assert_eq!(shown(&s, "AFTER2"), "43");
+    }
+
+    /// A DOS end byte followed only by blanks ends the text, in an included file too. A backslash
+    /// before a character that is not a known escape is kept.
+    #[test]
+    fn dcl_files_accept_a_dos_end_byte_and_unknown_escapes() {
+        let mut s = session();
+        let tail = TempDir::new("dos-eof");
+        let mut bytes = b"tail : dialog { label = \"a\\qb\"; }\n".to_vec();
+        bytes.extend_from_slice(&[0x1a, b' ', b'\t', b'\r', b'\n', 0, 0x1a, 0x1a]);
+        let path = write(&tail, "tail.dcl", &bytes);
+        let id = positive(&ok(&mut s, &format!("(load_dialog {})", lisp_path(&path))));
+        assert_eq!(ok(&mut s, &format!("(new_dialog \"tail\" {id})")), "T");
+        assert_eq!(prepared_dialog(&s).view(0).title.as_ref(), "a\\qb");
+
+        let included = TempDir::new("dos-eof-include");
+        let mut inner = b"inner : dialog { label = \"Inner\"; ok_only; }\n".to_vec();
+        inner.extend_from_slice(&[0x1a, b' ', b'\n']);
+        write(&included, "inner.dcl", &inner);
+        let root = write(&included, "host.dcl", b"@include \"inner.dcl\"\nhost : dialog { ok_only; }\n");
+        let host = positive(&ok(&mut s, &format!("(load_dialog {})", lisp_path(&root))));
+        assert_eq!(ok(&mut s, &format!("(new_dialog \"inner\" {host})")), "T");
+
+        let mut junk = b"bad : dialog { ok_only; }\n".to_vec();
+        junk.extend_from_slice(&[0x1a, b'x']);
+        let junk_path = write(&tail, "junk.dcl", &junk);
+        negative(&ok(&mut s, &format!("(load_dialog {})", lisp_path(&junk_path))));
+    }
+
+    /// A popup with no key and no start value shows its first row.
+    #[test]
+    fn dcl_keyless_popup_without_a_value_starts_at_the_first_row() {
+        let mut s = session();
+        let dir = TempDir::new("keyless-popup");
+        let id = load_source(
+            &mut s,
+            &dir,
+            "popup.dcl",
+            "picker : dialog {\n  : popup_list { list = \"Oak\\nPine\"; }\n  : popup_list { list = \"Ash\\nElm\"; value = \"1\"; }\n  ok_only;\n}\n",
+        );
+        assert_eq!(ok(&mut s, &format!("(new_dialog \"picker\" {id})")), "T");
+        fn popups(controls: &[crate::lisp::DialogControl], out: &mut Vec<String>) {
+            for control in controls {
+                if control.kind.as_ref() == "popup_list" {
+                    out.push(control.value.to_string());
+                }
+                popups(&control.children, out);
+            }
+        }
+        let view = prepared_dialog(&s).view(0);
+        let mut values = Vec::new();
+        popups(&view.controls, &mut values);
+        assert_eq!(values, ["0", "1"]);
+    }
+
+    /// An image button's action sees the picture position and reason. Disabling it stops it.
+    #[test]
+    fn dcl_image_button_reports_its_picture_position_and_reason() {
+        install_slides();
+        let mut s = session();
+        let dir = TempDir::new("image-button-action");
+        let id = load_source(
+            &mut s,
+            &dir,
+            "pick.dcl",
+            "pick : dialog {\n  : image_button { key = \"pick\"; width = 2; height = 1; }\n  : button { key = \"stop\"; action = \"(mode_tile \\\"pick\\\" 1)\"; }\n  ok_only;\n}\n",
+        );
+        let red = write(&dir, "red.sld", &red_slide());
+        let code = format!(
+            "(progn (new_dialog \"pick\" {id}) (start_image \"pick\") (slide_image 0 0 15 15 {}) (end_image)              (action_tile \"pick\" \"(setq seen-key $key seen-x $x seen-y $y seen-reason $reason)\")              (setq st (start_dialog)))",
+            quote_lisp(&red.display().to_string())
+        );
+        start_interactive(&mut s, &code);
+        let id = s.dialog_id().expect("dialog id");
+        s.dialog_event(DialogEvent { id, key: "pick", reason: 1, value: None, position: None, image_position: Some((3, 4)) }).unwrap();
+        assert_eq!(shown(&s, "SEEN-KEY"), "\"pick\"");
+        assert_eq!(shown(&s, "SEEN-X"), "3");
+        assert_eq!(shown(&s, "SEEN-Y"), "4");
+        assert_eq!(shown(&s, "SEEN-REASON"), "1");
+        s.dialog_event(DialogEvent { id, key: "pick", reason: 4, value: None, position: None, image_position: Some((7, 5)) }).unwrap();
+        assert_eq!(shown(&s, "SEEN-X"), "7");
+        assert_eq!(shown(&s, "SEEN-Y"), "5");
+        assert_eq!(shown(&s, "SEEN-REASON"), "4");
+
+        assert_eq!(tile_event(&mut s, "stop", 1).unwrap(), DialogEventOutcome::Applied);
+        assert_eq!(s.dialog_tile_enabled("pick"), Some(false));
+        assert_eq!(
+            s.dialog_event(DialogEvent { id, key: "pick", reason: 1, value: None, position: None, image_position: Some((1, 2)) }).unwrap(),
+            DialogEventOutcome::Ignored
+        );
+        assert_eq!(shown(&s, "SEEN-X"), "7", "a disabled image button runs no action");
+    }
+
+    /// The buttons Enter and Escape press: an explicit one wins, then the standard exits, and
+    /// `ok_only` has only its OK button.
+    #[test]
+    fn dcl_dialog_resolves_the_default_and_cancel_buttons() {
+        let mut s = session();
+        let dir = TempDir::new("exit-keys");
+        let id = load_source(
+            &mut s,
+            &dir,
+            "exits.dcl",
+            "plain : dialog { ok_cancel; }\n\
+             only : dialog { ok_only; }\n\
+             named : dialog { : button { key = \"go\"; is_default = true; } : button { key = \"bye\"; is_cancel = true; } }\n\
+             none : dialog { : button { key = \"go\"; } }\n\
+             blocked : dialog { : cancel_button { key = \"stop\"; is_enabled = false; } ok_only; }\n",
+        );
+        for (name, default, cancel) in [
+            ("plain", Some("accept"), Some("cancel")),
+            ("only", Some("accept"), Some("accept")),
+            ("named", Some("go"), Some("bye")),
+            ("none", None, None),
+            ("blocked", Some("accept"), Some("stop")),
+        ] {
+            assert_eq!(ok(&mut s, &format!("(new_dialog \"{name}\" {id})")), "T", "{name}");
+            let view = prepared_dialog(&s).view(0);
+            assert_eq!(view.default_key.as_deref(), default, "{name} default");
+            assert_eq!(view.cancel_key.as_deref(), cancel, "{name} cancel");
+        }
     }
 }
 

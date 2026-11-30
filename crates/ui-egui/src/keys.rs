@@ -731,4 +731,35 @@ mod tests {
         assert!(kept, "the key event is left for the form");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// The Enter that closes a DCL form is consumed, so the shortcuts window behind it never
+    /// sees it in the same frame.
+    #[test]
+    fn a_dcl_form_enter_does_not_reach_the_shortcuts_window() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        let dir = std::env::temp_dir().join(format!("cadcraft-keys-dcl-enter-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("probe.dcl");
+        std::fs::write(&path, "probe : dialog { ok_only; }\n").unwrap();
+        let quoted = path.display().to_string().replace('\\', "\\\\").replace('"', "\\\"");
+        let code = format!("(progn (setq id (load_dialog \"{quoted}\")) (new_dialog \"probe\" id) (setq st (start_dialog)))");
+        assert!(app.cmdline(&code).is_none(), "{:?}", app.session.log);
+        assert!(app.session.dialog_active(), "{:?}", app.session.log);
+        app.ui.dialog = Some(DIALOG.into());
+        ctx.data_mut(|m| m.insert_temp(egui::Id::unique(RECORDING), "circle".to_string()));
+        let press = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0))),
+            events: vec![egui::Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }],
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(press, |ui| crate::dialogs::show(&mut app, ui.ctx()));
+        out.textures_delta.clear();
+        assert!(!app.session.dialog_active(), "Enter pressed the form's OK button");
+        assert_eq!(cadcraft_engine::lisp::value::to_text(&app.session.lisp_var("ST"), true), "1", "{:?}", app.session.log);
+        assert!(recording(&ctx), "the shortcuts window did not take the form's Enter");
+        assert!(!app.ui.shortcuts.contains_key("circle"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

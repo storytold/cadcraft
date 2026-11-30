@@ -414,7 +414,7 @@ impl Session {
             // (`vl-sort`'s comparator…) run inside one of its steps: they share what is left of
             // its allowance instead of each taking a callback's own.
             self.lisp.callback_ceiling = run.answer.then(|| self.lisp.callback_used.saturating_add(ANSWER_CAP.saturating_sub(run.steps)));
-            self.lisp.dialog_refusal = dialog_refusal_of(&run);
+            self.lisp.dialog_refusal = dialog_refusal_of(&run, self.dialog_window);
             let outcome = {
                 let machine = &mut run.machine;
                 let mut ctx = Ctx { s: self, env: &mut env, depth: 0 };
@@ -811,28 +811,39 @@ impl Session {
                 }
                 Ok(DialogEventOutcome::Applied)
             }
-            dcl_prepare::DialogDispatch::Run(action) => match self.prepare_dialog_action(&mut env, &mut run, &event, &action) {
-                Ok(()) => {
-                    self.lisp_env_put(uid, env);
-                    self.lisp.run = Some(run);
-                    self.lisp_drive();
-                    Ok(DialogEventOutcome::Applied)
+            dcl_prepare::DialogDispatch::Run { action, key } => {
+                // A tile's own action sees its key; a radio group's action sees the group's key.
+                let callback_key = key.as_deref().unwrap_or(event.key);
+                match self.prepare_dialog_action(&mut env, &mut run, &event, callback_key, &action) {
+                    Ok(()) => {
+                        self.lisp_env_put(uid, env);
+                        self.lisp.run = Some(run);
+                        self.lisp_drive();
+                        Ok(DialogEventOutcome::Applied)
+                    }
+                    Err(error) => {
+                        self.raise_dialog_error(run, env, error);
+                        Ok(DialogEventOutcome::Ignored)
+                    }
                 }
-                Err(error) => {
-                    self.raise_dialog_error(run, env, error);
-                    Ok(DialogEventOutcome::Ignored)
-                }
-            },
+            }
         }
     }
 
     /// Parse and bind one callback. The run's string budget pays before the parse and the new strings.
-    fn prepare_dialog_action(&mut self, env: &mut Env, run: &mut Run, event: &dcl_prepare::DialogEvent<'_>, action: &str) -> Result<(), LispError> {
-        charge_dialog_event(run, self.lisp.limits.string_bytes, event.key.len(), event.value, Some(action))?;
+    fn prepare_dialog_action(
+        &mut self,
+        env: &mut Env,
+        run: &mut Run,
+        event: &dcl_prepare::DialogEvent<'_>,
+        key: &str,
+        action: &str,
+    ) -> Result<(), LispError> {
+        charge_dialog_event(run, self.lisp.limits.string_bytes, key.len(), event.value, Some(action))?;
         let forms = read::read_all(action)?;
         apply_dialog_edit(env, event.key, event.value, event.position);
-        let value = env.prepared.as_ref().and_then(|dialog| dialog.get_tile(event.key)).unwrap_or_else(|| Arc::from(""));
-        let saved = bind_dialog_action(env, event.key, value, event.reason);
+        let value = env.prepared.as_ref().and_then(|dialog| dialog.get_tile(key)).unwrap_or_else(|| Arc::from(""));
+        let saved = bind_dialog_action(env, key, value, event.reason, event.image_position);
         env.dialog.begin_action();
         run.waiting = None;
         run.machine.run_dialog_action(forms, saved);
@@ -1094,14 +1105,15 @@ fn apply_dialog_edit(env: &mut Env, key: &str, value: Option<&str>, position: Op
 }
 
 /// Bind the callback variables and remember their previous values for the frame that restores them.
-fn bind_dialog_action(env: &mut Env, key: &str, value: Arc<str>, reason: i32) -> Vec<(Sym, Option<Value>)> {
+fn bind_dialog_action(env: &mut Env, key: &str, value: Arc<str>, reason: i32, image_position: Option<(i32, i32)>) -> Vec<(Sym, Option<Value>)> {
+    let (x, y) = image_position.map_or((Value::Nil, Value::Nil), |(x, y)| (Value::Int(x), Value::Int(y)));
     let bindings = [
         (Sym::new("$KEY"), Value::Str(Arc::from(key))),
         (Sym::new("$VALUE"), Value::Str(value)),
         (Sym::new("$REASON"), Value::Int(reason)),
         (Sym::new("$DATA"), Value::Nil),
-        (Sym::new("$X"), Value::Nil),
-        (Sym::new("$Y"), Value::Nil),
+        (Sym::new("$X"), x),
+        (Sym::new("$Y"), y),
     ];
     let mut saved = Vec::with_capacity(bindings.len());
     for (sym, bound) in bindings {
@@ -1112,11 +1124,13 @@ fn bind_dialog_action(env: &mut Env, key: &str, value: Arc<str>, reason: i32) ->
 }
 
 /// Why `start_dialog` must fail for this run, before the dialog is activated.
-fn dialog_refusal_of(run: &Run) -> Option<&'static str> {
+fn dialog_refusal_of(run: &Run, dialog_window: bool) -> Option<&'static str> {
     if run.blocking {
         Some("a dialog cannot start from a blocking call")
     } else if run.scripted {
         Some("a dialog cannot start from a script")
+    } else if !dialog_window {
+        Some("a dialog needs the CADCraft desktop window")
     } else {
         None
     }

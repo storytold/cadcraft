@@ -80,6 +80,51 @@ keyless : dialog {
   : button { label = "Apply"; }
   ok_cancel;
 }
+radios : dialog {
+  label = "Radios";
+  : boxed_radio_row {
+    key = "pace";
+    : radio_button { key = "quick"; label = "Quick"; value = "1"; }
+    : radio_button { key = "careful"; label = "Careful"; }
+  }
+  : boxed_column {
+    : radio_button { key = "left"; label = "Left"; }
+    : radio_button { key = "right"; label = "Right"; }
+    : radio_button { label = "Keyless choice"; }
+  }
+  : boxed_radio_row {
+    : radio_button { key = "off"; label = "Off"; is_enabled = false; }
+    : radio_button { key = "on"; label = "On"; }
+  }
+  ok_cancel;
+}
+buttons : dialog {
+  label = "Buttons";
+  : image_button { key = "pick"; label = "Pick"; width = 2; height = 2; allow_accept = true; }
+  : edit_box { key = "field"; label = "Field"; value = "box"; allow_accept = true; }
+  : text { key = "log"; value = ""; }
+  : button { key = "lock"; label = "Lock"; action = "(mode_tile \"pick\" 1)"; }
+  ok_cancel;
+}
+bare_popup : dialog {
+  label = "Bare popup";
+  : popup_list { list = "Oak\nPine"; }
+  ok_only;
+}
+lonely : dialog {
+  label = "Lonely";
+  : button { key = "go"; label = "Go"; }
+}
+blocked_cancel : dialog {
+  label = "Blocked cancel";
+  : cancel_button { key = "stop"; label = "Stop"; is_enabled = false; }
+  ok_only;
+}
+rows_accept : dialog {
+  label = "Rows";
+  : list_box { key = "rows"; list = "Panel\nBeam\nBrace"; allow_accept = true; }
+  ok_cancel;
+}
 "#;
 
 struct Scratch {
@@ -554,7 +599,8 @@ fn native_dialog_disables_group_descendants_and_keyed_labels() {
     {
         assert_eq!(element(&mut h, label, role)["enabled"], false, "{label}");
     }
-    let late = h.state_mut().session.dialog_event(DialogEvent { id, key: "accept", reason: 1, value: None, position: None }).unwrap();
+    let late =
+        h.state_mut().session.dialog_event(DialogEvent { id, key: "accept", reason: 1, value: None, position: None, image_position: None }).unwrap();
     assert_eq!(late, DialogEventOutcome::Ignored);
     assert_eq!(lisp(h.state(), "STATUS"), "nil");
 
@@ -637,7 +683,10 @@ fn native_dialog_closes_from_an_action_and_ignores_a_late_event() {
     h.run_steps(2);
     let second = h.state().session.dialog_id().unwrap();
     assert_ne!(first, second);
-    h.state_mut().session.dialog_event(DialogEvent { id: first, key: "part", reason: 1, value: Some("stale"), position: None }).unwrap();
+    h.state_mut()
+        .session
+        .dialog_event(DialogEvent { id: first, key: "part", reason: 1, value: Some("stale"), position: None, image_position: None })
+        .unwrap();
     h.run_steps(1);
     h.get(by().role(egui::accesskit::Role::TextInput).value("bolt"));
     assert!(h.state().session.dialog_active());
@@ -944,7 +993,7 @@ fn native_dialog_focuses_the_dropdown_and_the_selected_list_row() {
     let id = session.dialog_id().unwrap();
     // Use the adapter's tile event to test the callback and focus request independently of
     // the Apply button's position in the larger list fixture.
-    session.dialog_event(super::DialogEvent { id, key: "apply", reason: 1, value: None, position: None }).unwrap();
+    session.dialog_event(super::DialogEvent { id, key: "apply", reason: 1, value: None, position: None, image_position: None }).unwrap();
     h.run_steps(4);
     assert_eq!(lisp(h.state(), "REQUESTED_SIZES"), "T");
     assert!(h.get_by_label("Row 25").is_focused());
@@ -1282,6 +1331,7 @@ fn native_dialog_image_uses_canvas_background() {
         value: "".into(),
         rows: Default::default(),
         multiple: false,
+        allow_accept: false,
         enabled: true,
         row: false,
         children: Vec::new(),
@@ -1554,4 +1604,258 @@ fn native_dialog_draws_keyless_tiles_disabled() {
     h.get_by_label("Cancel").click();
     h.run_steps(2);
     assert_eq!(lisp(h.state(), "STATUS"), "0");
+}
+
+fn radio_checked(h: &mut Harness<'static, CadApp>, label: &str) -> bool {
+    h.get(by().role(egui::accesskit::Role::RadioButton).label(label)).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+}
+
+#[test]
+fn native_dialog_radio_groups_change_independently() {
+    let (_scratch, mut h) = start(
+        r#"(new_dialog "radios" id)
+           (action_tile "pace" "(setq picked $value)")
+           (setq st (start_dialog))"#,
+    );
+    assert!(radio_checked(&mut h, "Quick"));
+    assert!(!radio_checked(&mut h, "Careful"));
+    assert!(!radio_checked(&mut h, "Left"));
+    assert_eq!(element(&mut h, "Keyless choice", "label")["visible"], true);
+    assert_eq!(element(&mut h, "Off", "radio")["enabled"], false, "a file-disabled radio is disabled");
+
+    h.get_by_label("Careful").click();
+    h.run_steps(3);
+    assert!(radio_checked(&mut h, "Careful"));
+    assert!(!radio_checked(&mut h, "Quick"));
+    assert_eq!(lisp(h.state(), "PICKED"), "\"careful\"");
+    assert_eq!(tile_value(&h, "pace"), "careful");
+    assert!(!radio_checked(&mut h, "Left"), "the other group keeps its choice");
+
+    h.get_by_label("Right").click();
+    h.run_steps(3);
+    assert!(radio_checked(&mut h, "Right"));
+    assert!(!radio_checked(&mut h, "Left"));
+    assert!(radio_checked(&mut h, "Careful"));
+    assert_eq!(lisp(h.state(), "PICKED"), "\"careful\"", "a plain column's group has no action");
+
+    h.get_by_label("Left").focus();
+    h.run_steps(1);
+    h.key_press(egui::Key::Space);
+    h.run_steps(2);
+    assert!(radio_checked(&mut h, "Left"), "Space chooses a focused radio button");
+    assert!(!radio_checked(&mut h, "Right"));
+
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert_eq!(lisp(h.state(), "ST"), "0");
+}
+
+#[test]
+fn native_dialog_image_button_click_and_space_report_picture_position() {
+    let scratch = Scratch::new();
+    let slide = scratch.path.join("pick.sld");
+    std::fs::write(&slide, ui_slide(1, 0, 0, 15, 15)).unwrap();
+    let action = "(setq seen (strcat (itoa $reason) \":\" (itoa $x) \",\" (itoa $y) \",\" $key))";
+    let code = format!(
+        "(progn (setq id (load_dialog \"{}\")) (new_dialog \"buttons\" id) \
+         (start_image \"pick\") (slide_image 0 0 15 15 {}) (end_image) \
+         (action_tile \"pick\" {}) (setq st (start_dialog)))",
+        scratch.dcl(),
+        quote_lisp(&slide.display().to_string()),
+        quote_lisp(action)
+    );
+    let mut app = CadApp::new(Session::new(), Services::default());
+    assert!(app.cmdline(&code).is_none(), "{:?}", app.session.log);
+    assert!(app.session.dialog_active(), "an image button starts the form: {:?}", app.session.log);
+    let mut h = harness(app);
+    h.get(by().role(egui::accesskit::Role::Button).label("Pick"));
+
+    let widget = element(&mut h, "Pick", "button");
+    let left = widget["rect"][0].as_f64().expect("left") as f32;
+    let top = widget["rect"][1].as_f64().expect("top") as f32;
+    let point = egui::pos2(left + 4.5, top + 5.5);
+    h.event(egui::Event::PointerMoved(point));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: point, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.step();
+    }
+    h.run_steps(2);
+    assert_eq!(lisp(h.state(), "SEEN"), "\"1:4,5,pick\"");
+
+    h.get(by().role(egui::accesskit::Role::Button).label("Pick")).focus();
+    h.run_steps(1);
+    let accent = crate::theme::Tokens::get().accent;
+    assert!(
+        h.output().shapes.iter().any(|shape| matches!(&shape.shape, Shape::Rect(rect) if rect.stroke.color == accent)),
+        "the focused image button draws a focus mark"
+    );
+    h.key_press(egui::Key::Space);
+    h.run_steps(2);
+    assert_eq!(lisp(h.state(), "SEEN"), "\"1:7,15,pick\"");
+
+    h.get_by_label("Lock").click();
+    h.run_steps(2);
+    h.get(by().role(egui::accesskit::Role::Button).label("Pick")).click();
+    h.run_steps(2);
+    assert_eq!(lisp(h.state(), "SEEN"), "\"1:7,15,pick\"", "a disabled image button takes no click");
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(lisp(h.state(), "ST"), "0");
+}
+
+#[test]
+fn native_dialog_enter_presses_the_default_button() {
+    let (_scratch, mut h) = start("(new_dialog \"parts\" id) (setq st (start_dialog))");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(!h.state().session.dialog_active());
+    assert_eq!(lisp(h.state(), "ST"), "1");
+}
+
+#[test]
+fn native_dialog_enter_presses_a_focused_button_and_escape_cancels() {
+    let (_scratch, mut h) = start(
+        r#"(new_dialog "parts" id)
+           (action_tile "apply" "(setq applied $key)")
+           (setq st (start_dialog))"#,
+    );
+    h.get_by_label("Apply").focus();
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert_eq!(lisp(h.state(), "APPLIED"), "\"apply\"");
+    assert!(h.state().session.dialog_active(), "Enter on a focused button runs only its action");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(lisp(h.state(), "ST"), "0");
+    assert!(!h.state().session.dialog_active());
+}
+
+#[test]
+fn native_dialog_allow_accept_commits_then_presses_ok() {
+    let (_scratch, mut h) = start(
+        r#"(new_dialog "buttons" id)
+           (action_tile "field" "(setq field_seen $value)")
+           (setq st (start_dialog))"#,
+    );
+    h.get(by().role(egui::accesskit::Role::TextInput).value("box")).focus();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.get(by().role(egui::accesskit::Role::TextInput).value("box")).type_text("clamp");
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(lisp(h.state(), "FIELD_SEEN"), "\"clamp\"");
+    assert_eq!(lisp(h.state(), "ST"), "1");
+    assert!(!h.state().session.dialog_active());
+}
+
+#[test]
+fn native_dialog_escape_presses_cancel_or_ok_only() {
+    let (_scratch, mut h) = start("(new_dialog \"parts\" id) (setq st (start_dialog))");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(lisp(h.state(), "ST"), "0");
+    assert!(!h.state().session.dialog_active());
+
+    let (_scratch, mut h) = start("(new_dialog \"bare_popup\" id) (setq st (start_dialog))");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(lisp(h.state(), "ST"), "1", "ok_only's OK is the cancel button");
+    assert!(!h.state().session.dialog_active());
+}
+
+#[test]
+fn native_dialog_keyless_popup_without_a_value_shows_its_first_row_disabled() {
+    let (_scratch, mut h) = start(r#"(new_dialog "bare_popup" id) (setq st (start_dialog))"#);
+    let oak = element(&mut h, "Oak", "label");
+    assert_eq!(oak["visible"], true, "{oak}");
+    assert_eq!(oak["enabled"], false, "{oak}");
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert_eq!(lisp(h.state(), "ST"), "1");
+}
+
+#[test]
+fn native_dialog_image_button_double_click_accepts() {
+    let scratch = Scratch::new();
+    let slide = scratch.path.join("pick.sld");
+    std::fs::write(&slide, ui_slide(1, 0, 0, 15, 15)).unwrap();
+    let action = "(setq seen (strcat (itoa $reason) \":\" (itoa $x) \",\" (itoa $y)))";
+    let code = format!(
+        "(progn (setq id (load_dialog \"{}\")) (new_dialog \"buttons\" id) \
+         (start_image \"pick\") (slide_image 0 0 15 15 {}) (end_image) \
+         (action_tile \"pick\" {}) (setq st (start_dialog)))",
+        scratch.dcl(),
+        quote_lisp(&slide.display().to_string()),
+        quote_lisp(action)
+    );
+    let mut app = CadApp::new(Session::new(), Services::default());
+    assert!(app.cmdline(&code).is_none(), "{:?}", app.session.log);
+    let mut h = harness_with_dt(app, 0.05);
+    h.get(by().role(egui::accesskit::Role::Button).label("Pick")).click();
+    h.get(by().role(egui::accesskit::Role::Button).label("Pick")).click();
+    h.run_steps(5);
+    assert!(lisp(h.state(), "SEEN").starts_with("\"4:"), "{}", lisp(h.state(), "SEEN"));
+    assert!(!h.state().session.dialog_active());
+    assert_eq!(lisp(h.state(), "ST"), "1", "a double-click on an accepting image button presses OK");
+}
+
+#[test]
+fn native_dialog_list_double_click_accepts() {
+    let (_scratch, mut h) = open_lists_paced(
+        "rows_ok : dialog {\n  : list_box { key = \"rows\"; list = \"Panel\\nBeam\"; allow_accept = true; }\n  ok_cancel;\n}\n",
+        "(new_dialog \"rows_ok\" id) (action_tile \"rows\" \"(setq seen $reason)\") (setq st (start_dialog))",
+        0.05,
+    );
+    h.get_by_label("Panel").click();
+    h.get_by_label("Panel").click();
+    h.run_steps(6);
+    assert_eq!(lisp(h.state(), "SEEN"), "4");
+    assert!(!h.state().session.dialog_active());
+    assert_eq!(lisp(h.state(), "ST"), "1", "a double-click on an accepting list presses OK");
+}
+
+#[test]
+fn native_dialog_escape_still_stops_without_a_usable_cancel() {
+    let (_scratch, mut h) = start("(new_dialog \"lonely\" id) (setq st (start_dialog))");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().session.dialog_active(), "Enter with no default button does nothing");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(!h.state().session.dialog_active());
+    assert!(!h.state().session.lisp_running());
+    assert_eq!(lisp(h.state(), "ST"), "nil");
+    assert!(h.state().session.log.iter().any(|line| line.contains("Function cancelled")));
+    assert!(h.state_mut().cmdline("(setq after 1)").is_none());
+
+    let (_scratch, mut h) = start("(new_dialog \"blocked_cancel\" id) (setq st (start_dialog))");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(!h.state().session.dialog_active(), "a disabled Cancel button still lets Escape stop the routine");
+    assert!(!h.state().session.lisp_running());
+    assert_eq!(lisp(h.state(), "ST"), "nil");
+    assert!(h.state().session.log.iter().any(|line| line.contains("Function cancelled")));
+    assert!(h.state_mut().cmdline("(setq after 1)").is_none());
+}
+
+#[test]
+fn native_dialog_enter_commit_that_closes_skips_the_default_button() {
+    let (_scratch, mut h) = start(
+        r#"(new_dialog "buttons" id)
+           (setq n 0)
+           (action_tile "field" "(setq n (1+ n)) (done_dialog 5)")
+           (setq st (start_dialog))"#,
+    );
+    h.get(by().role(egui::accesskit::Role::TextInput).value("box")).focus();
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(lisp(h.state(), "N"), "1", "the field action runs once");
+    assert_eq!(lisp(h.state(), "ST"), "5", "the closing action's status wins over the default button");
+    assert!(!h.state().session.dialog_active());
 }

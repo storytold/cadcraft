@@ -68,6 +68,9 @@ struct DialogNode {
     /// The tile's state from the file. A keyed tile reads the `disabled` set instead, so
     /// `mode_tile` can change it.
     enabled: bool,
+    is_default: bool,
+    is_cancel: bool,
+    allow_accept: bool,
     children: Vec<DialogNode>,
 }
 
@@ -83,6 +86,8 @@ pub struct DialogControl {
     pub rows: Arc<Vec<Arc<str>>>,
     /// A list box can keep more than one selected index. A popup has one.
     pub multiple: bool,
+    /// Enter on this tile commits it before the form's default button runs.
+    pub allow_accept: bool,
     pub enabled: bool,
     pub row: bool,
     pub children: Vec<DialogControl>,
@@ -153,6 +158,10 @@ pub struct DialogView {
     pub title: Arc<str>,
     pub position: Option<(f64, f64)>,
     pub controls: Vec<DialogControl>,
+    /// The key Enter presses when the focused tile, or none, leaves it to the form.
+    pub default_key: Option<Arc<str>>,
+    /// The key Escape presses when the form has a cancel button.
+    pub cancel_key: Option<Arc<str>>,
 }
 
 /// One tile event for the dialog `id` identifies. A late event keeps its old id, so it cannot
@@ -164,6 +173,8 @@ pub struct DialogEvent<'a> {
     pub reason: i32,
     pub value: Option<&'a str>,
     pub position: Option<(f64, f64)>,
+    /// Where an image button was pressed, in the tile's picture units.
+    pub image_position: Option<(i32, i32)>,
 }
 
 /// Whether the dialog took an adapter event. Acceptance can leave a callback running.
@@ -181,7 +192,12 @@ pub(crate) enum DialogDispatch {
     Ignore,
     Update,
     Close(i32),
-    Run(Arc<str>),
+    /// Run `action`. `key` names the tile whose callback variables apply: its own key for a tile's
+    /// action, or the group's key when a radio group's action runs.
+    Run {
+        action: Arc<str>,
+        key: Option<Arc<str>>,
+    },
 }
 
 /// The one dialog `start_dialog` is waiting on. It stays separate from the prepared tiles so
@@ -284,6 +300,12 @@ pub struct PreparedDialog {
     override_bytes: usize,
     disabled: HashSet<String>,
     requests: Vec<DialogRequest>,
+    /// Radio buttons that share one direct parent tile, and each button or group key's group.
+    radio_groups: Vec<RadioGroup>,
+    radio_group_of: HashMap<Arc<str>, usize>,
+    /// The buttons Enter and Escape press when the file names none, or names these.
+    default_key: Option<Arc<str>>,
+    cancel_key: Option<Arc<str>>,
     extents: HashMap<Arc<str>, ImageExtent>,
     images: HashMap<Arc<str>, Arc<DialogPicture>>,
     image_bytes: usize,
@@ -296,10 +318,23 @@ impl PreparedDialog {
     }
 
     /// Replace the value for an existing key. A rejected update leaves the value intact.
+    ///
+    /// A radio button keeps one button on per group: setting it on turns its group's other
+    /// buttons off, setting it off clears the group's choice, and a group's key selects the
+    /// button it names. A disabled button or group takes no change.
     pub fn set_tile(&mut self, key: &str, value: Arc<str>) -> Option<Arc<str>> {
         if value.len() > dcl::MAX_STRING_BYTES {
             return None;
         }
+        if let Some(group) = self.radio_group_of.get(key).copied() {
+            return self.set_radio_tile(group, key, value);
+        }
+        self.store_value(key, value)
+    }
+
+    /// Store one tile value and keep the retained-text count. `None` for an unknown key or a
+    /// value past the dialog's text limit, which leaves the old value.
+    fn store_value(&mut self, key: &str, value: Arc<str>) -> Option<Arc<str>> {
         let tile = self.tiles.get_mut(key)?;
         let retained = self.retained.checked_sub(tile.as_ref().map_or(0, |text| text.len()))?.checked_add(value.len())?;
         if retained > MAX_RETAINED_TEXT {
@@ -308,6 +343,73 @@ impl PreparedDialog {
         self.retained = retained;
         *tile = Some(value.clone());
         Some(value)
+    }
+
+    /// `set_tile` for a radio button or for its group's key.
+    fn set_radio_tile(&mut self, group: usize, key: &str, value: Arc<str>) -> Option<Arc<str>> {
+        let group_key = self.radio_groups.get(group)?.key.clone();
+        if group_key.as_deref() == Some(key) {
+            // The group's key names the button to select. A key that is not in the group changes
+            // nothing.
+            let values = self.radio_values(group, value.as_ref())?;
+            return self.store_radio_values(values).then_some(value);
+        }
+        let on = radio_switch(&value)?;
+        // A button of a disabled group, or a disabled button, does not change.
+        if self.tile_enabled(key) != Some(true) {
+            return None;
+        }
+        if on {
+            let values = self.radio_values(group, key)?;
+            return self.store_radio_values(values).then(|| Arc::from("1"));
+        }
+        let button = self.radio_groups.get(group)?.buttons.iter().find(|button| button.as_ref() == key).cloned()?;
+        let mut values = vec![(button, Arc::from("0"))];
+        if let Some(group_key) = group_key.filter(|group_key| self.tiles.get(group_key).and_then(Option::as_deref) == Some(key)) {
+            values.push((group_key, Arc::from("")));
+        }
+        self.store_radio_values(values).then(|| Arc::from("0"))
+    }
+
+    /// The values that select `selected` in `group`: it on, its siblings off, and the group's key
+    /// naming it. `None` for a button that is not in the group, or for a disabled one.
+    fn radio_values(&self, group: usize, selected: &str) -> Option<Vec<(Arc<str>, Arc<str>)>> {
+        let entry = self.radio_groups.get(group)?;
+        if !entry.buttons.iter().any(|button| button.as_ref() == selected) || self.tile_enabled(selected) != Some(true) {
+            return None;
+        }
+        let mut values = Vec::with_capacity(entry.buttons.len() + 1);
+        for button in &entry.buttons {
+            let value: Arc<str> = if button.as_ref() == selected { Arc::from("1") } else { Arc::from("0") };
+            values.push((button.clone(), value));
+        }
+        if let Some(key) = &entry.key {
+            values.push((key.clone(), Arc::from(selected)));
+        }
+        Some(values)
+    }
+
+    /// Store every value of one radio change, or none of them. The group's key differs from its
+    /// buttons' keys, so each tile appears once.
+    fn store_radio_values(&mut self, values: Vec<(Arc<str>, Arc<str>)>) -> bool {
+        let mut retained = self.retained;
+        for (key, value) in &values {
+            let Some(tile) = self.tiles.get(key) else { return false };
+            let Some(next) = retained.checked_sub(tile.as_ref().map_or(0, |text| text.len())).and_then(|count| count.checked_add(value.len())) else {
+                return false;
+            };
+            retained = next;
+        }
+        if retained > MAX_RETAINED_TEXT {
+            return false;
+        }
+        self.retained = retained;
+        for (key, value) in values {
+            if let Some(tile) = self.tiles.get_mut(&key) {
+                *tile = Some(value);
+            }
+        }
+        true
     }
 
     /// Whether `set_tile` can store `len` bytes for `key` without changing the dialog.
@@ -414,7 +516,7 @@ impl PreparedDialog {
     /// Find a tile that can be prepared but has no interactive desktop implementation.
     pub(crate) fn unsupported_control(&self) -> Option<&str> {
         fn first(node: &DialogNode) -> Option<&str> {
-            if matches!(node.kind.as_ref(), "radio_button" | "slider" | "image_button") {
+            if matches!(node.kind.as_ref(), "slider") {
                 return Some(node.kind.as_ref());
             }
             node.children.iter().find_map(first)
@@ -428,12 +530,23 @@ impl PreparedDialog {
     pub fn view(&self, id: u64) -> DialogView {
         let title = if self.root.label.is_empty() { self.name.clone() } else { self.root.label.clone() };
         let enabled = self.node_enabled(&self.root, true);
-        DialogView { id, title, position: self.position, controls: self.root.children.iter().map(|node| self.control(node, enabled)).collect() }
+        DialogView {
+            id,
+            title,
+            position: self.position,
+            controls: self.root.children.iter().map(|node| self.control(node, enabled)).collect(),
+            default_key: self.default_key.clone(),
+            cancel_key: self.cancel_key.clone(),
+        }
     }
 
     fn control(&self, node: &DialogNode, parent_enabled: bool) -> DialogControl {
-        let value = node.key.as_ref().and_then(|key| self.tiles.get(key)).and_then(Option::as_ref).or(node.unkeyed_value.as_ref());
-        let label = if is_text_tile(&node.kind) { value.unwrap_or(&node.label) } else { &node.label };
+        let stored = node.key.as_ref().and_then(|key| self.tiles.get(key)).and_then(Option::as_ref).or(node.unkeyed_value.as_ref());
+        let mut value = stored.cloned().unwrap_or_default();
+        if node.kind.as_ref() == "popup_list" && value.is_empty() {
+            value = Arc::from("0");
+        }
+        let label: &str = if is_text_tile(&node.kind) { stored.map_or(node.label.as_ref(), |text| &**text) } else { node.label.as_ref() };
         let listed = node.key.as_ref().and_then(|key| self.lists.get(key));
         let rows = listed.map(|list| list.rows.clone()).unwrap_or_else(|| node.rows.clone());
         let multiple = listed.map(|list| list.multiple).unwrap_or(node.multiple);
@@ -441,10 +554,11 @@ impl PreparedDialog {
         DialogControl {
             kind: node.kind.clone(),
             key: node.key.clone(),
-            label: label.clone(),
-            value: value.cloned().unwrap_or_default(),
+            label: Arc::from(label),
+            value,
             rows,
             multiple,
+            allow_accept: node.allow_accept,
             enabled,
             row: node.row,
             children: node.children.iter().map(|child| self.control(child, enabled)).collect(),
@@ -526,7 +640,12 @@ impl PreparedDialog {
             Some(true) => {}
         }
         if let Some(text) = self.overrides.get(key).or_else(|| self.dcl_actions.get(key)) {
-            return DialogDispatch::Run(text.clone());
+            return DialogDispatch::Run { action: text.clone(), key: None };
+        }
+        // A radio button without an action of its own runs its group's action, whose callback sees
+        // the group's key and the chosen button's key. A button's own action wins.
+        if let Some((group_key, action)) = self.radio_group_action(key) {
+            return DialogDispatch::Run { action, key: Some(group_key) };
         }
         // Standard exit keys close by themselves until an explicit action takes over.
         match key {
@@ -535,9 +654,18 @@ impl PreparedDialog {
             _ => {}
         }
         match &self.action {
-            Some(text) => DialogDispatch::Run(text.clone()),
+            Some(text) => DialogDispatch::Run { action: text.clone(), key: None },
             None => DialogDispatch::Update,
         }
+    }
+
+    /// The group a radio button belongs to, when the group's key has an action: the group's key
+    /// and that action.
+    fn radio_group_action(&self, key: &str) -> Option<(Arc<str>, Arc<str>)> {
+        let group = self.radio_group_of.get(key)?;
+        let group_key = self.radio_groups.get(*group)?.key.as_ref().filter(|group_key| group_key.as_ref() != key)?;
+        let action = self.overrides.get(group_key.as_ref()).or_else(|| self.dcl_actions.get(group_key.as_ref()))?;
+        Some((group_key.clone(), action.clone()))
     }
 
     /// Open a list or popup for `end_list`. `None` leaves the rows and any pending update alone.
@@ -759,6 +887,114 @@ struct ListUpdate {
     bytes: usize,
 }
 
+/// Radio buttons that share one direct parent tile: a radio row or column, or a plain row or
+/// column, boxed or not. The group's key, when the parent has one, holds the selected button's
+/// key.
+struct RadioGroup {
+    key: Option<Arc<str>>,
+    buttons: Vec<Arc<str>>,
+}
+
+impl RadioGroup {
+    /// Every group in the prepared tree, with each group key and button mapped to its group.
+    fn in_tree(root: &DialogNode) -> (Vec<RadioGroup>, HashMap<Arc<str>, usize>) {
+        fn walk(node: &DialogNode, groups: &mut Vec<RadioGroup>, by_key: &mut HashMap<Arc<str>, usize>) {
+            let buttons: Vec<Arc<str>> =
+                node.children.iter().filter(|child| child.kind.as_ref() == "radio_button").filter_map(|child| child.key.clone()).collect();
+            if !buttons.is_empty() {
+                let index = groups.len();
+                for button in &buttons {
+                    by_key.insert(button.clone(), index);
+                }
+                if let Some(key) = &node.key {
+                    by_key.insert(key.clone(), index);
+                }
+                groups.push(RadioGroup { key: node.key.clone(), buttons });
+            }
+            for child in &node.children {
+                walk(child, groups, by_key);
+            }
+        }
+        let mut groups = Vec::new();
+        let mut by_key = HashMap::new();
+        walk(root, &mut groups, &mut by_key);
+        (groups, by_key)
+    }
+}
+
+/// One button on per group: the last button the file starts on stays on. A group's key holds the
+/// selected button's key, or is empty when none is on. `false` leaves the dialog unprepared when
+/// the text limit would pass.
+fn normalize_radios(groups: &[RadioGroup], tiles: &mut HashMap<Arc<str>, Option<Arc<str>>>, retained: &mut usize) -> bool {
+    for group in groups {
+        let selected = group.buttons.iter().rev().find(|button| tiles.get(button.as_ref()).and_then(Option::as_deref).is_some_and(radio_on));
+        for button in &group.buttons {
+            let on = tiles.get(button.as_ref()).and_then(Option::as_deref).is_some_and(radio_on);
+            if on && selected != Some(button) && !store_radio_value(tiles, retained, button, Some(Arc::from("0"))) {
+                return false;
+            }
+        }
+        if let Some(key) = &group.key {
+            let value = selected.cloned().unwrap_or_default();
+            if !store_radio_value(tiles, retained, key, Some(value)) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Store one prepared value and keep the retained-text count. `false` leaves the value alone.
+fn store_radio_value(tiles: &mut HashMap<Arc<str>, Option<Arc<str>>>, retained: &mut usize, key: &Arc<str>, value: Option<Arc<str>>) -> bool {
+    let Some(tile) = tiles.get_mut(key) else { return false };
+    let before = tile.as_ref().map_or(0, |text| text.len());
+    let after = value.as_ref().map_or(0, |text| text.len());
+    let Some(next) = retained.checked_sub(before).and_then(|count| count.checked_add(after)) else { return false };
+    if next > MAX_RETAINED_TEXT {
+        return false;
+    }
+    *retained = next;
+    *tile = value;
+    true
+}
+
+/// A radio button's own start value: only `1` starts it on. Every other value a file writes is off.
+fn radio_on(value: &str) -> bool {
+    value == "1"
+}
+
+/// What `set_tile` does to a radio button: `Some(true)` turns it on, `Some(false)` turns it off,
+/// and `None` refuses any other value. `true` and `false` are the boolean spellings; the value it
+/// stores is `1` or `0`.
+fn radio_switch(value: &str) -> Option<bool> {
+    if value == "1" || value.eq_ignore_ascii_case("true") {
+        Some(true)
+    } else if value.is_empty() || value == "0" || value.eq_ignore_ascii_case("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// The buttons Enter and Escape press. An explicit `is_default` or `is_cancel` wins; otherwise the
+/// standard OK or cancel button does, and `ok_only` has only its OK button to cancel with.
+fn exit_keys(root: &DialogNode) -> (Option<Arc<str>>, Option<Arc<str>>) {
+    fn first_keyed(node: &DialogNode, test: impl Copy + Fn(&DialogNode) -> bool) -> Option<Arc<str>> {
+        if node.key.is_some() && test(node) {
+            return node.key.clone();
+        }
+        node.children.iter().find_map(|child| first_keyed(child, test))
+    }
+    fn has_kind(node: &DialogNode, kind: &str) -> bool {
+        node.kind.as_ref() == kind || node.children.iter().any(|child| has_kind(child, kind))
+    }
+    let default_key = first_keyed(root, |node| node.is_default).or_else(|| first_keyed(root, |node| node.kind.as_ref() == "ok_button"));
+    let cancel_key = first_keyed(root, |node| node.is_cancel)
+        .or_else(|| first_keyed(root, |node| node.kind.as_ref() == "cancel_button"))
+        .or_else(|| has_kind(root, "ok_only").then(|| first_keyed(root, |node| node.kind.as_ref() == "ok_button")).flatten());
+    (default_key, cancel_key)
+}
+
 /// Borrow the surviving parts so the run can pay for the new value before it is copied.
 /// None keeps the current selection string.
 fn selection_after_resize(current: &str, len: usize, popup: bool, multiple: bool) -> Option<Vec<&str>> {
@@ -810,6 +1046,13 @@ pub fn prepare(
         lists.insert(key.clone(), ListTile { rows, bytes: spec.bytes, multiple: spec.multiple, popup: spec.popup });
     }
     let root = own_node(layout, &tiles);
+    let (radio_groups, radio_group_of) = RadioGroup::in_tree(&root);
+    let mut tiles = tiles;
+    let mut retained = walk.retained;
+    if !normalize_radios(&radio_groups, &mut tiles, &mut retained) {
+        return Ok(None);
+    }
+    let (default_key, cancel_key) = exit_keys(&root);
     let mut extents = HashMap::new();
     for (key, extent) in walk.extents {
         if let Some((key, _)) = tiles.get_key_value(key.as_ref()) {
@@ -825,13 +1068,17 @@ pub fn prepare(
         tiles,
         lists,
         pending: None,
-        retained: walk.retained,
+        retained,
         retained_rows: walk.retained_rows,
         dcl_actions,
         overrides: HashMap::new(),
         override_bytes: 0,
         disabled: walk.disabled.into_iter().map(Cow::into_owned).collect(),
         requests: Vec::new(),
+        radio_groups,
+        radio_group_of,
+        default_key,
+        cancel_key,
         extents,
         images: HashMap::new(),
         image_bytes: 0,
@@ -851,6 +1098,9 @@ struct TileValues<'a> {
     height: Option<&'a AttributeValue>,
     aspect: Option<&'a AttributeValue>,
     enabled: Option<&'a AttributeValue>,
+    is_default: Option<&'a AttributeValue>,
+    is_cancel: Option<&'a AttributeValue>,
+    allow_accept: Option<&'a AttributeValue>,
 }
 
 /// Documented key and child tiles of a standard exit button or cluster.
@@ -888,6 +1138,9 @@ struct Kept<'a> {
     rows: Option<&'a str>,
     multiple: bool,
     enabled: bool,
+    is_default: bool,
+    is_cancel: bool,
+    allow_accept: bool,
 }
 
 struct ListSpec<'a> {
@@ -991,6 +1244,9 @@ impl<'a> Walk<'a> {
             resolved.values.height = resolved.values.height.or(base.values.height);
             resolved.values.aspect = resolved.values.aspect.or(base.values.aspect);
             resolved.values.enabled = resolved.values.enabled.or(base.values.enabled);
+            resolved.values.is_default = resolved.values.is_default.or(base.values.is_default);
+            resolved.values.is_cancel = resolved.values.is_cancel.or(base.values.is_cancel);
+            resolved.values.allow_accept = resolved.values.allow_accept.or(base.values.allow_accept);
             if resolved.standard.key.is_none() {
                 resolved.standard.key = base.standard.key;
             }
@@ -1021,6 +1277,9 @@ impl<'a> Walk<'a> {
                 Element::Attribute { name, value, .. } if name == "height" => values.height = Some(value),
                 Element::Attribute { name, value, .. } if name == "aspect_ratio" => values.aspect = Some(value),
                 Element::Attribute { name, value, .. } if name == "is_enabled" => values.enabled = Some(value),
+                Element::Attribute { name, value, .. } if name == "is_default" => values.is_default = Some(value),
+                Element::Attribute { name, value, .. } if name == "is_cancel" => values.is_cancel = Some(value),
+                Element::Attribute { name, value, .. } if name == "allow_accept" => values.allow_accept = Some(value),
                 Element::Tile(_) => has_children = true,
                 _ => {}
             }
@@ -1118,6 +1377,9 @@ impl<'a> Walk<'a> {
         }
         let value_bytes = if is_popup && value.is_none() { 1 } else { attribute_bytes(value, None)? };
         let enabled = values.enabled.is_none_or(attribute_is_true);
+        let is_default = values.is_default.is_some_and(attribute_is_true);
+        let is_cancel = values.is_cancel.is_some_and(attribute_is_true);
+        let allow_accept = values.allow_accept.is_some_and(attribute_is_true);
         // A file-disabled keyed tile keeps its key in the disabled set; that copy is retained text.
         let disabled_bytes = if enabled || !keyed { 0 } else { attribute_bytes(values.key, standard_key)? };
         // A prototype can expand the same text many times. Count defaults and formatted values
@@ -1144,7 +1406,7 @@ impl<'a> Walk<'a> {
         let multiple = is_list && kind == "list_box" && values.multiple == Some(true);
         let Some(key) = key else {
             // The display value stays borrowed until preparation pays the Lisp run's budget.
-            return Some(Kept { key: None, label, unkeyed_value: value, rows: row_text, multiple, enabled });
+            return Some(Kept { key: None, label, unkeyed_value: value, rows: row_text, multiple, enabled, is_default, is_cancel, allow_accept });
         };
         if !enabled {
             self.disabled.insert(key.clone());
@@ -1162,12 +1424,12 @@ impl<'a> Walk<'a> {
         if is_list {
             self.lists.insert(key.clone(), ListSpec { rows: row_text, bytes: row_bytes, multiple, popup: is_popup });
         }
-        Some(Kept { key: Some(key), label, unkeyed_value: None, rows: None, multiple, enabled })
+        Some(Kept { key: Some(key), label, unkeyed_value: None, rows: None, multiple, enabled, is_default, is_cancel, allow_accept })
     }
 }
 
 fn own_node(node: LayoutNode<'_>, tiles: &HashMap<Arc<str>, Option<Arc<str>>>) -> DialogNode {
-    let Kept { key, label, unkeyed_value, rows, multiple, enabled } = node.text;
+    let Kept { key, label, unkeyed_value, rows, multiple, enabled, is_default, is_cancel, allow_accept } = node.text;
     DialogNode {
         kind: Arc::from(node.kind),
         key: key.as_deref().and_then(|key| tiles.get_key_value(key)).map(|(key, _)| key.clone()),
@@ -1177,6 +1439,9 @@ fn own_node(node: LayoutNode<'_>, tiles: &HashMap<Arc<str>, Option<Arc<str>>>) -
         rows: copy_list_rows(rows),
         multiple,
         enabled,
+        is_default,
+        is_cancel,
+        allow_accept,
         children: node.children.into_iter().map(|child| own_node(child, tiles)).collect(),
     }
 }

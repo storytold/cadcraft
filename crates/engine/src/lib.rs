@@ -122,6 +122,9 @@ pub struct Session {
     /// program's input, so [`Session::start`] records [`Origin::Program`] for it. Saved and
     /// restored around each slice of a routine, so nesting keeps the outer answer.
     program_input: bool,
+    /// This session has a window that can show a DCL form. Off by default, so a headless CLI, MCP
+    /// server or library session refuses `start_dialog` instead of waiting for a window it lacks.
+    dialog_window: bool,
     /// The command suspended while a transparent command (`'ZOOM`, `'PAN`…) prompts inside it;
     /// it resumes when that command ends. One level, as in AutoCAD.
     pub suspended: Option<Running>,
@@ -209,6 +212,11 @@ impl Session {
         s.new_drawing(false);
         s
     }
+    /// Mark this session as one that can show a DCL form. The desktop app turns this on; a
+    /// headless session leaves it off so `start_dialog` fails with a reason.
+    pub fn enable_dialog_window(&mut self) {
+        self.dialog_window = true;
+    }
     /// A session with no open drawing (the Start tab).
     pub fn empty() -> Self {
         Session {
@@ -223,6 +231,7 @@ impl Session {
             last_finished: None,
             in_script: false,
             program_input: false,
+            dialog_window: false,
             suspended: None,
             log: Vec::new(),
             last_command: None,
