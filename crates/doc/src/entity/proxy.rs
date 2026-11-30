@@ -730,6 +730,8 @@ impl Decoder<'_> {
             style,
             halign: Default::default(),
             valign: Default::default(),
+            backwards: false,
+            upside_down: false,
         }));
     }
 }

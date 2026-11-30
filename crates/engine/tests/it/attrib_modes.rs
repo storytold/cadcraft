@@ -61,6 +61,8 @@ fn definition(tag: &str, x: f64, modes: AttribModes, invisible: bool, multiline:
         style: "Standard".into(),
         halign: Default::default(),
         valign: Default::default(),
+        backwards: false,
+        upside_down: false,
     };
     let multiline = multiline.then(|| {
         let mtext = MText {
