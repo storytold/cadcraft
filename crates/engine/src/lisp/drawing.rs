@@ -417,16 +417,21 @@ pub fn entget(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     Ok(Flow::Value(Value::list(items)))
 }
 
-/// A group kept raw, typed by its code (so a 1070 lists as an integer, a 1040 as a real).
+/// A group kept raw, typed by its code (so a 1070 lists as an integer, a 1040 as a real, and a
+/// 1071 as a real per AutoLISP's `entget`, though the file holds a 32-bit integer).
 fn typed_tag(r: &RawTag) -> Tag {
     use craft_dxf::{Kind, Value as V, kind_of};
     let v = r.value.trim();
-    let value = match kind_of(r.code) {
-        Kind::Real => v.parse::<f64>().ok().filter(|x| x.is_finite()).map(V::Real),
-        Kind::Int16 | Kind::Int32 | Kind::Int64 => v.parse::<i64>().ok().map(V::Int),
-        Kind::Bool => v.parse::<i64>().ok().map(|x| V::Bool(x != 0)),
-        Kind::Hex => Some(V::Hex(v.to_string())),
-        Kind::Str => None,
+    let value = if r.code == 1071 {
+        v.parse::<i64>().ok().map(|n| V::Real(n as f64))
+    } else {
+        match kind_of(r.code) {
+            Kind::Real => v.parse::<f64>().ok().filter(|x| x.is_finite()).map(V::Real),
+            Kind::Int16 | Kind::Int32 | Kind::Int64 => v.parse::<i64>().ok().map(V::Int),
+            Kind::Bool => v.parse::<i64>().ok().map(|x| V::Bool(x != 0)),
+            Kind::Hex => Some(V::Hex(v.to_string())),
+            Kind::Str => None,
+        }
     };
     Tag::new(r.code, value.unwrap_or_else(|| V::Str(r.value.clone())))
 }
@@ -503,6 +508,13 @@ fn xdata_from_list(list: &Value) -> Result<Option<Vec<(String, Vec<RawTag>)>>, L
                     groups.push(RawTag { code: code + 20, value: craft_dxf::format_real(p[2]) });
                 }
                 Value::Int(i) => groups.push(RawTag { code, value: i.to_string() }),
+                Value::Real(r) if code == 1071 => {
+                    if r.is_finite() && r.fract() == 0.0 && *r >= f64::from(i32::MIN) && *r <= f64::from(i32::MAX) {
+                        groups.push(RawTag { code, value: (*r as i32).to_string() });
+                    } else {
+                        return Err(bad("group 1071 must be a 32-bit integer"));
+                    }
+                }
                 Value::Real(r) => groups.push(RawTag { code, value: craft_dxf::format_real(*r) }),
                 Value::Str(s) => groups.push(RawTag { code, value: s.to_string() }),
                 Value::Ename(h) => groups.push(RawTag { code, value: h.hex() }),

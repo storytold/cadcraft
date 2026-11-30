@@ -672,20 +672,31 @@ fn entity_lists_carry_xdata_in_group_minus_3() {
     // entmake with a -3 group puts the xdata on the new entity; entget shows it only when asked.
     let made = ok(
         &mut s,
-        "(entmake '((0 . \"LINE\") (10 0 0 0) (11 5 0 0) (-3 (\"ACME\" (1000 . \"D-07\") (1070 . 3) (1040 . 2.5) (1010 1.0 2.0 0.0) (1005 . \"2A\")) (\"PE_URL\" (1000 . \"https://example.com\")))))",
+        "(entmake '((0 . \"LINE\") (10 0 0 0) (11 5 0 0) (-3 (\"ACME\" (1000 . \"D-07\") (1070 . 3) (1040 . 2.5) (1010 1.0 2.0 0.0) (1005 . \"2A\") (1071 . 100000)) (\"PE_URL\" (1000 . \"https://example.com\")))))",
     );
     assert!(made.contains("LINE"));
     assert_eq!(ok(&mut s, "(assoc -3 (entget (entlast)))"), "nil");
     assert_eq!(
         ok(&mut s, "(cdr (assoc -3 (entget (entlast) '(\"acme\"))))"),
-        "((\"ACME\" (1000 . \"D-07\") (1070 . 3) (1040 . 2.5) (1010 1.0 2.0 0.0) (1005 . \"2A\")))"
+        "((\"ACME\" (1000 . \"D-07\") (1070 . 3) (1040 . 2.5) (1010 1.0 2.0 0.0) (1005 . \"2A\") (1071 . 100000.0)))"
     );
+    // Group 1070 is INT, whereas group 1071 is REAL in AutoLISP's entget while remaining a 32-bit
+    // integer in the drawing/API and when written back with entmod.
+    assert_eq!(
+        ok(
+            &mut s,
+            "(setq g (cdr (car (cdr (assoc -3 (entget (entlast) '(\"ACME\"))))))) (list (type (cdr (assoc 1070 g))) (type (cdr (assoc 1071 g))))"
+        ),
+        "(INT REAL)"
+    );
+    assert!(ok(&mut s, "(entmod (entget (entlast) '(\"ACME\")))").contains("LINE"));
     assert_eq!(ok(&mut s, "(length (cdr (assoc -3 (entget (entlast) '(\"*\")))))"), "2");
     assert_eq!(ok(&mut s, "(length (cdr (assoc -3 (entget (entlast) '(\"PE_*\" \"nope\")))))"), "1");
     assert_eq!(ok(&mut s, "(assoc -3 (entget (entlast) '(\"nope\")))"), "nil");
-    // The xdata is what the drawing holds (the API sees it too).
+    // The xdata is what the drawing holds (the API sees 1070 and 1071 as integers too).
     let x = s.execute("entities", &serde_json::json!({"xdata": "ACME"})).unwrap();
     assert_eq!(x["entities"][0]["xdata"]["ACME"][1], serde_json::json!([1070, 3]));
+    assert_eq!(x["entities"][0]["xdata"]["ACME"][5], serde_json::json!([1071, 100000]));
     // entmod without -3 keeps the xdata; with -3 it replaces the named applications' data and
     // removes one listed without groups; the others stay.
     ok(&mut s, "(setq d (entget (entlast))) (entmod (subst (cons 8 \"WALLS\") (assoc 8 d) d))");
@@ -700,6 +711,9 @@ fn entity_lists_carry_xdata_in_group_minus_3() {
         "(-3 (\"ACME\" (1002 . \"{\")))",
         "(-3 (\"ACME\" (8 . \"0\")))",
         "(-3 (\"ACME\" (1070 . 70000)))",
+        "(-3 (\"ACME\" (1071 . 1.5)))",
+        "(-3 (\"ACME\" (1071 . 2147483648.0)))",
+        "(-3 (\"ACME\" (1071 . -2147483649.0)))",
         "(-3 (\"ACME\" (1010 1.0)))",
         "(-3 (\"CADCRAFT\" (1000 . \"x\")))",
         "(-3 (\"\" (1000 . \"x\")))",
@@ -719,6 +733,18 @@ fn entity_lists_carry_xdata_in_group_minus_3() {
     assert_eq!(ok(&mut s, "(cdr (assoc 2 (tblsearch \"APPID\" \"acme\")))"), "\"ACME\"");
     assert_eq!(ok(&mut s, "(cdr (assoc 2 (tblsearch \"APPID\" \"MYAPP\")))"), "\"MYAPP\"");
     assert_eq!(ok(&mut s, "(tblsearch \"APPID\" \"PE_URL\")"), "nil");
+}
+
+#[test]
+fn group_1071_boundary_reals_round_trip_as_32bit_integers() {
+    let mut s = session();
+    let made =
+        ok(&mut s, "(entmake '((0 . \"LINE\") (10 0 0 0) (11 5 0 0) (-3 (\"LIMITS\" (1071 . 2147483647.0) (1071 . -2147483648.0) (1071 . -0.0)))))");
+    assert!(made.contains("LINE"));
+    assert_eq!(ok(&mut s, "(type (cdr (assoc 1071 (cdr (car (cdr (assoc -3 (entget (entlast) '(\"LIMITS\")))))))))"), "REAL");
+    assert!(ok(&mut s, "(entmod (entget (entlast) '(\"LIMITS\")))").contains("LINE"));
+    let lim = s.execute("entities", &serde_json::json!({"xdata": "LIMITS"})).unwrap();
+    assert_eq!(lim["entities"][0]["xdata"]["LIMITS"], serde_json::json!([[1071, 2147483647], [1071, -2147483648], [1071, 0]]));
 }
 
 #[test]
