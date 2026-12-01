@@ -372,6 +372,16 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
         Some(EntityKind::Insert(i)) => (i.clone(), d.space_of(ih).ok_or_else(|| bad("refedit", "the reference is in no space"))?),
         _ => return Err(bad("refedit", "select a block reference")),
     };
+    // A dynamic block reference shows an anonymous copy (`*U12`) made for its values.
+    if let Some(r) = cadcraft_doc::dynblock::reference(d, ih) {
+        return Err(bad(
+            "refedit",
+            format!(
+                "\"{}\" is a dynamic block: edit it in the Block Editor (BEDIT), or its attributes with Edit Attributes (ATTEDIT); editing dynamic blocks in place is not available yet",
+                r.definition
+            ),
+        ));
+    }
     let path: Vec<Handle> = match (p.get("path"), str_param(p, "nested")) {
         (Some(Value::Array(a)), _) => {
             a.iter().map(|v| handle_value(v).ok_or_else(|| bad("refedit", format!("`path`: {v} is not an object handle")))).collect::<Result<_>>()?

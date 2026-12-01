@@ -8,7 +8,7 @@
 //! line (as linetypes already are), and nothing is generated outside the view. Plots, exports and
 //! picks pass `min_dash = 0` and `view = None` and get every line.
 
-use super::{Builder, Ctx, Ink, fill, ink, max_scale};
+use super::{Builder, Ctx, Ink, ink, max_scale};
 use cadcraft_color::{Color, Rgb};
 use cadcraft_doc::library::{PatternLine, effective_hatch_pattern_scale, pattern_for};
 use cadcraft_doc::{Drawing, Entity, Gradient, Hatch};
@@ -33,7 +33,7 @@ pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, h: &Hatch, rgb: Ink, 
     let dense = b.opts.fill && reads_solid(ctx.d, h, px);
     if h.solid || h.pattern.eq_ignore_ascii_case("SOLID") || h.gradient.is_some() || dense {
         if b.opts.fill {
-            let tris = fill::triangulate_evenodd(&loops);
+            let tris = b.region_tris(&loops);
             match &h.gradient {
                 Some(g) => gradient(b, ctx, g, layer_color, &tris),
                 None => b.tris(ctx, rgb, &tris),
@@ -44,7 +44,8 @@ pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, h: &Hatch, rgb: Ink, 
     if let Some(bg) = h.background
         && b.opts.fill
     {
-        b.tris(ctx, ink(bg, layer_color, ctx.block_color), &fill::triangulate_evenodd(&loops));
+        let tris = b.region_tris(&loops);
+        b.tris(ctx, ink(bg, layer_color, ctx.block_color), &tris);
     }
     // The area being looked at, in the hatch's units.
     let view = b.opts.view.and_then(|v| {
@@ -766,7 +767,7 @@ mod tests {
         };
         let loops = fill_loops(&hatch, 1e-4);
         assert_eq!(loops.len(), 1, "fill_loops must deduplicate duplicate loops");
-        let tris = fill::triangulate_evenodd(&loops);
+        let tris = crate::fill::triangulate_evenodd(&loops);
         let area: f64 = tris.chunks(3).map(|t| ((t[1] - t[0]).cross(t[2] - t[0]) / 2.0).abs()).sum();
         assert!((area - 100.0).abs() < 1e-6, "triangulated area must be 100.0, not zero");
     }
