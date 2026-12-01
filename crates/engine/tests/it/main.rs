@@ -1,3 +1,4 @@
+mod acadver;
 mod angle_prompts;
 mod angle_settings;
 mod annotate_options;

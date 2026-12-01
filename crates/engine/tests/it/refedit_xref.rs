@@ -11,7 +11,9 @@ use cadcraft_engine::doc::{Block, Circle, Drawing, Entity, EntityKind, Handle, I
 use cadcraft_engine::{Input, Session};
 use serde_json::{Value, json};
 
-fn hooks() {
+/// The real file formats, for every test in this binary that opens or saves files (the hooks are
+/// process-wide and the first ones set stay).
+pub(crate) fn hooks() {
     set_io(IoHooks {
         read: |b, name| cadcraft_io::read(b, name).map_err(|e| e.to_string()),
         write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),

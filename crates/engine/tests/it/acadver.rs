@@ -3,7 +3,6 @@
 //! file version a save writes, so a drawing read from a 2000 DXF saves as one.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_engine::lisp::value::Value;
 use serde_json::json;
 
@@ -15,15 +14,6 @@ const DXF: &str = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n0\nENDSEC\n\
     0\nSECTION\n2\nENTITIES\n\
     0\nLINE\n8\n0\n10\n0.0\n20\n0.0\n30\n0.0\n11\n10.0\n21\n0.0\n31\n0.0\n\
     0\nENDSEC\n0\nEOF\n";
-
-/// The file formats the save path writes through.
-fn install_io() {
-    set_io(IoHooks {
-        read: |b, name| cadcraft_io::read(b, name).map_err(|e| e.to_string()),
-        write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
-        plot: None,
-    });
-}
 
 /// A LISP expression's value, or its error message.
 fn lisp(s: &mut Session, code: &str) -> Result<Value, String> {
@@ -74,8 +64,8 @@ fn setvar_refuses_acadver_and_changes_nothing() {
 
 #[test]
 fn a_2000_drawing_saves_as_2000() {
-    install_io();
-    let dir = std::env::temp_dir().join(format!("cadcraft-acadver-{}", std::process::id()));
+    crate::refedit_xref::hooks();
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("acadver-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("r2000.dxf");
     let name = path.to_string_lossy().into_owned();
