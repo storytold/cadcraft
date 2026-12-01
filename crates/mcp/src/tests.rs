@@ -78,6 +78,28 @@ fn agent_draws_a_plate_with_holes() {
     assert!(img["data"].as_str().unwrap().len() > 100);
 }
 
+/// #3635: headless, nothing gives a LISP routine frames: a long one in a script or typed at the
+/// command line runs to its end before the call returns, and the next LISP line runs.
+#[test]
+fn headless_lisp_routines_run_to_their_end() {
+    let mut s = Server::new(Box::new(Headless::default()));
+    let long = "(progn (repeat 1000000 (setq x 1)) (princ \"done\"))";
+    let lines = |r: &Value| r["output"].as_array().cloned().unwrap_or_default();
+    let r = tool(&mut s, "script", json!({"text": format!("{long}\n(setq y (+ x 1))\n")}));
+    assert!(lines(&r).contains(&json!("done")) && r.get("error").is_none(), "{r}");
+    let r = tool(&mut s, "command_line", json!({"text": long}));
+    assert!(lines(&r).contains(&json!("done")) && r.get("error").is_none(), "{r}");
+    let r = tool(&mut s, "command_line", json!({"text": "!y"}));
+    assert!(lines(&r).contains(&json!("2")), "{r}");
+    // Enter repeats a LISP command; the control method runs it on as a typed line does.
+    let mut h = Headless::default();
+    let mut call = |method: &str, params: Value| crate::Backend::call(&mut h, method, params).unwrap();
+    call("cmdline.input", json!({"text": format!("(defun c:spin () {long})")}));
+    assert!(lines(&call("cmdline.input", json!({"text": "spin"}))).contains(&json!("done")));
+    let r = call("cmdline.key", json!({"key": "enter"}));
+    assert!(lines(&r).contains(&json!("done")) && r.get("error").is_none(), "{r}");
+}
+
 /// Guards that bad input is reported, not fatal: a refused command and a screenshot without a
 /// UI are `isError` results, and malformed JSON is a parse error (-32700).
 #[test]
@@ -427,4 +449,106 @@ fn legacy_protocol_routing_and_version_negotiation() {
         response,
         json!([{"jsonrpc":"2.0","id":[1],"result":{}},{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"missing `method`"}}])
     );
+}
+
+/// A folder of this test's own, made here so nothing else put it there first, and removed when the
+/// test ends, also when it fails.
+struct TestDir(std::path::PathBuf);
+
+impl TestDir {
+    /// A new folder named after `tag`: creating it must not find one already there, such as one a
+    /// failed run with the same process id left behind.
+    fn fresh(tag: &str) -> TestDir {
+        let mut n = 0u32;
+        loop {
+            let dir = std::env::temp_dir().join(format!("{tag}-{}-{n}", std::process::id()));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return TestDir(dir),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+                Err(e) => panic!("{}: {e}", dir.display()),
+            }
+        }
+    }
+}
+
+impl Drop for TestDir {
+    /// Removes the folder and all it holds.
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// With a read root and no write root (the read-only use #1931 asks for), an agent still draws,
+/// reads and renders, but no route writes a file outside: the save tool, `execute` of the
+/// writers, a save hidden mid-line at the command line and one in a script. Carried from #1973's
+/// read-only mode tests.
+#[test]
+fn a_read_root_alone_still_draws_but_writes_nothing() {
+    let base = TestDir::fresh("cc-mcp-readonly");
+    let (inside, outside) = (base.0.join("in"), base.0.join("outside"));
+    std::fs::create_dir(&inside).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    let roots = cadcraft_engine::file_access::AutomationRoots::new(Some(&inside), None).unwrap();
+    let mut s = Server::new(Box::new(Headless::default().with_automation_roots(roots)));
+    let _ = call(&mut s, 1, "initialize", json!({"protocolVersion": "2025-06-18"}));
+    let _ = s.handle_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+
+    tool(&mut s, "command_line", json!({"text": "rectang 0,0 100,60"}));
+    tool(&mut s, "execute", json!({"command": "circle", "params": {"center": [10, 10], "radius": 4}}));
+    assert_eq!(tool(&mut s, "inspect_drawing", json!({}))["entityCount"], 2, "drawing edits are allowed");
+    assert_eq!(tool(&mut s, "render", json!({}))["type"], json!("image"), "a render without `path` writes nothing");
+
+    let out = |n: &str| outside.join(n).to_string_lossy().into_owned();
+    let refused = |s: &mut Server, name: &str, args: Value| {
+        let r = call(s, 98, "tools/call", json!({"name": name, "arguments": args}));
+        assert_eq!(r["result"]["isError"], json!(true), "{name} was not refused: {r}");
+    };
+    refused(&mut s, "save", json!({"path": out("a.dxf")}));
+    refused(&mut s, "execute", json!({"command": "saveas", "params": {"path": out("b.dxf")}}));
+    refused(&mut s, "execute", json!({"command": "wblock", "params": {"path": out("c.dxf")}}));
+    refused(&mut s, "render", json!({"path": out("d.png")}));
+    let _ = call(&mut s, 97, "tools/call", json!({"name": "command_line", "arguments": {"text": format!("zoom e save {}", out("e.dxf"))}}));
+    let _ = call(&mut s, 96, "tools/call", json!({"name": "script", "arguments": {"text": format!("circle 0,0 1\nsave {}\n", out("f.dxf"))}}));
+    let written: Vec<_> = std::fs::read_dir(&outside).unwrap().filter_map(Result::ok).map(|e| e.file_name()).collect();
+    assert!(written.is_empty(), "nothing is written outside the roots: {written:?}");
+}
+
+/// #3643: headless, each command-line request reports the lines it printed, also when the command
+/// history is trimmed from the front meanwhile.
+#[test]
+fn headless_output_survives_the_history_trim() {
+    // Echo lines until the next one trims the history: grow it to its first trim, then back up to
+    // the length it had just before it.
+    fn fill(h: &mut Headless) {
+        let mut top = 0;
+        loop {
+            let len = h.session.log.len();
+            h.session.echo("filler");
+            if h.session.log.len() < len {
+                break;
+            }
+            top = h.session.log.len();
+        }
+        while h.session.log.len() < top {
+            h.session.echo("filler");
+        }
+    }
+    // The `y` lines a request reports; it reports nothing from before it.
+    fn ys(h: &mut Headless, method: &str, params: Value) -> usize {
+        let r = crate::Backend::call(h, method, params).unwrap();
+        let out = r["output"].as_array().cloned().unwrap_or_default();
+        assert!(!out.contains(&json!("filler")), "{method}: {r}");
+        out.iter().filter(|l| *l == "y").count()
+    }
+    let mut h = Headless::default();
+    let lines = "(repeat 20 (princ \"y\") (terpri))";
+    fill(&mut h);
+    assert_eq!(ys(&mut h, "cmdline.script", json!({"text": format!("{lines}\n")})), 20);
+    fill(&mut h);
+    assert_eq!(ys(&mut h, "cmdline.input", json!({"text": lines})), 20);
+    // Enter repeats a LISP command that prints them.
+    ys(&mut h, "cmdline.input", json!({"text": format!("(defun c:ys () {lines} (princ))")}));
+    ys(&mut h, "cmdline.input", json!({"text": "ys"}));
+    fill(&mut h);
+    assert_eq!(ys(&mut h, "cmdline.key", json!({"key": "enter"})), 20);
 }

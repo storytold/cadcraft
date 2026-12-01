@@ -61,8 +61,11 @@ fn edit(sp: &Spline, opt: &str, p: &Value) -> Result<EntityKind> {
             spline(sp.refit(&fit, sp.closed))
         }
         "polyline" => {
-            let precision = p.get("precision").and_then(Value::as_u64).unwrap_or(10).min(99) as usize;
-            Ok(EntityKind::LwPolyline(spline_to_poly(sp, precision)))
+            let precision = match p.get("precision") {
+                None | Some(Value::Null) => 10,
+                Some(v) => v.as_u64().filter(|n| *n <= 99).ok_or_else(|| bad("splinedit", "`precision` must be a whole number from 0 to 99"))?,
+            };
+            Ok(EntityKind::LwPolyline(spline_to_poly(sp, precision as usize)))
         }
         "move" => {
             let (i, to) = (index(p)?, point_req("splinedit", p, "to")?);
@@ -96,7 +99,9 @@ fn spline_close(sp: &Spline) -> Spline {
         return sp.clone();
     }
     let mut out = if sp.fit.len() >= 2 {
-        sp.refit(&sp.fit, true)
+        // The open ends' tangents don't carry over: the closed curve takes its own where it closes.
+        let opts = cadcraft_geom::FitOptions { start_tangent: None, end_tangent: None, ..sp.fit_opts };
+        Spline::fit_with_end_derivatives(&sp.fit, true, opts)
     } else {
         let mut c = sp.control.clone();
         c.extend(sp.control.first().copied());
@@ -235,34 +240,8 @@ fn tolerance(sp: &Spline, tol: f64) -> Result<Spline> {
 
 // ---------------- control points ----------------
 
-/// The number of distinct control points: a periodic spline repeats its first `degree` at the
-/// end, and a clamped closed one repeats its first at the end.
-fn distinct(sp: &Spline) -> usize {
-    let n = sp.control.len();
-    if sp.is_periodic() {
-        n.saturating_sub(sp.degree)
-    } else if sp.closed && n > 2 && sp.control.first().zip(sp.control.last()).is_some_and(|(a, b)| a.near(*b, 1e-12)) {
-        n - 1
-    } else {
-        n
-    }
-}
-
-/// Indices holding distinct control point `j` (with its repeats).
-fn copies(sp: &Spline, j: usize) -> Vec<usize> {
-    let (n, u) = (sp.control.len(), distinct(sp));
-    if j >= u {
-        return Vec::new();
-    }
-    let mut out = vec![j];
-    if u < n {
-        out.extend((j + u..n).step_by(u.max(1)));
-    }
-    out
-}
-
 fn move_control(sp: &Spline, j: usize, to: Vec2) -> Result<Spline> {
-    let ix = copies(sp, j);
+    let ix = sp.control_copies(j);
     if ix.is_empty() {
         return Err(bad("splinedit", "control point index out of range"));
     }
@@ -279,7 +258,7 @@ fn set_weight(sp: &Spline, j: usize, w: f64) -> Result<Spline> {
     if !(w.is_finite() && w > 0.0) {
         return Err(other("Requires a positive weight."));
     }
-    let ix = copies(sp, j);
+    let ix = sp.control_copies(j);
     if ix.is_empty() {
         return Err(bad("splinedit", "control point index out of range"));
     }
@@ -302,7 +281,7 @@ fn set_weight(sp: &Spline, j: usize, w: f64) -> Result<Spline> {
 /// shape as far as it can.
 fn delete_control(sp: &Spline, j: usize) -> Result<Spline> {
     let p = sp.degree;
-    let (n, u) = (sp.control.len(), distinct(sp));
+    let (n, u) = (sp.control.len(), sp.distinct_controls());
     if j >= u {
         return Err(bad("splinedit", "control point index out of range"));
     }
@@ -311,7 +290,7 @@ fn delete_control(sp: &Spline, j: usize) -> Result<Spline> {
     }
     let mut s = without_fit(sp.clone());
     let w = |s: &Spline, i: usize| s.weights.get(i).copied().unwrap_or(1.0);
-    if sp.is_periodic() {
+    if sp.wraps() {
         if u <= p + 1 {
             return Err(other(format!("A closed spline of degree {p} needs more than {} control points.", p + 1)));
         }
@@ -379,22 +358,30 @@ fn join(s: &mut Session, h: Handle, sp: &Spline, others: &[Handle]) -> Result<Ve
 }
 
 /// A control point added by inserting a knot where the curve passes nearest `at`; the curve
-/// keeps its shape. A periodic spline is clamped at its seam first.
+/// keeps its shape. Control points that wrap round are clamped at the seam first.
 fn add_control(sp: &Spline, at: Vec2) -> Result<Spline> {
-    let base = if sp.is_periodic() { sp.clamped().ok_or_else(|| other("Cannot add a control point to this spline."))? } else { sp.clone() };
+    let base = if sp.wraps() { sp.clamped().ok_or_else(|| other("Cannot add a control point to this spline."))? } else { sp.clone() };
     let t = curves::spline_param_of(&base, at);
     let mut out = base.insert_knot(t).ok_or_else(|| other("Cannot add a control point to this spline."))?;
     out.closed = sp.closed;
     Ok(out)
 }
 
+/// The highest order Elevate order takes: degree 25 is the most `Spline::elevated` builds, and
+/// AutoCAD 2024's limit too.
+const MAX_ORDER: u64 = 26;
+
+/// AutoCAD 2024's message for an order it refuses: from the spline's own order to 26 (measured at
+/// orders 4 and 5).
+fn order_range(sp: &Spline) -> crate::EngineError {
+    other(format!("Requires an integer between {} and {MAX_ORDER}.", sp.degree as u64 + 1))
+}
+
 /// The same curve at a higher order (degree + 1), with more control points.
 fn elevate(sp: &Spline, order: u64) -> Result<Spline> {
-    // Degree 25 is the most `Spline::elevated` builds.
-    let max = 26;
     let current = sp.degree as u64 + 1;
-    if order < current || order > max {
-        return Err(other(format!("Requires an order between {current} and {max}.")));
+    if order < current || order > MAX_ORDER {
+        return Err(order_range(sp));
     }
     if order == current {
         return Ok(sp.clone());
@@ -465,7 +452,7 @@ impl SplineditM {
         if fit {
             sp.fit.clone()
         } else {
-            let u = distinct(&sp);
+            let u = sp.distinct_controls();
             sp.control.into_iter().take(u).collect()
         }
     }
@@ -585,6 +572,22 @@ impl SplineditM {
         }
         Ok(())
     }
+
+    /// Elevate order's "Enter new order": a whole number as typed. AutoCAD 2024 takes +5 and 05
+    /// and refuses 5.0, 5., 1e1, 4.5, 3, 27 and a point, all with the order range; Enter keeps
+    /// the order (measured).
+    fn input_order(&mut self, s: &mut Session, sp: &Spline, input: &Input) -> Result<()> {
+        if *input != Input::Enter {
+            let order = match input {
+                Input::Text(t) => t.trim().parse::<u64>().ok(),
+                _ => None,
+            }
+            .ok_or_else(|| order_range(sp))?;
+            self.apply(s, json!({ "option": "elevate", "order": order }))?;
+        }
+        self.sub = Sub::Vertex;
+        Ok(())
+    }
 }
 
 impl Interactive for SplineditM {
@@ -673,11 +676,15 @@ impl Interactive for SplineditM {
             }
             Sub::Join => self.input_join(s, h, &sp, &i)?,
             Sub::Precision => {
+                // A whole number as typed: AutoCAD 2024 takes +5 and 05 and refuses 5.0, 5., 4.5,
+                // 1e1, 8/2, 100, -1 and a point (measured).
                 let precision = match &i {
-                    Input::Text(t) => number(t).filter(|n| (0.0..=99.0).contains(n)).ok_or_else(|| other("Requires an integer between 0 and 99."))?,
-                    _ => 10.0,
-                };
-                self.apply(s, json!({ "option": "polyline", "precision": precision.round() as u64 }))?;
+                    Input::Text(t) => t.trim().parse::<u64>().ok().filter(|n| *n <= 99),
+                    Input::Enter => Some(10),
+                    _ => None,
+                }
+                .ok_or_else(|| other("Requires an integer between 0 and 99."))?;
+                self.apply(s, json!({ "option": "polyline", "precision": precision }))?;
                 s.set_selection(Vec::new());
                 return Ok(Step::Done);
             }
@@ -784,17 +791,10 @@ impl Interactive for SplineditM {
                 None if enter => self.sub = Sub::Vertex,
                 None => {}
             },
-            Sub::VertexOrder => {
-                if let Input::Text(t) = &i {
-                    let order =
-                        number(t).filter(|o| o.fract() == 0.0 && *o >= 1.0 && *o <= 1000.0).ok_or_else(|| other("Requires a whole number."))?;
-                    self.apply(s, json!({ "option": "elevate", "order": order as u64 }))?;
-                }
-                self.sub = Sub::Vertex;
-            }
+            Sub::VertexOrder => self.input_order(s, &sp, &i)?,
             Sub::VertexDelete => match point {
                 Some(p) => {
-                    let u = distinct(&sp);
+                    let u = sp.distinct_controls();
                     let j = nearest(sp.control.get(..u).unwrap_or_default(), p).ok_or_else(|| other("The spline has no control points."))?;
                     self.apply(s, json!({ "option": "vertexdelete", "index": j }))?;
                 }

@@ -16,7 +16,7 @@ use super::{CommandSpec, EngineError, Interactive, always, bad, bool_or, find_co
 use crate::{Accept, Input, Prompt, Result, Session, Step};
 
 /// The rules the Command Aliases dialog checks before it sends an alias to ALIASEDIT.
-pub use pgp::{MAX_ALIAS_PROFILE_BYTES, MAX_ALIASES, alias_name, alias_profile, command_id, restore_aliases};
+pub use pgp::{MAX_ALIAS_PROFILE_BYTES, MAX_ALIASES, alias_name, alias_profile, command_id, restore_aliases, user_alias_command};
 pub(crate) use pgp::{greek_alias, specs as alias_specs, user_alias};
 pub use template::{qnew_template, set_qnew_template};
 
@@ -47,6 +47,47 @@ pub fn set_io(h: IoHooks) {
 }
 pub fn io() -> Option<&'static IoHooks> {
     IO.get()
+}
+
+/// [`IoHooks::write`] and [`IoHooks::plot`] that also return what an image (PNG, SVG, PDF) draws
+/// short of the drawing because of a render limit, one note each, such as dashed lines drawn
+/// continuous past the dash limit (installed by the app with the image writers, a lower layer;
+/// see `cadcraft_io::write_framed_noted` and `cadcraft_io::plotter::plot_noted`). EXPORT, QSAVE
+/// and SAVEAS to an image, `document.bytes` and PLOT (so PUBLISH and PDFBOOK, sheet by sheet)
+/// report them; without the hooks they write through [`IoHooks`] with no such notes. The app
+/// installs the same writers as its [`IoHooks`].
+pub struct NotedIo {
+    pub write: fn(&Drawing, &str) -> std::result::Result<(Vec<u8>, Vec<String>), String>,
+    pub plot: fn(&Drawing, &cadcraft_doc::Space, &Value) -> std::result::Result<(Vec<u8>, Vec<String>), String>,
+}
+
+static NOTED_IO: OnceLock<NotedIo> = OnceLock::new();
+
+pub fn set_noted_io(h: NotedIo) {
+    let _ = NOTED_IO.set(h);
+}
+
+/// `d` written as `name` with the image's notes ([`NotedIo::write`]), or through `hooks.write`
+/// with none when the app installed no [`NotedIo`].
+pub(crate) fn write_noted(hooks: &IoHooks, d: &Drawing, name: &str) -> std::result::Result<(Vec<u8>, Vec<String>), String> {
+    match NOTED_IO.get() {
+        Some(n) => (n.write)(d, name),
+        None => (hooks.write)(d, name).map(|bytes| (bytes, Vec::new())),
+    }
+}
+
+/// `d` plotted with the plot's notes ([`NotedIo::plot`]), or through `hook` with none when the
+/// app installed no [`NotedIo`].
+pub(crate) fn plot_noted(
+    hook: PlotHook,
+    d: &Drawing,
+    space: &cadcraft_doc::Space,
+    opts: &Value,
+) -> std::result::Result<(Vec<u8>, Vec<String>), String> {
+    match NOTED_IO.get() {
+        Some(n) => (n.plot)(d, space, opts),
+        None => hook(d, space, opts).map(|bytes| (bytes, Vec::new())),
+    }
 }
 
 /// An entity as DXF groups and back, for AutoLISP's `entget`, `entmake` and `entmod`
@@ -81,6 +122,80 @@ pub fn set_object_records(f: ObjectRecords) {
 }
 pub fn object_records() -> Option<ObjectRecords> {
     OBJECT_RECORDS.get().copied()
+}
+
+/// What a DXF of a version before 2007 leaves out of a drawing because it has no form for a
+/// proxy's separate string stream, counted by DXF type (installed by the app with the DXF writer,
+/// a lower layer, which finds it by writing; see `cadcraft_io::proxies_lost`). Without it the
+/// proxies themselves are counted ([`cadcraft_doc::foreign::proxies_dropped_before_2007`]).
+pub type ProxiesLost = fn(&Drawing, Version) -> std::collections::BTreeMap<String, usize>;
+
+static PROXIES_LOST: OnceLock<ProxiesLost> = OnceLock::new();
+
+pub fn set_proxies_lost(f: ProxiesLost) {
+    let _ = PROXIES_LOST.set(f);
+}
+
+/// Version-specific DWG compatibility omissions, counted by the host's actual writer.
+pub type DwgCompatLost = fn(&Drawing, Version) -> std::collections::BTreeMap<String, usize>;
+
+static DWG_COMPAT_LOST: OnceLock<DwgCompatLost> = OnceLock::new();
+
+pub fn set_dwg_compat_lost(f: DwgCompatLost) {
+    let _ = DWG_COMPAT_LOST.set(f);
+}
+
+/// Notes on what a DWG keeps of a drawing only in part, such as a linetype with more dash
+/// elements than a DWG can count (installed by the app with the DWG writer, a lower layer; see
+/// `cadcraft_io::dwg_notes`).
+pub type DwgNotes = fn(&Drawing) -> Vec<String>;
+
+static DWG_NOTES: OnceLock<DwgNotes> = OnceLock::new();
+
+pub fn set_dwg_notes(f: DwgNotes) {
+    let _ = DWG_NOTES.set(f);
+}
+
+/// The [`DwgNotes`] of `d`, the drawing a DWG save writes: none without the hook.
+pub fn dwg_notes(d: &Drawing) -> Vec<String> {
+    DWG_NOTES.get().map(|f| f(d)).unwrap_or_default()
+}
+
+/// Say on the command line what the DWG just written keeps only in part (`notes`, from
+/// [`dwg_notes`]), and list it in the result's `warnings`.
+pub(crate) fn report_dwg_notes(s: &mut Session, r: &mut Value, notes: Vec<String>) {
+    report_notes(s, r, notes);
+}
+
+/// Say each of `notes` on the command line and add them to the result's `warnings`.
+pub(crate) fn report_notes(s: &mut Session, r: &mut Value, notes: Vec<String>) {
+    if notes.is_empty() {
+        return;
+    }
+    for note in &notes {
+        s.echo(note.clone());
+    }
+    if let Some(o) = r.as_object_mut() {
+        match o.get_mut("warnings").and_then(Value::as_array_mut) {
+            Some(list) => list.extend(notes.into_iter().map(Value::String)),
+            None => {
+                o.insert("warnings".into(), json!(notes));
+            }
+        }
+    }
+}
+
+/// What a DXF of `version` leaves out of `d` for its proxies' string streams (#3229): empty from
+/// 2007 on. `d` is written as committed (a reference edit's working copies are not in the file).
+fn proxies_lost(d: &Drawing, version: Version) -> std::collections::BTreeMap<String, usize> {
+    if version >= Version::R2007 {
+        return Default::default();
+    }
+    let d = d.committed();
+    match PROXIES_LOST.get() {
+        Some(f) => f(&d, version),
+        None => cadcraft_doc::foreign::proxies_dropped_before_2007(&d),
+    }
 }
 
 /// COMPARE (drawing comparison).
@@ -174,9 +289,10 @@ fn is_dxf(path: &str) -> bool {
     Format::from_path(path) == Some(Format::Dxf)
 }
 
-/// The drawing written to `path` with `opts`: through [`IoHooks::write`] when no option is set,
-/// else through the [`write_as`] hook.
-fn write_bytes(s: &Session, cmd: &str, path: &str, opts: &SaveAs) -> Result<Vec<u8>> {
+/// The drawing written to `path` with `opts`: an image, or a drawing file with no option set,
+/// through [`IoHooks::write`] (with an image's notes, [`write_noted`]); a drawing file at a
+/// chosen version or as binary DXF through the [`write_as`] hook.
+fn write_bytes(s: &Session, cmd: &str, path: &str, opts: &SaveAs) -> Result<(Vec<u8>, Vec<String>)> {
     let hooks = io().ok_or_else(|| bad(cmd, "file formats are not available in this build"))?;
     if opts.binary && !is_dxf(path) {
         return Err(bad(cmd, "binary applies to DXF files only"));
@@ -185,11 +301,12 @@ fn write_bytes(s: &Session, cmd: &str, path: &str, opts: &SaveAs) -> Result<Vec<
     let d: &cadcraft_doc::Drawing = if is_drawing_file(path) { s.state()?.drawing() } else { s.doc()? };
     let copy = (opts.portable_fonts && is_drawing_file(path)).then(|| Drawing { portable_fonts: true, ..d.clone() });
     let d = copy.as_ref().unwrap_or(d);
-    let r = if opts.version.is_none() && !opts.binary {
-        (hooks.write)(d, path)
+    // An image has no version: `write_as` would write the same bytes without the notes.
+    let r = if !is_drawing_file(path) || (opts.version.is_none() && !opts.binary) {
+        write_noted(hooks, d, path)
     } else {
         let w = write_as().ok_or_else(|| bad(cmd, "saving at a chosen version or as binary DXF is not available in this build"))?;
-        w(d, path, opts)
+        w(d, path, opts).map(|bytes| (bytes, Vec::new()))
     };
     r.map_err(|e| bad(cmd, e))
 }
@@ -209,6 +326,10 @@ pub fn specs() -> Vec<CommandSpec> {
             .params("{path} | {data: base64, name} → {index, entities?, warnings: what reading left out}")
             .enabled(always)
             .noundo(),
+        CommandSpec::new("whohas", "Who Has", run_whohas)
+            .params("{path?: a drawing file (default: the current drawing's)} → {path, holder: {user, host, instance, opened} | null}")
+            .enabled(always)
+            .noundo(),
         CommandSpec::new("close", "Close", run_close).menu(&["File", "Close"]).key("Cmd+W").params("{index?}").noundo(),
         CommandSpec::new("closeall", "Close All", run_closeall).menu(&["File", "Close All"]).enabled(always).noundo(),
         CommandSpec::new("qsave", "Save", run_qsave_reporting).menu(&["File", "Save"]).key("Cmd+S").alias(&["save"]).params("{path?}").noundo(),
@@ -221,7 +342,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .noundo(),
         CommandSpec::new("document.switch", "Switch Drawing", run_switch).params("{index}").enabled(always).noundo(),
         CommandSpec::new("document.bytes", "Drawing as bytes", run_bytes)
-            .params("{format?: dxf, version?: 2000…2018, binary?: bool, portableFonts?: bool} → {data: base64}")
+            .params("{format?: dxf, version?: 2000…2018, binary?: bool, portableFonts?: bool} → {data: base64, warnings?: what an image draws short of the drawing}")
             .noundo(),
         CommandSpec::new("script", "Run Script...", run_script)
             .menu(&["Tools", "Run Script..."])
@@ -240,6 +361,7 @@ fn run_script(s: &mut Session, p: &Value) -> Result<Value> {
         let path = _path;
         #[cfg(not(target_arch = "wasm32"))]
         {
+            crate::file_access::check_read(path).map_err(|e| bad("script", e))?;
             let bytes =
                 crate::capped_read::read_capped(std::path::Path::new(path), MAX_SCRIPT_BYTES).map_err(|e| bad("script", format!("{path}: {e}")))?;
             String::from_utf8_lossy(&bytes).into_owned()
@@ -320,6 +442,7 @@ pub fn read_file(path: &std::path::Path) -> std::result::Result<ReadFile, String
             let Some(text_path) = path.to_str() else {
                 return Err(bad("open", format!("{shown}: the file name is not valid Unicode, so CADCraft can't save back to it")));
             };
+            crate::file_access::check_read(text_path).map_err(|e| bad("open", e))?;
             let bytes = crate::capped_read::read_capped(path, MAX_DRAWING_BYTES).map_err(|e| bad("open", format!("{shown}: {e}")))?;
             read_bytes(&bytes, text_path, Some(text_path.to_string()))
         });
@@ -344,17 +467,33 @@ pub fn finish_open(s: &mut Session, f: ReadFile) -> Result<Value> {
     Ok(opened(s, i, true))
 }
 
+/// Parse a drawing's bytes, and search its folder for fonts where the automation roots allow.
 fn read_bytes(bytes: &[u8], name: &str, path: Option<String>) -> Result<ReadFile> {
-    let hooks = io().ok_or_else(|| bad("open", "file formats are not available in this build"))?;
-    let drawing = (hooks.read)(bytes, name).map_err(|e| bad("open", e))?;
+    let drawing = match super::exchange::open_pdf(bytes) {
+        Some(result) => result.map_err(|e| bad("open", e))?,
+        None => {
+            let hooks = io().ok_or_else(|| bad("open", "file formats are not available in this build"))?;
+            (hooks.read)(bytes, name).map_err(|e| bad("open", e))?
+        }
+    };
     // A file that isn't a drawing (an imported SVG) gives the drawing no file name: QSAVE then
     // asks where to save instead of exporting over the original.
-    let path = path.filter(|p| is_drawing_file(p));
+    let path = path.filter(|p| is_drawing_file(p) && !bytes.starts_with(b"%PDF-"));
     // The SHX fonts its text styles name are looked for beside the drawing too.
     if let Some(dir) = path.as_deref().and_then(|p| std::path::Path::new(p).parent()) {
         // A bare file name is in the current folder.
         let dir = if dir.as_os_str().is_empty() { std::path::Path::new(".") } else { dir };
-        cadcraft_fonts::shx::add_drawing_dir(&std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf()));
+        let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+        match crate::file_access::current() {
+            None => cadcraft_fonts::shx::add_drawing_dir(&dir),
+            // The folder holds no record of the roots, and a font's name there can be a link leading
+            // out of them: the search asks the roots about each file before it opens one.
+            Some(roots) => {
+                let owner = format!("{:?}|{:?}", roots.read_root(), roots.write_root());
+                let guard = std::sync::Arc::new(move |font: &std::path::Path| roots.check(font, crate::file_access::Access::Read).is_ok());
+                cadcraft_fonts::shx::add_drawing_dir_guarded(&dir, &owner, guard);
+            }
+        }
     }
     Ok(ReadFile { drawing, binary_dxf: craft_dxf::is_binary(bytes), name: name.to_string(), path })
 }
@@ -397,6 +536,7 @@ fn run_open(s: &mut Session, p: &Value) -> Result<Value> {
         let path = _path;
         #[cfg(not(target_arch = "wasm32"))]
         {
+            crate::file_access::check_read(path).map_err(|e| bad("open", e))?;
             let bytes =
                 crate::capped_read::read_capped(std::path::Path::new(path), MAX_DRAWING_BYTES).map_err(|e| bad("open", format!("{path}: {e}")))?;
             let i = open_bytes(s, &bytes, path, Some(path.to_string()))?;
@@ -414,6 +554,36 @@ fn run_open(s: &mut Session, p: &Value) -> Result<Value> {
     super::blocks::xref::after_open(s, i);
     super::image::after_open(s, i);
     Ok(opened(s, i, false))
+}
+
+/// WHOHAS: who has a drawing open, from its lock file ([`crate::drawlock`]): the current
+/// drawing's, or the file `path`.
+fn run_whohas(s: &mut Session, p: &Value) -> Result<Value> {
+    // Left out (or null): the current drawing's file; anything but text is an error, not the
+    // current drawing asked about by mistake.
+    let path = match p.get("path") {
+        None | Some(Value::Null) => s.state()?.path.clone().ok_or_else(|| bad("whohas", "the drawing has no file yet; pass `path`"))?,
+        Some(Value::String(path)) => path.clone(),
+        Some(_) => return Err(bad("whohas", "`path` must be a file path")),
+    };
+    // The web has no lock files to look at: an error, not "nobody has it open".
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = path;
+        Err(bad("whohas", "drawing locks are not available on the web"))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // Under the automation roots, the lock beside a file outside them is not looked at.
+        crate::file_access::check_read(&path).map_err(|e| bad("whohas", e))?;
+        let holder = crate::drawlock::holder(std::path::Path::new(&path));
+        let msg = match &holder {
+            Some(h) => format!("{} is open by {}.", file_name(&path), h.describe()),
+            None => format!("Nobody has {} open (no current lock).", file_name(&path)),
+        };
+        s.echo(msg);
+        Ok(json!({ "path": path, "holder": holder }))
+    }
 }
 
 /// `close [index]`: cancel the running command, remove the drawing (default: active), keep the active index valid, and bump the document epoch; an unknown index is an error.
@@ -446,18 +616,19 @@ fn run_closeall(s: &mut Session, _p: &Value) -> Result<Value> {
     ok()
 }
 
-pub(crate) fn save_to(s: &mut Session, path: &str) -> Result<usize> {
+pub(crate) fn save_to(s: &mut Session, path: &str) -> Result<(usize, Vec<String>)> {
     let opts = SaveAs { binary: s.state()?.binary_dxf && is_dxf(path), ..SaveAs::default() };
     save_as(s, "save", path, &opts)
 }
 
 /// Save to `path` with `opts`. A drawing file then keeps the version and binary choice: the
-/// version goes into the drawing's `$ACADVER`, so later saves (QSAVE) write it again.
-fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs) -> Result<usize> {
+/// version goes into the drawing's `$ACADVER`, so later saves (QSAVE) write it again. Also an
+/// image's notes ([`write_noted`]).
+fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs) -> Result<(usize, Vec<String>)> {
     if s.doc()?.refedit.is_some() {
         return Err(bad(cmd, "A block reference is being edited in place: finish with REFCLOSE (Save or Discard) before saving."));
     }
-    let bytes = write_bytes(s, cmd, path, opts)?;
+    let (bytes, notes) = write_bytes(s, cmd, path, opts)?;
     let n = commit_save(s, path, &bytes, store)?;
     if is_drawing_file(path) {
         let st = s.state_mut()?;
@@ -469,7 +640,7 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs) -> Result<usiz
             st.saved = st.drawing().clone();
         }
     }
-    Ok(n)
+    Ok((n, notes))
 }
 
 /// Put saved bytes where the user gets them: natively the file at `path`; on the web, which has
@@ -482,6 +653,7 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs) -> Result<usiz
 fn store(path: &str, bytes: &[u8]) -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     {
+        crate::file_access::check_write(path).map_err(|e| bad("save", e))?;
         // A file in a folder still to be made has nothing to back up.
         if is_drawing_file(path) && crate::autosave::isavebak() && crate::atomic_write::missing_folder(std::path::Path::new(path)).is_none() {
             backup(std::path::Path::new(path))
@@ -681,19 +853,22 @@ fn adopt_source_group(out: &std::fs::File, src: &std::fs::Metadata) -> std::io::
 /// ([`crate::atomic_write::write_atomic_with`]). Nothing
 /// to keep when there is no file yet. A file that doesn't look like a drawing
 /// ([`looks_like_drawing`]) is not backed up, and the `.bak` already there is left alone.
+/// Returns whether the backup was written. Also used for an xref REFEDIT writes back.
 #[cfg(not(target_arch = "wasm32"))]
-fn backup(path: &std::path::Path) -> std::io::Result<()> {
+pub(crate) fn backup(path: &std::path::Path) -> std::io::Result<bool> {
     let mut src = match std::fs::File::open(path) {
         Ok(f) if f.metadata()?.is_file() => f,
-        Ok(_) => return Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e),
     };
     let (head, tail, len) = ends(&mut src)?;
     let bak = backup_path(path);
-    if !backup_replaced(&head, &tail, len, bak.exists()) {
+    // Whether the .bak name is taken is asked without following a link there: a link leading out of
+    // the roots (or to another computer) isn't looked at.
+    if !backup_replaced(&head, &tail, len, std::fs::symlink_metadata(&bak).is_ok()) {
         log::warn!("save: {} doesn't look like a whole drawing; its backup is left as it was", path.display());
-        return Ok(());
+        return Ok(false);
     }
     // The backup is no more readable than the drawing, nor than the .bak it replaces (a private
     // 0600 drawing or .bak stays private). The mode is set as the new file is created, so a
@@ -719,7 +894,8 @@ fn backup(path: &std::path::Path) -> std::io::Result<()> {
         }
         std::io::Write::write_all(out, &head)?;
         std::io::copy(&mut src, out).map(|_| ())
-    })
+    })?;
+    Ok(true)
 }
 
 /// Store the bytes, then mark the drawing saved under `path`. If storing fails the drawing keeps
@@ -756,15 +932,18 @@ fn run_save(s: &mut Session, p: &Value) -> Result<Value> {
         Some(p) => p.to_string(),
         None => s.state()?.path.clone().ok_or_else(|| bad("qsave", "drawing has no file name yet; use saveas {path}"))?,
     };
-    let n = save_to(s, &path)?;
-    Ok(saved(&path, n))
+    let (n, notes) = save_to(s, &path)?;
+    let mut r = saved(&path, n);
+    report_notes(s, &mut r, notes);
+    Ok(r)
 }
 
 fn run_saveas(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_param(p, "path").ok_or_else(|| bad("saveas", "`path` is required"))?.to_string();
     let opts = save_options("saveas", p)?;
-    let n = save_as(s, "saveas", &path, &opts)?;
+    let (n, notes) = save_as(s, "saveas", &path, &opts)?;
     let mut r = saved(&path, n);
+    report_notes(s, &mut r, notes);
     if is_drawing_file(&path) {
         r["version"] = json!(opts.version.unwrap_or_else(|| drawing_version(s, &path)).year());
         r["binary"] = json!(opts.binary);
@@ -775,13 +954,21 @@ fn run_saveas(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// The version a drawing is saved in at `path` when none is asked for: its `$ACADVER` (2018 by
 /// default), and for DWG at least 2004 (the io layer's rule: R2000 DWG has no true colours).
-fn drawing_version(s: &Session, path: &str) -> Version {
-    let v = s
-        .state()
-        .ok()
-        .and_then(|st| st.drawing().header.get("ACADVER").and_then(cadcraft_doc::HVal::as_str).and_then(Version::for_acadver))
-        .unwrap_or_default();
+pub fn drawing_version(s: &Session, path: &str) -> Version {
+    let v = s.state().ok().and_then(|st| acadver(st.drawing())).unwrap_or_default();
     if is_dxf(path) { v } else { v.max(Version::R2004) }
+}
+
+/// The version `d` is saved in at `path` when none is asked for, as [`drawing_version`] says for
+/// the active drawing.
+pub(crate) fn own_version(d: &Drawing, path: &str) -> Version {
+    let v = acadver(d).unwrap_or_default();
+    if is_dxf(path) { v } else { v.max(Version::R2004) }
+}
+
+/// The version `d`'s `$ACADVER` names.
+fn acadver(d: &Drawing) -> Option<Version> {
+    d.header.get("ACADVER").and_then(cadcraft_doc::HVal::as_str).and_then(Version::for_acadver)
 }
 
 /// `document.switch index`: require the index, cancel the running command, activate that drawing and bump the epoch even if it was already active (screenshot identity).
@@ -805,12 +992,16 @@ fn run_bytes(s: &mut Session, p: &Value) -> Result<Value> {
     let opts = save_options("document.bytes", p)?;
     let version = opts.version.unwrap_or_else(|| drawing_version(s, &format!("drawing.{fmt}")));
     let lost = not_saved_as(s.doc()?, version);
-    let bytes = write_bytes(s, "document.bytes", &format!("drawing.{fmt}"), &opts)?;
+    let (bytes, notes) = write_bytes(s, "document.bytes", &format!("drawing.{fmt}"), &opts)?;
     let mut r = json!({ "data": base64_encode(&bytes), "bytes": bytes.len() });
+    report_notes(s, &mut r, notes);
     if drops_unknown(format!("drawing.{fmt}")) {
         report_not_saved(s, &mut r, &lost);
-    } else if version >= Version::R2013 && is_dxf_file(format!("drawing.{fmt}")) {
-        report_sat_text_dropped(s, &mut r);
+        let notes = s.state().map(|st| dwg_notes(st.drawing())).unwrap_or_default();
+        report_dwg_notes(s, &mut r, notes);
+    } else if is_dxf_file(format!("drawing.{fmt}")) {
+        let lost = host_dxf_lost(s, version);
+        report_lost(s, &mut r, "drawing.dxf", version, &lost);
     }
     Ok(r)
 }
@@ -845,10 +1036,12 @@ pub fn not_saved_as(d: &Drawing, version: Version) -> std::collections::BTreeMap
     let stores = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).chain(d.blocks.values().map(|b| &b.entities));
     for e in stores.flat_map(|s| s.iter()) {
         if let cadcraft_doc::EntityKind::Unknown(u) = &e.kind {
-            // A DWG before 2013 writes a solid's SAT text as it is; from 2013 the geometry has to be
-            // in the data store, and SAT text alone is lost (#2334).
+            // A DWG before 2013 keeps a solid's SAT text of ACIS 7.0 and later; from 2013 the geometry
+            // has to be in the data store, and SAT text alone is lost. Older SAT (ACIS 4.0, as ZWCAD
+            // writes to DXF 2000) reaches the DWG without usable geometry: ZWCAD 2025 opens such a
+            // solid as a proxy or an empty body (#2334).
             if MODELER_TYPES.iter().any(|t| u.dxf_type.eq_ignore_ascii_case(t))
-                && (stored.contains(&e.handle) || (version < Version::R2013 && cadcraft_doc::foreign::has_sat_text(&u.tags)))
+                && (stored.contains(&e.handle) || (version < Version::R2013 && cadcraft_doc::foreign::sat_version(&u.tags).is_some_and(|v| v >= 700)))
             {
                 continue;
             }
@@ -868,6 +1061,12 @@ pub fn not_saved_as(d: &Drawing, version: Version) -> std::collections::BTreeMap
         if version < Version::R2013 || d.foreign.proxy_class(&o.tags).is_none() {
             let n = out.entry("ACAD_PROXY_OBJECT".to_string()).or_insert(0);
             *n = n.saturating_add(1);
+        }
+    }
+    if let Some(compatibility) = DWG_COMPAT_LOST.get() {
+        for (kind, count) in compatibility(d, version) {
+            let total = out.entry(kind).or_default();
+            *total = total.saturating_add(count);
         }
     }
     out
@@ -890,9 +1089,8 @@ pub fn not_saved_message(lost: &std::collections::BTreeMap<String, usize>) -> Op
 /// reports the same list afterwards to callers that never get a dialog.
 pub fn loss_on_save(s: &Session, path: &str) -> std::collections::BTreeMap<String, usize> {
     let version = drawing_version(s, path);
-    if is_dxf_file(path) && version >= Version::R2013 {
-        // The drawing a file holds: the host while the Block Editor is open.
-        return s.state().map(|st| cadcraft_doc::foreign::sat_text_dropped(st.drawing())).unwrap_or_default();
+    if is_dxf_file(path) {
+        return host_dxf_lost(s, version);
     }
     if !drops_unknown(path) {
         return Default::default();
@@ -900,16 +1098,87 @@ pub fn loss_on_save(s: &Session, path: &str) -> std::collections::BTreeMap<Strin
     s.doc().map(|d| not_saved_as(d, version)).unwrap_or_default()
 }
 
-/// Report what the file `path`, just written at the drawing's own version, left out.
-pub(super) fn report_loss(s: &mut Session, r: &mut Value, path: &str) {
-    if is_dxf_file(path) {
-        if drawing_version(s, path) >= Version::R2013 {
-            report_sat_text_dropped(s, r);
-        }
-    } else {
-        let lost = loss_on_save(s, path);
-        report_not_saved(s, r, &lost);
+/// What a DXF of `version` leaves out of the drawing a save writes: the host while the Block
+/// Editor is open ([`dxf_lost`]).
+fn host_dxf_lost(s: &Session, version: Version) -> std::collections::BTreeMap<String, usize> {
+    s.state().map(|st| dxf_lost(st.drawing(), version)).unwrap_or_default()
+}
+
+/// What a DXF of `version` leaves out of `d`: solid modeler entities whose ACIS geometry that
+/// version has no place for (#2334: SAT text alone from 2013, data store geometry alone before),
+/// and before 2007 proxies whose strings it can't hold, with the objects that go with them
+/// (#3229). The two never name the same record: a solid lost before 2013 is lost in 2007 too.
+fn dxf_lost(d: &Drawing, version: Version) -> std::collections::BTreeMap<String, usize> {
+    let mut lost = cadcraft_doc::foreign::acis_dropped(d, version >= Version::R2013);
+    for (kind, n) in proxies_lost(d, version) {
+        let m = lost.entry(kind).or_insert(0);
+        *m = m.saturating_add(n);
     }
+    lost
+}
+
+/// What a file at `path` leaves out of `d`, written at `version`: empty when it keeps everything.
+pub(crate) fn lost_writing(d: &Drawing, path: &str, version: Version) -> std::collections::BTreeMap<String, usize> {
+    if !is_dxf_file(path) {
+        return if drops_unknown(path) { not_saved_as(d, version) } else { Default::default() };
+    }
+    dxf_lost(d, version)
+}
+
+/// Report what the file `path`, just written from the active document (what EXPORT writes: the
+/// block while the Block Editor is open) at its own version, left out.
+pub(super) fn report_loss(s: &mut Session, r: &mut Value, path: &str) {
+    let Ok(d) = s.doc() else { return };
+    let version = own_version(d, path);
+    let lost = lost_writing(d, path, version);
+    let notes = if drops_unknown(path) { dwg_notes(d) } else { Vec::new() };
+    report_lost(s, r, path, version, &lost);
+    report_dwg_notes(s, r, notes);
+}
+
+/// Say on the command line what the file `path`, written at `version`, couldn't keep (`lost`),
+/// in the words for that kind of file, and list it in the result's `notSaved`.
+pub(crate) fn report_lost(s: &mut Session, r: &mut Value, path: &str, version: Version, lost: &std::collections::BTreeMap<String, usize>) {
+    match lost_message(path, version, lost) {
+        Some(msg) => s.echo(msg),
+        None => return,
+    }
+    if let Some(o) = r.as_object_mut() {
+        o.insert("notSaved".into(), json!(lost));
+    }
+}
+
+/// The command-line warning for what a file at `path` written at `version` left out, or `None`
+/// when it kept everything.
+pub(crate) fn lost_message(path: &str, version: Version, lost: &std::collections::BTreeMap<String, usize>) -> Option<String> {
+    if !is_dxf_file(path) {
+        return not_saved_message(lost);
+    }
+    if lost.is_empty() {
+        return None;
+    }
+    // Solids (#2334) and, before 2007, proxies and what goes with them (#3229), each with its reason.
+    let list = |solids: bool| -> Vec<String> {
+        lost.iter().filter(|(t, _)| MODELER_TYPES.iter().any(|m| t.eq_ignore_ascii_case(m)) == solids).map(|(t, n)| format!("{n} {t}")).collect()
+    };
+    let mut parts = Vec::new();
+    let solids = list(true);
+    if !solids.is_empty() {
+        let why = if version >= Version::R2013 {
+            "2013 and later keep ACIS geometry in a data store these entities have no record in; save as 2010 or earlier to keep them"
+        } else {
+            "2010 and earlier have no data store, where these entities keep their ACIS geometry; save as 2013 or later to keep them"
+        };
+        parts.push(format!("Not saved in the DXF file ({why}): {}", solids.join(", ")));
+    }
+    let others = list(false);
+    if !others.is_empty() {
+        parts.push(format!(
+            "Not saved in the DXF file (proxies that keep their strings apart from their data, which DXF before 2007 can't hold, and the objects that go with them; save as 2007 or later to keep them): {}",
+            others.join(", ")
+        ));
+    }
+    Some(parts.join(" "))
 }
 
 /// Whether saving to `path` leaves out the entities [`not_saved`] counts: DWG does (the DWG
@@ -926,24 +1195,6 @@ fn is_drawing_file(path: impl AsRef<std::path::Path>) -> bool {
 /// Whether `path` is a DXF file.
 fn is_dxf_file(path: impl AsRef<std::path::Path>) -> bool {
     Format::from_path(path) == Some(Format::Dxf)
-}
-
-/// Say on the command line which solid modeler entities a DXF of 2013 or later left out because
-/// they hold SAT-text ACIS data, which such files keep in a data store instead (#2334).
-fn report_sat_text_dropped(s: &mut Session, r: &mut Value) {
-    // The drawing a file holds: the host while the Block Editor is open.
-    let lost = s.state().map(|st| cadcraft_doc::foreign::sat_text_dropped(st.drawing())).unwrap_or_default();
-    if lost.is_empty() {
-        return;
-    }
-    let list: Vec<String> = lost.iter().map(|(t, n)| format!("{n} {t}")).collect();
-    s.echo(format!(
-        "Not saved in the DXF file (2013 and later keep ACIS geometry in a data store these entities have no record in; save as 2010 or earlier to keep them): {}",
-        list.join(", ")
-    ));
-    if let Some(o) = r.as_object_mut() {
-        o.insert("notSaved".into(), json!(lost));
-    }
 }
 
 /// The folder a write to `path` has to create, asked before writing so it can be reported after.
@@ -989,8 +1240,11 @@ fn save_reporting(s: &mut Session, p: &Value, run: fn(&mut Session, &Value) -> R
     report_new_folder(s, &mut r, folder);
     if r.get("path").and_then(Value::as_str).is_some_and(drops_unknown) {
         report_not_saved(s, &mut r, &lost);
-    } else if version >= Version::R2013 && r.get("path").and_then(Value::as_str).is_some_and(is_dxf_file) {
-        report_sat_text_dropped(s, &mut r);
+        let notes = s.state().map(|st| dwg_notes(st.drawing())).unwrap_or_default();
+        report_dwg_notes(s, &mut r, notes);
+    } else if r.get("path").and_then(Value::as_str).is_some_and(is_dxf_file) {
+        let lost = host_dxf_lost(s, version);
+        report_lost(s, &mut r, "drawing.dxf", version, &lost);
     }
     if r.get("path").and_then(Value::as_str).is_some_and(is_drawing_file) {
         report_fonts(s, &mut r);
@@ -1054,6 +1308,36 @@ mod tests {
 
     use crate::Session;
     use crate::temp_dir::TempDir;
+
+    /// Notes join the warnings a result already has instead of replacing them, and are said on
+    /// the command line.
+    #[test]
+    fn notes_are_added_to_the_warnings_a_result_has() {
+        let mut s = Session::new();
+        let mut r = json!({ "warnings": ["kept"] });
+        super::report_notes(&mut s, &mut r, vec!["added".into()]);
+        assert_eq!(r["warnings"], json!(["kept", "added"]));
+        let mut r = json!({});
+        super::report_notes(&mut s, &mut r, Vec::new());
+        assert!(r.get("warnings").is_none());
+        super::report_notes(&mut s, &mut r, vec!["first".into()]);
+        assert_eq!(r["warnings"], json!(["first"]));
+        assert!(s.log.ends_with(&["added".to_string(), "first".to_string()]), "{:?}", s.log);
+    }
+
+    /// Whether the `.bak` name is taken is asked without following a link there: a dangling link
+    /// counts as taken, so a file that doesn't look like a drawing leaves it alone.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_at_the_bak_name_counts_as_a_backup_without_being_followed() {
+        let dir = TempDir::new("cc-bak-link");
+        let path = dir.join("plain.dxf");
+        std::fs::write(&path, "just some text, not a drawing").unwrap();
+        let bak = super::backup_path(&path);
+        std::os::unix::fs::symlink(dir.join("nowhere"), &bak).unwrap();
+        super::backup(&path).unwrap();
+        assert!(std::fs::symlink_metadata(&bak).unwrap().file_type().is_symlink(), "the link is left as it was");
+    }
 
     /// A backup is never more open than the drawing or the old `.bak`, and loses the group bits when
     /// it would keep the old `.bak`'s group while the drawing is in another.
