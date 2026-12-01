@@ -1384,14 +1384,20 @@ fn resolve_name_ignoring_case(path: &std::path::Path) -> Option<std::path::PathB
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => std::path::Path::new("."),
     };
+    // Listing a folder opens it, and for a network path contacts its host: ask first.
+    crate::file_access::check_read(dir).ok()?;
     let mut best: Option<std::path::PathBuf> = None;
     for entry in std::fs::read_dir(dir).ok()?.flatten() {
         let name = entry.file_name();
         let Some(candidate) = name.to_str() else { continue };
-        if candidate.to_lowercase() != wanted || !entry.metadata().is_ok_and(|meta| meta.is_file()) {
+        if candidate.to_lowercase() != wanted {
             continue;
         }
         let full = dir.join(candidate);
+        // A link counts as the file it leads to. Following it opens its target, so ask first.
+        if crate::file_access::check_read(&full).is_err() || !std::fs::metadata(&full).is_ok_and(|meta| meta.is_file()) {
+            continue;
+        }
         if best.as_ref().is_none_or(|prev| full < *prev) {
             best = Some(full);
         }
@@ -1403,6 +1409,38 @@ fn resolve_name_ignoring_case(path: &std::path::Path) -> Option<std::path::PathB
 #[cfg(target_arch = "wasm32")]
 fn resolve_name_ignoring_case(_path: &std::path::Path) -> Option<std::path::PathBuf> {
     None
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod case_lookup_tests {
+    use super::resolve_name_ignoring_case;
+    use crate::file_access::{AutomationRoots, confine};
+
+    /// Under automation roots the case fallback lists only a folder the roots let it read, and a
+    /// link that leaves them is not a match.
+    #[test]
+    fn the_case_fallback_stays_inside_the_automation_roots() {
+        let base = std::env::temp_dir().join(format!("cadcraft-case-roots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (inside, outside) = (base.join("in"), base.join("outside"));
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(inside.join("Tool.lsp"), "").unwrap();
+        std::fs::write(outside.join("Tool.lsp"), "").unwrap();
+        let roots = AutomationRoots::new(Some(&inside), None).unwrap();
+        let find = |path: std::path::PathBuf| confine(roots.as_ref(), || resolve_name_ignoring_case(&path));
+
+        assert!(find(inside.join("tool.lsp")).is_some(), "found inside the read root");
+        assert!(find(outside.join("tool.lsp")).is_none(), "a folder outside the roots is not listed");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.join("Tool.lsp"), inside.join("Away.lsp")).unwrap();
+            assert!(find(inside.join("away.lsp")).is_none(), "a link that leaves the roots");
+        }
+        // Without roots nothing is confined.
+        assert!(resolve_name_ignoring_case(&outside.join("tool.lsp")).is_some());
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
 
 #[cfg(test)]
