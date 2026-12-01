@@ -85,7 +85,7 @@ Hours are Opus 5.5 agent wall-clock hours, calibrated on this repo's own build: 
 ## Languages
 
 AutoCAD 2027 for Mac ships 8 interface languages; CADCraft ships English plus twenty catalogs
-(Ukrainian, Brazilian Portuguese, German, Spanish, Czech, Russian, French, Simplified Chinese, Italian, Korean, Swedish, Arabic, Greek, Hungarian, Turkish, Bosnian, Georgian, Vietnamese, Polish and Tamil). Detail: [localization-parity.md](docs/localization-parity.md).
+(Ukrainian, Brazilian Portuguese, German, Spanish, Czech, Russian, French, Simplified Chinese, Italian, Korean, Swedish, Arabic, Greek, Hungarian, Turkish, Bosnian, Georgian, Vietnamese, Polish and Tamil; Tamil needs an installed Tamil font or a build with the craft-fonts face, and without one the interface stays in English). Detail: [localization-parity.md](docs/localization-parity.md).
 
 | Language | Status | UI translated |
 |---|---|---:|
