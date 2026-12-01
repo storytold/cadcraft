@@ -868,9 +868,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
     // The fields show this drawing's values, so its drafts belong to this drawing.
     crate::control::note_field_drawing(ui.ctx(), app.session.state().map(|state| state.uid).unwrap_or(0));
     let modal = app.session.dialog_active();
-    if modal {
-        ui.disable();
-    }
+    crate::dialogs::disable_if(modal, ui);
     let t = Tokens::get();
     properties_header(app, ui);
     let sel = app.session.selection();
