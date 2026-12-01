@@ -50,6 +50,9 @@ struct NewForm {
     named: bool,
     /// The table to start from; empty for one that keeps every object property.
     from: String,
+    /// Where `from` is, when the manager's selected entry is the drawing's or the folder's: a
+    /// name both hold is two tables.
+    from_where: Option<&'static str>,
     description: String,
     folder: bool,
     error: String,
@@ -156,6 +159,7 @@ fn pop_window(app: &mut CadApp, ctx: &egui::Context) -> Action {
                             | ui.radio_value(&mut f.named, true, crate::tl!("Named (.stb): styles that layers and objects name")).changed()
                         {
                             f.from.clear();
+                            f.from_where = None;
                         }
                     });
                     ui.end_row();
@@ -165,10 +169,12 @@ fn pop_window(app: &mut CadApp, ctx: &egui::Context) -> Action {
                     let from = egui::ComboBox::from_id_salt("pstyle_new_from").selected_text(shown).width(240.0).show_ui(ui, |ui| {
                         if ui.selectable_label(f.from.is_empty(), &empty).clicked() {
                             f.from.clear();
+                            f.from_where = None;
                         }
                         for (n, named) in &kinds {
                             if *named == f.named && ui.selectable_label(f.from.eq_ignore_ascii_case(n), n).clicked() {
                                 f.from = n.clone();
+                                f.from_where = None;
                             }
                         }
                     });
@@ -202,6 +208,9 @@ fn pop_window(app: &mut CadApp, ctx: &egui::Context) -> Action {
                         });
                         if !f.from.is_empty() {
                             p["from"] = json!(f.from);
+                            if let Some(w) = f.from_where {
+                                p["fromWhere"] = json!(w);
+                            }
                         }
                         f.error.clear();
                         action = Some(("stylesmanager", p));
@@ -379,6 +388,7 @@ fn window(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                         name: String::new(),
                         named: named_sel,
                         from: sel.clone(),
+                        from_where: (place != BUILTIN).then_some(place),
                         description: String::new(),
                         folder: folder.is_some(),
                         error: String::new(),

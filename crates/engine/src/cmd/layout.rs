@@ -818,6 +818,7 @@ fn run_pagesetup(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(cmd, format!("Model keeps only `plotStyleTable`; `{k}` is chosen for each plot")));
         }
         if let Some(v) = str_param(p, "plotStyleTable")
+            && plotstyle::table_choice_changes(s.doc()?, v, true)
             && plotstyle::set_model_table(s.doc_mut()?, v)
         {
             s.touch();
@@ -1106,17 +1107,20 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     // remembers the table it last plotted with. A preview (an image with no file) changes nothing,
     // and so does a plot whose output was refused or failed: this runs only once it is written.
     if let Some(table) = str_param(p, "plotStyleTable")
-        && (p.get("path").is_some() || !is_image)
+        && (str_param(p, "path").is_some() || !is_image)
     {
         // Model is the sheet plotted when `layouts` names it alone, whatever tab is showing.
         let model = match sheets.as_deref() {
             Some(names) => matches!(names, [only] if only.eq_ignore_ascii_case("model")),
             None => matches!(space, Space::Model),
         };
-        let d = s.doc_mut()?;
-        let changed = if model { plotstyle::set_model_table(d, table) } else { plotstyle::keep_folder_copy(d, table) };
-        if changed {
-            s.touch();
+        // Checked first: `doc_mut` copies the drawing, which records an undo step even for no change.
+        if plotstyle::table_choice_changes(s.doc()?, table, model) {
+            let d = s.doc_mut()?;
+            let changed = if model { plotstyle::set_model_table(d, table) } else { plotstyle::keep_folder_copy(d, table) };
+            if changed {
+                s.touch();
+            }
         }
     }
     Ok(r)

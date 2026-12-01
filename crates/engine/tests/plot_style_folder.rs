@@ -181,6 +181,7 @@ fn plotting_with_a_folder_table_takes_it_into_the_drawing() {
     s.execute("stylesmanager", &json!({"action": "new", "name": "plotted.ctb", "where": "folder"})).unwrap();
     // A preview (an image with no file) takes nothing.
     s.execute("plot", &json!({"layout": "Model", "output": "png", "plotStyleTable": "plotted.ctb"})).unwrap();
+    s.execute("plot", &json!({"layout": "Model", "output": "png", "path": null, "plotStyleTable": "plotted.ctb"})).unwrap();
     assert_eq!(source(&mut s, "plotted.ctb").as_deref(), Some("folder"));
     assert!(s.doc().unwrap().model_page.is_none());
     // A plot from Model takes a copy, and Model remembers the table for the next plot.
@@ -275,4 +276,37 @@ fn a_refused_plot_leaves_the_drawing_as_it_was() {
     assert_eq!(model_table(&s), "", "Model still has no table");
     assert_eq!(source(&mut s, "refused.ctb").as_deref(), Some("folder"), "the drawing took no copy");
     assert_eq!(s.state().unwrap().undo.len(), undo, "and no undo step");
+}
+
+#[test]
+fn new_copies_the_table_from_the_place_chosen() {
+    let mut s = session();
+    s.execute("stylesmanager", &json!({"action": "new", "name": "twice.ctb", "where": "folder"})).unwrap();
+    s.execute("stylesmanager", &json!({"action": "set", "name": "twice.ctb", "where": "folder", "style": {"name": "Color_1", "color": "#ff0000"}}))
+        .unwrap();
+    s.execute("stylesmanager", &json!({"action": "new", "name": "twice.ctb"})).unwrap();
+    let from = |s: &mut Session, name: &str, place: &str| {
+        s.execute("stylesmanager", &json!({"action": "new", "name": name, "from": "twice.ctb", "fromWhere": place})).unwrap();
+        style_color(s, name, 1)
+    };
+    let folder = from(&mut s, "fromfolder.ctb", "folder");
+    let drawing = from(&mut s, "fromdrawing.ctb", "drawing");
+    assert!(folder.is_some(), "the folder's table, with its red Color_1");
+    assert_ne!(folder, drawing, "each copy is of the table chosen");
+}
+
+#[test]
+fn plotting_model_again_with_its_table_leaves_no_undo_step() {
+    let mut s = with_io();
+    s.execute("stylesmanager", &json!({"action": "new", "name": "again.ctb", "where": "folder"})).unwrap();
+    let undo = |s: &Session| s.state().unwrap().undo.len();
+    let plot = |s: &mut Session, table: &str| s.execute("plot", &json!({"layout": "Model", "plotStyleTable": table})).unwrap();
+    let before = undo(&s);
+    plot(&mut s, "None");
+    assert_eq!(undo(&s), before, "no table, as before: nothing to undo");
+    plot(&mut s, "again.ctb");
+    let after_first = undo(&s);
+    assert!(after_first > before, "the first plot keeps the table, and can be undone");
+    plot(&mut s, "again.ctb");
+    assert_eq!(undo(&s), after_first, "the same table again: nothing to undo");
 }

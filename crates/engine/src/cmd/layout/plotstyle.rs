@@ -28,7 +28,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("stylesmanager", "Plot Style Manager...", run_stylesmanager)
             .menu(&["File", "Plot Styles..."])
             .params(
-                "{action?: list (default)|get|new|set|rename|delete|load|save|reload, name?: table (\"x.ctb\"/\"x.stb\"), where?: folder|drawing (new, load: default drawing; get, set, rename, delete: default the drawing's table, else the folder's), kind?: colorDependent|named (new), from?: table to copy (new), description?, style?: {name, color?: \"#rrggbb\"|null, grayscale?, screening?: 0-100, linetype?: name|null, lineweight?: mm|null, end?, join?, fill?, description?} (set), removeStyle?: name (set, named tables), to?: new name (rename), path? (load/save; save without one returns `text`), text? (load)} (folder tables are files in the settings folder's `plotstyles` folder; list reports it in `folder`)",
+                "{action?: list (default)|get|new|set|rename|delete|load|save|reload, name?: table (\"x.ctb\"/\"x.stb\"), where?: folder|drawing (new, load: default drawing; get, set, rename, delete: default the drawing's table, else the folder's), kind?: colorDependent|named (new), from?: table to copy (new), fromWhere?: folder|drawing (new: where `from` is; default the drawing's table, else the folder's, else built-in), description?, style?: {name, color?: \"#rrggbb\"|null, grayscale?, screening?: 0-100, linetype?: name|null, lineweight?: mm|null, end?, join?, fill?, description?} (set), removeStyle?: name (set, named tables), to?: new name (rename), path? (load/save; save without one returns `text`), text? (load)} (folder tables are files in the settings folder's `plotstyles` folder; list reports it in `folder`)",
             ),
     ]
 }
@@ -131,11 +131,16 @@ enum Where {
 }
 
 fn where_param(cmd: &str, p: &Value) -> Result<Option<Where>> {
-    match str_param(p, "where").map(str::to_ascii_lowercase).as_deref() {
+    place_param(cmd, p, "where")
+}
+
+/// A place parameter (`where`, or `fromWhere` for `new`'s `from`): folder or drawing.
+fn place_param(cmd: &str, p: &Value, key: &str) -> Result<Option<Where>> {
+    match str_param(p, key).map(str::to_ascii_lowercase).as_deref() {
         None => Ok(None),
         Some("folder") => Ok(Some(Where::Folder)),
         Some("drawing") => Ok(Some(Where::Drawing)),
-        Some(_) => Err(bad(cmd, "`where` must be folder or drawing")),
+        Some(_) => Err(bad(cmd, format!("`{key}` must be folder or drawing"))),
     }
 }
 
@@ -165,7 +170,7 @@ fn write_folder(cmd: &str, t: &PlotStyleTable) -> Result<()> {
 /// Returns whether a copy was taken.
 pub(super) fn keep_folder_copy(d: &mut Drawing, name: &str) -> bool {
     let name = name.trim();
-    if cadcraft_doc::no_plot_style_table(name) || in_drawing(d, name) {
+    if !needs_folder_copy(d, name) {
         return false;
     }
     match cadcraft_doc::plot_style_folder_table(name) {
@@ -177,14 +182,36 @@ pub(super) fn keep_folder_copy(d: &mut Drawing, name: &str) -> bool {
     }
 }
 
+/// Whether the drawing lacks the folder table `name`, which `keep_folder_copy` would copy in.
+fn needs_folder_copy(d: &Drawing, name: &str) -> bool {
+    let name = name.trim();
+    !cadcraft_doc::no_plot_style_table(name) && !in_drawing(d, name) && cadcraft_doc::plot_style_folder_table(name).is_some()
+}
+
+/// `name` as Model's page setup keeps it: empty for no table.
+fn model_name(name: &str) -> String {
+    let name: String = name.trim().chars().take(260).collect();
+    if cadcraft_doc::no_plot_style_table(&name) { String::new() } else { name }
+}
+
+/// Whether Model's table is something other than `name` (as `model_name` keeps it).
+fn model_differs(d: &Drawing, name: &str) -> bool {
+    let current = d.model_page.as_ref().map(|p| p.plot_style_table.trim()).unwrap_or_default();
+    !current.eq_ignore_ascii_case(name)
+}
+
+/// Whether choosing `name` would change `d`: Model's table (`model`), or a folder copy the
+/// drawing lacks. Read first, as changing the drawing copies it and records an undo step.
+pub(crate) fn table_choice_changes(d: &Drawing, name: &str, model: bool) -> bool {
+    (model && model_differs(d, &model_name(name))) || needs_folder_copy(d, name)
+}
+
 /// Remember `name` as Model's plot style table. Model keeps no other page settings here, so its
 /// page setup is the one the DXF writer gives it otherwise, with this table; `"None"` or an empty
 /// name clears it. A folder table is copied into the drawing. Returns whether anything changed.
 pub(crate) fn set_model_table(d: &mut Drawing, name: &str) -> bool {
-    let name: String = name.trim().chars().take(260).collect();
-    let name = if cadcraft_doc::no_plot_style_table(&name) { String::new() } else { name };
-    let current = d.model_page.as_ref().map(|p| p.plot_style_table.trim().to_string()).unwrap_or_default();
-    let changed = !current.eq_ignore_ascii_case(&name);
+    let name = model_name(name);
+    let changed = model_differs(d, &name);
     if changed {
         d.model_page
             .get_or_insert_with(|| cadcraft_doc::PageSetup { plot_area: "extents".into(), scale_to_fit: true, ..Default::default() })
@@ -354,7 +381,8 @@ fn run_stylesmanager(s: &mut Session, p: &Value) -> Result<Value> {
             let mut name = table_name(cmd, p)?;
             let d = s.doc()?;
             let mut t = match str_param(p, "from") {
-                Some(from) => find_table(cmd, d, from)?,
+                // A name both the drawing and the folder hold: `fromWhere` says which to copy.
+                Some(from) => table_at(cmd, d, from, place_param(cmd, p, "fromWhere")?)?,
                 None => {
                     let named = match str_param(p, "kind").map(str::to_ascii_lowercase).as_deref() {
                         None if name.to_ascii_lowercase().ends_with(".stb") => true,

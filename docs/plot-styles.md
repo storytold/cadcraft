@@ -112,7 +112,7 @@ prints as `Normal`. A colour-dependent table ignores the property.
 - `layer.set {name, plotStyle}` sets a layer's plot style.
 - `stylesmanager {action, …}` manages the tables: `list` (each table's `source`: `folder`,
   `drawing` or `builtin`; the folder's place in `folder`), `get`, `new` (`kind`, `from`,
-  `description`, `where`), `set` (`style: {name, …fields}`, `removeStyle`, `description`; it
+  `fromWhere`, `description`, `where`), `set` (`style: {name, …fields}`, `removeStyle`, `description`; it
   replies with the table's name and only what changed; `where: folder` writes the folder's
   file), `rename` (`to`), `delete` (`where`), `load`
   (`path` or `text`, `where`), `save` (`path`, or returns `text`) and `reload` (read the folder
