@@ -1562,6 +1562,38 @@ mod proxy_objects_import_on_open_tests {
     }
 
     #[test]
+    fn a_by_layer_reference_passes_on_its_layers_properties_not_the_word() {
+        use cadcraft_doc::Lineweight;
+        let mut d = Drawing::new_metric();
+        d.ensure_layer("A");
+        d.ensure_layer("B");
+        let a = d.layer_mut("A").unwrap();
+        a.linetype = "DASHED".into();
+        a.lineweight = Lineweight::Mm100(50);
+        a.color = cadcraft_doc::color::Color::Index(1);
+        // The picture's line is on another layer than the proxy, with ByBlock everything.
+        let mut drawn = Entity::new(Handle(0), EntityKind::Line(Line { a: Vec3::new(0.0, 5.0, 0.0), b: Vec3::new(10.0, 5.0, 0.0) }));
+        drawn.common.layer = "B".into();
+        drawn.common.linetype = "ByBlock".into();
+        drawn.common.lineweight = Lineweight::ByBlock;
+        drawn.common.color = cadcraft_doc::color::Color::ByBlock;
+        let unknown = Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics: vec![drawn] };
+        // The proxy itself is ByLayer in everything, on layer A.
+        let common = Common { layer: "A".into(), ..Common::default() };
+        d.add(&Space::Model, common, EntityKind::Unknown(unknown)).unwrap();
+        let mut s = Session::new();
+        crate::sysvars::set(&mut s, "PROXYOBJECTSIMPORT", &json!(2)).unwrap();
+        add_read(&mut s, d, false, "a.dxf", None);
+        let reference =
+            s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::Insert(_))).map(|e| e.handle).expect("a block reference");
+        s.execute("explode", &json!({"handles": [reference.hex()]})).unwrap();
+        let piece = s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::Line(_))).cloned().expect("the picture's line");
+        assert_eq!(piece.common.linetype, "DASHED", "the linetype layer A gives, not ByLayer on layer B");
+        assert_eq!(piece.common.lineweight, Lineweight::Mm100(50));
+        assert_eq!(piece.common.color, cadcraft_doc::color::Color::Index(1));
+    }
+
+    #[test]
     fn proxies_can_become_blocks_that_explode_back_into_their_picture() {
         use super::super::modify::{ProxyAs, explode_proxies};
         let mut s = Session::new();

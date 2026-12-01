@@ -73,22 +73,39 @@ fn explode_block_ref(d: &cadcraft_doc::Drawing, e: &Entity, ins: &cadcraft_doc::
                 })
             })
             .map(|mut ne| {
-                if ne.common.layer == "0" {
-                    ne.common.layer = e.common.layer.clone();
-                }
-                if ne.common.color == cadcraft_color::Color::ByBlock {
-                    ne.common.color = e.common.color;
-                }
-                if ne.common.linetype.eq_ignore_ascii_case("ByBlock") {
-                    ne.common.linetype = e.common.linetype.clone();
-                }
-                if ne.common.lineweight == cadcraft_doc::Lineweight::ByBlock {
-                    ne.common.lineweight = e.common.lineweight;
-                }
+                inherit_from_reference(d, e, &mut ne);
                 ne
             })
             .collect(),
     )
+}
+
+/// What a piece of an exploded reference takes from the reference: layer 0, and ByBlock colour,
+/// linetype and lineweight, become the reference's. A reference that is itself ByLayer passes on
+/// what its layer gives, since the piece is judged against its own layer once it stands alone.
+fn inherit_from_reference(d: &cadcraft_doc::Drawing, reference: &Entity, piece: &mut Entity) {
+    let layer = d.layer(&reference.common.layer);
+    if piece.common.layer == "0" {
+        piece.common.layer = reference.common.layer.clone();
+    }
+    if piece.common.color == cadcraft_color::Color::ByBlock {
+        piece.common.color = match (reference.common.color, layer) {
+            (cadcraft_color::Color::ByLayer, Some(l)) => l.color,
+            (c, _) => c,
+        };
+    }
+    if piece.common.linetype.eq_ignore_ascii_case("ByBlock") {
+        piece.common.linetype = match layer {
+            Some(l) if reference.common.linetype.eq_ignore_ascii_case("ByLayer") => l.linetype.clone(),
+            _ => reference.common.linetype.clone(),
+        };
+    }
+    if piece.common.lineweight == cadcraft_doc::Lineweight::ByBlock {
+        piece.common.lineweight = match (reference.common.lineweight, layer) {
+            (cadcraft_doc::Lineweight::ByLayer, Some(l)) => l.lineweight,
+            (w, _) => w,
+        };
+    }
 }
 
 fn explode_mtext(e: &Entity, m: &cadcraft_doc::MText) -> Vec<Entity> {
@@ -235,18 +252,7 @@ pub(crate) fn explode_kind(d: &cadcraft_doc::Drawing, e: &Entity) -> Option<Vec<
                 .iter()
                 .map(|g| {
                     let mut ne = g.clone();
-                    if ne.common.layer == "0" {
-                        ne.common.layer = e.common.layer.clone();
-                    }
-                    if ne.common.color == cadcraft_color::Color::ByBlock {
-                        ne.common.color = e.common.color;
-                    }
-                    if ne.common.linetype.eq_ignore_ascii_case("ByBlock") {
-                        ne.common.linetype = e.common.linetype.clone();
-                    }
-                    if ne.common.lineweight == cadcraft_doc::Lineweight::ByBlock {
-                        ne.common.lineweight = e.common.lineweight;
-                    }
+                    inherit_from_reference(d, e, &mut ne);
                     ne
                 })
                 .collect(),
