@@ -1667,6 +1667,28 @@ live : dialog { ok_button; cancel_button; }
         assert_eq!(kind_count(&s, is_line), 2);
     }
 
+    /// A script answers a callback's prompt, and the callback then yields before it closes the form.
+    /// The script runs it on before it looks for a waiting form, so its next line draws.
+    #[test]
+    fn dcl_script_runs_a_yielding_callback_on_before_its_next_line() {
+        let mut s = session();
+        let dir = TempDir::new("script-callback-yield");
+        let id = load_source(&mut s, &dir, "probe.dcl", &probe_source(0));
+        let code = format!(
+            r#"(progn (new_dialog "probe" {id})
+                      (action_tile "go" "(setq answer (getstring)) (repeat 200000 (setq i 1)) (done_dialog 1)")
+                      (setq status (start_dialog)))"#
+        );
+        start_interactive(&mut s, &code);
+        tile_event(&mut s, "go", 1).unwrap();
+        assert!(s.lisp_prompt().is_some());
+        s.script("yes\nLINE 0,0 10,0 \n").unwrap();
+        assert!(!s.lisp_running(), "{:?}", s.log);
+        assert_eq!(shown(&s, "ANSWER"), "\"yes\"");
+        assert_eq!(shown(&s, "STATUS"), "1");
+        assert_eq!(kind_count(&s, is_line), 1, "the line after the callback draws");
+    }
+
     /// Cancellation restores the environment of the run's drawing after another drawing is active.
     #[test]
     fn dcl_cancel_keeps_the_run_drawing_environment() {
