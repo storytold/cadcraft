@@ -588,7 +588,7 @@ fn gather_in(
         }
         // A block reference snaps to the objects inside it, placed by its transform.
         if let EntityKind::Insert(ins) = &e.kind {
-            block_leaves(d, ins, &Mat3::IDENTITY, 0, &mut budget, frozen, &mut |k, m| sink.object(k, Some(m)));
+            block_leaves(d, ins, &Mat3::IDENTITY, 0, &mut budget, Inside::drawn(frozen), &mut |k, m| sink.object(k, Some(m)));
         }
         if let EntityKind::Dimension(dm) = &e.kind {
             sink.dimension(d, dm, &mut budget, frozen);
@@ -839,7 +839,9 @@ impl Sink<'_> {
     fn dimension(&mut self, d: &Drawing, dm: &cadcraft_doc::Dimension, budget: &mut usize, frozen: &[String]) {
         match dm.block.as_ref().and_then(|n| d.block(n)) {
             Some(blk) => {
-                block_leaves(d, &dimension_reference(blk, dm), &Mat3::IDENTITY, 0, budget, frozen, &mut |k, m| self.object(k, Some(m)));
+                block_leaves(d, &dimension_reference(blk, dm), &Mat3::IDENTITY, 0, budget, Inside::drawn(frozen), &mut |k, m| {
+                    self.object(k, Some(m))
+                });
             }
             None => {
                 let g = cadcraft_render::dimension_in(d, dm);
@@ -881,10 +883,38 @@ fn dim_def_points(dm: &cadcraft_doc::Dimension) -> Vec<Vec2> {
     pts.into_iter().map(|p| p.xy()).filter(|p| p.is_finite()).collect()
 }
 
+/// Which of the objects inside a block reference [`block_leaves`] visits.
+#[derive(Clone, Copy)]
+struct Inside<'a> {
+    /// Layers frozen in the viewport, whose objects are left out like those of a layer the
+    /// drawing has off or frozen.
+    frozen: &'a [String],
+    /// Whether a dimension and a record kept as read give the objects they draw (a snap finds
+    /// those) or come as they are, like the same object outside a block.
+    expand: bool,
+}
+
+impl<'a> Inside<'a> {
+    /// Everything the reference draws, down to the objects a dimension or a kept record draws.
+    fn drawn(frozen: &'a [String]) -> Self {
+        Inside { frozen, expand: true }
+    }
+}
+
+/// Calls `f` with each object inside the block reference `ins` that is drawn and the transform
+/// placing it in the reference's space, nested references expanded ([`block_leaves`], within
+/// [`MAX_BLOCK_LEAVES`] objects). A dimension and a record kept as read come as they are, so
+/// what an object gives inside a reference is what the same object gives outside one. TRIM and
+/// EXTEND take their edges inside a reference from here.
+pub(crate) fn reference_leaves(d: &Drawing, ins: &Insert, f: &mut dyn FnMut(&EntityKind, &Mat3)) {
+    let mut budget = MAX_BLOCK_LEAVES;
+    block_leaves(d, ins, &Mat3::IDENTITY, 0, &mut budget, Inside { frozen: &[], expand: false }, f);
+}
+
 /// Calls `f` with each object drawn by a block reference and the transform placing it, nested
 /// references expanded (within [`MAX_BLOCK_DEPTH`] levels and `budget` objects); objects that
 /// aren't drawn (hidden, on a layer that is off or frozen, attribute definitions) are left out.
-fn block_leaves(d: &Drawing, ins: &Insert, m: &Mat3, depth: usize, budget: &mut usize, frozen: &[String], f: &mut dyn FnMut(&EntityKind, &Mat3)) {
+fn block_leaves(d: &Drawing, ins: &Insert, m: &Mat3, depth: usize, budget: &mut usize, inside: Inside<'_>, f: &mut dyn FnMut(&EntityKind, &Mat3)) {
     if depth >= MAX_BLOCK_DEPTH {
         return;
     }
@@ -907,17 +937,17 @@ fn block_leaves(d: &Drawing, ins: &Insert, m: &Mat3, depth: usize, budget: &mut 
                     return;
                 }
                 *budget -= 1;
-                if !drawn_inside(d, be, frozen) {
+                if !drawn_inside(d, be, inside.frozen) {
                     continue;
                 }
                 match &be.kind {
                     EntityKind::AttDef(_) => {}
-                    EntityKind::Insert(inner) => block_leaves(d, inner, &mm, depth + 1, budget, frozen, f),
+                    EntityKind::Insert(inner) => block_leaves(d, inner, &mm, depth + 1, budget, inside, f),
                     // A dimension draws its block, as at the top level.
-                    EntityKind::Dimension(dm) if let Some(blk) = dm.block.as_ref().and_then(|n| d.block(n)) => {
-                        block_leaves(d, &dimension_reference(blk, dm), &mm, depth + 1, budget, frozen, f);
+                    EntityKind::Dimension(dm) if let Some(blk) = dm.block.as_ref().filter(|_| inside.expand).and_then(|n| d.block(n)) => {
+                        block_leaves(d, &dimension_reference(blk, dm), &mm, depth + 1, budget, inside, f);
                     }
-                    EntityKind::Unknown(u) => graphics_leaves(d, u, &mm, depth + 1, budget, frozen, f),
+                    EntityKind::Unknown(u) if inside.expand => graphics_leaves(d, u, &mm, depth + 1, budget, inside.frozen, f),
                     k => f(k, &mm),
                 }
             }
@@ -950,7 +980,7 @@ fn graphics_leaves(
             continue;
         }
         match &g.kind {
-            EntityKind::Insert(inner) => block_leaves(d, inner, m, depth, budget, frozen, f),
+            EntityKind::Insert(inner) => block_leaves(d, inner, m, depth, budget, Inside::drawn(frozen), f),
             k => f(k, m),
         }
     }
@@ -990,7 +1020,7 @@ fn prim_near(p: &Prim, probe: &Bounds2, aperture: f64) -> bool {
 
 /// `p` placed by the affine transform `m`, exactly: circles and arcs under a non-uniform scale
 /// become ellipses and elliptical arcs.
-fn xform_prim(p: &Prim, m: &Mat3) -> Prim {
+pub(crate) fn xform_prim(p: &Prim, m: &Mat3) -> Prim {
     let mirror = m.is_mirroring();
     match p {
         Prim::Seg(Segment::Line(l)) => Prim::Seg(Segment::Line(cadcraft_geom::Line::new(m.apply(l.a), m.apply(l.b)))),

@@ -1,7 +1,7 @@
 use cadcraft_geom::Bounds2;
 
 use super::{
-    Arc, EngineError, Entity, EntityKind, Handle, Line, PolyVertex, Polyline, Prim, Result, Segment, Session, TAU, Vec2, angle_in_sweep, arc,
+    Arc, EngineError, Entity, EntityKind, Handle, Line, Mat3, PolyVertex, Polyline, Prim, Result, Segment, Session, TAU, Vec2, angle_in_sweep, arc,
     ccw_sweep, intersect_ext, line, lwpoly, norm_angle,
 };
 
@@ -35,14 +35,12 @@ pub(crate) fn edge_segments_over(s: &Session, edges: Edges, exclude: Handle, ove
     let store = d.space(&space).ok_or(EngineError::NoDocument)?;
     let mut out = Vec::new();
     let mut add = |kind: &EntityKind| {
-        if edges.implied
-            && let Some(segs) = implied_edge(kind)
-        {
-            out.extend(segs);
-            return;
-        }
-        for p in kind.prims() {
-            out.extend(prim_to_segments(&p));
+        push_edge(&mut out, kind, edges.implied, None);
+        // A block reference is an edge by what it draws: the objects inside it that are drawn,
+        // nested references expanded, each placed by the reference and giving the edges the same
+        // object gives outside a block. The reference's own attributes are not among them.
+        if let EntityKind::Insert(ins) = kind {
+            crate::snap::reference_leaves(d, ins, &mut |part, place| push_edge(&mut out, part, edges.implied, Some(place)));
         }
     };
     // An object is an edge when it is one of `edges.only` (all of them: `None`). A trim leaves
@@ -82,6 +80,28 @@ pub(crate) fn edge_segments_over(s: &Session, edges: Edges, exclude: Handle, ove
         }
     }
     Ok(out)
+}
+
+/// Adds to `out` the segments `kind` gives as a cutting or boundary edge (`implied`: EDGEMODE 1,
+/// [`implied_edge`]). `place`: the transform of the block reference that draws `kind`, for an
+/// object inside one; a circle or an arc under a non-uniform scale is then the ellipse it is
+/// drawn as.
+fn push_edge(out: &mut Vec<Segment>, kind: &EntityKind, implied: bool, place: Option<&Mat3>) {
+    let run_on = if implied { implied_edge(kind) } else { None };
+    let prims = match run_on {
+        Some(segs) if place.is_none() => {
+            out.extend(segs);
+            return;
+        }
+        Some(segs) => segs.into_iter().map(Prim::Seg).collect(),
+        None => kind.prims(),
+    };
+    for p in prims {
+        match place {
+            Some(m) => out.extend(prim_to_segments(&crate::snap::xform_prim(&p, m))),
+            None => out.extend(prim_to_segments(&p)),
+        }
+    }
 }
 
 /// `k` as an implied edge (EDGEMODE 1), for lines, arcs and open polylines.

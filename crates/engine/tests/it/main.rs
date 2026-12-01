@@ -199,6 +199,7 @@ mod transparent;
 mod trim_closed_polyline;
 mod trim_cut_at_the_pick;
 mod trim_cut_where_an_arc_span_starts;
+mod trim_extend_block_edges;
 mod trim_extend_json_pick;
 mod trim_extend_options;
 mod trim_highlight;
