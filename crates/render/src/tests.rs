@@ -203,12 +203,13 @@ fn drawn_and_extents(
     width_factor: f64,
     span: f64,
 ) -> (cadcraft_geom::Bounds2, cadcraft_geom::Bounds2) {
-    mirrored_drawn_and_extents(halign, value, height, width_factor, span, (false, false))
+    drawn_and_extents_at(halign, Default::default(), value, height, width_factor, span, (false, false))
 }
 
-/// [`drawn_and_extents`] for a text with its generation flags (backwards, upside down) set.
-fn mirrored_drawn_and_extents(
+/// The same for a vertical justification and the text's generation flags (backwards, upside down).
+fn drawn_and_extents_at(
     halign: cadcraft_doc::HAlign,
+    valign: cadcraft_doc::VAlign,
     value: &str,
     height: f64,
     width_factor: f64,
@@ -226,7 +227,7 @@ fn mirrored_drawn_and_extents(
         oblique: 0.0,
         style: "Standard".into(),
         halign,
-        valign: Default::default(),
+        valign,
         backwards,
         upside_down,
     };
@@ -272,7 +273,7 @@ fn mirrored_aligned_and_fit_text_extents_follow_the_drawn_text() {
         for flags in [(true, false), (false, true), (true, true)] {
             let (mx, my) = (if flags.0 { -1.0 } else { 1.0 }, if flags.1 { -1.0 } else { 1.0 });
             let reflect = |b: Bounds2| Bounds2::from_points([b.min, b.max].map(|p| Vec2::new(p.x * mx, p.y * my)));
-            let (drawn, extents) = mirrored_drawn_and_extents(halign, "AB", 1.0, 1.0, 10.0, flags);
+            let (drawn, extents) = drawn_and_extents_at(halign, Default::default(), "AB", 1.0, 1.0, 10.0, flags);
             assert!(near(drawn, reflect(plain_drawn)), "{halign:?} {flags:?}: drawn {drawn:?}, plain {plain_drawn:?}");
             assert!(near(extents, reflect(plain_extents)), "{halign:?} {flags:?}: extents {extents:?}, plain {plain_extents:?}");
         }
@@ -298,6 +299,81 @@ fn aligned_and_fit_text_extents_stay_near_the_drawn_text_at_the_cutoffs() {
         let (drawn, extents) = drawn_and_extents(halign, "I", 1e-8, 1e-5, 10.0);
         assert!(drawn.width() < 1e-3 && drawn.height() < 1e-3, "{halign:?}: drawn as it is: {drawn:?}");
         assert!(extents.width() < 1e-3 && extents.height() < 1e-3, "{halign:?}: extents {extents:?}");
+    }
+}
+
+/// Aligned text is as tall as its span makes it, and narrow letters over a long span are drawn far
+/// taller than their own height: the extents hold them, without growing out of proportion for
+/// wide letters.
+#[test]
+fn aligned_text_extents_hold_narrow_letters_stretched_over_a_long_span() {
+    // The last two are control codes: toggles that draw nothing around "AB", and two symbols.
+    for value in ["I", "IIII", "W", "WWWW", "AB", "%%uAB%%u", "%%c%%d"] {
+        let (drawn, extents) = drawn_and_extents(cadcraft_doc::HAlign::Aligned, value, 1.0, 1.0, 20.0);
+        assert!(drawn.height() > 1.0, "{value:?}: stretched taller than its own height: {drawn:?}");
+        assert!(extents.max.y >= drawn.max.y - 1e-6, "{value:?}: drawn {drawn:?} above extents {extents:?}");
+        assert!(extents.height() < drawn.height() * 5.0, "{value:?}: drawn {drawn:?}, extents {extents:?}");
+    }
+}
+
+/// The fitted height also sets how far a vertical justification moves Aligned text, and the box
+/// does not know that height exactly: it holds the text from its lowest possible bottom to its
+/// highest possible top, whichever way it is justified.
+#[test]
+fn aligned_text_extents_hold_the_text_at_every_vertical_justification() {
+    use cadcraft_doc::VAlign::{Baseline, Bottom, Middle, Top};
+    for valign in [Baseline, Bottom, Middle, Top] {
+        for value in ["I", "W", "WWWW"] {
+            // Plain, and mirrored each way about the point the text is placed by.
+            for flags in [(false, false), (true, false), (false, true), (true, true)] {
+                let (drawn, extents) = drawn_and_extents_at(cadcraft_doc::HAlign::Aligned, valign, value, 1.0, 1.0, 20.0, flags);
+                assert!(
+                    extents.min.y <= drawn.min.y + 1e-6 && extents.max.y >= drawn.max.y - 1e-6,
+                    "{valign:?} {value:?} {flags:?}: drawn {drawn:?} outside extents {extents:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Text of next to no width is left as it is by the fonts, neither stretched nor scaled, and its
+/// extents stay its own size: they follow the fonts' own cutoff.
+#[test]
+fn unfitted_text_of_next_to_no_width_keeps_extents_of_its_own_size() {
+    for halign in [cadcraft_doc::HAlign::Aligned, cadcraft_doc::HAlign::Fit] {
+        let (drawn, extents) = drawn_and_extents(halign, "I", 1e-7, 1e-5, 10.0);
+        assert!(drawn.width() < 1e-3 && drawn.height() < 1e-3, "{halign:?}: drawn as it is: {drawn:?}");
+        assert!(extents.width() < 1e-3 && extents.height() < 1e-3, "{halign:?}: extents {extents:?}");
+    }
+}
+
+/// A value of nothing but underline and overline toggles draws nothing and has no extents: not
+/// those of one character, which Aligned text would stretch over its span.
+#[test]
+fn text_that_draws_nothing_has_no_extents() {
+    use cadcraft_doc::HAlign::{Aligned, Fit, Left};
+    for halign in [Left, Aligned, Fit] {
+        for value in ["%%u%%u", "%%o", ""] {
+            let mut d = Drawing::new_imperial();
+            let text = cadcraft_doc::Text {
+                insert: Vec3::ZERO,
+                align_pt: Some(Vec3::new(20.0, 0.0, 0.0)),
+                height: 1.0,
+                value: value.into(),
+                rotation: 0.0,
+                width_factor: 1.0,
+                oblique: 0.0,
+                style: "Standard".into(),
+                halign,
+                valign: Default::default(),
+                backwards: false,
+                upside_down: false,
+            };
+            d.add(&Space::Model, Common::default(), EntityKind::Text(text)).unwrap();
+            assert!(build(&d, &Space::Model, &Options::default()).prims.is_empty(), "{halign:?} {value:?}: nothing is drawn");
+            let extents = d.extents(&Space::Model);
+            assert!(extents.is_empty(), "{halign:?} {value:?}: extents {extents:?}");
+        }
     }
 }
 
