@@ -859,6 +859,48 @@ fn a_click_on_another_window_while_a_list_is_open_takes_the_keys_from_the_dialog
 }
 
 #[test]
+fn a_click_on_an_editor_over_the_drawing_while_a_list_is_open_takes_the_keys_from_the_dialog() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.ui.dialog = Some("textstyle".into());
+    let mut h = Harness::builder().with_size(vec2(1000.0, 560.0)).build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(&ui.ctx().clone());
+            dialogs::show(app, ui.ctx());
+            egui::Area::new(egui::Id::unique("editor over the drawing")).order(egui::Order::Foreground).fixed_pos(egui::pos2(500.0, 450.0)).show(
+                ui.ctx(),
+                |ui| {
+                    let caption = ui.label("Editor field");
+                    let mut text = String::new();
+                    ui.add(egui::TextEdit::singleline(&mut text)).labelled_by(caption.id);
+                },
+            );
+        },
+        app,
+    );
+    h.run_steps(4);
+    tab_to(&mut h, "Font Name");
+    press(&mut h, Key::Enter);
+    h.get(by().label("CADCraft Stroke").role(Role::Button));
+    // A click on the editor closes the list and gives the editor the focus.
+    let click = h.get(by().label("Editor field").role(Role::TextInput)).rect().center();
+    h.input_mut().events.push(egui::Event::PointerMoved(click));
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos: click,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    h.run_steps(4);
+    assert!(h.query_all(by().label("CADCraft Stroke").role(Role::Button)).next().is_none(), "the click closed the list");
+    assert_eq!(focus_name(&h).as_deref(), Some("Editor field"), "the editor has the focus");
+    press(&mut h, Key::Escape);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("textstyle"), "the Escape was the editor's, not the dialog's");
+}
+
+#[test]
 fn a_click_on_a_window_over_the_dialog_takes_the_keys_from_it() {
     let at = std::rc::Rc::new(std::cell::Cell::new(None::<egui::Pos2>));
     let seen = at.clone();

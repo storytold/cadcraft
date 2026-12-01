@@ -70,7 +70,7 @@ struct State {
     last_focus: Option<egui::Id>,
     /// The control a closed list or menu owes the focus, with the pass it closed in.
     restore_to: Option<(egui::Id, u64)>,
-    /// The pass a popup last closed in: for a pass or two its item still looks focused.
+    /// The pass a popup last closed in by a key: for a pass or two its item still looks focused.
     popup_closed: u64,
     /// The rename field takes the focus when it first shows.
     rename_focus: bool,
@@ -325,7 +325,10 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
         // Given back two passes later, once what the menu or list did has been drawn.
         st.restore_to = Some((id, pass));
     }
-    if popup_open && !popup_now {
+    // Only a list or menu that a key closed: its last item then still looks focused for a pass or
+    // two. One that a click closed gives the focus to whatever was clicked, an editor over the
+    // drawing included.
+    if popup_open && !popup_now && by_key {
         st.popup_closed = pass;
     }
     st.popup_was = popup_now;
