@@ -549,6 +549,7 @@ fn the_keyboard_chooses_a_style_and_a_font_then_applies() {
     h.get(by().label("CADCraft Keyboard Test").role(Role::Button));
     tab_to(&mut h, "CADCraft Keyboard Test");
     press(&mut h, Key::Enter);
+    assert_eq!(focus_name(&h).as_deref(), Some("Font Name"), "choosing a family gives the focus back to the font box");
     // Apply from the keys.
     tab_to(&mut h, "Apply");
     press(&mut h, Key::Enter);
@@ -675,6 +676,55 @@ fn a_second_escape_after_a_closed_font_list_closes_the_dialog() {
 }
 
 #[test]
+fn escape_after_a_closed_context_menu_closes_the_dialog() {
+    let mut h = dialog(|app| {
+        app.run("style", json!({ "name": "Spare", "current": false })).unwrap();
+    });
+    // The context menu is the pointer's way to Set Current, Rename and Delete.
+    h.get(by().label("Spare").role(Role::Button)).click_secondary();
+    h.run_steps(3);
+    h.get(by().label("Rename").role(Role::Button));
+    press(&mut h, Key::Escape);
+    assert!(h.query_all(by().label("Rename").role(Role::Button)).next().is_none(), "Escape closes the menu");
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("textstyle"), "and leaves the dialog open");
+    // The focus is nowhere now, and the next Escape still reaches the dialog.
+    press(&mut h, Key::Escape);
+    assert_eq!(h.state().ui.dialog, None, "the second Escape closes the dialog");
+}
+
+#[test]
+fn a_font_list_closed_while_another_window_has_the_focus_does_not_take_it_back() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.ui.dialog = Some("textstyle".into());
+    let mut h = Harness::builder().with_size(vec2(1000.0, 560.0)).build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(&ui.ctx().clone());
+            dialogs::show(app, ui.ctx());
+            egui::Window::new("Other window").show(ui.ctx(), |ui| {
+                let caption = ui.label("Other field");
+                let mut text = String::new();
+                ui.add(egui::TextEdit::singleline(&mut text)).labelled_by(caption.id);
+            });
+        },
+        app,
+    );
+    h.run_steps(4);
+    tab_to(&mut h, "Font Name");
+    press(&mut h, Key::Enter);
+    h.get(by().label("CADCraft Stroke").role(Role::Button));
+    // The focus moves to the other window while the list stays open (set up through the
+    // accessibility tree, as a screen reader would).
+    h.get(by().label("Other field").role(Role::TextInput)).focus();
+    h.run_steps(3);
+    assert_eq!(focus_name(&h).as_deref(), Some("Other field"));
+    h.get(by().label("CADCraft Stroke").role(Role::Button));
+    press(&mut h, Key::Escape);
+    assert!(h.query_all(by().label("CADCraft Stroke").role(Role::Button)).next().is_none(), "Escape closes the list");
+    assert_ne!(focus_name(&h).as_deref(), Some("Font Name"), "the dialog did not take the focus from the other window");
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("textstyle"), "and the Escape was not the dialog's");
+}
+
+#[test]
 fn escape_meant_for_a_command_in_the_drawing_leaves_an_open_dialog_alone() {
     let mut h = app_harness();
     for ch in ["S", "T", "Y", "L", "E"] {
@@ -684,14 +734,20 @@ fn escape_meant_for_a_command_in_the_drawing_leaves_an_open_dialog_alone() {
     h.run_steps(2);
     press(&mut h, Key::Enter);
     assert_eq!(h.state().ui.dialog.as_deref(), Some("textstyle"));
-    // The person goes on with the drawing while the dialog stays open: the focus leaves it and a
-    // command starts.
-    h.ctx.memory_mut(|memory| {
-        if let Some(id) = memory.focused() {
-            memory.surrender_focus(id);
-        }
-    });
+    // The person goes on with the drawing while the dialog stays open: a click on the drawing,
+    // away from the dialog, and a command starts.
+    let at = egui::pos2(1000.0, 700.0);
+    h.input_mut().events.push(egui::Event::PointerMoved(at));
     h.run_steps(2);
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    h.run_steps(3);
     assert!(h.state_mut().cmdline("LINE").is_none(), "LINE starts");
     h.run_steps(2);
     assert!(h.state().session.running.is_some(), "LINE waits for its first point");
