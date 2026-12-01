@@ -770,3 +770,41 @@ fn aligned_sparse_marks_still_get_a_visible_swatch() {
     let family = cadcraft_doc::library::PatternLine { angle: 0., origin: (70., 0.), delta: (100., 1.), dashes: vec![1., -99.] };
     assert!(!cadcraft_render::pattern_swatch(&[family], 1.).is_empty());
 }
+
+#[test]
+fn capture_refuses_a_polyline_with_a_segment_lost_to_rounding() {
+    use cadcraft_doc::{Common, LwPolyline};
+    use cadcraft_geom::PolyVertex;
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let vertices = [Vec2::new(1., 1.), Vec2::new(1.001, 1.), Vec2::new(8., 6.)].into_iter().map(PolyVertex::new).collect();
+    let poly = LwPolyline { vertices, closed: false, const_width: 0., elevation: 0., plinegen: false };
+    app.session.doc_mut().unwrap().add(&Space::Model, Common::default(), EntityKind::LwPolyline(poly)).unwrap();
+    assert_eq!(
+        capture_draft(&mut app, Vec2::ZERO, Vec2::new(10., 10.)).unwrap_err(),
+        crate::tl!("A segment is too small for the tile capture precision.")
+    );
+}
+
+#[test]
+fn applying_a_just_saved_pattern_uses_its_new_spacing() {
+    let (mut app, boundary) = app_with_rect();
+    let name = "SAVED_OVER_EMBEDDED_TEST";
+    app.run("hatch", json!({"handles":[boundary.hex()], "pattern":name, "patternText":format!("*{name}, old\n0,0,0,0,3\n")})).unwrap();
+    open_create(&mut app, false);
+    let st = app.hatch_dlg.as_mut().unwrap();
+    st.handles.push(boundary);
+    st.custom = Some(CustomPattern { name: name.into(), families: vec![PatternFamily { spacing: 7., ..Default::default() }] });
+    save_pattern(&mut app);
+    assert!(app.hatch_dlg.as_ref().unwrap().custom.is_none());
+    assert!(ok(&mut app));
+    let drawing = app.session.doc().unwrap();
+    let spacings: Vec<_> = drawing
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Hatch(h) if h.pattern == name => Some(h.pattern_lines[0].delta.1),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(spacings, [3., 7.]);
+}

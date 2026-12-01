@@ -101,12 +101,12 @@ fn capture_lines(d: &Drawing, space: &Space, a: Vec2, b: Vec2) -> std::result::R
     let coords = |p: Vec2| Vec2::new(p.cross(v) / area, u.cross(p) / area);
     let world = |p: Vec2| u * p.x + v * p.y;
     let mut families = Vec::new();
-    let mut add = |a: Vec2, b: Vec2, grid: bool| {
+    let mut add = |a: Vec2, b: Vec2, grid: bool| -> std::result::Result<(), &'static str> {
         let (mut start, mut end) = (a - origin, b - origin);
         let (s, e) = (coords(start), coords(end));
         let inside = |q: Vec2| (-1e-8..=1.00000001).contains(&q.x) && (-1e-8..=1.00000001).contains(&q.y);
         if !inside(s) || !inside(e) || start == end {
-            return;
+            return Ok(());
         }
         let delta = e - s;
         // Simple LINE geometry retains its original coordinates and short dash period.
@@ -126,7 +126,7 @@ fn capture_lines(d: &Drawing, space: &Space, a: Vec2, b: Vec2) -> std::result::R
             let snap = |p: Vec2| Vec2::new((p.x * 2048.).round(), (p.y * 2048.).round());
             let (s, e) = (snap(s), snap(e));
             if s == e {
-                return;
+                return Err("A segment is too small for the tile capture precision.");
             }
             start = world(s / 2048.);
             end = world(e / 2048.);
@@ -143,17 +143,18 @@ fn capture_lines(d: &Drawing, space: &Space, a: Vec2, b: Vec2) -> std::result::R
         if gcd != 0 {
             families.push(captured_family(start, end, u, v, m / gcd, n / gcd));
         }
+        Ok(())
     };
     for entity in entities() {
         match &entity.kind {
-            EntityKind::Line(l) => add(l.a.xy(), l.b.xy(), false),
+            EntityKind::Line(l) => add(l.a.xy(), l.b.xy(), false)?,
             EntityKind::LwPolyline(p) if !guides.contains(&entity.handle) => {
                 for (i, vertex) in p.vertices.iter().enumerate() {
                     let next = p.vertices.get(i + 1).or_else(|| if p.closed { p.vertices.first() } else { None });
                     if let Some(next) = next
                         && vertex.bulge == 0.
                     {
-                        add(vertex.p, next.p, true);
+                        add(vertex.p, next.p, true)?;
                     }
                 }
             }

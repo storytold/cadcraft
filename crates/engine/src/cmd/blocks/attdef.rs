@@ -103,7 +103,7 @@ impl AttdefM {
     fn finish(&mut self, s: &mut Session, rotation: f64) -> Result<Step> {
         let (h, v) = self.justify;
         let left = h == HAlign::Left && v == VAlign::Baseline;
-        let (style, width_factor, oblique) = super::resolve_style(s, &self.style)?;
+        let (style, width_factor, oblique, (backwards, upside_down)) = super::resolve_style(s, &self.style)?;
         s.add_entity(EntityKind::AttDef(Attrib {
             tag: self.tag.to_uppercase(),
             text: Text {
@@ -117,6 +117,8 @@ impl AttdefM {
                 style,
                 halign: h,
                 valign: v,
+                backwards,
+                upside_down,
             },
             invisible: self.flags & INVISIBLE != 0,
             constant: self.flags & CONSTANT != 0,
