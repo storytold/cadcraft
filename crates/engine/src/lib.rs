@@ -56,6 +56,7 @@ pub use cadcraft_fonts as fonts;
 pub use cadcraft_geom as geom;
 pub use cadcraft_render as render;
 pub use cmd::blocks::WblockPicks;
+pub use cmd::blocks::attedit::{AttributeRow, attributes};
 pub use cmd::hatch::{HatchPicks, PatternChoice, PickMode, pattern_choices};
 pub use cmd::{CommandInfo, CommandSpec, command_specs, find_command};
 pub use prompt::{Accept, AttribAsk, AttribEntry, DisplayOnly, Drag, EditorKind, Input, Interactive, Picker, Prompt, Step, TextEditor};
@@ -126,7 +127,11 @@ pub struct Session {
     /// The command suspended while a transparent command (`'ZOOM`, `'PAN`…) prompts inside it;
     /// it resumes when that command ends. One level, as in AutoCAD.
     pub suspended: Option<Running>,
+    /// The command history. It is trimmed from the front when it grows long, so to find the lines
+    /// echoed since some moment keep a [`Session::log_mark`], not an index into it.
     pub log: Vec<String>,
+    /// Lines [`Session::echo`] has added to `log`, trimmed and cleared ones included.
+    echoed: u64,
     pub last_command: Option<String>,
     /// Last TSV payload and optional text height passed to [`Session::start_paste_table`], so
     /// pressing Enter to repeat `pastetable` restarts interactive placement.
@@ -158,6 +163,9 @@ pub struct Session {
     /// change behavior on Ctrl — currently only ARC's "hold Ctrl to switch direction" — read
     /// this instead of receiving modifiers through `Input`, which stays free of UI state.
     pub ctrl_down: bool,
+    /// Whether Shift is held right now (from the UI, overwritten every frame). TRIM/EXTEND read
+    /// this to temporarily toggle the active mode, as in AutoCAD.
+    pub shift_down: bool,
     /// Origin of the point currently being fed by `input_snapped`; never reused by typed points.
     picked_viewport: Option<snap::ViewportPoint>,
     /// The last drawing comparison (COMPARE), drawn over the drawing it was made for.
@@ -229,6 +237,7 @@ impl Session {
             program_input: false,
             suspended: None,
             log: Vec::new(),
+            echoed: 0,
             last_command: None,
             last_paste_table: None,
             last_point: Vec2::ZERO,
@@ -241,6 +250,7 @@ impl Session {
             cursor: Vec2::ZERO,
             cursor_deferred: None,
             ctrl_down: false,
+            shift_down: false,
             picked_viewport: None,
             compare: None,
             tracking: snap::tracking::Tracker::default(),
@@ -326,9 +336,23 @@ impl Session {
         let m = msg.into();
         log::debug!("{m}");
         self.log.push(m);
+        self.echoed = self.echoed.saturating_add(1);
         if self.log.len() > 5000 {
             self.log.drain(..1000);
         }
+    }
+
+    /// A mark in the command history: the number of lines echoed so far. Unlike an index into
+    /// `log`, it stays valid when the history is trimmed from the front or cleared.
+    pub fn log_mark(&self) -> u64 {
+        self.echoed
+    }
+
+    /// The lines echoed since `mark` ([`Session::log_mark`]) that the history still holds: all of
+    /// them, or the last ones when the history was trimmed past the first.
+    pub fn log_since(&self, mark: u64) -> &[String] {
+        let new = usize::try_from(self.echoed.saturating_sub(mark)).unwrap_or(usize::MAX);
+        self.log.get(self.log.len().saturating_sub(new)..).unwrap_or_default()
     }
 
     /// Common properties for new objects (CLAYER, CECOLOR, CELTYPE, CELWEIGHT, CELTSCALE).
