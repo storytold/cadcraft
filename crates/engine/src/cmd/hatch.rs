@@ -43,7 +43,10 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|s| Ok(Box::new(HatchM::new(s, false, s.lisp_program_input())))),
         // -HATCH: the command-line form, a script's too. Its own id, so a dashed start takes its
         // prompts and never the HATCH sequence above.
-        CommandSpec::new("-hatch", "Hatch", run_hatch).params(HATCH_PARAMS).interactive(|s| Ok(Box::new(HatchM::new(s, false, false)))),
+        CommandSpec::new("-hatch", "Hatch", run_hatch)
+            .alias(&["-h", "-bh"])
+            .params(HATCH_PARAMS)
+            .interactive(|s| Ok(Box::new(HatchM::new(s, false, false)))),
         CommandSpec::new("gradient", "Gradient...", run_gradient).menu(&["Draw", "Gradient..."]).alias(&["gd"]).params("{points? and/or handles?, name?: \"LINEAR\"|\"CYLINDER\"|\"CURVED\"|\"SPHERICAL\"|\"HEMISPHERICAL\" or INV… (colours swapped), color1?, color2?, angle? (degrees), centered? (default true)}").interactive(|s| Ok(Box::new(HatchM::new(s, true, false)))),
         CommandSpec::new("boundary", "Boundary...", run_boundary).menu(&["Draw", "Boundary..."]).alias(&["bo", "bpoly"]).params("{points: [[x,y]]}").interactive(|_| Ok(Box::new(BoundaryM { region: false }))),
         CommandSpec::new("region", "Region", run_region)
@@ -1355,9 +1358,11 @@ mod tests {
     fn dash_hatch_keeps_its_pick_boundary_prompts() {
         let mut s = Session::new();
         s.execute("rectang", &json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap();
-        s.cmdline("(command \"_.-hatch\")").unwrap();
-        assert!(s.prompt_text().contains("Pick internal point"), "{}", s.prompt_text());
-        s.cancel();
+        for name in ["-hatch", "-h", "-bh"] {
+            s.cmdline(&format!("(command \"_.{name}\")")).unwrap();
+            assert!(s.prompt_text().starts_with("-HATCH Pick internal point"), "{name}: {}", s.prompt_text());
+            s.cancel();
+        }
         // Typed by a person (the interface's dialog off) it is the same command line.
         s.start("hatch").unwrap();
         assert!(s.prompt_text().contains("Pick internal point"), "{}", s.prompt_text());
