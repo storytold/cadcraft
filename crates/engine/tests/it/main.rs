@@ -97,9 +97,9 @@ mod layer_state_cmdline;
 mod layoff_repeat;
 mod layout_prompts;
 mod leader_command;
-mod legacy_sysvars;
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod leader_text_scale;
+mod legacy_sysvars;
 mod lisp_corpus;
 mod lisp_findfile;
 mod lisp_undo_in_routine;
