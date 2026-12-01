@@ -440,6 +440,10 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
                 app.set_status(hint);
                 return Some(Ok(Value::Null));
             }
+            // A form is open: APPLOAD cannot start, and the picked name would answer its callback.
+            if let Err(e) = app.session.require_dialog_closed("appload") {
+                return Some(Err(app.refuse_pick(e.to_string())));
+            }
             let dir = app.ui.last_lisp_dir.clone().unwrap_or_default();
             let was_prompting = app.session.prompting();
             return app.pick_then(Pick::Lisp(dir), move |app, path| {

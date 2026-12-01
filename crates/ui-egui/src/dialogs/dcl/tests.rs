@@ -2719,10 +2719,16 @@ fn arrow_keys_stay_inside_a_number_box_limit() {
 }
 
 fn prompt_app(action: &str, prompt: &str) -> CadApp {
+    prompt_app_after("", action, prompt)
+}
+
+/// [`prompt_app`], with the routine running `before` first (`(command "line" "0,0")` leaves LINE
+/// running behind the form).
+fn prompt_app_after(before: &str, action: &str, prompt: &str) -> CadApp {
     let scratch = Scratch::new();
     let mut app = CadApp::new(Session::new(), Services::default());
     let code = format!(
-        "(progn (setq id (load_dialog \"{}\")) (new_dialog \"parts\" id) (action_tile \"apply\" {}) (setq st (start_dialog)))",
+        "(progn {before} (setq id (load_dialog \"{}\")) (new_dialog \"parts\" id) (action_tile \"apply\" {}) (setq st (start_dialog)))",
         scratch.dcl(),
         quote_lisp(action)
     );
@@ -2804,6 +2810,32 @@ fn native_dialog_point_menu_offers_no_pan_or_zoom() {
     plain.session.execute("line", &serde_json::json!({ "points": [[0, 0], [4, 0]] })).unwrap();
     plain.session.start("line").unwrap();
     assert!(menu_ids(&plain).iter().any(|id| id.contains("zoom.extents")), "a LINE prompt still offers them");
+}
+
+/// A file picked from the Tools or Insert menu while a callback waits for text must not become its
+/// answer: APPLOAD and XATTACH do not start behind the form, so the name is not theirs.
+#[test]
+fn native_dialog_file_pick_menus_leave_the_callbacks_prompt_alone() {
+    for command in ["appload", "xattach"] {
+        let mut app = prompt_app("(setq picked (getstring \"Name: \"))", "Name:");
+        app.services.pick_lisp = Some(Box::new(|_| Some("/tmp/probe.lsp".into())));
+        app.services.pick_open = Some(Box::new(|| Some("/tmp/probe.dwg".into())));
+        app.start(command);
+        assert_eq!(lisp(&app, "PICKED"), "nil", "{command}: {:?}", app.session.log);
+        assert!(app.session.prompt_text().contains("Name:"), "{command}: the callback still asks");
+    }
+}
+
+/// The Hatch Edit menu action sends HATCHPICK its `Hatch` keyword. With LINE left running behind
+/// a form and no HATCHPICK started, that keyword would answer the form's callback.
+#[test]
+fn native_dialog_hatch_edit_leaves_the_callbacks_prompt_alone() {
+    let mut app = prompt_app_after(r#"(command "line" "0,0")"#, "(setq picked (getstring \"Name: \"))", "Name:");
+    assert!(app.session.running.is_some(), "LINE waits behind the form");
+    crate::hatchdlg::open_edit(&mut app);
+    assert_eq!(lisp(&app, "PICKED"), "nil", "{:?}", app.session.log);
+    assert!(app.session.prompt_text().contains("Name:"), "the callback still asks");
+    assert!(app.hatch_dlg.is_none() && app.ui.dialog.is_none(), "no Hatch window opened");
 }
 
 /// The object snap menu (Shift or Ctrl with a right-click) types its items' text. A form's callback

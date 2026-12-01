@@ -20,6 +20,10 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
         "xref" => Some(open_palette(app)),
         "xattach" => {
             app.services.pick_open.as_ref()?;
+            // A form is open: XATTACH cannot start, and the picked name would answer its callback.
+            if let Err(e) = app.session.require_dialog_closed("xattach") {
+                return Some(Err(app.refuse_pick(e.to_string())));
+            }
             let was_prompting = app.session.prompting();
             app.pick_then(Pick::Open, move |app, picked| {
                 let path = relative_to_host(app, &picked);

@@ -587,7 +587,10 @@ impl CadApp {
         if !was_prompting && self.session.prompting() {
             return Err(format!("{}: another command started while the file dialog was open; run it again.", id.to_ascii_uppercase()));
         }
-        self.session.start(id).map_err(|e| e.to_string())
+        self.session.start(id).map_err(|e| e.to_string())?;
+        // A DCL form can be open, or the cancel inside the start can open one: the command did
+        // not start, and the name its caller sends next is not for the form's callback.
+        self.session.require_dialog_closed(id).map_err(|e| e.to_string())
     }
 
     /// Act on the answer of a dialog started with [`Services::start_pick`], once it arrives.
