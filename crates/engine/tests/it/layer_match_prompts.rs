@@ -51,6 +51,20 @@ fn laymch_asks_for_objects_then_a_layer() {
 }
 
 #[test]
+fn laymch_takes_the_picked_layer_as_it_is_spelled() {
+    let (mut s, a, zero) = two_layers();
+    s.execute("layer.new", &json!({ "name": "B" })).unwrap();
+    s.doc_mut().unwrap().layers.push(cadcraft_engine::doc::Layer::new(" B"));
+    s.doc_mut().unwrap().modify_entity(a, |e| e.common.layer = " B".into()).unwrap();
+    s.start("laymch").unwrap();
+    s.input(Input::Pick(vec![zero])).unwrap();
+    s.input(Input::Enter).unwrap();
+    s.input(Input::Pick(vec![a])).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(layer_of(&s, zero), " B");
+}
+
+#[test]
 fn laymch_takes_a_layer_by_name_and_a_selection_made_before() {
     let (mut s, a, _) = two_layers();
     s.set_selection(vec![a]);

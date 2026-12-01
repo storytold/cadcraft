@@ -28,8 +28,8 @@ pub(super) struct LayerMatch {
 impl LayerMatch {
     /// Move the objects to layer `name`; a name the drawing can't take asks again.
     fn apply(&self, s: &mut Session, name: &str) -> Result<Step> {
-        let Some(layer) = s.doc()?.layer(name.trim()).map(|l| l.name.clone()) else {
-            s.echo(format!("Layer \"{}\" not found.", name.trim()));
+        let Some(layer) = s.doc()?.layer(name).map(|l| l.name.clone()) else {
+            s.echo(format!("Layer \"{name}\" not found."));
             return Ok(Step::Continue);
         };
         if xref_layer(&layer) {
@@ -92,7 +92,7 @@ impl Interactive for LayerMatch {
             (Stage::Target, Input::Enter) => return Ok(Self::done(s)),
             (Stage::TargetName, Input::Text(t) | Input::Keyword(t)) => {
                 self.stage = Stage::Target;
-                return self.apply(s, &t);
+                return self.apply(s, t.trim());
             }
             (Stage::TargetName, Input::Enter) => self.stage = Stage::Target,
             _ => {}
