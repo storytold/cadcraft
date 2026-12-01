@@ -203,12 +203,13 @@ fn drawn_and_extents(
     width_factor: f64,
     span: f64,
 ) -> (cadcraft_geom::Bounds2, cadcraft_geom::Bounds2) {
-    mirrored_drawn_and_extents(halign, value, height, width_factor, span, (false, false))
+    drawn_and_extents_at(halign, Default::default(), value, height, width_factor, span, (false, false))
 }
 
-/// [`drawn_and_extents`] for a text with its generation flags (backwards, upside down) set.
-fn mirrored_drawn_and_extents(
+/// The same for a vertical justification and the text's generation flags (backwards, upside down).
+fn drawn_and_extents_at(
     halign: cadcraft_doc::HAlign,
+    valign: cadcraft_doc::VAlign,
     value: &str,
     height: f64,
     width_factor: f64,
@@ -226,7 +227,7 @@ fn mirrored_drawn_and_extents(
         oblique: 0.0,
         style: "Standard".into(),
         halign,
-        valign: Default::default(),
+        valign,
         backwards,
         upside_down,
     };
@@ -272,7 +273,7 @@ fn mirrored_aligned_and_fit_text_extents_follow_the_drawn_text() {
         for flags in [(true, false), (false, true), (true, true)] {
             let (mx, my) = (if flags.0 { -1.0 } else { 1.0 }, if flags.1 { -1.0 } else { 1.0 });
             let reflect = |b: Bounds2| Bounds2::from_points([b.min, b.max].map(|p| Vec2::new(p.x * mx, p.y * my)));
-            let (drawn, extents) = mirrored_drawn_and_extents(halign, "AB", 1.0, 1.0, 10.0, flags);
+            let (drawn, extents) = drawn_and_extents_at(halign, Default::default(), "AB", 1.0, 1.0, 10.0, flags);
             assert!(near(drawn, reflect(plain_drawn)), "{halign:?} {flags:?}: drawn {drawn:?}, plain {plain_drawn:?}");
             assert!(near(extents, reflect(plain_extents)), "{halign:?} {flags:?}: extents {extents:?}, plain {plain_extents:?}");
         }
@@ -298,6 +299,81 @@ fn aligned_and_fit_text_extents_stay_near_the_drawn_text_at_the_cutoffs() {
         let (drawn, extents) = drawn_and_extents(halign, "I", 1e-8, 1e-5, 10.0);
         assert!(drawn.width() < 1e-3 && drawn.height() < 1e-3, "{halign:?}: drawn as it is: {drawn:?}");
         assert!(extents.width() < 1e-3 && extents.height() < 1e-3, "{halign:?}: extents {extents:?}");
+    }
+}
+
+/// Aligned text is as tall as its span makes it, and narrow letters over a long span are drawn far
+/// taller than their own height: the extents hold them, without growing out of proportion for
+/// wide letters.
+#[test]
+fn aligned_text_extents_hold_narrow_letters_stretched_over_a_long_span() {
+    // The last two are control codes: toggles that draw nothing around "AB", and two symbols.
+    for value in ["I", "IIII", "W", "WWWW", "AB", "%%uAB%%u", "%%c%%d"] {
+        let (drawn, extents) = drawn_and_extents(cadcraft_doc::HAlign::Aligned, value, 1.0, 1.0, 20.0);
+        assert!(drawn.height() > 1.0, "{value:?}: stretched taller than its own height: {drawn:?}");
+        assert!(extents.max.y >= drawn.max.y - 1e-6, "{value:?}: drawn {drawn:?} above extents {extents:?}");
+        assert!(extents.height() < drawn.height() * 5.0, "{value:?}: drawn {drawn:?}, extents {extents:?}");
+    }
+}
+
+/// The fitted height also sets how far a vertical justification moves Aligned text, and the box
+/// does not know that height exactly: it holds the text from its lowest possible bottom to its
+/// highest possible top, whichever way it is justified.
+#[test]
+fn aligned_text_extents_hold_the_text_at_every_vertical_justification() {
+    use cadcraft_doc::VAlign::{Baseline, Bottom, Middle, Top};
+    for valign in [Baseline, Bottom, Middle, Top] {
+        for value in ["I", "W", "WWWW"] {
+            // Plain, and mirrored each way about the point the text is placed by.
+            for flags in [(false, false), (true, false), (false, true), (true, true)] {
+                let (drawn, extents) = drawn_and_extents_at(cadcraft_doc::HAlign::Aligned, valign, value, 1.0, 1.0, 20.0, flags);
+                assert!(
+                    extents.min.y <= drawn.min.y + 1e-6 && extents.max.y >= drawn.max.y - 1e-6,
+                    "{valign:?} {value:?} {flags:?}: drawn {drawn:?} outside extents {extents:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Text of next to no width is left as it is by the fonts, neither stretched nor scaled, and its
+/// extents stay its own size: they follow the fonts' own cutoff.
+#[test]
+fn unfitted_text_of_next_to_no_width_keeps_extents_of_its_own_size() {
+    for halign in [cadcraft_doc::HAlign::Aligned, cadcraft_doc::HAlign::Fit] {
+        let (drawn, extents) = drawn_and_extents(halign, "I", 1e-7, 1e-5, 10.0);
+        assert!(drawn.width() < 1e-3 && drawn.height() < 1e-3, "{halign:?}: drawn as it is: {drawn:?}");
+        assert!(extents.width() < 1e-3 && extents.height() < 1e-3, "{halign:?}: extents {extents:?}");
+    }
+}
+
+/// A value of nothing but underline and overline toggles draws nothing and has no extents: not
+/// those of one character, which Aligned text would stretch over its span.
+#[test]
+fn text_that_draws_nothing_has_no_extents() {
+    use cadcraft_doc::HAlign::{Aligned, Fit, Left};
+    for halign in [Left, Aligned, Fit] {
+        for value in ["%%u%%u", "%%o", ""] {
+            let mut d = Drawing::new_imperial();
+            let text = cadcraft_doc::Text {
+                insert: Vec3::ZERO,
+                align_pt: Some(Vec3::new(20.0, 0.0, 0.0)),
+                height: 1.0,
+                value: value.into(),
+                rotation: 0.0,
+                width_factor: 1.0,
+                oblique: 0.0,
+                style: "Standard".into(),
+                halign,
+                valign: Default::default(),
+                backwards: false,
+                upside_down: false,
+            };
+            d.add(&Space::Model, Common::default(), EntityKind::Text(text)).unwrap();
+            assert!(build(&d, &Space::Model, &Options::default()).prims.is_empty(), "{halign:?} {value:?}: nothing is drawn");
+            let extents = d.extents(&Space::Model);
+            assert!(extents.is_empty(), "{halign:?} {value:?}: extents {extents:?}");
+        }
     }
 }
 
@@ -2383,4 +2459,100 @@ fn linetype_text_is_left_off_a_run_past_the_dash_budget() {
     let each = prims_per_entity(&l);
     assert!(matches!(each.as_slice(), [first, 1] if *first > 101), "{each:?}");
     assert_eq!(l.undashed, 1);
+}
+
+// ---------- fills past the even-odd fill cap (#3636) ----------
+
+fn star(n: usize) -> Vec<Vec2> {
+    crate::fill::tests::star(n)
+}
+
+/// A solid HATCH bounded by the star of `n` points.
+fn star_hatch(n: usize) -> Hatch {
+    let vertices = star(n).into_iter().map(PolyVertex::new).collect();
+    let loops = vec![HatchLoop { vertices, outer: true, boundary_flags: None, sources: Vec::new() }];
+    Hatch { solid: true, pattern: "SOLID".into(), loops, ..pattern_hatch("SOLID", 1.0, (0.0, 0.0, 1.0, 1.0)) }
+}
+
+fn drawing_of(kind: EntityKind) -> Drawing {
+    let mut d = Drawing::new_imperial();
+    d.add(&Space::Model, Common::default(), kind).unwrap();
+    d
+}
+
+fn built(d: &Drawing) -> DisplayList {
+    build(d, &Space::Model, &Options::default())
+}
+
+/// A solid fill whose triangles pass the fill cap is drawn up to it, and the list says the rest is
+/// left out: the 251-point star is filled only below its middle. The 121-point star is filled
+/// whole and leaves nothing out (#3636).
+#[test]
+fn a_solid_fill_past_the_fill_cap_marks_the_list_truncated() {
+    let whole = built(&drawing_with(star_hatch(121)));
+    assert!(!whole.truncated && whole.tris.len() > 2_000_000, "{}", whole.tris.len());
+    let cut = built(&drawing_with(star_hatch(251)));
+    let top = cut.tris.iter().map(|p| p.y).fold(f64::MIN, f64::max);
+    assert!(cut.truncated && cut.tris.len() > 6_000_000 && top < 100.0, "{} points up to y = {top}", cut.tris.len());
+}
+
+/// A hatch's background past the fill cap marks the list too; its pattern lines are drawn.
+#[test]
+fn hatch_backgrounds_past_the_fill_cap_mark_the_list_truncated() {
+    let hatch = |n| Hatch { solid: false, pattern: "ANSI31".into(), scale: 2000.0, background: Some(Color::Index(5)), ..star_hatch(n) };
+    let whole = built(&drawing_with(hatch(21)));
+    assert!(!whole.truncated && whole.prims.iter().any(|p| p.kind == Kind::Tris));
+    let cut = built(&drawing_with(hatch(251)));
+    assert!(cut.truncated && cut.prims.iter().any(|p| p.kind == Kind::Polyline));
+}
+
+/// A multiline's fill past the fill cap marks the list.
+#[test]
+fn multiline_fills_past_the_fill_cap_mark_the_list_truncated() {
+    let def = cadcraft_doc::MLineStyle { fill: Some(Color::Index(3)), ..Default::default() };
+    let mline = |n| EntityKind::MLine(cadcraft_doc::MLine::new(&def, &star(n), true, cadcraft_doc::MLineJust::Zero, 1.0));
+    let whole = built(&drawing_of(mline(21)));
+    assert!(!whole.truncated && whole.prims.iter().any(|p| p.kind == Kind::Tris));
+    assert!(built(&drawing_of(mline(251))).truncated);
+}
+
+/// A wipeout's mask past the fill cap marks the list: it hides less than its outline.
+#[test]
+fn wipeouts_past_the_fill_cap_mark_the_list_truncated() {
+    let wipeout = |n| EntityKind::Wipeout(cadcraft_doc::Wipeout { boundary: star(n) });
+    assert!(!built(&drawing_of(wipeout(21))).truncated);
+    let cut = built(&drawing_of(wipeout(251)));
+    assert!(cut.truncated && cut.prims.iter().any(|p| p.kind == Kind::Mask));
+}
+
+/// A block of one solid square, `(x0, y0, x1, y1)`, drawn through an XCLIP boundary shaped as the
+/// star of `n` points.
+fn clipped_square(n: usize, (x0, y0, x1, y1): (f64, f64, f64, f64)) -> Drawing {
+    let mut d = Drawing::new_imperial();
+    let mut blk = cadcraft_doc::Block::new("B");
+    let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| Vec3::new(x, y, 0.0));
+    blk.entities.push(block_entity(1, Common::default(), EntityKind::Solid(cadcraft_doc::Solid { corners })));
+    d.blocks.insert("B".into(), std::sync::Arc::new(blk));
+    let EntityKind::Insert(mut ins) = insert_of("B") else { panic!("an insert") };
+    ins.clip = Some(cadcraft_doc::ClipBoundary::new(star(n)));
+    d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+    d
+}
+
+fn fill_area(l: &DisplayList) -> f64 {
+    l.tris.as_chunks::<3>().0.iter().map(|t| cadcraft_geom::shoelace(t).abs()).sum()
+}
+
+/// A clip region is cut into triangles to cut fills to it, and those triangles have the fill cap
+/// too (#3636). Where they stop short, a fill the outline crosses is left out rather than drawn
+/// past the outline, and the list says so: the 251-point star's triangles stop near its middle,
+/// so a square across its outline near the top is not drawn. The 121-point star cuts it to the
+/// part inside.
+#[test]
+fn fills_cut_to_a_clip_region_past_the_fill_cap_are_left_out_and_mark_the_list() {
+    let near_top = (-20.0, 900.0, 20.0, 940.0);
+    let whole = built(&clipped_square(121, near_top));
+    assert!(!whole.truncated && fill_area(&whole) > 0.0 && fill_area(&whole) < 1600.0, "{}", fill_area(&whole));
+    let cut = built(&clipped_square(251, near_top));
+    assert!(cut.truncated && fill_area(&cut) == 0.0, "{}", fill_area(&cut));
 }
