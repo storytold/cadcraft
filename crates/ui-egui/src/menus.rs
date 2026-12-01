@@ -733,7 +733,11 @@ pub fn tree(app: &CadApp) -> Vec<(String, Vec<Entry>)> {
     };
     for c in cadcraft_engine::command_specs() {
         if !c.menu.is_empty() {
-            add(c.menu, c.label, c.id, c.shortcut, crate::clipboard::offered(&app.session, c));
+            let enabled = crate::clipboard::offered(&app.session, c);
+            add(c.menu, c.label, c.id, c.shortcut, enabled);
+            if c.id == "rename" {
+                add(&["Modify", ""], c.label, c.id, c.shortcut, enabled);
+            }
         }
     }
     for (id, label, menu, sc) in UI_COMMANDS {
