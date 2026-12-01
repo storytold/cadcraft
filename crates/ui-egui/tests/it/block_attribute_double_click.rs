@@ -1,13 +1,13 @@
-//! Double-clicking a block reference with editable attributes opens the Enhanced Attribute Editor
+//! Double-clicking a block reference with editable attributes opens the Attribute Editor
 //! on it (#2626), as typed EATTEDIT does with that reference picked: whether the click lands on the
 //! reference's geometry or on one of its attributes' text. A reference with only constant
 //! attributes opens nothing; text and the programmatic paths are unchanged.
 //!
 //! The candidate references come from a double-click-only list (not the selection index), each
 //! with where its attribute text can reach from its own data; the renderer's own layout and
-//! visibility rules then decide the hit. Formatted text beyond the document's extent estimate
-//! (inline heights and widths, wide line spacing, long values, Fit text) is therefore found, and
-//! a later edit, text style change or layer change is seen by the next double-click.
+//! visibility rules then decide the hit. Fit text uses its drawn box. Multiline text can extend
+//! beyond the document's extent estimate. A later edit, text style change or layer change is seen
+//! by the next double-click.
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::{
@@ -101,7 +101,7 @@ fn assert_editor_on_attribute(app: &CadApp, reference: Handle, value: &str) {
 }
 
 #[test]
-fn double_clicking_a_references_geometry_opens_the_enhanced_attribute_editor() {
+fn double_clicking_a_references_geometry_opens_the_attribute_editor() {
     let (app, reference) = app_with_reference();
     let mut h = harness(app);
     double_click(&mut h, Vec2::new(105.0, 0.0));
@@ -335,8 +335,8 @@ fn a_reference_drawn_over_a_text_keeps_the_attribute_editor() {
 #[test]
 fn double_clicking_fit_attribute_text_opens_the_editor() {
     let (mut app, reference) = app_with_reference();
-    // A one-character attribute stretched from (100,20) to (200,20): the renderer spans both
-    // points, which the extents' width estimate (0.9 units) does not.
+    // A digit stretched from (100,20) to (200,20). Click between its strokes so the editor has
+    // to use the fitted text box.
     with_attrib(&mut app, reference, "NO", |a| {
         a.text.halign = HAlign::Fit;
         a.text.valign = VAlign::Baseline;
@@ -346,17 +346,12 @@ fn double_clicking_fit_attribute_text_opens_the_editor() {
         a.text.align_pt = Some(Vec3::new(200.0, 20.0, 0.0));
         a.text.value = "7".into();
     });
-    let at = Vec2::new(150.0, 20.5);
-    assert!(drawn_box(&app, reference, "NO").contains(at), "the click is on the drawn text");
-    {
-        let d = app.session.doc().unwrap();
-        let estimate = cadcraft_engine::doc::entity_bounds(d, d.entity(reference).unwrap(), 0);
-        assert!(!estimate.contains(at), "the click is outside the estimated box, which used to reject it");
-    }
-    assert_eq!(picked_kind(&app, at), None, "no object is picked there");
-    app.session.execute("view.set", &json!({ "center": [150, 20], "height": 30 })).unwrap();
+    assert!(drawn_box(&app, reference, "NO").contains(Vec2::new(150.0, 20.5)), "the fitted box reaches the middle");
+    let at = between_strokes(&app, reference, "NO", |picked| picked.is_none());
+    app.session.execute("view.set", &json!({ "center": [at.x, at.y], "height": 8 })).unwrap();
     app.canvas.zoom_pending = false;
     let mut h = harness(app);
+    assert!(picked_kind(h.state(), at).is_none(), "the ordinary pick misses the fitted text between its strokes");
     double_click(&mut h, at);
     assert_editor_on(h.state(), reference);
 }
@@ -461,7 +456,10 @@ fn an_attribute_frozen_in_the_viewport_is_not_clickable() {
         (stroke[0] + stroke[1]) / 2.0
     };
     let mut h = harness(app);
-    assert_eq!(cadcraft_engine::cmd::curves::pick_at(&h.state().session, at), Some(reference), "ordinary pick still hits the stroke");
+    let session = &h.state().session;
+    let aperture = cadcraft_engine::cmd::curves::pick_aperture(session);
+    assert_eq!(cadcraft_engine::select::pick(session.doc().unwrap(), &Space::Model, at, aperture), Some(reference), "model space shows the stroke");
+    assert_eq!(cadcraft_engine::cmd::curves::pick_at(session, at), None, "the viewport leaves the stroke out");
     double_click(&mut h, at);
     assert!(h.state().ui.dialog.is_none(), "a stroke on a viewport-frozen layer does not open the editor");
     assert!(h.state().session.running.is_none(), "no command starts");

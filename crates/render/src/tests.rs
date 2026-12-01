@@ -39,6 +39,129 @@ fn linetype_dashes_line() {
     assert!(l.prims.len() > 10);
 }
 
+/// Loose entities built as a layout viewport draws them leave out what is on a layer frozen in
+/// it, the part of a block reference on that layer too, whatever the case of the layer's name.
+/// With no such layer the list is the one [`build_entities`] gives.
+#[test]
+fn loose_entities_built_for_a_viewport_leave_out_its_frozen_layers() {
+    let line = |handle: u64, y: f64, layer: &str| {
+        let kind = EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(10.0, y, 0.0) });
+        let mut e = cadcraft_doc::Entity::new(Handle(handle), kind);
+        e.common.layer = layer.into();
+        e
+    };
+    let mut d = Drawing::new_metric();
+    d.ensure_layer("Hidden");
+    let mut b = cadcraft_doc::Block::new("B");
+    for part in [line(1, 0.0, "0"), line(2, 5.0, "Hidden")] {
+        b.entities.push(part);
+    }
+    d.blocks.insert("B".into(), std::sync::Arc::new(b));
+    let reference = cadcraft_doc::Insert { block: "B".into(), ..Default::default() };
+    let ents = [cadcraft_doc::Entity::new(Handle(3), EntityKind::Insert(reference)), line(4, 5.0, "Hidden"), line(5, 8.0, "0")];
+    let ys = |l: &DisplayList| -> Vec<f64> { l.prims.iter().map(|p| l.points(p)[0].y).collect() };
+    let opts = Options::default();
+    let frozen = ["HIDDEN".to_string()];
+    assert_eq!(ys(&build_entities_in_viewport(&d, &ents, &opts, &frozen)), [0.0, 8.0]);
+    assert_eq!(ys(&build_entities_in_viewport(&d, &ents, &opts, &[])), [0.0, 5.0, 5.0, 8.0]);
+    assert_eq!(ys(&build_entities(&d, &ents, &opts)), [0.0, 5.0, 5.0, 8.0]);
+}
+
+/// A drawing with the layers Defpoints and "Hidden" and the block P: a line along y = 0 on layer
+/// 0, a point at y = 5 and a line along y = 6 on Defpoints, and a line along y = 7 on "Hidden".
+/// The block N holds a dimension that draws P ([`dimension_of_p`]).
+fn drawing_with_p() -> Drawing {
+    let line = |handle: u64, y: f64, layer: &str| {
+        let kind = EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(10.0, y, 0.0) });
+        let mut e = cadcraft_doc::Entity::new(Handle(handle), kind);
+        e.common.layer = layer.into();
+        e
+    };
+    let mut point = cadcraft_doc::Entity::new(Handle(2), EntityKind::Point(cadcraft_doc::Point { p: Vec3::new(5.0, 5.0, 0.0), angle: 0.0 }));
+    point.common.layer = "Defpoints".into();
+    let mut d = Drawing::new_metric();
+    d.ensure_layer("Defpoints");
+    d.ensure_layer("Hidden");
+    let mut p = cadcraft_doc::Block::new("P");
+    for part in [line(1, 0.0, "0"), point, line(3, 6.0, "Defpoints"), line(4, 7.0, "Hidden")] {
+        p.entities.push(part);
+    }
+    d.blocks.insert("P".into(), std::sync::Arc::new(p));
+    let mut n = cadcraft_doc::Block::new("N");
+    n.entities.push(cadcraft_doc::Entity::new(Handle(1), dimension_of_p()));
+    d.blocks.insert("N".into(), std::sync::Arc::new(n));
+    d
+}
+
+/// A dimension that draws the block P of [`drawing_with_p`].
+fn dimension_of_p() -> EntityKind {
+    EntityKind::Dimension(cadcraft_doc::Dimension {
+        kind: cadcraft_doc::DimKind::Aligned,
+        defpt: Vec3::new(5.0, 1.0, 0.0),
+        text_mid: Vec3::ZERO,
+        p13: Vec3::ZERO,
+        p14: Vec3::new(10.0, 0.0, 0.0),
+        p15: Vec3::ZERO,
+        p16: Vec3::ZERO,
+        text: String::new(),
+        style: "Standard".into(),
+        measurement: 0.0,
+        text_rotation: 0.0,
+        user_text_pos: false,
+        block: Some("P".into()),
+        insertion_point: Vec3::ZERO,
+        overrides: Default::default(),
+        assoc: Vec::new(),
+        marks: Default::default(),
+    })
+}
+
+/// Built for a selection through a viewport that freezes the layer Defpoints, a point on that
+/// layer that is a part of a block is kept: in the block a dimension draws, where its definition
+/// points are, in that of a dimension inside a block and in that of a plain reference. The line
+/// on Defpoints in the same block is left out, in a dimension too, like the line on the other
+/// frozen layer. A point on Defpoints that is not a part of a block is left out with its layer,
+/// like every object on a layer the viewport freezes: the rule is about the parts of blocks.
+#[test]
+fn entities_built_for_a_viewport_keep_the_points_on_defpoints_in_a_block() {
+    let d = drawing_with_p();
+    let reference = |handle: u64, block: &str| {
+        cadcraft_doc::Entity::new(Handle(handle), EntityKind::Insert(cadcraft_doc::Insert { block: block.into(), ..Default::default() }))
+    };
+    let mut loose = cadcraft_doc::Entity::new(Handle(7), EntityKind::Point(cadcraft_doc::Point { p: Vec3::new(5.0, 9.0, 0.0), angle: 0.0 }));
+    loose.common.layer = "Defpoints".into();
+    let ents = [cadcraft_doc::Entity::new(Handle(4), dimension_of_p()), reference(5, "N"), reference(6, "P"), loose];
+    let ys = |l: &DisplayList| -> Vec<f64> { l.prims.iter().map(|p| l.points(p)[0].y).collect() };
+    let opts = Options::default();
+    let frozen = ["defpoints".to_string(), "Hidden".to_string()];
+    assert_eq!(ys(&build_entities_in_viewport(&d, &ents, &opts, &frozen)), [0.0, 5.0, 0.0, 5.0, 0.0, 5.0]);
+    assert_eq!(ys(&build_entities_in_viewport(&d, &ents, &opts, &[])), [0.0, 5.0, 6.0, 7.0, 0.0, 5.0, 6.0, 7.0, 0.0, 5.0, 6.0, 7.0, 9.0]);
+}
+
+/// A layout viewport that freezes the layer Defpoints does not draw the points on it, a part of a
+/// dimension's block or of a reference's: only a selection through the viewport counts them
+/// ([`build_entities_in_viewport`]). A viewport that draws the layer draws them.
+#[test]
+fn a_viewport_that_freezes_defpoints_does_not_draw_the_points_on_it() {
+    let drawn = |frozen: &[&str]| -> Vec<f64> {
+        let mut d = drawing_with_p();
+        d.add(&Space::Model, Common::default(), dimension_of_p()).unwrap();
+        let held = cadcraft_doc::Insert { block: "N".into(), insert: Vec3::new(0.0, 10.0, 0.0), ..Default::default() };
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(held)).unwrap();
+        let plain = cadcraft_doc::Insert { block: "P".into(), insert: Vec3::new(0.0, 20.0, 0.0), ..Default::default() };
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(plain)).unwrap();
+        // The viewport shows model space at 1:1 around (5, 15), so paper and model coordinates
+        // are the same.
+        let mut v = vp(Vec2::new(5.0, 15.0), 60.0, 60.0, Vec2::new(5.0, 15.0), 60.0, 2);
+        v.frozen_layers = frozen.iter().map(|layer| layer.to_string()).collect();
+        let paper = Space::Paper("Layout1".into());
+        d.add(&paper, Common::default(), EntityKind::Viewport(v)).unwrap();
+        viewport_points(&build(&d, &paper, &Options::default())).iter().map(|p| p[0].y).collect()
+    };
+    assert_eq!(drawn(&["defpoints"]), [0.0, 7.0, 10.0, 17.0, 20.0, 27.0]);
+    assert_eq!(drawn(&[]), [0.0, 5.0, 6.0, 7.0, 10.0, 15.0, 16.0, 17.0, 20.0, 25.0, 26.0, 27.0]);
+}
+
 #[test]
 fn frozen_layer_hidden() {
     let mut d = sample();
@@ -63,11 +186,195 @@ fn text_produces_strokes() {
             style: "Standard".into(),
             halign: Default::default(),
             valign: Default::default(),
+            backwards: false,
+            upside_down: false,
         }),
     )
     .unwrap();
     let l = build(&d, &Space::Model, &Options::default());
     assert!(l.prims.len() >= 3);
+}
+
+/// What is drawn of one TEXT whose two points are `span` apart, and the drawing's extents.
+fn drawn_and_extents(
+    halign: cadcraft_doc::HAlign,
+    value: &str,
+    height: f64,
+    width_factor: f64,
+    span: f64,
+) -> (cadcraft_geom::Bounds2, cadcraft_geom::Bounds2) {
+    drawn_and_extents_at(halign, Default::default(), value, height, width_factor, span, (false, false))
+}
+
+/// The same for a vertical justification and the text's generation flags (backwards, upside down).
+fn drawn_and_extents_at(
+    halign: cadcraft_doc::HAlign,
+    valign: cadcraft_doc::VAlign,
+    value: &str,
+    height: f64,
+    width_factor: f64,
+    span: f64,
+    (backwards, upside_down): (bool, bool),
+) -> (cadcraft_geom::Bounds2, cadcraft_geom::Bounds2) {
+    let mut d = Drawing::new_imperial();
+    let text = cadcraft_doc::Text {
+        insert: Vec3::ZERO,
+        align_pt: Some(Vec3::new(span, 0.0, 0.0)),
+        height,
+        value: value.into(),
+        rotation: 0.0,
+        width_factor,
+        oblique: 0.0,
+        style: "Standard".into(),
+        halign,
+        valign,
+        backwards,
+        upside_down,
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Text(text)).unwrap();
+    let l = build(&d, &Space::Model, &Options::default());
+    let drawn = cadcraft_geom::Bounds2::from_points(l.prims.iter().flat_map(|p| l.points(p).iter().copied()));
+    assert!(!drawn.is_empty(), "{value:?} over {span}: the text is drawn");
+    (drawn, d.extents(&Space::Model))
+}
+
+/// Fit text whose two points are so close that the fitted width factor is too small to shape
+/// is drawn unstretched, far wider than the span between its points: the drawing's extents hold
+/// what is drawn, as they do for the same text fitted over a span it can be stretched to.
+#[test]
+fn fit_text_extents_hold_the_drawn_text_when_the_span_is_too_short_to_fit() {
+    for span in [1e-7, 10.0] {
+        let (drawn, extents) = drawn_and_extents(cadcraft_doc::HAlign::Fit, "AB", 1.0, 1.0, span);
+        let slack = 1e-6;
+        assert!(
+            drawn.min.x >= extents.min.x - slack
+                && drawn.max.x <= extents.max.x + slack
+                && drawn.min.y >= extents.min.y - slack
+                && drawn.max.y <= extents.max.y + slack,
+            "span {span}: drawn {drawn:?} outside extents {extents:?}"
+        );
+    }
+    // The short span is the case the fitted factor falls back in: the text is wider than its span.
+    assert!(drawn_and_extents(cadcraft_doc::HAlign::Fit, "AB", 1.0, 1.0, 1e-7).0.width() > 1e-7 * 1000.0);
+}
+
+/// Backwards and upside-down text over two points is mirrored about its first point, along the
+/// line through both. The drawing's extents are mirrored the same way: they are the plain text's
+/// extents reflected, as what is drawn is the plain text reflected.
+#[test]
+fn mirrored_aligned_and_fit_text_extents_follow_the_drawn_text() {
+    use cadcraft_doc::HAlign::{Aligned, Fit};
+    use cadcraft_geom::{Bounds2, Vec2};
+    let near = |a: Bounds2, b: Bounds2| a.min.dist(b.min) < 1e-9 && a.max.dist(b.max) < 1e-9;
+    for halign in [Aligned, Fit] {
+        // The first point is the origin and the second is at +x.
+        let (plain_drawn, plain_extents) = drawn_and_extents(halign, "AB", 1.0, 1.0, 10.0);
+        assert!(plain_drawn.min.x > -1e-9 && plain_drawn.max.y > 0.5, "{halign:?}: drawn {plain_drawn:?}");
+        for flags in [(true, false), (false, true), (true, true)] {
+            let (mx, my) = (if flags.0 { -1.0 } else { 1.0 }, if flags.1 { -1.0 } else { 1.0 });
+            let reflect = |b: Bounds2| Bounds2::from_points([b.min, b.max].map(|p| Vec2::new(p.x * mx, p.y * my)));
+            let (drawn, extents) = drawn_and_extents_at(halign, Default::default(), "AB", 1.0, 1.0, 10.0, flags);
+            assert!(near(drawn, reflect(plain_drawn)), "{halign:?} {flags:?}: drawn {drawn:?}, plain {plain_drawn:?}");
+            assert!(near(extents, reflect(plain_extents)), "{halign:?} {flags:?}: extents {extents:?}, plain {plain_extents:?}");
+        }
+    }
+}
+
+/// The extents estimate a line's width where the fonts measure it, so near the fonts' cutoffs
+/// the two could decide differently. The extents then take the larger outcome, and stay near
+/// what is drawn in each of these cases.
+#[test]
+fn aligned_and_fit_text_extents_stay_near_the_drawn_text_at_the_cutoffs() {
+    use cadcraft_doc::HAlign::{Aligned, Fit};
+    // Wide letters over a span just where the fitted factor reaches the cutoff: the estimate says
+    // the text is stretched, the fonts draw it unstretched, a million times wider than its span.
+    let (drawn, extents) = drawn_and_extents(Fit, "AAAAAAAAA", 1.0, 1.0, 8.12e-6);
+    assert!(drawn.width() > 1.0, "drawn unstretched: {drawn:?}");
+    assert!(extents.width() > drawn.width() * 0.9, "drawn {drawn:?}, extents {extents:?}");
+    // A narrow letter shrunk into a short span by Aligned stays about as tall as it was.
+    let (drawn, extents) = drawn_and_extents(Aligned, "I", 1.0, 1.0, 1.0 / 3.0);
+    assert!(extents.max.y >= drawn.max.y - 1e-6, "drawn {drawn:?}, extents {extents:?}");
+    // A line of next to no width is left as it is: the extents do not reach for the second point.
+    for halign in [Aligned, Fit] {
+        let (drawn, extents) = drawn_and_extents(halign, "I", 1e-8, 1e-5, 10.0);
+        assert!(drawn.width() < 1e-3 && drawn.height() < 1e-3, "{halign:?}: drawn as it is: {drawn:?}");
+        assert!(extents.width() < 1e-3 && extents.height() < 1e-3, "{halign:?}: extents {extents:?}");
+    }
+}
+
+/// Aligned text is as tall as its span makes it, and narrow letters over a long span are drawn far
+/// taller than their own height: the extents hold them, without growing out of proportion for
+/// wide letters.
+#[test]
+fn aligned_text_extents_hold_narrow_letters_stretched_over_a_long_span() {
+    // The last two are control codes: toggles that draw nothing around "AB", and two symbols.
+    for value in ["I", "IIII", "W", "WWWW", "AB", "%%uAB%%u", "%%c%%d"] {
+        let (drawn, extents) = drawn_and_extents(cadcraft_doc::HAlign::Aligned, value, 1.0, 1.0, 20.0);
+        assert!(drawn.height() > 1.0, "{value:?}: stretched taller than its own height: {drawn:?}");
+        assert!(extents.max.y >= drawn.max.y - 1e-6, "{value:?}: drawn {drawn:?} above extents {extents:?}");
+        assert!(extents.height() < drawn.height() * 5.0, "{value:?}: drawn {drawn:?}, extents {extents:?}");
+    }
+}
+
+/// The fitted height also sets how far a vertical justification moves Aligned text, and the box
+/// does not know that height exactly: it holds the text from its lowest possible bottom to its
+/// highest possible top, whichever way it is justified.
+#[test]
+fn aligned_text_extents_hold_the_text_at_every_vertical_justification() {
+    use cadcraft_doc::VAlign::{Baseline, Bottom, Middle, Top};
+    for valign in [Baseline, Bottom, Middle, Top] {
+        for value in ["I", "W", "WWWW"] {
+            // Plain, and mirrored each way about the point the text is placed by.
+            for flags in [(false, false), (true, false), (false, true), (true, true)] {
+                let (drawn, extents) = drawn_and_extents_at(cadcraft_doc::HAlign::Aligned, valign, value, 1.0, 1.0, 20.0, flags);
+                assert!(
+                    extents.min.y <= drawn.min.y + 1e-6 && extents.max.y >= drawn.max.y - 1e-6,
+                    "{valign:?} {value:?} {flags:?}: drawn {drawn:?} outside extents {extents:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Text of next to no width is left as it is by the fonts, neither stretched nor scaled, and its
+/// extents stay its own size: they follow the fonts' own cutoff.
+#[test]
+fn unfitted_text_of_next_to_no_width_keeps_extents_of_its_own_size() {
+    for halign in [cadcraft_doc::HAlign::Aligned, cadcraft_doc::HAlign::Fit] {
+        let (drawn, extents) = drawn_and_extents(halign, "I", 1e-7, 1e-5, 10.0);
+        assert!(drawn.width() < 1e-3 && drawn.height() < 1e-3, "{halign:?}: drawn as it is: {drawn:?}");
+        assert!(extents.width() < 1e-3 && extents.height() < 1e-3, "{halign:?}: extents {extents:?}");
+    }
+}
+
+/// A value of nothing but underline and overline toggles draws nothing and has no extents: not
+/// those of one character, which Aligned text would stretch over its span.
+#[test]
+fn text_that_draws_nothing_has_no_extents() {
+    use cadcraft_doc::HAlign::{Aligned, Fit, Left};
+    for halign in [Left, Aligned, Fit] {
+        for value in ["%%u%%u", "%%o", ""] {
+            let mut d = Drawing::new_imperial();
+            let text = cadcraft_doc::Text {
+                insert: Vec3::ZERO,
+                align_pt: Some(Vec3::new(20.0, 0.0, 0.0)),
+                height: 1.0,
+                value: value.into(),
+                rotation: 0.0,
+                width_factor: 1.0,
+                oblique: 0.0,
+                style: "Standard".into(),
+                halign,
+                valign: Default::default(),
+                backwards: false,
+                upside_down: false,
+            };
+            d.add(&Space::Model, Common::default(), EntityKind::Text(text)).unwrap();
+            assert!(build(&d, &Space::Model, &Options::default()).prims.is_empty(), "{halign:?} {value:?}: nothing is drawn");
+            let extents = d.extents(&Space::Model);
+            assert!(extents.is_empty(), "{halign:?} {value:?}: extents {extents:?}");
+        }
+    }
 }
 
 #[test]
@@ -142,6 +449,9 @@ fn vp(center: Vec2, w: f64, h: f64, view_center: Vec2, view_height: f64, id: u32
         layer_colors: Vec::new(),
         clip: None,
         on: true,
+        ucs: None,
+        ucs_per_viewport: false,
+        extra: Vec::new(),
         twist: 0.0,
     }
 }
@@ -271,6 +581,8 @@ fn text_doc(style_font: &str, value: &str) -> Drawing {
             style: "TT".into(),
             halign: Default::default(),
             valign: Default::default(),
+            backwards: false,
+            upside_down: false,
         }),
     )
     .unwrap();
@@ -280,6 +592,23 @@ fn text_doc(style_font: &str, value: &str) -> Drawing {
 /// The first common system TrueType font, if any is installed (tests skip otherwise).
 fn system_font() -> Option<&'static str> {
     ["Arial", "Helvetica", "DejaVuSans", "Verdana", "LiberationSans-Regular"].into_iter().find(|n| cadcraft_fonts::ttf::find(n).is_some())
+}
+
+/// #666: on screen, filled glyphs outside the area being looked at are left out (the canvas
+/// builds again when the view leaves it); plots and builds without a view keep every glyph.
+#[test]
+fn glyphs_outside_the_view_are_left_out_of_screen_builds_only() {
+    let Some(font) = system_font() else { return };
+    let d = text_doc(font, "OH");
+    let tris = |o: &Options| build(&d, &Space::Model, o).prims.iter().filter(|p| p.kind == Kind::Tris).count();
+    let all = tris(&Options::default());
+    assert!(all > 0);
+    let near = Options { view: Some(Bounds2::new(Vec2::new(-1.0, -1.0), Vec2::new(3.0, 2.0))), ..Options::default() };
+    assert_eq!(tris(&near), all, "a view over the text keeps it");
+    let far = Options { view: Some(Bounds2::new(Vec2::new(100.0, 100.0), Vec2::new(110.0, 110.0))), ..Options::default() };
+    assert_eq!(tris(&far), 0, "a view far from the text leaves its glyphs out");
+    let plot = build_plot(&d, &Space::Model, &far);
+    assert_eq!(plot.prims.iter().filter(|p| p.kind == Kind::Tris).count(), all, "plots keep every glyph");
 }
 
 // ---------- a fixture TrueType font: no font file, no installed font ----------
@@ -378,13 +707,25 @@ fn backwards_and_upside_down_mirror_text() {
     let mut d = text_doc("CADCraft Stroke", "ABC");
     let normal = build(&d, &Space::Model, &Options::default()).bounds;
     assert!(normal.min.x >= -1e-9 && normal.min.y >= -1e-9);
+    // The text's own flags (DXF 71) mirror it, as AutoCAD's do; its style's are what new text
+    // starts with and don't change it.
+    let set = |d: &mut Drawing, backwards: bool, upside_down: bool| {
+        let h = d.model.iter().next().map(|e| e.handle).unwrap();
+        d.modify_entity(h, |e| {
+            if let EntityKind::Text(t) = &mut e.kind {
+                t.backwards = backwards;
+                t.upside_down = upside_down;
+            }
+        })
+        .unwrap();
+    };
     d.text_styles.iter_mut().for_each(|s| s.backwards = true);
+    let styled = build(&d, &Space::Model, &Options::default()).bounds;
+    assert!((styled.min.x - normal.min.x).abs() < 1e-9, "the style's flag doesn't mirror existing text");
+    set(&mut d, true, false);
     let back = build(&d, &Space::Model, &Options::default()).bounds;
     assert!(back.max.x <= 1e-9 && (back.width() - normal.width()).abs() < 1e-9, "mirrored to the left");
-    d.text_styles.iter_mut().for_each(|s| {
-        s.backwards = false;
-        s.upside_down = true;
-    });
+    set(&mut d, false, true);
     let up = build(&d, &Space::Model, &Options::default()).bounds;
     assert!(up.max.y <= 1e-9 && up.min.y < -0.9, "mirrored below the baseline");
 }
@@ -846,6 +1187,8 @@ fn attrib(tag: &str) -> cadcraft_doc::Attrib {
             style: "Standard".into(),
             halign: Default::default(),
             valign: Default::default(),
+            backwards: false,
+            upside_down: false,
         },
         invisible: false,
         constant: false,
@@ -1001,6 +1344,62 @@ fn attributes_follow_the_reference_layer_and_have_no_definition() {
         assert_eq!(line, 0, "layer-0 ByLayer contents take the reference's opaque layer");
         assert!(text.iter().all(|t| *t == 30), "{props:?}: {text:?}");
     }
+}
+
+#[test]
+fn attribute_set_on_layer_zero_does_not_take_the_reference_layer() {
+    // #3492: a layer-0 definition in a reference on a 40 % layer. An attribute that takes layer 0
+    // from its definition is drawn on the reference's layer, like the line; one set on layer 0
+    // itself is drawn on the opaque layer 0.
+    let drawn = |layer: Option<&str>| {
+        let mut d = Drawing::new_imperial();
+        let mut blk = cadcraft_doc::Block::new("B");
+        let (c, k) = line_common(Common::default());
+        blk.entities.push(block_entity(1, c, k));
+        blk.entities.push(block_entity(2, Common::default(), EntityKind::AttDef(attrib("TAG"))));
+        d.blocks.insert("B".into(), std::sync::Arc::new(blk));
+        let EntityKind::Insert(mut ins) = insert_of("B") else { panic!("an insert") };
+        let props = cadcraft_doc::AttribProps { layer: layer.map(Into::into), ..Default::default() };
+        ins.attribs.push(cadcraft_doc::Attrib { props, ..attrib("TAG") });
+        d.add(&Space::Model, Common { layer: "Glass".into(), ..Default::default() }, EntityKind::Insert(ins)).unwrap();
+        d.layer_mut("Glass").unwrap().transparency = 40;
+        line_and_text(&d)
+    };
+    let (inherited_line, inherited) = drawn(None);
+    let (line, own) = drawn(Some("0"));
+    assert_eq!(line, inherited_line, "the block's contents still take the reference's layer");
+    assert!(inherited.iter().all(|t| *t == line), "{inherited:?}");
+    assert!(own.iter().all(|t| *t < line), "{own:?}");
+}
+
+#[test]
+fn attribute_on_layer_zero_of_a_nested_reference_follows_the_outer_reference() {
+    // A reference on the opaque layer A, with an attribute set on layer 0, sits inside block
+    // Outer beside a layer-0 line; Outer is placed on a 40 % layer. In Outer the attribute is
+    // layer-0 content like that line, so both take the outer reference's layer: not layer 0
+    // itself, and not layer A, which only the inner block's own line takes.
+    let mut d = Drawing::new_imperial();
+    d.layers.push(cadcraft_doc::Layer { name: "A".into(), ..Default::default() });
+    let mut inner = cadcraft_doc::Block::new("B");
+    let (c, k) = line_common(Common::default());
+    inner.entities.push(block_entity(1, c, k));
+    inner.entities.push(block_entity(2, Common::default(), EntityKind::AttDef(attrib("TAG"))));
+    d.blocks.insert("B".into(), std::sync::Arc::new(inner));
+    let EntityKind::Insert(mut ins) = insert_of("B") else { panic!("an insert") };
+    let props = cadcraft_doc::AttribProps { layer: Some("0".into()), ..Default::default() };
+    ins.attribs.push(cadcraft_doc::Attrib { props, ..attrib("TAG") });
+    let mut outer = cadcraft_doc::Block::new("Outer");
+    let (c, k) = line_common(Common::default());
+    outer.entities.push(block_entity(3, c, k));
+    outer.entities.push(block_entity(4, Common { layer: "A".into(), ..Default::default() }, EntityKind::Insert(ins)));
+    d.blocks.insert("Outer".into(), std::sync::Arc::new(outer));
+    d.add(&Space::Model, Common { layer: "Glass".into(), ..Default::default() }, insert_of("Outer")).unwrap();
+    d.layer_mut("Glass").unwrap().transparency = 40;
+    let l = build(&d, &Space::Model, &with_transparency());
+    let [outer_line, inner_line, text @ ..] = l.prims.as_slice() else { panic!("two lines and the attribute") };
+    assert!(!text.is_empty(), "the attribute is drawn");
+    assert!(inner_line.transparency < outer_line.transparency, "the inner block's line is on layer A");
+    assert!(text.iter().all(|p| p.transparency == outer_line.transparency), "the attribute follows the outer reference's layer");
 }
 
 #[test]
@@ -1506,7 +1905,7 @@ fn rotated_and_reversed_copies_of_a_curved_loop_fill_once() {
     assert_eq!(loops_of(&h).len(), 2);
 }
 
-// ---------- point budget (#1922) ----------
+// ---------- point and primitive budgets (#1922, #1603) ----------
 
 fn circle() -> EntityKind {
     EntityKind::Circle(cadcraft_doc::Circle { center: Vec3::ZERO, radius: 100.0 })
@@ -1534,7 +1933,15 @@ fn block_copies_stop_at_the_point_budget_and_say_so() {
     let d = arrayed_circles();
     let full = build(&d, &Space::Model, &Options::default());
     assert!(!full.truncated && points(&full) > 100_000, "{}", points(&full));
-    let l = crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, 10_000);
+    let l = crate::pipeline::build_space_within(
+        &d,
+        &Space::Model,
+        &Options::default(),
+        false,
+        10_000,
+        crate::MAX_DISPLAY_PRIMS,
+        crate::MAX_DASH_ELEMENTS,
+    );
     assert!(l.truncated);
     assert!(points(&l) > 0 && points(&l) <= 10_000, "{}", points(&l));
     assert!(l.prims.iter().all(|p| p.start as usize + p.len as usize <= l.verts.len()));
@@ -1547,7 +1954,608 @@ fn objects_built_on_all_cores_stop_at_the_point_budget_and_say_so() {
     for _ in 0..600 {
         d.add(&Space::Model, Common::default(), circle()).unwrap();
     }
-    let l = crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, 10_000);
+    let l = crate::pipeline::build_space_within(
+        &d,
+        &Space::Model,
+        &Options::default(),
+        false,
+        10_000,
+        crate::MAX_DISPLAY_PRIMS,
+        crate::MAX_DASH_ELEMENTS,
+    );
     assert!(l.truncated);
     assert!(points(&l) > 0 && points(&l) <= 10_000, "{}", points(&l));
+}
+
+fn point_at(x: f64) -> EntityKind {
+    EntityKind::Point(cadcraft_doc::Point { p: Vec3::new(x, 0.0, 0.0), angle: 0.0 })
+}
+
+/// A block of one point referenced as 1,000 copies in place: every copy is one primitive of one
+/// point, so the point budget holds far more of them than a 32-bit target's primitive vector
+/// (#1603).
+fn arrayed_points() -> Drawing {
+    let mut d = Drawing::new_imperial();
+    let mut blk = cadcraft_doc::Block::new("B");
+    blk.entities.push(block_entity(1, Common::default(), point_at(0.0)));
+    d.blocks.insert("B".into(), std::sync::Arc::new(blk));
+    let EntityKind::Insert(mut ins) = insert_of("B") else { panic!("an insert") };
+    ins.cols = 1000;
+    d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+    d
+}
+
+#[test]
+fn one_point_primitives_stop_at_the_primitive_budget_and_say_so() {
+    let d = arrayed_points();
+    let full = crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, 10_000, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS);
+    assert!(!full.truncated && full.prims.len() >= 1000, "{}", full.prims.len());
+    let l = crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, 10_000, 100, MAX_DASH_ELEMENTS);
+    assert!(l.truncated);
+    assert!(!l.prims.is_empty() && l.prims.len() <= 100, "{}", l.prims.len());
+    // And the copies past it are not visited.
+    assert!(l.expanded < full.expanded / 2, "{} of {}", l.expanded, full.expanded);
+}
+
+#[test]
+fn primitives_built_on_all_cores_stop_at_the_primitive_budget_and_say_so() {
+    // Enough references of a one-point block for the parallel build: the parts share one
+    // primitive count, and stop visiting their blocks once it is spent.
+    let mut d = Drawing::new_imperial();
+    let mut blk = cadcraft_doc::Block::new("B");
+    blk.entities.push(block_entity(1, Common::default(), point_at(0.0)));
+    d.blocks.insert("B".into(), std::sync::Arc::new(blk));
+    for i in 0..600 {
+        let EntityKind::Insert(mut ins) = insert_of("B") else { panic!("an insert") };
+        ins.insert = Vec3::new(f64::from(i), 0.0, 0.0);
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+    }
+    let full = crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, 10_000, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS);
+    assert_eq!(full.prims.len(), 600);
+    let l = crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, 10_000, 100, MAX_DASH_ELEMENTS);
+    assert!(l.truncated);
+    assert!(!l.prims.is_empty() && l.prims.len() <= 100, "{}", l.prims.len());
+    assert!(l.expanded < full.expanded / 2, "{} of {}", l.expanded, full.expanded);
+    // A limit no one part reaches (parts of 256 objects): only the shared count stops the parts
+    // at the limit together. Counted per part, each would build its whole chunk, and the join
+    // would keep the first part alone.
+    let l = crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, 10_000, 300, MAX_DASH_ELEMENTS);
+    assert!(l.truncated);
+    assert_eq!(l.prims.len(), 300);
+}
+
+/// A polyline of 200 points zigzagging across y = 1 between x = 1.5 and 8.5: a clip whose edge
+/// is y = 1 cuts it into about 100 pieces of three points each.
+fn zigzag() -> EntityKind {
+    let vertices = (0..200).map(|i| PolyVertex::new(Vec2::new(1.5 + 7.0 * f64::from(i) / 199.0, if i % 2 == 0 { 0.0 } else { 2.0 }))).collect();
+    EntityKind::LwPolyline(cadcraft_doc::LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 0.0, plinegen: false })
+}
+
+#[test]
+fn pieces_cut_by_a_clip_stop_at_the_list_limits_and_say_so() {
+    // Seen through a viewport whose model window starts at y = 1, the zigzag and then a point
+    // inside the window. Each drawing ends with a point the budgets alone would still take after
+    // the pieces: a full list stops the build.
+    let mut through_viewport = Drawing::new_imperial();
+    through_viewport.add(&Space::Model, Common::default(), zigzag()).unwrap();
+    through_viewport
+        .add(&Space::Model, Common::default(), EntityKind::Point(cadcraft_doc::Point { p: Vec3::new(5.0, 5.0, 0.0), angle: 0.0 }))
+        .unwrap();
+    let paper = Space::Paper("Layout1".into());
+    through_viewport.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(5.0, 4.0), 4.0, 4.0, Vec2::new(5.0, 5.0), 8.0, 2))).unwrap();
+    through_viewport.add(&paper, Common::default(), point_at(5.0)).unwrap();
+    // In a block reference clipped (XCLIP) to a rectangle from y = 1 up, without its frame.
+    let mut xclipped = Drawing::new_imperial();
+    xclipped.header.set_i64("XCLIPFRAME", 0);
+    let mut blk = cadcraft_doc::Block::new("Z");
+    blk.entities.push(block_entity(1, Common::default(), zigzag()));
+    blk.entities.push(block_entity(2, Common::default(), EntityKind::Point(cadcraft_doc::Point { p: Vec3::new(5.0, 5.0, 0.0), angle: 0.0 })));
+    xclipped.blocks.insert("Z".into(), std::sync::Arc::new(blk));
+    let EntityKind::Insert(mut ins) = insert_of("Z") else { panic!("an insert") };
+    ins.clip = Some(cadcraft_doc::ClipBoundary::new(vec![Vec2::new(0.0, 1.0), Vec2::new(10.0, 10.0)]));
+    xclipped.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+    xclipped.add(&Space::Model, Common::default(), point_at(5.0)).unwrap();
+    for (d, space) in [(&through_viewport, &paper), (&xclipped, &Space::Model)] {
+        let build = |max_points, max_prims| {
+            crate::pipeline::build_space_within(d, space, &Options::default(), false, max_points, max_prims, MAX_DASH_ELEMENTS)
+        };
+        // The one polyline the build charges becomes many pieces with more points.
+        let full = build(MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS);
+        assert!(!full.truncated && full.prims.len() > 50 && points(&full) > 250, "{space:?}: {} prims, {} points", full.prims.len(), points(&full));
+        let l = build(10_000, 20);
+        assert!(l.truncated && !l.prims.is_empty() && l.prims.len() <= 20, "{space:?}: {}", l.prims.len());
+        // The pieces stop at the first that doesn't fit: neither point comes after them.
+        let l = build(220, MAX_DISPLAY_PRIMS);
+        assert!(l.truncated && points(&l) > 0 && points(&l) <= 220, "{space:?}: {}", points(&l));
+        assert!(full.prims.iter().any(|p| p.kind == Kind::Point) && l.prims.iter().all(|p| p.kind != Kind::Point), "{space:?}");
+        // Pieces that fill the list exactly leave no room for the last point.
+        for l in [build(MAX_DISPLAY_POINTS, full.prims.len() - 1), build(points(&full) - 1, MAX_DISPLAY_PRIMS)] {
+            assert!(l.truncated && l.prims.len() == full.prims.len() - 1, "{space:?}: {} of {}", l.prims.len(), full.prims.len());
+        }
+    }
+}
+
+/// The zigzag drawn 0.2 wide: one primitive of triangles, seen through a viewport whose model
+/// window starts at y = 1, and a point after it on the layout.
+fn wide_zigzag_through_viewport() -> Drawing {
+    let mut d = Drawing::new_imperial();
+    let EntityKind::LwPolyline(mut wide) = zigzag() else { panic!("a polyline") };
+    wide.const_width = 0.2;
+    d.add(&Space::Model, Common::default(), EntityKind::LwPolyline(wide)).unwrap();
+    let paper = Space::Paper("Layout1".into());
+    d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(5.0, 4.0), 4.0, 4.0, Vec2::new(5.0, 5.0), 8.0, 2))).unwrap();
+    d.add(&paper, Common::default(), point_at(5.0)).unwrap();
+    d
+}
+
+#[test]
+fn fills_cut_by_a_clip_stop_at_the_list_limits_and_say_so() {
+    // Each triangle the window's edge crosses becomes a fan with more points. With room for part
+    // of the clipped fill, the triangles that fit are drawn up to the limit, the rest is not built,
+    // and the list says it was left out; the point after the viewport is not drawn either.
+    let d = wide_zigzag_through_viewport();
+    let paper = Space::Paper("Layout1".into());
+    let build =
+        |max_points| crate::pipeline::build_space_within(&d, &paper, &Options::default(), false, max_points, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS);
+    let full = build(MAX_DISPLAY_POINTS);
+    let fills = full.prims.iter().filter(|p| p.kind == Kind::Tris).count();
+    // The build charges the fill's points before it is clipped: fewer than the clip makes.
+    let charged =
+        crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS);
+    assert!(
+        !full.truncated && fills == 1 && full.tris.len() > charged.tris.len() + 100,
+        "{fills} fills, {} of {}",
+        full.tris.len(),
+        charged.tris.len()
+    );
+    // Limits the charge passes and the clipped fill does not fit.
+    for limit in [points(&full) - (full.tris.len() - charged.tris.len()) / 2, full.verts.len() + charged.tris.len()] {
+        let l = build(limit);
+        assert!(l.truncated && !l.tris.is_empty() && full.tris.starts_with(&l.tris), "{limit}: {}", l.tris.len());
+        // Whole triangles, up to the limit.
+        assert!(l.tris.len() % 3 == 0 && points(&l) <= limit && points(&l) + 3 > limit, "{limit}: {}", points(&l));
+        assert!(l.prims.iter().all(|p| p.kind != Kind::Point), "{limit}");
+    }
+    // Clipped into a list of its own (as a preview's clipped copy is, with no build to stop), the
+    // cut fill marks that list truncated too.
+    let mut list = DisplayList::default();
+    let window = crate::viewports::Clip::Rect(Bounds2::new(Vec2::new(1.0, 1.0), Vec2::new(9.0, 9.0)));
+    let fits = crate::viewports::append_clipped(&mut list, &charged, &window, crate::viewports::Limits { points: 300, prims: 10 });
+    assert!(!fits && list.truncated && list.tris.len() == 300, "{}", list.tris.len());
+}
+
+#[test]
+fn a_clipped_preview_keeps_what_its_list_left_out() {
+    // A point, then a zigzag the point budget leaves out: the list says so, and so does its copy
+    // clipped to a viewport's outline (the preview of a command inside a clipped viewport).
+    let mut d = Drawing::new_imperial();
+    d.add(&Space::Model, Common::default(), point_at(5.0)).unwrap();
+    d.add(&Space::Model, Common::default(), zigzag()).unwrap();
+    let mut l = crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, 100, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS);
+    assert!(l.truncated && l.prims.len() == 1, "{} prims", l.prims.len());
+    (l.undashed, l.expanded) = (2, 3);
+    let square = [Vec2::new(-100.0, -100.0), Vec2::new(100.0, -100.0), Vec2::new(100.0, 100.0), Vec2::new(-100.0, 100.0)];
+    let c = crate::clip_list(&l, &crate::clip::PolyClip::new(&square).unwrap());
+    assert_eq!(c.prims.len(), 1);
+    assert!(c.truncated);
+    assert_eq!((c.undashed, c.expanded), (2, 3));
+}
+
+#[test]
+fn layout_plot_style_outlines_stop_at_the_list_limits_and_say_so() {
+    // A plot style's line ends turn each wide line into a filled outline after the build, outside
+    // its budgets (#1603). Drawn on a layout or inside one of its viewports, the outlines stop at
+    // the build's point limit: every line is still drawn, those past it as plain lines.
+    let round = cadcraft_doc::PlotStyleTable::color_dependent("round.ctb", "", |i| {
+        (i == 1).then(|| cadcraft_doc::PlotStyle { lineweight: Some(100), end: cadcraft_doc::EndStyle::Round, ..Default::default() })
+    });
+    let opts = Options { plot_style_table: Some(std::sync::Arc::new(round)), lineweights: true, ..Default::default() };
+    let paper = Space::Paper("Layout1".into());
+    for space in [paper.clone(), Space::Model] {
+        let mut d = Drawing::new_metric();
+        for k in 0..20 {
+            let y = 10.0 + 4.0 * f64::from(k);
+            let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(10.0, y, 0.0), b: Vec3::new(90.0, y, 0.0) });
+            d.add(&space, Common { color: Color::Index(1), ..Default::default() }, line).unwrap();
+        }
+        if space == Space::Model {
+            d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(50.0, 50.0), 100.0, 100.0, Vec2::new(50.0, 50.0), 100.0, 2))).unwrap();
+        }
+        let build = |max_points| crate::pipeline::build_space_within(&d, &paper, &opts, false, max_points, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS);
+        let full = build(MAX_DISPLAY_POINTS);
+        let outlines = full.prims.iter().filter(|p| p.kind == Kind::Tris).count();
+        assert!(!full.truncated && outlines == 20, "{space:?}: {outlines} outlines");
+        let limit = points(&full) / 2;
+        let l = build(limit);
+        let plain = l.prims.iter().filter(|p| p.kind == Kind::Polyline).count();
+        assert!(l.truncated && points(&l) <= limit, "{space:?}: {} of {limit}", points(&l));
+        assert!(l.prims.len() == full.prims.len() && plain > 0 && plain < 20, "{space:?}: {plain} plain of {}", l.prims.len());
+    }
+}
+
+#[test]
+fn viewport_outlines_stop_at_the_room_the_layout_has_left() {
+    // Viewport contents get their plot style outlines before they are clipped into the layout's
+    // list, which already holds the objects drawn before the viewport. Outlines made within the
+    // build's whole limit could fit the contents' own list but not the layout's: the append then
+    // stopped part-way and spent the build, so the last line in the viewport and the layout
+    // objects after it were left out, though their plain lines fit. Within the room the layout's
+    // list has left, every object is drawn and only outlines are left out.
+    let round = cadcraft_doc::PlotStyleTable::color_dependent("round.ctb", "", |i| {
+        (i == 1).then(|| cadcraft_doc::PlotStyle { lineweight: Some(100), end: cadcraft_doc::EndStyle::Round, ..Default::default() })
+    });
+    let opts = Options { plot_style_table: Some(std::sync::Arc::new(round)), lineweights: true, ..Default::default() };
+    let paper = Space::Paper("Layout1".into());
+    let line = |y: f64| EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(10.0, y, 0.0), b: Vec3::new(90.0, y, 0.0) });
+    let plain = || Common { color: Color::Index(2), ..Default::default() };
+    let mut d = Drawing::new_metric();
+    // Before the viewport: 40 plain lines and 10 solids on the layout.
+    for k in 0..40 {
+        d.add(&paper, plain(), line(150.0 + f64::from(k))).unwrap();
+    }
+    for k in 0..10 {
+        let x = 120.0 + 5.0 * f64::from(k);
+        let corners = [Vec3::new(x, 0.0, 0.0), Vec3::new(x + 4.0, 0.0, 0.0), Vec3::new(x, 4.0, 0.0), Vec3::new(x + 4.0, 4.0, 0.0)];
+        d.add(&paper, plain(), EntityKind::Solid(cadcraft_doc::Solid { corners })).unwrap();
+    }
+    // 20 round-ended lines seen through the viewport, and 5 plain lines on the layout after it.
+    for k in 0..20 {
+        d.add(&Space::Model, Common { color: Color::Index(1), ..Default::default() }, line(10.0 + 4.0 * f64::from(k))).unwrap();
+    }
+    d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(50.0, 50.0), 100.0, 100.0, Vec2::new(50.0, 50.0), 100.0, 2))).unwrap();
+    let after = [200.0, 201.0, 202.0, 203.0, 204.0];
+    for y in after {
+        d.add(&paper, plain(), line(y)).unwrap();
+    }
+    let build = |max_points| crate::pipeline::build_space_within(&d, &paper, &opts, false, max_points, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS);
+    let plain_lines = |l: &DisplayList| l.prims.iter().filter(|p| p.kind == Kind::Polyline).count();
+    let full = build(MAX_DISPLAY_POINTS);
+    assert!(!full.truncated && full.prims.iter().filter(|p| p.kind == Kind::Tris).count() == 30);
+    // Room for every object but the last outline. The contents' own list (their plain lines'
+    // vertices and every outline) fits that limit; after the objects before the viewport it
+    // doesn't.
+    let tail: usize = full.prims.iter().rev().take(after.len()).map(|p| full.points(p).len()).sum();
+    let limit = points(&full) - tail - 1;
+    let l = build(limit);
+    assert!(l.truncated && points(&l) <= limit, "{} of {limit}", points(&l));
+    assert_eq!(l.prims.len(), full.prims.len(), "every object is drawn");
+    assert!(plain_lines(&l) > plain_lines(&full), "some lines in the viewport keep their plain line");
+}
+
+/// A block reference clipped (XCLIP, frame off) to a large rectangle, of block "Z" holding `kind`.
+fn xclipped_ref(d: &mut Drawing, kind: EntityKind, at: Vec3) -> EntityKind {
+    if d.block("Z").is_none() {
+        let mut blk = cadcraft_doc::Block::new("Z");
+        blk.entities.push(block_entity(1, Common::default(), kind));
+        d.blocks.insert("Z".into(), std::sync::Arc::new(blk));
+    }
+    let EntityKind::Insert(mut ins) = insert_of("Z") else { panic!("an insert") };
+    ins.insert = at;
+    ins.clip = Some(cadcraft_doc::ClipBoundary::new(vec![Vec2::new(-100.0, 1.0), Vec2::new(100.0, 100.0)]));
+    EntityKind::Insert(ins)
+}
+
+#[test]
+fn attributes_cut_by_a_clip_say_what_the_budget_left_out() {
+    // The last object of the drawing: a clipped reference whose attribute text runs out of points.
+    let mut d = Drawing::new_imperial();
+    d.header.set_i64("XCLIPFRAME", 0);
+    let kind = xclipped_ref(&mut d, line_common(Common::default()).1, Vec3::ZERO);
+    let EntityKind::Insert(mut ins) = kind else { panic!("an insert") };
+    let mut a = attrib("TAG");
+    a.text.insert = Vec3::new(1.0, 2.0, 0.0);
+    a.text.value = "ABCDEFGHIJKLMNOP".into();
+    ins.attribs.push(a);
+    d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+    let build = |max_points| {
+        crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, max_points, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS)
+    };
+    let full = build(MAX_DISPLAY_POINTS);
+    assert!(!full.truncated && points(&full) > 20, "{}", points(&full));
+    let l = build(points(&full) - 1);
+    assert!(l.truncated && points(&l) < points(&full), "{} of {}", points(&l), points(&full));
+}
+
+#[test]
+fn parts_built_on_all_cores_are_joined_within_the_list_limits() {
+    // Two clipped zigzags in different parts of the parallel build: each part fits the list's
+    // limits and the build's counts, which hold the zigzags and not their pieces; together they
+    // don't fit.
+    let mut d = Drawing::new_imperial();
+    d.header.set_i64("XCLIPFRAME", 0);
+    for i in 0..600 {
+        let kind = if i == 0 || i == 300 { xclipped_ref(&mut d, zigzag(), Vec3::ZERO) } else { point_at(f64::from(i)) };
+        d.add(&Space::Model, Common::default(), kind).unwrap();
+    }
+    let build = |max_points, max_prims| {
+        crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, max_points, max_prims, MAX_DASH_ELEMENTS)
+    };
+    let full = build(MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS);
+    assert!(!full.truncated && full.prims.len() > 700 && points(&full) > 1000, "{} prims, {} points", full.prims.len(), points(&full));
+    let max = full.prims.len() - 50;
+    let l = build(MAX_DISPLAY_POINTS, max);
+    assert!(l.truncated && l.prims.len() <= max, "{} of {max}", l.prims.len());
+    let max = points(&full) - 50;
+    let l = build(max, MAX_DISPLAY_PRIMS);
+    assert!(l.truncated && points(&l) <= max, "{} of {max}", points(&l));
+    // Exactly as much as the parts hold is joined whole.
+    for l in [build(MAX_DISPLAY_POINTS, full.prims.len()), build(points(&full), MAX_DISPLAY_PRIMS)] {
+        assert!(!l.truncated && l.prims.len() == full.prims.len(), "{} of {}", l.prims.len(), full.prims.len());
+    }
+}
+
+// ---------- dash budget (#1069, #1923) ----------
+
+/// A drawing of lines on DASHED (0.5, -0.25), one per entry of `periods` and that many periods
+/// long, on rows 1 apart.
+fn dashed_lines(periods: &[f64]) -> Drawing {
+    let mut d = Drawing::new_imperial();
+    d.linetypes.push(cadcraft_doc::Linetype::simple("DASHED", "", &[0.5, -0.25]));
+    for (row, n) in periods.iter().enumerate() {
+        let y = row as f64;
+        let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(n * 0.75, y, 0.0) });
+        d.add(&Space::Model, Common { linetype: "DASHED".into(), ..Default::default() }, line).unwrap();
+    }
+    d
+}
+
+/// The primitives drawn for each top-level entity, in drawing order.
+fn prims_per_entity(l: &DisplayList) -> Vec<usize> {
+    let mut out: Vec<(Handle, usize)> = Vec::new();
+    for p in &l.prims {
+        match out.last_mut() {
+            Some((h, n)) if *h == p.handle => *n += 1,
+            _ => out.push((p.handle, 1)),
+        }
+    }
+    out.into_iter().map(|(_, n)| n).collect()
+}
+
+/// A run whose pattern repeats past [`MAX_RUN_DASH_ELEMENTS`] is drawn continuous, and the list
+/// says so: 1,000,001 DASHED periods are (n + 2) × 2 elements, past two million (#1069). A plot
+/// keeps the dashes of 50,001 periods and says nothing.
+#[test]
+fn a_run_past_its_dash_limit_is_drawn_continuous_and_says_so() {
+    let l = build_plot(&dashed_lines(&[1_000_001.0]), &Space::Model, &Options::default());
+    assert_eq!(l.prims.len(), 1);
+    assert!(l.truncated);
+    let l = build_plot(&dashed_lines(&[50_001.0]), &Space::Model, &Options::default());
+    assert!(l.prims.len() > 50_001 && !l.truncated, "{}", l.prims.len());
+    // The band of a wide polyline as well.
+    let mut d = dashed_lines(&[]);
+    let vertices = vec![PolyVertex::new(Vec2::ZERO), PolyVertex::new(Vec2::new(1_000_001.0 * 0.75, 0.0))];
+    let band = cadcraft_doc::LwPolyline { vertices, closed: false, const_width: 0.1, elevation: 0.0, plinegen: false };
+    d.add(&Space::Model, Common { linetype: "DASHED".into(), ..Default::default() }, EntityKind::LwPolyline(band)).unwrap();
+    assert!(build_plot(&d, &Space::Model, &Options::default()).truncated);
+}
+
+/// Past the build's dash budget the rest of the dashed runs are drawn continuous and counted
+/// (#1923): 40 lines of 1,000 periods, 2,004 elements each, against a budget of 40,000.
+#[test]
+fn dashed_runs_past_the_build_dash_budget_are_drawn_continuous_and_counted() {
+    let d = dashed_lines(&[1000.0; 40]);
+    let full =
+        crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), true, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS);
+    assert!(!full.truncated && full.undashed == 0);
+    let each = prims_per_entity(&full);
+    assert!(each.len() == 40 && each.iter().all(|n| *n > 1000), "{each:?}");
+    let l = crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), true, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS, 40_000);
+    let dashed = 40 - l.undashed;
+    assert!(l.truncated && l.undashed > 0 && dashed > 0, "{}", l.undashed);
+    assert!(dashed * 2004 <= 40_000, "{dashed} lines dashed");
+    // The first lines keep their dashes; from the first that does not fit, each is one stroke.
+    let got = prims_per_entity(&l);
+    assert_eq!(got[..dashed], each[..dashed]);
+    assert!(got[dashed..].iter().all(|n| *n == 1), "{got:?}");
+}
+
+/// Parts built on all cores spend one dash budget, and their counts add up.
+#[test]
+fn dashed_runs_built_on_all_cores_share_the_dash_budget() {
+    // 600 lines of 100 periods (204 elements each): enough for the parallel build.
+    let d = dashed_lines(&[100.0; 600]);
+    let l = crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS, 20_000);
+    let dashed = 600 - l.undashed;
+    assert!(l.truncated && l.undashed > 0 && dashed > 0, "{}", l.undashed);
+    assert!(dashed * 204 <= 20_000, "{dashed} lines dashed");
+    let each = prims_per_entity(&l);
+    assert_eq!(each.iter().filter(|n| **n == 1).count(), l.undashed, "{each:?}");
+}
+
+/// Model space seen through a layout viewport reports a run it draws continuous on the layout's
+/// list too, and spends the layout's dash budget.
+#[test]
+fn runs_seen_through_a_viewport_are_counted_and_spend_the_layout_dash_budget() {
+    let mut d = dashed_lines(&[]);
+    // 3,000,000 periods, past the limit also at the viewport's linetype scale (PSLTSCALE); and
+    // 1,000 periods, within it.
+    for (y, len) in [(5.0, 2_250_000.0), (6.0, 750.0)] {
+        let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(len, y, 0.0) });
+        d.add(&Space::Model, Common { linetype: "DASHED".into(), ..Default::default() }, line).unwrap();
+    }
+    let paper = Space::Paper("Layout1".into());
+    d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(5.0, 4.0), 4.0, 4.0, Vec2::new(5.0, 5.0), 8.0, 2))).unwrap();
+    let l = build_plot(&d, &paper, &Options::default());
+    assert!(l.prims.iter().any(|p| p.handle == VIEWPORT_CONTENT), "the lines show in the viewport");
+    assert!(l.truncated && l.undashed == 1, "{}", l.undashed);
+    let l = crate::pipeline::build_space_within(&d, &paper, &Options::default(), true, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS, 100);
+    assert_eq!(l.undashed, 2);
+}
+
+/// Viewports after a spent layout build draw nothing, and the list says what they leave out: also
+/// when the build was spent by a list filled exactly, before anything was left out. A list that
+/// left out only dashes still draws them.
+#[test]
+fn viewports_after_a_spent_layout_build_say_what_they_leave_out() {
+    // A point seen through a rectangular viewport and then through a clipped one (which has no
+    // border), on a layout with a dashed line and the clip outline first: nothing on the layout
+    // after the viewports marks the list.
+    let paper = Space::Paper("Layout1".into());
+    let layout = |second_on: bool| {
+        let mut d = dashed_lines(&[]);
+        let point = EntityKind::Point(cadcraft_doc::Point { p: Vec3::new(5.0, 5.0, 0.0), angle: 0.0 });
+        d.add(&Space::Model, Common::default(), point).unwrap();
+        let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(0.0, 12.0, 0.0), b: Vec3::new(750.0, 12.0, 0.0) });
+        d.add(&paper, Common { linetype: "DASHED".into(), ..Default::default() }, line).unwrap();
+        let vertices = [(20.0, 0.0), (30.0, 0.0), (30.0, 10.0), (20.0, 10.0)].map(|(x, y)| PolyVertex::new(Vec2::new(x, y))).to_vec();
+        let square = cadcraft_doc::LwPolyline { vertices, closed: true, const_width: 0.0, elevation: 0.0, plinegen: false };
+        let outline = d.add(&paper, Common::default(), EntityKind::LwPolyline(square)).unwrap();
+        d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(5.0, 5.0), 10.0, 10.0, Vec2::new(5.0, 5.0), 10.0, 2))).unwrap();
+        let mut clipped = vp(Vec2::new(25.0, 5.0), 10.0, 10.0, Vec2::new(5.0, 5.0), 10.0, 3);
+        clipped.clip = Some(outline);
+        clipped.on = second_on;
+        d.add(&paper, Common::default(), EntityKind::Viewport(clipped)).unwrap();
+        d
+    };
+    let build = |d: &Drawing, max_points, max_dashes| {
+        crate::pipeline::build_space_within(d, &paper, &Options::default(), false, max_points, MAX_DISPLAY_PRIMS, max_dashes)
+    };
+    let shown = |l: &DisplayList| l.prims.iter().filter(|p| p.handle == VIEWPORT_CONTENT).count();
+    let (both, first) = (layout(true), layout(false));
+    let full = build(&both, MAX_DISPLAY_POINTS, MAX_DASH_ELEMENTS);
+    assert!(!full.truncated && shown(&full) == 2, "{}", shown(&full));
+    // The layout up to the first viewport's point fills the list exactly: whole when the second
+    // viewport is off, and its point said to be left out when it is on.
+    let exact = points(&build(&first, MAX_DISPLAY_POINTS, MAX_DASH_ELEMENTS));
+    let l = build(&first, exact, MAX_DASH_ELEMENTS);
+    assert!(!l.truncated && shown(&l) == 1, "{}", shown(&l));
+    let l = build(&both, exact, MAX_DASH_ELEMENTS);
+    assert!(l.truncated && shown(&l) == 1, "{}", shown(&l));
+    let l = build(&both, exact - 1, MAX_DASH_ELEMENTS);
+    assert!(l.truncated && shown(&l) == 0, "{}", shown(&l));
+    // The dashed line past the dash budget: drawn continuous, and both viewports drawn.
+    let l = build(&both, MAX_DISPLAY_POINTS, 100);
+    assert!(l.truncated && l.undashed == 1 && shown(&l) == 2, "{} {}", l.undashed, shown(&l));
+}
+
+/// A block reference cut by an XCLIP boundary is drawn apart and then joined: a run in it drawn
+/// continuous is still counted.
+#[test]
+fn a_run_past_its_dash_limit_in_a_clipped_block_reference_is_counted() {
+    let mut d = dashed_lines(&[]);
+    let mut blk = cadcraft_doc::Block::new("B");
+    let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::ZERO, b: Vec3::new(1_000_001.0 * 0.75, 0.0, 0.0) });
+    blk.entities.push(block_entity(1, Common { linetype: "DASHED".into(), ..Default::default() }, line));
+    d.blocks.insert("B".into(), std::sync::Arc::new(blk));
+    let EntityKind::Insert(mut ins) = insert_of("B") else { panic!("an insert") };
+    ins.clip = Some(cadcraft_doc::ClipBoundary::new(vec![Vec2::new(-1.0, -1.0), Vec2::new(10.0, 1.0)]));
+    d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+    let l = build_plot(&d, &Space::Model, &Options::default());
+    assert!(!l.prims.is_empty() && l.truncated && l.undashed == 1, "{}", l.undashed);
+}
+
+/// Text in a linetype is placed only on a run whose dashes were laid out: a line past the build's
+/// dash budget is one stroke, without its texts.
+#[test]
+fn linetype_text_is_left_off_a_run_past_the_dash_budget() {
+    use cadcraft_doc::DashElement;
+    let mut d = Drawing::new_imperial();
+    let text = DashElement { text: Some("GAS".into()), style: Some("Standard".into()), scale: 0.1, ..DashElement::dash(-0.2) };
+    let pattern = vec![DashElement::dash(0.5), text, DashElement::dash(-0.25)];
+    d.linetypes.push(cadcraft_doc::Linetype { name: "GAS".into(), description: String::new(), pattern });
+    // Two lines of 100 periods, 306 elements each: the budget fits the first.
+    for y in [0.0, 1.0] {
+        let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(95.0, y, 0.0) });
+        d.add(&Space::Model, Common { linetype: "GAS".into(), ..Default::default() }, line).unwrap();
+    }
+    let l = crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), true, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS, 400);
+    let each = prims_per_entity(&l);
+    assert!(matches!(each.as_slice(), [first, 1] if *first > 101), "{each:?}");
+    assert_eq!(l.undashed, 1);
+}
+
+// ---------- fills past the even-odd fill cap (#3636) ----------
+
+fn star(n: usize) -> Vec<Vec2> {
+    crate::fill::tests::star(n)
+}
+
+/// A solid HATCH bounded by the star of `n` points.
+fn star_hatch(n: usize) -> Hatch {
+    let vertices = star(n).into_iter().map(PolyVertex::new).collect();
+    let loops = vec![HatchLoop { vertices, outer: true, boundary_flags: None, sources: Vec::new() }];
+    Hatch { solid: true, pattern: "SOLID".into(), loops, ..pattern_hatch("SOLID", 1.0, (0.0, 0.0, 1.0, 1.0)) }
+}
+
+fn drawing_of(kind: EntityKind) -> Drawing {
+    let mut d = Drawing::new_imperial();
+    d.add(&Space::Model, Common::default(), kind).unwrap();
+    d
+}
+
+fn built(d: &Drawing) -> DisplayList {
+    build(d, &Space::Model, &Options::default())
+}
+
+/// A solid fill whose triangles pass the fill cap is drawn up to it, and the list says the rest is
+/// left out: the 251-point star is filled only below its middle. The 121-point star is filled
+/// whole and leaves nothing out (#3636).
+#[test]
+fn a_solid_fill_past_the_fill_cap_marks_the_list_truncated() {
+    let whole = built(&drawing_with(star_hatch(121)));
+    assert!(!whole.truncated && whole.tris.len() > 2_000_000, "{}", whole.tris.len());
+    let cut = built(&drawing_with(star_hatch(251)));
+    let top = cut.tris.iter().map(|p| p.y).fold(f64::MIN, f64::max);
+    assert!(cut.truncated && cut.tris.len() > 6_000_000 && top < 100.0, "{} points up to y = {top}", cut.tris.len());
+}
+
+/// A hatch's background past the fill cap marks the list too; its pattern lines are drawn.
+#[test]
+fn hatch_backgrounds_past_the_fill_cap_mark_the_list_truncated() {
+    let hatch = |n| Hatch { solid: false, pattern: "ANSI31".into(), scale: 2000.0, background: Some(Color::Index(5)), ..star_hatch(n) };
+    let whole = built(&drawing_with(hatch(21)));
+    assert!(!whole.truncated && whole.prims.iter().any(|p| p.kind == Kind::Tris));
+    let cut = built(&drawing_with(hatch(251)));
+    assert!(cut.truncated && cut.prims.iter().any(|p| p.kind == Kind::Polyline));
+}
+
+/// A multiline's fill past the fill cap marks the list.
+#[test]
+fn multiline_fills_past_the_fill_cap_mark_the_list_truncated() {
+    let def = cadcraft_doc::MLineStyle { fill: Some(Color::Index(3)), ..Default::default() };
+    let mline = |n| EntityKind::MLine(cadcraft_doc::MLine::new(&def, &star(n), true, cadcraft_doc::MLineJust::Zero, 1.0));
+    let whole = built(&drawing_of(mline(21)));
+    assert!(!whole.truncated && whole.prims.iter().any(|p| p.kind == Kind::Tris));
+    assert!(built(&drawing_of(mline(251))).truncated);
+}
+
+/// A wipeout's mask past the fill cap marks the list: it hides less than its outline.
+#[test]
+fn wipeouts_past_the_fill_cap_mark_the_list_truncated() {
+    let wipeout = |n| EntityKind::Wipeout(cadcraft_doc::Wipeout { boundary: star(n) });
+    assert!(!built(&drawing_of(wipeout(21))).truncated);
+    let cut = built(&drawing_of(wipeout(251)));
+    assert!(cut.truncated && cut.prims.iter().any(|p| p.kind == Kind::Mask));
+}
+
+/// A block of one solid square, `(x0, y0, x1, y1)`, drawn through an XCLIP boundary shaped as the
+/// star of `n` points.
+fn clipped_square(n: usize, (x0, y0, x1, y1): (f64, f64, f64, f64)) -> Drawing {
+    let mut d = Drawing::new_imperial();
+    let mut blk = cadcraft_doc::Block::new("B");
+    let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| Vec3::new(x, y, 0.0));
+    blk.entities.push(block_entity(1, Common::default(), EntityKind::Solid(cadcraft_doc::Solid { corners })));
+    d.blocks.insert("B".into(), std::sync::Arc::new(blk));
+    let EntityKind::Insert(mut ins) = insert_of("B") else { panic!("an insert") };
+    ins.clip = Some(cadcraft_doc::ClipBoundary::new(star(n)));
+    d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+    d
+}
+
+fn fill_area(l: &DisplayList) -> f64 {
+    l.tris.as_chunks::<3>().0.iter().map(|t| cadcraft_geom::shoelace(t).abs()).sum()
+}
+
+/// A clip region is cut into triangles to cut fills to it, and those triangles have the fill cap
+/// too (#3636). Where they stop short, a fill the outline crosses is left out rather than drawn
+/// past the outline, and the list says so: the 251-point star's triangles stop near its middle,
+/// so a square across its outline near the top is not drawn. The 121-point star cuts it to the
+/// part inside.
+#[test]
+fn fills_cut_to_a_clip_region_past_the_fill_cap_are_left_out_and_mark_the_list() {
+    let near_top = (-20.0, 900.0, 20.0, 940.0);
+    let whole = built(&clipped_square(121, near_top));
+    assert!(!whole.truncated && fill_area(&whole) > 0.0 && fill_area(&whole) < 1600.0, "{}", fill_area(&whole));
+    let cut = built(&clipped_square(251, near_top));
+    assert!(cut.truncated && fill_area(&cut) == 0.0, "{}", fill_area(&cut));
 }

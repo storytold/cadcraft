@@ -24,6 +24,8 @@ fn attrib(at: Vec3, value: &str) -> Attrib {
             style: "Standard".into(),
             halign: HAlign::Left,
             valign: VAlign::Baseline,
+            backwards: false,
+            upside_down: false,
         },
         invisible: false,
         constant: false,

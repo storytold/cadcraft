@@ -187,6 +187,8 @@ mod block_pick_tests {
             style: "Standard".into(),
             halign: cadcraft_doc::HAlign::Left,
             valign: VAlign::Baseline,
+            backwards: false,
+            upside_down: false,
         };
         Attrib {
             tag: tag.into(),

@@ -1,4 +1,4 @@
-//! The Edit Attributes dialog (Enhanced Attribute Editor): ATTEDIT / EATTEDIT typed or started
+//! The Attribute Editor dialog: ATTEDIT / EATTEDIT typed or started
 //! from a menu while one block reference with attributes is selected. It lists each attribute's
 //! tag, prompt and value; Apply and OK run `attedit {handle, at}` with the values changed (one
 //! undo step each). With nothing suitable selected ATTEDIT asks at the command line instead, and
@@ -125,15 +125,18 @@ fn edited(app: &CadApp) -> Option<Handle> {
     (Some(st.uid) == app.attedit.doc && st.doc.entity(h).is_some()).then_some(h)
 }
 
-/// ATTEDIT / EATTEDIT typed or from a menu without parameters opens the dialog when one block
-/// reference with attributes is selected; otherwise the command runs at the command line.
+/// ATTEDIT / EATTEDIT opens the dialog when one editable reference is selected.
 pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     if !matches!(id, "attedit" | "ate" | "eattedit") || !params.is_null() {
         return None;
     }
     let h = selected_reference(app)?;
-    if app.session.running.is_some() {
+    if app.session.prompting() {
         app.session.cancel();
+    }
+    if app.session.prompting() {
+        app.session.echo(crate::tl!("ATTEDIT: another command is still active."));
+        return Some(Err("another command is still active".into()));
     }
     app.session.pending_window = None;
     app.session.echo(format!("Command: {}", id.to_ascii_uppercase()));
@@ -194,8 +197,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let t = Tokens::get();
     let mut choice: Option<&str> = None;
     let st = &mut app.attedit;
-    egui::Window::new(crate::tl!("Enhanced Attribute Editor"))
-        .id(egui::Id::unique("Enhanced Attribute Editor"))
+    egui::Window::new(crate::tl!("Attribute Editor"))
+        .id(egui::Id::unique("Attribute Editor"))
         .open(open)
         .collapsible(false)
         .resizable(true)
@@ -217,14 +220,14 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     for (i, r) in st.rows.iter_mut().enumerate() {
                         let current = st.current == Some(i);
                         let tag = if r.invisible { format!("{} ({})", r.tag, crate::i18n::t("invisible")) } else { r.tag.clone() };
-                        ui.label(if current { RichText::new(tag).strong() } else { RichText::new(tag) });
+                        let tag_label = ui.label(if current { RichText::new(tag).strong() } else { RichText::new(tag) });
                         ui.label(&r.prompt);
-                        let edit = if r.multiline {
+                        let edit = if r.multiline || r.value.contains(['\n', '\r']) {
                             egui::TextEdit::multiline(&mut r.typed).desired_rows(2)
                         } else {
                             egui::TextEdit::singleline(&mut r.typed)
                         };
-                        let resp = ui.add_enabled(r.editable, edit.desired_width(220.0));
+                        let resp = ui.add_enabled(r.editable, edit.desired_width(220.0)).labelled_by(tag_label.id);
                         if resp.has_focus() {
                             st.current = Some(i);
                         }
@@ -298,6 +301,8 @@ mod tests {
                     style: "Standard".into(),
                     halign: cadcraft_engine::doc::HAlign::Left,
                     valign: cadcraft_engine::doc::VAlign::Baseline,
+                    backwards: false,
+                    upside_down: false,
                 },
                 invisible: false,
                 constant: !editable,

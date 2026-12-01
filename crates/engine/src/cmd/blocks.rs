@@ -468,17 +468,20 @@ fn current_text_style(s: &Session) -> String {
     s.doc().map(|d| d.header.str("TEXTSTYLE", "Standard")).unwrap_or_else(|_| "Standard".into())
 }
 
-/// A text style's name as the table spells it, with the width factor and oblique angle an
-/// attribute definition takes from it (the renderer uses the entity's own values). `None` when
-/// the drawing has no such style.
-fn style_values(s: &Session, name: &str) -> Result<Option<(String, f64, f64)>> {
-    Ok(s.doc()?.text_style(name).map(|t| (t.name.clone(), t.width_factor, t.oblique)))
+/// A text style's name as the table spells it, with the width factor, the oblique angle and the
+/// Backwards and Upside down effects an attribute definition takes from it (the renderer uses the
+/// entity's own values).
+type StyleValues = (String, f64, f64, (bool, bool));
+
+/// The [`StyleValues`] of the style named `name`. `None` when the drawing has no such style.
+fn style_values(s: &Session, name: &str) -> Result<Option<StyleValues>> {
+    Ok(s.doc()?.text_style(name).map(|t| (t.name.clone(), t.width_factor, t.oblique, (t.backwards, t.upside_down))))
 }
 
 /// The current text style (TEXTSTYLE) with its width factor and oblique angle.
-fn current_style_values(s: &Session) -> (String, f64, f64) {
+fn current_style_values(s: &Session) -> StyleValues {
     let name = current_text_style(s);
-    style_values(s, &name).ok().flatten().unwrap_or((name, 1.0, 0.0))
+    style_values(s, &name).ok().flatten().unwrap_or((name, 1.0, 0.0, (false, false)))
 }
 
 /// A justification code as `-ATTDEF` takes it, typed or in `justify`. Align and Fit run between
@@ -493,7 +496,7 @@ fn attdef_justify(code: &str) -> Result<(HAlign, VAlign)> {
 
 /// The named text style with its width factor and oblique angle, or the error both the JSON form
 /// and the typed `Style` option give for a style the drawing doesn't have.
-fn resolve_style(s: &Session, name: &str) -> Result<(String, f64, f64)> {
+fn resolve_style(s: &Session, name: &str) -> Result<StyleValues> {
     style_values(s, name)?.ok_or_else(|| bad("attdef", format!("no text style \"{name}\"")))
 }
 
@@ -518,10 +521,10 @@ fn attdef_kind(
     height: f64,
     invisible: bool,
     j: (HAlign, VAlign),
-    style: (String, f64, f64),
+    style: StyleValues,
 ) -> EntityKind {
     let (halign, valign) = j;
-    let (style, width_factor, oblique) = style;
+    let (style, width_factor, oblique, (backwards, upside_down)) = style;
     let left = halign == HAlign::Left && valign == VAlign::Baseline;
     EntityKind::AttDef(Attrib {
         tag: tag.to_ascii_uppercase(),
@@ -536,6 +539,8 @@ fn attdef_kind(
             style,
             halign,
             valign,
+            backwards,
+            upside_down,
         },
         invisible,
         constant: false,

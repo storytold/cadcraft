@@ -1,9 +1,9 @@
-//! Block attributes from the UI: Edit Attributes on a selected block reference opens the Enhanced
+//! Block attributes from the UI: Edit Attributes on a selected block reference opens the
 //! Attribute Editor, and the Properties palette lists the attributes in their own group.
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::{EntityKind, Handle};
-use cadcraft_ui_egui::{CadApp, Services, attedit, context_menu, framework, menus};
+use cadcraft_ui_egui::{CadApp, Services, attedit, context_menu, framework::install_headless, menus};
 use serde_json::json;
 
 /// A block "Tag" with attributes NO (prompt "Number") and NOTE, and one reference to it.
@@ -56,7 +56,7 @@ fn painted(app: &mut CadApp, ctx: &egui::Context) -> String {
 
 /// The application in an egui harness at a size that shows the Properties palette.
 fn palette(app: CadApp) -> egui_kittest::Harness<'static, CadApp> {
-    egui_kittest::Harness::builder().with_context_setup(framework::install_headless).with_size(egui::vec2(1600.0, 1000.0)).build_ui_state(
+    egui_kittest::Harness::builder().with_context_setup(install_headless).with_size(egui::vec2(1600.0, 1000.0)).build_ui_state(
         |ui, app: &mut CadApp| {
             app.logic(ui.ctx());
             app.ui(ui);
@@ -116,11 +116,11 @@ fn edit_attributes_on_a_selected_reference_opens_the_dialog() {
     assert!(app.session.running.is_none(), "the dialog, not the command-line prompts");
 
     let ctx = egui::Context::default();
-    framework::install_headless(&ctx);
+    install_headless(&ctx);
     app.logic(&ctx);
     painted(&mut app, &ctx);
     let text = painted(&mut app, &ctx);
-    for s in ["Enhanced Attribute Editor", "Number", "NOTE", "OK", "Apply"] {
+    for s in ["Attribute Editor", "Number", "NOTE", "OK", "Apply"] {
         assert!(text.contains(s), "{s} missing from:\n{text}");
     }
 
@@ -133,6 +133,58 @@ fn edit_attributes_on_a_selected_reference_opens_the_dialog() {
     assert_eq!(value(&app, h, "NOTE"), "n");
 }
 
+#[test]
+fn the_attribute_menu_cancels_an_active_command_and_opens_the_editor() {
+    for command in ["attedit", "eattedit"] {
+        let (mut app, handle) = app_with_reference();
+        app.start("line");
+        assert!(app.session.prompting());
+        app.session.set_selection(vec![handle]);
+
+        menus::activate(&mut app, command);
+
+        assert_eq!(app.ui.dialog.as_deref(), Some("attedit"));
+        assert!(!app.session.prompting(), "the earlier command was cancelled");
+        assert_eq!(app.attedit.handle, Some(handle));
+        assert_eq!(value(&app, handle, "NOTE"), "n");
+    }
+}
+
+#[test]
+fn an_attribute_with_line_breaks_can_be_edited_with_the_keyboard() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+
+    let (mut app, handle) = app_with_reference();
+    app.run("attedit", json!({ "handle": handle.hex(), "at": { "1": "old\nnote" } })).unwrap();
+    menus::activate(&mut app, "attedit");
+    assert!(!app.attedit.rows[1].multiline, "the stored attribute has no multiline record");
+
+    let mut harness = palette(app);
+    harness.run();
+    let note = harness
+        .query_all_by_role(Role::TextInput)
+        .chain(harness.query_all_by_role(Role::MultilineTextInput))
+        .find(|node| node.value().as_deref() == Some("old\nnote"))
+        .expect("the note editor");
+    note.focus();
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.event(egui::Event::Text("first".into()));
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.event(egui::Event::Text("second".into()));
+    harness.run();
+
+    assert_eq!(harness.state().attedit.rows[1].typed, "first\nsecond");
+    let editor = harness.get_by_role_and_label(Role::Window, "Attribute Editor");
+    editor.get_by_role_and_label(Role::MultilineTextInput, "NOTE");
+    editor.get_by_role_and_label(Role::TextInput, "NO");
+    editor.get_by_label("Apply").click();
+    harness.run();
+    assert_eq!(value(harness.state(), handle, "NOTE"), "first\nsecond");
+}
+
 /// `attedit::open` (a double-click on an attribute) opens the dialog on a reference with a
 /// chosen attribute current; its value box takes the focus in the first frame.
 #[test]
@@ -143,7 +195,7 @@ fn open_makes_the_chosen_attribute_current() {
     assert_eq!(app.ui.dialog.as_deref(), Some("attedit"));
     assert_eq!((app.attedit.current, app.attedit.focus), (Some(1), true));
     let ctx = egui::Context::default();
-    framework::install_headless(&ctx);
+    install_headless(&ctx);
     app.logic(&ctx);
     painted(&mut app, &ctx);
     assert!(!app.attedit.focus, "the focus was given in the first frame");
@@ -233,7 +285,7 @@ fn the_active_viewport_decides_which_selected_reference_attedit_opens() {
 fn the_properties_palette_lists_the_attributes() {
     let (mut app, _) = app_with_reference();
     let ctx = egui::Context::default();
-    framework::install_headless(&ctx);
+    install_headless(&ctx);
     app.logic(&ctx);
     painted(&mut app, &ctx);
     let text = painted(&mut app, &ctx);
@@ -272,7 +324,7 @@ fn the_dialog_closes_in_another_drawing() {
     assert!(!attedit::apply(&mut app));
     assert_eq!(value(&app, h, "NOTE"), "n", "the other drawing's reference is untouched");
     let ctx = egui::Context::default();
-    framework::install_headless(&ctx);
+    install_headless(&ctx);
     app.logic(&ctx);
     painted(&mut app, &ctx);
     assert!(app.ui.dialog.is_none(), "closed");
@@ -397,6 +449,48 @@ fn a_pending_properties_value_goes_stale_when_the_value_gains_a_line_break() {
     assert_eq!(value(harness.state(), h, "NOTE"), "other\nline", "nothing was applied");
 }
 
+#[test]
+fn a_pending_properties_value_is_reported_when_its_trailing_row_is_removed() {
+    for only_row in [false, true] {
+        let (mut app, h) = app_with_reference();
+        if only_row {
+            app.run("battman", json!({ "name": "Tag", "action": "remove", "tag": "NO" })).unwrap();
+        }
+        let mut harness = palette(app);
+        harness.run();
+        type_pending(&mut harness, "n", "EG");
+        assert!(shows(&harness, &["EG"], "n"), "the field contains the pending text");
+        let focus = harness.ctx.memory(|m| m.focused()).expect("the attribute field has focus");
+
+        harness.state_mut().run("battman", json!({ "name": "Tag", "action": "remove", "tag": "NOTE" })).unwrap();
+        assert_eq!(cadcraft_engine::attributes(harness.state().session.doc().unwrap(), h).len(), usize::from(!only_row));
+        harness.run();
+        assert!(told_the_value_was_not_applied(&harness), "the removal is reported: {:?}", harness.state().session.log.last());
+        assert!(!harness.ctx.memory(|m| m.has_focus(focus)), "the removed field has no focus");
+
+        harness.state_mut().run("undo", json!({})).unwrap();
+        harness.state_mut().session.set_selection(vec![h]);
+        harness.run();
+        assert!(shows(&harness, &["n"], "EG"), "Undo restores only the saved value: {:?}", fields(&harness));
+    }
+}
+
+#[test]
+fn a_pending_properties_value_survives_removal_of_a_later_row() {
+    let (mut app, h) = app_with_reference();
+    app.run("battman", json!({ "name": "Tag", "action": "sync" })).unwrap();
+    let mut harness = palette(app);
+    harness.run();
+    type_pending(&mut harness, "7", "EG");
+    harness.state_mut().run("battman", json!({ "name": "Tag", "action": "remove", "tag": "NOTE" })).unwrap();
+    harness.run();
+    assert!(shows(&harness, &["EG"], "n"), "the unchanged row keeps its pending text: {:?}", fields(&harness));
+    assert!(!told_the_value_was_not_applied(&harness));
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_eq!(value(harness.state(), h, "NO"), "EG", "the edit reaches the unchanged attribute");
+}
+
 /// Undo can put an older attribute, with its older value, where the typed-into one was: the
 /// pending text must not go to it.
 #[test]
@@ -464,7 +558,7 @@ fn equal_tag_and_value_attributes_are_told_apart_by_place() {
     assert!(told_the_value_was_not_applied(&harness), "the user is told: {:?}", harness.state().session.log.last());
 }
 
-/// The Enhanced Attribute Editor draws the same line: a reorder that leaves every tag and value
+/// The Attribute Editor draws the same line: a reorder that leaves every tag and value
 /// in place, but moves the attributes, is a stale dialog too.
 #[test]
 fn a_stale_dialog_tells_equal_tag_and_value_attributes_apart_by_place() {
@@ -524,7 +618,7 @@ fn a_pending_properties_value_does_not_follow_a_reorder_only_a_hidden_property_s
     assert!(told_the_value_was_not_applied(&harness), "the user is told: {:?}", harness.state().session.log.last());
 }
 
-/// The Enhanced Attribute Editor draws the same line: a reorder that leaves every field it shows
+/// The Attribute Editor draws the same line: a reorder that leaves every field it shows
 /// in place, but swaps the attributes' text heights, is a stale dialog too.
 #[test]
 fn a_stale_dialog_tells_attributes_apart_by_a_property_it_does_not_show() {

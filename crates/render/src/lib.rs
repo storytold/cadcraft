@@ -13,6 +13,7 @@ mod fill;
 mod hatch;
 mod linetype;
 mod linetype_text;
+mod loops;
 mod mline;
 mod outline;
 pub mod paper;
@@ -32,7 +33,7 @@ use pen::Pen;
 
 pub use dim::{ArrowGeom, Arrowhead, DimGeometry, DimText, LineRole, arrowhead, dimension_geometry, dimension_geometry_with, format_linear_value};
 pub use fill::triangulate_evenodd;
-pub use hatch::{fill_loops as hatch_fill_loops, pattern_swatch};
+pub use hatch::{fill_loop_indices as hatch_fill_loop_indices, fill_loops as hatch_fill_loops, pattern_swatch, probe as hatch_loop_probe};
 pub use paper::{PAPER_SIZES, PaperSize, Sheet, paper_size, sheet};
 pub use tolerance::{gdt_points, tolerance_in};
 
@@ -91,6 +92,11 @@ struct Ctx<'a> {
     top: Handle,
     /// Layers frozen in the viewport being drawn.
     frozen: &'a [String],
+    /// Built as loose entities ([`build_entities_in_viewport`]: for a selection, a highlight or a
+    /// preview) and not to draw a viewport: a point on the layer Defpoints that is a part of a
+    /// block is then kept whatever layers are given as frozen
+    /// ([`cadcraft_doc::point_on_defpoints`]).
+    selecting: bool,
     /// Per-viewport layer colour overrides of the viewport being drawn.
     vp_colors: &'a [(String, Color)],
     /// Extra linetype scale for model space seen through a viewport: 1 / viewport scale when
@@ -100,6 +106,9 @@ struct Ctx<'a> {
     block_pstyle: Option<usize>,
     /// Transparency (percent) of the block reference being expanded, for `ByBlock`.
     block_transparency: u8,
+    /// The block whose contents are being drawn (`None` at the top level): a dimension in it whose
+    /// own block leads back to it is drawn from its definition points (see [`loops`]).
+    block: Option<&'a cadcraft_doc::Block>,
 }
 
 impl Ctx<'_> {
@@ -130,6 +139,35 @@ struct Builder<'a> {
     points: &'a std::sync::atomic::AtomicUsize,
     /// The most points the build may hold: [`MAX_DISPLAY_POINTS`] (less in tests).
     max_points: usize,
+    /// Primitives the whole build has charged so far, shared like `points`.
+    prims: &'a std::sync::atomic::AtomicUsize,
+    /// The most primitives the build may hold: [`MAX_DISPLAY_PRIMS`] (less in tests).
+    max_prims: usize,
+    /// Dash pattern elements the whole build has laid out so far, shared like `points`.
+    dashes: &'a std::sync::atomic::AtomicUsize,
+    /// The most dash pattern elements the build may lay out: [`MAX_DASH_ELEMENTS`] (less in tests).
+    max_dashes: usize,
+    /// The loops of the drawing's block graph, worked out once for the whole build when a search
+    /// near a dimension's block does not settle whether it leads back (see [`loops`]).
+    loops: &'a std::sync::OnceLock<loops::BlockLoops>,
+    /// While a reference is edited in place: what is drawn faded ([`Fade::of`]).
+    fade: Option<&'a Fade>,
+}
+
+/// While a reference is edited in place (REFEDIT), everything outside the working set is drawn
+/// faded by XFADECTL percent on screen. Built once per display list: a lookup per object drawn
+/// would scan the working set each time.
+struct Fade {
+    working: std::collections::HashSet<Handle>,
+    percent: u8,
+}
+
+impl Fade {
+    fn of(d: &Drawing) -> Option<Fade> {
+        let r = d.refedit.as_ref()?;
+        let percent = u8::try_from(d.header.i64("XFADECTL", 50).clamp(0, 90)).unwrap_or(50);
+        Some(Fade { working: r.items.iter().map(|i| i.copy).collect(), percent })
+    }
 }
 
 /// Upper bound on the block contents drawn per display list (each block reference, MINSERT copy
@@ -147,6 +185,42 @@ pub const MAX_BLOCK_EXPANSION: usize = 2_000_000;
 /// drawing (a million objects with tens of thousands of texts, drawn at screen detail or in full
 /// for a plot) is expected to hold a few tens of millions.
 pub const MAX_DISPLAY_POINTS: usize = 64_000_000;
+
+/// Upper bound on the primitives one display list holds. Each primitive is charged at least one
+/// point, so on a 64-bit target [`MAX_DISPLAY_POINTS`] bounds them already and this is the same
+/// number. A 32-bit target (the web build) has 2 GiB per allocation and 4 GiB in all: at 40 bytes
+/// a primitive, a list of more than 2^25 one-point primitives (a dotted linetype) needed more than
+/// 2 GiB when its primitive vector grew, and the build panicked with "capacity overflow" (#1603).
+/// There a list holds at most 2^24 primitives (640 MiB of them), below that limit to leave room
+/// for the canvas's vertex data and for the next list, built while this one is still shown. Past
+/// the limit nothing more is drawn and [`DisplayList::truncated`] is set.
+pub const MAX_DISPLAY_PRIMS: usize = if usize::BITS >= 64 { MAX_DISPLAY_POINTS } else { 1 << 24 };
+
+// A vector holding the most primitives (or points) a list may hold can still double without
+// passing `isize::MAX` bytes, the most one allocation can take; the wasm build checks this for
+// 32-bit memory.
+const _: () = assert!(MAX_DISPLAY_PRIMS <= isize::MAX as usize / 2 / std::mem::size_of::<DPrim>());
+const _: () = assert!(MAX_DISPLAY_POINTS <= isize::MAX as usize / 2 / std::mem::size_of::<Vec2>());
+const _: () = assert!(MAX_DISPLAY_PRIMS <= isize::MAX as usize / 2 / std::mem::size_of::<Pen>());
+// Plotted text and images hold at most one entry per primitive and grow one push at a time, so by
+// doubling from a power of two: the most they reach is the power of two at or above the limit.
+const _: () = assert!(MAX_DISPLAY_PRIMS.next_power_of_two() <= isize::MAX as usize / std::mem::size_of::<PlotText>());
+const _: () = assert!(MAX_DISPLAY_PRIMS.next_power_of_two() <= isize::MAX as usize / std::mem::size_of::<DImage>());
+
+/// Upper bound on the dash pattern elements one dashed run (a line, an arc, a polyline segment or
+/// a PLINEGEN polyline) is laid out over: a longer pattern repeated more often is drawn
+/// continuous, and [`DisplayList::undashed`] counts it. A plot keeps the dashes of a run of any
+/// number of periods up to this (#1069).
+pub const MAX_RUN_DASH_ELEMENTS: usize = 2_000_000;
+
+/// Upper bound on the dash pattern elements one display list lays out over all its dashed runs.
+/// Each run may visit up to [`MAX_RUN_DASH_ELEMENTS`], and a pattern of mostly gaps visits many
+/// elements for each point it draws, so a small file of many long lines walked millions of
+/// elements per line with nothing to stop it, [`MAX_DISPLAY_POINTS`] included (#1923). The limit is
+/// as many elements as the list may hold points: a dash and its gap make about one point per
+/// element, so a drawing whose dashes fit the point budget keeps them. Past it later dashed runs
+/// are drawn continuous, and [`DisplayList::undashed`] counts them.
+pub const MAX_DASH_ELEMENTS: usize = 64_000_000;
 
 impl<'a> Builder<'a> {
     /// `color` and `lw` as the plot style table prints them.
@@ -273,6 +347,13 @@ impl<'a> Builder<'a> {
             len,
         });
     }
+    /// The triangles of the even-odd region bounded by `loops` ([`fill::triangulate_evenodd`]),
+    /// marking the list truncated when a cap left part of the region out of them (#3636).
+    fn region_tris(&mut self, loops: &[Vec<Vec2>]) -> Vec<Vec2> {
+        let (tris, whole) = fill::triangulate_evenodd_whole(loops);
+        self.list.truncated |= !whole;
+        tris
+    }
     /// Shaped text: strokes as polylines; TrueType glyphs filled (TEXTFILL) or outlined.
     fn shaped(&mut self, ctx: &Ctx, color: Ink, lw: f32, sh: &cadcraft_fonts::Shaped) {
         for s in &sh.strokes {
@@ -285,10 +366,20 @@ impl<'a> Builder<'a> {
         // Plots note which filled outlines are font glyphs (see `DisplayList::texts`).
         let mut text = sh.text.iter().peekable();
         let pixel = if self.plotting { 0.0 } else { self.opts.min_dash * 0.5 };
+        // On screen, glyphs outside the area being looked at are left out, as hatch patterns
+        // are: a text-heavy drawing zoomed in otherwise filled every glyph of every text at the
+        // detail of that zoom (tens of millions of triangles, drawn every frame), and the canvas
+        // builds again when the view leaves the area (#666).
+        let view = if self.plotting { None } else { self.opts.view };
         for (i, g) in sh.glyphs.iter().enumerate() {
             if fill {
                 while text.next_if(|t| t.outline < i).is_some() {}
                 let glyph = text.next_if(|t| t.outline == i);
+                if let (Some(t), Some(v)) = (glyph, view)
+                    && !crate::text::may_show(crate::text::placement(t, ctx.xf), cadcraft_fonts::ttf::glyph_bounds(&t.face, t.gid), &v)
+                {
+                    continue;
+                }
                 let at = self.list.prims.len();
                 let len = if let Some(t) = glyph {
                     let xf = crate::text::placement(t, ctx.xf);
@@ -370,13 +461,25 @@ impl<'a> Builder<'a> {
             transparency: self.transparency,
             points: self.points,
             max_points: self.max_points,
+            prims: self.prims,
+            max_prims: self.max_prims,
+            dashes: self.dashes,
+            max_dashes: self.max_dashes,
+            loops: self.loops,
+            fade: self.fade,
         }
     }
+    /// Whether block `to` leads back to block `from` in `d`, the drawing being built (see
+    /// [`loops`]).
+    fn leads_back(&self, d: &Drawing, from: &cadcraft_doc::Block, to: &cadcraft_doc::Block) -> bool {
+        loops::leads_back(d, self.loops, from, to)
+    }
     /// Take one unit of the block-expansion budget; false once it is spent, or once the build
-    /// holds all the points it may ([`MAX_DISPLAY_POINTS`]), so block copies stop being visited.
+    /// holds all the points ([`MAX_DISPLAY_POINTS`]) or primitives ([`MAX_DISPLAY_PRIMS`]) it may,
+    /// so block copies stop being visited.
     fn expand(&mut self) -> bool {
         self.list.expanded = self.list.expanded.saturating_add(1);
-        let ok = !self.points_spent()
+        let ok = !self.spent()
             && match self.shared_budget {
                 Some(spent) => spent.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < MAX_BLOCK_EXPANSION,
                 None => self.list.expanded <= MAX_BLOCK_EXPANSION,
@@ -386,21 +489,77 @@ impl<'a> Builder<'a> {
         }
         ok
     }
-    /// Whether the build holds all the points it may: nothing more is drawn.
-    fn points_spent(&self) -> bool {
-        self.points.load(std::sync::atomic::Ordering::Relaxed) >= self.max_points
+    /// Whether the build holds all the points or all the primitives it may: nothing more is drawn.
+    fn spent(&self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.points.load(Relaxed) >= self.max_points || (self.counts_prims() && self.prims.load(Relaxed) >= self.max_prims)
     }
-    /// Charge `n` points to the build's [`MAX_DISPLAY_POINTS`] budget before they are pushed;
-    /// false (and the list marked truncated) when they don't fit, and nothing is pushed. Once the
-    /// budget is spent nothing more is added to the count, so it stays within the limit plus one
-    /// primitive per thread building in parallel.
+    /// Whether the primitive budget can bind. Every primitive is charged at least one point, so a
+    /// primitive limit at or above the point limit (64-bit targets) never does and isn't counted.
+    fn counts_prims(&self) -> bool {
+        self.max_prims < self.max_points
+    }
+    /// Spend the build: nothing more is drawn, as when a budget runs out. For a list without room
+    /// for what is appended to it (see [`Limits`]), so the objects left are not worked out only to
+    /// be refused.
+    fn spend(&mut self) {
+        self.points.fetch_max(self.max_points, std::sync::atomic::Ordering::Relaxed);
+        self.list.truncated = true;
+    }
+    /// Charge one primitive of `n` points to the build's budgets ([`MAX_DISPLAY_POINTS`] and
+    /// [`MAX_DISPLAY_PRIMS`]) before it is pushed; false (and the list marked truncated) when it
+    /// doesn't fit, and nothing is pushed. Once a budget is spent nothing more is added to the
+    /// counts, so they stay within their limits plus one primitive per thread building in parallel.
+    /// The list itself must have room too: clipped copies appended to it are not in the counts. A
+    /// list without room spends the build.
     fn charge(&mut self, n: usize) -> bool {
         use std::sync::atomic::Ordering::Relaxed;
-        let ok = !self.points_spent() && self.points.fetch_add(n, Relaxed).saturating_add(n) <= self.max_points;
+        if !self.spent() && !self.limits().room(&mut self.list, n) {
+            self.spend();
+        }
+        let ok = !self.spent()
+            && self.points.fetch_add(n, Relaxed).saturating_add(n) <= self.max_points
+            && (!self.counts_prims() || self.prims.fetch_add(1, Relaxed) < self.max_prims);
         if !ok {
             self.list.truncated = true;
         }
         ok
+    }
+    /// What one list of this build may hold, for the clipped copies appended to it.
+    fn limits(&self) -> Limits {
+        Limits { points: self.max_points, prims: self.max_prims }
+    }
+    /// Join the parts of a list built on all cores to this builder's list, in drawing order and
+    /// within its limits ([`Limits`]): the clipped copies a part holds are in no count, so the
+    /// parts can hold more together than one list may. At the first part that doesn't fit the build
+    /// is spent and the parts left are not joined.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn join(&mut self, parts: Vec<DisplayList>) {
+        let points = |l: &DisplayList| l.verts.len().saturating_add(l.tris.len());
+        for part in parts {
+            if self.list.prims.len().saturating_add(part.prims.len()) > self.max_prims
+                || points(&self.list).saturating_add(points(&part)) > self.max_points
+            {
+                self.spend();
+                return;
+            }
+            display::append(&mut self.list, part);
+        }
+    }
+}
+
+/// The build's dash budget ([`MAX_DASH_ELEMENTS`]), charged as [`Builder::charge`] charges
+/// points: once a run does not fit, the count is past the limit and every later run is drawn
+/// continuous. The runs laid out never pass the limit; the count itself passes it by at most one
+/// run per thread building in parallel.
+impl linetype::Budget for Builder<'_> {
+    fn take(&mut self, visits: usize) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.dashes.load(Relaxed) < self.max_dashes && self.dashes.fetch_add(visits, Relaxed).saturating_add(visits) <= self.max_dashes
+    }
+    fn refused(&mut self) {
+        self.list.undashed = self.list.undashed.saturating_add(1);
+        self.list.truncated = true;
     }
 }
 
@@ -422,7 +581,10 @@ fn image_clip(i: &cadcraft_doc::Image, place: impl Fn(Vec2) -> Vec2) -> Option<V
 }
 
 mod table;
-pub use table::{MAX_LAYOUT_CELLS, TableFill, TableGeom, TableLine, TableText, table_covered, table_geometry, table_style_of};
+pub use table::{
+    MAX_LAYOUT_CELLS, TableFill, TableGeom, TableLine, TableText, layout_table_text, table_covered, table_geometry, table_style_of,
+    table_text_mtext_params,
+};
 
 mod attrib_pick;
 mod blocks;
@@ -439,11 +601,11 @@ pub use attrib_pick::{
 };
 pub use dim_draw::{dim_text, dimension_in};
 pub use display::{DImage, DPrim, DisplayList, Kind, MAX_TRANSPARENCY, NO_LAYER, PlotText, VIEWPORT_CONTENT, alpha};
-pub use pipeline::{Options, build, build_entities, build_entities_with_frozen_layers, build_plot};
+pub use pipeline::{Options, build, build_entities, build_entities_in_viewport, build_plot};
 use props::{default_lineweight, resolve_common};
 use text_entity::text_style;
-pub use text_entity::{fitted_text_entity, layout_mtext_contents, layout_mtext_entity, place_text_entity, style_font, text_align};
-use viewports::{Clip, append_clipped_keep};
+pub use text_entity::{fitted_text_entity, layout_mtext_entity, place_text_entity, style_font, text_align};
+use viewports::{Clip, Limits, append_clipped_keep};
 pub use viewports::{clip_list, viewport_clip, viewport_content};
 
 #[cfg(test)]
