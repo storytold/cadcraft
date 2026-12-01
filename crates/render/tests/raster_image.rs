@@ -413,6 +413,9 @@ impl Place {
                     layer_colors: Vec::new(),
                     clip: None,
                     on: true,
+                    ucs: None,
+                    ucs_per_viewport: false,
+                    extra: Vec::new(),
                     twist: 0.0,
                 };
                 d.add(&Space::Paper("Layout1".into()), Common::default(), EntityKind::Viewport(vp)).unwrap();
