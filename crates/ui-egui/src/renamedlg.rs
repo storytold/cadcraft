@@ -145,7 +145,25 @@ mod tests {
     use super::*;
     use crate::Services;
     use cadcraft_engine::Session;
-    #[test]
+        #[test]
+    fn rename_with_inline_inputs_renames_block_without_opening_dialog() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let circle = app.run("circle", json!({"center": [0, 0], "radius": 1})).unwrap();
+        app.run("block", json!({
+            "name": "Old",
+            "base": [0, 0],
+            "handles": [circle["handle"]],
+            "keep": "convert"
+        })).unwrap();
+
+        app.cmdline("RENAME block Old New");
+
+        assert!(app.ui.dialog.is_none());
+        let drawing = app.session.doc().unwrap();
+        assert!(names(drawing, "block", "Old").is_empty());
+        assert_eq!(names(drawing, "block", "New"), ["New"]);
+    }
+	#[test]
     fn rename_dialog_uses_the_active_drawing_and_keeps_prompt_and_json_forms() {
         let mut app = CadApp::new(Session::new(), Services::default());
         for name in ["Zulu", "alpha"] {
