@@ -359,3 +359,294 @@ fn pictures_of_the_dialog() {
         h.render().unwrap().save(directory.join(name)).unwrap();
     }
 }
+
+// ---------------------------------------------------------------------------
+// Keyboard and focus: every step below sends key events only, no pointer clicks
+// and no accessibility focus actions.
+// ---------------------------------------------------------------------------
+
+/// The focused control: the deepest focused node's role and label, skipping the window frames
+/// egui itself reports as focused.
+fn focus_role_and_name(h: &Harness<'static, CadApp>) -> Option<(Role, String)> {
+    use egui_kittest::kittest::NodeT;
+    fn walk(node: &egui_kittest::Node<'_>, found: &mut Option<(Role, String)>) {
+        let n = node.accesskit_node();
+        let role = n.role();
+        if n.is_focused() && !matches!(role, Role::Window | Role::RootWebArea) {
+            *found = Some((role, n.label().unwrap_or_default()));
+        }
+        for c in node.children() {
+            walk(&c, found);
+        }
+    }
+    let root = h.root();
+    let mut found = None;
+    walk(&root, &mut found);
+    found
+}
+
+fn focus_name(h: &Harness<'static, CadApp>) -> Option<String> {
+    focus_role_and_name(h).map(|(_, label)| label)
+}
+
+/// A key press as the window delivers it, in the app's desktop configuration.
+fn tap(h: &mut Harness<'static, CadApp>, key: Key, modifiers: egui::Modifiers) {
+    let events = &mut h.input_mut().events;
+    events.push(egui::Event::ModifiersChanged(modifiers));
+    for pressed in [true, false] {
+        events.push(egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
+    }
+    events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(2);
+}
+
+/// Tab moves the focus on, and reports where it landed.
+fn tab(h: &mut Harness<'static, CadApp>) -> Option<String> {
+    tap(h, Key::Tab, egui::Modifiers::NONE);
+    focus_name(h)
+}
+
+fn shift_tab(h: &mut Harness<'static, CadApp>) -> Option<String> {
+    tap(h, Key::Tab, egui::Modifiers::SHIFT);
+    focus_name(h)
+}
+
+/// Tabs until the focused control is `label`, as a keyboard user would, with a bound so a control
+/// that kept the focus for itself fails the test instead of hanging it.
+fn tab_to(h: &mut Harness<'static, CadApp>, label: &str) {
+    for _ in 0..120 {
+        if focus_name(h).as_deref() == Some(label) {
+            return;
+        }
+        assert!(tab(h).is_some(), "Tab found no control on its way to {label}");
+    }
+    panic!("Tab did not reach {label}: focus is {:?}", focus_name(h));
+}
+
+fn press(h: &mut Harness<'static, CadApp>, key: Key) {
+    tap(h, key, egui::Modifiers::NONE);
+    h.run_steps(2);
+}
+
+/// Types `text` into the focused field, replacing what it held.
+fn retype(h: &mut Harness<'static, CadApp>, text: &str) {
+    tap(h, Key::A, egui::Modifiers::COMMAND);
+    h.input_mut().events.push(egui::Event::Text(text.into()));
+    h.run_steps(2);
+    press(h, Key::Enter);
+}
+
+/// The whole app, as the desktop runs it: menu bar, toolbars, command line and dialogs.
+fn app_harness() -> Harness<'static, CadApp> {
+    let app = CadApp::new(Session::new(), Services::default());
+    let mut h = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(&ui.ctx().clone());
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn the_keyboard_opens_the_dialog_and_the_dialog_takes_the_focus() {
+    let mut h = app_harness();
+    // Typed at the command line, as a person with no pointer would: nothing else has the keys.
+    for ch in ["S", "T", "Y", "L", "E"] {
+        h.input_mut().events.push(egui::Event::Text(ch.into()));
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    press(&mut h, Key::Enter);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("textstyle"), "STYLE opens the Text Style dialog");
+    // A dialog nobody can reach from the keyboard is not usable: focus moves into it.
+    assert_eq!(focus_name(&h).as_deref(), Some("Standard"), "the dialog takes the focus, on the chosen style");
+    // And the tree says what it is, so a screen reader can follow.
+    assert_eq!(focus_role_and_name(&h), Some((Role::Button, "Standard".to_string())), "role, name and state");
+    h.get(by().label("Text Style").role(Role::Window));
+}
+
+#[test]
+fn tab_and_shift_tab_reach_every_control_without_a_trap() {
+    let mut h = dialog(|app| {
+        app.run("style", json!({ "name": "Notes", "current": false })).unwrap();
+    });
+    assert_eq!(focus_name(&h).as_deref(), Some("Standard"), "the chosen style holds the focus");
+    // Tab walks the dialog in the order it appears, and no control keeps the focus.
+    let mut seen: Vec<String> = Vec::new();
+    let mut current = focus_name(&h);
+    for _ in 0..60 {
+        let next = tab(&mut h);
+        assert_ne!(next, current, "Tab moved the focus off {current:?}");
+        let Some(next) = next else { break };
+        if !seen.contains(&next) {
+            seen.push(next.clone());
+        }
+        current = Some(next);
+        if current.as_deref() == Some("Standard") && seen.len() > 1 {
+            break;
+        }
+    }
+    for wanted in ["Standard", "Notes", "Font Name", "Annotative", "Upside down", "Backwards", "New...", "Close"] {
+        assert!(seen.iter().any(|s| s == wanted), "{wanted} is reachable by Tab; reached {seen:?}");
+    }
+    // Shift+Tab goes back the way Tab came.
+    let back = shift_tab(&mut h);
+    assert!(back.is_some() && back != current, "Shift+Tab leaves {:?} for {back:?}", current);
+    // The style filter is named by the heading over it, so its name starts with its visible label,
+    // and it carries the answer it shows.
+    let filter = h.get(by().role(Role::ComboBox).label("Styles"));
+    assert_eq!(filter.accesskit_node().value().as_deref(), Some("All styles"), "the filter shows its answer");
+}
+
+#[test]
+fn the_keyboard_chooses_a_style_and_a_font_then_applies() {
+    cadcraft_fonts::ttf::register("cadcraft-keyboard-test.ttf", font_with_names("CADCraft Keyboard Test", "Regular"));
+    let mut h = dialog(|app| {
+        app.run("style", json!({ "name": "Notes", "current": false })).unwrap();
+    });
+    assert_eq!(focus_name(&h).as_deref(), Some("Standard"));
+    // Pick Notes: Tab moves to it, Enter chooses it.
+    assert_eq!(tab(&mut h).as_deref(), Some("Notes"));
+    press(&mut h, Key::Enter);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("textstyle"), "still open");
+    // The chosen style is the selected one in the tree.
+    let notes = h.get(by().label("Notes").role(Role::Button));
+    assert_eq!(notes.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True), "Notes is chosen");
+    // The font by keyboard: the family list opens from the keys, and Enter takes the family.
+    tab_to(&mut h, "Font Name");
+    press(&mut h, Key::Enter);
+    h.get(by().label("CADCraft Keyboard Test").role(Role::Button));
+    tab_to(&mut h, "CADCraft Keyboard Test");
+    press(&mut h, Key::Enter);
+    // Apply from the keys.
+    tab_to(&mut h, "Apply");
+    press(&mut h, Key::Enter);
+    assert_eq!(style(&h, "Notes").font, "cadcraft-keyboard-test.ttf", "the font was applied to the chosen style");
+    assert!(!enabled(&h, "Apply"), "nothing waits for Apply any more");
+}
+
+#[test]
+fn the_keyboard_answers_the_unsaved_changes_prompt() {
+    let mut h = dialog(|app| {
+        app.run("style", json!({ "name": "Notes", "current": false })).unwrap();
+    });
+    // An edit that waits for Apply, made from the keys.
+    tab_to(&mut h, "Height");
+    retype(&mut h, "12");
+    assert!(enabled(&h, "Apply"), "the height waits for Apply");
+    // Choosing another style asks first.
+    tab_to(&mut h, "Notes");
+    press(&mut h, Key::Enter);
+    h.get(by().label("The style Standard has been modified. Do you want to save your changes?"));
+    assert_eq!(focus_name(&h).as_deref(), Some("Yes"), "the prompt takes the focus");
+    // Every answer is reachable, and the answer chosen is the one used.
+    assert_eq!(tab(&mut h).as_deref(), Some("No"));
+    assert_eq!(tab(&mut h).as_deref(), Some("Cancel"));
+    assert_eq!(shift_tab(&mut h).as_deref(), Some("No"));
+    press(&mut h, Key::Enter);
+    assert!(h.state().ui.dialog.is_some(), "No drops the edits and stays in the dialog");
+    assert_eq!(style(&h, "Standard").height, 0.0, "the edits were dropped");
+    assert_eq!(h.state().session.doc().unwrap().header.str("TEXTSTYLE", ""), "Standard", "the style didn't change");
+    // Escape on the prompt cancels it rather than dropping the edits.
+    tab_to(&mut h, "Height");
+    retype(&mut h, "9");
+    tab_to(&mut h, "Standard");
+    press(&mut h, Key::Enter);
+    h.get_by_label("The style Notes has been modified. Do you want to save your changes?");
+    press(&mut h, Key::Escape);
+    assert!(h.query_by_label("The style Notes has been modified. Do you want to save your changes?").is_none(), "Escape answers Cancel");
+    assert!(enabled(&h, "Apply"), "the edits are kept");
+    assert!(h.query_by_label("The style Notes has been modified. Do you want to save your changes?").is_none());
+    // And asking again, then answering No, leaves the edits behind.
+    tab_to(&mut h, "Standard");
+    press(&mut h, Key::Enter);
+    assert_eq!(focus_name(&h).as_deref(), Some("Yes"), "the prompt takes the focus again");
+    assert_eq!(tab(&mut h).as_deref(), Some("No"));
+    assert_eq!(tab(&mut h).as_deref(), Some("Cancel"));
+    assert_eq!(shift_tab(&mut h).as_deref(), Some("No"), "Shift+Tab goes back through the prompt");
+    press(&mut h, Key::Enter);
+    assert_eq!(style(&h, "Notes").height, 0.0, "No dropped the edits");
+}
+
+#[test]
+fn escape_closes_the_dialog_and_gives_the_focus_back() {
+    let mut h = app_harness();
+    for ch in ["S", "T", "Y", "L", "E"] {
+        h.input_mut().events.push(egui::Event::Text(ch.into()));
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    press(&mut h, Key::Enter);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("textstyle"));
+    press(&mut h, Key::Escape);
+    assert_eq!(h.state().ui.dialog, None, "Escape closes the dialog");
+    // The keys go where they did before the dialog: the drawing passes them to the command line.
+    for ch in ["C", "I", "R", "C", "L", "E"] {
+        h.input_mut().events.push(egui::Event::Text(ch.into()));
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    press(&mut h, Key::Enter);
+    assert_eq!(h.state().session.running.as_ref().map(|c| c.id.as_str()), Some("circle"), "keys reach the command line again");
+}
+
+/// With `CADCRAFT_TEXTSTYLE_SHOTS=<directory>`, the dialog's picture and the accessibility tree of
+/// the same state, to read together as the accessibility standard asks. The state is the app's own
+/// synthetic sample drawing with the dialog opened from the command line, so neither file needs a
+/// user's drawing. Pictures and trees are evidence, not committed.
+#[test]
+fn the_dialog_picture_and_its_accessibility_tree() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("ui.sample", json!({})).unwrap();
+    assert!(app.cmdline("STYLE").is_none(), "STYLE opens the dialog");
+    let mut h = Harness::builder().with_size(vec2(1000.0, 560.0)).build_ui_state(
+        move |ui, app: &mut CadApp| {
+            cadcraft_ui_egui::theme::apply(ui.ctx(), egui::Theme::Dark, false);
+            app.logic(&ui.ctx().clone());
+            dialogs::show(app, ui.ctx());
+        },
+        app,
+    );
+    h.run_steps(4);
+    assert_eq!(focus_name(&h).as_deref(), Some("Standard"), "the dialog opened on the sample and took the focus");
+    let Some(directory) = std::env::var_os("CADCRAFT_TEXTSTYLE_SHOTS").map(std::path::PathBuf::from) else { return };
+    std::fs::create_dir_all(&directory).unwrap();
+    let mut h = harness(
+        |app| {
+            app.run("ui.sample", json!({})).unwrap();
+            assert!(app.cmdline("STYLE").is_none());
+        },
+        true,
+    );
+    h.run_steps(2);
+    h.render().unwrap().save(directory.join("textstyle-sample.png")).unwrap();
+    let mut tree = String::new();
+    {
+        use egui_kittest::kittest::NodeT;
+        fn walk(node: &egui_kittest::Node<'_>, depth: usize, out: &mut String) {
+            let n = node.accesskit_node();
+            let label = n.label().unwrap_or_default();
+            let value = n.value().unwrap_or_default();
+            let states: Vec<&str> = [
+                n.is_focused().then_some("focused"),
+                n.is_disabled().then_some("disabled"),
+                n.is_selected().and_then(|s| s.then_some("selected")),
+                (n.toggled() == Some(egui::accesskit::Toggled::True)).then_some("checked"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            let role = format!("{:?}", n.role());
+            out.push_str(&format!("{}{role} name={label:?} value={value:?} {}\n", "  ".repeat(depth), states.join(",")));
+            for c in node.children() {
+                walk(&c, depth + 1, out);
+            }
+        }
+        let root = h.root();
+        walk(&root, 0, &mut tree);
+    }
+    std::fs::write(directory.join("textstyle-sample-tree.txt"), tree).unwrap();
+}

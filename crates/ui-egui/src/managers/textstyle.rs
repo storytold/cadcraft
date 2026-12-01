@@ -47,6 +47,37 @@ struct State {
     font_filter: String,
     /// Use Big Font ticked while no big font is named yet.
     big_font_on: bool,
+    /// The control to take the focus on the next frame: the dialog has just opened, or its page changed.
+    take_focus: bool,
+    /// What had the focus when the dialog opened, to give it back when the dialog closes.
+    focus_before: Option<egui::Id>,
+}
+
+/// The page the dialog shows.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Page {
+    /// The styles and the chosen style's settings.
+    #[default]
+    Main,
+    /// Asking whether to apply the edits before going on.
+    Confirm,
+    /// Naming a new style.
+    New,
+}
+
+fn page(st: &State) -> Page {
+    if st.confirm.is_some() {
+        Page::Confirm
+    } else if st.new_name.is_some() {
+        Page::New
+    } else {
+        Page::Main
+    }
+}
+
+/// Set while the dialog is shown, so its first frame is not mistaken for a later one.
+fn shown_flag() -> egui::Id {
+    egui::Id::unique("textstyle_dialog_shown")
 }
 
 /// The style command's parameters for `st` as `name`, not made current.
@@ -147,6 +178,17 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
     let saved = d.text_style(&st.selected).cloned().unwrap_or_default();
     let mut actions: Vec<(&'static str, Value)> = Vec::new();
     let mut keep = true;
+    // The first frame of this opening: the dialog takes the focus, and remembers what had it, so
+    // closing gives it back.
+    let opening = ctx.data_mut(|data| {
+        let seen = data.get_temp::<bool>(shown_flag()).unwrap_or(false);
+        data.insert_temp(shown_flag(), true);
+        !seen
+    });
+    if opening {
+        st.focus_before = ctx.memory(|memory| memory.focused());
+    }
+    let page_before = page(&st);
     egui::Window::new(crate::tl!("Text Style"))
         .id(egui::Id::unique(STATE))
         .open(&mut keep)
@@ -164,6 +206,26 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
         });
     if !keep {
         request(d, &mut st, After::Close, &mut actions, open);
+    }
+    // Escape closes the dialog, but only once any question it asked has been answered: an
+    // unanswered question is cancelled, keeping the edits. A popup with the keys (the font list)
+    // takes the Escape itself, so it closes the list, not the dialog.
+    if *open && keep && crate::framework::escape_pressed(ctx) && !egui::Popup::is_any_open(ctx) {
+        if st.confirm.is_some() {
+            st.confirm = None;
+        } else {
+            request(d, &mut st, After::Close, &mut actions, open);
+        }
+    }
+    // A page that has just appeared takes the focus: the question, the name field, or the styles.
+    if opening || page(&st) != page_before {
+        st.take_focus = true;
+    }
+    if !*open {
+        ctx.data_mut(|data| data.remove::<bool>(shown_flag()));
+        if let Some(id) = st.focus_before.take() {
+            ctx.memory_mut(|memory| memory.request_focus(id));
+        }
     }
     super::set_temp(ctx, STATE, st);
     // Errors are echoed on the command line by `run`; a failed step stops the rest.
@@ -215,7 +277,12 @@ fn confirm_page(
     ui.label(crate::tf!("The style {style} has been modified. Do you want to save your changes?", style = saved.name));
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        if ui.button(crate::tl!("Yes")).clicked() {
+        let yes = ui.button(crate::tl!("Yes"));
+        if st.take_focus {
+            yes.request_focus();
+            st.take_focus = false;
+        }
+        if yes.clicked() {
             if let Some(e) = st.edit.take() {
                 actions.push(("style", apply_params(&saved.name, &e)));
             }
@@ -240,6 +307,10 @@ fn new_page(ui: &mut egui::Ui, d: &Drawing, st: &mut State, saved: &TextStyle, a
     ui.horizontal(|ui| {
         let caption = ui.label(crate::tl!("Style Name"));
         let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(220.0)).labelled_by(caption.id);
+        if st.take_focus {
+            r.request_focus();
+            st.take_focus = false;
+        }
         enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     });
     let trimmed = name.trim().to_string();
@@ -289,7 +360,7 @@ fn main_page(
         // The styles and the preview.
         ui.vertical(|ui| {
             ui.set_width(200.0);
-            ui.label(RichText::new(crate::tl!("Styles")).strong());
+            let styles = ui.label(RichText::new(crate::tl!("Styles")).strong());
             style_list(ui, d, st, current, used, actions, &mut pending);
             let filter = egui::ComboBox::from_id_salt("textstyle_list_filter")
                 .selected_text(if st.in_use_only { crate::tl!("Styles in use") } else { crate::tl!("All styles") })
@@ -297,7 +368,8 @@ fn main_page(
                     ui.selectable_value(&mut st.in_use_only, false, crate::tl!("All styles"));
                     ui.selectable_value(&mut st.in_use_only, true, crate::tl!("Styles in use"));
                 });
-            filter.response.accessible_name(crate::tl!("List"));
+            // Named by the heading over it: its own text is the answer it shows.
+            filter.response.labelled_by(styles.id);
             ui.add_space(6.0);
             ui.label(RichText::new(crate::tl!("Preview")).strong());
             preview(ui, d, &v, vec2(200.0, 70.0));
@@ -359,6 +431,7 @@ fn style_list(
     actions: &mut Vec<(&'static str, Value)>,
     pending: &mut Option<After>,
 ) {
+    let mut chosen = None;
     egui::Frame::group(ui.style()).show(ui, |ui| {
         egui::ScrollArea::vertical().id_salt("textstyle_list").max_height(170.0).auto_shrink([false, true]).show(ui, |ui| {
             for s in &d.text_styles {
@@ -377,6 +450,9 @@ fn style_list(
                         label = label.strong();
                     }
                     let resp = ui.selectable_label(st.selected == s.name, label);
+                    if st.selected == s.name {
+                        chosen = Some(resp.clone());
+                    }
                     if resp.clicked() && st.selected != s.name {
                         *pending = Some(After::Select(s.name.clone()));
                     }
@@ -398,6 +474,14 @@ fn style_list(
             }
         });
     });
+    // The dialog opens on the chosen style, so a keyboard user starts there rather than in the
+    // document behind it.
+    if st.take_focus {
+        if let Some(r) = chosen {
+            r.request_focus();
+        }
+        st.take_focus = false;
+    }
     if let Some((from, to)) = &mut st.renaming {
         let from = from.clone();
         let mut done = false;
