@@ -120,6 +120,7 @@ mod offset_ellipse_side;
 mod offset_move;
 mod oops_command;
 mod options_profile;
+mod orbit_pivot_surfaces;
 mod overkill;
 mod parallel_display_list;
 mod pedit_multiple;
