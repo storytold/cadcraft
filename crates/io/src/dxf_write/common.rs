@@ -133,7 +133,7 @@ pub(crate) fn reset_attdef_definition_visits() {
     ATTDEF_VISITS.with(|n| n.set(0));
 }
 
-/// `AcadAnnotative` xdata marking an annotative style.
+/// `AcadAnnotative` xdata marking an annotative style or block.
 pub(super) fn annotative_xdata(w: &mut W) {
     w.s(1001, "AcadAnnotative");
     w.s(1000, "AnnotativeData");
