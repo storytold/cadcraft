@@ -8,11 +8,16 @@ type Resolved = (Ink, f32, Option<cadcraft_doc::Linetype>, f64, bool, u8, u8);
 /// How `e` is drawn, by the layer it is shown by ([`Entity::shown_layer`]). A point on the layer
 /// Defpoints is shown by layer 0, and its own layer still counts twice: frozen for the drawing it
 /// hides a point that is not a part of a block ([`Drawing::is_visible`]), and marked "do not
-/// plot" it keeps the point off a plot.
+/// plot" it keeps the point off a plot. Its locked-layer fade is its own layer's too: that is
+/// the layer that locks it.
 pub(crate) fn resolve(ctx: &Ctx, e: &Entity, plotting: bool) -> Resolved {
     let mut resolved = resolve_on(ctx, &e.common, e.shown_layer(), plotting);
-    if e.is_definition_point() && ctx.d.layer(&e.common.layer).is_some_and(|l| (ctx.depth == 0 && l.frozen) || (plotting && !l.plot)) {
-        resolved.4 = false;
+    if e.is_definition_point() {
+        let own = ctx.d.layer(&e.common.layer);
+        if own.is_some_and(|l| (ctx.depth == 0 && l.frozen) || (plotting && !l.plot)) {
+            resolved.4 = false;
+        }
+        resolved.6 = lock_fade(ctx.d, own, plotting);
     }
     resolved
 }

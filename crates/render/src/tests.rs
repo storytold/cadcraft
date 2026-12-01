@@ -1458,6 +1458,34 @@ fn layer_zero_in_a_block_on_a_locked_layer_fades() {
     assert_eq!(faded(&build(&d, &Space::Model, &on_screen(Options::default()))), vec![50]);
     assert_eq!(faded(&build(&d, &Space::Model, &Options::default())), vec![0]);
 }
+
+/// A point on the layer Defpoints is shown by layer 0 and locked by Defpoints, so it fades with
+/// Defpoints locked and not with layer 0 locked, outside a block and in one. The line on layer 0
+/// beside it fades the other way round.
+#[test]
+fn a_point_on_defpoints_fades_by_its_own_layer() {
+    let point = |x: f64| EntityKind::Point(cadcraft_doc::Point { p: Vec3::new(x, 0.0, 0.0), angle: 0.0 });
+    let on_defpoints = || Common { layer: "Defpoints".into(), ..Default::default() };
+    let mut d = Drawing::new_imperial();
+    d.ensure_layer("Defpoints");
+    d.ensure_layer("Work");
+    d.add(&Space::Model, on_defpoints(), point(1.0)).unwrap();
+    let (c, k) = line_common(Common::default());
+    d.add(&Space::Model, c, k).unwrap();
+    let mut blk = cadcraft_doc::Block::new("B");
+    blk.entities.push(block_entity(1, on_defpoints(), point(2.0)));
+    d.blocks.insert("B".into(), std::sync::Arc::new(blk));
+    d.add(&Space::Model, Common { layer: "Work".into(), ..Default::default() }, insert_of("B")).unwrap();
+    // The point, the line on layer 0 and the point in the block.
+    let fades = |locked: &str| {
+        let mut d = d.clone();
+        d.layer_mut(locked).unwrap().locked = true;
+        faded(&build(&d, &Space::Model, &on_screen(Options::default())))
+    };
+    assert_eq!(faded(&build(&d, &Space::Model, &on_screen(Options::default()))), vec![0, 0, 0]);
+    assert_eq!(fades("Defpoints"), vec![50, 0, 50]);
+    assert_eq!(fades("0"), vec![0, 50, 0]);
+}
 #[test]
 fn byblock_child_on_an_unlocked_layer_does_not_inherit_the_fade() {
     use cadcraft_doc::Transparency::{ByBlock, ByLayer, Percent};
