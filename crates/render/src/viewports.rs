@@ -237,12 +237,26 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
 /// its line or fill only when it fits whole in the room the plain contents after it leave, and
 /// one that doesn't keeps its plain line or fill and marks the list. (Unlike the first pass,
 /// which stops at the first outline that doesn't fit, a later outline that fits is still drawn.)
+/// It starts again too when an outline was cut short where the list still had room (at an
+/// outline clip's own ceiling): the line or fill would be drawn only in part, though it fits
+/// whole without its style. An ordinary fill cut there is marked and the append goes on.
 fn append_styled(dst: &mut DisplayList, src: &mut DisplayList, unit_mm: f64, clip: &Clip, limits: Limits) -> bool {
     let pens = std::mem::take(&mut src.pens);
     let truncated = src.truncated;
     let replaced = pen::apply_pens(src, &pens, unit_mm, limits.points.saturating_sub(held(dst)));
     let mark = Mark::of(dst);
-    if append_clipped(dst, src, clip, limits) {
+    // As `append_clipped`, noting whether an outline (a primitive `apply_pens` replaced) was cut.
+    let mut outlines = replaced.iter().map(|(i, _)| *i).peekable();
+    let mut outline_cut = false;
+    let fits = src.prims.iter().enumerate().all(|(i, p)| {
+        let outline = outlines.next_if_eq(&i).is_some();
+        let before = std::mem::replace(&mut dst.truncated, false);
+        let fits = clip_prim(dst, src, p, clip, limits);
+        outline_cut |= outline && dst.truncated;
+        dst.truncated |= before;
+        fits
+    });
+    if fits && !outline_cut {
         return true;
     }
     if replaced.is_empty() {
@@ -594,7 +608,7 @@ fn push_raw(dst: &mut DisplayList, p: &DPrim, kind: Kind, pts: &[Vec2], limits: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cadcraft_doc::EndStyle;
+    use cadcraft_doc::{EndStyle, JoinStyle};
 
     /// Viewport contents in paper units (1 mm a unit): polylines of the given lineweight with their
     /// plot style pens, and a point at (50, 80) after them.
@@ -668,6 +682,30 @@ mod tests {
         assert!(fits && !all.truncated && kinds(&all) == [Kind::Tris, Kind::Polyline, Kind::Point], "{:?}", kinds(&all));
         let (fits, l) = appended(&src, held(&all) - 1, usize::MAX);
         assert!(fits && l.truncated && kinds(&l) == [Kind::Polyline, Kind::Polyline, Kind::Point], "{:?}", kinds(&l));
+    }
+
+    #[test]
+    fn an_outline_cut_short_by_the_clip_ceiling_keeps_its_plain_line() {
+        // A round-joined zigzag of 200,001 points inside a clip outline: its outline has more
+        // points than an outline clip keeps (clip::MAX_OUTLINE_FILL_POINTS), though the list has
+        // room for them all. Cut there, the line would be drawn styled only in part. It is drawn
+        // plain and whole, with the point after it, and the list says its style is left out.
+        let round = Pen { join: JoinStyle::Round, ..Pen::default() };
+        let zigzag: Vec<Vec2> =
+            (0..200_001).map(|k| Vec2::new(10.0 + 80.0 * f64::from(k) / 200_000.0, if k % 2 == 0 { 40.0 } else { 60.0 })).collect();
+        let mut src = contents(&[(&zigzag, 1.0, round)]);
+        let square = clip::PolyClip::new(&[Vec2::new(0.0, 0.0), Vec2::new(100.0, 0.0), Vec2::new(100.0, 100.0), Vec2::new(0.0, 100.0)]).unwrap();
+        let mut dst = DisplayList::default();
+        assert!(append_styled(&mut dst, &mut src, 1.0, &Clip::Poly(&square), Limits::BUILD));
+        assert!(dst.truncated && kinds(&dst) == [Kind::Polyline, Kind::Point], "{:?}", kinds(&dst));
+        assert_eq!(dst.points(&dst.prims[0]).len(), zigzag.len());
+        // An outline that fits whole is drawn, and a list that had left something out before
+        // still says so.
+        let short = [Vec2::new(20.0, 30.0), Vec2::new(80.0, 30.0)];
+        let mut src = contents(&[(&short, 1.0, round)]);
+        let mut dst = DisplayList { truncated: true, ..DisplayList::default() };
+        assert!(append_styled(&mut dst, &mut src, 1.0, &Clip::Poly(&square), Limits::BUILD));
+        assert!(dst.truncated && kinds(&dst) == [Kind::Tris, Kind::Point], "{:?}", kinds(&dst));
     }
 
     #[test]
