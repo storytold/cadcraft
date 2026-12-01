@@ -1,5 +1,6 @@
 //! Layers: LAYER (programmatic sub-ids, -LAYER prompts), layer tools (LAYMCUR, LAYISO, LAYOFF, LAYFRZ…).
 
+mod matching;
 mod prompts;
 mod state_prompts;
 
@@ -27,8 +28,13 @@ pub fn specs() -> Vec<CommandSpec> {
             .alias(&["clayer"])
             .params("{name}"),
         CommandSpec::new("layer.delete", "Delete Layer", run_delete).params("{name}"),
-        CommandSpec::new("laymcur", "Make Object's Layer Current", run_laymcur).params("{handles?}"),
-        CommandSpec::new("laymch", "Layer Match", run_laymch).menu(&["Format", "Layer Tools", "Layer Match"]).params("{handles?, layer}"),
+        CommandSpec::new("laymcur", "Make Object's Layer Current", run_laymcur)
+            .params("{handles?}")
+            .interactive(|_| Ok(Box::new(SelectRun::single("laymcur", "LAYMCUR", "Select an object on the layer to be made current")))),
+        CommandSpec::new("laymch", "Layer Match", run_laymch)
+            .menu(&["Format", "Layer Tools", "Layer Match"])
+            .params("{handles?, layer}")
+            .interactive(|_| Ok(Box::new(matching::LayerMatch::default()))),
         CommandSpec::new("laycur", "Change to Current Layer", run_laycur)
             .menu(&["Format", "Layer Tools", "Change to Current Layer"])
             .params("{handles?}")
