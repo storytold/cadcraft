@@ -232,6 +232,8 @@ impl Session {
     pub fn start_dyn_grip(&mut self, handle: Handle, node: i32, part: GripPart) -> Result<()> {
         if self.running.is_some() {
             self.cancel();
+            // The cancelled routine's `*error*` handler can open a form, which then owns the input.
+            self.require_dialog_closed("grip")?;
         }
         let g = dynblock::grips(self.doc()?, handle)
             .into_iter()

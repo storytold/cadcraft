@@ -521,6 +521,8 @@ impl Session {
     pub fn start_grip_edit(&mut self, hot: &[(Handle, usize)]) -> Result<()> {
         if self.running.is_some() {
             self.cancel();
+            // The cancelled routine's `*error*` handler can open a form, which then owns the input.
+            self.require_dialog_closed("grip")?;
         }
         if hot.is_empty() {
             return Err(other("no grip"));

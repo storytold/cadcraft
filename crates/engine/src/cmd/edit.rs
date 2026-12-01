@@ -73,10 +73,15 @@ pub fn specs() -> Vec<CommandSpec> {
 /// A programmatic undo/redo (`engine.execute`, MCP, control channel, scripts) first ends a running
 /// command the way Esc does, exactly as `Session::start` does for Cmd+Z, the menu or the command
 /// line. Otherwise it would swap the drawing under the command and pop the previous command's step.
-fn end_running_command(s: &mut Session) {
+///
+/// The cancelled routine's `*error*` handler can open a DCL form, which then owns the drawing: the
+/// undo or redo does not go on behind it.
+fn end_running_command(s: &mut Session, id: &str) -> Result<()> {
     if s.running.is_some() {
         s.cancel();
+        s.require_dialog_closed(id)?;
     }
+    Ok(())
 }
 
 /// The UNDO options of the JSON form (`mode`) and the command line (keywords).
@@ -124,7 +129,7 @@ fn undo_off() -> EngineError {
 }
 
 fn run_undo(s: &mut Session, p: &Value) -> Result<Value> {
-    end_running_command(s);
+    end_running_command(s, "undo")?;
     let mode = match p.get("mode") {
         None | Some(Value::Null) => UndoMode::Count,
         Some(v) => v.as_str().and_then(undo_mode).ok_or_else(|| bad("undo", "mode: count, mark, back, begin, end, auto or control"))?,
@@ -382,7 +387,7 @@ impl Interactive for UndoM {
 
 /// Redo up to `n` undone steps.
 fn redo_steps(s: &mut Session, n: u64) -> Result<Value> {
-    end_running_command(s);
+    end_running_command(s, "redo")?;
     let mut labels = Vec::new();
     for _ in 0..n {
         match s.redo()? {

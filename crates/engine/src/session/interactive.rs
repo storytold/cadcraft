@@ -54,6 +54,8 @@ impl Session {
         self.pick_hint = None;
         if self.running.is_some() {
             self.cancel();
+            // The cancelled routine's `*error*` handler can open a form, which then owns the input.
+            self.require_dialog_closed(id)?;
         }
         self.commands_started = self.commands_started.wrapping_add(1);
         self.command_origin = if self.in_script || self.program_input { Origin::Program } else { Origin::Person };
@@ -104,6 +106,15 @@ impl Session {
         self.start_from(name, Origin::Program)
     }
 
+    /// A command start while a DCL form is open: a person's is ignored. A program has to hear that
+    /// its command did not start.
+    fn start_behind_dialog(&self, id: &str, origin: Origin) -> Result<()> {
+        match origin {
+            Origin::Person => Ok(()),
+            Origin::Program => self.require_dialog_closed(id),
+        }
+    }
+
     /// [`Session::start`] with the command's origin recorded for its whole life.
     fn start_from(&mut self, name: &str, origin: Origin) -> Result<()> {
         let name = name.trim();
@@ -123,11 +134,7 @@ impl Session {
         let id = if find_command(&dashed).is_some() { dashed } else { cmd::resolve_alias(&lower) };
         // New from a file tab cancels the dialog before it changes the active drawing.
         if self.dialog_active() && id != "new" {
-            // A person's start is ignored. A program has to hear that its command did not start.
-            return match origin {
-                Origin::Person => Ok(()),
-                Origin::Program => self.require_dialog_closed(&id),
-            };
+            return self.start_behind_dialog(&id, origin);
         }
         self.last_polar = None;
         self.pick_hint = None;
@@ -182,6 +189,11 @@ impl Session {
                     self.cancel_for_drawing_change();
                 } else {
                     self.cancel();
+                    // The cancelled routine's `*error*` handler can open a form, which then owns
+                    // the input: the command does not start behind it.
+                    if self.dialog_active() {
+                        return self.start_behind_dialog(spec.id, origin);
+                    }
                 }
             }
             self.commands_started = self.commands_started.wrapping_add(1);

@@ -3422,6 +3422,43 @@ word : dialog {
         s.start_programmatic("new").unwrap();
         assert!(!s.dialog_active());
     }
+
+    /// Cancelling a paused command runs the routine's `*error*` handler, which can open a form.
+    /// What cancelled the command must then neither start nor change the drawing behind that form.
+    #[test]
+    fn dcl_form_from_a_cancel_handler_stops_what_cancelled_the_command() {
+        type Act = fn(&mut Session, cadcraft_doc::Handle) -> crate::Result<()>;
+        let cases: [(&str, bool, Act); 5] = [
+            ("typed start", false, |s, _| s.start("circle")),
+            ("program start", true, |s, _| s.start_programmatic("circle")),
+            ("table paste", true, |s, _| s.start_paste_table("a\tb\n", None)),
+            ("undo", true, |s, _| s.execute("undo", &json!({})).map(|_| ())),
+            ("grip edit", true, |s, line| s.start_grip_edit(&[(line, 0)])),
+        ];
+        let mut wrong = Vec::new();
+        for (name, refused, act) in cases {
+            let mut s = session();
+            let dir = TempDir::new("cancel-handler");
+            let id = load_source(&mut s, &dir, "probe.dcl", &probe_source(0));
+            // An earlier step of its own, for a wrongly allowed Undo to take back.
+            s.execute("line", &json!({ "points": [[10.0, 10.0], [20.0, 10.0]] })).unwrap();
+            let line = s.doc().unwrap().model.iter().find(|entity| is_line(&entity.kind)).unwrap().handle;
+            s.cmdline(&format!(
+                r#"(progn (defun *error* (m) (new_dialog "probe" {id}) (start_dialog))
+                          (command "line" "0,0" "5,0" pause))"#
+            ))
+            .unwrap();
+            assert!(s.running.is_some() && !s.dialog_active(), "{name}: LINE waits for the user: {:?}", s.log);
+            let result = act(&mut s, line);
+            assert!(s.dialog_active(), "{name}: the handler's form is open: {:?}", s.log);
+            let told = result.as_ref().is_err_and(|e| e.to_string().contains("close the active DCL dialog"));
+            if s.running.is_some() || kind_count(&s, is_line) != 2 || told != refused || (!refused && result.is_err()) {
+                let running = s.running.as_ref().map(|r| r.id.clone());
+                wrong.push(format!("{name}: running {running:?}, lines {}, result {:?}", kind_count(&s, is_line), result.map_err(|e| e.to_string())));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
