@@ -892,6 +892,15 @@ fn lookup_generation() -> u64 {
     LOOKUP_GENERATION.load(Ordering::Acquire)
 }
 
+/// Changes whenever text may come out in other fonts than before: the outline font set changed
+/// ([`generation`]: folders, rescans), an outline font lookup can answer differently (a font
+/// registered, FONTALT or FONTFALLBACK changed), or the SHX font table did
+/// ([`crate::shx::generation`]). Callers that keep drawn text compare it to know when to draw it
+/// again.
+pub fn revision() -> [u64; 3] {
+    [generation(), lookup_generation(), crate::shx::generation()]
+}
+
 /// `f` on this thread's cache, only when lookups haven't changed since `seen` ([`lookup_generation`]
 /// before the lookup): an answer found while a font was being registered may be the old one, and
 /// is used once but not kept.
