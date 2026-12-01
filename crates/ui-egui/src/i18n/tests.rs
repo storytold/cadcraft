@@ -40,6 +40,35 @@ fn catalog_is_valid_and_preserves_placeholders_and_ellipses() {
     assert_eq!(tr("unknown", "Open"), "Open");
 }
 
+#[test]
+fn chinese_supplement_fills_only_missing_ordinary_labels() {
+    let (mut entries, _) = parse("\tExisting label\tlocal\nmenu\tExisting label\tlocal menu\n");
+    merge_ordinary_zh(&mut entries, "\tExisting label\tshared\n\tMissing label\tshared\nmenu\tIgnored label\tshared menu\n");
+    assert_eq!(entries.get(&("", "Existing label")).copied(), Some("local"));
+    assert_eq!(entries.get(&("menu", "Existing label")).copied(), Some("local menu"));
+    assert_eq!(entries.get(&("", "Missing label")).copied(), Some("shared"));
+    assert!(!entries.contains_key(&("menu", "Ignored label")));
+}
+
+#[test]
+fn installed_chinese_supplement_serves_ordinary_and_menu_lookups() {
+    const KEY: &str = "Construction Geometry";
+    let (projection, errors) = parse(include_str!("zh_shared.tsv"));
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(projection.len(), 1);
+    let translated = projection[&("", KEY)];
+    assert_ne!(translated, KEY);
+    assert_eq!(tr("zh", KEY), translated);
+    assert_eq!(tr_menu("zh", KEY), translated);
+    with_language("zh", || {
+        assert_eq!(t(KEY), translated);
+        assert_eq!(menu(KEY), translated);
+        assert_eq!(t("Construction Line"), "构造线");
+        assert_eq!(t("a future untranslated label"), "a future untranslated label");
+    });
+    assert_eq!(tr("en", KEY), KEY);
+}
+
 /// A prompt with options is translated without its own "or": the command line adds the
 /// translated " or [" before the options ("Select polyline or [Multiple]").
 #[test]
@@ -153,6 +182,7 @@ fn missing_marked_ui_literals(language: &str) -> BTreeSet<String> {
         "docking",
         "dialogs",
         "hatchdlg",
+        "arraydlg",
         "aliasdlg",
         "keys",
         "mtext_editor",
@@ -279,6 +309,7 @@ fn assert_additional_locale_aliases() {
         ("vi", &["vi", "vi-VN", "vi_VN.UTF-8", "VI-vn", " vi-VN "]),
         ("el", &["el", "el-GR", "el_GR.UTF-8", "EL-cy"]),
         ("ka", &["ka", "ka-GE", "ka_GE.UTF-8", "KA-ge", " ka-GE "]),
+        ("ta", &["ta", "ta-IN", "ta_IN.UTF-8", "TA-in", " ta-LK ", "ta-SG", "ta_MY.UTF-8"]),
         ("zh", &["zh", "zh-CN"]),
     ] {
         for tag in tags {
@@ -291,7 +322,8 @@ fn assert_unrecognized_locale_tags() {
     // Look-alike codes, three-letter codes and endonyms pick nothing: `se` is Northern Sami.
     let look_alikes = ["ua", "ukulele", "nl-NL", "", "garbage", "💙", "ptolemy", "cz", "csharp", "csomething", "italic"];
     let others = ["kr", "korean", "kotlin", "se", "swe", "svenska", "hun", "magyar", "tur", "türkçe", "elvish", "kat", "geo", "kab", "kartuli"];
-    for tag in look_alikes.into_iter().chain(others) {
+    let tamil = ["tam", "tamil", "தமிழ்"];
+    for tag in look_alikes.into_iter().chain(others).chain(tamil) {
         assert_eq!(locale_language(tag), None, "{tag}");
     }
 }
@@ -402,6 +434,7 @@ fn the_wcs_pill_draws_its_arrow_instead_of_a_glyph_a_font_may_lack() {
     // #1541: "WCS ⌄" showed a box where the UI font had no "⌄"; the chevron is now drawn as
     // lines, so no catalog and no language paints the glyph.
     let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
     let mut app = CadApp::new(Session::new(), Services::default());
     for language in &LANGUAGES {
         assert!(!language.source.contains('\u{2304}'), "{}.tsv still has the \u{2304} glyph", language.code);
@@ -455,6 +488,7 @@ fn render(app: &mut CadApp, ctx: &egui::Context) -> String {
 #[test]
 fn the_command_line_says_or_before_keywords_as_the_prompt_does() {
     let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
     for lang in ["en", "de"] {
         let mut app = CadApp::new(Session::new(), Services::default());
         app.run("ui.language", json!({ "lang": lang })).unwrap();
@@ -483,6 +517,7 @@ fn live_switch_translates_the_shell_without_mutating_drawing_or_automation() {
     app.ui.in_window_menu = true;
     app.session.state_mut().unwrap().title = "Open".into();
     let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
     app.logic(&ctx);
     assert!(render(&mut app, &ctx).contains("Properties"));
     let commands = crate::control::all_commands(&app);
@@ -545,6 +580,7 @@ fn dialogs_render_in_every_language_and_keep_their_source_ids() {
             app.ui.interface_language = Preference::parse(language.code).unwrap();
             app.ui.dialog = Some(dialog.into());
             let ctx = egui::Context::default();
+            crate::framework::install_headless(&ctx);
             app.logic(&ctx);
             let text = render(&mut app, &ctx);
             assert!(text.contains(tr(app.language(), heading)), "{}: {dialog}: {text}", language.code);
@@ -560,11 +596,12 @@ fn dialogs_render_in_every_language_and_keep_their_source_ids() {
 #[test]
 fn interface_fonts_cover_every_letter_in_each_catalog() {
     for language in translated() {
-        let extra_font = ["ko", "zh", "ar", "vi", "ka"].contains(&language.code);
+        let extra_font = ["ko", "zh", "ar", "vi", "ka", "ta"].contains(&language.code);
         if extra_font && !crate::theme::can_show(language.code) {
             continue;
         }
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         if extra_font {
             crate::theme::install_fonts(&ctx, language.code);
         }
@@ -635,6 +672,7 @@ fn korean_ui_fonts_cover_the_language_picker_in_both_families() {
     // The picker shows 한국어 in an English interface only when the CJK fonts loaded in every
     // language cover Hangul; the Korean interface itself always does, with a fallback font.
     let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
     let english = crate::theme::cjk_covers_hangul();
     assert_eq!(with_language("en", || Preference::Korean.name()), if english { "한국어" } else { "Korean" });
     assert_eq!(with_language("ko", || Preference::Korean.name()), "한국어");
@@ -679,6 +717,7 @@ fn production_font_chain_covers_latin_and_shortcut_symbols() {
     // `default_fonts` and `monochrome_emoji_fonts` in production, so web and native builds
     // always start with bounded Latin and monochrome icon faces instead of an empty family.
     let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
     crate::theme::install_fonts(&ctx, "en");
     let mut output = ctx.run_ui(Default::default(), |_| {});
     output.textures_delta.clear();
@@ -711,6 +750,36 @@ fn bosnian_counts_take_one_few_other() {
     assert_eq!(forms, [2, 0, 1, 1, 2, 2, 2, 2, 0, 1, 2, 2]);
     assert_eq!(Preference::parse("bs"), Some(Preference::Bosnian));
     assert_eq!(Preference::Bosnian.native_name(), "Bosanski");
+}
+
+/// Tamil counts take the English forms (one, other). Tamil shows only with a font that has its
+/// letters, an installed Tamil font or the craft-fonts Tamil face, and only the Tamil interface
+/// loads one, so the picker writes தமிழ் there and Tamil in every other. Without a font the
+/// interface stays English and choosing Tamil says why.
+#[test]
+fn tamil_takes_two_forms_and_needs_a_tamil_font() {
+    assert_eq!(Preference::parse("ta"), Some(Preference::Tamil));
+    assert_eq!(Preference::Tamil.native_name(), "தமிழ்");
+    let ta = LANGUAGES.iter().find(|l| l.code == "ta").unwrap();
+    assert_eq!(ta.plural_forms, 2);
+    with_language("ta", || {
+        assert_eq!(count(1, "{n} commit", "{n} commits"), "1 கமிட்");
+        assert_eq!(count(5, "{n} commit", "{n} commits"), "5 கமிட்கள்");
+        assert_eq!(t("Layers"), "அடுக்குகள்");
+    });
+    assert_eq!(with_language("en", || Preference::Tamil.name()), "Tamil");
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let r = app.run("ui.language", json!({"lang": "ta"})).unwrap();
+    let shown = crate::theme::can_show("ta");
+    assert_eq!(r["interfaceLanguage"], "ta");
+    assert_eq!(r["shown"], if shown { "ta" } else { "en" });
+    assert_eq!(app.ui.interface_language, Preference::Tamil);
+    if shown {
+        assert_eq!(with_language("ta", || Preference::Tamil.name()), "தமிழ்");
+    } else {
+        assert!(app.status.as_ref().is_some_and(|(s, _)| s.contains("No Tamil font")));
+        assert_eq!(with_language("ta", || Preference::Tamil.name()), "Tamil");
+    }
 }
 
 /// Vietnamese has one form for every count, and shows only with an interface font that has its

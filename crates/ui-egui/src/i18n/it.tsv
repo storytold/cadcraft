@@ -562,6 +562,7 @@ menu	Modify	Edita
 	New Drawing...	Nuovo disegno...
 	New Layer	Nuovo layer
 	New Layout	Nuovo layout
+	New Layout from Area...	Nuovo layout da area...
 	New VP Freeze	Congela nelle nuove FV
 	New Viewports...	Nuove finestre...
 	New from Template...	Nuovo da modello...
@@ -924,6 +925,7 @@ menu	Modify	Edita
 	Specify first constraint point	Specificare il primo punto del vincolo
 	Specify first corner	Specificare il primo angolo
 	Specify first corner point	Specificare il primo angolo
+	Specify first corner of the model area to show in the layout, or press ENTER for the whole drawing	Specificare il primo angolo dell'area del modello da mostrare nel layout, o premere INVIO per l'intero disegno
 	Specify first destination point	Specificare il primo punto di destinazione
 	Specify first end point of circle's diameter	Specificare il primo estremo del diametro del cerchio
 	Specify first endpoint of edge	Specificare il primo estremo del lato
@@ -1367,6 +1369,12 @@ menu	Modify	Edita
 	Check for Updates…	Verifica aggiornamenti…
 	CADCraft is up to date.	CADCraft è aggiornato.
 	Could not check for updates.	Impossibile verificare gli aggiornamenti.
+	Edit Reference	Modifica riferimento
+	Saving writes {file}	Il salvataggio scrive {file}
+	{n} in the working set	{n} nel gruppo di lavoro
+	Remove from Working Set	Rimuovi dal gruppo di lavoro
+	Save Changes	Salva modifiche
+	Discard Changes	Annulla modifiche
 	Add a drawing file as a block library	Aggiungi un file di disegno come libreria di blocchi
 	Add a folder of drawings or a drawing file to use its blocks.	Aggiungi una cartella di disegni o un file di disegno per usarne i blocchi.
 	Block Libraries	Librerie di blocchi
@@ -1481,6 +1489,12 @@ menu	Modify	Edita
 	Fallback fonts (names separated by commas) are searched for characters a text's own font lacks.	Nei font di riserva (nomi separati da virgole) si cercano i caratteri che mancano nel font del testo.
 	The automatic save file location is on Open and Save.	Il percorso dei file di salvataggio automatico si trova in Apri e salva.
 	Unknown setting	Impostazione sconosciuta
+	Check for updates when CADCraft starts	Controlla gli aggiornamenti all'avvio di CADCraft
+	Turned off, CADCraft never offers an update on its own; Help ▸ Check for Updates… still looks.	Se disattivato, CADCraft non propone mai un aggiornamento da solo; Aiuto ▸ Verifica aggiornamenti… continua a controllare.
 
 # ArtCraft feature naming
 	Additional Tools	Strumenti aggiuntivi
+	Edit Attributes	Modifica attributi
+	Block name:	Nome blocco:
+	Tag: {tag}	Etichetta: {tag}
+	Values typed at the command line work too	Anche i valori digitati nella riga di comando vengono accettati

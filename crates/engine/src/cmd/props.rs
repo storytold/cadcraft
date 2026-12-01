@@ -7,6 +7,7 @@ mod dash_units;
 mod matchprop;
 mod rename;
 mod set;
+pub(crate) mod xdata;
 
 pub use matchprop::MatchProps;
 use set::run_set;
@@ -24,10 +25,11 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("properties", "Properties", run_get).menu(&["Modify", "Properties"]).alias(&["pr", "props", "ch"]).params("{handles?} → properties of the selection").noundo(),
         CommandSpec::new("properties.set", "Set Properties", run_set).params(
             "{handles?, layer?, color?, linetype?, lineweight?, ltscale?, thickness?, transparency?: \"ByLayer\" | \"ByBlock\" | 0..90, visible?, annotative?, \
-             <geometry fields: radius, center, start, end, text, height, rotation…>, text: style?, justify?, oblique?, positionX/Y/Z?, alignmentX/Y?, \
+             <geometry fields: radius, center, start, end, text, height, rotation…>, text: style?, justify?, oblique?, backwards?, upsideDown?, positionX/Y/Z?, alignmentX/Y?, \
              mtext: style?, justify?, lineSpacing?, lineSpacingDistance?, lineSpacingStyle?: atLeast | exactly, positionX/Y/Z?, \
              dimension: dimStyle?, textOverride?, textRotation?, textPositionX/Y?, prefix?, suffix?, altPrefix?, altSuffix?, dimScale?, precision?, \
-             <dimension style variables (field or DIM* name, e.g. textHeight / DIMTXT) set as overrides of each dimension>, clearOverrides?, clear?: [variable]} \
+             <dimension style variables (field or DIM* name, e.g. textHeight / DIMTXT) set as overrides of each dimension>, clearOverrides?, clear?: [variable], \
+             xdata?: {\"APP\": [[code, value], …] | null} (replaces or removes that application's extended data; codes 1000–1071, points as [1010, [x, y, z]])} \
              → {changed, locked, message?, ignored: keys no selected object took} (the keys are those of `properties.describe` rows): objects on locked layers \
              (and, during REFEDIT, outside the working set) are left out, and `message` says how many",
         ),
@@ -124,6 +126,9 @@ pub(super) fn entity_props(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity) 
     {
         o.insert("annotative".into(), json!(cadcraft_doc::is_annotative(e)));
         o.insert("annotativeScales".into(), json!(e.common.anno_scales.iter().map(|s| s.name.clone()).collect::<Vec<_>>()));
+    }
+    if let (Some(x), Some(o)) = (xdata::xdata_json(&e.common.xdata), v.as_object_mut()) {
+        o.insert("xdata".into(), x);
     }
     let geo = serde_json::to_value(&e.kind).unwrap_or(Value::Null);
     if let (Some(o), Some(g)) = (v.as_object_mut(), geo.as_object()) {
@@ -449,7 +454,7 @@ fn run_style(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.doc_mut()?;
     // As it was (none for a new style), so dimensions are redrawn only when it changes.
     let before = d.text_style(&name).cloned();
-    let idx = match d.text_styles.iter().position(|t| t.name.eq_ignore_ascii_case(&name)) {
+    let idx = match d.text_styles.position_by_name(&name) {
         Some(i) => i,
         None => {
             d.text_styles.push(cadcraft_doc::TextStyle { name: name.clone(), ..Default::default() });
@@ -554,8 +559,9 @@ fn run_style_rename(s: &mut Session, p: &Value) -> Result<Value> {
     if d.text_style(&to).is_some() && !to.eq_ignore_ascii_case(&from) {
         return Err(bad("style.rename", format!("a text style `{to}` already exists")));
     }
-    let st = d.text_styles.iter_mut().find(|t| t.name.eq_ignore_ascii_case(&from)).ok_or_else(|| bad("style.rename", "no such style"))?;
+    let st = d.text_styles.by_name_mut(&from).ok_or_else(|| bad("style.rename", "no such style"))?;
     st.name = to.clone();
+    cadcraft_doc::foreign::Foreign::rename_shared(&mut d.foreign, &["STYLE"], &from, &to);
     // References follow the new name.
     let fix = |n: &mut String| {
         if n.eq_ignore_ascii_case(&from) {
@@ -642,7 +648,7 @@ fn run_dimstyle(s: &mut Session, p: &Value) -> Result<Value> {
     // As it was (none for a new style), so dimensions are redrawn only when it changes.
     let before = d.dim_style(&name).cloned();
     let base = d.dim_style(&d.header.str("DIMSTYLE", "Standard")).cloned().unwrap_or_default();
-    let idx = match d.dim_styles.iter().position(|t| t.name.eq_ignore_ascii_case(&name)) {
+    let idx = match d.dim_styles.position_by_name(&name) {
         Some(i) => i,
         None => {
             d.dim_styles.push(cadcraft_doc::DimStyle { name: name.clone(), ..base });
@@ -792,8 +798,9 @@ fn run_dimstyle_rename(s: &mut Session, p: &Value) -> Result<Value> {
     if d.dim_style(&to).is_some() && !to.eq_ignore_ascii_case(&from) {
         return Err(bad("dimstyle.rename", format!("a dimension style `{to}` already exists")));
     }
-    let st = d.dim_styles.iter_mut().find(|t| t.name.eq_ignore_ascii_case(&from)).ok_or_else(|| bad("dimstyle.rename", "no such dimension style"))?;
+    let st = d.dim_styles.by_name_mut(&from).ok_or_else(|| bad("dimstyle.rename", "no such dimension style"))?;
     st.name = to.clone();
+    cadcraft_doc::foreign::Foreign::rename_shared(&mut d.foreign, &["DIMSTYLE"], &from, &to);
     if d.header.str("DIMSTYLE", "Standard").eq_ignore_ascii_case(&from) {
         d.header.set_str("DIMSTYLE", &to);
     }
@@ -1015,8 +1022,9 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
             if d.linetype(&to).is_some() && !to.eq_ignore_ascii_case(&from) {
                 return Err(bad("rename", format!("a linetype `{to}` already exists")));
             }
-            let st = d.linetypes.iter_mut().find(|t| t.name.eq_ignore_ascii_case(&from)).ok_or_else(|| bad("rename", "no such linetype"))?;
+            let st = d.linetypes.by_name_mut(&from).ok_or_else(|| bad("rename", "no such linetype"))?;
             st.name = to.clone();
+            cadcraft_doc::foreign::Foreign::rename_shared(&mut d.foreign, &["LTYPE"], &from, &to);
             // References follow the new name.
             let fix = |n: &mut String| {
                 if n.eq_ignore_ascii_case(&from) {
@@ -1044,6 +1052,7 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                 }
             }
+            d.rename_proxy_linetype(&from, &to);
         }
         _ => return Err(bad("rename", "unsupported table")),
     }
