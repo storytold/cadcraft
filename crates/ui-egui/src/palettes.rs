@@ -793,6 +793,39 @@ fn segment_halves(right: f32, top: f32, all_width: f32, my_width: f32) -> (Rect,
     (all, my)
 }
 
+/// The selected handles by object type.
+type SelectedTypes = std::sync::Arc<Vec<(&'static str, Vec<cadcraft_engine::doc::Handle>)>>;
+
+/// The objects in `sel` by type, in first-seen order, worked out again only when the drawing, its
+/// revision or the selection changes: with thousands of objects selected, looking each of them up
+/// every frame is slow.
+fn selected_types(ui: &egui::Ui, app: &CadApp, sel: &[cadcraft_engine::doc::Handle]) -> Option<SelectedTypes> {
+    use std::hash::{Hash, Hasher};
+    let st = app.session.state().ok()?;
+    let mut hasher = std::hash::DefaultHasher::new();
+    (st.uid, st.revision, sel).hash(&mut hasher);
+    let key = hasher.finish();
+    let id = egui::Id::unique("properties-selected-types");
+    if let Some((k, types)) = ui.data(|m| m.get_temp::<(u64, SelectedTypes)>(id))
+        && k == key
+    {
+        return Some(types);
+    }
+    let mut types: Vec<(&'static str, Vec<cadcraft_engine::doc::Handle>)> = Vec::new();
+    for h in sel {
+        if let Some(e) = st.doc.entity(*h) {
+            let n = e.kind.type_name();
+            match types.iter_mut().find(|(t, _)| *t == n) {
+                Some((_, hs)) => hs.push(*h),
+                None => types.push((n, vec![*h])),
+            }
+        }
+    }
+    let types = SelectedTypes::new(types);
+    ui.data_mut(|m| m.insert_temp(id, (key, types.clone())));
+    Some(types)
+}
+
 /// The Properties header: All/My, the selection-type filter and the PICKADD / Select Objects /
 /// Quick Select buttons.
 fn properties_header(app: &mut CadApp, ui: &mut egui::Ui) {
@@ -809,18 +842,7 @@ fn properties_header(app: &mut CadApp, ui: &mut egui::Ui) {
     ui.interact(my, ui.scope_id().with("prop_my"), Sense::hover()).on_hover_text(crate::tl!("My properties: not available yet"));
     let sel = app.session.selection();
     let pickadd = app.session.settings.pickadd;
-    let Ok(d) = app.session.doc() else { return };
-    // Selected handles by type, in first-seen order.
-    let mut types: Vec<(&'static str, Vec<String>)> = Vec::new();
-    for h in &sel {
-        if let Some(e) = d.entity(*h) {
-            let n = e.kind.type_name();
-            match types.iter_mut().find(|(t, _)| *t == n) {
-                Some((_, hs)) => hs.push(h.hex()),
-                None => types.push((n, vec![h.hex()])),
-            }
-        }
-    }
+    let Some(types) = selected_types(ui, app, &sel) else { return };
     let count: usize = types.iter().map(|(_, hs)| hs.len()).sum();
     let header = match (count, types.as_slice()) {
         (0, _) => crate::tl!("No selection").to_string(),
@@ -838,9 +860,10 @@ fn properties_header(app: &mut CadApp, ui: &mut egui::Ui) {
         if count > 0 {
             // Narrow the selection to one object type.
             egui::Popup::from_toggle_button_response(&resp).width(w - 10.0).close_behavior(egui::PopupCloseBehavior::CloseOnClick).show(|ui| {
-                for (ty, hs) in &types {
+                for (ty, hs) in types.iter() {
                     if ui.button(format!("{} ({})", crate::i18n::t(ty), hs.len())).clicked() {
-                        run = Some(("select", json!({ "handles": hs })));
+                        let handles: Vec<String> = hs.iter().map(|h| h.hex()).collect();
+                        run = Some(("select", json!({ "handles": handles })));
                     }
                 }
             });
@@ -2030,6 +2053,38 @@ mod tests {
         h.state_mut().run("select", json!({ "handles": [handles[0].clone()] })).unwrap();
         h.run_steps(3);
         assert!(h.query_all_by_value("4.0000").count() > 0, "one circle alone shows its radius");
+    }
+
+    /// The header's object types are kept from frame to frame, and worked out again when the
+    /// drawing or the selection changes (#1073).
+    #[test]
+    fn the_selected_object_types_are_worked_out_once_per_selection() {
+        let mut app = CadApp::new(Session::default(), Services::default());
+        let mut circle = |r: f64| app.run("circle", json!({ "center": [0, 0], "radius": r })).unwrap()["handle"].as_str().unwrap().to_string();
+        let circles = [circle(2.0), circle(5.0)];
+        app.run("line", json!({ "points": [[0, 0], [9, 0]] })).unwrap();
+        app.run("selectall", json!({})).unwrap();
+        let sel = app.session.selection();
+        let line = sel.iter().map(|h| h.hex()).find(|h| !circles.contains(h)).unwrap();
+        let ctx = egui::Context::default();
+        let frame = |app: &CadApp, sel: &[cadcraft_engine::doc::Handle]| {
+            let mut types = None;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| types = selected_types(ui, app, sel));
+            output.textures_delta.clear();
+            types.expect("a drawing is open")
+        };
+        let of = |types: &SelectedTypes, ty: &str| -> Vec<String> {
+            types.iter().filter(|(t, _)| *t == ty).flat_map(|(_, hs)| hs.iter().map(|h| h.hex())).collect()
+        };
+        let first = frame(&app, &sel);
+        assert_eq!((of(&first, "Circle"), of(&first, "Line")), (circles.to_vec(), vec![line.clone()]));
+        assert!(std::sync::Arc::ptr_eq(&first, &frame(&app, &sel)), "nothing changed, so nothing is looked up again");
+        let fewer: Vec<_> = sel.iter().copied().filter(|h| h.hex() != circles[0]).collect();
+        let other = frame(&app, &fewer);
+        assert_eq!((of(&other, "Circle"), of(&other, "Line")), (vec![circles[1].clone()], vec![line.clone()]), "another selection");
+        app.run("erase", json!({ "handles": [line] })).unwrap();
+        let edited = frame(&app, &fewer);
+        assert_eq!((of(&edited, "Circle"), of(&edited, "Line")), (vec![circles[1].clone()], Vec::new()), "the same selection after an edit");
     }
 
     /// The painted texts with their top edge, in paint order.
