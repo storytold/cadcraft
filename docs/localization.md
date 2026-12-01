@@ -1,7 +1,7 @@
 # Interface languages
 
 Choose **Edit → Interface Language** and select **Auto (system language)**, **English**,
-**Українська**, **Português (Brasil)**, **Deutsch**, **Español**, **Čeština** (Czech), **Русский**, **Français**, **简体中文**, **Italiano**, **한국어** (Korean), **Svenska** (Swedish), **العربية** (Arabic), **Magyar** (Hungarian), **Türkçe** (Turkish), **Ελληνικά** (Greek), **Bosanski** (Bosnian), **ქართული** (Georgian), **Tiếng Việt** (Vietnamese), or **தமிழ்** (Tamil).
+**Українська**, **Português (Brasil)**, **Deutsch**, **Español**, **Čeština** (Czech), **Русский**, **Français**, **简体中文**, **Italiano**, **한국어** (Korean), **Svenska** (Swedish), **العربية** (Arabic), **עברית** (Hebrew), **Magyar** (Hungarian), **Türkçe** (Turkish), **Ελληνικά** (Greek), **Bosanski** (Bosnian), **ქართული** (Georgian), **Tiếng Việt** (Vietnamese), or **தமிழ்** (Tamil).
 The interface updates without restarting, including the native macOS menus.
 The choice is saved with the other interface preferences (`cadcraft.prefs`, beside the theme):
 eframe storage on the desktop, browser local storage on the web. Installations without a saved
@@ -11,7 +11,7 @@ Auto uses the first supported language in the operating system's preferred local
 browser's `navigator.languages` on the web. BCP 47 and POSIX tags select their primary language:
 `uk-UA` → `uk`, `de_AT.UTF-8` → `de`, `es-MX` → `es`, `pt_BR.UTF-8` → `pt-BR`,
 `cs-CZ` and `cs_CZ.UTF-8` → `cs`, `it-IT` and `it_CH.UTF-8` → `it`, `ko-KR` and `ko_KR.UTF-8` → `ko`,
-`sv-SE`, `sv-FI` and `sv_SE.UTF-8` → `sv`, `hu-HU` and `hu_HU.UTF-8` → `hu`, `tr-TR` and `tr_TR.UTF-8` → `tr`, `ka-GE` and `ka_GE.UTF-8` → `ka`, `ta-IN`, `ta-LK` and `ta_IN.UTF-8` → `ta`. Unsupported languages fall back to English.
+`sv-SE`, `sv-FI` and `sv_SE.UTF-8` → `sv`, `he-IL` and `iw-IL` → `he`, `hu-HU` and `hu_HU.UTF-8` → `hu`, `tr-TR` and `tr_TR.UTF-8` → `tr`, `ka-GE` and `ka_GE.UTF-8` → `ka`, `ta-IN`, `ta-LK` and `ta_IN.UTF-8` → `ta`. Unsupported languages fall back to English.
 Set `CADCRAFT_LOCALE=cs-CZ` to override the desktop's locale for a launch.
 An explicit saved language choice takes precedence over that override.
 
@@ -22,7 +22,7 @@ Automation can select the language through the existing control channel:
 ```
 
 The `ui.set` method also accepts `{"interfaceLanguage":"cs"}`. Supported values are `auto`,
-`en`, `uk`, `pt-BR`, `de`, `es`, `cs`, `ru`, `fr`, `zh`, `it`, `ko`, `sv`, `ar`, `hu`, `tr`, `bs`, `el`, `ka`, `vi`, and `ta`; invalid values are rejected without changing the current
+`en`, `uk`, `pt-BR`, `de`, `es`, `cs`, `ru`, `fr`, `zh`, `it`, `ko`, `sv`, `ar`, `he`, `hu`, `tr`, `bs`, `el`, `ka`, `vi`, and `ta`; invalid values are rejected without changing the current
 selection. Resetting palettes keeps the language choice.
 
 ## Translation coverage
@@ -169,6 +169,14 @@ embedded ones. egui shapes the text with HarfRust, so vowel signs take their pla
 consonant. Only the Tamil interface loads a Tamil font, so the picker shows **தமிழ்** there and
 **Tamil** in every other language. Without a Tamil font the saved `ta` choice is kept, the
 interface stays in English, and the language command reports that a Tamil font is needed.
+
+## Hebrew (`he`) interface
+
+Hebrew has **1,887 rows**: **1,881** ordinary labels, **4** contextual `menu` headings (**מידות / מידה** for Dimension, **שינוי / עריכה** for Modify, plus **ציור** for Draw and **תצוגה** for View), and **2** integer-count `@plural` templates using CLDR 3-form Hebrew pluralization (`one|two|other`). It accepts `he`, `he-*`, and legacy `iw` / `iw-*` locale tags. Commands use Hebrew action/construct nouns, instructions use gender-neutral impersonal forms, and command IDs, clickable keywords, technology/product names, and user data stay unchanged. CADCraft keeps its existing left-to-right shell layout (matching Arabic `ar`), while `egui` shapes inline bidirectional Hebrew/numeral/Latin text.
+
+The translations are original, clean-room, AI-assisted work written from the plain meaning of CADCraft's English strings; no other product's localization was consulted. **1,444** rows come from [storytold/craft-i18n#42](https://github.com/storytold/craft-i18n/pull/42) (`locales/he/common.tsv` and `locales/he/cadcraft.tsv`, revision `fdff86e3`, by @hrb9 with additional CADCraft rows by @nocturney with ChatGPT), and **443** additional CADCraft rows were written by @hrb9. Terminology and the running app were reviewed by @hrb9 (a native Hebrew speaker); independent line-by-line proofreading by a second native speaker remains pending.
+
+egui's bundled faces have no Hebrew letters. Desktop builds search for an installed Hebrew font whose first matching face covers `"עברית"` and every Hebrew letter in `he.tsv` (macOS `SFHebrew.ttf`, `ArialHB.ttc`, `Raanana.ttc`, `Arial.ttf`; Windows `segoeui.ttf`, `tahoma.ttf`, `arial.ttf`, `david.ttf`; Linux/BSD Noto Sans Hebrew, DejaVu Sans, FreeSans), or load a `Hebr` face from the optional `CRAFT_FONTS_DIR` build input when embedded. That validated face loads in every interface language so the language picker shows **עברית**; without a usable Hebrew font, the saved `he` choice is kept, the interface stays in English, the picker shows **Hebrew**, and the language command reports that a Hebrew font is needed.
 
 ## Adding translations
 
