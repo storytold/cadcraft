@@ -1431,11 +1431,20 @@ mod case_lookup_tests {
         let find = |path: std::path::PathBuf| confine(roots.as_ref(), || resolve_name_ignoring_case(&path));
 
         assert!(find(inside.join("tool.lsp")).is_some(), "found inside the read root");
-        assert!(find(outside.join("tool.lsp")).is_none(), "a folder outside the roots is not listed");
+        assert!(find(outside.join("tool.lsp")).is_none(), "nothing is found outside the roots");
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink(outside.join("Tool.lsp"), inside.join("Away.lsp")).unwrap();
+            // A link's target is read from the link's own folder, so these hold even where the
+            // temporary folder's path is relative.
+            std::os::unix::fs::symlink("../outside/Tool.lsp", inside.join("Away.lsp")).unwrap();
+            assert!(inside.join("Away.lsp").is_file(), "the link has a target");
             assert!(find(inside.join("away.lsp")).is_none(), "a link that leaves the roots");
+            // This link may be read, since it leads back inside: only the check on the folder
+            // itself keeps the fallback from listing that folder and finding it.
+            std::os::unix::fs::symlink("../in/Tool.lsp", outside.join("Back.lsp")).unwrap();
+            let back = confine(roots.as_ref(), || crate::file_access::check_read(outside.join("Back.lsp")));
+            assert_eq!(back, Ok(()));
+            assert!(find(outside.join("back.lsp")).is_none(), "a folder outside the roots is not listed");
         }
         // Without roots nothing is confined.
         assert!(resolve_name_ignoring_case(&outside.join("tool.lsp")).is_some());

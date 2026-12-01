@@ -1258,7 +1258,8 @@ fn load_finds_a_linked_support_file_named_in_another_case() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("kept")).unwrap();
     std::fs::write(dir.join("kept/real.lsp"), "(setq linked-loaded 1)").unwrap();
-    std::os::unix::fs::symlink(dir.join("kept/real.lsp"), dir.join("Linked.lsp")).unwrap();
+    // The target is read from the link's own folder, so it holds even where `dir` is relative.
+    std::os::unix::fs::symlink("kept/real.lsp", dir.join("Linked.lsp")).unwrap();
 
     let mut s = session();
     s.set_lisp_support_dir(Some(dir.clone()));
