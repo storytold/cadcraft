@@ -114,6 +114,7 @@ mod mleader_text_edit;
 mod mline;
 mod mocoro;
 mod modify_curves;
+mod move_copy_deferred_base;
 mod mtext_columns;
 mod mtext_options;
 mod mtext_ortho;
