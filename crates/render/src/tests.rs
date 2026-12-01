@@ -186,6 +186,8 @@ fn text_produces_strokes() {
             style: "Standard".into(),
             halign: Default::default(),
             valign: Default::default(),
+            backwards: false,
+            upside_down: false,
         }),
     )
     .unwrap();
@@ -201,6 +203,18 @@ fn drawn_and_extents(
     width_factor: f64,
     span: f64,
 ) -> (cadcraft_geom::Bounds2, cadcraft_geom::Bounds2) {
+    mirrored_drawn_and_extents(halign, value, height, width_factor, span, (false, false))
+}
+
+/// [`drawn_and_extents`] for a text with its generation flags (backwards, upside down) set.
+fn mirrored_drawn_and_extents(
+    halign: cadcraft_doc::HAlign,
+    value: &str,
+    height: f64,
+    width_factor: f64,
+    span: f64,
+    (backwards, upside_down): (bool, bool),
+) -> (cadcraft_geom::Bounds2, cadcraft_geom::Bounds2) {
     let mut d = Drawing::new_imperial();
     let text = cadcraft_doc::Text {
         insert: Vec3::ZERO,
@@ -213,6 +227,8 @@ fn drawn_and_extents(
         style: "Standard".into(),
         halign,
         valign: Default::default(),
+        backwards,
+        upside_down,
     };
     d.add(&Space::Model, Common::default(), EntityKind::Text(text)).unwrap();
     let l = build(&d, &Space::Model, &Options::default());
@@ -239,6 +255,28 @@ fn fit_text_extents_hold_the_drawn_text_when_the_span_is_too_short_to_fit() {
     }
     // The short span is the case the fitted factor falls back in: the text is wider than its span.
     assert!(drawn_and_extents(cadcraft_doc::HAlign::Fit, "AB", 1.0, 1.0, 1e-7).0.width() > 1e-7 * 1000.0);
+}
+
+/// Backwards and upside-down text over two points is mirrored about its first point, along the
+/// line through both. The drawing's extents are mirrored the same way: they are the plain text's
+/// extents reflected, as what is drawn is the plain text reflected.
+#[test]
+fn mirrored_aligned_and_fit_text_extents_follow_the_drawn_text() {
+    use cadcraft_doc::HAlign::{Aligned, Fit};
+    use cadcraft_geom::{Bounds2, Vec2};
+    let near = |a: Bounds2, b: Bounds2| a.min.dist(b.min) < 1e-9 && a.max.dist(b.max) < 1e-9;
+    for halign in [Aligned, Fit] {
+        // The first point is the origin and the second is at +x.
+        let (plain_drawn, plain_extents) = drawn_and_extents(halign, "AB", 1.0, 1.0, 10.0);
+        assert!(plain_drawn.min.x > -1e-9 && plain_drawn.max.y > 0.5, "{halign:?}: drawn {plain_drawn:?}");
+        for flags in [(true, false), (false, true), (true, true)] {
+            let (mx, my) = (if flags.0 { -1.0 } else { 1.0 }, if flags.1 { -1.0 } else { 1.0 });
+            let reflect = |b: Bounds2| Bounds2::from_points([b.min, b.max].map(|p| Vec2::new(p.x * mx, p.y * my)));
+            let (drawn, extents) = mirrored_drawn_and_extents(halign, "AB", 1.0, 1.0, 10.0, flags);
+            assert!(near(drawn, reflect(plain_drawn)), "{halign:?} {flags:?}: drawn {drawn:?}, plain {plain_drawn:?}");
+            assert!(near(extents, reflect(plain_extents)), "{halign:?} {flags:?}: extents {extents:?}, plain {plain_extents:?}");
+        }
+    }
 }
 
 /// The extents estimate a line's width where the fonts measure it, so near the fonts' cutoffs
@@ -464,6 +502,8 @@ fn text_doc(style_font: &str, value: &str) -> Drawing {
             style: "TT".into(),
             halign: Default::default(),
             valign: Default::default(),
+            backwards: false,
+            upside_down: false,
         }),
     )
     .unwrap();
@@ -588,13 +628,25 @@ fn backwards_and_upside_down_mirror_text() {
     let mut d = text_doc("CADCraft Stroke", "ABC");
     let normal = build(&d, &Space::Model, &Options::default()).bounds;
     assert!(normal.min.x >= -1e-9 && normal.min.y >= -1e-9);
+    // The text's own flags (DXF 71) mirror it, as AutoCAD's do; its style's are what new text
+    // starts with and don't change it.
+    let set = |d: &mut Drawing, backwards: bool, upside_down: bool| {
+        let h = d.model.iter().next().map(|e| e.handle).unwrap();
+        d.modify_entity(h, |e| {
+            if let EntityKind::Text(t) = &mut e.kind {
+                t.backwards = backwards;
+                t.upside_down = upside_down;
+            }
+        })
+        .unwrap();
+    };
     d.text_styles.iter_mut().for_each(|s| s.backwards = true);
+    let styled = build(&d, &Space::Model, &Options::default()).bounds;
+    assert!((styled.min.x - normal.min.x).abs() < 1e-9, "the style's flag doesn't mirror existing text");
+    set(&mut d, true, false);
     let back = build(&d, &Space::Model, &Options::default()).bounds;
     assert!(back.max.x <= 1e-9 && (back.width() - normal.width()).abs() < 1e-9, "mirrored to the left");
-    d.text_styles.iter_mut().for_each(|s| {
-        s.backwards = false;
-        s.upside_down = true;
-    });
+    set(&mut d, false, true);
     let up = build(&d, &Space::Model, &Options::default()).bounds;
     assert!(up.max.y <= 1e-9 && up.min.y < -0.9, "mirrored below the baseline");
 }
@@ -1056,6 +1108,8 @@ fn attrib(tag: &str) -> cadcraft_doc::Attrib {
             style: "Standard".into(),
             halign: Default::default(),
             valign: Default::default(),
+            backwards: false,
+            upside_down: false,
         },
         invisible: false,
         constant: false,

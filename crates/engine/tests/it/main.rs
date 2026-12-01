@@ -192,6 +192,7 @@ mod table_formulas;
 mod table_styles;
 mod temp_tracking;
 mod text_commands;
+mod text_generation_flags;
 mod text_left_justify;
 mod tolerance;
 mod transparent;
