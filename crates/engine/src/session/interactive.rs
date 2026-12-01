@@ -98,7 +98,8 @@ impl Session {
     }
 
     /// Start a command as a program does: an AutoLISP `(command …)` cannot answer a dialog, so
-    /// none opens for what it starts, even after the routine ends.
+    /// none opens for what it starts, even after the routine ends. While a DCL form is open,
+    /// every command but New is refused with an error.
     pub fn start_programmatic(&mut self, name: &str) -> Result<()> {
         self.start_from(name, Origin::Program)
     }
@@ -122,7 +123,11 @@ impl Session {
         let id = if find_command(&dashed).is_some() { dashed } else { cmd::resolve_alias(&lower) };
         // New from a file tab cancels the dialog before it changes the active drawing.
         if self.dialog_active() && id != "new" {
-            return Ok(());
+            // A person's start is ignored. A program has to hear that its command did not start.
+            return match origin {
+                Origin::Person => Ok(()),
+                Origin::Program => self.require_dialog_closed(&id),
+            };
         }
         self.last_polar = None;
         self.pick_hint = None;

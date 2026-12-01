@@ -3405,6 +3405,23 @@ word : dialog {
         s.script("LINE 0,0 10,0\n").unwrap();
         assert_eq!(kind_count(&s, is_line), 1, "a script runs after the form closes");
     }
+
+    /// A program must learn that its command did not start. A typed start stays ignored, and New
+    /// still closes the form.
+    #[test]
+    fn dcl_program_command_start_is_refused_while_a_form_is_open() {
+        let mut s = session();
+        let dir = TempDir::new("program-start");
+        let id = load_source(&mut s, &dir, "probe.dcl", &probe_source(0));
+        let code = format!("(progn (new_dialog \"probe\" {id}) (setq st (start_dialog)))");
+        start_interactive(&mut s, &code);
+        let error = s.start_programmatic("line").unwrap_err().to_string();
+        assert!(error.contains("close the active DCL dialog"), "{error}");
+        s.start("line").unwrap();
+        assert!(s.running.is_none() && s.dialog_active());
+        s.start_programmatic("new").unwrap();
+        assert!(!s.dialog_active());
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
