@@ -58,6 +58,9 @@ struct W {
     /// Persistent reactors of source geometry: the associative hatches and DIMASSOC objects
     /// that follow it (groups `{ACAD_REACTORS 330 …}`).
     reactors: HashMap<Handle, Vec<String>>,
+    /// Extension dictionaries of annotative objects (their annotation scale contexts, see
+    /// [`crate::dxf_anno`]), by object; a dimension's DIMASSOC dictionary is written by its own.
+    xdicts: HashMap<Handle, String>,
 }
 
 /// Where the writer's own records (tables, objects, dictionaries) start numbering: above every
@@ -186,6 +189,7 @@ pub fn entity_sub_record(d: &Drawing, e: &Entity, index: usize) -> Option<(Strin
         ucss: HashMap::new(),
         vport_ucs: Vec::new(),
         reactors: HashMap::new(),
+        xdicts: HashMap::new(),
     };
     let cx = Ctx { target: Version::R2018, legacy_columns: true, ..Ctx::default() };
     match i.attribs.get(index) {
@@ -316,6 +320,7 @@ pub fn entity_groups(d: &Drawing, e: &Entity) -> (String, Vec<Tag>) {
         ucss: HashMap::new(),
         vport_ucs: Vec::new(),
         reactors: HashMap::new(),
+        xdicts: HashMap::new(),
     };
     let cx = Ctx { target: Version::R2018, legacy_columns: true, ..Ctx::default() };
     let paper = d.space_of(e.handle).is_some_and(|s| !matches!(s, cadcraft_doc::Space::Model));
