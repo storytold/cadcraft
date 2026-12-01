@@ -11,8 +11,9 @@ use crate::pen::MITER_LIMIT;
 /// is cut again at the crossing and each part is paired on its own. A pair of edges bounds one
 /// trapezoid over all the slabs in a row it pairs in, so the output grows with how often the
 /// pairing changes (at vertices and crossings) rather than with slabs × edges (#3636). Robust for
-/// any input; capped for hostile inputs: past `MAX_FILL_EDGES` edges nothing is filled, and once
-/// the triangles pass `MAX_FILL_POINTS` points the slabs above are left out.
+/// any input, with hostile inputs bounded in output and in work: past `MAX_FILL_EDGES` edges
+/// nothing is filled, and once the triangles pass `MAX_FILL_POINTS` points, or the passes over
+/// the slabs would visit more than `MAX_FILL_VISITS` edges, the slabs above are left out.
 /// `triangulate_evenodd_whole` says when that happened.
 pub fn triangulate_evenodd(loops: &[Vec<Vec2>]) -> Vec<Vec2> {
     triangulate_evenodd_within(loops, MAX_FILL_POINTS).0
@@ -32,13 +33,21 @@ const MAX_FILL_EDGES: usize = 200_000;
 /// trapezoids still open: the slab that passes it is the last one filled.
 const MAX_FILL_POINTS: usize = 6_000_000;
 
+/// Edges the passes over a region's slabs may visit (hostile inputs). Each pass, over a slab or a
+/// part of one cut at crossings, builds and sorts the edges across it; carried trapezoids add no
+/// points, so the point cap does not bound these passes. A little over what the 501-point star
+/// needs (52,957,630 visits), the most of the fills measured for #3636; past it a region stops
+/// within seconds rather than visiting slabs × edges (thin rectangles staggered in height).
+const MAX_FILL_VISITS: usize = 1 << 26;
+
 /// [`triangulate_evenodd_whole`] with the triangles stopping once they pass `max` points.
 fn triangulate_evenodd_within(loops: &[Vec<Vec2>], max: usize) -> (Vec<Vec2>, bool) {
-    fill_slabs(loops, max, MAX_CROSSING_CUTS)
+    fill_slabs(loops, max, MAX_CROSSING_CUTS, MAX_FILL_VISITS)
 }
 
-/// [`triangulate_evenodd_within`] cutting slabs at no more than `cuts` crossings in all.
-fn fill_slabs(loops: &[Vec<Vec2>], max: usize, cuts: usize) -> (Vec<Vec2>, bool) {
+/// [`triangulate_evenodd_within`] cutting slabs at no more than `cuts` crossings in all, and
+/// stopping before a pass that would take the edges visited past `visits`.
+fn fill_slabs(loops: &[Vec<Vec2>], max: usize, cuts: usize, visits: usize) -> (Vec<Vec2>, bool) {
     let mut edges: Vec<(Vec2, Vec2)> = Vec::new();
     for l in loops {
         let n = l.len();
@@ -70,6 +79,9 @@ fn fill_slabs(loops: &[Vec<Vec2>], max: usize, cuts: usize) -> (Vec<Vec2>, bool)
     // Slabs created by cutting at crossings, over the whole region; past this the remaining
     // crossings are left unsplit rather than letting a hostile input run away.
     let mut cuts_left = cuts;
+    // Edges visited by the passes so far. A window's retain goes over the edges of the pass before
+    // it, counted there, and over each edge once more as it comes in.
+    let mut visited = 0usize;
     let mut pending: Vec<(f64, f64)> = Vec::new();
     for w in ys.windows(2) {
         let (Some(&y0), Some(&y1)) = (w.first(), w.get(1)) else { continue };
@@ -86,6 +98,13 @@ fn fill_slabs(loops: &[Vec<Vec2>], max: usize, cuts: usize) -> (Vec<Vec2>, bool)
         pending.clear();
         pending.push((y0, y1));
         while let Some((ya, yb)) = pending.pop() {
+            // Past the work bound the slabs from this one up are left out, as past the cap. It is
+            // counted before a pass, whether the pass cuts the slab at crossings or pairs it.
+            visited = visited.saturating_add(active.len());
+            if visited > visits {
+                runs.finish(&mut out, &edges);
+                return (out, false);
+            }
             let ymid = (ya + yb) / 2.0;
             let mut xs: Vec<Cross> = active.iter().filter_map(|&i| edges.get(i).map(|e| (x_at(e, ymid), x_at(e, ya), x_at(e, yb), i))).collect();
             xs.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -834,7 +853,7 @@ pub(crate) mod tests {
     #[test]
     fn crossings_left_unsplit_are_filled_slab_by_slab() {
         for loops in [vec![star(21)], vec![star(121)], vec![lattice(16)]] {
-            let (tris, whole) = fill_slabs(&loops, usize::MAX, 0);
+            let (tris, whole) = fill_slabs(&loops, usize::MAX, 0, usize::MAX);
             let want = unsplit_slabs(&loops);
             assert!(whole && tris.len() <= want.len(), "{} of {}", tris.len(), want.len());
             let (lo, hi) = (-1000.0, 1024.0);
@@ -844,6 +863,71 @@ pub(crate) mod tests {
                 assert!(differ(&have, &cover) < 1e-6 && (h2 - w2).abs() < 1e-6, "at y = {y}");
             }
         }
+    }
+
+    /// `n` thin tall rectangles staggered in height, side by side: each keeps its pair of edges from
+    /// slab to slab, so the fill is 6 points a rectangle, but there are 2n - 1 slabs and every pass
+    /// over one visits every rectangle across it, 2n² edges in all.
+    fn staggered(n: usize) -> Vec<Vec<Vec2>> {
+        (0..n)
+            .map(|i| {
+                let (x, y) = (3.0 * i as f64, i as f64 * 1e-6);
+                vec![Vec2::new(x, y), Vec2::new(x + 1.0, y), Vec2::new(x + 1.0, y + 1.0), Vec2::new(x, y + 1.0)]
+            })
+            .collect()
+    }
+
+    /// Past its work bound a fill stops before the pass that would take it past, its open
+    /// trapezoids ended there, and says so, as past the point cap: it covers what the whole fill
+    /// does below that height and nothing above. A bound the fill's passes fit in leaves nothing
+    /// out. Carried trapezoids add no points, so only this bound stops the passes over staggered
+    /// rectangles (#3636).
+    #[test]
+    fn filling_stops_past_its_work_bound_and_says_so() {
+        let n = 200;
+        let loops = staggered(n);
+        let needed = 2 * n * n;
+        let (all, whole) = fill_slabs(&loops, usize::MAX, MAX_CROSSING_CUTS, needed);
+        assert!(whole && all.len() == 6 * n, "{} points", all.len());
+        assert_eq!(fill_slabs(&loops, usize::MAX, MAX_CROSSING_CUTS, usize::MAX), (all.clone(), true));
+        let top = |tris: &[Vec2]| tris.iter().map(|p| p.y).fold(f64::MIN, f64::max);
+        // One visit short: the last slab, across the last rectangle's top, is left out.
+        let (cut, whole) = fill_slabs(&loops, usize::MAX, MAX_CROSSING_CUTS, needed - 1);
+        assert!(!whole && cut.len() == all.len() && top(&cut) < top(&all), "{} points up to {}", cut.len(), top(&cut));
+        let (cut, whole) = fill_slabs(&loops, usize::MAX, MAX_CROSSING_CUTS, needed / 2);
+        let top = top(&cut);
+        assert!(!whole && top < 1.0, "up to {top}");
+        for k in 0..37 {
+            let y = top * (k as f64 + 0.6180) / 37.0;
+            assert!(differ(&line_cover(&cut, y, 1e-9).0, &line_cover(&all, y, 1e-9).0) < 1e-9, "at y = {y}");
+        }
+        assert!(line_cover(&cut, 0.5, 1e-9).0.is_empty());
+    }
+
+    /// Passes that only cut a slab at its crossings count towards the work bound too: a bowtie's
+    /// one slab is passed over three times (to find the crossing, then once for each part), 12
+    /// edge visits; with 11 its upper half is left out.
+    #[test]
+    fn crossing_cut_passes_count_towards_the_work_bound() {
+        let loops = [vec![Vec2::new(0.0, 0.0), Vec2::new(2.0, 2.0), Vec2::new(2.0, 0.0), Vec2::new(0.0, 2.0)]];
+        let (all, whole) = fill_slabs(&loops, usize::MAX, MAX_CROSSING_CUTS, 12);
+        assert!(whole && (area(&all) - 2.0).abs() < 1e-12, "{}", area(&all));
+        let (cut, whole) = fill_slabs(&loops, usize::MAX, MAX_CROSSING_CUTS, 11);
+        let top = cut.iter().map(|p| p.y).fold(f64::MIN, f64::max);
+        assert!(!whole && (area(&cut) - 1.0).abs() < 1e-12 && top <= 1.0, "{} up to {top}", area(&cut));
+    }
+
+    /// Staggered rectangles as in the review of #3733 (6,000 of them, enough to pass the work bound)
+    /// stop and say so under the bound the filler runs with, rather than visiting every edge of
+    /// every slab.
+    #[test]
+    fn staggered_rectangles_stop_at_the_work_bound() {
+        let n = 6_000;
+        assert!(2 * n * n > MAX_FILL_VISITS);
+        let (tris, whole) = triangulate_evenodd_whole(&staggered(n));
+        // Stopped below the last rectangle's top, 1 + (n - 1) / 1,000,000.
+        let top = tris.iter().map(|p| p.y).fold(f64::MIN, f64::max);
+        assert!(!whole && top < 1.0 + (n - 1) as f64 * 1e-6, "{} points up to {top}", tris.len());
     }
 
     /// A pair of edges bounding the region over many slabs is one trapezoid: a rectangle beside a
