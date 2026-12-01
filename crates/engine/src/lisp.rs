@@ -498,7 +498,8 @@ impl Session {
                     return;
                 }
                 Outcome::Wait(Need::Get(req)) => {
-                    if let Some(v) = run.inputs.pop_front() {
+                    let (req, given) = self.lisp_supplied(&mut run.inputs, req);
+                    if let Some(v) = given {
                         run.machine.resume(v);
                         self.lisp.run = Some(run);
                         continue;
@@ -514,6 +515,25 @@ impl Session {
                 }
             }
         }
+    }
+
+    /// The value a `get…` call takes from the inputs given up front, `None` when they ran out, and
+    /// the request as it then stands. `getangle` and `getorient` read each input as the prompt
+    /// would ([`input::GetRequest::supplied`]): one the prompt refuses is echoed with the reason
+    /// and the next one is taken, and the first of two points makes the request ask for the
+    /// second. The other calls take the input as their value.
+    fn lisp_supplied(&mut self, inputs: &mut std::collections::VecDeque<Value>, mut req: input::GetRequest) -> (input::GetRequest, Option<Value>) {
+        if !req.reads_supplied() {
+            return (req, inputs.pop_front());
+        }
+        while let Some(v) = inputs.pop_front() {
+            match req.supplied(self, &v) {
+                input::Answer::Value(v) => return (req, Some(v)),
+                input::Answer::Again(msg) => self.echo(msg),
+                input::Answer::Second(p) => req = input::with_first(&req, p),
+            }
+        }
+        (req, None)
     }
 
     /// Move printed text to the command history: complete lines, and with `all` the rest too.

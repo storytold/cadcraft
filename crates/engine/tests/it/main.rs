@@ -101,6 +101,7 @@ mod leader_command;
 mod leader_text_scale;
 mod lisp_corpus;
 mod lisp_findfile;
+mod lisp_getangle_inputs;
 mod lisp_undo_in_routine;
 mod malformed_handles;
 mod matchprop;

@@ -27,7 +27,10 @@ CADCraft runs AutoLISP routines (`.lsp` files). What is here and what is not yet
   `appload {path} | {name, text | data}` run to the end and return `{value, output, error?}`.
   `appload` also returns `commands`, the `c:` commands the file defined, and a JSON call never
   opens a file dialog. `inputs` answer `get…` calls in order (numbers, strings, `[x, y]` points);
-  a call with none left gets nil.
+  a call with none left gets nil. `getangle` and `getorient` read an input as the same answer at
+  their prompt and return radians: `45` is 45 typed (in AUNITS), `"0.5r"` and `"50g"` carry their
+  unit, a point is a point picked, `null` is Enter. An input they refuse is reported in `output`
+  and the next one is taken.
 
 ### At startup
 
