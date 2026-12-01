@@ -2467,14 +2467,21 @@ box : dialog {
 
     impl CwdSlide {
         fn new(bytes: &[u8]) -> Self {
-            let name = format!(
-                "cadcraft-image-{}-{}.sld",
-                std::process::id(),
-                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-            );
-            let path = std::env::current_dir().unwrap().join(name);
-            std::fs::write(&path, bytes).unwrap();
-            CwdSlide(path)
+            // The slide lookup needs a file in the working folder. `create_new` never opens a file
+            // that is already there, so only a file made here is removed.
+            let folder = std::env::current_dir().unwrap();
+            loop {
+                let path = folder.join(scratch("image").file_name().unwrap()).with_extension("sld");
+                match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                    Ok(mut file) => {
+                        let slide = CwdSlide(path);
+                        std::io::Write::write_all(&mut file, bytes).unwrap();
+                        return slide;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(error) => panic!("{}: {error}", path.display()),
+                }
+            }
         }
 
         fn file_name(&self) -> String {
