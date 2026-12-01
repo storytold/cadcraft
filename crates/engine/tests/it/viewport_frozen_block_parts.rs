@@ -795,6 +795,8 @@ fn block_drawers() -> BlockDrawers {
         style: "Standard".into(),
         halign: HAlign::Left,
         valign: VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
     };
     let attribute = Attrib {
         tag: "TAG".into(),
@@ -1224,6 +1226,8 @@ fn a_constant_attribute_value_counts_where_the_viewport_draws_it() {
         style: "Standard".into(),
         halign: HAlign::Left,
         valign: VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
     };
     let constant = Attrib {
         tag: "TAG".into(),

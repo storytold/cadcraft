@@ -240,6 +240,20 @@ impl CanvasState {
         self.job.is_some()
     }
 
+    /// Snapshot of the cached GPU mesh keys and vertex origins across the drawing, active
+    /// layout viewport, and selection highlight layers.
+    #[doc(hidden)]
+    pub fn gpu_mesh_state(&self) -> GpuMeshState {
+        GpuMeshState {
+            drawing_key: self.mesh_key,
+            drawing_origin: self.mesh_origin,
+            viewport_key: self.vp.mesh_key,
+            viewport_origin: self.vp.mesh_origin,
+            highlight_key: self.hl_key,
+            highlight_origin: self.hl_origin,
+        }
+    }
+
     /// Put a finished background build in place, with its GPU vertex data when it has some.
     fn install(&mut self, key: ListKey, window: Option<Bounds2>, built: rebuild::Built) {
         self.list_gen = self.list_gen.wrapping_add(1);
@@ -257,6 +271,19 @@ impl CanvasState {
         self.window = window;
         self.build_ms = built.build_ms;
     }
+}
+
+/// Snapshot of the cached GPU mesh keys and vertex origins across the drawing, active layout
+/// viewport, and selection highlight layers.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GpuMeshState {
+    pub drawing_key: Option<u64>,
+    pub drawing_origin: Vec2,
+    pub viewport_key: Option<u64>,
+    pub viewport_origin: Vec2,
+    pub highlight_key: Option<u64>,
+    pub highlight_origin: Vec2,
 }
 
 /// Tab cycling through the candidate snaps under the cursor: where it started and which
@@ -300,7 +327,11 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>, ac
         }
         return Some((inside, on_menu));
     }
+    if p.mods.shift != app.session.shift_down || p.mods.ctrl != app.session.ctrl_down {
+        ui.ctx().request_repaint();
+    }
     app.session.ctrl_down = p.mods.ctrl;
+    app.session.shift_down = p.mods.shift;
     ui.input(|i| {
         for event in &i.raw.events {
             if let egui::Event::MouseWheel { unit, .. } = event {
