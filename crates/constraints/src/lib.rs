@@ -206,8 +206,7 @@ pub fn next_id(d: &Drawing) -> u32 {
 /// Interpret a constraint against the model's current parameters, appending its auxiliary
 /// unknowns (contact parameters) to the model, settled with the geometry held still.
 pub(crate) fn interpret(c: &Constraint, model: &mut Model, target: f64) -> Result<Built, String> {
-    let x = model.x0.clone();
-    let mut b = Built::new(c, model, &x, target)?;
+    let mut b = Built::new(c, model, &model.x0, target)?;
     if b.aux_init.is_empty() {
         return Ok(b);
     }
@@ -527,22 +526,26 @@ pub fn solve(d: &mut Drawing, opts: &SolveOptions) -> Result<SolveReport, SolveE
 /// Largest residual of each constraint at the current geometry (`None` when it cannot be
 /// interpreted).
 pub fn residuals(d: &Drawing) -> Vec<(u32, Option<f64>)> {
-    let mut e = env(d);
+    residuals_with_model(d, residual_model(d)).collect()
+}
+
+fn residual_model(d: &Drawing) -> Model {
     let handles: Vec<Handle> = d.constraints.iter().flat_map(|c| c.refs.iter().map(|r| r.handle)).collect();
-    let mut model = Model::build(d, &handles);
-    d.constraints
-        .iter()
-        .take(MAX_CONSTRAINTS)
-        .map(|c| {
-            let target = if c.kind.is_dimensional() { constraint_value(&mut e, c).ok() } else { Some(0.0) };
-            let r = target.and_then(|t| interpret(c, &mut model, t).ok()).map(|b| {
-                let mut out = Vec::new();
-                b.eval(&model, &model.x0, &mut out);
-                lm::max_abs(&out)
-            });
-            (c.id, r)
-        })
-        .collect()
+    Model::build(d, &handles)
+}
+
+fn residuals_with_model(d: &Drawing, mut model: Model) -> impl Iterator<Item = (u32, Option<f64>)> + '_ {
+    let mut e = env(d);
+    let mut out = Vec::new();
+    d.constraints.iter().take(MAX_CONSTRAINTS).map(move |c| {
+        let target = if c.kind.is_dimensional() { constraint_value(&mut e, c).ok() } else { Some(0.0) };
+        let r = target.and_then(|t| interpret(c, &mut model, t).ok()).map(|b| {
+            out.clear();
+            b.eval(&model, &model.x0, &mut out);
+            lm::max_abs(&out)
+        });
+        (c.id, r)
+    })
 }
 
 /// Put back what each Fix locks where `before` had it, and report whether anything moved.
@@ -683,9 +686,9 @@ pub fn moved_anchors(d: &Drawing, before: &Drawing) -> Vec<(u32, Vec2)> {
 
 /// True when every interpretable constraint holds at the current geometry.
 pub fn all_satisfied(d: &Drawing) -> bool {
-    let handles: Vec<Handle> = d.constraints.iter().flat_map(|c| c.refs.iter().map(|r| r.handle)).collect();
-    let tol = scale_tol(&Model::build(d, &handles).x0) * 10.0;
-    residuals(d).iter().all(|(_, r)| r.is_none_or(|v| v <= tol))
+    let model = residual_model(d);
+    let tol = scale_tol(&model.x0) * 10.0;
+    residuals_with_model(d, model).all(|(_, r)| r.is_none_or(|v| v <= tol))
 }
 
 /// Check that a constraint's references make sense for its type.
