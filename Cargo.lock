@@ -866,6 +866,7 @@ dependencies = [
  "craft-image-codecs",
  "craft-pdf",
  "craft-svg",
+ "craft-xml",
  "image",
  "kurbo",
  "lyon_tessellation",
