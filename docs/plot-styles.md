@@ -8,7 +8,7 @@ EXPORTPDF and anything that plots through them). It also applies it to a layout 
 
 | Kind | Picks the style by | Styles |
 |---|---|---|
-| Colour-dependent (`.ctb`) | the object's index colour (a true colour uses its nearest index colour) | exactly 255, `Color_1` … `Color_255` |
+| Colour-dependent (`.ctb`) | the object's index colour (a true colour uses its nearest index colour, but the style's `color` does not replace it) | exactly 255, `Color_1` … `Color_255` |
 | Named (`.stb`) | the object's **PlotStyle** property | `Normal` first, then any names |
 
 A style can set these:
@@ -23,6 +23,12 @@ A style can set these:
 | `end`, `join`, `fill` | line end, line join and area fill style | `object` |
 
 Colour 7 prints black.
+
+An object with a true colour, its own or its layer's, is not given the `color` of a
+colour-dependent table's style: that colour is for index colours. So through a table that
+prints every colour black a true colour still prints in its own colour, and true white stays
+white and still hides what is under it. The other fields of the nearest index colour's style
+(`grayscale`, `screening`, linetype, lineweight, end, join, fill) apply to it.
 
 ### Line ends, joins and fill patterns
 

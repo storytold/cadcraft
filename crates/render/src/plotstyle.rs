@@ -2,7 +2,8 @@
 //!
 //! Plots (PDF) and layouts shown with "Display plot styles" (screen, PNG and SVG) draw each
 //! object with the plot style that applies to it. In a colour-dependent table that is the style
-//! of the object's index colour; a true colour uses the style of its nearest index colour. In a
+//! of the object's index colour; a true colour uses the style of its nearest index colour,
+//! except that the style's colour does not replace it. In a
 //! named table it is the object's PlotStyle property: a style name, `ByLayer` (the layer's
 //! style; layer 0 inside a block takes the reference's layer) or `ByBlock` (the block
 //! reference's); names the table lacks print as `Normal`. The
@@ -92,6 +93,11 @@ impl Styler {
         };
         if s.keeps_color() {
             return (ink, lw);
+        }
+        // A true colour is not replaced by the colour of a colour-dependent table's style: those
+        // colours are answers for index colours.
+        if ink.aci == 0 && !self.is_named() {
+            return (Ink { rgb: s.shade(ink.rgb), ..ink }, lw);
         }
         // Colour 7 is black on the paper the style prints on.
         let base = if ink.aci7 { Rgb(0, 0, 0) } else { ink.rgb };
