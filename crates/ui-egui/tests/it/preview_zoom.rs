@@ -44,7 +44,7 @@ fn zooming_in_draws_the_part_in_view_at_the_screens_resolution() {
     app.run("line", json!({ "points": [[0, 0], [100, 60]] })).unwrap();
     app.run("mview", json!({ "layout": "Layout1" })).unwrap();
     app.run("layout.set", json!({ "name": "Layout1" })).unwrap();
-    let mut h = Harness::builder().with_size(vec2(1280.0, 900.0)).build_ui_state(
+    let mut h = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(vec2(1280.0, 900.0)).build_ui_state(
         |ui, app: &mut CadApp| {
             app.logic(&ui.ctx().clone());
             app.ui(ui);
