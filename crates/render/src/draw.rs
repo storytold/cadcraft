@@ -386,7 +386,7 @@ fn draw_dimension(
     // A dimension inside a block whose own block leads back to that block (it is the block, or
     // they lie on a loop of references, dimensions and multileaders) is drawn from its definition
     // points, as one whose block is missing is (see `loops`, #1923).
-    if let Some(blk) = dm.block.as_ref().and_then(|n| ctx.d.block(n))
+    if let Some(blk) = ctx.d.dimension_picture(dm)
         && ctx.depth < cadcraft_doc::MAX_BLOCK_DEPTH
         && !ctx.block.is_some_and(|outer| b.leads_back(ctx.d, outer, blk))
     {

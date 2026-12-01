@@ -151,7 +151,7 @@ fn outline_in(d: &Drawing, e: &Entity, view: &ViewportBounds<'_>, b: Bounds2) ->
     if view.frozen().is_empty() {
         return b;
     }
-    let Some(blk) = dm.block.as_ref().and_then(|n| d.block(n)) else { return b };
+    let Some(blk) = d.dimension_picture(dm) else { return b };
     let at = dm.insertion_point.xy();
     let shown = |part: &Entity| part.common.visible && d.layer(&part.common.layer).is_none_or(|l| !l.frozen && l.on);
     let mut out = b;
@@ -260,7 +260,7 @@ fn in_text(d: &Drawing, e: &Entity, view: &ViewportBounds<'_>, p: Vec2) -> bool 
     match &e.kind {
         // A dimension with a block (as AutoCAD saves them) is drawn from that block: its text is
         // the text there, not the text the dimension's own geometry would place.
-        EntityKind::Dimension(dm) => match dm.block.as_ref().and_then(|n| d.block(n)) {
+        EntityKind::Dimension(dm) => match d.dimension_picture(dm) {
             // The block draws translated by the insertion point (group 12): test there (#2634).
             Some(blk) => {
                 let p = p - dm.insertion_point.xy();

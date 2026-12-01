@@ -50,6 +50,7 @@ mod dim_radial_outside;
 mod dim_style_menu;
 mod dim_text_frame;
 mod dim_vars;
+mod dimension_block_at_creation;
 mod dimstyle_cli;
 mod dimtedit_prompts;
 mod drafting_spacing;

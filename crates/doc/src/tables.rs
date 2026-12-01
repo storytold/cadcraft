@@ -736,6 +736,12 @@ pub struct Block {
     /// the file changed since this drawing loaded it (session state; not saved).
     #[serde(skip)]
     pub xref_stamp: Option<(u64, std::time::SystemTime)>,
+    /// A dimension's block made in this session from the dimension's definition points (session
+    /// state; not saved). The dimension that names it is still drawn, picked and snapped to from
+    /// its definition points, and the block is written again from them when the drawing is saved,
+    /// unlike a block read from a file, which is the dimension's picture as read.
+    #[serde(skip)]
+    pub generated: bool,
 }
 
 /// The load state of an external reference.
@@ -784,6 +790,7 @@ impl Block {
             scale_uniformly: false,
             array: None,
             xref_stamp: None,
+            generated: false,
         }
     }
 }

@@ -421,6 +421,12 @@ impl Drawing {
     pub fn block(&self, name: &str) -> Option<&std::sync::Arc<Block>> {
         self.blocks.by_name(name)
     }
+    /// The block a dimension is drawn from in place of its definition points: the block it names,
+    /// when the drawing has it and it holds the picture the dimension was read with. A block made
+    /// in this session ([`Block::generated`]) follows the definition points, so it is not one.
+    pub fn dimension_picture(&self, dm: &Dimension) -> Option<&std::sync::Arc<Block>> {
+        dm.block.as_ref().and_then(|n| self.block(n)).filter(|b| !b.generated)
+    }
     /// The first layout named `name`, without case.
     pub fn layout(&self, name: &str) -> Option<&Layout> {
         self.layouts.by_name(name)

@@ -1,0 +1,365 @@
+//! A dimension names its anonymous `*D` block, and the drawing has that block with the
+//! dimension's graphics, from the command that made it on (#2421): through edits, copies, erase,
+//! undo and a save, which neither renames the block nor writes a second one. An associated
+//! dimension's measurement follows its object at once.
+
+use std::collections::HashSet;
+
+use cadcraft_engine::Session;
+use cadcraft_engine::doc::{Common, Dimension, Drawing, EntityKind, Handle};
+use serde_json::{Value, json};
+
+/// The handle a command result names.
+fn handle(r: &Value) -> String {
+    r["handle"].as_str().unwrap().to_string()
+}
+
+/// A horizontal linear dimension from (0, 0) to (`to`, 0).
+fn linear(s: &mut Session, to: f64) -> String {
+    handle(&s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [to, 0], "at": [to / 2.0, 3] })).unwrap())
+}
+
+/// A circle of radius 5 at (`x`, 0).
+fn circle(s: &mut Session, x: f64) -> String {
+    handle(&s.execute("circle", &json!({ "center": [x, 0], "radius": 5 })).unwrap())
+}
+
+/// A line from `a` to `b`.
+fn line(s: &mut Session, a: [f64; 2], b: [f64; 2]) -> String {
+    s.execute("line", &json!({ "points": [a, b] })).unwrap()["handles"][0].as_str().unwrap().to_string()
+}
+
+/// One dimension of each kind: linear, aligned, radius, diameter and angular.
+fn one_of_each(s: &mut Session) -> Vec<String> {
+    let mut out = vec![linear(s, 12.5)];
+    out.push(handle(&s.execute("dimaligned", &json!({ "p1": [0, 10], "p2": [8, 16], "at": [2, 15] })).unwrap()));
+    let c = circle(s, 30.0);
+    out.push(handle(&s.execute("dimradius", &json!({ "handle": c })).unwrap()));
+    let c = circle(s, 60.0);
+    out.push(handle(&s.execute("dimdiameter", &json!({ "handle": c, "at": [57, 0] })).unwrap()));
+    out.push(handle(&s.execute("dimangular", &json!({ "vertex": [0, 30], "p1": [10, 30], "p2": [0, 40], "at": [3, 33] })).unwrap()));
+    out
+}
+
+/// The dimension `h` as the `entities` query reports it.
+fn reported(s: &mut Session, h: &str) -> Value {
+    let all = s.execute("entities", &json!({ "type": "Dimension" })).unwrap();
+    all["entities"].as_array().unwrap().iter().find(|e| e["handle"] == h).unwrap_or_else(|| panic!("no dimension {h}"))["geometry"].clone()
+}
+
+/// The block name the `entities` query reports for the dimension `h`.
+fn reported_block(s: &mut Session, h: &str) -> Option<String> {
+    reported(s, h)["block"].as_str().map(str::to_string)
+}
+
+/// The measurement the `entities` query reports for the dimension `h`.
+fn reported_measurement(s: &mut Session, h: &str) -> f64 {
+    reported(s, h)["measurement"].as_f64().unwrap()
+}
+
+/// The dimension `h` of drawing `d`, with its layer.
+fn dimension(d: &Drawing, h: &str) -> (Dimension, String) {
+    let e = d.entity(Handle::parse_hex(h).unwrap()).unwrap_or_else(|| panic!("no entity {h}"));
+    match &e.kind {
+        EntityKind::Dimension(dm) => (dm.clone(), e.common.layer.clone()),
+        k => panic!("not a dimension: {k:?}"),
+    }
+}
+
+/// The names of the drawing's `*D` blocks.
+fn dim_blocks(d: &Drawing) -> Vec<String> {
+    d.blocks.keys().filter(|k| k.starts_with("*D")).cloned().collect()
+}
+
+/// The contents of the block `name`, without the handles.
+fn contents(d: &Drawing, name: &str) -> Vec<(Common, EntityKind)> {
+    let b = d.block(name).unwrap_or_else(|| panic!("no block {name}"));
+    b.entities.iter().map(|e| (e.common.clone(), e.kind.clone())).collect()
+}
+
+/// The texts of the block `name`.
+fn texts(d: &Drawing, name: &str) -> Vec<String> {
+    contents(d, name)
+        .into_iter()
+        .filter_map(|(_, k)| match k {
+            EntityKind::MText(t) => Some(t.contents),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The block the dimension `h` reports: it exists, holds lines and a text, each object under a
+/// handle of its own, and is what the file writer makes for the dimension as it is now.
+fn current_block(s: &mut Session, h: &str) -> String {
+    let name = reported_block(s, h).unwrap_or_else(|| panic!("dimension {h} reports no block"));
+    assert!(name.starts_with("*D"), "{name}");
+    let d = s.doc().unwrap();
+    let (dm, layer) = dimension(d, h);
+    assert_eq!(dm.block.as_deref(), Some(name.as_str()));
+    let held = contents(d, &name);
+    assert!(held.iter().any(|(_, k)| matches!(k, EntityKind::Line(_))), "{name} has no line");
+    assert!(held.iter().any(|(_, k)| matches!(k, EntityKind::MText(_))), "{name} has no text");
+    let written: Vec<(Common, EntityKind)> =
+        cadcraft_engine::render::dim_block_entities(d, &dm, &layer).into_iter().map(|e| (e.common, e.kind)).collect();
+    assert_eq!(held, written, "{name} is not the dimension's graphics");
+    let handles: HashSet<Handle> = d.block(&name).unwrap().entities.iter().map(|e| e.handle).collect();
+    assert_eq!(handles.len(), held.len(), "{name}: handles repeat");
+    assert!(handles.iter().all(|x| x.0 != 0 && d.entity(*x).is_none()), "{name}: a handle is missing or taken");
+    name
+}
+
+/// Each dimension of `hs` names a block of its own that is current, and the drawing has no other
+/// `*D` block. Returns the names in the order of `hs`.
+fn one_block_each(s: &mut Session, hs: &[String]) -> Vec<String> {
+    let names: Vec<String> = hs.iter().map(|h| current_block(s, h)).collect();
+    let distinct: HashSet<&String> = names.iter().collect();
+    assert_eq!(distinct.len(), hs.len(), "dimensions share a block: {names:?}");
+    let mut all = dim_blocks(s.doc().unwrap());
+    let mut mine = names.clone();
+    all.sort();
+    mine.sort();
+    assert_eq!(all, mine, "a block without a dimension");
+    names
+}
+
+/// Every kind of dimension reports its block straight after the command that made it, the block
+/// holds its graphics, and no two dimensions share one.
+#[test]
+fn a_new_dimension_names_its_block() {
+    let mut s = Session::new();
+    let hs = one_of_each(&mut s);
+    one_block_each(&mut s, &hs);
+}
+
+/// A save writes each dimension's block once, under the name it has in the session, and leaves
+/// the session's names as they were; saving again changes nothing.
+#[test]
+fn a_save_keeps_the_names_and_writes_each_block_once() {
+    let mut s = Session::new();
+    let hs = one_of_each(&mut s);
+    let names = one_block_each(&mut s, &hs);
+    let dxf = cadcraft_io::write_dxf(s.doc().unwrap());
+    let back = cadcraft_io::read_dxf(dxf.as_bytes()).unwrap();
+    for (h, name) in hs.iter().zip(&names) {
+        assert_eq!(dimension(&back, h).0.block.as_ref(), Some(name), "dimension {h} was saved under another block");
+        assert_eq!(contents(&back, name).len(), contents(s.doc().unwrap(), name).len(), "{name} was saved with other graphics");
+    }
+    let mut saved = dim_blocks(&back);
+    let mut mine = names.clone();
+    saved.sort();
+    mine.sort();
+    assert_eq!(saved, mine, "the file has a block no dimension names, or lacks one");
+    assert_eq!(one_block_each(&mut s, &hs), names, "the save changed the session");
+    assert_eq!(cadcraft_io::write_dxf(s.doc().unwrap()), dxf, "a second save differs");
+}
+
+/// Undoing the command that made a dimension removes its block with it; redoing brings both
+/// back under the same name.
+#[test]
+fn undo_takes_the_block_with_the_dimension() {
+    let mut s = Session::new();
+    let keep = linear(&mut s, 10.0);
+    let h = linear(&mut s, 20.0);
+    let names = one_block_each(&mut s, &[keep.clone(), h.clone()]);
+    s.undo().unwrap();
+    assert!(s.doc().unwrap().entity(Handle::parse_hex(&h).unwrap()).is_none());
+    assert_eq!(one_block_each(&mut s, std::slice::from_ref(&keep)), names[..1]);
+    s.redo().unwrap();
+    assert_eq!(one_block_each(&mut s, &[keep, h]), names);
+}
+
+/// Edits make the block again under its name: a move, a stretched definition point, a text
+/// override and a style override each leave one block, with the dimension's graphics as they
+/// are after the edit.
+#[test]
+fn an_edit_makes_the_block_again_under_its_name() {
+    let mut s = Session::new();
+    let h = linear(&mut s, 10.0);
+    let hs = [h.clone()];
+    let name = current_block(&mut s, &h);
+    let handles = |s: &Session| -> Vec<Handle> { s.doc().unwrap().block(&name).unwrap().entities.iter().map(|e| e.handle).collect() };
+    let (first, first_handles) = (contents(s.doc().unwrap(), &name), handles(&s));
+
+    s.execute("move", &json!({ "handles": [h], "delta": [0, 5] })).unwrap();
+    assert_eq!(one_block_each(&mut s, &hs), std::slice::from_ref(&name));
+    let moved = contents(s.doc().unwrap(), &name);
+    assert_ne!(moved, first, "the block kept the graphics from before the move");
+    assert_eq!(handles(&s), first_handles, "the block's objects changed handles");
+
+    let before = reported_measurement(&mut s, &h);
+    s.execute("stretch", &json!({ "window": [[11, 4], [9, 6]], "delta": [5, 0] })).unwrap();
+    assert_eq!(one_block_each(&mut s, &hs), std::slice::from_ref(&name));
+    let (dm, _) = dimension(s.doc().unwrap(), &h);
+    let after = reported_measurement(&mut s, &h);
+    assert!(after > before, "the stretch did not lengthen the dimension: {before} -> {after}");
+    assert!((after - dm.p13.xy().dist(dm.p14.xy())).abs() < 1e-9, "measurement {after} for {:?} .. {:?}", dm.p13, dm.p14);
+    let plain = texts(s.doc().unwrap(), &name);
+
+    s.execute("dimedit", &json!({ "handles": [h], "mode": "new", "text": "<> TYP" })).unwrap();
+    assert_eq!(one_block_each(&mut s, &hs), std::slice::from_ref(&name));
+    let marked = texts(s.doc().unwrap(), &name);
+    assert!(marked.iter().any(|t| t.contains("TYP")) && !plain.iter().any(|t| t.contains("TYP")), "{plain:?} -> {marked:?}");
+
+    let unscaled = contents(s.doc().unwrap(), &name);
+    s.execute("dimoverride", &json!({ "handles": [h], "DIMSCALE": 2.0 })).unwrap();
+    assert_eq!(one_block_each(&mut s, &hs), std::slice::from_ref(&name));
+    assert_ne!(contents(s.doc().unwrap(), &name), unscaled, "the block kept the graphics from before the override");
+}
+
+/// A copy, a mirrored copy and a pasted copy of a dimension each get a block of their own; the
+/// original keeps its name.
+#[test]
+fn a_copy_gets_a_block_of_its_own() {
+    let mut s = Session::new();
+    let h = linear(&mut s, 10.0);
+    let name = current_block(&mut s, &h);
+    let dims = |s: &Session| -> Vec<String> {
+        s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::Dimension(_))).map(|e| e.handle.hex()).collect()
+    };
+    s.execute("copy", &json!({ "handles": [h], "delta": [0, 20] })).unwrap();
+    assert_eq!(dims(&s).len(), 2);
+    s.execute("mirror", &json!({ "handles": [h], "p1": [-5, 0], "p2": [-5, 10] })).unwrap();
+    assert_eq!(dims(&s).len(), 3);
+    s.execute("copyclip", &json!({ "handles": [h] })).unwrap();
+    s.execute("pasteclip", &json!({ "at": [50, 50] })).unwrap();
+    let all = dims(&s);
+    assert_eq!(all.len(), 4);
+    one_block_each(&mut s, &all);
+    assert_eq!(reported_block(&mut s, &h), Some(name));
+}
+
+/// Erasing a dimension removes its block; OOPS and undo bring the dimension back with a block.
+#[test]
+fn erase_takes_the_block_with_the_dimension() {
+    let mut s = Session::new();
+    let keep = linear(&mut s, 10.0);
+    let h = linear(&mut s, 20.0);
+    let both = [keep.clone(), h.clone()];
+    let names = one_block_each(&mut s, &both);
+    s.execute("erase", &json!({ "handles": [h] })).unwrap();
+    assert_eq!(one_block_each(&mut s, std::slice::from_ref(&keep)), names[..1]);
+    s.execute("oops", &json!({})).unwrap();
+    one_block_each(&mut s, &both);
+    s.execute("erase", &json!({ "handles": [h] })).unwrap();
+    s.undo().unwrap();
+    one_block_each(&mut s, &both);
+}
+
+/// A dimension that goes into a block definition takes no session block with it: inside the
+/// definition it names none, and the block it had is gone. Exploding a reference to the
+/// definition brings a dimension back into model space, with a block again.
+#[test]
+fn a_dimension_inside_a_block_definition_names_no_session_block() {
+    let mut s = Session::new();
+    let keep = linear(&mut s, 10.0);
+    let h = linear(&mut s, 20.0);
+    one_block_each(&mut s, &[keep.clone(), h.clone()]);
+    s.execute("block", &json!({ "name": "PART", "base": [0, 0], "handles": [h], "keep": "delete" })).unwrap();
+    let kept = one_block_each(&mut s, std::slice::from_ref(&keep));
+    let d = s.doc().unwrap();
+    let inside: Vec<&Dimension> = d
+        .block("PART")
+        .unwrap()
+        .entities
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Dimension(dm) => Some(dm),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(inside.len(), 1);
+    assert_eq!(inside[0].block, None);
+    // Saved and read back, the outer dimension still has its name.
+    let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(d).as_bytes()).unwrap();
+    assert_eq!(dimension(&back, &keep).0.block.as_ref(), kept.first());
+}
+
+/// Dimensions read from a file keep the blocks they were read with when a command adds a
+/// dimension: the new one gets a name none of them has, and a save writes one block per
+/// dimension under those names.
+#[test]
+fn a_new_dimension_beside_dimensions_from_a_file_gets_a_free_name() {
+    let mut s = Session::new();
+    let read = [linear(&mut s, 10.0), linear(&mut s, 20.0)];
+    let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(s.doc().unwrap()).as_bytes()).unwrap();
+    let mut s = Session::new();
+    s.open_drawing(back, "read", None);
+    let as_read: Vec<String> = read.iter().map(|h| reported_block(&mut s, h).expect("a dimension from the file names no block")).collect();
+    let pictures: Vec<_> = as_read.iter().map(|n| contents(s.doc().unwrap(), n)).collect();
+    let new = handle(&s.execute("dimlinear", &json!({ "p1": [0, 40], "p2": [30, 40], "at": [15, 43] })).unwrap());
+    let name = current_block(&mut s, &new);
+    assert!(!as_read.contains(&name), "the new dimension took the block {name} of a dimension from the file");
+    for (h, (n, picture)) in read.iter().zip(as_read.iter().zip(&pictures)) {
+        assert_eq!(reported_block(&mut s, h).as_ref(), Some(n), "a dimension from the file was given another block");
+        assert_eq!(&contents(s.doc().unwrap(), n), picture, "the block {n} read from the file changed");
+    }
+    let again = cadcraft_io::read_dxf(cadcraft_io::write_dxf(s.doc().unwrap()).as_bytes()).unwrap();
+    let mut expected: Vec<String> = as_read.iter().cloned().chain([name]).collect();
+    let mut saved = dim_blocks(&again);
+    expected.sort();
+    saved.sort();
+    assert_eq!(saved, expected, "the file has a block no dimension names, or a dimension was renamed");
+    for h in read.iter().chain([&new]) {
+        assert_eq!(dimension(&again, h).0.block, dimension(s.doc().unwrap(), h).0.block, "dimension {h} was saved under another block");
+    }
+}
+
+/// An annotative dimension names its block at once too, and a save writes its default scale's
+/// block under that name.
+#[test]
+fn an_annotative_dimension_keeps_its_block_name_through_a_save() {
+    let mut s = Session::new();
+    s.execute("dimstyle", &json!({ "name": "Anno", "annotative": true, "current": true })).unwrap();
+    let h = linear(&mut s, 10.0);
+    let name = reported_block(&mut s, &h).expect("the annotative dimension reports no block");
+    assert!(s.doc().unwrap().block(&name).is_some());
+    let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(s.doc().unwrap()).as_bytes()).unwrap();
+    assert_eq!(dimension(&back, &h).0.block, Some(name));
+}
+
+/// The length of the line `h`.
+fn length(s: &Session, h: &str) -> f64 {
+    match &s.doc().unwrap().entity(Handle::parse_hex(h).unwrap()).unwrap().kind {
+        EntityKind::Line(l) => l.a.xy().dist(l.b.xy()),
+        k => panic!("not a line: {k:?}"),
+    }
+}
+
+/// A line from (0, 0) to (100, 0) with an associated linear dimension: (line, dimension).
+fn dimensioned_line(s: &mut Session) -> (String, String) {
+    let l = line(s, [0.0, 0.0], [100.0, 0.0]);
+    let dm = handle(&s.execute("dimlinear", &json!({ "object": l, "at": [50, -20] })).unwrap());
+    assert!((reported_measurement(s, &dm) - length(s, &l)).abs() < 1e-9);
+    (l, dm)
+}
+
+/// LENGTHEN moves the end of a line an associated dimension measures: the dimension reports the
+/// line's new length at once, and its block shows it.
+#[test]
+fn an_associated_dimension_reports_the_length_after_lengthen() {
+    let mut s = Session::new();
+    let (l, dm) = dimensioned_line(&mut s);
+    let before = length(&s, &l);
+    s.execute("lengthen", &json!({ "handle": l, "pick": [90, 0], "total": before * 0.8 })).unwrap();
+    let now = length(&s, &l);
+    assert!(now < before - 1.0, "the line was not shortened: {before} -> {now}");
+    let reported = reported_measurement(&mut s, &dm);
+    assert!((reported - now).abs() < 1e-9, "the dimension reports {reported}, the line is {now} long");
+    current_block(&mut s, &dm);
+}
+
+/// TRIM cuts the end off a line an associated dimension measures: the dimension reports the
+/// line's new length at once.
+#[test]
+fn an_associated_dimension_reports_the_length_after_trim() {
+    let mut s = Session::new();
+    let (l, dm) = dimensioned_line(&mut s);
+    let before = length(&s, &l);
+    let edge = line(&mut s, [60.0, -10.0], [60.0, 10.0]);
+    s.execute("trim", &json!({ "handle": l, "pick": [90, 0], "edges": [edge] })).unwrap();
+    let now = length(&s, &l);
+    assert!(now < before - 1.0, "the line was not trimmed: {before} -> {now}");
+    let reported = reported_measurement(&mut s, &dm);
+    assert!((reported - now).abs() < 1e-9, "the dimension reports {reported}, the line is {now} long");
+    current_block(&mut s, &dm);
+}

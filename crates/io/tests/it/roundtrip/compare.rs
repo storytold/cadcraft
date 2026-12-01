@@ -42,6 +42,8 @@ pub(super) fn model(expected: &Drawing, actual: &Drawing, context: &str) {
             array,
             // Session state (when an xref was read), never in a file.
             xref_stamp: _,
+            // Session state (a dimension block made in the session), never in a file.
+            generated: _,
         } = block.as_ref();
         equal(name, &back.name, &path, "name");
         equal(annotative, &back.annotative, &path, "annotative");

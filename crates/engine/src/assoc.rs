@@ -348,6 +348,8 @@ pub fn recompute(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing, aft
     }
     if nd != *dm {
         nd.block = None;
+        // The measurement follows the moved points at once, not only in a saved file (#2421).
+        nd.measurement = crate::dimblock::measurement(after, &nd);
     }
     nd
 }

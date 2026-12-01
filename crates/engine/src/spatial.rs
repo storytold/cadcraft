@@ -431,6 +431,7 @@ mod tests {
             scale_uniformly: false,
             array: None,
             xref_stamp: None,
+            generated: false,
         };
         blk.entities
             .push(Entity::new(cadcraft_doc::Handle(1_000_000), EntityKind::Circle(cadcraft_doc::Circle { center: v3(0.0, 0.0), radius: 1.0 })));
