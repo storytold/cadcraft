@@ -361,8 +361,9 @@ fn pictures_of_the_dialog() {
 }
 
 // ---------------------------------------------------------------------------
-// Keyboard and focus: every step below sends key events only, no pointer clicks
-// and no accessibility focus actions.
+// Keyboard and focus: the steps below send key events only, with no pointer clicks and no
+// accessibility focus actions, except where a test says so: Rename has no entry but the style
+// list's context menu, so its Escape check and the filter set-up start with the pointer.
 // ---------------------------------------------------------------------------
 
 /// The focused control: the deepest focused node's role and label, skipping the window frames
@@ -468,33 +469,60 @@ fn the_keyboard_opens_the_dialog_and_the_dialog_takes_the_focus() {
     h.get(by().label("Text Style").role(Role::Window));
 }
 
+/// Every enabled control of the dialog, as (role, label).
+fn dialog_controls(h: &Harness<'static, CadApp>) -> Vec<(Role, String)> {
+    use egui_kittest::kittest::NodeT;
+    fn walk(node: &egui_kittest::Node<'_>, out: &mut Vec<(Role, String)>) {
+        let n = node.accesskit_node();
+        let role = n.role();
+        let control = matches!(role, Role::Button | Role::CheckBox | Role::ComboBox | Role::TextInput);
+        if control && !n.is_disabled() {
+            out.push((role, n.label().unwrap_or_default()));
+        }
+        for c in node.children() {
+            walk(&c, out);
+        }
+    }
+    let root = h.root();
+    let mut out = Vec::new();
+    walk(&root, &mut out);
+    out
+}
+
 #[test]
 fn tab_and_shift_tab_reach_every_control_without_a_trap() {
     let mut h = dialog(|app| {
         app.run("style", json!({ "name": "Notes", "current": false })).unwrap();
     });
-    assert_eq!(focus_name(&h).as_deref(), Some("Standard"), "the chosen style holds the focus");
-    // Tab walks the dialog in the order it appears, and no control keeps the focus.
-    let mut seen: Vec<String> = Vec::new();
-    let mut current = focus_name(&h);
-    for _ in 0..60 {
-        let next = tab(&mut h);
-        assert_ne!(next, current, "Tab moved the focus off {current:?}");
-        let Some(next) = next else { break };
-        if !seen.contains(&next) {
-            seen.push(next.clone());
-        }
-        current = Some(next);
-        if current.as_deref() == Some("Standard") && seen.len() > 1 {
+    let first = focus_name(&h).expect("the chosen style holds the focus");
+    assert_eq!(first, "Standard", "the dialog opens on the chosen style");
+    // Tab walks the dialog in the order it appears, no control keeps the focus, and the walk comes
+    // back to where it began.
+    let mut order = vec![first.clone()];
+    for _ in 0..80 {
+        let before = focus_name(&h);
+        let next = tab(&mut h).expect("Tab found a control");
+        assert_ne!(Some(&next), before.as_ref(), "Tab moved the focus off {before:?}");
+        if next == first {
             break;
         }
+        order.push(next);
     }
-    for wanted in ["Standard", "Notes", "Font Name", "Annotative", "Upside down", "Backwards", "New...", "Close"] {
-        assert!(seen.iter().any(|s| s == wanted), "{wanted} is reachable by Tab; reached {seen:?}");
+    assert_eq!(focus_name(&h).as_deref(), Some(first.as_str()), "Tab comes back to the start; it walked {order:?}");
+    // Every enabled control of the dialog is in the walk.
+    let controls = dialog_controls(&h);
+    assert!(controls.len() > 10, "the dialog has controls to reach: {controls:?}");
+    for (role, label) in &controls {
+        assert!(order.contains(label), "{role:?} {label:?} is reachable by Tab; the walk reached {order:?}");
     }
-    // Shift+Tab goes back the way Tab came.
-    let back = shift_tab(&mut h);
-    assert!(back.is_some() && back != current, "Shift+Tab leaves {:?} for {back:?}", current);
+    // Shift+Tab goes back through the same controls in the opposite order.
+    let mut back = Vec::new();
+    for _ in 1..order.len() {
+        back.push(shift_tab(&mut h).expect("Shift+Tab found a control"));
+    }
+    let mut expected = order[1..].to_vec();
+    expected.reverse();
+    assert_eq!(back, expected, "Shift+Tab walks the controls in the opposite order");
     // The style filter is named by the heading over it, so its name starts with its visible label,
     // and it carries the answer it shows.
     let filter = h.get(by().role(Role::ComboBox).label("Styles"));
@@ -609,6 +637,8 @@ fn escape_cancels_the_innermost_thing_before_it_closes_the_dialog() {
 #[test]
 fn escape_closes_the_dialog_and_gives_the_focus_back() {
     let mut h = app_harness();
+    let before = h.ctx.memory(|memory| memory.focused());
+    assert!(before.is_some(), "the drawing holds the focus before the dialog opens");
     for ch in ["S", "T", "Y", "L", "E"] {
         h.input_mut().events.push(egui::Event::Text(ch.into()));
         h.run_steps(1);
@@ -616,8 +646,10 @@ fn escape_closes_the_dialog_and_gives_the_focus_back() {
     h.run_steps(2);
     press(&mut h, Key::Enter);
     assert_eq!(h.state().ui.dialog.as_deref(), Some("textstyle"));
+    assert_ne!(h.ctx.memory(|memory| memory.focused()), before, "the dialog took the focus");
     press(&mut h, Key::Escape);
     assert_eq!(h.state().ui.dialog, None, "Escape closes the dialog");
+    assert_eq!(h.ctx.memory(|memory| memory.focused()), before, "the focus is back where it was");
     // The keys go where they did before the dialog: the drawing passes them to the command line.
     for ch in ["C", "I", "R", "C", "L", "E"] {
         h.input_mut().events.push(egui::Event::Text(ch.into()));
@@ -626,6 +658,74 @@ fn escape_closes_the_dialog_and_gives_the_focus_back() {
     h.run_steps(2);
     press(&mut h, Key::Enter);
     assert_eq!(h.state().session.running.as_ref().map(|c| c.id.as_str()), Some("circle"), "keys reach the command line again");
+}
+
+#[test]
+fn escape_meant_for_a_command_in_the_drawing_leaves_an_open_dialog_alone() {
+    let mut h = app_harness();
+    for ch in ["S", "T", "Y", "L", "E"] {
+        h.input_mut().events.push(egui::Event::Text(ch.into()));
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    press(&mut h, Key::Enter);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("textstyle"));
+    // The person goes on with the drawing while the dialog stays open: the focus leaves it and a
+    // command starts.
+    h.ctx.memory_mut(|memory| {
+        if let Some(id) = memory.focused() {
+            memory.surrender_focus(id);
+        }
+    });
+    h.run_steps(2);
+    assert!(h.state_mut().cmdline("LINE").is_none(), "LINE starts");
+    h.run_steps(2);
+    assert!(h.state().session.running.is_some(), "LINE waits for its first point");
+    press(&mut h, Key::Escape);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("textstyle"), "Escape was for the command, not for the dialog");
+    assert!(h.state().session.running.is_none(), "the command took the Escape");
+}
+
+#[test]
+fn a_dialog_that_opens_again_takes_the_focus_again() {
+    let mut h = dialog(|_| {});
+    assert_eq!(focus_name(&h).as_deref(), Some("Standard"));
+    // Closed by a route other than its own buttons, as when another dialog replaces it.
+    h.state_mut().ui.dialog = None;
+    h.run_steps(3);
+    assert_eq!(focus_name(&h), None, "nothing of the dialog is left to hold the focus");
+    h.state_mut().ui.dialog = Some("textstyle".into());
+    h.run_steps(4);
+    assert_eq!(focus_name(&h).as_deref(), Some("Standard"), "the reopened dialog takes the focus");
+}
+
+#[test]
+fn switching_the_drawing_keeps_the_focus_in_the_dialog() {
+    let mut h = dialog(|_| {});
+    tab_to(&mut h, "Height");
+    // The Height field belongs to the drawing it was made for: it is gone after the switch.
+    h.state_mut().session.new_drawing(true);
+    h.run_steps(4);
+    assert_eq!(focus_name(&h).as_deref(), Some("Standard"), "the dialog puts the focus on the styles");
+}
+
+#[test]
+fn a_chosen_style_hidden_by_the_filter_still_leaves_the_dialog_a_focus() {
+    let mut h = dialog(|app| {
+        app.run("style", json!({ "name": "Spare", "current": false })).unwrap();
+    });
+    // Spare is chosen, then the filter to the styles in use hides it. This part uses the pointer.
+    click(&mut h, "Spare");
+    h.get(by().role(Role::ComboBox).label("Styles")).click();
+    h.run_steps(3);
+    click(&mut h, "Styles in use");
+    assert!(h.query_all(by().label("Spare").role(Role::Button)).next().is_none(), "the filter hides Spare");
+    // Closed and opened again, the dialog still takes the focus: on the first style it shows.
+    press(&mut h, Key::Escape);
+    assert_eq!(h.state().ui.dialog, None);
+    h.state_mut().ui.dialog = Some("textstyle".into());
+    h.run_steps(4);
+    assert_eq!(focus_name(&h).as_deref(), Some("Standard"), "the focus falls on the first style shown");
 }
 
 /// With `CADCRAFT_TEXTSTYLE_SHOTS=<directory>`, the dialog's picture and the accessibility tree of
@@ -647,6 +747,7 @@ fn the_dialog_picture_and_its_accessibility_tree() {
     );
     h.run_steps(4);
     assert_eq!(focus_name(&h).as_deref(), Some("Standard"), "the dialog opened on the sample and took the focus");
+    h.get(by().role(Role::Image).label("Preview"));
     let Some(directory) = std::env::var_os("CADCRAFT_TEXTSTYLE_SHOTS").map(std::path::PathBuf::from) else { return };
     std::fs::create_dir_all(&directory).unwrap();
     let mut h = harness(

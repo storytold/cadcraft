@@ -51,6 +51,23 @@ struct State {
     take_focus: bool,
     /// What had the focus when the dialog opened, to give it back when the dialog closes.
     focus_before: Option<egui::Id>,
+    /// The pass that last drew the dialog: a gap means it was closed or replaced and has just
+    /// opened again.
+    last_pass: Option<u64>,
+    /// The dialog's window layer, to tell whether the focus is in it.
+    layer: Option<egui::LayerId>,
+    /// Where the focus was in the pass before. egui drops the focus when an Escape arrives, before
+    /// this code runs, so only the pass before can say whose Escape it is.
+    focus_was: Focus,
+}
+
+/// Where the keyboard focus is: in the dialog, on something else, or nowhere.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Focus {
+    #[default]
+    Elsewhere,
+    Here,
+    Nowhere,
 }
 
 /// The page the dialog shows.
@@ -75,9 +92,13 @@ fn page(st: &State) -> Page {
     }
 }
 
-/// Set while the dialog is shown, so its first frame is not mistaken for a later one.
-fn shown_flag() -> egui::Id {
-    egui::Id::unique("textstyle_dialog_shown")
+/// Where the keyboard focus is, with `layer` the dialog's window layer.
+fn focus_state(ctx: &egui::Context, layer: Option<egui::LayerId>) -> Focus {
+    match ctx.memory(|memory| memory.focused()) {
+        None => Focus::Nowhere,
+        Some(id) if ctx.read_response(id).is_some_and(|widget| Some(widget.layer_id) == layer) => Focus::Here,
+        Some(_) => Focus::Elsewhere,
+    }
 }
 
 /// The style command's parameters for `st` as `name`, not made current.
@@ -168,7 +189,11 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
     let d = &*doc_state.doc;
     let mut st: State = super::temp(ctx, STATE).unwrap_or_default();
     if st.doc_uid != doc_state.uid {
-        st = State { doc_uid: doc_state.uid, ..State::default() };
+        // A drawing switch starts the page state again. What the dialog remembers about the focus
+        // belongs to the dialog, not to the drawing, and a field of the old drawing that held the
+        // focus is gone: the styles take it when the dialog had it.
+        let had_focus = st.focus_was == Focus::Here;
+        st = State { doc_uid: doc_state.uid, focus_before: st.focus_before, last_pass: st.last_pass, layer: st.layer, focus_was: st.focus_was, take_focus: had_focus, ..State::default() };
     }
     let current = d.header.str("TEXTSTYLE", "Standard");
     if d.text_style(&st.selected).is_none() {
@@ -178,20 +203,22 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
     let saved = d.text_style(&st.selected).cloned().unwrap_or_default();
     let mut actions: Vec<(&'static str, Value)> = Vec::new();
     let mut keep = true;
-    // The first frame of this opening: the dialog takes the focus, and remembers what had it, so
-    // closing gives it back.
-    let opening = ctx.data_mut(|data| {
-        let seen = data.get_temp::<bool>(shown_flag()).unwrap_or(false);
-        data.insert_temp(shown_flag(), true);
-        !seen
-    });
+    // The first pass of an opening: the dialog takes the focus, and remembers what had it, so
+    // closing gives it back. It is drawn on every pass while it is open, so a gap means it was
+    // closed (by any route, or replaced by another dialog) and has opened again.
+    let pass = ctx.cumulative_pass_nr();
+    let opening = st.last_pass.is_none_or(|last| last.saturating_add(1) < pass);
+    st.last_pass = Some(pass);
     if opening {
         st.focus_before = ctx.memory(|memory| memory.focused());
     }
     let page_before = page(&st);
     // Read before the dialog draws: a popup closes itself on an Escape while it is drawn.
     let popup_open = egui::Popup::is_any_open(ctx);
-    egui::Window::new(crate::tl!("Text Style"))
+    // Whether the keys are the dialog's: the focus was in it, or nowhere with the pointer over it.
+    // Otherwise they belong to what had them (a command running in the drawing).
+    let focus_was = std::mem::replace(&mut st.focus_was, focus_state(ctx, st.layer));
+    let shown = egui::Window::new(crate::tl!("Text Style"))
         .id(egui::Id::unique(STATE))
         .open(&mut keep)
         .default_size(vec2(720.0, 400.0))
@@ -206,13 +233,19 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
                 main_page(ui, d, &mut st, &saved, &current, &used, &fonts, &mut actions, open);
             }
         });
+    if let Some(window) = &shown {
+        st.layer = Some(window.response.layer_id);
+    }
+    let pointer_over = shown.as_ref().is_some_and(|window| ctx.pointer_latest_pos().is_some_and(|at| window.response.rect.contains(at)));
+    let keys_here = focus_was == Focus::Here || focus_was == Focus::Nowhere && pointer_over;
     if !keep {
         request(d, &mut st, After::Close, &mut actions, open);
     }
     // Escape cancels the innermost thing first: a question (keeping the edits), the New page or a
     // rename. Only the plain styles page closes on it, asking first when edits wait. A popup with
-    // the keys (the font list) takes the Escape itself, so it closes the list, not the dialog.
-    if *open && keep && !popup_open && crate::framework::escape_pressed(ctx) {
+    // the keys (the font list) takes the Escape itself, so it closes the list, not the dialog; and
+    // an Escape meant for something else (a command running in the drawing) is left to it.
+    if *open && keep && keys_here && !popup_open && crate::framework::escape_pressed(ctx) {
         if st.confirm.is_some() {
             st.confirm = None;
         } else if st.new_name.is_some() {
@@ -228,8 +261,9 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
         st.take_focus = true;
     }
     if !*open {
-        ctx.data_mut(|data| data.remove::<bool>(shown_flag()));
-        if let Some(id) = st.focus_before.take() {
+        // The focus goes back only when the dialog held it or nothing did: not taken from what the
+        // person moved to since.
+        if let Some(id) = st.focus_before.take().filter(|_| focus_was != Focus::Elsewhere) {
             ctx.memory_mut(|memory| memory.request_focus(id));
         }
     }
@@ -367,7 +401,7 @@ fn main_page(
         ui.vertical(|ui| {
             ui.set_width(200.0);
             let styles = ui.label(RichText::new(crate::tl!("Styles")).strong());
-            style_list(ui, d, st, current, used, actions, &mut pending);
+            let focus_target = style_list(ui, d, st, current, used, actions, &mut pending);
             let filter = egui::ComboBox::from_id_salt("textstyle_list_filter")
                 .selected_text(if st.in_use_only { crate::tl!("Styles in use") } else { crate::tl!("All styles") })
                 .show_ui(ui, |ui| {
@@ -375,7 +409,13 @@ fn main_page(
                     ui.selectable_value(&mut st.in_use_only, true, crate::tl!("Styles in use"));
                 });
             // Named by the heading over it: its own text is the answer it shows.
-            filter.response.labelled_by(styles.id);
+            let filter = filter.response.labelled_by(styles.id);
+            // The dialog opens on the chosen style, so a keyboard user starts there rather than in
+            // the document behind it; the filter takes the focus when it hides every style.
+            if st.take_focus {
+                focus_target.unwrap_or(filter).request_focus();
+                st.take_focus = false;
+            }
             ui.add_space(6.0);
             ui.label(RichText::new(crate::tl!("Preview")).strong());
             preview(ui, d, &v, vec2(200.0, 70.0));
@@ -436,8 +476,9 @@ fn style_list(
     used: &[String],
     actions: &mut Vec<(&'static str, Value)>,
     pending: &mut Option<After>,
-) {
+) -> Option<egui::Response> {
     let mut chosen = None;
+    let mut first = None;
     egui::Frame::group(ui.style()).show(ui, |ui| {
         egui::ScrollArea::vertical().id_salt("textstyle_list").max_height(170.0).auto_shrink([false, true]).show(ui, |ui| {
             for s in &d.text_styles {
@@ -459,6 +500,7 @@ fn style_list(
                     if st.selected == s.name {
                         chosen = Some(resp.clone());
                     }
+                    first.get_or_insert_with(|| resp.clone());
                     if resp.clicked() && st.selected != s.name {
                         *pending = Some(After::Select(s.name.clone()));
                     }
@@ -480,14 +522,6 @@ fn style_list(
             }
         });
     });
-    // The dialog opens on the chosen style, so a keyboard user starts there rather than in the
-    // document behind it.
-    if st.take_focus {
-        if let Some(r) = chosen {
-            r.request_focus();
-        }
-        st.take_focus = false;
-    }
     if let Some((from, to)) = &mut st.renaming {
         let from = from.clone();
         let mut done = false;
@@ -516,6 +550,9 @@ fn style_list(
             st.renaming = None;
         }
     }
+    // Where the dialog puts the focus: the chosen style, or the first one shown when the filter
+    // hides the chosen one.
+    chosen.or(first)
 }
 
 fn heading(ui: &mut egui::Ui, text: &str) {
@@ -689,7 +726,8 @@ fn preview(ui: &mut egui::Ui, d: &Drawing, style: &TextStyle, size: egui::Vec2) 
     };
     match tex {
         Some(t) => {
-            ui.image((t.id(), size));
+            // A drawn surface: named by the heading over it.
+            ui.image((t.id(), size)).accessible_name(crate::tl!("Preview"));
         }
         None => {
             ui.allocate_space(size);
