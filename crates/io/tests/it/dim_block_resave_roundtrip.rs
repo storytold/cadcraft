@@ -6,7 +6,10 @@
 
 use std::sync::Arc;
 
-use cadcraft_doc::{Block, Common, DimKind, Dimension, Drawing, Entity, EntityKind, Handle, Insert, Line, Space};
+use cadcraft_doc::{
+    Attrib, Block, Common, DimKind, Dimension, Drawing, Entity, EntityKind, HANDLE_LIMIT, Handle, Insert, Line, Polyline3d, Space, Table, TableCell,
+    Text,
+};
 use cadcraft_geom::Vec3;
 
 fn linear(a: [f64; 2], b: [f64; 2], at: [f64; 2]) -> Dimension {
@@ -212,14 +215,125 @@ fn hostile_handle_seed_does_not_panic() {
     let rec = p.iter().position(|(c, v)| *c == 5 && *v == h).unwrap();
     let at = rec + p[rec..].iter().position(|(c, _)| *c == 1).unwrap();
     assert_eq!(p[at].1, format!("{:X}", d.handseed));
-    for bad in ["FFFFFFFFFFFFFFFF", "not-hex", "", "-1"] {
+    for bad in ["FFFFFFFFFFFFFFFF", "FFFFFFFF00000005", "1", "not-hex", "", "-1"] {
         let mut q = p.clone();
         q[at].1 = bad.to_string();
         let text: String = q.iter().map(|(c, v)| format!("{c}\r\n{v}\r\n")).collect();
-        let back = cadcraft_io::read_dxf(text.as_bytes()).unwrap();
+        let mut back = cadcraft_io::read_dxf(text.as_bytes()).unwrap();
         let again = cadcraft_io::write_dxf(&back);
         assert_eq!(dim_blocks(&again).len(), 1, "{bad}");
+        // The seed is above every object's handle and does not follow one in the reserved band.
+        let objects = back.model.iter().chain(back.blocks.values().flat_map(|b| b.entities.iter()));
+        let highest = objects.map(|e| e.handle.0).max().unwrap();
+        assert!(back.handseed > highest && back.handseed < HANDLE_LIMIT, "{bad}: {:X} / {highest:X}", back.handseed);
+        assert!(back.new_handle().0 > highest, "{bad}");
     }
+}
+
+/// An object whose handle is in the reserved band keeps it, and the seed does not follow it there
+/// (#913).
+#[test]
+fn an_object_in_the_reserved_band_does_not_move_the_seed() {
+    let mut d = Drawing::new_metric();
+    let high = Handle(HANDLE_LIMIT + 5);
+    d.model.push(Entity::new(high, EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(1.0, 1.0, 0.0) })));
+    let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
+    assert!(back.entity(high).is_some());
+    assert_eq!(back.handseed, d.handseed);
+}
+
+fn table_2x2() -> Table {
+    let cell = |t: &str| TableCell { text: t.into(), ..Default::default() };
+    Table {
+        insert: Vec3::ZERO,
+        col_widths: vec![2.5, 2.5],
+        row_heights: vec![0.6, 0.6],
+        cells: vec![vec![cell("A1"), cell("B1")], vec![cell("A2"), cell("B2")]],
+        ..Table::default()
+    }
+}
+
+/// Saves and reopens `d` three times: the same bytes and the same next handle once the drawing has
+/// been through one save. Returns the drawing read last.
+fn check_seed(d: &Drawing) -> Drawing {
+    let d1 = resave(&cadcraft_io::write_dxf(d));
+    let d2 = resave(&d1);
+    let d3 = resave(&d2);
+    let read = |f: &str| cadcraft_io::read_dxf(f.as_bytes()).unwrap();
+    let back = read(&d3);
+    assert_eq!(back.handseed, read(&d1).handseed, "the next handle moved");
+    assert!(d2 == d1, "second reopen-and-save changed the file");
+    assert!(d3 == d2, "third reopen-and-save changed the file");
+    back
+}
+
+/// Records numbered above the saved seed that are not objects of the drawing (the entities of a
+/// table's `*T` block, ATTRIB, VERTEX and SEQEND records, a standard arrowhead block) are made
+/// again on save: reading them does not raise the seed, which moved every handle on each save
+/// (#1177).
+#[test]
+fn a_table_keeps_its_handles_and_the_seed() {
+    let mut d = Drawing::new_metric();
+    let h = d.add(&Space::Model, Common::default(), EntityKind::Table(table_2x2())).unwrap();
+    let back = check_seed(&d);
+    assert_eq!(back.handseed, d.handseed);
+    assert!(matches!(back.entity(h).map(|e| &e.kind), Some(EntityKind::Table(t)) if *t == table_2x2()));
+}
+
+#[test]
+fn a_reference_with_attributes_keeps_the_seed() {
+    let mut d = Drawing::new_metric();
+    let text: Text = serde_json::from_value(serde_json::json!({ "insert": [0, 0, 0], "height": 1.0, "value": "1" })).unwrap();
+    let attrib = Attrib {
+        tag: "A".into(),
+        text,
+        invisible: false,
+        constant: false,
+        prompt: String::new(),
+        props: Default::default(),
+        multiline: None,
+        modes: Default::default(),
+    };
+    let mut b = Block::new("Mark");
+    let h = d.new_handle();
+    b.entities.push(Entity::new(h, EntityKind::AttDef(attrib.clone())));
+    d.blocks.insert("Mark".into(), Arc::new(b));
+    d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { attribs: vec![attrib], ..insert("Mark") })).unwrap();
+    assert_eq!(check_seed(&d).handseed, d.handseed);
+}
+
+#[test]
+fn a_polyline_with_vertex_records_keeps_the_seed() {
+    let mut d = Drawing::new_metric();
+    let points = (0..4).map(|i| Vec3::new(f64::from(i), 0.0, f64::from(i))).collect();
+    d.add(&Space::Model, Common::default(), EntityKind::Polyline3d(Polyline3d { points, closed: false })).unwrap();
+    assert_eq!(check_seed(&d).handseed, d.handseed);
+}
+
+#[test]
+fn a_standard_arrow_block_keeps_the_seed() {
+    let mut d = Drawing::new_metric();
+    d.dim_styles.by_name_mut("Standard").unwrap().arrow_block = "_DOT".into();
+    d.add(&Space::Model, Common::default(), EntityKind::Dimension(linear([0.0, 0.0], [10.0, 0.0], [5.0, 3.0]))).unwrap();
+    assert!(blocks_and_refs(&cadcraft_io::write_dxf(&d)).0.iter().any(|b| b.eq_ignore_ascii_case("_DOT")), "no arrow block written");
+    // The dimension's own `*D` block is kept: the first reopen puts the seed above it, once.
+    check_seed(&d);
+}
+
+#[test]
+fn dwg_reopen_and_save_with_a_table_keeps_the_file() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut d = Drawing::new_metric();
+    d.add(&Space::Model, Common::default(), EntityKind::Table(table_2x2())).unwrap();
+    let mut bytes = cadcraft_io::write(&d, "a.dwg").unwrap();
+    let mut saves = Vec::new();
+    for _ in 0..3 {
+        let back = cadcraft_io::read(&bytes, "a.dwg").unwrap();
+        assert_eq!(back.handseed, d.handseed);
+        bytes = cadcraft_io::write(&back, "a.dwg").unwrap();
+        saves.push(bytes.clone());
+    }
+    assert!(saves.windows(2).all(|w| w[0] == w[1]), "DWG reopen-and-save with a table changed the file");
 }
 
 #[test]
