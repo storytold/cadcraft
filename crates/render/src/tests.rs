@@ -347,6 +347,36 @@ fn unfitted_text_of_next_to_no_width_keeps_extents_of_its_own_size() {
     }
 }
 
+/// A value of nothing but underline and overline toggles draws nothing and has no extents: not
+/// those of one character, which Aligned text would stretch over its span.
+#[test]
+fn text_that_draws_nothing_has_no_extents() {
+    use cadcraft_doc::HAlign::{Aligned, Fit, Left};
+    for halign in [Left, Aligned, Fit] {
+        for value in ["%%u%%u", "%%o", ""] {
+            let mut d = Drawing::new_imperial();
+            let text = cadcraft_doc::Text {
+                insert: Vec3::ZERO,
+                align_pt: Some(Vec3::new(20.0, 0.0, 0.0)),
+                height: 1.0,
+                value: value.into(),
+                rotation: 0.0,
+                width_factor: 1.0,
+                oblique: 0.0,
+                style: "Standard".into(),
+                halign,
+                valign: Default::default(),
+                backwards: false,
+                upside_down: false,
+            };
+            d.add(&Space::Model, Common::default(), EntityKind::Text(text)).unwrap();
+            assert!(build(&d, &Space::Model, &Options::default()).prims.is_empty(), "{halign:?} {value:?}: nothing is drawn");
+            let extents = d.extents(&Space::Model);
+            assert!(extents.is_empty(), "{halign:?} {value:?}: extents {extents:?}");
+        }
+    }
+}
+
 #[test]
 fn hatch_pattern_and_solid() {
     let mut d = Drawing::new_imperial();

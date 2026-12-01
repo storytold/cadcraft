@@ -279,11 +279,15 @@ fn drawn_chars(value: &str) -> usize {
     drawn
 }
 
-/// Bounds of a single-line TEXT / ATTDEF / ATTRIB of `len` characters, following its justification
-/// the same way the renderer places it (the stroke font is about 0.88 of the height per character).
+/// Bounds of a single-line TEXT / ATTDEF / ATTRIB of `len` drawn characters, following its
+/// justification the same way the renderer places it (the stroke font is about 0.88 of the height
+/// per character). Empty when nothing is drawn.
 fn text_box(t: &crate::Text, len: usize) -> Bounds2 {
     use crate::{HAlign, VAlign};
-    let natural = t.height * 0.9 * t.width_factor.abs().max(0.01) * len.max(1) as f64;
+    if len == 0 {
+        return Bounds2::EMPTY;
+    }
+    let natural = t.height * 0.9 * t.width_factor.abs().max(0.01) * len as f64;
     // Justified text (TL, ML and BL too) hangs from its alignment point (DXF group 11).
     let origin = t.justify_point();
     // Aligned and Fit text span their two points (groups 10 and 11) whatever rotation is stored:
@@ -297,7 +301,7 @@ fn text_box(t: &crate::Text, len: usize) -> Bounds2 {
     let usable = t.width_factor.is_finite() && t.width_factor.abs() > 1e-6;
     let wf = if usable { t.width_factor.abs() } else { 1.0 };
     let height = if t.height.is_finite() && t.height > 0.0 { t.height } else { 1.0 };
-    let shaped = height * 0.9 * wf * len.max(1) as f64;
+    let shaped = height * 0.9 * wf * len as f64;
     // Fit text is stretched by scaling its width factor by span / shaped width and shaping again.
     // When the scaled factor is one the fonts cannot use (the stored one is, or the span is a tiny
     // part of the text's width), the text is not stretched: it is drawn at a factor of 1.
@@ -309,7 +313,7 @@ fn text_box(t: &crate::Text, len: usize) -> Bounds2 {
         let fitted = wf * d / shaped;
         usable && fitted.is_finite() && fitted > 1e-6 * MARGIN
     };
-    let unstretched = height * 0.9 * len.max(1) as f64;
+    let unstretched = height * 0.9 * len as f64;
     // The fonts leave a line of next to no width as it is, neither stretched nor scaled: the same
     // cutoff as theirs, with no margin, since a box scaled for text that is left alone is
     // enormous.
@@ -318,10 +322,10 @@ fn text_box(t: &crate::Text, len: usize) -> Bounds2 {
     // drawn. The least width the stroke font gives a line: its narrowest characters are 1 unit
     // wide on a cap height of 6, with 1.6 units between characters. The height from that width
     // holds whatever the line is made of, also shrunk into a span shorter than its width.
-    let narrowest = height * wf * (2.6 * len.max(1) as f64 - 1.6) / 6.0;
+    let narrowest = height * wf * (2.6 * len as f64 - 1.6) / 6.0;
     // The most width it gives one (its widest characters are 4 units wide), for the least height
     // the line can be drawn at.
-    let widest = height * wf * (5.6 * len.max(1) as f64 - 1.6) / 6.0;
+    let widest = height * wf * (5.6 * len as f64 - 1.6) / 6.0;
     // Width, the most and the least height the line is drawn at, and its direction.
     let (w, h, low, rotation) = match (span, second) {
         (Some(_), Some(p)) if no_width => (shaped, height, height, origin.angle_to(p)),
