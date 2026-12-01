@@ -38,6 +38,16 @@ pub(crate) const MLEADER_STYLE_KEY: &str = "CADCRAFT_MLEADERSTYLE";
 /// Named-object-dictionary key of the XRECORD holding model space's current UCS name ($UCSNAME,
 /// which the DWG bridge drops).
 pub(crate) const UCS_NAME_KEY: &str = "CADCRAFT_UCSNAME";
+/// Header-value key of the `*Active` VPORT records' group 72 ("Circle sides" in the DXF
+/// Reference, VPORT), kept as the file has it so that a save writes it back. CADCraft gives it no
+/// meaning of its own, and a drawing that stores none is written without it.
+pub(crate) const VPORT_CIRCLE_SIDES_KEY: &str = "CADCRAFT_VPORT_CIRCLE_SIDES";
+
+/// `v` when a VPORT group 72 can hold it: a 16-bit integer, the type of groups 60-79 (DXF
+/// Reference, Group Code Value Types).
+pub(crate) fn circle_sides(v: i64) -> Option<i64> {
+    i16::try_from(v).ok().map(i64::from)
+}
 
 /// Whether the UCS at `origin` with axes `x`, `y` is exactly the named UCS `u` (to rounding):
 /// only then is the current UCS still that named one, read or written. The origin may differ by
@@ -691,6 +701,41 @@ pub(crate) fn read_layer_colors(tags: &[Tag]) -> Vec<(String, Color)> {
     names.as_chunks::<2>().0.iter().filter_map(|[name, color]| Some((name.clone(), Color::parse(color)?))).collect()
 }
 
+/// A viewport's named and base UCS as CADCraft xdata: `1000 VPUCS`, `1002 {`, `1000 named`,
+/// `1000 base` (empty for none), `1002 }`. Groups 345 and 346 say the same, but the DWG bridge
+/// drops them.
+pub(crate) fn ucs_xdata(named: Option<&str>, base: Option<&str>) -> Vec<Tag> {
+    vec![Tag::s(1000, "VPUCS"), Tag::s(1002, "{"), Tag::s(1000, named.unwrap_or_default()), Tag::s(1000, base.unwrap_or_default()), Tag::s(1002, "}")]
+}
+
+/// The named and base UCS written by [`ucs_xdata`]; `(None, None)` for files from other writers.
+pub(crate) fn read_ucs_names(tags: &[Tag]) -> (Option<String>, Option<String>) {
+    let list = xdata_list(xdata(tags, APP), "VPUCS");
+    let mut names = list.iter().filter(|t| t.code == 1000).map(Tag::str).map(|s| Some(s).filter(|s| !s.trim().is_empty()));
+    (names.next().flatten(), names.next().flatten())
+}
+
+/// A copy of a viewport's unmodelled groups ([`cadcraft_doc::Viewport::extra`]) that aren't
+/// references, as CADCraft xdata: `1000 VPEXTRA`, `1002 {`, then per group `1000 code` and
+/// `1000 value`, `1002 }`. The groups themselves are in the record; the DWG bridge drops some
+/// of them (the plot style sheet, shade plot and lighting), and this copy brings them back.
+pub(crate) fn extra_xdata(extra: &[cadcraft_doc::RawTag]) -> Vec<Tag> {
+    let mut v = vec![Tag::s(1000, "VPEXTRA"), Tag::s(1002, "{")];
+    for t in extra.iter().filter(|t| !crate::dxf_raw::is_pointer(t.code)) {
+        v.push(Tag::s(1000, t.code.to_string()));
+        v.push(Tag::s(1000, t.value.clone()));
+    }
+    v.push(Tag::s(1002, "}"));
+    v
+}
+
+/// The groups written by [`extra_xdata`]; empty for files from other writers, bad pairs skipped.
+pub(crate) fn read_extra(tags: &[Tag]) -> Vec<(i32, String)> {
+    let list = xdata_list(xdata(tags, APP), "VPEXTRA");
+    let items: Vec<String> = list.iter().take(MAX_XDATA_ITEMS * 2).filter(|t| t.code == 1000).map(Tag::str).collect();
+    items.as_chunks::<2>().0.iter().filter_map(|[code, value]| Some((code.trim().parse::<i32>().ok()?, value.clone()))).collect()
+}
+
 const POINT_NAMES: [&str; 5] = ["defpt", "p13", "p14", "p15", "p16"];
 
 /// Associativity links from CADCraft xdata; malformed links are skipped.
@@ -904,8 +949,9 @@ struct AnnoObject {
 const MAX_ANNO_OBJECTS: usize = 1_000_000;
 
 /// JSON chunks for the annotative scaling XRECORD, or `None` when nothing differs from a new
-/// drawing (1:1, ANNOALLVISIBLE 1, no annotative objects or blocks).
-pub(crate) fn anno_chunks(d: &cadcraft_doc::Drawing) -> Option<Vec<String>> {
+/// drawing (1:1, ANNOALLVISIBLE 1, no annotative objects or blocks). With `contexts` the objects
+/// written with AutoCAD's annotation scale contexts (`dxf_anno`) are left to them.
+pub(crate) fn anno_chunks(d: &cadcraft_doc::Drawing, contexts: bool) -> Option<Vec<String>> {
     let cannoscale = d.header.str("CANNOSCALE", "1:1");
     let annoallvisible = d.header.i64("ANNOALLVISIBLE", 1);
     let blocks: Vec<String> = d.blocks.values().filter(|b| b.annotative).map(|b| b.name.clone()).collect();
@@ -913,7 +959,7 @@ pub(crate) fn anno_chunks(d: &cadcraft_doc::Drawing) -> Option<Vec<String>> {
         .model
         .iter()
         .chain(d.layouts.iter().flat_map(|l| l.entities.iter()))
-        .filter(|e| cadcraft_doc::is_annotative(e))
+        .filter(|e| cadcraft_doc::is_annotative(e) && !(contexts && crate::dxf_anno::has_contexts(e)))
         .map(|e| AnnoObject { handle: e.handle.hex(), scales: e.common.anno_scales.clone() })
         .collect();
     if cannoscale == "1:1" && annoallvisible == 1 && blocks.is_empty() && objects.is_empty() {

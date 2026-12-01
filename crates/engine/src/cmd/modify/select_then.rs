@@ -39,12 +39,11 @@ pub(super) struct SelectThen {
     objs: Vec<Handle>,
     pts: Vec<Vec2>,
     reference: bool,
-    /// ROTATE Reference: the reference angle (radians), once known. Its first point, and the
-    /// first of the two new-angle points, are kept in `ref_from`.
+    /// ROTATE Reference: the reference angle (radians), once known.
     ref_angle: Option<f64>,
-    /// ROTATE Reference: the new angle is given by two points (the `Points` option).
+    /// ROTATE/SCALE Reference: the new angle/length is given by two points (the `Points` option).
     ref_points: bool,
-    /// SCALE Reference: first point of a reference length given by two points.
+    /// ROTATE/SCALE Reference: first point of a reference or `Points` pair given by two points.
     ref_from: Option<Vec2>,
     /// SCALE Reference: the reference length, once known.
     ref_len: Option<f64>,
@@ -105,6 +104,74 @@ impl SelectThen {
             }
             _ => Ok(Step::Continue),
         }
+    }
+
+    /// The preview with the cursor at `c` and the base point at `base`.
+    fn preview_from(&self, s: &Session, base: Vec2, c: Vec2) -> Vec<EntityKind> {
+        let (m, rubber_from) = match self.op {
+            Op::Move | Op::Copy => (Mat3::translate(c - base), base),
+            Op::Rotate => (Mat3::rotate_about(base, base.angle_to(c)), base),
+            Op::Scale if !self.reference => (Mat3::scale_about(base, base.dist(c).max(1e-9)), base),
+            Op::Scale => match self.scale_reference_factor(base, c) {
+                Some((f, from)) => (Mat3::scale_about(base, f), from),
+                None => return self.ref_from.map(|a| vec![line(a, c)]).unwrap_or_default(),
+            },
+            Op::Mirror if !self.ask_erase => (Mat3::mirror(base, c), base),
+            _ => return Vec::new(),
+        };
+        let Ok(d) = s.doc() else { return Vec::new() };
+        let mut out: Vec<EntityKind> = self
+            .objs
+            .iter()
+            .take(500)
+            .filter_map(|h| d.entity(*h))
+            .map(|e| {
+                let mut k = e.kind.clone();
+                if self.op == Op::Mirror {
+                    mirror_kind(&mut k, &m);
+                } else {
+                    k.transform(&m);
+                }
+                k
+            })
+            .collect();
+        out.push(line(rubber_from, c));
+        out
+    }
+    /// The drag with the cursor at `c` and the base point at `base`.
+    fn drag_from(&self, s: &Session, base: Vec2, c: Vec2) -> Option<crate::prompt::Drag> {
+        let (matrix, rubber_from) = match self.op {
+            Op::Move | Op::Copy => (Mat3::translate(c - base), base),
+            Op::Rotate => (Mat3::rotate_about(base, base.angle_to(c)), base),
+            Op::Scale if !self.reference => (Mat3::scale_about(base, base.dist(c).max(1e-9)), base),
+            Op::Scale => {
+                let (f, from) = self.scale_reference_factor(base, c)?;
+                (Mat3::scale_about(base, f), from)
+            }
+            Op::Mirror if !self.ask_erase => (Mat3::mirror(base, c), base),
+            _ => return None,
+        };
+        let mut extra = vec![line(rubber_from, c)];
+        if self.op != Op::Mirror {
+            return Some(crate::prompt::Drag { handles: self.objs.clone(), matrix, extra, clipboard: false });
+        }
+        // Readable text and unchanged hatch directions cannot be drawn by reflecting their
+        // already-rendered primitives: preview those objects individually, the rest on the GPU.
+        let d = s.doc().ok()?;
+        let mut handles = Vec::with_capacity(self.objs.len());
+        let mut individual = 0;
+        for h in &self.objs {
+            let Some(e) = d.entity(*h) else { continue };
+            if !needs_mirror_preview(&e.kind) {
+                handles.push(*h);
+            } else if individual < MAX_MIRROR_OBJECT_PREVIEW {
+                individual += 1;
+                let mut k = e.kind.clone();
+                mirror_kind(&mut k, &matrix);
+                extra.push(k);
+            }
+        }
+        Some(crate::prompt::Drag { handles, matrix, extra, clipboard: false })
     }
 
     /// COPY's prompt once the base point is known, as AutoCAD 2024 asks it.
@@ -265,34 +332,71 @@ impl SelectThen {
         }
     }
 
-    /// SCALE Reference: reference length (typed, or two points), then new length (typed, or a
-    /// point measured from the base point). The scale factor is new length / reference length.
+    /// SCALE Reference: reference length (typed, or two points), then new length (typed, a point
+    /// measured from the base point, or two points after `Points`). The scale factor is new length /
+    /// reference length.
     fn scale_reference(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         let Some(base) = self.pts.first().copied() else { return Ok(Step::Done) };
-        match (self.ref_len, self.ref_from, i) {
-            (None, None, Input::Point(p)) => {
+        if matches!(&i, Input::Keyword(k) if k == "Copy") {
+            self.copy_mode = true;
+            s.echo("Scaling a copy of the selected objects.");
+            return Ok(Step::Continue);
+        }
+        let Some(r) = self.ref_len else {
+            match (self.ref_from, i) {
+                (None, Input::Point(p)) => self.ref_from = Some(p),
+                (None, Input::Text(t)) => self.ref_len = Some(require_length(number(&t))?),
+                (None, Input::Enter) => self.ref_len = Some(1.0),
+                (Some(a), Input::Point(p)) => {
+                    self.ref_len = Some(require_length(Some(a.dist(p)))?);
+                    self.ref_from = None;
+                }
+                (_, Input::Enter) => return Ok(Step::Done),
+                _ => {}
+            }
+            return Ok(Step::Continue);
+        };
+        match (self.ref_points, self.ref_from, i) {
+            (false, _, Input::Keyword(k)) if k == "Points" => {
+                self.ref_points = true;
+                self.ref_from = None;
+                Ok(Step::Continue)
+            }
+            (false, _, Input::Point(p)) => self.scale_by(s, base, base.dist(p) / r),
+            (false, _, Input::Text(t)) => {
+                let n = require_length(number(&t))?;
+                self.scale_by(s, base, n / r)
+            }
+            (true, None, Input::Point(p)) => {
                 self.ref_from = Some(p);
                 Ok(Step::Continue)
             }
-            (None, None, Input::Text(t)) => {
-                self.ref_len = Some(require_length(number(&t))?);
-                Ok(Step::Continue)
-            }
-            (None, None, Input::Enter) => {
-                self.ref_len = Some(1.0);
-                Ok(Step::Continue)
-            }
-            (None, Some(a), Input::Point(p)) => {
-                self.ref_len = Some(require_length(Some(a.dist(p)))?);
-                Ok(Step::Continue)
-            }
-            (Some(r), _, Input::Point(p)) => self.scale_by(s, base, base.dist(p) / r),
-            (Some(r), _, Input::Text(t)) => {
-                let n = require_length(number(&t))?;
+            (true, Some(a), Input::Point(p)) => {
+                let n = require_length(Some(a.dist(p)))?;
                 self.scale_by(s, base, n / r)
             }
             (_, _, Input::Enter) => Ok(Step::Done),
             _ => Ok(Step::Continue),
+        }
+    }
+
+    /// The prompt while SCALE Reference collects its lengths.
+    fn scale_reference_prompt(&self) -> Prompt {
+        let base = self.pts.first().copied();
+        match (self.ref_len, self.ref_points, self.ref_from) {
+            (None, _, None) => Prompt::new("Specify reference length", Accept::POINT_OR_NUMBER).kw(&["Copy"]).default("1"),
+            (None, _, Some(p)) | (Some(_), true, Some(p)) => Prompt::new("Specify second point", Accept::POINT).base(p),
+            (Some(_), false, _) => Prompt::new("Specify new length", Accept::POINT_OR_NUMBER).kw(&["Points", "Copy"]).base_opt(base).distance(),
+            (Some(_), true, None) => Prompt::new("Specify first point", Accept::POINT),
+        }
+    }
+
+    /// Live factor and rubber-band anchor while SCALE Reference previews with the cursor at `c`.
+    fn scale_reference_factor(&self, base: Vec2, c: Vec2) -> Option<(f64, Vec2)> {
+        match (self.ref_len, self.ref_points, self.ref_from) {
+            (Some(r), false, _) => positive_length(Some(base.dist(c) / r)).map(|f| (f, base)),
+            (Some(r), true, Some(a)) => positive_length(Some(a.dist(c) / r)).map(|f| (f, a)),
+            _ => None,
         }
     }
 
@@ -457,11 +561,7 @@ impl Interactive for SelectThen {
         let k = self.pts.len();
         let base = self.pts.first().copied();
         if self.op == Op::Scale && self.reference {
-            return match (self.ref_len, self.ref_from) {
-                (Some(_), _) => Prompt::new("Specify new length", Accept::POINT_OR_NUMBER).base_opt(base),
-                (None, Some(p)) => Prompt::new("Specify second point", Accept::POINT).base(p),
-                (None, None) => Prompt::new("Specify reference length", Accept::POINT_OR_NUMBER).default("1"),
-            };
+            return self.scale_reference_prompt();
         }
         if self.op == Op::Rotate && self.reference {
             return self.rotate_reference_prompt();
@@ -571,7 +671,7 @@ impl Interactive for SelectThen {
             }
             (Op::Scale, 1, inp @ (Input::Point(_) | Input::Text(_) | Input::Enter)) => {
                 let f = match inp {
-                    Input::Point(p) => self.pts[0].dist(p),
+                    Input::Point(p) => require_length(Some(self.pts[0].dist(p)))?,
                     Input::Text(t) => {
                         number(&t).filter(|f| f.is_finite() && *f > 0.0).ok_or_else(|| EngineError::Other("Requires a positive number.".into()))?
                     }
@@ -605,36 +705,7 @@ impl Interactive for SelectThen {
             return Vec::new();
         }
         let Some(base) = self.pts.first().copied() else { return Vec::new() };
-        let m = match self.op {
-            Op::Move | Op::Copy => Mat3::translate(c - base),
-            Op::Rotate => Mat3::rotate_about(base, base.angle_to(c)),
-            Op::Scale if !self.reference => Mat3::scale_about(base, base.dist(c).max(1e-9)),
-            Op::Scale => match self.ref_len.and_then(|r| positive_length(Some(base.dist(c) / r))) {
-                Some(f) => Mat3::scale_about(base, f),
-                None if self.ref_len.is_some() => return Vec::new(),
-                None => return self.ref_from.map(|a| vec![line(a, c)]).unwrap_or_default(),
-            },
-            Op::Mirror if !self.ask_erase => Mat3::mirror(base, c),
-            _ => return Vec::new(),
-        };
-        let Ok(d) = s.doc() else { return Vec::new() };
-        let mut out: Vec<EntityKind> = self
-            .objs
-            .iter()
-            .take(500)
-            .filter_map(|h| d.entity(*h))
-            .map(|e| {
-                let mut k = e.kind.clone();
-                if self.op == Op::Mirror {
-                    mirror_kind(&mut k, &m);
-                } else {
-                    k.transform(&m);
-                }
-                k
-            })
-            .collect();
-        out.push(line(base, c));
-        out
+        self.preview_from(s, base, c)
     }
     /// Separate shared GPU transforms from objects that need an individual MIRROR preview.
     fn drag(&self, s: &Session, c: Vec2) -> Option<crate::prompt::Drag> {
@@ -642,35 +713,7 @@ impl Interactive for SelectThen {
             return None;
         }
         let base = self.pts.first().copied()?;
-        let matrix = match self.op {
-            Op::Move | Op::Copy => Mat3::translate(c - base),
-            Op::Rotate => Mat3::rotate_about(base, base.angle_to(c)),
-            Op::Scale if !self.reference => Mat3::scale_about(base, base.dist(c).max(1e-9)),
-            Op::Scale => Mat3::scale_about(base, self.ref_len.and_then(|r| positive_length(Some(base.dist(c) / r)))?),
-            Op::Mirror if !self.ask_erase => Mat3::mirror(base, c),
-            _ => return None,
-        };
-        let mut extra = vec![line(base, c)];
-        if self.op != Op::Mirror {
-            return Some(crate::prompt::Drag { handles: self.objs.clone(), matrix, extra, clipboard: false });
-        }
-        // Readable text and unchanged hatch directions cannot be drawn by reflecting their
-        // already-rendered primitives: preview those objects individually, the rest on the GPU.
-        let d = s.doc().ok()?;
-        let mut handles = Vec::with_capacity(self.objs.len());
-        let mut individual = 0;
-        for h in &self.objs {
-            let Some(e) = d.entity(*h) else { continue };
-            if !needs_mirror_preview(&e.kind) {
-                handles.push(*h);
-            } else if individual < MAX_MIRROR_OBJECT_PREVIEW {
-                individual += 1;
-                let mut k = e.kind.clone();
-                mirror_kind(&mut k, &matrix);
-                extra.push(k);
-            }
-        }
-        Some(crate::prompt::Drag { handles, matrix, extra, clipboard: false })
+        self.drag_from(s, base, c)
     }
 }
 
@@ -681,15 +724,55 @@ pub(super) struct DisplaceM {
     displacement: bool,
     /// COPY's mOde option: asking Single or Multiple.
     ask_mode: bool,
+    /// A perpendicular or tangent picked at the base point prompt, waiting for the second point
+    /// it is measured from (#3481), as LINE's first point does.
+    deferred_base: Option<crate::snap::Deferred>,
+    /// The last second point gave the deferred base no perpendicular foot or tangent point: the
+    /// prompt says so and asks for another.
+    no_base_from_second: bool,
 }
 
 impl DisplaceM {
     pub(super) fn new(op: Op) -> Self {
-        DisplaceM { inner: SelectThen::new(op), displacement: false, ask_mode: false }
+        DisplaceM { inner: SelectThen::new(op), displacement: false, ask_mode: false, deferred_base: None, no_base_from_second: false }
     }
     /// At "Specify base point": objects selected, no point yet.
     fn at_base(&self) -> bool {
-        self.inner.sel.done && self.inner.pts.is_empty() && !self.displacement
+        self.inner.sel.done && self.inner.pts.is_empty() && !self.displacement && self.deferred_base.is_none()
+    }
+    /// The base a deferred perpendicular or tangent `d` resolves to from the second point `p`:
+    /// the foot of the perpendicular from `p`, or the tangent point seen from it.
+    fn resolve_base(d: crate::snap::Deferred, p: Vec2) -> Option<Vec2> {
+        crate::snap::resolve_deferred(crate::snap::LineEnd::Deferred(d), crate::snap::LineEnd::Point(p)).map(|(base, _)| base)
+    }
+    /// The second point after a deferred base: the base is resolved from it, then the point
+    /// moves or copies the objects as if the base had been picked (COPY keeps the base).
+    /// Anything but a point, or a point the base cannot be resolved from, asks again; the prompt
+    /// then says why ([`Self::second_point_prompt`]), so the text reaches the user translated.
+    fn second_point_after_deferred(&mut self, s: &mut Session, d: crate::snap::Deferred, i: Input) -> Result<Step> {
+        let Input::Point(p) = i else { return Ok(Step::Continue) };
+        let Some(base) = Self::resolve_base(d, p) else {
+            self.no_base_from_second = true;
+            return Ok(Step::Continue);
+        };
+        self.no_base_from_second = false;
+        self.deferred_base = None;
+        self.inner.pts.push(base);
+        self.inner.input(s, Input::Point(p))
+    }
+    /// The second point prompt after the deferred base `d`. Each message is a whole English
+    /// sentence, the key the interface translates the prompt by.
+    fn second_point_prompt(&self, d: crate::snap::Deferred) -> Prompt {
+        let message = match (self.no_base_from_second, d.mode == crate::snap::mode::TAN) {
+            (false, _) => "Specify second point",
+            (true, true) => "No tangent from that point. Specify another second point",
+            (true, false) => "No perpendicular from that point. Specify another second point",
+        };
+        Prompt::new(message, Accept::POINT)
+    }
+    /// The deferred base resolved from the cursor `c`, for the preview.
+    fn preview_base(&self, c: Vec2) -> Option<Vec2> {
+        Self::resolve_base(self.deferred_base?, c)
     }
 }
 
@@ -717,7 +800,10 @@ impl Interactive for DisplaceM {
                 Op::Copy => &["Displacement", "mOde"],
                 _ => &["Displacement"],
             };
-            return Prompt::new("Specify base point", Accept::POINT).kw(kw).default("Displacement");
+            return Prompt::new("Specify base point", Accept::POINT).kw(kw).default("Displacement").deferred();
+        }
+        if let Some(d) = self.deferred_base {
+            return self.second_point_prompt(d);
         }
         self.inner.prompt(s)
     }
@@ -745,6 +831,15 @@ impl Interactive for DisplaceM {
             self.ask_mode = false;
             return Ok(Step::Continue);
         }
+        if let Some(d) = self.deferred_base {
+            return self.second_point_after_deferred(s, d, i);
+        }
+        if self.at_base()
+            && let Input::Deferred(d) = i
+        {
+            self.deferred_base = Some(d);
+            return Ok(Step::Continue);
+        }
         if self.at_base() && (matches!(&i, Input::Enter) || matches!(&i, Input::Keyword(k) if k == "Displacement")) {
             self.displacement = true;
             return Ok(Step::Continue);
@@ -768,11 +863,17 @@ impl Interactive for DisplaceM {
         if self.displacement {
             return Vec::new();
         }
+        if self.deferred_base.is_some() {
+            return self.preview_base(c).map(|base| self.inner.preview_from(s, base, c)).unwrap_or_default();
+        }
         self.inner.preview(s, c)
     }
     fn drag(&self, s: &Session, c: Vec2) -> Option<crate::prompt::Drag> {
         if self.displacement {
             return None;
+        }
+        if self.deferred_base.is_some() {
+            return self.inner.drag_from(s, self.preview_base(c)?, c);
         }
         self.inner.drag(s, c)
     }

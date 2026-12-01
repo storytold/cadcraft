@@ -277,6 +277,7 @@ fn write_dimstyles(w: &mut W, d: &Drawing, cx: &mut Ctx, version: Version) {
             ucss: HashMap::new(),
             vport_ucs: Vec::new(),
             reactors: HashMap::new(),
+            xdicts: HashMap::new(),
         };
         for (field, code, kind) in dxf_ext::DIM_CODES {
             let Some(enc) = v.get(*field).and_then(|x| cx.encode(*kind, x)) else { continue };
@@ -347,7 +348,7 @@ fn write_header(w: &mut W, d: &Drawing, version: Version) -> usize {
     seed_pos
 }
 
-fn write_classes(w: &mut W, cx: &Ctx, every: &[&Entity]) {
+fn write_classes(w: &mut W, d: &Drawing, cx: &Ctx, every: &[&Entity], wipeout_vars: bool) {
     w.s(0, "SECTION");
     w.s(2, "CLASSES");
     let mut classes = vec![
@@ -371,6 +372,9 @@ fn write_classes(w: &mut W, cx: &Ctx, every: &[&Entity]) {
     if every.iter().any(|e| matches!(e.kind, EntityKind::Wipeout(_))) {
         classes.push(("WIPEOUT", "AcDbWipeout", 127, true));
     }
+    if wipeout_vars {
+        classes.push(("WIPEOUTVARIABLES", "AcDbWipeoutVariables", 0, false));
+    }
     if !cx.images.is_empty() {
         classes.push(("IMAGE", "AcDbRasterImage", 127, true));
         classes.push(("IMAGEDEF", "AcDbRasterImageDef", 0, false));
@@ -379,6 +383,9 @@ fn write_classes(w: &mut W, cx: &Ctx, every: &[&Entity]) {
     // The RASTERVARIABLES object is written for every drawing: it holds IMAGEFRAME.
     classes.push(("RASTERVARIABLES", "AcDbRasterVariables", 0, false));
     classes.push(("SCALE", "AcDbScale", 0, false));
+    for (dxf_name, cpp) in cx.anno.classes(d) {
+        classes.push((dxf_name, cpp, 1153, false));
+    }
     for (dxf_name, cpp, proxy, is_entity) in classes {
         w.s(0, "CLASS");
         w.s(1, dxf_name);
@@ -447,6 +454,16 @@ fn plot_layout_flags(page: &PageSetup, standard: bool, model: bool) -> i64 {
     };
     let kept = if model { kept | MODEL_TYPE } else { kept & !MODEL_TYPE };
     kept | if page.lineweights { 128 } else { 0 } | if page.center { 4 } else { 0 } | if page.show_plot_styles { 2 } else { 0 }
+}
+
+/// A LAYOUT object's own flags (group 70 after AcDbLayout; DXF Reference, LAYOUT: 1 is the
+/// layout's PSLTSCALE and 2 its LIMCHECK, each the value while it is current): the bits the file
+/// had, else the drawing's PSLTSCALE, which CADCraft draws every layout with, and LIMCHECK off, as
+/// CADCraft has no limits check. Other bits have no meaning in the Reference and are not written.
+fn layout_flags(d: &Drawing, kept: Option<i64>) -> i64 {
+    const PSLTSCALE: i64 = 1;
+    const LIMCHECK: i64 = 2;
+    kept.unwrap_or_else(|| if d.header.i64("PSLTSCALE", 1) != 0 { PSLTSCALE } else { 0 }) & (PSLTSCALE | LIMCHECK)
 }
 
 fn layout_obj(w: &mut W, context: LayoutWriteContext<'_>, data: LayoutWriteData<'_>) {
@@ -626,6 +643,8 @@ struct ObjectWritePlan<'a> {
     table_style_dict: &'a String,
     pstyle_dict: &'a String,
     scale_dict: &'a String,
+    /// The WIPEOUTVARIABLES object's handle and its frame flag (0 or 1), when the drawing sets WIPEOUTFRAME.
+    wipeout_vars: Option<(&'a String, i64)>,
     model_layout: &'a String,
     ms_br: &'a String,
     ps_brs: &'a [(String, String, &'a Layout)],
@@ -671,7 +690,7 @@ fn write_layout_objects(w: &mut W, plan: &ObjectWritePlan<'_>) {
             name: "Model",
             tab: 0,
             block_record: ms_br,
-            flags: 1,
+            flags: layout_flags(d, d.model_layout_flags),
             page: d.model_page.as_ref().unwrap_or(&model_page),
             view: None,
             ucs: None,
@@ -689,7 +708,7 @@ fn write_layout_objects(w: &mut W, plan: &ObjectWritePlan<'_>) {
                 name: &l.name,
                 tab: i64::from(l.tab_order.max(1)),
                 block_record: brh,
-                flags: 1,
+                flags: layout_flags(d, l.flags),
                 page: &l.page,
                 view: l.view,
                 ucs: l.ucs.as_ref(),
@@ -716,6 +735,7 @@ fn write_root_group_objects(
     let pstyle_dict = plan.pstyle_dict;
     let scale_dict = plan.scale_dict;
     let xrecords = plan.xrecords;
+    let wipeout_vars = plan.wipeout_vars;
     w.s(0, "SECTION");
     w.s(2, "OBJECTS");
     w.s(0, "DICTIONARY");
@@ -748,6 +768,10 @@ fn write_root_group_objects(
     }
     w.s(3, "ACAD_SCALELIST");
     w.s(350, scale_dict.clone());
+    if let Some((h, _)) = wipeout_vars {
+        w.s(3, "ACAD_WIPEOUT_VARS");
+        w.s(350, h.clone());
+    }
     w.s(0, "DICTIONARY");
     w.s(5, group_dict);
     w.s(330, root_dict.clone());
@@ -841,9 +865,19 @@ fn write_named_objects(w: &mut W, plan: &ObjectWritePlan<'_>) {
         }
     }
     scale_list(w, scales, scale_dict, root_dict);
+    // The wipeout frame flag (#3440): 0 no frame, 1 display frame.
+    if let Some((h, frame)) = plan.wipeout_vars {
+        w.s(0, "WIPEOUTVARIABLES");
+        w.s(5, h.clone());
+        w.group("ACAD_REACTORS", 330, &[root_dict]);
+        w.s(330, root_dict.clone());
+        w.s(100, "AcDbWipeoutVariables");
+        w.i(70, frame);
+    }
 }
 
-fn write_associative_objects(w: &mut W, cx: &Ctx) {
+fn write_associative_objects(w: &mut W, plan: &ObjectWritePlan<'_>) {
+    let cx = plan.cx;
     // Dimension associativity: extension dictionary + DIMASSOC per dimension.
     let mut assoc: Vec<(&Handle, &AssocObj)> = cx.assoc.iter().collect();
     assoc.sort_by_key(|(h, _)| **h);
@@ -858,6 +892,10 @@ fn write_associative_objects(w: &mut W, cx: &Ctx) {
         w.i(281, 1);
         w.s(3, "ACAD_DIMASSOC");
         w.s(360, a.handle.clone());
+        // An annotative dimension's contexts share the dictionary.
+        if let Some(o) = cx.anno.objs.get(dim) {
+            w.t.extend(crate::dxf_anno::xdict_entry(o));
+        }
         w.s(0, "DIMASSOC");
         w.s(5, a.handle.clone());
         w.group("ACAD_REACTORS", 330, &[&a.xdict]);
@@ -887,6 +925,17 @@ fn write_associative_objects(w: &mut W, cx: &Ctx) {
     }
 }
 
+/// The annotation scale contexts of annotative text, MText and dimensions.
+fn write_annotation_objects(w: &mut W, plan: &ObjectWritePlan<'_>) {
+    let mut annos: Vec<(&Handle, &crate::dxf_anno::Obj)> = plan.cx.anno.objs.iter().collect();
+    annos.sort_by_key(|(h, _)| **h);
+    for (h, o) in annos {
+        if let Some(e) = plan.d.entity(*h) {
+            w.t.extend(crate::dxf_anno::objects(plan.d, e, o, &|m| plan.cx.mleader_tags(plan.d, m)));
+        }
+    }
+}
+
 fn write_objects(w: &mut W, plan: ObjectWritePlan<'_>) {
     // Groups (members that still exist) and multileader styles.
     let group_owner = plan.group_dict.clone();
@@ -907,25 +956,114 @@ fn write_objects(w: &mut W, plan: ObjectWritePlan<'_>) {
         crate::dxf_layer_states::objects(&plan.cx.layer_states, &plan.d.layer_states, &refs)
     };
     w.t.extend(layer_states);
-    write_associative_objects(w, plan.cx);
+    write_associative_objects(w, &plan);
+    write_annotation_objects(w, &plan);
     write_layout_objects(w, &plan);
     // Raster image definitions.
     w.t.extend(crate::dxf_image::objects(&plan.cx.images, plan.root_dict));
     w.s(0, "ENDSEC");
 }
 
+/// The next free `*D` block name at or after `*D{n}`.
+fn fresh_dim_name(d: &Drawing, n: &mut usize) -> String {
+    let mut name = format!("*D{n}");
+    while d.block(&name).is_some() {
+        *n += 1;
+        name = format!("*D{n}");
+    }
+    *n += 1;
+    name
+}
+
+type DimDef = (String, String, Vec<Entity>);
+
+/// An annotative dimension's blocks, one per annotation scale (its default scale's is the
+/// dimension's own); `None` when it has no scales.
+fn annotative_dimension_blocks(
+    d: &Drawing,
+    e: &Entity,
+    n: &mut usize,
+    w: &mut W,
+    (cx, dim_defs): (&mut Ctx, &mut Vec<DimDef>),
+) -> Option<Vec<String>> {
+    // Only dimensions have a block per scale (text and multileaders have none).
+    if !matches!(e.kind, EntityKind::Dimension(_)) {
+        return None;
+    }
+    let (scales, default) = crate::dxf_anno::scales(d, e);
+    let mut names = Vec::new();
+    for s in &scales {
+        let at = crate::dxf_anno::at_scale(e, s.factor());
+        let EntityKind::Dimension(sdm) = &at.kind else { continue };
+        let ents = dim_block_entities(d, sdm, &e.common.layer);
+        let name = fresh_dim_name(d, n);
+        dim_defs.push((name.clone(), w.h(), ents));
+        names.push(name);
+    }
+    cx.dim_blocks.insert(e.handle, names.get(default)?.clone());
+    Some(names)
+}
+
+/// The dimensions' anonymous blocks, and the blocks of each annotative dimension by scale (from
+/// The scales annotative text, MText and dimensions support that the drawing's scale list lacks
+/// (each context names its SCALE object, so they are added to the list written).
+fn missing_anno_scales(d: &Drawing, all_spaces: &[&EntityStore]) -> Vec<cadcraft_doc::AnnoScale> {
+    let mut extra: Vec<cadcraft_doc::AnnoScale> = Vec::new();
+    for e in all_spaces.iter().flat_map(|s| s.iter()).filter(|e| crate::dxf_anno::has_contexts(e)) {
+        for s in crate::dxf_anno::scales(d, e).0 {
+            let known = |x: &cadcraft_doc::AnnoScale| x.is_valid() && x.name.eq_ignore_ascii_case(&s.name);
+            if !d.scales.iter().any(known) && !extra.iter().any(known) && extra.len() < cadcraft_doc::MAX_SCALES {
+                extra.push(s);
+            }
+        }
+    }
+    extra
+}
+
+/// Plan the annotation scale contexts of annotative text, MText and dimensions: their objects in
+/// `cx.anno`, and the extension dictionaries made for them in `w.xdicts`.
+fn plan_anno_contexts(
+    d: &Drawing,
+    all_spaces: &[&EntityStore],
+    scales: &[(&cadcraft_doc::AnnoScale, String)],
+    anno_dim_blocks: &HashMap<Handle, Vec<String>>,
+    w: &mut W,
+    cx: &mut Ctx,
+) {
+    let scale_handle = |name: &str| scales.iter().find(|(s, _)| s.name.eq_ignore_ascii_case(name)).map(|(_, h)| h.clone());
+    for e in all_spaces.iter().flat_map(|s| s.iter()).filter(|e| crate::dxf_anno::has_contexts(e)) {
+        let xdict = cx.assoc.get(&e.handle).map(|a| a.xdict.clone());
+        let blocks = anno_dim_blocks.get(&e.handle).map(Vec::as_slice);
+        if let Some(o) = crate::dxf_anno::plan_one(d, e, scale_handle, xdict, blocks, || w.h()) {
+            if o.own_xdict {
+                w.xdicts.insert(e.handle, o.xdict.clone());
+            }
+            cx.anno.objs.insert(e.handle, o);
+        }
+    }
+}
+
+/// AutoCAD 2008, the 2007 format: `contexts`).
 fn dimension_block_definitions(
     d: &Drawing,
     all_spaces: &[&EntityStore],
-    dim_plan: &super::blocks::DimBlockPlan,
+    (dim_plan, contexts): (&super::blocks::DimBlockPlan, bool),
     w: &mut W,
     cx: &mut Ctx,
-) -> Vec<(String, String, Vec<Entity>)> {
+) -> (Vec<DimDef>, HashMap<Handle, Vec<String>>) {
     let mut dim_defs = Vec::new();
+    let mut anno_dim_blocks: HashMap<Handle, Vec<String>> = HashMap::new();
     let mut n = 1;
     let mut reused_handles = std::collections::HashSet::new();
     for st in all_spaces {
         for e in st.iter() {
+            if contexts
+                && crate::dxf_anno::has_contexts(e)
+                && let Some(names) = annotative_dimension_blocks(d, e, &mut n, w, (cx, &mut dim_defs))
+            {
+                anno_dim_blocks.insert(e.handle, names);
+                continue;
+            }
             if let EntityKind::Dimension(dm) = &e.kind {
                 let reused = dim_plan.reuse.get(&e.handle);
                 let ents: Vec<Entity>;
@@ -946,13 +1084,7 @@ fn dimension_block_definitions(
                     }
                     None => {
                         ents = dim_block_entities(d, dm, &e.common.layer);
-                        let mut name = format!("*D{n}");
-                        while d.block(&name).is_some() {
-                            n += 1;
-                            name = format!("*D{n}");
-                        }
-                        n += 1;
-                        name
+                        fresh_dim_name(d, &mut n)
                     }
                 };
                 let brh = w.h();
@@ -961,7 +1093,7 @@ fn dimension_block_definitions(
             }
         }
     }
-    dim_defs
+    (dim_defs, anno_dim_blocks)
 }
 
 fn arrow_block_definitions(
@@ -1096,6 +1228,7 @@ pub(super) fn tags_kept_for(
         ucss: HashMap::new(),
         vport_ucs: Vec::new(),
         reactors: hatch_reactors(d),
+        xdicts: HashMap::new(),
     };
     // Pre-allocate handles for block records.
     let paper_layouts = d.paper_space_layouts();
@@ -1121,7 +1254,11 @@ pub(super) fn tags_kept_for(
     let mut cx = Ctx { paper_views: paper_views(d), target, frozen_341, modern_table_values: !bridge && version >= Version::R2007, ..Ctx::default() };
     cx.block_records = user_blocks.iter().map(|(n, h, _)| (n.to_ascii_uppercase(), h.clone())).collect();
     let all_spaces: Vec<&EntityStore> = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).collect();
-    let mut dim_defs = dimension_block_definitions(d, &all_spaces, &dim_plan, &mut w, &mut cx);
+    // Annotation scale contexts (from AutoCAD 2008, the 2007 format). Not through the DWG bridge
+    // yet, which doesn't convert them (storytold/craft-libs#2005): a DWG keeps CADCraft's own
+    // record of the scales instead, as an older format does.
+    let contexts = target >= Version::R2007 && !bridge;
+    let (mut dim_defs, anno_dim_blocks) = dimension_block_definitions(d, &all_spaces, (&dim_plan, contexts), &mut w, &mut cx);
     // Every entity, including block contents (for arrows, tables and overrides).
     let every: Vec<&Entity> = all_spaces
         .iter()
@@ -1170,12 +1307,41 @@ pub(super) fn tags_kept_for(
     if let Some(chunks) = dxf_ext::plot_style_chunks(&d.plot_style_tables) {
         xrecords.push((dxf_ext::PLOT_STYLES_KEY, w.h(), chunks));
     }
-    if let Some(chunks) = dxf_ext::anno_chunks(d) {
+    if let Some(chunks) = dxf_ext::anno_chunks(d, contexts) {
         xrecords.push((dxf_ext::ANNOTATION_KEY, w.h(), chunks));
     }
     // The annotation scale list: the ACAD_SCALELIST dictionary of SCALE objects.
     let scale_dict = w.h();
-    let scales: Vec<(&cadcraft_doc::AnnoScale, String)> = d.scales.iter().filter(|s| s.is_valid()).map(|s| (s, w.h())).collect();
+    // Only a drawing that holds WIPEOUTFRAME (set, or read from a file) gets the object. The DXF
+    // Reference gives its flag two values, 0 (no frame) and 1 (display frame). "Shown but not
+    // plotted" (2) displays the frames, so it is written as 1: where a file keeps the third state
+    // is not documented. A file whose own object already says what the drawing holds, or what
+    // would be written for it, keeps that object instead (the kept objects are written back as
+    // read, with what other applications hung on them), so opening and saving it changes nothing.
+    let file_flag = d
+        .foreign
+        .objects
+        .iter()
+        .find(|o| o.kind == "WIPEOUTVARIABLES")
+        .and_then(|o| o.tags.iter().find(|t| t.code == 70))
+        .and_then(|t| t.value.trim().parse::<i64>().ok());
+    let wipeout_frame = d
+        .header
+        .get("WIPEOUTFRAME")
+        .and_then(HVal::as_i64)
+        .filter(|v| (0..=2).contains(v))
+        .filter(|v| file_flag != Some(*v))
+        .map(|v| v.min(1))
+        .filter(|flag| file_flag != Some(*flag));
+    let wipeout_handle = wipeout_frame.map(|_| w.h());
+    // Scales annotative objects support that the list lacks are added to it (each context names
+    // its SCALE object).
+    let extra_scales = if contexts { missing_anno_scales(d, &all_spaces) } else { Vec::new() };
+    let scales: Vec<(&cadcraft_doc::AnnoScale, String)> =
+        d.scales.iter().filter(|s| s.is_valid()).chain(extra_scales.iter()).map(|s| (s, w.h())).collect();
+    if contexts {
+        plan_anno_contexts(d, &all_spaces, &scales, &anno_dim_blocks, &mut w, &mut cx);
+    }
     // Plot style names used by layers and objects (Normal always), each a placeholder object; in
     // a drawing of named plot styles also those of the layers of saved layer states, which name
     // theirs by placeholder.
@@ -1199,7 +1365,7 @@ pub(super) fn tags_kept_for(
 
     let seed_pos = write_header(&mut w, d, version);
 
-    write_classes(&mut w, &cx, &every);
+    write_classes(&mut w, d, &cx, &every, wipeout_frame.is_some());
 
     let max_dashes = bridge.then_some(super::DWG_MAX_LINETYPE_ELEMENTS);
     let (ltype_handles, linetypes_cut) = write_tables(&mut w, TableWritePlan { d, version, cx: &mut cx, ext: d.extents(&Space::Model), max_dashes });
@@ -1214,10 +1380,18 @@ pub(super) fn tags_kept_for(
         w.s(100, "AcDbBlockTableRecord");
         w.s(2, name);
         w.s(340, layout.unwrap_or("0"));
-        // User blocks: insertion units (70) and explodability (280).
+        // User blocks: insertion units (70), explodability (280), uniform scaling (281) and
+        // whether references are annotative (`AcadAnnotative` xdata: without it AutoCAD scales
+        // the references by their units instead of the annotation scale). Not in a DWG yet: the
+        // bridge drops the references' contexts, and the flag alone would have AutoCAD scale them
+        // by the annotation scale once more (storytold/craft-libs#2005).
         if let Some(b) = blk {
             w.i(70, i64::from(b.units));
             w.i(280, i64::from(b.explodable));
+            w.i(281, i64::from(b.scale_uniformly));
+            if b.annotative && !bridge {
+                annotative_xdata(w);
+            }
             if let Some(a) = &b.array {
                 w.s(1001, dxf_ext::APP);
                 w.xdata(dxf_ext::array_xdata(a));
@@ -1328,6 +1502,7 @@ pub(super) fn tags_kept_for(
             table_style_dict: &table_style_dict,
             pstyle_dict: &pstyle_dict,
             scale_dict: &scale_dict,
+            wipeout_vars: wipeout_handle.as_ref().zip(wipeout_frame),
             model_layout: &model_layout,
             ms_br: &ms_br,
             ps_brs: &ps_brs,
@@ -1351,7 +1526,7 @@ pub(super) fn tags_kept_for(
     // no data store, so a solid whose geometry is only there is left out of it.
     // The DWG bridge keeps proxies in the DWG's own layout.
     let strings = bridge || version >= Version::R2007;
-    let kept = crate::dxf_raw::finish(&mut w.t, d, &w.reactors, version >= Version::R2013, target >= Version::R2013, strings);
+    let kept = crate::dxf_raw::finish(&mut w.t, d, &w.reactors, version >= Version::R2013, target >= Version::R2013, strings, bridge);
     // Kept constraint groups go in the order their reader expects: a DXF's own version. The
     // bridge's R2000 text is read as the version its kept groups came from when that is newer
     // (craft-dwg's `encode_kept_noted` declares it), so there they stay as read.
