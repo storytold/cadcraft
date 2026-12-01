@@ -243,6 +243,15 @@ impl PrinterCache {
         }
     }
 
+    /// A wait ran out: if the listing under way has itself run for [`PRINTERS_WAIT`], its driver
+    /// doesn't answer and commands stop waiting for it. A listing started during the wait (after
+    /// an older one expired) is younger and still gets its own wait.
+    fn give_up(&mut self) {
+        if self.listing.is_some_and(|t| t.elapsed() >= PRINTERS_WAIT) {
+            self.hung = true;
+        }
+    }
+
     /// Whether a listing is under way and not yet given up (younger than [`PRINTERS_WAIT`]).
     fn listing_live(&self) -> bool {
         self.listing.is_some_and(|t| t.elapsed() < PRINTERS_WAIT)
@@ -317,11 +326,8 @@ fn wait_for_printers() {
         while system_printers_pending() && start.elapsed() < PRINTERS_WAIT {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        // Still not finished (pending or given up): a driver that never answers.
-        let mut c = printer_cache();
-        if c.listing.is_some() && start.elapsed() >= PRINTERS_WAIT.saturating_sub(std::time::Duration::from_millis(100)) {
-            c.hung = true;
-        }
+        // A listing still under way after the wait: given up only once it has run the full wait.
+        printer_cache().give_up();
     }
 }
 
@@ -567,7 +573,14 @@ fn path_output(path: &str) -> Option<PlotOutput> {
 /// without a device are unchanged.
 pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
     let given = str_param(p, "device").map(str::trim);
-    let layout = match str_param(p, "layout") {
+    // A single `layouts` entry is the sheet plotted, as `layout` names it: its page setup gives
+    // the device and the paper. Several sheets plot each with its own page setup, into one PDF.
+    let single = match p.get("layouts") {
+        Some(Value::Array(a)) if a.len() == 1 => a.first().and_then(Value::as_str),
+        _ => None,
+    };
+    let several = single.is_none() && p.get("layouts").is_some_and(|v| !v.is_null());
+    let layout = match str_param(p, "layout").or(single) {
         Some(n) if n.eq_ignore_ascii_case("model") => None,
         Some(n) => s.doc()?.layout(n).map(|l| l.page.clone()),
         None => match s.space().layout() {
@@ -578,6 +591,9 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
     let dev = match given {
         Some(n) if n.is_empty() || n.eq_ignore_ascii_case(NO_DEVICE) => None,
         Some(n) => Some(named_device(n).ok_or_else(|| unknown_device(cmd, n))?),
+        // The shown layout's device is not the sheets' device: it would send a set of sheets
+        // meant for a PDF file to that layout's printer.
+        None if several => None,
         None => layout.as_ref().and_then(|pg| named_device(&pg.device)),
     };
     let mut out = if p.is_object() { p.clone() } else { json!({}) };
@@ -667,7 +683,7 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
     }
     // The stamp names the device's paper (the plotter only sees its size).
     if let (Some(pp), Some(Value::String(t))) = (paper, o.get_mut("stamp")) {
-        *t = t.replace("{paper}", &pp.name);
+        *t = cadcraft_doc::fill_stamp(t, &[("paper", &pp.name)], false);
     }
     if let Some(pp) = paper {
         o.remove("paper");
@@ -703,7 +719,9 @@ fn stamp(s: &Session, p: &Value, cmd: &str, device: &str) -> Result<Option<Strin
         Some(_) => return Err(bad(cmd, "`stamp` must be true, false or the stamp's text")),
     };
     let drawing = s.state()?.title.clone();
-    let text: String = template.replace("{drawing}", &drawing).replace("{device}", device).chars().filter(|c| !c.is_control()).take(300).collect();
+    // One pass, and not the last: the plotter fills each sheet's fields, never these values.
+    let template: String = template.chars().filter(|c| !c.is_control()).take(300).collect();
+    let text = cadcraft_doc::fill_stamp(&template, &[("drawing", &drawing), ("device", device)], false);
     Ok((!text.trim().is_empty()).then_some(text))
 }
 
@@ -941,7 +959,8 @@ fn run_plottermanager(_s: &mut Session, p: &Value) -> Result<Value> {
         "refresh" => Ok(json!({ "printers": refresh_system_printers(), "pending": system_printers_pending() })),
         "get" => {
             let n = device_name(cmd, p)?;
-            let c = find_device(&n).ok_or_else(|| unknown_device(cmd, &n))?;
+            // A printer named before the first listing ended is waited for, as PLOT does.
+            let c = named_device(&n).ok_or_else(|| unknown_device(cmd, &n))?;
             let mut v = serde_json::to_value(&c).unwrap_or(Value::Null);
             if let Some(o) = v.as_object_mut() {
                 o.insert("builtin".into(), json!(is_builtin(&c.name)));
@@ -1028,7 +1047,7 @@ fn run_plottermanager(_s: &mut Session, p: &Value) -> Result<Value> {
         }
         "save" => {
             let name = device_name(cmd, p)?;
-            let text = find_device(&name).ok_or_else(|| unknown_device(cmd, &name))?.to_file_text();
+            let text = named_device(&name).ok_or_else(|| unknown_device(cmd, &name))?.to_file_text();
             match str_param(p, "path") {
                 None => Ok(json!({ "name": name, "text": text })),
                 Some(_path) => {
@@ -1203,5 +1222,22 @@ mod cache_regressions {
         cache.complete(older, vec![device("stale")]);
         assert_eq!(cache.list[0].name, "newer");
         assert!(cache.listing.is_none());
+    }
+
+    /// A wait that runs out gives up only on a listing that has run the full wait itself, not on
+    /// one that started during the wait (#2171 review).
+    #[test]
+    fn only_a_listing_that_ran_the_full_wait_is_given_up() {
+        let now = std::time::Instant::now();
+        let mut fresh = PrinterCache { listing: Some(now), ..PrinterCache::default() };
+        fresh.give_up();
+        assert!(!fresh.hung, "a listing that just started is not hung");
+        let Some(old) = now.checked_sub(PRINTERS_WAIT + std::time::Duration::from_millis(50)) else { return };
+        let mut stuck = PrinterCache { listing: Some(old), ..PrinterCache::default() };
+        stuck.give_up();
+        assert!(stuck.hung, "a listing past the wait is given up");
+        let mut idle = PrinterCache::default();
+        idle.give_up();
+        assert!(!idle.hung, "no listing, nothing to give up");
     }
 }

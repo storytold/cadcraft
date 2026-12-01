@@ -340,6 +340,22 @@ mod system {
     /// Longest `lp` may take to take a job (it carries the whole PDF).
     const LP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
+    /// Start a pipe worker, or `None` when the system refuses a thread (the caller then stops
+    /// its command instead of panicking).
+    fn worker<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<std::thread::JoinHandle<T>> {
+        #[cfg(test)]
+        if tests::REFUSE_THREADS.with(std::cell::Cell::get) {
+            return None;
+        }
+        std::thread::Builder::new().name("cups-pipe".into()).spawn(f).ok()
+    }
+
+    /// Stop a command and reap it, so no zombie is left behind.
+    fn stop(child: &mut std::process::Child) {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
     /// A CUPS command's output in the C locale (its messages untranslated, so they parse), or
     /// `None` when it fails or takes longer than [`CUPS_TIMEOUT`] (then it is stopped).
     fn cups_output(program: &str, args: &[&str]) -> Option<String> {
@@ -353,21 +369,30 @@ mod system {
             .stderr(Stdio::null())
             .spawn()
             .ok()?;
-        let stdout = child.stdout.take()?;
+        let Some(stdout) = child.stdout.take() else {
+            stop(&mut child);
+            return None;
+        };
         // Read on a thread, so a full pipe can't keep the command from ending.
-        let reader = std::thread::spawn(move || {
+        let Some(reader) = worker(move || {
             let mut s = String::new();
             let _ = stdout.take(MAX_PPD).read_to_string(&mut s);
             s
-        });
+        }) else {
+            stop(&mut child);
+            return None;
+        };
         let start = std::time::Instant::now();
         loop {
             match child.try_wait() {
                 Ok(Some(status)) if status.success() => return reader.join().ok(),
-                Ok(Some(_)) | Err(_) => return None,
+                Ok(Some(_)) => return None,
+                Err(_) => {
+                    stop(&mut child);
+                    return None;
+                }
                 Ok(None) if start.elapsed() > CUPS_TIMEOUT => {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    stop(&mut child);
                     return None;
                 }
                 Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
@@ -418,12 +443,20 @@ mod system {
             .map_err(|e| format!("lp: {e}"))?;
         // The PDF goes in and the answers come out on threads, and `lp` is stopped when it doesn't
         // finish in time, so a CUPS that stopped answering can't hold PLOT (and the window) up.
-        let writer = child.stdin.take().map(|mut stdin| {
-            let pdf = pdf.to_vec();
-            std::thread::spawn(move || stdin.write_all(&pdf))
-        });
+        let no_thread = |child: &mut std::process::Child| {
+            // Workers already started end when the stopped `lp`'s pipes close.
+            stop(child);
+            "lp: the system could not start a thread for the job".to_string()
+        };
+        let writer = match child.stdin.take() {
+            Some(mut stdin) => {
+                let pdf = pdf.to_vec();
+                Some(worker(move || stdin.write_all(&pdf)).ok_or_else(|| no_thread(&mut child))?)
+            }
+            None => None,
+        };
         let drain = |pipe: Option<Box<dyn std::io::Read + Send>>| {
-            std::thread::spawn(move || {
+            worker(move || {
                 let mut s = String::new();
                 if let Some(p) = pipe {
                     let _ = std::io::Read::read_to_string(&mut std::io::Read::take(p, 64 * 1024), &mut s);
@@ -431,16 +464,18 @@ mod system {
                 s
             })
         };
-        let out = drain(child.stdout.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>));
-        let err = drain(child.stderr.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>));
+        let out = drain(child.stdout.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>)).ok_or_else(|| no_thread(&mut child))?;
+        let err = drain(child.stderr.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>)).ok_or_else(|| no_thread(&mut child))?;
         let start = std::time::Instant::now();
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break status,
-                Err(e) => return Err(format!("lp: {e}")),
+                Err(e) => {
+                    stop(&mut child);
+                    return Err(format!("lp: {e}"));
+                }
                 Ok(None) if start.elapsed() > LP_TIMEOUT => {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    stop(&mut child);
                     return Err(format!("lp did not answer within {} s", LP_TIMEOUT.as_secs()));
                 }
                 Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
@@ -455,6 +490,29 @@ mod system {
             return Err(if err.is_empty() { format!("lp failed ({status})") } else { err });
         }
         Ok(parse_request_id(&said).unwrap_or_else(|| said.trim().to_string()))
+    }
+
+    #[cfg(test)]
+    pub(super) mod tests {
+        use super::*;
+
+        thread_local! {
+            /// Stands for a system that refuses new threads.
+            pub(super) static REFUSE_THREADS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+
+        /// A CUPS command whose pipe reader can't start gives no output (it is stopped and
+        /// reaped) instead of panicking; with threads it reads as usual.
+        #[test]
+        fn a_refused_reader_thread_stops_the_command_without_panicking() {
+            assert_eq!(cups_output("echo", &["lpstat"]).as_deref().map(str::trim), Some("lpstat"));
+            REFUSE_THREADS.with(|r| r.set(true));
+            let start = std::time::Instant::now();
+            let out = cups_output("sleep", &["30"]);
+            REFUSE_THREADS.with(|r| r.set(false));
+            assert_eq!(out, None);
+            assert!(start.elapsed() < CUPS_TIMEOUT, "the command was stopped at once, not waited for: {:?}", start.elapsed());
+        }
     }
 }
 

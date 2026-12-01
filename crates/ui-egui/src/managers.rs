@@ -1089,6 +1089,8 @@ const MODEL_AREAS: &[&str] = &["extents", "display", "limits", "window"];
 #[derive(Clone)]
 struct PlotState {
     generation: u32,
+    /// The drawing these settings are for (its session uid): another drawing shown starts over.
+    drawing: u64,
     /// "Model" or a layout name.
     target: String,
     /// The sheets OK plots, in tab order (`target` alone, until others are ticked). With several,
@@ -1117,6 +1119,7 @@ impl PlotState {
     fn new(generation: u32, target: String, page: cadcraft_doc::PageSetup, window: [f64; 4]) -> PlotState {
         PlotState {
             generation,
+            drawing: 0,
             sheets: vec![target.clone()],
             target,
             page,
@@ -1138,9 +1141,10 @@ impl PlotState {
 /// always the drawing, the sheet and the scale.
 fn stamp_template(page: Option<&cadcraft_doc::PageSetup>) -> String {
     let secs = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    // A name is copied into the template with its braces doubled, so it is never filled as a field.
     let (device, paper) = match page {
-        Some(p) => (if device_label(p) == "None" { "CADCraft PDF" } else { p.device.as_str() }, p.paper.as_str()),
-        None => ("{device}", "{paper}"),
+        Some(p) => ((if device_label(p) == "None" { "CADCraft PDF" } else { p.device.as_str() }).replace('{', "{{"), p.paper.replace('{', "{{")),
+        None => ("{device}".to_string(), "{paper}".to_string()),
     };
     format!("{{drawing}}, {{layout}}, {} UTC, {device}, {paper}, {{scale}}", crate::autosave::utc(secs))
 }
@@ -1270,7 +1274,8 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
             "plotStyleTable".into(),
             json!(if !st.with_styles || style_label(page) == "None" { "None" } else { page.plot_style_table.as_str() }),
         );
-        if st.stamp {
+        // SVG plots draw no stamp, so neither does their preview.
+        if st.stamp && output != "svg" {
             o.insert("stamp".into(), json!(stamp_template(Some(page))));
         }
         if st.target == "Model" {
@@ -1367,8 +1372,17 @@ fn device_where(device: Option<&cadcraft_doc::PlotterConfig>) -> String {
 /// paper, at what scale and with which options. OK prints on a system printer (and, with "Plot to
 /// file", writes the PDF too) or asks where to save the file (where the host has a file dialog),
 /// then runs `plot` with those settings.
+/// The Plot dialog's kept settings, if they are still the ones to show: from this opening of the
+/// dialog (`generation`) and for this drawing. Settings kept for another drawing (shown since,
+/// with layouts of the same names) are not this drawing's: the dialog starts again from its page
+/// setup.
+fn kept_plot_state(kept: Option<PlotState>, generation: u32, drawing: u64) -> Option<PlotState> {
+    kept.filter(|s| s.generation == generation && s.drawing == drawing)
+}
+
 fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let t = Tokens::get();
+    let drawing = app.session.state().map(|s| s.uid).unwrap_or_default();
     let Ok(d) = app.session.doc() else {
         no_drawing(ctx, "Plot", open);
         return None;
@@ -1379,14 +1393,14 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     targets.extend(layouts.into_iter().map(|l| l.1));
     let generation = PLOT_GEN.load(Ordering::Relaxed);
     let active = app.session.layout_space().tab_name().to_string();
-    let mut st = temp::<PlotState>(ctx, "plot_state").filter(|s| s.generation == generation).unwrap_or_else(|| {
+    let mut st = kept_plot_state(temp::<PlotState>(ctx, "plot_state"), generation, drawing).unwrap_or_else(|| {
         let target = active.clone();
         let mut ext = d.extents(&cadcraft_doc::Space::Model);
         if ext.is_empty() {
             ext = cadcraft_geom::Bounds2::new(cadcraft_geom::Vec2::ZERO, cadcraft_geom::Vec2::new(12.0, 9.0));
         }
         let page = plot_page(d, &target);
-        PlotState::new(generation, target, page, [ext.min.x, ext.min.y, ext.max.x, ext.max.y])
+        PlotState { drawing, ..PlotState::new(generation, target, page, [ext.min.x, ext.min.y, ext.max.x, ext.max.y]) }
     });
     // Layouts deleted since the dialog was last open drop out of the ticked sheets.
     if sync_sheets(&mut st.sheets, &mut st.target, &targets, &active) {
@@ -1659,9 +1673,14 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                                     ui.end_row();
                                 }
                                 ui.label("");
-                                ui.checkbox(&mut st.stamp, crate::tl!("Plot stamp on")).on_hover_text(crate::tl!(
-                                    "A line at the sheet's lower-left corner: drawing, layout, date and time (UTC), device, paper and scale"
-                                ));
+                                // Several sheets make a PDF; one sheet's SVG has no stamp.
+                                ui.add_enabled_ui(several || offset_supported, |ui| {
+                                    ui.checkbox(&mut st.stamp, crate::tl!("Plot stamp on"))
+                                        .on_hover_text(crate::tl!(
+                                            "A line at the sheet's lower-left corner: drawing, layout, date and time (UTC), device, paper and scale"
+                                        ))
+                                        .on_disabled_hover_text(crate::tl!("SVG plots have no plot stamp; choose a PDF or PNG device"));
+                                });
                                 ui.end_row();
                                 if !several && !model {
                                     ui.label("");
@@ -2198,6 +2217,33 @@ mod plot_dialog_tests {
         st.page = plot_page(&cadcraft_doc::Drawing::new_metric(), "Layout1");
         let params = plot_params(&st, None);
         assert!(params.get("center").is_none() && params.get("offset").is_none(), "layout plots retain their page setup mapping");
+    }
+
+    /// Settings kept for one drawing are not used for another drawing shown since, though both
+    /// have layouts of the same names (#2171 review).
+    #[test]
+    fn the_plot_dialog_starts_over_for_another_drawing() {
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        let first = app.session.state().unwrap().uid;
+        let kept = PlotState { drawing: first, copies: 7, ..state("Layout1") };
+        assert_eq!(kept_plot_state(Some(kept.clone()), 0, first).map(|s| s.copies), Some(7), "kept for the same drawing");
+        app.run("new", json!({})).unwrap();
+        let second = app.session.state().unwrap().uid;
+        assert_ne!(first, second);
+        assert!(kept_plot_state(Some(kept), 0, second).is_none(), "another drawing starts from its own page setup");
+    }
+
+    /// An SVG plot draws no stamp: the dialog sends none for it, nor for its preview; PDF and PNG
+    /// keep it (#2171 review).
+    #[test]
+    fn an_svg_plot_sends_no_stamp() {
+        let mut st = state("Model");
+        st.stamp = true;
+        apply_page_change(&mut st.page, "device", &json!("CADCraft SVG"));
+        assert!(plot_params(&st, None).get("stamp").is_none());
+        assert!(plot_params(&st, Some(150.0)).get("stamp").is_none(), "nor the preview");
+        apply_page_change(&mut st.page, "device", &json!("CADCraft PNG"));
+        assert!(plot_params(&st, None).get("stamp").is_some());
     }
 
     /// After picking a plot window on screen, the Plot dialog comes back with that window.

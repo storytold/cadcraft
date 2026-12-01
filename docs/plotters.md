@@ -50,7 +50,10 @@ The default printer says "(default)" in the device lists. `plottermanager {actio
 old. `plot {device: <printer>, copies?, path?}` prints; with `path` ("Plot to file") the PDF is
 written there first, and nothing prints when it can't be. `plot {stamp: true | text}` stamps a
 line at the printable area's lower-left corner (`{drawing}`, `{layout}`, `{device}`, `{paper}`
-and `{scale}` are filled in; PDF and PNG plots, not SVG).
+and `{scale}` are filled in, once each: a name holding `{paper}` stays as it is; `{{` is a
+literal `{`; PDF and PNG plots, not SVG). `plot {layouts: [a, b, …]}` without `device` writes one
+PDF of those sheets, each with its own page setup, even when the layout shown prints on a
+system printer; a single `layouts` entry plots like `layout` with that layout's device and paper.
 
 User devices are files in our own format, kept in the `plotters` folder of the CADCraft
 settings directory:

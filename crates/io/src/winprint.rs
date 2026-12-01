@@ -70,16 +70,29 @@ fn unknown_margins(papers: &[WinPaper]) -> [f64; 4] {
     papers.iter().filter_map(|o| o.margins).fold([UNKNOWN_MARGIN_MM; 4], |a, b| [a[0].max(b[0]), a[1].max(b[1]), a[2].max(b[2]), a[3].max(b[3])])
 }
 
-/// The paper that stands for its size in the list: the one with the widest margins (the plain
-/// sheet rather than its borderless variant), the first on a tie.
-fn represents_its_size(papers: &[WinPaper], p: &WinPaper) -> bool {
+/// The paper that stands for its size among the papers that can be listed (`listable`): the
+/// one with the widest margins (the plain sheet rather than its borderless variant), the first
+/// on a tie.
+fn represents_its_size(listable: &[&WinPaper], p: &WinPaper) -> bool {
     let total = |m: Option<[f64; 4]>| m.map_or(0.0, |m| m.iter().sum::<f64>());
-    let listed = |o: &WinPaper| o.width != 0 && o.height != 0 && !o.name.is_empty();
-    let chosen = papers.iter().filter(|o| listed(o) && same_size(o, p)).fold(None::<&WinPaper>, |best, o| match best {
+    let chosen = listable.iter().copied().filter(|o| same_size(o, p)).fold(None::<&WinPaper>, |best, o| match best {
         Some(b) if total(b.margins) >= total(o.margins) => Some(b),
         _ => Some(o),
     });
     chosen.is_some_and(|c| std::ptr::eq(c, p))
+}
+
+/// The papers that can be listed, in the driver's order: named, with a length, and the first
+/// of each name. A representative is chosen among these only, so a paper left out for its
+/// repeated name never stands for (and hides) a paper of another name.
+fn listable(papers: &[WinPaper]) -> Vec<&WinPaper> {
+    let mut out: Vec<&WinPaper> = Vec::new();
+    for p in papers {
+        if p.width != 0 && p.height != 0 && !p.name.is_empty() && !out.iter().any(|o| o.name.eq_ignore_ascii_case(&p.name)) {
+            out.push(p);
+        }
+    }
+    out
 }
 
 /// The device a printer becomes: a system printer (PDF in, printed by craft-print) with its
@@ -91,16 +104,14 @@ pub fn printer_config(name: &str, default_printer: bool, papers: &[WinPaper], de
     let mut device_papers: Vec<DevicePaper> = Vec::new();
     let mut default_paper = String::new();
     let unknown = unknown_margins(papers);
-    for p in papers {
+    let candidates = listable(papers);
+    for &p in &candidates {
         if device_papers.len() >= MAX_PAPERS {
             break;
         }
-        if p.width == 0 || p.height == 0 || p.name.is_empty() || device_papers.iter().any(|d| d.name.eq_ignore_ascii_case(&p.name)) {
-            continue;
-        }
         // Sizes chain within the tolerance (210.0, 210.2, 210.4 mm): leave a paper out only when
         // a paper that is listed stands for it.
-        if !represents_its_size(papers, p) && papers.iter().any(|q| same_size(p, q) && represents_its_size(papers, q)) {
+        if !represents_its_size(&candidates, p) && candidates.iter().any(|q| same_size(p, q) && represents_its_size(&candidates, q)) {
             continue;
         }
         if default_paper.is_empty() && default_key.is_some_and(|k| papers.iter().any(|o| o.key == k && same_size(o, p))) {
@@ -371,5 +382,18 @@ mod unknown_margin_regressions {
             let w = f64::from(o.width) / 1000.0;
             assert!(config.papers.iter().any(|d| (d.width - w).abs() <= 0.25), "{} has no listed paper within tolerance", o.name);
         }
+    }
+
+    /// A paper left out for its repeated name does not stand for a paper of another name: `Label`
+    /// at 210 mm and again at 215 mm, and `Other` at 215.1 mm, list `Label` and `Other` (#2171 review).
+    #[test]
+    fn a_paper_dropped_for_its_name_does_not_hide_another_size() {
+        let p = |name: &str, width, m: f64| WinPaper { key: name.into(), name: name.into(), width, height: 297_000, margins: Some([m; 4]) };
+        let papers = [p("Label", 210_000, 1.0), p("Label", 215_000, 9.0), p("Other", 215_100, 2.0)];
+        let config = printer_config("P", false, &papers, None);
+        let listed: Vec<(&str, f64)> = config.papers.iter().map(|d| (d.name.as_str(), d.width)).collect();
+        assert_eq!(listed, [("Label", 210.0), ("Other", 215.1)]);
+        // Other keeps margins every option of its size prints, the left-out Label's included.
+        assert_eq!(config.papers[1].margins, [9.0; 4]);
     }
 }

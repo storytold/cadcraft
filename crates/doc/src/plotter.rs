@@ -234,6 +234,46 @@ pub fn plotter_file_name(name: &str) -> Option<String> {
     (!base.is_empty()).then(|| format!("{base}{PLOTTER_FILE_EXT}"))
 }
 
+/// Fill the `{name}` fields of a plot stamp in one pass over `template`, so a value is never
+/// filled again: a layout named `Detail {paper}` stays as it is. `{{` stands for a literal `{`;
+/// other text and fields not in `fields` are copied. A stamp is filled in steps (the command
+/// knows the drawing and the device, the plotter each sheet's layout, paper and scale): before
+/// the `last` step a value's braces are doubled and `{{` is kept, so a later step neither fills
+/// a value nor loses a literal brace; the `last` step turns `{{` into `{`.
+pub fn fill_stamp(template: &str, fields: &[(&str, &str)], last: bool) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(i) = rest.find('{') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        if let Some(after) = rest.strip_prefix("{{") {
+            out.push_str(if last { "{" } else { "{{" });
+            rest = after;
+            continue;
+        }
+        let field = fields.iter().find_map(|(name, value)| {
+            let after = rest.strip_prefix('{')?.strip_prefix(*name)?.strip_prefix('}')?;
+            Some((*value, after))
+        });
+        match field {
+            Some((value, after)) => {
+                if last {
+                    out.push_str(value);
+                } else {
+                    out.push_str(&value.replace('{', "{{"));
+                }
+                rest = after;
+            }
+            None => {
+                out.push('{');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,5 +312,17 @@ mod tests {
         assert!(PlotterConfig::from_file_text(r#"{"cadcraftPlotter": 9, "name": "x"}"#).is_err());
         assert_eq!(plotter_file_name("../a/b:c").as_deref(), Some("___a_b_c.plotter.json"));
         assert_eq!(plotter_file_name("  "), None);
+    }
+
+    /// Stamp fields are filled in one pass: a value that looks like a field is copied as it is,
+    /// through every step, and `{{` is a literal brace (#2171 review).
+    #[test]
+    fn stamp_fields_are_filled_once() {
+        let sheet = |t: &str| fill_stamp(t, &[("layout", "Detail {paper}"), ("paper", "A4"), ("scale", "1:50")], true);
+        assert_eq!(sheet("{layout} · {paper}"), "Detail {paper} · A4");
+        assert_eq!(sheet("{{paper}} {scale} {other} {"), "{paper}} 1:50 {other} {");
+        // The command's step first: a drawing named like a field stays so in the sheet's step.
+        let cmd = fill_stamp("{drawing}, {layout}, {{x}", &[("drawing", "Plan {layout}.dwg")], false);
+        assert_eq!(sheet(&cmd), "Plan {layout}.dwg, Detail {paper}, {x}");
     }
 }

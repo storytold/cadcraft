@@ -282,3 +282,46 @@ fn a_refused_print_job_reports_the_pdf_already_saved() {
     assert!(!e.contains("saved"), "nothing was saved without a path: {e}");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// The sheets a call names decide the device: one `layouts` entry plots with that layout's own
+/// page setup, as `layout` would; several sheets without a device go to the PDF file, never to
+/// the printer of the layout shown.
+#[test]
+fn the_sheets_named_decide_the_device_not_the_layout_shown() {
+    let _one = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut s = session();
+    JOBS.lock().unwrap().clear();
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "device": "Office_T120" })).unwrap();
+    s.execute("pagesetup", &json!({ "layout": "Layout2", "device": "CADCraft PDF", "paper": "A3" })).unwrap();
+    // Layout1 (on the printer) shown, Layout2 (the PDF device) named: a file, no print job.
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let r = s.execute("plot", &json!({ "layouts": ["Layout2"] })).unwrap();
+    assert!(r.get("job").is_none() && r.get("data").is_some(), "{r}");
+    assert!(JOBS.lock().unwrap().is_empty());
+    // Layout2 shown, Layout1 named: Layout1's printer, on Layout1's paper.
+    s.execute("layout.set", &json!({ "name": "Layout2" })).unwrap();
+    let r = s.execute("plot", &json!({ "layouts": ["Layout1"] })).unwrap();
+    assert_eq!(r["job"], "Office_T120-7", "{r}");
+    let (printer, paper, ..) = JOBS.lock().unwrap().pop().unwrap();
+    assert_eq!((printer.as_str(), paper.as_str()), ("Office_T120", "Letter"));
+    // Several sheets with the printer's layout shown: one PDF of both, nothing printed.
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let r = s.execute("plot", &json!({ "layouts": ["Layout1", "Layout2"] })).unwrap();
+    assert_eq!(r["pages"], 2);
+    assert!(r.get("job").is_none() && r.get("data").is_some(), "{r}");
+    assert!(JOBS.lock().unwrap().is_empty());
+}
+
+/// A drawing named like a stamp field is stamped by its name: the command fills its fields in one
+/// pass, and the plotter's step leaves the filled values alone (#2171 review).
+#[test]
+fn a_drawing_named_like_a_field_keeps_its_name_in_the_stamp() {
+    let _one = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut s = session();
+    JOBS.lock().unwrap().clear();
+    s.state_mut().unwrap().title = "Plan {paper} {layout}.dwg".into();
+    s.execute("plot", &json!({ "layout": "Model", "device": "Office_T120", "stamp": "{drawing} | {paper}" })).unwrap();
+    let stamp = JOBS.lock().unwrap().pop().unwrap().4["stamp"].as_str().unwrap().to_string();
+    let sheet = cadcraft_doc::fill_stamp(&stamp, &[("layout", "Model"), ("paper", "A4"), ("scale", "1:1")], true);
+    assert_eq!(sheet, "Plan {paper} {layout}.dwg | Letter");
+}

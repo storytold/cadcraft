@@ -174,10 +174,11 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
         let text = crate::stamp::fill(text, space.tab_name(), &page.paper, &crate::stamp::scale_label(s));
         let to_world = |p: Vec2| (p - to) / s + from;
         let stamp = crate::stamp::display_list(d, &text, sheet.printable.min, sheet.unit_mm, to_world, 1.0 / s, &ropts);
-        raster::render_into(&stamp, &view, &ro, &mut pm).ok_or_else(|| IoError::Format("render failed".into()))?;
+        // Only the stamp is cut to the printable area: marks the sheet already has in its
+        // margins (a layout not placed keeps them, as in PDF) stay.
         let (x0, y1) = view.to_screen(to_world(sheet.printable.min));
         let (x1, y0) = view.to_screen(to_world(sheet.printable.max));
-        raster::blank_outside_pixels(&mut pm, (f64::from(x0), f64::from(y0)), (f64::from(x1), f64::from(y1)));
+        raster::render_within(&stamp, &view, &ro, &mut pm, (x0, y0), (x1, y1)).ok_or_else(|| IoError::Format("render failed".into()))?;
     }
     let png = raster::encode_png(&pm).ok_or_else(|| IoError::Format("render failed".into()))?;
     Ok((png, list.undashed))
@@ -269,6 +270,39 @@ mod tests {
         l_crop["crop"] = json!([0.0, 0.5, 0.5, 1.0]);
         let l_part = decode(&plot(&d, &layout, &l_crop).unwrap());
         assert_eq!((l_part.width(), l_part.height()), (l_full.width() / 2, l_full.height() / 2));
+    }
+
+    /// The plot stamp is cut to the printable area on its own: a layout's marks in the sheet
+    /// margins (kept when the layout is not placed) stay where a stamp is drawn (#2171 review).
+    #[test]
+    fn the_stamp_keeps_a_layouts_marks_in_the_margins() {
+        let mut d = Drawing::new_metric();
+        let layout = Space::Paper(d.layouts[0].name.clone());
+        let line = |a: Vec3, b: Vec3| EntityKind::Line(Line { a, b });
+        d.add(&layout, Common::default(), line(Vec3::new(-500.0, 30.0, 0.0), Vec3::new(500.0, 30.0, 0.0))).unwrap();
+        d.add(&layout, Common::default(), line(Vec3::new(30.0, -500.0, 0.0), Vec3::new(30.0, 500.0, 0.0))).unwrap();
+        // 5 pixels per mm on a 200 x 100 mm sheet with 20 mm margins: the printable area is
+        // pixels 100..900 across and 100..400 down.
+        let opts =
+            json!({"output": "png", "resolution": 127, "width": 100, "height": 200, "landscape": true, "margins": [20, 20, 20, 20], "fit": false});
+        let plain = decode(&plot(&d, &layout, &opts).unwrap());
+        let mut with_stamp = opts.clone();
+        with_stamp["stamp"] = json!("STAMP {layout}");
+        let stamped = decode(&plot(&d, &layout, &with_stamp).unwrap());
+        assert_eq!((plain.width(), plain.height()), (1000, 500));
+        let (mut margin_ink, mut changed) = (0, 0);
+        for y in 0..plain.height() {
+            for x in 0..plain.width() {
+                let (a, b) = (plain.pixel(x, y).unwrap(), stamped.pixel(x, y).unwrap());
+                changed += usize::from(a != b);
+                if !(98..902).contains(&x) || !(98..402).contains(&y) {
+                    assert_eq!(a, b, "pixel {x},{y} in the margin");
+                    margin_ink += usize::from(a.red() < 128);
+                }
+            }
+        }
+        assert!(margin_ink > 0, "the layout draws in the margins");
+        assert!(changed > 0, "the stamp is drawn");
     }
 
     /// Bad crops are errors; no crop, or the whole sheet, is fine.

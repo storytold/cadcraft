@@ -1523,6 +1523,7 @@
 	Off: plot the objects' own colours and lineweights, keeping the table chosen above	Вимкнено: друкувати власні кольори й ваги ліній об'єктів, зберігши вибрану вище таблицю
 	Plot stamp on	Штамп друку
 	A line at the sheet's lower-left corner: drawing, layout, date and time (UTC), device, paper and scale	Рядок у лівому нижньому куті аркуша: креслення, аркуш, дата й час (UTC), пристрій, папір і масштаб
+	SVG plots have no plot stamp; choose a PDF or PNG device	SVG-друк не має штампа друку; виберіть пристрій PDF або PNG
 	Save changes to layout	Зберегти зміни в аркуші
 	OK also saves these settings in the layout's page setup	«Гаразд» також зберігає ці налаштування в параметрах аркуша
 	Drawing orientation	Орієнтація креслення

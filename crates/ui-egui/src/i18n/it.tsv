@@ -1492,6 +1492,7 @@ menu	Modify	Edita
 	Off: plot the objects' own colours and lineweights, keeping the table chosen above	Disattivato: stampa i colori e gli spessori propri degli oggetti, mantenendo la tabella scelta sopra
 	Plot stamp on	Timbro di stampa
 	A line at the sheet's lower-left corner: drawing, layout, date and time (UTC), device, paper and scale	Una riga nell'angolo inferiore sinistro del foglio: disegno, layout, data e ora (UTC), dispositivo, carta e scala
+	SVG plots have no plot stamp; choose a PDF or PNG device	Le stampe SVG non hanno il timbro di stampa; scegli un dispositivo PDF o PNG
 	Save changes to layout	Salva le modifiche nel layout
 	OK also saves these settings in the layout's page setup	OK salva anche queste impostazioni nell'impostazione pagina del layout
 	Drawing orientation	Orientamento del disegno

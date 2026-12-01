@@ -188,6 +188,37 @@ pub fn render_into(list: &DisplayList, view: &View, o: &RasterOptions, pm: &mut 
     Some(())
 }
 
+/// Draw onto an existing pixmap, but only inside the pixel rectangle from `top_left` to
+/// `bottom_right` (image coordinates, y down; rounded and clamped to the image): what the list
+/// draws outside it is cut, and what the pixmap already holds there stays as it is.
+pub fn render_within(
+    list: &DisplayList,
+    view: &View,
+    o: &RasterOptions,
+    pm: &mut Pixmap,
+    top_left: (f32, f32),
+    bottom_right: (f32, f32),
+) -> Option<()> {
+    if pm.width() != view.width || pm.height() != view.height {
+        return None;
+    }
+    let edge = |v: f32, max: u32| f64::from(v).round().clamp(0.0, f64::from(max)) as u32;
+    let (x0, x1) = (edge(top_left.0, view.width), edge(bottom_right.0, view.width));
+    let (y0, y1) = (edge(top_left.1, view.height), edge(bottom_right.1, view.height));
+    if x1 <= x0 || y1 <= y0 {
+        return Some(());
+    }
+    let (w, h) = (x1 - x0, y1 - y0);
+    // The same view, cut to the rectangle: its centre is the world point at the rectangle's centre.
+    let dx = (f64::from(x0) + f64::from(w) / 2.0 - f64::from(view.width) / 2.0) / view.scale;
+    let dy = (f64::from(y0) + f64::from(h) / 2.0 - f64::from(view.height) / 2.0) / view.scale;
+    let sub = View { center: view.center + Vec2::new(dx, -dy), scale: view.scale, width: w, height: h };
+    let mut layer = Pixmap::new(w, h)?;
+    render_into(list, &sub, o, &mut layer)?;
+    pm.draw_pixmap(i32::try_from(x0).ok()?, i32::try_from(y0).ok()?, layer.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None);
+    Some(())
+}
+
 /// Whether tiny-skia strokes a line `width` pixels wide (untransformed) as a hairline: zero
 /// width, or at most one pixel when anti-aliased.
 fn is_hairline(width: f32, antialias: bool) -> bool {

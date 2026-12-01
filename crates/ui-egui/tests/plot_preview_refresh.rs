@@ -25,6 +25,8 @@ fn preview_rebuilds_after_a_drawing_switch_and_content_edit() {
     let mut app = CadApp::new(Session::new(), Services::default());
     app.start("preview");
     let ctx = egui::Context::default();
+    // The UI runtime the app's panels need, as the other tests that run the app's UI install it.
+    cadcraft_ui_egui::framework::install_headless(&ctx);
     let frame = |app: &mut CadApp| {
         let mut output = ctx.run_ui(
             egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 900.0))), ..Default::default() },

@@ -125,13 +125,14 @@ fn canceling_plot_dialog_preserves_drawing_and_does_not_open_picker() {
     let (mut app, picks) = app();
     menus::activate(&mut app, "plot");
     let drawing = app.session.doc().unwrap().clone();
-    let mut harness = Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
-        |ui, app: &mut CadApp| {
-            app.logic(&ui.ctx().clone());
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut harness =
+        Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(vec2(1280.0, 800.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            app,
+        );
     harness.run_steps(4);
     assert_eq!(harness.state().ui.dialog.as_deref(), Some("plot"));
     assert_eq!(harness.state().session.doc().unwrap(), &drawing);
