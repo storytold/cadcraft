@@ -71,7 +71,15 @@ pub(super) fn groups(ui: &mut egui::Ui, d: &Drawing, desc: &Description, ids: &[
 
 /// The described groups that follow the palette's own rows for the object (a hatch's or
 /// multileader's annotative scaling).
-pub(super) fn extra_groups(ui: &mut egui::Ui, d: &Drawing, desc: &Description, ids: &[String], edit: &mut Option<Edit>, bad: &mut Option<String>) {
+pub(super) fn extra_groups(
+    ui: &mut egui::Ui,
+    d: &Drawing,
+    desc: Option<&Description>,
+    ids: &[String],
+    edit: &mut Option<Edit>,
+    bad: &mut Option<String>,
+) {
+    let Some(desc) = desc else { return };
     let angles = AngleSettings::from_header(&d.header);
     let rows = Rows { d, ids, angles: &angles, text_style: None };
     for g in desc.groups.iter().filter(|g| g.extra) {
@@ -82,9 +90,12 @@ pub(super) fn extra_groups(ui: &mut egui::Ui, d: &Drawing, desc: &Description, i
     }
 }
 
-/// Whether a row's "…" asked for the Annotation Object Scale dialog this frame (and forget it).
-pub(super) fn take_open_scales(ui: &egui::Ui) -> bool {
-    ui.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(OPEN_SCALES))).unwrap_or(false)
+/// Open the Annotation Object Scale dialog on `sel` when a row's "…" asked for it this frame
+/// (and forget the request).
+pub(super) fn open_scales_if_asked(app: &mut crate::CadApp, ui: &egui::Ui, sel: &[cadcraft_doc::Handle]) {
+    if ui.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(OPEN_SCALES))).unwrap_or(false) {
+        crate::objectscale::open(app, sel);
+    }
 }
 
 const OPEN_SCALES: &str = "properties-open-objectscale";
