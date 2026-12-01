@@ -79,6 +79,12 @@ fn explode_block_ref(d: &cadcraft_doc::Drawing, e: &Entity, ins: &cadcraft_doc::
                 if ne.common.color == cadcraft_color::Color::ByBlock {
                     ne.common.color = e.common.color;
                 }
+                if ne.common.linetype.eq_ignore_ascii_case("ByBlock") {
+                    ne.common.linetype = e.common.linetype.clone();
+                }
+                if ne.common.lineweight == cadcraft_doc::Lineweight::ByBlock {
+                    ne.common.lineweight = e.common.lineweight;
+                }
                 ne
             })
             .collect(),

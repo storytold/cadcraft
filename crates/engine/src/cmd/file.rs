@@ -1541,6 +1541,27 @@ mod proxy_objects_import_on_open_tests {
     }
 
     #[test]
+    fn exploding_the_block_a_proxy_became_keeps_the_proxys_linetype_and_lineweight() {
+        use cadcraft_doc::Lineweight;
+        let mut d = Drawing::new_metric();
+        let mut drawn = Entity::new(Handle(0), EntityKind::Line(Line { a: Vec3::new(0.0, 5.0, 0.0), b: Vec3::new(10.0, 5.0, 0.0) }));
+        drawn.common.linetype = "ByBlock".into();
+        drawn.common.lineweight = Lineweight::ByBlock;
+        let unknown = Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics: vec![drawn] };
+        let common = Common { linetype: "DASHED".into(), lineweight: Lineweight::Mm100(50), ..Common::default() };
+        d.add(&Space::Model, common, EntityKind::Unknown(unknown)).unwrap();
+        let mut s = Session::new();
+        crate::sysvars::set(&mut s, "PROXYOBJECTSIMPORT", &json!(2)).unwrap();
+        add_read(&mut s, d, false, "a.dxf", None);
+        let reference =
+            s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::Insert(_))).map(|e| e.handle).expect("a block reference");
+        s.execute("explode", &json!({"handles": [reference.hex()]})).unwrap();
+        let piece = s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::Line(_))).cloned().expect("the picture's line");
+        assert_eq!(piece.common.linetype, "DASHED", "ByBlock linetype is the reference's");
+        assert_eq!(piece.common.lineweight, Lineweight::Mm100(50), "ByBlock lineweight is the reference's");
+    }
+
+    #[test]
     fn proxies_can_become_blocks_that_explode_back_into_their_picture() {
         use super::super::modify::{ProxyAs, explode_proxies};
         let mut s = Session::new();

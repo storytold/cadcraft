@@ -1757,3 +1757,29 @@ fn explode_takes_every_proxy_with_the_proxies_option() {
     let d = s.doc().unwrap();
     assert!(d.entity(proxy).is_none() && d.entity(line).is_some());
 }
+
+#[test]
+fn a_typed_window_takes_a_proxy_at_erase_and_explode_alike() {
+    // `W` then two points, as typed, selects what the same window dragged does: the proxy too.
+    for command in ["erase", "explode"] {
+        let (mut s, line, proxy) = proxy_drawing();
+        s.start(command).unwrap();
+        s.cmdline("w").unwrap();
+        s.input(Input::Point(Vec2::new(-1.0, -1.0))).unwrap();
+        s.input(Input::Point(Vec2::new(11.0, 6.0))).unwrap();
+        s.input(Input::Enter).unwrap();
+        let d = s.doc().unwrap();
+        assert!(d.entity(proxy).is_none(), "{command}: the typed window takes the proxy");
+        if command == "erase" {
+            assert!(d.entity(line).is_none(), "erase: and the line");
+        }
+    }
+    // MOVE's typed window still leaves it.
+    let (mut s, _, proxy) = proxy_drawing();
+    s.start("move").unwrap();
+    s.cmdline("w").unwrap();
+    s.input(Input::Point(Vec2::new(-1.0, -1.0))).unwrap();
+    s.input(Input::Point(Vec2::new(11.0, 6.0))).unwrap();
+    s.input(Input::Enter).unwrap();
+    assert!(s.doc().unwrap().entity(proxy).is_some());
+}

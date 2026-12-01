@@ -122,7 +122,8 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["Modify", "Explode"])
             .alias(&["x"])
             .params("{handles?} | {proxies: true} → {exploded: every proxy of the drawing, as ordinary objects}")
-            .interactive(|_| Ok(Box::new(SelectThen::new(Op::Explode)))),        CommandSpec::new("break", "Break", run_break)
+            .interactive(|_| Ok(Box::new(SelectThen::new(Op::Explode)))),
+        CommandSpec::new("break", "Break", run_break)
             .menu(&["Modify", "Break"])
             .alias(&["br"])
             .params("{handle, p1, p2} → {handles: the object (kept, reshaped) then the new pieces; none when nothing is left}")

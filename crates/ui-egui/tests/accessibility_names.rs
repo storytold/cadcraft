@@ -98,3 +98,17 @@ fn accesskit_root_carries_the_interface_language() {
     assert_eq!(h.state().language(), "de");
     assert_eq!(h.root().accesskit_node().data().language(), Some("de"), "the root node carries the shown language");
 }
+
+/// Options ▸ Open and Save: the proxy-objects choice is a combo box named by its visible row label,
+/// and says which choice it holds.
+#[test]
+fn options_proxy_objects_choice_is_a_named_combo_box_with_its_value() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    menus::activate(&mut app, "options");
+    app.ui.dialog = Some("options:files".into());
+    let mut h = harness(app);
+    h.run();
+    let combo = h.get_by_role_and_label(Role::ComboBox, "Proxy objects of opened drawings");
+    assert_eq!(combo.accesskit_node().value().as_deref(), Some("Stay as they were read"));
+    assert!(combo.accesskit_node().labelled_by().next().is_some(), "labelled by the visible label");
+}
