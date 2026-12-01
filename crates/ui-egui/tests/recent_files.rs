@@ -9,7 +9,8 @@ use cadcraft_ui_egui::{CadApp, Services};
 use egui::{Rect, Shape, vec2};
 use egui_kittest::Harness;
 
-use crate::temp_dir;
+#[path = "support/temp_dir.rs"]
+mod temp_dir;
 
 use temp_dir::TempDir;
 

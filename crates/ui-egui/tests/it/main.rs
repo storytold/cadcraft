@@ -57,10 +57,6 @@ mod properties_units;
 mod quickcalc_toggle;
 mod rapid_clicks;
 mod realtime_nav_release;
-mod recent_files;
-#[cfg(not(target_arch = "wasm32"))]
-mod reopen_drawing;
-mod save_loss;
 mod selection_cycling;
 mod shared_controls;
 mod shortcut_menus;
@@ -80,5 +76,4 @@ mod typed_open;
 mod viewport_double_click_selection;
 mod viewport_frozen_grips;
 mod workspace_focus;
-mod xref_palette;
 mod zoomed_far_in;
