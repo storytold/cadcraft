@@ -48,7 +48,7 @@ struct W {
     pstyles: HashMap<String, String>,
     /// Upper-case layer name → its LAYER table record handle (group 331/341 of viewports).
     layers: HashMap<String, String>,
-    /// Upper-case UCS name → its UCS table record handle (group 345 of layouts and viewports).
+    /// Upper-case UCS name → its UCS table record handle (groups 345 and 346 of viewports).
     ucss: HashMap<String, String>,
     /// Active VPORT group-345 tags (their index in `t`) waiting for the handle of the named UCS
     /// (upper case) they refer to, filled in after the UCS table is written.
@@ -56,6 +56,9 @@ struct W {
     /// Persistent reactors of source geometry: the associative hatches and DIMASSOC objects
     /// that follow it (groups `{ACAD_REACTORS 330 …}`).
     reactors: HashMap<Handle, Vec<String>>,
+    /// Extension dictionaries of annotative objects (their annotation scale contexts, see
+    /// [`crate::dxf_anno`]), by object; a dimension's DIMASSOC dictionary is written by its own.
+    xdicts: HashMap<Handle, String>,
 }
 
 /// Where the writer's own records (tables, objects, dictionaries) start numbering: above every
@@ -276,6 +279,7 @@ pub fn entity_groups(d: &Drawing, e: &Entity) -> (String, Vec<Tag>) {
         ucss: HashMap::new(),
         vport_ucs: Vec::new(),
         reactors: HashMap::new(),
+        xdicts: HashMap::new(),
     };
     let cx = Ctx { target: Version::R2018, legacy_columns: true, ..Ctx::default() };
     let paper = d.space_of(e.handle).is_some_and(|s| !matches!(s, cadcraft_doc::Space::Model));

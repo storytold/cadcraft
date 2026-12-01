@@ -1,0 +1,103 @@
+//! The Layers palette's current layer list by keyboard (#3400): Down from the combo goes to the
+//! current layer, Up and Down move from layer name to layer name and scroll it into view, and
+//! Enter makes the focused layer current. The command line doesn't take the arrows meanwhile.
+
+use cadcraft_engine::Session;
+use cadcraft_ui_egui::{CadApp, Services};
+use egui::accesskit::Role;
+use egui::{Key, Modifiers, vec2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use serde_json::json;
+
+const SCREEN: egui::Vec2 = vec2(1600.0, 1000.0);
+
+/// Runs `n` frames as the desktop app does, each through its raw input hook.
+fn steps(h: &mut Harness<'_, CadApp>, n: usize) {
+    for _ in 0..n {
+        let ctx = h.ctx.clone();
+        let mut raw = std::mem::take(h.input_mut());
+        h.state_mut().raw_input_hook(&ctx, &mut raw);
+        h.state_mut().before_input(&ctx);
+        *h.input_mut() = raw;
+        h.run_steps(1);
+    }
+}
+
+/// Presses and releases `key`, then lets the app take it.
+fn tap(h: &mut Harness<'_, CadApp>, key: Key) {
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+    }
+    steps(h, 2);
+}
+
+/// The layer whose name has the focus. Properties also shows the current layer's name, so a name
+/// can be on two buttons.
+fn focused_layer(h: &Harness<'_, CadApp>) -> Option<String> {
+    (0..60).map(|i| format!("Many {i:02}")).find(|name| h.query_all_by_role_and_label(Role::Button, name).any(|n| n.is_focused()))
+}
+
+#[test]
+fn arrow_keys_move_through_the_current_layer_list_and_enter_picks_one() {
+    let mut app = CadApp::new(Session::default(), Services::default());
+    for i in 0..60 {
+        app.run("layer.new", json!({ "name": format!("Many {i:02}") })).unwrap();
+    }
+    app.run("layer.current", json!({ "name": "Many 05" })).unwrap();
+    let mut h = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(SCREEN).build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(&ui.ctx().clone());
+            app.ui(ui);
+        },
+        app,
+    );
+    steps(&mut h, 5);
+    h.get_by_role_and_label(Role::ComboBox, "Many 05").focus();
+    steps(&mut h, 2);
+    tap(&mut h, Key::Enter);
+    assert!(h.query_by_role_and_label(Role::Button, "Many 59").is_some(), "Enter on the combo opens the list");
+
+    tap(&mut h, Key::ArrowDown);
+    assert_eq!(focused_layer(&h).as_deref(), Some("Many 05"), "Down from the combo goes to the current layer");
+    for _ in 0..60 {
+        tap(&mut h, Key::ArrowDown);
+    }
+    assert_eq!(focused_layer(&h).as_deref(), Some("Many 59"), "Down walks the layer names to the last one");
+    steps(&mut h, 3);
+    let last = h.get_by_role_and_label(Role::Button, "Many 59").rect();
+    let combo = h.get_by_role_and_label(Role::ComboBox, "Many 05").rect();
+    assert!(
+        last.top() > combo.bottom() && last.bottom() < combo.bottom() + 340.0,
+        "the last layer is scrolled into the list: {last:?} below {combo:?}"
+    );
+    tap(&mut h, Key::ArrowUp);
+    assert_eq!(focused_layer(&h).as_deref(), Some("Many 58"), "Up goes back one layer");
+
+    tap(&mut h, Key::Enter);
+    steps(&mut h, 2);
+    assert_eq!(h.state().session.doc().unwrap().header.str("CLAYER", ""), "Many 58", "Enter makes the focused layer current");
+    assert!(h.state().cmd.buffer.is_empty(), "the command line didn't take the keys: {:?}", h.state().cmd.buffer);
+}
+
+#[test]
+fn each_row_button_names_its_layer() {
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.run("layer.new", json!({ "name": "Walls" })).unwrap();
+    let mut h = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(SCREEN).build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(&ui.ctx().clone());
+            app.ui(ui);
+        },
+        app,
+    );
+    steps(&mut h, 5);
+    h.get_by_role_and_label(Role::ComboBox, "0").click();
+    steps(&mut h, 3);
+    for action in ["On/Off", "Freeze/Thaw", "Lock/Unlock"] {
+        for layer in ["0", "Walls"] {
+            let name = format!("{action}, {layer}");
+            assert!(h.query_by_role_and_label(Role::Button, &name).is_some(), "the list has a button named {name:?}");
+        }
+    }
+}

@@ -33,6 +33,7 @@ mod nightly_session;
 mod portable;
 mod process_identity;
 mod profile_root;
+mod renderer;
 #[cfg(target_os = "macos")]
 mod sheet;
 mod single_instance;
@@ -245,9 +246,38 @@ fn filters(pick: &Pick) -> Vec<(&'static str, Vec<&'static str>)> {
     }
 }
 
+/// `Services::start_pick` for Linux and the BSDs: the blocking dialog runs on a thread of its
+/// own, so the window keeps answering the desktop while the dialog is open; `ui` is woken when
+/// it answers. If the thread cannot start, `done` is dropped unanswered and the app says the
+/// dialog could not be shown.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn start_pick(ui: egui::Context) -> cadcraft_ui_egui::StartPick {
+    Box::new(move |pick, done| {
+        let ui = ui.clone();
+        // Here, not on the thread: the interface language is this thread's
+        // (`i18n::with_language`), and the filter labels are translated.
+        let filters = filters(&pick);
+        let spawned = std::thread::Builder::new().name("file-dialog".into()).spawn(move || {
+            let dialog = file_dialog_with(&pick, &filters);
+            let picked = if matches!(pick, Pick::Save(_)) { dialog.save_file() } else { dialog.pick_file() };
+            done(picked.map(|p| p.to_string_lossy().to_string()));
+            ui.request_repaint();
+        });
+        if let Err(e) = spawned {
+            log::warn!("file dialog: {e}");
+        }
+    })
+}
+
 /// The blocking dialog for `pick` (Windows, Linux, FreeBSD).
 fn file_dialog(pick: &Pick) -> rfd::FileDialog {
-    let dialog = filters(pick).iter().fold(rfd::FileDialog::new(), |d, (label, exts)| d.add_filter(*label, exts));
+    file_dialog_with(pick, &filters(pick))
+}
+
+/// [`file_dialog`] offering `filters`, the file types of `pick` ([`filters`]) as the caller's
+/// thread names them.
+fn file_dialog_with(pick: &Pick, filters: &[(&'static str, Vec<&'static str>)]) -> rfd::FileDialog {
+    let dialog = filters.iter().fold(rfd::FileDialog::new(), |d, (label, exts)| d.add_filter(*label, exts));
     match pick {
         Pick::Save(name) => dialog.set_file_name(name),
         Pick::Lisp(dir) | Pick::Pgp(dir) if !dir.is_empty() => dialog.set_directory(dir),
@@ -312,7 +342,7 @@ const MIN_INNER_SIZE: [f32; 2] = [900.0, 560.0];
 
 /// The main window: its size, title bar, placement and rendering needs. `restoring`: a window state
 /// saved by the last session is restored instead of opening centred. `stencil`: the stencil bits of
-/// its render pass ([`stencil_bits`]).
+/// its render pass (each attempt at starting the graphics sets its own, see [`renderer::apply`]).
 fn window_options(restoring: bool, stencil: u8, frame: Option<&cadcraft_ui_egui::framework::Decision>) -> eframe::NativeOptions {
     let viewport = egui::ViewportBuilder::default()
         .with_title(os_window::name_for(os_window::identity()))
@@ -340,17 +370,6 @@ fn window_options(restoring: bool, stencil: u8, frame: Option<&cadcraft_ui_egui:
 
 /// The key eframe saves the main window state under in its storage.
 const WINDOW_KEY: &str = "window";
-
-/// Stencil bits of the window's render pass (see `NativeOptions::stencil_buffer`).
-const STENCIL_BITS: u8 = 8;
-
-/// The stencil bits of the window's render pass: none when `CADCRAFT_STENCIL` is off. Some old
-/// drivers (Mesa on Intel HD 4000, old Intel drivers on Windows) accept a stencil pass without an
-/// error and then present a black window, so only an explicit opt-out drops it. Without a stencil
-/// buffer, clipped layout viewports draw unclipped.
-fn stencil_bits(stencil: Switch) -> u8 {
-    if stencil == Switch::Off { 0 } else { STENCIL_BITS }
-}
 
 #[cfg(target_os = "macos")]
 const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/app-icon/cadcraft-macos-512.png");
@@ -551,12 +570,6 @@ fn main() -> eframe::Result {
         cadcraft_engine::fonts::ttf::set_fallback_fonts(list);
     }
     let surface = cadcraft_ui_egui::gpu::surface_config(vars.vsync, cfg!(all(unix, not(target_os = "macos"))));
-    // The window's render pass and the canvas's pipelines must agree on it; a mismatch is a wgpu
-    // validation error.
-    let stencil = stencil_bits(vars.stencil);
-    if stencil == 0 {
-        log::warn!("CADCRAFT_STENCIL is off: the window has no stencil buffer; clipped layout viewports draw unclipped");
-    }
     // XWayland when it's there (see below), unless CADCRAFT_WAYLAND=1 keeps the native Wayland backend.
     let forced_x11 = cfg!(all(unix, not(target_os = "macos"))) && std::env::var_os("DISPLAY").is_some() && vars.wayland != Switch::On;
     let frame = cadcraft_ui_egui::framework::frame_decision(forced_x11);
@@ -569,7 +582,7 @@ fn main() -> eframe::Result {
         // swapchains hold two frames back under vsync (`CADCRAFT_VSYNC=1` restores vsync).
         wgpu_options: eframe::egui_wgpu::WgpuConfiguration::default().with_surface_config(surface),
         persistence_path: persistence_path.clone(),
-        ..window_options(restores_window(persistence_path.as_deref()), stencil, frame.as_ref())
+        ..window_options(restores_window(persistence_path.as_deref()), renderer::STENCIL_BITS, frame.as_ref())
     };
     if let Some(icon) = app_icon() {
         options.viewport = options.viewport.with_icon(icon);
@@ -606,10 +619,13 @@ fn main() -> eframe::Result {
     let apple_events = &apple_events;
     // The exit hook's own handle: the app creator is a `move` closure, so the watch is cloned before it.
     let exit_watch = std::sync::Arc::clone(&nightly_watch);
-    let result = eframe::run_native(
+    // Each attempt at starting the graphics sets its backends, adapter and stencil buffer, and a
+    // failed one is followed by the next (see renderer.rs).
+    let result = renderer::run_native(
         os_window::name_for(os_window::identity()),
         options,
-        Box::new(move |cc| {
+        vars.stencil,
+        Box::new(move |cc, started| {
             cadcraft_ui_egui::framework::install(&cc.egui_ctx, forced_x11, frame.clone())?;
             let mut app = CadApp::new(Session::empty(), services());
             // The exit hook runs in `on_exit`: macOS ends the process inside AppKit's terminate after
@@ -623,6 +639,13 @@ fn main() -> eframe::Result {
             #[cfg(target_os = "macos")]
             if let Some(window) = cc.winit_window().cloned() {
                 app.services.start_pick = Some(sheet::start_pick(window, cc.egui_ctx.clone()));
+            }
+            // On Linux and the BSDs the dialog is the desktop portal's, another process: waiting
+            // for it in the event handler leaves the window unanswered for as long as it is open,
+            // and the desktop then offers to force-quit the app.
+            #[cfg(all(unix, not(target_os = "macos")))]
+            {
+                app.services.start_pick = Some(start_pick(cc.egui_ctx.clone()));
             }
             let (workspace, restored, workspace_error) = workspace::Workspace::load(vars.config_dir.as_deref());
             if let Some(ui) = restored {
@@ -677,9 +700,8 @@ fn main() -> eframe::Result {
             if surface.present_mode == eframe::wgpu::PresentMode::AutoNoVsync {
                 app.frame_cap = Some(cadcraft_ui_egui::gpu::FrameCap::new(240));
             }
-            if let Some(rs) = &cc.wgpu_render_state {
-                app.set_wgpu(rs, eframe::egui_wgpu::depth_format_from_bits(0, stencil));
-            }
+            // On the GPU with the window's stencil buffer, or on the CPU when the GPU refuses the canvas.
+            started.install(&mut app, cc.wgpu_render_state.as_ref());
             if let Some(port) = control_port {
                 let rx = control_server::start(port, cc.egui_ctx.clone());
                 app = app.with_control(rx);
@@ -737,10 +759,8 @@ fn main() -> eframe::Result {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        STENCIL_BITS, filters_for_save, follow_desktop, nightly_version_line, saved_window, stencil_bits, version_string, window_options,
-        without_tiny_window,
-    };
+    use super::{filters_for_save, follow_desktop, nightly_version_line, saved_window, version_string, window_options, without_tiny_window};
+    use crate::renderer::STENCIL_BITS;
 
     #[test]
     fn save_dialog_offers_dwg_with_the_drawing_format_first() {
@@ -775,18 +795,25 @@ mod tests {
     }
 
     /// `CADCRAFT_STENCIL=0` (also `no`, `false`, any case) opens the window without a stencil
-    /// buffer; unset, blank, `1` or anything else keeps it.
+    /// buffer, and `1` keeps it on every attempt; unset, blank or anything else starts with one and
+    /// lets a failed start drop it.
     #[test]
-    fn the_stencil_buffer_is_dropped_only_when_asked() {
-        let bits = |value: Option<&str>| {
+    fn the_stencil_buffer_follows_cadcraft_stencil() {
+        let stencils = |value: Option<&str>| {
             let vars = crate::env::Env::from_vars(|k| (k == "CADCRAFT_STENCIL").then_some(value).flatten().map(Into::into));
-            stencil_bits(vars.stencil)
+            let attempts = crate::renderer::attempts(eframe::wgpu::Backends::DX12, false, vars.stencil);
+            attempts.iter().map(|a| a.stencil).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>()
         };
         for off in ["0", "no", "NO", "false", "False", " 0 "] {
-            assert_eq!(bits(Some(off)), 0, "{off:?}");
+            assert_eq!(stencils(Some(off)), [false], "{off:?}");
         }
-        for on in [None, Some(""), Some("1"), Some("yes"), Some("8"), Some("maybe")] {
-            assert_eq!(bits(on), STENCIL_BITS, "{on:?}");
+        for on in ["1", "yes", "On"] {
+            assert_eq!(stencils(Some(on)), [true], "{on:?}");
+        }
+        for unset in [None, Some(""), Some("8"), Some("maybe")] {
+            assert_eq!(stencils(unset), [false, true], "{unset:?}");
+            let vars = crate::env::Env::from_vars(|k| (k == "CADCRAFT_STENCIL").then_some(unset).flatten().map(Into::into));
+            assert!(crate::renderer::attempts(eframe::wgpu::Backends::DX12, false, vars.stencil)[0].stencil, "{unset:?}: the first has one");
         }
     }
 
