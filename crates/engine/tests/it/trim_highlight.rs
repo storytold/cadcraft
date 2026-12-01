@@ -310,6 +310,43 @@ fn a_fence_across_more_objects_than_the_preview_cap_shows_no_part() {
     s.input(Input::Enter).unwrap();
     assert!((before - drawn(&s) - (CAP + 1) as f64 * 10.0).abs() < 1e-6, "every rung lost its middle");
 }
+#[test]
+fn trim_shift_shows_the_opposite_piece_and_applies_it() {
+    let mut s = Session::new();
+    line(&mut s, [4.0, -5.0], [4.0, 5.0]);
+    line(&mut s, [10.0, -5.0], [10.0, 5.0]);
+    let l = line(&mut s, [0.0, 0.0], [8.0, 0.0]);
+    s.zoom_extents().unwrap();
+    s.start("trim").unwrap();
+    assert_eq!(ends(&s, l, [6.0, 0.0]), Some(vec![seg([4.0, 0.0], [8.0, 0.0])]), "shift up: the piece a click removes");
+    s.shift_down = true;
+    assert_eq!(ends(&s, l, [6.0, 0.0]), Some(vec![seg([8.0, 0.0], [10.0, 0.0])]), "shift down: the opposite (extend) preview");
+    s.shift_down = false;
+    assert_eq!(ends(&s, l, [6.0, 0.0]), Some(vec![seg([4.0, 0.0], [8.0, 0.0])]), "shift released: back to the trim preview");
+    s.shift_down = true;
+    s.input(Input::Point(Vec2::new(6.0, 0.0))).unwrap();
+    let EntityKind::Line(x) = &s.doc().unwrap().entity(l).unwrap().kind else { panic!() };
+    assert_eq!((x.b.x, x.b.y), (10.0, 0.0), "the shift pick applies the previewed extend");
+}
+
+#[test]
+fn extend_shift_shows_the_opposite_piece_and_applies_it() {
+    let mut s = Session::new();
+    line(&mut s, [4.0, -5.0], [4.0, 5.0]);
+    line(&mut s, [10.0, -5.0], [10.0, 5.0]);
+    let l = line(&mut s, [0.0, 0.0], [8.0, 0.0]);
+    s.zoom_extents().unwrap();
+    s.start("extend").unwrap();
+    assert_eq!(ends(&s, l, [6.0, 0.0]), Some(vec![seg([8.0, 0.0], [10.0, 0.0])]), "shift up: the stretch a click adds");
+    s.shift_down = true;
+    assert_eq!(ends(&s, l, [6.0, 0.0]), Some(vec![seg([4.0, 0.0], [8.0, 0.0])]), "shift down: the opposite (trim) preview");
+    s.shift_down = false;
+    assert_eq!(ends(&s, l, [6.0, 0.0]), Some(vec![seg([8.0, 0.0], [10.0, 0.0])]), "shift released: back to the extend preview");
+    s.shift_down = true;
+    s.input(Input::Point(Vec2::new(6.0, 0.0))).unwrap();
+    let EntityKind::Line(x) = &s.doc().unwrap().entity(l).unwrap().kind else { panic!() };
+    assert_eq!((x.b.x, x.b.y), (4.0, 0.0), "the shift pick applies the previewed trim");
+}
 
 #[test]
 fn a_short_piece_far_from_the_origin_is_highlighted_and_removed_as_near_it() {
