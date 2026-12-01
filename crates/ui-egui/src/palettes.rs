@@ -676,8 +676,9 @@ fn attr_field(ui: &mut egui::Ui, id: egui::Id, a: &cadcraft_engine::AttributeRow
     let w = ui.available_width() - 10.0;
     let te = id.with("te");
     let resp = ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut buf).id(te).font(crate::theme::body()));
-    // As `control::field_result` does: text that a DCL form interrupts is kept, and when the form
-    // is gone the field gets focus back, so only the user's own Enter or Tab applies it.
+    // As `control::field_result` does: text that a DCL form interrupts is kept. When the form is
+    // gone the field gets focus back, and the text waits for the user to leave the field again
+    // (Enter, Tab or a click elsewhere).
     let waiting = id.with("waiting");
     if !ui.is_enabled() {
         if buf != a.value {

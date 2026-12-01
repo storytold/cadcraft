@@ -1690,7 +1690,8 @@ live : dialog { ok_button; cancel_button; }
     }
 
     /// While a callback asks for points, a space in a script line ends an answer, as it does
-    /// elsewhere in a script. A space after the last answer adds no input of its own.
+    /// elsewhere in a script. A space after the last answer adds no input of its own when the
+    /// callback returns to the form's tile wait.
     #[test]
     fn dcl_script_gives_each_callback_prompt_its_own_answer() {
         let mut s = session();
