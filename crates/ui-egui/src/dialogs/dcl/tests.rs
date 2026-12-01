@@ -2766,3 +2766,14 @@ fn native_dialog_prompt_options_pick_stops_later_command_line_events() {
     assert_eq!(lisp(&app, "PICKED"), "\"Yes\"", "the menu's first option answered");
     assert!(app.cmd.buffer.is_empty(), "the later text did not reach the command line");
 }
+
+/// A drawing shortcut cannot start its command while a callback asks for input, so it must not
+/// take the half-typed answer either.
+#[test]
+fn native_dialog_shortcut_keeps_the_callbacks_typed_answer() {
+    let mut app = prompt_app("(setq picked (getpoint \"Corner: \"))", "Corner:");
+    app.cmd.buffer = "3,4".into();
+    crate::menus::activate(&mut app, "circle");
+    assert_eq!(app.cmd.buffer, "3,4");
+    assert!(app.session.dialog_active() && app.session.running.is_none());
+}

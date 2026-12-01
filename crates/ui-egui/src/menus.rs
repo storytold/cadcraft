@@ -848,8 +848,16 @@ pub fn activate(app: &mut CadApp, id: &str) {
         }
         return;
     }
-    app.cmd.buffer.clear();
+    clear_typed_before(app, id);
     app.start(id);
+}
+
+/// Drop the half-typed command text before the command `id` starts. While a DCL form is open only
+/// New starts, so the text stays: it can be the answer a callback is waiting for.
+pub(crate) fn clear_typed_before(app: &mut CadApp, id: &str) {
+    if id == "new" || !app.session.dialog_active() {
+        app.cmd.buffer.clear();
+    }
 }
 
 /// Activate the menu command `id` from a native menu bar, which takes the Edit menu's key

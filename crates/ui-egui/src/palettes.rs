@@ -286,7 +286,7 @@ pub fn toolsets(app: &mut CadApp, ui: &mut egui::Ui) {
             }
         }
         if let Some(c) = clicked {
-            app.cmd.buffer.clear();
+            crate::menus::clear_typed_before(app, c);
             app.start(c);
         }
     });
