@@ -63,6 +63,12 @@ struct State {
     /// moving to another window, or a click outside, takes the keys away. Then an Escape for a
     /// command running in the drawing is left to it.
     has_keys: bool,
+    /// Whether a popup was open at the end of the pass before: a menu that an Escape closes
+    /// earlier in the same pass is then still counted as open.
+    popup_was: bool,
+    /// The control of the dialog that last had the focus, to give it back when a list or menu
+    /// opened from the dialog closes.
+    last_focus: Option<egui::Id>,
 }
 
 /// The page the dialog shows.
@@ -104,22 +110,6 @@ fn track_keys(ctx: &egui::Context, st: &mut State, popup_open: bool) {
         } else if !popup_open {
             st.has_keys = false;
         }
-    }
-}
-
-/// Whether the list of the combo box with this id salt is open.
-fn list_open(ui: &egui::Ui, salt: &str) -> bool {
-    // A combo box wraps its salt the same way, so this is the id of its button.
-    egui::ComboBox::is_open(ui.ctx(), ui.make_persistent_id(egui::IdSalt::new(salt)))
-}
-
-/// A list that a key closed (Escape, or Enter or Space on an item) gives the focus back to its box
-/// while the dialog has the keys. egui drops the focus as an Escape arrives, and a chosen item
-/// takes its focus with it when the list closes, so nothing else would hold it.
-fn refocus_after_key(ui: &egui::Ui, combo: &egui::Response, salt: &str, was_open: bool, has_keys: bool) {
-    let by_key = crate::framework::escape_pressed(ui.ctx()) || ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
-    if has_keys && was_open && by_key && !list_open(ui, salt) {
-        combo.request_focus();
     }
 }
 
@@ -210,10 +200,23 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
     };
     let d = &*doc_state.doc;
     let mut st: State = super::temp(ctx, STATE).unwrap_or_default();
+    // The first pass of an opening: the dialog takes the focus, and remembers what had it, so
+    // closing gives it back. It is drawn on every pass while it is open, so a gap means it was
+    // closed (by any route, or replaced by another dialog) and has opened again.
+    let pass = ctx.cumulative_pass_nr();
+    let opening = st.last_pass.is_none_or(|last| last.saturating_add(1) < pass);
+    st.last_pass = Some(pass);
+    // Read before the dialog draws: a popup closes itself on an Escape while it is drawn.
+    let popup_open = st.popup_was || egui::Popup::is_any_open(ctx);
+    track_keys(ctx, &mut st, popup_open);
+    if opening {
+        st.focus_before = ctx.memory(|memory| memory.focused());
+        st.has_keys = true;
+    }
     if st.doc_uid != doc_state.uid {
         // A drawing switch starts the page state again. What the dialog remembers about the focus
         // belongs to the dialog, not to the drawing, and a field of the old drawing that held the
-        // focus is gone: the styles take it when the dialog had the keys.
+        // focus is gone: the styles take it when the dialog has the keys.
         st = State {
             doc_uid: doc_state.uid,
             focus_before: st.focus_before,
@@ -221,6 +224,8 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
             layer: st.layer,
             rect: st.rect,
             has_keys: st.has_keys,
+            popup_was: st.popup_was,
+            last_focus: st.last_focus,
             take_focus: st.has_keys,
             ..State::default()
         };
@@ -233,20 +238,7 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
     let saved = d.text_style(&st.selected).cloned().unwrap_or_default();
     let mut actions: Vec<(&'static str, Value)> = Vec::new();
     let mut keep = true;
-    // The first pass of an opening: the dialog takes the focus, and remembers what had it, so
-    // closing gives it back. It is drawn on every pass while it is open, so a gap means it was
-    // closed (by any route, or replaced by another dialog) and has opened again.
-    let pass = ctx.cumulative_pass_nr();
-    let opening = st.last_pass.is_none_or(|last| last.saturating_add(1) < pass);
-    st.last_pass = Some(pass);
     let page_before = page(&st);
-    // Read before the dialog draws: a popup closes itself on an Escape while it is drawn.
-    let popup_open = egui::Popup::is_any_open(ctx);
-    track_keys(ctx, &mut st, popup_open);
-    if opening {
-        st.focus_before = ctx.memory(|memory| memory.focused());
-        st.has_keys = true;
-    }
     let shown = egui::Window::new(crate::tl!("Text Style"))
         .id(egui::Id::unique(STATE))
         .open(&mut keep)
@@ -289,11 +281,32 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
         st.take_focus = true;
     }
     if !*open {
-        // The focus goes back only when the dialog had the keys: not taken from what the person
-        // moved to since.
-        if let Some(id) = st.focus_before.take().filter(|_| st.has_keys) {
+        // The focus goes back only when the dialog had the keys and the control is still there (a
+        // menu item that opened the dialog is gone): not taken from what the person moved to since.
+        let there = |id: &egui::Id| ctx.read_response(*id).is_some();
+        if let Some(id) = st.focus_before.take().filter(|id| st.has_keys && there(id)) {
             ctx.memory_mut(|memory| memory.request_focus(id));
         }
+    }
+    // A list or menu of the dialog that a key closed (Escape, or Enter or Space on an item) gives
+    // the focus back to the control that opened it, while the dialog has the keys. egui drops the
+    // focus as an Escape arrives and takes a chosen item's focus with the list, so nothing else
+    // would hold it.
+    let by_key = crate::framework::escape_pressed(ctx) || ctx.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
+    let popup_now = egui::Popup::is_any_open(ctx);
+    if popup_open
+        && !popup_now
+        && by_key
+        && st.has_keys
+        && let Some(id) = st.last_focus.filter(|id| ctx.read_response(*id).is_some())
+    {
+        ctx.memory_mut(|memory| memory.request_focus(id));
+    }
+    st.popup_was = popup_now;
+    if let Some(id) =
+        ctx.memory(|memory| memory.focused()).filter(|id| ctx.read_response(*id).is_some_and(|widget| Some(widget.layer_id) == st.layer))
+    {
+        st.last_focus = Some(id);
     }
     super::set_temp(ctx, STATE, st);
     // Errors are echoed on the command line by `run`; a failed step stops the rest.
@@ -430,7 +443,6 @@ fn main_page(
             ui.set_width(200.0);
             let styles = ui.label(RichText::new(crate::tl!("Styles")).strong());
             let focus_target = style_list(ui, d, st, current, used, actions, &mut pending);
-            let filter_was_open = list_open(ui, "textstyle_list_filter");
             let filter = egui::ComboBox::from_id_salt("textstyle_list_filter")
                 .selected_text(if st.in_use_only { crate::tl!("Styles in use") } else { crate::tl!("All styles") })
                 .show_ui(ui, |ui| {
@@ -439,7 +451,6 @@ fn main_page(
                 });
             // Named by the heading over it: its own text is the answer it shows.
             let filter = filter.response.labelled_by(styles.id);
-            refocus_after_key(ui, &filter, "textstyle_list_filter", filter_was_open, st.has_keys);
             // The dialog opens on the chosen style, so a keyboard user starts there rather than in
             // the document behind it; the filter takes the focus when it hides every style.
             if st.take_focus {
@@ -605,7 +616,6 @@ fn font_group(ui: &mut egui::Ui, st: &mut State, v: &mut TextStyle, fonts: &[Fon
             None if is_builtin(&v.font) => BUILTIN_FONT.to_string(),
             None => crate::tf!("{font} (not installed)", font = v.font),
         };
-        let font_was_open = list_open(ui, "textstyle_font_name");
         let font_name = egui::ComboBox::from_id_salt("textstyle_font_name")
             .selected_text(shown)
             .width(220.0)
@@ -638,21 +648,18 @@ fn font_group(ui: &mut egui::Ui, st: &mut State, v: &mut TextStyle, fonts: &[Fon
                     }
                 });
             });
-        let font_name = font_name.response.labelled_by(font_label.id);
-        refocus_after_key(ui, &font_name, "textstyle_font_name", font_was_open, st.has_keys);
+        font_name.response.labelled_by(font_label.id);
         ui.end_row();
         let style_label = ui.label(crate::tl!("Font Style"));
         ui.label_inputs_by(style_label.id, |ui| match &face {
             Some(f) => {
-                let style_was_open = list_open(ui, "textstyle_font_style");
-                let style_box = egui::ComboBox::from_id_salt("textstyle_font_style").selected_text(&f.style).width(220.0).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("textstyle_font_style").selected_text(&f.style).width(220.0).show_ui(ui, |ui| {
                     for e in fonts.iter().filter(|e| e.family == f.family) {
                         if ui.selectable_label(e.style == f.style, &e.style).clicked() {
                             v.font = e.file.clone();
                         }
                     }
                 });
-                refocus_after_key(ui, &style_box.response, "textstyle_font_style", style_was_open, st.has_keys);
             }
             None => {
                 ui.add_enabled_ui(false, |ui| {
