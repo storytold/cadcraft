@@ -77,13 +77,4 @@ ignore = [
     # through chrono, and craft-libs depends on it, so a successor is chosen there first; pdfcraft
     # ignores it the same way (storytold/pdfcraft#7647).
     { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; required by the Rust house rules and craft-libs" },
-    # Stack overflow in `Url::origin()` on deeply nested `blob:` URLs, fixed in url 2.5.9. Only
-    # webbrowser and xcap depend on url here, and neither calls `Url::origin()` or
-    # `url::quirks::origin()`, the only callers of the recursive code. Remove when Cargo.lock has
-    # url 2.5.9 or later.
-    { id = "RUSTSEC-2026-0592", reason = "Url::origin() is not called in this dependency graph; remove after updating url to 2.5.9" },
-    # Yanked for a use-after-free when a Waker fires during `Executor::drop`, fixed in 1.14.1
-    # (async-executor's changelog, smol-rs/async-executor#164). It comes with zbus 5 (above), so
-    # only on Unix other than macOS. Remove when Cargo.lock has async-executor 1.14.1 or later.
-    { crate = "async-executor@1.14.0", reason = "yanked; remove after updating async-executor to 1.14.1" },
 ]
