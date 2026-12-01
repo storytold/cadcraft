@@ -217,13 +217,14 @@ fn for_each_insert_polyline(list: &cadcraft_render::DisplayList, mut f: impl FnM
 ///
 /// An entry is reused only while the object itself (compared by value), the tolerance and the
 /// context it is drawn in are unchanged: the frozen layers, every block definition (by identity,
-/// as [`crate::spatial`] keys its index), the loaded images (by identity), the header and the
-/// drawing tables the renderer reads. A stale entry can therefore never be returned, whatever made
-/// the change (a command, a prompt, undo, a script). The context is compared once per [`scope`]
-/// (one pick) rather than once per object; outside a scope it is compared on every call.
+/// as [`crate::spatial`] keys its index), the loaded images (by identity), the hidden objects, the
+/// header and the drawing tables the renderer reads. A stale entry can therefore never be
+/// returned, whatever made the change (a command, a prompt, undo, a script). The context is
+/// compared once per [`scope`] (one pick) rather than once per object; outside a scope it is
+/// compared on every call.
 mod hit_geom_cache {
     use std::cell::Cell;
-    use std::collections::HashMap;
+    use std::collections::{BTreeSet, HashMap};
     use std::marker::PhantomData;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex, PoisonError};
@@ -267,6 +268,8 @@ mod hit_geom_cache {
         scales: Vec<AnnoScale>,
         /// The loaded images: an image without pixels is drawn crossed out.
         rasters: Rasters,
+        /// Objects hidden by HIDEOBJECTS draw nothing.
+        hidden_objects: BTreeSet<Handle>,
     }
 
     impl Context {
@@ -284,6 +287,7 @@ mod hit_geom_cache {
                 mline_styles: d.mline_styles.clone(),
                 scales: d.scales.clone(),
                 rasters: d.rasters.clone(),
+                hidden_objects: d.hidden_objects.clone(),
             }
         }
 
@@ -301,6 +305,7 @@ mod hit_geom_cache {
                 && self.mline_styles == d.mline_styles
                 && self.scales == d.scales
                 && self.rasters.same_as(&d.rasters)
+                && self.hidden_objects == d.hidden_objects
         }
     }
 
@@ -1904,6 +1909,21 @@ mod hit_geom_cache_tests {
         for _ in 0..2 {
             assert_eq!(middle(&d), None, "loaded: the cross is gone");
         }
+    }
+
+    /// Geometry read while a block reference was hidden (HIDEOBJECTS draws nothing of it) is not
+    /// reused once it is shown again.
+    #[test]
+    fn cached_insert_geometry_follows_hiding() {
+        let mut d = Drawing::new_metric();
+        d.blocks.insert("ROOM".into(), block_with_line(0.0, "0"));
+        let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "ROOM".into(), ..Default::default() })).unwrap();
+        let aperture = 0.25;
+        d.hidden_objects.insert(h);
+        let e = d.entity(h).unwrap();
+        assert!(hit_polylines(&d, e, aperture / 4.0).is_empty(), "hidden: nothing drawn");
+        d.hidden_objects.remove(&h);
+        assert_eq!(pick(&d, &Space::Model, Vec2::new(5.0, 0.0), aperture), Some(h), "shown again");
     }
 
     /// A dimension is picked from cached geometry too: it follows the dimension when it moves and
