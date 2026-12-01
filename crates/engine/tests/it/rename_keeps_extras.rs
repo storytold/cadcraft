@@ -23,7 +23,7 @@ fn session() -> Session {
     let layer = "0 TABLE\n2 LAYER\n5 2\n330 0\n100 AcDbSymbolTable\n70 1\n\
         0 LAYER\n5 10\n330 2\n100 AcDbSymbolTableRecord\n100 AcDbLayerTableRecord\n2 Walls\n70 0\n62 3\n6 Continuous\n\
         1001 ACME_TAGS\n1000 W-01\n1070 7\n0 ENDTAB\n";
-    let src = include_str!("../../io/tests/data/dynblock_door.txt").replace("\r\n", "\n").replacen(
+    let src = include_str!("../../../io/tests/data/dynblock_door.txt").replace("\r\n", "\n").replacen(
         "0 TABLE\n2 BLOCK_RECORD\n",
         &format!("{layer}0 TABLE\n2 BLOCK_RECORD\n"),
         1,
