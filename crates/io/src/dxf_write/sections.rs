@@ -347,7 +347,7 @@ fn write_header(w: &mut W, d: &Drawing, version: Version) -> usize {
     seed_pos
 }
 
-fn write_classes(w: &mut W, cx: &Ctx, every: &[&Entity]) {
+fn write_classes(w: &mut W, cx: &Ctx, every: &[&Entity], wipeout_vars: bool) {
     w.s(0, "SECTION");
     w.s(2, "CLASSES");
     let mut classes = vec![
@@ -370,6 +370,9 @@ fn write_classes(w: &mut W, cx: &Ctx, every: &[&Entity]) {
     }
     if every.iter().any(|e| matches!(e.kind, EntityKind::Wipeout(_))) {
         classes.push(("WIPEOUT", "AcDbWipeout", 127, true));
+    }
+    if wipeout_vars {
+        classes.push(("WIPEOUTVARIABLES", "AcDbWipeoutVariables", 0, false));
     }
     if !cx.images.is_empty() {
         classes.push(("IMAGE", "AcDbRasterImage", 127, true));
@@ -446,6 +449,16 @@ fn plot_layout_flags(page: &PageSetup, standard: bool, model: bool) -> i64 {
     };
     let kept = if model { kept | MODEL_TYPE } else { kept & !MODEL_TYPE };
     kept | if page.lineweights { 128 } else { 0 } | if page.center { 4 } else { 0 } | if page.show_plot_styles { 2 } else { 0 }
+}
+
+/// A LAYOUT object's own flags (group 70 after AcDbLayout; DXF Reference, LAYOUT: 1 is the
+/// layout's PSLTSCALE and 2 its LIMCHECK, each the value while it is current): the bits the file
+/// had, else the drawing's PSLTSCALE, which CADCraft draws every layout with, and LIMCHECK off, as
+/// CADCraft has no limits check. Other bits have no meaning in the Reference and are not written.
+fn layout_flags(d: &Drawing, kept: Option<i64>) -> i64 {
+    const PSLTSCALE: i64 = 1;
+    const LIMCHECK: i64 = 2;
+    kept.unwrap_or_else(|| if d.header.i64("PSLTSCALE", 1) != 0 { PSLTSCALE } else { 0 }) & (PSLTSCALE | LIMCHECK)
 }
 
 fn layout_obj(w: &mut W, context: LayoutWriteContext<'_>, data: LayoutWriteData<'_>) {
@@ -625,6 +638,8 @@ struct ObjectWritePlan<'a> {
     table_style_dict: &'a String,
     pstyle_dict: &'a String,
     scale_dict: &'a String,
+    /// The WIPEOUTVARIABLES object's handle and its frame flag (0 or 1), when the drawing sets WIPEOUTFRAME.
+    wipeout_vars: Option<(&'a String, i64)>,
     model_layout: &'a String,
     ms_br: &'a String,
     ps_brs: &'a [(String, String, &'a Layout)],
@@ -670,7 +685,7 @@ fn write_layout_objects(w: &mut W, plan: &ObjectWritePlan<'_>) {
             name: "Model",
             tab: 0,
             block_record: ms_br,
-            flags: 1,
+            flags: layout_flags(d, d.model_layout_flags),
             page: d.model_page.as_ref().unwrap_or(&model_page),
             view: None,
             ucs: None,
@@ -688,7 +703,7 @@ fn write_layout_objects(w: &mut W, plan: &ObjectWritePlan<'_>) {
                 name: &l.name,
                 tab: i64::from(l.tab_order.max(1)),
                 block_record: brh,
-                flags: 1,
+                flags: layout_flags(d, l.flags),
                 page: &l.page,
                 view: l.view,
                 ucs: l.ucs.as_ref(),
@@ -715,6 +730,7 @@ fn write_root_group_objects(
     let pstyle_dict = plan.pstyle_dict;
     let scale_dict = plan.scale_dict;
     let xrecords = plan.xrecords;
+    let wipeout_vars = plan.wipeout_vars;
     w.s(0, "SECTION");
     w.s(2, "OBJECTS");
     w.s(0, "DICTIONARY");
@@ -746,6 +762,10 @@ fn write_root_group_objects(
     }
     w.s(3, "ACAD_SCALELIST");
     w.s(350, scale_dict.clone());
+    if let Some((h, _)) = wipeout_vars {
+        w.s(3, "ACAD_WIPEOUT_VARS");
+        w.s(350, h.clone());
+    }
     w.s(0, "DICTIONARY");
     w.s(5, group_dict);
     w.s(330, root_dict.clone());
@@ -839,6 +859,15 @@ fn write_named_objects(w: &mut W, plan: &ObjectWritePlan<'_>) {
         }
     }
     scale_list(w, scales, scale_dict, root_dict);
+    // The wipeout frame flag (#3440): 0 no frame, 1 display frame.
+    if let Some((h, frame)) = plan.wipeout_vars {
+        w.s(0, "WIPEOUTVARIABLES");
+        w.s(5, h.clone());
+        w.group("ACAD_REACTORS", 330, &[root_dict]);
+        w.s(330, root_dict.clone());
+        w.s(100, "AcDbWipeoutVariables");
+        w.i(70, frame);
+    }
 }
 
 fn write_associative_objects(w: &mut W, cx: &Ctx) {
@@ -1172,6 +1201,28 @@ pub(super) fn tags_kept_for(
     }
     // The annotation scale list: the ACAD_SCALELIST dictionary of SCALE objects.
     let scale_dict = w.h();
+    // Only a drawing that holds WIPEOUTFRAME (set, or read from a file) gets the object. The DXF
+    // Reference gives its flag two values, 0 (no frame) and 1 (display frame). "Shown but not
+    // plotted" (2) displays the frames, so it is written as 1: where a file keeps the third state
+    // is not documented. A file whose own object already says what the drawing holds, or what
+    // would be written for it, keeps that object instead (the kept objects are written back as
+    // read, with what other applications hung on them), so opening and saving it changes nothing.
+    let file_flag = d
+        .foreign
+        .objects
+        .iter()
+        .find(|o| o.kind == "WIPEOUTVARIABLES")
+        .and_then(|o| o.tags.iter().find(|t| t.code == 70))
+        .and_then(|t| t.value.trim().parse::<i64>().ok());
+    let wipeout_frame = d
+        .header
+        .get("WIPEOUTFRAME")
+        .and_then(HVal::as_i64)
+        .filter(|v| (0..=2).contains(v))
+        .filter(|v| file_flag != Some(*v))
+        .map(|v| v.min(1))
+        .filter(|flag| file_flag != Some(*flag));
+    let wipeout_handle = wipeout_frame.map(|_| w.h());
     let scales: Vec<(&cadcraft_doc::AnnoScale, String)> = d.scales.iter().filter(|s| s.is_valid()).map(|s| (s, w.h())).collect();
     // Plot style names used by layers and objects (Normal always), each a placeholder object; in
     // a drawing of named plot styles also those of the layers of saved layer states, which name
@@ -1196,7 +1247,7 @@ pub(super) fn tags_kept_for(
 
     let seed_pos = write_header(&mut w, d, version);
 
-    write_classes(&mut w, &cx, &every);
+    write_classes(&mut w, &cx, &every, wipeout_frame.is_some());
 
     let max_dashes = bridge.then_some(super::DWG_MAX_LINETYPE_ELEMENTS);
     let (ltype_handles, linetypes_cut) = write_tables(&mut w, TableWritePlan { d, version, cx: &mut cx, ext: d.extents(&Space::Model), max_dashes });
@@ -1333,6 +1384,7 @@ pub(super) fn tags_kept_for(
             table_style_dict: &table_style_dict,
             pstyle_dict: &pstyle_dict,
             scale_dict: &scale_dict,
+            wipeout_vars: wipeout_handle.as_ref().zip(wipeout_frame),
             model_layout: &model_layout,
             ms_br: &ms_br,
             ps_brs: &ps_brs,

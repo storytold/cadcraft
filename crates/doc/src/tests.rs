@@ -222,6 +222,8 @@ fn visible_attributes_of_a_missing_block_still_count() {
             style: "Standard".into(),
             halign: HAlign::Left,
             valign: VAlign::Baseline,
+            backwards: false,
+            upside_down: false,
         },
         invisible,
         constant: false,
@@ -483,6 +485,8 @@ fn plain_attrib(tag: &str) -> Attrib {
             style: "Standard".into(),
             halign: HAlign::Left,
             valign: VAlign::Baseline,
+            backwards: false,
+            upside_down: false,
         },
         invisible: false,
         constant: false,
@@ -638,6 +642,8 @@ fn attdef_in_block_is_ignored_in_insert_extents() {
                 style: "Standard".into(),
                 halign: HAlign::Left,
                 valign: VAlign::Baseline,
+                backwards: false,
+                upside_down: false,
             },
             invisible: false,
             constant: false,
@@ -663,6 +669,8 @@ fn text_kind(value: &str) -> EntityKind {
         style: "Standard".into(),
         halign: HAlign::Left,
         valign: VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
     })
 }
 
@@ -929,6 +937,68 @@ fn constant_values_count_in_extents_as_attmode_shows_them() {
     assert!(top(0, false) < 40.0, "ATTMODE 0 hides it");
     assert!(top(1, true) < 40.0);
     assert!(top(2, true) > 40.0, "ATTMODE 2 shows an invisible one");
+}
+
+#[test]
+fn aligned_and_fit_text_extents_span_their_two_points() {
+    // Drawn from the first point to the second whatever rotation is stored: Fit at its own height,
+    // Aligned at the height that keeps its proportions.
+    let ext = |halign: HAlign, second: Option<Vec3>| {
+        let mut t = plain_attrib("T").text;
+        t.value = "AB".into();
+        (t.halign, t.align_pt) = (halign, second);
+        let mut d = Drawing::new_imperial();
+        d.add(&Space::Model, Common::default(), EntityKind::Text(t)).unwrap();
+        extents_pair(&d)
+    };
+    let left = ext(HAlign::Left, None);
+    // Along x to a far second point: both reach it; only Aligned grows taller.
+    let far = Some(Vec3::new(20.0, 0.0, 0.0));
+    let (fit, aligned) = (ext(HAlign::Fit, far), ext(HAlign::Aligned, far));
+    assert!((fit.1.x - 20.0).abs() < 1e-9 && (aligned.1.x - 20.0).abs() < 1e-9, "{fit:?} {aligned:?}");
+    assert!(fit.1.x > left.1.x + 10.0, "wider than the same text left-justified");
+    assert_eq!(fit.1.y, left.1.y, "Fit keeps its height");
+    assert!(aligned.1.y > left.1.y * 5.0, "Aligned scales its height with its width");
+    // Straight up: the line turns to run to the second point.
+    let up = ext(HAlign::Fit, Some(Vec3::new(0.0, 20.0, 0.0)));
+    assert!((up.1.y - 20.0).abs() < 1e-9 && up.1.x < 1.0 && up.0.x < -0.5, "{up:?}");
+    // No second point, or one on the first: placed like left-justified text.
+    assert_eq!(ext(HAlign::Fit, None), left);
+    assert_eq!(ext(HAlign::Aligned, Some(Vec3::ZERO)), left);
+}
+
+#[test]
+fn aligned_text_extents_keep_the_proportions_of_a_narrow_width_factor() {
+    // The fonts shape with the width factor as stored, so a text ten times narrower fitted over
+    // the same span is drawn ten times taller: its extents grow with it.
+    let top = |width_factor: f64| {
+        let mut t = plain_attrib("T").text;
+        t.value = "AB".into();
+        (t.halign, t.align_pt, t.width_factor) = (HAlign::Aligned, Some(Vec3::new(20.0, 0.0, 0.0)), width_factor);
+        let mut d = Drawing::new_imperial();
+        d.add(&Space::Model, Common::default(), EntityKind::Text(t)).unwrap();
+        extents_pair(&d).1.y
+    };
+    assert!(top(0.001) > top(0.01) * 5.0, "{} {}", top(0.001), top(0.01));
+}
+
+#[test]
+fn aligned_and_fit_text_extents_follow_how_unusable_sizes_are_drawn() {
+    let ext = |halign: HAlign, height: f64, width_factor: f64| {
+        let mut t = plain_attrib("T").text;
+        t.value = "AB".into();
+        (t.halign, t.align_pt, t.height, t.width_factor) = (halign, Some(Vec3::new(1000.0, 0.0, 0.0)), height, width_factor);
+        let mut d = Drawing::new_imperial();
+        d.add(&Space::Model, Common::default(), EntityKind::Text(t)).unwrap();
+        extents_pair(&d)
+    };
+    // A height of 0 is drawn as a height of 1: Aligned text still spans its points and has room.
+    let flat = ext(HAlign::Aligned, 0.0, 1.0);
+    assert!((flat.1.x - 1000.0).abs() < 1e-9 && flat.1.y > flat.0.y, "{flat:?}");
+    assert_eq!(flat, ext(HAlign::Aligned, 1.0, 1.0));
+    // Fit text with a width factor of 0 is not stretched to the second point.
+    assert!(ext(HAlign::Fit, 1.0, 0.0).1.x < 100.0);
+    assert!((ext(HAlign::Fit, 1.0, 1.0).1.x - 1000.0).abs() < 1e-9);
 }
 
 #[test]
