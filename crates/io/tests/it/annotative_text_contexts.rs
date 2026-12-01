@@ -525,6 +525,8 @@ fn made() -> Drawing {
         style: "Standard".into(),
         halign: HAlign::Left,
         valign: VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
     };
     d.add(&Space::Model, common.clone(), EntityKind::Text(t)).unwrap();
     let dm = Dimension {
