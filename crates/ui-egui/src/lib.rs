@@ -404,7 +404,10 @@ pub struct CadApp {
 
 impl CadApp {
     /// Construct `CadApp` from a session and services with default UI state, options, canvas and command line; no control channel, capture geometry or pending shots are installed.
-    pub fn new(session: Session, services: Services) -> Self {
+    pub fn new(mut session: Session, services: Services) -> Self {
+        // The window draws frames, and `logic` ticks the session in each: an expression typed at
+        // a prompt runs a slice per frame, so Esc reaches it.
+        session.lisp_by_frames(true);
         CadApp {
             system_languages: Vec::new(),
             system_animations: None,

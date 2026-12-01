@@ -151,6 +151,8 @@ pub struct LispState {
     /// pass: the lowest of its own and its callers' allowances, and of what is left to an
     /// expression typed at a prompt.
     pub(crate) callback_ceiling: Option<u64>,
+    /// The host draws frames and calls [`Session::lisp_tick`] in each ([`Session::lisp_by_frames`]).
+    frames: bool,
 }
 
 /// What U and REDO inside the running routine take back: the commands it ran, each as the drawing
@@ -211,6 +213,9 @@ struct Run {
     /// An expression typed at a command's prompt ([`Session::lisp_eval_answer`]): blocking, with
     /// [`ANSWER_CAP`] steps instead of [`BLOCKING_CAP`].
     answer: bool,
+    /// An answer the frames carry on ([`Session::lisp_by_frames`]): its value goes to the prompt
+    /// when it ends, since the call that started it has returned.
+    deferred: bool,
     /// Steps taken, for the caps on blocking runs and on routines run on without frames.
     steps: u64,
     /// The `*error*` handler is the one running.
@@ -226,9 +231,11 @@ struct Run {
 const SLICE: u64 = 400_000;
 /// Steps a blocking run (a programmatic call) may take before it is stopped.
 const BLOCKING_CAP: u64 = 500_000_000;
-/// Steps an expression typed at a command's prompt may take, the callbacks it runs included. It
-/// runs blocking, since its value is the prompt's answer, so the interface draws no frame and
-/// Esc doesn't reach it until it ends; a routine at `Command:` runs a slice per frame instead.
+/// Steps an expression typed at a command's prompt may take, the callbacks it runs included. Its
+/// value is the prompt's answer, so every input but Esc waits for it. Without frames it runs
+/// blocking; with them ([`Session::lisp_by_frames`]) it runs a slice per frame, as a routine at
+/// `Command:` does, so Esc stops it. A callback runs inside one step either way, so Esc doesn't
+/// reach it before it ends.
 const ANSWER_CAP: u64 = 20_000_000;
 
 impl Session {
@@ -291,7 +298,9 @@ impl Session {
     }
 
     /// Evaluate an expression typed at a command's prompt, whose value is the answer: it runs to
-    /// the end as a programmatic call does, within [`ANSWER_CAP`] steps.
+    /// the end as a programmatic call does, within [`ANSWER_CAP`] steps. Where the host draws
+    /// frames ([`Session::lisp_by_frames`]) and the first slice doesn't end it, this returns
+    /// `None` and the frames carry it on; its value then answers the prompt by itself.
     pub(crate) fn lisp_eval_answer(&mut self, src: &str) -> crate::Result<Option<std::result::Result<Value, String>>> {
         let forms = read::read_all(src).map_err(|e| crate::EngineError::Other(format!("; error: {}", e.msg)))?;
         self.lisp_start(Machine::forms(forms), false, true, Vec::new(), "LISP".into(), true)
@@ -329,6 +338,7 @@ impl Session {
             inputs: inputs.into(),
             blocking,
             answer,
+            deferred: false,
             steps: 0,
             handler: false,
             string_bytes: 0,
@@ -337,7 +347,8 @@ impl Session {
         self.lisp_drive();
         if blocking {
             // A blocking run that waits for a command's input (`pause`) can't get it: cancel.
-            if self.lisp.run.is_some() {
+            // An answer the frames carry on is not waiting for input.
+            if self.lisp.run.as_ref().is_some_and(|r| !r.deferred) {
                 self.lisp_abort("Function cancelled");
             }
         }
@@ -362,6 +373,21 @@ impl Session {
                 r.waiting = None;
             }
             self.lisp_drive();
+        }
+    }
+
+    /// Say whether the host draws frames and calls [`Session::lisp_tick`] in each. Where it does,
+    /// an expression typed at a command's prompt runs a slice per frame, so Esc
+    /// ([`Session::cancel`]) stops it; elsewhere it runs to its end before the call returns.
+    pub fn lisp_by_frames(&mut self, on: bool) {
+        self.lisp.frames = on;
+    }
+
+    /// An input other than Esc comes after the answer the frames are working out, as it did when
+    /// the answer ran blocking: run the expression to its end first, within its allowance.
+    pub(crate) fn lisp_settle_answer(&mut self) {
+        if self.lisp.run.as_ref().is_some_and(|r| r.deferred && matches!(r.waiting, Some(Need::Yield))) {
+            self.lisp_run_until_input();
         }
     }
 
@@ -474,10 +500,14 @@ impl Session {
                     return;
                 }
                 Outcome::Wait(Need::Yield) => {
-                    if run.blocking {
+                    // An answer gives the interface a frame where there is one, so Esc reaches
+                    // it. A script's line is answered before its next one, so it runs on.
+                    let by_frames = run.answer && self.lisp.frames && !self.in_script;
+                    if run.blocking && !by_frames {
                         self.lisp.run = Some(run);
                         continue;
                     }
+                    run.deferred |= by_frames;
                     run.waiting = Some(Need::Yield);
                     self.lisp.run = Some(run);
                     return;
@@ -544,6 +574,7 @@ impl Session {
     /// The routine finished: print its value (command-line expressions), record its undo step.
     fn lisp_end(&mut self, result: std::result::Result<Value, String>) {
         let Some(run) = self.lisp.run.take() else { return };
+        let (deferred, handler) = (run.deferred, run.handler);
         self.lisp.active = false;
         let steps = std::mem::take(&mut self.lisp.steps);
         let mut env = self.lisp.envs.remove(&run.uid).unwrap_or_default();
@@ -563,6 +594,16 @@ impl Session {
             st.revision += 1;
         }
         self.lisp_last = Some(result);
+        // The call that started an answer the frames carried on has returned: nothing reads how
+        // it ended, and its value answers the prompt here. A failed answer's `*error*` handler
+        // returns no answer.
+        if deferred
+            && let Some(Ok(v)) = self.lisp_last.take()
+            && !handler
+            && let Err(e) = self.lisp_answer(v)
+        {
+            self.echo(e.to_string());
+        }
     }
 
     /// A LISP error: run `*error*` when the routine defined one, else print it.

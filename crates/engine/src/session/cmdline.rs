@@ -44,6 +44,8 @@ impl Session {
             // comes after that routine: carry it on first, as the window's frames would.
             if script {
                 self.lisp_run_until_input();
+            } else {
+                self.lisp_settle_answer();
             }
             if self.running.is_none() {
                 if !script && !first {
@@ -122,20 +124,7 @@ impl Session {
                     return Ok(());
                 }
             };
-            return match v {
-                lisp::value::Value::Nil => Ok(()),
-                lisp::value::Value::Int(i) => self.typed_token(&i.to_string(), false),
-                lisp::value::Value::Real(r) => self.typed_token(&format!("{r}"), false),
-                lisp::value::Value::Str(s) => self.typed_token(&s, false),
-                other => match other.as_point() {
-                    // A point from LISP is in the current UCS, as typed coordinates are.
-                    Some(p) => self.input(Input::Point(self.input_ucs().to_wcs(Vec2::new(p[0], p[1])))),
-                    None => {
-                        self.echo(format!("Invalid input: {}", lisp::value::to_text(&other, true)));
-                        Ok(())
-                    }
-                },
-            };
+            return self.lisp_answer(v);
         }
         // At "Select objects" prompts the selection modes (Previous, Last, ALL) win over a command
         // keyword sharing the letter (HATCH's "picK internal point" against `P`). A word typed with
@@ -194,6 +183,24 @@ impl Session {
             }
         }
         self.input(Input::Text(tt.to_string()))
+    }
+
+    /// Answer the running command's prompt with the value of a LISP expression typed at it.
+    pub(crate) fn lisp_answer(&mut self, v: lisp::value::Value) -> Result<()> {
+        match v {
+            lisp::value::Value::Nil => Ok(()),
+            lisp::value::Value::Int(i) => self.typed_token(&i.to_string(), false),
+            lisp::value::Value::Real(r) => self.typed_token(&format!("{r}"), false),
+            lisp::value::Value::Str(s) => self.typed_token(&s, false),
+            other => match other.as_point() {
+                // A point from LISP is in the current UCS, as typed coordinates are.
+                Some(p) => self.input(Input::Point(self.input_ucs().to_wcs(Vec2::new(p[0], p[1])))),
+                None => {
+                    self.echo(format!("Invalid input: {}", lisp::value::to_text(&other, true)));
+                    Ok(())
+                }
+            },
+        }
     }
 
     /// Run a script, as AutoCAD reads one: a space or a line end ends an input, and an empty
