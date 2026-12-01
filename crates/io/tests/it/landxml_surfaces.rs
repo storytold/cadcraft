@@ -116,3 +116,18 @@ fn units_that_are_not_read_are_named() {
         assert_eq!(meshes(&d).len(), 1, "the surface is still read");
     }
 }
+
+#[test]
+fn a_truncated_or_damaged_landxml_file_is_never_a_panic() {
+    let whole = SITE.as_bytes();
+    for len in 0..whole.len() {
+        let _ = cadcraft_io::read(&whole[..len], "x.xml");
+    }
+    for at in 0..whole.len() {
+        for byte in [0x00, 0xFF, b'<', b'>', b'"', b'0', b' '] {
+            let mut damaged = whole.to_vec();
+            damaged[at] = byte;
+            let _ = cadcraft_io::read(&damaged, "x.xml");
+        }
+    }
+}
