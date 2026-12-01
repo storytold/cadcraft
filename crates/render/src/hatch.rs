@@ -10,7 +10,7 @@
 
 use super::{Builder, Ctx, Ink, ink, max_scale};
 use cadcraft_color::{Color, Rgb};
-use cadcraft_doc::library::{PatternLine, pattern_for};
+use cadcraft_doc::library::{PatternLine, effective_hatch_pattern_scale, pattern_for};
 use cadcraft_doc::{Drawing, Entity, Gradient, Hatch};
 use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Vec2, point_in_polygon};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -440,11 +440,6 @@ fn lines_of(d: &Drawing, h: &Hatch) -> Vec<PatternLine> {
     }
 }
 
-/// The hatch's pattern scale (1 when unusable).
-fn scale_of(h: &Hatch) -> f64 {
-    if h.scale.is_finite() && h.scale > 1e-9 { h.scale } else { 1.0 }
-}
-
 /// True when, at `px` hatch units per pixel, the pattern covers its area on screen, so drawing
 /// it line by line would fill (nearly) every pixel anyway. Each line, dash or dot is drawn at
 /// least a pixel wide, so that is the case when
@@ -458,7 +453,7 @@ pub fn reads_solid(d: &Drawing, h: &Hatch, px: f64) -> bool {
     if !(px.is_finite() && px > 0.0) {
         return false;
     }
-    let scale = scale_of(h);
+    let scale = effective_hatch_pattern_scale(h.scale);
     let mut coverage = 0.0;
     for f in lines_of(d, h) {
         let spacing = (f.delta.1 * scale).abs();
@@ -520,7 +515,7 @@ fn pattern_lines_within(
     work_limit: u64,
 ) -> Vec<Vec<Vec2>> {
     let lines = lines_of(d, h);
-    let scale = scale_of(h);
+    let scale = effective_hatch_pattern_scale(h.scale);
     let px = if px.is_finite() && px > 0.0 { px } else { 0.0 };
     let mut out = Vec::new();
     // Shared work budget across all families and spans, counting dash-processing steps even when

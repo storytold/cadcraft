@@ -19,6 +19,7 @@ pub mod blockedit;
 pub mod capped_read;
 pub mod cmd;
 pub mod doc_path;
+pub mod drawlock;
 pub mod file_access;
 mod finite;
 pub mod grip_dims;
@@ -125,8 +126,15 @@ pub struct Session {
     /// The command suspended while a transparent command (`'ZOOM`, `'PAN`…) prompts inside it;
     /// it resumes when that command ends. One level, as in AutoCAD.
     pub suspended: Option<Running>,
+    /// The command history. It is trimmed from the front when it grows long, so to find the lines
+    /// echoed since some moment keep a [`Session::log_mark`], not an index into it.
     pub log: Vec<String>,
+    /// Lines [`Session::echo`] has added to `log`, trimmed and cleared ones included.
+    echoed: u64,
     pub last_command: Option<String>,
+    /// Last TSV payload and optional text height passed to [`Session::start_paste_table`], so
+    /// pressing Enter to repeat `pastetable` restarts interactive placement.
+    pub(crate) last_paste_table: Option<(String, Option<f64>)>,
     /// LASTPOINT.
     pub last_point: Vec2,
     /// AREA and PERIMETER: the last area AREA or MEASUREGEOM measured (in their Add and Subtract
@@ -225,7 +233,9 @@ impl Session {
             program_input: false,
             suspended: None,
             log: Vec::new(),
+            echoed: 0,
             last_command: None,
+            last_paste_table: None,
             last_point: Vec2::ZERO,
             area: 0.0,
             perimeter: 0.0,
@@ -321,9 +331,23 @@ impl Session {
         let m = msg.into();
         log::debug!("{m}");
         self.log.push(m);
+        self.echoed = self.echoed.saturating_add(1);
         if self.log.len() > 5000 {
             self.log.drain(..1000);
         }
+    }
+
+    /// A mark in the command history: the number of lines echoed so far. Unlike an index into
+    /// `log`, it stays valid when the history is trimmed from the front or cleared.
+    pub fn log_mark(&self) -> u64 {
+        self.echoed
+    }
+
+    /// The lines echoed since `mark` ([`Session::log_mark`]) that the history still holds: all of
+    /// them, or the last ones when the history was trimmed past the first.
+    pub fn log_since(&self, mark: u64) -> &[String] {
+        let new = usize::try_from(self.echoed.saturating_sub(mark)).unwrap_or(usize::MAX);
+        self.log.get(self.log.len().saturating_sub(new)..).unwrap_or_default()
     }
 
     /// Common properties for new objects (CLAYER, CECOLOR, CELTYPE, CELWEIGHT, CELTSCALE).
