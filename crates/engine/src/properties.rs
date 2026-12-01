@@ -666,12 +666,15 @@ fn linear_precision_options(unit: i64) -> Vec<Choice> {
         .collect()
 }
 
+/// The angular precisions as samples the way the dimension writes them: `cadcraft_render`'s
+/// DIMAUNIT/DIMADEC formatter with zero suppression off (DMS shows whole seconds only).
 fn angular_precision_options(unit: i64) -> Vec<Choice> {
-    (0..=8u8).map(|n| Choice::new(json!(n), units::format_angle(0.0, unit, i64::from(n)))).collect()
+    let unit = u8::try_from(unit).unwrap_or(0);
+    (0..=8u8).map(|n| Choice::new(json!(n), cadcraft_render::units::format_angle(0.0, unit, n, 0))).collect()
 }
 
 /// The labels of the nine precisions in a unit format, as [`dim_options`] lists them for a style:
-/// an AUNITS format when `angular`, else a LUNITS one. The palette's quick Precision row and the
+/// a DIMAUNIT format when `angular`, else a LUNITS one. The palette's quick Precision row and the
 /// Precision shortcut menu list them for the selected dimension's unit.
 pub fn precision_labels(unit: i64, angular: bool) -> Vec<String> {
     (if angular { angular_precision_options(unit) } else { linear_precision_options(unit) }).into_iter().map(|o| o.label).collect()

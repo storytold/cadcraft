@@ -271,10 +271,10 @@ fn dimension_precision_options_follow_unit_format() {
     let d = describe(&mut s, json!({ "handles": [dm.clone()] }));
     assert_eq!(row(&d, "Alternate Units", "altDecimals")["display"], "0 1/4");
 
-    // Angular precision follows angularUnit (DMS, Gradians, Radians).
+    // Angular precision follows angularUnit (DMS, Gradians, Radians), as the dimension renders it.
     s.execute("properties.set", &json!({ "handles": [dm.clone()], "angularUnit": 1, "angularDecimals": 3 })).unwrap();
     let d = describe(&mut s, json!({ "handles": [dm.clone()] }));
-    assert_eq!(row(&d, "Primary Units", "angularDecimals")["display"], "0d0'0\"");
+    assert_eq!(row(&d, "Primary Units", "angularDecimals")["display"], "0°0'0\"");
     s.execute("properties.set", &json!({ "handles": [dm.clone()], "angularUnit": 2, "angularDecimals": 2 })).unwrap();
     let d = describe(&mut s, json!({ "handles": [dm.clone()] }));
     assert_eq!(row(&d, "Primary Units", "angularDecimals")["display"], "0.00g");
