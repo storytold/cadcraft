@@ -224,14 +224,22 @@ struct Scratch {
 
 impl Scratch {
     fn new() -> Self {
+        let scratch = Self::empty();
+        std::fs::write(scratch.path.join("parts.dcl"), DCL).unwrap();
+        scratch
+    }
+
+    /// A new folder, removed on drop. `create_dir` fails on one that is already there, so the
+    /// removal can only reach a folder made here.
+    fn empty() -> Self {
+        static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
-            "cadcraft-dcl-native-{}-{}",
+            "cadcraft-dcl-native-{}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0),
+            MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).unwrap();
-        std::fs::write(path.join("parts.dcl"), DCL).unwrap();
+        std::fs::create_dir(&path).unwrap();
         Self { path }
     }
 
@@ -1595,13 +1603,8 @@ fn native_dialog_image_uses_canvas_background() {
 /// The tile shows the placed slide, a button can replace it, and the two exits disagree.
 #[test]
 fn native_dialog_draws_a_slide_refreshes_it_and_uses_both_exits() {
-    let path = std::env::temp_dir().join(format!(
-        "cadcraft-dcl-image-ui-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    let _ = std::fs::remove_dir_all(&path);
-    std::fs::create_dir_all(&path).unwrap();
+    let scratch = Scratch::empty();
+    let path = &scratch.path;
     std::fs::write(
         path.join("show.dcl"),
         "show : dialog {\n  label = \"Slides\";\n  : image { key = \"img\"; label = \"Slide preview\"; width = 2; height = 1; }\n  : button { key = \"show\"; label = \"Show\"; }\n  ok_cancel;\n}\n",
@@ -1656,7 +1659,6 @@ fn native_dialog_draws_a_slide_refreshes_it_and_uses_both_exits() {
     h.run_steps(4);
     assert_eq!(lisp(h.state(), "ST"), "0");
     assert_eq!(line_count(h.state()), 1);
-    let _ = std::fs::remove_dir_all(&path);
 }
 
 #[test]
@@ -2716,7 +2718,7 @@ fn arrow_keys_stay_inside_a_number_box_limit() {
     }
 }
 
-fn prompt_app(action: &str) -> CadApp {
+fn prompt_app(action: &str, prompt: &str) -> CadApp {
     let scratch = Scratch::new();
     let mut app = CadApp::new(Session::new(), Services::default());
     let code = format!(
@@ -2728,7 +2730,7 @@ fn prompt_app(action: &str) -> CadApp {
     assert!(app.session.dialog_active());
     let id = app.session.dialog_id().expect("dialog id");
     app.session.dialog_event(DialogEvent { id, key: "apply", reason: 1, value: None, position: None, image_position: None }).unwrap();
-    assert!(!app.session.prompt_text().is_empty(), "{:?}", app.session.log);
+    assert!(app.session.prompt_text().contains(prompt), "the callback asks: {:?}", app.session.log);
     app
 }
 
@@ -2746,19 +2748,21 @@ fn canvas_frame(app: &mut CadApp, events: Vec<egui::Event>) {
 
 #[test]
 fn native_dialog_prompt_enter_stops_later_command_line_events() {
-    let mut app = prompt_app("(setq typed (getstring \"Name: \"))");
+    let mut app = prompt_app("(setq typed (getstring \"Name: \"))", "Name:");
     let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
     canvas_frame(&mut app, vec![key(egui::Key::Enter), egui::Event::Text("x".into())]);
     assert!(app.session.dialog_waiting_for_tile(), "the callback returned to the form");
+    assert_eq!(lisp(&app, "TYPED"), "\"\"", "Enter answered with an empty string");
     assert!(app.cmd.buffer.is_empty(), "the later text did not reach the command line");
 }
 
 #[test]
 fn native_dialog_prompt_options_pick_stops_later_command_line_events() {
-    let mut app = prompt_app("(progn (initget \"Yes No\") (setq picked (getkword \"Pick [Yes/No]: \")))");
+    let mut app = prompt_app("(progn (initget \"Yes No\") (setq picked (getkword \"Pick [Yes/No]: \")))", "Pick");
     app.cmd.options = crate::dyninput::OptionsMenu::open(&["Yes".into(), "No".into()]);
     let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
     canvas_frame(&mut app, vec![enter, egui::Event::Text("x".into())]);
     assert!(app.session.dialog_waiting_for_tile(), "the keyword answer returned to the form");
+    assert_eq!(lisp(&app, "PICKED"), "\"Yes\"", "the menu's first option answered");
     assert!(app.cmd.buffer.is_empty(), "the later text did not reach the command line");
 }

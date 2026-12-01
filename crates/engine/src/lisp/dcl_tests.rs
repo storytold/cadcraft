@@ -2688,9 +2688,9 @@ box : dialog {
 
         let keep = |s: &Session| image_lines(s, "img") == vec![(1, 0, 15, 15, 0)];
         assert_eq!(ok(&mut s, "(start_image \"img\")"), "\"img\"");
-        assert_eq!(ok(&mut s, "(slide_image -1 0 15 15 \"red.sld\")"), "nil");
-        assert_eq!(ok(&mut s, "(slide_image 0 0 0 15 \"red.sld\")"), "nil");
-        assert_eq!(ok(&mut s, "(slide_image 0 0 16 15 \"red.sld\")"), "nil");
+        for placement in ["-1 0 15 15", "0 0 0 15", "0 0 16 15"] {
+            assert_eq!(ok(&mut s, &format!("(slide_image {placement} {})", lisp_path(&red))), "nil", "{placement}");
+        }
         assert_eq!(ok(&mut s, "(end_image)"), "nil");
         assert!(keep(&s));
         assert_eq!(

@@ -1293,9 +1293,17 @@ mod reference_order_tests {
         let ortho = app.session.settings.orthomode;
         let plane = app.session.settings.isoplane;
 
-        let dir = std::env::temp_dir().join(format!("cadcraft-dcl-shortcuts-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        struct Remove(std::path::PathBuf);
+        impl Drop for Remove {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let made = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("cadcraft-dcl-shortcuts-{}-{made}", std::process::id()));
+        // `create_dir` fails on a folder that is already there, so only one made here is removed.
+        std::fs::create_dir(&dir).unwrap();
+        let _remove = Remove(dir.clone());
         let path = dir.join("probe.dcl");
         std::fs::write(&path, "probe : dialog {\n  label = \"Probe\";\n}\n").unwrap();
         let quoted = path.display().to_string().replace('\\', "\\\\").replace('"', "\\\"");
@@ -1338,7 +1346,6 @@ mod reference_order_tests {
         assert!(!app.session.dialog_active(), "New still cancels the waiting dialog");
         let after = app.session.summary()["documents"].as_array().map(Vec::len).unwrap_or(0);
         assert!(after > drawings);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
