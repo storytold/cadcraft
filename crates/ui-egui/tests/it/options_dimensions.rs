@@ -152,6 +152,7 @@ fn the_dimensions_and_all_settings_tabs_render() {
     let mut a = app();
     a.ui.dialog = Some("options:dimensions".into());
     let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
     let text = render(&mut a, &ctx);
     for want in
         ["Dimensions", "Current dimension style", "Linear units", "Decimal separator", "Precision (decimal places)", "Suppress trailing zeros"]
@@ -174,6 +175,7 @@ fn the_all_settings_tab_lists_the_interface_state_and_set_ui_state_checks_it() {
     // Filtered to the toolbar, the tab shows the interface state's row.
     a.ui.dialog = Some("options:advanced".into());
     let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("cc_options_advanced_filter"), "toolbar".to_string()));
     let text = render(&mut a, &ctx);
     for want in ["Interface state", "showToolbar"] {
@@ -211,6 +213,7 @@ fn dragging_a_dimension_value_is_one_undo_step() {
     let mut a = app();
     a.ui.dialog = Some("options:dimensions".into());
     let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
     let frame = |a: &mut CadApp, events: Vec<egui::Event>| {
         let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
@@ -254,7 +257,9 @@ fn opening_dimensions_does_not_change_existing_style_values() {
         let before = a.run("options", json!({})).unwrap();
         let undo = a.session.state().unwrap().undo.len();
         a.ui.dialog = Some("options:dimensions".into());
-        render(&mut a, &egui::Context::default());
+        let ctx = egui::Context::default();
+        cadcraft_ui_egui::framework::install_headless(&ctx);
+        render(&mut a, &ctx);
         let after = a.run("options", json!({})).unwrap();
         assert_eq!(after["dimStyle"], before["dimStyle"], "factor {factor}");
         assert_eq!(after["dimDefaults"], before["dimDefaults"]);
@@ -283,6 +288,7 @@ fn all_settings_apply_keeps_errors_from_either_kind_of_edit() {
         a.ui.animations = cadcraft_ui_egui::animation::AnimationPref::Off;
         a.ui.dialog = Some("options:advanced".into());
         let ctx = egui::Context::default();
+        cadcraft_ui_egui::framework::install_headless(&ctx);
         let error_id = egui::Id::unique("cc_options_advanced_error");
         // Hide the long row list to expose the JSON editor and its Apply button.
         ctx.data_mut(|d| {
@@ -356,6 +362,7 @@ fn a_json_draft_does_not_copy_stale_dimension_values() {
         a.ui.animations = cadcraft_ui_egui::animation::AnimationPref::Off;
         a.ui.dialog = Some("options:advanced".into());
         let ctx = egui::Context::default();
+        cadcraft_ui_egui::framework::install_headless(&ctx);
         ctx.data_mut(|d| {
             d.insert_temp(egui::Id::unique("cc_options_advanced_filter"), "no_matching_setting".to_string());
             d.insert_temp(egui::Id::unique("cc_options_advanced_json_open"), true);
@@ -401,6 +408,7 @@ fn a_pending_dimension_drag_does_not_edit_another_drawing() {
     let mut a = app();
     a.ui.dialog = Some("options:dimensions".into());
     let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
     let frame = |a: &mut CadApp, events: Vec<egui::Event>| {
         let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
@@ -468,6 +476,7 @@ fn opening_json_after_a_style_command_does_not_save_defaults() {
     a.ui.animations = cadcraft_ui_egui::animation::AnimationPref::Off;
     a.ui.dialog = Some("options:advanced".into());
     let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("cc_options_advanced_filter"), "no_matching_setting".to_string()));
     render(&mut a, &ctx);
     let name = cadcraft_ui_egui::options::current_dim_style_name(&a).unwrap();
@@ -485,6 +494,7 @@ fn successive_json_applies_can_revert_an_accepted_edit_and_correct_a_refused_one
     a.ui.animations = cadcraft_ui_egui::animation::AnimationPref::Off;
     a.ui.dialog = Some("options:advanced".into());
     let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
     ctx.data_mut(|d| {
         d.insert_temp(egui::Id::unique("cc_options_advanced_filter"), "no_matching_setting".to_string());
         d.insert_temp(egui::Id::unique("cc_options_advanced_json_open"), true);
@@ -511,13 +521,16 @@ fn a_dimension_style_row_draft_keeps_its_original_values_and_drawing() {
         let mut a = app();
         a.ui.animations = cadcraft_ui_egui::animation::AnimationPref::Off;
         a.ui.dialog = Some("options:advanced".into());
-        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).build_ui_state(
-            |ui, app: &mut CadApp| {
-                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("cc_options_advanced_filter"), "dimStyle".to_string()));
-                app.ui(ui);
-            },
-            a,
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_context_setup(cadcraft_ui_egui::framework::install_headless)
+            .with_size(egui::vec2(1600.0, 1000.0))
+            .build_ui_state(
+                |ui, app: &mut CadApp| {
+                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("cc_options_advanced_filter"), "dimStyle".to_string()));
+                    app.ui(ui);
+                },
+                a,
+            );
         h.run_steps(3);
         let mut style = h.state_mut().run("options", json!({})).unwrap()["dimStyle"].clone();
         style["DIMTXT"] = json!(19.0);

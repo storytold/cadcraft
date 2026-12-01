@@ -32,6 +32,7 @@ fn painted_text(shapes: &[egui::epaint::ClippedShape]) -> String {
 /// Run two frames of the app and return the text they painted.
 fn render(app: &mut CadApp) -> String {
     let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
     let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))), ..Default::default() };
     let mut text = String::new();
     for _ in 0..2 {
