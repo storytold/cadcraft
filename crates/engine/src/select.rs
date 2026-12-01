@@ -26,33 +26,9 @@ pub fn hit_polylines(d: &Drawing, e: &Entity, tol: f64) -> Vec<Vec<Vec2>> {
 fn hit_polylines_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>, tol: f64, room: bool) -> Vec<Vec<Vec2>> {
     if matches!(e.kind, EntityKind::Insert(_)) {
         let list = insert_geometry(d, e, tol, view.frozen());
-        return list
-            .prims
-            .iter()
-            .flat_map(|p| match p.kind {
-                cadcraft_render::Kind::Tris | cadcraft_render::Kind::Mask => {
-                    list.points(p).as_chunks::<3>().0.iter().map(|t| vec![t[0], t[1], t[2], t[0]]).collect()
-                }
-                cadcraft_render::Kind::Infinite { ray } => match list.points(p) {
-                    [base, dir] => {
-                        let far = 1e9;
-                        vec![vec![if ray { *base } else { *base - *dir * far }, *base + *dir * far]]
-                    }
-                    _ => Vec::new(),
-                },
-                // An image's points are its unclipped corners: it is hit on the outline of what
-                // it shows, so a clipped-away part doesn't pick the reference.
-                cadcraft_render::Kind::Image { index } => match list.images.get(index as usize) {
-                    Some(img) if img.clips.is_empty() => {
-                        let [a, b, c, d] = img.corners();
-                        vec![vec![a, b, c, d, a]]
-                    }
-                    Some(img) => shown_image_tris(img).as_chunks::<3>().0.iter().map(|t| vec![t[0], t[1], t[2], t[0]]).collect(),
-                    None => Vec::new(),
-                },
-                _ => vec![list.points(p).to_vec()],
-            })
-            .collect();
+        let mut out = Vec::new();
+        for_each_insert_polyline(&list, |pl| out.push(pl.to_vec()));
+        return out;
     }
     match &e.kind {
         EntityKind::Text(_)
@@ -168,13 +144,147 @@ fn outline_in(d: &Drawing, e: &Entity, view: &ViewportBounds<'_>, b: Bounds2) ->
 
 /// What the layout viewport that freezes the layers in `frozen` draws of the block reference `e`
 /// (none frozen: what the drawing shows), for hit testing at `tol`.
-fn insert_geometry(d: &Drawing, e: &Entity, tol: f64, frozen: &[String]) -> cadcraft_render::DisplayList {
-    cadcraft_render::build_entities_in_viewport(
-        d,
-        std::iter::once(e),
-        &cadcraft_render::Options { tolerance: tol, linetypes: false, ..Default::default() },
-        frozen,
-    )
+///
+/// Building it tessellates the whole block, every nested block and every glyph of its text: a
+/// floor plan kept as one block took milliseconds per call, and the rollover highlight calls this
+/// on every cursor move over the reference. The result is cached (`insert_geom_cache`) for as long
+/// as nothing it is built from has changed.
+fn insert_geometry(d: &Drawing, e: &Entity, tol: f64, frozen: &[String]) -> std::sync::Arc<cadcraft_render::DisplayList> {
+    insert_geom_cache::get(d, e, tol, frozen, || {
+        cadcraft_render::build_entities_in_viewport(
+            d,
+            std::iter::once(e),
+            &cadcraft_render::Options { tolerance: tol, linetypes: false, ..Default::default() },
+            frozen,
+        )
+    })
+}
+
+/// Calls `f` with each polyline a block reference is hit along, from its geometry `list`
+/// ([`insert_geometry`]): fills and masks by their triangles' edges, xlines and rays as long
+/// segments, images by the outline of what they show, everything else as drawn.
+fn for_each_insert_polyline(list: &cadcraft_render::DisplayList, mut f: impl FnMut(&[Vec2])) {
+    for p in &list.prims {
+        match p.kind {
+            cadcraft_render::Kind::Tris | cadcraft_render::Kind::Mask => {
+                for t in list.points(p).as_chunks::<3>().0 {
+                    f(&[t[0], t[1], t[2], t[0]]);
+                }
+            }
+            cadcraft_render::Kind::Infinite { ray } => {
+                if let [base, dir] = list.points(p) {
+                    let far = 1e9;
+                    f(&[if ray { *base } else { *base - *dir * far }, *base + *dir * far]);
+                }
+            }
+            // An image's points are its unclipped corners: it is hit on the outline of what it
+            // shows, so a clipped-away part doesn't pick the reference.
+            cadcraft_render::Kind::Image { index } => match list.images.get(index as usize) {
+                Some(img) if img.clips.is_empty() => {
+                    let [a, b, c, d] = img.corners();
+                    f(&[a, b, c, d, a]);
+                }
+                Some(img) => {
+                    for t in shown_image_tris(img).as_chunks::<3>().0 {
+                        f(&[t[0], t[1], t[2], t[0]]);
+                    }
+                }
+                None => {}
+            },
+            _ => f(list.points(p)),
+        }
+    }
+}
+
+/// A small cache of block reference hit geometry ([`insert_geometry`]), keyed by content: an entry
+/// is reused only while the reference itself, the tolerance, the frozen layers, every block
+/// definition (by identity, as [`crate::spatial`] keys its index) and the drawing tables and
+/// header variables the renderer reads are all unchanged. A stale entry can therefore never be
+/// returned, whatever made the change (a command, a prompt, undo, a script).
+mod insert_geom_cache {
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use cadcraft_doc::{
+        Block, DimStyle, Drawing, Entity, Header, Layer, Linetype, MLeaderStyle, MLineStyle, NamedList, NamedMap, TableStyle, TextStyle,
+    };
+    use cadcraft_render::DisplayList;
+
+    /// References kept: enough for the cursor to move between a few large blocks without a rebuild.
+    const SIZE: usize = 8;
+
+    struct Key {
+        entity: Entity,
+        tol: u64,
+        frozen: Vec<String>,
+        blocks: NamedMap<Arc<Block>>,
+        header: Header,
+        layers: NamedList<Layer>,
+        linetypes: NamedList<Linetype>,
+        text_styles: NamedList<TextStyle>,
+        dim_styles: NamedList<DimStyle>,
+        mleader_styles: Vec<MLeaderStyle>,
+        table_styles: NamedList<TableStyle>,
+        mline_styles: Vec<MLineStyle>,
+    }
+
+    impl Key {
+        fn new(d: &Drawing, e: &Entity, tol: f64, frozen: &[String]) -> Key {
+            Key {
+                entity: e.clone(),
+                tol: tol.to_bits(),
+                frozen: frozen.to_vec(),
+                blocks: d.blocks.clone(),
+                header: d.header.clone(),
+                layers: d.layers.clone(),
+                linetypes: d.linetypes.clone(),
+                text_styles: d.text_styles.clone(),
+                dim_styles: d.dim_styles.clone(),
+                mleader_styles: d.mleader_styles.clone(),
+                table_styles: d.table_styles.clone(),
+                mline_styles: d.mline_styles.clone(),
+            }
+        }
+
+        fn matches(&self, d: &Drawing, e: &Entity, tol: f64, frozen: &[String]) -> bool {
+            // Cheapest and most selective first.
+            self.tol == tol.to_bits()
+                && self.entity.handle == e.handle
+                && self.frozen == frozen
+                && self.entity == *e
+                && self.blocks.len() == d.blocks.len()
+                && self.blocks.iter().zip(d.blocks.iter()).all(|((ka, a), (kb, b))| ka == kb && Arc::ptr_eq(a, b))
+                && self.layers == d.layers
+                && self.header == d.header
+                && self.text_styles == d.text_styles
+                && self.dim_styles == d.dim_styles
+                && self.linetypes == d.linetypes
+                && self.mleader_styles == d.mleader_styles
+                && self.table_styles == d.table_styles
+                && self.mline_styles == d.mline_styles
+        }
+    }
+
+    static CACHE: Mutex<Vec<(Key, Arc<DisplayList>)>> = Mutex::new(Vec::new());
+
+    pub(super) fn get(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], build: impl FnOnce() -> DisplayList) -> Arc<DisplayList> {
+        {
+            let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(pos) = cache.iter().position(|(k, _)| k.matches(d, e, tol, frozen)) {
+                let hit = cache.remove(pos);
+                let list = hit.1.clone();
+                cache.push(hit);
+                return list;
+            }
+        }
+        // Build outside the lock so other threads aren't blocked.
+        let list = Arc::new(build());
+        let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+        while cache.len() >= SIZE {
+            cache.remove(0);
+        }
+        cache.push((Key::new(d, e, tol, frozen), list.clone()));
+        list
+    }
 }
 
 /// The part of an image its clips leave showing, as triangles (three points each); empty when a
@@ -228,8 +338,16 @@ pub fn entity_distance(d: &Drawing, e: &Entity, p: Vec2, tol: f64) -> f64 {
 /// [`entity_distance`] through the layout viewport `view`: to what that viewport draws of the
 /// entity ([`hit_polylines_in`]).
 fn entity_distance_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>, p: Vec2, tol: f64) -> f64 {
-    let polys = hit_polylines_in(d, e, view, tol, true);
-    let mut best = polys.iter().map(|pl| dist_to_polyline(pl, p)).fold(f64::INFINITY, f64::min);
+    let mut best = if matches!(e.kind, EntityKind::Insert(_)) {
+        // The same polylines as `hit_polylines_in`, measured in place: a large block has tens of
+        // thousands, and copying each one out on every cursor move was most of the cost.
+        let list = insert_geometry(d, e, tol, view.frozen());
+        let mut best = f64::INFINITY;
+        for_each_insert_polyline(&list, |pl| best = best.min(dist_to_polyline(pl, p)));
+        best
+    } else {
+        hit_polylines_in(d, e, view, tol, true).iter().map(|pl| dist_to_polyline(pl, p)).fold(f64::INFINITY, f64::min)
+    };
     let filled = matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_) | EntityKind::Table(_))
         || matches!(e.kind, EntityKind::Tolerance(_));
     if (filled && entity_bounds(d, e, 0).contains(p)) || in_blank_mtext(d, e, p) || in_text(d, e, view, p) {
@@ -1586,5 +1704,71 @@ mod hatch_pattern_pick_tests {
             let bx = entity_bounds(d, e, 0).union(&frame).expand(0.01);
             assert!(select_window(d, &Space::Model, bx, false).contains(&h), "scale {scale}");
         }
+    }
+}
+
+#[cfg(test)]
+mod insert_geom_cache_tests {
+    use super::*;
+    use cadcraft_doc::{Block, Common, Insert, Line};
+    use cadcraft_geom::Vec3;
+    use std::sync::Arc;
+
+    fn block_with_line(y: f64, layer: &str) -> Arc<Block> {
+        let mut blk = Block::new("ROOM");
+        let common = Common { layer: layer.into(), ..Common::default() };
+        let line = EntityKind::Line(Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(10.0, y, 0.0) });
+        blk.entities.push(Entity { handle: Handle(1_000_001), common, kind: line });
+        Arc::new(blk)
+    }
+
+    /// The cursor picks a block reference from cached geometry: whatever changes what the
+    /// reference draws (redefining its block, hiding a layer inside it, moving it) is picked as it
+    /// now is, never as it was cached, and repeated picks agree.
+    #[test]
+    fn cached_insert_geometry_follows_every_change() {
+        let mut d = Drawing::new_metric();
+        d.ensure_layer("WALLS");
+        d.blocks.insert("ROOM".into(), block_with_line(0.0, "WALLS"));
+        let insert = Insert {
+            block: "ROOM".into(),
+            insert: Vec3::ZERO,
+            scale: Vec3::new(1.0, 1.0, 1.0),
+            rotation: 0.0,
+            attribs: Vec::new(),
+            cols: 1,
+            rows: 1,
+            col_spacing: 0.0,
+            row_spacing: 0.0,
+            clip: None,
+        };
+        let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).unwrap();
+        let at = |d: &Drawing, x: f64, y: f64| pick(d, &Space::Model, Vec2::new(x, y), 0.25);
+        for _ in 0..2 {
+            assert_eq!(at(&d, 5.0, 0.0), Some(h));
+            assert_eq!(at(&d, 5.0, 5.0), None);
+        }
+
+        // Redefined: the line moved up.
+        d.blocks.insert("ROOM".into(), block_with_line(5.0, "WALLS"));
+        for _ in 0..2 {
+            assert_eq!(at(&d, 5.0, 0.0), None);
+            assert_eq!(at(&d, 5.0, 5.0), Some(h));
+        }
+
+        // The block's only layer turned off: nothing is drawn, nothing is picked.
+        d.layer_mut("WALLS").unwrap().on = false;
+        assert_eq!(at(&d, 5.0, 5.0), None);
+        d.layer_mut("WALLS").unwrap().on = true;
+        assert_eq!(at(&d, 5.0, 5.0), Some(h));
+
+        // The reference itself moved.
+        assert!(d.model.modify(h, |e| {
+            if let EntityKind::Insert(i) = &mut e.kind {
+                i.insert = Vec3::new(0.0, 10.0, 0.0);
+            }
+        }));
+        assert_eq!(at(&d, 5.0, 5.0), None);
+        assert_eq!(at(&d, 5.0, 15.0), Some(h));
     }
 }
