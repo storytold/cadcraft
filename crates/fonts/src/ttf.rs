@@ -91,12 +91,17 @@ impl Face {
         self.font().is_some_and(|f| f.charmap().map(c).is_some())
     }
     /// The family name, as the font gives it (the typographic family, else the family when that
-    /// is missing or blank).
+    /// is missing or blank). A record that reads as blank (empty, or in an encoding that is not
+    /// decoded, such as a Mac name in Shift-JIS) is passed over for the next one with the same id.
     pub fn family_name(&self) -> Option<String> {
         let f = self.font()?;
         [skrifa::string::StringId::TYPOGRAPHIC_FAMILY_NAME, skrifa::string::StringId::FAMILY_NAME].into_iter().find_map(|id| {
-            let s = f.localized_strings(id).next()?.to_string();
-            Some(s.chars().filter(|c| !c.is_control()).take(80).collect::<String>()).filter(|s| !s.trim().is_empty())
+            // At most MAX_NAME_RECORDS records per id, each read up to MAX_NAME_CHARS characters,
+            // as in `names`.
+            f.localized_strings(id).take(MAX_NAME_RECORDS).find_map(|s| {
+                let s = s.chars().take(MAX_NAME_CHARS).filter(|c| !c.is_control()).take(80).collect::<String>();
+                (!s.trim().is_empty()).then_some(s)
+            })
         })
     }
     /// How tall the glyph of `c` is, from its lowest to its highest point, in ems: `None` when the
@@ -1364,13 +1369,32 @@ pub(crate) fn fallback_glyph(c: char) -> Option<Arc<GlyphOutline>> {
     Some(glyph(&f, c)).filter(|g| g.mapped)
 }
 
-/// The glyph of `c` in `face`, or from a fallback font when `face` lacks it.
-fn glyph_or_fallback(face: &Face, c: char) -> Arc<GlyphOutline> {
+/// The glyph of `c` in `face`, or from a fallback font when `face` lacks it, and the character
+/// it shows: a character the face lacks is one of its [`crate::substitutes`] in the face when it
+/// has one, before a fallback font is tried.
+fn glyph_or_fallback(face: &Face, c: char) -> (Arc<GlyphOutline>, char) {
     let g = glyph(face, c);
     if g.mapped || c.is_whitespace() {
-        return g;
+        return (g, c);
     }
-    fallback_glyph(c).unwrap_or(g)
+    if let Some(s) = crate::substitutes(c).iter().copied().find(|&s| face.has_glyph(s)) {
+        return (glyph(face, s), s);
+    }
+    (fallback_glyph(c).unwrap_or(g), c)
+}
+
+/// The stroke font's glyph of `c`, when no font has it (`g` is a missing-glyph shape): drawn in
+/// place of the face's box.
+fn stroke_glyph(g: &GlyphOutline, c: char) -> Option<&'static str> {
+    if g.mapped || c.is_whitespace() {
+        return None;
+    }
+    crate::stroke::glyph(c).map(|(_, spec)| spec)
+}
+
+/// Advance of `c` drawn as `g`, or by the stroke font when no font has it.
+fn advance(g: &GlyphOutline, c: char, h: f64, wf: f64) -> f64 {
+    if stroke_glyph(g, c).is_some() { crate::char_advance(c) * h * wf } else { g.advance * h / g.cap * wf }
 }
 
 /// The [`crate::TextGlyph`] of a glyph placed like [`place_glyph`] does (its outline index is
@@ -1426,7 +1450,9 @@ pub(crate) fn place_glyph_at(g: &GlyphOutline, origin: Vec2, scale: f64, wf: f64
 
 /// Shape one line with a TrueType face: closed glyph contours grouped per glyph (baseline at
 /// y = 0, x from 0) plus `%%u`/`%%o` decorations as strokes. Text height = cap height.
-/// Characters the face lacks come from a fallback font, scaled to its own cap height.
+/// Characters the face lacks come from a fallback font, scaled to its own cap height; those no
+/// font has are drawn by the stroke font when it has them (as strokes), else as the face's
+/// missing-glyph shape.
 pub fn shape(face: &Face, s: &str, height: f64, width_factor: f64, oblique: f64) -> Option<Shaped> {
     shape_dir(face, s, height, width_factor, oblique, None)
 }
@@ -1454,14 +1480,16 @@ pub fn shape_dir(face: &Face, s: &str, height: f64, width_factor: f64, oblique: 
         if crate::bidi::is_format_control(c) {
             continue;
         }
-        let g = glyph_or_fallback(face, c);
-        if !c.is_whitespace()
+        let (g, shown) = glyph_or_fallback(face, c);
+        if let Some(spec) = stroke_glyph(&g, c) {
+            crate::draw_stroke_glyph(&mut out, spec, x, h / crate::stroke::CAP, wf, shear);
+        } else if !c.is_whitespace()
             && let Some(contours) = place_glyph_budgeted(&g, x, h, wf, shear, &mut points_left)
         {
             // Even an empty mapped glyph needs a valid outline slot for text export.
-            out.push_glyph(contours, text_glyph(&g, c, x, h, wf, shear));
+            out.push_glyph(contours, text_glyph(&g, shown, x, h, wf, shear));
         }
-        let adv = g.advance * h / g.cap * wf;
+        let adv = advance(&g, c, h, wf);
         spans.push((x, x + adv, under, over));
         x += adv;
     }
@@ -1483,10 +1511,7 @@ pub fn width(face: &Face, s: &str, height: f64, width_factor: f64) -> Option<f64
         crate::decode_controls(s)
             .iter()
             .filter(|(c, _, _)| !crate::bidi::is_format_control(*c))
-            .map(|(c, _, _)| {
-                let g = glyph_or_fallback(face, *c);
-                g.advance * height / g.cap * wf
-            })
+            .map(|(c, _, _)| advance(&glyph_or_fallback(face, *c).0, *c, height, wf))
             .sum(),
     )
 }
@@ -1497,6 +1522,24 @@ pub fn layout_line(face: &Face, s: &str, height: f64, width_factor: f64, oblique
     let mut strokes: Vec<Vec<Vec2>> = sh.glyphs.into_iter().flatten().collect();
     strokes.extend(sh.strokes);
     Some(Run { strokes, width: sh.width })
+}
+
+#[cfg(test)]
+mod missing_glyph_tests {
+    use super::*;
+
+    /// A character no font has is drawn by the stroke font when it has it (with the stroke
+    /// font's advance), else as the face's missing-glyph shape.
+    #[test]
+    fn stroke_font_draws_what_no_font_has() {
+        let missing = GlyphOutline { advance: 500.0, cap: 700.0, ..Default::default() };
+        assert!(stroke_glyph(&missing, '\u{2300}').is_some());
+        assert!((advance(&missing, '\u{2300}', 2.0, 0.5) - crate::char_advance('\u{2300}')).abs() < 1e-9);
+        assert!(stroke_glyph(&missing, '\u{E000}').is_none() && stroke_glyph(&missing, ' ').is_none());
+        assert!((advance(&missing, '\u{E000}', 2.0, 0.5) - 500.0 * 2.0 / 700.0 * 0.5).abs() < 1e-9);
+        let mapped = GlyphOutline { mapped: true, ..missing };
+        assert!(stroke_glyph(&mapped, '\u{2300}').is_none());
+    }
 }
 
 #[cfg(test)]
@@ -1515,17 +1558,84 @@ mod family_tests {
         assert!(available(crate::BUILTIN_FONT));
     }
 
+    /// A `name` table record: platform, encoding, language, name id, the string's bytes as stored.
+    type Record = (u16, u16, u16, u16, Vec<u8>);
+
+    /// A font file holding only a `name` table with `records`, which is all reading names parses.
+    fn font_with_names(records: &[Record]) -> Vec<u8> {
+        let count = u16::try_from(records.len()).unwrap();
+        let mut name: Vec<u8> = [0, count, 6 + 12 * count].into_iter().flat_map(u16::to_be_bytes).collect();
+        let mut strings = Vec::new();
+        for (platform, encoding, language, id, text) in records {
+            let (len, offset) = (u16::try_from(text.len()).unwrap(), u16::try_from(strings.len()).unwrap());
+            name.extend([*platform, *encoding, *language, *id, len, offset].into_iter().flat_map(u16::to_be_bytes));
+            strings.extend_from_slice(text);
+        }
+        name.extend(strings);
+        // TrueType table directory with one table record; the table follows at byte 28.
+        let mut font = 0x0001_0000u32.to_be_bytes().to_vec();
+        font.extend([1u16, 16, 0, 0].into_iter().flat_map(u16::to_be_bytes));
+        font.extend(b"name");
+        font.extend([0, 28, u32::try_from(name.len()).unwrap()].into_iter().flat_map(u32::to_be_bytes));
+        font.extend(name);
+        font
+    }
+
+    fn utf16(s: &str) -> Vec<u8> {
+        s.encode_utf16().flat_map(u16::to_be_bytes).collect()
+    }
+
     /// Reading a user font's names for a list keeps none of its bytes and uses none of the load
-    /// budget. (Font folders themselves are process-wide: `tests/ttf_font_folders.rs`.)
+    /// budget. The font file is written here, so the check does not depend on which fonts are
+    /// installed. (Font folders themselves are process-wide: `tests/ttf_font_folders.rs`.)
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn reading_a_user_fonts_names_keeps_no_font_bytes() {
-        let Some(src) = scan().into_values().find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("ttf"))) else { return };
+        /// A folder of this test's own, made here so nothing else put it there first, and removed
+        /// with the font in it when the test ends, also when it fails.
+        struct TestDir(std::path::PathBuf);
+        impl Drop for TestDir {
+            /// Removes the folder and all it holds.
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let mut attempt = 0u32;
+        let dir = loop {
+            let dir = std::env::temp_dir().join(format!("cadcraft-face-names-{}-{attempt}", std::process::id()));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => break TestDir(dir),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => attempt += 1,
+                Err(e) => panic!("{}: {e}", dir.display()),
+            }
+        };
+        let path = dir.0.join("face.ttf");
+        std::fs::write(&path, font_with_names(&[(3, 1, 0x409, 1, utf16("Face Family"))])).unwrap();
         let mut db = Db::default();
         db.user.insert("face".into());
-        db.paths.insert("face".into(), Source::File(src));
-        assert!(db.face_names("face").is_some_and(|n| n.family.is_some()));
+        db.paths.insert("face".into(), Source::File(path));
+        let family = db.face_names("face").and_then(|n| n.family.clone());
+        assert_eq!(family.as_deref(), Some("Face Family"), "the names are read from the file");
         assert!(db.files.is_empty() && db.loaded_bytes == 0);
+    }
+
+    /// A family name is read past name records that read as blank: an empty Unicode-platform
+    /// record before the Mac and Windows names (the shape of some installed fonts), or a Mac name
+    /// in Shift-JIS, which is not decoded.
+    #[test]
+    fn a_family_name_is_read_past_blank_name_records() {
+        let family = |records: &[Record]| faces(&Arc::new(font_with_names(records))).first().and_then(Face::family_name);
+        let empty = (0, 0, 0, 1, Vec::new());
+        let mac = (1, 0, 0, 1, b"Face Family".to_vec());
+        let windows = (3, 1, 0x409, 1, utf16("Face Family"));
+        assert_eq!(family(&[empty.clone(), mac, windows.clone()]).as_deref(), Some("Face Family"));
+        // Fullwidth "MS" in Shift-JIS: Mac platform 1, Japanese encoding 1, language 11.
+        let sjis = |id| (1, 1, 11, id, vec![0x82, 0x6C, 0x82, 0x72]);
+        assert_eq!(family(&[sjis(1), windows]).as_deref(), Some("Face Family"));
+        // The typographic family still comes first when its first record reads as blank.
+        let typographic = [empty.clone(), sjis(16), (3, 1, 0x409, 1, utf16("Face")), (3, 1, 0x409, 16, utf16("Face Family"))];
+        assert_eq!(family(&typographic).as_deref(), Some("Face Family"));
+        assert_eq!(family(&[empty, (1, 0, 0, 1, b"  ".to_vec()), sjis(1)]), None, "no name that can be read");
     }
 
     /// One unreadable user font file with the family does not stop the search: the next file

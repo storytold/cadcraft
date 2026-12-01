@@ -62,7 +62,8 @@ pub(crate) fn fixed_height(d: &cadcraft_doc::Drawing, style: &str) -> Option<f64
 }
 
 /// TEXT in `style`, which gives it its width factor and obliquing angle, as AutoCAD's new text
-/// takes them from its style (later style changes don't change them).
+/// takes them from its style (later style changes don't change them). Backwards and upside down
+/// come from the same style, as AutoCAD's do.
 pub(crate) fn make_text(s: &Session, style: &str, at: Vec2, value: &str, height: f64, rotation: f64, j: (HAlign, VAlign)) -> EntityKind {
     let (width_factor, oblique) = s
         .doc()
@@ -71,6 +72,7 @@ pub(crate) fn make_text(s: &Session, style: &str, at: Vec2, value: &str, height:
         .map(|t| (t.width_factor, t.oblique))
         .filter(|(w, o)| w.is_finite() && *w > 0.0 && o.is_finite())
         .unwrap_or((1.0, 0.0));
+    let (backwards, upside_down) = s.doc().ok().and_then(|d| d.text_style(style)).map_or((false, false), |t| (t.backwards, t.upside_down));
     let (h, v) = j;
     let left = h == HAlign::Left && v == VAlign::Baseline;
     EntityKind::Text(Text {
@@ -84,6 +86,8 @@ pub(crate) fn make_text(s: &Session, style: &str, at: Vec2, value: &str, height:
         style: style.to_string(),
         halign: h,
         valign: v,
+        backwards,
+        upside_down,
     })
 }
 

@@ -43,7 +43,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("export", "Export...", run_export)
             .menu(&["File", "Export..."])
             .alias(&["exp"])
-            .params("{path? (else returns base64 `data`), format?: dxf|dwg|svg|png|pdf (default: the path's extension)} → {format, bytes, path? | data}")
+            .params("{path? (else returns base64 `data`), format?: dxf|dwg|svg|png|pdf (default: the path's extension), version?: 2000|2004|2007|2010|2013|2018 (DXF and DWG; default: the drawing's own), binary?: false (DXF only)} → {format, bytes, version? (DXF and DWG), path? | data, warnings?: what an image draws short of the drawing}")
             .noundo(),
         CommandSpec::new("preview", "Plot Preview", run_preview)
             .menu(&["File", "Plot Preview"])
@@ -57,7 +57,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("pdfbook", "Sheet Books to PDF...", run_pdfbook)
             .menu(&["File", "Sheet Books to PDF..."])
             .alias(&["printpdf", "pdfb"])
-            .params("{path?: \"DIR/NAME^NAME2.pdf\" (default: the drawing's file; a `^` splits the name into one book name per row of frames; else returns base64 `data` per book), names?: [book names], frameHeight?: mm (default 297), unit?: mm per drawing unit (default 1)} → {books: [{name, pages, bytes, path? | data}], skipped}: closed polylines of the frame height in model space are sheet frames; each row (same lower edge, bottom to top) is one PDF, its frames left to right one page each on the paper (ISO A-series, either orientation) they match")
+            .params("{path?: \"DIR/NAME^NAME2.pdf\" (default: the drawing's file; a `^` splits the name into one book name per row of frames; else returns base64 `data` per book), names?: [book names], frameHeight?: mm (default 297), unit?: mm per drawing unit (default 1)} → {books: [{name, pages, bytes, path? | data}], skipped}: closed polylines of the frame height in model space are sheet frames; each row (same lower edge, bottom to top) is one PDF, its frames left to right one page each on the paper (any standard size — ISO, JIS, ANSI — either orientation) they match")
             .noundo(),
         CommandSpec::new("attach", "Attach", |s, p| match str_param(p, "path").map(extension) {
             Some(e) if super::image::is_image_ext(&e) => super::image::run_imageattach(s, p),
@@ -123,7 +123,23 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("export", "`format` must be dxf, dwg, svg, png or pdf (or give a `path` with one of those extensions)"));
     }
     let file = format!("export.{format}");
-    let bytes = (hooks.write)(s.doc()?, &file).map_err(|e| bad("export", e))?;
+    // DXF and DWG take SAVEAS's version and binary options; the drawing keeps its own version and
+    // name (an export is not a save).
+    let opts = super::file::save_options("export", p)?;
+    let drawing_format = matches!(format.as_str(), "dxf" | "dwg");
+    if opts.version.is_some() && !drawing_format {
+        return Err(bad("export", "`version` applies to DXF and DWG files only"));
+    }
+    if opts.binary && format != "dxf" {
+        return Err(bad("export", "`binary` applies to DXF files only"));
+    }
+    let (bytes, notes) = if opts.version.is_some() || opts.binary {
+        let w =
+            super::file::write_as().ok_or_else(|| bad("export", "exporting at a chosen version or as binary DXF is not available in this build"))?;
+        (w(s.doc()?, &file, &opts).map_err(|e| bad("export", e))?, Vec::new())
+    } else {
+        super::file::write_noted(hooks, s.doc()?, &file).map_err(|e| bad("export", e))?
+    };
     let folder = path.and_then(super::file::new_folder);
     let mut r = match path {
         Some(path) => {
@@ -132,8 +148,12 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
         }
         None => json!({ "data": base64_encode(&bytes), "format": format, "bytes": bytes.len() }),
     };
+    if let (Some(v), Some(o)) = (opts.version, r.as_object_mut()) {
+        o.insert("version".into(), json!(v.year()));
+    }
     super::file::report_new_folder(s, &mut r, folder);
-    super::file::report_loss(s, &mut r, &file);
+    super::file::report_loss(s, &mut r, &file, opts.version);
+    super::file::report_notes(s, &mut r, notes);
     Ok(r)
 }
 
@@ -572,7 +592,8 @@ struct Frame {
     landscape: bool,
 }
 
-/// The ISO/ANSI paper a frame of `w` x `h` mm fits (either orientation), and whether it is landscape.
+/// The standard paper (ISO, JIS or ANSI) a frame of `w` x `h` mm fits (either orientation), and whether
+/// it is landscape.
 fn paper_for(w: f64, h: f64) -> Option<(&'static str, bool)> {
     cadcraft_render::PAPER_SIZES.iter().find_map(|p| {
         let (pw, ph) = (p.width_mm, p.height_mm);
@@ -877,6 +898,17 @@ mod tests {
         let r = s.execute("preview", &json!({ "layout": "layout1", "paper": "A4", "landscape": true, "width": 600 })).unwrap();
         assert_eq!((r["layout"].as_str(), r["width"].as_u64(), r["height"].as_u64()), (Some("Layout1"), Some(600), Some(424)));
         assert_eq!(r["paper"], "ISO A4 (210.00 x 297.00 MM)");
+        // The bare B5 is the ISO size it always was; the JIS sheet needs its explicit name, and the
+        // Japanese postcards resolve by their names and their Japanese spelling.
+        let r = s.execute("preview", &json!({ "layout": "layout1", "paper": "B5", "landscape": false, "width": 400 })).unwrap();
+        assert_eq!(r["paper"], "ISO B5 (176.00 x 250.00 MM)");
+        assert_eq!((r["width"].as_u64(), r["height"].as_u64()), (Some(400), Some(568)));
+        let r = s.execute("preview", &json!({ "layout": "layout1", "paper": "B5 (JIS)", "landscape": false, "width": 400 })).unwrap();
+        assert_eq!(r["paper"], "JIS B5 (182.00 x 257.00 MM)");
+        assert_eq!((r["width"].as_u64(), r["height"].as_u64()), (Some(400), Some(565)));
+        let r = s.execute("preview", &json!({ "layout": "layout1", "paper": "はがき", "landscape": false, "width": 200 })).unwrap();
+        assert_eq!(r["paper"], "Japanese Postcard (100.00 x 148.00 MM)");
+        assert_eq!(r["height"], 296);
         assert!(s.execute("preview", &json!({ "layout": "Nope" })).is_err());
         assert!(s.execute("preview", &json!({ "paper": "Nope" })).is_err());
         for p in [json!({ "scale": -1, "fit": false }), json!({ "scale": 1e-300, "fit": false }), json!({ "width": -5 }), json!({ "width": 1e30 })] {

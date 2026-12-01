@@ -1,6 +1,8 @@
 mod cli;
+mod dash_limit_note;
 mod drafting_spacing;
 mod help;
+mod lisp_script;
 // DWG output needs craft-dwg's bridge.
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 mod ltype_dwg_note;
