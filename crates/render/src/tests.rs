@@ -157,7 +157,8 @@ fn aligned_and_fit_text_extents_stay_near_the_drawn_text_at_the_cutoffs() {
 /// wide letters.
 #[test]
 fn aligned_text_extents_hold_narrow_letters_stretched_over_a_long_span() {
-    for value in ["I", "IIII", "W", "WWWW", "AB"] {
+    // The last two are control codes: toggles that draw nothing around "AB", and two symbols.
+    for value in ["I", "IIII", "W", "WWWW", "AB", "%%uAB%%u", "%%c%%d"] {
         let (drawn, extents) = drawn_and_extents(cadcraft_doc::HAlign::Aligned, value, 1.0, 1.0, 20.0);
         assert!(drawn.height() > 1.0, "{value:?}: stretched taller than its own height: {drawn:?}");
         assert!(extents.max.y >= drawn.max.y - 1e-6, "{value:?}: drawn {drawn:?} above extents {extents:?}");

@@ -242,6 +242,43 @@ pub fn ole_frame_accepts(m: &cadcraft_geom::Mat3) -> bool {
     m.b.abs() < t && m.c.abs() < t && m.a > 0.0 && (m.a - m.d).abs() <= t
 }
 
+/// How many characters a single-line text value draws, as the fonts read it: a `%%` code is the
+/// one character it stands for (`%%d`, `%%p`, `%%c`, `%%%`, `%%nnn`) or none (the underline and
+/// overline toggles `%%u` and `%%o`), `\U+XXXX` is one character, and invisible formatting
+/// characters (joiners, directional marks) take no room.
+fn drawn_chars(value: &str) -> usize {
+    let invisible = |c: char| matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}' | '\u{061C}');
+    let chars: Vec<char> = value.chars().collect();
+    let (mut i, mut drawn) = (0usize, 0usize);
+    while let Some(&c) = chars.get(i) {
+        let escaped = (c == '\\' && matches!(chars.get(i + 1), Some('U' | 'u')) && chars.get(i + 2) == Some(&'+'))
+            .then(|| chars.get(i + 3..i + 7))
+            .flatten()
+            .filter(|hex| hex.iter().all(char::is_ascii_hexdigit))
+            .and_then(|hex| u32::from_str_radix(&hex.iter().collect::<String>(), 16).ok())
+            .and_then(char::from_u32);
+        if let Some(u) = escaped {
+            drawn += usize::from(!invisible(u));
+            i += 7;
+        } else if c == '%' && chars.get(i + 1) == Some(&'%') {
+            match chars.get(i + 2).map_or(' ', char::to_ascii_lowercase) {
+                'u' | 'o' => i += 3,
+                'd' | 'p' | 'c' | '%' => (drawn, i) = (drawn + 1, i + 3),
+                digit if digit.is_ascii_digit() => {
+                    let digits = chars.iter().skip(i + 2).take(3).take_while(|d| d.is_ascii_digit()).count();
+                    (drawn, i) = (drawn + 1, i + 2 + digits);
+                }
+                // Not a code: the percent sign is drawn, and the next one is read again.
+                _ => (drawn, i) = (drawn + 1, i + 1),
+            }
+        } else {
+            drawn += usize::from(!invisible(c));
+            i += 1;
+        }
+    }
+    drawn
+}
+
 /// Bounds of a single-line TEXT / ATTDEF / ATTRIB of `len` characters, following its justification
 /// the same way the renderer places it (the stroke font is about 0.88 of the height per character).
 fn text_box(t: &crate::Text, len: usize) -> Bounds2 {
@@ -400,7 +437,7 @@ fn constant_box(a: &crate::Attrib, upright: bool) -> Bounds2 {
     let turn = |r: f64| if upright { 0.0 } else { r };
     match a.multiline_text() {
         Some(m) if !blank(&m.contents) => mtext_box(&crate::MText { rotation: turn(m.rotation), ..m }),
-        None if !blank(&a.text.value) => text_box(&crate::Text { rotation: turn(a.text.rotation), ..a.text.clone() }, a.text.value.chars().count()),
+        None if !blank(&a.text.value) => text_box(&crate::Text { rotation: turn(a.text.rotation), ..a.text.clone() }, drawn_chars(&a.text.value)),
         _ => Bounds2::EMPTY,
     }
 }
@@ -519,12 +556,10 @@ fn bounds_in<'a>(d: &'a Drawing, e: &Entity, depth: usize, blocks: &mut HashMap<
         EntityKind::Text(t) if blank(&t.value) => Bounds2::EMPTY,
         EntityKind::MText(t) if blank(&t.contents) => Bounds2::EMPTY,
         // Text that matches the layout's orientation is drawn upright (#2498).
-        EntityKind::Text(t) if e.common.matches_layout_orientation() => {
-            text_box(&crate::Text { rotation: 0.0, ..t.clone() }, t.value.chars().count())
-        }
+        EntityKind::Text(t) if e.common.matches_layout_orientation() => text_box(&crate::Text { rotation: 0.0, ..t.clone() }, drawn_chars(&t.value)),
         EntityKind::MText(t) if e.common.matches_layout_orientation() => mtext_box(&crate::MText { rotation: 0.0, ..t.clone() }),
-        EntityKind::Text(t) => text_box(t, t.value.chars().count()),
-        EntityKind::AttDef(a) => text_box(&a.text, a.tag.chars().count()),
+        EntityKind::Text(t) => text_box(t, drawn_chars(&t.value)),
+        EntityKind::AttDef(a) => text_box(&a.text, drawn_chars(&a.tag)),
         EntityKind::MText(t) => mtext_box(t),
         EntityKind::Insert(ins) => {
             if depth >= MAX_BLOCK_DEPTH {
@@ -564,7 +599,7 @@ fn bounds_in<'a>(d: &'a Drawing, e: &Entity, depth: usize, blocks: &mut HashMap<
                 if !a.invisible && layer_counts(d, attrib_layer(defs, a), off_counts) {
                     b = b.union(&match a.multiline_text() {
                         Some(m) => mtext_box(&m),
-                        None => text_box(&a.text, a.text.value.chars().count()),
+                        None => text_box(&a.text, drawn_chars(&a.text.value)),
                     });
                 }
             }
