@@ -811,3 +811,40 @@ fn applying_a_just_saved_pattern_uses_its_new_spacing() {
     assert!(hatches.contains(&(old, 3.)));
     assert!(hatches.iter().any(|(handle, spacing)| *handle != old && *spacing == 7.));
 }
+
+#[test]
+fn reserved_user_hatch_cannot_be_shadowed_by_a_custom_pattern() {
+    use cadcraft_doc::library::is_user_pattern;
+    let (mut app, boundary) = app_with_rect();
+    let reserved = "_uSeR";
+    let ordinary = "RESERVED_NAME_CONTROL";
+    let draft = CustomPattern { name: reserved.into(), families: vec![PatternFamily::default()] };
+    assert!(draft.encode().is_none());
+    assert!(app.run("hatch.capture", json!({"first":[0,0], "second":[10,10], "name":reserved})).is_err());
+
+    let source = format!("*{reserved}, collision\n0,0,0,0,13\n*{ordinary}, named\n30,0,0,0,7\n");
+    let registered = app.run("hatch.patterns", json!({"text":source})).unwrap();
+    assert_eq!(registered["added"], json!([ordinary]));
+    assert!(!registered["warnings"].as_array().unwrap().is_empty());
+
+    app.session.cmdline("(command \"_.hatch\" \"_u\" 45 100 \"_y\" \"_l\" \"\")").unwrap();
+    app.run("hatch", json!({"handles":[boundary.hex()], "pattern":ordinary})).unwrap();
+    let drawing = app.session.doc().unwrap();
+    let hatch = |name: &str| {
+        drawing
+            .model
+            .iter()
+            .find_map(|e| match &e.kind {
+                EntityKind::Hatch(h) if h.pattern.eq_ignore_ascii_case(name) => Some(h),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let native = hatch(reserved);
+    assert_eq!(native.pattern_lines, cadcraft_doc::library::user_defined_lines(true));
+    assert_eq!(native.scale, 100.);
+    assert_eq!(hatch(ordinary).pattern_lines[0].delta.1, 7.);
+    cadcraft_engine::register_drawing_patterns(drawing);
+    assert!(!cadcraft_engine::pattern_choices_in(drawing).iter().any(|p| is_user_pattern(&p.name)));
+    assert!(!cadcraft_engine::pattern_choices().iter().any(|p| is_user_pattern(&p.name)));
+}

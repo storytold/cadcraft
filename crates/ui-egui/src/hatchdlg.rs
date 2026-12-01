@@ -117,7 +117,8 @@ impl Default for CustomPattern {
 impl CustomPattern {
     fn encode(&self) -> Option<(String, String)> {
         let name = self.name.trim().to_ascii_uppercase();
-        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') || cadcraft_doc::library::pattern(&name).is_some() {
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') || cadcraft_doc::library::is_reserved_pattern_name(&name)
+        {
             return None;
         }
         let mut text = format!("*{name}, Custom pattern\n");

@@ -9,7 +9,7 @@
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use cadcraft_doc::library::files::{UserPattern, parse_pat};
-use cadcraft_doc::library::{PatternLine, pattern, standard_patterns};
+use cadcraft_doc::library::{PatternLine, is_reserved_pattern_name, standard_patterns};
 use serde_json::{Value, json};
 
 use super::super::helpers::support_text;
@@ -38,7 +38,7 @@ pub(crate) fn user_pattern_name(name: &str) -> Option<String> {
 /// The line families a new hatch of pattern `name` carries: a user pattern's, else none (the
 /// library's patterns are drawn and saved from the library).
 pub(crate) fn lines_for(name: &str) -> Vec<PatternLine> {
-    if pattern(name).is_some() {
+    if is_reserved_pattern_name(name) {
         return Vec::new();
     }
     user_pattern(name).map(|p| p.lines).unwrap_or_default()
@@ -81,7 +81,7 @@ fn embedded(d: &cadcraft_doc::Drawing) -> impl Iterator<Item = &cadcraft_doc::Ha
 }
 
 pub(crate) fn drawing_lines(d: &cadcraft_doc::Drawing, name: &str) -> Option<Vec<PatternLine>> {
-    if pattern(name).is_some() {
+    if is_reserved_pattern_name(name) {
         return None;
     }
     embedded(d).find(|h| h.pattern.eq_ignore_ascii_case(name)).map(|h| h.pattern_lines.clone())
@@ -92,7 +92,7 @@ pub fn pattern_choices_in(d: &cadcraft_doc::Drawing) -> Vec<PatternChoice> {
     let mut choices = pattern_choices();
     let mut seen = std::collections::HashSet::new();
     for h in embedded(d) {
-        if !seen.insert(h.pattern.to_ascii_uppercase()) || pattern(&h.pattern).is_some() {
+        if !seen.insert(h.pattern.to_ascii_uppercase()) || is_reserved_pattern_name(&h.pattern) {
             continue;
         }
         if let Some(c) = choices.iter_mut().find(|c| c.name.eq_ignore_ascii_case(&h.pattern)) {
@@ -112,7 +112,7 @@ pub fn register_drawing_patterns(d: &cadcraft_doc::Drawing) {
         if user.len() >= MAX_USER_PATTERNS {
             break;
         }
-        if !h.pattern_lines.is_empty() && known.insert(h.pattern.to_ascii_uppercase()) && pattern(&h.pattern).is_none() {
+        if !h.pattern_lines.is_empty() && known.insert(h.pattern.to_ascii_uppercase()) && !is_reserved_pattern_name(&h.pattern) {
             user.push(UserPattern { name: h.pattern.clone(), description: String::new(), lines: h.pattern_lines.clone() });
         }
     }
@@ -126,7 +126,7 @@ pub(crate) fn load(text: &str) -> (Vec<String>, Vec<String>) {
     let mut added = Vec::new();
     let mut user = store();
     for p in parsed.items {
-        if pattern(&p.name).is_some() {
+        if is_reserved_pattern_name(&p.name) {
             warnings.push(format!("{} is a built-in pattern; the built-in definition is kept", p.name));
             continue;
         }

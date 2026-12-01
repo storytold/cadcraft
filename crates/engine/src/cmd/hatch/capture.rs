@@ -21,7 +21,7 @@ pub(super) fn run(s: &mut Session, p: &Value) -> Result<Value> {
     if name.is_empty()
         || name.len() > 31
         || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-        || cadcraft_doc::library::pattern(&name).is_some()
+        || cadcraft_doc::library::is_reserved_pattern_name(&name)
     {
         return Err(bad(COMMAND, "use a custom pattern name of 1 to 31 letters, digits or underscores"));
     }
