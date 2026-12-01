@@ -147,13 +147,14 @@ pub(super) fn layer_and_props(w: &mut W, c: &Common, base: Option<&Common>) {
 }
 
 /// The properties attribute `a` of block reference `e` is drawn with: its own, else its
-/// definition's, from the block's definitions by tag `defs`; an attribute defined on layer 0 is on
-/// the reference's layer. Also the definition's properties.
+/// definition's, from the block's definitions by tag `defs`; an attribute that takes layer 0 from
+/// its definition is on the reference's layer, one set on layer 0 itself stays there. Also the
+/// definition's properties.
 pub(super) fn attrib_common(e: &Entity, defs: &std::collections::BTreeMap<cadcraft_doc::TagKey<'_>, &Entity>, a: &Attrib) -> (Common, Common) {
     let def = defs.get(&cadcraft_doc::TagKey(&a.tag));
     let base = def.map(|de| de.common.clone()).unwrap_or_default();
     let mut c = a.props.over(&base);
-    if c.layer == "0" {
+    if a.props.layer.is_none() && c.layer == "0" {
         c.layer.clone_from(&e.common.layer);
     }
     (c, base)
@@ -245,8 +246,9 @@ fn computed_text_insert(d: &Drawing, t: &Text) -> Vec3 {
         oblique: t.oblique,
         h,
         v,
-        backwards: ts.backwards,
-        upside_down: ts.upside_down,
+        // The text's own flags, as it's drawn and as group 71 says.
+        backwards: t.backwards,
+        upside_down: t.upside_down,
     };
     let q = cadcraft_fonts::baseline_start(&cadcraft_fonts::TextFont::resolve(&ts.font), &t.value, &p);
     // Justification recalculates the baseline in XY; group 10 keeps its own elevation.
@@ -339,6 +341,11 @@ pub(super) fn text_tags(
         w.f(51, t.oblique.to_degrees());
     }
     w.s(7, &t.style);
+    // Text generation flags: 2 backwards, 4 upside down.
+    let generation = if t.backwards { 2 } else { 0 } | if t.upside_down { 4 } else { 0 };
+    if generation != 0 {
+        w.i(71, generation);
+    }
     let h = match t.halign {
         HAlign::Left => 0,
         HAlign::Center => 1,

@@ -40,6 +40,8 @@ fn sample() -> Drawing {
             style: "Standard".into(),
             halign: HAlign::Left,
             valign: VAlign::Baseline,
+            backwards: false,
+            upside_down: false,
         }),
     )
     .unwrap();
@@ -271,6 +273,8 @@ fn block_definition_properties_and_constant_attdefs_roundtrip() {
         style: "Standard".into(),
         halign: HAlign::Left,
         valign: VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
     };
     let attdef = |tag: &str, invisible: bool, constant: bool| Attrib {
         tag: tag.into(),
@@ -1022,6 +1026,47 @@ fn pdf_model_fitted_to_sheet() {
     assert!(pdf_read::clip_rect(&c2).is_some(), "clipped to the plot area: {c2}");
     // write() picks PDF by extension.
     assert!(write(&d, "x.pdf").unwrap().starts_with(b"%PDF"));
+}
+
+/// Paper sizes reach the PDF page: the bare B4/B5/B6 are the ISO sizes, the JIS ones are reachable
+/// by their explicit names, and the Japanese postcards/envelopes/四六判 plot at theirs.
+#[test]
+fn pdf_plot_jis_and_japanese_paper_sizes() {
+    let d = sample();
+    for (name, w, h) in [
+        ("B4", 708.66, 1000.63),
+        ("B4 (ISO)", 708.66, 1000.63),
+        ("B5", 498.90, 708.66),
+        ("B5-iso", 498.90, 708.66),
+        ("B6", 354.33, 498.90),
+        ("B6 (ISO)", 354.33, 498.90),
+        ("B4 (JIS)", 728.50, 1031.81),
+        ("JIS B4", 728.50, 1031.81),
+        ("B5 (JIS)", 515.91, 728.50),
+        ("b5-jis", 515.91, 728.50),
+        ("B6 (JIS)", 362.83, 515.91),
+        ("Japanese Postcard", 283.46, 419.53),
+        ("はがき", 283.46, 419.53),
+        ("Japanese Double Postcard", 419.53, 566.93),
+        ("往復はがき", 419.53, 566.93),
+        ("Japanese Envelope #3", 340.16, 666.14),
+        ("長形3号", 340.16, 666.14),
+        ("Japanese Envelope Kaku #2", 680.31, 941.10),
+        ("角形2号", 680.31, 941.10),
+        ("四六判", 360.00, 532.91),
+    ] {
+        let bytes = plot(&d, &Space::Model, &serde_json::json!({"paper": name, "landscape": false})).unwrap();
+        check_pdf(&bytes);
+        let (got_w, got_h) = media_box(&bytes);
+        assert!((got_w - w).abs() < 0.01 && (got_h - h).abs() < 0.01, "{name}: {got_w} x {got_h}, wanted {w} x {h}");
+    }
+    // The ambiguous bare postcard aliases are gone.
+    assert!(plot(&d, &Space::Model, &serde_json::json!({"paper": "Postcard"})).is_err());
+    assert!(plot(&d, &Space::Model, &serde_json::json!({"paper": "Double Postcard"})).is_err());
+    // Existing ISO values and the unknown-name error are unchanged.
+    let (w, h) = media_box(&plot(&d, &Space::Model, &serde_json::json!({"paper": "A3", "landscape": false})).unwrap());
+    assert!((w - 841.89).abs() < 0.01 && (h - 1190.55).abs() < 0.01, "A3: {w} x {h}");
+    assert!(plot(&d, &Space::Model, &serde_json::json!({"paper": "Z9"})).is_err());
 }
 
 #[test]
@@ -2475,6 +2520,8 @@ fn intl_text(value: &str) -> Text {
         style: "Standard".into(),
         halign: HAlign::Left,
         valign: VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
     }
 }
 
@@ -3285,6 +3332,8 @@ fn attdef_prompt_survives_dxf_roundtrip() {
         style: "Standard".into(),
         halign: HAlign::Left,
         valign: VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
     };
     let attdef = |prompt: &str| {
         EntityKind::AttDef(Attrib {
@@ -3752,6 +3801,31 @@ fn mirrored_hatch_extrusion_flips_boundary() {
     for (got, want) in [(b.min.x, -3.0), (b.min.y, 0.0), (b.max.x, -1.0), (b.max.y, 2.0)] {
         assert!((got - want).abs() < 1e-9, "extents {b:?}");
     }
+}
+
+/// Issue #3120: a mirrored HATCH's pattern lines mirror with its boundary. The file draws one
+/// line at 55° from (1, 0.5) with offset (-0.2, 0.3) in its OCS; under extrusion (0,0,-1) that
+/// is a line at 125° from (-1, 0.5) with offset (0.2, 0.3) in the world. Before, only the hatch
+/// angle was mirrored and the line stayed at 55° - 10° + 170° = 215° (35°), off its true slant.
+#[test]
+fn mirrored_hatch_mirrors_its_pattern_lines() {
+    let text = "0\nSECTION\n2\nENTITIES\n0\nHATCH\n8\n0\n10\n0\n20\n0\n30\n0\n210\n0\n220\n0\n230\n-1\n2\nMYPAT\n70\n0\n71\n0\n91\n1\n\
+                92\n2\n72\n0\n73\n1\n93\n4\n10\n1\n20\n0\n10\n3\n20\n0\n10\n3\n20\n2\n10\n1\n20\n2\n97\n0\n75\n0\n76\n1\n\
+                52\n10\n41\n2\n77\n0\n78\n1\n53\n55\n43\n1\n44\n0.5\n45\n-0.2\n46\n0.3\n79\n2\n49\n0.5\n49\n-0.25\n98\n0\n0\nENDSEC\n0\nEOF\n";
+    let d = read(text.as_bytes(), "h.dxf").unwrap();
+    let h = first(&d, |k| if let EntityKind::Hatch(h) = k { Some(h.clone()) } else { None });
+    assert!((h.angle.to_degrees() - 170.0).abs() < 1e-9, "hatch angle {}", h.angle.to_degrees());
+    let [l] = h.pattern_lines.as_slice() else { panic!("one pattern line: {:?}", h.pattern_lines) };
+    // The line in the world, the way the renderer and the writer place it.
+    let ang = l.angle.to_radians() + h.angle;
+    let base = h.origin + Vec2::new(l.origin.0, l.origin.1).rotate(h.angle) * h.scale;
+    let offset = Vec2::new(l.delta.0, l.delta.1).rotate(ang) * h.scale;
+    let dir = cadcraft_geom::norm_angle(ang).to_degrees();
+    assert!((dir - 125.0).abs() < 1e-9, "line direction {dir}");
+    assert!(base.near(Vec2::new(-1.0, 0.5), 1e-9), "base point {base:?}");
+    assert!(offset.near(Vec2::new(0.2, 0.3), 1e-9), "offset {offset:?}");
+    let dashes: Vec<f64> = l.dashes.iter().map(|d| d * h.scale).collect();
+    assert_eq!(dashes, vec![0.5, -0.25]);
 }
 
 /// Issue #1886: a HATCH in a tilted plane (a terrain face) is drawn as seen from above, not turned

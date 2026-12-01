@@ -69,8 +69,9 @@ and DWG. Without an explicit save version, `io::save_version` keeps an opened dr
 or invalid code defaults to 2018 (`crates/io/src/lib.rs`, `crates/dxf/src/version.rs`). DWG
 uses the version carried through its DXF read bridge, with the 2004 minimum described above.
 In the app's Save dialog, File ▸ Default Save Format (also Options ▸ Open and Save,
-`saveVersion`, default 2018) sets the version for untitled drawings; drawings with a file keep
-their own version, subject to supported-version mapping and the DWG minimum.
+`saveVersion`, default 2018) sets the version Save As and Export write, for opened drawings
+too; Save (QSAVE) of an opened file keeps its own version,
+subject to supported-version mapping and the DWG minimum.
 CLI, script and engine SAVEAS/QSAVE JSON saves do not read this UI preference; MCP honours it only when
 driving the app's Save dialog.
 SAVEAS `version` overrides this choice and remembers it for later saves. DXF output uses

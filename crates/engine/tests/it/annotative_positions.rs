@@ -57,6 +57,29 @@ fn a_grip_moves_text_at_the_current_scale_only() {
 }
 
 #[test]
+fn grip_scale_keeps_the_displayed_annotation_pivot_and_its_elevation() {
+    let (mut s, h) = two_scales();
+    let (z, other_z) = (7.0, 2.0);
+    s.doc_mut().unwrap().header.set_f64("ELEVATION", other_z);
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            let EntityKind::Text(t) = &mut e.kind else { panic!("expected text") };
+            t.insert.z = z;
+        })
+        .unwrap();
+    s.execute("grip.move", &json!({ "handle": h.hex(), "index": 0, "to": [5, 5] })).unwrap();
+    let pivot = s.grips_of(h).unwrap()[0];
+    assert!(near(pivot, Vec2::new(5.0, 5.0)));
+    let EntityKind::Text(before) = entity(&s, h).kind else { panic!("expected text") };
+    s.execute("grip.scale", &json!({ "handles": [h.hex()], "baseHandle": h.hex(), "index": 0, "factor": 2.0 })).unwrap();
+    let EntityKind::Text(after) = entity(&s, h).kind else { panic!("expected text") };
+    assert!(near(s.grips_of(h).unwrap()[0], pivot), "the displayed grip is stationary");
+    assert!((after.insert.z - z).abs() < 1e-9, "the selected grip's Z is stationary, not ELEVATION");
+    assert!((after.height - 2.0 * before.height).abs() < 1e-9, "the scale operation actually took effect");
+}
+
+#[test]
 fn undo_takes_a_move_at_one_scale_back() {
     let (mut s, h) = two_scales();
     s.execute("grip.move", &json!({ "handle": h.hex(), "index": 0, "to": [5, 5] })).unwrap();

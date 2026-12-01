@@ -22,8 +22,9 @@ pub(crate) fn entity(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     if ctx.d.is_hidden_object(e.handle) || b.opts.cancelled() {
         return;
     }
-    // Once the build holds all the points it may, nothing more is drawn (or computed).
-    if b.points_spent() {
+    // Once the build holds all the points or primitives it may, nothing more is drawn (or
+    // computed).
+    if b.spent() {
         b.list.truncated = true;
         return;
     }
@@ -59,6 +60,15 @@ fn shown_transparency(b: &mut Builder, ctx: &Ctx, e: &Entity, layer_transparency
     own
 }
 
+/// While a reference is edited in place (REFEDIT), everything outside the working set is faded by
+/// XFADECTL percent on screen: how much `e` fades (0 when it doesn't).
+fn refedit_fade(b: &Builder, ctx: &Ctx, e: &Entity) -> u8 {
+    match b.fade {
+        Some(f) if !b.plotting && !f.working.contains(&if ctx.depth == 0 { e.handle } else { ctx.top }) => f.percent,
+        _ => 0,
+    }
+}
+
 fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     // A top-level annotative object draws at the view's annotation scale: a viewport's scale for
     // model space seen through it, else the drawing's (CANNOSCALE in model space, 1:1 on paper).
@@ -82,6 +92,7 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     if !visible {
         return;
     }
+    let fade = fade.max(refedit_fade(b, ctx, e));
     let own = shown_transparency(b, ctx, e, layer_transparency, fade);
     // A plot style's linetype replaces the object's.
     let lt = match b.styles.and_then(|s| s.linetype(rgb, b.named)) {
@@ -275,7 +286,7 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
                     Prim::Point(p) => b.point(ctx, rgb, p),
                     Prim::Infinite { base, dir, ray } => b.infinite(ctx, rgb, base, dir, ray),
                     Prim::Fill(pts) => {
-                        let tris = fill::triangulate_evenodd(&[pts]);
+                        let tris = b.region_tris(&[pts]);
                         b.tris(ctx, rgb, &tris);
                     }
                 }
@@ -342,7 +353,8 @@ fn draw_wipeout(b: &mut Builder, ctx: &Ctx, w: &cadcraft_doc::Wipeout, rgb: Ink,
     // 0 = none, 1 = shown and plotted, 2 = shown but not plotted.
     if b.opts.fill {
         let n = b.list.prims.len();
-        b.tris(ctx, rgb, &fill::triangulate_evenodd(std::slice::from_ref(&w.boundary)));
+        let tris = b.region_tris(std::slice::from_ref(&w.boundary));
+        b.tris(ctx, rgb, &tris);
         if let Some(p) = b.list.prims.get_mut(n) {
             p.kind = Kind::Mask;
         }
