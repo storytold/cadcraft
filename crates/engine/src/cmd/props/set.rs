@@ -48,6 +48,7 @@ const SET_KEYS: &[&str] = &[
     "suffix",
     "altPrefix",
     "altSuffix",
+    "xdata",
     // An insert's or hatch's scale; a dimension's overall scale is `dimScale` (or DIMSCALE).
     "scale",
 ];
@@ -324,6 +325,32 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         .map(|n| d.text_style(n).map(|st| st.name.clone()).ok_or_else(|| bad("properties.set", format!("text style `{n}` not found"))))
         .transpose()?;
     let dim_vars = DimVars::new(d, p)?;
+    // xdata is checked before anything changes (`ensure_layer` below adds a layer the drawing
+    // keeps even when the command then fails): no object may end up with more xdata than a
+    // file holds for one.
+    let xd = p.get("xdata").filter(|v| !v.is_null()).map(super::xdata::xdata_from_json).transpose().map_err(|m| bad("properties.set", m))?;
+    if let Some(changes) = &xd {
+        for h in &hs {
+            let Some(e) = d.entity(*h) else { continue };
+            // A dimension's `ACAD` run is written from its overrides (textHeight, arrowSize…) and
+            // read back into them: raw groups under that name would be lost on save.
+            if let Some((app, _)) = changes.iter().find(|(app, _)| cadcraft_doc::is_model_xdata_app(app, &e.kind)) {
+                return Err(bad(
+                    "properties.set",
+                    format!(
+                        "{}: xdata application {app} of a {} is written from its own properties and can't be set as raw data",
+                        h.hex(),
+                        e.kind.dxf_name()
+                    ),
+                ));
+            }
+            let mut after = e.common.xdata.clone();
+            super::xdata::apply(&mut after, changes);
+            if after.len() > cadcraft_doc::MAX_XDATA_GROUPS {
+                return Err(bad("properties.set", format!("{}: xdata would exceed {} groups", h.hex(), cadcraft_doc::MAX_XDATA_GROUPS)));
+            }
+        }
+    }
     // A pattern must be one each hatch can take, as HATCHEDIT refuses others.
     if let Some(v) = str_param(p, "pattern").filter(|v| !v.trim().is_empty())
         && hs.iter().any(|h| matches!(d.entity(*h).map(|e| &e.kind), Some(EntityKind::Hatch(x)) if !crate::cmd::hatch::takes_pattern(x, v)))
@@ -372,6 +399,10 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                 EntityKind::Dimension(dm) => dimension(dm, &c, h, &mut used),
                 EntityKind::Hatch(ha) => hatch(ha, &c, &mut used),
                 _ => {}
+            }
+            if let Some(changes) = &xd {
+                super::xdata::apply(&mut e.common.xdata, changes);
+                used.insert("xdata");
             }
         })?;
     }
