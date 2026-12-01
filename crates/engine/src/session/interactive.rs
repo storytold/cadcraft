@@ -78,6 +78,11 @@ impl Session {
         self.command_origin
     }
 
+    /// Whether the live Shift key toggles TRIM/EXTEND for the input now arriving.
+    pub fn shift_toggles_mode(&self) -> bool {
+        self.shift_down && self.command_origin == Origin::Person && !self.in_script && !self.program_input
+    }
+
     /// Whether an AutoLISP routine is feeding the command line now: the `(command …)` call it makes,
     /// or the token it types into a command that is already running. A script's own lines are the
     /// program's input too ([`Session::start`] records [`Origin::Program`] for them), so this tells a
