@@ -1359,7 +1359,9 @@ mod tests {
 
     /// One real UI frame, with the OS reporting `system` as its appearance.
     fn frame(app: &mut CadApp, ctx: &egui::Context, system: Option<egui::Theme>) {
-        let raw = egui::RawInput { system_theme: system, ..Default::default() };
+        let mut raw = egui::RawInput { system_theme: system, ..Default::default() };
+        app.raw_input_hook(ctx, &mut raw);
+        app.before_input(ctx);
         let mut out = ctx.run_ui(raw, |ui| {
             app.logic(ui.ctx());
             app.ui(ui);
@@ -1388,6 +1390,7 @@ mod tests {
         let mut a = app();
         a.session.new_drawing(false);
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         frame(&mut a, &ctx, None);
         assert_eq!(a.fonts_names.map(|f| f.0), Some(theme::Scripts::NONE), "English interface, Latin names");
         let rename = |a: &mut CadApp, name: &str| {
