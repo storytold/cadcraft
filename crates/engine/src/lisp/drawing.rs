@@ -545,6 +545,73 @@ pub fn regapp(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     Ok(Flow::Value(Value::str(name.trim())))
 }
 
+/// `(textbox elist)`: the smallest box around a TEXT that `elist` describes (an `entget` list, or
+/// a partial one with at least the string, group 1), as its lower-left and upper-right corners
+/// relative to the insertion point, the text unrotated and left-justified. Groups the list
+/// leaves out take the current text style (TEXTSTYLE) and that style's height (TEXTSIZE when
+/// the style's is 0), width factor and obliquing. The text is shaped as it is drawn, so the box
+/// is that of the drawn glyphs (control codes such as `%%u` as drawn): its first corner is the
+/// insertion point unless letters reach below the baseline or lean left of it. A string that
+/// draws nothing (spaces) gives the line's advance by the text height. nil for a list that is
+/// not a TEXT.
+pub fn textbox(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    arity(&a, 1, 1)?;
+    let list = &a[0];
+    let nil = || Ok(Flow::Value(Value::Nil));
+    if !matches!(list, Value::Cons(_)) {
+        return nil();
+    }
+    let group = |code: i32| list.iter().find(|p| matches!(p.car(), Value::Int(c) if c == code)).map(|p| p.cdr());
+    if group(1).is_none() || group(0).is_some_and(|k| !matches!(&k, Value::Str(s) if s.eq_ignore_ascii_case("TEXT"))) {
+        return nil();
+    }
+    let Ok(d) = ctx.s.doc() else { return nil() };
+    let style = match group(7) {
+        Some(Value::Str(s)) => s.to_string(),
+        _ => d.header.str("TEXTSTYLE", "Standard"),
+    };
+    let ts = d.text_style(&style).cloned().unwrap_or_default();
+    let pair = |c: i32, v: Value| Value::cons(Value::Int(c), v);
+    let mut items = vec![pair(0, Value::str("TEXT"))];
+    if group(7).is_none() {
+        items.push(pair(7, Value::str(&style)));
+    }
+    if group(40).is_none() {
+        let h = if ts.height.is_finite() && ts.height > 0.0 { ts.height } else { d.header.f64("TEXTSIZE", 0.2) };
+        items.push(pair(40, Value::Real(h)));
+    }
+    if group(41).is_none() {
+        items.push(pair(41, Value::Real(ts.width_factor)));
+    }
+    if group(51).is_none() {
+        items.push(pair(51, Value::Real(ts.oblique)));
+    }
+    items.extend(list.iter().filter(|p| !matches!(p.car(), Value::Int(0))));
+    let Ok((_, _, cadcraft_doc::EntityKind::Text(t), _)) = entity_from_list(ctx, &Value::list(items)) else { return nil() };
+    let t = cadcraft_doc::Text {
+        insert: Default::default(),
+        align_pt: None,
+        rotation: 0.0,
+        halign: cadcraft_doc::HAlign::Left,
+        valign: cadcraft_doc::VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
+        ..t
+    };
+    let Ok(d) = ctx.s.doc() else { return nil() };
+    // The line's box runs from the font's descent to the text height over the advance; the
+    // drawn points give the smallest box. With nothing drawn, the advance from the baseline up.
+    let (sh, line) = cadcraft_render::place_text_entity(d, &t, &t.value);
+    let mut b = cadcraft_geom::Bounds2::from_points(sh.strokes.iter().flatten().chain(sh.glyphs.iter().flatten().flatten()).copied());
+    if b.is_empty() {
+        b = cadcraft_geom::Bounds2::from_points([cadcraft_geom::Vec2::new(0.0, 0.0), line.max]);
+    }
+    if b.is_empty() || ![b.min.x, b.min.y, b.max.x, b.max.y].iter().all(|v| v.is_finite()) {
+        return nil();
+    }
+    Ok(Flow::Value(Value::list([Value::point(&[b.min.x, b.min.y, 0.0]), Value::point(&[b.max.x, b.max.y, 0.0])])))
+}
+
 /// The upper-case names of every application registered in the drawing or carrying xdata on an object.
 fn xdata_app_names(d: &cadcraft_doc::Drawing) -> std::collections::BTreeSet<String> {
     std::iter::once(&d.model)

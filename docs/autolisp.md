@@ -93,7 +93,7 @@ reached", malformed source is a reader error, and every built-in checks its argu
   selecting; filters with wildcards and `-4` operators) `ssadd ssdel sslength ssname ssmemb
   sssetfirst ssgetfirst`; `tblsearch tblnext` (LAYER, LTYPE, STYLE, BLOCK, DIMSTYLE, APPID);
   `namedobjdict dictsearch dictnext tblobjname`, with `entget` and `handent` of the non-graphic
-  objects they reach (table records, dictionaries, layouts and their plot settings)
+  objects they reach (table records, dictionaries, layouts and their plot settings); `textbox`
 - **Input:** `initget getpoint getcorner getdist getangle getorient getreal getint getstring
   getkword entsel nentsel`
 - **Units:** `rtos angtos distof angtof`
@@ -120,6 +120,13 @@ in a file (`entmod` and `entmake` answer nil to a bad `-3`). `(regapp "APP")` re
 when it is new and nil when the drawing already has that application's xdata (or `regapp`
 registered it); saving writes an APPID record for every application with xdata anyway, and
 `tblsearch "APPID"` lists them.
+
+`(textbox elist)` gives the smallest box around a TEXT described by an entity list (from `entget`,
+or partial with at least group 1): its lower-left and upper-right corners relative to the
+insertion point, unrotated and measured as left-justified, around the text as it is drawn
+(control codes such as `%%u` included). Groups left out take the current text style and its
+height (TEXTSIZE when the style's is 0), width factor and obliquing; a list that is not a TEXT
+gives nil.
 
 Block definitions can be read: `(tblsearch "BLOCK" name)` gives the block's first entity in group
 -2, `entnext` goes from one entity of a definition to the next (nil after the last) and `entget`
