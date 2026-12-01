@@ -2201,6 +2201,8 @@ fn drawing_with_attributes(attribs: usize) -> (Session, Handle) {
         style: "Standard".into(),
         halign: cadcraft_doc::HAlign::Left,
         valign: cadcraft_doc::VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
     };
     let mut d = cadcraft_doc::Drawing::new_metric();
     let list = (0..attribs)

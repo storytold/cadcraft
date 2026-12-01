@@ -5491,6 +5491,8 @@ fn insert_with_attribs() -> (Drawing, Handle) {
         style: "Standard".into(),
         halign: HAlign::Left,
         valign: VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
     };
     let attrib = |tag: &str, value: &str| Attrib {
         tag: tag.into(),
@@ -5593,6 +5595,8 @@ fn plain_attrib(tag: &str) -> Attrib {
             style: "Standard".into(),
             halign: HAlign::Left,
             valign: VAlign::Baseline,
+            backwards: false,
+            upside_down: false,
         },
         invisible: false,
         constant: false,
