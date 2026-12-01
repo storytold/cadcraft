@@ -23,6 +23,9 @@ mod dxf_xref;
 pub mod pdf;
 pub mod pdf_read;
 pub mod plotter;
+/// The system's printers asked about at once, so one that doesn't answer holds up no other.
+#[cfg(not(target_arch = "wasm32"))]
+mod printer_queries;
 /// Raster image files (PNG, JPEG, BMP, TIFF) decoded to pixels.
 pub mod raster;
 /// Open → save → reopen comparison and the real-file corpus harness (gaps FF1, FF5).

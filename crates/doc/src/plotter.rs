@@ -158,6 +158,13 @@ fn key(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace() && *c != '_' && *c != '-').collect::<String>().to_ascii_lowercase()
 }
 
+/// What tells a paper's name apart from the other papers of a device once it is sanitized
+/// ([`PlotterConfig::sanitized`], [`PlotterConfig::paper`]): two names with the same key are one
+/// paper, and the second is dropped. Empty for a name no lookup finds.
+pub fn paper_name_key(name: &str) -> String {
+    key(&clean_name(name))
+}
+
 impl PlotterConfig {
     /// The configuration with hostile values fixed: a clean name and description, resolution
     /// 50..=2400 dpi, at most [`MAX_DEVICE_PAPERS`] sanitized papers with unique names, and a

@@ -83,16 +83,18 @@ fn represents_its_size(listable: &[&WinPaper], p: &WinPaper) -> bool {
 }
 
 /// The papers that can be listed, in the driver's order: named, with a length, and the first
-/// of each name. A representative is chosen among these only, so a paper left out for its
-/// repeated name never stands for (and hides) a paper of another name.
+/// of each name as the device tells names apart ([`cadcraft_doc::paper_name_key`]: `Label X` and
+/// `Label-X` are one name). A representative is chosen among these only, so a paper the device
+/// would drop for its repeated name never stands for (and hides) a paper of another name.
 fn listable(papers: &[WinPaper]) -> Vec<&WinPaper> {
-    let mut out: Vec<&WinPaper> = Vec::new();
+    let mut out: Vec<(String, &WinPaper)> = Vec::new();
     for p in papers {
-        if p.width != 0 && p.height != 0 && !p.name.is_empty() && !out.iter().any(|o| o.name.eq_ignore_ascii_case(&p.name)) {
-            out.push(p);
+        let key = cadcraft_doc::paper_name_key(&p.name);
+        if p.width != 0 && p.height != 0 && !key.is_empty() && !out.iter().any(|(k, _)| *k == key) {
+            out.push((key, p));
         }
     }
-    out
+    out.into_iter().map(|(_, p)| p).collect()
 }
 
 /// The device a printer becomes: a system printer (PDF in, printed by craft-print) with its
@@ -152,15 +154,19 @@ mod system {
     use super::{MAX_COPIES, MAX_PAPERS, MAX_PRINTERS, PlotterConfig, WinPaper, margins_from_imageable, printer_config};
     use winprint::printer::PrinterDevice;
     use winprint::ticket::document::{PrintTicketDocument, reader::ParsableXmlDocument as _};
-    use winprint::ticket::{FeatureOptionPack as _, PageImageableSize, PageMediaSize, PrintCapabilities, PrintTicketBuilder};
+    use winprint::ticket::{FeatureOptionPack as _, PageImageableSize, PageMediaSize, PrintCapabilities, PrintTicket, PrintTicketBuilder};
 
     /// Papers whose printable area is asked for (one driver call each); later ones keep
     /// conservative margins (see `printer_config`).
     const MAX_MARGIN_QUERIES: usize = 64;
 
-    /// The option name of the paper in the driver's default ticket (`ISOA4`).
+    /// The option name of the paper in the queue's default ticket (`ISOA4`). The builder starts
+    /// from an empty ticket; merging an empty one into it has the print ticket provider fill in
+    /// every setting from the queue's defaults, the paper among them.
     fn default_paper_key(device: &PrinterDevice) -> Option<String> {
-        let ticket = PrintTicketBuilder::new(device).ok()?.build().ok()?;
+        let mut builder = PrintTicketBuilder::new(device).ok()?;
+        builder.merge(PrintTicket::default()).ok()?;
+        let ticket = builder.build().ok()?;
         let document = PrintTicketDocument::parse_from_bytes(ticket.get_xml()).ok()?;
         let feature = document.features.iter().find(|f| f.name.local_name == "PageMediaSize")?;
         Some(feature.options.first()?.name.as_ref()?.local_name.clone())
@@ -220,22 +226,20 @@ mod system {
         (!c.name.is_empty() && !c.papers.is_empty()).then_some(c)
     }
 
+    /// Printers whose drivers are being asked for their papers.
+    static ASKING: crate::printer_queries::Asking = std::sync::Mutex::new(Vec::new());
+    /// How long the drivers' answers are waited for: a printer whose driver answers later (or
+    /// never) is left out of this listing, and the engine's own wait for it is not run out.
+    const PRINTERS_TIME: std::time::Duration = std::time::Duration::from_secs(8);
+
     /// The spooler's printers as devices (none when there is no spooler), each asked on a thread
-    /// of its own. A printer whose driver gives no papers is left out.
+    /// of its own. A printer whose driver gives no papers, or doesn't answer in time, is left out;
+    /// one whose driver is still blocked from an earlier listing is not asked again.
     pub fn printers() -> Vec<PlotterConfig> {
         let default = winsafe::GetDefaultPrinter().ok().filter(|n| !n.is_empty());
         let Ok(devices) = PrinterDevice::all() else { return Vec::new() };
-        let default = default.as_deref();
-        std::thread::scope(|s| {
-            let workers: Vec<_> = devices
-                .iter()
-                .take(MAX_PRINTERS)
-                .filter_map(|d| {
-                    std::thread::Builder::new().name("printer".into()).spawn_scoped(s, move || printer(d, default == Some(d.name()))).ok()
-                })
-                .collect();
-            workers.into_iter().filter_map(|w| w.join().ok().flatten()).collect()
-        })
+        let items: Vec<(String, PrinterDevice)> = devices.into_iter().take(MAX_PRINTERS).map(|d| (d.name().to_string(), d)).collect();
+        crate::printer_queries::ask_each(&ASKING, items, PRINTERS_TIME, move |d: PrinterDevice| printer(&d, default.as_deref() == Some(d.name())))
     }
 
     /// Print `pdf` on `printer`. The paper is the PDF's own sheet size: craft-print chooses the
@@ -395,5 +399,16 @@ mod unknown_margin_regressions {
         assert_eq!(listed, [("Label", 210.0), ("Other", 215.1)]);
         // Other keeps margins every option of its size prints, the left-out Label's included.
         assert_eq!(config.papers[1].margins, [9.0; 4]);
+    }
+
+    /// Names the device tells apart the same way are one name before a representative is chosen:
+    /// `Label X` at 210 mm and `Label-X` at 215 mm leave `Other` at 215.1 mm listed (#2171 review).
+    #[test]
+    fn a_name_the_device_merges_does_not_hide_another_size() {
+        let p = |name: &str, width, m: f64| WinPaper { key: name.into(), name: name.into(), width, height: 297_000, margins: Some([m; 4]) };
+        let papers = [p("Label X", 210_000, 1.0), p("Label-X", 215_000, 9.0), p("Other", 215_100, 2.0)];
+        let config = printer_config("P", false, &papers, None);
+        let listed: Vec<(&str, f64)> = config.papers.iter().map(|d| (d.name.as_str(), d.width)).collect();
+        assert_eq!(listed, [("Label X", 210.0), ("Other", 215.1)]);
     }
 }

@@ -645,7 +645,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
         .map(|text| {
             let text = crate::stamp::fill(text, &sheet_name(space), &page.paper, &crate::stamp::scale_label(map.s));
             let to_world = |p: Vec2| (p - map.to) / map.s + map.from;
-            crate::stamp::display_list(d, &text, sheet.printable.min, unit_mm, to_world, 1.0 / map.s, &ropts)
+            crate::stamp::display_list(&text, sheet.printable.min, unit_mm, to_world, 1.0 / map.s, &ropts)
         })
         .unwrap_or_default();
     let media = sheet.size * k;

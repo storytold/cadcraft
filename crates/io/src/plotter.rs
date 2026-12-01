@@ -173,7 +173,7 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     if let Some(text) = &o.stamp {
         let text = crate::stamp::fill(text, space.tab_name(), &page.paper, &crate::stamp::scale_label(s));
         let to_world = |p: Vec2| (p - to) / s + from;
-        let stamp = crate::stamp::display_list(d, &text, sheet.printable.min, sheet.unit_mm, to_world, 1.0 / s, &ropts);
+        let stamp = crate::stamp::display_list(&text, sheet.printable.min, sheet.unit_mm, to_world, 1.0 / s, &ropts);
         // Only the stamp is cut to the printable area: marks the sheet already has in its
         // margins (a layout not placed keeps them, as in PDF) stay.
         let (x0, y1) = view.to_screen(to_world(sheet.printable.min));

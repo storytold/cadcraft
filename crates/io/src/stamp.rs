@@ -12,16 +12,20 @@ use serde_json::Value;
 pub const STAMP_HEIGHT_MM: f64 = 2.0;
 /// Gap between the printable area's corner and the stamp (mm).
 const STAMP_GAP_MM: f64 = 1.0;
-/// Most characters of a stamp.
+/// Most characters of a stamp, as it is drawn.
 pub const MAX_STAMP: usize = 300;
+/// Most characters of the `stamp` option read: the command fills in names before the plotter
+/// does, writing each `{` in them as `{{`, so the text read can be longer than what is drawn.
+/// [`fill`] limits the drawn text to [`MAX_STAMP`].
+const MAX_STAMP_INPUT: usize = 16 * MAX_STAMP;
 /// A text style no drawing is expected to have, so the stamp is always in CADCraft's own
 /// stroke font (a missing style plots with the default one).
 const STAMP_STYLE: &str = "CADCraft plot stamp";
 
-/// The `stamp` option's text: printable characters, at most [`MAX_STAMP`]; `None` without
-/// one (or an empty one).
+/// The `stamp` option's text: printable characters, at most [`MAX_STAMP_INPUT`] (the drawn
+/// text is limited once [`fill`] has decoded it); `None` without one (or an empty one).
 pub fn stamp_text(opts: &Value) -> Option<String> {
-    let t: String = opts.get("stamp")?.as_str()?.chars().filter(|c| !c.is_control()).take(MAX_STAMP).collect();
+    let t: String = opts.get("stamp")?.as_str()?.chars().filter(|c| !c.is_control()).take(MAX_STAMP_INPUT).collect();
     let t = t.trim();
     (!t.is_empty()).then(|| t.to_string())
 }
@@ -46,9 +50,10 @@ pub fn fill(text: &str, layout: &str, paper: &str, scale: &str) -> String {
 
 /// What the stamp draws on a sheet whose printable area starts at `corner` (paper units, `unit_mm`
 /// millimetres each): `to_world` maps a paper point to the coordinates the sheet is built in, where
-/// one paper unit is `world_per_paper` units.
+/// one paper unit is `world_per_paper` units. The stamp is not a part of the drawing: it is built
+/// against an empty drawing, so no layer, style or setting of the plotted one (layer 0 turned off
+/// or frozen) hides or changes it.
 pub fn display_list(
-    d: &Drawing,
     text: &str,
     corner: Vec2,
     unit_mm: f64,
@@ -78,7 +83,7 @@ pub fn display_list(
         upside_down: false,
     };
     let e = Entity { handle: Handle(0), common: Common { color: Color::Index(7), ..Common::default() }, kind: EntityKind::Text(t) };
-    cadcraft_render::build_entities(d, [&e], opts)
+    cadcraft_render::build_entities(&Drawing::default(), [&e], opts)
 }
 
 #[cfg(test)]
@@ -92,7 +97,8 @@ mod tests {
         assert_eq!(stamp_text(&json!({ "stamp": "  Plan\u{7}.dwg  " })).as_deref(), Some("Plan.dwg"));
         assert_eq!(stamp_text(&json!({ "stamp": "   " })), None);
         assert_eq!(stamp_text(&json!({ "stamp": true })), None);
-        assert_eq!(stamp_text(&json!({ "stamp": "x".repeat(1000) })).map(|s| s.len()), Some(MAX_STAMP));
+        // Capped as drawn: the limit applies once the plotter has filled the text in.
+        assert_eq!(stamp_text(&json!({ "stamp": "x".repeat(1000) })).map(|s| fill(&s, "", "", "").len()), Some(MAX_STAMP));
         assert_eq!(scale_label(0.01), "1:100");
         assert_eq!(scale_label(2.0), "2:1");
         assert_eq!(scale_label(1.0), "1:1");
@@ -106,15 +112,14 @@ mod tests {
     /// The stamp is drawn just inside the printable area's lower-left corner, about 2 mm high.
     #[test]
     fn the_stamp_draws_text_at_the_corner() {
-        let d = Drawing::default();
         let opts = cadcraft_render::Options { text: true, fill: true, ..cadcraft_render::Options::default() };
-        let list = display_list(&d, "Plan.dwg", Vec2::new(10.0, 20.0), 1.0, |p| p, 1.0, &opts);
+        let list = display_list("Plan.dwg", Vec2::new(10.0, 20.0), 1.0, |p| p, 1.0, &opts);
         assert!(!list.prims.is_empty(), "the stamp's characters are drawn");
         // Just inside the printable area's lower-left corner, about 2 mm high.
         assert!(list.bounds.min.x >= 10.0 && list.bounds.min.y >= 20.0, "{:?}", list.bounds);
         assert!(list.bounds.max.y < 20.0 + STAMP_GAP_MM + STAMP_HEIGHT_MM * 1.5, "{:?}", list.bounds);
         // A mapping that goes nowhere draws nothing rather than failing.
-        assert!(display_list(&d, "x", Vec2::ZERO, 1.0, |_| Vec2::new(f64::NAN, 0.0), 1.0, &opts).prims.is_empty());
+        assert!(display_list("x", Vec2::ZERO, 1.0, |_| Vec2::new(f64::NAN, 0.0), 1.0, &opts).prims.is_empty());
     }
 
     /// PDF and PNG plots draw the stamp; without one they are as before.
@@ -155,5 +160,40 @@ mod window_stamp_regressions {
         opts["stamp"] = json!("Checked");
         let stamped = crate::plotter::plot(&d, &Space::Model, &opts).unwrap();
         assert_ne!(plain, stamped, "the stamp remains visible outside the narrow drawing window");
+    }
+}
+
+#[cfg(test)]
+mod stamp_review_regressions {
+    use super::*;
+    use cadcraft_doc::Space;
+    use serde_json::json;
+
+    /// The drawn-text limit applies after `{{` is decoded: a name of 200 braces filled in by the
+    /// command (as 400 characters) is drawn whole (#2171 review).
+    #[test]
+    fn the_limit_counts_the_decoded_text() {
+        let encoded = "{{".repeat(200);
+        let text = stamp_text(&json!({ "stamp": encoded })).unwrap_or_default();
+        assert_eq!(fill(&text, "Model", "A4", "1:1"), "{".repeat(200));
+        // Still bounded: a hostile text is cut before it is drawn.
+        let long = fill(&stamp_text(&json!({ "stamp": "x".repeat(100_000) })).unwrap_or_default(), "", "", "");
+        assert_eq!(long.chars().count(), MAX_STAMP);
+    }
+
+    /// Layer 0 off or frozen in the drawing hides none of the stamp (#2171 review).
+    #[test]
+    fn layer_0_off_or_frozen_keeps_the_stamp() {
+        let opts = json!({ "output": "png", "resolution": 100, "paper": "A4", "landscape": false });
+        for hide in [|l: &mut cadcraft_doc::Layer| l.on = false, |l: &mut cadcraft_doc::Layer| l.frozen = true] {
+            let mut d = Drawing::new_metric();
+            if let Some(l) = d.layer_mut("0") {
+                hide(l);
+            }
+            let plain = crate::plotter::plot(&d, &Space::Model, &opts).unwrap();
+            let mut with = opts.clone();
+            with["stamp"] = json!("Checked");
+            assert_ne!(crate::plotter::plot(&d, &Space::Model, &with).unwrap(), plain, "the stamp is drawn");
+        }
     }
 }

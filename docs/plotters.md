@@ -39,11 +39,15 @@ The computer's printers come next, listed in the background (a dialog never wait
 - macOS and Linux: the CUPS destinations (`lpstat -e`), each with its PPD's papers and printable
   areas. A queue without a PPD file the user can read (a driverless IPP printer, or a PPD only
   root can read) takes its papers from `lpoptions -p NAME -l`, with the 4.23 mm margins IPP
-  printers commonly report. `lpstat -d` names the default printer. A plot is the PDF the PDF
+  printers commonly report. With a remote CUPS server (`CUPS_SERVER`, `client.conf`; `lpstat -H`
+  names it) every queue's papers come from `lpoptions`, which asks that server, never from the
+  local PPD files. Queues are asked at once; one that hasn't answered in 6 s is left out of that
+  listing. `lpstat -d` names the default printer. A plot is the PDF the PDF
   plotter writes for the paper, sent unscaled with `lp` (`PageSize` for a PPD paper, `media`
   otherwise). CUPS commands run in the C locale.
 - Windows: the spooler's printers with their drivers' papers and printable areas, printed
-  through craft-print at the plot's exact size.
+  through craft-print at the plot's exact size. Printers are asked at once; one whose driver
+  hasn't answered in 8 s is left out of that listing and not asked again until it answers.
 
 The default printer says "(default)" in the device lists (the Plot and Page Setup dialogs and
 typed `-PLOTTERMANAGER ?`); `plottermanager` `list` and `get` report it as `default: true`. `plottermanager {action: "refresh"}`

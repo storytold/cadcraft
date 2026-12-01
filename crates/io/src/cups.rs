@@ -256,6 +256,24 @@ pub fn printer_config(name: &str, ppd: &Ppd) -> PlotterConfig {
     config
 }
 
+/// Whether `lpstat -H` (the scheduler `lp` and `lpstat` talk to, in the C locale) names this
+/// computer's own CUPS: a local socket, or `localhost`. Only then are the PPD files in
+/// `/etc/cups/ppd` the destinations' own; a remote server (`CUPS_SERVER`, `client.conf`) is
+/// asked for its destinations' papers instead.
+pub fn local_scheduler(text: &str) -> bool {
+    let Some(server) = text.lines().map(str::trim).find(|l| !l.is_empty()) else { return false };
+    if server.starts_with('/') {
+        return true;
+    }
+    // `host:port`, `[v6]:port` or `host`.
+    let host = match server.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or(""),
+        None => server.rsplit_once(':').map_or(server, |(h, port)| if port.chars().all(|c| c.is_ascii_digit()) { h } else { server }),
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host == "localhost" || host == "::1" || host.starts_with("127.") || host.ends_with(".localhost")
+}
+
 /// `lpstat -e`: one destination per line.
 pub fn parse_destinations(text: &str) -> Vec<String> {
     let mut v: Vec<String> = text.lines().map(str::trim).filter(|n| valid_name(n)).map(String::from).collect();
@@ -319,8 +337,8 @@ pub fn lp_args(printer: &str, paper: Option<&str>, copies: u32, title: &str) -> 
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 mod system {
     use super::{
-        MAX_PPD, PlotterConfig, Ppd, lp_args, parse_default_destination, parse_destinations, parse_lpoptions, parse_ppd, parse_request_id,
-        printer_config, valid_name,
+        MAX_PPD, PlotterConfig, Ppd, local_scheduler, lp_args, parse_default_destination, parse_destinations, parse_lpoptions, parse_ppd,
+        parse_request_id, printer_config, valid_name,
     };
     use std::io::Write;
     use std::process::{Command, Stdio};
@@ -400,30 +418,43 @@ mod system {
         }
     }
 
-    /// The papers of destination `name`: its PPD's, else (no PPD file the user can read) the
-    /// ones `lpoptions` lists. The flag says which.
-    fn papers(name: &str) -> Option<(Ppd, bool)> {
-        if let Some(p) = ppd(name).filter(|p| !p.papers.is_empty()) {
+    /// Whether the scheduler `lp` sends jobs to is this computer's own ([`local_scheduler`]); not
+    /// knowing counts as not.
+    fn local() -> bool {
+        cups_output("lpstat", &["-H"]).is_some_and(|t| local_scheduler(&t))
+    }
+
+    /// The papers of destination `name`: its PPD's when the scheduler is this computer's own
+    /// (`local`), else (a remote server, or no PPD file the user can read) the ones `lpoptions`
+    /// lists, which come from the server that takes the job. The flag says which.
+    fn papers(name: &str, local: bool) -> Option<(Ppd, bool)> {
+        if let Some(p) = local.then(|| ppd(name)).flatten().filter(|p| !p.papers.is_empty()) {
             return Some((p, true));
         }
         let p = parse_lpoptions(&cups_output("lpoptions", &["-p", name, "-l"])?);
         (!p.papers.is_empty()).then_some((p, false))
     }
 
+    /// Destinations asked about their papers at once, so slow ones don't hold up the others.
+    static ASKING: crate::printer_queries::Asking = std::sync::Mutex::new(Vec::new());
+    /// How long the destinations' papers are waited for: a destination that answers later is
+    /// left out of this listing, and the engine's own wait for the listing is not run out.
+    const PAPERS_TIME: std::time::Duration = std::time::Duration::from_secs(6);
+
     /// The CUPS destinations as devices (none when CUPS is missing), the system's default
-    /// printer marked. A destination whose papers can't be read is left out.
+    /// printer marked. A destination whose papers can't be read, or are not read in time, is
+    /// left out.
     pub fn printers() -> Vec<PlotterConfig> {
         let Some(out) = cups_output("lpstat", &["-e"]) else { return Vec::new() };
         let default = cups_output("lpstat", &["-d"]).and_then(|t| parse_default_destination(&t));
-        parse_destinations(&out)
-            .into_iter()
-            .filter_map(|n| {
-                let (p, _) = papers(&n)?;
-                let mut c = printer_config(&n, &p);
-                c.system_default = default.as_deref() == Some(n.as_str());
-                Some(c)
-            })
-            .collect()
+        let local = local();
+        let names: Vec<(String, String)> = parse_destinations(&out).into_iter().map(|n| (n.clone(), n)).collect();
+        crate::printer_queries::ask_each(&ASKING, names, PAPERS_TIME, move |n: String| {
+            let (p, _) = papers(&n, local)?;
+            let mut c = printer_config(&n, &p);
+            c.system_default = default.as_deref() == Some(n.as_str());
+            Some(c)
+        })
     }
 
     /// Send `pdf` to `printer` on the paper called `paper` (a name [`printers`] gave).
@@ -432,7 +463,7 @@ mod system {
         if !valid_name(printer) {
             return Err(format!("`{printer}` is not a printer name"));
         }
-        let option = super::required_paper(papers(printer), paper, size_mm)?;
+        let option = super::required_paper(papers(printer, local()), paper, size_mm)?;
         let mut child = Command::new("lp")
             .args(lp_args(printer, Some(&option), copies, title))
             .env("LC_ALL", "C")
@@ -476,7 +507,11 @@ mod system {
                 }
                 Ok(None) if start.elapsed() > LP_TIMEOUT => {
                     stop(&mut child);
-                    return Err(format!("lp did not answer within {} s", LP_TIMEOUT.as_secs()));
+                    // Stopping `lp` cancels nothing CUPS already took: the job may be queued.
+                    return Err(format!(
+                        "lp did not answer within {} s; the job may already be queued: check the printer's queue (lpstat -o {printer}) before plotting again",
+                        LP_TIMEOUT.as_secs()
+                    ));
                 }
                 Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
             }
@@ -617,6 +652,18 @@ mod tests {
         assert_eq!(parse_lpoptions("media/Media: *na_legal_8.5x14in\n").papers.len(), 1);
         assert!(parse_lpoptions("Duplex/2-Sided Printing: *None\n").papers.is_empty());
         assert!(parse_lpoptions("PageSize/Media Size: iso_a4_0x0mm iso_a4_NaNxNaNmm w-1h5\n").papers.is_empty());
+    }
+
+    /// Only this computer's own scheduler has its destinations' PPD files in `/etc/cups/ppd`
+    /// (#2171 review).
+    #[test]
+    fn the_scheduler_lpstat_names() {
+        for local in ["/run/cups/cups.sock\n", "localhost:631\n", "127.0.0.1:631", "[::1]:631", "localhost"] {
+            assert!(local_scheduler(local), "{local}");
+        }
+        for remote in ["print.example.org:631\n", "10.0.0.5", "[fe80::1]:631", "", "localhost.example.org:631"] {
+            assert!(!local_scheduler(remote), "{remote}");
+        }
     }
 
     /// The default printer is read from `lpstat -d`; none, or a bad name, gives none.
