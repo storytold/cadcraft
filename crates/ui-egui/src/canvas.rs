@@ -1207,6 +1207,27 @@ fn press_at(app: &mut CadApp, xf: &Xf, ctx: &egui::Context, pos: Pos2, mods: egu
     !had_window && app.session.pending_window.is_some()
 }
 
+/// The selection rectangle to draw from its first corner to the cursor at `c`: that corner, and
+/// whether it is a crossing area. An implied window (a click on empty space) crosses when the
+/// cursor went leftwards on screen. A `W` or `C` typed at "Select objects" is a window or a
+/// crossing whichever way the cursor goes, and `BOX` crosses when the cursor is left of the first
+/// corner, as [`cadcraft_engine::select::SelectMode::select_in`] selects. `None` while no
+/// rectangle has its first corner.
+fn selection_band(session: &cadcraft_engine::Session, c: Vec2) -> Option<(Vec2, bool)> {
+    use cadcraft_engine::select::SelectKind;
+    if let Some(pw) = session.pending_window {
+        return Some((pw.corner, session.window_is_crossing(pw.corner, c)));
+    }
+    let mode = session.select_mode.as_ref()?;
+    let corner = mode.pts.first().copied()?;
+    match mode.kind {
+        SelectKind::Window => Some((corner, false)),
+        SelectKind::Crossing => Some((corner, true)),
+        SelectKind::Box => Some((corner, c.x < corner.x)),
+        SelectKind::Fence | SelectKind::WPolygon | SelectKind::CPolygon | SelectKind::Group => None,
+    }
+}
+
 fn paint_canvas(frame: CanvasPaint<'_>) {
     let CanvasPaint {
         app,
@@ -1344,11 +1365,12 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
             draw_list(painter, &xf, &list, bg, false);
         }
     }
-    // Pending selection window.
-    if let (Some(pw), Some(c)) = (app.session.pending_window, raw_world) {
+    // Pending selection window: an implied one, or a typed W, C or BOX after its first corner.
+    if let Some(c) = raw_world
+        && let Some((corner, crossing)) = selection_band(&app.session, c)
+    {
         // The world box it selects (turned in a twisted view).
-        let corners = [pw.corner, Vec2::new(c.x, pw.corner.y), c, Vec2::new(pw.corner.x, c.y)].map(|q| xf.to_screen(q));
-        let crossing = app.session.window_is_crossing(pw.corner, c);
+        let corners = [corner, Vec2::new(c.x, corner.y), c, Vec2::new(corner.x, c.y)].map(|q| xf.to_screen(q));
         if let Some(fill) = selection_area_fill(&app.session.settings, crossing) {
             painter.add(Shape::convex_polygon(corners.to_vec(), fill, Stroke::NONE));
         }
