@@ -185,6 +185,7 @@ fn read_budgeted(bytes: &[u8], mut table_cells_left: usize, curve_points: usize,
         return Err(IoError::Format("no sections found".into()));
     }
     let mut d = Drawing::new_imperial();
+    let first_seed = d.handseed;
     d.layouts.clear();
     // A file without $INSUNITS declares no units (#1209); only new drawings take the template's.
     d.header.set_i64("INSUNITS", 0);
@@ -294,6 +295,15 @@ fn read_budgeted(bytes: &[u8], mut table_cells_left: usize, curve_points: usize,
     objs.apply(&mut d, &rx);
     crate::dxf_image::resolve(&secs, &mut d, &rx.image_defs);
     crate::dxf_mline::resolve(&secs, &mut d);
+    // Such a file numbers records that are not kept as objects above its seed too (the entities of
+    // table and arrowhead blocks, ATTRIB, VERTEX and SEQEND) and makes them again on save. Their
+    // handles were reserved above while reading, but the seed stays above the kept objects only, or
+    // every save numbered the whole file higher (#1177).
+    if own_seed.is_some() {
+        let spaces = d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter()));
+        let kept = spaces.chain(d.blocks.values().flat_map(|b| b.entities.iter())).map(|e| e.handle.0);
+        d.handseed = kept.filter(|h| *h < cadcraft_doc::HANDLE_LIMIT).map(|h| h + 1).fold(first_seed, u64::max);
+    }
     // Keep handles unique against the header's seed.
     let seed = d.header.str("HANDSEED", "");
     if let Some(h) = own_seed.or_else(|| Handle::parse_hex(&seed)) {
