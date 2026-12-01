@@ -213,6 +213,25 @@ mod tests {
         assert_eq!(fill_outlines(&moved), moved_expected, "translation preserves the contour's relative dash anchor");
     }
 
+    /// Loops of a fill that touch along part of an edge, upright or slanted, in either order, are
+    /// one region: its outline runs round both, not along the part they share.
+    #[test]
+    fn loops_touching_along_an_edge_have_one_outline() {
+        let p = |x, y| Vec2::new(x, y);
+        let (a, b) = (vec![p(0.0, 0.0), p(1.0, 0.0), p(1.0, 1.0), p(0.0, 1.0)], vec![p(1.0, 0.0), p(2.0, 0.0), p(2.0, 2.0), p(1.0, 2.0)]);
+        for loops in [[a.clone(), b.clone()], [b, a]] {
+            let lines = fill_outlines(&crate::fill::triangulate_evenodd(&loops));
+            assert!(lines.len() == 1 && (total_len(&lines) - 8.0).abs() < 1e-12, "{lines:?}");
+        }
+        // Touching over the middle of both: each is carried on below or above that stretch.
+        let (a, b) = (vec![p(0.0, 0.0), p(1.0, 0.0), p(1.0, 2.0), p(0.0, 2.0)], vec![p(1.0, 1.0), p(2.0, 1.0), p(2.0, 3.0), p(1.0, 3.0)]);
+        let lines = fill_outlines(&crate::fill::triangulate_evenodd(&[a, b]));
+        assert!(lines.len() == 1 && (total_len(&lines) - 10.0).abs() < 1e-12, "{lines:?}");
+        let slanted = crate::fill::triangulate_evenodd(&[vec![p(0.0, 0.0), p(2.0, 2.0), p(0.0, 2.0)], vec![p(0.0, 0.0), p(4.0, 0.0), p(4.0, 4.0)]]);
+        let lines = fill_outlines(&slanted);
+        assert!(lines.len() == 1 && (total_len(&lines) - (12.0 + 8f64.sqrt())).abs() < 1e-12, "{lines:?}");
+    }
+
     #[test]
     fn huge_and_hostile_inputs_do_not_panic() {
         assert!(fill_outlines(&[]).is_empty());

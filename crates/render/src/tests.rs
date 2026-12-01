@@ -2467,9 +2467,14 @@ fn star(n: usize) -> Vec<Vec2> {
     crate::fill::tests::star(n)
 }
 
-/// A solid HATCH bounded by the star of `n` points.
-fn star_hatch(n: usize) -> Hatch {
-    let vertices = star(n).into_iter().map(PolyVertex::new).collect();
+/// An outline whose fill still passes the fill cap: 512 strips leaning each way, all crossing.
+fn past_the_cap() -> Vec<Vec2> {
+    crate::fill::tests::lattice(512)
+}
+
+/// A solid HATCH bounded by `outline`.
+fn solid_hatch(outline: Vec<Vec2>) -> Hatch {
+    let vertices = outline.into_iter().map(PolyVertex::new).collect();
     let loops = vec![HatchLoop { vertices, outer: true, boundary_flags: None, sources: Vec::new() }];
     Hatch { solid: true, pattern: "SOLID".into(), loops, ..pattern_hatch("SOLID", 1.0, (0.0, 0.0, 1.0, 1.0)) }
 }
@@ -2484,25 +2489,30 @@ fn built(d: &Drawing) -> DisplayList {
     build(d, &Space::Model, &Options::default())
 }
 
-/// A solid fill whose triangles pass the fill cap is drawn up to it, and the list says the rest is
-/// left out: the 251-point star is filled only below its middle. The 121-point star is filled
-/// whole and leaves nothing out (#3636).
+fn top(l: &DisplayList) -> f64 {
+    l.tris.iter().map(|p| p.y).fold(f64::MIN, f64::max)
+}
+
+/// The 251-point star of #3636 is filled whole: up to its top point, with nothing left out. A
+/// solid fill whose triangles still pass the fill cap is drawn up to it, and the list says the
+/// rest is left out.
 #[test]
 fn a_solid_fill_past_the_fill_cap_marks_the_list_truncated() {
-    let whole = built(&drawing_with(star_hatch(121)));
-    assert!(!whole.truncated && whole.tris.len() > 2_000_000, "{}", whole.tris.len());
-    let cut = built(&drawing_with(star_hatch(251)));
-    let top = cut.tris.iter().map(|p| p.y).fold(f64::MIN, f64::max);
-    assert!(cut.truncated && cut.tris.len() > 6_000_000 && top < 100.0, "{} points up to y = {top}", cut.tris.len());
+    let whole = built(&drawing_with(solid_hatch(star(251))));
+    let star_top = star(251).iter().map(|p| p.y).fold(f64::MIN, f64::max);
+    assert!(!whole.truncated && (top(&whole) - star_top).abs() < 1e-9, "{} points up to y = {}", whole.tris.len(), top(&whole));
+    let cut = built(&drawing_with(solid_hatch(past_the_cap())));
+    // Its strips cross below y = 512, where the pairing changes; it stops there.
+    assert!(cut.truncated && cut.tris.len() > 6_000_000 && top(&cut) < 512.0, "{} points up to y = {}", cut.tris.len(), top(&cut));
 }
 
 /// A hatch's background past the fill cap marks the list too; its pattern lines are drawn.
 #[test]
 fn hatch_backgrounds_past_the_fill_cap_mark_the_list_truncated() {
-    let hatch = |n| Hatch { solid: false, pattern: "ANSI31".into(), scale: 2000.0, background: Some(Color::Index(5)), ..star_hatch(n) };
-    let whole = built(&drawing_with(hatch(21)));
+    let hatch = |outline| Hatch { solid: false, pattern: "ANSI31".into(), scale: 2000.0, background: Some(Color::Index(5)), ..solid_hatch(outline) };
+    let whole = built(&drawing_with(hatch(star(251))));
     assert!(!whole.truncated && whole.prims.iter().any(|p| p.kind == Kind::Tris));
-    let cut = built(&drawing_with(hatch(251)));
+    let cut = built(&drawing_with(hatch(past_the_cap())));
     assert!(cut.truncated && cut.prims.iter().any(|p| p.kind == Kind::Polyline));
 }
 
@@ -2510,31 +2520,30 @@ fn hatch_backgrounds_past_the_fill_cap_mark_the_list_truncated() {
 #[test]
 fn multiline_fills_past_the_fill_cap_mark_the_list_truncated() {
     let def = cadcraft_doc::MLineStyle { fill: Some(Color::Index(3)), ..Default::default() };
-    let mline = |n| EntityKind::MLine(cadcraft_doc::MLine::new(&def, &star(n), true, cadcraft_doc::MLineJust::Zero, 1.0));
-    let whole = built(&drawing_of(mline(21)));
+    let mline = |outline: Vec<Vec2>| EntityKind::MLine(cadcraft_doc::MLine::new(&def, &outline, true, cadcraft_doc::MLineJust::Zero, 1.0));
+    let whole = built(&drawing_of(mline(star(251))));
     assert!(!whole.truncated && whole.prims.iter().any(|p| p.kind == Kind::Tris));
-    assert!(built(&drawing_of(mline(251))).truncated);
+    assert!(built(&drawing_of(mline(past_the_cap()))).truncated);
 }
 
 /// A wipeout's mask past the fill cap marks the list: it hides less than its outline.
 #[test]
 fn wipeouts_past_the_fill_cap_mark_the_list_truncated() {
-    let wipeout = |n| EntityKind::Wipeout(cadcraft_doc::Wipeout { boundary: star(n) });
-    assert!(!built(&drawing_of(wipeout(21))).truncated);
-    let cut = built(&drawing_of(wipeout(251)));
+    let wipeout = |boundary| EntityKind::Wipeout(cadcraft_doc::Wipeout { boundary });
+    assert!(!built(&drawing_of(wipeout(star(251)))).truncated);
+    let cut = built(&drawing_of(wipeout(past_the_cap())));
     assert!(cut.truncated && cut.prims.iter().any(|p| p.kind == Kind::Mask));
 }
 
-/// A block of one solid square, `(x0, y0, x1, y1)`, drawn through an XCLIP boundary shaped as the
-/// star of `n` points.
-fn clipped_square(n: usize, (x0, y0, x1, y1): (f64, f64, f64, f64)) -> Drawing {
+/// A block of one solid square, `(x0, y0, x1, y1)`, drawn through an XCLIP boundary `outline`.
+fn clipped_square(outline: Vec<Vec2>, (x0, y0, x1, y1): (f64, f64, f64, f64)) -> Drawing {
     let mut d = Drawing::new_imperial();
     let mut blk = cadcraft_doc::Block::new("B");
     let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| Vec3::new(x, y, 0.0));
     blk.entities.push(block_entity(1, Common::default(), EntityKind::Solid(cadcraft_doc::Solid { corners })));
     d.blocks.insert("B".into(), std::sync::Arc::new(blk));
     let EntityKind::Insert(mut ins) = insert_of("B") else { panic!("an insert") };
-    ins.clip = Some(cadcraft_doc::ClipBoundary::new(star(n)));
+    ins.clip = Some(cadcraft_doc::ClipBoundary::new(outline));
     d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
     d
 }
@@ -2544,15 +2553,15 @@ fn fill_area(l: &DisplayList) -> f64 {
 }
 
 /// A clip region is cut into triangles to cut fills to it, and those triangles have the fill cap
-/// too (#3636). Where they stop short, a fill the outline crosses is left out rather than drawn
-/// past the outline, and the list says so: the 251-point star's triangles stop near its middle,
-/// so a square across its outline near the top is not drawn. The 121-point star cuts it to the
-/// part inside.
+/// too (#3636). The 251-point star's are whole: a square across its outline near the top is cut
+/// to the part inside. Where a region's triangles stop short, a fill the outline crosses is left
+/// out rather than drawn past the outline, and the list says so: a square across the outline
+/// near the top of the strips, above where their triangles stop, is not drawn.
 #[test]
 fn fills_cut_to_a_clip_region_past_the_fill_cap_are_left_out_and_mark_the_list() {
-    let near_top = (-20.0, 900.0, 20.0, 940.0);
-    let whole = built(&clipped_square(121, near_top));
+    let whole = built(&clipped_square(star(251), (-20.0, 900.0, 20.0, 940.0)));
     assert!(!whole.truncated && fill_area(&whole) > 0.0 && fill_area(&whole) < 1600.0, "{}", fill_area(&whole));
-    let cut = built(&clipped_square(251, near_top));
+    // Across the left edge of the first strip leaning right, x = y.
+    let cut = built(&clipped_square(past_the_cap(), (999.9, 1000.0, 1000.1, 1000.2)));
     assert!(cut.truncated && fill_area(&cut) == 0.0, "{}", fill_area(&cut));
 }

@@ -6,11 +6,13 @@ use cadcraft_geom::{MAX_TESSELLATED_POINTS, Polyline, Segment, Vec2};
 use crate::pen::MITER_LIMIT;
 
 /// Triangulate an even-odd region bounded by closed loops (holes allowed) by cutting it into
-/// horizontal slabs at every vertex y and emitting trapezoids. Two edges that cross inside a slab
-/// (a bowtie, two loops crossing each other) swap order there, so such a slab is cut again at the
-/// crossing and each part is paired on its own. Robust for any input; output size is
-/// O(slabs × crossings), capped for hostile inputs: past `MAX_FILL_EDGES` edges nothing is
-/// filled, and once the triangles pass `MAX_FILL_POINTS` points the slabs above are left out.
+/// horizontal slabs at every vertex y and pairing the edges that cross each slab. Two edges that
+/// cross inside a slab (a bowtie, two loops crossing each other) swap order there, so such a slab
+/// is cut again at the crossing and each part is paired on its own. A pair of edges bounds one
+/// trapezoid over all the slabs in a row it pairs in, so the output grows with how often the
+/// pairing changes (at vertices and crossings) rather than with slabs × edges (#3636). Robust for
+/// any input; capped for hostile inputs: past `MAX_FILL_EDGES` edges nothing is filled, and once
+/// the triangles pass `MAX_FILL_POINTS` points the slabs above are left out.
 /// `triangulate_evenodd_whole` says when that happened.
 pub fn triangulate_evenodd(loops: &[Vec<Vec2>]) -> Vec<Vec2> {
     triangulate_evenodd_within(loops, MAX_FILL_POINTS).0
@@ -26,12 +28,17 @@ pub(crate) fn triangulate_evenodd_whole(loops: &[Vec<Vec2>]) -> (Vec<Vec2>, bool
 /// Most edges a region may have to be filled at all (hostile inputs).
 const MAX_FILL_EDGES: usize = 200_000;
 
-/// Points past which a region's triangles stop (hostile inputs): the slab that passes it is the
-/// last one filled.
+/// Points past which a region's triangles stop (hostile inputs), counting those of the
+/// trapezoids still open: the slab that passes it is the last one filled.
 const MAX_FILL_POINTS: usize = 6_000_000;
 
 /// [`triangulate_evenodd_whole`] with the triangles stopping once they pass `max` points.
 fn triangulate_evenodd_within(loops: &[Vec<Vec2>], max: usize) -> (Vec<Vec2>, bool) {
+    fill_slabs(loops, max, MAX_CROSSING_CUTS)
+}
+
+/// [`triangulate_evenodd_within`] cutting slabs at no more than `cuts` crossings in all.
+fn fill_slabs(loops: &[Vec<Vec2>], max: usize, cuts: usize) -> (Vec<Vec2>, bool) {
     let mut edges: Vec<(Vec2, Vec2)> = Vec::new();
     for l in loops {
         let n = l.len();
@@ -56,29 +63,31 @@ fn triangulate_evenodd_within(loops: &[Vec<Vec2>], max: usize) -> (Vec<Vec2>, bo
     ys.dedup_by(|a, b| (*a - *b).abs() < 1e-12);
     edges.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
     let mut out = Vec::new();
-    let mut active: Vec<(Vec2, Vec2)> = Vec::new();
+    let mut runs = Runs::new(edges.len());
+    // The edges crossing the current slab, as indices into `edges`.
+    let mut active: Vec<usize> = Vec::new();
     let mut next = 0usize;
     // Slabs created by cutting at crossings, over the whole region; past this the remaining
     // crossings are left unsplit rather than letting a hostile input run away.
-    let mut cuts_left = MAX_CROSSING_CUTS;
+    let mut cuts_left = cuts;
     let mut pending: Vec<(f64, f64)> = Vec::new();
     for w in ys.windows(2) {
         let (Some(&y0), Some(&y1)) = (w.first(), w.get(1)) else { continue };
         let ym = (y0 + y1) / 2.0;
         while let Some(e) = edges.get(next) {
             if e.0.y <= ym {
-                active.push(*e);
+                active.push(next);
                 next += 1;
             } else {
                 break;
             }
         }
-        active.retain(|e| e.1.y > ym);
+        active.retain(|&i| edges.get(i).is_some_and(|e| e.1.y > ym));
         pending.clear();
         pending.push((y0, y1));
         while let Some((ya, yb)) = pending.pop() {
             let ymid = (ya + yb) / 2.0;
-            let mut xs: Vec<(f64, f64, f64)> = active.iter().map(|e| (x_at(e, ymid), x_at(e, ya), x_at(e, yb))).collect();
+            let mut xs: Vec<Cross> = active.iter().filter_map(|&i| edges.get(i).map(|e| (x_at(e, ymid), x_at(e, ya), x_at(e, yb), i))).collect();
             xs.sort_by(|a, b| a.0.total_cmp(&b.0));
             if cuts_left > 0 {
                 let mut cuts: Vec<f64> = Vec::new();
@@ -103,25 +112,115 @@ fn triangulate_evenodd_within(loops: &[Vec<Vec2>], max: usize) -> (Vec<Vec2>, bo
                     continue;
                 }
             }
-            // Past the cap the slabs from this one up are left out. It is checked before a slab
-            // that adds triangles rather than after the one that passed it, so the triangles are
-            // the same and a region whose last slab passes it is whole.
-            if xs.len() >= 2 && out.len() > max {
+            // Past the cap the slabs from this one up are left out: the trapezoids still open
+            // end below it. It is checked before a slab that adds triangles, counting the points
+            // the open trapezoids will add, so a region that fits in it is filled whole.
+            if xs.len() >= 2 && out.len().saturating_add(runs.points()) > max {
+                runs.finish(&mut out, &edges);
                 return (out, false);
             }
-            for pair in xs.chunks(2) {
-                if let [l, r] = pair {
-                    let (a, b, c, d) = (Vec2::new(l.1, ya), Vec2::new(r.1, ya), Vec2::new(r.2, yb), Vec2::new(l.2, yb));
-                    out.extend_from_slice(&[a, b, c, a, c, d]);
-                }
-            }
+            runs.slab(&mut out, &edges, &xs, ya, yb);
         }
     }
+    runs.finish(&mut out, &edges);
     (out, true)
 }
 
 /// How many extra slab boundaries crossings may add over one region.
 const MAX_CROSSING_CUTS: usize = 100_000;
+
+/// An edge across a slab: its x at the slab's middle, at its bottom and at its top, and its index.
+type Cross = (f64, f64, f64, usize);
+
+/// The trapezoids the slabs pair edges into. Each is carried up from slab to slab while the same
+/// two edges bound it, and emitted as two triangles once they don't: the trapezoids of one pair in
+/// a row of slabs lie between the same two straight edges, so they cover what the one trapezoid
+/// from the bottom of the first to the top of the last does. Where two loops touch along an edge,
+/// the trapezoids on both sides of it are cut at every slab as before, so they share that edge
+/// piece by piece and the fill's outline ([`crate::outline`]) runs round both loops, not between.
+struct Runs {
+    /// For each edge, the right edge and the bottom of the trapezoid open with it on the left.
+    open: Vec<Option<(usize, f64)>>,
+    /// The left edges of the open trapezoids, left to right.
+    lefts: Vec<usize>,
+    /// For each edge, the last slab its trapezoid went on into.
+    kept: Vec<usize>,
+    /// Slabs seen, and the top of the last one.
+    slabs: usize,
+    top: f64,
+}
+
+impl Runs {
+    fn new(edges: usize) -> Runs {
+        Runs { open: vec![None; edges], lefts: Vec::new(), kept: vec![0; edges], slabs: 0, top: 0.0 }
+    }
+
+    /// Points the open trapezoids add when they end.
+    fn points(&self) -> usize {
+        self.lefts.len().saturating_mul(6)
+    }
+
+    /// Slab `ya..yb` (just above the last one) with the edges across it in order, `xs`: each pair
+    /// bounds a trapezoid of the region. One the same two edges bounded in the slab below goes on
+    /// up; the others there end at `ya`. A pair that crosses in the slab (crossings are left
+    /// unsplit past `MAX_CROSSING_CUTS`), or with an edge on an edge of the pair beside it, is
+    /// not carried on: its part of the slab is emitted on its own, as every slab was before.
+    fn slab(&mut self, out: &mut Vec<Vec2>, edges: &[(Vec2, Vec2)], xs: &[Cross], ya: f64, yb: f64) {
+        self.slabs += 1;
+        let pairs = || xs.as_chunks::<2>().0.iter().enumerate().map(|(k, [l, r])| (k, l, r));
+        let on = |e: Option<&Cross>, f: &Cross| e.is_some_and(|e| e.1 == f.1 && e.2 == f.2);
+        let carried = |k: usize, l: &Cross, r: &Cross| {
+            let before = (2 * k).checked_sub(1).and_then(|i| xs.get(i));
+            l.1 <= r.1 && l.2 <= r.2 && !on(before, l) && !on(xs.get(2 * k + 2), r)
+        };
+        for (k, l, r) in pairs() {
+            if carried(k, l, r)
+                && self.open.get(l.3).copied().flatten().is_some_and(|(right, _)| right == r.3)
+                && let Some(k) = self.kept.get_mut(l.3)
+            {
+                *k = self.slabs;
+            }
+        }
+        self.end(out, edges, ya);
+        for (k, l, r) in pairs() {
+            if carried(k, l, r) {
+                if self.kept.get(l.3) != Some(&self.slabs)
+                    && let Some(o) = self.open.get_mut(l.3)
+                {
+                    *o = Some((r.3, ya));
+                }
+                self.lefts.push(l.3);
+            } else {
+                let (a, b, c, d) = (Vec2::new(l.1, ya), Vec2::new(r.1, ya), Vec2::new(r.2, yb), Vec2::new(l.2, yb));
+                out.extend_from_slice(&[a, b, c, a, c, d]);
+            }
+        }
+        self.top = yb;
+    }
+
+    /// End at `y` the open trapezoids that did not go on into the current slab.
+    fn end(&mut self, out: &mut Vec<Vec2>, edges: &[(Vec2, Vec2)], y: f64) {
+        for &l in &self.lefts {
+            if self.kept.get(l) == Some(&self.slabs) {
+                continue;
+            }
+            let Some((r, y0)) = self.open.get_mut(l).and_then(Option::take) else { continue };
+            if let (Some(le), Some(re)) = (edges.get(l), edges.get(r)) {
+                let (a, b) = (Vec2::new(x_at(le, y0), y0), Vec2::new(x_at(re, y0), y0));
+                let (c, d) = (Vec2::new(x_at(re, y), y), Vec2::new(x_at(le, y), y));
+                out.extend_from_slice(&[a, b, c, a, c, d]);
+            }
+        }
+        self.lefts.clear();
+    }
+
+    /// End every open trapezoid at the top of the last slab.
+    fn finish(&mut self, out: &mut Vec<Vec2>, edges: &[(Vec2, Vec2)]) {
+        self.slabs += 1;
+        let top = self.top;
+        self.end(out, edges, top);
+    }
+}
 
 fn x_at(e: &(Vec2, Vec2), y: f64) -> f64 {
     let t = (y - e.0.y) / (e.1.y - e.0.y);
@@ -129,8 +228,8 @@ fn x_at(e: &(Vec2, Vec2), y: f64) -> f64 {
 }
 
 /// Where two edges ordered `l` before `r` at the slab's middle swap sides, if that happens
-/// strictly inside the slab. Each entry is (x at the middle, x at `ya`, x at `yb`).
-fn crossing_y(l: &(f64, f64, f64), r: &(f64, f64, f64), ya: f64, yb: f64) -> Option<f64> {
+/// strictly inside the slab.
+fn crossing_y(l: &Cross, r: &Cross, ya: f64, yb: f64) -> Option<f64> {
     let (da, db) = (l.1 - r.1, l.2 - r.2);
     // Ordered at the middle, so a swap shows as `l` right of `r` at one boundary.
     if da <= 0.0 && db <= 0.0 {
@@ -453,23 +552,314 @@ pub(crate) mod tests {
         (0..n).map(|i| Vec2::polar(Vec2::ZERO, 1000.0, std::f64::consts::TAU * ((i * step) % n) as f64 / n as f64 + 0.1234567)).collect()
     }
 
-    /// Past its cap a fill stops after the slab that passed it, and says so: its triangles are then
-    /// the start of the whole fill. A fill whose last slab passes the cap leaves nothing out, even
-    /// under a sliver too thin to make a slab of its own (#3636).
+    /// One loop of `k` thin strips leaning right and `k` leaning left across the band
+    /// 0 <= y <= 1024, joined along its bottom (horizontal edges, which bound no slab). Every
+    /// strip of one family crosses every strip of the other, at heights that are multiples of 1/4,
+    /// so the pairing of its edges changes about a million times (at 512 strips a side) for a few
+    /// thousand cuts. 512 strips a side, the 4,096 points a clip outline keeps, still pass the fill
+    /// cap with trapezoids carried on (#3636).
+    pub(crate) fn lattice(k: usize) -> Vec<Vec2> {
+        let (h, w) = (1024.0, 0.5);
+        let mut pts = Vec::with_capacity(8 * k);
+        for i in 0..k {
+            let x = i as f64;
+            pts.extend([Vec2::new(x, 0.0), Vec2::new(x + h, h), Vec2::new(x + h + w, h), Vec2::new(x + w, 0.0)]);
+        }
+        for j in 0..k {
+            let x = (k + j) as f64;
+            pts.extend([Vec2::new(x, 0.0), Vec2::new(x - h, h), Vec2::new(x - h + w, h), Vec2::new(x + w, 0.0)]);
+        }
+        pts
+    }
+
+    /// The parts of the line at height `y` that `tris` cover, merged where they meet (within
+    /// `eps`), and the length they cover more than once: none, for triangles that don't overlap.
+    fn line_cover(tris: &[Vec2], y: f64, eps: f64) -> (Vec<(f64, f64)>, f64) {
+        let mut spans: Vec<(f64, f64)> = Vec::new();
+        for [p, q, r] in tris.as_chunks::<3>().0 {
+            let xs: Vec<f64> = [(p, q), (q, r), (r, p)]
+                .into_iter()
+                .filter(|(a, b)| (a.y > y) != (b.y > y))
+                .map(|(a, b)| a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x))
+                .collect();
+            if let (Some(lo), Some(hi)) = (xs.iter().copied().reduce(f64::min), xs.iter().copied().reduce(f64::max)) {
+                spans.push((lo, hi));
+            }
+        }
+        let total: f64 = spans.iter().map(|(a, b)| b - a).sum();
+        let merged = merge_spans(spans, eps);
+        let union: f64 = merged.iter().map(|(a, b)| b - a).sum();
+        (merged, (total - union).max(0.0))
+    }
+
+    /// The parts of the line at height `y` inside the even-odd region of `loops`, merged where they
+    /// meet: the oracle, from the loops alone.
+    fn line_inside(loops: &[Vec<Vec2>], y: f64, eps: f64) -> Vec<(f64, f64)> {
+        let mut xs: Vec<f64> = Vec::new();
+        for l in loops.iter().filter(|l| l.len() >= 3) {
+            for (i, a) in l.iter().enumerate() {
+                let b = l[(i + 1) % l.len()];
+                if (a.y > y) != (b.y > y) {
+                    xs.push(a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x));
+                }
+            }
+        }
+        xs.sort_by(f64::total_cmp);
+        merge_spans(xs.as_chunks::<2>().0.iter().map(|&[l, r]| (l, r)).collect(), eps)
+    }
+
+    fn merge_spans(mut spans: Vec<(f64, f64)>, eps: f64) -> Vec<(f64, f64)> {
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut out: Vec<(f64, f64)> = Vec::new();
+        for (a, b) in spans {
+            match out.last_mut() {
+                Some(last) if a <= last.1 + eps => last.1 = last.1.max(b),
+                _ => out.push((a, b)),
+            }
+        }
+        out
+    }
+
+    /// The length covered by exactly one of `a` and `b`.
+    fn differ(a: &[(f64, f64)], b: &[(f64, f64)]) -> f64 {
+        let mut xs: Vec<f64> = a.iter().chain(b).flat_map(|&(l, r)| [l, r]).collect();
+        xs.sort_by(f64::total_cmp);
+        let within = |s: &[(f64, f64)], x: f64| s.iter().any(|&(l, r)| l < x && x < r);
+        xs.windows(2).filter(|w| within(a, (w[0] + w[1]) / 2.0) != within(b, (w[0] + w[1]) / 2.0)).map(|w| w[1] - w[0]).sum()
+    }
+
+    /// `tris` cover the even-odd region of `loops`, once, and nothing else: checked on `lines`
+    /// horizontal lines across it (off every vertex), to within rounding of its coordinates.
+    fn assert_fills(loops: &[Vec<Vec2>], tris: &[Vec2], lines: usize) {
+        let pts = || loops.iter().flatten().copied();
+        let (Some(lo), Some(hi)) = (pts().map(|p| p.y).reduce(f64::min), pts().map(|p| p.y).reduce(f64::max)) else {
+            assert!(tris.is_empty());
+            return;
+        };
+        let scale = pts().map(|p| p.x.abs()).fold(hi - lo, f64::max);
+        let eps = 1e-12 * scale;
+        for k in 0..lines {
+            let y = lo + (hi - lo) * (k as f64 + 0.6180) / lines as f64;
+            let (have, twice) = line_cover(tris, y, eps);
+            let want = line_inside(loops, y, eps);
+            let tol = eps * (have.len() + want.len() + 2) as f64;
+            let d = differ(&have, &want);
+            assert!(d <= tol && twice <= tol, "at y = {y}: {d} covered wrongly, {twice} twice (tolerance {tol})");
+        }
+    }
+
+    /// Self-crossing stars fill whole with their even-odd coverage. Each of a star's n(n-3)/2
+    /// crossings and n vertices ends at most two trapezoids, of six points each, so the 251-point
+    /// star of #3636, whose slabs alone made 23 million points, stays far inside the fill cap.
+    #[test]
+    fn stars_fill_whole_with_their_even_odd_coverage() {
+        for n in [21, 121, 251] {
+            let (loops, most) = ([star(n)], 12 * (n * (n - 3) / 2 + n));
+            let (tris, whole) = triangulate_evenodd_whole(&loops);
+            assert!(whole && tris.len() <= most, "star({n}): {} points, whole {whole}", tris.len());
+            assert_fills(&loops, &tris, 211);
+        }
+    }
+
+    /// Holes, an island in a hole, glyph-like outlines (an O, an 8, a contour drawn twice, two
+    /// contours overlapping), islands side by side, a comb, and loops sharing or touching edges.
+    #[test]
+    fn holes_islands_and_glyph_outlines_keep_their_coverage() {
+        let sq = |x: f64, y: f64, s: f64| vec![Vec2::new(x, y), Vec2::new(x + s, y), Vec2::new(x + s, y + s), Vec2::new(x, y + s)];
+        let ring = |cx: f64, cy: f64, rx: f64, ry: f64, n: usize, back: bool| -> Vec<Vec2> {
+            let dir = if back { -1.0 } else { 1.0 };
+            (0..n)
+                .map(|i| {
+                    Vec2::new(
+                        cx + rx * (dir * std::f64::consts::TAU * i as f64 / n as f64).cos(),
+                        cy + ry * (dir * std::f64::consts::TAU * i as f64 / n as f64).sin(),
+                    )
+                })
+                .collect()
+        };
+        let eight_outline: Vec<Vec2> =
+            ring(0.0, 250.0, 200.0, 250.0, 64, false).into_iter().chain(ring(0.0, -250.0, 220.0, 260.0, 64, false)).collect();
+        let comb = std::iter::once(Vec2::ZERO)
+            .chain((0..300).flat_map(|k| {
+                let x = 2.0 * k as f64;
+                [Vec2::new(x, 10.0), Vec2::new(x + 1.0, 10.0), Vec2::new(x + 1.0, 1.0), Vec2::new(x + 2.0, 1.0)]
+            }))
+            .chain(std::iter::once(Vec2::new(600.0, 0.0)))
+            .collect::<Vec<_>>();
+        let islands: Vec<Vec<Vec2>> = (0..100).map(|k| sq((k % 10) as f64 * 3.0, (k / 10) as f64 * 3.0 + (k % 10) as f64 * 0.01, 2.0)).collect();
+        let cases: Vec<Vec<Vec<Vec2>>> = vec![
+            vec![sq(0.0, 0.0, 10.0), sq(2.0, 2.0, 6.0), sq(3.0, 3.0, 4.0), sq(4.0, 4.0, 2.0)],
+            vec![ring(500.0, 350.0, 500.0, 350.0, 128, false), ring(500.0, 350.0, 250.0, 150.0, 128, true)],
+            vec![eight_outline, ring(0.0, 250.0, 100.0, 150.0, 48, true), ring(0.0, -250.0, 120.0, 160.0, 48, true)],
+            vec![ring(0.0, 0.0, 300.0, 300.0, 96, false), ring(0.0, 0.0, 300.0, 300.0, 96, false)],
+            vec![ring(0.0, 0.0, 300.0, 120.0, 96, false), ring(0.0, 0.0, 120.0, 300.0, 96, false)],
+            islands,
+            vec![comb],
+            vec![sq(0.0, 0.0, 1.0), sq(1.0, 0.0, 1.0), sq(0.5, 1.0, 1.0), sq(2.0, 2.0, 1.0)],
+        ];
+        for loops in cases {
+            assert_fills(&loops, &triangulate_evenodd(&loops), 157);
+        }
+    }
+
+    /// Degenerate input keeps its coverage: points repeated or on the edges, vertical edges, a
+    /// near-horizontal edge, a spike, loops with no area, crossings at vertex heights.
+    #[test]
+    fn degenerate_and_collinear_edges_keep_their_coverage() {
+        let p = Vec2::new;
+        let cases: Vec<Vec<Vec<Vec2>>> = vec![
+            vec![vec![p(0.0, 0.0), p(5.0, 0.0), p(10.0, 0.0), p(10.0, 5.0), p(10.0, 10.0), p(5.0, 10.0), p(0.0, 10.0), p(0.0, 5.0)]],
+            vec![vec![p(0.0, 0.0), p(0.0, 0.0), p(10.0, 0.0), p(10.0, 0.0), p(10.0, 10.0), p(0.0, 10.0), p(0.0, 10.0)]],
+            vec![vec![p(0.0, 0.0), p(10.0, 1e-16), p(10.0, 10.0), p(0.0, 10.0)]],
+            vec![vec![p(0.0, 0.0), p(10.0, 0.0), p(10.0, 10.0), p(5.0, 10.0), p(5.0, 20.0), p(5.0, 10.0), p(0.0, 10.0)]],
+            vec![vec![p(0.0, 0.0), p(5.0, 5.0), p(10.0, 10.0)], vec![p(0.0, 0.0), p(4.0, 4.0), p(0.0, 0.0)]],
+            vec![vec![p(0.0, 0.0), p(4.0, 4.0), p(4.0, 0.0), p(0.0, 4.0), p(2.0, 6.0), p(-2.0, 2.0)]],
+            vec![vec![p(0.0, 0.0), p(2.0, 0.0), p(2.0, 2.0), p(0.0, 2.0)], vec![p(2.0, 2.0), p(4.0, 2.0), p(4.0, 4.0), p(2.0, 4.0)]],
+        ];
+        for loops in cases {
+            assert_fills(&loops, &triangulate_evenodd(&loops), 97);
+        }
+        let flat = triangulate_evenodd(&[vec![p(0.0, 0.0), p(5.0, 5.0), p(10.0, 10.0)]]);
+        assert!(area(&flat) < 1e-12, "{}", area(&flat));
+    }
+
+    /// Random loops, crossing themselves and each other, at random and at grid points (vertices and
+    /// crossings at shared heights, edges overlapping), keep their even-odd coverage.
+    #[test]
+    fn random_loops_keep_their_coverage() {
+        let mut s = 0x2545_F491_4F6C_DD1Du64;
+        let mut rnd = move || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (s >> 11) as f64 / (1u64 << 53) as f64
+        };
+        for case in 0..60 {
+            let grid = case % 2 == 1;
+            let loops: Vec<Vec<Vec2>> = (0..1 + case % 3)
+                .map(|_| {
+                    (0..3 + case % 29)
+                        .map(|_| {
+                            let (x, y) = if grid { ((rnd() * 10.0).round(), (rnd() * 10.0).round()) } else { (rnd() * 100.0, rnd() * 100.0) };
+                            Vec2::new(x, y)
+                        })
+                        .collect()
+                })
+                .collect();
+            assert_fills(&loops, &triangulate_evenodd(&loops), 61);
+        }
+    }
+
+    /// Far from the origin and at huge sizes the coverage is kept to the precision of the input
+    /// (features stay far larger than the rounding of their coordinates, so a lost one shows).
+    #[test]
+    fn huge_coordinates_keep_their_coverage() {
+        let moved =
+            |loops: &[Vec<Vec2>], scale: f64, by: Vec2| loops.iter().map(|l| l.iter().map(|p| *p * scale + by).collect()).collect::<Vec<Vec<Vec2>>>();
+        let hole = vec![
+            vec![Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0), Vec2::new(0.0, 10.0)],
+            vec![Vec2::new(4.0, 4.0), Vec2::new(6.0, 4.0), Vec2::new(6.0, 6.0), Vec2::new(4.0, 6.0)],
+        ];
+        for loops in [vec![star(121)], hole] {
+            for (scale, by) in [(1.0, Vec2::new(1e9, -1e9)), (1e12, Vec2::ZERO), (1e6, Vec2::new(3e15, 3e15))] {
+                let far = moved(&loops, scale, by);
+                assert_fills(&far, &triangulate_evenodd(&far), 101);
+            }
+        }
+    }
+
+    /// Past its cap a fill stops before the slab that would take it past, its open trapezoids
+    /// ended there, and says so: it covers what the whole fill does below that height and nothing
+    /// above. A cap the whole fill fits leaves nothing out, as does one passed only by a sliver too
+    /// thin to make a slab of its own (#3636).
     #[test]
     fn filling_stops_past_its_cap_and_says_so() {
         let loops = [star(21)];
         let (all, whole) = triangulate_evenodd_within(&loops, usize::MAX);
-        assert!(whole && all.len() > 1000, "{}", all.len());
+        assert!(whole && all.len() > 300, "{}", all.len());
         assert_eq!(triangulate_evenodd_whole(&loops), (all.clone(), true));
         assert_eq!(triangulate_evenodd(&loops), all);
+        assert_eq!(triangulate_evenodd_within(&loops, all.len()), (all.clone(), true));
         let (cut, whole) = triangulate_evenodd_within(&loops, all.len() / 2);
-        assert!(!whole && cut.len() > all.len() / 2 && cut.len() < all.len() && all.starts_with(&cut), "{} of {}", cut.len(), all.len());
-        assert_eq!(triangulate_evenodd_within(&loops, all.len() - 1), (all, true));
+        let top = cut.iter().map(|p| p.y).fold(f64::MIN, f64::max);
+        assert!(!whole && cut.len() > all.len() / 2 && cut.len() < all.len() && top < 900.0, "{} of {} points, up to {top}", cut.len(), all.len());
+        // The open trapezoids count towards the cap: it is passed by no more than the two that one
+        // crossing or vertex can start.
+        assert!(cut.len() <= all.len() / 2 + 12, "{} past {}", cut.len(), all.len() / 2);
+        for k in 0..97 {
+            let y = -1000.0 + 2000.0 * (k as f64 + 0.6180) / 97.0;
+            let (part, _) = line_cover(&cut, y, 1e-9);
+            if y < top {
+                assert!(differ(&part, &line_cover(&all, y, 1e-9).0) < 1e-6, "at y = {y}");
+            } else {
+                assert!(part.is_empty(), "at y = {y}");
+            }
+        }
         let square = vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(1.0, 1.0), Vec2::new(0.0, 1.0)];
         let sliver = vec![Vec2::new(0.0, 5.0), Vec2::new(1.0, 5.0 + 1e-13), Vec2::new(2.0, 5.0)];
         let (tris, whole) = triangulate_evenodd_within(&[square, sliver], 5);
         assert!(whole && tris.len() == 6, "{tris:?}");
+    }
+
+    /// The slabs between vertex heights paired as they were before trapezoids were carried on, with
+    /// no crossing cut: what the filler gives once its crossing cuts run out.
+    fn unsplit_slabs(loops: &[Vec<Vec2>]) -> Vec<Vec2> {
+        let edges: Vec<(Vec2, Vec2)> = loops
+            .iter()
+            .filter(|l| l.len() >= 3)
+            .flat_map(|l| (0..l.len()).map(move |i| (l[i], l[(i + 1) % l.len()])))
+            .filter(|(a, b)| (a.y - b.y).abs() > 1e-15)
+            .map(|(a, b)| if a.y < b.y { (a, b) } else { (b, a) })
+            .collect();
+        let mut ys: Vec<f64> = edges.iter().flat_map(|(a, b)| [a.y, b.y]).collect();
+        ys.sort_by(f64::total_cmp);
+        ys.dedup_by(|a, b| (*a - *b).abs() < 1e-12);
+        let mut out = Vec::new();
+        for w in ys.windows(2) {
+            let (ya, yb) = (w[0], w[1]);
+            let ym = (ya + yb) / 2.0;
+            let mut xs: Vec<(f64, f64, f64)> =
+                edges.iter().filter(|e| e.0.y <= ym && e.1.y > ym).map(|e| (x_at(e, ym), x_at(e, ya), x_at(e, yb))).collect();
+            xs.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for [l, r] in xs.as_chunks::<2>().0 {
+                let (a, b, c, d) = (Vec2::new(l.1, ya), Vec2::new(r.1, ya), Vec2::new(r.2, yb), Vec2::new(l.2, yb));
+                out.extend_from_slice(&[a, b, c, a, c, d]);
+            }
+        }
+        out
+    }
+
+    /// Once its crossing cuts run out, a slab's pairs that cross in it are emitted as they stand,
+    /// slab by slab, and the rest carried on: the fill covers what the uncut slabs cover.
+    #[test]
+    fn crossings_left_unsplit_are_filled_slab_by_slab() {
+        for loops in [vec![star(21)], vec![star(121)], vec![lattice(16)]] {
+            let (tris, whole) = fill_slabs(&loops, usize::MAX, 0);
+            let want = unsplit_slabs(&loops);
+            assert!(whole && tris.len() <= want.len(), "{} of {}", tris.len(), want.len());
+            let (lo, hi) = (-1000.0, 1024.0);
+            for k in 0..97 {
+                let y = lo + (hi - lo) * (k as f64 + 0.6180) / 97.0;
+                let ((have, h2), (cover, w2)) = (line_cover(&tris, y, 1e-9), line_cover(&want, y, 1e-9));
+                assert!(differ(&have, &cover) < 1e-6 && (h2 - w2).abs() < 1e-6, "at y = {y}");
+            }
+        }
+    }
+
+    /// A pair of edges bounding the region over many slabs is one trapezoid: a rectangle beside a
+    /// staircase that cuts the slabs at a hundred heights is still two triangles, and so is one
+    /// right next to it that does not touch it.
+    #[test]
+    fn a_pair_of_edges_is_one_trapezoid_over_its_slabs() {
+        let rect = |x0: f64, x1: f64| vec![Vec2::new(x0, 0.0), Vec2::new(x1, 0.0), Vec2::new(x1, 100.0), Vec2::new(x0, 100.0)];
+        let mut stairs = vec![Vec2::new(20.0, 0.0)];
+        stairs.extend((0..100).flat_map(|k| [Vec2::new(f64::from(21 + k), f64::from(k)), Vec2::new(f64::from(21 + k), f64::from(k + 1))]));
+        stairs.push(Vec2::new(20.0, 100.0));
+        let loops = [rect(0.0, 10.0), rect(10.0 + 1e-9, 12.0), stairs];
+        let tris = triangulate_evenodd(&loops);
+        let within = |x0: f64, x1: f64| tris.as_chunks::<3>().0.iter().filter(|t| t.iter().all(|p| p.x >= x0 && p.x <= x1)).count();
+        assert_eq!((within(0.0, 10.0), within(10.0 + 1e-9, 12.0)), (2, 2));
+        assert_fills(&loops, &tris, 97);
     }
 
     /// A region with more edges than [`MAX_FILL_EDGES`] is not filled at all, and says so.
