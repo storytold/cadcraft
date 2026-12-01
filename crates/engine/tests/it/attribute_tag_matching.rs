@@ -65,9 +65,9 @@ fn burst_matches_many_attributes_without_comparing_every_pair() {
 #[test]
 fn attsync_matches_many_definitions_without_comparing_every_pair() {
     let (mut s, h) = reference(N);
-    let t = std::time::Instant::now();
+    // The adjacent engine unit test checks exact indexed lookup work; this keeps
+    // the same end-to-end ATTSYNC fixture and its result checks.
     s.execute("attsync", &json!({"name": "B"})).unwrap();
-    assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
     // An attribute for each definition (T and the N others), with its default value: the
     // reference carried none of their tags.
     let a = attribs(&s, h);

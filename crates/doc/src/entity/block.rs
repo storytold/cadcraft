@@ -154,7 +154,43 @@ impl AttribProps {
 #[derive(Clone, Copy, Debug)]
 pub struct TagKey<'a>(pub &'a str);
 
+#[cfg(test)]
+std::thread_local! {
+    static TAG_CROSS_PROBE: std::cell::Cell<Option<(usize, [usize; 2])>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn record_tag_cross_probe(left: &str, right: &str) {
+    TAG_CROSS_PROBE.with(|probe| {
+        let Some((position, mut counts)) = probe.get() else { return };
+        match (left.as_bytes().get(position), right.as_bytes().get(position)) {
+            (Some(b'A'), Some(b'D')) => counts[0] += 1,
+            (Some(b'D'), Some(b'A')) => counts[1] += 1,
+            _ => return,
+        }
+        probe.set(Some((position, counts)));
+    });
+}
+
 impl TagKey<'_> {
+    /// Count comparisons in both directions between the A and D fixture tag sets.
+    #[cfg(test)]
+    pub(crate) fn with_cross_probes<T>(position: usize, f: impl FnOnce() -> T) -> (T, [usize; 2]) {
+        struct Restore(Option<(usize, [usize; 2])>);
+
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                TAG_CROSS_PROBE.with(|probe| probe.set(self.0));
+            }
+        }
+
+        TAG_CROSS_PROBE.with(|probe| {
+            let _restore = Restore(probe.replace(Some((position, [0; 2]))));
+            let value = f();
+            (value, probe.get().map_or([0; 2], |(_, counts)| counts))
+        })
+    }
+
     /// The tag's bytes with ASCII letters in lower case: equal for the tags `eq_ignore_ascii_case`
     /// finds equal.
     fn folded(&self) -> impl Iterator<Item = u8> + '_ {
@@ -164,6 +200,8 @@ impl TagKey<'_> {
 
 impl PartialEq for TagKey<'_> {
     fn eq(&self, other: &Self) -> bool {
+        #[cfg(test)]
+        record_tag_cross_probe(self.0, other.0);
         self.0.eq_ignore_ascii_case(other.0)
     }
 }
@@ -172,6 +210,8 @@ impl Eq for TagKey<'_> {}
 
 impl Ord for TagKey<'_> {
     fn cmp(&self, other: &Self) -> Ordering {
+        #[cfg(test)]
+        record_tag_cross_probe(self.0, other.0);
         self.folded().cmp(other.folded())
     }
 }
