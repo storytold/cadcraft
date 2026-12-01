@@ -123,7 +123,8 @@ may inherit the explicit false.
 
 A script cannot run while a form waits for a tile: it returns an error that a dialog is waiting
 instead of silently discarding its input. A script still answers a callback's own prompts: a
-space ends each answer, and only `(getstring T)` takes the rest of the line. Scripts run normally
+space ends each answer, and only `(getstring T)` takes the rest of the line. Outside a string
+answer, a parenthesized form stays one answer, as elsewhere in a script. Scripts run normally
 after the form closes. Point modifiers (`from`, `m2p`, point filters, snap overrides, `<angle`)
 don't apply while a callback asks for input.
 

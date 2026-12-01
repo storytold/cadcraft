@@ -96,8 +96,9 @@ impl Session {
     }
 
     /// Input while a dialog owns the command line. A typed line is one answer. In a script a space
-    /// still ends an answer, except for `(getstring T)`; what is left of the line comes back.
-    /// `answered` says that this script line already gave an answer.
+    /// still ends an answer; what is left of the line comes back. `(getstring T)` takes the whole
+    /// rest, and outside a string answer a parenthesized form stays one answer, as elsewhere in a
+    /// script. `answered` says that this script line already gave an answer.
     fn dialog_input<'a>(&mut self, rest: &'a str, script: bool, answered: bool) -> Result<Option<&'a str>> {
         if self.lisp_prompt().is_some() {
             if script {

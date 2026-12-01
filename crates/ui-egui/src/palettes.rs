@@ -676,8 +676,25 @@ fn attr_field(ui: &mut egui::Ui, id: egui::Id, a: &cadcraft_engine::AttributeRow
     let w = ui.available_width() - 10.0;
     let te = id.with("te");
     let resp = ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut buf).id(te).font(crate::theme::body()));
+    // As `control::field_result` does: text that a DCL form interrupts is kept, and when the form
+    // is gone the field gets focus back, so only the user's own Enter or Tab applies it.
+    let waiting = id.with("waiting");
+    if !ui.is_enabled() {
+        if buf != a.value {
+            ui.data_mut(|d| {
+                d.insert_temp(id, PendingAttr { row: a.clone(), text: buf });
+                d.insert_temp(waiting, true);
+            });
+        }
+        return None;
+    }
     // Keyboard focus from memory, as in `edit_field`.
-    if ui.memory(|m| m.has_focus(te)) {
+    let focused = ui.memory(|m| m.has_focus(te));
+    if ui.data_mut(|d| d.remove_temp::<bool>(waiting)).is_some() && !focused {
+        resp.request_focus();
+        return None;
+    }
+    if focused {
         ui.data_mut(|d| d.insert_temp(id, PendingAttr { row: a.clone(), text: buf.clone() }));
     } else {
         ui.data_mut(|d| d.remove::<PendingAttr>(id));
@@ -697,7 +714,10 @@ fn take_stale_pending(ui: &mut egui::Ui, id: egui::Id, current: Option<&cadcraft
     // loses nothing.
     if let Some(p) = pending {
         *stale |= p.text != p.row.value;
-        ui.data_mut(|d| d.remove::<PendingAttr>(id));
+        ui.data_mut(|d| {
+            d.remove::<PendingAttr>(id);
+            d.remove::<bool>(id.with("waiting"));
+        });
     }
     ui.memory_mut(|m| m.surrender_focus(id.with("te")));
     true
@@ -1656,6 +1676,8 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
         }
     }
     if modal {
+        // Nothing is written while a form is open, but text that was just dropped is still said so.
+        report_stale_attribute(app, att_stale);
         return;
     }
     if let Some(mut p) = set {
@@ -2123,6 +2145,48 @@ mod tests {
             assert_eq!(edit_field(ui, id, value.to_string()), None, "and not again");
         });
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn a_pending_attribute_edit_survives_a_disabled_dialog_frame() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let line = app.run("line", serde_json::json!({ "points": [[0, 0], [10, 0]] })).unwrap()["handles"][0].clone();
+        let tag = app.run("attdef", serde_json::json!({ "tag": "NO", "default": "1", "at": [0, 1] })).unwrap()["handle"].clone();
+        app.run("block", serde_json::json!({ "name": "Tag", "base": [0, 0], "handles": [line, tag], "keep": "delete" })).unwrap();
+        let made = app.run("insert", serde_json::json!({ "name": "Tag", "at": [100, 0], "attribs": { "NO": "7" } })).unwrap();
+        let handle = cadcraft_engine::doc::Handle::parse_hex(made["handle"].as_str().unwrap()).unwrap();
+        let drawing = app.session.doc().unwrap();
+        let row = cadcraft_engine::attributes(drawing, handle).remove(0);
+
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("pending-attribute-edit");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0));
+        // One frame with the field; `disabled` is a form owning the input.
+        let frame = |events: Vec<egui::Event>, disabled: bool, take_focus: bool| {
+            let mut result = None;
+            let mut stale = false;
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                if take_focus {
+                    ui.memory_mut(|memory| memory.request_focus(id.with("te")));
+                }
+                if disabled {
+                    ui.disable();
+                }
+                result = attr_field(ui, id, &row, &mut stale);
+            });
+            out.textures_delta.clear();
+            assert!(!stale);
+            result
+        };
+        let enter =
+            |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        frame(vec![], false, true);
+        frame(vec![egui::Event::Text("new".into())], false, false);
+        assert_eq!(frame(vec![], true, false), None, "a form writes nothing");
+        assert_eq!(frame(vec![], false, false), None, "nor does its closing");
+        assert_eq!(frame(vec![], false, false), None, "the kept text waits for the user");
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(id.with("te")), "the kept field gets focus again");
+        assert_eq!(frame(vec![enter(true), enter(false)], false, false), Some("7new".into()), "Enter applies the kept text");
     }
 
     #[test]

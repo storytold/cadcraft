@@ -339,6 +339,75 @@ fn lisp(app: &CadApp, name: &str) -> String {
     cadcraft_engine::lisp::value::to_text(&app.session.lisp_var(name), true)
 }
 
+/// A block reference with one editable attribute, selected.
+fn select_an_attributed_reference(app: &mut CadApp) {
+    let line = app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap()["handles"][0].clone();
+    let tag = app.run("attdef", json!({ "tag": "NO", "default": "1", "at": [0, 1] })).unwrap()["handle"].clone();
+    app.run("block", json!({ "name": "Tag", "base": [0, 0], "handles": [line, tag], "keep": "delete" })).unwrap();
+    let made = app.run("insert", json!({ "name": "Tag", "at": [100, 0], "attribs": { "NO": "7" } })).unwrap();
+    let handle = cadcraft_engine::doc::Handle::parse_hex(made["handle"].as_str().unwrap()).unwrap();
+    app.session.set_selection(vec![handle]);
+}
+
+/// ATTEDIT cancels a waiting command before it opens its window. An open form is not one.
+#[test]
+fn native_dialog_attedit_leaves_an_open_form() {
+    let scratch = Scratch::new();
+    let mut app = CadApp::new(Session::new(), Services::default());
+    select_an_attributed_reference(&mut app);
+    let code = format!("(progn (setq id (load_dialog \"{}\")) (new_dialog \"parts\" id) (setq status (start_dialog)))", scratch.dcl());
+    assert_eq!(app.cmdline(&code), None);
+    assert!(app.session.dialog_active(), "{:?}", app.session.log);
+    let result = app.run("attedit", serde_json::Value::Null);
+    assert!(app.session.dialog_active(), "the form and its routine are still there: {:?}", app.session.log);
+    assert!(result.is_err(), "{result:?}");
+}
+
+/// Ctrl-click makes copies in a grip edit. A grip grabbed while a routine was still on its way
+/// to its form waits behind it, and the click that answers the callback is not its click.
+#[test]
+fn native_dialog_ctrl_click_gives_the_callback_a_point_while_a_grip_edit_waits() {
+    let scratch = Scratch::new();
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let made = app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let line = cadcraft_engine::doc::Handle::parse_hex(made["handles"][0].as_str().unwrap()).unwrap();
+    let code = format!(
+        r#"(progn (setq id (load_dialog "{}")) (repeat 200000 (setq i 1)) (new_dialog "parts" id)
+                  (action_tile "apply" "(setq pt (getpoint \"Pick a point: \")) (done_dialog 3)")
+                  (setq status (start_dialog)))"#,
+        scratch.dcl()
+    );
+    assert_eq!(app.cmdline(&code), None);
+    assert!(app.session.lisp_running() && !app.session.dialog_active(), "the routine is between frames");
+    app.session.start_grip_edit(&[(line, 1)]).unwrap();
+    let mut h = harness_with_contents(app, 0.25, crate::canvas::show);
+    for _ in 0..400 {
+        if h.state().session.dialog_active() {
+            break;
+        }
+        h.step();
+    }
+    h.run_steps(2);
+    h.get_by_label("Apply").click();
+    h.run_steps(2);
+    assert!(h.state().session.prompt_text().contains("Pick a point"), "{:?}", h.state().session.log);
+    let before = snapshot(h.state().session.doc().unwrap());
+
+    let rect = h.state().canvas.rect.unwrap();
+    let point = rect.left_top() + vec2(rect.width() * 0.25, rect.height() * 0.75);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::CTRL));
+    h.event(egui::Event::PointerMoved(point));
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: point, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::CTRL });
+        h.step();
+    }
+    assert!(snapshot(h.state().session.doc().unwrap()) == before, "the grip edit behind the form got no point");
+    let picked = lisp(h.state(), "PT");
+    assert!(picked.starts_with('('), "the callback's point is the click, not a grip option: {picked}");
+    assert_eq!(lisp(h.state(), "STATUS"), "3");
+}
+
 #[test]
 fn native_dialog_canvas_click_answers_callback_point_prompt() {
     let scratch = Scratch::new();

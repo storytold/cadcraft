@@ -1052,7 +1052,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     {
         if app.session.prompting() {
             // Ctrl held while picking the point of a grip edit makes copies (the Copy option).
-            if mods.ctrl && app.session.running.as_ref().is_some_and(|r| r.id == "grip") {
+            if grip_copy_click(app, mods.ctrl) {
                 let _ = app.session.input(Input::Keyword("Copy".into()));
             }
             // Clicking places the point; a value typed into the Dynamic Input boxes is used up.
@@ -1173,6 +1173,13 @@ fn track_cursor(app: &mut CadApp, raw: Option<Vec2>, xf: &Xf, ctx: &egui::Contex
     }
 }
 
+/// Whether a point click also sends a grip edit's Copy option: Ctrl is held and a grip edit takes
+/// the point. While a DCL form owns the input the point is a callback's, and an earlier Copy would
+/// answer the callback and leave the click's point to the grip edit behind the form.
+fn grip_copy_click(app: &CadApp, ctrl: bool) -> bool {
+    ctrl && !app.session.dialog_active() && app.session.running.as_ref().is_some_and(|r| r.id == "grip")
+}
+
 /// Whether the press at `pos` is acted on when the button goes down ([`press_at`]): at any prompt
 /// and on the drawing with no command running. Grips (with no command running), ZOOM Realtime and
 /// PAN keep their clicks.
@@ -1197,7 +1204,7 @@ fn press_at(app: &mut CadApp, xf: &Xf, ctx: &egui::Context, pos: Pos2, mods: egu
     let Some(p) = app.canvas.cursor else { return false };
     if app.session.prompting() {
         // Ctrl held while picking the point of a grip edit makes copies (the Copy option).
-        if mods.ctrl && app.session.running.as_ref().is_some_and(|r| r.id == "grip") {
+        if grip_copy_click(app, mods.ctrl) {
             let _ = app.session.input(Input::Keyword("Copy".into()));
         }
         // Clicking places the point; a value typed into the Dynamic Input boxes is used up.

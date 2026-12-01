@@ -131,6 +131,11 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
         return None;
     }
     let h = selected_reference(app)?;
+    // An open DCL form owns the input: the cancel below would end it and its routine.
+    if let Err(e) = app.session.require_dialog_closed("attedit") {
+        app.session.echo(e.to_string());
+        return Some(Err(e.to_string()));
+    }
     if app.session.prompting() {
         app.session.cancel();
     }
@@ -195,6 +200,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     }
     let t = Tokens::get();
     let mut choice: Option<&str> = None;
+    let modal = app.session.dialog_active();
     let st = &mut app.attedit;
     egui::Window::new(crate::tl!("Attribute Editor"))
         .id(egui::Id::unique("Attribute Editor"))
@@ -205,6 +211,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         .pivot(egui::Align2::CENTER_CENTER)
         .default_pos(ctx.content_rect().center())
         .show(ctx, |ui| {
+            crate::dialogs::disable_if(modal, ui);
             ui.horizontal(|ui| {
                 ui.label(RichText::new(crate::tl!("Block:")).color(t.text_dim));
                 ui.label(&st.block);
@@ -230,7 +237,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                         if resp.has_focus() {
                             st.current = Some(i);
                         }
-                        if current && st.focus {
+                        // A disabled window must not take the keyboard from the form.
+                        if current && st.focus && !modal {
                             resp.request_focus();
                             resp.scroll_to_me(Some(egui::Align::Center));
                             st.focus = false;
