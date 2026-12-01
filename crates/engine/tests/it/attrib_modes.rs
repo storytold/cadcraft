@@ -22,6 +22,8 @@ fn references_take_lock_position_from_the_definition() {
         style: "Standard".into(),
         halign: Default::default(),
         valign: Default::default(),
+        backwards: false,
+        upside_down: false,
     };
     let modes = AttribModes { verify: true, preset: true, lock_position: true };
     let def = Attrib {
@@ -59,6 +61,8 @@ fn definition(tag: &str, x: f64, modes: AttribModes, invisible: bool, multiline:
         style: "Standard".into(),
         halign: Default::default(),
         valign: Default::default(),
+        backwards: false,
+        upside_down: false,
     };
     let multiline = multiline.then(|| {
         let mtext = MText {
@@ -72,6 +76,7 @@ fn definition(tag: &str, x: f64, modes: AttribModes, invisible: bool, multiline:
             line_spacing: 1.0,
             line_spacing_exact: false,
             columns: None,
+            background: None,
         };
         MultilineAttrib { mtext, read_as: format!("{tag}\nTWO") }
     });

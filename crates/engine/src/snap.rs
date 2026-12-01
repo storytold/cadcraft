@@ -618,7 +618,10 @@ fn gather_in(
         }
         let own = Some(SnapSource { handle: e.handle, leaf: None });
         let mut sink = Sink { osmode, aperture, probe, cands: &mut cands, near: &mut near_prims };
-        sink.object(&e.kind, None);
+        // A record kept as read snaps to its graphics one by one, below.
+        if !matches!(e.kind, EntityKind::Unknown(_)) {
+            sink.object(&e.kind, None);
+        }
         // A block reference snaps to the objects inside it, placed by its transform; each snap
         // remembers the object it came from, whose Z it takes.
         if let EntityKind::Insert(ins) = &e.kind {
@@ -628,15 +631,11 @@ fn gather_in(
         if let EntityKind::Dimension(dm) = &e.kind {
             sink.dimension(d, dm, &mut budget, frozen);
         }
-        // A dimension kept as read draws its block through a reference in its graphics (#3438),
-        // and snaps to the objects inside it the same way.
+        // A proxy snaps to what its graphics draw, and a dimension kept as read to the objects of
+        // the block it draws through a reference in them (#3438).
         if let EntityKind::Unknown(u) = &e.kind {
-            for g in &u.graphics {
-                if let EntityKind::Insert(ins) = &g.kind {
-                    let z = plan_z(&g.common, ins, (0.0, 1.0));
-                    leaves_with_sources(d, ins, z, e.handle, &mut budget, frozen, &mut sink, &mut src);
-                }
-            }
+            let f = &mut |be: &Entity, m: &Mat3, z| leaf_with_source(be, m, z, e.handle, &mut sink, &mut src);
+            graphics_leaves(d, u, &Mat3::IDENTITY, Some((0.0, 1.0)), 0, &mut budget, frozen, f);
         }
         src.cands.resize(cands.len(), own);
         src.prims.resize(near_prims.len(), own);
@@ -657,17 +656,21 @@ fn leaves_with_sources(
     sink: &mut Sink<'_>,
     src: &mut Sources,
 ) {
+    block_leaves(d, ins, &Mat3::IDENTITY, z, 0, budget, frozen, &mut |be, m, z| leaf_with_source(be, m, z, handle, sink, src));
+}
+
+/// The snaps on `be`, an object drawn inside the drawing's object `handle` and placed by `m` and
+/// `z`, each remembering it.
+fn leaf_with_source(be: &Entity, m: &Mat3, z: Option<(f64, f64)>, handle: Handle, sink: &mut Sink<'_>, src: &mut Sources) {
     let own = Some(SnapSource { handle, leaf: None });
-    block_leaves(d, ins, &Mat3::IDENTITY, z, 0, budget, frozen, &mut |be, m, z| {
-        let (c0, p0) = (sink.cands.len(), sink.near.len());
-        sink.object(&be.kind, Some(m));
-        let leaf = z.zip(m.inverse()).map(|((z0, zs), to_block)| BlockLeaf { handle: be.handle, to_block, z0, zs });
-        let from = Some(SnapSource { handle, leaf });
-        src.cands.resize(c0, own);
-        src.cands.resize(sink.cands.len(), from);
-        src.prims.resize(p0, own);
-        src.prims.resize(sink.near.len(), from);
-    });
+    let (c0, p0) = (sink.cands.len(), sink.near.len());
+    sink.object(&be.kind, Some(m));
+    let leaf = z.zip(m.inverse()).map(|((z0, zs), to_block)| BlockLeaf { handle: be.handle, to_block, z0, zs });
+    let from = Some(SnapSource { handle, leaf });
+    src.cands.resize(c0, own);
+    src.cands.resize(sink.cands.len(), from);
+    src.prims.resize(p0, own);
+    src.prims.resize(sink.near.len(), from);
 }
 
 /// Ranks the gathered candidates within the aperture ([`ranked`]), adding the base-dependent
@@ -996,10 +999,7 @@ fn block_leaves(
                     return;
                 }
                 *budget -= 1;
-                // Objects on layer 0 take the reference's layer, which is visible.
-                if !be.common.visible
-                    || (be.common.layer != "0" && (!d.is_visible(be) || frozen.iter().any(|l| l.eq_ignore_ascii_case(&be.common.layer))))
-                {
+                if !drawn_inside(d, be, frozen) {
                     continue;
                 }
                 match &be.kind {
@@ -1014,15 +1014,7 @@ fn block_leaves(
                         let zz = z.and_then(|z| plan_z(&be.common, &r, z));
                         block_leaves(d, &r, &mm, zz, depth + 1, budget, frozen, f);
                     }
-                    EntityKind::Unknown(u) => {
-                        f(be, &mm, z);
-                        for g in &u.graphics {
-                            if let EntityKind::Insert(inner) = &g.kind {
-                                let zz = z.and_then(|z| plan_z(&g.common, inner, z));
-                                block_leaves(d, inner, &mm, zz, depth + 1, budget, frozen, f);
-                            }
-                        }
-                    }
+                    EntityKind::Unknown(u) => graphics_leaves(d, u, &mm, z, depth + 1, budget, frozen, f),
                     _ => f(be, &mm, z),
                 }
             }
@@ -1042,6 +1034,44 @@ fn plan_z(common: &cadcraft_doc::Common, ins: &Insert, outer: (f64, f64)) -> Opt
     let (z0, zs) = outer;
     let z = (z0 + zs * ins.insert.z, zs * ins.scale.z);
     (z.0.is_finite() && z.1.is_finite()).then_some(z)
+}
+
+/// Whether `e`, inside a block reference or a record's graphics, is drawn: not hidden, and on
+/// layer 0 (which takes the visible layer of what holds it) or a layer that is on and not frozen.
+fn drawn_inside(d: &Drawing, e: &cadcraft_doc::Entity, frozen: &[String]) -> bool {
+    e.common.visible && (e.common.layer == "0" || (d.is_visible(e) && !frozen.iter().any(|l| l.eq_ignore_ascii_case(&e.common.layer))))
+}
+
+/// Calls `f` with each object the graphics of a record kept as read draw (a proxy's, #2697, or a
+/// kept dimension's reference to its block, #3438) and the transform `m` placing it, as the
+/// renderer draws them: like a block's contents, so graphics on a layer that is off or frozen
+/// are left out. The fill hatches are too: each filled shape's outline is drawn as well, and the
+/// hatch's sides would offer snaps inside it. `z` is as in [`block_leaves`]; it is passed on only to
+/// the contents of block references, as the graphics themselves carry the record's handle and
+/// can't be looked up by it.
+#[allow(clippy::too_many_arguments)]
+fn graphics_leaves(
+    d: &Drawing,
+    u: &cadcraft_doc::Unknown,
+    m: &Mat3,
+    z: Option<(f64, f64)>,
+    depth: usize,
+    budget: &mut usize,
+    frozen: &[String],
+    f: &mut dyn FnMut(&Entity, &Mat3, Option<(f64, f64)>),
+) {
+    for g in &u.graphics {
+        if matches!(g.kind, EntityKind::Hatch(_)) || !drawn_inside(d, g, frozen) {
+            continue;
+        }
+        match &g.kind {
+            EntityKind::Insert(inner) => {
+                let zz = z.and_then(|z| plan_z(&g.common, inner, z));
+                block_leaves(d, inner, m, zz, depth, budget, frozen, f);
+            }
+            _ => f(g, m, None),
+        }
+    }
 }
 
 /// The reference that places a dimension's block as the renderer draws it: the block holds world
@@ -1386,6 +1416,52 @@ mod tests {
         assert_eq!(nearest_with_direction(&d, &Space::Model, Vec2::new(5.0, 30.1), 0.5, &["HIDDEN".to_string()], Handle(0)), None);
     }
 
+    /// A proxy snaps to its graphics as the renderer draws them: not to those on a layer that is
+    /// off or frozen (in the drawing or the viewport), though the proxy's own layer is visible;
+    /// those on layer 0 take the proxy's. Inside a block the same, beside a visible line that keeps
+    /// the block in reach.
+    #[test]
+    fn proxy_graphics_on_hidden_layers_offer_no_snaps() {
+        let mut d = drawing();
+        for (name, on, frozen) in [("OFF", false, false), ("ICE", true, true), ("VP", true, false)] {
+            d.ensure_layer(name);
+            let l = d.layer_mut(name).unwrap();
+            (l.on, l.frozen) = (on, frozen);
+        }
+        let line = |layer: &str, y: f64| cadcraft_doc::Entity {
+            common: Common { layer: layer.into(), ..Common::default() },
+            ..cadcraft_doc::Entity::new(Handle(0), EntityKind::Line(Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(10.0, y, 0.0) }))
+        };
+        let graphics = vec![line("OFF", 20.0), line("0", 25.0), line("ICE", 30.0), line("VP", 35.0)];
+        let proxy = EntityKind::Unknown(cadcraft_doc::Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics });
+        d.add(&Space::Model, Common::default(), proxy.clone()).unwrap();
+        let mut blk = cadcraft_doc::Block::new("PROXIES");
+        blk.entities.push(cadcraft_doc::Entity::new(Handle(1), proxy));
+        blk.entities.push(line("0", 21.0));
+        d.blocks.insert("PROXIES".into(), std::sync::Arc::new(blk));
+        let ins = cadcraft_doc::Insert {
+            block: "PROXIES".into(),
+            insert: Vec3::new(100.0, 0.0, 0.0),
+            scale: Vec3::new(1.0, 1.0, 1.0),
+            ..Default::default()
+        };
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+        let frozen = ["vp".to_string()];
+        let end = |x: f64, y: f64| {
+            let at = Vec2::new(x, y);
+            osnap_in(&d, &Space::Model, &None, at + Vec2::new(0.02, -0.01), 0.5, mode::END, None, false, &frozen, None)
+                .into_iter()
+                .any(|h| h.point.dist(at) < 1e-9)
+        };
+        for x in [10.0, 110.0] {
+            assert!(end(x, 25.0), "layer 0 at {x}");
+            for y in [20.0, 30.0, 35.0] {
+                assert!(!end(x, y), "hidden at ({x}, {y})");
+            }
+        }
+        assert!(end(110.0, 21.0), "the block's own line");
+    }
+
     #[test]
     fn endpoint_and_mid() {
         let d = drawing();
@@ -1417,6 +1493,7 @@ mod tests {
                     line_spacing: 1.0,
                     line_spacing_exact: false,
                     columns: None,
+                    background: None,
                 };
                 d.add(&Space::Model, Common::default(), EntityKind::MText(t)).unwrap();
             }
@@ -1448,6 +1525,7 @@ mod tests {
                 line_spacing: 1.0,
                 line_spacing_exact: false,
                 columns: None,
+                background: None,
             };
             d.add(&Space::Model, Common::default(), EntityKind::MText(t)).unwrap();
         }
@@ -1531,6 +1609,7 @@ mod tests {
                 line_spacing: 1.0,
                 line_spacing_exact: false,
                 columns: None,
+                background: None,
             };
             d.add(&Space::Model, Common::default(), EntityKind::MText(t)).unwrap();
         }

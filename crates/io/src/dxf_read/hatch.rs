@@ -1,6 +1,8 @@
 use super::common::T;
 use super::{Color, EntityKind, Gradient, Handle, Hatch, HatchLoop, PolyVertex, Rgb, Spline, Tag, Vec2};
 
+mod chain;
+
 /// Upper bound on the points the elliptic and spline edges of one HATCH's boundary are sampled
 /// into: the point budget the renderer gives one hatch's loops
 /// ([`cadcraft_geom::MAX_TESSELLATED_POINTS`]).
@@ -84,7 +86,18 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
     // Keep the file's definition lines even for a name the library knows: the library's versions
     // of some patterns (AR-CONC) only approximate AutoCAD's, and drawing them at the file's scale
     // could be hundreds of times denser than the hatch the author saw.
-    let pattern_lines = if solid { Vec::new() } else { pattern_definition(tags, scale, angle, origin) };
+    let pattern_lines = if solid {
+        Vec::new()
+    } else {
+        let lines = pattern_definition(tags, scale, angle, origin);
+        // A file that lists no definition lines for a user-defined hatch (AutoCAD writes its own
+        // with 78 = 0) means its angle, spacing and double flag; build the families from those.
+        if lines.is_empty() && cadcraft_doc::library::is_user_pattern(&pattern) {
+            cadcraft_doc::library::user_defined_lines(t.i(77).unwrap_or(0) != 0)
+        } else {
+            lines
+        }
+    };
     Some(EntityKind::Hatch(Hatch {
         pattern: pattern.to_ascii_uppercase(),
         solid,
@@ -129,25 +142,33 @@ fn polyline_boundary(tags: &[Tag], index: &mut usize) -> Option<Vec<PolyVertex>>
     Some(vertices)
 }
 
+/// An edge path's vertices. Each edge is read on its own, then [`chain::chain`] joins them.
 fn edge_boundary(tags: &[Tag], index: &mut usize, budget: &mut EdgeBudget) -> Option<Vec<PolyVertex>> {
     let get = |i: usize| tags.get(i);
     seek_code(tags, index, 93);
     let count = get(*index)?.i64().clamp(0, 1_000_000) as usize;
     *index += 1;
-    let mut vertices = Vec::new();
+    // Every edge's points back to back, and where each edge's are.
+    let (mut points, mut edges) = (Vec::new(), Vec::new());
+    let mut edge = Vec::new();
     for _ in 0..count {
         seek_code(tags, index, 72);
         let kind = get(*index)?.i64();
         *index += 1;
         match kind {
-            1 => line_edge(tags, index, &mut vertices),
-            2 => circular_edge(tags, index, &mut vertices),
-            3 => elliptic_edge(tags, index, &mut vertices, budget),
-            4 => spline_edge(tags, index, &mut vertices, budget),
+            1 => line_edge(tags, index, &mut edge),
+            2 => circular_edge(tags, index, &mut edge),
+            3 => elliptic_edge(tags, index, &mut edge, budget),
+            4 => spline_edge(tags, index, &mut edge, budget),
             _ => {}
         }
+        if !edge.is_empty() {
+            let start = points.len();
+            points.append(&mut edge);
+            edges.push(start..points.len());
+        }
     }
-    Some(vertices)
+    Some(chain::chain(&points, &edges))
 }
 
 fn edge_value(tags: &[Tag], index: usize) -> f64 {
@@ -323,7 +344,7 @@ const MAX_PATTERN_DASHES: usize = 256;
 /// non-finite values are skipped.
 fn pattern_definition(tags: &[Tag], scale: f64, angle: f64, origin: Vec2) -> Vec<cadcraft_doc::library::PatternLine> {
     let Some(at) = tags.iter().position(|x| x.code == 78) else { return Vec::new() };
-    let scale = if scale.is_finite() && scale > 1e-9 { scale } else { 1.0 };
+    let scale = cadcraft_doc::library::effective_hatch_pattern_scale(scale);
     let angle = if angle.is_finite() { angle } else { 0.0 };
     // Raw lines: angle (degrees), base, offset, dashes.
     let mut raw: Vec<(f64, Vec2, Vec2, Vec<f64>)> = Vec::new();
@@ -362,6 +383,30 @@ fn pattern_definition(tags: &[Tag], scale: f64, angle: f64, origin: Vec2) -> Vec
             }
         })
         .collect()
+}
+
+/// The pattern lines of a hatch read in a mirrored OCS (extrusion (0,0,-1)) turned into the world
+/// frame its boundary was mirrored into: each line as the file drew it (angle, base point and
+/// offset at hatch angle `ocs_angle`) is mirrored in x, then kept the library's way for the
+/// mirrored hatch angle `world_angle`. Without this, lines at an angle other than the hatch's
+/// kept their unmirrored direction and position against a mirrored boundary (issue #3120).
+pub(super) fn mirror_pattern_lines(lines: &mut [cadcraft_doc::library::PatternLine], origin: Vec2, scale: f64, ocs_angle: f64, world_angle: f64) {
+    // The same fallbacks as `pattern_definition` used when it stored the lines.
+    let scale = if scale.is_finite() && scale > 1e-9 { scale } else { 1.0 };
+    let ocs_angle = if ocs_angle.is_finite() { ocs_angle } else { 0.0 };
+    let world_angle = if world_angle.is_finite() { world_angle } else { 0.0 };
+    let mirror = |v: Vec2| Vec2::new(-v.x, v.y);
+    for line in lines {
+        let file_angle = line.angle.to_radians() + ocs_angle;
+        let base = mirror(origin + Vec2::new(line.origin.0, line.origin.1).rotate(ocs_angle) * scale);
+        let offset = mirror(Vec2::new(line.delta.0, line.delta.1).rotate(file_angle) * scale);
+        let angle = std::f64::consts::PI - file_angle;
+        let local = (base - origin).rotate(-world_angle) * (1.0 / scale);
+        let delta = offset.rotate(-angle) * (1.0 / scale);
+        line.angle = (angle - world_angle).to_degrees();
+        line.origin = (local.x, local.y);
+        line.delta = (delta.x, delta.y);
+    }
 }
 
 /// Hatch origin and background colour from `CADCRAFT` xdata: `1000 HATCH`, `1011` origin,
