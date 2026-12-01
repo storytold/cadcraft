@@ -68,6 +68,10 @@ struct State {
     /// The control of the dialog that last had the focus, to give it back when a list or menu
     /// opened from the dialog closes.
     last_focus: Option<egui::Id>,
+    /// The control a closed list or menu owes the focus, with the pass it closed in.
+    restore_to: Option<(egui::Id, u64)>,
+    /// The pass a popup last closed in: for a pass or two its item still looks focused.
+    popup_closed: u64,
     /// The rename field takes the focus when it first shows.
     rename_focus: bool,
 }
@@ -95,12 +99,13 @@ fn page(st: &State) -> Page {
 }
 
 /// Follows who has the keys (see `State::has_keys`) from where the focus and the pointer are.
-fn track_keys(ctx: &egui::Context, st: &mut State, popup_open: bool) {
+fn track_keys(ctx: &egui::Context, st: &mut State, popup_open: bool, pass: u64) {
     let focus_layer = ctx.memory(|memory| memory.focused()).and_then(|id| ctx.read_response(id)).map(|widget| widget.layer_id);
     match focus_layer {
         Some(layer) if Some(layer) == st.layer => st.has_keys = true,
-        // A list or menu: opened from the dialog or from anywhere else, so nothing changes.
-        Some(layer) if layer.order == egui::Order::Foreground && popup_open => {}
+        // A list or menu: opened from the dialog or from anywhere else, so nothing changes. One that
+        // has just closed still shows its item as focused for a pass or two.
+        Some(layer) if layer.order == egui::Order::Foreground && (popup_open || pass <= st.popup_closed.saturating_add(2)) => {}
         // The drawing, the command line, another window, or an editor over the drawing.
         Some(_) => st.has_keys = false,
         None => {}
@@ -212,10 +217,25 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
     st.last_pass = Some(pass);
     // Read before the dialog draws: a popup closes itself on an Escape while it is drawn.
     let popup_open = st.popup_was || egui::Popup::is_any_open(ctx);
-    track_keys(ctx, &mut st, popup_open);
+    track_keys(ctx, &mut st, popup_open, pass);
     if opening {
         st.focus_before = ctx.memory(|memory| memory.focused());
         st.has_keys = true;
+    }
+    // The focus a closed list or menu owes back: only to a control that is still there and
+    // enabled (the choice may have turned a button off, hidden a row or deleted a style); else the
+    // chosen style takes it. A focus request already waiting is not overridden.
+    if let Some((id, since)) = st.restore_to
+        && pass >= since.saturating_add(2)
+    {
+        st.restore_to = None;
+        if st.has_keys {
+            if !st.take_focus && ctx.read_response(id).is_some_and(|widget| widget.enabled()) {
+                ctx.memory_mut(|memory| memory.request_focus(id));
+            } else {
+                st.take_focus = true;
+            }
+        }
     }
     if st.doc_uid != doc_state.uid {
         // A drawing switch starts the page state again. What the dialog remembers about the focus
@@ -300,9 +320,13 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
         && !popup_now
         && by_key
         && st.has_keys
-        && let Some(id) = st.last_focus.filter(|id| ctx.read_response(*id).is_some())
+        && let Some(id) = st.last_focus
     {
-        ctx.memory_mut(|memory| memory.request_focus(id));
+        // Given back two passes later, once what the menu or list did has been drawn.
+        st.restore_to = Some((id, pass));
+    }
+    if popup_open && !popup_now {
+        st.popup_closed = pass;
     }
     st.popup_was = popup_now;
     if let Some(id) =

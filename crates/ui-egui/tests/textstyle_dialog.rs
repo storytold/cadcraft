@@ -609,6 +609,40 @@ fn delete_from_the_context_menu_by_the_keyboard_keeps_the_focus_in_the_dialog() 
 }
 
 #[test]
+fn a_menu_choice_that_turns_off_the_control_last_focused_leaves_the_focus_in_the_dialog() {
+    let mut h = dialog(|app| {
+        app.run("style", json!({ "name": "Spare", "current": false })).unwrap();
+    });
+    tab_to(&mut h, "Spare");
+    press(&mut h, Key::Enter);
+    // The main Set Current button has the focus; the menu's Set Current turns that button off.
+    tab_to(&mut h, "Set Current");
+    h.get(by().label("Spare").role(Role::Button)).click_secondary();
+    h.run_steps(3);
+    h.get_all(by().label("Set Current").role(Role::Button)).last().expect("the menu has the entry").focus();
+    h.run_steps(2);
+    press(&mut h, Key::Enter);
+    h.run_steps(4);
+    assert_eq!(h.state().session.doc().unwrap().header.str("TEXTSTYLE", ""), "Spare", "the menu made Spare current");
+    assert!(focus_name(&h).is_some(), "the focus is on a control of the dialog, not nowhere");
+}
+
+#[test]
+fn a_filter_choice_that_hides_the_last_focused_row_leaves_the_focus_in_the_dialog() {
+    let mut h = dialog(|app| {
+        app.run("style", json!({ "name": "Spare", "current": false })).unwrap();
+    });
+    tab_to(&mut h, "Spare");
+    h.get(by().role(Role::ComboBox).label("Styles")).click();
+    h.run_steps(3);
+    tab_to(&mut h, "Styles in use");
+    press(&mut h, Key::Enter);
+    h.run_steps(4);
+    assert!(h.query_all(by().label("Spare").role(Role::Button)).next().is_none(), "the filter hides Spare");
+    assert!(focus_name(&h).is_some(), "the focus is on a control of the dialog, not nowhere");
+}
+
+#[test]
 fn the_keyboard_answers_the_unsaved_changes_prompt() {
     let mut h = dialog(|app| {
         app.run("style", json!({ "name": "Notes", "current": false })).unwrap();
