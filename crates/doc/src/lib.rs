@@ -32,7 +32,7 @@ pub use constraint::*;
 pub use entity::*;
 pub use extents::{
     BlockBoundsCache, MAX_BLOCK_DEPTH, ViewportBounds, entity_bounds, entity_bounds_cached, extent_bounds, extent_bounds_cached, ole_frame,
-    ole_frame_accepts, ole_frame_transform, point_on_defpoints,
+    ole_frame_accepts, ole_frame_transform,
 };
 pub use format::Format;
 pub use gdt::*;
@@ -489,10 +489,16 @@ impl Drawing {
         Ok(h)
     }
 
-    /// Effective visibility of an entity (its own flag, its layer on/thawed, not hidden by object
-    /// isolation).
+    /// Effective visibility of an entity that is not a part of a block: its own flag, the layer
+    /// it is shown by on and thawed ([`Entity::shown_layer`]), not hidden by object isolation.
+    /// A point on the layer Defpoints is shown by layer 0, with one limit: while Defpoints is
+    /// frozen for the drawing AutoCAD 2022 neither selects it nor snaps to it, so it does not
+    /// show then.
     pub fn is_visible(&self, e: &Entity) -> bool {
-        e.common.visible && self.layer(&e.common.layer).is_none_or(Layer::visible) && !self.is_hidden_object(e.handle)
+        e.common.visible
+            && self.layer(e.shown_layer()).is_none_or(Layer::visible)
+            && !(e.is_definition_point() && self.layer(&e.common.layer).is_some_and(|l| l.frozen))
+            && !self.is_hidden_object(e.handle)
     }
 
     /// Whether ISOLATEOBJECTS / HIDEOBJECTS hid `h` for this session.

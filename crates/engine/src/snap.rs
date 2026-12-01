@@ -545,7 +545,7 @@ fn gather_in(
     let mut count = 0usize;
     let mut budget = MAX_BLOCK_LEAVES;
     for (e, known) in crate::select::candidates(d, space, ix, &probe.expand(aperture), true, false)? {
-        if !d.is_visible(e) || frozen.iter().any(|l| l.eq_ignore_ascii_case(&e.common.layer)) || Some(e.handle) == skip {
+        if !d.is_visible(e) || crate::select::on_frozen_layer(frozen, e) || Some(e.handle) == skip {
             continue;
         }
         let inf = crate::select::is_infinite(e);
@@ -925,10 +925,11 @@ fn block_leaves(d: &Drawing, ins: &Insert, m: &Mat3, depth: usize, budget: &mut 
     }
 }
 
-/// Whether `e`, inside a block reference or a record's graphics, is drawn: not hidden, and on
-/// layer 0 (which takes the visible layer of what holds it) or a layer that is on and not frozen.
+/// Whether `e`, inside a block reference or a record's graphics, is drawn: not hidden, and
+/// shown by layer 0 (which takes the visible layer of what holds it; a point on the layer
+/// Defpoints is, [`cadcraft_doc::Entity::shown_layer`]) or on a layer that is on and not frozen.
 fn drawn_inside(d: &Drawing, e: &cadcraft_doc::Entity, frozen: &[String]) -> bool {
-    e.common.visible && (e.common.layer == "0" || (d.is_visible(e) && !frozen.iter().any(|l| l.eq_ignore_ascii_case(&e.common.layer))))
+    e.common.visible && (e.shown_layer() == "0" || (d.is_visible(e) && !frozen.iter().any(|l| l.eq_ignore_ascii_case(&e.common.layer))))
 }
 
 /// Calls `f` with each object the graphics of a record kept as read draw (a proxy's, #2697, or a

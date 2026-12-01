@@ -5,26 +5,32 @@ use super::{Color, Ctx, Drawing, Entity, Ink, Lineweight, ink};
 /// of the layer it is drawn on (for ByLayer, see [`transparency`]) and its locked-layer fade.
 type Resolved = (Ink, f32, Option<cadcraft_doc::Linetype>, f64, bool, u8, u8);
 
+/// How `e` is drawn, by the layer it is shown by ([`Entity::shown_layer`]). A point on the layer
+/// Defpoints is shown by layer 0, and its own layer still counts twice: frozen for the drawing it
+/// hides a point that is not a part of a block ([`Drawing::is_visible`]), and marked "do not
+/// plot" it keeps the point off a plot.
 pub(crate) fn resolve(ctx: &Ctx, e: &Entity, plotting: bool) -> Resolved {
-    // A selection through a viewport counts a point on Defpoints inside a block whatever the
-    // viewport freezes.
-    let kept = ctx.selecting && ctx.depth > 0 && cadcraft_doc::point_on_defpoints(e);
-    resolve_in(ctx, &e.common, plotting, if kept { &[] } else { ctx.frozen })
+    let mut resolved = resolve_on(ctx, &e.common, e.shown_layer(), plotting);
+    if e.is_definition_point() && ctx.d.layer(&e.common.layer).is_some_and(|l| (ctx.depth == 0 && l.frozen) || (plotting && !l.plot)) {
+        resolved.4 = false;
+    }
+    resolved
 }
 
 /// [`resolve`] for an object's properties `c`.
 pub(crate) fn resolve_common(ctx: &Ctx, c: &cadcraft_doc::Common, plotting: bool) -> Resolved {
-    resolve_in(ctx, c, plotting, ctx.frozen)
+    resolve_on(ctx, c, &c.layer, plotting)
 }
 
-/// [`resolve_common`] with `frozen` as the layers the viewport leaves out.
-fn resolve_in(ctx: &Ctx, c: &cadcraft_doc::Common, plotting: bool, frozen: &[String]) -> Resolved {
+/// [`resolve_common`] for an object shown by `layer`, which may differ from the layer `c` names
+/// ([`Entity::shown_layer`]).
+fn resolve_on(ctx: &Ctx, c: &cadcraft_doc::Common, layer: &str, plotting: bool) -> Resolved {
     let d = ctx.d;
     // Layer "0" inside a block takes the insert's layer.
-    let layer_name = if c.layer == "0" { ctx.block_layer.as_deref().unwrap_or("0") } else { c.layer.as_str() };
+    let layer_name = if layer == "0" { ctx.block_layer.as_deref().unwrap_or("0") } else { layer };
     let layer = d.layer(layer_name);
     let visible =
-        c.visible && layer.is_none_or(|l| l.visible() && (!plotting || l.plot)) && !frozen.iter().any(|f| f.eq_ignore_ascii_case(layer_name));
+        c.visible && layer.is_none_or(|l| l.visible() && (!plotting || l.plot)) && !ctx.frozen.iter().any(|f| f.eq_ignore_ascii_case(layer_name));
     let layer_color = ctx.layer_color(layer_name).unwrap_or(Color::Index(7));
     let rgb = ink(c.color, layer_color, ctx.block_color);
     let lw = match c.lineweight {

@@ -21,6 +21,23 @@ impl Entity {
     pub fn new(handle: Handle, kind: EntityKind) -> Self {
         Entity { handle, common: Common::default(), kind }
     }
+
+    /// Whether this is a point on the layer Defpoints (the name in any case). The block of a
+    /// dimension holds the dimension's definition points as such points.
+    pub fn is_definition_point(&self) -> bool {
+        matches!(self.kind, EntityKind::Point(_)) && self.common.layer.eq_ignore_ascii_case("Defpoints")
+    }
+
+    /// The layer this entity is shown by: the layer whose state decides whether it is drawn,
+    /// selected and snapped to, and whose properties it takes ByLayer. That is its own layer,
+    /// with one exception: a point on the layer Defpoints ([`Entity::is_definition_point`]) is
+    /// shown by layer "0", as AutoCAD 2022 shows it. Outside a block the state of layer 0
+    /// decides; inside a block the block reference's layer does, as for every part on layer 0.
+    /// So a dimension stays selectable by its definition points whatever state Defpoints is in.
+    /// Everything else on Defpoints follows that layer. A lock goes by the entity's own layer.
+    pub fn shown_layer(&self) -> &str {
+        if self.is_definition_point() { "0" } else { &self.common.layer }
+    }
 }
 fn one() -> f64 {
     1.0

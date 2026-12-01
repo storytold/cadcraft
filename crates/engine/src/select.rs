@@ -289,10 +289,12 @@ fn in_box(pts: impl Iterator<Item = Vec2>, angle: f64, p: Vec2) -> bool {
     !b.is_empty() && b.contains(turn(p))
 }
 
-/// Whether `e` is on one of the layers in `frozen`: the layers frozen in a layout viewport, which
-/// does not draw their objects. The names are compared as the renderer compares them.
+/// Whether `e` is shown by one of the layers in `frozen` ([`Entity::shown_layer`]): the layers
+/// frozen in a layout viewport, which does not draw their objects. The names are compared as the
+/// renderer compares them.
 pub(crate) fn on_frozen_layer(frozen: &[String], e: &Entity) -> bool {
-    frozen.iter().any(|l| l.eq_ignore_ascii_case(&e.common.layer))
+    let layer = e.shown_layer();
+    frozen.iter().any(|l| l.eq_ignore_ascii_case(layer))
 }
 
 /// The last object of `store`, in draw order, that is not on one of the layers in `frozen`, the

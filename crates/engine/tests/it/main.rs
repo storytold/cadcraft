@@ -40,6 +40,7 @@ mod count;
 mod dash_block;
 mod dash_units;
 mod data_extraction;
+mod defpoints_points;
 mod dim_baseline_spacing;
 mod dim_chain;
 mod dim_commands;

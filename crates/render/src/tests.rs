@@ -120,8 +120,8 @@ fn dimension_of_p() -> EntityKind {
 /// layer that is a part of a block is kept: in the block a dimension draws, where its definition
 /// points are, in that of a dimension inside a block and in that of a plain reference. The line
 /// on Defpoints in the same block is left out, in a dimension too, like the line on the other
-/// frozen layer. A point on Defpoints that is not a part of a block is left out with its layer,
-/// like every object on a layer the viewport freezes: the rule is about the parts of blocks.
+/// frozen layer. A point on Defpoints that is not a part of a block is kept too: it is shown by
+/// layer 0 ([`cadcraft_doc::Entity::shown_layer`]), which the viewport draws.
 #[test]
 fn entities_built_for_a_viewport_keep_the_points_on_defpoints_in_a_block() {
     let d = drawing_with_p();
@@ -134,15 +134,17 @@ fn entities_built_for_a_viewport_keep_the_points_on_defpoints_in_a_block() {
     let ys = |l: &DisplayList| -> Vec<f64> { l.prims.iter().map(|p| l.points(p)[0].y).collect() };
     let opts = Options::default();
     let frozen = ["defpoints".to_string(), "Hidden".to_string()];
-    assert_eq!(ys(&build_entities_in_viewport(&d, &ents, &opts, &frozen)), [0.0, 5.0, 0.0, 5.0, 0.0, 5.0]);
+    assert_eq!(ys(&build_entities_in_viewport(&d, &ents, &opts, &frozen)), [0.0, 5.0, 0.0, 5.0, 0.0, 5.0, 9.0]);
     assert_eq!(ys(&build_entities_in_viewport(&d, &ents, &opts, &[])), [0.0, 5.0, 6.0, 7.0, 0.0, 5.0, 6.0, 7.0, 0.0, 5.0, 6.0, 7.0, 9.0]);
 }
 
-/// A layout viewport that freezes the layer Defpoints does not draw the points on it, a part of a
-/// dimension's block or of a reference's: only a selection through the viewport counts them
-/// ([`build_entities_in_viewport`]). A viewport that draws the layer draws them.
+/// A layout viewport that freezes the layer Defpoints still draws the points on it that are a
+/// part of a dimension's block or of a reference's, as a selection through the viewport counts
+/// them ([`build_entities_in_viewport`]): they are shown by layer 0, so by the layer of what
+/// holds them. The line on Defpoints beside each is not drawn. A viewport that draws the layer
+/// draws all of them.
 #[test]
-fn a_viewport_that_freezes_defpoints_does_not_draw_the_points_on_it() {
+fn a_viewport_that_freezes_defpoints_draws_the_points_on_it_in_a_block() {
     let drawn = |frozen: &[&str]| -> Vec<f64> {
         let mut d = drawing_with_p();
         d.add(&Space::Model, Common::default(), dimension_of_p()).unwrap();
@@ -158,8 +160,67 @@ fn a_viewport_that_freezes_defpoints_does_not_draw_the_points_on_it() {
         d.add(&paper, Common::default(), EntityKind::Viewport(v)).unwrap();
         viewport_points(&build(&d, &paper, &Options::default())).iter().map(|p| p[0].y).collect()
     };
-    assert_eq!(drawn(&["defpoints"]), [0.0, 7.0, 10.0, 17.0, 20.0, 27.0]);
+    assert_eq!(drawn(&["defpoints"]), [0.0, 5.0, 7.0, 10.0, 15.0, 17.0, 20.0, 25.0, 27.0]);
     assert_eq!(drawn(&[]), [0.0, 5.0, 6.0, 7.0, 10.0, 15.0, 16.0, 17.0, 20.0, 25.0, 26.0, 27.0]);
+}
+
+/// A point on the layer Defpoints is drawn by layer 0: where layer 0 shows and in its colour,
+/// whether Defpoints is on, off or frozen in the viewport drawn. Inside a block it is drawn with
+/// the block reference, in the colour of the reference's layer, with Defpoints frozen for the
+/// drawing too. A point that is not a part of a block is not drawn while Defpoints is frozen for
+/// the drawing: AutoCAD 2022 does not select it then although it still draws it, and CADCraft
+/// draws what can be selected. A line on Defpoints is drawn by Defpoints. Defpoints is not
+/// plotted, and neither are its points.
+#[test]
+fn a_point_on_defpoints_is_drawn_by_layer_0() {
+    let (yellow, red, blue) = (Rgb(255, 255, 0), Rgb(255, 0, 0), Rgb(0, 0, 255));
+    let line = |a: [f64; 2], b: [f64; 2]| EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(a[0], a[1], 0.0), b: Vec3::new(b[0], b[1], 0.0) });
+    let point = |p: [f64; 2]| EntityKind::Point(cadcraft_doc::Point { p: Vec3::new(p[0], p[1], 0.0), angle: 0.0 });
+    let on = |layer: &str| Common { layer: layer.into(), ..Default::default() };
+    let mut d = Drawing::new_metric();
+    d.ensure_layer("Work");
+    for (name, index) in [("0", 2), ("Defpoints", 1), ("Work", 5)] {
+        d.layer_mut(name).unwrap().color = Color::Index(index);
+    }
+    // BQ: a line on layer 0 and, 3 above its middle, a point on Defpoints.
+    let mut block = cadcraft_doc::Block::new("BQ");
+    for (handle, kind, layer) in [(1, line([0.0, 0.0], [10.0, 0.0]), "0"), (2, point([5.0, 3.0]), "Defpoints")] {
+        let mut part = cadcraft_doc::Entity::new(Handle(handle), kind);
+        part.common.layer = layer.into();
+        block.entities.push(part);
+    }
+    d.blocks.insert("BQ".into(), std::sync::Arc::new(block));
+    d.add(&Space::Model, on("Defpoints"), point([20.0, -25.0])).unwrap();
+    d.add(&Space::Model, on("Defpoints"), line([40.0, -25.0], [50.0, -25.0])).unwrap();
+    let reference = cadcraft_doc::Insert { block: "BQ".into(), insert: Vec3::new(60.0, 0.0, 0.0), ..Default::default() };
+    d.add(&Space::Model, on("Work"), EntityKind::Insert(reference)).unwrap();
+    // The colour of what a list draws from (x, y), if anything.
+    let at = |l: &DisplayList, x: f64, y: f64| {
+        l.prims.iter().find(|p| l.points(p).first().is_some_and(|q| (q.x - x).abs() < 1e-9 && (q.y - y).abs() < 1e-9)).map(|p| p.color)
+    };
+    // The loose point, the line on Defpoints, the point in the block and the block's line.
+    let seen = |l: &DisplayList| (at(l, 20.0, -25.0), at(l, 40.0, -25.0), at(l, 65.0, 3.0), at(l, 60.0, 0.0));
+    let opts = Options::default();
+    let drawn = |d: &Drawing| seen(&build(d, &Space::Model, &opts));
+    assert_eq!(drawn(&d), (Some(yellow), Some(red), Some(blue), Some(blue)));
+    let with = |name: &str, change: fn(&mut cadcraft_doc::Layer)| {
+        let mut d = d.clone();
+        change(d.layer_mut(name).unwrap());
+        d
+    };
+    assert_eq!(drawn(&with("Defpoints", |l| l.on = false)), (Some(yellow), None, Some(blue), Some(blue)), "Defpoints off");
+    assert_eq!(drawn(&with("Defpoints", |l| l.frozen = true)), (None, None, Some(blue), Some(blue)), "Defpoints frozen");
+    assert_eq!(drawn(&with("0", |l| l.on = false)), (None, Some(red), Some(blue), Some(blue)), "layer 0 off");
+    // With layer 0 frozen for the drawing AutoCAD does not draw the line on Defpoints either.
+    // CADCraft draws it, as it did before, and that cell is not asked.
+    let (loose, _, in_block, block_line) = drawn(&with("0", |l| l.frozen = true));
+    assert_eq!((loose, in_block, block_line), (None, Some(blue), Some(blue)), "layer 0 frozen");
+    // As a layout viewport that freezes one of the layers draws model space.
+    let through = |name: &str| seen(&build_entities_in_viewport(&d, d.model.iter().map(|e| e.as_ref()), &opts, &[name.to_string()]));
+    assert_eq!(through("defpoints"), (Some(yellow), None, Some(blue), Some(blue)), "Defpoints frozen in the viewport");
+    assert_eq!(through("0"), (None, Some(red), Some(blue), Some(blue)), "layer 0 frozen in the viewport");
+    // A plot leaves out the layer Defpoints, which is marked "do not plot", and its points.
+    assert_eq!(seen(&build_plot(&d, &Space::Model, &opts)), (None, None, None, Some(blue)));
 }
 
 #[test]

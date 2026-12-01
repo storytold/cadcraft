@@ -1147,3 +1147,45 @@ fn layout_lookups_by_name_cost_about_the_same_for_any_table_size() {
     d.layouts = long_names("L").zip(1..).map(|(n, tab)| Layout::new(&n, tab)).collect();
     lookups_by_name_are_quick("L", |n| d.layout(n).is_some());
 }
+
+/// A point on the layer Defpoints is shown by layer 0: it shows where a point on layer 0 shows,
+/// whether Defpoints is on or off, and not while Defpoints is frozen for the drawing. A line on
+/// Defpoints, and a point on another layer, are shown by their own layer. The layer's name
+/// counts in any case.
+#[test]
+fn a_point_on_defpoints_is_shown_by_layer_0() {
+    let mut d = Drawing::new_metric();
+    d.ensure_layer("Other");
+    let point = |layer: &str| {
+        let mut e = Entity::new(Handle(1), EntityKind::Point(Point { p: Vec3::ZERO, angle: 0.0 }));
+        e.common.layer = layer.into();
+        e
+    };
+    let mut on_the_layer = Entity::new(Handle(2), line((0.0, 0.0), (1.0, 0.0)));
+    on_the_layer.common.layer = "Defpoints".into();
+    let (q, lower, other) = (point("Defpoints"), point("defpoints"), point("Other"));
+    assert!(q.is_definition_point() && lower.is_definition_point() && !other.is_definition_point() && !on_the_layer.is_definition_point());
+    assert_eq!((q.shown_layer(), lower.shown_layer(), other.shown_layer(), on_the_layer.shown_layer()), ("0", "0", "Other", "Defpoints"));
+    // Each state of the two layers with what shows: the point, the line. The line is not asked
+    // while layer 0 is off or frozen: AutoCAD 2022 has a second rule for what is on Defpoints
+    // then, which CADCraft does not follow.
+    let states: [(&str, fn(&mut Layer), bool, Option<bool>); 6] = [
+        ("Defpoints", |l| l.on = false, true, Some(false)),
+        ("Defpoints", |l| l.frozen = true, false, Some(false)),
+        ("Defpoints", |l| l.locked = true, true, Some(true)),
+        ("0", |l| l.on = false, false, None),
+        ("0", |l| l.frozen = true, false, None),
+        ("0", |l| l.locked = true, true, Some(true)),
+    ];
+    assert!(d.is_visible(&q) && d.is_visible(&lower) && d.is_visible(&on_the_layer));
+    for (i, (name, change, point_shows, line_shows)) in states.into_iter().enumerate() {
+        let mut d = d.clone();
+        change(d.layer_mut(name).unwrap());
+        assert_eq!(d.is_visible(&q), point_shows, "the point in state {i}, of the layer {name}");
+        assert_eq!(d.is_visible(&lower), point_shows, "the point on \"defpoints\" in state {i}, of the layer {name}");
+        if let Some(line_shows) = line_shows {
+            assert_eq!(d.is_visible(&on_the_layer), line_shows, "the line in state {i}, of the layer {name}");
+        }
+        assert!(d.is_visible(&other), "a point on another layer in state {i}, of the layer {name}");
+    }
+}

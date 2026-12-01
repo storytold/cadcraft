@@ -301,27 +301,17 @@ fn text_box(t: &crate::Text, len: usize) -> Bounds2 {
     Bounds2::from_points(local.map(|p| origin + p.rotate(rotation)))
 }
 
-/// Whether `e` is a point on the layer Defpoints (the name in any case), as the block of a
-/// dimension holds the dimension's definition points. The reference app selects a dimension and a
-/// block reference by such a point of its block whatever a viewport freezes, the layer Defpoints
-/// too, where a line on that layer follows the viewport. So a selection through a viewport counts
-/// such a part of a block ([`ViewportBounds`]); the viewport itself does not draw it.
-pub fn point_on_defpoints(e: &Entity) -> bool {
-    matches!(e.kind, EntityKind::Point(_)) && e.common.layer.eq_ignore_ascii_case("Defpoints")
-}
-
 /// Whether an entity inside a block definition shows: its own invisible flag and its layer count,
 /// as when drawing. Dimensional constraints of dynamic blocks (layer `*ADSK_CONSTRAINTS`) and the
 /// entities a visibility state hides are invisible this way, and they sit far from the block's
-/// geometry in real drawings. Layer "0" takes the insert's layer, which the caller has checked.
+/// geometry in real drawings. Layer "0" takes the insert's layer, which the caller has checked,
+/// and so does a point on the layer Defpoints, which is shown by layer 0 ([`Entity::shown_layer`]).
 /// `off_counts`: a layer turned off counts too, as in the drawing's extents ([`extent_bounds`]).
-/// `frozen`: the layers frozen in the layout viewport measured through ([`ViewportBounds`]); a
-/// point on the layer Defpoints counts whatever that viewport freezes ([`point_on_defpoints`]).
+/// `frozen`: the layers frozen in the layout viewport measured through ([`ViewportBounds`]).
 fn in_block_visible(d: &Drawing, e: &Entity, off_counts: bool, frozen: &[String]) -> bool {
-    let frozen: &[String] = if point_on_defpoints(e) { &[] } else { frozen };
     // Attribute definitions are not drawn in an insert (its attribs are, see below), except
     // constant ones, which the insert's bounds add on their own.
-    !matches!(e.kind, EntityKind::AttDef(_)) && e.common.visible && layer_counts(d, &e.common.layer, off_counts, frozen)
+    !matches!(e.kind, EntityKind::AttDef(_)) && e.common.visible && layer_counts(d, e.shown_layer(), off_counts, frozen)
 }
 
 /// Whether what lies on `layer` inside an insert counts: layer "0" takes the insert's layer, which
@@ -507,10 +497,10 @@ pub fn extent_bounds_cached<'a>(d: &'a Drawing, e: &Entity, cache: &mut BlockBou
 /// layers frozen in that viewport left out, as the viewport leaves them out when it draws. It
 /// keeps the block bounds it has measured, as a [`BlockBoundsCache`] does, so use one only while
 /// the drawing it measured is unchanged. The layers belong to it, so the bounds measured through
-/// one viewport never answer for another. Two things a selection counts whatever the viewport
-/// draws stay in: a clipped reference (XCLIP) is selected by its boundary, so it keeps the box the
-/// drawing gives it, and a dimension by its definition points, which its block holds as points on
-/// the layer Defpoints, so such a point counts in any block ([`point_on_defpoints`]).
+/// one viewport never answer for another. A clipped reference (XCLIP) is selected by its boundary
+/// whatever the viewport draws, so it keeps the box the drawing gives it. A dimension's definition
+/// points, which its block holds as points on the layer Defpoints, are shown by layer 0
+/// ([`Entity::shown_layer`]), so such a point counts in any block whatever the viewport freezes.
 pub struct ViewportBounds<'a> {
     /// The layers frozen in the viewport.
     frozen: &'a [String],
@@ -535,11 +525,12 @@ impl<'a> ViewportBounds<'a> {
     /// Whether the viewport leaves `part` out for its layer. `part` is an entity of the block
     /// that an object the viewport draws is drawn from (a block reference, a dimension, a
     /// multileader), and it is left out when its layer is frozen in the viewport, as in the
-    /// boxes above. A part on layer 0 never is: it takes the layer of the object, which the
-    /// caller has checked. What the drawing itself hides (a layer frozen for the whole drawing
-    /// or turned off) is not looked at here.
+    /// boxes above. A part shown by layer 0 never is ([`Entity::shown_layer`]): it takes the
+    /// layer of the object, which the caller has checked. What the drawing itself hides (a layer
+    /// frozen for the whole drawing or turned off) is not looked at here.
     pub fn leaves_out(&self, part: &Entity) -> bool {
-        part.common.layer != "0" && frozen_in(self.frozen, &part.common.layer)
+        let layer = part.shown_layer();
+        layer != "0" && frozen_in(self.frozen, layer)
     }
 
     /// The box of what the viewport draws of `e`. Like [`entity_bounds`] it does not look at the
@@ -1196,14 +1187,16 @@ mod tests {
         }
     }
 
-    /// With the layer Defpoints frozen in the viewport, a point on that layer that is a part of a
-    /// block still counts: in the block of a reference, one block deeper, in the block of a
-    /// dimension, as its definition points are held, and in that of a dimension that is itself a
-    /// part of a block. Here the point lies far above all the rest. A line on Defpoints, a point
-    /// on another frozen layer and a line on one are left out. One [`ViewportBounds`] gives each of
-    /// them the box a fresh one gives it.
+    /// A point on the layer Defpoints that is a part of a block counts with what holds it, as a
+    /// part on layer 0 does, whatever state Defpoints is in: frozen in the viewport measured
+    /// through, turned off or frozen for the drawing. That is so in the block of a reference, one
+    /// block deeper, in the block of a dimension, as its definition points are held, and in that
+    /// of a dimension that is itself a part of a block. Here the point lies far above all the
+    /// rest. A line on Defpoints, a point on another layer in that state and a line on one are
+    /// left out. One [`ViewportBounds`] gives each of them the box a fresh one gives it, and the
+    /// drawing's extents count the point in every one of those states.
     #[test]
-    fn a_viewport_keeps_the_points_on_defpoints_in_a_block() {
+    fn a_point_on_defpoints_counts_in_a_block_as_a_part_on_layer_0() {
         let line = |handle: u64, y: f64, layer: &str| {
             let kind = EntityKind::Line(crate::Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(10.0, y, 0.0) });
             let mut e = Entity::new(crate::Handle(handle), kind);
@@ -1252,6 +1245,8 @@ mod tests {
         // along y = 250 and a line on "Hidden" along y = 300. NP holds a reference to P, DP a
         // dimension that draws P. H is P with the point on "Hidden".
         add("P", vec![line(1, 0.0, "0"), point(2, 200.0, "Defpoints"), line(3, 250.0, "Defpoints"), line(4, 300.0, "Hidden")]);
+        // Q is P without the lines above the point.
+        add("Q", vec![line(1, 0.0, "0"), point(2, 200.0, "Defpoints")]);
         add("NP", vec![ins("P")]);
         add("DP", vec![dimension("P")]);
         add("H", vec![line(1, 0.0, "0"), point(2, 200.0, "Hidden")]);
@@ -1270,6 +1265,23 @@ mod tests {
         for e in [ins("P"), ins("NP"), dimension("P"), ins("DP"), ins("H")] {
             let (shared, fresh) = (view.entity_bounds(&d, &e), ViewportBounds::new(&frozen).entity_bounds(&d, &e));
             assert_eq!((shared.min, shared.max), (fresh.min, fresh.max));
+        }
+        // Turned off, then frozen for the drawing: the same answers with no viewport involved.
+        let mut off = d.clone();
+        off.layer_mut("Defpoints").unwrap().on = false;
+        off.layer_mut("Hidden").unwrap().on = false;
+        let mut cold = d.clone();
+        cold.layer_mut("Defpoints").unwrap().frozen = true;
+        cold.layer_mut("Hidden").unwrap().frozen = true;
+        for (state, name) in [(&off, "off"), (&cold, "frozen")] {
+            for e in [ins("P"), ins("NP"), dimension("P"), ins("DP")] {
+                assert_eq!(entity_bounds(state, &e, 0).max.y, 200.0, "{name}: the point counts, the lines above it do not");
+            }
+            assert_eq!(ys(entity_bounds(state, &ins("H"), 0)), (0.0, 0.0), "{name}: a point on another layer in that state");
+        }
+        // The drawing's extents count the point in each of these states too.
+        for (state, name) in [(&d, "on"), (&off, "off"), (&cold, "frozen")] {
+            assert_eq!(extent_bounds(state, &ins("Q")).max.y, 200.0, "the extents with Defpoints {name}");
         }
     }
 
