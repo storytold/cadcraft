@@ -217,10 +217,10 @@ fn for_each_insert_polyline(list: &cadcraft_render::DisplayList, mut f: impl FnM
 ///
 /// An entry is reused only while the object itself (compared by value), the tolerance and the
 /// context it is drawn in are unchanged: the frozen layers, every block definition (by identity,
-/// as [`crate::spatial`] keys its index), the header and the drawing tables the renderer reads. A
-/// stale entry can therefore never be returned, whatever made the change (a command, a prompt,
-/// undo, a script). The context is compared once per [`scope`] (one pick) rather than once per
-/// object; outside a scope it is compared on every call.
+/// as [`crate::spatial`] keys its index), the loaded images (by identity), the header and the
+/// drawing tables the renderer reads. A stale entry can therefore never be returned, whatever made
+/// the change (a command, a prompt, undo, a script). The context is compared once per [`scope`]
+/// (one pick) rather than once per object; outside a scope it is compared on every call.
 mod hit_geom_cache {
     use std::cell::Cell;
     use std::collections::HashMap;
@@ -229,8 +229,8 @@ mod hit_geom_cache {
     use std::sync::{Arc, Mutex, PoisonError};
 
     use cadcraft_doc::{
-        AnnoScale, Block, DimStyle, Drawing, Entity, Handle, Header, Layer, Linetype, MLeaderStyle, MLineStyle, NamedList, NamedMap, TableStyle,
-        TextStyle,
+        AnnoScale, Block, DimStyle, Drawing, Entity, Handle, Header, Layer, Linetype, MLeaderStyle, MLineStyle, NamedList, NamedMap, Rasters,
+        TableStyle, TextStyle,
     };
     use cadcraft_geom::Bounds2;
     use cadcraft_render::DisplayList;
@@ -265,6 +265,8 @@ mod hit_geom_cache {
         table_styles: NamedList<TableStyle>,
         mline_styles: Vec<MLineStyle>,
         scales: Vec<AnnoScale>,
+        /// The loaded images: an image without pixels is drawn crossed out.
+        rasters: Rasters,
     }
 
     impl Context {
@@ -281,6 +283,7 @@ mod hit_geom_cache {
                 table_styles: d.table_styles.clone(),
                 mline_styles: d.mline_styles.clone(),
                 scales: d.scales.clone(),
+                rasters: d.rasters.clone(),
             }
         }
 
@@ -297,6 +300,7 @@ mod hit_geom_cache {
                 && self.table_styles == d.table_styles
                 && self.mline_styles == d.mline_styles
                 && self.scales == d.scales
+                && self.rasters.same_as(&d.rasters)
         }
     }
 
@@ -1872,6 +1876,34 @@ mod hit_geom_cache_tests {
         }));
         assert_eq!(at(&d, 5.0, 5.0), None);
         assert_eq!(at(&d, 5.0, 15.0), Some(h));
+    }
+
+    /// An image in a block is drawn crossed out until its pixels are loaded: once they are, the
+    /// cross is no longer hit.
+    #[test]
+    fn cached_insert_geometry_follows_image_loading() {
+        let mut d = Drawing::new_metric();
+        let mut blk = Block::new("PHOTO");
+        let image = cadcraft_doc::Image {
+            u: Vec3::new(1.0, 0.0, 0.0),
+            v: Vec3::new(0.0, 1.0, 0.0),
+            size: Vec2::new(10.0, 10.0),
+            path: "photo.png".into(),
+            ..Default::default()
+        };
+        blk.entities.push(Entity::new(Handle(1_000_002), EntityKind::Image(image)));
+        d.blocks.insert("PHOTO".into(), Arc::new(blk));
+        let insert = Insert { block: "PHOTO".into(), ..Default::default() };
+        let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).unwrap();
+        // The middle of the image: on the cross, clear of the frame.
+        let middle = |d: &Drawing| pick(d, &Space::Model, Vec2::new(5.0, 5.0), 0.25);
+        for _ in 0..2 {
+            assert_eq!(middle(&d), Some(h), "not loaded: crossed out");
+        }
+        d.rasters.insert("photo.png", Arc::new(cadcraft_doc::Raster::new(2, 2, vec![255; 16]).unwrap()));
+        for _ in 0..2 {
+            assert_eq!(middle(&d), None, "loaded: the cross is gone");
+        }
     }
 
     /// A dimension is picked from cached geometry too: it follows the dimension when it moves and
