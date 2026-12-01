@@ -413,8 +413,8 @@ fn vport_record(d: &mut Drawing, names: &mut ByName, t: &T, first_active: bool) 
 
 /// The dash elements of an LTYPE record with their embedded text and shapes (DXF Reference,
 /// LTYPE): each `49` length starts an element; `74` type flags (1 absolute rotation, 2 text,
-/// 4 shape), `75` shape number, `340` STYLE, `46` scale, `50` rotation (radians), `44`/`45`
-/// offset and `9` text follow it.
+/// 4 shape), `75` shape number, `340` STYLE, `46` scale, `50` rotation (degrees, like other angles
+/// of a DXF file, #2253), `44`/`45` offset and `9` text follow it.
 ///
 /// At most [`MAX_LINETYPE_ELEMENTS`] elements are read, the cap a `.lin` file has: the rest of
 /// the pattern, with the text and shapes of its elements, is dropped and `true` comes back so
@@ -447,7 +447,7 @@ fn ltype_pattern(tags: &[Tag], styles: &HashMap<String, String>) -> (Vec<DashEle
             340 if complex => el.style = styles.get(&t.str().trim().to_ascii_uppercase()).filter(|n| !n.trim().is_empty()).cloned(),
             9 if el.text.is_some() => el.text = Some(t.str()),
             46 if complex && v.is_finite() => el.scale = v,
-            50 if complex && v.is_finite() => el.rotation = v,
+            50 if complex && v.is_finite() => el.rotation = v.to_radians(),
             44 if complex && v.is_finite() => el.offset.x = v,
             45 if complex && v.is_finite() => el.offset.y = v,
             _ => {}
