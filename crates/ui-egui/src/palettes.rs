@@ -925,11 +925,11 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
         });
         // The current layout's (or Model's) plot style table; named tables give the current plot style.
         let space = app.session.layout_space();
-        let layout = space.layout().and_then(|n| d.layout(n).map(|l| (n.to_string(), l.page.plot_style_table.clone())));
-        let table = match &layout {
-            Some((_, t)) => cadcraft_doc::plot_style_table(d, t),
-            None => d.model_page.as_ref().and_then(|m| cadcraft_doc::plot_style_table(d, &m.plot_style_table)),
-        };
+        let (sheet, current) = space
+            .layout()
+            .and_then(|n| d.layout(n).map(|l| (n.to_string(), l.page.plot_style_table.clone())))
+            .unwrap_or_else(|| ("Model".to_string(), d.model_page.as_ref().map(|m| m.plot_style_table.clone()).unwrap_or_default()));
+        let table = cadcraft_doc::plot_style_table(d, &current);
         match table.as_ref().filter(|t| !t.is_color_dependent()) {
             Some(t) => prop_row(ui, "Plot style", |ui| {
                 let items = ["ByLayer", "ByBlock"].map(String::from).into_iter().chain(t.styles.iter().map(|s| s.name.clone()));
@@ -939,25 +939,14 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
             }),
             None => prop_row(ui, "Plot style", |ui| read_only(ui, "ByColor")),
         }
-        match &layout {
-            Some((name, current)) => prop_row(ui, "Plot style table", |ui| {
-                let shown = if current.trim().is_empty() { "None".to_string() } else { current.clone() };
-                let items = std::iter::once("None".to_string()).chain(cadcraft_doc::plot_style_table_names(d));
-                if let Some(n) = pick_menu(ui, &shown, items) {
-                    act("pagesetup", json!({ "layout": name, "plotStyleTable": n }));
-                }
-            }),
-            None => prop_row(ui, "Plot style table", |ui| {
-                let current = d.model_page.as_ref().map(|m| m.plot_style_table.trim().to_string()).unwrap_or_default();
-                let shown = if current.is_empty() { "None".to_string() } else { current };
-                let items = std::iter::once("None".to_string()).chain(cadcraft_doc::plot_style_table_names(d));
-                if let Some(n) = pick_menu(ui, &shown, items) {
-                    act("pagesetup", json!({ "layout": "Model", "plotStyleTable": n }));
-                }
-            }),
-        }
-        let attached = layout.as_ref().map(|(n, _)| n.clone()).unwrap_or_else(|| "Model".into());
-        prop_row(ui, "Plot style attached to", |ui| read_only(ui, &attached));
+        prop_row(ui, "Plot style table", |ui| {
+            let shown = if current.trim().is_empty() { "None".to_string() } else { current.trim().to_string() };
+            let items = std::iter::once("None".to_string()).chain(cadcraft_doc::plot_style_table_names(d));
+            if let Some(n) = pick_menu(ui, &shown, items) {
+                act("pagesetup", json!({ "layout": &sheet, "plotStyleTable": n }));
+            }
+        });
+        prop_row(ui, "Plot style attached to", |ui| read_only(ui, &sheet));
         let kind = match &table {
             Some(t) if t.is_color_dependent() => "Color-dependent",
             Some(_) => "Named",

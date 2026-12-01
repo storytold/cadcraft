@@ -571,8 +571,11 @@ fn run_rename(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     match place {
         Where::Folder => {
             write_folder(cmd, &t)?;
-            if !same {
-                super::super::plotstyle_folder::delete(&old).map_err(|e| bad(cmd, e))?;
+            if !same && let Err(e) = super::super::plotstyle_folder::delete(&old) {
+                // Take the new file back, so the table isn't held twice and the rename can be tried again.
+                let undone = super::super::plotstyle_folder::delete(&to);
+                let left = if undone.is_ok() { "the table keeps its old name" } else { "both files now hold the table" };
+                return Err(bad(cmd, format!("can't remove `{old}` from the plot style folder ({e}); {left}")));
             }
             s.touch();
         }

@@ -35,6 +35,10 @@ fn folder() -> PlotStyleStore {
             Ok(())
         },
         delete: |n| {
+            // A file this folder refuses to remove, as a locked or read-only file would be.
+            if n.starts_with("stuck") {
+                return Err(format!("{n}: refused"));
+            }
             let mut f = files();
             let before = f.len();
             f.retain(|(x, _)| !x.eq_ignore_ascii_case(n));
@@ -309,4 +313,13 @@ fn plotting_model_again_with_its_table_leaves_no_undo_step() {
     assert!(after_first > before, "the first plot keeps the table, and can be undone");
     plot(&mut s, "again.ctb");
     assert_eq!(undo(&s), after_first, "the same table again: nothing to undo");
+}
+
+#[test]
+fn a_folder_rename_that_cant_remove_the_old_file_keeps_one_copy() {
+    let mut s = session();
+    s.execute("stylesmanager", &json!({"action": "new", "name": "stuck.ctb", "where": "folder"})).unwrap();
+    assert!(s.execute("stylesmanager", &json!({"action": "rename", "name": "stuck.ctb", "to": "freed", "where": "folder"})).is_err());
+    assert_eq!(source(&mut s, "stuck.ctb").as_deref(), Some("folder"), "the table keeps its old name");
+    assert!(source(&mut s, "freed.ctb").is_none(), "and isn't held twice");
 }
