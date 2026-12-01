@@ -572,6 +572,41 @@ fn the_keyboard_answers_the_unsaved_changes_prompt() {
 }
 
 #[test]
+fn escape_cancels_the_innermost_thing_before_it_closes_the_dialog() {
+    let mut h = dialog(|app| {
+        app.run("style", json!({ "name": "Spare", "current": false })).unwrap();
+    });
+    // The font list: Escape closes the list, not the dialog.
+    tab_to(&mut h, "Font Name");
+    press(&mut h, Key::Enter);
+    h.get(by().label("CADCraft Stroke").role(Role::Button));
+    press(&mut h, Key::Escape);
+    assert!(h.query_all(by().label("CADCraft Stroke").role(Role::Button)).next().is_none(), "Escape closes the font list");
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("textstyle"), "and the dialog stays open");
+    // The New page: Escape goes back to the styles, as its Cancel button does.
+    tab_to(&mut h, "New...");
+    press(&mut h, Key::Enter);
+    h.get(by().label("Style Name").role(Role::TextInput));
+    press(&mut h, Key::Escape);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("textstyle"), "Escape leaves only the New page");
+    assert_eq!(focus_name(&h).as_deref(), Some("Standard"), "the styles page takes the focus again");
+    // A rename (started from the context menu): Escape drops it and keeps the name.
+    h.get(by().label("Spare").role(Role::Button)).click_secondary();
+    h.run_steps(3);
+    click(&mut h, "Rename");
+    h.get(by().label("Name").role(Role::TextInput)).focus();
+    h.run_steps(2);
+    press(&mut h, Key::Escape);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("textstyle"), "Escape leaves only the rename");
+    assert!(h.query_all(by().label("Name").role(Role::TextInput)).next().is_none(), "the rename field is gone");
+    assert!(h.state().session.doc().unwrap().text_style("Spare").is_some(), "the name is kept");
+    assert_eq!(focus_name(&h).as_deref(), Some("Standard"), "the focus returns to the styles");
+    // With nothing left to cancel, Escape closes the dialog.
+    press(&mut h, Key::Escape);
+    assert_eq!(h.state().ui.dialog, None);
+}
+
+#[test]
 fn escape_closes_the_dialog_and_gives_the_focus_back() {
     let mut h = app_harness();
     for ch in ["S", "T", "Y", "L", "E"] {

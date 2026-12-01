@@ -189,6 +189,8 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
         st.focus_before = ctx.memory(|memory| memory.focused());
     }
     let page_before = page(&st);
+    // Read before the dialog draws: a popup closes itself on an Escape while it is drawn.
+    let popup_open = egui::Popup::is_any_open(ctx);
     egui::Window::new(crate::tl!("Text Style"))
         .id(egui::Id::unique(STATE))
         .open(&mut keep)
@@ -207,12 +209,16 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
     if !keep {
         request(d, &mut st, After::Close, &mut actions, open);
     }
-    // Escape closes the dialog, but only once any question it asked has been answered: an
-    // unanswered question is cancelled, keeping the edits. A popup with the keys (the font list)
-    // takes the Escape itself, so it closes the list, not the dialog.
-    if *open && keep && crate::framework::escape_pressed(ctx) && !egui::Popup::is_any_open(ctx) {
+    // Escape cancels the innermost thing first: a question (keeping the edits), the New page or a
+    // rename. Only the plain styles page closes on it, asking first when edits wait. A popup with
+    // the keys (the font list) takes the Escape itself, so it closes the list, not the dialog.
+    if *open && keep && !popup_open && crate::framework::escape_pressed(ctx) {
         if st.confirm.is_some() {
             st.confirm = None;
+        } else if st.new_name.is_some() {
+            st.new_name = None;
+        } else if st.renaming.take().is_some() {
+            st.take_focus = true;
         } else {
             request(d, &mut st, After::Close, &mut actions, open);
         }
