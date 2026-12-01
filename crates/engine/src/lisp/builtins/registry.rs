@@ -20,19 +20,17 @@ pub(super) fn vl_registry_read(a: &[Value]) -> R {
     Ok(imp::read(&key, &name))
 }
 
-/// `(vl-registry-write regkey [valname] value)`: creates the key as needed; returns the value or nil.
+/// `(vl-registry-write regkey [valname [value]])`: creates the key as needed; returns the value or
+/// nil. Without a value, an empty string is written; without a value name, the default value.
 pub(super) fn vl_registry_write(a: &[Value]) -> R {
-    arity(a, 2, 3)?;
+    arity(a, 1, 3)?;
     let key = string(&a[0])?;
-    let (name, value) = match a {
-        [_, value] => (Default::default(), value),
-        [_, name, value] => (optional_name(Some(name))?, value),
-        _ => return Err(super::args_err(true)),
-    };
+    let name = optional_name(a.get(1))?;
+    let value = a.get(2).cloned().unwrap_or_else(|| Value::str(""));
     if !matches!(value, Value::Str(_) | Value::Int(_)) {
-        return Err(LispError::bad_arg("stringp", value));
+        return Err(LispError::bad_arg("stringp", &value));
     }
-    Ok(if imp::write(&key, &name, value) { value.clone() } else { Value::Nil })
+    Ok(if imp::write(&key, &name, &value) { value } else { Value::Nil })
 }
 
 /// `(vl-registry-delete regkey [valname])`: T when deleted. Without a value name, deletes the key
@@ -59,9 +57,15 @@ mod imp {
     };
     use winreg::{RegKey, RegValue};
 
+    /// Whether a key path or value name can be passed on: the registry ends a name at a NUL, so one
+    /// with a NUL inside would reach another key or value.
+    fn usable(name: &str) -> bool {
+        name.chars().count() <= MAX_NAME && !name.contains('\0')
+    }
+
     /// Split `HKEY_CURRENT_USER\Software\X` into its root and the path below it (which may be empty).
     fn split(key: &str) -> Option<(RegKey, &str)> {
-        if key.chars().count() > MAX_NAME {
+        if !usable(key) {
             return None;
         }
         let key = key.trim_matches('\\');
@@ -82,7 +86,7 @@ mod imp {
     }
 
     fn read_value(key: &str, name: &str) -> Option<Value> {
-        if name.chars().count() > MAX_NAME {
+        if !usable(name) {
             return None;
         }
         let (root, path) = split(key)?;
@@ -108,7 +112,7 @@ mod imp {
     }
 
     pub(super) fn write(key: &str, name: &str, value: &Value) -> bool {
-        if name.chars().count() > MAX_NAME {
+        if !usable(name) {
             return false;
         }
         let Some((root, path)) = split(key) else { return false };
@@ -131,7 +135,7 @@ mod imp {
         let Some((root, path)) = split(key) else { return false };
         match name {
             Some(n) => {
-                if path.is_empty() || n.chars().count() > MAX_NAME {
+                if path.is_empty() || !usable(n) {
                     return false;
                 }
                 root.open_subkey_with_flags(path, KEY_SET_VALUE).and_then(|k| k.delete_value(n)).is_ok()
@@ -167,5 +171,37 @@ mod imp {
     }
     pub(super) fn delete(_key: &str, _name: Option<&str>) -> bool {
         false
+    }
+}
+
+#[cfg(all(test, windows))]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::{Value, vl_registry_delete, vl_registry_read, vl_registry_write};
+
+    /// A key path or value name with a NUL inside must not reach the key or value its first part names.
+    #[test]
+    fn a_nul_inside_a_name_reaches_nothing() {
+        struct Cleanup(String);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).delete_subkey_all(&self.0);
+            }
+        }
+        let path = format!(r"Software\CADCraft-nul-test-{}", std::process::id());
+        let _cleanup = Cleanup(path.clone());
+        let key = Value::str(&format!(r"HKCU\{path}"));
+        let nul_key = Value::str(&format!("HKCU\\{path}\0x"));
+        let (name, nul_name) = (Value::str("setting"), Value::str("setting\0suffix"));
+        let text = |v: &Value| matches!(v, Value::Str(s) if &**s == "kept");
+        assert!(text(&vl_registry_write(&[key.clone(), name.clone(), Value::str("kept")]).unwrap()));
+        let nil = |v: Value| matches!(v, Value::Nil);
+        for (k, n) in [(&key, &nul_name), (&nul_key, &name)] {
+            assert!(nil(vl_registry_write(&[k.clone(), n.clone(), Value::str("lost")]).unwrap()));
+            assert!(nil(vl_registry_read(&[k.clone(), n.clone()]).unwrap()));
+            assert!(nil(vl_registry_delete(&[k.clone(), n.clone()]).unwrap()));
+        }
+        assert!(nil(vl_registry_delete(&[nul_key]).unwrap()));
+        assert!(text(&vl_registry_read(&[key, name]).unwrap()), "the value is as it was written");
     }
 }

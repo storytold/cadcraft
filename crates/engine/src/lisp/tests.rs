@@ -1539,8 +1539,15 @@ fn registry_round_trip() {
     assert_eq!(ok(&mut s, &format!(r#"(vl-registry-read "{key}" "neg")"#)), "-7");
     assert_eq!(ok(&mut s, &format!(r#"(vl-registry-read "{key}" "missing")"#)), "nil");
     // Default value of the key, and a short root name.
-    assert_eq!(ok(&mut s, &format!(r#"(vl-registry-write "{key}" "dv")"#)), r#""dv""#);
+    assert_eq!(ok(&mut s, &format!(r#"(vl-registry-write "{key}" "" "dv")"#)), r#""dv""#);
     assert_eq!(ok(&mut s, &format!(r#"(vl-registry-read "{key}")"#)), r#""dv""#);
+    // With two arguments the second is a value name, and the default value is left alone.
+    assert_eq!(ok(&mut s, &format!(r#"(vl-registry-write "{key}" "empty")"#)), "\"\"");
+    assert_eq!(ok(&mut s, &format!(r#"(vl-registry-read "{key}" "empty")"#)), "\"\"");
+    assert_eq!(ok(&mut s, &format!(r#"(vl-registry-read "{key}")"#)), r#""dv""#);
+    // With one, the default value is written empty.
+    assert_eq!(ok(&mut s, &format!(r#"(vl-registry-write "{key}")"#)), "\"\"");
+    assert_eq!(ok(&mut s, &format!(r#"(vl-registry-read "{key}")"#)), "\"\"");
     // A nil value name is the default value too.
     assert_eq!(ok(&mut s, &format!(r#"(vl-registry-write "{key}" nil "dv2")"#)), r#""dv2""#);
     assert_eq!(ok(&mut s, &format!(r#"(vl-registry-read "{key}" nil)"#)), r#""dv2""#);
