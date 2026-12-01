@@ -744,6 +744,43 @@ fn escape_in_an_editor_over_the_drawing_is_not_the_dialogs() {
 }
 
 #[test]
+fn a_click_on_another_window_while_a_list_is_open_takes_the_keys_from_the_dialog() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.ui.dialog = Some("textstyle".into());
+    let mut h = Harness::builder().with_size(vec2(1000.0, 560.0)).build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(&ui.ctx().clone());
+            dialogs::show(app, ui.ctx());
+            egui::Window::new("Other window").fixed_pos(egui::pos2(760.0, 450.0)).show(ui.ctx(), |ui| {
+                ui.label("Nothing to focus here");
+            });
+        },
+        app,
+    );
+    h.run_steps(4);
+    tab_to(&mut h, "Font Name");
+    press(&mut h, Key::Enter);
+    h.get(by().label("CADCraft Stroke").role(Role::Button));
+    // A click on the other window's title bar closes the list.
+    let other = h.get(by().label("Other window").role(Role::Window)).rect();
+    let click = other.left_top() + vec2(30.0, 8.0);
+    h.input_mut().events.push(egui::Event::PointerMoved(click));
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos: click,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    h.run_steps(3);
+    assert!(h.query_all(by().label("CADCraft Stroke").role(Role::Button)).next().is_none(), "the click closed the list");
+    press(&mut h, Key::Escape);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("textstyle"), "the person went to the other window: its Escape is not the dialog's");
+}
+
+#[test]
 fn a_click_on_a_window_over_the_dialog_takes_the_keys_from_it() {
     let at = std::rc::Rc::new(std::cell::Cell::new(None::<egui::Pos2>));
     let seen = at.clone();

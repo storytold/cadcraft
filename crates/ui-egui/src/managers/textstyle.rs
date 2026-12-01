@@ -106,12 +106,13 @@ fn track_keys(ctx: &egui::Context, st: &mut State, popup_open: bool) {
         None => {}
     }
     if let Some(at) = ctx.input(|i| if i.pointer.any_pressed() { i.pointer.interact_pos() } else { None }) {
-        // The topmost window under the pointer, so a click on another window that overlaps the
-        // dialog does not count.
-        if st.layer.is_some() && ctx.layer_id_at(at) == st.layer {
-            st.has_keys = true;
-        } else if !popup_open {
-            st.has_keys = false;
+        // The topmost window under the pointer decides: the dialog gives it the keys, an item of a
+        // list or menu changes nothing, anything else (another window, the drawing, a bar) takes
+        // them away, even when a list is open and the click closes it.
+        match ctx.layer_id_at(at) {
+            Some(layer) if Some(layer) == st.layer => st.has_keys = true,
+            Some(layer) if layer.order == egui::Order::Foreground && popup_open => {}
+            _ => st.has_keys = false,
         }
     }
 }
@@ -562,7 +563,6 @@ fn style_list(
                         }
                         if ui.add_enabled(!s.name.eq_ignore_ascii_case("Standard"), egui::Button::new(crate::tl!("Rename"))).clicked() {
                             st.renaming = Some((s.name.clone(), s.name.clone()));
-                            st.rename_focus = true;
                             ui.close();
                         }
                         if ui.add_enabled(deletable(&s.name, current, used), egui::Button::new(crate::tl!("Delete"))).clicked() {
