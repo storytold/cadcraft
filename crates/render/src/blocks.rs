@@ -34,6 +34,7 @@ pub(crate) fn sub_ctx<'a>(ctx: &Ctx<'a>, e: &Entity, m: Mat3) -> Ctx<'a> {
         depth: ctx.depth + 1,
         top: ctx.top,
         frozen: ctx.frozen,
+        selecting: ctx.selecting,
         vp_colors: ctx.vp_colors,
         // The reference's own linetype scale (group 48) multiplies that of the objects inside,
         // as LTSCALE does for the drawing (tests/block_ltscale.rs).
@@ -112,7 +113,10 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
                     b.list.expanded = part.list.expanded;
                     b.list.truncated |= part.list.truncated;
                     b.list.undashed = b.list.undashed.saturating_add(part.list.undashed);
-                    append_clipped_keep(&mut b.list, &part.list, &if *inverted { Clip::Outside(region) } else { Clip::Poly(region) });
+                    let limits = b.limits();
+                    if !append_clipped_keep(&mut b.list, &part.list, &if *inverted { Clip::Outside(region) } else { Clip::Poly(region) }, limits) {
+                        b.spend();
+                    }
                     xclip_frame(b, ctx, region, rgb);
                 }
                 if stop {
@@ -126,7 +130,11 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
     let mut part = attr_clip.as_ref().map(|_| b.part());
     attributes(part.as_mut().unwrap_or(&mut *b), ctx, e, ins, rgb, own);
     if let (Some(part), Some((region, inverted))) = (part, &attr_clip) {
-        append_clipped_keep(&mut b.list, &part.list, &if *inverted { Clip::Outside(region) } else { Clip::Poly(region) });
+        b.list.truncated |= part.list.truncated;
+        let limits = b.limits();
+        if !append_clipped_keep(&mut b.list, &part.list, &if *inverted { Clip::Outside(region) } else { Clip::Poly(region) }, limits) {
+            b.spend();
+        }
     }
 }
 
@@ -209,13 +217,18 @@ fn attributes(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert
             let sh = if multiline.is_none() { Some(place_text_entity(ctx.d, &a.text, &a.text.value).0) } else { None };
             // Properties of the attribute's definition (as AutoCAD copies them to the attribute
             // on insertion), except those set on the attribute itself: ByBlock = the reference's,
-            // layer 0 = the reference's layer.
+            // layer 0 from the definition = the reference's layer.
             let def = defs.get(&a.tag.to_ascii_lowercase()).copied();
             let (ink, lw, shown, t, attr_ctx, attr_layer) = match (def, a.props.is_empty()) {
                 (None, true) => (rgb, resolve(ctx, e, b.plotting).1, true, reference, sub_ctx(ctx, e, Mat3::IDENTITY), e.common.layer.clone()),
                 (def, _) => {
                     let c = a.props.over(&def.map(|d| d.common.clone()).unwrap_or_else(by_block));
-                    let sub = sub_ctx(ctx, e, Mat3::IDENTITY);
+                    let mut sub = sub_ctx(ctx, e, Mat3::IDENTITY);
+                    // An attribute set on layer 0 itself is on layer 0 where its reference is,
+                    // not on the reference's layer.
+                    if a.props.layer.is_some() {
+                        sub.block_layer.clone_from(&ctx.block_layer);
+                    }
                     let (ink, lw, _, _, shown, layer_t, fade) = resolve_common(&sub, &c, b.plotting);
                     // ByBlock takes the reference's own transparency, not its locked-layer fade.
                     let t = if b.opts.transparency { transparency(c.transparency, layer_t, own) } else { 0 };

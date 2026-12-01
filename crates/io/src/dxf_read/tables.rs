@@ -1,8 +1,8 @@
 use super::common::T;
 use super::objects::MAX_OBJECTS;
 use super::{
-    Color, DashElement, DimStyle, Drawing, HVal, HashMap, Layer, Linetype, Lineweight, NamedView, Rgb, Rx, Tag, TextStyle, Ucs, Vec2, Vec3,
-    VportConfig, VportTile, record_slices,
+    BlockProps, Color, DashElement, DimStyle, Drawing, HVal, HashMap, Layer, Linetype, Lineweight, NamedView, Rgb, Rx, Tag, TextStyle, Ucs, Vec2,
+    Vec3, VportConfig, VportTile, record_slices,
 };
 use crate::dxf_ext::ByName;
 use cadcraft_fonts::windows::windows_font;
@@ -224,6 +224,7 @@ pub(super) fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) {
                     d.header.set("SNAPBASE", HVal::Point(Vec3::new(x, y, 0.0)));
                 }
                 ucsicon(d, &t);
+                circle_sides(d, &t);
                 if let Some(a) = t.f(50).filter(|a| a.is_finite()) {
                     d.header.set_f64("SNAPANG", a);
                 }
@@ -316,7 +317,13 @@ fn index_table_handles(recs: &[(String, &[Tag])], rx: &mut Rx) {
             }
             "BLOCK_RECORD" => {
                 let units = table.i(70).and_then(|units| u8::try_from(units).ok()).unwrap_or(0);
-                rx.block_props.insert(name.to_ascii_uppercase(), (units, table.i(280).unwrap_or(1) != 0));
+                let props = BlockProps {
+                    units,
+                    explodable: table.i(280).unwrap_or(1) != 0,
+                    scale_uniformly: table.i(281).unwrap_or(0) != 0,
+                    annotative: annotative(tags),
+                };
+                rx.block_props.insert(name.to_ascii_uppercase(), props);
                 if let Some(array) = crate::dxf_ext::read_array(tags) {
                     rx.block_arrays.insert(name.to_ascii_uppercase(), array);
                 }
@@ -344,6 +351,14 @@ fn index_table_handles(recs: &[(String, &[Tag])], rx: &mut Rx) {
 fn ucsicon(d: &mut Drawing, t: &T) {
     if let Some(v) = t.i(74) {
         d.header.set_i64("UCSICON", v.clamp(0, 3));
+    }
+}
+
+/// The `*ACTIVE` VPORT's group 72 ("Circle sides"), kept so that a save writes it back
+/// ([`crate::dxf_ext::VPORT_CIRCLE_SIDES_KEY`]); one that is not a 16-bit integer is left out.
+fn circle_sides(d: &mut Drawing, t: &T) {
+    if let Some(v) = t.i(72).and_then(crate::dxf_ext::circle_sides) {
+        d.header.set_i64(crate::dxf_ext::VPORT_CIRCLE_SIDES_KEY, v);
     }
 }
 

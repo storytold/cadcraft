@@ -38,6 +38,16 @@ pub(crate) const MLEADER_STYLE_KEY: &str = "CADCRAFT_MLEADERSTYLE";
 /// Named-object-dictionary key of the XRECORD holding model space's current UCS name ($UCSNAME,
 /// which the DWG bridge drops).
 pub(crate) const UCS_NAME_KEY: &str = "CADCRAFT_UCSNAME";
+/// Header-value key of the `*Active` VPORT records' group 72 ("Circle sides" in the DXF
+/// Reference, VPORT), kept as the file has it so that a save writes it back. CADCraft gives it no
+/// meaning of its own, and a drawing that stores none is written without it.
+pub(crate) const VPORT_CIRCLE_SIDES_KEY: &str = "CADCRAFT_VPORT_CIRCLE_SIDES";
+
+/// `v` when a VPORT group 72 can hold it: a 16-bit integer, the type of groups 60-79 (DXF
+/// Reference, Group Code Value Types).
+pub(crate) fn circle_sides(v: i64) -> Option<i64> {
+    i16::try_from(v).ok().map(i64::from)
+}
 
 /// Whether the UCS at `origin` with axes `x`, `y` is exactly the named UCS `u` (to rounding):
 /// only then is the current UCS still that named one, read or written. The origin may differ by
@@ -904,8 +914,9 @@ struct AnnoObject {
 const MAX_ANNO_OBJECTS: usize = 1_000_000;
 
 /// JSON chunks for the annotative scaling XRECORD, or `None` when nothing differs from a new
-/// drawing (1:1, ANNOALLVISIBLE 1, no annotative objects or blocks).
-pub(crate) fn anno_chunks(d: &cadcraft_doc::Drawing) -> Option<Vec<String>> {
+/// drawing (1:1, ANNOALLVISIBLE 1, no annotative objects or blocks). With `contexts` the objects
+/// written with AutoCAD's annotation scale contexts (`dxf_anno`) are left to them.
+pub(crate) fn anno_chunks(d: &cadcraft_doc::Drawing, contexts: bool) -> Option<Vec<String>> {
     let cannoscale = d.header.str("CANNOSCALE", "1:1");
     let annoallvisible = d.header.i64("ANNOALLVISIBLE", 1);
     let blocks: Vec<String> = d.blocks.values().filter(|b| b.annotative).map(|b| b.name.clone()).collect();
@@ -913,7 +924,7 @@ pub(crate) fn anno_chunks(d: &cadcraft_doc::Drawing) -> Option<Vec<String>> {
         .model
         .iter()
         .chain(d.layouts.iter().flat_map(|l| l.entities.iter()))
-        .filter(|e| cadcraft_doc::is_annotative(e))
+        .filter(|e| cadcraft_doc::is_annotative(e) && !(contexts && crate::dxf_anno::has_contexts(e)))
         .map(|e| AnnoObject { handle: e.handle.hex(), scales: e.common.anno_scales.clone() })
         .collect();
     if cannoscale == "1:1" && annoallvisible == 1 && blocks.is_empty() && objects.is_empty() {
