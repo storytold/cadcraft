@@ -56,6 +56,7 @@ pub use cadcraft_fonts as fonts;
 pub use cadcraft_geom as geom;
 pub use cadcraft_render as render;
 pub use cmd::blocks::WblockPicks;
+pub use cmd::blocks::attedit::{AttributeRow, attributes};
 pub use cmd::hatch::{HatchPicks, PatternChoice, PickMode, pattern_choices};
 pub use cmd::{CommandInfo, CommandSpec, command_specs, find_command};
 pub use prompt::{Accept, AttribAsk, AttribEntry, DisplayOnly, Drag, EditorKind, Input, Interactive, Picker, Prompt, Step, TextEditor};
@@ -162,6 +163,9 @@ pub struct Session {
     /// change behavior on Ctrl — currently only ARC's "hold Ctrl to switch direction" — read
     /// this instead of receiving modifiers through `Input`, which stays free of UI state.
     pub ctrl_down: bool,
+    /// Whether Shift is held right now (from the UI, overwritten every frame). TRIM/EXTEND read
+    /// this to temporarily toggle the active mode, as in AutoCAD.
+    pub shift_down: bool,
     /// Origin of the point currently being fed by `input_snapped`; never reused by typed points.
     picked_viewport: Option<snap::ViewportPoint>,
     /// The last drawing comparison (COMPARE), drawn over the drawing it was made for.
@@ -246,6 +250,7 @@ impl Session {
             cursor: Vec2::ZERO,
             cursor_deferred: None,
             ctrl_down: false,
+            shift_down: false,
             picked_viewport: None,
             compare: None,
             tracking: snap::tracking::Tracker::default(),

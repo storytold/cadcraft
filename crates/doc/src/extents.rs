@@ -242,11 +242,52 @@ pub fn ole_frame_accepts(m: &cadcraft_geom::Mat3) -> bool {
     m.b.abs() < t && m.c.abs() < t && m.a > 0.0 && (m.a - m.d).abs() <= t
 }
 
-/// Bounds of a single-line TEXT / ATTDEF / ATTRIB of `len` characters, following its justification
-/// the same way the renderer places it (the stroke font is about 0.88 of the height per character).
+/// How many characters a single-line text value draws, as the fonts read it: a `%%` code is the
+/// one character it stands for (`%%d`, `%%p`, `%%c`, `%%%`, `%%nnn`) or none (the underline and
+/// overline toggles `%%u` and `%%o`), `\U+XXXX` is one character, and invisible formatting
+/// characters (joiners, directional marks) take no room.
+fn drawn_chars(value: &str) -> usize {
+    let invisible = |c: char| matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}' | '\u{061C}');
+    let chars: Vec<char> = value.chars().collect();
+    let (mut i, mut drawn) = (0usize, 0usize);
+    while let Some(&c) = chars.get(i) {
+        let escaped = (c == '\\' && matches!(chars.get(i + 1), Some('U' | 'u')) && chars.get(i + 2) == Some(&'+'))
+            .then(|| chars.get(i + 3..i + 7))
+            .flatten()
+            .filter(|hex| hex.iter().all(char::is_ascii_hexdigit))
+            .and_then(|hex| u32::from_str_radix(&hex.iter().collect::<String>(), 16).ok())
+            .and_then(char::from_u32);
+        if let Some(u) = escaped {
+            drawn += usize::from(!invisible(u));
+            i += 7;
+        } else if c == '%' && chars.get(i + 1) == Some(&'%') {
+            match chars.get(i + 2).map_or(' ', char::to_ascii_lowercase) {
+                'u' | 'o' => i += 3,
+                'd' | 'p' | 'c' | '%' => (drawn, i) = (drawn + 1, i + 3),
+                digit if digit.is_ascii_digit() => {
+                    let digits = chars.iter().skip(i + 2).take(3).take_while(|d| d.is_ascii_digit()).count();
+                    (drawn, i) = (drawn + 1, i + 2 + digits);
+                }
+                // Not a code: the percent sign is drawn, and the next one is read again.
+                _ => (drawn, i) = (drawn + 1, i + 1),
+            }
+        } else {
+            drawn += usize::from(!invisible(c));
+            i += 1;
+        }
+    }
+    drawn
+}
+
+/// Bounds of a single-line TEXT / ATTDEF / ATTRIB of `len` drawn characters, following its
+/// justification the same way the renderer places it (the stroke font is about 0.88 of the height
+/// per character). Empty when nothing is drawn.
 fn text_box(t: &crate::Text, len: usize) -> Bounds2 {
     use crate::{HAlign, VAlign};
-    let natural = t.height * 0.9 * t.width_factor.abs().max(0.01) * len.max(1) as f64;
+    if len == 0 {
+        return Bounds2::EMPTY;
+    }
+    let natural = t.height * 0.9 * t.width_factor.abs().max(0.01) * len as f64;
     // Justified text (TL, ML and BL too) hangs from its alignment point (DXF group 11).
     let origin = t.justify_point();
     // Aligned and Fit text span their two points (groups 10 and 11) whatever rotation is stored:
@@ -260,7 +301,7 @@ fn text_box(t: &crate::Text, len: usize) -> Bounds2 {
     let usable = t.width_factor.is_finite() && t.width_factor.abs() > 1e-6;
     let wf = if usable { t.width_factor.abs() } else { 1.0 };
     let height = if t.height.is_finite() && t.height > 0.0 { t.height } else { 1.0 };
-    let shaped = height * 0.9 * wf * len.max(1) as f64;
+    let shaped = height * 0.9 * wf * len as f64;
     // Fit text is stretched by scaling its width factor by span / shaped width and shaping again.
     // When the scaled factor is one the fonts cannot use (the stored one is, or the span is a tiny
     // part of the text's width), the text is not stretched: it is drawn at a factor of 1.
@@ -272,33 +313,46 @@ fn text_box(t: &crate::Text, len: usize) -> Bounds2 {
         let fitted = wf * d / shaped;
         usable && fitted.is_finite() && fitted > 1e-6 * MARGIN
     };
-    let unstretched = height * 0.9 * len.max(1) as f64;
-    // The fonts leave a line of next to no width as it is, neither stretched nor scaled.
-    let no_width = shaped * MARGIN <= 1e-12;
-    let (w, h, rotation) = match (span, second) {
-        (Some(_), Some(p)) if no_width => (shaped, height, origin.angle_to(p)),
+    let unstretched = height * 0.9 * len as f64;
+    // The fonts leave a line of next to no width as it is, neither stretched nor scaled: the same
+    // cutoff as theirs, with no margin, since a box scaled for text that is left alone is
+    // enormous.
+    let no_width = shaped <= 1e-12;
+    // Aligned text is scaled by span / shaped width, so the narrower the line, the taller it is
+    // drawn. The least width the stroke font gives a line: its narrowest characters are 1 unit
+    // wide on a cap height of 6, with 1.6 units between characters. The height from that width
+    // holds whatever the line is made of, also shrunk into a span shorter than its width.
+    let narrowest = height * wf * (2.6 * len as f64 - 1.6) / 6.0;
+    // The most width it gives one (its widest characters are 4 units wide), for the least height
+    // the line can be drawn at.
+    let widest = height * wf * (5.6 * len as f64 - 1.6) / 6.0;
+    // Width, the most and the least height the line is drawn at, and its direction.
+    let (w, h, low, rotation) = match (span, second) {
+        (Some(_), Some(p)) if no_width => (shaped, height, height, origin.angle_to(p)),
         // Unstretched is the larger outcome: a span this near the cutoff is far shorter than the text.
-        (Some(d), Some(p)) if t.halign == HAlign::Fit && !fits(d) => (unstretched, height, origin.angle_to(p)),
-        (Some(d), Some(p)) if t.halign == HAlign::Fit => (d, height, origin.angle_to(p)),
-        // Shrunk into a span shorter than its width, Aligned text is no taller than its own height,
-        // however narrow its characters are.
-        (Some(d), Some(p)) => (d, (height * d / shaped).max(height), origin.angle_to(p)),
-        _ => (natural, t.height, t.rotation),
+        (Some(d), Some(p)) if t.halign == HAlign::Fit && !fits(d) => (unstretched, height, height, origin.angle_to(p)),
+        (Some(d), Some(p)) if t.halign == HAlign::Fit => (d, height, height, origin.angle_to(p)),
+        (Some(d), Some(p)) => (d, height * d / narrowest, height * d / widest, origin.angle_to(p)),
+        _ => (natural, t.height, t.height, t.rotation),
     };
     let dx = match t.halign {
         HAlign::Left | HAlign::Aligned | HAlign::Fit => 0.0,
         HAlign::Center | HAlign::Middle => -w / 2.0,
         HAlign::Right => -w,
     };
-    let dy = match (t.halign, t.valign) {
-        (HAlign::Middle, _) => -h / 2.0,
-        (_, VAlign::Baseline) => 0.0,
-        (_, VAlign::Bottom) => h / 3.0,
-        (_, VAlign::Middle) => -h / 2.0,
-        (_, VAlign::Top) => -h,
+    // The box from its bottom to its top. Bottom justification lifts the line by a third of the
+    // height it is drawn at: the box starts where the shortest line would and ends where the
+    // tallest would.
+    let (y0, y1) = match (t.halign, t.valign) {
+        (HAlign::Middle, _) | (_, VAlign::Middle) => (-h / 2.0, h / 2.0),
+        (_, VAlign::Baseline) => (0.0, h),
+        (_, VAlign::Bottom) => (low / 3.0, h / 3.0 + h),
+        (_, VAlign::Top) => (-h, 0.0),
     };
-    let local = [Vec2::new(dx, dy), Vec2::new(dx + w, dy), Vec2::new(dx + w, dy + h), Vec2::new(dx, dy + h)];
-    Bounds2::from_points(local.map(|p| origin + p.rotate(rotation)))
+    let local = [Vec2::new(dx, y0), Vec2::new(dx + w, y0), Vec2::new(dx + w, y1), Vec2::new(dx, y1)];
+    // Backwards and upside-down text is mirrored about the point it is placed by.
+    let (mx, my) = (if t.backwards { -1.0 } else { 1.0 }, if t.upside_down { -1.0 } else { 1.0 });
+    Bounds2::from_points(local.map(|p| origin + Vec2::new(p.x * mx, p.y * my).rotate(rotation)))
 }
 
 /// Whether `e` is a point on the layer Defpoints (the name in any case), as the block of a
@@ -430,7 +484,7 @@ fn constant_box(a: &crate::Attrib, upright: bool) -> Bounds2 {
     let turn = |r: f64| if upright { 0.0 } else { r };
     match a.multiline_text() {
         Some(m) if !blank(&m.contents) => mtext_box(&crate::MText { rotation: turn(m.rotation), ..m }),
-        None if !blank(&a.text.value) => text_box(&crate::Text { rotation: turn(a.text.rotation), ..a.text.clone() }, a.text.value.chars().count()),
+        None if !blank(&a.text.value) => text_box(&crate::Text { rotation: turn(a.text.rotation), ..a.text.clone() }, drawn_chars(&a.text.value)),
         _ => Bounds2::EMPTY,
     }
 }
@@ -621,12 +675,10 @@ fn bounds_in<'a>(
         EntityKind::Text(t) if blank(&t.value) => Bounds2::EMPTY,
         EntityKind::MText(t) if blank(&t.contents) => Bounds2::EMPTY,
         // Text that matches the layout's orientation is drawn upright (#2498).
-        EntityKind::Text(t) if e.common.matches_layout_orientation() => {
-            text_box(&crate::Text { rotation: 0.0, ..t.clone() }, t.value.chars().count())
-        }
+        EntityKind::Text(t) if e.common.matches_layout_orientation() => text_box(&crate::Text { rotation: 0.0, ..t.clone() }, drawn_chars(&t.value)),
         EntityKind::MText(t) if e.common.matches_layout_orientation() => mtext_box(&crate::MText { rotation: 0.0, ..t.clone() }),
-        EntityKind::Text(t) => text_box(t, t.value.chars().count()),
-        EntityKind::AttDef(a) => text_box(&a.text, a.tag.chars().count()),
+        EntityKind::Text(t) => text_box(t, drawn_chars(&t.value)),
+        EntityKind::AttDef(a) => text_box(&a.text, drawn_chars(&a.tag)),
         EntityKind::MText(t) => mtext_box(t),
         EntityKind::Insert(ins) => {
             if depth >= MAX_BLOCK_DEPTH {
@@ -675,7 +727,7 @@ fn bounds_in<'a>(
                 if !a.invisible && layer_counts(d, attrib_layer(defs, a), off_counts, frozen) {
                     b = b.union(&match a.multiline_text() {
                         Some(m) => mtext_box(&m),
-                        None => text_box(&a.text, a.text.value.chars().count()),
+                        None => text_box(&a.text, drawn_chars(&a.text.value)),
                     });
                 }
             }
@@ -840,6 +892,8 @@ mod tests {
             style: "Standard".into(),
             halign,
             valign,
+            backwards: false,
+            upside_down: false,
         }
     }
 
@@ -878,6 +932,15 @@ mod tests {
         let b = bounds(EntityKind::MText(mtext("A LONG LINE OF WRAPPING TEXT", 5.0)));
         assert!((b.max.x - b.min.x - 5.0).abs() < 1e-9, "width {}", b.max.x - b.min.x);
     }
+    #[test]
+    fn mirrored_text_extends_the_other_way() {
+        let plain = bounds(EntityKind::Text(text(HAlign::Left, VAlign::Baseline)));
+        assert!(plain.min.x >= -1e-9 && plain.min.y >= -1e-9);
+        let back = bounds(EntityKind::Text(Text { backwards: true, upside_down: true, ..text(HAlign::Left, VAlign::Baseline) }));
+        assert!(back.max.x <= 1e-9 && back.max.y <= 1e-9, "{back:?}");
+        assert!((back.width() - plain.width()).abs() < 1e-9);
+    }
+
     #[test]
     fn right_justified_text_is_left_of_alignment_point() {
         let b = bounds(EntityKind::Text(text(HAlign::Right, VAlign::Baseline)));
