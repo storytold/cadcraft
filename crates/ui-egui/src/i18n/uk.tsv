@@ -1736,3 +1736,5 @@
 	Block name:	Ім’я блока:
 	Tag: {tag}	Мітка: {tag}
 	Values typed at the command line work too	Значення, введені в командному рядку, теж приймаються
+	Sheet preview (arrow keys move the view, + and − zoom)	Попередній перегляд аркуша (стрілки зсувають вигляд, + і − масштабують)
+	This preview is of another drawing than the one shown now. Close it and preview again from the Plot dialog.	Цей попередній перегляд належить іншому кресленню, ніж показане зараз. Закрийте його й перегляньте знову з діалогу «Друк креслення».

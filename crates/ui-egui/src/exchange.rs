@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use egui::{Pos2, Rect, Sense, TextureHandle, Vec2, pos2, vec2};
 use serde_json::{Value, json};
 
+use crate::managers::PreviewRequest;
 use crate::{CadApp, Pick};
 
 /// Bumped each time PREVIEW is started, so the window renders the drawing as it is now.
@@ -298,21 +299,27 @@ struct Preview {
     tried: Option<([i32; 4], i32)>,
 }
 
-/// A preview the Plot dialog asked for: its PLOT parameters (PNG output) and a caption.
-#[derive(Clone)]
-struct FromPlot {
-    params: Value,
-    info: String,
-}
-
+/// Where the preview the Plot dialog asked for is kept ([`PreviewRequest`]).
 const FROM_PLOT: &str = "cc_plot_preview_from_plot";
 
-/// Show the Plot dialog's settings as they plot (PLOT with `params`, a PNG); Print... and Close
-/// return to the dialog.
-pub(crate) fn preview_plot(app: &mut CadApp, ctx: &egui::Context, params: Value, info: String) {
+/// Show the Plot dialog's settings as they plot (PLOT with the request's parameters, a PNG);
+/// Print... and Close return to the dialog.
+pub(crate) fn preview_plot(app: &mut CadApp, ctx: &egui::Context, request: PreviewRequest) {
     PREVIEW_GEN.fetch_add(1, Ordering::Relaxed);
-    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(FROM_PLOT), FromPlot { params, info }));
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(FROM_PLOT), request));
     app.ui.dialog = Some("preview".into());
+}
+
+/// The preview the Plot dialog asked for, if this preview is one.
+fn from_plot(ctx: &egui::Context) -> Option<PreviewRequest> {
+    ctx.data(|d| d.get_temp::<PreviewRequest>(egui::Id::unique(FROM_PLOT)))
+}
+
+/// Whether a preview the Plot dialog asked for is of another drawing than the one shown now (the
+/// user switched drawings, or entered or left the Block Editor): it is not plotted with the
+/// drawing shown, and Print... is off.
+fn stale(app: &CadApp, request: Option<&PreviewRequest>) -> bool {
+    request.is_some_and(|r| r.drawing != crate::managers::plot_drawing(app))
 }
 
 /// Plot `params` (a PNG) and load it as a texture called `name`.
@@ -334,16 +341,19 @@ fn preview_texture(ctx: &egui::Context, png: &[u8], name: &str) -> Result<Textur
 /// Render the plot preview of the tab being shown, or of the Plot dialog's settings, as it plots
 /// (page setup, plot style table, lineweights): the whole sheet at about 1600 pixels.
 fn render(app: &mut CadApp, ctx: &egui::Context) -> Result<Shown, String> {
-    let (params, info) = match ctx.data(|d| d.get_temp::<FromPlot>(egui::Id::unique(FROM_PLOT))) {
-        Some(f) => (f.params, f.info),
+    let request = match from_plot(ctx) {
+        Some(r) if stale(app, Some(&r)) => {
+            return Err(
+                crate::tl!("This preview is of another drawing than the one shown now. Close it and preview again from the Plot dialog.").to_string()
+            );
+        }
+        Some(r) => r,
         None => crate::managers::current_preview(app)?,
     };
-    let base = plot_texture(app, ctx, &params, "plot-preview")?;
-    let mm = |k: &str| params.get(k).and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(210.0) as f32;
-    let (a, b) = (mm("width"), mm("height"));
-    let (long, short) = (a.max(b), a.min(b));
-    let sheet_mm = if params.get("landscape").and_then(Value::as_bool) == Some(true) { vec2(long, short) } else { vec2(short, long) };
-    Ok(Shown { base, info, sheet_mm, params })
+    let base = plot_texture(app, ctx, &request.params, "plot-preview")?;
+    // The sheet's size as plotted comes with the request: a preview of one of several sheets
+    // leaves the size to the layout's page setup, so its parameters don't hold it.
+    Ok(Shown { base, info: request.info, sheet_mm: request.sheet_mm, params: request.params })
 }
 
 /// Draw the part `crop` of the sheet again at the resolution of the screen, where the whole sheet is
@@ -384,6 +394,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         },
     };
     let (mut close, mut print) = (false, false);
+    let stale_request = stale(app, from_plot(ctx).as_ref());
     // What to draw in detail after the window: the part and the sheet's width on screen.
     let mut want: Option<([f32; 4], f32)> = None;
     egui::Window::new("Plot Preview").open(open).collapsible(false).resizable(true).default_size(vec2(900.0, 680.0)).show(ctx, |ui| {
@@ -403,6 +414,35 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 });
                 let size = vec2(ui.available_width().max(160.0), (ui.available_height() - 36.0).max(160.0));
                 let (area, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
+                let name = crate::tl!("Sheet preview (arrow keys move the view, + and − zoom)");
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, name));
+                if resp.clicked() || resp.drag_started() {
+                    resp.request_focus();
+                }
+                // With the keyboard: Tab reaches the sheet, the arrow keys move the view over it
+                // (Right shows more of its right side) and + and − zoom; Tab leaves it again.
+                if resp.has_focus() {
+                    let arrows = egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, tab: false, escape: false };
+                    ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, arrows));
+                    let step = area.width().min(area.height()) * 0.1;
+                    ui.input(|i| {
+                        let pressed = |k: egui::Key| i.key_pressed(k);
+                        if pressed(egui::Key::ArrowLeft) {
+                            view.pan.x += step;
+                        }
+                        if pressed(egui::Key::ArrowRight) {
+                            view.pan.x -= step;
+                        }
+                        if pressed(egui::Key::ArrowUp) {
+                            view.pan.y += step;
+                        }
+                        if pressed(egui::Key::ArrowDown) {
+                            view.pan.y -= step;
+                        }
+                        zoom_in |= pressed(egui::Key::Plus) || pressed(egui::Key::Equals);
+                        zoom_out |= pressed(egui::Key::Minus);
+                    });
+                }
                 let hover = ui.input(|i| i.pointer.hover_pos()).filter(|p| area.contains(*p));
                 if resp.hovered() {
                     let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
@@ -438,6 +478,10 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     painter.image(d.tex.id(), part, full, egui::Color32::WHITE);
                 }
                 painter.rect_stroke(sheet, 0.0, egui::Stroke::new(1.0, egui::Color32::from_gray(120)), egui::StrokeKind::Outside);
+                if resp.has_focus() {
+                    let t = crate::theme::Tokens::get();
+                    painter.rect_stroke(area, 0.0, egui::Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
+                }
                 // A change of the view or of the size the sheet is drawn at (the window was resized)
                 // restarts the wait, so the detail is not drawn again at every step of a resize.
                 if view != pv.view || sheet != pv.drawn {
@@ -470,13 +514,16 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         }
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            print = ui.button("Print...").clicked();
+            print = ui.add_enabled(!stale_request, egui::Button::new("Print...")).clicked();
             close = ui.button("Close").clicked();
         });
     });
     if let (Some((crop, width)), Ok(shown)) = (want, pv.shown.as_ref()) {
-        // A failure keeps the sheet as it is and is not tried again for this view.
-        pv.detail = render_detail(app, ctx, shown, crop, width).ok();
+        // A failure keeps the sheet as it is, and the part already drawn in detail, and is not
+        // tried again for this view.
+        if let Ok(detail) = render_detail(app, ctx, shown, crop, width) {
+            pv.detail = Some(detail);
+        }
         ctx.request_repaint();
     }
     ctx.data_mut(|d| d.insert_temp(id, pv));
@@ -486,16 +533,17 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     if close || print {
         *open = false;
     }
-    let from_plot = ctx.data(|d| d.get_temp::<FromPlot>(egui::Id::unique(FROM_PLOT))).is_some();
+    let from_plot = from_plot(ctx).is_some();
     if !*open {
         ctx.data_mut(|d| {
             d.remove::<Preview>(id);
-            d.remove::<FromPlot>(egui::Id::unique(FROM_PLOT));
+            d.remove::<PreviewRequest>(egui::Id::unique(FROM_PLOT));
         });
     }
     if from_plot && !*open {
-        // Back to the Plot dialog with its settings; Print... plots them.
-        crate::managers::set_flag(ctx, crate::managers::PLOT_NOW, print);
+        // Back to the Plot dialog with its settings; Print... plots them (the dialog checks they
+        // are still its settings for the drawing shown).
+        crate::managers::set_flag(ctx, crate::managers::PLOT_NOW, print && !stale_request);
         app.ui.dialog = Some("plot".into());
     } else if print {
         app.start("plot");
@@ -673,13 +721,13 @@ mod tests {
         let plot = |app: &CadApp, params: &serde_json::Value| {
             cadcraft_io::plotter::plot(app.session.doc().unwrap(), &cadcraft_doc::Space::Paper("Layout1".into()), params).unwrap()
         };
-        let (params, info) = crate::managers::current_preview(&app).unwrap();
+        let crate::managers::PreviewRequest { params, info, .. } = crate::managers::current_preview(&app).unwrap();
         assert!(info.starts_with("Layout1"), "{info}");
         let (plain, w, h) = red_pixels(&plot(&app, &params));
         assert!(plain > 50, "without a table the red line is drawn red ({plain} red pixels)");
         // The page setup's table is what the preview shows, as it is what plots.
         app.run("pagesetup", json!({ "layout": "Layout1", "plotStyleTable": "monochrome.ctb" })).unwrap();
-        let (mut params, _) = crate::managers::current_preview(&app).unwrap();
+        let mut params = crate::managers::current_preview(&app).unwrap().params;
         assert_eq!(red_pixels(&plot(&app, &params)).0, 0, "monochrome.ctb prints it black");
         // The Plot dialog's "None" is sent as such, so it overrides the layout's own table.
         params["plotStyleTable"] = json!("None");
@@ -864,5 +912,34 @@ mod tests {
         app.finish_pick(&ctx);
         assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("line"), "LINE was not cancelled");
         assert!(status(&app).starts_with("APPLOAD: another command started"), "{:?}", app.status);
+    }
+
+    /// A preview the Plot dialog asked for in one drawing is not plotted with another drawing
+    /// shown since, and its Print... sends nothing back to the Plot dialog (#2171 review).
+    #[test]
+    fn a_plot_preview_is_bound_to_its_drawing() {
+        let (mut app, _) = app();
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let request = crate::managers::PreviewRequest {
+            params: json!({ "layout": "Model", "output": "png", "resolution": 50 }),
+            info: "Model · A4".into(),
+            sheet_mm: egui::vec2(297.0, 210.0),
+            drawing: crate::managers::plot_drawing(&app),
+        };
+        super::preview_plot(&mut app, &ctx, request);
+        app.run("new", json!({})).unwrap();
+        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 900.0))), ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| {
+            let mut open = true;
+            super::dialog(&mut app, &ui.ctx().clone(), &mut open);
+        });
+        out.textures_delta.clear();
+        let shown = ctx.data(|d| d.get_temp::<super::Preview>(egui::Id::unique("cc_plot_preview"))).and_then(|p| p.shown.err());
+        assert!(
+            shown.as_deref().is_some_and(|e| e.contains("another drawing")),
+            "the other drawing is not plotted with the preview's settings: {shown:?}"
+        );
+        assert!(super::stale(&app, super::from_plot(&ctx).as_ref()), "Print... is off");
     }
 }

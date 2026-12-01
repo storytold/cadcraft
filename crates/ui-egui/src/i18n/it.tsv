@@ -1515,3 +1515,5 @@ menu	Modify	Edita
 	Block name:	Nome blocco:
 	Tag: {tag}	Etichetta: {tag}
 	Values typed at the command line work too	Anche i valori digitati nella riga di comando vengono accettati
+	Sheet preview (arrow keys move the view, + and − zoom)	Anteprima del foglio (i tasti freccia spostano la vista, + e − ingrandiscono e riducono)
+	This preview is of another drawing than the one shown now. Close it and preview again from the Plot dialog.	Questa anteprima è di un disegno diverso da quello mostrato ora. Chiudila e ripeti l'anteprima dalla finestra Stampa.

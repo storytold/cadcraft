@@ -9,6 +9,7 @@ use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_ui_egui::{CadApp, Services};
 use egui::{Event, Modifiers, MouseWheelUnit, vec2};
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
 
 /// The options of every `plot` the preview made.
@@ -92,4 +93,25 @@ fn zooming_in_draws_the_part_in_view_at_the_screens_resolution() {
     });
     h.run_steps(12);
     assert_eq!(plots().len(), n, "the whole sheet is shown from its first image");
+
+    // With the keyboard (#2171 review): the sheet takes the focus, + zooms in and the arrow keys
+    // move the view over it (Right shows more of its right side).
+    h.get_by_label("Sheet preview (arrow keys move the view, + and − zoom)").focus();
+    h.run_steps(2);
+    for _ in 0..4 {
+        h.key_press(egui::Key::Plus);
+        h.run_steps(1);
+    }
+    h.run_steps(12);
+    let crop_of = |o: &Value| -> Vec<f64> { o["crop"].as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default() };
+    let zoomed = plots().last().map(crop_of).unwrap_or_default();
+    assert_eq!(zoomed.len(), 4, "+ zoomed in far enough to draw the part in view in detail");
+    // Past the margin the detail was drawn with, so the part in view is drawn again.
+    for _ in 0..6 {
+        h.key_press(egui::Key::ArrowRight);
+        h.run_steps(1);
+    }
+    h.run_steps(12);
+    let moved = plots().last().map(crop_of).unwrap_or_default();
+    assert!(moved.len() == 4 && moved[0] > zoomed[0], "the view moved right over the sheet: {zoomed:?} → {moved:?}");
 }

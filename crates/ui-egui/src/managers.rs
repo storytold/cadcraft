@@ -1085,12 +1085,26 @@ pub(crate) fn set_flag(ctx: &egui::Context, id: &str, on: bool) {
 /// Plot areas for model space (a layout always plots its sheet).
 const MODEL_AREAS: &[&str] = &["extents", "display", "limits", "window"];
 
+/// The drawing the Plot dialog plots: the drawing shown (its session uid) and, while the Block
+/// Editor is open on it, the block being edited (the editor's drawing is the one shown then).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PlotDrawing {
+    uid: u64,
+    block: Option<String>,
+}
+
+/// The drawing shown, as the Plot dialog and its preview know it.
+pub(crate) fn plot_drawing(app: &CadApp) -> PlotDrawing {
+    app.session.state().map(|s| PlotDrawing { uid: s.uid, block: s.block_editor().map(str::to_string) }).unwrap_or_default()
+}
+
 /// The Plot dialog's settings until OK.
 #[derive(Clone)]
 struct PlotState {
     generation: u32,
-    /// The drawing these settings are for (its session uid): another drawing shown starts over.
-    drawing: u64,
+    /// The drawing these settings are for: another drawing shown, or the Block Editor entered
+    /// or left, starts over.
+    drawing: PlotDrawing,
     /// "Model" or a layout name.
     target: String,
     /// The sheets OK plots, in tab order (`target` alone, until others are ticked). With several,
@@ -1119,7 +1133,7 @@ impl PlotState {
     fn new(generation: u32, target: String, page: cadcraft_doc::PageSetup, window: [f64; 4]) -> PlotState {
         PlotState {
             generation,
-            drawing: 0,
+            drawing: PlotDrawing::default(),
             sheets: vec![target.clone()],
             target,
             page,
@@ -1376,13 +1390,13 @@ fn device_where(device: Option<&cadcraft_doc::PlotterConfig>) -> String {
 /// dialog (`generation`) and for this drawing. Settings kept for another drawing (shown since,
 /// with layouts of the same names) are not this drawing's: the dialog starts again from its page
 /// setup.
-fn kept_plot_state(kept: Option<PlotState>, generation: u32, drawing: u64) -> Option<PlotState> {
-    kept.filter(|s| s.generation == generation && s.drawing == drawing)
+fn kept_plot_state(kept: Option<PlotState>, generation: u32, drawing: &PlotDrawing) -> Option<PlotState> {
+    kept.filter(|s| s.generation == generation && s.drawing == *drawing)
 }
 
 fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let t = Tokens::get();
-    let drawing = app.session.state().map(|s| s.uid).unwrap_or_default();
+    let drawing = plot_drawing(app);
     let Ok(d) = app.session.doc() else {
         no_drawing(ctx, "Plot", open);
         return None;
@@ -1393,14 +1407,19 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     targets.extend(layouts.into_iter().map(|l| l.1));
     let generation = PLOT_GEN.load(Ordering::Relaxed);
     let active = app.session.layout_space().tab_name().to_string();
-    let mut st = kept_plot_state(temp::<PlotState>(ctx, "plot_state"), generation, drawing).unwrap_or_else(|| {
+    let kept = kept_plot_state(temp::<PlotState>(ctx, "plot_state"), generation, &drawing);
+    // Print... in a preview opened from here plots the settings it showed: only while they are
+    // still the dialog's (the same opening, the same drawing), never a drawing's own page setup.
+    let mut ok = temp::<bool>(ctx, PLOT_NOW) == Some(true) && kept.is_some();
+    set_temp(ctx, PLOT_NOW, false);
+    let mut st = kept.unwrap_or_else(|| {
         let target = active.clone();
         let mut ext = d.extents(&cadcraft_doc::Space::Model);
         if ext.is_empty() {
             ext = cadcraft_geom::Bounds2::new(cadcraft_geom::Vec2::ZERO, cadcraft_geom::Vec2::new(12.0, 9.0));
         }
         let page = plot_page(d, &target);
-        PlotState { drawing, ..PlotState::new(generation, target, page, [ext.min.x, ext.min.y, ext.max.x, ext.max.y]) }
+        PlotState { drawing: drawing.clone(), ..PlotState::new(generation, target, page, [ext.min.x, ext.min.y, ext.max.x, ext.max.y]) }
     });
     // Layouts deleted since the dialog was last open drop out of the ticked sheets.
     if sync_sheets(&mut st.sheets, &mut st.target, &targets, &active) {
@@ -1413,9 +1432,6 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     // A system printer prints the plot; other devices write a file.
     let printer = device.as_ref().is_some_and(|dv| dv.system);
     let searching = cadcraft_engine::cmd::plotters::system_printers_pending();
-    // Print... in a preview opened from here plots with these settings.
-    let mut ok = temp::<bool>(ctx, PLOT_NOW) == Some(true);
-    set_temp(ctx, PLOT_NOW, false);
     let (mut cancel, mut action, mut pick, mut preview, mut refresh, mut edit_styles) = (false, None, false, false, false, false);
     let viewport = ctx.content_rect();
     let default_size = vec2(900.0, 640.0).min(viewport.size());
@@ -1754,14 +1770,8 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         return action;
     }
     if preview {
-        let mut preview = st.clone();
-        if st.sheets.len() > 1 {
-            preview.target = preview_target(&st).to_string();
-            if let Ok(doc) = app.session.doc() {
-                preview.page = plot_page(doc, &preview.target);
-            }
-        }
-        crate::exchange::preview_plot(app, ctx, plot_params(&preview, Some(preview_dpi(&preview.page))), plot_caption(&preview));
+        let request = preview_request(app, &st);
+        crate::exchange::preview_plot(app, ctx, request);
         return action;
     }
     if ok {
@@ -1875,14 +1885,56 @@ fn plot_caption(st: &PlotState) -> String {
     info
 }
 
-/// The Plot Preview of the tab being shown: the `plot` parameters of a PNG of its sheet as its page
-/// setup plots it (the Plot dialog's starting settings, so the two previews agree), and a caption.
-pub(crate) fn current_preview(app: &CadApp) -> Result<(Value, String), String> {
+/// A Plot Preview to show: the `plot` parameters of a PNG of the sheet, a caption, the sheet's
+/// width and height in mm as plotted (the orientation applied; the parameters may leave the
+/// size to the layout's page setup), and the drawing it is of.
+#[derive(Clone)]
+pub(crate) struct PreviewRequest {
+    pub params: Value,
+    pub info: String,
+    pub sheet_mm: egui::Vec2,
+    pub drawing: PlotDrawing,
+}
+
+/// A page's sheet in mm as it plots: long side across when landscape.
+fn sheet_mm(page: &cadcraft_doc::PageSetup) -> egui::Vec2 {
+    let mm = |v: f64| if v.is_finite() && v > 0.0 { v as f32 } else { 210.0 };
+    let (a, b) = (mm(page.width_mm), mm(page.height_mm));
+    let (long, short) = (a.max(b), a.min(b));
+    if page.landscape { vec2(long, short) } else { vec2(short, long) }
+}
+
+/// The preview of the Plot dialog's settings: with several sheets, the one shown (or the first)
+/// as its own page setup plots it, the sheet's size from that page setup.
+fn preview_request(app: &CadApp, st: &PlotState) -> PreviewRequest {
+    let mut preview = st.clone();
+    if st.sheets.len() > 1 {
+        preview.target = preview_target(st).to_string();
+        if let Ok(doc) = app.session.doc() {
+            preview.page = plot_page(doc, &preview.target);
+        }
+    }
+    PreviewRequest {
+        params: plot_params(&preview, Some(preview_dpi(&preview.page))),
+        info: plot_caption(&preview),
+        sheet_mm: sheet_mm(&preview.page),
+        drawing: st.drawing.clone(),
+    }
+}
+
+/// The Plot Preview of the tab being shown: a PNG of its sheet as its page setup plots it (the
+/// Plot dialog's starting settings, so the two previews agree).
+pub(crate) fn current_preview(app: &CadApp) -> Result<PreviewRequest, String> {
     let d = app.session.doc().map_err(|e| e.to_string())?;
     let target = app.session.layout_space().tab_name().to_string();
     let page = plot_page(d, &target);
     let st = PlotState::new(0, target, page, [0.0; 4]);
-    Ok((plot_params(&st, Some(preview_dpi(&st.page))), plot_caption(&st)))
+    Ok(PreviewRequest {
+        params: plot_params(&st, Some(preview_dpi(&st.page))),
+        info: plot_caption(&st),
+        sheet_mm: sheet_mm(&st.page),
+        drawing: plot_drawing(app),
+    })
 }
 
 /// The sheet in the chosen orientation: a paper with its printable area, its width and height
@@ -2224,13 +2276,81 @@ mod plot_dialog_tests {
     #[test]
     fn the_plot_dialog_starts_over_for_another_drawing() {
         let mut app = CadApp::new(Session::new(), crate::Services::default());
-        let first = app.session.state().unwrap().uid;
-        let kept = PlotState { drawing: first, copies: 7, ..state("Layout1") };
-        assert_eq!(kept_plot_state(Some(kept.clone()), 0, first).map(|s| s.copies), Some(7), "kept for the same drawing");
+        let first = plot_drawing(&app);
+        let kept = PlotState { drawing: first.clone(), copies: 7, ..state("Layout1") };
+        assert_eq!(kept_plot_state(Some(kept.clone()), 0, &first).map(|s| s.copies), Some(7), "kept for the same drawing");
         app.run("new", json!({})).unwrap();
-        let second = app.session.state().unwrap().uid;
+        let second = plot_drawing(&app);
         assert_ne!(first, second);
-        assert!(kept_plot_state(Some(kept), 0, second).is_none(), "another drawing starts from its own page setup");
+        assert!(kept_plot_state(Some(kept), 0, &second).is_none(), "another drawing starts from its own page setup");
+    }
+
+    /// Entering the Block Editor shows another drawing (the block's) under the same drawing
+    /// uid: settings kept before are not the editor's, nor the editor's the drawing's once it
+    /// closes (#2171 review).
+    #[test]
+    fn the_plot_dialog_starts_over_in_and_out_of_the_block_editor() {
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        let line = app.run("line", json!({ "points": [[10, 10], [12, 10]] })).unwrap()["handles"][0].clone();
+        app.run("block", json!({ "name": "Door", "base": [10, 10], "handles": [line] })).unwrap();
+        let outside = plot_drawing(&app);
+        let kept = PlotState { drawing: outside.clone(), copies: 7, ..state("Model") };
+        app.run("bedit", json!({ "name": "Door" })).unwrap();
+        let editing = plot_drawing(&app);
+        assert!(kept_plot_state(Some(kept.clone()), 0, &editing).is_none(), "the editor's drawing starts from its own setup");
+        let in_editor = PlotState { drawing: editing, copies: 3, ..state("Model") };
+        app.run("bclose", json!({ "save": false })).unwrap();
+        assert_eq!(plot_drawing(&app), outside, "the drawing is shown again");
+        assert!(kept_plot_state(Some(in_editor), 0, &outside).is_none(), "nor are the editor's settings the drawing's");
+        assert_eq!(kept_plot_state(Some(kept), 0, &outside).map(|s| s.copies), Some(7));
+    }
+
+    /// The preview of several sheets leaves the size to the layout's page setup, and still
+    /// knows the sheet's width as plotted, for drawing parts of it in detail (#2171 review).
+    #[test]
+    fn a_preview_of_several_sheets_knows_the_layouts_sheet_size() {
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        app.run("pagesetup", json!({ "layout": "Layout1", "paper": "A3", "landscape": true })).unwrap();
+        let mut st = state("Layout1");
+        st.sheets = vec!["Layout1".into(), "Model".into()];
+        let request = preview_request(&app, &st);
+        assert!(request.params.get("width").is_none(), "the layout's own setup plots: {}", request.params);
+        assert!(request.sheet_mm.x > request.sheet_mm.y && request.sheet_mm.x > 400.0, "{:?}", request.sheet_mm);
+    }
+
+    /// Print... in a preview opened for one drawing plots the Plot dialog's settings while they
+    /// are still for the drawing shown, and plots nothing once another drawing is shown (#2171
+    /// review).
+    #[test]
+    fn print_from_a_preview_plots_only_the_dialogs_own_settings() {
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let a = asked.clone();
+        let services = crate::Services {
+            pick_save: Some(Box::new(move |name: &str| {
+                a.borrow_mut().push(name.to_string());
+                None
+            })),
+            ..crate::Services::default()
+        };
+        let mut app = CadApp::new(Session::new(), services);
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let frame = |app: &mut CadApp| {
+            let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 900.0))), ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| {
+                let mut open = true;
+                plot(app, &ui.ctx().clone(), &mut open);
+            });
+            out.textures_delta.clear();
+        };
+        frame(&mut app);
+        set_temp(&ctx, PLOT_NOW, true);
+        frame(&mut app);
+        assert_eq!(asked.borrow().len(), 1, "the dialog's settings plot: {:?}", asked.borrow());
+        app.run("new", json!({})).unwrap();
+        set_temp(&ctx, PLOT_NOW, true);
+        frame(&mut app);
+        assert_eq!(asked.borrow().len(), 1, "another drawing's page setup is not plotted: {:?}", asked.borrow());
     }
 
     /// An SVG plot draws no stamp: the dialog sends none for it, nor for its preview; PDF and PNG
