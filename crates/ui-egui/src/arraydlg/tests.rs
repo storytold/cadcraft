@@ -449,3 +449,119 @@ fn ok_commits_once_a_successful_edit_clears_the_error() {
     assert!(app.array_dlg.is_none());
     assert!(app.session.running.is_none());
 }
+
+// ---------------- an existing array (#3648) ----------------
+
+/// An app whose drawing holds one associative array made by `cmd` with `params` (the source is a
+/// circle of radius 1 at `at`).
+fn app_with_array(at: [f64; 2], cmd: &str, params: serde_json::Value) -> (CadApp, Handle) {
+    let mut s = Session::new();
+    let c = s.execute("circle", &json!({ "center": at, "radius": 1 })).unwrap()["handle"].clone();
+    let mut p = params;
+    p["handles"] = json!([c]);
+    let h = s.execute(cmd, &p).unwrap()["handle"].as_str().map(|x| Handle::parse_hex(x).unwrap()).unwrap();
+    (CadApp::new(s, Services::default()), h)
+}
+
+fn params_of(app: &CadApp, h: Handle) -> cadcraft_doc::ArrayParams {
+    let d = app.session.doc().unwrap();
+    d.array_params(d.entity(h).unwrap()).unwrap()
+}
+
+fn edit_values(app: &mut CadApp) -> &mut ArrayLive {
+    &mut app.array_dlg.as_mut().unwrap().edit.as_mut().unwrap().values
+}
+
+#[test]
+fn ok_on_an_existing_array_changes_what_was_edited_in_one_undo_step() {
+    let (mut app, h) = app_with_array([0.0, 0.0], "arrayrect", json!({ "rows": 2, "cols": 3, "colSpacing": 2, "rowSpacing": 5 }));
+    let before = params_of(&app, h);
+    assert!(open_edit(&mut app, h));
+    assert_eq!(app.ui.dialog.as_deref(), Some("array"));
+    assert!(app.session.running.is_none(), "editing an array runs no command until OK");
+    // The window shows the array's own parameters.
+    let shown = app.array_dlg.as_ref().unwrap().edit.as_ref().unwrap().values.clone();
+    let cadcraft_doc::ArrayKind::Rect(r) = &before.kind else { panic!("a rectangular array") };
+    assert_eq!((shown.cols, shown.rows, shown.col_spacing, shown.row_spacing), (u64::from(r.cols), u64::from(r.rows), r.col_spacing, r.row_spacing));
+    edit_values(&mut app).cols += 2;
+    frames(&mut app);
+    assert!(app.array_dlg.is_some(), "drawing the window changes nothing before OK");
+    assert_eq!(params_of(&app, h), before);
+    assert!(ok_edit(&mut app));
+    assert!(app.array_dlg.is_none());
+    let cadcraft_doc::ArrayKind::Rect(a) = &params_of(&app, h).kind else { panic!("still a rectangular array") };
+    assert!(a.cols > r.cols, "more columns");
+    assert_eq!((a.rows, a.col_spacing, a.row_spacing), (r.rows, r.col_spacing, r.row_spacing), "what was not edited is kept");
+    app.session.execute("undo", &json!({})).unwrap();
+    assert_eq!(params_of(&app, h), before, "one undo puts the array back");
+}
+
+#[test]
+fn a_refused_value_keeps_the_window_open_and_the_array_unchanged() {
+    let (mut app, h) = app_with_array([12.0, 0.0], "arraypolar", json!({ "center": [10, 0], "count": 4 }));
+    let before = params_of(&app, h);
+    assert!(open_edit(&mut app, h));
+    edit_values(&mut app).fill = 0.0;
+    assert!(!ok_edit(&mut app), "ARRAYEDIT refuses a zero fill angle");
+    assert!(app.array_dlg.as_ref().is_some_and(|st| st.error.is_some()), "the refusal is shown in the window");
+    assert_eq!(params_of(&app, h), before);
+}
+
+#[test]
+fn a_moved_polar_array_shows_and_takes_its_centre_where_it_is_drawn() {
+    let (mut app, h) = app_with_array([12.0, 0.0], "arraypolar", json!({ "center": [10, 0], "count": 4 }));
+    app.session.execute("move", &json!({ "handles": [h.hex()], "delta": [5, 5] })).unwrap();
+    assert!(open_edit(&mut app, h));
+    let shown = edit_values(&mut app).center.unwrap();
+    assert!(shown.dist(Vec2::new(15.0, 5.0)) < 1e-9, "the centre moved with the array: {shown:?}");
+    // More items keep the centre and the full circle.
+    edit_values(&mut app).items += 2;
+    assert!(ok_edit(&mut app));
+    assert!(open_edit(&mut app, h));
+    let again = edit_values(&mut app).clone();
+    assert!(again.center.unwrap().dist(shown) < 1e-9, "an untouched centre stays: {:?}", again.center);
+    assert!(again.items > 4);
+    assert!((again.fill.abs() - 360.0).abs() < 1e-9, "the fill angle is kept: {}", again.fill);
+    // A centre typed in the window is where the array goes round.
+    edit_values(&mut app).center = Some(Vec2::new(20.0, 5.0));
+    assert!(ok_edit(&mut app));
+    assert!(open_edit(&mut app, h));
+    assert!(edit_values(&mut app).center.unwrap().dist(Vec2::new(20.0, 5.0)) < 1e-9);
+}
+
+#[test]
+fn the_angle_between_and_the_fill_angle_follow_each_other() {
+    let (mut app, h) = app_with_array([12.0, 0.0], "arraypolar", json!({ "center": [10, 0], "count": 4, "angle": 90 }));
+    assert!(open_edit(&mut app, h));
+    let prev = edit_values(&mut app).clone();
+    // More items in the same fill angle: closer together.
+    let mut v = prev.clone();
+    v.items += 2;
+    sync_polar(&prev, &mut v);
+    assert!(v.between.unwrap() < prev.between.unwrap());
+    assert!((v.fill - prev.fill).abs() < 1e-9);
+    // A wider angle between: a wider fill angle for the same items.
+    let mut w = prev.clone();
+    w.between = Some(prev.between.unwrap() * 2.0);
+    sync_polar(&prev, &mut w);
+    assert!(w.fill > prev.fill);
+    assert_eq!(w.items, prev.items);
+}
+
+#[test]
+fn open_edit_refuses_what_is_not_an_associative_array() {
+    let (mut app, r) = app_with_rect();
+    assert!(!open_edit(&mut app, r));
+    assert!(app.array_dlg.is_none());
+    assert!(app.ui.dialog.is_none());
+}
+
+#[test]
+fn the_window_closes_when_the_edited_array_is_erased() {
+    let (mut app, h) = app_with_array([0.0, 0.0], "arrayrect", json!({ "rows": 2, "cols": 3, "colSpacing": 2, "rowSpacing": 5 }));
+    assert!(open_edit(&mut app, h));
+    app.session.execute("erase", &json!({ "handles": [h.hex()] })).unwrap();
+    frames(&mut app);
+    assert!(app.array_dlg.is_none());
+    assert_ne!(app.ui.dialog.as_deref(), Some("array"));
+}

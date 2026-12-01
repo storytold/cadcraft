@@ -57,6 +57,15 @@ pub(super) fn hatch_at(app: &CadApp, w: Vec2, scale: f64) -> Option<Handle> {
     matches!(st.doc.entity(h)?.kind, cadcraft_doc::EntityKind::Hatch(_)).then_some(h)
 }
 
+/// The associative array under world point `w` within the pick aperture, if any (as
+/// [`hatch_at`]).
+pub(super) fn array_at(app: &CadApp, w: Vec2, scale: f64) -> Option<Handle> {
+    let st = app.session.state().ok()?;
+    let aperture = app.session.settings.pickbox.max(1.0) * 1.5 / scale.max(1e-12);
+    let h = cadcraft_engine::select::pick_in(&st.doc, &st.edit_space(), st.viewport_frozen(), w, aperture)?;
+    st.doc.array_params(st.doc.entity(h)?).is_some().then_some(h)
+}
+
 #[cfg(test)]
 mod hatch_pick_tests {
     use cadcraft_engine::Session;
@@ -102,6 +111,52 @@ mod hatch_pick_tests {
         assert_eq!(app.ui.dialog.as_deref(), Some("hatch"));
         assert_eq!(app.hatch_dlg.as_ref().map(|s| s.edit.iter().map(|h| h.hex()).collect::<Vec<_>>()), Some(vec![hx]));
         // The double-click (at the hatch's centre grip) only opens the dialog: no grip edit.
+        assert!(app.session.running.is_none(), "{:?}", app.session.running.as_ref().map(|r| r.machine.name()));
+    }
+
+    #[test]
+    fn array_at_finds_associative_arrays_only() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let c = app.session.execute("circle", &json!({ "center": [0, 0], "radius": 1 })).unwrap()["handle"].clone();
+        let a = app.session.execute("arrayrect", &json!({ "handles": [c], "rows": 1, "cols": 3, "colSpacing": 4 })).unwrap()["handle"].clone();
+        // The same array as separate copies.
+        let c = app.session.execute("circle", &json!({ "center": [0, 20], "radius": 1 })).unwrap()["handle"].clone();
+        app.session.execute("arrayrect", &json!({ "handles": [c], "rows": 1, "cols": 3, "colSpacing": 4, "associative": false })).unwrap();
+        assert_eq!(super::array_at(&app, Vec2::new(5.0, 0.0), 10.0).map(|h| h.hex()), a.as_str().map(str::to_string));
+        assert_eq!(super::array_at(&app, Vec2::new(5.0, 20.0), 10.0), None, "copies are not an array");
+        assert_eq!(super::array_at(&app, Vec2::new(60.0, 60.0), 10.0), None);
+    }
+
+    #[test]
+    fn double_clicking_an_array_opens_the_array_window_on_it() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let c = app.session.execute("circle", &json!({ "center": [0, 0], "radius": 1 })).unwrap()["handle"].clone();
+        let a = app.session.execute("arrayrect", &json!({ "handles": [c], "rows": 1, "cols": 3, "colSpacing": 4 })).unwrap()["handle"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let _ = app.session.zoom_extents();
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let screen = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0)));
+        let frame = |app: &mut CadApp, events: Vec<egui::Event>, time: f64| {
+            app.logic(&ctx);
+            let input = egui::RawInput { screen_rect: screen, events, time: Some(time), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.ui(ui));
+            out.textures_delta.clear();
+        };
+        frame(&mut app, Vec::new(), 0.0);
+        // On the middle circle's outline.
+        let at = app.canvas.xf.unwrap().to_screen(Vec2::new(5.0, 0.0));
+        let button =
+            |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::default() };
+        frame(&mut app, vec![egui::Event::PointerMoved(at)], 0.1);
+        frame(&mut app, vec![button(true), button(false)], 0.2);
+        frame(&mut app, vec![button(true), button(false)], 0.3);
+        frame(&mut app, Vec::new(), 0.4);
+        assert_eq!(app.ui.dialog.as_deref(), Some("array"));
+        assert_eq!(app.array_dlg.as_ref().and_then(|s| s.edit.as_ref()).map(|e| e.handle.hex()), Some(a));
+        // The window edits the array as it is: no command starts, and no grip edit either.
         assert!(app.session.running.is_none(), "{:?}", app.session.running.as_ref().map(|r| r.machine.name()));
     }
 }

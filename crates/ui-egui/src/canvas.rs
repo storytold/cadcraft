@@ -37,7 +37,7 @@ use grips::{click_grip, draw_selection_grips, grip_at, grip_menu, grip_options};
 use list::{OnlyList, PrimIndex, ensure_list, rebuilt_preview};
 #[cfg(test)]
 use list::{preview_options, prims_of};
-use pick::{edit_text_at, hatch_at, wheel_zoom_points};
+use pick::{array_at, edit_text_at, hatch_at, wheel_zoom_points};
 #[cfg(test)]
 use viewport::viewport_highlight_tolerance;
 use viewport::{HoverPart, VpContent, VpHighlight, draw_vp_content, ensure_vp_content};
@@ -716,6 +716,16 @@ fn handle_double_click(app: &mut CadApp, ctx: DoubleClickContext<'_>) -> Option<
         app.session.set_selection(vec![h]);
         crate::hatchdlg::open_edit(app);
         hatch_dialog = true;
+    } else if inside
+        && double
+        && app.session.running.is_none()
+        && let Some(hp) = hover
+        && let Some(h) = array_at(app, xf.to_world(hp), scale)
+    {
+        // Double-click an associative array to edit it in the Array window (#3648); the click is
+        // used up the same way.
+        app.session.set_selection(vec![h]);
+        hatch_dialog = crate::arraydlg::open_edit(app, h);
     }
 
     Some(hatch_dialog)
@@ -787,8 +797,8 @@ struct PressContext {
     middle_down: bool,
     mods: egui::Modifiers,
     /// Whether a press on a grip clicks it when the button comes up. Not on the second click of a
-    /// double-click with no command running: that one opened the Hatch Edit dialog or did nothing,
-    /// and must not also start a grip edit.
+    /// double-click with no command running: that one opened the Hatch Edit dialog or the Array
+    /// window, or did nothing, and must not also start a grip edit.
     grip_clicks: bool,
 }
 
