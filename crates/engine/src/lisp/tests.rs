@@ -614,6 +614,36 @@ fn entmod_of_a_block_reference_keeps_its_attributes() {
     assert_eq!(insert(&s).1, want);
 }
 
+/// entmod of a leader keeps its own dimension style overrides: they come from its DSTYLE xdata,
+/// read with the file's handle tables, and a list rebuilds the leader without them (#3721).
+#[test]
+fn entmod_of_a_leader_keeps_its_style_overrides() {
+    let mut s = session();
+    let overrides = serde_json::json!({ "arrowSize": 1.5, "leaderArrowBlock": "_ArchTick" });
+    let overrides = overrides.as_object().cloned().unwrap();
+    let leader = cadcraft_doc::Leader {
+        vertices: vec![cadcraft_geom::Vec3::ZERO, cadcraft_geom::Vec3::new(10.0, 0.0, 0.0)],
+        arrow: true,
+        spline: false,
+        style: "Standard".into(),
+        overrides: overrides.clone(),
+    };
+    s.doc_mut().unwrap().add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), cadcraft_doc::EntityKind::Leader(leader)).unwrap();
+    let leader = |s: &Session| {
+        s.doc()
+            .unwrap()
+            .model
+            .iter()
+            .find_map(|e| match &e.kind {
+                cadcraft_doc::EntityKind::Leader(l) => Some((e.common.layer.clone(), l.overrides.clone())),
+                _ => None,
+            })
+            .unwrap()
+    };
+    ok(&mut s, "(setq d (entget (entlast))) (entmod (subst (cons 8 \"UGO\") (assoc 8 d) d))");
+    assert_eq!(leader(&s), ("UGO".to_string(), overrides));
+}
+
 /// An edit that leaves every handle where it was (a layer change) keeps entlast's cached order;
 /// one that adds an entity rebuilds it.
 #[test]

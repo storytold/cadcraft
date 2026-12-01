@@ -460,24 +460,42 @@ pub(crate) fn xdata<'a>(tags: &'a [Tag], app: &str) -> &'a [Tag] {
     rest.get(..end).unwrap_or(&[])
 }
 
-/// The groups inside `1000 <name>` `1002 {` … `1002 }` of an xdata run (nested braces kept).
-pub(crate) fn xdata_list<'a>(x: &'a [Tag], name: &str) -> &'a [Tag] {
-    let Some(at) = x.iter().position(|t| t.code == 1000 && t.str().trim().eq_ignore_ascii_case(name)) else { return &[] };
-    let Some(open) = x.get(at + 1).filter(|t| t.code == 1002 && t.str().trim() == "{") else { return &[] };
-    let _ = open;
+/// Where the first list `1000 <name>` `1002 {` … `1002 }` of an xdata run lies: the index of its
+/// name group, the index after its last inner group, and whether a `1002 }` closes it there (a
+/// list left open runs to the end of the run). `None` when the run has no such list.
+fn xdata_list_bounds(x: &[Tag], name: &str) -> Option<(usize, usize, bool)> {
+    let at = x.iter().position(|t| t.code == 1000 && t.str().trim().eq_ignore_ascii_case(name))?;
+    x.get(at + 1).filter(|t| t.code == 1002 && t.str().trim() == "{")?;
     let body = x.get(at + 2..).unwrap_or(&[]);
     let mut depth = 0usize;
     for (i, t) in body.iter().enumerate() {
         if t.code == 1002 {
             match t.str().trim() {
                 "{" => depth += 1,
-                "}" if depth == 0 => return body.get(..i).unwrap_or(&[]),
+                "}" if depth == 0 => return Some((at, at + 2 + i, true)),
                 "}" => depth -= 1,
                 _ => {}
             }
         }
     }
-    body
+    Some((at, x.len(), false))
+}
+
+/// The groups inside `1000 <name>` `1002 {` … `1002 }` of an xdata run (nested braces kept).
+pub(crate) fn xdata_list<'a>(x: &'a [Tag], name: &str) -> &'a [Tag] {
+    match xdata_list_bounds(x, name) {
+        Some((at, end, _)) => x.get(at + 2..end).unwrap_or(&[]),
+        None => &[],
+    }
+}
+
+/// Remove every list `1000 <name>` `1002 {` … `1002 }` from an xdata run, each with its name
+/// group and braces: the lists [`xdata_list`] reads, so what is modelled from one is not kept
+/// raw beside it.
+pub(crate) fn remove_xdata_lists(x: &mut Vec<Tag>, name: &str) {
+    while let Some((at, end, closed)) = xdata_list_bounds(x, name) {
+        x.drain(at..(end + usize::from(closed)).min(x.len()));
+    }
 }
 
 /// Owner handle of a record: the first 330 outside `102 {…}` groups.
@@ -494,14 +512,18 @@ pub(crate) fn owner(tags: &[Tag]) -> Option<String> {
     None
 }
 
-/// Per-dimension overrides from the `ACAD` "DSTYLE" xdata: `1070 <code>` followed by the value.
+/// The name of the list in a dimension's or leader's `ACAD` xdata that holds its overrides.
+pub(crate) const DSTYLE_LIST: &str = "DSTYLE";
+
+/// Per-dimension (and per-leader) overrides from the `ACAD` "DSTYLE" xdata: `1070 <code>`
+/// followed by the value.
 pub(crate) fn read_dstyle(
     tags: &[Tag],
     styles: &HashMap<String, String>,
     blocks: &HashMap<String, String>,
     ltypes: &HashMap<String, String>,
 ) -> serde_json::Map<String, Value> {
-    read_dimvar_list(xdata_list(xdata(tags, "ACAD"), "DSTYLE"), styles, blocks, ltypes)
+    read_dimvar_list(xdata_list(xdata(tags, "ACAD"), DSTYLE_LIST), styles, blocks, ltypes)
 }
 
 /// A style's [`NEWER_CODES`] variables from its `CADCRAFT` "DIMVARS" xdata.

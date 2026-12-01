@@ -728,6 +728,11 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     {
         new.attribs = was.attribs.clone();
     }
+    // A leader's style overrides are read from its `ACAD` DSTYLE xdata with the file's handle
+    // tables, which a list has not: they are kept from the leader.
+    if let (cadcraft_doc::EntityKind::Leader(new), cadcraft_doc::EntityKind::Leader(was)) = (&mut kind, &old.kind) {
+        new.overrides.clone_from(&was.overrides);
+    }
     let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
     d.ensure_layer(&common.layer);
     let ok = d

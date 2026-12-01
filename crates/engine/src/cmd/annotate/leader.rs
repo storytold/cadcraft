@@ -305,6 +305,7 @@ pub(super) fn add_leader(s: &mut Session, pts: &[Vec2], spline: bool, arrow: boo
         arrow,
         spline,
         style: style(s),
+        overrides: Default::default(),
     }))?;
     let annotation = match ann {
         Annotation::Text(lines) => {
