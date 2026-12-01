@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use cadcraft_doc::{Drawing, EntityKind, Handle};
-use cadcraft_geom::{Mat3, Vec2};
+use cadcraft_geom::{Mat3, Vec2, Vec3};
 
 use super::gripcmds::stretch_grips;
 use super::helpers::line;
@@ -47,6 +47,7 @@ pub(crate) struct GripEdit {
     /// selection that the view being edited shows.
     targets: Vec<Handle>,
     base: Vec2,
+    base_z: Option<f64>,
     mode: GripMode,
     copy: bool,
     ask: Ask,
@@ -84,6 +85,7 @@ impl GripEdit {
             picking: false,
             targets: Vec::new(),
             base: Vec2::ZERO,
+            base_z: None,
             mode: GripMode::Stretch,
             copy: false,
             ask: Ask::Mode,
@@ -109,6 +111,7 @@ impl GripEdit {
         }
         if self.hot.is_empty() {
             self.base = p;
+            self.base_z = s.doc().ok().and_then(|d| d.entity(h)).and_then(|e| super::gripcmds::grip_z(&e.kind, i));
             self.targets.push(h);
             self.targets.extend(s.selection().into_iter().filter(|x| *x != h && shown(s, *x)));
         } else if !self.targets.contains(&h) {
@@ -250,7 +253,13 @@ impl GripEdit {
             return Err(other("Invalid point."));
         }
         let before = s.state()?.doc.clone();
-        let changed = !scale_entities(s, &self.targets, at_elevation(s, self.base), f, self.copy)?.is_empty();
+        // Why: Selected grip is the SCALE base point and must remain stationary in all three
+        // coordinates; fall back to ELEVATION only when the base has no stored 3D Z.
+        let base = match self.base_z.filter(|z| z.is_finite()) {
+            Some(z) => Vec3::new(self.base.x, self.base.y, z),
+            None => at_elevation(s, self.base),
+        };
+        let changed = !scale_entities(s, &self.targets, base, f, self.copy)?.is_empty();
         self.finish_edit(before, changed)
     }
 
@@ -299,20 +308,12 @@ impl GripEdit {
                 s.echo(self.label());
                 Ok(Step::Continue)
             }
-            Input::Point(p) => {
+            Input::Point(p) | Input::Deferred(crate::snap::Deferred { at: p, .. }) => {
                 if self.mode == GripMode::Scale {
                     self.edit_scale(s, self.base.dist(p))
                 } else {
                     let m = self.matrix(p);
                     self.edit(s, p, m)
-                }
-            }
-            Input::Deferred(d) => {
-                if self.mode == GripMode::Scale {
-                    self.edit_scale(s, self.base.dist(d.at))
-                } else {
-                    let m = self.matrix(d.at);
-                    self.edit(s, d.at, m)
                 }
             }
             Input::Text(t) => match self.mode {
@@ -458,6 +459,7 @@ impl Interactive for GripEdit {
             Ask::Base => match i {
                 Input::Point(p) => {
                     self.base = p;
+                    self.base_z = None;
                     self.ask = Ask::Mode;
                     Ok(Step::Continue)
                 }
