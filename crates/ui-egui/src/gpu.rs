@@ -179,8 +179,8 @@ fn premultiplied(c: Rgb, a: u8) -> [u8; 4] {
     [k(c.0), k(c.1), k(c.2), a]
 }
 
-/// How many primitives [`build_mesh_until`] converts between two looks at whether to stop.
-const PRIMS_PER_ASK: usize = 4096;
+/// How many primitives [`build_mesh_until`] counts or converts between two looks at whether to stop.
+const PRIMS_PER_ASK: usize = 64;
 
 /// Convert a display list into vertex data relative to `origin`, colours resolved against `bg`.
 ///
@@ -190,11 +190,15 @@ const PRIMS_PER_ASK: usize = 4096;
 /// with "capacity overflow" (#1603). For a list within the display budget (`MAX_DISPLAY_POINTS`,
 /// 64M points) no array here passes 1.8 GB.
 ///
-/// `cancelled` is asked before the arrays are allocated and again every few thousand primitives;
-/// once it answers true the part made so far is thrown away and the result is `None`.
-pub fn build_mesh_until(list: &DisplayList, origin: Vec2, bg: Rgb, lwdisplay: bool, cancelled: impl Fn() -> bool) -> Option<MeshData> {
+/// `cancelled` is asked before each [`PRIMS_PER_ASK`] primitives, both while they are counted and
+/// while they are converted; once it answers true the part made so far is thrown away and the
+/// result is `None`. A list of no primitives is never asked.
+pub fn build_mesh_until(list: &DisplayList, origin: Vec2, bg: Rgb, lwdisplay: bool, mut cancelled: impl FnMut() -> bool) -> Option<MeshData> {
     let (mut lines, mut quads) = (0usize, 0usize);
-    for prim in &list.prims {
+    for (i, prim) in list.prims.iter().enumerate() {
+        if i.is_multiple_of(PRIMS_PER_ASK) && cancelled() {
+            return None;
+        }
         let n = list.points(prim).len();
         match prim.kind {
             Kind::Polyline if wide_width(prim.lw, lwdisplay).is_some() => quads = quads.saturating_add(n.saturating_sub(1)),
@@ -203,10 +207,6 @@ pub fn build_mesh_until(list: &DisplayList, origin: Vec2, bg: Rgb, lwdisplay: bo
             _ => {}
         }
     }
-    if cancelled() {
-        return None;
-    }
-    let mut converted = 0usize;
     let mut m = MeshData {
         lines: Vec::with_capacity(lines.saturating_mul(VERTEX_SIZE)),
         tris: Vec::with_capacity(list.tris.len().saturating_mul(VERTEX_SIZE)),
@@ -214,7 +214,10 @@ pub fn build_mesh_until(list: &DisplayList, origin: Vec2, bg: Rgb, lwdisplay: bo
         breaks: Vec::new(),
         uploaded: None,
     };
-    for prim in &list.prims {
+    for (i, prim) in list.prims.iter().enumerate() {
+        if i.is_multiple_of(PRIMS_PER_ASK) && cancelled() {
+            return None;
+        }
         let col = premultiplied(prim.display_rgb(bg), prim.alpha());
         let pts = list.points(prim);
         match prim.kind {
@@ -260,10 +263,6 @@ pub fn build_mesh_until(list: &DisplayList, origin: Vec2, bg: Rgb, lwdisplay: bo
             Kind::Infinite { .. } => {}
             // Drawn by the canvas as a textured mesh.
             Kind::Image { .. } => {}
-        }
-        converted += 1;
-        if converted.is_multiple_of(PRIMS_PER_ASK) && cancelled() {
-            return None;
         }
     }
     Some(m)
@@ -996,26 +995,6 @@ mod tests {
         }
     }
 
-    /// A build that a newer view has replaced stops part way through the primitives, not only
-    /// before or after them (#3480).
-    #[test]
-    fn a_cancelled_mesh_build_stops_part_way() {
-        let mut l = list();
-        l.prims = l.prims.iter().copied().cycle().take(PRIMS_PER_ASK * 4).collect();
-        let asked = std::cell::Cell::new(0);
-        let cancelled = || {
-            asked.set(asked.get() + 1);
-            asked.get() > 1
-        };
-        assert!(build_mesh_until(&l, Vec2::ZERO, Rgb(0, 0, 0), false, cancelled).is_none(), "cancelled while it converts");
-        assert_eq!(asked.get(), 2, "it went on converting after it was told to stop");
-        // Asked before the arrays are allocated, too.
-        assert!(build_mesh_until(&list(), Vec2::ZERO, Rgb(0, 0, 0), false, || true).is_none());
-        let whole = build_mesh(&l, Vec2::ZERO, Rgb(0, 0, 0), false);
-        let Some(m) = build_mesh_until(&l, Vec2::ZERO, Rgb(0, 0, 0), false, || false) else { panic!("not cancelled") };
-        assert_eq!((m.lines, m.tris, m.quads, m.breaks), (whole.lines, whole.tris, whole.quads, whole.breaks));
-    }
-
     #[test]
     fn mesh_counts_and_precision() {
         let l = list();
@@ -1118,6 +1097,61 @@ mod tests {
                 naga::back::glsl::Writer::new(&mut out, &module, &info, &options, &pipeline, naga::proc::BoundsCheckPolicies::default()).unwrap();
             w.write().unwrap();
             assert!(out.contains("#version 300 es"), "{entry}");
+        }
+    }
+
+    /// `prims` polylines of `points` points each (all over the same vertices).
+    fn polylines(prims: usize, points: usize) -> DisplayList {
+        let mut l = list();
+        let start = u32::try_from(l.verts.len()).unwrap_or(u32::MAX);
+        l.verts.extend((0..points).map(|i| Vec2::new(i as f64, (i % 2) as f64)));
+        let template = l.prims.first().copied().map(|p| DPrim { start, len: u32::try_from(points).unwrap_or(u32::MAX), ..p });
+        l.prims = template.into_iter().cycle().take(prims).collect();
+        l
+    }
+
+    #[test]
+    fn mesh_builds_ask_whether_they_are_cancelled_as_they_go() {
+        // Three batches of primitives.
+        let n = 3 * PRIMS_PER_ASK;
+        let l = polylines(n, 3);
+        let mut asked = 0;
+        let Some(m) = build_mesh_until(&l, Vec2::ZERO, Rgb(0, 0, 0), false, || {
+            asked += 1;
+            false
+        }) else {
+            panic!("never cancelled")
+        };
+        assert_eq!(m.line_vertices(), n * 2 * 2, "every polyline converted");
+        // Asked more often than there are batches (while filling the arrays too, not only while
+        // counting them), and at most once per batch in each.
+        assert!(asked > n / PRIMS_PER_ASK && asked <= 2 * (n / PRIMS_PER_ASK + 1), "asked {asked} times");
+    }
+
+    #[test]
+    fn a_cancelled_mesh_build_stops_at_its_next_check() {
+        let l = polylines(3 * PRIMS_PER_ASK, 3);
+        let mut checks = 0;
+        assert!(
+            build_mesh_until(&l, Vec2::ZERO, Rgb(0, 0, 0), false, || {
+                checks += 1;
+                false
+            })
+            .is_some()
+        );
+        // Cancelled at any of its checks (while counting the arrays or while filling them):
+        // nothing is made, and it is not asked again.
+        for when in 1..=checks {
+            let mut asked = 0;
+            assert!(
+                build_mesh_until(&l, Vec2::ZERO, Rgb(0, 0, 0), false, || {
+                    asked += 1;
+                    asked == when
+                })
+                .is_none(),
+                "cancelled at check {when}"
+            );
+            assert_eq!(asked, when);
         }
     }
 
