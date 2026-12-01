@@ -177,7 +177,7 @@ fn focus_json(ctx: &egui::Context) -> Value {
         "id": focused.map(|id| format!("{:016x}", id.value())),
         "label": widget.map(|widget| &widget.label),
         "role": widget.map(|widget| widget.role),
-        "keyboardInput": ctx.egui_wants_keyboard_input(),
+        "keyboardInput": crate::framework::widget_has_keyboard(ctx),
     })
 }
 
@@ -333,9 +333,9 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
         }
         "cmdline.input" => {
             let text = s("text").unwrap_or("");
-            let before = app.session.log.len();
+            let before = app.session.log_mark();
             let error = app.cmdline(text);
-            let out: Vec<String> = app.session.log.iter().skip(before).cloned().collect();
+            let out: Vec<String> = app.session.log_since(before).to_vec();
             let mut st = cmdline_state(app);
             if let Some(o) = st.as_object_mut() {
                 o.insert("output".into(), json!(out));
@@ -346,16 +346,16 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             ok(st)
         }
         "cmdline.script" => {
-            let before = app.session.log.len();
+            let before = app.session.log_mark();
             let r = app.session.script(s("text").unwrap_or("")).map_err(|e| e.to_string());
-            let out: Vec<String> = app.session.log.iter().skip(before).cloned().collect();
+            let out: Vec<String> = app.session.log_since(before).to_vec();
             match r {
                 Ok(()) => ok(json!({"output": out, "state": cmdline_state(app)})),
                 Err(e) => err(e),
             }
         }
         "cmdline.key" => {
-            let before = app.session.log.len();
+            let before = app.session.log_mark();
             let error = match s("key").unwrap_or("enter").to_ascii_lowercase().as_str() {
                 "escape" | "esc" => {
                     app.paste.cancel();
@@ -368,7 +368,7 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             if let Some(e) = &error {
                 app.session.echo(e.clone());
             }
-            let out: Vec<String> = app.session.log.iter().skip(before).cloned().collect();
+            let out: Vec<String> = app.session.log_since(before).to_vec();
             let mut st = cmdline_state(app);
             if let Some(o) = st.as_object_mut() {
                 o.insert("output".into(), json!(out));
@@ -587,7 +587,8 @@ fn render_view(bounds: &cadcraft_geom::Bounds2, center: Vec2, height: f64, fit: 
 }
 
 /// The `ui.render` reply, matching the headless backend (`pngBase64`, `width`, `height`), plus
-/// `bytes`, `path` and `truncated` (the build left block contents out, see #1070).
+/// `bytes`, `path` and `truncated` (the build left contents out, see #1070, or drew dashed runs
+/// continuous past a dash limit, #1069).
 fn render_reply(png: &[u8], w: u32, h: u32, path: Option<&str>, truncated: bool) -> Value {
     let mut v =
         json!({"pngBase64": cadcraft_engine::cmd::file::base64_encode(png), "width": w, "height": h, "bytes": png.len(), "truncated": truncated});
@@ -972,6 +973,48 @@ mod tests {
         assert_eq!(r["truncated"], false);
         assert!(render_reply(b"abc", 7, 5, None, true).get("path").is_none());
         assert_eq!(render_reply(b"abc", 7, 5, None, true)["truncated"], true);
+    }
+
+    /// #3643: the command-line methods report the lines a request printed, also when the command
+    /// history is trimmed from the front meanwhile.
+    #[test]
+    fn cmdline_output_survives_the_history_trim() {
+        // Echo lines until the next one trims the history: grow it to its first trim, then back
+        // up to the length it had just before it.
+        fn fill(app: &mut CadApp) {
+            let mut top = 0;
+            loop {
+                let len = app.session.log.len();
+                app.session.echo("filler");
+                if app.session.log.len() < len {
+                    break;
+                }
+                top = app.session.log.len();
+            }
+            while app.session.log.len() < top {
+                app.session.echo("filler");
+            }
+        }
+        // The `y` lines a request reports; it reports nothing from before it.
+        fn ys(app: &mut CadApp, method: &str, params: Value) -> usize {
+            let (req, _rx) = ControlRequest::new(method, params);
+            let Outcome::Done(r) = handle(app, &egui::Context::default(), &req) else { panic!("{method} took a screenshot") };
+            let out = r["result"]["output"].as_array().cloned().unwrap_or_default();
+            assert!(!out.contains(&json!("filler")), "{method}: {r}");
+            out.iter().filter(|l| *l == "y").count()
+        }
+        let mut app = CadApp::new(cadcraft_engine::Session::empty(), crate::Services::default());
+        app.session.new_drawing(false);
+        let lines = "(repeat 20 (princ \"y\") (terpri))";
+        fill(&mut app);
+        assert_eq!(ys(&mut app, "cmdline.script", json!({"text": format!("{lines}\n")})), 20);
+        fill(&mut app);
+        assert_eq!(ys(&mut app, "cmdline.input", json!({"text": lines})), 20);
+        // Enter repeats a LISP command that prints them.
+        ys(&mut app, "cmdline.input", json!({"text": format!("(defun c:ys () {lines} (princ))")}));
+        ys(&mut app, "cmdline.input", json!({"text": "ys"}));
+        fill(&mut app);
+        assert_eq!(ys(&mut app, "cmdline.key", json!({"key": "enter"})), 20);
     }
 
     /// The reply to a `ui.render` request in an app showing one line along y = 0: colour 7, or

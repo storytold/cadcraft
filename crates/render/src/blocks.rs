@@ -1,3 +1,7 @@
+use std::collections::BTreeMap;
+
+use cadcraft_doc::TagKey;
+
 use super::draw::entity;
 use super::props::{resolve, resolve_common, transparency};
 use super::text_entity::{mtext, place_text_entity};
@@ -30,6 +34,7 @@ pub(crate) fn sub_ctx<'a>(ctx: &Ctx<'a>, e: &Entity, m: Mat3) -> Ctx<'a> {
         depth: ctx.depth + 1,
         top: ctx.top,
         frozen: ctx.frozen,
+        selecting: ctx.selecting,
         vp_colors: ctx.vp_colors,
         // The reference's own linetype scale (group 48) multiplies that of the objects inside,
         // as LTSCALE does for the drawing (tests/block_ltscale.rs).
@@ -37,6 +42,9 @@ pub(crate) fn sub_ctx<'a>(ctx: &Ctx<'a>, e: &Entity, m: Mat3) -> Ctx<'a> {
         block_pstyle: ctx.block_pstyle,
         // The reference's own, set by the caller (`Builder::transparency` while it draws).
         block_transparency: ctx.block_transparency,
+        // Proxy graphics are drawn as part of the block they are in; a block reference or a
+        // dimension sets its own block instead.
+        block: ctx.block,
     }
 }
 
@@ -66,6 +74,9 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
     if let Some(blk) = ctx.d.block(&ins.block) {
         // ATTMODE (ATTDISP) for the block's constant attributes, as for its other attributes.
         let attmode = ctx.d.header.i64("ATTMODE", 1);
+        // The reference's attributes by tag, gathered at the first constant definition that asks
+        // and kept for the others and every copy.
+        let mut carried = None;
         let cols = ins.cols.clamp(1, 10_000);
         let rows = ins.rows.clamp(1, 10_000);
         'copies: for r in 0..rows {
@@ -75,7 +86,7 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
                 }
                 let off = Vec2::new(ins.col_spacing * f64::from(c), ins.row_spacing * f64::from(r)).rotate(ins.rotation);
                 let m = Mat3::translate(off).then_before(ins.transform(blk.base.xy()));
-                let sub = Ctx { block_pstyle: b.named, block_transparency: own, ..sub_ctx(ctx, e, m) };
+                let sub = Ctx { block: Some(blk), block_pstyle: b.named, block_transparency: own, ..sub_ctx(ctx, e, m) };
                 // XCLIP: the copy is drawn on its own, then cut to the boundary.
                 let clip = xclip_region(ins, &sub.xf);
                 let mut part = clip.as_ref().map(|_| b.part());
@@ -91,7 +102,7 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
                     // Attribute definitions inside blocks are not drawn (the reference's attributes
                     // are), except a constant one: its value draws with the block's geometry.
                     if let EntityKind::AttDef(a) = &be.kind {
-                        if let Some(text) = constant_attribute(be, a, ins, attmode) {
+                        if let Some(text) = constant_attribute(be, a, ins, attmode, &mut carried) {
                             entity(target, &sub, &text);
                         }
                         continue;
@@ -101,7 +112,11 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
                 if let (Some(part), Some((region, inverted))) = (part, &clip) {
                     b.list.expanded = part.list.expanded;
                     b.list.truncated |= part.list.truncated;
-                    append_clipped_keep(&mut b.list, &part.list, &if *inverted { Clip::Outside(region) } else { Clip::Poly(region) });
+                    b.list.undashed = b.list.undashed.saturating_add(part.list.undashed);
+                    let limits = b.limits();
+                    if !append_clipped_keep(&mut b.list, &part.list, &if *inverted { Clip::Outside(region) } else { Clip::Poly(region) }, limits) {
+                        b.spend();
+                    }
                     xclip_frame(b, ctx, region, rgb);
                 }
                 if stop {
@@ -115,7 +130,11 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
     let mut part = attr_clip.as_ref().map(|_| b.part());
     attributes(part.as_mut().unwrap_or(&mut *b), ctx, e, ins, rgb, own);
     if let (Some(part), Some((region, inverted))) = (part, &attr_clip) {
-        append_clipped_keep(&mut b.list, &part.list, &if *inverted { Clip::Outside(region) } else { Clip::Poly(region) });
+        b.list.truncated |= part.list.truncated;
+        let limits = b.limits();
+        if !append_clipped_keep(&mut b.list, &part.list, &if *inverted { Clip::Outside(region) } else { Clip::Poly(region) }, limits) {
+            b.spend();
+        }
     }
 }
 
@@ -123,9 +142,20 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
 /// its value, with the definition's properties. A constant value isn't copied into the reference's
 /// attributes, so it is drawn from the definition. `None` for a variable definition (its attribute
 /// is drawn instead), one ATTMODE hides (0 hides all, 1 the invisible ones), and one the reference
-/// carries an attribute for (that attribute is drawn, not both).
-fn constant_attribute(be: &Entity, a: &cadcraft_doc::Attrib, ins: &cadcraft_doc::Insert, attmode: i64) -> Option<Entity> {
-    if !a.constant || attmode == 0 || (a.invisible && attmode != 2) || ins.attribs.iter().any(|r| r.tag.eq_ignore_ascii_case(&a.tag)) {
+/// carries an attribute for (that attribute is drawn, not both). `carried`: the reference's
+/// attributes by tag, gathered here on first use so that each definition costs one lookup (#1923).
+fn constant_attribute<'i>(
+    be: &Entity,
+    a: &cadcraft_doc::Attrib,
+    ins: &'i cadcraft_doc::Insert,
+    attmode: i64,
+    carried: &mut Option<BTreeMap<TagKey<'i>, &'i cadcraft_doc::Attrib>>,
+) -> Option<Entity> {
+    if !a.constant
+        || attmode == 0
+        || (a.invisible && attmode != 2)
+        || carried.get_or_insert_with(|| ins.attribs_by_tag()).contains_key(&TagKey(&a.tag))
+    {
         return None;
     }
     let kind = match a.multiline_text() {
@@ -187,13 +217,19 @@ fn attributes(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert
             let sh = if multiline.is_none() { Some(place_text_entity(ctx.d, &a.text, &a.text.value).0) } else { None };
             // Properties of the attribute's definition (as AutoCAD copies them to the attribute
             // on insertion), except those set on the attribute itself: ByBlock = the reference's,
-            // layer 0 = the reference's layer.
+            // layer 0 from the definition = the reference's layer.
             let def = defs.get(&a.tag.to_ascii_lowercase()).copied();
             let (ink, lw, shown, t) = match (def, a.props.is_empty()) {
                 (None, true) => (rgb, resolve(ctx, e, b.plotting).1, true, reference),
                 (def, _) => {
                     let c = a.props.over(&def.map(|d| d.common.clone()).unwrap_or_else(by_block));
-                    let (ink, lw, _, _, shown, layer_t, fade) = resolve_common(&sub_ctx(ctx, e, Mat3::IDENTITY), &c, b.plotting);
+                    let mut sub = sub_ctx(ctx, e, Mat3::IDENTITY);
+                    // An attribute set on layer 0 itself is on layer 0 where its reference is,
+                    // not on the reference's layer.
+                    if a.props.layer.is_some() {
+                        sub.block_layer.clone_from(&ctx.block_layer);
+                    }
+                    let (ink, lw, _, _, shown, layer_t, fade) = resolve_common(&sub, &c, b.plotting);
                     // ByBlock takes the reference's own transparency, not its locked-layer fade.
                     let t = if b.opts.transparency { transparency(c.transparency, layer_t, own) } else { 0 };
                     let t = if b.opts.on_screen { t.max(fade) } else { t };

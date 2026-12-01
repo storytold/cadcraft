@@ -66,7 +66,11 @@ const HEADER: &[(&str, Kind, Def)] = &[
     // Negative: Through (OFFSET picks a point).
     ("OFFSETDIST", Kind::AnyReal, Def::Real(-1.0)),
     ("OFFSETERASE", Kind::Choice(&[0, 1]), Def::Int(0)),
+    // 0: extend offset lines to meet at corners; 1: fill the gap with an arc; 2: with a chamfer.
+    ("OFFSETGAPTYPE", Kind::Choice(&[0, 1, 2]), Def::Int(0)),
     ("OFFSETLAYER", Kind::Choice(&[0, 1]), Def::Int(0)),
+    // The width a new polyline starts at; PLINE's Width and Halfwidth answers set it.
+    ("PLINEWID", Kind::Real { min: 0.0, strict: false }, Def::Real(0.0)),
     ("POLYSIDES", Kind::Int(3, 1024), Def::Int(4)),
     ("PROJMODE", Kind::Choice(&[0, 1, 2]), Def::Int(1)),
     // 1 regenerates the drawing after a command that changes it (stored, nothing reads it yet).
@@ -83,6 +87,8 @@ const HEADER: &[(&str, Kind, Def)] = &[
     ("WIPEOUTFRAME", Kind::Choice(&[0, 1, 2]), Def::Int(1)),
     // XCLIP boundaries: 0 hidden, 1 shown and plotted, 2 shown but not plotted.
     ("XCLIPFRAME", Kind::Choice(&[0, 1, 2]), Def::Int(2)),
+    // How much objects outside the working set fade while a reference is edited in place (REFEDIT).
+    ("XFADECTL", Kind::Int(0, 90), Def::Int(50)),
 ];
 
 /// The standard lineweights in hundredths of a millimetre.
@@ -140,7 +146,7 @@ pub(super) fn get(s: &Session, name: &str) -> Option<Value> {
     })
 }
 
-fn int_value(v: &Value) -> Option<i64> {
+pub(super) fn int_value(v: &Value) -> Option<i64> {
     match v {
         Value::Number(n) => n.as_i64().or_else(|| n.as_f64().filter(|f| f.fract() == 0.0 && f.abs() < 1e15).map(|f| f as i64)),
         Value::Bool(b) => Some(i64::from(*b)),
