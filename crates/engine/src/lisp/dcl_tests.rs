@@ -2854,6 +2854,8 @@ word : dialog {
         assert_eq!(shown(&s, "OWN-KEY"), "\"quick\"");
         assert_eq!(shown(&s, "OWN-VALUE"), "\"1\"");
         assert_eq!(shown(&s, "SAW-KEY"), "\"pace\"", "the group action did not run for the button's own");
+        // A second run of the group action would keep that key but report the new choice.
+        assert_eq!(shown(&s, "SAW-VALUE"), "\"careful\"");
         assert_eq!(tile_value(&s, "quick"), "1");
         assert_ne!(tile_value(&s, "careful"), "1");
 
