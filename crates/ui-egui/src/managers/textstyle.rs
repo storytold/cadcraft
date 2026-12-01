@@ -336,7 +336,11 @@ fn perform(d: &Drawing, st: &mut State, after: After, actions: &mut Vec<(&'stati
             st.edit = None;
             st.big_font_on = false;
         }
-        After::SetCurrent => actions.push(("style.current", json!({ "name": st.selected }))),
+        After::SetCurrent => {
+            actions.push(("style.current", json!({ "name": st.selected })));
+            // The button disables itself: the focus goes to the styles, not nowhere.
+            st.take_focus = true;
+        }
         After::New => st.new_name = Some(new_name(d)),
         After::Close => {
             // The page state outlives the window: the next STYLE opens on the styles, not on New
@@ -501,6 +505,7 @@ fn main_page(
     // another style was chosen or a question is waiting).
     if deleted {
         st.edit = None;
+        st.take_focus = true;
     } else if st.selected == before && st.confirm.is_none() && st.new_name.is_none() {
         st.edit = (v != *saved).then_some(v);
     }
@@ -513,6 +518,8 @@ fn main_page(
             && let Some(e) = st.edit.take()
         {
             actions.push(("style", apply_params(&saved.name, &e)));
+            // Apply disables itself: the focus goes to the styles, not nowhere.
+            st.take_focus = true;
         }
         if ui.button(crate::tl!("Close")).clicked() {
             request(d, st, After::Close, actions, open);

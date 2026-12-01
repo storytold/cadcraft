@@ -562,6 +562,33 @@ fn the_keyboard_chooses_a_style_and_a_font_then_applies() {
     press(&mut h, Key::Enter);
     assert_eq!(style(&h, "Notes").font, "cadcraft-keyboard-test.ttf", "the font was applied to the chosen style");
     assert!(!enabled(&h, "Apply"), "nothing waits for Apply any more");
+    assert_eq!(focus_name(&h).as_deref(), Some("Notes"), "Apply disabled itself, and the focus went to the chosen style");
+}
+
+#[test]
+fn set_current_and_delete_by_the_keyboard_keep_the_focus_in_the_dialog() {
+    let mut h = dialog(|app| {
+        app.run("style", json!({ "name": "Spare", "current": false })).unwrap();
+    });
+    let current = |h: &Harness<'static, CadApp>| h.state().session.doc().unwrap().header.str("TEXTSTYLE", "");
+    tab_to(&mut h, "Spare");
+    press(&mut h, Key::Enter);
+    tab_to(&mut h, "Set Current");
+    press(&mut h, Key::Enter);
+    assert_eq!(current(&h), "Spare");
+    assert_eq!(focus_name(&h).as_deref(), Some("Spare"), "Set Current disabled itself, and the focus went to the chosen style");
+    // Back to Standard, so that Spare can be deleted.
+    tab_to(&mut h, "Standard");
+    press(&mut h, Key::Enter);
+    tab_to(&mut h, "Set Current");
+    press(&mut h, Key::Enter);
+    assert_eq!(current(&h), "Standard");
+    tab_to(&mut h, "Spare");
+    press(&mut h, Key::Enter);
+    tab_to(&mut h, "Delete");
+    press(&mut h, Key::Enter);
+    assert!(h.state().session.doc().unwrap().text_style("Spare").is_none(), "Spare is deleted");
+    assert_eq!(focus_name(&h).as_deref(), Some("Standard"), "the focus is on the style the dialog falls back to");
 }
 
 #[test]
