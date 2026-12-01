@@ -300,6 +300,8 @@ mod tests {
                     style: "Standard".into(),
                     halign: cadcraft_engine::doc::HAlign::Left,
                     valign: cadcraft_engine::doc::VAlign::Baseline,
+                    backwards: false,
+                    upside_down: false,
                 },
                 invisible: false,
                 constant: !editable,
