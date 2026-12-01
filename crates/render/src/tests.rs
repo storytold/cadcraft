@@ -2078,6 +2078,8 @@ fn mtext_background_mask_resolves_bylayer_byblock_and_nonfinite_rotation() {
                 style: "Standard".into(),
                 halign: Default::default(),
                 valign: Default::default(),
+                backwards: false,
+                upside_down: false,
             },
             multiline: Some(cadcraft_doc::MultilineAttrib {
                 mtext: cadcraft_doc::MText {
