@@ -98,6 +98,21 @@ fn is_internal(n: &str) -> bool {
 
 const DOLLAR_VARS: &[&str] = &["DIMASO", "TEXTEVAL", "REGENMODE", "POPUPS"];
 
+/// [`set`] takes only a number for these: a program's or a routine's text is refused. A value
+/// typed at the command line arrives as text and goes through [`typed_value`] first.
+const NUMBER_ONLY: &[&str] = &["DIMASO", "TEXTEVAL", "REGENMODE"];
+
+/// The value of `text` typed at a SETVAR prompt for `name`: typed digits are a number for the
+/// [`NUMBER_ONLY`] variables. Anything else stays text.
+pub(crate) fn typed_value(name: &str, text: String) -> Value {
+    if NUMBER_ONLY.contains(&bare_name(name).as_str())
+        && let Ok(number) = text.trim().parse::<i64>()
+    {
+        return json!(number);
+    }
+    Value::String(text)
+}
+
 /// `name` trimmed and upper case, without the `$` those names take. Every other name keeps the
 /// `$` it was typed with: `$ANGBASE` stays a name of its own (LISP converts radians only for the
 /// plain name) and `$OSMODE` is not the session's OSMODE.
@@ -202,7 +217,7 @@ pub fn get(s: &Session, name: &str) -> Option<Value> {
         "SAVEFILEPATH" => json!(crate::autosave::savefilepath()),
         "ISAVEBAK" => json!(i32::from(crate::autosave::isavebak())),
         // DIMASO is obsolete in AutoCAD and has no value of its own: it reports DIMASSOC.
-        "DIMASO" => json!(i32::from(dimassoc(s)? != 0)),
+        "DIMASO" => json!(i32::from(matches!(dimassoc(s)?, 1 | 2))),
         // Whether a prompt reads typed text as LISP (routines switch it around their prompts).
         "TEXTEVAL" => json!(i32::from(st.texteval)),
         // Dialogs are available (read-only; a batch session is still told 1, as AutoCAD does).
@@ -371,6 +386,9 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
         return Err(EngineError::BadParams { cmd: "setvar".into(), msg: format!("{n} is read-only") });
     }
     let bad = || EngineError::BadParams { cmd: "setvar".into(), msg: format!("invalid value for {n}") };
+    if NUMBER_ONLY.contains(&n.as_str()) && !v.is_number() {
+        return Err(bad());
+    }
     let st = &mut s.settings;
     match n.as_str() {
         "OSMODE" => {
@@ -486,14 +504,14 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
             // The drawing is touched only when DIMASSOC changes, so it is not marked modified
             // and no undo step is left for a value it already has.
             match (on, mode) {
-                // Turned back on after DIMASO turned it off: the mode it had.
-                (true, 0) => {
+                (true, 1 | 2) | (false, 0) => {}
+                // Turned back on, from off or from a file's unknown mode: the mode it had.
+                (true, _) => {
                     let h = &mut s.doc_mut()?.header;
                     // Only a mode DIMASSOC takes: a file's value of anything else restores 2.
                     let restore = h.i64(DIMASO_MODE, 2);
                     h.set_i64("DIMASSOC", if matches!(restore, 1 | 2) { restore } else { 2 });
                 }
-                (true, _) | (false, 0) => {}
                 (false, _) => {
                     let h = &mut s.doc_mut()?.header;
                     if matches!(mode, 1 | 2) {

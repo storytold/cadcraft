@@ -128,6 +128,52 @@ fn dimaso_restores_the_dimassoc_mode_it_turned_off() {
     assert!(setvar(&mut s, "DIMASO", json!(1)));
     assert_eq!(getvar(&mut s, "DIMASO"), json!(1));
     assert_eq!(getvar(&mut s, "DIMASSOC"), json!(2));
+    // Such a mode is not associative, and DIMASO 1 turns associativity on from it too.
+    s.doc_mut().unwrap().header.set_i64("DIMASSOC", 5);
+    assert_eq!(getvar(&mut s, "DIMASO"), json!(0));
+    assert!(setvar(&mut s, "DIMASO", json!(1)));
+    assert_eq!(getvar(&mut s, "DIMASO"), json!(1));
+    assert_eq!(getvar(&mut s, "DIMASSOC"), json!(2));
+}
+
+#[test]
+fn typed_setvar_still_takes_digits() {
+    for (name, digits) in [("DIMASO", "0"), ("TEXTEVAL", "1"), ("REGENMODE", "0")] {
+        let want = json!(digits.parse::<i64>().unwrap());
+        let dollar = format!("${name}");
+        // SETVAR with the name, the bare name, and the `$` form, as typed at the command line.
+        for lines in [vec!["setvar", name, digits], vec![name, digits], vec!["setvar", dollar.as_str(), digits]] {
+            let mut s = Session::new();
+            for line in &lines {
+                s.cmdline(line).unwrap();
+            }
+            assert_eq!(getvar(&mut s, name), want, "typed {lines:?}");
+        }
+        // A routine that types the command passes its answers the same way.
+        let mut s = Session::new();
+        eval(&mut s, &format!("(command \"SETVAR\" \"{name}\" \"{digits}\")")).unwrap();
+        assert_eq!(getvar(&mut s, name), want, "(command \"SETVAR\" {name})");
+        // Typed words are still refused.
+        let mut s = Session::new();
+        let before = getvar(&mut s, name);
+        for line in ["setvar", name, "two"] {
+            s.cmdline(line).unwrap();
+        }
+        assert_eq!(getvar(&mut s, name), before, "typed word refused for {name}");
+    }
+}
+
+#[test]
+fn a_new_drawing_writes_regenmode() {
+    let mut s = Session::new();
+    // The first drawing, then a new metric and a new imperial one.
+    for metric in [None, Some(true), Some(false)] {
+        if let Some(metric) = metric {
+            s.new_drawing(metric);
+        }
+        let text = cadcraft_io::write_dxf(s.doc().unwrap());
+        assert_eq!(header_int(&text, "REGENMODE"), Some((70, "1".to_string())), "new drawing, metric {metric:?}");
+    }
 }
 
 #[test]
@@ -148,6 +194,11 @@ fn hostile_values_are_refused_and_change_nothing() {
         ("DIMASO", json!(0.5)),
         ("DIMASO", json!("two")),
         ("DIMASO", Value::Null),
+        // Text a program or a routine passes is refused even when it spells a number.
+        ("REGENMODE", json!("0")),
+        ("TEXTEVAL", json!("1")),
+        ("DIMASO", json!("0")),
+        ("TEXTEVAL", json!(true)),
     ] {
         let before = getvar(&mut s, name);
         assert!(!setvar(&mut s, name, v.clone()), "{name} = {v} refused");
@@ -161,6 +212,9 @@ fn hostile_values_are_refused_and_change_nothing() {
     assert!(!lisp_setvar(&mut s, "REGENMODE", "nil"), "nil refused");
     assert!(!lisp_setvar(&mut s, "DIMASO", "3"), "DIMASO 3 refused");
     assert!(!lisp_setvar(&mut s, "DIMASO", "\"two\""), "DIMASO text refused");
+    for (name, v) in [("DIMASO", "\"0\""), ("TEXTEVAL", "\"1\""), ("REGENMODE", "\"0\"")] {
+        assert!(!lisp_setvar(&mut s, name, v), "{name} text {v} refused");
+    }
     assert!(!lisp_setvar(&mut s, "TEXTEVAL", "-1"), "TEXTEVAL -1 refused");
     // (- (exp 1000) (exp 1000)) is NaN: not a number JSON can hold, so it is refused as one.
     assert!(!lisp_setvar(&mut s, "TEXTEVAL", "(- (exp 1000) (exp 1000))"), "NaN refused");
