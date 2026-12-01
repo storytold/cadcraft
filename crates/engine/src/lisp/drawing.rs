@@ -18,7 +18,7 @@ use craft_dxf::Tag;
 
 use super::builtins::args_err;
 use super::eval::{Ctx, Flow, Need};
-use super::value::{PickSet, Value, to_text};
+use super::value::{Builtin, BuiltinKind, PickSet, Value, to_text};
 use super::{BlockSlots, LispError};
 use crate::{Input, Session};
 
@@ -818,11 +818,21 @@ fn interactive_ssget(ctx: &mut Ctx<'_>, filter: Option<Value>) -> Result<Flow, L
     if let Err(e) = ctx.s.start_programmatic("select") {
         return Err(LispError::new(e.to_string()));
     }
-    let f = super::eval::lookup(ctx.env, &super::value::Sym::new("SSGET"));
-    // When SELECT ends, its objects are the previous selection: (ssget "P" [filter]).
-    let mut args = vec![Value::str("P")];
+    Ok(Flow::WaitThen(Need::Select, Value::Subr(&SELECTED), filter.into_iter().collect()))
+}
+
+/// What [`interactive_ssget`] calls when its SELECT ended. No name in LISP reaches it.
+static SELECTED: Builtin = Builtin { name: "SSGET", kind: BuiltinKind::Ctx(ssget_selected) };
+
+/// The objects SELECT left selected, as `(ssget "I" [filter])` gives them; not the previous
+/// selection, which stays as it was when nothing was picked.
+fn ssget_selected(ctx: &mut Ctx<'_>, filter: Vec<Value>) -> Result<Flow, LispError> {
+    let mut args = vec![Value::str("I")];
     args.extend(filter);
-    Ok(Flow::WaitThen(Need::Pause, f, args))
+    let found = ssget(ctx, args);
+    // They are the routine's now: left selected, the next `ssget` would take them without asking.
+    ctx.s.set_selection(Vec::new());
+    found
 }
 
 /// A parsed `ssget` filter.

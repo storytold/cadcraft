@@ -139,6 +139,8 @@ pub enum Need {
     Get(super::input::GetRequest),
     /// `pause` inside `command`: the running command takes one input from the user.
     Pause,
+    /// `ssget` asking the user: its SELECT takes the user's inputs until it ends.
+    Select,
     /// The step budget ran out: let the interface draw a frame, then carry on.
     Yield,
 }

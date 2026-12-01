@@ -477,9 +477,9 @@ impl Session {
                     self.lisp.run = Some(run);
                     return;
                 }
-                Outcome::Wait(Need::Pause) => {
-                    // The command `command` left running takes the next input; with none
-                    // running there is nothing to wait for.
+                Outcome::Wait(need @ (Need::Pause | Need::Select)) => {
+                    // The command `command` left running takes the next input, `ssget`'s SELECT
+                    // all of them until it ends; with none running there is nothing to wait for.
                     if self.running.is_none() || run.blocking {
                         run.machine.resume(Value::Nil);
                         if run.blocking && self.running.is_some() {
@@ -488,7 +488,7 @@ impl Session {
                         self.lisp.run = Some(run);
                         continue;
                     }
-                    run.waiting = Some(Need::Pause);
+                    run.waiting = Some(need);
                     self.lisp.run = Some(run);
                     return;
                 }
@@ -655,6 +655,11 @@ impl Session {
 
     /// Give an input to a waiting routine. `true` when the routine took it.
     pub(crate) fn lisp_input(&mut self, input: Input) -> bool {
+        // Esc at `ssget`'s SELECT ends the routine too: it never gets what was picked so far.
+        if input == Input::Cancel && self.lisp.run.as_ref().is_some_and(|r| matches!(r.waiting, Some(Need::Select))) {
+            self.cancel();
+            return true;
+        }
         let Some(req) = self.lisp.run.as_ref().and_then(|r| match &r.waiting {
             Some(Need::Get(req)) => Some(req.clone()),
             _ => None,
@@ -686,9 +691,15 @@ impl Session {
         true
     }
 
-    /// After the running command took an input: a routine paused for it carries on.
+    /// After the running command took an input: a routine paused for it carries on, one waiting
+    /// in `ssget` once its SELECT ended (a transparent command inside it doesn't end it).
     pub(crate) fn lisp_after_command_input(&mut self) {
-        if self.lisp.run.as_ref().is_some_and(|r| matches!(r.waiting, Some(Need::Pause))) {
+        let goes_on = match self.lisp.run.as_ref().and_then(|r| r.waiting.as_ref()) {
+            Some(Need::Pause) => true,
+            Some(Need::Select) => self.running.is_none(),
+            _ => false,
+        };
+        if goes_on {
             if let Some(r) = self.lisp.run.as_mut() {
                 r.waiting = None;
                 r.machine.resume(Value::Nil);

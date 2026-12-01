@@ -837,6 +837,92 @@ fn interactive_routine_waits_for_the_user() {
     assert!(s.doc().unwrap().model.iter().any(|e| matches!(&e.kind, cadcraft_doc::EntityKind::Circle(c) if c.center.x == 50.0 && c.radius == 2.0)));
 }
 
+/// Two lines and a circle, in that order, with nothing selected.
+fn lines_and_circle() -> (Session, [cadcraft_doc::Handle; 3]) {
+    let mut s = session();
+    ok(&mut s, "(command \"_.LINE\" '(0 0) '(10 0) \"\") (command \"_.LINE\" '(0 5) '(10 5) \"\") (command \"_.CIRCLE\" '(50 50) 1)");
+    s.set_selection(Vec::new());
+    let hs: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.handle).collect();
+    (s, hs.try_into().unwrap())
+}
+
+#[test]
+fn ssget_asks_until_enter() {
+    use crate::Input;
+    let (mut s, [a, b, c]) = lines_and_circle();
+    s.cmdline("(setq zz (ssget))").unwrap();
+    s.input(Input::Pick(vec![a])).unwrap();
+    assert!(s.lisp_running(), "a pick ended ssget");
+    // A transparent command inside it, and a window's first corner, are not the end either.
+    s.cmdline("'zoom").unwrap();
+    s.cmdline("e").unwrap();
+    assert!(s.lisp_running() && s.prompt_text().starts_with("SELECT"), "{}", s.prompt_text());
+    s.input(Input::Point(cadcraft_geom::Vec2::new(-5.0, 4.0))).unwrap();
+    assert!(s.lisp_running(), "a window corner ended ssget");
+    s.input(Input::Point(cadcraft_geom::Vec2::new(15.0, 6.0))).unwrap();
+    s.input(Input::Enter).unwrap();
+    assert!(!s.lisp_running());
+    let got = ok(&mut s, "(list (sslength zz) (cdr (assoc 5 (entget (ssname zz 0)))) (cdr (assoc 5 (entget (ssname zz 1)))))");
+    assert_eq!(got, format!("(2 \"{:X}\" \"{:X}\")", a.0, b.0));
+    // The next one asks again (the objects are the routine's, not selected), and Enter at once
+    // gives nil although there is a previous selection.
+    s.cmdline("(setq zz (ssget))").unwrap();
+    assert!(s.lisp_running(), "took the last set as the implied selection");
+    s.input(Input::Enter).unwrap();
+    assert!(!s.lisp_running());
+    assert_eq!(to_text(&s.lisp_var("ZZ"), true), "nil");
+    // A filter applies to what was picked.
+    s.cmdline("(setq zz (ssget '((0 . \"LINE\"))))").unwrap();
+    s.input(Input::Pick(vec![a, c])).unwrap();
+    s.input(Input::Enter).unwrap();
+    assert_eq!(ok(&mut s, "(list (sslength zz) (cdr (assoc 5 (entget (ssname zz 0)))))"), format!("(1 \"{:X}\")", a.0));
+    // A selection made beforehand is used without asking; a programmatic run, which can't ask, gets nil.
+    s.set_selection(vec![b, c]);
+    s.cmdline("(setq zz (ssget))").unwrap();
+    assert!(!s.lisp_running());
+    assert_eq!(ok(&mut s, "(sslength zz)"), "2");
+    s.set_selection(Vec::new());
+    assert_eq!(ok(&mut s, "(ssget)"), "nil");
+    assert!(s.running.is_none());
+}
+
+#[test]
+fn a_loop_over_ssget_ends_on_an_empty_selection() {
+    let (mut s, [a, ..]) = lines_and_circle();
+    // A script's inputs reach it as the user's do: two picks and Enter, one pick and Enter, Enter.
+    s.script("(while (setq ss (ssget)) (setq n (cons (sslength ss) n)))\n5,0\n5,5\n\n51,50\n\n\n").unwrap();
+    assert!(!s.lisp_running());
+    assert_eq!(ok(&mut s, "n"), "(1 2)");
+    // What a routine does with the objects is still one undo step, SELECT none of its own.
+    s.cmdline("(command \"_.ERASE\" (ssget) \"\")").unwrap();
+    s.input(crate::Input::Pick(vec![a])).unwrap();
+    s.cmdline("5,5").unwrap();
+    s.input(crate::Input::Enter).unwrap();
+    assert_eq!(s.doc().unwrap().model.len(), 1);
+    s.cmdline("u").unwrap();
+    assert_eq!(s.doc().unwrap().model.len(), 3);
+}
+
+#[test]
+fn esc_at_ssget_ends_the_routine() {
+    use crate::Input;
+    for esc in [|s: &mut Session| s.cancel(), |s: &mut Session| s.input(Input::Cancel).unwrap()] {
+        for zoom in [false, true] {
+            let (mut s, [a, ..]) = lines_and_circle();
+            s.cmdline("(progn (setq zz 0) (setq zz (ssget)) (setq after t))").unwrap();
+            s.input(Input::Pick(vec![a])).unwrap();
+            if zoom {
+                s.cmdline("'zoom").unwrap();
+            }
+            esc(&mut s);
+            assert!(!s.lisp_running() && s.running.is_none(), "{}", s.prompt_text());
+            assert_eq!(to_text(&s.lisp_var("ZZ"), true), "0", "Esc gave the routine what was picked so far");
+            assert_eq!(to_text(&s.lisp_var("AFTER"), true), "nil");
+            assert!(s.log.iter().any(|l| l.contains("Function cancelled")));
+        }
+    }
+}
+
 #[test]
 fn getangle_is_relative_to_angbase() {
     let mut s = session();
