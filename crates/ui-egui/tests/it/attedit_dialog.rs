@@ -1,4 +1,4 @@
-//! Block attributes from the UI: Edit Attributes on a selected block reference opens the Enhanced
+//! Block attributes from the UI: Edit Attributes on a selected block reference opens the
 //! Attribute Editor, and the Properties palette lists the attributes in their own group.
 
 use cadcraft_engine::Session;
@@ -120,7 +120,7 @@ fn edit_attributes_on_a_selected_reference_opens_the_dialog() {
     app.logic(&ctx);
     painted(&mut app, &ctx);
     let text = painted(&mut app, &ctx);
-    for s in ["Enhanced Attribute Editor", "Number", "NOTE", "OK", "Apply"] {
+    for s in ["Attribute Editor", "Number", "NOTE", "OK", "Apply"] {
         assert!(text.contains(s), "{s} missing from:\n{text}");
     }
 
@@ -134,7 +134,7 @@ fn edit_attributes_on_a_selected_reference_opens_the_dialog() {
 }
 
 #[test]
-fn the_attribute_menu_uses_the_command_line_when_another_command_is_active() {
+fn the_attribute_menu_cancels_an_active_command_and_opens_the_editor() {
     for command in ["attedit", "eattedit"] {
         let (mut app, handle) = app_with_reference();
         app.start("line");
@@ -143,8 +143,9 @@ fn the_attribute_menu_uses_the_command_line_when_another_command_is_active() {
 
         menus::activate(&mut app, command);
 
-        assert!(app.ui.dialog.is_none(), "the editor must not open over the active prompt");
-        assert_eq!(app.session.running.as_ref().map(|running| running.id.as_str()), Some("attedit"));
+        assert_eq!(app.ui.dialog.as_deref(), Some("attedit"));
+        assert!(!app.session.prompting(), "the earlier command was cancelled");
+        assert_eq!(app.attedit.handle, Some(handle));
         assert_eq!(value(&app, handle, "NOTE"), "n");
     }
 }
@@ -176,7 +177,7 @@ fn an_attribute_with_line_breaks_can_be_edited_with_the_keyboard() {
     harness.run();
 
     assert_eq!(harness.state().attedit.rows[1].typed, "first\nsecond");
-    let editor = harness.get_by_role_and_label(Role::Window, "Enhanced Attribute Editor");
+    let editor = harness.get_by_role_and_label(Role::Window, "Attribute Editor");
     editor.get_by_role_and_label(Role::MultilineTextInput, "NOTE");
     editor.get_by_role_and_label(Role::TextInput, "NO");
     editor.get_by_label("Apply").click();
@@ -544,7 +545,7 @@ fn equal_tag_and_value_attributes_are_told_apart_by_place() {
     assert!(told_the_value_was_not_applied(&harness), "the user is told: {:?}", harness.state().session.log.last());
 }
 
-/// The Enhanced Attribute Editor draws the same line: a reorder that leaves every tag and value
+/// The Attribute Editor draws the same line: a reorder that leaves every tag and value
 /// in place, but moves the attributes, is a stale dialog too.
 #[test]
 fn a_stale_dialog_tells_equal_tag_and_value_attributes_apart_by_place() {
@@ -604,7 +605,7 @@ fn a_pending_properties_value_does_not_follow_a_reorder_only_a_hidden_property_s
     assert!(told_the_value_was_not_applied(&harness), "the user is told: {:?}", harness.state().session.log.last());
 }
 
-/// The Enhanced Attribute Editor draws the same line: a reorder that leaves every field it shows
+/// The Attribute Editor draws the same line: a reorder that leaves every field it shows
 /// in place, but swaps the attributes' text heights, is a stale dialog too.
 #[test]
 fn a_stale_dialog_tells_attributes_apart_by_a_property_it_does_not_show() {

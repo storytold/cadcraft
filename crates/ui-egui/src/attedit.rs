@@ -1,4 +1,4 @@
-//! The Edit Attributes dialog (Enhanced Attribute Editor): ATTEDIT / EATTEDIT typed or started
+//! The Attribute Editor dialog: ATTEDIT / EATTEDIT typed or started
 //! from a menu while one block reference with attributes is selected. It lists each attribute's
 //! tag, prompt and value; Apply and OK run `attedit {handle, at}` with the values changed (one
 //! undo step each). With nothing suitable selected ATTEDIT asks at the command line instead, and
@@ -125,13 +125,19 @@ fn edited(app: &CadApp) -> Option<Handle> {
     (Some(st.uid) == app.attedit.doc && st.doc.entity(h).is_some()).then_some(h)
 }
 
-/// ATTEDIT / EATTEDIT opens the dialog when one editable reference is selected and the command
-/// line is idle. Let the engine start an interactive command when another command is active.
+/// ATTEDIT / EATTEDIT opens the dialog when one editable reference is selected.
 pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
-    if !matches!(id, "attedit" | "ate" | "eattedit") || !params.is_null() || app.session.prompting() {
+    if !matches!(id, "attedit" | "ate" | "eattedit") || !params.is_null() {
         return None;
     }
     let h = selected_reference(app)?;
+    if app.session.prompting() {
+        app.session.cancel();
+    }
+    if app.session.prompting() {
+        app.session.echo(crate::tl!("ATTEDIT: another command is still active."));
+        return Some(Err("another command is still active".into()));
+    }
     app.session.echo(format!("Command: {}", id.to_ascii_uppercase()));
     open(app, h, None).then_some(Ok(Value::Null))
 }
@@ -190,8 +196,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let t = Tokens::get();
     let mut choice: Option<&str> = None;
     let st = &mut app.attedit;
-    egui::Window::new(crate::tl!("Enhanced Attribute Editor"))
-        .id(egui::Id::unique("Enhanced Attribute Editor"))
+    egui::Window::new(crate::tl!("Attribute Editor"))
+        .id(egui::Id::unique("Attribute Editor"))
         .open(open)
         .collapsible(false)
         .resizable(true)
