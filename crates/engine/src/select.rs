@@ -44,19 +44,32 @@ fn hit_polylines_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a
         {
             // Text-like objects are hit inside their box; a dimension kept as read that draws its
             // block, like a dimension.
-            let b = bounds_in(d, e, None, view);
+            //
+            // What is drawn of a dimension, and its box, are kept (`hit_geom_cache`): a dimension
+            // takes ~100 times a line to draw, and the rollover highlight measures every one whose
+            // box holds the cursor on every move (a thousand on a structural plan).
+            let drawn = (matches!(e.kind, EntityKind::Dimension(_) | EntityKind::MLeader(_)) || draws_a_block(e)).then(|| {
+                let frozen = view.frozen();
+                hit_geom_cache::get(d, e, tol, frozen, || hit_geom_cache::Hit {
+                    bounds: bounds_in(d, e, None, view),
+                    list: cadcraft_render::build_entities_in_viewport(
+                        d,
+                        std::iter::once(e),
+                        &cadcraft_render::Options { tolerance: tol, text: false, linetypes: false, ..Default::default() },
+                        frozen,
+                    ),
+                })
+            });
+            let b = match &drawn {
+                Some(hit) => hit.bounds,
+                None => bounds_in(d, e, None, view),
+            };
             if b.is_empty() {
                 return Vec::new();
             }
             let c = b.corners();
             let mut v = vec![vec![c[0], c[1], c[2], c[3], c[0]]];
-            if matches!(e.kind, EntityKind::Dimension(_) | EntityKind::MLeader(_)) || draws_a_block(e) {
-                let list = cadcraft_render::build_entities_in_viewport(
-                    d,
-                    std::iter::once(e),
-                    &cadcraft_render::Options { tolerance: tol, text: false, linetypes: false, ..Default::default() },
-                    view.frozen(),
-                );
+            if let Some(list) = drawn {
                 v = list.prims.iter().map(|p| list.points(p).to_vec()).collect();
                 let c = if room { outline_in(d, e, view, b) } else { b }.corners();
                 v.push(vec![c[0], c[1], c[2], c[3], c[0]]);
@@ -147,16 +160,17 @@ fn outline_in(d: &Drawing, e: &Entity, view: &ViewportBounds<'_>, b: Bounds2) ->
 ///
 /// Building it tessellates the whole block, every nested block and every glyph of its text: a
 /// floor plan kept as one block took milliseconds per call, and the rollover highlight calls this
-/// on every cursor move over the reference. The result is cached (`insert_geom_cache`) for as long
+/// on every cursor move over the reference. The result is cached (`hit_geom_cache`) for as long
 /// as nothing it is built from has changed.
-fn insert_geometry(d: &Drawing, e: &Entity, tol: f64, frozen: &[String]) -> std::sync::Arc<cadcraft_render::DisplayList> {
-    insert_geom_cache::get(d, e, tol, frozen, || {
-        cadcraft_render::build_entities_in_viewport(
+fn insert_geometry(d: &Drawing, e: &Entity, tol: f64, frozen: &[String]) -> std::sync::Arc<hit_geom_cache::Hit> {
+    hit_geom_cache::get(d, e, tol, frozen, || hit_geom_cache::Hit {
+        list: cadcraft_render::build_entities_in_viewport(
             d,
             std::iter::once(e),
             &cadcraft_render::Options { tolerance: tol, linetypes: false, ..Default::default() },
             frozen,
-        )
+        ),
+        bounds: Bounds2::EMPTY,
     })
 }
 
@@ -196,25 +210,50 @@ fn for_each_insert_polyline(list: &cadcraft_render::DisplayList, mut f: impl FnM
     }
 }
 
-/// A small cache of block reference hit geometry ([`insert_geometry`]), keyed by content: an entry
-/// is reused only while the reference itself, the tolerance, the frozen layers, every block
-/// definition (by identity, as [`crate::spatial`] keys its index) and the drawing tables and
-/// header variables the renderer reads are all unchanged. A stale entry can therefore never be
-/// returned, whatever made the change (a command, a prompt, undo, a script).
-mod insert_geom_cache {
+/// Hit geometry of the objects that are slow to draw (block references, dimensions, multileaders):
+/// kept between calls, because the rollover highlight measures every candidate under the cursor on
+/// every cursor move, and a structural plan has a thousand running dimensions whose boxes cover
+/// most of it.
+///
+/// An entry is reused only while the object itself (compared by value), the tolerance and the
+/// context it is drawn in are unchanged: the frozen layers, every block definition (by identity,
+/// as [`crate::spatial`] keys its index), the header and the drawing tables the renderer reads. A
+/// stale entry can therefore never be returned, whatever made the change (a command, a prompt,
+/// undo, a script). The context is compared once per [`scope`] (one pick) rather than once per
+/// object; outside a scope it is compared on every call.
+mod hit_geom_cache {
+    use std::cell::Cell;
+    use std::collections::HashMap;
+    use std::marker::PhantomData;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex, PoisonError};
 
     use cadcraft_doc::{
-        Block, DimStyle, Drawing, Entity, Header, Layer, Linetype, MLeaderStyle, MLineStyle, NamedList, NamedMap, TableStyle, TextStyle,
+        AnnoScale, Block, DimStyle, Drawing, Entity, Handle, Header, Layer, Linetype, MLeaderStyle, MLineStyle, NamedList, NamedMap, TableStyle,
+        TextStyle,
     };
+    use cadcraft_geom::Bounds2;
     use cadcraft_render::DisplayList;
 
-    /// References kept: enough for the cursor to move between a few large blocks without a rebuild.
-    const SIZE: usize = 8;
+    /// An object's hit geometry: what is drawn of it, and its box when that is kept with it
+    /// (`EMPTY` when not).
+    pub(super) struct Hit {
+        pub list: DisplayList,
+        pub bounds: Bounds2,
+    }
 
-    struct Key {
-        entity: Entity,
-        tol: u64,
+    impl std::ops::Deref for Hit {
+        type Target = DisplayList;
+        fn deref(&self) -> &DisplayList {
+            &self.list
+        }
+    }
+
+    /// Display points kept, over all entries, before the cache starts over: about 64 MB.
+    const MAX_POINTS: usize = 4_000_000;
+
+    /// What an object's geometry depends on besides the object.
+    struct Context {
         frozen: Vec<String>,
         blocks: NamedMap<Arc<Block>>,
         header: Header,
@@ -225,13 +264,12 @@ mod insert_geom_cache {
         mleader_styles: Vec<MLeaderStyle>,
         table_styles: NamedList<TableStyle>,
         mline_styles: Vec<MLineStyle>,
+        scales: Vec<AnnoScale>,
     }
 
-    impl Key {
-        fn new(d: &Drawing, e: &Entity, tol: f64, frozen: &[String]) -> Key {
-            Key {
-                entity: e.clone(),
-                tol: tol.to_bits(),
+    impl Context {
+        fn new(d: &Drawing, frozen: &[String]) -> Context {
+            Context {
                 frozen: frozen.to_vec(),
                 blocks: d.blocks.clone(),
                 header: d.header.clone(),
@@ -242,15 +280,12 @@ mod insert_geom_cache {
                 mleader_styles: d.mleader_styles.clone(),
                 table_styles: d.table_styles.clone(),
                 mline_styles: d.mline_styles.clone(),
+                scales: d.scales.clone(),
             }
         }
 
-        fn matches(&self, d: &Drawing, e: &Entity, tol: f64, frozen: &[String]) -> bool {
-            // Cheapest and most selective first.
-            self.tol == tol.to_bits()
-                && self.entity.handle == e.handle
-                && self.frozen == frozen
-                && self.entity == *e
+        fn matches(&self, d: &Drawing, frozen: &[String]) -> bool {
+            self.frozen == frozen
                 && self.blocks.len() == d.blocks.len()
                 && self.blocks.iter().zip(d.blocks.iter()).all(|((ka, a), (kb, b))| ka == kb && Arc::ptr_eq(a, b))
                 && self.layers == d.layers
@@ -261,28 +296,92 @@ mod insert_geom_cache {
                 && self.mleader_styles == d.mleader_styles
                 && self.table_styles == d.table_styles
                 && self.mline_styles == d.mline_styles
+                && self.scales == d.scales
         }
     }
 
-    static CACHE: Mutex<Vec<(Key, Arc<DisplayList>)>> = Mutex::new(Vec::new());
+    struct Cache {
+        context: Context,
+        generation: u64,
+        entries: HashMap<(Handle, u64), (Entity, Arc<Hit>)>,
+        points: usize,
+    }
 
-    pub(super) fn get(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], build: impl FnOnce() -> DisplayList) -> Arc<DisplayList> {
+    static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+    static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+    thread_local! {
+        /// The drawing (address), frozen layers (address, length) and generation of the open [`scope`].
+        static CURRENT: Cell<Option<(usize, usize, usize, u64)>> = const { Cell::new(None) };
+    }
+
+    fn lock() -> std::sync::MutexGuard<'static, Option<Cache>> {
+        CACHE.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The generation of the cache that holds geometry for `d` seen through `frozen`, starting
+    /// it over when the context changed.
+    fn generation_for(d: &Drawing, frozen: &[String]) -> u64 {
+        let mut cache = lock();
+        if let Some(c) = cache.as_ref()
+            && c.context.matches(d, frozen)
         {
-            let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(pos) = cache.iter().position(|(k, _)| k.matches(d, e, tol, frozen)) {
-                let hit = cache.remove(pos);
-                let list = hit.1.clone();
-                cache.push(hit);
-                return list;
-            }
+            return c.generation;
+        }
+        let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
+        *cache = Some(Cache { context: Context::new(d, frozen), generation, entries: HashMap::new(), points: 0 });
+        generation
+    }
+
+    /// While this lives, lookups for `d` through `frozen` skip comparing the context: `d` is
+    /// borrowed for as long, so it cannot change.
+    pub(super) struct Scope<'a> {
+        previous: Option<(usize, usize, usize, u64)>,
+        _drawing: PhantomData<&'a Drawing>,
+    }
+
+    pub(super) fn scope<'a>(d: &'a Drawing, frozen: &'a [String]) -> Scope<'a> {
+        let generation = generation_for(d, frozen);
+        let current = (std::ptr::from_ref(d) as usize, frozen.as_ptr() as usize, frozen.len(), generation);
+        Scope { previous: CURRENT.replace(Some(current)), _drawing: PhantomData }
+    }
+
+    impl Drop for Scope<'_> {
+        fn drop(&mut self) {
+            CURRENT.set(self.previous);
+        }
+    }
+
+    /// `e`'s geometry at `tol` through `frozen`, from the cache or else from `build`.
+    pub(super) fn get(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], build: impl FnOnce() -> Hit) -> Arc<Hit> {
+        let here = (std::ptr::from_ref(d) as usize, frozen.as_ptr() as usize, frozen.len());
+        let generation = match CURRENT.get() {
+            Some((d_at, f_at, f_len, generation)) if (d_at, f_at, f_len) == here => generation,
+            _ => generation_for(d, frozen),
+        };
+        let key = (e.handle, tol.to_bits());
+        if let Some(c) = lock().as_ref()
+            && c.generation == generation
+            && let Some((cached, list)) = c.entries.get(&key)
+            && cached == e
+        {
+            return list.clone();
         }
         // Build outside the lock so other threads aren't blocked.
         let list = Arc::new(build());
-        let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-        while cache.len() >= SIZE {
-            cache.remove(0);
+        let size = |h: &Hit| h.list.verts.len() + h.list.tris.len();
+        if let Some(c) = lock().as_mut()
+            && c.generation == generation
+        {
+            if c.points + size(&list) > MAX_POINTS {
+                c.entries.clear();
+                c.points = 0;
+            }
+            if let Some((_, old)) = c.entries.insert(key, (e.clone(), list.clone())) {
+                c.points -= size(&old);
+            }
+            c.points += size(&list);
         }
-        cache.push((Key::new(d, e, tol, frozen), list.clone()));
         list
     }
 }
@@ -655,8 +754,10 @@ pub(crate) fn pick_scanning(
 ) -> Option<Handle> {
     let probe = Bounds2::new(p, p).expand(aperture);
     let query = probe.expand(aperture);
-    // One viewport's boxes serve every candidate, from whichever of the readings below asks.
+    // One viewport's boxes, and one check that the cached hit geometry is current, serve every
+    // candidate, from whichever of the readings below asks.
     let view = std::cell::RefCell::new(ViewportBounds::new(frozen));
+    let _cache = hit_geom_cache::scope(d, frozen);
     let hit = |e: &Entity, known: Option<Bounds2>| {
         let view = &mut *view.borrow_mut();
         selectable(d, e, frozen)
@@ -709,6 +810,7 @@ pub fn pick_all_in(d: &Drawing, space: &Space, frozen: &[String], p: Vec2, apert
     let probe = Bounds2::new(p, p).expand(aperture);
     let Some(cands) = candidates(d, space, &ix, &probe.expand(aperture), true, true) else { return Vec::new() };
     let mut view = ViewportBounds::new(frozen);
+    let _cache = hit_geom_cache::scope(d, frozen);
     cands
         .filter(|(e, known)| {
             selectable(d, e, frozen)
@@ -1708,7 +1810,7 @@ mod hatch_pattern_pick_tests {
 }
 
 #[cfg(test)]
-mod insert_geom_cache_tests {
+mod hit_geom_cache_tests {
     use super::*;
     use cadcraft_doc::{Block, Common, Insert, Line};
     use cadcraft_geom::Vec3;
@@ -1770,5 +1872,30 @@ mod insert_geom_cache_tests {
         }));
         assert_eq!(at(&d, 5.0, 5.0), None);
         assert_eq!(at(&d, 5.0, 15.0), Some(h));
+    }
+
+    /// A dimension is picked from cached geometry too: it follows the dimension when it moves and
+    /// its layer when that is turned off.
+    #[test]
+    fn cached_dimension_geometry_follows_every_change() {
+        let mut s = crate::Session::new();
+        s.cmdline("dimlinear 0,0 100,0 50,20").unwrap();
+        let h = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Dimension(_))).unwrap().handle;
+        // Picked on the dimension line, clear of its text (which is hit inside its own box).
+        let at = |s: &crate::Session, x: f64, y: f64| pick(s.doc().unwrap(), &Space::Model, Vec2::new(x, y), 0.5);
+        for _ in 0..2 {
+            assert_eq!(at(&s, 20.0, 20.0), Some(h), "on the dimension line");
+            assert_eq!(at(&s, 20.0, 50.0), None);
+        }
+
+        s.execute("move", &serde_json::json!({ "handles": [h.hex()], "from": [0, 0], "to": [0, 30] })).unwrap();
+        for _ in 0..2 {
+            assert_eq!(at(&s, 20.0, 20.0), None, "the dimension moved away");
+            assert_eq!(at(&s, 20.0, 50.0), Some(h));
+        }
+
+        let layer = s.doc().unwrap().entity(h).unwrap().common.layer.clone();
+        s.doc_mut().unwrap().layer_mut(&layer).unwrap().on = false;
+        assert_eq!(at(&s, 20.0, 50.0), None, "its layer is off");
     }
 }
