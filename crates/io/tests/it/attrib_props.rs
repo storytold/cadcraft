@@ -206,3 +206,44 @@ fn attribute_on_layer_zero_stays_on_layer_zero() {
         assert_eq!(layers_and_colors(&back), read, "{name}: attribute layers or colours changed");
     }
 }
+
+/// A drawing with one INSERT on layer A in the model, whose block has an ATTDEF on layer C, and
+/// an ATTRIB on `attrib_layer`; the layer table lists `table` only.
+fn attrib_layer_dxf(attrib_layer: &str, table: &[&str]) -> String {
+    let layers: String = table.iter().map(|n| format!("0\nLAYER\n2\n{n}\n70\n0\n62\n3\n6\nCONTINUOUS\n")).collect();
+    format!(
+        "0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n{}\n{layers}0\nENDTAB\n0\nENDSEC\n\
+0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nBLK\n70\n2\n10\n0\n20\n0\n30\n0\n3\nBLK\n\
+0\nATTDEF\n8\nC\n10\n0\n20\n1\n30\n0\n40\n1\n1\nx\n3\n\n2\nT1\n70\n0\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n0\nINSERT\n8\nA\n66\n1\n2\nBLK\n10\n0\n20\n0\n30\n0\n\
+0\nATTRIB\n8\n{attrib_layer}\n10\n0\n20\n1\n30\n0\n40\n1\n1\nv\n2\nT1\n70\n0\n0\nSEQEND\n8\nA\n0\nENDSEC\n0\nEOF\n",
+        table.len()
+    )
+}
+
+fn attrib_layer_names(d: &Drawing) -> Vec<Option<String>> {
+    layers_and_colors(d).into_iter().map(|(l, _)| l).collect()
+}
+
+/// An ATTRIB on its reference's layer stays on it when its definition is on another layer.
+#[test]
+fn attribute_on_its_references_layer_does_not_follow_its_definition() {
+    let d = cadcraft_io::read(attrib_layer_dxf("A", &["0", "A", "C"]).as_bytes(), "t.dxf").expect("read");
+    let read = attrib_layer_names(&d);
+    assert_eq!(read, [Some("A".to_string())], "its own layer, not the definition's C");
+    let back = cadcraft_io::read(&cadcraft_io::write(&d, "t.dxf").expect("write"), "t.dxf").expect("reopen");
+    assert_eq!(attrib_layer_names(&back), read, "changed by a save");
+}
+
+/// A layer only an ATTRIB names is added to the layer table, and the attribute stays on it.
+#[test]
+fn layer_only_an_attribute_names_is_added() {
+    let d = cadcraft_io::read(attrib_layer_dxf("ONLYHERE", &["0", "A", "C"]).as_bytes(), "t.dxf").expect("read");
+    assert!(d.layer("ONLYHERE").is_some(), "layer missing from the table");
+    cadcraft_io::dwg_worker::allow_in_process();
+    for name in ["t.dxf", "t.dwg"] {
+        let back = cadcraft_io::read(&cadcraft_io::write(&d, name).expect("write"), name).expect("reopen");
+        assert!(back.layer("ONLYHERE").is_some(), "{name}: layer lost");
+        assert_eq!(attrib_layer_names(&back), [Some("ONLYHERE".to_string())], "{name}");
+    }
+}

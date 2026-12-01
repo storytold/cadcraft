@@ -1,13 +1,12 @@
 use super::common::{T, common, ocs_n};
 use super::{Attrib, AttribModes, AttribProps, Common, HAlign, MText, MultilineAttrib, Tag, Text, VAlign, Vec2, Vec3, mtext_dxf};
 
-/// The properties an ATTRIB carries itself: those it has groups for. Its layer counts only when
-/// it differs from its block reference's (an attribute defined on layer 0 goes on the reference's
-/// layer, as it is drawn anyway).
-pub(super) fn attrib_props(t: &T, insert_layer: &str) -> AttribProps {
+/// The properties an ATTRIB carries itself: those it has groups for, its layer (group 8) among
+/// them even when it is its block reference's, as its definition may be on another layer.
+pub(super) fn attrib_props(t: &T) -> AttribProps {
     let c = common(t);
     AttribProps {
-        layer: t.s(8).filter(|l| !l.is_empty() && !l.eq_ignore_ascii_case(insert_layer)),
+        layer: t.s(8).filter(|l| !l.is_empty()),
         color: (t.i(62).is_some() || t.i(420).is_some()).then_some(c.color),
         linetype: t.s(6).filter(|l| !l.is_empty()),
         lineweight: t.i(370).is_some().then_some(c.lineweight),

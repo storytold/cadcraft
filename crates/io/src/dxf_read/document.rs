@@ -162,9 +162,8 @@ pub(super) fn parse_entities(
                 kindent = Some((c, k));
             }
             "INSERT" if t.i(66) == Some(1) => {
-                let ins_layer = kindent.as_ref().map(|(c, _)| c.layer.clone()).unwrap_or_default();
                 let left_tilted = kindent.as_ref().is_some_and(|(c, _)| reference_left_tilted(c.extrusion));
-                let attribs = insert_attribs(recs, &mut i, &ins_layer, left_tilted);
+                let attribs = insert_attribs(recs, &mut i, left_tilted);
                 if let Some((_, EntityKind::Insert(ins))) = kindent.as_mut() {
                     ins.attribs = attribs;
                 }
@@ -350,6 +349,15 @@ impl LayerSet {
             d.layers.push(cadcraft_doc::Layer::new(name));
         }
     }
+    /// The layer `e` names, and those its block reference's attributes name for themselves.
+    fn ensure_entity(&mut self, d: &mut Drawing, e: &cadcraft_doc::Entity) {
+        self.ensure(d, &e.common.layer);
+        if let cadcraft_doc::EntityKind::Insert(ins) = &e.kind {
+            for l in ins.attribs.iter().filter_map(|a| a.props.layer.as_deref()) {
+                self.ensure(d, l);
+            }
+        }
+    }
 }
 
 /// The position of the first layout of each name, so finding the layout of each of many objects
@@ -380,7 +388,7 @@ pub(super) fn place_blocks(
         if up == "*MODEL_SPACE" {
             room_to_place(ents.len(), rx.entities_refused_past)?;
             for (_, _, e) in ents {
-                layers.ensure(d, &e.common.layer);
+                layers.ensure_entity(d, &e);
                 d.model.push(e);
             }
             continue;
@@ -451,7 +459,7 @@ pub(super) fn place_entities(
     let mut layers = LayerSet::new(d);
     let layout_at = layout_positions(d);
     for (owner, paper, e) in entities {
-        layers.ensure(d, &e.common.layer);
+        layers.ensure_entity(d, &e);
         match paper_layout(owner, paper, rx, paper_block_for, first_layout) {
             Some(lname) => {
                 if let Some(l) = layout_at.get(&lname).and_then(|&i| d.layouts.get_mut(i)) {
@@ -567,4 +575,36 @@ pub(super) fn apply_sortents(
             std::sync::Arc::make_mut(b).entities.sort_by_key(key);
         }
     }
+}
+
+/// An attribute on its reference's layer follows its definition's layer only where that is the
+/// same layer (layer 0 being the reference's own): there it needs no layer of its own, and keeps
+/// following the reference if that moves. Where the definition is on another layer, the layer the
+/// attribute names stays its own. The blocks and entities are as read, before they are placed.
+pub(super) fn drop_followed_attrib_layers(blocks: &mut [BlockDef], entities: &mut [(Option<String>, bool, Entity)]) {
+    // The first definition of each tag, by lower-cased block name.
+    let mut defs: HashMap<String, HashMap<String, String>> = HashMap::new();
+    for (name, _, _, ents, _) in blocks.iter() {
+        let by_tag = defs.entry(name.to_ascii_lowercase()).or_default();
+        for (_, _, e) in ents {
+            if let EntityKind::AttDef(a) = &e.kind {
+                by_tag.entry(a.tag.to_ascii_lowercase()).or_insert_with(|| e.common.layer.clone());
+            }
+        }
+    }
+    let drop_in = |e: &mut Entity| {
+        let EntityKind::Insert(ins) = &mut e.kind else { return };
+        let of_block = defs.get(&ins.block.to_ascii_lowercase());
+        for a in &mut ins.attribs {
+            let def = of_block.and_then(|m| m.get(&a.tag.to_ascii_lowercase())).map_or("0", String::as_str);
+            let follows = |l: &str| l.eq_ignore_ascii_case(&e.common.layer) && (def == "0" || def.eq_ignore_ascii_case(l));
+            if a.props.layer.as_deref().is_some_and(follows) {
+                a.props.layer = None;
+            }
+        }
+    };
+    for (_, _, _, ents, _) in blocks.iter_mut() {
+        ents.iter_mut().for_each(|(_, _, e)| drop_in(e));
+    }
+    entities.iter_mut().for_each(|(_, _, e)| drop_in(e));
 }

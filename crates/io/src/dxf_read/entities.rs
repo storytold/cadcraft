@@ -829,7 +829,7 @@ pub(super) fn reference_left_tilted(n: Vec3) -> bool {
 /// The ATTRIB records after an INSERT, advancing `i` past them and their SEQEND. Those of a
 /// reference read as is in its tilted plane (`left_tilted`, [`reference_left_tilted`]) stay as
 /// read with it.
-pub(super) fn insert_attribs(recs: &[(String, &[Tag])], i: &mut usize, ins_layer: &str, left_tilted: bool) -> Vec<Attrib> {
+pub(super) fn insert_attribs(recs: &[(String, &[Tag])], i: &mut usize, left_tilted: bool) -> Vec<Attrib> {
     let mut attribs = Vec::new();
     while let Some((k2, t2)) = recs.get(*i) {
         if k2 == "ATTRIB" {
@@ -853,7 +853,7 @@ pub(super) fn insert_attribs(recs: &[(String, &[Tag])], i: &mut usize, ins_layer
                 invisible: own.i(70).unwrap_or(0) & 1 != 0,
                 constant: own.i(70).unwrap_or(0) & 2 != 0,
                 prompt: String::new(),
-                props: attrib_props(&tt, ins_layer),
+                props: attrib_props(&tt),
                 multiline,
                 modes: attrib_modes(own.0),
             });
