@@ -116,6 +116,11 @@ pub struct Prompt {
     /// block's name is that block, not a keyword read from its Latin keys.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub takes_block: bool,
+    /// The first point of the curve being drawn, while that curve is no object yet (SPLINE adds its
+    /// spline when it ends): Endpoint snaps to it, as it does to the first vertex of a polyline
+    /// being drawn ([`Session::snap_own_start`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start: Option<Vec2>,
 }
 
 /// Parse `@distance<angle` (relative polar), returning `(distance, angle in radians)`. The
@@ -188,6 +193,11 @@ impl Prompt {
     }
     pub fn base_opt(mut self, p: Option<Vec2>) -> Self {
         self.base = p;
+        self
+    }
+    /// The first point of the curve being drawn (the `start` field).
+    pub fn start_opt(mut self, p: Option<Vec2>) -> Self {
+        self.start = p;
         self
     }
     /// The base is a window's first corner (the `corner` field).

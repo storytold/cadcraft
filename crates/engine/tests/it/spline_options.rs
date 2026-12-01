@@ -3,6 +3,8 @@
 
 use cadcraft_doc::EntityKind;
 use cadcraft_engine::Session;
+use cadcraft_engine::snap::tracking::{CursorQuery, CursorSnap};
+use cadcraft_engine::snap::{SnapHit, mode};
 use cadcraft_geom::{KnotParam, Spline, Vec2};
 use serde_json::json;
 
@@ -42,6 +44,82 @@ fn a_click_on_the_last_point_adds_no_fit_point() {
         })
         .collect();
     assert_eq!(shown, vec![vec![Vec2::ZERO, Vec2::new(5.0, 0.0), Vec2::new(10.0, 5.0)]]);
+}
+
+/// The cursor at the current prompt, as the window asks for it.
+fn hover(s: &mut Session, cursor: Vec2) -> CursorSnap {
+    let p = s.current_prompt().unwrap();
+    let q = CursorQuery { base: p.base, deferred: p.deferred, corner: p.corner, aperture: 0.5, tol: 0.1, now: 0.0, shift: false };
+    s.snap_cursor(cursor, &q)
+}
+
+fn snapped(r: &CursorSnap) -> Option<(u32, Vec2)> {
+    r.snap.map(|h: SnapHit| (h.mode, h.point))
+}
+
+#[test]
+fn endpoint_snaps_to_the_start_of_the_spline_being_drawn() {
+    // As it does to the first vertex of a polyline being drawn (#3407): the spline is no object
+    // until the command ends.
+    let near_start = Vec2::new(0.1, 0.1);
+    for entry in ["pline", "spline", "spline m cv", "spline.cv"] {
+        let mut s = Session::new();
+        s.settings.osmode = mode::END;
+        s.cmdline(&format!("{entry} 0,0 100,0 100,100")).unwrap();
+        let r = hover(&mut s, near_start);
+        assert_eq!((snapped(&r), r.point), (Some((mode::END, Vec2::ZERO)), Vec2::ZERO), "{entry}");
+        assert_eq!(snapped(&hover(&mut s, Vec2::new(1.0, 1.0))), None, "{entry}: too far");
+        // Only with Endpoint running, and not while F3 has object snaps off.
+        for osmode in [mode::MID | mode::NEA, mode::END | mode::OFF, 0] {
+            s.settings.osmode = osmode;
+            assert_ne!(snapped(&hover(&mut s, near_start)), Some((mode::END, Vec2::ZERO)), "{entry}: OSMODE {osmode}");
+        }
+    }
+    // The start is the rubber-band base while it is the only point.
+    for entry in ["spline 0,0", "spline m cv 0,0"] {
+        let mut s = Session::new();
+        s.settings.osmode = mode::END;
+        s.cmdline(entry).unwrap();
+        assert_eq!(snapped(&hover(&mut s, near_start)), None, "{entry}");
+    }
+}
+
+#[test]
+fn the_start_of_the_spline_being_drawn_ranks_with_the_drawings_snaps() {
+    let mut s = Session::new();
+    s.settings.osmode = mode::END | mode::NEA;
+    s.execute("line", &json!({ "points": [[0.4, 0.0], [0.4, -50.0]] })).unwrap();
+    s.cmdline("spline 0,0 100,0 100,100").unwrap();
+    // The nearer endpoint wins, and an endpoint wins over Nearest.
+    assert_eq!(snapped(&hover(&mut s, Vec2::new(0.39, 0.0))), Some((mode::END, Vec2::new(0.4, 0.0))));
+    assert_eq!(snapped(&hover(&mut s, Vec2::new(0.05, 0.0))), Some((mode::END, Vec2::ZERO)));
+    s.execute("line", &json!({ "points": [[-50.0, 0.3], [50.0, 0.3]] })).unwrap();
+    assert_eq!(snapped(&hover(&mut s, Vec2::new(0.0, 0.2))), Some((mode::END, Vec2::ZERO)));
+}
+
+#[test]
+fn a_typed_endpoint_override_finds_the_start_of_the_spline_being_drawn() {
+    for entry in ["spline", "spline m cv"] {
+        let mut s = Session::new();
+        s.settings.osmode = 0;
+        s.cmdline(&format!("{entry} 0,0 100,0 100,100 end 0.01,0.01")).unwrap();
+        s.cmdline("").unwrap();
+        let sp = last_spline(&s);
+        let pts = if sp.fit.is_empty() { &sp.control } else { &sp.fit };
+        assert_eq!((pts.len(), pts.first(), pts.last()), (4, Some(&Vec2::ZERO), Some(&Vec2::ZERO)), "{entry}");
+    }
+    // Under another point modifier too.
+    let mut s = Session::new();
+    s.cmdline("spline 0,0 100,0 100,100 m2p end 0.01,0.01 -100,0").unwrap();
+    s.cmdline("").unwrap();
+    assert_eq!(last_spline(&s).fit.last(), Some(&Vec2::new(-50.0, 0.0)));
+    // Not at a question of the command's own, and nothing is left behind.
+    let mut s = Session::new();
+    s.settings.osmode = mode::END;
+    s.cmdline("spline 0,0 100,0 100,100 t").unwrap();
+    assert_eq!(snapped(&hover(&mut s, Vec2::new(0.01, 0.01))), None);
+    s.cancel();
+    assert!(s.doc().unwrap().model.iter().next().is_none());
 }
 
 #[test]

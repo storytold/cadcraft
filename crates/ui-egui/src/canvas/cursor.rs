@@ -207,6 +207,8 @@ pub(super) fn override_cursor(app: &mut CadApp, raw: Vec2, xf: &Xf) {
         }
         None => snap::osnap(&st.doc, &st.edit_space(), raw, ap, osmode, base, deferred),
     };
+    // Tab cycles the drawing's snaps; the start of the curve being drawn is not one of them.
+    let hit = if cycle.is_none() || hit.is_none() { app.session.snap_own_start(raw, ap, osmode, hit) } else { hit };
     let p = match (hit, app.canvas.snap) {
         (Some(h), _) => {
             app.canvas.snap = Some(h);

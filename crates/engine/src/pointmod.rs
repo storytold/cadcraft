@@ -150,7 +150,9 @@ impl Session {
     /// The prompt shown while modifiers are pending, built over the command's own prompt.
     pub(crate) fn overlay_prompt(&self, cmd: Prompt) -> Prompt {
         let point = Accept::POINT;
-        self.point_mods.iter().fold(cmd, |p, f| match *f {
+        // The curve being drawn stays, whichever point is asked for.
+        let start = cmd.start;
+        let prompt = self.point_mods.iter().fold(cmd, |p, f| match *f {
             Frame::From { base: None } => Prompt::new("Base point", point),
             Frame::From { base: Some(b) } => Prompt::new("<Offset>", point).base(b),
             Frame::Mid { first: None } => Prompt::new("First point of mid", point),
@@ -163,7 +165,8 @@ impl Session {
             Frame::Angle { .. } | Frame::Snap { mode: 0 } => p,
             // "Endpoint of:", keeping the base and deferral PER/TAN need.
             Frame::Snap { mode } => Prompt { message: format!("{} of", snap_name(mode)), keywords: Vec::new(), default: None, ..p },
-        })
+        });
+        Prompt { start, ..prompt }
     }
 
     /// The object snap override for the next pick ([`Frame::Snap`]): `Some(0)` after `NON`,
@@ -349,6 +352,7 @@ impl Session {
                     let base = prompt.as_ref().and_then(|q| q.base);
                     let deferred = prompt.as_ref().is_some_and(|q| q.deferred);
                     let hit = crate::snap::osnap(self.doc()?, &space, p, aperture, mode | hatch, base, deferred);
+                    let hit = self.snap_own_start(p, aperture, mode | hatch, hit);
                     match hit {
                         Some(h) if self.point_mods.is_empty() => return self.input_snapped(h),
                         Some(h) => p = h.point,

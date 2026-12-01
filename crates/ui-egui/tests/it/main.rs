@@ -51,6 +51,7 @@ mod shortcut_menus;
 mod shortcuts_checked;
 mod slow_clicks;
 mod space_at_options;
+mod spline_own_start;
 mod status_bar_toggles;
 mod style_dialogs;
 mod system_cursor;
