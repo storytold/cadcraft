@@ -110,8 +110,11 @@ opt-level = 2
 debug = false
 
 [profile.dev]
-opt-level = 1
+opt-level = 0
 debug = "line-tables-only"
+
+[profile.dev.package.cadcraft-render]
+opt-level = 1
 
 [profile.release]
 opt-level = 3
