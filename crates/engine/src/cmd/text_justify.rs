@@ -196,7 +196,8 @@ fn mtext_block(d: &Drawing, m: &MText) -> (f64, f64) {
     if tl.is_empty() || tr.is_empty() || bl.is_empty() {
         return (m.width.max(0.0), m.height);
     }
-    let w = if m.width > 0.0 { m.width } else { tl.min.x - tr.min.x };
+    // With columns the width is one column's; the block spans them all and their gutters.
+    let w = if m.width > 0.0 && m.columns.is_none() { m.width } else { tl.min.x - tr.min.x };
     (w.max(0.0), (bl.min.y - tl.min.y).max(0.0))
 }
 

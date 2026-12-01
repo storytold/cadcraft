@@ -171,6 +171,36 @@ fn justifytext_keeps_wrapped_mtext_lines_where_they_are() {
     }
 }
 
+/// The block of MTEXT in columns is all its columns and gutters, not one column.
+#[test]
+fn justifytext_keeps_mtext_in_columns_where_it_is() {
+    use cadcraft_doc::{MTextColumnType, MTextColumns};
+    let columns = |kind| MTextColumns { kind, count: 2, gutter: 2.0, height: 4.0, auto_height: true, ..MTextColumns::default() };
+    for kind in [MTextColumnType::Static, MTextColumnType::Dynamic] {
+        let mut s = Session::new();
+        // Left-aligned paragraphs, so the lines don't follow the attachment point within a column.
+        let text = "\\pql;one two three four five six seven eight nine ten";
+        let h = handle(&s.execute("mtext", &json!({"at": [3, 5], "text": text, "height": 1, "width": 10, "rotation": 30})).unwrap());
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                if let cadcraft_doc::EntityKind::MText(m) = &mut e.kind {
+                    m.columns = Some(columns(kind));
+                }
+            })
+            .unwrap();
+        let before = mink(s.doc().unwrap(), &mtext_of(&s, h));
+        let m = mtext_of(&s, h);
+        let probe = MText { rotation: 0.0, ..m.clone() };
+        let block = cadcraft_render::layout_mtext_entity(s.doc().unwrap(), &probe).bounds;
+        assert!(block.width() > 1.5 * m.width, "{kind:?}: the text runs into a second column");
+        for name in ["TC", "BR", "MC", "TL"] {
+            s.execute("justifytext", &json!({"handles": [h.hex()], "justify": name})).unwrap();
+            same(&before, &mink(s.doc().unwrap(), &mtext_of(&s, h)), &format!("{kind:?} {name}"));
+        }
+    }
+}
+
 #[test]
 fn justifytext_skips_what_it_cannot_justify_and_counts_it() {
     let mut s = Session::new();
