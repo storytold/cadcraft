@@ -2767,6 +2767,61 @@ fn native_dialog_prompt_options_pick_stops_later_command_line_events() {
     assert!(app.cmd.buffer.is_empty(), "the later text did not reach the command line");
 }
 
+/// Every item of the menu groups, subitems included, as (id, enabled).
+fn menu_items(groups: &[Vec<crate::menus::Entry>]) -> Vec<(String, bool)> {
+    fn items(entries: &[crate::menus::Entry], out: &mut Vec<(String, bool)>) {
+        for entry in entries {
+            match entry {
+                crate::menus::Entry::Item { id, enabled, .. } => out.push((id.clone(), *enabled)),
+                crate::menus::Entry::Sub { children, .. } => items(children, out),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for group in groups {
+        items(group, &mut out);
+    }
+    out
+}
+
+/// The ids of every item of the canvas command menu, subitems included.
+fn menu_ids(app: &CadApp) -> Vec<String> {
+    menu_items(&crate::context_menu::command_entries(app).unwrap_or_default()).into_iter().map(|(id, _)| id).collect()
+}
+
+/// A form's callback takes no view command or snap override: ZOOM and PAN are refused during a
+/// form, and the menu would type `'zoom.extents` or `_endp` as the callback's answer, clearing the
+/// half-typed one first.
+#[test]
+fn native_dialog_point_menu_offers_no_pan_or_zoom() {
+    let app = prompt_app("(setq picked (getpoint \"Corner: \"))", "Corner:");
+    let ids = menu_ids(&app);
+    assert!(ids.iter().any(|id| id == crate::context_menu::ENTER), "the callback's Enter stays: {ids:?}");
+    assert!(!ids.iter().any(|id| id.contains("zoom.") || id.contains("pan.")), "no view command: {ids:?}");
+    assert!(!ids.iter().any(|id| id.starts_with(crate::context_menu::SNAP)), "no object snap override: {ids:?}");
+
+    let mut plain = CadApp::new(Session::new(), Services::default());
+    plain.session.execute("line", &serde_json::json!({ "points": [[0, 0], [4, 0]] })).unwrap();
+    plain.session.start("line").unwrap();
+    assert!(menu_ids(&plain).iter().any(|id| id.contains("zoom.extents")), "a LINE prompt still offers them");
+}
+
+/// The object snap menu (Shift or Ctrl with a right-click) types its items' text. A form's callback
+/// would take `_endp` as its answer, and point modifiers do not apply there, so nothing is enabled.
+#[test]
+fn native_dialog_snap_menu_has_nothing_enabled() {
+    let enabled = |app: &CadApp| -> Vec<String> {
+        menu_items(&crate::context_menu::snap_entries(app)).into_iter().filter(|(_, on)| *on).map(|(id, _)| id).collect()
+    };
+    let app = prompt_app("(progn (initget 128) (setq picked (getpoint \"Corner: \")))", "Corner:");
+    assert!(enabled(&app).is_empty(), "{:?}", enabled(&app));
+
+    let mut plain = CadApp::new(Session::new(), Services::default());
+    plain.session.execute("line", &serde_json::json!({ "points": [[0, 0], [4, 0]] })).unwrap();
+    plain.session.start("line").unwrap();
+    assert!(enabled(&plain).iter().any(|id| id == "_endp"), "a LINE prompt still offers the snap modes");
+}
+
 /// A drawing shortcut cannot start its command while a callback asks for input, so it must not
 /// take the half-typed answer either.
 #[test]
