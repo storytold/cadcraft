@@ -1,7 +1,7 @@
 //! Multilines: each element in its style colour and linetype (ByLayer and ByBlock elements
 //! follow the multiline's own), caps and joints in the multiline's properties, and the fill.
 
-use super::{Builder, Ctx, Ink, fill, ink, linetype, resolve_common};
+use super::{Builder, Ctx, Ink, ink, linetype, resolve_common};
 use cadcraft_color::Color;
 use cadcraft_doc::{Entity, MLine};
 use cadcraft_geom::Vec2;
@@ -16,7 +16,8 @@ pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, m: &MLine, rgb: Ink, 
             Color::ByLayer | Color::ByBlock => rgb,
             c => ink(c, Color::Index(7), ctx.block_color),
         };
-        b.tris(ctx, c, &fill::triangulate_evenodd(&g.fill));
+        let tris = b.region_tris(&g.fill);
+        b.tris(ctx, c, &tris);
     }
     let min = b.opts.min_dash / ctx.xf.scale_factor().max(1e-12);
     // One look per element: colour, lineweight, linetype and its scale.

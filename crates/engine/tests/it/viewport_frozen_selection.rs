@@ -781,3 +781,55 @@ fn a_small_and_a_large_selection_leave_out_the_same_objects() {
     s.set_selection(all.clone());
     assert_eq!(s.selection(), all);
 }
+
+/// EXTRIM through a viewport leaves the objects on layers frozen there, as a fence through it
+/// selects only what it draws (landing review of #2808).
+#[test]
+fn extrim_through_a_viewport_leaves_layers_frozen_there() {
+    for (frozen_here, hidden_trimmed) in [(true, false), (false, true)] {
+        let Sheet { mut s, shown, hidden, a, b } = sheet();
+        enter(&mut s, if frozen_here { &a } else { &b });
+        let edge = line(&mut s, [5.0, -5.0], [5.0, 5.0]);
+        s.execute("extrim", &json!({ "edge": edge.hex(), "side": [8.0, 1.0] })).unwrap();
+        assert!(edited(&s, shown), "the drawn line is trimmed");
+        assert_eq!(edited(&s, hidden), hidden_trimmed, "frozen in this viewport: {frozen_here}");
+    }
+}
+
+/// #3526 review: EXTRIM's preview follows a change of the frozen layers while it runs.
+#[test]
+fn extrims_preview_follows_the_frozen_layers_while_it_runs() {
+    let Sheet { mut s, b, .. } = sheet();
+    enter(&mut s, &b);
+    let edge = line(&mut s, [5.0, -5.0], [5.0, 5.0]);
+    s.set_selection(Vec::new());
+    s.start("extrim").unwrap();
+    s.input(cadcraft_engine::Input::Pick(vec![edge])).unwrap();
+    let side = Vec2::new(8.0, 1.0);
+    assert_eq!(s.preview(side).len(), 2, "both lines lose their right half");
+    s.execute("vplayer", &json!({ "handles": [b], "freeze": ["Hidden"] })).unwrap();
+    assert!(s.running.is_some(), "EXTRIM is still running");
+    assert_eq!(s.preview(side).len(), 1, "the line now frozen here is left, and not previewed");
+}
+
+/// #3526 review: a cutting edge picked in paper space cuts nothing once MSPACE moves into a
+/// viewport, so EXTRIM previews nothing there and the trim is refused with the drawing unchanged.
+#[test]
+fn an_extrim_edge_left_in_paper_space_previews_and_cuts_nothing_in_a_viewport() {
+    let Sheet { mut s, shown, hidden, b, .. } = sheet();
+    // In paper space: an edge and one line crossing it, where model space has two.
+    let edge = line(&mut s, [5.0, -5.0], [5.0, 5.0]);
+    let paper = line(&mut s, [0.0, 0.0], [10.0, 0.0]);
+    s.set_selection(Vec::new());
+    s.start("extrim").unwrap();
+    s.input(cadcraft_engine::Input::Pick(vec![edge])).unwrap();
+    let side = Vec2::new(8.0, 1.0);
+    assert_eq!(s.preview(side).len(), 1, "paper space: its one line");
+    s.execute("mspace", &json!({ "handle": b })).unwrap();
+    assert_eq!(s.space(), Space::Model);
+    assert!(s.viewport_frozen().is_empty(), "the viewport freezes nothing");
+    assert!(s.running.is_some(), "EXTRIM is still running");
+    assert!(s.preview(side).is_empty(), "the edge is not in model space: nothing previewed");
+    let _ = s.input(cadcraft_engine::Input::Point(side));
+    assert!(untouched(&s, shown) && untouched(&s, hidden) && untouched(&s, paper), "nothing was trimmed");
+}

@@ -97,9 +97,34 @@ pub struct Foreign {
     /// The drawing's own `$ACADVER` is the version it is saved as, which SAVEAS changes, so a
     /// later save must not take it for this one (#2471).
     pub version: Option<String>,
+    /// Block references with kept annotation scale contexts, as they were read: what a context
+    /// is brought up to date from (see [`KeptPlacement`]), by handle.
+    pub placements: BTreeMap<Handle, KeptPlacement>,
     /// The file's registered applications (APPID names as read, in file order). Saving writes
     /// them all back, whether or not any xdata still names them.
     pub appids: Vec<String>,
+}
+
+/// A block reference as read: its insertion point, rotation (radians) and scale, and each of its
+/// attributes as read, in order. Its kept contexts were written for it then; what it did since
+/// moves them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KeptPlacement {
+    pub insert: crate::geom::Vec3,
+    pub rotation: f64,
+    pub scale: crate::geom::Vec3,
+    pub attribs: Vec<KeptAttrib>,
+}
+
+/// An attribute of a block reference as read: its tag, insertion and alignment points and
+/// rotation (radians). Found again by tag and place among the reference's attributes with that
+/// tag, since the attributes can be reordered or replaced (ATTSYNC) after the file is read.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KeptAttrib {
+    pub tag: String,
+    pub insert: crate::geom::Vec3,
+    pub align: crate::geom::Vec3,
+    pub rotation: f64,
 }
 
 impl Foreign {
@@ -118,7 +143,45 @@ impl Foreign {
             && self.targets.is_empty()
             && self.class_order.is_empty()
             && self.data_store.is_empty()
+            && self.placements.is_empty()
             && self.appids.is_empty()
+    }
+
+    /// Re-key what is kept for the record named `from` under each of `kinds` (e.g. `["LAYER"]`, or
+    /// `["BLOCK_RECORD", "BLOCK", "ENDBLK"]` for a block) to the name `to`, after a rename: its
+    /// extras ([`Foreign::records`]) and the roles of its file handles ([`Foreign::targets`]), so
+    /// saving writes its xdata, extension dictionary and reactors on the renamed record. Names
+    /// compare trimmed and upper-case, as the reader keys them, so a rename that only changes case
+    /// changes nothing.
+    pub fn rename(&mut self, kinds: &[&str], from: &str, to: &str) {
+        let (from, to) = (from.trim().to_ascii_uppercase(), to.trim().to_ascii_uppercase());
+        if from == to {
+            return;
+        }
+        for kind in kinds {
+            let old: ForeignKey = ((*kind).to_string(), from.clone());
+            let new: ForeignKey = ((*kind).to_string(), to.clone());
+            if let Some(extra) = self.records.remove(&old) {
+                self.records.insert(new.clone(), extra);
+            }
+            self.targets.values_mut().filter(|k| **k == old).for_each(|k| *k = new.clone());
+        }
+    }
+
+    /// Whether anything is kept for the record named `from` under one of `kinds`: what
+    /// [`Foreign::rename`] would re-key.
+    pub fn names(&self, kinds: &[&str], from: &str) -> bool {
+        let from = from.trim().to_ascii_uppercase();
+        let hit = |k: &ForeignKey| k.1 == from && kinds.contains(&k.0.as_str());
+        self.records.keys().any(hit) || self.targets.values().any(hit)
+    }
+
+    /// [`Foreign::rename`] on a drawing's shared copy, which is cloned only when it keeps
+    /// something for the renamed record and the name really changes (not only its case).
+    pub fn rename_shared(this: &mut std::sync::Arc<Foreign>, kinds: &[&str], from: &str, to: &str) {
+        if !from.trim().eq_ignore_ascii_case(to.trim()) && this.names(kinds, from) {
+            std::sync::Arc::make_mut(this).rename(kinds, from, to);
+        }
     }
 
     /// The entities with a geometry record in the data store: an `ACDSRECORD` naming the entity
@@ -397,4 +460,43 @@ pub fn class_number<S: AsRef<str>>(groups: impl IntoIterator<Item = (i32, S)> + 
 /// The place in CLASSES a class number names (500 is the first class).
 pub fn class_index(number: Option<i64>) -> Option<usize> {
     usize::try_from(number?.checked_sub(500)?).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(k: &str, n: &str) -> ForeignKey {
+        (k.to_string(), n.to_string())
+    }
+
+    #[test]
+    fn rename_rekeys_records_and_targets_of_the_given_kinds_only() {
+        let mut f = Foreign::default();
+        let xdict = ForeignExtra { xdict: Some(Handle(0x40)), ..ForeignExtra::default() };
+        f.records.insert(key("BLOCK_RECORD", "DOOR"), xdict.clone());
+        f.records.insert(key("LAYER", "DOOR"), ForeignExtra { reactors: vec![Handle(0x41)], ..ForeignExtra::default() });
+        f.targets.insert(Handle(0x10), key("BLOCK_RECORD", "DOOR"));
+        f.targets.insert(Handle(0x11), key("BLOCK", "DOOR"));
+        f.targets.insert(Handle(0x12), key("LAYER", "DOOR"));
+        f.rename(&["BLOCK_RECORD", "BLOCK", "ENDBLK"], "Door", "Gate");
+        assert_eq!(f.records.get(&key("BLOCK_RECORD", "GATE")), Some(&xdict));
+        assert!(!f.records.contains_key(&key("BLOCK_RECORD", "DOOR")));
+        assert!(f.records.contains_key(&key("LAYER", "DOOR")), "another kind with the same name stays");
+        assert_eq!(f.targets.get(&Handle(0x10)), Some(&key("BLOCK_RECORD", "GATE")));
+        assert_eq!(f.targets.get(&Handle(0x11)), Some(&key("BLOCK", "GATE")));
+        assert_eq!(f.targets.get(&Handle(0x12)), Some(&key("LAYER", "DOOR")));
+    }
+
+    #[test]
+    fn rename_shared_leaves_an_unrelated_drawing_shared() {
+        let mut f = Foreign::default();
+        f.records.insert(key("LAYER", "A"), ForeignExtra { xdict: Some(Handle(0x40)), ..ForeignExtra::default() });
+        let mut a = std::sync::Arc::new(f);
+        let snapshot = a.clone();
+        Foreign::rename_shared(&mut a, &["LAYER"], "B", "C");
+        assert!(std::sync::Arc::ptr_eq(&a, &snapshot));
+        Foreign::rename_shared(&mut a, &["LAYER"], "a", "c");
+        assert!(a.records.contains_key(&key("LAYER", "C")) && snapshot.records.contains_key(&key("LAYER", "A")));
+    }
 }
