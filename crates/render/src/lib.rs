@@ -347,6 +347,13 @@ impl<'a> Builder<'a> {
             len,
         });
     }
+    /// The triangles of the even-odd region bounded by `loops` ([`fill::triangulate_evenodd`]),
+    /// marking the list truncated when a cap left part of the region out of them (#3636).
+    fn region_tris(&mut self, loops: &[Vec<Vec2>]) -> Vec<Vec2> {
+        let (tris, whole) = fill::triangulate_evenodd_whole(loops);
+        self.list.truncated |= !whole;
+        tris
+    }
     /// Shaped text: strokes as polylines; TrueType glyphs filled (TEXTFILL) or outlined.
     fn shaped(&mut self, ctx: &Ctx, color: Ink, lw: f32, sh: &cadcraft_fonts::Shaped) {
         for s in &sh.strokes {
