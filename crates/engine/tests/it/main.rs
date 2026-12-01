@@ -208,6 +208,7 @@ mod undo_layout_tab;
 mod viewport_clip;
 mod viewport_frozen_block_parts;
 mod viewport_frozen_selection;
+mod viewport_ucs_copy;
 mod vplayer_prompts;
 mod vports;
 mod wipeout_grips;

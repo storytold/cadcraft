@@ -48,7 +48,7 @@ struct W {
     pstyles: HashMap<String, String>,
     /// Upper-case layer name → its LAYER table record handle (group 331/341 of viewports).
     layers: HashMap<String, String>,
-    /// Upper-case UCS name → its UCS table record handle (group 345 of layouts and viewports).
+    /// Upper-case UCS name → its UCS table record handle (groups 345 and 346 of viewports).
     ucss: HashMap<String, String>,
     /// Active VPORT group-345 tags (their index in `t`) waiting for the handle of the named UCS
     /// (upper case) they refer to, filled in after the UCS table is written.
