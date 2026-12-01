@@ -8,7 +8,7 @@ use cadcraft_engine::Session;
 use cadcraft_engine::cmd::clipboard;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_engine::doc::color::Color;
-use cadcraft_engine::doc::{Block, Common, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line};
+use cadcraft_engine::doc::{Block, Common, DimStyle, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line};
 use cadcraft_engine::geom::{Vec2, Vec3};
 use serde_json::json;
 
@@ -116,6 +116,95 @@ fn paste_into_another_drawing_brings_layers_and_blocks() {
     // Undo removes the paste.
     s.execute("u", &json!({})).unwrap();
     assert!(s.doc().unwrap().model.is_empty());
+}
+
+/// A linear dimension of style MINE.
+fn dimension(d: &mut Drawing, overrides: &[(&str, &str)]) -> Entity {
+    let mut s = Session::new();
+    s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [4, 0], "at": [2, 2] })).unwrap();
+    let mut e = model(&s).remove(0);
+    e.handle = d.new_handle();
+    let EntityKind::Dimension(dm) = &mut e.kind else { panic!("a dimension") };
+    dm.style = "MINE".into();
+    dm.overrides.extend(overrides.iter().map(|(k, v)| (k.to_string(), json!(v))));
+    e
+}
+
+/// Where the line in `block` ends: which of the blocks below it is.
+fn line_end(d: &Drawing, block: &str) -> Option<f64> {
+    d.block(block)?.entities.iter().find_map(|e| if let EntityKind::Line(l) = &e.kind { Some(l.b.x) } else { None })
+}
+
+/// The arrowhead blocks of a dimension's style and overrides come along with what they hold, and
+/// a generated one whose name is taken is named by its new name.
+#[test]
+fn a_pasted_dimension_brings_its_arrowhead_blocks() {
+    let mut a = Drawing::new_metric();
+    for (i, name) in ["*U1", "FIRST", "SECOND", "LEAD", "OVER", "UNUSED", "*U2"].into_iter().enumerate() {
+        let l = line(&mut a, "0", (0.0, 0.0), (i as f64 + 1.0, 0.0));
+        block(&mut a, name, vec![l]);
+    }
+    let nested = insert(&mut a, "FIRST", (0.0, 0.0));
+    block(&mut a, "OUTER", vec![nested]);
+    a.dim_styles.push(DimStyle {
+        name: "MINE".into(),
+        arrow_block: "OUTER".into(),
+        arrow_block1: "*u1".into(),
+        arrow_block2: "SECOND".into(),
+        leader_arrow_block: "LEAD".into(),
+        ..DimStyle::default()
+    });
+    let dim = dimension(&mut a, &[("DIMBLK1", "OVER"), ("DIMBLK2", "*U2")]);
+    a.model.push(dim);
+
+    let mut b = drawing_b();
+    b.dim_styles.push(DimStyle { name: "OWN".into(), arrow_block: "*U1".into(), ..DimStyle::default() });
+
+    let mut s = Session::empty();
+    let a = s.open_drawing(a, "A", None);
+    let b = s.open_drawing(b, "B", None);
+    s.active = a;
+    s.execute("copyclip", &json!({ "handles": handles(&s) })).unwrap();
+    s.active = b;
+    s.execute("pasteclip", &json!({ "at": [0, 0] })).unwrap();
+    let d = s.doc().unwrap();
+    for (name, end) in [("FIRST", 2.0), ("SECOND", 3.0), ("LEAD", 4.0), ("OVER", 5.0)] {
+        assert_eq!(line_end(d, name), Some(end), "{name}");
+    }
+    assert!(d.block("OUTER").is_some());
+    assert!(d.block("UNUSED").is_none(), "nothing names it");
+    // B's own *U1 ends at 6, A's at 1 and A's *U2 at 7.
+    let style = |name: &str| d.dim_style(name).unwrap();
+    assert_eq!(line_end(d, &style("MINE").arrow_block1), Some(1.0));
+    assert_eq!(line_end(d, &style("OWN").arrow_block), Some(6.0));
+    assert_eq!(line_end(d, "*U1"), Some(6.0));
+    let pasted = model(&s);
+    let EntityKind::Dimension(dm) = &pasted[0].kind else { panic!("a dimension") };
+    assert_eq!(line_end(d, dm.overrides["DIMBLK2"].as_str().unwrap()), Some(7.0));
+    assert_eq!(dm.overrides["DIMBLK1"], json!("OVER"));
+}
+
+/// A leader or a tolerance brings the arrowhead blocks of its dimension style too.
+#[test]
+fn a_pasted_leader_or_tolerance_brings_its_styles_arrowhead_blocks() {
+    let leader = json!({ "vertices": [[0, 0, 0], [4, 4, 0]], "style": "MINE" });
+    let tolerance = json!({ "insert": [0, 0, 0], "text": "A", "style": "MINE" });
+    for kind in [EntityKind::Leader(serde_json::from_value(leader).unwrap()), EntityKind::Tolerance(serde_json::from_value(tolerance).unwrap())] {
+        let mut a = Drawing::new_metric();
+        let l = line(&mut a, "0", (0.0, 0.0), (1.0, 0.0));
+        block(&mut a, "LEAD", vec![l]);
+        a.dim_styles.push(DimStyle { name: "MINE".into(), leader_arrow_block: "LEAD".into(), ..DimStyle::default() });
+        let handle = a.new_handle();
+        a.model.push(Entity::new(handle, kind));
+        let mut s = Session::empty();
+        let a = s.open_drawing(a, "A", None);
+        let b = s.open_drawing(drawing_b(), "B", None);
+        s.active = a;
+        s.execute("copyclip", &json!({ "handles": handles(&s) })).unwrap();
+        s.active = b;
+        s.execute("pasteclip", &json!({ "at": [0, 0] })).unwrap();
+        assert_eq!(line_end(s.doc().unwrap(), "LEAD"), Some(1.0));
+    }
 }
 
 #[test]
