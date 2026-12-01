@@ -257,10 +257,9 @@ fn texteval_dimaso_and_popups_are_not_saved() {
     for name in ["TEXTEVAL", "DIMASO", "POPUPS"] {
         assert!(!names.contains(&name.to_string()), "{name} is not a header variable (has {names:?})");
     }
-    // TEXTEVAL is the session's, so a reopened drawing starts at 0 again.
-    let mut back = Session::new();
-    back.open_drawing(cadcraft_io::read_dxf(text.as_bytes()).unwrap(), "no_legacy_vars.dxf", None);
-    assert_eq!(getvar(&mut back, "TEXTEVAL"), json!(0));
+    // TEXTEVAL is the session's: a drawing opened in this session does not bring its own value.
+    s.open_drawing(cadcraft_io::read_dxf(text.as_bytes()).unwrap(), "no_legacy_vars.dxf", None);
+    assert_eq!(getvar(&mut s, "TEXTEVAL"), json!(1), "opening a drawing leaves the session's value");
 }
 
 #[test]

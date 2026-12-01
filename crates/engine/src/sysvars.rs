@@ -85,8 +85,6 @@ const SESSION_VARS: &[&str] = &[
     "POPUPS",
 ];
 
-/// The names this session also answers with DXF's `$` in front: the header writes them that way
-/// (`$DIMASO`, `$TEXTEVAL`, `$REGENMODE`, `$POPUPS`), so a routine may type either form.
 /// The DIMASSOC mode DIMASO turned off, kept in the drawing's header so undo restores it.
 /// `CADCRAFT_` names are not listed by SYSVARS and no file writes this one.
 const DIMASO_MODE: &str = "CADCRAFT_DIMASO_MODE";
@@ -96,6 +94,8 @@ fn is_internal(n: &str) -> bool {
     n.trim_start_matches('$') == DIMASO_MODE
 }
 
+/// The names this session also answers with DXF's `$` in front: the header writes them that way
+/// (`$DIMASO`, `$TEXTEVAL`, `$REGENMODE`, `$POPUPS`), so a routine may type either form.
 const DOLLAR_VARS: &[&str] = &["DIMASO", "TEXTEVAL", "REGENMODE", "POPUPS"];
 
 /// [`set`] takes only a number for these: a program's or a routine's text is refused. A value
