@@ -43,10 +43,10 @@ impl Spline {
         Spline::fit_with(fit, false, FitOptions::default())
     }
 
-    /// Smooth closed (periodic) cubic interpolation through fit points. Chord-length parameters
-    /// include the closing chord; the knot vector is the periodic (unclamped) extension and the
-    /// first `degree` control points repeat at the end, so the curve has continuous tangent and
-    /// curvature at the seam. A repeated closing fit point is dropped.
+    /// Smooth closed cubic interpolation through fit points, as AutoCAD 2024 builds it: through
+    /// the fit points and back to the first, with chord-length parameters, clamped, and with the
+    /// same first derivative at both ends (see `Spline::fit_with`). A repeated closing fit point
+    /// is dropped.
     pub fn from_fit_points_closed(fit: &[Vec2]) -> Spline {
         Spline::fit_with(fit, true, FitOptions::default())
     }
@@ -56,9 +56,59 @@ impl Spline {
         Spline::fit_with(fit, closed, FitOptions::default())
     }
 
-    /// Closed with an unclamped (periodic) knot vector, as DXF flags it (group 70 bit 2).
+    /// Closed and smooth where it closes: AutoCAD's "periodic" (DXF group 70 bit 2), which
+    /// AutoCAD 2024 sets from the curve itself. Either the control points wrap round
+    /// ([`Spline::wraps`]), or the knots are clamped and the curve has the same first derivative
+    /// at both ends, as in AutoCAD's closed fit-point spline. The same direction with another
+    /// length is not enough: AutoCAD clears the bit then too.
     pub fn is_periodic(&self) -> bool {
+        self.wraps() || (self.closed && self.is_valid() && self.closes_smoothly())
+    }
+
+    /// Closed with an unclamped knot vector: the first `degree` control points repeat at the end,
+    /// so the control points wrap round the seam (the knot shape; see [`Spline::is_periodic`]
+    /// for the curve's).
+    pub fn wraps(&self) -> bool {
         self.closed && self.knots.first() != self.knots.get(self.degree)
+    }
+
+    /// The ends meet with the same first derivative (to 1e-9 of its length). The spline must be
+    /// valid.
+    fn closes_smoothly(&self) -> bool {
+        let (lo, hi) = self.domain();
+        let (d0, d1) = (self.derivative(lo), self.derivative(hi));
+        let speed = d0.len().max(d1.len());
+        speed > 0.0 && d0.near(d1, 1e-9 * speed) && self.eval(lo).near(self.eval(hi), 1e-9 * speed * (hi - lo))
+    }
+
+    /// The number of distinct control points: control points that wrap round repeat their first
+    /// `degree` at the end, and a clamped closed spline repeats its first at the end. Only points
+    /// that really repeat count: with wrapping knots but a different tail, every control point is
+    /// its own, even when only the last repeats the first.
+    pub fn distinct_controls(&self) -> usize {
+        let n = self.control.len();
+        let u = n.saturating_sub(self.degree);
+        let tail_repeats = || u > 0 && self.control.iter().zip(self.control.iter().skip(u)).all(|(a, b)| a.near(*b, 1e-12));
+        if self.wraps() && tail_repeats() {
+            u
+        } else if self.closed && !self.wraps() && n > 2 && self.control.first().zip(self.control.last()).is_some_and(|(a, b)| a.near(*b, 1e-12)) {
+            n - 1
+        } else {
+            n
+        }
+    }
+
+    /// Indices holding distinct control point `j` (with its repeats).
+    pub fn control_copies(&self, j: usize) -> Vec<usize> {
+        let (n, u) = (self.control.len(), self.distinct_controls());
+        if j >= u {
+            return Vec::new();
+        }
+        let mut out = vec![j];
+        if u < n {
+            out.extend((j + u..n).step_by(u.max(1)));
+        }
+        out
     }
 
     pub fn is_valid(&self) -> bool {
