@@ -24,7 +24,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("properties", "Properties", run_get).menu(&["Modify", "Properties"]).alias(&["pr", "props", "ch"]).params("{handles?} → properties of the selection").noundo(),
         CommandSpec::new("properties.set", "Set Properties", run_set).params(
             "{handles?, layer?, color?, linetype?, lineweight?, ltscale?, thickness?, transparency?: \"ByLayer\" | \"ByBlock\" | 0..90, visible?, annotative?, \
-             <geometry fields: radius, center, start, end, text, height, rotation…>, text: style?, justify?, oblique?, positionX/Y/Z?, alignmentX/Y?, \
+             <geometry fields: radius, center, start, end, text, height, rotation…>, text: style?, justify?, oblique?, backwards?, upsideDown?, positionX/Y/Z?, alignmentX/Y?, \
              mtext: style?, justify?, lineSpacing?, lineSpacingDistance?, lineSpacingStyle?: atLeast | exactly, positionX/Y/Z?, \
              dimension: dimStyle?, textOverride?, textRotation?, textPositionX/Y?, prefix?, suffix?, altPrefix?, altSuffix?, dimScale?, precision?, \
              <dimension style variables (field or DIM* name, e.g. textHeight / DIMTXT) set as overrides of each dimension>, clearOverrides?, clear?: [variable]} \
@@ -556,6 +556,7 @@ fn run_style_rename(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let st = d.text_styles.by_name_mut(&from).ok_or_else(|| bad("style.rename", "no such style"))?;
     st.name = to.clone();
+    cadcraft_doc::foreign::Foreign::rename_shared(&mut d.foreign, &["STYLE"], &from, &to);
     // References follow the new name.
     let fix = |n: &mut String| {
         if n.eq_ignore_ascii_case(&from) {
@@ -794,6 +795,7 @@ fn run_dimstyle_rename(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let st = d.dim_styles.by_name_mut(&from).ok_or_else(|| bad("dimstyle.rename", "no such dimension style"))?;
     st.name = to.clone();
+    cadcraft_doc::foreign::Foreign::rename_shared(&mut d.foreign, &["DIMSTYLE"], &from, &to);
     if d.header.str("DIMSTYLE", "Standard").eq_ignore_ascii_case(&from) {
         d.header.set_str("DIMSTYLE", &to);
     }
@@ -1017,6 +1019,7 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
             }
             let st = d.linetypes.by_name_mut(&from).ok_or_else(|| bad("rename", "no such linetype"))?;
             st.name = to.clone();
+            cadcraft_doc::foreign::Foreign::rename_shared(&mut d.foreign, &["LTYPE"], &from, &to);
             // References follow the new name.
             let fix = |n: &mut String| {
                 if n.eq_ignore_ascii_case(&from) {
@@ -1044,6 +1047,7 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                 }
             }
+            d.rename_proxy_linetype(&from, &to);
         }
         _ => return Err(bad("rename", "unsupported table")),
     }

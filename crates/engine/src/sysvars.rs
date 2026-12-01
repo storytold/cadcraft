@@ -3,6 +3,7 @@
 use serde_json::{Value, json};
 
 use crate::{EngineError, Result, Session};
+use cadcraft_doc::library::{MIN_HATCH_PATTERN_SCALE, is_supported_hatch_pattern_scale};
 
 mod table;
 
@@ -11,6 +12,8 @@ const SESSION_VARS: &[&str] = &[
     "ATTREQ",
     "OSMODE",
     "OSNAPHATCH",
+    "HPSPACE",
+    "HPDOUBLE",
     "ANNOAUTOSCALE",
     "ORTHOMODE",
     "POLARMODE",
@@ -62,6 +65,7 @@ const SESSION_VARS: &[&str] = &[
     "COPYMODE",
     "PICKDRAG",
     "PICKSTYLE",
+    "GROUPDISPLAYMODE",
     "GRIPSIZE",
     "CURSORSIZE",
     "MAXARRAY",
@@ -84,6 +88,8 @@ pub fn get(s: &Session, name: &str) -> Option<Value> {
     let v = match n.as_str() {
         "OSMODE" => json!(st.osmode),
         "OSNAPHATCH" => json!(i32::from(st.osnaphatch)),
+        "HPSPACE" => json!(s.last_used.hatch_spacing),
+        "HPDOUBLE" => json!(i32::from(s.last_used.hatch_double)),
         // AutoCAD's values: positive on, negative off (4 = every annotative object).
         "ANNOAUTOSCALE" => json!(if st.annoautoscale { 4 } else { -4 }),
         // Paper units per drawing unit of the current annotation scale (1:50 → 0.02).
@@ -144,6 +150,7 @@ pub fn get(s: &Session, name: &str) -> Option<Value> {
         "COPYMODE" => json!(i32::from(st.copymode)),
         "PICKDRAG" => json!(i32::from(st.pickdrag) * 2),
         "PICKSTYLE" => json!(st.pickstyle),
+        "GROUPDISPLAYMODE" => json!(st.groupdisplaymode),
         "GRIPSIZE" => json!(st.gripsize),
         "CURSORSIZE" => json!(st.cursorsize),
         "MAXARRAY" => json!(st.maxarray),
@@ -326,6 +333,13 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
         // The `color` command's input: ByLayer, ByBlock, a name, an index or a true colour.
         "CECOLOR" => crate::cmd::set_current_color_value(s, v).ok_or_else(bad)?,
         "OSNAPHATCH" => st.osnaphatch = as_bool(v).ok_or_else(bad)?,
+        "HPSPACE" => {
+            s.last_used.hatch_spacing = as_f64(v).filter(|f| is_supported_hatch_pattern_scale(*f)).ok_or_else(|| EngineError::BadParams {
+                cmd: "setvar".into(),
+                msg: format!("HPSPACE must be greater than {MIN_HATCH_PATTERN_SCALE:e} drawing units"),
+            })?;
+        }
+        "HPDOUBLE" => s.last_used.hatch_double = table::int_value(v).filter(|i| (0..=1).contains(i)).ok_or_else(bad)? == 1,
         "ANNOAUTOSCALE" => st.annoautoscale = as_i(v).filter(|i| (-4..=4).contains(i)).ok_or_else(bad)? > 0,
         // A scale of the drawing's list; ANNOAUTOSCALE adds it to the annotative objects.
         "CANNOSCALE" => crate::cmd::annoscale::set_current(s, v.as_str().ok_or_else(bad)?)?,
@@ -399,6 +413,7 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
         "COPYMODE" => st.copymode = small(v, 1).ok_or_else(bad)? == 1,
         "PICKDRAG" => st.pickdrag = as_i(v).filter(|b| matches!(b, 0 | 2)).map(|b| b == 2).ok_or_else(bad)?,
         "PICKSTYLE" => st.pickstyle = as_i(v).filter(|b| (0..=3).contains(b)).and_then(|b| u8::try_from(b).ok()).ok_or_else(bad)?,
+        "GROUPDISPLAYMODE" => st.groupdisplaymode = small(v, 2).ok_or_else(bad)?,
         "GRIPSIZE" => st.gripsize = as_f64(v).ok_or_else(bad)?.clamp(1.0, 255.0),
         "CURSORSIZE" => st.cursorsize = as_f64(v).ok_or_else(bad)?.clamp(1.0, 100.0),
         "MAXARRAY" => st.maxarray = as_f64(v).ok_or_else(bad)?.clamp(100.0, 10_000_000.0) as u64,

@@ -1,8 +1,10 @@
 name: CADCraft unsigned nightly
 
-# Enabled for supervised manual runs by the reviewed manual actor only; no schedule yet.
-# A later explicit opt-in may add a cadence (and turn on nightly-dispatch.yml with it).
+# Automated nightly builds at 00:30 UTC (paired with nightly-dispatch.yml for automatic
+# Stage 2 signer dispatch) plus supervised manual runs by the reviewed manual actors.
 on:
+  schedule:
+    - cron: '30 0 * * *'
   workflow_dispatch:
 
 permissions:
@@ -22,9 +24,9 @@ jobs:
       actions: read
       attestations: write
       id-token: write
-    uses: storytold/craft-common-actions/.github/workflows/nightly-unsigned.yml@bf94b15b708089b95c4e2d1c978e66ecf1f2f4f3
+    uses: storytold/craft-common-actions/.github/workflows/nightly-unsigned.yml@main
     with:
-      tooling-revision: bf94b15b708089b95c4e2d1c978e66ecf1f2f4f3
+      tooling-revision: main
       app-name: cadcraft
       manual-actors: '["bflatastic","dylanmtaylor","echelon","FredApps","skylartaylor"]'
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
@@ -32,3 +34,4 @@ jobs:
       # craft-common-actions main commit that merged the exact-analysis admission (#371, after #370,
       # #369 and #364).
       platforms: '["windows-x86_64","linux-x86_64","macos-aarch64"]'
+      linux-package-formats: '["deb","rpm","appimage","flatpak","oci","arch"]'

@@ -728,6 +728,11 @@ pub struct Block {
     /// The parameters of an associative array when this is an array block.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub array: Option<crate::ArrayParams>,
+    /// An xref's file as its loaded objects were read from it: size and modification time (as the
+    /// system gives it, so a time before 1970 is kept too). Kept per drawing, so an edit in place (REFEDIT) can tell whether
+    /// the file changed since this drawing loaded it (session state; not saved).
+    #[serde(skip)]
+    pub xref_stamp: Option<(u64, std::time::SystemTime)>,
 }
 
 /// The load state of an external reference.
@@ -774,6 +779,7 @@ impl Block {
             explodable: true,
             units: 0,
             array: None,
+            xref_stamp: None,
         }
     }
 }
@@ -899,6 +905,11 @@ pub struct Layout {
     /// them; `None` for a layout CADCraft made, written as 0,0 to 12,9 (#2109).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<(Vec2, Vec2)>,
+    /// The layout's own flags (LAYOUT group 70 after the AcDbLayout marker; DXF Reference: 1 is
+    /// its PSLTSCALE and 2 its LIMCHECK, each the value while the layout is current) as the file
+    /// had them; `None` for a layout CADCraft made, saved with the drawing's PSLTSCALE.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flags: Option<i64>,
 }
 
 impl Layout {
@@ -912,6 +923,7 @@ impl Layout {
             ucs: None,
             ucs_previous: Vec::new(),
             limits: None,
+            flags: None,
         }
     }
 }
