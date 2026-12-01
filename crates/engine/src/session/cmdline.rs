@@ -45,16 +45,13 @@ impl Session {
             if script {
                 self.lisp_run_until_input();
             }
-            // A callback prompt takes one answer while the dialog owns command-line input. This
-            // comes after the carry-on, which can close the dialog or reach the callback's prompt.
+            // While a dialog owns command-line input, only its callback's prompts take input. This
+            // comes after the carry-on, which can close the dialog or reach the next prompt.
             if self.dialog_active() {
-                if self.lisp_prompt().is_some() {
-                    return self.typed(rest);
-                }
-                if script {
-                    return Err(EngineError::Other("a script cannot run while a dialog is waiting for input".into()));
-                }
-                return Ok(());
+                let Some(more) = self.dialog_input(rest, script, !first)? else { return Ok(()) };
+                first = false;
+                rest = more;
+                continue;
             }
             if self.running.is_none() {
                 if !script && !first {
@@ -96,6 +93,25 @@ impl Session {
                 None => return Ok(()),
             }
         }
+    }
+
+    /// Input while a dialog owns the command line. A typed line is one answer. In a script a space
+    /// still ends an answer, except at a free-text prompt; what is left of the line comes back.
+    /// `answered` says that this script line already gave an answer.
+    fn dialog_input<'a>(&mut self, rest: &'a str, script: bool, answered: bool) -> Result<Option<&'a str>> {
+        if self.lisp_prompt().is_some() {
+            let free_text = self.current_prompt().is_some_and(|p| p.accept.text && !p.accept.point && !p.accept.number && p.keywords.is_empty());
+            if script && !free_text {
+                let (token, more) = next_token(rest);
+                self.typed(token)?;
+                return Ok(more);
+            }
+            self.typed(rest)?;
+        } else if script && !(answered && rest.is_empty()) {
+            // A space after the last answer is no new input. Anything else has no prompt to go to.
+            return Err(EngineError::Other("a script cannot run while a dialog is waiting for input".into()));
+        }
+        Ok(None)
     }
 
     /// One token typed while a command runs.

@@ -1689,6 +1689,32 @@ live : dialog { ok_button; cancel_button; }
         assert_eq!(kind_count(&s, is_line), 1, "the line after the callback draws");
     }
 
+    /// While a callback asks for points, a space in a script line ends an answer, as it does
+    /// elsewhere in a script. A space after the last answer adds no input of its own.
+    #[test]
+    fn dcl_script_gives_each_callback_prompt_its_own_answer() {
+        let mut s = session();
+        let dir = TempDir::new("script-callback-answers");
+        let id = load_source(&mut s, &dir, "probe.dcl", &probe_source(0));
+        let code = format!(
+            r#"(progn (new_dialog "probe" {id})
+                      (action_tile "go" "(setq a (getpoint) b (getpoint))")
+                      (setq status (start_dialog)))"#
+        );
+        start_interactive(&mut s, &code);
+        tile_event(&mut s, "go", 1).unwrap();
+        s.script("4,5 6,7 \n").unwrap();
+        assert_eq!(shown(&s, "A"), "(4.0 5.0 0.0)", "{:?}", s.log);
+        assert_eq!(shown(&s, "B"), "(6.0 7.0 0.0)");
+        assert!(s.dialog_active() && s.lisp_prompt().is_none(), "the form waits for a tile again");
+
+        // An input left over once the form waits again is refused, as on a line of its own.
+        tile_event(&mut s, "go", 1).unwrap();
+        let error = s.script("1,1 2,2 3,3\n").unwrap_err().to_string();
+        assert!(error.contains("a dialog is waiting for input"), "{error}");
+        assert_eq!(shown(&s, "B"), "(2.0 2.0 0.0)");
+    }
+
     /// Cancellation restores the environment of the run's drawing after another drawing is active.
     #[test]
     fn dcl_cancel_keeps_the_run_drawing_environment() {
