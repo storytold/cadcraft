@@ -266,7 +266,7 @@ static BUILTINS: &[Builtin] = &[
     ctx!("LAYERSTATE-DELETE", layerstates::delete),
     ctx!("LAYERSTATE-RENAME", layerstates::rename),
     ctx!("LAYERSTATE-GETNAMES", layerstates::getnames),
-    ctx!("VL-LAYERSTATES-SAVE", layerstates::save),
+    ctx!("VL-LAYERSTATES-SAVE", layerstates::vl_save),
     ctx!("VL-LAYERSTATES-RESTORE", layerstates::vl_restore),
     ctx!("VL-LAYERSTATES-HAS", layerstates::has),
     ctx!("VL-LAYERSTATES-DELETE", layerstates::delete),

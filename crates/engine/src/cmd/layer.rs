@@ -440,7 +440,7 @@ fn run_state_save(s: &mut Session, p: &Value) -> Result<Value> {
 /// The saved state called `name`: the one spelled so, else the first whose name differs only in
 /// case. AutoCAD 2024 finds layer states without regard to case (measured: Restore, Edit, Name
 /// and Delete of `s1` reach `S1`); case is compared as for layers and view snapshots.
-pub(super) fn state_index(d: &cadcraft_doc::Drawing, name: &str) -> Option<usize> {
+pub(crate) fn state_index(d: &cadcraft_doc::Drawing, name: &str) -> Option<usize> {
     d.layer_states.iter().position(|st| st.name == name).or_else(|| d.layer_states.iter().position(|st| st.name.eq_ignore_ascii_case(name)))
 }
 

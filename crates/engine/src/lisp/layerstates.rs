@@ -2,35 +2,26 @@
 //! `-rename` and `-getnames`, and BricsCAD's `vl-layerstates-save`, `-restore`, `-has`,
 //! `-delete`, `-rename` and `-list`.
 //!
-//! They act on the drawing's saved layer states (`Drawing::layer_states`, the store LAYERSTATE
-//! and the DXF files use). A state holds every property of every layer. CADCraft keeps no
-//! property mask, description or viewport overrides with a state, so the mask given to a save is
-//! checked but not kept, a restore puts back every property (unless BricsCAD's restore is given
-//! a mask), and viewport arguments are accepted and ignored; AutoCAD's restore flag 4 (restore
-//! as viewport overrides) with a viewport gives nil. Names match without regard to case. The
-//! snapshot states the named views keep (`*VIEW name`) are not listed and can't be touched here.
+//! They act on the drawing's saved layer states (`Drawing::layer_states`, the store LAYERSTATE and
+//! the DXF and DWG files use), through the same lookup and restore as LAYERSTATE: a state keeps the
+//! mask of the properties a restore sets. CADCraft keeps no viewport overrides with a state, so
+//! viewport arguments are accepted and ignored; AutoCAD's restore flag 4 (restore as viewport
+//! overrides) with a viewport gives nil. The snapshot states the named views keep (`*VIEW name`)
+//! are not listed and can't be touched here.
 
-use cadcraft_doc::{Drawing, Layer, LayerState};
+use cadcraft_doc::{Drawing, LayerState};
 
 use super::LispError;
 use super::drawing::arity;
 use super::eval::{Ctx, Flow};
 use super::value::Value;
-
-// Layer property bits of a BricsCAD restore mask (`vl-layerstates-setpropertymask`). Bit 512
-// (current viewport) has no CADCraft property and is ignored.
-const ON: i32 = 1;
-const FROZEN: i32 = 2;
-const LOCKED: i32 = 4;
-const PLOT: i32 = 8;
-const NEW_VP_FREEZE: i32 = 16;
-const COLOR: i32 = 32;
-const LINETYPE: i32 = 64;
-const LINEWEIGHT: i32 = 128;
-const PLOT_STYLE: i32 = 256;
+use crate::cmd::layer::{restore_state, state_index};
 
 /// Saved states a drawing keeps through LISP; a loop that names states forever stops here.
 const MAX_STATES: usize = 4096;
+
+/// The bit no layer property of CADCraft's toggles, set in every mask AutoCAD saves.
+const NO_PROPERTY: u32 = 512;
 
 fn flow(v: Value) -> Result<Flow, LispError> {
     Ok(Flow::Value(v))
@@ -64,8 +55,17 @@ fn valid_name(n: &str) -> bool {
     !n.trim().is_empty() && n.len() <= 255 && !n.trim().starts_with('*') && !n.chars().any(|c| c.is_control() || "<>/\\\":;?*|,=`".contains(c))
 }
 
+/// The saved state called `name`: as it is spelled, else without the blanks around it.
 fn position(d: &Drawing, name: &str) -> Option<usize> {
-    d.layer_states.iter().position(|st| !st.name.starts_with('*') && st.name.eq_ignore_ascii_case(name.trim()))
+    let shown = |i: &usize| d.layer_states.get(*i).is_some_and(|st| !st.name.starts_with('*'));
+    state_index(d, name).filter(shown).or_else(|| state_index(d, name.trim()).filter(shown))
+}
+
+/// The state called `name` of the current drawing, looked up without marking the drawing changed:
+/// a call that finds nothing must not record an undo step, which would clear redo.
+fn find(ctx: &Ctx<'_>, name: &str) -> Option<LayerState> {
+    let d = ctx.s.doc().ok()?;
+    d.layer_states.get(position(d, name)?).cloned()
 }
 
 /// What a restore does to the drawing's layers that the state doesn't hold.
@@ -75,32 +75,16 @@ struct Others {
     freeze: bool,
 }
 
-/// Put the state's layers back onto the drawing's layers of the same name: every property when
-/// `mask` is `None`, else the properties its bits name. Layers the state doesn't hold are turned
-/// off or frozen as `others` says. The current layer is never frozen. The state's layer names,
-/// or `None` when there is no such state.
-fn apply(d: &mut Drawing, name: &str, mask: Option<i32>, others: Others) -> Option<Vec<String>> {
-    let saved = d.layer_states.get(position(d, name)?)?.layers.clone();
+/// Restore `st`, and turn off or freeze the layers it doesn't hold as `others` says. The current
+/// layer is never frozen.
+fn apply(d: &mut Drawing, st: &LayerState, others: Others) {
+    restore_state(d, st);
+    if !others.off && !others.freeze {
+        return;
+    }
+    let held: std::collections::HashSet<String> = st.layers.iter().map(|l| l.name.to_ascii_lowercase()).collect();
     let current = d.header.str("CLAYER", "0");
-    let mut index = std::collections::HashMap::with_capacity(d.layers.len());
-    for (i, l) in d.layers.iter().enumerate() {
-        // The first of names that differ only in case, as `Drawing::layer_mut` finds it.
-        index.entry(l.name.to_ascii_lowercase()).or_insert(i);
-    }
-    let mut held = vec![false; d.layers.len()];
-    for s in &saved {
-        let Some(&i) = index.get(&s.name.to_ascii_lowercase()) else { continue };
-        let Some(l) = d.layers.get_mut(i) else { continue };
-        if let Some(h) = held.get_mut(i) {
-            *h = true;
-        }
-        let was_frozen = l.frozen;
-        put(l, s, mask);
-        if l.frozen && l.name.eq_ignore_ascii_case(&current) {
-            l.frozen = was_frozen;
-        }
-    }
-    for (l, _) in d.layers.iter_mut().zip(&held).filter(|(_, h)| !**h) {
+    for l in d.layers.iter_mut().filter(|l| !held.contains(&l.name.to_ascii_lowercase())) {
         if others.off {
             l.on = false;
         }
@@ -108,61 +92,50 @@ fn apply(d: &mut Drawing, name: &str, mask: Option<i32>, others: Others) -> Opti
             l.frozen = true;
         }
     }
-    Some(saved.into_iter().map(|l| l.name).collect())
 }
 
-fn put(l: &mut Layer, s: &Layer, mask: Option<i32>) {
-    let Some(m) = mask else {
-        let name = std::mem::take(&mut l.name);
-        *l = s.clone();
-        l.name = name;
-        return;
-    };
-    if m & ON != 0 {
-        l.on = s.on;
-    }
-    if m & FROZEN != 0 {
-        l.frozen = s.frozen;
-    }
-    if m & LOCKED != 0 {
-        l.locked = s.locked;
-    }
-    if m & PLOT != 0 {
-        l.plot = s.plot;
-    }
-    if m & NEW_VP_FREEZE != 0 {
-        l.vp_freeze_new = s.vp_freeze_new;
-    }
-    if m & COLOR != 0 {
-        l.color = s.color;
-    }
-    if m & LINETYPE != 0 {
-        l.linetype.clone_from(&s.linetype);
-    }
-    if m & LINEWEIGHT != 0 {
-        l.lineweight = s.lineweight;
-    }
-    if m & PLOT_STYLE != 0 {
-        l.plot_style.clone_from(&s.plot_style);
+/// The mask a `layerstate-save` keeps; `None` for bits that name no layer property.
+fn save_mask(mask: Option<i32>) -> Option<u32> {
+    match mask {
+        None | Some(-1) => Some(LayerState::ALL),
+        Some(m) => u32::try_from(m).ok().filter(|m| m & !LayerState::ALL == 0).map(|m| m | NO_PROPERTY),
     }
 }
 
-/// `(layerstate-save name mask viewport)`, `(vl-layerstates-save name [mask [viewport]])`: T when
-/// the layers are saved as `name` (a state of that name is replaced), nil when the name is
-/// unusable. The state keeps every layer property; the mask is checked but not kept.
+/// A BricsCAD property mask; `None` (or any of -1, 1023 and 65535) is every property.
+fn bricscad_mask(mask: Option<i32>) -> Option<u32> {
+    match mask {
+        None | Some(-1 | 1023 | 65535) => Some(LayerState::ALL),
+        Some(m) => u32::try_from(m).ok().map(|m| m & LayerState::ALL),
+    }
+}
+
+/// `(layerstate-save name mask viewport)`: T when the layers are saved as `name` (a state of that
+/// name is replaced), nil when the name or the mask is unusable. A restore sets the properties the
+/// mask names; an absent or nil mask is every property.
 pub fn save(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
-    arity(&a, 1, 3)?;
+    save_as(ctx, &a, save_mask)
+}
+
+/// `(vl-layerstates-save name [mask [viewport]])`, BricsCAD's.
+pub fn vl_save(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    save_as(ctx, &a, |m| bricscad_mask(m).map(|m| m | NO_PROPERTY))
+}
+
+fn save_as(ctx: &mut Ctx<'_>, a: &[Value], mask: impl Fn(Option<i32>) -> Option<u32>) -> Result<Flow, LispError> {
+    arity(a, 1, 3)?;
     let name = state_name(&a[0])?;
-    int_arg(a.get(1))?;
+    let Some(mask) = mask(int_arg(a.get(1))?) else { return flow(Value::Nil) };
     if !valid_name(&name) {
         return flow(Value::Nil);
     }
-    let Ok(d) = ctx.s.doc_mut() else { return flow(Value::Nil) };
+    let Ok(d) = ctx.s.doc() else { return flow(Value::Nil) };
     let at = position(d, &name);
     if at.is_none() && d.layer_states.len() >= MAX_STATES {
         return flow(Value::Nil);
     }
-    let state = LayerState { name: name.trim().to_string(), layers: d.layers.clone() };
+    let Ok(d) = ctx.s.doc_mut() else { return flow(Value::Nil) };
+    let state = LayerState { mask, ..LayerState::new(name.trim(), d.layers.clone(), d.header.str("CLAYER", "0")) };
     match at.and_then(|i| d.layer_states.get_mut(i)) {
         Some(slot) => *slot = state,
         None => d.layer_states.push(state),
@@ -182,28 +155,28 @@ pub fn restore(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     if flags & 4 != 0 && a.get(1).is_some_and(|v| !matches!(v, Value::Nil)) {
         return flow(Value::Nil);
     }
+    let Some(st) = find(ctx, &name) else { return flow(Value::Nil) };
     let Ok(d) = ctx.s.doc_mut() else { return flow(Value::Nil) };
-    let Some(names) = apply(d, &name, None, Others { off: flags & 1 != 0, freeze: flags & 2 != 0 }) else {
-        return flow(Value::Nil);
-    };
+    apply(d, &st, Others { off: flags & 1 != 0, freeze: flags & 2 != 0 });
     ctx.s.touch();
-    flow(Value::list(names.iter().map(|n| Value::str(n)).collect::<Vec<_>>()))
+    flow(Value::list(st.layers.iter().map(|l| Value::str(&l.name)).collect::<Vec<_>>()))
 }
 
-/// `(vl-layerstates-restore name [mask [viewport [undefaction]]])`, BricsCAD's: put back the
-/// properties the mask names (all of them when absent, nil or -1); `undefaction` 1 turns off and
-/// 2 freezes the layers the state doesn't hold. T, or nil when there is no such state.
+/// `(vl-layerstates-restore name [mask [viewport [undefaction]]])`, BricsCAD's: put back those
+/// of the state's properties the mask names (all of them when it is absent, nil, -1, 1023 or
+/// 65535); `undefaction` 1 turns off and 2 freezes the layers the state doesn't hold. T, or nil
+/// when there is no such state.
 pub fn vl_restore(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     arity(&a, 1, 4)?;
     let name = state_name(&a[0])?;
-    let mask = int_arg(a.get(1))?.filter(|&m| m != -1);
+    let Some(mask) = bricscad_mask(int_arg(a.get(1))?) else { return flow(Value::Nil) };
     let undef = int_arg(a.get(3))?.unwrap_or(0);
+    let Some(mut st) = find(ctx, &name) else { return flow(Value::Nil) };
+    st.mask &= mask;
     let Ok(d) = ctx.s.doc_mut() else { return flow(Value::Nil) };
-    let done = apply(d, &name, mask, Others { off: undef == 1, freeze: undef == 2 }).is_some();
-    if done {
-        ctx.s.touch();
-    }
-    flow(truth(done))
+    apply(d, &st, Others { off: undef == 1, freeze: undef == 2 });
+    ctx.s.touch();
+    flow(Value::t())
 }
 
 /// `(layerstate-has name)`: T when a state of that name is saved.
@@ -217,9 +190,11 @@ pub fn has(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
 pub fn delete(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     arity(&a, 1, 1)?;
     let name = state_name(&a[0])?;
+    let Some(i) = ctx.s.doc().ok().and_then(|d| position(d, &name)) else { return flow(Value::Nil) };
     let Ok(d) = ctx.s.doc_mut() else { return flow(Value::Nil) };
-    let Some(i) = position(d, &name) else { return flow(Value::Nil) };
-    d.layer_states.remove(i);
+    if i < d.layer_states.len() {
+        d.layer_states.remove(i);
+    }
     ctx.s.touch();
     flow(Value::t())
 }
@@ -245,11 +220,12 @@ pub fn rename(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     if !valid_name(&new) {
         return flow(Value::Nil);
     }
-    let Ok(d) = ctx.s.doc_mut() else { return flow(Value::Nil) };
+    let Ok(d) = ctx.s.doc() else { return flow(Value::Nil) };
     let Some(i) = position(d, &old) else { return flow(Value::Nil) };
     if position(d, &new).is_some_and(|j| j != i) {
         return flow(Value::Nil);
     }
+    let Ok(d) = ctx.s.doc_mut() else { return flow(Value::Nil) };
     if let Some(st) = d.layer_states.get_mut(i) {
         st.name = new.trim().to_string();
     }
