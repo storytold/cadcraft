@@ -77,6 +77,7 @@ mod ole2frame_roundtrip;
 mod ole_frame;
 mod paperview_marker;
 mod passthrough_image_roundtrip;
+mod pdf_fill_outline;
 mod pdf_followups;
 mod pdf_import;
 mod pdf_layers;
