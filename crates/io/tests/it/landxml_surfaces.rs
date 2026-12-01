@@ -69,8 +69,11 @@ fn tin_surface_becomes_a_polyface_mesh_at_its_coordinates() {
 #[test]
 fn a_landxml_file_is_known_by_its_content_too() {
     let named = cadcraft_io::read(SITE.as_bytes(), "site.xml").unwrap();
-    let unnamed = cadcraft_io::read(SITE.as_bytes(), "surface.export").unwrap();
-    assert_eq!(meshes(&named).len(), meshes(&unnamed).len());
+    for name in ["surface.export", "surface"] {
+        // A name without an extension means DXF, but the content says otherwise.
+        let unnamed = cadcraft_io::read(SITE.as_bytes(), name).unwrap();
+        assert_eq!(meshes(&named).len(), meshes(&unnamed).len(), "{name}");
+    }
 }
 
 #[test]
@@ -92,4 +95,24 @@ fn hostile_or_empty_landxml_is_an_error_not_a_panic() {
     let d = cadcraft_io::read(partial.as_bytes(), "x.xml").unwrap();
     assert_eq!(meshes(&d)[0].1.faces3d().len(), 1);
     assert!(d.read_notes.iter().any(|n| n.contains("invalid")), "{:?}", d.read_notes);
+
+    // A point whose elevation can't be read is invalid, not a point at elevation 0.
+    let unreadable = SITE.replace("3020.0</P>", "3020m</P>");
+    let d = cadcraft_io::read(unreadable.as_bytes(), "x.xml").unwrap();
+    let mesh = meshes(&d)[0].1;
+    assert!(mesh.vertices.iter().all(|v| v.z > 3000.0), "no point lands at elevation 0");
+    assert_eq!(mesh.faces3d().len(), 1, "the face using that point is left out");
+    assert!(d.read_notes.iter().any(|n| n.contains("invalid")), "{:?}", d.read_notes);
+}
+
+#[test]
+fn units_that_are_not_read_are_named() {
+    let known = cadcraft_io::read(SITE.as_bytes(), "x.xml").unwrap();
+    assert!(!known.read_notes.iter().any(|n| n.contains("units")), "{:?}", known.read_notes);
+    for units in [r#"<Metric linearUnit="furlong"/>"#, "<Metric/>", ""] {
+        let t = SITE.replace(r#"<Metric linearUnit="meter" areaUnit="squareMeter" volumeUnit="cubicMeter"/>"#, units);
+        let d = cadcraft_io::read(t.as_bytes(), "x.xml").unwrap();
+        assert!(d.read_notes.iter().any(|n| n.contains("default units")), "{units}: {:?}", d.read_notes);
+        assert_eq!(meshes(&d).len(), 1, "the surface is still read");
+    }
 }

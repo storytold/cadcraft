@@ -93,6 +93,8 @@ struct Reader {
     surfaces_read: usize,
     /// Units from `<Units>`: (INSUNITS, MEASUREMENT).
     units: Option<(i64, i64)>,
+    /// The `linearUnit` given, when it isn't one CADCraft knows (`Some("")` when missing).
+    unknown_unit: Option<String>,
     grid_surfaces: usize,
     empty_surfaces: usize,
     bad_points: usize,
@@ -136,7 +138,11 @@ impl Reader {
             (1, other) => {
                 self.left_out.insert(other.to_string());
             }
-            (2, "Metric" | "Imperial") if self.parent() == Some("Units") => self.units = attr("linearUnit").and_then(units),
+            (2, "Metric" | "Imperial") if self.parent() == Some("Units") => {
+                let unit = attr("linearUnit").unwrap_or_default().trim();
+                self.units = units(unit);
+                self.unknown_unit = self.units.is_none().then(|| unit.chars().take(40).collect());
+            }
             (2, "Surface") if self.parent() == Some("Surfaces") => {
                 let name = attr("name")
                     .map(str::trim)
@@ -193,10 +199,11 @@ impl Reader {
         let Some(s) = &mut self.surface else { return Ok(()) };
         match item {
             Item::Point(id) => {
-                let nums: Vec<f64> = text.split_whitespace().map_while(|n| n.parse().ok()).collect();
-                let (north, east, z) = match nums.as_slice() {
-                    [n, e] => (*n, *e, 0.0),
-                    [n, e, z, ..] => (*n, *e, *z),
+                // A surface point is northing, easting and elevation: anything else is invalid,
+                // rather than a point at elevation 0.
+                let nums: Option<Vec<f64>> = text.split_whitespace().map(|n| n.parse().ok()).collect();
+                let (north, east, z) = match nums.as_deref() {
+                    Some([n, e, z]) => (*n, *e, *z),
                     _ => (f64::NAN, 0.0, 0.0),
                 };
                 let id = id.unwrap_or_else(|| (s.points.len() + 1).to_string());
@@ -281,6 +288,12 @@ impl Reader {
             d.header.set_i64("MEASUREMENT", measurement);
         }
         let mut notes = Vec::new();
+        match self.unknown_unit.as_deref() {
+            Some("") => notes.push("LandXML: `<Units>` gives no linear unit, so the drawing keeps its default units".to_string()),
+            Some(u) => notes.push(format!("LandXML: linear unit `{u}` isn't known, so the drawing keeps its default units")),
+            None if self.units.is_none() => notes.push("LandXML: the file has no `<Units>`, so the drawing keeps its default units".to_string()),
+            None => {}
+        }
         let mut not_read: Vec<String> = Vec::new();
         if self.grid_surfaces > 0 {
             not_read.push(count(self.grid_surfaces, "grid surface", "grid surfaces"));

@@ -111,9 +111,10 @@ pub(crate) fn read_source(bytes: &[u8], name: &Path) -> Result<(Drawing, Option<
     }
     let d = match (Format::from_path(name), ext(name).as_str()) {
         (Some(Format::Svg | Format::Svgz), _) => svg_read::read(bytes),
-        (Some(Format::Dxf), _) => dxf_read::read(bytes),
         (Some(Format::LandXml), _) => landxml_read::read(bytes),
+        // Before DXF, which a name without an extension also means.
         (_, _) if landxml_read::is_landxml(bytes) => landxml_read::read(bytes),
+        (Some(Format::Dxf), _) => dxf_read::read(bytes),
         (_, e) if bytes.len() > 4 => dxf_read::read(bytes).map_err(|_| IoError::Unsupported(e.to_string())),
         (_, e) => Err(IoError::Unsupported(e.to_string())),
     }?;
