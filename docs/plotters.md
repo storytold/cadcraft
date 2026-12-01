@@ -45,7 +45,8 @@ The computer's printers come next, listed in the background (a dialog never wait
 - Windows: the spooler's printers with their drivers' papers and printable areas, printed
   through craft-print at the plot's exact size.
 
-The default printer says "(default)" in the device lists. `plottermanager {action: "refresh"}`
+The default printer says "(default)" in the device lists (the Plot and Page Setup dialogs and
+typed `-PLOTTERMANAGER ?`); `plottermanager` `list` and `get` report it as `default: true`. `plottermanager {action: "refresh"}`
 (the Plot dialog's Refresh printers) asks the system again instead of using a list up to 5 s
 old. `plot {device: <printer>, copies?, path?}` prints; with `path` ("Plot to file") the PDF is
 written there first, and nothing prints when it can't be. `plot {stamp: true | text}` stamps a

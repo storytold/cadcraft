@@ -268,6 +268,20 @@ fn a_copy_of_a_system_printer_is_a_user_device() {
     s.execute("plottermanager", &json!({ "action": "delete", "name": "My T120" })).unwrap();
 }
 
+/// The typed device list (`-PLOTTERMANAGER ?`) marks the system's default printer, as the
+/// dialogs' device lists do (#2171 review).
+#[test]
+fn the_typed_device_list_marks_the_default_printer() {
+    let _one = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut s = session();
+    s.cmdline("-plottermanager").unwrap();
+    s.cmdline("?").unwrap();
+    let line = s.log.iter().rev().find(|l| l.starts_with("Office_T120")).cloned().unwrap_or_default();
+    assert!(line.starts_with("Office_T120 (default)"), "{line:?}");
+    let builtin = s.log.iter().rev().find(|l| l.starts_with("CADCraft PDF")).cloned().unwrap_or_default();
+    assert!(!builtin.contains("(default)"), "{builtin:?}");
+}
+
 #[test]
 fn a_refused_print_job_reports_the_pdf_already_saved() {
     let _one = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

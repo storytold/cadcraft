@@ -179,7 +179,7 @@ fn system_printers() -> Vec<PlotterConfig> {
             c.workers += 1;
             let list = h.list;
             let spawned = std::thread::Builder::new().name("system-printers".into()).spawn(move || {
-                let _worker = ListingWorker;
+                let _worker = ListingWorker { started };
                 let found: Vec<PlotterConfig> = list().into_iter().filter(|p| p.system && !is_builtin(&p.name)).collect();
                 printer_cache().complete(started, found);
             });
@@ -205,15 +205,19 @@ const PRINTERS_TTL: std::time::Duration = std::time::Duration::from_secs(5);
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_LISTING_WORKERS: usize = 2;
 
-/// Return the worker slot on completion, even if a host's listing hook panics.
+/// Return the worker slot on completion, even if a host's listing hook panics: a listing that
+/// ended without a list (the hook panicked) is no longer under way either, so nothing waits for
+/// it and Refresh can start another.
 #[cfg(not(target_arch = "wasm32"))]
-struct ListingWorker;
+struct ListingWorker {
+    /// When the listing this worker runs started: its mark in [`PrinterCache::listing`].
+    started: std::time::Instant,
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Drop for ListingWorker {
     fn drop(&mut self) {
-        let mut c = printer_cache();
-        c.workers = c.workers.saturating_sub(1);
+        printer_cache().worker_ended(self.started);
     }
 }
 
@@ -238,6 +242,15 @@ impl PrinterCache {
         if self.published.is_none_or(|published| started > published) {
             (self.list, self.at, self.hung, self.published) = (found, Some(std::time::Instant::now()), false, Some(started));
         }
+        if self.listing == Some(started) {
+            self.listing = None;
+        }
+    }
+
+    /// A listing worker ended, with or without a list: its slot is free, and its listing (not a
+    /// replacement started since) is no longer under way.
+    fn worker_ended(&mut self, started: std::time::Instant) {
+        self.workers = self.workers.saturating_sub(1);
         if self.listing == Some(started) {
             self.listing = None;
         }
@@ -470,9 +483,13 @@ pub fn find_device(name: &str) -> Option<PlotterConfig> {
     direct.filter(|c| c.name.eq_ignore_ascii_case(n)).or_else(|| user_devices().into_iter().find(|c| c.name.eq_ignore_ascii_case(n)))
 }
 
-/// The paper of `dev` called `name`, also by a standard size's short name (`A3`, `Letter`…).
+/// The paper of `dev` called `name`, also by a standard size's short name (`A3`, `Letter`…):
+/// either way round, so a layout's `ISO A4 (210.00 x 297.00 MM)` finds a printer's `A4`.
 fn device_paper<'a>(dev: &'a PlotterConfig, name: &str) -> Option<&'a DevicePaper> {
-    dev.paper(name).or_else(|| dev.paper(cadcraft_render::paper_size(name)?.name))
+    dev.paper(name).or_else(|| {
+        let standard = cadcraft_render::paper_size(name)?.name;
+        dev.paper(standard).or_else(|| dev.papers.iter().find(|p| cadcraft_render::paper_size(&p.name).is_some_and(|s| s.name == standard)))
+    })
 }
 
 /// A paper's stored portrait margins on the landscape sheet: the sheet's axes swap, so left and
@@ -530,6 +547,9 @@ fn page_device_with(cmd: &str, p: &Value, page: &mut PageSetup, lookup: fn(&str)
             return Ok(false);
         }
         Some(n) => Some(lookup(n).ok_or_else(|| unknown_device(cmd, n))?),
+        // A paper asked for on the page's own device: that device's papers, so a printer saved in
+        // the page setup is waited for as one named would be (a command only; a dialog never waits).
+        None if p.get("paper").is_some() => lookup(&page.device),
         None => find_device(&page.device),
     };
     let Some(dev) = dev else { return Ok(false) };
@@ -979,8 +999,9 @@ fn run_plottermanager(_s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(bad(cmd, format!("a plotter file `{file}` already exists")));
             }
             let mut c = match str_param(p, "from") {
-                // A system printer named before the first listing ended is waited for.
-                Some(f) => find_device(f).or_else(|| system_printer(f)).ok_or_else(|| unknown_device(cmd, f))?,
+                // A system printer named before the first listing ended is waited for, as `get`
+                // does: it wins over a user device of the same name whenever the copy is made.
+                Some(f) => named_device(f).ok_or_else(|| unknown_device(cmd, f))?,
                 None => {
                     // A copy of the built-in device for the output: the standard papers.
                     let output = match p.get("output") {
@@ -1147,7 +1168,9 @@ impl Interactive for PlotterManagerM {
                             } else {
                                 "user"
                             };
-                            s.echo(format!("{} ({}, {kind}, {} paper sizes)", c.name, c.output.as_str().to_uppercase(), c.papers.len()));
+                            // The system's default printer says so, as in the dialogs' device lists.
+                            let default = if c.system_default { " (default)" } else { "" };
+                            s.echo(format!("{}{default} ({}, {kind}, {} paper sizes)", c.name, c.output.as_str().to_uppercase(), c.papers.len()));
                         }
                         return Ok(Step::Done);
                     }
@@ -1239,5 +1262,22 @@ mod cache_regressions {
         let mut idle = PrinterCache::default();
         idle.give_up();
         assert!(!idle.hung, "no listing, nothing to give up");
+    }
+}
+
+#[cfg(test)]
+mod paper_regressions {
+    use super::*;
+
+    /// A layout's paper by its standard full name finds the printer's paper listed by the short
+    /// name (`A4`), so the job carries the printer's own key (#2171 review).
+    #[test]
+    fn a_standard_full_name_finds_a_printers_short_name() {
+        let a4 = DevicePaper { native_key: Some("A4".into()), name: "A4".into(), width: 210.0, height: 297.0, margins: [5.0; 4] };
+        let dev = PlotterConfig { name: "Office".into(), papers: vec![a4], system: true, ..PlotterConfig::default() };
+        let full = cadcraft_render::paper_size("A4").map(|p| p.name).unwrap_or_default();
+        assert_ne!(full, "A4", "the standard size has a longer name");
+        assert_eq!(device_paper(&dev, full).and_then(|p| p.native_key.as_deref()), Some("A4"));
+        assert!(device_paper(&dev, "A3").is_none(), "another size is not found");
     }
 }

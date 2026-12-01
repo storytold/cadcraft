@@ -1061,10 +1061,10 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let space = match str_param(p, "layout") {
         Some(n) if n.eq_ignore_ascii_case("model") => Space::Model,
         Some(n) => Space::Paper(layout_name(cmd, s.doc()?, n)?),
-        // A PNG or SVG holds one render: a single `layouts` entry names the sheet to draw (the PDF
-        // path resolves `layouts` itself), not whatever space the session happens to show.
+        // A single `layouts` entry names the sheet plotted, whatever the output: its plot area
+        // and window are checked against it, not against whatever space the session shows.
         None => match sheets.as_deref() {
-            Some([only]) if is_image || printer.is_some() => {
+            Some([only]) => {
                 if only.eq_ignore_ascii_case("model") {
                     Space::Model
                 } else {
