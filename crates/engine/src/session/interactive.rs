@@ -78,9 +78,10 @@ impl Session {
         self.command_origin
     }
 
-    /// Whether the live Shift key toggles TRIM/EXTEND for the input now arriving.
-    pub fn shift_toggles_mode(&self) -> bool {
-        self.shift_down && self.command_origin == Origin::Person && !self.in_script && !self.program_input
+    /// Whether the input now arriving is the person's own, not a script, LISP routine or
+    /// JSON/MCP call. Source only: it does not read Shift.
+    pub fn person_input(&self) -> bool {
+        self.command_origin == Origin::Person && !self.in_script && !self.program_input
     }
 
     /// Whether an AutoLISP routine is feeding the command line now: the `(command …)` call it makes,

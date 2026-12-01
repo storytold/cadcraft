@@ -397,7 +397,7 @@ impl TrimM {
         let e = d.entity(h)?;
         // Half a pixel: finer than the eye can tell apart, coarse enough to stay quick.
         let tol = (s.pixel_size() / 2.0).max(1e-9);
-        let extending = self.extend ^ s.shift_toggles_mode();
+        let extending = self.extend ^ (s.shift_down && s.person_input());
         let part = if extending {
             let grown = Entity { kind: extended(s, h, cursor, cut).ok()?, ..(**e).clone() };
             uncovered(d, &grown, std::slice::from_ref(&e.kind), tol)
@@ -415,7 +415,7 @@ impl TrimM {
         Edges { only: self.edges.as_deref(), implied: !quick && implied }
     }
     fn select_edges(&mut self, s: &mut Session) {
-        let extending = self.extend ^ s.shift_toggles_mode();
+        let extending = self.extend ^ (s.shift_down && s.person_input());
         s.echo(if extending { "Select boundary edges ..." } else { "Select cutting edges ..." });
         s.set_selection(Vec::new());
         self.stage = Stage::Edges(Vec::new());
@@ -505,7 +505,7 @@ impl Interactive for TrimM {
     fn prompt(&self, s: &Session) -> Prompt {
         match &self.stage {
             Stage::Pick => {
-                let shift = s.shift_toggles_mode();
+                let shift = s.shift_down && s.person_input();
                 let extending = self.extend ^ shift;
                 let (msg, first) = if extending {
                     let msg =
@@ -536,7 +536,7 @@ impl Interactive for TrimM {
             Stage::Crossing(None) => Prompt::new("Specify first corner", Accept::POINT),
             Stage::Crossing(Some(_)) => Prompt::new("Specify opposite corner", Accept::POINT),
             Stage::Mode => {
-                let extending = self.extend ^ s.shift_toggles_mode();
+                let extending = self.extend ^ (s.shift_down && s.person_input());
                 let msg = if extending { "Enter an extend mode option" } else { "Enter a trim mode option" };
                 Prompt::new(msg, KW).kw(&["Quick", "Standard"]).default(if quick_mode(s) { "Quick" } else { "Standard" })
             }
@@ -560,7 +560,7 @@ impl Interactive for TrimM {
         self.cut.take();
         let quick = quick_mode(s);
         let implied = edge_mode(s);
-        let extending = self.extend ^ s.shift_toggles_mode();
+        let extending = self.extend ^ (s.shift_down && s.person_input());
         match self.stage.clone() {
             Stage::Mode | Stage::Project | Stage::Edge => self.option(s, i),
             Stage::Edges(mut picked) => {
@@ -728,7 +728,7 @@ impl Interactive for TrimM {
             return None;
         }
         let px = (s.pixel_size() / 2.0).max(1e-9);
-        let extending = self.extend ^ s.shift_toggles_mode();
+        let extending = self.extend ^ (s.shift_down && s.person_input());
         Some(picks_preview(s, &work, extending, self.edges(quick, implied), quick, tol, px))
     }
     fn preview(&self, _s: &Session, c: Vec2) -> Vec<EntityKind> {
