@@ -952,6 +952,48 @@ fn appload_and_load() {
     assert!(r["error"].as_str().is_some_and(|e| e.contains("bad argument type")));
 }
 
+/// Echo lines until the next one trims the command history from the front.
+fn fill_history(s: &mut Session) {
+    // Grow it to its first trim, then back up to the length it had just before it.
+    let mut top = 0;
+    loop {
+        let len = s.log.len();
+        s.echo("filler");
+        if s.log.len() < len {
+            break;
+        }
+        top = s.log.len();
+    }
+    while s.log.len() < top {
+        s.echo("filler");
+    }
+}
+
+/// #3643: the `lisp` and `appload` JSON commands report the lines their run printed, also when
+/// the command history is trimmed from the front while it runs.
+#[test]
+fn a_lisp_calls_output_survives_the_history_trim() {
+    let mut s = session();
+    // The `y` lines a reply reports; it reports nothing from before the call.
+    let ys = |r: &serde_json::Value| {
+        let out = r["output"].as_array().cloned().unwrap_or_default();
+        assert!(!out.contains(&serde_json::json!("filler")), "{r}");
+        out.iter().filter(|l| *l == "y").count()
+    };
+    let lines = |n: usize| format!("(repeat {n} (princ \"y\") (terpri))");
+    fill_history(&mut s);
+    let r = s.execute("lisp", &serde_json::json!({"code": lines(20)})).unwrap();
+    assert_eq!(ys(&r), 20, "{r}");
+    fill_history(&mut s);
+    let r = s.execute("appload", &serde_json::json!({"name": "ys.lsp", "text": lines(20)})).unwrap();
+    assert_eq!(ys(&r), 20, "{r}");
+    // A run that prints more than the history holds reports every line still held: all its own.
+    fill_history(&mut s);
+    let held = s.log.len();
+    let r = s.execute("lisp", &serde_json::json!({"code": lines(held + 100)})).unwrap();
+    assert_eq!(ys(&r), s.log.len(), "{r}");
+}
+
 /// `command` gives an entity name, alone or as `entsel` returns it (name and point), to a prompt
 /// picking one object: the point picks that object, and a bare name stands at its DXF group 10
 /// point. Each call and its numbers are AutoCAD 2024's (accoreconsole, read back with `entget`);
@@ -1673,6 +1715,68 @@ fn an_expression_at_a_prompt_has_a_short_allowance() {
     assert!(with_callback > typed / 2 && with_callback < typed * 5 / 4, "{with_callback} against {typed}");
     assert_eq!(last_error(&s, from), stopped);
     assert_eq!(circles(&s), 0);
+}
+
+/// #3635: a script's next input goes to a routine an earlier input started only once that routine
+/// has run on to its end or to the input it waits for: where there is no window, nothing else
+/// carries on a routine that gave the interface a frame. Each loop here takes more than a slice.
+#[test]
+fn a_script_runs_a_long_routine_on_before_its_next_input() {
+    let mut s = session();
+    let circles = |s: &Session| s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Circle(_))).count();
+    let n = super::SLICE;
+    // CIRCLE's radius (a `pause`) and the `getint` answer come on the next lines, after a loop
+    // each; the last line's routine runs on before the script returns.
+    let script = format!(
+        "(progn (repeat {n} (setq x 1)) (command \"circle\" \"0,0\" pause) (setq k (getint \"Count: \")) (repeat {n} (setq x 2)))\n\
+         5\n\
+         42\n\
+         (setq after (list x k))\n\
+         (progn (repeat {n} (setq x 3)) (setq last x))\n"
+    );
+    s.script(&script).unwrap();
+    assert!(!s.lisp_running(), "{:?}", s.log);
+    assert_eq!(circles(&s), 1, "{:?}", s.log);
+    assert_eq!(ok(&mut s, "after"), "(2 42)");
+    assert_eq!(ok(&mut s, "last"), "3");
+}
+
+/// #3635: a routine a script runs on gets no frames, so nothing can stop it by hand: an endless
+/// one is stopped with an error once it has taken the steps it may, an endless `*error*` handler
+/// in turn, and the script goes on.
+#[test]
+fn a_script_stops_an_endless_routine() {
+    let mut s = session();
+    let slice = super::SLICE;
+    // How far an endless count gets with a cap of `cap` steps; the line after it still runs.
+    let count = |s: &mut Session, cap: u64| {
+        s.lisp.limits.frameless_steps = cap;
+        s.script("(setq i 0)\n(while T (setq i (1+ i)))\n(setq after i)\n").unwrap();
+        assert!(!s.lisp_running(), "{:?}", s.log);
+        ok(s, "after").parse::<i64>().unwrap()
+    };
+    // Stopped after its first slice, and after five: about five times as far, not unbounded.
+    let first = count(&mut s, 0);
+    let five = count(&mut s, 4 * slice);
+    assert!(first > 0 && five > 3 * first && five < 7 * first, "{first} {five}");
+    assert!(s.log.iter().any(|l| l.starts_with("; error: routine stopped after")), "{:?}", s.log);
+    s.script("(defun *error* (msg) (setq caught msg) (while T))\n(while T)\n").unwrap();
+    assert!(!s.lisp_running(), "the routine and its handler were stopped: {:?}", s.log);
+    assert!(ok(&mut s, "caught").contains("routine stopped after"));
+}
+
+/// #3634: a routine a script runs on that is stuck in a callback (`vl-sort`'s comparator) is
+/// stopped the same way, at the steps it may take, since the callback's steps are the routine's;
+/// the script goes on.
+#[test]
+fn a_script_stops_a_routine_stuck_in_a_callback() {
+    let mut s = session();
+    s.lisp.limits.frameless_steps = 4 * super::SLICE;
+    let lines = "(setq i 0)\n(vl-sort '(1 2) '(lambda (a b) (while T (setq i (1+ i)))))\n(setq after i)\n";
+    s.script(lines).unwrap();
+    assert!(!s.lisp_running(), "{:?}", s.log);
+    assert!(s.log.iter().any(|l| l.starts_with("; error: routine stopped after")), "{:?}", s.log);
+    assert!(ok(&mut s, "after").parse::<i64>().unwrap() > 0, "the comparator ran, then the next line");
 }
 
 /// #1933: a whole number past 32 bits is a real, as the reader and `fix` make one, not a wrapped

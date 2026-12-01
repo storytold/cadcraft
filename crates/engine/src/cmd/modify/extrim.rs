@@ -11,6 +11,7 @@ use cadcraft_geom::{Bounds2, Line, Vec2, line_line, point_in_polygon};
 use serde_json::{Value, json};
 
 use super::offset::offset_points;
+use super::trim::ON_CUT;
 use super::{Edges, trim};
 use crate::cmd::helpers::lwpoly;
 use crate::cmd::{CommandSpec, bad, point_param, targets};
@@ -22,7 +23,7 @@ const MAX_FENCE: usize = 10_000;
 const MAX_OBJECTS: usize = 10_000;
 /// Most stretches one call removes (an object can lose several).
 const MAX_STRETCHES: usize = 10_000;
-/// Most objects the preview draws (beyond that it shows nothing, to keep the cursor smooth).
+/// Most parts the preview draws (beyond that it shows nothing, to keep the cursor smooth).
 const MAX_PREVIEW: usize = 2000;
 /// The traced line's distance from the edge, as a fraction of the edge's size.
 const TRACE_GAP: f64 = 1e-5;
@@ -30,7 +31,7 @@ const TRACE_GAP: f64 = 1e-5;
 pub(super) fn spec() -> CommandSpec {
     CommandSpec::new("extrim", "Extended Trim", run_extrim)
         .menu(&["Tools", "Additional Tools", "Extended Trim"])
-        .params("{edge: hex (line, arc, circle, ellipse, polyline or spline), side: [x,y] (inside or outside a closed edge, an arc's circle or an elliptical arc's ellipse; one side of an open edge)} → trimmed, handles, skipped: {locked, other, uncut}")
+        .params("{edge: hex (line, arc, circle, ellipse, polyline or spline), side: [x,y] (inside or outside a closed edge, an arc's circle or an elliptical arc's ellipse; one side of an open edge)} → trimmed, handles, skipped: {locked, other, uncut, partly (of uncut, those cut in part)}")
         .interactive(|s| Ok(Box::new(ExtrimM::new(s))))
 }
 
@@ -146,6 +147,11 @@ struct Edge {
 
 impl Edge {
     /// The cutting edge `h`: a line, arc, circle, ellipse, polyline or spline of the current space.
+    /// Whether the edge is still an object of the space being edited (MSPACE and PSPACE change
+    /// it while EXTRIM runs): only there can TRIM cut with it.
+    fn in_space(&self, s: &Session) -> bool {
+        s.doc().is_ok_and(|d| d.space_of(self.handle).as_ref() == Some(&s.space()))
+    }
     fn new(s: &Session, h: Handle) -> Result<Edge> {
         let d = s.doc()?;
         let e = d.entity(h).ok_or_else(|| bad("extrim", format!("no object {}", h.hex())))?;
@@ -394,14 +400,16 @@ fn stretches_of(pts: &[Vec2], closed: bool, edge: &Grid, trace: &Grid) -> Option
 }
 
 /// The trim of everything crossing `edge` on `side`, worked out without changing anything.
-fn plan(d: &Drawing, space: &cadcraft_doc::Space, edge: &Edge, side: Side) -> Result<Plan> {
+/// `frozen`: the layers the active layout viewport freezes, whose objects it doesn't draw and
+/// so leaves alone, as a selection through it does.
+fn plan(d: &Drawing, space: &cadcraft_doc::Space, frozen: &[String], edge: &Edge, side: Side) -> Result<Plan> {
     let trace = edge.trace(side);
     let trace_grid = Grid::new(&trace);
     let edge_grid = Grid::new(&edge.pts);
     let tol = edge.gap / 20.0;
     let mut p = Plan::default();
     let mut stretches_total = 0;
-    for h in crate::select::select_fence(d, space, &trace) {
+    for h in crate::select::select_fence_in(d, space, frozen, &trace) {
         if h == edge.handle {
             continue;
         }
@@ -462,6 +470,23 @@ fn midpoint(pts: &[Vec2]) -> Option<Vec2> {
     pts.last().copied()
 }
 
+/// Whether `e` has no length at all: every point of its outline the same f64 point.
+fn degenerate(d: &Drawing, e: &Entity, tol: f64) -> bool {
+    length(d, e, tol) <= 0.0
+}
+
+/// Whether TRIM would pass over a cut at `st`'s end (within ON_CUT of its pick) and run on to the
+/// next one, taking more than `st`: such a stretch is left, by the trim and by its preview. The
+/// ends and the pick lie on the outline traced within `tol` (and the pick is then brought onto
+/// the object), so a true cut can be up to 3 `tol` nearer than the end found: that is the margin.
+/// TRIM measures along the object, and so does this: the pick is the middle of the stretch's
+/// longest part, half of that part from the nearer of its ends along the outline (straight across,
+/// a folded polyline can bring an end next to the pick however far away it is along it).
+fn too_short(st: &Stretch, tol: f64) -> bool {
+    let longest = st.parts.iter().map(|p| arc_length(p)).fold(0.0, f64::max);
+    longest / 2.0 <= ON_CUT + 3.0 * tol
+}
+
 /// The length of an object's drawn outline.
 fn length(d: &Drawing, e: &Entity, tol: f64) -> f64 {
     crate::select::hit_polylines(d, e, tol).iter().flat_map(|pl| pl.windows(2).filter_map(|w| Some(w.first()?.dist(*w.get(1)?)))).sum()
@@ -488,11 +513,15 @@ pub(super) fn run_extrim(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Trim every object crossing `edge` on `side`: one undo step, everything checked first.
 fn trim_side(s: &mut Session, edge: &Edge, side: Side) -> Result<Value> {
+    if !edge.in_space(s) {
+        return Err(bad("extrim", "the cutting edge is not in the space being edited; pick it again there"));
+    }
     let space = s.space();
-    let plan = plan(s.doc()?, &space, edge, side)?;
+    let plan = plan(s.doc()?, &space, s.viewport_frozen(), edge, side)?;
     let edges = Edges { only: Some(std::slice::from_ref(&edge.handle)), implied: false };
     let tol = edge.gap / 20.0;
     let mut trimmed = 0;
+    let mut partly = 0;
     let mut created = Vec::new();
     // Objects some planned cut failed on, reported rather than counted as done.
     let mut uncut = plan.uncut;
@@ -501,7 +530,16 @@ fn trim_side(s: &mut Session, edge: &Edge, side: Side) -> Result<Value> {
         let mut cut = false;
         // The object as it is before any cut: its lines and arcs, exactly.
         let exact = s.doc()?.entity(h).and_then(|e| exact_outline(&e.kind));
-        for x in stretches.into_iter().map(|st| st.pick) {
+        for st in stretches {
+            // TRIM passes over a cut within ON_CUT of the pick and runs on to the next one, which
+            // would take more than this stretch: a stretch that short is left, and said so.
+            if too_short(&st, tol) {
+                if !uncut.contains(&h) {
+                    uncut.push(h);
+                }
+                continue;
+            }
+            let x = st.pick;
             // The pick lies on the flattened outline, which strays from a large-radius arc by up to
             // a millionth of its radius (far more than `tol` next to a short edge): bring it onto
             // the object itself, and measure the pieces exactly too.
@@ -540,9 +578,10 @@ fn trim_side(s: &mut Session, edge: &Edge, side: Side) -> Result<Value> {
             cut = true;
             live.retain(|l| *l != t);
             for n in pieces {
-                // Never leave a piece of no length behind.
+                // Never leave a piece of no length behind; a short one that has length stays, as
+                // TRIM leaves it.
                 let d = s.doc()?;
-                if d.entity(n).is_some_and(|e| length(d, e, tol) <= tol) {
+                if d.entity(n).is_some_and(|e| degenerate(d, e, tol)) {
                     s.doc_mut()?.remove_entity(n);
                 } else {
                     live.push(n);
@@ -550,7 +589,12 @@ fn trim_side(s: &mut Session, edge: &Edge, side: Side) -> Result<Value> {
             }
         }
         if cut {
-            trimmed += 1;
+            // A partly cut object is counted once, with those not cut everywhere.
+            if uncut.contains(&h) {
+                partly += 1;
+            } else {
+                trimmed += 1;
+            }
             created.extend(live.into_iter().filter(|l| *l != h));
         }
     }
@@ -562,12 +606,13 @@ fn trim_side(s: &mut Session, edge: &Edge, side: Side) -> Result<Value> {
         message.push_str(&format!(" {} that can't be trimmed (blocks, hatches, text…) left as they are.", plan.other));
     }
     if !uncut.is_empty() {
-        message.push_str(&format!(" {} could not be cut everywhere the edge crosses them.", uncut.len()));
+        message.push_str(&format!(" {} could not be cut everywhere the edge crosses them", uncut.len()));
+        message.push_str(&if partly > 0 { format!(" ({partly} of them cut in part).") } else { ".".to_string() });
     }
     Ok(json!({
         "trimmed": trimmed,
         "handles": created.iter().map(|h| h.hex()).collect::<Vec<_>>(),
-        "skipped": { "locked": plan.locked, "other": plan.other, "uncut": uncut.len() },
+        "skipped": { "locked": plan.locked, "other": plan.other, "uncut": uncut.len(), "partly": partly },
         "message": message,
     }))
 }
@@ -595,15 +640,19 @@ fn on_outline(segs: &[cadcraft_geom::Segment], p: Vec2) -> Vec2 {
 }
 
 /// The parts the trim would remove, drawn red.
-fn preview(d: &Drawing, space: &cadcraft_doc::Space, edge: &Edge, side: Side) -> Vec<Entity> {
-    let Ok(plan) = plan(d, space, edge, side) else { return Vec::new() };
-    if plan.work.len() > MAX_PREVIEW {
+fn preview(d: &Drawing, space: &cadcraft_doc::Space, frozen: &[String], edge: &Edge, side: Side) -> Vec<Entity> {
+    let Ok(plan) = plan(d, space, frozen, edge, side) else { return Vec::new() };
+    let tol = edge.gap / 20.0;
+    // What costs is what is drawn: an object can lose many stretches, each of several parts.
+    let parts: usize =
+        plan.work.iter().flat_map(|(_, st)| st).filter(|st| !too_short(st, tol)).map(|st| st.parts.iter().filter(|p| p.len() >= 2).count()).sum();
+    if parts > MAX_PREVIEW {
         return Vec::new();
     }
     let mut out = Vec::new();
     for (h, stretches) in plan.work {
         let Some(e) = d.entity(h) else { continue };
-        for part in stretches.into_iter().flat_map(|st| st.parts).filter(|p| p.len() >= 2) {
+        for part in stretches.into_iter().filter(|st| !too_short(st, tol)).flat_map(|st| st.parts).filter(|p| p.len() >= 2) {
             let mut ent = Entity::new(Handle(0), lwpoly(part.into_iter().map(cadcraft_geom::PolyVertex::new).collect(), false));
             ent.common.color = Color::Index(1);
             ent.common.layer = e.common.layer.clone();
@@ -615,10 +664,15 @@ fn preview(d: &Drawing, space: &cadcraft_doc::Space, edge: &Edge, side: Side) ->
 
 /// EXTRIM at the prompts: the cutting edge (or the one object selected beforehand), then the side,
 /// with the parts that will go shown red as the cursor moves.
+/// What a cached EXTRIM preview was worked out for: the space being edited and the frozen layers.
+type PreviewFor = (cadcraft_doc::Space, Vec<String>);
+
 pub(super) struct ExtrimM {
     edge: Option<Edge>,
-    /// The preview for each side (left, right), worked out once.
-    previews: RefCell<[Option<Vec<Entity>>; 2]>,
+    /// The preview for each side (left, right), worked out once for the space being edited and the
+    /// layers the active viewport freezes then: a VPLAYER or MSPACE run meanwhile changes what the
+    /// trim works on.
+    previews: RefCell<[Option<(PreviewFor, Vec<Entity>)>; 2]>,
 }
 
 impl ExtrimM {
@@ -693,16 +747,22 @@ impl Interactive for ExtrimM {
     }
     fn preview_objects(&self, s: &Session, cursor: Vec2) -> Vec<Entity> {
         let Some(edge) = &self.edge else { return Vec::new() };
+        // An edge left in another space cuts nothing here, so nothing is shown going.
+        if !edge.in_space(s) {
+            return Vec::new();
+        }
         let Some(side) = edge.side(cursor) else { return Vec::new() };
         let slot = usize::from(side == Side::Right);
-        let cached = self.previews.borrow().get(slot).cloned().flatten();
+        let (space, frozen) = (s.space(), s.viewport_frozen());
+        let cached =
+            self.previews.borrow().get(slot).cloned().flatten().filter(|((sp, f), _)| *sp == space && f.as_slice() == frozen).map(|(_, v)| v);
         let mut v = match cached {
             Some(v) => v,
             None => {
                 let Ok(d) = s.doc() else { return Vec::new() };
-                let v = preview(d, &s.space(), edge, side);
+                let v = preview(d, &space, frozen, edge, side);
                 if let Some(c) = self.previews.borrow_mut().get_mut(slot) {
-                    *c = Some(v.clone());
+                    *c = Some(((space.clone(), frozen.to_vec()), v.clone()));
                 }
                 v
             }
