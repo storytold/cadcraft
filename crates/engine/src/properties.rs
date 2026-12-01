@@ -625,6 +625,76 @@ impl DimPropKind {
     }
 }
 
+/// The unit field (`linearUnit`, `altUnit`, or `angularUnit`) that decides how precision property
+/// `p` is formatted, if `p` is a precision.
+fn precision_unit_field(p: &DimProp) -> Option<&'static str> {
+    if p.kind != DimPropKind::Precision {
+        return None;
+    }
+    match p.field {
+        "angularDecimals" => Some("angularUnit"),
+        "altDecimals" => Some("altUnit"),
+        _ => Some("linearUnit"),
+    }
+}
+
+fn linear_precision_options(unit: i64) -> Vec<Choice> {
+    (0..=8u8)
+        .map(|n| {
+            let label = match unit {
+                // Architectural: feet, whole inches, and binary inch fractions (1/2^n").
+                4 => {
+                    if n == 0 {
+                        "0'-0\"".into()
+                    } else {
+                        format!("0'-0 1/{}\"", 1u16 << n)
+                    }
+                }
+                // Fractional: whole units and binary fractions (1/2^n).
+                5 => {
+                    if n == 0 {
+                        "0".into()
+                    } else {
+                        format!("0 1/{}", 1u16 << n)
+                    }
+                }
+                // Scientific (1), Engineering (3), Decimal (2), and Windows desktop (6, 8).
+                _ => units::format_distance(0.0, unit, i64::from(n)),
+            };
+            Choice::new(json!(n), label)
+        })
+        .collect()
+}
+
+fn angular_precision_options(unit: i64) -> Vec<Choice> {
+    (0..=8u8).map(|n| Choice::new(json!(n), units::format_angle(0.0, unit, i64::from(n)))).collect()
+}
+
+/// The choices a dimension style property offers given the style's current values: precision
+/// options follow the unit format (`linearUnit` for primary and tolerance precision, `altUnit`
+/// for alternate precision, `angularUnit` for angular precision); other kinds use
+/// [`DimPropKind::options`].
+pub fn dim_options(p: &DimProp, st: &Value) -> Vec<Choice> {
+    if p.kind != DimPropKind::Precision {
+        return p.kind.options();
+    }
+    match p.field {
+        "angularDecimals" => angular_precision_options(st.get("angularUnit").and_then(Value::as_i64).unwrap_or(0)),
+        "altDecimals" => {
+            let alt = st.get("altUnit").and_then(Value::as_i64).unwrap_or(2);
+            // DIMALTU 6 and 7 are architectural and fractional without stacking; 8 is decimal.
+            let unit = match alt {
+                1..=5 => alt,
+                6 => 4,
+                7 => 5,
+                _ => 2,
+            };
+            linear_precision_options(unit)
+        }
+        _ => linear_precision_options(st.get("linearUnit").and_then(Value::as_i64).unwrap_or(2)),
+    }
+}
+
 /// `name` normalized as the renderer reads arrowhead names ("_DOT", "dot" and "Dot" alike).
 fn arrow_key(name: &str) -> String {
     name.trim().trim_start_matches('_').chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase()
@@ -700,7 +770,14 @@ fn dimension_groups(c: &Ctx, ents: &[&Entity], dims: &[&Dimension]) -> Vec<Group
     for &name in DIM_GROUPS {
         let mut rows: Vec<Row> = Vec::new();
         for p in DIM_PROPS.iter().filter(|p| p.group == name && p.palette) {
-            let (kind, options) = p.kind.row_kind(c);
+            let (kind, options) = if let Some(unit_field) = precision_unit_field(p)
+                && let Some(first_style) = values.first()
+                && values.iter().all(|v| v.get(unit_field) == first_style.get(unit_field))
+            {
+                (Kind::Choice, dim_options(p, first_style))
+            } else {
+                p.kind.row_kind(c)
+            };
             let mut r = c.choice(p.field, p.label, kind, options, values.iter().map(|v| dim_value(p, v)));
             r.overridden = dims.iter().any(|dm| overrides(dm, p.field));
             if p.field == "textHeight" {
