@@ -5487,3 +5487,54 @@ fn a_layer_state_saved_before_masks_restores_everything() {
     let got: Vec<(&str, u32, &str, &str)> = states.iter().map(|s| (s.name.as_str(), s.mask, s.current.as_str(), s.description.as_str())).collect();
     assert_eq!(got, [("S", LayerState::ALL, "", "")]);
 }
+
+#[test]
+fn window_pages_keep_the_plot_stamp_on_every_sheet() {
+    let d = sample();
+    let mut options = serde_json::json!({ "pages": [
+        { "window": [[0, 0], [10, 10]], "paper": "A4" },
+        { "window": [[10, 0], [20, 10]], "paper": "A3" }
+    ], "text": "geometry", "compress": false });
+    let plain = pdf_read::read(&crate::pdf::plot(&d, &Space::Model, &options).unwrap());
+    options["stamp"] = serde_json::json!("CADCRAFT STAMP");
+    let stamped = pdf_read::read(&crate::pdf::plot(&d, &Space::Model, &options).unwrap());
+    assert_eq!(stamped.pages.len(), 2);
+    for (before, after) in plain.pages.iter().zip(&stamped.pages) {
+        assert!(after.content_bytes.len() > before.content_bytes.len(), "each sheet must draw the stamp");
+    }
+    // The stamp's ink is outside the window: each page restores the window's clip, then paints
+    // the stamp under the wider printable-area clip (#2171 review).
+    for page in &stamped.pages {
+        let ops = pdf_read::ops(&page.content);
+        let (mut depth, mut path, mut clips) = (0i32, Vec::<Vec2>::new(), Vec::new());
+        for (i, o) in ops.iter().enumerate() {
+            match o.op.as_str() {
+                "q" => depth += 1,
+                "Q" => depth -= 1,
+                "m" | "l" | "c" | "v" | "y" => path.extend(o.nums.as_chunks::<2>().0.iter().map(|[x, y]| Vec2::new(*x, *y))),
+                "re" if o.nums.len() == 4 => {
+                    let (x, y, w, h) = (o.nums[0], o.nums[1], o.nums[2], o.nums[3]);
+                    path.extend([Vec2::new(x, y), Vec2::new(x + w, y + h)]);
+                }
+                "W" | "W*" => clips.push((i, depth, cadcraft_geom::Bounds2::from_points(path.iter().copied()))),
+                "n" | "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => path.clear(),
+                _ => {}
+            }
+        }
+        let [(window_at, window_depth, window), (stamp_at, stamp_depth, printable)] = clips[..] else {
+            panic!("a clip for the drawing and one for the stamp: {clips:?}");
+        };
+        let area = |b: &cadcraft_geom::Bounds2| b.width() * b.height();
+        assert!(printable.expand(0.01).contains_box(&window) && area(&printable) > area(&window) + 1.0, "{printable:?} vs {window:?}");
+        assert!(stamp_depth <= window_depth && ops[window_at..stamp_at].iter().any(|o| o.op == "Q"), "the window's clip is restored first");
+        let ink: Vec<Vec2> = ops[stamp_at + 1..]
+            .iter()
+            .filter(|o| matches!(o.op.as_str(), "m" | "l" | "c"))
+            .flat_map(|o| o.nums.as_chunks::<2>().0.iter().map(|[x, y]| Vec2::new(*x, *y)).collect::<Vec<_>>())
+            .collect();
+        assert!(
+            ink.iter().any(|q| !window.contains(*q) && printable.contains(*q)),
+            "the stamp is painted outside the window, inside the printable area"
+        );
+    }
+}
