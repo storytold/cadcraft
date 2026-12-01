@@ -582,15 +582,17 @@ pub(super) fn apply_sortents(
 /// following the reference if that moves. Where the definition is on another layer, the layer the
 /// attribute names stays its own. The blocks and entities are as read, before they are placed.
 pub(super) fn drop_followed_attrib_layers(blocks: &mut [BlockDef], entities: &mut [(Option<String>, bool, Entity)]) {
-    // The first definition of each tag, by lower-cased block name.
+    // The first definition of each tag, by lower-cased block name. Of several BLOCK records of
+    // one name the last is the block that is kept ([`place_blocks`]), so it is the one that counts.
     let mut defs: HashMap<String, HashMap<String, String>> = HashMap::new();
     for (name, _, _, ents, _) in blocks.iter() {
-        let by_tag = defs.entry(name.to_ascii_lowercase()).or_default();
+        let mut by_tag: HashMap<String, String> = HashMap::new();
         for (_, _, e) in ents {
             if let EntityKind::AttDef(a) = &e.kind {
                 by_tag.entry(a.tag.to_ascii_lowercase()).or_insert_with(|| e.common.layer.clone());
             }
         }
+        defs.insert(name.to_ascii_lowercase(), by_tag);
     }
     let drop_in = |e: &mut Entity| {
         let EntityKind::Insert(ins) = &mut e.kind else { return };

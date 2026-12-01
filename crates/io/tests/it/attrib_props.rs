@@ -247,3 +247,17 @@ fn layer_only_an_attribute_names_is_added() {
         assert_eq!(attrib_layer_names(&back), [Some("ONLYHERE".to_string())], "{name}");
     }
 }
+
+/// Of two BLOCK records of one name the last is the block the drawing keeps, so its definition
+/// is the one an attribute is compared with: the first defines the tag on C, the kept one on
+/// layer 0, and an ATTRIB on its reference's layer then needs no layer of its own.
+#[test]
+fn attribute_is_compared_with_the_block_definition_that_is_kept() {
+    let second = "0\nBLOCK\n8\n0\n2\nBLK\n70\n2\n10\n0\n20\n0\n30\n0\n3\nBLK\n\
+0\nATTDEF\n8\n0\n10\n0\n20\n1\n30\n0\n40\n1\n1\nx\n3\n\n2\nT1\n70\n0\n0\nENDBLK\n8\n0\n";
+    let dxf = attrib_layer_dxf("A", &["0", "A", "C"]).replacen("0\nENDBLK\n8\n0\n", &format!("0\nENDBLK\n8\n0\n{second}"), 1);
+    let d = cadcraft_io::read(dxf.as_bytes(), "t.dxf").expect("read");
+    let kept: Vec<&str> = d.blocks.get("BLK").expect("block").entities.iter().map(|e| e.common.layer.as_str()).collect();
+    assert_eq!(kept, ["0"], "the last record is the block");
+    assert_eq!(attrib_layer_names(&d), [None], "follows its reference, as its definition is on layer 0");
+}
