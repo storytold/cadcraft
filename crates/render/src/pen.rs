@@ -20,6 +20,7 @@
 use cadcraft_doc::{EndStyle, FillStyle, JoinStyle};
 use cadcraft_geom::Vec2;
 
+use crate::display::DPrim;
 use crate::{DisplayList, Kind, MAX_DISPLAY_POINTS};
 
 /// End, join and fill style a primitive prints with (all "use object" when no plot style table
@@ -85,24 +86,21 @@ pub fn apply(list: &mut DisplayList, mm_per_unit: f64) {
 /// corners): the build's own limit, less in tests.
 pub(crate) fn apply_within(list: &mut DisplayList, mm_per_unit: f64, max_points: usize) {
     let pens = std::mem::take(&mut list.pens);
+    apply_pens(list, &pens, mm_per_unit, max_points);
+}
+
+/// [`apply_within`] with `pens` apart from the list (they are not taken from it). Returns the
+/// primitives it replaced, as they were, with their indices: their own points stay in the list.
+pub(crate) fn apply_pens(list: &mut DisplayList, pens: &[Pen], mm_per_unit: f64, max_points: usize) -> Vec<(usize, DPrim)> {
+    let mut replaced = Vec::new();
     if !(mm_per_unit.is_finite() && mm_per_unit > 0.0) {
-        return;
+        return replaced;
     }
     let mut budget = MAX_PATTERN_CELLS;
     for (i, pen) in pens.iter().enumerate() {
         let Some(p) = list.prims.get(i).copied() else { break };
         let room = max_points.saturating_sub(list.verts.len().saturating_add(list.tris.len()));
-        let out = match p.kind {
-            Kind::Polyline if pen.shapes_lines() && p.lw > WIDE_MM => {
-                let hw = f64::from(p.lw) / 2.0 / mm_per_unit;
-                stroke_within(list.points(&p), hw, pen.end, pen.join, room)
-            }
-            Kind::Tris if pen.patterned() => {
-                let Some(out) = pattern_within(list.points(&p), pen.fill, PATTERN_MM / mm_per_unit, &mut budget, room) else { continue };
-                out
-            }
-            _ => continue,
-        };
+        let Some(out) = geometry(list, &p, pen, mm_per_unit, &mut budget, room) else { continue };
         if out.full {
             list.truncated = true;
             break;
@@ -113,20 +111,37 @@ pub(crate) fn apply_within(list: &mut DisplayList, mm_per_unit: f64, max_points:
             continue;
         }
         let Some(prim) = list.prims.get_mut(i) else { break };
+        replaced.push((i, *prim));
         prim.kind = Kind::Tris;
         prim.start = start;
         prim.len = len;
         prim.lw = 0.0;
         list.tris.extend_from_slice(&tris);
     }
+    replaced
+}
+
+/// The geometry `pen` draws primitive `p` of `list` with, as triangle corners, making at most
+/// `max` of them (see [`Out`]): a wide line's outline with its ends and joins, or a fill's
+/// pattern. `None` when the pen draws `p` as it is, or when its pattern would take more than the
+/// `budget` of cells left (drawn solid). `mm_per_unit` is finite and positive.
+pub(crate) fn geometry(list: &DisplayList, p: &DPrim, pen: &Pen, mm_per_unit: f64, budget: &mut usize, max: usize) -> Option<Out> {
+    match p.kind {
+        Kind::Polyline if pen.shapes_lines() && p.lw > WIDE_MM => {
+            let hw = f64::from(p.lw) / 2.0 / mm_per_unit;
+            Some(stroke_within(list.points(p), hw, pen.end, pen.join, max))
+        }
+        Kind::Tris if pen.patterned() => pattern_within(list.points(p), pen.fill, PATTERN_MM / mm_per_unit, budget, max),
+        _ => None,
+    }
 }
 
 /// Triangle corners being made, at most `max` of them: a triangle past it is left out and `full`
 /// set, and the caller keeps the primitive as it was.
-struct Out {
-    pts: Vec<Vec2>,
+pub(crate) struct Out {
+    pub(crate) pts: Vec<Vec2>,
     max: usize,
-    full: bool,
+    pub(crate) full: bool,
 }
 
 impl Out {
@@ -346,11 +361,6 @@ fn pattern_within(tris: &[Vec2], fill: FillStyle, pitch: f64, budget: &mut usize
         let [a, b, c] = *t;
         let base: Vec<Vec2> = if (b - a).cross(c - a) >= 0.0 { vec![a, b, c] } else { vec![a, c, b] };
         for g in &families {
-            // Past the point limit: say so now. Running out of cells later would keep the fill
-            // solid without marking the list, and applying would go on.
-            if out.full {
-                return Some(out);
-            }
             let (i0, i1) = band_range(t, g.a, g.pitch)?;
             let (j0, j1) = match g.b {
                 Some(axis) => band_range(t, axis, g.pitch)?,
@@ -369,8 +379,14 @@ fn pattern_within(tris: &[Vec2], fill: FillStyle, pitch: f64, budget: &mut usize
                 if band.len() < 3 {
                     continue;
                 }
+                // Past the point limit: say so now, before the cells left are worked out. Running
+                // out of cells later would keep the fill solid without marking the list, and
+                // applying would go on.
                 let Some(axis) = g.b else {
                     fan(&mut out, &band);
+                    if out.full {
+                        return Some(out);
+                    }
                     continue;
                 };
                 for kj in 0..=(j1 - j0) as usize {
@@ -380,6 +396,9 @@ fn pattern_within(tris: &[Vec2], fill: FillStyle, pitch: f64, budget: &mut usize
                     }
                     let s = j * g.pitch;
                     fan(&mut out, &clip_half(&clip_half(&band, axis, s), -axis, -(s + g.width)));
+                    if out.full {
+                        return Some(out);
+                    }
                 }
             }
         }
@@ -491,32 +510,33 @@ mod tests {
         // A fill whose pattern passes the point limit on one triangle is refused for that: the
         // list is marked and applying stops, even when a later triangle would take more pattern
         // cells than are left. So the butt-ended line after it keeps its plain line, though its
-        // outline would fit.
+        // outline would fit. Patterns of cells and of bands alike.
         let points = |l: &DisplayList| l.verts.len() + l.tris.len();
         let butt = Pen { end: EndStyle::Butt, ..Pen::default() };
-        let checker = Pen { fill: FillStyle::Checkerboard, ..Pen::default() };
         let mut lines = styled([Pen::default(), Pen::default(), butt, Pen::default()]);
         apply_within(&mut lines, 1.0, usize::MAX);
         let outline = lines.points(&lines.prims[2]).len();
-        // The fill moved before the third line, with a second triangle far too large to pattern.
-        let mut built = styled([Pen::default(), Pen::default(), checker, butt]);
-        built.prims.swap(2, 3);
-        built.tris.extend([Vec2::new(0.0, 0.0), Vec2::new(1e9, 0.0), Vec2::new(0.0, 1e9)]);
-        built.prims[2].len = 6;
-        let mut cells = MAX_PATTERN_CELLS;
-        assert!(pattern(&built.tris[..3], FillStyle::Checkerboard, PATTERN_MM, &mut cells).is_some_and(|p| p.len() > outline));
-        assert!(pattern(&built.tris[3..], FillStyle::Checkerboard, PATTERN_MM, &mut cells).is_none());
-        let max = points(&built) + outline;
-        let mut cut = built.clone();
-        apply_within(&mut cut, 1.0, max);
-        assert!(cut.truncated, "the fill past the limit marks the list");
-        assert_eq!(cut.prims, built.prims, "the fill stays solid and the line after it plain");
-        assert!(points(&cut) == points(&built) && cut.pens.is_empty());
-        // The cells running out first keeps the fill solid without marking the list, as before,
-        // and the line after it is drawn with its ends.
-        let mut first = built.clone();
-        first.tris.rotate_left(3);
-        apply_within(&mut first, 1.0, max);
-        assert!(!first.truncated && first.prims[2] == built.prims[2] && first.prims[3].kind == Kind::Tris);
+        for fill in [FillStyle::Checkerboard, FillStyle::HorizontalBars] {
+            // The fill moved before the third line, with a second triangle far too large to pattern.
+            let mut built = styled([Pen::default(), Pen::default(), Pen { fill, ..Pen::default() }, butt]);
+            built.prims.swap(2, 3);
+            built.tris.extend([Vec2::new(0.0, 0.0), Vec2::new(1e9, 0.0), Vec2::new(0.0, 1e9)]);
+            built.prims[2].len = 6;
+            let mut cells = MAX_PATTERN_CELLS;
+            assert!(pattern(&built.tris[..3], fill, PATTERN_MM, &mut cells).is_some_and(|p| p.len() > outline), "{fill:?}");
+            assert!(pattern(&built.tris[3..], fill, PATTERN_MM, &mut cells).is_none(), "{fill:?}");
+            let max = points(&built) + outline;
+            let mut cut = built.clone();
+            apply_within(&mut cut, 1.0, max);
+            assert!(cut.truncated, "{fill:?}: the fill past the limit marks the list");
+            assert_eq!(cut.prims, built.prims, "{fill:?}: the fill stays solid and the line after it plain");
+            assert!(points(&cut) == points(&built) && cut.pens.is_empty(), "{fill:?}");
+            // The cells running out first keeps the fill solid without marking the list, as
+            // before, and the line after it is drawn with its ends.
+            let mut first = built.clone();
+            first.tris.rotate_left(3);
+            apply_within(&mut first, 1.0, max);
+            assert!(!first.truncated && first.prims[2] == built.prims[2] && first.prims[3].kind == Kind::Tris, "{fill:?}");
+        }
     }
 }

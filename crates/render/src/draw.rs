@@ -22,10 +22,11 @@ pub(crate) fn entity(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     if ctx.d.is_hidden_object(e.handle) || b.opts.cancelled() {
         return;
     }
-    // Once the build holds all the points or primitives it may, nothing more is drawn (or
-    // computed).
-    if b.spent() {
-        b.list.truncated = true;
+    // Once the build holds all the points or primitives it may and has left something out,
+    // nothing more is drawn (or computed). A list filled exactly has left nothing out yet: an
+    // object that draws nothing (text with text display off) leaves it whole, and the first that
+    // draws something is refused when it is charged, which marks it.
+    if b.spent() && b.list.truncated {
         return;
     }
     // The entity's named plot style and transparency (set by `entity_parts`), for everything it

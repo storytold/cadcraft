@@ -132,9 +132,13 @@ pub fn clip_polyline_within(pts: &[Vec2], r: &Bounds2, cap: Cap) -> (Vec<Vec<Vec
     if r.is_empty() {
         return (Vec::new(), true);
     }
-    // Fast path: everything inside.
-    if pts.len() <= cap.points && cap.pieces > 0 && pts.iter().all(|p| r.contains(*p)) {
-        return (if pts.len() >= 2 { vec![pts.to_vec()] } else { Vec::new() }, true);
+    // Fast path: everything inside. The polyline is its one piece, cut to the cap when it has
+    // more points: a prefix of its own points, not rebuilt from its clipped segments, whose ends
+    // can round at large coordinates and then start pieces of their own.
+    if pts.iter().all(|p| r.contains(*p)) {
+        let n = if cap.pieces == 0 { 0 } else { pts.len().min(cap.points) };
+        let piece = pts.get(..n).filter(|piece| piece.len() >= 2).map(|piece| vec![piece.to_vec()]).unwrap_or_default();
+        return (piece, n == pts.len() || pts.len() < 2);
     }
     let mut out = Pieces::new(cap);
     for w in pts.windows(2) {
@@ -236,6 +240,10 @@ fn push_fan(out: &mut Vec<Vec2>, poly: &[Vec2], max: usize) -> bool {
         _ => true,
     })
 }
+
+/// Most points a fill cut to a clip outline makes ([`PolyClip::clip_triangles_within`]; hostile
+/// files): past it the rest of the fill is left out.
+pub const MAX_OUTLINE_FILL_POINTS: usize = 6_000_000;
 
 /// Most vertices a clip boundary keeps (denser outlines are thinned; hostile files).
 pub const MAX_CLIP_POINTS: usize = 4096;
@@ -465,9 +473,10 @@ impl PolyClip {
     pub fn clip_triangles(&self, tris: &[Vec2]) -> Vec<Vec2> {
         self.clip_triangles_within(tris, usize::MAX).0
     }
-    /// [`PolyClip::clip_triangles`] up to `max` points; false with the triangles that fit when it
-    /// stopped there (or past 6,000,000 points, for hostile files).
+    /// [`PolyClip::clip_triangles`] up to `max` points, and never past
+    /// [`MAX_OUTLINE_FILL_POINTS`]; false with the triangles that fit when it stopped at either.
     pub fn clip_triangles_within(&self, tris: &[Vec2], max: usize) -> (Vec<Vec2>, bool) {
+        let max = max.min(MAX_OUTLINE_FILL_POINTS);
         let mut out = Vec::new();
         for t in tris.as_chunks::<3>().0 {
             let tb = Bounds2::from_points(t.iter().copied());
@@ -485,7 +494,7 @@ impl PolyClip {
                 if !cb.intersects(&tb) {
                     continue;
                 }
-                if !push_fan(&mut out, &clip_convex(t, c), max) || out.len() > 6_000_000 {
+                if !push_fan(&mut out, &clip_convex(t, c), max) {
                     return (out, false);
                 }
             }
@@ -743,5 +752,43 @@ mod tests {
         let t = clip_triangles(&[Vec2::new(-5.0, 0.0), Vec2::new(5.0, 0.0), Vec2::new(5.0, 10.0)], &r());
         assert!(!t.is_empty() && t.len().is_multiple_of(3));
         assert!(t.iter().all(|p| p.x >= -1e-9));
+    }
+
+    #[test]
+    fn a_polyline_inside_past_the_cap_keeps_its_own_points() {
+        // Wholly inside, a polyline with more points than the cap keeps its first points as they
+        // are. Rebuilt from its segments, the end of the first one rounds from 1 to 0 next to
+        // 1e16, so the next segment, which starts at 1, started a second piece that a one-piece
+        // cap has no room for: two points were kept, one of them moved.
+        let pts: Vec<Vec2> = [1e16, 1.0, 4.0, 7.0].into_iter().map(|x| Vec2::new(x, 0.0)).collect();
+        let r = Bounds2::new(Vec2::new(0.0, -1.0), Vec2::new(2e16, 1.0));
+        let one = |points| Cap { points, pieces: 1 };
+        assert_eq!(clip_polyline_within(&pts, &r, one(3)), (vec![pts[..3].to_vec()], false));
+        assert_eq!(clip_polyline_within(&pts, &r, one(4)), (vec![pts.clone()], true));
+        // A cap with room for less than a piece of two points keeps nothing.
+        assert_eq!(clip_polyline_within(&pts, &r, one(1)), (Vec::new(), false));
+        assert_eq!(clip_polyline_within(&pts, &r, Cap { points: 10, pieces: 0 }), (Vec::new(), false));
+        // A single point draws nothing, and leaves nothing out.
+        assert_eq!(clip_polyline_within(&pts[..1], &r, Cap { points: 0, pieces: 0 }), (Vec::new(), true));
+    }
+
+    #[test]
+    fn an_outline_fill_stops_at_its_ceiling_and_never_passes_it() {
+        let c = PolyClip::new(&[Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0), Vec2::new(0.0, 10.0)]).unwrap();
+        let n = MAX_OUTLINE_FILL_POINTS / 3;
+        // Triangles wholly inside are kept as they are: as many as the ceiling holds are whole,
+        // and one more is left out and said so.
+        let small = [Vec2::new(1.0, 1.0), Vec2::new(2.0, 1.0), Vec2::new(1.0, 2.0)];
+        let mut tris: Vec<Vec2> = small.into_iter().cycle().take(3 * (n + 1)).collect();
+        let (out, whole) = c.clip_triangles_within(&tris[..3 * n], usize::MAX);
+        assert!(whole && out.len() == MAX_OUTLINE_FILL_POINTS, "{}", out.len());
+        let (out, whole) = c.clip_triangles_within(&tris, usize::MAX);
+        assert!(!whole && out.len() == MAX_OUTLINE_FILL_POINTS, "{}", out.len());
+        // A triangle around the region is cut against each of its triangles: with room for one
+        // more triangle, the cut stops before the next, not after the triangle around it is done.
+        tris.truncate(3 * (n - 1));
+        tris.extend([Vec2::new(-10.0, -10.0), Vec2::new(40.0, -10.0), Vec2::new(-10.0, 40.0)]);
+        let (out, whole) = c.clip_triangles_within(&tris, usize::MAX);
+        assert!(!whole && out.len() == MAX_OUTLINE_FILL_POINTS, "{}", out.len());
     }
 }

@@ -468,11 +468,12 @@ impl<'a> Builder<'a> {
         loops::leads_back(d, self.loops, from, to)
     }
     /// Take one unit of the block-expansion budget; false once it is spent, or once the build
-    /// holds all the points ([`MAX_DISPLAY_POINTS`]) or primitives ([`MAX_DISPLAY_PRIMS`]) it may,
-    /// so block copies stop being visited.
+    /// holds all the points ([`MAX_DISPLAY_POINTS`]) or primitives ([`MAX_DISPLAY_PRIMS`]) it may
+    /// and has left something out, so block copies stop being visited. (In a list filled exactly,
+    /// a copy that draws nothing leaves it whole; one that draws is refused when it is charged.)
     fn expand(&mut self) -> bool {
         self.list.expanded = self.list.expanded.saturating_add(1);
-        let ok = !self.spent()
+        let ok = !(self.spent() && self.list.truncated)
             && match self.shared_budget {
                 Some(spent) => spent.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < MAX_BLOCK_EXPANSION,
                 None => self.list.expanded <= MAX_BLOCK_EXPANSION,
