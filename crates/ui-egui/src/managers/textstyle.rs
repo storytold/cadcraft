@@ -101,6 +101,20 @@ fn focus_state(ctx: &egui::Context, layer: Option<egui::LayerId>) -> Focus {
     }
 }
 
+/// Whether the list of the combo box with this id salt is open.
+fn list_open(ui: &egui::Ui, salt: &str) -> bool {
+    // A combo box wraps its salt the same way, so this is the id of its button.
+    egui::ComboBox::is_open(ui.ctx(), ui.make_persistent_id(egui::IdSalt::new(salt)))
+}
+
+/// A list that Escape closed gives the focus back to its box. egui drops the focus as the key
+/// arrives and nothing else would hold it, so the next Escape would not reach the dialog.
+fn refocus_after_escape(ui: &egui::Ui, combo: &egui::Response, salt: &str, was_open: bool) {
+    if was_open && !list_open(ui, salt) && crate::framework::escape_pressed(ui.ctx()) {
+        combo.request_focus();
+    }
+}
+
 /// The style command's parameters for `st` as `name`, not made current.
 fn apply_params(name: &str, st: &TextStyle) -> Value {
     json!({
@@ -193,7 +207,15 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
         // belongs to the dialog, not to the drawing, and a field of the old drawing that held the
         // focus is gone: the styles take it when the dialog had it.
         let had_focus = st.focus_was == Focus::Here;
-        st = State { doc_uid: doc_state.uid, focus_before: st.focus_before, last_pass: st.last_pass, layer: st.layer, focus_was: st.focus_was, take_focus: had_focus, ..State::default() };
+        st = State {
+            doc_uid: doc_state.uid,
+            focus_before: st.focus_before,
+            last_pass: st.last_pass,
+            layer: st.layer,
+            focus_was: st.focus_was,
+            take_focus: had_focus,
+            ..State::default()
+        };
     }
     let current = d.header.str("TEXTSTYLE", "Standard");
     if d.text_style(&st.selected).is_none() {
@@ -402,6 +424,7 @@ fn main_page(
             ui.set_width(200.0);
             let styles = ui.label(RichText::new(crate::tl!("Styles")).strong());
             let focus_target = style_list(ui, d, st, current, used, actions, &mut pending);
+            let filter_was_open = list_open(ui, "textstyle_list_filter");
             let filter = egui::ComboBox::from_id_salt("textstyle_list_filter")
                 .selected_text(if st.in_use_only { crate::tl!("Styles in use") } else { crate::tl!("All styles") })
                 .show_ui(ui, |ui| {
@@ -410,6 +433,7 @@ fn main_page(
                 });
             // Named by the heading over it: its own text is the answer it shows.
             let filter = filter.response.labelled_by(styles.id);
+            refocus_after_escape(ui, &filter, "textstyle_list_filter", filter_was_open);
             // The dialog opens on the chosen style, so a keyboard user starts there rather than in
             // the document behind it; the filter takes the focus when it hides every style.
             if st.take_focus {
@@ -575,6 +599,7 @@ fn font_group(ui: &mut egui::Ui, st: &mut State, v: &mut TextStyle, fonts: &[Fon
             None if is_builtin(&v.font) => BUILTIN_FONT.to_string(),
             None => crate::tf!("{font} (not installed)", font = v.font),
         };
+        let font_was_open = list_open(ui, "textstyle_font_name");
         let font_name = egui::ComboBox::from_id_salt("textstyle_font_name")
             .selected_text(shown)
             .width(220.0)
@@ -607,18 +632,21 @@ fn font_group(ui: &mut egui::Ui, st: &mut State, v: &mut TextStyle, fonts: &[Fon
                     }
                 });
             });
-        font_name.response.labelled_by(font_label.id);
+        let font_name = font_name.response.labelled_by(font_label.id);
+        refocus_after_escape(ui, &font_name, "textstyle_font_name", font_was_open);
         ui.end_row();
         let style_label = ui.label(crate::tl!("Font Style"));
         ui.label_inputs_by(style_label.id, |ui| match &face {
             Some(f) => {
-                egui::ComboBox::from_id_salt("textstyle_font_style").selected_text(&f.style).width(220.0).show_ui(ui, |ui| {
+                let style_was_open = list_open(ui, "textstyle_font_style");
+                let style_box = egui::ComboBox::from_id_salt("textstyle_font_style").selected_text(&f.style).width(220.0).show_ui(ui, |ui| {
                     for e in fonts.iter().filter(|e| e.family == f.family) {
                         if ui.selectable_label(e.style == f.style, &e.style).clicked() {
                             v.font = e.file.clone();
                         }
                     }
                 });
+                refocus_after_escape(ui, &style_box.response, "textstyle_font_style", style_was_open);
             }
             None => {
                 ui.add_enabled_ui(false, |ui| {

@@ -611,6 +611,7 @@ fn escape_cancels_the_innermost_thing_before_it_closes_the_dialog() {
     press(&mut h, Key::Escape);
     assert!(h.query_all(by().label("CADCraft Stroke").role(Role::Button)).next().is_none(), "Escape closes the font list");
     assert_eq!(h.state().ui.dialog.as_deref(), Some("textstyle"), "and the dialog stays open");
+    assert_eq!(focus_name(&h).as_deref(), Some("Font Name"), "the focus returns to the font box");
     // The New page: Escape goes back to the styles, as its Cancel button does.
     tab_to(&mut h, "New...");
     press(&mut h, Key::Enter);
@@ -658,6 +659,19 @@ fn escape_closes_the_dialog_and_gives_the_focus_back() {
     h.run_steps(2);
     press(&mut h, Key::Enter);
     assert_eq!(h.state().session.running.as_ref().map(|c| c.id.as_str()), Some("circle"), "keys reach the command line again");
+}
+
+#[test]
+fn a_second_escape_after_a_closed_font_list_closes_the_dialog() {
+    let mut h = dialog(|_| {});
+    tab_to(&mut h, "Font Name");
+    press(&mut h, Key::Enter);
+    h.get(by().label("CADCraft Stroke").role(Role::Button));
+    press(&mut h, Key::Escape);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("textstyle"), "the first Escape closes only the list");
+    // No Tab and no pointer in between: the focus is where the dialog's Escape finds it.
+    press(&mut h, Key::Escape);
+    assert_eq!(h.state().ui.dialog, None, "the second Escape closes the dialog");
 }
 
 #[test]
