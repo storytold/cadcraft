@@ -123,23 +123,36 @@ fn mtext_bg_tris(d: &Drawing, t: &cadcraft_doc::MText, l: &cadcraft_fonts::MText
     // or the next one when that is closer.
     let mut starts: Vec<(f64, usize)> = boxes.iter().map(|c| c.min.x).zip(0..).collect();
     starts.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for q in u.strokes.iter().flatten().filter(|q| q.is_finite()) {
-        let k = starts.partition_point(|(x, _)| *x <= q.x);
-        let next = starts.get(k).map(|&(x, i)| (x - q.x, i));
-        let prev = k.checked_sub(1).and_then(|k| starts.get(k)).map(|&(_, i)| (boxes.get(i).map_or(0.0, |c| q.x - c.max.x), i));
-        let nearest = match (prev, next) {
-            (Some((past, i)), Some((short, j))) => {
-                if short < past {
-                    j
-                } else {
-                    i
+    for stroke in &u.strokes {
+        // The column of the stroke's point before this one. A stroke that goes on into another
+        // column (text too wide for its own) crosses the gutter: the column it comes from grows
+        // to its far end too, so the whole of it is behind that column's quad.
+        let mut from: Option<usize> = None;
+        for q in stroke {
+            if !q.is_finite() {
+                from = None;
+                continue;
+            }
+            let k = starts.partition_point(|(x, _)| *x <= q.x);
+            let next = starts.get(k).map(|&(x, i)| (x - q.x, i));
+            let prev = k.checked_sub(1).and_then(|k| starts.get(k)).map(|&(_, i)| (boxes.get(i).map_or(0.0, |c| q.x - c.max.x), i));
+            let nearest = match (prev, next) {
+                (Some((past, i)), Some((short, j))) => {
+                    if short < past {
+                        j
+                    } else {
+                        i
+                    }
+                }
+                (Some((_, i)), None) | (None, Some((_, i))) => i,
+                (None, None) => break,
+            };
+            for column in [Some(nearest), from.filter(|i| *i != nearest)].into_iter().flatten() {
+                if let Some(c) = boxes.get_mut(column) {
+                    c.add(*q);
                 }
             }
-            (Some((_, i)), None) | (None, Some((_, i))) => i,
-            (None, None) => continue,
-        };
-        if let Some(c) = boxes.get_mut(nearest) {
-            c.add(*q);
+            from = Some(nearest);
         }
     }
     let gap = (scale - 1.0).clamp(0.0, 4.0) * t.height.max(0.0);

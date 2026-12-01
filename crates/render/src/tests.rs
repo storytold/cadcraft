@@ -2218,6 +2218,31 @@ fn mtext_background_mask_leaves_the_gutter_between_columns_bare() {
     }
 }
 
+/// Text too wide for its column is drawn across the gutter: a stroke that starts in one column
+/// and ends in the next is behind the mask along its whole length, not only at its two ends.
+#[test]
+fn mtext_background_mask_holds_a_stroke_that_runs_across_the_gutter() {
+    let columns = cadcraft_doc::MTextColumns { count: 2, gutter: 4.0, height: 6.0, ..Default::default() };
+    for rotation in [0.0, 0.6] {
+        // One underscore forty times its width: a single stroke far longer than the column.
+        let t = masked_mtext("{\\W40;_}", 10.0, rotation, Some(columns.clone()));
+        let mut d = Drawing::new_metric();
+        d.add(&Space::Model, Common::default(), EntityKind::MText(t.clone())).unwrap();
+        let tris = mask_tris(&build(&d, &Space::Model, &Options::default()));
+        let l = layout_mtext_entity(&d, &t);
+        let segments: Vec<[cadcraft_geom::Vec2; 2]> = l.strokes.iter().flat_map(|s| s.windows(2).map(|w| [w[0], w[1]])).collect();
+        // Columns 0..10 and 14..24 from the insertion point, before the rotation.
+        let across = |p: cadcraft_geom::Vec2| (p - t.insert.xy()).rotate(-rotation).x;
+        assert!(segments.iter().any(|[a, b]| across(*a) < 10.0 && across(*b) > 14.0), "{rotation}: a stroke crosses the gutter: {segments:?}");
+        for [a, b] in segments {
+            for i in 0..=16 {
+                let p = a + (b - a) * (f64::from(i) / 16.0);
+                assert!(masked(&tris, p), "{rotation}: {p:?} of the stroke {a:?} to {b:?} is not behind the mask");
+            }
+        }
+    }
+}
+
 #[test]
 fn mtext_background_mask_quads_of_columns_turn_with_the_text() {
     let columns = cadcraft_doc::MTextColumns { count: 2, gutter: 4.0, height: 6.0, ..Default::default() };
