@@ -54,9 +54,8 @@ struct State {
     /// The pass that last drew the dialog: a gap means it was closed or replaced and has just
     /// opened again.
     last_pass: Option<u64>,
-    /// The dialog's window layer and area, to tell whether the focus or a click is in it.
+    /// The dialog's window layer, to tell whether the focus or a click is in it.
     layer: Option<egui::LayerId>,
-    rect: Option<egui::Rect>,
     /// Whether the keys are the dialog's: the focus is in it, or was and nothing has taken it.
     /// egui drops the focus when an Escape arrives, before this code runs, when a control goes
     /// away and on a click on blank space; a list or menu holds it for a while. So only the focus
@@ -69,6 +68,8 @@ struct State {
     /// The control of the dialog that last had the focus, to give it back when a list or menu
     /// opened from the dialog closes.
     last_focus: Option<egui::Id>,
+    /// The rename field takes the focus when it first shows.
+    rename_focus: bool,
 }
 
 /// The page the dialog shows.
@@ -98,14 +99,16 @@ fn track_keys(ctx: &egui::Context, st: &mut State, popup_open: bool) {
     let focus_layer = ctx.memory(|memory| memory.focused()).and_then(|id| ctx.read_response(id)).map(|widget| widget.layer_id);
     match focus_layer {
         Some(layer) if Some(layer) == st.layer => st.has_keys = true,
-        // A list or menu, from the dialog or from anywhere else: nothing changes.
-        Some(layer) if layer.order == egui::Order::Foreground => {}
-        // The drawing, the command line or another window.
+        // A list or menu: opened from the dialog or from anywhere else, so nothing changes.
+        Some(layer) if layer.order == egui::Order::Foreground && popup_open => {}
+        // The drawing, the command line, another window, or an editor over the drawing.
         Some(_) => st.has_keys = false,
         None => {}
     }
     if let Some(at) = ctx.input(|i| if i.pointer.any_pressed() { i.pointer.interact_pos() } else { None }) {
-        if st.rect.is_some_and(|rect| rect.contains(at)) {
+        // The topmost window under the pointer, so a click on another window that overlaps the
+        // dialog does not count.
+        if st.layer.is_some() && ctx.layer_id_at(at) == st.layer {
             st.has_keys = true;
         } else if !popup_open {
             st.has_keys = false;
@@ -222,7 +225,6 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
             focus_before: st.focus_before,
             last_pass: st.last_pass,
             layer: st.layer,
-            rect: st.rect,
             has_keys: st.has_keys,
             popup_was: st.popup_was,
             last_focus: st.last_focus,
@@ -256,7 +258,6 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
         });
     if let Some(window) = &shown {
         st.layer = Some(window.response.layer_id);
-        st.rect = Some(window.response.rect);
     }
     if !keep {
         request(d, &mut st, After::Close, &mut actions, open);
@@ -446,8 +447,12 @@ fn main_page(
             let filter = egui::ComboBox::from_id_salt("textstyle_list_filter")
                 .selected_text(if st.in_use_only { crate::tl!("Styles in use") } else { crate::tl!("All styles") })
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut st.in_use_only, false, crate::tl!("All styles"));
-                    ui.selectable_value(&mut st.in_use_only, true, crate::tl!("Styles in use"));
+                    // A choice made with Enter or Space closes the list, as a click does.
+                    for (value, label) in [(false, crate::tl!("All styles")), (true, crate::tl!("Styles in use"))] {
+                        if ui.selectable_value(&mut st.in_use_only, value, label).clicked() {
+                            ui.close();
+                        }
+                    }
                 });
             // Named by the heading over it: its own text is the answer it shows.
             let filter = filter.response.labelled_by(styles.id);
@@ -479,6 +484,11 @@ fn main_page(
             }
             if ui.add(egui::Button::new(crate::tl!("New...")).min_size(w)).clicked() {
                 pending = Some(After::New);
+            }
+            // The list's context menu has Rename for the pointer; this is the way by the keyboard.
+            if ui.add_enabled(!st.selected.eq_ignore_ascii_case("Standard"), egui::Button::new(crate::tl!("Rename")).min_size(w)).clicked() {
+                st.renaming = Some((st.selected.clone(), st.selected.clone()));
+                st.rename_focus = true;
             }
             if ui.add_enabled(deletable(&st.selected, current, used), egui::Button::new(crate::tl!("Delete")).min_size(w)).clicked() {
                 actions.push(("style.delete", json!({ "name": st.selected })));
@@ -552,6 +562,7 @@ fn style_list(
                         }
                         if ui.add_enabled(!s.name.eq_ignore_ascii_case("Standard"), egui::Button::new(crate::tl!("Rename"))).clicked() {
                             st.renaming = Some((s.name.clone(), s.name.clone()));
+                            st.rename_focus = true;
                             ui.close();
                         }
                         if ui.add_enabled(deletable(&s.name, current, used), egui::Button::new(crate::tl!("Delete"))).clicked() {
@@ -568,6 +579,10 @@ fn style_list(
         let mut done = false;
         ui.horizontal(|ui| {
             let r = ui.add(egui::TextEdit::singleline(to).desired_width(120.0)).accessible_name(crate::tl!("Name"));
+            if st.rename_focus {
+                r.request_focus();
+                st.rename_focus = false;
+            }
             let name = to.trim().to_string();
             // Only a name the rename takes: a refused one would leave the selection on no style
             // (and drop the edits waiting for Apply).
@@ -589,6 +604,7 @@ fn style_list(
         });
         if done {
             st.renaming = None;
+            st.take_focus = true;
         }
     }
     // Where the dialog puts the focus: the chosen style, or the first one shown when the filter
@@ -657,6 +673,7 @@ fn font_group(ui: &mut egui::Ui, st: &mut State, v: &mut TextStyle, fonts: &[Fon
                     for e in fonts.iter().filter(|e| e.family == f.family) {
                         if ui.selectable_label(e.style == f.style, &e.style).clicked() {
                             v.font = e.file.clone();
+                            ui.close();
                         }
                     }
                 });

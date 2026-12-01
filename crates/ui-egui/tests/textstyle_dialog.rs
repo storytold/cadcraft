@@ -63,6 +63,13 @@ fn click(h: &mut Harness<'static, CadApp>, label: &str) {
     h.run_steps(3);
 }
 
+/// Clicks the entry `label` of the context menu that is open. The dialog has a button of the same
+/// name (Rename), and the menu's entry comes after it.
+fn click_menu_item(h: &mut Harness<'static, CadApp>, label: &str) {
+    h.get_all(by().label(label).role(Role::Button)).last().expect("the menu has the entry").click();
+    h.run_steps(3);
+}
+
 /// Ticks or clears the checkbox `label`.
 fn check(h: &mut Harness<'static, CadApp>, label: &str) {
     h.get(by().label(label).role(Role::CheckBox)).click();
@@ -236,7 +243,7 @@ fn a_rename_keeps_the_edits_waiting_for_apply() {
     check(&mut h, "Backwards");
     h.get(by().label("Spare").role(Role::Button)).click_secondary();
     h.run_steps(3);
-    click(&mut h, "Rename");
+    click_menu_item(&mut h, "Rename");
     type_into(&mut h, "Spare", "Extra");
     // The edit stays with the style under its new name; undone, nothing waits for Apply.
     assert!(enabled(&h, "Apply"));
@@ -269,13 +276,13 @@ fn set_current_rename_and_delete() {
     click(&mut h, "Spare");
     h.get(by().label("Spare").role(Role::Button)).click_secondary();
     h.run_steps(3);
-    click(&mut h, "Rename");
+    click_menu_item(&mut h, "Rename");
     type_into(&mut h, "Spare", "Extra");
     assert!(h.state().session.doc().unwrap().text_style("Extra").is_some());
     // A name in use isn't offered: Extra keeps its name and stays chosen.
     h.get(by().label("Extra").role(Role::Button)).click_secondary();
     h.run_steps(3);
-    click(&mut h, "Rename");
+    click_menu_item(&mut h, "Rename");
     type_into(&mut h, "Extra", "Used");
     assert!(!enabled(&h, "OK"));
     assert!(h.state().session.doc().unwrap().text_style("Extra").is_some());
@@ -620,17 +627,17 @@ fn escape_cancels_the_innermost_thing_before_it_closes_the_dialog() {
     press(&mut h, Key::Escape);
     assert_eq!(h.state().ui.dialog.as_deref(), Some("textstyle"), "Escape leaves only the New page");
     assert_eq!(focus_name(&h).as_deref(), Some("Standard"), "the styles page takes the focus again");
-    // A rename (started from the context menu): Escape drops it and keeps the name.
-    h.get(by().label("Spare").role(Role::Button)).click_secondary();
-    h.run_steps(3);
-    click(&mut h, "Rename");
-    h.get(by().label("Name").role(Role::TextInput)).focus();
-    h.run_steps(2);
+    // A rename, by the keyboard: Escape drops it and keeps the name.
+    tab_to(&mut h, "Spare");
+    press(&mut h, Key::Enter);
+    tab_to(&mut h, "Rename");
+    press(&mut h, Key::Enter);
+    assert_eq!(focus_name(&h).as_deref(), Some("Name"), "the rename field takes the focus");
     press(&mut h, Key::Escape);
     assert_eq!(h.state().ui.dialog.as_deref(), Some("textstyle"), "Escape leaves only the rename");
     assert!(h.query_all(by().label("Name").role(Role::TextInput)).next().is_none(), "the rename field is gone");
     assert!(h.state().session.doc().unwrap().text_style("Spare").is_some(), "the name is kept");
-    assert_eq!(focus_name(&h).as_deref(), Some("Standard"), "the focus returns to the styles");
+    assert_eq!(focus_name(&h).as_deref(), Some("Spare"), "the focus returns to the styles");
     // With nothing left to cancel, Escape closes the dialog.
     press(&mut h, Key::Escape);
     assert_eq!(h.state().ui.dialog, None);
@@ -676,6 +683,108 @@ fn a_second_escape_after_a_closed_font_list_closes_the_dialog() {
 }
 
 #[test]
+fn rename_is_reachable_by_the_keyboard_and_returns_the_focus() {
+    let mut h = dialog(|app| {
+        app.run("style", json!({ "name": "Spare", "current": false })).unwrap();
+    });
+    tab_to(&mut h, "Spare");
+    press(&mut h, Key::Enter);
+    tab_to(&mut h, "Rename");
+    press(&mut h, Key::Enter);
+    assert_eq!(focus_name(&h).as_deref(), Some("Name"), "the rename field takes the focus");
+    retype(&mut h, "Renamed");
+    assert!(h.state().session.doc().unwrap().text_style("Renamed").is_some(), "the style has its new name");
+    assert!(h.state().session.doc().unwrap().text_style("Spare").is_none(), "and not the old one");
+    assert_eq!(focus_name(&h).as_deref(), Some("Renamed"), "the focus is back on the styles, on the renamed one");
+}
+
+#[test]
+fn a_choice_by_the_keyboard_closes_the_style_filter_list_and_keeps_the_focus() {
+    let mut h = dialog(|_| {});
+    tab_to(&mut h, "Styles");
+    press(&mut h, Key::Enter);
+    tab_to(&mut h, "Styles in use");
+    press(&mut h, Key::Enter);
+    assert!(h.query_all(by().label("Styles in use").role(Role::Button)).next().is_none(), "the list closed");
+    assert_eq!(focus_name(&h).as_deref(), Some("Styles"), "the focus is on the filter box");
+    assert_eq!(h.get(by().role(Role::ComboBox).label("Styles")).accesskit_node().value().as_deref(), Some("Styles in use"));
+    // And the dialog still has the keys: the next Escape closes it.
+    press(&mut h, Key::Escape);
+    assert_eq!(h.state().ui.dialog, None);
+}
+
+#[test]
+fn escape_in_an_editor_over_the_drawing_is_not_the_dialogs() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.ui.dialog = Some("textstyle".into());
+    let mut h = Harness::builder().with_size(vec2(1000.0, 560.0)).build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(&ui.ctx().clone());
+            dialogs::show(app, ui.ctx());
+            // An editor drawn over the drawing, as the in-place text editor is.
+            egui::Area::new(egui::Id::unique("editor over the drawing")).order(egui::Order::Foreground).fixed_pos(egui::pos2(500.0, 450.0)).show(
+                ui.ctx(),
+                |ui| {
+                    let caption = ui.label("Editor field");
+                    let mut text = String::new();
+                    ui.add(egui::TextEdit::singleline(&mut text)).labelled_by(caption.id);
+                },
+            );
+        },
+        app,
+    );
+    h.run_steps(4);
+    // The focus moves to the editor with no list or menu open (set up through the accessibility
+    // tree, as a screen reader would).
+    h.get(by().label("Editor field").role(Role::TextInput)).focus();
+    h.run_steps(3);
+    assert_eq!(focus_name(&h).as_deref(), Some("Editor field"));
+    press(&mut h, Key::Escape);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("textstyle"), "the Escape was the editor's, not the dialog's");
+}
+
+#[test]
+fn a_click_on_a_window_over_the_dialog_takes_the_keys_from_it() {
+    let at = std::rc::Rc::new(std::cell::Cell::new(None::<egui::Pos2>));
+    let seen = at.clone();
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.ui.dialog = Some("textstyle".into());
+    let mut h = Harness::builder().with_size(vec2(1000.0, 560.0)).build_ui_state(
+        move |ui, app: &mut CadApp| {
+            app.logic(&ui.ctx().clone());
+            dialogs::show(app, ui.ctx());
+            if let Some(pos) = seen.get() {
+                egui::Window::new("Other window").fixed_pos(pos).show(ui.ctx(), |ui| {
+                    ui.label("Nothing to focus here");
+                });
+            }
+        },
+        app,
+    );
+    h.run_steps(4);
+    // The other window opens over the middle of the dialog, so a click on it is inside the dialog's area.
+    let area = h.get(by().label("Text Style").role(Role::Window)).rect();
+    at.set(Some(area.center() - vec2(60.0, 40.0)));
+    h.run_steps(4);
+    let other = h.get(by().label("Other window").role(Role::Window)).rect();
+    let click = other.left_top() + vec2(40.0, 8.0);
+    assert!(area.contains(click), "the click lands inside the dialog's area: {click:?} in {area:?}");
+    h.input_mut().events.push(egui::Event::PointerMoved(click));
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos: click,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    h.run_steps(3);
+    press(&mut h, Key::Escape);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("textstyle"), "the click was on the other window: its Escape is not the dialog's");
+}
+
+#[test]
 fn escape_after_a_closed_context_menu_closes_the_dialog() {
     let mut h = dialog(|app| {
         app.run("style", json!({ "name": "Spare", "current": false })).unwrap();
@@ -683,9 +792,9 @@ fn escape_after_a_closed_context_menu_closes_the_dialog() {
     // The context menu is the pointer's way to Set Current, Rename and Delete.
     h.get(by().label("Spare").role(Role::Button)).click_secondary();
     h.run_steps(3);
-    h.get(by().label("Rename").role(Role::Button));
+    assert_eq!(h.query_all(by().label("Rename").role(Role::Button)).count(), 2, "the menu's entry and the dialog's own button");
     press(&mut h, Key::Escape);
-    assert!(h.query_all(by().label("Rename").role(Role::Button)).next().is_none(), "Escape closes the menu");
+    assert_eq!(h.query_all(by().label("Rename").role(Role::Button)).count(), 1, "Escape closes the menu: only the dialog's own button is left");
     assert_eq!(h.state().ui.dialog.as_deref(), Some("textstyle"), "and leaves the dialog open");
     // The focus is nowhere now, and the next Escape still reaches the dialog.
     press(&mut h, Key::Escape);
