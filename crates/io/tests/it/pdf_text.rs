@@ -11,14 +11,13 @@ use cadcraft_geom::{Vec2, Vec3};
 use cadcraft_io::plot;
 use serde_json::json;
 
-#[path = "support/pdf_read.rs"]
-mod pdf_read;
+use crate::pdf_read;
 
 use pdf_read::Doc;
 
 // The synthetic TrueType file: the fonts layer's test-only helper, inlined rather than published
 // or depended on.
-#[path = "../../fonts/tests/support/sfnt.rs"]
+#[path = "../../../fonts/tests/support/sfnt.rs"]
 mod sfnt;
 
 // ---------- a minimal TrueType font: .notdef, "A" (triangle), "B" (square) ----------

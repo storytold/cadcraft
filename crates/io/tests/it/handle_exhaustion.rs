@@ -1,7 +1,6 @@
 //! A hostile or damaged file can name a handle at the top of the range: an object's own handle,
 //! or its `$HANDSEED`. A file's handles keep their identity, so a new object must take a free
 //! handle instead of replacing the file's own object (#913).
-#![cfg(not(target_arch = "wasm32"))]
 
 use cadcraft_doc::{Common, DimKind, Dimension, Drawing, Entity, EntityKind, Handle, Line, RawTag, Space, Unknown};
 use cadcraft_geom::Vec3;
