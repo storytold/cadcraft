@@ -947,6 +947,19 @@ fn shown_part(s: &str) -> String {
     }
 }
 
+/// The precision labels of several selected dimensions when every one of them shows its
+/// measurement in the same unit format — DIMLUNIT, or DIMAUNIT for an angular dimension — as
+/// samples in that format (#3691); `None` when their units differ, so callers keep plain numbers.
+pub(crate) fn selected_precision_labels(d: &cadcraft_doc::Drawing, dims: &[&cadcraft_doc::Dimension]) -> Option<Vec<String>> {
+    let mut units = dims.iter().map(|dm| {
+        let st = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
+        let angular = matches!(dm.kind, cadcraft_doc::DimKind::Angular | cadcraft_doc::DimKind::Angular3P);
+        (if angular { st.angular_unit } else { st.linear_unit }, angular)
+    });
+    let (unit, angular) = units.next()?;
+    units.all(|u| u == (unit, angular)).then(|| cadcraft_engine::properties::precision_labels(i64::from(unit), angular))
+}
+
 /// Properties palette: the selection's common properties, or the current defaults when nothing is selected; formats lengths per drawing units and dispatches setter commands.
 pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
@@ -1470,9 +1483,14 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
                 }
             });
         }
-        let precision = shared("dim.precision", &|_, st| st.decimals.to_string());
+        // The precisions as samples in the selected dimensions' unit format (#3691).
+        let labels = selected_precision_labels(d, &dims).unwrap_or_else(|| (0..=8u8).map(|n| n.to_string()).collect());
+        let precision = shared("dim.precision", &|_, st| {
+            let n = usize::from(st.decimals);
+            labels.get(n).cloned().unwrap_or_else(|| n.to_string())
+        });
         prop_row(ui, "Precision", |ui| {
-            if let Some(n) = pick_menu(ui, &precision, (0..=8).map(|n: u8| n.to_string())).and_then(|n| n.parse::<u8>().ok()) {
+            if let Some(n) = pick_menu(ui, &precision, labels.iter().cloned()).and_then(|l| labels.iter().position(|x| *x == l)) {
                 set = Some(json!({ "handles": ids, "precision": n }));
             }
         });
