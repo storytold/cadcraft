@@ -789,7 +789,8 @@ fn capture_refuses_a_polyline_with_a_segment_lost_to_rounding() {
 fn applying_a_just_saved_pattern_uses_its_new_spacing() {
     let (mut app, boundary) = app_with_rect();
     let name = "SAVED_OVER_EMBEDDED_TEST";
-    app.run("hatch", json!({"handles":[boundary.hex()], "pattern":name, "patternText":format!("*{name}, old\n0,0,0,0,3\n")})).unwrap();
+    let old = app.run("hatch", json!({"handles":[boundary.hex()], "pattern":name, "patternText":format!("*{name}, old\n0,0,0,0,3\n")})).unwrap();
+    let old = Handle::parse_hex(old["handle"].as_str().unwrap()).unwrap();
     open_create(&mut app, false);
     let st = app.hatch_dlg.as_mut().unwrap();
     st.handles.push(boundary);
@@ -798,13 +799,15 @@ fn applying_a_just_saved_pattern_uses_its_new_spacing() {
     assert!(app.hatch_dlg.as_ref().unwrap().custom.is_none());
     assert!(ok(&mut app));
     let drawing = app.session.doc().unwrap();
-    let spacings: Vec<_> = drawing
+    let hatches: Vec<_> = drawing
         .model
         .iter()
         .filter_map(|e| match &e.kind {
-            EntityKind::Hatch(h) if h.pattern == name => Some(h.pattern_lines[0].delta.1),
+            EntityKind::Hatch(h) if h.pattern == name => Some((e.handle, h.pattern_lines[0].delta.1)),
             _ => None,
         })
         .collect();
-    assert_eq!(spacings, [3., 7.]);
+    assert_eq!(hatches.len(), 2);
+    assert!(hatches.contains(&(old, 3.)));
+    assert!(hatches.iter().any(|(handle, spacing)| *handle != old && *spacing == 7.));
 }
