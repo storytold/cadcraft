@@ -87,32 +87,45 @@ pub(crate) fn edge_segments_over(s: &Session, edges: Edges, exclude: Handle, ove
 /// object inside one; a circle or an arc under a non-uniform scale is then the ellipse it is
 /// drawn as.
 fn push_edge(out: &mut Vec<Segment>, kind: &EntityKind, implied: bool, place: Option<&Mat3>) {
-    let run_on = if implied { implied_edge(kind) } else { None };
-    let prims = match run_on {
-        Some(segs) if place.is_none() => {
-            out.extend(segs);
-            return;
-        }
-        Some(segs) => segs.into_iter().map(Prim::Seg).collect(),
-        None => kind.prims(),
+    let prims = match implied.then(|| implied_edge(kind, place)).flatten() {
+        Some(prims) => prims,
+        None => kind.prims().iter().map(|p| placed(p, place)).collect(),
     };
-    for p in prims {
-        match place {
-            Some(m) => out.extend(prim_to_segments(&crate::snap::xform_prim(&p, m))),
-            None => out.extend(prim_to_segments(&p)),
-        }
+    for p in &prims {
+        out.extend(prim_to_segments(p));
     }
 }
 
-/// `k` as an implied edge (EDGEMODE 1), for lines, arcs and open polylines.
-fn implied_edge(k: &EntityKind) -> Option<Vec<Segment>> {
+/// `p` where the block reference with transform `place` draws it (`None`: as it is).
+fn placed(p: &Prim, place: Option<&Mat3>) -> Prim {
+    match place {
+        Some(m) => crate::snap::xform_prim(p, m),
+        None => p.clone(),
+    }
+}
+
+/// `k` as an implied edge (EDGEMODE 1), for lines, arcs and open polylines. `place`: the transform
+/// of the block reference that draws `k`, for an object inside one. A line is placed first and
+/// run on after, so it runs on as far in drawing units as outside a block whatever the scale of
+/// the references above it; an arc is made whole and then placed.
+fn implied_edge(k: &EntityKind, place: Option<&Mat3>) -> Option<Vec<Prim>> {
     const FAR: f64 = 1e8;
-    let whole = |a: &Arc| Segment::Arc { arc: Arc { start: 0.0, end: TAU - 1e-12, ..*a }, ccw: true };
+    let whole = |a: &Arc| placed(&Prim::Seg(Segment::Arc { arc: Arc { start: 0.0, end: TAU - 1e-12, ..*a }, ccw: true }), place);
     // Run a segment on past its start and/or its end.
     let run_on = |sg: Segment, back: bool, fwd: bool| match sg {
         Segment::Line(l) => {
-            let d = (l.b - l.a).normalized();
-            Segment::Line(Line::new(if back { l.a - d * FAR } else { l.a }, if fwd { l.b + d * FAR } else { l.b }))
+            let along = (l.b - l.a).normalized();
+            let (a, b, d) = match place {
+                // The direction comes from the unit vector, so a line drawn very short by a
+                // small scale still has one.
+                Some(m) => {
+                    let v = m.apply_vec(along);
+                    let len = v.len();
+                    (m.apply(l.a), m.apply(l.b), if len > 0.0 && len.is_finite() { v / len } else { Vec2::ZERO })
+                }
+                None => (l.a, l.b, along),
+            };
+            Prim::Seg(Segment::Line(Line::new(if back { a - d * FAR } else { a }, if fwd { b + d * FAR } else { b })))
         }
         Segment::Arc { arc, .. } => whole(&arc),
     };
@@ -120,14 +133,14 @@ fn implied_edge(k: &EntityKind) -> Option<Vec<Segment>> {
         EntityKind::Line(l) => Some(vec![run_on(Segment::Line(Line::new(l.a.xy(), l.b.xy())), true, true)]),
         EntityKind::Arc(a) => Some(vec![whole(&Arc::new(a.center.xy(), a.radius, a.start, a.end))]),
         EntityKind::LwPolyline(p) if !p.closed => {
-            let mut segs = Polyline { vertices: p.vertices.clone(), closed: false }.segments();
+            let segs = Polyline { vertices: p.vertices.clone(), closed: false }.segments();
             let last = segs.len().checked_sub(1)?;
-            for (i, sg) in segs.iter_mut().enumerate() {
-                if i == 0 || i == last {
-                    *sg = run_on(*sg, i == 0, i == last);
-                }
-            }
-            Some(segs)
+            Some(
+                segs.iter()
+                    .enumerate()
+                    .map(|(i, sg)| if i == 0 || i == last { run_on(*sg, i == 0, i == last) } else { placed(&Prim::Seg(*sg), place) })
+                    .collect(),
+            )
         }
         _ => None,
     }

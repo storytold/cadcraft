@@ -304,3 +304,95 @@ fn the_rollover_highlight_shows_the_cut_at_a_reference() {
     let (near, far) = (outline.iter().copied().min_by(by_x).unwrap(), outline.iter().copied().max_by(by_x).unwrap());
     assert!(near.near(Vec2::new(70.0, 0.0), 1e-6) && far.near(Vec2::new(100.0, 0.0), 1e-6), "{near:?} to {far:?}");
 }
+
+/// Asserts that line `h` runs from `a` to `b`, within `tol`: for cuts far from the edge that makes
+/// them, where the last digits of the crossing are not exact.
+fn assert_ends_within(s: &Session, h: Handle, a: [f64; 2], b: [f64; 2], tol: f64) {
+    let (p, q) = ends(s, h);
+    assert!(p.near(Vec2::new(a[0], a[1]), tol) && q.near(Vec2::new(b[0], b[1]), tol), "{p:?} to {q:?}, expected {a:?} to {b:?}");
+}
+
+/// With edges that run on, a line in a reference a thousand times smaller than its block still
+/// runs on as far as the same line outside a block: it cuts, and is a boundary for, an object
+/// half a million units away. Also through two references that make it that small together.
+#[test]
+fn a_run_on_edge_in_a_small_reference_reaches_as_far_as_outside_a_block() {
+    for nested in [false, true] {
+        let mut s = Session::new();
+        let part = line(&mut s, [10.0, 4.0], [10.0, 12.0]);
+        block(&mut s, "B", &[part]);
+        // Drawn at x = 0.01 either way, from y = 0.004 to 0.012.
+        let r = if nested {
+            let inner = reference(&mut s, "B", [0.0, 0.0], [0.01, 0.01], 0.0);
+            block(&mut s, "OUTER", &[inner]);
+            reference(&mut s, "OUTER", [0.0, 0.0], [0.1, 0.1], 0.0)
+        } else {
+            reference(&mut s, "B", [0.0, 0.0], [0.001, 0.001], 0.0)
+        };
+        let l = line(&mut s, [-1.0, -5e5], [1.0, -5e5]);
+        s.execute("trim", &json!({ "handle": l.hex(), "pick": [0.9, -5e5], "edges": [r.hex()], "edgeMode": "extend" })).unwrap();
+        assert_ends_within(&s, l, [-1.0, -5e5], [0.01, -5e5], 1e-6);
+        let short = line(&mut s, [-1.0, -6e5], [-0.5, -6e5]);
+        s.execute("extend", &json!({ "handle": short.hex(), "pick": [-0.6, -6e5], "edges": [r.hex()], "edgeMode": "extend" })).unwrap();
+        assert_ends_within(&s, short, [-1.0, -6e5], [0.01, -6e5], 1e-6);
+    }
+}
+
+/// The run-on of a line in a small reference follows the line as the reference draws it: turned,
+/// mirrored and scaled differently along X and Y, where its direction is not the block's.
+#[test]
+fn a_run_on_edge_in_a_small_uneven_reference_runs_along_the_drawn_line() {
+    // x = 10 for y in 4..12. Scaled by (0.001, -0.002) and turned a quarter turn: y = 0.01 for
+    // x in 0.008..0.024.
+    let mut s = Session::new();
+    let part = line(&mut s, [10.0, 4.0], [10.0, 12.0]);
+    block(&mut s, "B", &[part]);
+    let r = reference(&mut s, "B", [0.0, 0.0], [0.001, -0.002], 90.0);
+    let l = line(&mut s, [5e5, -1.0], [5e5, 1.0]);
+    s.execute("trim", &json!({ "handle": l.hex(), "pick": [5e5, 0.9], "edges": [r.hex()], "edgeMode": "extend" })).unwrap();
+    assert_ends_within(&s, l, [5e5, -1.0], [5e5, 0.01], 1e-6);
+    // A slanted line, twice as tall as wide once drawn: it passes y = 1e6 at x = 5e5.
+    let mut s = Session::new();
+    let part = line(&mut s, [0.0, 0.0], [10.0, 10.0]);
+    block(&mut s, "S", &[part]);
+    let r = reference(&mut s, "S", [0.0, 0.0], [0.001, 0.002], 0.0);
+    let l = line(&mut s, [5e5 - 1.0, 1e6], [5e5 + 1.0, 1e6]);
+    s.execute("trim", &json!({ "handle": l.hex(), "pick": [5e5 + 0.9, 1e6], "edges": [r.hex()], "edgeMode": "extend" })).unwrap();
+    assert_ends_within(&s, l, [5e5 - 1.0, 1e6], [5e5, 1e6], 1e-3);
+}
+
+/// The end segments of an open polyline in a small reference run on as far as outside a block.
+#[test]
+fn a_run_on_polyline_end_in_a_small_reference_reaches_as_far_as_outside_a_block() {
+    let mut s = Session::new();
+    let part = made(&s.execute("pline", &json!({ "vertices": [[10, 4], [10, 12], [20, 12]] })).unwrap());
+    block(&mut s, "B", &[part]);
+    let r = reference(&mut s, "B", [0.0, 0.0], [0.001, 0.001], 0.0);
+    // The first segment runs on down x = 0.01, the last one along y = 0.012.
+    let below = line(&mut s, [-1.0, -5e5], [1.0, -5e5]);
+    s.execute("trim", &json!({ "handle": below.hex(), "pick": [0.9, -5e5], "edges": [r.hex()], "edgeMode": "extend" })).unwrap();
+    assert_ends_within(&s, below, [-1.0, -5e5], [0.01, -5e5], 1e-6);
+    let beside = line(&mut s, [5e5, -1.0], [5e5, 1.0]);
+    s.execute("trim", &json!({ "handle": beside.hex(), "pick": [5e5, 0.9], "edges": [r.hex()], "edgeMode": "extend" })).unwrap();
+    assert_ends_within(&s, beside, [5e5, -1.0], [5e5, 0.012], 1e-6);
+}
+
+/// In a reference a million times larger than its block a line runs on no farther than the same
+/// line outside a block does: an object neither reaches is cut by neither.
+#[test]
+fn a_run_on_edge_in_a_large_reference_reaches_no_farther_than_outside_a_block() {
+    let mut s = Session::new();
+    let part = line(&mut s, [10.0, 4.0], [10.0, 12.0]);
+    block(&mut s, "B", &[part]);
+    // Drawn at x = 1e7 from y = 4e6 to 1.2e7, as the line beside it outside a block.
+    let r = reference(&mut s, "B", [0.0, 0.0], [1e6, 1e6], 0.0);
+    let plain = line(&mut s, [1e7, 4e6], [1e7, 1.2e7]);
+    let l = line(&mut s, [1e7 - 1e3, -1e10], [1e7 + 1e3, -1e10]);
+    for edge in [plain, r] {
+        assert!(s.execute("trim", &json!({ "handle": l.hex(), "pick": [1e7 + 900.0, -1e10], "edges": [edge.hex()], "edgeMode": "extend" })).is_err());
+    }
+    // Both reach an object within their run-on.
+    let near = line(&mut s, [1e7 - 1e3, -1e7], [1e7 + 1e3, -1e7]);
+    s.execute("trim", &json!({ "handle": near.hex(), "pick": [1e7 + 900.0, -1e7], "edges": [r.hex()], "edgeMode": "extend" })).unwrap();
+    assert_ends_within(&s, near, [1e7 - 1e3, -1e7], [1e7, -1e7], 1e-3);
+}
