@@ -1715,6 +1715,92 @@ live : dialog { ok_button; cancel_button; }
         assert_eq!(shown(&s, "B"), "(2.0 2.0 0.0)");
     }
 
+    /// Only `(getstring T)` takes the rest of a script line. A plain `getstring` ends its answer at
+    /// a space, so the answers after it are not lost.
+    #[test]
+    fn dcl_script_ends_a_plain_getstring_answer_at_a_space() {
+        let mut s = session();
+        let dir = TempDir::new("script-callback-strings");
+        let id = load_source(&mut s, &dir, "probe.dcl", &probe_source(0));
+        let code = format!(
+            r#"(progn (new_dialog "probe" {id})
+                      (action_tile "go" "(setq a (getstring) b (getpoint) c (getstring T)) (setq d (getstring) e (getstring))")
+                      (setq status (start_dialog)))"#
+        );
+        start_interactive(&mut s, &code);
+        tile_event(&mut s, "go", 1).unwrap();
+        s.script("yes 4,5 two words\n").unwrap();
+        assert_eq!(shown(&s, "A"), "\"yes\"", "{:?}", s.log);
+        assert_eq!(shown(&s, "B"), "(4.0 5.0 0.0)", "{:?}", s.log);
+        // In a string answer a parenthesis is ordinary text, so the space still ends the answer.
+        s.script("(red blue)\n").unwrap();
+        assert_eq!(shown(&s, "C"), "\"two words\"");
+        assert_eq!(shown(&s, "D"), "\"(red\"", "{:?}", s.log);
+        assert_eq!(shown(&s, "E"), "\"blue)\"");
+    }
+
+    /// A point modifier hands its point straight to the running command, past the form's guard.
+    /// While a callback asks for a point, none applies.
+    #[test]
+    fn dcl_point_modifiers_cannot_draw_while_a_form_is_open() {
+        let mut s = session();
+        let dir = TempDir::new("callback-modifier");
+        let id = load_source(&mut s, &dir, "probe.dcl", &probe_source(0));
+        let code = format!(
+            r#"(progn (command "line" "0,0")
+                      (new_dialog "probe" {id})
+                      (action_tile "go" "(setq p (getpoint))")
+                      (setq status (start_dialog)))"#
+        );
+        start_interactive(&mut s, &code);
+        tile_event(&mut s, "go", 1).unwrap();
+        for line in ["<0", "5"] {
+            s.cmdline(line).unwrap();
+        }
+        s.script("<90 5\n").ok();
+        assert_eq!(kind_count(&s, is_line), 0, "LINE gets no point behind the form: {:?}", s.log);
+    }
+
+    /// Open a form, with LINE left waiting after `line_inputs`, and press its button, whose
+    /// callback asks for one point and then closes the form.
+    fn pick_behind_a_waiting_line(s: &mut Session, dir: &TempDir, line_inputs: &str) {
+        let id = load_source(s, dir, "probe.dcl", &probe_source(0));
+        let code = format!(
+            r#"(progn (command "line" {line_inputs})
+                      (new_dialog "probe" {id})
+                      (action_tile "go" "(setq p (getpoint)) (done_dialog 1)")
+                      (setq status (start_dialog)))"#
+        );
+        start_interactive(s, &code);
+        tile_event(s, "go", 1).unwrap();
+        assert!(s.lisp_prompt().is_some());
+    }
+
+    /// The window snaps its cursor with the override, so a waiting command's override must not
+    /// reach the callback's pick. It still waits for that command afterwards.
+    #[test]
+    fn dcl_callback_pick_ignores_the_waiting_commands_snap_override() {
+        let mut s = session();
+        let dir = TempDir::new("callback-snap-override");
+        pick_behind_a_waiting_line(&mut s, &dir, r#""0,0" "_end""#);
+        assert_eq!(s.snap_override(), None);
+        s.cmdline("3,4").unwrap();
+        assert!(!s.dialog_active(), "{:?}", s.log);
+        assert_eq!(s.snap_override(), Some(crate::snap::mode::END), "LINE keeps its own override");
+    }
+
+    /// LINE can use a saved polar entry in place of its next point, so the callback's is not saved.
+    #[test]
+    fn dcl_callback_polar_point_is_not_saved_for_the_waiting_command() {
+        let mut s = session();
+        let dir = TempDir::new("callback-polar");
+        pick_behind_a_waiting_line(&mut s, &dir, r#""0,0""#);
+        s.cmdline("@10<0").unwrap();
+        assert!(!s.dialog_active(), "{:?}", s.log);
+        assert_eq!(shown(&s, "P"), "(10.0 0.0 0.0)");
+        assert_eq!(s.last_polar, None);
+    }
+
     /// Cancellation restores the environment of the run's drawing after another drawing is active.
     #[test]
     fn dcl_cancel_keeps_the_run_drawing_environment() {

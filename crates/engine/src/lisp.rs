@@ -737,6 +737,18 @@ impl Session {
         }
     }
 
+    /// A routine waits in `getstring`: whether its answer may contain spaces, as `(getstring T)`
+    /// asks. `None` when it waits for something else, or for nothing.
+    pub(crate) fn lisp_getstring(&self) -> Option<bool> {
+        match self.lisp.run.as_ref()?.waiting.as_ref()? {
+            Need::Get(req) => match req.kind {
+                input::GetKind::String { spaces } => Some(spaces),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// A routine waits for the user's answer to a `get…` function: its prompt.
     pub(crate) fn lisp_prompt(&self) -> Option<Prompt> {
         match self.lisp.run.as_ref()?.waiting.as_ref()? {

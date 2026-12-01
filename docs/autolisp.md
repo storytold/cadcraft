@@ -122,8 +122,10 @@ An omitted `is_default` or `is_cancel` keeps the standard OK or cancel fallback.
 may inherit the explicit false.
 
 A script cannot run while a form waits for a tile: it returns an error that a dialog is waiting
-instead of silently discarding its input. A script still answers a callback's own prompt, and
-scripts run normally after the form closes.
+instead of silently discarding its input. A script still answers a callback's own prompts: a
+space ends each answer, and only `(getstring T)` takes the rest of the line. Scripts run normally
+after the form closes. Point modifiers (`from`, `m2p`, point filters, snap overrides, `<angle`)
+don't apply while a callback asks for input.
 
 A form sizes to its content, up to the main window less a small margin, and scrolls inside when
 the content is bigger. The title bar and frame stay inside the main window, so every control,

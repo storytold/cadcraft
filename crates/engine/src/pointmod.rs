@@ -167,10 +167,11 @@ impl Session {
     }
 
     /// The object snap override for the next pick ([`Frame::Snap`]): `Some(0)` after `NON`,
-    /// `None` when the running object snaps apply. The UI snaps the cursor with it.
+    /// `None` when the running object snaps apply. The UI snaps the cursor with it. While a dialog
+    /// owns the input an override waits with its command: it must not reach a callback's pick.
     pub fn snap_override(&self) -> Option<u32> {
         match self.point_mods.last() {
-            Some(Frame::Snap { mode }) if self.running.is_some() => Some(*mode),
+            Some(Frame::Snap { mode }) if self.running.is_some() && !self.dialog_active() => Some(*mode),
             _ => None,
         }
     }

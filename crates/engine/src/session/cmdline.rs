@@ -96,13 +96,18 @@ impl Session {
     }
 
     /// Input while a dialog owns the command line. A typed line is one answer. In a script a space
-    /// still ends an answer, except at a free-text prompt; what is left of the line comes back.
+    /// still ends an answer, except for `(getstring T)`; what is left of the line comes back.
     /// `answered` says that this script line already gave an answer.
     fn dialog_input<'a>(&mut self, rest: &'a str, script: bool, answered: bool) -> Result<Option<&'a str>> {
         if self.lisp_prompt().is_some() {
-            let free_text = self.current_prompt().is_some_and(|p| p.accept.text && !p.accept.point && !p.accept.number && p.keywords.is_empty());
-            if script && !free_text {
-                let (token, more) = next_token(rest);
+            if script {
+                let (token, more) = match self.lisp_getstring() {
+                    // `(getstring T)` takes the rest of the line.
+                    Some(true) => (rest, None),
+                    // In a string a parenthesis is ordinary text: only a space or a tab ends it.
+                    Some(false) => rest.split_once([' ', '\t']).map_or((rest, None), |(token, more)| (token, Some(more))),
+                    None => next_token(rest),
+                };
                 self.typed(token)?;
                 return Ok(more);
             }
@@ -133,8 +138,10 @@ impl Session {
         if tt.is_empty() {
             return self.input(Input::Enter);
         }
-        // FROM, M2P, point filters, `<a` (before `'`: `'_from` is a modifier).
-        if let Some(r) = self.typed_modifier(&prompt, tt) {
+        // FROM, M2P, point filters, `<a` (before `'`: `'_from` is a modifier). Not while a dialog
+        // owns the input: a modifier hands its point straight to the running command, past the
+        // dialog's guard and the callback that asked.
+        if !modal && let Some(r) = self.typed_modifier(&prompt, tt) {
             return r;
         }
         // Transparent command.
@@ -202,7 +209,11 @@ impl Session {
         if prompt.accept.point {
             self.note_tilted_ucs();
             if let Some(p) = self.parse_typed_point(tt, self.last_point) {
-                self.last_polar = prompt::parse_polar_text(tt, &self.angle_settings());
+                // LINE may take a saved polar entry in place of its next point, so a callback's
+                // own entry is not saved for the command that waits behind its form.
+                if !modal {
+                    self.last_polar = prompt::parse_polar_text(tt, &self.angle_settings());
+                }
                 return self.input(Input::Point(p));
             }
             // Direct distance entry along the tracking path the cursor is on, from the point it
