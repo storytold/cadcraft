@@ -21,6 +21,7 @@ mod hidden_command_line;
 mod insert_attrib_dialog;
 mod instant_modals;
 mod keyboard_zoom;
+mod layer_list_keys;
 mod lisp_files;
 mod measure_distance_snapping;
 mod menubar_hover;
