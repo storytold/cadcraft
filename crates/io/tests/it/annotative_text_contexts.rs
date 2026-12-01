@@ -681,3 +681,119 @@ fn text_mtext_and_dimensions_keep_their_scales_through_dwg() {
     let recs = records(&String::from_utf8_lossy(&dxf));
     assert!(!recs.iter().any(|(k, _)| k.ends_with("OBJECTCONTEXTDATA_CLASS")), "no contexts in the DWG");
 }
+
+/// A drawing made in CADCraft with an annotative multileader (text 2.5 on paper, 1:1 and 1:10,
+/// 1:10 current).
+fn with_mleader() -> (Drawing, Handle) {
+    let mut d = Drawing::default();
+    d.header.set_str("CANNOSCALE", "1:10");
+    let common = Common { anno_scales: vec![AnnoScale::new("1:1", 1.0, 1.0), AnnoScale::new("1:10", 1.0, 10.0)], ..Common::default() };
+    let text = cadcraft_doc::MText {
+        insert: Vec3::new(10.5, 10.1, 0.0),
+        height: 2.5,
+        width: 0.0,
+        attach: 1,
+        rotation: 0.0,
+        style: "Standard".into(),
+        contents: "Note".into(),
+        line_spacing: 1.0,
+        line_spacing_exact: false,
+        columns: None,
+    };
+    let m = cadcraft_doc::MLeader {
+        leaders: vec![vec![Vec3::ZERO]],
+        landing: Vec3::new(10.0, 10.0, 0.0),
+        dogleg: 0.36,
+        text: Some(text),
+        style: "Standard".into(),
+        arrow_size: 0.18,
+        spline: false,
+        block: None,
+    };
+    let h = d.add(&Space::Model, common, EntityKind::MLeader(m)).unwrap();
+    (d, h)
+}
+
+#[test]
+fn a_multileader_gets_its_context_data_at_each_scale() {
+    let (d, h) = with_mleader();
+    let text = save(&d);
+    let recs = records(&text);
+    let ent = recs.iter().find(|(k, t)| k == "MULTILEADER" && get(t, 5) == Some(h.hex().as_str())).unwrap();
+    assert!(ent.1.iter().any(|(c, v)| *c == 1001 && v == "AcadAnnotative"));
+    // The entity is at 1:10, the current scale: overall scale 10 and text 25.
+    assert_eq!(num(&ent.1, 40), 10.0);
+    assert_eq!(num(&ent.1, 41), 25.0);
+    let ctx = contexts_of(&text, &h.hex());
+    let got: Vec<(&str, bool, &str)> = ctx.iter().map(|c| (c.scale.as_str(), c.default, c.class.as_str())).collect();
+    assert_eq!(got, [("1:1", false, "ACDB_MLEADEROBJECTCONTEXTDATA_CLASS"), ("1:10", true, "ACDB_MLEADEROBJECTCONTEXTDATA_CLASS")]);
+    for (c, f) in ctx.iter().zip([1.0, 10.0]) {
+        // AutoCAD's layout: the context groups straight after the scale, no braces of their own.
+        assert_eq!(c.tags.first().map(|t| t.0), Some(40), "{:?}", c.tags);
+        assert!(c.tags.iter().all(|(code, v)| !(*code == 300 && v.starts_with("CONTEXT_DATA")) && *code != 301));
+        assert_eq!(num(&c.tags, 40), f);
+        assert!((num(&c.tags, 41) - 2.5 * f).abs() < 1e-9);
+        assert!((num(&c.tags, 140) - 0.18 * f).abs() < 1e-9);
+        // The text keeps its place about the landing, at the scale's size.
+        assert!((num(&c.tags, 12) - (10.0 + 0.5 * f)).abs() < 1e-9 && (num(&c.tags, 22) - (10.0 + 0.1 * f)).abs() < 1e-9);
+    }
+    // A multileader has no block per scale (only dimensions do).
+    assert!(!recs.iter().any(|(k, t)| k == "BLOCK" && get(t, 2).is_some_and(|n| n.starts_with("*D"))));
+    let back = cadcraft_io::read_dxf(text.as_bytes()).unwrap();
+    let (a, b) = (d.entity(h).unwrap(), back.entity(h).unwrap());
+    assert_eq!(a.common.anno_scales, b.common.anno_scales);
+    let (EntityKind::MLeader(x), EntityKind::MLeader(y)) = (&a.kind, &b.kind) else { panic!("multileader") };
+    let (tx, ty) = (x.text.as_ref().unwrap(), y.text.as_ref().unwrap());
+    assert!((tx.height - ty.height).abs() < 1e-9 && (tx.insert - ty.insert).len() < 1e-9, "{ty:?}");
+    assert!((x.arrow_size - y.arrow_size).abs() < 1e-9 && (x.dogleg - y.dogleg).abs() < 1e-9, "{y:?}");
+}
+
+/// A multileader's scales come back through DWG from CADCraft's own record (the DWG bridge
+/// doesn't convert contexts yet, storytold/craft-libs#2005), at its paper size; the DWG holds no
+/// multileader contexts.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_multileader_keeps_its_scales_through_dwg() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let (d, _) = with_mleader();
+    let dwg = cadcraft_io::write(&d, "x.dwg").unwrap();
+    let back = cadcraft_io::read(&dwg, "x.dwg").unwrap();
+    let e = back.model.iter().find(|e| matches!(e.kind, EntityKind::MLeader(_))).unwrap();
+    let got: Vec<&str> = e.common.anno_scales.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(got, ["1:1", "1:10"]);
+    let EntityKind::MLeader(m) = &e.kind else { panic!("multileader") };
+    assert!((m.text.as_ref().unwrap().height - 2.5).abs() < 1e-9, "{m:?}");
+    let text = String::from_utf8_lossy(&craft_dwg::dwg_to_dxf(&dwg).unwrap()).into_owned();
+    assert!(!records(&text).iter().any(|(k, _)| k == "ACDB_MLEADEROBJECTCONTEXTDATA_CLASS"), "no contexts in the DWG");
+}
+
+/// The fixture with AutoCAD's variable dictionary naming 1:10 as the current annotation scale.
+fn with_current_scale() -> String {
+    dxf(FIXTURE)
+        .replace("3\nACAD_SCALELIST\n350\n10\n", "3\nACAD_SCALELIST\n350\n10\n3\nAcDbVariableDictionary\n350\n60\n")
+        .replace(
+            "0\nENDSEC\n0\nEOF\n",
+            "0\nDICTIONARY\n5\n60\n330\nC\n100\nAcDbDictionary\n281\n1\n3\nCANNOSCALE\n350\n61\n0\nDICTIONARYVAR\n5\n61\n330\n60\n100\nDictionaryVariables\n280\n0\n1\n1:10\n0\nENDSEC\n0\nEOF\n",
+        )
+}
+
+#[test]
+fn the_current_scale_is_autocad_s_and_saving_keeps_it_current() {
+    let mut d = cadcraft_io::read_dxf(with_current_scale().as_bytes()).unwrap();
+    assert_eq!(d.header.str("CANNOSCALE", ""), "1:10");
+    // Written at the current scale: the 1:10 context is the default one.
+    let text = save(&d);
+    let got: Vec<(String, bool)> = contexts_of(&text, "30").into_iter().map(|c| (c.scale, c.default)).collect();
+    assert_eq!(got, [("1:2".to_string(), false), ("1:10".to_string(), true)]);
+    // Changed in CADCraft, AutoCAD's variable says so too.
+    d.header.set_str("CANNOSCALE", "1:2");
+    let recs = records(&save(&d));
+    let var = recs.iter().find(|(k, _)| k == "DICTIONARYVAR").unwrap();
+    assert_eq!(get(&var.1, 1), Some("1:2"));
+    assert_eq!(recs.iter().filter(|(k, _)| k == "DICTIONARYVAR").count(), 1);
+    // Naming no scale of the drawing's, it is the 1:1 the contexts are written at.
+    d.header.set_str("CANNOSCALE", "1:999");
+    let recs = records(&save(&d));
+    let var = recs.iter().find(|(k, _)| k == "DICTIONARYVAR").unwrap();
+    assert_eq!(get(&var.1, 1), Some("1:1"));
+}
