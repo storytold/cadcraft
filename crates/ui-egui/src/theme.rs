@@ -698,9 +698,12 @@ pub fn tamil_font() -> Option<&'static std::path::Path> {
                         "/usr/share/fonts/truetype/samyak-fonts/Samyak-Tamil.ttf",
                     ]
                 };
+                // Face 0 is the one egui loads. `faces` skips collection faces it can't read, so
+                // the first face it returns counts only when it is face 0.
                 let covers = |p: &std::path::Path| {
                     read_capped(p, MAX_UI_FONT_BYTES)
                         .and_then(|bytes| cadcraft_fonts::ttf::faces(&std::sync::Arc::new(bytes)).into_iter().next())
+                        .filter(|face| face.index == 0)
                         .is_some_and(|face| covers_tamil(&face))
                 };
                 installed(candidates).find(|p| covers(p))
