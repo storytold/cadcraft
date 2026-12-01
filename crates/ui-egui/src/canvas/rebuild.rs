@@ -98,8 +98,8 @@ impl Job {
     }
 }
 
-/// Build `req` on the calling thread; `None` once it has been cancelled (the partial list is
-/// thrown away, and no vertex data is made for it).
+/// Build `req` on the calling thread; `None` once it has been cancelled (the partial list or
+/// vertex data is thrown away, and no vertex data is made for a partial list).
 fn run(req: Request) -> Option<Built> {
     let t0 = crate::now_ms();
     let list = cadcraft_render::build(&req.doc, &req.space, &req.opts);
@@ -113,7 +113,7 @@ fn run(req: Request) -> Option<Built> {
             let t1 = crate::now_ms();
             let origin = crate::gpu::choose_origin(&list.bounds, m.view_center, m.view_height);
             let bg = if list.sheet.is_some() { m.paper_bg } else { m.model_bg };
-            let mut data = crate::gpu::build_mesh(&list, origin, bg, m.lwdisplay);
+            let mut data = crate::gpu::build_mesh_until(&list, origin, bg, m.lwdisplay, || req.opts.cancelled())?;
             if req.opts.cancelled() {
                 return None;
             }

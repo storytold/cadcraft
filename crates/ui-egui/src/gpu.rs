@@ -179,6 +179,9 @@ fn premultiplied(c: Rgb, a: u8) -> [u8; 4] {
     [k(c.0), k(c.1), k(c.2), a]
 }
 
+/// How many primitives [`build_mesh_until`] converts between two looks at whether to stop.
+const PRIMS_PER_ASK: usize = 4096;
+
 /// Convert a display list into vertex data relative to `origin`, colours resolved against `bg`.
 ///
 /// Each array is counted first and allocated once at its final size. Grown by doubling, the quads
@@ -186,7 +189,10 @@ fn premultiplied(c: Rgb, a: u8) -> [u8; 4] {
 /// size was more than one allocation can take on a 32-bit target (the web build), which panics
 /// with "capacity overflow" (#1603). For a list within the display budget (`MAX_DISPLAY_POINTS`,
 /// 64M points) no array here passes 1.8 GB.
-pub fn build_mesh(list: &DisplayList, origin: Vec2, bg: Rgb, lwdisplay: bool) -> MeshData {
+///
+/// `cancelled` is asked before the arrays are allocated and again every few thousand primitives;
+/// once it answers true the part made so far is thrown away and the result is `None`.
+pub fn build_mesh_until(list: &DisplayList, origin: Vec2, bg: Rgb, lwdisplay: bool, cancelled: impl Fn() -> bool) -> Option<MeshData> {
     let (mut lines, mut quads) = (0usize, 0usize);
     for prim in &list.prims {
         let n = list.points(prim).len();
@@ -197,6 +203,10 @@ pub fn build_mesh(list: &DisplayList, origin: Vec2, bg: Rgb, lwdisplay: bool) ->
             _ => {}
         }
     }
+    if cancelled() {
+        return None;
+    }
+    let mut converted = 0usize;
     let mut m = MeshData {
         lines: Vec::with_capacity(lines.saturating_mul(VERTEX_SIZE)),
         tris: Vec::with_capacity(list.tris.len().saturating_mul(VERTEX_SIZE)),
@@ -251,8 +261,17 @@ pub fn build_mesh(list: &DisplayList, origin: Vec2, bg: Rgb, lwdisplay: bool) ->
             // Drawn by the canvas as a textured mesh.
             Kind::Image { .. } => {}
         }
+        converted += 1;
+        if converted.is_multiple_of(PRIMS_PER_ASK) && cancelled() {
+            return None;
+        }
     }
-    m
+    Some(m)
+}
+
+/// [`build_mesh_until`] for a caller with nothing to cancel.
+pub fn build_mesh(list: &DisplayList, origin: Vec2, bg: Rgb, lwdisplay: bool) -> MeshData {
+    build_mesh_until(list, origin, bg, lwdisplay, || false).unwrap_or_default()
 }
 
 /// Vertex data drawing primitives `prims` of `list` in `color` (the selection highlight), as on
@@ -975,6 +994,26 @@ mod tests {
             let rebuilt = build_highlight_mesh(&l, &[1], Vec2::ZERO, [1, 2, 3, 255], 1.5, true);
             assert_eq!(rebuilt.quads, expected.quads, "the same filled triangle must keep its segment positions, directions and dash offsets");
         }
+    }
+
+    /// A build that a newer view has replaced stops part way through the primitives, not only
+    /// before or after them (#3480).
+    #[test]
+    fn a_cancelled_mesh_build_stops_part_way() {
+        let mut l = list();
+        l.prims = l.prims.iter().copied().cycle().take(PRIMS_PER_ASK * 4).collect();
+        let asked = std::cell::Cell::new(0);
+        let cancelled = || {
+            asked.set(asked.get() + 1);
+            asked.get() > 1
+        };
+        assert!(build_mesh_until(&l, Vec2::ZERO, Rgb(0, 0, 0), false, cancelled).is_none(), "cancelled while it converts");
+        assert_eq!(asked.get(), 2, "it went on converting after it was told to stop");
+        // Asked before the arrays are allocated, too.
+        assert!(build_mesh_until(&list(), Vec2::ZERO, Rgb(0, 0, 0), false, || true).is_none());
+        let whole = build_mesh(&l, Vec2::ZERO, Rgb(0, 0, 0), false);
+        let Some(m) = build_mesh_until(&l, Vec2::ZERO, Rgb(0, 0, 0), false, || false) else { panic!("not cancelled") };
+        assert_eq!((m.lines, m.tris, m.quads, m.breaks), (whole.lines, whole.tris, whole.quads, whole.breaks));
     }
 
     #[test]
