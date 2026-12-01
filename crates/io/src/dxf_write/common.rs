@@ -1,10 +1,10 @@
 use super::ctx::{AssocObj, Ctx};
 use super::{
-    Attrib, Color, Common, DimKind, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, HashMap, Insert, Lineweight, Text, Transparency,
-    VAlign, Vec3, Version, W, dxf_ext,
+    Attrib, Color, Common, DimKind, DimStyle, Dimension, Drawing, Entity, HAlign, HashMap, Lineweight, Text, Transparency, VAlign, Vec3, Version, W,
+    dxf_ext,
 };
 
-/// `AcadAnnotative` xdata marking an annotative style.
+/// `AcadAnnotative` xdata marking an annotative style or block.
 pub(super) fn annotative_xdata(w: &mut W) {
     w.s(1001, "AcadAnnotative");
     w.s(1000, "AnnotativeData");
@@ -16,7 +16,17 @@ pub(super) fn annotative_xdata(w: &mut W) {
 
 /// Override (`ACAD` DSTYLE) and associativity (`CADCRAFT` ASSOC) xdata of a dimension.
 pub(super) fn dim_xdata(w: &mut W, dm: &Dimension, cx: &Ctx) {
-    let mut ov = W { t: Vec::new(), next: 0, pstyles: HashMap::new(), layers: HashMap::new(), reactors: HashMap::new() };
+    let mut ov = W {
+        t: Vec::new(),
+        next: 0,
+        used: std::collections::HashSet::new(),
+        pstyles: HashMap::new(),
+        layers: HashMap::new(),
+        ucss: HashMap::new(),
+        vport_ucs: Vec::new(),
+        reactors: HashMap::new(),
+        xdicts: HashMap::new(),
+    };
     let mut sah = false;
     for (k, v) in &dm.overrides {
         let Some(field) = DimStyle::field_name(k) else { continue };
@@ -83,8 +93,8 @@ pub(super) fn common_x(w: &mut W, e: &Entity, owner: &str, paper: bool, subclass
         let rs: Vec<&str> = reactors.iter().map(String::as_str).collect();
         w.group("ACAD_REACTORS", 330, &rs);
     }
-    if let Some(a) = assoc {
-        w.group("ACAD_XDICTIONARY", 360, &[&a.xdict]);
+    if let Some(xd) = assoc.map(|a| a.xdict.clone()).or_else(|| w.xdicts.get(&e.handle).cloned()) {
+        w.group("ACAD_XDICTIONARY", 360, &[&xd]);
     }
     w.s(330, owner);
     w.s(100, "AcDbEntity");
@@ -136,16 +146,15 @@ pub(super) fn layer_and_props(w: &mut W, c: &Common, base: Option<&Common>) {
     }
 }
 
-/// The properties attribute `a` of block reference `e` (of `ins`) is drawn with: its own, else its
-/// definition's; an attribute defined on layer 0 is on the reference's layer. Also the
+/// The properties attribute `a` of block reference `e` is drawn with: its own, else its
+/// definition's, from the block's definitions by tag `defs`; an attribute that takes layer 0 from
+/// its definition is on the reference's layer, one set on layer 0 itself stays there. Also the
 /// definition's properties.
-pub(super) fn attrib_common(d: &Drawing, e: &Entity, ins: &Insert, a: &Attrib) -> (Common, Common) {
-    let def = d
-        .block(&ins.block)
-        .and_then(|b| b.entities.iter().find(|be| matches!(&be.kind, EntityKind::AttDef(ad) if ad.tag.eq_ignore_ascii_case(&a.tag))));
+pub(super) fn attrib_common(e: &Entity, defs: &std::collections::BTreeMap<cadcraft_doc::TagKey<'_>, &Entity>, a: &Attrib) -> (Common, Common) {
+    let def = defs.get(&cadcraft_doc::TagKey(&a.tag));
     let base = def.map(|de| de.common.clone()).unwrap_or_default();
     let mut c = a.props.over(&base);
-    if c.layer == "0" {
+    if a.props.layer.is_none() && c.layer == "0" {
         c.layer.clone_from(&e.common.layer);
     }
     (c, base)
@@ -237,16 +246,78 @@ fn computed_text_insert(d: &Drawing, t: &Text) -> Vec3 {
         oblique: t.oblique,
         h,
         v,
-        backwards: ts.backwards,
-        upside_down: ts.upside_down,
+        // The text's own flags, as it's drawn and as group 71 says.
+        backwards: t.backwards,
+        upside_down: t.upside_down,
     };
     let q = cadcraft_fonts::baseline_start(&cadcraft_fonts::TextFont::resolve(&ts.font), &t.value, &p);
     // Justification recalculates the baseline in XY; group 10 keeps its own elevation.
     if q.is_finite() { Vec3::new(q.x, q.y, t.insert.z) } else { t.insert }
 }
 
+fn relative_match(a: f64, b: f64) -> bool {
+    a.is_finite() && b.is_finite() && (a - b).abs() <= 1e-9 * a.abs().max(b.abs())
+}
+
+// A fitted dimension depends on the point distance, independently of position and direction.
+fn imported_fit_scale(original: &Text, current: &Text) -> Option<f64> {
+    let (Some(first), Some(second)) = (original.align_pt, current.align_pt) else {
+        return None;
+    };
+    let before = original.insert.xy().dist(first.xy());
+    let after = current.insert.xy().dist(second.xy());
+    if !before.is_finite() || !after.is_finite() || before <= 0.0 || after <= 0.0 {
+        return None;
+    }
+    if relative_match(before, after) {
+        return Some(1.0);
+    }
+    let scale = after / before;
+    (scale.is_finite() && scale > 0.0).then_some(scale)
+}
+
 /// `attdef_prompt` is `Some` for an ATTDEF (its prompt, which may be empty) and `None` for an ATTRIB.
-pub(super) fn text_tags(w: &mut W, d: &Drawing, t: &Text, attrib: Option<(&Attrib, Version)>, attdef_prompt: Option<&str>) {
+pub(super) fn text_tags(
+    w: &mut W,
+    d: &Drawing,
+    t: &Text,
+    attrib: Option<(&Attrib, Version)>,
+    attdef_prompt: Option<&str>,
+    source: (cadcraft_doc::Handle, usize),
+) {
+    let fitted;
+    let t = if matches!(t.halign, HAlign::Aligned | HAlign::Fit) {
+        let mut resolved = t.clone();
+        // Imported dimensions use the originating font's measurements. A substituted font
+        // must not replace them while the fitting inputs still match the read-time snapshot.
+        if let Some((original, style)) = d.foreign.text_fits.get(&source.0).and_then(|texts| texts.get(source.1))
+            && original.value == t.value
+            && let Some(scale) = imported_fit_scale(original, t)
+            && original.style == t.style
+            && *style == d.text_style(&t.style).cloned().unwrap_or_default()
+            && original.halign == t.halign
+            && original.valign == t.valign
+            && original.oblique == t.oblique
+            && original.width_factor == t.width_factor
+            && (t.halign != HAlign::Fit || relative_match(t.height, original.height * scale))
+        {
+            if t.halign == HAlign::Aligned && !t.value.is_empty() {
+                resolved.height = original.height * scale;
+            }
+            if let Some(second) = t.align_pt {
+                let distance = t.insert.xy().dist(second.xy());
+                if distance.is_finite() && distance > 1e-12 {
+                    resolved.rotation = t.insert.xy().angle_to(second.xy());
+                }
+            }
+        } else {
+            resolved = cadcraft_render::fitted_text_entity(d, t, &t.value);
+        }
+        fitted = resolved;
+        &fitted
+    } else {
+        t
+    };
     let attdef = attdef_prompt.is_some();
     // An attribute definition with no default value is drawn as its tag, whatever its prompt: the
     // baseline start AutoCAD stored is judged against the tag's width too. A stored point that is
@@ -270,6 +341,11 @@ pub(super) fn text_tags(w: &mut W, d: &Drawing, t: &Text, attrib: Option<(&Attri
         w.f(51, t.oblique.to_degrees());
     }
     w.s(7, &t.style);
+    // Text generation flags: 2 backwards, 4 upside down.
+    let generation = if t.backwards { 2 } else { 0 } | if t.upside_down { 4 } else { 0 };
+    if generation != 0 {
+        w.i(71, generation);
+    }
     let h = match t.halign {
         HAlign::Left => 0,
         HAlign::Center => 1,

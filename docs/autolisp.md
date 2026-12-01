@@ -17,8 +17,12 @@ CADCraft runs AutoLISP routines (`.lsp` files). What is here and what is not yet
 - **`(defun c:NAME …)`** defines a command: type `NAME` at the command line. Built-in commands
   keep their names.
 - **At the command line**, `(expression)` evaluates and shows the value, and `!variable` shows a
-  variable. Typed at a command's prompt (not a free-text one), an expression's value answers it:
-  `CIRCLE 0,0 (* 2 r)`.
+  variable. Space types a space while a `(...)` expression is open, and Space or Enter after its
+  closing parenthesis evaluates it. Typed at a command's prompt (not a free-text one), an
+  expression's value answers it: `CIRCLE 0,0 (* 2 r)`. The prompt waits for that value, so the
+  window doesn't redraw and Esc doesn't reach the expression until it ends: one that takes more
+  than 20 million steps (its callbacks included) stops with an error. Run long routines at
+  `Command:` instead.
 - **Programmatically** (scripts, the control channel, MCP, the CLI): `lisp {code, inputs?}` and
   `appload {path} | {name, text | data}` run to the end and return `{value, output, error?}`.
   `appload` also returns `commands`, the `c:` commands the file defined, and a JSON call never
@@ -46,11 +50,20 @@ it runs. A routine that waits for input (`getpoint`, `pause`) lets the window wo
 Esc stops it with "Function cancelled", which `*error*` receives. A long loop runs a slice per
 frame, so the window stays live and Esc stops it too.
 
+A script (SCRIPT, `cadcraft-cli run --script`, the control channel's and MCP's `script`) lets a
+routine it starts or answers run on to its end, or to the input it waits for, before it gives its
+next input, since that input answers the routine or comes after it. The headless MCP server
+(`cadcraft-cli mcp`), which has no frames, runs a routine typed at its command line on the same
+way. Nothing can stop such a routine by hand, so one that takes more than 500 million steps stops
+with an error, as a programmatic call does. In the window, a script holds the window until it
+ends, its routines included.
+
 ## The language
 
-Integers are 32-bit and wrap as AutoLISP's do; any real makes arithmetic real. Variables are
-dynamically scoped: a function's arguments and its locals (after `/`) are bound while it runs.
-Symbols are case-insensitive. Reals print with six significant digits.
+Integers are 32-bit and wrap as AutoLISP's do; any real makes arithmetic real. A whole number
+past that range read from text (source, `read`, `atoi`) or JSON, or made by `fix` or `gcd`, is a
+real instead. Variables are dynamically scoped: a function's arguments and its locals (after `/`)
+are bound while it runs. Symbols are case-insensitive. Reals print with six significant digits.
 
 Nothing a routine does can crash the program: deep recursion is the error "internal stack limit
 reached", malformed source is a reader error, and every built-in checks its arguments.
@@ -69,16 +82,18 @@ reached", malformed source is a reader error, and every built-in checks its argu
   `vl-string-search vl-string-subst vl-string-trim vl-string-left-trim vl-string-right-trim
   vl-string-translate vl-string->list vl-list->string vl-prin1-to-string vl-princ-to-string
   vl-symbol-name vl-symbol-value vl-filename-base vl-filename-extension vl-filename-directory`
-- **Geometry:** `polar distance angle inters trans` (`trans` returns the point: no UCS yet)
+- **Geometry:** `polar distance angle inters trans` (`trans` between the WCS (0), the current UCS (1), display coordinates (2, 3: the WCS in a plan view) and an object's OCS (an entity name or an extrusion direction); `getpoint` and friends answer in the current UCS and `command` takes UCS points, while entity lists stay in world coordinates)
 - **Output and files:** `princ prin1 print prompt terpri alert open close read-line write-line
   findfile`
 - **Errors:** `*error*`, `vl-catch-all-apply vl-catch-all-error-p vl-catch-all-error-message`
 - **Drawing:** `command` (also `command-s`, `vl-cmdf`) with `pause`, entity names and `entsel`
   lists at prompts picking one object (a bare name picks at its DXF group 10 point, as in AutoCAD),
   a command left open for the next call, and `(command)` to cancel; `getvar setvar`; `entget entmake entmod entdel entlast
-  entnext entupd handent`; `ssget` (modes X, L, P, I, W, C, F, WP, CP, a point, or the user
+  entnext entupd handent regapp`; `ssget` (modes X, L, P, I, W, C, F, WP, CP, a point, or the user
   selecting; filters with wildcards and `-4` operators) `ssadd ssdel sslength ssname ssmemb
-  sssetfirst ssgetfirst`; `tblsearch tblnext` (LAYER, LTYPE, STYLE, BLOCK, DIMSTYLE, APPID)
+  sssetfirst ssgetfirst`; `tblsearch tblnext` (LAYER, LTYPE, STYLE, BLOCK, DIMSTYLE, APPID);
+  `namedobjdict dictsearch dictnext tblobjname`, with `entget` and `handent` of the non-graphic
+  objects they reach (table records, dictionaries, layouts and their plot settings)
 - **Input:** `initget getpoint getcorner getdist getangle getorient getreal getint getstring
   getkword entsel nentsel`
 - **Units:** `rtos angtos distof angtof`
@@ -89,7 +104,27 @@ reached", malformed source is a reader error, and every built-in checks its argu
 Entity lists use the DXF group codes of CADCraft's DXF files: what `entget` returns is what a
 DXF file holds for the object, plus `-1` (its name) and `410` (its layout). Angles (groups 50–58)
 are in radians, as in AutoCAD, where the file holds degrees; `entmake`, `entmod` and `ssget`
-filters take radians too.
+filters take radians too. A block reference's list doesn't hold its attributes, and `entmod` of
+it keeps them and their values. `entlast` and `entnext` see every change a routine makes, its
+own `entmake`, `entmod` and `entdel` included. `(getvar "HANDSEED")` is the next handle the
+drawing gives out, in hex.
+
+Extended data (xdata) is the `-3` group, as in AutoCAD. `(entget ename '("APP" "PE_*"))` adds
+`(-3 ("APP" (1000 . "text") (1070 . 3) (1040 . 2.5) (1010 x y z) (1005 . "2A") …) …)` for the
+applications whose names match (any case, `wcmatch` wildcards; `'("*")` lists every
+application); without the second argument the list holds no xdata. `entmake` puts a list's `-3`
+group on the new entity. `entmod` keeps an entity's xdata unless the list has a `-3` group,
+which replaces the data of the applications it names and removes one listed with no groups
+(`(-3 ("APP"))`); other applications stay. Group codes, values and brace nesting are checked as
+in a file (`entmod` and `entmake` answer nil to a bad `-3`). `(regapp "APP")` returns the name
+when it is new and nil when the drawing already has that application's xdata (or `regapp`
+registered it); saving writes an APPID record for every application with xdata anyway, and
+`tblsearch "APPID"` lists them.
+
+Block definitions can be read: `(tblsearch "BLOCK" name)` gives the block's first entity in group
+-2, `entnext` goes from one entity of a definition to the next (nil after the last) and `entget`
+lists them (without a layout, group 410). So a routine can read what a block stores, such as the
+text of a dimension's `*D` block. `entmod` and `entdel` don't change a definition's entities.
 
 `entmake` defines blocks: a BLOCK list (2 name, 70 flags, 10 base point, 4 description) begins a
 definition, the entities made after it go into the block instead of the drawing, and an ENDBLK
@@ -98,6 +133,15 @@ name makes an anonymous block, named when it ends. A BLOCK while a definition is
 xref (flag 4), an invalid name, a block that inserts itself and a block being edited in place
 (REFEDIT) return nil. A definition stays open across routines until ENDBLK, but a routine that
 fails drops the one it began.
+
+Non-graphic objects (the named object dictionary and its dictionaries, layouts, table records)
+are listed as a DXF file of the drawing holds them, pointers as entity names and group 5 (105 for a DIMSTYLE) as the
+object's own name. An object read from a file keeps that file's handle as its name, so
+`(handent "112C")` with a layer's handle from the file finds it; one the file didn't have gets a
+name of its own (from `7F00000000000000` up). The names of table records, blocks, the named
+object dictionary and its dictionaries' entries stay the same while the drawing is open, also
+when it changes; an object deeper down (an entry of a dictionary inside those) keeps its name
+only until the drawing changes, after which the old name finds nothing. These lists are read-only for now: `entmod` and `entmake` don't take them.
 
 ## Testing against the corpus
 

@@ -13,6 +13,18 @@ pub fn style_font(ts: &cadcraft_doc::TextStyle) -> cadcraft_fonts::TextFont {
 
 /// Shape a TEXT / ATTRIB / ATTDEF with its style's font and generation flags.
 pub fn place_text_entity(d: &Drawing, t: &cadcraft_doc::Text, value: &str) -> (cadcraft_fonts::Shaped, Bounds2) {
+    let (font, params) = text_params(d, t);
+    cadcraft_fonts::place(&font, value, &params)
+}
+
+/// The dimensions used to display a two-point TEXT, ATTRIB or ATTDEF, for file writers.
+pub fn fitted_text_entity(d: &Drawing, t: &cadcraft_doc::Text, value: &str) -> cadcraft_doc::Text {
+    let (font, params) = text_params(d, t);
+    let fitted = cadcraft_fonts::fit_params(&font, value, &params);
+    cadcraft_doc::Text { height: fitted.height, rotation: fitted.rotation, width_factor: fitted.width_factor, ..t.clone() }
+}
+
+fn text_params(d: &Drawing, t: &cadcraft_doc::Text) -> (cadcraft_fonts::TextFont, cadcraft_fonts::TextParams) {
     let ts = text_style(d, &t.style);
     let font = style_font(&ts);
     let (h, v) = align(t.halign, t.valign);
@@ -25,10 +37,10 @@ pub fn place_text_entity(d: &Drawing, t: &cadcraft_doc::Text, value: &str) -> (c
         oblique: t.oblique,
         h,
         v,
-        backwards: ts.backwards,
-        upside_down: ts.upside_down,
+        backwards: t.backwards,
+        upside_down: t.upside_down,
     };
-    cadcraft_fonts::place(&font, value, &p)
+    (font, p)
 }
 
 /// Lay out an MTEXT with its style's font.
@@ -69,11 +81,55 @@ fn mtext_color(c: Option<cadcraft_fonts::MTextColor>, rgb: Ink) -> Ink {
     }
 }
 
-pub(crate) fn mtext(b: &mut Builder, ctx: &Ctx, t: &cadcraft_doc::MText, rgb: Ink, lw: f32) {
+pub(crate) fn mtext(b: &mut Builder, ctx: &Ctx, layer: &str, t: &cadcraft_doc::MText, rgb: Ink, lw: f32) {
     let l = layout_mtext_entity(ctx.d, t);
+    let layer_name = if layer == "0" { ctx.block_layer.as_deref().unwrap_or("0") } else { layer };
+    let layer_color = ctx.layer_color(layer_name).unwrap_or(Color::Index(7));
+    if b.opts.fill
+        && let Some(bg) = &t.background
+        && (bg.mask & 0x03) != 0
+        && let Some([p0, p1, p2, p3]) = mtext_bg_quad(ctx.d, t, &l, bg.scale)
+    {
+        let n = b.list.prims.len();
+        let use_mask = (bg.mask & 2) != 0 || bg.color.is_none();
+        let fill_ink = match bg.color {
+            Some(c) if !use_mask => ink(c, layer_color, ctx.block_color),
+            _ => Ink { rgb: Rgb(255, 255, 255), aci7: false, aci: 0 },
+        };
+        b.tris(ctx, fill_ink, &[p0, p1, p2, p0, p2, p3]);
+        if use_mask && let Some(p) = b.list.prims.get_mut(n) {
+            p.kind = super::Kind::Mask;
+        }
+    }
     for p in &l.pieces {
         b.shaped(ctx, mtext_color(p.color, rgb), lw, &p.shaped);
     }
+}
+
+fn mtext_bg_quad(d: &Drawing, t: &cadcraft_doc::MText, l: &cadcraft_fonts::MTextLayout, scale: f64) -> Option<[cadcraft_geom::Vec2; 4]> {
+    let rot = if t.rotation.is_finite() { t.rotation } else { 0.0 };
+    let u_owned;
+    let u = if rot == 0.0 {
+        l
+    } else {
+        u_owned = layout_mtext_entity(d, &cadcraft_doc::MText { rotation: 0.0, background: None, ..t.clone() });
+        &u_owned
+    };
+    let mut bounds = u.bounds;
+    for q in u.strokes.iter().flatten() {
+        if q.is_finite() {
+            bounds.add(*q);
+        }
+    }
+    if !(bounds.width().is_finite() && bounds.height().is_finite()) || bounds.width() <= 0.0 || bounds.height() <= 0.0 {
+        return None;
+    }
+    let gap = (scale - 1.0).clamp(0.0, 4.0) * t.height.max(0.0);
+    let (lo, hi) = (bounds.min - cadcraft_geom::Vec2::new(gap, gap), bounds.max + cadcraft_geom::Vec2::new(gap, gap));
+    let at = t.insert.xy();
+    let (x, y) = (cadcraft_geom::Vec2::from_angle(rot), cadcraft_geom::Vec2::from_angle(rot).perp());
+    let turn = |p: cadcraft_geom::Vec2| at + x * (p.x - at.x) + y * (p.y - at.y);
+    Some([turn(lo), turn(cadcraft_geom::Vec2::new(hi.x, lo.y)), turn(hi), turn(cadcraft_geom::Vec2::new(lo.x, hi.y))])
 }
 
 /// A TEXT's justification as the fonts' alignment (used where text is placed outside a build).

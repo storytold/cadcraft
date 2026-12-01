@@ -150,6 +150,7 @@ fn hostile_saved_profiles_are_ignored() {
 fn model_background_reaches_the_drawing_area_tokens() {
     let mut a = app();
     let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
     let frame = |a: &mut CadApp| {
         let mut out = ctx.run_ui(Default::default(), |ui| a.ui(ui));
         out.textures_delta.clear();
@@ -173,6 +174,7 @@ fn model_background_reaches_the_drawing_area_tokens() {
 fn every_tab_renders() {
     let mut a = app();
     let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
     for (tab, label) in [
         ("display", "Crosshair size"),
         ("files", "Save new drawings as"),
@@ -215,6 +217,7 @@ fn selection_highlight_settings_set_save_and_show_in_the_selection_tab() {
 
     // The Selection tab is laid out as AutoCAD's.
     let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
     a.cmdline("options");
     a.ui.dialog = Some("options:selection".into());
     let text = render(&mut a, &ctx);
@@ -232,15 +235,23 @@ fn selection_highlight_settings_set_save_and_show_in_the_selection_tab() {
     ] {
         assert!(text.contains(label), "{label} missing from:\n{text}");
     }
-    // HIGHLIGHT, SELECTIONEFFECT and PREVIEWEFFECT are typed, not offered (as in AutoCAD), so
-    // the highlight can't be switched off or changed by accident.
+    // HIGHLIGHT is typed, not offered (as in AutoCAD), so the highlight can't be switched off by
+    // accident; the effects are in Visual Effect Settings, not on the tab.
     for label in ["Highlight selected objects", "Preview effect", "Dashed"] {
         assert!(!text.contains(label), "{label} offered");
     }
-    // Visual Effect Settings: the selection area and the preview filter.
+    // Visual Effect Settings: the preview and selection effects, the selection area and the
+    // preview filter.
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("cc_options_visual_effects"), true));
     let text = render(&mut a, &ctx);
     for label in [
+        "Selection Preview Effect",
+        "Dash",
+        "Thicken",
+        "Both",
+        "Selected Objects Effect",
+        "Dashed",
+        "Selection color",
         "Selection Area Effect",
         "Indicate selection area",
         "Window selection color:",
@@ -251,4 +262,54 @@ fn selection_highlight_settings_set_save_and_show_in_the_selection_tab() {
     ] {
         assert!(text.contains(label), "{label} missing from:\n{text}");
     }
+}
+
+/// Visual Effect Settings: each preview and selection effect choice sets its variable.
+#[test]
+fn the_visual_effect_choices_set_their_variables() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    let mut a = app();
+    a.cmdline("options");
+    a.ui.dialog = Some("options:selection".into());
+    let mut h =
+        Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            a,
+        );
+    h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("cc_options_visual_effects"), true));
+    h.run_steps(2);
+    for (label, v) in [("Thicken", 1), ("Both", 2), ("Dash", 0)] {
+        h.get_by_label(label).click();
+        h.run_steps(2);
+        assert_eq!(h.state().session.settings.previeweffect, v, "{label}");
+    }
+    for (label, v) in [("Dashed", 0), ("Selection color", 1), ("Dashed", 0)] {
+        h.get_by_label(label).click();
+        h.run_steps(2);
+        assert_eq!(h.state().session.settings.selectioneffect, v, "{label}");
+    }
+}
+
+#[test]
+fn reset_brings_back_hidden_menu_bar_toolbar_and_status_bar() {
+    // #1240: with the in-window menu bar, the toolbar and the status bar hidden, OPTIONS ▸ Reset
+    // to Defaults (typed, or from the right-click menu) is the way back.
+    let mut a = app();
+    let d = cadcraft_ui_egui::UiState::default();
+    a.ui.in_window_menu = !d.in_window_menu;
+    a.ui.show_toolbar = false;
+    a.ui.show_status_bar = false;
+    a.ui.show_command_line = false;
+    a.ui.show_palettes = false;
+    a.run("options", json!({"reset": true})).unwrap();
+    assert_eq!(a.ui.in_window_menu, d.in_window_menu);
+    assert_eq!(a.ui.show_toolbar, d.show_toolbar);
+    assert_eq!(a.ui.show_status_bar, d.show_status_bar);
+    assert_eq!(a.ui.show_command_line, d.show_command_line);
+    assert_eq!(a.ui.show_palettes, d.show_palettes);
 }
