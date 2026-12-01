@@ -73,6 +73,8 @@ pub fn display_list(
         style: STAMP_STYLE.into(),
         halign: Default::default(),
         valign: Default::default(),
+        backwards: false,
+        upside_down: false,
     };
     let e = Entity { handle: Handle(0), common: Common { color: Color::Index(7), ..Common::default() }, kind: EntityKind::Text(t) };
     cadcraft_render::build_entities(d, [&e], opts)

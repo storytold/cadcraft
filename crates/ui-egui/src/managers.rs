@@ -139,7 +139,7 @@ fn linetype(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let mut pick_lin = false;
     egui::Window::new("Linetype Manager").open(open).default_size(vec2(520.0, 360.0)).resizable(true).show(ctx, |ui| {
         ui.horizontal(|ui| {
-            craft_ui::ComboBox::from_id_salt("ltmgr_load").selected_text("Load...").width(110.0).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("ltmgr_load").selected_text("Load...").width(110.0).show_ui(ui, |ui| {
                 if library.is_empty() {
                     ui.label("Every library linetype is loaded.");
                 } else if ui.selectable_label(false, "All").clicked() {
@@ -519,7 +519,7 @@ fn style_manager(ctx: &egui::Context, open: &mut bool, title: &str, cmd: &'stati
                             Field::Choice(key, label, v, choices) => {
                                 ui.label(*label);
                                 let mut picked = None;
-                                craft_ui::ComboBox::from_id_salt((cmd, *key)).selected_text(v.as_str()).show_ui(ui, |ui| {
+                                egui::ComboBox::from_id_salt((cmd, *key)).selected_text(v.as_str()).show_ui(ui, |ui| {
                                     for c in choices.iter() {
                                         if ui.selectable_label(c == v, c).clicked() && c != v {
                                             picked = Some(c.clone());
@@ -803,7 +803,7 @@ fn page_rows(
                 .iter()
                 .find(|dv| dv.name.eq_ignore_ascii_case(&page.device))
                 .map_or_else(|| shown_label(device_label(page)).to_string(), device_name);
-            let combo = craft_ui::ComboBox::from_id_salt(salt.with("device")).selected_text(shown).width(230.0).show_ui(ui, |ui| {
+            let combo = egui::ComboBox::from_id_salt(salt.with("device")).selected_text(shown).width(230.0).show_ui(ui, |ui| {
                 if ui
                     .selectable_label(device_label(page) == "None", crate::tl!("None"))
                     .on_hover_text(crate::tl!("PDF on the paper chosen below"))
@@ -834,7 +834,7 @@ fn page_rows(
         let caption = ui.label(crate::tl!("Paper size"));
         ui.horizontal(|ui| {
             let combo =
-                craft_ui::ComboBox::from_id_salt(salt.with("paper")).selected_text(page.paper.as_str()).width(190.0).show_ui(ui, |ui| match device {
+                egui::ComboBox::from_id_salt(salt.with("paper")).selected_text(page.paper.as_str()).width(190.0).show_ui(ui, |ui| match device {
                     Some(dev) => {
                         for p in &dev.papers {
                             if ui.selectable_label(p.name == page.paper, &p.name).clicked() && (force || p.name != page.paper) {
@@ -897,7 +897,7 @@ fn page_rows(
             PageRowLabels::PlotDialog => crate::tl!("What to plot"),
         });
         ui.add_enabled_ui(rows.areas.len() > 1, |ui| {
-            let combo = craft_ui::ComboBox::from_id_salt(salt.with("area")).selected_text(area_label(&page.plot_area)).show_ui(ui, |ui| {
+            let combo = egui::ComboBox::from_id_salt(salt.with("area")).selected_text(area_label(&page.plot_area)).show_ui(ui, |ui| {
                 for a in rows.areas {
                     if ui.selectable_label(page.plot_area == *a, area_label(a)).clicked() && (force || page.plot_area != *a) {
                         change = Some(("plotArea", json!(a)));
@@ -987,7 +987,7 @@ fn page_rows(
         });
         ui.horizontal(|ui| {
             let combo =
-                craft_ui::ComboBox::from_id_salt(salt.with("styles")).selected_text(shown_label(style_label(page))).width(190.0).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt(salt.with("styles")).selected_text(shown_label(style_label(page))).width(190.0).show_ui(ui, |ui| {
                     if ui.selectable_label(style_label(page) == "None", crate::tl!("None")).clicked() && (force || style_label(page) != "None") {
                         change = Some(("plotStyleTable", json!("None")));
                     }
@@ -1431,10 +1431,8 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                         plot_section(left, crate::tl!("Page setup"), |ui| {
                             egui::Grid::new("plot_layout_grid").num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
                                 let caption = ui.label(crate::tl!("Layout"));
-                                let combo = craft_ui::ComboBox::from_id_salt("plot_layout")
-                                    .selected_text(tab_label(&st.target))
-                                    .width(190.0)
-                                    .show_ui(ui, |ui| {
+                                let combo =
+                                    egui::ComboBox::from_id_salt("plot_layout").selected_text(tab_label(&st.target)).width(190.0).show_ui(ui, |ui| {
                                         for n in &targets {
                                             if ui.selectable_label(*n == st.target, tab_label(n)).clicked()
                                                 && (*n != st.target || st.sheets.len() > 1)

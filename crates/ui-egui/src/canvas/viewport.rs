@@ -45,9 +45,9 @@ pub(super) struct VpContent {
     motion: Option<(f64, Vec2)>,
     /// Bumped on each rebuild.
     pub(super) builds: u64,
-    mesh_key: Option<u64>,
+    pub(super) mesh_key: Option<u64>,
     mesh_slot: crate::gpu::MeshSlot,
-    mesh_origin: Vec2,
+    pub(super) mesh_origin: Vec2,
     /// A clipped viewport's outline on the GPU (see [`draw_vp_mask`]).
     mask_key: Option<u64>,
     mask_slot: crate::gpu::MeshSlot,
@@ -175,13 +175,16 @@ pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f
         draw_vp_mask(c, p, outline, xf_paper);
         stencil = crate::gpu::Stencil::Inside;
     }
-    let origin = crate::gpu::choose_origin(&c.list.bounds, xf.center, f64::from(xf.rect.height()) / xf.scale.max(1e-300));
-    let key = {
+    let mesh_hash = |o: Vec2| {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (c.builds, origin.x.to_bits(), origin.y.to_bits(), bg.0, bg.1, bg.2, lwdisplay).hash(&mut h);
+        (c.builds, o.x.to_bits(), o.y.to_bits(), bg.0, bg.1, bg.2, lwdisplay).hash(&mut h);
         h.finish()
     };
+    let view_height = f64::from(xf.rect.height()) / xf.scale.max(1e-300);
+    let reuse = c.mesh_key == Some(mesh_hash(c.mesh_origin)) && crate::gpu::origin_usable(c.mesh_origin, &c.list.bounds, xf.center, view_height);
+    let origin = if reuse { c.mesh_origin } else { crate::gpu::choose_origin(&c.list.bounds, xf.center, view_height) };
+    let key = mesh_hash(origin);
     if c.mesh_key != Some(key) {
         let mesh = crate::gpu::build_mesh(&c.list, origin, bg, lwdisplay);
         if let Ok(mut slot) = c.mesh_slot.lock() {
@@ -274,7 +277,10 @@ pub(super) fn viewport_highlight_tolerance(scale: f64) -> f64 {
 /// the hover are kept apart, so moving the cursor over objects doesn't tessellate the selection
 /// again; each is rebuilt only when the drawing, the objects, the zoom band or the layers frozen
 /// in the viewport change. An object on one of those layers is not drawn in the viewport, so it
-/// is not highlighted there either.
+/// is not highlighted there either, and neither are the parts of a block reference on them. The
+/// highlight is built as a selection through the viewport sees the objects, so a point on the
+/// layer Defpoints in a block stays in it, as the definition points of a dimension are
+/// ([`cadcraft_render::build_entities_in_viewport`]).
 #[derive(Default)]
 pub(super) struct VpHighlight {
     key: Option<u64>,
@@ -286,20 +292,75 @@ pub(super) struct VpHighlight {
 impl VpHighlight {
     pub(super) fn update(&mut self, st: &cadcraft_engine::DocState, handles: &[Handle], scale: f64) {
         let tolerance = viewport_highlight_tolerance(scale);
+        // Entering another viewport changes what is drawn without changing the drawing.
+        let frozen = st.viewport_frozen();
         let key = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            // Entering another viewport changes what is drawn without changing the drawing.
-            let frozen = st.viewport_frozen();
             (st.uid, st.revision, std::sync::Arc::as_ptr(&st.doc) as usize, tolerance.to_bits(), handles, frozen, super::list::font_generation())
                 .hash(&mut h);
             h.finish()
         };
         if self.key != Some(key) {
             let ents = handles.iter().filter_map(|h| st.doc.model.get(*h)).filter(|e| !st.hidden_in_viewport(e)).map(|e| e.as_ref());
-            self.list = cadcraft_render::build_entities(&st.doc, ents, &cadcraft_render::Options { tolerance, ..Default::default() });
+            self.list =
+                cadcraft_render::build_entities_in_viewport(&st.doc, ents, &cadcraft_render::Options { tolerance, ..Default::default() }, frozen);
             self.key = Some(key);
             self.list_gen = self.list_gen.wrapping_add(1);
         }
+    }
+}
+
+/// The part of the object under the cursor that the running command highlights instead of all of
+/// it (TRIM: the piece a click there removes; EXTEND: what it adds; see
+/// [`cadcraft_engine::Session::highlight`]). Worked out again only when the object, the cursor,
+/// the zoom, the drawing or the prompt changed, not on every frame with the cursor at rest.
+#[derive(Default)]
+pub(super) struct HoverPart {
+    key: Option<u64>,
+    pub(super) list: Option<DisplayList>,
+    /// Bumped on each computation.
+    pub(super) list_gen: u64,
+}
+
+impl HoverPart {
+    /// What a running command will change wherever the cursor is (TRIM's Fence and Crossing,
+    /// [`cadcraft_engine::Session::highlight_all`]) comes first; otherwise the part of the object
+    /// under the cursor ([`cadcraft_engine::Session::highlight`]).
+    pub(super) fn update(&mut self, session: &cadcraft_engine::Session, hover: Option<Handle>, cursor: Option<Vec2>, scale: f64) {
+        let (Some(c), Ok(st)) = (cursor, session.state()) else {
+            self.key = None;
+            self.list = None;
+            return;
+        };
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut hs = std::collections::hash_map::DefaultHasher::new();
+            let doc = (st.uid, st.revision, std::sync::Arc::as_ptr(&st.doc) as usize);
+            // Every answer the running command is given counts, not only those that change the
+            // prompt: a fence point taken back with Undo leaves the same prompt but a shorter fence.
+            let answers = (session.commands_started, session.inputs);
+            (
+                hover,
+                c.x.to_bits(),
+                c.y.to_bits(),
+                scale.to_bits(),
+                doc,
+                answers,
+                session.shift_down,
+                session.ctrl_down,
+                session.prompt_text(),
+                super::list::font_generation(),
+            )
+                .hash(&mut hs);
+            hs.finish()
+        };
+        if self.key == Some(key) {
+            return;
+        }
+        self.key = Some(key);
+        let ents = session.highlight_all(c).or_else(|| hover.and_then(|h| session.highlight(h, c)));
+        self.list = ents.map(|ents| super::list::rebuilt_preview(&st.doc, ents.iter(), scale));
+        self.list_gen = self.list_gen.wrapping_add(1);
     }
 }
