@@ -161,6 +161,9 @@ fn route_ui_subsystems(app: &mut CadApp, id: &str, params: &Value) -> Option<Res
     if let Some(r) = crate::blocks_palette::route(app, id, params) {
         return Some(r);
     }
+    if let Some(r) = crate::attedit::route(app, id, params) {
+        return Some(r);
+    }
     if let Some(r) = crate::bedit::route(app, id, params) {
         return Some(r);
     }
@@ -248,7 +251,7 @@ fn run_preference_command(app: &mut CadApp, id: &str, params: &Value) -> Option<
             },
             None => Ok(json!({ "saveFormat": app.ui.save_format.as_str() })),
         },
-        // `{"version": "2000"…"2018"}` sets the version new drawings are saved in; without it,
+        // `{"version": "2000"…"2018"}` sets the version Save As and Export write; without it,
         // reports it.
         id if id.starts_with("ui.saveversion") => {
             let name = id
@@ -259,7 +262,7 @@ fn run_preference_command(app: &mut CadApp, id: &str, params: &Value) -> Option<
                 Some(name) => match crate::SaveVersion::parse(&name) {
                     Some(v) => {
                         app.ui.save_version = v.year().to_string();
-                        app.session.echo(format!("New drawings will be saved as version {v}"));
+                        app.session.echo(crate::tf!("Save As and Export will write DXF and DWG files as version {version}", version = v));
                         Ok(json!({ "saveVersion": app.ui.save_version }))
                     }
                     None => Err(format!("unknown version \"{}\" (2000, 2004, 2007, 2010, 2013 or 2018)", name.chars().take(40).collect::<String>())),
@@ -356,6 +359,7 @@ fn run_language_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             }
             "ar" => "No Arabic font is installed, so the interface stays in English. Install one (Noto Sans Arabic, for example) to use Arabic.",
             "ka" => "This build has no Georgian font, so the interface stays in English. Build with craft-fonts (its Geor face) to use Georgian.",
+            "ta" => "No Tamil font is installed, so the interface stays in English. Install one (Noto Sans Tamil or Lohit Tamil, for example) to use Tamil.",
             _ => "No Chinese font is installed, so the interface stays in English. Install one (Noto Sans CJK, for example) to use Chinese.",
         });
     }
@@ -492,7 +496,7 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             app.pick_then(Pick::Save(name), move |app, p| {
                 // The default format is the format written, whatever extension the picker gave.
                 let p = crate::saveas::destination(&p, format.as_str()).inspect_err(|e| app.session.echo(e.clone()))?;
-                app.session.execute("saveas", &saveas_params(&app.ui, &app.session, &p)).map_err(|e| e.to_string())
+                app.session.execute("saveas", &crate::exchange::version_params(&app.ui, &p)).map_err(|e| e.to_string())
             })
             .unwrap_or(Ok(Value::Null))
         }
@@ -519,7 +523,9 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             app.ui.start_tab = false;
             Ok(Value::Null)
         }
-        "export" | "exp" | "import" | "imp" | "publish" | "preview" | "pre" if params.is_null() && app.session.state().is_ok() => {
+        "export" | "exp" | "import" | "imp" | "pdfimport" | "pdfi" | "publish" | "preview" | "pre"
+            if params.is_null() && app.session.state().is_ok() =>
+        {
             return Some(crate::exchange::route(app, id));
         }
         "ui.hidepalettes" => {
@@ -621,6 +627,17 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             crate::hatchdlg::open_create(app, matches!(id, "gradient" | "gd"));
             Ok(Value::Null)
         }
+        // Typed or from a menu (no parameters): ARRAYRECT and ARRAYPOLAR start the real command and
+        // open the Array window on it. ARRAY and -ARRAY stay on the command line, and JSON calls
+        // keep the JSON form.
+        "arrayrect" if params.is_null() => {
+            crate::arraydlg::open(app, cadcraft_engine::ArrayLiveKind::Rectangular);
+            Ok(Value::Null)
+        }
+        "arraypolar" if params.is_null() => {
+            crate::arraydlg::open(app, cadcraft_engine::ArrayLiveKind::Polar);
+            Ok(Value::Null)
+        }
         // Typed or from the Tools menu: the Command Aliases dialog. JSON calls keep the JSON form.
         "aliasedit" if params.is_null() => {
             crate::aliasdlg::open(app);
@@ -647,16 +664,6 @@ fn suggested_save_format(params: &Value, default: crate::SaveFormat) -> Result<c
         let shown: String = name.chars().take(40).collect();
         format!("unknown save format \"{shown}\" (dxf or dwg)")
     })
-}
-
-/// SAVEAS parameters for a path picked in the Save dialog: a drawing that has no file yet is saved
-/// in the default save version; one opened from a file keeps that file's version.
-fn saveas_params(ui: &crate::UiState, session: &cadcraft_engine::Session, path: &str) -> Value {
-    let untitled = session.state().is_ok_and(|s| s.path.is_none());
-    match crate::SaveVersion::parse(&ui.save_version) {
-        Some(v) if untitled => json!({ "path": path, "version": v.year() }),
-        _ => json!({ "path": path }),
-    }
 }
 
 fn set_save_format(app: &mut CadApp, format: crate::SaveFormat) -> Value {
@@ -736,7 +743,7 @@ pub fn tree(app: &CadApp) -> Vec<(String, Vec<Entry>)> {
     };
     for c in cadcraft_engine::command_specs() {
         if !c.menu.is_empty() {
-            add(c.menu, c.label, c.id, c.shortcut, (c.enabled)(&app.session).is_ok());
+            add(c.menu, c.label, c.id, c.shortcut, crate::clipboard::offered(&app.session, c));
         }
     }
     for (id, label, menu, sc) in UI_COMMANDS {
@@ -856,7 +863,7 @@ pub fn activate(app: &mut CadApp, id: &str) {
         run_transparent(app, id);
         return;
     }
-    if id == "xref" && app.ui.docking.layout.contains(&crate::docking::Panel::ExternalRefs) {
+    if id == "xref" && app.ui.docking.layout().contains(&crate::docking::Panel::ExternalRefs) {
         if let Err(e) = crate::xrefs::close_palette(app) {
             app.set_status(e);
         }
@@ -881,14 +888,36 @@ pub fn activate_native(app: &mut CadApp, ctx: &egui::Context, id: &str) {
             app.synthetic.extend(events);
             ctx.request_repaint();
         }
-        TextCommand::Events(events) => craft_ui::docking::send_keys(ctx, window, events),
+        TextCommand::Events(events) => {
+            // The menu took the key from the floating panel's own window: it reaches that window as the key pressed.
+            let host = craft_ui::runtime::windows::WindowHost::of(ctx);
+            let platform = craft_keymap::egui::platform(ctx);
+            for equivalent in events.iter().filter_map(|event| key_equivalent(event, platform)) {
+                host.key_equivalent(window, equivalent);
+            }
+        }
     }
 }
 
-/// The window whose text field has the keyboard: a floating panel's own OS window, or the main
-/// window.
+/// The key equivalent the native menu took for `event`: a copy, a cut, or a key press as a tap of its chord.
+fn key_equivalent(event: &egui::Event, platform: craft_keymap::Platform) -> Option<craft_ui::runtime::windows::KeyEquivalent> {
+    use craft_ui::runtime::windows::KeyEquivalent;
+    match event {
+        egui::Event::Copy => Some(KeyEquivalent::Copy),
+        egui::Event::Cut => Some(KeyEquivalent::Cut),
+        egui::Event::Key { key, pressed: true, modifiers, .. } => {
+            let key = craft_keymap::Key::from_egui(*key)?;
+            Some(KeyEquivalent::Tap(craft_keymap::Chord::new(craft_keymap::Mods::from_egui(modifiers, platform), key)))
+        }
+        _ => None,
+    }
+}
+
+/// The window whose text field has the keyboard: the window that has the keys (a floating panel's own OS window, or
+/// the main window) while a text field there has the focus.
 pub fn text_field_window(ctx: &egui::Context) -> Option<egui::ViewportId> {
-    craft_ui::docking::typing_window(ctx).or_else(|| ctx.text_edit_focused().then_some(egui::ViewportId::ROOT))
+    let host = craft_ui::runtime::windows::WindowHost::of(ctx);
+    host.typing().then(|| host.key_window())
 }
 
 /// Whether a focused text field takes the menu command `id` ([`activate_native`]): a native
@@ -985,6 +1014,7 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
     if app.ui.dialog.as_deref() != Some(crate::keys::DIALOG) {
         crate::keys::stop_recording(ctx);
     }
+    let float_edits = std::mem::take(&mut app.fired_edits);
     if crate::keys::recording(ctx) {
         return;
     }
@@ -993,25 +1023,67 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
     if app.closing.is_some() {
         return;
     }
+    crate::clipboard::pump(app, ctx);
     // A palette toggle is global even while its expression field owns keyboard focus.
     let quickcalc = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num8);
     if pairs.iter().any(|(s, id)| *s == quickcalc && id == "ui.toggle.quickcalc") && ctx.input_mut(|i| i.consume_shortcut(&quickcalc)) {
         run_transparent(app, "ui.toggle.quickcalc");
     }
-    if ctx.egui_wants_keyboard_input() {
+    if crate::framework::widget_has_keyboard(ctx) {
         return;
     }
     // Cmd/Ctrl+C, X and V arrive as clipboard events, not key presses.
-    let mut fire: Vec<String> = crate::clipboard::shortcut_commands(app, ctx).into_iter().map(str::to_string).collect();
+    // Why: keep clipboard commands and PasteTable in one ordered queue so same-frame events
+    // (such as Copy followed by Paste) dispatch in arrival order instead of PasteTable running
+    // ahead of earlier commands.
+    enum QueuedShortcut {
+        Command { id: String, from_clipboard: bool },
+        PasteTable(String),
+    }
+
+    let mut queue: Vec<QueuedShortcut> = Vec::new();
+    let mut seen_cmds: Vec<String> = Vec::new();
+    let mut pasted_table = false;
+    for action in crate::clipboard::shortcut_actions(app, ctx, float_edits) {
+        match action {
+            crate::clipboard::ShortcutAction::Command(id) => {
+                let id = id.to_string();
+                if !seen_cmds.contains(&id) {
+                    seen_cmds.push(id.clone());
+                    queue.push(QueuedShortcut::Command { id, from_clipboard: true });
+                }
+            }
+            crate::clipboard::ShortcutAction::PasteTable(tsv) => {
+                pasted_table = true;
+                queue.push(QueuedShortcut::PasteTable(tsv));
+            }
+        }
+    }
     ctx.input_mut(|i| {
         for (s, id) in &pairs {
-            if i.consume_shortcut(s) && !fire.contains(id) {
-                fire.push(id.clone());
+            if i.consume_shortcut(s) && !(pasted_table && matches!(id.as_str(), "pasteclip" | "pasteblock")) && !seen_cmds.contains(id) {
+                seen_cmds.push(id.clone());
+                queue.push(QueuedShortcut::Command { id: id.clone(), from_clipboard: false });
             }
         }
     });
-    for id in fire {
+    for item in queue {
+        let (id, from_clipboard) = match item {
+            QueuedShortcut::PasteTable(tsv) => {
+                app.cmd.buffer.clear();
+                if let Err(e) = app.session.start_paste_table(&tsv, None) {
+                    app.session.echo(e.to_string());
+                }
+                continue;
+            }
+            QueuedShortcut::Command { id, from_clipboard } => (id, from_clipboard),
+        };
         let id = id.as_str();
+        // A paste command bound to another key has read nothing yet: it is held like a menu paste.
+        if let Some(id) = crate::clipboard::paste_id(id).filter(|_| from_clipboard) {
+            crate::clipboard::run_read(app, id);
+            continue;
+        }
         // ISOPLANE (F5, Ctrl+E) switches the plane without cancelling the active command.
         if id == "isoplane" {
             if let Some(m) = app.session.execute(id, &json!({})).ok().and_then(|v| v.get("message").and_then(Value::as_str).map(str::to_string)) {
@@ -1255,5 +1327,62 @@ mod units_dialog_tests {
         assert!(app.ui.dialog.is_none(), "JSON calls never open dialogs");
         let h = &app.session.doc().unwrap().header;
         assert_eq!((h.i64("LUNITS", 0), h.i64("LUPREC", 0), h.i64("INSUNITS", 0)), (4, 3, 4));
+    }
+}
+
+#[cfg(test)]
+mod clipboard_order_tests {
+    use cadcraft_engine::Session;
+    use serde_json::json;
+
+    use crate::{CadApp, Services};
+
+    fn app_with_selected_line() -> CadApp {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let r = app.session.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        let h = cadcraft_doc::Handle::parse_hex(r["handles"][0].as_str().unwrap()).unwrap();
+        app.session.set_selection(vec![h]);
+        app
+    }
+
+    fn dispatch_events(app: &mut CadApp, events: Vec<egui::Event>) {
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput { events, ..Default::default() });
+        super::shortcuts(app, &ctx);
+        let mut out = ctx.end_pass();
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn copy_before_paste_table_in_same_frame_keeps_pastetable_active() {
+        let mut app = app_with_selected_line();
+        dispatch_events(&mut app, vec![egui::Event::Copy, egui::Event::Paste("A\tB\n1\t2".into())]);
+        assert!(!app.session.clipboard.is_empty());
+        assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("pastetable"));
+    }
+
+    #[test]
+    fn paste_table_before_copy_runs_copy_after_pastetable() {
+        let mut app = app_with_selected_line();
+        dispatch_events(&mut app, vec![egui::Event::Paste("A\tB\n1\t2".into()), egui::Event::Copy]);
+        assert!(!app.session.clipboard.is_empty());
+        assert!(app.session.running.is_none());
+    }
+
+    #[test]
+    fn paste_table_suppresses_duplicate_paste_shortcut_and_deduplicates_copy() {
+        let mut app = app_with_selected_line();
+        dispatch_events(
+            &mut app,
+            vec![
+                egui::Event::Copy,
+                egui::Event::Paste("A\tB\n1\t2".into()),
+                // If Copy deduplication failed, this trailing Copy would cancel `pastetable`.
+                egui::Event::Copy,
+                egui::Event::Key { key: egui::Key::V, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND },
+            ],
+        );
+        assert!(!app.session.clipboard.is_empty());
+        assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("pastetable"));
     }
 }

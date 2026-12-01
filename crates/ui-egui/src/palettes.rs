@@ -375,6 +375,49 @@ pub fn right_palettes(app: &mut CadApp, ui: &mut egui::Ui) {
     });
 }
 
+/// One of a layer row's On/Off, Freeze/Thaw or Lock/Unlock buttons, named with the layer as well,
+/// so a screen reader tells the rows' buttons apart.
+fn layer_row_icon(ui: &mut egui::Ui, icon: Icon, tip: &str, layer: &str) -> egui::Response {
+    let r = icons::button(ui, icon, 18.0, tip, false);
+    let enabled = ui.is_enabled();
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, false, format!("{}, {layer}", crate::i18n::t(tip))));
+    r
+}
+
+/// Up and Down in the current layer list move the focus from layer name to layer name, scrolling
+/// it into view, instead of down a column of row buttons (#3400). From the combo, Down goes to the
+/// current layer. `rows` holds each row's name and whether anything in the row has the focus.
+fn arrow_through_layer_names(ui: &mut egui::Ui, rows: &[(egui::Response, bool)], combo_focused: bool, current: Option<usize>) {
+    let step = ui.input(|i| {
+        let plain = |k| i.key_pressed(k) && !i.modifiers.any();
+        if plain(egui::Key::ArrowDown) {
+            1
+        } else if plain(egui::Key::ArrowUp) {
+            -1
+        } else {
+            0
+        }
+    });
+    if step == 0 || rows.is_empty() {
+        return;
+    }
+    let target = match rows.iter().position(|(_, focused)| *focused) {
+        Some(i) => i.saturating_add_signed(step).min(rows.len() - 1),
+        None if combo_focused && step > 0 => current.unwrap_or(0),
+        None => return,
+    };
+    let label = &rows[target].0;
+    ui.memory_mut(|m| {
+        // Instead of egui's own move to the nearest control below or above.
+        m.move_focus(egui::FocusDirection::None);
+        m.request_focus(label.id);
+    });
+    label.scroll_to_me(None);
+}
+
+/// Tallest a drop-down list of layers (or linetypes) grows before it scrolls.
+const LAYER_MENU_HEIGHT: f32 = 300.0;
+
 pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
     section_header(ui, "Layers");
@@ -436,25 +479,41 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
             p.text(pos2(x + 20.0, rect.center().y), egui::Align2::LEFT_CENTER, name, crate::theme::body(), t.text);
         }
         icons::paint(p, Rect::from_center_size(pos2(rect.right() - 12.0, rect.center().y), vec2(12.0, 12.0)), Icon::ChevronDown, false);
+        // The combo shows the current layer's name, so that is its name for screen readers too.
+        if let Some((name, ..)) = &cur_info {
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, name));
+        }
+        let combo_focused = resp.has_focus();
         egui::Popup::from_toggle_button_response(&resp).width(w).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-            for (name, on, frozen, locked, color) in &layers {
-                ui.horizontal(|ui| {
-                    if icons::button(ui, if *on { Icon::Bulb } else { Icon::BulbOff }, 18.0, "On/Off", false).clicked() {
-                        toggle = Some((name.clone(), "on", !*on));
-                    }
-                    if icons::button(ui, if *frozen { Icon::Snowflake } else { Icon::Sun }, 18.0, "Freeze/Thaw", false).clicked() {
-                        toggle = Some((name.clone(), "frozen", !*frozen));
-                    }
-                    if icons::button(ui, if *locked { Icon::Lock } else { Icon::Unlock }, 18.0, "Lock/Unlock", false).clicked() {
-                        toggle = Some((name.clone(), "locked", !*locked));
-                    }
-                    let (sr, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                    swatch(ui.painter(), sr, *color);
-                    if ui.selectable_label(name.eq_ignore_ascii_case(&cur), name).clicked() {
-                        set_current = Some(name.clone());
-                    }
-                });
-            }
+            // Scrolls, so layers past the bottom of the screen can still be reached (#3400).
+            egui::ScrollArea::vertical().id_salt("layers_current_menu").max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
+                let mut rows = Vec::with_capacity(layers.len());
+                for (name, on, frozen, locked, color) in &layers {
+                    ui.horizontal(|ui| {
+                        let on_off = layer_row_icon(ui, if *on { Icon::Bulb } else { Icon::BulbOff }, "On/Off", name);
+                        if on_off.clicked() {
+                            toggle = Some((name.clone(), "on", !*on));
+                        }
+                        let freeze = layer_row_icon(ui, if *frozen { Icon::Snowflake } else { Icon::Sun }, "Freeze/Thaw", name);
+                        if freeze.clicked() {
+                            toggle = Some((name.clone(), "frozen", !*frozen));
+                        }
+                        let lock = layer_row_icon(ui, if *locked { Icon::Lock } else { Icon::Unlock }, "Lock/Unlock", name);
+                        if lock.clicked() {
+                            toggle = Some((name.clone(), "locked", !*locked));
+                        }
+                        let (sr, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                        swatch(ui.painter(), sr, *color);
+                        let label = ui.selectable_label(name.eq_ignore_ascii_case(&cur), name);
+                        if label.clicked() {
+                            set_current = Some(name.clone());
+                        }
+                        let focused = [&on_off, &freeze, &lock, &label].iter().any(|r| r.has_focus());
+                        rows.push((label, focused));
+                    });
+                }
+                arrow_through_layer_names(ui, &rows, combo_focused, layers.iter().position(|l| l.0.eq_ignore_ascii_case(&cur)));
+            });
         });
     });
     ui.add_space(4.0);
@@ -522,13 +581,19 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
 
 /// Properties row: a right-aligned translated label in a 106-point layout box that exposes a Label node to accessibility and names the control added by `add`.
 fn prop_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+    data_row(ui, crate::i18n::t(label), add);
+}
+
+/// A Properties row labelled with the drawing's own text (an attribute tag), shown as it is: a
+/// name that happens to match an interface string must not be translated.
+fn data_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
     let t = Tokens::get();
     ui.horizontal(|ui| {
-        let mut job = egui::text::LayoutJob::simple(crate::i18n::t(label).to_string(), crate::theme::body(), t.text_dim, 106.0);
+        let mut job = egui::text::LayoutJob::simple(label.to_string(), crate::theme::body(), t.text_dim, 106.0);
         job.halign = egui::Align::RIGHT;
         let galley = ui.painter().layout_job(job);
         let (lr, label_response) = ui.allocate_exact_size(vec2(118.0, galley.size().y.max(22.0)), Sense::hover());
-        label_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), crate::i18n::t(label)));
+        label_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), label));
         ui.painter().galley(pos2(lr.right() - 6.0, lr.center().y - galley.size().y / 2.0), galley, t.text_dim);
         ui.label_inputs_by(label_response.id, add);
     });
@@ -575,6 +640,79 @@ fn edit_field(ui: &mut egui::Ui, id: egui::Id, value: String) -> Option<String> 
     out
 }
 
+/// Text waiting in an attribute's Properties field, kept with the attribute it was typed into: a
+/// reorder, an edit from elsewhere, or an undo can put another attribute in that place. The whole
+/// row is kept, which holds the whole stored attribute (`AttributeRow::record`): two attributes can
+/// share a tag, a value and even an insertion point, and still differ in text height, rotation,
+/// justification, style or their own overrides, which a reorder of the block's definitions swaps.
+#[derive(Clone)]
+struct PendingAttr {
+    row: cadcraft_engine::AttributeRow,
+    text: String,
+}
+
+/// [`edit_field`] for the value of attribute `a`, which the drawing has where this row is. The
+/// field is a place in the reference (addressed by index, which keeps attributes sharing a tag
+/// apart), so the pending text stays bound to the attribute it was typed into: when the place
+/// holds another one — any stored property differs, not only the tag, value and insertion point —
+/// the text is dropped (and `stale` set) rather than written to it.
+fn attr_field(ui: &mut egui::Ui, id: egui::Id, a: &cadcraft_engine::AttributeRow, stale: &mut bool) -> Option<String> {
+    if take_stale_pending(ui, id, Some(a), stale) {
+        let te = id.with("te");
+        // The field had another attribute when this frame's input was queued, so take none of it:
+        // neither a commit nor a new pending buffer may reach the one here now. The field shows
+        // the drawing's value, inert for this frame, and editing resumes on the next one.
+        let mut buf = a.value.clone();
+        let w = ui.available_width() - 10.0;
+        ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut buf).id(te).font(crate::theme::body()).interactive(false));
+        return None;
+    }
+    let pending = ui.data(|d| d.get_temp::<PendingAttr>(id));
+    let mut buf = pending.map_or_else(|| a.value.clone(), |p| p.text);
+    let w = ui.available_width() - 10.0;
+    let te = id.with("te");
+    let resp = ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut buf).id(te).font(crate::theme::body()));
+    // Keyboard focus from memory, as in `edit_field`.
+    if ui.memory(|m| m.has_focus(te)) {
+        ui.data_mut(|d| d.insert_temp(id, PendingAttr { row: a.clone(), text: buf.clone() }));
+    } else {
+        ui.data_mut(|d| d.remove::<PendingAttr>(id));
+    }
+    (resp.lost_focus() && buf != a.value).then_some(buf)
+}
+
+/// Drop pending text when the row changed or disappeared. Return true if the field must ignore this frame's input.
+fn take_stale_pending(ui: &mut egui::Ui, id: egui::Id, current: Option<&cadcraft_engine::AttributeRow>, stale: &mut bool) -> bool {
+    let pending = ui.data(|d| d.get_temp::<PendingAttr>(id));
+    if let Some(row) = current
+        && pending.as_ref().is_none_or(|p| p.row == *row)
+    {
+        return false;
+    }
+    // Report it only when text the drawing does not have was waiting: merely focusing a field
+    // loses nothing.
+    if let Some(p) = pending {
+        *stale |= p.text != p.row.value;
+        ui.data_mut(|d| d.remove::<PendingAttr>(id));
+    }
+    ui.memory_mut(|m| m.surrender_focus(id.with("te")));
+    true
+}
+
+/// Keep the previous row count for this reference so removed fields can release their pending text.
+fn discard_removed_attr_fields(ui: &mut egui::Ui, count_id: egui::Id, field_id: impl Fn(usize) -> egui::Id, count: usize, stale: &mut bool) {
+    let previous_count = ui.data_mut(|d| {
+        if count == 0 {
+            d.remove_temp::<usize>(count_id).unwrap_or_default()
+        } else {
+            std::mem::replace(d.get_temp_mut_or_default::<usize>(count_id), count)
+        }
+    });
+    for i in count..previous_count {
+        take_stale_pending(ui, field_id(i), None, stale);
+    }
+}
+
 /// A committed numeric field read as the command line reads numbers (`36`, `3'`, `3'-6 1/2"`,
 /// `6 1/2`). Text it can't read goes to `bad`, to be reported rather than dropped.
 fn number(typed: Option<String>, bad: &mut Option<String>) -> Option<f64> {
@@ -584,6 +722,15 @@ fn number(typed: Option<String>, bad: &mut Option<String>) -> Option<f64> {
         *bad = Some(typed);
     }
     v
+}
+
+/// Text typed into an attribute's field and still waiting there when the attributes changed is
+/// dropped, not given to whichever attribute is in that place now; say so, as a rejected value
+/// says so.
+fn report_stale_attribute(app: &mut CadApp, stale: bool) {
+    if stale {
+        app.session.echo(crate::tl!("The attributes changed: the value was not applied."));
+    }
 }
 
 /// Reports a numeric field the user typed that isn't a number; the field shows its value again.
@@ -599,12 +746,15 @@ fn pick_menu(ui: &mut egui::Ui, current: &str, items: impl IntoIterator<Item = S
     let shown = |s: &str| if ["ByLayer", "ByBlock"].contains(&s) { crate::i18n::t(s).to_string() } else { s.to_string() };
     let mut out = None;
     ui.menu_button(shown(current), |ui| {
-        for it in items {
-            if ui.button(shown(&it)).clicked() {
-                out = Some(it);
-                ui.close();
+        // A drawing can have more layers or linetypes than fit on the screen (#3400).
+        egui::ScrollArea::vertical().max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
+            for it in items {
+                if ui.button(shown(&it)).clicked() {
+                    out = Some(it);
+                    ui.close();
+                }
             }
-        }
+        });
     });
     out
 }
@@ -634,19 +784,28 @@ fn read_only(ui: &mut egui::Ui, text: &str) {
     value_box(ui, crate::i18n::t(text), false, false).on_hover_text(crate::tl!("Read-only"));
 }
 
+/// The All and My halves of the Properties header's segmented control, which ends at `right`:
+/// 35 px each, wider where a label needs it (a Tamil "All" does), so labels never overlap.
+fn segment_halves(right: f32, top: f32, all_width: f32, my_width: f32) -> (Rect, Rect) {
+    let fit = |text: f32| (text + 12.0).max(35.0);
+    let my = Rect::from_min_size(pos2(right - fit(my_width), top), vec2(fit(my_width), 18.0));
+    let all = Rect::from_min_size(pos2(my.left() - fit(all_width), top), vec2(fit(all_width), 18.0));
+    (all, my)
+}
+
 /// The Properties header: All/My, the selection-type filter and the PICKADD / Select Objects /
 /// Quick Select buttons.
 fn properties_header(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
     let hr = section_header(ui, "Properties");
     // All | My segmented control ("My" property sets don't exist yet).
-    let seg = Rect::from_min_size(pos2(hr.right() - 120.0, hr.top() + 4.0), vec2(70.0, 18.0));
-    ui.painter().rect_filled(seg, 3.0, t.chrome_dark);
-    let half = Rect::from_min_size(seg.min, vec2(35.0, 18.0));
-    let my = half.translate(vec2(35.0, 0.0));
+    let (all_label, my_label) = (crate::tl!("All"), crate::tl!("My"));
+    let width = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), crate::theme::small(), t.text).size().x;
+    let (half, my) = segment_halves(hr.right() - 50.0, hr.top() + 4.0, width(all_label), width(my_label));
+    ui.painter().rect_filled(half.union(my), 3.0, t.chrome_dark);
     ui.painter().rect_filled(if app.ui.properties_all { half } else { my }, 3.0, t.control);
-    ui.painter().text(half.center(), egui::Align2::CENTER_CENTER, crate::tl!("All"), crate::theme::small(), t.text);
-    ui.painter().text(my.center(), egui::Align2::CENTER_CENTER, crate::tl!("My"), crate::theme::small(), t.text_faint);
+    ui.painter().text(half.center(), egui::Align2::CENTER_CENTER, all_label, crate::theme::small(), t.text);
+    ui.painter().text(my.center(), egui::Align2::CENTER_CENTER, my_label, crate::theme::small(), t.text_faint);
     ui.interact(my, ui.scope_id().with("prop_my"), Sense::hover()).on_hover_text(crate::tl!("My properties: not available yet"));
     let sel = app.session.selection();
     let pickadd = app.session.settings.pickadd;
@@ -793,6 +952,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
     properties_header(app, ui);
     let sel = app.session.selection();
+    let uid = app.session.state().ok().map(|st| st.uid);
     let Ok(d) = app.session.doc() else { return };
     ui.add_space(4.0);
     let h = &d.header;
@@ -990,6 +1150,9 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
     let ids = &*memo.ids();
     let mut set: Option<Value> = None;
     let mut custom_set: Option<Value> = None;
+    let mut att_set: Option<Value> = None;
+    // A Properties attribute field whose pending text was discarded after a change or removal.
+    let mut att_stale = false;
     let group = |ui: &mut egui::Ui, title: &str| {
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
         ui.painter().rect_filled(r.shrink2(vec2(6.0, 1.0)), 2.0, t.chrome_dark);
@@ -1012,7 +1175,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
     });
     prop_row(ui, "Layer", |ui| {
         ui.menu_button(layer.clone(), |ui| {
-            egui::ScrollArea::vertical().id_salt("properties_layer_menu").max_height(300.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("properties_layer_menu").max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
                 for l in &layers {
                     if ui.button(l).clicked() {
                         set = Some(json!({ "handles": ids, "layer": l }));
@@ -1057,7 +1220,10 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
         });
     });
     prop_row(ui, "Transparency", |ui| {
-        ui.menu_button(crate::i18n::t(&tr), |ui| {
+        // A click inside leaves the menu open, so a click on the percentage box starts typing in
+        // it instead of closing the menu (#3573); ByLayer and ByBlock close it themselves.
+        let keep_open = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        egui::containers::menu::MenuButton::new(crate::i18n::t(&tr)).config(keep_open).ui(ui, |ui| {
             for v in ["ByLayer", "ByBlock"] {
                 if ui.button(crate::i18n::t(v)).clicked() {
                     set = Some(json!({ "handles": ids, "transparency": v }));
@@ -1070,8 +1236,9 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
             let cur = tr.parse::<u8>().ok();
             let mut pct = ui.data_mut(|d| d.get_temp::<u8>(tid)).or(cur).unwrap_or(0);
             ui.horizontal(|ui| {
-                ui.label(crate::tl!("Percent"));
-                let r = ui.add(egui::DragValue::new(&mut pct).range(0..=90).speed(0.5));
+                let label = ui.label(crate::tl!("Percent"));
+                // A slider shows the 0 to 90 range; its box takes a typed value.
+                let r = ui.add(egui::Slider::new(&mut pct, 0..=90)).labelled_by(label.id);
                 if r.dragged() || r.has_focus() {
                     ui.data_mut(|d| d.insert_temp(tid, pct));
                 }
@@ -1220,6 +1387,35 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
                         });
                     }
                 }
+                let atts = cadcraft_engine::attributes(d, e.handle);
+                // Handles repeat across drawings. Use the same field IDs for display and cleanup.
+                let scope = ui.scope_id();
+                let field_id = |i| scope.with(("attval", uid, e.handle, i));
+                if !atts.is_empty() {
+                    group(ui, "Attributes");
+                    for (i, a) in atts.iter().enumerate() {
+                        data_row(ui, &a.tag, |ui| {
+                            // A value with line breaks is edited in the Edit Attributes dialog;
+                            // a single-line field would join its lines.
+                            if !a.editable || a.value.contains('\n') {
+                                // The value cannot be edited here now (it became constant, or it
+                                // gained a line break), but text typed while it could still waits
+                                // under this place: drop and report it, as `attr_field` does.
+                                take_stale_pending(ui, field_id(i), Some(a), &mut att_stale);
+                                let r = value_box(ui, &a.value.replace('\n', " "), false, false);
+                                r.on_hover_text(if a.editable {
+                                    crate::tl!("Multiline: edit it with Edit Attributes")
+                                } else {
+                                    crate::tl!("Constant")
+                                });
+                            } else if let Some(v) = attr_field(ui, field_id(i), a, &mut att_stale) {
+                                // By place: another attribute may share the tag.
+                                att_set = Some(json!({ "handle": e.handle.hex(), "at": { i.to_string(): v } }));
+                            }
+                        });
+                    }
+                }
+                discard_removed_attr_fields(ui, scope.with(("attcount", uid, e.handle)), field_id, atts.len(), &mut att_stale);
             }
             _ => {}
         }
@@ -1467,8 +1663,12 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
         app.session.echo(crate::tf!("{property}: that value can't be used here.", property = crate::i18n::t(e.label)));
     }
     report_bad(app, bad);
+    report_stale_attribute(app, att_stale);
     if let Some(p) = custom_set {
         let _ = app.run("blocks.reference.set", p);
+    }
+    if let Some(p) = att_set {
+        let _ = app.run("attedit", p);
     }
 }
 
@@ -1479,6 +1679,18 @@ mod tests {
     use cadcraft_engine::Session;
     use egui::{Color32, Shape};
     use egui_kittest::kittest::Queryable;
+
+    /// English keeps the 35 px halves where they were (right − 120 to right − 50); a longer label
+    /// widens its own half, leftwards, so All and My never overlap.
+    #[test]
+    fn all_my_halves_fit_their_labels() {
+        let (all, my) = segment_halves(200.0, 10.0, 14.0, 13.0);
+        assert_eq!(all, Rect::from_min_size(pos2(130.0, 10.0), vec2(35.0, 18.0)));
+        assert_eq!(my, Rect::from_min_size(pos2(165.0, 10.0), vec2(35.0, 18.0)));
+        let (all, my) = segment_halves(200.0, 10.0, 58.0, 30.0);
+        assert!(all.width() >= 58.0 + 12.0 && my.width() >= 30.0 + 12.0, "{all:?} {my:?}");
+        assert!(all.right() <= my.left() && my.right() == 200.0, "{all:?} {my:?}");
+    }
 
     #[test]
     fn shown_part_takes_off_only_the_number_tag() {
@@ -1537,6 +1749,35 @@ mod tests {
             output.textures_delta.clear();
         }
         texts
+    }
+
+    /// An attribute tag is the drawing's text: in Spanish `To` is still `To`, not `A`, while the
+    /// interface around it is translated.
+    #[test]
+    fn attribute_tags_in_properties_are_not_translated() {
+        let mut app = CadApp::new(Session::default(), Services::default());
+        let mut hs = vec![app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap()["handles"][0].clone()];
+        hs.push(app.run("attdef", json!({ "tag": "To", "default": "T-201", "at": [0, 1] })).unwrap()["handle"].clone());
+        app.run("block", json!({ "name": "B", "base": [0, 0], "handles": hs, "keep": "delete" })).unwrap();
+        let r = app.run("insert", json!({ "name": "B", "at": [0, 0] })).unwrap();
+        let h = cadcraft_engine::doc::Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+        // Set here: a file can hold what the commands would not create (a mixed-case tag).
+        app.session
+            .doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                if let EntityKind::Insert(i) = &mut e.kind {
+                    i.attribs[0].tag = "To".into();
+                    i.attribs[0].text.value = "T-201".into();
+                }
+            })
+            .unwrap();
+        app.run("select", json!({ "handles": [r["handle"].clone()] })).unwrap();
+
+        let texts = crate::i18n::with_language("es", || painted_texts(&mut app, properties_section));
+        assert!(texts.iter().any(|t| t == "Rotación"), "the interface is translated; painted: {texts:?}");
+        assert!(texts.iter().any(|t| t == "To"), "the tag is shown as it is; painted: {texts:?}");
+        assert!(!texts.iter().any(|t| t == "A"), "the tag is not translated; painted: {texts:?}");
     }
 
     /// Several dimensions selected: the Properties palette shows all of a dimension's properties,
@@ -1696,6 +1937,33 @@ mod tests {
                 app.run("circle", p).unwrap()["handle"].as_str().unwrap().to_string()
             })
             .collect()
+    }
+
+    /// #3573: a click on the Transparency menu's percentage box leaves the menu open and lets a
+    /// value be typed into it.
+    #[test]
+    fn a_transparency_percentage_can_be_typed() {
+        let mut app = CadApp::new(Session::default(), Services::default());
+        let line = app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        let handle = line["handles"][0].as_str().unwrap().to_string();
+        app.run("select", json!({ "handles": [handle.clone()] })).unwrap();
+        let mut h = palette(app);
+        // The menu button shows its value (ByLayer, as other rows do); take the one on the
+        // Transparency row.
+        let row = h.get_by_role_and_label(egui::accesskit::Role::Label, "Transparency").rect();
+        h.query_all_by_label("ByLayer").find(|n| n.rect().center().y > row.top() && n.rect().center().y < row.bottom()).unwrap().click();
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Percent").click();
+        h.run_steps(3);
+        let field = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Percent");
+        assert!(field.is_focused(), "the click leaves the menu open, with the percentage box focused");
+        field.type_text("50");
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        let h0 = cadcraft_engine::doc::Handle::parse_hex(&handle).unwrap();
+        let shown = h.state().session.doc().unwrap().entity(h0).map(|e| e.common.transparency);
+        assert_eq!(shown, Some(cadcraft_engine::doc::Transparency::Percent(50)), "the typed percentage reaches the line");
     }
 
     /// A value typed into the palette goes to every selected object, not just the first.

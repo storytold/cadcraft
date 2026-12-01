@@ -22,31 +22,34 @@ fn app_with_picker(answer: Option<String>) -> (CadApp, Rc<RefCell<Vec<String>>>)
     (CadApp::new(Session::new(), services), asked)
 }
 
-/// Save As opens the dialog, not the picker, on the default save format (for an opened drawing
-/// too, #2199) and the drawing's own version, and its choices become the `saveas` parameters.
+/// Save As opens the dialog, not the picker, on the default save format and version (for an opened
+/// drawing too, #2199, #3213), and its choices become the `saveas` parameters.
 #[test]
-fn save_as_opens_the_dialog_with_the_default_format_and_the_drawings_own_version() {
+fn save_as_opens_the_dialog_with_the_default_format_and_version() {
     let (mut app, asked) = app_with_picker(Some("x.dxf".into()));
     app.start("ui.saveas");
     assert_eq!(app.ui.dialog.as_deref(), Some("saveas"));
     assert!(asked.borrow().is_empty(), "the picker waits for Save...");
     let st = app.saveas.clone().unwrap();
     assert_eq!((st.file_type, st.version, st.binary), (FileType::Dxf, SaveVersion::R2018, false));
-    // A drawing opened as a 2000 DWG, with DWG as the default save format.
+    // A drawing opened as a 2000 DWG, with DWG 2004 as the default save format.
     app.ui.save_format = crate::SaveFormat::Dwg;
+    app.ui.save_version = "2004".into();
     let mut d = cadcraft_doc::Drawing::new_metric();
     d.header.set_str("ACADVER", "AC1015");
     app.session.open_drawing(d, "plan.dwg", Some("/tmp/plan.dwg".into()));
     open(&mut app);
     let st = app.saveas.clone().unwrap();
-    assert_eq!((st.file_type, st.version), (FileType::Dwg, SaveVersion::R2000));
+    assert_eq!((st.file_type, st.version), (FileType::Dwg, SaveVersion::R2004));
     assert_eq!(st.suggested_name("plan.dwg"), "plan.dwg");
+    // The version picked in the dialog is the one written, not the default.
+    let st = SaveAsState { version: SaveVersion::R2000, ..st };
     assert_eq!(st.params("/tmp/plan.dwg"), json!({ "path": "/tmp/plan.dwg", "version": "2000" }));
-    // With DXF as the default, the same DWG is offered as DXF in its own version.
+    // With DXF as the default, the same DWG is offered as DXF in the default version.
     app.ui.save_format = crate::SaveFormat::Dxf;
     open(&mut app);
     let st = app.saveas.clone().unwrap();
-    assert_eq!((st.file_type, st.version), (FileType::Dxf, SaveVersion::R2000));
+    assert_eq!((st.file_type, st.version), (FileType::Dxf, SaveVersion::R2004));
     // A template from a file is offered in the default format too, as upstream's Save As does.
     app.session.open_drawing(cadcraft_doc::Drawing::new_metric(), "base.dwt", Some("/tmp/base.dwt".into()));
     open(&mut app);
@@ -155,6 +158,7 @@ fn the_dialog_renders_its_choices() {
             st.file_type = ft;
         }
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         let input =
             egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))), ..Default::default() };
         for _ in 0..2 {

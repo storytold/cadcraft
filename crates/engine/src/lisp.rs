@@ -75,6 +75,10 @@ pub struct Env {
     /// The command history's length after LISP last printed a line: when something else wrote since
     /// (a prompt, a command's echo), a leading newline only ends that line.
     pub printed_at: Option<usize>,
+    /// Application names `regapp` registered (upper case). A drawing's APPID table is written
+    /// from the xdata its objects carry, so this only makes `regapp` answer like AutoCAD's and
+    /// shows the names in the APPID table `tblsearch` lists.
+    pub regapps: std::collections::BTreeSet<String>,
 }
 
 impl Default for Env {
@@ -93,6 +97,7 @@ impl Default for Env {
             pending_block: None,
             objects: objects::Names::default(),
             printed_at: None,
+            regapps: std::collections::BTreeSet::new(),
         };
         builtins::install(&mut e);
         e
@@ -143,7 +148,8 @@ pub struct LispState {
     /// the step is charged it without charging the enclosing callback a second time.
     pub(crate) callback_work: u64,
     /// The `callback_used` value the callback running now (and so every one it calls) must not
-    /// pass: the lowest of its own and its callers' allowances.
+    /// pass: the lowest of its own and its callers' allowances, and of what is left to an
+    /// expression typed at a prompt.
     pub(crate) callback_ceiling: Option<u64>,
 }
 
@@ -169,12 +175,14 @@ pub(crate) struct Limits {
     pub string_bytes: u64,
     /// Maximum interpreter steps per synchronous callback.
     pub callback_steps: u64,
+    /// Steps a routine run on without frames ([`Session::lisp_run_until_input`]) may take in all.
+    pub frameless_steps: u64,
 }
 
 impl Default for Limits {
-    /// Provide finite cons-cell, string-byte, and synchronous-callback limits for a LISP run.
+    /// Provide finite cons-cell, string-byte, synchronous-callback and step limits for a LISP run.
     fn default() -> Self {
-        Limits { cells: value::MAX_CELLS, string_bytes: value::STRING_BUDGET, callback_steps: 500_000_000 }
+        Limits { cells: value::MAX_CELLS, string_bytes: value::STRING_BUDGET, callback_steps: 500_000_000, frameless_steps: BLOCKING_CAP }
     }
 }
 
@@ -200,7 +208,10 @@ struct Run {
     inputs: std::collections::VecDeque<Value>,
     /// Run to the end without waiting (programmatic calls): `get…` without an input gets nil.
     blocking: bool,
-    /// Steps taken, for the cap on blocking runs.
+    /// An expression typed at a command's prompt ([`Session::lisp_eval_answer`]): blocking, with
+    /// [`ANSWER_CAP`] steps instead of [`BLOCKING_CAP`].
+    answer: bool,
+    /// Steps taken, for the caps on blocking runs and on routines run on without frames.
     steps: u64,
     /// The `*error*` handler is the one running.
     handler: bool,
@@ -215,6 +226,10 @@ struct Run {
 const SLICE: u64 = 400_000;
 /// Steps a blocking run (a programmatic call) may take before it is stopped.
 const BLOCKING_CAP: u64 = 500_000_000;
+/// Steps an expression typed at a command's prompt may take, the callbacks it runs included. It
+/// runs blocking, since its value is the prompt's answer, so the interface draws no frame and
+/// Esc doesn't reach it until it ends; a routine at `Command:` runs a slice per frame instead.
+const ANSWER_CAP: u64 = 20_000_000;
 
 impl Session {
     /// The LISP environment of the active drawing.
@@ -272,12 +287,19 @@ impl Session {
         inputs: Vec<Value>,
     ) -> crate::Result<Option<std::result::Result<Value, String>>> {
         let forms = read::read_all(src).map_err(|e| crate::EngineError::Other(format!("; error: {}", e.msg)))?;
-        self.lisp_start(Machine::forms(forms), print, blocking, inputs, "LISP".into())
+        self.lisp_start(Machine::forms(forms), print, blocking, inputs, "LISP".into(), false)
+    }
+
+    /// Evaluate an expression typed at a command's prompt, whose value is the answer: it runs to
+    /// the end as a programmatic call does, within [`ANSWER_CAP`] steps.
+    pub(crate) fn lisp_eval_answer(&mut self, src: &str) -> crate::Result<Option<std::result::Result<Value, String>>> {
+        let forms = read::read_all(src).map_err(|e| crate::EngineError::Other(format!("; error: {}", e.msg)))?;
+        self.lisp_start(Machine::forms(forms), false, true, Vec::new(), "LISP".into(), true)
     }
 
     /// Call a LISP function (`c:` commands typed at the command line).
     fn lisp_call(&mut self, f: Value, label: String) -> crate::Result<Option<std::result::Result<Value, String>>> {
-        self.lisp_start(Machine::calling(f, Vec::new()), false, false, Vec::new(), label)
+        self.lisp_start(Machine::calling(f, Vec::new()), false, false, Vec::new(), label, false)
     }
 
     fn lisp_start(
@@ -287,6 +309,7 @@ impl Session {
         blocking: bool,
         inputs: Vec<Value>,
         label: String,
+        answer: bool,
     ) -> crate::Result<Option<std::result::Result<Value, String>>> {
         if self.lisp.active {
             return Err(crate::EngineError::Other("a LISP routine is already running".into()));
@@ -305,6 +328,7 @@ impl Session {
             before,
             inputs: inputs.into(),
             blocking,
+            answer,
             steps: 0,
             handler: false,
             string_bytes: 0,
@@ -346,6 +370,28 @@ impl Session {
         self.lisp.run.as_ref().is_some_and(|r| matches!(r.waiting, Some(Need::Yield)))
     }
 
+    /// Carry on a routine that gave the interface a frame ([`Session::lisp_busy`]) until it ends or
+    /// waits for input, where nothing else would: a script calls this before each input it gives,
+    /// which belongs to what the routine waits for or comes after it, and once it ends; a host
+    /// with no window calls it after each line it types. No one can stop the routine by hand
+    /// meanwhile, so past `limits.frameless_steps` steps, as many as a programmatic call may take,
+    /// it stops with the error such a call gets.
+    pub fn lisp_run_until_input(&mut self) {
+        while self.lisp_busy() {
+            let cap = self.lisp.limits.frameless_steps;
+            if self.lisp.run.as_ref().is_some_and(|r| r.steps > cap) {
+                // `*error*` gets the message and runs on the same count: an endless one stops at
+                // the next pass.
+                self.lisp_error(LispError::quit(format!("routine stopped after {cap} steps")));
+                continue;
+            }
+            if let Some(r) = self.lisp.run.as_mut() {
+                r.waiting = None;
+            }
+            self.lisp_drive();
+        }
+    }
+
     /// Run the machine until it finishes or waits.
     fn lisp_drive(&mut self) {
         loop {
@@ -363,11 +409,21 @@ impl Session {
             let mut env = self.lisp_env_take();
             value::set_string_budget(run.string_bytes, self.lisp.limits.string_bytes);
             value::set_cell_limit(self.lisp.limits.cells.max(run.cells_at_start));
+            // What the routine feeds the command line is the program's input: the command it
+            // starts, even when another one is running and the token reaches
+            // [`Session::typed`] first, never opens a dialog. Restored after the slice, a panic
+            // in it included, so a person's later command keeps its own origin.
+            let program_input = std::mem::replace(&mut self.program_input, true);
+            // Set for every slice (callbacks run only inside one). An answer's callbacks
+            // (`vl-sort`'s comparator…) run inside one of its steps: they share what is left of
+            // its allowance instead of each taking a callback's own.
+            self.lisp.callback_ceiling = run.answer.then(|| self.lisp.callback_used.saturating_add(ANSWER_CAP.saturating_sub(run.steps)));
             let outcome = {
                 let machine = &mut run.machine;
                 let mut ctx = Ctx { s: self, env: &mut env, depth: 0 };
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| machine.run(&mut ctx, SLICE)))
             };
+            self.program_input = program_input;
             run.string_bytes = value::string_bytes_used();
             let outcome = match outcome {
                 Ok(o) => o,
@@ -389,9 +445,21 @@ impl Session {
             // The work the slice did, which one step can take far past the slice. After a panic
             // `used` is still the previous slice's; the run ends with the error anyway.
             run.steps = run.steps.saturating_add(run.machine.used);
-            if run.blocking && run.steps > BLOCKING_CAP && matches!(outcome, Outcome::Wait(_)) {
+            // An answer that failed past its cap was stopped by the cap too: a callback that ran
+            // out of what was left ends here past the cap, since the step that called it counts.
+            let past_cap = if run.answer {
+                run.steps > ANSWER_CAP && matches!(outcome, Outcome::Wait(_) | Outcome::Error(_))
+            } else {
+                run.steps > BLOCKING_CAP && matches!(outcome, Outcome::Wait(_))
+            };
+            if run.blocking && past_cap {
+                let msg = if run.answer {
+                    format!("expression at a prompt stopped after {ANSWER_CAP} steps; run long routines at Command:, where Esc stops them")
+                } else {
+                    format!("routine stopped after {BLOCKING_CAP} steps")
+                };
                 self.lisp.run = Some(run);
-                self.lisp_error(LispError::quit(format!("routine stopped after {BLOCKING_CAP} steps")));
+                self.lisp_error(LispError::quit(msg));
                 return;
             }
             match outcome {
@@ -679,6 +747,15 @@ impl Session {
         let label = cur.label.clone();
         to.push_back(cur);
         Some(label)
+    }
+
+    /// Why U may not take back the running routine's last step: it would undo a REFCLOSE Save
+    /// that already wrote an xref's file ([`crate::cmd::blocks::refedit::undo_barrier`]).
+    pub(crate) fn lisp_undo_barrier(&self) -> Option<String> {
+        let uid = self.routine_steps()?;
+        let st = self.docs.iter().find(|d| d.uid == uid)?;
+        let snap = self.lisp.steps.undo.back()?;
+        crate::cmd::blocks::refedit::undo_barrier(&st.doc, &snap.doc)
     }
 
     /// U or REDO inside the running routine went on to the drawing's steps before it: the

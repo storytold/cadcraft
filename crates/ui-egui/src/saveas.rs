@@ -72,26 +72,20 @@ pub struct SaveAsState {
 }
 
 impl SaveAsState {
-    /// The choices a drawing starts from: the default save format, the drawing's own version (an
-    /// untitled drawing: the default save version) and its binary flag.
+    /// The choices a drawing starts from: the default save format and version (File ▸ Default Save
+    /// Format), for an opened drawing too, and the drawing's binary flag.
     pub fn for_app(app: &CadApp) -> SaveAsState {
         let st = app.session.state().ok();
-        let untitled = st.as_ref().is_none_or(|s| s.path.is_none());
-        // The default save format, for an opened drawing too (#2199: AutoCAD's Options > Open and
-        // Save > "Save as"); the dialog can change it.
+        // The default save format and version, for an opened drawing too (#2199, #3213: AutoCAD's
+        // Options > Open and Save > "Save as"); the dialog can change both.
         let file_type = match app.ui.save_format {
             SaveFormat::Dxf => FileType::Dxf,
             SaveFormat::Dwg => FileType::Dwg,
         };
-        let own = st.as_ref().and_then(|s| s.drawing().header.get("ACADVER").and_then(cadcraft_doc::HVal::as_str).and_then(SaveVersion::for_acadver));
-        let version = match (untitled, own) {
-            (false, Some(v)) => v,
-            _ => SaveVersion::parse(&app.ui.save_version).unwrap_or_default(),
-        };
         SaveAsState {
             drawing_uid: st.as_ref().map(|s| s.uid),
             file_type,
-            version,
+            version: SaveVersion::parse(&app.ui.save_version).unwrap_or_default(),
             binary: st.as_ref().is_some_and(|s| s.binary_dxf) && file_type == FileType::Dxf,
         }
     }
@@ -209,7 +203,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             ui.set_max_width(440.0);
             egui::Grid::new("saveas_grid").num_columns(2).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
                 ui.label(crate::tl!("File type"));
-                craft_ui::ComboBox::from_id_salt("saveas_type").selected_text(st.file_type.label()).width(260.0).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("saveas_type").selected_text(st.file_type.label()).width(260.0).show_ui(ui, |ui| {
                     for ft in FileType::ALL {
                         ui.selectable_value(&mut st.file_type, ft, ft.label());
                     }
@@ -217,7 +211,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 ui.end_row();
                 if st.file_type.versioned() {
                     ui.label(crate::tl!("Version"));
-                    craft_ui::ComboBox::from_id_salt("saveas_version").selected_text(version_label(st.version)).width(260.0).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("saveas_version").selected_text(version_label(st.version)).width(260.0).show_ui(ui, |ui| {
                         for v in SaveVersion::ALL {
                             ui.selectable_value(&mut st.version, v, version_label(v));
                         }

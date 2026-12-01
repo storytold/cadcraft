@@ -1,5 +1,5 @@
 //! The default save version (#421): File > Default Save Format > Version …, kept in the
-//! preferences, applied by the Save dialog to drawings that have no file yet.
+//! preferences, applied by the Save dialog to every drawing, an opened one too (#3213).
 
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, SaveAs, set_io, set_write_as};
@@ -16,8 +16,8 @@ fn with_options(_: &Drawing, _: &str, o: &SaveAs) -> Result<Vec<u8>, String> {
     Ok(format!("{}|{}", o.version.map(|v| v.year()).unwrap_or("-"), o.binary).into_bytes())
 }
 
-/// The default save version is offered to untitled drawings by the Save As dialog, written by its
-/// Save… and by an untitled QSAVE (in the default format), and kept in the preferences.
+/// The default save version is offered to every drawing by the Save As dialog (#3213), written by
+/// its Save… and by an untitled QSAVE (in the default format), and kept in the preferences.
 #[test]
 fn default_save_version_applies_to_new_drawings_and_persists() {
     set_io(IoHooks { read: |_, _| Ok(Drawing::new_metric()), write: |_, _| Ok(b"plain".to_vec()), plot: None });
@@ -34,10 +34,17 @@ fn default_save_version_applies_to_new_drawings_and_persists() {
     assert_eq!(app.ui.dialog.as_deref(), Some("saveas"));
     assert_eq!(cadcraft_ui_egui::saveas::save(&mut app), Some(true));
     assert_eq!(std::fs::read(picked()).unwrap(), b"2010|false");
-    // … and a drawing that has a file starts from its own version.
+    // … and a drawing that has a file too: the dialog starts from the version picked since
+    // (#3213) …
+    app.run("ui.saveversion", json!({ "version": 2000 })).unwrap();
+    let said = app.session.log.last().cloned().unwrap_or_default();
+    assert!(said.starts_with("Save As and Export will write DXF and DWG files as version"), "{said}");
     app.run("ui.saveas", Value::Null).unwrap();
     assert_eq!(cadcraft_ui_egui::saveas::save(&mut app), Some(true));
-    assert_eq!(std::fs::read(picked()).unwrap(), b"2010|false");
+    assert_eq!(std::fs::read(picked()).unwrap(), b"2000|false");
+    // … while Save keeps the file's version.
+    app.run("qsave", json!({})).unwrap();
+    assert_eq!(std::fs::read(picked()).unwrap(), b"plain");
     let _ = std::fs::remove_file(picked());
 
     // QSAVE of an untitled drawing (the picker alone): a name picked with another extension
@@ -129,8 +136,10 @@ fn a_deferred_qsave_keeps_the_format_the_picker_requested() {
     std::fs::remove_file(wrong).unwrap();
 }
 
+/// While BEDIT is open the dialog starts from the default save version: neither the drawing's
+/// version nor one a SAVEAS just wrote replaces it (#3213).
 #[test]
-fn reopening_save_as_in_the_block_editor_keeps_the_saved_version() {
+fn save_as_in_the_block_editor_starts_from_the_default_version() {
     set_io(IoHooks { read: |_, _| Ok(Drawing::new_metric()), write: |_, _| Ok(b"plain".to_vec()), plot: None });
     set_write_as(with_options);
     let mut app = CadApp::new(Session::new(), Services::default());
@@ -138,12 +147,13 @@ fn reopening_save_as_in_the_block_editor_keeps_the_saved_version() {
     drawing.header.set_str("ACADVER", "AC1015");
     app.session.open_drawing(drawing, "plan.dxf", Some("plan.dxf".into()));
     app.run("bedit", json!({ "name": "Door", "create": true })).unwrap();
-    assert_eq!(cadcraft_ui_egui::saveas::SaveAsState::for_app(&app).version, cadcraft_ui_egui::SaveVersion::R2000);
+    app.run("ui.saveversion", json!({ "version": 2004 })).unwrap();
+    assert_eq!(cadcraft_ui_egui::saveas::SaveAsState::for_app(&app).version, cadcraft_ui_egui::SaveVersion::R2004);
     let dir = std::env::temp_dir().join(format!("cadcraft-saveas-bedit-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     app.run("saveas", json!({ "path": dir.join("saved.dxf"), "version": 2018 })).unwrap();
     assert!(app.session.state().unwrap().block_editor().is_some());
     cadcraft_ui_egui::saveas::open(&mut app);
-    assert_eq!(app.saveas.as_ref().unwrap().version, cadcraft_ui_egui::SaveVersion::R2018);
+    assert_eq!(app.saveas.as_ref().unwrap().version, cadcraft_ui_egui::SaveVersion::R2004);
     std::fs::remove_dir_all(dir).unwrap();
 }
