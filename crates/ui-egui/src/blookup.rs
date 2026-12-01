@@ -334,19 +334,19 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     app.blookup = st;
 }
 
-/// OK: write the changed tables of `st` (every edited action's, then the one shown). Each is
-/// audited first, so a table AutoCAD would refuse stops OK before anything is written; `Err`
-/// names its action and the reason.
+/// OK: write the changed tables of `st` (every edited action's, then the one shown) as one
+/// `blookuptable` command, so one Undo takes them all back and a table the engine refuses leaves
+/// every table as it was. Each is audited first, so a table AutoCAD would refuse stops OK before
+/// anything is written; `Err` names its action (the one shown when the engine refuses) and the
+/// reason.
 fn write_tables(app: &mut CadApp, st: &State, m: &DynamicBlock, block: &str) -> Result<(), (i32, String)> {
     let tables = st.to_write(m);
     let doc = app.session.state().map(|s| s.doc.clone()).unwrap_or_default();
     for t in &tables {
         t.audit(&doc, block).map_err(|e| (t.action, e))?;
     }
-    for t in tables {
-        app.run("blookuptable", t.params()).map_err(|e| (t.action, e))?;
-    }
-    Ok(())
+    let params: Vec<Value> = tables.iter().map(|t| t.params()).collect();
+    app.run("blookuptable", json!({ "tables": params })).map(|_| ()).map_err(|e| (st.action, e))
 }
 
 /// The grid's row height, header height and row-number column width.
@@ -752,10 +752,18 @@ mod tests {
         assert_eq!(app.blookup.rows, [vec!["Big".to_string()]]);
         app.blookup.switch_to(&m, finish);
         assert_eq!(app.blookup.rows, [vec!["Matt".to_string()]]);
-        // OK writes both tables.
+        // OK writes both tables, as one step: one Undo restores both, Redo writes both again.
+        let rows = |app: &mut CadApp, action: i32| app.session.execute("blookuptable", &json!({ "action": action })).unwrap()["rows"].clone();
+        let original = (rows(&mut app, size), rows(&mut app, finish));
+        let undo_steps = app.session.state().unwrap().undo.len();
         let st = app.blookup.clone();
         write_tables(&mut app, &st, &m, "B").unwrap();
-        let rows = |app: &mut CadApp, action: i32| app.session.execute("blookuptable", &json!({ "action": action })).unwrap()["rows"].clone();
+        assert_eq!(rows(&mut app, size), json!([["Big"]]));
+        assert_eq!(rows(&mut app, finish), json!([["Matt"]]));
+        assert_eq!(app.session.state().unwrap().undo.len(), undo_steps + 1, "one OK, one undo step");
+        app.session.undo().unwrap();
+        assert_eq!((rows(&mut app, size), rows(&mut app, finish)), original, "one Undo restores both tables");
+        app.session.redo().unwrap();
         assert_eq!(rows(&mut app, size), json!([["Big"]]));
         assert_eq!(rows(&mut app, finish), json!([["Matt"]]));
     }

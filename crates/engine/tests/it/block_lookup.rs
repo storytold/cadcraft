@@ -239,6 +239,11 @@ fn hostile_lookup_params_never_panic() {
         json!({ "unmatched": { "Nope": "x" } }),
         json!({ "reverse": "yes" }),
         json!({ "inputs": ["Distance1"] }),
+        json!({ "tables": 5 }),
+        json!({ "tables": [5] }),
+        json!({ "tables": [{ "tables": [] }] }),
+        json!({ "tables": (0..1_001).map(|_| json!({})).collect::<Vec<_>>() }),
+        json!({ "tables": [{ "action": "Nope", "rows": [] }] }),
     ] {
         let _ = s.execute("blookuptable", &p);
     }
@@ -298,4 +303,35 @@ fn a_lookup_on_a_position_follows_its_point() {
     .unwrap();
     assert!(custom(&s, &i).contains(&("Size".to_string(), "Big".to_string(), true)), "{:?}", custom(&s, &i));
     assert_eq!(kept(&s), "Big");
+}
+
+/// The Property Lookup Table dialog's OK writes every table edited in it as one `tables` call:
+/// one undo step takes them all back, and a table that is refused leaves every table as it was.
+#[test]
+fn several_tables_are_written_as_one_step_or_not_at_all() {
+    let mut s = Session::new();
+    boxed(&mut s);
+    let size = authored(&mut s);
+    s.execute("bparameter", &json!({ "type": "lookup", "at": [-2, 9], "label": "Finish" })).unwrap();
+    let finish = s.execute("baction", &json!({ "parameter": "Finish" })).unwrap()["node"].as_i64().unwrap() as i32;
+    let rows = |s: &mut Session, action: i32| s.execute("blookuptable", &json!({ "action": action })).unwrap()["rows"].clone();
+    let steps = |s: &Session| s.state().unwrap().undo.len();
+    let original = (rows(&mut s, size), rows(&mut s, finish));
+    let before = steps(&s);
+    // The second table repeats a row of inputs: refused, and the first isn't written either.
+    let good = json!({ "action": size, "inputs": ["Distance1"], "rows": [[10, "Big"], [6, "Small"]] });
+    let refused = json!({ "action": finish, "inputs": ["Distance1"], "rows": [[1, "Matt"], ["1.0", "Gloss"]] });
+    let e = s.execute("blookuptable", &json!({ "tables": [good, refused] })).unwrap_err().to_string();
+    assert!(e.contains("no table was changed"), "{e}");
+    assert_eq!((rows(&mut s, size), rows(&mut s, finish)), original);
+    assert_eq!(steps(&s), before, "nothing written, no undo step");
+    // Both accepted: written together, as one undo step.
+    let finish_rows = json!({ "action": finish, "inputs": ["Distance1"], "rows": [[1, "Matt"], [2, "Gloss"]] });
+    let r = s.execute("blookuptable", &json!({ "tables": [good, finish_rows] })).unwrap();
+    assert_eq!(r["tables"].as_array().map(Vec::len), Some(2));
+    assert_eq!(rows(&mut s, size), json!([["10", "Big"], ["6", "Small"]]));
+    assert_eq!(rows(&mut s, finish), json!([["1", "Matt"], ["2", "Gloss"]]));
+    assert_eq!(steps(&s), before + 1, "one undo step for both tables");
+    s.undo().unwrap();
+    assert_eq!((rows(&mut s, size), rows(&mut s, finish)), original, "one Undo restores both tables");
 }

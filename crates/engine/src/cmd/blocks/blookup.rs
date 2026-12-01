@@ -19,7 +19,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::new("blookuptable", "Lookup Table", run)
             .params(
-                "{action?: graph id, action name (\"Lookup1\") or its lookup parameter's property name (default the block's only lookup action); to fill it: inputs?: [input property names: \"Distance1\", \"Position1 X\", \"Position1 Y\", \"Visibility1\"] (default the table's), lookups?: [lookup parameter property names] (default the table's; its own first), rows?: [[a cell per input, then per lookup]] (numbers in block units, visibility states by name), unmatched?: text (shown when no row matches; default Custom) | {property: text}, reverse?: bool | [lookup property names] (allow reverse lookup; default as it was)} → {action, name, columns: [{name, parameter, property, lookup, unmatched, reverse}], rows} (no fill: just the table)",
+                "{action?: graph id, action name (\"Lookup1\") or its lookup parameter's property name (default the block's only lookup action); to fill it: inputs?: [input property names: \"Distance1\", \"Position1 X\", \"Position1 Y\", \"Visibility1\"] (default the table's), lookups?: [lookup parameter property names] (default the table's; its own first), rows?: [[a cell per input, then per lookup]] (numbers in block units, visibility states by name), unmatched?: text (shown when no row matches; default Custom) | {property: text}, reverse?: bool | [lookup property names] (allow reverse lookup; default as it was)} → {action, name, columns: [{name, parameter, property, lookup, unmatched, reverse}], rows} (no fill: just the table); or {tables: [those fills, each naming its action]} → {tables: [...]}: several tables as one change (one undo step; a table refused leaves every table as it was)",
             )
             .enabled(editing)
             .interactive(|_| Ok(Box::new(BlookupM))),
@@ -128,7 +128,53 @@ fn names(p: &Value, key: &str) -> Result<Option<Vec<String>>> {
     }
 }
 
+/// The most tables one `tables` call fills.
+const MAX_TABLES: usize = 1_000;
+
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
+    match p.get("tables") {
+        None | Some(Value::Null) => fill(s, p),
+        Some(tables) => fill_all(s, tables),
+    }
+}
+
+/// `tables`: several lookup tables filled as one change, as the Property Lookup Table dialog's OK
+/// writes every table edited in it. The session records one undo step for the command, and a
+/// table that is refused puts the drawing back as it was, so no table is half written.
+fn fill_all(s: &mut Session, tables: &Value) -> Result<Value> {
+    let list = match tables {
+        Value::Array(list) if list.len() <= MAX_TABLES => list,
+        _ => return Err(bad("blookuptable", format!("`tables` is a list of at most {MAX_TABLES} tables"))),
+    };
+    let before = s.state()?.doc.clone();
+    let mut filled = Vec::with_capacity(list.len());
+    for t in list {
+        let one = match t {
+            Value::Object(o) if !o.contains_key("tables") => fill(s, t),
+            _ => Err(bad("blookuptable", "each of `tables` is one table's fill: {action, inputs?, lookups?, rows?, unmatched?, reverse?}")),
+        };
+        match one {
+            Ok(v) => filled.push(v),
+            Err(e) => {
+                s.state_mut()?.doc = before;
+                let action = t.get("action").map(Value::to_string).unwrap_or_default();
+                return Err(bad("blookuptable", format!("lookup table {action} was refused, so no table was changed: {}", reason(e))));
+            }
+        }
+    }
+    Ok(json!({ "tables": filled }))
+}
+
+/// An error's message without the command name it already carries.
+fn reason(e: EngineError) -> String {
+    match e {
+        EngineError::BadParams { msg, .. } => msg,
+        e => e.to_string(),
+    }
+}
+
+/// One lookup table: listed, or filled from `p`.
+fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     let (name, m) = block(s)?;
     let action = action_named(&m, p.get("action"))?;
     let fill = ["inputs", "lookups", "rows", "unmatched", "reverse"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null()));
