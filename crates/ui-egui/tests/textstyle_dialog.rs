@@ -592,6 +592,23 @@ fn set_current_and_delete_by_the_keyboard_keep_the_focus_in_the_dialog() {
 }
 
 #[test]
+fn delete_from_the_context_menu_by_the_keyboard_keeps_the_focus_in_the_dialog() {
+    let mut h = dialog(|app| {
+        app.run("style", json!({ "name": "Spare", "current": false })).unwrap();
+    });
+    tab_to(&mut h, "Spare");
+    press(&mut h, Key::Enter);
+    // The menu opens with the pointer; its Delete entry takes the focus and Enter chooses it.
+    h.get(by().label("Spare").role(Role::Button)).click_secondary();
+    h.run_steps(3);
+    h.get_all(by().label("Delete").role(Role::Button)).last().expect("the menu has the entry").focus();
+    h.run_steps(2);
+    press(&mut h, Key::Enter);
+    assert!(h.state().session.doc().unwrap().text_style("Spare").is_none(), "Spare is deleted");
+    assert_eq!(focus_name(&h).as_deref(), Some("Standard"), "the focus is on the style the dialog falls back to");
+}
+
+#[test]
 fn the_keyboard_answers_the_unsaved_changes_prompt() {
     let mut h = dialog(|app| {
         app.run("style", json!({ "name": "Notes", "current": false })).unwrap();

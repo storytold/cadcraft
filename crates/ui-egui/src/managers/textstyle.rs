@@ -574,6 +574,8 @@ fn style_list(
                         }
                         if ui.add_enabled(deletable(&s.name, current, used), egui::Button::new(crate::tl!("Delete"))).clicked() {
                             actions.push(("style.delete", json!({ "name": s.name })));
+                            // The row goes: the focus goes to the styles, not nowhere.
+                            st.take_focus = true;
                             ui.close();
                         }
                     });
