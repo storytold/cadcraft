@@ -227,7 +227,7 @@ fn run_now(app: &mut CadApp, p: Pending) {
             app.cmdline(&line);
         }
         None => {
-            crate::menus::clear_typed_before(app, &p.id);
+            crate::menus::clear_typed_before(app, p.id);
             app.start(p.id);
         }
     }
