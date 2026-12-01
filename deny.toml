@@ -32,6 +32,10 @@ allow = [
 ]
 # The list mirrors the shared policy, so identifiers no dependency uses today are expected.
 unused-allowed-license = "allow"
+# The standard covers every dependency, so dev-only ones (test tools) are checked too.
+include-dev = true
+# cargo-deny accepts an expression when one alternative is allowed (`MIT OR GPL-3.0-only`).
+# `cargo xtask licences` (same workflow job) reads this list and requires every identifier.
 
 [bans]
 # No policy on duplicate versions or wildcards yet; this file only adds licences, sources and

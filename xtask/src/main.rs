@@ -6,6 +6,7 @@
 mod assets;
 mod ico;
 mod layers;
+mod licences;
 mod parity;
 mod stats;
 mod version;
@@ -19,6 +20,8 @@ usage: cargo xtask <command>
 commands:
   assets          check that every icon/image/font/asset is attributed in ATTRIBUTION.md
   layers          enforce the crate dependency layering (plan/architecture.md §3)
+  licences        every identifier in every dependency's licence expression is on deny.toml's
+                  allowlist (cargo-deny accepts an expression when one alternative is allowed)
   wasm            cargo check --target wasm32-unknown-unknown for the wasm-safe crates
   test            cargo nextest run (cargo test without nextest) plus the doctests
   i18n            print the strings each interface language shows in English (never fails)
@@ -39,6 +42,7 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("assets") => assets::run(&root()),
         Some("layers") => cmd_layers(),
+        Some("licences") => licences::run(&root()),
         Some("wasm") => cmd_wasm(),
         Some("test") => cmd_test(),
         Some("i18n") => cmd_i18n(),

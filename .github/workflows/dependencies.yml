@@ -1,7 +1,8 @@
-# cargo-deny against deny.toml (#1935): licences, sources and bans, then RustSec advisories.
-# No Rust build. A separate workflow rather than a `cargo xtask ci` step: the
-# advisory check needs the network (the RustSec database), and a newly published advisory would
-# otherwise turn every open pull request red at once.
+# cargo-deny against deny.toml (#1935): licences, sources and bans, then RustSec advisories, plus
+# `cargo xtask licences` for what cargo-deny can't require: every identifier of every licence
+# expression on the allowlist. A separate workflow rather than `cargo xtask ci` steps: the checks
+# read the whole graph for every target (the network on a cold cache), and a newly published
+# advisory would otherwise turn every open pull request red at once.
 name: Dependencies
 
 # Pull requests and pushes to main that change the dependency graph or this policy, plus a daily
@@ -9,9 +10,9 @@ name: Dependencies
 on:
   push:
     branches: [main]
-    paths: [Cargo.lock, "**/Cargo.toml", .cargo/config.toml, deny.toml, .github/workflows/dependencies.yml]
+    paths: [Cargo.lock, "**/Cargo.toml", .cargo/config.toml, deny.toml, xtask/src/licences.rs, xtask/src/main.rs, .github/workflows/dependencies.yml]
   pull_request:
-    paths: [Cargo.lock, "**/Cargo.toml", .cargo/config.toml, deny.toml, .github/workflows/dependencies.yml]
+    paths: [Cargo.lock, "**/Cargo.toml", .cargo/config.toml, deny.toml, xtask/src/licences.rs, xtask/src/main.rs, .github/workflows/dependencies.yml]
   schedule:
     - cron: "41 4 * * *"
   workflow_dispatch:
@@ -37,6 +38,7 @@ jobs:
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
         with:
           persist-credentials: false
       # The installer and pin craft-common-actions' gate-setup uses for its cargo tools (a prebuilt,
@@ -48,7 +50,18 @@ jobs:
           tool: cargo-deny@0.20.2
       - name: Licences, sources and bans
         run: cargo deny --locked check licenses sources bans
-      # Runs even when the policy step failed, so both results show in one run.
+      # As craft-common-actions' gate-setup installs it (no rust-toolchain.toml here).
+      - name: Install Rust
+        id: rust
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      # Builds only xtask (std, serde_json and chrono).
+      - name: Every licence identifier
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        run: cargo run --locked --package xtask -- licences
+      # Runs even when a policy step failed, so every result shows in one run.
       - name: RustSec advisories
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: cargo deny --locked check advisories
