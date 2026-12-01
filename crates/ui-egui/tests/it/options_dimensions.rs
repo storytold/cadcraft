@@ -124,6 +124,21 @@ fn refused_values_and_unknown_names_change_nothing() {
     assert_eq!(after["dimDefaults"], json!({}));
 }
 
+/// A `dimStyle` the open drawing refuses leaves the `dimDefaults` sent with it unapplied too: the
+/// call is an error and new drawings keep the defaults they had.
+#[test]
+fn a_refused_dim_style_keeps_the_defaults_sent_with_it_out() {
+    let mut a = app();
+    a.run("options", json!({ "dimDefaults": { "DIMDEC": 1 } })).unwrap();
+    // A drawing read from a file whose current style is missing and has a name a new style
+    // can't take: the dimension style command refuses it.
+    a.session.doc_mut().unwrap().header.set_str("DIMSTYLE", "a*b");
+    let r = a.run("options", json!({ "dimDefaults": { "DIMDEC": 3 }, "dimStyle": { "DIMDEC": 2 } }));
+    assert!(r.is_err(), "{r:?}");
+    let after = a.run("options", json!({})).unwrap();
+    assert_eq!(after["dimDefaults"], json!({ "DIMDEC": 1 }), "the defaults stay as they were");
+}
+
 /// The defaults survive a restart through the profile, the startup drawing included, and Reset to
 /// Defaults drops them.
 #[test]

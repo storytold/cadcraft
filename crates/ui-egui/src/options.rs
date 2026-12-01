@@ -511,18 +511,26 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
     if let Some(b) = ui.check_updates_at_start {
         app.options.check_updates_at_start = b;
     }
+    // The drawing's style first: a style it refuses is an error and the defaults for new
+    // drawings stay as they were, `dimDefaults` too. Then `dimDefaults` replaces them and
+    // `dimStyle` is merged in.
+    if let Some(style) = &ui.dim_style {
+        set_current_dim_style(app, style)?;
+    }
     if let Some(defaults) = ui.dim_defaults {
         app.session.set_dim_defaults(defaults);
     }
     if let Some(style) = ui.dim_style {
-        apply_dim_style(app, &style)?;
+        let mut defaults = app.session.dim_defaults.clone();
+        defaults.extend(style);
+        app.session.set_dim_defaults(defaults);
     }
     Ok(report(app))
 }
 
-/// Set `style` on the open drawing's current dimension style, then keep it for new drawings: a
-/// style the drawing refuses is an error and the defaults stay as they were.
-fn apply_dim_style(app: &mut CadApp, style: &Map<String, Value>) -> Result<(), String> {
+/// Set `style` on the open drawing's current dimension style: a value the drawing refuses is an
+/// error.
+fn set_current_dim_style(app: &mut CadApp, style: &Map<String, Value>) -> Result<(), String> {
     if style.is_empty() {
         return Ok(());
     }
@@ -536,9 +544,6 @@ fn apply_dim_style(app: &mut CadApp, style: &Map<String, Value>) -> Result<(), S
             return Err(format!("dimStyle: invalid value for {}", names.join(", ")));
         }
     }
-    let mut defaults = app.session.dim_defaults.clone();
-    defaults.extend(style.clone());
-    app.session.set_dim_defaults(defaults);
     Ok(())
 }
 
