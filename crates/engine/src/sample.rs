@@ -48,6 +48,8 @@ fn text(at: Vec2, h: f64, s: &str) -> EntityKind {
         style: "Standard".into(),
         halign: Default::default(),
         valign: Default::default(),
+        backwards: false,
+        upside_down: false,
     })
 }
 
@@ -139,7 +141,7 @@ pub fn bracket() -> Drawing {
         EntityKind::Hatch(Hatch {
             pattern: "ANSI31".into(),
             solid: false,
-            loops: vec![HatchLoop { vertices: rect_vertices(a, bb), outer: true, sources: Vec::new() }],
+            loops: vec![HatchLoop { vertices: rect_vertices(a, bb), outer: true, boundary_flags: None, sources: Vec::new() }],
             scale: 1.0,
             angle: 0.0,
             associative: false,

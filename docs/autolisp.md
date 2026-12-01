@@ -17,8 +17,12 @@ CADCraft runs AutoLISP routines (`.lsp` files). What is here and what is not yet
 - **`(defun c:NAME …)`** defines a command: type `NAME` at the command line. Built-in commands
   keep their names.
 - **At the command line**, `(expression)` evaluates and shows the value, and `!variable` shows a
-  variable. Typed at a command's prompt (not a free-text one), an expression's value answers it:
-  `CIRCLE 0,0 (* 2 r)`.
+  variable. Space types a space while a `(...)` expression is open, and Space or Enter after its
+  closing parenthesis evaluates it. Typed at a command's prompt (not a free-text one), an
+  expression's value answers it: `CIRCLE 0,0 (* 2 r)`. The prompt waits for that value, so the
+  window doesn't redraw and Esc doesn't reach the expression until it ends: one that takes more
+  than 20 million steps (its callbacks included) stops with an error. Run long routines at
+  `Command:` instead.
 - **Programmatically** (scripts, the control channel, MCP, the CLI): `lisp {code, inputs?}` and
   `appload {path} | {name, text | data}` run to the end and return `{value, output, error?}`.
   `appload` also returns `commands`, the `c:` commands the file defined, and a JSON call never
@@ -46,11 +50,20 @@ it runs. A routine that waits for input (`getpoint`, `pause`) lets the window wo
 Esc stops it with "Function cancelled", which `*error*` receives. A long loop runs a slice per
 frame, so the window stays live and Esc stops it too.
 
+A script (SCRIPT, `cadcraft-cli run --script`, the control channel's and MCP's `script`) lets a
+routine it starts or answers run on to its end, or to the input it waits for, before it gives its
+next input, since that input answers the routine or comes after it. The headless MCP server
+(`cadcraft-cli mcp`), which has no frames, runs a routine typed at its command line on the same
+way. Nothing can stop such a routine by hand, so one that takes more than 500 million steps stops
+with an error, as a programmatic call does. In the window, a script holds the window until it
+ends, its routines included.
+
 ## The language
 
-Integers are 32-bit and wrap as AutoLISP's do; any real makes arithmetic real. Variables are
-dynamically scoped: a function's arguments and its locals (after `/`) are bound while it runs.
-Symbols are case-insensitive. Reals print with six significant digits.
+Integers are 32-bit and wrap as AutoLISP's do; any real makes arithmetic real. A whole number
+past that range read from text (source, `read`, `atoi`) or JSON, or made by `fix` or `gcd`, is a
+real instead. Variables are dynamically scoped: a function's arguments and its locals (after `/`)
+are bound while it runs. Symbols are case-insensitive. Reals print with six significant digits.
 
 Nothing a routine does can crash the program: deep recursion is the error "internal stack limit
 reached", malformed source is a reader error, and every built-in checks its arguments.

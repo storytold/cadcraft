@@ -7,6 +7,7 @@
 //! [`Session::input`], [`Session::cmdline`]) exactly like typing at AutoCAD's command line.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
+pub mod array_live;
 
 pub mod assoc;
 #[cfg(not(target_arch = "wasm32"))]
@@ -18,6 +19,7 @@ pub mod blockedit;
 pub mod capped_read;
 pub mod cmd;
 pub mod doc_path;
+pub mod drawlock;
 pub mod file_access;
 mod finite;
 pub mod grip_dims;
@@ -48,13 +50,16 @@ use cadcraft_geom::{Bounds2, Vec2};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use array_live::{ArrayLive, ArrayLiveKind};
 pub use cadcraft_doc as doc;
 pub use cadcraft_fonts as fonts;
 pub use cadcraft_geom as geom;
 pub use cadcraft_render as render;
+pub use cmd::blocks::WblockPicks;
+pub use cmd::blocks::attedit::{AttributeRow, attributes};
 pub use cmd::hatch::{HatchPicks, PatternChoice, PickMode, pattern_choices};
 pub use cmd::{CommandInfo, CommandSpec, command_specs, find_command};
-pub use prompt::{Accept, DisplayOnly, Drag, EditorKind, Input, Interactive, Picker, Prompt, Step, TextEditor};
+pub use prompt::{Accept, AttribAsk, AttribEntry, DisplayOnly, Drag, EditorKind, Input, Interactive, Picker, Prompt, Step, TextEditor};
 
 mod doc_state;
 mod error;
@@ -79,6 +84,18 @@ pub fn build_version() -> &'static str {
     &VERSION
 }
 
+/// Who started the command running now ([`Session::start`]): a person at the command line or
+/// from a menu, toolbar or palette, or a program (a script, an AutoLISP `(command …)`, a JSON
+/// call). The origin is fixed when the command starts and kept for its whole life: only a
+/// person's INSERT opens the Edit Attributes dialog, since nobody is there to answer one that a
+/// program opened, and nobody has seen it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Origin {
+    #[default]
+    Person,
+    Program,
+}
+
 /// The editor session: open drawings, settings, the running command and the command log.
 pub struct Session {
     pub docs: Vec<DocState>,
@@ -90,16 +107,35 @@ pub struct Session {
     pub running: Option<Running>,
     /// How many commands were started, nested transparent ones left out.
     pub commands_started: u64,
+    /// How many inputs the session was given ([`Session::input`]): answers to a running command or
+    /// to a LISP routine waiting for one, and the Enter that repeats the last command.
+    pub inputs: u64,
+    /// Who started the command running now ([`Origin`]): a command keeps the origin it started
+    /// with, so a scripted or LISP-started INSERT never opens a dialog, even when the user then
+    /// answers its prompts by hand.
+    command_origin: Origin,
     /// The last command that ended by itself, not cancelled: its number in `commands_started`, and
     /// whether it took new handles (it added to the drawing, and nothing took that back).
     pub last_finished: Option<(u64, bool)>,
     /// A script is running ([`Session::script`]); a SCRIPT command inside it is refused.
     in_script: bool,
+    /// The LISP evaluator is running ([`Session::lisp_drive`]): what a routine feeds the command
+    /// line — the command it starts, or a `'command` token it types into a running one — is the
+    /// program's input, so [`Session::start`] records [`Origin::Program`] for it. Saved and
+    /// restored around each slice of a routine, so nesting keeps the outer answer.
+    program_input: bool,
     /// The command suspended while a transparent command (`'ZOOM`, `'PAN`…) prompts inside it;
     /// it resumes when that command ends. One level, as in AutoCAD.
     pub suspended: Option<Running>,
+    /// The command history. It is trimmed from the front when it grows long, so to find the lines
+    /// echoed since some moment keep a [`Session::log_mark`], not an index into it.
     pub log: Vec<String>,
+    /// Lines [`Session::echo`] has added to `log`, trimmed and cleared ones included.
+    echoed: u64,
     pub last_command: Option<String>,
+    /// Last TSV payload and optional text height passed to [`Session::start_paste_table`], so
+    /// pressing Enter to repeat `pastetable` restarts interactive placement.
+    pub(crate) last_paste_table: Option<(String, Option<f64>)>,
     /// LASTPOINT.
     pub last_point: Vec2,
     /// AREA and PERIMETER: the last area AREA or MEASUREGEOM measured (in their Add and Subtract
@@ -127,6 +163,9 @@ pub struct Session {
     /// change behavior on Ctrl — currently only ARC's "hold Ctrl to switch direction" — read
     /// this instead of receiving modifiers through `Input`, which stays free of UI state.
     pub ctrl_down: bool,
+    /// Whether Shift is held right now (from the UI, overwritten every frame). TRIM/EXTEND read
+    /// this to temporarily toggle the active mode, as in AutoCAD.
+    pub shift_down: bool,
     /// Origin of the point currently being fed by `input_snapped`; never reused by typed points.
     picked_viewport: Option<snap::ViewportPoint>,
     /// The last drawing comparison (COMPARE), drawn over the drawing it was made for.
@@ -158,6 +197,8 @@ pub struct Session {
     lisp_last: Option<std::result::Result<lisp::value::Value, String>>,
     /// What the last HATCHPICK kept (the Hatch and Gradient dialog's picks).
     pub hatch_picks: Option<cmd::hatch::HatchPicks>,
+    /// What the last WBLOCKPICK kept (the Write Block dialog's picks).
+    pub wblock_picks: Option<cmd::blocks::WblockPicks>,
     /// The window's menu bar and tool bar as the UI shows them (it reports them every frame).
     pub bars_shown: cmd::interface::InterfaceBars,
     /// The bars MENUBAR or TOOLBAR asked to change, for the UI to apply.
@@ -189,11 +230,16 @@ impl Session {
             settings: Settings::default(),
             running: None,
             commands_started: 0,
+            inputs: 0,
+            command_origin: Origin::Person,
             last_finished: None,
             in_script: false,
+            program_input: false,
             suspended: None,
             log: Vec::new(),
+            echoed: 0,
             last_command: None,
+            last_paste_table: None,
             last_point: Vec2::ZERO,
             area: 0.0,
             perimeter: 0.0,
@@ -204,6 +250,7 @@ impl Session {
             cursor: Vec2::ZERO,
             cursor_deferred: None,
             ctrl_down: false,
+            shift_down: false,
             picked_viewport: None,
             compare: None,
             tracking: snap::tracking::Tracker::default(),
@@ -221,6 +268,7 @@ impl Session {
             lisp: lisp::LispState::default(),
             lisp_last: None,
             hatch_picks: None,
+            wblock_picks: None,
             bars_shown: Default::default(),
             bars_request: Default::default(),
             pick_hint: None,
@@ -288,9 +336,23 @@ impl Session {
         let m = msg.into();
         log::debug!("{m}");
         self.log.push(m);
+        self.echoed = self.echoed.saturating_add(1);
         if self.log.len() > 5000 {
             self.log.drain(..1000);
         }
+    }
+
+    /// A mark in the command history: the number of lines echoed so far. Unlike an index into
+    /// `log`, it stays valid when the history is trimmed from the front or cleared.
+    pub fn log_mark(&self) -> u64 {
+        self.echoed
+    }
+
+    /// The lines echoed since `mark` ([`Session::log_mark`]) that the history still holds: all of
+    /// them, or the last ones when the history was trimmed past the first.
+    pub fn log_since(&self, mark: u64) -> &[String] {
+        let new = usize::try_from(self.echoed.saturating_sub(mark)).unwrap_or(usize::MAX);
+        self.log.get(self.log.len().saturating_sub(new)..).unwrap_or_default()
     }
 
     /// Common properties for new objects (CLAYER, CECOLOR, CELTYPE, CELWEIGHT, CELTSCALE).
@@ -344,6 +406,11 @@ impl Session {
     pub fn pixel_size(&self) -> f64 {
         let v = self.state().map(DocState::view).unwrap_or_default();
         v.height / self.viewport_px.1.max(1.0)
+    }
+
+    /// The running interactive command id, or `None` if the command line is idle.
+    pub fn active_command_id(&self) -> Option<&str> {
+        self.running.as_ref().map(|r| r.id.as_str())
     }
 
     /// Serializable summary for inspect/automation.

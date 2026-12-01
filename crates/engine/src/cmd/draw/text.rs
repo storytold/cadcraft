@@ -37,6 +37,9 @@ pub(crate) fn justify_prompt(two_points: bool) -> Prompt {
 
 pub(crate) fn make_text(s: &Session, at: Vec2, value: &str, height: f64, rotation: f64, j: (HAlign, VAlign)) -> EntityKind {
     let style = s.doc().map(|d| d.header.str("TEXTSTYLE", "Standard")).unwrap_or_else(|_| "Standard".into());
+    // New text takes Backwards and Upside down from its style, as AutoCAD's does; later style
+    // changes don't change them.
+    let (backwards, upside_down) = s.doc().ok().and_then(|d| d.text_style(&style)).map_or((false, false), |t| (t.backwards, t.upside_down));
     let (h, v) = j;
     let left = h == HAlign::Left && v == VAlign::Baseline;
     EntityKind::Text(Text {
@@ -50,6 +53,8 @@ pub(crate) fn make_text(s: &Session, at: Vec2, value: &str, height: f64, rotatio
         style,
         halign: h,
         valign: v,
+        backwards,
+        upside_down,
     })
 }
 
@@ -232,7 +237,7 @@ impl Interactive for MTextM {
             None => Prompt::new("Specify first corner", Accept::POINT),
             Some(a) if !self.boxed() => Prompt::new("Specify opposite corner", Accept::POINT)
                 .kw(&["Height", "Justify", "Line spacing", "Rotation", "Style", "Width", "Columns"])
-                .base(a),
+                .corner(a),
             _ if self.lines.is_empty() => Prompt::new("Enter text (use \\P for new paragraphs)", Accept::TEXT),
             _ => Prompt::new("Enter next line of text (empty line to finish)", Accept::TEXT),
         }
