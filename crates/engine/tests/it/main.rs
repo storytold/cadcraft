@@ -215,6 +215,7 @@ mod viewport_frozen_selection;
 mod viewport_ucs_copy;
 mod vplayer_prompts;
 mod vports;
+mod window_rotated_text;
 mod wipeout_grips;
 mod xclip;
 mod xdata_api;
