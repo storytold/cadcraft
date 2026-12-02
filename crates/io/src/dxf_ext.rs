@@ -500,22 +500,41 @@ pub(crate) fn xdata_list<'a>(x: &'a [Tag], name: &str) -> &'a [Tag] {
 
 /// Remove every list `1000 <name>` `1002 {` … `1002 }` from an xdata run, each with its name
 /// group and braces: the lists [`xdata_list`] reads, so what is modelled from one is not kept
-/// raw beside it. A string that only reads `<name>` stays. One pass over the run; what is left
-/// holds no such list, also where a removed list stood between a name string and a brace.
+/// raw beside it. Which groups make a list is read from the run as given: a name group with the
+/// opening brace right after it. Every other group stays, a string that only reads `<name>` too.
+///
+/// What is left holds no such list. Where a removed list stood between a name string and an
+/// opening brace, the two would read as a list once written next to each other; the string then
+/// goes to the end of the run, behind every brace, and the groups in the braces stay where they
+/// are. One pass over the run.
 pub(crate) fn remove_xdata_lists(x: &mut Vec<Tag>, name: &str) {
     let mut kept: Vec<Tag> = Vec::with_capacity(x.len());
+    // Name strings that a removal left in front of an opening brace.
+    let mut moved: Vec<Tag> = Vec::new();
+    // Whether a list was removed right after the last group kept.
+    let mut joined = false;
     let mut rest = x.as_slice();
     while let Some((t, after)) = rest.split_first() {
         rest = after;
-        // The name is the last group kept so far: a list ends where the next group begins.
         if is_brace(t, "{") && kept.last().is_some_and(|n| is_list_name(n, name)) {
-            kept.pop();
-            let (len, closed) = xdata_list_body(rest);
-            rest = rest.get(len + usize::from(closed)..).unwrap_or(&[]);
-        } else {
-            kept.push(t.clone());
+            if joined {
+                // The name was no list's in the run as given: keep it, away from the brace.
+                while kept.last().is_some_and(|n| is_list_name(n, name)) {
+                    moved.extend(kept.pop());
+                }
+            } else {
+                kept.pop();
+                let (len, closed) = xdata_list_body(rest);
+                rest = rest.get(len + usize::from(closed)..).unwrap_or(&[]);
+                joined = true;
+                continue;
+            }
         }
+        kept.push(t.clone());
+        joined = false;
     }
+    // In the order they had.
+    kept.extend(moved.into_iter().rev());
     *x = kept;
 }
 
@@ -1197,15 +1216,47 @@ mod tests {
         assert_eq!(without_dstyle(open), run(&[(1000, "A")]));
     }
 
-    /// What is left after removing the lists holds none, also when a removed list stood between
-    /// a name string and an opening brace.
+    /// The groups of `x` in a fixed order: for comparing what two runs hold, whatever their order.
+    fn sorted(x: &[Tag]) -> Vec<(i32, String)> {
+        let mut out: Vec<(i32, String)> = x.iter().map(|t| (t.code, t.str())).collect();
+        out.sort();
+        out
+    }
+
+    /// Removing takes the lists of the run as given and nothing else. Where a removed list stood
+    /// between a name string and an opening brace, the groups in those braces are no list's and
+    /// stay; what is left still holds no list, and removing again changes nothing (a file written
+    /// from it reads the same).
     #[test]
-    fn removing_lists_leaves_no_list_behind() {
-        let x = run(&[(1000, "DSTYLE"), (1000, "DSTYLE"), (1002, "{"), (1070, "1"), (1002, "}"), (1002, "{"), (1070, "2"), (1002, "}"), (1000, "B")]);
-        let left = without_dstyle(x);
-        assert!(!has_dstyle_list(&left), "{left:?}");
-        assert!(xdata_list(&left, DSTYLE_LIST).is_empty());
-        assert_eq!(left.last(), Some(&Tag::s(1000, "B")));
+    fn removing_lists_keeps_the_groups_that_become_adjacent() {
+        let list = [(1000, "DSTYLE"), (1002, "{"), (1070, "41"), (1040, "1.5"), (1002, "}")];
+        let group = [(1002, "{"), (1000, "KEEP"), (1002, "}")];
+        let loose = (1000, "DSTYLE");
+        // Each case: the run, and how many groups its lists take.
+        let cases: Vec<(Vec<(i32, &str)>, usize)> = vec![
+            // One loose name string before the list, an unnamed group after it.
+            ([&[loose][..], &list, &group, &[(1000, "B")]].concat(), list.len()),
+            // Two loose strings, in lower case too (names are read in any case).
+            ([&[(1000, "dstyle"), loose][..], &list, &group].concat(), list.len()),
+            // Two lists, one after the other, between the string and the group.
+            ([&[(1000, "A"), loose][..], &list, &list, &group, &group].concat(), 2 * list.len()),
+            // A list after the group as well: the string must not land in front of it.
+            ([&[loose][..], &list, &group, &list, &group].concat(), 2 * list.len()),
+            // The string right before a group in the run as given is that list's name.
+            ([&[(1000, "A")][..], &[loose], &group, &list, &group].concat(), 1 + group.len() + list.len()),
+        ];
+        for (case, removed) in cases {
+            let x = run(&case);
+            let left = without_dstyle(x.clone());
+            assert!(!has_dstyle_list(&left) && xdata_list(&left, DSTYLE_LIST).is_empty(), "{case:?}: {left:?}");
+            assert_eq!(left.len(), x.len() - removed, "{case:?}: only the lists' groups went: {left:?}");
+            assert!(left.windows(3).any(|w| w == run(&group)), "{case:?}: the unnamed group is whole: {left:?}");
+            assert!(sorted(&left).iter().all(|g| sorted(&x).contains(g)), "{case:?}: nothing new: {left:?}");
+            assert_eq!(without_dstyle(left.clone()), left, "{case:?}: removing again changes nothing");
+        }
+        // The first case, group by group: the loose string is behind the braces.
+        let left = without_dstyle(run(&[&[loose][..], &list, &group, &[(1000, "B")]].concat()));
+        assert_eq!(left, run(&[(1002, "{"), (1000, "KEEP"), (1002, "}"), (1000, "B"), (1000, "DSTYLE")]));
     }
 
     /// Many lists one after another are all removed and the groups around and between them stay
