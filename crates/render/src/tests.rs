@@ -377,6 +377,37 @@ fn text_that_draws_nothing_has_no_extents() {
     }
 }
 
+/// An underline is drawn below the baseline and an overline above the top of the line: the
+/// extents hold them, however the text is justified, for plain text and for Aligned text, plain
+/// or mirrored. A toggle that is off again before any character draws nothing and changes nothing.
+#[test]
+fn text_extents_hold_underlines_and_overlines() {
+    use cadcraft_doc::HAlign::{Aligned, Left};
+    use cadcraft_doc::VAlign::{Baseline, Bottom, Middle, Top};
+    for halign in [Left, Aligned] {
+        for valign in [Baseline, Bottom, Middle, Top] {
+            for flags in [(false, false), (false, true)] {
+                let of = |value: &str| drawn_and_extents_at(halign, valign, value, 1.0, 1.0, 20.0, flags);
+                let (plain_drawn, plain_extents) = of("AB");
+                // The last underlines only its second letter.
+                for value in ["%%uAB", "%%oAB", "%%u%%oAB", "A%%uB"] {
+                    let (drawn, extents) = of(value);
+                    assert!(
+                        drawn.height() > plain_drawn.height(),
+                        "{halign:?} {valign:?} {flags:?} {value:?}: the line is drawn outside the letters"
+                    );
+                    assert!(
+                        extents.min.y <= drawn.min.y + 1e-6 && extents.max.y >= drawn.max.y - 1e-6,
+                        "{halign:?} {valign:?} {flags:?} {value:?}: drawn {drawn:?} outside extents {extents:?}"
+                    );
+                }
+                let (_, off) = of("%%u%%uAB");
+                assert_eq!((off.min.y, off.max.y), (plain_extents.min.y, plain_extents.max.y), "{halign:?} {valign:?} {flags:?}: no line, same box");
+            }
+        }
+    }
+}
+
 #[test]
 fn hatch_pattern_and_solid() {
     let mut d = Drawing::new_imperial();
