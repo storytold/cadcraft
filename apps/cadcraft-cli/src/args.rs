@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use cadcraft_engine::geom::{Bounds2, Vec2};
 use cadcraft_io::Format;
 use cadcraft_mcp::args::{blank_env_is_unset, name_env_vars};
+use cadcraft_mcp::live::WhenAppClosed;
 use clap::builder::{OsStringValueParser, PathBufValueParser, TypedValueParser};
 use clap::error::ErrorKind;
 use clap::parser::ValueSource;
@@ -262,12 +263,23 @@ pub(crate) struct CommandsArgs {
     pub(crate) compact: bool,
 }
 
-/// Run the MCP server on stdio: a headless drawing session, or a bridge to the running app
+/// Run the MCP server on stdio: the open CADCraft window while ArtCraft Launcher › Settings › AI
+/// agents lets agents use it, otherwise a headless drawing session
 #[derive(Args)]
 pub(crate) struct McpArgs {
-    /// Bridge to the app's control channel (its --control port, e.g. 127.0.0.1:7979)
+    /// Deprecated: plain `mcp` finds the open window by itself while the ArtCraft Launcher lets
+    /// agents use CADCraft. Bridges to the app's --control port (e.g. 127.0.0.1:7979); goes in a
+    /// later release
     #[arg(long, value_name = "HOST:PORT", value_parser = connect_addr)]
     pub(crate) connect: Option<String>,
+    /// Never the open window: a headless drawing session, also while the ArtCraft Launcher lets
+    /// agents use CADCraft
+    #[arg(long, conflicts_with = "connect")]
+    pub(crate) headless: bool,
+    /// While agents may use CADCraft but it is closed: `launch` (open it and wait), `headless`
+    /// (work without a window) or `error`. Default: Options › AI Agents › When CADCraft is closed
+    #[arg(long, value_name = "CHOICE", value_parser = when_closed, conflicts_with_all = ["connect", "headless"])]
+    pub(crate) when_closed: Option<WhenAppClosed>,
     /// Reach the app at the first call instead of at startup, so the server can start before the
     /// app is open
     #[arg(long, requires = "connect")]
@@ -523,8 +535,12 @@ fn out_is_input(cli: &Cli) -> Option<UsageError> {
 /// The backend `cadcraft-cli mcp` serves from.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum McpTarget {
-    /// An in-process drawing session (no `--connect`), optionally confined to the two folders.
+    /// An in-process drawing session (`--headless`), optionally confined to the two folders.
     Headless { read_root: Option<String>, write_root: Option<String> },
+    /// Plain `mcp`: the open window while the ArtCraft Launcher's switch lets agents use CADCraft,
+    /// otherwise a headless session with the two folders (`cadcraft_mcp::Live`); headless without
+    /// the suite's `AI-MCP` flag, as before.
+    Live { read_root: Option<String>, write_root: Option<String>, when_closed: Option<WhenAppClosed> },
     /// The running app's control channel at `HOST:PORT`; `lazy`: reached at the first call;
     /// `launch`: opened then if it isn't running.
     Connect { addr: String, lazy: bool, launch: bool },
@@ -533,10 +549,12 @@ pub(crate) enum McpTarget {
 impl McpArgs {
     /// What these arguments ask the server to talk to.
     pub(crate) fn target(&self) -> McpTarget {
+        let (read_root, write_root) = (self.automation_read_root.clone(), self.automation_write_root.clone());
         match &self.connect {
             // `--launch` connects at the first call too (the app opens then).
             Some(addr) => McpTarget::Connect { addr: addr.clone(), lazy: self.lazy || self.launch, launch: self.launch },
-            None => McpTarget::Headless { read_root: self.automation_read_root.clone(), write_root: self.automation_write_root.clone() },
+            None if self.headless => McpTarget::Headless { read_root, write_root },
+            None => McpTarget::Live { read_root, write_root, when_closed: self.when_closed },
         }
     }
 }
@@ -551,6 +569,11 @@ fn connect_addr(s: &str) -> Result<String, ValueError> {
             !host.is_empty() && port.parse::<u16>().is_ok()
         });
     if valid { Ok(s.to_string()) } else { Err(ValueError::Connect) }
+}
+
+/// `mcp --when-closed`: one of [`WhenAppClosed::NAMES`].
+fn when_closed(s: &str) -> Result<WhenAppClosed, String> {
+    WhenAppClosed::parse(s.trim()).ok_or_else(|| format!("expected one of {}, got `{s}`", WhenAppClosed::NAMES.join(", ")))
 }
 
 /// The values of `id` with their command-line indices.
@@ -665,10 +688,21 @@ mod tests {
         }
     }
 
-    /// Without `--connect` the server runs headless, confining nothing unless asked.
+    /// Plain `mcp` looks for the open window (headless while the launcher doesn't let agents in);
+    /// `--headless` never does. Neither confines anything unless asked.
     #[test]
-    fn mcp_without_connect_is_headless() {
-        assert_eq!(mcp(&[]).unwrap(), McpTarget::Headless { read_root: None, write_root: None });
+    fn plain_mcp_looks_for_the_window_and_headless_never_does() {
+        assert_eq!(mcp(&[]).unwrap(), McpTarget::Live { read_root: None, write_root: None, when_closed: None });
+        assert_eq!(mcp(&["--headless"]).unwrap(), McpTarget::Headless { read_root: None, write_root: None });
+        assert_eq!(
+            mcp(&["--when-closed", "headless"]).unwrap(),
+            McpTarget::Live { read_root: None, write_root: None, when_closed: Some(WhenAppClosed::Headless) }
+        );
+        assert!(mcp(&["--when-closed", "later"]).unwrap_err().to_string().contains("launch, headless, error"));
+        // A closed-app choice means nothing without the window, and --connect names its own app.
+        for conflict in [&["--headless", "--when-closed", "error"][..], &["--headless", "--connect", "127.0.0.1:7979"]] {
+            assert_eq!(mcp(conflict).unwrap_err().kind(), clap::error::ErrorKind::ArgumentConflict, "{conflict:?}");
+        }
     }
 
     /// The automation roots confine a headless server; `--connect` is refused with the reason
@@ -676,8 +710,12 @@ mod tests {
     #[test]
     fn mcp_automation_roots_confine_a_headless_server_only() {
         assert_eq!(
-            mcp(&["--automation-read-root", "/work", "--automation-write-root=/work/out"]).unwrap(),
+            mcp(&["--headless", "--automation-read-root", "/work", "--automation-write-root=/work/out"]).unwrap(),
             McpTarget::Headless { read_root: Some("/work".into()), write_root: Some("/work/out".into()) }
+        );
+        assert_eq!(
+            mcp(&["--automation-read-root", "/work"]).unwrap(),
+            McpTarget::Live { read_root: Some("/work".into()), write_root: None, when_closed: None }
         );
         let e = mcp(&["--connect", "127.0.0.1:7979", "--automation-read-root", "/work"]).unwrap_err().to_string();
         assert!(e.contains("headless MCP server") && e.contains("#1585"), "{e}");

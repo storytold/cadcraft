@@ -17,6 +17,8 @@ pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
     ..craft_update::suite::CADCRAFT
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod agents;
 pub mod aliasdlg;
 pub mod animation;
 pub mod attedit;
@@ -321,6 +323,9 @@ pub struct CadApp {
     pub opening: opening::Opening,
     pub integrated_titlebar: bool,
     control_rx: Option<Receiver<ControlRequest>>,
+    /// Agents in the open window through the ArtCraft Launcher's switch ([`agents`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub agents: agents::Agents,
     /// Fresh surface and identity snapshot (see [`capture`]).
     pub(crate) capture_geometry: Option<capture::CaptureGeometry>,
     /// Monotonic surface epoch, bumped whenever the window/viewport geometry changes.
@@ -429,6 +434,8 @@ impl CadApp {
             opening: opening::Opening::default(),
             integrated_titlebar: false,
             control_rx: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            agents: agents::Agents::default(),
             capture_geometry: None,
             capture_epoch: 0,
             capture_identity_epoch: 0,
@@ -1288,25 +1295,53 @@ impl CadApp {
 
     /// Drain each queued control request at most once (timed-out requests are skipped), dispatch it to `control::handle` or `capture::admit`, note the resulting capture identity and request a repaint.
     fn drain_control(&mut self, ctx: &egui::Context) {
+        self.drain_agents(ctx);
         let Some(rx) = self.control_rx.take() else { return };
         while let Ok(req) = rx.try_recv() {
             // Timed out while queued: the client was told it did not run (#345).
             if !req.begin() {
                 continue;
             }
-            let reply = req.reply.clone();
-            match control::handle(self, ctx, &req) {
-                control::Outcome::Done(v) => {
-                    let _ = reply.send(v);
-                }
-                control::Outcome::Screenshot { path } => capture::admit(self, ctx, path, reply),
-            }
-            // A command can switch drawings or move the focus; a screenshot queued before it must
-            // see that transition even if a later command returns to the same drawing.
-            capture::note_identity(self, ctx);
-            ctx.request_repaint();
+            self.answer_control(ctx, &req, None);
         }
         self.control_rx = Some(rx);
+    }
+
+    /// The agent link's requests, each held to the agent folders ([`agents::Agents::roots`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn drain_agents(&mut self, ctx: &egui::Context) {
+        let requests = self.agents.sync(ctx);
+        if requests.is_empty() {
+            return;
+        }
+        let roots = self.agents.roots();
+        for req in requests {
+            self.answer_control(ctx, &req, Some(&roots));
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn drain_agents(&mut self, _: &egui::Context) {}
+
+    /// Run one control request, with `roots` in force while it runs, and send its reply (a
+    /// screenshot's once captured).
+    fn answer_control(
+        &mut self,
+        ctx: &egui::Context,
+        req: &ControlRequest,
+        roots: Option<&std::sync::Arc<cadcraft_engine::file_access::AutomationRoots>>,
+    ) {
+        let reply = req.reply.clone();
+        match cadcraft_engine::file_access::confine(roots, || control::handle(self, ctx, req)) {
+            control::Outcome::Done(v) => {
+                let _ = reply.send(v);
+            }
+            control::Outcome::Screenshot { path } => capture::admit(self, ctx, path, reply),
+        }
+        // A command can switch drawings or move the focus; a screenshot queued before it must
+        // see that transition even if a later command returns to the same drawing.
+        capture::note_identity(self, ctx);
+        ctx.request_repaint();
     }
 }
 

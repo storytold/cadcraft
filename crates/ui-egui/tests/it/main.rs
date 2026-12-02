@@ -1,3 +1,4 @@
+mod agents_window;
 mod animation_effects;
 mod attedit_dialog;
 mod block_description_palette;
