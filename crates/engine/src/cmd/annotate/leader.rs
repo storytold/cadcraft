@@ -42,8 +42,13 @@ pub(super) struct LeaderM {
 }
 
 /// What follows the leader.
-enum Annotation {
+pub(super) enum Annotation {
     Text(Vec<String>),
+    /// QLEADER's text: its lines and its width.
+    Quick {
+        lines: Vec<String>,
+        width: f64,
+    },
     /// A copy of a text or multiline text: its contents, height, width and style.
     Copy(MText),
     None,
@@ -146,6 +151,7 @@ impl Interactive for LeaderM {
                         line_spacing: 1.0,
                         line_spacing_exact: false,
                         columns: None,
+                        background: None,
                     }),
                     EntityKind::MText(m) => Some(m.clone()),
                     _ => None,
@@ -242,14 +248,25 @@ struct Sizes {
     text: f64,
     above: bool,
     text_style: String,
+    /// An annotative style: the annotation scale takes DIMSCALE's place, as for an annotative
+    /// dimension, so the sizes are unscaled and the text is annotative.
+    annotative: bool,
 }
 
 fn sizes(s: &Session) -> Sizes {
     // The current style with the drawing's DIM* overrides (what SETVAR DIMTXT… sets).
     let st = s.doc().ok().and_then(|d| d.dim_style(&style(s)).map(|st| st.with_overrides(&d.dim_overrides()))).unwrap_or_default();
-    let k = if st.scale > 0.0 { st.scale } else { 1.0 };
+    let dimscale = s.doc().map_or(1.0, |d| d.header.f64("DIMSCALE", 1.0));
+    let k = if st.annotative { 1.0 } else { st.effective_scale(dimscale) };
     let text_style = if st.text_style.is_empty() { "Standard".to_string() } else { st.text_style.clone() };
-    Sizes { arrow: st.arrow_size * k, gap: st.text_gap.abs() * k, text: st.text_height * k, above: st.text_above != 0, text_style }
+    Sizes {
+        arrow: st.arrow_size * k,
+        gap: st.text_gap.abs() * k,
+        text: st.text_height * k,
+        above: st.text_above != 0,
+        text_style,
+        annotative: st.annotative,
+    }
 }
 
 /// LEADER's JSON form: a straight leader with an arrow through `pts`, and `text` (lines split at
@@ -263,13 +280,13 @@ pub(super) fn json_leader(s: &mut Session, pts: &[Vec2], text: Option<&str>) -> 
 }
 
 /// Draw the leader through `pts` and its annotation, as AutoCAD 2024 places them; their handles.
-fn add_leader(s: &mut Session, pts: &[Vec2], spline: bool, arrow: bool, ann: Annotation) -> Result<Vec<Handle>> {
+pub(super) fn add_leader(s: &mut Session, pts: &[Vec2], spline: bool, arrow: bool, ann: Annotation) -> Result<Vec<Handle>> {
     let (Some(&end), Some(&before)) = (pts.last(), pts.len().checked_sub(2).and_then(|i| pts.get(i))) else { return Ok(Vec::new()) };
     let z = sizes(s);
     // The side the leader runs to: right unless its last segment runs left.
     let dir = if end.x < before.x { -1.0 } else { 1.0 };
     let mut vertices = pts.to_vec();
-    if let Annotation::Text(_) | Annotation::Copy(_) = ann {
+    if let Annotation::Text(_) | Annotation::Quick { .. } | Annotation::Copy(_) = ann {
         let d = end - before;
         // A copied text is centred on its line, and with DIMTAD on that line is above the leader:
         // the leader ends half the text height lower.
@@ -308,6 +325,25 @@ fn add_leader(s: &mut Session, pts: &[Vec2], spline: bool, arrow: bool, ann: Ann
                 line_spacing: 1.0,
                 line_spacing_exact: false,
                 columns: None,
+                background: None,
+            }))?)
+        }
+        Annotation::Quick { lines, width } => {
+            // The middle of the first line level with the end on the right, of the last line on
+            // the left, whatever DIMTAD.
+            let (attach, lift) = if dir > 0.0 { (1, z.text / 2.0) } else { (9, -z.text / 2.0) };
+            Some(s.add_entity(EntityKind::MText(MText {
+                insert: v3(end + Vec2::new(dir * z.gap, lift)),
+                height: z.text,
+                width,
+                attach,
+                rotation: 0.0,
+                style: z.text_style,
+                contents: lines.join("\\P"),
+                line_spacing: 1.0,
+                line_spacing_exact: false,
+                columns: None,
+                background: None,
             }))?)
         }
         Annotation::Copy(m) => {
@@ -326,5 +362,12 @@ fn add_leader(s: &mut Session, pts: &[Vec2], spline: bool, arrow: bool, ann: Ann
         }
         Annotation::None => None,
     };
+    if let (true, Some(t)) = (z.annotative, annotation)
+        && matches!(s.doc()?.entity(t).map(|e| &e.kind), Some(EntityKind::MText(_)))
+    {
+        let d = s.doc_mut()?;
+        let cur = d.current_anno_scale();
+        d.modify_entity(t, |e| cadcraft_doc::set_annotative(e, true, &cur))?;
+    }
     Ok(std::iter::once(leader).chain(annotation).collect())
 }
