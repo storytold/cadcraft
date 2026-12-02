@@ -1,7 +1,7 @@
-name: CadCraft Windows plotter catalog
+name: Verify CadCraft plotted output on Windows
 on:
   push:
-    branches: [verify/cadcraft-driver-media-4859]
+    branches: [verify/cadcraft-plot-output-4859]
 permissions:
   contents: read
 jobs:
@@ -29,25 +29,65 @@ jobs:
         shell: bash
         run: |
           set -eo pipefail
-          cargo test --locked -p cadcraft-io --lib winprint::tests | tee cad-results.txt
+          cargo test --locked -p cadcraft-io --lib winprint:: | tee cad-results.txt
           grep -E 'driver_papers_become_a_device.*ok' cad-results.txt
           grep -E 'a_borderless_variant_shares_one_entry_with_printable_margins.*ok' cad-results.txt
-      - name: Query a Windows virtual printer through the app
+      - name: Capture the app's plots on two paper sizes
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           Start-Service Spooler
           $driver = 'Microsoft Print To PDF'
-          $queue = Get-Printer | Where-Object DriverName -eq $driver | Select-Object -First 1
-          if (!$queue) {
-            if (!(Get-PrinterDriver -Name $driver -ErrorAction SilentlyContinue)) {
-              $feature = Get-WindowsOptionalFeature -Online -FeatureName Printing-PrintToPDFServices-Features -ErrorAction SilentlyContinue
-              if ($feature -and $feature.State -ne 'Enabled') { Enable-WindowsOptionalFeature -Online -FeatureName $feature.FeatureName -NoRestart | Out-Host }
-              Add-PrinterDriver -Name $driver -ErrorAction Stop
-            }
-            $name = "CadCraft catalog $env:GITHUB_RUN_ID"
-            Add-Printer -Name $name -DriverName $driver -PortName 'PORTPROMPT:' -ErrorAction Stop
-            $queue = Get-Printer -Name $name
-          }
-          $env:CADCRAFT_TEST_QUEUE = $queue.Name
-          Get-PrintConfiguration -PrinterName $queue.Name | Format-List PaperSize,Color,DuplexingMode
-          cargo test --locked -p cadcraft-io --test hosted_catalog -- --nocapture
+          $out = New-Item -ItemType Directory -Path plot-evidence
+          $port = Join-Path $out.FullName 'incoming.pdf'
+          $queue = "CadCraft file plot $env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          Add-PrinterPort -Name $port
+          try {
+            Add-Printer -Name $queue -DriverName $driver -PortName $port
+            try {
+              Set-PrintConfiguration -PrinterName $queue -PaperSize Letter
+              $env:CADCRAFT_TEST_QUEUE = $queue
+              foreach ($media in 'Letter','A4') {
+                $env:CADCRAFT_PLOT_MEDIA = $media
+                cargo test --locked -p cadcraft-io --test hosted_plot -- --nocapture
+                if ($LASTEXITCODE) { throw "Plotting $media failed" }
+                $deadline = [DateTime]::UtcNow.AddSeconds(50)
+                $complete = $false
+                while ([DateTime]::UtcNow -lt $deadline) {
+                  try {
+                    $bytes = [IO.File]::ReadAllBytes($port)
+                    $n = [Math]::Min(40, $bytes.Length)
+                    if ($n -gt 0 -and [Text.Encoding]::ASCII.GetString($bytes, $bytes.Length - $n, $n).TrimEnd().EndsWith('%%EOF')) {
+                      Move-Item -LiteralPath $port -Destination (Join-Path $out.FullName "$media-printed.pdf")
+                      $complete = $true
+                      break
+                    }
+                  } catch [IO.IOException] {}
+                  Start-Sleep -Milliseconds 250
+                }
+                if (!$complete) { throw "No complete $media spool output" }
+              }
+            } finally { Remove-Printer -Name $queue }
+          } finally { Remove-PrinterPort -Name $port }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: cadcraft-source-and-printed-plots
+          path: plot-evidence/*.pdf
+          if-no-files-found: warn
+          retention-days: 14
+  inspect:
+    needs: catalog
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: cadcraft-source-and-printed-plots
+          path: plot-evidence
+      - uses: storytold/craft-common-actions/actions/install-apt-packages@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          packages: poppler-utils python3-pil
+      - name: Render both jobs and compare their sheet order and scale
+        run: /usr/bin/python3 .github/print-probe/inspect-plots.py
