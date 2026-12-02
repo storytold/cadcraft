@@ -35,6 +35,7 @@ mod modify2;
 mod mtext_opts;
 mod overkill;
 mod pline_opts;
+pub mod plotstyle_folder;
 pub mod plotters;
 mod props;
 pub use blocks::library::{clear_library_cache, list_library, read_library_file};
