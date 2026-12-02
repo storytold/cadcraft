@@ -756,6 +756,9 @@ impl Session {
     /// Change the running array's live parameters. With no array running this does nothing; an
     /// invalid value is refused and leaves the command as it was.
     pub fn set_array_live(&mut self, v: &crate::ArrayLive) -> Result<()> {
+        // An edit in the array window comes after the value the frames are working out, which
+        // can change the array or end the command.
+        self.lisp_settle_answer();
         if self.array_live().is_none() {
             return Ok(());
         }

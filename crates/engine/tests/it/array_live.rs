@@ -485,3 +485,26 @@ fn pick_center_comes_after_a_pending_expressions_value() {
         assert!(s.current_prompt().unwrap().message.contains("center point of array"), "frames {frames}: {}", s.prompt_text());
     }
 }
+
+/// An edit in the array window while the frames work out a column count typed at the command
+/// line comes after that count, as it does when the count was worked out at once: the window's
+/// values are the last ones given, so the array has them.
+#[test]
+fn an_edit_comes_after_a_pending_expressions_value() {
+    let lives = [false, true].map(|frames| {
+        let mut s = selected();
+        s.lisp_by_frames(frames);
+        s.start("arrayrect").unwrap();
+        let mut edited = s.array_live().unwrap();
+        edited.rows += 2;
+        s.cmdline("columns").unwrap();
+        s.cmdline(&super::lisp_answer_by_frames::slow("9")).unwrap();
+        assert_eq!(s.lisp_busy(), frames);
+        s.set_array_live(&edited).unwrap();
+        assert!(!s.lisp_running(), "frames {frames}: nothing of the expression is left");
+        let live = s.array_live().unwrap();
+        assert_eq!((live.cols, live.rows), (edited.cols, edited.rows), "frames {frames}");
+        live
+    });
+    assert_eq!(lives[1], lives[0], "over frames, and at once");
+}

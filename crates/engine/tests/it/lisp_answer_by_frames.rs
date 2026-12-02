@@ -402,3 +402,34 @@ fn a_read_through_execute_leaves_the_expression_to_its_frames() {
     assert!(!s.lisp_running() && s.running.is_none());
     assert_eq!(radii(&s), [1.0]);
 }
+
+/// The centres of the drawing's circles.
+fn centres(s: &Session) -> Vec<Vec2> {
+    let circle = |k: &EntityKind| if let EntityKind::Circle(c) = k { Some(c.center.xy()) } else { None };
+    s.doc().unwrap().model.iter().filter_map(|e| circle(&e.kind)).collect()
+}
+
+/// A press-and-drag selection window started while the frames work out a point for ERASE's
+/// "Select objects" comes after that point, as it does without frames: the drag's two corners
+/// make the window, so the circle inside it is erased and the one between the expression's
+/// point and the drag's first corner stays.
+#[test]
+fn a_dragged_window_comes_after_a_pending_expressions_point() {
+    let (kept, inside) = (Vec2::new(5.0, 5.0), Vec2::new(15.0, 15.0));
+    for frames in [false, true] {
+        let mut s = session(frames);
+        s.settings.pickdrag = true;
+        s.cmdline("circle 5,5 1").unwrap();
+        s.cmdline("circle 15,15 1").unwrap();
+        s.cmdline("erase").unwrap();
+        s.cmdline(&slow("(list 0 0)")).unwrap();
+        assert_eq!(s.lisp_busy(), frames, "only frames leave the expression waiting");
+        assert!(s.begin_window(Vec2::new(10.0, 10.0)), "frames {frames}: the drag opened a window");
+        assert!(!s.lisp_running(), "frames {frames}: nothing of the expression is left");
+        s.input(Input::Point(Vec2::new(20.0, 20.0))).unwrap();
+        assert!(s.pending_window.is_none(), "frames {frames}: the drag's end closed its window");
+        s.input(Input::Enter).unwrap();
+        assert!(s.running.is_none(), "frames {frames}: {}", s.prompt_text());
+        assert_eq!(centres(&s), [kept], "frames {frames}: only the circle at {inside:?} was in the window");
+    }
+}
