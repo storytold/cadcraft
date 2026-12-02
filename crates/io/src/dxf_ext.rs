@@ -499,9 +499,10 @@ pub(crate) fn xdata_list<'a>(x: &'a [Tag], name: &str) -> &'a [Tag] {
 }
 
 /// Move the name strings held at brace depth `depth` or deeper from `held` to the end of `kept`,
-/// in the order they had.
+/// in the order they had. `held` is in order of depth, so those are its last ones: only they are
+/// looked at, and a call that releases nothing costs one comparison.
 fn release_held(held: &mut Vec<(usize, Tag)>, depth: usize, kept: &mut Vec<Tag>) {
-    let from = held.iter().position(|(d, _)| *d >= depth).unwrap_or(held.len());
+    let from = held.len() - held.iter().rev().take_while(|(d, _)| *d >= depth).count();
     kept.extend(held.drain(from..).map(|(_, t)| t));
 }
 
@@ -1278,6 +1279,8 @@ mod tests {
             ([&[open, loose][..], &list, &group, &[close, (1000, "B")]].concat(), list.len()),
             // Two deep, with a second group after the first and one more string outside.
             ([&[open, open, loose][..], &list, &group, &group, &[close, close, loose]].concat(), list.len()),
+            // Strings held at three depths at once, each released inside its own group.
+            ([&[loose, loose, open, close, open].repeat(3)[..], &group, &[(1000, "B"), close, close, close]].concat(), 9),
             // An outer group that is never closed.
             ([&[open, (1000, "A"), loose][..], &list, &list, &group].concat(), 2 * list.len()),
         ];
