@@ -200,7 +200,17 @@ impl TextM {
         let Ok(d) = s.doc() else { return false };
         let last = d.space(&s.space()).and_then(|st| st.iter().filter_map(|e| if let EntityKind::Text(t) = &e.kind { Some(t) } else { None }).last());
         let Some(t) = last else { return false };
-        let h = if t.height.is_finite() && t.height > 0.0 { t.height } else { d.header.f64("TEXTSIZE", 0.2) };
+        let usable = |h: f64| h.is_finite() && h > 0.0;
+        let h = if usable(t.height) {
+            t.height
+        } else {
+            let size = d.header.f64("TEXTSIZE", 0.2);
+            // Neither the last text's height nor TEXTSIZE can space the next line: nothing to continue.
+            if !usable(size) {
+                return false;
+            }
+            size
+        };
         let r = if t.rotation.is_finite() { t.rotation } else { 0.0 };
         // Aligned and fit text need two points: the next line is left-justified at the start point.
         let (j, from) = match t.halign {

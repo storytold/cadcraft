@@ -942,6 +942,16 @@ fn a_click_on_a_window_over_the_dialog_takes_the_keys_from_it() {
 }
 
 #[test]
+fn an_annotative_style_row_says_so_in_its_name() {
+    let h = dialog(|app| {
+        app.run("style", json!({ "name": "Spare", "annotative": true, "current": false })).unwrap();
+    });
+    // The painted mark is in the name, which starts with the visible style name; the others keep theirs.
+    h.get(by().label("Spare (annotative)").role(Role::Button));
+    h.get(by().label("Standard").role(Role::Button));
+}
+
+#[test]
 fn escape_after_a_closed_context_menu_closes_the_dialog() {
     let mut h = dialog(|app| {
         app.run("style", json!({ "name": "Spare", "current": false })).unwrap();
@@ -986,7 +996,12 @@ fn a_font_list_closed_while_another_window_has_the_focus_does_not_take_it_back()
     h.get(by().label("CADCraft Stroke").role(Role::Button));
     press(&mut h, Key::Escape);
     assert!(h.query_all(by().label("CADCraft Stroke").role(Role::Button)).next().is_none(), "Escape closes the list");
-    assert_ne!(focus_name(&h).as_deref(), Some("Font Name"), "the dialog did not take the focus from the other window");
+    // Escape clears the focus or leaves it with the other window; no control of the dialog may take it.
+    assert!(
+        matches!(focus_name(&h).as_deref(), None | Some("Other field")),
+        "the dialog did not take the focus from the other window: {:?}",
+        focus_name(&h)
+    );
     assert_eq!(h.state().ui.dialog.as_deref(), Some("textstyle"), "and the Escape was not the dialog's");
 }
 

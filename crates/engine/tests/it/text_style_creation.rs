@@ -142,6 +142,27 @@ fn enter_at_the_start_point_continues_below_the_last_text() {
 }
 
 #[test]
+fn enter_at_the_start_point_does_not_continue_with_an_unusable_height() {
+    let mut s = Session::new();
+    lines(&mut s, &["TEXT", "10,10", "2", "0", "First", ""]);
+    assert_eq!(texts(&s).len(), 1);
+    // The last text's height and TEXTSIZE are both unusable: nothing spaces the next line.
+    {
+        let d = s.doc_mut().unwrap();
+        d.header.set_f64("TEXTSIZE", 0.0);
+        let handle = d.model.iter().next().expect("the first text").handle;
+        d.model.modify(handle, |e| {
+            if let EntityKind::Text(t) = &mut e.kind {
+                t.height = 0.0;
+            }
+        });
+    }
+    lines(&mut s, &["TEXT", ""]);
+    assert!(s.running.is_none(), "Enter ends the command: {}", s.prompt_text());
+    assert_eq!(texts(&s).len(), 1, "no text of height 0 was made");
+}
+
+#[test]
 fn mtext_starts_with_a_fixed_style_height() {
     let mut s = Session::new();
     s.execute("style", &json!({ "name": "Fixed", "height": 3 })).unwrap();

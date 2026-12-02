@@ -583,6 +583,8 @@ fn style_list(
                         label = label.strong();
                     }
                     let resp = ui.selectable_label(st.selected == s.name, label);
+                    // The painted mark is also in the name, which starts with the visible style name.
+                    let resp = if s.annotative { resp.accessible_name(crate::tf!("{style} (annotative)", style = s.name)) } else { resp };
                     if st.selected == s.name {
                         chosen = Some(resp.clone());
                     }
