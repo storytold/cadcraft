@@ -1,8 +1,15 @@
 //! `importpoints` command tests: CSV/TXT parsing, column roles, point entity creation, and text annotations.
 
 use cadcraft_engine::Session;
+use cadcraft_engine::cmd::importpoints::decode_cp1251;
 use cadcraft_engine::doc::{EntityKind, Handle};
 use serde_json::json;
+
+#[test]
+fn cp1251_mapping_matches_published_table() {
+    let bytes = [0x99, 0x9A, 0x9B, 0x9C, 0x9D, 0x9E, 0x9F];
+    assert_eq!(decode_cp1251(&bytes), "™љ›њќћџ");
+}
 
 #[test]
 fn import_points_csv_with_header_skip() {
