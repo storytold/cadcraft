@@ -1,10 +1,139 @@
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
 use super::ctx::{AssocObj, Ctx};
 use super::{
-    Attrib, Color, Common, DimKind, DimStyle, Dimension, Drawing, Entity, HAlign, HashMap, Lineweight, Text, Transparency, VAlign, Vec3, Version, W,
-    dxf_ext,
+    Attrib, Block, Color, Common, DimKind, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, HashMap, Lineweight, Text, Transparency,
+    VAlign, Vec3, Version, W, dxf_ext,
 };
 
-/// `AcadAnnotative` xdata marking an annotative style.
+/// The most ATTDEF tags the definition indexes on one thread hold in all (a block with none
+/// counts as one). An index that fits but would pass this total drops the indexes already
+/// stored, then takes their place. A definition with more distinct tags than this is not indexed:
+/// its state is remembered as too large, and each read of it scans the definition for the first
+/// matching ATTDEF and keeps nothing, so one block cannot grow the cache past the budget, and the
+/// written file still takes its properties from the right definition.
+const MAX_INDEXED_TAGS: usize = 1 << 18;
+
+/// The most block states remembered as too large to index; past it the list starts again.
+const MAX_TOO_LARGE: usize = 1 << 10;
+
+/// For each state of a block definition's entities read on this thread, by its content token
+/// ([`cadcraft_doc::EntityStore::content_token`]): the handle of the first ATTDEF of each tag
+/// (upper case). A token names one state of one store, so an index is never used for another
+/// copy or another edit of the block, and blocks read in turn keep their indexes. A definition
+/// past [`MAX_INDEXED_TAGS`] has no entry here.
+#[derive(Default)]
+struct AttdefIndexes {
+    /// Order tags from the drawing so lookup cost does not depend on hash collisions.
+    by_store: HashMap<u64, BTreeMap<String, Handle>>,
+    /// Tags held in all, for [`MAX_INDEXED_TAGS`].
+    tags: usize,
+    /// States of definitions with more distinct tags than [`MAX_INDEXED_TAGS`], so a read of one
+    /// goes straight to [`scan_attdef`] without building and dropping an index again.
+    too_large: std::collections::HashSet<u64>,
+}
+
+thread_local! {
+    static ATTDEF_INDEXES: RefCell<AttdefIndexes> = RefCell::new(AttdefIndexes::default());
+    /// Entities of a block definition examined while matching an attribute to its ATTDEF.
+    #[cfg(test)]
+    static ATTDEF_VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The first ATTDEF of each tag in `block`, by upper-case tag, when there are at most `budget`
+/// distinct tags. `None` when another distinct tag would pass `budget`: the partial map is
+/// dropped, so a prefix is not stored in place of the definition.
+fn attdef_index_within(block: &Block, budget: usize) -> Option<BTreeMap<String, Handle>> {
+    let mut by_tag = BTreeMap::new();
+    for e in block.entities.iter() {
+        count_attdef_visit();
+        if let EntityKind::AttDef(ad) = &e.kind {
+            let key = ad.tag.to_ascii_uppercase();
+            if by_tag.contains_key(&key) {
+                continue;
+            }
+            if by_tag.len() >= budget {
+                return None;
+            }
+            by_tag.insert(key, e.handle);
+        }
+    }
+    Some(by_tag)
+}
+
+/// The first ATTDEF of `block` whose tag matches `tag`, ignoring ASCII case: one pass over the
+/// definition at most, stopping at the match. Nothing from the scan is stored.
+fn scan_attdef(block: &Block, tag: &str) -> Option<Handle> {
+    for e in block.entities.iter() {
+        count_attdef_visit();
+        if let EntityKind::AttDef(ad) = &e.kind
+            && ad.tag.eq_ignore_ascii_case(tag)
+        {
+            return Some(e.handle);
+        }
+    }
+    None
+}
+
+/// The definition properties of the first ATTDEF in `block` whose tag matches `tag`, ignoring
+/// ASCII case. Each state of a block's entities that fits in [`MAX_INDEXED_TAGS`] is read once
+/// on a thread: later attributes, of this reference or another, find their definition in its
+/// index. A definition with more distinct tags is not stored: the first read of that state builds
+/// at most [`MAX_INDEXED_TAGS`] index entries, then gives up and remembers the state; every read
+/// of it scans the definition once at most, stopping at the first match.
+pub(super) fn attdef_base<'a>(block: &'a Block, tag: &str) -> Option<&'a Common> {
+    let token = block.entities.content_token();
+    let want = tag.to_ascii_uppercase();
+    let found = ATTDEF_INDEXES
+        .try_with(|cell| {
+            let Ok(mut ix) = cell.try_borrow_mut() else { return scan_attdef(block, tag) };
+            if let Some(by_tag) = ix.by_store.get(&token) {
+                return by_tag.get(&want).copied();
+            }
+            if ix.too_large.contains(&token) {
+                return scan_attdef(block, tag);
+            }
+            let Some(by_tag) = attdef_index_within(block, MAX_INDEXED_TAGS) else {
+                if ix.too_large.len() >= MAX_TOO_LARGE {
+                    ix.too_large.clear();
+                }
+                ix.too_large.insert(token);
+                return scan_attdef(block, tag);
+            };
+            let found = by_tag.get(&want).copied();
+            let cost = by_tag.len().max(1);
+            if ix.tags.saturating_add(cost) > MAX_INDEXED_TAGS {
+                ix.by_store.clear();
+                ix.tags = 0;
+            }
+            ix.tags = ix.tags.saturating_add(cost);
+            ix.by_store.insert(token, by_tag);
+            found
+        })
+        .unwrap_or_else(|_| scan_attdef(block, tag));
+    block.entities.get(found?).map(|e| &e.common)
+}
+
+/// One more definition entity examined (counted in tests).
+fn count_attdef_visit() {
+    #[cfg(test)]
+    ATTDEF_VISITS.with(|n| n.set(n.get().saturating_add(1)));
+}
+
+/// How many definition entities attribute reads have examined on this thread.
+#[cfg(test)]
+pub(crate) fn attdef_definition_visits() -> u64 {
+    ATTDEF_VISITS.with(std::cell::Cell::get)
+}
+
+/// Start a definition-visit count from zero.
+#[cfg(test)]
+pub(crate) fn reset_attdef_definition_visits() {
+    ATTDEF_VISITS.with(|n| n.set(0));
+}
+
+/// `AcadAnnotative` xdata marking an annotative style or block.
 pub(super) fn annotative_xdata(w: &mut W) {
     w.s(1001, "AcadAnnotative");
     w.s(1000, "AnnotativeData");
@@ -25,6 +154,7 @@ pub(super) fn dim_xdata(w: &mut W, dm: &Dimension, cx: &Ctx) {
         ucss: HashMap::new(),
         vport_ucs: Vec::new(),
         reactors: HashMap::new(),
+        xdicts: HashMap::new(),
     };
     let mut sah = false;
     for (k, v) in &dm.overrides {
@@ -92,8 +222,8 @@ pub(super) fn common_x(w: &mut W, e: &Entity, owner: &str, paper: bool, subclass
         let rs: Vec<&str> = reactors.iter().map(String::as_str).collect();
         w.group("ACAD_REACTORS", 330, &rs);
     }
-    if let Some(a) = assoc {
-        w.group("ACAD_XDICTIONARY", 360, &[&a.xdict]);
+    if let Some(xd) = assoc.map(|a| a.xdict.clone()).or_else(|| w.xdicts.get(&e.handle).cloned()) {
+        w.group("ACAD_XDICTIONARY", 360, &[&xd]);
     }
     w.s(330, owner);
     w.s(100, "AcDbEntity");
@@ -145,14 +275,12 @@ pub(super) fn layer_and_props(w: &mut W, c: &Common, base: Option<&Common>) {
     }
 }
 
-/// The properties attribute `a` of block reference `e` is drawn with: its own, else its
-/// definition's, from the block's definitions by tag `defs`; an attribute defined on layer 0 is on
-/// the reference's layer. Also the definition's properties.
-pub(super) fn attrib_common(e: &Entity, defs: &std::collections::BTreeMap<cadcraft_doc::TagKey<'_>, &Entity>, a: &Attrib) -> (Common, Common) {
-    let def = defs.get(&cadcraft_doc::TagKey(&a.tag));
-    let base = def.map(|de| de.common.clone()).unwrap_or_default();
+/// Attribute `a` takes its own properties over its definition's. A layer 0 inherited from the
+/// definition takes the reference's layer; an explicit layer 0 stays. Return both properties.
+pub(super) fn attrib_common(e: &Entity, a: &Attrib, base: Option<&Common>) -> (Common, Common) {
+    let base = base.cloned().unwrap_or_default();
     let mut c = a.props.over(&base);
-    if c.layer == "0" {
+    if a.props.layer.is_none() && c.layer == "0" {
         c.layer.clone_from(&e.common.layer);
     }
     (c, base)
@@ -244,8 +372,9 @@ fn computed_text_insert(d: &Drawing, t: &Text) -> Vec3 {
         oblique: t.oblique,
         h,
         v,
-        backwards: ts.backwards,
-        upside_down: ts.upside_down,
+        // The text's own flags, as it's drawn and as group 71 says.
+        backwards: t.backwards,
+        upside_down: t.upside_down,
     };
     let q = cadcraft_fonts::baseline_start(&cadcraft_fonts::TextFont::resolve(&ts.font), &t.value, &p);
     // Justification recalculates the baseline in XY; group 10 keeps its own elevation.
@@ -338,6 +467,11 @@ pub(super) fn text_tags(
         w.f(51, t.oblique.to_degrees());
     }
     w.s(7, &t.style);
+    // Text generation flags: 2 backwards, 4 upside down.
+    let generation = if t.backwards { 2 } else { 0 } | if t.upside_down { 4 } else { 0 };
+    if generation != 0 {
+        w.i(71, generation);
+    }
     let h = match t.halign {
         HAlign::Left => 0,
         HAlign::Center => 1,

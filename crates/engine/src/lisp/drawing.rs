@@ -6,19 +6,22 @@
 //!
 //! Entity lists use the DXF groups the file reader and writer use (through
 //! [`crate::cmd::file::entity_codec`]), so what `entget` shows is what a DXF file holds, except
-//! for angles, which are radians in a list and degrees in a file.
+//! for angles, which are radians in a list and degrees in a file. Extended data (xdata) is the
+//! `-3` group, as in AutoCAD: `(entget ename '("APP" …))` adds `(-3 ("APP" (1000 . "…") …))` for
+//! the applications named (wildcards allowed), `entmake` and `entmod` take it, and `regapp`
+//! registers an application name.
 
 use std::collections::HashMap;
 
 use std::sync::{Arc, Mutex};
 
-use cadcraft_doc::{Entity, Handle, Space};
+use cadcraft_doc::{Entity, Handle, RawTag, Space};
 use cadcraft_geom::Vec2;
 use craft_dxf::Tag;
 
 use super::builtins::args_err;
 use super::eval::{Ctx, Flow, Need};
-use super::value::{PickSet, Value, to_text};
+use super::value::{PickSet, RecordName, Value, equal, to_text};
 use super::{BlockSlots, LispError};
 use crate::{Input, Session};
 
@@ -116,6 +119,8 @@ pub fn command(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
                 }
             }
             Value::Ename(h) => named(ctx.s, *h, None),
+            // An INSERT's record (#1660) is no object of the drawing: it picks nothing.
+            Value::Record(_) => feed(ctx.s, Input::Pick(Vec::new())),
             Value::PickSet(p) => feed(ctx.s, Input::Pick(items(p))),
             Value::Cons(_) => {
                 if let Some(p) = arg.as_point() {
@@ -323,8 +328,8 @@ pub(super) fn groups_to_list(tags: &[Tag]) -> Vec<Value> {
 const MAX_GROUP_TEXT: usize = 32 << 20;
 
 /// An association list back to DXF groups (points split into x, y, z groups). The type
-/// (`0`), the entity name (`-1`), the handle (`5`), the owner (`330`) and the layout (`410`) are
-/// left out: they aren't the entity's to set.
+/// (`0`), the entity name (`-1`), the owner of a record (`-2`) and of the entity (`330`), the
+/// handle (`5`) and the layout (`410`) are left out: they aren't the entity's to set.
 fn list_to_groups(list: &Value) -> Result<(String, Vec<Tag>), LispError> {
     let mut kind = None;
     let mut tags = Vec::new();
@@ -340,7 +345,7 @@ fn list_to_groups(list: &Value) -> Result<(String, Vec<Tag>), LispError> {
                     other => return Err(LispError::bad_arg("stringp", other)),
                 })
             }
-            -1 | 5 | 330 | 360 | 410 | 102 => {}
+            -1 | -2 | -3 | 5 | 330 | 360 | 410 | 102 => {}
             _ if point_group(code) && matches!(v, Value::Cons(_)) => {
                 let p = v.as_point().ok_or_else(|| LispError::bad_arg("2D/3D point", &v))?;
                 tags.push(Tag::f(code, p[0]));
@@ -371,9 +376,317 @@ fn space_of(d: &cadcraft_doc::Drawing, h: Handle) -> Option<Space> {
     d.space_of(h)
 }
 
+// ---------------- an INSERT's ATTRIBs and SEQEND ----------------
+
+/// The most names one drawing's LISP holds for an INSERT's records at once: a routine can't fill
+/// memory by walking. At the limit `entnext` gives no *new* name (`nil`) until names end (an
+/// erased reference, Undo, ATTSYNC) and make room; the names already given still hold.
+const MAX_RECORD_NAMES: usize = 65_536;
+
+/// What a name given to an INSERT's ATTRIB or SEQEND stands for, while it holds.
+struct Record {
+    owner: Handle,
+    /// The record's place after the INSERT's own: an ATTRIB's index, or `attribs.len()` for the
+    /// SEQEND.
+    slot: usize,
+    /// The ATTRIB's tag, which can be empty. A SEQEND has no tag.
+    tag: Option<String>,
+}
+
+impl Record {
+    /// Whether the reference still has the same kind of record in this slot, with the same tag.
+    fn holds(&self, attribs: &[cadcraft_doc::Attrib]) -> bool {
+        match (attribs.get(self.slot), self.tag.as_deref()) {
+            (Some(a), Some(tag)) => a.tag.eq_ignore_ascii_case(tag),
+            (None, None) => self.slot == attribs.len(),
+            _ => false,
+        }
+    }
+}
+
+/// The names a drawing's LISP gave to INSERTs' ATTRIBs and SEQENDs (#1660). These records have no
+/// handle of their own in the drawing, and their names are not handles ([`RecordName`]): nothing
+/// a drawing, a copy of it or another session gives out can ever be one. A name holds while its
+/// reference keeps the record in that place with that tag, in the drawing's name epoch it was
+/// given in (`DocState::expire_names`); otherwise it names nothing (`nil`), never another record.
+#[derive(Default)]
+pub(crate) struct RecordNames {
+    /// Names by INSERT and then by slot. Removing an INSERT ends all its names, even after a
+    /// change to the length of its attribute run.
+    by_owner: HashMap<Handle, HashMap<usize, RecordName>>,
+    /// What each name that still holds stands for, by its number.
+    by_name: HashMap<u64, Record>,
+    /// The drawing's name epoch the names were given in.
+    epoch: u64,
+}
+
+impl RecordNames {
+    /// Forget every name once the drawing's name epoch moved on: the records they named may be
+    /// gone or rebuilt.
+    fn expire(&mut self, epoch: u64) {
+        if self.epoch != epoch {
+            self.by_owner.clear();
+            self.by_name.clear();
+            self.epoch = epoch;
+        }
+    }
+
+    /// Drop the name numbered `id`: it names nothing from now on.
+    fn retire(&mut self, id: u64) {
+        if let Some(r) = self.by_name.remove(&id)
+            && let Some(slots) = self.by_owner.get_mut(&r.owner)
+            && slots.get(&r.slot).is_some_and(|n| n.id == id)
+        {
+            slots.remove(&r.slot);
+            if slots.is_empty() {
+                self.by_owner.remove(&r.owner);
+            }
+        }
+    }
+
+    /// End the names of the removed reference. Restoring it does not revive any of its names.
+    pub(crate) fn erased(&mut self, e: &Entity) {
+        if let Some(slots) = self.by_owner.remove(&e.handle) {
+            for n in slots.into_values() {
+                self.by_name.remove(&n.id);
+            }
+        }
+    }
+
+    /// How many names hold now (tests).
+    #[cfg(test)]
+    pub(crate) fn count(&self) -> usize {
+        self.by_name.len()
+    }
+
+    /// The INSERT and place `name` stands for in `d` now. A name that no longer holds is dropped:
+    /// it names nothing from then on, also if its record comes back.
+    fn lookup(&mut self, epoch: u64, d: &cadcraft_doc::Drawing, name: RecordName) -> Option<(Handle, usize)> {
+        self.expire(epoch);
+        let r = self.by_name.get(&name.id)?;
+        let at = insert_attribs(d, r.owner).filter(|attribs| r.holds(attribs)).map(|_| (r.owner, r.slot));
+        if at.is_none() {
+            self.retire(name.id);
+        }
+        at
+    }
+
+    /// The name of record `slot` after INSERT `owner`'s own (its attributes, then its SEQEND),
+    /// given now if it has none that holds: the same one while the record holds, so a repeated
+    /// walk is stable. None past the SEQEND, at the limit of names, or when the numbers run out.
+    fn name(&mut self, epoch: u64, attribs: &[cadcraft_doc::Attrib], owner: Handle, slot: usize) -> Option<RecordName> {
+        self.expire(epoch);
+        if let Some(n) = self.by_owner.get(&owner).and_then(|slots| slots.get(&slot)).copied() {
+            if self.by_name.get(&n.id).is_some_and(|r| r.holds(attribs)) {
+                return Some(n);
+            }
+            self.retire(n.id);
+        }
+        let tag = match attribs.get(slot) {
+            Some(a) => Some(a.tag.clone()),
+            None if slot == attribs.len() => None,
+            None => return None,
+        };
+        if self.by_name.len() >= MAX_RECORD_NAMES {
+            return None;
+        }
+        let name = RecordName::fresh(owner)?;
+        self.by_owner.entry(owner).or_default().insert(slot, name);
+        self.by_name.insert(name.id, Record { owner, slot, tag });
+        Some(name)
+    }
+}
+
+/// The attributes of the block reference `h` in `d` (none for anything else, and for a reference
+/// with no attributes: an empty run of records is not written).
+fn insert_attribs(d: &cadcraft_doc::Drawing, h: Handle) -> Option<&[cadcraft_doc::Attrib]> {
+    match d.entity(h).map(|e| &e.kind) {
+        Some(cadcraft_doc::EntityKind::Insert(i)) if !i.attribs.is_empty() => Some(&i.attribs),
+        _ => None,
+    }
+}
+
+/// The drawing and its name epoch, without holding a borrow of the session.
+fn doc_and_epoch(ctx: &Ctx<'_>) -> Option<(Arc<cadcraft_doc::Drawing>, u64)> {
+    let st = ctx.s.state().ok()?;
+    Some((st.doc.clone(), st.names_epoch))
+}
+
+/// The INSERT and record the name `name` stands for now (none when it no longer holds).
+fn record_of(ctx: &mut Ctx<'_>, name: RecordName) -> Option<(Handle, usize)> {
+    let (d, epoch) = doc_and_epoch(ctx)?;
+    ctx.s.record_names()?.lookup(epoch, &d, name)
+}
+
+/// The name of record `slot` after INSERT `owner`'s own (#1660): an ATTRIB, or its SEQEND (one
+/// past the last attribute). None when it has no such record, when the host has no record
+/// mapping, or when no name is left to give.
+fn name_record(ctx: &mut Ctx<'_>, owner: Handle, slot: usize) -> Option<RecordName> {
+    crate::cmd::file::entity_sub_record()?;
+    let (d, epoch) = doc_and_epoch(ctx)?;
+    let attribs = insert_attribs(&d, owner)?;
+    ctx.s.record_names()?.name(epoch, attribs, owner, slot)
+}
+
+/// An entity list: `head` (its name, type and, for an INSERT's record, its owner), then the
+/// groups of its record with the layout name after the AcDbEntity marker, as AutoCAD lists it.
+/// The layout is the one object `at` is in; without a layout of its own (an entity of a block
+/// definition) it has none.
+fn entity_list(d: &cadcraft_doc::Drawing, mut items: Vec<Value>, at: Handle, tags: &[Tag], in_block: bool) -> Value {
+    let layout = match space_of(d, at) {
+        Some(Space::Paper(name)) => name,
+        _ => "Model".into(),
+    };
+    let mut placed_layout = in_block;
+    for v in groups_to_list(tags) {
+        // The layout name follows the AcDbEntity marker, as AutoCAD lists it.
+        let after_marker = !placed_layout && v.car().as_number() == Some(100.0) && matches!(v.cdr(), Value::Str(ref s) if &**s == "AcDbEntity");
+        items.push(v);
+        if after_marker {
+            items.push(Value::cons(Value::Int(410), Value::str(&layout)));
+            placed_layout = true;
+        }
+    }
+    Value::list(items)
+}
+
+/// The list of record `slot` of the reference `owner` named `name`: the DXF writer's record,
+/// its name (`-1`), type (`0`) and reference (`-2`). None when the host has no record mapping.
+fn record_list(d: &cadcraft_doc::Drawing, name: RecordName, owner: Handle, slot: usize) -> Option<(Value, Vec<Tag>)> {
+    let e = d.entity(owner)?;
+    let (kind, mut tags) = (crate::cmd::file::entity_sub_record()?)(d, e, slot)?;
+    convert_angles(&kind, &mut tags, f64::to_radians);
+    let head = vec![
+        Value::cons(Value::Int(-1), Value::Record(name)),
+        Value::cons(Value::Int(0), Value::str(&kind)),
+        Value::cons(Value::Int(-2), Value::Ename(owner)),
+    ];
+    Some((entity_list(d, head, owner, &tags, false), tags))
+}
+
+/// `entget` of an INSERT's ATTRIB or SEQEND (#1660), while `name` names one.
+fn record_entget(ctx: &mut Ctx<'_>, name: RecordName) -> Option<Value> {
+    let (owner, slot) = record_of(ctx, name)?;
+    let d = ctx.s.doc().ok()?;
+    record_list(d, name, owner, slot).map(|(list, _)| list)
+}
+
+/// What an ATTRIB's submitted list asks to change: `Some(None)` when it asks for nothing, and
+/// `Some(Some(value))` for its value (group 1). `None` when it asks for any other edit: a group
+/// added, dropped, moved or changed other than the attribute's own value.
+fn value_edit(now: &[Tag], asked: &[Tag]) -> Option<Option<String>> {
+    if now.len() != asked.len() {
+        return None;
+    }
+    let mut value = None;
+    let mut seen = false;
+    for (n, a) in now.iter().zip(asked) {
+        if n.code != a.code {
+            return None;
+        }
+        if n.code == 1 {
+            // A multiline attribute's embedded text has a group 1 of its own, after its marker
+            // (101): only the attribute's value, before it, may differ.
+            match (&n.value, &a.value) {
+                (craft_dxf::Value::Str(old), craft_dxf::Value::Str(new)) if !seen => {
+                    seen = true;
+                    if old != new {
+                        value = Some(new.clone());
+                    }
+                }
+                _ if n == a => {}
+                _ => return None,
+            }
+        } else if n != a {
+            return None;
+        }
+    }
+    Some(value)
+}
+
+/// The submitted list has the items `entget` would return, in order, except at group 1 (the
+/// value): `value_edit` checks which group 1 may differ. Every other group, including the ones
+/// an entity cannot set (`-2`, `5`, `330`, `360`, `410`, `102`), must be the same.
+fn only_value_diff(expected: &Value, asked: &Value) -> bool {
+    let (mut expected, mut asked) = (expected.iter(), asked.iter());
+    loop {
+        match (expected.next(), asked.next()) {
+            (None, None) => return true,
+            (Some(x), Some(y)) => {
+                let code = x.car().as_number();
+                if code != y.car().as_number() {
+                    return false;
+                }
+                if code != Some(1.0) && !equal(&x, &y, 0.0) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// `entmod` of the INSERT's record `name` stands for (#1660): only an ATTRIB's value may change,
+/// the group 1 value; its tag, place, flags and properties are the reference's. A SEQEND holds
+/// nothing to change, and a name that no longer holds names nothing: both give `nil`, the drawing
+/// as it is.
+fn entmod_attrib(ctx: &mut Ctx<'_>, list: &Value, name: RecordName) -> Value {
+    let Some((owner, slot)) = record_of(ctx, name) else { return Value::Nil };
+    // An outer list with an atom tail is not the list `entget` returned: iterating it would drop
+    // the tail and accept the malformed list. The group pairs inside are dotted, as DXF has them.
+    if !list.is_list() {
+        return Value::Nil;
+    }
+    let Ok((kind, asked)) = list_to_groups(list) else { return Value::Nil };
+    if !kind.eq_ignore_ascii_case("ATTRIB") {
+        return Value::Nil;
+    }
+    let Ok(d) = ctx.s.doc() else { return Value::Nil };
+    if crate::cmd::blocks::refedit::locked(d, owner) {
+        return Value::Nil;
+    }
+    let Some((expected, now)) = record_list(d, name, owner, slot) else { return Value::Nil };
+    // The type, layout, owner, handle and any other group are not the attribute's to change: a
+    // list that differs from `entget` anywhere but its group 1 value is refused (a SEQEND's
+    // list too), the drawing untouched.
+    if !only_value_diff(&expected, list) {
+        return Value::Nil;
+    }
+    match value_edit(&now, &asked) {
+        None => Value::Nil,
+        Some(None) => list.clone(),
+        Some(Some(value)) => {
+            let ok = ctx.s.doc_mut().is_ok_and(|d| {
+                d.modify_entity(owner, |e| {
+                    if let cadcraft_doc::EntityKind::Insert(i) = &mut e.kind
+                        && let Some(a) = i.attribs.get_mut(slot)
+                    {
+                        a.text.value = value.clone();
+                    }
+                })
+                .is_ok()
+            });
+            if ok {
+                ctx.s.touch();
+            }
+            if ok { list.clone() } else { Value::Nil }
+        }
+    }
+}
+
 pub fn entget(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     arity(&a, 1, 2)?;
+    // An INSERT's ATTRIB or SEQEND (#1660) is not an entity of the drawing: its name reaches it.
+    if let Value::Record(r) = &a[0] {
+        return Ok(Flow::Value(record_entget(ctx, *r).unwrap_or_default()));
+    }
     let h = ename(&a[0])?;
+    // The applications whose xdata to list: names or wildcard patterns ("*": every application).
+    let apps: Option<Vec<String>> = match a.get(1) {
+        None | Some(Value::Nil) => None,
+        Some(v) if v.is_list() => Some(v.iter().map(|x| string(&x)).collect::<Result<_, _>>()?),
+        Some(other) => return Err(LispError::bad_arg("listp", other)),
+    };
     let drawn = ctx.s.doc().is_ok_and(|d| d.entity(h).is_some());
     let from_block = if drawn { None } else { block_entity(ctx, h) };
     let Ok(d) = ctx.s.doc() else { return Ok(Flow::Value(Value::Nil)) };
@@ -385,28 +698,161 @@ pub fn entget(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         (None, None) => return Ok(Flow::Value(super::objects::entget(ctx, h))),
     };
     let (kind, mut tags) = (codec()?.groups)(d, e);
+    let xdata = apps.map(|apps| xdata_to_list(&e.common.xdata, &apps)).filter(|v| !v.is_nil());
     convert_angles(&kind, &mut tags, f64::to_radians);
-    let layout = match space_of(d, h) {
-        Some(Space::Paper(name)) => name,
-        _ => "Model".into(),
-    };
-    let mut items = vec![Value::cons(Value::Int(-1), Value::Ename(h)), Value::cons(Value::Int(0), Value::str(&kind))];
-    let mut placed_layout = in_block;
-    for v in groups_to_list(&tags) {
-        // The layout name follows the AcDbEntity marker, as AutoCAD lists it.
-        let after_marker = !placed_layout && v.car().as_number() == Some(100.0) && matches!(v.cdr(), Value::Str(ref s) if &**s == "AcDbEntity");
-        items.push(v);
-        if after_marker {
-            items.push(Value::cons(Value::Int(410), Value::str(&layout)));
-            placed_layout = true;
-        }
+    let head = vec![Value::cons(Value::Int(-1), Value::Ename(h)), Value::cons(Value::Int(0), Value::str(&kind))];
+    let mut items = entity_list(d, head, h, &tags, in_block).to_vec();
+    if let Some(x) = xdata {
+        items.push(Value::cons(Value::Int(-3), x));
     }
     Ok(Flow::Value(Value::list(items)))
 }
 
-/// The entity a list describes, as the reader makes it; a missing layer (8) is the current one.
-fn entity_from_list(ctx: &Ctx<'_>, list: &Value) -> Result<(String, cadcraft_doc::Common, cadcraft_doc::EntityKind), LispError> {
+/// A group kept raw, typed by its code (so a 1070 lists as an integer, a 1040 as a real, and a
+/// 1071 as a real per AutoLISP's `entget`, though the file holds a 32-bit integer).
+fn typed_tag(r: &RawTag) -> Tag {
+    use craft_dxf::{Kind, Value as V, kind_of};
+    let v = r.value.trim();
+    let value = if r.code == 1071 {
+        v.parse::<i64>().ok().map(|n| V::Real(n as f64))
+    } else {
+        match kind_of(r.code) {
+            Kind::Real => v.parse::<f64>().ok().filter(|x| x.is_finite()).map(V::Real),
+            Kind::Int16 | Kind::Int32 | Kind::Int64 => v.parse::<i64>().ok().map(V::Int),
+            Kind::Bool => v.parse::<i64>().ok().map(|x| V::Bool(x != 0)),
+            Kind::Hex => Some(V::Hex(v.to_string())),
+            Kind::Str => None,
+        }
+    };
+    Tag::new(r.code, value.unwrap_or_else(|| V::Str(r.value.clone())))
+}
+
+/// The `-3` group's value: `(("APP" (1000 . "…") (1070 . 3) (1010 x y z) …) …)` for the
+/// applications of `xdata` matching one of `patterns` (any case; `wcmatch` wildcards).
+fn xdata_to_list(xdata: &[RawTag], patterns: &[String]) -> Value {
+    let patterns: Vec<String> = patterns.iter().map(|p| p.trim().to_ascii_uppercase()).collect();
+    // A file may hold several runs of one application, `ACME` and `acme` among them; they are
+    // one application to `set_xdata_app`, so they are one list here (first spelling, all the
+    // groups), or `(entmod (entget e '("*")))` would keep only the last run.
+    let mut apps: Vec<(&str, Vec<RawTag>)> = Vec::new();
+    for (name, groups) in cadcraft_doc::xdata_apps(xdata) {
+        let up = name.to_ascii_uppercase();
+        if !patterns.iter().any(|p| super::builtins::wild_match(&up, p)) {
+            continue;
+        }
+        match apps.iter_mut().find(|(app, _)| app.eq_ignore_ascii_case(name)) {
+            Some((_, all)) => all.extend_from_slice(groups),
+            None => apps.push((name, groups.to_vec())),
+        }
+    }
+    let lists: Vec<Value> = apps
+        .into_iter()
+        .map(|(name, groups)| {
+            let tags: Vec<Tag> = groups.iter().map(typed_tag).collect();
+            Value::list_with_tail(vec![Value::str(name)], Value::list(groups_to_list(&tags)))
+        })
+        .collect();
+    Value::list(lists)
+}
+
+/// The applications of a list's `-3` group, each with its groups (checked as xdata): `None`
+/// when the list has no `-3`. An application with no groups removes its data in `entmod`.
+fn xdata_from_list(list: &Value) -> Result<Option<Vec<(String, Vec<RawTag>)>>, LispError> {
+    let Some(x) = list.iter().find(|v| v.car().as_number() == Some(-3.0)).map(|v| v.cdr()) else { return Ok(None) };
+    // `(-3 . 7)` is not a list of applications: refused, not read as "no applications".
+    if !x.is_list() {
+        return Err(LispError::bad_arg("listp", &x));
+    }
+    let bad = |what: &str| LispError::new(format!("bad DXF group: {what}"));
+    let mut out = Vec::new();
+    for app in x.iter() {
+        let name = match app.car() {
+            Value::Str(s) => s.to_string(),
+            other => return Err(LispError::bad_arg("stringp", &other)),
+        };
+        cadcraft_doc::check_xdata_app_name(&name).map_err(|e| bad(&e.to_string()))?;
+        if cadcraft_doc::is_reserved_xdata_app(&name) {
+            return Err(bad(&format!("xdata application {name} is reserved")));
+        }
+        // The application's groups must be a proper list too: `("ACME" . 7)` would otherwise
+        // read as "no groups" and remove the data in `entmod`, and a dotted tail after real
+        // groups would be dropped.
+        let tail = app.cdr();
+        if !tail.is_list() {
+            return Err(LispError::bad_arg("listp", &tail));
+        }
+        let mut groups: Vec<RawTag> = Vec::new();
+        for g in tail.iter() {
+            if groups.len() >= cadcraft_doc::MAX_XDATA_GROUPS {
+                return Err(bad("too many xdata groups"));
+            }
+            let Value::Cons(c) = &g else { return Err(LispError::bad_arg("consp", &g)) };
+            let Value::Int(code) = c.car else { return Err(LispError::bad_arg("fixnump", &c.car)) };
+            match &c.cdr {
+                Value::Cons(_) if (1010..=1013).contains(&code) => {
+                    let p = c.cdr.as_point().ok_or_else(|| LispError::bad_arg("3D point", &c.cdr))?;
+                    if p.iter().any(|v| !v.is_finite()) {
+                        return Err(bad("xdata point must be finite"));
+                    }
+                    groups.push(RawTag { code, value: craft_dxf::format_real(p[0]) });
+                    groups.push(RawTag { code: code + 10, value: craft_dxf::format_real(p[1]) });
+                    groups.push(RawTag { code: code + 20, value: craft_dxf::format_real(p[2]) });
+                }
+                Value::Int(i) => groups.push(RawTag { code, value: i.to_string() }),
+                Value::Real(r) if code == 1071 => {
+                    if r.is_finite() && r.fract() == 0.0 && *r >= f64::from(i32::MIN) && *r <= f64::from(i32::MAX) {
+                        groups.push(RawTag { code, value: (*r as i32).to_string() });
+                    } else {
+                        return Err(bad("group 1071 must be a 32-bit integer"));
+                    }
+                }
+                Value::Real(r) => groups.push(RawTag { code, value: craft_dxf::format_real(*r) }),
+                Value::Str(s) => groups.push(RawTag { code, value: s.to_string() }),
+                Value::Ename(h) => groups.push(RawTag { code, value: h.hex() }),
+                other => return Err(LispError::bad_arg("DXF group value", other)),
+            }
+        }
+        cadcraft_doc::check_xdata_groups(&groups).map_err(|e| bad(&e.to_string()))?;
+        out.push((name, groups));
+    }
+    Ok(Some(out))
+}
+
+/// `(regapp "name")`: register an application for xdata. The name when it is new, nil when it
+/// is already registered (by `regapp` or by xdata an object carries) or invalid. Saving writes
+/// an APPID record for every application with xdata, so nothing else is needed.
+pub fn regapp(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    arity(&a, 1, 1)?;
+    let name = string(&a[0])?;
+    if cadcraft_doc::check_xdata_app_name(&name).is_err() {
+        return Ok(Flow::Value(Value::Nil));
+    }
+    let up = name.trim().to_ascii_uppercase();
+    let known = ctx.env.regapps.contains(&up) || ctx.s.doc().is_ok_and(|d| xdata_app_names(d).contains(&up));
+    if known {
+        return Ok(Flow::Value(Value::Nil));
+    }
+    ctx.env.regapps.insert(up);
+    Ok(Flow::Value(Value::str(name.trim())))
+}
+
+/// The upper-case names of every application registered in the drawing or carrying xdata on an object.
+fn xdata_app_names(d: &cadcraft_doc::Drawing) -> std::collections::BTreeSet<String> {
+    std::iter::once(&d.model)
+        .chain(d.layouts.iter().map(|l| &l.entities))
+        .chain(d.blocks.values().map(|b| &b.entities))
+        .flat_map(|s| s.iter())
+        .flat_map(|e| cadcraft_doc::xdata_apps(&e.common.xdata).into_iter().map(|(n, _)| n.to_ascii_uppercase()).collect::<Vec<_>>())
+        .chain(d.foreign.appids.iter().map(|n| n.to_ascii_uppercase()))
+        .collect()
+}
+
+/// The entity a list describes, as the reader makes it, with the applications of its `-3`
+/// group (their xdata is on the entity); a missing layer (8) is the current one.
+type ListedEntity = (String, cadcraft_doc::Common, cadcraft_doc::EntityKind, Option<Vec<(String, Vec<RawTag>)>>);
+fn entity_from_list(ctx: &Ctx<'_>, list: &Value) -> Result<ListedEntity, LispError> {
     let (kind, mut tags) = list_to_groups(list)?;
+    let xdata = xdata_from_list(list)?;
     convert_angles(&kind, &mut tags, f64::to_degrees);
     if !tags.iter().any(|t| t.code == 8) {
         let layer = crate::sysvars::get(ctx.s, "CLAYER").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| "0".into());
@@ -415,7 +861,23 @@ fn entity_from_list(ctx: &Ctx<'_>, list: &Value) -> Result<(String, cadcraft_doc
     match (codec()?.entity)(&kind, &tags) {
         // A type the reader only carries through (an unknown or invalid name) isn't made.
         Some((_, cadcraft_doc::EntityKind::Unknown(_))) | None => Err(LispError::new(format!("bad DXF group: {kind} can't be made from this list"))),
-        Some((common, k)) => Ok((kind, common, k)),
+        Some((mut common, k)) => {
+            if let Some(apps) = &xdata {
+                for (app, groups) in apps {
+                    // `ACAD` on a dimension holds its overrides (DSTYLE), written from the model.
+                    if cadcraft_doc::is_model_xdata_app(app, &k) {
+                        return Err(LispError::new(format!("bad DXF group: xdata application {app} of a {kind} is written from its own properties")));
+                    }
+                    cadcraft_doc::set_xdata_app(&mut common.xdata, app, Some(groups));
+                }
+                // Each application's groups are checked one by one above; together they must
+                // still fit what a file holds for one object.
+                if common.xdata.len() > cadcraft_doc::MAX_XDATA_GROUPS {
+                    return Err(LispError::new("bad DXF group: too many xdata groups"));
+                }
+            }
+            Ok((kind, common, k, xdata))
+        }
     }
 }
 
@@ -428,7 +890,7 @@ pub fn entmake(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         Ok((k, _)) if k == "ENDBLK" => return Ok(Flow::Value(end_block(ctx))),
         _ => {}
     }
-    let (_, common, kind) = match entity_from_list(ctx, list) {
+    let (_, common, kind, _) = match entity_from_list(ctx, list) {
         Ok(x) => x,
         Err(_) => return Ok(Flow::Value(Value::Nil)),
     };
@@ -527,17 +989,33 @@ fn end_block(ctx: &mut Ctx<'_>) -> Value {
 pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     arity(&a, 1, 1)?;
     let list = &a[0];
-    let Some(Value::Ename(h)) = list.iter().find(|v| v.car().as_number() == Some(-1.0)).map(|v| v.cdr()) else {
+    let name = list.iter().find(|v| v.car().as_number() == Some(-1.0)).map(|v| v.cdr());
+    // An INSERT's record takes a value edit only (#1660); any other edit of one is refused.
+    if let Some(Value::Record(r)) = name {
+        return Ok(Flow::Value(entmod_attrib(ctx, list, r)));
+    }
+    let Some(Value::Ename(h)) = name else {
         return Err(LispError::bad_arg("lentityp", &Value::Nil));
     };
     let Some(old) = ctx.s.doc().ok().and_then(|d| d.entity(h)).cloned() else { return Ok(Flow::Value(Value::Nil)) };
-    let (kind_name, common, mut kind) = match entity_from_list(ctx, list) {
+    let (kind_name, mut common, mut kind, xdata) = match entity_from_list(ctx, list) {
         Ok(x) => x,
         Err(_) => return Ok(Flow::Value(Value::Nil)),
     };
     // entmod changes an entity, never its type.
     if !kind_name.eq_ignore_ascii_case(old.kind.dxf_name()) {
         return Ok(Flow::Value(Value::Nil));
+    }
+    // Xdata stays unless the list has a -3 group, which replaces the data of the applications it
+    // names (one with no groups removes it) and leaves the others alone, as in AutoCAD.
+    common.xdata = old.common.xdata.clone();
+    if let Some(apps) = &xdata {
+        for (app, groups) in apps {
+            cadcraft_doc::set_xdata_app(&mut common.xdata, app, Some(groups));
+        }
+        if common.xdata.len() > cadcraft_doc::MAX_XDATA_GROUPS {
+            return Ok(Flow::Value(Value::Nil));
+        }
     }
     // A block reference's attributes are entities of their own in AutoCAD, which entmod of the
     // INSERT leaves alone; its list doesn't hold them, so they are kept from the reference.
@@ -560,9 +1038,15 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     Ok(Flow::Value(if ok { list.clone() } else { Value::Nil }))
 }
 
-/// `(entupd ename)`: redraw an entity (the canvas redraws on its own).
+/// `(entupd ename)`: redraw an entity (the canvas redraws on its own). For an INSERT's record
+/// (#1660) its reference: the record's name while it holds.
 pub fn entupd(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     arity(&a, 1, 1)?;
+    if let Value::Record(r) = &a[0] {
+        let holds = record_of(ctx, *r).is_some();
+        ctx.s.touch();
+        return Ok(Flow::Value(if holds { a[0].clone() } else { Value::Nil }));
+    }
     let h = ename(&a[0])?;
     ctx.s.touch();
     Ok(Flow::Value(if ctx.s.doc().is_ok_and(|d| d.entity(h).is_some()) { Value::Ename(h) } else { Value::Nil }))
@@ -571,10 +1055,18 @@ pub fn entupd(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
 /// `(entdel ename)`: delete an entity, or bring back one this routine's drawing deleted.
 pub fn entdel(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     arity(&a, 1, 1)?;
+    // An INSERT's ATTRIB or SEQEND is the reference's: it is not deleted on its own (#1660).
+    if matches!(a[0], Value::Record(_)) {
+        return Ok(Flow::Value(Value::Nil));
+    }
     let h = ename(&a[0])?;
     let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
     if let Some(space) = d.space_of(h) {
         if let Some(e) = d.remove_entity(h) {
+            // The names of its records went with it: `entdel` bringing it back brings none back.
+            if let Some(names) = ctx.s.record_names() {
+                names.erased(&e);
+            }
             ctx.env.deleted.insert(h, (space, e));
             ctx.s.touch();
             return Ok(Flow::Value(Value::Ename(h)));
@@ -670,23 +1162,40 @@ pub fn entlast(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
 
 pub fn entnext(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     arity(&a, 0, 1)?;
-    // From an entity of a block definition: the next one in that block, nil after the last (#1700).
-    if let Some(v) = a.first().filter(|v| !v.is_nil()) {
-        let h = ename(v)?;
-        if ctx.s.doc().is_ok_and(|d| d.entity(h).is_none())
-            && let Some((_, next)) = block_slots(ctx).get(&h)
-        {
-            return Ok(Flow::Value(next.map(Value::Ename).unwrap_or_default()));
+    let after = match a.first() {
+        None | Some(Value::Nil) => None,
+        // From a record of an INSERT (#1660): the next record of its run, and after its SEQEND the
+        // next main entity after the INSERT. A name that no longer holds names nothing.
+        Some(Value::Record(r)) => {
+            let Some((owner, slot)) = record_of(ctx, *r) else { return Ok(Flow::Value(Value::Nil)) };
+            let attribs = ctx.s.doc().ok().and_then(|d| insert_attribs(d, owner)).map_or(0, <[cadcraft_doc::Attrib]>::len);
+            if slot < attribs {
+                return Ok(Flow::Value(name_record(ctx, owner, slot.saturating_add(1)).map(Value::Record).unwrap_or_default()));
+            }
+            Some(owner)
         }
-    }
-    let order = handles_in_order(ctx);
-    let next = match a.first() {
-        None | Some(Value::Nil) => order.first().copied(),
         Some(v) => {
             let h = ename(v)?;
-            let i = order.partition_point(|x| *x <= h);
-            order.get(i).copied()
+            // From an entity of a block definition: the next one in that block, nil after the last (#1700).
+            if ctx.s.doc().is_ok_and(|d| d.entity(h).is_none())
+                && let Some((_, next)) = block_slots(ctx).get(&h)
+            {
+                return Ok(Flow::Value(next.map(Value::Ename).unwrap_or_default()));
+            }
+            // An INSERT with attributes is followed by its ATTRIBs and its SEQEND (#1660): its
+            // first ATTRIB, or nil when no name is left to give (the walk stops rather than skip
+            // records it can't name). A host without the optional record mapping has no such
+            // records: the walk goes on to the next entity, as it always did.
+            if crate::cmd::file::entity_sub_record().is_some() && ctx.s.doc().is_ok_and(|d| insert_attribs(d, h).is_some()) {
+                return Ok(Flow::Value(name_record(ctx, h, 0).map(Value::Record).unwrap_or_default()));
+            }
+            Some(h)
         }
+    };
+    let order = handles_in_order(ctx);
+    let next = match after {
+        Some(h) => order.get(order.partition_point(|x| *x <= h)).copied(),
+        None => order.first().copied(),
     };
     Ok(Flow::Value(next.map(Value::Ename).unwrap_or_default()))
 }
@@ -969,6 +1478,13 @@ fn compare(h: f64, w: f64, op: &str) -> bool {
 
 pub fn ssadd(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     arity(&a, 0, 2)?;
+    // A selection set holds objects of the drawing; an INSERT's record (#1660) is not one.
+    if matches!(a.first(), Some(Value::Record(_))) {
+        if let Some(ss) = a.get(1) {
+            pickset(ss)?;
+        }
+        return Ok(Flow::Value(Value::Nil));
+    }
     match (a.first(), a.get(1)) {
         (None, _) => Ok(Flow::Value(new_pickset(ctx, Vec::new()))),
         (Some(e), None) => {
@@ -990,6 +1506,11 @@ pub fn ssadd(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
 
 pub fn ssdel(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     arity(&a, 2, 2)?;
+    // Never in a selection set (#1660).
+    if matches!(a[0], Value::Record(_)) {
+        pickset(&a[1])?;
+        return Ok(Flow::Value(Value::Nil));
+    }
     let h = ename(&a[0])?;
     let p = pickset(&a[1])?;
     let removed = p.items.lock().map(|mut v| {
@@ -1017,6 +1538,11 @@ pub fn ssname(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
 
 pub fn ssmemb(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     arity(&a, 2, 2)?;
+    // Never in a selection set (#1660).
+    if matches!(a[0], Value::Record(_)) {
+        pickset(&a[1])?;
+        return Ok(Flow::Value(Value::Nil));
+    }
     let h = ename(&a[0])?;
     Ok(Flow::Value(if items(&pickset(&a[1])?).contains(&h) { Value::Ename(h) } else { Value::Nil }))
 }
@@ -1116,9 +1642,25 @@ fn table_records(d: &cadcraft_doc::Drawing, table: &str) -> Vec<Value> {
             .iter()
             .map(|s| Value::list(vec![pair(0, Value::str("DIMSTYLE")), pair(2, Value::str(&s.name)), pair(70, Value::Int(0))]))
             .collect(),
-        "APPID" => vec![Value::list(vec![pair(0, Value::str("APPID")), pair(2, Value::str("ACAD")), pair(70, Value::Int(0))])],
+        "APPID" => std::iter::once("ACAD".to_string())
+            .chain(xdata_app_names(d).into_iter().filter(|n| n != "ACAD"))
+            .map(|n| Value::list(vec![pair(0, Value::str("APPID")), pair(2, Value::str(&n)), pair(70, Value::Int(0))]))
+            .collect(),
         _ => Vec::new(),
     }
+}
+
+/// [`table_records`] plus, for APPID, the applications `regapp` registered in this session.
+fn table_records_with(ctx: &Ctx<'_>, d: &cadcraft_doc::Drawing, table: &str) -> Vec<Value> {
+    let mut records = table_records(d, table);
+    if table == "APPID" {
+        let have: Vec<String> = records.iter().map(record_name).map(|n| n.to_ascii_uppercase()).collect();
+        for app in ctx.env.regapps.iter().filter(|a| !have.contains(a)) {
+            let pair = |c: i32, v: Value| Value::cons(Value::Int(c), v);
+            records.push(Value::list(vec![pair(0, Value::str("APPID")), pair(2, Value::str(app)), pair(70, Value::Int(0))]));
+        }
+    }
+    records
 }
 
 fn record_name(r: &Value) -> String {
@@ -1130,7 +1672,7 @@ pub fn tblsearch(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     let table = string(&a[0])?.to_ascii_uppercase();
     let name = string(&a[1])?;
     let Ok(d) = ctx.s.doc() else { return Ok(Flow::Value(Value::Nil)) };
-    let records = table_records(d, &table);
+    let records = table_records_with(ctx, d, &table);
     let found = records.iter().position(|r| record_name(r).eq_ignore_ascii_case(&name));
     if let Some(i) = found
         && a.get(2).is_some_and(|v| !v.is_nil())
@@ -1145,7 +1687,7 @@ pub fn tblnext(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     let table = string(&a[0])?.to_ascii_uppercase();
     let rewind = a.get(1).is_some_and(|v| !v.is_nil());
     let Ok(d) = ctx.s.doc() else { return Ok(Flow::Value(Value::Nil)) };
-    let records = table_records(d, &table);
+    let records = table_records_with(ctx, d, &table);
     let i = if rewind { 0 } else { ctx.env.tblnext.get(&table).copied().unwrap_or(0) };
     ctx.env.tblnext.insert(table, i + 1);
     Ok(Flow::Value(records.get(i).cloned().unwrap_or_default()))
