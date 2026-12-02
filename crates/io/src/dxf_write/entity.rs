@@ -1,5 +1,5 @@
 use super::blocks::table_size;
-use super::common::{attrib_common, common, common_x, dim_xdata, layer_and_props, multiline_tags, oblique_52, text_tags};
+use super::common::{attrib_common, common, common_x, dim_xdata, dstyle_xdata, layer_and_props, multiline_tags, oblique_52, text_tags};
 use super::ctx::Ctx;
 use super::layout::paper_view;
 use super::{
@@ -685,6 +685,9 @@ fn write_annotations_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, pap
             for v in &l.vertices {
                 w.p(10, *v);
             }
+            // Its overrides, as a dimension's. Other `ACAD` data kept for the leader joins this
+            // run when the file is finished (`dxf_raw`).
+            dstyle_xdata(w, &l.overrides, cx);
         }
         EntityKind::Image(i) => {
             // Every image has its IMAGEDEF (planned in `write`); the fallback never happens.
@@ -940,7 +943,7 @@ fn mleader_fallback(w: &mut W, d: &Drawing, e: &Entity, m: &MLeader, owner: &str
     for arm in m.leaders.iter().take(64) {
         let mut vertices = arm.clone();
         vertices.push(m.landing);
-        let le = part(w, EntityKind::Leader(Leader { vertices, arrow: true, spline: m.spline, style: style.clone() }));
+        let le = part(w, EntityKind::Leader(Leader { vertices, arrow: true, spline: m.spline, style: style.clone(), overrides: Default::default() }));
         entity(w, d, &le, owner, paper, cx);
     }
     if let Some(t) = &m.text {

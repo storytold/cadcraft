@@ -414,6 +414,8 @@ pub(super) fn entity_with_table_budget(
             arrow: t.i(71).unwrap_or(1) != 0,
             spline: t.i(72).unwrap_or(0) != 0,
             style: t.s(3).unwrap_or_else(|| "Standard".into()),
+            // Its DSTYLE overrides need the file's handle maps: they follow in `entity_extras`.
+            overrides: Default::default(),
         }),
         // Names behind handles follow in `entity_extras` and `Objects::apply`.
         "MULTILEADER" | "MLEADER" => EntityKind::MLeader(crate::dxf_mleader::read(tags)),
@@ -678,7 +680,7 @@ pub(super) fn entity_plot_style(tags: &[Tag], rx: &Rx) -> Option<String> {
     by_block.then(|| "ByBlock".to_string())
 }
 
-/// Dimension overrides and associativity, table references: data of an entity record that
+/// Dimension and leader overrides, associativity, table references: data of an entity record that
 /// needs the file's handle maps.
 pub(super) fn entity_extras(kind: &str, tags: &[Tag], h: Handle, k: &mut EntityKind, rx: &mut Rx) {
     match (kind, k) {
@@ -704,6 +706,10 @@ pub(super) fn entity_extras(kind: &str, tags: &[Tag], h: Handle, k: &mut EntityK
             if let (Some(base), Some(o)) = (base, T(tags).f(52).filter(|o| o.is_finite() && o.rem_euclid(180.0) != 0.0)) {
                 dm.marks.oblique = Some(cadcraft_geom::norm_angle(base + o.to_radians()));
             }
+        }
+        // A leader carries the same `ACAD` DSTYLE overrides as a dimension (#3721).
+        ("LEADER", EntityKind::Leader(l)) => {
+            l.overrides = crate::dxf_ext::read_dstyle(tags, &rx.styles, &rx.brs, &rx.ltypes);
         }
         ("ACAD_TABLE", EntityKind::Table(_)) => {
             let t = T(tags);

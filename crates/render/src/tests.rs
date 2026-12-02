@@ -3022,3 +3022,84 @@ fn fills_cut_to_a_clip_region_past_the_fill_cap_are_left_out_and_mark_the_list()
     let cut = built(&clipped_square(251, near_top));
     assert!(cut.truncated && fill_area(&cut) == 0.0, "{}", fill_area(&cut));
 }
+
+// ---------- a leader's own dimension style overrides (#3721) ----------
+
+/// A drawing with dimension style `BIG` (a large arrow) and one leader along x that uses it,
+/// with the given overrides (DimStyle fields or DIM* names, as its DSTYLE xdata is read).
+fn leader_drawing(overrides: serde_json::Value) -> Drawing {
+    let mut d = Drawing::new_imperial();
+    d.dim_styles.push(cadcraft_doc::DimStyle { name: "BIG".into(), arrow_size: 4.0, ..Default::default() });
+    let leader = cadcraft_doc::Leader {
+        vertices: vec![Vec3::ZERO, Vec3::new(20.0, 0.0, 0.0)],
+        arrow: true,
+        spline: false,
+        style: "BIG".into(),
+        overrides: overrides.as_object().cloned().unwrap_or_default(),
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Leader(leader)).unwrap();
+    d
+}
+
+/// The filled triangles a drawing's leader arrowhead draws.
+fn leader_fill(d: &Drawing) -> Vec<Vec2> {
+    let l = build(d, &Space::Model, &Options::default());
+    l.prims.iter().filter(|p| p.kind == Kind::Tris).flat_map(|p| l.points(p).to_vec()).collect()
+}
+
+/// How far a drawing's filled leader arrowhead reaches along the leader.
+fn leader_arrow_length(d: &Drawing) -> f64 {
+    cadcraft_geom::Bounds2::from_points(leader_fill(d)).width()
+}
+
+/// A leader's own DIMASZ and DIMSCALE overrides size its arrowhead, over its style's values.
+#[test]
+fn leader_arrow_size_and_scale_overrides_shrink_the_arrowhead() {
+    let plain = leader_arrow_length(&leader_drawing(serde_json::json!({})));
+    assert!(plain > 0.0);
+    let small = leader_arrow_length(&leader_drawing(serde_json::json!({ "arrowSize": 1.0 })));
+    assert!(small > 0.0 && small < plain, "DIMASZ override: {small} < {plain}");
+    // The file's spelling (a DIM* name) is the same override.
+    assert_eq!(leader_arrow_length(&leader_drawing(serde_json::json!({ "DIMASZ": 1.0 }))), small);
+    let scaled = leader_arrow_length(&leader_drawing(serde_json::json!({ "scale": 0.5 })));
+    assert!(scaled > 0.0 && scaled < plain, "DIMSCALE override: {scaled} < {plain}");
+    let both = leader_arrow_length(&leader_drawing(serde_json::json!({ "arrowSize": 1.0, "scale": 0.5 })));
+    assert!(both < small && both < scaled, "both overrides: {both} < {small}, {scaled}");
+}
+
+/// A leader's own DIMLDRBLK override picks its arrowhead, over its style's.
+#[test]
+fn leader_arrowhead_block_override_changes_the_arrowhead() {
+    let plain = leader_drawing(serde_json::json!({}));
+    let tick = leader_drawing(serde_json::json!({ "leaderArrowBlock": "_ArchTick" }));
+    assert!(!leader_fill(&plain).is_empty(), "the style's closed filled arrowhead");
+    assert_ne!(leader_fill(&tick), leader_fill(&plain), "another arrowhead is drawn");
+    // The closed arrowhead lies along the leader from its tip (x = 0); the tick crosses the tip.
+    let reach = |d: &Drawing| cadcraft_geom::Bounds2::from_points(leader_fill(d));
+    assert!(reach(&plain).min.x > -1e-9, "{:?}", reach(&plain));
+    assert!(reach(&tick).min.x < -1e-9 && reach(&tick).max.x > 1e-9, "{:?}", reach(&tick));
+    // The same arrowhead named by the style draws the same: the override stands in for it.
+    let mut styled = leader_drawing(serde_json::json!({}));
+    styled.dim_styles.iter_mut().filter(|s| s.name == "BIG").for_each(|s| s.leader_arrow_block = "_ArchTick".into());
+    assert_eq!(leader_fill(&tick), leader_fill(&styled));
+}
+
+/// A leader's own DIMCLRD override colours its line and arrowhead; ByBlock is its own colour.
+#[test]
+fn leader_line_colour_override_colours_the_line_and_arrowhead() {
+    let colours = |d: &Drawing| {
+        let l = build(d, &Space::Model, &Options::default());
+        let mut c: Vec<Rgb> = l.prims.iter().map(|p| p.color).collect();
+        c.dedup();
+        (c, l.prims.len())
+    };
+    let (plain, n) = colours(&leader_drawing(serde_json::json!({})));
+    assert!(n >= 2 && plain.len() == 1, "the line and the arrowhead in the leader's one colour: {plain:?}");
+    let red = serde_json::to_value(Color::Index(1)).unwrap();
+    let (over, m) = colours(&leader_drawing(serde_json::json!({ "dimLineColor": red })));
+    assert_eq!(m, n, "the same parts are drawn");
+    assert_eq!(over.len(), 1, "line and arrowhead share the override's colour: {over:?}");
+    assert_ne!(over, plain, "DIMCLRD override changes the colour");
+    let by_block = serde_json::to_value(Color::ByBlock).unwrap();
+    assert_eq!(colours(&leader_drawing(serde_json::json!({ "dimLineColor": by_block }))).0, plain, "ByBlock: the leader's own colour");
+}

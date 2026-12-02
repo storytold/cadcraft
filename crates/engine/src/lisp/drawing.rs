@@ -931,8 +931,9 @@ fn entity_from_list(ctx: &Ctx<'_>, list: &Value) -> Result<ListedEntity, LispErr
         Some((mut common, k)) => {
             if let Some(apps) = &xdata {
                 for (app, groups) in apps {
-                    // `ACAD` on a dimension holds its overrides (DSTYLE), written from the model.
-                    if cadcraft_doc::is_model_xdata_app(app, &k) {
+                    // `ACAD` on a dimension holds its overrides (DSTYLE), written from the model; on
+                    // a leader its DSTYLE list does, and the rest of the run is kept.
+                    if cadcraft_doc::is_model_xdata(app, groups, &k) {
                         return Err(LispError::new(format!("bad DXF group: xdata application {app} of a {kind} is written from its own properties")));
                     }
                     cadcraft_doc::set_xdata_app(&mut common.xdata, app, Some(groups));
@@ -1090,6 +1091,12 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         && new.attribs.is_empty()
     {
         new.attribs = was.attribs.clone();
+    }
+    // A leader's style overrides are read from its `ACAD` DSTYLE xdata with the file's handle
+    // tables, which a list has not: they are kept from the leader, and a list that gives a
+    // DSTYLE list as raw xdata was refused above (`entity_from_list`).
+    if let (cadcraft_doc::EntityKind::Leader(new), cadcraft_doc::EntityKind::Leader(was)) = (&mut kind, &old.kind) {
+        new.overrides.clone_from(&was.overrides);
     }
     let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
     d.ensure_layer(&common.layer);

@@ -120,7 +120,10 @@ application); without the second argument the list holds no xdata. `entmake` put
 group on the new entity. `entmod` keeps an entity's xdata unless the list has a `-3` group,
 which replaces the data of the applications it names and removes one listed with no groups
 (`(-3 ("APP"))`); other applications stay. Group codes, values and brace nesting are checked as
-in a file (`entmod` and `entmake` answer nil to a bad `-3`). `(regapp "APP")` returns the name
+in a file (`entmod` and `entmake` answer nil to a bad `-3`). Data the drawing writes from its
+own model is refused the same way: `ACAD` on a dimension, and on a leader an `ACAD` run with a
+`DSTYLE` list (`(1000 . "DSTYLE") (1002 . "{") …`), which holds the dimension-style overrides;
+the rest of a leader's `ACAD` data can be set and is kept. `(regapp "APP")` returns the name
 when it is new and nil when the drawing already has that application's xdata (or `regapp`
 registered it); saving writes an APPID record for every application with xdata anyway, and
 `tblsearch "APPID"` lists them.
