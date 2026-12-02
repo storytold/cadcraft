@@ -2011,6 +2011,54 @@ fn mtext_background_mask_stays_paper_mask_under_monochrome_ctb() {
     assert!(mask_idx < text_idx, "Kind::Mask must precede text under monochrome.ctb");
 }
 
+/// Through a colour-dependent plot style table that prints every index colour black, a line and
+/// a solid hatch with a true colour keep that colour, white too and when the true colour is the
+/// layer's, while the same objects in index colours print black.
+#[test]
+fn a_true_colour_keeps_its_colour_through_a_colour_dependent_table() {
+    let (white, orange) = (Rgb(255, 255, 255), Rgb(200, 100, 50));
+    let mut d = Drawing::new_metric();
+    d.layers.push(cadcraft_doc::Layer { name: "Orange".into(), color: Color::True(orange), ..Default::default() });
+    // One line and one solid hatch per row: true white, true orange, orange by the layer's true
+    // colour, index 7, index 1.
+    let rows = [
+        Common { color: Color::True(white), ..Default::default() },
+        Common { color: Color::True(orange), ..Default::default() },
+        Common { layer: "Orange".into(), ..Default::default() },
+        Common { color: Color::Index(7), ..Default::default() },
+        Common { color: Color::Index(1), ..Default::default() },
+    ];
+    for (row, common) in rows.into_iter().enumerate() {
+        let y = row as f64;
+        let line = cadcraft_doc::Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(10.0, y, 0.0) };
+        d.add(&Space::Model, common.clone(), EntityKind::Line(line)).unwrap();
+        let fill = Hatch { solid: true, pattern: "SOLID".into(), ..pattern_hatch("SOLID", 1.0, (20.0, y - 0.2, 30.0, y + 0.2)) };
+        d.add(&Space::Model, common, EntityKind::Hatch(fill)).unwrap();
+    }
+    // The one colour of each row: its line and its hatch are drawn in the same colour.
+    let colours = |l: &DisplayList| -> Vec<Rgb> {
+        let row_of = |p: &DPrim| l.points(p).first().map(|q| q.y.round());
+        (0..5)
+            .map(|row| {
+                let mut seen: Vec<Rgb> = l.prims.iter().filter(|p| row_of(p) == Some(f64::from(row))).map(|p| p.color).collect();
+                assert!(seen.len() >= 2, "row {row}: a line and a fill");
+                seen.dedup();
+                assert_eq!(seen.len(), 1, "row {row}: {seen:?}");
+                seen[0]
+            })
+            .collect()
+    };
+    let black = Rgb(0, 0, 0);
+    let monochrome = Options {
+        plot_style_table: Some(std::sync::Arc::new(cadcraft_doc::PlotStyleTable::builtin("monochrome.ctb").unwrap())),
+        ..Default::default()
+    };
+    assert_eq!(colours(&build_plot(&d, &Space::Model, &monochrome)), vec![white, orange, orange, black, black]);
+    // Without a table the true colours are the same, and index colour 1 is still red.
+    let plain = colours(&build_plot(&d, &Space::Model, &Options::default()));
+    assert_eq!((&plain[..3], plain[4]), (&[white, orange, orange][..], Rgb(255, 0, 0)));
+}
+
 #[test]
 fn mtext_background_mask_resolves_bylayer_byblock_and_nonfinite_rotation() {
     let mut d = Drawing::new_metric();
