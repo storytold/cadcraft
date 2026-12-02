@@ -1,9 +1,17 @@
 //! `importpoints` command tests: CSV/TXT parsing, column roles, point entity creation, and text annotations.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::cmd::importpoints::decode_cp1251;
+use cadcraft_engine::cmd::importpoints::{decode_cp1251, parse_delimiter};
 use cadcraft_engine::doc::{EntityKind, Handle};
 use serde_json::json;
+
+#[test]
+fn literal_whitespace_delimiters_are_preserved() {
+    assert_eq!(parse_delimiter("\t", None), "\t");
+    assert_eq!(parse_delimiter(" ", None), " ");
+    assert_eq!(parse_delimiter("tab", None), "\t");
+    assert_eq!(parse_delimiter("space", None), " ");
+}
 
 #[test]
 fn cp1251_mapping_matches_published_table() {
