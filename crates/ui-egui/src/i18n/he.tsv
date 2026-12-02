@@ -171,7 +171,7 @@
 	CADCraft	CADCraft
 	CADCraft Help	עזרה של CADCraft
 	CADCraft is up to date.	CADCraft מעודכן.
-	CADCraft keeps these preferences, object snap modes and drafting toggles for your user account and restores them when it starts.	CADCraft שומרת העדפות אלו, מצבי הצמדה לאובייקטים ומתגי שרטוט עבור חשבון המשתמש שלך ומשחזרת אותם בעת ההפעלה.
+	CADCraft keeps these preferences, object snap modes and drafting toggles for your user account and restores them when it starts.	CADCraft שומרת העדפות אלו, מצבי הצמדה לאובייקטים ומתגי שרטוט עבור חשבון המשתמש ומשחזרת אותם בעת ההפעלה.
 	Calculate rectangle dimensions based on	חישוב מידות מלבן לפי
 	Calibrate	כיול
 	Calibrate 3D Mouse	כיול עכבר תלת-ממדי
@@ -283,7 +283,7 @@
 	Create associative array	יצירת מערך מקושר
 	Create backup copy with each save	יצירת עותק גיבוי בכל שמירה
 	Create separate hatches	יצירת קווקווים נפרדים
-	Creates a user parameter	יוצר פרמטר משתמש
+	Creates a user parameter	יצירת פרמטר משתמש
 	Crosshair size	גודל צלב סימון
 	Crossing selection color:	צבע בחירה חוצה:
 	Ctrl+Enter to apply	יש ללחוץ על Ctrl+Enter להחלה
