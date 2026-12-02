@@ -1,0 +1,53 @@
+name: CadCraft Windows plotter catalog
+on:
+  push:
+    branches: [verify/cadcraft-driver-media-4859]
+permissions:
+  contents: read
+jobs:
+  catalog:
+    runs-on: windows-2025
+    timeout-minutes: 100
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      - name: Choose build volume and resolve the combined app
+        shell: pwsh
+        run: |
+          $disk = Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Free -gt 0 -and $_.Root -match '^[A-Za-z]:\\$' } | Sort-Object -Descending Free | Select-Object -First 1
+          $dir = Join-Path $disk.Root "cad-print-$env:GITHUB_RUN_ID"
+          "CARGO_TARGET_DIR=$dir" >> $env:GITHUB_ENV
+          $env:CARGO_TARGET_DIR = $dir
+          cargo metadata --format-version 1 > "$env:RUNNER_TEMP/cad-graph.json"
+      - name: Run media mapping and conservative margins tests
+        shell: bash
+        run: |
+          set -eo pipefail
+          cargo test --locked -p cadcraft-io --lib winprint::tests | tee cad-results.txt
+          grep -E 'driver_papers_become_a_device.*ok' cad-results.txt
+          grep -E 'a_borderless_variant_shares_one_entry_with_printable_margins.*ok' cad-results.txt
+      - name: Query a Windows virtual printer through the app
+        shell: pwsh
+        run: |
+          Start-Service Spooler
+          $driver = 'Microsoft Print To PDF'
+          $queue = Get-Printer | Where-Object DriverName -eq $driver | Select-Object -First 1
+          if (!$queue) {
+            if (!(Get-PrinterDriver -Name $driver -ErrorAction SilentlyContinue)) {
+              $feature = Get-WindowsOptionalFeature -Online -FeatureName Printing-PrintToPDFServices-Features -ErrorAction SilentlyContinue
+              if ($feature -and $feature.State -ne 'Enabled') { Enable-WindowsOptionalFeature -Online -FeatureName $feature.FeatureName -NoRestart | Out-Host }
+              Add-PrinterDriver -Name $driver -ErrorAction Stop
+            }
+            $name = "CadCraft catalog $env:GITHUB_RUN_ID"
+            Add-Printer -Name $name -DriverName $driver -PortName 'PORTPROMPT:' -ErrorAction Stop
+            $queue = Get-Printer -Name $name
+          }
+          $env:CADCRAFT_TEST_QUEUE = $queue.Name
+          Get-PrintConfiguration -PrinterName $queue.Name | Format-List PaperSize,Color,DuplexingMode
+          cargo test --locked -p cadcraft-io --test hosted_catalog -- --nocapture
