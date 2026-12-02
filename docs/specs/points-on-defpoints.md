@@ -107,7 +107,8 @@ Required:
   from paper space through a viewport, including a viewport that freezes `Defpoints`.
 - **E2.** A point on `Defpoints` in a block is drawn, selects its reference or dimension and is snapped to
   wherever a part on layer `0` of the same block would, at any depth, as in the second table. In particular a
-  dimension read from a file can be picked by a definition point while `Defpoints` is off or frozen.
+  dimension read from a file that is itself on layer `0` or on `Work` can be picked by a definition point while
+  `Defpoints` is off or frozen. A dimension that is itself on `Defpoints` follows `Defpoints` (E7).
 - **E3.** A window selects a reference or dimension only if it also holds its points on `Defpoints` that are
   shown by E2.
 - **E4.** The point's ByLayer colour is the colour of layer `0` when loose and of the reference's layer in a
@@ -118,7 +119,9 @@ Required:
 - **E7.** Every other object on `Defpoints` keeps following `Defpoints`.
 - **E8.** The answers agree with each other: what the view shows, what a selection takes, what is highlighted
   as selected, where grips appear and what object snap finds must not disagree about the same point in the same
-  state.
+  state. One state is excepted until C1 is decided: the loose point while `Defpoints` is frozen for the drawing,
+  which AutoCAD draws but does not select or snap to (E5). With C1 adopted it is not drawn there, and E8 holds
+  without exception; with C1 rejected it is drawn there, and that drawn point is the only allowed disagreement.
 
 Choices proposed on the issue; the maintainers may decide otherwise:
 
