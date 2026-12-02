@@ -1,9 +1,14 @@
 //! `importpoints` command tests: CSV/TXT parsing, column roles, point entity creation, and text annotations.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::cmd::importpoints::{decode_cp1251, parse_delimiter};
+use cadcraft_engine::cmd::importpoints::{decode_cp1251, parse_delimiter, parse_sdr_line};
 use cadcraft_engine::doc::{EntityKind, Handle};
 use serde_json::json;
+
+#[test]
+fn sdr_prefix_split_inside_utf8_is_invalid_not_panic() {
+    assert_eq!(parse_sdr_line("abcЖ"), None);
+}
 
 #[test]
 fn literal_whitespace_delimiters_are_preserved() {
