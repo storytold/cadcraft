@@ -1366,7 +1366,10 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
         }
     }
     // Pending selection window: an implied one, or a typed W, C or BOX after its first corner.
-    if let Some(c) = raw_world
+    // Each is drawn to the point its closing click selects with: an implied window to the pointer
+    // itself, a typed one to the cursor as snaps and the other drawing aids hold it.
+    let band_to = if app.session.pending_window.is_some() { raw_world } else { app.canvas.cursor };
+    if let Some(c) = band_to
         && let Some((corner, crossing)) = selection_band(&app.session, c)
     {
         // The world box it selects (turned in a twisted view).
