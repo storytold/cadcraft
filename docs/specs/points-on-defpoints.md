@@ -93,7 +93,9 @@ is drawn in the point style.
   out with `Defpoints` frozen in the viewport. So it can differ from a pick in both directions.
 - **A fence** across the point takes it where a pick does.
 - **Erase** after a pick on the loose point with `Defpoints` off erases it.
-- **Extents.** A loose point on `Defpoints` counts in the drawing's extents in every state tried. A referenced
+- **Extents.** A loose point on `Defpoints` counts in the drawing's extents in every state tried, also while
+  `Defpoints` is frozen for the drawing, where it is not selected: the extents and selection gave different
+  answers there. A referenced
   block counts all its parts whatever the state of the parts' layers; only the reference's own layer being
   frozen takes it out.
 
@@ -121,7 +123,10 @@ Required:
   as selected, where grips appear and what object snap finds must not disagree about the same point in the same
   state. One state is excepted until C1 is decided: the loose point while `Defpoints` is frozen for the drawing,
   which AutoCAD draws but does not select or snap to (E5). With C1 adopted it is not drawn there, and E8 holds
-  without exception; with C1 rejected it is drawn there, and that drawn point is the only allowed disagreement.
+  without exception; with C1 rejected it is drawn there, and that drawn point is an allowed disagreement.
+  Select All is the other place a choice decides: with C4 adopted it takes what a pick takes and E8 covers it;
+  with C4 rejected it goes by the object's own layer being thawed, as observed, and may then differ from a pick
+  on such a point in both directions.
 
 Choices proposed on the issue; the maintainers may decide otherwise:
 
