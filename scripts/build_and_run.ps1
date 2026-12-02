@@ -61,7 +61,7 @@ try {
         $still_running = Get-Process -Name "cadcraft" -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $targetExe }
         if ($still_running) {
             Write-Warning "[CADCraft] Process did not exit gracefully within $timeout ms; skipping executable replacement and launch."
-            return
+            exit 1
         }
     }
 
