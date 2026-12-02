@@ -75,6 +75,10 @@ pub struct Env {
     /// The command history's length after LISP last printed a line: when something else wrote since
     /// (a prompt, a command's echo), a leading newline only ends that line.
     pub printed_at: Option<usize>,
+    /// Application names `regapp` registered (upper case). A drawing's APPID table is written
+    /// from the xdata its objects carry, so this only makes `regapp` answer like AutoCAD's and
+    /// shows the names in the APPID table `tblsearch` lists.
+    pub regapps: std::collections::BTreeSet<String>,
 }
 
 impl Default for Env {
@@ -93,6 +97,7 @@ impl Default for Env {
             pending_block: None,
             objects: objects::Names::default(),
             printed_at: None,
+            regapps: std::collections::BTreeSet::new(),
         };
         builtins::install(&mut e);
         e
@@ -121,6 +126,11 @@ impl Env {
 #[derive(Default)]
 pub struct LispState {
     envs: HashMap<u64, Env>,
+    /// The names given to records without a handle of their own (an INSERT's ATTRIBs and SEQEND,
+    /// #1660), by drawing. They are the session's, not a snapshot's, so the drawing's undo states
+    /// and the Block Editor's drawing share them; each use checks what a name stands for against
+    /// the drawing.
+    pub(crate) records: HashMap<u64, drawing::RecordNames>,
     run: Option<Box<Run>>,
     /// A routine runs, from its start to its end (also while its machine is out of `run`).
     active: bool,
@@ -170,12 +180,14 @@ pub(crate) struct Limits {
     pub string_bytes: u64,
     /// Maximum interpreter steps per synchronous callback.
     pub callback_steps: u64,
+    /// Steps a routine run on without frames ([`Session::lisp_run_until_input`]) may take in all.
+    pub frameless_steps: u64,
 }
 
 impl Default for Limits {
-    /// Provide finite cons-cell, string-byte, and synchronous-callback limits for a LISP run.
+    /// Provide finite cons-cell, string-byte, synchronous-callback and step limits for a LISP run.
     fn default() -> Self {
-        Limits { cells: value::MAX_CELLS, string_bytes: value::STRING_BUDGET, callback_steps: 500_000_000 }
+        Limits { cells: value::MAX_CELLS, string_bytes: value::STRING_BUDGET, callback_steps: 500_000_000, frameless_steps: BLOCKING_CAP }
     }
 }
 
@@ -204,7 +216,7 @@ struct Run {
     /// An expression typed at a command's prompt ([`Session::lisp_eval_answer`]): blocking, with
     /// [`ANSWER_CAP`] steps instead of [`BLOCKING_CAP`].
     answer: bool,
-    /// Steps taken, for the cap on blocking runs.
+    /// Steps taken, for the caps on blocking runs and on routines run on without frames.
     steps: u64,
     /// The `*error*` handler is the one running.
     handler: bool,
@@ -244,6 +256,13 @@ impl Session {
     pub(crate) fn lisp_forget_closed(&mut self) {
         let docs = &self.docs;
         self.lisp.envs.retain(|uid, _| *uid == 0 || docs.iter().any(|d| d.uid == *uid));
+        self.lisp.records.retain(|uid, _| *uid == 0 || docs.iter().any(|d| d.uid == *uid));
+    }
+
+    /// The active drawing's names of an INSERT's records (#1660), made on first use.
+    pub(crate) fn record_names(&mut self) -> Option<&mut drawing::RecordNames> {
+        let uid = self.state().ok()?.uid;
+        Some(self.lisp.records.entry(uid).or_default())
     }
 
     /// A routine is running (possibly waiting for input).
@@ -363,6 +382,28 @@ impl Session {
         self.lisp.run.as_ref().is_some_and(|r| matches!(r.waiting, Some(Need::Yield)))
     }
 
+    /// Carry on a routine that gave the interface a frame ([`Session::lisp_busy`]) until it ends or
+    /// waits for input, where nothing else would: a script calls this before each input it gives,
+    /// which belongs to what the routine waits for or comes after it, and once it ends; a host
+    /// with no window calls it after each line it types. No one can stop the routine by hand
+    /// meanwhile, so past `limits.frameless_steps` steps, as many as a programmatic call may take,
+    /// it stops with the error such a call gets.
+    pub fn lisp_run_until_input(&mut self) {
+        while self.lisp_busy() {
+            let cap = self.lisp.limits.frameless_steps;
+            if self.lisp.run.as_ref().is_some_and(|r| r.steps > cap) {
+                // `*error*` gets the message and runs on the same count: an endless one stops at
+                // the next pass.
+                self.lisp_error(LispError::quit(format!("routine stopped after {cap} steps")));
+                continue;
+            }
+            if let Some(r) = self.lisp.run.as_mut() {
+                r.waiting = None;
+            }
+            self.lisp_drive();
+        }
+    }
+
     /// Run the machine until it finishes or waits.
     fn lisp_drive(&mut self) {
         loop {
@@ -403,7 +444,7 @@ impl Session {
                     if let Some((doc, sel)) = self.lisp.steps.base.as_ref().or(run.before.as_ref())
                         && let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.uid)
                     {
-                        st.doc = doc.clone();
+                        st.restore_drawing(doc.clone());
                         st.selection = sel.clone();
                     }
                     run.handler = true;
@@ -718,6 +759,15 @@ impl Session {
         let label = cur.label.clone();
         to.push_back(cur);
         Some(label)
+    }
+
+    /// Why U may not take back the running routine's last step: it would undo a REFCLOSE Save
+    /// that already wrote an xref's file ([`crate::cmd::blocks::refedit::undo_barrier`]).
+    pub(crate) fn lisp_undo_barrier(&self) -> Option<String> {
+        let uid = self.routine_steps()?;
+        let st = self.docs.iter().find(|d| d.uid == uid)?;
+        let snap = self.lisp.steps.undo.back()?;
+        crate::cmd::blocks::refedit::undo_barrier(&st.doc, &snap.doc)
     }
 
     /// U or REDO inside the running routine went on to the drawing's steps before it: the
