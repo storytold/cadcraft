@@ -1,4 +1,4 @@
-//! Ctrl+Tab and Ctrl+Shift+Tab (Cmd on macOS) move to the next and the previous open drawing.
+//! Ctrl+Tab and Ctrl+Shift+Tab (Control on macOS too) move to the next and the previous open drawing.
 
 use cadcraft_engine::Session;
 use cadcraft_ui_egui::{CadApp, Services};
@@ -25,6 +25,11 @@ fn harness() -> Harness<'static, CadApp> {
     h
 }
 
+/// The drawing-switch modifier: Control everywhere, which on macOS is not Command.
+fn ctrl() -> Modifiers {
+    if cfg!(target_os = "macos") { Modifiers::CTRL } else { Modifiers::COMMAND }
+}
+
 fn press(h: &mut Harness<'_, CadApp>, modifiers: Modifiers) -> usize {
     h.key_press_modifiers(modifiers, Key::Tab);
     h.run_steps(3);
@@ -33,7 +38,7 @@ fn press(h: &mut Harness<'_, CadApp>, modifiers: Modifiers) -> usize {
 
 #[test]
 fn ctrl_tab_walks_the_open_drawings_round_and_shift_walks_back() {
-    let command = Modifiers::COMMAND;
+    let command = ctrl();
     let mut h = harness();
     assert_eq!(h.state().session.active, 2);
     assert_eq!(press(&mut h, command), 0, "after the last drawing comes the first");
@@ -46,7 +51,7 @@ fn ctrl_tab_walks_the_open_drawings_round_and_shift_walks_back() {
 fn ctrl_tab_leaves_the_start_tab_for_the_current_drawing() {
     let mut h = harness();
     h.state_mut().ui.start_tab = true;
-    assert_eq!(press(&mut h, Modifiers::COMMAND), 2, "the current drawing stays current");
+    assert_eq!(press(&mut h, ctrl()), 2, "the current drawing stays current");
     assert!(!h.state().ui.start_tab, "the Start tab is left");
 }
 
@@ -71,7 +76,7 @@ fn ctrl_tab_with_one_drawing_leaves_a_running_command_alone() {
     h.run_steps(5);
     h.state_mut().start("line");
     assert!(h.state().session.running.is_some());
-    assert_eq!(press(&mut h, Modifiers::COMMAND), 0);
-    assert_eq!(press(&mut h, Modifiers::COMMAND | Modifiers::SHIFT), 0);
+    assert_eq!(press(&mut h, ctrl()), 0);
+    assert_eq!(press(&mut h, ctrl() | Modifiers::SHIFT), 0);
     assert!(h.state().session.running.is_some(), "with nothing to move to, the command waits on");
 }
