@@ -218,6 +218,9 @@ impl Session {
     /// Feed an object-snap pick, retaining its viewport origin for measurements. Point modifiers
     /// that combine or constrain coordinates produce ordinary drawing-space points.
     pub fn input_snapped(&mut self, hit: snap::SnapHit) -> Result<()> {
+        // The value of an expression the frames are working out comes before this pick, and is a
+        // typed one: it answers its prompt before the pick's origin is in place.
+        self.lisp_settle_answer();
         let source = hit.viewport.filter(|_| self.point_mods.iter().all(|f| matches!(f, pointmod::Frame::Snap { mode } if *mode != 0)));
         let previous = std::mem::replace(&mut self.picked_viewport, source);
         let result = self.input(hit.input());
@@ -480,6 +483,7 @@ impl Session {
             }
             Err(EngineError::Internal(id, m)) => {
                 // Restore and end the command.
+                self.lisp_host_ends(self.suspended.is_some());
                 if let Ok(st) = self.state_mut() {
                     st.doc = run.before.clone();
                 }
@@ -514,6 +518,9 @@ impl Session {
         // A typed selection mode or SIngle never outlives its command.
         self.select_mode = None;
         self.select_single = false;
+        // The command an expression was typed at the prompt of ends inside that expression's
+        // routine (Esc, or the expression failed): it is no command of the routine's.
+        let host = self.lisp_host_ends(self.suspended.is_some());
         if find_command(&run.id).is_some_and(|c| c.undoable)
             && let Err(e) = self.refuse_non_finite(None, &run.before, &run.selection_before, &run.id)
         {
@@ -536,7 +543,7 @@ impl Session {
         // A transparent command's changes belong to the command it ran inside, and a command a
         // LISP routine ran belongs to the routine's single undo step (the routine keeps it for U
         // inside it).
-        if self.suspended.is_some() || self.lisp_groups_undo() {
+        if self.suspended.is_some() || (self.lisp_groups_undo() && !host) {
             if let Ok(st) = self.state_mut()
                 && !Arc::ptr_eq(&run.before, &st.doc)
             {
@@ -552,6 +559,10 @@ impl Session {
         {
             st.push_undo(Snapshot { label: label.to_string(), doc: run.before, selection: run.selection_before });
             st.revision += 1;
+        }
+        // The routine's own undo step starts after the command it was started in.
+        if host {
+            self.lisp_rebase();
         }
     }
 

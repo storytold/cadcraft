@@ -166,6 +166,10 @@ struct RoutineSteps {
     /// Where the routine's undo step starts, when U or REDO inside it went on to the drawing's
     /// own steps; else where the routine started.
     base: Option<(Arc<Drawing>, Vec<Handle>)>,
+    /// The commands the routine was started in that still run: the one an expression was typed
+    /// at the prompt of, and the one that command interrupted when it is transparent. What they
+    /// did is their own undo step, not the routine's ([`Session::lisp_host_ends`]).
+    hosts: u8,
 }
 
 /// What a run may use (see [`value`]'s memory notes).
@@ -327,7 +331,11 @@ impl Session {
         let st = self.state()?;
         let before = Some((st.doc.clone(), st.selection.clone()));
         let uid = st.uid;
-        self.lisp.steps = RoutineSteps { uid, ..RoutineSteps::default() };
+        let hosts = u8::from(self.running.is_some()) + u8::from(self.suspended.is_some());
+        self.lisp.steps = RoutineSteps { uid, hosts, ..RoutineSteps::default() };
+        // What an earlier routine left when it ended in a later frame or at a later input, where
+        // no call was waiting for it, is not this one's.
+        self.lisp_last = None;
         self.lisp.run = Some(Box::new(Run {
             machine,
             uid,
@@ -746,6 +754,19 @@ impl Session {
     /// Whether commands' undo steps go into a running routine's (one step per routine).
     pub(crate) fn lisp_groups_undo(&self) -> bool {
         self.lisp.active
+    }
+
+    /// A command ends, `nested` when it ran inside another. Whether the running routine was
+    /// started in it (an expression typed at its prompt, or at the prompt of a transparent command
+    /// inside it) rather than having started it: such a command began before the routine, so its
+    /// undo step is its own.
+    pub(crate) fn lisp_host_ends(&mut self, nested: bool) -> bool {
+        let depth = 1 + u8::from(nested);
+        if !self.lisp.active || depth > self.lisp.steps.hosts {
+            return false;
+        }
+        self.lisp.steps.hosts = depth - 1;
+        true
     }
 
     /// A command the running routine ran changed the drawing (`snap` holds it as it was): U inside

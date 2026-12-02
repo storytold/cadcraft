@@ -1,9 +1,9 @@
 //! An AutoLISP expression typed at a command's prompt, in a host that draws frames (#3666): it
 //! runs a slice per frame, so Esc stops it, and nothing else about its answer changes.
 
-use cadcraft_engine::Session;
 use cadcraft_engine::doc::EntityKind;
 use cadcraft_engine::geom::Vec2;
+use cadcraft_engine::{Input, Session};
 
 /// A loop that never ends within any allowance, counting in `i`.
 const ENDLESS: &str = "(setq i 0) (while (< i 2000000000) (setq i (1+ i)))";
@@ -131,4 +131,129 @@ fn a_script_gets_the_value_before_its_next_line() {
     let mut s = session(true);
     s.script(&format!("circle 0,0 (progn (setq i 0) (while (< i {rounds}) (setq i (1+ i))) 5)\ncircle 0,0 2\n")).unwrap();
     assert_eq!(radii(&s), [5.0, 2.0]);
+}
+
+/// An expression that takes several frames to work out `value`.
+pub(super) fn slow(value: &str) -> String {
+    let rounds = (counted_to_the_allowance() / 4.0) as i64;
+    format!("(progn (setq i 0) (while (< i {rounds}) (setq i (1+ i))) {value})")
+}
+
+/// The ends of the drawing's lines, in draw order.
+fn lines(s: &Session) -> Vec<(Vec2, Vec2)> {
+    s.doc().unwrap().model.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some((l.a.xy(), l.b.xy())) } else { None }).collect()
+}
+
+/// A session with one circle, its own undo step, drawn before anything else.
+fn session_with_a_circle(frames: bool) -> Session {
+    let mut s = session(frames);
+    s.cmdline("circle 50,50 1").unwrap();
+    s
+}
+
+/// The value of a routine that ended in an earlier frame is not the answer of an expression the
+/// frames are still working out: the prompt gets that expression's own value, once.
+#[test]
+fn a_deferred_answer_is_not_an_earlier_routines_value() {
+    let mut s = session(true);
+    s.cmdline(&slow("(list 99 99)")).unwrap();
+    assert!(frames_to_the_end(&mut s) > 1, "the routine at Command: ended in a later frame");
+    s.cmdline("line 0,0").unwrap();
+    s.cmdline(&slow("(list 5 5)")).unwrap();
+    assert!(s.lisp_busy(), "the expression waits for the next frame: {:?}", lines(&s));
+    assert!(lines(&s).is_empty(), "nothing has answered the prompt yet");
+    frames_to_the_end(&mut s);
+    s.cmdline("").unwrap();
+    assert_eq!(lines(&s), [(Vec2::new(0.0, 0.0), Vec2::new(5.0, 5.0))]);
+}
+
+/// A routine that goes on in later frames has no value yet: the call that started it returns
+/// none, whatever an earlier routine left.
+#[test]
+fn a_routine_that_goes_on_returns_no_earlier_value() {
+    let mut s = session(true);
+    s.cmdline(&slow("(list 99 99)")).unwrap();
+    frames_to_the_end(&mut s);
+    let started = s.lisp_eval(&slow("7"), false, false, Vec::new()).unwrap();
+    assert!(s.lisp_busy(), "the routine waits for the next frame");
+    assert!(started.is_none(), "{started:?}");
+}
+
+/// Esc in an expression the frames are working out ends its command as Esc at the prompt does:
+/// what the command drew stays, as one undo step of its own.
+#[test]
+fn esc_in_an_expression_keeps_the_commands_undo_step() {
+    let mut s = session_with_a_circle(true);
+    s.cmdline("line 0,0 5,5").unwrap();
+    s.cmdline(&format!("(progn {ENDLESS} (list 9 9))")).unwrap();
+    assert!(s.lisp_busy(), "the expression waits for the next frame");
+    s.cancel();
+    assert!(s.running.is_none() && !s.lisp_running(), "{}", s.prompt_text());
+    let mut plain = session_with_a_circle(true);
+    plain.cmdline("line 0,0 5,5").unwrap();
+    plain.cancel();
+    assert_eq!(lines(&s), lines(&plain), "Esc keeps the segment");
+    for step in ["the segment", "the circle"] {
+        assert_eq!(s.undo().unwrap(), plain.undo().unwrap(), "U takes back {step}");
+        assert_eq!((lines(&s), radii(&s)), (lines(&plain), radii(&plain)), "U takes back {step}");
+    }
+    assert!(lines(&s).is_empty() && radii(&s).is_empty());
+}
+
+/// The same when the expression was typed at the prompt of a transparent command inside LINE:
+/// Esc ends both, and LINE's segment is still LINE's undo step.
+#[test]
+fn esc_in_an_expression_at_a_transparent_prompt_keeps_the_outer_commands_undo_step() {
+    let mut s = session_with_a_circle(true);
+    s.cmdline("line 0,0 5,5").unwrap();
+    s.cmdline("'zoom").unwrap();
+    assert!(s.suspended.is_some(), "ZOOM runs inside LINE: {}", s.prompt_text());
+    s.cmdline(&format!("(progn {ENDLESS} 2)")).unwrap();
+    assert!(s.lisp_busy(), "the expression waits for the next frame: {}", s.prompt_text());
+    s.cancel();
+    assert!(s.running.is_none() && s.suspended.is_none() && !s.lisp_running(), "{}", s.prompt_text());
+    assert_eq!(lines(&s).len(), 1, "Esc keeps the segment");
+    s.undo().unwrap();
+    assert!(lines(&s).is_empty(), "U takes the segment back");
+    assert_eq!(radii(&s), [1.0], "and nothing before it");
+}
+
+/// An expression that fails ends its command, with frames (found out when the next input waits
+/// for it) and without: what the command drew is still its own undo step.
+#[test]
+fn a_failed_expression_keeps_the_commands_undo_step() {
+    for frames in [false, true] {
+        let mut s = session_with_a_circle(frames);
+        s.cmdline("line 0,0 5,5").unwrap();
+        s.cmdline(&slow("(car 1)")).unwrap();
+        assert_eq!(s.lisp_busy(), frames);
+        if frames {
+            s.input(Input::Point(Vec2::new(9.0, 9.0))).unwrap();
+        }
+        assert!(s.running.is_none() && !s.lisp_running(), "frames {frames}: the failed expression ended LINE: {}", s.prompt_text());
+        assert_eq!(lines(&s).len(), 1, "frames {frames}: the segment stays");
+        s.undo().unwrap();
+        assert!(lines(&s).is_empty(), "frames {frames}: U takes the segment back");
+        assert_eq!(radii(&s), [1.0], "frames {frames}: and nothing before it");
+    }
+}
+
+/// A value the frames worked out leaves the command one undo step, as a value worked out at once
+/// does: U takes back every segment of the LINE.
+#[test]
+fn a_command_answered_over_frames_is_one_undo_step() {
+    for frames in [false, true] {
+        let mut s = session_with_a_circle(frames);
+        s.cmdline("line 0,0 5,5").unwrap();
+        s.cmdline(&slow("(list 9 9)")).unwrap();
+        if frames {
+            assert!(frames_to_the_end(&mut s) > 1);
+        }
+        s.cmdline("").unwrap();
+        assert!(s.running.is_none(), "{}", s.prompt_text());
+        assert_eq!(lines(&s).len(), 2, "frames {frames}");
+        s.undo().unwrap();
+        assert!(lines(&s).is_empty(), "frames {frames}: one U takes back both segments");
+        assert_eq!(radii(&s), [1.0], "frames {frames}: and nothing before them");
+    }
 }
