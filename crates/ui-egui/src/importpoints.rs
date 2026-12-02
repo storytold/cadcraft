@@ -288,14 +288,16 @@ fn build_preview(state: &mut ImportPointsState) -> (Vec<Vec<String>>, usize, usi
             data_cols = 5;
         }
     } else {
-        for line in lines.iter().take(15) {
+        for line in lines.iter() {
             let l = line.trim();
             if l.is_empty() || l.starts_with('#') || l.starts_with("//") {
                 continue;
             }
             let parts = split_line(l, delim_str);
             data_cols = data_cols.max(parts.len());
-            preview_rows.push(parts.into_iter().map(String::from).collect());
+            if preview_rows.len() < 15 {
+                preview_rows.push(parts.into_iter().map(String::from).collect());
+            }
         }
     }
 
@@ -630,4 +632,22 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
     }
     app.ui.import_points = Some(state);
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_schema_uses_complete_input() {
+        let mut state = ImportPointsState::default();
+        state.text = "1,2\n".repeat(15) + "3,4,5\n6,7,8,9\n";
+
+        let (rows, display_cols, data_cols) = build_preview(&mut state);
+
+        assert_eq!(rows.len(), 15);
+        assert_eq!(data_cols, 4);
+        assert!(display_cols >= data_cols);
+        assert!(state.roles.len() >= data_cols);
+    }
 }
