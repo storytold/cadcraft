@@ -886,6 +886,16 @@ pub fn activate(app: &mut CadApp, id: &str) {
         }
         return;
     }
+    // From the Start tab, Ctrl+Tab returns to the drawing that was current; from a drawing it moves to the neighbour.
+    // With fewer than two drawings there is nothing to move to, and a command waiting for input is left alone.
+    if matches!(id, "document.next" | "document.prev") {
+        if app.ui.start_tab && !app.session.docs.is_empty() {
+            app.ui.start_tab = false;
+        } else if app.session.docs.len() > 1 {
+            let _ = app.run(id, json!({}));
+        }
+        return;
+    }
     app.cmd.buffer.clear();
     app.start(id);
 }
@@ -989,6 +999,8 @@ pub(crate) fn builtin_shortcuts() -> Vec<(egui::KeyboardShortcut, &'static str)>
     let sc = |m: Modifiers, k: Key| KeyboardShortcut::new(m, k);
     let cmd = Modifiers::COMMAND;
     let cmd_shift = Modifiers::COMMAND | Modifiers::SHIFT;
+    // Next and previous drawing: Ctrl+Tab, which on macOS is the Control key, as Cmd+Tab switches applications there.
+    let next_drawing = if cfg!(target_os = "macos") { Modifiers::CTRL } else { Modifiers::COMMAND };
     vec![
         (sc(cmd_shift, Key::A), "pickstyle"),
         (sc(cmd_shift, Key::Z), "redo"),
@@ -1010,6 +1022,8 @@ pub(crate) fn builtin_shortcuts() -> Vec<(egui::KeyboardShortcut, &'static str)>
         (sc(cmd, Key::Num1), "ui.panel.properties"),
         (sc(cmd, Key::Num3), "ui.toggle.toolsets"),
         (sc(cmd, Key::Num9), "ui.toggle.cmdline"),
+        (sc(next_drawing | Modifiers::SHIFT, Key::Tab), "document.prev"),
+        (sc(next_drawing, Key::Tab), "document.next"),
         (sc(Modifiers::NONE, Key::F1), "ui.dialog.commands"),
         (sc(Modifiers::NONE, Key::F2), "ui.toggle.history"),
         (sc(Modifiers::NONE, Key::F3), "osnap"),
@@ -1155,6 +1169,7 @@ mod tests {
         for part in mods.split('+').filter(|p| !p.is_empty()) {
             match part {
                 "Cmd" => m |= egui::Modifiers::COMMAND,
+                "Ctrl" => m |= egui::Modifiers::CTRL,
                 "Shift" => m |= egui::Modifiers::SHIFT,
                 "Alt" => m |= egui::Modifiers::ALT,
                 _ => return None,
