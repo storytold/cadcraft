@@ -32,6 +32,7 @@ fn text_mleader() -> MLeader {
             line_spacing: 1.25,
             line_spacing_exact: true,
             columns: None,
+            background: None,
         }),
         style: "Callout".into(),
         arrow_size: 0.3,
@@ -89,6 +90,8 @@ fn spline_leader_with_block_content_and_attributes() {
         style: "Standard".into(),
         halign: HAlign::default(),
         valign: VAlign::default(),
+        backwards: false,
+        upside_down: false,
     };
     blk.entities.push(Entity::new(
         Handle(0x201),
@@ -255,6 +258,7 @@ fn hostile_multileaders_do_not_panic() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn multileader_through_dwg() {
+    cadcraft_io::dwg_worker::allow_in_process();
     let mut d = Drawing::new_metric();
     d.text_styles.push(TextStyle { name: "Notes".into(), ..TextStyle::default() });
     d.mleader_styles.push(MLeaderStyle { name: "Callout".into(), arrow_size: 0.3, ..MLeaderStyle::default() });
