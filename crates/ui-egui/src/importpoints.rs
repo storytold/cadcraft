@@ -23,6 +23,8 @@ pub struct EntityStyleConfig {
     pub color: String,
 }
 
+fn default_true() -> bool { true }
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ImportPointsState {
     pub path: String,
@@ -36,6 +38,8 @@ pub struct ImportPointsState {
     pub custom_delimiter: String,
     pub coord_nez: bool,
     pub roles: Vec<ColumnRole>,
+    #[serde(default = "default_true")]
+    pub auto_roles: bool,
     pub point_entity_type: String,
 
     pub point_style: EntityStyleConfig,
@@ -59,6 +63,7 @@ impl Default for ImportPointsState {
             custom_delimiter: ":".to_string(),
             coord_nez: false,
             roles: Vec::new(),
+            auto_roles: true,
             point_entity_type: "point".to_string(),
             point_style: EntityStyleConfig { enabled: true, layer: "Точки".into(), color: "ByLayer".into() },
             name_style: EntityStyleConfig { enabled: true, layer: "Имя".into(), color: "ByLayer".into() },
@@ -309,10 +314,10 @@ fn build_preview(state: &mut ImportPointsState) -> (Vec<Vec<String>>, usize, usi
     }
 
     // Infer roles from actual data columns before padding; defer until data is available.
-    if data_cols > 0 && state.roles.len() < data_cols {
-        let old_len = state.roles.len();
-        state.roles.resize(data_cols, ColumnRole::Ignore);
-        if old_len == 0 {
+    if data_cols > 0 {
+        let can_infer = data_cols >= 2;
+        if can_infer && (state.roles.is_empty() || state.auto_roles) {
+            state.roles = vec![ColumnRole::Ignore; data_cols];
             if data_cols >= 5 {
                 state.roles[0] = ColumnRole::Name;
                 state.roles[1] = ColumnRole::X;
@@ -332,6 +337,9 @@ fn build_preview(state: &mut ImportPointsState) -> (Vec<Vec<String>>, usize, usi
                 state.roles[0] = ColumnRole::X;
                 state.roles[1] = ColumnRole::Y;
             }
+            state.auto_roles = true;
+        } else if state.roles.len() < data_cols {
+            state.roles.resize(data_cols, ColumnRole::Ignore);
         }
     }
 
@@ -376,7 +384,8 @@ fn section_preview(ui: &mut Ui, state: &mut ImportPointsState, preview_rows: &[V
                 ui,
                 |ui| {
                     let roles_list = role_options(state.coord_nez);
-                    let mut new_roles = state.roles.clone();
+                    let original_roles = state.roles.clone();
+                    let mut new_roles = original_roles.clone();
 
                     for col_idx in 0..max_cols {
                         let is_padding = col_idx >= data_cols;
@@ -407,6 +416,9 @@ fn section_preview(ui: &mut Ui, state: &mut ImportPointsState, preview_rows: &[V
                                 *slot = selected_role;
                             }
                         }
+                    }
+                    if new_roles != original_roles {
+                        state.auto_roles = false;
                     }
                     state.roles = new_roles;
                     ui.end_row();
@@ -649,5 +661,28 @@ mod tests {
         assert_eq!(data_cols, 4);
         assert!(display_cols >= data_cols);
         assert!(state.roles.len() >= data_cols);
+    }
+
+    #[test]
+    fn reinfer_auto_roles_but_preserve_user_roles() {
+        let mut state = ImportPointsState::default();
+        state.text = "1\n2\n".to_string();
+        build_preview(&mut state);
+        assert!(state.auto_roles);
+
+        state.text = "1,2,3,4,5\n".to_string();
+        build_preview(&mut state);
+        assert_eq!(state.roles.len(), 5);
+        assert_eq!(state.roles[4], ColumnRole::Code);
+        assert!(state.auto_roles);
+
+        state.auto_roles = false;
+        state.roles = vec![ColumnRole::X, ColumnRole::Y, ColumnRole::Ignore, ColumnRole::Ignore, ColumnRole::Ignore];
+        state.text = "1,2,3,4,5,6\n".to_string();
+        build_preview(&mut state);
+        assert_eq!(state.roles[0], ColumnRole::X);
+        assert_eq!(state.roles[1], ColumnRole::Y);
+        assert_eq!(state.roles[4], ColumnRole::Ignore);
+        assert!(!state.auto_roles);
     }
 }
