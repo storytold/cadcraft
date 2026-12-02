@@ -103,6 +103,7 @@ fn a_dimension_drawn_from_its_block_is_picked_on_the_block_text() {
         xref_path: None,
         explodable: true,
         units: 0,
+        scale_uniformly: false,
         array: None,
         xref_stamp: None,
     };
