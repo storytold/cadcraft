@@ -257,3 +257,148 @@ fn a_command_answered_over_frames_is_one_undo_step() {
         assert_eq!(radii(&s), [1.0], "frames {frames}: and nothing before them");
     }
 }
+
+/// A session with one circle where CIRCLE at 0,0 was given the expression `value` as its radius:
+/// with frames the expression is still being worked out, without them it has answered.
+fn circle_given(frames: bool, value: &str) -> Session {
+    let mut s = session_with_a_circle(frames);
+    s.cmdline("circle 0,0").unwrap();
+    s.cmdline(&slow(value)).unwrap();
+    assert_eq!(s.lisp_busy(), frames, "only frames leave the expression waiting");
+    s
+}
+
+/// A session with one circle where LINE, one segment drawn, was given the expression `value` as
+/// its next point: with frames the expression is still being worked out.
+fn line_given(frames: bool, value: &str) -> Session {
+    let mut s = session_with_a_circle(frames);
+    s.cmdline("line 0,0 5,5").unwrap();
+    s.cmdline(&slow(value)).unwrap();
+    assert_eq!(s.lisp_busy(), frames, "only frames leave the expression waiting");
+    s
+}
+
+/// The name of the command that waits for input.
+fn running(s: &Session) -> Option<&str> {
+    s.running.as_ref().map(|r| r.id.as_str())
+}
+
+/// A table pasted from the clipboard starts its command after the value the frames are working
+/// out has answered its prompt, as a command typed meanwhile does: a value that ends the waiting
+/// command ends it, and one that leaves it running is in the drawing before that command is
+/// cancelled for the paste.
+#[test]
+fn a_pasted_table_comes_after_a_pending_expressions_value() {
+    for frames in [false, true] {
+        let mut s = circle_given(frames, "5");
+        s.start_paste_table("a\tb\n1\t2", None).unwrap();
+        assert_eq!(radii(&s), [1.0, 5.0], "frames {frames}: the radius ended CIRCLE first");
+        assert_eq!(running(&s), Some("pastetable"), "frames {frames}");
+
+        let mut s = line_given(frames, "(list 9 9)");
+        s.start_paste_table("a\tb\n1\t2", None).unwrap();
+        assert_eq!(running(&s), Some("pastetable"), "frames {frames}");
+        assert!(!s.lisp_running(), "frames {frames}: nothing of the expression is left");
+        let (a, b, c) = (Vec2::new(0.0, 0.0), Vec2::new(5.0, 5.0), Vec2::new(9.0, 9.0));
+        assert_eq!(lines(&s), [(a, b), (b, c)], "frames {frames}: the point was LINE's before the paste cancelled it");
+        s.cancel();
+        s.undo().unwrap();
+        assert!(lines(&s).is_empty(), "frames {frames}: both segments are LINE's one undo step");
+        assert_eq!(radii(&s), [1.0], "frames {frames}: and nothing before them");
+    }
+}
+
+/// An expression that fails while a pasted table waits behind it ends its command as it does
+/// without frames, and the paste starts.
+#[test]
+fn a_pasted_table_comes_after_a_pending_expression_that_fails() {
+    for frames in [false, true] {
+        let mut s = line_given(frames, "(car 1)");
+        s.start_paste_table("a\tb\n1\t2", None).unwrap();
+        assert_eq!(running(&s), Some("pastetable"), "frames {frames}");
+        assert!(!s.lisp_running(), "frames {frames}");
+        assert!(s.log.iter().any(|l| l.starts_with("; error: bad argument")), "frames {frames}: the failure is reported as it is: {:?}", s.log);
+        assert_eq!(lines(&s).len(), 1, "frames {frames}");
+    }
+}
+
+/// A click on a grip starts its edit after the pending value has answered its prompt.
+#[test]
+fn a_grip_edit_comes_after_a_pending_expressions_value() {
+    for frames in [false, true] {
+        let mut s = circle_given(frames, "5");
+        let first = s.doc().unwrap().model.iter().next().unwrap().handle;
+        s.start_grip_edit(&[(first, 0)]).unwrap();
+        assert_eq!(radii(&s), [1.0, 5.0], "frames {frames}: the radius ended CIRCLE first");
+        assert_eq!(running(&s), Some("grip"), "frames {frames}");
+    }
+}
+
+/// A programmatic undo or redo ends the running command first, and the command a pending value
+/// ends has ended with that value: U takes back that command, not the step before it, and REDO
+/// finds what it finds without frames.
+#[test]
+fn a_programmatic_undo_comes_after_a_pending_expressions_value() {
+    for frames in [false, true] {
+        let mut s = circle_given(frames, "5");
+        s.execute("u", &serde_json::json!({})).unwrap();
+        assert_eq!(radii(&s), [1.0], "frames {frames}: U took back the CIRCLE the value ended");
+        assert!(!s.lisp_running() && s.running.is_none(), "frames {frames}");
+    }
+    let redone = [false, true].map(|frames| {
+        let mut s = session_with_a_circle(frames);
+        s.cmdline("circle 0,0 2").unwrap();
+        s.execute("u", &serde_json::json!({})).unwrap();
+        s.cmdline("circle 0,0").unwrap();
+        s.cmdline(&slow("5")).unwrap();
+        s.execute("redo", &serde_json::json!({})).unwrap();
+        radii(&s)
+    });
+    assert_eq!(redone[1], redone[0], "REDO after a value worked out over frames, and at once");
+    assert!(redone[0].contains(&5.0), "{redone:?}");
+}
+
+/// An object picked from the selection-cycling list while the frames work out the value that
+/// ends the command is picked with no command running, as it is without frames: it is selected.
+#[test]
+fn a_cycled_pick_comes_after_a_pending_expressions_value() {
+    for frames in [false, true] {
+        let mut s = circle_given(frames, "5");
+        let first = s.doc().unwrap().model.iter().next().unwrap().handle;
+        s.pick_cycled(first, false).unwrap();
+        assert_eq!(radii(&s), [1.0, 5.0], "frames {frames}");
+        assert_eq!(s.selection(), [first], "frames {frames}: the pick selected the object");
+    }
+}
+
+/// A line typed while the frames work out the value before a free-text prompt is that prompt's
+/// text, spaces included, as it is when the value was worked out at once.
+#[test]
+fn a_line_typed_during_the_expression_is_the_text_of_the_prompt_after_it() {
+    for frames in [false, true] {
+        let mut s = session(frames);
+        s.cmdline("text 0,0 2.5").unwrap();
+        s.cmdline(&slow("0")).unwrap();
+        assert_eq!(s.lisp_busy(), frames);
+        s.cmdline("two words").unwrap();
+        s.cmdline("").unwrap();
+        let texts: Vec<String> =
+            s.doc().unwrap().model.iter().filter_map(|e| if let EntityKind::Text(t) = &e.kind { Some(t.value.clone()) } else { None }).collect();
+        assert_eq!(texts, ["two words"], "frames {frames}: {}", s.prompt_text());
+    }
+}
+
+/// Reading the drawing through `execute`, as panels do while they are open, is no input: the
+/// expression goes on waiting for its frames, and Esc still stops it.
+#[test]
+fn a_read_through_execute_leaves_the_expression_to_its_frames() {
+    let mut s = session_with_a_circle(true);
+    s.cmdline("circle 0,0").unwrap();
+    s.cmdline(&format!("(progn {ENDLESS} 5)")).unwrap();
+    s.execute("drawing.inspect", &serde_json::json!({})).unwrap();
+    assert!(s.lisp_busy(), "the read did not run the expression to its allowance");
+    assert_eq!(stopped_by_allowance(&s), None);
+    s.cancel();
+    assert!(!s.lisp_running() && s.running.is_none());
+    assert_eq!(radii(&s), [1.0]);
+}

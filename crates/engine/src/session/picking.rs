@@ -114,6 +114,9 @@ impl Session {
     /// Pick `h` from the selection cycling list, as a click on it alone would have: into the
     /// command at "Select objects", else into the selection (Shift as for [`Self::idle_click`]).
     pub fn pick_cycled(&mut self, h: Handle, shift: bool) -> Result<()> {
+        // Whether a command takes the pick is known once the value the frames are working out
+        // has answered its prompt: that value can end the command.
+        self.lisp_settle_answer();
         // The list may be older than an undo or an erase.
         if self.doc()?.entity(h).is_none() {
             return Ok(());

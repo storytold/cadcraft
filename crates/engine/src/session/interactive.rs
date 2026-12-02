@@ -43,12 +43,15 @@ impl Session {
 
     /// Launch a non-nested interactive state machine through the standard command-start checks
     /// (`enabled`, `refused_in_editor`, `commands_started`, `last_command`, `Guarded`, `feed`).
+    /// As in [`Session::start`], the value of an expression the frames are working out answers
+    /// its prompt before the command it was typed in is cancelled for this one.
     pub(crate) fn launch_interactive(
         &mut self,
         id: &str,
         enabled: fn(&Session) -> std::result::Result<(), String>,
         machine: Box<dyn crate::Interactive>,
     ) -> Result<()> {
+        self.lisp_settle_answer();
         self.last_polar = None;
         self.pick_hint = None;
         if self.running.is_some() {
@@ -765,12 +768,16 @@ impl Session {
     /// Ask the running polar array for its centre as the next canvas point
     /// ([`Interactive::array_pick_center`]).
     pub fn array_pick_center(&mut self) -> bool {
+        // The value the frames are working out answers the prompt it was typed at, not the centre's.
+        self.lisp_settle_answer();
         self.running.as_mut().is_some_and(|r| r.machine.array_pick_center())
     }
 
     /// Finish the running array: `Ok(true)` when the command ended, `Ok(false)` when there is no
     /// array command or it is still selecting objects.
     pub fn commit_array(&mut self) -> Result<bool> {
+        // The value the frames are working out is part of the array that is finished.
+        self.lisp_settle_answer();
         if self.array_live().is_none() {
             return Ok(false);
         }
