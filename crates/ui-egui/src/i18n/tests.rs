@@ -824,8 +824,8 @@ fn arabic_tells_stretch_trim_and_point_from_their_neighbours() {
 }
 
 #[test]
-fn traditional_chinese_selection_locale_and_catalog_wiring() {
-    const KEY: &str = "Construction Geometry";
+fn traditional_chinese_hidden_until_catalog_wired_and_locale_distinguishes_from_simplified() {
+    assert!(!Preference::for_picker().contains(&Preference::TraditionalChinese));
     assert_eq!(Preference::parse("zh-TW"), Some(Preference::TraditionalChinese));
     assert_eq!(Preference::TraditionalChinese.resolve(&[]), "zh-TW");
     assert_eq!(Preference::Chinese.resolve(&[]), "zh");
@@ -841,16 +841,4 @@ fn traditional_chinese_selection_locale_and_catalog_wiring() {
     assert_eq!(Preference::Auto.resolve(&["zh-Hans-TW".into()]), "zh");
     assert_eq!(Preference::Auto.resolve(&["zh-CN".into()]), "zh");
     assert_eq!(Preference::Auto.resolve(&["zh".into()]), "zh");
-
-    let (projection, errors) = parse(include_str!("zh_tw.tsv"));
-    assert!(errors.is_empty(), "{errors:?}");
-    assert_eq!(projection.len(), 1);
-    let translated = projection[&("", KEY)];
-    assert_ne!(translated, KEY);
-    assert_eq!(tr("zh-TW", KEY), translated);
-    assert_eq!(tr_menu("zh-TW", KEY), translated);
-    with_language("zh-TW", || {
-        assert_eq!(t(KEY), translated);
-        assert_eq!(menu(KEY), translated);
-    });
 }
