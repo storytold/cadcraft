@@ -1,3 +1,4 @@
+use cadcraft_doc::Drawing;
 use cadcraft_geom::Bounds2;
 
 use super::{
@@ -35,12 +36,12 @@ pub(crate) fn edge_segments_over(s: &Session, edges: Edges, exclude: Handle, ove
     let store = d.space(&space).ok_or(EngineError::NoDocument)?;
     let mut out = Vec::new();
     let mut add = |kind: &EntityKind| {
-        push_edge(&mut out, kind, edges.implied, None);
+        push_edge(&mut out, d, kind, edges.implied, None);
         // A block reference is an edge by what it draws: the objects inside it that are drawn,
         // nested references expanded, each placed by the reference and giving the edges the same
         // object gives outside a block. The reference's own attributes are not among them.
         if let EntityKind::Insert(ins) = kind {
-            crate::snap::reference_leaves(d, ins, &mut |part, place| push_edge(&mut out, part, edges.implied, Some(place)));
+            crate::snap::reference_leaves(d, ins, &mut |part, place| push_edge(&mut out, d, part, edges.implied, Some(place)));
         }
     };
     // An object is an edge when it is one of `edges.only` (all of them: `None`). A trim leaves
@@ -85,14 +86,24 @@ pub(crate) fn edge_segments_over(s: &Session, edges: Edges, exclude: Handle, ove
 /// Adds to `out` the segments `kind` gives as a cutting or boundary edge (`implied`: EDGEMODE 1,
 /// [`implied_edge`]). `place`: the transform of the block reference that draws `kind`, for an
 /// object inside one; a circle or an arc under a non-uniform scale is then the ellipse it is
-/// drawn as.
-fn push_edge(out: &mut Vec<Segment>, kind: &EntityKind, implied: bool, place: Option<&Mat3>) {
+/// drawn as. A proxy gives the graphics drawing `d` draws of it ([`drawn_prims`]).
+fn push_edge(out: &mut Vec<Segment>, d: &Drawing, kind: &EntityKind, implied: bool, place: Option<&Mat3>) {
     let prims = match implied.then(|| implied_edge(kind, place)).flatten() {
         Some(prims) => prims,
-        None => kind.prims().iter().map(|p| placed(p, place)).collect(),
+        None => drawn_prims(d, kind).iter().map(|p| placed(p, place)).collect(),
     };
     for p in &prims {
         out.extend(prim_to_segments(p));
+    }
+}
+
+/// The primitives `kind` gives as an edge. A proxy (a record kept as read) gives those of the
+/// graphics it draws in drawing `d`: a graphic that is hidden or on a layer that is off or frozen
+/// is not drawn and is no edge, in a block reference and in the drawing itself.
+fn drawn_prims(d: &Drawing, kind: &EntityKind) -> Vec<Prim> {
+    match kind {
+        EntityKind::Unknown(u) => crate::snap::drawn_graphics(d, u, &[]).flat_map(|g| g.kind.prims()).collect(),
+        k => k.prims(),
     }
 }
 

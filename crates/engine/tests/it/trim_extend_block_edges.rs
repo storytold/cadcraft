@@ -396,3 +396,63 @@ fn a_run_on_edge_in_a_large_reference_reaches_no_farther_than_outside_a_block() 
     s.execute("trim", &json!({ "handle": near.hex(), "pick": [1e7 + 900.0, -1e7], "edges": [r.hex()], "edgeMode": "extend" })).unwrap();
     assert_ends_within(&s, near, [1e7 - 1e3, -1e7], [1e7, -1e7], 1e-3);
 }
+
+/// A drawing with a proxy whose graphics are four vertical lines across the X axis: at x = 30 on
+/// a layer that is off, at x = 40 on a frozen layer, at x = 50 hidden, and at x = 60 on layer 0,
+/// the only one drawn. `in_block`: the proxy is the one part of a block referenced at the origin,
+/// else it is in the drawing itself. Returns the reference or the proxy.
+fn proxy_with_one_drawn_graphic(in_block: bool) -> (Session, Handle) {
+    use cadcraft_engine::doc::{Common, Insert, Space, Unknown};
+    let mut s = Session::new();
+    let d = s.doc_mut().unwrap();
+    for (name, on, frozen) in [("OFF", false, false), ("FROZEN", true, true)] {
+        d.ensure_layer(name);
+        let l = d.layer_mut(name).unwrap();
+        (l.on, l.frozen) = (on, frozen);
+    }
+    let graphic = |x: f64, layer: &str, visible: bool| {
+        let mut g = Entity::new(Handle(0), EntityKind::Line(Line { a: Vec3::new(x, -10.0, 0.0), b: Vec3::new(x, 10.0, 0.0) }));
+        g.common.layer = layer.into();
+        g.common.visible = visible;
+        g
+    };
+    let graphics = vec![graphic(30.0, "OFF", true), graphic(40.0, "FROZEN", true), graphic(50.0, "0", false), graphic(60.0, "0", true)];
+    let proxy = EntityKind::Unknown(Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics });
+    let h = if in_block {
+        let mut blk = Block::new("PROXIES");
+        blk.entities.push(Entity::new(d.new_handle(), proxy));
+        d.blocks.insert("PROXIES".into(), std::sync::Arc::new(blk));
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "PROXIES".into(), ..Insert::default() })).unwrap()
+    } else {
+        d.add(&Space::Model, Common::default(), proxy).unwrap()
+    };
+    (s, h)
+}
+
+/// A proxy is an edge by the graphics it draws: those on a layer that is off or frozen and the
+/// hidden ones cut nothing and stop nothing, in a block reference and in the drawing itself, with
+/// the edge named and with every object an edge.
+#[test]
+fn proxy_graphics_that_are_not_drawn_are_not_edges() {
+    let mut wrong = Vec::new();
+    for (in_block, named) in [(true, true), (true, false), (false, true), (false, false)] {
+        let (mut s, edge) = proxy_with_one_drawn_graphic(in_block);
+        let edges = if named { json!([edge.hex()]) } else { Value::Null };
+        // Picked at its start, the line loses the stretch up to the first edge: the drawn graphic.
+        let l = line(&mut s, [0.0, 0.0], [100.0, 0.0]);
+        s.execute("trim", &json!({ "handle": l.hex(), "pick": [1, 0], "edges": edges })).unwrap();
+        let (a, b) = ends(&s, l);
+        if !(a.near(Vec2::new(60.0, 0.0), 1e-9) && b.near(Vec2::new(100.0, 0.0), 1e-9)) {
+            wrong.push(format!("trim, in a block {in_block}, named {named}: {a:?} to {b:?}"));
+        }
+        s.execute("erase", &json!({ "handles": [l.hex()] })).unwrap();
+        // The first boundary a line running towards them reaches is the drawn graphic too.
+        let short = line(&mut s, [0.0, -2.0], [5.0, -2.0]);
+        s.execute("extend", &json!({ "handle": short.hex(), "pick": [4, -2], "edges": edges })).unwrap();
+        let (a, b) = ends(&s, short);
+        if !(a.near(Vec2::new(0.0, -2.0), 1e-9) && b.near(Vec2::new(60.0, -2.0), 1e-9)) {
+            wrong.push(format!("extend, in a block {in_block}, named {named}: {a:?} to {b:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

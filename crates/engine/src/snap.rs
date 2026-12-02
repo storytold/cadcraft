@@ -975,15 +975,25 @@ fn graphics_leaves(
     frozen: &[String],
     f: &mut dyn FnMut(&EntityKind, &Mat3),
 ) {
-    for g in &u.graphics {
-        if matches!(g.kind, EntityKind::Hatch(_)) || !drawn_inside(d, g, frozen) {
-            continue;
-        }
+    for g in drawn_graphics(d, u, frozen) {
         match &g.kind {
             EntityKind::Insert(inner) => block_leaves(d, inner, m, depth, budget, Inside::drawn(frozen), f),
             k => f(k, m),
         }
     }
+}
+
+/// The graphics of the record kept as read `u` that are drawn, as the renderer draws them: like
+/// a block's contents, so not the hidden ones nor those on a layer that is off, frozen or among
+/// `frozen` (the layers frozen in the viewport); those on layer 0 take the layer of the record.
+/// The fill hatches are left out too, each filled shape's outline being drawn as well. A snap
+/// and a TRIM or EXTEND edge both take a proxy's geometry from here.
+pub(crate) fn drawn_graphics<'a>(
+    d: &'a Drawing,
+    u: &'a cadcraft_doc::Unknown,
+    frozen: &'a [String],
+) -> impl Iterator<Item = &'a cadcraft_doc::Entity> {
+    u.graphics.iter().filter(move |g| !matches!(g.kind, EntityKind::Hatch(_)) && drawn_inside(d, g, frozen))
 }
 
 /// The reference that places a dimension's block as the renderer draws it: the block holds world
