@@ -1,6 +1,7 @@
 #[path = "../support/temp_dir.rs"]
 mod temp_dir;
 
+mod acadver;
 mod angle_prompts;
 mod angle_settings;
 mod annotate_options;
