@@ -56,6 +56,9 @@ struct Names<'a> {
     /// Upper-case names of the blocks that have their dimension from before the command still
     /// (see [`Names::held`]); gathered when first asked for.
     held: Option<HashSet<String>>,
+    /// Upper-case names of the blocks that an object other than a dimension names (see
+    /// [`Names::referenced`]); gathered when first asked for.
+    referenced: Option<HashSet<String>>,
     /// The number the search for a free name goes on from.
     next: usize,
 }
@@ -83,6 +86,19 @@ impl Names<'_> {
             kept.filter_map(|e| as_dimension(e)?.block.as_deref().map(str::to_ascii_uppercase)).collect()
         });
         held.contains(&name.to_ascii_uppercase())
+    }
+
+    /// Whether an object that is no dimension names the block `name`: a block reference, a
+    /// multileader's content or a dimension kept as read, in model space, a layout or a block
+    /// definition. Such an object draws the block as it is, so a dimension that did not have the
+    /// block before must not make it again as its own.
+    fn referenced(&mut self, name: &str) -> bool {
+        let d = self.d;
+        let referenced = self.referenced.get_or_insert_with(|| {
+            let all = in_spaces(d).chain(d.blocks.values().flat_map(|b| b.entities.iter()));
+            all.filter(|e| as_dimension(e).is_none()).filter_map(|e| named_block(e)).map(str::to_ascii_uppercase).collect()
+        });
+        referenced.contains(&name.to_ascii_uppercase())
     }
 
     /// `name`, unless a dimension of this pass has it already.
@@ -127,9 +143,12 @@ fn block_name(names: &mut Names<'_>, dm: &Dimension, prev: Option<&Dimension>) -
             // Its own block is made again in place; a copy names the original's and gets its own.
             // A block the drawing did not have before (a command inside a routine made it, see
             // `lisp_end`), or whose dimension from before is gone (the routine erased it and a
-            // command gave the freed name out again), is its first dimension's own.
+            // command gave the freed name out again), is its first dimension's own; unless
+            // another kind of object names the block (a block reference draws it): that object
+            // keeps the block as it is and the dimension gets one of its own.
             Some(b) => {
-                let own = before.is_some_and(|p| p.eq_ignore_ascii_case(n)) || names.before.block(n).is_none() || !names.held(n);
+                let had = before.is_some_and(|p| p.eq_ignore_ascii_case(n));
+                let own = had || ((names.before.block(n).is_none() || !names.held(n)) && !names.referenced(n));
                 Some(if own { names.keep(&b.name) } else { None }.unwrap_or_else(|| names.fresh()))
             }
             // The block it had is gone (the dimension was erased and brought back).
@@ -151,18 +170,20 @@ fn block_name(names: &mut Names<'_>, dm: &Dimension, prev: Option<&Dimension>) -
 /// Upper-case names of the blocks that the objects of model space, the layouts and the block
 /// definitions name: block references, dimensions and multileader contents.
 fn named_blocks(d: &Drawing) -> HashSet<String> {
-    let mut out = HashSet::new();
-    for e in in_spaces(d).chain(d.blocks.values().flat_map(|b| b.entities.iter())) {
-        let name = match &e.kind {
-            EntityKind::Insert(i) => Some(i.block.as_str()),
-            EntityKind::Dimension(dm) => dm.block.as_deref(),
-            EntityKind::MLeader(m) => m.block.as_ref().map(|b| b.block.as_str()),
-            EntityKind::Unknown(u) => u.dimension_block(),
-            _ => None,
-        };
-        out.extend(name.map(str::to_ascii_uppercase));
+    let all = in_spaces(d).chain(d.blocks.values().flat_map(|b| b.entities.iter()));
+    all.filter_map(|e| named_block(e)).map(str::to_ascii_uppercase).collect()
+}
+
+/// The block an object names: a block reference, a dimension, a multileader's content or a
+/// dimension kept as read.
+fn named_block(e: &Entity) -> Option<&str> {
+    match &e.kind {
+        EntityKind::Insert(i) => Some(i.block.as_str()),
+        EntityKind::Dimension(dm) => dm.block.as_deref(),
+        EntityKind::MLeader(m) => m.block.as_ref().map(|b| b.block.as_str()),
+        EntityKind::Unknown(u) => u.dimension_block(),
+        _ => None,
     }
-    out
 }
 
 /// Make the block of `job` (again), with the handles its entities had, and name it in the
@@ -190,7 +211,7 @@ fn apply(d: &mut Drawing, job: Job) {
 /// command started from. Returns the number of blocks made.
 pub(crate) fn sync(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
     let d: &Drawing = after;
-    let mut names = Names { d, before, taken: HashSet::new(), held: None, next: 1 };
+    let mut names = Names { d, before, taken: HashSet::new(), held: None, referenced: None, next: 1 };
     let mut jobs: Vec<Job> = Vec::new();
     for e in in_spaces(d) {
         let Some(dm) = as_dimension(e) else { continue };

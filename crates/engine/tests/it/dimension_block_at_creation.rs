@@ -317,6 +317,30 @@ fn a_routine_keeps_a_name_its_command_took_over() {
     }
 }
 
+/// A block reference that names a dimension's block keeps that block as it is once the dimension
+/// is erased. A new dimension that arrives naming the block (a routine's `entmake` of the erased
+/// dimension's list, moved first so that its picture differs) does not take it over: it gets a
+/// block of its own, and the reference still draws what it drew.
+#[test]
+fn a_new_dimension_leaves_a_block_a_reference_names() {
+    use cadcraft_engine::doc::{Insert, Space};
+    let mut s = lisp_session();
+    let a = linear(&mut s, 10.0);
+    let shared = current_block(&mut s, &a);
+    let reference = EntityKind::Insert(Insert { block: shared.clone(), ..Insert::default() });
+    s.doc_mut().unwrap().add(&Space::Model, Common::default(), reference).unwrap();
+    let drawn = contents(s.doc().unwrap(), &shared);
+    // The same dimension 40 units longer, made by the routine after it erased the first.
+    let code = "(setq e (subst '(14 50.0 0.0 0.0) (assoc 14 (entget @A)) (entget @A))) (command \"_.ERASE\" @A \"\") (entmake e)";
+    s.execute("lisp", &json!({ "code": code.replace("@A", &format!("(handent \"{a}\")")) })).unwrap();
+    let hs = dimensions(&s);
+    assert_eq!(hs.len(), 1, "the erased dimension is gone and the new one is there");
+    let own = current_block(&mut s, &hs[0]);
+    assert_ne!(own, shared, "the new dimension has a block of its own");
+    assert_eq!(contents(s.doc().unwrap(), &shared), drawn, "the reference draws what it drew");
+    assert_ne!(contents(s.doc().unwrap(), &own), drawn, "the new dimension's block is its own picture");
+}
+
 /// Undoing the command that made a dimension removes its block with it; redoing brings both
 /// back under the same name.
 #[test]
