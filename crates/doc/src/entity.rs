@@ -46,15 +46,21 @@ mod layout;
 mod proxy;
 mod text;
 mod wipeout;
+mod xdata;
+
+pub use xdata::{
+    MAX_XDATA_APP_NAME, MAX_XDATA_CHUNK, MAX_XDATA_GROUPS, MAX_XDATA_STRING, RESERVED_XDATA_APPS, XdataError, check_xdata_app_name,
+    check_xdata_groups, is_model_xdata_app, is_reserved_xdata_app, is_xdata_group, set_xdata_app, xdata_apps, xdata_of,
+};
 
 pub use block::{Attrib, AttribModes, AttribProps, Insert, MultilineAttrib, TagKey, mtext_literal};
 pub use common::{Common, Handle, Lineweight, RawTag, Transparency};
 pub use curves::{Arc, Circle, Ellipse, Face3d, Line, LwPolyline, Point, PolyfaceMesh, Polyline3d, RayLine, Solid};
 pub use dim::{AssocSnap, DimAssoc, DimBreak, DimKind, DimMarks, Dimension, Inspection, JoggedRadius, Leader, MLeader};
 pub use fill::{Gradient, Hatch, HatchLoop};
-pub use layout::{Image, Table, TableCell, Viewport};
-pub use proxy::{ProxyTables, proxy_entities};
-pub use text::{HAlign, MText, MTextColumnType, MTextColumns, Text, VAlign};
+pub use layout::{Image, Table, TableCell, Viewport, ViewportUcs};
+pub use proxy::{ProxyTables, TableOrder, proxy_entities};
+pub use text::{HAlign, MText, MTextBackground, MTextColumnType, MTextColumns, Text, VAlign};
 pub use wipeout::Wipeout;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Unknown {
@@ -619,7 +625,8 @@ impl EntityKind {
             EntityKind::Polyline3d(p) => p.points.iter().map(|q| q.xy()).collect(),
             EntityKind::Spline(s) => {
                 if s.fit.is_empty() {
-                    s.control.clone()
+                    // One grip per control vertex: a closed spline's repeats have none (#3566).
+                    s.control.iter().take(s.distinct_controls()).copied().collect()
                 } else {
                     s.fit.clone()
                 }
