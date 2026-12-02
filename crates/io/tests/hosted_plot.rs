@@ -8,6 +8,8 @@ use cadcraft_io::{pdf, winprint};
 fn plot_ordered_real_layouts_through_the_selected_file_queue() {
     let queue = std::env::var("CADCRAFT_TEST_QUEUE").expect("disposable file-output queue");
     let media = std::env::var("CADCRAFT_PLOT_MEDIA").unwrap();
+    let output = std::path::PathBuf::from(std::env::var_os("CADCRAFT_PLOT_OUTPUT").expect("plot evidence directory"));
+    assert!(output.is_absolute());
     let (width, height) = match media.as_str() {
         "Letter" => (215.9, 279.4),
         "A4" => (210.0, 297.0),
@@ -42,7 +44,7 @@ fn plot_ordered_real_layouts_through_the_selected_file_queue() {
         spaces.push(space);
     }
     let bytes = pdf::pdf_sheets(&drawing, &spaces, &pdf::PdfOptions::default()).unwrap();
-    std::fs::write(format!("plot-evidence/{media}-source.pdf"), &bytes).unwrap();
+    std::fs::write(output.join(format!("{media}-source.pdf")), &bytes).unwrap();
     let receipt = winprint::print(&queue, &media, 1, "CadCraft numbered plot", &bytes).unwrap();
     println!("{media}: {receipt}");
 }

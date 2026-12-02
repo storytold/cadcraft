@@ -26,6 +26,7 @@ jobs:
           $env:CARGO_TARGET_DIR = $dir
           cargo metadata --format-version 1 > "$env:RUNNER_TEMP/cad-graph.json"
       - name: Run media mapping and conservative margins tests
+        if: "!contains(github.event.head_commit.message, '[plot-output-only]')"
         shell: bash
         run: |
           set -eo pipefail
@@ -36,9 +37,11 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          . ./.github/print-probe/windows-local-port.ps1
           Start-Service Spooler
           $driver = 'Microsoft Print To PDF'
           $out = New-Item -ItemType Directory -Path plot-evidence
+          $env:CADCRAFT_PLOT_OUTPUT = $out.FullName
           $port = Join-Path $out.FullName 'incoming.pdf'
           $queue = "CadCraft file plot $env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
           Add-PrinterPort -Name $port
@@ -48,6 +51,7 @@ jobs:
               Set-PrintConfiguration -PrinterName $queue -PaperSize Letter
               $env:CADCRAFT_TEST_QUEUE = $queue
               foreach ($media in 'Letter','A4') {
+                if (Test-Path -LiteralPath $port) { throw 'Output from previous plot is still present' }
                 $env:CADCRAFT_PLOT_MEDIA = $media
                 cargo test --locked -p cadcraft-io --test hosted_plot -- --nocapture
                 if ($LASTEXITCODE) { throw "Plotting $media failed" }
@@ -68,7 +72,7 @@ jobs:
                 if (!$complete) { throw "No complete $media spool output" }
               }
             } finally { Remove-Printer -Name $queue }
-          } finally { Remove-PrinterPort -Name $port }
+          } finally { Remove-CaptureLocalPort -Name $port }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
