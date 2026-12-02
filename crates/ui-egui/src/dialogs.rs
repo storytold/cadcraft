@@ -416,6 +416,8 @@ fn commands(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
 
 /// Interface Language combo; selecting a language runs `ui.language` with its code.
 fn language(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
+    let can_load_system = app.services.load_system_fonts.is_some();
+    let mut load_system = false;
     egui::Window::new(crate::tl!("Interface Language")).id(egui::Id::unique("interface_language")).open(open).resizable(false).show(ctx, |ui| {
         egui::ComboBox::from_id_salt("interface_language_choice").selected_text(app.ui.interface_language.name()).show_ui(ui, |ui| {
             for preference in crate::i18n::Preference::for_picker() {
@@ -425,7 +427,16 @@ fn language(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 }
             }
         });
+        if can_load_system {
+            ui.add_space(6.0);
+            if ui.button(crate::tl!("Load System Installed Fonts")).clicked() {
+                load_system = true;
+            }
+        }
     });
+    if load_system {
+        let _ = app.run("font.loadSystem", serde_json::json!({}));
+    }
 }
 
 #[cfg(test)]

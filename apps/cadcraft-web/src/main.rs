@@ -17,26 +17,43 @@ pub mod download;
 #[cfg(target_arch = "wasm32")]
 mod file_providers;
 #[cfg(target_arch = "wasm32")]
+mod font_store;
+#[cfg(target_arch = "wasm32")]
 mod host;
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod panel_layout;
+#[cfg(any(target_arch = "wasm32", test))]
+mod server_fonts;
 
 #[cfg(target_arch = "wasm32")]
 mod web {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
     use cadcraft_engine::Session;
     use cadcraft_ui_egui::{CadApp, Services};
     use wasm_bindgen::JsCast as _;
 
     const CANVAS_ID: &str = "cadcraft_canvas";
     const LOADING_ID: &str = "cadcraft_loading";
+    const MAX_SYSTEM_FONTS: usize = 500;
+    const MAX_SYSTEM_FONT_BYTES: usize = 256 << 20;
+    const MAX_SYSTEM_FONTS_TRIED: u32 = 4000;
 
     /// The app, the files File > Open… and drag and drop read for it in the background, the
     /// host page (`?host=parent`, or `data-host="page"` on the canvas), the browser's
     /// `prefers-reduced-motion` (it stays
     /// live, so View ▸ Accessibility ▸ Animation Effects ▸ Use System Setting follows a change),
-    /// and the document title last written to the page.
-    struct Shell(CadApp, crate::upload::Inbox, Option<crate::host::Bridge>, Option<web_sys::MediaQueryList>, Option<String>);
+    /// the document title last written to the page, and queued system-font status messages.
+    struct Shell(
+        CadApp,
+        crate::upload::Inbox,
+        Option<crate::host::Bridge>,
+        Option<web_sys::MediaQueryList>,
+        Option<String>,
+        Rc<RefCell<Vec<String>>>,
+    );
 
     impl eframe::App for Shell {
         /// Runs one frame: takes in files dropped on or picked for the page, drains the background
@@ -47,6 +64,10 @@ mod web {
             // Background reads are consume-based and run on hidden ticks too. Dropped files are
             // input and are read from `ui` only.
             self.1.drain(&mut self.0);
+            for msg in self.5.borrow_mut().drain(..) {
+                self.0.session.echo(msg.clone());
+                self.0.set_status(msg);
+            }
             self.0.system_animations = self.3.as_ref().map(|reduced| !reduced.matches());
             self.0.logic(ctx);
             crate::file_providers::publish(&self.0.file_providers);
@@ -113,8 +134,97 @@ mod web {
     /// drawing under its current name; `saveas {"path": "name.dxf"}` picks another name. There is
     /// no file system either, so a dropped file is opened from its contents and APPLOAD says to
     /// drop a `.lsp` file rather than asking for a name it cannot read.
-    fn services() -> Services {
-        Services { pick_save: Some(Box::new(|name: &str| Some(name.to_string()))), no_file_system: true, ..Services::default() }
+    fn services(ctx: egui::Context, font_messages: Rc<RefCell<Vec<String>>>) -> Services {
+        let font_ctx = ctx;
+        let messages = font_messages;
+        Services {
+            pick_save: Some(Box::new(|name: &str| Some(name.to_string()))),
+            no_file_system: true,
+            store_font: Some(Box::new(crate::font_store::store)),
+            load_system_fonts: Some(Box::new(move || load_system_fonts(font_ctx.clone(), messages.clone()))),
+            ..Services::default()
+        }
+    }
+
+    async fn query_local_fonts() -> Result<js_sys::Array, &'static str> {
+        let window = web_sys::window().ok_or("no browser window")?;
+        let Ok(val) = js_sys::Reflect::get(&window, &wasm_bindgen::JsValue::from_str("queryLocalFonts")) else {
+            return Err("Local font access is not supported by your browser.");
+        };
+        if !val.is_function() {
+            return Err("Local font access is not supported by your browser.");
+        }
+        let promise = js_sys::Function::from(val).call0(&window).map(js_sys::Promise::from).map_err(|e| {
+            log::warn!("queryLocalFonts call failed: {e:?}");
+            "Local font access was denied."
+        })?;
+        let fonts_val = wasm_bindgen_futures::JsFuture::from(promise).await.map_err(|e| {
+            log::warn!("queryLocalFonts promise rejected: {e:?}");
+            "Local font access was denied."
+        })?;
+        Ok(js_sys::Array::from(&fonts_val))
+    }
+
+    async fn read_local_font(font_data: wasm_bindgen::JsValue, fallback_idx: u32, total_bytes: usize) -> Option<(String, Vec<u8>)> {
+        let blob_fn = js_sys::Reflect::get(&font_data, &wasm_bindgen::JsValue::from_str("blob")).ok()?;
+        if !blob_fn.is_function() {
+            return None;
+        }
+        let blob_val = js_sys::Function::from(blob_fn).call0(&font_data).ok()?;
+        let blob_js = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(blob_val)).await.ok()?;
+        let blob = blob_js.dyn_into::<web_sys::Blob>().ok()?;
+        let size = blob.size().clamp(0.0, usize::MAX as f64) as usize;
+        if size > cadcraft_fonts::ttf::MAX_RUNTIME_FONT_BYTES || total_bytes.saturating_add(size) > MAX_SYSTEM_FONT_BYTES {
+            return None;
+        }
+        let buf = wasm_bindgen_futures::JsFuture::from(blob.array_buffer()).await.ok()?;
+        let bytes = js_sys::Uint8Array::new(&buf).to_vec();
+        if bytes.len() > cadcraft_fonts::ttf::MAX_RUNTIME_FONT_BYTES {
+            return None;
+        }
+        let ps_name = js_sys::Reflect::get(&font_data, &wasm_bindgen::JsValue::from_str("postscriptName"))
+            .ok()
+            .and_then(|v| v.as_string())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("local-font-{fallback_idx}"));
+        Some((format!("{ps_name}.ttf"), bytes))
+    }
+
+    fn load_system_fonts(ctx: egui::Context, messages: Rc<RefCell<Vec<String>>>) {
+        wasm_bindgen_futures::spawn_local(async move {
+            let font_list = match query_local_fonts().await {
+                Ok(list) => list,
+                Err(msg) => {
+                    messages.borrow_mut().push(msg.to_string());
+                    ctx.request_repaint();
+                    return;
+                }
+            };
+            let mut loaded = 0usize;
+            let mut total_bytes = 0usize;
+            for i in 0..font_list.length().min(MAX_SYSTEM_FONTS_TRIED) {
+                if loaded >= MAX_SYSTEM_FONTS || total_bytes >= MAX_SYSTEM_FONT_BYTES {
+                    log::warn!("local fonts: stopped after {loaded} fonts ({total_bytes} bytes)");
+                    break;
+                }
+                let Some((name, bytes)) = read_local_font(font_list.get(i), i, total_bytes).await else {
+                    continue;
+                };
+                total_bytes = total_bytes.saturating_add(bytes.len());
+                match cadcraft_fonts::ttf::install_font(&name, bytes) {
+                    Ok(_) => loaded += 1,
+                    Err(cadcraft_fonts::ttf::FontInstallError::AlreadyAvailable(_)) => {}
+                    Err(e) => log::warn!("local font {name} skipped: {e}"),
+                }
+            }
+            let summary = if loaded > 0 {
+                format!("Loaded {loaded} system fonts.")
+            } else {
+                "All system fonts are already available.".to_string()
+            };
+            messages.borrow_mut().push(summary);
+            ctx.request_repaint();
+        });
     }
 
     pub fn start() {
@@ -184,13 +294,16 @@ mod web {
                         // Embedded, the host sends the drawing: start on the Start tab, not Drawing1.
                         let session = if app_bridge.is_some() { Session::empty() } else { Session::new() };
                         let control = crate::api::install(cc.egui_ctx.clone());
-                        let mut app = CadApp::new(session, services()).with_control(control);
+                        let font_messages = Rc::new(RefCell::new(Vec::new()));
+                        crate::font_store::load_all(cc.egui_ctx.clone());
+                        crate::server_fonts::load_all(cc.egui_ctx.clone());
+                        let mut app = CadApp::new(session, services(cc.egui_ctx.clone(), font_messages.clone())).with_control(control);
                         // The provider capability is independent of the parent and same-document host modes.
                         // Avoid two hosts competing for the same Save command.
-                        if app_bridge.is_none() {
-                            if let Err(error) = crate::file_providers::install(app.file_providers.clone(), cc.egui_ctx.clone()) {
-                                log::error!("file provider capability could not be installed: {error:?}");
-                            }
+                        if app_bridge.is_none()
+                            && let Err(error) = crate::file_providers::install(app.file_providers.clone(), cc.egui_ctx.clone())
+                        {
+                            log::error!("file provider capability could not be installed: {error:?}");
                         }
                         app.system_languages =
                             web_sys::window().map(|w| w.navigator().languages().iter().filter_map(|v| v.as_string()).collect()).unwrap_or_default();
@@ -229,7 +342,7 @@ mod web {
                             bridge.post_ready();
                         });
                         let reduced_motion = web_sys::window().and_then(|w| w.match_media("(prefers-reduced-motion: reduce)").ok().flatten());
-                        Ok(Box::new(Shell(app, inbox, host, reduced_motion, None)))
+                        Ok(Box::new(Shell(app, inbox, host, reduced_motion, None, font_messages)))
                     }),
                 )
                 .await;

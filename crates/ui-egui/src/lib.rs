@@ -254,6 +254,10 @@ pub struct Services {
     pub no_file_system: bool,
     /// Pick a `.pgp` alias file, starting in the folder given (the last import's).
     pub pick_pgp: Option<Box<dyn Fn(Option<&str>) -> Option<String>>>,
+    /// Persist runtime-installed font bytes across browser reloads (web host IndexedDB store).
+    pub store_font: Option<Box<dyn Fn(&str, &[u8])>>,
+    /// Trigger asynchronous loading of OS-installed system fonts via browser Local Font Access.
+    pub load_system_fonts: Option<Box<dyn Fn()>>,
     /// The app binary's last step as the app leaves, run once at the end of its `on_exit`. On
     /// macOS every quit ends the process inside AppKit's terminate, after `on_exit`, so code
     /// after `eframe::run_native` never runs there (the Nightly session record is finished here).
@@ -358,6 +362,8 @@ pub struct CadApp {
     pub frame_cap: Option<gpu::FrameCap>,
     /// Language whose interface fonts are installed (`None` until the first frame).
     fonts_language: Option<&'static str>,
+    /// Runtime font generation last installed into egui (`u64::MAX` until the first frame).
+    fonts_generation: u64,
     /// Language last given to egui (and so to the AccessKit root; `None` until the first frame).
     shown_language: Option<&'static str>,
     /// The theme last installed into egui (`None` until the first frame).
@@ -447,6 +453,7 @@ impl CadApp {
             #[cfg(not(target_arch = "wasm32"))]
             frame_cap: None,
             fonts_language: None,
+            fonts_generation: u64::MAX,
             shown_language: None,
             shown_theme: None,
             shown_follows_system: false,
@@ -1185,10 +1192,12 @@ impl CadApp {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
         let language = self.language();
-        if self.fonts_language != Some(language) {
+        let fonts_generation = cadcraft_fonts::ttf::generation();
+        if self.fonts_language != Some(language) || self.fonts_generation != fonts_generation {
             drawing_fonts::install(ctx);
             theme::install_fonts(ctx, language);
             self.fonts_language = Some(language);
+            self.fonts_generation = fonts_generation;
         }
         // The AccessKit root carries the language the interface is actually shown in; egui copies
         // it onto the root node at the end of the pass.
