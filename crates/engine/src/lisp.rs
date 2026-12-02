@@ -392,8 +392,11 @@ impl Session {
     }
 
     /// An input other than Esc comes after the answer the frames are working out, as it did when
-    /// the answer ran blocking: run the expression to its end first, within its allowance.
-    pub(crate) fn lisp_settle_answer(&mut self) {
+    /// the answer ran blocking: run the expression to its end first, within its allowance. The
+    /// input entry points call this themselves; a host calls it before it reads the command's
+    /// state ([`Session::prompting`]) to choose where an input goes, so the choice is the one it
+    /// would make with the answer in.
+    pub fn lisp_settle_answer(&mut self) {
         if self.lisp.run.as_ref().is_some_and(|r| r.deferred && matches!(r.waiting, Some(Need::Yield))) {
             self.lisp_run_until_input();
         }

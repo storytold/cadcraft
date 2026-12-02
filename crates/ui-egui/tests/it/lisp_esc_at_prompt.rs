@@ -58,3 +58,53 @@ fn esc_stops_an_expression_typed_at_a_prompt() {
     call(&mut app, &ctx, "cmdline.input", json!({"text": "circle 0,0 2"}));
     assert_eq!(app.session.doc().unwrap().model.len(), 1, "the next command runs");
 }
+
+/// What is selected after CIRCLE got its radius from an expression typed at its prompt and the
+/// drawing was then clicked on the new circle: through the window's own click (`control` false)
+/// or the control channel's pointer call. With `wait` the frames finish the expression before the
+/// click; without it the click comes while the value is still being worked out.
+fn selected_by_a_click_after_the_radius(wait: bool, control: bool) -> Vec<cadcraft_doc::Handle> {
+    let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
+    let mut app = CadApp::new(Session::new(), Services::default());
+    for _ in 0..3 {
+        frame(&mut app, &ctx);
+    }
+    let xf = app.canvas.xf.unwrap();
+    let radius = f64::from(xf.rect.height()) / xf.scale / 8.0;
+    let on_circle = cadcraft_geom::Vec2::new(xf.center.x + radius, xf.center.y);
+    call(&mut app, &ctx, "cmdline.input", json!({"text": format!("circle {},{}", xf.center.x, xf.center.y)}));
+    call(&mut app, &ctx, "cmdline.input", json!({"text": format!("(progn (setq i 0) (while (< i 400000) (setq i (1+ i))) {radius})")}));
+    frame(&mut app, &ctx);
+    assert!(app.session.lisp_running(), "the expression runs across frames: {:?}", app.session.log);
+    let mut frames = 0;
+    while wait && app.session.lisp_running() && frames < 500 {
+        frame(&mut app, &ctx);
+        frames += 1;
+    }
+    assert_eq!(app.session.lisp_running(), !wait, "wait {wait}: the value is in only where the frames were waited for");
+    if control {
+        call(&mut app, &ctx, "ui.pointer", json!({"x": on_circle.x, "y": on_circle.y}));
+    } else {
+        let at = xf.to_screen(on_circle);
+        call(&mut app, &ctx, "ui.click", json!({"x": at.x, "y": at.y}));
+    }
+    for _ in 0..3 {
+        frame(&mut app, &ctx);
+    }
+    assert!(app.session.running.is_none(), "wait {wait}, control {control}: the radius ended CIRCLE: {:?}", app.session.log);
+    assert_eq!(app.session.doc().unwrap().model.len(), 1, "wait {wait}, control {control}: one circle");
+    app.session.selection()
+}
+
+/// A click on the drawing while an expression typed at a prompt is still being worked out comes
+/// after its value: where the value ends the command, the click picks the object under it, as it
+/// does when the value was already in. The window's click and the control channel's agree.
+#[test]
+fn a_click_comes_after_a_pending_expressions_value() {
+    for control in [false, true] {
+        let waited = selected_by_a_click_after_the_radius(true, control);
+        assert_eq!(waited.len(), 1, "control {control}: the click picks the new circle");
+        assert_eq!(selected_by_a_click_after_the_radius(false, control), waited, "control {control}: the same click while the value is pending");
+    }
+}
