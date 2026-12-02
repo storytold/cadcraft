@@ -36,6 +36,7 @@ fn session() -> Session {
         line_spacing: 1.0,
         line_spacing_exact: false,
         columns: None,
+        background: None,
     };
     let def = Attrib {
         tag: "LABEL".into(),

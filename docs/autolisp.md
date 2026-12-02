@@ -89,7 +89,7 @@ reached", malformed source is a reader error, and every built-in checks its argu
 - **Drawing:** `command` (also `command-s`, `vl-cmdf`) with `pause`, entity names and `entsel`
   lists at prompts picking one object (a bare name picks at its DXF group 10 point, as in AutoCAD),
   a command left open for the next call, and `(command)` to cancel; `getvar setvar`; `entget entmake entmod entdel entlast
-  entnext entupd handent`; `ssget` (modes X, L, P, I, W, C, F, WP, CP, a point, or the user
+  entnext entupd handent regapp`; `ssget` (modes X, L, P, I, W, C, F, WP, CP, a point, or the user
   selecting; filters with wildcards and `-4` operators) `ssadd ssdel sslength ssname ssmemb
   sssetfirst ssgetfirst`; `tblsearch tblnext` (LAYER, LTYPE, STYLE, BLOCK, DIMSTYLE, APPID);
   `namedobjdict dictsearch dictnext tblobjname`, with `entget` and `handent` of the non-graphic
@@ -109,10 +109,23 @@ it keeps them and their values. `entlast` and `entnext` see every change a routi
 own `entmake`, `entmod` and `entdel` included. `(getvar "HANDSEED")` is the next handle the
 drawing gives out, in hex.
 
+Extended data (xdata) is the `-3` group, as in AutoCAD. `(entget ename '("APP" "PE_*"))` adds
+`(-3 ("APP" (1000 . "text") (1070 . 3) (1040 . 2.5) (1010 x y z) (1005 . "2A") …) …)` for the
+applications whose names match (any case, `wcmatch` wildcards; `'("*")` lists every
+application); without the second argument the list holds no xdata. `entmake` puts a list's `-3`
+group on the new entity. `entmod` keeps an entity's xdata unless the list has a `-3` group,
+which replaces the data of the applications it names and removes one listed with no groups
+(`(-3 ("APP"))`); other applications stay. Group codes, values and brace nesting are checked as
+in a file (`entmod` and `entmake` answer nil to a bad `-3`). `(regapp "APP")` returns the name
+when it is new and nil when the drawing already has that application's xdata (or `regapp`
+registered it); saving writes an APPID record for every application with xdata anyway, and
+`tblsearch "APPID"` lists them.
+
 Block definitions can be read: `(tblsearch "BLOCK" name)` gives the block's first entity in group
 -2, `entnext` goes from one entity of a definition to the next (nil after the last) and `entget`
 lists them (without a layout, group 410). So a routine can read what a block stores, such as the
 text of a dimension's `*D` block. `entmod` and `entdel` don't change a definition's entities.
+
 `entmake` defines blocks: a BLOCK list (2 name, 70 flags, 10 base point, 4 description) begins a
 definition, the entities made after it go into the block instead of the drawing, and an ENDBLK
 list adds the block (redefining one of the same name) and returns its name. Flag 1 with a `*U`
@@ -120,6 +133,32 @@ name makes an anonymous block, named when it ends. A BLOCK while a definition is
 xref (flag 4), an invalid name, a block that inserts itself and a block being edited in place
 (REFEDIT) return nil. A definition stays open across routines until ENDBLK, but a routine that
 fails drops the one it began.
+
+An INSERT in the drawing (not one inside a block definition) has its attributes as records
+after it, and `entnext` reaches them: from the block reference to its first ATTRIB, from an
+ATTRIB to the next, and from the last one to the SEQEND (group `-2`, its reference's name), then
+on to the next main entity or nil. `entget` of an ATTRIB lists its groups with `-2` (its
+reference) beside its name (group `-1`). CADCraft keeps no handle of its own for these records (a
+DXF file's are the writer's), so their names are not handles: such a name is an entity name
+(`type` gives `ENAME`) that no object of any drawing can ever have, printed as the reference's
+handle, a dot and a number (`<Entity name: 2a.5>`). `handent` never returns one, and its list has
+no group 5. `entmod` of an ATTRIB takes its value (group 1) only, as one undo step, and leaves its
+tag, place, flags and properties as they are; any other edit, including one of the layout, owner,
+handle or other groups the entity can't set, a `SEQEND` list, `entdel` and `entmake` of one
+return nil and change nothing. `entupd` of one returns its name while it holds. A selection set
+holds objects of the drawing only: `ssadd`, `ssdel` and `ssmemb` of such a name return nil, and
+`command` given one picks nothing. `trans` does not take a record name: the coordinate system
+has to be a number, an entity name or an extrusion direction, and a record name is an argument
+error. `eq` and `equal` are true only for the same record name, the one a later walk returns
+while that record holds, and they are false for another record and for an entity name. A fuzz
+distance does not change that result. A name holds while its reference keeps that record in its
+place with that tag: erasing the reference (also when OOPS or `entdel` brings it back), ATTSYNC,
+-BLOCKREPLACE, opening and closing the Block Editor, Undo, Redo, a change taken back (a
+refused or failed command) and a command that puts an earlier drawing back (MOCORO's Undo, a
+grip copy's Undo, and the other restores of a saved drawing) end it (erasing another object
+does not), and a name that ended names nothing (nil), never another record. A drawing holds at
+most 65,536 such names at once; at the limit `entnext` gives no new one (nil) until names end
+and make room.
 
 Non-graphic objects (the named object dictionary and its dictionaries, layouts, table records)
 are listed as a DXF file of the drawing holds them, pointers as entity names and group 5 (105 for a DIMSTYLE) as the
