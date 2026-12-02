@@ -1,7 +1,7 @@
 //! Import Points dialog window: file picker, format/delimiter selection, data preview table,
 //! column mapping (X, Y, Z, Name, Code), and entity properties (layer, color, text height, offset, Z precision).
 
-use cadcraft_engine::cmd::importpoints::{ColumnRole, is_sdr_file, parse_sdr_line, read_file_text, split_line};
+use cadcraft_engine::cmd::importpoints::{ColumnRole, is_sdr_file, parse_sdr_line, split_line};
 use egui::{Ui, vec2};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -29,6 +29,9 @@ pub struct ImportPointsState {
     pub text: String,
     #[serde(default)]
     pub load_error: Option<String>,
+    /// Path the currently loaded `text` belongs to (`None` if not loaded / invalidated).
+    #[serde(default)]
+    pub text_path: Option<String>,
     pub delimiter_idx: usize,
     pub custom_delimiter: String,
     pub coord_nez: bool,
@@ -51,6 +54,7 @@ impl Default for ImportPointsState {
             path: String::new(),
             text: String::new(),
             load_error: None,
+            text_path: None,
             delimiter_idx: 0, // 0: Comma, 1: Tab, 2: Semicolon, 3: Space, 4: Dot, 5: Custom
             custom_delimiter: ":".to_string(),
             coord_nez: false,
@@ -164,13 +168,21 @@ fn section_file(ui: &mut Ui, state: &mut ImportPointsState, action: &mut Option<
             let text_edit_w = CONTENT_W - label_w - btn_w * 2.0 - 3.0 * 6.0; // 244.0 px
 
             left_label(ui, crate::tl!("Path:"), label_w);
-            ui.add_sized([text_edit_w, ROW_H], egui::TextEdit::singleline(&mut state.path).desired_width(text_edit_w));
+            let path_resp = ui.add_sized([text_edit_w, ROW_H], egui::TextEdit::singleline(&mut state.path).desired_width(text_edit_w));
+            if path_resp.changed() {
+                // Changing the source path invalidates text loaded for a previous file.
+                state.text.clear();
+                state.text_path = None;
+                state.load_error = None;
+            }
 
             if ui.add_sized([btn_w, ROW_H], egui::Button::new(crate::tl!("Browse..."))).clicked() {
                 *action = Some(("ui.pick_points_file", json!({})));
             }
             if ui.add_sized([btn_w, ROW_H], egui::Button::new(crate::tl!("Update"))).clicked() && !state.path.is_empty() {
                 state.load_error = None;
+                state.text.clear();
+                state.text_path = None;
                 *action = Some(("ui.load_points_file", json!({ "path": state.path })));
             }
             if let Some(error) = &state.load_error {
@@ -238,7 +250,7 @@ fn section_format(ui: &mut Ui, state: &mut ImportPointsState) {
     });
 }
 
-fn build_preview(state: &mut ImportPointsState) -> (Vec<Vec<String>>, usize) {
+fn build_preview(state: &mut ImportPointsState) -> (Vec<Vec<String>>, usize, usize) {
     let delim_str = match state.delimiter_idx {
         1 => "\t",
         2 => ";",
@@ -257,10 +269,9 @@ fn build_preview(state: &mut ImportPointsState) -> (Vec<Vec<String>>, usize) {
     let is_sdr = is_sdr_file(&state.text, &state.path);
     let lines: Vec<&str> = state.text.lines().collect();
     let mut preview_rows: Vec<Vec<String>> = Vec::new();
-    let mut max_cols = 0;
+    let mut data_cols = 0usize;
 
     if is_sdr {
-        max_cols = 5;
         for line in &lines {
             let l = line.trim();
             if l.is_empty() {
@@ -273,6 +284,9 @@ fn build_preview(state: &mut ImportPointsState) -> (Vec<Vec<String>>, usize) {
                 }
             }
         }
+        if !preview_rows.is_empty() {
+            data_cols = 5;
+        }
     } else {
         for line in lines.iter().take(15) {
             let l = line.trim();
@@ -280,23 +294,24 @@ fn build_preview(state: &mut ImportPointsState) -> (Vec<Vec<String>>, usize) {
                 continue;
             }
             let parts = split_line(l, delim_str);
-            max_cols = max_cols.max(parts.len());
+            data_cols = data_cols.max(parts.len());
             preview_rows.push(parts.into_iter().map(String::from).collect());
         }
     }
 
-    let data_cols = max_cols;
-    let display_cols = max_cols.max(5);
+    // Keep minimum displayed column count separate from actual data columns.
+    let display_cols = data_cols.max(5);
 
     while preview_rows.len() < 6 {
         preview_rows.push(vec!["—".to_string(); display_cols]);
     }
 
+    // Infer roles from actual data columns before padding; defer until data is available.
     if data_cols > 0 && state.roles.len() < data_cols {
         let old_len = state.roles.len();
         state.roles.resize(data_cols, ColumnRole::Ignore);
         if old_len == 0 {
-            if data_cols >= 5 && is_sdr {
+            if data_cols >= 5 {
                 state.roles[0] = ColumnRole::Name;
                 state.roles[1] = ColumnRole::X;
                 state.roles[2] = ColumnRole::Y;
@@ -318,7 +333,7 @@ fn build_preview(state: &mut ImportPointsState) -> (Vec<Vec<String>>, usize) {
         }
     }
 
-    (preview_rows, display_cols)
+    (preview_rows, display_cols, data_cols)
 }
 
 fn role_options(coord_nez: bool) -> [(ColumnRole, &'static str); 6] {
@@ -343,7 +358,7 @@ fn role_options(coord_nez: bool) -> [(ColumnRole, &'static str); 6] {
     }
 }
 
-fn section_preview(ui: &mut Ui, state: &mut ImportPointsState, preview_rows: &[Vec<String>], max_cols: usize) {
+fn section_preview(ui: &mut Ui, state: &mut ImportPointsState, preview_rows: &[Vec<String>], max_cols: usize, data_cols: usize) {
     section_frame(ui, |ui| {
         // Use floating scrollbars so no dead 10-12px gutters are reserved on the right/bottom when scrolling isn't active.
         ui.style_mut().spacing.scroll = egui::style::ScrollStyle::floating();
@@ -362,17 +377,24 @@ fn section_preview(ui: &mut Ui, state: &mut ImportPointsState, preview_rows: &[V
                     let mut new_roles = state.roles.clone();
 
                     for col_idx in 0..max_cols {
-                        let cur_role = new_roles.get(col_idx).copied().unwrap_or(ColumnRole::Ignore);
+                        let is_padding = col_idx >= data_cols;
+                        let cur_role = if is_padding { ColumnRole::Ignore } else { new_roles.get(col_idx).copied().unwrap_or(ColumnRole::Ignore) };
                         let cur_text = roles_list.iter().find(|(r, _)| *r == cur_role).map(|(_, label)| *label).unwrap_or(crate::tl!("None"));
 
                         let mut selected_role = cur_role;
-                        fixed_combo(ui, ("col_role", col_idx), cur_text, col_w, |ui| {
-                            for (r, label) in roles_list {
-                                ui.selectable_value(&mut selected_role, r, label);
-                            }
+                        // Padding-only columns can't take a role; disable selectors for them.
+                        ui.add_enabled_ui(!is_padding, |ui| {
+                            fixed_combo(ui, ("col_role", col_idx), cur_text, col_w, |ui| {
+                                for (r, label) in roles_list {
+                                    ui.selectable_value(&mut selected_role, r, label);
+                                }
+                            });
                         });
 
-                        if selected_role != cur_role {
+                        if !is_padding && selected_role != cur_role {
+                            if new_roles.len() < data_cols {
+                                new_roles.resize(data_cols, ColumnRole::Ignore);
+                            }
                             if selected_role != ColumnRole::Ignore
                                 && let Some(other_idx) = new_roles.iter().position(|r| *r == selected_role)
                                 && other_idx != col_idx
@@ -440,7 +462,6 @@ fn section_properties(ui: &mut Ui, app: &CadApp, state: &mut ImportPointsState, 
                 let types = [
                     ("point", crate::tl!("Point")),
                     ("circle", crate::tl!("Circle")),
-                    ("block", crate::tl!("Block")),
                     ("polyline", crate::tl!("Polyline")),
                     ("3dpolyline", crate::tl!("3D Polyline")),
                 ];
@@ -565,7 +586,7 @@ fn section_buttons(
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.add_space(pad);
 
-        let can_import = !state.path.is_empty() || !state.text.is_empty();
+        let can_import = !state.path.is_empty() && state.text_path.as_deref() == Some(state.path.as_str());
         ui.add_enabled_ui(can_import, |ui| {
             if ui.add_sized([btn_w, btn_h], egui::Button::new(crate::tl!("Import"))).clicked() {
                 *action = Some(("importpoints", build_import_params(state)));
@@ -595,18 +616,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
             section_file(ui, &mut state, &mut action);
             section_format(ui, &mut state);
 
-            if state.text.is_empty()
-                && !state.path.is_empty()
-                && state.load_error.is_none()
-                && let Some(txt) = read_file_text(&state.path)
-            {
-                state.text = txt;
-            } else if state.text.is_empty() && !state.path.is_empty() && state.load_error.is_none() {
-                state.load_error = Some(format!("Cannot read file: {}", state.path));
-            }
-
-            let (preview_rows, max_cols) = build_preview(&mut state);
-            section_preview(ui, &mut state, &preview_rows, max_cols);
+            let (preview_rows, max_cols, data_cols) = build_preview(&mut state);
+            section_preview(ui, &mut state, &preview_rows, max_cols, data_cols);
             let outer_w = section_properties(ui, app, &mut state, &t);
 
             ui.add_space(4.0);

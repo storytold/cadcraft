@@ -133,6 +133,39 @@ fn import_points_decimal_comma_and_bom() {
 }
 
 #[test]
+fn import_points_dot_delimited() {
+    let mut s = Session::new();
+    let text = "1.2.3\n4.5.6\n";
+
+    let r = s
+        .execute(
+            "importpoints",
+            &json!({
+                "text": text,
+                "delimiter": "dot",
+                "columns": ["x", "y", "z"],
+                "create_points": true,
+                "create_labels": false
+            }),
+        )
+        .unwrap();
+
+    assert_eq!(r["imported"], 2);
+    assert_eq!(r["points_created"], 2);
+
+    let doc = s.doc().unwrap();
+    let h_pt1 = Handle::parse_hex(r["handles"][0].as_str().unwrap()).unwrap();
+    let ent1 = doc.entity(h_pt1).unwrap();
+    if let EntityKind::Point(pt) = &ent1.kind {
+        assert_eq!(pt.p.x, 1.0);
+        assert_eq!(pt.p.y, 2.0);
+        assert_eq!(pt.p.z, 3.0);
+    } else {
+        panic!("expected Point entity");
+    }
+}
+
+#[test]
 fn import_points_sdr_format() {
     let mut s = Session::new();
     let sdr_text = "08TP0001        200.500         100.500         15.200          TREE\n";

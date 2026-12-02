@@ -13,7 +13,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("importpoints", "Import Points...", run_importpoints)
             .menu(&["Insert", "Import Points..."])
             .alias(&["pointsimport", "импортточек", "импорт_точек"])
-            .params("{path? | text?: string, delimiter?: \",\" | \"\\t\" | \";\" | \" \" | \"custom\", custom_delimiter?: string, skip_lines?: 0.., coord_nez?: bool, columns?: [\"x\"|\"y\"|\"z\"|\"name\"|\"code\"|\"ignore\"], point_entity_type?: \"point\"|\"circle\"|\"block\"|\"polyline\"|\"3dpolyline\", point_style?: {enabled, layer, color}, name_style?: {enabled, layer, color, offset_x, offset_y}, elev_style?: {enabled, layer, color, offset_x, offset_y}, code_style?: {enabled, layer, color, offset_x, offset_y}, text_height?: f64, z_precision?: 0..6} → {imported, points_created, labels_created, handles, message}"),
+            .params("{path? | text?: string, delimiter?: \",\" | \"\\t\" | \";\" | \" \" | \"custom\", custom_delimiter?: string, skip_lines?: 0.., coord_nez?: bool, columns?: [\"x\"|\"y\"|\"z\"|\"name\"|\"code\"|\"ignore\"], point_entity_type?: \"point\"|\"circle\"|\"polyline\"|\"3dpolyline\", point_style?: {enabled, layer, color}, name_style?: {enabled, layer, color, offset_x, offset_y}, elev_style?: {enabled, layer, color, offset_x, offset_y}, code_style?: {enabled, layer, color, offset_x, offset_y}, text_height?: f64, z_precision?: 0..6} → {imported, points_created, labels_created, handles, message}"),
     ]
 }
 
@@ -41,6 +41,8 @@ impl ColumnRole {
 }
 
 pub fn parse_delimiter(delim: &str, custom: Option<&str>) -> String {
+    // Literal tab and space are delimiters in their own right; recognize them before
+    // trimming or normalizing named delimiter codes.
     if delim == "\t" {
         return "\t".to_string();
     }
@@ -52,7 +54,7 @@ pub fn parse_delimiter(delim: &str, custom: Option<&str>) -> String {
         "semicolon" | ";" => ";".to_string(),
         "space" | " " => " ".to_string(),
         "dot" | "." => ".".to_string(),
-        "custom" => custom.unwrap_or(",").to_string(),
+        "custom" => custom.filter(|s| !s.is_empty()).unwrap_or(",").to_string(),
         "comma" | "," | "" => ",".to_string(),
         other => other.to_string(),
     }
@@ -104,8 +106,8 @@ pub fn decode_cp1251(bytes: &[u8]) -> String {
                 0x96 => '–',
                 0x97 => '—',
                 0x98 => '™',
-                0x99 => 'љ',
-                0x9A => 'њ',
+                0x99 => '™',
+                0x9A => 'љ',
                 0x9B => 'ќ',
                 0x9C => 'ќ',
                 0x9D => 'ћ',
@@ -476,27 +478,6 @@ pub fn run_importpoints(s: &mut Session, p: &Value) -> Result<Value> {
                 "circle" => {
                     let circle_kind = EntityKind::Circle(cadcraft_doc::Circle { center: pt_v3, radius: text_height * 0.5 });
                     let h = s.add_entity(circle_kind)?;
-                    s.doc_mut()?.modify_entity(h, |e| {
-                        e.common.layer = pt_layer.clone();
-                        e.common.color = point_style.color;
-                    })?;
-                    handles.push(h.hex());
-                    points_created += 1;
-                }
-                "block" => {
-                    let ins_kind = EntityKind::Insert(cadcraft_doc::Insert {
-                        block: "Point".into(),
-                        insert: pt_v3,
-                        scale: Vec3::new(1.0, 1.0, 1.0),
-                        rotation: 0.0,
-                        attribs: Vec::new(),
-                        cols: 1,
-                        rows: 1,
-                        col_spacing: 0.0,
-                        row_spacing: 0.0,
-                        clip: None,
-                    });
-                    let h = s.add_entity(ins_kind)?;
                     s.doc_mut()?.modify_entity(h, |e| {
                         e.common.layer = pt_layer.clone();
                         e.common.color = point_style.color;
