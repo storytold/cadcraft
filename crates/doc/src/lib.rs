@@ -31,8 +31,8 @@ pub use cadcraft_geom as geom;
 pub use constraint::*;
 pub use entity::*;
 pub use extents::{
-    BlockBoundsCache, MAX_BLOCK_DEPTH, entity_bounds, entity_bounds_cached, extent_bounds, extent_bounds_cached, ole_frame, ole_frame_accepts,
-    ole_frame_transform,
+    BlockBoundsCache, MAX_BLOCK_DEPTH, ViewportBounds, entity_bounds, entity_bounds_cached, extent_bounds, extent_bounds_cached, ole_frame,
+    ole_frame_accepts, ole_frame_transform, point_on_defpoints,
 };
 pub use format::Format;
 pub use gdt::*;
@@ -41,7 +41,7 @@ pub use names::{Named, NamedList, NamedMap};
 pub use plotstyle::*;
 pub use plotter::*;
 pub use raster::{Raster, Rasters};
-pub use refedit::{RefEdit, WorkItem};
+pub use refedit::{RefEdit, WorkItem, XrefSource};
 pub use store::EntityStore;
 pub use tables::*;
 pub use xclip::{ClipBoundary, MAX_CLIP_VERTICES};
@@ -112,7 +112,8 @@ pub struct Drawing {
     /// Dimension styles in table order; [`Drawing::dim_style`] looks them up by name.
     pub dim_styles: NamedList<DimStyle>,
     pub mleader_styles: Vec<MLeaderStyle>,
-    pub table_styles: Vec<TableStyle>,
+    /// Table styles in table order; looked up by name with [`NamedList::by_name`].
+    pub table_styles: NamedList<TableStyle>,
     /// Multiline styles (MLSTYLE); STANDARD is always there.
     pub mline_styles: Vec<MLineStyle>,
     /// Block definitions by name; [`Drawing::block`] looks them up.
@@ -120,6 +121,9 @@ pub struct Drawing {
     pub model: EntityStore,
     /// Model layout's page setup, or the default extents-to-fit setup for a new drawing.
     pub model_page: Option<PageSetup>,
+    /// The Model layout's own flags as the file had them (see [`Layout::flags`]); `None` for a
+    /// new drawing.
+    pub model_layout_flags: Option<i64>,
     /// Layouts in list order (`tab_order` orders the tabs); [`Drawing::layout`] looks them up by name.
     pub layouts: NamedList<Layout>,
     /// The layout a file marks active (its block is `*Paper_Space`, the others `*Paper_SpaceN`),
@@ -173,6 +177,9 @@ pub struct Drawing {
     /// turns those indices into the written table's (#3094). An empty name stands for a record
     /// without one. Empty for a drawing not read from a file.
     pub proxy_layers: Vec<String>,
+    /// The LTYPE table of that file in the same way, without ByBlock and ByLayer (proxy graphics
+    /// count the others).
+    pub proxy_linetypes: Vec<String>,
 }
 
 impl Default for Drawing {
@@ -195,7 +202,7 @@ impl Drawing {
         d.scales = metric_scales();
         d.dim_styles.push(DimStyle::iso25());
         d.mleader_styles = vec![MLeaderStyle::metric()];
-        d.table_styles = vec![TableStyle::metric()];
+        d.table_styles = vec![TableStyle::metric()].into();
         d.header.set_str("DIMSTYLE", "ISO-25");
         d
     }
@@ -213,11 +220,12 @@ impl Drawing {
             text_styles: vec![TextStyle::default()].into(),
             dim_styles: vec![DimStyle::default()].into(),
             mleader_styles: vec![MLeaderStyle::default()],
-            table_styles: vec![TableStyle::default()],
+            table_styles: vec![TableStyle::default()].into(),
             mline_styles: vec![MLineStyle::default()],
             blocks: NamedMap::default(),
             model: EntityStore::new(),
             model_page: None,
+            model_layout_flags: None,
             layouts: vec![Layout::new("Layout1", 1), Layout::new("Layout2", 2)].into(),
             active_layout: None,
             views: Vec::new(),
@@ -239,6 +247,7 @@ impl Drawing {
             portable_fonts: false,
             rasters: Rasters::default(),
             proxy_layers: Vec::new(),
+            proxy_linetypes: Vec::new(),
         }
     }
 
