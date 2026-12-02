@@ -1,3 +1,6 @@
+#[path = "../support/temp_dir.rs"]
+mod temp_dir;
+
 mod angle_prompts;
 mod angle_settings;
 mod annotate_options;
@@ -12,6 +15,7 @@ mod attdef_command;
 mod attdisp_attsync;
 mod attedit_prompts;
 mod attrib_modes;
+mod attrib_names;
 mod attrib_props;
 mod attribute_tag_matching;
 mod attribute_tools;
@@ -208,10 +212,12 @@ mod undo_layout_tab;
 mod viewport_clip;
 mod viewport_frozen_block_parts;
 mod viewport_frozen_selection;
+mod viewport_ucs_copy;
 mod vplayer_prompts;
 mod vports;
 mod wipeout_grips;
 mod xclip;
+mod xdata_api;
 mod xdata_follows_entity;
 mod zoom_keywords;
 mod zoom_viewport;

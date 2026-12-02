@@ -179,6 +179,7 @@ fn explode_dimension(d: &cadcraft_doc::Drawing, e: &Entity, dm: &cadcraft_doc::D
                 line_spacing: 1.0,
                 line_spacing_exact: false,
                 columns: None,
+                background: None,
             }),
         });
     }
@@ -266,7 +267,7 @@ pub(crate) fn explode_with(
         // pieces are copies of the block's objects and keep theirs.
         let own_pieces = !matches!(e.kind, EntityKind::Insert(_));
         let d = s.doc_mut()?;
-        d.remove_entity(*h);
+        let Some(removed) = d.remove_entity(*h) else { continue };
         for mut p in parts {
             if own_pieces {
                 p.common.xdata.clear();
@@ -276,6 +277,9 @@ pub(crate) fn explode_with(
             if let Some(st) = d.space_mut(&space) {
                 st.push(p);
             }
+        }
+        if !own_pieces && let Some(names) = s.record_names() {
+            names.erased(&removed);
         }
     }
     s.set_selection(Vec::new());
