@@ -7,7 +7,8 @@ use cadcraft_doc::{
     Arc, AssocSnap, Attrib, AttribModes, AttribProps, Block, Circle, Common, DashElement, DimAssoc, DimKind, DimStyle, Dimension, Drawing, Ellipse,
     Entity, EntityKind, Face3d, Gradient, Group, HAlign, HVal, Handle, Hatch, HatchLoop, Helix, HelixConstrain, Insert, Layer, Layout, Leader, Line,
     Linetype, Lineweight, LwPolyline, MAX_FRAME_CHARS, MLeaderStyle, MText, MultilineAttrib, NamedView, PageSetup, Point, Polyline3d, RawTag,
-    RayLine, Solid, Table, TableCell, Text, TextStyle, Tolerance, Transparency, Ucs, Unknown, VAlign, Viewport, VportConfig, VportTile, Wipeout,
+    RayLine, Solid, Table, TableCell, Text, TextStyle, Tolerance, Transparency, Ucs, Unknown, VAlign, Viewport, ViewportUcs, VportConfig, VportTile,
+    Wipeout,
 };
 use cadcraft_geom::{PolyVertex, Spline, Vec2, Vec3};
 use craft_dxf::{Tag, record_slices, section_slices};
@@ -24,8 +25,8 @@ mod tables;
 mod text;
 
 use document::{
-    HandlePolicy, apply_sortents, count_skipped, dropped_paper_views, outside_sections, parse_entities, place_blocks, place_entities, read_blocks,
-    read_objects, setup_layouts,
+    HandlePolicy, append, apply_sortents, count_skipped, dropped_paper_views, out_of_memory, outside_sections, parse_entities, place_blocks,
+    place_entities, read_blocks, read_objects, setup_layouts,
 };
 #[cfg(test)]
 use entities::acad_table;
@@ -34,6 +35,15 @@ use objects::Objects;
 use tables::{header, tables};
 
 pub(crate) mod mtext_dxf;
+
+/// A block record's properties (see [`Rx::block_props`]).
+#[derive(Clone, Copy, Default)]
+struct BlockProps {
+    units: u8,
+    explodable: bool,
+    scale_uniformly: bool,
+    annotative: bool,
+}
 
 /// Handle maps and references gathered while reading.
 #[derive(Default)]
@@ -44,8 +54,9 @@ struct Rx {
     brs: HashMap<String, String>,
     /// LTYPE record handle (upper case) → linetype name (DIMLTYPE, DIMLTEX1, DIMLTEX2).
     ltypes: HashMap<String, String>,
-    /// Upper-case block name → (insertion units, explodable) from its BLOCK_RECORD.
-    block_props: HashMap<String, (u8, bool)>,
+    /// Upper-case block name → its BLOCK_RECORD's properties: units (70), explodable (280),
+    /// scale uniformly (281) and annotative (`AcadAnnotative` xdata).
+    block_props: HashMap<String, BlockProps>,
     /// Upper-case names of anonymous `*T` blocks drawn by ACAD_TABLE entities.
     table_blocks: std::collections::HashSet<String>,
     /// Upper-case block names used by INSERTs.
@@ -65,8 +76,10 @@ struct Rx {
     /// Layer, linetype and text style names in the order of the file's tables, which proxy
     /// graphics refer to by index (the drawing's own tables are ordered differently).
     proxy_tables: cadcraft_doc::ProxyTables,
-    /// UCS record handle (upper case) → UCS name (a layout's named UCS, group 345).
+    /// UCS record handle (upper case) → UCS name (VIEWPORT groups 345 and 346).
     ucss: HashMap<String, String>,
+    /// Upper-case UCS name → UCS name, for a viewport that names its UCS in CADCraft's xdata.
+    ucs_names: HashMap<String, String>,
     /// Owner handle, paper flag and enclosing block (upper case) of each generated sheet viewport
     /// (PAPERVIEW) the reader dropped.
     paper_views_dropped: Vec<(Option<String>, bool, Option<String>)>,
@@ -78,6 +91,10 @@ struct Rx {
     linetypes_cut: usize,
     /// IMAGE entity handle, as read (a repeated one reassigned) → its IMAGEDEF handle (upper case).
     image_defs: HashMap<Handle, String>,
+    /// Tests: refuse room for more than this many entities in one list, to grow it or to move it
+    /// into the drawing, as an allocator out of memory refuses, so the error paths run without
+    /// exhausting memory. `None` when reading.
+    entities_refused_past: Option<usize>,
 }
 
 /// Order `items` as the file's table lists them (`order`, names in any case), after the `pinned`
@@ -160,7 +177,7 @@ fn draw_kept_dimensions_from_their_blocks(d: &mut Drawing) {
 
 /// Read a DXF file into a drawing.
 pub fn read(bytes: &[u8]) -> Result<Drawing> {
-    read_budgeted(bytes, 4_000_000, hatch::MAX_READ_CURVE_POINTS)
+    read_budgeted(bytes, 4_000_000, hatch::MAX_READ_CURVE_POINTS, None)
 }
 
 /// A block definition read from BLOCKS: name, base point, description, entities (owner, paper
@@ -168,12 +185,13 @@ pub fn read(bytes: &[u8]) -> Result<Drawing> {
 type BlockDef = (String, Vec3, String, Vec<(Option<String>, bool, Entity)>, i64);
 
 /// A layout read from OBJECTS: name, tab order, paper block handle and page setup.
-/// A LAYOUT object: name, tab order, block record, page setup and its limits (groups 10/11).
-type LayoutDef = (String, u32, String, PageSetup, Option<(Vec2, Vec2)>);
+/// A LAYOUT object: name, tab order, block record, page setup, its limits (groups 10/11) and
+/// its own flags (group 70 after the AcDbLayout marker).
+type LayoutDef = (String, u32, String, PageSetup, Option<(Vec2, Vec2)>, Option<i64>);
 
 /// Import DXF sections while sharing one materialized-table-cell budget and one hatch curve-point
-/// budget across blocks and entity sections.
-fn read_budgeted(bytes: &[u8], mut table_cells_left: usize, curve_points: usize) -> Result<Drawing> {
+/// budget across blocks and entity sections. `entities_refused_past` is for tests (see `Rx`).
+fn read_budgeted(bytes: &[u8], mut table_cells_left: usize, curve_points: usize, entities_refused_past: Option<usize>) -> Result<Drawing> {
     let tags = craft_dxf::parse(bytes).map_err(|e| IoError::Format(e.to_string()))?;
     let secs = section_slices(&tags);
     if secs.is_empty() {
@@ -183,7 +201,8 @@ fn read_budgeted(bytes: &[u8], mut table_cells_left: usize, curve_points: usize)
     d.layouts.clear();
     // A file without $INSUNITS declares no units (#1209); only new drawings take the template's.
     d.header.set_i64("INSUNITS", 0);
-    let mut rx = Rx { pstyles: plot_style_names(&secs), curves: hatch::CurvePoints { left: curve_points, cut: 0 }, ..Rx::default() };
+    let mut rx =
+        Rx { pstyles: plot_style_names(&secs), curves: hatch::CurvePoints { left: curve_points, cut: 0 }, entities_refused_past, ..Rx::default() };
     let mut blocks: Vec<BlockDef> = Vec::new();
     let mut layout_objs: Vec<LayoutDef> = Vec::new();
     let mut entities = Vec::new();
@@ -193,12 +212,12 @@ fn read_budgeted(bytes: &[u8], mut table_cells_left: usize, curve_points: usize)
     // Model/paper-space handles retain priority if an in-memory drawing or damaged DXF also
     // assigns one to a block entity. This preserves top-level references while letting block
     // handles be repaired before their deferred fixups are recorded.
-    let reserved_entity_handles: HashSet<Handle> = secs
-        .iter()
-        .filter(|s| s.name == "ENTITIES")
-        .flat_map(|s| record_slices(s.tags))
-        .filter_map(|(_, tags)| tags.iter().find(|t| t.code == 5).and_then(Tag::str_ref).and_then(Handle::parse_hex))
-        .collect();
+    let mut reserved_entity_handles: HashSet<Handle> = HashSet::new();
+    let entity_records = secs.iter().filter(|s| s.name == "ENTITIES").flat_map(|s| record_slices(s.tags));
+    for h in entity_records.filter_map(|(_, tags)| tags.iter().find(|t| t.code == 5).and_then(Tag::str_ref).and_then(Handle::parse_hex)) {
+        reserved_entity_handles.try_reserve(1).map_err(|_| out_of_memory(reserved_entity_handles.len().saturating_add(1), "entity handles"))?;
+        reserved_entity_handles.insert(h);
+    }
     let mut objs = Objects::default();
     // Every handle another program's file already uses is taken before anything gets a new one:
     // its $HANDSEED can be lower than its handles, and entities made while reading (the faces of
@@ -242,20 +261,23 @@ fn read_budgeted(bytes: &[u8], mut table_cells_left: usize, curve_points: usize)
         match s.name {
             "HEADER" => header(s.tags, &mut d),
             "TABLES" => tables(s.tags, &mut d, &mut rx),
-            "BLOCKS" => {
-                blocks.extend(read_blocks(s.tags, &mut d, &mut rx, &mut table_cells_left, &mut skipped, &mut seen_handles, &reserved_entity_handles)?)
-            }
+            "BLOCKS" => append(
+                &mut blocks,
+                read_blocks(s.tags, &mut d, &mut rx, &mut table_cells_left, &mut skipped, &mut seen_handles, &reserved_entity_handles)?,
+                "block definitions",
+            )?,
             // A damaged file may split its entities over several ENTITIES sections (#865).
             "ENTITIES" => {
                 let mut n = 0;
-                entities.extend(parse_entities(
+                let list = parse_entities(
                     &record_slices(s.tags),
                     &mut d,
                     &mut rx,
                     &mut n,
                     &mut table_cells_left,
                     &mut HandlePolicy { seen: &mut seen_handles, reserved: &reserved_entity_handles, source_wins: true },
-                )?);
+                )?;
+                append(&mut entities, list, "entities")?;
                 count_skipped(&mut skipped, "ENTITIES", n);
             }
             "OBJECTS" => read_objects(s.tags, &mut objs, &mut layout_objs),
@@ -269,6 +291,7 @@ fn read_budgeted(bytes: &[u8], mut table_cells_left: usize, curve_points: usize)
     // removing or adding layers doesn't move them (#3094).
     d.proxy_layers.clone_from(&rx.proxy_tables.layers);
     keep_file_order(&mut d.linetypes, |l| &l.name, &rx.proxy_tables.linetypes, &["ByBlock", "ByLayer"]);
+    d.proxy_linetypes.clone_from(&rx.proxy_tables.linetypes);
     // A proxy text takes the first style on its font, so the styles keep the file's order too.
     let styles: Vec<String> = rx.proxy_tables.styles.iter().map(|(n, _)| n.clone()).collect();
     keep_file_order(&mut d.text_styles, |s| &s.name, &styles, &[]);
@@ -276,14 +299,17 @@ fn read_budgeted(bytes: &[u8], mut table_cells_left: usize, curve_points: usize)
     // are numbered above it and rebuilt on save, so following $HANDSEED would drift every save.
     let own_seed = objs.xrecord_text(crate::dxf_ext::HANDSEED_KEY).and_then(|t| Handle::parse_hex(t.trim()));
     let (paper_block_for, first_layout) = setup_layouts(&mut d, &mut layout_objs, &rx);
-    place_blocks(&mut d, blocks, &mut rx, &paper_block_for, &first_layout);
-    place_entities(&mut d, entities, &rx, &paper_block_for, &first_layout);
+    place_blocks(&mut d, blocks, &mut rx, &paper_block_for, &first_layout)?;
+    place_entities(&mut d, entities, &rx, &paper_block_for, &first_layout)?;
     draw_kept_dimensions_from_their_blocks(&mut d);
     number_unknown_viewport_ids(&mut d, &dropped_paper_views(&rx, &paper_block_for, &first_layout));
     apply_sortents(&mut d, &objs.sortents, &rx.brs, &paper_block_for, &first_layout);
     objs.apply(&mut d, &rx);
     crate::dxf_image::resolve(&secs, &mut d, &rx.image_defs);
     crate::dxf_mline::resolve(&secs, &mut d);
+    // Annotation scale contexts, after CADCraft's own record (they are newer when AutoCAD edited
+    // the file since).
+    crate::dxf_anno::resolve(&secs, &mut d);
     // Keep handles unique against the header's seed.
     let seed = d.header.str("HANDSEED", "");
     if let Some(h) = own_seed.or_else(|| Handle::parse_hex(&seed)) {
@@ -399,7 +425,7 @@ mod table_budget_tests {
         let dxf = format!(
             "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nTEST\n10\n0\n20\n0\n{table}0\nENDBLK\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n{table}0\nENDSEC\n0\nSECTION\n2\nENTITIES\n{table}0\nENDSEC\n0\nEOF\n"
         );
-        let d = read_budgeted(dxf.as_bytes(), 2, hatch::MAX_READ_CURVE_POINTS).unwrap();
+        let d = read_budgeted(dxf.as_bytes(), 2, hatch::MAX_READ_CURVE_POINTS, None).unwrap();
         let block = d.block("TEST").unwrap();
         let count = |e: &Entity| match &e.kind {
             EntityKind::Table(t) => t.cells.iter().map(Vec::len).sum::<usize>(),
@@ -443,10 +469,10 @@ mod hatch_budget_tests {
     #[test]
     fn hatch_curves_stop_at_the_read_budget_and_say_so() {
         let dxf = format!("0\nSECTION\n2\nENTITIES\n{}{}0\nENDSEC\n0\nEOF\n", spline_hatch(10), spline_hatch(10));
-        let full = read_budgeted(dxf.as_bytes(), 4_000_000, hatch::MAX_READ_CURVE_POINTS).unwrap();
+        let full = read_budgeted(dxf.as_bytes(), 4_000_000, hatch::MAX_READ_CURVE_POINTS, None).unwrap();
         assert!(full.read_notes.is_empty(), "{:?}", full.read_notes);
         assert!(hatch_points(&full) > 20_000, "{}", hatch_points(&full));
-        let d = read_budgeted(dxf.as_bytes(), 4_000_000, 1000).unwrap();
+        let d = read_budgeted(dxf.as_bytes(), 4_000_000, 1000, None).unwrap();
         // The budget is checked before each edge: the last one sampled may pass it by its own
         // points (at most about 4,000); every edge after it is its four control points.
         assert!(hatch_points(&d) <= 1000 + 4001 + 20 * 4, "{}", hatch_points(&d));
@@ -488,5 +514,100 @@ mod entity_list_tests {
         assert_eq!(entity_list(0, 8)?.capacity(), 0);
         assert!(matches!(entity_list(usize::MAX / 2, usize::MAX), Err(IoError::Format(m)) if m.contains("out of memory")));
         Ok(())
+    }
+
+    /// Past the reservation cap a list grows as entities come, but no further than its records
+    /// can fill: a last doubling would leave up to half of it spare, memory a drawing near the
+    /// limit doesn't have.
+    #[test]
+    fn a_long_entity_list_ends_within_its_record_count() -> Result<()> {
+        let n = document::MAX_RESERVED_ENTITIES + 100;
+        let line = vec![Tag::s(8, "0"), Tag::f(11, 1.0)];
+        let recs: Vec<(String, &[Tag])> = (0..n).map(|_| ("LINE".to_string(), line.as_slice())).collect();
+        let mut d = Drawing::new_imperial();
+        let (mut rx, mut skipped, mut cells) = (Rx::default(), 0, 100);
+        let (mut seen, reserved) = (HashSet::new(), HashSet::new());
+        let mut hp = HandlePolicy { seen: &mut seen, reserved: &reserved, source_wins: true };
+        let out = parse_entities(&recs, &mut d, &mut rx, &mut skipped, &mut cells, &mut hp)?;
+        assert_eq!(out.len(), n);
+        assert!(out.capacity() <= recs.len(), "room for {} entities from {} records", out.capacity(), recs.len());
+        Ok(())
+    }
+
+    /// A full list doubles below its record count, stops at the count, and doubles again past it
+    /// (a mesh's faces); room for many at once is room for all of them. A reservation that can't
+    /// be had, or one past the test ceiling, is an error rather than an abort.
+    #[test]
+    fn entity_room_doubles_up_to_the_record_count() -> Result<()> {
+        use document::{entity_list, entity_room};
+        let (common, kind) = entity("LINE", &[Tag::s(8, "0")]).expect("a line");
+        let full = |n: usize| -> Result<Vec<(Option<String>, bool, Entity)>> {
+            let mut v = entity_list(n, n)?;
+            v.extend((1..=n as u64).map(|h| (None, false, Entity { handle: Handle(h), common: common.clone(), kind: kind.clone() })));
+            Ok(v)
+        };
+        let room = |n: usize, records: usize, more: usize| -> Result<usize> {
+            let mut v = full(n)?;
+            entity_room(&mut v, records, more, None)?;
+            Ok(v.capacity())
+        };
+        assert!(room(4, 100, 1)? >= 8, "below the count a full list doubles");
+        assert_eq!(room(64, 100, 1)?, 100, "and stops at the count");
+        assert!(room(100, 100, 1)? >= 200, "past the count it doubles again");
+        assert!(room(4, 100, 300)? >= 304, "room for a mesh's faces comes at once");
+        let mut v = full(4)?;
+        entity_room(&mut v, 100, 4, None)?;
+        let (cap, free) = (v.capacity(), v.capacity() - v.len());
+        entity_room(&mut v, 100, free, None)?;
+        assert_eq!(v.capacity(), cap, "room already there asks for nothing more");
+        let mut v = full(1)?;
+        assert!(matches!(entity_room(&mut v, usize::MAX, usize::MAX / 2, None), Err(IoError::Format(m)) if m.contains("out of memory")));
+        let mut v = full(4)?;
+        assert!(matches!(entity_room(&mut v, 100, 1, Some(7)), Err(IoError::Format(m)) if m.contains("out of memory")));
+        entity_room(&mut v, 100, 1, Some(8))?;
+        Ok(())
+    }
+
+    /// A polygon mesh's faces join the list together, so room for all of them is asked for at
+    /// once: faces past a refused reservation are an error, not grown into by a push.
+    #[test]
+    fn a_mesh_asks_room_for_all_its_faces() -> Result<()> {
+        let rec = |kind: &str, tags: Vec<Tag>| (kind.to_string(), tags);
+        let mut recs = vec![rec("POLYLINE", vec![Tag::s(8, "0"), Tag::i(66, 1), Tag::i(70, 16), Tag::i(71, 3), Tag::i(72, 3)])];
+        for i in 0..9 {
+            recs.push(rec(
+                "VERTEX",
+                vec![Tag::s(8, "0"), Tag::i(70, 64), Tag::f(10, f64::from(i % 3)), Tag::f(20, f64::from(i / 3)), Tag::f(30, 0.0)],
+            ));
+        }
+        recs.push(rec("SEQEND", vec![Tag::s(8, "0")]));
+        let recs: Vec<(String, &[Tag])> = recs.iter().map(|(kind, tags)| (kind.clone(), tags.as_slice())).collect();
+        let parse = |refused_past| {
+            let mut d = Drawing::new_imperial();
+            let (mut rx, mut skipped, mut cells) = (Rx { entities_refused_past: refused_past, ..Rx::default() }, 0, 100);
+            let (mut seen, reserved) = (HashSet::new(), HashSet::new());
+            let mut hp = HandlePolicy { seen: &mut seen, reserved: &reserved, source_wins: true };
+            parse_entities(&recs, &mut d, &mut rx, &mut skipped, &mut cells, &mut hp)
+        };
+        assert_eq!(parse(None)?.len(), 4, "a 3 by 3 mesh has 4 faces");
+        assert_eq!(parse(Some(4))?.len(), 4);
+        assert!(matches!(parse(Some(3)), Err(IoError::Format(m)) if m.contains("out of memory")));
+        Ok(())
+    }
+
+    /// Each list checks the drawing has room for it before it moves in: ENTITIES, and model
+    /// space, paper space and other blocks alike. A refused check stops the read with an error.
+    #[test]
+    fn each_list_checks_its_room_before_it_moves_into_the_drawing() {
+        let lines = "0\nLINE\n8\n0\n11\n1\n".repeat(3);
+        let block = |name: &str| format!("0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\n{name}\n10\n0\n20\n0\n{lines}0\nENDBLK\n0\nENDSEC\n0\nEOF\n");
+        let files = [format!("0\nSECTION\n2\nENTITIES\n{lines}0\nENDSEC\n0\nEOF\n"), block("*Model_Space"), block("*Paper_Space"), block("B")];
+        for dxf in &files {
+            let open = |refused_past| read_budgeted(dxf.as_bytes(), 4_000_000, hatch::MAX_READ_CURVE_POINTS, refused_past);
+            let d = open(Some(3)).unwrap();
+            let in_layouts: usize = d.layouts.iter().map(|l| l.entities.len()).sum();
+            assert_eq!(d.model.len() + in_layouts + d.block("B").map_or(0, |b| b.entities.len()), 3, "{dxf}");
+            assert!(matches!(open(Some(2)), Err(IoError::Format(m)) if m.contains("out of memory")), "{dxf}");
+        }
     }
 }

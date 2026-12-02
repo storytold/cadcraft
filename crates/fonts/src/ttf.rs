@@ -89,12 +89,17 @@ impl Face {
         self.font().is_some_and(|f| f.charmap().map(c).is_some())
     }
     /// The family name, as the font gives it (the typographic family, else the family when that
-    /// is missing or blank).
+    /// is missing or blank). A record that reads as blank (empty, or in an encoding that is not
+    /// decoded, such as a Mac name in Shift-JIS) is passed over for the next one with the same id.
     pub fn family_name(&self) -> Option<String> {
         let f = self.font()?;
         [skrifa::string::StringId::TYPOGRAPHIC_FAMILY_NAME, skrifa::string::StringId::FAMILY_NAME].into_iter().find_map(|id| {
-            let s = f.localized_strings(id).next()?.to_string();
-            Some(s.chars().filter(|c| !c.is_control()).take(80).collect::<String>()).filter(|s| !s.trim().is_empty())
+            // At most MAX_NAME_RECORDS records per id, each read up to MAX_NAME_CHARS characters,
+            // as in `names`.
+            f.localized_strings(id).take(MAX_NAME_RECORDS).find_map(|s| {
+                let s = s.chars().take(MAX_NAME_CHARS).filter(|c| !c.is_control()).take(80).collect::<String>();
+                (!s.trim().is_empty()).then_some(s)
+            })
         })
     }
     /// How tall the glyph of `c` is, from its lowest to its highest point, in ems: `None` when the
@@ -1550,17 +1555,84 @@ mod family_tests {
         assert!(available(crate::BUILTIN_FONT));
     }
 
+    /// A `name` table record: platform, encoding, language, name id, the string's bytes as stored.
+    type Record = (u16, u16, u16, u16, Vec<u8>);
+
+    /// A font file holding only a `name` table with `records`, which is all reading names parses.
+    fn font_with_names(records: &[Record]) -> Vec<u8> {
+        let count = u16::try_from(records.len()).unwrap();
+        let mut name: Vec<u8> = [0, count, 6 + 12 * count].into_iter().flat_map(u16::to_be_bytes).collect();
+        let mut strings = Vec::new();
+        for (platform, encoding, language, id, text) in records {
+            let (len, offset) = (u16::try_from(text.len()).unwrap(), u16::try_from(strings.len()).unwrap());
+            name.extend([*platform, *encoding, *language, *id, len, offset].into_iter().flat_map(u16::to_be_bytes));
+            strings.extend_from_slice(text);
+        }
+        name.extend(strings);
+        // TrueType table directory with one table record; the table follows at byte 28.
+        let mut font = 0x0001_0000u32.to_be_bytes().to_vec();
+        font.extend([1u16, 16, 0, 0].into_iter().flat_map(u16::to_be_bytes));
+        font.extend(b"name");
+        font.extend([0, 28, u32::try_from(name.len()).unwrap()].into_iter().flat_map(u32::to_be_bytes));
+        font.extend(name);
+        font
+    }
+
+    fn utf16(s: &str) -> Vec<u8> {
+        s.encode_utf16().flat_map(u16::to_be_bytes).collect()
+    }
+
     /// Reading a user font's names for a list keeps none of its bytes and uses none of the load
-    /// budget. (Font folders themselves are process-wide: `tests/ttf_font_folders.rs`.)
+    /// budget. The font file is written here, so the check does not depend on which fonts are
+    /// installed. (Font folders themselves are process-wide: `tests/ttf_font_folders.rs`.)
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn reading_a_user_fonts_names_keeps_no_font_bytes() {
-        let Some(src) = scan().into_values().find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("ttf"))) else { return };
+        /// A folder of this test's own, made here so nothing else put it there first, and removed
+        /// with the font in it when the test ends, also when it fails.
+        struct TestDir(std::path::PathBuf);
+        impl Drop for TestDir {
+            /// Removes the folder and all it holds.
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let mut attempt = 0u32;
+        let dir = loop {
+            let dir = std::env::temp_dir().join(format!("cadcraft-face-names-{}-{attempt}", std::process::id()));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => break TestDir(dir),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => attempt += 1,
+                Err(e) => panic!("{}: {e}", dir.display()),
+            }
+        };
+        let path = dir.0.join("face.ttf");
+        std::fs::write(&path, font_with_names(&[(3, 1, 0x409, 1, utf16("Face Family"))])).unwrap();
         let mut db = Db::default();
         db.user.insert("face".into());
-        db.paths.insert("face".into(), Source::File(src));
-        assert!(db.face_names("face").is_some_and(|n| n.family.is_some()));
+        db.paths.insert("face".into(), Source::File(path));
+        let family = db.face_names("face").and_then(|n| n.family.clone());
+        assert_eq!(family.as_deref(), Some("Face Family"), "the names are read from the file");
         assert!(db.files.is_empty() && db.loaded_bytes == 0);
+    }
+
+    /// A family name is read past name records that read as blank: an empty Unicode-platform
+    /// record before the Mac and Windows names (the shape of some installed fonts), or a Mac name
+    /// in Shift-JIS, which is not decoded.
+    #[test]
+    fn a_family_name_is_read_past_blank_name_records() {
+        let family = |records: &[Record]| faces(&Arc::new(font_with_names(records))).first().and_then(Face::family_name);
+        let empty = (0, 0, 0, 1, Vec::new());
+        let mac = (1, 0, 0, 1, b"Face Family".to_vec());
+        let windows = (3, 1, 0x409, 1, utf16("Face Family"));
+        assert_eq!(family(&[empty.clone(), mac, windows.clone()]).as_deref(), Some("Face Family"));
+        // Fullwidth "MS" in Shift-JIS: Mac platform 1, Japanese encoding 1, language 11.
+        let sjis = |id| (1, 1, 11, id, vec![0x82, 0x6C, 0x82, 0x72]);
+        assert_eq!(family(&[sjis(1), windows]).as_deref(), Some("Face Family"));
+        // The typographic family still comes first when its first record reads as blank.
+        let typographic = [empty.clone(), sjis(16), (3, 1, 0x409, 1, utf16("Face")), (3, 1, 0x409, 16, utf16("Face Family"))];
+        assert_eq!(family(&typographic).as_deref(), Some("Face Family"));
+        assert_eq!(family(&[empty, (1, 0, 0, 1, b"  ".to_vec()), sjis(1)]), None, "no name that can be read");
     }
 
     /// One unreadable user font file with the family does not stop the search: the next file
