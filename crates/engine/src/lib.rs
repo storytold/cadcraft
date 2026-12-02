@@ -25,6 +25,7 @@ mod finite;
 pub mod grip_dims;
 pub mod grips;
 mod guard;
+pub mod image_lock;
 pub mod keyboard;
 pub mod lisp;
 pub mod mtext_edit;
@@ -64,6 +65,7 @@ pub use prompt::{Accept, AttribAsk, AttribEntry, DisplayOnly, Drag, EditorKind, 
 mod doc_state;
 mod error;
 mod last_used;
+mod pickview;
 mod running;
 mod session;
 mod settings;
@@ -72,6 +74,7 @@ mod view;
 pub use doc_state::{DocState, Snapshot};
 pub use error::{EngineError, Result};
 pub use last_used::{LastUsed, LeaderOrder, LeaderType, MLeaderOptions};
+pub use pickview::PickView;
 pub use running::{PendingWindow, Running};
 pub use settings::Settings;
 pub use view::{ModelTile, ModelTiles, View};
@@ -307,6 +310,15 @@ impl Session {
     /// pick or a selection in [`Session::space`] leaves out. Empty with no drawing open.
     pub fn viewport_frozen(&self) -> &[String] {
         self.state().map(DocState::viewport_frozen).unwrap_or_default()
+    }
+    /// The view picks, selections and image edges are made through: the active MSPACE viewport's
+    /// frozen layers and annotation scale ([`DocState::viewport_frozen`],
+    /// [`DocState::anno_view`]). The drawing's own scale with no drawing open.
+    pub fn pick_view(&self) -> PickView<'_> {
+        match self.state() {
+            Ok(st) => st.pick_view(),
+            Err(_) => PickView::drawing(),
+        }
     }
     /// The tab being displayed: Model or a layout, regardless of MSPACE.
     pub fn layout_space(&self) -> Space {

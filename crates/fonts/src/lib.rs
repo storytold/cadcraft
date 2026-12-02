@@ -617,7 +617,7 @@ fn bottom_depth(font: &TextFont, height: f64) -> f64 {
 }
 
 /// The vertical middle of shaped text's ink (its strokes and outlines), above the baseline;
-/// `None` when it draws nothing. A Middle (M) text is centred there: `AutoCAD` centres it on the
+/// `None` when it draws nothing. A Middle text is centred there: `AutoCAD` centres it on the
 /// string's own extents, descenders included, not at half the height (#2229).
 fn ink_middle(sh: &Shaped) -> Option<f64> {
     let ys = sh.strokes.iter().flatten().chain(sh.glyphs.iter().flatten().flatten()).map(|q| q.y).filter(|y| y.is_finite());
@@ -690,6 +690,19 @@ pub fn fit_params(font: &TextFont, s: &str, p: &TextParams) -> TextParams {
 /// Place a single-line TEXT in world coordinates with any font. Returns the shaped text and its
 /// bounding box.
 pub fn place(font: &TextFont, s: &str, p: &TextParams) -> (Shaped, Bounds2) {
+    let (sh, bb, _) = place_with_box(font, s, p);
+    (sh, bb)
+}
+
+/// [`place`], with the rectangle the text occupies in its own orientation: its advance width by
+/// its height and drawn descent, extended to contain the shaped ink (the box the app also hits
+/// text in), placed by the same insertion point, justification, mirroring and rotation the glyphs
+/// take. [`place`]'s bounds are axis-aligned; a caller that composes a container transform around
+/// the text needs the rectangle, so it can place the text first and reduce once instead of
+/// reducing twice. An Aligned or Fit value spans its two points here, because its width (and, for
+/// Aligned, its height) is measured after the stretch — the same numbers the glyphs are shaped
+/// with.
+pub fn place_with_box(font: &TextFont, s: &str, p: &TextParams) -> (Shaped, Bounds2, [Vec2; 4]) {
     let fitted = fit_params(font, s, p);
     let p = &fitted;
     let height = if p.height > 0.0 && p.height.is_finite() { p.height } else { 1.0 };
@@ -697,6 +710,10 @@ pub fn place(font: &TextFont, s: &str, p: &TextParams) -> (Shaped, Bounds2) {
     let insert = p.insert;
     let mut sh = shape_line_dir(font, s, height, p.width_factor, p.oblique, TEXT_BASE_RTL);
     let width = sh.width;
+    // Font metrics reserve descent for every line, including "A". The selectable rectangle only
+    // needs that part when the shaped text actually draws below its baseline; adding empty font
+    // descent to a capital-only value would create targets ordinary text does not have.
+    let ink = Bounds2::from_points(sh.strokes.iter().flatten().chain(sh.glyphs.iter().flatten().flatten()).copied());
     // Every justification but baseline-left (and aligned/fit, which span both points) is placed by
     // its alignment point (DXF group 11); the insertion point (group 10) is then a computed point.
     let origin = match (p.h, p.v) {
@@ -712,7 +729,27 @@ pub fn place(font: &TextFont, s: &str, p: &TextParams) -> (Shaped, Bounds2) {
     sh.map(xf);
     let depth = bottom_depth(font, height);
     let bb = Bounds2::from_points([Vec2::new(0.0, -depth), Vec2::new(width, -depth), Vec2::new(width, height), Vec2::new(0.0, height)].map(xf));
-    (sh, bb)
+    let bottom = if ink.min.y < 0.0 { -depth } else { 0.0 };
+    // Oblique strokes, accents, decorations and font bearings can escape the advance/height
+    // rectangle on any side. Union in text coordinates before applying placement once, keeping
+    // the nominal filled box (including spaces) and place()'s legacy metric bounds unchanged.
+    let nominal = Bounds2::new(Vec2::new(0.0, bottom), Vec2::new(width, height));
+    // Glyph scaling and font metrics can round the same boundary differently by one ulp (for
+    // example, g's drawn descent). Preserve that boundary exactly; only actual ink overhangs
+    // extend it. This compares local magnitudes, never the drawing's insertion coordinates.
+    let snap = |value: f64, edge: f64| {
+        if (value - edge).abs() <= value.abs().max(edge.abs()) * (4.0 * f64::EPSILON) { edge } else { value }
+    };
+    let ink = if ink.is_empty() {
+        ink
+    } else {
+        Bounds2 {
+            min: Vec2::new(snap(ink.min.x, nominal.min.x), snap(ink.min.y, nominal.min.y)),
+            max: Vec2::new(snap(ink.max.x, nominal.max.x), snap(ink.max.y, nominal.max.y)),
+        }
+    };
+    let boxed = nominal.union(&ink).corners().map(xf);
+    (sh, bb, boxed)
 }
 
 /// Place a single-line TEXT in world coordinates with the stroke font. Returns strokes and the
@@ -867,6 +904,71 @@ mod tests {
         let (_, bb) = place_text("ABC", Vec2::ZERO, Some(Vec2::new(10.0, 0.0)), 1.0, 0.0, 1.0, 0.0, Align::Fit, VAlign::Baseline);
         assert!((bb.width() - 10.0).abs() < 1e-6);
         assert!((bb.max.y - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn oriented_rectangles_keep_descent_through_turns_mirrors_and_fitting() {
+        for h in [Align::Left, Align::Fit, Align::Aligned] {
+            for (backwards, upside_down) in [(false, false), (true, false), (false, true)] {
+                for value in ["g", "A"] {
+                    let p = TextParams {
+                        h,
+                        align_pt: Some(Vec2::new(5.0, 6.0)),
+                        rotation: 0.7,
+                        backwards,
+                        upside_down,
+                        ..TextParams::new(Vec2::new(3.0, 4.0), 1.0)
+                    };
+                    let (sh, bb, corners) = place_with_box(&TextFont::Stroke, value, &p);
+                    let (original, original_bounds) = place(&TextFont::Stroke, value, &p);
+                    assert_eq!(bb, original_bounds, "the existing bounds stay identical");
+                    assert_eq!(sh.strokes, original.strokes, "the existing glyph placement stays identical");
+                    let boxed = Bounds2::from_points(corners);
+                    if value == "g" {
+                        assert_eq!(boxed, bb, "the rectangle includes the renderer's descent when the glyph draws there");
+                    } else {
+                        assert!(bb.contains_box(&boxed) && boxed.height() < bb.height(), "a capital-only line must not gain an empty descent target");
+                    }
+                    for q in sh.strokes.iter().flatten() {
+                        let on_edge = (0..4).any(|i| cadcraft_geom::Line::new(corners[i], corners[(i + 1) % 4]).dist(*q) < 1e-9);
+                        assert!(on_edge || cadcraft_geom::point_in_polygon(&corners, *q), "{value:?}/{h:?}: {q:?} outside {corners:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn oriented_selection_contains_bearings_accents_and_decorations() {
+        for h in [Align::Left, Align::Right, Align::Center, Align::Fit, Align::Aligned] {
+            for rotation in [0.0, 0.7] {
+                for (backwards, upside_down) in [(false, false), (true, false), (false, true), (true, true)] {
+                    for oblique in [-std::f64::consts::FRAC_PI_4, std::f64::consts::FRAC_PI_4] {
+                        for value in ["E", "%%oE", "É", "g", " A "] {
+                            let p = TextParams {
+                                h,
+                                v: VAlign::Top,
+                                align_pt: Some(Vec2::new(7.0, 6.0)),
+                                rotation,
+                                oblique,
+                                backwards,
+                                upside_down,
+                                ..TextParams::new(Vec2::new(3.0, 4.0), 1.0)
+                            };
+                            let (sh, _, corners) = place_with_box(&TextFont::Stroke, value, &p);
+                            for q in sh.strokes.iter().flatten().chain(sh.glyphs.iter().flatten().flatten()) {
+                                let edge = (0..4).any(|i| cadcraft_geom::Line::new(corners[i], corners[(i + 1) % 4]).dist(*q) < 1e-9);
+                                assert!(edge || cadcraft_geom::point_in_polygon(&corners, *q), "{value:?}/{p:?}: {q:?} outside {corners:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let p = TextParams { oblique: std::f64::consts::FRAC_PI_4, ..TextParams::new(Vec2::new(1.0, 1.0), 1.0) };
+        let (_, legacy, corners) = place_with_box(&TextFont::Stroke, "E", &p);
+        assert!(legacy.max.near(Vec2::new(5.0 / 3.0, 2.0), 1e-9), "legacy placement bounds retain advance and nominal height");
+        assert!(Bounds2::from_points(corners).max.near(Vec2::new(8.0 / 3.0, 2.0), 1e-9), "selection also contains the drawn oblique stroke");
     }
 }
 
@@ -1044,7 +1146,7 @@ mod justify_tests {
         ys.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), y| (lo.min(y), hi.max(y)))
     }
 
-    /// A Middle (M) text is centred on its own ink, descenders included, as `AutoCAD` centres it,
+    /// A Middle text is centred on its own ink, descenders included, as `AutoCAD` centres it,
     /// not at half the height: lowercase and descenders move the baseline (#2229).
     #[test]
     fn a_middle_text_is_centred_on_its_ink() {

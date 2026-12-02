@@ -120,9 +120,19 @@ impl BlockEdit {
             match unchanged {
                 Some(o) => out.push((**o).clone()),
                 None => {
-                    let mut e = (**e).clone();
-                    e.kind.transform(&back);
-                    out.push(e);
+                    let mut saved = (**e).clone();
+                    saved.kind.transform(&back);
+                    // Compare in editor coordinates, before the inverse translation loses low
+                    // bits. Appearance edits keep the original placement field for field. Use
+                    // the last saved editor object too: another BSAVE must not accumulate drift.
+                    if let Some(original) = self.original.get(e.handle).filter(|o| crate::image_lock::is_locked(o))
+                        && let Some(shown) = self.saved.model.get(e.handle)
+                        && let (EntityKind::Image(was), EntityKind::Image(now)) = (&shown.kind, &e.kind)
+                        && crate::image_lock::same_placement_exactly(was, now)
+                    {
+                        crate::image_lock::restore_placement(original, &mut saved);
+                    }
+                    out.push(saved);
                 }
             }
         }
@@ -156,6 +166,16 @@ impl BlockEdit {
         d.vports = host.vports.clone();
         d.hidden_objects = host.hidden_objects.clone();
         let entities = self.block_objects(editor);
+        // Saving a block definition keeps the entities it cloned, so the editor's lock state (a
+        // deliberate lock or unlock there) is what the definition gets. This reports a writer that
+        // rebuilt an object and dropped the metadata instead (the lock is the object's own data,
+        // not a separate definition record).
+        if let Some(h) = crate::image_lock::lost_lock(&editor.model, &entities) {
+            return Err(EngineError::Other(format!(
+                "Image {} would lose its locked position saving block \"{name}\"; the edit was not saved.",
+                h.hex()
+            )));
+        }
         // The edited block's properties (the editor's definition, else the drawing's): the objects
         // are placed for its base point, also when saved under another name (BSAVEAS).
         let template = editor.block(&self.name).or_else(|| host.block(&self.name));

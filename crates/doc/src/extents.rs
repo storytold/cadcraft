@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use cadcraft_geom::{Arc, Bounds2, EPS, Polyline, Vec2, bulge_to_arc};
 
-use crate::{Drawing, Entity, EntityKind, LwPolyline, Prim, TagKey};
+use crate::{AnnoView, Drawing, Entity, EntityKind, LwPolyline, Prim, TagKey};
 
 /// Nested block references deeper than this are ignored (cyclic or hostile files).
 pub const MAX_BLOCK_DEPTH: usize = 16;
@@ -490,8 +490,15 @@ fn constant_box(a: &crate::Attrib, upright: bool) -> Bounds2 {
 }
 
 /// A text that draws no glyph (empty, or only blanks and non-breaking spaces) takes no room.
+/// Whether `s` draws any glyph: it has a character that is neither whitespace nor the
+/// non-breaking-space escape `\~` (AutoCAD's own notion of blank text). A value that draws
+/// nothing has no box, so it is no selection target and no part of a reference's displayed area.
+pub fn draws_glyphs(s: &str) -> bool {
+    !s.replace("\\~", " ").chars().all(char::is_whitespace)
+}
+
 fn blank(s: &str) -> bool {
-    s.replace("\\~", " ").chars().all(char::is_whitespace)
+    !draws_glyphs(s)
 }
 
 /// Approximate box of an MTEXT, from its attachment point, width and line count.
@@ -526,6 +533,34 @@ fn mtext_box(t: &crate::MText) -> Bounds2 {
 /// The box of what `e` draws (block contents on layers turned off left out).
 pub fn entity_bounds(d: &Drawing, e: &Entity, depth: usize) -> Bounds2 {
     bounds_of(d, e, depth, false, &[], &mut HashMap::new(), &mut HashMap::new())
+}
+
+/// The box of what `e` draws in the view `anno` stands for ([`AnnoView`]): [`entity_bounds`] for
+/// the drawing's own annotation scale, but with a top-level annotative object measured where that
+/// view draws it — a layout viewport of another scale shows it at yet another size, so its box is
+/// not the drawing's. Empty when the view hides the object (an unsupported scale with
+/// `ANNOALLVISIBLE` 0).
+pub fn entity_bounds_in(d: &Drawing, e: &Entity, depth: usize, anno: AnnoView) -> Bounds2 {
+    let (mut blocks, mut in_drawing) = (HashMap::new(), HashMap::new());
+    if depth == 0 {
+        match d.anno_draw_in(e, anno) {
+            crate::AnnoDraw::Plain => {}
+            crate::AnnoDraw::Hidden => return Bounds2::EMPTY,
+            crate::AnnoDraw::Scaled(f) => return bounds_in(d, &crate::anno_scaled(e, f), 0, &mut blocks, &mut in_drawing, false, &[]),
+        }
+    }
+    bounds_in(d, e, depth, &mut blocks, &mut in_drawing, false, &[])
+}
+
+/// [`entity_bounds_in`] with the lock's work cap: an annotative object whose scaled copy would
+/// pass [`crate::MAX_ANNO_WORK`] has no measured box, so a bounded selection query refuses it
+/// instead of cloning a hostile payload. [`entity_bounds`] and [`entity_bounds_in`] have no such
+/// cap and keep their answers; only a lock-aware caller uses this.
+pub fn entity_bounds_bounded(d: &Drawing, e: &Entity, depth: usize, anno: AnnoView) -> Bounds2 {
+    if depth == 0 && crate::is_annotative(e) && crate::anno_work(e) > crate::MAX_ANNO_WORK {
+        return Bounds2::EMPTY;
+    }
+    entity_bounds_in(d, e, depth, anno)
 }
 
 /// The box `e` takes in the drawing's extents: as [`entity_bounds`], but block contents on a layer

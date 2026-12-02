@@ -30,6 +30,7 @@ pub(crate) fn entity(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     }
     // The entity's named plot style and transparency (set by `entity_parts`), for everything it
     // draws (block contents set their own).
+    b.list.may_use_fonts |= !matches!(e.kind, EntityKind::Line(_));
     let (saved, saved_transparency) = (b.named, b.transparency);
     b.named = b.styles.and_then(|s| s.named_index(ctx, &e.common));
     entity_parts(b, ctx, e);
@@ -99,6 +100,7 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
         Some(over) => over,
         None => lt,
     };
+    b.list.may_use_fonts |= b.opts.linetypes && lt.is_some();
     let tol = b.opts.tolerance / ctx.xf.scale_factor().max(1e-12);
     let lw = if b.opts.lineweights { lw } else { 0.0 };
     // Stroke a run with the entity's linetype, laid out as `how` says.
@@ -228,7 +230,7 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             }
         }
         EntityKind::Wipeout(w) => draw_wipeout(b, ctx, w, rgb, lw),
-        EntityKind::Image(i) => draw_image(b, ctx, i, rgb, lw),
+        EntityKind::Image(i) => draw_image(b, ctx, i, rgb, lw, e.common.image_position_locked()),
         EntityKind::Table(t) => table(b, ctx, t, rgb, lw),
         EntityKind::Tolerance(t) => tolerance::draw(b, ctx, e, t, lw, tol),
         EntityKind::Leader(l) => {
@@ -333,20 +335,43 @@ fn draw_unknown(b: &mut Builder, ctx: &Ctx, e: &Entity, u: &cadcraft_doc::Unknow
     }
 }
 
-fn draw_image(b: &mut Builder, ctx: &Ctx, i: &cadcraft_doc::Image, rgb: Ink, lw: f32) {
+fn draw_image(b: &mut Builder, ctx: &Ctx, i: &cadcraft_doc::Image, rgb: Ink, lw: f32, locked: bool) {
+    // Selection supplies the visible image edges itself. Neither the pixel rectangle nor a
+    // frame/missing-pixel diagonal may reintroduce a clipped-away image-only parent hit.
+    // `image_frames` asks for the drawn frame alone: an unlocked picture keeps those lines as
+    // targets, while a locked one is skipped when the hit build asks for that.
+    let frames = b.opts.images || b.opts.image_frames;
+    if !frames || (locked && b.opts.skip_locked_images) {
+        return;
+    }
     let o = i.insert.xy();
     let u = i.u.xy() * i.size.x;
     let v = i.v.xy() * i.size.y;
     // Display flag 1: show the image. Without pixels (file not found, not loaded yet, hidden)
-    // the rectangle is crossed out.
+    // the rectangle is crossed out. The pixels decide that even when this build asks only for the
+    // frame: a loaded picture's diagonals are never stroked, so they must not become hit targets
+    // through the frame-only build.
     let raster = if i.display & 1 != 0 { ctx.d.rasters.get(&i.path) } else { None };
-    if let Some(r) = raster {
+    if b.opts.images
+        && let Some(r) = raster
+    {
         b.image(ctx, rgb, i, r);
     }
-    b.polyline(ctx, rgb, lw, &[o, o + u, o + u + v, o + v, o]);
-    if raster.is_none() {
-        b.polyline(ctx, rgb, lw, &[o, o + u + v]);
-        b.polyline(ctx, rgb, lw, &[o + u, o + v]);
+    // The frame per IMAGEFRAME, as WIPEOUTFRAME and XCLIPFRAME: 0 = none, 1 = shown and plotted,
+    // 2 = shown but not plotted. The pixels, placement and clip boundary are the same in every
+    // mode; a frame without pixels is crossed out in the modes that show it.
+    let frame = frames
+        && match ctx.d.header.i64("IMAGEFRAME", 1) {
+            0 => false,
+            2 => !b.plotting,
+            _ => true,
+        };
+    if frame {
+        b.polyline(ctx, rgb, lw, &[o, o + u, o + u + v, o + v, o]);
+        if raster.is_none() {
+            b.polyline(ctx, rgb, lw, &[o, o + u + v]);
+            b.polyline(ctx, rgb, lw, &[o + u, o + v]);
+        }
     }
 }
 

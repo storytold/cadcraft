@@ -45,6 +45,8 @@ mod hatch_elliptic_edge_dedup;
 mod hatch_loop_flags;
 mod hatch_pattern_def;
 mod helix_roundtrip;
+mod image_position_lock;
+mod imageframe;
 mod large_radial_dimension;
 mod layer_states_acad;
 mod layout_flags;

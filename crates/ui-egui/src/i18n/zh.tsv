@@ -337,6 +337,8 @@
 	HorizontalDistance	水平距离
 	How to apply:	应用方式:
 	ID Point	点坐标
+	Image Frame	图像边框
+	Image Position Lock	图像位置锁定
 	Import	导入
 	In	放大
 	In-window Menu Bar	窗口内菜单栏

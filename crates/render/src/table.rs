@@ -131,7 +131,126 @@ struct Anchor {
 
 /// Lay out table `t` of drawing `d`, every part of a broken table.
 pub fn table_geometry(d: &Drawing, t: &Table) -> TableGeom {
+    geometry_parts(d, t, t.parts())
+}
+
+/// The same layout for a bounded content query. Charge before constructing the parts, copying a
+/// part, or laying out any grid. The conservative preflight covers all intermediate grid buffers,
+/// coverage/owner visits (including the existing merge-work cap), style scans/folds/clones and
+/// emitted geometry. A refusal returns no partial table. The renderer keeps its original budgets.
+pub(crate) fn bounded_geometry(
+    d: &Drawing,
+    t: &Table,
+    payload: usize,
+    table_style_paid: &mut bool,
+    mut charge: impl FnMut(usize) -> bool,
+) -> Option<TableGeom> {
+    let rows = t.row_heights.len().min(10_000);
+    let cols = t.col_widths.len().min(10_000);
+    // parts() scans manual heights and, for a broken table, every column width. Each part adds at
+    // most two repeated top rows and one bottom row; at least one data row advances each part.
+    let max_parts = if t.breaks.as_ref().is_some_and(|b| b.enabled) { rows.clamp(1, cadcraft_doc::MAX_TABLE_PARTS) } else { 1 };
+    let break_items = t.breaks.as_ref().map_or(0, |b| b.heights.len().saturating_add(b.offsets.len().saturating_mul(2)));
+    let part_work = rows
+        .saturating_add(max_parts.saturating_mul(3))
+        .saturating_mul(64)
+        .saturating_add(max_parts.saturating_mul(128))
+        .saturating_add(t.col_widths.len().saturating_add(break_items).saturating_mul(16));
+    if !charge(part_work) {
+        return None;
+    }
     let parts = t.parts();
+    let table_style_cost = |st: &TableStyle| st.name.len().saturating_add(t.style.len()).saturating_add(1).saturating_mul(2);
+    let mut style: Option<&TableStyle> = None;
+    let mut style_scan_done = false;
+    for p in &parts {
+        let cells = p.rows.len().min(10_000).saturating_mul(cols);
+        // Two grid passes for coverage/owners, every border/fill/label buffer and their capacity
+        // growth fit inside this per-cell allowance. Row/column buffers count even on empty grids.
+        // part_table() copies the original payload and its column vector before layout starts.
+        let copies = if parts.len() > 1 { 4 } else { 2 };
+        if !charge(
+            cells
+                .saturating_mul(1024)
+                .saturating_add(p.rows.len().saturating_add(cols).saturating_add(1).saturating_mul(128))
+                .saturating_add(payload.saturating_mul(copies))
+                .saturating_add(t.col_widths.len().saturating_mul(16)),
+        ) {
+            return None;
+        }
+        // table_style_of() searches by name, then clones the whole matching style. The scan's first
+        // lookup pays every table-style name, covering the lazy name index the by-name lookup
+        // builds at most once per table change; later lookups pay their own names. The style and
+        // its cell styles are cloned per part, so their payloads stay with each part.
+        let whole_table = if style_scan_done {
+            false
+        } else {
+            let whole = super::blocks::StyleCharges::whole(table_style_paid);
+            for st in &d.table_styles {
+                if !charge(table_style_cost(st)) {
+                    return None;
+                }
+                if style.is_none() && st.name.eq_ignore_ascii_case(&t.style) {
+                    style = Some(st);
+                    if !whole {
+                        break;
+                    }
+                }
+            }
+            style_scan_done = true;
+            whole
+        };
+        if !whole_table {
+            // Each later part's layout resolves the style again by name; pay that lookup's own
+            // names.
+            for st in &d.table_styles {
+                if !charge(table_style_cost(st)) {
+                    return None;
+                }
+                if st.name.eq_ignore_ascii_case(&t.style) {
+                    break;
+                }
+            }
+        }
+        let mut style_bytes = 512usize;
+        if let Some(st) = style {
+            style_bytes =
+                style_bytes.saturating_add(st.name.len()).saturating_add(st.cell_styles.len().saturating_mul(std::mem::size_of::<CellStyle>()));
+            if !charge(style_bytes) {
+                return None;
+            }
+            for cs in &st.cell_styles {
+                let bytes = cs.name.len().saturating_add(cs.text_style.len());
+                if !charge(bytes) {
+                    return None;
+                }
+                style_bytes = style_bytes.saturating_add(bytes);
+            }
+        }
+        // Each possible style-index miss can scan the style twice and clone one cell style.
+        // Counting all slots also covers covered/empty cells without reproducing the merge layout.
+        if !charge(style_bytes.saturating_mul(cells.saturating_mul(2).saturating_add(1))) {
+            return None;
+        }
+        for r in &p.rows {
+            // Trimming, case folding and copying a row style can repeat for every column.
+            let row_bytes = t.row_styles.get(*r).map_or(16, |name| name.len().saturating_add(16));
+            if !charge(row_bytes.saturating_mul(cols.saturating_add(1)).saturating_mul(4)) {
+                return None;
+            }
+            for c in 0..cols {
+                let bytes = t.cells.get(*r).and_then(|row| row.get(c)).map_or(0, |cell| cell.style.len());
+                if !charge(bytes.saturating_mul(4)) {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(geometry_parts(d, t, parts))
+}
+
+/// Shared layout after the caller has prepared the table's actual displayed parts.
+fn geometry_parts(d: &Drawing, t: &Table, parts: Vec<cadcraft_doc::TablePart>) -> TableGeom {
     if parts.len() <= 1 {
         return layout(d, t);
     }
@@ -160,6 +279,30 @@ pub fn table_geometry(d: &Drawing, t: &Table) -> TableGeom {
         g.texts.extend(pg.texts);
     }
     g
+}
+
+/// Charge the drawing-owned text-style search and copy before a bounded cell-label placement.
+/// The table names the style, but its font and big-font payloads belong to the drawing. The scan's
+/// first lookup in the table pays every name, covering the lazy name index the by-name lookup
+/// builds at most once per table change; later lookups pay their own names. `table_paid` is the scan's flag, not one call's.
+pub(crate) fn charge_text_style(d: &Drawing, name: &str, table_paid: &mut bool, mut charge: impl FnMut(usize) -> bool) -> bool {
+    let whole_table = super::blocks::StyleCharges::whole(table_paid);
+    let mut found = None;
+    for ts in &d.text_styles {
+        if !charge(ts.name.len().saturating_add(name.len()).saturating_add(1).saturating_mul(2)) {
+            return false;
+        }
+        if found.is_none() && ts.name.eq_ignore_ascii_case(name) {
+            found = Some(ts);
+            if !whole_table {
+                break;
+            }
+        }
+    }
+    match found {
+        Some(ts) => charge(ts.name.len().saturating_add(ts.font.len()).saturating_add(ts.big_font.len()).saturating_add(128)),
+        None => charge(128),
+    }
 }
 
 /// One part of a broken table as a table of its own: its rows (with their cell styles) at
@@ -446,6 +589,8 @@ pub(crate) fn draw(b: &mut Builder, ctx: &Ctx, t: &Table, rgb: Ink, lw: f32) {
 
 #[cfg(test)]
 mod budget_tests {
+    #![allow(clippy::expect_used)]
+
     use super::*;
     use cadcraft_doc::TableCell;
 
@@ -477,6 +622,149 @@ mod budget_tests {
         rows.push(101);
         let part = part_table(&t, &rows, Vec2::ZERO);
         assert_eq!(part.cells[0][0].merged, Some((99, 1)));
+    }
+
+    #[test]
+    fn bounded_layout_keeps_cell_overrides_markup_and_repeated_parts() {
+        let mut d = Drawing::default();
+        d.table_styles.push(TableStyle {
+            name: "SAMPLE_CUSTOM".into(),
+            cell_styles: vec![CellStyle {
+                name: "SAMPLE_RIGHT".into(),
+                align: 9,
+                margin_h: 0.2,
+                text_style: "Standard".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let t = Table {
+            insert: Vec2::new(3.0, 10.0).to3(0.0),
+            col_widths: vec![2.0],
+            row_heights: vec![1.0; 5],
+            cells: (0..5)
+                .map(|r| {
+                    vec![TableCell {
+                        text: format!("{{\\H2x;ROW{r}}}\\PSECOND"),
+                        style: "SAMPLE_RIGHT".into(),
+                        text_height: Some(0.3),
+                        ..Default::default()
+                    }]
+                })
+                .collect(),
+            title: true,
+            header: false,
+            breaks: Some(cadcraft_doc::TableBreak { enabled: true, height: 3.0, ..Default::default() }),
+            style: "SAMPLE_CUSTOM".into(),
+            ..Default::default()
+        };
+        let mut spent = 0usize;
+        let bounded = bounded_geometry(&d, &t, 2048, &mut false, |n| {
+            spent = spent.saturating_add(n);
+            spent <= super::super::blocks::MAX_ATTRIBUTE_WORK
+        })
+        .expect("a small broken table fits the query budget");
+        assert_eq!(bounded, table_geometry(&d, &t), "the query uses the exact renderer layout");
+        assert_eq!(bounded.texts.iter().filter(|tx| tx.row == 0).count(), 2, "the title repeats on the second part");
+        assert!(bounded.texts.iter().all(|tx| tx.attach == 9 && (tx.height - 0.3).abs() < 1e-9));
+        assert!(spent > 2048 && spent < super::super::blocks::MAX_ATTRIBUTE_WORK);
+        assert!(bounded.texts.iter().all(|tx| !layout_table_text(&d, tx).bounds.is_empty()), "markup uses the shared MTEXT placement");
+    }
+
+    #[test]
+    fn bounded_layout_refuses_grid_and_drawing_style_payloads() {
+        let t = Table { row_heights: vec![1.0; 40], col_widths: vec![1.0; 40], ..Default::default() };
+        let mut spent = 0usize;
+        let mut charges = 0usize;
+        assert!(
+            bounded_geometry(&Drawing::default(), &t, 128, &mut false, |n| {
+                charges += 1;
+                spent = spent.saturating_add(n);
+                spent <= super::super::blocks::MAX_ATTRIBUTE_WORK
+            })
+            .is_none()
+        );
+        assert_eq!(charges, 2, "the grid is refused before layout or a cell/style scan");
+        assert!(spent > super::super::blocks::MAX_ATTRIBUTE_WORK);
+
+        let mut d = Drawing::default();
+        d.table_styles.push(TableStyle {
+            name: "SAMPLE_HEAVY_B".into(),
+            cell_styles: vec![CellStyle { text_style: "X".repeat(super::super::blocks::MAX_ATTRIBUTE_WORK + 1), ..Default::default() }],
+            ..Default::default()
+        });
+        let small = Table { row_heights: vec![1.0], col_widths: vec![1.0], style: "SAMPLE_HEAVY_B".into(), ..Default::default() };
+        let mut spent = 0usize;
+        assert!(
+            bounded_geometry(&d, &small, 128, &mut false, |n| {
+                spent = spent.saturating_add(n);
+                spent <= super::super::blocks::MAX_ATTRIBUTE_WORK
+            })
+            .is_none()
+        );
+        d.text_styles.push(cadcraft_doc::TextStyle {
+            name: "SAMPLE_FONT_A".into(),
+            big_font: "X".repeat(super::super::blocks::MAX_ATTRIBUTE_WORK + 1),
+            ..Default::default()
+        });
+        let mut spent = 0usize;
+        assert!(!charge_text_style(&d, "SAMPLE_FONT_A", &mut false, |n| {
+            spent = spent.saturating_add(n);
+            spent <= super::super::blocks::MAX_ATTRIBUTE_WORK
+        }));
+    }
+    /// One scan pays the text-style table whole once. The first cell's lookup pays every name;
+    /// a later cell's lookup pays only its own names.
+    #[test]
+    fn one_scan_pays_one_text_style_table_charge() {
+        let mut d = Drawing::default();
+        for i in 0..200 {
+            d.text_styles.push(cadcraft_doc::TextStyle { name: format!("S{i:03}"), font: "x".repeat(32), ..Default::default() });
+        }
+        let first = d.text_styles.first().map(|t| t.name.clone()).unwrap_or_default();
+        let second = d.text_styles.get(1).map(|t| t.name.clone()).unwrap_or_default();
+        let mut paid = false;
+        let mut first_calls = 0usize;
+        assert!(charge_text_style(&d, &first, &mut paid, |_| {
+            first_calls += 1;
+            true
+        }));
+        assert_eq!(first_calls, d.text_styles.len() + 1, "the first lookup pays every name and the payload");
+        let mut second_calls = 0usize;
+        assert!(charge_text_style(&d, &second, &mut paid, |_| {
+            second_calls += 1;
+            true
+        }));
+        assert_eq!(second_calls, 2 + 1, "the second lookup pays its own names and the payload, not the whole table");
+    }
+
+    /// The first entry matches, so a charge that stopped at the match would let the cell layout
+    /// reach its by-name lookup. The whole table is charged instead, so a tiny allowance refuses
+    /// before any lookup in a large table can build the lazy name index.
+    #[test]
+    fn a_tiny_allowance_refuses_the_whole_style_table_before_the_layout() {
+        let mut d = Drawing::default();
+        for i in 0..200 {
+            d.text_styles.push(cadcraft_doc::TextStyle { name: format!("S{i:03}"), font: "x".repeat(32), ..Default::default() });
+        }
+        let name = d.text_styles.first().map(|t| t.name.clone()).unwrap_or_default();
+        let mut calls = 0usize;
+        let mut spent = 0usize;
+        assert!(
+            !charge_text_style(&d, &name, &mut false, |n| {
+                calls += 1;
+                spent = spent.saturating_add(n);
+                spent <= 512
+            }),
+            "the matching first entry's own payload fits, but the whole table does not"
+        );
+        assert!(calls > 1, "the charge went past the matching first entry: {calls}");
+        let mut calls = 0usize;
+        assert!(charge_text_style(&d, &name, &mut false, |_| {
+            calls += 1;
+            true
+        }));
+        assert_eq!(calls, d.text_styles.len() + 1, "every name and the found payload are charged");
     }
 
     #[test]

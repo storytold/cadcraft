@@ -63,6 +63,9 @@ fn stretch(s: &mut Session, cmd: &str, p: &Value) -> Result<Value> {
             edits.push((o, k));
         }
     }
+    // A grip stretch that would translate a locked image refuses the whole edit, before any
+    // object changes (the image grips are hidden in the UI, and the command path checks too).
+    crate::image_lock::refuse_entities(s, edits.iter().map(|(h, _)| *h), false)?;
     let d = s.doc_mut()?;
     for (o, k) in &mut edits {
         // A dimension's text moved by its grip: with DIMTMOVE 0 the dimension line follows.
@@ -295,6 +298,7 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
 /// added as copies and the originals stay. Returns the edited (or new) objects.
 pub(super) fn stretch_grips(s: &mut Session, hot: &[(Handle, usize)], others: &[Handle], delta: Vec2, copy: bool) -> Result<Vec<Handle>> {
     let edits = stretched(s, hot, others, delta);
+    crate::image_lock::refuse_entities(s, edits.iter().map(|(h, _)| *h), copy)?;
     let d = s.doc_mut()?;
     let mut out = Vec::new();
     for (h, k) in edits {

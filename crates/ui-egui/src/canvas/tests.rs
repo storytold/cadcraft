@@ -573,6 +573,178 @@ fn a_fence_point_taken_back_with_undo_updates_the_highlight_at_once() {
     painted_text(&mut app, &ctx, below);
     assert!(app.canvas.hover_part.list.as_ref().is_none_or(|l| l.prims.is_empty()), "nothing is crossed");
 }
+
+/// A pointer resting on a picture's edge must not keep that edge after the drawing changes: a
+/// command, control or MCP edit bumps the drawing's revision without moving the pointer, so the
+/// cached edge and the context menu's lock action must be recomputed.
+#[test]
+fn a_resting_pointer_drops_an_image_edge_after_the_drawing_changes() {
+    use cadcraft_doc::{Block, Common, Entity, EntityKind, Handle, Image, Insert, Space};
+    use cadcraft_geom::Vec3;
+    use std::sync::Arc;
+
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    let mut b = Block::new("TWO");
+    for (h, x) in [(0x900, 0.0), (0x901, 20.0)] {
+        let mut common = Common::default();
+        common.set_image_position_locked(true);
+        b.entities.push(Entity {
+            handle: Handle(h),
+            common,
+            kind: EntityKind::Image(Image {
+                insert: Vec3::new(x, 0.0, 0.0),
+                u: Vec3::new(1.0, 0.0, 0.0),
+                v: Vec3::new(0.0, 1.0, 0.0),
+                size: Vec2::new(10.0, 5.0),
+                ..Default::default()
+            }),
+        });
+    }
+    let d = app.session.doc_mut().unwrap();
+    d.blocks.insert("TWO".into(), Arc::new(b));
+    d.handseed = 0x902;
+    let top = d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "TWO".into(), ..Default::default() })).unwrap();
+    app.session.set_selection(vec![top]);
+    let ctx = egui::Context::default();
+    let at = Some(Pos2::new(50.0, 50.0));
+    let w = Vec2::new(5.0, 0.0);
+    fn frame(app: &mut CadApp, ctx: &egui::Context, at: Option<Pos2>, w: Vec2) {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| update_hover(app, ui, true, at, Some(w), 10.0));
+        output.textures_delta.clear();
+    }
+    frame(&mut app, &ctx, at, w);
+    assert_eq!(app.canvas.image_target.as_ref().map(|t| t.leaf), Some(Handle(0x900)), "the pointer starts on the first edge");
+    app.session.execute("move", &serde_json::json!({"handles": [top.hex()], "delta": [100, 0]})).unwrap();
+    assert!(app.session.image_control_at_with(w, 0.5).is_none(), "no edge is at the resting point after the move");
+    frame(&mut app, &ctx, at, w);
+    assert_eq!(app.canvas.image_target.as_ref().map(|t| t.leaf), None, "the obsolete edge target survives a changed drawing");
+    app.canvas.menu_image_target = app.session.image_control_at_with(w, 0.5);
+    let entries = crate::context_menu::object_entries(&app);
+    assert!(
+        !entries.iter().any(|e| matches!(e, crate::menus::Entry::Item { label, .. } if label == "Unlock Position")),
+        "the stale hover still supplies the lock action for a reference whose picture moved away"
+    );
+}
+
+/// A canvas with a 200×200 rect, centre (0,0) and scale 10 on a reference whose block holds two
+/// locked pictures, the first at x=0 and the second at x=20: a resting pointer at screen (150,0)
+/// maps to world (5,0), on the first picture's bottom edge.
+fn hover_app() -> CadApp {
+    use cadcraft_doc::{Block, Common, Entity, EntityKind, Handle, Image, Insert, Space};
+    use cadcraft_geom::Vec3;
+    use std::sync::Arc;
+
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    let mut b = Block::new("TWO");
+    for (h, x) in [(0x900, 0.0), (0x901, 20.0)] {
+        let mut common = Common::default();
+        common.set_image_position_locked(true);
+        b.entities.push(Entity {
+            handle: Handle(h),
+            common,
+            kind: EntityKind::Image(Image {
+                insert: Vec3::new(x, 0.0, 0.0),
+                u: Vec3::new(1.0, 0.0, 0.0),
+                v: Vec3::new(0.0, 1.0, 0.0),
+                size: Vec2::new(10.0, 5.0),
+                ..Default::default()
+            }),
+        });
+    }
+    let d = app.session.doc_mut().unwrap();
+    d.blocks.insert("TWO".into(), Arc::new(b));
+    d.handseed = 0x902;
+    let top = d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "TWO".into(), ..Default::default() })).unwrap();
+    app.session.set_selection(vec![top]);
+    app.session.state_mut().unwrap().set_view_quiet(cadcraft_engine::View { center: Vec2::ZERO, height: 20.0, twist: 0.0 });
+    app.canvas.xf = Some(Xf { rect: Rect::from_min_size(Pos2::ZERO, vec2(200.0, 200.0)), center: Vec2::ZERO, scale: 10.0, twist: 0.0 });
+    app
+}
+
+/// The canvas's own aperture at its pick box, as `update_hover` and a right-click use it.
+fn aperture(app: &CadApp) -> f64 {
+    let xf = app.canvas.xf.unwrap();
+    app.session.settings.pickbox.max(1.0) * 1.5 / xf.scale
+}
+
+fn hover_frame(app: &mut CadApp, ctx: &egui::Context, at: Pos2) {
+    let xf = app.canvas.xf.unwrap();
+    let w = xf.to_world(at);
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| update_hover(app, ui, true, Some(at), Some(w), xf.scale));
+    output.textures_delta.clear();
+}
+
+/// Whether the object menu, opened at the resting point, offers a lock action. The edge the menu
+/// opens on is what a real right-click captures.
+fn menu_offers_lock(app: &mut CadApp, at: Pos2) -> bool {
+    let xf = app.canvas.xf.expect("the canvas has a transform");
+    capture_menu_image_target(app, true, Some(xf.to_world(at)), xf.scale);
+    crate::context_menu::object_entries(app).iter().any(|e| matches!(e, crate::menus::Entry::Item { label, .. } if label == "Unlock Position"))
+}
+
+#[test]
+fn a_resting_pointer_drops_an_image_edge_after_dview() {
+    let mut app = hover_app();
+    let ctx = egui::Context::default();
+    let at = Pos2::new(150.0, 100.0);
+    hover_frame(&mut app, &ctx, at);
+    assert_eq!(app.canvas.image_target.as_ref().map(|t| t.leaf), Some(Handle(0x900)), "the pointer starts on the first edge");
+    app.run("dview", serde_json::json!({"twist": 90})).unwrap();
+    app.canvas.xf.as_mut().unwrap().twist = app.session.state().unwrap().view().twist;
+    let world = app.canvas.xf.unwrap().to_world(at);
+    assert!(app.session.image_control_at_with(world, aperture(&app)).is_none(), "no edge is at the resting point after the twist");
+    hover_frame(&mut app, &ctx, at);
+    assert!(app.canvas.image_target.is_none(), "the obsolete edge target survives a twisted view");
+    assert!(!menu_offers_lock(&mut app, at), "the menu offers the lock action at an empty point");
+}
+
+#[test]
+fn a_resting_pointer_drops_an_image_edge_after_a_resize() {
+    let mut app = hover_app();
+    let ctx = egui::Context::default();
+    let at = Pos2::new(150.0, 100.0);
+    hover_frame(&mut app, &ctx, at);
+    assert_eq!(app.canvas.image_target.as_ref().map(|t| t.leaf), Some(Handle(0x900)), "the pointer starts on the first edge");
+    app.canvas.xf.as_mut().unwrap().rect = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0));
+    let world = app.canvas.xf.unwrap().to_world(at);
+    assert!(app.session.image_control_at_with(world, aperture(&app)).is_none(), "no edge is at the resting point after the resize");
+    hover_frame(&mut app, &ctx, at);
+    assert!(app.canvas.image_target.is_none(), "the obsolete edge target survives a resize");
+    assert!(!menu_offers_lock(&mut app, at), "the menu offers the lock action at an empty point");
+}
+
+#[test]
+fn a_resting_pointer_drops_an_image_edge_after_a_pickbox_change() {
+    let mut app = hover_app();
+    let ctx = egui::Context::default();
+    // 0.2 world units above the first picture's bottom edge: inside the 0.45 aperture of the
+    // default pick box, outside the 0.15 aperture of a pick box of 1.
+    let at = Pos2::new(150.0, 98.0);
+    hover_frame(&mut app, &ctx, at);
+    assert_eq!(app.canvas.image_target.as_ref().map(|t| t.leaf), Some(Handle(0x900)), "the pointer starts on the first edge");
+    app.session.settings.pickbox = 1.0;
+    let world = app.canvas.xf.unwrap().to_world(at);
+    assert!(app.session.image_control_at_with(world, aperture(&app)).is_none(), "no edge is at the resting point after the pick box shrinks");
+    hover_frame(&mut app, &ctx, at);
+    assert!(app.canvas.image_target.is_none(), "the obsolete edge target survives a pick box change");
+    assert!(!menu_offers_lock(&mut app, at), "the menu offers the lock action at an empty point");
+}
+
+#[test]
+fn a_right_click_uses_only_the_fresh_image_target() {
+    let mut app = hover_app();
+    let ctx = egui::Context::default();
+    let at = Pos2::new(150.0, 100.0);
+    hover_frame(&mut app, &ctx, at);
+    assert_eq!(app.canvas.image_target.as_ref().map(|t| t.leaf), Some(Handle(0x900)), "the pointer starts on the first edge");
+    // The view turns while the pointer rests, and the hover cache is not recomputed yet.
+    app.run("dview", serde_json::json!({"twist": 90})).unwrap();
+    app.canvas.xf.as_mut().unwrap().twist = app.session.state().unwrap().view().twist;
+    assert!(!menu_offers_lock(&mut app, at), "the menu used the stale cached edge");
+    assert!(app.canvas.menu_image_target.is_none(), "the menu kept a stale edge");
+    assert!(app.canvas.image_target.is_none(), "the stale cached edge is still the live target");
+}
+
 /// #1118: at TRIM's Crossing stage the prompt does not change with Shift, so holding Shift flips
 /// the cached highlight to the opposite edit and back only through the `session.shift_down` cache bit.
 /// The cursor stays fixed; only `shift_down` changes across the frames below.
@@ -641,4 +813,98 @@ fn shift_modifier_at_rest_flips_the_rollover_preview_through_the_canvas() {
     assert!(!app.session.shift_down, "shift released: shift is up again");
     let part = app.canvas.hover_part.list.as_ref().expect("the original part is highlighted");
     assert!((part.bounds.min.x - 4.0).abs() < 1e-6 && (part.bounds.max.x - 8.0).abs() < 1e-6, "back to the trim piece: {:?}", part.bounds);
+}
+
+fn font_cache_app(nested: bool, lines: u32) -> CadApp {
+    use cadcraft_doc::{Block, Common, Drawing, Entity, EntityKind, Insert, Line, Space, Text};
+    use cadcraft_geom::Vec3;
+    use std::sync::Arc;
+    let mut drawing = Drawing::new_metric();
+    drawing.header.set_i64("XCLIPFRAME", 0);
+    for n in 0..lines {
+        let x = f64::from(n);
+        drawing.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(x, 0., 0.), b: Vec3::new(x, 1., 0.) })).unwrap();
+    }
+    if nested {
+        let mut block = Block::new("LABEL");
+        block.entities.push(Entity {
+            handle: Handle(0x900),
+            common: Common::default(),
+            kind: EntityKind::Text(Text {
+                insert: Vec3::ZERO,
+                align_pt: None,
+                height: 1.,
+                value: "A".into(),
+                rotation: 0.,
+                width_factor: 1.,
+                oblique: 0.,
+                style: "Standard".into(),
+                halign: cadcraft_doc::HAlign::Left,
+                valign: cadcraft_doc::VAlign::Baseline,
+                backwards: false,
+                upside_down: false,
+            }),
+        });
+        drawing.blocks.insert(block.name.clone(), Arc::new(block));
+        drawing
+            .add(
+                &Space::Model,
+                Common::default(),
+                EntityKind::Insert(Insert {
+                    block: "LABEL".into(),
+                    clip: Some(cadcraft_doc::ClipBoundary {
+                        enabled: true,
+                        inverted: false,
+                        points: vec![Vec2::new(100., 100.), Vec2::new(101., 101.)],
+                    }),
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+    }
+    let mut session = cadcraft_engine::Session::empty();
+    session.open_drawing(drawing, "font-cache", None);
+    CadApp::new(session, crate::Services::default())
+}
+
+fn change_font_inputs() {
+    std::thread::spawn(|| {
+        cadcraft_fonts::ttf::register("canvas-cache-font", vec![0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        cadcraft_fonts::shx::add_drawing_dir(&std::env::temp_dir().join("cadcraft-canvas-cache-fonts"));
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn a_font_change_keeps_a_continuous_line_lists_mesh_identity() {
+    let mut app = font_cache_app(false, 600);
+    let xf = Xf { rect: Rect::from_min_size(Pos2::ZERO, vec2(200., 100.)), center: Vec2::ZERO, scale: 10., twist: 0. };
+    let views = [(xf.world_bounds(), 1. / xf.scale)];
+    let ctx = egui::Context::default();
+    ensure_list(&mut app, &xf, &views, &ctx);
+    let (generation, key) = (app.canvas.list_gen, app.canvas.key);
+    let mesh = list_mesh_key(&key, generation, Vec2::ZERO, Rgb(0, 0, 0), false);
+    change_font_inputs();
+    ensure_list(&mut app, &xf, &views, &ctx);
+    assert_eq!(app.canvas.list_gen, generation, "an unrelated font update must keep the line geometry");
+    assert_eq!(app.canvas.key, key);
+    assert_eq!(list_mesh_key(&app.canvas.key, app.canvas.list_gen, Vec2::ZERO, Rgb(0, 0, 0), false), mesh);
+}
+
+#[test]
+fn a_font_change_refreshes_clipped_text_even_in_a_parallel_display_list() {
+    for lines in [0, 600] {
+        let mut app = font_cache_app(true, lines);
+        let xf = Xf { rect: Rect::from_min_size(Pos2::ZERO, vec2(200., 100.)), center: Vec2::ZERO, scale: 10., twist: 0. };
+        let views = [(xf.world_bounds(), 1. / xf.scale)];
+        let ctx = egui::Context::default();
+        ensure_list(&mut app, &xf, &views, &ctx);
+        let generation = app.canvas.list_gen;
+        let label = app.session.doc().unwrap().model.iter().find(|e| matches!(e.kind, cadcraft_doc::EntityKind::Insert(_))).unwrap().handle;
+        assert!(app.canvas.list.as_ref().unwrap().prims.iter().all(|p| p.handle != label), "the clip removes the label");
+        change_font_inputs();
+        ensure_list(&mut app, &xf, &views, &ctx);
+        assert!(app.canvas.list_gen > generation, "font-dependent content must still refresh after clipping or parallel assembly");
+    }
 }

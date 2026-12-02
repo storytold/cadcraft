@@ -1010,6 +1010,12 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     // names (one with no groups removes it) and leaves the others alone, as in AutoCAD.
     common.xdata = old.common.xdata.clone();
     if let Some(apps) = &xdata {
+        // The position lock is the picture's own data, and this list is raw xdata: a call that
+        // would add or remove it is refused whole, as the lock command is the only writer. A
+        // call that gives the same lock data back stays allowed.
+        if crate::image_lock::xdata_changes_lock(&old, apps.iter().map(|(app, groups)| (app.as_str(), Some(groups.as_slice())))) {
+            return Ok(Flow::Value(Value::Nil));
+        }
         for (app, groups) in apps {
             cadcraft_doc::set_xdata_app(&mut common.xdata, app, Some(groups));
         }
@@ -1023,6 +1029,20 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         && new.attribs.is_empty()
     {
         new.attribs = was.attribs.clone();
+    }
+    // An image's position lock is the entity's own metadata, and entmod rebuilds the entity from
+    // a list that need not carry it. A locked placement is not changed through entmod at all
+    // (the lock command is the only way to unlock); otherwise the metadata is kept, so an
+    // ordinary value edit does not silently unlock the image.
+    if let (cadcraft_doc::EntityKind::Image(was), cadcraft_doc::EntityKind::Image(now)) = (&old.kind, &kind)
+        && old.common.image_position_locked()
+    {
+        // The list is stored as given, so the comparison is exact: a requested value that
+        // differs at all is a different placement, however small the difference.
+        if !crate::image_lock::same_placement_exactly(was, now) {
+            return Ok(Flow::Value(Value::Nil));
+        }
+        common.set_image_position_locked(true);
     }
     let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
     d.ensure_layer(&common.layer);
@@ -1278,7 +1298,7 @@ pub fn ssget(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
             let s = &*ctx.s;
             let Ok(d) = s.doc() else { return Ok(Flow::Value(Value::Nil)) };
             let bx = cadcraft_geom::Bounds2::from_points([p1, p2]);
-            crate::select::select_window_in(d, &space, s.viewport_frozen(), bx, mode.as_deref() == Some("C"))
+            crate::select::select_window_in(d, &space, s.pick_view(), bx, mode.as_deref() == Some("C"))
         }
         Some("F") | Some("WP") | Some("CP") => {
             let poly: Vec<Vec2> =
@@ -1286,8 +1306,8 @@ pub fn ssget(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
             let s = &*ctx.s;
             let Ok(d) = s.doc() else { return Ok(Flow::Value(Value::Nil)) };
             match mode.as_deref() {
-                Some("F") => crate::select::select_fence_in(d, &space, s.viewport_frozen(), &poly),
-                m => crate::select::select_polygon_in(d, &space, s.viewport_frozen(), &poly, m == Some("CP")),
+                Some("F") => crate::select::select_fence_in(d, &space, s.pick_view(), &poly),
+                m => crate::select::select_polygon_in(d, &space, s.pick_view(), &poly, m == Some("CP")),
             }
         }
         Some(":S") | Some("A") | None => {
@@ -1303,7 +1323,7 @@ pub fn ssget(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
                 let s = &*ctx.s;
                 let ap = s.settings.pickbox.max(1.0) * s.pixel_size();
                 let Ok(d) = s.doc() else { return Ok(Flow::Value(Value::Nil)) };
-                crate::select::pick_in(d, &space, s.viewport_frozen(), p, ap).into_iter().collect()
+                crate::select::pick_in(d, &space, s.pick_view(), p, ap).into_iter().collect()
             }
         }
         Some(m) => return Err(LispError::new(format!("bad argument value: ssget mode {m}"))),

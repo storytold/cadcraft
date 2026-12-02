@@ -20,7 +20,7 @@
 //! commands as they land. Choosing an item ([`choose`]) starts its command like the menu bar, or
 //! gives the running command the same input as typing it on the command line.
 
-use cadcraft_doc::EntityKind;
+use cadcraft_doc::{EntityKind, Handle};
 use cadcraft_engine::snap::mode;
 use cadcraft_engine::{Input, find_command};
 use serde_json::json;
@@ -64,6 +64,11 @@ pub const SNAP: &str = "snap:";
 pub const DIM_STYLE: &str = "dimstyle:";
 /// Precision ▸ item: the selected dimensions show this many decimal places (an override).
 pub const DIM_PRECISION: &str = "dimprecision:";
+/// The image position-lock control: its label states the current state, and choosing it runs
+/// IMAGEPOSITIONLOCK for the image edge the cursor reached. It carries no target of its own: the
+/// target is [`CadApp`](crate::CadApp)'s canvas (the leaf may live in a block definition, which a
+/// handle alone does not name).
+pub const IMAGE_LOCK: &str = "ui.imagepositionlock";
 
 fn item(app: &CadApp, id: &str, label: Option<&str>) -> Option<Entry> {
     let spec = find_command(id)?;
@@ -179,8 +184,61 @@ pub fn object_entries(app: &CadApp) -> Vec<Entry> {
         .into_iter()
         .filter_map(|(id, label)| if id == "textedit" { edit_text_window_entry(app).or_else(|| item(app, id, label)) } else { item(app, id, label) })
         .collect();
+    out.extend(image_lock_entry(app));
     out.extend(dimension_entries(app));
     out
+}
+
+/// The image the lock control acts on as (the selected object, the block that owns the leaf, the
+/// leaf image). A single selected image is itself; a single selected reference is the one image
+/// its definition holds. The edge the menu was opened on wins, then the live edge under the
+/// cursor, so overlapping images in one definition are told apart and the leaf does not change
+/// while the pointer moves into the menu. The selection alone resolves it only when it names one
+/// image.
+fn image_lock_target(app: &CadApp) -> Option<(Handle, Option<String>, Handle)> {
+    let sel = app.session.selection();
+    let top = *sel.first().filter(|_| sel.len() == 1)?;
+    // The edge the menu was opened on wins, so a pointer moving into the menu keeps the leaf it
+    // was opened with; the live hover is next, then the selection when it is unambiguous.
+    for target in [app.canvas.menu_image_target.as_ref(), app.canvas.image_target.as_ref()].into_iter().flatten() {
+        if target.top == top {
+            return Some((top, target.owner.clone(), target.leaf));
+        }
+    }
+    let d = app.session.doc().ok()?;
+    let e = d.entity(top)?;
+    if matches!(e.kind, EntityKind::Image(_)) {
+        return Some((top, None, top));
+    }
+    // Two leaves are enough to know the reference is ambiguous; stop there. An incomplete scan
+    // is not evidence of exactly one leaf either.
+    let scan = cadcraft_engine::image_lock::leaf_images_bounded(d, e, 2, app.session.pick_view());
+    if !scan.complete || scan.leaves.len() != 1 {
+        return None;
+    }
+    let (owner, leaf) = scan.leaves.into_iter().next()?;
+    Some((top, owner, leaf))
+}
+
+/// The one image position-lock control, for the image edge the drafter reached: Lock Position when
+/// it is movable, Unlock Position when it is locked. Only a single selected object offers it, so
+/// there is never an ambiguous lock target.
+fn image_lock_entry(app: &CadApp) -> Option<Entry> {
+    let (_, owner, leaf) = image_lock_target(app)?;
+    let locked = app.session.image_position_locked(owner.as_deref(), leaf)?;
+    Some(Entry::Item { label: if locked { "Unlock Position" } else { "Lock Position" }.into(), id: IMAGE_LOCK.into(), shortcut: None, enabled: true })
+}
+
+/// Lock or unlock the position of the image the drafter reached: one undoable command, which
+/// leaves the drawing and both history stacks untouched when the state does not change.
+fn image_lock_action(app: &mut CadApp) {
+    let Some((_, owner, leaf)) = image_lock_target(app) else { return };
+    let locked = app.session.image_position_locked(owner.as_deref(), leaf).unwrap_or(false);
+    let mut params = json!({ "handle": leaf.hex(), "locked": !locked });
+    if let Some(owner) = &owner {
+        params["block"] = json!(owner);
+    }
+    let _ = app.run("imagepositionlock", params);
 }
 
 /// The Edit Text entry as the `textedit:<handle>` dialog id, for a single selected text, mtext
@@ -308,6 +366,8 @@ pub fn choose(app: &mut CadApp, id: &str) {
         }
     } else if let Some(s) = id.strip_prefix(SNAP) {
         choose_snap(app, s);
+    } else if id == IMAGE_LOCK {
+        image_lock_action(app);
     } else if id.starts_with("textedit:") {
         // The Edit Text window of the single selected text object; the id carries the handle.
         app.ui.dialog = Some(id.to_string());
@@ -497,4 +557,310 @@ pub fn in_command(app: &mut CadApp, ui: &egui::Ui, inside: bool, right_clicked: 
         choose(app, &id);
     }
     enter
+}
+
+#[cfg(test)]
+mod image_position_lock {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+    use cadcraft_doc::{Block, Common, Entity, EntityKind, Handle, Image, Insert, Space, Viewport};
+    use cadcraft_engine::Session;
+    use cadcraft_engine::select::ImageTarget;
+    use cadcraft_geom::{Vec2, Vec3};
+
+    fn label(entry: &Entry) -> &str {
+        match entry {
+            Entry::Item { label, .. } | Entry::Sub { label, .. } => label,
+        }
+    }
+
+    fn image(at: f64) -> EntityKind {
+        EntityKind::Image(Image { insert: Vec3::new(at, 0.0, 0.0), ..Image::default() })
+    }
+
+    /// An 8 x 4 image (2 units per pixel) at `at`: a placement with a real edge to reach.
+    fn sized_image(at: f64) -> EntityKind {
+        EntityKind::Image(Image {
+            insert: Vec3::new(at, 0.0, 0.0),
+            u: Vec3::new(2.0, 0.0, 0.0),
+            v: Vec3::new(0.0, 2.0, 0.0),
+            size: Vec2::new(4.0, 2.0),
+            ..Image::default()
+        })
+    }
+
+    fn with_lock(kind: EntityKind, locked: bool) -> (Common, EntityKind) {
+        let mut common = Common::default();
+        common.set_image_position_locked(locked);
+        (common, kind)
+    }
+
+    #[test]
+    fn the_edge_control_offers_the_one_action_for_the_current_state() {
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        let (common, kind) = with_lock(image(0.0), true);
+        let h = app.session.doc_mut().unwrap().add(&Space::Model, common, kind).unwrap();
+        app.session.set_selection(vec![h]);
+        app.canvas.image_target = Some(ImageTarget { top: h, leaf: h, owner: None });
+
+        assert_eq!(label(&image_lock_entry(&app).expect("the edge control")), "Unlock Position");
+        image_lock_action(&mut app);
+        assert_eq!(app.session.image_position_locked(None, h), Some(false));
+        assert_eq!(label(&image_lock_entry(&app).expect("the edge control")), "Lock Position");
+
+        // Locking again is one undoable action; undo brings the unlocked state back.
+        image_lock_action(&mut app);
+        assert_eq!(app.session.image_position_locked(None, h), Some(true));
+        app.session.undo().unwrap();
+        assert_eq!(app.session.image_position_locked(None, h), Some(false));
+    }
+
+    #[test]
+    fn a_multi_object_selection_has_no_ambiguous_lock_target() {
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        let (common, kind) = with_lock(image(0.0), false);
+        let h = app.session.doc_mut().unwrap().add(&Space::Model, common, kind).unwrap();
+        let other = app.session.doc_mut().unwrap().add(&Space::Model, Common::default(), image(10.0)).unwrap();
+        app.session.set_selection(vec![h, other]);
+        app.canvas.image_target = Some(ImageTarget { top: h, leaf: h, owner: None });
+        assert!(image_lock_entry(&app).is_none());
+    }
+
+    #[test]
+    fn a_cycled_lower_reference_keeps_its_selected_image_edge_control() {
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        let d = app.session.doc_mut().unwrap();
+        d.header.set_i64("IMAGEFRAME", 0);
+        for (name, leaves) in [("SAMPLE_LOWER", vec![(Handle(0x700), 0.0), (Handle(0x701), 20.0)]), ("SAMPLE_UPPER_A", vec![(Handle(0x702), 0.0)])] {
+            let mut block = Block::new(name);
+            for (handle, at) in leaves {
+                let (common, kind) = with_lock(sized_image(at), true);
+                block.entities.push(Entity { handle, common, kind });
+            }
+            d.blocks.insert(name.into(), std::sync::Arc::new(block));
+        }
+        let lower =
+            d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "SAMPLE_LOWER".into(), ..Insert::default() })).unwrap();
+        let upper =
+            d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "SAMPLE_UPPER_A".into(), ..Insert::default() })).unwrap();
+        let p = Vec2::new(4.0, 0.0);
+        let candidates = app.session.pick_candidates(p);
+        assert!(candidates.contains(&lower) && candidates.contains(&upper), "both references are eligible cycling targets: {candidates:?}");
+        app.session.pick_cycled(lower, false).unwrap();
+        assert_eq!(app.session.selection(), &[lower], "this is the actual selection-cycling path");
+        let target = app.session.image_edge_at_with(p, 0.01).expect("the coincident edge");
+        assert_eq!(target.top, upper, "the unfiltered hover walk chooses the topmost reference");
+        let target = app.session.image_control_at_with(p, 0.01).expect("the selected reference's coincident edge");
+        assert_eq!((target.top, target.leaf), (lower, Handle(0x700)));
+        app.canvas.image_target = Some(target.clone());
+        app.canvas.menu_image_target = Some(target);
+        assert!(image_lock_entry(&app).is_some(), "the selected lower reference has one image at this edge and must retain its control");
+        image_lock_action(&mut app);
+        assert_eq!(app.session.image_position_locked(Some("SAMPLE_LOWER"), Handle(0x700)), Some(false));
+        assert_eq!(app.session.image_position_locked(Some("SAMPLE_LOWER"), Handle(0x701)), Some(true));
+        assert_eq!(app.session.image_position_locked(Some("SAMPLE_UPPER_A"), Handle(0x702)), Some(true));
+    }
+
+    #[test]
+    fn a_cycled_nested_array_keeps_its_captured_leaf_and_refuses_another_parents_edge() {
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        let d = app.session.doc_mut().unwrap();
+        d.header.set_i64("IMAGEFRAME", 0);
+        let mut inner = Block::new("SAMPLE_INNER");
+        for (leaf, at) in [(Handle(0x700), 0.0), (Handle(0x701), 20.0)] {
+            let (common, kind) = with_lock(sized_image(at), true);
+            inner.entities.push(Entity { handle: leaf, common, kind });
+        }
+        d.blocks.insert("SAMPLE_INNER".into(), std::sync::Arc::new(inner));
+        let mut lower = Block::new("SAMPLE_ARRAY");
+        lower.entities.push(Entity {
+            handle: Handle(0x710),
+            common: Common::default(),
+            kind: EntityKind::Insert(Insert { block: "SAMPLE_INNER".into(), cols: 2, col_spacing: 40.0, ..Default::default() }),
+        });
+        d.blocks.insert("SAMPLE_ARRAY".into(), std::sync::Arc::new(lower));
+        let mut upper = Block::new("SAMPLE_UPPER_B");
+        for (leaf, at) in [(Handle(0x702), 40.0), (Handle(0x703), 70.0)] {
+            let (common, kind) = with_lock(sized_image(at), true);
+            upper.entities.push(Entity { handle: leaf, common, kind });
+        }
+        d.blocks.insert("SAMPLE_UPPER_B".into(), std::sync::Arc::new(upper));
+        let lower = d
+            .add(
+                &Space::Model,
+                Common::default(),
+                EntityKind::Insert(Insert { block: "SAMPLE_ARRAY".into(), insert: Vec3::new(100.0, 0.0, 0.0), ..Default::default() }),
+            )
+            .unwrap();
+        let upper = d
+            .add(
+                &Space::Model,
+                Common::default(),
+                EntityKind::Insert(Insert { block: "SAMPLE_UPPER_B".into(), insert: Vec3::new(100.0, 0.0, 0.0), ..Default::default() }),
+            )
+            .unwrap();
+        let edge = Vec2::new(144.0, 0.0);
+        assert_eq!(app.session.image_edge_at_with(edge, 0.01).unwrap().top, upper);
+        let candidates = app.session.pick_candidates(edge);
+        assert!(candidates.contains(&lower) && candidates.contains(&upper));
+        app.session.pick_cycled(lower, false).unwrap();
+        let target = app.session.image_control_at_with(edge, 0.01).unwrap();
+        assert_eq!((target.top, target.owner.as_deref(), target.leaf), (lower, Some("SAMPLE_INNER"), Handle(0x700)));
+        app.canvas.menu_image_target = Some(target);
+        // Moving into the menu can lose the live hover; the actual captured leaf still wins.
+        app.canvas.image_target = None;
+        assert!(image_lock_entry(&app).is_some());
+        image_lock_action(&mut app);
+        assert_eq!(app.session.image_position_locked(Some("SAMPLE_INNER"), Handle(0x700)), Some(false));
+        assert_eq!(app.session.image_position_locked(Some("SAMPLE_INNER"), Handle(0x701)), Some(true));
+        assert_eq!(app.session.image_position_locked(Some("SAMPLE_UPPER_B"), Handle(0x702)), Some(true));
+        let miss = Vec2::new(174.0, 0.0);
+        assert_eq!(app.session.image_edge_at_with(miss, 0.01).unwrap().top, upper, "another parent's visible edge exists here");
+        assert_eq!(app.session.image_control_at_with(miss, 0.01), None, "a selected-parent miss must not fall through");
+        app.canvas.menu_image_target = None;
+        assert!(image_lock_entry(&app).is_none(), "without an edge the two distinct lower leaves remain ambiguous");
+    }
+
+    #[test]
+    fn the_menu_uses_the_edge_it_was_opened_on() {
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        let (first, second) = (Handle(0x700), Handle(0x701));
+        let d = app.session.doc_mut().unwrap();
+        let mut block = Block::new("TITLE");
+        for (h, at) in [(first, 0.0), (second, 20.0)] {
+            let (common, kind) = with_lock(image(at), true);
+            block.entities.push(Entity { handle: h, common, kind });
+        }
+        d.blocks.insert("TITLE".into(), std::sync::Arc::new(block));
+        let ins = d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "TITLE".into(), ..Insert::default() })).unwrap();
+        app.session.set_selection(vec![ins]);
+        // The pointer is over the first image's edge, but the menu was opened on the second one.
+        app.canvas.image_target = Some(ImageTarget { top: ins, leaf: first, owner: Some("TITLE".into()) });
+        app.canvas.menu_image_target = Some(ImageTarget { top: ins, leaf: second, owner: Some("TITLE".into()) });
+        let (top, owner, leaf) = image_lock_target(&app).expect("the target");
+        assert_eq!((top, owner.as_deref(), leaf), (ins, Some("TITLE"), second), "the edge the menu opened on wins");
+    }
+
+    #[test]
+    fn a_nested_images_control_names_its_block_while_the_reference_is_selected() {
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        let (common, kind) = with_lock(image(0.0), true);
+        let leaf = Handle(0x500);
+        let d = app.session.doc_mut().unwrap();
+        let mut block = Block::new("TITLE");
+        block.entities.push(Entity { handle: leaf, common, kind });
+        d.blocks.insert("TITLE".into(), std::sync::Arc::new(block));
+        let ins = d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "TITLE".into(), ..Insert::default() })).unwrap();
+        app.session.set_selection(vec![ins]);
+        app.canvas.image_target = Some(ImageTarget { top: ins, leaf, owner: Some("TITLE".into()) });
+
+        assert_eq!(app.session.image_position_locked(Some("TITLE"), leaf), Some(true));
+        assert_eq!(label(&image_lock_entry(&app).expect("the edge control")), "Unlock Position");
+        image_lock_action(&mut app);
+        // The lock changed in the shared definition, not in an occurrence override.
+        let block = app.session.doc().unwrap().block("TITLE").unwrap().clone();
+        let saved = block.entities.get(leaf).unwrap();
+        assert!(!saved.common.image_position_locked());
+    }
+
+    /// The menu takes the leaf the engine's edge walk chose — the one drawn on top — and
+    /// changes only that leaf's state, not a lower coincident one's.
+    #[test]
+    fn the_menu_acts_on_the_topmost_coincident_leaf_only() {
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        let (lower, upper) = (Handle(0x700), Handle(0x701));
+        let (common, kind) = with_lock(sized_image(0.0), true);
+        let (upper_common, upper_kind) = with_lock(sized_image(0.0), false);
+        let d = app.session.doc_mut().unwrap();
+        let mut block = Block::new("PIC");
+        block.entities.push(Entity { handle: lower, common, kind });
+        block.entities.push(Entity { handle: upper, common: upper_common, kind: upper_kind });
+        d.blocks.insert("PIC".into(), std::sync::Arc::new(block));
+        let ins = d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "PIC".into(), ..Insert::default() })).unwrap();
+        app.session.set_selection(vec![ins]);
+        let target = app.session.image_edge_at(Vec2::new(8.0, 0.0)).expect("the edge control");
+        assert_eq!(target.leaf, upper, "the leaf drawn last is the target");
+        app.canvas.menu_image_target = Some(target);
+        // The top leaf is unlocked, so the menu offers Lock Position; the lower leaf is locked.
+        assert_eq!(label(&image_lock_entry(&app).expect("the edge control")), "Lock Position");
+        image_lock_action(&mut app);
+        let d = app.session.doc().unwrap();
+        let block = d.block("PIC").unwrap();
+        assert!(block.entities.get(upper).unwrap().common.image_position_locked(), "the top leaf was locked");
+        assert!(block.entities.get(lower).unwrap().common.image_position_locked(), "the lower leaf kept its own state: the menu did not act on it");
+    }
+
+    #[test]
+    fn a_viewport_frozen_leaf_does_not_get_a_selection_only_lock_control() {
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        let (mut common, kind) = with_lock(sized_image(0.0), true);
+        common.layer = "PIC".into();
+        let d = app.session.doc_mut().unwrap();
+        d.ensure_layer("PIC");
+        let mut block = Block::new("PIC");
+        block.entities.push(Entity { handle: Handle(0x700), common, kind });
+        d.blocks.insert("PIC".into(), std::sync::Arc::new(block));
+        let ins = d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "PIC".into(), ..Insert::default() })).unwrap();
+        let paper = Space::Paper(d.layouts[0].name.clone());
+        let vp = d
+            .add(&paper, Common::default(), EntityKind::Viewport(Viewport { id: 2, frozen_layers: vec!["PIC".into()], ..Viewport::default() }))
+            .unwrap();
+        let st = app.session.state_mut().unwrap();
+        st.space = paper;
+        st.mspace = Some(vp);
+        app.session.set_selection(vec![ins]);
+        assert!(image_lock_entry(&app).is_none(), "the selection fallback must not expose a viewport-frozen image");
+        assert!(app.session.execute("imagepositionlock", &json!({})).is_err(), "the command fallback uses the same visibility");
+        // The same reference has a control when the image is visible on the Model tab.
+        app.session.state_mut().unwrap().mspace = None;
+        app.session.state_mut().unwrap().space = Space::Model;
+        assert!(image_lock_entry(&app).is_some());
+        assert_eq!(app.session.execute("imagepositionlock", &json!({})).unwrap()["locked"], true);
+    }
+
+    #[test]
+    fn a_selected_dimension_offers_the_lock_of_the_image_its_block_draws() {
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        let leaf = Handle(0x710);
+        let (common, kind) = with_lock(sized_image(0.0), true);
+        let mut block = Block::new("*D_LOCK");
+        // The dimension translates its block by group 12 and ignores this base.
+        block.base = Vec3::new(5.0, 5.0, 0.0);
+        block.entities.push(Entity { handle: leaf, common, kind });
+        let d = app.session.doc_mut().unwrap();
+        d.blocks.insert(block.name.clone(), std::sync::Arc::new(block));
+        d.header.set_i64("IMAGEFRAME", 0);
+        let h = d
+            .add(
+                &Space::Model,
+                Common::default(),
+                EntityKind::Dimension(cadcraft_doc::Dimension {
+                    kind: cadcraft_doc::DimKind::Aligned,
+                    defpt: Vec3::new(8.0, 4.0, 0.0),
+                    text_mid: Vec3::new(4.0, 4.0, 0.0),
+                    p13: Vec3::ZERO,
+                    p14: Vec3::new(8.0, 0.0, 0.0),
+                    p15: Vec3::ZERO,
+                    p16: Vec3::ZERO,
+                    text: " ".into(),
+                    style: "Standard".into(),
+                    measurement: 8.0,
+                    text_rotation: 0.0,
+                    user_text_pos: false,
+                    block: Some("*D_LOCK".into()),
+                    insertion_point: Vec3::ZERO,
+                    overrides: Default::default(),
+                    assoc: Vec::new(),
+                    marks: Default::default(),
+                }),
+            )
+            .unwrap();
+        app.session.set_selection(vec![h]);
+        // The dimension's block content is a rendered container, so the selection fallback resolves
+        // the one image leaf it draws: the same control an INSERT's definition offers.
+        assert_eq!(label(&image_lock_entry(&app).expect("the dimension's image control")), "Unlock Position");
+        image_lock_action(&mut app);
+        assert_eq!(app.session.image_position_locked(Some("*D_LOCK"), leaf), Some(false), "the shared definition's leaf is unlocked");
+    }
 }

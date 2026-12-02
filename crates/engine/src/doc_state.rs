@@ -180,6 +180,25 @@ impl DocState {
             None => &[],
         }
     }
+    /// The annotation scale the view being edited draws top-level annotative objects at: the
+    /// active MSPACE viewport's for model space seen through it, else the drawing's own (model
+    /// space at `CANNOSCALE`, paper space at 1:1). This is what `render::draw::entity_parts`
+    /// resolves for `VIEWPORT_CONTENT`, and so what `cadcraft_doc::entity_bounds` uses for the
+    /// drawing's own scale.
+    pub fn anno_view(&self) -> cadcraft_doc::AnnoView {
+        match self.active_viewport_ref() {
+            // `render::viewports` draws model space at `height / view_height` paper units per
+            // model unit, so the annotation factor of that view is `view_height / height`
+            // (`active_viewport_ref` admits both above 1e-12).
+            Some((_, vp)) => cadcraft_doc::AnnoView::Viewport(vp.view_height / vp.height),
+            None => cadcraft_doc::AnnoView::Drawing,
+        }
+    }
+    /// The view picks, selections and image edges are made through
+    /// ([`crate::PickView`]).
+    pub fn pick_view(&self) -> crate::PickView<'_> {
+        crate::PickView::in_viewport(self.viewport_frozen(), self.anno_view())
+    }
     /// Whether `e` is a model-space object the active MSPACE viewport does not draw: it is on a
     /// layer frozen in that viewport ([`DocState::viewport_frozen`]). Objects on the sheet are not
     /// drawn through the viewport, so its frozen layers do not hide them.

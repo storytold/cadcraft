@@ -16,6 +16,17 @@ pub struct Options {
     pub min_dash: f64,
     /// Draw text (off for very coarse previews).
     pub text: bool,
+    /// Draw raster pixels and their frames. Hit geometry uses the image's clipped edges instead
+    /// of the display rectangles, so it leaves these out without changing IMAGEFRAME.
+    pub images: bool,
+    /// Draw only an image's frame and missing-pixel diagonals (the lines the renderer strokes
+    /// around a picture), without its pixel rectangle. `images` implies them. A hit build asks
+    /// for these alone so the drawn frame of an unlocked picture stays a target.
+    pub image_frames: bool,
+    /// Leave out the frame and diagonals of a picture whose position is locked: selection
+    /// supplies that picture's painted boundary itself, and a frame line away from it must not
+    /// become an image-only target.
+    pub skip_locked_images: bool,
     /// Draw lines with their linetypes. Off, every line is drawn whole and continuous, as picking
     /// sees it: a dashed line is hit across its gaps, and a small pattern on a long line makes
     /// millions of dashes.
@@ -60,6 +71,9 @@ impl Default for Options {
             tolerance: 0.001,
             min_dash: 0.0,
             text: true,
+            images: true,
+            image_frames: false,
+            skip_locked_images: false,
             linetypes: true,
             fill: true,
             lineweights: false,
@@ -124,7 +138,7 @@ pub(crate) fn build_space_within(
     let styler = style_table(d, space, opts, plotting).map(|t| plotstyle::Styler::new(d, t));
     let (points, prims, dashes) =
         (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
-    let loops = std::sync::OnceLock::new();
+    let loops = crate::loops::BlockLoops::new();
     let fade = Fade::of(d);
     let mut b = Builder {
         list: DisplayList::default(),
@@ -273,7 +287,7 @@ pub fn build_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity>>(d: &Dr
     };
     let (points, prims, dashes) =
         (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
-    let loops = std::sync::OnceLock::new();
+    let loops = crate::loops::BlockLoops::new();
     let fade = Fade::of(d);
     let mut b = Builder {
         list: DisplayList::default(),

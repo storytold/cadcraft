@@ -27,7 +27,7 @@ pub mod mode {
     pub const APP: u32 = 2048;
     pub const EXT: u32 = 4096;
     pub const PAR: u32 = 8192;
-    /// Running snaps temporarily off (F3).
+    /// Running snaps temporarily off.
     pub const OFF: u32 = 16384;
     /// Not an OSMODE bit: snaps also find hatch objects (OSNAPHATCH = 1).
     pub const HATCH: u32 = 1 << 16;
@@ -544,12 +544,18 @@ fn gather_in(
     let mut near_prims: Vec<Prim> = Vec::new();
     let mut count = 0usize;
     let mut budget = MAX_BLOCK_LEAVES;
-    for (e, known) in crate::select::candidates(d, space, ix, &probe.expand(aperture), true, false)? {
+    // Snap keeps the drawing's own annotation scale: an object snaps where its stored geometry is,
+    // not at a viewport's scale.
+    let view = crate::PickView::from(frozen);
+    let facts = crate::image_lock::facts(d);
+    let query = probe.expand(aperture);
+    let q = crate::select::CandidateQuery { d, space, ix, query: &query, infinite: true, rev: false, view };
+    for (e, known) in crate::select::candidates_with_facts(q, &facts)? {
         if !d.is_visible(e) || frozen.iter().any(|l| l.eq_ignore_ascii_case(&e.common.layer)) || Some(e.handle) == skip {
             continue;
         }
         let inf = crate::select::is_infinite(e);
-        if !inf && !crate::select::bounds_of(d, e, known).expand(aperture).intersects(&probe) {
+        if !inf && !crate::select::bounds_of_with_facts(d, e, known, view, &facts).expand(aperture).intersects(&probe) {
             continue;
         }
         // A blank MTEXT frame covering the cursor is for picking: it neither uses up the candidate

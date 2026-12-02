@@ -331,6 +331,9 @@ fn clip_mask(pm: &Pixmap, img: &DImage, view: &View, antialias: bool) -> Result<
 
 /// A closed world-space outline as a screen path.
 fn outline_path(outline: &[Vec2], view: &View) -> Option<tiny_skia::Path> {
+    if !crate::clip_outline_is_finite(outline) {
+        return None;
+    }
     let mut pb = PathBuilder::new();
     for (i, q) in outline.iter().enumerate() {
         let (x, y) = view.to_screen(*q);

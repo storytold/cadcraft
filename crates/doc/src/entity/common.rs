@@ -131,6 +131,48 @@ pub struct RawTag {
     pub value: String,
 }
 
+/// Registered application (DXF group 1001) of the raster image position lock: one application
+/// group of an IMAGE entity, holding one group 1000 with [`IMAGE_LOCK_PAYLOAD`]. It belongs to the
+/// entity, so a copy of the image carries it, and the entity in a block definition carries it to
+/// every reference of that block. A missing group means the image is not locked. A group this
+/// module did not write (a duplicate, an unknown payload, extra groups) does not lock the image
+/// either: only the one canonical form does.
+///
+/// The lock lives in `Common::xdata` rather than in an `Image` field so it is the entity's own
+/// data in every container, with no second store to keep in step.
+pub const IMAGE_LOCK_APP: &str = "CADCRAFT_IMAGE_LOCK";
+/// The group 1000 text of a locked image (version 1).
+pub const IMAGE_LOCK_PAYLOAD: &str = "v1:locked";
+
+/// Whether a run of an entity's xdata holds the raster image position lock ([`IMAGE_LOCK_APP`]),
+/// with the strict rule of [`Common::image_position_locked`].
+///
+/// One predicate serves the entity and every writer that is about to replace the run, so a raw
+/// xdata write can be told not to change whether a picture is locked.
+pub fn xdata_locks_position(xdata: &[RawTag]) -> bool {
+    let mut found = false;
+    let mut i = 0;
+    while let Some(t) = xdata.get(i) {
+        if t.code == 1001 && t.value.eq_ignore_ascii_case(IMAGE_LOCK_APP) {
+            // A second payload means this is not the one group we wrote.
+            if found {
+                return false;
+            }
+            let end = xdata.get(i + 1..).and_then(|r| r.iter().position(|x| x.code == 1001)).map_or(xdata.len(), |n| i + 1 + n);
+            let chunk = xdata.get(i + 1..end).unwrap_or(&[]);
+            let [only] = chunk else { return false };
+            if only.code != 1000 || only.value != IMAGE_LOCK_PAYLOAD {
+                return false;
+            }
+            found = true;
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    found
+}
+
 impl Common {
     /// Whether "Match orientation to layout" is on for this annotative object (AutoCAD's
     /// `AcadAnnoPO` xdata = 1). AutoCAD draws such text upright and ignores its stored rotation.
@@ -145,5 +187,34 @@ impl Common {
             .take_while(|t| t.code != 1001)
             .find(|t| t.code == 1070)
             .is_some_and(|t| t.value.trim().parse::<i64>().is_ok_and(|v| v != 0))
+    }
+
+    /// The position of this raster image is locked ([`IMAGE_LOCK_APP`]). Strict: exactly one
+    /// application group, with exactly the canonical group 1000 (the text is not trimmed or
+    /// case-folded). Anything else — no group, two of them, another payload, extra groups — does
+    /// not lock it, so a malformed or unknown payload read from a file can never pin an image.
+    pub fn image_position_locked(&self) -> bool {
+        xdata_locks_position(&self.xdata)
+    }
+
+    /// Lock or unlock the position of this raster image. Locking replaces every
+    /// [`IMAGE_LOCK_APP`] group with the one canonical payload; unlocking removes only those
+    /// groups, leaving every other application's data as it was.
+    pub fn set_image_position_locked(&mut self, locked: bool) {
+        let mut out = Vec::with_capacity(self.xdata.len() + 2);
+        let mut i = 0;
+        while let Some(t) = self.xdata.get(i) {
+            if t.code == 1001 && t.value.eq_ignore_ascii_case(IMAGE_LOCK_APP) {
+                i = self.xdata.get(i + 1..).and_then(|r| r.iter().position(|x| x.code == 1001)).map_or(self.xdata.len(), |n| i + 1 + n);
+                continue;
+            }
+            out.push(t.clone());
+            i += 1;
+        }
+        if locked {
+            out.push(RawTag { code: 1001, value: IMAGE_LOCK_APP.into() });
+            out.push(RawTag { code: 1000, value: IMAGE_LOCK_PAYLOAD.into() });
+        }
+        self.xdata = out;
     }
 }

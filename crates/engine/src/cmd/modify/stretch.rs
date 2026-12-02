@@ -148,20 +148,34 @@ pub(super) fn run_stretch(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // A fence marks no area: the objects it crosses move whole.
     if let Some(fence) = listed("fence", 2)? {
-        let hs = crate::select::select_fence_in(s.doc()?, &space, s.viewport_frozen(), &fence);
+        let hs = crate::select::select_fence_in(s.doc()?, &space, s.pick_view(), &fence);
         let moved = transform_entities(s, &hs, &Mat3::translate(d), false)?;
         return Ok(json!({ "stretched": moved.len() }));
     }
     let (mut hs, area) = if let Some(poly) = listed("polygon", 3)? {
-        (crate::select::select_polygon_in(s.doc()?, &space, s.viewport_frozen(), &poly, true), StretchArea::Polygon(poly))
+        (crate::select::select_polygon_in(s.doc()?, &space, s.pick_view(), &poly, true), StretchArea::Polygon(poly))
     } else {
         let w = points_param(p, "window").ok_or_else(|| bad("stretch", "`window` [[x,y],[x,y]], `polygon` or `fence` is required"))?;
         let (Some(a), Some(b)) = (w.first(), w.get(1)) else { return Err(bad("stretch", "window needs 2 corners")) };
         let bx = cadcraft_geom::Bounds2::new(*a, *b);
-        (crate::select::select_window_in(s.doc()?, &space, s.viewport_frozen(), bx, true), StretchArea::Box(bx))
+        (crate::select::select_window_in(s.doc()?, &space, s.pick_view(), bx, true), StretchArea::Box(bx))
     };
     add_mline_vertex_hits(s, &area, &mut hs);
     hs.retain(|h| !crate::cmd::curves::is_locked(s, *h));
+    // An image moves whole when its one grip is in the area: a locked position refuses the whole
+    // edit then, instead of moving it or dropping it from a mixed selection. A window that merely
+    // selects the image does not move it, so it does not refuse that edit.
+    let mut moving = Vec::new();
+    {
+        let doc = s.doc()?;
+        for h in &hs {
+            let Some(e) = doc.entity(*h) else { continue };
+            if matches!(e.kind, EntityKind::Image(_)) && e.kind.grips().first().is_some_and(|p| area.contains(*p)) {
+                moving.push(*h);
+            }
+        }
+    }
+    crate::image_lock::refuse_moved(s, &moving, false)?;
     let doc = s.doc_mut()?;
     let areas = [area];
     for h in &hs {
@@ -227,7 +241,7 @@ impl StretchM {
     /// of two) the mode is dropped.
     fn finish_mode(&mut self, s: &mut Session, m: SelectMode) -> Result<()> {
         let space = s.space();
-        let Some(mut hs) = m.select_in(s.doc()?, &space, s.viewport_frozen()) else { return Ok(()) };
+        let Some(mut hs) = m.select_in(s.doc()?, &space, s.pick_view()) else { return Ok(()) };
         let crossing = match (m.kind, m.pts.first().zip(m.pts.get(1))) {
             (SelectKind::Crossing | SelectKind::CPolygon, _) => true,
             (SelectKind::Box, Some((a, b))) => b.x < a.x,
@@ -282,7 +296,7 @@ impl StretchM {
                 Some(c) => {
                     let bx = cadcraft_geom::Bounds2::new(c, p);
                     let space = s.space();
-                    let mut hs = crate::select::select_window_in(s.doc()?, &space, s.viewport_frozen(), bx, p.x < c.x);
+                    let mut hs = crate::select::select_window_in(s.doc()?, &space, s.pick_view(), bx, p.x < c.x);
                     if !self.removing {
                         if p.x < c.x {
                             add_mline_vertex_hits(s, &StretchArea::Box(bx), &mut hs);
@@ -353,6 +367,26 @@ impl StretchM {
 
     fn apply(&self, s: &mut Session, d: Vec2) -> Result<Step> {
         let whole: Vec<Handle> = self.objs.iter().filter(|h| self.whole.contains(h)).copied().collect();
+        // Preflight the whole edit before any object changes, as the JSON path does. A whole
+        // selection moves an image with the object, and a window selection moves it when its one
+        // grip is inside a window (`stretch_entity`): both are direct placement edits, so one
+        // locked image refuses the edit here, before `transform_entities` or the window pass
+        // changes any object. The tolerance of the completion check never authorizes a move.
+        let mut moving: Vec<Handle> = Vec::new();
+        {
+            let doc = s.doc()?;
+            for h in &self.objs {
+                let Some(e) = doc.entity(*h) else { continue };
+                if !matches!(e.kind, EntityKind::Image(_)) {
+                    continue;
+                }
+                let moves = self.whole.contains(h) || e.kind.grips().first().is_some_and(|p| self.windows.iter().any(|a| a.contains(*p)));
+                if moves {
+                    moving.push(*h);
+                }
+            }
+        }
+        crate::image_lock::refuse_moved(s, &moving, false)?;
         transform_entities(s, &whole, &Mat3::translate(d), false)?;
         let doc = s.doc_mut()?;
         for h in self.objs.iter().filter(|h| !self.whole.contains(h)) {
