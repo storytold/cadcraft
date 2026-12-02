@@ -48,20 +48,10 @@ pub(super) fn open(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> 
         "w" => (true, false),
         "a" => (true, true),
         _ => {
-            return Err(LispError::new(format!(
-                "bad argument value: file mode {mode}"
-            )));
+            return Err(LispError::new(format!("bad argument value: file mode {mode}")));
         }
     };
-    let mut f = LispFile {
-        path: path.clone(),
-        writing,
-        append,
-        lines: Default::default(),
-        pos: 0,
-        unterminated: false,
-        text: String::new(),
-    };
+    let mut f = LispFile { path: path.clone(), writing, append, lines: Default::default(), pos: 0, unterminated: false, text: String::new() };
     if !writing {
         match read_text_file(&path) {
             Some(t) => {
@@ -104,26 +94,16 @@ pub(super) fn read_line(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispEr
     };
     // The rest of the line: what `read-char` hasn't read of it yet. Nothing left of an
     // unterminated last line is the end of the file.
-    let line = ctx
-        .env
-        .files
-        .get_mut(id)
-        .filter(|f| !f.writing)
-        .and_then(|f| {
-            let last_unterminated = f.at_unterminated_last();
-            let l = f.lines.pop_front()?;
-            let rest = l
-                .get(std::mem::take(&mut f.pos)..)
-                .unwrap_or("")
-                .to_string();
-            if last_unterminated && rest.is_empty() {
-                return None;
-            }
-            Some(rest)
-        });
-    Ok(Flow::Value(
-        line.map(|l| Value::str(&l)).unwrap_or_default(),
-    ))
+    let line = ctx.env.files.get_mut(id).filter(|f| !f.writing).and_then(|f| {
+        let last_unterminated = f.at_unterminated_last();
+        let l = f.lines.pop_front()?;
+        let rest = l.get(std::mem::take(&mut f.pos)..).unwrap_or("").to_string();
+        if last_unterminated && rest.is_empty() {
+            return None;
+        }
+        Some(rest)
+    });
+    Ok(Flow::Value(line.map(|l| Value::str(&l)).unwrap_or_default()))
 }
 
 pub(super) fn write_line(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
@@ -136,11 +116,7 @@ pub(super) fn write_line(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispE
 pub(super) fn findfile(a: &[Value]) -> R {
     arity(a, 1, 1)?;
     let p = string(&a[0])?;
-    Ok(if file_exists(&p) {
-        Value::Str(p)
-    } else {
-        Value::Nil
-    })
+    Ok(if file_exists(&p) { Value::Str(p) } else { Value::Nil })
 }
 
 /// Read a regular text file up to 64 MiB, replacing invalid UTF-8 and returning `None` on read failure.
@@ -162,9 +138,7 @@ pub fn read_text_file(_path: impl AsRef<std::path::Path>) -> Option<String> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn can_write(path: &str) -> bool {
-    std::path::Path::new(path)
-        .parent()
-        .is_none_or(|d| d.as_os_str().is_empty() || d.exists())
+    std::path::Path::new(path).parent().is_none_or(|d| d.as_os_str().is_empty() || d.exists())
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -220,21 +194,11 @@ mod tests {
     #[test]
     fn write_to_a_fifo_without_a_reader_does_not_block() {
         // A fresh directory: `create_dir` fails if the name exists, so no stale pipe or planted symlink is reused.
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir =
-            std::env::temp_dir().join(format!("cadcraft-lispfifo-{}-{nanos}", std::process::id()));
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("cadcraft-lispfifo-{}-{nanos}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         let fifo = dir.join("pipe");
-        assert!(
-            std::process::Command::new("mkfifo")
-                .arg(&fifo)
-                .status()
-                .unwrap()
-                .success()
-        );
+        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
         let started = std::time::Instant::now();
         write_text_file(fifo.to_str().unwrap(), "x", false);
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
