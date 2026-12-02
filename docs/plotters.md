@@ -46,8 +46,9 @@ The computer's printers come next, listed in the background (a dialog never wait
   plotter writes for the paper, sent unscaled with `lp` (`PageSize` for a PPD paper, `media`
   otherwise). CUPS commands run in the C locale.
 - Windows: the spooler's printers with their drivers' papers and printable areas, printed
-  through craft-print at the plot's exact size. Printers are asked at once; one whose driver
-  hasn't answered in 8 s is left out of that listing and not asked again until it answers.
+  through craft-print at the plot's exact size. The listing waits up to 8 s for driver catalogs.
+  An unfinished query is left out and runs without a retry until it answers. The shared
+  PrintTicket provider handles one call at a time, so a stalled call can delay other catalogs.
 
 The default printer says "(default)" in the device lists (the Plot and Page Setup dialogs and
 typed `-PLOTTERMANAGER ?`); `plottermanager` `list` and `get` report it as `default: true`. `plottermanager {action: "refresh"}`

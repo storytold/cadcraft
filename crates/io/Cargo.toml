@@ -25,15 +25,13 @@ craft-pdf = { workspace = true, features = ["write", "interpret"] }
 kurbo = { workspace = true }
 lyon_tessellation = { workspace = true }
 
-# System printers on Windows (winprint.rs): the job through craft-print; the printers, their
-# papers and printable areas through the same winprint and winsafe craft-print uses (safe
-# wrappers over Win32, pinned to craft-print's versions so nothing is built twice).
+# System printers, paper geometry and job submission on Windows (winprint.rs).
 [target.'cfg(windows)'.dependencies]
 craft-print = { workspace = true }
-winprint = { git = "https://github.com/storytold/winprint.rs", rev = "5f80b9baf6b58937c401656634e42d33f00ddf49", default-features = false }
-winsafe = { version = "0.0.29", default-features = false, features = ["winspool"] }
 
 [dev-dependencies]
+# The print catalog mapping tests also run on hosts without Windows printers.
+craft-print = { workspace = true }
 miniz_oxide = "0.9"
 tiff = "0.11"
 image = { workspace = true }
