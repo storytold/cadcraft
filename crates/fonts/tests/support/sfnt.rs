@@ -2,10 +2,11 @@
 //! font file in the repository or one installed on the machine: `head`, `hhea`, `maxp`, `hmtx`,
 //! `glyf`, `loca`, a format-4 `cmap` and `OS/2`, laid out in a sorted table directory.
 //!
-//! Test-only, and shared: `crates/render/src/tests.rs` (the level-of-detail fixture) and
-//! `crates/io/tests/pdf_text.rs` (the PDF writer's embedding fixtures) build their fonts with it,
-//! each including this file with `#[path]`, so neither needs a published API, a dependency or a
-//! copy of the other's tables. `crates/fonts` is the layer that reads those tables
+//! Test-only, and shared: `crates/render/src/tests.rs` (the level-of-detail fixture),
+//! `crates/io/tests/pdf_text.rs` (the PDF writer's embedding fixtures) and
+//! `crates/ui-egui/src/theme.rs` (the Tamil interface font lookup) build their fonts with it,
+//! each including this file with `#[path]`, so none needs a published API, a dependency or a
+//! copy of the others' tables. `crates/fonts` is the layer that reads those tables
 //! (`crates/fonts/src/ttf.rs`), which is why the skeleton lives beside its tests; the glyph shapes,
 //! the character map ranges and the metrics a font records stay at the caller that needs them.
 
