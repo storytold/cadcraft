@@ -460,42 +460,63 @@ pub(crate) fn xdata<'a>(tags: &'a [Tag], app: &str) -> &'a [Tag] {
     rest.get(..end).unwrap_or(&[])
 }
 
-/// Where the first list `1000 <name>` `1002 {` … `1002 }` of an xdata run lies: the index of its
-/// name group, the index after its last inner group, and whether a `1002 }` closes it there (a
-/// list left open runs to the end of the run). `None` when the run has no such list.
-fn xdata_list_bounds(x: &[Tag], name: &str) -> Option<(usize, usize, bool)> {
-    let at = x.iter().position(|t| t.code == 1000 && t.str().trim().eq_ignore_ascii_case(name))?;
-    x.get(at + 1).filter(|t| t.code == 1002 && t.str().trim() == "{")?;
-    let body = x.get(at + 2..).unwrap_or(&[]);
-    let mut depth = 0usize;
-    for (i, t) in body.iter().enumerate() {
-        if t.code == 1002 {
-            match t.str().trim() {
-                "{" => depth += 1,
-                "}" if depth == 0 => return Some((at, at + 2 + i, true)),
-                "}" => depth -= 1,
-                _ => {}
-            }
-        }
-    }
-    Some((at, x.len(), false))
+/// Whether xdata group `t` is the string `name` (any case): what names a list when a `1002 {`
+/// follows it.
+fn is_list_name(t: &Tag, name: &str) -> bool {
+    t.code == 1000 && t.str().trim().eq_ignore_ascii_case(name)
 }
 
-/// The groups inside `1000 <name>` `1002 {` … `1002 }` of an xdata run (nested braces kept).
-pub(crate) fn xdata_list<'a>(x: &'a [Tag], name: &str) -> &'a [Tag] {
-    match xdata_list_bounds(x, name) {
-        Some((at, end, _)) => x.get(at + 2..end).unwrap_or(&[]),
-        None => &[],
+/// Whether xdata group `t` is the control string `brace` (`{` or `}`).
+fn is_brace(t: &Tag, brace: &str) -> bool {
+    t.code == 1002 && t.str().trim() == brace
+}
+
+/// How many groups the body of a list takes at the start of `body` (the groups after its
+/// `1002 {`), and whether a `1002 }` closes it there; a list left open runs to the end of the
+/// run. Nested braces belong to the body.
+fn xdata_list_body(body: &[Tag]) -> (usize, bool) {
+    let mut depth = 0usize;
+    for (i, t) in body.iter().enumerate() {
+        if is_brace(t, "{") {
+            depth += 1;
+        } else if is_brace(t, "}") {
+            if depth == 0 {
+                return (i, true);
+            }
+            depth -= 1;
+        }
     }
+    (body.len(), false)
+}
+
+/// The groups inside the first list `1000 <name>` `1002 {` … `1002 }` of an xdata run (nested
+/// braces kept). The name and the opening brace are looked for together: a string that only
+/// reads `<name>`, with no brace after it, starts no list and does not hide a list after it.
+pub(crate) fn xdata_list<'a>(x: &'a [Tag], name: &str) -> &'a [Tag] {
+    let Some(at) = x.windows(2).position(|w| matches!(w, [n, open] if is_list_name(n, name) && is_brace(open, "{"))) else { return &[] };
+    let body = x.get(at + 2..).unwrap_or(&[]);
+    body.get(..xdata_list_body(body).0).unwrap_or(&[])
 }
 
 /// Remove every list `1000 <name>` `1002 {` … `1002 }` from an xdata run, each with its name
 /// group and braces: the lists [`xdata_list`] reads, so what is modelled from one is not kept
-/// raw beside it.
+/// raw beside it. A string that only reads `<name>` stays. One pass over the run; what is left
+/// holds no such list, also where a removed list stood between a name string and a brace.
 pub(crate) fn remove_xdata_lists(x: &mut Vec<Tag>, name: &str) {
-    while let Some((at, end, closed)) = xdata_list_bounds(x, name) {
-        x.drain(at..(end + usize::from(closed)).min(x.len()));
+    let mut kept: Vec<Tag> = Vec::with_capacity(x.len());
+    let mut rest = x.as_slice();
+    while let Some((t, after)) = rest.split_first() {
+        rest = after;
+        // The name is the last group kept so far: a list ends where the next group begins.
+        if is_brace(t, "{") && kept.last().is_some_and(|n| is_list_name(n, name)) {
+            kept.pop();
+            let (len, closed) = xdata_list_body(rest);
+            rest = rest.get(len + usize::from(closed)..).unwrap_or(&[]);
+        } else {
+            kept.push(t.clone());
+        }
     }
+    *x = kept;
 }
 
 /// Owner handle of a record: the first 330 outside `102 {…}` groups.
@@ -1121,5 +1142,85 @@ mod tests {
         let unit = ucs(Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
         assert!(is_named_frame(&unit, Vec3::ZERO, Vec3::new(1.0, 1e-12, 0.0), Vec3::new(-1e-12, 1.0, 0.0)));
         assert!(!is_named_frame(&unit, Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0), Vec3::new(-1.0, 0.0, 0.0)));
+    }
+
+    /// An xdata run from (code, value) pairs.
+    fn run(list: &[(i32, &str)]) -> Vec<Tag> {
+        list.iter().map(|(code, value)| Tag::s(*code, *value)).collect()
+    }
+
+    /// `x` without its DSTYLE lists.
+    fn without_dstyle(mut x: Vec<Tag>) -> Vec<Tag> {
+        remove_xdata_lists(&mut x, DSTYLE_LIST);
+        x
+    }
+
+    /// Whether a run still holds a list [`xdata_list`] would read: a DSTYLE name group followed
+    /// by an opening brace.
+    fn has_dstyle_list(x: &[Tag]) -> bool {
+        x.windows(2).any(|w| matches!(w, [a, b] if a.code == 1000 && a.str() == DSTYLE_LIST && b.code == 1002 && b.str() == "{"))
+    }
+
+    /// A string that only has a list's name starts no list: the list after it is still read,
+    /// and removing the lists takes that list and leaves the string.
+    #[test]
+    fn a_loose_name_string_does_not_hide_the_list_after_it() {
+        let list = [(1000, "DSTYLE"), (1002, "{"), (1070, "41"), (1040, "1.5"), (1002, "}")];
+        for before in [vec![(1000, "DSTYLE"), (1070, "7")], vec![(1000, "DSTYLE")]] {
+            let mut x = run(&before);
+            x.extend(run(&list));
+            x.push(Tag::s(1000, "TAIL"));
+            assert_eq!(xdata_list(&x, DSTYLE_LIST), run(&[(1070, "41"), (1040, "1.5")]), "{before:?}");
+            let mut want = run(&before);
+            want.push(Tag::s(1000, "TAIL"));
+            assert_eq!(without_dstyle(x), want, "{before:?}");
+        }
+        // A name string with no list anywhere is no list and stays.
+        let loose = run(&[(1000, "DSTYLE"), (1070, "7")]);
+        assert!(xdata_list(&loose, DSTYLE_LIST).is_empty());
+        assert_eq!(without_dstyle(loose.clone()), loose);
+    }
+
+    /// Removing takes each list whole: its nested braces with it, and a list left open to the
+    /// end of the run.
+    #[test]
+    fn removing_lists_takes_nested_braces_and_an_unclosed_list() {
+        let nested = [(1000, "DSTYLE"), (1002, "{"), (1002, "{"), (1070, "1"), (1002, "}"), (1070, "2")];
+        let mut closed = run(&[(1000, "A")]);
+        closed.extend(run(&nested));
+        closed.extend(run(&[(1002, "}"), (1000, "B")]));
+        assert_eq!(xdata_list(&closed, DSTYLE_LIST), run(&nested[2..]));
+        assert_eq!(without_dstyle(closed), run(&[(1000, "A"), (1000, "B")]));
+        let mut open = run(&[(1000, "A")]);
+        open.extend(run(&nested));
+        assert_eq!(xdata_list(&open, DSTYLE_LIST), run(&nested[2..]));
+        assert_eq!(without_dstyle(open), run(&[(1000, "A")]));
+    }
+
+    /// What is left after removing the lists holds none, also when a removed list stood between
+    /// a name string and an opening brace.
+    #[test]
+    fn removing_lists_leaves_no_list_behind() {
+        let x = run(&[(1000, "DSTYLE"), (1000, "DSTYLE"), (1002, "{"), (1070, "1"), (1002, "}"), (1002, "{"), (1070, "2"), (1002, "}"), (1000, "B")]);
+        let left = without_dstyle(x);
+        assert!(!has_dstyle_list(&left), "{left:?}");
+        assert!(xdata_list(&left, DSTYLE_LIST).is_empty());
+        assert_eq!(left.last(), Some(&Tag::s(1000, "B")));
+    }
+
+    /// Many lists one after another are all removed and the groups around and between them stay
+    /// in order (one pass over the run: the count here is far past what one object may hold).
+    #[test]
+    fn many_consecutive_lists_are_removed() {
+        const LISTS: usize = 60_000;
+        let mut x = run(&[(1000, "HEAD")]);
+        for i in 0..LISTS {
+            x.extend(run(&[(1000, "DSTYLE"), (1002, "{"), (1070, "41"), (1002, "}")]));
+            if i % 20_000 == 0 {
+                x.push(Tag::s(1070, i.to_string()));
+            }
+        }
+        x.push(Tag::s(1000, "TAIL"));
+        assert_eq!(without_dstyle(x), run(&[(1000, "HEAD"), (1070, "0"), (1070, "20000"), (1070, "40000"), (1000, "TAIL")]));
     }
 }

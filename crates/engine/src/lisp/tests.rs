@@ -644,6 +644,61 @@ fn entmod_of_a_leader_keeps_its_style_overrides() {
     assert_eq!(leader(&s), ("UGO".to_string(), overrides));
 }
 
+/// A session with one leader that has `overrides`.
+fn session_with_leader(overrides: serde_json::Value) -> Session {
+    let mut s = session();
+    let leader = cadcraft_doc::Leader {
+        vertices: vec![cadcraft_geom::Vec3::ZERO, cadcraft_geom::Vec3::new(10.0, 0.0, 0.0)],
+        arrow: true,
+        spline: false,
+        style: "Standard".into(),
+        overrides: overrides.as_object().cloned().unwrap(),
+    };
+    s.doc_mut().unwrap().add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), cadcraft_doc::EntityKind::Leader(leader)).unwrap();
+    s
+}
+
+/// The overrides of the one leader of a drawing.
+fn leader_overrides(d: &cadcraft_doc::Drawing) -> serde_json::Map<String, serde_json::Value> {
+    d.model
+        .iter()
+        .find_map(|e| match &e.kind {
+            cadcraft_doc::EntityKind::Leader(l) => Some(l.overrides.clone()),
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// A leader's DSTYLE list is its style overrides, written from the model: `ACAD` xdata that
+/// holds one is refused by entmod and entmake (nil, nothing changes), with or without overrides
+/// on the leader. Other `ACAD` data on a leader is taken and survives a save beside them.
+#[test]
+fn a_dstyle_list_in_a_leaders_acad_xdata_is_refused_and_other_acad_data_kept() {
+    const DSTYLE: &str = "(-3 (\"ACAD\" (1000 . \"DSTYLE\") (1002 . \"{\") (1070 . 41) (1040 . 9.0) (1002 . \"}\")))";
+    for overrides in [serde_json::json!({}), serde_json::json!({ "arrowSize": 1.5 })] {
+        let mut s = session_with_leader(overrides.clone());
+        let want = overrides.as_object().cloned().unwrap();
+        let count = s.doc().unwrap().model.len();
+        assert_eq!(ok(&mut s, &format!("(entmod (append (entget (entlast)) '({DSTYLE})))")), "nil", "{overrides}");
+        assert_eq!(ok(&mut s, "(assoc -3 (entget (entlast) '(\"*\")))"), "nil", "{overrides}");
+        assert_eq!(leader_overrides(s.doc().unwrap()), want);
+        // The same list after other groups of the run, and a new leader made with it.
+        let later = DSTYLE.replace("(\"ACAD\" ", "(\"ACAD\" (1000 . \"MINE\") ");
+        assert_eq!(ok(&mut s, &format!("(entmod (append (entget (entlast)) '({later})))")), "nil", "{overrides}");
+        assert_eq!(ok(&mut s, &format!("(entmake (append (entget (entlast)) '({DSTYLE})))")), "nil", "{overrides}");
+        assert_eq!(s.doc().unwrap().model.len(), count, "nothing was made");
+        // Other ACAD data, also a string that only reads DSTYLE, is foreign data and stays.
+        let other = "(\"ACAD\" (1000 . \"DSTYLE\") (1000 . \"MINE\") (1070 . 42))";
+        assert!(ok(&mut s, &format!("(entmod (append (entget (entlast)) '((-3 {other}))))")).contains("LEADER"));
+        assert_eq!(ok(&mut s, "(cdr (assoc -3 (entget (entlast) '(\"ACAD\"))))"), format!("({other})"));
+        assert_eq!(leader_overrides(s.doc().unwrap()), want);
+        let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(s.doc().unwrap()).as_bytes()).unwrap();
+        assert_eq!(leader_overrides(&back), want, "the overrides after a save and reopen");
+        s.open_drawing(back, "back", None);
+        assert_eq!(ok(&mut s, "(cdr (assoc -3 (entget (entlast) '(\"ACAD\"))))"), format!("({other})"), "{overrides}");
+    }
+}
+
 /// An edit that leaves every handle where it was (a layer change) keeps entlast's cached order;
 /// one that adds an entity rebuilds it.
 #[test]

@@ -2458,8 +2458,9 @@ fn acad_run_end(b: &[Tag]) -> usize {
 
 /// The groups kept for a leader under `ACAD` (without the `1001` groups), handles remapped, for
 /// the `ACAD` run the writer made from the leader's overrides: an application's data is one run
-/// on a record, so [`xdata`] leaves these out there. A DSTYLE list among them (set as raw xdata
-/// after the file was read) is left out: the run already holds the one the overrides give.
+/// on a record, so [`xdata`] leaves these out there. A DSTYLE list among them is left out: the
+/// run already holds the one the overrides give. (The reader keeps none, and `entmod`, `entmake`
+/// and `properties.set` refuse one; this guards kept data that reached the leader another way.)
 fn kept_acad_rest(map: &Map, x: &ForeignExtra) -> Vec<Tag> {
     let mut out = Vec::new();
     let mut inside = false;

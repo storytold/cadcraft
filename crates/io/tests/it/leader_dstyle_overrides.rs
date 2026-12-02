@@ -264,3 +264,30 @@ fn other_acad_xdata_on_a_leader_round_trips_beside_its_overrides() -> TestResult
     assert_eq!(the_leader(&second)?.0.common.xdata, kept);
     Ok(())
 }
+
+/// A string that only reads "DSTYLE" before the leader's real DSTYLE list does not hide the
+/// list: the overrides are read, the list is not kept raw beside them, and a save writes one
+/// list (not a second one from the kept data) with the loose string still there.
+#[test]
+fn a_loose_dstyle_string_before_the_list_does_not_hide_it() -> TestResult {
+    let loose_first = |tick: &str| {
+        let mut run = pairs(&[("1000", "DSTYLE"), ("1070", "7")]);
+        run.extend(dstyle(tick));
+        run
+    };
+    let first = read_dxf(dxf_with_leader_xdata(loose_first)?.as_bytes())?;
+    let (e, l) = the_leader(&first)?;
+    assert!(!l.overrides.is_empty(), "the list after the loose string is read into the overrides");
+    assert!((drawn_style(&first)?.arrow_size - 1.5).abs() < 1e-12);
+    let kept = e.common.xdata.clone();
+    assert!(has_string(&kept, "DSTYLE"), "the loose string is kept: {kept:?}");
+    assert!(!kept.iter().any(|t| t.code == 1002), "the list is modelled, not kept: {kept:?}");
+    let saved = write_dxf(&first);
+    assert_eq!(count_in_leader(&saved, "1002", "{")?, 1, "one list on the saved leader");
+    assert_eq!(count_in_leader(&saved, "1000", "DSTYLE")?, 2, "its name and the loose string");
+    assert_eq!(count_in_leader(&saved, "1001", "ACAD")?, 1);
+    let second = read_dxf(saved.as_bytes())?;
+    assert_eq!(the_leader(&second)?.0.common.xdata, kept, "the kept data is unchanged by a save and reopen");
+    assert_eq!(drawn_style(&second)?, drawn_style(&first)?);
+    Ok(())
+}
