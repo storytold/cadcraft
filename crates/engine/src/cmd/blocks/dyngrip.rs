@@ -280,6 +280,8 @@ mod tests {
                 style: "Standard".into(),
                 halign: Default::default(),
                 valign: Default::default(),
+                backwards: false,
+                upside_down: false,
             },
             invisible: false,
             constant: false,

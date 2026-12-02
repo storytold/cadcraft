@@ -1,4 +1,5 @@
 mod animation_effects;
+mod attedit_dialog;
 mod block_description_palette;
 mod chrome_geometry;
 mod clipboard_between_drawings;
@@ -16,6 +17,7 @@ mod drafting_polar_increment;
 mod drafting_settings_scroll;
 mod drafting_spacing;
 mod file_tab_titles;
+mod gpu_origin_stability;
 mod gpu_viewport_stencil;
 mod hidden_command_line;
 mod insert_attrib_dialog;

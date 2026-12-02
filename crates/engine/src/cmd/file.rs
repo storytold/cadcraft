@@ -108,6 +108,47 @@ pub fn entity_codec() -> Option<&'static EntityCodec> {
     CODEC.get()
 }
 
+/// One record written after an entity's own, at `index` (an INSERT's ATTRIB, then its SEQEND):
+/// its type name and the groups of its record, without its `0` group. AutoLISP's `entnext` and
+/// `entget` reach an INSERT's attributes through it, one record at a time (the attributes have no
+/// handle of their own in the drawing). Installed by the app with the DXF writer, a lower layer;
+/// optional, so a host without one simply has no such records ([`EntityCodec`] is unchanged).
+pub type EntitySubRecord = fn(&Drawing, &cadcraft_doc::Entity, usize) -> Option<(String, Vec<craft_dxf::Tag>)>;
+
+static SUB_RECORD: OnceLock<EntitySubRecord> = OnceLock::new();
+
+// This thread hid the optional provider ([`without_entity_sub_record`], tests only).
+#[cfg(test)]
+thread_local! {
+    static SUB_RECORD_HIDDEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub fn set_entity_sub_record(f: EntitySubRecord) {
+    let _ = SUB_RECORD.set(f);
+}
+pub fn entity_sub_record() -> Option<EntitySubRecord> {
+    #[cfg(test)]
+    if SUB_RECORD_HIDDEN.with(std::cell::Cell::get) {
+        return None;
+    }
+    SUB_RECORD.get().copied()
+}
+
+/// Run `f` as a host that did not install [`EntitySubRecord`]: `entnext` must walk the drawing's
+/// entities as it did before the provider existed. Tests only.
+#[cfg(test)]
+pub(crate) fn without_entity_sub_record<R>(f: impl FnOnce() -> R) -> R {
+    struct Unhide;
+    impl Drop for Unhide {
+        fn drop(&mut self) {
+            SUB_RECORD_HIDDEN.with(|h| h.set(false));
+        }
+    }
+    SUB_RECORD_HIDDEN.with(|h| h.set(true));
+    let _unhide = Unhide;
+    f()
+}
+
 /// The drawing's non-graphic records as written (tables, BLOCK records, objects): each one's
 /// type, groups after the type and role (see [`cadcraft_doc::foreign::ForeignKey`]). AutoLISP's
 /// `namedobjdict`, `tblobjname` and `handent` of non-graphic objects read them (installed by the
@@ -258,7 +299,7 @@ fn version_list() -> String {
 
 /// The `version` and `binary` parameters of a save: a version is a year (2018 or "2018"), "R2018"
 /// or an `$ACADVER` code ("AC1032").
-fn save_options(cmd: &str, p: &Value) -> Result<SaveAs> {
+pub(super) fn save_options(cmd: &str, p: &Value) -> Result<SaveAs> {
     let version = match p.get("version") {
         None | Some(Value::Null) => None,
         Some(v) => {
@@ -1126,10 +1167,10 @@ pub(crate) fn lost_writing(d: &Drawing, path: &str, version: Version) -> std::co
 }
 
 /// Report what the file `path`, just written from the active document (what EXPORT writes: the
-/// block while the Block Editor is open) at its own version, left out.
-pub(super) fn report_loss(s: &mut Session, r: &mut Value, path: &str) {
+/// block while the Block Editor is open) at version `asked` (else its own), left out.
+pub(super) fn report_loss(s: &mut Session, r: &mut Value, path: &str, asked: Option<Version>) {
     let Ok(d) = s.doc() else { return };
-    let version = own_version(d, path);
+    let version = asked.unwrap_or_else(|| own_version(d, path));
     let lost = lost_writing(d, path, version);
     let notes = if drops_unknown(path) { dwg_notes(d) } else { Vec::new() };
     report_lost(s, r, path, version, &lost);

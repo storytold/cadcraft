@@ -22,8 +22,9 @@ pub(crate) fn entity(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     if ctx.d.is_hidden_object(e.handle) || b.opts.cancelled() {
         return;
     }
-    // Once the build holds all the points it may, nothing more is drawn (or computed).
-    if b.points_spent() {
+    // Once the build holds all the points or primitives it may, nothing more is drawn (or
+    // computed).
+    if b.spent() {
         b.list.truncated = true;
         return;
     }
@@ -167,9 +168,9 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
                 return;
             }
             if e.common.matches_layout_orientation() && t.rotation != 0.0 {
-                mtext(b, ctx, &cadcraft_doc::MText { rotation: 0.0, ..t.clone() }, rgb, lw);
+                mtext(b, ctx, &e.common.layer, &cadcraft_doc::MText { rotation: 0.0, ..t.clone() }, rgb, lw);
             } else {
-                mtext(b, ctx, t, rgb, lw);
+                mtext(b, ctx, &e.common.layer, t, rgb, lw);
             }
         }
         EntityKind::Insert(ins) => insert(b, ctx, e, ins, rgb, own),
@@ -285,7 +286,7 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
                     Prim::Point(p) => b.point(ctx, rgb, p),
                     Prim::Infinite { base, dir, ray } => b.infinite(ctx, rgb, base, dir, ray),
                     Prim::Fill(pts) => {
-                        let tris = fill::triangulate_evenodd(&[pts]);
+                        let tris = b.region_tris(&[pts]);
                         b.tris(ctx, rgb, &tris);
                     }
                 }
@@ -307,7 +308,9 @@ fn draw_mleader(b: &mut Builder, ctx: &Ctx, e: &Entity, m: &cadcraft_doc::MLeade
         let land = m.landing.xy();
         let dir = if t.insert.x >= land.x { 1.0 } else { -1.0 };
         b.polyline(ctx, rgb, lw, &[land, land + Vec2::new(m.dogleg * dir, 0.0)]);
-        mtext(b, ctx, t, rgb, lw);
+        if b.opts.text {
+            mtext(b, ctx, &e.common.layer, t, rgb, lw);
+        }
     }
     if let Some(ins) = &m.block {
         if m.dogleg > 0.0 && !m.leaders.is_empty() {
@@ -352,7 +355,8 @@ fn draw_wipeout(b: &mut Builder, ctx: &Ctx, w: &cadcraft_doc::Wipeout, rgb: Ink,
     // 0 = none, 1 = shown and plotted, 2 = shown but not plotted.
     if b.opts.fill {
         let n = b.list.prims.len();
-        b.tris(ctx, rgb, &fill::triangulate_evenodd(std::slice::from_ref(&w.boundary)));
+        let tris = b.region_tris(std::slice::from_ref(&w.boundary));
+        b.tris(ctx, rgb, &tris);
         if let Some(p) = b.list.prims.get_mut(n) {
             p.kind = Kind::Mask;
         }

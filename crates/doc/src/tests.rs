@@ -222,6 +222,8 @@ fn visible_attributes_of_a_missing_block_still_count() {
             style: "Standard".into(),
             halign: HAlign::Left,
             valign: VAlign::Baseline,
+            backwards: false,
+            upside_down: false,
         },
         invisible,
         constant: false,
@@ -483,6 +485,8 @@ fn plain_attrib(tag: &str) -> Attrib {
             style: "Standard".into(),
             halign: HAlign::Left,
             valign: VAlign::Baseline,
+            backwards: false,
+            upside_down: false,
         },
         invisible: false,
         constant: false,
@@ -638,6 +642,8 @@ fn attdef_in_block_is_ignored_in_insert_extents() {
                 style: "Standard".into(),
                 halign: HAlign::Left,
                 valign: VAlign::Baseline,
+                backwards: false,
+                upside_down: false,
             },
             invisible: false,
             constant: false,
@@ -663,6 +669,8 @@ fn text_kind(value: &str) -> EntityKind {
         style: "Standard".into(),
         halign: HAlign::Left,
         valign: VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
     })
 }
 
@@ -678,6 +686,7 @@ fn mtext_kind(contents: &str) -> EntityKind {
         line_spacing: 1.0,
         line_spacing_exact: false,
         columns: None,
+        background: None,
     })
 }
 
@@ -1067,9 +1076,13 @@ fn many_attributes_and_definitions_are_matched_without_comparing_every_pair() {
     let EntityKind::Insert(mut ins) = plain_insert("B") else { panic!("an insert") };
     ins.attribs = (0..N).map(|i| plain_attrib(&tag('A', i))).collect();
     d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
-    let t = std::time::Instant::now();
-    assert!(!d.extents(&Space::Model).is_empty());
-    assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
+    let (bounds, cross_probes) = crate::TagKey::with_cross_probes(1000, || d.extents(&Space::Model));
+    assert!(!bounds.is_empty());
+    // Layer inheritance and the constant-value filter each query the opposite set.
+    // With no matches, an unindexed scan bypasses the probe (zero) or compares every pair.
+    for probes in cross_probes {
+        assert!((N..N * N / 8).contains(&probes), "expected indexed cross-set work, got {cross_probes:?}");
+    }
 }
 
 /// Looking a layer or a block up by name does not scan the table: a file of N layers, or of N
