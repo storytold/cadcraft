@@ -62,7 +62,7 @@ fn tin_surface_becomes_a_polyface_mesh_at_its_coordinates() {
     assert!(mesh.vertices.iter().all(|v| v.x >= corner.x && v.y >= corner.y), "the lowest point is the south-west corner, as written");
 
     let faces = mesh.faces3d();
-    assert!(!faces.is_empty() && faces.len() < 3, "visible faces are drawn and the invisible one is left out: {}", faces.len());
+    assert_eq!(faces.len(), 2, "both visible faces are drawn and the invisible one is left out");
     assert!(d.read_notes.iter().any(|n| n.contains("grid") && n.contains("Alignments")), "what isn't read is named: {:?}", d.read_notes);
 }
 
@@ -103,16 +103,54 @@ fn hostile_or_empty_landxml_is_an_error_not_a_panic() {
     assert!(mesh.vertices.iter().all(|v| v.z > 3000.0), "no point lands at elevation 0");
     assert_eq!(mesh.faces3d().len(), 1, "the face using that point is left out");
     assert!(d.read_notes.iter().any(|n| n.contains("invalid")), "{:?}", d.read_notes);
+
+    // A point without an id can't be named by a face, and doesn't take the id of a later one.
+    let unnamed = SITE.replace(r#"<P id="10">"#, "<P>").replace(r#"<P id="11">"#, r#"<P id="1">"#).replace("<F>10 11 13</F>", "<F>1 13 12</F>");
+    let d = cadcraft_io::read(unnamed.as_bytes(), "x.xml").unwrap();
+    let mesh = meshes(&d)[0].1;
+    assert_eq!(mesh.faces3d().len(), 1, "the face naming the unnamed point is left out, the one naming `1` is read");
+    assert!(mesh.faces3d()[0].corners.iter().any(|c| c.z == 3020.0), "`1` is the point that says so: {:?}", mesh.faces3d()[0]);
+    assert!(d.read_notes.iter().any(|n| n.contains("invalid")), "{:?}", d.read_notes);
+
+    // A value split across pieces of text (here CDATA, then text) that outgrows the limit is
+    // invalid, not the pieces that fit.
+    let pad = " ".repeat(200);
+    let split =
+        SITE.replace("<P id=\"11\">7450000.0 350100.0 3020.0</P>", &format!("<P id=\"11\"><![CDATA[7450000.0 350100.0 3020{pad}]]>.5{pad}</P>"));
+    let d = cadcraft_io::read(split.as_bytes(), "x.xml").unwrap();
+    assert!(meshes(&d)[0].1.vertices.iter().all(|v| v.z != 3020.0), "the elevation isn't cut to 3020");
+    assert!(d.read_notes.iter().any(|n| n.contains("invalid")), "{:?}", d.read_notes);
+}
+
+#[test]
+fn a_namespace_prefix_on_the_elements_is_read_the_same() {
+    let prefixed = r#"<?xml version="1.0"?>
+<lx:LandXML xmlns:lx="http://www.landxml.org/schema/LandXML-1.2" version="1.2">
+  <lx:Units><lx:Metric linearUnit="meter"/></lx:Units>
+  <lx:Surfaces><lx:Surface name="Pit"><lx:Definition surfType="TIN">
+    <lx:Pnts><lx:P id="1">0 0 10</lx:P><lx:P id="2">0 10 20</lx:P><lx:P id="3">10 0 30</lx:P></lx:Pnts>
+    <lx:Faces><lx:F>1 2 3</lx:F></lx:Faces>
+  </lx:Definition></lx:Surface></lx:Surfaces>
+</lx:LandXML>"#;
+    let d = cadcraft_io::read(prefixed.as_bytes(), "surface").unwrap();
+    assert_eq!(meshes(&d)[0].1.faces3d().len(), 1);
+    assert!(!d.read_notes.iter().any(|n| n.contains("units")), "{:?}", d.read_notes);
 }
 
 #[test]
 fn units_that_are_not_read_are_named() {
     let known = cadcraft_io::read(SITE.as_bytes(), "x.xml").unwrap();
     assert!(!known.read_notes.iter().any(|n| n.contains("units")), "{:?}", known.read_notes);
-    for units in [r#"<Metric linearUnit="furlong"/>"#, "<Metric/>", ""] {
-        let t = SITE.replace(r#"<Metric linearUnit="meter" areaUnit="squareMeter" volumeUnit="cubicMeter"/>"#, units);
+    let element = r#"<Units><Metric linearUnit="meter" areaUnit="squareMeter" volumeUnit="cubicMeter"/></Units>"#;
+    for (units, says) in [
+        (r#"<Units><Metric linearUnit="furlong"/></Units>"#, "`furlong` isn't known"),
+        ("<Units><Metric/></Units>", "gives no linear unit"),
+        ("<Units/>", "gives no linear unit"),
+        ("", "has no `<Units>`"),
+    ] {
+        let t = SITE.replace(element, units);
         let d = cadcraft_io::read(t.as_bytes(), "x.xml").unwrap();
-        assert!(d.read_notes.iter().any(|n| n.contains("default units")), "{units}: {:?}", d.read_notes);
+        assert!(d.read_notes.iter().any(|n| n.contains(says) && n.contains("default units")), "{units}: {:?}", d.read_notes);
         assert_eq!(meshes(&d).len(), 1, "the surface is still read");
     }
 }

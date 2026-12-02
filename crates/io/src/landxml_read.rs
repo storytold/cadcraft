@@ -87,7 +87,8 @@ struct Reader {
     drawing: Option<Drawing>,
     surface: Option<Surface>,
     /// The `id` of the open `<P>`, or the `i` flag of the open `<F>`, and the text read inside.
-    item: Option<(Item, String)>,
+    /// The point or face being read and its text; `None` once the text outgrew [`MAX_ITEM_TEXT`].
+    item: Option<(Item, Option<String>)>,
     points: usize,
     faces: usize,
     surfaces_read: usize,
@@ -95,6 +96,8 @@ struct Reader {
     units: Option<(i64, i64)>,
     /// The `linearUnit` given, when it isn't one CADCraft knows (`Some("")` when missing).
     unknown_unit: Option<String>,
+    /// Whether the file has a `<Units>` element.
+    units_seen: bool,
     grid_surfaces: usize,
     empty_surfaces: usize,
     bad_points: usize,
@@ -114,10 +117,13 @@ impl Reader {
             Event::Start { name, attrs } => self.start(name, &attrs),
             Event::End { .. } => self.end(),
             Event::Text(t) | Event::CData(t) => {
-                if let Some((_, buf)) = &mut self.item
-                    && buf.len() + t.len() <= MAX_ITEM_TEXT
-                {
-                    buf.push_str(&t);
+                // Text can come in several pieces: one that doesn't fit makes the whole item
+                // invalid, rather than a value with a piece missing.
+                if let Some((_, text)) = &mut self.item {
+                    match text {
+                        Some(buf) if buf.len() + t.len() <= MAX_ITEM_TEXT => buf.push_str(&t),
+                        _ => *text = None,
+                    }
                 }
                 Ok(())
             }
@@ -134,7 +140,8 @@ impl Reader {
             self.root_seen = true;
         }
         match (self.path.len(), name.as_str()) {
-            (1, "Units" | "Surfaces" | "Project" | "Application" | "CoordinateSystem" | "FeatureDictionary") => {}
+            (1, "Units") => self.units_seen = true,
+            (1, "Surfaces" | "Project" | "Application" | "CoordinateSystem" | "FeatureDictionary") => {}
             (1, other) => {
                 self.left_out.insert(other.to_string());
             }
@@ -158,10 +165,10 @@ impl Reader {
                 }
             }
             (5, "P") if self.parent() == Some("Pnts") && self.reading_tin() => {
-                self.item = Some((Item::Point(attr("id").map(|s| s.trim().to_string())), String::new()));
+                self.item = Some((Item::Point(attr("id").map(|s| s.trim().to_string())), Some(String::new())));
             }
             (5, "F") if self.parent() == Some("Faces") && self.reading_tin() => {
-                self.item = Some((Item::Face { hidden: attr("i").is_some_and(|i| i.trim() == "1") }, String::new()));
+                self.item = Some((Item::Face { hidden: attr("i").is_some_and(|i| i.trim() == "1") }, Some(String::new())));
             }
             _ => {}
         }
@@ -174,7 +181,7 @@ impl Reader {
         match name.as_str() {
             "P" | "F" => {
                 if let Some((item, text)) = self.item.take() {
-                    self.item_done(item, &text)?;
+                    self.item_done(item, text.as_deref())?;
                 }
             }
             "Surface" if self.path.len() == 2 => {
@@ -195,8 +202,16 @@ impl Reader {
         self.surface.as_ref().is_some_and(|s| !s.skipped)
     }
 
-    fn item_done(&mut self, item: Item, text: &str) -> Result<()> {
+    fn item_done(&mut self, item: Item, text: Option<&str>) -> Result<()> {
         let Some(s) = &mut self.surface else { return Ok(()) };
+        let Some(text) = text else {
+            match item {
+                Item::Point(_) => self.bad_points += 1,
+                Item::Face { hidden: true } => {}
+                Item::Face { hidden: false } => self.bad_faces += 1,
+            }
+            return Ok(());
+        };
         match item {
             Item::Point(id) => {
                 // A surface point is northing, easting and elevation: anything else is invalid,
@@ -206,7 +221,11 @@ impl Reader {
                     Some([n, e, z]) => (*n, *e, *z),
                     _ => (f64::NAN, 0.0, 0.0),
                 };
-                let id = id.unwrap_or_else(|| (s.points.len() + 1).to_string());
+                // Faces name points by id, so a point without one can't be used.
+                let Some(id) = id.filter(|id| !id.is_empty()) else {
+                    self.bad_points += 1;
+                    return Ok(());
+                };
                 if !(north.is_finite() && east.is_finite() && z.is_finite()) || s.ids.contains_key(&id) {
                     self.bad_points += 1;
                     return Ok(());
@@ -291,6 +310,9 @@ impl Reader {
         match self.unknown_unit.as_deref() {
             Some("") => notes.push("LandXML: `<Units>` gives no linear unit, so the drawing keeps its default units".to_string()),
             Some(u) => notes.push(format!("LandXML: linear unit `{u}` isn't known, so the drawing keeps its default units")),
+            None if self.units.is_none() && self.units_seen => {
+                notes.push("LandXML: `<Units>` gives no linear unit, so the drawing keeps its default units".to_string())
+            }
             None if self.units.is_none() => notes.push("LandXML: the file has no `<Units>`, so the drawing keeps its default units".to_string()),
             None => {}
         }
@@ -307,7 +329,7 @@ impl Reader {
         }
         if self.bad_points + self.bad_faces > 0 {
             notes.push(format!(
-                "LandXML: left out as invalid: {} and {} (unreadable numbers, repeated point ids, or faces naming a point that isn't there)",
+                "LandXML: left out as invalid: {} and {} (unreadable numbers, points without an id or with a repeated one, or faces naming a point that isn't there)",
                 count(self.bad_points, "point", "points"),
                 count(self.bad_faces, "face", "faces")
             ));
