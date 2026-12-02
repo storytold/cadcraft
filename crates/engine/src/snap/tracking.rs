@@ -154,6 +154,8 @@ pub enum PathKind {
     Parallel,
     /// The whole extension of an acquired object (APP): only its crossings snap.
     Apparent,
+    /// The direction ortho holds the cursor to from the base point: only its crossings snap.
+    Ortho,
 }
 
 /// One tracking path.
@@ -166,15 +168,15 @@ pub struct Path {
     /// the base point.
     pub from: Vec2,
     /// The tooltip name: the acquired point's snap ("Endpoint" …), "Polar", "Extension",
-    /// "Parallel" or "Apparent Intersection".
+    /// "Parallel", "Apparent Intersection" or "Ortho".
     pub name: &'static str,
 }
 
 impl Path {
     /// Whether the cursor slides along this path (an Apparent Intersection path only snaps
-    /// where it crosses something).
+    /// where it crosses something, and so does ortho's, which projects the cursor anyway).
     fn slides(&self) -> bool {
-        self.kind != PathKind::Apparent
+        !matches!(self.kind, PathKind::Apparent | PathKind::Ortho)
     }
 }
 
@@ -247,6 +249,8 @@ pub struct TrackConfig {
     pub track_angles: Vec<f64>,
     /// POLARMODE bit 8: acquire with Shift instead of resting the cursor.
     pub shift_acquire: bool,
+    /// The unit direction ortho holds the cursor to from the base point, when it does.
+    pub ortho: Option<Vec2>,
 }
 
 impl TrackConfig {
@@ -273,6 +277,7 @@ impl TrackConfig {
             polar_angles: if s.polarmode && !s.orthomode { polar } else { Vec::new() },
             track_angles,
             shift_acquire: s.polar_flags & polarmode::SHIFT_ACQUIRE != 0,
+            ortho: None,
         }
     }
 
@@ -431,6 +436,7 @@ impl Tracker {
         let mut out = Vec::new();
         let ray = |origin: Vec2, a: f64| PathShape::Ray { origin, dir: Vec2::from_angle(a) };
         if let Some(b) = base.filter(|b| b.is_finite()) {
+            out.extend(cfg.ortho.map(|dir| Path { shape: PathShape::Ray { origin: b, dir }, kind: PathKind::Ortho, from: b, name: "Ortho" }));
             out.extend(cfg.polar_angles.iter().map(|a| Path { shape: ray(b, *a), kind: PathKind::Polar, from: b, name: "Polar" }));
         }
         for acq in &self.acquired {
@@ -780,7 +786,8 @@ pub struct CursorQuery {
 impl crate::Session {
     /// The cursor at a point prompt, snapped: running object snaps first (resting on a snap point
     /// acquires it for tracking), then grid snap, then tracking paths (polar, object snap
-    /// tracking, Extension, Parallel, Apparent Intersection), then ortho.
+    /// tracking, Extension, Parallel, Apparent Intersection, where ortho's direction crosses
+    /// something), then ortho.
     pub fn snap_cursor(&mut self, raw: Vec2, q: &CursorQuery) -> CursorSnap {
         // Snap and grid spacing are the drawing's (SNAPUNIT/GRIDUNIT live in its header).
         let mut s = self.drafting_settings();
@@ -795,7 +802,7 @@ impl crate::Session {
         }
         // Polar angles relative to the last segment when the base point is where it ends.
         let last = self.last_segment.filter(|(_, b)| q.base.is_some_and(|base| base.near(*b, 1e-9 * (1.0 + b.len())))).map(|(a, b)| a.angle_to(b));
-        let cfg = TrackConfig::relative_to(&s, angbase, last);
+        let mut cfg = TrackConfig::relative_to(&s, angbase, last);
         let osmode = s.osmode | if s.osnaphatch { mode::HATCH } else { 0 };
         let ix = crate::spatial::index(&doc, &space);
         let (hit, near_prims) = super::osnap_with_neighborhood(&doc, &space, &ix, raw, q.aperture, osmode, q.base, q.deferred);
@@ -815,6 +822,12 @@ impl crate::Session {
         if s.snapmode && !s.polarsnap {
             let (origin, angle) = super::grid_frame_in(&doc, &space);
             p = super::grid_snap(p, doc.header.snap_unit(), origin, angle);
+        }
+        if let Some(b) = q.base
+            && s.orthomode
+            && !q.corner
+        {
+            cfg.ortho = Some((super::iso::constrain(&s, b, p) - b).normalized());
         }
         if let Some(mut t) = self.tracking.track(&doc, &space, p, q.aperture, q.tol, &cfg, q.base) {
             // PolarSnap (SNAPTYPE 1): steps of POLARDIST, or of the snap X spacing when it is 0.

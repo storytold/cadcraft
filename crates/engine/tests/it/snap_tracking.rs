@@ -147,6 +147,48 @@ fn a_tracking_path_snaps_where_it_crosses_an_object() {
     assert!(t.object.is_none() && t.point.near(v(10.0, 8.1), 1e-9));
 }
 
+/// #3684: with ortho on, the cursor snaps where the ortho direction from the base point crosses an
+/// object; anywhere else it is only projected.
+#[test]
+fn the_ortho_direction_snaps_where_it_crosses_an_object() {
+    let mut s = session(mode::INT);
+    s.execute("ortho", &json!({ "on": true })).unwrap();
+    s.execute("polar", &json!({ "on": false })).unwrap();
+    // A line drawn over the bottom edge, and a sloped edge above it.
+    line(&mut s, (0.0, 0.0), (10.0, 0.0));
+    line(&mut s, (0.0, 0.0), (5.0, 0.0));
+    line(&mut s, (0.0, 8.0), (10.0, 12.0));
+    let (base, c) = (Some(v(5.0, 0.0)), v(5.1, 9.9));
+    let r = at(&mut s, c, base);
+    let t = r.track.expect("ortho direction ∩ object");
+    assert!(t.point.near(v(5.0, 10.0), 1e-9) && r.point == t.point, "{:?}", t.point);
+    assert_eq!(t.object, Some("Intersection"));
+    assert!(t.along().is_none() && t.paths.len() == 1 && t.paths[0].name == "Ortho");
+    // Away from the edge there is no path to slide on: ortho projects the cursor as ever.
+    let free = at(&mut s, v(5.05, 4.0), base);
+    assert_eq!((free.point, free.track), (v(5.0, 4.0), None));
+    // Overridden by Shift, at a window's other corner, or with no base point: no ortho, no snap.
+    for q in [CursorQuery { shift: true, ..query(base, 100.0) }, CursorQuery { corner: true, ..query(base, 100.0) }, query(None, 100.0)] {
+        assert_eq!(s.snap_cursor(c, &q).track, None, "{q:?}");
+    }
+    // Along the turned axes of an isometric plane.
+    let left = v(0.0, 3.0) + Vec2::from_angle(30f64.to_radians()) * 12.0;
+    line(&mut s, (left.x, left.y - 3.0), (left.x, left.y + 3.0));
+    s.settings.isodraft = true;
+    s.settings.isoplane = snap::iso::IsoPlane::Top;
+    let t = at(&mut s, left + v(0.05, 0.1), Some(v(0.0, 3.0))).track.expect("isometric axis ∩ object");
+    assert!(t.point.near(left, 1e-9) && t.object == Some("Intersection"), "{:?}", t.point);
+    s.settings.isodraft = false;
+    // Without Intersection running, only the projection.
+    setvar(&mut s, "OSMODE", json!(mode::END));
+    let end = at(&mut s, c, base);
+    assert_eq!((end.point, end.track), (v(5.0, 9.9), None));
+    // The path of an acquired point is followed no further than where the two cross.
+    rest(&mut s, v(10.0, 12.02), None);
+    let t = at(&mut s, v(5.1, 11.95), base).track.expect("ortho direction and alignment path");
+    assert!(t.point.near(v(5.0, 12.0), 1e-9) && t.paths.len() == 2, "{t:?}");
+}
+
 #[test]
 fn polar_angles_increment_additional_and_tracking() {
     let mut s = session(mode::END);

@@ -85,7 +85,7 @@ percentages below are from 2026-10-11 and were not re-measured. Remaining: **≈
 
 | Feature | AutoCAD | CADCraft |
 |---|---|---|
-| Ortho (F8) | yes, Shift overrides it while held | yes; holding Shift turns it on or off while held (`Session::snap_cursor`, `snap/tracking.rs`) |
+| Ortho (F8) | yes, Shift overrides it while held | yes; holding Shift turns it on or off while held; where the ortho direction crosses an object Intersection snaps (#3684) (`Session::snap_cursor`, `snap/tracking.rs`) |
 | Polar tracking increment | yes | yes, measured from ANGBASE; dotted path and "Polar: d < a°" tooltip (`snap/tracking.rs`, `canvas.rs` `draw_tracking`) |
 | Additional polar angles, relative to last segment | yes | additional angles yes (POLARADDANG); relative to the last segment with POLARMODE bit 1 (`snap/tracking.rs`, #450) |
 | Polar distance snap (PolarSnap) | yes | yes: SNAPTYPE 1 steps along the tracking paths by POLARDIST (#450; also over the isometric snap, #633) (`snap/tracking.rs` `polar_snap`) |
