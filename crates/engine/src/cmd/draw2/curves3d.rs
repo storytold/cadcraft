@@ -308,6 +308,7 @@ impl Interactive for SplineCvM {
             2 => Prompt::new("Enter next point", Accept::POINT).kw(&["Undo"]).base_opt(self.pts.last().copied()),
             _ => Prompt::new("Enter next point", Accept::POINT).kw(&["Close", "Undo"]).base_opt(self.pts.last().copied()),
         }
+        .start_opt(self.pts.first().copied().filter(|_| self.pts.len() >= 2))
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if self.asking_degree {

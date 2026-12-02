@@ -81,6 +81,7 @@ impl Interactive for SplineM {
                 Prompt::new("Enter next point", Accept::POINT).kw(&["end Tangency", "toLerance", "Undo", "Close"]).base_opt(self.pts.last().copied())
             }
         }
+        .start_opt(self.pts.first().copied().filter(|_| self.pts.len() >= 2))
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if let Some(a) = &mut self.ask {

@@ -799,6 +799,7 @@ impl crate::Session {
         let osmode = s.osmode | if s.osnaphatch { mode::HATCH } else { 0 };
         let ix = crate::spatial::index(&doc, &space);
         let (hit, near_prims) = super::osnap_with_neighborhood(&doc, &space, &ix, raw, q.aperture, osmode, q.base, q.deferred);
+        let hit = self.snap_own_start(raw, q.aperture, osmode, hit);
         let cand = match (osmode & mode::HATCH, near_prims.as_deref()) {
             (0, Some(prims)) => candidate_with_prims(raw, hit.as_ref(), q.aperture, &cfg, q.base, prims),
             _ => candidate(&doc, &space, raw, hit.as_ref(), q.aperture, &cfg, q.base),
@@ -838,5 +839,18 @@ impl crate::Session {
             p = super::iso::ortho(&s, b, p);
         }
         CursorSnap { point: p, snap: None, track: None, wait }
+    }
+
+    /// The object snap at `cursor`: `hit` from the drawing, or the Endpoint snap to the first point
+    /// of the curve being drawn ([`crate::prompt::Prompt::start`]) when `osmode` has Endpoint and it
+    /// ranks before `hit`.
+    pub fn snap_own_start(&self, cursor: Vec2, aperture: f64, osmode: u32, hit: Option<SnapHit>) -> Option<SnapHit> {
+        if osmode & mode::END == 0 || osmode & mode::OFF != 0 || !aperture.is_finite() {
+            return hit;
+        }
+        let Some(start) = self.current_prompt().and_then(|p| p.start) else { return hit };
+        let own = SnapHit::plain(mode::END, start);
+        let first = start.dist(cursor) <= aperture && hit.is_none_or(|h| own.rank(cursor, aperture) < h.rank(cursor, aperture));
+        if first { Some(own) } else { hit }
     }
 }
