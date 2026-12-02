@@ -19,6 +19,12 @@ fn literal_whitespace_delimiters_are_preserved() {
 }
 
 #[test]
+fn empty_custom_delimiter_falls_back_to_comma() {
+    assert_eq!(parse_delimiter("custom", Some("")), ",");
+    assert_eq!(parse_delimiter("custom", None), ",");
+}
+
+#[test]
 fn cp1251_mapping_matches_published_table() {
     let bytes = [0x99, 0x9A, 0x9B, 0x9C, 0x9D, 0x9E, 0x9F];
     assert_eq!(decode_cp1251(&bytes), "™љ›њќћџ");
