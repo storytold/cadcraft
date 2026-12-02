@@ -30,9 +30,10 @@ pub(super) struct FileRef {
 }
 
 impl FileRef {
-    /// Whether to ask before redefining: a plain path whose block already exists.
+    /// Whether to ask before redefining: a plain path whose block already exists. EXPERT 2 or
+    /// more answers Yes without asking.
     pub fn ask_redefine(&self, s: &Session) -> bool {
-        !self.explicit && s.doc().is_ok_and(|d| d.block(&self.name).is_some())
+        !self.explicit && s.doc().is_ok_and(|d| d.block(&self.name).is_some() && d.header.i64("EXPERT", 0) < 2)
     }
 
     /// Read the file and (re)define its block. Returns the block's name.
@@ -88,9 +89,11 @@ pub(super) fn read_drawing(path: &str) -> Result<Drawing> {
     Err(last.unwrap_or_else(|| bad("insert", format!("{path}: file not found"))))
 }
 
+/// The bytes of the drawing to insert, held to the automation roots.
 fn read_file(_path: &str) -> Result<Vec<u8>> {
     #[cfg(not(target_arch = "wasm32"))]
     {
+        crate::file_access::check_read(_path).map_err(|e| bad("insert", e))?;
         crate::capped_read::read_capped(std::path::Path::new(_path), crate::cmd::file::MAX_DRAWING_BYTES)
             .map_err(|e| bad("insert", format!("{_path}: {e}")))
     }
