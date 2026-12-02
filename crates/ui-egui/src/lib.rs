@@ -354,7 +354,11 @@ pub struct CadApp {
     /// The framework dialogs CADCraft keeps open (the update dialogs), run after its own UI.
     pub framework_dialogs: craft_ui::dialog::DialogHost,
     /// One synthetic batch has been put into `RawInput` and is waiting for a real `App::ui` call.
-    synthetic_injected: bool,
+    pub(crate) synthetic_injected: bool,
+    /// The agent folders in force while input an agent queued (`ui.click`, `ui.key`, `ui.text`…)
+    /// waits for the frames that handle it, so what that input starts is held to them as the
+    /// request itself was ([`CadApp::guarded_ui`]).
+    pub(crate) agent_input_roots: Option<std::sync::Arc<cadcraft_engine::file_access::AutomationRoots>>,
     /// Counts settled UI passes (one per painted frame; never hidden logic-only ticks or
     /// discarded passes).
     pub ui_frames: u64,
@@ -450,6 +454,7 @@ impl CadApp {
             framework_host: framework::host(),
             framework_dialogs: craft_ui::dialog::DialogHost::default(),
             synthetic_injected: false,
+            agent_input_roots: None,
             ui_frames: 0,
             #[cfg(not(target_arch = "wasm32"))]
             frame_cap: None,
@@ -1338,6 +1343,9 @@ impl CadApp {
             }
             control::Outcome::Screenshot { path } => capture::admit(self, ctx, path, reply),
         }
+        if roots.is_some() && !self.synthetic.is_empty() {
+            self.agent_input_roots = roots.cloned();
+        }
         // A command can switch drawings or move the focus; a screenshot queued before it must
         // see that transition even if a later command returns to the same drawing.
         capture::note_identity(self, ctx);
@@ -1534,6 +1542,32 @@ mod tests {
         let mut third = egui::RawInput::default();
         a.raw_input_hook(&ctx, &mut third);
         assert!(third.events.iter().any(|event| matches!(event, egui::Event::Key { key: egui::Key::B, .. })));
+    }
+
+    /// Input an agent queues in the window (`ui.text`, `ui.key`, `ui.click`) is handled frames later,
+    /// so the agent folders stay in force until that input has gone through a UI pass; input from
+    /// `--control` (no roots) leaves nothing in force.
+    #[test]
+    fn agent_input_keeps_the_agent_folders_until_it_is_handled() {
+        let mut a = app();
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let (req, _reply) = control::ControlRequest::new("ui.text", json!({"text": "x"}));
+        a.answer_control(&ctx, &req, None);
+        assert!(a.agent_input_roots.is_none(), "--control input is not confined");
+        a.synthetic.clear();
+        let roots = cadcraft_engine::file_access::AutomationRoots::none();
+        let (req, _reply) = control::ControlRequest::new("ui.text", json!({"text": "x"}));
+        a.answer_control(&ctx, &req, Some(&roots));
+        assert!(a.agent_input_roots.is_some(), "in force while the text waits");
+        let mut raw = egui::RawInput::default();
+        a.raw_input_hook(&ctx, &mut raw);
+        let mut out = ctx.run_ui(raw, |ui| {
+            a.guarded_logic(ui.ctx());
+            a.guarded_ui(ui);
+        });
+        out.textures_delta.clear();
+        assert!(a.agent_input_roots.is_none(), "the text went through a UI pass");
     }
 
     #[test]
