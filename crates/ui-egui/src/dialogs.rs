@@ -31,6 +31,45 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         "about" => about(ctx, &mut open),
         "preview" => crate::exchange::dialog(app, ctx, &mut open),
         "pdfimport" => crate::exchange::pdf_dialog(app, ctx, &mut open),
+        "importpoints" => {
+            if let Some((cmd_id, params)) = crate::importpoints::dialog(app, ctx, &mut open) {
+                match cmd_id {
+                    "ui.pick_points_file" => {
+                        let dir = app.ui.import_points.as_ref().map(|s| s.path.clone()).unwrap_or_default();
+                        let _ = app.pick_then(crate::Pick::Points(dir), |app, path| {
+                            if let Some(st) = &mut app.ui.import_points {
+                                st.path = path;
+                                st.load_error = None;
+                                match cadcraft_engine::cmd::importpoints::read_file_text(&st.path) {
+                                    Some(text) => st.text = text,
+                                    None => {
+                                        st.text.clear();
+                                        st.load_error = Some(format!("Cannot read file: {}", st.path));
+                                    }
+                                }
+                            }
+                            Ok(serde_json::Value::Null)
+                        });
+                    }
+                    "ui.load_points_file" => {
+                        let path = params.get("path").and_then(|v| v.as_str()).unwrap_or("");
+                        if let Some(st) = &mut app.ui.import_points {
+                            st.load_error = None;
+                            match cadcraft_engine::cmd::importpoints::read_file_text(path) {
+                                Some(text) => st.text = text,
+                                None => {
+                                    st.text.clear();
+                                    st.load_error = Some(format!("Cannot read file: {path}"));
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        let _ = app.run(cmd_id, params);
+                    }
+                }
+            }
+        }
         "commands" => commands(app, ctx, &mut open),
         "attedit" => crate::attedit::dialog(app, ctx, &mut open),
         "bedit" => crate::bedit::dialog(app, ctx, &mut open),

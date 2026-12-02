@@ -36,7 +36,7 @@ pub fn start_pick(window: Arc<winit::window::Window>, ui: egui::Context) -> Star
                 let picked = dialog.set_file_name(name).save_file();
                 Box::pin(async move { picked.await.map(path) })
             }
-            Pick::Lisp(dir) | Pick::Pgp(dir) => {
+            Pick::Lisp(dir) | Pick::Pgp(dir) | Pick::Points(dir) => {
                 let dialog = if dir.is_empty() { dialog } else { dialog.set_directory(dir) };
                 let picked = dialog.pick_file();
                 Box::pin(async move { picked.await.map(path) })

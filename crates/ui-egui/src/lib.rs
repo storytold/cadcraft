@@ -37,6 +37,7 @@ pub mod docking;
 mod drawing_fonts;
 pub mod fault;
 pub mod framework;
+pub mod importpoints;
 // The Find and Replace window behind the FIND command.
 pub mod arraydlg;
 pub mod finddlg;
@@ -147,6 +148,7 @@ pub struct UiState {
     pub last_lisp_dir: Option<String>,
     /// The folder the Command Aliases dialog last imported a `.pgp` file from.
     pub last_pgp_dir: Option<String>,
+    pub import_points: Option<importpoints::ImportPointsState>,
 }
 
 /// A DXF/DWG file version (2000 … 2018).
@@ -226,6 +228,7 @@ impl Default for UiState {
             recent_files: Vec::new(),
             last_lisp_dir: None,
             last_pgp_dir: None,
+            import_points: None,
         }
     }
 }
@@ -250,6 +253,8 @@ pub struct Services {
     pub no_file_system: bool,
     /// Pick a `.pgp` alias file, starting in the folder given (the last import's).
     pub pick_pgp: Option<Box<dyn Fn(Option<&str>) -> Option<String>>>,
+    /// Pick a points file for Import Points.
+    pub pick_points: Option<Box<dyn Fn(Option<&str>) -> Option<String>>>,
     /// The app binary's last step as the app leaves, run once at the end of its `on_exit`. On
     /// macOS every quit ends the process inside AppKit's terminate, after `on_exit`, so code
     /// after `eframe::run_native` never runs there (the Nightly session record is finished here).
@@ -267,6 +272,7 @@ pub enum Pick {
     Save(String),
     Lisp(String),
     Pgp(String),
+    Points(String),
 }
 
 /// Shows a file dialog without waiting for it and calls the callback (from any thread) with the
@@ -503,6 +509,7 @@ impl CadApp {
             Pick::Save(_) => self.services.pick_save.is_some(),
             Pick::Lisp(_) => self.services.pick_lisp.is_some(),
             Pick::Pgp(_) => self.services.pick_pgp.is_some(),
+            Pick::Points(_) => self.services.pick_points.is_some(),
         };
         if !available {
             return None;
@@ -535,6 +542,7 @@ impl CadApp {
             Pick::Save(name) => self.services.pick_save.as_ref().and_then(|f| f(name)),
             Pick::Lisp(dir) => self.services.pick_lisp.as_ref().and_then(|f| f(dir)),
             Pick::Pgp(dir) => self.services.pick_pgp.as_ref().and_then(|f| f(Some(dir.as_str()).filter(|d| !d.is_empty()))),
+            Pick::Points(dir) => self.services.pick_points.as_ref().and_then(|f| f(Some(dir.as_str()).filter(|d| !d.is_empty()))),
         };
         Some(match path {
             Some(path) => then(self, path),
