@@ -49,9 +49,9 @@ pub(crate) fn edge_segments_over(s: &Session, edges: Edges, exclude: Handle, ove
     // its first piece under the object's handle and the others under new ones, so only the first
     // stays one of the picked edges, as in a run of trims on the drawing itself.
     let is_edge = |h: &Handle| edges.only.is_none_or(|es| es.contains(h));
-    for e in store.iter() {
+    let mut visit = |e: &Entity| {
         if !d.is_visible(e) {
-            continue;
+            return;
         }
         match overlay.get(&e.handle) {
             Some(pieces) => {
@@ -63,6 +63,22 @@ pub(crate) fn edge_segments_over(s: &Session, edges: Edges, exclude: Handle, ove
             }
             None if e.handle != exclude && is_edge(&e.handle) => add(&e.kind),
             None => {}
+        }
+    };
+    match edges.only {
+        // Only the given edges: look them up rather than scan the whole space for them. A piece
+        // of one is keyed by its handle in the overlay, and the other pieces are never edges.
+        Some(es) => {
+            let mut seen = std::collections::HashSet::new();
+            for e in es.iter().filter(|h| seen.insert(**h) && store.contains(**h)).filter_map(|h| d.entity(*h)) {
+                visit(e);
+            }
+        }
+        // Every object is an edge (Quick mode, run on every preview): walk the space as it is.
+        None => {
+            for e in store.iter() {
+                visit(e);
+            }
         }
     }
     Ok(out)
@@ -392,7 +408,7 @@ const MAX_SELF_CROSSINGS: usize = 1 << 16;
 /// across it, on lines, arcs and circles too. On open polylines from 1e-3 to 1e9 long it was within
 /// 5e-7, and 5.1e-7 away trimmed at the cut (around a closed rectangle it reached a little further,
 /// to 1e-6; on a line, further still, to 5e-4 on one 10 long).
-const ON_CUT: f64 = 5e-7;
+pub(crate) const ON_CUT: f64 = 5e-7;
 
 /// The refusal when every cut was passed over ([`ON_CUT`]): the object meets an edge, at the pick,
 /// so Quick mode leaves it in place rather than erasing it as one no edge crosses.

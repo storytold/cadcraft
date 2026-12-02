@@ -136,7 +136,14 @@ pub fn stretch_grip(kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityK
         EntityKind::Polyline3d(p) => set_xy(p.points.get_mut(index)?, to),
         EntityKind::Spline(sp) => {
             if sp.fit.is_empty() {
-                *sp.control.get_mut(index)? = to;
+                // A closed spline's repeats of the control vertex move with it (#3566).
+                let copies = sp.control_copies(index);
+                if copies.is_empty() {
+                    return None;
+                }
+                for i in copies {
+                    *sp.control.get_mut(i)? = to;
+                }
             } else {
                 let mut fit = sp.fit.clone();
                 *fit.get_mut(index)? = to;

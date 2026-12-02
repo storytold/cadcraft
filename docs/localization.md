@@ -33,11 +33,19 @@ dialogs, and the About window's controls. The command reference can be searched 
 command ID, English label, or translated label. A missing entry falls back to English and
 never fails a build; `cargo xtask i18n` (a step of `cargo xtask ci`) lists each language's.
 
-Czech has 1,215 catalog rows (counted 2026-10-24), covering the reference catalog and every marked UI
-literal when it landed, including Options. Four `menu` entries distinguish menu headings from object/command
+Czech has 1,672 catalog rows (counted 2026-11-28), including the Dimension Style Manager,
+dimension and text properties, unit formats and arrowheads, and 19 later strings for the Array
+dialog, the update and right-click option hints, the unsaved-changes prompt, and Unnamed. Four `menu` entries distinguish menu headings from object/command
 labels: **Zobrazení / Pohled**, **Kreslení / Kreslit**, **Kótování / Kóta**, and **Modifikace / Upravit**.
 The translation is AI-assisted work by @Losminek, reviewed against Czech desktop and CAD UI
 conventions and an independent review pass; it has not yet been proofread by a native speaker.
+
+Russian has 2,274 catalog rows (counted 2026-11-28). The original catalog was contributed by
+@pechnikov2026-star; this update adds the remaining rows, Linux desktop, AppStream and MIME
+strings, and 15 later UI labels (the Array dialog, and the update and right-click option hints).
+Four `menu` entries are present. Wording corrections from @JaffarSk24 on #2296 are included.
+Native-speaker polish on the new rows is welcome.
+
 
 Korean has **1,235 rows**: 1,229 ordinary labels, four contextual menu headings, and
 two single-form count templates. It covers the union of the existing catalogs, including
@@ -64,16 +72,18 @@ a count takes one form because a Hungarian numeral is followed by the singular. 
 was written from the meaning of CADCraft's English strings; no other product's localization was
 used as a source. It has not yet been proofread by an independent native speaker.
 
-Turkish has **1,330 rows**: the union of the existing catalogs, four contextual menu headings
-(**Ölçülendirme** for the Dimension menu, **Ölçü** for the object) and two single-form count
-templates, since a Turkish noun stays singular after a number ("3 commit"). No marked UI literal
+Turkish has **2,248 rows** (2,242 ordinary labels, four contextual menu headings —
+**Ölçülendirme** for the Dimension menu, **Ölçü** for the object — and two single-form count
+templates, since a Turkish noun stays singular after a number, "3 commit"). No marked UI literal
 falls back to English. Prompts read "… girin" for Enter and "… belirtin" for Specify, and clickable
 keywords (`Top`, `Zero`, `Bottom`, `_tan to`, `nX`/`nXP`) keep the spelling the engine accepts.
-The translation is original, AI-assisted work by @ogzhnklvz, written from the English strings with
-Turkish desktop-CAD vocabulary (Katman, Tarama, Yuvarlatma, Pah, Öteleme, Nesne Kenetleme,
-Görünüm Penceresi); the running app was reviewed by a native speaker, and line-by-line
-proofreading is still to do. The bundled
-egui fonts cover `Ç Ğ İ Ö Ş Ü ç ğ ı ö ş ü`.
+The original catalog is AI-assisted work by @ogzhnklvz, written from the English strings
+with Turkish desktop-CAD vocabulary (Katman, Tarama, Yuvarlatma, Pah, Öteleme, Nesne Kenetleme,
+Görünüm Penceresi); the running app for that original catalog was reviewed by a native speaker, and
+line-by-line proofreading is still to do. The 870 additional rows added in #3291 are original,
+AI-assisted translations by @HolyZephyros written from CADCraft's English strings (no other catalog
+or proprietary localization used as a source) and have not yet been reviewed by a native speaker.
+The bundled egui fonts cover `Ç Ğ İ Ö Ş Ü ç ğ ı ö ş ü`.
 
 Drawing titles, layer/layout/block/style names, parameter names and expressions, text in a
 drawing, and command-line input are user data and retain their original spelling. Clickable
