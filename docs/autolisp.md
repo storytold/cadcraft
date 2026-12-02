@@ -29,8 +29,9 @@ CADCraft runs AutoLISP routines (`.lsp` files). What is here and what is not yet
   opens a file dialog. `inputs` answer `get…` calls in order (numbers, strings, `[x, y]` points);
   a call with none left gets nil. `getangle` and `getorient` read an input as the same answer at
   their prompt and return radians: `45` is 45 typed (in AUNITS), `"0.5r"` and `"50g"` carry their
-  unit, a point is a point picked, `null` is Enter. An input they refuse is reported in `output`
-  and the next one is taken.
+  unit, a point is a point picked, `null` is Enter. A string is that text typed: `""` is Enter,
+  and coordinates (`"1,1"`, `"@1,1"`, `"1<45"`) are a point in the current UCS. An input they
+  refuse is reported in `output` and the next one is taken.
 
 ### At startup
 

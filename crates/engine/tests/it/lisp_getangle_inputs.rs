@@ -129,3 +129,74 @@ fn an_answer_getangle_refuses_is_reported_and_the_next_one_taken() {
     let code = "(progn (initget 2 \"Reference\") (getangle))";
     assert_eq!(value(&mut s, code, json!([0, "r"])), "\"Reference\"");
 }
+
+/// Empty or blank text given as an input is Enter, as an empty line is at the prompt: nil, and
+/// the next call keeps its own input. With `initget` bit 1 Enter is refused, and the next input
+/// is the answer.
+#[test]
+fn empty_text_given_to_getangle_is_enter() {
+    let mut s = Session::new();
+    assert_eq!(value(&mut s, "(list (getangle) (getreal))", json!(["", 30])), "(nil 30)");
+    assert_eq!(value(&mut s, "(list (getorient '(0 0)) (getreal))", json!(["  ", 30])), "(nil 30)");
+    // Enter is not allowed: the empty text is refused as Enter is, and 30 answers the call.
+    let r = run(&mut s, "(progn (initget 1) (list (equal (getangle) (/ pi 6) 1e-9) (getreal)))", json!(["", 30, 2.5]));
+    assert_eq!(r["value"], "(T 2.5)", "{r}");
+    let null = run(&mut s, "(progn (initget 1) (list (equal (getangle) (/ pi 6) 1e-9) (getreal)))", json!([null, 30, 2.5]));
+    assert_eq!(r["output"], null["output"], "refused with the words Enter is refused with");
+}
+
+/// Coordinates given as text are a point, as they are typed at the prompt: with the base point
+/// they give the angle of the line, two of them do without one, and the next call keeps its own
+/// input.
+#[test]
+fn coordinate_text_given_to_getangle_is_a_point() {
+    let mut s = Session::new();
+    assert_eq!(value(&mut s, "(list (equal (getangle '(0 0)) (/ pi 4) 1e-9) (getreal))", json!(["1,1", 2.5])), "(T 2.5)");
+    assert!(off(&mut s, "(getangle)", json!(["1,1", "2,3"]), 2f64.atan2(1.0)) < TOL);
+    assert!(off(&mut s, "(getorient '(1 1))", json!(["1,2"]), FRAC_PI_2) < TOL);
+    // The polar and relative forms are points as well (the last point is the origin here).
+    assert!(off(&mut s, "(getangle '(0 0))", json!(["1<45"]), FRAC_PI_4) < TOL);
+    assert!(off(&mut s, "(getangle '(0 0))", json!(["@1,1"]), FRAC_PI_4) < TOL);
+    // A keyword that also reads as a point (`@`, the last point) stays the keyword, as at the prompt.
+    assert_eq!(value(&mut s, "(progn (initget \"@\") (getangle '(1 1)))", json!(["@"])), "\"@\"");
+}
+
+/// The angle `text` gives when typed at the prompt of `call`, and how far the angle it gives as
+/// an input is from that.
+fn typed_and_given(s: &mut Session, call: &str, text: &str) -> (String, f64) {
+    s.cmdline(&format!("(setq typed {call})")).unwrap();
+    s.cmdline(text).unwrap();
+    let typed = value(s, "typed", json!([]));
+    let apart = value(s, &format!("(abs (- {call} typed))"), json!([text]));
+    let apart = apart.parse().unwrap_or_else(|_| panic!("{call} {text}: {apart} (typed: {typed})"));
+    (typed, apart)
+}
+
+/// Every form of point and angle text gives, as an input, the angle it gives typed at the
+/// prompt: absolute, relative to the last point, polar, world coordinates, bare and unit-bearing
+/// angles; also with the zero direction north and in a moved, turned UCS.
+#[test]
+fn text_given_to_getangle_is_read_as_the_same_text_typed_at_the_prompt() {
+    const TEXTS: [&str; 12] = ["1,1", "3,4,5", "@1,1", "@2<30", "@", "1<45", "2<<30", "#3,4", "*1,2", "*@1,2", "45", "0.5r"];
+    let mut s = Session::new();
+    s.last_point = cadcraft_geom::Vec2::new(5.0, 2.0);
+    for text in TEXTS {
+        for call in ["(getangle '(1 0))", "(getorient '(1 0))"] {
+            let (typed, apart) = typed_and_given(&mut s, call, text);
+            assert!(apart < TOL, "{call} {text}: typed {typed}, {apart} apart");
+        }
+    }
+    // The relative forms count from the last point, not the origin.
+    let (typed, _) = typed_and_given(&mut s, "(getangle '(5 2))", "@1,1");
+    assert_eq!(typed, value(&mut s, "(/ pi 4)", json!([])));
+    // North is zero, and the UCS sits at (100, 50) turned a quarter turn.
+    value(&mut s, "(setvar \"ANGBASE\" (/ pi 2))", json!([]));
+    s.execute("ucs", &json!({"option": "origin", "origin": [100, 50]})).unwrap();
+    s.execute("ucs", &json!({"option": "z", "angle": 90})).unwrap();
+    for text in TEXTS {
+        for call in ["(getangle '(1 0))", "(getorient '(1 0))"] {
+            let (typed, apart) = typed_and_given(&mut s, call, text);
+            assert!(apart < TOL, "ANGBASE and UCS, {call} {text}: typed {typed}, {apart} apart");
+        }
+    }
+}
