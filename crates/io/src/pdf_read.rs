@@ -687,6 +687,8 @@ impl Collector {
             style: "Standard".into(),
             halign: if fit_end.is_some() { HAlign::Fit } else { HAlign::Left },
             valign: Default::default(),
+            backwards: false,
+            upside_down: false,
         };
         self.add(LAYER_TEXT, run.color, Lineweight::ByLayer, EntityKind::Text(text), 1);
     }
