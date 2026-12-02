@@ -53,6 +53,9 @@ struct Names<'a> {
     before: &'a Drawing,
     /// Upper-case names given to a dimension in this pass.
     taken: HashSet<String>,
+    /// Upper-case names of the blocks that have their dimension from before the command still
+    /// (see [`Names::held`]); gathered when first asked for.
+    held: Option<HashSet<String>>,
     /// The number the search for a free name goes on from.
     next: usize,
 }
@@ -67,6 +70,19 @@ impl Names<'_> {
                 return name;
             }
         }
+    }
+
+    /// Whether a dimension that named the block `name` before the command is in the drawing
+    /// still: the block is that dimension's, and another dimension that names it is a copy. When
+    /// that dimension is gone (erased, or moved into a block definition), a new dimension that
+    /// names the block has taken the name over.
+    fn held(&mut self, name: &str) -> bool {
+        let (d, before) = (self.d, self.before);
+        let held = self.held.get_or_insert_with(|| {
+            let kept = in_spaces(before).filter(|e| d.entity(e.handle).is_some());
+            kept.filter_map(|e| as_dimension(e)?.block.as_deref().map(str::to_ascii_uppercase)).collect()
+        });
+        held.contains(&name.to_ascii_uppercase())
     }
 
     /// `name`, unless a dimension of this pass has it already.
@@ -110,9 +126,10 @@ fn block_name(names: &mut Names<'_>, dm: &Dimension, prev: Option<&Dimension>) -
             Some(b) if !b.generated => None,
             // Its own block is made again in place; a copy names the original's and gets its own.
             // A block the drawing did not have before (a command inside a routine made it, see
-            // `lisp_end`) is its first dimension's own.
+            // `lisp_end`), or whose dimension from before is gone (the routine erased it and a
+            // command gave the freed name out again), is its first dimension's own.
             Some(b) => {
-                let own = before.is_some_and(|p| p.eq_ignore_ascii_case(n)) || names.before.block(n).is_none();
+                let own = before.is_some_and(|p| p.eq_ignore_ascii_case(n)) || names.before.block(n).is_none() || !names.held(n);
                 Some(if own { names.keep(&b.name) } else { None }.unwrap_or_else(|| names.fresh()))
             }
             // The block it had is gone (the dimension was erased and brought back).
@@ -173,7 +190,7 @@ fn apply(d: &mut Drawing, job: Job) {
 /// command started from. Returns the number of blocks made.
 pub(crate) fn sync(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
     let d: &Drawing = after;
-    let mut names = Names { d, before, taken: HashSet::new(), next: 1 };
+    let mut names = Names { d, before, taken: HashSet::new(), held: None, next: 1 };
     let mut jobs: Vec<Job> = Vec::new();
     for e in in_spaces(d) {
         let Some(dm) = as_dimension(e) else { continue };

@@ -270,6 +270,53 @@ fn a_routine_keeps_the_names_its_commands_gave() {
     }
 }
 
+/// A routine that starts in a drawing with one dimension, erases it and makes a dimension with a
+/// command: the new dimension may be given the name the erased one's block had, and it has that
+/// name still when the routine ends, so the name the routine read stays good. The same holds for
+/// the neighbouring orders: OOPS or U after the erase, a copy (`entmake`) of the erased dimension
+/// or of the new one, and a command undone inside the routine. A dimension the routine erases and
+/// brings back (`entdel` twice, which puts it last) keeps its block, and the copy made meanwhile
+/// gets another.
+#[test]
+fn a_routine_keeps_a_name_its_command_took_over() {
+    const ERASE: &str = "(command \"_.ERASE\" @A \"\")";
+    const DIM: &str = "(command \"dimlinear\" \"0,20\" \"10,20\" \"5,23\")";
+    const LAST: &str = "(cdr (assoc 2 (entget (entlast))))";
+    // (the routine, the dimensions afterwards, which of them the routine read the name of,
+    // whether the routine leaves the drawing changed and so has an undo step)
+    let cases: [(&[&str], usize, usize, bool); 10] = [
+        (&[ERASE, DIM, LAST], 1, 0, true),
+        (&["(entdel @A)", DIM, LAST], 1, 0, true),
+        (&[ERASE, DIM, "(setq e (entget (entlast)))", "(entmake e)", "(cdr (assoc 2 e))"], 2, 0, true),
+        (&[ERASE, "(command \"_.OOPS\")", "(cdr (assoc 2 (entget @A)))"], 1, 0, true),
+        (&[ERASE, "(command \"_.U\")", "(cdr (assoc 2 (entget @A)))"], 1, 0, false),
+        (&["(setq e (entget @A))", ERASE, "(entmake e)", LAST], 1, 0, true),
+        (&["(setq e (entget @A))", "(entdel @A)", "(entmake e)", LAST], 1, 0, true),
+        (&["(setq a @A e (entget a))", "(entdel a)", "(entmake e)", "(entdel a)", "(cdr (assoc 2 (entget a)))"], 2, 1, true),
+        (&[ERASE, DIM, "(command \"_.U\")", DIM, LAST], 1, 0, true),
+        (&[DIM, "(command \"_.U\")", DIM, LAST], 2, 1, true),
+    ];
+    for (parts, dims, read, changed) in cases {
+        let mut s = lisp_session();
+        let a = linear(&mut s, 10.0);
+        let freed = current_block(&mut s, &a);
+        let code = parts.join(" ").replace("@A", &format!("(handent \"{a}\")"));
+        let r = s.execute("lisp", &json!({ "code": code })).unwrap();
+        let hs = dimensions(&s);
+        assert_eq!(hs.len(), dims, "`{code}`: {r}");
+        let names = one_block_each(&mut s, &hs);
+        assert_eq!(r["value"], json!(format!("\"{}\"", names[read])), "`{code}`: the dimension was renamed when the routine ended");
+        if parts[..2] == [ERASE, DIM] {
+            // Without this the first cases would pass with a command that never reuses a name.
+            assert_eq!(names[read], freed, "`{code}`: the command did not take over the erased dimension's name");
+        }
+        if changed {
+            s.undo().unwrap();
+        }
+        assert_eq!(one_block_each(&mut s, std::slice::from_ref(&a)), [freed], "`{code}`: undoing the routine");
+    }
+}
+
 /// Undoing the command that made a dimension removes its block with it; redoing brings both
 /// back under the same name.
 #[test]
