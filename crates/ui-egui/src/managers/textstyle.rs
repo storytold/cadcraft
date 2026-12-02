@@ -38,6 +38,11 @@ struct State {
     in_use_only: bool,
     /// The chosen style as edited, until Apply (`None`: no edits).
     edit: Option<TextStyle>,
+    /// The style as it was when the first edit began: Apply sends only what differs from it, so a
+    /// change made to another field by another route meanwhile is not written back over.
+    base: TextStyle,
+    /// Why the last entry in a number field was refused, shown until the next one is accepted.
+    bad_input: Option<String>,
     /// Asking whether to apply the edits before doing this.
     confirm: Option<After>,
     /// The name being typed for New.
@@ -137,6 +142,15 @@ fn apply_params(name: &str, st: &TextStyle) -> Value {
         "annotative": st.annotative,
         "current": false,
     })
+}
+
+/// The style command's parameters for the fields `edit` changed from `base` only, so Apply
+/// leaves alone what another route changed in the style since the edit began.
+fn changed_params(name: &str, base: &TextStyle, edit: &TextStyle) -> Value {
+    let (all, was) = (apply_params(name, edit), apply_params(name, base));
+    let Value::Object(mut all) = all else { return Value::Null };
+    all.retain(|key, value| matches!(key.as_str(), "name" | "current") || was.get(key) != Some(value));
+    Value::Object(all)
 }
 
 /// "style1", "style2", … : the first name not taken, as AutoCAD offers.
@@ -361,6 +375,7 @@ fn perform(d: &Drawing, st: &mut State, after: After, actions: &mut Vec<(&'stati
         After::Select(name) => {
             st.selected = name;
             st.edit = None;
+            st.bad_input = None;
             st.big_font_on = false;
         }
         After::SetCurrent => {
@@ -398,8 +413,9 @@ fn confirm_page(
         }
         if yes.clicked() {
             if let Some(e) = st.edit.take() {
-                actions.push(("style", apply_params(&saved.name, &e)));
+                actions.push(("style", changed_params(&saved.name, &st.base, &e)));
             }
+            st.bad_input = None;
             st.confirm = None;
             perform(d, st, after.clone(), actions, open);
         }
@@ -504,9 +520,15 @@ fn main_page(
             ui.set_width(330.0);
             font_group(ui, st, &mut v, fonts);
             ui.add_space(6.0);
-            size_group(ui, d, &mut v, st.doc_uid);
+            size_group(ui, d, &mut v, st.doc_uid, &mut st.bad_input);
             ui.add_space(6.0);
-            effects_group(ui, &mut v, st.doc_uid);
+            effects_group(ui, &mut v, st.doc_uid, &mut st.bad_input);
+            if let Some(why) = &st.bad_input {
+                // The field went back to its value: say why. Focus stays in the field's row, so
+                // a screen reader is told through a live region.
+                let shown = ui.label(RichText::new(why.as_str()).color(t.warn));
+                ui.ctx().accesskit_node_builder(shown.id, |node| node.set_live(egui::accesskit::Live::Polite));
+            }
         });
         // The buttons.
         ui.vertical(|ui| {
@@ -534,7 +556,16 @@ fn main_page(
         st.edit = None;
         st.take_focus = true;
     } else if st.selected == before && st.confirm.is_none() && st.new_name.is_none() {
-        st.edit = (v != *saved).then_some(v);
+        // Measured from the style as the first edit found it, so that Apply sends what changed.
+        let unchanged = if st.edit.is_some() { v == st.base } else { v == *saved };
+        if unchanged {
+            st.edit = None;
+        } else {
+            if st.edit.is_none() {
+                st.base = saved.clone();
+            }
+            st.edit = Some(v);
+        }
     }
     if let Some(after) = pending {
         request(d, st, after, actions, open);
@@ -544,7 +575,8 @@ fn main_page(
         if ui.add_enabled(st.edit.is_some(), egui::Button::new(crate::tl!("Apply"))).clicked()
             && let Some(e) = st.edit.take()
         {
-            actions.push(("style", apply_params(&saved.name, &e)));
+            actions.push(("style", changed_params(&saved.name, &st.base, &e)));
+            st.bad_input = None;
             // Apply disables itself: the focus goes to the styles, not nowhere.
             st.take_focus = true;
         }
@@ -633,6 +665,7 @@ fn style_list(
                         // Edits waiting for Apply belong to the style under its new name.
                         if let Some(e) = &mut st.edit {
                             e.name.clone_from(&name);
+                            st.base.name.clone_from(&name);
                         }
                         st.selected = name;
                     }
@@ -741,7 +774,25 @@ fn font_group(ui: &mut egui::Ui, st: &mut State, v: &mut TextStyle, fonts: &[Fon
     }
 }
 
-fn size_group(ui: &mut egui::Ui, d: &Drawing, v: &mut TextStyle, doc_uid: u64) {
+/// A number field that commits what the user entered when `accept` takes it. An entry it refuses
+/// leaves the value as it was and sets `note` to `refused`, which the dialog shows; an accepted
+/// one clears the note.
+fn checked_field<T>(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    shown: &str,
+    label: egui::Id,
+    note: &mut Option<String>,
+    accept: impl FnOnce(&str) -> Option<T>,
+    refused: impl FnOnce() -> String,
+) -> Option<T> {
+    let entered = expr_field(ui, id, shown, Some(label))?;
+    let value = accept(&entered);
+    *note = if value.is_some() { None } else { Some(refused()) };
+    value
+}
+
+fn size_group(ui: &mut egui::Ui, d: &Drawing, v: &mut TextStyle, doc_uid: u64, note: &mut Option<String>) {
     heading(ui, crate::tl!("Size"));
     ui.checkbox(&mut v.annotative, crate::tl!("Annotative"));
     ui.add_enabled(false, egui::Checkbox::new(&mut false, crate::tl!("Match text orientation to layout")))
@@ -750,10 +801,9 @@ fn size_group(ui: &mut egui::Ui, d: &Drawing, v: &mut TextStyle, doc_uid: u64) {
     ui.horizontal(|ui| {
         let label = ui.label(if v.annotative { crate::tl!("Paper Text Height") } else { crate::tl!("Height") });
         let shown = cadcraft_engine::units::format_distance(v.height, lu, lp);
-        if let Some(h) = expr_field(ui, egui::Id::unique(("textstyle_height", doc_uid, &v.name)), &shown, Some(label.id))
-            .and_then(|t| cadcraft_engine::units::parse_distance(&t))
-            .filter(|h| h.is_finite() && *h >= 0.0)
-        {
+        let id = egui::Id::unique(("textstyle_height", doc_uid, &v.name));
+        let accept = |t: &str| cadcraft_engine::units::parse_distance(t).filter(|h| h.is_finite() && *h >= 0.0);
+        if let Some(h) = checked_field(ui, id, &shown, label.id, note, accept, || crate::tl!("The height must be a number, 0 or more.").to_string()) {
             v.height = h;
         }
     })
@@ -768,16 +818,16 @@ fn trimmed(v: f64) -> String {
     if s == "-0" { "0".into() } else { s.to_string() }
 }
 
-fn effects_group(ui: &mut egui::Ui, v: &mut TextStyle, doc_uid: u64) {
+fn effects_group(ui: &mut egui::Ui, v: &mut TextStyle, doc_uid: u64, note: &mut Option<String>) {
     heading(ui, crate::tl!("Effects"));
     egui::Grid::new("textstyle_effects").num_columns(2).spacing(vec2(16.0, 6.0)).show(ui, |ui| {
         ui.checkbox(&mut v.upside_down, crate::tl!("Upside down"));
         ui.horizontal(|ui| {
             let label = ui.label(crate::tl!("Width Factor"));
-            if let Some(w) = expr_field(ui, egui::Id::unique(("textstyle_width", doc_uid, &v.name)), &trimmed(v.width_factor), Some(label.id))
-                .and_then(|t| t.trim().parse::<f64>().ok())
-                .filter(|w| w.is_finite() && *w > 0.0 && *w <= 100.0)
-            {
+            let id = egui::Id::unique(("textstyle_width", doc_uid, &v.name));
+            let accept = |t: &str| t.trim().parse::<f64>().ok().filter(|w| w.is_finite() && *w > 0.0 && *w <= 100.0);
+            let why = || crate::tl!("The width factor must be above 0 and at most 100.").to_string();
+            if let Some(w) = checked_field(ui, id, &trimmed(v.width_factor), label.id, note, accept, why) {
                 v.width_factor = w;
             }
         });
@@ -785,11 +835,10 @@ fn effects_group(ui: &mut egui::Ui, v: &mut TextStyle, doc_uid: u64) {
         ui.checkbox(&mut v.backwards, crate::tl!("Backwards"));
         ui.horizontal(|ui| {
             let label = ui.label(crate::tl!("Oblique Angle"));
-            if let Some(a) =
-                expr_field(ui, egui::Id::unique(("textstyle_oblique", doc_uid, &v.name)), &trimmed(v.oblique.to_degrees()), Some(label.id))
-                    .and_then(|t| t.trim().parse::<f64>().ok())
-                    .filter(|a| a.is_finite() && a.abs() <= 85.0)
-            {
+            let id = egui::Id::unique(("textstyle_oblique", doc_uid, &v.name));
+            let accept = |t: &str| t.trim().parse::<f64>().ok().filter(|a| a.is_finite() && a.abs() <= 85.0);
+            let why = || crate::tl!("The oblique angle must be between -85 and 85 degrees.").to_string();
+            if let Some(a) = checked_field(ui, id, &trimmed(v.oblique.to_degrees()), label.id, note, accept, why) {
                 v.oblique = a.to_radians();
             }
         });

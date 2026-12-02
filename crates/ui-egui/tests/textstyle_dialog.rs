@@ -117,6 +117,83 @@ fn edits_wait_for_apply() {
     assert_eq!(style(&h, "Standard").width_factor, 1.0);
 }
 
+/// Another route (a script, `-STYLE`) changes a style while the dialog holds an edit of it.
+fn change_elsewhere(h: &mut Harness<'static, CadApp>, params: serde_json::Value) {
+    h.state_mut().run("style", params).unwrap();
+    h.run_steps(3);
+}
+
+#[test]
+fn apply_writes_only_the_fields_the_dialog_changed() {
+    let mut h = dialog(|_| {});
+    type_into(&mut h, "1", "0.8");
+    // A change to a field the dialog did not touch, and to the one it did.
+    change_elsewhere(&mut h, json!({ "name": "Standard", "backwards": true, "oblique": 10.0, "widthFactor": 3.0, "current": false }));
+    click(&mut h, "Apply");
+    let st = style(&h, "Standard");
+    assert!(st.backwards, "Apply left the change made meanwhile to another field");
+    assert!((st.oblique.to_degrees() - 10.0).abs() < 1e-9, "and the other change to the oblique angle");
+    assert_eq!(st.width_factor, 0.8, "what the dialog changed is written");
+    assert!(!enabled(&h, "Apply"));
+}
+
+#[test]
+fn answering_yes_writes_only_the_fields_the_dialog_changed() {
+    let mut h = dialog(|app| {
+        app.run("style", json!({ "name": "Notes", "current": false })).unwrap();
+    });
+    type_into(&mut h, "1", "0.8");
+    change_elsewhere(&mut h, json!({ "name": "Standard", "upsideDown": true, "current": false }));
+    click(&mut h, "Notes");
+    click(&mut h, "Yes");
+    let st = style(&h, "Standard");
+    assert!(st.upside_down, "Yes left the change made meanwhile to another field");
+    assert_eq!(st.width_factor, 0.8);
+}
+
+#[test]
+fn an_edit_put_back_is_no_edit_even_when_the_style_changed_elsewhere() {
+    let mut h = dialog(|_| {});
+    type_into(&mut h, "1", "0.8");
+    assert!(enabled(&h, "Apply"));
+    change_elsewhere(&mut h, json!({ "name": "Standard", "backwards": true, "current": false }));
+    type_into(&mut h, "0.8", "1");
+    assert!(!enabled(&h, "Apply"), "the dialog's only edit is undone, so nothing waits for Apply");
+}
+
+#[test]
+fn a_refused_width_factor_says_why_and_an_accepted_one_clears_it() {
+    const WHY: &str = "The width factor must be above 0 and at most 100.";
+    let mut h = dialog(|_| {});
+    for refused in ["101", "0", "wide"] {
+        type_into(&mut h, "1", refused);
+        let note = h.get_by_label(WHY);
+        assert_eq!(note.accesskit_node().live(), egui::accesskit::Live::Polite, "{refused}: the note is announced");
+        assert!(!enabled(&h, "Apply"), "{refused}: nothing was staged");
+        assert_eq!(style(&h, "Standard").width_factor, 1.0);
+    }
+    type_into(&mut h, "1", "0.8");
+    assert!(h.query_by_label(WHY).is_none(), "an accepted entry clears the note");
+    assert!(enabled(&h, "Apply"));
+}
+
+#[test]
+fn a_refused_oblique_angle_says_why() {
+    let mut h = dialog(|_| {});
+    let oblique = |h: &Harness<'static, CadApp>| h.get(by().role(Role::TextInput).label("Oblique Angle")).accesskit_node().value();
+    assert_eq!(oblique(&h).as_deref(), Some("0"));
+    h.get(by().role(Role::TextInput).label("Oblique Angle")).focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    h.get(by().role(Role::TextInput).label("Oblique Angle")).type_text("90");
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    h.get_by_label("The oblique angle must be between -85 and 85 degrees.");
+    assert!(!enabled(&h, "Apply"));
+}
+
 #[test]
 fn leaving_edits_asks_first() {
     let mut h = dialog(|app| {
