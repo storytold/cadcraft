@@ -384,13 +384,13 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("document.switch", "Switch Drawing", run_switch).params("{index}").enabled(always).noundo(),
         CommandSpec::new("document.next", "Next Drawing", |s, _| run_cycle(s, true))
             .menu(&["Window", "Next Drawing"])
-            .key("Cmd+Tab")
+            .key(if cfg!(target_os = "macos") { "Ctrl+Tab" } else { "Cmd+Tab" })
             .params("{} → {index}: the open drawing after this one, the first after the last")
             .enabled(always)
             .noundo(),
         CommandSpec::new("document.prev", "Previous Drawing", |s, _| run_cycle(s, false))
             .menu(&["Window", "Previous Drawing"])
-            .key("Cmd+Shift+Tab")
+            .key(if cfg!(target_os = "macos") { "Ctrl+Shift+Tab" } else { "Cmd+Shift+Tab" })
             .params("{} → {index}: the open drawing before this one, the last before the first")
             .enabled(always)
             .noundo(),

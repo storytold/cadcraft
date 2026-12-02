@@ -55,3 +55,23 @@ fn plain_tab_still_leaves_the_drawings_alone() {
     let mut h = harness();
     assert_eq!(press(&mut h, Modifiers::NONE), 2);
 }
+
+#[test]
+fn ctrl_tab_with_one_drawing_leaves_a_running_command_alone() {
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.ui.in_window_menu = false;
+    app.ui.start_tab = false;
+    let mut h = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(vec2(1280.0, 800.0)).build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(&ui.ctx().clone());
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(5);
+    h.state_mut().start("line");
+    assert!(h.state().session.running.is_some());
+    assert_eq!(press(&mut h, Modifiers::COMMAND), 0);
+    assert_eq!(press(&mut h, Modifiers::COMMAND | Modifiers::SHIFT), 0);
+    assert!(h.state().session.running.is_some(), "with nothing to move to, the command waits on");
+}
