@@ -498,6 +498,13 @@ pub(crate) fn xdata_list<'a>(x: &'a [Tag], name: &str) -> &'a [Tag] {
     body.get(..xdata_list_body(body).0).unwrap_or(&[])
 }
 
+/// Move the name strings held at brace depth `depth` or deeper from `held` to the end of `kept`,
+/// in the order they had.
+fn release_held(held: &mut Vec<(usize, Tag)>, depth: usize, kept: &mut Vec<Tag>) {
+    let from = held.iter().position(|(d, _)| *d >= depth).unwrap_or(held.len());
+    kept.extend(held.drain(from..).map(|(_, t)| t));
+}
+
 /// Remove every list `1000 <name>` `1002 {` … `1002 }` from an xdata run, each with its name
 /// group and braces: the lists [`xdata_list`] reads, so what is modelled from one is not kept
 /// raw beside it. Which groups make a list is read from the run as given: a name group with the
@@ -505,36 +512,47 @@ pub(crate) fn xdata_list<'a>(x: &'a [Tag], name: &str) -> &'a [Tag] {
 ///
 /// What is left holds no such list. Where a removed list stood between a name string and an
 /// opening brace, the two would read as a list once written next to each other; the string then
-/// goes to the end of the run, behind every brace, and the groups in the braces stay where they
-/// are. One pass over the run.
+/// goes behind that group and the groups in braces right after it, to the first place where no
+/// opening brace follows it. It stays inside the braces it stood in, so every group keeps its
+/// nesting, and the groups in the braces stay where they are. One pass over the run.
 pub(crate) fn remove_xdata_lists(x: &mut Vec<Tag>, name: &str) {
     let mut kept: Vec<Tag> = Vec::with_capacity(x.len());
-    // Name strings that a removal left in front of an opening brace.
-    let mut moved: Vec<Tag> = Vec::new();
+    // Name strings that a removal left in front of an opening brace, each with the brace depth
+    // it stood at, until a group that is no opening brace comes at that depth.
+    let mut held: Vec<(usize, Tag)> = Vec::new();
+    // How many braces are open around the next group.
+    let mut depth = 0usize;
     // Whether a list was removed right after the last group kept.
     let mut joined = false;
     let mut rest = x.as_slice();
     while let Some((t, after)) = rest.split_first() {
         rest = after;
-        if is_brace(t, "{") && kept.last().is_some_and(|n| is_list_name(n, name)) {
-            if joined {
-                // The name was no list's in the run as given: keep it, away from the brace.
-                while kept.last().is_some_and(|n| is_list_name(n, name)) {
-                    moved.extend(kept.pop());
-                }
-            } else {
+        let open = is_brace(t, "{");
+        if open && kept.last().is_some_and(|n| is_list_name(n, name)) {
+            if !joined {
                 kept.pop();
                 let (len, closed) = xdata_list_body(rest);
                 rest = rest.get(len + usize::from(closed)..).unwrap_or(&[]);
                 joined = true;
                 continue;
             }
+            // The names were no list's in the run as given: keep them, away from the brace.
+            let names = kept.iter().rev().take_while(|n| is_list_name(n, name)).count();
+            held.extend(kept.drain(kept.len() - names..).map(|n| (depth, n)));
+        }
+        if open {
+            depth += 1;
+        } else {
+            // Before the brace that closes their group, or before any other group there.
+            release_held(&mut held, depth, &mut kept);
+            if is_brace(t, "}") {
+                depth = depth.saturating_sub(1);
+            }
         }
         kept.push(t.clone());
         joined = false;
     }
-    // In the order they had.
-    kept.extend(moved.into_iter().rev());
+    release_held(&mut held, 0, &mut kept);
     *x = kept;
 }
 
@@ -1216,22 +1234,34 @@ mod tests {
         assert_eq!(without_dstyle(open), run(&[(1000, "A")]));
     }
 
-    /// The groups of `x` in a fixed order: for comparing what two runs hold, whatever their order.
-    fn sorted(x: &[Tag]) -> Vec<(i32, String)> {
-        let mut out: Vec<(i32, String)> = x.iter().map(|t| (t.code, t.str())).collect();
+    /// The groups of `x`, each with how many braces are open around it, in a fixed order: for
+    /// comparing what two runs hold and how deep, whatever their order.
+    fn sorted(x: &[Tag]) -> Vec<(i32, String, usize)> {
+        let mut depth = 0usize;
+        let mut out = Vec::with_capacity(x.len());
+        for t in x {
+            if t.code == 1002 && t.str() == "}" {
+                depth = depth.saturating_sub(1);
+            }
+            out.push((t.code, t.str(), depth));
+            if t.code == 1002 && t.str() == "{" {
+                depth += 1;
+            }
+        }
         out.sort();
         out
     }
 
     /// Removing takes the lists of the run as given and nothing else. Where a removed list stood
     /// between a name string and an opening brace, the groups in those braces are no list's and
-    /// stay; what is left still holds no list, and removing again changes nothing (a file written
-    /// from it reads the same).
+    /// stay; every group kept is as deep in braces as it was; what is left still holds no list,
+    /// and removing again changes nothing (a file written from it reads the same).
     #[test]
     fn removing_lists_keeps_the_groups_that_become_adjacent() {
         let list = [(1000, "DSTYLE"), (1002, "{"), (1070, "41"), (1040, "1.5"), (1002, "}")];
         let group = [(1002, "{"), (1000, "KEEP"), (1002, "}")];
         let loose = (1000, "DSTYLE");
+        let (open, close) = ((1002, "{"), (1002, "}"));
         // Each case: the run, and how many groups its lists take.
         let cases: Vec<(Vec<(i32, &str)>, usize)> = vec![
             // One loose name string before the list, an unnamed group after it.
@@ -1244,6 +1274,12 @@ mod tests {
             ([&[loose][..], &list, &group, &list, &group].concat(), 2 * list.len()),
             // The string right before a group in the run as given is that list's name.
             ([&[(1000, "A")][..], &[loose], &group, &list, &group].concat(), 1 + group.len() + list.len()),
+            // All of it inside an outer group: the string must stay inside that group.
+            ([&[open, loose][..], &list, &group, &[close, (1000, "B")]].concat(), list.len()),
+            // Two deep, with a second group after the first and one more string outside.
+            ([&[open, open, loose][..], &list, &group, &group, &[close, close, loose]].concat(), list.len()),
+            // An outer group that is never closed.
+            ([&[open, (1000, "A"), loose][..], &list, &list, &group].concat(), 2 * list.len()),
         ];
         for (case, removed) in cases {
             let x = run(&case);
@@ -1251,12 +1287,20 @@ mod tests {
             assert!(!has_dstyle_list(&left) && xdata_list(&left, DSTYLE_LIST).is_empty(), "{case:?}: {left:?}");
             assert_eq!(left.len(), x.len() - removed, "{case:?}: only the lists' groups went: {left:?}");
             assert!(left.windows(3).any(|w| w == run(&group)), "{case:?}: the unnamed group is whole: {left:?}");
-            assert!(sorted(&left).iter().all(|g| sorted(&x).contains(g)), "{case:?}: nothing new: {left:?}");
+            let mut before = sorted(&x);
+            for g in sorted(&left) {
+                let at = before.iter().position(|b| *b == g);
+                assert!(at.is_some(), "{case:?}: {g:?} is new, or not as deep in braces as it was: {left:?}");
+                before.remove(at.unwrap_or_default());
+            }
             assert_eq!(without_dstyle(left.clone()), left, "{case:?}: removing again changes nothing");
         }
-        // The first case, group by group: the loose string is behind the braces.
+        // The first case, group by group: the loose string is behind the braces it stood before.
         let left = without_dstyle(run(&[&[loose][..], &list, &group, &[(1000, "B")]].concat()));
-        assert_eq!(left, run(&[(1002, "{"), (1000, "KEEP"), (1002, "}"), (1000, "B"), (1000, "DSTYLE")]));
+        assert_eq!(left, run(&[(1002, "{"), (1000, "KEEP"), (1002, "}"), (1000, "DSTYLE"), (1000, "B")]));
+        // Inside an outer group it stays inside it, before the brace that closes that group.
+        let left = without_dstyle(run(&[&[open, loose][..], &list, &group, &[close, (1000, "B")]].concat()));
+        assert_eq!(left, run(&[open, open, (1000, "KEEP"), close, loose, close, (1000, "B")]));
     }
 
     /// Many lists one after another are all removed and the groups around and between them stay

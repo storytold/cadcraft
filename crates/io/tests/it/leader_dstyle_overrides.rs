@@ -291,3 +291,51 @@ fn a_loose_dstyle_string_before_the_list_does_not_hide_it() -> TestResult {
     assert_eq!(drawn_style(&second)?, drawn_style(&first)?);
     Ok(())
 }
+
+/// The kept `ACAD` groups of `xdata` after the `1001` group, each with how many braces are open
+/// around it.
+fn acad_depths(xdata: &[RawTag]) -> Vec<(i32, String, usize)> {
+    let mut depth = 0usize;
+    let mut out = Vec::new();
+    for t in xdata.iter().filter(|t| t.code != 1001) {
+        let value = t.value.trim().to_string();
+        if t.code == 1002 && value == "}" {
+            depth = depth.saturating_sub(1);
+        }
+        out.push((t.code, value.clone(), depth));
+        if t.code == 1002 && value == "{" {
+            depth += 1;
+        }
+    }
+    out
+}
+
+/// Other `ACAD` data in an outer group around the leader's DSTYLE list keeps its nesting: a
+/// loose "DSTYLE" string before the list and a group after it both stay inside the outer group,
+/// through a save and a reopen.
+#[test]
+fn other_acad_xdata_around_the_list_keeps_its_nesting() -> TestResult {
+    let nested = |tick: &str| {
+        let mut run = pairs(&[("1002", "{"), ("1000", "DSTYLE")]);
+        run.extend(dstyle(tick));
+        run.extend(pairs(&[("1002", "{"), ("1000", "KEEP"), ("1002", "}"), ("1002", "}"), ("1000", "AFTER")]));
+        run
+    };
+    let first = read_dxf(dxf_with_leader_xdata(nested)?.as_bytes())?;
+    let (e, l) = the_leader(&first)?;
+    assert!(!l.overrides.is_empty(), "the list inside the outer group is read into the overrides");
+    let kept = e.common.xdata.clone();
+    let depths = acad_depths(&kept);
+    let depth_of = |value: &str| depths.iter().find(|(code, v, _)| *code == 1000 && v == value).map(|(_, _, d)| *d);
+    assert_eq!(depth_of("DSTYLE"), Some(1), "the loose string is still inside the outer group: {kept:?}");
+    assert_eq!(depth_of("KEEP"), Some(2), "the inner group is still inside the outer group: {kept:?}");
+    assert_eq!(depth_of("AFTER"), Some(0), "what stood after the outer group is still after it: {kept:?}");
+    assert_eq!(depths.iter().filter(|(code, _, _)| *code == 1002).count(), 4, "only the list's braces went: {kept:?}");
+    let saved = write_dxf(&first);
+    assert_eq!(count_in_leader(&saved, "1000", "DSTYLE")?, 2, "the written list's name and the loose string");
+    assert_eq!(count_in_leader(&saved, "1001", "ACAD")?, 1);
+    let second = read_dxf(saved.as_bytes())?;
+    assert_eq!(the_leader(&second)?.0.common.xdata, kept, "the kept data is unchanged by a save and reopen");
+    assert_eq!(drawn_style(&second)?, drawn_style(&first)?);
+    Ok(())
+}
