@@ -4,9 +4,8 @@
 //! none, so every save wrote the polyline without them, and what the constraints name was gone.
 //!
 //! The DWG is written here with acadrust, the identifiers out of order and the first vertex not
-//! the smallest, as on a polyline that was edited in another program.
-#![cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
-
+//! the smallest, as on a polyline that was edited in another program. The harness builds this
+//! module only where acadrust builds (see `main.rs`).
 use std::io::Cursor;
 
 use acadrust::entities::{EntityType, LwPolyline, LwVertex};
