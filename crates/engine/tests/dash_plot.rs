@@ -413,3 +413,247 @@ fn typed_answers_plot_as_the_same_json_parameters() {
             "window": [[lo.0, lo.1], [hi.0, hi.1]], "fit": true, "center": true, "plotStyleTable": "None", "lineweights": true }),
     );
 }
+
+/// A user device made from the built-in PDF device, whose paper `paper` has `margins` (mm).
+fn device_with_margins(s: &mut Session, name: &str, paper: &str, margins: [f64; 4]) {
+    s.execute("plottermanager", &json!({ "action": "new", "name": name, "from": "CADCraft PDF", "output": "pdf" })).unwrap();
+    s.execute("plottermanager", &json!({ "action": "set", "name": name, "paper": { "name": paper, "margins": margins } })).unwrap();
+}
+
+/// The layout plotted as its stored page setup says, fitted to the printable area, so that the
+/// stored margins show in the file.
+fn plot_as_stored(s: &mut Session, layout: &str, path: &str) -> Vec<u8> {
+    s.execute("plot", &json!({ "layout": layout, "fit": true, "path": path })).unwrap();
+    std::fs::read(path).unwrap()
+}
+
+/// Enter at the paper question after a change of device keeps the paper's name but takes the new
+/// device's margins for it, in the plot as in the saved page setup: the plot the user approved is
+/// the plot the saved page setup gives.
+#[test]
+fn a_device_change_plots_with_the_margins_it_saves() {
+    let mut s = session();
+    let dir = TempDir::new("dash-plot-device-margins");
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "device": "CADCraft PDF", "paper": "A3", "landscape": true })).unwrap();
+    let before = page(&mut s, "Layout1");
+    let paper = before["paper"].as_str().unwrap().to_string();
+    device_with_margins(&mut s, "Wide margins 3433", &paper, [30.0, 30.0, 30.0, 30.0]);
+
+    let typed = out(&dir, "typed.pdf");
+    s.script(&format!("-PLOT Y\nLayout1\nWide margins 3433\n\nM L N L F 0,0 Y\n.\nY N N N\n{typed}\nY Y\n")).unwrap();
+    assert!(s.current_prompt().is_none(), "the command ended: {:?}", s.current_prompt());
+    let saved = page(&mut s, "Layout1");
+    assert_eq!(saved["paper"], before["paper"], "Enter kept the paper");
+    assert_ne!(saved["marginsMm"], before["marginsMm"], "the saved page setup has the new device's margins");
+    let stored = plot_as_stored(&mut s, "Layout1", &out(&dir, "stored.pdf"));
+    assert!(std::fs::read(&typed).unwrap() == stored, "the typed plot is the plot its saved page setup gives");
+}
+
+/// Enter at the paper question on the layout's own device sends no paper, so the layout keeps
+/// margins that are not the device's: the plot and the saved page setup both keep them.
+#[test]
+fn enter_at_the_paper_question_keeps_the_layouts_own_margins() {
+    let mut s = session();
+    let dir = TempDir::new("dash-plot-own-margins");
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "device": "CADCraft PDF", "paper": "A3", "landscape": true, "margins": [12, 14, 16, 18] }))
+        .unwrap();
+    let before = page(&mut s, "Layout1");
+    let typed = out(&dir, "typed.pdf");
+    s.script(&format!("-PLOT Y\nLayout1\n\n\nM L N L F 0,0 Y\n.\nY N N N\n{typed}\nY Y\n")).unwrap();
+    assert!(s.current_prompt().is_none(), "the command ended: {:?}", s.current_prompt());
+    assert_eq!(page(&mut s, "Layout1")["marginsMm"], before["marginsMm"], "the layout keeps its own margins");
+    let stored = plot_as_stored(&mut s, "Layout1", &out(&dir, "stored.pdf"));
+    assert!(std::fs::read(&typed).unwrap() == stored, "the typed plot is the plot its saved page setup gives");
+}
+
+/// Turning the orientation of a layout that keeps its paper turns its margins with the sheet, in
+/// the plot as in the saved page setup.
+#[test]
+fn a_turned_layout_plots_with_the_margins_it_saves() {
+    let mut s = session();
+    let dir = TempDir::new("dash-plot-turned");
+    s.execute("pagesetup", &json!({ "layout": "Layout2", "device": "CADCraft PDF", "paper": "A4", "landscape": false, "margins": [5, 10, 15, 20] }))
+        .unwrap();
+    let typed = out(&dir, "typed.pdf");
+    s.script(&format!("-PLOT Y\nLayout2\n\n\nM L N L F 0,0 Y\n.\nY N N N\n{typed}\nY Y\n")).unwrap();
+    assert!(s.current_prompt().is_none(), "the command ended: {:?}", s.current_prompt());
+    assert_eq!(page(&mut s, "Layout2")["landscape"], true);
+    let stored = plot_as_stored(&mut s, "Layout2", &out(&dir, "stored.pdf"));
+    assert!(std::fs::read(&typed).unwrap() == stored, "the typed plot is the plot its saved page setup gives");
+}
+
+/// A Model plot to an SVG device can only be centred (`plot` refuses an offset there): the offset
+/// question says so, refuses an offset, and Enter plots. A PDF device keeps the offset 0,0.
+#[test]
+fn a_model_svg_plot_is_centred_at_the_offset_question() {
+    let mut s = session();
+    let dir = TempDir::new("dash-plot-svg");
+    let svg = out(&dir, "model.svg");
+    s.script("-PLOT Y\nModel\nCADCraft SVG\nA4\nM L N E F\n").unwrap();
+    let question = asked(&s);
+    assert!(question.to_lowercase().contains("offset") && question.contains("<Center>"), "{question}");
+    for offset in ["0,0", "5,5"] {
+        let said = s.log.len();
+        s.cmdline(offset).unwrap();
+        assert_eq!(asked(&s), question, "`{offset}` is not available for an SVG plot of model space");
+        assert!(s.log.len() > said, "`{offset}` is told why it is refused");
+    }
+    s.cmdline("").unwrap();
+    s.script(&format!("Y\n.\nY A\n{svg}\nN Y\n")).unwrap();
+    assert!(s.current_prompt().is_none(), "the command ended: {:?}", s.current_prompt());
+    assert!(std::fs::read(&svg).unwrap_or_else(|e| panic!("{svg}: {e}; {:?}", s.log.last())).starts_with(b"<svg"), "the SVG was plotted");
+
+    s.script("-PLOT Y\nModel\nCADCraft PDF\nA4\nM L N E F\n").unwrap();
+    assert!(asked(&s).contains("<0,0>"), "{}", asked(&s));
+    s.input(Input::Cancel).unwrap();
+}
+
+/// Enter at the paper units question stores the units the question showed: a metric drawing's
+/// layout moved to an inch sheet shows Inches, and the scale typed there is saved in inches. A
+/// layout that keeps its paper and its units is not given units of its own.
+#[test]
+fn enter_at_the_units_question_saves_the_units_it_shows() {
+    let mut s = session();
+    s.execute("setvar", &json!({ "name": "MEASUREMENT", "value": 1 })).unwrap();
+    s.script("-PAGESETUP\nLayout1\nCADCraft PDF\nANSI B\n").unwrap();
+    assert!(asked(&s).contains("<Inches>"), "{}", asked(&s));
+    s.cmdline("").unwrap();
+    s.script("L N L 1=2 0,0 Y\n.\nY N N N\n").unwrap();
+    assert!(s.current_prompt().is_none(), "the command ended: {:?}", s.current_prompt());
+    let p = page(&mut s, "Layout1");
+    assert!(p["paper"].as_str().unwrap().contains("ANSI B"), "{p}");
+    assert!((p["scale"].as_f64().unwrap() - 0.5).abs() < 1e-9, "{p}");
+    assert_eq!(p["paperMm"], false, "1=2 was answered in inches, so the saved scale is in inches: {p}");
+
+    let before = page(&mut s, "Layout2");
+    assert!(before.get("paperMm").is_none(), "a new layout follows the drawing's units: {before}");
+    s.script("-PAGESETUP\nLayout2\nCADCraft PDF\n\n").unwrap();
+    assert!(asked(&s).to_lowercase().contains("paper units"), "{}", asked(&s));
+    s.cmdline("").unwrap();
+    s.script("L N L F 0,0 Y\n.\nY N N N\n").unwrap();
+    assert!(s.current_prompt().is_none(), "the command ended: {:?}", s.current_prompt());
+    let after = page(&mut s, "Layout2");
+    assert_eq!(after["paper"], before["paper"]);
+    assert!(after.get("paperMm").is_none(), "the layout keeps following the drawing's units: {after}");
+}
+
+/// Set the plot area a layout's page setup stores, as a drawing file would have it.
+fn store_plot_area(s: &mut Session, layout: &str, area: &str, window: [f64; 4]) {
+    let l = s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == layout).expect("the layout");
+    l.page.plot_area = area.into();
+    l.page.plot_window = window;
+}
+
+/// -PLOT on a layout shows and takes the area the plot really covers: the sheet, also when the
+/// page setup read from a file stores another area that no plot of a layout honours, or the
+/// stored plot window when there is a real one. -PAGESETUP still shows and keeps what is stored.
+#[test]
+fn a_layout_is_offered_the_plot_area_it_really_plots() {
+    let mut s = session();
+    let dir = TempDir::new("dash-plot-layout-area");
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "device": "CADCraft PDF", "paper": "A4", "landscape": false })).unwrap();
+    let sheet = out(&dir, "sheet.pdf");
+    s.execute("plot", &json!({ "layout": "Layout1", "fit": false, "scale": 1, "path": sheet })).unwrap();
+
+    // A stored area that changes nothing in a plot (and a window with no size) is the sheet.
+    for (area, window) in [("extents", [0.0; 4]), ("display", [0.0; 4]), ("limits", [0.0; 4]), ("window", [0.0; 4])] {
+        store_plot_area(&mut s, "Layout1", area, window);
+        s.script("-PLOT Y\nLayout1\n\n\nM P N\n").unwrap();
+        let question = asked(&s);
+        assert!(question.to_lowercase().contains("plot area") && question.contains("<Layout>"), "stored {area}: {question}");
+        for other in ["E", "D", "W", "V"] {
+            let said = s.log.len();
+            s.cmdline(other).unwrap();
+            assert_eq!(asked(&s), question, "stored {area}: `{other}` is not what a layout plots");
+            assert!(s.log.len() > said, "`{other}` is told why it is refused");
+        }
+        let pdf = out(&dir, &format!("{area}.pdf"));
+        s.script(&format!("L 1=1 0,0 Y\n.\nY N N N\n{pdf}\nN Y\n")).unwrap();
+        assert!(s.current_prompt().is_none(), "stored {area}: the command ended: {:?}", s.current_prompt());
+        assert!(std::fs::read(&pdf).unwrap() == std::fs::read(&sheet).unwrap(), "stored {area}: the sheet is what is plotted");
+        assert_eq!(page(&mut s, "Layout1")["plotArea"], area, "saving answered No: the stored area stays");
+    }
+
+    // A real stored window is what the plot covers: it is shown, and the sheet is refused.
+    store_plot_area(&mut s, "Layout1", "window", [0.0, 0.0, 100.0, 50.0]);
+    s.script("-PLOT Y\nLayout1\n\n\nM P N\n").unwrap();
+    let question = asked(&s);
+    assert!(question.contains("<Window>"), "{question}");
+    s.cmdline("L").unwrap();
+    assert_eq!(asked(&s), question, "the stored window is plotted, not the sheet");
+    s.input(Input::Cancel).unwrap();
+
+    // -PAGESETUP shows what the file stored and keeps it unless Layout is answered.
+    store_plot_area(&mut s, "Layout1", "extents", [0.0; 4]);
+    s.script("-PAGESETUP\nLayout1\n\n\nM P N\n").unwrap();
+    assert!(asked(&s).contains("<Extents>"), "{}", asked(&s));
+    s.cmdline("").unwrap();
+    s.script("1=1 0,0 Y\n.\nY N N N\n").unwrap();
+    assert!(s.current_prompt().is_none(), "the command ended: {:?}", s.current_prompt());
+    assert_eq!(page(&mut s, "Layout1")["plotArea"], "extents");
+}
+
+/// A file name whose type is not what the device writes is refused at the file question, which
+/// is asked again; a name without a type still gets the device's.
+#[test]
+fn a_file_type_the_device_does_not_write_is_refused_at_the_file_question() {
+    let mut s = session();
+    let dir = TempDir::new("dash-plot-file-type");
+    s.script("-PLOT Y\nModel\nCADCraft PDF\nA4\nM L N E F C Y\n.\nY A\n").unwrap();
+    let question = asked(&s);
+    assert!(question.to_lowercase().contains("file name"), "{question}");
+    for wrong in ["sheet.svg", "sheet.PNG"] {
+        let said = s.log.len();
+        s.cmdline(&out(&dir, wrong)).unwrap();
+        assert_eq!(asked(&s), question, "`{wrong}` is not a file the PDF device writes");
+        assert!(s.log.len() > said, "`{wrong}` is told why it is refused");
+    }
+    s.cmdline(&out(&dir, "sheet")).unwrap();
+    assert!(asked(&s).to_lowercase().contains("save"), "{}", asked(&s));
+    s.script("N Y\n").unwrap();
+    assert!(s.current_prompt().is_none());
+    assert!(is_sheet(media(&out(&dir, "sheet.pdf")), A4_PT, true));
+    assert!(!std::path::Path::new(&out(&dir, "sheet.svg")).exists() && !std::path::Path::new(&out(&dir, "sheet.PNG")).exists());
+
+    // The short form asks the same question.
+    s.script("-PLOT N\nModel\n\nCADCraft PNG\n").unwrap();
+    let question = asked(&s);
+    s.cmdline(&out(&dir, "short.pdf")).unwrap();
+    assert_eq!(asked(&s), question, "the PNG device does not write a PDF");
+    s.input(Input::Cancel).unwrap();
+}
+
+/// Save answered Yes and the plot answered Yes: a plot that fails saves nothing, so the page
+/// setup never holds answers whose plot the user did not get.
+#[test]
+fn a_failed_plot_saves_no_page_setup() {
+    let mut s = session();
+    let dir = TempDir::new("dash-plot-failed");
+    // A folder stands where the file should be written.
+    let taken = out(&dir, "taken.pdf");
+    std::fs::create_dir_all(&taken).unwrap();
+    let before = page(&mut s, "Layout1");
+    s.script(&format!("-PLOT Y\nLayout1\nCADCraft PDF\nA3\nM P N L F 0,0 Y\n.\nY N N N\n{taken}\nY Y\n")).unwrap();
+    assert!(s.current_prompt().is_none(), "the command ended: {:?}", s.current_prompt());
+    assert!(std::path::Path::new(&taken).is_dir(), "nothing was plotted over the folder");
+    assert_eq!(page(&mut s, "Layout1"), before, "the failed plot saved nothing");
+    assert!(!s.log.iter().any(|l| l.contains("saved")), "{:?}", s.log);
+}
+
+/// Drawing limits without an area cannot be plotted: Limits is refused at the plot area question
+/// and not at the end of the command.
+#[test]
+fn limits_without_an_area_are_refused_at_the_area_question() {
+    let mut s = session();
+    s.execute("limits", &json!({ "min": [0, 0], "max": [0, 9] })).unwrap();
+    s.script("-PLOT Y\nModel\nCADCraft PDF\nA4\nM L N\n").unwrap();
+    let question = asked(&s);
+    assert!(question.to_lowercase().contains("plot area"), "{question}");
+    let said = s.log.len();
+    s.cmdline("L").unwrap();
+    assert_eq!(asked(&s), question, "limits without an area are not a plot area");
+    assert!(s.log.len() > said);
+    s.cmdline("E").unwrap();
+    assert_ne!(asked(&s), question);
+    s.input(Input::Cancel).unwrap();
+}

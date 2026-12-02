@@ -140,9 +140,11 @@ above with the answers and add no plot behaviour of their own.
   5. the orientation, `Portrait` or `Landscape`;
   6. whether to plot upside down;
   7. the plot area: `Display`, `Extents`, `Limits`, `View` or `Window` on the Model tab (`Window`
-     then asks two corners, `View` a model space view's name); on a layout, `Layout`;
+     then asks two corners, `View` a model space view's name); on a layout, what a plot of it
+     covers: `Layout`, its sheet, or `Window` when its page setup stores a plot window;
   8. the scale, as `plotted units=drawing units` (`1=50`), or `Fit`;
-  9. the offset, as `x,y`, or `Center` on the Model tab;
+  9. the offset, as `x,y`, or `Center` on the Model tab (an SVG device there takes only `Center`,
+     its default: an SVG plot of model space keeps its extents view);
   10. whether to plot with plot styles, then the plot style table (`.` for none);
   11. whether to plot with lineweights;
   12. on the Model tab the shade plot setting; on a layout whether lineweights scale with the
@@ -153,9 +155,12 @@ above with the answers and add no plot behaviour of their own.
 Both forms end with the file name (default `<drawing>-<layout>.pdf` beside the drawing, with the
 file type the device writes), **Save these changes to the page setup? [Yes/No]** and **Go ahead
 with the plot? [Yes/No]**. Saving stores the answers on the layout as `pagesetup` does, also when the plot is
-declined.
+declined. A plot that fails (the file cannot be written, say) stores nothing, even with both
+answered Yes: the command tells why and ends, and the page setup stays as it was.
 
 `-PAGESETUP` asks the layout and then questions 2 to 12 as on a layout, and stores the answers.
+Its plot area question shows the area the page setup stores, which a drawing file may have set to
+another one than the sheet; Enter keeps it and `Layout` sets it back to the sheet.
 
 - Enter takes the default the question shows; on a layout the defaults are its page setup.
 - `?` at the layout, device, paper and plot style table questions lists the choices.
@@ -163,9 +168,15 @@ declined.
   script line, so names may hold spaces; the other answers of a line are separated by spaces.
 - A wrong answer is told and the question is asked again. So is an answer that is not available
   yet, which is never accepted without effect: a named page setup, plotting upside down, a
-  hidden, shaded or rendered plot, a plot area other than the sheet or an offset other than
-  `0,0` on a layout, a twisted view, scaling lineweights, plotting paper space first, hiding
-  paper space objects, and saving a page setup on the Model tab (model space stores none).
+  hidden, shaded or rendered plot, a plot area other than the one a plot of the layout covers
+  or an offset other than `0,0` on a layout, an offset for an SVG plot of model space, drawing
+  limits without an area, a twisted view, a file name whose type is not the one the device
+  writes, scaling lineweights, plotting paper space first, hiding paper space objects, and
+  saving a page setup on the Model tab (model space stores none).
+- The plot and the saved page setup use the same sheet: Enter at the paper question keeps the
+  layout's paper with its margins, unless the device was changed and has other margins for that
+  paper, which both then take; a turned orientation turns the margins in both. Enter at the paper
+  units question saves the units it shows.
 - The command ends without a plot when the device is `None` (a page setup may have no device, a
   plot needs one) and when the plot style table named does not exist.
 - Esc ends the command with nothing plotted and nothing stored. `-PAGESETUP`, and a `-PLOT`
