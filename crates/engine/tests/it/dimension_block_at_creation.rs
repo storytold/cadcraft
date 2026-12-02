@@ -153,6 +153,123 @@ fn a_save_keeps_the_names_and_writes_each_block_once() {
     assert_eq!(cadcraft_io::write_dxf(s.doc().unwrap()), dxf, "a second save differs");
 }
 
+/// A save writes a dimension's block from the dimension as it is at the save, not from the copy
+/// the session holds: after a change of the drawing's DIMSCALE, which alters the dimension's
+/// graphics without changing the dimension, the session's block is behind, and the saved block
+/// is the current graphics under the same name.
+#[test]
+fn a_save_writes_the_block_as_the_dimension_is_now() {
+    let mut s = Session::new();
+    // A style with DIMSCALE 0 takes the drawing's.
+    s.execute("dimstyle", &json!({ "name": "Sheet", "DIMSCALE": 0.0, "current": true })).unwrap();
+    let h = linear(&mut s, 10.0);
+    let name = current_block(&mut s, &h);
+    s.execute("setvar", &json!({ "name": "DIMSCALE", "value": 3.0 })).unwrap();
+    assert_eq!(reported_block(&mut s, &h).as_ref(), Some(&name));
+    let d = s.doc().unwrap();
+    let (dm, layer) = dimension(d, &h);
+    let fresh: Vec<(Common, EntityKind)> =
+        cadcraft_engine::render::dim_block_entities(d, &dm, &layer).into_iter().map(|e| (e.common, e.kind)).collect();
+    let held = contents(d, &name);
+    // Without this the test would pass with a writer that copies the session's block.
+    assert_ne!(held, fresh, "the session's block is current: the save has nothing to make again");
+    // What a file gives back for a block with these entities, to compare like with like.
+    let through_a_file = |entities: &[(Common, EntityKind)]| -> Vec<(Common, EntityKind)> {
+        let mut reference = d.clone();
+        let block = std::sync::Arc::make_mut(reference.blocks.get_mut(&name).unwrap());
+        let handles: Vec<Handle> = block.entities.iter().map(|e| e.handle).collect();
+        assert_eq!(handles.len(), entities.len(), "the block has another number of objects at this scale");
+        block.entities = Default::default();
+        for (handle, (common, kind)) in handles.into_iter().zip(entities) {
+            block.entities.push(cadcraft_engine::doc::Entity { handle, common: common.clone(), kind: kind.clone() });
+        }
+        block.generated = false;
+        contents(&cadcraft_io::read_dxf(cadcraft_io::write_dxf(&reference).as_bytes()).unwrap(), &name)
+    };
+    let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(d).as_bytes()).unwrap();
+    assert_eq!(dimension(&back, &h).0.block.as_ref(), Some(&name), "the dimension was saved under another block");
+    let saved = contents(&back, &name);
+    assert_eq!(saved, through_a_file(&fresh), "{name} was not saved with the dimension's graphics as they are now");
+    assert_ne!(saved, through_a_file(&held), "{name} was saved with the graphics the session held");
+    assert_eq!(dim_blocks(&back), [name], "the file has another dimension block");
+}
+
+/// A session whose LISP makes and reads entity lists through the DXF codec, as in the app.
+fn lisp_session() -> Session {
+    cadcraft_engine::cmd::file::set_entity_codec(cadcraft_engine::cmd::file::EntityCodec {
+        groups: cadcraft_io::entity_groups,
+        entity: cadcraft_io::entity_from_groups,
+    });
+    Session::new()
+}
+
+/// The handles of the dimensions in model space, in drawing order.
+fn dimensions(s: &Session) -> Vec<String> {
+    s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::Dimension(_))).map(|e| e.handle.hex()).collect()
+}
+
+/// `entmake` of a linear dimension from (0, 0) to (10, 0), with no block named.
+const ENTMAKE: &str = "(entmake '((0 . \"DIMENSION\") (10 5.0 3.0 0.0) (11 5.0 3.0 0.0) (70 . 32) (13 0.0 0.0 0.0) (14 10.0 0.0 0.0)))";
+
+/// A dimension a routine makes with `entmake`, run by the `lisp` command or typed at the command
+/// line, names its block when the routine ends, and a later edit keeps that name.
+#[test]
+fn a_dimension_a_routine_makes_names_its_block() {
+    let by_command = |s: &mut Session| drop(s.execute("lisp", &json!({ "code": ENTMAKE })).unwrap());
+    let typed = |s: &mut Session| s.cmdline(ENTMAKE).unwrap();
+    let runs: [&dyn Fn(&mut Session); 2] = [&by_command, &typed];
+    for run in runs {
+        let mut s = lisp_session();
+        run(&mut s);
+        let hs = dimensions(&s);
+        assert_eq!(hs.len(), 1, "the routine made no dimension");
+        let names = one_block_each(&mut s, &hs);
+        s.execute("move", &json!({ "handles": hs, "delta": [0, 5] })).unwrap();
+        assert_eq!(one_block_each(&mut s, &hs), names);
+        s.undo().unwrap();
+        s.undo().unwrap();
+        assert!(dimensions(&s).is_empty() && dim_blocks(s.doc().unwrap()).is_empty(), "undoing the routine left a dimension or a block");
+    }
+}
+
+/// A routine's copy of a dimension (`entmake` of the list `entget` gives, which names the
+/// original's block) gets a block of its own; the original keeps its name through an edit of
+/// the copy.
+#[test]
+fn a_copy_a_routine_makes_gets_a_block_of_its_own() {
+    let mut s = lisp_session();
+    let h = linear(&mut s, 10.0);
+    let name = current_block(&mut s, &h);
+    s.execute("lisp", &json!({ "code": "(entmake (entget (entlast)))" })).unwrap();
+    let hs = dimensions(&s);
+    assert_eq!(hs.len(), 2, "the routine made no copy");
+    one_block_each(&mut s, &hs);
+    assert_eq!(reported_block(&mut s, &h).as_ref(), Some(&name));
+    let copy: Vec<&String> = hs.iter().filter(|x| **x != h).collect();
+    s.execute("move", &json!({ "handles": copy, "delta": [0, 5] })).unwrap();
+    one_block_each(&mut s, &hs);
+    assert_eq!(reported_block(&mut s, &h).as_ref(), Some(&name));
+}
+
+/// A dimension a command makes inside a routine has, when the routine ends, the block name the
+/// routine read from it (`entget`), also when the routine then copies it or changes it with
+/// `entmod`: the block shows the change.
+#[test]
+fn a_routine_keeps_the_names_its_commands_gave() {
+    let made = "(command \"dimlinear\" \"0,0\" \"10,0\" \"5,3\") (setq e (entget (entlast)))";
+    let read = "(cdr (assoc 2 e))";
+    for (then, dims) in [("", 1), ("(entmake e)", 2), ("(entmod (append e (list (cons 1 \"<> TYP\"))))", 1)] {
+        let mut s = lisp_session();
+        let r = s.execute("lisp", &json!({ "code": format!("{made} {then} {read}") })).unwrap();
+        let hs = dimensions(&s);
+        assert_eq!(hs.len(), dims, "`{then}`: {r}");
+        let names = one_block_each(&mut s, &hs);
+        assert_eq!(r["value"], json!(format!("\"{}\"", names[0])), "`{then}`: the dimension was renamed when the routine ended");
+        let marked = texts(s.doc().unwrap(), &names[0]).iter().any(|t| t.contains("TYP"));
+        assert_eq!(marked, then.contains("TYP"), "`{then}`: the block does not show the dimension's text");
+    }
+}
+
 /// Undoing the command that made a dimension removes its block with it; redoing brings both
 /// back under the same name.
 #[test]

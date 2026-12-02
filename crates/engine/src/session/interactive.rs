@@ -562,7 +562,8 @@ impl Session {
     /// `before` is the drawing the command started from; `uid` (when known) is the document it
     /// started in, so associativity is not applied across a document switch; `ok` is false for a
     /// failed or non-undoable programmatic command, which skips the constraint pass and the
-    /// dimension blocks (UNDO and REDO bring a drawing back with the blocks it had).
+    /// dimension blocks (UNDO and REDO bring a drawing back with the blocks it had; what a LISP
+    /// routine made or changed itself gets its blocks when the routine ends).
     pub(super) fn after_command(&mut self, before: Option<&Arc<Drawing>>, uid: Option<u64>, ok: bool) {
         #[cfg(test)]
         crate::guard::tests::panic_if_armed();

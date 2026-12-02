@@ -8,7 +8,8 @@
 //! ([`cadcraft_render::dim_block_entities`]), and stores the dimension's measurement with it:
 //!
 //! - a new dimension (made by a dimension command, a copy, a paste, a routine) gets a block
-//!   under the next free `*D<n>` name;
+//!   under the next free `*D<n>` name; one a LISP routine makes itself (`entmake`) gets it when
+//!   the routine ends;
 //! - a changed dimension that had such a block has it made again under the same name, with the
 //!   handles its entities had, so an edit neither renames the block nor leaves old graphics in it;
 //! - a copy that still names the original's block gets a block of its own;
@@ -48,6 +49,8 @@ struct Job {
 struct Names<'a> {
     /// The drawing after the command.
     d: &'a Drawing,
+    /// The drawing the command started from.
+    before: &'a Drawing,
     /// Upper-case names given to a dimension in this pass.
     taken: HashSet<String>,
     /// The number the search for a free name goes on from.
@@ -106,8 +109,10 @@ fn block_name(names: &mut Names<'_>, dm: &Dimension, prev: Option<&Dimension>) -
             // Its picture as read from a file.
             Some(b) if !b.generated => None,
             // Its own block is made again in place; a copy names the original's and gets its own.
+            // A block the drawing did not have before (a command inside a routine made it, see
+            // `lisp_end`) is its first dimension's own.
             Some(b) => {
-                let own = before.is_some_and(|p| p.eq_ignore_ascii_case(n));
+                let own = before.is_some_and(|p| p.eq_ignore_ascii_case(n)) || names.before.block(n).is_none();
                 Some(if own { names.keep(&b.name) } else { None }.unwrap_or_else(|| names.fresh()))
             }
             // The block it had is gone (the dimension was erased and brought back).
@@ -168,7 +173,7 @@ fn apply(d: &mut Drawing, job: Job) {
 /// command started from. Returns the number of blocks made.
 pub(crate) fn sync(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
     let d: &Drawing = after;
-    let mut names = Names { d, taken: HashSet::new(), next: 1 };
+    let mut names = Names { d, before, taken: HashSet::new(), next: 1 };
     let mut jobs: Vec<Job> = Vec::new();
     for e in in_spaces(d) {
         let Some(dm) = as_dimension(e) else { continue };
@@ -235,9 +240,10 @@ pub(crate) fn sync(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
 }
 
 /// The post-command pass: called by `Session::after_command` for a command that takes part in
-/// undo, so the blocks land in the command's own undo step. `uid` (when known) is the document
-/// the command started in. Inside the Block Editor nothing is made: the dimensions there are the
-/// contents of a block definition.
+/// undo, so the blocks land in the command's own undo step, and when a LISP routine ends, for
+/// the dimensions the routine made or changed itself (`entmake`, `entmod`), before its undo step
+/// is recorded. `uid` (when known) is the document the command started in. Inside the Block
+/// Editor nothing is made: the dimensions there are the contents of a block definition.
 pub(crate) fn after_command(s: &mut crate::Session, before: Option<&Arc<Drawing>>, uid: Option<u64>) {
     let Some(before) = before else { return };
     if let Ok(st) = s.state_mut()
