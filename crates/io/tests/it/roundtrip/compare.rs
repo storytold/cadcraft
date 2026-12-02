@@ -29,6 +29,7 @@ pub(super) fn model(expected: &Drawing, actual: &Drawing, context: &str) {
         let Block {
             name,
             annotative,
+            scale_uniformly,
             base,
             entities: contents,
             description,
@@ -39,9 +40,12 @@ pub(super) fn model(expected: &Drawing, actual: &Drawing, context: &str) {
             explodable,
             units,
             array,
+            // Session state (when an xref was read), never in a file.
+            xref_stamp: _,
         } = block.as_ref();
         equal(name, &back.name, &path, "name");
         equal(annotative, &back.annotative, &path, "annotative");
+        equal(scale_uniformly, &back.scale_uniformly, &path, "scale_uniformly");
         equal(base, &back.base, &path, "base");
         equal(description, &back.description, &path, "description");
         equal(xref_overlay, &back.xref_overlay, &path, "xref_overlay");
@@ -217,7 +221,7 @@ fn common(expected: &Common, actual: &Common, context: &str) {
 }
 
 fn text(expected: &Text, actual: &Text, context: &str) {
-    let Text { insert, align_pt, height, value, rotation, width_factor, oblique, style, halign, valign } = expected;
+    let Text { insert, align_pt, height, value, rotation, width_factor, oblique, style, halign, valign, backwards, upside_down } = expected;
     equal(insert, &actual.insert, context, "insert");
     equal(align_pt, &actual.align_pt, context, "align_pt");
     equal(height, &actual.height, context, "height");
@@ -228,10 +232,12 @@ fn text(expected: &Text, actual: &Text, context: &str) {
     equal(style, &actual.style, context, "style");
     equal(halign, &actual.halign, context, "halign");
     equal(valign, &actual.valign, context, "valign");
+    equal(backwards, &actual.backwards, context, "backwards");
+    equal(upside_down, &actual.upside_down, context, "upside_down");
 }
 
 fn mtext(expected: &MText, actual: &MText, context: &str) {
-    let MText { insert, height, width, attach, rotation, style, contents, line_spacing, line_spacing_exact, columns } = expected;
+    let MText { insert, height, width, attach, rotation, style, contents, line_spacing, line_spacing_exact, columns, background } = expected;
     equal(insert, &actual.insert, context, "mtext.insert");
     equal(height, &actual.height, context, "mtext.height");
     equal(width, &actual.width, context, "mtext.width");
@@ -242,6 +248,7 @@ fn mtext(expected: &MText, actual: &MText, context: &str) {
     equal(line_spacing, &actual.line_spacing, context, "mtext.line_spacing");
     equal(line_spacing_exact, &actual.line_spacing_exact, context, "mtext.line_spacing_exact");
     equal(columns, &actual.columns, context, "mtext.columns");
+    equal(background, &actual.background, context, "mtext.background");
 }
 
 fn attrib(expected: &Attrib, actual: &Attrib, context: &str) {
@@ -372,4 +379,54 @@ fn angle_tolerance_does_not_hide_real_changes_or_nonfinite_values() {
     for actual in [0.700001, f64::NAN, f64::INFINITY] {
         assert!(std::panic::catch_unwind(|| angle(0.7, actual, "self-test", "angle")).is_err());
     }
+}
+
+/// Authored two-point text saves the dimensions of its measured span. Expectations come from
+/// shaping and geometry, independently of the save fitting helper; all field assertions remain.
+pub(super) fn authored_text_dimensions(d: &Drawing) -> Drawing {
+    fn fit(d: &Drawing, t: &mut Text) {
+        use cadcraft_doc::HAlign;
+        if !matches!(t.halign, HAlign::Aligned | HAlign::Fit) {
+            return;
+        }
+        let Some(second) = t.align_pt else { return };
+        let distance = t.insert.xy().dist(second.xy());
+        if !distance.is_finite() || distance <= 1e-12 {
+            return;
+        }
+        t.rotation = t.insert.xy().angle_to(second.xy());
+        let style = d.text_style(&t.style).cloned().unwrap_or_default();
+        let font = cadcraft_render::style_font(&style);
+        let width = cadcraft_fonts::shape_line_dir(&font, &t.value, t.height, t.width_factor, t.oblique, Some(false)).width;
+        if width.is_finite() && width > 1e-12 {
+            if t.halign == HAlign::Aligned {
+                t.height *= distance / width;
+            } else {
+                t.width_factor *= distance / width;
+            }
+        }
+    }
+    fn store(d: &Drawing, entities: &mut EntityStore) {
+        for h in entities.handles() {
+            // Read-time measurements already have their own preservation contract.
+            if d.foreign.text_fits.contains_key(&h) {
+                continue;
+            }
+            entities.modify(h, |e| match &mut e.kind {
+                EntityKind::Text(t) => fit(d, t),
+                EntityKind::AttDef(a) => fit(d, &mut a.text),
+                EntityKind::Insert(i) => i.attribs.iter_mut().for_each(|a| fit(d, &mut a.text)),
+                _ => {}
+            });
+        }
+    }
+    let mut expected = d.clone();
+    store(d, &mut expected.model);
+    for layout in &mut expected.layouts {
+        store(d, &mut layout.entities);
+    }
+    for block in expected.blocks.values_mut() {
+        store(d, &mut std::sync::Arc::make_mut(block).entities);
+    }
+    expected
 }

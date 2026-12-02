@@ -20,6 +20,8 @@ fn text(x: f64, value: &str) -> Text {
         style: "Standard".into(),
         halign: HAlign::Left,
         valign: VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
     }
 }
 
@@ -110,6 +112,53 @@ fn attributes_without_properties_stay_without() {
 }
 
 #[test]
+fn many_attributes_are_written_without_comparing_every_pair_with_the_definitions() {
+    // #1923: a reference with N attributes, and a multileader's block content with N, of a block
+    // with N definitions, the tags N long ones alike up to their last characters, no attribute's
+    // a definition's. Looking for each attribute's definition by comparing it with every one (for
+    // the ATTRIB's properties, the multileader's attribute values) cost N x N comparisons of whole
+    // tags (many seconds here); the definitions gathered by tag once cost milliseconds.
+    const N: usize = 8000;
+    let tag = |kind: char, i: usize| format!("{}{kind}{i:05}", "T".repeat(150));
+    let mut d = Drawing::new_metric();
+    let mut blk = Block::new("TAGS");
+    for (h, i) in (0x100..).zip(0..N) {
+        blk.entities.push(Entity::new(Handle(h), EntityKind::AttDef(attrib(&tag('D', i), 0.0, AttribProps::default()))));
+    }
+    d.blocks.insert(blk.name.clone(), Arc::new(blk));
+    let ins = Insert {
+        block: "TAGS".into(),
+        insert: Vec3::ZERO,
+        scale: Vec3::new(1.0, 1.0, 1.0),
+        rotation: 0.0,
+        attribs: (0..N).map(|i| attrib(&tag('A', i), 0.0, AttribProps::default())).collect(),
+        cols: 1,
+        rows: 1,
+        col_spacing: 0.0,
+        row_spacing: 0.0,
+        clip: None,
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Insert(ins.clone())).expect("add");
+    let m = MLeader {
+        leaders: vec![vec![Vec3::ZERO]],
+        landing: Vec3::new(10.0, 0.0, 0.0),
+        dogleg: 1.0,
+        text: None,
+        style: "Standard".into(),
+        arrow_size: 1.0,
+        spline: false,
+        block: Some(ins),
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::MLeader(m)).expect("add");
+    // A version with native multileaders: R2000 writes one as a leader and a block reference.
+    let opts = cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2007), binary: false };
+    let t = std::time::Instant::now();
+    let dxf = String::from_utf8(cadcraft_io::write_with(&d, "x.dxf", &opts).expect("write")).expect("text");
+    assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
+    assert!(dxf.contains("MULTILEADER") && dxf.contains("ATTRIB"));
+}
+
+#[test]
 fn hostile_attrib_groups_do_not_panic() {
     let dxf = "0\nSECTION\n2\nENTITIES\n0\nINSERT\n5\n20\n8\n0\n66\n1\n2\nNOPE\n10\n0\n20\n0\n30\n0\n\
 0\nATTRIB\n5\n21\n8\n\n6\n\n62\n99999\n420\n-5\n370\n-99999\n10\n0\n20\n0\n30\n0\n40\n1\n1\nv\n2\nT\n70\n0\n\
@@ -119,4 +168,41 @@ fn hostile_attrib_groups_do_not_panic() {
     let p = &i.attribs.first().expect("attrib").props;
     assert_eq!((p.layer.as_deref(), p.linetype.as_deref()), (None, None), "empty names are not properties");
     let _ = write_dxf(&d);
+}
+
+/// The layer and colour of each attribute of each block reference in `d`, in file order.
+fn layers_and_colors(d: &Drawing) -> Vec<(Option<String>, Option<Color>)> {
+    let attribs = d.model.iter().filter_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i.attribs.clone()) } else { None });
+    attribs.flatten().map(|a| (a.props.layer, a.props.color)).collect()
+}
+
+/// #3492: an ATTRIB on layer 0 of a reference on layer A stays on layer 0 when the drawing is read
+/// and saved again, as DXF and as DWG; layer 0 means the reference's layer only for a definition.
+#[test]
+fn attribute_on_layer_zero_stays_on_layer_zero() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let attrib = |layer: &str, color: &str| format!("0\nATTRIB\n8\n{layer}\n{color}10\n0\n20\n1\n30\n0\n40\n1\n1\nv\n2\nT1\n70\n0\n");
+    let insert = |x: u32, attrib: String| format!("0\nINSERT\n8\nA\n66\n1\n2\nBLK\n10\n{x}\n20\n0\n30\n0\n{attrib}0\nSEQEND\n8\nA\n");
+    let dxf = format!(
+        "0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n2\n0\nLAYER\n2\nA\n70\n0\n62\n3\n6\nCONTINUOUS\n\
+0\nLAYER\n2\nB\n70\n0\n62\n5\n6\nCONTINUOUS\n0\nENDTAB\n0\nENDSEC\n\
+0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nBLK\n70\n2\n10\n0\n20\n0\n30\n0\n3\nBLK\n\
+0\nLINE\n8\n0\n10\n0\n20\n0\n30\n0\n11\n5\n21\n0\n31\n0\n\
+0\nATTDEF\n8\n0\n10\n0\n20\n1\n30\n0\n40\n1\n1\nx\n3\n\n2\nT1\n70\n0\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n{}{}{}0\nENDSEC\n0\nEOF\n",
+        insert(0, attrib("0", "")),
+        insert(10, attrib("B", "")),
+        insert(20, attrib("0", "62\n1\n")),
+    );
+    let d = cadcraft_io::read(dxf.as_bytes(), "t.dxf").expect("read");
+    let read = layers_and_colors(&d);
+    assert_eq!(read.len(), 3);
+    let layers: Vec<Option<&str>> = read.iter().map(|(l, _)| l.as_deref()).collect();
+    assert_eq!(layers, [Some("0"), Some("B"), Some("0")], "as the file says");
+    assert_eq!(read[2].1, Some(Color::Index(1)));
+    for name in ["t.dxf", "t.dwg"] {
+        let saved = cadcraft_io::write(&d, name).expect("write");
+        let back = cadcraft_io::read(&saved, name).expect("reopen");
+        assert_eq!(layers_and_colors(&back), read, "{name}: attribute layers or colours changed");
+    }
 }
