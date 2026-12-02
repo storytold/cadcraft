@@ -125,16 +125,12 @@ fn implied_edge(k: &EntityKind, place: Option<&Mat3>) -> Option<Vec<Prim>> {
     // Run a segment on past its start and/or its end.
     let run_on = |sg: Segment, back: bool, fwd: bool| match sg {
         Segment::Line(l) => {
-            let along = (l.b - l.a).normalized();
             let (a, b, d) = match place {
-                // The direction comes from the unit vector, so a line drawn very short by a
-                // small scale still has one.
-                Some(m) => {
-                    let v = m.apply_vec(along);
-                    let len = v.len();
-                    (m.apply(l.a), m.apply(l.b), if len > 0.0 && len.is_finite() { v / len } else { Vec2::ZERO })
-                }
-                None => (l.a, l.b, along),
+                // The direction is taken once the line is placed, and only a line with no length
+                // at all has none: a line very short in its block or drawn very short by a small
+                // scale still runs on along itself.
+                Some(m) => (m.apply(l.a), m.apply(l.b), crate::snap::placed_dir(l.b - l.a, m)),
+                None => (l.a, l.b, (l.b - l.a).normalized()),
             };
             Prim::Seg(Segment::Line(Line::new(if back { a - d * FAR } else { a }, if fwd { b + d * FAR } else { b })))
         }

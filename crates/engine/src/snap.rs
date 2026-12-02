@@ -1028,8 +1028,18 @@ fn prim_near(p: &Prim, probe: &Bounds2, aperture: f64) -> bool {
     b.expand(aperture).intersects(probe)
 }
 
+/// The unit direction `v` has once `m` places it: zero only when the placed vector has no length
+/// or is not finite. Its length is compared with zero, not with the drawing tolerance, so a
+/// direction keeps pointing the same way however small or large the scale of `m` is.
+pub(crate) fn placed_dir(v: Vec2, m: &Mat3) -> Vec2 {
+    let v = m.apply_vec(v);
+    let len = v.len();
+    if len > 0.0 && len.is_finite() { v / len } else { Vec2::ZERO }
+}
+
 /// `p` placed by the affine transform `m`, exactly: circles and arcs under a non-uniform scale
-/// become ellipses and elliptical arcs.
+/// become ellipses and elliptical arcs. An xline or a ray keeps its direction at any scale
+/// ([`placed_dir`]).
 pub(crate) fn xform_prim(p: &Prim, m: &Mat3) -> Prim {
     let mirror = m.is_mirroring();
     match p {
@@ -1057,7 +1067,7 @@ pub(crate) fn xform_prim(p: &Prim, m: &Mat3) -> Prim {
             Prim::Spline(s)
         }
         Prim::Point(q) => Prim::Point(m.apply(*q)),
-        Prim::Infinite { base, dir, ray } => Prim::Infinite { base: m.apply(*base), dir: m.apply_vec(*dir).normalized(), ray: *ray },
+        Prim::Infinite { base, dir, ray } => Prim::Infinite { base: m.apply(*base), dir: placed_dir(*dir, m), ray: *ray },
         Prim::Fill(f) => Prim::Fill(f.iter().map(|q| m.apply(*q)).collect()),
     }
 }

@@ -397,6 +397,52 @@ fn a_run_on_edge_in_a_large_reference_reaches_no_farther_than_outside_a_block() 
     assert_ends_within(&s, near, [1e7 - 1e3, -1e7], [1e7, -1e7], 1e-3);
 }
 
+/// A drawing whose block "TINY" holds `part` alone, referenced at the origin with `scale` on both
+/// axes. Returns the reference. The part goes into the block as it is, however small.
+fn one_part_reference(part: EntityKind, scale: f64) -> (Session, Handle) {
+    use cadcraft_engine::doc::{Common, Insert, Space};
+    let mut s = Session::new();
+    let d = s.doc_mut().unwrap();
+    let mut blk = Block::new("TINY");
+    blk.entities.push(Entity::new(d.new_handle(), part));
+    d.blocks.insert("TINY".into(), std::sync::Arc::new(blk));
+    let insert = Insert { block: "TINY".into(), scale: Vec3::new(scale, scale, 1.0), ..Insert::default() };
+    let r = d.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).unwrap();
+    (s, r)
+}
+
+/// A construction line and a ray in a reference keep their direction however small or large the
+/// reference draws them: along the X axis they cut a line that crosses it, as the same object
+/// outside a block does.
+#[test]
+fn an_endless_line_in_a_very_small_or_large_reference_still_cuts() {
+    use cadcraft_engine::doc::RayLine;
+    let along_x = RayLine { base: Vec3::ZERO, dir: Vec3::new(1.0, 0.0, 0.0) };
+    for scale in [1e-10, 1e-6, 1.0, 1e6, 1e10] {
+        for part in [EntityKind::XLine(along_x.clone()), EntityKind::Ray(along_x.clone())] {
+            let (mut s, r) = one_part_reference(part, scale);
+            let l = line(&mut s, [1.0, -5.0], [1.0, 5.0]);
+            s.execute("trim", &json!({ "handle": l.hex(), "pick": [1, 4], "edges": [r.hex()] })).unwrap_or_else(|e| panic!("scale {scale}: {e}"));
+            assert_ends(&s, l, [1.0, -5.0], [1.0, 0.0]);
+        }
+    }
+}
+
+/// With edges that run on, a line too short to have a direction by the drawing tolerance in its
+/// block runs on once a large reference draws it long: from (0, 0) to (1, 0) it reaches a line
+/// at x = 2. A line drawn that short by a small reference runs on too.
+#[test]
+fn a_run_on_edge_runs_along_the_placed_line_however_short_it_is_in_its_block() {
+    for (len, scale) in [(1e-10, 1e10), (1e-12, 1e12), (1.0, 1e-10), (1.0, 1.0)] {
+        let part = EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(len, 0.0, 0.0) });
+        let (mut s, r) = one_part_reference(part, scale);
+        let l = line(&mut s, [2.0, -5.0], [2.0, 5.0]);
+        s.execute("trim", &json!({ "handle": l.hex(), "pick": [2, 4], "edges": [r.hex()], "edgeMode": "extend" }))
+            .unwrap_or_else(|e| panic!("length {len}, scale {scale}: {e}"));
+        assert_ends(&s, l, [2.0, -5.0], [2.0, 0.0]);
+    }
+}
+
 /// A drawing with a proxy whose graphics are four vertical lines across the X axis: at x = 30 on
 /// a layer that is off, at x = 40 on a frozen layer, at x = 50 hidden, and at x = 60 on layer 0,
 /// the only one drawn. `in_block`: the proxy is the one part of a block referenced at the origin,
