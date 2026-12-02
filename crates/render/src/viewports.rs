@@ -70,7 +70,7 @@ pub fn viewport_content(d: &Drawing, space: &Space, handle: Handle, area: Bounds
     let styler = style_table(d, space, opts, false).map(|t| plotstyle::Styler::new(d, t));
     let (points, prims, dashes) =
         (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
-    let loops = std::sync::OnceLock::new();
+    let loops = crate::loops::BlockLoops::new();
     let fade = Fade::of(d);
     let mut b = Builder {
         list: DisplayList::default(),
@@ -124,7 +124,11 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
     // paper space, whatever the viewport scale.
     let lt_factor = if d.header.i64("PSLTSCALE", 1) != 0 { 1.0 / s } else { 1.0 };
     let ctx = || Ctx { lt_factor, ..top_ctx(d, xf, VIEWPORT_CONTENT, &vp.frozen_layers, &vp.layer_colors) };
+    let font_candidates = std::sync::atomic::AtomicBool::new(false);
     let seen = |me: &Entity| {
+        if !matches!(me.kind, EntityKind::Line(_)) {
+            font_candidates.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         if matches!(me.kind, EntityKind::Viewport(_)) {
             return false;
         }
@@ -202,6 +206,7 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
             entity(&mut sub, &c, me);
         }
     }
+    sub.list.may_use_fonts |= font_candidates.load(std::sync::atomic::Ordering::Relaxed);
     // Plotted text glyphs move to the layout's list; their outlines carry the glyph's index there
     // in their handle's high half until clipped (see `take_viewport_layers`).
     for t in std::mem::take(&mut sub.list.texts) {
@@ -241,7 +246,13 @@ pub fn viewport_clip(d: &Drawing, handle: Handle, vp: &cadcraft_doc::Viewport) -
 /// drawn inside a clipped viewport apart from its contents. It says what `list` left out
 /// (`truncated`, `undashed`) and counts its block copies, as viewport contents do.
 pub fn clip_list(list: &DisplayList, clip: &clip::PolyClip) -> DisplayList {
-    let mut out = DisplayList { truncated: list.truncated, undashed: list.undashed, expanded: list.expanded, ..DisplayList::default() };
+    let mut out = DisplayList {
+        may_use_fonts: list.may_use_fonts,
+        truncated: list.truncated,
+        undashed: list.undashed,
+        expanded: list.expanded,
+        ..DisplayList::default()
+    };
     append_clipped(&mut out, list, &Clip::Poly(clip), Limits::BUILD);
     out
 }
@@ -299,6 +310,7 @@ pub(crate) enum Clip<'a> {
 /// Append `src` to `dst`, clipped to `clip`, within `limits`; false once a piece did not fit
 /// (`dst` is then marked truncated and nothing after that piece is appended).
 pub(crate) fn append_clipped(dst: &mut DisplayList, src: &DisplayList, clip: &Clip, limits: Limits) -> bool {
+    dst.may_use_fonts |= src.may_use_fonts;
     src.prims.iter().all(|p| clip_prim(dst, src, p, clip, limits))
 }
 

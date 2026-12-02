@@ -658,6 +658,7 @@ mod tests {
         }
         // Measured and laid-out widths agree, in the face and in a stroke-font style.
         let s = "ทาสีขาว 50x50 mm.";
+        let _fallbacks = ttf::test_fallbacks(s);
         assert!((ttf::width(&face, s, 1.0, 1.0).unwrap_or_default() - shape(s).width).abs() < 1e-9);
         assert!((crate::line_width(s, 1.0, 1.0) - crate::shape_stroke(s, 1.0, 1.0, 0.0).width).abs() < 1e-9);
         // In a stroke-font style Thai comes from the fallback font as text, without
@@ -775,5 +776,30 @@ mod tests {
         let (y0, y1) = underline(&without);
         assert!((y0 - x0).abs() < 1e-9 && (y1 - x1).abs() < 1e-9, "{y0}..{y1}, not {x0}..{x1}");
         assert!((without.width - with.width).abs() < 1e-9);
+    }
+    #[test]
+    fn metric_comparisons_keep_their_faces_while_another_thread_registers_fonts() {
+        let face = thai_face().unwrap_or_else(empty_glyph_face);
+        let text = "ทาสีขาว 50x50 mm.";
+        let fixed = ttf::test_fallbacks(text);
+        let measured = ttf::width(&face, text, 1., 1.).expect("the face parses");
+        let before = ttf::shape(&face, text, 1., 1., 0.).expect("the face parses");
+        let generation = ttf::generation();
+        std::thread::spawn(|| {
+            ttf::register("metric-comparison-font", vec![0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            let _ = ttf::fallback_for('س');
+        })
+        .join()
+        .expect("the peer font lookup finishes");
+        assert_ne!(ttf::generation(), generation, "the scope must not disable real invalidation");
+        assert!(ttf::find("metric-comparison-font").is_some(), "new font lookups remain visible");
+        let after = ttf::shape(&face, text, 1., 1., 0.).expect("the face parses");
+        assert!((measured - after.width).abs() < 1e-9, "measurement and layout use the same inputs");
+        assert_eq!(before.text.len(), after.text.len());
+        for (a, b) in before.text.iter().zip(&after.text) {
+            assert_eq!(a.face, b.face, "{} retains its actual face", a.ch);
+        }
+        drop(fixed);
+        assert!(ttf::find("metric-comparison-font").is_some());
     }
 }

@@ -75,10 +75,14 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
     let fonts = font_generation();
     if app.canvas.font_generation != fonts {
         app.canvas.font_generation = fonts;
-        app.canvas.list = None;
+        // Font changes must refresh text, including missing or clipped text. A list the
+        // renderer proves font-free retains its geometry and GPU mesh identity.
+        if app.canvas.list.as_ref().is_none_or(|list| list.may_use_fonts || list.truncated) {
+            app.canvas.list = None;
+        }
+        // A pending view can expose other content; never install a build from older fonts.
         app.canvas.job = None;
-        // The model space seen through a layout's active viewport is drawn apart: rebuilt too.
-        app.canvas.vp.key = None;
+        app.canvas.vp.invalidate_fonts();
     }
     let Ok(st) = app.session.state() else { return };
     // Rebuild when the drawing changes, the zoom moves by more than 2x (tessellation band) or a
@@ -143,6 +147,9 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
         // level of detail must hold at the finest one.
         min_dash: 2f64.powi(lod_band) * 2.0,
         text: true,
+        images: true,
+        image_frames: false,
+        skip_locked_images: false,
         linetypes: true,
         fill: true,
         lineweights: lwdisplay,

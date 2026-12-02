@@ -97,6 +97,27 @@ fn to_block(inv: &Mat3, e: &Entity, h: Handle) -> Entity {
     c
 }
 
+/// Map an edited object back once, preserving original locked placement when only its display
+/// values changed. Compare the forward mapping in editor coordinates: an inverse translation
+/// can lose low bits of a small insertion near a large reference. An explicit unlock permits
+/// every representable placement change, including one smaller than the roundoff allowance.
+fn saved_object(inv: &Mat3, r: &RefEdit, original: &Entity, edited: &Entity) -> Entity {
+    let mut saved = to_block(inv, edited, original.handle);
+    if crate::image_lock::is_locked(original) {
+        let shown = to_host(&r.to_world, original, edited.handle);
+        let unchanged = match (&shown.kind, &edited.kind) {
+            (EntityKind::Image(was), EntityKind::Image(now)) if r.unlocked_images.contains(&original.handle) => {
+                crate::image_lock::same_placement_exactly(was, now)
+            }
+            _ => crate::image_lock::same_entity_placement_rounded(&shown, edited),
+        };
+        if unchanged {
+            crate::image_lock::restore_placement(original, &mut saved);
+        }
+    }
+    saved
+}
+
 fn put(d: &mut Drawing, r: &RefEdit, e: Entity) -> Result<()> {
     d.ensure_layer(&e.common.layer);
     d.space_mut(&r.space).ok_or_else(|| bad("refedit", "the space of the reference is gone"))?.push(e);
@@ -457,6 +478,7 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
         items: Vec::new(),
         ghosts: Vec::new(),
         released: Vec::new(),
+        unlocked_images: Vec::new(),
         path: path.clone(),
         xref,
     };
@@ -529,6 +551,22 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
     if let Some(h) = remove.iter().find(|h| !r.is_working(**h)) {
         return Err(bad("refset", format!("object {} is not in the working set", h.hex())));
     }
+    // Adding a host object gives it a new handle in the edited definition when REFCLOSE saves,
+    // so a directly added locked picture would leave its space while still locked. Ghosts map
+    // back to their own source object and a working object is already in the set: neither moves
+    // a picture into the definition.
+    let mut locked: Vec<Handle> = Vec::new();
+    for h in add {
+        if *h == r.insert || r.is_working(*h) || r.ghosts.iter().any(|(g, _)| g == h) {
+            continue;
+        }
+        if d.entity(*h).is_some_and(|e| crate::image_lock::is_locked(e)) {
+            locked.push(*h);
+        }
+    }
+    if !locked.is_empty() {
+        return Err(crate::image_lock::refusal(&locked));
+    }
     let blk = d.block(&r.block).cloned().ok_or_else(|| bad("refset", format!("block \"{}\" is gone; REFCLOSE Discard", r.block)))?;
     let (mut added, mut removed) = (0usize, 0usize);
     let doc = s.doc_mut()?;
@@ -565,7 +603,10 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
             && let Some(e) = doc.entity(*h).map(|e| (**e).clone())
         {
             // Back to the block, edits kept, shown faded.
-            let kept = to_block(&inv, &e, src);
+            let kept = match blk.entities.get(src) {
+                Some(original) => saved_object(&inv, &r, original, &e),
+                None => to_block(&inv, &e, src),
+            };
             doc.remove_entity(*h);
             let g = doc.new_handle();
             put(doc, &r, to_host(&r.to_world, &kept, g))?;
@@ -670,7 +711,7 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<usize> {
             // A working object the user erased leaves the block.
             Some(i) => {
                 if let Some(c) = nd.entity(i.copy) {
-                    ents.push(to_block(&inv, c, e.handle));
+                    ents.push(saved_object(&inv, r, e, c));
                 }
             }
             None => match r.released.iter().find(|x| x.handle == e.handle) {
@@ -690,6 +731,7 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<usize> {
     if references_block(nd, &ents, &r.block) {
         return Err(bad("refclose", format!("Block \"{}\" would reference itself; remove that reference or use REFCLOSE Discard.", r.block)));
     }
+    check_committed_images(&blk, r, nd, &ents)?;
     let n = ents.len();
     let mut store = EntityStore::new();
     for e in ents {
@@ -1054,6 +1096,28 @@ fn replace_file(file: &std::path::Path, real: &std::path::Path, bytes: &[u8]) ->
 }
 
 // ---------------- while editing ----------------
+
+/// A locked image the edit left where the reference showed it must map back to exactly the
+/// block's own placement (the inverse of `to_world`) and keep its lock. A deliberate edit
+/// (unlock, move, lock again) is not compared to the reference: it is what the drafter chose.
+fn check_committed_images(blk: &cadcraft_doc::Block, r: &RefEdit, nd: &Drawing, ents: &[Entity]) -> Result<()> {
+    for e in blk.entities.iter().filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Image(_)) && e.common.image_position_locked()) {
+        let Some(item) = r.items.iter().find(|i| i.source == Some(e.handle)) else { continue };
+        let Some(copy) = nd.entity(item.copy) else { continue };
+        // The working copy is what the block gets: a writer that rebuilt the object would drop
+        // the lock here while the copy still has it.
+        if let (cadcraft_doc::EntityKind::Image(_), Some(now)) = (&copy.kind, ents.iter().find(|x| x.handle == e.handle))
+            && copy.common.image_position_locked()
+            && !now.common.image_position_locked()
+        {
+            return Err(bad(
+                "refclose",
+                format!("Image {} would lose its locked position; the edit was not saved (use REFCLOSE Discard).", e.handle.hex()),
+            ));
+        }
+    }
+    Ok(())
+}
 
 /// After a command ran: objects it created join the working set, and a command that changed
 /// anything outside the working set is undone (returns the reason).

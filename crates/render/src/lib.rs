@@ -11,6 +11,7 @@ pub mod clip;
 mod dim;
 mod fill;
 mod hatch;
+mod image_region;
 mod linetype;
 mod linetype_text;
 mod loops;
@@ -25,6 +26,7 @@ mod text;
 mod tolerance;
 pub mod units;
 mod wide;
+mod work;
 
 use cadcraft_color::{Color, Rgb};
 use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, Lineweight, Prim, Space};
@@ -34,8 +36,10 @@ use pen::Pen;
 pub use dim::{ArrowGeom, Arrowhead, DimGeometry, DimText, LineRole, arrowhead, dimension_geometry, dimension_geometry_with, format_linear_value};
 pub use fill::triangulate_evenodd;
 pub use hatch::{fill_loop_indices as hatch_fill_loop_indices, fill_loops as hatch_fill_loops, pattern_swatch, probe as hatch_loop_probe};
+pub use image_region::image_clip_boundary;
 pub use paper::{PAPER_SIZES, PaperSize, Sheet, paper_size, sheet};
 pub use tolerance::{gdt_points, tolerance_in};
+pub use work::WorkBudget;
 
 /// A resolved colour: its RGB, whether it is colour 7, and its index colour (0 = a true
 /// colour), which picks the style of a colour-dependent plot style table.
@@ -149,7 +153,7 @@ struct Builder<'a> {
     max_dashes: usize,
     /// The loops of the drawing's block graph, worked out once for the whole build when a search
     /// near a dimension's block does not settle whether it leads back (see [`loops`]).
-    loops: &'a std::sync::OnceLock<loops::BlockLoops>,
+    loops: &'a loops::BlockLoops,
     /// While a reference is edited in place: what is drawn faded ([`Fade::of`]).
     fade: Option<&'a Fade>,
 }
@@ -278,22 +282,7 @@ impl<'a> Builder<'a> {
     }
     /// The pixels of image `i` over its rectangle, cut to its clip boundary.
     fn image(&mut self, ctx: &Ctx, color: Ink, i: &cadcraft_doc::Image, raster: &std::sync::Arc<cadcraft_doc::Raster>) {
-        // Where the entity puts its picture: the top-left corner, and one of its pixels to the
-        // right and down.
-        let top_left = ctx.xf.apply(i.insert.xy() + i.v.xy() * i.size.y);
-        let right = ctx.xf.apply_vec(i.u.xy());
-        let down = ctx.xf.apply_vec(i.v.xy() * -1.0);
-        let clip = image_clip(i, |q| top_left + right * q.x + down * q.y);
-        // The file found can have another pixel count than the entity records: its pixels are
-        // stretched over the same rectangle.
-        let img = DImage {
-            raster: raster.clone(),
-            origin: top_left,
-            right: right * (i.size.x / f64::from(raster.width())),
-            down: down * (i.size.y / f64::from(raster.height())),
-            clips: clip.into_iter().collect(),
-            fade: i.fade.min(100),
-        };
+        let img = placed_image(i, &ctx.xf, raster);
         let corners = img.corners();
         if !corners.iter().all(|q| q.x.is_finite() && q.y.is_finite()) {
             return;
@@ -472,7 +461,7 @@ impl<'a> Builder<'a> {
     /// Whether block `to` leads back to block `from` in `d`, the drawing being built (see
     /// [`loops`]).
     fn leads_back(&self, d: &Drawing, from: &cadcraft_doc::Block, to: &cadcraft_doc::Block) -> bool {
-        loops::leads_back(d, self.loops, from, to)
+        self.loops.leads_back(d, from, to)
     }
     /// Take one unit of the block-expansion budget; false once it is spent, or once the build
     /// holds all the points ([`MAX_DISPLAY_POINTS`]) or primitives ([`MAX_DISPLAY_PRIMS`]) it may,
@@ -563,10 +552,35 @@ impl linetype::Budget for Builder<'_> {
     }
 }
 
+/// The renderer's image placement and raw own clip. The stored pixel size can differ from the
+/// raster file's dimensions; selection queries must use this same scaling and arithmetic.
+pub fn placed_image(i: &cadcraft_doc::Image, xf: &Mat3, raster: &std::sync::Arc<cadcraft_doc::Raster>) -> DImage {
+    // Where the entity puts its picture: the top-left corner, and one of its pixels to the
+    // right and down.
+    let top_left = xf.apply(i.insert.xy() + i.v.xy() * i.size.y);
+    let right = xf.apply_vec(i.u.xy());
+    let down = xf.apply_vec(i.v.xy() * -1.0);
+    let clip = image_clip_outline(i, xf);
+    // The file found can have another pixel count than the entity records: its pixels are
+    // stretched over the same rectangle.
+    DImage {
+        raster: raster.clone(),
+        origin: top_left,
+        right: right * (i.size.x / f64::from(raster.width())),
+        down: down * (i.size.y / f64::from(raster.height())),
+        clips: clip.into_iter().collect(),
+        fade: i.fade.min(100),
+    }
+}
+
 /// The clip boundary of image `i` as a closed outline, or `None` when the whole image shows.
-/// `place` gives the position of a point of the entity's pixel grid (x right, y down from the
-/// top-left corner of the image).
-fn image_clip(i: &cadcraft_doc::Image, place: impl Fn(Vec2) -> Vec2) -> Option<Vec<Vec2>> {
+/// `xf` maps the entity to drawing coordinates. Keep raw vertices: the CPU mask rejects a
+/// non-finite path as a whole and fills finite paths with even-odd parity.
+pub fn image_clip_outline(i: &cadcraft_doc::Image, xf: &Mat3) -> Option<Vec<Vec2>> {
+    let top_left = xf.apply(i.insert.xy() + i.v.xy() * i.size.y);
+    let right = xf.apply_vec(i.u.xy());
+    let down = xf.apply_vec(i.v.xy() * -1.0);
+    let place = |q: Vec2| top_left + right * q.x + down * q.y;
     if !i.clipping {
         return None;
     }
@@ -595,8 +609,13 @@ mod props;
 mod text_entity;
 mod viewports;
 
+pub use blocks::{
+    AttributeBoxScan, BlockContent, BlockCopies, MAX_ATTRIBUTE_BOXES, MAX_ATTRIBUTE_WORK, MAX_BLOCK_COPIES, TextBox, WindowProof,
+    drawn_attribute_boxes, drawn_attribute_boxes_scan, drawn_content_boxes_scan, drawn_content_boxes_scan_with,
+};
 pub use dim_draw::{dim_text, dimension_in};
 pub use display::{DImage, DPrim, DisplayList, Kind, MAX_TRANSPARENCY, NO_LAYER, PlotText, VIEWPORT_CONTENT, alpha};
+pub use loops::BlockLoops;
 pub use pipeline::{Options, build, build_entities, build_entities_in_viewport, build_plot};
 use props::{default_lineweight, resolve_common};
 use text_entity::text_style;
@@ -606,3 +625,9 @@ pub use viewports::{clip_list, viewport_clip, viewport_content};
 
 #[cfg(test)]
 mod tests;
+
+/// Raw clip validation shared by mask paths and bounded painted-boundary queries. Removing a
+/// non-finite point would join its neighbours and describe a different mask.
+pub(crate) fn clip_outline_is_finite(outline: &[Vec2]) -> bool {
+    outline.iter().all(|p| p.is_finite())
+}

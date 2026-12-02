@@ -7,12 +7,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
-use cadcraft_doc::{Drawing, EntityKind, Image, Raster};
+use cadcraft_doc::{Drawing, EntityKind, Handle, Image, Raster};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
 use super::file::base64_decode;
 use super::{CommandSpec, bad, point_value, str_param};
+use crate::image_lock::{self, ImageStore};
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
 /// Most image files loaded per drawing.
@@ -51,6 +52,13 @@ pub fn specs() -> Vec<CommandSpec> {
             .params("{value?: 0|1|2} (none: report) → {value, message}")
             .transparent()
             .interactive(|_| Ok(Box::new(ImageframeM))),
+        CommandSpec::new("imagepositionlock", "Image Position Lock", run_imagepositionlock)
+            .alias(&["imlock"])
+            .params(
+                "{handle?: an IMAGE's handle, block?: the block definition holding a nested image, locked?: true|false (omit to report)} → \
+                 {handle, space, layout?, block?, locked, changed, message}",
+            )
+            .interactive(|_| Ok(Box::new(ImagePositionLockM::default()))),
     ]
 }
 
@@ -364,7 +372,6 @@ fn frame_report(s: &Session) -> Result<Value> {
 /// IMAGEFRAME at the command line: "Enter image frame setting or [0/1/2] <1>".
 #[derive(Default)]
 struct ImageframeM;
-
 impl Interactive for ImageframeM {
     fn name(&self) -> &'static str {
         "IMAGEFRAME"
@@ -542,7 +549,6 @@ fn describe(d: &Drawing, path: &str, host: Option<&str>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     /// A file starts only while the largest image each file being decoded can become still fits,
     /// one file always starts when none is being decoded, and none starts past the limit.
     #[test]
@@ -573,5 +579,253 @@ mod tests {
         let results = decode_files(&paths, None);
         assert_eq!(results.len(), paths.len());
         assert!(results.iter().all(std::result::Result::is_err), "none of these files exists");
+    }
+}
+
+// ---------------- image position lock ----------------
+
+const LOCK_ID: &str = "imagepositionlock";
+
+/// The `space`/`block`/`layout` fields of a lock result.
+fn store_json(store: &ImageStore) -> Value {
+    match store {
+        ImageStore::Model => json!({ "space": "model" }),
+        ImageStore::Paper(name) => json!({ "space": "paper", "layout": name }),
+        ImageStore::Block(name) => json!({ "space": "block", "block": name }),
+    }
+}
+
+fn with_store(mut out: Value, store: &ImageStore) -> Value {
+    // Bind the fields first: a temporary `Value` would be dropped before the loop below.
+    let fields = store_json(store);
+    if let (Some(o), Some(s)) = (out.as_object_mut(), fields.as_object()) {
+        for (k, v) in s {
+            o.insert(k.clone(), v.clone());
+        }
+    }
+    out
+}
+
+/// Where the image `h` is, in block `block` when the caller names a block definition (a nested
+/// image), else wherever the drawing keeps it.
+fn resolve_image(d: &Drawing, h: Handle, block: Option<&str>) -> Result<(ImageStore, Handle)> {
+    if let Some(name) = block {
+        let store = ImageStore::Block(name.to_string());
+        if image_lock::entity_in(d, &store, h).is_some_and(|e| matches!(e.kind, EntityKind::Image(_))) {
+            return Ok((store, h));
+        }
+        return Err(bad(LOCK_ID, format!("no image {} in block \"{}\"", h.hex(), name)));
+    }
+    image_lock::image_entry(d, h).map(|(store, _)| (store, h)).ok_or_else(|| bad(LOCK_ID, format!("no image with handle {}", h.hex())))
+}
+
+/// The image the selection names: a selected image, else the single image leaf of a selected
+/// block reference (what its edge control reaches without selecting the definition by name).
+fn selected_image(s: &Session) -> Result<(ImageStore, Handle)> {
+    let d = s.doc()?;
+    let mut found: Option<(ImageStore, Handle)> = None;
+    let mut ambiguous = false;
+    let mut incomplete = false;
+    let mut note = |store: ImageStore, leaf: Handle| match &found {
+        Some((_, h)) if *h != leaf => ambiguous = true,
+        Some(_) => {}
+        None => found = Some((store, leaf)),
+    };
+    for h in s.selection() {
+        if let Some((store, _)) = image_lock::image_entry(d, h) {
+            note(store, h);
+            continue;
+        }
+        if let Some(e) = d.entity(h) {
+            // Two leaves are enough to know the reference is ambiguous; do not walk or allocate
+            // for the rest of a large definition. A scan a walk limit stopped is not evidence of
+            // exactly one leaf.
+            let scan = image_lock::leaf_images_bounded(d, e, 2, s.pick_view());
+            incomplete |= !scan.complete;
+            for (owner, leaf) in scan.leaves {
+                if let Some(name) = owner {
+                    note(ImageStore::Block(name), leaf);
+                }
+            }
+        }
+    }
+    match found {
+        Some(target) if !ambiguous && !incomplete => Ok(target),
+        _ => Err(bad(LOCK_ID, "select one image edge, or a reference that shows one image")),
+    }
+}
+
+fn lock_state(d: &Drawing, store: &ImageStore, h: Handle) -> Result<bool> {
+    image_lock::entity_in(d, store, h)
+        .map(|e| e.common.image_position_locked())
+        .ok_or_else(|| bad(LOCK_ID, format!("no image with handle {}", h.hex())))
+}
+
+/// Lock or unlock through copy-on-write; the caller's command records the one undo step. The
+/// state is read first: `doc_mut` is copy-on-write, so taking it for a request that changes
+/// nothing would clone the drawing and mark it dirty.
+fn apply_lock(s: &mut Session, store: &ImageStore, h: Handle, locked: bool) -> Result<bool> {
+    if let Some(r) = s.doc()?.refedit.as_ref() {
+        // A picture of a linked drawing edited in place belongs to the source file. Saving the
+        // edit writes it back there, so a lock set here would be written into a drawing this one
+        // does not own: every lock change is refused for the whole edit, before it is made. The
+        // working copies (including objects added to the working set) and the edited definition's
+        // own objects are all part of that drawing.
+        if r.xref.is_some() && (r.owns(h) || matches!(store, ImageStore::Block(_))) {
+            return Err(bad(LOCK_ID, "This picture comes from a linked drawing. Change its lock in the source drawing."));
+        }
+        // REFEDIT restricts edits to its working set. The lock is an edit of the image entity, so
+        // it follows the same rule: a nested image's definition is never part of the working set,
+        // and a ghost copy is not editable there either. A layer lock is not consulted: it still
+        // stops the image moving, and the position lock changes no geometry.
+        if matches!(store, ImageStore::Block(_)) || !r.is_working(h) {
+            return Err(bad(LOCK_ID, "Only the working set can be edited during REFEDIT (REFSET adds objects, REFCLOSE ends the edit)."));
+        }
+    }
+    if lock_state(s.doc()?, store, h)? == locked {
+        return Ok(false);
+    }
+    // A picture inside a linked drawing is owned by the source file: reloading that file would
+    // replace this entity and lose a local lock. Its definition is the xref itself, or a block
+    // dependent on one (AutoCAD names those "XR|CHILD"). A bound xref is an ordinary block.
+    if let ImageStore::Block(name) = store
+        && let Some(b) = s.doc()?.block(name)
+        && (b.xref_path.is_some() || b.name.contains('|'))
+    {
+        return Err(bad(LOCK_ID, "This picture comes from a linked drawing. Change its lock in the source drawing."));
+    }
+    let changed = image_lock::set_locked(s.doc_mut()?, store, h, locked).ok_or_else(|| bad(LOCK_ID, format!("no image with handle {}", h.hex())))?;
+    if changed
+        && !locked
+        && let Some(r) = s.doc_mut()?.refedit.as_mut()
+        && let Some(source) = r.items.iter().find(|i| i.copy == h).and_then(|i| i.source)
+        && !r.unlocked_images.contains(&source)
+    {
+        r.unlocked_images.push(source);
+    }
+    if changed {
+        s.touch();
+    }
+    Ok(changed)
+}
+
+/// IMAGEPOSITIONLOCK `{handle?, block?, locked?}`: report an image's position lock, or set it.
+/// The lock belongs to the image entity, so a nested image is named by its handle and the block
+/// definition that holds it, and every reference of that block shares the state. A report or a
+/// request that changes nothing returns the same drawing, so it records no undo step; a change is
+/// one undoable action.
+fn run_imagepositionlock(s: &mut Session, p: &Value) -> Result<Value> {
+    let block = str_param(p, "block").map(str::trim).filter(|b| !b.is_empty()).map(str::to_string);
+    // An explicit `handle` names the image; only a missing one falls back to the selection. A
+    // handle that is present but malformed, null or the wrong type is an error before any
+    // fallback or history change: silently using the selected image instead could unlock it.
+    let (store, h) = match p.get("handle") {
+        Some(v) => {
+            let h = super::curves::handle_value(v).ok_or_else(|| bad(LOCK_ID, "`handle` must be a hex handle or a handle number"))?;
+            resolve_image(s.doc()?, h, block.as_deref())?
+        }
+        None => selected_image(s)?,
+    };
+    let current = lock_state(s.doc()?, &store, h)?;
+    let mut out = with_store(json!({ "handle": h.hex(), "locked": current, "changed": false }), &store);
+    // No `locked` asks for the state; an explicit `null` is a value, and the setter refuses it.
+    let Some(locked) = p.get("locked") else {
+        out["message"] = json!(if current { "Image position is locked." } else { "Image position is not locked." });
+        return Ok(out);
+    };
+    let want = locked.as_bool().ok_or_else(|| bad(LOCK_ID, "`locked` must be true or false"))?;
+    let changed = apply_lock(s, &store, h, want)?;
+    out["changed"] = json!(changed);
+    out["locked"] = json!(want);
+    out["message"] = json!(match (changed, want) {
+        (true, true) => "Image position locked.",
+        (true, false) => "Image position unlocked.",
+        (false, true) => "Image position is already locked.",
+        (false, false) => "Image position is already unlocked.",
+    });
+    Ok(out)
+}
+
+/// IMAGEPOSITIONLOCK at the command line: pick an image edge, then Lock/Unlock.
+#[derive(Default)]
+struct ImagePositionLockM {
+    target: Option<(ImageStore, Handle)>,
+    locked: bool,
+}
+
+impl Interactive for ImagePositionLockM {
+    fn name(&self) -> &'static str {
+        "IMAGEPOSITIONLOCK"
+    }
+    fn begin(&mut self, s: &mut Session) -> Result<Step> {
+        // A pickfirst selection names the image, as it does for the other image commands.
+        if let Ok((store, h)) = selected_image(s)
+            && let Some(locked) = s.doc().ok().and_then(|d| image_lock::entity_in(d, &store, h)).map(|e| e.common.image_position_locked())
+        {
+            self.locked = locked;
+            self.target = Some((store, h));
+        }
+        Ok(Step::Continue)
+    }
+    fn prompt(&self, _s: &Session) -> Prompt {
+        match &self.target {
+            None => Prompt::new("Select image edge", Accept { select: true, ..Accept::TEXT }),
+            // The default is the one action the edge control offers for the current state.
+            Some(_) => {
+                Prompt::new("Enter image lock option", Accept::TEXT).kw(&["Lock", "Unlock"]).default(if self.locked { "Unlock" } else { "Lock" })
+            }
+        }
+    }
+    fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        match i {
+            Input::Cancel => Ok(Step::Cancel),
+            Input::Enter => {
+                // The prompt shows the one action for the current state as its default; Enter
+                // takes it. With no image target yet, Enter only ends the command.
+                let Some((store, h)) = self.target.clone() else { return Ok(Step::Done) };
+                apply_lock(s, &store, h, !self.locked)?;
+                Ok(Step::Done)
+            }
+            Input::Pick(hs) => {
+                let Some(h) = hs.first().copied() else { return Ok(Step::Continue) };
+                let resolved: Option<(ImageStore, Handle)> = {
+                    let d = s.doc()?;
+                    if let Some((store, _)) = image_lock::image_entry(d, h) {
+                        Some((store, h))
+                    } else {
+                        // The edge control's target may be the one image of the picked reference.
+                        // Two leaves are enough to know it is ambiguous; an incomplete scan is not
+                        // evidence of one either.
+                        d.entity(h).and_then(|e| {
+                            let scan = image_lock::leaf_images_bounded(d, e, 2, s.pick_view());
+                            let mut leaves: Vec<(ImageStore, Handle)> =
+                                scan.leaves.into_iter().filter_map(|(owner, leaf)| owner.map(|n| (ImageStore::Block(n), leaf))).collect();
+                            if scan.complete && leaves.len() == 1 { leaves.pop() } else { None }
+                        })
+                    }
+                };
+                let Some((store, target)) = resolved else {
+                    s.echo("Select an image edge.".to_string());
+                    return Ok(Step::Continue);
+                };
+                self.locked = lock_state(s.doc()?, &store, target)?;
+                self.target = Some((store, target));
+                Ok(Step::Continue)
+            }
+            Input::Keyword(k) | Input::Text(k) => {
+                let Some((store, h)) = self.target.clone() else { return Ok(Step::Continue) };
+                let want = if k.trim().eq_ignore_ascii_case("lock") {
+                    true
+                } else if k.trim().eq_ignore_ascii_case("unlock") {
+                    false
+                } else {
+                    s.echo("Enter Lock or Unlock.".to_string());
+                    return Ok(Step::Continue);
+                };
+                apply_lock(s, &store, h, want)?;
+                Ok(Step::Done)
+            }
+            _ => Ok(Step::Continue),
+        }
     }
 }

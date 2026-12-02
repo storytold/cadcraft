@@ -16,14 +16,26 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use cadcraft_doc::{Block, BlockBoundsCache, DimStyle, Drawing, Entity, EntityKind, EntityStore, Space, entity_bounds_cached};
-use cadcraft_geom::Bounds2;
+use cadcraft_geom::{Bounds2, Mat3};
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, Envelope, RTree, RTreeObject};
+
+use crate::PickView;
 
 /// Spaces with fewer entities than this are scanned directly (building an index costs more).
 pub const MIN_INDEXED: usize = 256;
 /// Indexes kept alive (open drawings × spaces, plus a few undo states).
 const CACHE_SIZE: usize = 4;
+/// Annotation-scale views whose displayed bounds one index keeps at once: the viewport factors a
+/// drafter selects through, cached per index so a pointer probe never remeasures the annotations.
+const ANNO_CACHE_SIZE: usize = 4;
+/// View contexts whose displayed container content one index keeps at once: a view's annotation
+/// context and frozen layers, cached per index like the annotation boxes above.
+const CONTENT_CACHE_SIZE: usize = 4;
+/// The most clip-outline points one chunk maps for the image-edge control boxes. Past it the extra
+/// controls are left out of the index; the selected-object edge query still walks them, and the
+/// image is still found wherever its stored box is.
+const MAX_EDGE_CONTROL_POINTS: usize = 1 << 20;
 
 /// Tree items carry (chunk serial, index within the chunk); draw indices are derived at query
 /// time so inserting or removing entities never invalidates other chunks' items.
@@ -39,6 +51,10 @@ struct ChunkIx {
     bounds: Vec<Bounds2>,
     /// Local indices of xlines and rays (unbounded; always candidates for pick and crossing).
     infinite: Vec<u32>,
+    /// Local indices of clipped images and the box their edge control can lie in: an image whose
+    /// own clip shares no area with its placed rectangle keeps an edge away from that rectangle, so
+    /// the deliberate edge query must find it from a probe near the clip.
+    edge_controls: Vec<(u32, Bounds2)>,
     /// The union of the chunk's tree items (`None` when none is bounded): [`TopDown`] skips a
     /// chunk whose union misses the query.
     envelope: Option<AABB<[f64; 2]>>,
@@ -73,8 +89,26 @@ impl ChunkIx {
             })
             .collect::<Vec<_>>();
         let envelope = bounds.iter().filter_map(rect).reduce(|a, b| a.merged(&b));
+        // Only the deliberate image-edge query uses these boxes. The mapping is bounded by a
+        // per-chunk clip-point allowance, so a hostile clip table cannot make an index build spend
+        // without bound; beyond it the picture keeps every target its stored box gives it.
+        let mut edge_controls = Vec::new();
+        let mut clip_points = 0usize;
+        for (i, e) in items.iter().enumerate() {
+            let EntityKind::Image(img) = &e.kind else { continue };
+            if !img.clipping {
+                continue;
+            }
+            clip_points = clip_points.saturating_add(img.clip.len().min(crate::image_lock::MAX_CLIP_VERTICES));
+            if clip_points > MAX_EDGE_CONTROL_POINTS {
+                break;
+            }
+            let Some(b) = crate::image_lock::edge_control_bounds(img) else { continue };
+            let Ok(i) = u32::try_from(i) else { continue };
+            edge_controls.push((i, b));
+        }
         let serial = NEXT_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        ChunkIx { serial, key, ents: items.to_vec(), bounds, infinite, envelope }
+        ChunkIx { serial, key, ents: items.to_vec(), bounds, infinite, edge_controls, envelope }
     }
     fn items(&self) -> impl Iterator<Item = Item> + '_ {
         self.bounds.iter().enumerate().filter(|(_, b)| !b.is_empty()).map(|(i, b)| {
@@ -101,10 +135,45 @@ pub struct SpatialIndex {
     /// Chunk serial → draw offset.
     offsets: std::collections::HashMap<u32, u32>,
     tree: RTree<Item>,
+    /// Clipped images' edge-control boxes, from every chunk: an edge query near a clip that shares
+    /// no area with the picture's stored box finds it here. Ordinary queries never read this tree.
+    edge_tree: RTree<Item>,
     /// Draw indices of xlines and rays.
     infinite: Vec<u32>,
     len: usize,
+    /// Draw indices of the top-level annotative entities, in draw order: the only objects whose
+    /// box a viewport's annotation scale moves, so the only ones a view-specific query must
+    /// measure again ([`SpatialIndex::query_annotative`]).
+    annotative: Vec<u32>,
+    /// Those entities' boxes at a viewport's annotation scale, by (factor bits,
+    /// `ANNOALLVISIBLE`). The index's own lifetime is its cache key: the store's chunk identity,
+    /// the blocks, the dimension styles, `DIMSCALE`, the drawing's own annotation scale and the
+    /// hidden layers are all part of [`SpatialIndex::same_context`], so a cached view box can
+    /// never stand for changed content.
+    anno_bounds: Mutex<Vec<((u64, bool), Arc<AnnoBoxes>)>>,
+    /// Draw indices of the entities that draw block content ([`cadcraft_render::BlockContent`]):
+    /// a reference, a multileader's or a dimension's block. Their drawn text is placed by the
+    /// renderer, and it can lie outside the document's approximation of the object's box, so a
+    /// probe must reach them through their displayed content too ([`SpatialIndex::envelopes`]).
+    containers: Vec<u32>,
+    /// Those entities' displayed-content envelopes by view context, measured once per context and
+    /// cached with the index (see [`ContentKey`]), so a pointer probe tests the boxes it meets
+    /// rather than measuring every container's text.
+    content: Mutex<Vec<(ContentKey, Arc<DisplayedEnvelopes>)>>,
+    /// Containers measured for the last [`SpatialIndex::envelopes`] build (a test-only work count:
+    /// a warm probe must not measure them again).
+    #[cfg(test)]
+    content_measured: std::sync::atomic::AtomicUsize,
+    /// Displayed annotation boxes the last view-specific query examined (a test-only work count:
+    /// an annotation-heavy drawing must not be walked per pointer probe).
+    #[cfg(test)]
+    annotative_examined: std::sync::atomic::AtomicUsize,
+    /// Identifies this index build. A cached displayed envelope from another build is reused per
+    /// unchanged entity, never returned as if it measured this one.
+    version: u64,
 }
+
+static NEXT_BUILD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// What annotative objects' bounds depend on besides the objects themselves.
 fn anno_key(d: &Drawing) -> (u64, bool) {
@@ -113,6 +182,234 @@ fn anno_key(d: &Drawing) -> (u64, bool) {
 
 fn hidden_layers(d: &Drawing) -> impl Iterator<Item = &str> {
     d.layers.iter().filter(|l| !l.visible()).map(|l| l.name.as_str())
+}
+
+/// The top-level annotative entities' displayed boxes for one view context, as an R-tree: a
+/// pointer probe tests the few boxes it meets rather than every annotation in the drawing (a
+/// drawing whose objects are all annotative would otherwise make each probe a model walk).
+type AnnoItem = GeomWithData<Rectangle<[f64; 2]>, u32>;
+
+struct AnnoBoxes {
+    tree: RTree<AnnoItem>,
+}
+
+/// The view context a container's displayed content is measured in: the annotation context the
+/// renderer places its values in, the viewport's frozen layers, and the drawing's text and table
+/// styles (a cell's margins, attachment or text style can move a label beyond its stored grid).
+/// Resolved-font generations also matter: a newly found font can change the same style's glyphs.
+/// A value is placed with its style's font, width factor, height and generation flags. Everything
+/// else is the index's own [`SpatialIndex::same_context`]: the store's chunk identity, the blocks,
+/// the dimension styles, `DIMSCALE`, the drawing's own annotation scale and the hidden layers.
+#[derive(Clone)]
+struct ContentKey {
+    /// The viewport's annotation factor; `None` for the drawing's own annotation scale.
+    anno: Option<u64>,
+    all_visible: bool,
+    frozen: Vec<String>,
+    styles: cadcraft_doc::NamedList<cadcraft_doc::TextStyle>,
+    table_styles: cadcraft_doc::NamedList<cadcraft_doc::TableStyle>,
+    /// Keep the two counters separate: combining them arithmetically can alias different font sets.
+    font_generations: (u64, u64),
+    attmode: i64,
+    hidden: std::collections::BTreeSet<cadcraft_doc::Handle>,
+    /// The deliberate image-edge query also measures a container whose picture is not locked, so
+    /// its clip control can lie far outside the stored box. Ordinary candidates keep only the
+    /// containers a locked picture makes relevant; the two answers never share a cache entry.
+    edge_controls: bool,
+}
+
+/// The annotation context a view stands for: a viewport's factor, or `None` for the drawing's own
+/// scale.
+fn anno_bits(anno: cadcraft_doc::AnnoView) -> Option<u64> {
+    match anno {
+        cadcraft_doc::AnnoView::Drawing => None,
+        cadcraft_doc::AnnoView::Viewport(factor) => Some(factor.to_bits()),
+    }
+}
+
+impl ContentKey {
+    #[cfg(test)]
+    fn of(d: &Drawing, view: PickView<'_>) -> Option<ContentKey> {
+        ContentKey::of_mode(d, view, false)
+    }
+
+    fn of_mode(d: &Drawing, view: PickView<'_>, edge_controls: bool) -> Option<ContentKey> {
+        // A short label can name a huge drawing-owned font. The key copies that payload too:
+        // bound list storage first, then string bytes, before any key allocation or clone.
+        let mut bytes = d
+            .text_styles
+            .len()
+            .saturating_mul(std::mem::size_of::<cadcraft_doc::TextStyle>())
+            .saturating_add(d.table_styles.len().saturating_mul(std::mem::size_of::<cadcraft_doc::TableStyle>()))
+            .saturating_add(view.frozen.len().saturating_mul(std::mem::size_of::<String>()))
+            .saturating_add(d.hidden_objects.len().saturating_mul(32));
+        if bytes > cadcraft_doc::MAX_ANNO_WORK {
+            return None;
+        }
+        for ts in &d.text_styles {
+            bytes = bytes.saturating_add(ts.name.len()).saturating_add(ts.font.len()).saturating_add(ts.big_font.len());
+            if bytes > cadcraft_doc::MAX_ANNO_WORK {
+                return None;
+            }
+        }
+        for st in &d.table_styles {
+            bytes = bytes
+                .saturating_add(st.name.len())
+                .saturating_add(st.cell_styles.len().saturating_mul(std::mem::size_of::<cadcraft_doc::CellStyle>()));
+            if bytes > cadcraft_doc::MAX_ANNO_WORK {
+                return None;
+            }
+            for cs in &st.cell_styles {
+                bytes = bytes.saturating_add(cs.name.len()).saturating_add(cs.text_style.len());
+                if bytes > cadcraft_doc::MAX_ANNO_WORK {
+                    return None;
+                }
+            }
+        }
+        for name in view.frozen {
+            bytes = bytes.saturating_add(name.len());
+            if bytes > cadcraft_doc::MAX_ANNO_WORK {
+                return None;
+            }
+        }
+        Some(ContentKey {
+            anno: anno_bits(view.anno),
+            all_visible: d.anno_all_visible(),
+            frozen: view.frozen.to_vec(),
+            styles: d.text_styles.clone(),
+            table_styles: d.table_styles.clone(),
+            font_generations: (cadcraft_fonts::ttf::generation(), cadcraft_fonts::shx::generation()),
+            attmode: d.header.i64("ATTMODE", 1),
+            hidden: d.hidden_objects.clone(),
+            edge_controls,
+        })
+    }
+
+    /// Whether this context still describes the drawing and the view. Compared against the live
+    /// drawing, so an unchanged context reuses its envelopes on every probe without copying a
+    /// style list it already holds.
+    #[cfg(test)]
+    fn matches(&self, d: &Drawing, view: PickView<'_>) -> bool {
+        self.matches_mode(d, view, false)
+    }
+
+    fn matches_mode(&self, d: &Drawing, view: PickView<'_>, edge_controls: bool) -> bool {
+        self.edge_controls == edge_controls
+            && self.all_visible == d.anno_all_visible()
+            && self.anno == anno_bits(view.anno)
+            && self.attmode == d.header.i64("ATTMODE", 1)
+            && self.hidden == d.hidden_objects
+            && self.frozen.iter().map(String::as_str).eq(view.frozen.iter().map(String::as_str))
+            && self.styles == d.text_styles
+            && self.table_styles == d.table_styles
+            && self.font_generations == (cadcraft_fonts::ttf::generation(), cadcraft_fonts::shx::generation())
+    }
+}
+
+/// The box every container's displayed text occupies in one view context, as an R-tree over the
+/// envelopes and the same envelopes by draw index: a probe finds the containers whose content it
+/// meets, and a candidate reads its own envelope back as a lookup.
+pub(crate) struct DisplayedEnvelopes {
+    tree: RTree<AnnoItem>,
+    by_index: std::collections::HashMap<u32, Bounds2>,
+    /// Entity identity (`Arc` pointer) -> the entity (kept alive, so a pointer cannot be reused by
+    /// another object) and its measured envelope in this build (`None`: measured and draws no
+    /// content). A later index build reuses the boxes of unchanged entities by this key, so an
+    /// edit measures only the containers it changed.
+    by_key: std::collections::HashMap<usize, (Arc<Entity>, Option<Bounds2>)>,
+    /// The index build this answer belongs to. A warm probe returns it directly; an answer carried
+    /// to a rebuilt index is reused per entity and never returned whole.
+    build: u64,
+}
+
+impl DisplayedEnvelopes {
+    /// The envelope of the container at draw index `i`, or `None` when it draws no text beyond its
+    /// own box.
+    fn envelope(&self, i: u32) -> Option<Bounds2> {
+        self.by_index.get(&i).copied()
+    }
+
+    /// Add to `out` the containers whose displayed content touches `query`.
+    pub(crate) fn query(&self, query: &Bounds2, out: &mut Vec<u32>) {
+        if self.by_index.is_empty() || query.is_empty() || !(query.min.is_finite() && query.max.is_finite()) {
+            return;
+        }
+        let pad = envelope_pad(query);
+        let env = AABB::from_corners([query.min.x - pad, query.min.y - pad], [query.max.x + pad, query.max.y + pad]);
+        out.extend(self.tree.locate_in_envelope_intersecting(env).map(|it| it.data));
+    }
+}
+
+/// The box the renderer draws `e`'s text in: its attribute values and the labels its block content
+/// draws, from the renderer's own value walk
+/// ([`cadcraft_render::drawn_content_boxes_scan`]). Each box is the value's own placed rectangle,
+/// which holds every part of it the clips keep, so the union covers every point the exact test can
+/// hit. `None` for an object that draws no such text.
+///
+/// A scan a limit stopped early reports the boxes it measured before it stopped — which are the
+/// same ones the exact test then has, because one walk decides both — so the envelope cannot lose
+/// a target by being measured first. The caller passes the facts it already measured once.
+pub(crate) fn displayed_content_with_facts(
+    d: &Drawing,
+    e: &Entity,
+    anno: cadcraft_doc::AnnoView,
+    frozen: &[String],
+    facts: &std::sync::Arc<crate::image_lock::PictureFacts>,
+) -> Option<Bounds2> {
+    displayed_content_measured(d, e, anno, frozen, facts, &facts.loops).0
+}
+
+/// [`displayed_content_with_facts`] sharing the block-graph loops `loops` already holds: an
+/// envelope build measures many containers with one search, not one search per container. It also
+/// reports the work its measurement charged, so the build can add it to a total budget; one
+/// drawing then cannot make a probe measure without bound.
+pub(crate) fn displayed_content_measured(
+    d: &Drawing,
+    e: &Entity,
+    anno: cadcraft_doc::AnnoView,
+    frozen: &[String],
+    facts: &std::sync::Arc<crate::image_lock::PictureFacts>,
+    loops: &cadcraft_render::BlockLoops,
+) -> (Option<Bounds2>, usize) {
+    let mut b = Bounds2::EMPTY;
+    let mut work = 0usize;
+    // A container that cannot draw displayed text needs no text scan: the picture geometry below
+    // is measured on its own, and the data-only check is cached.
+    if crate::image_lock::may_show_text_with(facts, e) {
+        let scan = cadcraft_render::drawn_content_boxes_scan_with(d, e, anno, frozen, loops);
+        work = work.saturating_add(scan.work);
+        for t in &scan.boxes {
+            b = b.union(&t.boxed);
+        }
+    }
+    // A picture's control can lie outside every stored box: a leaf edge supplied by its own clip
+    // that shares no area with the picture. The edge walk charges its own budget, so
+    // this only adds its output to the envelope.
+    if crate::image_lock::may_show_picture_with(facts, e) {
+        let view = crate::PickView::in_viewport(frozen, anno);
+        let scan = crate::image_lock::leaf_edge_scan_with(d, e, Mat3::IDENTITY, view, facts);
+        let points: usize = scan.edges.iter().flat_map(|(_, _, edges)| edges.iter()).map(Vec::len).sum();
+        work = work.saturating_add(4096usize.saturating_add(points.saturating_mul(8)));
+        for (_, _, edges) in &scan.edges {
+            for poly in edges {
+                b = b.union(&Bounds2::from_points(poly.iter().copied()));
+            }
+        }
+    }
+    let b = (!b.is_empty() && b.min.is_finite() && b.max.is_finite()).then_some(b);
+    (b, work)
+}
+
+/// The most containers whose displayed content one index keeps, and the most measurement work
+/// one build spends. Both sit far above the renderer's per-scan caps, so a drawing with more than
+/// [`cadcraft_render::MAX_ATTRIBUTE_BOXES`] containers keeps its displayed-text targets, while a
+/// hostile drawing still cannot make one probe measure without bound.
+const MAX_CONTENT_ENVELOPES: usize = 16 * cadcraft_render::MAX_ATTRIBUTE_BOXES;
+const MAX_CONTENT_WORK: usize = 64 * cadcraft_doc::MAX_ANNO_WORK;
+
+/// Pad a query box a little so rounding in the callers' own predicates never loses a candidate.
+fn envelope_pad(b: &Bounds2) -> f64 {
+    (b.width() + b.height()) * 1e-9 + (b.min.x.abs() + b.min.y.abs() + b.max.x.abs() + b.max.y.abs()) * 1e-12 + 1e-300
 }
 
 /// A copy of `tree` with `removed` taken out and `inserted` added, or `None` when the caller must
@@ -175,8 +472,52 @@ impl SpatialIndex {
             patch_tree(&p.tree, removed, fresh.iter().flat_map(|c| c.items()))
         });
         let tree = patched.unwrap_or_else(|| RTree::bulk_load(chunks.iter().flat_map(|(_, c)| c.items()).collect()));
+        let edge_tree = RTree::bulk_load(
+            chunks
+                .iter()
+                .flat_map(|(_, c)| {
+                    c.edge_controls
+                        .iter()
+                        .filter(|(_, b)| !b.is_empty())
+                        .map(|(i, b)| GeomWithData::new(Rectangle::from_corners([b.min.x, b.min.y], [b.max.x, b.max.y]), (c.serial, *i)))
+                })
+                .collect(),
+        );
         let offsets = chunks.iter().map(|(off, c)| (c.serial, *off)).collect();
         let infinite = chunks.iter().flat_map(|(off, c)| c.infinite.iter().map(move |i| off + i)).collect();
+        // The top-level annotative objects, whose box a viewport draws at its own scale: measured
+        // at the drawing's scale here, so a view-specific query keeps only those that can differ.
+        let annotative = chunks
+            .iter()
+            .flat_map(|(off, c)| {
+                c.ents.iter().enumerate().filter(|(_, e)| cadcraft_doc::is_annotative(e)).filter_map(move |(i, _)| {
+                    let i = u32::try_from(i).ok()?;
+                    Some(off.saturating_add(i))
+                })
+            })
+            .collect();
+        // The containers: the objects the renderer draws block content for. A query keeps only
+        // those the lock can reach when it measures their displayed regions, so an index build
+        // never reads the drawing's definitions and a container with no locked picture keeps
+        // its stored box.
+        let containers = chunks
+            .iter()
+            .flat_map(|(off, c)| {
+                c.ents.iter().enumerate().filter(|(_, e)| crate::image_lock::is_image_container(e)).filter_map(move |(i, _)| {
+                    let i = u32::try_from(i).ok()?;
+                    Some(off.saturating_add(i))
+                })
+            })
+            .collect();
+        // Keep the displayed envelopes measured for the last index: the next build reuses the
+        // boxes of unchanged entities and measures only the containers an edit touched. The
+        // entries carry their build identity, so one can never be returned as this build's answer.
+        let content = prev
+            .map(|p| {
+                let cache = p.content.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                (*cache).clone()
+            })
+            .unwrap_or_default();
         SpatialIndex {
             store: store.clone(),
             blocks: (*d.blocks).clone(),
@@ -188,8 +529,18 @@ impl SpatialIndex {
             chunks,
             offsets,
             tree,
+            edge_tree,
             infinite,
             len: offset as usize,
+            annotative,
+            anno_bounds: Mutex::new(Vec::new()),
+            containers,
+            content: Mutex::new(content),
+            #[cfg(test)]
+            content_measured: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            annotative_examined: std::sync::atomic::AtomicUsize::new(0),
+            version: NEXT_BUILD.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         }
     }
 
@@ -226,6 +577,18 @@ impl SpatialIndex {
     /// The bounds of the entity at draw index `i` (as [`cadcraft_doc::entity_bounds`] computes them).
     pub fn bounds(&self, i: u32) -> Bounds2 {
         self.locate(i).and_then(|(c, l)| c.bounds.get(l).copied()).unwrap_or(Bounds2::EMPTY)
+    }
+
+    /// Draw indices (ascending) of clipped images whose edge control can lie outside the image's
+    /// stored box and whose control box touches `b`. Only the deliberate image-edge query asks for
+    /// these; every ordinary query keeps the stored-box answers.
+    pub(crate) fn edge_controls_in(&self, b: &Bounds2) -> Vec<u32> {
+        let Some(env) = query_envelope(b) else { return Vec::new() };
+        let mut out: Vec<u32> =
+            self.edge_tree.locate_in_envelope_intersecting(env).filter_map(|it| self.offsets.get(&it.data.0).map(|off| off + it.data.1)).collect();
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     /// Draw indices (ascending) of entities whose bounds touch `b`, optionally with the infinite
@@ -271,6 +634,269 @@ impl SpatialIndex {
         let env = query_envelope(b)?;
         let len = u32::try_from(self.len).unwrap_or(u32::MAX);
         Some(TopDown { ix: self, env, infinite: with_infinite, next_chunk: self.chunks.len(), cur: None, floor: len, budget })
+    }
+    /// Add to `out` the top-level annotative entities whose box a view at `factor` draws through
+    /// `query`: objects the index's own (drawing-scale) query can miss because the view moves
+    /// their box. Their boxes are measured once per view context and cached as a tree, so a
+    /// pointer probe tests only the boxes near it — a drawing whose objects are all annotative is
+    /// not walked per hover. Hidden objects (an unsupported scale with `ANNOALLVISIBLE` 0) have
+    /// no box, so the query leaves them out as the view does.
+    pub(crate) fn query_annotative(
+        &self,
+        d: &Drawing,
+        factor: f64,
+        all_visible: bool,
+        query: &Bounds2,
+        facts: &std::sync::Arc<crate::image_lock::PictureFacts>,
+        out: &mut Vec<u32>,
+    ) {
+        if self.annotative.is_empty() || query.is_empty() || !(query.min.is_finite() && query.max.is_finite()) {
+            return;
+        }
+        let boxes = self.view_annotation_bounds(d, factor, all_visible, facts);
+        let pad = envelope_pad(query);
+        let env = AABB::from_corners([query.min.x - pad, query.min.y - pad], [query.max.x + pad, query.max.y + pad]);
+        #[cfg(test)]
+        let mut examined = 0usize;
+        for it in boxes.tree.locate_in_envelope_intersecting(env) {
+            #[cfg(test)]
+            {
+                examined += 1;
+            }
+            out.push(it.data);
+        }
+        #[cfg(test)]
+        self.annotative_examined.store(examined, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The displayed annotation boxes the last [`SpatialIndex::query_annotative`] examined.
+    #[cfg(test)]
+    pub(crate) fn annotative_examined(&self) -> usize {
+        self.annotative_examined.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The containers the last [`SpatialIndex::envelopes`] call measured: the count of a fresh
+    /// build, and 0 when it read the cached boxes back instead.
+    #[cfg(test)]
+    pub(crate) fn content_measured(&self) -> usize {
+        self.content_measured.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The containers' displayed-content envelopes for `view` ([`displayed_content`]), measured
+    /// once per view context and kept with this index: a pointer probe tests the few boxes it meets
+    /// instead of measuring every container's text, and a new context — another annotation scale,
+    /// other frozen layers or another text style — never reuses stale bounds.
+    ///
+    /// After a drawing edit the index is rebuilt, but an unchanged entity keeps the same `Arc`, so
+    /// its measured envelope is reused from the last build and only the changed containers are
+    /// measured again in the same view context. A change of definitions, styles, fonts, header
+    /// values or view context has no reusable envelope and measures all again.
+    #[cfg(test)]
+    pub(crate) fn envelopes(&self, d: &Drawing, view: PickView<'_>) -> Arc<DisplayedEnvelopes> {
+        let facts = crate::image_lock::facts(d);
+        self.envelopes_with(d, view, &facts)
+    }
+
+    /// [`SpatialIndex::envelopes`] with the facts already measured once by the caller.
+    pub(crate) fn envelopes_with(
+        &self,
+        d: &Drawing,
+        view: PickView<'_>,
+        facts: &std::sync::Arc<crate::image_lock::PictureFacts>,
+    ) -> Arc<DisplayedEnvelopes> {
+        self.envelopes_mode(d, view, facts, false)
+    }
+
+    /// The deliberate image-edge query's envelopes: the same displayed content, also measured
+    /// for a container whose picture is not locked, because its own clip control can lie outside
+    /// the stored box. Ordinary selection never asks for these.
+    pub(crate) fn edge_envelopes_with(
+        &self,
+        d: &Drawing,
+        view: PickView<'_>,
+        facts: &std::sync::Arc<crate::image_lock::PictureFacts>,
+    ) -> Arc<DisplayedEnvelopes> {
+        self.envelopes_mode(d, view, facts, true)
+    }
+
+    fn envelopes_mode(
+        &self,
+        d: &Drawing,
+        view: PickView<'_>,
+        facts: &std::sync::Arc<crate::image_lock::PictureFacts>,
+        edge_controls: bool,
+    ) -> Arc<DisplayedEnvelopes> {
+        // No container can hold a locked picture: no displayed region is measured, and every
+        // candidate keeps its stored box.
+        if self.containers.is_empty() {
+            #[cfg(test)]
+            self.content_measured.store(0, std::sync::atomic::Ordering::Relaxed);
+            return Arc::new(DisplayedEnvelopes {
+                tree: RTree::new(),
+                by_index: std::collections::HashMap::new(),
+                by_key: std::collections::HashMap::new(),
+                build: self.version,
+            });
+        }
+        if let Some(v) = self.content_cache_find(d, view, edge_controls) {
+            #[cfg(test)]
+            self.content_measured.store(0, std::sync::atomic::Ordering::Relaxed);
+            return v;
+        }
+        // Cache population is a geometry query too. Refuse oversized context before copying it;
+        // ordinary stored-bound candidates stay available.
+        let Some(key) = ContentKey::of_mode(d, view, edge_controls) else {
+            #[cfg(test)]
+            self.content_measured.store(0, std::sync::atomic::Ordering::Relaxed);
+            return Arc::new(DisplayedEnvelopes {
+                tree: RTree::new(),
+                by_index: std::collections::HashMap::new(),
+                by_key: std::collections::HashMap::new(),
+                build: self.version,
+            });
+        };
+        // The newest entry for the same view context, from an earlier index of this family:
+        // its per-entity boxes are reused. It is never returned whole because its build differs.
+        let reuse = {
+            let cache = self.content.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache.iter().rev().find(|(k, _)| k.matches_mode(d, view, edge_controls)).map(|(_, v)| v.clone())
+        };
+        // Every container is measured, not only the first MAX_ATTRIBUTE_BOXES: a display-list cap
+        // on the *number* of containers removed every displayed-text target in a larger drawing
+        //. The build stays bounded by its per-container scans and by a total work
+        // and item allowance, measured once per view context and kept with this index.
+        let mut items = Vec::new();
+        let mut by_index = std::collections::HashMap::new();
+        let mut by_key = std::collections::HashMap::new();
+        let mut spent = 0usize;
+        #[cfg(test)]
+        let mut measured = 0usize;
+        for i in &self.containers {
+            if items.len() >= MAX_CONTENT_ENVELOPES || spent > MAX_CONTENT_WORK {
+                break;
+            }
+            let Some(e) = self.entity(*i) else { continue };
+            // A container whose locked pictures this view does not draw keeps its stored box for
+            // every ordinary query. The deliberate edge query still measures one whose picture is
+            // merely unlocked, because its control can lie outside the box.
+            let wanted = crate::image_lock::draws_locked_in_view(d, e.as_ref(), view, facts)
+                || (edge_controls && crate::image_lock::may_show_picture_with(facts, e));
+            if !wanted {
+                continue;
+            }
+            let key = std::sync::Arc::as_ptr(e) as usize;
+            let cached = reuse.as_ref().and_then(|r| r.by_key.get(&key)).map(|(_, b)| *b);
+            let b = match cached {
+                Some(b) => b,
+                None => {
+                    #[cfg(test)]
+                    {
+                        measured += 1;
+                    }
+                    let (b, work) = displayed_content_measured(d, e.as_ref(), view.anno, view.frozen, facts, &facts.loops);
+                    spent = spent.saturating_add(work);
+                    b
+                }
+            };
+            // The retained per-entity map is storage too: an entry with no envelope costs no R-tree
+            // item and no charge, so the item limit alone let it grow without bound. Past the
+            // limit an entity is still measured and still returned through `by_index`/the tree; it
+            // is only no longer kept for the next build's reuse.
+            if by_key.len() < MAX_CONTENT_ENVELOPES {
+                by_key.insert(key, (Arc::clone(e), b));
+            }
+            let Some(b) = b else { continue };
+            by_index.insert(*i, b);
+            items.push(GeomWithData::new(Rectangle::from_corners([b.min.x, b.min.y], [b.max.x, b.max.y]), *i));
+        }
+        #[cfg(test)]
+        self.content_measured.store(measured, std::sync::atomic::Ordering::Relaxed);
+        let v = Arc::new(DisplayedEnvelopes { tree: RTree::bulk_load(items), by_index, by_key, build: self.version });
+        let mut cache = self.content.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // One entry per live view context: replacing the old one bounds the cache and never leaves
+        // two answers for the same context.
+        cache.retain(|(k, _)| !k.matches_mode(d, view, edge_controls));
+        if cache.len() >= CONTENT_CACHE_SIZE {
+            cache.remove(0);
+        }
+        cache.push((key, v.clone()));
+        v
+    }
+
+    /// The cached envelopes for `view`, if this build already measured them. An entry carried from
+    /// an earlier index is not returned here: it is only a source of per-entity boxes.
+    fn content_cache_find(&self, d: &Drawing, view: PickView<'_>, edge_controls: bool) -> Option<Arc<DisplayedEnvelopes>> {
+        let cache = self.content.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache.iter().find(|(k, v)| v.build == self.version && k.matches_mode(d, view, edge_controls)).map(|(_, v)| v.clone())
+    }
+
+    /// The bounds a candidate filter probes for the entity at `i` in `view`: the box its stored data
+    /// gives, widened by the displayed content [`SpatialIndex::envelopes`] holds for it. A container's
+    /// stored box is the document's approximation, and the renderer places its values and labels
+    /// itself, so a filter that trusted the approximation alone would lose a target the exact test
+    /// would hit.
+    pub(crate) fn probe_bounds(
+        &self,
+        d: &Drawing,
+        view: PickView<'_>,
+        i: u32,
+        envelopes: &DisplayedEnvelopes,
+        facts: &std::sync::Arc<crate::image_lock::PictureFacts>,
+    ) -> Bounds2 {
+        let Some(e) = self.entity(i) else { return Bounds2::EMPTY };
+        // The ordinary answer for an object the lock cannot touch: the stored box the index
+        // measured, with no displayed region and no viewport annotation box added.
+        if !crate::image_lock::draws_locked_in_view(d, e.as_ref(), view, facts) {
+            return self.bounds(i);
+        }
+        // An annotative container draws at the view's scale, so its own box is not the index's
+        // drawing-scale one ([`crate::select::own_bounds`]).
+        let own = crate::select::own_bounds(d, e.as_ref(), Some(self.bounds(i)), view);
+        match envelopes.envelope(i) {
+            Some(c) => own.union(&c),
+            None => own,
+        }
+    }
+
+    /// The top-level annotative entities' boxes as a view at `factor` draws them, measured once
+    /// for `(factor, ANNOALLVISIBLE)` and kept with this index. Only an object the lock can reach is
+    /// measured: a viewport's annotation scale changes nothing for the rest, which are
+    /// reached through the stored box.
+    fn view_annotation_bounds(
+        &self,
+        d: &Drawing,
+        factor: f64,
+        all_visible: bool,
+        facts: &std::sync::Arc<crate::image_lock::PictureFacts>,
+    ) -> Arc<AnnoBoxes> {
+        let key = (factor.to_bits(), all_visible);
+        {
+            let cache = self.anno_bounds.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some((_, v)) = cache.iter().find(|(k, _)| *k == key) {
+                return v.clone();
+            }
+        }
+        let view = cadcraft_doc::AnnoView::Viewport(factor);
+        let pick = crate::PickView { frozen: &[], anno: view };
+        let mut items = Vec::with_capacity(self.annotative.len());
+        for i in &self.annotative {
+            let Some(e) = self.entity(*i) else { continue };
+            if !crate::image_lock::draws_locked_in_view(d, e.as_ref(), pick, facts) {
+                continue;
+            }
+            let b = cadcraft_doc::entity_bounds_bounded(d, e.as_ref(), 0, view);
+            if b.is_empty() || !(b.min.is_finite() && b.max.is_finite()) {
+                continue;
+            }
+            items.push(GeomWithData::new(Rectangle::from_corners([b.min.x, b.min.y], [b.max.x, b.max.y]), *i));
+        }
+        let v = Arc::new(AnnoBoxes { tree: RTree::bulk_load(items) });
+        let mut cache = self.anno_bounds.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.len() >= ANNO_CACHE_SIZE {
+            cache.remove(0);
+        }
+        cache.push((key, v.clone()));
+        v
     }
 }
 
@@ -500,6 +1126,62 @@ mod tests {
 
     fn forced(d: &Drawing) -> Option<Arc<SpatialIndex>> {
         Some(Arc::new(SpatialIndex::build(d, &d.model)))
+    }
+
+    /// A small locked picture: enough for the lock gate, too small to move a test's stored box.
+    fn locked_picture(handle: u64) -> Entity {
+        let mut common = Common::default();
+        common.set_image_position_locked(true);
+        Entity {
+            handle: cadcraft_doc::Handle(handle),
+            common,
+            kind: EntityKind::Image(cadcraft_doc::Image {
+                insert: Vec3::ZERO,
+                u: Vec3::new(0.2, 0.0, 0.0),
+                v: Vec3::new(0.0, 0.2, 0.0),
+                size: Vec2::new(0.4, 0.4),
+                ..Default::default()
+            }),
+        }
+    }
+
+    #[test]
+    fn cache_context_payload_is_bounded_before_copying() {
+        let mut d = Drawing::new_metric();
+        d.text_styles.push(cadcraft_doc::TextStyle {
+            name: "SAMPLE_HEAVY_CACHE".into(),
+            big_font: "X".repeat(cadcraft_doc::MAX_ANNO_WORK + 1),
+            ..Default::default()
+        });
+        let mut block = Block::new("HEAVY_CACHE");
+        block.entities.push(locked_picture(0x9F_0001));
+        d.blocks.insert("HEAVY_CACHE".into(), Arc::new(block));
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "HEAVY_CACHE".into(), ..Default::default() })).unwrap();
+        let ix = SpatialIndex::build(&d, &d.model);
+        ix.envelopes(&d, PickView::drawing());
+        assert!(ix.content.lock().unwrap().is_empty(), "an oversized key must be refused before its owned payload is copied");
+        d.text_styles.last_mut().unwrap().big_font.clear();
+        ix.envelopes(&d, PickView::drawing());
+        assert_eq!(ix.content.lock().unwrap().len(), 1, "an affordable context is still cached");
+    }
+
+    #[test]
+    fn table_style_cache_payload_is_bounded_before_nested_copies() {
+        let mut d = Drawing::new_metric();
+        d.table_styles.push(cadcraft_doc::TableStyle {
+            name: "SAMPLE_HEAVY_TABLE".into(),
+            cell_styles: vec![cadcraft_doc::CellStyle { text_style: "X".repeat(cadcraft_doc::MAX_ANNO_WORK + 1), ..Default::default() }],
+            ..Default::default()
+        });
+        assert!(ContentKey::of(&d, PickView::drawing()).is_none(), "a nested table-style string cannot be copied past the shared key allowance");
+        d.table_styles.last_mut().unwrap().cell_styles[0].text_style = "Standard".into();
+        let key = ContentKey::of(&d, PickView::drawing()).unwrap();
+        assert!(key.matches(&d, PickView::drawing()));
+        d.table_styles.last_mut().unwrap().cell_styles[0].margin_h = 20.0;
+        assert!(!key.matches(&d, PickView::drawing()), "a style-only layout change invalidates the displayed envelopes");
+        let count = cadcraft_doc::MAX_ANNO_WORK / std::mem::size_of::<cadcraft_doc::CellStyle>() + 1;
+        d.table_styles.last_mut().unwrap().cell_styles = vec![cadcraft_doc::CellStyle::default(); count];
+        assert!(ContentKey::of(&d, PickView::drawing()).is_none(), "nested list storage is checked before walking its payloads");
     }
 
     /// The edits of #2468, on rstar alone: its insert panics for seed 8. A failed patch falls back
@@ -892,5 +1574,114 @@ mod tests {
             }
             prev = inc;
         }
+    }
+    #[test]
+    fn an_edit_measures_only_the_changed_containers() {
+        // After a model-only edit the index is rebuilt, but an unchanged entity's envelope is
+        // reused by identity: only the container the edit touched is measured again.
+        // Another test in the same process can load a font between the builds; that is a real
+        // context change and correctly invalidates every envelope, so the attempt is repeated
+        // until no font generation moves.
+        let fonts = || (cadcraft_fonts::ttf::generation(), cadcraft_fonts::shx::generation());
+        for _ in 0..20 {
+            let before = fonts();
+            let mut d = Drawing::new_metric();
+            let mut block = Block::new("CONTAINER_BLOCK");
+            block.entities.push(Entity::new(
+                cadcraft_doc::Handle(0x9000),
+                EntityKind::Text(cadcraft_doc::Text {
+                    insert: v3(0.0, 0.0),
+                    align_pt: None,
+                    height: 1.0,
+                    value: "V".into(),
+                    rotation: 0.0,
+                    width_factor: 1.0,
+                    oblique: 0.0,
+                    style: "Standard".into(),
+                    halign: Default::default(),
+                    valign: Default::default(),
+                    backwards: false,
+                    upside_down: false,
+                }),
+            ));
+            block.entities.push(locked_picture(0x9F_0012));
+            d.blocks.insert("CONTAINER_BLOCK".into(), Arc::new(block));
+            for i in 0..5_000u64 {
+                d.add(
+                    &Space::Model,
+                    Common::default(),
+                    EntityKind::Insert(Insert { block: "CONTAINER_BLOCK".into(), insert: v3(i as f64 * 10.0, 0.0), ..Default::default() }),
+                )
+                .unwrap();
+            }
+            let view = PickView::drawing();
+            let first = SpatialIndex::build(&d, &d.model);
+            first.envelopes(&d, view);
+            assert_eq!(first.content_measured(), 5_000, "the first build measures every container");
+            let h = d.model.iter().next().unwrap().handle;
+            d.modify_entity(h, |e| {
+                if let EntityKind::Insert(i) = &mut e.kind {
+                    i.insert.x += 1.0;
+                }
+            })
+            .unwrap();
+            let second = SpatialIndex::build_from(&d, &d.model, Some(&first));
+            second.envelopes(&d, view);
+            if before != fonts() {
+                continue;
+            }
+            assert!(second.content_measured() <= 4, "only the changed container is measured again: {}", second.content_measured());
+            return;
+        }
+        panic!("a font generation changed on every attempt");
+    }
+
+    #[test]
+    fn an_empty_reference_keeps_its_stored_bounds_and_later_text_stays_findable() {
+        // A reference that can reach no locked picture keeps its stored box: it is never
+        // measured for displayed content and retains no envelope. A gated reference after a large
+        // number of such references is still measured and found through its displayed text.
+        let mut d = Drawing::new_metric();
+        d.blocks.insert("SAMPLE_EMPTY_REFERENCE".into(), Arc::new(Block::new("SAMPLE_EMPTY_REFERENCE")));
+        for _ in 0..MAX_CONTENT_ENVELOPES {
+            d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "SAMPLE_EMPTY_REFERENCE".into(), ..Default::default() }))
+                .unwrap();
+        }
+        // A container that draws text, after the empty ones: its box must still be measured and
+        // returned.
+        let mut text_block = Block::new("SAMPLE_TEXT_REFERENCE");
+        text_block.entities.push(Entity::new(
+            cadcraft_doc::Handle(0x9A0000),
+            EntityKind::Text(cadcraft_doc::Text {
+                insert: Vec3::ZERO,
+                align_pt: None,
+                height: 2.0,
+                value: "AFTER".into(),
+                rotation: 0.0,
+                width_factor: 1.0,
+                oblique: 0.0,
+                style: "Standard".into(),
+                halign: Default::default(),
+                valign: Default::default(),
+                backwards: false,
+                upside_down: false,
+            }),
+        ));
+        text_block.entities.push(locked_picture(0x9F_0014));
+        d.blocks.insert("SAMPLE_TEXT_REFERENCE".into(), Arc::new(text_block));
+        let text_ref = d
+            .add(
+                &Space::Model,
+                Common::default(),
+                EntityKind::Insert(Insert { block: "SAMPLE_TEXT_REFERENCE".into(), insert: v3(50.0, 50.0), ..Default::default() }),
+            )
+            .unwrap();
+        let text_index = d.model.iter().position(|e| e.handle == text_ref).expect("the text reference is in model space");
+        let ix = SpatialIndex::build(&d, &d.model);
+        let envelopes = ix.envelopes(&d, PickView::drawing());
+        assert_eq!(envelopes.by_key.len(), 1, "only the gated reference retains a measured envelope");
+        assert_eq!(ix.content_measured(), 1, "the empty references are not measured");
+        let shown = envelopes.envelope(u32::try_from(text_index).unwrap()).expect("a later text reference is still measured and returned");
+        assert!(shown.contains(Vec2::new(50.0, 50.0)), "the text reference's displayed box is where it draws: {shown:?}");
     }
 }

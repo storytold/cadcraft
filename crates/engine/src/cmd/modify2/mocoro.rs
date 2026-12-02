@@ -108,6 +108,10 @@ pub(super) fn run_mocoro(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Every option is checked before the drawing changes.
     let ops = list.iter().enumerate().map(|(i, v)| parse_op(i, v)).collect::<Result<Vec<_>>>()?;
+    // Refuse a locked placement before an earlier copy can change the drawing or its history.
+    if ops.iter().any(|op| matches!(op, Op::Move(_) | Op::Rotate(_) | Op::Scale(_))) {
+        crate::image_lock::refuse_moved(s, &objs, false)?;
+    }
     // An OLE frame only translates or scales uniformly: a rotate step (or any step) that would refuse it must do so before an
     // earlier move or copy changes the drawing (a refused command is not rolled back).
     for op in &ops {

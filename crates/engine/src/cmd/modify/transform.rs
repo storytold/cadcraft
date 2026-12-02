@@ -6,6 +6,10 @@ use super::{Entity, Handle, Mat3, Result, Session, Value, Vec2, bad, bool_or, er
 // ---------------- core operations ----------------
 
 pub(crate) fn transform_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
+    // A direct image placement edit (MOVE, ROTATE, SCALE, MIRROR, ALIGN, MOCORO and the grip
+    // modes) refuses the whole edit when an image's position is locked; COPY places new objects
+    // and is allowed. Preflight, so a mixed selection changes nothing.
+    crate::image_lock::refuse_moved(s, hs, copy)?;
     refuse_ole_frames(s, hs, m, copy)?;
     edit_entities(s, hs, copy, |e| e.kind.transform(m))
 }
@@ -29,6 +33,10 @@ pub(super) fn mirror_kind(k: &mut EntityKind, m: &Mat3) {
 
 /// Reflect selected entities with the command policy that retains individual hatch fill directions.
 pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
+    // MIRROR keeps the source by default, which places copies and is allowed. MIRROR that erases
+    // its source moves the objects, so a locked picture's placement is refused here, before any
+    // copy is made.
+    crate::image_lock::refuse_moved(s, hs, copy)?;
     refuse_ole_frames(s, hs, m, copy)?;
     edit_entities(s, hs, copy, |e| mirror_kind(&mut e.kind, m))
 }
@@ -37,6 +45,7 @@ pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bo
 /// and every height of the objects about its Z, their thickness too.
 pub(crate) fn scale_entities(s: &mut Session, hs: &[Handle], base: Vec3, f: f64, copy: bool) -> Result<Vec<Handle>> {
     let m = Mat3::scale_about(base.xy(), f);
+    crate::image_lock::refuse_moved(s, hs, copy)?;
     refuse_ole_frames(s, hs, &m, copy)?;
     edit_entities(s, hs, copy, |e| {
         e.kind.transform(&m);

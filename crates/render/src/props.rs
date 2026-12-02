@@ -20,11 +20,10 @@ pub(crate) fn resolve_common(ctx: &Ctx, c: &cadcraft_doc::Common, plotting: bool
 /// [`resolve_common`] with `frozen` as the layers the viewport leaves out.
 fn resolve_in(ctx: &Ctx, c: &cadcraft_doc::Common, plotting: bool, frozen: &[String]) -> Resolved {
     let d = ctx.d;
+    let visible = layer_shown(d, frozen, ctx.block_layer.as_deref(), &c.layer, c.visible, plotting);
     // Layer "0" inside a block takes the insert's layer.
-    let layer_name = if c.layer == "0" { ctx.block_layer.as_deref().unwrap_or("0") } else { c.layer.as_str() };
+    let layer_name = effective_layer(ctx, &c.layer);
     let layer = d.layer(layer_name);
-    let visible =
-        c.visible && layer.is_none_or(|l| l.visible() && (!plotting || l.plot)) && !frozen.iter().any(|f| f.eq_ignore_ascii_case(layer_name));
     let layer_color = ctx.layer_color(layer_name).unwrap_or(Color::Index(7));
     let rgb = ink(c.color, layer_color, ctx.block_color);
     let lw = match c.lineweight {
@@ -53,6 +52,21 @@ fn lock_fade(d: &Drawing, layer: Option<&cadcraft_doc::Layer>, plotting: bool) -
         return 0;
     }
     d.header.i64("LAYLOCKFADECTL", 50).clamp(0, i64::from(MAX_TRANSPARENCY)) as u8
+}
+
+/// The layer an object with layer `layer` draws on: layer "0" takes the referring block's layer
+/// `block_layer` (none at the top level), as [`resolve_common`] resolves it.
+pub(crate) fn effective_layer<'a>(ctx: &'a Ctx, layer: &'a str) -> &'a str {
+    if layer == "0" { ctx.block_layer.as_deref().unwrap_or("0") } else { layer }
+}
+
+/// Whether an object is drawn, from the two properties that decide visibility: `layer` (with layer "0"
+/// taking `block_layer`, the referring block's effective layer) and the object's own `visible`
+/// flag. Borrows both, so a pick that only needs the Boolean copies nothing.
+pub(crate) fn layer_shown(d: &Drawing, frozen: &[String], block_layer: Option<&str>, layer: &str, visible: bool, plotting: bool) -> bool {
+    let layer_name = if layer == "0" { block_layer.unwrap_or("0") } else { layer };
+    let layer = d.layer(layer_name);
+    visible && layer.is_none_or(|l| l.visible() && (!plotting || l.plot)) && !frozen.iter().any(|f| f.eq_ignore_ascii_case(layer_name))
 }
 
 /// The transparency (percent, 0..=90) of an object whose own setting is `t`: the percentage, its

@@ -4,6 +4,62 @@
 use cadcraft_doc::EntityKind;
 use cadcraft_geom::{Bounds2, Polyline, Vec2};
 
+use crate::work::WorkBudget;
+
+/// Work one piece spends in [`PolyClip::clip_triangles_bounded`]'s wholly-inside probe: three
+/// point tests and three crossing scans over the outline. The caller's charge is built from the
+/// same constants, so a composition only runs within the work counted for it.
+pub(crate) const CLIP_PROBE_WORK: usize = 16;
+
+/// Work one point test spends besides its band scan: the finite and bounds check.
+const CONTAINS_TEST_WORK: usize = 1;
+
+/// Work clipping one piece against one region triangle: the convex clip and its fan of kept
+/// triangles, before the per-vertex append charge.
+pub(crate) const CLIP_CLIP_WORK: usize = 30;
+
+/// Work one region triangle may cost in the caller's charge: its bounds test, the clip against
+/// it, and the most vertices one fan appends (four triangles).
+pub(crate) const CLIP_REGION_WORK: usize = 1 + CLIP_CLIP_WORK + 12;
+
+/// Distance to an image's ordinary selection triangles, with every clip operation charged to
+/// `budget`. These can contain zero-area spurs: they remain ordinary targets, never painted-edge
+/// controls. Additional regions are the image's ancestor clips in the same order as drawing.
+pub fn image_hit_distance_bounded<'a>(
+    image: &crate::DImage,
+    point: Vec2,
+    regions: impl IntoIterator<Item = &'a PolyClip>,
+    budget: &mut WorkBudget,
+) -> Option<f64> {
+    if !budget.keep(6, 6) {
+        return None;
+    }
+    let [a, b, c, d] = image.corners();
+    let mut tris = vec![a, b, c, a, c, d];
+    for outline in &image.clips {
+        let Some(clip) = PolyClip::new_bounded(outline, budget)? else {
+            return Some(f64::INFINITY);
+        };
+        tris = clip.clip_triangles_bounded(&tris, budget)?;
+    }
+    for region in regions {
+        if !region.tris_whole {
+            return None;
+        }
+        tris = region.clip_triangles_bounded(&tris, budget)?;
+    }
+    if !budget.spend(tris.len().saturating_mul(3)) {
+        return None;
+    }
+    let mut distance = f64::INFINITY;
+    for &[a, b, c] in tris.as_chunks::<3>().0 {
+        for (a, b) in [(a, b), (b, c), (c, a)] {
+            distance = distance.min(cadcraft_geom::Line::new(a, b).dist(point));
+        }
+    }
+    Some(distance)
+}
+
 /// Clip the segment `a`→`b` to `r` (Liang–Barsky). Returns the parameter range kept.
 fn clip_params(a: Vec2, d: Vec2, r: &Bounds2, mut t0: f64, mut t1: f64) -> Option<(f64, f64)> {
     for (p, q) in [(-d.x, a.x - r.min.x), (d.x, r.max.x - a.x), (-d.y, a.y - r.min.y), (d.y, r.max.y - a.y)] {
@@ -334,6 +390,11 @@ impl PolyClip {
     /// A clip region for `poly` (see [`clean_polygon`]); `None` for a degenerate outline.
     pub fn new(poly: &[Vec2]) -> Option<PolyClip> {
         let poly = clean_polygon(poly.to_vec())?;
+        let (tris, whole) = crate::fill::triangulate_evenodd_whole(std::slice::from_ref(&poly));
+        Some(Self::from_triangles(poly, tris, whole))
+    }
+
+    fn from_triangles(poly: Vec<Vec2>, tris: Vec<Vec2>, whole: bool) -> PolyClip {
         let bounds = Bounds2::from_points(poly.iter().copied());
         let band_h = bounds.height() / BANDS as f64;
         let mut bands: Vec<Vec<u32>> = vec![Vec::new(); BANDS];
@@ -346,7 +407,6 @@ impl PolyClip {
                 band.push(i as u32);
             }
         }
-        let (tris, whole) = crate::fill::triangulate_evenodd_whole(std::slice::from_ref(&poly));
         clip.tris_whole = whole;
         clip.tris = tris
             .as_chunks::<3>()
@@ -357,11 +417,36 @@ impl PolyClip {
             .collect();
         clip.poly = poly;
         clip.bands = bands;
-        Some(clip)
+        clip
+    }
+
+    // The ordinary polygon clip, with its original cleaning and fill arithmetic, bounded before
+    // input copies, bands and triangulation. Outer None is a refused budget; inner None is the
+    // degenerate outline that the ordinary selector already discards.
+    fn new_bounded(poly: &[Vec2], budget: &mut WorkBudget) -> Option<Option<PolyClip>> {
+        if !budget.keep(poly.len(), poly.len().saturating_mul(3)) {
+            return None;
+        }
+        let Some(poly) = clean_polygon(poly.to_vec()) else {
+            return Some(None);
+        };
+        if !budget.spend(poly.len().saturating_mul(BANDS + 8)) {
+            return None;
+        }
+        let tris = crate::fill::triangulate_evenodd_bounded(std::slice::from_ref(&poly), budget)?;
+        if !budget.spend(tris.len().saturating_mul(4)) {
+            return None;
+        }
+        Some(Some(Self::from_triangles(poly, tris, true)))
     }
     /// The outline's vertices.
     pub fn polygon(&self) -> &[Vec2] {
         &self.poly
+    }
+    /// The region's own fill decomposition, in triangles. The caller sizes its work charge from
+    /// it: clipping a piece tests it against each of these.
+    pub(crate) fn tri_count(&self) -> usize {
+        self.tris.len()
     }
     pub fn bounds(&self) -> Bounds2 {
         self.bounds
@@ -403,6 +488,30 @@ impl PolyClip {
         }
         inside
     }
+    /// [`PolyClip::contains`] spending `budget` before the band it reads: one unit for the test and
+    /// one for every outline edge in that band. `None` once the budget is spent, so a caller refuses
+    /// the whole region instead of using a test its scan could not pay for — the same answer as
+    /// [`PolyClip::contains`] within the budget.
+    pub fn contains_bounded(&self, p: Vec2, budget: &mut WorkBudget) -> Option<bool> {
+        if !budget.spend(CONTAINS_TEST_WORK) {
+            return None;
+        }
+        if !p.is_finite() || !self.bounds.contains(p) {
+            return Some(false);
+        }
+        let band = self.bands.get(self.band(p.y)).map(Vec::as_slice).unwrap_or(&[]);
+        if !budget.spend(band.len()) {
+            return None;
+        }
+        let mut inside = false;
+        for &i in band {
+            let Some((a, b)) = self.edge(i) else { continue };
+            if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x {
+                inside = !inside;
+            }
+        }
+        Some(inside)
+    }
     /// Parameters along `a`→`b` (0..1) where the segment crosses the outline, sorted.
     fn crossings(&self, a: Vec2, b: Vec2) -> Vec<f64> {
         let d = b - a;
@@ -426,6 +535,68 @@ impl PolyClip {
         ts.sort_by(f64::total_cmp);
         ts.dedup_by(|x, y| (*x - *y).abs() < 1e-12);
         ts
+    }
+    /// [`PolyClip::crossings`] spending `budget` before every scan it makes: each band it reads is
+    /// charged by its edge count before the scan, every entry is charged before it joins the
+    /// crossing buffer (which is also held to the budget's list cap), and the sort and dedup scan
+    /// are charged before they run. `None` once any of that is refused, so the caller never gets a
+    /// partial parameter list. A comb whose bands hold far more edges than its outline is refused
+    /// whole rather than scanned past the charge.
+    fn crossings_bounded(&self, a: Vec2, b: Vec2, budget: &mut WorkBudget) -> Option<Vec<f64>> {
+        let d = b - a;
+        let (lo, hi) = (self.band(a.y.min(b.y)), self.band(a.y.max(b.y)));
+        let bands = self.bands.iter().take(hi + 1).skip(lo);
+        // The whole scan is charged before it starts: every edge of every band the segment meets.
+        let mut scanned = 0usize;
+        for band in bands.clone() {
+            scanned = scanned.saturating_add(band.len());
+        }
+        if !budget.spend(scanned) {
+            return None;
+        }
+        let mut ts = Vec::new();
+        for band in bands {
+            for &i in band {
+                let Some((p, q)) = self.edge(i) else { continue };
+                let e = q - p;
+                let den = d.cross(e);
+                if den.abs() < 1e-300 {
+                    continue;
+                }
+                let t = (p - a).cross(e) / den;
+                let u = (p - a).cross(d) / den;
+                if t > 0.0 && t < 1.0 && (-1e-12..=1.0 + 1e-12).contains(&u) {
+                    if !budget.keep(ts.len().saturating_add(1), 1) {
+                        return None;
+                    }
+                    ts.push(t);
+                }
+            }
+        }
+        if !budget.spend(crate::fill::sort_cost(ts.len()).saturating_add(ts.len())) {
+            return None;
+        }
+        ts.sort_by(f64::total_cmp);
+        ts.dedup_by(|x, y| (*x - *y).abs() < 1e-12);
+        Some(ts)
+    }
+    /// The work one wholly-inside probe of a piece no larger than `boxed` may spend on this
+    /// region's bands, charged to the composition before it scans them: three point tests (each one
+    /// band) and three segment scans (each the bands the piece spans, plus the sort and dedup of a
+    /// buffer no longer than that scan). A caller's charge covers a probe whose bands are as dense
+    /// as the outline spreads them; a boundary whose bands hold far more edges than that (a comb)
+    /// spends more and is refused whole.
+    pub(crate) fn probe_band_work(&self, boxed: &Bounds2) -> usize {
+        let (lo, hi) = (self.band(boxed.min.y), self.band(boxed.max.y));
+        let mut scanned = 0usize;
+        let mut widest = 0usize;
+        for band in self.bands.iter().take(hi + 1).skip(lo) {
+            scanned = scanned.saturating_add(band.len());
+            widest = widest.max(band.len());
+        }
+        let point_tests = 3usize.saturating_mul(widest.saturating_add(CONTAINS_TEST_WORK));
+        let segment_scans = 3usize.saturating_mul(scanned.saturating_add(crate::fill::sort_cost(scanned)));
+        point_tests.saturating_add(segment_scans)
     }
     /// Clip a segment: the pieces inside the region.
     fn clip_segment(&self, a: Vec2, b: Vec2, out: &mut Vec<(Vec2, Vec2)>) {
@@ -472,6 +643,99 @@ impl PolyClip {
         }
         out.finish()
     }
+
+    /// Clip polylines inside this region, or outside it when `inverted`, with one shared work
+    /// allowance. Charge scans, crossing scratch, sorting, containment, copied points and emitted
+    /// pieces before they run or grow. The budget's list cap also bounds the aggregate output
+    /// vertices, not just each piece. `None` refuses the whole result; accepted geometry and order
+    /// match [`PolyClip::clip_polyline`] / [`PolyClip::clip_polyline_outside`]. Reuse `budget` for
+    /// every subsequent region so each cut spends the query's remaining allowance.
+    pub fn clip_polylines_bounded(&self, polylines: &[Vec<Vec2>], inverted: bool, budget: &mut WorkBudget) -> Option<Vec<Vec<Vec2>>> {
+        if !budget.spend(polylines.len()) {
+            return None;
+        }
+        let mut out = Vec::new();
+        let mut emitted = 0usize;
+        for pts in polylines {
+            if !budget.spend(pts.len()) {
+                return None;
+            }
+            let mut cur: Vec<Vec2> = Vec::new();
+            for w in pts.windows(2) {
+                let (Some(a), Some(b)) = (w.first(), w.get(1)) else { continue };
+                let pieces = self.clip_segment_bounded(*a, *b, inverted, budget)?;
+                if pieces.is_empty() {
+                    Self::finish_polyline_piece(&mut out, &mut cur, &mut emitted, budget)?;
+                }
+                for (p, q) in pieces {
+                    if !budget.spend(1) {
+                        return None;
+                    }
+                    if !cur.last().is_some_and(|l| l.near(p, 1e-12)) {
+                        Self::finish_polyline_piece(&mut out, &mut cur, &mut emitted, budget)?;
+                        if !budget.keep(emitted.saturating_add(1), 1) {
+                            return None;
+                        }
+                        cur.push(p);
+                    }
+                    if !budget.keep(emitted.saturating_add(cur.len()).saturating_add(1), 1) {
+                        return None;
+                    }
+                    cur.push(q);
+                }
+            }
+            Self::finish_polyline_piece(&mut out, &mut cur, &mut emitted, budget)?;
+        }
+        Some(out)
+    }
+
+    fn finish_polyline_piece(out: &mut Vec<Vec<Vec2>>, cur: &mut Vec<Vec2>, emitted: &mut usize, budget: &mut WorkBudget) -> Option<()> {
+        if cur.len() >= 2 {
+            if !budget.keep(out.len().saturating_add(1), 1) {
+                return None;
+            }
+            *emitted = emitted.checked_add(cur.len())?;
+            out.push(std::mem::take(cur));
+        }
+        cur.clear();
+        Some(())
+    }
+
+    /// The normal and inverted segment paths share exactly the same bounded crossing dataflow.
+    /// Scratch holds two points per kept interval, charged before either point is appended.
+    fn clip_segment_bounded(&self, a: Vec2, b: Vec2, inverted: bool, budget: &mut WorkBudget) -> Option<Vec<(Vec2, Vec2)>> {
+        if !budget.spend(1) {
+            return None;
+        }
+        let mut out = Vec::new();
+        if !a.is_finite() || !b.is_finite() {
+            return Some(out);
+        }
+        if clip_segment(a, b, &self.bounds).is_none() {
+            if inverted {
+                if !budget.keep(2, 2) {
+                    return None;
+                }
+                out.push((a, b));
+            }
+            return Some(out);
+        }
+        let d = b - a;
+        let mut prev = 0.0;
+        for t in self.crossings_bounded(a, b, budget)?.into_iter().chain(std::iter::once(1.0)) {
+            if !budget.spend(1) {
+                return None;
+            }
+            if t - prev > 1e-12 && self.contains_bounded(a + d * ((prev + t) / 2.0), budget)? != inverted {
+                if !budget.keep(out.len().saturating_add(1).saturating_mul(2), 2) {
+                    return None;
+                }
+                out.push((a + d * prev, a + d * t));
+            }
+            prev = t;
+        }
+        Some(out)
+    }
     /// Clip an infinite line (or a ray when `ray`) to the region.
     pub fn clip_infinite(&self, base: Vec2, dir: Vec2, ray: bool) -> Vec<Vec<Vec2>> {
         match clip_infinite(base, dir, ray, &self.bounds) {
@@ -509,6 +773,73 @@ impl PolyClip {
             }
         }
         (out, true)
+    }
+
+    /// Clip a triangle list (three vertices per triangle) to the region, re-triangulating as fans,
+    /// spending `budget` before every scan, clip and append. `None` once the work or the output
+    /// cap is spent, so the caller refuses the whole composed region instead of using a partial
+    /// one. The result is the same as [`PolyClip::clip_triangles`] within that budget.
+    pub(crate) fn clip_triangles_bounded(&self, tris: &[Vec2], budget: &mut WorkBudget) -> Option<Vec<Vec2>> {
+        let mut out = Vec::new();
+        for t in tris.as_chunks::<3>().0 {
+            if !budget.spend(3) {
+                return None;
+            }
+            let tb = Bounds2::from_points(t.iter().copied());
+            if !tb.intersects(&self.bounds) {
+                continue;
+            }
+            if !budget.spend(CLIP_PROBE_WORK) {
+                return None;
+            }
+            // Wholly inside: no outline edge crosses it. Each point test and each segment scan
+            // spends the bands it reads before it reads them, so a comb cannot be probed for the
+            // price of its outline alone.
+            let mut wholly_inside = true;
+            for p in t {
+                if !self.contains_bounded(*p, budget)? {
+                    wholly_inside = false;
+                    break;
+                }
+            }
+            let mut uncut = wholly_inside;
+            for i in 0..3 {
+                if !uncut {
+                    break;
+                }
+                uncut = self.crossings_bounded(t[i], t[(i + 1) % 3], budget)?.is_empty();
+            }
+            if uncut {
+                if !budget.keep(out.len().saturating_add(3), 3) {
+                    return None;
+                }
+                out.extend_from_slice(t);
+                continue;
+            }
+            for (c, cb) in &self.tris {
+                if !budget.spend(1) {
+                    return None;
+                }
+                if !cb.intersects(&tb) {
+                    continue;
+                }
+                if !budget.spend(CLIP_CLIP_WORK) {
+                    return None;
+                }
+                let poly = clip_convex(t, c);
+                if let Some(first) = poly.first().copied() {
+                    for w in poly.get(1..).unwrap_or(&[]).windows(2) {
+                        if let (Some(b), Some(c)) = (w.first(), w.get(1)) {
+                            if !budget.keep(out.len().saturating_add(3), 3) {
+                                return None;
+                            }
+                            out.extend_from_slice(&[first, *b, *c]);
+                        }
+                    }
+                }
+            }
+        }
+        Some(out)
     }
 
     /// Clip a segment the other way round (an inverted XCLIP): the pieces outside the region.
@@ -786,5 +1117,175 @@ mod tests {
         let t = clip_triangles(&[Vec2::new(-5.0, 0.0), Vec2::new(5.0, 0.0), Vec2::new(5.0, 10.0)], &r());
         assert!(!t.is_empty() && t.len().is_multiple_of(3));
         assert!(t.iter().all(|p| p.x >= -1e-9));
+    }
+
+    #[test]
+    fn a_bounded_clip_spends_its_work_and_stops_whole() {
+        let c = notched();
+        let fill =
+            [Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0), Vec2::new(0.0, 0.0), Vec2::new(10.0, 10.0), Vec2::new(0.0, 10.0)];
+        let unbounded = c.clip_triangles(&fill);
+        let mut enough = WorkBudget::new(100_000, usize::MAX);
+        assert_eq!(c.clip_triangles_bounded(&fill, &mut enough).expect("a generous budget finishes the clip"), unbounded);
+        assert!(enough.spent() > 0, "the bounded clip records its work");
+        let spent = enough.spent();
+        let mut short = WorkBudget::new(spent.saturating_sub(1), usize::MAX);
+        assert!(c.clip_triangles_bounded(&fill, &mut short).is_none(), "a budget one unit short returns no partial clip");
+        let mut capped = WorkBudget::new(100_000, 3);
+        assert!(c.clip_triangles_bounded(&fill, &mut capped).is_none(), "a clip past the output cap is refused");
+        assert!(capped.peak() > capped.out_cap(), "the attempted list is recorded before the refusal");
+    }
+
+    #[test]
+    fn bounded_clip_charges_the_band_scans_before_its_inside_fast_path() {
+        // A moderate comb has many vertical edges in band0. The small triangle sits in the
+        // base strip below every notch: its result is unchanged, but checking it still scans
+        // the band for contains/crossings. A fixed16-unit probe cannot pay for those scans.
+        let mut poly = vec![Vec2::new(0.0, 0.0), Vec2::new(100.0, 0.0), Vec2::new(100.0, 10.0)];
+        for x in (1..100).rev() {
+            let x = f64::from(x);
+            poly.push(Vec2::new(x, 10.0));
+            poly.push(Vec2::new(x, 0.1));
+            poly.push(Vec2::new(x - 0.5, 0.1));
+            poly.push(Vec2::new(x - 0.5, 10.0));
+        }
+        poly.push(Vec2::new(0.0, 10.0));
+        let region = PolyClip::new(&poly).unwrap();
+        let tri = [Vec2::new(2.0, 0.01), Vec2::new(98.0, 0.01), Vec2::new(50.0, 0.05)];
+        assert!(tri.iter().all(|p| region.contains(*p)), "the whole small triangle lies in the kept base strip");
+        assert!(region.bands[region.band(0.01)].len() > 64, "the display band really contains more edge visits than the probe budget");
+        let mut budget = WorkBudget::new(64, 3072);
+        assert!(
+            region.clip_triangles_bounded(&tri, &mut budget).is_none(),
+            "the band scans must spend work before the inside fast path can return a triangle"
+        );
+    }
+
+    #[test]
+    fn a_repeated_band_crossing_buffer_is_held_to_its_cap() {
+        // Forty slits in one slab: a segment along the slab meets both edges of every slit, so the
+        // crossing buffer would hold eighty parameters. The output cap refuses the whole query
+        // instead of letting the buffer grow first and deduplicating later, and the same query
+        // within its cap is the unbounded answer.
+        let mut pts = vec![Vec2::new(0.0, 0.0), Vec2::new(100.0, 0.0), Vec2::new(100.0, 10.0), Vec2::new(0.0, 10.0), Vec2::new(0.0, 0.0)];
+        for i in 0..40 {
+            let x = 1.0 + f64::from(i) * 2.0;
+            pts.extend([Vec2::new(x, 2.0), Vec2::new(x, 8.0), Vec2::new(x + 0.5, 8.0), Vec2::new(x + 0.5, 2.0), Vec2::new(x, 2.0)]);
+        }
+        let region = PolyClip::new(&pts).unwrap();
+        assert!(region.contains(Vec2::new(0.5, 5.0)), "the slab outside the slits is inside");
+        assert!(!region.contains(Vec2::new(1.2, 5.0)), "a slit is an even-odd hole");
+        let tri = [Vec2::new(0.5, 5.0), Vec2::new(99.0, 5.0), Vec2::new(0.5, 4.0)];
+        let ordinary = region.clip_triangles(&tri);
+        assert!(!ordinary.is_empty(), "the unbounded query returns the kept pieces");
+        let mut capped = WorkBudget::new(10_000_000, 8);
+        assert!(region.clip_triangles_bounded(&tri, &mut capped).is_none(), "a crossing buffer past the list cap refuses the whole query");
+        let mut enough = WorkBudget::new(10_000_000, 3072);
+        assert_eq!(
+            region.clip_triangles_bounded(&tri, &mut enough).expect("the same query within its cap"),
+            ordinary,
+            "a bounded clip within its work and list caps is the ordinary answer"
+        );
+    }
+
+    #[test]
+    fn image_clipping_band_and_scratch_work_witness() {
+        let mut poly = vec![Vec2::new(0.0, 0.0), Vec2::new(20.0, 0.0), Vec2::new(20.0, 10.0)];
+        for x in (1..20).rev() {
+            let x = f64::from(x);
+            poly.extend([Vec2::new(x, 10.0), Vec2::new(x, 0.1), Vec2::new(x - 0.5, 0.1), Vec2::new(x - 0.5, 10.0)]);
+        }
+        poly.push(Vec2::new(0.0, 10.0));
+        let region = PolyClip::new(&poly).unwrap();
+        let (a, b) = (Vec2::new(-1.0, -1.0), Vec2::new(21.0, 11.0));
+        let edge = [a, b, b + Vec2::new(0.0, 0.2), a + Vec2::new(0.0, 0.2), a];
+        assert!(!region.clip_polyline(&edge).is_empty(), "the real unbudgeted image clipping path returns geometry");
+        let mut budget = WorkBudget::new(usize::MAX / 2, 65_536);
+        for pair in edge.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            if clip_segment(a, b, &region.bounds).is_none() {
+                continue;
+            }
+            assert_eq!(
+                region.crossings_bounded(a, b, &mut budget).unwrap(),
+                region.crossings(a, b),
+                "the bounded crossing path performs the same geometric query"
+            );
+        }
+        let caller_charge = edge.len() * region.polygon().len() * 2 + edge.len();
+        let all_band_entries: usize = region.bands.iter().map(Vec::len).sum();
+        eprintln!(
+            "polygon edges={}, band entries={all_band_entries}, caller charge={caller_charge}, measured crossing work={}, raw scratch peak={}",
+            region.polygon().len(),
+            budget.spent(),
+            budget.peak()
+        );
+        assert!(caller_charge < 1000 && budget.spent() > 1000, "the real band/scratch/sort work exceeds the image caller's allowed charge");
+        assert!(budget.peak() > region.polygon().len(), "repeated band entries grow the actual crossing buffer before deduplication");
+    }
+
+    fn image_polyline_comb() -> (PolyClip, Vec<Vec<Vec2>>) {
+        let mut poly = vec![Vec2::new(0.0, 0.0), Vec2::new(20.0, 0.0), Vec2::new(20.0, 10.0)];
+        for x in (1..20).rev() {
+            let x = f64::from(x);
+            poly.extend([Vec2::new(x, 10.0), Vec2::new(x, 0.1), Vec2::new(x - 0.5, 0.1), Vec2::new(x - 0.5, 10.0)]);
+        }
+        poly.push(Vec2::new(0.0, 10.0));
+        let (a, b) = (Vec2::new(-1.0, -1.0), Vec2::new(21.0, 11.0));
+        (PolyClip::new(&poly).unwrap(), vec![vec![a, b, b + Vec2::new(0.0, 0.2), a + Vec2::new(0.0, 0.2), a]])
+    }
+
+    #[test]
+    fn bounded_polylines_match_normal_and_inverted_geometry_and_order() {
+        let (comb, image) = image_polyline_comb();
+        let triangle = PolyClip::new(&[Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(0.0, 10.0)]).unwrap();
+        let mut lines = image;
+        lines.extend([
+            vec![Vec2::new(1.0, 1.0), Vec2::new(2.0, 1.0), Vec2::new(3.0, 2.0)],
+            vec![Vec2::new(-2.0, -2.0), Vec2::new(-1.0, -1.0)],
+            vec![Vec2::new(4.0, 4.0), Vec2::new(12.0, 4.0), Vec2::new(4.0, 8.0), Vec2::new(4.0, 4.0)],
+            vec![Vec2::new(f64::NAN, 0.0), Vec2::ZERO],
+            vec![Vec2::new(1.0, 1.0)],
+        ]);
+        for region in [comb, notched(), triangle] {
+            for inverted in [false, true] {
+                let expected: Vec<_> =
+                    lines.iter().flat_map(|line| if inverted { region.clip_polyline_outside(line) } else { region.clip_polyline(line) }).collect();
+                let mut full = WorkBudget::new(16_000_000, 65_536);
+                assert_eq!(region.clip_polylines_bounded(&lines, inverted, &mut full).unwrap(), expected);
+                let cost = full.spent();
+                let mut exact = WorkBudget::new(cost, 65_536);
+                assert_eq!(region.clip_polylines_bounded(&lines, inverted, &mut exact).unwrap(), expected);
+                let mut short = WorkBudget::new(cost - 1, 65_536);
+                assert!(region.clip_polylines_bounded(&lines, inverted, &mut short).is_none(), "refuse the whole result one work unit short");
+                eprintln!("bounded polylines: inverted={inverted}, work={cost}, scratch/output peak={}, pieces={}", full.peak(), expected.len());
+            }
+        }
+    }
+
+    #[test]
+    fn bounded_polylines_refuse_repeated_band_scratch_before_growth() {
+        let (comb, lines) = image_polyline_comb();
+        for inverted in [false, true] {
+            let mut low_work = WorkBudget::new(1000, 65_536);
+            assert!(comb.clip_polylines_bounded(&lines, inverted, &mut low_work).is_none());
+            let mut low_scratch = WorkBudget::new(16_000_000, 128);
+            assert!(comb.clip_polylines_bounded(&lines, inverted, &mut low_scratch).is_none());
+            assert_eq!(low_scratch.peak(), 129, "the next scratch append refuses before it grows beyond 128");
+        }
+    }
+
+    #[test]
+    fn bounded_polylines_cap_total_output_across_pieces_and_inputs() {
+        let square = PolyClip::new(&r().corners()).unwrap();
+        let inside = vec![vec![Vec2::new(1.0, 1.0), Vec2::new(2.0, 1.0)], vec![Vec2::new(3.0, 1.0), Vec2::new(4.0, 1.0)]];
+        let outside: Vec<_> = inside.iter().map(|line| line.iter().map(|p| *p - Vec2::new(20.0, 20.0)).collect()).collect();
+        for (inverted, lines) in [(false, inside), (true, outside)] {
+            let mut exact = WorkBudget::new(100_000, 4);
+            assert_eq!(square.clip_polylines_bounded(&lines, inverted, &mut exact).unwrap(), lines, "two complete pieces fit the aggregate cap");
+            let mut short = WorkBudget::new(100_000, 3);
+            assert!(square.clip_polylines_bounded(&lines, inverted, &mut short).is_none(), "the second piece cannot grow the total to four vertices");
+            assert_eq!(short.peak(), 4);
+        }
     }
 }

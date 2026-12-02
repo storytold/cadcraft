@@ -187,6 +187,15 @@ pub(crate) fn make_block(s: &mut Session, name: &str, base: Vec2, hs: &[Handle],
         return Err(bad("block", "invalid block name"));
     }
     let d = s.doc()?;
+    // Converting or deleting moves the selection into the definition, so a directly selected
+    // locked picture would leave its space while still locked. Retain only copies, which the
+    // lock allows. A block reference whose definition holds a locked picture is a parent.
+    if keep != Keep::Retain {
+        let locked: Vec<Handle> = hs.iter().copied().filter(|h| d.entity(*h).is_some_and(|e| crate::image_lock::is_locked(e))).collect();
+        if !locked.is_empty() {
+            return Err(crate::image_lock::refusal(&locked));
+        }
+    }
     let ents: Vec<Entity> = hs.iter().filter_map(|h| d.entity(*h).map(|e| (**e).clone())).collect();
     if ents.is_empty() {
         return Err(bad("block", "no objects selected"));

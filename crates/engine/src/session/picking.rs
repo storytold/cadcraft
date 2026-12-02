@@ -32,7 +32,7 @@ impl Session {
         let pickadd = self.settings.pickadd;
         if let Some(pw) = self.pending_window.take() {
             let crossing = self.window_is_crossing(pw.corner, p);
-            let hs = select::select_window_in(self.doc()?, &space, self.viewport_frozen(), Bounds2::new(pw.corner, p), crossing);
+            let hs = select::select_window_in(self.doc()?, &space, self.pick_view(), Bounds2::new(pw.corner, p), crossing);
             let hs = cmd::groups::expand(self, hs);
             let mut sel = if pickadd || shift { self.stored_selection() } else { Vec::new() };
             if shift && pickadd {
@@ -44,7 +44,7 @@ impl Session {
             return Ok(());
         }
         let ap = self.pixel_size() * self.settings.pickbox.max(1.0) * 1.5;
-        match select::pick_in(self.doc()?, &space, self.viewport_frozen(), p, ap) {
+        match select::pick_in(self.doc()?, &space, self.pick_view(), p, ap) {
             Some(h) => self.idle_pick(h, shift),
             None => self.pending_window = Some(PendingWindow { corner: p, during_command: false }),
         }
@@ -93,7 +93,7 @@ impl Session {
             return Vec::new();
         }
         let ap = self.pixel_size() * self.settings.pickbox.max(1.0) * 1.5;
-        self.doc().map(|d| select::pick_all_in(d, &self.space(), self.viewport_frozen(), p, ap)).unwrap_or_default()
+        self.doc().map(|d| select::pick_all_in(d, &self.space(), self.pick_view(), p, ap)).unwrap_or_default()
     }
 
     /// Whether selection cycling marks `p` with its badge (SELECTIONCYCLING 1 or 2): overlapping
@@ -164,9 +164,126 @@ impl Session {
         {
             return Ok((d.space_of(h).as_ref() == Some(space)).then_some(h));
         }
-        // The viewport shows model space only: its frozen layers hide nothing on the sheet.
-        let frozen = if *space == Space::Model { self.viewport_frozen() } else { &[] };
-        Ok(select::pick_in(d, space, frozen, p, aperture))
+        // The viewport shows model space only: its frozen layers and annotation scale act on
+        // nothing on the sheet.
+        let view = if *space == Space::Model { self.pick_view() } else { crate::PickView::drawing() };
+        Ok(select::pick_in(d, space, view, p, aperture))
+    }
+
+    // ---------------- image edges ----------------
+
+    /// The deliberate image-edge target under `p` in the space being edited (see
+    /// [`select::image_edge_target`]): what the image controls act on, whether or not the frame is
+    /// shown. `None` when the pick is not on an image edge.
+    pub fn image_edge_at(&self, p: Vec2) -> Option<select::ImageTarget> {
+        self.image_edge_at_with(p, self.pixel_size() * self.settings.pickbox.max(1.0) * 1.5)
+    }
+
+    /// [`Session::image_edge_at`] with the canvas's own aperture (the world size its hover and
+    /// clicks use). The active layout viewport's clip region restricts the result to what the
+    /// viewport shows, through its centre, scale and twist.
+    pub fn image_edge_at_with(&self, p: Vec2, aperture: f64) -> Option<select::ImageTarget> {
+        self.image_edge_query(p, aperture, None)
+    }
+
+    /// The image control reached at `p`, within the single selected object when there is one.
+    /// A cycled lower reference keeps its own edge identity even under another reference. With
+    /// no single selected object this is the normal topmost query; a selected object's edge miss
+    /// never falls through to a different object. The canvas uses this for hover and menu capture.
+    pub fn image_control_at_with(&self, p: Vec2, aperture: f64) -> Option<select::ImageTarget> {
+        self.image_edge_query(p, aperture, self.image_control_parent())
+    }
+
+    /// The one parent the view's current selection names, without copying the selection on each
+    /// hover. Match shown_selection's viewport-frozen policy, stopping after the second shown
+    /// handle. An oversized hidden selection is not proof of a unique parent.
+    pub fn image_control_parent(&self) -> Option<Handle> {
+        let st = self.state().ok()?;
+        if st.viewport_frozen().is_empty() {
+            return match st.selection.as_slice() {
+                [top] => Some(*top),
+                _ => None,
+            };
+        }
+        if st.selection.len() > cadcraft_render::MAX_ATTRIBUTE_BOXES {
+            return None;
+        }
+        let mut shown = st.selection.iter().copied().filter(|h| !st.doc.model.get(*h).is_some_and(|e| st.hidden_in_viewport(e)));
+        let top = shown.next()?;
+        shown.next().is_none().then_some(top)
+    }
+
+    /// Shared displayed viewport region for global and selected-parent image edges.
+    fn image_edge_query(&self, p: Vec2, aperture: f64, top: Option<Handle>) -> Option<select::ImageTarget> {
+        let st = self.state().ok()?;
+        let viewport = match viewport_model_region(st) {
+            ViewportRegion::None => None,
+            ViewportRegion::Hidden => return None,
+            ViewportRegion::Clipped(region) => Some(region),
+        };
+        match top {
+            Some(top) => select::image_edge_target_on(&st.doc, &st.edit_space(), st.pick_view(), top, p, aperture, viewport.as_ref()),
+            None => select::image_edge_target(&st.doc, &st.edit_space(), st.pick_view(), p, aperture, viewport.as_ref()),
+        }
+    }
+
+    /// Whether image `leaf` kept in `owner` (a block definition; `None`: the drawing's own stores)
+    /// reports a locked position. `None` when no such image exists.
+    pub fn image_position_locked(&self, owner: Option<&str>, leaf: Handle) -> Option<bool> {
+        let d = self.doc().ok()?;
+        let store = match owner {
+            Some(name) => crate::image_lock::ImageStore::Block(name.to_string()),
+            None => crate::image_lock::image_entry(d, leaf)?.0,
+        };
+        crate::image_lock::entity_in(d, &store, leaf).map(|e| e.common.image_position_locked())
+    }
+}
+
+/// What the active layout viewport shows of model space, in model coordinates.
+enum ViewportRegion {
+    /// No active viewport: access is not restricted (the model tab and paper space).
+    None,
+    /// The viewport shows no model space (MVIEW off, id 1, or an unusable position or size).
+    Hidden,
+    /// The region the viewport shows, after its centre, scale and twist.
+    Clipped(cadcraft_render::clip::PolyClip),
+}
+
+/// [`ViewportRegion`] of `st`'s active MSPACE viewport: its clip boundary when it has a usable
+/// one, else its rectangle, as the renderer draws it. A clip boundary that cannot be drawn falls
+/// back to the rectangle, as `render::viewports` does.
+fn viewport_model_region(st: &crate::DocState) -> ViewportRegion {
+    let Some((handle, vp)) = st.active_viewport() else { return ViewportRegion::None };
+    // As `render::viewports::viewport_shown`: viewport id 1 is the sheet itself, and a hidden,
+    // isolated or frozen-layer viewport draws no model space.
+    // An off viewport layer hides its border, but its model contents still render.
+    let shown = st
+        .doc
+        .space(&st.space)
+        .and_then(|s| s.get(handle))
+        .is_some_and(|e| e.common.visible && !st.doc.layer(&e.common.layer).is_some_and(|l| l.frozen));
+    if !vp.on || vp.id == 1 || !shown || st.doc.is_hidden_object(handle) {
+        return ViewportRegion::Hidden;
+    }
+    let rect = || {
+        let c = vp.center.xy();
+        let (hw, hh) = (vp.width / 2.0, vp.height / 2.0);
+        (c.is_finite() && hw.is_finite() && hh.is_finite() && hw > 0.0 && hh > 0.0)
+            .then(|| vec![Vec2::new(c.x - hw, c.y - hh), Vec2::new(c.x + hw, c.y - hh), Vec2::new(c.x + hw, c.y + hh), Vec2::new(c.x - hw, c.y + hh)])
+    };
+    let mut paper = vp
+        .clip
+        .filter(|c| *c != handle)
+        .and_then(|ch| st.doc.space(&st.space).and_then(|s| s.get(ch)))
+        .and_then(|be| cadcraft_render::clip::boundary_polygon(&be.kind));
+    if paper.is_none() {
+        paper = rect();
+    }
+    let Some(paper) = paper else { return ViewportRegion::Hidden };
+    let model: Vec<Vec2> = paper.iter().map(|q| vp.paper_to_model(*q)).collect();
+    match cadcraft_render::clip::PolyClip::new(&model) {
+        Some(region) => ViewportRegion::Clipped(region),
+        None => ViewportRegion::Hidden,
     }
 }
 

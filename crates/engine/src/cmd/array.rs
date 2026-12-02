@@ -119,6 +119,9 @@ fn assoc_default(s: &Session) -> bool {
 pub(crate) fn make_assoc(s: &mut Session, objs: &[Handle], base: Vec2, mut p: ArrayParams) -> Result<Handle> {
     let d = s.doc()?;
     let objs: Vec<Handle> = objs.iter().copied().filter(|h| !super::curves::is_locked(s, *h)).collect();
+    // An associative array moves its sources into a new definition, so a locked picture among
+    // them would leave its space while still locked. Separate arrays only copy, and are allowed.
+    crate::image_lock::refuse_moved(s, &objs, false)?;
     let ents: Vec<Entity> = objs.iter().filter_map(|h| d.entity(*h).map(|e| (**e).clone())).collect();
     if ents.is_empty() {
         return Err(other("No objects to array (objects on locked layers are left out)."));
