@@ -27,6 +27,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "acadrust"
+version = "0.6.6"
+source = "git+https://github.com/storytold/acadrust.git?rev=5d5c482b3fcb3dc77e8281474461760f32959436#5d5c482b3fcb3dc77e8281474461760f32959436"
+dependencies = [
+ "anyhow",
+ "bitflags 2.13.2",
+ "byteorder",
+ "encoding_rs",
+ "flate2",
+ "foldhash 0.2.0",
+ "indexmap",
+ "itoa",
+ "memmap2",
+ "nom 7.1.3",
+ "oem_cp",
+ "once_cell",
+ "rayon",
+ "ryu",
+ "thiserror 2.0.21",
+ "web-time",
+]
+
+[[package]]
 name = "accesskit"
 version = "0.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -855,7 +878,7 @@ dependencies = [
 name = "cadcraft-io"
 version = "0.21.0"
 dependencies = [
- "acadrust",
+ "acadrust 0.6.6 (git+https://github.com/storytold/acadrust.git?rev=5d5c482b3fcb3dc77e8281474461760f32959436)",
  "cadcraft-color",
  "cadcraft-doc",
  "cadcraft-fonts",
@@ -1434,7 +1457,7 @@ name = "craft-dwg"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=8fa4db64a9bb943520259ea95331a303ba788f21#8fa4db64a9bb943520259ea95331a303ba788f21"
 dependencies = [
- "acadrust",
+ "acadrust 0.6.6 (registry+https://github.com/rust-lang/crates.io-index)",
  "log",
 ]
 
