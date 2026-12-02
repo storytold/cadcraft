@@ -104,6 +104,7 @@ mod layout_prompts;
 mod leader_command;
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod leader_text_scale;
+mod lisp_answer_by_frames;
 mod lisp_corpus;
 mod lisp_findfile;
 mod lisp_getangle_inputs;
