@@ -114,6 +114,8 @@ fn open_resource(app: &mut CadApp, resource: &str, name: &str, bytes: &[u8]) -> 
     // before any document is opened or the unchanged native command follows external paths.
     // The actual Open still runs through CadApp's existing command route and format hooks.
     let hooks = file::io().ok_or("file formats are unavailable")?;
+    // `catch_unwind` only helps native builds: a panic aborts on wasm, where this bridge runs, so the
+    // readers must stay panic-free and nothing here may rely on recovering from one.
     let drawing = std::panic::catch_unwind(|| (hooks.read)(bytes, name)).map_err(|_| "file provider drawing decoder failed".to_string())??;
     if has_external_files(&drawing) {
         return Err(
