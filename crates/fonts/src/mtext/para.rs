@@ -1,7 +1,7 @@
 //! MTEXT paragraph formatting and columns: the `\p…;` paragraph codes (first-line, left and
-//! right indents, tab stops, alignment, space before and after), tab characters (bulleted and
-//! numbered lists are a label, a tab and a hanging indent), column breaks (`\N`) and text
-//! flowing through static or dynamic columns.
+//! right indents, tab stops, alignment, line spacing, space before and after), tab characters
+//! (bulleted and numbered lists are a label, a tab and a hanging indent), column breaks (`\N`)
+//! and text flowing through static or dynamic columns.
 //!
 //! Contents without any of these lay out exactly as in [`super::layout_mtext_with`]'s plain path.
 
@@ -56,6 +56,17 @@ pub enum ParaAlign {
     Distributed,
 }
 
+/// A paragraph's line spacing override (`\pxs…;`), overriding the entity's line spacing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ParaLineSpacing {
+    /// `sm`: multiple spacing (grows for taller inline characters).
+    Multiple(f64),
+    /// `se`: exact spacing (uses the entity text height regardless of inline height changes).
+    Exact(f64),
+    /// `sd`: at-least spacing (grows for taller inline characters).
+    AtLeast(f64),
+}
+
 /// Paragraph properties set by `\p…;`. Indents and tab stops are in drawing units (as in
 /// `AutoCAD` files: `\pi4.86;` indents the first line by 4.86 units), space before and after in
 /// text heights. They stay in effect for the following paragraphs until another `\p` changes them.
@@ -69,6 +80,8 @@ pub struct ParaProps {
     pub right: f64,
     /// `q`: alignment.
     pub align: ParaAlign,
+    /// `s`: paragraph line spacing (`None` uses the entity's line spacing).
+    pub line_spacing: Option<ParaLineSpacing>,
     /// `t`: tab stops from the left edge, ascending.
     pub tabs: Vec<(f64, TabKind)>,
     /// `b`: space before the paragraph.
@@ -140,6 +153,25 @@ impl ParaProps {
                         Some(_) => self.align,
                     }
                 }
+                's' => {
+                    let rest = rest.trim();
+                    if rest.is_empty() || rest == "*" {
+                        self.line_spacing = None;
+                    } else if let Some((mode, val)) = rest.split_at_checked(1) {
+                        let val = val.trim();
+                        let val = val.strip_suffix(['x', 'X']).unwrap_or(val).trim();
+                        let factor = || num(val).filter(|v| *v > 0.0 && *v <= MAX_UNITS).map(super::sane_line_spacing);
+                        match mode {
+                            "m" | "e" | "d" if val == "*" => self.line_spacing = None,
+                            "m" => self.line_spacing = factor().map(ParaLineSpacing::Multiple).or(self.line_spacing),
+                            "e" => self.line_spacing = factor().map(ParaLineSpacing::Exact).or(self.line_spacing),
+                            "d" => self.line_spacing = factor().map(ParaLineSpacing::AtLeast).or(self.line_spacing),
+                            "b" => self.before = units(val).unwrap_or(self.before).max(0.0),
+                            "a" => self.after = units(val).unwrap_or(self.after).max(0.0),
+                            _ => {}
+                        }
+                    }
+                }
                 't' => {
                     self.tabs.clear();
                     in_tabs = true;
@@ -171,15 +203,24 @@ impl ParaProps {
     /// The `\p…;` code for these properties: the indents, then the right indent, spacing and
     /// alignment where they aren't the default, then the tab stops.
     pub fn code(&self) -> String {
+        self.code_after(&Self::default())
+    }
+
+    /// The `\p…;` code for these properties following `prev`: emits explicit resets (`s*`, `b0`,
+    /// `a0`) when a paragraph drops an earlier override back to the default.
+    pub fn code_after(&self, prev: &Self) -> String {
         let n = |v: f64| {
             let s = format!("{v:.4}");
             let s = s.trim_end_matches('0').trim_end_matches('.');
             if s == "-0" { "0".to_string() } else { s.to_string() }
         };
         let mut items = vec![format!("i{}", n(self.first)), format!("l{}", n(self.left))];
-        for (key, v) in [('r', self.right), ('b', self.before), ('a', self.after)] {
-            if v > 0.0 {
-                items.push(format!("{key}{}", n(v)));
+        if self.right > 0.0 {
+            items.push(format!("r{}", n(self.right)));
+        }
+        for (key, v, prev_v) in [('b', self.before, prev.before), ('a', self.after, prev.after)] {
+            if v > 0.0 || prev_v > 0.0 {
+                items.push(format!("{key}{}", n(v.max(0.0))));
             }
         }
         let q = match self.align {
@@ -191,6 +232,14 @@ impl ParaProps {
             ParaAlign::Distributed => Some("qd"),
         };
         items.extend(q.map(String::from));
+        let s = match self.line_spacing {
+            Some(ParaLineSpacing::Multiple(v)) => Some(format!("sm{}", n(v))),
+            Some(ParaLineSpacing::Exact(v)) => Some(format!("se{}", n(v))),
+            Some(ParaLineSpacing::AtLeast(v)) => Some(format!("sd{}", n(v))),
+            None if prev.line_spacing.is_some() => Some("s*".to_string()),
+            None => None,
+        };
+        items.extend(s);
         for (i, (p, k)) in self.tabs.iter().enumerate() {
             let kind = match k {
                 TabKind::Left => "",
@@ -315,7 +364,7 @@ impl Paragraphs {
 }
 
 static DEFAULT_PROPS: ParaProps =
-    ParaProps { first: 0.0, left: 0.0, right: 0.0, align: ParaAlign::Default, tabs: Vec::new(), before: 0.0, after: 0.0 };
+    ParaProps { first: 0.0, left: 0.0, right: 0.0, align: ParaAlign::Default, line_spacing: None, tabs: Vec::new(), before: 0.0, after: 0.0 };
 
 /// Contents or columns that need the paragraph layout.
 pub(super) fn needed(contents: &str, p: &MTextParams) -> bool {
@@ -602,11 +651,18 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextL
     let mut col_bottom = vec![0.0f64];
     let mut prev_para: Option<usize> = None;
     for line in &lines {
+        let pp = paragraphs.props(line.para);
         let line_height = if line.max_h > 0.0 { line.max_h } else { height };
         let new_para = prev_para != Some(line.para);
-        let before = if new_para && prev_para.is_some() { paragraphs.props(line.para).before * height } else { 0.0 };
-        let step_h = if params.line_spacing_exact { height } else { line_height };
-        let pitch = |first: bool| if first { line_height } else { step_h * 5.0 / 3.0 * line_spacing + before };
+        let before = if new_para && prev_para.is_some() { pp.before * height } else { 0.0 };
+        let (exact, factor, floor) = match pp.line_spacing {
+            Some(ParaLineSpacing::Multiple(v)) => (false, super::sane_line_spacing(v), 0.0),
+            Some(ParaLineSpacing::AtLeast(v)) => (false, super::sane_line_spacing(v), height),
+            Some(ParaLineSpacing::Exact(v)) => (true, super::sane_line_spacing(v), 0.0),
+            None => (params.line_spacing_exact, line_spacing, 0.0),
+        };
+        let step_h = if exact { height } else { line_height.max(floor) };
+        let pitch = |first: bool| if first { line_height } else { step_h * 5.0 / 3.0 * factor + before };
         let column_height = col_height(column);
         if !first_in_col && column + 1 < max_cols && (force || (column_height > 0.0 && current_y + pitch(false) > column_height + 1e-9)) {
             column += 1;
@@ -761,8 +817,73 @@ mod tests {
         assert_eq!(pp.tabs, vec![(2.0, TabKind::Left), (4.0, TabKind::Center), (6.0, TabKind::Right), (8.0, TabKind::Decimal)]);
         assert_eq!(pp.align, ParaAlign::Center);
         assert!((pp.before - 0.5).abs() < f64::EPSILON);
+        assert_eq!(pp.line_spacing, None);
+        pp.apply("sm1.5,sb0.25,sa0.75");
+        assert_eq!(pp.line_spacing, Some(ParaLineSpacing::Multiple(1.5)));
+        assert!((pp.before - 0.25).abs() < f64::EPSILON);
+        assert!((pp.after - 0.75).abs() < f64::EPSILON);
         let mut back = ParaProps::default();
         back.apply(pp.code().trim_start_matches("\\p").trim_end_matches(';'));
         assert_eq!(back, pp);
+
+        for (code, expected) in [
+            ("se1.25", Some(ParaLineSpacing::Exact(1.25))),
+            ("sd0.8", Some(ParaLineSpacing::AtLeast(0.8))),
+            ("sm2x", Some(ParaLineSpacing::Multiple(2.0))),
+            ("s*", None),
+        ] {
+            pp.apply(code);
+            assert_eq!(pp.line_spacing, expected, "{code}");
+            let mut round = ParaProps::default();
+            round.apply(pp.code().trim_start_matches("\\p").trim_end_matches(';'));
+            assert_eq!(round, pp, "{code}");
+        }
+    }
+
+    #[test]
+    fn paragraph_line_spacing_overrides_entity_factor() {
+        let p_08 = MTextParams { line_spacing: 0.8, line_spacing_exact: false, ..MTextParams::new(Vec2::ZERO, 0.2) };
+        let p_10 = MTextParams { line_spacing: 1.0, line_spacing_exact: false, ..MTextParams::new(Vec2::ZERO, 0.2) };
+        let overridden = super::super::layout_mtext_with("\\pxsm1;{AAA ONE\\PBBB TWO\\PCCC THREE}", &p_08);
+        let reference = super::super::layout_mtext_with("{AAA ONE\\PBBB TWO\\PCCC THREE}", &p_10);
+        assert!(
+            overridden.bounds.min.dist(reference.bounds.min) < 1e-9 && overridden.bounds.max.dist(reference.bounds.max) < 1e-9,
+            "bounds {:?} vs {:?}",
+            overridden.bounds,
+            reference.bounds
+        );
+        assert_eq!(overridden.strokes.len(), reference.strokes.len());
+        for (a, b) in overridden.strokes.iter().flatten().zip(reference.strokes.iter().flatten()) {
+            assert!(a.dist(*b) < 1e-9, "{a:?} vs {b:?}");
+        }
+
+        // Exact mode keeps fixed pitch even over a taller inline character; Multiple and AtLeast expand.
+        let p_exact = MTextParams { line_spacing: 1.0, line_spacing_exact: true, ..MTextParams::new(Vec2::ZERO, 0.2) };
+        let exact_para = super::super::layout_mtext_with("\\pxse1;A\\P{\\H2x;B}\\PC", &p_08);
+        let exact_ref = super::super::layout_mtext_with("A\\P{\\H2x;B}\\PC", &p_exact);
+        assert!(exact_para.bounds.min.dist(exact_ref.bounds.min) < 1e-9);
+        let at_least_para = super::super::layout_mtext_with("\\pxsd1;A\\P{\\H2x;B}\\PC", &p_08);
+        assert!(at_least_para.bounds.height() > exact_para.bounds.height() + 0.1);
+
+        // AtLeast floors step height at entity height when inline runs are shorter; Multiple scales down.
+        let at_least_short = super::super::layout_mtext_with("\\pxsd1;A\\P{\\H0.5x;B}\\PC", &p_08);
+        let multiple_short = super::super::layout_mtext_with("\\pxsm1;A\\P{\\H0.5x;B}\\PC", &p_08);
+        let at_least_plain = super::super::layout_mtext_with("\\pxsd1;A\\PB\\PC", &p_08);
+        assert!((at_least_short.bounds.height() - at_least_plain.bounds.height()).abs() < 1e-9);
+        assert!(multiple_short.bounds.height() < at_least_short.bounds.height() - 0.05);
+
+        // `\pxs*;` reverts to the entity's line spacing factor for subsequent paragraphs.
+        let reset = super::super::layout_mtext_with("\\pxsm1;A\\PB\\P\\pxs*;C", &p_08);
+        let all_one = super::super::layout_mtext_with("\\pxsm1;A\\PB\\PC", &p_08);
+        assert!(reset.bounds.height() < all_one.bounds.height() - 0.05);
+
+        // `code_after` emits explicit resets (`s*`, `b0`, `a0`) when dropping overrides from `prev`.
+        let mut prev = ParaProps::default();
+        prev.apply("sm1.5,sb0.25,sa0.75");
+        let default = ParaProps::default();
+        let reset_code = default.code_after(&prev);
+        let mut applied = prev.clone();
+        applied.apply(reset_code.trim_start_matches("\\p").trim_end_matches(';'));
+        assert_eq!(applied, default, "reset code: {reset_code}");
     }
 }

@@ -35,6 +35,9 @@ pub(super) fn dim_block_plan(d: &Drawing) -> DimBlockPlan {
         }
         EntityKind::MLeader(m) => used.extend(m.block.as_ref().map(|b| b.block.to_ascii_uppercase())),
         EntityKind::Dimension(dm) if dims => used.extend(dm.block.as_ref().map(|n| n.to_ascii_uppercase())),
+        // A dimension kept as read (LARGE_RADIAL_DIMENSION, ARC_DIMENSION) is written with the
+        // block it names, which AutoCAD needs to read it (#1161).
+        EntityKind::Unknown(u) => used.extend(u.dimension_block().map(str::to_ascii_uppercase)),
         _ => {}
     };
     for e in spaces.iter().flat_map(|s| s.iter()) {
@@ -126,21 +129,25 @@ pub(super) fn dim_block_entities(d: &Drawing, dm: &Dimension, layer: &str) -> Ve
     for (i, l) in g.lines.iter().enumerate().filter(|(i, _)| g.text_marks.contains(i)) {
         out.extend(line_entities(i, l));
     }
-    if !g.value.is_empty() {
+    // The text, and the part after `\X` below the dimension line as a second MTEXT, as AutoCAD
+    // writes it (#1055).
+    let texts = std::iter::once((g.value.clone(), g.text_pos)).chain(g.below.clone());
+    for (contents, at) in texts.filter(|(t, _)| !t.is_empty()) {
         out.push(Entity {
             handle: Handle(0),
-            common: text_c,
+            common: text_c.clone(),
             kind: EntityKind::MText(MText {
-                insert: g.text_pos.to3(0.0),
+                insert: at.to3(0.0),
                 height: g.text_height,
                 width: 0.0,
                 attach: 5,
                 rotation: g.text_angle,
                 style: style.text_style.clone(),
-                contents: g.mtext_contents(),
+                contents: cadcraft_render::DimGeometry::mtext_code(&contents),
                 line_spacing: 1.0,
                 line_spacing_exact: false,
                 columns: None,
+                background: None,
             }),
         });
     }
@@ -195,6 +202,7 @@ pub(crate) fn table_block_entities(d: &Drawing, t: &Table, layer: &str) -> Vec<E
                     line_spacing: 1.0,
                     line_spacing_exact: false,
                     columns: None,
+                    background: None,
                 }),
             });
         }
