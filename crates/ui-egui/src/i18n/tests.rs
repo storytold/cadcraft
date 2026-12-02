@@ -589,7 +589,7 @@ fn dialogs_render_in_every_language_and_keep_their_source_ids() {
 #[test]
 fn interface_fonts_cover_every_letter_in_each_catalog() {
     for language in translated() {
-        let extra_font = ["ko", "zh", "ar", "vi", "ka", "ta"].contains(&language.code);
+        let extra_font = ["ko", "zh", "zh-TW", "ar", "vi", "ka", "ta"].contains(&language.code);
         if extra_font && !crate::theme::can_show(language.code) {
             continue;
         }
@@ -821,4 +821,24 @@ fn arabic_tells_stretch_trim_and_point_from_their_neighbours() {
     ] {
         assert!(tr("ar", prompt).contains(verb), "{prompt}");
     }
+}
+
+#[test]
+fn traditional_chinese_hidden_until_catalog_wired_and_locale_distinguishes_from_simplified() {
+    assert!(!Preference::for_picker().contains(&Preference::TraditionalChinese));
+    assert_eq!(Preference::parse("zh-TW"), Some(Preference::TraditionalChinese));
+    assert_eq!(Preference::TraditionalChinese.resolve(&[]), "zh-TW");
+    assert_eq!(Preference::Chinese.resolve(&[]), "zh");
+
+    assert_eq!(Preference::Auto.resolve(&["zh-Hant".into()]), "zh-TW");
+    assert_eq!(Preference::Auto.resolve(&["zh-TW".into()]), "zh-TW");
+    assert_eq!(Preference::Auto.resolve(&["zh_TW.UTF-8".into()]), "zh-TW");
+    assert_eq!(Preference::Auto.resolve(&["zh-HK".into()]), "zh-TW");
+    assert_eq!(Preference::Auto.resolve(&["zh-MO".into()]), "zh-TW");
+    assert_eq!(Preference::Auto.resolve(&["zh-TW-u-nu-hanidec".into()]), "zh-TW");
+
+    assert_eq!(Preference::Auto.resolve(&["zh-Hans".into()]), "zh");
+    assert_eq!(Preference::Auto.resolve(&["zh-Hans-TW".into()]), "zh");
+    assert_eq!(Preference::Auto.resolve(&["zh-CN".into()]), "zh");
+    assert_eq!(Preference::Auto.resolve(&["zh".into()]), "zh");
 }
