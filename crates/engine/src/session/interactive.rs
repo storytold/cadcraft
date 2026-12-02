@@ -81,6 +81,12 @@ impl Session {
         self.command_origin
     }
 
+    /// Whether the input now arriving is the person's own, not a script, LISP routine or
+    /// JSON/MCP call. Source only: it does not read Shift.
+    pub fn person_input(&self) -> bool {
+        self.command_origin == Origin::Person && !self.in_script && !self.program_input
+    }
+
     /// Whether an AutoLISP routine is feeding the command line now: the `(command …)` call it makes,
     /// or the token it types into a command that is already running. A script's own lines are the
     /// program's input too ([`Session::start`] records [`Origin::Program`] for them), so this tells a
