@@ -614,23 +614,35 @@ fn same_file(a: &str, b: &str) -> bool {
 }
 
 /// Refuse to save over the drawing's own file when it no longer holds what was opened or last
-/// saved here: another program or person wrote it, and a save would silently replace their work.
+/// saved here (another program or person wrote it, and a save would silently replace their work),
+/// or when it can't be read to tell.
+///
+/// The file is compared only where the save may go: with automation roots in force
+/// ([`crate::file_access`]), a target outside the write root is refused first, as the write
+/// itself would be, and the drawing's own path is resolved only where it may be read.
 fn check_disk(s: &Session, cmd: &str, path: &str, overwrite: bool) -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let st = s.state()?;
         let Some(stamp) = st.disk else { return Ok(()) };
-        if overwrite || !is_drawing_file(path) || !st.path.as_deref().is_some_and(|own| same_file(own, path)) {
+        if overwrite || !is_drawing_file(path) {
             return Ok(());
         }
-        if crate::disk_stamp::changed(std::path::Path::new(path), stamp, MAX_DRAWING_BYTES) {
-            return Err(bad(
-                cmd,
-                format!(
-                    "{path} changed on disk after it was opened: another program or person saved it. Nothing was saved. \
-                     Save under another name (saveas), or reopen the file to see their changes; `overwrite: true` replaces it anyway."
-                ),
-            ));
+        crate::file_access::check_write(path).map_err(|e| bad(cmd, e))?;
+        let own = st.path.as_deref().filter(|own| *own == path || (crate::file_access::check_read(own).is_ok() && same_file(own, path)));
+        if own.is_none() {
+            return Ok(());
+        }
+        let keep = "Nothing was saved. Save under another name (saveas), or reopen the file to see what it holds; \
+                    `overwrite: true` replaces it anyway.";
+        match crate::disk_stamp::compare(std::path::Path::new(path), stamp, MAX_DRAWING_BYTES) {
+            crate::disk_stamp::OnDisk::Same => {}
+            crate::disk_stamp::OnDisk::Changed => {
+                return Err(bad(cmd, format!("{path} changed on disk after it was opened: another program or person saved it. {keep}")));
+            }
+            crate::disk_stamp::OnDisk::Unchecked(e) => {
+                return Err(bad(cmd, format!("{path} may have changed on disk after it was opened: it could not be read to check ({e}). {keep}")));
+            }
         }
     }
     #[cfg(target_arch = "wasm32")]

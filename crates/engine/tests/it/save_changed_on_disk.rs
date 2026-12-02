@@ -1,7 +1,7 @@
 //! A save over the drawing's own file refuses when another program changed the file after it was
 //! opened or last saved here (CADCraft keeps no file open, so nothing else would stop it), and
-//! `overwrite: true` replaces it anyway. A separate test binary because it installs the
-//! process-wide file hooks, as `save_backup.rs` does.
+//! `overwrite: true` replaces it anyway. The hooks are the same `cadcraft_io` ones the other
+//! modules of this harness install.
 
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
@@ -111,5 +111,33 @@ fn a_deleted_file_or_a_drawing_never_saved_has_nothing_to_check() {
     let mut fresh = Session::new();
     add_circle(&mut fresh, 0.0);
     fresh.execute("saveas", &json!({ "path": path })).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// With automation roots in force, a save outside the write root is refused by the roots before
+/// the file there is compared: the answer says nothing about a file the agent may not reach.
+#[test]
+fn outside_the_write_root_the_roots_refuse_before_the_file_is_compared() {
+    hooks();
+    let dir = folder("roots");
+    let inside = dir.join("in");
+    let outside = dir.join("out");
+    std::fs::create_dir_all(&inside).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let file = outside.join("plan.dxf");
+    let path = file.to_string_lossy().to_string();
+    let mut s = Session::new();
+    add_circle(&mut s, 0.0);
+    s.execute("saveas", &json!({ "path": path })).unwrap();
+    let mut theirs = std::fs::read(&file).unwrap();
+    let last = theirs.len() - 1;
+    theirs[last] ^= 0x20;
+    std::fs::write(&file, &theirs).unwrap();
+    add_circle(&mut s, 5.0);
+
+    let roots = cadcraft_engine::file_access::AutomationRoots::new(Some(&inside), Some(&inside)).unwrap();
+    let e = cadcraft_engine::file_access::confine(roots.as_ref(), || s.execute("qsave", &json!({}))).unwrap_err().to_string();
+    assert!(e.contains("automation path rejected") && !e.contains("changed on disk"), "{e}");
+    assert_eq!(std::fs::read(&file).unwrap(), theirs);
     let _ = std::fs::remove_dir_all(&dir);
 }

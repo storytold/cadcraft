@@ -25,20 +25,32 @@ impl DiskStamp {
     }
 }
 
-/// Whether the file at `path` no longer holds `stamp`. A file that is gone has nothing to lose, so
-/// it counts as unchanged; one that can't be read counts as changed. Only a file of the stamp's
-/// length is read, up to `max` or that length if this session wrote more.
+/// What a file holds compared with a [`DiskStamp`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum OnDisk {
+    /// It holds what the stamp says, or it is gone (a file that is gone has nothing to lose).
+    Same,
+    /// It holds something else.
+    Changed,
+    /// It could not be read; the reason.
+    Unchecked(String),
+}
+
+/// What the file at `path` holds compared with `stamp`. Only a file of the stamp's length is read,
+/// up to `max` or that length if this session wrote more.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn changed(path: &std::path::Path, stamp: DiskStamp, max: usize) -> bool {
+pub fn compare(path: &std::path::Path, stamp: DiskStamp, max: usize) -> OnDisk {
     match std::fs::metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
-        Err(_) => return true,
-        Ok(meta) if meta.len() != stamp.len => return true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return OnDisk::Same,
+        Err(e) => return OnDisk::Unchecked(e.to_string()),
+        Ok(meta) if meta.len() != stamp.len => return OnDisk::Changed,
         Ok(_) => {}
     }
     let cap = max.max(usize::try_from(stamp.len).unwrap_or(usize::MAX));
     match crate::capped_read::read_capped(path, cap) {
-        Ok(bytes) => DiskStamp::of(&bytes) != stamp,
-        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        Ok(bytes) if DiskStamp::of(&bytes) == stamp => OnDisk::Same,
+        Ok(_) => OnDisk::Changed,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => OnDisk::Same,
+        Err(e) => OnDisk::Unchecked(e.to_string()),
     }
 }
