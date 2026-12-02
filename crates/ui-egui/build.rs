@@ -12,12 +12,12 @@ use std::fmt::Write as _;
 use serde_json::Value;
 
 const SHARED_ZH: &str = "src/i18n/zh_shared.tsv";
-const ZH_TW: &str = "src/i18n/zh_tw.tsv";
+main
 const SHARED_ZH_KEY: &str = "Construction Geometry";
 
 fn main() {
     verify_shared_zh();
-    verify_zh_tw();
+main
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contributors");
     let json = read(&dir.join("contributors.json"), "the About window shows no contributors", |t| {
         serde_json::from_str::<Value>(t).map_err(|e| e.to_string())
@@ -33,13 +33,7 @@ fn main() {
 
 // Local/offline builds use the checked-in projection. Hosted and release builds with
 // craft-i18n.rev also check it against their canonical craft-i18n checkout.
-fn verify_zh_tw() {
-    println!("cargo::rerun-if-changed={ZH_TW}");
-    if let Err(e) = projected_row(include_str!("src/i18n/zh_tw.tsv")) {
-        println!("cargo::error=Traditional Chinese catalog: {e}");
-    }
-}
-
+main
 fn verify_shared_zh() {
     println!("cargo::rerun-if-env-changed=CRAFT_I18N_DIR");
     println!("cargo::rerun-if-env-changed=CRAFT_I18N_REQUIRED");

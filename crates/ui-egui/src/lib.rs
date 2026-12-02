@@ -19,6 +19,7 @@ pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
 
 pub mod aliasdlg;
 pub mod animation;
+pub mod attedit;
 pub mod attentry;
 pub mod autosave;
 pub mod bedit;
@@ -80,6 +81,8 @@ pub mod vpscale;
 pub mod wblock;
 
 pub mod exchange;
+mod file_provider_app;
+pub mod file_providers;
 
 use std::path::Path;
 use std::sync::mpsc::Receiver;
@@ -137,8 +140,8 @@ pub struct UiState {
     pub animations: animation::AnimationPref,
     /// The format Save As suggests: "dxf" or "dwg", for new drawings and opened files alike.
     pub save_format: SaveFormat,
-    /// The version Save As writes for a drawing that has no file yet ("2000" … "2018"); a
-    /// drawing opened from a file keeps that file's version.
+    /// The version ("2000" … "2018") Save As and Export write DXF and DWG files in, for every
+    /// drawing, an opened one too. Save (QSAVE) of an opened file keeps that file's version.
     pub save_version: String,
     /// Drawings opened from a path, newest first (File ▸ Open Recent and the Start page).
     pub recent_files: Vec<String>,
@@ -303,6 +306,8 @@ pub struct CadApp {
     /// The interface's own preferences from the Options dialog ([`options`]).
     pub options: options::UiOptions,
     pub services: Services,
+    /// Disabled until an explicit same-origin web host registers a provider.
+    pub file_providers: file_providers::Host,
     pub canvas: canvas::CanvasState,
     /// Desktop HID status and navigation preferences; the web host supplies no HID backend.
     pub spacemouse: spacemouse::State,
@@ -388,6 +393,8 @@ pub struct CadApp {
     pub hatch_dlg: Option<hatchdlg::HatchDlgState>,
     /// The Array dialog while open or picking ([`arraydlg`]).
     pub array_dlg: Option<arraydlg::ArrayDlgState>,
+    /// The Edit Attributes dialog ([`attedit`]).
+    pub attedit: attedit::State,
     /// The Edit Block Definition dialog ([`bedit`]).
     pub bedit: bedit::State,
     /// The Write Block dialog ([`wblock`]).
@@ -411,6 +418,7 @@ impl CadApp {
             ui: UiState::default(),
             options: options::UiOptions::default(),
             services,
+            file_providers: file_providers::Host::default(),
             canvas: canvas::CanvasState::default(),
             spacemouse: spacemouse::State::default(),
             quickcalc: palettes::quickcalc::State::default(),
@@ -456,6 +464,7 @@ impl CadApp {
             alias_dlg: None,
             hatch_dlg: None,
             array_dlg: None,
+            attedit: attedit::State::default(),
             bedit: bedit::State::default(),
             wblock: wblock::State::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -616,6 +625,9 @@ impl CadApp {
 
     /// Run a command programmatically (or a UI command).
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        if self.file_providers.busy() && matches!(id, "close" | "closeall" | "revert") {
+            return Err("finish or cancel the pending file provider operation before closing or reverting".into());
+        }
         if let Some(r) = menus::run_ui_command(self, id, &params) {
             return r;
         }
@@ -1003,6 +1015,7 @@ impl CadApp {
     /// pass index is zero. `current_pass_index() == 0` is therefore the frame guard: true on the
     /// first pass and every hidden tick, false on later passes.
     pub fn logic(&mut self, ctx: &egui::Context) {
+        file_provider_app::tick(self);
         // Consume-based queues: each item is handled once, whichever callback delivers it. A
         // reply arriving during a later pass is never starved until the next frame.
         self.drain_control(ctx);
