@@ -1,6 +1,7 @@
 param(
     [Parameter(ValueFromRemainingArguments = $true)]
-    [string[]]$AppArgs
+    [string[]]$AppArgs,
+    [switch]$Unattended
 )
 
 $ErrorActionPreference = "Stop"
@@ -61,7 +62,9 @@ try {
         $still_running = Get-Process -Name "cadcraft" -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $targetExe }
         if ($still_running) {
             Write-Warning "[CADCraft] Process did not exit gracefully within $timeout ms; skipping executable replacement and launch."
-            Read-Host "Press Enter to exit"
+            if (-not $Unattended -and [Environment]::UserInteractive) {
+                Read-Host "Press Enter to exit"
+            }
             exit 1
         }
     }
