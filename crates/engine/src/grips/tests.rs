@@ -170,6 +170,21 @@ fn other_entity_grips() {
 }
 
 #[test]
+fn wipeout_grips_reject_the_closing_marker_and_hostile_input() {
+    let kind = EntityKind::Wipeout(cadcraft_doc::Wipeout { boundary: vec![v(0.0, 0.0), v(7.0, 1.0), v(3.0, 7.0), v(0.0, 0.0)] });
+    for (index, to) in [(3, v(2.0, 2.0)), (usize::MAX, v(2.0, 2.0)), (0, v(f64::NAN, 0.0)), (0, v(0.0, f64::INFINITY))] {
+        assert!(stretch_grip(&kind, index, to).is_none());
+    }
+    for boundary in [vec![], vec![v(0.0, 0.0)], vec![v(0.0, 0.0), v(0.0, 0.0)]] {
+        let kind = EntityKind::Wipeout(cadcraft_doc::Wipeout { boundary });
+        for index in [0, 1, usize::MAX] {
+            let result = stretch_grip(&kind, index, v(2.0, 2.0));
+            assert_eq!(result.is_some(), index < kind.grips().len());
+        }
+    }
+}
+
+#[test]
 fn grip_modes() {
     let mut s = Session::new();
     let l = h(&s.execute("line", &json!({"points": [[0, 0], [2, 0]]})).unwrap());
@@ -232,5 +247,34 @@ fn grips_on_locked_layers_and_hostile_values() {
                 }
             }
         }
+    }
+}
+
+/// #3566: a closed spline keeps some control vertices twice: SPLINE CV's Close repeats the first
+/// at the end, and control vertices that wrap round repeat the first `degree`. Each control
+/// vertex has one grip, and dragging it moves its copies, so the spline stays closed.
+#[test]
+fn a_closed_spline_has_one_grip_per_control_vertex_and_stays_closed() {
+    let mut s = Session::new();
+    let square = [v(0.0, 0.0), v(10.0, 0.0), v(10.0, 10.0), v(0.0, 10.0)];
+    let clamped = h(&s.execute("spline.cv", &json!({"control": [[0, 0], [10, 0], [10, 10], [0, 10]], "closed": true})).unwrap());
+    let wraps = cadcraft_geom::Spline {
+        degree: 3,
+        knots: (0..11).map(f64::from).collect(),
+        control: square.iter().chain(&square[..3]).copied().collect(),
+        closed: true,
+        ..Default::default()
+    };
+    assert!(wraps.wraps());
+    let wrapped = s.add_entity(EntityKind::Spline(wraps)).unwrap();
+    for sp in [clamped, wrapped] {
+        let g = s.grips_of(sp).unwrap();
+        let coincide = g.iter().enumerate().any(|(i, a)| g.iter().skip(i + 1).any(|b| a.near(*b, 1e-9)));
+        assert!(!coincide, "no grip lies on another: {g:?}");
+        s.grip_edit(sp, 0, v(-3.0, -3.0), GripMode::Stretch).unwrap();
+        let EntityKind::Spline(x) = kind(&s, sp) else { panic!() };
+        assert!(!x.control.iter().any(|c| near(*c, 0.0, 0.0)), "every copy moved: {:?}", x.control);
+        let (lo, hi) = x.domain();
+        assert!(x.eval(lo).near(x.eval(hi), 1e-9), "still closed: {:?} {:?}", x.eval(lo), x.eval(hi));
     }
 }

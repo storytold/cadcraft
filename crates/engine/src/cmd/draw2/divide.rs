@@ -36,16 +36,18 @@ fn check_block(s: &Session, b: Option<&str>) -> Result<()> {
 pub(crate) fn divide_points(c: &Chain, n: usize) -> Vec<(Vec2, Vec2)> {
     let l = c.len();
     let range = if c.closed { 0..n } else { 1..n };
-    range.filter_map(|i| c.at_length(l * i as f64 / n as f64)).collect()
+    let ends = c.end_lengths();
+    range.filter_map(|i| c.at_length_in(&ends, l * i as f64 / n as f64)).collect()
 }
 
 pub(crate) fn measure_points(c: &Chain, step: f64) -> Vec<(Vec2, Vec2)> {
     let l = c.len();
+    let ends = c.end_lengths();
     let mut out = Vec::new();
     let mut k = 1usize;
     while (k as f64) * step < l - 1e-9 && out.len() < MAX_GEN {
         let d = k as f64 * step;
-        out.extend(c.at_length(d));
+        out.extend(c.at_length_in(&ends, d));
         k += 1;
     }
     out
@@ -74,12 +76,43 @@ pub(super) fn run_measure(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let block = str_param(p, "block").map(str::to_string);
     check_block(s, block.as_deref())?;
-    if let Some(from) = point_param(p, "from")
-        && !c.closed
-        && let (Some(a), Some(b)) = (c.start(), c.end())
-        && from.dist(b) < from.dist(a)
-    {
-        c = c.reversed();
+    // AutoCAD measures from the end the pick is nearer by the curve's parameter (segment index
+    // plus the fraction along it), not by distance: an open curve from its end once the pick is
+    // halfway or further, a closed one from its first vertex, backwards from halfway on. A
+    // circle always runs counterclockwise from angle 0.
+    if let Some(from) = point_param(p, "from") {
+        let past_half = match curves::entity(s, h)?.kind {
+            EntityKind::Circle(_) => false,
+            // At an arc's centre, where a bare name given from AutoLISP stands (its DXF group 10
+            // point), every point of it is as near: AutoCAD measures from its end.
+            EntityKind::Arc(a) if from.dist(a.center.xy()) <= a.radius * 1e-9 => true,
+            // A spline by its own parameter: its tessellation drops zero-length pieces, so the
+            // segment count is not the spline's parameter range.
+            EntityKind::Spline(sp) => {
+                let (lo, hi) = sp.domain();
+                curves::spline_param_of(&sp, from) >= (lo + hi) / 2.0
+            }
+            // Polylines by their vertices, coincident ones included (one parameter unit each,
+            // as in AutoCAD), which the chain drops.
+            EntityKind::LwPolyline(pl) => {
+                let n = pl.vertices.len();
+                let spans: Vec<_> = (0..if pl.closed { n } else { n.saturating_sub(1) })
+                    .filter_map(|i| Some((pl.vertices.get(i)?.p, pl.vertices.get((i + 1) % n)?.p, pl.vertices.get(i)?.bulge)))
+                    .collect();
+                curves::vertex_param_of(&spans, from) >= spans.len() as f64 / 2.0
+            }
+            EntityKind::Polyline3d(pl) => {
+                let n = pl.points.len();
+                let spans: Vec<_> = (0..if pl.closed { n } else { n.saturating_sub(1) })
+                    .filter_map(|i| Some((pl.points.get(i)?.xy(), pl.points.get((i + 1) % n)?.xy(), 0.0)))
+                    .collect();
+                curves::vertex_param_of(&spans, from) >= spans.len() as f64 / 2.0
+            }
+            _ => c.param_of(from) >= c.segs.len() as f64 / 2.0,
+        };
+        if past_half {
+            c = c.reversed();
+        }
     }
     let pts = measure_points(&c, step);
     let hs = place_markers(s, &pts, block.as_deref(), bool_or(p, "align", true))?;
@@ -105,6 +138,15 @@ pub(super) struct DivideM {
 impl DivideM {
     pub(super) fn new(measure: bool) -> Self {
         DivideM { measure, obj: None, phase: DivPhase::Object, block: None, align: true }
+    }
+
+    /// The JSON form's parameters for the picked object, before the count or length.
+    fn params(&self, h: Handle, pick: Vec2) -> Value {
+        let mut params = json!({ "handle": h.hex(), "align": self.align, "from": [pick.x, pick.y] });
+        if let Some(b) = &self.block {
+            params["block"] = json!(b);
+        }
+        params
     }
 }
 
@@ -154,27 +196,37 @@ impl Interactive for DivideM {
                 self.phase = DivPhase::Value;
                 Ok(Step::Continue)
             }
-            (DivPhase::Value, inp @ (Input::Text(_) | Input::Point(_))) => {
+            (DivPhase::Value, inp @ (Input::Text(_) | Input::Point(_))) if self.measure => {
                 let Some((h, pick)) = self.obj else { return Ok(Step::Cancel) };
                 let v = match inp {
                     Input::Text(t) => number(&t).ok_or_else(|| other("Requires a number."))?,
                     Input::Point(q) => pick.dist(q),
                     _ => return Ok(Step::Continue),
                 };
-                let mut params = json!({ "handle": h.hex(), "align": self.align, "from": [pick.x, pick.y] });
-                if let Some(b) = &self.block {
-                    params["block"] = json!(b);
+                let mut params = self.params(h, pick);
+                params["length"] = json!(v);
+                run_measure(s, &params)?;
+                Ok(Step::Done)
+            }
+            (DivPhase::Value, inp) if !self.measure => {
+                // A whole number as typed: AutoCAD 2024 takes +5 and 05 here and refuses 5.0, 5.,
+                // 1e1, 4.5, 1, 32768, x, Enter and a point, naming the Block keyword while the
+                // prompt still offers it (measured).
+                let n = match inp {
+                    Input::Text(t) => t.trim().parse::<u64>().ok().filter(|n| (2..=32767).contains(n)),
+                    _ => None,
                 }
-                if self.measure {
-                    params["length"] = json!(v);
-                    run_measure(s, &params)?;
-                } else {
-                    if !(2.0..=32767.0).contains(&v) || v.fract() != 0.0 {
-                        return Err(other("Requires an integer between 2 and 32767."));
-                    }
-                    params["segments"] = json!(v as u64);
-                    run_divide(s, &params)?;
-                }
+                .ok_or_else(|| {
+                    other(if self.block.is_some() {
+                        "Requires an integer between 2 and 32767."
+                    } else {
+                        "Requires an integer between 2 and 32767, or option keyword."
+                    })
+                })?;
+                let Some((h, pick)) = self.obj else { return Ok(Step::Cancel) };
+                let mut params = self.params(h, pick);
+                params["segments"] = json!(n);
+                run_divide(s, &params)?;
                 Ok(Step::Done)
             }
             (_, Input::Enter) => Ok(Step::Cancel),

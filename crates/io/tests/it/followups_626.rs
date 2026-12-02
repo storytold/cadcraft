@@ -8,6 +8,7 @@ use cadcraft_geom::{Vec2, Vec3};
 use cadcraft_io::{SaveOptions, Version};
 
 fn save(d: &Drawing, name: &str, v: Version) -> Vec<u8> {
+    cadcraft_io::dwg_worker::allow_in_process();
     cadcraft_io::write_with(d, name, &SaveOptions { version: Some(v), binary: false }).unwrap()
 }
 
@@ -45,6 +46,7 @@ fn mleader_drawing() -> (Drawing, MLeader) {
             line_spacing: 1.0,
             line_spacing_exact: false,
             columns: None,
+            background: None,
         }),
         style: "Standard".into(),
         arrow_size: 1.0,
@@ -172,15 +174,16 @@ fn code_page_is_kept_before_2007() {
             style: "Standard".into(),
             halign: HAlign::Left,
             valign: VAlign::Baseline,
+            backwards: false,
+            upside_down: false,
         }),
     )
     .unwrap();
     for v in [Version::R2000, Version::R2004] {
         let bytes = save(&d, "x.dxf", v);
-        assert!(bytes.is_ascii(), "{v:?}: ASCII with escapes");
-        let text = String::from_utf8(bytes).unwrap();
-        assert_eq!(code_page(&text), "ANSI_1251", "{v:?}");
-        let back = cadcraft_io::read_dxf(text.as_bytes()).unwrap();
+        assert!(bytes.windows(6).any(|w| w == b"\xCF\xF0\xE8\xE2\xE5\xF2"), "{v:?}: the text in ANSI_1251");
+        assert_eq!(code_page(&String::from_utf8_lossy(&bytes)), "ANSI_1251", "{v:?}");
+        let back = cadcraft_io::read_dxf(&bytes).unwrap();
         assert_eq!(back.header.str("DWGCODEPAGE", ""), "ANSI_1251");
         assert!(back.model.iter().any(|e| matches!(&e.kind, EntityKind::Text(t) if t.value == "Привет")));
     }
