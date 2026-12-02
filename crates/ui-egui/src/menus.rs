@@ -885,6 +885,11 @@ pub fn activate(app: &mut CadApp, id: &str) {
         }
         return;
     }
+    // From the Start tab, Ctrl+Tab returns to the drawing that was current; from a drawing it moves to the neighbour.
+    if matches!(id, "document.next" | "document.prev") && app.ui.start_tab && !app.session.docs.is_empty() {
+        app.ui.start_tab = false;
+        return;
+    }
     app.cmd.buffer.clear();
     app.start(id);
 }
@@ -1009,6 +1014,8 @@ pub(crate) fn builtin_shortcuts() -> Vec<(egui::KeyboardShortcut, &'static str)>
         (sc(cmd, Key::Num1), "ui.panel.properties"),
         (sc(cmd, Key::Num3), "ui.toggle.toolsets"),
         (sc(cmd, Key::Num9), "ui.toggle.cmdline"),
+        (sc(cmd_shift, Key::Tab), "document.prev"),
+        (sc(cmd, Key::Tab), "document.next"),
         (sc(Modifiers::NONE, Key::F1), "ui.dialog.commands"),
         (sc(Modifiers::NONE, Key::F2), "ui.toggle.history"),
         (sc(Modifiers::NONE, Key::F3), "osnap"),

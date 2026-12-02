@@ -16,6 +16,7 @@ mod docking_workflows;
 mod drafting_polar_increment;
 mod drafting_settings_scroll;
 mod drafting_spacing;
+mod drawing_tab_keys;
 mod file_tab_titles;
 mod gpu_origin_stability;
 mod gpu_viewport_stencil;
