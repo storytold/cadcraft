@@ -303,8 +303,8 @@ fn plotwindow_keeps_the_picked_window_for_the_plot_dialog() {
     assert_eq!(s.preview(cadcraft_engine::geom::Vec2::new(40.0, 5.0)).len(), 4, "the rubber-band rectangle");
     s.cmdline("40,5").unwrap();
     assert!(s.running.is_none());
-    let w = s.plot_window.expect("the picked window");
-    assert_eq!((w.min.x, w.min.y, w.max.x, w.max.y), (10.0, 5.0, 40.0, 20.0));
+    let [lo, hi] = s.plot_window.expect("the picked window");
+    assert_eq!((lo.x, lo.y, hi.x, hi.y), (10.0, 5.0, 40.0, 20.0));
     // JSON, and a window without area is refused.
     let r = s.execute("plotwindow", &json!({"p1": [0, 0], "p2": [3, 4]})).unwrap();
     assert_eq!(r["window"], json!([[0.0, 0.0], [3.0, 4.0]]));
@@ -335,9 +335,8 @@ fn plotwindow_picks_both_corners_with_ortho_on() {
     assert!(c.near(Vec2::new(40.0, 5.0), 1e-9), "the opposite corner is where the cursor is: {c:?}");
     s.input(Input::Point(c)).unwrap();
     assert!(s.running.is_none());
-    let w = s.plot_window.expect("the picked window");
-    assert!(w.width() > 0.0 && w.height() > 0.0, "the window has both extents: {w:?}");
-    assert_eq!((w.min.x, w.min.y, w.max.x, w.max.y), (10.0, 5.0, 40.0, 20.0));
+    let [lo, hi] = s.plot_window.expect("the picked window");
+    assert_eq!((lo.x, lo.y, hi.x, hi.y), (10.0, 5.0, 40.0, 20.0), "the window has both extents");
 
     // An ordinary point prompt still follows ortho: a line's next point stays on its axis.
     s.cmdline("line 0,0").unwrap();
@@ -367,4 +366,38 @@ fn paper_margins_are_checked_against_their_own_axis() {
     let stored = s.execute("plottermanager", &json!({"action": "get", "name": "Margin Banner Printer"})).unwrap();
     let banner = stored["papers"].as_array().unwrap().iter().find(|p| p["name"] == "Banner").unwrap().clone();
     assert_eq!(banner["margins"], json!([0.0, 150.0, 0.0, 150.0]));
+}
+
+#[test]
+/// #3401: in a turned view (PLAN to a rotated UCS, DVIEW TWist) the plot window is square to the
+/// screen. PLOTWINDOW's rubber band runs along the view, and PLOT gets the window in the view's
+/// frame with the twist, so the sheet shows the drawing as the view does.
+fn a_plot_window_in_a_turned_view_is_square_to_the_screen() {
+    let mut s = session();
+    let t = 30f64.to_radians();
+    s.execute("view.set", &json!({"center": [0, 0], "height": 100, "twist": 30})).unwrap();
+    // The corners seen on screen at (10, 20) and (40, 5), picked in the drawing.
+    let (a, b) = (Vec2::new(10.0, 20.0).rotate(-t), Vec2::new(40.0, 5.0).rotate(-t));
+    s.cmdline("plotwindow").unwrap();
+    s.input(Input::Point(a)).unwrap();
+    let band = s.preview(b);
+    assert_eq!(band.len(), 4, "the rubber-band rectangle");
+    for e in &band {
+        let cadcraft_doc::EntityKind::Line(l) = &e.kind else { panic!("{:?}", e.kind) };
+        let side = (l.b.xy() - l.a.xy()).rotate(t);
+        assert!(side.x.abs() < 1e-9 || side.y.abs() < 1e-9, "a side square to the screen: {side:?}");
+    }
+    s.input(Input::Point(b)).unwrap();
+    let [p, q] = s.plot_window.expect("the picked window");
+    let r = s.execute("plot", &json!({"layout": "Model", "plotArea": "window", "window": [[p.x, p.y], [q.x, q.y]]})).unwrap();
+    let o = plotted(r);
+    assert!((o["twist"].as_f64().unwrap() - 30.0).abs() < 1e-9, "{o}");
+    let w: Vec<f64> = o["window"].as_array().unwrap().iter().flat_map(|c| c.as_array().unwrap().iter().map(|v| v.as_f64().unwrap())).collect();
+    for (got, want) in w.iter().zip([10.0, 5.0, 40.0, 20.0]) {
+        assert!((got - want).abs() < 1e-9, "the window as the view shows it: {w:?}");
+    }
+    // An untwisted view plots as before: no twist.
+    s.execute("view.set", &json!({"center": [0, 0], "height": 100, "twist": 0})).unwrap();
+    let o = plotted(s.execute("plot", &json!({"layout": "Model", "plotArea": "window", "window": [[10, 5], [40, 20]]})).unwrap());
+    assert!(o.get("twist").is_none(), "{o}");
 }

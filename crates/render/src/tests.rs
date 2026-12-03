@@ -2824,3 +2824,18 @@ fn fills_cut_to_a_clip_region_past_the_fill_cap_are_left_out_and_mark_the_list()
     let cut = built(&clipped_square(251, near_top));
     assert!(cut.truncated && fill_area(&cut) == 0.0, "{}", fill_area(&cut));
 }
+
+/// #3401: a model-space plot of a turned view draws the drawing as the view shows it: a line
+/// along the turned X axis plots level; without a twist the plot is unchanged.
+#[test]
+fn a_plot_of_a_turned_view_draws_the_model_turned_with_it() {
+    let t = 30f64.to_radians();
+    let end = Vec2::new(10.0, 0.0).rotate(-t);
+    let d = drawing_of(EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(2.0, 3.0, 0.0), b: Vec3::new(2.0 + end.x, 3.0 + end.y, 0.0) }));
+    let o = Options::default();
+    let turned = build_plot_turned(&d, &Space::Model, &o, t);
+    let ys: Vec<f64> = turned.verts.iter().map(|v| v.y).collect();
+    assert!(ys.iter().all(|y| (y - ys[0]).abs() < 1e-9), "the line plots level: {:?}", turned.verts);
+    assert!((turned.bounds.width() - 10.0).abs() < 1e-9, "{:?}", turned.bounds);
+    assert_eq!(build_plot_turned(&d, &Space::Model, &o, 0.0).verts, build_plot(&d, &Space::Model, &o).verts);
+}

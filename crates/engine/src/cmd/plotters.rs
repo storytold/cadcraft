@@ -400,13 +400,25 @@ fn run_plotwindow(s: &mut Session, p: &Value) -> Result<Value> {
     set_plot_window(s, a, b)
 }
 
+/// The model view's twist (radians, VIEWTWIST): a plot window is square to the screen in it (#3401).
+// ponytail: the Model tab's view only; a window picked through a layout viewport with its own
+// twist is not turned by it. Read the picking view's twist if that is reported.
+pub fn model_twist(s: &Session) -> f64 {
+    let st = s.state().ok();
+    let t = st.and_then(|st| st.views.iter().find(|(sp, _)| *sp == cadcraft_doc::Space::Model).map(|(_, v)| v.twist));
+    t.filter(|t| t.is_finite()).unwrap_or(0.0)
+}
+
 fn set_plot_window(s: &mut Session, a: Vec2, b: Vec2) -> Result<Value> {
-    let w = Bounds2::new(a, b);
+    // The window as the view shows it; kept as its lower-left and upper-right corners.
+    let t = model_twist(s);
+    let w = Bounds2::new(a.rotate(t), b.rotate(t));
     if !(w.width() > 0.0 && w.height() > 0.0) {
         return Err(bad("plotwindow", "the window needs a width and a height"));
     }
-    s.plot_window = Some(w);
-    Ok(json!({ "window": [[w.min.x, w.min.y], [w.max.x, w.max.y]] }))
+    let (lo, hi) = (w.min.rotate(-t), w.max.rotate(-t));
+    s.plot_window = Some([lo, hi]);
+    Ok(json!({ "window": [[lo.x, lo.y], [hi.x, hi.y]] }))
 }
 
 /// PLOTWINDOW: two corners picked in the drawing, with the window's rectangle following the cursor.
@@ -441,9 +453,12 @@ impl Interactive for PlotWindowM {
             _ => Ok(Step::Continue),
         }
     }
-    fn preview(&self, _s: &Session, c: Vec2) -> Vec<cadcraft_doc::EntityKind> {
+    fn preview(&self, s: &Session, c: Vec2) -> Vec<cadcraft_doc::EntityKind> {
         let Some(a) = self.first else { return Vec::new() };
-        let corners = [a, Vec2::new(c.x, a.y), c, Vec2::new(a.x, c.y), a];
+        // The rectangle as the view shows it: square to the screen in a turned view.
+        let t = model_twist(s);
+        let (p, q) = (a.rotate(t), c.rotate(t));
+        let corners = [p, Vec2::new(q.x, p.y), q, Vec2::new(p.x, q.y), p].map(|v| v.rotate(-t));
         corners
             .windows(2)
             .filter_map(|w| match w {
