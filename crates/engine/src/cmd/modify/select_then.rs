@@ -119,7 +119,7 @@ impl SelectThen {
         let (m, rubber_from) = match self.op {
             Op::Move | Op::Copy => (Mat3::translate(c - base), base),
             Op::Rotate => (Mat3::rotate_about(base, base.angle_to(c)), base),
-            Op::Scale if !self.reference => (Mat3::scale_about(base, self.drag_factor(base, c).max(1e-9)), base),
+            Op::Scale if !self.reference => (Mat3::scale_about(base, self.preview_factor(base, c)), base),
             Op::Scale => match self.scale_reference_factor(base, c) {
                 Some((f, from)) => (Mat3::scale_about(base, f), from),
                 None => return self.ref_from.map(|a| vec![line(a, c)]).unwrap_or_default(),
@@ -156,7 +156,7 @@ impl SelectThen {
         let (matrix, rubber_from) = match self.op {
             Op::Move | Op::Copy => (Mat3::translate(c - base), base),
             Op::Rotate => (Mat3::rotate_about(base, base.angle_to(c)), base),
-            Op::Scale if !self.reference => (Mat3::scale_about(base, self.drag_factor(base, c).max(1e-9)), base),
+            Op::Scale if !self.reference => (Mat3::scale_about(base, self.preview_factor(base, c)), base),
             Op::Scale => {
                 let (f, from) = self.scale_reference_factor(base, c)?;
                 (Mat3::scale_about(base, f), from)
@@ -194,6 +194,17 @@ impl SelectThen {
     fn drag_factor(&self, base: Vec2, c: Vec2) -> f64 {
         let d = base.dist(c);
         self.unit_radius(base).map_or(d, |r| d / r)
+    }
+
+    /// SCALE: the factor the preview and the drag are drawn at with the cursor at `c`: the factor
+    /// a pick there applies, unchanged (any [`Self::drag_factor`] that [`positive_length`]
+    /// accepts), or [`REFUSED_PICK_PREVIEW_FACTOR`] where a pick would be refused (the cursor on the
+    /// base point, a factor at or below [`positive_length`]'s 1e-12, or not finite), so that the
+    /// preview is still drawn. That fallback is larger than the smallest factors a pick accepts, so
+    /// the preview grows as the cursor enters the refused zone (closer to the base point than 1e-12
+    /// times the unit radius).
+    fn preview_factor(&self, base: Vec2, c: Vec2) -> f64 {
+        positive_length(Some(self.drag_factor(base, c))).unwrap_or(REFUSED_PICK_PREVIEW_FACTOR)
     }
 
     /// SCALE: the distance from `base` that gives a factor of 1: to the farthest corner of the
@@ -554,6 +565,10 @@ fn needs_mirror_preview(k: &EntityKind) -> bool {
 
 /// Objects transformed for each frame of a MIRROR preview (on the CPU); more are not drawn.
 const MAX_MIRROR_OBJECT_PREVIEW: usize = 1000;
+
+/// The factor SCALE's preview is drawn at where a picked point would be refused
+/// ([`SelectThen::preview_factor`]): the selection shrunk almost to the base point.
+const REFUSED_PICK_PREVIEW_FACTOR: f64 = 1e-9;
 
 /// A unit radius ([`SelectThen::unit_radius`]) up to this, relative to the base point's largest
 /// coordinate (at least 1), counts as zero.

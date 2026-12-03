@@ -131,6 +131,37 @@ fn copy_with_a_picked_point_scales_the_copies_by_the_factor_shown() {
 }
 
 #[test]
+fn a_tiny_factor_is_drawn_as_it_is_applied() {
+    // A line 1e9 long: a point 0.5 from the base point gives a factor of 5e-10, which a pick
+    // applies as it is, so the preview and the drag are drawn at it too.
+    let mut s = Session::new();
+    s.cmdline("LINE 0,0 1000000000,0").unwrap();
+    s.cmdline("").unwrap();
+    at_factor(&mut s, "0,0");
+    let c = Vec2::new(0.5, 0.0);
+    let f = s.live_factor(c).unwrap();
+    assert!(f < 1e-9, "{f}");
+    let drawn = drag_scale(&s, c);
+    assert!((drawn / f - 1.0).abs() < 1e-9, "drag drawn at {drawn} for the factor {f}");
+    // The scaled line comes first in the preview, then the rubber band.
+    let scaled = s.preview(c).iter().find_map(|e| if let EntityKind::Line(l) = &e.kind { Some(l.a.xy().dist(l.b.xy())) } else { None });
+    assert!(scaled.is_some_and(|l| (l - 0.5).abs() < 1e-6), "{scaled:?}");
+    // On the base point, or at a point giving a factor too small to apply (1e-13), a pick is
+    // refused and the preview is still drawn, shrunk almost to the base point.
+    for refused in [Vec2::ZERO, Vec2::new(1e-4, 0.0)] {
+        assert_eq!(s.live_factor(refused), None, "{refused:?}");
+        let k = drag_scale(&s, refused);
+        assert!(k.is_finite() && k > 0.0 && k < 1e-6, "{refused:?}: {k}");
+    }
+    // A pick there is refused and the prompt stays.
+    let _ = s.cmdline("0.0001,0");
+    assert!(s.running.is_some(), "the command ended: {:?}", s.log);
+    s.cmdline("0.5,0").unwrap();
+    assert!(s.running.is_none(), "{:?}", s.log);
+    assert!((lengths(&s)[0] - 0.5).abs() < 1e-6, "{:?}", lengths(&s));
+}
+
+#[test]
 fn with_no_unit_a_point_gives_its_distance_from_the_base_point() {
     // A point object at the base point: its extents are that point, so there is no unit.
     let mut s = Session::new();
