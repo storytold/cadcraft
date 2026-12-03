@@ -13,7 +13,7 @@ use serde_json::json;
 
 /// A 1400×900 kittest harness whose frame runs `logic` and then `ui` on the supplied app.
 fn harness(app: CadApp) -> Harness<'static, CadApp> {
-    Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
+    Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
         |ui, app: &mut CadApp| {
             app.logic(ui.ctx());
             app.ui(ui);
@@ -86,6 +86,31 @@ fn parameters_manager_fields_have_a_semantic_label() {
     let labels: Vec<String> = h.query_all_by_role(Role::TextInput).filter_map(|node| node.accesskit_node().label()).collect();
     assert!(labels.iter().any(|label| label == "user1"), "the first expression field is named by its parameter: {labels:?}");
     assert!(labels.iter().any(|label| label == "user2"), "the second expression field is named by its parameter: {labels:?}");
+}
+
+/// The Plot Style Manager names every control: the table picker, the description, Model's row,
+/// the style grid, and the New, Rename and Delete windows it opens.
+#[test]
+fn plot_style_manager_names_its_controls() {
+    use cadcraft_engine::cmd::plotstyle_folder::{PlotStyleStore, set_plot_style_store};
+    // Keep the test away from the user's plot style folder.
+    set_plot_style_store(PlotStyleStore::memory());
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("stylesmanager", json!({ "action": "new", "name": "named.ctb" })).unwrap();
+    // Model's table is the one the manager shows, so Rename and Delete are available.
+    app.run("pagesetup", json!({ "layout": "Model", "plotStyleTable": "named.ctb" })).unwrap();
+    app.ui.dialog = Some("stylesmanager".into());
+    let mut h = harness(app);
+    let unnamed = h.unnamed_widgets();
+    assert!(unnamed.is_empty(), "unnamed controls in the Plot Style Manager: {unnamed:?}");
+    for opener in ["New...", "Rename...", "Delete..."] {
+        h.get_by_role_and_label(Role::Button, opener).click();
+        h.run();
+        let unnamed = h.unnamed_widgets();
+        assert!(unnamed.is_empty(), "unnamed controls in the window {opener} opens: {unnamed:?}");
+        h.get_by_role_and_label(Role::Button, "Cancel").click();
+        h.run();
+    }
 }
 
 /// The AccessKit root names the language the interface is actually shown in, so a screen reader
