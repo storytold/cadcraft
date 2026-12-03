@@ -717,12 +717,12 @@ fn page_rows(
 ) -> Option<(&'static str, Value)> {
     let mut change = None;
     if rows.device {
-        ui.label(match rows.labels {
+        let label = ui.label(match rows.labels {
             PageRowLabels::PageSetup => "Printer/plotter",
             PageRowLabels::PlotDialog => "Name",
         });
         ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt(salt.with("device")).selected_text(device_label(page)).width(190.0).show_ui(ui, |ui| {
+            let combo = egui::ComboBox::from_id_salt(salt.with("device")).selected_text(device_label(page)).width(190.0).show_ui(ui, |ui| {
                 if ui.selectable_label(device_label(page) == "None", "None").on_hover_text("PDF on the paper chosen below").clicked()
                     && device_label(page) != "None"
                 {
@@ -740,6 +740,7 @@ fn page_rows(
                     }
                 }
             });
+            combo.response.labelled_by(label.id);
             if rows.device_properties {
                 ui.add_enabled(false, egui::Button::new("Properties…")).on_hover_text("Device properties are not configurable yet.");
             }
@@ -749,28 +750,31 @@ fn page_rows(
     // The device's papers, else the standard sizes.
     if rows.paper {
         let device = choices.devices.iter().find(|dv| dv.name.eq_ignore_ascii_case(&page.device));
-        ui.label("Paper size");
+        let label = ui.label("Paper size");
         ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt(salt.with("paper")).selected_text(page.paper.as_str()).width(190.0).show_ui(ui, |ui| match device {
-                Some(dev) => {
-                    for p in &dev.papers {
-                        if ui.selectable_label(p.name == page.paper, &p.name).clicked() && p.name != page.paper {
-                            change = Some(("paper", json!(p.name)));
+            let combo =
+                egui::ComboBox::from_id_salt(salt.with("paper")).selected_text(page.paper.as_str()).width(190.0).show_ui(ui, |ui| match device {
+                    Some(dev) => {
+                        for p in &dev.papers {
+                            if ui.selectable_label(p.name == page.paper, &p.name).clicked() && p.name != page.paper {
+                                change = Some(("paper", json!(p.name)));
+                            }
                         }
                     }
-                }
-                None => {
-                    for p in cadcraft_render::PAPER_SIZES {
-                        if ui.selectable_label(p.name == page.paper, p.name).clicked() && p.name != page.paper {
-                            change = Some(("paper", json!(p.name)));
+                    None => {
+                        for p in cadcraft_render::PAPER_SIZES {
+                            if ui.selectable_label(p.name == page.paper, p.name).clicked() && p.name != page.paper {
+                                change = Some(("paper", json!(p.name)));
+                            }
                         }
                     }
-                }
-            });
+                });
+            combo.response.labelled_by(label.id);
             if rows.copies {
-                ui.label("Copies");
+                let copies_label = ui.label("Copies");
                 let mut copies = 1_u8;
                 ui.add_enabled(false, egui::DragValue::new(&mut copies).range(1..=1))
+                    .labelled_by(copies_label.id)
                     .on_hover_text("File plotters produce one drawing per output file.");
             }
         });
@@ -812,18 +816,22 @@ fn page_rows(
         ui.end_row();
     }
     if !rows.areas.is_empty() {
-        ui.label(match rows.labels {
+        let label = ui.label(match rows.labels {
             PageRowLabels::PageSetup => "Plot area",
             PageRowLabels::PlotDialog => "What to plot",
         });
         ui.add_enabled_ui(rows.areas.len() > 1, |ui| {
-            egui::ComboBox::from_id_salt(salt.with("area")).selected_text(area_label(&page.plot_area)).show_ui(ui, |ui| {
-                for a in rows.areas {
-                    if ui.selectable_label(page.plot_area == *a, area_label(a)).clicked() && page.plot_area != *a {
-                        change = Some(("plotArea", json!(a)));
+            egui::ComboBox::from_id_salt(salt.with("area"))
+                .selected_text(area_label(&page.plot_area))
+                .show_ui(ui, |ui| {
+                    for a in rows.areas {
+                        if ui.selectable_label(page.plot_area == *a, area_label(a)).clicked() && page.plot_area != *a {
+                            change = Some(("plotArea", json!(a)));
+                        }
                     }
-                }
-            });
+                })
+                .response
+                .labelled_by(label.id);
         });
         ui.end_row();
     }
@@ -900,12 +908,12 @@ fn page_rows(
         ui.end_row();
     }
     if rows.plot_style_table {
-        ui.label(match rows.labels {
+        let label = ui.label(match rows.labels {
             PageRowLabels::PageSetup => "Plot style table",
             PageRowLabels::PlotDialog => "Table",
         });
         ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt(salt.with("styles")).selected_text(style_label(page)).width(190.0).show_ui(ui, |ui| {
+            let combo = egui::ComboBox::from_id_salt(salt.with("styles")).selected_text(style_label(page)).width(190.0).show_ui(ui, |ui| {
                 if ui.selectable_label(style_label(page) == "None", "None").clicked() && style_label(page) != "None" {
                     change = Some(("plotStyleTable", json!("None")));
                 }
@@ -916,6 +924,7 @@ fn page_rows(
                     }
                 }
             });
+            combo.response.labelled_by(label.id);
             if rows.plot_style_edit {
                 ui.add_enabled(false, egui::Button::new("Edit…")).on_hover_text("Plot style editing is not available yet.");
             }
@@ -1275,16 +1284,20 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                         left.set_width(left_width);
                         plot_section(left, "Page setup", |ui| {
                             egui::Grid::new("plot_layout_grid").num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
-                                ui.label("Layout");
+                                let label = ui.label("Layout");
                                 ui.horizontal(|ui| {
-                                    egui::ComboBox::from_id_salt("plot_layout").selected_text(st.target.as_str()).width(190.0).show_ui(ui, |ui| {
-                                        for n in &targets {
-                                            if ui.selectable_label(*n == st.target, n).clicked() && *n != st.target {
-                                                st.page = plot_page(d, n);
-                                                st.target = n.clone();
+                                    let combo = egui::ComboBox::from_id_salt("plot_layout").selected_text(st.target.as_str()).width(190.0).show_ui(
+                                        ui,
+                                        |ui| {
+                                            for n in &targets {
+                                                if ui.selectable_label(*n == st.target, n).clicked() && *n != st.target {
+                                                    st.page = plot_page(d, n);
+                                                    st.target = n.clone();
+                                                }
                                             }
-                                        }
-                                    });
+                                        },
+                                    );
+                                    combo.response.labelled_by(label.id);
                                     ui.add_enabled(false, egui::Button::new("Add…")).on_hover_text("Named page setups are not available yet.");
                                 });
                                 ui.end_row();
@@ -1488,19 +1501,27 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                         plot_section(right, "Shaded viewport options", |ui| {
                             ui.label(RichText::new("Not available for the current 2D plot path.").color(t.text_dim));
                             egui::Grid::new("plot_shade_grid").num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
-                                ui.label("Shade plot");
+                                let label = ui.label("Shade plot");
                                 ui.add_enabled_ui(false, |ui| {
-                                    egui::ComboBox::from_id_salt("plot_shade").selected_text("As displayed").show_ui(ui, |_| {});
+                                    egui::ComboBox::from_id_salt("plot_shade")
+                                        .selected_text("As displayed")
+                                        .show_ui(ui, |_| {})
+                                        .response
+                                        .labelled_by(label.id);
                                 });
                                 ui.end_row();
-                                ui.label("Quality");
+                                let label = ui.label("Quality");
                                 ui.add_enabled_ui(false, |ui| {
-                                    egui::ComboBox::from_id_salt("plot_quality").selected_text("Normal").show_ui(ui, |_| {});
+                                    egui::ComboBox::from_id_salt("plot_quality")
+                                        .selected_text("Normal")
+                                        .show_ui(ui, |_| {})
+                                        .response
+                                        .labelled_by(label.id);
                                 });
                                 ui.end_row();
-                                ui.label("DPI");
+                                let label = ui.label("DPI");
                                 let mut dpi = 100_u32;
-                                ui.add_enabled(false, egui::DragValue::new(&mut dpi));
+                                ui.add_enabled(false, egui::DragValue::new(&mut dpi)).labelled_by(label.id);
                                 ui.end_row();
                             });
                         });
