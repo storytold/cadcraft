@@ -92,8 +92,8 @@ configuration works across the suite) keep the agent to the folders you give it:
 - The server itself still reads the system's fonts, from the system font folders and
   `CADCRAFT_SHXPATH`. Their paths come from the server's setup, never from the agent, but a font file
   named by a drawing can decide which of them is read.
-- The roots must be existing folders; a missing one stops the server with an error. Each flag is
-  given once (`--flag <dir>` or `--flag=<dir>`).
+- The roots must be existing folders; a missing one stops the server with an error. Each flag
+  takes one folder (`--flag <dir>` or `--flag=<dir>`) and may be given again for another.
 
 The flags confine the headless server. `--connect` with them is an error, since the server would
 otherwise talk to an app that isn't confined; the app's control channel does not take them yet
