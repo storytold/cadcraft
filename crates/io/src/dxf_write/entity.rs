@@ -241,8 +241,9 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
             let carried = |z: &[f64], n: usize| z.len() == n && z.iter().any(|z| *z != 0.0);
             let (fit_3d, control_3d) = (carried(&s.fit_z, s.fit.len()), carried(&s.control_z, s.control.len()));
             // 3D fit points that came without control points have only a control polygon rebuilt
-            // in XY here: writing it would put a flat curve beside them, so they go alone.
-            let fit_only = fit_3d && !control_3d && s.weights.is_empty() && s.fit_opts.knots == Default::default();
+            // in XY here, with no Z list: writing it would put a flat curve beside them, so they go
+            // alone. A polygon from the file has a Z per point (zeros included) and is written.
+            let fit_only = fit_3d && s.control_z.len() != s.control.len() && s.weights.is_empty() && s.fit_opts.knots == Default::default();
             let (knots, control): (&[f64], &[Vec2]) = if fit_only { (&[], &[]) } else { (&s.knots, &s.control) };
             // Planar (flag 8) only when there is no Z to keep.
             let planar = if fit_3d || control_3d { 0 } else { 8 };

@@ -98,14 +98,14 @@ fn elevate_bezier(p: &[H]) -> Vec<H> {
 /// (with its repeats, a kink) stays first and the rest turn round, as AutoCAD 2024's REVERSE
 /// leaves them; a repeated closing point stays last.
 fn reversed_loop(fit: &[Vec2]) -> Vec<Vec2> {
-    reversed_loop_by(fit, |p| *p)
+    reversed_loop_by(fit, |a, b| a.near(*b, 1e-12))
 }
 
-/// [`reversed_loop`] over items that carry a fit point (`at`), so what travels with each point
-/// turns with it.
-fn reversed_loop_by<T: Copy>(fit: &[T], at: impl Fn(&T) -> Vec2) -> Vec<T> {
-    let Some(seam) = fit.first().map(&at) else { return Vec::new() };
-    let at_seam = |q: &&T| at(q).near(seam, 1e-12);
+/// [`reversed_loop`] over any items, so what travels with each fit point turns with it. `same`
+/// tells whether two items are the same point.
+fn reversed_loop_by<T: Copy>(fit: &[T], same: impl Fn(&T, &T) -> bool) -> Vec<T> {
+    let Some(seam) = fit.first().copied() else { return Vec::new() };
+    let at_seam = |q: &&T| same(q, &seam);
     let lead = fit.iter().take_while(at_seam).count();
     let trail = fit.iter().skip(lead).rev().take_while(at_seam).count();
     let middle = fit.get(lead..fit.len() - trail).unwrap_or(&[]);
@@ -370,21 +370,27 @@ impl Spline {
     /// tangents swap ends and turn round). A closed spline still starts at its first fit point.
     pub fn reversed(&self) -> Spline {
         let (lo, hi) = (self.knots.first().copied().unwrap_or(0.0), self.knots.last().copied().unwrap_or(1.0));
-        // Each fit Z follows its point; a list that is not one per point is dropped.
-        let fit_z = if self.fit_z.len() != self.fit.len() {
-            Vec::new()
+        // Each fit Z turns with its point (a list that is not one per point is dropped). Closed 3D
+        // fit data has its seam where X, Y and Z all repeat.
+        let (fit, fit_z): (Vec<Vec2>, Vec<f64>) = if self.fit_z.len() == self.fit.len() && !self.fit_z.is_empty() {
+            let mut points: Vec<(Vec2, f64)> = self.fit.iter().copied().zip(self.fit_z.iter().copied()).collect();
+            if self.closed {
+                points = reversed_loop_by(&points, |a, b| a.0.near(b.0, 1e-12) && (a.1 - b.1).abs() <= 1e-12);
+            } else {
+                points.reverse();
+            }
+            points.into_iter().unzip()
         } else if self.closed {
-            let points: Vec<(Vec2, f64)> = self.fit.iter().copied().zip(self.fit_z.iter().copied()).collect();
-            reversed_loop_by(&points, |p| p.0).into_iter().map(|p| p.1).collect()
+            (reversed_loop(&self.fit), Vec::new())
         } else {
-            self.fit_z.iter().rev().copied().collect()
+            (self.fit.iter().rev().copied().collect(), Vec::new())
         };
         Spline {
             degree: self.degree,
             knots: self.knots.iter().rev().map(|k| lo + hi - k).collect(),
             control: self.control.iter().rev().copied().collect(),
             weights: self.weights.iter().rev().copied().collect(),
-            fit: if self.closed { reversed_loop(&self.fit) } else { self.fit.iter().rev().copied().collect() },
+            fit,
             fit_z,
             control_z: self.control_z.iter().rev().copied().collect(),
             closed: self.closed,
@@ -902,6 +908,10 @@ mod tests {
         s.closed = true;
         // A closed spline still starts at its first fit point.
         assert_eq!(s.reversed().fit_z, [1.0, 3.0, 2.0]);
+        // Two first points that differ only in Z are not a repeated seam.
+        let fit = vec![Vec2::ZERO, Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0)];
+        let s = Spline { fit, fit_z: vec![1.0, 2.0, 3.0, 4.0], closed: true, ..Spline::default() };
+        assert_eq!(s.reversed().fit_z, [1.0, 4.0, 3.0, 2.0]);
     }
 
     #[test]

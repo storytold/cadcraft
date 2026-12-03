@@ -5572,6 +5572,60 @@ fn closed_spline_3d_fit_points_keep_their_z() {
     }
 }
 
+/// A fit-points-only SPLINE written by ezdxf, with large coordinates and rising Z, keeps every
+/// point through a save and gets no flat control points.
+#[test]
+fn spline_3d_fit_points_at_survey_coordinates_keep_their_z() {
+    let src = "0\nSECTION\n2\nENTITIES\n0\nSPLINE\n5\n40\n8\n0\n100\nAcDbSpline\n70\n0\n71\n3\n72\n0\n73\n0\n74\n3\n\
+11\n550000\n21\n9580000\n31\n100\n11\n550020\n21\n9580030\n31\n105.5\n11\n550040\n21\n9580010\n31\n112.25\n\
+0\nENDSEC\n0\nEOF\n";
+    let out = write_dxf(&read_dxf(src.as_bytes()).unwrap());
+    let pairs = dxf_pairs(&out);
+    let s = dxf_records(&pairs, "SPLINE")[0];
+    let values = |code: &str| -> Vec<f64> { s.iter().filter(|p| p.0 == code).map(|p| p.1.parse().unwrap()).collect() };
+    assert_eq!(values("11"), vec![550000.0, 550020.0, 550040.0]);
+    assert_eq!(values("21"), vec![9580000.0, 9580030.0, 9580010.0]);
+    assert_eq!(values("31"), vec![100.0, 105.5, 112.25]);
+    assert_eq!(values("73"), vec![0.0]);
+    assert_eq!(values("70")[0] as i64 & 8, 0);
+}
+
+/// A control polygon read from the file is written back beside 3D fit points, even with all its Z
+/// zero.
+#[test]
+fn spline_imported_control_polygon_survives_beside_3d_fit_points() {
+    let src = "0\nSECTION\n2\nENTITIES\n0\nSPLINE\n5\n40\n8\n0\n100\nAcDbSpline\n70\n0\n71\n3\n72\n8\n73\n4\n74\n2\n\
+40\n0\n40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n40\n1\n40\n1\n10\n0\n20\n0\n30\n0\n10\n0\n20\n10\n30\n0\n\
+10\n10\n20\n10\n30\n0\n10\n10\n20\n0\n30\n0\n11\n0\n21\n0\n31\n2\n11\n10\n21\n0\n31\n5\n0\nENDSEC\n0\nEOF\n";
+    let once = write_dxf(&read_dxf(src.as_bytes()).unwrap());
+    let twice = write_dxf(&read_dxf(once.as_bytes()).unwrap());
+    for out in [once, twice] {
+        let pairs = dxf_pairs(&out);
+        let s = dxf_records(&pairs, "SPLINE")[0];
+        let values = |code: &str| -> Vec<f64> { s.iter().filter(|p| p.0 == code).map(|p| p.1.parse().unwrap()).collect() };
+        assert_eq!(values("73"), vec![4.0]);
+        assert_eq!(values("10"), vec![0.0, 0.0, 10.0, 10.0]);
+        assert_eq!(values("20"), vec![0.0, 10.0, 10.0, 0.0]);
+        assert_eq!(values("31"), vec![2.0, 5.0]);
+    }
+}
+
+/// A closed fit list that ends above its first point (same X and Y) is not a repeated closing
+/// point: its Z stays.
+#[test]
+fn closed_spline_ending_above_its_start_keeps_the_last_z() {
+    let src = "0\nSECTION\n2\nENTITIES\n0\nSPLINE\n5\n40\n8\n0\n100\nAcDbSpline\n70\n1\n71\n3\n72\n0\n73\n0\n74\n4\n\
+11\n0\n21\n0\n31\n1\n11\n10\n21\n0\n31\n2\n11\n10\n21\n10\n31\n3\n11\n0\n21\n0\n31\n9\n0\nENDSEC\n0\nEOF\n";
+    let once = write_dxf(&read_dxf(src.as_bytes()).unwrap());
+    let twice = write_dxf(&read_dxf(once.as_bytes()).unwrap());
+    for out in [once, twice] {
+        let pairs = dxf_pairs(&out);
+        let zs: Vec<f64> = dxf_records(&pairs, "SPLINE")[0].iter().filter(|p| p.0 == "31").map(|p| p.1.parse().unwrap()).collect();
+        // The writer closes the list on its first point.
+        assert_eq!(zs, vec![1.0, 2.0, 3.0, 9.0, 1.0]);
+    }
+}
+
 /// A planar spline still writes the planar flag and its knots and control points when they do not
 /// follow from fit points.
 #[test]

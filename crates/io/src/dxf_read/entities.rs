@@ -250,8 +250,9 @@ fn spline(t: &T) -> Spline {
     let z_of = |code: i32, n: usize| Some(t.all_f(code)).filter(|z| z.len() == n && z.iter().any(|v| *v != 0.0)).unwrap_or_default();
     let mut fit_z = z_of(31, fit.len());
     let control_z = z_of(30, control.len());
-    // AutoCAD ends a closed spline's fit points with the first again; here it is implied.
-    if closed && fit.len() > 3 && fit.first().zip(fit.last()).is_some_and(|(a, b)| a.near(*b, 1e-12)) {
+    // AutoCAD ends a closed spline's fit points with the first again, Z included; here it is implied.
+    let same_z = fit_z.first().zip(fit_z.last()).is_none_or(|(a, b)| (a - b).abs() <= 1e-12);
+    if closed && same_z && fit.len() > 3 && fit.first().zip(fit.last()).is_some_and(|(a, b)| a.near(*b, 1e-12)) {
         fit.pop();
         fit_z.pop();
     }
@@ -279,14 +280,30 @@ fn spline(t: &T) -> Spline {
         sp.fit_opts.start_tangent = None;
         sp.fit_opts.end_tangent = None;
     }
-    if sp.fit.len() == fit_z.len() {
+    // 3D fit points stay as read, each with its Z: a rebuild works in XY, where it may drop or turn
+    // the points of a closed list.
+    if !fit_z.is_empty() {
+        sp.fit = fit;
         sp.fit_z = fit_z;
     }
     // A control polygon rebuilt from the fit points is not the one the file's Z belongs to.
     if sp.control == control {
-        sp.control_z = control_z;
+        sp.control_z = control_z_of(control_z, control.len(), !sp.fit_z.is_empty());
     }
     sp
+}
+
+/// The Z list of a control polygon of `n` points taken from the file. Beside 3D fit points it is
+/// kept even when it holds nothing but zeros: only a polygon rebuilt from the fit points has none,
+/// and the writer leaves that one out.
+fn control_z_of(control_z: Vec<f64>, n: usize, fit_3d: bool) -> Vec<f64> {
+    if control_z.len() == n {
+        control_z
+    } else if fit_3d {
+        vec![0.0; n]
+    } else {
+        Vec::new()
+    }
 }
 
 /// A closed spline that keeps a tangent where it closes: AutoCAD's closed fit spline, with three
