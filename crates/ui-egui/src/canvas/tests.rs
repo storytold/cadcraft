@@ -384,6 +384,36 @@ fn clicking_a_hot_grip_leaves_out_objects_the_viewport_does_not_draw() {
     assert_eq!(app.canvas.hot_grips, vec![(shown, 0)], "the grip of the line the viewport no longer draws must leave the hot set");
 }
 
+#[test]
+fn locking_an_image_leaves_a_hot_line_grip_usable() {
+    use cadcraft_doc::{Common, EntityKind, Image, Line, Space};
+    use cadcraft_geom::Vec3;
+    use serde_json::json;
+
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    let d = app.session.doc_mut().unwrap();
+    // Keep the grip points distinct. Coincident grips are a separate connected edit.
+    let image_at = Vec3::new(20.0, 5.0, 0.0);
+    let image = d.add(&Space::Model, Common::default(), EntityKind::Image(Image { insert: image_at, ..Default::default() })).unwrap();
+    let line = d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(10.0, 0.0, 0.0) })).unwrap();
+    app.session.set_selection(vec![image, line]);
+    click_grip(&mut app, (image, 0), true);
+    click_grip(&mut app, (line, 0), true);
+    assert_eq!(app.canvas.hot_grips.len(), 2);
+    app.run("imagepositionlock", json!({ "handle": image.hex(), "locked": true })).unwrap();
+
+    click_grip(&mut app, (line, 0), false);
+    assert_eq!(app.canvas.hot_grips, vec![(line, 0)]);
+    app.session.input(Input::Point(Vec2::new(2.0, 3.0))).unwrap();
+    let saved = app.session.doc().unwrap().entity(line).unwrap();
+    let EntityKind::Line(saved) = &saved.kind else { panic!("the stretched line") };
+    assert_eq!(saved.a, Vec3::new(2.0, 3.0, 0.0));
+    let saved = app.session.doc().unwrap().entity(image).unwrap();
+    let EntityKind::Image(picture) = &saved.kind else { panic!("the locked image") };
+    assert_eq!(picture.insert, image_at);
+    assert!(saved.common.image_position_locked());
+}
+
 /// The cursor finds no grip of a selected object the viewport does not draw; it finds the grips
 /// of the other selected object there, and both through a viewport that draws both.
 #[test]
@@ -618,7 +648,7 @@ fn a_resting_pointer_drops_an_image_edge_after_the_drawing_changes() {
     assert!(app.session.image_control_at_with(w, 0.5).is_none(), "no edge is at the resting point after the move");
     frame(&mut app, &ctx, at, w);
     assert_eq!(app.canvas.image_target.as_ref().map(|t| t.leaf), None, "the obsolete edge target survives a changed drawing");
-    app.canvas.menu_image_target = app.session.image_control_at_with(w, 0.5);
+    capture_menu_image_target(&mut app, true, Some(w), 10.0);
     let entries = crate::context_menu::object_entries(&app);
     assert!(
         !entries.iter().any(|e| matches!(e, crate::menus::Entry::Item { label, .. } if label == "Unlock Position")),
@@ -741,7 +771,7 @@ fn a_right_click_uses_only_the_fresh_image_target() {
     app.run("dview", serde_json::json!({"twist": 90})).unwrap();
     app.canvas.xf.as_mut().unwrap().twist = app.session.state().unwrap().view().twist;
     assert!(!menu_offers_lock(&mut app, at), "the menu used the stale cached edge");
-    assert!(app.canvas.menu_image_target.is_none(), "the menu kept a stale edge");
+    assert!(app.canvas.menu_image_target.as_ref().is_some_and(|(_, edge)| edge.is_none()), "the menu kept a stale edge");
     assert!(app.canvas.image_target.is_none(), "the stale cached edge is still the live target");
 }
 

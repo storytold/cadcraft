@@ -544,18 +544,24 @@ fn gather_in(
     let mut near_prims: Vec<Prim> = Vec::new();
     let mut count = 0usize;
     let mut budget = MAX_BLOCK_LEAVES;
-    // Snap keeps the drawing's own annotation scale: an object snaps where its stored geometry is,
-    // not at a viewport's scale.
-    let view = crate::PickView::from(frozen);
-    let facts = crate::image_lock::facts(d);
     let query = probe.expand(aperture);
-    let q = crate::select::CandidateQuery { d, space, ix, query: &query, infinite: true, rev: false, view };
-    for (e, known) in crate::select::candidates_with_facts(q, &facts)? {
+    // Snap uses the index's stored geometry at the drawing's annotation scale. The displayed
+    // text and image edge envelopes belong to selection and must not use up the snap budget.
+    let candidates: crate::select::Cands<'_> = if let Some(ix) = ix
+        && let Some(mut indices) = ix.query(&query, true)
+    {
+        indices.sort_unstable();
+        indices.dedup();
+        Box::new(indices.into_iter().filter_map(|i| ix.entity(i).map(|e| (e.as_ref(), Some(ix.bounds(i))))))
+    } else {
+        Box::new(d.space(space)?.iter().map(|e| (e.as_ref(), None)))
+    };
+    for (e, known) in candidates {
         if !d.is_visible(e) || frozen.iter().any(|l| l.eq_ignore_ascii_case(&e.common.layer)) || Some(e.handle) == skip {
             continue;
         }
         let inf = crate::select::is_infinite(e);
-        if !inf && !crate::select::bounds_of_with_facts(d, e, known, view, &facts).expand(aperture).intersects(&probe) {
+        if !inf && !crate::select::bounds_of(d, e, known).expand(aperture).intersects(&probe) {
             continue;
         }
         // A blank MTEXT frame covering the cursor is for picking: it neither uses up the candidate

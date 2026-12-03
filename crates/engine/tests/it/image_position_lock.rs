@@ -21,11 +21,15 @@ mod temp_dir {
     impl TempDir {
         pub fn new(tag: &str) -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(0);
-            let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!("cadcraft-{tag}-{}-{n}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).expect("create the test's temp folder");
-            Self(dir)
+            loop {
+                let n = NEXT.fetch_add(1, Ordering::Relaxed);
+                let dir = std::env::temp_dir().join(format!("cadcraft-{tag}-{}-{n}", std::process::id()));
+                match std::fs::create_dir(&dir) {
+                    Ok(()) => return Self(dir),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(e) => panic!("create the test's temp folder: {e}"),
+                }
+            }
         }
 
         /// The path of `name` in the folder as text, without creating it.
@@ -5948,7 +5952,24 @@ fn suppressed_ink_in_image(d: &cadcraft_engine::doc::Drawing, e: &Entity) -> Opt
         .flat_map(|p| all.points(p))
         .copied()
         .filter(|q| q.is_finite() && cadcraft_geom::point_in_polygon(quad, *q))
-        .filter(|q| hit.prims.iter().flat_map(|p| hit.points(p)).all(|h| h.dist(*q) > 0.02))
+        .filter(|q| {
+            let clear = |a: Vec2, b: Vec2| cadcraft_geom::Line::new(a, b).dist(*q) > 0.02;
+            hit.prims.iter().all(|p| {
+                let points = hit.points(p);
+                let clear_path = |pts: &[Vec2], closed: bool| {
+                    pts.iter().all(|h| h.dist(*q) > 0.02)
+                        && pts.windows(2).all(|w| clear(w[0], w[1]))
+                        && (!closed || pts.first().zip(pts.last()).is_none_or(|(a, b)| clear(*a, *b)))
+                };
+                match p.kind {
+                    cadcraft_render::Kind::Tris | cadcraft_render::Kind::Mask => {
+                        points.as_chunks::<3>().0.iter().all(|tri| !cadcraft_geom::point_in_polygon(tri, *q) && clear_path(tri, true))
+                    }
+                    cadcraft_render::Kind::Image { .. } => clear_path(points, true),
+                    _ => clear_path(points, false),
+                }
+            })
+        })
         .max_by(|a, b| (a.y - a.x).total_cmp(&(b.y - b.x)))
 }
 
@@ -6669,7 +6690,11 @@ fn routes(d: &cadcraft_engine::doc::Drawing, h: Handle, lines: u64) -> [bool; 5]
     let b = window(lines);
     let poly = polygon(lines);
     let crossing = cadcraft_geom::Bounds2::new(Vec2::new(10.0, -1.0), Vec2::new(12.0, 3.0));
-    let fence = [Vec2::new(10.5, -1.0), Vec2::new(10.5, 3.0)];
+    // Cross the last line. A separate fence between the first two lines must miss.
+    let last = 9.0 + lines as f64;
+    let fence = [Vec2::new(last - 0.5, 1.0), Vec2::new(last + 0.5, 1.0)];
+    let gap = [Vec2::new(10.5, -1.0), Vec2::new(10.5, 3.0)];
+    assert!(select::select_fence(d, &Space::Model, &gap).is_empty(), "a fence between lines has no target");
     [
         select::select_window(d, &Space::Model, b, false) == vec![h],
         select::select_polygon(d, &Space::Model, &poly, false) == vec![h],
@@ -6681,13 +6706,13 @@ fn routes(d: &cadcraft_engine::doc::Drawing, h: Handle, lines: u64) -> [bool; 5]
 
 #[test]
 fn a_plain_block_keeps_every_selection_route_at_every_size() {
+    let (short, h, _) = block(16, None, false);
+    assert_eq!(routes(&short, h, 16), [true; 5], "a fence crossing the last line picks the block");
     for lines in [4100u64, 6000, 20_000] {
         let (d, h, _) = block(lines, None, false);
-        // The ordinary fence test reads the renderer's list, which stops at its own cap before the
-        // fence line; the four area routes and the point still reach the block.
-        assert_eq!(routes(&d, h, lines), [true, true, true, true, false], "{lines} plain lines, no picture");
+        assert_eq!(routes(&d, h, lines), [true; 5], "{lines} plain lines, no picture");
         let (d, h, _) = block(lines, None, true);
-        assert_eq!(routes(&d, h, lines), [true, true, true, true, false], "{lines} plain lines, nested two levels, no picture");
+        assert_eq!(routes(&d, h, lines), [true; 5], "{lines} plain lines, nested two levels, no picture");
     }
 }
 
@@ -6696,9 +6721,8 @@ fn an_unlocked_picture_block_keeps_every_selection_route_at_every_size() {
     for lines in [4100u64, 6000, 20_000] {
         for nest in [false, true] {
             let (d, h, leaf) = block(lines, Some(false), nest);
-            // No locked picture is in reach, so the routes are the ordinary ones: the fence stops at
-            // the renderer's own list cap as it does for a plain block.
-            assert_eq!(routes(&d, h, lines), [true, true, true, true, false], "{lines} lines, unlocked picture, nested={nest}");
+            // No locked picture is in reach, so the routes are the ordinary ones.
+            assert_eq!(routes(&d, h, lines), [true; 5], "{lines} lines, unlocked picture, nested={nest}");
             // Its edge is still a control, and its interior is not a target.
             assert_eq!(select::pick(&d, &Space::Model, Vec2::new(2.0, 0.0), 0.01), Some(h), "the unlocked picture's edge");
             assert_eq!(select::pick(&d, &Space::Model, Vec2::new(2.0, 2.0), 0.01), None, "an interior click is no target");
@@ -6945,9 +6969,13 @@ fn a_truncated_display_list_proves_no_window() {
     assert!(select::select_window(&d, &Space::Model, window, false).is_empty(), "a cut-off display list must not prove a whole window");
     // Without a locked picture the ordinary stored-box answer applies: the window holds
     // the whole stored box (the line at x = 1000 is part of it), so the reference is selected.
-    let (d, h) = truncated_block(false);
+    let (mut d, h) = truncated_block(false);
     let wide = cadcraft_geom::Bounds2::new(Vec2::new(-1.0, -1.0), Vec2::new(1005.0, 15.0));
     assert_eq!(select::select_window(&d, &Space::Model, wide, false), vec![h], "the stored-box answer selects it");
+    let fence = [Vec2::new(999.5, 5.0), Vec2::new(1000.5, 5.0)];
+    assert!(select::select_fence(&d, &Space::Model, &fence).is_empty(), "the fence cannot cross the line cut off by the expansion limit");
+    Arc::make_mut(d.blocks.get_mut("TTRUNC").unwrap()).entities.remove(Handle(0x9_0001));
+    assert_eq!(select::select_fence(&d, &Space::Model, &fence), vec![h], "without the array the same fence crosses the line");
 }
 
 #[test]
@@ -8360,9 +8388,8 @@ fn picture_space(d: &Drawing, paper: bool) -> Space {
     if paper { Space::Paper(d.layouts[0].name.clone()) } else { Space::Model }
 }
 
-/// Whether the view draws the picture at all: the display list has one image whose clips bound
-/// the area the fixture names.
-fn picture_draws(d: &Drawing, space: &Space, bound: cadcraft_geom::Bounds2) -> bool {
+/// Check the renderer's placed raster and clip masks at two points of the same image.
+fn picture_draws(d: &Drawing, space: &Space, inside: Vec2, outside: Vec2) -> bool {
     let list = cadcraft_render::build(d, space, &Default::default());
     let images: Vec<_> = list
         .prims
@@ -8374,8 +8401,13 @@ fn picture_draws(d: &Drawing, space: &Space, bound: cadcraft_geom::Bounds2) -> b
         .collect();
     !images.is_empty()
         && images.iter().all(|img| {
-            let corners = cadcraft_geom::Bounds2::from_points(img.corners());
-            corners.max.x > bound.min.x && corners.min.x < bound.max.x && corners.max.y > bound.min.y && corners.min.y < bound.max.y
+            let on_grid = |p| {
+                img.pixel_of(p).is_some_and(|q| q.x > 0.0 && q.x < f64::from(img.raster.width()) && q.y > 0.0 && q.y < f64::from(img.raster.height()))
+            };
+            on_grid(inside)
+                && on_grid(outside)
+                && img.clips.iter().all(|mask| cadcraft_geom::point_in_polygon(mask, inside))
+                && img.clips.iter().any(|mask| !cadcraft_geom::point_in_polygon(mask, outside))
         })
 }
 
@@ -8395,9 +8427,7 @@ fn narrow_xclip_case(at: Vec3, paper: bool, large: bool, width: f64, aperture: f
     let mut locked = unlocked.clone();
     Arc::make_mut(locked.blocks.get_mut("PICTURE_IN").unwrap()).entities.modify(Handle(0x700), |e| e.common.set_image_position_locked(true));
     let p = Vec2::new(at.x + 4.0 + width / 2.0, at.y + 2.0);
-    // The fixture paints the strip: the display list has the picture, with a clip in the strip.
-    let strip = cadcraft_geom::Bounds2::new(Vec2::new(at.x + 3.9, at.y + 0.9), Vec2::new(at.x + 4.1 + width, at.y + 3.1));
-    assert!(picture_draws(&locked, &space, strip), "the fixture draws the narrow picture");
+    assert!(picture_draws(&locked, &space, p, Vec2::new(at.x + 3.0, at.y + 2.0)), "the raster masks keep the narrow strip");
     // The lock knows the painted boundary as a whole set, and it is the strip's boundary.
     let (targets, complete) = lock_target_bounds(&locked, top);
     let Some(targets) = targets else { panic!("the narrow intersection keeps a painted boundary") };
@@ -8462,9 +8492,13 @@ fn a_narrow_xclip_survives_a_dxf_round_trip() {
     read.rasters.insert("gen/locked.png", Arc::new(Raster::new(2, 2, vec![255; 16]).unwrap()));
     let leaf = read.block("PICTURE_IN").unwrap().entities.get(Handle(0x700)).unwrap();
     assert!(leaf.common.image_position_locked(), "the file keeps the lock");
-    let EntityKind::Image(img) = &leaf.kind else { panic!("the saved picture") };
-    assert_eq!(img.clip.len(), 2, "the file keeps the narrow XCLIP");
-    let top = read.model.iter().find(|e| matches!(e.kind, EntityKind::Insert(_))).unwrap().handle;
+    let reference = read.model.iter().find(|e| matches!(e.kind, EntityKind::Insert(_))).unwrap();
+    let EntityKind::Insert(insert) = &reference.kind else { panic!("the saved reference") };
+    let clip = insert.clip.as_ref().expect("the reference keeps its XCLIP");
+    let [a, b] = clip.points.as_slice() else { panic!("the XCLIP stays rectangular") };
+    assert!(clip.enabled, "the reference keeps the clip enabled");
+    assert!(a.near(Vec2::new(4.0, 1.0), 1e-9) && b.near(Vec2::new(4.00001, 3.0), 1e-9), "the file keeps the narrow XCLIP");
+    let top = reference.handle;
     let space = Space::Model;
     let p = Vec2::new(at.x + 4.000005, at.y + 2.0);
     assert_eq!(select::pick(&read, &space, p, 1e-6), None, "the read drawing keeps the painted interior closed");
@@ -8503,8 +8537,7 @@ fn dense_own_clip(paper: bool, large: bool) {
     }
     let mut locked = unlocked.clone();
     Arc::make_mut(locked.blocks.get_mut("PICTURE_IN").unwrap()).entities.modify(Handle(0x700), |e| e.common.set_image_position_locked(true));
-    let circle = cadcraft_geom::Bounds2::new(Vec2::new(2.9, 0.9), Vec2::new(5.1, 3.1));
-    assert!(picture_draws(&locked, &space, circle), "the fixture draws the clipped picture");
+    assert!(picture_draws(&locked, &space, Vec2::new(4.0, 2.0), Vec2::new(1.0, 2.0)), "the raster mask keeps the circle");
     let (targets, complete) = lock_target_bounds(&locked, top);
     let Some(targets) = targets else { panic!("the dense clip keeps a painted boundary") };
     assert!(complete, "the dense clip is followed, not dropped");
@@ -8956,5 +8989,73 @@ fn a_clip_that_misses_its_picture_changes_no_selection_and_keeps_the_unlock_cont
         }
         let control = select::image_edge_target(&locked, &Space::Model, &[], Vec2::new(10.0, -7.0), 0.05, None);
         assert_eq!(control.map(|t| t.top), Some(top), "in_block={in_block}: the clip's outline still unlocks the picture");
+    }
+}
+
+/// F3: the shared exact allowance must not stop a whole-window proof of a few large references
+/// when it can fund them, on a small and an indexed drawing, cold and warm. Each reference's
+/// block holds more entities than the leaf walk visits and a locked picture, so only the
+/// renderer's exact build can prove the enclosure. An ordinary block with no picture after the
+/// dense references keeps ordinary selection: its drawn line and its filled interior are hits.
+#[test]
+fn a_window_selects_large_locked_references_cold_and_warm_and_an_ordinary_block_after_them() {
+    for indexed in [false, true] {
+        let mut d = Drawing::new_metric();
+        d.header.set_i64("IMAGEFRAME", 0);
+        d.header.set_i64("XCLIPFRAME", 0);
+        let mut big = Block::new("EXACT_BIG");
+        let (common, kind) = image((0.0, 0.0), true);
+        big.entities.push(Entity { handle: Handle(0x90_0000), common, kind });
+        let dense = cadcraft_engine::image_lock::MAX_LEAF_VISITS + 64;
+        for i in 0..dense {
+            let x = 1.0 + (i % 400) as f64 * 0.05;
+            let y = (i / 400) as f64 * 0.05;
+            big.entities.push(Entity::new(
+                Handle(0x90_0001 + i as u64),
+                EntityKind::Line(Line { a: Vec3::new(x, y, 0.0), b: Vec3::new(x + 0.02, y + 0.02, 0.0) }),
+            ));
+        }
+        d.blocks.insert("EXACT_BIG".into(), Arc::new(big));
+        let mut references = Vec::new();
+        for i in 0..3 {
+            let h = d
+                .add(
+                    &Space::Model,
+                    Common::default(),
+                    EntityKind::Insert(Insert { block: "EXACT_BIG".into(), insert: Vec3::new(f64::from(i) * 100.0, 0.0, 0.0), ..Default::default() }),
+                )
+                .unwrap();
+            references.push(h);
+        }
+        // A normal block without a picture, after the dense references: a drawn line and a SOLID.
+        let mut normal = Block::new("EXACT_NORMAL");
+        normal.entities.push(Entity::new(Handle(0x91_0000), EntityKind::Line(Line { a: Vec3::new(500.0, 1.0, 0.0), b: Vec3::new(505.0, 1.0, 0.0) })));
+        normal.entities.push(Entity::new(
+            Handle(0x91_0001),
+            EntityKind::Solid(cadcraft_engine::doc::Solid {
+                corners: [Vec3::new(510.0, 0.0, 0.0), Vec3::new(515.0, 0.0, 0.0), Vec3::new(515.0, 5.0, 0.0), Vec3::new(510.0, 5.0, 0.0)],
+            }),
+        ));
+        d.blocks.insert("EXACT_NORMAL".into(), Arc::new(normal));
+        let ordinary =
+            d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "EXACT_NORMAL".into(), ..Default::default() })).unwrap();
+        if indexed {
+            index_the_model(&mut d, cadcraft_engine::spatial::MIN_INDEXED);
+        }
+        assert_eq!(cadcraft_engine::spatial::index(&d, &Space::Model).is_some(), indexed, "indexed {indexed}");
+
+        let all = cadcraft_geom::Bounds2::new(Vec2::new(-10.0, -10.0), Vec2::new(700.0, 20.0));
+        let cold = select::select_window(&d, &Space::Model, all, false);
+        let warm = select::select_window(&d, &Space::Model, all, false);
+        for h in &references {
+            assert!(cold.contains(h), "indexed {indexed}: the cold window proves every drawn part");
+            assert!(warm.contains(h), "indexed {indexed}: the warm window keeps the answer");
+        }
+        assert!(cold.contains(&ordinary) && warm.contains(&ordinary), "indexed {indexed}: the ordinary block is selected");
+        // Its drawn line is a point target, and a crossing box wholly inside its SOLID selects it
+        // through the ordinary fill rule, after the dense references have spent probe work.
+        assert_eq!(select::pick(&d, &Space::Model, Vec2::new(502.0, 1.0), 0.05), Some(ordinary), "indexed {indexed}: the drawn line");
+        let inside = cadcraft_geom::Bounds2::new(Vec2::new(511.5, 1.5), Vec2::new(513.5, 3.5));
+        assert_eq!(select::select_window(&d, &Space::Model, inside, true), vec![ordinary], "indexed {indexed}: the filled interior");
     }
 }

@@ -87,6 +87,11 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
         // The reference's attributes by tag, gathered at the first constant definition that asks
         // and kept for the others and every copy.
         let mut carried = None;
+        let mut refused = false;
+        // A constant definition whose value the exact allowance refused: nothing else of this
+        // reference may draw, as for a refused clip, because the value it could not pay for would
+        // otherwise be copied or drawn for free.
+        let mut refused_attribute = false;
         let cols = ins.cols.clamp(1, MAX_BLOCK_COPIES);
         let rows = ins.rows.clamp(1, MAX_BLOCK_COPIES);
         'copies: for r in 0..rows {
@@ -98,7 +103,20 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
                 let m = Mat3::translate(off).then_before(ins.transform(blk.base.xy()));
                 let sub = Ctx { block: Some(blk), block_pstyle: b.named, block_transparency: own, ..sub_ctx(ctx, e, m) };
                 // XCLIP: the copy is drawn on its own, then cut to the boundary.
-                let clip = ins.clip.as_ref().and_then(|c| xclip_region(c, &sub.xf));
+                let clip = match ins.clip.as_ref() {
+                    None => XClip::None,
+                    Some(c) => xclip_region_within(b, c, &sub.xf),
+                };
+                let clip = match clip {
+                    XClip::None => None,
+                    XClip::Region(region, inverted) => Some((region, inverted)),
+                    // The allowance could not build the region: the copy must not draw unclipped,
+                    // because the clip removes targets the unclipped copy would add.
+                    XClip::Refused => {
+                        refused = true;
+                        break 'copies;
+                    }
+                };
                 let mut part = clip.as_ref().map(|_| b.part());
                 let target = part.as_mut().unwrap_or(&mut *b);
                 let mut stop = false;
@@ -110,10 +128,24 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
                         break;
                     }
                     // Attribute definitions inside blocks are not drawn (the reference's attributes
-                    // are), except a constant one: its value draws with the block's geometry.
+                    // are), except a constant one: its value draws with the block's geometry. The
+                    // exact build charges the tag lookup, the carried map and the value's copies
+                    // before it makes them; the ordinary build keeps its unchanged helper.
                     if let EntityKind::AttDef(a) = &be.kind {
-                        if let Some(text) = constant_attribute(be, a, ins, attmode, &mut carried) {
-                            entity(target, &sub, &text);
+                        if target.work.is_none() {
+                            if let Some(text) = constant_attribute(be, a, ins, attmode, &mut carried) {
+                                entity(target, &sub, &text);
+                            }
+                        } else {
+                            match constant_attribute_within(target, be, a, ins, attmode, &mut carried) {
+                                ConstantAttribute::None => {}
+                                ConstantAttribute::Text(text) => entity(target, &sub, &text),
+                                ConstantAttribute::Refused => refused_attribute = true,
+                            }
+                            if refused_attribute {
+                                stop = true;
+                                break;
+                            }
                         }
                         continue;
                     }
@@ -124,7 +156,13 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
                     b.list.truncated |= part.list.truncated;
                     b.list.undashed = b.list.undashed.saturating_add(part.list.undashed);
                     let limits = b.limits();
-                    if !append_clipped_keep(&mut b.list, &part.list, &if *inverted { Clip::Outside(region) } else { Clip::Poly(region) }, limits) {
+                    if !append_clipped_keep(
+                        &mut b.list,
+                        &part.list,
+                        &if *inverted { Clip::Outside(region) } else { Clip::Poly(region) },
+                        limits,
+                        b.work,
+                    ) {
                         b.spend();
                     }
                     xclip_frame(b, ctx, region, rgb);
@@ -134,16 +172,28 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
                 }
             }
         }
+        // A refused region or constant value marked the build truncated. Nothing else of this
+        // reference may draw: the attributes would be drawn without the clip too.
+        if refused || refused_attribute {
+            return;
+        }
     }
     // Attributes are cut by the reference's clip too.
-    let attr_clip =
-        ctx.d.block(&ins.block).and_then(|blk| ins.clip.as_ref().and_then(|c| xclip_region(c, &ctx.xf.then_before(ins.transform(blk.base.xy())))));
+    let attr_clip = match ctx.d.block(&ins.block).and_then(|blk| {
+        let xf = ctx.xf.then_before(ins.transform(blk.base.xy()));
+        ins.clip.as_ref().map(|c| xclip_region_within(b, c, &xf))
+    }) {
+        Some(XClip::Region(region, inverted)) => Some((region, inverted)),
+        // A refused attribute region draws no attribute at all, as for the copy above.
+        Some(XClip::Refused) => return,
+        _ => None,
+    };
     let mut part = attr_clip.as_ref().map(|_| b.part());
     attributes(part.as_mut().unwrap_or(&mut *b), ctx, e, ins, rgb, own);
     if let (Some(part), Some((region, inverted))) = (part, &attr_clip) {
         b.list.truncated |= part.list.truncated;
         let limits = b.limits();
-        if !append_clipped_keep(&mut b.list, &part.list, &if *inverted { Clip::Outside(region) } else { Clip::Poly(region) }, limits) {
+        if !append_clipped_keep(&mut b.list, &part.list, &if *inverted { Clip::Outside(region) } else { Clip::Poly(region) }, limits, b.work) {
             b.spend();
         }
     }
@@ -235,6 +285,100 @@ fn constant_attribute<'i>(
     Some(Entity { handle: be.handle, common: be.common.clone(), kind })
 }
 
+/// What [`constant_attribute_within`] found for one definition. [`ConstantAttribute::None`] is a
+/// definition that draws nothing here; [`ConstantAttribute::Text`] its charged value. A refusal is
+/// not the same as an absent value: the build must stop, or the value it could not pay for would
+/// be copied and drawn for free.
+enum ConstantAttribute {
+    None,
+    Text(Box<Entity>),
+    Refused,
+}
+
+/// [`constant_attribute`] on an exact-selection build: the tag lookup, the carried map built on
+/// first use and every payload the value copies are charged before they run. A definition that
+/// draws nothing (a variable or hidden one, or a tag the reference carries) is
+/// [`ConstantAttribute::None`]; the ordinary build keeps [`constant_attribute`] and never reaches
+/// this, so it evaluates no estimate.
+fn constant_attribute_within<'i>(
+    b: &mut Builder,
+    be: &Entity,
+    a: &cadcraft_doc::Attrib,
+    ins: &'i cadcraft_doc::Insert,
+    attmode: i64,
+    carried: &mut Option<BTreeMap<TagKey<'i>, &'i cadcraft_doc::Attrib>>,
+) -> ConstantAttribute {
+    if !a.constant || attmode == 0 || (a.invisible && attmode != 2) {
+        return ConstantAttribute::None;
+    }
+    // The map lookup compares the definition's tag with the map's keys; the map itself is built
+    // once for the reference, not once per definition.
+    if !b.spend_work(a.tag.len()) {
+        return ConstantAttribute::Refused;
+    }
+    if carried.is_none() && !charge_carried_tags(ins, |n| b.spend_work(n)) {
+        return ConstantAttribute::Refused;
+    }
+    let map = carried.get_or_insert_with(|| {
+        #[cfg(test)]
+        CONSTANT_TAG_MAPS.with(|n| n.set(n.get().saturating_add(1)));
+        ins.attribs_by_tag()
+    });
+    if map.contains_key(&TagKey(&a.tag)) {
+        return ConstantAttribute::None;
+    }
+    // The value's copies: its text or multiline text and the properties its entity carries.
+    if !charge_constant_value(b, a, &be.common) {
+        return ConstantAttribute::Refused;
+    }
+    #[cfg(test)]
+    CONSTANT_VALUES.with(|n| n.set(n.get().saturating_add(1)));
+    let kind = match a.multiline_text() {
+        Some(m) => EntityKind::MText(m),
+        None => EntityKind::Text(a.text.clone()),
+    };
+    ConstantAttribute::Text(Box::new(Entity { handle: be.handle, common: be.common.clone(), kind }))
+}
+
+/// Pay for the reference's carried-attribute tag map before `Insert::attribs_by_tag` builds it:
+/// one entry per attribute and the tag its key compares by. The same shape as
+/// [`charge_definition_tags`], which pays the block's own definitions.
+fn charge_carried_tags(ins: &cadcraft_doc::Insert, mut charge: impl FnMut(usize) -> bool) -> bool {
+    charge(ins.attribs.len().saturating_mul(32)) && ins.attribs.iter().all(|a| charge(a.tag.len()))
+}
+
+/// Pay for the value and common properties before cloning them. Charge the strings the estimator
+/// reads and each common-property list before walking them.
+fn charge_constant_value(b: &mut Builder, a: &cadcraft_doc::Attrib, c: &cadcraft_doc::Common) -> bool {
+    let (multiline_reads, multiline_copy) = a.multiline.as_ref().map_or((0, 0), |m| {
+        let reads = m.mtext.contents.len().saturating_add(m.read_as.len());
+        let columns = m.mtext.columns.as_ref().map_or(0, |cols| std::mem::size_of_val(cols.heights.as_slice()));
+        // The scan prices its layout, but the value copy takes all the column heights and the
+        // entire MTEXT style name.
+        (reads, columns.saturating_add(m.mtext.style.len()))
+    });
+    let common = std::mem::size_of::<cadcraft_doc::Common>()
+        .saturating_add(c.layer.len())
+        .saturating_add(c.linetype.len())
+        .saturating_add(c.plot_style.len())
+        .saturating_add(std::mem::size_of_val(c.anno_scales.as_slice()))
+        .saturating_add(std::mem::size_of_val(c.xdata.as_slice()));
+    b.spend_work(a.text.value.len().saturating_add(multiline_reads))
+        && b.spend_work(attrib_work(a).saturating_add(multiline_copy))
+        && b.spend_work(common)
+        && c.anno_scales.iter().all(|s| b.spend_work(s.name.len()))
+        && c.xdata.iter().all(|t| b.spend_work(t.value.len()))
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// How many carried-attribute tag maps an exact build started to build (the test witness for
+    /// a refusal that must precede the map).
+    pub(crate) static CONSTANT_TAG_MAPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many constant attribute values an exact build started to copy.
+    pub(crate) static CONSTANT_VALUES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The XCLIP region of `clip` drawn through `xf` (block to drawing coordinates), and whether it
 /// is inverted. `None` when the boundary is not active or its outline is degenerate.
 fn xclip_region(clip: &cadcraft_doc::ClipBoundary, xf: &Mat3) -> Option<(clip::PolyClip, bool)> {
@@ -243,11 +387,45 @@ fn xclip_region(clip: &cadcraft_doc::ClipBoundary, xf: &Mat3) -> Option<(clip::P
     Some((clip::PolyClip::new(&world)?, c.inverted))
 }
 
+/// What an XCLIP build found: no active or usable boundary, a region, or the exact allowance's
+/// refusal to pay for it. A refusal is not the same as an absent clip: the copy must not draw
+/// unclipped, or it would add targets the clip removes.
+enum XClip {
+    None,
+    Region(clip::PolyClip, bool),
+    Refused,
+}
+
+/// [`xclip_region`] charged to the exact-selection allowance before the outline is copied,
+/// mapped or built. `b.list` is marked truncated on a refusal. The ordinary build has no
+/// allowance: its charges pass and it builds the same region as [`xclip_region`].
+fn xclip_region_within(b: &mut Builder, clip: &cadcraft_doc::ClipBoundary, xf: &Mat3) -> XClip {
+    let Some(c) = Some(clip).filter(|c| c.active()) else { return XClip::None };
+    // The boundary copy, then the mapped world outline, then the region's own cleaning, bands and
+    // triangulation. Each is charged before it is made.
+    if !b.spend_work(c.points.len()) {
+        return XClip::Refused;
+    }
+    let points = c.polygon();
+    if !b.spend_work(points.len()) {
+        return XClip::Refused;
+    }
+    let world: Vec<Vec2> = points.into_iter().map(|p| xf.apply(p)).collect();
+    match b.clip_region(&world) {
+        None => XClip::Refused,
+        Some(None) => XClip::None,
+        Some(Some(region)) => XClip::Region(region, c.inverted),
+    }
+}
+
 /// The clipping boundary's frame as XCLIPFRAME says: 0 hidden, 1 shown and plotted, 2 shown but
 /// not plotted (the default).
 fn xclip_frame(b: &mut Builder, ctx: &Ctx, region: &clip::PolyClip, rgb: Ink) {
     let mode = ctx.d.header.i64("XCLIPFRAME", 2);
     if mode == 0 || (b.plotting && mode != 1) {
+        return;
+    }
+    if !b.spend_work(region.polygon().len().saturating_add(1)) {
         return;
     }
     let mut frame = region.polygon().to_vec();
@@ -265,16 +443,38 @@ fn attributes(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert
         // The reference's transparency; each attribute draws with its own.
         let reference = b.transparency;
         // The block's first definition per tag (without case), built once for all the attributes.
+        if b.work.is_some()
+            && !ins.attribs.is_empty()
+            && let Some(blk) = ctx.d.block(&ins.block)
+            && !charge_definition_tags(blk, |n| b.spend_work(n))
+        {
+            return;
+        }
         let defs = attribute_defs(ctx.d, ins);
         for a in &ins.attribs {
+            if !b.spend_work(a.tag.len().saturating_add(1)) {
+                break;
+            }
             // ATTMODE (ATTDISP): 0 shows no attributes, 1 the visible ones, 2 all of them.
             let def = defs.get(&a.tag.to_ascii_lowercase()).copied();
             if !attribute_shown(ctx.d, ctx.block_layer.as_deref(), ctx.frozen, e, a, def, b.plotting) {
                 continue;
             }
             // A multiline attribute is drawn as its multiline text.
+            if b.work.is_some() && a.multiline.is_some() && !b.spend_work(attrib_work(a)) {
+                break;
+            }
             let multiline = a.multiline_text();
-            let sh = if multiline.is_none() { Some(place_text_entity(ctx.d, &a.text, &a.text.value).0) } else { None };
+            let sh = if multiline.is_none() {
+                // The value's placement is charged before its style is looked up or it is shaped,
+                // using the bounded attribute scan's own payload estimate.
+                if !b.text_place(ctx.d, Some(&a.text.style), || attrib_work(a)) {
+                    break;
+                }
+                Some(place_text_entity(ctx.d, &a.text, &a.text.value).0)
+            } else {
+                None
+            };
             // Properties of the attribute's definition (as AutoCAD copies them to the attribute
             // on insertion), except those set on the attribute itself: ByBlock = the reference's,
             // layer 0 from the definition = the reference's layer.
@@ -301,7 +501,7 @@ fn attributes(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert
             b.transparency = t;
             let lw = if b.opts.lineweights { lw } else { 0.0 };
             match (&multiline, &sh) {
-                (Some(m), _) => mtext(b, &attr_ctx, &attr_layer, m, ink, lw),
+                (Some(m), _) => mtext(b, &attr_ctx, &attr_layer, m, ink, lw, false),
                 (None, Some(sh)) => b.shaped(ctx, ink, lw, sh),
                 (None, None) => {}
             }
@@ -329,6 +529,15 @@ fn attribute_defs_of<'a>(d: &'a Drawing, block: &str, attribs: &[cadcraft_doc::A
         }
     }
     defs
+}
+
+/// Pay for the scan and the folded tag copies before building the definition lookup.
+fn charge_definition_tags(blk: &cadcraft_doc::Block, mut charge: impl FnMut(usize) -> bool) -> bool {
+    charge(blk.entities.len().saturating_mul(32))
+        && blk.entities.iter().all(|e| match &e.kind {
+            EntityKind::AttDef(a) => charge(a.tag.len()),
+            _ => true,
+        })
 }
 
 /// The properties attribute `a` draws with: its own and its definition's (as AutoCAD copies
@@ -410,6 +619,10 @@ impl StyleCharges {
 /// caller that must prove a whole reference is inside a window refuses instead.
 struct AttributeWork {
     bytes: usize,
+    /// The scan's own allowance ([`MAX_ATTRIBUTE_WORK`], or the smaller share of a caller's
+    /// view-wide allowance it was handed). Every copy, lookup and placement is checked against
+    /// it **before** the work runs.
+    limit: usize,
     visits: usize,
     complete: bool,
     /// The style tables this scan has already paid for whole ([`StyleCharges`]).
@@ -421,13 +634,26 @@ struct AttributeWork {
 }
 
 impl AttributeWork {
+    #[cfg(test)]
     fn new() -> AttributeWork {
-        AttributeWork { bytes: 0, visits: 0, complete: true, style_tables: StyleCharges::default(), styles: std::collections::HashMap::new() }
+        AttributeWork::with_limit(MAX_ATTRIBUTE_WORK)
+    }
+    /// A scan that may charge at most `limit` bytes, so a caller measuring many containers draws
+    /// them from one view-wide allowance instead of a fresh per-container cap.
+    fn with_limit(limit: usize) -> AttributeWork {
+        AttributeWork {
+            bytes: 0,
+            limit: limit.min(MAX_ATTRIBUTE_WORK),
+            visits: 0,
+            complete: true,
+            style_tables: StyleCharges::default(),
+            styles: std::collections::HashMap::new(),
+        }
     }
     /// Charge `bytes`; false once the call's budget is spent.
     fn charge(&mut self, bytes: usize) -> bool {
         self.bytes = self.bytes.saturating_add(bytes);
-        self.bytes <= MAX_ATTRIBUTE_WORK
+        self.bytes <= self.limit
     }
     /// Charge the drawing-owned text-style search and the copy a placement makes of the found
     /// style, before either runs. The search is charged as each style is read; a name this scan
@@ -887,7 +1113,7 @@ pub struct AttributeBoxScan {
 
 /// [`drawn_attribute_boxes`] with the completeness of its scan.
 pub fn drawn_attribute_boxes_scan(d: &Drawing, e: &Entity, anno: cadcraft_doc::AnnoView, frozen: &[String]) -> AttributeBoxScan {
-    scan_text_boxes(d, e, anno, frozen, false, &super::loops::BlockLoops::new())
+    scan_text_boxes(d, e, anno, frozen, false, &super::loops::BlockLoops::new(), MAX_ATTRIBUTE_WORK)
 }
 
 /// Every displayed text region of `e`, with the completeness of the scan: its attribute values and
@@ -895,7 +1121,7 @@ pub fn drawn_attribute_boxes_scan(d: &Drawing, e: &Entity, anno: cadcraft_doc::A
 /// reference's own bounds are withdrawn: a window polygon that excludes a displayed label cannot
 /// prove the reference inside it, and a label is not an attribute value.
 pub fn drawn_content_boxes_scan(d: &Drawing, e: &Entity, anno: cadcraft_doc::AnnoView, frozen: &[String]) -> AttributeBoxScan {
-    scan_text_boxes(d, e, anno, frozen, true, &super::loops::BlockLoops::new())
+    scan_text_boxes(d, e, anno, frozen, true, &super::loops::BlockLoops::new(), MAX_ATTRIBUTE_WORK)
 }
 
 /// [`drawn_content_boxes_scan`] sharing the block-graph loops `loops` already holds, so a caller
@@ -907,7 +1133,23 @@ pub fn drawn_content_boxes_scan_with(
     frozen: &[String],
     loops: &super::loops::BlockLoops,
 ) -> AttributeBoxScan {
-    scan_text_boxes(d, e, anno, frozen, true, loops)
+    scan_text_boxes(d, e, anno, frozen, true, loops, MAX_ATTRIBUTE_WORK)
+}
+
+/// [`drawn_content_boxes_scan_with`] drawing on at most `work` units of a caller's view-wide
+/// allowance: the annotation copy, every value it places, the style lookups and the clip regions
+/// are charged **before** they run and stop at that share. The result's own `work` reports what it
+/// charged, so the caller pays it once from the same counter. A caller that has no larger limit
+/// keeps using [`drawn_content_boxes_scan_with`] and its per-scan cap.
+pub fn drawn_content_boxes_scan_within(
+    d: &Drawing,
+    e: &Entity,
+    anno: cadcraft_doc::AnnoView,
+    frozen: &[String],
+    loops: &super::loops::BlockLoops,
+    work: usize,
+) -> AttributeBoxScan {
+    scan_text_boxes(d, e, anno, frozen, true, loops, work)
 }
 
 /// The scan both entry points share: attribute values alone, or with the plain text the block
@@ -920,8 +1162,9 @@ fn scan_text_boxes(
     frozen: &[String],
     with_text: bool,
     loops: &super::loops::BlockLoops,
+    limit: usize,
 ) -> AttributeBoxScan {
-    let mut work = AttributeWork::new();
+    let mut work = AttributeWork::with_limit(limit);
     if BlockContent::of(&e.kind).is_none() && saved_graphics(e).is_empty() {
         return AttributeBoxScan { boxes: Vec::new(), complete: true, work: 0 };
     }
@@ -1532,15 +1775,16 @@ fn dimension_text_box(
     work: &mut AttributeWork,
     out: &mut Vec<TextBox>,
 ) -> bool {
-    let (bytes, text_style) = dimension_style_work(geo.d, dm, payload, &mut work.style_tables.dim);
-    if !work.charge(bytes) {
+    let mut paid = work.style_tables.dim;
+    let Some(text_style) = charge_dimension_style(geo.d, dm, payload, &mut paid, |n| work.charge(n)) else {
         return false;
-    }
+    };
+    work.style_tables.dim = paid;
     // The generated label's text style is taken from the scan just charged, not looked up again:
     // a second lookup by name could build the drawing's lazy name index before its bytes are
     // paid. [`AttributeWork::charge_style`] charges the whole text-style table before the layout
     // resolves the name. A style the overrides could name is already covered by
-    // [`dimension_style_work`]'s table pass when there are overrides.
+    // [`charge_dimension_style`]'s table pass when there are overrides.
     if dm.overrides.is_empty() && !work.charge_style(geo.d, text_style) {
         return false;
     }
@@ -1548,81 +1792,92 @@ fn dimension_text_box(
     push_label_box(geo, corners, gates, work, out)
 }
 
-/// What the drawing-owned text style a dimension's generated label draws with holds. The style is
-/// the dimension style's `text_style` (`DIMTXSTY`), after the dimension's own overrides — the one
-/// [`crate::dimension_in`] resolves — and the clone that resolution takes is skipped when there is
-/// nothing to override.
-fn dimension_style_work<'a>(d: &'a Drawing, dm: &cadcraft_doc::Dimension, payload: usize, table_paid: &mut bool) -> (usize, &'a str) {
-    // This estimator borrows only. with_overrides clones the whole dimension style and repeatedly
-    // serializes/coerces it; resolving a style by name here would do that work before charge()
-    // runs, and could build the drawing's lazy name index before its names are charged. The table
-    // is scanned instead. The scan's first lookup pays the whole table (the lazy index build);
-    // later lookups pay only their own names.
-    let whole_table = StyleCharges::whole(table_paid);
-    let mut table_bytes = 0usize;
-    let mut base = None;
-    let mut text_style = "Standard";
+/// Find the first matching dimension style by borrowing the table. The first lookup pays for
+/// every name before a later name-index build. Stop on a refused charge, distinguished from a
+/// completed lookup that found no style.
+pub(crate) fn charged_dim_style<'a>(
+    d: &'a Drawing,
+    name: &str,
+    table_paid: &mut bool,
+    mut charge: impl FnMut(usize) -> bool,
+) -> Option<Option<&'a cadcraft_doc::DimStyle>> {
+    let mut found = None;
     for st in &d.dim_styles {
-        table_bytes = table_bytes.saturating_add(st.name.len().saturating_add(dm.style.len()).saturating_add(1).saturating_mul(2));
-        if base.is_none() && st.name.eq_ignore_ascii_case(&dm.style) {
-            base = Some(st);
-            text_style = st.text_style.as_str();
-            if !whole_table {
+        if !charge(st.name.len().saturating_add(name.len()).saturating_add(1).saturating_mul(2)) {
+            return None;
+        }
+        if found.is_none() && st.name.eq_ignore_ascii_case(name) {
+            found = Some(st);
+            if *table_paid {
                 break;
             }
         }
-        if table_bytes > MAX_ATTRIBUTE_WORK {
-            break;
-        }
     }
-    let own = base.map_or(512, |st| {
-        [
-            &st.name,
-            &st.arrow_block,
-            &st.text_style,
-            &st.post,
-            &st.arrow_block1,
-            &st.arrow_block2,
-            &st.decimal_separator,
-            &st.alt_post,
-            &st.leader_arrow_block,
-            &st.dim_linetype,
-            &st.ext_linetype1,
-            &st.ext_linetype2,
-        ]
-        .iter()
-        .fold(std::mem::size_of::<cadcraft_doc::DimStyle>(), |n, s| n.saturating_add(s.len()))
-    });
+    *table_paid = true;
+    Some(found)
+}
+
+/// The bytes a clone of a drawing-owned dimension style holds.
+pub(crate) fn dim_style_payload(st: &cadcraft_doc::DimStyle) -> usize {
+    [
+        &st.name,
+        &st.arrow_block,
+        &st.text_style,
+        &st.post,
+        &st.arrow_block1,
+        &st.arrow_block2,
+        &st.decimal_separator,
+        &st.alt_post,
+        &st.leader_arrow_block,
+        &st.dim_linetype,
+        &st.ext_linetype1,
+        &st.ext_linetype2,
+    ]
+    .iter()
+    .fold(std::mem::size_of::<cadcraft_doc::DimStyle>(), |n, s| n.saturating_add(s.len()))
+}
+
+/// Pay for dimension styles, override coercion and generated layout. A name is returned only
+/// after the checks complete under the caller's allowance.
+pub(crate) fn charge_dimension_style<'a>(
+    d: &'a Drawing,
+    dm: &cadcraft_doc::Dimension,
+    payload: usize,
+    table_paid: &mut bool,
+    mut charge: impl FnMut(usize) -> bool,
+) -> Option<&'a str> {
+    let base = charged_dim_style(d, &dm.style, table_paid, &mut charge)?;
+    let text_style = base.map_or("Standard", |st| st.text_style.as_str());
+    let own = base.map_or(512, dim_style_payload);
     // Each applied field can copy the evolving style; only the last spelling of each fixed
     // dimension field is applied. Include repeated coercion, generated text and shaping, not just
     // override string lengths. anno_work already bounded the override tree before this estimate.
     let rounds = dm.overrides.len().min(cadcraft_doc::DIMVARS.len().saturating_add(2)).saturating_add(1);
-    let mut bytes = table_bytes.saturating_add(own.saturating_add(payload).saturating_mul(rounds.saturating_mul(32)));
-    if bytes > MAX_ATTRIBUTE_WORK {
-        return (bytes, text_style);
+    if !charge(own.saturating_add(payload).saturating_mul(rounds.saturating_mul(32))) {
+        return None;
     }
     if dm.overrides.is_empty() {
         // The generated label's own text style is charged by the caller before its lookup.
-        return (bytes, text_style);
+        return Some(text_style);
     }
     // An override can name a different style, including a number coerced to a name. Cover the
     // drawing's style payloads without performing that coercion or cloning a style here.
-    bytes = bytes.saturating_add(d.text_styles.len().saturating_mul(std::mem::size_of::<cadcraft_doc::TextStyle>()));
-    if bytes > MAX_ATTRIBUTE_WORK {
-        return (bytes, text_style);
+    if !charge(std::mem::size_of_val(d.text_styles.as_slice())) {
+        return None;
     }
     for ts in &d.text_styles {
-        bytes = bytes.saturating_add(ts.name.len()).saturating_add(ts.font.len()).saturating_add(ts.big_font.len());
-        if bytes > MAX_ATTRIBUTE_WORK {
-            break;
+        let bytes = ts.name.len().saturating_add(ts.font.len()).saturating_add(ts.big_font.len());
+        if !charge(bytes) {
+            return None;
         }
     }
-    (bytes, text_style)
+    Some(text_style)
 }
 
 /// The bytes one MTEXT label copies or lays out: its contents, its style, and the column heights
-/// the layout copies, charged before [`text_entity::layout_mtext_entity`] shapes anything.
-fn mtext_work(t: &cadcraft_doc::MText) -> usize {
+/// the layout copies, charged before [`text_entity::layout_mtext_entity`] shapes anything. The
+/// bounded renderer shares this estimate with the attribute-box scan.
+pub(crate) fn mtext_work(t: &cadcraft_doc::MText) -> usize {
     let columns = t.columns.as_ref().map_or(0, |c| c.heights.len().saturating_mul(8).saturating_add(32));
     let shape = shape_work(&t.contents);
     t.contents.len().saturating_add(t.style.len()).saturating_add(columns).saturating_add(shape).saturating_add(96)
@@ -1712,17 +1967,9 @@ fn attribute_defs_charged<'a>(
         return None;
     }
     let Some(blk) = d.block(block) else { return Some(std::collections::HashMap::new()) };
-    if blk.entities.len() > MAX_ATTRIBUTE_BOXES || !work.charge(blk.entities.len().saturating_mul(32)) {
+    if blk.entities.len() > MAX_ATTRIBUTE_BOXES || !charge_definition_tags(blk, |n| work.charge(n)) {
         work.stopped();
         return None;
-    }
-    for be in blk.entities.iter() {
-        if let EntityKind::AttDef(ad) = &be.kind
-            && !work.charge(ad.tag.len())
-        {
-            work.stopped();
-            return None;
-        }
     }
     Some(attribute_defs_of(d, block, attribs))
 }
@@ -2502,12 +2749,23 @@ mod block_graph_work_tests {
             many.dim_styles.push(cadcraft_doc::DimStyle { name: format!("D{i:03}"), ..Default::default() });
         }
         let each = (dm.style.len() + "D000".len() + 1) * 2;
-        let (one_bytes, text_style) = super::dimension_style_work(&one, &dm, 0, &mut false);
-        let (many_bytes, _) = super::dimension_style_work(&many, &dm, 0, &mut false);
+        let mut one_bytes = 0;
+        let text_style = super::charge_dimension_style(&one, &dm, 0, &mut false, |n| {
+            one_bytes += n;
+            true
+        });
+        let mut many_bytes = 0;
+        assert!(
+            super::charge_dimension_style(&many, &dm, 0, &mut false, |n| {
+                many_bytes += n;
+                true
+            })
+            .is_some()
+        );
         assert!(
             many_bytes >= one_bytes + each * (many.dim_styles.len() - one.dim_styles.len()),
             "each extra style name is charged: {many_bytes} vs {one_bytes}"
         );
-        assert_eq!(text_style, "Standard", "the style is taken from the charged scan, not looked up again");
+        assert_eq!(text_style, Some("Standard"), "the style is taken from the charged scan, not looked up again");
     }
 }

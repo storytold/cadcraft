@@ -20,6 +20,10 @@ pub struct WorkItem {
     pub copy: Handle,
     /// The block object it was copied from; `None` for an object added from the drawing.
     pub source: Option<Handle>,
+    /// Whether REFSET added it from the drawing, rather than the edit's own commands creating it.
+    /// An imported object keeps its drawing handle and owning space until REFCLOSE Save moves it
+    /// into the definition; one the edit created has no earlier space to leave.
+    pub imported: bool,
 }
 
 /// An active in-place edit of a block reference. Never written to a file.

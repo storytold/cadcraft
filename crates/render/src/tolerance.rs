@@ -20,6 +20,8 @@ pub(crate) struct GdtDraw {
 /// [`draw`] and the content scan both shape with. The dimension style is the layout's own copy: the
 /// frame names it, but the drawing owns its strings.
 pub(crate) fn layout_for(d: &Drawing, t: &Tolerance) -> GdtDraw {
+    #[cfg(test)]
+    TOLERANCE_LAYOUTS.with(|n| n.set(n.get().saturating_add(1)));
     let style = d.dim_style(&t.style).cloned().unwrap_or_default();
     let text = crate::dim_text(d, &style);
     let layout = t.layout(d, &|s, h| cadcraft_fonts::text_width(&text.font, s, h, text.width_factor));
@@ -57,8 +59,34 @@ fn run_params(dt: &DimText, tx: &GdtText) -> cadcraft_fonts::TextParams {
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// How many frame layouts the renderer started (the test witness for a refusal that must
+    /// precede the layout).
+    pub(crate) static TOLERANCE_LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, t: &Tolerance, lw: f32, tol: f64) {
     let d = ctx.d;
+    // The frame's runs are measured and shaped by the layout, and its dimension style and text
+    // font are copied: charge them before either, including a frame that draws no glyph.
+    if b.entity_layout_payload(e).is_none() {
+        return;
+    }
+    // The layout's drawing-owned styles and its parse/measure of the frame string are charged
+    // before [`layout_for`] copies or runs them, with the same accounting [`ink_boxes`] uses. An
+    // ordinary build has no allowance and evaluates no estimate here.
+    if let Some(work) = b.work {
+        let mut dim_paid = work.dim_styles_paid.get();
+        let mut text_paid = work.text_styles_paid.get();
+        let ok = charge_layout(d, t, &mut dim_paid, &mut text_paid, |n| b.spend_work(n));
+        work.dim_styles_paid.set(dim_paid);
+        work.text_styles_paid.set(text_paid);
+        if !ok {
+            b.list.truncated = true;
+            return;
+        }
+    }
     let GdtDraw { style: st, layout: g, text: dt } = layout_for(d, t);
     let layer_name = if e.common.layer == "0" { ctx.block_layer.as_deref().unwrap_or("0") } else { e.common.layer.as_str() };
     let layer_color = ctx.layer_color(layer_name).unwrap_or(Color::Index(7));
@@ -99,55 +127,25 @@ const FRAME_PER_CHAR: usize = 96;
 /// of primitives, and the box is placed with the frame.
 const SYMBOL_WORK: usize = 512;
 
-/// The bytes one dimension style clone holds: the struct and every string it owns.
-fn dim_style_payload(st: &cadcraft_doc::DimStyle) -> usize {
-    [
-        &st.name,
-        &st.arrow_block,
-        &st.text_style,
-        &st.post,
-        &st.arrow_block1,
-        &st.arrow_block2,
-        &st.decimal_separator,
-        &st.alt_post,
-        &st.leader_arrow_block,
-        &st.dim_linetype,
-        &st.ext_linetype1,
-        &st.ext_linetype2,
-    ]
-    .iter()
-    .fold(std::mem::size_of::<cadcraft_doc::DimStyle>(), |n, s| n.saturating_add(s.len()))
-}
-
-/// What the frame's dimension style costs before the layout takes it: the search that finds it and
-/// the two clones — [`layout_for`] keeps one and [`Tolerance::text_size`] takes its own for the
-/// height and gap. Both hold the strings the drawing owns, not the frame. The scan's first lookup
-/// in the table pays every name, covering the lazy name index the by-name lookup builds at
-/// most once per table change; later lookups pay their own names. An oversized style table is refused rather than walked for free.
-fn dim_style_work(d: &Drawing, name: &str, table_paid: &mut bool) -> usize {
-    let whole_table = super::blocks::StyleCharges::whole(table_paid);
-    let mut bytes = 512usize;
-    let mut matched = false;
-    for st in &d.dim_styles {
-        bytes = bytes.saturating_add(st.name.len().saturating_add(name.len()).saturating_add(1).saturating_mul(2));
-        if !matched && st.name.eq_ignore_ascii_case(name) {
-            bytes = bytes.saturating_add(dim_style_payload(st).saturating_mul(2));
-            matched = true;
-            if !whole_table {
-                break;
-            }
-        }
-        if bytes > super::blocks::MAX_ATTRIBUTE_WORK {
-            break;
-        }
+/// Charge what laying a frame out copies from the drawing and measures from the frame text, before
+/// [`layout_for`] runs: the dimension style and its text style, and the parse/measure of the frame
+/// string. [`ink_boxes`] and [`draw`] share it, so the content scan and the renderer agree. False
+/// when the frame string is oversized or the allowance is spent: nothing is laid out.
+fn charge_layout(d: &Drawing, t: &Tolerance, dim_table_paid: &mut bool, text_table_paid: &mut bool, mut charge: impl FnMut(usize) -> bool) -> bool {
+    // The frame string is parsed run by run; refuse an oversized one before an estimator walks it.
+    if t.text.len() > super::blocks::MAX_ATTRIBUTE_WORK {
+        return false;
     }
-    bytes
-}
-
-/// The text style the frame's dimension style draws with, resolved as [`layout_for`] resolves it:
-/// the drawing's own style name, or the default style when the drawing has no such dimension style.
-fn text_style_name<'a>(d: &'a Drawing, style: &str) -> &'a str {
-    d.dim_style(style).map_or("Standard", |st| st.text_style.as_str())
+    let Some(style) = super::blocks::charged_dim_style(d, &t.style, dim_table_paid, &mut charge) else {
+        return false;
+    };
+    let dim_payload = style.map_or(512, super::blocks::dim_style_payload);
+    let text_style = style.map_or("Standard", |st| st.text_style.as_str());
+    // The style is the drawing's: its clone and its text style's strings are charged before the
+    // layout copies them. Both layout_for and Tolerance::text_size take a copy.
+    charge(dim_payload.saturating_mul(2))
+        && super::text_entity::charge_text_style(d, text_style, text_table_paid, &mut charge)
+        && charge(t.text.len().saturating_mul(FRAME_PER_CHAR).saturating_add(512))
 }
 
 /// The frame's own ink, as [`draw`] lays it out: every region it draws in the text colour — each
@@ -169,15 +167,7 @@ pub(crate) fn ink_boxes(
     mut charge: impl FnMut(usize) -> bool,
 ) -> Option<Vec<[Vec2; 4]>> {
     // The frame string is parsed run by run; refuse an oversized one before an estimator walks it.
-    if t.text.len() > super::blocks::MAX_ATTRIBUTE_WORK {
-        return None;
-    }
-    // The style is the drawing's: its clone and its text style's strings are charged before the
-    // layout copies them, and the parse/measure of the frame string before it runs.
-    if !charge(dim_style_work(d, &t.style, dim_table_paid))
-        || !super::text_entity::charge_text_style(d, text_style_name(d, &t.style), text_table_paid, &mut charge)
-        || !charge(t.text.len().saturating_mul(FRAME_PER_CHAR).saturating_add(512))
-    {
+    if !charge_layout(d, t, dim_table_paid, text_table_paid, &mut charge) {
         return None;
     }
     let g = layout_for(d, t);
@@ -386,6 +376,17 @@ mod tests {
         t.text = "X".repeat(crate::blocks::MAX_ATTRIBUTE_WORK + 1);
         assert_eq!(ink_boxes(&d, &t, &mut false, &mut false, |_| true), None, "the length refusal precedes the parser");
     }
+    fn frame_style_charge(d: &Drawing, name: &str, paid: &mut bool) -> usize {
+        let (_, mut t) = framed("E");
+        t.style = name.into();
+        let mut total = 0;
+        assert!(charge_layout(d, &t, paid, &mut true, |n| {
+            total += n;
+            true
+        }));
+        total
+    }
+
     /// The matching style is the first entry, so a charge that stopped at it would let the layout
     /// reach its by-name lookup. The whole table is charged instead.
     /// One scan pays the dimension-style table whole once. The first frame's lookup pays every
@@ -397,8 +398,8 @@ mod tests {
             d.dim_styles.push(cadcraft_doc::DimStyle { name: format!("D{i:03}"), ..Default::default() });
         }
         let mut paid = false;
-        let first = dim_style_work(&d, "D000", &mut paid);
-        let second = dim_style_work(&d, "D001", &mut paid);
+        let first = frame_style_charge(&d, "D000", &mut paid);
+        let second = frame_style_charge(&d, "D001", &mut paid);
         let table: usize = d.dim_styles.iter().map(|st| (st.name.len() + "D000".len() + 1) * 2).sum();
         assert!(first >= table, "the first frame pays the whole table: {first} < {table}");
         assert!(second < table, "the second frame does not pay it again: {second} >= {table}");
@@ -411,6 +412,6 @@ mod tests {
             d.dim_styles.push(DimStyle { name: format!("D{i:03}"), ..Default::default() });
         }
         let table: usize = d.dim_styles.iter().map(|st| (st.name.len() + "D000".len() + 1) * 2).sum();
-        assert!(dim_style_work(&d, "D000", &mut false) >= table, "the whole table's names are charged");
+        assert!(frame_style_charge(&d, "D000", &mut false) >= table, "the whole table's names are charged");
     }
 }

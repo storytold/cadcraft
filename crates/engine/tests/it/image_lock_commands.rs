@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use cadcraft_engine::Input;
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Block, Common, Drawing, Entity, EntityKind, Handle, Image, Insert, Line, Solid, Space};
+use cadcraft_engine::doc::{Block, Common, Drawing, Entity, EntityKind, Handle, Image, Insert, Line, Raster, Solid, Space};
 use cadcraft_engine::select;
 use cadcraft_geom::{Vec2, Vec3};
 use serde_json::{Value, json};
@@ -392,6 +392,70 @@ fn refset_add_refuses_a_locked_picture() {
         s.doc().unwrap().block("EDITED_BLOCK").unwrap().entities.iter().any(|e| matches!(e.kind, EntityKind::Image(_))),
         "and joined the definition"
     );
+}
+
+/// REFSET adds an unlocked host picture; locking it in the working set must not let REFCLOSE Save
+/// move it into the definition, where it would change owning space and handle under its lock. The
+/// refusal comes before either change and leaves the edit, the drawing, its unsaved state and both
+/// histories exactly as they were; unlocking first lets the same save through.
+#[test]
+fn refclose_save_refuses_an_imported_picture_locked_during_the_edit() {
+    let mut s = Session::new();
+    let line = s.execute("line", &json!({"points": [[20.0, 0.0], [30.0, 0.0]]})).unwrap();
+    let line = Handle::parse_hex(line["handles"][0].as_str().unwrap()).unwrap();
+    let leaf = add_image(&mut s, (0.0, 0.0), false);
+    s.execute("block", &json!({"name": "EDITED_BLOCK", "base": [20.0, 0.0], "handles": [line.hex()]})).unwrap();
+    s.execute("refedit", &json!({"name": "EDITED_BLOCK"})).unwrap();
+    s.execute("refset", &json!({"add": [leaf.hex()]})).unwrap();
+    s.execute("imagepositionlock", &json!({"handle": leaf.hex(), "locked": true})).unwrap();
+    assert!(is_locked(&s, leaf));
+    let locked = s.state().unwrap().doc.clone();
+    let (undo, redo) = stacks(&s);
+    let dirty = s.state().unwrap().is_dirty();
+    let e = s.execute("refclose", &json!({"save": true})).expect_err("refclose").to_string();
+    assert!(e.to_lowercase().contains("locked"), "{e}");
+    assert!(e.contains("not saved"), "the message says the edit is still open: {e}");
+    let st = s.state().unwrap();
+    assert!(Arc::ptr_eq(&locked, &st.doc), "the refused save changed the drawing");
+    assert!(st.doc.refedit.is_some(), "the edit stays active");
+    assert_eq!(st.doc.model.len(), locked.model.len(), "the picture did not leave its space");
+    assert!(st.doc.entity(leaf).is_some(), "the picture is still in model space");
+    assert!(
+        st.doc.block("EDITED_BLOCK").unwrap().entities.iter().all(|x| !matches!(x.kind, EntityKind::Image(_))),
+        "and did not enter the definition"
+    );
+    assert_eq!(st.doc.handseed, locked.handseed, "no definition handle was taken");
+    assert_eq!((st.undo.len(), st.redo.len()), (undo, redo), "both histories are unchanged");
+    assert_eq!(st.is_dirty(), dirty, "the unsaved state is unchanged");
+    // Unlocking makes the same edit saveable, and the picture then moves into the definition.
+    s.execute("imagepositionlock", &json!({"handle": leaf.hex(), "locked": false})).unwrap();
+    s.execute("refclose", &json!({"save": true})).unwrap();
+    assert!(s.doc().unwrap().entity(leaf).is_none(), "the unlocked picture left model space");
+    let moved = s.doc().unwrap().block("EDITED_BLOCK").unwrap().entities.iter().find(|e| matches!(e.kind, EntityKind::Image(_))).unwrap();
+    assert!(!moved.common.image_position_locked(), "and joined the definition unlocked");
+}
+
+/// The other side of the same rule: a picture the edit itself created has no earlier space to
+/// leave, so locking it and saving moves it into the definition.
+#[test]
+fn refclose_save_transfers_a_new_picture_the_edit_created_and_locked() {
+    let mut s = Session::new();
+    let line = s.execute("line", &json!({"points": [[20.0, 0.0], [30.0, 0.0]]})).unwrap();
+    let line = Handle::parse_hex(line["handles"][0].as_str().unwrap()).unwrap();
+    s.execute("block", &json!({"name": "EDITED_BLOCK", "base": [20.0, 0.0], "handles": [line.hex()]})).unwrap();
+    s.execute("refedit", &json!({"name": "EDITED_BLOCK"})).unwrap();
+    s.doc_mut().unwrap().rasters.insert("gen/new.png", Arc::new(Raster::new(2, 2, vec![255; 16]).unwrap()));
+    let r = s.execute("imageattach", &json!({"path": "gen/new.png", "at": [0.0, 0.0], "width": 4.0})).unwrap();
+    let added = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    assert!(
+        s.doc().unwrap().refedit.as_ref().unwrap().items.iter().any(|i| i.copy == added && i.source.is_none()),
+        "the editor's new picture joins the working set"
+    );
+    s.execute("imagepositionlock", &json!({"handle": added.hex(), "locked": true})).unwrap();
+    s.execute("refclose", &json!({"save": true})).unwrap();
+    assert!(s.doc().unwrap().entity(added).is_none(), "the new picture left its creation space");
+    let moved = s.doc().unwrap().block("EDITED_BLOCK").unwrap().entities.iter().find(|e| matches!(e.kind, EntityKind::Image(_))).unwrap();
+    assert!(moved.common.image_position_locked(), "it keeps the lock it was given in the edit");
 }
 
 // ---------------- linked drawings ----------------

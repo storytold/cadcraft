@@ -101,6 +101,15 @@ pub fn is_annotative(e: &Entity) -> bool {
     !e.common.anno_scales.is_empty() && can_be_annotative(&e.kind)
 }
 
+/// The work resolving `e`'s annotation scale for a view costs before the stored list is scanned,
+/// in bytes: one charge per entry. [`Drawing::anno_draw_in`] reads the list even when it answers
+/// [`AnnoDraw::Hidden`], so a caller that draws or picks top-level annotative objects charges this
+/// first and refuses an oversized list rather than scan it on every probe. The result is never 0
+/// for an annotative object.
+pub fn anno_lookup_work(e: &Entity) -> usize {
+    e.common.anno_scales.len().saturating_mul(std::mem::size_of::<AnnoScale>()).max(1)
+}
+
 /// Make `e` annotative (supporting `current` when it supports no scale yet) or not. Kinds that
 /// can't be annotative are left alone.
 pub fn set_annotative(e: &mut Entity, on: bool, current: &AnnoScale) {

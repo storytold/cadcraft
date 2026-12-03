@@ -3,7 +3,7 @@ use super::dim_draw::{MAX_FILL_SOLIDS, MAX_FILL_TEXTS, block_text_box, dim_text_
 use super::display::{Kind, NO_LAYER, VIEWPORT_CONTENT};
 use super::linetype::Layout;
 use super::props::{resolve, transparency};
-use super::text_entity::{mtext, place_text_entity};
+use super::text_entity::{mtext, place_text_entity, text_place_work};
 use super::{
     Builder, Ctx, DimGeometry, Drawing, Entity, EntityKind, Handle, Ink, Mat3, Polyline, Prim, Vec2, dim, fill, hatch, linetype, linetype_text,
     mline, point, table, tolerance, wide,
@@ -82,6 +82,13 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
         match mode {
             cadcraft_doc::AnnoDraw::Hidden => return,
             cadcraft_doc::AnnoDraw::Scaled(f) => {
+                if b.work.is_some() {
+                    let bytes = cadcraft_doc::anno_work(e);
+                    let cost = if bytes > cadcraft_doc::MAX_ANNO_WORK { usize::MAX } else { bytes };
+                    if !b.spend_work(cost) {
+                        return;
+                    }
+                }
                 let mut scaled = cadcraft_doc::anno_scaled(e, f);
                 scaled.common.anno_scales.clear();
                 return entity_parts(b, ctx, &scaled);
@@ -122,6 +129,11 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             // a run whose dashes were laid out.
             if b.opts.text && laid {
                 for sh in linetype_text::texts(ctx.d, pts, lt, ltscale, min, how) {
+                    // A shape embedded in the pattern is placed by the linetype, whose own text
+                    // was shaped before this build: charge a flat placement per shape.
+                    if !b.text_place(ctx.d, None, || 64) {
+                        break;
+                    }
                     b.shaped(ctx, rgb, lw, &sh);
                 }
             }
@@ -151,6 +163,9 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             if !b.opts.text {
                 return;
             }
+            if !b.text_place(ctx.d, Some(&t.style), || text_place_work(&t.style, &t.value)) {
+                return;
+            }
             let upright;
             let t = if e.common.matches_layout_orientation() && t.rotation != 0.0 {
                 upright = cadcraft_doc::Text { rotation: 0.0, ..t.clone() };
@@ -162,6 +177,9 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             b.shaped(ctx, rgb, lw, &sh);
         }
         EntityKind::AttDef(a) => {
+            if !b.text_place(ctx.d, Some(&a.text.style), || text_place_work(&a.text.style, &a.tag)) {
+                return;
+            }
             let (sh, _) = place_text_entity(ctx.d, &a.text, &a.tag);
             b.shaped(ctx, rgb, lw, &sh);
         }
@@ -169,11 +187,8 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             if !b.opts.text {
                 return;
             }
-            if e.common.matches_layout_orientation() && t.rotation != 0.0 {
-                mtext(b, ctx, &e.common.layer, &cadcraft_doc::MText { rotation: 0.0, ..t.clone() }, rgb, lw);
-            } else {
-                mtext(b, ctx, &e.common.layer, t, rgb, lw);
-            }
+            let upright = e.common.matches_layout_orientation() && t.rotation != 0.0;
+            mtext(b, ctx, &e.common.layer, t, rgb, lw, upright);
         }
         EntityKind::Insert(ins) => insert(b, ctx, e, ins, rgb, own),
         EntityKind::Dimension(dm) => draw_dimension(b, ctx, e, dm, lw, (lt.as_ref(), ltscale), own),
@@ -231,7 +246,7 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
         }
         EntityKind::Wipeout(w) => draw_wipeout(b, ctx, w, rgb, lw),
         EntityKind::Image(i) => draw_image(b, ctx, i, rgb, lw, e.common.image_position_locked()),
-        EntityKind::Table(t) => table(b, ctx, t, rgb, lw),
+        EntityKind::Table(t) => table(b, ctx, e, t, rgb, lw),
         EntityKind::Tolerance(t) => tolerance::draw(b, ctx, e, t, lw, tol),
         EntityKind::Leader(l) => {
             let pts: Vec<Vec2> = l.vertices.iter().map(|v| v.xy()).collect();
@@ -311,7 +326,7 @@ fn draw_mleader(b: &mut Builder, ctx: &Ctx, e: &Entity, m: &cadcraft_doc::MLeade
         let dir = if t.insert.x >= land.x { 1.0 } else { -1.0 };
         b.polyline(ctx, rgb, lw, &[land, land + Vec2::new(m.dogleg * dir, 0.0)]);
         if b.opts.text {
-            mtext(b, ctx, &e.common.layer, t, rgb, lw);
+            mtext(b, ctx, &e.common.layer, t, rgb, lw, false);
         }
     }
     if let Some(ins) = &m.block {
@@ -408,6 +423,12 @@ fn draw_dimension(
     own: u8,
 ) {
     let (lt, ltscale) = stroke;
+    // The entity's own payload, its dimension style, the overrides that replace it and the
+    // generated label are charged before the geometry below copies or lays any of them out. The
+    // ordinary render path takes this branch without evaluating a single estimate.
+    if !b.dimension_work(ctx.d, e, dm) {
+        return;
+    }
     // A dimension inside a block whose own block leads back to that block (it is the block, or
     // they lie on a loop of references, dimensions and multileaders) is drawn from its definition
     // points, as one whose block is missing is (see `loops`, #1923).
@@ -425,25 +446,40 @@ fn draw_dimension(
         let style = ctx.d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
         let g = if style.text_fill != 0 { dimension_in(ctx.d, dm) } else { DimGeometry::default() };
         let gap = style.text_gap.abs() * style.effective_scale(ctx.d.header.f64("DIMSCALE", 1.0));
-        let boxes: Vec<Vec<Vec2>> = if g.text_fill.is_empty() {
-            Vec::new()
-        } else {
+        let mut boxes: Vec<Vec<Vec2>> = Vec::new();
+        if !g.text_fill.is_empty() {
+            // Each filtered pass can visit the whole definition before finding its first value.
+            if !b.spend_work(blk.entities.len().saturating_mul(2)) {
+                return;
+            }
             let solids: Vec<&Entity> =
                 blk.entities.iter().map(|be| &**be).filter(|be| matches!(be.kind, EntityKind::Solid(_))).take(MAX_FILL_SOLIDS).collect();
-            // A text's own box (no gap): a SOLID holding all its corners is its background.
-            let covered = |be: &Entity| block_text_box(ctx.d, be, 0.0).is_some_and(|t| solids.iter().any(|s| t.iter().all(|p| solid_covers(s, *p))));
-            blk.entities
-                .iter()
-                .filter(|be| matches!(be.kind, EntityKind::MText(_) | EntityKind::Text(_)))
-                .take(MAX_FILL_TEXTS)
-                .filter(|be| !covered(be))
-                .filter_map(|be| block_text_box(ctx.d, be, gap))
-                .map(|mut corners| {
+            let texts =
+                blk.entities.iter().map(|be| &**be).filter(|be| matches!(be.kind, EntityKind::MText(_) | EntityKind::Text(_))).take(MAX_FILL_TEXTS);
+            for be in texts {
+                // A text's own box (no gap), then the box the background uses. Each measurement is
+                // charged before [`block_text_box`] copies the value, resolves its style or shapes
+                // it; a refused measurement stops the whole DIMTFILL path.
+                if !charge_block_text_box(b, ctx.d, be) {
+                    return;
+                }
+                // Four corners can each test the four sides of every candidate solid.
+                if !b.spend_work(solids.len().saturating_mul(16)) {
+                    return;
+                }
+                let covered = block_text_box(ctx.d, be, 0.0).is_some_and(|t| solids.iter().any(|s| t.iter().all(|p| solid_covers(s, *p))));
+                if covered {
+                    continue;
+                }
+                if !charge_block_text_box(b, ctx.d, be) {
+                    return;
+                }
+                if let Some(mut corners) = block_text_box(ctx.d, be, gap) {
                     corners.iter_mut().for_each(|c| *c += off);
-                    corners
-                })
-                .collect()
-        };
+                    boxes.push(corners);
+                }
+            }
+        }
         let mut fill_pending = !boxes.is_empty();
         for be in blk.entities.iter() {
             if !b.expand() {
@@ -462,6 +498,32 @@ fn draw_dimension(
     }
 }
 
+/// Charge one stored block text's DIMTFILL measurement before [`block_text_box`] resolves its
+/// style, copies its value or shapes it. Exact builds only: an ordinary build draws the same
+/// blocks without an allowance and evaluates no estimate.
+fn charge_block_text_box(b: &mut Builder, d: &Drawing, be: &Entity) -> bool {
+    if b.work.is_none() {
+        return true;
+    }
+    let ok = match &be.kind {
+        EntityKind::Text(t) => b.spend_work(t.value.len()) && b.text_place(d, Some(&t.style), || text_place_work(&t.style, &t.value)),
+        EntityKind::MText(t) => b.spend_work(t.contents.len()) && b.text_place(d, Some(&t.style), || crate::blocks::mtext_work(t)),
+        _ => true,
+    };
+    #[cfg(test)]
+    if ok {
+        BLOCK_TEXT_BOXES.with(|n| n.set(n.get().saturating_add(1)));
+    }
+    ok
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// How many stored block-text measurements an exact DIMTFILL path started (the test witness
+    /// for a refusal that must precede the measurement).
+    pub(crate) static BLOCK_TEXT_BOXES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Draw a polyline with a linetype (None: continuous).
 pub(crate) fn stroke_with(b: &mut Builder, ctx: &Ctx, rgb: Ink, lw: f32, lt: Option<&cadcraft_doc::Linetype>, ltscale: f64, pts: &[Vec2]) {
     match lt.filter(|_| b.opts.linetypes) {
@@ -478,8 +540,11 @@ pub(crate) fn stroke_with(b: &mut Builder, ctx: &Ctx, rgb: Ink, lw: f32, lt: Opt
     }
 }
 
-fn table(b: &mut Builder, ctx: &Ctx, t: &cadcraft_doc::Table, rgb: Ink, lw: f32) {
-    table::draw(b, ctx, t, rgb, lw);
+fn table(b: &mut Builder, ctx: &Ctx, e: &Entity, t: &cadcraft_doc::Table, rgb: Ink, lw: f32) {
+    // The table's cells, their strings and the layout buffers are copied before the cell text is
+    // laid out: charge the entity's payload first, exactly as the bounded attribute scan does.
+    let Some(payload) = b.entity_layout_payload(e) else { return };
+    table::draw(b, ctx, payload, t, rgb, lw);
 }
 
 /// The overall scale of a leader drawn with dimension style `st`: its DIMSCALE, else the

@@ -50,9 +50,11 @@ fn convex_triangles() -> usize {
 pub fn hit_polylines(d: &Drawing, e: &Entity, tol: f64) -> Vec<Vec<Vec2>> {
     let facts = crate::image_lock::facts(d);
     let view = PickView::drawing();
-    if gate(d, e, view, &facts) {
+    // One object, one probe: it gets the whole exact allowance.
+    let work = crate::image_lock::ProbeWork::new();
+    if gate(d, e, view, &facts, &work) {
         // The view draws a locked picture through `e`: its own bounding box is not a target.
-        return hit_polylines_with(d, e, tol, view, &facts);
+        return hit_polylines_with(d, e, tol, view, &facts, &work);
     }
     hit_polylines_in(d, e, &mut ViewportBounds::new(&[]), tol, true)
 }
@@ -186,12 +188,13 @@ fn hit_polylines_with(
     tol: f64,
     view: PickView<'_>,
     facts: &std::sync::Arc<crate::image_lock::PictureFacts>,
+    work: &crate::image_lock::ProbeWork,
 ) -> Vec<Vec<Vec2>> {
     // The lock's geometry is the bounded scan plus the locked pictures' painted boundaries. A scan
     // that stops early keeps the renderer list and the painted edges it had reached; it never adds
     // a shape ordinary selection does not have. The routes no locked picture can affect never arrive here
     // ([`hit_polylines_in`]).
-    let (polys, _complete) = hit_polylines_scan(d, e, tol, view, facts);
+    let (polys, _complete) = hit_polylines_scan(d, e, tol, view, facts, work);
     polys
 }
 
@@ -205,6 +208,7 @@ fn hit_polylines_scan(
     tol: f64,
     view: PickView<'_>,
     facts: &std::sync::Arc<crate::image_lock::PictureFacts>,
+    work: &crate::image_lock::ProbeWork,
 ) -> (Vec<Vec<Vec2>>, bool) {
     // An annotative object is hit where the view draws it: the same `anno_scaled` copy
     // `entity_parts` draws before it resolves anything inside it, so text, dimensions, hatches and
@@ -216,14 +220,14 @@ fn hit_polylines_scan(
         EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_) | EntityKind::Table(_) | EntityKind::Tolerance(_) => {
             box_polyline(d, e, view).into_iter().collect()
         }
-        EntityKind::Dimension(_) | EntityKind::MLeader(_) => return hit_boxed(d, e, tol, view, facts),
+        EntityKind::Dimension(_) | EntityKind::MLeader(_) => return hit_boxed(d, e, tol, view, facts, work),
         // A block reference is hit on what its definition draws, with no box around the
         // reference ([`container_hit`]): its geometry, fills and infinite lines, and each picture
         // by its own rule.
-        EntityKind::Insert(_) => return container_hit(d, e, tol, true, view, facts),
+        EntityKind::Insert(_) => return container_hit(d, e, tol, true, view, facts, work),
         // A dimension kept as read whose graphics are a reference to its block is hit like the
         // dimension it records: its box, and the geometry that block draws.
-        EntityKind::Unknown(_) if draws_a_block(e) => return hit_boxed(d, e, tol, view, facts),
+        EntityKind::Unknown(_) if draws_a_block(e) => return hit_boxed(d, e, tol, view, facts, work),
         // An OLE object's frame is drawn, so it is picked on its outline (the corners the extents and
         // the renderer use); a frame with no width or height is drawn as a line, so it is picked as
         // one. It stays out of prims(), which TRIM, object snap and the dimension commands read.
@@ -236,7 +240,10 @@ fn hit_polylines_scan(
         // clip when clipping is active. Its interior is not a hit, so an accidental interior
         // click never reaches a locked image, and IMAGEFRAME does not decide access: a hidden
         // frame keeps the same edge. A scan a work limit stopped gives no edge and is not whole.
-        EntityKind::Image(i) => return crate::image_lock::visible_edge_polylines(i),
+        EntityKind::Image(_) => {
+            let (hits, complete) = &*work.hits(d, e, view, facts);
+            return (hits.iter().flat_map(|hit| &hit.edges).cloned().collect(), *complete);
+        }
         kind => {
             let mut out = Vec::new();
             for p in kind.prims() {
@@ -326,8 +333,9 @@ fn hit_boxed(
     tol: f64,
     view: PickView<'_>,
     facts: &std::sync::Arc<crate::image_lock::PictureFacts>,
+    work: &crate::image_lock::ProbeWork,
 ) -> (Vec<Vec<Vec2>>, bool) {
-    container_hit(d, e, tol, false, view, facts)
+    container_hit(d, e, tol, false, view, facts, work)
 }
 
 /// What a container the renderer expands block content through is hit on: the geometry its
@@ -345,18 +353,26 @@ fn container_hit(
     text: bool,
     view: PickView<'_>,
     facts: &std::sync::Arc<crate::image_lock::PictureFacts>,
+    work: &crate::image_lock::ProbeWork,
 ) -> (Vec<Vec<Vec2>>, bool) {
     // The display list is the ordinary block hit list: images, frames and missing-pixel lines
     // decided by the renderer, with only locked pictures left out. A locked picture's pixels and
     // frame are no target of their own; the leaf walk below supplies its painted boundary.
-    let list = cadcraft_render::build_entities_in_viewport(
-        d,
-        std::iter::once(e),
-        &cadcraft_render::Options { tolerance: tol, text, images: true, skip_locked_images: true, linetypes: false, ..Default::default() },
-        view.frozen,
-    );
+    // The exact build draws on the probe's own allowance. A stopped list supplies no hit
+    // geometry. The paid painted edges below are a separate result.
+    let list = work.with_remaining(|left| {
+        cadcraft_render::build_entities_in_viewport_within(
+            d,
+            std::iter::once(e),
+            &cadcraft_render::Options { tolerance: tol, text, images: true, skip_locked_images: true, linetypes: false, ..Default::default() },
+            view.frozen,
+            left,
+        )
+    });
+    let mut complete = !list.truncated;
     let mut v: Vec<Vec<Vec2>> = Vec::new();
-    for p in &list.prims {
+    let prims = if complete { list.prims.as_slice() } else { &[] };
+    for p in prims {
         match p.kind {
             cadcraft_render::Kind::Tris | cadcraft_render::Kind::Mask => {
                 v.extend(list.points(p).as_chunks::<3>().0.iter().map(|t| vec![t[0], t[1], t[2], t[0]]));
@@ -374,31 +390,41 @@ fn container_hit(
                     let [a, b, c, d] = img.corners();
                     v.push(vec![a, b, c, d, a]);
                 }
-                Some(img) => v.extend(shown_image_tris(img).as_chunks::<3>().0.iter().map(|t| vec![t[0], t[1], t[2], t[0]])),
+                Some(img) => match shown_image_tris_within(img, work) {
+                    Some(tris) => v.extend(tris.as_chunks::<3>().0.iter().map(|t| vec![t[0], t[1], t[2], t[0]])),
+                    None => complete = false,
+                },
                 None => {}
             },
             _ => v.push(list.points(p).to_vec()),
         }
     }
-    let mut complete = true;
     // A locked picture keeps only the boundary of its painted area: its pixels, frame and
     // missing-pixel diagonals are withdrawn, and the walk is the one place that edge is added.
+    // The scan comes from the probe's one allowance and is paid for once, however many of the
+    // probe's tests ask for it.
     if crate::image_lock::is_image_container(e) {
-        let (hits, whole) = crate::image_lock::leaf_hit_scan_with(d, e, view, facts);
+        let (hits, whole) = &*work.hits(d, e, view, facts);
         for hit in hits {
-            v.extend(hit.edges);
+            v.extend(hit.edges.iter().cloned());
         }
-        complete &= whole;
+        complete &= *whole;
     }
     (v, complete)
 }
 
-/// Whether this view draws a locked picture through `e` ([`crate::image_lock::draws_locked_in_view`]).
+/// Whether this view draws a locked picture through `e` ([`crate::image_lock::ProbeWork::gate`]).
 /// Every route checks this once per entity and then takes either the lock's bounded path or the
 /// ordinary code below, so an object whose locked pictures this view does not draw keeps ordinary
 /// results on every route.
-fn gate(d: &Drawing, e: &Entity, view: PickView<'_>, facts: &std::sync::Arc<crate::image_lock::PictureFacts>) -> bool {
-    crate::image_lock::draws_locked_in_view(d, e, view, facts)
+fn gate(
+    d: &Drawing,
+    e: &Entity,
+    view: PickView<'_>,
+    facts: &std::sync::Arc<crate::image_lock::PictureFacts>,
+    work: &crate::image_lock::ProbeWork,
+) -> bool {
+    work.gate(d, e, view, facts)
 }
 
 /// The rectangle a selection through the layout viewport `view` hits `e` along, where `b` is the
@@ -458,44 +484,83 @@ fn shown_image_tris(img: &cadcraft_render::DImage) -> Vec<Vec2> {
     tris
 }
 
+/// [`shown_image_tris`] on the probe's exact allowance: every region construction and triangle
+/// cut is charged before it runs, and `None` means the allowance refused the result. Only the
+/// lock's exact selection paths use this; the ordinary crossing path keeps the cheap triangle
+/// rule above.
+fn shown_image_tris_within(img: &cadcraft_render::DImage, work: &crate::image_lock::ProbeWork) -> Option<Vec<Vec2>> {
+    work.with_remaining(|left| {
+        let limit = *left;
+        let mut budget = cadcraft_render::WorkBudget::new(limit, cadcraft_render::MAX_DISPLAY_POINTS);
+        let out = cadcraft_render::clip::image_triangles_bounded(img, &mut budget);
+        *left = limit.saturating_sub(budget.spent().min(limit));
+        out
+    })
+}
+
 /// Whether a fill or an image of the block reference `e` reaches into the box `bx`, of what the
 /// layout viewport that freezes the layers in `frozen` draws of it ([`insert_geometry`]).
 fn insert_fill_hits_box(d: &Drawing, e: &Entity, bx: &Bounds2, tol: f64, frozen: &[String]) -> bool {
-    fill_hits_box(d, e, bx, tol, frozen, false)
+    let list = cadcraft_render::build_entities_in_viewport(
+        d,
+        std::iter::once(e),
+        &cadcraft_render::Options { tolerance: tol, linetypes: false, ..Default::default() },
+        frozen,
+    );
+    list_fill_hits(&list, bx, |img| Some(shown_image_tris(img))).unwrap_or(false)
 }
 
 /// Whether a crossing box wholly inside a block reference's filled content reaches it: its drawn
 /// fills and its unlocked pictures' pixels. A locked picture's interior is no target, so its
-/// pixels are left out here; its painted boundary is still hit by [`container_hit`].
-fn locked_fill_hits_box(d: &Drawing, e: &Entity, bx: &Bounds2, tol: f64, frozen: &[String]) -> bool {
-    fill_hits_box(d, e, bx, tol, frozen, true)
+/// pixels are left out here; its painted boundary is still hit by [`container_hit`]. The list and
+/// each picture's shown triangles are exact-selection work: a refusal or a truncated list is no
+/// fill target.
+fn locked_fill_hits_box(d: &Drawing, e: &Entity, bx: &Bounds2, tol: f64, frozen: &[String], work: &crate::image_lock::ProbeWork) -> bool {
+    let list = work.with_remaining(|left| {
+        cadcraft_render::build_entities_in_viewport_within(
+            d,
+            std::iter::once(e),
+            &cadcraft_render::Options { tolerance: tol, linetypes: false, skip_locked_images: true, ..Default::default() },
+            frozen,
+            left,
+        )
+    });
+    if list.truncated {
+        return false;
+    }
+    list_fill_hits(&list, bx, |img| shown_image_tris_within(img, work)).unwrap_or(false)
 }
 
-/// [`insert_fill_hits_box`] on the display list of the viewport `frozen` describes, leaving out
-/// the locked pictures' own primitives when `skip_locked` is set. Both routes build the same
-/// content with the same view inputs, so a fill the viewport leaves out is no target on either.
-fn fill_hits_box(d: &Drawing, e: &Entity, bx: &Bounds2, tol: f64, frozen: &[String], skip_locked: bool) -> bool {
-    let list = cadcraft_render::build_entities_in_viewport(
-        d,
-        std::iter::once(e),
-        &cadcraft_render::Options { tolerance: tol, linetypes: false, skip_locked_images: skip_locked, ..Default::default() },
-        frozen,
-    );
-    list.prims.iter().any(|p| {
+/// Whether a display list's fills or shown image triangles reach into `bx`. `image_tris` answers
+/// an image's visible triangles, or `None` when the caller's allowance refuses the cut.
+fn list_fill_hits(
+    list: &cadcraft_render::DisplayList,
+    bx: &Bounds2,
+    mut image_tris: impl FnMut(&cadcraft_render::DImage) -> Option<Vec<Vec2>>,
+) -> Option<bool> {
+    for p in &list.prims {
         if let cadcraft_render::Kind::Image { index } = p.kind {
-            let Some(img) = list.images.get(index as usize) else { return false };
-            return !cadcraft_render::clip::clip_triangles(&shown_image_tris(img), bx).is_empty();
+            let Some(img) = list.images.get(index as usize) else { continue };
+            let tris = image_tris(img)?;
+            if !cadcraft_render::clip::clip_triangles(&tris, bx).is_empty() {
+                return Some(true);
+            }
+            continue;
         }
         if !matches!(p.kind, cadcraft_render::Kind::Tris | cadcraft_render::Kind::Mask) {
-            return false;
+            continue;
         }
-        list.points(p).as_chunks::<3>().0.iter().any(|t| {
+        let hit = list.points(p).as_chunks::<3>().0.iter().any(|t| {
             let triangle = [t[0], t[1], t[2]];
             bx.corners().iter().any(|q| point_in_polygon(&triangle, *q))
                 || triangle.iter().any(|q| bx.contains(*q))
                 || (0..3).any(|i| seg_hits_box(triangle[i], triangle[(i + 1) % 3], bx))
-        })
-    })
+        });
+        if hit {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 /// What a whole-window proof can say: it is not this object, it cannot be made (the view hides
@@ -584,11 +649,12 @@ impl WindowTest for PolygonProof<'_> {
 /// The bounded hit and text scans are not the proof here: thousands of plain lines make their
 /// visit caps stop early, and a window must still select the reference when it encloses every
 /// drawn part, also when it holds a locked picture. The renderer's list is the content the canvas
-/// draws, so an enclosure of all of it cannot leave a drawn part outside. When the painted-boundary
-/// walk stops at a limit, its partial list proves nothing: every picture's whole placed rectangle,
-/// unclipped and through every placement and array copy, stands in as a sound superset. A list
-/// the renderer truncated proves nothing at all. `window` tests each drawn part, closing
-/// the loops that are filled.
+/// draws, so an enclosure of all of it cannot leave a drawn part outside. The list is built from
+/// the probe's one exact allowance: when it can fund the build the proof stands; a list the
+/// allowance truncated proves nothing at all, and the proof refuses. When the painted-boundary
+/// walk stops at a limit, its partial list proves nothing either: every picture's whole placed
+/// rectangle, unclipped and through every placement and array copy, stands in as a sound
+/// superset. `window` tests each drawn part, closing the loops that are filled.
 fn drawn_window_proof(
     d: &Drawing,
     e: &Entity,
@@ -596,6 +662,7 @@ fn drawn_window_proof(
     view: PickView<'_>,
     facts: &std::sync::Arc<crate::image_lock::PictureFacts>,
     window: &mut dyn WindowTest,
+    work: &crate::image_lock::ProbeWork,
 ) -> DrawnProof {
     let Some(shown) = shown(d, e, view) else { return DrawnProof::Refused };
     let e = shown.as_ref();
@@ -607,12 +674,22 @@ fn drawn_window_proof(
     // Drawn geometry, displayed text and the image frames the build strokes (per IMAGEFRAME), but
     // not the unclipped pixel rectangle: a picture's pixels are painted only inside its clip, and
     // that painted boundary is added below. A frame is drawn where the build draws it.
-    let list = cadcraft_render::build_entities_in_viewport(
-        d,
-        std::iter::once(e),
-        &cadcraft_render::Options { tolerance: tol.max(1e-9), text: true, images: false, image_frames: true, linetypes: false, ..Default::default() },
-        view.frozen,
-    );
+    let list = work.with_remaining(|left| {
+        cadcraft_render::build_entities_in_viewport_within(
+            d,
+            std::iter::once(e),
+            &cadcraft_render::Options {
+                tolerance: tol.max(1e-9),
+                text: true,
+                images: false,
+                image_frames: true,
+                linetypes: false,
+                ..Default::default()
+            },
+            view.frozen,
+            left,
+        )
+    });
     if list.truncated {
         return DrawnProof::Refused;
     }
@@ -662,18 +739,23 @@ fn drawn_window_proof(
     // picture is refused whether its boundary came back closed or as open pieces.
     // A refusal stops the walk and is final; an incomplete walk still falls back to the unclipped
     // rectangles below.
-    let scan = if window.polygon().is_some() {
-        crate::image_lock::leaf_edge_scan_with_painted(
-            d,
-            e,
-            cadcraft_geom::Mat3::IDENTITY,
-            view,
-            facts,
-            &mut |picture: &crate::image_lock::PaintedPicture<'_>| window.no_picture_area_outside(picture),
-        )
-    } else {
-        crate::image_lock::painted_edge_scan_with(d, e, cadcraft_geom::Mat3::IDENTITY, view, facts)
-    };
+    // The painted-boundary walk draws on the probe's one allowance, so a reference the index
+    // could not measure cannot start a fresh full walk in every window it is proved against.
+    let scan = work.with_remaining(|left| {
+        if window.polygon().is_some() {
+            crate::image_lock::leaf_edge_scan_with_painted_within(
+                d,
+                e,
+                cadcraft_geom::Mat3::IDENTITY,
+                view,
+                facts,
+                &mut |picture: &crate::image_lock::PaintedPicture<'_>| window.no_picture_area_outside(picture),
+                left,
+            )
+        } else {
+            crate::image_lock::painted_edge_scan_within(d, e, cadcraft_geom::Mat3::IDENTITY, view, facts, left)
+        }
+    });
     if scan.window_refused {
         return DrawnProof::Drawn(false);
     }
@@ -693,14 +775,16 @@ fn drawn_window_proof(
     // it from a sound superset that does not depend on that walk: every picture's whole placed
     // rectangle, unclipped, through every placement and array copy, whether or not its pixels are
     // loaded and whatever IMAGEFRAME says. The rest of the renderer's list above is still tested.
-    // The walk is bounded by [`crate::image_lock::MAX_PROOF_VISITS`]; a hostile graph that exceeds
-    // it finishes incomplete and refuses, as the renderer's own truncated list does.
+    // This walk shares the probe's remaining allowance. It refuses the enclosure if either
+    // that allowance or [`crate::image_lock::MAX_PROOF_VISITS`] stops it.
     let mut saw_picture = false;
-    let finished = crate::image_lock::each_picture_rect(d, e, cadcraft_geom::Mat3::IDENTITY, view, facts, &mut |rect| {
-        saw_picture = true;
-        // The whole rectangle must be inside (superset enclosure), and no hole in the window's own
-        // outline may lie inside it.
-        window.part(rect, true) && window.no_area_outside(rect)
+    let finished = work.with_remaining(|left| {
+        crate::image_lock::each_picture_rect(d, e, cadcraft_geom::Mat3::IDENTITY, view, facts, left, &mut |rect| {
+            saw_picture = true;
+            // The whole rectangle must be inside (superset enclosure), and no hole in the
+            // window's own outline may lie inside it.
+            window.part(rect, true) && window.no_area_outside(rect)
+        })
     });
     DrawnProof::Drawn(finished && saw_picture)
 }
@@ -1433,8 +1517,10 @@ pub fn entity_distance(d: &Drawing, e: &Entity, p: Vec2, tol: f64) -> f64 {
 pub fn entity_distance_through<'a>(d: &'a Drawing, e: &Entity, p: Vec2, tol: f64, view: impl Into<PickView<'a>>) -> f64 {
     let facts = crate::image_lock::facts(d);
     let view = view.into();
-    if gate(d, e, view, &facts) {
-        return locked_distance(d, e, p, tol, view, &facts);
+    // One object, one probe: it gets the whole exact allowance.
+    let work = crate::image_lock::ProbeWork::new();
+    if gate(d, e, view, &facts, &work) {
+        return locked_distance(d, e, p, tol, view, &facts, &work);
     }
     entity_distance_in(d, e, &mut ViewportBounds::new(view.frozen), p, tol)
 }
@@ -1466,11 +1552,19 @@ fn entity_distance_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<
 
 /// The distance for an object the view draws a locked picture through ([`gate`]): to its drawn
 /// content and the locked pictures' painted edges, without its own bounding box.
-fn locked_distance(d: &Drawing, e: &Entity, p: Vec2, tol: f64, view: PickView<'_>, facts: &std::sync::Arc<crate::image_lock::PictureFacts>) -> f64 {
+fn locked_distance(
+    d: &Drawing,
+    e: &Entity,
+    p: Vec2,
+    tol: f64,
+    view: PickView<'_>,
+    facts: &std::sync::Arc<crate::image_lock::PictureFacts>,
+    work: &crate::image_lock::ProbeWork,
+) -> f64 {
     // Inside the gate a painted locked picture (or a scan that could not rule one out) has already
     // withdrawn the container's own box; the targets are its drawn content and the locked
     // pictures' painted edges.
-    let polys = hit_polylines_with(d, e, tol, view, facts);
+    let polys = hit_polylines_with(d, e, tol, view, facts, work);
     let mut best = polys.iter().map(|pl| dist_to_polyline(pl, p)).fold(f64::INFINITY, f64::min);
     let filled = matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_) | EntityKind::Table(_))
         || matches!(e.kind, EntityKind::Tolerance(_));
@@ -1492,7 +1586,7 @@ fn locked_distance(d: &Drawing, e: &Entity, p: Vec2, tol: f64, view: PickView<'_
         best = 0.0;
     }
     if best > tol
-        && let Some(distance) = crate::image_lock::ordinary_image_distance(d, e, p, view, facts)
+        && let Some(distance) = work.with_remaining(|left| crate::image_lock::ordinary_image_distance(d, e, p, view, facts, left))
     {
         best = best.min(distance);
     }
@@ -1584,14 +1678,34 @@ fn in_box(pts: impl Iterator<Item = Vec2>, angle: f64, p: Vec2) -> bool {
 }
 
 /// Every displayed text region of `e` — its values and the plain text its block content or saved
-/// graphics draw — with the completeness of the scan. A whole-object window needs this: a displayed
-/// label the window excludes is no less a part of the object than a value is, and the value list
-/// alone would prove a false enclosure.
-fn content_scan(d: &Drawing, e: &Entity, view: PickView<'_>) -> cadcraft_render::AttributeBoxScan {
+/// graphics draw — with the completeness of the scan, drawn from the probe's one allowance. A
+/// whole-object window needs this: a displayed label the window excludes is no less a part of the
+/// object than a value is, and the value list alone would prove a false enclosure. The scan starts
+/// from what the probe has left and charges its own copy, placement and clip work **before** it
+/// runs, so a reference the index could not measure cannot start a fresh full scan in every route
+/// that asks.
+fn content_scan(
+    d: &Drawing,
+    e: &Entity,
+    view: PickView<'_>,
+    facts: &std::sync::Arc<crate::image_lock::PictureFacts>,
+    work: &crate::image_lock::ProbeWork,
+) -> cadcraft_render::AttributeBoxScan {
     if !crate::image_lock::is_image_container(e) {
         return cadcraft_render::AttributeBoxScan { boxes: Vec::new(), complete: true, work: 0 };
     }
-    cadcraft_render::drawn_content_boxes_scan(d, e, view.anno, view.frozen)
+    work.with_remaining(|left| {
+        let allowed = (*left).min(cadcraft_render::MAX_ATTRIBUTE_WORK);
+        let scan = cadcraft_render::drawn_content_boxes_scan_within(d, e, view.anno, view.frozen, &facts.loops, allowed);
+        // Pay for the work once, before the boxes are kept. A refused charge did no work: the
+        // counter stops at zero and the caller treats the scan as incomplete.
+        if scan.work > *left {
+            *left = 0;
+        } else {
+            *left -= scan.work;
+        }
+        scan
+    })
 }
 
 /// Whether `e` is on one of the layers in `frozen`: the layers frozen in a layout viewport, which
@@ -1827,15 +1941,16 @@ pub(crate) fn bounds_of_with_facts(
     known: Option<Bounds2>,
     view: PickView<'_>,
     facts: &std::sync::Arc<crate::image_lock::PictureFacts>,
+    work: &crate::image_lock::ProbeWork,
 ) -> Bounds2 {
-    if !gate(d, e, view, facts) {
+    if !gate(d, e, view, facts, work) {
         return bounds_of(d, e, known);
     }
     if let Some(b) = known {
         return b;
     }
     let own = own_bounds(d, e, None, view);
-    if crate::image_lock::is_image_container(e) { displayed_with_facts(d, e, own, view, facts) } else { own }
+    if crate::image_lock::is_image_container(e) { displayed_with_facts(d, e, own, view, facts, work) } else { own }
 }
 
 /// [`own_bounds`]' box plus the regions the renderer draws `e`'s text in, and the box itself when it
@@ -1848,8 +1963,10 @@ fn displayed_with_facts(
     own: Bounds2,
     view: PickView<'_>,
     facts: &std::sync::Arc<crate::image_lock::PictureFacts>,
+    work: &crate::image_lock::ProbeWork,
 ) -> Bounds2 {
-    match spatial::displayed_content_with_facts(d, e, view.anno, view.frozen, facts) {
+    let content = work.with_remaining(|left| spatial::displayed_content_within(d, e, view.anno, view.frozen, facts, left).0);
+    match content {
         Some(c) => own.union(&c),
         None => own,
     }
@@ -1885,48 +2002,81 @@ pub(crate) fn candidates<'a>(
     candidates_with_facts(q, &facts)
 }
 
+/// [`candidates`] for a test that only reads the candidate bounds.
+#[cfg(test)]
 pub(crate) fn candidates_with_facts<'a>(q: CandidateQuery<'a>, facts: &std::sync::Arc<crate::image_lock::PictureFacts>) -> Option<Cands<'a>> {
-    candidates_with_facts_in(q, facts, false)
+    candidates_with_facts_in(q, facts, false, std::rc::Rc::new(crate::image_lock::ProbeWork::new()))
+}
+
+/// [`candidates_with_facts`] drawing the unmeasured containers' exact bounds from a probe's shared
+/// allowance.
+fn candidates_with_work<'a>(
+    q: CandidateQuery<'a>,
+    facts: &std::sync::Arc<crate::image_lock::PictureFacts>,
+    work: &std::rc::Rc<crate::image_lock::ProbeWork>,
+) -> Option<Cands<'a>> {
+    candidates_with_facts_in(q, facts, false, std::rc::Rc::clone(work))
 }
 
 /// Candidates for the deliberate image-edge query: the same set as [`candidates_with_facts`], plus
 /// the clipped direct pictures whose edge control can lie outside their stored box. Only this query
 /// asks for them, so ordinary picking, windows and snaps keep their stored-box answers.
-fn edge_candidates_with_facts<'a>(q: CandidateQuery<'a>, facts: &std::sync::Arc<crate::image_lock::PictureFacts>) -> Option<Cands<'a>> {
-    candidates_with_facts_in(q, facts, true)
+fn edge_candidates_with_work<'a>(
+    q: CandidateQuery<'a>,
+    facts: &std::sync::Arc<crate::image_lock::PictureFacts>,
+    work: &std::rc::Rc<crate::image_lock::ProbeWork>,
+) -> Option<Cands<'a>> {
+    candidates_with_facts_in(q, facts, true, std::rc::Rc::clone(work))
 }
 
 fn candidates_with_facts_in<'a>(
     q: CandidateQuery<'a>,
     facts: &std::sync::Arc<crate::image_lock::PictureFacts>,
     edge_controls: bool,
+    work: std::rc::Rc<crate::image_lock::ProbeWork>,
 ) -> Option<Cands<'a>> {
     let CandidateQuery { d, space, ix, query, infinite, rev, view } = q;
-    if let Some(ix) = ix
-        && let Some(mut idx) = ix.query(query, infinite)
-    {
-        if let cadcraft_doc::AnnoView::Viewport(factor) = view.anno {
-            ix.query_annotative(d, factor, d.anno_all_visible(), query, facts, &mut idx);
-        }
+    if let Some(ix) = ix {
         // A container's displayed text can lie outside its stored box, so the stored-box query
         // alone would not find it: the index's cached displayed envelopes add the containers the
         // probe meets. One measurement per view context, not one per pointer probe.
         let envelopes = if edge_controls { ix.edge_envelopes_with(d, view, facts) } else { ix.envelopes_with(d, view, facts) };
-        envelopes.query(query, &mut idx);
-        if edge_controls {
-            idx.extend(ix.edge_controls_in(query));
+        // The stored-box query always runs. An envelope build that stopped before one container
+        // leaves that container unmeasured, not the whole space: the index still narrows every
+        // object whose stored box the probe meets, and the unmeasured containers are added
+        // separately below. A container's stored box cannot enclose a displayed value or an
+        // image's own clip control, so those reach the exact test without it.
+        if let Some(mut idx) = ix.query(query, infinite) {
+            if let cadcraft_doc::AnnoView::Viewport(factor) = view.anno {
+                ix.query_annotative(d, factor, d.anno_all_visible(), query, facts, &mut idx);
+            }
+            envelopes.query(query, &mut idx);
+            if edge_controls {
+                idx.extend(ix.edge_controls_in(query));
+            }
+            // The containers the build could not bound. For a picture-only reference the stored
+            // box still encloses what the view draws (a painted edge is cut from the placed
+            // rectangle), so a probe that misses that box cannot reach it and the exact test is
+            // skipped. A reference with displayed text, a top-level annotative object drawn at
+            // another scale, and every reference of the deliberate edge query (whose clip control
+            // can lie outside the rectangle) keep the exact test whatever the box says.
+            for &i in envelopes.unresolved() {
+                let Some(e) = ix.entity(i) else { continue };
+                let outside = crate::image_lock::may_display_outside_stored_bounds(facts, e)
+                    || (edge_controls && crate::image_lock::may_control_outside_stored_bounds(facts, e));
+                if outside || ix.bounds(i).intersects(query) {
+                    idx.push(i);
+                }
+            }
+            idx.sort_unstable();
+            idx.dedup();
+            let facts = std::sync::Arc::clone(facts);
+            let it = move |i: u32| ix.entity(i).map(|e| (e.as_ref(), ix.probe_bounds(d, view, i, &envelopes, &facts, &work)));
+            return Some(if rev { Box::new(idx.into_iter().rev().filter_map(it)) } else { Box::new(idx.into_iter().filter_map(it)) });
         }
-        idx.sort_unstable();
-        idx.dedup();
-        let facts = std::sync::Arc::clone(facts);
-        let it = move |i: u32| ix.entity(i).map(|e| (e.as_ref(), Some(ix.probe_bounds(d, view, i, &envelopes, &facts))));
-        return Some(if rev { Box::new(idx.into_iter().rev().filter_map(it)) } else { Box::new(idx.into_iter().filter_map(it)) });
-    }
-    if let Some(ix) = ix {
         let n = u32::try_from(ix.len()).unwrap_or(u32::MAX);
-        let envelopes = if edge_controls { ix.edge_envelopes_with(d, view, facts) } else { ix.envelopes_with(d, view, facts) };
         let facts = std::sync::Arc::clone(facts);
-        let it = move |i: u32| ix.entity(i).map(|e| (e.as_ref(), Some(ix.probe_bounds(d, view, i, &envelopes, &facts))));
+        let it = move |i: u32| ix.entity(i).map(|e| (e.as_ref(), ix.probe_bounds(d, view, i, &envelopes, &facts, &work)));
         return Some(if rev { Box::new((0..n).rev().filter_map(it)) } else { Box::new((0..n).filter_map(it)) });
     }
     let store = d.space(space)?;
@@ -1995,13 +2145,15 @@ fn pick_scanning_with_facts<'a>(q: PickScan<'a>, facts: &std::sync::Arc<crate::i
     let query = probe.expand(aperture);
     // One viewport's boxes serve every candidate, from whichever of the readings below asks.
     let boxes = std::cell::RefCell::new(ViewportBounds::new(view.frozen));
+    // One exact allowance serves every candidate of this probe.
+    let work = std::rc::Rc::new(crate::image_lock::ProbeWork::new());
     let hit = |e: &Entity, known: Option<Bounds2>| {
         if !selectable(d, e, view) {
             return false;
         }
-        if gate(d, e, view, facts) {
-            return (is_infinite(e) || bounds_of_with_facts(d, e, known, view, facts).expand(aperture).intersects(&probe))
-                && locked_distance(d, e, p, aperture / 4.0, view, facts) <= aperture;
+        if gate(d, e, view, facts, &work) {
+            return (is_infinite(e) || bounds_of_with_facts(d, e, known, view, facts, &work).expand(aperture).intersects(&probe))
+                && locked_distance(d, e, p, aperture / 4.0, view, facts, &work) <= aperture;
         }
         let boxes = &mut *boxes.borrow_mut();
         (is_infinite(e) || touch_box_in(d, e, known, boxes).expand(aperture).intersects(&probe))
@@ -2021,7 +2173,8 @@ fn pick_scanning_with_facts<'a>(q: PickScan<'a>, facts: &std::sync::Arc<crate::i
         }
     }
     // The box to test a candidate by: the one the view displays, not the index's stored box.
-    let bounds_at = |ix: &SpatialIndex, i: u32| envelopes.as_ref().map_or_else(|| ix.bounds(i), |env| ix.probe_bounds(d, view, i, env, facts));
+    let bounds_at =
+        |ix: &SpatialIndex, i: u32| envelopes.as_ref().map_or_else(|| Some(ix.bounds(i)), |env| ix.probe_bounds(d, view, i, env, facts, &work));
     // Candidates come topmost first: the first within the aperture is the one.
     let topmost = |ix: &SpatialIndex, cands: Vec<u32>, below: u32| {
         cands
@@ -2029,10 +2182,20 @@ fn pick_scanning_with_facts<'a>(q: PickScan<'a>, facts: &std::sync::Arc<crate::i
             .rev()
             .filter(|i| *i < below)
             .filter_map(|i| ix.entity(i).map(|e| (e, i)))
-            .find(|(e, i)| hit(e, Some(bounds_at(ix, *i))))
+            .find(|(e, i)| hit(e, bounds_at(ix, *i)))
             .map(|(e, _)| e.handle)
     };
-    if let Some(ix) = ix {
+    // The index's fast paths read its stored boxes only, which cannot hold a reference whose
+    // unmeasured content may display outside them: that reference is added by the candidate
+    // fallback at the end, so the fast paths are used only when no such reference exists.
+    let unmeasured_outside = envelopes.as_ref().is_some_and(|env| {
+        env.unresolved()
+            .iter()
+            .any(|i| ix.as_ref().and_then(|ix| ix.entity(*i)).is_some_and(|e| crate::image_lock::may_display_outside_stored_bounds(facts, e)))
+    });
+    if let Some(ix) = ix
+        && !unmeasured_outside
+    {
         match ix.query_at_most(&query, true, sorted_max) {
             Some(Some(cands)) => {
                 let mut cands = cands;
@@ -2048,7 +2211,7 @@ fn pick_scanning_with_facts<'a>(q: PickScan<'a>, facts: &std::sync::Arc<crate::i
             // presence sends the query down the full candidate route instead.
             Some(None) if extra.is_empty() => {
                 if let Some(mut top) = ix.top_down(&query, true, budget) {
-                    if let Some((_, e, _)) = top.by_ref().find(|(i, e, _)| hit(e, Some(bounds_at(ix, *i)))) {
+                    if let Some((_, e, _)) = top.by_ref().find(|(i, e, _)| hit(e, bounds_at(ix, *i))) {
                         return Some(e.handle);
                     }
                     let floor = top.floor();
@@ -2062,7 +2225,7 @@ fn pick_scanning_with_facts<'a>(q: PickScan<'a>, facts: &std::sync::Arc<crate::i
         }
     }
     let q = CandidateQuery { d, space, ix, query: &query, infinite: true, rev: true, view };
-    candidates_with_facts(q, facts)?.find(|(e, known)| hit(e, *known)).map(|(e, _)| e.handle)
+    candidates_with_work(q, facts, &work)?.find(|(e, known)| hit(e, *known)).map(|(e, _)| e.handle)
 }
 
 /// Every entity within `aperture` of `p`, topmost first (so the first is what [`pick`] chooses):
@@ -2079,16 +2242,18 @@ pub fn pick_all_in<'a>(d: &'a Drawing, space: &Space, view: impl Into<PickView<'
     let facts = crate::image_lock::facts(d);
     let query = probe.expand(aperture);
     let q = CandidateQuery { d, space, ix: &ix, query: &query, infinite: true, rev: true, view };
-    let Some(cands) = candidates_with_facts(q, &facts) else { return Vec::new() };
+    // One exact allowance serves the whole cycling list.
+    let work = std::rc::Rc::new(crate::image_lock::ProbeWork::new());
+    let Some(cands) = candidates_with_work(q, &facts, &work) else { return Vec::new() };
     let mut boxes = ViewportBounds::new(view.frozen);
     cands
         .filter(|(e, known)| {
             if !selectable(d, e, view) {
                 return false;
             }
-            if gate(d, e, view, &facts) {
-                return (is_infinite(e) || bounds_of_with_facts(d, e, *known, view, &facts).expand(aperture).intersects(&probe))
-                    && locked_distance(d, e, p, aperture / 4.0, view, &facts) <= aperture;
+            if gate(d, e, view, &facts, &work) {
+                return (is_infinite(e) || bounds_of_with_facts(d, e, *known, view, &facts, &work).expand(aperture).intersects(&probe))
+                    && locked_distance(d, e, p, aperture / 4.0, view, &facts, &work) <= aperture;
             }
             (is_infinite(e) || touch_box_in(d, e, *known, &mut boxes).expand(aperture).intersects(&probe))
                 && entity_distance_in(d, e, &mut boxes, p, aperture / 4.0) <= aperture
@@ -2138,7 +2303,9 @@ pub fn image_edge_target<'a>(
     let probe = Bounds2::new(p, p).expand(aperture);
     let query = probe.expand(aperture);
     let q = CandidateQuery { d, space, ix: &ix, query: &query, infinite: true, rev: true, view };
-    for (e, known) in edge_candidates_with_facts(q, &facts)? {
+    // One exact allowance serves every candidate of this deliberate edge query.
+    let work = std::rc::Rc::new(crate::image_lock::ProbeWork::new());
+    for (e, known) in edge_candidates_with_work(q, &facts, &work)? {
         if !selectable(d, e, view) {
             continue;
         }
@@ -2150,14 +2317,16 @@ pub fn image_edge_target<'a>(
         let direct_picture = matches!(e.kind, EntityKind::Image(_));
         let reaches = if crate::image_lock::is_image_container(e) {
             let own = own_bounds(d, e, None, view);
-            displayed_with_facts(d, e, own, view, &facts)
+            displayed_with_facts(d, e, own, view, &facts, &work)
         } else {
-            bounds_of_with_facts(d, e, known, view, &facts)
+            bounds_of_with_facts(d, e, known, view, &facts, &work)
         };
         if !direct_picture && !is_infinite(e) && !reaches.expand(aperture).intersects(&probe) {
             continue;
         }
-        if let Some((owner, leaf)) = crate::image_lock::edge_hit_with(d, e, p, aperture, view, viewport, &facts) {
+        let q = crate::image_lock::EdgeHit { p, aperture, view, viewport };
+        let found = work.with_remaining(|left| crate::image_lock::edge_hit_within(d, e, q, &facts, left));
+        if let Some((owner, leaf)) = found {
             return Some(ImageTarget { top: e.handle, leaf, owner });
         }
     }
@@ -2186,7 +2355,10 @@ pub fn image_edge_target_on<'a>(
         return None;
     }
     let facts = crate::image_lock::facts(d);
-    let (owner, leaf) = crate::image_lock::edge_hit_with(d, e, p, aperture, view, viewport, &facts)?;
+    // One object, one probe: it gets the whole exact allowance.
+    let work = crate::image_lock::ProbeWork::new();
+    let q = crate::image_lock::EdgeHit { p, aperture, view, viewport };
+    let (owner, leaf) = work.with_remaining(|left| crate::image_lock::edge_hit_within(d, e, q, &facts, left))?;
     Some(ImageTarget { top, leaf, owner })
 }
 
@@ -2233,7 +2405,9 @@ pub(crate) fn select_window_with<'a>(
     let view = view.into();
     let facts = crate::image_lock::facts(d);
     let q = CandidateQuery { d, space, ix, query: &bx, infinite: crossing, rev: false, view };
-    let Some(cands) = candidates_with_facts(q, &facts) else { return Vec::new() };
+    // One exact allowance serves every candidate of this window.
+    let work = std::rc::Rc::new(crate::image_lock::ProbeWork::new());
+    let Some(cands) = candidates_with_work(q, &facts, &work) else { return Vec::new() };
     let tol = window_tol(&bx);
     let mut boxes = ViewportBounds::new(view.frozen);
     cands
@@ -2241,8 +2415,8 @@ pub(crate) fn select_window_with<'a>(
             if !selectable(d, e, view) {
                 return false;
             }
-            if gate(d, e, view, &facts) {
-                return locked_in_window(d, e, WindowProbe { known: *known, bx, crossing, tol }, view, &facts);
+            if gate(d, e, view, &facts, &work) {
+                return locked_in_window(d, e, WindowProbe { known: *known, bx, crossing, tol }, view, &facts, &work);
             }
             in_window_in(d, e, *known, &mut boxes, &bx, crossing, tol)
         })
@@ -2320,6 +2494,7 @@ fn locked_in_window(
     probe: WindowProbe,
     view: PickView<'_>,
     facts: &std::sync::Arc<crate::image_lock::PictureFacts>,
+    work: &crate::image_lock::ProbeWork,
 ) -> bool {
     let WindowProbe { known, bx, crossing, tol } = probe;
     let bx = &bx;
@@ -2338,7 +2513,7 @@ fn locked_in_window(
     let widened = if container {
         #[cfg(test)]
         WINDOW_CONTENT_MEASURES.with(|c| c.set(c.get().saturating_add(1)));
-        displayed_with_facts(d, e, own, view, facts)
+        displayed_with_facts(d, e, own, view, facts, work)
     } else {
         own
     };
@@ -2346,21 +2521,27 @@ fn locked_in_window(
         return false;
     }
     // A whole-object window on a block-content container is proved from the renderer's own display
-    // list, text included. That proof is sound at any size and does not depend on the picture
-    // walk's or the text scan's caps, so a large block that holds a locked picture is still
-    // selected when the window encloses everything it draws.
+    // list, text included. That proof does not depend on the picture walk's or the text scan's
+    // caps, so a large block that holds a locked picture is still selected when the window
+    // encloses everything it draws and the probe's exact allowance can fund the renderer build.
+    // Once the allowance is spent, a later gated object whose build refuses has no target in
+    // this probe.
     if !crossing && container && !infinite {
         let mut window = RectWindow(bx);
-        match drawn_window_proof(d, e, tol, view, facts, &mut window) {
+        match drawn_window_proof(d, e, tol, view, facts, &mut window, work) {
             DrawnProof::Refused => return false,
             DrawnProof::Drawn(enclosed) => return enclosed,
             DrawnProof::NotApplicable => {}
         }
     }
-    let (polys, edges_complete) = hit_polylines_scan(d, e, tol, view, facts);
+    let (polys, edges_complete) = hit_polylines_scan(d, e, tol, view, facts, work);
     // Displayed text may only make a whole-object enclosure stricter. A crossing box takes the
     // drawing's own targets (the drawn strokes), never a value box the drawing does not have.
-    let attrs = if crossing { cadcraft_render::AttributeBoxScan { boxes: Vec::new(), complete: true, work: 0 } } else { content_scan(d, e, view) };
+    let attrs = if crossing {
+        cadcraft_render::AttributeBoxScan { boxes: Vec::new(), complete: true, work: 0 }
+    } else {
+        content_scan(d, e, view, facts, work)
+    };
     if crossing {
         let hit = polys.iter().any(|pl| {
             if pl.len() == 1 {
@@ -2375,7 +2556,7 @@ fn locked_in_window(
         // A crossing box wholly inside a block's filled content selects the block: its drawn
         // fills and its unlocked pictures' pixels, not a locked picture's interior and not its
         // own bounding rectangle.
-        if matches!(e.kind, EntityKind::Insert(_)) && locked_fill_hits_box(d, e, bx, tol, view.frozen) {
+        if matches!(e.kind, EntityKind::Insert(_)) && locked_fill_hits_box(d, e, bx, tol, view.frozen, work) {
             return true;
         }
         // Likewise inside a blank MTEXT's frame (a multileader's too), where picking also selects it.
@@ -2433,7 +2614,9 @@ pub(crate) fn select_fence_with<'a>(
     let probe = fb.expand(tol);
     let facts = crate::image_lock::facts(d);
     let q = CandidateQuery { d, space, ix, query: &probe, infinite: true, rev: false, view };
-    let Some(cands) = candidates_with_facts(q, &facts) else { return Vec::new() };
+    // One exact allowance serves every candidate of this fence.
+    let work = std::rc::Rc::new(crate::image_lock::ProbeWork::new());
+    let Some(cands) = candidates_with_work(q, &facts, &work) else { return Vec::new() };
     let mut boxes = ViewportBounds::new(view.frozen);
     let mut out = Vec::new();
     for (e, known) in cands {
@@ -2442,15 +2625,15 @@ pub(crate) fn select_fence_with<'a>(
         }
         // An object the view draws a locked picture through is crossed on its drawn content and the
         // locked pictures' painted edges.
-        let locked = gate(d, e, view, &facts);
+        let locked = gate(d, e, view, &facts, &work);
         // Infinite objects have no useful bounds; like window selection, test their geometry directly.
         if !is_infinite(e) {
-            let reach = if locked { bounds_of_with_facts(d, e, known, view, &facts) } else { touch_box_in(d, e, known, &mut boxes) };
+            let reach = if locked { bounds_of_with_facts(d, e, known, view, &facts, &work) } else { touch_box_in(d, e, known, &mut boxes) };
             if !reach.intersects(&probe) {
                 continue;
             }
         }
-        let polys = if locked { hit_polylines_scan(d, e, tol, view, &facts).0 } else { hit_polylines_in(d, e, &mut boxes, tol, true) };
+        let polys = if locked { hit_polylines_scan(d, e, tol, view, &facts, &work).0 } else { hit_polylines_in(d, e, &mut boxes, tol, true) };
         let hit = fence.windows(2).any(|f| {
             let (Some(a), Some(b)) = (f.first(), f.get(1)) else { return false };
             let fl = Line::new(*a, *b);
@@ -2484,10 +2667,11 @@ fn locked_in_polygon(
     probe: &PolygonProbe<'_>,
     view: PickView<'_>,
     facts: &std::sync::Arc<crate::image_lock::PictureFacts>,
+    work: &crate::image_lock::ProbeWork,
 ) -> bool {
     let PolygonProbe { poly, edges, bounds: pb, convex, tol, crossing } = *probe;
     let infinite = is_infinite(e);
-    let eb = bounds_of_with_facts(d, e, known, view, facts);
+    let eb = bounds_of_with_facts(d, e, known, view, facts, work);
     let container = crate::image_lock::is_image_container(e);
     // A conservative candidate box can reject a disjoint query, but cannot disprove a whole
     // displayed enclosure once protected image content withdraws that box. The complete
@@ -2502,18 +2686,22 @@ fn locked_in_polygon(
     // and selects nothing here .
     if !crossing && container && !infinite {
         let mut proof = PolygonProof::new_with(poly, convex);
-        match drawn_window_proof(d, e, tol, view, facts, &mut proof) {
+        match drawn_window_proof(d, e, tol, view, facts, &mut proof, work) {
             DrawnProof::Refused => return false,
             DrawnProof::Drawn(enclosed) => return enclosed,
             DrawnProof::NotApplicable => {}
         }
     }
-    let (polys, edges_complete) = hit_polylines_scan(d, e, tol, view, facts);
+    let (polys, edges_complete) = hit_polylines_scan(d, e, tol, view, facts, work);
     // A block reference's displayed text is part of what a drafter sees: a window polygon must
     // hold all of it — a concave window may not ignore a label that pokes out of it, because
     // the reference's own bounds are no proof there. A crossing polygon keeps the drawing's
     // own strokes and adds no value box.
-    let attrs = if crossing { cadcraft_render::AttributeBoxScan { boxes: Vec::new(), complete: true, work: 0 } } else { content_scan(d, e, view) };
+    let attrs = if crossing {
+        cadcraft_render::AttributeBoxScan { boxes: Vec::new(), complete: true, work: 0 }
+    } else {
+        content_scan(d, e, view, facts, work)
+    };
     let crosses = polys.iter().any(|pl| {
         pl.windows(2)
             .any(|w| w.first().zip(w.get(1)).is_some_and(|(p, q)| edges.iter().any(|f| cadcraft_geom::line_line(f, &Line::new(*p, *q)).is_some())))
@@ -2555,7 +2743,9 @@ pub fn select_polygon_in<'a>(d: &'a Drawing, space: &Space, view: impl Into<Pick
     let tol = (pb.width() + pb.height()).max(1e-9) / 2000.0;
     let facts = crate::image_lock::facts(d);
     let q = CandidateQuery { d, space, ix: &ix, query: &pb, infinite: crossing, rev: false, view };
-    let Some(cands) = candidates_with_facts(q, &facts) else { return Vec::new() };
+    // One exact allowance serves every candidate of this polygon.
+    let work = std::rc::Rc::new(crate::image_lock::ProbeWork::new());
+    let Some(cands) = candidates_with_work(q, &facts, &work) else { return Vec::new() };
     // Prove the window simple and strictly convex once, for every candidate that may use it.
     let convex = window_convex(poly);
     let edges: Vec<Line> =
@@ -2567,9 +2757,9 @@ pub fn select_polygon_in<'a>(d: &'a Drawing, space: &Space, view: impl Into<Pick
         if !selectable(d, e, view) || (infinite && !crossing) {
             continue;
         }
-        if gate(d, e, view, &facts) {
+        if gate(d, e, view, &facts, &work) {
             let probe = PolygonProbe { poly, edges: &edges, bounds: pb, convex, tol, crossing };
-            if locked_in_polygon(d, e, known, &probe, view, &facts) {
+            if locked_in_polygon(d, e, known, &probe, view, &facts, &work) {
                 out.push(e.handle);
             }
             continue;
@@ -2708,6 +2898,171 @@ mod tests {
     use super::*;
     use cadcraft_doc::{Common, Image, Raster, RayLine};
     use cadcraft_geom::Vec3;
+
+    #[test]
+    fn direct_locked_image_uses_only_the_clip_work_the_probe_paid_for() {
+        let mut d = Drawing::new_metric();
+        let image = Image {
+            u: Vec3::new(1.0, 0.0, 0.0),
+            v: Vec3::new(0.0, 1.0, 0.0),
+            size: Vec2::new(8.0, 4.0),
+            clipping: true,
+            clip: vec![Vec2::new(0.5, 0.5), Vec2::new(3.5, 2.5)],
+            ..Default::default()
+        };
+        let expected = crate::image_lock::visible_edge_polylines(&image);
+        assert!(!expected.0.is_empty() && expected.1);
+        let mut common = Common::default();
+        common.set_image_position_locked(true);
+        let h = d.add(&Space::Model, common, EntityKind::Image(image)).unwrap();
+        let image = d.entity(h).unwrap();
+        let facts = crate::image_lock::facts(&d);
+        let view = PickView::drawing();
+
+        let spent = crate::image_lock::ProbeWork::default();
+        assert!(gate(&d, image, view, &facts, &spent), "an incomplete gate keeps the lock active");
+        let charged = crate::image_lock::clip_work_charged();
+        let result = hit_polylines_scan(&d, image, 0.01, view, &facts, &spent);
+        assert_eq!(crate::image_lock::clip_work_charged(), charged, "the hit test must not start a fresh clip");
+        assert!(result.0.is_empty() && !result.1);
+
+        let funded = crate::image_lock::ProbeWork::new();
+        let initial = funded.remaining();
+        let charged = crate::image_lock::clip_work_charged();
+        assert!(gate(&d, image, view, &facts, &funded));
+        assert!(funded.remaining() < initial, "the gate pays for the walk");
+        let paid = crate::image_lock::clip_work_charged();
+        assert!(paid > charged, "the funded walk really clipped the image");
+        funded.with_remaining(|left| *left = 0);
+        assert_eq!(hit_polylines_scan(&d, image, 0.01, view, &facts, &funded), expected);
+        assert_eq!(crate::image_lock::clip_work_charged(), paid, "paid edges remain usable when the allowance runs out");
+    }
+
+    /// A block holding a locked picture (so the exact gate opens) and one line or one SOLID
+    /// outside the reference's XCLIP. The clip removes that geometry; with `clipped` false the
+    /// same reference draws it, which is the target control.
+    fn refused_clip_fixture(clipped: bool, solid: bool) -> (Drawing, Handle) {
+        let mut d = Drawing::new_metric();
+        d.header.set_i64("XCLIPFRAME", 0);
+        d.header.set_i64("IMAGEFRAME", 0);
+        let mut blk = cadcraft_doc::Block::new("REFUSED_CLIP");
+        let mut common = Common::default();
+        common.set_image_position_locked(true);
+        blk.entities.push(Entity {
+            handle: Handle(0x1),
+            common,
+            kind: EntityKind::Image(Image {
+                insert: Vec3::new(20.0, 20.0, 0.0),
+                u: Vec3::new(1.0, 0.0, 0.0),
+                v: Vec3::new(0.0, 1.0, 0.0),
+                size: Vec2::new(2.0, 2.0),
+                ..Default::default()
+            }),
+        });
+        blk.entities.push(Entity::new(
+            Handle(0x2),
+            if solid {
+                EntityKind::Solid(cadcraft_doc::Solid {
+                    corners: [Vec3::new(-5.0, -5.0, 0.0), Vec3::new(-4.0, -5.0, 0.0), Vec3::new(-4.0, -4.0, 0.0), Vec3::new(-5.0, -4.0, 0.0)],
+                })
+            } else {
+                EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(-5.0, -5.0, 0.0), b: Vec3::new(-4.0, -4.0, 0.0) })
+            },
+        ));
+        d.blocks.insert("REFUSED_CLIP".into(), std::sync::Arc::new(blk));
+        let clip = clipped.then(|| cadcraft_doc::ClipBoundary::new(vec![Vec2::new(0.0, 0.0), Vec2::new(10.0, 10.0)]));
+        let ins = cadcraft_doc::Insert { block: "REFUSED_CLIP".into(), clip, ..cadcraft_doc::Insert::default() };
+        let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+        (d, h)
+    }
+
+    /// A refused XCLIP region must not draw the copy unclipped: the line the clip hides gains no
+    /// target on the whole-window or whole-polygon proof, on the crossing scan, or through the
+    /// shared point/fence hit path. A full-allowance control confirms the clip really hides it.
+    #[test]
+    fn a_refused_xclip_region_keeps_a_hidden_line_out_of_every_exact_route() {
+        let (d, h) = refused_clip_fixture(true, false);
+        let (open, ho) = refused_clip_fixture(false, false);
+        let e = d.entity(h).unwrap();
+        let view = PickView::drawing();
+        let facts = crate::image_lock::facts(&d);
+        let tol = 0.01;
+        // A crossing box across the middle of the hidden line, and a window around the line.
+        let bx = Bounds2::new(Vec2::new(-4.6, -4.6), Vec2::new(-4.3, -4.3));
+        let around = Bounds2::new(Vec2::new(-6.0, -6.0), Vec2::new(-3.0, -3.0));
+
+        // The full-allowance control: the exact build clips the line away, so the window proof
+        // finds nothing it draws and the crossing scan has no outline.
+        let full = crate::image_lock::ProbeWork::new();
+        let mut window = RectWindow(&around);
+        assert!(matches!(drawn_window_proof(&d, e, tol, view, &facts, &mut window, &full), DrawnProof::Drawn(false)));
+        let (polys, complete) = hit_polylines_scan(&d, e, tol, view, &facts, &full);
+        assert!(complete && polys.is_empty(), "the clip hides the line ({} outlines)", polys.len());
+
+        // Enough work to visit the reference and reach its XCLIP region, but not to build it: the
+        // build is truncated, the balance is spent, and no geometry is returned.
+        let refused = crate::image_lock::ProbeWork::new();
+        refused.with_remaining(|left| *left = 200);
+        let mut window = RectWindow(&around);
+        assert!(matches!(drawn_window_proof(&d, e, tol, view, &facts, &mut window, &refused), DrawnProof::Refused));
+        assert_eq!(refused.remaining(), 0, "the refused region spent the allowance");
+        let poly = [Vec2::new(-6.0, -6.0), Vec2::new(-3.0, -6.0), Vec2::new(-3.0, -3.0), Vec2::new(-6.0, -3.0)];
+        let mut proof = PolygonProof::new(&poly);
+        assert!(matches!(drawn_window_proof(&d, e, tol, view, &facts, &mut proof, &refused), DrawnProof::Refused));
+        let (polys, complete) = hit_polylines_scan(&d, e, tol, view, &facts, &refused);
+        assert!(polys.is_empty() && !complete, "a refused copy leaves no unclipped line");
+        assert!(hit_polylines_with(&d, e, tol, view, &facts, &refused).is_empty(), "the shared point and fence hit path refuses too");
+        assert!(!locked_fill_hits_box(&d, e, &bx, tol, view.frozen, &refused), "a refused copy is no fill target");
+
+        // The line is a real target when no clip hides it: a point on it selects its reference,
+        // so the refusal above cannot have passed by an absent fixture.
+        assert_eq!(pick(&open, &Space::Model, Vec2::new(-4.5, -4.5), 0.05), Some(ho), "the unclipped control selects");
+    }
+
+    /// A crossing box inside a SOLID that the XCLIP hides is no fill target once the region is
+    /// refused, while the unclipped reference's SOLID is a real fill target through the ordinary
+    /// route. The clipped reference's full allowance also finds no fill there.
+    #[test]
+    fn a_refused_xclip_region_leaves_no_fill_target() {
+        let (d, h) = refused_clip_fixture(true, true);
+        let (open, ho) = refused_clip_fixture(false, true);
+        let e = d.entity(h).unwrap();
+        let oe = open.entity(ho).unwrap();
+        let view = PickView::drawing();
+        let tol = 0.01;
+        let bx = Bounds2::new(Vec2::new(-4.9, -4.9), Vec2::new(-4.1, -4.1));
+        assert!(insert_fill_hits_box(&open, oe, &bx, tol, &[]), "the unclipped SOLID is a fill target");
+        let full = crate::image_lock::ProbeWork::new();
+        assert!(!locked_fill_hits_box(&d, e, &bx, tol, view.frozen, &full), "the clip removes the fill");
+        let refused = crate::image_lock::ProbeWork::new();
+        refused.with_remaining(|left| *left = 200);
+        assert!(!locked_fill_hits_box(&d, e, &bx, tol, view.frozen, &refused), "a truncated build is no fill target");
+        assert_eq!(refused.remaining(), 0);
+    }
+
+    #[test]
+    fn a_stopped_reference_build_supplies_no_hit_from_its_prefix() {
+        let (mut d, h) = refused_clip_fixture(false, false);
+        let block = std::sync::Arc::make_mut(d.blocks.get_mut("REFUSED_CLIP").unwrap());
+        block.entities.push(Entity::new(
+            Handle(0x950003),
+            EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(-4.0, -3.0, 0.0), b: Vec3::new(-5.0, -3.0, 0.0) }),
+        ));
+        let e = d.entity(h).unwrap();
+        let opts = cadcraft_render::Options { skip_locked_images: true, linetypes: false, ..Default::default() };
+        let full = crate::image_lock::MAX_EXACT_PROBE_WORK;
+        let mut remaining = full;
+        let whole = cadcraft_render::build_entities_in_viewport_within(&d, std::iter::once(e.as_ref()), &opts, &[], &mut remaining);
+        assert!(!whole.truncated && whole.prims.len() >= 2, "the funded reference draws both lines");
+        let allowance = full - remaining - 1;
+        let mut remaining = allowance;
+        let list = cadcraft_render::build_entities_in_viewport_within(&d, std::iter::once(e.as_ref()), &opts, &[], &mut remaining);
+        assert!(list.truncated && !list.prims.is_empty(), "the renderer really emitted a prefix before stopping");
+        let work = crate::image_lock::ProbeWork::new();
+        work.with_remaining(|left| *left = allowance);
+        let (hits, complete) = hit_polylines_scan(&d, e, 0.01, PickView::drawing(), &crate::image_lock::facts(&d), &work);
+        assert!(hits.is_empty() && !complete, "a stopped display list supplies no hit geometry");
+    }
 
     fn fence_hits(kind: EntityKind, fence: [(f64, f64); 2]) -> usize {
         let mut d = Drawing::new_metric();

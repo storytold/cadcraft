@@ -95,11 +95,10 @@ pub(super) fn draw_selection_grips(app: &mut CadApp, painter: &egui::Painter, xf
 /// A click on grip `g` (idle): Shift+click makes it hot or cold again; a plain click starts
 /// editing it, with the other hot grips when it is one of them.
 pub(super) fn click_grip(app: &mut CadApp, g: (Handle, usize), shift: bool) {
-    // A hot grip whose object was hidden since (a layer turned off, HIDEOBJECTS, a layer frozen
-    // in the active viewport) is no longer painted, so it must not be stretched along with the
-    // visible ones.
+    // A hot grip whose object became hidden or whose image was locked is no longer painted.
+    // Remove it before starting a stretch with the remaining grips.
     let Ok(st) = app.session.state() else { return };
-    app.canvas.hot_grips.retain(|(h, _)| st.doc.entity(*h).is_some_and(|e| st.shows(e)));
+    app.canvas.hot_grips.retain(|(h, _)| st.doc.entity(*h).is_some_and(|e| st.shows(e) && !cadcraft_engine::image_lock::is_locked(e)));
     let hot = &mut app.canvas.hot_grips;
     if shift {
         match hot.iter().position(|x| *x == g) {

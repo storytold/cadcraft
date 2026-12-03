@@ -107,14 +107,18 @@ pub fn same_entity_placement_rounded(a: &Entity, b: &Entity) -> bool {
 
 /// A locked-image refusal that names what it protects.
 pub fn refusal(handles: &[Handle]) -> EngineError {
+    EngineError::Other(refusal_text(handles))
+}
+
+/// The explanation [`refusal`] gives, for a caller that must add what the refusal means for its
+/// own command.
+pub(crate) fn refusal_text(handles: &[Handle]) -> String {
     let mut names: Vec<String> = handles.iter().take(3).map(|h| h.hex()).collect();
     names.sort();
     let more = handles.len().saturating_sub(names.len());
     let list = if more > 0 { format!("{} and {more} more", names.join(", ")) } else { names.join(", ") };
     let what = if handles.len() == 1 { "image" } else { "images" };
-    EngineError::Other(format!(
-        "The position of {what} {list} is locked. Select one of its edges and choose Unlock Position before changing its placement."
-    ))
+    format!("The position of {what} {list} is locked. Select one of its edges and choose Unlock Position before changing its placement.")
 }
 
 /// Every store of the drawing, in a fixed order: model space, each layout, then each block
@@ -215,6 +219,12 @@ pub fn lost_lock(edited: &EntityStore, saved: &EntityStore) -> Option<Handle> {
     None
 }
 
+/// The work one clip call reserves before it runs: each segment can be cut at each boundary
+/// edge, and its points are at most `points + 2 * points * edges`.
+fn clip_op_cost(points: usize, edges: usize) -> usize {
+    points.saturating_mul(edges).saturating_mul(2).saturating_add(points)
+}
+
 /// The largest number of block entities one leaf walk visits.
 pub const MAX_LEAF_VISITS: usize = 4096;
 /// The most image outlines one leaf walk returns.
@@ -234,6 +244,14 @@ pub const MAX_CLIP_OPS: usize = 512;
 /// The most clip work one leaf walk may charge before doing it: call reservations, actual band
 /// scans, scratch/sort/output work, and a region's squared vertices for its bands and triangle fill.
 pub const MAX_CLIP_WORK: usize = 16_000_000;
+/// The most exact image work one selection probe may spend on the references whose displayed
+/// extent the index could not measure: their eligibility gate, painted-edge and hit walks, the
+/// whole-window proof's edge walk and the text scans their exact tests run. It is the figure the
+/// envelope build may spend measuring every container once (see the spatial index's
+/// `MAX_CONTENT_WORK`), so one probe never spends more on the references it could not measure
+/// than the build spent on all of them — and it is one counter for the whole probe, so a drawing
+/// with many unmeasured references cannot restart a full per-reference allowance for each.
+pub const MAX_EXACT_PROBE_WORK: usize = 64 * cadcraft_doc::MAX_ANNO_WORK;
 /// The most annotation-scale copying one leaf walk may charge before it does it: the bytes of a
 /// top-level annotative object's application data, strings, lists and attributes, which
 /// `anno_scaled` clones whole. A draw or a pick walks this, so a hostile object cannot make it
@@ -269,6 +287,11 @@ struct Node<'n> {
     depth: usize,
 }
 
+/// The work one entity visit or array cell charges a shared view-wide allowance. It stands for
+/// the layer, visibility and definition lookups the walk makes before it reads the entity; four
+/// visits are about the one flat charge an envelope scan used to pay whatever it did.
+pub(crate) const WORK_PER_VISIT: usize = 1024;
+
 /// A walk's remaining work. A block graph that branches acyclically (one definition referenced
 /// many times by many definitions) has exponentially many paths but only linearly many entities;
 /// the budget keeps the walk linear in the entities it visits, and stops cleanly rather than
@@ -284,6 +307,10 @@ struct Budget {
     clip_work: usize,
     anno_work: usize,
     names: usize,
+    /// This walk's share of a view-wide allowance, in work units (`None`: only the fixed caps).
+    /// Every visit, array cell, clip reservation and annotation copy charges it before it runs,
+    /// whether or not the walk emits a point for the work.
+    remaining: Option<usize>,
     /// Whole-block-graph loop searches this walk ran (a test-only work count: a later dimension
     /// on the same loop must read the answer the first one found).
     #[cfg(test)]
@@ -291,12 +318,28 @@ struct Budget {
 }
 
 impl Budget {
+    /// Charge `work` to the shared view-wide allowance before it is done. False when the
+    /// allowance can no longer cover it, which stops the walk as an incomplete scan.
+    fn spend(&mut self, work: usize) -> bool {
+        match self.remaining {
+            None => true,
+            Some(left) if work > left => {
+                self.remaining = Some(0);
+                false
+            }
+            Some(left) => {
+                self.remaining = Some(left - work);
+                true
+            }
+        }
+    }
+
     fn visit(&mut self, cap: usize) -> bool {
         if self.visits >= cap {
             false
         } else {
             self.visits += 1;
-            true
+            self.spend(WORK_PER_VISIT)
         }
     }
 
@@ -308,7 +351,7 @@ impl Budget {
             false
         } else {
             self.visits = next;
-            true
+            self.spend(objects.saturating_mul(WORK_PER_VISIT))
         }
     }
 
@@ -329,8 +372,8 @@ impl Budget {
     /// charge its actual band scans, crossing scratch, sorting and containment to the same
     /// remaining allowance. False means the walk stops, without an unclipped outline fallback.
     fn clip_op(&mut self, points: usize, edges: usize) -> bool {
-        let work = points.saturating_mul(edges).saturating_mul(2).saturating_add(points);
-        if self.clip_ops >= MAX_CLIP_OPS || !self.charge_clip(work) {
+        let work = clip_op_cost(points, edges);
+        if self.clip_ops >= MAX_CLIP_OPS || !self.charge_clip(work) || !self.spend(work) {
             return false;
         }
         self.clip_ops += 1;
@@ -342,7 +385,8 @@ impl Budget {
     /// charge that bound. A boundary too dense for the budget stops the walk; it is never
     /// ignored, which would expose an unclipped edge.
     fn clip_region(&mut self, points: usize) -> bool {
-        if self.clip_regions >= MAX_CLIP_REGIONS || !self.charge_clip(points.saturating_mul(points)) {
+        let work = points.saturating_mul(points);
+        if self.clip_regions >= MAX_CLIP_REGIONS || !self.charge_clip(work) || !self.spend(work) {
             return false;
         }
         self.clip_regions += 1;
@@ -358,12 +402,38 @@ impl Budget {
         true
     }
 
+    /// The largest renderer allowance one clip operation may start with: the walk's own fixed
+    /// clip cap and its share of the view-wide allowance, whichever is smaller. A renderer call
+    /// never begins with more work than the walk can still cover, so its actual spending cannot
+    /// outrun the caller's allowance.
+    fn render_limit(&self) -> usize {
+        let cap = MAX_CLIP_WORK.saturating_sub(self.clip_work);
+        match self.remaining {
+            Some(left) => cap.min(left),
+            None => cap,
+        }
+    }
+
+    /// Account one finished renderer operation, **once**. The fixed clip counter records the work
+    /// the renderer really charged (`WorkBudget` also records a refused charge: the refused part
+    /// stands for no work, so it is clamped to `limit`). The shared allowance pays only what a
+    /// reservation charged before the call (`reserved`) did not already cover, so the same work is
+    /// never paid twice. False means the work could not be covered and the walk must stop; the
+    /// caller then never reads a partial result as a complete one.
+    fn settle_clip(&mut self, initial: usize, limit: usize, work: &cadcraft_render::WorkBudget, reserved: usize) -> bool {
+        let actual = work.spent().min(limit);
+        #[cfg(test)]
+        CLIP_WORK_CHARGED.with(|total| total.set(total.get().saturating_add(actual)));
+        self.clip_work = initial.saturating_add(actual).min(MAX_CLIP_WORK);
+        actual <= reserved || self.spend(actual - reserved)
+    }
+
     /// Charge copying an entity for annotation scaling, **before** [`cadcraft_doc::anno_scaled`]
     /// clones it. False means the walk stops: a partial result must not stand in for a complete
     /// one.
     fn anno(&mut self, work: usize) -> bool {
         let next = self.anno_work.saturating_add(work);
-        if next > MAX_ANNO_WORK {
+        if next > MAX_ANNO_WORK || !self.spend(work) {
             return false;
         }
         self.anno_work = next;
@@ -443,15 +513,10 @@ fn saved_any(e: &Entity, accept: &mut dyn FnMut(&Entity) -> bool) -> bool {
     found
 }
 
-/// The definitions one block name resolves to, as the graph spells them: the exact map key's
-/// definition, else the one shared node for its case-folded spelling. The shared node has an edge
-/// to every definition with that spelling, so a name with many case variants adds one edge per
-/// reference and never a cross product, while the query answer stays the union over all matches.
-fn resolved<'a>(exact: &'a std::collections::HashMap<String, usize>, alias: &'a std::collections::HashMap<String, usize>, name: &str) -> &'a [usize] {
-    if let Some(i) = exact.get(name) {
-        return std::slice::from_ref(i);
-    }
-    alias.get(&name.to_ascii_lowercase()).map(std::slice::from_ref).unwrap_or(&[])
+/// The one definition the renderer uses: the exact map key, else the first in name order
+/// with the same spelling without case. One reference contributes at most one graph edge.
+fn resolved(exact: &std::collections::HashMap<String, usize>, folded: &std::collections::HashMap<String, usize>, name: &str) -> Option<usize> {
+    exact.get(name).or_else(|| folded.get(&name.to_ascii_lowercase())).copied()
 }
 
 /// What the drawing's definitions say about pictures and displayed text, computed once per change
@@ -468,14 +533,14 @@ pub(crate) struct PictureFacts {
     stamp: u64,
     /// An exact block map key -> its definition's index.
     exact: std::collections::HashMap<String, usize>,
-    /// A block map key without case -> its one shared graph node. That node links every definition
-    /// with the spelling, so an ambiguous name has a bounded edge count.
-    alias: std::collections::HashMap<String, usize>,
-    /// Per definition and alias node: may its content show a picture / a locked picture /
-    /// displayed text.
+    /// A block map key without case -> the first matching definition's index in name order.
+    folded: std::collections::HashMap<String, usize>,
+    /// Per definition: may its content show a picture / a locked picture / displayed text / an
+    /// image control its own clip keeps outside the placed rectangle.
     picture: Vec<bool>,
     locked: Vec<bool>,
     text: Vec<bool>,
+    clip_control: Vec<bool>,
     /// Definition identity (`Arc` pointer) -> the entities that can show a picture, in draw order.
     relevant: std::collections::HashMap<usize, Vec<Arc<Entity>>>,
     /// The drawing's block-graph loops, shared by every walk of every query that uses these facts:
@@ -492,15 +557,11 @@ impl PictureFacts {
         self.stamp == d.blocks.stamp()
     }
 
-    fn resolve(&self, block: &str) -> &[usize] {
-        resolved(&self.exact, &self.alias, block)
-    }
-
     fn may(&self, flags: &[bool], block: &str) -> bool {
-        let nodes = self.resolve(block);
+        let node = resolved(&self.exact, &self.folded, block);
         #[cfg(test)]
-        RESOLVE_NODES.with(|c| c.set(c.get().saturating_add(nodes.len())));
-        nodes.iter().any(|i| flags.get(*i).copied().unwrap_or(false))
+        RESOLVE_NODES.with(|c| c.set(c.get().saturating_add(usize::from(node.is_some()))));
+        node.and_then(|i| flags.get(i)).copied().unwrap_or(false)
     }
 
     fn may_show_picture(&self, block: &str) -> bool {
@@ -513,6 +574,13 @@ impl PictureFacts {
 
     fn may_show_text(&self, block: &str) -> bool {
         self.may(&self.text, block)
+    }
+
+    /// Whether the definition may keep an image's own-clip control outside the picture's placed
+    /// rectangle. Only a clip that is on can do that; a picture without one draws its rectangle,
+    /// which the drawing's stored bounds already enclose.
+    fn may_show_clip_control(&self, block: &str) -> bool {
+        self.may(&self.clip_control, block)
     }
 
     /// The picture-relevant entities of the definition `block`, in draw order.
@@ -566,6 +634,13 @@ std::thread_local! {
     static FACTS_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static REACHABLE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static WALK_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The renderer work the last leaf scan charged: its actual clip spending, not a reservation.
+    static WALK_CLIP_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The renderer clip work charged across all walks and direct clip calls in this thread.
+    static CLIP_WORK_CHARGED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Painted hit scans a probe measured that charged renderer clip work: the expensive scans,
+    /// not the ones a spent allowance refused after a visit or two.
+    static PROBE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The graph nodes one facts query looked at: one per query, not one per case alias.
     static RESOLVE_NODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The graph edges one facts build stored: definitions plus references, never a cross product.
@@ -600,6 +675,26 @@ fn walk_visits() -> usize {
 #[cfg(test)]
 fn resolve_nodes() -> usize {
     RESOLVE_NODES.with(std::cell::Cell::get)
+}
+
+/// The renderer clip work the last leaf scan charged this thread: a work counter for the shared
+/// allowance rule.
+#[cfg(test)]
+fn walk_clip_work() -> usize {
+    WALK_CLIP_WORK.with(std::cell::Cell::get)
+}
+
+/// The clip work charged so far, including calls outside the painted hit walk.
+#[cfg(test)]
+pub(crate) fn clip_work_charged() -> usize {
+    CLIP_WORK_CHARGED.with(std::cell::Cell::get)
+}
+
+/// Painted hit scans that charged renderer clip work this thread: a work counter for the
+/// one-allowance rule. A scan a spent allowance refused costs no clip work and is not counted.
+#[cfg(test)]
+pub(crate) fn probe_scans() -> usize {
+    PROBE_SCANS.with(std::cell::Cell::get)
 }
 
 /// The graph edges the last facts build stored this thread: a work counter for the build rule.
@@ -644,38 +739,30 @@ fn reachable(edges: &[Vec<usize>], direct: &[bool]) -> Vec<bool> {
 fn build_facts(d: &Drawing) -> PictureFacts {
     let blocks: Vec<(String, Arc<Block>)> = d.blocks.iter().map(|(name, b)| (name.clone(), b.clone())).collect();
     let mut exact = std::collections::HashMap::with_capacity(blocks.len());
-    let mut folded: std::collections::HashMap<String, Vec<usize>> = std::collections::HashMap::new();
+    let mut folded = std::collections::HashMap::with_capacity(blocks.len());
     for (i, (name, _)) in blocks.iter().enumerate() {
         exact.insert(name.clone(), i);
-        folded.entry(name.to_ascii_lowercase()).or_default().push(i);
+        // The block map iterates in name order, as Drawing::block's fallback does.
+        folded.entry(name.to_ascii_lowercase()).or_insert(i);
     }
-    let n = blocks.len();
-    // One shared node per case-folded spelling, after the definitions. A reference that misses the
-    // exact key points at that node, and the node links every definition with the spelling, so N
-    // aliases and N references make N + N edges, never N * N.
-    let mut alias: std::collections::HashMap<String, usize> = std::collections::HashMap::with_capacity(folded.len());
-    for name in folded.keys() {
-        let index = n.saturating_add(alias.len());
-        alias.insert(name.clone(), index);
-    }
-    let nodes = n.saturating_add(alias.len());
+    let nodes = blocks.len();
     let mut edges: Vec<Vec<usize>> = vec![Vec::new(); nodes];
-    for (name, members) in &folded {
-        if let Some(node) = alias.get(name).and_then(|i| edges.get_mut(*i)) {
-            node.extend_from_slice(members);
-        }
-    }
     let mut direct_picture = vec![false; nodes];
     let mut direct_locked = vec![false; nodes];
     let mut direct_text = vec![false; nodes];
+    let mut direct_clip = vec![false; nodes];
     for (block_index, (_, b)) in blocks.iter().enumerate() {
         for e in b.entities.iter() {
             let mut consider = |g: &Entity| {
                 match &g.kind {
-                    EntityKind::Image(_) => {
+                    EntityKind::Image(i) => {
                         direct_picture[block_index] = true;
                         if is_locked(g) {
                             direct_locked[block_index] = true;
+                        }
+                        // Only a clip that is on can leave a control outside the placed rectangle.
+                        if i.clipping && i.clip.len() >= 2 {
+                            direct_clip[block_index] = true;
                         }
                     }
                     EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_) | EntityKind::Table(_) | EntityKind::Tolerance(_) => {
@@ -694,9 +781,10 @@ fn build_facts(d: &Drawing) -> PictureFacts {
                     _ => {}
                 }
                 if let Some(target) = container_block(g)
+                    && let Some(node) = resolved(&exact, &folded, target)
                     && let Some(slot) = edges.get_mut(block_index)
                 {
-                    slot.extend_from_slice(resolved(&exact, &alias, target));
+                    slot.push(node);
                 }
             };
             consider(e);
@@ -716,18 +804,16 @@ fn build_facts(d: &Drawing) -> PictureFacts {
     let picture = reachable(&edges, &direct_picture);
     let locked = reachable(&edges, &direct_locked);
     let text = reachable(&edges, &direct_text);
+    let clip_control = reachable(&edges, &direct_clip);
+    let mut reaches_picture = |g: &Entity| {
+        matches!(g.kind, EntityKind::Image(_))
+            || container_block(g).and_then(|name| resolved(&exact, &folded, name)).and_then(|i| picture.get(i)).copied().unwrap_or(false)
+    };
     let mut relevant: std::collections::HashMap<usize, Vec<Arc<Entity>>> = std::collections::HashMap::new();
     for (_, b) in &blocks {
         let mut v = Vec::new();
         for e in b.entities.iter() {
-            let saved_picture = saved_any(e, &mut |g| {
-                matches!(g.kind, EntityKind::Image(_))
-                    || container_block(g).is_some_and(|t| resolved(&exact, &alias, t).iter().any(|j| picture.get(*j).copied().unwrap_or(false)))
-            });
-            let keep = saved_picture
-                || matches!(e.kind, EntityKind::Image(_))
-                || container_block(e).is_some_and(|t| resolved(&exact, &alias, t).iter().any(|j| picture.get(*j).copied().unwrap_or(false)));
-            if keep {
+            if reaches_picture(e) || saved_any(e, &mut reaches_picture) {
                 v.push(e.clone());
             }
         }
@@ -736,7 +822,17 @@ fn build_facts(d: &Drawing) -> PictureFacts {
         // measured, which holds the same definitions, so each address still names its definition.
         relevant.insert(Arc::as_ptr(b) as usize, v);
     }
-    PictureFacts { stamp: d.blocks.stamp(), exact, alias, picture, locked, text, relevant, loops: Arc::new(cadcraft_render::BlockLoops::new()) }
+    PictureFacts {
+        stamp: d.blocks.stamp(),
+        exact,
+        folded,
+        picture,
+        locked,
+        text,
+        clip_control,
+        relevant,
+        loops: Arc::new(cadcraft_render::BlockLoops::new()),
+    }
 }
 
 /// Whether the container `e` draws displayed text itself, beyond its block content (a multileader's
@@ -784,6 +880,27 @@ pub(crate) fn may_hold_locked_picture_with(facts: &PictureFacts, e: &Entity) -> 
         || saved_any(e, &mut |g| is_locked(g) || container_block(g).is_some_and(|b| facts.may_show_locked(b)))
 }
 
+/// Whether `e` can display a label beyond its stored bounds or draw at a different annotation
+/// scale. Use the same text facts as the displayed envelope scan, including text and attributes
+/// in nested references. The deliberate edge query also checks
+/// [`may_control_outside_stored_bounds`].
+pub(crate) fn may_display_outside_stored_bounds(facts: &PictureFacts, e: &Entity) -> bool {
+    may_show_text_with(facts, e) || cadcraft_doc::is_annotative(e)
+}
+
+/// Whether `e` can keep an image's own-clip control outside the picture's placed rectangle, and so
+/// outside the drawing's stored bounds: the picture's clip is on, or a definition below `e` holds
+/// one. A picture without a clip draws its rectangle, so the stored box remains a sound search
+/// range for its control. Computed from the definition facts, so it costs no block walk per probe.
+pub(crate) fn may_control_outside_stored_bounds(facts: &PictureFacts, e: &Entity) -> bool {
+    fn clipped(g: &Entity) -> bool {
+        matches!(&g.kind, EntityKind::Image(i) if i.clipping && i.clip.len() >= 2)
+    }
+    clipped(e)
+        || container_block(e).is_some_and(|b| facts.may_show_clip_control(b))
+        || saved_any(e, &mut |g| clipped(g) || container_block(g).is_some_and(|b| facts.may_show_clip_control(b)))
+}
+
 /// Whether this view draws a locked picture through `e`: the one decision every selection route
 /// makes before it takes the lock's restricted path. True when the view paints a locked leaf, and
 /// also when a work limit stopped the scan before it could rule one out (the walk then stays on the
@@ -792,14 +909,13 @@ pub(crate) fn may_hold_locked_picture_with(facts: &PictureFacts, e: &Entity) -> 
 /// or frozen, the viewport freeze, HIDEOBJECTS/ISOLATEOBJECTS, an annotation scale that hides it,
 /// or an XCLIP that cuts it away — so every ordinary route then takes the drawing's own code.
 ///
-/// This is the shared view-aware gate: a data-only check first (`may_hold_locked_picture_with`),
-/// then the same painted-edge walk the lock's targets use, so a probe cannot decide differently
-/// from the targets it reaches.
-pub(crate) fn draws_locked_in_view(d: &Drawing, e: &Entity, view: PickView<'_>, facts: &Arc<PictureFacts>) -> bool {
+/// The eligibility scan charges its visits, array cells, clips and annotation lookups to
+/// `remaining` before it runs.
+pub(crate) fn draws_locked_in_view_within(d: &Drawing, e: &Entity, view: PickView<'_>, facts: &Arc<PictureFacts>, remaining: &mut usize) -> bool {
     if !may_hold_locked_picture_with(facts, e) {
         return false;
     }
-    let (hits, complete) = leaf_hit_scan_with(d, e, view, facts);
+    let (hits, complete) = leaf_hit_scan_within(d, e, view, facts, remaining);
     !hits.is_empty() || !complete
 }
 
@@ -807,13 +923,21 @@ pub(crate) fn draws_locked_in_view(d: &Drawing, e: &Entity, view: PickView<'_>, 
 /// degenerate spur in ordinary block picking, but it cannot gain a painted-edge control. Use the
 /// renderer's actual placement and bounded ordinary clipping, without rebuilding the container
 /// or restoring its frame, diagonals, text box or unclipped rectangle.
-pub(crate) fn ordinary_image_distance(d: &Drawing, e: &Entity, p: Vec2, view: PickView<'_>, facts: &Arc<PictureFacts>) -> Option<f64> {
+pub(crate) fn ordinary_image_distance(
+    d: &Drawing,
+    e: &Entity,
+    p: Vec2,
+    view: PickView<'_>,
+    facts: &Arc<PictureFacts>,
+    remaining: &mut usize,
+) -> Option<f64> {
     if !matches!(e.kind, EntityKind::Insert(_)) {
         return None;
     }
     let mut distance = f64::INFINITY;
     let mut outside = true;
     let mut walk = Walk::new(view, true, Arc::clone(facts));
+    walk.budget.remaining = Some(*remaining);
     let complete =
         walk.collect(d, Node { e, xf: Mat3::IDENTITY, inherited: None, owner: None, block: None, depth: 0 }, &mut |leaf, _, xf, clips, budget| {
             if !is_locked(leaf) {
@@ -823,7 +947,8 @@ pub(crate) fn ordinary_image_distance(d: &Drawing, e: &Entity, p: Vec2, view: Pi
                 return true;
             };
             let initial = budget.clip_work;
-            let mut work = cadcraft_render::WorkBudget::new(MAX_CLIP_WORK.saturating_sub(initial), MAX_LEAF_VERTICES.saturating_sub(budget.vertices));
+            let limit = budget.render_limit();
+            let mut work = cadcraft_render::WorkBudget::new(limit, MAX_LEAF_VERTICES.saturating_sub(budget.vertices));
             let own = own_clip_bounded(image, xf, &mut work);
             let picture = PaintedPicture { image, xf, clips, own: &own };
             let result = (|| {
@@ -839,7 +964,12 @@ pub(crate) fn ordinary_image_distance(d: &Drawing, e: &Entity, p: Vec2, view: Pi
                 let image = cadcraft_render::placed_image(image, &xf, raster);
                 cadcraft_render::clip::image_hit_distance_bounded(&image, p, clips.iter().rev().filter(|c| !c.inverted).map(|c| &c.region), &mut work)
             })();
-            budget.clip_work = initial.saturating_add(work.spent()).min(MAX_CLIP_WORK);
+            // The distance work is renderer work too: it pays from the same shared allowance, so
+            // it cannot outrun what the caller has left.
+            if !budget.settle_clip(initial, limit, &work, 0) {
+                outside = false;
+                return false;
+            }
             match result {
                 Some(found) => {
                     distance = distance.min(found);
@@ -851,6 +981,7 @@ pub(crate) fn ordinary_image_distance(d: &Drawing, e: &Entity, p: Vec2, view: Pi
                 }
             }
         });
+    *remaining = walk.budget.remaining.unwrap_or(0);
     (outside && complete).then_some(distance)
 }
 
@@ -971,6 +1102,12 @@ impl<'a> Walk<'a> {
             return true;
         }
         if depth == 0 && cadcraft_doc::is_annotative(e) {
+            // Resolving the view's scale reads the stored list, and `Hidden` returns before any
+            // copy is charged. Charge the lookup first, so a long list cannot be scanned for free
+            // on every probe; an unaffordable one is an incomplete scan, never a free answer.
+            if !self.budget.anno(cadcraft_doc::anno_lookup_work(e)) {
+                return false;
+            }
             match d.anno_draw_in(e, self.anno) {
                 cadcraft_doc::AnnoDraw::Hidden => return true,
                 cadcraft_doc::AnnoDraw::Scaled(f) => {
@@ -1284,18 +1421,23 @@ fn clip_edges(
     budget: &mut Budget,
 ) -> Option<Vec<Vec<Vec2>>> {
     let initial = budget.clip_work;
-    let mut work = cadcraft_render::WorkBudget::new(MAX_CLIP_WORK.saturating_sub(initial), MAX_LEAF_VERTICES.saturating_sub(budget.vertices));
+    // The renderer may spend what the walk still has, never a fresh clip cap of its own.
+    let limit = budget.render_limit();
+    let mut work = cadcraft_render::WorkBudget::new(limit, MAX_LEAF_VERTICES.saturating_sub(budget.vertices));
+    // Reservations charged to the shared allowance before each call; the finished call pays only
+    // the part its reservation did not already cover.
+    let mut reserved = 0usize;
     let result = (|| {
         let mut edges = edges;
         for (region, inverted) in clips.iter().map(|c| (&c.region, c.inverted)).chain(viewport.map(|v| (v, false))) {
             for poly in &edges {
                 // Keep the call/count reservation and actual renderer work in one allowance,
                 // including cuts after an earlier ancestor or viewport has split the outline.
-                budget.clip_work = initial.saturating_add(work.spent()).min(MAX_CLIP_WORK);
-                let before = budget.clip_work;
-                if !budget.clip_op(poly.len(), region.polygon().len().max(1)) || !work.spend(budget.clip_work - before) {
+                let cost = clip_op_cost(poly.len(), region.polygon().len().max(1));
+                if !budget.clip_op(poly.len(), region.polygon().len().max(1)) {
                     return None;
                 }
+                reserved = reserved.saturating_add(cost);
             }
             edges = region.clip_polylines_bounded(&edges, inverted, &mut work)?;
             if edges.is_empty() {
@@ -1304,9 +1446,13 @@ fn clip_edges(
         }
         Some(edges)
     })();
-    // WorkBudget records refused charges too. Clamp that attempted charge to the allowance;
-    // the refused operation did no work and the caller stops instead of reusing partial output.
-    budget.clip_work = initial.saturating_add(work.spent()).min(MAX_CLIP_WORK);
+    // The renderer's real spending replaces the reservation in the fixed clip counter, and the
+    // shared allowance keeps the part a reservation did not cover. A refused charge is clamped
+    // to the allowance: the refused operation did no work, and the caller stops instead of
+    // reusing partial output.
+    if !budget.settle_clip(initial, limit, &work, reserved) {
+        return None;
+    }
     result
 }
 
@@ -1511,12 +1657,16 @@ fn along(a: Vec2, d: Vec2, len: f64, p: Vec2) -> (f64, f64) {
 ///   are stored, from the walk's one remaining clip allowance.
 fn painted_boundary(areas: &[Area<'_>], eps: f64, budget: &mut Budget) -> Option<Vec<Vec<Vec2>>> {
     let initial = budget.clip_work;
+    // The area walk is renderer work like a clip call: it may spend only what the walk has left.
+    let limit = budget.render_limit();
     let cap = MAX_LEAF_VERTICES.saturating_sub(budget.vertices);
-    let mut work = cadcraft_render::WorkBudget::new(MAX_CLIP_WORK.saturating_sub(initial), cap);
+    let mut work = cadcraft_render::WorkBudget::new(limit, cap);
     let result = boundary_within(areas, eps, &mut budget.clip_ops, cap, &mut work);
     // WorkBudget records a refused charge too. Clamp it to the allowance: the refused step did
     // no work, and the caller stops instead of using a partial boundary.
-    budget.clip_work = initial.saturating_add(work.spent()).min(MAX_CLIP_WORK);
+    if !budget.settle_clip(initial, limit, &work, 0) {
+        return None;
+    }
     result
 }
 
@@ -1907,9 +2057,14 @@ fn leaf_outlines(
 
 fn read_own_clip(i: &Image, xf: Mat3, budget: &mut Budget) -> OwnClip {
     let initial = budget.clip_work;
-    let mut work = cadcraft_render::WorkBudget::new(MAX_CLIP_WORK.saturating_sub(initial), MAX_LEAF_VERTICES.saturating_sub(budget.vertices));
+    // Reading and filling the own clip is renderer work: it may spend only what the walk has
+    // left, so a visit that spent the balance also refuses the clip this leaf would draw.
+    let limit = budget.render_limit();
+    let mut work = cadcraft_render::WorkBudget::new(limit, MAX_LEAF_VERTICES.saturating_sub(budget.vertices));
     let own = own_clip_bounded(i, xf, &mut work);
-    budget.clip_work = initial.saturating_add(work.spent()).min(MAX_CLIP_WORK);
+    if !budget.settle_clip(initial, limit, &work, 0) {
+        return OwnClip::Unresolved;
+    }
     own
 }
 
@@ -2172,27 +2327,62 @@ pub fn leaf_edge_scan<'a>(d: &Drawing, e: &Entity, xf: Mat3, view: impl Into<Pic
 
 /// [`leaf_edge_scan`] with the facts already measured once by the caller.
 pub(crate) fn leaf_edge_scan_with(d: &Drawing, e: &Entity, xf: Mat3, view: PickView<'_>, facts: &Arc<PictureFacts>) -> EdgeScan {
-    leaf_edge_scan_impl(d, e, xf, view, facts, Wanted::Control, None)
+    leaf_edge_scan_impl(d, e, xf, view, facts, EdgeKind::Control, None)
+}
+
+/// [`leaf_edge_scan_with`] drawing on one view-wide allowance with its query's other stages:
+/// every visit, array cell, clip reservation and annotation copy is charged to `remaining`
+/// **before** it runs, and the scan leaves the rest of it there. A scan the allowance stopped is
+/// incomplete, whether or not it emitted a point.
+pub(crate) fn leaf_edge_scan_within(
+    d: &Drawing,
+    e: &Entity,
+    xf: Mat3,
+    view: PickView<'_>,
+    facts: &Arc<PictureFacts>,
+    remaining: &mut usize,
+) -> EdgeScan {
+    leaf_edge_scan_impl(d, e, xf, view, facts, EdgeKind::Control, Some(remaining))
 }
 
 /// [`leaf_edge_scan_with`] with the painted boundaries only, for a window proof: a picture whose
-/// own clip shares no area with it paints nothing a window must hold.
-pub(crate) fn painted_edge_scan_with(d: &Drawing, e: &Entity, xf: Mat3, view: PickView<'_>, facts: &Arc<PictureFacts>) -> EdgeScan {
-    leaf_edge_scan_impl(d, e, xf, view, facts, Wanted::Painted, None)
+/// own clip shares no area with it paints nothing a window must hold. Every visit, array cell, clip
+/// reservation and annotation copy is charged to `remaining` **before** it runs, and the scan
+/// leaves the rest of it there.
+pub(crate) fn painted_edge_scan_within(
+    d: &Drawing,
+    e: &Entity,
+    xf: Mat3,
+    view: PickView<'_>,
+    facts: &Arc<PictureFacts>,
+    remaining: &mut usize,
+) -> EdgeScan {
+    leaf_edge_scan_impl(d, e, xf, view, facts, EdgeKind::Painted, Some(remaining))
 }
 
-/// [`leaf_edge_scan_with`] that also runs the window hole rule on each picture's painted area.
-/// The painted test uses the same walk, so a picture the edge cap omits is not silently tested
-/// either; a refusal stops the walk and is reported in [`EdgeScan::window_refused`].
-pub(crate) fn leaf_edge_scan_with_painted(
+/// [`painted_edge_scan_within`] that also runs the window hole rule on each picture's painted
+/// area. The painted test uses the same walk, so a picture the edge cap omits is not silently
+/// tested either; a refusal stops the walk and is reported in [`EdgeScan::window_refused`].
+pub(crate) fn leaf_edge_scan_with_painted_within(
     d: &Drawing,
     e: &Entity,
     xf: Mat3,
     view: PickView<'_>,
     facts: &Arc<PictureFacts>,
     painted: &mut dyn FnMut(&PaintedPicture<'_>) -> bool,
+    remaining: &mut usize,
 ) -> EdgeScan {
-    leaf_edge_scan_impl(d, e, xf, view, facts, Wanted::Painted, Some(painted))
+    leaf_edge_scan_impl(d, e, xf, view, facts, EdgeKind::PaintedWith(painted), Some(remaining))
+}
+
+/// What an edge scan returns, and the window rule a painted one may also run.
+enum EdgeKind<'p> {
+    /// Every visible control edge.
+    Control,
+    /// The painted boundaries only.
+    Painted,
+    /// The painted boundaries, with the window hole rule run on each picture's paint.
+    PaintedWith(&'p mut dyn FnMut(&PaintedPicture<'_>) -> bool),
 }
 
 fn leaf_edge_scan_impl(
@@ -2201,12 +2391,17 @@ fn leaf_edge_scan_impl(
     xf: Mat3,
     view: PickView<'_>,
     facts: &Arc<PictureFacts>,
-    wanted: Wanted,
-    mut painted: Option<&mut dyn FnMut(&PaintedPicture<'_>) -> bool>,
+    mut kind: EdgeKind<'_>,
+    remaining: Option<&mut usize>,
 ) -> EdgeScan {
     let mut out = Vec::new();
     let mut window_refused = false;
+    let wanted = match kind {
+        EdgeKind::Control => Wanted::Control,
+        EdgeKind::Painted | EdgeKind::PaintedWith(_) => Wanted::Painted,
+    };
     let mut walk = Walk::new(view, true, Arc::clone(facts));
+    walk.budget.remaining = remaining.as_deref().copied();
     let complete = walk.collect(d, Node { e, xf, inherited: None, owner: None, block: None, depth: 0 }, &mut |leaf, owner, xf_at, clips, budget| {
         if budget.edges >= MAX_LEAF_EDGES || budget.vertices >= MAX_LEAF_VERTICES {
             return false;
@@ -2217,7 +2412,7 @@ fn leaf_edge_scan_impl(
         if world.is_empty() {
             return true;
         }
-        if let Some(test) = painted.as_deref_mut() {
+        if let EdgeKind::PaintedWith(test) = &mut kind {
             let picture = PaintedPicture { image: i, xf: xf_at, clips, own: &own };
             if !test(&picture) {
                 window_refused = true;
@@ -2234,6 +2429,11 @@ fn leaf_edge_scan_impl(
         out.push((owner, leaf.handle, world));
         true
     });
+    #[cfg(test)]
+    WALK_CLIP_WORK.with(|c| c.set(walk.budget.clip_work));
+    if let Some(left) = remaining {
+        *left = walk.budget.remaining.unwrap_or(0);
+    }
     EdgeScan { edges: out, complete, window_refused }
 }
 
@@ -2250,15 +2450,20 @@ pub(crate) fn each_picture_rect(
     xf: Mat3,
     view: PickView<'_>,
     facts: &Arc<PictureFacts>,
+    remaining: &mut usize,
     emit: &mut dyn FnMut(&[Vec2]) -> bool,
 ) -> bool {
     let mut walk = Walk::new(view, false, Arc::clone(facts));
     walk.visit_cap = MAX_PROOF_VISITS;
-    walk.collect(d, Node { e, xf, inherited: None, owner: None, block: None, depth: 0 }, &mut |leaf, _owner, xf_at, _clips, _budget| {
-        let Some(i) = placement(leaf) else { return true };
-        let quad: Vec<Vec2> = placement_quad(i).into_iter().map(|q| xf_at.apply(q)).collect();
-        emit(&quad)
-    })
+    walk.budget.remaining = Some(*remaining);
+    let complete =
+        walk.collect(d, Node { e, xf, inherited: None, owner: None, block: None, depth: 0 }, &mut |leaf, _owner, xf_at, _clips, _budget| {
+            let Some(i) = placement(leaf) else { return true };
+            let quad: Vec<Vec2> = placement_quad(i).into_iter().map(|q| xf_at.apply(q)).collect();
+            emit(&quad)
+        });
+    *remaining = walk.budget.remaining.unwrap_or(0);
+    complete
 }
 
 /// The leaf images a bounded scan found, and whether that answer is complete: the walk finished,
@@ -2314,21 +2519,37 @@ pub fn edge_hit<'a>(
     viewport: Option<&cadcraft_render::clip::PolyClip>,
 ) -> Option<(Option<String>, Handle)> {
     let facts = facts(d);
-    edge_hit_with(d, e, p, aperture, view.into(), viewport, &facts)
+    edge_hit_with(d, e, EdgeHit { p, aperture, view: view.into(), viewport }, &facts)
 }
 
 /// [`edge_hit`] with the facts already measured once by the caller.
-pub(crate) fn edge_hit_with(
+pub(crate) fn edge_hit_with(d: &Drawing, e: &Entity, q: EdgeHit<'_>, facts: &Arc<PictureFacts>) -> Option<(Option<String>, Handle)> {
+    edge_hit_impl(d, e, q, facts, None)
+}
+
+/// [`edge_hit_with`] drawing on one view-wide allowance with its query's other stages: the walk
+/// charges every visit, array cell, clip reservation and annotation copy to `remaining` **before**
+/// it runs, and the scan leaves the rest of it there.
+pub(crate) fn edge_hit_within(
     d: &Drawing,
     e: &Entity,
-    p: Vec2,
-    aperture: f64,
-    view: PickView<'_>,
-    viewport: Option<&cadcraft_render::clip::PolyClip>,
+    q: EdgeHit<'_>,
     facts: &Arc<PictureFacts>,
+    remaining: &mut usize,
+) -> Option<(Option<String>, Handle)> {
+    edge_hit_impl(d, e, q, facts, Some(remaining))
+}
+
+fn edge_hit_impl(
+    d: &Drawing,
+    e: &Entity,
+    EdgeHit { p, aperture, view, viewport }: EdgeHit<'_>,
+    facts: &Arc<PictureFacts>,
+    remaining: Option<&mut usize>,
 ) -> Option<(Option<String>, Handle)> {
     let mut hit = None;
     let mut walk = Walk::new(view, true, Arc::clone(facts));
+    walk.budget.remaining = remaining.as_deref().copied();
     walk.collect(d, Node { e, xf: Mat3::IDENTITY, inherited: None, owner: None, block: None, depth: 0 }, &mut |leaf, owner, xf_at, clips, budget| {
         if budget.edges >= MAX_LEAF_EDGES || budget.vertices >= MAX_LEAF_VERTICES {
             return false;
@@ -2349,7 +2570,21 @@ pub(crate) fn edge_hit_with(
         }
         true
     });
+    if let Some(left) = remaining {
+        *left = walk.budget.remaining.unwrap_or(0);
+    }
     hit
+}
+
+/// Where one deliberate image-edge query looks: the point, the pick-box radius, the view it is
+/// asked through and the viewport region it must be inside (the model region the active viewport
+/// shows; an edge outside it is no control).
+#[derive(Clone, Copy)]
+pub(crate) struct EdgeHit<'a> {
+    pub(crate) p: Vec2,
+    pub(crate) aperture: f64,
+    pub(crate) view: PickView<'a>,
+    pub(crate) viewport: Option<&'a cadcraft_render::clip::PolyClip>,
 }
 
 /// One locked image leaf as a selection route sees it: the boundary of the area its pixels are
@@ -2376,8 +2611,26 @@ pub fn leaf_hit_scan<'a>(d: &Drawing, e: &Entity, view: impl Into<PickView<'a>>)
 
 /// [`leaf_hit_scan`] with the facts already measured once by the caller.
 pub(crate) fn leaf_hit_scan_with(d: &Drawing, e: &Entity, view: PickView<'_>, facts: &Arc<PictureFacts>) -> (Vec<LeafHit>, bool) {
+    leaf_hit_scan_impl(d, e, view, facts, None)
+}
+
+/// [`leaf_hit_scan_with`] drawing on one view-wide allowance with its query's other stages: every
+/// visit, array cell, clip reservation and annotation copy is charged to `remaining` before it
+/// runs, and the scan leaves the rest of it there.
+pub(crate) fn leaf_hit_scan_within(
+    d: &Drawing,
+    e: &Entity,
+    view: PickView<'_>,
+    facts: &Arc<PictureFacts>,
+    remaining: &mut usize,
+) -> (Vec<LeafHit>, bool) {
+    leaf_hit_scan_impl(d, e, view, facts, Some(remaining))
+}
+
+fn leaf_hit_scan_impl(d: &Drawing, e: &Entity, view: PickView<'_>, facts: &Arc<PictureFacts>, remaining: Option<&mut usize>) -> (Vec<LeafHit>, bool) {
     let mut out = Vec::new();
     let mut walk = Walk::new(view, true, Arc::clone(facts));
+    walk.budget.remaining = remaining.as_deref().copied();
     let node = Node { e, xf: Mat3::IDENTITY, inherited: None, owner: None, block: None, depth: 0 };
     let complete = walk.collect(d, node, &mut |leaf, _owner, xf_at, clips, budget| {
         if budget.edges >= MAX_LEAF_EDGES || budget.vertices >= MAX_LEAF_VERTICES {
@@ -2399,8 +2652,80 @@ pub(crate) fn leaf_hit_scan_with(d: &Drawing, e: &Entity, view: PickView<'_>, fa
         true
     });
     #[cfg(test)]
-    WALK_VISITS.with(|c| c.set(walk.budget.visits));
+    {
+        WALK_VISITS.with(|c| c.set(walk.budget.visits));
+        WALK_CLIP_WORK.with(|c| c.set(walk.budget.clip_work));
+    }
+    if let Some(left) = remaining {
+        *left = walk.budget.remaining.unwrap_or(0);
+    }
     (out, complete)
+}
+
+/// One selection probe's exact-image work: the single allowance it spends on the references whose
+/// displayed extent the index could not measure, and the painted hit scans it already paid for.
+/// Every route of one probe — the point pick, its cycling list, a window, a crossing window, a
+/// fence, a window polygon and the deliberate image-edge query — makes one of these and hands it
+/// to each candidate, so a drawing with many unmeasured references cannot restart a full
+/// per-reference allowance for each of them. The answers are memoized by handle because the gate,
+/// the width filter, the exact hit test and the text scan all ask the same question about the same
+/// reference; it is paid for once.
+#[derive(Default)]
+pub struct ProbeWork {
+    /// The shared allowance left, in the same work units as [`MAX_EXACT_PROBE_WORK`].
+    remaining: std::cell::Cell<usize>,
+    /// Painted hit scans already paid for, by handle: the leaves a top-level object shows and
+    /// whether the walk covered them all.
+    hits: std::cell::RefCell<std::collections::HashMap<u64, Arc<(Vec<LeafHit>, bool)>>>,
+}
+
+impl ProbeWork {
+    /// A probe that may spend the whole [`MAX_EXACT_PROBE_WORK`].
+    pub fn new() -> Self {
+        ProbeWork { remaining: std::cell::Cell::new(MAX_EXACT_PROBE_WORK), ..Default::default() }
+    }
+
+    /// The work this probe has left: a work counter for the tests, not a clock.
+    #[cfg(test)]
+    pub(crate) fn remaining(&self) -> usize {
+        self.remaining.get()
+    }
+
+    /// Run `f` on the probe's remaining allowance. The stage charges what it does before doing it
+    /// and leaves the rest in the counter, so one probe's stages share one number.
+    pub(crate) fn with_remaining<T>(&self, f: impl FnOnce(&mut usize) -> T) -> T {
+        let mut left = self.remaining.get();
+        let out = f(&mut left);
+        self.remaining.set(left);
+        out
+    }
+
+    /// The painted hit scan of `e`, measured at most once per probe for one handle.
+    pub(crate) fn hits(&self, d: &Drawing, e: &Entity, view: PickView<'_>, facts: &Arc<PictureFacts>) -> Arc<(Vec<LeafHit>, bool)> {
+        if let Some(found) = self.hits.borrow().get(&e.handle.0) {
+            return Arc::clone(found);
+        }
+        let (leaves, complete) = self.with_remaining(|left| leaf_hit_scan_impl(d, e, view, facts, Some(left)));
+        #[cfg(test)]
+        if WALK_CLIP_WORK.with(std::cell::Cell::get) > 0 {
+            PROBE_SCANS.with(|c| c.set(c.get().saturating_add(1)));
+        }
+        let answer = Arc::new((leaves, complete));
+        self.hits.borrow_mut().insert(e.handle.0, Arc::clone(&answer));
+        answer
+    }
+
+    /// Whether this view draws a locked picture through `e`
+    /// ([`draws_locked_in_view_within`]), charged to the probe's one allowance. A scan the allowance
+    /// stopped answers `true`, exactly as the fixed caps do: a spent scan is not proof that the
+    /// view paints no locked picture.
+    pub(crate) fn gate(&self, d: &Drawing, e: &Entity, view: PickView<'_>, facts: &Arc<PictureFacts>) -> bool {
+        if !may_hold_locked_picture_with(facts, e) {
+            return false;
+        }
+        let (leaves, complete) = &*self.hits(d, e, view, facts);
+        !leaves.is_empty() || !complete
+    }
 }
 /// Whether `e` draws block content the renderer expands, and so can show an image leaf: a block
 /// reference (`render::blocks::insert`), a multileader's block content (`draw_mleader`) or a
@@ -2499,7 +2824,7 @@ pub fn set_locked(d: &mut Drawing, store: &ImageStore, h: Handle, locked: bool) 
             &mut d.layouts.iter_mut().find(|l| l.name.eq_ignore_ascii_case(&key))?.entities
         }
         ImageStore::Block(name) => {
-            let key = d.blocks.keys().find(|k| k.eq_ignore_ascii_case(name))?.clone();
+            let key = if d.blocks.contains_key(name) { name.clone() } else { d.blocks.keys().find(|k| k.eq_ignore_ascii_case(name))?.clone() };
             &mut Arc::make_mut(d.blocks.get_mut(&key)?).entities
         }
     };
@@ -2599,6 +2924,128 @@ mod tests {
         assert!(!same_placement_exactly(&a, &b), "a direct write sees every difference, however small");
     }
 
+    /// A picture whose own clip is dense enough that its boundary fill costs far more than one
+    /// visit charge, as the retained renderer witness measured (240..10,252 work units for
+    /// outlines of 4..516 points).
+    fn dense_clipped_picture(points: usize) -> Image {
+        let mut clip = vec![Vec2::new(0.0, 0.0), Vec2::new(4.0, 0.0), Vec2::new(4.0, 2.0)];
+        for i in 0..points {
+            clip.push(Vec2::new(4.0 - 4.0 * i as f64 / points as f64, if i % 2 == 0 { 1.9 } else { 1.0 }));
+        }
+        clip.push(Vec2::ZERO);
+        Image {
+            clipping: true,
+            clip,
+            insert: Vec3::ZERO,
+            u: Vec3::new(1.0, 0.0, 0.0),
+            v: Vec3::new(0.0, 1.0, 0.0),
+            size: Vec2::new(8.0, 4.0),
+            ..Image::default()
+        }
+    }
+
+    /// One reference to a block holding one dense clipped locked picture, as the retained probes
+    /// build it.
+    fn dense_clipped_reference(points: usize) -> (Drawing, Handle) {
+        let mut d = Drawing::new_metric();
+        let mut b = Block::new("DENSE_CLIP_PICTURE");
+        let mut common = Common::default();
+        common.set_image_position_locked(true);
+        b.entities.push(Entity { handle: Handle(0x9F_0020), common, kind: EntityKind::Image(dense_clipped_picture(points)) });
+        d.blocks.insert("DENSE_CLIP_PICTURE".into(), Arc::new(b));
+        let h =
+            d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "DENSE_CLIP_PICTURE".into(), ..Default::default() })).unwrap();
+        (d, h)
+    }
+
+    /// A probe pays for one reference's painted scan once: the gate, the width filter and the exact
+    /// hit test all read the same answer, so the same work is never charged twice.
+    #[test]
+    fn a_probe_pays_for_a_reference_once() {
+        let (d, h) = dense_clipped_reference(2_000);
+        let e = d.entity(h).unwrap();
+        let facts = facts(&d);
+        let view = PickView::drawing();
+        let work = ProbeWork::new();
+        let full = work.remaining();
+        let first = work.hits(&d, e, view, &facts);
+        let after_first = work.remaining();
+        assert!(after_first < full, "the scan spent the probe's allowance");
+        let again = work.hits(&d, e, view, &facts);
+        assert!(Arc::ptr_eq(&first, &again), "the answer is reused");
+        assert_eq!(work.remaining(), after_first, "a reused answer is not paid for twice");
+        assert!(work.gate(&d, e, view, &facts), "the gate reads the same painted scan");
+        assert_eq!(work.remaining(), after_first, "the gate pays nothing more");
+        assert!(first.1 && !first.0.is_empty(), "the control: the scan covered the reference");
+    }
+
+    #[test]
+    fn the_placed_picture_proof_spends_the_callers_allowance() {
+        let (d, h) = dense_clipped_reference(2_000);
+        let e = d.entity(h).unwrap();
+        let facts = facts(&d);
+        let view = PickView::drawing();
+        let mut remaining = 2 * WORK_PER_VISIT;
+        let mut seen = 0;
+        let mut visit = |_: &[Vec2]| {
+            seen += 1;
+            true
+        };
+        assert!(!each_picture_rect(&d, e, Mat3::IDENTITY, view, &facts, &mut remaining, &mut visit));
+        assert_eq!(remaining, 0);
+        let mut remaining = 4 * WORK_PER_VISIT;
+        assert!(each_picture_rect(&d, e, Mat3::IDENTITY, view, &facts, &mut remaining, &mut visit));
+        assert_eq!(seen, 1, "only the funded walk visits the picture");
+    }
+
+    #[test]
+    fn the_image_distance_fallback_spends_the_callers_allowance() {
+        let (d, h) = dense_clipped_reference(2_000);
+        let e = d.entity(h).unwrap();
+        let facts = facts(&d);
+        let view = PickView::drawing();
+        let away = Vec2::new(100.0, 100.0);
+        let mut remaining = 3 * WORK_PER_VISIT;
+        assert!(ordinary_image_distance(&d, e, away, view, &facts, &mut remaining).is_none());
+        assert_eq!(remaining, 0);
+        let full = MAX_EXACT_PROBE_WORK;
+        let mut remaining = full;
+        assert_eq!(ordinary_image_distance(&d, e, away, view, &facts, &mut remaining), Some(f64::INFINITY));
+        assert!(remaining < full - 3 * WORK_PER_VISIT, "the funded path pays for both the visits and the clip");
+    }
+
+    /// A visit that spends the shared allowance also refuses the clip it would have drawn, so one
+    /// visit and its own clip cannot overshoot the allowance: the renderer never starts with more
+    /// work than the caller has left. The counters here are the renderer's actual charges, not
+    /// reservations, and the control proves the same walk measures the boundary when it can pay.
+    #[test]
+    fn a_visit_and_its_own_clip_cannot_overshoot_the_shared_allowance() {
+        let (d, h) = dense_clipped_reference(2_000);
+        let e = d.entity(h).unwrap();
+        let facts = facts(&d);
+        let view = PickView::drawing();
+        // The reference and its one copy spend the allowance, so the leaf's own clip is refused
+        // before it is read: no renderer work starts outside the allowance.
+        let mut spent = 2 * WORK_PER_VISIT;
+        let (hits, complete) = leaf_hit_scan_within(&d, e, view, &facts, &mut spent);
+        assert!(hits.is_empty() && !complete, "the spent allowance stops the scan");
+        assert_eq!(spent, 0, "the visits spent the shared allowance");
+        assert_eq!(walk_clip_work(), 0, "the refused clip did no renderer work");
+        // One more visit covers the leaf too, but not its 2,004-point clip: the clip's whole renderer
+        // allowance is what is left, not a fresh clip cap.
+        let mut tight = 3 * WORK_PER_VISIT + 64;
+        let (hits, complete) = leaf_hit_scan_within(&d, e, view, &facts, &mut tight);
+        assert!(hits.is_empty() && !complete, "the unaffordable clip leaves the scan incomplete");
+        assert_eq!(tight, 0);
+        assert!(walk_clip_work() <= 64, "the clip spends at most what the allowance left it");
+        // The control: the whole allowance pays for the visits and the real boundary work.
+        let mut full = MAX_EXACT_PROBE_WORK;
+        let (hits, complete) = leaf_hit_scan_within(&d, e, view, &facts, &mut full);
+        assert!(complete && !hits.is_empty(), "the painted boundary is measured");
+        assert!(full < MAX_EXACT_PROBE_WORK, "the shared allowance paid for the work");
+        assert!(walk_clip_work() > WORK_PER_VISIT, "the control charged the renderer's actual boundary work");
+    }
+
     #[test]
     fn a_branching_block_graph_stops_at_the_budget_without_a_false_edge() {
         // C holds the image; B holds 100 references to C; A holds 100 references to B. The paths
@@ -2676,6 +3123,50 @@ mod tests {
 
     fn blocked_for(d: &Drawing, h: Handle) -> bool {
         bounds_blocked(d, d.entity(h).unwrap(), &Bounds2::new(Vec2::ZERO, Vec2::ZERO), &[])
+    }
+
+    /// The view's annotation scale lives in a stored list, and `Hidden` is an answer that already
+    /// read it. The lookup is charged before that scan, so an unaffordable list is an incomplete
+    /// scan rather than a free one, and the affordable lists keep their ordinary answers.
+    #[test]
+    fn an_annotation_scale_lookup_is_charged_before_a_hidden_answer() {
+        fn walk_scales(scales: Vec<cadcraft_doc::AnnoScale>, factor: f64) -> (bool, usize, usize, usize) {
+            let mut d = Drawing::new_metric();
+            d.header.set_i64("ANNOALLVISIBLE", 0);
+            let mut b = cadcraft_doc::Block::new("ANNO");
+            b.entities.push(Entity::new(Handle(0x700), EntityKind::Line(cadcraft_doc::Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) })));
+            d.blocks.insert("ANNO".into(), Arc::new(b));
+            let h = d
+                .add(
+                    &Space::Model,
+                    Common { anno_scales: scales, ..Common::default() },
+                    EntityKind::Insert(cadcraft_doc::Insert { block: "ANNO".into(), ..Default::default() }),
+                )
+                .unwrap();
+            let e = d.entity(h).unwrap();
+            let lookup = cadcraft_doc::anno_lookup_work(e);
+            let mut walk = Walk::new(PickView::in_viewport(&[], cadcraft_doc::AnnoView::Viewport(factor)), false, facts(&d));
+            let complete =
+                walk.collect(&d, Node { e, xf: Mat3::IDENTITY, inherited: None, owner: None, block: None, depth: 0 }, &mut |_, _, _, _, _| true);
+            (complete, walk.budget.anno_work, lookup, walk.budget.visits)
+        }
+        // One stored 1:1 scale, viewed at 2:1 with ANNOALLVISIBLE 0: hidden, and the lookup is
+        // charged before that answer. A hidden object within the allowance stays hidden.
+        let (complete, charged, lookup, visits) = walk_scales(vec![cadcraft_doc::AnnoScale::unit()], 2.0);
+        assert!(complete, "an affordable scale list is a complete scan");
+        assert_eq!(visits, 1, "the hidden reference is visited once");
+        assert_eq!(charged, lookup, "the lookup is charged even though nothing is copied");
+        assert_eq!(lookup, std::mem::size_of::<cadcraft_doc::AnnoScale>(), "one stored entry");
+        // The viewport's own scale still draws, and pays for the lookup and the copy.
+        let (complete, charged, lookup, _) = walk_scales(vec![cadcraft_doc::AnnoScale::new("1:2", 1.0, 2.0)], 2.0);
+        assert!(complete, "a supported scale is a complete scan");
+        assert!(charged > lookup, "a drawn copy is charged on top of the lookup: {charged} <= {lookup}");
+        // A list past the per-object cap is refused before it is scanned: the walk is incomplete,
+        // never a free `Hidden`.
+        let huge = vec![cadcraft_doc::AnnoScale::unit(); MAX_ANNO_WORK / std::mem::size_of::<cadcraft_doc::AnnoScale>() + 1];
+        let (complete, _, lookup, _) = walk_scales(huge, 2.0);
+        assert!(lookup > MAX_ANNO_WORK, "the fixture's list is past the cap: {lookup}");
+        assert!(!complete, "an unaffordable lookup stops the walk");
     }
 
     #[test]
@@ -2875,11 +3366,10 @@ mod tests {
             d.add(&Space::Model, Common::default(), EntityKind::Insert(cadcraft_doc::Insert { block: "TE ".into(), ..Default::default() })).unwrap();
         assert!(!blocked_for(&d, a), "the plain definition has no locked picture");
         assert!(blocked_for(&d, b), "the locked definition keeps its own picture");
-        // A spelling with no exact key resolves without case, as Drawing::block does; where two
-        // definitions match without case, the safe answer (may show) applies.
+        // A spelling with no exact key resolves without case, while still distinguishing spaces.
         let c =
             d.add(&Space::Model, Common::default(), EntityKind::Insert(cadcraft_doc::Insert { block: "te ".into(), ..Default::default() })).unwrap();
-        assert!(blocked_for(&d, c), "an ambiguous case-insensitive name answers may show");
+        assert!(blocked_for(&d, c), "the name with a space still resolves to the locked definition");
     }
 
     #[test]
@@ -3361,7 +3851,7 @@ mod tests {
             "the whole-graph search is charged to the walk's existing budget"
         );
     }
-    /// Definitions whose names differ only in case make one shared graph node, not N * N edges.
+    /// Each differently cased reference points to one definition, so graph work stays linear.
     #[test]
     fn case_aliases_are_one_shared_node_for_build_and_query() {
         let mut d = Drawing::new_metric();
@@ -3394,7 +3884,7 @@ mod tests {
         for _ in 0..1000 {
             assert!(facts.may_show_locked("abcdefghij"));
         }
-        assert_eq!(resolve_nodes() - queries, 1000, "one shared node per query whatever the aliases");
+        assert_eq!(resolve_nodes() - queries, 1000, "one definition per query whatever the aliases");
     }
 
     #[test]

@@ -488,7 +488,7 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
         let h = doc.new_handle();
         put(doc, &r, to_host(&to_world, e, h))?;
         if working {
-            r.items.push(WorkItem { copy: h, source: Some(e.handle) });
+            r.items.push(WorkItem { copy: h, source: Some(e.handle), imported: false });
         } else {
             r.ghosts.push((h, e.handle));
         }
@@ -588,11 +588,11 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
             if let Some(cur) = cur {
                 let c = doc.new_handle();
                 put(doc, &r, to_host(&r.to_world, &cur, c))?;
-                r.items.push(WorkItem { copy: c, source: Some(src) });
+                r.items.push(WorkItem { copy: c, source: Some(src), imported: false });
                 added += 1;
             }
         } else {
-            r.items.push(WorkItem { copy: *h, source: None });
+            r.items.push(WorkItem { copy: *h, source: None, imported: true });
             added += 1;
         }
     }
@@ -703,6 +703,25 @@ struct Written {
 /// Replace the block's objects by the working set (and move the drawing objects added to it
 /// into the block). Returns the number of objects the block has now.
 fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<usize> {
+    // A drawing object REFSET added keeps its handle and owning space until this save moves it into
+    // the definition. One that became locked while it stood in the edit would change both under its
+    // lock, so the save is refused before an object leaves its space or takes a definition handle.
+    // A picture the edit created has no earlier space to leave, and a source-backed one stays in
+    // the definition it came from; both keep their existing answers.
+    let locked: Vec<Handle> = r
+        .items
+        .iter()
+        .filter(|i| i.source.is_none() && i.imported)
+        .filter_map(|i| nd.entity(i.copy))
+        .filter(|e| crate::image_lock::is_locked(e))
+        .map(|e| e.handle)
+        .collect();
+    if !locked.is_empty() {
+        return Err(bad(
+            "refclose",
+            format!("{} The edit was not saved (unlock the image, or end it with REFCLOSE Discard).", crate::image_lock::refusal_text(&locked)),
+        ));
+    }
     let blk = nd.block(&r.block).cloned().ok_or_else(|| bad("refclose", format!("block \"{}\" is gone; use REFCLOSE Discard", r.block)))?;
     let inv = r.to_world.inverse().ok_or_else(|| bad("refclose", "the reference can't be inverted; use REFCLOSE Discard"))?;
     let mut ents: Vec<Entity> = Vec::new();
@@ -1148,7 +1167,7 @@ pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) ->
     if !new.is_empty()
         && let Some(r) = Arc::make_mut(&mut st.doc).refedit.as_mut()
     {
-        r.items.extend(new.into_iter().map(|copy| WorkItem { copy, source: None }));
+        r.items.extend(new.into_iter().map(|copy| WorkItem { copy, source: None, imported: false }));
     }
     None
 }

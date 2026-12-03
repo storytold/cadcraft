@@ -65,7 +65,7 @@ fn nested_reference() -> (Drawing, Handle) {
 #[test]
 fn a_saved_dimension_in_a_block_keeps_the_picture_edge_reachable_and_its_interior_closed() {
     for (d, h) in [saved_dimension_in_a_block(), nested_reference()] {
-        let list = cadcraft_render::build(&d, &Space::Model, &Default::default());
+        let list = cadcraft_render::build_entities(&d, std::iter::once(d.entity(h).unwrap().as_ref()), &Default::default());
         assert!(!list.prims.is_empty(), "the renderer draws the picture through the record");
         assert_eq!(select::pick(&d, &Space::Model, EDGE, 0.01), Some(h), "the painted edge is a target");
         assert_eq!(select::pick(&d, &Space::Model, INSIDE, 0.01), None, "the protected interior is not");
@@ -167,13 +167,13 @@ fn nested_saved_graphics_in_a_multi_graphic_list_are_walked() {
     });
     d.blocks.insert(picture.name.clone(), Arc::new(picture));
     let inner = Entity::new(Handle(0xA01), EntityKind::Insert(Insert { block: "SAMPLE_GRAPHIC_PICTURE".into(), ..Default::default() }));
-    let nested =
-        Entity::new(Handle(0xA02), EntityKind::Unknown(Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics: vec![inner] }));
+    let off_probe =
+        Entity::new(Handle(0xA03), EntityKind::Line(cadcraft_engine::doc::Line { a: Vec3::new(-1.0, 0.0, 0.0), b: Vec3::new(-1.0, 4.0, 0.0) }));
+    let nested = Entity::new(
+        Handle(0xA02),
+        EntityKind::Unknown(Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics: vec![off_probe, inner] }),
+    );
     let mut outer = Block::new("SAMPLE_GRAPHIC_OUTER");
-    outer.entities.push(Entity::new(
-        Handle(0xA03),
-        EntityKind::Line(cadcraft_engine::doc::Line { a: Vec3::new(-1.0, 0.0, 0.0), b: Vec3::new(-1.0, 4.0, 0.0) }),
-    ));
     outer.entities.push(nested);
     d.blocks.insert(outer.name.clone(), Arc::new(outer));
     let h = d
@@ -547,6 +547,8 @@ fn a_lock_the_view_does_not_paint_changes_no_route_and_never_adds_a_target() {
                 assert_eq!(locked.points[2], Some(case.outer), "{state:?} (large={large}): and stay one with the lock");
             }
             if state == PictureState::Painted {
+                assert_eq!(unlocked.crossings[1], vec![case.outer], "the crossing box reaches the unlocked picture's interior");
+                assert!(locked.crossings[1].is_empty(), "the lock removes that interior target");
                 // A lock only takes targets away. The picture's painted edge is the one deliberate
                 // target it adds, and no probe here sits on it.
                 assert!(locked.points.iter().zip(&unlocked.points).all(|(l, u)| l.is_none() || l == u), "{state:?}");

@@ -320,13 +320,38 @@ pub(crate) struct DisplayedEnvelopes {
     /// The index build this answer belongs to. A warm probe returns it directly; an answer carried
     /// to a rebuilt index is reused per entity and never returned whole.
     build: u64,
+    /// The containers this build could not bound, in draw order: the ones after it stopped and the
+    /// ones whose scan stopped at a cap. They are tracked apart from a measured absence (a
+    /// container the build measured and found to draw no content has no envelope either), so a
+    /// probe knows exactly which references must run their exact test without bounds instead of
+    /// treating the whole space as unmeasured.
+    unresolved: Vec<u32>,
 }
 
 impl DisplayedEnvelopes {
+    /// Whether the build covered every wanted container completely. A false answer neither bounds
+    /// a probe nor proves a whole-reference enclosure.
+    #[cfg(test)]
+    pub(crate) fn incomplete(&self) -> bool {
+        !self.unresolved.is_empty()
+    }
+
     /// The envelope of the container at draw index `i`, or `None` when it draws no text beyond its
-    /// own box.
+    /// own box. An unresolved container has none: read [`DisplayedEnvelopes::is_unresolved`] to
+    /// tell "measured, draws nothing" from "not measured".
     fn envelope(&self, i: u32) -> Option<Bounds2> {
         self.by_index.get(&i).copied()
+    }
+
+    /// Whether the build could not bound the container at draw index `i`. Its extent is unknown,
+    /// so no stored or measured box may stand in for it.
+    pub(crate) fn is_unresolved(&self, i: u32) -> bool {
+        self.unresolved.binary_search(&i).is_ok()
+    }
+
+    /// The containers this build could not bound, in draw order.
+    pub(crate) fn unresolved(&self) -> &[u32] {
+        &self.unresolved
     }
 
     /// Add to `out` the containers whose displayed content touches `query`.
@@ -349,20 +374,28 @@ impl DisplayedEnvelopes {
 /// A scan a limit stopped early reports the boxes it measured before it stopped — which are the
 /// same ones the exact test then has, because one walk decides both — so the envelope cannot lose
 /// a target by being measured first. The caller passes the facts it already measured once.
-pub(crate) fn displayed_content_with_facts(
+/// The displayed content of `e` drawing its text and picture work from a caller's allowance:
+/// the selection routes hand one probe-wide counter in, so a reference the index could not
+/// measure cannot start a fresh full scan for every probe of it. Both stages charge **before**
+/// they run and leave what they did not spend in `remaining`; the flag is false when a stage
+/// stopped at that share or at one of its own caps.
+pub(crate) fn displayed_content_within(
     d: &Drawing,
     e: &Entity,
     anno: cadcraft_doc::AnnoView,
     frozen: &[String],
     facts: &std::sync::Arc<crate::image_lock::PictureFacts>,
-) -> Option<Bounds2> {
-    displayed_content_measured(d, e, anno, frozen, facts, &facts.loops).0
+    remaining: &mut usize,
+) -> (Option<Bounds2>, bool) {
+    displayed_content_measured(d, e, anno, frozen, facts, &facts.loops, remaining)
 }
 
 /// [`displayed_content_with_facts`] sharing the block-graph loops `loops` already holds: an
 /// envelope build measures many containers with one search, not one search per container. It also
-/// reports the work its measurement charged, so the build can add it to a total budget; one
-/// drawing then cannot make a probe measure without bound.
+/// draws its text and picture work from `remaining` — the build's view-wide allowance — charging
+/// each stage **before** it runs, and leaves what it did not spend there. The flag is false when a
+/// scan stopped at that allowance or one of its own caps: the boxes are then what could be
+/// measured, not a complete enclosure.
 pub(crate) fn displayed_content_measured(
     d: &Drawing,
     e: &Entity,
@@ -370,26 +403,42 @@ pub(crate) fn displayed_content_measured(
     frozen: &[String],
     facts: &std::sync::Arc<crate::image_lock::PictureFacts>,
     loops: &cadcraft_render::BlockLoops,
-) -> (Option<Bounds2>, usize) {
+    remaining: &mut usize,
+) -> (Option<Bounds2>, bool) {
+    if *remaining == 0 {
+        return (None, false);
+    }
     let mut b = Bounds2::EMPTY;
-    let mut work = 0usize;
+    let mut complete = true;
     // A container that cannot draw displayed text needs no text scan: the picture geometry below
     // is measured on its own, and the data-only check is cached.
     if crate::image_lock::may_show_text_with(facts, e) {
-        let scan = cadcraft_render::drawn_content_boxes_scan_with(d, e, anno, frozen, loops);
-        work = work.saturating_add(scan.work);
+        // The renderer starts from what the caller has left, never a fresh per-scan cap: its own
+        // copy, lookup, placement and clip work is charged inside that share **before** it runs.
+        let allowed = (*remaining).min(cadcraft_render::MAX_ATTRIBUTE_WORK);
+        let scan = cadcraft_render::drawn_content_boxes_scan_within(d, e, anno, frozen, loops, allowed);
+        // Bill the work to the caller once, before keeping its boxes: one container that outgrew
+        // what the view had left is not a complete enclosure, and it must not certify one. The
+        // scan's refused charge did no work; the counter stops at zero rather than going under.
+        if scan.work > *remaining {
+            *remaining = 0;
+            complete = false;
+        } else {
+            *remaining -= scan.work;
+        }
+        complete &= scan.complete;
         for t in &scan.boxes {
             b = b.union(&t.boxed);
         }
     }
     // A picture's control can lie outside every stored box: a leaf edge supplied by its own clip
-    // that shares no area with the picture. The edge walk charges its own budget, so
-    // this only adds its output to the envelope.
+    // that shares no area with the picture. The edge walk charges its own visits, array cells,
+    // clips and annotation lookups to the same allowance, before it does them, and emits its
+    // outline points only afterwards.
     if crate::image_lock::may_show_picture_with(facts, e) {
         let view = crate::PickView::in_viewport(frozen, anno);
-        let scan = crate::image_lock::leaf_edge_scan_with(d, e, Mat3::IDENTITY, view, facts);
-        let points: usize = scan.edges.iter().flat_map(|(_, _, edges)| edges.iter()).map(Vec::len).sum();
-        work = work.saturating_add(4096usize.saturating_add(points.saturating_mul(8)));
+        let scan = crate::image_lock::leaf_edge_scan_within(d, e, Mat3::IDENTITY, view, facts, remaining);
+        complete &= scan.complete;
         for (_, _, edges) in &scan.edges {
             for poly in edges {
                 b = b.union(&Bounds2::from_points(poly.iter().copied()));
@@ -397,7 +446,7 @@ pub(crate) fn displayed_content_measured(
         }
     }
     let b = (!b.is_empty() && b.min.is_finite() && b.max.is_finite()).then_some(b);
-    (b, work)
+    (b, complete)
 }
 
 /// The most containers whose displayed content one index keeps, and the most measurement work
@@ -736,6 +785,7 @@ impl SpatialIndex {
                 by_index: std::collections::HashMap::new(),
                 by_key: std::collections::HashMap::new(),
                 build: self.version,
+                unresolved: Vec::new(),
             });
         }
         if let Some(v) = self.content_cache_find(d, view, edge_controls) {
@@ -753,6 +803,7 @@ impl SpatialIndex {
                 by_index: std::collections::HashMap::new(),
                 by_key: std::collections::HashMap::new(),
                 build: self.version,
+                unresolved: Vec::new(),
             });
         };
         // The newest entry for the same view context, from an earlier index of this family:
@@ -763,41 +814,56 @@ impl SpatialIndex {
         };
         // Every container is measured, not only the first MAX_ATTRIBUTE_BOXES: a display-list cap
         // on the *number* of containers removed every displayed-text target in a larger drawing
-        //. The build stays bounded by its per-container scans and by a total work
-        // and item allowance, measured once per view context and kept with this index.
+        //. The build stays bounded by its per-container scans and by one view-wide work
+        // allowance, measured once per view context and kept with this index. Eligibility and
+        // envelope scans draw on the same counter, so many references whose scans emit no or few
+        // points still spend it, and a build it stops is marked incomplete.
         let mut items = Vec::new();
         let mut by_index = std::collections::HashMap::new();
         let mut by_key = std::collections::HashMap::new();
-        let mut spent = 0usize;
+        let mut remaining = MAX_CONTENT_WORK;
+        // Containers this build could not bound, and where the loop stopped so the rest are
+        // recorded without reading them.
+        let mut unresolved: Vec<u32> = Vec::new();
+        let mut stopped_at = None;
         #[cfg(test)]
         let mut measured = 0usize;
         for i in &self.containers {
-            if items.len() >= MAX_CONTENT_ENVELOPES || spent > MAX_CONTENT_WORK {
+            // A build that stops before the last container cannot say the rest need no enclosure:
+            // the answer is incomplete either way.
+            if items.len() >= MAX_CONTENT_ENVELOPES || remaining == 0 {
+                stopped_at = Some(*i);
                 break;
             }
             let Some(e) = self.entity(*i) else { continue };
             // A container whose locked pictures this view does not draw keeps its stored box for
             // every ordinary query. The deliberate edge query still measures one whose picture is
-            // merely unlocked, because its control can lie outside the box.
-            let wanted = crate::image_lock::draws_locked_in_view(d, e.as_ref(), view, facts)
+            // merely unlocked, because its control can lie outside the box. The eligibility walk
+            // pays from the same allowance as the envelope scan below.
+            let wanted = crate::image_lock::draws_locked_in_view_within(d, e.as_ref(), view, facts, &mut remaining)
                 || (edge_controls && crate::image_lock::may_show_picture_with(facts, e));
             if !wanted {
                 continue;
             }
             let key = std::sync::Arc::as_ptr(e) as usize;
             let cached = reuse.as_ref().and_then(|r| r.by_key.get(&key)).map(|(_, b)| *b);
-            let b = match cached {
-                Some(b) => b,
+            let (b, complete) = match cached {
+                Some(b) => (b, true),
                 None => {
                     #[cfg(test)]
                     {
                         measured += 1;
                     }
-                    let (b, work) = displayed_content_measured(d, e.as_ref(), view.anno, view.frozen, facts, &facts.loops);
-                    spent = spent.saturating_add(work);
-                    b
+                    let (b, complete) = displayed_content_measured(d, e.as_ref(), view.anno, view.frozen, facts, &facts.loops, &mut remaining);
+                    (b, complete)
                 }
             };
+            // A partial box is not an enclosure: it would let a probe miss a target the scan did
+            // not reach. The build then keeps no box for it and answers incomplete below.
+            if !complete {
+                unresolved.push(*i);
+                continue;
+            }
             // The retained per-entity map is storage too: an entry with no envelope costs no R-tree
             // item and no charge, so the item limit alone let it grow without bound. Past the
             // limit an entity is still measured and still returned through `by_index`/the tree; it
@@ -809,9 +875,20 @@ impl SpatialIndex {
             by_index.insert(*i, b);
             items.push(GeomWithData::new(Rectangle::from_corners([b.min.x, b.min.y], [b.max.x, b.max.y]), *i));
         }
+        // Every container after the one the loop stopped at is unresolved too: the build never
+        // read it, and calling that a measured absence would let a stored box stand for content
+        // the drawing has not checked.
+        if let Some(first) = stopped_at {
+            unresolved.extend(self.containers.iter().copied().filter(|i| *i >= first));
+        }
+        unresolved.sort_unstable();
+        unresolved.dedup();
         #[cfg(test)]
         self.content_measured.store(measured, std::sync::atomic::Ordering::Relaxed);
-        let v = Arc::new(DisplayedEnvelopes { tree: RTree::bulk_load(items), by_index, by_key, build: self.version });
+        let v = Arc::new(DisplayedEnvelopes { tree: RTree::bulk_load(items), by_index, by_key, build: self.version, unresolved });
+        // An incomplete build is kept as incomplete, so a later probe reuses its complete
+        // per-container boxes instead of measuring them again; the flag keeps it from narrowing a
+        // candidate or standing in for a whole enclosure. A changed drawing gives a new build.
         let mut cache = self.content.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         // One entry per live view context: replacing the old one bounds the cache and never leaves
         // two answers for the same context.
@@ -830,11 +907,10 @@ impl SpatialIndex {
         cache.iter().find(|(k, v)| v.build == self.version && k.matches_mode(d, view, edge_controls)).map(|(_, v)| v.clone())
     }
 
-    /// The bounds a candidate filter probes for the entity at `i` in `view`: the box its stored data
-    /// gives, widened by the displayed content [`SpatialIndex::envelopes`] holds for it. A container's
-    /// stored box is the document's approximation, and the renderer places its values and labels
-    /// itself, so a filter that trusted the approximation alone would lose a target the exact test
-    /// would hit.
+    /// The bounds available to the exact selection test. For a container that draws a locked
+    /// picture, include its displayed content as well as its stored bounds. A container the
+    /// envelope build could not bound has no known bounds: the exact test measures it with the
+    /// probe's own allowance, and the incomplete extent is never claimed as geometry.
     pub(crate) fn probe_bounds(
         &self,
         d: &Drawing,
@@ -842,20 +918,27 @@ impl SpatialIndex {
         i: u32,
         envelopes: &DisplayedEnvelopes,
         facts: &std::sync::Arc<crate::image_lock::PictureFacts>,
-    ) -> Bounds2 {
-        let Some(e) = self.entity(i) else { return Bounds2::EMPTY };
-        // The ordinary answer for an object the lock cannot touch: the stored box the index
-        // measured, with no displayed region and no viewport annotation box added.
-        if !crate::image_lock::draws_locked_in_view(d, e.as_ref(), view, facts) {
-            return self.bounds(i);
+        work: &crate::image_lock::ProbeWork,
+    ) -> Option<Bounds2> {
+        let e = self.entity(i)?;
+        if !crate::image_lock::may_hold_locked_picture_with(facts, e.as_ref()) {
+            return Some(self.bounds(i));
+        }
+        // The build could not bound this container: no stored or measured box may stand in for
+        // its displayed content, so the exact test measures it without known bounds.
+        if envelopes.is_unresolved(i) {
+            return None;
+        }
+        if !work.gate(d, e.as_ref(), view, facts) {
+            return Some(self.bounds(i));
         }
         // An annotative container draws at the view's scale, so its own box is not the index's
         // drawing-scale one ([`crate::select::own_bounds`]).
         let own = crate::select::own_bounds(d, e.as_ref(), Some(self.bounds(i)), view);
-        match envelopes.envelope(i) {
+        Some(match envelopes.envelope(i) {
             Some(c) => own.union(&c),
             None => own,
-        }
+        })
     }
 
     /// The top-level annotative entities' boxes as a view at `factor` draws them, measured once
@@ -877,11 +960,12 @@ impl SpatialIndex {
             }
         }
         let view = cadcraft_doc::AnnoView::Viewport(factor);
-        let pick = crate::PickView { frozen: &[], anno: view };
         let mut items = Vec::with_capacity(self.annotative.len());
         for i in &self.annotative {
             let Some(e) = self.entity(*i) else { continue };
-            if !crate::image_lock::draws_locked_in_view(d, e.as_ref(), pick, facts) {
+            // This is a candidate search. Let the exact probe test the painted image with its
+            // shared allowance instead of starting a new image walk for each box.
+            if !crate::image_lock::may_hold_locked_picture_with(facts, e.as_ref()) {
                 continue;
             }
             let b = cadcraft_doc::entity_bounds_bounded(d, e.as_ref(), 0, view);
@@ -1019,7 +1103,7 @@ pub fn clear_cache() {
 mod tests {
     use super::*;
     use crate::{select, snap};
-    use cadcraft_doc::{Common, Insert, Text};
+    use cadcraft_doc::{Common, Handle, Insert, Text};
     use cadcraft_geom::{PolyVertex, Vec2, Vec3};
 
     struct Rng(u64);
@@ -1683,5 +1767,307 @@ mod tests {
         assert_eq!(ix.content_measured(), 1, "the empty references are not measured");
         let shown = envelopes.envelope(u32::try_from(text_index).unwrap()).expect("a later text reference is still measured and returned");
         assert!(shown.contains(Vec2::new(50.0, 50.0)), "the text reference's displayed box is where it draws: {shown:?}");
+    }
+
+    /// A dense XCLIP across a picture: building its region is work far beyond the few outline
+    /// points the scan emits.
+    fn dense_clip(steps: usize) -> cadcraft_doc::ClipBoundary {
+        let mut points = vec![Vec2::new(0.0, 0.0), Vec2::new(4.0, 0.0), Vec2::new(4.0, 2.0)];
+        for i in 0..steps {
+            let x = 4.0 - 4.0 * i as f64 / steps as f64;
+            points.push(Vec2::new(x, if i % 2 == 0 { 1.9 } else { 1.0 }));
+        }
+        points.push(Vec2::new(0.0, 0.0));
+        cadcraft_doc::ClipBoundary::new(points)
+    }
+
+    /// `dense` references whose picture scans emit few points, then one ordinary reference whose
+    /// attribute value draws outside its stored box. Returns the drawing, that reference and the
+    /// point of its displayed value. Enough unrelated lines follow for the index to be used.
+    fn envelope_drawing(dense: usize) -> (Drawing, Handle, Vec2) {
+        let mut d = Drawing::new_metric();
+        let mut picture = Block::new("SAMPLE_DENSE_PICTURE");
+        picture.entities.push(locked_picture(0x9F_0020));
+        d.blocks.insert("SAMPLE_DENSE_PICTURE".into(), Arc::new(picture));
+        let clip = dense_clip(2_000);
+        for i in 0..dense {
+            d.add(
+                &Space::Model,
+                Common::default(),
+                EntityKind::Insert(Insert {
+                    block: "SAMPLE_DENSE_PICTURE".into(),
+                    insert: v3(i as f64 * 10.0, 0.0),
+                    clip: Some(clip.clone()),
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        }
+        let mut labelled = Block::new("SAMPLE_LABELLED_PICTURE");
+        labelled.entities.push(locked_picture(0x9F_0021));
+        d.blocks.insert("SAMPLE_LABELLED_PICTURE".into(), Arc::new(labelled));
+        let mtext = cadcraft_doc::MText {
+            insert: Vec3::new(20.0, -20.0, 0.0),
+            height: 1.0,
+            width: 0.0,
+            attach: 1,
+            rotation: 0.0,
+            style: "Standard".into(),
+            contents: "A\\PB".into(),
+            line_spacing: 4.0,
+            line_spacing_exact: false,
+            columns: None,
+            background: None,
+        };
+        let text = Text {
+            insert: mtext.insert,
+            align_pt: None,
+            height: mtext.height,
+            value: mtext.contents.clone(),
+            rotation: 0.0,
+            width_factor: 1.0,
+            oblique: 0.0,
+            style: mtext.style.clone(),
+            halign: Default::default(),
+            valign: Default::default(),
+            backwards: false,
+            upside_down: false,
+        };
+        let value = cadcraft_doc::Attrib {
+            tag: "NOTE".into(),
+            text,
+            invisible: false,
+            constant: false,
+            prompt: String::new(),
+            props: Default::default(),
+            multiline: Some(cadcraft_doc::MultilineAttrib { mtext: mtext.clone(), read_as: mtext.contents.clone() }),
+            modes: Default::default(),
+        };
+        let drawn = cadcraft_render::layout_mtext_entity(&d, &mtext).bounds;
+        let p = Vec2::new(drawn.center().x, drawn.min.y + 0.5);
+        let label = d
+            .add(
+                &Space::Model,
+                Common::default(),
+                EntityKind::Insert(Insert { block: "SAMPLE_LABELLED_PICTURE".into(), attribs: vec![value], ..Default::default() }),
+            )
+            .unwrap();
+        for n in 0..300 {
+            let x = 10_000.0 + f64::from(n);
+            d.add(&Space::Model, Common::default(), EntityKind::Line(cadcraft_doc::Line { a: v3(x, 0.0), b: v3(x, 1.0) })).unwrap();
+        }
+        (d, label, p)
+    }
+
+    /// The text scan draws on the caller's allowance and charges before it places anything: with
+    /// one unit left it measures no box, while the same container measured with a probe's allowance
+    /// keeps its label outside the stored box. The retained counter probe shows the scan spending
+    /// 678 units before the caller could see a balance; the late charge that allowed is gone.
+    #[test]
+    fn a_text_scan_charges_inside_the_callers_allowance_before_it_runs() {
+        let (d, label, p) = envelope_drawing(0);
+        let e = d.entity(label).unwrap();
+        let facts = crate::image_lock::facts(&d);
+        let mut one = 1usize;
+        let (boxed, complete) = displayed_content_measured(&d, e, cadcraft_doc::AnnoView::Drawing, &[], &facts, &facts.loops, &mut one);
+        assert!(!complete, "one unit cannot cover the copy and the value");
+        assert!(boxed.is_none(), "a refused scan keeps no partial box");
+        assert_eq!(one, 0, "the refused scan spends the caller's counter, not a private cap");
+        // The copy gets through, the style lookup and placement do not: the renderer stops before it
+        // places a value, so a caller's small share never pays for a whole scan it did not allow.
+        let tight = cadcraft_doc::anno_work(e) + 64;
+        let mut small = tight;
+        let (boxed, complete) = displayed_content_measured(&d, e, cadcraft_doc::AnnoView::Drawing, &[], &facts, &facts.loops, &mut small);
+        assert!(!complete, "a share that cannot place the value is not a complete enclosure");
+        assert!(boxed.is_none(), "the scan charged its placement before keeping a box");
+        assert_eq!(small, 0, "the caller pays what the refusal charged, never more");
+        let scan = cadcraft_render::drawn_content_boxes_scan_within(&d, e, cadcraft_doc::AnnoView::Drawing, &[], &facts.loops, 1);
+        assert!(!scan.complete && scan.boxes.is_empty(), "one unit of a caller's allowance places no box");
+        let mut whole = MAX_CONTENT_WORK;
+        let (boxed, complete) = displayed_content_measured(&d, e, cadcraft_doc::AnnoView::Drawing, &[], &facts, &facts.loops, &mut whole);
+        assert!(complete, "the control measures the whole displayed content");
+        assert!(boxed.is_some_and(|b| b.contains(p)), "the label outside the stored box is measured");
+        assert!(whole < MAX_CONTENT_WORK, "the caller paid the scan's actual work once");
+        assert!(!cadcraft_doc::entity_bounds(&d, e, 0).contains(p), "the stored box alone would lose the label");
+    }
+
+    /// A drawing with an ordinary line and text beside the dense references, so every route can be
+    /// checked against the ordinary answers while the picture work is bounded.
+    fn route_drawing(dense: usize) -> (Drawing, Handle, Handle, Handle, Vec2, Bounds2) {
+        let (mut d, label, p) = envelope_drawing(dense);
+        let line = d.add(&Space::Model, Common::default(), EntityKind::Line(cadcraft_doc::Line { a: v3(5.0, 1.0), b: v3(200.0, 1.0) })).unwrap();
+        let text = d
+            .add(
+                &Space::Model,
+                Common::default(),
+                EntityKind::Text(Text {
+                    insert: v3(-200.0, -200.0),
+                    align_pt: None,
+                    height: 1.0,
+                    value: "DISTANT".into(),
+                    rotation: 0.0,
+                    width_factor: 1.0,
+                    oblique: 0.0,
+                    style: "Standard".into(),
+                    halign: Default::default(),
+                    valign: Default::default(),
+                    backwards: false,
+                    upside_down: false,
+                }),
+            )
+            .unwrap();
+        (d, label, line, text, p, Bounds2::new(Vec2::new(0.0, -1.0), Vec2::new(200.0, 4.0)))
+    }
+
+    /// One exact allowance bounds every route on a build that stopped: cold and warm, the picture
+    /// work stops after what the allowance covers instead of restarting a full per-reference cap
+    /// for each unmeasured reference, and the ordinary line and text keep their own answers.
+    #[test]
+    fn one_exact_allowance_bounds_every_route_on_an_incomplete_build() {
+        let (d, label, line, text, p, win) = route_drawing(20);
+        let view = PickView::drawing();
+        let ix = Some(Arc::new(SpatialIndex::build(&d, &d.model)));
+        let facts = crate::image_lock::facts(&d);
+        let cold = ix.as_ref().unwrap().envelopes_with(&d, view, &facts);
+        assert!(cold.incomplete(), "the dense references spend the view-wide envelope allowance");
+        assert!(!cold.unresolved().is_empty(), "the build records what it could not bound");
+        let label_index = u32::try_from(d.model.iter().position(|e| e.handle == label).unwrap()).unwrap();
+        assert!(cold.is_unresolved(label_index), "the labelled reference was not measured");
+        assert!(
+            !cold.is_unresolved(u32::try_from(d.model.iter().position(|e| e.handle == line).unwrap()).unwrap()),
+            "an ordinary line is no unmeasured container"
+        );
+        // The positive control: a label outside its stored box is still reached.
+        assert_eq!(select::pick_with(&d, &Space::Model, &ix, view, p, 0.01), Some(label));
+        // A crossing window over the twenty dense references: the probe scans only what one
+        // allowance covers, never all twenty with a fresh per-reference allowance each.
+        let before = crate::image_lock::probe_scans();
+        let got = select::select_window_with(&d, &Space::Model, &ix, view, win, true);
+        let cold_scans = crate::image_lock::probe_scans() - before;
+        assert!(cold_scans > 0, "the unmeasured references are tested");
+        assert!(cold_scans < 20, "one allowance bounds the probe, not one per reference: {cold_scans} scans");
+        assert!(got.contains(&line), "the ordinary line inside the window keeps its answer");
+        assert!(!got.contains(&text), "the distant text stays out");
+        // The whole-window route (not crossing) must also answer, not scan without bound.
+        let _ = select::select_window_with(&d, &Space::Model, &ix, view, win, false);
+        // Fence, polygon and the deliberate image-edge query answer within the same bound.
+        let edge = Vec2::new(100.0, 0.0);
+        let _ = select::select_fence_with(&d, &Space::Model, &ix, view, &[Vec2::new(4.0, 1.0), Vec2::new(200.0, 1.0)]);
+        let _ = select::select_polygon_in(&d, &Space::Model, view, win.corners().as_slice(), true);
+        let _ = select::image_edge_target(&d, &Space::Model, view, edge, 0.5, None);
+        // A font registered by another test can invalidate this cache. Use the exact key of the
+        // returned envelope to check whether the probe could reuse an earlier measurement.
+        let index = ix.as_ref().unwrap();
+        let previous = index.content.lock().unwrap().clone();
+        let warm = index.envelopes_with(&d, view, &facts);
+        let font_generations = index.content.lock().unwrap().iter().find(|(_, result)| Arc::ptr_eq(result, &warm)).unwrap().0.font_generations;
+        if let Some((_, cached)) = previous.iter().find(|(key, _)| !key.edge_controls && key.font_generations == font_generations) {
+            assert!(Arc::ptr_eq(cached, &warm), "the same font generation reuses the earlier envelope");
+            assert_eq!(index.content_measured(), 0, "the incomplete build is reused, not measured again");
+        } else {
+            assert!(index.content_measured() > 0, "a new font generation needs a new measurement");
+        }
+        assert!(warm.incomplete(), "an incomplete answer is never returned as complete");
+        let before = crate::image_lock::probe_scans();
+        let again = select::select_window_with(&d, &Space::Model, &ix, view, win, true);
+        let warm_scans = crate::image_lock::probe_scans() - before;
+        assert_eq!(got, again, "cold and warm probes agree");
+        assert!(warm_scans <= cold_scans, "the warm probe does not repeat more work than the cold one");
+        assert!(again.contains(&line) && !again.contains(&text));
+        // Point selection still reaches the ordinary text and keeps the picture's interior closed.
+        assert_eq!(select::pick_with(&d, &Space::Model, &ix, view, Vec2::new(-200.0, -199.5), 0.01), Some(text));
+    }
+
+    #[test]
+    fn incomplete_envelopes_preserve_ordinary_window_and_crossing_hits() {
+        let (mut d, _, _) = envelope_drawing(20);
+        let line =
+            d.add(&Space::Model, Common::default(), EntityKind::Line(cadcraft_doc::Line { a: v3(-100.0, -100.0), b: v3(-99.0, -100.0) })).unwrap();
+        d.add(
+            &Space::Model,
+            Common::default(),
+            EntityKind::Text(Text {
+                insert: v3(-200.0, -200.0),
+                align_pt: None,
+                height: 1.0,
+                value: "Outside the window".into(),
+                rotation: 0.0,
+                width_factor: 1.0,
+                oblique: 0.0,
+                style: "Standard".into(),
+                halign: Default::default(),
+                valign: Default::default(),
+                backwards: false,
+                upside_down: false,
+            }),
+        )
+        .unwrap();
+        let ix = Some(Arc::new(SpatialIndex::build(&d, &d.model)));
+        let bx = Bounds2::new(Vec2::new(-101.0, -101.0), Vec2::new(-98.0, -99.0));
+        for crossing in [false, true, false, true] {
+            assert_eq!(select::select_window_with(&d, &Space::Model, &ix, PickView::drawing(), bx, crossing), vec![line]);
+        }
+    }
+
+    #[test]
+    fn incomplete_envelopes_keep_nested_labels_outside_stored_bounds_selectable() {
+        let (mut d, label, p) = envelope_drawing(20);
+        let mut child = d.entity(label).unwrap().as_ref().clone();
+        child.handle = Handle(0x9F_0022);
+        let mut outer = Block::new("SAMPLE_OUTER");
+        outer.entities.push(child);
+        d.blocks.insert("SAMPLE_OUTER".into(), Arc::new(outer));
+        assert!(d.model.replace(Entity::new(label, EntityKind::Insert(Insert { block: "SAMPLE_OUTER".into(), ..Default::default() }),)));
+        let stored = cadcraft_doc::entity_bounds(&d, d.entity(label).unwrap(), 0);
+        assert!(!stored.contains(p));
+        let cross = Bounds2::new(p, p).expand(0.01);
+        for _ in 0..2 {
+            assert_eq!(select::pick(&d, &Space::Model, p, 0.01), Some(label));
+            assert_eq!(select::pick_all(&d, &Space::Model, p, 0.01), vec![label]);
+            assert_eq!(select::select_window(&d, &Space::Model, cross, true), vec![label]);
+        }
+    }
+
+    /// A displayed-envelope build shares one view-wide allowance between eligibility and edge work.
+    /// Expensive references that emit few points spend it, so the build stops and certifies no
+    /// complete enclosure; an ordinary reference is measured, cached and still reached at a value
+    /// outside its stored box.
+    #[test]
+    fn a_view_wide_allowance_charges_work_that_emits_few_points() {
+        // Control: an ordinary reference's build completes, is cached and finds its displayed value.
+        let (plain, label, p) = envelope_drawing(0);
+        let stored = cadcraft_doc::entity_bounds(&plain, plain.entity(label).unwrap(), 0);
+        assert!(!stored.contains(p), "the attribute value draws outside the stored box: {stored:?} {p:?}");
+        let plain_ix = SpatialIndex::build(&plain, &plain.model);
+        let envelopes = plain_ix.envelopes(&plain, PickView::drawing());
+        assert!(!envelopes.incomplete(), "one ordinary reference is measured completely");
+        assert_eq!(select::pick(&plain, &Space::Model, p, 0.01), Some(label), "the ordinary reference is selected at its displayed value");
+
+        // Twenty dense references spend the allowance between their eligibility and edge scans.
+        let (dense, label, p) = envelope_drawing(20);
+        let fonts = || (cadcraft_fonts::ttf::generation(), cadcraft_fonts::shx::generation());
+        let steady = fonts();
+        let ix = SpatialIndex::build(&dense, &dense.model);
+        let envelopes = ix.envelopes(&dense, PickView::drawing());
+        assert!(envelopes.incomplete(), "the dense references spend the view-wide allowance");
+        assert!(ix.content_measured() < 20, "the build stops before every reference: {}", ix.content_measured());
+        let label_index = u32::try_from(dense.model.iter().position(|e| e.handle == label).unwrap()).unwrap();
+        assert!(envelopes.envelope(label_index).is_none(), "the last reference was not measured");
+        let facts = crate::image_lock::facts(&dense);
+        assert!(
+            ix.probe_bounds(&dense, PickView::drawing(), label_index, &envelopes, &facts, &crate::image_lock::ProbeWork::new()).is_none(),
+            "the unmeasured container has no cached bounds"
+        );
+        assert_eq!(select::pick(&dense, &Space::Model, p, 0.01), Some(label), "a target outside its stored box stays reachable");
+        // The incomplete answer is reused as incomplete, never as a complete extent. Another
+        // test in the same process can load a font while a build measures its container; that is
+        // a real context change and correctly measures again, so the reuse checks only run while
+        // no font generation moved across the whole build.
+        let again = ix.envelopes(&dense, PickView::drawing());
+        assert!(again.incomplete(), "a reused or rebuilt answer is still not a complete enclosure");
+        if steady == fonts() {
+            assert!(Arc::ptr_eq(&envelopes, &again), "the incomplete build is cached for the next probe");
+            assert_eq!(ix.content_measured(), 0, "a warm probe measures nothing again");
+        }
     }
 }

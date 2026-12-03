@@ -2385,7 +2385,7 @@ fn fills_cut_by_a_clip_stop_at_the_list_limits_and_say_so() {
     // cut fill marks that list truncated too.
     let mut list = DisplayList::default();
     let window = crate::viewports::Clip::Rect(Bounds2::new(Vec2::new(1.0, 1.0), Vec2::new(9.0, 9.0)));
-    let fits = crate::viewports::append_clipped(&mut list, &charged, &window, crate::viewports::Limits { points: 300, prims: 10 });
+    let fits = crate::viewports::append_clipped(&mut list, &charged, &window, crate::viewports::Limits { points: 300, prims: 10 }, None);
     assert!(!fits && list.truncated && list.tris.len() == 300, "{}", list.tris.len());
 }
 
@@ -2823,4 +2823,764 @@ fn fills_cut_to_a_clip_region_past_the_fill_cap_are_left_out_and_mark_the_list()
     assert!(!whole.truncated && fill_area(&whole) > 0.0 && fill_area(&whole) < 1600.0, "{}", fill_area(&whole));
     let cut = built(&clipped_square(251, near_top));
     assert!(cut.truncated && fill_area(&cut) == 0.0, "{}", fill_area(&cut));
+}
+
+// ---------- the exact-selection allowance (image-position lock F3) ----------
+
+/// A synthetic dense outline of `n` points: the clip the exact-selection array tests build once
+/// per array cell. Own work, no drawing or AutoCAD data.
+fn dense_ring(center: Vec2, radius: f64, n: usize) -> Vec<Vec2> {
+    (0..n).map(|i| Vec2::polar(center, radius, std::f64::consts::TAU * i as f64 / n as f64)).collect()
+}
+
+/// A locked picture `size` at `at` with its own clip, so a build draws an image primitive whose
+/// shown triangles are a real cut, and its pixels need no raster file.
+fn locked_picture(handle: u64, at: Vec3, size: Vec2) -> cadcraft_doc::Entity {
+    let mut common = Common::default();
+    common.set_image_position_locked(true);
+    block_entity(
+        handle,
+        common,
+        EntityKind::Image(cadcraft_doc::Image {
+            insert: at,
+            u: Vec3::new(1.0, 0.0, 0.0),
+            v: Vec3::new(0.0, 1.0, 0.0),
+            size,
+            path: "exact/picture.png".into(),
+            ..Default::default()
+        }),
+    )
+}
+
+/// One block with a locked picture and `references` top-level INSERTs of it, every one an array of
+/// `cell` x `cell` copies at the origin and clipped to a dense ring far from the picture. A cell
+/// that is built emits no point (the clip hides the picture and IMAGEFRAME/XCLIPFRAME are 0), so
+/// only the clip construction and the visits can charge the allowance.
+fn dense_clipped_array(references: u32, cell: u32) -> Drawing {
+    let mut d = Drawing::new_metric();
+    d.header.set_i64("IMAGEFRAME", 0);
+    d.header.set_i64("XCLIPFRAME", 0);
+    let mut blk = cadcraft_doc::Block::new("EXACT_ARRAY");
+    blk.entities.push(locked_picture(1, Vec3::new(0.0, 0.0, 0.0), Vec2::new(8.0, 4.0)));
+    d.blocks.insert("EXACT_ARRAY".into(), std::sync::Arc::new(blk));
+    let clip = cadcraft_doc::ClipBoundary::new(dense_ring(Vec2::new(1000.0, 1000.0), 5.0, 2_000));
+    for i in 0..references {
+        let EntityKind::Insert(mut ins) = insert_of("EXACT_ARRAY") else { panic!("an insert") };
+        ins.insert = Vec3::new(f64::from(i) * 100.0, 0.0, 0.0);
+        ins.rows = cell;
+        ins.cols = cell;
+        ins.clip = Some(clip.clone());
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+    }
+    d
+}
+
+fn build_within(d: &Drawing, remaining: &mut usize) -> DisplayList {
+    build_entities_in_viewport_within(d, d.model.iter().map(|e| &**e), &Options::default(), &[], remaining)
+}
+
+/// The engine's exact-selection allowance (its `EXACT_PROBE_WORK`): a render test must fund
+/// the same figure the selecting probe starts with.
+const EXACT_PROBE_WORK: usize = 64 * cadcraft_doc::MAX_ANNO_WORK;
+
+#[test]
+fn exact_image_placement_pays_before_mapping_its_clip() {
+    let rect = vec![Vec2::ZERO, Vec2::new(2.0, 2.0)];
+    let ring = dense_ring(Vec2::new(4.0, 2.0), 1.5, 1_024);
+    let mut prior = None;
+    for (clip, expected) in [(rect, 4), (ring, 1_024)] {
+        let mut d = Drawing::new_metric();
+        d.header.set_i64("IMAGEFRAME", 0);
+        d.rasters.insert("exact/picture.png", std::sync::Arc::new(cadcraft_doc::Raster::new(2, 2, vec![255; 16]).unwrap()));
+        let mut picture = locked_picture(1, Vec3::ZERO, Vec2::new(8.0, 4.0));
+        picture.common.set_image_position_locked(false);
+        let EntityKind::Image(i) = &mut picture.kind else { panic!("the synthetic picture is an image") };
+        i.clipping = true;
+        i.clip = clip;
+        let mut block = cadcraft_doc::Block::new("EXACT_IMAGE_CLIP");
+        block.entities.push(picture);
+        block.entities.push(locked_picture(2, Vec3::new(10.0, 0.0, 0.0), Vec2::new(8.0, 4.0)));
+        d.blocks.insert("EXACT_IMAGE_CLIP".into(), std::sync::Arc::new(block));
+        d.add(&Space::Model, Common::default(), insert_of("EXACT_IMAGE_CLIP")).unwrap();
+        let opts = Options { skip_locked_images: true, linetypes: false, ..Default::default() };
+        let mapped = || crate::IMAGE_CLIP_POINTS_MAPPED.with(std::cell::Cell::get);
+        let build = |left: &mut usize| build_entities_in_viewport_within(&d, d.model.iter().map(|e| &**e), &opts, &[], left);
+
+        let mut remaining = crate::WORK_PER_OBJECT + 2 * crate::WORK_PER_EXPANSION;
+        let before = mapped();
+        let refused = build(&mut remaining);
+        assert!(refused.truncated && refused.images.is_empty());
+        assert_eq!(remaining, 0);
+        assert_eq!(mapped(), before, "refusing the image placement must precede its clip mapping");
+
+        let mut remaining = EXACT_PROBE_WORK;
+        let funded = build(&mut remaining);
+        assert!(!funded.truncated && funded.images.len() == 1);
+        assert_eq!(mapped() - before, expected, "the funded image maps its actual clip outline");
+        let cost = EXACT_PROBE_WORK - remaining;
+        if let Some((prior_cost, prior_points)) = prior {
+            assert_eq!(cost - prior_cost, expected - prior_points, "the extra clip points use the same balance");
+        }
+        prior = Some((cost, expected));
+    }
+}
+
+/// An exhausted small allowance stops a dense array of clipped copies before it can build the
+/// rest: the build is truncated, the balance is spent, and it emitted no point. The fixed point
+/// and expansion limits do not stop this work (the array emits nothing), so only the exact
+/// allowance can.
+#[test]
+fn a_small_exact_allowance_stops_a_dense_clipped_array_with_no_output() {
+    let d = dense_clipped_array(20, 100);
+    let mut remaining = 200_000;
+    let list = build_within(&d, &mut remaining);
+    assert!(list.truncated, "the allowance refused part of the array");
+    assert_eq!(remaining, 0, "the build wrote its debit back");
+    assert_eq!(points(&list), 0, "a clipped-away picture emits no point");
+    assert!(list.expanded < 20 * 10_000, "the array stopped early: {} cells", list.expanded);
+
+    // Several full references share the one balance: the total spent never passes it, and later
+    // references meet a spent allowance instead of a fresh one.
+    let mut total = 300_000;
+    let list = build_within(&d, &mut total);
+    assert_eq!(total, 0);
+    assert!(list.truncated);
+    assert_eq!(points(&list), 0);
+    assert!(list.expanded <= 300_000 / crate::WORK_PER_EXPANSION, "the cells that ran are bounded by the starting balance: {}", list.expanded);
+}
+
+/// The funded control spends part of a larger allowance and runs the precharged operations: the
+/// cells are visited, one region per cell is built, and the balance comes back smaller without
+/// being spent.
+#[test]
+fn a_funded_exact_build_pays_part_of_its_allowance() {
+    let d = dense_clipped_array(1, 5);
+    let mut remaining = 20_000_000;
+    let list = build_within(&d, &mut remaining);
+    assert!(!list.truncated, "the allowance funded the small array");
+    assert_eq!(list.expanded, 25 * 2, "every array cell and its picture was visited and charged");
+    assert!(remaining < 20_000_000, "the build paid for its regions and visits");
+    assert!(remaining > 0, "the build did not spend the whole allowance");
+    assert_eq!(points(&list), 0, "the clip hides every picture");
+
+    // Separate calls get the same balance, as they do for separate references in a probe.
+    let cost = 20_000_000 - remaining;
+    let mut shared = cost + cost / 2;
+    let first = build_within(&d, &mut shared);
+    assert!(!first.truncated && first.expanded == list.expanded);
+    assert_eq!(shared, cost / 2, "the next reference gets only the unspent balance");
+    let second = build_within(&d, &mut shared);
+    assert!(second.truncated && second.expanded < first.expanded);
+    assert_eq!(shared, 0);
+    let third = build_within(&d, &mut shared);
+    assert!(third.truncated && third.expanded == 0, "the third reference visits no copy");
+}
+
+/// A clipped copy whose cut the allowance refuses appends nothing and marks the list truncated:
+/// no point of the source is ever written without its clip. With enough allowance the same source
+/// is cut, and the line outside the region is left out; a huge allowance gives the same visible
+/// answer, so the refusal cannot have fallen back to the unclipped copy.
+#[test]
+fn a_refused_clip_never_appends_the_unclipped_copy() {
+    let mut d = Drawing::new_metric();
+    d.header.set_i64("XCLIPFRAME", 0);
+    let mut blk = cadcraft_doc::Block::new("EXACT_LINE");
+    let mut pts = Vec::new();
+    for i in 0..200 {
+        pts.push(PolyVertex::new(Vec2::new(100.0 + f64::from(i) * 0.1, 100.0)));
+    }
+    blk.entities.push(block_entity(
+        1,
+        Common::default(),
+        EntityKind::LwPolyline(cadcraft_doc::LwPolyline { vertices: pts, closed: false, const_width: 0.0, elevation: 0.0, plinegen: false }),
+    ));
+    let block = std::sync::Arc::new(blk);
+    d.blocks.insert("EXACT_LINE".into(), std::sync::Arc::clone(&block));
+    let EntityKind::Insert(mut ins) = insert_of("EXACT_LINE") else { panic!("an insert") };
+    ins.clip = Some(cadcraft_doc::ClipBoundary::new(vec![Vec2::new(0.0, 0.0), Vec2::new(10.0, 10.0)]));
+    let unclipped = cadcraft_doc::Insert { clip: None, ..ins.clone() };
+    d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+
+    let inside = Bounds2::new(Vec2::new(0.0, 0.0), Vec2::new(10.0, 10.0));
+    for allowance in [400usize, 700, 1_000, 2_000, 8_000, EXACT_PROBE_WORK] {
+        let mut remaining = allowance;
+        let list = build_within(&d, &mut remaining);
+        for q in list.verts.iter().chain(list.tris.iter()) {
+            assert!(inside.contains(*q), "allowance {allowance} appended an unclipped point {q:?}");
+        }
+        if allowance >= 8_000 {
+            assert!(!list.truncated, "allowance {allowance} funds the whole copy");
+        }
+    }
+    // The source is real: unclipped, the same reference draws its line.
+    let mut open = Drawing::new_metric();
+    open.blocks.insert("EXACT_LINE".into(), block);
+    open.add(&Space::Model, Common::default(), EntityKind::Insert(unclipped)).unwrap();
+    let ordinary = build_entities_in_viewport(&open, open.model.iter().map(|e| &**e), &Options::default(), &[]);
+    assert!(points(&ordinary) >= 200, "the unclipped control draws the line");
+}
+
+/// A block reference with nested and inverted clips, visible text and a locked clipped picture:
+/// with enough allowance the bounded entry point returns exactly the ordinary display list.
+#[test]
+fn the_bounded_and_ordinary_renderers_agree_with_enough_allowance() {
+    let mut d = Drawing::new_metric();
+    d.header.set_i64("IMAGEFRAME", 1);
+    d.rasters.insert("exact/picture.png", std::sync::Arc::new(cadcraft_doc::Raster::new(2, 2, vec![255; 16]).unwrap()));
+    let mut inner = cadcraft_doc::Block::new("EXACT_INNER");
+    inner.entities.push(block_entity(10, Common::default(), EntityKind::Line(cadcraft_doc::Line { a: Vec3::ZERO, b: Vec3::new(4.0, 4.0, 0.0) })));
+    inner.entities.push(block_entity(
+        11,
+        Common::default(),
+        EntityKind::Text(cadcraft_doc::Text {
+            insert: Vec3::new(1.0, 5.0, 0.0),
+            align_pt: None,
+            height: 1.0,
+            value: "NEST".into(),
+            rotation: 0.0,
+            width_factor: 1.0,
+            oblique: 0.0,
+            style: "Standard".into(),
+            halign: cadcraft_doc::HAlign::Left,
+            valign: cadcraft_doc::VAlign::Baseline,
+            backwards: false,
+            upside_down: false,
+        }),
+    ));
+    d.blocks.insert("EXACT_INNER".into(), std::sync::Arc::new(inner));
+    let mut outer = cadcraft_doc::Block::new("EXACT_OUTER");
+    outer.entities.push(block_entity(
+        20,
+        Common::default(),
+        EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(-5.0, 2.0, 0.0), b: Vec3::new(15.0, 2.0, 0.0) }),
+    ));
+    outer.entities.push(block_entity(
+        21,
+        Common::default(),
+        EntityKind::MText(cadcraft_doc::MText {
+            contents: "VISIBLE".into(),
+            insert: Vec3::new(2.0, 7.0, 0.0),
+            height: 1.0,
+            width: 0.0,
+            attach: 1,
+            rotation: 0.0,
+            style: "Standard".into(),
+            line_spacing: 1.0,
+            line_spacing_exact: false,
+            columns: None,
+            background: None,
+        }),
+    ));
+    outer.entities.push(locked_picture(22, Vec3::new(3.0, 1.0, 0.0), Vec2::new(4.0, 2.0)));
+    let EntityKind::Insert(mut nested) = insert_of("EXACT_INNER") else { panic!("an insert") };
+    nested.clip =
+        Some(cadcraft_doc::ClipBoundary { inverted: true, ..cadcraft_doc::ClipBoundary::new(vec![Vec2::new(0.0, 4.0), Vec2::new(6.0, 8.0)]) });
+    outer.entities.push(block_entity(23, Common::default(), EntityKind::Insert(nested)));
+    d.blocks.insert("EXACT_OUTER".into(), std::sync::Arc::new(outer));
+    let EntityKind::Insert(mut ins) = insert_of("EXACT_OUTER") else { panic!("an insert") };
+    ins.clip = Some(cadcraft_doc::ClipBoundary::new(vec![Vec2::new(-2.0, -2.0), Vec2::new(12.0, 10.0)]));
+    d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+
+    let ordinary = build_entities_in_viewport(&d, d.model.iter().map(|e| &**e), &Options::default(), &[]);
+    let mut remaining = EXACT_PROBE_WORK;
+    let bounded = build_entities_in_viewport_within(&d, d.model.iter().map(|e| &**e), &Options::default(), &[], &mut remaining);
+    assert!(!bounded.truncated, "the whole exact allowance funds this build");
+    assert!(remaining < EXACT_PROBE_WORK && remaining > 0, "the funded build pays part of it");
+    assert_eq!(bounded.truncated, ordinary.truncated);
+    assert_eq!(bounded.may_use_fonts, ordinary.may_use_fonts);
+    assert_eq!(bounded.expanded, ordinary.expanded);
+    assert_eq!(bounded.prims, ordinary.prims);
+    assert_eq!(bounded.verts, ordinary.verts);
+    assert_eq!(bounded.tris, ordinary.tris);
+    assert_eq!(bounded.images, ordinary.images);
+    assert_eq!(bounded.texts, ordinary.texts);
+    assert_eq!(bounded.bounds, ordinary.bounds);
+    assert!(!ordinary.prims.is_empty() && !ordinary.images.is_empty(), "the fixture draws content and a picture");
+}
+
+// ---------- F3.a/F3.b: drawing-owned payloads charged before their copies ----------
+
+/// The exact-build starts F3 charges, read as deltas around one build: the carried-attribute map,
+/// a constant value's copy, a dimension layout, a tolerance layout, a table-style clone and a
+/// DIMTFILL stored-text measurement. Test-only witnesses of work that must not start when its
+/// charge is refused.
+fn exact_starts() -> (usize, usize, usize, usize, usize, usize) {
+    (
+        crate::blocks::CONSTANT_TAG_MAPS.with(std::cell::Cell::get),
+        crate::blocks::CONSTANT_VALUES.with(std::cell::Cell::get),
+        crate::dim_draw::DIMENSION_LAYOUTS.with(std::cell::Cell::get),
+        crate::tolerance::TOLERANCE_LAYOUTS.with(std::cell::Cell::get),
+        crate::table::TABLE_STYLE_CLONES.with(std::cell::Cell::get),
+        crate::draw::BLOCK_TEXT_BOXES.with(std::cell::Cell::get),
+    )
+}
+
+fn exact_options() -> Options {
+    Options { skip_locked_images: true, ..Default::default() }
+}
+
+/// Build the model space through the bounded entry point with `allowance` units.
+fn build_exact(d: &Drawing, allowance: usize) -> (DisplayList, usize) {
+    let mut remaining = allowance;
+    let list = build_entities_in_viewport_within(d, d.model.iter().map(|e| &**e), &exact_options(), &[], &mut remaining);
+    (list, remaining)
+}
+
+/// A block "EXACT_ATTDEF" with a visible constant attribute definition first (value `value`,
+/// properties `def`, optional multiline text) and a locked picture second, referenced once. The
+/// reference carries an attribute of `carried`'s tag, if any.
+fn constant_definition_drawing(value: &str, def: Common, multiline: Option<cadcraft_doc::MultilineAttrib>, carried: Option<&str>) -> Drawing {
+    let mut d = Drawing::new_metric();
+    d.header.set_i64("ATTMODE", 1);
+    let mut a = attrib("C");
+    a.constant = true;
+    a.text.value = value.into();
+    a.multiline = multiline;
+    let mut blk = cadcraft_doc::Block::new("EXACT_ATTDEF");
+    blk.entities.push(block_entity(1, def, EntityKind::AttDef(a)));
+    blk.entities.push(locked_picture(2, Vec3::new(4.0, 0.0, 0.0), Vec2::new(2.0, 1.0)));
+    d.blocks.insert("EXACT_ATTDEF".into(), std::sync::Arc::new(blk));
+    let EntityKind::Insert(mut ins) = insert_of("EXACT_ATTDEF") else { panic!("an insert") };
+    if let Some(tag) = carried {
+        ins.attribs.push(attrib(tag));
+    }
+    d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+    d
+}
+
+fn multiline_value(contents: String, read_as: &str) -> cadcraft_doc::MultilineAttrib {
+    cadcraft_doc::MultilineAttrib {
+        mtext: cadcraft_doc::MText {
+            insert: Vec3::ZERO,
+            height: 1.0,
+            width: 0.0,
+            attach: 1,
+            rotation: 0.0,
+            style: "Standard".into(),
+            contents,
+            line_spacing: 1.0,
+            line_spacing_exact: false,
+            columns: None,
+            background: None,
+        },
+        read_as: read_as.into(),
+    }
+}
+
+/// One reference carrying another attribute. The visits cost 64 each (top-level object, block
+/// cell, definition visit); the tag lookup costs its length; the carried map costs one node per
+/// attribute plus its tag.
+#[test]
+fn a_refused_constant_value_starts_neither_the_tag_map_nor_its_copy() {
+    let d = constant_definition_drawing("VALUE", Common::default(), None, Some("OTHER"));
+    let visit = 3 * crate::WORK_PER_OBJECT;
+    let lookup = "C".len();
+    let map = 32 + "OTHER".len();
+
+    // The tag lookup is refused: neither the map nor the value copy starts.
+    let before = exact_starts();
+    let (refused, left) = build_exact(&d, visit);
+    assert!(refused.truncated && left == 0 && points(&refused) == 0, "the visits spend the allowance");
+    assert_eq!(exact_starts(), before, "a refused lookup precedes the carried map and the value copy");
+
+    // Enough for the lookup, not for the map: the map build is refused before it starts.
+    let (refused, left) = build_exact(&d, visit + lookup);
+    assert!(refused.truncated && left == 0);
+    assert_eq!(exact_starts(), before, "a refused map charge precedes the map build");
+
+    // Enough for the lookup and the map, not for the value: the map is built, the copy is not.
+    let (refused, _) = build_exact(&d, visit + lookup + map);
+    assert!(refused.truncated && points(&refused) == 0);
+    let after_map = exact_starts();
+    assert_eq!(after_map.0, before.0 + 1, "the funded map charge builds the map once");
+    assert_eq!(after_map.1, before.1, "the refused value charge precedes its copy");
+
+    // A funded build copies the value once, after building the map once.
+    let (funded, left) = build_exact(&d, EXACT_PROBE_WORK);
+    assert!(!funded.truncated && left > 0 && points(&funded) > 0, "the constant value draws");
+    let after = exact_starts();
+    assert_eq!(after.0, after_map.0 + 1, "the map is built once per reference");
+    assert_eq!(after.1, before.1 + 1, "the funded value is copied once");
+}
+
+/// A reference that carries the definition's own tag draws that attribute instead: the map is
+/// still built to learn the tag is carried, and the constant value is never copied.
+#[test]
+fn a_reference_attribute_suppresses_the_constant_value() {
+    let carried = constant_definition_drawing("VALUE", Common::default(), None, Some("c"));
+    let before = exact_starts();
+    let (list, left) = build_exact(&carried, EXACT_PROBE_WORK);
+    assert!(!list.truncated && left > 0);
+    assert!(points(&list) > 0, "the reference's own attribute draws");
+    let after = exact_starts();
+    assert_eq!(after.0, before.0 + 1, "the tag is looked up in the built map");
+    assert_eq!(after.1, before.1, "the constant definition's value is suppressed, not copied");
+
+    // The funded control: without the carried tag, the same definition's value draws.
+    let plain = constant_definition_drawing("VALUE", Common::default(), None, None);
+    let (list, _) = build_exact(&plain, EXACT_PROBE_WORK);
+    assert!(points(&list) > 0);
+    assert_eq!(exact_starts().1, after.1 + 1, "the uncarried value is copied and drawn");
+}
+
+/// The same entity with a small and a large drawing-owned common payload: the large one pays
+/// more before its copy, and a balance that funds the small one refuses the large one before it
+/// starts the copy. Multiline values are charged the same way.
+#[test]
+fn a_constant_value_pays_its_common_and_multiline_payload_before_copying() {
+    let plain = constant_definition_drawing("VALUE", Common::default(), None, None);
+    let heavy = Common { plot_style: "P".repeat(4096), ..Default::default() };
+    let heavy_common = constant_definition_drawing("VALUE", heavy, None, None);
+    let (plain_list, plain_left) = build_exact(&plain, EXACT_PROBE_WORK);
+    let (heavy_list, heavy_left) = build_exact(&heavy_common, EXACT_PROBE_WORK);
+    assert!(!plain_list.truncated && !heavy_list.truncated, "the whole allowance funds both");
+    let (plain_cost, heavy_cost) = (EXACT_PROBE_WORK - plain_left, EXACT_PROBE_WORK - heavy_left);
+    // The default plot style is 7 bytes; the charged common payload is the whole clone either way.
+    assert!(heavy_cost >= plain_cost + 4089, "the common copy is charged: {heavy_cost} vs {plain_cost}");
+    assert_eq!(points(&plain_list), points(&heavy_list), "the properties do not change the drawing");
+
+    // A balance that funds the plain definition refuses the heavy one before its copy starts.
+    let before = exact_starts();
+    let (refused, _) = build_exact(&heavy_common, plain_cost);
+    assert!(refused.truncated && points(&refused) == 0, "the larger common payload is refused");
+    assert_eq!(exact_starts().1, before.1, "the refused common payload is never copied");
+    let (funded, _) = build_exact(&plain, plain_cost);
+    assert!(!funded.truncated && points(&funded) > 0, "the same balance funds the plain copy");
+
+    // A multiline value's stored contents are charged before the multiline text is copied.
+    let multiline = constant_definition_drawing("VALUE", Common::default(), Some(multiline_value("M".repeat(4096), "VALUE")), None);
+    let (multi_list, multi_left) = build_exact(&multiline, EXACT_PROBE_WORK);
+    let multi_cost = EXACT_PROBE_WORK - multi_left;
+    assert!(!multi_list.truncated && points(&multi_list) > 0, "the multiline value draws");
+    assert!(multi_cost >= plain_cost + 4096, "the multiline payload is charged: {multi_cost} vs {plain_cost}");
+    let before = exact_starts();
+    let (refused, _) = build_exact(&multiline, plain_cost);
+    assert!(refused.truncated && points(&refused) == 0, "the multiline payload is refused at the plain balance");
+    assert_eq!(exact_starts().1, before.1, "the refused multiline value is never copied");
+}
+
+/// One aligned dimension naming `style`, with `payload` bytes in a dimension-style field neither
+/// the geometry nor the generated label uses.
+fn dimension_with_payload(payload: usize) -> Drawing {
+    let mut d = Drawing::new_metric();
+    d.dim_styles.push(cadcraft_doc::DimStyle {
+        name: "SAMPLE_BIG".into(),
+        arrow_block1: "X".repeat(payload),
+        text_height: 1.0,
+        ..Default::default()
+    });
+    let dm = cadcraft_doc::Dimension {
+        kind: cadcraft_doc::DimKind::Aligned,
+        defpt: Vec3::new(8.0, 6.0, 0.0),
+        text_mid: Vec3::new(4.0, 6.0, 0.0),
+        p13: Vec3::ZERO,
+        p14: Vec3::new(8.0, 0.0, 0.0),
+        p15: Vec3::ZERO,
+        p16: Vec3::ZERO,
+        text: "LABEL".into(),
+        style: "SAMPLE_BIG".into(),
+        measurement: 8.0,
+        text_rotation: 0.0,
+        user_text_pos: false,
+        block: None,
+        insertion_point: Vec3::ZERO,
+        overrides: serde_json::Map::new(),
+        assoc: Vec::new(),
+        marks: Default::default(),
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Dimension(dm)).unwrap();
+    d
+}
+
+/// The same dimension with a small and a large drawing-owned style: the large one pays more
+/// before the style is cloned, and a balance that funds the small one refuses it before
+/// `dimension_in` starts the clone, the override resolution or the generated label's shaping.
+#[test]
+fn an_exact_dimension_pays_its_drawing_owned_style_before_layout() {
+    let short = dimension_with_payload(16);
+    let long = dimension_with_payload(4096);
+    let (short_list, short_left) = build_exact(&short, EXACT_PROBE_WORK);
+    let (long_list, long_left) = build_exact(&long, EXACT_PROBE_WORK);
+    assert!(!short_list.truncated && !long_list.truncated);
+    let (short_cost, long_cost) = (EXACT_PROBE_WORK - short_left, EXACT_PROBE_WORK - long_left);
+    assert!(long_cost >= short_cost + 4080, "the style clone is charged: {long_cost} vs {short_cost}");
+    assert_eq!(short_list.prims, long_list.prims, "the unused style field does not change the drawing");
+
+    let before = exact_starts();
+    let (refused, _) = build_exact(&long, short_cost);
+    assert!(refused.truncated && points(&refused) == 0, "the larger style is refused");
+    assert_eq!(exact_starts(), before, "a refused style charge precedes the dimension layout");
+    let (funded, _) = build_exact(&short, short_cost);
+    assert!(!funded.truncated && points(&funded) > 0, "the same balance funds the small style");
+    assert_eq!(exact_starts().2, before.2 + 1, "the funded dimension lays its generated geometry out once");
+}
+
+/// One feature control frame naming `style`, with `payload` bytes in a dimension-style field the
+/// frame's layout copies (through the style clone) but its geometry never reads.
+fn tolerance_with_payload(payload: usize) -> Drawing {
+    let mut d = Drawing::new_metric();
+    d.dim_styles.push(cadcraft_doc::DimStyle {
+        name: "SAMPLE_TOL".into(),
+        arrow_block1: "X".repeat(payload),
+        text_height: 1.0,
+        ..Default::default()
+    });
+    d.add(
+        &Space::Model,
+        Common::default(),
+        EntityKind::Tolerance(cadcraft_doc::Tolerance {
+            insert: Vec3::ZERO,
+            dir: Vec3::new(1.0, 0.0, 0.0),
+            style: "SAMPLE_TOL".into(),
+            text: "E".into(),
+        }),
+    )
+    .unwrap();
+    d
+}
+
+/// The frame's style and text accounting is the content scan's, applied before the renderer's
+/// layout: the large payload pays more, and a small balance refuses it before `layout_for`.
+#[test]
+fn an_exact_frame_pays_its_drawing_owned_style_before_layout() {
+    let short = tolerance_with_payload(16);
+    let long = tolerance_with_payload(4096);
+    let (short_list, short_left) = build_exact(&short, EXACT_PROBE_WORK);
+    let (long_list, long_left) = build_exact(&long, EXACT_PROBE_WORK);
+    assert!(!short_list.truncated && !long_list.truncated);
+    let (short_cost, long_cost) = (EXACT_PROBE_WORK - short_left, EXACT_PROBE_WORK - long_left);
+    assert!(long_cost >= short_cost + 4080, "the copied style payload is charged: {long_cost} vs {short_cost}");
+    assert_eq!(short_list.prims, long_list.prims, "the unused style field does not change the drawing");
+
+    let before = exact_starts();
+    let (refused, _) = build_exact(&long, short_cost);
+    assert!(refused.truncated && points(&refused) == 0);
+    assert_eq!(exact_starts(), before, "a refused style charge precedes the frame layout");
+    let (funded, _) = build_exact(&short, short_cost);
+    assert!(!funded.truncated && points(&funded) > 0);
+    assert_eq!(exact_starts().3, before.3 + 1, "the funded frame lays its runs out once");
+}
+
+#[test]
+fn exact_dimension_styles_after_a_large_name_still_pay_before_layout() {
+    for (mut short, mut long) in
+        [(dimension_with_payload(16), dimension_with_payload(32_768)), (tolerance_with_payload(16), tolerance_with_payload(32_768))]
+    {
+        // The first name alone exceeds the text scan's limit. The exact renderer has its own
+        // shared allowance and must still find and pay for the style that follows this name.
+        let unrelated = cadcraft_doc::DimStyle { name: "X".repeat(cadcraft_doc::MAX_ANNO_WORK / 2), ..Default::default() };
+        short.dim_styles.insert(0, unrelated.clone());
+        long.dim_styles.insert(0, unrelated);
+        let (funded, left) = build_exact(&short, EXACT_PROBE_WORK);
+        assert!(!funded.truncated && points(&funded) > 0);
+        let before = exact_starts();
+        let (refused, _) = build_exact(&long, EXACT_PROBE_WORK - left);
+        assert!(refused.truncated && points(&refused) == 0);
+        assert_eq!(exact_starts(), before, "a large preceding name must not hide an unpaid style");
+    }
+}
+
+/// An empty table naming `style`, whose single unused cell style carries a `payload`-byte text
+/// style name: the layout copies the whole style before it returns without drawing anything.
+fn empty_table_with_payload(payload: usize) -> Drawing {
+    let mut d = Drawing::new_metric();
+    d.table_styles.push(cadcraft_doc::TableStyle {
+        name: "SAMPLE_TABLE_BIG".into(),
+        text_height: 1.0,
+        cell_styles: vec![cadcraft_doc::CellStyle { name: "UNUSED".into(), text_style: "T".repeat(payload), ..Default::default() }],
+        ..Default::default()
+    });
+    d.add(&Space::Model, Common::default(), EntityKind::Table(cadcraft_doc::Table { style: "SAMPLE_TABLE_BIG".into(), ..Default::default() }))
+        .unwrap();
+    d
+}
+
+#[test]
+fn an_exact_table_rejects_an_incomplete_payload_measurement() {
+    let mut d = Drawing::new_metric();
+    let t = cadcraft_doc::Table {
+        col_widths: vec![5.0],
+        row_heights: vec![5.0],
+        cells: vec![vec![cadcraft_doc::TableCell { style: "X".repeat(cadcraft_doc::MAX_ANNO_WORK), ..Default::default() }]],
+        ..Default::default()
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Table(t)).unwrap();
+    let before = exact_starts();
+    let (refused, _) = build_exact(&d, EXACT_PROBE_WORK);
+    assert!(refused.truncated && points(&refused) == 0);
+    assert_eq!(exact_starts(), before, "a partial estimate cannot authorize any of the table copies");
+}
+
+/// The table preflight charges the unused cell styles and the drawing-owned table style before
+/// `table_geometry` clones them: an empty table can copy a large style and draw nothing, so a
+/// small balance must refuse it before the clone.
+#[test]
+fn an_exact_empty_table_pays_its_unused_style_before_the_clone() {
+    let short = empty_table_with_payload(16);
+    let long = empty_table_with_payload(4096);
+    let (short_list, short_left) = build_exact(&short, EXACT_PROBE_WORK);
+    let (long_list, long_left) = build_exact(&long, EXACT_PROBE_WORK);
+    assert!(!short_list.truncated && !long_list.truncated);
+    assert_eq!(points(&short_list), 0, "an empty table draws no point");
+    assert_eq!(points(&long_list), 0);
+    let (short_cost, long_cost) = (EXACT_PROBE_WORK - short_left, EXACT_PROBE_WORK - long_left);
+    assert!(long_cost >= short_cost + 4096, "the unused cell style payload is charged: {long_cost} vs {short_cost}");
+
+    let before = exact_starts();
+    let (refused, _) = build_exact(&long, short_cost);
+    assert!(refused.truncated, "the larger unused style is refused");
+    assert_eq!(exact_starts(), before, "a refused preflight precedes the table-style clone");
+    let (funded, _) = build_exact(&short, short_cost);
+    assert!(!funded.truncated);
+    assert_eq!(exact_starts().4, before.4 + 1, "the funded table resolves and clones its style once");
+}
+
+/// A dimension read with its `*D` block (one stored TEXT in text style `FILL_TEXT`) and DIMTFILL
+/// 1: the stored text's background box is measured before the block is drawn. `payload` is the
+/// drawing-owned big-font name of the text style.
+fn dim_fill_with_payload(payload: usize) -> Drawing {
+    let mut d = Drawing::new_metric();
+    d.dim_styles.push(cadcraft_doc::DimStyle { name: "SAMPLE_FILL".into(), text_gap: 0.5, text_fill: 1, text_height: 1.0, ..Default::default() });
+    d.text_styles.push(cadcraft_doc::TextStyle { name: "FILL_TEXT".into(), big_font: "X".repeat(payload), ..Default::default() });
+    let mut blk = cadcraft_doc::Block::new("*D_FILL");
+    blk.entities.push(block_entity(
+        1,
+        Common::default(),
+        EntityKind::Text(cadcraft_doc::Text {
+            insert: Vec3::new(20.0, 20.0, 0.0),
+            align_pt: None,
+            height: 0.18,
+            value: "STORED".into(),
+            rotation: 0.0,
+            width_factor: 1.0,
+            oblique: 0.0,
+            style: "FILL_TEXT".into(),
+            halign: Default::default(),
+            valign: Default::default(),
+            backwards: false,
+            upside_down: false,
+        }),
+    ));
+    d.blocks.insert("*D_FILL".into(), std::sync::Arc::new(blk));
+    let dm = cadcraft_doc::Dimension {
+        kind: cadcraft_doc::DimKind::Linear { rotation: 0.0 },
+        defpt: Vec3::new(0.0, 5.0, 0.0),
+        text_mid: Vec3::ZERO,
+        p13: Vec3::ZERO,
+        p14: Vec3::new(10.0, 0.0, 0.0),
+        p15: Vec3::ZERO,
+        p16: Vec3::ZERO,
+        text: String::new(),
+        style: "SAMPLE_FILL".into(),
+        measurement: 0.0,
+        text_rotation: 0.0,
+        user_text_pos: false,
+        block: Some("*D_FILL".into()),
+        overrides: Default::default(),
+        assoc: Vec::new(),
+        marks: Default::default(),
+        insertion_point: Vec3::ZERO,
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Dimension(dm)).unwrap();
+    d
+}
+
+/// DIMTFILL measures each stored block text before the block traversal draws it. The text's
+/// drawing-owned style is charged before the measurement, so a small balance refuses the large
+/// style before `block_text_box` starts, and never after the copy.
+#[test]
+fn a_dim_tfill_measurement_pays_the_stored_text_style_before_measuring() {
+    let short = dim_fill_with_payload(16);
+    let long = dim_fill_with_payload(65_536);
+    let (short_list, short_left) = build_exact(&short, EXACT_PROBE_WORK);
+    let (long_list, long_left) = build_exact(&long, EXACT_PROBE_WORK);
+    assert!(!short_list.truncated && !long_list.truncated);
+    let (short_cost, long_cost) = (EXACT_PROBE_WORK - short_left, EXACT_PROBE_WORK - long_left);
+    // The text is measured twice for its background and placed once by the traversal; each of the
+    // three copies of the style's payload must be paid for.
+    let per_copy = 65_536 - 16;
+    assert!(long_cost >= short_cost + 2 * per_copy, "the stored text's style is charged per copy: {long_cost} vs {short_cost}");
+    assert!(points(&short_list) > 0 && points(&long_list) > 0, "the block text draws under both styles");
+
+    let before = exact_starts();
+    let (refused, _) = build_exact(&long, short_cost);
+    assert!(refused.truncated && points(&refused) == 0, "the larger stored-text style is refused");
+    // The generated geometry's layout is charged before this point and may run; the stored text's
+    // style charge refuses the measurement itself, after that layout and before `block_text_box`.
+    let after = exact_starts();
+    assert_eq!(after.5, before.5, "a refused text style charge precedes the block-text measurement");
+    let (funded, _) = build_exact(&short, short_cost);
+    assert!(!funded.truncated && points(&funded) > 0);
+    assert!(exact_starts().5 > before.5, "the funded measurement runs");
+}
+
+/// One dimension, one feature control frame, one table with a cell, and one block holding a
+/// constant attribute and a locked picture: every drawing-owned style F3.b charges.
+fn drawing_owned_styles_drawing() -> Drawing {
+    let mut d = Drawing::new_metric();
+    d.header.set_i64("ATTMODE", 1);
+    d.dim_styles.push(cadcraft_doc::DimStyle { name: "SAMPLE_MIX".into(), text_height: 1.0, ..Default::default() });
+    d.table_styles.push(cadcraft_doc::TableStyle { name: "SAMPLE_MIX_TABLE".into(), text_height: 1.0, ..Default::default() });
+    let dm = cadcraft_doc::Dimension {
+        kind: cadcraft_doc::DimKind::Aligned,
+        defpt: Vec3::new(8.0, 6.0, 0.0),
+        text_mid: Vec3::new(4.0, 6.0, 0.0),
+        p13: Vec3::ZERO,
+        p14: Vec3::new(8.0, 0.0, 0.0),
+        p15: Vec3::ZERO,
+        p16: Vec3::ZERO,
+        text: "LABEL".into(),
+        style: "SAMPLE_MIX".into(),
+        measurement: 8.0,
+        text_rotation: 0.0,
+        user_text_pos: false,
+        block: None,
+        insertion_point: Vec3::ZERO,
+        overrides: serde_json::Map::new(),
+        assoc: Vec::new(),
+        marks: Default::default(),
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Dimension(dm)).unwrap();
+    d.add(
+        &Space::Model,
+        Common::default(),
+        EntityKind::Tolerance(cadcraft_doc::Tolerance {
+            insert: Vec3::new(0.0, 20.0, 0.0),
+            dir: Vec3::new(1.0, 0.0, 0.0),
+            style: "SAMPLE_MIX".into(),
+            text: "E".into(),
+        }),
+    )
+    .unwrap();
+    let mut table = cadcraft_doc::Table { col_widths: vec![4.0], row_heights: vec![2.0], style: "SAMPLE_MIX_TABLE".into(), ..Default::default() };
+    table.cells = vec![vec![cadcraft_doc::TableCell { text: "CELL".into(), ..Default::default() }]];
+    d.add(&Space::Model, Common::default(), EntityKind::Table(table)).unwrap();
+    let mut blk = cadcraft_doc::Block::new("EXACT_CONST_MIX");
+    let mut a = attrib("C");
+    a.constant = true;
+    a.text.value = "VALUE".into();
+    blk.entities.push(block_entity(1, Common::default(), EntityKind::AttDef(a)));
+    blk.entities.push(locked_picture(2, Vec3::new(30.0, 0.0, 0.0), Vec2::new(2.0, 1.0)));
+    d.blocks.insert("EXACT_CONST_MIX".into(), std::sync::Arc::new(blk));
+    d.add(&Space::Model, Common::default(), insert_of("EXACT_CONST_MIX")).unwrap();
+    d
+}
+
+/// With enough allowance the bounded renderer returns the ordinary display list for a dimension,
+/// a frame, a table with a cell and a constant attribute: the new charges change no output.
+#[test]
+fn the_bounded_renderer_agrees_with_the_ordinary_one_for_drawing_owned_styles() {
+    let d = drawing_owned_styles_drawing();
+    let ordinary = build_entities_in_viewport(&d, d.model.iter().map(|e| &**e), &Options::default(), &[]);
+    let mut remaining = EXACT_PROBE_WORK;
+    let bounded = build_entities_in_viewport_within(&d, d.model.iter().map(|e| &**e), &Options::default(), &[], &mut remaining);
+    assert!(!bounded.truncated, "the whole exact allowance funds every copied style");
+    assert!(remaining < EXACT_PROBE_WORK && remaining > 0, "the funded build pays part of it");
+    assert!(!ordinary.truncated && points(&ordinary) > 0, "the fixture draws content");
+    assert_eq!(bounded.prims, ordinary.prims);
+    assert_eq!(bounded.verts, ordinary.verts);
+    assert_eq!(bounded.tris, ordinary.tris);
+    assert_eq!(bounded.texts, ordinary.texts);
+    assert_eq!(bounded.images, ordinary.images);
+    assert_eq!(bounded.bounds, ordinary.bounds);
 }

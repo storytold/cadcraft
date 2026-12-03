@@ -59,3 +59,46 @@ impl WorkBudget {
         self.out_cap
     }
 }
+
+/// The allowance of one exact-selection renderer build. It is one [`WorkBudget`] shared by every
+/// part of the build (block copies, XCLIP parts and viewport contents), plus the drawing-owned
+/// style tables (text, dimension and table) the build has already paid for whole. The build
+/// charges it before the work it stands for; a refusal marks the display list truncated and no
+/// part continues past it.
+pub(crate) struct ExactWork {
+    /// The one budget every part of the build draws from.
+    pub(crate) budget: std::cell::RefCell<WorkBudget>,
+    /// The allowance the build started with, so the caller gets back what is left.
+    limit: usize,
+    /// Whether the drawing's text-style table has been paid for whole (the by-name lookup
+    /// builds its lazy name index at most once per table change).
+    pub(crate) text_styles_paid: std::cell::Cell<bool>,
+    /// The same for the dimension-style table a generated label's style is resolved from.
+    pub(crate) dim_styles_paid: std::cell::Cell<bool>,
+    /// The same for the table-style table its cell styles and border styles come from.
+    pub(crate) table_styles_paid: std::cell::Cell<bool>,
+}
+
+impl ExactWork {
+    /// An allowance of `limit` work units.
+    pub(crate) fn new(limit: usize) -> ExactWork {
+        ExactWork {
+            budget: std::cell::RefCell::new(WorkBudget::new(limit, crate::MAX_DISPLAY_POINTS)),
+            limit,
+            text_styles_paid: std::cell::Cell::new(false),
+            dim_styles_paid: std::cell::Cell::new(false),
+            table_styles_paid: std::cell::Cell::new(false),
+        }
+    }
+
+    /// Charge `units` before the work they stand for; false once the allowance is spent.
+    pub(crate) fn spend(&self, units: usize) -> bool {
+        self.budget.borrow_mut().spend(units)
+    }
+
+    /// The allowance left. A refused charge records more work than the allowance held, and no
+    /// later call can pass, so the balance floors at zero.
+    pub(crate) fn left(&self) -> usize {
+        self.limit.saturating_sub(self.budget.borrow().spent().min(self.limit))
+    }
+}

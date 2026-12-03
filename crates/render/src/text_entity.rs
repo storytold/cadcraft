@@ -41,6 +41,13 @@ pub fn style_font(ts: &cadcraft_doc::TextStyle) -> cadcraft_fonts::TextFont {
     cadcraft_fonts::TextFont::resolve_style(&ts.font, &ts.big_font, ts.vertical)
 }
 
+/// The work one TEXT / ATTRIB / ATTDEF placement charges an exact-selection build before the
+/// value is shaped, in the bounded attribute scan's units: its style name, the value's bytes, the
+/// shaped characters and a flat placement. Shared so the two account for a label the same way.
+pub(crate) fn text_place_work(style: &str, value: &str) -> usize {
+    style.len().saturating_add(value.len()).saturating_add(crate::blocks::shape_work(value)).saturating_add(96)
+}
+
 /// Shape a TEXT / ATTRIB / ATTDEF with its style's font and generation flags.
 pub fn place_text_entity(d: &Drawing, t: &cadcraft_doc::Text, value: &str) -> (cadcraft_fonts::Shaped, Bounds2) {
     let (font, p) = text_params(d, t, t.rotation);
@@ -150,7 +157,19 @@ fn mtext_color(c: Option<cadcraft_fonts::MTextColor>, rgb: Ink) -> Ink {
     }
 }
 
-pub(crate) fn mtext(b: &mut Builder, ctx: &Ctx, layer: &str, t: &cadcraft_doc::MText, rgb: Ink, lw: f32) {
+pub(crate) fn mtext(b: &mut Builder, ctx: &Ctx, layer: &str, t: &cadcraft_doc::MText, rgb: Ink, lw: f32, upright: bool) {
+    // The label's style, contents and columns are charged before the layout copies and shapes
+    // them; a refused charge draws no text, not even a half-laid-out one.
+    if !b.text_place(ctx.d, Some(&t.style), || crate::blocks::mtext_work(t)) {
+        return;
+    }
+    let display;
+    let t = if upright {
+        display = cadcraft_doc::MText { rotation: 0.0, ..t.clone() };
+        &display
+    } else {
+        t
+    };
     let l = layout_mtext_entity(ctx.d, t);
     let layer_name = if layer == "0" { ctx.block_layer.as_deref().unwrap_or("0") } else { layer };
     let layer_color = ctx.layer_color(layer_name).unwrap_or(Color::Index(7));

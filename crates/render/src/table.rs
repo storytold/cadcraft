@@ -94,8 +94,17 @@ fn coverage(t: &Table) -> Result<Vec<Vec<bool>>, Vec<Vec<bool>>> {
     Ok(cov)
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// How many table style clones a renderer's layout started (the test witness for a refusal
+    /// that must precede the clone).
+    pub(crate) static TABLE_STYLE_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The table style a table uses (Standard defaults when missing).
 pub fn table_style_of(d: &Drawing, t: &Table) -> TableStyle {
+    #[cfg(test)]
+    TABLE_STYLE_CLONES.with(|n| n.set(n.get().saturating_add(1)));
     d.table_styles.by_name(&t.style).cloned().unwrap_or_default()
 }
 
@@ -558,8 +567,23 @@ pub fn layout_table_text(d: &Drawing, tx: &TableText) -> cadcraft_fonts::MTextLa
 }
 
 /// Draw a table into the display list.
-pub(crate) fn draw(b: &mut Builder, ctx: &Ctx, t: &Table, rgb: Ink, lw: f32) {
-    let g = table_geometry(ctx.d, t);
+pub(crate) fn draw(b: &mut Builder, ctx: &Ctx, payload: usize, t: &Table, rgb: Ink, lw: f32) {
+    // An exact build pays for the table's parts, its style table, every cell style (used or not)
+    // and its own payload before `table_geometry` copies them, with the attribute scan's checked
+    // preflight; a refused preflight draws no partial table. The ordinary build keeps its layout
+    // and evaluates no estimate at all.
+    let g = match b.work {
+        None => table_geometry(ctx.d, t),
+        Some(work) => {
+            let mut paid = work.table_styles_paid.get();
+            let geometry = bounded_geometry(ctx.d, t, payload, &mut paid, |n| b.spend_work(n));
+            work.table_styles_paid.set(paid);
+            match geometry {
+                Some(g) => g,
+                None => return,
+            }
+        }
+    };
     if b.opts.fill {
         for f in &g.fills {
             let [a, bb, c, dd] = f.corners;
@@ -579,7 +603,11 @@ pub(crate) fn draw(b: &mut Builder, ctx: &Ctx, t: &Table, rgb: Ink, lw: f32) {
     }
     for tx in &g.texts {
         // Cell content is MTEXT (`\P`, `{\Q15;…}`, `\F…;`): laid out as such, at the cell's
-        // alignment point (its numbering is MTEXT's attachment).
+        // alignment point (its numbering is MTEXT's attachment). The placement is charged before
+        // the layout copies or shapes it, using the attribute scan's text payload estimate.
+        if !b.text_place(ctx.d, Some(&tx.style), || crate::text_entity::text_place_work(&tx.style, &tx.text)) {
+            break;
+        }
         let layout = layout_table_text(ctx.d, tx);
         for piece in &layout.pieces {
             b.shaped(ctx, style_ink(tx.color, rgb), lw, &piece.shaped);

@@ -123,9 +123,9 @@ impl BlockEdit {
                     let mut saved = (**e).clone();
                     saved.kind.transform(&back);
                     // Compare in editor coordinates, before the inverse translation loses low
-                    // bits. Appearance edits keep the original placement field for field. Use
+                    // bits. Lock and appearance edits keep the original placement field for field. Use
                     // the last saved editor object too: another BSAVE must not accumulate drift.
-                    if let Some(original) = self.original.get(e.handle).filter(|o| crate::image_lock::is_locked(o))
+                    if let Some(original) = self.original.get(e.handle).filter(|o| crate::image_lock::is_locked(o) || crate::image_lock::is_locked(e))
                         && let Some(shown) = self.saved.model.get(e.handle)
                         && let (EntityKind::Image(was), EntityKind::Image(now)) = (&shown.kind, &e.kind)
                         && crate::image_lock::same_placement_exactly(was, now)

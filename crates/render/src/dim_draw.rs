@@ -4,6 +4,13 @@ use super::props::default_lineweight;
 use super::text_entity::{layout_mtext_entity, place_text_entity, style_font, text_style};
 use super::{Builder, Color, Ctx, DimGeometry, DimText, Drawing, Entity, EntityKind, LineRole, Lineweight, Vec2, dim, ink};
 
+#[cfg(test)]
+std::thread_local! {
+    /// How many dimension layouts a renderer started (the test witness for a refusal that must
+    /// precede the clone, the resolution and the generated label's shaping).
+    pub(crate) static DIMENSION_LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The font settings of a dimension style's text style.
 pub fn dim_text(d: &Drawing, st: &cadcraft_doc::DimStyle) -> DimText {
     let ts = text_style(d, &st.text_style);
@@ -12,6 +19,8 @@ pub fn dim_text(d: &Drawing, st: &cadcraft_doc::DimStyle) -> DimText {
 
 /// Geometry of a dimension in a drawing: its style, overrides and text font.
 pub fn dimension_in(d: &Drawing, dm: &cadcraft_doc::Dimension) -> DimGeometry {
+    #[cfg(test)]
+    DIMENSION_LAYOUTS.with(|n| n.set(n.get().saturating_add(1)));
     let style = d.dim_style(&dm.style).cloned().unwrap_or_default();
     let st = style.with_overrides(&dm.overrides);
     dim::dimension_geometry_with(dm, &style, d.header.f64("DIMSCALE", 1.0), &dim_text(d, &st))

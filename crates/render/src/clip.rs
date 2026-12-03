@@ -60,6 +60,30 @@ pub fn image_hit_distance_bounded<'a>(
     Some(distance)
 }
 
+/// The part of `image` its clips leave showing, as triangles (three points each), with every
+/// region construction and triangle cut charged to `budget` before it runs. `None` once the work
+/// is refused: the caller must not use a partial painted area. A clip with no outline is the same
+/// whole-image answer as the ordinary helper. The triangles match
+/// [`image_hit_distance_bounded`]'s and the ordinary `shown_image_tris` within budget.
+pub fn image_triangles_bounded(image: &crate::DImage, budget: &mut WorkBudget) -> Option<Vec<Vec2>> {
+    if !budget.keep(6, 6) {
+        return None;
+    }
+    let [a, b, c, d] = image.corners();
+    let mut tris = vec![a, b, c, a, c, d];
+    for outline in &image.clips {
+        let clip = match PolyClip::new_bounded(outline, budget)? {
+            Some(clip) => clip,
+            None => return Some(Vec::new()),
+        };
+        tris = clip.clip_triangles_bounded(&tris, budget)?;
+        if tris.is_empty() {
+            break;
+        }
+    }
+    Some(tris)
+}
+
 /// Clip the segment `a`→`b` to `r` (Liang–Barsky). Returns the parameter range kept.
 fn clip_params(a: Vec2, d: Vec2, r: &Bounds2, mut t0: f64, mut t1: f64) -> Option<(f64, f64)> {
     for (p, q) in [(-d.x, a.x - r.min.x), (d.x, r.max.x - a.x), (-d.y, a.y - r.min.y), (d.y, r.max.y - a.y)] {
@@ -422,8 +446,9 @@ impl PolyClip {
 
     // The ordinary polygon clip, with its original cleaning and fill arithmetic, bounded before
     // input copies, bands and triangulation. Outer None is a refused budget; inner None is the
-    // degenerate outline that the ordinary selector already discards.
-    fn new_bounded(poly: &[Vec2], budget: &mut WorkBudget) -> Option<Option<PolyClip>> {
+    // degenerate outline that the ordinary selector already discards. The renderer's bounded
+    // build and the image-lock walks share this one constructor, so their regions agree.
+    pub(crate) fn new_bounded(poly: &[Vec2], budget: &mut WorkBudget) -> Option<Option<PolyClip>> {
         if !budget.keep(poly.len(), poly.len().saturating_mul(3)) {
             return None;
         }
@@ -598,6 +623,68 @@ impl PolyClip {
         let segment_scans = 3usize.saturating_mul(scanned.saturating_add(crate::fill::sort_cost(scanned)));
         point_tests.saturating_add(segment_scans)
     }
+    /// [`PolyClip::clip_triangles_outside`] with every point test, crossing scan and append charged
+    /// to `budget`; `None` once the work is refused, so an inverted XCLIP is never applied from a
+    /// partial cut. The kept triangles match [`PolyClip::clip_triangles_outside`] within budget.
+    pub(crate) fn clip_triangles_outside_bounded(&self, tris: &[Vec2], budget: &mut WorkBudget) -> Option<Vec<Vec2>> {
+        let mut out = Vec::new();
+        for t in tris.as_chunks::<3>().0 {
+            if !budget.spend(3) {
+                return None;
+            }
+            let tb = Bounds2::from_points(t.iter().copied());
+            if !tb.intersects(&self.bounds) {
+                if !budget.keep(out.len().saturating_add(3), 3) {
+                    return None;
+                }
+                out.extend_from_slice(t);
+                continue;
+            }
+            if !budget.spend(CLIP_PROBE_WORK) {
+                return None;
+            }
+            let mut inside = true;
+            for p in t {
+                if !self.contains_bounded(*p, budget)? {
+                    inside = false;
+                    break;
+                }
+            }
+            if inside {
+                for i in 0..3 {
+                    if !self.crossings_bounded(t[i], t[(i + 1) % 3], budget)?.is_empty() {
+                        inside = false;
+                        break;
+                    }
+                }
+            }
+            if !inside {
+                if !budget.keep(out.len().saturating_add(3), 3) {
+                    return None;
+                }
+                out.extend_from_slice(t);
+            }
+        }
+        Some(out)
+    }
+    /// Clip an infinite line (or a ray when `ray`) to the region, charged before its band scans;
+    /// `None` once the budget is spent.
+    pub(crate) fn clip_infinite_bounded(&self, base: Vec2, dir: Vec2, ray: bool, budget: &mut WorkBudget) -> Option<Vec<Vec<Vec2>>> {
+        let Some((a, b)) = clip_infinite(base, dir, ray, &self.bounds) else { return Some(Vec::new()) };
+        self.clip_polylines_bounded(&[vec![a, b]], false, budget)
+    }
+    /// Clip an infinite line (or a ray) to outside the region, charged before its band scans;
+    /// `None` once the budget is spent.
+    pub(crate) fn clip_infinite_outside_bounded(&self, base: Vec2, dir: Vec2, ray: bool, budget: &mut WorkBudget) -> Option<Vec<Vec<Vec2>>> {
+        let len = dir.len();
+        if !base.is_finite() || !dir.is_finite() || len < 1e-300 {
+            return Some(Vec::new());
+        }
+        let u = dir * (1.0 / len);
+        let far = (self.bounds.width() + self.bounds.height() + (base - self.bounds.center()).len()) * 4.0 + 1e6;
+        let a = if ray { base } else { base - u * far };
+        self.clip_polylines_bounded(&[vec![a, base + u * far]], true, budget)
+    }
     /// Clip a segment: the pieces inside the region.
     fn clip_segment(&self, a: Vec2, b: Vec2, out: &mut Vec<(Vec2, Vec2)>) {
         if !a.is_finite() || !b.is_finite() || clip_segment(a, b, &self.bounds).is_none() {
@@ -657,36 +744,57 @@ impl PolyClip {
         let mut out = Vec::new();
         let mut emitted = 0usize;
         for pts in polylines {
-            if !budget.spend(pts.len()) {
-                return None;
-            }
-            let mut cur: Vec<Vec2> = Vec::new();
-            for w in pts.windows(2) {
-                let (Some(a), Some(b)) = (w.first(), w.get(1)) else { continue };
-                let pieces = self.clip_segment_bounded(*a, *b, inverted, budget)?;
-                if pieces.is_empty() {
-                    Self::finish_polyline_piece(&mut out, &mut cur, &mut emitted, budget)?;
-                }
-                for (p, q) in pieces {
-                    if !budget.spend(1) {
-                        return None;
-                    }
-                    if !cur.last().is_some_and(|l| l.near(p, 1e-12)) {
-                        Self::finish_polyline_piece(&mut out, &mut cur, &mut emitted, budget)?;
-                        if !budget.keep(emitted.saturating_add(1), 1) {
-                            return None;
-                        }
-                        cur.push(p);
-                    }
-                    if !budget.keep(emitted.saturating_add(cur.len()).saturating_add(1), 1) {
-                        return None;
-                    }
-                    cur.push(q);
-                }
-            }
-            Self::finish_polyline_piece(&mut out, &mut cur, &mut emitted, budget)?;
+            self.cut_polyline_bounded(pts, inverted, &mut out, &mut emitted, budget)?;
         }
         Some(out)
+    }
+
+    /// [`PolyClip::clip_polylines_bounded`] for one polyline already borrowed from its source, so
+    /// a clipped append reads the source's points without copying them first. `emitted` carries
+    /// the aggregate output count across every polyline of one composition.
+    pub(crate) fn clip_polyline_bounded(&self, pts: &[Vec2], inverted: bool, budget: &mut WorkBudget) -> Option<Vec<Vec<Vec2>>> {
+        let mut out = Vec::new();
+        let mut emitted = 0usize;
+        self.cut_polyline_bounded(pts, inverted, &mut out, &mut emitted, budget)?;
+        Some(out)
+    }
+
+    fn cut_polyline_bounded(
+        &self,
+        pts: &[Vec2],
+        inverted: bool,
+        out: &mut Vec<Vec<Vec2>>,
+        emitted: &mut usize,
+        budget: &mut WorkBudget,
+    ) -> Option<()> {
+        if !budget.spend(pts.len()) {
+            return None;
+        }
+        let mut cur: Vec<Vec2> = Vec::new();
+        for w in pts.windows(2) {
+            let (Some(a), Some(b)) = (w.first(), w.get(1)) else { continue };
+            let pieces = self.clip_segment_bounded(*a, *b, inverted, budget)?;
+            if pieces.is_empty() {
+                Self::finish_polyline_piece(out, &mut cur, emitted, budget)?;
+            }
+            for (p, q) in pieces {
+                if !budget.spend(1) {
+                    return None;
+                }
+                if !cur.last().is_some_and(|l| l.near(p, 1e-12)) {
+                    Self::finish_polyline_piece(out, &mut cur, emitted, budget)?;
+                    if !budget.keep(emitted.saturating_add(1), 1) {
+                        return None;
+                    }
+                    cur.push(p);
+                }
+                if !budget.keep(emitted.saturating_add(cur.len()).saturating_add(1), 1) {
+                    return None;
+                }
+                cur.push(q);
+            }
+        }
+        Self::finish_polyline_piece(out, &mut cur, emitted, budget)
     }
 
     fn finish_polyline_piece(out: &mut Vec<Vec<Vec2>>, cur: &mut Vec<Vec2>, emitted: &mut usize, budget: &mut WorkBudget) -> Option<()> {

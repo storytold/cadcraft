@@ -257,6 +257,9 @@ fn entmod_can_remove_lock_named_data_from_a_line() {
     c.set_image_position_locked(true);
     let h = s.doc_mut().unwrap().add(&Space::Model, c, EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(1., 0., 0.) })).unwrap();
     assert!(!cadcraft_engine::image_lock::is_locked(s.doc().unwrap().entity(h).unwrap()));
+    let has_lock_data =
+        |s: &Session| s.doc().unwrap().entity(h).unwrap().common.xdata.iter().any(|tag| tag.code == 1001 && tag.value == "CADCRAFT_IMAGE_LOCK");
+    assert!(has_lock_data(&s), "the line starts with the application group");
     let code = format!(
         "(if (entmod (list (cons -1 (handent \"{}\")) '(0 . \"LINE\") '(10 0 0 0) '(11 1 0 0) '(-3 (\"CADCRAFT_IMAGE_LOCK\")))) 1 0)",
         h.hex()
@@ -264,6 +267,7 @@ fn entmod_can_remove_lock_named_data_from_a_line() {
     let r = s.execute("lisp", &json!({"code":code})).unwrap();
     eprintln!("line entmod={r:?}");
     assert_eq!(r["value"], json!("1"), "an unprotected line can remove raw data");
+    assert!(!has_lock_data(&s), "entmod removes the application group");
 }
 
 fn saved_picture(s: &Session, name: &str) -> Entity {
@@ -276,6 +280,136 @@ fn assert_placement(now: &Entity, was: &Image) {
     assert_eq!(now.u, was.u);
     assert_eq!(now.v, was.v);
     assert_eq!(now.size, was.size);
+}
+
+#[test]
+fn first_lock_in_the_block_editor_preserves_a_placement_that_did_not_move() {
+    let (mut s, _, was) = editor_scene(Vec3::new(1e9, 1e9, 0.0));
+    s.execute("imagepositionlock", &json!({"block":"TITLE", "handle":LEAF.hex(), "locked":false})).unwrap();
+    s.execute("bedit", &json!({"name":"TITLE"})).unwrap();
+    s.execute("imagepositionlock", &json!({"handle":LEAF.hex(), "locked":true})).unwrap();
+    s.execute("bsave", &json!({})).unwrap();
+    s.execute("bclose", &json!({})).unwrap();
+    let saved = saved_picture(&s, "TITLE");
+    assert!(saved.common.image_position_locked());
+    assert_placement(&saved, &was);
+}
+
+#[test]
+fn the_lock_write_uses_the_same_case_sensitive_definition_as_the_read() {
+    let mut s = Session::new();
+    let d = s.doc_mut().unwrap();
+    let other = Handle(0x701);
+    for (name, handle) in [("TW", LEAF), ("tw", other)] {
+        let mut block = Block::new(name);
+        block.entities.push(Entity::new(handle, EntityKind::Image(Image::default())));
+        d.blocks.insert(name.into(), Arc::new(block));
+    }
+    s.execute("imagepositionlock", &json!({"block":"tw", "handle":other.hex(), "locked":true})).unwrap();
+    assert_eq!(s.image_position_locked(Some("tw"), other), Some(true));
+    assert_eq!(s.image_position_locked(Some("TW"), LEAF), Some(false));
+    s.execute("imagepositionlock", &json!({"block":"tW", "handle":LEAF.hex(), "locked":true})).unwrap();
+    assert_eq!(s.image_position_locked(Some("TW"), LEAF), Some(true), "fallback reaches the first matching definition");
+}
+
+#[test]
+fn an_array_uses_the_one_definition_the_renderer_resolves() {
+    let mut d = Drawing::new_metric();
+    for (name, handle, locked) in [("TW", LEAF, false), ("tw", Handle(0x701), true)] {
+        let mut block = Block::new(name);
+        let mut common = Common::default();
+        common.set_image_position_locked(locked);
+        block.entities.push(Entity { handle, common, kind: EntityKind::Image(Image::default()) });
+        d.blocks.insert(name.into(), Arc::new(block));
+    }
+    let bounds = cadcraft_engine::geom::Bounds2::new(Vec2::ZERO, Vec2::new(1.0, 1.0));
+    for (name, blocked) in [("TW", false), ("tw", true), ("tW", false)] {
+        let h = d
+            .add(
+                &Space::Model,
+                Common::default(),
+                EntityKind::Insert(Insert { block: name.into(), cols: 3000, col_spacing: 20.0, ..Default::default() }),
+            )
+            .unwrap();
+        let definition = d.block(name).unwrap();
+        assert_eq!(definition.entities.iter().next().unwrap().common.image_position_locked(), blocked);
+        assert_eq!(cadcraft_engine::image_lock::bounds_blocked(&d, d.entity(h).unwrap(), &bounds, &[]), blocked);
+    }
+}
+
+#[test]
+fn selection_text_envelopes_leave_room_to_snap_to_a_line_endpoint() {
+    use cadcraft_engine::doc::{Attrib, MText, MultilineAttrib};
+    use cadcraft_engine::snap::{mode, osnap};
+
+    let (s, reference, _) = editor_scene(Vec3::ZERO);
+    let mut d = s.doc().unwrap().clone();
+    d.remove_entity(reference);
+    let block_line = Line { a: Vec3::ZERO, b: Vec3::new(2.0, 1.0, 0.0) };
+    Arc::make_mut(d.blocks.get_mut("TITLE").unwrap()).entities.push(Entity::new(Handle(0x701), EntityKind::Line(block_line)));
+    // A lower displayed paragraph falls outside the stored bounds of the reference.
+    let mtext = MText {
+        insert: Vec3::new(20.0, -20.0, 0.0),
+        height: 1.0,
+        width: 0.0,
+        attach: 1,
+        rotation: 0.0,
+        style: "Standard".into(),
+        contents: "A\\PB".into(),
+        line_spacing: 4.0,
+        line_spacing_exact: false,
+        columns: None,
+        background: None,
+    };
+    let text = cadcraft_engine::doc::Text {
+        insert: mtext.insert,
+        height: mtext.height,
+        value: mtext.contents.clone(),
+        style: mtext.style.clone(),
+        align_pt: None,
+        rotation: 0.0,
+        width_factor: 1.0,
+        oblique: 0.0,
+        halign: Default::default(),
+        valign: Default::default(),
+        backwards: false,
+        upside_down: false,
+    };
+    let value = Attrib {
+        tag: "NOTE".into(),
+        text,
+        invisible: false,
+        constant: false,
+        prompt: String::new(),
+        props: Default::default(),
+        multiline: Some(MultilineAttrib { mtext: mtext.clone(), read_as: mtext.contents.clone() }),
+        modes: Default::default(),
+    };
+    let drawn = cadcraft_render::layout_mtext_entity(&d, &mtext).bounds;
+    let p = Vec2::new(drawn.center().x, drawn.min.y + 0.5);
+    let endpoint = Vec3::new(p.x, p.y, 0.0);
+    for count in [1, 2000] {
+        let mut d = d.clone();
+        let mut last = None;
+        for _ in 0..count {
+            last = Some(
+                d.add(
+                    &Space::Model,
+                    Common::default(),
+                    EntityKind::Insert(Insert { block: "TITLE".into(), attribs: vec![value.clone()], ..Default::default() }),
+                )
+                .unwrap(),
+            );
+        }
+        let last = last.unwrap();
+        let stored = cadcraft_engine::doc::entity_bounds(&d, d.entity(last).unwrap(), 0);
+        assert!(!stored.contains(p));
+        assert_eq!(select::pick(&d, &Space::Model, p, 0.01), Some(last), "the displayed envelope admits the reference for selection");
+        d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: endpoint, b: endpoint + Vec3::new(5.0, 0.0, 0.0) })).unwrap();
+        assert_eq!(osnap(&d, &Space::Model, p, 0.01, mode::END, None, false).map(|hit| hit.point), Some(p), "{count} text envelopes");
+        let block_end = Vec2::new(2.0, 1.0);
+        assert_eq!(osnap(&d, &Space::Model, block_end, 0.01, mode::END, None, false).map(|hit| hit.point), Some(block_end));
+    }
 }
 
 #[test]

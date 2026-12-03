@@ -327,13 +327,22 @@ fn probes() -> Vec<Probe> {
     v
 }
 
-/// The placed rectangle of each picture, in the space's coordinates.
-fn picture_rectangles() -> Vec<Bounds2> {
-    vec![
-        Bounds2::new(Vec2::new(0.0, 0.0), Vec2::new(8.0, 10.0)),
-        Bounds2::new(Vec2::new(20.0, 0.0), Vec2::new(28.0, 4.0)),
-        Bounds2::new(Vec2::new(100.0, 0.0), Vec2::new(108.0, 4.0)),
-    ]
+/// The placed rectangle of each picture, including the nested scale of TINY.
+fn picture_rectangles(d: &Drawing, space: &Space) -> Vec<Bounds2> {
+    let top = d.space(space).unwrap().iter().find(|e| matches!(&e.kind, EntityKind::Insert(i) if i.block == "PICTURES")).unwrap();
+    let list = cadcraft_render::build_entities(d, std::iter::once(top.as_ref()), &Default::default());
+    let bounds: Vec<_> = list
+        .prims
+        .iter()
+        .filter_map(|p| match p.kind {
+            cadcraft_render::Kind::Image { index } => list.images.get(index as usize),
+            _ => None,
+        })
+        .map(|image| Bounds2::from_points(image.corners()))
+        .collect();
+    assert_eq!(bounds.len(), 3, "the reference draws all three pictures");
+    assert!(bounds.iter().any(|b| b.min.x > 1e14 && b.width() > 1.0), "the nested scale places the tiny picture far from the other two");
+    bounds
 }
 
 fn sorted(mut hs: Vec<Handle>) -> Vec<Handle> {
@@ -358,7 +367,7 @@ fn check(paper: bool, indexed: bool, frozen: &[String]) -> usize {
     let (base, space) = scene(paper, indexed);
     // Save and read back: the rotated two-point XCLIP then comes through the reader's non-identity
     // boundary transform, as a file stores it.
-    let bytes = cadcraft_io::write(&base, "scene.dxf").expect("the scene writes");
+    let bytes = cadcraft_io::write(&locked(&base, true), "scene.dxf").expect("the scene writes");
     let mut d = cadcraft_io::read(&bytes, "scene.dxf").expect("the scene reads");
     d.rasters.insert("picture.png", raster());
     let rotated = d
@@ -379,12 +388,11 @@ fn check(paper: bool, indexed: bool, frozen: &[String]) -> usize {
         "the reader maps the boundary through its transform: {:?}",
         rotated.points
     );
-    d = locked(&d, true);
     for (block, h) in [("PICTURES", PICTURE), ("TINY", TINY_PICTURE), ("DENSE", DENSE_PICTURE)] {
         assert!(d.block(block).expect("the block").entities.get(h).expect("the picture").common.image_position_locked(), "the file keeps the lock");
     }
     let unlocked = locked(&d, false);
-    let rects = picture_rectangles();
+    let rects = picture_rectangles(&d, &space);
     let mut reached = 0;
     for p in probes() {
         for r in &rects {
