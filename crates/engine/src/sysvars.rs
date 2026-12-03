@@ -12,6 +12,7 @@ const SESSION_VARS: &[&str] = &[
     "ATTREQ",
     "OSMODE",
     "OSNAPHATCH",
+    "OSNAPZ",
     "HPSPACE",
     "HPDOUBLE",
     "ANNOAUTOSCALE",
@@ -88,6 +89,7 @@ pub fn get(s: &Session, name: &str) -> Option<Value> {
     let v = match n.as_str() {
         "OSMODE" => json!(st.osmode),
         "OSNAPHATCH" => json!(i32::from(st.osnaphatch)),
+        "OSNAPZ" => json!(i32::from(st.osnapz)),
         "HPSPACE" => json!(s.last_used.hatch_spacing),
         "HPDOUBLE" => json!(i32::from(s.last_used.hatch_double)),
         // AutoCAD's values: positive on, negative off (4 = every annotative object).
@@ -156,7 +158,10 @@ pub fn get(s: &Session, name: &str) -> Option<Value> {
         "MAXARRAY" => json!(st.maxarray),
         "ZOOMFACTOR" => json!(st.zoomfactor),
         "MEASUREINIT" => json!(i32::from(st.measureinit)),
-        "LASTPOINT" => json!([s.last_point.x, s.last_point.y, 0.0]),
+        "LASTPOINT" => {
+            let p = s.last_point3();
+            json!([p.x, p.y, p.z])
+        }
         "AREA" => json!(s.area),
         "PERIMETER" => json!(s.perimeter),
         "DISTANCE" => json!(s.distance),
@@ -333,6 +338,7 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
         // The `color` command's input: ByLayer, ByBlock, a name, an index or a true colour.
         "CECOLOR" => crate::cmd::set_current_color_value(s, v).ok_or_else(bad)?,
         "OSNAPHATCH" => st.osnaphatch = as_bool(v).ok_or_else(bad)?,
+        "OSNAPZ" => st.osnapz = as_bool(v).ok_or_else(bad)?,
         "HPSPACE" => {
             s.last_used.hatch_spacing = as_f64(v).filter(|f| is_supported_hatch_pattern_scale(*f)).ok_or_else(|| EngineError::BadParams {
                 cmd: "setvar".into(),
