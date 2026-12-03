@@ -58,6 +58,9 @@ pub(super) struct SelectThen {
     join_source: Option<Handle>,
     /// JOIN of arcs that make a circle: asking whether to.
     ask_circle: bool,
+    /// SCALE: the selection's extents, measured once when the selection is done, for the size
+    /// Dynamic Input shows beside the factor.
+    extents: Option<cadcraft_geom::Bounds2>,
 }
 
 impl SelectThen {
@@ -79,6 +82,7 @@ impl SelectThen {
             ask_erase: false,
             join_source: None,
             ask_circle: false,
+            extents: None,
         }
     }
     fn apply(&mut self, s: &mut Session) -> Result<Step> {
@@ -92,6 +96,10 @@ impl SelectThen {
             Op::Explode => {
                 explode(s, &self.objs)?;
                 Ok(Step::Done)
+            }
+            Op::Scale => {
+                self.extents = s.doc().ok().and_then(|d| selection_extents(d, &self.objs));
+                Ok(Step::Continue)
             }
             Op::Join => {
                 if let [h] = self.objs[..]
@@ -111,7 +119,7 @@ impl SelectThen {
         let (m, rubber_from) = match self.op {
             Op::Move | Op::Copy => (Mat3::translate(c - base), base),
             Op::Rotate => (Mat3::rotate_about(base, base.angle_to(c)), base),
-            Op::Scale if !self.reference => (Mat3::scale_about(base, base.dist(c).max(1e-9)), base),
+            Op::Scale if !self.reference => (Mat3::scale_about(base, self.drag_factor(base, c).max(1e-9)), base),
             Op::Scale => match self.scale_reference_factor(base, c) {
                 Some((f, from)) => (Mat3::scale_about(base, f), from),
                 None => return self.ref_from.map(|a| vec![line(a, c)]).unwrap_or_default(),
@@ -148,7 +156,7 @@ impl SelectThen {
         let (matrix, rubber_from) = match self.op {
             Op::Move | Op::Copy => (Mat3::translate(c - base), base),
             Op::Rotate => (Mat3::rotate_about(base, base.angle_to(c)), base),
-            Op::Scale if !self.reference => (Mat3::scale_about(base, base.dist(c).max(1e-9)), base),
+            Op::Scale if !self.reference => (Mat3::scale_about(base, self.drag_factor(base, c).max(1e-9)), base),
             Op::Scale => {
                 let (f, from) = self.scale_reference_factor(base, c)?;
                 (Mat3::scale_about(base, f), from)
@@ -177,6 +185,17 @@ impl SelectThen {
             }
         }
         Some(crate::prompt::Drag { handles, matrix, extra, clipboard: false })
+    }
+
+    /// SCALE: the factor a point `c` gives with the base point at `base` (its distance from the
+    /// base), while dragging and when picked.
+    fn drag_factor(&self, base: Vec2, c: Vec2) -> f64 {
+        base.dist(c)
+    }
+
+    /// SCALE: the width and height of the selection's extents, for Dynamic Input.
+    fn extents_size(&self) -> Option<[f64; 2]> {
+        self.extents.map(|b| [b.width(), b.height()])
     }
 
     /// COPY's prompt once the base point is known, as AutoCAD 2024 asks it.
@@ -523,6 +542,17 @@ fn needs_mirror_preview(k: &EntityKind) -> bool {
 /// Objects transformed for each frame of a MIRROR preview (on the CPU); more are not drawn.
 const MAX_MIRROR_OBJECT_PREVIEW: usize = 1000;
 
+/// The extents of the objects `hs` that are still in the drawing, when not empty (a selection of
+/// nothing but construction lines has none). One block-bounds cache serves the whole selection.
+fn selection_extents(d: &cadcraft_doc::Drawing, hs: &[Handle]) -> Option<cadcraft_geom::Bounds2> {
+    let mut cache = cadcraft_doc::BlockBoundsCache::default();
+    let b = hs
+        .iter()
+        .filter_map(|h| d.entity(*h))
+        .fold(cadcraft_geom::Bounds2::EMPTY, |b, e| b.union(&cadcraft_doc::entity_bounds_cached(d, e, 0, &mut cache)));
+    (!b.is_empty()).then_some(b)
+}
+
 /// A finite length greater than zero (rejects 0, negatives, NaN and infinity).
 fn positive_length(v: Option<f64>) -> Option<f64> {
     v.filter(|f| f.is_finite() && *f > 1e-12)
@@ -595,7 +625,8 @@ impl Interactive for SelectThen {
             (Op::Scale, _) => Prompt::new("Specify scale factor", Accept::POINT_OR_NUMBER)
                 .kw(&["Copy", "Reference"])
                 .default(format!("{:.4}", s.last_used.scale_factor))
-                .base_opt(base),
+                .base_opt(base)
+                .factor(self.extents_size()),
             (Op::Mirror, 0) => Prompt::new("Specify first point of mirror line", Accept::POINT),
             (Op::Mirror, _) => Prompt::new("Specify second point of mirror line", Accept::POINT).base_opt(base),
             _ => Prompt::new("", Accept::POINT),
@@ -682,7 +713,7 @@ impl Interactive for SelectThen {
             }
             (Op::Scale, 1, inp @ (Input::Point(_) | Input::Text(_) | Input::Enter)) => {
                 let f = match inp {
-                    Input::Point(p) => require_length(Some(self.pts[0].dist(p)))?,
+                    Input::Point(p) => require_length(Some(self.drag_factor(self.pts[0], p)))?,
                     Input::Text(t) => {
                         number(&t).filter(|f| f.is_finite() && *f > 0.0).ok_or_else(|| EngineError::Other("Requires a positive number.".into()))?
                     }
@@ -725,6 +756,13 @@ impl Interactive for SelectThen {
         }
         let base = self.pts.first().copied()?;
         self.drag_from(s, base, c)
+    }
+    /// SCALE at "Specify scale factor": the factor the cursor gives, as the preview draws it.
+    fn live_factor(&self, _s: &Session, c: Vec2) -> Option<f64> {
+        if self.op != Op::Scale || self.reference || !self.sel.done || self.pts.len() != 1 {
+            return None;
+        }
+        positive_length(Some(self.drag_factor(self.pts[0], c)))
     }
 }
 

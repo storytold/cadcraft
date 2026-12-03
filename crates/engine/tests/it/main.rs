@@ -176,6 +176,7 @@ mod rename_cmdline;
 mod revcloud_recognised;
 mod rotate_reference;
 mod rotation_grip_input;
+mod scale_factor_field;
 mod scale_offset_z;
 mod scale_zero_factor;
 mod select_keywords;
