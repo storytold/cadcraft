@@ -414,7 +414,7 @@ fn changed_since_read(d: &Drawing, t: &Text, source: (cadcraft_doc::Handle, usiz
     !(same_offset
         && original.value == t.value
         && original.style == t.style
-        && *style == d.text_style(&t.style).cloned().unwrap_or_default()
+        && d.text_style(&t.style).map_or_else(|| *style == cadcraft_doc::TextStyle::default(), |now| now == style)
         && original.halign == t.halign
         && original.valign == t.valign
         && relative_match(original.width_factor, t.width_factor)
