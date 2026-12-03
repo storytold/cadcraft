@@ -1,6 +1,6 @@
 [package]
 name = "cadcraft-io"
-description = "CADCraft file formats: DXF read/write mapping, SVG, PNG and PDF export"
+description = "CADCraft file formats: DXF/DWG, SVG and PDF import, SVG/PNG/PDF export"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,15 +12,31 @@ workspace = true
 cadcraft-geom = { workspace = true }
 cadcraft-color = { workspace = true }
 cadcraft-doc = { workspace = true }
-cadcraft-dxf = { workspace = true }
-cadcraft-dwg = { workspace = true }
+craft-dxf = { workspace = true }
+craft-dwg = { workspace = true }
+craft-svg = { workspace = true }
+craft-image-codecs = { workspace = true }
 cadcraft-render = { workspace = true }
 cadcraft-fonts = { workspace = true }
 thiserror = { workspace = true }
 serde_json = { workspace = true }
 serde = { workspace = true }
-miniz_oxide = "0.8"
-quick-xml = { workspace = true }
+craft-pdf = { workspace = true, features = ["write", "interpret"] }
+kurbo = { workspace = true }
+lyon_tessellation = { workspace = true }
 
 [dev-dependencies]
+miniz_oxide = "0.9"
+tiff = "0.11"
+image = { workspace = true }
 tiny-skia = { workspace = true }
+# Reads plotted PDFs back.
+craft-pdf = { workspace = true, features = ["read"] }
+
+# Inspect DWG output only where craft-dwg builds its native bridge. An unconditional
+# dev-dependency also builds acadrust during --all-targets, breaking FreeBSD aarch64 (#2526).
+# The storytold/acadrust fork at tag `storytold/v0.6.6` (upstream v0.6.6), the source craft-dwg moves
+# to in storytold/craft-libs#4762; until craft-libs is repinned, craft-dwg still takes the identical
+# crates.io 0.6.6.
+[target.'cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))'.dev-dependencies]
+acadrust = { git = "https://github.com/storytold/acadrust.git", rev = "5d5c482b3fcb3dc77e8281474461760f32959436" }

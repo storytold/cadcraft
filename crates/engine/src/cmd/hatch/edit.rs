@@ -8,9 +8,9 @@ use cadcraft_geom::{Bounds2, Polyline, Vec2, point_in_polygon};
 use serde_json::{Value, json};
 
 use super::assoc::{detach, same_shape};
-use super::{GRADIENT_NAMES, ORIGIN_KW, OriginMode, closed_loop, gradient_name, island_style};
+use super::{GRADIENT_NAMES, ORIGIN_KW, OriginMode, closed_loop, dedup_loops, gradient_name, island_style, loops_at, loops_from_handles, same_loop};
 use crate::cmd::helpers::lwpoly;
-use crate::cmd::{bad, bool_or, point_param, size_param, str_param, targets};
+use crate::cmd::{bad, bool_or, point_param, points_param, size_param, str_param, targets};
 use crate::{Accept, Input, Interactive, Picker, Prompt, Result, Session, Step};
 
 /// Upper bound on hatches edited by one call.
@@ -27,6 +27,59 @@ fn hatches(s: &Session, p: &Value) -> Result<Vec<Handle>> {
         return Err(bad("hatchedit", "select one or more hatches"));
     }
     Ok(out)
+}
+
+/// Most polylines one HATCHGENERATEBOUNDARY call creates.
+const MAX_GENERATED: usize = 10_000;
+
+/// HATCHGENERATEBOUNDARY: a closed polyline around every boundary loop (outer and islands) of
+/// the selected hatches, at each hatch's height. The hatches are not changed: an associative
+/// hatch stays linked to its own boundary objects and is not linked to the new polylines.
+pub(super) fn run_hatchgenerateboundary(s: &mut Session, p: &Value) -> Result<Value> {
+    let selected = targets(s, p)?;
+    // The polylines go to the current space, so every hatch must be there too.
+    let space = s.space();
+    let mut loops = Vec::new();
+    let mut found = false;
+    // A hatch named twice gets its boundary once.
+    let mut seen = std::collections::HashSet::new();
+    {
+        let d = s.doc()?;
+        for h in selected {
+            let Some(e) = d.entity(h) else { continue };
+            let EntityKind::Hatch(x) = &e.kind else { continue };
+            if !seen.insert(h) {
+                continue;
+            }
+            found = true;
+            if d.space_of(h).as_ref() != Some(&space) {
+                return Err(bad("hatchgenerateboundary", format!("hatch {} is not in the current space; switch to its layout first", h.hex())));
+            }
+            // Every selected hatch counts: none is left out of a call that succeeds. Compared
+            // against the room left, so a hostile loop count can't overflow the sum.
+            if x.loops.len() > MAX_GENERATED.saturating_sub(loops.len()) {
+                return Err(bad("hatchgenerateboundary", format!("more than {MAX_GENERATED} boundary polylines in one call; select fewer hatches")));
+            }
+            // The elevation runs along the hatch's normal: one facing down Z (mirrored) lies at its
+            // negative, where the polyline, facing up, goes.
+            let z = if e.common.extrusion.z < 0.0 { -x.elevation } else { x.elevation };
+            loops.extend(x.loops.iter().map(|l| (l.vertices.clone(), z)));
+        }
+    }
+    if !found {
+        return Err(bad("hatchgenerateboundary", "select one or more hatches"));
+    }
+    // Everything is checked before anything is added, so a refused call leaves nothing behind.
+    let mut created = Vec::new();
+    for (vs, elevation) in loops {
+        let mut kind = lwpoly(vs, true);
+        if let EntityKind::LwPolyline(pl) = &mut kind {
+            pl.elevation = elevation;
+        }
+        created.push(s.add_entity(kind)?.hex());
+    }
+    let n = created.len();
+    Ok(json!({ "handles": created, "message": format!("{n} boundary polyline(s) created.") }))
 }
 
 fn outline(l: &HatchLoop) -> Vec<Vec2> {
@@ -142,22 +195,9 @@ fn separate(s: &mut Session, handle: Handle) -> Result<Vec<Handle>> {
 }
 
 /// Pattern, scale and angle (degrees) from the parameters.
-fn properties(h: &mut Hatch, p: &Value) {
-    if let Some(v) = str_param(p, "pattern").map(str::trim).filter(|v| !v.is_empty()) {
-        h.pattern = v.to_ascii_uppercase();
-        h.solid = h.pattern == "SOLID";
-        // A named pattern, SOLID included, replaces the gradient fill; the renderer draws the
-        // gradient first when it is set.
-        h.gradient = None;
-        if !h.solid {
-            // A library pattern is drawn from the library; a loaded .pat pattern brings its lines;
-            // any other name is the hatch's own and keeps its definition.
-            if cadcraft_doc::library::pattern(&h.pattern).is_some() {
-                h.pattern_lines.clear();
-            } else if let Some(user) = super::patfile::user_pattern(&h.pattern) {
-                h.pattern_lines = user.lines;
-            }
-        }
+fn properties(h: &mut Hatch, p: &Value, local: Option<&[cadcraft_doc::library::PatternLine]>) {
+    if let Some(v) = str_param(p, "pattern") {
+        set_pattern(h, v, local);
     }
     if let Some(x) = p.get("scale").and_then(Value::as_f64).filter(|x| x.is_finite() && *x > 0.0) {
         h.scale = x;
@@ -165,6 +205,48 @@ fn properties(h: &mut Hatch, p: &Value) {
     if let Some(x) = p.get("angle").and_then(Value::as_f64).filter(|x| x.is_finite()) {
         h.angle = x.to_radians();
     }
+}
+
+/// Whether the pattern called `up` (upper case) is defined: SOLID, one CADCraft defines, or a
+/// loaded .pat pattern.
+fn defined_pattern(up: &str) -> bool {
+    up == "SOLID" || cadcraft_doc::library::pattern(up).is_some() || super::patfile::user_pattern(up).is_some()
+}
+
+/// Whether `h` can take the pattern called `name`: a defined one, or the hatch's own (a pattern
+/// read from a file keeps its definition).
+pub(crate) fn takes_pattern(h: &Hatch, name: &str) -> bool {
+    let up = name.trim().to_ascii_uppercase();
+    defined_pattern(&up) || h.pattern.eq_ignore_ascii_case(&up)
+}
+
+/// Give `h` the pattern called `name` (HATCHEDIT's and Properties' pattern edit); false, and
+/// nothing changes, for a blank name or one the hatch can't take ([`takes_pattern`]).
+pub(crate) fn set_pattern(h: &mut Hatch, name: &str, local: Option<&[cadcraft_doc::library::PatternLine]>) -> bool {
+    let name = name.trim();
+    if name.is_empty() || (local.is_none() && !takes_pattern(h, name)) {
+        return false;
+    }
+    let keep_lines = h.pattern.eq_ignore_ascii_case(name) && !h.pattern_lines.is_empty();
+    h.pattern = name.to_ascii_uppercase();
+    h.solid = h.pattern == "SOLID";
+    // A named pattern, SOLID included, replaces the gradient fill; the renderer draws the
+    // gradient first when it is set.
+    h.gradient = None;
+    if !h.solid {
+        // A library pattern is drawn from the library; a loaded .pat pattern brings its lines;
+        // any other name is the hatch's own and keeps its definition.
+        if cadcraft_doc::library::pattern(&h.pattern).is_some() {
+            h.pattern_lines.clear();
+        } else if keep_lines {
+            return true;
+        } else if let Some(lines) = local {
+            h.pattern_lines = lines.to_vec();
+        } else if let Some(user) = super::patfile::user_pattern(&h.pattern) {
+            h.pattern_lines = user.lines;
+        }
+    }
+    true
 }
 
 /// HATCHEDIT's `gradient`: the fields to change, all checked before any hatch is touched.
@@ -259,9 +341,125 @@ fn check_numbers(p: &Value) -> Result<()> {
     }
 }
 
+/// Boundary changes are prepared before any hatch is edited, so a bad pick cannot leave a
+/// partially changed drawing. Loop numbers refer to the hatch before this request.
+fn boundary_changes(s: &Session, p: &Value, hs: &[Handle]) -> Result<(Vec<HatchLoop>, Vec<usize>)> {
+    let given = |key: &str| p.get(key).is_some_and(|v| !v.is_null());
+    if !["addPoints", "addBoundary", "removeLoops"].into_iter().any(given) {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    if hs.len() != 1 {
+        return Err(bad("hatchedit", "edit the boundaries of one hatch at a time"));
+    }
+    let mut added = Vec::new();
+    if given("addPoints") {
+        if s.doc()?.space_of(hs[0]) != Some(s.space()) {
+            return Err(bad("hatchedit", "open the hatch's space before adding points"));
+        }
+        let points = points_param(p, "addPoints").ok_or_else(|| bad("hatchedit", "`addPoints` is an array of finite [x, y] points"))?;
+        if points.len() > MAX_LOOPS {
+            return Err(bad("hatchedit", format!("at most {MAX_LOOPS} points")));
+        }
+        for q in points {
+            if !q.is_finite() {
+                return Err(bad("hatchedit", "`addPoints` must contain finite points"));
+            }
+            added.extend(loops_at(s, q)?);
+            if added.len() > MAX_LOOPS {
+                return Err(bad("hatchedit", format!("at most {MAX_LOOPS} added loops")));
+            }
+        }
+    }
+    if given("addBoundary") {
+        let raw =
+            p.get("addBoundary").and_then(Value::as_array).ok_or_else(|| bad("hatchedit", "`addBoundary` is an array of closed object handles"))?;
+        if raw.len() > MAX_LOOPS {
+            return Err(bad("hatchedit", format!("at most {MAX_LOOPS} boundary objects")));
+        }
+        let d = s.doc()?;
+        let space = d.space_of(hs[0]);
+        let mut handles = Vec::with_capacity(raw.len());
+        for value in raw {
+            let h = value.as_str().and_then(Handle::parse_hex).ok_or_else(|| bad("hatchedit", "invalid `addBoundary` handle"))?;
+            let e = d.entity(h).ok_or_else(|| bad("hatchedit", format!("boundary object {} not found", h.hex())))?;
+            if d.space_of(h) != space || closed_loop(d, e).is_none() {
+                return Err(bad("hatchedit", format!("boundary object {} must be closed and in the hatch's space", h.hex())));
+            }
+            handles.push(h);
+        }
+        if !handles.is_empty() {
+            added.extend(loops_from_handles(s, &handles)?);
+        }
+    }
+    let mut removed = Vec::new();
+    if given("removeLoops") {
+        let raw =
+            p.get("removeLoops").and_then(Value::as_array).ok_or_else(|| bad("hatchedit", "`removeLoops` is an array of zero-based loop numbers"))?;
+        if raw.len() > MAX_LOOPS {
+            return Err(bad("hatchedit", format!("at most {MAX_LOOPS} loop numbers")));
+        }
+        let count = hs
+            .first()
+            .and_then(|h| s.doc().ok()?.entity(*h))
+            .and_then(|e| match &e.kind {
+                EntityKind::Hatch(h) => Some(h.loops.len()),
+                _ => None,
+            })
+            .unwrap_or(0);
+        for value in raw {
+            let index = value
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|n| *n < count)
+                .ok_or_else(|| bad("hatchedit", "`removeLoops` contains an invalid loop number"))?;
+            if !removed.contains(&index) {
+                removed.push(index);
+            }
+        }
+    }
+    Ok((added, removed))
+}
+
+fn edit_loops(h: &mut Hatch, added: &[HatchLoop], removed: &[usize]) -> Result<()> {
+    if added.is_empty() && removed.is_empty() {
+        return Ok(());
+    }
+    h.loops = h.loops.drain(..).enumerate().filter_map(|(i, l)| (!removed.contains(&i)).then_some(l)).collect();
+    // A boundary the hatch already has is not added again (whatever role it has here): a second
+    // copy would cancel it under the odd-parity fill. Its objects join the loop there, so picking
+    // it links an unlinked loop to them.
+    for a in added {
+        match h.loops.iter_mut().find(|l| same_loop(l, a)) {
+            Some(l) => {
+                for s in &a.sources {
+                    if !l.sources.contains(s) {
+                        l.sources.push(*s);
+                    }
+                }
+            }
+            None => h.loops.push(a.clone()),
+        }
+    }
+    dedup_loops(&mut h.loops);
+    if h.loops.is_empty() {
+        return Err(bad("hatchedit", "a hatch needs at least one boundary loop"));
+    }
+    if h.loops.len() > MAX_LOOPS {
+        return Err(bad("hatchedit", format!("a hatch may have at most {MAX_LOOPS} loops")));
+    }
+    let outlines: Vec<Vec<Vec2>> = h.loops.iter().map(outline).collect();
+    for (i, l) in h.loops.iter_mut().enumerate() {
+        let p = outlines.get(i).and_then(|v| v.first()).copied();
+        let depth = p.map_or(0, |q| outlines.iter().enumerate().filter(|(j, other)| *j != i && point_in_polygon(other, q)).count());
+        l.outer = depth % 2 == 0;
+    }
+    Ok(())
+}
+
 pub(super) fn run_hatchedit(s: &mut Session, p: &Value) -> Result<Value> {
     check_numbers(p)?;
     let hs = hatches(s, p)?;
+    let (added, removed) = boundary_changes(s, p, &hs)?;
     let style = match str_param(p, "style") {
         Some(t) => Some(island_style(t).ok_or_else(|| bad("hatchedit", "`style` is \"normal\", \"outer\" or \"ignore\""))?),
         None => None,
@@ -286,10 +484,10 @@ pub(super) fn run_hatchedit(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Like the prompt: a pattern must be one CADCraft defines, SOLID, or the hatches' own (a
     // pattern read from a file keeps its definition).
+    let local = str_param(p, "pattern").and_then(|n| super::drawing_lines(s.doc().ok()?, n.trim()));
     if let Some(up) = str_param(p, "pattern").map(|v| v.trim().to_ascii_uppercase()).filter(|v| !v.is_empty())
-        && up != "SOLID"
-        && cadcraft_doc::library::pattern(&up).is_none()
-        && super::patfile::user_pattern(&up).is_none()
+        && local.is_none()
+        && !defined_pattern(&up)
     {
         let d = s.doc()?;
         let own = hs.iter().all(|h| matches!(d.entity(*h).map(|e| &e.kind), Some(EntityKind::Hatch(x)) if x.pattern == up));
@@ -308,7 +506,15 @@ pub(super) fn run_hatchedit(s: &mut Session, p: &Value) -> Result<Value> {
     let mut budget = MAX_LOOPS;
     for handle in &hs {
         let Some(EntityKind::Hatch(mut h)) = s.doc()?.entity(*handle).map(|e| e.kind.clone()) else { continue };
-        properties(&mut h, p);
+        edit_loops(&mut h, &added, &removed)?;
+        if h.associative && h.loops.iter().any(|l| l.sources.is_empty()) && p.get("associative").and_then(Value::as_bool) != Some(false) {
+            let missing = link(s.doc()?, *handle, &mut h, None, &mut budget);
+            if missing != 0 {
+                detach(&mut h);
+                notes.push(format!("Hatch {}: {missing} new boundary loop(s) could not be linked; it is now non-associative.", handle.hex()));
+            }
+        }
+        properties(&mut h, p, local.as_deref());
         if let Some(g) = &grad {
             g.apply(&mut h);
         }
@@ -360,6 +566,9 @@ pub(super) fn run_hatchedit(s: &mut Session, p: &Value) -> Result<Value> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ask {
     Option,
+    AddPoint,
+    AddObject,
+    Remove,
     Style,
     Pattern,
     Scale,
@@ -370,7 +579,18 @@ enum Ask {
     Link,
 }
 
-const OPTIONS: [&str; 7] = ["Disassociate", "Style", "Properties", "recreate Boundary", "ASsociate", "separate Hatches", "Origin"];
+const OPTIONS: [&str; 10] = [
+    "Disassociate",
+    "Style",
+    "Properties",
+    "recreate Boundary",
+    "ASsociate",
+    "separate Hatches",
+    "Origin",
+    "add Point",
+    "add Object",
+    "remove Boundary",
+];
 
 /// -HATCHEDIT: select hatches, then one option.
 pub(crate) struct HatchEditM {
@@ -422,6 +642,9 @@ impl Interactive for HatchEditM {
         let h = self.first(s);
         match self.ask {
             Ask::Option => Prompt::new("Enter a hatch option", Accept::TEXT).kw(&OPTIONS),
+            Ask::AddPoint => Prompt::new("Pick an internal point for the new boundary", Accept::POINT),
+            Ask::AddObject => Prompt::new("Select closed boundary objects to add", Accept::SELECT),
+            Ask::Remove => Prompt::new("Enter a boundary loop number to remove (starting at 1)", Accept::TEXT),
             Ask::Style => {
                 let cur = match h.map_or(0, |h| h.style) {
                     1 => "Outer",
@@ -475,9 +698,23 @@ impl Interactive for HatchEditM {
                     Some("recreate Boundary") => self.ask = Ask::Recreate,
                     Some("ASsociate") => self.ask = Ask::Link,
                     Some("Origin") => self.ask = Ask::Origin,
+                    Some("add Point") => self.ask = Ask::AddPoint,
+                    Some("add Object") => self.ask = Ask::AddObject,
+                    Some("remove Boundary") => self.ask = Ask::Remove,
                     _ => s.echo("Choose one of the options."),
                 }
                 Ok(Step::Continue)
+            }
+            (Ask::AddPoint, Input::Point(p)) => self.apply(s, json!({ "addPoints": [[p.x, p.y]] })),
+            (Ask::AddObject, Input::Pick(hs)) => self.apply(s, json!({ "addBoundary": hs.iter().map(|h| h.hex()).collect::<Vec<_>>() })),
+            (Ask::AddPoint | Ask::AddObject, Input::Enter) => Ok(Step::Done),
+            (Ask::AddPoint | Ask::AddObject, _) => Ok(Step::Continue),
+            (Ask::Remove, _) => {
+                let Some(index) = text.as_deref().and_then(|t| t.parse::<usize>().ok()).and_then(|n| n.checked_sub(1)) else {
+                    s.echo("Enter a positive boundary loop number.");
+                    return Ok(Step::Continue);
+                };
+                self.apply(s, json!({ "removeLoops": [index] }))
             }
             (Ask::Style, Input::Enter) => Ok(Step::Done),
             (Ask::Style, _) => match text.as_deref().and_then(island_style) {
@@ -490,7 +727,10 @@ impl Interactive for HatchEditM {
             (Ask::Pattern, _) => {
                 if let Some(t) = text.filter(|t| !t.is_empty()) {
                     let up = t.to_ascii_uppercase();
-                    if cadcraft_doc::library::pattern(&up).is_none() && super::patfile::user_pattern(&up).is_none() {
+                    if cadcraft_doc::library::pattern(&up).is_none()
+                        && super::patfile::user_pattern(&up).is_none()
+                        && super::drawing_lines(s.doc()?, &up).is_none()
+                    {
                         s.echo(format!("Unknown pattern {up}."));
                         return Ok(Step::Continue);
                     }

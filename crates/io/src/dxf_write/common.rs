@@ -1,0 +1,520 @@
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+use super::ctx::{AssocObj, Ctx};
+use super::{
+    Attrib, Block, Color, Common, DimKind, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, HashMap, Lineweight, Text, Transparency,
+    VAlign, Vec3, Version, W, dxf_ext,
+};
+
+/// The most ATTDEF tags the definition indexes on one thread hold in all (a block with none
+/// counts as one). An index that fits but would pass this total drops the indexes already
+/// stored, then takes their place. A definition with more distinct tags than this is not indexed:
+/// its state is remembered as too large, and each read of it scans the definition for the first
+/// matching ATTDEF and keeps nothing, so one block cannot grow the cache past the budget, and the
+/// written file still takes its properties from the right definition.
+const MAX_INDEXED_TAGS: usize = 1 << 18;
+
+/// The most block states remembered as too large to index; past it the list starts again.
+const MAX_TOO_LARGE: usize = 1 << 10;
+
+/// For each state of a block definition's entities read on this thread, by its content token
+/// ([`cadcraft_doc::EntityStore::content_token`]): the handle of the first ATTDEF of each tag
+/// (upper case). A token names one state of one store, so an index is never used for another
+/// copy or another edit of the block, and blocks read in turn keep their indexes. A definition
+/// past [`MAX_INDEXED_TAGS`] has no entry here.
+#[derive(Default)]
+struct AttdefIndexes {
+    /// Order tags from the drawing so lookup cost does not depend on hash collisions.
+    by_store: HashMap<u64, BTreeMap<String, Handle>>,
+    /// Tags held in all, for [`MAX_INDEXED_TAGS`].
+    tags: usize,
+    /// States of definitions with more distinct tags than [`MAX_INDEXED_TAGS`], so a read of one
+    /// goes straight to [`scan_attdef`] without building and dropping an index again.
+    too_large: std::collections::HashSet<u64>,
+}
+
+thread_local! {
+    static ATTDEF_INDEXES: RefCell<AttdefIndexes> = RefCell::new(AttdefIndexes::default());
+    /// Entities of a block definition examined while matching an attribute to its ATTDEF.
+    #[cfg(test)]
+    static ATTDEF_VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The first ATTDEF of each tag in `block`, by upper-case tag, when there are at most `budget`
+/// distinct tags. `None` when another distinct tag would pass `budget`: the partial map is
+/// dropped, so a prefix is not stored in place of the definition.
+fn attdef_index_within(block: &Block, budget: usize) -> Option<BTreeMap<String, Handle>> {
+    let mut by_tag = BTreeMap::new();
+    for e in block.entities.iter() {
+        count_attdef_visit();
+        if let EntityKind::AttDef(ad) = &e.kind {
+            let key = ad.tag.to_ascii_uppercase();
+            if by_tag.contains_key(&key) {
+                continue;
+            }
+            if by_tag.len() >= budget {
+                return None;
+            }
+            by_tag.insert(key, e.handle);
+        }
+    }
+    Some(by_tag)
+}
+
+/// The first ATTDEF of `block` whose tag matches `tag`, ignoring ASCII case: one pass over the
+/// definition at most, stopping at the match. Nothing from the scan is stored.
+fn scan_attdef(block: &Block, tag: &str) -> Option<Handle> {
+    for e in block.entities.iter() {
+        count_attdef_visit();
+        if let EntityKind::AttDef(ad) = &e.kind
+            && ad.tag.eq_ignore_ascii_case(tag)
+        {
+            return Some(e.handle);
+        }
+    }
+    None
+}
+
+/// The definition properties of the first ATTDEF in `block` whose tag matches `tag`, ignoring
+/// ASCII case. Each state of a block's entities that fits in [`MAX_INDEXED_TAGS`] is read once
+/// on a thread: later attributes, of this reference or another, find their definition in its
+/// index. A definition with more distinct tags is not stored: the first read of that state builds
+/// at most [`MAX_INDEXED_TAGS`] index entries, then gives up and remembers the state; every read
+/// of it scans the definition once at most, stopping at the first match.
+pub(super) fn attdef_base<'a>(block: &'a Block, tag: &str) -> Option<&'a Common> {
+    let token = block.entities.content_token();
+    let want = tag.to_ascii_uppercase();
+    let found = ATTDEF_INDEXES
+        .try_with(|cell| {
+            let Ok(mut ix) = cell.try_borrow_mut() else { return scan_attdef(block, tag) };
+            if let Some(by_tag) = ix.by_store.get(&token) {
+                return by_tag.get(&want).copied();
+            }
+            if ix.too_large.contains(&token) {
+                return scan_attdef(block, tag);
+            }
+            let Some(by_tag) = attdef_index_within(block, MAX_INDEXED_TAGS) else {
+                if ix.too_large.len() >= MAX_TOO_LARGE {
+                    ix.too_large.clear();
+                }
+                ix.too_large.insert(token);
+                return scan_attdef(block, tag);
+            };
+            let found = by_tag.get(&want).copied();
+            let cost = by_tag.len().max(1);
+            if ix.tags.saturating_add(cost) > MAX_INDEXED_TAGS {
+                ix.by_store.clear();
+                ix.tags = 0;
+            }
+            ix.tags = ix.tags.saturating_add(cost);
+            ix.by_store.insert(token, by_tag);
+            found
+        })
+        .unwrap_or_else(|_| scan_attdef(block, tag));
+    block.entities.get(found?).map(|e| &e.common)
+}
+
+/// One more definition entity examined (counted in tests).
+fn count_attdef_visit() {
+    #[cfg(test)]
+    ATTDEF_VISITS.with(|n| n.set(n.get().saturating_add(1)));
+}
+
+/// How many definition entities attribute reads have examined on this thread.
+#[cfg(test)]
+pub(crate) fn attdef_definition_visits() -> u64 {
+    ATTDEF_VISITS.with(std::cell::Cell::get)
+}
+
+/// Start a definition-visit count from zero.
+#[cfg(test)]
+pub(crate) fn reset_attdef_definition_visits() {
+    ATTDEF_VISITS.with(|n| n.set(0));
+}
+
+/// `AcadAnnotative` xdata marking an annotative style or block.
+pub(super) fn annotative_xdata(w: &mut W) {
+    w.s(1001, "AcadAnnotative");
+    w.s(1000, "AnnotativeData");
+    w.s(1002, "{");
+    w.i(1070, 1);
+    w.i(1070, 1);
+    w.s(1002, "}");
+}
+
+/// Override (`ACAD` DSTYLE) and associativity (`CADCRAFT` ASSOC) xdata of a dimension.
+pub(super) fn dim_xdata(w: &mut W, dm: &Dimension, cx: &Ctx) {
+    let mut ov = W {
+        t: Vec::new(),
+        next: 0,
+        used: std::collections::HashSet::new(),
+        pstyles: HashMap::new(),
+        layers: HashMap::new(),
+        ucss: HashMap::new(),
+        vport_ucs: Vec::new(),
+        reactors: HashMap::new(),
+        xdicts: HashMap::new(),
+    };
+    let mut sah = false;
+    for (k, v) in &dm.overrides {
+        let Some(field) = DimStyle::field_name(k) else { continue };
+        let Some((code, kind)) = dxf_ext::dim_code(field) else { continue };
+        let Some(val) = dxf_ext::canonical(field, v) else { continue };
+        let Some(enc) = cx.encode(kind, &val) else { continue };
+        sah |= matches!(code, 343 | 344);
+        ov.i(1070, i64::from(code));
+        ov.dimval(code, enc, true);
+    }
+    if sah {
+        ov.i(1070, i64::from(dxf_ext::DIMSAH));
+        ov.i(1070, 1);
+    }
+    if !ov.t.is_empty() {
+        w.s(1001, "ACAD");
+        w.s(1000, "DSTYLE");
+        w.s(1002, "{");
+        w.xdata(ov.t);
+        w.s(1002, "}");
+    }
+    let mut ours = Vec::new();
+    if matches!(dm.kind, DimKind::ArcLength) {
+        ours.extend(dxf_ext::arclen_xdata(dm.p15));
+    }
+    if !dm.assoc.is_empty() {
+        ours.extend(dxf_ext::assoc_xdata(&dm.assoc));
+    }
+    ours.extend(dxf_ext::marks_xdata(&dm.marks));
+    if !ours.is_empty() {
+        w.s(1001, dxf_ext::APP);
+        w.xdata(ours);
+    }
+}
+
+/// Group 52 of a linear or aligned dimension with oblique extension lines: their angle less the
+/// dimension line's (`base`), in degrees.
+pub(super) fn oblique_52(w: &mut W, dm: &Dimension, base: f64) {
+    if let Some(a) = dm.marks.oblique.filter(|a| a.is_finite()) {
+        w.f(52, cadcraft_geom::norm_angle(a - base).to_degrees());
+    }
+}
+
+/// An entity's group 440 (DXF Reference): ByBlock is `0x01000000`, a fixed transparency its alpha
+/// with the "by alpha" flag `0x02000000` (the alpha mapping layers use). ByLayer writes nothing.
+fn transparency_440(t: Transparency) -> Option<i64> {
+    match t {
+        Transparency::ByLayer => None,
+        Transparency::ByBlock => Some(0x0100_0000),
+        Transparency::Percent(p) => Some(i64::from(0x0200_0000 | ((100 - u32::from(p.min(90))) * 255 / 100))),
+    }
+}
+
+pub(super) fn common(w: &mut W, e: &Entity, owner: &str, paper: bool, subclass: &str) {
+    common_x(w, e, owner, paper, subclass, None);
+}
+
+/// Common entity groups; `assoc` adds the reactor and extension dictionary of a DIMASSOC.
+pub(super) fn common_x(w: &mut W, e: &Entity, owner: &str, paper: bool, subclass: &str, assoc: Option<&AssocObj>) {
+    w.s(5, e.handle.hex());
+    let mut reactors: Vec<String> = assoc.map(|a| a.handle.clone()).into_iter().collect();
+    reactors.extend(w.reactors.get(&e.handle).into_iter().flatten().cloned());
+    if !reactors.is_empty() {
+        let rs: Vec<&str> = reactors.iter().map(String::as_str).collect();
+        w.group("ACAD_REACTORS", 330, &rs);
+    }
+    if let Some(xd) = assoc.map(|a| a.xdict.clone()).or_else(|| w.xdicts.get(&e.handle).cloned()) {
+        w.group("ACAD_XDICTIONARY", 360, &[&xd]);
+    }
+    w.s(330, owner);
+    w.s(100, "AcDbEntity");
+    if paper {
+        w.i(67, 1);
+    }
+    layer_and_props(w, &e.common, None);
+    if (e.common.ltscale - 1.0).abs() > 1e-12 {
+        w.f(48, e.common.ltscale);
+    }
+    if !e.common.visible {
+        w.i(60, 1);
+    }
+    if let Some(v) = transparency_440(e.common.transparency) {
+        w.i(440, v);
+    }
+    // ByBlock is the plot style name type 1 (ByLayer, 0, is the default and left out).
+    if e.common.plot_style.trim().eq_ignore_ascii_case("byblock") {
+        w.i(380, 1);
+    }
+    // A named plot style (not ByLayer/ByBlock): its placeholder object.
+    if let Some(h) = w.pstyles.get(&e.common.plot_style.trim().to_ascii_uppercase()).cloned() {
+        w.s(390, h);
+    }
+    if !subclass.is_empty() {
+        w.s(100, subclass);
+    }
+}
+
+/// Layer, linetype, colour and lineweight groups (8, 6, 62/420, 370). ByLayer is left out, unless
+/// it replaces something else in `base` (an attribute's definition).
+pub(super) fn layer_and_props(w: &mut W, c: &Common, base: Option<&Common>) {
+    let write = |by_layer: bool, base_by_layer: fn(&Common) -> bool| !by_layer || base.is_some_and(|b| !base_by_layer(b));
+    w.s(8, &c.layer);
+    if write(c.linetype.eq_ignore_ascii_case("bylayer"), |b| b.linetype.eq_ignore_ascii_case("bylayer")) {
+        w.s(6, &c.linetype);
+    }
+    match c.color {
+        Color::ByLayer if write(true, |b| b.color == Color::ByLayer) => w.i(62, 256),
+        Color::ByLayer => {}
+        Color::True(rgb) => {
+            w.i(62, i64::from(cadcraft_color::nearest_aci(rgb)));
+            w.i(420, i64::from(rgb.to_u32()));
+        }
+        c => w.i(62, i64::from(c.to_aci())),
+    }
+    if write(c.lineweight == Lineweight::ByLayer, |b| b.lineweight == Lineweight::ByLayer) {
+        w.i(370, i64::from(c.lineweight.to_dxf()));
+    }
+}
+
+/// Attribute `a` takes its own properties over its definition's. A layer 0 inherited from the
+/// definition takes the reference's layer; an explicit layer 0 stays. Return both properties.
+pub(super) fn attrib_common(e: &Entity, a: &Attrib, base: Option<&Common>) -> (Common, Common) {
+    let base = base.cloned().unwrap_or_default();
+    let mut c = a.props.over(&base);
+    if a.props.layer.is_none() && c.layer == "0" {
+        c.layer.clone_from(&e.common.layer);
+    }
+    (c, base)
+}
+
+/// A multiline attribute's groups after its own (DXF 2007 and later): attribute type 2 (ATTRIB)
+/// or 4 (ATTDEF), its alignment point, then its text as embedded MTEXT (`101 Embedded Object`).
+/// Only what differs from unrotated text goes in the embedded object, as AutoCAD writes it.
+pub(super) fn multiline_tags(w: &mut W, a: &Attrib, attdef: bool) {
+    let Some(m) = a.multiline_text() else { return };
+    w.i(71, if attdef { 4 } else { 2 });
+    w.i(72, if attdef { 0 } else { 1 });
+    w.p(11, a.text.align_pt.unwrap_or(a.text.insert));
+    w.s(101, "Embedded Object");
+    w.p(10, m.insert);
+    w.f(40, m.height);
+    w.f(41, m.width);
+    w.f(46, 0.0);
+    w.i(71, i64::from(m.attach));
+    w.i(72, 5);
+    let chars: Vec<char> = crate::dxf_read::mtext_dxf::encode_contents(&m.contents).chars().collect();
+    let chunks: Vec<String> = chars.chunks(250).map(|c| c.iter().collect()).collect();
+    let n = chunks.len();
+    for (i, c) in chunks.iter().enumerate() {
+        w.s(if i + 1 == n { 1 } else { 3 }, c.clone());
+    }
+    if n == 0 {
+        w.s(1, "");
+    }
+    w.s(7, &m.style);
+    if m.rotation != 0.0 {
+        w.p(11, Vec3::new(m.rotation.cos(), m.rotation.sin(), 0.0));
+    }
+    w.i(73, if m.line_spacing_exact { 2 } else { 1 });
+    w.f(44, m.line_spacing);
+}
+
+/// ATTRIB/ATTDEF flags (group 70): 1 invisible, 2 constant, 4 verify, 8 preset.
+fn attrib_flags(a: &Attrib) -> i64 {
+    i64::from(a.invisible) | if a.constant { 2 } else { 0 } | if a.modes.verify { 4 } else { 0 } | if a.modes.preset { 8 } else { 0 }
+}
+
+/// A TEXT's groups, or an attribute's (`attrib`, in a file of version `target`) with its
+/// subclass: the subclass version (`280 0`, 2010 and later), prompt, tag, flags and alignment,
+/// then Lock position (`280`, 2007 and later; readers take the 280 after the tag as it).
+/// The insertion point (group 10) to write for `t`. A justified text is placed by its alignment
+/// point (group 11), and its insertion point is the start of its baseline, which AutoCAD reads
+/// from DWG as is (it recomputes it only for DXF): writing the alignment point there drew centred
+/// and right-aligned text from the wrong end in AutoCAD (#1050).
+///
+/// The stored point is kept when it is close to where CADCraft's font puts the baseline start:
+/// then it is AutoCAD's own (exact for its fonts). It is replaced when it is clearly stale: the
+/// alignment point itself (text made here) or a text whose length changed since. Close means
+/// along the baseline within a tenth of the text's width plus half its height (AutoCAD's fonts,
+/// or the ones CADCraft substitutes for them, differ most in width, and most on short texts) and
+/// across it within a fifth of its height: Left Middle and Left Bottom text made here, whose
+/// alignment point is only half or a third of a height from the baseline start, must not pass
+/// for AutoCAD's.
+fn text_insert(d: &Drawing, t: &Text) -> Vec3 {
+    let computed = computed_text_insert(d, t);
+    if t.align_pt.is_some_and(|a| a.xy() == t.insert.xy()) {
+        return computed;
+    }
+    let h = t.height.abs();
+    let off = (t.insert.xy() - computed.xy()).rotate(-t.rotation);
+    let close = if t.value.contains('\n') {
+        // A multiline attribute's lines are placed by its embedded MTEXT: a one-line baseline
+        // start says little about them, so only the distance counts.
+        let width = t.align_pt.map_or(0.0, |a| 2.0 * a.xy().dist(computed.xy()));
+        off.len() <= 0.1 * width + 0.5 * h
+    } else {
+        let width = cadcraft_fonts::line_width(&t.value, h, t.width_factor.abs());
+        off.x.abs() <= 0.1 * width + 0.5 * h && off.y.abs() <= 0.2 * h
+    };
+    if close { t.insert } else { computed }
+}
+
+fn computed_text_insert(d: &Drawing, t: &Text) -> Vec3 {
+    let justified = !matches!((t.halign, t.valign), (HAlign::Left, VAlign::Baseline) | (HAlign::Aligned | HAlign::Fit, _));
+    let Some(a) = t.align_pt.filter(|_| justified) else { return t.insert };
+    let ts = d.text_style(&t.style).cloned().unwrap_or_default();
+    let (h, v) = cadcraft_render::text_align(t.halign, t.valign);
+    let p = cadcraft_fonts::TextParams {
+        insert: t.insert.xy(),
+        align_pt: Some(a.xy()),
+        height: t.height,
+        rotation: t.rotation,
+        width_factor: t.width_factor,
+        oblique: t.oblique,
+        h,
+        v,
+        // The text's own flags, as it's drawn and as group 71 says.
+        backwards: t.backwards,
+        upside_down: t.upside_down,
+    };
+    let q = cadcraft_fonts::baseline_start(&cadcraft_fonts::TextFont::resolve(&ts.font), &t.value, &p);
+    // Justification recalculates the baseline in XY; group 10 keeps its own elevation.
+    if q.is_finite() { Vec3::new(q.x, q.y, t.insert.z) } else { t.insert }
+}
+
+fn relative_match(a: f64, b: f64) -> bool {
+    a.is_finite() && b.is_finite() && (a - b).abs() <= 1e-9 * a.abs().max(b.abs())
+}
+
+// A fitted dimension depends on the point distance, independently of position and direction.
+fn imported_fit_scale(original: &Text, current: &Text) -> Option<f64> {
+    let (Some(first), Some(second)) = (original.align_pt, current.align_pt) else {
+        return None;
+    };
+    let before = original.insert.xy().dist(first.xy());
+    let after = current.insert.xy().dist(second.xy());
+    if !before.is_finite() || !after.is_finite() || before <= 0.0 || after <= 0.0 {
+        return None;
+    }
+    if relative_match(before, after) {
+        return Some(1.0);
+    }
+    let scale = after / before;
+    (scale.is_finite() && scale > 0.0).then_some(scale)
+}
+
+/// `attdef_prompt` is `Some` for an ATTDEF (its prompt, which may be empty) and `None` for an ATTRIB.
+pub(super) fn text_tags(
+    w: &mut W,
+    d: &Drawing,
+    t: &Text,
+    attrib: Option<(&Attrib, Version)>,
+    attdef_prompt: Option<&str>,
+    source: (cadcraft_doc::Handle, usize),
+) {
+    let fitted;
+    let t = if matches!(t.halign, HAlign::Aligned | HAlign::Fit) {
+        let mut resolved = t.clone();
+        // Imported dimensions use the originating font's measurements. A substituted font
+        // must not replace them while the fitting inputs still match the read-time snapshot.
+        if let Some((original, style)) = d.foreign.text_fits.get(&source.0).and_then(|texts| texts.get(source.1))
+            && original.value == t.value
+            && let Some(scale) = imported_fit_scale(original, t)
+            && original.style == t.style
+            && *style == d.text_style(&t.style).cloned().unwrap_or_default()
+            && original.halign == t.halign
+            && original.valign == t.valign
+            && original.oblique == t.oblique
+            && original.width_factor == t.width_factor
+            && (t.halign != HAlign::Fit || relative_match(t.height, original.height * scale))
+        {
+            if t.halign == HAlign::Aligned && !t.value.is_empty() {
+                resolved.height = original.height * scale;
+            }
+            if let Some(second) = t.align_pt {
+                let distance = t.insert.xy().dist(second.xy());
+                if distance.is_finite() && distance > 1e-12 {
+                    resolved.rotation = t.insert.xy().angle_to(second.xy());
+                }
+            }
+        } else {
+            resolved = cadcraft_render::fitted_text_entity(d, t, &t.value);
+        }
+        fitted = resolved;
+        &fitted
+    } else {
+        t
+    };
+    let attdef = attdef_prompt.is_some();
+    // An attribute definition with no default value is drawn as its tag, whatever its prompt: the
+    // baseline start AutoCAD stored is judged against the tag's width too. A stored point that is
+    // close to the empty text's own start is kept as it is, so the font's width of the tag never
+    // moves it.
+    let own = text_insert(d, t);
+    let insert = match attrib {
+        Some((a, _)) if attdef && t.value.is_empty() && own != t.insert => text_insert(d, &Text { value: a.tag.clone(), ..t.clone() }),
+        _ => own,
+    };
+    w.p(10, insert);
+    w.f(40, t.height);
+    w.s(1, crate::dxf_read::mtext_dxf::encode_line(&t.value));
+    if t.rotation != 0.0 {
+        w.f(50, t.rotation.to_degrees());
+    }
+    if (t.width_factor - 1.0).abs() > 1e-12 {
+        w.f(41, t.width_factor);
+    }
+    if t.oblique != 0.0 {
+        w.f(51, t.oblique.to_degrees());
+    }
+    w.s(7, &t.style);
+    // Text generation flags: 2 backwards, 4 upside down.
+    let generation = if t.backwards { 2 } else { 0 } | if t.upside_down { 4 } else { 0 };
+    if generation != 0 {
+        w.i(71, generation);
+    }
+    let h = match t.halign {
+        HAlign::Left => 0,
+        HAlign::Center => 1,
+        HAlign::Right => 2,
+        HAlign::Aligned => 3,
+        HAlign::Middle => 4,
+        HAlign::Fit => 5,
+    };
+    let v = match t.valign {
+        VAlign::Baseline => 0,
+        VAlign::Bottom => 1,
+        VAlign::Middle => 2,
+        VAlign::Top => 3,
+    };
+    if h != 0 {
+        w.i(72, h);
+    }
+    if let Some(a) = t.align_pt {
+        w.p(11, a);
+    }
+    match attrib {
+        Some((a, target)) => {
+            w.s(100, if attdef { "AcDbAttributeDefinition" } else { "AcDbAttribute" });
+            if target >= Version::R2010 {
+                w.i(280, 0);
+            }
+            if let Some(prompt) = attdef_prompt {
+                w.s(3, crate::dxf_read::mtext_dxf::encode_line(prompt));
+            }
+            w.s(2, &a.tag);
+            w.i(70, attrib_flags(a));
+            if v != 0 {
+                w.i(74, v);
+            }
+            if target >= Version::R2007 {
+                w.i(280, i64::from(a.modes.lock_position));
+            }
+        }
+        None => {
+            w.s(100, "AcDbText");
+            if v != 0 {
+                w.i(73, v);
+            }
+        }
+    }
+}

@@ -23,6 +23,8 @@ use cadcraft_render::{DisplayList, Kind};
 use egui_wgpu::wgpu;
 use egui_wgpu::wgpu::util::DeviceExt;
 
+use crate::switch::Switch;
+
 /// Line/triangle vertex: position (2 × f32, relative to the origin) + sRGB colour (4 × u8,
 /// premultiplied by its alpha: transparent objects blend with what is under them).
 const VERTEX_SIZE: usize = 12;
@@ -44,12 +46,8 @@ const POINT_SIZE: f32 = 1.5;
 /// then Mailbox, then falls back to FIFO, so it is valid on every surface; under a compositor the
 /// compositor still syncs to the display. `vsync` is the `CADCRAFT_VSYNC` override: `1`/`on`
 /// forces FIFO (tear-free without a compositor), `0`/`off` forces the low-latency mode.
-pub fn surface_config(vsync: Option<&str>, low_latency: bool) -> egui_wgpu::SurfaceConfig {
-    let no_vsync = match vsync.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-        Some("1" | "on" | "true" | "yes") => false,
-        Some("0" | "off" | "false" | "no") => true,
-        _ => low_latency,
-    };
+pub fn surface_config(vsync: Switch, low_latency: bool) -> egui_wgpu::SurfaceConfig {
+    let no_vsync = !vsync.or(!low_latency);
     egui_wgpu::SurfaceConfig {
         present_mode: if no_vsync { wgpu::PresentMode::AutoNoVsync } else { wgpu::PresentMode::AutoVsync },
         desired_maximum_frame_latency: Some(1),
@@ -182,11 +180,27 @@ fn premultiplied(c: Rgb, a: u8) -> [u8; 4] {
 }
 
 /// Convert a display list into vertex data relative to `origin`, colours resolved against `bg`.
+///
+/// Each array is counted first and allocated once at its final size. Grown by doubling, the quads
+/// (wide-line segments and point markers) of a list near its budget passed 1 GiB, and their next
+/// size was more than one allocation can take on a 32-bit target (the web build), which panics
+/// with "capacity overflow" (#1603). For a list within the display budget (`MAX_DISPLAY_POINTS`,
+/// 64M points) no array here passes 1.8 GB.
 pub fn build_mesh(list: &DisplayList, origin: Vec2, bg: Rgb, lwdisplay: bool) -> MeshData {
+    let (mut lines, mut quads) = (0usize, 0usize);
+    for prim in &list.prims {
+        let n = list.points(prim).len();
+        match prim.kind {
+            Kind::Polyline if wide_width(prim.lw, lwdisplay).is_some() => quads = quads.saturating_add(n.saturating_sub(1)),
+            Kind::Polyline => lines = lines.saturating_add(n.saturating_sub(1).saturating_mul(2)),
+            Kind::Point => quads = quads.saturating_add(n.min(1)),
+            _ => {}
+        }
+    }
     let mut m = MeshData {
-        lines: Vec::with_capacity(list.segment_count().saturating_mul(2 * VERTEX_SIZE)),
+        lines: Vec::with_capacity(lines.saturating_mul(VERTEX_SIZE)),
         tris: Vec::with_capacity(list.tris.len().saturating_mul(VERTEX_SIZE)),
-        quads: Vec::new(),
+        quads: Vec::with_capacity(quads.saturating_mul(INSTANCE_SIZE)),
         breaks: Vec::new(),
         uploaded: None,
     };
@@ -234,6 +248,8 @@ pub fn build_mesh(list: &DisplayList, origin: Vec2, bg: Rgb, lwdisplay: bool) ->
             }
             // Drawn on the CPU each frame (clipped to the view).
             Kind::Infinite { .. } => {}
+            // Drawn by the canvas as a textured mesh.
+            Kind::Image { .. } => {}
         }
     }
     m
@@ -243,9 +259,38 @@ pub fn build_mesh(list: &DisplayList, origin: Vec2, bg: Rgb, lwdisplay: bool) ->
 /// the CPU path: lines `width` points wide, and fills filled, or with `dashed` (SELECTIONEFFECT 0;
 /// the callback's `dash` dashes the lines) outlined. A wipeout is always outlined, since filling it
 /// would hide the drawing; infinite lines are left to the CPU (they are clipped per frame).
+///
+/// Each array is counted first and allocated once at its final size, as in [`build_mesh`]: grown
+/// by doubling, the quads of a selection of more than about 38 million segments passed 1 GiB, and
+/// their next size was more than one allocation can take on the web build (#1603). Fill outlines
+/// are worked out once, while counting, and kept until they are drawn.
 pub fn build_highlight_mesh(list: &DisplayList, prims: &[usize], origin: Vec2, color: [u8; 4], width: f32, dashed: bool) -> MeshData {
-    let mut m = MeshData::default();
-    for prim in prims.iter().filter_map(|&i| list.prims.get(i)) {
+    let selected = || prims.iter().filter_map(|&i| list.prims.get(i));
+    // As many as the loop below draws, kind by kind.
+    let (mut tris, mut quads) = (0usize, 0usize);
+    let mut outlines = Vec::new();
+    for prim in selected() {
+        let n = list.points(prim).len();
+        match prim.kind {
+            Kind::Polyline => quads = quads.saturating_add(n.saturating_sub(1)),
+            Kind::Point => quads = quads.saturating_add(n.min(1)),
+            Kind::Tris if !dashed => tris = tris.saturating_add(n / 3 * 3),
+            Kind::Tris | Kind::Mask => {
+                let lines = list.fill_outlines(prim);
+                quads = lines.iter().fold(quads, |q, line| q.saturating_add(line.len().saturating_sub(1)));
+                outlines.push(lines);
+            }
+            Kind::Infinite { .. } => {}
+            Kind::Image { .. } => quads = quads.saturating_add(n),
+        }
+    }
+    let mut m = MeshData {
+        tris: Vec::with_capacity(tris.saturating_mul(VERTEX_SIZE)),
+        quads: Vec::with_capacity(quads.saturating_mul(INSTANCE_SIZE)),
+        ..MeshData::default()
+    };
+    let mut outlines = outlines.into_iter();
+    for prim in selected() {
         let pts = list.points(prim);
         match prim.kind {
             Kind::Polyline => {
@@ -272,7 +317,7 @@ pub fn build_highlight_mesh(list: &DisplayList, prims: &[usize], origin: Vec2, c
                 }
             }
             Kind::Tris | Kind::Mask => {
-                for line in list.fill_outlines(prim) {
+                for line in outlines.next().unwrap_or_default() {
                     let mut run = 0.0;
                     for s in line.windows(2) {
                         if let [a, b] = s {
@@ -283,14 +328,25 @@ pub fn build_highlight_mesh(list: &DisplayList, prims: &[usize], origin: Vec2, c
                 }
             }
             Kind::Infinite { .. } => {}
+            Kind::Image { .. } => {
+                let mut run = 0.0;
+                for (a, b) in pts.iter().zip(pts.iter().cycle().skip(1)) {
+                    push_instance(&mut m.quads, rel(*a, origin), rel(*b, origin), color, width, run as f32);
+                    run += a.dist(*b);
+                }
+            }
         }
     }
     m
 }
 
+/// Maximum drift of a cached vertex origin from `view_center` (in multiples of `view_height`)
+/// before re-centering to preserve `f32` GPU vertex precision.
+const MAX_ORIGIN_DRIFT_FACTOR: f64 = 512.0;
+
 /// The vertex origin for a display list seen at `view_center` / `view_height`: the list's centre
 /// normally; at deep zoom (the view much smaller than the drawing) a point near the view, snapped
-/// to a coarse grid so panning re-uploads only every few dozen screens.
+/// to a coarse power-of-two grid so consecutive zoom steps and panning re-upload rarely.
 pub fn choose_origin(bounds: &Bounds2, view_center: Vec2, view_height: f64) -> Vec2 {
     let size = bounds.width().max(bounds.height());
     if bounds.is_empty()
@@ -300,8 +356,34 @@ pub fn choose_origin(bounds: &Bounds2, view_center: Vec2, view_height: f64) -> V
     {
         return if bounds.is_empty() { Vec2::ZERO } else { bounds.center() };
     }
-    let step = view_height * 64.0;
-    Vec2::new((view_center.x / step).round() * step, (view_center.y / step).round() * step)
+    let raw = view_height * 64.0;
+    if !raw.is_finite() || raw <= 0.0 {
+        return bounds.center();
+    }
+    let exp = raw.log2().floor().clamp(-1000.0, 1000.0) as i32;
+    let step = 2.0_f64.powi(exp);
+    if !step.is_finite() || step <= 0.0 {
+        return bounds.center();
+    }
+    let o = Vec2::new((view_center.x / step).round() * step, (view_center.y / step).round() * step);
+    if o.is_finite() { o } else { bounds.center() }
+}
+
+/// Whether an already uploaded mesh's `origin` is still close enough to `view_center` for `f32`
+/// vertex precision at `view_height`, avoiding needless GPU mesh rebuilds while zooming or panning.
+pub fn origin_usable(origin: Vec2, bounds: &Bounds2, view_center: Vec2, view_height: f64) -> bool {
+    if !origin.is_finite() {
+        return false;
+    }
+    if bounds.is_empty() || !view_center.is_finite() || view_height.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+        return true;
+    }
+    let size = bounds.width().max(bounds.height());
+    if view_height * 2000.0 >= size && origin == bounds.center() {
+        return true;
+    }
+    let d = (view_center.x - origin.x).abs().max((view_center.y - origin.y).abs());
+    d.is_finite() && d <= view_height * MAX_ORIGIN_DRIFT_FACTOR
 }
 
 /// Pending upload shared between the canvas (producer) and the paint callback (consumer).
@@ -375,6 +457,7 @@ struct Layer {
     uniform: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     key: Option<u64>,
+    uploads: u64,
     lines: Vec<Batch>,
     tris: Vec<Batch>,
     quads: Vec<Batch>,
@@ -528,7 +611,7 @@ impl Resources {
                 layout: &bgl,
                 entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }],
             });
-            Layer { uniform, bind_group, key: None, lines: Vec::new(), tris: Vec::new(), quads: Vec::new(), breaks: Vec::new() }
+            Layer { uniform, bind_group, key: None, uploads: 0, lines: Vec::new(), tris: Vec::new(), quads: Vec::new(), breaks: Vec::new() }
         };
         // A render pass with a stencil buffer needs every pipeline to name its format; only the
         // clipped-viewport pipelines read or write it.
@@ -690,6 +773,12 @@ pub fn install(rs: &egui_wgpu::RenderState, faults: &Arc<GpuFaults>, stencil: Op
     target
 }
 
+/// Number of GPU mesh uploads completed on `layer` since [`install`].
+#[doc(hidden)]
+pub fn layer_uploads(rs: &egui_wgpu::RenderState, layer: usize) -> u64 {
+    rs.renderer.read().callback_resources.get::<Resources>().and_then(|r| r.layers.get(layer)).map_or(0, |l| l.uploads)
+}
+
 impl egui_wgpu::CallbackTrait for CanvasCallback {
     fn prepare(
         &self,
@@ -713,6 +802,7 @@ impl egui_wgpu::CallbackTrait for CanvasCallback {
                 }
                 res.breaks = m.breaks;
                 res.key = Some(self.key);
+                res.uploads = res.uploads.saturating_add(1);
             }
         }
         let ppp = screen.pixels_per_point;
@@ -801,17 +891,11 @@ mod tests {
     #[test]
     fn surface_config_prefers_low_latency_where_asked_and_honours_override() {
         use wgpu::PresentMode::{AutoNoVsync, AutoVsync};
-        assert_eq!(surface_config(None, true).present_mode, AutoNoVsync);
-        assert_eq!(surface_config(None, false).present_mode, AutoVsync);
-        for on in ["1", "on", " TRUE ", "yes"] {
-            assert_eq!(surface_config(Some(on), true).present_mode, AutoVsync, "{on}");
-        }
-        for off in ["0", "Off", "false", "no"] {
-            assert_eq!(surface_config(Some(off), false).present_mode, AutoNoVsync, "{off}");
-        }
-        assert_eq!(surface_config(Some("maybe"), true).present_mode, AutoNoVsync);
-        assert_eq!(surface_config(Some(""), false).present_mode, AutoVsync);
-        assert_eq!(surface_config(None, true).desired_maximum_frame_latency, Some(1));
+        assert_eq!(surface_config(Switch::Default, true).present_mode, AutoNoVsync);
+        assert_eq!(surface_config(Switch::Default, false).present_mode, AutoVsync);
+        assert_eq!(surface_config(Switch::On, true).present_mode, AutoVsync);
+        assert_eq!(surface_config(Switch::Off, false).present_mode, AutoNoVsync);
+        assert_eq!(surface_config(Switch::Default, true).desired_maximum_frame_latency, Some(1));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -883,6 +967,17 @@ mod tests {
     }
 
     #[test]
+    fn rebuilding_dashed_fill_highlights_keeps_the_same_gpu_dash_positions() {
+        let l = list();
+        let expected = build_highlight_mesh(&l, &[1], Vec2::ZERO, [1, 2, 3, 255], 1.5, true);
+        assert_eq!(expected.quad_instances(), 3);
+        for _ in 0..64 {
+            let rebuilt = build_highlight_mesh(&l, &[1], Vec2::ZERO, [1, 2, 3, 255], 1.5, true);
+            assert_eq!(rebuilt.quads, expected.quads, "the same filled triangle must keep its segment positions, directions and dash offsets");
+        }
+    }
+
+    #[test]
     fn mesh_counts_and_precision() {
         let l = list();
         let origin = Vec2::new(1e6, 1e6);
@@ -931,6 +1026,45 @@ mod tests {
     }
 
     #[test]
+    fn vertex_data_is_allocated_once_at_its_final_size() {
+        // Grown by doubling, the quads of a list near its budget needed more than a 32-bit target
+        // can allocate (#1603). A wide copy of the polyline and five more point markers: with
+        // lineweights shown the wide one becomes quads, otherwise lines.
+        let mut l = list();
+        let mut prims = l.prims.clone();
+        prims.extend(l.prims.iter().take(1).map(|p| DPrim { lw: 0.7, ..*p }));
+        prims.extend(l.prims.iter().filter(|p| p.kind == Kind::Point).cycle().take(5).copied());
+        l.prims = prims;
+        for lwdisplay in [false, true] {
+            let m = build_mesh(&l, Vec2::ZERO, Rgb(0, 0, 0), lwdisplay);
+            assert!(m.line_vertices() > 0 && m.tri_vertices() > 0 && m.quad_instances() >= 6, "{lwdisplay}");
+            assert_eq!([m.lines.capacity(), m.tris.capacity(), m.quads.capacity()], [m.lines.len(), m.tris.len(), m.quads.len()], "{lwdisplay}");
+        }
+    }
+
+    #[test]
+    fn highlight_vertex_data_is_allocated_once_at_its_final_size() {
+        // As in `build_mesh`: grown by doubling, the quads of a selection of about 38 million
+        // segments needed more than a 32-bit target can allocate (#1603). Every kind the highlight
+        // draws, a wipeout and an image frame among them, with the polyline selected twice.
+        let mut l = list();
+        let corners = u32::try_from(l.verts.len()).unwrap_or(u32::MAX);
+        l.verts.extend([Vec2::new(10.0, 10.0), Vec2::new(12.0, 10.0), Vec2::new(12.0, 11.0), Vec2::new(10.0, 11.0)]);
+        let more: Vec<DPrim> = (l.prims.iter().filter(|p| p.kind == Kind::Tris).map(|p| DPrim { kind: Kind::Mask, ..*p }))
+            .chain(l.prims.iter().take(1).map(|p| DPrim { kind: Kind::Image { index: 0 }, start: corners, len: 4, ..*p }))
+            .collect();
+        l.prims.extend(more);
+        let mut sel: Vec<usize> = (0..l.prims.len()).collect();
+        sel.push(0);
+        for dashed in [false, true] {
+            let m = build_highlight_mesh(&l, &sel, Vec2::ZERO, [1, 2, 3, 255], 1.5, dashed);
+            // Two polylines of two segments, the point, the wipeout's three edges and the frame's four.
+            assert!(m.quad_instances() >= 12 && (m.tri_vertices() > 0) != dashed, "{dashed}");
+            assert_eq!([m.tris.capacity(), m.quads.capacity()], [m.tris.len(), m.quads.len()], "{dashed}");
+        }
+    }
+
+    #[test]
     #[allow(clippy::unwrap_used)]
     fn shader_is_valid_for_webgpu_and_webgl2() {
         let module = naga::front::wgsl::parse_str(SHADER).unwrap();
@@ -956,6 +1090,45 @@ mod tests {
         assert!((o.x - 123_456.7).abs() <= 32.0 && (o.y - 654_321.2).abs() <= 32.0);
         assert_eq!(choose_origin(&Bounds2::EMPTY, Vec2::new(1.0, 1.0), 1.0), Vec2::ZERO);
         assert_eq!(choose_origin(&b, Vec2::new(f64::NAN, 0.0), 1.0), b.center());
+    }
+
+    #[test]
+    fn choose_origin_is_stable_across_small_zoom_steps() {
+        let b = Bounds2::new(Vec2::new(0.0, 0.0), Vec2::new(1e6, 1e6));
+        let center = Vec2::new(123_456.7, 654_321.2);
+        let base = choose_origin(&b, center, 1.0);
+        for h in [1.1, 1.25, 1.5, 1.9] {
+            assert_eq!(choose_origin(&b, center, h), base, "view_height {h} changed origin within 2x band");
+        }
+        // Panning far away or zooming across much larger/smaller scales still tracks the camera.
+        let panned = choose_origin(&b, Vec2::new(900_000.0, 900_000.0), 1.0);
+        assert_ne!(panned, base);
+        assert!((panned.x - 900_000.0).abs() <= 32.0);
+        let zoomed_out = choose_origin(&b, center, 64.0);
+        assert!((zoomed_out.x - center.x).abs() <= 2048.0);
+        let zoomed_in = choose_origin(&b, Vec2::new(123_456.789, 654_321.123), 1e-3);
+        assert!((zoomed_in.x - 123_456.789).abs() <= 0.1);
+        // Degenerate view heights and extreme scales fall back cleanly without panicking or NaN.
+        assert_eq!(choose_origin(&b, center, 0.0), b.center());
+        assert_eq!(choose_origin(&b, center, -1.0), b.center());
+        assert_eq!(choose_origin(&b, center, f64::NAN), b.center());
+        assert!(choose_origin(&b, center, 1e-300).is_finite());
+        assert_eq!(choose_origin(&b, center, 1e300), b.center());
+    }
+
+    #[test]
+    fn origin_usable_keeps_origin_within_precision_budget() {
+        let b = Bounds2::new(Vec2::new(0.0, 0.0), Vec2::new(1e6, 1e6));
+        let center = Vec2::new(123_456.7, 654_321.2);
+        let o = choose_origin(&b, center, 1.0);
+        // Small pans and zooming out or moderately in keep the uploaded origin valid.
+        assert!(origin_usable(o, &b, center + Vec2::new(100.0, -200.0), 1.0));
+        assert!(origin_usable(o, &b, center, 10.0));
+        assert!(origin_usable(o, &b, o + Vec2::new(256.0, -256.0), 0.5));
+        // Exceeding 512 * view_height or non-finite origins force a recenter.
+        assert!(!origin_usable(o, &b, o + Vec2::new(513.0, 0.0), 1.0));
+        assert!(!origin_usable(o, &b, o + Vec2::new(60.0, 0.0), 0.1));
+        assert!(!origin_usable(Vec2::new(f64::NAN, 0.0), &b, center, 1.0));
     }
 
     #[test]
