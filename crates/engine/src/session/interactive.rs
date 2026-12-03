@@ -2,7 +2,7 @@ use crate::DisplayOnly;
 
 use super::{
     Arc, Bounds2, Drag, Drawing, EngineError, Entity, Handle, Input, Origin, PendingWindow, Prompt, Result, Running, Session, Snapshot, Step, Value,
-    Vec2, assoc, cmd, find_command, guard, pointmod, select, snap, sysvars,
+    Vec2, Vec3, assoc, cmd, find_command, guard, pointmod, select, snap, sysvars,
 };
 
 impl Session {
@@ -76,6 +76,15 @@ impl Session {
     /// LISP-started command keeps its origin while it prompts.
     pub fn command_origin(&self) -> Origin {
         self.command_origin
+    }
+
+    /// Whether an AutoLISP routine is feeding the command line now: the `(command …)` call it makes,
+    /// or the token it types into a command that is already running. A script's own lines are the
+    /// program's input too ([`Session::start`] records [`Origin::Program`] for them), so this tells a
+    /// routine's call from a script's line, and a routine's call inside a script is this, not the
+    /// script's.
+    pub fn lisp_program_input(&self) -> bool {
+        self.program_input
     }
 
     /// Start a command by name or alias as if typed at the command line. A script's commands are
@@ -210,9 +219,49 @@ impl Session {
     pub fn input_snapped(&mut self, hit: snap::SnapHit) -> Result<()> {
         let source = hit.viewport.filter(|_| self.point_mods.iter().all(|f| matches!(f, pointmod::Frame::Snap { mode } if *mode != 0)));
         let previous = std::mem::replace(&mut self.picked_viewport, source);
+        // An object snap gives the Z of what it snapped to, as in AutoCAD: a survey point's
+        // level, a contour's elevation (OSNAPZ 1 uses the current elevation instead). A point
+        // picked through a layout viewport stays at z = 0.
+        self.point_z = if hit.viewport.is_none() && hit.mode != 0 { self.snap_z(&hit) } else { 0.0 };
         let result = self.input(hit.input());
+        self.point_z = 0.0;
         self.picked_viewport = previous;
         result
+    }
+
+    /// The Z an object snap gives a point: the Z of the object it snapped to at that point (of
+    /// the object found there, [`cmd::inquiry::z_at`], when the snap doesn't say), or ELEVATION
+    /// with OSNAPZ on.
+    pub(crate) fn snap_z(&self, hit: &snap::SnapHit) -> f64 {
+        let elevation = self.doc().map(|d| d.header.f64("ELEVATION", 0.0)).unwrap_or(0.0);
+        let on_source = || {
+            let d = self.doc().ok()?;
+            let src = hit.source?;
+            let z = match src.leaf {
+                // An object inside a block reference: its Z where the snap lies, placed by the reference.
+                Some(l) => {
+                    let e = d.blocks.values().find_map(|b| b.entities.get(l.handle))?;
+                    cmd::inquiry::entity_z(e, l.to_block.apply(hit.point)).map(|z| l.z0 + l.zs * z)
+                }
+                None => cmd::inquiry::entity_z(d.entity(src.handle)?, hit.point),
+            };
+            z.filter(|z| z.is_finite())
+        };
+        let z = if self.settings.osnapz { elevation } else { on_source().unwrap_or_else(|| cmd::inquiry::z_at(self, hit.point)) };
+        if z.is_finite() { z } else { 0.0 }
+    }
+
+    /// LASTPOINT with its Z (z = 0 unless the last point was typed with one, or relative to one).
+    pub fn last_point3(&self) -> Vec3 {
+        let (p, z) = self.last_point_z;
+        self.last_point.to3(if p == self.last_point { z } else { 0.0 })
+    }
+
+    /// The Z of the point a command is being given ([`Input::Point`] carries only X and Y): the
+    /// third number of a typed `x,y,z` or `@dx,dy,dz` (relative forms add to LASTPOINT's Z), 0
+    /// for a picked point. Commands that build 3D geometry (3DPOLY) read it with the point.
+    pub fn point_z(&self) -> f64 {
+        self.point_z
     }
 
     /// Give an input to the running command. With no command running, `Enter` repeats the last
@@ -233,6 +282,13 @@ impl Session {
             if input == Input::Enter
                 && let Some(last) = self.last_command.clone()
             {
+                // Why: `pastetable` has no standalone `interactive` factory because its TSV
+                // payload comes from the clipboard; repeat it with the last pasted payload.
+                if last == "pastetable"
+                    && let Some((tsv, th)) = self.last_paste_table.clone()
+                {
+                    return self.start_paste_table(&tsv, th);
+                }
                 return self.start(&last);
             }
             return Ok(());
@@ -413,6 +469,7 @@ impl Session {
             Some(i) => {
                 if let Input::Point(p) = &i {
                     self.last_point = *p;
+                    self.last_point_z = (*p, self.point_z);
                     if let Some(b) = base.filter(|b| b.is_finite() && p.is_finite() && b.dist(*p) > 1e-12) {
                         self.last_segment = Some((b, *p));
                     }
@@ -463,7 +520,7 @@ impl Session {
             Err(EngineError::Internal(id, m)) => {
                 // Restore and end the command.
                 if let Ok(st) = self.state_mut() {
-                    st.doc = run.before.clone();
+                    st.restore_drawing(run.before.clone());
                 }
                 self.echo(format!("Internal error in {id}: {m}"));
                 self.resume_suspended();
@@ -485,7 +542,7 @@ impl Session {
         let (id, before, selection) = (run.id.clone(), run.before.clone(), run.selection_before.clone());
         if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.finish_guarded(run, cancelled))) {
             if let Ok(st) = self.state_mut() {
-                st.doc = before;
+                st.restore_drawing(before);
                 st.selection = selection;
             }
             self.echo(format!("Internal error in {id}: {}", crate::guard::message(&*p)));

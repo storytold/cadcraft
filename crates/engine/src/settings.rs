@@ -16,6 +16,9 @@ pub struct Settings {
     pub snapunit: Vec2,
     /// OSNAPHATCH: object snaps find hatch objects (off by default, as in AutoCAD).
     pub osnaphatch: bool,
+    /// OSNAPZ: an object snap gives the point the current elevation (on) instead of the Z of the
+    /// object it snapped to (off, the default, as in AutoCAD).
+    pub osnapz: bool,
     /// GRIDUNIT in a drafting settings snapshot; zero components follow SNAPUNIT.
     pub gridunit: Vec2,
     /// Major grid line every N minor lines (GRIDMAJOR).
@@ -83,6 +86,9 @@ pub struct Settings {
     /// PICKSTYLE: bit 1 picks whole selectable groups ([`cmd::groups`]), bit 2 associative hatches
     /// with their boundaries (stored, not used yet).
     pub pickstyle: u8,
+    /// GROUPDISPLAYMODE: how groups are displayed when selected:
+    /// 0 individual object grips only, 1 single center grip and bounding box, 2 both (default).
+    pub groupdisplaymode: u8,
     pub gripsize: f64,
     pub cursorsize: f64,
     /// MAXARRAY: the most objects one array command creates (items × selected objects).
@@ -156,6 +162,7 @@ impl Default for Settings {
             snapmode: false,
             snapunit: Vec2::new(0.5, 0.5),
             osnaphatch: false,
+            osnapz: false,
             gridunit: Vec2::new(0.5, 0.5),
             gridmajor: 5,
             zoomfactor: 60,
@@ -185,6 +192,7 @@ impl Default for Settings {
             copymode: false,
             pickdrag: true,
             pickstyle: 1,
+            groupdisplaymode: 2,
             gripsize: 5.0,
             cursorsize: 5.0,
             maxarray: 100_000,
