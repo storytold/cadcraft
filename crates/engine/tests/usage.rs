@@ -30,6 +30,8 @@ fn text(handle: u64, layer: &str, style: &str) -> Entity {
             style: style.into(),
             halign: Default::default(),
             valign: Default::default(),
+            backwards: false,
+            upside_down: false,
         }),
     );
     e.common = Common { layer: layer.into(), ..Common::default() };
@@ -50,6 +52,7 @@ fn insert(handle: u64, block: &str, layer: &str) -> Entity {
             rows: 1,
             col_spacing: 0.0,
             row_spacing: 0.0,
+            clip: None,
         }),
     );
     e.common = Common { layer: layer.into(), ..Common::default() };
