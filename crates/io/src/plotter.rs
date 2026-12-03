@@ -101,7 +101,7 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     let tolerance = (0.2 / (k * est)).max(1e-9);
     let transparency = o.plot_transparency.unwrap_or(page.plot_transparency);
     let ropts = cadcraft_render::Options { tolerance, lineweights, plot_style_table: table, transparency, ..cadcraft_render::Options::default() };
-    let mut list = cadcraft_render::build_plot(d, space, &ropts);
+    let mut list = cadcraft_render::build_plot_turned(d, space, &ropts, o.twist);
     let half = Vec2::new(f64::from(width), f64::from(height)) / (2.0 * k);
     let b = window.unwrap_or(list.bounds);
     let s = if fit { fit_scale(&b, &sheet, &o) } else { est };
@@ -149,7 +149,7 @@ fn svg(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     let tolerance = if tolerance.is_finite() { tolerance } else { cadcraft_render::Options::default().tolerance };
     let transparency = o.plot_transparency.unwrap_or(page.plot_transparency);
     let ropts = cadcraft_render::Options { tolerance, lineweights, plot_style_table: table, transparency, ..cadcraft_render::Options::default() };
-    let mut list = cadcraft_render::build_plot(d, space, &ropts);
+    let mut list = cadcraft_render::build_plot_turned(d, space, &ropts, o.twist);
     let s = fit_scale(&window.unwrap_or(list.bounds), &sheet, &o);
     cadcraft_render::pen::apply(&mut list, s * sheet.unit_mm);
     Ok((crate::svg::export_list(&list, window).into_bytes(), list.undashed))
@@ -172,6 +172,25 @@ mod tests {
         let mut d = Drawing::new_metric();
         d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(100.0, 50.0, 0.0) })).unwrap();
         d
+    }
+
+    /// #3401: a window in a turned view (`twist`, degrees) plots the drawing turned with the view:
+    /// a line along the turned X axis comes out level; without the twist it does not.
+    #[test]
+    fn a_turned_window_plots_the_drawing_as_the_view_shows_it() {
+        let end = Vec2::new(100.0, 0.0).rotate(-30f64.to_radians());
+        let mut d = Drawing::new_metric();
+        d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(end.x, end.y, 0.0) })).unwrap();
+        let ys = |twist: f64| -> Vec<f64> {
+            let opts = json!({"output": "svg", "twist": twist, "window": [[-10, -60], [110, 10]]});
+            let svg = String::from_utf8(plot(&d, &Space::Model, &opts).unwrap()).unwrap();
+            let pts = svg.split("points=\"").nth(1).unwrap().split('"').next().unwrap();
+            pts.split_whitespace().map(|xy| xy.split(',').nth(1).unwrap().parse().unwrap()).collect()
+        };
+        let level = ys(30.0);
+        assert!(level.len() == 2 && (level[0] - level[1]).abs() < 1e-6, "{level:?}");
+        let plain = ys(0.0);
+        assert!((plain[0] - plain[1]).abs() > 1.0, "{plain:?}");
     }
 
     #[test]
