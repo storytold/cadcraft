@@ -425,8 +425,11 @@ fn set_plot_window(s: &mut Session, a: Vec2, b: Vec2) -> Result<Value> {
     let t = view_twist(s);
     let w = Bounds2::new(a.rotate(t), b.rotate(t));
     let (lo, hi) = (w.min.rotate(-t), w.max.rotate(-t));
-    // The same check as the plot's, so a window kept here can be plotted.
-    if !(has_area(&w, t) && lo.is_finite() && hi.is_finite()) {
+    // The window must have an area on screen, and also in the window the plot rebuilds from these
+    // corners and the twist in degrees, so PLOT never refuses a window kept here.
+    let tp = t.to_degrees().rem_euclid(360.0).to_radians();
+    let rebuilt = Bounds2::new(lo.rotate(tp), hi.rotate(tp));
+    if !(has_area(&w, t) && lo.is_finite() && hi.is_finite() && has_area(&rebuilt, tp)) {
         return Err(bad("plotwindow", "the window needs a width and a height"));
     }
     s.plot_window = Some(([lo, hi], t));

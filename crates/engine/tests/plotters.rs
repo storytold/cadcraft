@@ -408,6 +408,11 @@ fn a_plot_window_in_a_turned_view_is_square_to_the_screen() {
     s.execute("view.set", &json!({"center": [0, 0], "height": 100, "twist": 90})).unwrap();
     assert!(s.execute("plotwindow", &json!({"p1": [0, 0], "p2": [10, 0]})).is_err());
     assert!(s.execute("plotwindow", &json!({"p1": [0, 0], "p2": [20_000_000, 0]})).is_err(), "far from the origin too");
+    // A level pick at an angle whose degree round trip moves by an ulp is refused too.
+    let t2 = 269.5f64.to_radians();
+    s.execute("view.set", &json!({"center": [0, 0], "height": 100, "twist": 269.5})).unwrap();
+    let (p1, p2) = (Vec2::new(-16_777_216.0, 0.0).rotate(-t2), Vec2::new(16_777_216.0, 0.0).rotate(-t2));
+    assert!(s.execute("plotwindow", &json!({"p1": [p1.x, p1.y], "p2": [p2.x, p2.y]})).is_err(), "a line on screen at 269.5°");
     // An unturned window keeps the plain check, however far from the origin.
     s.execute("view.set", &json!({"center": [0, 0], "height": 100, "twist": 0})).unwrap();
     assert!(s.execute("plotwindow", &json!({"p1": [1e12, 0], "p2": [1e12 + 1.0, 1]})).is_ok());
