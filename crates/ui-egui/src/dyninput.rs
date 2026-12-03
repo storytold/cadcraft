@@ -196,7 +196,7 @@ pub fn complete(entry: &Entry<'_>, frame: &Frame, cursor: Vec2, last: Vec2) -> O
 /// at the cursor; the arrows move the highlight and Enter or a click sends the keyword. A list
 /// taller than the room under the cursor shows a window of `fit` rows from `first`, with a scroll
 /// bar; the arrows keep the highlight in view and the mouse wheel scrolls it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct OptionsMenu {
     /// The prompt's keywords, as they were when the menu opened.
     pub keywords: Vec<String>,
@@ -206,12 +206,15 @@ pub struct OptionsMenu {
     pub first: usize,
     /// How many rows fit on screen (set when the menu is drawn; all of them until then).
     pub fit: usize,
+    /// Where the pointer was when the menu was last drawn: the row under it is highlighted only
+    /// when it moves, so the arrow keys' choice holds while it rests on a row.
+    pub pointer: Option<egui::Pos2>,
 }
 
 impl OptionsMenu {
     /// The menu for a prompt's keywords, or `None` when it has none.
     pub fn open(keywords: &[String]) -> Option<Self> {
-        (!keywords.is_empty()).then(|| OptionsMenu { keywords: keywords.to_vec(), index: 0, first: 0, fit: keywords.len() })
+        (!keywords.is_empty()).then(|| OptionsMenu { keywords: keywords.to_vec(), index: 0, first: 0, fit: keywords.len(), pointer: None })
     }
     /// Move the highlight down (`step` = 1) or up (-1), wrapping around, and scroll it into view.
     pub fn step(&mut self, step: isize) {
@@ -536,6 +539,45 @@ mod tests {
         assert!(app.cmd.options.is_some(), "the menu stays open");
         assert!(app.session.current_prompt().is_some_and(|p| p.message.starts_with("Pick")), "no keyword was sent");
         assert!(app.session.doc().unwrap().model.iter().next().is_none());
+    }
+
+    /// A short menu opened near the right edge, where it is moved left over the pointer: the arrow
+    /// keys' highlight holds while the pointer rests on a row, Enter sends that keyword, and moving
+    /// the pointer onto a row highlights it again.
+    #[test]
+    fn arrows_keep_their_highlight_while_the_pointer_rests_on_the_menu() {
+        let mut app = crate::CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let ctx = egui::Context::default();
+        run_frame(&mut app, &ctx, Vec::new());
+        let area = app.canvas.rect.expect("the canvas is laid out");
+        app.cmdline("(defun c:few () (initget \"K00 K01 K02 K03\") (setq *picked* (getkword \"Pick [K00/K01/K02/K03]: \")) (princ))");
+        app.cmdline("few");
+        let at = egui::pos2(area.right() - 20.0, area.top() + area.height() * 0.3);
+        let rest = || vec![egui::Event::PointerMoved(at)];
+        run_frame(&mut app, &ctx, rest());
+        run_frame(&mut app, &ctx, key(egui::Key::ArrowDown));
+        run_frame(&mut app, &ctx, rest());
+        assert!(app.cmd.on_options_menu(at), "the menu covers the pointer");
+        for _ in 0..2 {
+            run_frame(&mut app, &ctx, key(egui::Key::ArrowDown));
+            run_frame(&mut app, &ctx, rest());
+        }
+        for _ in 0..3 {
+            run_frame(&mut app, &ctx, Vec::new());
+        }
+        assert_eq!(app.cmd.options.as_ref().and_then(|m| m.current()), Some("K02"));
+        // Moving the pointer onto a row highlights it.
+        let k01 = app.cmd.option_rows.iter().find(|(_, k)| k == "K01").map(|(r, _)| r.center()).unwrap();
+        run_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(k01)]);
+        run_frame(&mut app, &ctx, Vec::new());
+        assert_eq!(app.cmd.options.as_ref().and_then(|m| m.current()), Some("K01"));
+        // The arrows again, the pointer at rest: Enter sends the keyword they chose.
+        run_frame(&mut app, &ctx, key(egui::Key::ArrowDown));
+        run_frame(&mut app, &ctx, Vec::new());
+        run_frame(&mut app, &ctx, key(egui::Key::Enter));
+        run_frame(&mut app, &ctx, Vec::new());
+        app.cmdline("(princ *picked*)");
+        assert!(app.session.log.iter().any(|l| l.trim() == "K02"), "{:?}", app.session.log.iter().rev().take(4).collect::<Vec<_>>());
     }
 
     /// One wheel notch with `keywords` in the options menu and the pointer on its first row: the

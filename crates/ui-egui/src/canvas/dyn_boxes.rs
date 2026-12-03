@@ -129,8 +129,11 @@ fn options_menu(app: &mut CadApp, p: &egui::Painter, r: Rect, hover: Pos2) {
     p.rect_stroke(m, 3.0, Stroke::new(1.0, t.cmd_border), egui::StrokeKind::Inside);
     let row_at = |i: usize| Rect::from_min_size(pos2(m.left() + 2.0, m.top() + 2.0 + row_h * i as f32), vec2(w - 4.0 - bar, row_h));
     let shown = menu.first..(menu.first + menu.fit).min(menu.keywords.len());
-    // The row under the pointer is the highlighted one.
-    if let Some(i) = (0..shown.len()).find(|i| row_at(*i).contains(hover)) {
+    // The row under the pointer is the highlighted one once the pointer moves: a menu opened (or
+    // kept inside the drawing area) under a pointer at rest keeps the arrow keys' choice.
+    let moved = menu.pointer.is_some_and(|was| was != hover);
+    menu.pointer = Some(hover);
+    if moved && let Some(i) = (0..shown.len()).find(|i| row_at(*i).contains(hover)) {
         menu.index = menu.first + i;
     }
     for (i, (g, k)) in rows.into_iter().zip(&menu.keywords).enumerate().skip(shown.start).take(shown.len()) {
