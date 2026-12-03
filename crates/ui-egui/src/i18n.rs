@@ -253,7 +253,6 @@ impl Preference {
             Self::Portuguese => "pt-PT",
             Self::Auto => locales.iter().find_map(|s| resolve_locale(s, language_is_available)).unwrap_or("en"),
             Self::Finnish => "fi",
-            Self::Auto => locales.iter().find_map(|s| locale_language(s)).unwrap_or("en"),
         }
     }
 }
