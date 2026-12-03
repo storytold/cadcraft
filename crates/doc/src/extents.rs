@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use cadcraft_geom::{Arc, Bounds2, EPS, Polyline, Vec2, bulge_to_arc};
+use cadcraft_geom::{Arc, Bounds2, EPS, Polyline, Vec2, Vec3, bulge_to_arc};
 
 use crate::{Drawing, Entity, EntityKind, LwPolyline, Prim, TagKey};
 
@@ -449,6 +449,14 @@ impl Contents<'_> {
     }
 }
 
+/// Layer visibility and whether nested dimension caches get their own freshness check.
+#[derive(Clone, Copy)]
+struct BoundsMode<'a> {
+    off_counts: bool,
+    frozen: &'a [String],
+    check_dim_fresh: bool,
+}
+
 /// [`Contents`] of `blk` referenced at `depth`, measured once and kept in `blocks`: the parts that
 /// count there ([`in_block_visible`], and a constant value by its layer as [`layer_counts`] says),
 /// so those on a layer in `frozen` are left out ([`bounds_in`] says what the maps hold and why the
@@ -459,8 +467,7 @@ fn contents<'a, 'm>(
     depth: usize,
     blocks: &'m mut HashMap<(&'a str, usize), Contents<'a>>,
     in_drawing: &mut HashMap<(&'a str, usize), Contents<'a>>,
-    off_counts: bool,
-    frozen: &[String],
+    mode: BoundsMode<'_>,
 ) -> Option<&'m Contents<'a>> {
     let key = (blk.name.as_str(), depth);
     if !blocks.contains_key(&key) {
@@ -475,12 +482,12 @@ fn contents<'a, 'm>(
                         && attmode != 0
                         && (!a.invisible || attmode == 2)
                         && be.common.visible
-                        && layer_counts(d, &be.common.layer, off_counts, frozen) =>
+                        && layer_counts(d, &be.common.layer, mode.off_counts, mode.frozen) =>
                 {
                     c.constants.push((a.tag.as_str(), constant_box(a, be.common.matches_layout_orientation())));
                 }
-                _ if in_block_visible(d, be, off_counts, frozen) => {
-                    c.geometry = c.geometry.union(&bounds_in(d, be, depth + 1, blocks, in_drawing, off_counts, frozen));
+                _ if in_block_visible(d, be, mode.off_counts, mode.frozen) => {
+                    c.geometry = c.geometry.union(&bounds_in(d, be, depth + 1, blocks, in_drawing, mode));
                 }
                 _ => {}
             }
@@ -499,9 +506,10 @@ fn drawing_contents<'a, 'm>(
     depth: usize,
     off_counts: bool,
     in_drawing: &'m mut HashMap<(&'a str, usize), Contents<'a>>,
+    check_dim_fresh: bool,
 ) -> Option<&'m Contents<'a>> {
     // With no layer left out, the measure never asks for the drawing's boxes itself.
-    contents(d, blk, depth, in_drawing, &mut HashMap::new(), off_counts, &[])
+    contents(d, blk, depth, in_drawing, &mut HashMap::new(), BoundsMode { off_counts, frozen: &[], check_dim_fresh })
 }
 
 /// The box of a constant attribute definition's value, as a block reference draws it: upright
@@ -513,6 +521,58 @@ fn constant_box(a: &crate::Attrib, upright: bool) -> Bounds2 {
         None if !blank(&a.text.value) => text_box(&crate::Text { rotation: turn(a.text.rotation), ..a.text.clone() }, drawn_text(&a.text.value)),
         _ => Bounds2::EMPTY,
     }
+}
+
+/// A *D block caches the dimension's picture. When the picture contains none of the dimension's
+/// anchor points it is stale (the measured geometry moved): regenerate from the defpoints
+/// instead. Anchor points are per kind — some authors leave the defpoint of an ordinate
+/// dimension at the UCS origin, and the centre point of a radius dimension can sit outside
+/// the picture; any anchor inside counts as fresh.
+pub fn dim_block_fresh(d: &Drawing, blk: &crate::Block, dm: &crate::Dimension) -> bool {
+    dim_block_fresh_at(d, blk, dm, 0, false, &[])
+}
+
+/// [`dim_block_fresh`] at a block-nesting depth: the picture measures one level deeper, so a
+/// dimension whose cached block references itself runs into [`MAX_BLOCK_DEPTH`] instead of
+/// recursing without end. Nested dimension blocks use the ordinary cached-bounds walk, without
+/// another freshness check: nested checks before the cache fills make cyclic blocks exponential.
+fn dim_block_fresh_at(d: &Drawing, blk: &crate::Block, dm: &crate::Dimension, depth: usize, off_counts: bool, frozen: &[String]) -> bool {
+    // DXF group 12 explicitly places a moved dimension's cached picture (#2634). That placement
+    // is authoritative: its defpoints need not lie inside the translated picture.
+    if dm.insertion_point.xy() != Vec2::ZERO {
+        return true;
+    }
+    let mut blocks = HashMap::new();
+    let mut in_drawing = HashMap::new();
+    let mode = BoundsMode { off_counts, frozen, check_dim_fresh: false };
+    let mut bb = Bounds2::EMPTY;
+    for be in blk.entities.iter() {
+        // As drawn: invisible entities are skipped; block content measures one level down (no
+        // top-level annotation scaling).
+        if in_block_visible(d, be, off_counts, frozen) {
+            bb = bb.union(&bounds_in(d, be, depth + 1, &mut blocks, &mut in_drawing, mode));
+        }
+    }
+    // Rays and xlines carry no bounds: a picture of only those can't be proven stale, keep it.
+    if bb.is_empty() {
+        return true;
+    }
+    let tol = 1e-3 * (bb.max.x - bb.min.x).max(bb.max.y - bb.min.y).max(1.0);
+    let inside = |p: Vec3| p.x >= bb.min.x - tol && p.x <= bb.max.x + tol && p.y >= bb.min.y - tol && p.y <= bb.max.y + tol;
+    // Only the points a kind really measures with (the Dimension arm below): unused slots read
+    // as (0,0,0) and must not vouch, and an ordinate defpt is the UCS origin by convention, so
+    // it says nothing about movement either.
+    use crate::DimKind as K;
+    let anchors: &[Vec3] = match dm.kind {
+        K::Linear { .. } | K::Aligned | K::ArcLength => &[dm.defpt, dm.p13, dm.p14],
+        K::Radius | K::Diameter => &[dm.defpt, dm.p15],
+        K::Angular3P => &[dm.defpt, dm.p13, dm.p14, dm.p15],
+        K::Angular => &[dm.defpt, dm.p13, dm.p14, dm.p15, dm.p16],
+        K::Ordinate { .. } => &[dm.p13, dm.p14],
+    };
+    // text_mid counts only when the user placed the text; otherwise it derives from the
+    // defpoints and a stale saved value would vouch for a picture they have left.
+    anchors.iter().any(|p| inside(*p)) || (dm.user_text_pos && inside(dm.text_mid))
 }
 
 /// A text that draws no glyph (empty, or only blanks and non-breaking spaces) takes no room.
@@ -640,15 +700,16 @@ fn bounds_of<'a>(
     blocks: &mut HashMap<(&'a str, usize), Contents<'a>>,
     in_drawing: &mut HashMap<(&'a str, usize), Contents<'a>>,
 ) -> Bounds2 {
+    let mode = BoundsMode { off_counts, frozen, check_dim_fresh: true };
     // A top-level annotative object measures as it draws at the current annotation scale.
     if depth == 0 {
         match d.anno_draw(e) {
             crate::AnnoDraw::Plain => {}
             crate::AnnoDraw::Hidden => return Bounds2::EMPTY,
-            crate::AnnoDraw::Scaled(f) => return bounds_in(d, &crate::anno_scaled(e, f), 0, blocks, in_drawing, off_counts, frozen),
+            crate::AnnoDraw::Scaled(f) => return bounds_in(d, &crate::anno_scaled(e, f), 0, blocks, in_drawing, mode),
         }
     }
-    bounds_in(d, e, depth, blocks, in_drawing, off_counts, frozen)
+    bounds_in(d, e, depth, blocks, in_drawing, mode)
 }
 
 /// The bounds of a record kept as read that draws something: a proxy as its proxy graphics draw
@@ -662,8 +723,7 @@ fn unknown_bounds<'a>(
     depth: usize,
     blocks: &mut HashMap<(&'a str, usize), Contents<'a>>,
     in_drawing: &mut HashMap<(&'a str, usize), Contents<'a>>,
-    off_counts: bool,
-    frozen: &[String],
+    mode: BoundsMode<'_>,
 ) -> Bounds2 {
     if u.graphics.is_empty() {
         return ole_frame(&u.tags).map_or(Bounds2::EMPTY, Bounds2::from_points);
@@ -673,8 +733,8 @@ fn unknown_bounds<'a>(
     }
     u.graphics
         .iter()
-        .filter(|g| in_block_visible(d, g, off_counts, frozen))
-        .fold(Bounds2::EMPTY, |b, g| b.union(&bounds_in(d, g, depth + 1, blocks, in_drawing, off_counts, frozen)))
+        .filter(|g| in_block_visible(d, g, mode.off_counts, mode.frozen))
+        .fold(Bounds2::EMPTY, |b, g| b.union(&bounds_in(d, g, depth + 1, blocks, in_drawing, mode)))
 }
 
 /// [`entity_bounds`] with the bounds of block contents (in block coordinates) already computed,
@@ -693,8 +753,7 @@ fn bounds_in<'a>(
     depth: usize,
     blocks: &mut HashMap<(&'a str, usize), Contents<'a>>,
     in_drawing: &mut HashMap<(&'a str, usize), Contents<'a>>,
-    off_counts: bool,
-    frozen: &[String],
+    mode: BoundsMode<'_>,
 ) -> Bounds2 {
     match &e.kind {
         EntityKind::Table(t) if t.is_broken() => t.bounds(),
@@ -717,17 +776,18 @@ fn bounds_in<'a>(
             let mut defs = None;
             if let Some(blk) = d.block(&ins.block) {
                 let m = ins.transform(blk.base.xy());
-                let c = contents(d, blk, depth, blocks, in_drawing, off_counts, frozen);
+                let c = contents(d, blk, depth, blocks, in_drawing, mode);
                 defs = c.map(|c| &c.defs);
                 let mut inner = c.map_or(Bounds2::EMPTY, |c| c.in_reference(ins));
                 // XCLIP: the reference app selects a clipped reference by its boundary whatever a
                 // viewport draws inside it, so a clipped reference keeps the box the drawing gives it.
                 // One that is not inverted and has a part drawn gets the boundary's box below as it is.
-                if !frozen.is_empty()
+                if !mode.frozen.is_empty()
                     && let Some(c) = ins.clip.as_ref().filter(|c| c.active())
                     && (c.inverted || inner.is_empty())
                 {
-                    inner = drawing_contents(d, blk, depth, off_counts, in_drawing).map_or(Bounds2::EMPTY, |c| c.in_reference(ins));
+                    inner = drawing_contents(d, blk, depth, mode.off_counts, in_drawing, mode.check_dim_fresh)
+                        .map_or(Bounds2::EMPTY, |c| c.in_reference(ins));
                 }
                 b = if inner.is_empty() { Bounds2::EMPTY } else { Bounds2::from_points(inner.corners().map(|c| m.apply(c))) };
                 // XCLIP: the reference app takes the boundary's box, also where it reaches past the
@@ -750,7 +810,7 @@ fn bounds_in<'a>(
                 }
             }
             for a in &ins.attribs {
-                if !a.invisible && layer_counts(d, attrib_layer(defs, a), off_counts, frozen) {
+                if !a.invisible && layer_counts(d, attrib_layer(defs, a), mode.off_counts, mode.frozen) {
                     b = b.union(&match a.multiline_text() {
                         Some(m) => mtext_box(&m),
                         None => text_box(&a.text, drawn_text(&a.text.value)),
@@ -781,13 +841,16 @@ fn bounds_in<'a>(
                 })
                 .unwrap_or(0.18 * d.header.f64("DIMSCALE", 1.0).max(1e-9));
             b = b.expand(th * 2.5);
+            // A stale cached picture is regenerated from the defpoints, not drawn: its bounds
+            // don't count either.
             if let Some(blk) = dm.block.as_ref().and_then(|n| d.block(n))
                 && depth < MAX_BLOCK_DEPTH
+                && (!mode.check_dim_fresh || dim_block_fresh_at(d, blk, dm, depth, mode.off_counts, mode.frozen))
             {
                 // Reuse the shared block-bounds cache (as the Insert branch does) so a dimension
                 // block with branching or self-referencing children costs one pass per definition
                 // per depth, not one per reference (which grows exponentially) (CWE-400).
-                let inner = contents(d, blk, depth, blocks, in_drawing, off_counts, frozen).map_or(Bounds2::EMPTY, |c| c.geometry);
+                let inner = contents(d, blk, depth, blocks, in_drawing, mode).map_or(Bounds2::EMPTY, |c| c.geometry);
                 // The block draws translated by the insertion point (group 12), so its bounds
                 // move with it (#2634); the cache above keeps the block's own bounds.
                 let off = dm.insertion_point.xy();
@@ -806,7 +869,7 @@ fn bounds_in<'a>(
             }
             if let Some(ins) = &m.block {
                 let be = Entity { handle: e.handle, common: e.common.clone(), kind: EntityKind::Insert(ins.clone()) };
-                b = b.union(&bounds_in(d, &be, depth, blocks, in_drawing, off_counts, frozen));
+                b = b.union(&bounds_in(d, &be, depth, blocks, in_drawing, mode));
             }
             b
         }
@@ -826,7 +889,7 @@ fn bounds_in<'a>(
         EntityKind::LwPolyline(p) => lwpolyline_bounds(p),
         // A proxy measures as its proxy graphics draw. An OLE object's content is not drawn, but its
         // frame is, so the frame counts (#2422).
-        EntityKind::Unknown(u) if !u.graphics.is_empty() || u.is_ole_frame() => unknown_bounds(d, u, depth, blocks, in_drawing, off_counts, frozen),
+        EntityKind::Unknown(u) if !u.graphics.is_empty() || u.is_ole_frame() => unknown_bounds(d, u, depth, blocks, in_drawing, mode),
         kind => {
             let mut b = Bounds2::EMPTY;
             for p in kind.prims() {
@@ -966,6 +1029,117 @@ mod tests {
         let back = bounds(EntityKind::Text(Text { backwards: true, upside_down: true, ..text(HAlign::Left, VAlign::Baseline) }));
         assert!(back.max.x <= 1e-9 && back.max.y <= 1e-9, "{back:?}");
         assert!((back.width() - plain.width()).abs() < 1e-9);
+    }
+
+    #[test]
+    fn stale_dimension_block_stays_out_of_extents() {
+        // A *D block whose picture sits 1000 units from every anchor is stale: the dimension is
+        // regenerated from its defpoints and the cached picture's bounds don't count.
+        let mut d = Drawing::default();
+        let mut blk = crate::Block::new("*D1");
+        blk.entities
+            .push(Entity::new(crate::Handle(2), EntityKind::Line(crate::Line { a: Vec3::new(1000.0, 0.0, 0.0), b: Vec3::new(1010.0, 0.0, 0.0) })));
+        d.blocks.insert("*D1".into(), std::sync::Arc::new(blk));
+        let dm = crate::Dimension {
+            kind: crate::DimKind::Linear { rotation: 0.0 },
+            defpt: Vec3::new(0.0, 2.0, 0.0),
+            text_mid: Vec3::ZERO,
+            p13: Vec3::ZERO,
+            p14: Vec3::new(10.0, 0.0, 0.0),
+            p15: Vec3::ZERO,
+            p16: Vec3::ZERO,
+            text: String::new(),
+            style: "Standard".into(),
+            measurement: 0.0,
+            text_rotation: 0.0,
+            user_text_pos: false,
+            block: Some("*D1".into()),
+            overrides: Default::default(),
+            assoc: Vec::new(),
+            marks: Default::default(),
+            insertion_point: Vec3::ZERO,
+        };
+        let blk = d.block("*D1").unwrap();
+        assert!(!dim_block_fresh(&d, blk, &dm));
+        let moved = crate::Dimension { insertion_point: Vec3::new(-1000.0, 0.0, 0.0), ..dm.clone() };
+        assert!(dim_block_fresh(&d, blk, &moved), "explicit group 12 placement was discarded");
+        let b = entity_bounds(&d, &Entity::new(crate::Handle(1), EntityKind::Dimension(dm)), 0);
+        assert!(b.max.x < 100.0, "stale block counted in extents: {b:?}");
+    }
+
+    fn dim(kind: crate::DimKind, defpt: Vec3, p13: Vec3, p14: Vec3) -> crate::Dimension {
+        crate::Dimension {
+            kind,
+            defpt,
+            text_mid: Vec3::ZERO,
+            p13,
+            p14,
+            p15: Vec3::ZERO,
+            p16: Vec3::ZERO,
+            text: String::new(),
+            style: "Standard".into(),
+            measurement: 0.0,
+            text_rotation: 0.0,
+            user_text_pos: false,
+            block: Some("*D1".into()),
+            overrides: Default::default(),
+            assoc: Vec::new(),
+            marks: Default::default(),
+            insertion_point: Vec3::ZERO,
+        }
+    }
+
+    fn with_block(d: &mut Drawing, entities: Vec<Entity>) {
+        let mut blk = crate::Block::new("*D1");
+        for e in entities {
+            blk.entities.push(e);
+        }
+        d.blocks.insert("*D1".into(), std::sync::Arc::new(blk));
+    }
+
+    fn line(x0: f64, y0: f64, x1: f64) -> Entity {
+        Entity::new(crate::Handle(2), EntityKind::Line(crate::Line { a: Vec3::new(x0, y0, 0.0), b: Vec3::new(x1, y0, 0.0) }))
+    }
+
+    #[test]
+    fn self_referencing_dimension_block_terminates() {
+        // Hostile file: a *D block holding a dimension that caches its picture in the same block.
+        // The freshness check must run into MAX_BLOCK_DEPTH, not recurse without end.
+        let mut d = Drawing::default();
+        let nested = Entity::new(
+            crate::Handle(3),
+            EntityKind::Dimension(dim(crate::DimKind::Linear { rotation: 0.0 }, Vec3::new(0.0, 2.0, 0.0), Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0))),
+        );
+        with_block(&mut d, vec![line(0.0, 2.0, 10.0), nested]);
+        let dm = dim(crate::DimKind::Linear { rotation: 0.0 }, Vec3::new(0.0, 2.0, 0.0), Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0));
+        let b = entity_bounds(&d, &Entity::new(crate::Handle(1), EntityKind::Dimension(dm)), 0);
+        assert!(!b.is_empty());
+    }
+
+    #[test]
+    fn ordinate_origin_defpt_does_not_vouch_for_a_stranded_picture() {
+        // An ordinate defpt is the UCS origin by convention: a picture left near the origin while
+        // the measured points (p13/p14) moved away is stale, origin or not.
+        let mut d = Drawing::default();
+        with_block(&mut d, vec![line(0.0, 0.0, 10.0)]);
+        let dm = dim(crate::DimKind::Ordinate { x_type: true }, Vec3::ZERO, Vec3::new(500.0, 500.0, 0.0), Vec3::new(500.0, 510.0, 0.0));
+        let b = entity_bounds(&d, &Entity::new(crate::Handle(1), EntityKind::Dimension(dm)), 0);
+        assert!(b.min.x > 100.0, "origin-stranded block counted in extents: {b:?}");
+    }
+
+    #[test]
+    fn text_mid_vouches_only_when_user_placed() {
+        // user_text_pos false: text_mid derives from the defpoints, so a stale value inside the
+        // old picture must not keep it; true: the text was placed there, the picture is fresh.
+        for (user_text_pos, want_fresh) in [(false, false), (true, true)] {
+            let mut d = Drawing::default();
+            with_block(&mut d, vec![line(1000.0, 0.0, 1010.0)]);
+            let mut dm = dim(crate::DimKind::Linear { rotation: 0.0 }, Vec3::new(0.0, 2.0, 0.0), Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0));
+            dm.text_mid = Vec3::new(1000.0, 0.0, 0.0);
+            dm.user_text_pos = user_text_pos;
+            let b = entity_bounds(&d, &Entity::new(crate::Handle(1), EntityKind::Dimension(dm)), 0);
+            assert_eq!(b.max.x >= 1000.0, want_fresh, "user_text_pos {user_text_pos}: {b:?}");
+        }
     }
 
     #[test]

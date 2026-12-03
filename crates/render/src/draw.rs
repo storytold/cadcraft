@@ -391,9 +391,11 @@ fn draw_dimension(
     // A dimension inside a block whose own block leads back to that block (it is the block, or
     // they lie on a loop of references, dimensions and multileaders) is drawn from its definition
     // points, as one whose block is missing is (see `loops`, #1923).
-    if let Some(blk) = dm.block.as_ref().and_then(|n| ctx.d.block(n))
+    let cached_block = dm.block.as_ref().and_then(|n| ctx.d.block(n));
+    if let Some(blk) = cached_block
         && ctx.depth < cadcraft_doc::MAX_BLOCK_DEPTH
         && !ctx.block.is_some_and(|outer| b.leads_back(ctx.d, outer, blk))
+        && cadcraft_doc::dim_block_fresh(ctx.d, blk, dm)
     {
         // DXF group 12: a moved dimension keeps its `*D` block where it was and the offset in
         // the insertion point, so the block draws translated by it (#2634).

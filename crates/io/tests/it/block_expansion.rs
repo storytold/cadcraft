@@ -120,16 +120,17 @@ fn ring_of_blocks(n: usize) -> String {
 }
 
 /// Dimension blocks nested without a cycle. `*D3` holds the only line, from (0, 0) to (1, 1);
-/// `*D2` holds a dimension drawn by `*D3`; `*D1` holds two dimensions drawn by `*D2` and a
-/// reference to block `B`, which holds a dimension drawn by `*D2`. Model space holds a dimension
-/// drawn by `*D1` and two references to `B`.
+/// `*D2` holds a dimension drawn by `*D3`; `*D1` holds two dimensions drawn by `*D2`, with the
+/// same defpoints so the shared cached picture is fresh for both, and a reference to block `B`,
+/// which holds a dimension drawn by `*D2`. Model space holds a dimension drawn by `*D1` and two
+/// references to `B`.
 fn nested_dimensions() -> String {
     let block = |name: &str, body: &str| format!("0\nBLOCK\n2\n{name}\n70\n{}\n10\n0\n20\n0\n{body}0\nENDBLK\n", u8::from(name.starts_with('*')));
     let mut s = String::from("0\nSECTION\n2\nBLOCKS\n");
     s += &block("*D3", "0\nLINE\n10\n0\n20\n0\n11\n1\n21\n1\n");
     s += &block("*D2", &dimension("*D3", 0));
     s += &block("B", &dimension("*D2", 0));
-    s += &block("*D1", &(dimension("*D2", 0) + &dimension("*D2", 10) + "0\nINSERT\n2\nB\n10\n5\n20\n0\n"));
+    s += &block("*D1", &(dimension("*D2", 0) + &dimension("*D2", 0) + "0\nINSERT\n2\nB\n10\n5\n20\n0\n"));
     s + "0\nENDSEC\n0\nSECTION\n2\nENTITIES\n"
         + &dimension("*D1", 0)
         + "0\nINSERT\n2\nB\n10\n20\n20\n0\n0\nINSERT\n2\nB\n10\n40\n20\n0\n0\nENDSEC\n0\nEOF\n"
