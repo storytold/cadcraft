@@ -133,3 +133,32 @@ fn double_click_on_a_multileaders_text_starts_textedit() {
     assert_eq!(p.default.as_deref(), Some("example text"));
     assert!(s.editing_mtext().is_some(), "the in-place editor opens on it");
 }
+
+/// Double-clicking an array with no command running selects it and opens the live Array window
+/// (ARRAYEDIT) on it; the click is consumed (no grip edit). A non-array double-click opens nothing.
+#[test]
+fn double_click_on_an_array_starts_arrayedit_and_selects_it() {
+    let mut h = harness();
+    // The line at x=30, y=0..20 is the array's source; array it into 3 columns spaced 5 apart.
+    let line = {
+        let d = h.state().session.doc().unwrap();
+        d.model.iter().find_map(|e| if let EntityKind::Line(_) = &e.kind { Some(e.handle) } else { None }).unwrap()
+    };
+    let a = h.state_mut().run("arrayrect", json!({ "handles": [line.hex()], "rows": 1, "cols": 3, "colSpacing": 5 })).unwrap();
+    let a = a["handle"].as_str().unwrap().to_string();
+    h.run_steps(3);
+    // Double-click the array's first item (the source line at x=30).
+    double_click(&mut h, Vec2::new(30.0, 5.0));
+    let s = &h.state().session;
+    assert_eq!(s.running.as_ref().map(|r| r.id.as_str()), Some("arrayedit"), "the live Array window runs ARRAYEDIT");
+    assert_eq!(s.selection().iter().map(|x| x.hex()).collect::<Vec<_>>(), vec![a.clone()], "the array is selected");
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("array"), "the Array window is open");
+    // Double-clicking a non-array (the text at 0,0) still edits the text, not an array.
+    let mut h2 = harness();
+    double_click(&mut h2, Vec2::new(4.0, 1.2));
+    assert_eq!(h2.state().session.running.as_ref().map(|r| r.id.as_str()), Some("textedit"), "text still edits text");
+    // Empty space opens no window.
+    let mut h3 = harness();
+    double_click(&mut h3, Vec2::new(15.0, 30.0));
+    assert_eq!(h3.state().session.running.as_ref().map(|r| r.id.as_str()), None, "empty space opens nothing");
+}
