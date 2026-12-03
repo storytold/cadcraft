@@ -180,3 +180,27 @@ fn save_anyway_in_the_lossy_save_warning_asks_too() {
     app.answer_save_changed(Choice::Overwrite);
     assert_eq!(on_disk(&path), WRITTEN);
 }
+
+/// Overwrite answers for the file the question named. A save under another name while the
+/// question is up (the control channel, a script) moves the drawing to another file; QSAVE would
+/// then write there, so the answer saves nothing.
+#[test]
+fn overwrite_never_writes_to_a_file_the_question_did_not_name() {
+    let dir = Folder::new("disk-moved");
+    let (mut app, path) = opened(&dir, "plan.dxf", Services::default());
+    std::fs::write(&path, THEIRS).unwrap();
+    menus::activate(&mut app, "qsave");
+    assert!(app.save_changed.is_some());
+
+    let other = dir.path_str("elsewhere.dxf");
+    app.session.execute("saveas", &json!({ "path": other })).expect("a save under another name");
+    let elsewhere: &[u8] = b"what is now in the other file";
+    std::fs::write(&other, elsewhere).unwrap();
+    app.run("line", json!({ "points": [[0, 5], [10, 5]] })).unwrap();
+
+    app.answer_save_changed(Choice::Overwrite);
+    assert!(app.save_changed.is_none());
+    assert_eq!(on_disk(&other), elsewhere, "the drawing's new file was not named in the question");
+    assert_eq!(on_disk(&path), THEIRS, "the file it named is no longer the drawing's");
+    assert!(dirty(&app), "the drawing keeps its changes");
+}
