@@ -126,3 +126,66 @@ fn new_in_the_properties_palette_is_used_by_model() {
     let model = h.state().session.doc().unwrap().model_page.as_ref().map(|m| m.plot_style_table.clone());
     assert_eq!(model.as_deref(), Some("formodel.ctb"), "Model plots with the new table");
 }
+
+#[test]
+fn a_manager_opened_from_plot_still_brings_plot_back_after_the_palette_uses_it() {
+    set_plot_style_store(PlotStyleStore::memory());
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("pagesetup", json!({ "layout": "Model", "plotStyleTable": "monochrome.ctb" })).unwrap();
+    // The manager, opened from the Plot dialog's menu, is open.
+    app.ui.dialog = Some("stylesmanager:plot".into());
+    let mut h = harness(app);
+    // The Properties palette's Edit... opens the manager again, on Model's table.
+    h.get_by_label("Edit...").click();
+    h.run_steps(5);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("stylesmanager:plot"));
+    close_manager(&mut h);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("plot"), "the Plot dialog comes back");
+}
+
+/// Rename the manager's selected table to `to` with its Rename window.
+fn rename(h: &mut Harness<'_, CadApp>, to: &str) {
+    h.get_by_label("Rename...").click();
+    h.run_steps(3);
+    h.get_by_label("New name").focus();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.get_by_label("New name").type_text(to);
+    h.run_steps(2);
+    h.get_by_label("Rename").click();
+    h.run_steps(5);
+}
+
+#[test]
+fn renaming_the_table_plot_chose_keeps_plot_on_it() {
+    let mut app = app();
+    app.start("plot");
+    let mut h = harness(app);
+    open_menu(&mut h);
+    h.get_by_label("New...").click();
+    h.run_steps(5);
+    create(&mut h, "forplot", false);
+    rename(&mut h, "renamed.ctb");
+    assert!(h.state().session.doc().unwrap().plot_style_tables.iter().any(|t| t.name == "renamed.ctb"), "the table is renamed");
+    close_manager(&mut h);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("plot"));
+    assert!(h.query_by_value("renamed.ctb").is_some(), "Plot chooses the table by its new name");
+}
+
+#[test]
+fn renaming_the_drawings_table_plot_chose_moves_plot_even_when_the_folder_has_the_old_name() {
+    let mut app = app();
+    // The folder and the drawing both hold both.ctb; the drawing's is the one Model plots with.
+    app.run("stylesmanager", json!({ "action": "new", "name": "both.ctb", "where": "folder" })).unwrap();
+    app.run("stylesmanager", json!({ "action": "new", "name": "both.ctb", "from": "monochrome.ctb" })).unwrap();
+    app.run("pagesetup", json!({ "layout": "Model", "plotStyleTable": "both.ctb" })).unwrap();
+    app.start("plot");
+    let mut h = harness(app);
+    h.get_by_label("Edit...").click();
+    h.run_steps(5);
+    assert!(h.query_by_value("both.ctb  (drawing)").is_some(), "the manager shows the drawing's table");
+    rename(&mut h, "moved.ctb");
+    close_manager(&mut h);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("plot"));
+    assert!(h.query_by_value("moved.ctb").is_some(), "Plot keeps the drawing's table, now moved.ctb");
+}

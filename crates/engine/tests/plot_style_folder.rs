@@ -113,6 +113,17 @@ fn the_drawing_wins_over_a_folder_table_of_the_same_name() {
     assert!(style_color(&s, "both.ctb", 1).is_none(), "the drawing's version is the one used");
 }
 
+/// A table made to be used at once (`freeInDrawing`, as the plot style table menus' New... does)
+/// can't go in the folder under a name the drawing holds: the drawing's table would be used.
+#[test]
+fn a_folder_table_made_for_use_cant_take_a_name_the_drawing_holds() {
+    let mut s = session();
+    s.execute("stylesmanager", &json!({"action": "new", "name": "inuse.ctb"})).unwrap();
+    let new = json!({"action": "new", "name": "inuse.ctb", "where": "folder", "freeInDrawing": true});
+    assert!(s.execute("stylesmanager", &new).is_err());
+    assert!(cadcraft_doc::plot_style_folder_table("inuse.ctb").is_none(), "nothing is written to the folder");
+}
+
 #[test]
 fn renaming_the_file_leaves_the_drawing_alone() {
     let mut s = session();

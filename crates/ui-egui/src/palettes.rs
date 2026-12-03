@@ -1134,8 +1134,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
             let _ = app.run(c, p);
         }
         if let Some((table, new_for)) = manager {
-            // A dialog open beside the palette comes back when the manager closes.
-            let back = app.ui.dialog.clone().filter(|d| d != "stylesmanager" && !d.starts_with("stylesmanager:"));
+            let back = crate::plotstyles::return_dialog(app.ui.dialog.as_deref()).map(str::to_string);
             crate::plotstyles::open_from(app, ui.ctx(), table.as_deref(), new_for, back.as_deref());
         }
         report_bad(app, bad);

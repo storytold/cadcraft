@@ -53,6 +53,15 @@ pub(crate) fn open_from(app: &mut CadApp, ctx: &egui::Context, table: Option<&st
     });
 }
 
+/// The dialog to bring back when a manager opened beside `open` closes: a dialog open beside the
+/// palette, or the one the manager already returns to (`stylesmanager:<dialog>`).
+pub(crate) fn return_dialog(open: Option<&str>) -> Option<&str> {
+    match open? {
+        "stylesmanager" => None,
+        d => Some(d.strip_prefix("stylesmanager:").unwrap_or(d)),
+    }
+}
+
 /// The small window open over the manager, if any.
 #[derive(Clone, Default)]
 enum Pop {
@@ -131,12 +140,19 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
             }
             (Pop::Rename { from, to, folder, .. }, Err(e)) => set_temp(ctx, POP, Pop::Rename { from, to, folder, error: e }),
             (pop @ (Pop::New(_) | Pop::Rename { .. }), Ok(v)) => {
-                let (mut folder, assign) = match pop {
-                    Pop::New(f) => (f.folder, f.assign),
-                    Pop::Rename { folder, .. } => (folder, None),
-                    _ => (false, None),
+                let (mut folder, assign, renamed) = match pop {
+                    Pop::New(f) => (f.folder, f.assign, None),
+                    Pop::Rename { from, folder, .. } => (folder, None, Some(from)),
+                    _ => (false, None, None),
                 };
                 if let Some(n) = v.get("name").and_then(Value::as_str) {
+                    // A Plot dialog waiting for the manager follows its table's new name. The
+                    // drawing's table is the one a name both hold plots with: a folder rename that
+                    // leaves a table of the old name keeps Plot on it.
+                    let gone = |f: &String| !folder || app.session.doc().is_ok_and(|d| cadcraft_doc::plot_style_table(d, f).is_none());
+                    if let Some(from) = renamed.filter(gone) {
+                        crate::managers::rename_plot_style_table(ctx, &from, n);
+                    }
                     match assign {
                         // The layout takes a copy of a folder table: the manager then shows the
                         // drawing's copy, the one the layout plots with and edits must reach.
@@ -256,6 +272,11 @@ fn pop_window(app: &mut CadApp, ctx: &egui::Context) -> Action {
                             "description": f.description.trim(),
                             "where": if f.folder && has_folder { "folder" } else { "drawing" },
                         });
+                        if f.assign.is_some() {
+                            // The table is used at once: a folder table can't take a name the
+                            // drawing holds, as the drawing's table is the one used.
+                            p["freeInDrawing"] = json!(true);
+                        }
                         if !f.from.is_empty() {
                             p["from"] = json!(f.from);
                             if let Some(w) = f.from_where {
