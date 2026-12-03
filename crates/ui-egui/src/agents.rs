@@ -145,7 +145,10 @@ impl Agents {
     /// clicking and typing in the tab either.
     pub fn set_settings(&mut self, settings: AgentSettings) -> Result<(), String> {
         if cadcraft_engine::file_access::current().is_some() {
-            return Err("AI agents can't change the AI Agents settings; only you can, in Options".to_string());
+            return Err(
+                "The AI Agents settings can't be saved while an AI agent's work is running in CADCraft; save them again once it has finished"
+                    .to_string(),
+            );
         }
         let saved = match &self.settings_dir {
             Some(dir) => agent_settings::save(dir, &settings).map_err(|e| format!("couldn't save the agent settings: {e}")),

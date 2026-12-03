@@ -1077,7 +1077,13 @@ impl CadApp {
         }
         // A long AutoLISP routine runs one bounded slice per frame, including hidden web/native
         // ticks; it must not depend on a paint or `RequestPaintWhileHidden`.
-        self.session.lisp_tick();
+        // An agent's routine keeps its folders from its first slice on, also when the request that
+        // started it ran earlier in this same call (`drain_control`), after the frame's roots were
+        // taken (`guarded_logic`). A routine without agent roots runs as before.
+        match self.agent_input_roots.clone() {
+            Some(roots) => cadcraft_engine::file_access::confine(Some(&roots), || self.session.lisp_tick()),
+            None => self.session.lisp_tick(),
+        }
         // Time-based and idempotent by its own deadline; keeps autosave alive while hidden.
         self.autosave_tick(ctx);
         #[cfg(not(target_arch = "wasm32"))]
@@ -1570,6 +1576,45 @@ mod tests {
         });
         out.textures_delta.clear();
         assert!(a.agent_input_roots.is_none(), "the text went through a UI pass");
+    }
+
+    /// A routine an agent starts through the agent link, in a frame whose `logic` began with no
+    /// agent folders in force, writes nothing outside them in any later slice, the first one of the
+    /// same `logic` call included.
+    #[test]
+    fn an_agents_routine_is_confined_from_the_same_frame_on() {
+        use craft_automation::agents::{AgentLink, AgentSwitch, TOKEN_FILE};
+        let dir = std::env::temp_dir().join(format!("cadcraft-lisp-same-frame-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let outside = dir.join("outside.txt");
+        let mut a = app();
+        a.session.new_drawing(false);
+        let link = AgentLink::new(Some(dir.clone()), "CADCraft test");
+        a.agents = agents::Agents::new(link, AgentSwitch::fixed(true, true), Some(dir.clone())).with_default_folder(Some(folder));
+        let ctx = egui::Context::default();
+        a.logic(&ctx);
+        let port = a.agents.status().port.unwrap();
+        let token = std::fs::read_to_string(dir.join(TOKEN_FILE)).unwrap().trim().to_string();
+        let path = outside.to_string_lossy().replace('\\', "/");
+        let text = format!("(progn (repeat 300000 (setq x 1)) (setq f (open \"{path}\" \"w\")) (if f (close f)))");
+        let agent = std::thread::spawn(move || {
+            craft_automation::client::ControlClient::connect(([127, 0, 0, 1], port).into(), &token)
+                .unwrap()
+                .call("cmdline.input", json!({"text": text}))
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !agent.is_finished() || a.session.lisp_running() {
+            assert!(std::time::Instant::now() < deadline, "the routine never ended");
+            // `logic` alone, as `guarded_logic` with no roots taken: only the stored agent roots confine.
+            a.logic(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let _ = agent.join();
+        assert!(!outside.exists(), "the routine wrote outside the agent folders");
+        drop(a);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A LISP routine an agent starts that runs past its first slice goes on in later frames, still
