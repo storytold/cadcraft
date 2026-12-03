@@ -311,6 +311,8 @@ fn an_unedited_dimension_keeps_a_block_with_any_name() {
             style: "Standard".into(),
             halign: Default::default(),
             valign: Default::default(),
+            backwards: false,
+            upside_down: false,
         }),
     ] {
         let h = d.new_handle();

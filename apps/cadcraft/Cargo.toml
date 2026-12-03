@@ -24,17 +24,28 @@ serde_json = { workspace = true }
 serde = { workspace = true }
 log = { workspace = true }
 clap = { workspace = true }
+craft-nightly = { workspace = true }
 thiserror = { workspace = true }
 chrono = { workspace = true }
 # Reads eframe's app.ron to tell whether a window state was saved (main.rs `saved_window`).
 # Already in Cargo.lock through eframe; same version so nothing is built twice.
 ron = "0.12"
+# Waits for wgpu's answers while the graphics start (src/renderer.rs) and, on macOS, for the
+# answer of a file dialog shown as a sheet (src/sheet.rs). MIT OR Apache-2.0, already in
+# Cargo.lock through eframe.
+pollster = "1"
 
 [build-dependencies]
 winresource = "0.1"
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 winit = { version = "0.30", default-features = false, features = ["x11"] }
+# Checks that the X11 libraries are installed before choosing XWayland (see main.rs). Already in
+# the build through winit, at this version.
+x11-dl = "2.21"
+# Checks for libxkbcommon-x11 too, which winit's X11 backend needs for the keyboard and panics
+# without. Already in the build through winit, at this version and with this feature.
+xkbcommon-dl = { version = "0.4.2", features = ["x11"] }
 # View ▸ Theme ▸ System: the desktop's light/dark choice from the XDG desktop portal
 # (desktop_theme.rs). Already in Cargo.lock through accesskit; pinned to that version so nothing
 # is built twice.
@@ -46,7 +57,7 @@ rfd = { workspace = true }
 sys-locale = "0.3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-muda = { version = "0.21", default-features = false }
+muda = { version = "0.22", default-features = false }
 # Quit CADCraft as a close request of the main window, so the unsaved-changes question runs (#2157).
 craft-quit = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21", features = ["ui"] }
 # View ▸ Accessibility ▸ Animation Effects ▸ Use System Setting: the system's Reduce motion
@@ -55,9 +66,6 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 # The same winit eframe uses (the storytold fork, patched in the workspace).
 # `rwh_06`: the window handle a file dialog shown as a sheet attaches to (src/sheet.rs).
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
-# Waits for the answer of a file dialog shown as a sheet (src/sheet.rs). MIT OR Apache-2.0, already
-# in Cargo.lock through eframe.
-pollster = "1"
 # Finder double-click, Open With, Dock drops and `open -a CADCraft plan.dxf` arrive as a
 # kAEOpenDocuments Apple event, which winit 0.30 doesn't handle (#158). Keep the Objective-C
 # handler behind a safe API, without relaxing the workspace's unsafe-code lint.

@@ -1038,7 +1038,9 @@ fn plot_page(d: &cadcraft_doc::Drawing, target: &str) -> cadcraft_doc::PageSetup
         page.plot_area = "layout".into();
         return page;
     }
-    let mut page = cadcraft_doc::PageSetup { plot_area: "extents".into(), scale_to_fit: true, ..Default::default() };
+    // Model remembers only its plot style table.
+    let plot_style_table = d.model_page.as_ref().map(|m| m.plot_style_table.clone()).unwrap_or_default();
+    let mut page = cadcraft_doc::PageSetup { plot_area: "extents".into(), scale_to_fit: true, plot_style_table, ..Default::default() };
     if cadcraft_render::paper::metric_length_unit(d)
         && let Some(a4) = cadcraft_render::paper_size("A4")
     {
@@ -1087,8 +1089,9 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
                 o.insert("height".into(), json!(page.height_mm));
             }
         }
-        if style_label(page) != "None" {
-            o.insert("plotStyleTable".into(), json!(page.plot_style_table));
+        // Model always says its table, "None" too: the plot otherwise uses the one Model remembers.
+        if style_label(page) != "None" || st.target == "Model" {
+            o.insert("plotStyleTable".into(), json!(style_label(page)));
         }
         if st.target == "Model" {
             o.insert("plotArea".into(), json!(page.plot_area));
@@ -1113,6 +1116,10 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
 /// The page setup values exposed by Plot for the selected layout.
 fn apply_to_layout_params(st: &PlotState) -> Value {
     let page = &st.page;
+    // Model remembers only its plot style table.
+    if st.target == "Model" {
+        return json!({ "layout": "Model", "plotStyleTable": style_label(page) });
+    }
     let mut params = json!({
         "layout": st.target,
         "landscape": page.landscape,
@@ -1608,10 +1615,8 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                     .on_hover_text("The sheet as these settings plot it")
                     .on_disabled_hover_text(blocker.unwrap_or_default())
                     .clicked();
-                let apply = ui
-                    .add_enabled(!model, egui::Button::new("Apply to Layout"))
-                    .on_hover_text("Available for layouts; saves these settings in the layout's page setup.");
-                if apply.clicked() {
+                let apply_hint = if model { "Remember this plot style table for Model" } else { "Save these settings in the layout's page setup" };
+                if ui.button("Apply to Layout").on_hover_text(apply_hint).clicked() {
                     action = Some(("pagesetup", apply_to_layout_params(&st)));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1897,6 +1902,10 @@ mod plot_dialog_tests {
         let a3 = cadcraft_render::paper_size("A3").unwrap().name;
         assert_eq!((p["device"].as_str(), p["paper"].as_str()), (Some("None"), Some(a3)));
         apply_page_change(&mut st.page, "plotStyleTable", &json!("None"));
+        // Model says "None", or the plot would use the table Model remembers; a layout's plot
+        // without a table leaves it to the layout's page setup.
+        assert_eq!(plot_params(&st, None)["plotStyleTable"], json!("None"));
+        st.target = "Layout1".into();
         assert!(plot_params(&st, None).get("plotStyleTable").is_none());
     }
 
