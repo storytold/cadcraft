@@ -4,10 +4,7 @@
 use cadcraft_engine::Session;
 use serde_json::json;
 
-#[path = "../support/temp_dir.rs"]
-mod temp_dir;
-
-use temp_dir::TempDir;
+use crate::temp_dir::TempDir;
 
 /// `(findfile name)` as LISP prints it.
 fn findfile(name: &str) -> String {

@@ -278,9 +278,10 @@ impl GripEdit {
                 }
                 "Undo" => match self.undo.pop() {
                     Some(doc) => {
-                        // Settings changed meanwhile stay.
+                        // Settings changed meanwhile stay. The drawing put back is an earlier
+                        // one: names of INSERT records end with it.
                         let header = s.doc()?.header.clone();
-                        s.state_mut()?.doc = doc;
+                        s.state_mut()?.restore_drawing(doc);
                         s.doc_mut()?.header = header;
                         Ok(Step::Continue)
                     }
@@ -525,6 +526,9 @@ impl Session {
     /// view being edited does not show are left out (the first grip left is the base grip), and it
     /// is an error when none is left.
     pub fn start_grip_edit(&mut self, hot: &[(Handle, usize)]) -> Result<()> {
+        // The value of an expression the frames are working out answers its prompt before the
+        // command it was typed in is cancelled for the grips.
+        self.lisp_settle_answer();
         if self.running.is_some() {
             self.cancel();
         }
