@@ -81,6 +81,36 @@ impl Spline {
         speed > 0.0 && d0.near(d1, 1e-9 * speed) && self.eval(lo).near(self.eval(hi), 1e-9 * speed * (hi - lo))
     }
 
+    /// The number of distinct control points: control points that wrap round repeat their first
+    /// `degree` at the end, and a clamped closed spline repeats its first at the end. Only points
+    /// that really repeat count: with wrapping knots but a different tail, every control point is
+    /// its own, even when only the last repeats the first.
+    pub fn distinct_controls(&self) -> usize {
+        let n = self.control.len();
+        let u = n.saturating_sub(self.degree);
+        let tail_repeats = || u > 0 && self.control.iter().zip(self.control.iter().skip(u)).all(|(a, b)| a.near(*b, 1e-12));
+        if self.wraps() && tail_repeats() {
+            u
+        } else if self.closed && !self.wraps() && n > 2 && self.control.first().zip(self.control.last()).is_some_and(|(a, b)| a.near(*b, 1e-12)) {
+            n - 1
+        } else {
+            n
+        }
+    }
+
+    /// Indices holding distinct control point `j` (with its repeats).
+    pub fn control_copies(&self, j: usize) -> Vec<usize> {
+        let (n, u) = (self.control.len(), self.distinct_controls());
+        if j >= u {
+            return Vec::new();
+        }
+        let mut out = vec![j];
+        if u < n {
+            out.extend((j + u..n).step_by(u.max(1)));
+        }
+        out
+    }
+
     pub fn is_valid(&self) -> bool {
         let n = self.control.len();
         n > self.degree

@@ -108,6 +108,47 @@ pub fn entity_codec() -> Option<&'static EntityCodec> {
     CODEC.get()
 }
 
+/// One record written after an entity's own, at `index` (an INSERT's ATTRIB, then its SEQEND):
+/// its type name and the groups of its record, without its `0` group. AutoLISP's `entnext` and
+/// `entget` reach an INSERT's attributes through it, one record at a time (the attributes have no
+/// handle of their own in the drawing). Installed by the app with the DXF writer, a lower layer;
+/// optional, so a host without one simply has no such records ([`EntityCodec`] is unchanged).
+pub type EntitySubRecord = fn(&Drawing, &cadcraft_doc::Entity, usize) -> Option<(String, Vec<craft_dxf::Tag>)>;
+
+static SUB_RECORD: OnceLock<EntitySubRecord> = OnceLock::new();
+
+// This thread hid the optional provider ([`without_entity_sub_record`], tests only).
+#[cfg(test)]
+thread_local! {
+    static SUB_RECORD_HIDDEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub fn set_entity_sub_record(f: EntitySubRecord) {
+    let _ = SUB_RECORD.set(f);
+}
+pub fn entity_sub_record() -> Option<EntitySubRecord> {
+    #[cfg(test)]
+    if SUB_RECORD_HIDDEN.with(std::cell::Cell::get) {
+        return None;
+    }
+    SUB_RECORD.get().copied()
+}
+
+/// Run `f` as a host that did not install [`EntitySubRecord`]: `entnext` must walk the drawing's
+/// entities as it did before the provider existed. Tests only.
+#[cfg(test)]
+pub(crate) fn without_entity_sub_record<R>(f: impl FnOnce() -> R) -> R {
+    struct Unhide;
+    impl Drop for Unhide {
+        fn drop(&mut self) {
+            SUB_RECORD_HIDDEN.with(|h| h.set(false));
+        }
+    }
+    SUB_RECORD_HIDDEN.with(|h| h.set(true));
+    let _unhide = Unhide;
+    f()
+}
+
 /// The drawing's non-graphic records as written (tables, BLOCK records, objects): each one's
 /// type, groups after the type and role (see [`cadcraft_doc::foreign::ForeignKey`]). AutoLISP's
 /// `namedobjdict`, `tblobjname` and `handent` of non-graphic objects read them (installed by the
@@ -258,7 +299,7 @@ fn version_list() -> String {
 
 /// The `version` and `binary` parameters of a save: a version is a year (2018 or "2018"), "R2018"
 /// or an `$ACADVER` code ("AC1032").
-fn save_options(cmd: &str, p: &Value) -> Result<SaveAs> {
+pub(super) fn save_options(cmd: &str, p: &Value) -> Result<SaveAs> {
     let version = match p.get("version") {
         None | Some(Value::Null) => None,
         Some(v) => {
@@ -326,6 +367,10 @@ pub fn specs() -> Vec<CommandSpec> {
             .params("{path} | {data: base64, name} → {index, entities?, warnings: what reading left out}")
             .enabled(always)
             .noundo(),
+        CommandSpec::new("whohas", "Who Has", run_whohas)
+            .params("{path?: a drawing file (default: the current drawing's)} → {path, holder: {user, host, instance, opened} | null}")
+            .enabled(always)
+            .noundo(),
         CommandSpec::new("close", "Close", run_close).menu(&["File", "Close"]).key("Cmd+W").params("{index?}").noundo(),
         CommandSpec::new("closeall", "Close All", run_closeall).menu(&["File", "Close All"]).enabled(always).noundo(),
         CommandSpec::new("qsave", "Save", run_qsave_reporting).menu(&["File", "Save"]).key("Cmd+S").alias(&["save"]).params("{path?, overwrite?: bool}").noundo(),
@@ -337,6 +382,18 @@ pub fn specs() -> Vec<CommandSpec> {
             )
             .noundo(),
         CommandSpec::new("document.switch", "Switch Drawing", run_switch).params("{index}").enabled(always).noundo(),
+        CommandSpec::new("document.next", "Next Drawing", |s, _| run_cycle(s, true))
+            .menu(&["Window", "Next Drawing"])
+            .key(if cfg!(target_os = "macos") { "Ctrl+Tab" } else { "Cmd+Tab" })
+            .params("{} → {index}: the open drawing after this one, the first after the last")
+            .enabled(always)
+            .noundo(),
+        CommandSpec::new("document.prev", "Previous Drawing", |s, _| run_cycle(s, false))
+            .menu(&["Window", "Previous Drawing"])
+            .key(if cfg!(target_os = "macos") { "Ctrl+Shift+Tab" } else { "Cmd+Shift+Tab" })
+            .params("{} → {index}: the open drawing before this one, the last before the first")
+            .enabled(always)
+            .noundo(),
         CommandSpec::new("document.bytes", "Drawing as bytes", run_bytes)
             .params("{format?: dxf, version?: 2000…2018, binary?: bool, portableFonts?: bool} → {data: base64, warnings?: what an image draws short of the drawing}")
             .noundo(),
@@ -562,6 +619,36 @@ fn run_open(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(opened(s, i, false))
 }
 
+/// WHOHAS: who has a drawing open, from its lock file ([`crate::drawlock`]): the current
+/// drawing's, or the file `path`.
+fn run_whohas(s: &mut Session, p: &Value) -> Result<Value> {
+    // Left out (or null): the current drawing's file; anything but text is an error, not the
+    // current drawing asked about by mistake.
+    let path = match p.get("path") {
+        None | Some(Value::Null) => s.state()?.path.clone().ok_or_else(|| bad("whohas", "the drawing has no file yet; pass `path`"))?,
+        Some(Value::String(path)) => path.clone(),
+        Some(_) => return Err(bad("whohas", "`path` must be a file path")),
+    };
+    // The web has no lock files to look at: an error, not "nobody has it open".
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = path;
+        Err(bad("whohas", "drawing locks are not available on the web"))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // Under the automation roots, the lock beside a file outside them is not looked at.
+        crate::file_access::check_read(&path).map_err(|e| bad("whohas", e))?;
+        let holder = crate::drawlock::holder(std::path::Path::new(&path));
+        let msg = match &holder {
+            Some(h) => format!("{} is open by {}.", file_name(&path), h.describe()),
+            None => format!("Nobody has {} open (no current lock).", file_name(&path)),
+        };
+        s.echo(msg);
+        Ok(json!({ "path": path, "holder": holder }))
+    }
+}
+
 /// `close [index]`: cancel the running command, remove the drawing (default: active), keep the active index valid, and bump the document epoch; an unknown index is an error.
 fn run_close(s: &mut Session, p: &Value) -> Result<Value> {
     let i = p.get("index").and_then(Value::as_u64).map(|i| i as usize).unwrap_or(s.active);
@@ -658,6 +745,14 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
         return Err(bad(cmd, "A block reference is being edited in place: finish with REFCLOSE (Save or Discard) before saving."));
     }
     check_disk(s, cmd, path, overwrite)?;
+    // A saved drawing carries the folder's plot style tables its layouts use.
+    if is_drawing_file(path) {
+        let st = s.state_mut()?;
+        let mut d = st.drawing().clone();
+        if super::layout::keep_used_folder_copies(std::sync::Arc::make_mut(&mut d)) {
+            *st.drawing_arc_mut() = d;
+        }
+    }
     let (bytes, notes) = write_bytes(s, cmd, path, opts)?;
     let n = commit_save(s, path, &bytes, store)?;
     if is_drawing_file(path) {
@@ -883,12 +978,13 @@ fn adopt_source_group(out: &std::fs::File, src: &std::fs::Metadata) -> std::io::
 /// ([`crate::atomic_write::write_atomic_with`]). Nothing
 /// to keep when there is no file yet. A file that doesn't look like a drawing
 /// ([`looks_like_drawing`]) is not backed up, and the `.bak` already there is left alone.
+/// Returns whether the backup was written. Also used for an xref REFEDIT writes back.
 #[cfg(not(target_arch = "wasm32"))]
-fn backup(path: &std::path::Path) -> std::io::Result<()> {
+pub(crate) fn backup(path: &std::path::Path) -> std::io::Result<bool> {
     let mut src = match std::fs::File::open(path) {
         Ok(f) if f.metadata()?.is_file() => f,
-        Ok(_) => return Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e),
     };
     let (head, tail, len) = ends(&mut src)?;
@@ -897,7 +993,7 @@ fn backup(path: &std::path::Path) -> std::io::Result<()> {
     // the roots (or to another computer) isn't looked at.
     if !backup_replaced(&head, &tail, len, std::fs::symlink_metadata(&bak).is_ok()) {
         log::warn!("save: {} doesn't look like a whole drawing; its backup is left as it was", path.display());
-        return Ok(());
+        return Ok(false);
     }
     // The backup is no more readable than the drawing, nor than the .bak it replaces (a private
     // 0600 drawing or .bak stays private). The mode is set as the new file is created, so a
@@ -923,7 +1019,8 @@ fn backup(path: &std::path::Path) -> std::io::Result<()> {
         }
         std::io::Write::write_all(out, &head)?;
         std::io::copy(&mut src, out).map(|_| ())
-    })
+    })?;
+    Ok(true)
 }
 
 /// Store the bytes, then mark the drawing saved under `path`. If storing fails the drawing keeps
@@ -1014,6 +1111,17 @@ fn run_switch(s: &mut Session, p: &Value) -> Result<Value> {
     // an image whose queueing identity the client cannot distinguish from a real switch.
     s.bump_doc_epoch();
     ok()
+}
+
+/// `document.next` and `document.prev`: switch to the neighbouring open drawing, wrapping round at either end. With one drawing open nothing changes.
+fn run_cycle(s: &mut Session, forward: bool) -> Result<Value> {
+    let count = s.docs.len();
+    if count < 2 {
+        return Ok(json!({ "index": s.active }));
+    }
+    let i = if forward { (s.active + 1) % count } else { (s.active + count - 1) % count };
+    run_switch(s, &json!({ "index": i }))?;
+    Ok(json!({ "index": i }))
 }
 
 fn run_bytes(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1155,10 +1263,10 @@ pub(crate) fn lost_writing(d: &Drawing, path: &str, version: Version) -> std::co
 }
 
 /// Report what the file `path`, just written from the active document (what EXPORT writes: the
-/// block while the Block Editor is open) at its own version, left out.
-pub(super) fn report_loss(s: &mut Session, r: &mut Value, path: &str) {
+/// block while the Block Editor is open) at version `asked` (else its own), left out.
+pub(super) fn report_loss(s: &mut Session, r: &mut Value, path: &str, asked: Option<Version>) {
     let Ok(d) = s.doc() else { return };
-    let version = own_version(d, path);
+    let version = asked.unwrap_or_else(|| own_version(d, path));
     let lost = lost_writing(d, path, version);
     let notes = if drops_unknown(path) { dwg_notes(d) } else { Vec::new() };
     report_lost(s, r, path, version, &lost);
@@ -1485,6 +1593,33 @@ mod tests {
         s.execute("document.switch", &json!({"index": 1})).unwrap();
         s.execute("close", &json!({"index": 2})).unwrap();
         assert_eq!(active_title(&s), "Drawing2");
+    }
+
+    #[test]
+    fn next_and_previous_drawing_wrap_round_and_end_the_running_command() {
+        let mut s = Session::new();
+        s.execute("new", &json!({})).unwrap();
+        s.execute("new", &json!({})).unwrap();
+        assert_eq!((s.docs.len(), s.active), (3, 2));
+        assert_eq!(s.execute("document.next", &json!({})).unwrap()["index"], 0, "after the last comes the first");
+        assert_eq!(s.active, 0);
+        assert_eq!(s.execute("document.prev", &json!({})).unwrap()["index"], 2, "before the first comes the last");
+        s.execute("document.prev", &json!({})).unwrap();
+        assert_eq!(s.active, 1);
+        s.cmdline("line").unwrap();
+        assert!(s.running.is_some());
+        s.execute("document.next", &json!({})).unwrap();
+        assert!(s.running.is_none(), "a command left running belongs to the drawing it started in");
+        assert_eq!(s.active, 2);
+    }
+
+    #[test]
+    fn next_drawing_with_one_drawing_open_changes_nothing() {
+        let mut s = Session::new();
+        assert_eq!(s.docs.len(), 1);
+        assert_eq!(s.execute("document.next", &json!({})).unwrap()["index"], 0);
+        assert_eq!(s.execute("document.prev", &json!({})).unwrap()["index"], 0);
+        assert_eq!(s.docs.len(), 1);
     }
 }
 
