@@ -55,6 +55,7 @@ mod layout_plot_flags;
 #[cfg(not(target_arch = "wasm32"))]
 mod layout_plot_settings;
 mod layout_plot_window;
+mod leader_dstyle_overrides;
 mod leader_vertex_elevation;
 #[cfg(not(target_arch = "wasm32"))]
 mod low_handseed;

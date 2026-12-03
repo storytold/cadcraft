@@ -93,6 +93,8 @@ pub const NO_FILES: &[&str] = &[
     "close",
     "closeall",
     "document.switch",
+    "document.next",
+    "document.prev",
     "document.bytes",
     "u",
     "undo",

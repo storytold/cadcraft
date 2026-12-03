@@ -68,8 +68,18 @@ fn modelled_xdict_key(key: &str, of_insert: bool) -> bool {
 
 /// Applications whose xdata CADCraft reads and writes itself
 /// ([`cadcraft_doc::RESERVED_XDATA_APPS`]). `ACAD` holds dimension overrides (DSTYLE) on
-/// dimensions and dimension styles; elsewhere it is kept.
+/// dimensions and dimension styles; elsewhere it is kept. On a leader only its DSTYLE list is
+/// CADCraft's own (the leader's overrides, see [`leader_acad_rest`]); the rest of the run is kept.
 const OWN_APPS: &[&str] = cadcraft_doc::RESERVED_XDATA_APPS;
+
+/// A LEADER's `ACAD` run (`chunk`, from its `1001` group on) without its DSTYLE lists, which
+/// are read into the leader's overrides and written from them. Empty when nothing else is in
+/// the run: then there is nothing to keep.
+fn leader_acad_rest(chunk: &[Tag]) -> Vec<Tag> {
+    let mut rest = chunk.to_vec();
+    crate::dxf_ext::remove_xdata_lists(&mut rest, crate::dxf_ext::DSTYLE_LIST);
+    if rest.len() < chunk.len() && rest.len() <= 1 { Vec::new() } else { rest }
+}
 
 /// Most objects kept from one file.
 const MAX_OBJECTS: usize = 1_000_000;
@@ -277,7 +287,10 @@ fn foreign_xdata(kind: &str, tags: &[Tag]) -> Vec<RawTag> {
         i += 1 + len;
         let app = first.str_ref().map(up).unwrap_or_default();
         let own = OWN_APPS.contains(&app.as_str()) || (app == "ACAD" && matches!(kind, "DIMENSION" | "DIMSTYLE"));
-        if app.is_empty() || own || out.len() + chunk.len() > MAX_XDATA_GROUPS {
+        // A leader's DSTYLE list is modelled (its overrides); the rest of its `ACAD` run is kept.
+        let split = (app == "ACAD" && kind == "LEADER").then(|| leader_acad_rest(chunk));
+        let chunk = split.as_deref().unwrap_or(chunk);
+        if app.is_empty() || own || chunk.is_empty() || out.len() + chunk.len() > MAX_XDATA_GROUPS {
             continue;
         }
         let mut depth = 0i32;
@@ -2307,8 +2320,14 @@ fn record(map: &Map, r: &Rec, b: &[Tag], x: Option<&ForeignExtra>, unknown: Opti
         rest.iter().position(|t| t.code == 102 && t.str().trim() == "}").map(|e| s + 1 + e)
     });
     let xdict_at = if h.has_reactors { reactors_end.or(handle_at) } else { handle_at };
+    // A leader's kept `ACAD` groups go at the end of the `ACAD` run written for its overrides.
+    let joined = x.filter(|_| r.kind == "LEADER" && own_apps.contains("ACAD")).map(|x| kept_acad_rest(map, x)).filter(|g| !g.is_empty());
+    let join_at = joined.as_ref().map(|_| acad_run_end(b));
     let mut seen_owner = false;
     for (i, t) in b.iter().enumerate() {
+        if Some(i) == join_at {
+            out.extend(joined.iter().flatten().cloned());
+        }
         if i == props_at
             && let Some(x) = x
         {
@@ -2357,6 +2376,9 @@ fn record(map: &Map, r: &Rec, b: &[Tag], x: Option<&ForeignExtra>, unknown: Opti
         {
             map.handle_group(out, "ACAD_XDICTIONARY", 360, &[xd.hex()]);
         }
+    }
+    if join_at == Some(b.len()) {
+        out.extend(joined.into_iter().flatten());
     }
     if let Some(x) = x {
         if props_at == b.len() {
@@ -2425,6 +2447,32 @@ fn join_entries(map: &Map, b: &[Tag], kept: &ForeignObject, out: &mut Vec<Tag>) 
             out.push(map.group(r));
         }
     }
+}
+
+/// The index after the last group of written record `b`'s `ACAD` xdata run (the end of the
+/// record when it has none).
+fn acad_run_end(b: &[Tag]) -> usize {
+    let Some(start) = b.iter().position(|t| t.code == 1001 && up(&t.str()) == "ACAD") else { return b.len() };
+    b.iter().skip(start + 1).position(|t| t.code == 1001).map_or(b.len(), |n| start + 1 + n)
+}
+
+/// The groups kept for a leader under `ACAD` (without the `1001` groups), handles remapped, for
+/// the `ACAD` run the writer made from the leader's overrides: an application's data is one run
+/// on a record, so [`xdata`] leaves these out there. A DSTYLE list among them is left out: the
+/// run already holds the one the overrides give. (The reader keeps none, and `entmod`, `entmake`
+/// and `properties.set` refuse one; this guards kept data that reached the leader another way.)
+fn kept_acad_rest(map: &Map, x: &ForeignExtra) -> Vec<Tag> {
+    let mut out = Vec::new();
+    let mut inside = false;
+    for r in &x.xdata {
+        if r.code == 1001 {
+            inside = up(&r.value) == "ACAD";
+        } else if inside {
+            out.push(map.group(r));
+        }
+    }
+    crate::dxf_ext::remove_xdata_lists(&mut out, crate::dxf_ext::DSTYLE_LIST);
+    out
 }
 
 /// Kept xdata of applications the record doesn't already carry, handles remapped.

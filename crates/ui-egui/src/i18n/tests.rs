@@ -335,6 +335,7 @@ fn assert_additional_locale_aliases() {
         ("bs", &["bs", "bs-BA", "bs_BA.UTF-8", "BS-ba", " bs-BA ", "bs-Latn-BA"]),
         ("vi", &["vi", "vi-VN", "vi_VN.UTF-8", "VI-vn", " vi-VN "]),
         ("el", &["el", "el-GR", "el_GR.UTF-8", "EL-cy"]),
+        ("he", &["he", "he-IL", "he_IL.UTF-8", "HE-il", " he-IL ", "iw", "iw-IL"]),
         ("ka", &["ka", "ka-GE", "ka_GE.UTF-8", "KA-ge", " ka-GE "]),
         ("ta", &["ta", "ta-IN", "ta_IN.UTF-8", "TA-in", " ta-LK ", "ta-SG", "ta_MY.UTF-8"]),
         ("nl", &["nl", "nl-NL", "nl_NL.UTF-8", "NL-nl", " nl-BE ", "nl_BE.UTF-8"]),
@@ -624,7 +625,7 @@ fn dialogs_render_in_every_language_and_keep_their_source_ids() {
 #[test]
 fn interface_fonts_cover_every_letter_in_each_catalog() {
     for language in translated() {
-        let extra_font = ["ko", "zh", "ar", "vi", "ka", "ta"].contains(&language.code);
+        let extra_font = ["ko", "zh", "ar", "he", "vi", "ka", "ta"].contains(&language.code);
         if extra_font && !crate::theme::can_show(language.code) {
             continue;
         }
@@ -835,6 +836,71 @@ fn polish_plural_forms() {
     {
         assert_eq!(plural_pl(n), expected, "n={n}");
     }
+}
+
+#[test]
+fn hebrew_counts_locale_and_lookup() {
+    assert_eq!(Preference::parse("he"), Some(Preference::Hebrew));
+    assert_eq!(locale_language("he-IL"), Some("he"));
+    assert_eq!(locale_language("iw-IL"), Some("he"));
+    assert_eq!(Preference::Hebrew.native_name(), "עברית");
+    assert_eq!(Preference::hebrew_picker_name(true), "עברית");
+    assert_eq!(Preference::hebrew_picker_name(false), "Hebrew");
+    let he = LANGUAGES.iter().find(|l| l.code == "he").unwrap();
+    assert_eq!(he.plural_forms, 3);
+    for (n, expected) in [(0, 2), (1, 0), (2, 1), (3, 2), (10, 2), (20, 2), (u64::MAX, 2)] {
+        assert_eq!(plural_he(n), expected, "n={n}");
+    }
+    with_language("he", || {
+        assert_eq!(menu("Dimension"), "מידות");
+        assert_eq!(t("Dimension"), "מידה");
+        assert_eq!(count(1, "{n} contributor", "{n} contributors"), "1 תורם");
+        assert_eq!(count(2, "{n} contributor", "{n} contributors"), "2 תורמים");
+        assert_eq!(count(5, "{n} contributor", "{n} contributors"), "5 תורמים");
+    });
+    assert_eq!(tr("he", "Properties"), "מאפיינים");
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let r = app.run("ui.language", json!({"lang": "he"})).unwrap();
+    let shown = crate::theme::can_show("he");
+    assert_eq!(r["interfaceLanguage"], "he");
+    assert_eq!(r["shown"], if shown { "he" } else { "en" });
+    assert_eq!(app.ui.interface_language, Preference::Hebrew);
+    assert_eq!(with_language("he", || Preference::Hebrew.name()), Preference::hebrew_picker_name(shown));
+    if !shown {
+        assert!(app.status.as_ref().is_some_and(|(s, _)| s.contains("No Hebrew font")));
+    }
+}
+
+#[test]
+fn hebrew_renders_mixed_hebrew_numerals_and_latin_in_bidi_order() {
+    if !crate::theme::can_show("he") {
+        return;
+    }
+    let mixed = tr("he", "3D mouse busy, possibly 3DxWare or missing device permissions");
+    assert!(mixed.contains("עכבר") && mixed.contains("3DxWare") && mixed.contains("חסרות"), "{mixed}");
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    crate::theme::install_fonts(&ctx, "he");
+    let mut output = ctx.run_ui(Default::default(), |_| {});
+    output.textures_delta.clear();
+    let galley = ctx.fonts_mut(|f| f.layout_no_wrap(mixed.to_string(), egui::FontId::proportional(14.0), egui::Color32::WHITE));
+    assert!(!galley.rows.is_empty());
+    let mut xs_by_char: Vec<(char, f32)> = Vec::new();
+    for row in &galley.rows {
+        for glyph in &row.glyphs {
+            xs_by_char.push((glyph.chr, glyph.pos.x));
+        }
+    }
+    assert!(!xs_by_char.is_empty());
+    // In RTL reading order, the opening Hebrew word (`ע`) sits to the right of the embedded
+    // `3DxWare` run, which in turn sits to the right of the trailing Hebrew word (`ת` at end).
+    let first_hebrew_x = xs_by_char.iter().filter(|(c, _)| *c == 'ע').map(|(_, x)| *x).fold(f32::NEG_INFINITY, f32::max);
+    let latin_digit_x = xs_by_char.iter().find(|(c, _)| *c == '3').map(|(_, x)| *x).unwrap();
+    let last_hebrew_x = xs_by_char.iter().filter(|(c, _)| *c == 'ת').map(|(_, x)| *x).fold(f32::INFINITY, f32::min);
+    assert!(
+        first_hebrew_x > latin_digit_x && latin_digit_x > last_hebrew_x,
+        "expected RTL visual order (ע > 3DxWare > ת): first_he={first_hebrew_x}, latin={latin_digit_x}, last_he={last_hebrew_x}, glyphs={xs_by_char:?}"
+    );
 }
 
 /// Arabic gives Stretch, Trim and Point words of their own: Stretch read «تمديد» like Extend,
