@@ -7,12 +7,12 @@ use cadcraft_doc::{Block, Common, Drawing, EntityKind, Insert, Space, XrefStatus
 use cadcraft_geom::{Bounds2, Vec3};
 use cadcraft_render::{Options, build};
 
-/// A drawing with an xref block "SITE" in `status`, referenced at (100, 50) at scale 2; the box of
-/// what the reference draws.
-fn drawn(status: XrefStatus) -> Bounds2 {
+/// A drawing with an xref block "SITE" of `path` in `status`, referenced at (100, 50) at scale 2;
+/// the box of what the reference draws.
+fn drawn_path(status: XrefStatus, path: &str) -> Bounds2 {
     let mut d = Drawing::new_imperial();
     let mut blk = Block::new("SITE");
-    blk.xref_path = Some("..\\xref\\site.dwg".into());
+    blk.xref_path = Some(path.into());
     blk.xref_status = status;
     d.blocks.insert("SITE".into(), Arc::new(blk));
     let ins = Insert {
@@ -38,6 +38,10 @@ fn drawn(status: XrefStatus) -> Bounds2 {
     b
 }
 
+fn drawn(status: XrefStatus) -> Bounds2 {
+    drawn_path(status, "..\\xref\\site.dwg")
+}
+
 #[test]
 fn a_missing_xref_draws_its_path_at_its_insertion_point() {
     for status in [XrefStatus::NotFound, XrefStatus::Unresolved] {
@@ -47,6 +51,9 @@ fn a_missing_xref_draws_its_path_at_its_insertion_point() {
         assert!((b.min.x - 100.0).abs() < 0.5 && (b.min.y - 50.0).abs() < 0.5, "{status:?}: {b:?}");
         assert!(b.width() > 4.0 * b.height(), "{status:?}: {b:?}");
     }
+    // A path is shown as stored, not read as text codes: one made only of codes still shows.
+    let codes = drawn_path(XrefStatus::NotFound, "%%u%%o\\U+0041");
+    assert!(!codes.is_empty() && codes.width() > 4.0 * codes.height(), "{codes:?}");
     // An xref the user unloaded, or one not looked for yet, still draws nothing.
     for status in [XrefStatus::Unloaded, XrefStatus::NotLoaded] {
         assert!(drawn(status).is_empty(), "{status:?}");

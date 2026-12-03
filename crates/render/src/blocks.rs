@@ -75,13 +75,13 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
     }
     if let Some(blk) = ctx.d.block(&ins.block) {
         // An external reference whose file was not found or could not be loaded, and so has no
-        // contents, draws its stored path at the insertion point instead of nothing.
+        // contents, draws its stored path at the insertion point instead of nothing (its
+        // attributes, if it has any, follow as for any reference).
         if let Some(path) = blk.xref_path.as_deref()
             && matches!(blk.xref_status, cadcraft_doc::XrefStatus::NotFound | cadcraft_doc::XrefStatus::Unresolved)
             && blk.entities.is_empty()
         {
             missing_xref(b, ctx, e, ins, path);
-            return;
         }
         // ATTMODE (ATTDISP) for the block's constant attributes, as for its other attributes.
         let attmode = ctx.d.header.i64("ATTMODE", 1);
@@ -150,7 +150,9 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
 }
 
 /// The stand-in for a missing external reference: its stored path as a line of text at the
-/// insertion point, along the reference's rotation, TEXTSIZE high at the reference's scale.
+/// insertion point, along the reference's rotation, TEXTSIZE high at the reference's scale. The
+/// path is shown as stored: `%` and `\` are written as text codes, so a `%%d` or `\U+` in it is
+/// not read as one.
 fn missing_xref(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert, path: &str) {
     let size = ctx.d.header.f64("TEXTSIZE", 2.5);
     let size = if size.is_finite() && size > 0.0 { size } else { 2.5 };
@@ -160,7 +162,15 @@ fn missing_xref(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Inse
         insert: ins.insert,
         align_pt: None,
         height: size * scale,
-        value: path.chars().take(260).collect(),
+        value: path
+            .chars()
+            .take(260)
+            .map(|c| match c {
+                '%' => "%%%".to_string(),
+                '\\' => "%%092".to_string(),
+                c => c.to_string(),
+            })
+            .collect(),
         rotation: ins.rotation,
         width_factor: 1.0,
         oblique: 0.0,
