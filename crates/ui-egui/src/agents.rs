@@ -220,10 +220,21 @@ impl Agents {
                 return Vec::new();
             }
         }
+        let update = link.sync(allowed.then_some(&self.settings), &WindowHost::of(ctx));
+        if update.changed {
+            let folders = self.settings.folders_with(self.default_folder.as_deref());
+            let (roots, problem) = agent_settings::roots(folders.read.as_deref(), folders.write.as_deref());
+            self.roots = roots;
+            if let Some(problem) = problem {
+                log::warn!("agent folders: {problem}");
+                link.note(LinkProblem::App(format!("Agents can't use a folder: {problem}")));
+            }
+        }
+        // After the sync, so the frame that starts the server schedules its first check too.
         // While serving: two windows that started at the same moment may both serve, and the
         // connection names only one. If that one has closed (no file, or one nothing answers on),
         // this window publishes its own again, so agents still find an open window.
-        if let (true, Some(port), Some(dir)) = (allowed, link.status().port, self.settings_dir.as_deref()) {
+        if let (true, Some(port), Some(dir)) = (allowed, self.link.as_ref().and_then(|l| l.status().port), self.settings_dir.as_deref()) {
             if self.looked.is_none_or(|at| at.elapsed() >= self.look_every) {
                 self.looked = Some(Instant::now());
                 let ours = craft_control::agents::read_connection(dir).ok().flatten().is_some_and(|c| c.pid == std::process::id() && c.port == port);
@@ -237,16 +248,6 @@ impl Agents {
             // The next look runs even while nothing else draws a frame.
             let since = self.looked.map_or(Duration::ZERO, |at| at.elapsed());
             ctx.request_repaint_after(self.look_every.saturating_sub(since));
-        }
-        let update = link.sync(allowed.then_some(&self.settings), &WindowHost::of(ctx));
-        if update.changed {
-            let folders = self.settings.folders_with(self.default_folder.as_deref());
-            let (roots, problem) = agent_settings::roots(folders.read.as_deref(), folders.write.as_deref());
-            self.roots = roots;
-            if let Some(problem) = problem {
-                log::warn!("agent folders: {problem}");
-                link.note(LinkProblem::App(format!("Agents can't use a folder: {problem}")));
-            }
         }
         if update.stopped {
             self.requests = None;
@@ -378,19 +379,29 @@ mod tests {
         let mut agents = Agents::new(AgentLink::new(Some(dir.clone()), "CADCraft test"), AgentSwitch::fixed(true, true), Some(dir.clone()))
             .with_default_folder(Some(dir.join("agents")))
             .look_every(every);
-        agents.sync(&ctx);
-        assert!(agents.status().port.is_some());
-        // Idle frames later (a fresh context asks for a few of its own): nothing but the link asks
-        // for the next one.
-        let mut delay = Duration::ZERO;
-        for _ in 0..4 {
-            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                agents.sync(ui.ctx());
-            });
+        // Idle frames first: a fresh context asks for a few of its own.
+        let delay = |out: &mut egui::FullOutput| {
             out.textures_delta.clear();
-            delay = out.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
+            out.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay)
+        };
+        let mut idle = Duration::ZERO;
+        for _ in 0..4 {
+            idle = delay(&mut ctx.run_ui(egui::RawInput::default(), |_| {}));
         }
-        assert!(delay <= every, "the next look is scheduled: {delay:?}");
+        assert_eq!(idle, Duration::MAX, "the warmed-up idle context asks for no frame");
+        // The frame that starts the server schedules the first look, with no other frames run.
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            agents.sync(ui.ctx());
+        });
+        assert!(agents.status().port.is_some());
+        let first = delay(&mut out);
+        assert!(first <= every, "the startup frame schedules the first look: {first:?}");
+        // And each later idle frame the next one.
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            agents.sync(ui.ctx());
+        });
+        let next = delay(&mut out);
+        assert!(next <= every, "the next look is scheduled: {next:?}");
         drop(agents);
         let _ = std::fs::remove_dir_all(dir);
     }
