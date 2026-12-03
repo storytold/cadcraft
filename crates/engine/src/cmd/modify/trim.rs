@@ -117,7 +117,10 @@ fn prim_to_segments(p: &Prim) -> Vec<Segment> {
     match p {
         Prim::Seg(s) => vec![*s],
         Prim::Circle(c) => vec![Segment::Arc { arc: Arc { center: c.center, radius: c.radius, start: 0.0, end: TAU - 1e-12 }, ccw: true }],
-        Prim::Infinite { base, dir, .. } => vec![Segment::Line(Line::new(*base - *dir * 1e8, *base + *dir * 1e8))],
+        Prim::Infinite { base, dir, ray } => {
+            let start = if *ray { *base } else { *base - *dir * 1e8 };
+            vec![Segment::Line(Line::new(start, *base + *dir * 1e8))]
+        }
         Prim::Ellipse(e) => {
             let mut pts = Vec::new();
             e.tessellate(e.major.len() * 1e-4, &mut pts);

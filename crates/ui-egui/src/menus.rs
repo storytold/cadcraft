@@ -74,6 +74,8 @@ pub const OPEN_RECENT: &str = "Open Recent";
 pub const CLEAR_RECENT: &str = "Clear Recent Files";
 const RECENT_ITEM: &str = "ui.recent.";
 pub const RECENT_CLEAR: &str = "ui.recent.clear";
+/// Open a resource from the registered provider through the ordinary application command route.
+pub const PROVIDER_RECENT_OPEN: &str = "ui.provider.open";
 
 /// UI-only commands: (id, label, menu path, shortcut).
 pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
@@ -83,6 +85,7 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("ui.dock", "Arrange Panel", &[], None),
     ("ui.dock.reset", "Reset Panel Layout", &["Window", "Reset Panel Layout"], None),
     ("ui.open", "Open...", &[], Some("Cmd+O")),
+    (PROVIDER_RECENT_OPEN, "Open Provider File", &[], None),
     ("ui.newtemplate", "New from Template...", &["File", "New from Template..."], None),
     ("ui.saveas", "Save As...", &[], None),
     ("ui.sample", "Open Sample Drawing", &["Help", "Open Sample Drawing"], None),
@@ -209,6 +212,19 @@ fn run_recent_file_command(app: &mut CadApp, id: &str) -> Option<Result<Value, S
         return Some(Ok(Value::Null));
     }
     None
+}
+
+fn run_provider_file_command(app: &mut CadApp, id: &str, params: &Value, no_path: bool) -> Option<Result<Value, String>> {
+    let result = match id {
+        PROVIDER_RECENT_OPEN => crate::file_provider_app::open_recent(app, params),
+        "ui.saveas" | "saveas" if no_path && app.file_providers.enabled() => match suggested_save_format(params, crate::SaveFormat::Dxf) {
+            Ok(crate::SaveFormat::Dxf) => crate::file_provider_app::save(app, true),
+            Ok(crate::SaveFormat::Dwg) => return None,
+            Err(error) => Err(error),
+        },
+        _ => return None,
+    };
+    Some(result)
 }
 
 fn run_preference_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
@@ -357,6 +373,7 @@ fn run_language_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
                 "No installed interface font has the Vietnamese letters, so the interface stays in English. Install one that does (Segoe UI, Arial, DejaVu Sans or Noto Sans) to use Vietnamese."
             }
             "ar" => "No Arabic font is installed, so the interface stays in English. Install one (Noto Sans Arabic, for example) to use Arabic.",
+            "he" => "No Hebrew font is installed, so the interface stays in English. Install one (Noto Sans Hebrew, for example) to use Hebrew.",
             "ka" => "This build has no Georgian font, so the interface stays in English. Build with craft-fonts (its Geor face) to use Georgian.",
             "ta" => "No Tamil font is installed, so the interface stays in English. Install one (Noto Sans Tamil or Lohit Tamil, for example) to use Tamil.",
             _ => "No Chinese font is installed, so the interface stays in English. Install one (Noto Sans CJK, for example) to use Chinese.",
@@ -387,10 +404,29 @@ fn should_pick_file_path(id: &str, params: &Value) -> bool {
 /// content asks first. `None` lets the engine save. JSON calls carry params and never get here;
 /// they report the loss in their result instead.
 fn user_qsave(app: &mut CadApp) -> Option<Result<Value, String>> {
+    if app.file_providers.enabled() {
+        return Some(crate::file_provider_app::save(app, false));
+    }
     if app.session.state().is_ok_and(|s| s.path.is_none()) {
         return run_ui_command(app, "ui.saveas", &Value::Null);
     }
     app.hold_lossy_save().then_some(Ok(Value::Null))
+}
+
+fn run_settings_and_close_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    if let Some(result) = run_preference_command(app, id, params) {
+        return Some(result);
+    }
+    if let Some(result) = run_ui_toggle_command(app, id, params) {
+        return Some(result);
+    }
+    if let Some(result) = run_language_command(app, id, params) {
+        return Some(result);
+    }
+    if let Some(result) = run_close_command(app, id, params) {
+        return Some(result);
+    }
+    None
 }
 
 fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
@@ -404,16 +440,10 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
     if let Some(result) = run_recent_file_command(app, id) {
         return Some(result);
     }
-    if let Some(result) = run_preference_command(app, id, params) {
+    if let Some(result) = run_settings_and_close_command(app, id, params) {
         return Some(result);
     }
-    if let Some(result) = run_ui_toggle_command(app, id, params) {
-        return Some(result);
-    }
-    if let Some(result) = run_language_command(app, id, params) {
-        return Some(result);
-    }
-    if let Some(result) = run_close_command(app, id, params) {
+    if let Some(result) = run_provider_file_command(app, id, params, no_path) {
         return Some(result);
     }
     // FIND typed, or chosen from Edit ▸ Find..., opens the window; a JSON call carries `find`
@@ -807,8 +837,16 @@ pub fn menu_bar(app: &mut CadApp, ui: &mut egui::Ui) {
                 // Titles first, so a hovered title can take over before any menu is drawn.
                 let titles: Vec<egui::Response> = tree.iter().map(|(name, _)| ui.add(egui::Button::new(crate::i18n::menu(name)))).collect();
                 switch_on_hover(ui.ctx(), &titles);
-                for ((_, entries), title) in tree.iter().zip(&titles) {
+                for ((menu, entries), title) in tree.iter().zip(&titles) {
                     egui::Popup::menu(title).show(|ui| {
+                        if menu == "File" && app.file_providers.enabled() {
+                            let resource = ui.menu_button("Open Recent — file provider", |ui| app.file_providers.recent_ui(ui)).inner.flatten();
+                            if let Some(resource) = resource
+                                && app.run(PROVIDER_RECENT_OPEN, json!({"resource":resource})).is_ok()
+                            {
+                                ui.close();
+                            }
+                        }
                         for e in entries {
                             entry_ui(ui, e, &mut clicked);
                         }
@@ -845,6 +883,16 @@ pub fn activate(app: &mut CadApp, id: &str) {
     if id == "xref" && app.ui.docking.layout().contains(&crate::docking::Panel::ExternalRefs) {
         if let Err(e) = crate::xrefs::close_palette(app) {
             app.set_status(e);
+        }
+        return;
+    }
+    // From the Start tab, Ctrl+Tab returns to the drawing that was current; from a drawing it moves to the neighbour.
+    // With fewer than two drawings there is nothing to move to, and a command waiting for input is left alone.
+    if matches!(id, "document.next" | "document.prev") {
+        if app.ui.start_tab && !app.session.docs.is_empty() {
+            app.ui.start_tab = false;
+        } else if app.session.docs.len() > 1 {
+            let _ = app.run(id, json!({}));
         }
         return;
     }
@@ -951,6 +999,8 @@ pub(crate) fn builtin_shortcuts() -> Vec<(egui::KeyboardShortcut, &'static str)>
     let sc = |m: Modifiers, k: Key| KeyboardShortcut::new(m, k);
     let cmd = Modifiers::COMMAND;
     let cmd_shift = Modifiers::COMMAND | Modifiers::SHIFT;
+    // Next and previous drawing: Ctrl+Tab, which on macOS is the Control key, as Cmd+Tab switches applications there.
+    let next_drawing = if cfg!(target_os = "macos") { Modifiers::CTRL } else { Modifiers::COMMAND };
     vec![
         (sc(cmd_shift, Key::A), "pickstyle"),
         (sc(cmd_shift, Key::Z), "redo"),
@@ -972,6 +1022,8 @@ pub(crate) fn builtin_shortcuts() -> Vec<(egui::KeyboardShortcut, &'static str)>
         (sc(cmd, Key::Num1), "ui.panel.properties"),
         (sc(cmd, Key::Num3), "ui.toggle.toolsets"),
         (sc(cmd, Key::Num9), "ui.toggle.cmdline"),
+        (sc(next_drawing | Modifiers::SHIFT, Key::Tab), "document.prev"),
+        (sc(next_drawing, Key::Tab), "document.next"),
         (sc(Modifiers::NONE, Key::F1), "ui.dialog.commands"),
         (sc(Modifiers::NONE, Key::F2), "ui.toggle.history"),
         (sc(Modifiers::NONE, Key::F3), "osnap"),
@@ -1117,6 +1169,7 @@ mod tests {
         for part in mods.split('+').filter(|p| !p.is_empty()) {
             match part {
                 "Cmd" => m |= egui::Modifiers::COMMAND,
+                "Ctrl" => m |= egui::Modifiers::CTRL,
                 "Shift" => m |= egui::Modifiers::SHIFT,
                 "Alt" => m |= egui::Modifiers::ALT,
                 _ => return None,

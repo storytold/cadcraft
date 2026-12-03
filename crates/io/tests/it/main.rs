@@ -35,6 +35,7 @@ mod dynblock_params;
 mod dynblock_read;
 mod dynblock_rotate_flip;
 mod dynblock_scale_polar;
+mod dynblock_visibility_position;
 mod entity_props_roundtrip;
 mod exhausted_handseed;
 mod followups_626;
@@ -54,12 +55,15 @@ mod layout_plot_flags;
 #[cfg(not(target_arch = "wasm32"))]
 mod layout_plot_settings;
 mod layout_plot_window;
+mod leader_dstyle_overrides;
 mod leader_vertex_elevation;
 #[cfg(not(target_arch = "wasm32"))]
 mod low_handseed;
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 mod ltype_dwg_dash_count;
 mod ltype_element_cap;
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+mod lwpolyline_vertex_ids;
 mod minsert_marker;
 mod mleader_content;
 mod mleader_roundtrip;

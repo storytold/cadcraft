@@ -220,8 +220,6 @@
 	Semicolon ( ; )	Точка с запятой ( ; )
 	Space ( )	Пробел ( )
 	Dot ( . )	Точка ( . )
-	Dot	Точка
-	Custom	Пользовательский
 	Symbol:	Символ:
 	Skip lines:	Пропустить строк:
 	Coordinates:	Координаты:

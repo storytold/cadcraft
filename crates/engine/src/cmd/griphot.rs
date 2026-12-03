@@ -520,6 +520,9 @@ impl Session {
     /// view being edited does not show are left out (the first grip left is the base grip), and it
     /// is an error when none is left.
     pub fn start_grip_edit(&mut self, hot: &[(Handle, usize)]) -> Result<()> {
+        // The value of an expression the frames are working out answers its prompt before the
+        // command it was typed in is cancelled for the grips.
+        self.lisp_settle_answer();
         if self.running.is_some() {
             self.cancel();
         }

@@ -377,6 +377,37 @@ fn text_that_draws_nothing_has_no_extents() {
     }
 }
 
+/// An underline is drawn below the baseline and an overline above the top of the line: the
+/// extents hold them, however the text is justified, for plain text and for Aligned text, plain
+/// or mirrored. A toggle that is off again before any character draws nothing and changes nothing.
+#[test]
+fn text_extents_hold_underlines_and_overlines() {
+    use cadcraft_doc::HAlign::{Aligned, Left};
+    use cadcraft_doc::VAlign::{Baseline, Bottom, Middle, Top};
+    for halign in [Left, Aligned] {
+        for valign in [Baseline, Bottom, Middle, Top] {
+            for flags in [(false, false), (false, true)] {
+                let of = |value: &str| drawn_and_extents_at(halign, valign, value, 1.0, 1.0, 20.0, flags);
+                let (plain_drawn, plain_extents) = of("AB");
+                // The last underlines only its second letter.
+                for value in ["%%uAB", "%%oAB", "%%u%%oAB", "A%%uB"] {
+                    let (drawn, extents) = of(value);
+                    assert!(
+                        drawn.height() > plain_drawn.height(),
+                        "{halign:?} {valign:?} {flags:?} {value:?}: the line is drawn outside the letters"
+                    );
+                    assert!(
+                        extents.min.y <= drawn.min.y + 1e-6 && extents.max.y >= drawn.max.y - 1e-6,
+                        "{halign:?} {valign:?} {flags:?} {value:?}: drawn {drawn:?} outside extents {extents:?}"
+                    );
+                }
+                let (_, off) = of("%%u%%uAB");
+                assert_eq!((off.min.y, off.max.y), (plain_extents.min.y, plain_extents.max.y), "{halign:?} {valign:?} {flags:?}: no line, same box");
+            }
+        }
+    }
+}
+
 #[test]
 fn hatch_pattern_and_solid() {
     let mut d = Drawing::new_imperial();
@@ -2011,6 +2042,54 @@ fn mtext_background_mask_stays_paper_mask_under_monochrome_ctb() {
     assert!(mask_idx < text_idx, "Kind::Mask must precede text under monochrome.ctb");
 }
 
+/// Through a colour-dependent plot style table that prints every index colour black, a line and
+/// a solid hatch with a true colour keep that colour, white too and when the true colour is the
+/// layer's, while the same objects in index colours print black.
+#[test]
+fn a_true_colour_keeps_its_colour_through_a_colour_dependent_table() {
+    let (white, orange) = (Rgb(255, 255, 255), Rgb(200, 100, 50));
+    let mut d = Drawing::new_metric();
+    d.layers.push(cadcraft_doc::Layer { name: "Orange".into(), color: Color::True(orange), ..Default::default() });
+    // One line and one solid hatch per row: true white, true orange, orange by the layer's true
+    // colour, index 7, index 1.
+    let rows = [
+        Common { color: Color::True(white), ..Default::default() },
+        Common { color: Color::True(orange), ..Default::default() },
+        Common { layer: "Orange".into(), ..Default::default() },
+        Common { color: Color::Index(7), ..Default::default() },
+        Common { color: Color::Index(1), ..Default::default() },
+    ];
+    for (row, common) in rows.into_iter().enumerate() {
+        let y = row as f64;
+        let line = cadcraft_doc::Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(10.0, y, 0.0) };
+        d.add(&Space::Model, common.clone(), EntityKind::Line(line)).unwrap();
+        let fill = Hatch { solid: true, pattern: "SOLID".into(), ..pattern_hatch("SOLID", 1.0, (20.0, y - 0.2, 30.0, y + 0.2)) };
+        d.add(&Space::Model, common, EntityKind::Hatch(fill)).unwrap();
+    }
+    // The one colour of each row: its line and its hatch are drawn in the same colour.
+    let colours = |l: &DisplayList| -> Vec<Rgb> {
+        let row_of = |p: &DPrim| l.points(p).first().map(|q| q.y.round());
+        (0..5)
+            .map(|row| {
+                let mut seen: Vec<Rgb> = l.prims.iter().filter(|p| row_of(p) == Some(f64::from(row))).map(|p| p.color).collect();
+                assert!(seen.len() >= 2, "row {row}: a line and a fill");
+                seen.dedup();
+                assert_eq!(seen.len(), 1, "row {row}: {seen:?}");
+                seen[0]
+            })
+            .collect()
+    };
+    let black = Rgb(0, 0, 0);
+    let monochrome = Options {
+        plot_style_table: Some(std::sync::Arc::new(cadcraft_doc::PlotStyleTable::builtin("monochrome.ctb").unwrap())),
+        ..Default::default()
+    };
+    assert_eq!(colours(&build_plot(&d, &Space::Model, &monochrome)), vec![white, orange, orange, black, black]);
+    // Without a table the true colours are the same, and index colour 1 is still red.
+    let plain = colours(&build_plot(&d, &Space::Model, &Options::default()));
+    assert_eq!((&plain[..3], plain[4]), (&[white, orange, orange][..], Rgb(255, 0, 0)));
+}
+
 #[test]
 fn mtext_background_mask_resolves_bylayer_byblock_and_nonfinite_rotation() {
     let mut d = Drawing::new_metric();
@@ -2168,6 +2247,125 @@ fn mtext_background_mask_resolves_bylayer_byblock_and_nonfinite_rotation() {
     let min_x = ovf_list.tris.iter().map(|v| v.x).fold(f64::INFINITY, f64::min);
     let max_x = ovf_list.tris.iter().map(|v| v.x).fold(f64::NEG_INFINITY, f64::max);
     assert!(max_x - min_x > 8.0, "overflowing word background quad width ({}) must cover actual glyph strokes", max_x - min_x);
+}
+
+/// The background mask's triangle corners, and whether `p` lies in one of its triangles.
+fn mask_tris(list: &DisplayList) -> Vec<cadcraft_geom::Vec2> {
+    let p = list.prims.iter().find(|p| p.kind == Kind::Mask).expect("background mask");
+    list.tris[p.start as usize..(p.start + p.len) as usize].to_vec()
+}
+
+fn masked(tris: &[cadcraft_geom::Vec2], p: cadcraft_geom::Vec2) -> bool {
+    tris.chunks(3).any(|t| {
+        let side = |a: cadcraft_geom::Vec2, b: cadcraft_geom::Vec2| (b - a).cross(p - a);
+        let s = [side(t[0], t[1]), side(t[1], t[2]), side(t[2], t[0])];
+        s.iter().all(|v| *v >= 0.0) || s.iter().all(|v| *v <= 0.0)
+    })
+}
+
+fn masked_mtext(contents: &str, width: f64, rotation: f64, columns: Option<cadcraft_doc::MTextColumns>) -> cadcraft_doc::MText {
+    cadcraft_doc::MText {
+        insert: Vec3::new(3.0, 4.0, 0.0),
+        height: 1.0,
+        width,
+        attach: 1,
+        rotation,
+        style: "Standard".into(),
+        contents: contents.into(),
+        line_spacing: 1.0,
+        line_spacing_exact: false,
+        columns,
+        background: Some(cadcraft_doc::MTextBackground { mask: 3, color: None, scale: 1.5 }),
+    }
+}
+
+#[test]
+fn mtext_background_mask_leaves_the_gutter_between_columns_bare() {
+    let columns = cadcraft_doc::MTextColumns { count: 2, gutter: 4.0, height: 6.0, ..Default::default() };
+    for rotation in [0.0, 0.6] {
+        let t = masked_mtext(&"word ".repeat(12), 10.0, rotation, Some(columns.clone()));
+        let mut d = Drawing::new_metric();
+        d.add(&Space::Model, Common::default(), EntityKind::MText(t.clone())).unwrap();
+        let tris = mask_tris(&build(&d, &Space::Model, &Options::default()));
+        let at = t.insert.xy();
+        let world = |x: f64, y: f64| at + cadcraft_geom::Vec2::new(x, y).rotate(rotation);
+        // Columns 0..10 and 14..24, from the insertion point down to -6.
+        assert!(masked(&tris, world(5.0, -3.0)) && masked(&tris, world(19.0, -1.0)), "{rotation}: each column is masked");
+        assert!(!masked(&tris, world(12.0, -3.0)), "{rotation}: the gutter is not");
+        let l = layout_mtext_entity(&d, &t);
+        assert!(l.strokes.iter().flatten().all(|p| masked(&tris, *p)), "{rotation}: every stroke is behind the mask");
+    }
+}
+
+/// Text too wide for its column is drawn across the gutter: a stroke that starts in one column
+/// and ends in the next is behind the mask along its whole length, not only at its two ends.
+#[test]
+fn mtext_background_mask_holds_a_stroke_that_runs_across_the_gutter() {
+    let columns = cadcraft_doc::MTextColumns { count: 2, gutter: 4.0, height: 6.0, ..Default::default() };
+    for rotation in [0.0, 0.6] {
+        // One underscore forty times its width: a single stroke far longer than the column.
+        let t = masked_mtext("{\\W40;_}", 10.0, rotation, Some(columns.clone()));
+        let mut d = Drawing::new_metric();
+        d.add(&Space::Model, Common::default(), EntityKind::MText(t.clone())).unwrap();
+        let tris = mask_tris(&build(&d, &Space::Model, &Options::default()));
+        let l = layout_mtext_entity(&d, &t);
+        let segments: Vec<[cadcraft_geom::Vec2; 2]> = l.strokes.iter().flat_map(|s| s.windows(2).map(|w| [w[0], w[1]])).collect();
+        // Columns 0..10 and 14..24 from the insertion point, before the rotation.
+        let across = |p: cadcraft_geom::Vec2| (p - t.insert.xy()).rotate(-rotation).x;
+        assert!(segments.iter().any(|[a, b]| across(*a) < 10.0 && across(*b) > 14.0), "{rotation}: a stroke crosses the gutter: {segments:?}");
+        for [a, b] in segments {
+            for i in 0..=16 {
+                let p = a + (b - a) * (f64::from(i) / 16.0);
+                assert!(masked(&tris, p), "{rotation}: {p:?} of the stroke {a:?} to {b:?} is not behind the mask");
+            }
+        }
+    }
+}
+
+#[test]
+fn mtext_background_mask_quads_of_columns_turn_with_the_text() {
+    let columns = cadcraft_doc::MTextColumns { count: 2, gutter: 4.0, height: 6.0, ..Default::default() };
+    let tris_of = |rotation: f64| {
+        let t = masked_mtext(&"word ".repeat(12), 10.0, rotation, Some(columns.clone()));
+        let mut d = Drawing::new_metric();
+        d.add(&Space::Model, Common::default(), EntityKind::MText(t)).unwrap();
+        mask_tris(&build(&d, &Space::Model, &Options::default()))
+    };
+    let (flat, turned) = (tris_of(0.0), tris_of(0.9));
+    assert!(flat.len() >= 12, "one quad per column");
+    assert_eq!(flat.len(), turned.len());
+    let at = cadcraft_geom::Vec2::new(3.0, 4.0);
+    for (a, b) in flat.iter().zip(&turned) {
+        let want = at + (*a - at).rotate(0.9);
+        assert!((want - *b).len() < 1e-6, "{a:?} turned about the insertion point is {want:?}, not {b:?}");
+    }
+}
+
+#[test]
+fn mtext_background_mask_of_one_column_is_one_quad_as_before() {
+    // The quad the mask had before columns got their own: the layout's box, grown by the text
+    // drawn past it and by the border offset, turned by the rotation about the insertion point.
+    let one_quad = |d: &Drawing, t: &cadcraft_doc::MText| {
+        let u = layout_mtext_entity(d, &cadcraft_doc::MText { rotation: 0.0, ..t.clone() });
+        let mut bounds = u.bounds;
+        u.strokes.iter().flatten().for_each(|q| bounds.add(*q));
+        let gap = 0.5 * t.height;
+        let (lo, hi) = (bounds.min - cadcraft_geom::Vec2::new(gap, gap), bounds.max + cadcraft_geom::Vec2::new(gap, gap));
+        let (at, x) = (t.insert.xy(), cadcraft_geom::Vec2::from_angle(t.rotation));
+        let turn = |p: cadcraft_geom::Vec2| at + x * (p.x - at.x) + x.perp() * (p.y - at.y);
+        let [p0, p1, p2, p3] = [lo, cadcraft_geom::Vec2::new(hi.x, lo.y), hi, cadcraft_geom::Vec2::new(lo.x, hi.y)].map(turn);
+        vec![p0, p1, p2, p0, p2, p3]
+    };
+    let one_column = cadcraft_doc::MTextColumns { count: 1, gutter: 4.0, height: 3.0, ..Default::default() };
+    for t in [
+        masked_mtext("Typography, quickly jumping", 0.0, 0.0, None),
+        masked_mtext("Typography wraps, quickly jumping\\Pover lazy dogs", 6.0, 0.4, None),
+        masked_mtext(&"jumpy word ".repeat(9), 8.0, -0.3, Some(one_column.clone())),
+    ] {
+        let mut d = Drawing::new_metric();
+        d.add(&Space::Model, Common::default(), EntityKind::MText(t.clone())).unwrap();
+        assert_eq!(mask_tris(&build(&d, &Space::Model, &Options::default())), one_quad(&d, &t), "{}", t.contents);
+    }
 }
 
 // ---------- point and primitive budgets (#1922, #1603) ----------
@@ -2823,4 +3021,85 @@ fn fills_cut_to_a_clip_region_past_the_fill_cap_are_left_out_and_mark_the_list()
     assert!(!whole.truncated && fill_area(&whole) > 0.0 && fill_area(&whole) < 1600.0, "{}", fill_area(&whole));
     let cut = built(&clipped_square(251, near_top));
     assert!(cut.truncated && fill_area(&cut) == 0.0, "{}", fill_area(&cut));
+}
+
+// ---------- a leader's own dimension style overrides (#3721) ----------
+
+/// A drawing with dimension style `BIG` (a large arrow) and one leader along x that uses it,
+/// with the given overrides (DimStyle fields or DIM* names, as its DSTYLE xdata is read).
+fn leader_drawing(overrides: serde_json::Value) -> Drawing {
+    let mut d = Drawing::new_imperial();
+    d.dim_styles.push(cadcraft_doc::DimStyle { name: "BIG".into(), arrow_size: 4.0, ..Default::default() });
+    let leader = cadcraft_doc::Leader {
+        vertices: vec![Vec3::ZERO, Vec3::new(20.0, 0.0, 0.0)],
+        arrow: true,
+        spline: false,
+        style: "BIG".into(),
+        overrides: overrides.as_object().cloned().unwrap_or_default(),
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Leader(leader)).unwrap();
+    d
+}
+
+/// The filled triangles a drawing's leader arrowhead draws.
+fn leader_fill(d: &Drawing) -> Vec<Vec2> {
+    let l = build(d, &Space::Model, &Options::default());
+    l.prims.iter().filter(|p| p.kind == Kind::Tris).flat_map(|p| l.points(p).to_vec()).collect()
+}
+
+/// How far a drawing's filled leader arrowhead reaches along the leader.
+fn leader_arrow_length(d: &Drawing) -> f64 {
+    cadcraft_geom::Bounds2::from_points(leader_fill(d)).width()
+}
+
+/// A leader's own DIMASZ and DIMSCALE overrides size its arrowhead, over its style's values.
+#[test]
+fn leader_arrow_size_and_scale_overrides_shrink_the_arrowhead() {
+    let plain = leader_arrow_length(&leader_drawing(serde_json::json!({})));
+    assert!(plain > 0.0);
+    let small = leader_arrow_length(&leader_drawing(serde_json::json!({ "arrowSize": 1.0 })));
+    assert!(small > 0.0 && small < plain, "DIMASZ override: {small} < {plain}");
+    // The file's spelling (a DIM* name) is the same override.
+    assert_eq!(leader_arrow_length(&leader_drawing(serde_json::json!({ "DIMASZ": 1.0 }))), small);
+    let scaled = leader_arrow_length(&leader_drawing(serde_json::json!({ "scale": 0.5 })));
+    assert!(scaled > 0.0 && scaled < plain, "DIMSCALE override: {scaled} < {plain}");
+    let both = leader_arrow_length(&leader_drawing(serde_json::json!({ "arrowSize": 1.0, "scale": 0.5 })));
+    assert!(both < small && both < scaled, "both overrides: {both} < {small}, {scaled}");
+}
+
+/// A leader's own DIMLDRBLK override picks its arrowhead, over its style's.
+#[test]
+fn leader_arrowhead_block_override_changes_the_arrowhead() {
+    let plain = leader_drawing(serde_json::json!({}));
+    let tick = leader_drawing(serde_json::json!({ "leaderArrowBlock": "_ArchTick" }));
+    assert!(!leader_fill(&plain).is_empty(), "the style's closed filled arrowhead");
+    assert_ne!(leader_fill(&tick), leader_fill(&plain), "another arrowhead is drawn");
+    // The closed arrowhead lies along the leader from its tip (x = 0); the tick crosses the tip.
+    let reach = |d: &Drawing| cadcraft_geom::Bounds2::from_points(leader_fill(d));
+    assert!(reach(&plain).min.x > -1e-9, "{:?}", reach(&plain));
+    assert!(reach(&tick).min.x < -1e-9 && reach(&tick).max.x > 1e-9, "{:?}", reach(&tick));
+    // The same arrowhead named by the style draws the same: the override stands in for it.
+    let mut styled = leader_drawing(serde_json::json!({}));
+    styled.dim_styles.iter_mut().filter(|s| s.name == "BIG").for_each(|s| s.leader_arrow_block = "_ArchTick".into());
+    assert_eq!(leader_fill(&tick), leader_fill(&styled));
+}
+
+/// A leader's own DIMCLRD override colours its line and arrowhead; ByBlock is its own colour.
+#[test]
+fn leader_line_colour_override_colours_the_line_and_arrowhead() {
+    let colours = |d: &Drawing| {
+        let l = build(d, &Space::Model, &Options::default());
+        let mut c: Vec<Rgb> = l.prims.iter().map(|p| p.color).collect();
+        c.dedup();
+        (c, l.prims.len())
+    };
+    let (plain, n) = colours(&leader_drawing(serde_json::json!({})));
+    assert!(n >= 2 && plain.len() == 1, "the line and the arrowhead in the leader's one colour: {plain:?}");
+    let red = serde_json::to_value(Color::Index(1)).unwrap();
+    let (over, m) = colours(&leader_drawing(serde_json::json!({ "dimLineColor": red })));
+    assert_eq!(m, n, "the same parts are drawn");
+    assert_eq!(over.len(), 1, "line and arrowhead share the override's colour: {over:?}");
+    assert_ne!(over, plain, "DIMCLRD override changes the colour");
+    let by_block = serde_json::to_value(Color::ByBlock).unwrap();
+    assert_eq!(colours(&leader_drawing(serde_json::json!({ "dimLineColor": by_block }))).0, plain, "ByBlock: the leader's own colour");
 }
