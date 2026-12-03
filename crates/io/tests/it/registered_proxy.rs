@@ -1,5 +1,4 @@
 //! Synthetic application data must keep its identity as well as its bytes.
-#![cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 use acadrust::classes::DxfClass;
 use acadrust::entities::{EntityCommon, EntityType, ExtendedEntity, ExtendedEntityData, Line, RegisteredClassEntityData};
 use acadrust::objects::{ProxyObjectReference, ProxyPayload, ProxyReferenceKind};
