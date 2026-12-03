@@ -577,6 +577,8 @@ fn label(polygons: &[Polygon], text: String) -> Option<Text> {
         style: "Standard".into(),
         halign: HAlign::Center,
         valign: VAlign::Middle,
+        backwards: false,
+        upside_down: false,
     })
 }
 
