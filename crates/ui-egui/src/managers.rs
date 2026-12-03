@@ -891,8 +891,8 @@ pub fn plot_window_resume(app: &mut CadApp, ctx: &egui::Context) {
         return;
     }
     set_temp(ctx, PICKING_WINDOW, false);
-    if let (Some([a, b]), Some(mut st)) = (app.session.plot_window.take(), temp::<PlotState>(ctx, "plot_state")) {
-        st.window = [a.x, a.y, b.x, b.y];
+    if let (Some(([a, b], twist)), Some(mut st)) = (app.session.plot_window.take(), temp::<PlotState>(ctx, "plot_state")) {
+        (st.window, st.twist) = ([a.x, a.y, b.x, b.y], twist);
         st.page.plot_area = "window".into();
         set_temp(ctx, "plot_state", st);
     }
@@ -916,6 +916,8 @@ struct PlotState {
     page: cadcraft_doc::PageSetup,
     /// Plot area "window" corners in drawing units: [x1, y1, x2, y2].
     window: [f64; 4],
+    /// The twist (radians) of the view `window` was taken in: the plot keeps it (#3401).
+    twist: f64,
     /// Model-space placement; stays outside PageSetup so layouts keep their existing behavior.
     center: bool,
     offset_mm: [f64; 2],
@@ -995,6 +997,7 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
             if page.plot_area == "window" {
                 let [x1, y1, x2, y2] = st.window;
                 o.insert("window".into(), json!([[x1, y1], [x2, y2]]));
+                o.insert("twist".into(), json!(st.twist.to_degrees()));
             }
         }
     }
@@ -1021,10 +1024,10 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
             ext = cadcraft_geom::Bounds2::new(cadcraft_geom::Vec2::ZERO, cadcraft_geom::Vec2::new(12.0, 9.0));
         }
         // The extents as the model view shows them: in a turned view the window is square to the screen (#3401).
-        let t = cadcraft_engine::cmd::plotters::model_twist(&app.session);
+        let t = cadcraft_engine::cmd::plotters::view_twist(&app.session);
         let seen = cadcraft_geom::Bounds2::from_points(ext.corners().map(|p| p.rotate(t)));
         let (lo, hi) = (seen.min.rotate(-t), seen.max.rotate(-t));
-        PlotState { generation, page: plot_page(d, &target), target, window: [lo.x, lo.y, hi.x, hi.y], center: true, offset_mm: [0.0, 0.0] }
+        PlotState { generation, page: plot_page(d, &target), target, window: [lo.x, lo.y, hi.x, hi.y], twist: t, center: true, offset_mm: [0.0, 0.0] }
     });
     let model = st.target == "Model";
     let choices = PageChoices::new(ctx, d);
@@ -1267,6 +1270,7 @@ mod plot_dialog_tests {
             page: plot_page(&d, target),
             target: target.into(),
             window: [0.0, 0.0, 10.0, 10.0],
+            twist: 0.0,
             center: true,
             offset_mm: [0.0, 0.0],
         }
@@ -1370,6 +1374,29 @@ mod plot_dialog_tests {
         plot_window_resume(&mut app, &ctx);
         assert_eq!(app.ui.dialog.as_deref(), Some("plot"));
         assert_eq!(temp::<PlotState>(&ctx, "plot_state").unwrap().window, [2.0, 3.0, 12.0, 9.0]);
+    }
+
+    #[test]
+    /// #3401: a window picked in a turned view keeps that view's twist. Turning the view after the
+    /// pick changes neither the window nor the twist the preview and the plot are sent.
+    fn a_picked_window_keeps_the_twist_it_was_picked_in() {
+        let ctx = egui::Context::default();
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        app.session.execute("view.set", &json!({"center": [0, 0], "height": 100, "twist": 30})).unwrap();
+        set_temp(&ctx, "plot_state", state("Model"));
+        set_temp(&ctx, PICKING_WINDOW, true);
+        app.start("plotwindow");
+        app.session.cmdline("2,3").unwrap();
+        app.session.cmdline("12,9").unwrap();
+        let ([a, b], _) = app.session.plot_window.expect("the picked window");
+        // The view turns before the dialog comes back: nothing may read it late.
+        app.session.execute("view.set", &json!({"center": [0, 0], "height": 100, "twist": 0})).unwrap();
+        plot_window_resume(&mut app, &ctx);
+        let st = temp::<PlotState>(&ctx, "plot_state").unwrap();
+        for p in [plot_params(&st, None), plot_params(&st, Some(150.0))] {
+            assert!((p["twist"].as_f64().unwrap() - 30.0).abs() < 1e-9, "{p}");
+            assert_eq!(p["window"], json!([[a.x, a.y], [b.x, b.y]]));
+        }
     }
 
     #[test]
