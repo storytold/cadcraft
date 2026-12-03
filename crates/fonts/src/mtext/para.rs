@@ -557,8 +557,17 @@ impl<'a> LineBuilder<'a> {
             let mut cuts = Vec::new();
             let props = self.paragraphs.props(self.paragraph);
             let (fit, left) = (room.min(self.available_width(props) - props.left.max(0.0)), props.left.max(0.0));
+            // A word that still fits after its space on this line (wider than a continuation line
+            // under a hanging indent) is placed whole, as `place` would.
+            let space = if index == 0 {
+                self.pending_space
+                    .map_or(0.0, |format| crate::space_width(&self.format(format).font, self.format(format).height, self.format(format).wf))
+            } else {
+                0.0
+            };
+            let fits_here = !self.line.items.is_empty() && self.line.width + space + self.word_width(segments) <= self.available_width(props) + 1e-9;
             // No room at all (indents past the column): the word stays whole, as without the switch.
-            if self.break_long && fit > 0.0 && fit.is_finite() {
+            if self.break_long && fit > 0.0 && fit.is_finite() && !fits_here {
                 (pieces, cuts) = break_wide(pieces, fit, self.formats, self.base, &mut self.splits);
             }
             for (k, piece) in pieces.iter().enumerate() {

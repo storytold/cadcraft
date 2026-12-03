@@ -537,16 +537,19 @@ impl Breaker<'_> {
 /// Byte offsets in `t` where a line may end inside a word: after each character with its marks
 /// (and a Thai following vowel), never inside a `%%` code such as `%%d` or `%%nnn`, which draws as
 /// one character: codes are read as [`crate::decode_controls`] reads them, so each slice decodes
-/// to its share of the word. The last is `t.len()`.
+/// to its share of the word. A `\U+XXXX` escape is one character too, and a line never ends
+/// right after a `%%u` or `%%o` toggle, which styles the text after it. The last is `t.len()`.
 fn line_ends(t: &str) -> Vec<usize> {
     let indices: Vec<(usize, char)> = t.char_indices().collect();
     let chars: Vec<char> = indices.iter().map(|&(_, c)| c).collect();
     let mut ends = Vec::new();
     let mut i = 0;
     while i < chars.len() {
-        i += crate::percent_code_len(&chars, i).unwrap_or(1);
+        let len = if crate::unicode_escape(&chars, i).is_some() { 7 } else { crate::percent_code_len(&chars, i).unwrap_or(1) };
+        let toggle = len == 3 && matches!(chars.get(i + 2).map(char::to_ascii_lowercase), Some('u' | 'o'));
+        i += len;
         match (chars.get(i - 1), indices.get(i)) {
-            (Some(&c), Some(&(at, next))) if crate::linebreak::cluster_boundary(c, next) => ends.push(at),
+            (Some(&c), Some(&(at, next))) if !toggle && crate::linebreak::cluster_boundary(c, next) => ends.push(at),
             (_, None) => ends.push(t.len()),
             _ => {}
         }
@@ -1292,6 +1295,46 @@ mod tests {
             assert!(l.lines.len() > 2, "{contents}: {:?}", l.lines);
             assert_eq!(l.lines.iter().map(|line| decode(line)).collect::<String>(), decode(word), "{contents}: {:?}", l.lines);
         }
+    }
+
+    /// A literal `\U+XXXX` in the text (from an escaped backslash) draws as one character, so a
+    /// cut falls only before or after its seven characters, in the plain and the paragraph layout.
+    #[test]
+    fn broken_words_keep_unicode_escapes_whole() {
+        let decode = |s: &str| crate::decode_controls(s).iter().map(|c| c.0).collect::<String>();
+        let word = "\\U+0041\\U+0042\\U+0043\\U+0044";
+        let escaped = word.replace('\\', "\\\\");
+        let width = crate::line_width("A", 1.0, 1.0) * 1.5;
+        for contents in [escaped.clone(), format!("\\pxql;{escaped}")] {
+            let l = layout_mtext_with(&contents, &MTextParams { width, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) });
+            assert!(l.lines.len() > 1, "{contents}: {:?}", l.lines);
+            assert_eq!(l.lines.iter().map(|line| decode(line)).collect::<String>(), decode(word), "{contents}: {:?}", l.lines);
+        }
+    }
+
+    /// An underline or overline toggle stays with the character after it: no line of a broken
+    /// word ends with one, where it would style nothing, in the plain and the paragraph layout.
+    #[test]
+    fn broken_words_keep_toggles_with_the_next_character() {
+        for word in ["WW%%uWWWW", "WW%%OWWWW"] {
+            for contents in [word.to_string(), format!("\\pxql;{word}")] {
+                let l = layout_mtext_with(&contents, &MTextParams { width: 2.0, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) });
+                assert!(l.lines.len() > 1, "{contents}: {:?}", l.lines);
+                assert_eq!(l.lines.concat(), word, "{contents}");
+                for line in &l.lines {
+                    let lower = line.to_ascii_lowercase();
+                    assert!(!lower.ends_with("%%u") && !lower.ends_with("%%o"), "{contents}: {:?}", l.lines);
+                }
+            }
+        }
+    }
+
+    /// Under a hanging indent a word that fits after the label on the first line stays there
+    /// whole, though it is wider than a continuation line.
+    #[test]
+    fn hanging_indent_word_that_fits_stays_whole() {
+        let l = layout_mtext_with("\\pxi-5,l5;1. WWWWWW", &MTextParams { width: 10.0, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) });
+        assert_eq!(l.lines.len(), 1, "{:?}", l.lines);
     }
 
     /// Pieces cut from one word never share a line, though apart they measure narrower than
