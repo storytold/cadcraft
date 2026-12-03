@@ -104,6 +104,18 @@ pub(super) fn entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
     write_other_entity(w, d, e, owner, paper, cx);
 }
 
+/// Writes a SPLINE's fit points (group 11), with their Z when `fit_3d`. `closing` adds the closing
+/// point, which is the first one again, Z included.
+fn write_spline_fit_points(w: &mut W, s: &cadcraft_geom::Spline, closing: bool, fit_3d: bool) {
+    let z = |i: usize| s.fit_z.get(i).copied().filter(|_| fit_3d).unwrap_or(0.0);
+    for (i, f) in s.fit.iter().enumerate() {
+        w.p(11, f.to3(z(i)));
+    }
+    if let Some(f) = s.fit.first().filter(|_| closing) {
+        w.p(11, f.to3(z(0)));
+    }
+}
+
 /// Writes the entities that have no kind-specific writer of their own (LINE, POINT, CIRCLE, ...):
 /// one arm per kind, each writing the entity name, its common groups and its geometry.
 fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx) {
@@ -275,14 +287,7 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
                     w.f(41, *wt);
                 }
             }
-            let fit_z = |i: usize| s.fit_z.get(i).copied().filter(|_| fit_3d).unwrap_or(0.0);
-            for (i, f) in s.fit.iter().enumerate() {
-                w.p(11, f.to3(fit_z(i)));
-            }
-            // The closing point is the first one again, Z included.
-            if let Some(f) = s.fit.first().filter(|_| closing) {
-                w.p(11, f.to3(fit_z(0)));
-            }
+            write_spline_fit_points(w, s, closing, fit_3d);
         }
         EntityKind::Helix(h) => {
             // A cubic spline through points on the helix, then the helix data (DXF Reference).
