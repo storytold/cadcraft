@@ -166,6 +166,21 @@ fn changed_page_fields_override_only_their_saved_groups() {
 }
 
 #[test]
+fn an_unnamed_custom_paper_uses_a_name_that_matches_its_dimensions() {
+    let mut source = source(3, 11952).replace("44\n279.4\n45\n431.8\n", "44\n333.3\n45\n444.4\n");
+    for index in 1..=3 {
+        source = source.replace(&format!("4\nSheet_{index}_(11.00_x_17.00_Inches)\n"), "");
+    }
+
+    let drawing = read(source.as_bytes(), "unnamed-custom-paper.dxf").unwrap();
+    let pages = drawing.model_page.iter().chain(drawing.layouts.iter().map(|layout| &layout.page));
+    for page in pages {
+        assert_eq!(page.paper, "User (333.30 x 444.40 MM)");
+        assert_eq!((page.width_mm, page.height_mm), (333.3, 444.4));
+    }
+}
+
+#[test]
 fn changing_only_paper_or_device_keeps_other_plot_settings() {
     cadcraft_io::dwg_worker::allow_in_process();
     let source = source(3, 11952);
