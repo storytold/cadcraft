@@ -20,6 +20,8 @@ fn text(x: f64, value: &str) -> Text {
         style: "Standard".into(),
         halign: HAlign::Left,
         valign: VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
     }
 }
 
@@ -166,4 +168,96 @@ fn hostile_attrib_groups_do_not_panic() {
     let p = &i.attribs.first().expect("attrib").props;
     assert_eq!((p.layer.as_deref(), p.linetype.as_deref()), (None, None), "empty names are not properties");
     let _ = write_dxf(&d);
+}
+
+/// The layer and colour of each attribute of each block reference in `d`, in file order.
+fn layers_and_colors(d: &Drawing) -> Vec<(Option<String>, Option<Color>)> {
+    let attribs = d.model.iter().filter_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i.attribs.clone()) } else { None });
+    attribs.flatten().map(|a| (a.props.layer, a.props.color)).collect()
+}
+
+/// #3492: an ATTRIB on layer 0 of a reference on layer A stays on layer 0 when the drawing is read
+/// and saved again, as DXF and as DWG; layer 0 means the reference's layer only for a definition.
+#[test]
+fn attribute_on_layer_zero_stays_on_layer_zero() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let attrib = |layer: &str, color: &str| format!("0\nATTRIB\n8\n{layer}\n{color}10\n0\n20\n1\n30\n0\n40\n1\n1\nv\n2\nT1\n70\n0\n");
+    let insert = |x: u32, attrib: String| format!("0\nINSERT\n8\nA\n66\n1\n2\nBLK\n10\n{x}\n20\n0\n30\n0\n{attrib}0\nSEQEND\n8\nA\n");
+    let dxf = format!(
+        "0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n2\n0\nLAYER\n2\nA\n70\n0\n62\n3\n6\nCONTINUOUS\n\
+0\nLAYER\n2\nB\n70\n0\n62\n5\n6\nCONTINUOUS\n0\nENDTAB\n0\nENDSEC\n\
+0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nBLK\n70\n2\n10\n0\n20\n0\n30\n0\n3\nBLK\n\
+0\nLINE\n8\n0\n10\n0\n20\n0\n30\n0\n11\n5\n21\n0\n31\n0\n\
+0\nATTDEF\n8\n0\n10\n0\n20\n1\n30\n0\n40\n1\n1\nx\n3\n\n2\nT1\n70\n0\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n{}{}{}0\nENDSEC\n0\nEOF\n",
+        insert(0, attrib("0", "")),
+        insert(10, attrib("B", "")),
+        insert(20, attrib("0", "62\n1\n")),
+    );
+    let d = cadcraft_io::read(dxf.as_bytes(), "t.dxf").expect("read");
+    let read = layers_and_colors(&d);
+    assert_eq!(read.len(), 3);
+    let layers: Vec<Option<&str>> = read.iter().map(|(l, _)| l.as_deref()).collect();
+    assert_eq!(layers, [Some("0"), Some("B"), Some("0")], "as the file says");
+    assert_eq!(read[2].1, Some(Color::Index(1)));
+    for name in ["t.dxf", "t.dwg"] {
+        let saved = cadcraft_io::write(&d, name).expect("write");
+        let back = cadcraft_io::read(&saved, name).expect("reopen");
+        assert_eq!(layers_and_colors(&back), read, "{name}: attribute layers or colours changed");
+    }
+}
+
+/// A drawing with one INSERT on layer A in the model, whose block has an ATTDEF on layer C, and
+/// an ATTRIB on `attrib_layer`; the layer table lists `table` only.
+fn attrib_layer_dxf(attrib_layer: &str, table: &[&str]) -> String {
+    let layers: String = table.iter().map(|n| format!("0\nLAYER\n2\n{n}\n70\n0\n62\n3\n6\nCONTINUOUS\n")).collect();
+    format!(
+        "0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n{}\n{layers}0\nENDTAB\n0\nENDSEC\n\
+0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nBLK\n70\n2\n10\n0\n20\n0\n30\n0\n3\nBLK\n\
+0\nATTDEF\n8\nC\n10\n0\n20\n1\n30\n0\n40\n1\n1\nx\n3\n\n2\nT1\n70\n0\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n0\nINSERT\n8\nA\n66\n1\n2\nBLK\n10\n0\n20\n0\n30\n0\n\
+0\nATTRIB\n8\n{attrib_layer}\n10\n0\n20\n1\n30\n0\n40\n1\n1\nv\n2\nT1\n70\n0\n0\nSEQEND\n8\nA\n0\nENDSEC\n0\nEOF\n",
+        table.len()
+    )
+}
+
+fn attrib_layer_names(d: &Drawing) -> Vec<Option<String>> {
+    layers_and_colors(d).into_iter().map(|(l, _)| l).collect()
+}
+
+/// An ATTRIB on its reference's layer stays on it when its definition is on another layer.
+#[test]
+fn attribute_on_its_references_layer_does_not_follow_its_definition() {
+    let d = cadcraft_io::read(attrib_layer_dxf("A", &["0", "A", "C"]).as_bytes(), "t.dxf").expect("read");
+    let read = attrib_layer_names(&d);
+    assert_eq!(read, [Some("A".to_string())], "its own layer, not the definition's C");
+    let back = cadcraft_io::read(&cadcraft_io::write(&d, "t.dxf").expect("write"), "t.dxf").expect("reopen");
+    assert_eq!(attrib_layer_names(&back), read, "changed by a save");
+}
+
+/// A layer only an ATTRIB names is added to the layer table, and the attribute stays on it.
+#[test]
+fn layer_only_an_attribute_names_is_added() {
+    let d = cadcraft_io::read(attrib_layer_dxf("ONLYHERE", &["0", "A", "C"]).as_bytes(), "t.dxf").expect("read");
+    assert!(d.layer("ONLYHERE").is_some(), "layer missing from the table");
+    cadcraft_io::dwg_worker::allow_in_process();
+    for name in ["t.dxf", "t.dwg"] {
+        let back = cadcraft_io::read(&cadcraft_io::write(&d, name).expect("write"), name).expect("reopen");
+        assert!(back.layer("ONLYHERE").is_some(), "{name}: layer lost");
+        assert_eq!(attrib_layer_names(&back), [Some("ONLYHERE".to_string())], "{name}");
+    }
+}
+
+/// Of two BLOCK records of one name the last is the block the drawing keeps, so its definition
+/// is the one an attribute is compared with: the first defines the tag on C, the kept one on
+/// layer 0, and an ATTRIB on its reference's layer then needs no layer of its own.
+#[test]
+fn attribute_is_compared_with_the_block_definition_that_is_kept() {
+    let second = "0\nBLOCK\n8\n0\n2\nBLK\n70\n2\n10\n0\n20\n0\n30\n0\n3\nBLK\n\
+0\nATTDEF\n8\n0\n10\n0\n20\n1\n30\n0\n40\n1\n1\nx\n3\n\n2\nT1\n70\n0\n0\nENDBLK\n8\n0\n";
+    let dxf = attrib_layer_dxf("A", &["0", "A", "C"]).replacen("0\nENDBLK\n8\n0\n", &format!("0\nENDBLK\n8\n0\n{second}"), 1);
+    let d = cadcraft_io::read(dxf.as_bytes(), "t.dxf").expect("read");
+    let kept: Vec<&str> = d.blocks.get("BLK").expect("block").entities.iter().map(|e| e.common.layer.as_str()).collect();
+    assert_eq!(kept, ["0"], "the last record is the block");
+    assert_eq!(attrib_layer_names(&d), [None], "follows its reference, as its definition is on layer 0");
 }

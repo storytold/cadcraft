@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::super::file::io;
 use super::super::modify::explode_kind;
-use super::purge::{Kind, candidates, is_arrow_override, override_arrows, override_name, scan_reads_everything};
+use super::purge::{Kind, candidates, is_arrow_override, leader_override_arrows, override_arrows, override_name, scan_reads_everything};
 use super::{referenced_block, references_block, valid_block_name};
 use crate::cmd::{bad, str_param};
 use crate::{EngineError, Result, Session};
@@ -30,9 +30,10 @@ pub(super) struct FileRef {
 }
 
 impl FileRef {
-    /// Whether to ask before redefining: a plain path whose block already exists.
+    /// Whether to ask before redefining: a plain path whose block already exists. EXPERT 2 or
+    /// more answers Yes without asking.
     pub fn ask_redefine(&self, s: &Session) -> bool {
-        !self.explicit && s.doc().is_ok_and(|d| d.block(&self.name).is_some())
+        !self.explicit && s.doc().is_ok_and(|d| d.block(&self.name).is_some() && d.header.i64("EXPERT", 0) < 2)
     }
 
     /// Read the file and (re)define its block. Returns the block's name.
@@ -199,8 +200,10 @@ fn reachable(d: &Drawing, roots: Vec<String>) -> BTreeSet<String> {
         let Some(b) = d.block(&n) else { continue };
         for e in b.entities.iter() {
             todo.extend(referenced_block(e));
-            if let EntityKind::Dimension(dm) = &e.kind {
-                todo.extend(override_arrows(dm));
+            match &e.kind {
+                EntityKind::Dimension(dm) => todo.extend(override_arrows(dm)),
+                EntityKind::Leader(l) => todo.extend(leader_override_arrows(l)),
+                _ => {}
             }
         }
     }
@@ -213,8 +216,10 @@ fn needed_blocks(src: &Drawing) -> BTreeSet<String> {
     let mut roots: Vec<String> = Vec::new();
     for e in src.model.iter() {
         roots.extend(referenced_block(e));
-        if let EntityKind::Dimension(dm) = &e.kind {
-            roots.extend(override_arrows(dm));
+        match &e.kind {
+            EntityKind::Dimension(dm) => roots.extend(override_arrows(dm)),
+            EntityKind::Leader(l) => roots.extend(leader_override_arrows(l)),
+            _ => {}
         }
     }
     for st in &src.dim_styles {
@@ -318,6 +323,20 @@ fn rename_style_arrows(d: &mut Drawing, own: &BTreeSet<String>, renames: &Rename
     }
 }
 
+/// Point the arrowhead blocks a dimension's or a leader's `overrides` name at their renamed
+/// blocks. Only a block that was renamed changes the value: a number naming a block that kept
+/// its name stays as it was given.
+fn rename_override_arrows(overrides: &mut serde_json::Map<String, Value>, renames: &Renames) {
+    for (key, value) in overrides.iter_mut() {
+        if is_arrow_override(key)
+            && let Some(b) = override_name(value)
+            && let Some(n) = renames.get(&b).filter(|n| **n != b)
+        {
+            *value = json!(n);
+        }
+    }
+}
+
 /// A copy of a source entity for this drawing: a fresh handle, block references renamed, and
 /// links to other source objects (associative dimension points) dropped.
 fn adopt(d: &mut Drawing, src: &Drawing, e: &Entity, renames: &Renames) -> Entity {
@@ -345,17 +364,9 @@ fn adopt(d: &mut Drawing, src: &Drawing, e: &Entity, renames: &Renames) -> Entit
             if let Some(n) = dm.block.as_ref().and_then(|b| renames.get(b)) {
                 dm.block = Some(n.clone());
             }
-            for (key, value) in dm.overrides.iter_mut() {
-                // Only a block that was renamed changes the value: a number naming a block that
-                // kept its name stays as it was given.
-                if is_arrow_override(key)
-                    && let Some(b) = override_name(value)
-                    && let Some(n) = renames.get(&b).filter(|n| **n != b)
-                {
-                    *value = json!(n);
-                }
-            }
+            rename_override_arrows(&mut dm.overrides, renames);
         }
+        EntityKind::Leader(l) => rename_override_arrows(&mut l.overrides, renames),
         EntityKind::MLeader(m) => {
             if let Some(b) = &mut m.block
                 && let Some(n) = renames.get(&b.block)

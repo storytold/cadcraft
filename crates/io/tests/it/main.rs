@@ -2,8 +2,10 @@ mod acad_interop;
 #[cfg(not(target_arch = "wasm32"))]
 mod acis_data_store;
 mod angle_header;
+mod annotative_block_contexts;
 mod annotative_orientation;
 mod annotative_roundtrip;
+mod annotative_text_contexts;
 mod assoc_array_roundtrip;
 mod assoc_dependency_prune;
 mod attdef_insert_dwg;
@@ -16,6 +18,7 @@ mod dash_controls;
 mod dim_block_resave_roundtrip;
 mod dim_block_text;
 mod dim_marks_roundtrip;
+mod dim_text_below;
 mod dim_text_frame;
 mod dimstyle_vars_roundtrip;
 mod dimtfill_roundtrip;
@@ -33,6 +36,7 @@ mod dynblock_params;
 mod dynblock_read;
 mod dynblock_rotate_flip;
 mod dynblock_scale_polar;
+mod dynblock_visibility_position;
 mod entity_props_roundtrip;
 mod exhausted_handseed;
 mod followups_626;
@@ -45,24 +49,29 @@ mod hatch_pattern_def;
 mod helix_roundtrip;
 mod large_radial_dimension;
 mod layer_states_acad;
+mod layout_flags;
 mod layout_limits_roundtrip;
 mod layout_paper_units;
 mod layout_plot_flags;
 #[cfg(not(target_arch = "wasm32"))]
 mod layout_plot_settings;
 mod layout_plot_window;
+mod leader_dstyle_overrides;
 mod leader_vertex_elevation;
 #[cfg(not(target_arch = "wasm32"))]
 mod low_handseed;
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 mod ltype_dwg_dash_count;
 mod ltype_element_cap;
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+mod lwpolyline_vertex_ids;
 mod minsert_marker;
 mod mleader_content;
 mod mleader_roundtrip;
 mod mline_roundtrip;
 #[cfg(not(target_arch = "wasm32"))]
 mod model_layout_plot_type;
+mod mtext_background_mask;
 mod mtext_caret_spaces;
 mod mtext_columns_roundtrip;
 mod mtext_embedded_object;
@@ -74,6 +83,7 @@ mod ole2frame_roundtrip;
 mod ole_frame;
 mod paperview_marker;
 mod passthrough_image_roundtrip;
+mod pdf_fill_outline;
 mod pdf_followups;
 mod pdf_import;
 mod pdf_layers;
@@ -109,7 +119,9 @@ mod user_lin_pat_roundtrip;
 mod view_tables_roundtrip;
 mod view_target;
 mod viewport_clip_roundtrip;
+mod viewport_ucs_roundtrip;
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 mod visualstyle_dwg;
+mod vport_circle_sides;
 mod xclip_roundtrip;
 mod xref_roundtrip;
