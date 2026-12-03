@@ -11,9 +11,12 @@ pub fn style_font(ts: &cadcraft_doc::TextStyle) -> cadcraft_fonts::TextFont {
     cadcraft_fonts::TextFont::resolve_style(&ts.font, &ts.big_font, ts.vertical)
 }
 
-/// Shape a TEXT / ATTRIB / ATTDEF with its style's font and generation flags.
+/// Shape a TEXT / ATTRIB / ATTDEF with its style's font and generation flags, at the height it is
+/// drawn at ([`Drawing::text_height`]: a text stored without a height takes its style's or the
+/// drawing's text size).
 pub fn place_text_entity(d: &Drawing, t: &cadcraft_doc::Text, value: &str) -> (cadcraft_fonts::Shaped, Bounds2) {
-    let (font, params) = text_params(d, t);
+    let (font, mut params) = text_params(d, t);
+    params.height = d.text_height(t);
     cadcraft_fonts::place(&font, value, &params)
 }
 
@@ -43,12 +46,13 @@ fn text_params(d: &Drawing, t: &cadcraft_doc::Text) -> (cadcraft_fonts::TextFont
     (font, p)
 }
 
-/// Lay out an MTEXT with its style's font.
+/// Lay out an MTEXT with its style's font, at the height it is laid out at
+/// ([`Drawing::mtext_height`]).
 pub fn layout_mtext_entity(d: &Drawing, t: &cadcraft_doc::MText) -> cadcraft_fonts::MTextLayout {
     let ts = text_style(d, &t.style);
     let params = cadcraft_fonts::MTextParams {
         insert: t.insert.xy(),
-        height: t.height,
+        height: d.mtext_height(t),
         width: t.width,
         attach: t.attach,
         rotation: t.rotation,
