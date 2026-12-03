@@ -73,26 +73,35 @@ fn explode_block_ref(d: &cadcraft_doc::Drawing, e: &Entity, ins: &cadcraft_doc::
                 })
             })
             .map(|mut ne| {
-                inherit_from_reference(d, e, &mut ne);
+                inherit_from_reference(d, e, &mut ne, ins.block.starts_with("PROXY_"));
                 ne
             })
             .collect(),
     )
 }
 
-/// What a piece of an exploded reference takes from the reference: layer 0, and ByBlock colour,
-/// linetype and lineweight, become the reference's. A reference that is itself ByLayer passes on
-/// what its layer gives, since the piece is judged against its own layer once it stands alone.
-fn inherit_from_reference(d: &cadcraft_doc::Drawing, reference: &Entity, piece: &mut Entity) {
-    let layer = d.layer(&reference.common.layer);
+/// What a piece of an exploded reference takes from the reference: layer 0 becomes the reference's
+/// layer, and ByBlock colour becomes the reference's colour.
+///
+/// For the picture of a proxy (`proxy`, its own object or the generated `PROXY_*` block) ByBlock
+/// linetype and lineweight become the reference's too, since that picture was never a block of the
+/// user's making. A reference that is itself ByLayer passes on what its layer gives only when the
+/// piece stays on another layer: on the reference's own layer the piece stays ByLayer and keeps
+/// following it.
+fn inherit_from_reference(d: &cadcraft_doc::Drawing, reference: &Entity, piece: &mut Entity, proxy: bool) {
     if piece.common.layer == "0" {
         piece.common.layer = reference.common.layer.clone();
     }
+    let own_layer = piece.common.layer.eq_ignore_ascii_case(&reference.common.layer);
+    let layer = if proxy && !own_layer { d.layer(&reference.common.layer) } else { None };
     if piece.common.color == cadcraft_color::Color::ByBlock {
         piece.common.color = match (reference.common.color, layer) {
             (cadcraft_color::Color::ByLayer, Some(l)) => l.color,
             (c, _) => c,
         };
+    }
+    if !proxy {
+        return;
     }
     if piece.common.linetype.eq_ignore_ascii_case("ByBlock") {
         piece.common.linetype = match layer {
@@ -252,7 +261,7 @@ pub(crate) fn explode_kind(d: &cadcraft_doc::Drawing, e: &Entity) -> Option<Vec<
                 .iter()
                 .map(|g| {
                     let mut ne = g.clone();
-                    inherit_from_reference(d, e, &mut ne);
+                    inherit_from_reference(d, e, &mut ne, true);
                     ne
                 })
                 .collect(),

@@ -1593,6 +1593,68 @@ mod proxy_objects_import_on_open_tests {
         assert_eq!(piece.common.color, cadcraft_doc::color::Color::Index(1));
     }
 
+    /// One proxy on layer A, ByLayer in everything, whose picture is a line on `layer` with ByBlock
+    /// everything; the line it explodes into.
+    fn exploded_by_layer_proxy_piece(layer: &str) -> Entity {
+        use cadcraft_doc::Lineweight;
+        let mut d = Drawing::new_metric();
+        d.ensure_layer("A");
+        d.ensure_layer("B");
+        let a = d.layer_mut("A").unwrap();
+        a.linetype = "DASHED".into();
+        a.lineweight = Lineweight::Mm100(50);
+        let mut drawn = Entity::new(Handle(0), EntityKind::Line(Line { a: Vec3::new(0.0, 5.0, 0.0), b: Vec3::new(10.0, 5.0, 0.0) }));
+        drawn.common.layer = layer.into();
+        drawn.common.linetype = "ByBlock".into();
+        drawn.common.lineweight = Lineweight::ByBlock;
+        let unknown = Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics: vec![drawn] };
+        d.add(&Space::Model, Common { layer: "A".into(), ..Common::default() }, EntityKind::Unknown(unknown)).unwrap();
+        let mut s = Session::new();
+        crate::sysvars::set(&mut s, "PROXYOBJECTSIMPORT", &json!(2)).unwrap();
+        add_read(&mut s, d, false, "a.dxf", None);
+        let reference =
+            s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::Insert(_))).map(|e| e.handle).expect("a block reference");
+        s.execute("explode", &json!({"handles": [reference.hex()]})).unwrap();
+        s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::Line(_))).map(|e| (**e).clone()).expect("the picture's line")
+    }
+
+    #[test]
+    fn a_layer_0_piece_of_a_by_layer_proxy_stays_by_layer_and_follows_the_proxys_layer() {
+        use cadcraft_doc::Lineweight;
+        let piece = exploded_by_layer_proxy_piece("0");
+        assert_eq!(piece.common.layer, "A", "layer 0 becomes the proxy's layer");
+        assert!(piece.common.linetype.eq_ignore_ascii_case("ByLayer"), "still ByLayer, not frozen to what layer A gives now");
+        assert_eq!(piece.common.lineweight, Lineweight::ByLayer);
+    }
+
+    #[test]
+    fn a_piece_on_another_layer_than_a_by_layer_proxy_takes_what_the_proxys_layer_gives() {
+        use cadcraft_doc::Lineweight;
+        let piece = exploded_by_layer_proxy_piece("B");
+        assert_eq!(piece.common.layer, "B");
+        assert_eq!(piece.common.linetype, "DASHED");
+        assert_eq!(piece.common.lineweight, Lineweight::Mm100(50));
+    }
+
+    #[test]
+    fn exploding_an_ordinary_block_leaves_its_by_block_linetype_and_lineweight_as_before() {
+        use cadcraft_doc::{Block, Insert, Lineweight};
+        let mut d = Drawing::new_metric();
+        let mut line = Entity::new(Handle(1), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(10.0, 0.0, 0.0) }));
+        line.common.linetype = "ByBlock".into();
+        line.common.lineweight = Lineweight::ByBlock;
+        let mut block = Block::new("BOX");
+        block.entities.push(line);
+        d.blocks.insert("BOX".into(), std::sync::Arc::new(block));
+        let common = Common { linetype: "DASHED".into(), lineweight: Lineweight::Mm100(50), ..Common::default() };
+        let reference = d.add(&Space::Model, common, EntityKind::Insert(Insert { block: "BOX".into(), ..Default::default() })).unwrap();
+        let mut s = Session::new();
+        add_read(&mut s, d, false, "a.dxf", None);
+        s.execute("explode", &json!({"handles": [reference.hex()]})).unwrap();
+        let piece = s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::Line(_))).cloned().expect("the block's line");
+        assert!(piece.common.linetype.eq_ignore_ascii_case("ByBlock"), "general EXPLODE is not changed by this PR");
+        assert_eq!(piece.common.lineweight, Lineweight::ByBlock);
+    }
     #[test]
     fn proxies_can_become_blocks_that_explode_back_into_their_picture() {
         use super::super::modify::{ProxyAs, explode_proxies};
