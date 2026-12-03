@@ -16,6 +16,21 @@ impl Session {
         self.input_line(t, false)
     }
 
+    /// Whether Space with `typed` on the command line types a space instead of submitting: at a
+    /// free-text prompt, or inside an unclosed parenthesised LISP expression where the command
+    /// line evaluates one.
+    pub fn space_is_text(&self, typed: &str) -> bool {
+        if self.current_prompt().is_some_and(|p| p.accept.text && !p.accept.point && !p.accept.number) {
+            return true;
+        }
+        let accepts_lisp = match self.current_prompt() {
+            None => self.lisp_prompt().is_none(),
+            Some(p) => !p.accept.text && self.lisp_prompt().is_none() && !self.lisp_groups_undo(),
+        };
+        let rest = if self.running.is_none() { typed.trim_start() } else { typed };
+        accepts_lisp && matches!(lisp_token_end(rest), Some(None))
+    }
+
     /// One line of input: each space ends an input and an empty input (two spaces in a row, a
     /// trailing space, an empty line) is Enter, which at `Command:` repeats the last command. In a
     /// script, a free-text prompt (TEXT/MTEXT contents) takes the rest of the line, a prompt with
@@ -25,6 +40,11 @@ impl Session {
         let mut rest = line;
         let mut first = true;
         loop {
+            // A script's next input goes to what the routine an earlier one started waits for, or
+            // comes after that routine: carry it on first, as the window's frames would.
+            if script {
+                self.lisp_run_until_input();
+            }
             if self.running.is_none() {
                 if !script && !first {
                     return Ok(());
@@ -89,11 +109,12 @@ impl Session {
         if tt.starts_with('\'') {
             return self.start(tt);
         }
-        // A LISP expression typed at a command's prompt: its value is the answer.
+        // A LISP expression typed at a command's prompt: its value is the answer, so it runs to
+        // the end first, with a short allowance (the interface waits for it).
         // Not at a free-text prompt: there the text is the answer (CAL takes "(3+4)*2").
         if lisp && lisp_expression(tt) && !prompt.accept.text && self.lisp_prompt().is_none() && !self.lisp_groups_undo() {
             let src = tt.strip_prefix('!').unwrap_or(tt).to_string();
-            let v = match self.lisp_eval(&src, false, true, Vec::new()) {
+            let v = match self.lisp_eval_answer(&src) {
                 Ok(Some(Ok(v))) => v,
                 Ok(_) => return Ok(()),
                 Err(e) => {
@@ -107,7 +128,8 @@ impl Session {
                 lisp::value::Value::Real(r) => self.typed_token(&format!("{r}"), false),
                 lisp::value::Value::Str(s) => self.typed_token(&s, false),
                 other => match other.as_point() {
-                    Some(p) => self.input(Input::Point(Vec2::new(p[0], p[1]))),
+                    // A point from LISP is in the current UCS, as typed coordinates are.
+                    Some(p) => self.input(Input::Point(self.input_ucs().to_wcs(Vec2::new(p[0], p[1])))),
                     None => {
                         self.echo(format!("Invalid input: {}", lisp::value::to_text(&other, true)));
                         Ok(())
@@ -116,9 +138,26 @@ impl Session {
             };
         }
         // At "Select objects" prompts the selection modes (Previous, Last, ALL) win over a command
-        // keyword sharing the letter (HATCH's "picK internal point" against `P`).
-        let selection_mode = prompt.accept.select
-            && matches!(tt.strip_prefix('_').unwrap_or(tt).to_ascii_lowercase().as_str(), "all" | "l" | "last" | "p" | "previous");
+        // keyword sharing the letter (HATCH's "picK internal point" against `P`). A word typed with
+        // the Greek keyboard layout active is read by its keys there too: Λ is Last at COUNT's prompt,
+        // not List.
+        let selection_mode = prompt.accept.select && {
+            let word = tt.strip_prefix('_').unwrap_or(tt);
+            let keys = crate::keyboard::latin_keys(word).unwrap_or_else(|| word.to_ascii_lowercase());
+            matches!(keys.as_str(), "all" | "l" | "last" | "p" | "previous")
+        };
+        // A Greek word that is an existing name at a prompt that takes one is that name, in any case:
+        // ΣΟΛΙΔ is also the keys of Solid.
+        let existing = if matches!(prompt.picker, Some(crate::Picker::HatchPattern(_))) {
+            crate::keyboard::greek_fold(tt).and_then(|_| cmd::hatch::pattern_named(tt))
+        } else if prompt.takes_block {
+            self.greek_block_name(tt)
+        } else {
+            None
+        };
+        if let Some(name) = existing {
+            return self.input(Input::Text(name));
+        }
         // A leading underscore asks for a keyword by its English name, whatever the interface
         // language (`_M`, `_Yes`): scripts and LISP routines write them that way. (Snap
         // overrides such as `_cen` were taken above.)
@@ -129,7 +168,8 @@ impl Session {
             return self.input(Input::Keyword(k));
         }
         if prompt.accept.point {
-            if let Some(p) = prompt::parse_point_with(tt, self.last_point, &self.angle_settings()) {
+            self.note_tilted_ucs();
+            if let Some(p) = self.parse_typed_point(tt, self.last_point) {
                 self.last_polar = prompt::parse_polar_text(tt, &self.angle_settings());
                 return self.input(Input::Point(p));
             }
@@ -167,12 +207,20 @@ impl Session {
             return Err(EngineError::BadParams { cmd: "script".into(), msg: "a script is already running; nested scripts are not supported".into() });
         }
         self.in_script = true;
+        // A script that a LISP routine started (`(command "_.script" …)`) feeds its own lines: they
+        // are not the routine's input, so a command they start answers as from a script.
+        let program_input = std::mem::replace(&mut self.program_input, false);
         let r = self.script_lines(text);
+        self.program_input = program_input;
+        // The routine the last input started or answered runs on too: with no window, nothing
+        // would carry it on once the script returns.
+        self.lisp_run_until_input();
         self.in_script = false;
         r
     }
 
     fn script_lines(&mut self, text: &str) -> Result<()> {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         for line in text.lines() {
             // Trailing spaces are inputs (Enter); other trailing whitespace (`\r`) is not.
             let line = line.trim_end_matches(|c: char| c.is_whitespace() && c != ' ');
@@ -192,41 +240,105 @@ fn lisp_expression(t: &str) -> bool {
 }
 
 /// The next command-line input in `rest` and what follows it: up to a space or tab, except that
-/// a LISP expression runs to its closing parenthesis (spaces and quoted strings inside it).
+/// a LISP expression runs to its closing parenthesis (spaces, quoted strings and comments
+/// inside it).
 fn next_token(rest: &str) -> (&str, Option<&str>) {
-    let lead = rest.len() - rest.trim_start_matches('!').len();
-    if rest.get(lead..).is_some_and(|r| r.starts_with('(')) {
-        let (mut depth, mut in_str, mut escaped) = (0i32, false, false);
-        for (i, c) in rest.char_indices().skip(lead) {
-            if in_str {
-                match (escaped, c) {
-                    (true, _) => escaped = false,
-                    (false, '\\') => escaped = true,
-                    (false, '"') => in_str = false,
-                    _ => {}
-                }
-                continue;
-            }
-            match c {
-                '"' => in_str = true,
-                '(' => depth += 1,
-                ')' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        let end = i + 1;
-                        // As after any input, a space ends it and a trailing one is Enter.
-                        let more = rest.get(end..).filter(|m| !m.is_empty()).map(|m| m.strip_prefix([' ', '\t']).unwrap_or(m));
-                        return (&rest[..end], more);
-                    }
-                }
-                _ => {}
-            }
+    match lisp_token_end(rest) {
+        Some(Some(end)) => {
+            // As after any input, a space ends it and a trailing one is Enter.
+            let more = rest.get(end..).filter(|m| !m.is_empty()).map(|m| m.strip_prefix([' ', '\t']).unwrap_or(m));
+            (&rest[..end], more)
         }
         // Unbalanced: all of it (the reader reports the error).
-        return (rest, None);
+        Some(None) => (rest, None),
+        None => match rest.split_once([' ', '\t']) {
+            Some((tok, more)) => (tok, Some(more)),
+            None => (rest, None),
+        },
     }
-    match rest.split_once([' ', '\t']) {
-        Some((tok, more)) => (tok, Some(more)),
-        None => (rest, None),
+}
+
+/// For `rest` starting a parenthesised LISP form (`(…` or `!(…`), the byte offset past its
+/// matching `)`, or `Some(None)` while it is still open; `None` when `rest` is not one.
+fn lisp_token_end(rest: &str) -> Option<Option<usize>> {
+    let lead = rest.len() - rest.trim_start_matches('!').len();
+    let body = rest.get(lead..)?;
+    if !body.starts_with('(') {
+        return None;
+    }
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut chars = body.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if in_str {
+            match c {
+                '\\' => {
+                    chars.next();
+                }
+                '"' => in_str = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            ';' if chars.peek().is_some_and(|(_, n)| *n == '|') => {
+                chars.next();
+                while let Some((_, bc)) = chars.next() {
+                    if bc == '|' && chars.peek().is_some_and(|(_, n)| *n == ';') {
+                        chars.next();
+                        break;
+                    }
+                }
+            }
+            ';' => {
+                for (_, lc) in chars.by_ref() {
+                    if lc == '\n' {
+                        break;
+                    }
+                }
+            }
+            '"' => in_str = true,
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(Some(lead + i + 1));
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_lisp_forms_treat_space_as_text_only_where_lisp_evaluates() {
+        let mut s = Session::new();
+        assert!(s.space_is_text("(+ 1"));
+        assert!(s.space_is_text("  (+ 1"));
+        assert!(s.space_is_text("!(+ 1"));
+        assert!(s.space_is_text("(princ \"a ) b\""));
+        assert!(s.space_is_text("(princ ;| ) |; 1"));
+        assert!(s.space_is_text("(+ 1 ; )"));
+        assert!(!s.space_is_text("(+ 1 ; )\n 2)"));
+        assert!(!s.space_is_text("(+ 1 2)"));
+        assert!(!s.space_is_text("!x"));
+        assert!(!s.space_is_text("line"));
+        assert_eq!(next_token("(+ 1 ;| ) |; 2) rest"), ("(+ 1 ;| ) |; 2)", Some("rest")));
+        assert_eq!(next_token("(+ 1 ; )\n 2) rest"), ("(+ 1 ; )\n 2)", Some("rest")));
+
+        s.cmdline("circle").unwrap();
+        assert!(s.space_is_text("(list 1"));
+        assert!(!s.space_is_text("(list 1 2)"));
+        s.cancel();
+
+        // Prompts inside a waiting LISP routine (`getpoint`) do not evaluate LISP expressions.
+        s.cmdline("(getpoint)").unwrap();
+        assert!(!s.space_is_text("(+ 1"));
+        s.cancel();
     }
 }
