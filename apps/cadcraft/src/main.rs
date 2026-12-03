@@ -498,6 +498,38 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
     Some(launch.passthrough_args)
 }
 
+/// Whether the libraries winit's X11 backend opens at startup are installed (libX11, libXcursor,
+/// libX11-xcb and libXi; libX11-xcb brings in libxcb; and libxkbcommon-x11, for the keyboard).
+/// The deb and rpm only recommend them, and a forced X11 backend without them fails to start
+/// (winit panics when libxkbcommon-x11 is missing).
+#[cfg(all(unix, not(target_os = "macos")))]
+fn x11_libraries_load() -> bool {
+    use x11_dl::{xcursor::Xcursor, xinput2::XInput2, xlib::Xlib, xlib_xcb::Xlib_xcb};
+    let missing = [Xlib::open().err(), Xcursor::open().err(), Xlib_xcb::open().err(), XInput2::open().err()];
+    let mut missing: Vec<String> = missing.into_iter().flatten().map(|e| e.to_string()).collect();
+    if xkbcommon_dl::x11::xkbcommon_x11_option().is_none() {
+        missing.push("libxkbcommon-x11.so.0 could not be loaded".into());
+    }
+    if !missing.is_empty() {
+        log::warn!("CADCRAFT_X11: X11 libraries missing, using the native Wayland backend: {}", missing.join("; "));
+    }
+    missing.is_empty()
+}
+
+/// Whether to force winit's X11 backend (XWayland on a Wayland desktop): an X display is there,
+/// `CADCRAFT_X11` is on, and the X11 libraries load. The libraries are probed last, only when X11
+/// would otherwise be chosen.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn use_x11(display: bool, setting: Switch, x11_libraries_load: impl FnOnce() -> bool) -> bool {
+    display && setting == Switch::On && x11_libraries_load()
+}
+
+/// Whether a display variable names something: set and not empty, as winit reads them.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn set(v: Option<&std::ffi::OsStr>) -> bool {
+    v.is_some_and(|v| !v.is_empty())
+}
+
 /// Parse CLI options (`--control`, `--sample`, files, `--version`), install logging and I/O hooks, build the services and app, and run eframe.
 fn main() -> eframe::Result {
     // A copy of this program started to read or write a DWG file does only that. It is started
@@ -589,9 +621,21 @@ fn main() -> eframe::Result {
         cadcraft_engine::fonts::ttf::set_fallback_fonts(list);
     }
     let surface = cadcraft_ui_egui::gpu::surface_config(vars.vsync, cfg!(all(unix, not(target_os = "macos"))));
-    // XWayland when it's there (see below), unless CADCRAFT_WAYLAND=1 keeps the native Wayland backend.
-    let forced_x11 = cfg!(all(unix, not(target_os = "macos"))) && std::env::var_os("DISPLAY").is_some() && vars.wayland != Switch::On;
-    let frame = cadcraft_ui_egui::framework::frame_decision(forced_x11);
+    // winit runs natively on a Wayland desktop: sharp at fractional scales, with working input
+    // methods, and file drops from the file manager through storytold/winit's W15 patch.
+    // CADCRAFT_X11=1 runs through XWayland instead, as a fallback where the native backend
+    // misbehaves; 0, off or unset leaves it off. The X11 libraries are only recommended by the
+    // packages, so without them the setting is ignored rather than failing.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let forced_x11 = use_x11(set(std::env::var_os("DISPLAY").as_deref()), vars.x11, x11_libraries_load);
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    let forced_x11 = false;
+    // Read before the window opens: Use system title bar decides the window's frame.
+    let (workspace, restored, workspace_error) = workspace::Workspace::load(vars.config_dir.as_deref());
+    // Where the desktop leaves the window frame to the app (GNOME on Wayland), the framework's title
+    // bar carries the window buttons, unless Options ▸ Display ▸ Use system title bar is on.
+    let title_bar = cadcraft_ui_egui::title_bar::decide(forced_x11, restored.as_ref().is_some_and(|ui| ui.system_title_bar));
+    let frame = cadcraft_ui_egui::framework::frame_decision(forced_x11).or_else(|| title_bar.as_ref().map(|t| t.decision().clone()));
     let persistence_path = vars
         .portable_storage_file
         .clone()
@@ -620,9 +664,6 @@ fn main() -> eframe::Result {
             d
         });
     }
-    // winit has no file drag-and-drop on Wayland (only on X11), so dropping files from the file
-    // manager showed a "no" cursor. Run through XWayland when it's there; CADCRAFT_WAYLAND=1
-    // keeps the native Wayland backend.
     #[cfg(all(unix, not(target_os = "macos")))]
     if forced_x11 {
         options.event_loop_builder = Some(Box::new(|b| {
@@ -666,7 +707,6 @@ fn main() -> eframe::Result {
             {
                 app.services.start_pick = Some(start_pick(cc.egui_ctx.clone()));
             }
-            let (workspace, restored, workspace_error) = workspace::Workspace::load(vars.config_dir.as_deref());
             if let Some(ui) = restored {
                 app.ui = ui;
             }
@@ -716,6 +756,9 @@ fn main() -> eframe::Result {
                 app.session.set_lisp_support_dir(Some(support));
             }
             app.integrated_titlebar = cadcraft_ui_egui::framework::draws_title_row(frame.as_ref());
+            if let Some(title_bar) = title_bar {
+                app.set_title_bar(title_bar);
+            }
             if surface.present_mode == eframe::wgpu::PresentMode::AutoNoVsync {
                 app.frame_cap = Some(cadcraft_ui_egui::gpu::FrameCap::new(240));
             }
@@ -780,6 +823,37 @@ fn main() -> eframe::Result {
 mod tests {
     use super::{filters_for_save, follow_desktop, nightly_version_line, saved_window, version_string, window_options, without_tiny_window};
     use crate::renderer::STENCIL_BITS;
+
+    /// A Wayland desktop without the X11 libraries (libxkbcommon-x11 removed, or a package
+    /// installed without its recommendations) crashed at startup: X11 was forced through XWayland
+    /// and winit panicked loading them. Native Wayland is now the default, `CADCRAFT_X11=1` asks
+    /// for X11 only when the libraries load, and probing them never panics, whichever of them
+    /// this machine has.
+    #[test]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn x11_only_when_asked_for_and_the_libraries_load() {
+        use super::{use_x11, x11_libraries_load};
+        use cadcraft_ui_egui::switch::Switch;
+        let unprobed = || -> bool { panic!("the libraries are probed only when X11 would be chosen") };
+        assert!(!use_x11(true, Switch::Default, unprobed), "native Wayland by default");
+        assert!(!use_x11(true, Switch::Off, unprobed), "CADCRAFT_X11=0 leaves it off");
+        assert!(!use_x11(false, Switch::On, unprobed), "no X display");
+        assert!(use_x11(true, Switch::On, || true));
+        assert!(!use_x11(true, Switch::On, || false), "missing X11 libraries: native Wayland, no crash");
+        let loaded = x11_libraries_load();
+        assert_eq!(use_x11(true, Switch::On, || loaded), loaded);
+    }
+
+    /// An empty `DISPLAY` names no X server, so `CADCRAFT_X11=1` can't force X11 with it.
+    #[test]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn an_empty_display_is_no_display() {
+        use super::set;
+        use std::ffi::OsStr;
+        assert!(set(Some(OsStr::new(":0"))));
+        assert!(!set(Some(OsStr::new(""))));
+        assert!(!set(None));
+    }
 
     #[test]
     fn save_dialog_offers_dwg_with_the_drawing_format_first() {

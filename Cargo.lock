@@ -781,6 +781,8 @@ dependencies = [
  "winit",
  "winresource",
  "winsafe",
+ "x11-dl",
+ "xkbcommon-dl",
  "zbus",
 ]
 

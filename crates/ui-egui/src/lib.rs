@@ -74,11 +74,13 @@ pub mod quick;
 pub mod save_loss;
 pub mod shortcut_menus;
 pub mod theme;
+pub mod title_bar;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod updates_ui;
 pub mod viewcube;
 pub mod vpscale;
 pub mod wblock;
+mod window_edges;
 
 pub mod exchange;
 mod file_provider_app;
@@ -150,6 +152,10 @@ pub struct UiState {
     pub last_lisp_dir: Option<String>,
     /// The folder the Command Aliases dialog last imported a `.pgp` file from.
     pub last_pgp_dir: Option<String>,
+    /// Options ▸ Display ▸ Use system title bar: where the desktop leaves the window frame to the app (GNOME on
+    /// Wayland), keep the desktop's frame instead of the framework's title bar ([`title_bar`]). Kept in the desktop
+    /// workspace file, which is read before the window opens.
+    pub system_title_bar: bool,
 }
 
 /// A DXF/DWG file version (2000 … 2018).
@@ -230,6 +236,7 @@ impl Default for UiState {
             hatch_patterns: Default::default(),
             last_lisp_dir: None,
             last_pgp_dir: None,
+            system_title_bar: false,
         }
     }
 }
@@ -323,6 +330,8 @@ pub struct CadApp {
     /// Drawings being read on worker threads ([`opening`]).
     pub opening: opening::Opening,
     pub integrated_titlebar: bool,
+    /// Both frames of Use system title bar, where it applies ([`title_bar::TitleBar`]).
+    title_bar: Option<title_bar::TitleBar>,
     control_rx: Option<Receiver<ControlRequest>>,
     /// Fresh surface and identity snapshot (see [`capture`]).
     pub(crate) capture_geometry: Option<capture::CaptureGeometry>,
@@ -439,6 +448,7 @@ impl CadApp {
             status: None,
             opening: opening::Opening::default(),
             integrated_titlebar: false,
+            title_bar: None,
             control_rx: None,
             capture_geometry: None,
             capture_epoch: 0,
@@ -1293,6 +1303,7 @@ impl CadApp {
         self.sync_bars();
         control::begin_frame(ui.ctx());
         let t = theme::Tokens::get();
+        self.follow_title_bar(ui.ctx());
         chrome::title_and_toolbar(self, ui);
         if self.ui.in_window_menu {
             menus::menu_bar(self, ui);
@@ -1326,6 +1337,8 @@ impl CadApp {
         autosave::gpu_notice(self, ui.ctx());
         autosave::failure_notice(self, ui.ctx());
         self.run_framework_dialogs(ui);
+        // Last, so the edges' resize cursors win over the drawing area's.
+        window_edges::show(ui.ctx());
         self.frame_ms = now_ms() - t0;
     }
 
