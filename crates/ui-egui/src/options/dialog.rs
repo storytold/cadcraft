@@ -55,7 +55,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
                 "files" => files(app, ui, &mut changes),
                 "drafting" => drafting(app, ui, &mut changes, &mut start),
                 "selection" => selection(app, ui, &mut changes),
-                "preferences" => preferences(app, ui, &mut changes),
+                "preferences" => preferences(app, ui, &mut changes, &mut start),
                 "profiles" => profiles(app, ui, &mut changes),
                 _ => display(app, ui, &mut changes),
             }
@@ -558,7 +558,7 @@ fn aci_row(ui: &mut egui::Ui, current: u8, key: &str, changes: &mut Map<String, 
 }
 
 /// Preferences tab: interface language, largest-array limit, time-sensitive right-click and the Right-Click Customization window; edits accumulate in `changes`.
-fn preferences(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
+fn preferences(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>, start: &mut Option<&'static str>) {
     let mut right_click = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique(RIGHT_CLICK)).unwrap_or(false));
     grid(ui, "options_preferences", |ui| {
         let language_caption = ui.label(crate::tl!("Interface language"));
@@ -573,6 +573,14 @@ fn preferences(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>
             changes.insert("interfaceLanguage".into(), json!(lang.code()));
         }
         ui.end_row();
+
+        if app.services.load_system_fonts.is_some() {
+            ui.label("");
+            if ui.button(crate::tl!("Load System Installed Fonts")).clicked() {
+                *start = Some("font.loadSystem");
+            }
+            ui.end_row();
+        }
 
         let array_caption = ui.label(crate::tl!("Largest array"));
         let mut max = app.session.settings.maxarray;

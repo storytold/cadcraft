@@ -280,9 +280,11 @@ struct Db {
     paths: HashMap<String, Source>,
     /// Loaded or registered font file bytes, by lower-case file stem.
     files: HashMap<String, Arc<Vec<u8>>>,
-    /// The keys of `files` given by [`register`]: kept over a file of the same stem, and by a
-    /// rescan.
+    /// The keys of `files` given by [`register`] or [`install_font`]: kept over a file of the same
+    /// stem, and by a rescan.
     registered: std::collections::HashSet<String>,
+    /// Total bytes across `registered` entries, bounded by [`MAX_REGISTERED_BYTES`].
+    registered_bytes: usize,
     /// Name lookups already answered, found or not.
     resolved: HashMap<String, Option<Face>>,
     fallback: Fallback,
@@ -583,9 +585,14 @@ pub fn installed() -> Vec<FontFile> {
                 Source::File(p) => p.file_name().map_or_else(|| stem.clone(), |n| n.to_string_lossy().to_string()),
                 Source::Static(_) => stem.clone(),
             };
-            (stem.clone(), name, g.user.contains(stem))
+            (stem.clone(), name, g.user.contains(stem) || g.registered.contains(stem))
         })
         .collect();
+    for stem in &g.registered {
+        if !g.paths.contains_key(stem) {
+            list.push((stem.clone(), stem.clone(), true));
+        }
+    }
     list.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())));
     let mut named = 0usize;
     list.into_iter()
@@ -673,16 +680,15 @@ impl Db {
         self.by_family(k).or_else(|| self.user_family(k))
     }
 
-    /// A face in the user's font folders whose family or full name is `k`, whatever its file is
-    /// called (the folders are small; at most 200 files are looked at).
+    /// A face in the user's font folders or runtime-registered fonts whose family or full name is
+    /// `k`, whatever its file is called.
     fn user_family(&mut self, k: &str) -> Option<Face> {
         let want = norm(k);
         if want.is_empty() {
             return None;
         }
-        let mut stems: Vec<String> = self.user.iter().cloned().collect();
-        stems.sort();
-        for stem in stems.into_iter().take(200) {
+        let stems: std::collections::BTreeSet<String> = self.user.iter().chain(self.registered.iter()).cloned().collect();
+        for stem in stems.into_iter().take(MAX_REGISTERED_FONTS) {
             let Some(names) = self.face_names(&stem) else { continue };
             let Some(i) = names.faces.iter().position(|f| f.iter().any(|n| *n == want || format!("{n}regular") == want)) else { continue };
             // Only the file that has the face is kept, charged to the load budget like any other
@@ -836,14 +842,139 @@ pub(crate) fn rank_fallback(stems: &[String]) -> Vec<String> {
     v.into_iter().map(|(_, _, s)| s).collect()
 }
 
+/// Largest single font file accepted for runtime installation (browser uploads, IndexedDB,
+/// server fonts, and local system fonts).
+pub const MAX_RUNTIME_FONT_BYTES: usize = 64 << 20;
+const MAX_REGISTERED_FONTS: usize = 512;
+const MAX_REGISTERED_BYTES: usize = 256 << 20;
+
+/// Whether `name` ends with a TrueType or OpenType extension CADCraft reads (`.ttf`, `.otf`,
+/// `.ttc`, `.otc`).
+pub fn is_font_file_name(name: &str) -> bool {
+    let base = name.trim().rsplit(['/', '\\']).next().unwrap_or("");
+    let Some((stem, ext)) = base.rsplit_once('.') else { return false };
+    !stem.is_empty() && matches!(ext.to_ascii_lowercase().as_str(), "ttf" | "otf" | "ttc" | "otc")
+}
+
+/// Why [`install_font`] refused font bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FontInstallError {
+    Empty,
+    TooLarge { len: usize, max: usize },
+    Invalid,
+    TooMany,
+    AlreadyAvailable(String),
+}
+
+impl std::fmt::Display for FontInstallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Empty => write!(f, "font file is empty"),
+            Self::TooLarge { len, max } => write!(f, "font file is {} MB, larger than the {} MB limit", len >> 20, max >> 20),
+            Self::Invalid => write!(f, "not a valid TrueType or OpenType font"),
+            Self::TooMany => write!(f, "too many runtime fonts loaded"),
+            Self::AlreadyAvailable(key) => write!(f, "font {key:?} is already installed"),
+        }
+    }
+}
+
+impl std::error::Error for FontInstallError {}
+
+/// Metadata returned by [`install_font`] when a font file is validated and added.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstalledFont {
+    pub key: String,
+    pub families: Vec<String>,
+    pub faces: usize,
+}
+
+fn validate_runtime_font(name: &str, bytes: Vec<u8>) -> Result<(String, Arc<Vec<u8>>, Vec<String>, usize), FontInstallError> {
+    use skrifa::raw::TableProvider as _;
+    if bytes.is_empty() {
+        return Err(FontInstallError::Empty);
+    }
+    if bytes.len() > MAX_RUNTIME_FONT_BYTES {
+        return Err(FontInstallError::TooLarge { len: bytes.len(), max: MAX_RUNTIME_FONT_BYTES });
+    }
+    let arc = Arc::new(bytes);
+    let parsed = faces(&arc);
+    if parsed.is_empty() || !parsed.iter().any(|face| face.font().is_some_and(|font| font.cmap().is_ok())) {
+        return Err(FontInstallError::Invalid);
+    }
+    let mut families = Vec::new();
+    for face in &parsed {
+        if let Some(fam) = face.family_name()
+            && !families.contains(&fam)
+        {
+            families.push(fam);
+        }
+    }
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let mut k = key(base);
+    if k.is_empty() {
+        k = families.first().map(|f| key(f)).filter(|s| !s.is_empty()).unwrap_or_else(|| "font".to_string());
+    }
+    Ok((k, arc, families, parsed.len()))
+}
+
+/// Validate and install font bytes at runtime (browser uploads, IndexedDB, server fonts, local
+/// system fonts), bumping both text-layout and lookup generations when the font set changes.
+pub fn install_font(name: &str, bytes: Vec<u8>) -> Result<InstalledFont, FontInstallError> {
+    let (k, arc, families, face_count) = validate_runtime_font(name, bytes)?;
+    {
+        let mut g = lock();
+        if g.registered.contains(&k) && g.files.get(&k).is_some_and(|existing| existing.as_ref() == arc.as_ref()) {
+            return Err(FontInstallError::AlreadyAvailable(k));
+        }
+        let old_len = if g.registered.contains(&k) { g.files.get(&k).map_or(0, |b| b.len()) } else { 0 };
+        let next_bytes = g.registered_bytes.saturating_sub(old_len).saturating_add(arc.len());
+        if (!g.registered.contains(&k) && g.registered.len() >= MAX_REGISTERED_FONTS) || next_bytes > MAX_REGISTERED_BYTES {
+            return Err(FontInstallError::TooMany);
+        }
+        g.registered_bytes = next_bytes;
+        g.files.insert(k.clone(), arc);
+        g.registered.insert(k.clone());
+        g.face_names.remove(&k);
+        g.resolved.clear();
+        g.fallback = Fallback::default();
+    }
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
+    changed();
+    Ok(InstalledFont { key: k, families, faces: face_count })
+}
+
+/// Every face across runtime-registered fonts (`register` / `install_font`), ordered stably for
+/// UI fallback selection. Returns an empty list when no runtime fonts have been registered.
+pub fn registered_faces() -> Vec<(String, Face)> {
+    let entries: Vec<(String, Arc<Vec<u8>>)> = {
+        let g = lock();
+        let stems: Vec<String> = g.registered.iter().filter(|k| g.files.contains_key(*k)).cloned().collect();
+        if stems.is_empty() {
+            return Vec::new();
+        }
+        rank_fallback(&stems).into_iter().filter_map(|k| g.files.get(&k).cloned().map(|arc| (k, arc))).collect()
+    };
+    let mut out = Vec::new();
+    for (stem, arc) in entries {
+        for face in faces(&arc) {
+            out.push((stem.clone(), face));
+        }
+    }
+    out
+}
+
 /// Register font bytes under a name (web builds and tests).
 pub fn register(name: &str, bytes: Vec<u8>) {
-    let mut g = lock();
-    let k = key(name);
-    g.files.insert(k.clone(), Arc::new(bytes));
-    g.registered.insert(k);
-    g.resolved.clear();
-    g.fallback = Fallback::default();
+    {
+        let mut g = lock();
+        let k = key(name);
+        g.files.insert(k.clone(), Arc::new(bytes));
+        g.registered.insert(k.clone());
+        g.face_names.remove(&k);
+        g.resolved.clear();
+        g.fallback = Fallback::default();
+    }
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
     changed();
 }
 
@@ -1950,5 +2081,30 @@ mod scan_tests {
         let found = scan_dirs(&[other.clone(), looped.clone()], false);
         std::fs::remove_dir_all(&root).unwrap();
         assert!(found.contains_key("a") && found.contains_key("b"), "{found:?}");
+    }
+}
+
+#[cfg(test)]
+mod runtime_font_validation_tests {
+    use super::*;
+
+    #[test]
+    fn font_file_name_detection_accepts_only_supported_extensions() {
+        for ok in ["NotoSans.ttf", "sub/NotoSansCJKsc-Regular.OTF", "dir\\PingFang.ttc", "a.otc"] {
+            assert!(is_font_file_name(ok), "{ok}");
+        }
+        for bad in ["", ".ttf", "readme.txt", "font.ttf.bak", "notes.shx", "sub/noext"] {
+            assert!(!is_font_file_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn runtime_font_validation_rejects_empty_oversized_and_corrupt_inputs() {
+        assert_eq!(validate_runtime_font("a.ttf", Vec::new()).unwrap_err(), FontInstallError::Empty);
+        assert_eq!(
+            validate_runtime_font("a.ttf", vec![0; MAX_RUNTIME_FONT_BYTES + 1]).unwrap_err(),
+            FontInstallError::TooLarge { len: MAX_RUNTIME_FONT_BYTES + 1, max: MAX_RUNTIME_FONT_BYTES }
+        );
+        assert_eq!(validate_runtime_font("a.ttf", b"not a font".to_vec()).unwrap_err(), FontInstallError::Invalid);
     }
 }

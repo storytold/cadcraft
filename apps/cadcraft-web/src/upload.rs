@@ -17,8 +17,8 @@ use web_sys::js_sys;
 
 /// The hidden file input (one at a time; a cancelled pick leaves it until the next one).
 const INPUT_ID: &str = "cadcraft_open_input";
-/// What the picker offers: the formats OPEN reads, and the SHX fonts drawings name.
-const ACCEPT: &str = ".dxf,.dwg,.pdf,.shx";
+/// What the picker offers: the formats OPEN reads, SHX fonts, and TrueType/OpenType fonts.
+const ACCEPT: &str = ".dxf,.dwg,.pdf,.shx,.ttf,.otf,.ttc,.otc";
 
 /// Most files taken from one pick.
 const MAX_PICKED: u32 = 64;
@@ -147,18 +147,34 @@ impl Inbox {
         self.ctx.request_repaint();
     }
 
-    /// Open what arrived since the last frame (or report why it couldn't be read). Fonts are
-    /// registered first, so drawings opened with them draw with them.
+    /// Open what arrived since the last frame (or report why it couldn't be read). Fonts (SHX and
+    /// TTF/OTF/TTC/OTC) are registered first, so drawings opened with them draw with them.
     pub fn drain(&self, app: &mut CadApp) {
-        let (fonts, files): (Vec<Upload>, Vec<Upload>) = self.files.take().into_iter().partition(|u| u.as_ref().is_ok_and(|(n, _)| is_shx(n)));
+        let (fonts, files): (Vec<Upload>, Vec<Upload>) =
+            self.files.take().into_iter().partition(|u| u.as_ref().is_ok_and(|(n, _)| is_shx(n) || cadcraft_fonts::ttf::is_font_file_name(n)));
         let mut registered = false;
         for (name, bytes) in fonts.into_iter().flatten() {
-            match cadcraft_fonts::shx::register(&name, &bytes) {
-                Ok(()) => registered = true,
-                Err(e) => app.open_failed(format!("{name}: {e}")),
+            if is_shx(&name) {
+                match cadcraft_fonts::shx::register(&name, &bytes) {
+                    Ok(()) => registered = true,
+                    Err(e) => app.open_failed(format!("{name}: {e}")),
+                }
+            } else {
+                match cadcraft_fonts::ttf::install_font(&name, bytes.clone()) {
+                    Ok(installed) => {
+                        crate::font_store::store(&name, &bytes);
+                        registered = true;
+                        let label = if installed.families.is_empty() { installed.key } else { installed.families.join(", ") };
+                        let msg = format!("Installed font {label}");
+                        app.session.echo(msg.clone());
+                        app.set_status(msg);
+                    }
+                    Err(cadcraft_fonts::ttf::FontInstallError::AlreadyAvailable(_)) => {}
+                    Err(e) => app.open_failed(format!("{name}: {e}")),
+                }
             }
         }
-        if registered {
+        if registered && app.session.doc().is_ok() {
             let _ = app.run("regenall", serde_json::json!({}));
         }
         for upload in files {

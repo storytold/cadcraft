@@ -30,6 +30,7 @@
 	About	关于
 	About CADCraft	关于 CADCraft
 	Absolute	绝对
+	Add Font	添加字体
 	Add Leader	添加引线
 	Align	对齐
 	Align Text	对齐文字
@@ -1158,6 +1159,7 @@
 	Apply to Layout	应用到布局
 	Preview	预览
 	Load Application...	加载应用程序...
+	Load System Installed Fonts	加载系统已安装字体
 	Enter name of LISP file to load	输入要加载的 LISP 文件名
 	Enter geometric characteristic	输入几何特征
 	Enter block names to extract	输入要提取的块名

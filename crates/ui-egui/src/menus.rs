@@ -140,6 +140,8 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("ui.dialog.find", "Find and Replace", &[], Some("Cmd+F")),
     ("ui.shortcuts", "Keyboard Shortcuts...", &["Tools", "Customize", "Keyboard Shortcuts..."], None),
     ("ui.language", "Language", &[], None),
+    ("font.add", "Add Font", &[], None),
+    ("font.loadSystem", "Load System Installed Fonts", &[], None),
     ("ui.noop", "", &[], None),
     ("ui.quit", "Quit CADCraft", &[], Some("Cmd+Q")),
 ];
@@ -381,6 +383,50 @@ fn run_language_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
     Some(Ok(json!({"interfaceLanguage": preference.code(), "shown": shown})))
 }
 
+fn run_font_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    match id {
+        "font.add" => {
+            let Some(data) = params.get("data").and_then(Value::as_str) else {
+                return Some(Err("font.add requires base64 \"data\"".to_string()));
+            };
+            let Some(bytes) = cadcraft_engine::cmd::file::base64_decode(data) else {
+                return Some(Err("invalid base64 font data".to_string()));
+            };
+            let name = params.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or("font.ttf");
+            let persist = params.get("persist").and_then(Value::as_bool).unwrap_or(true);
+            let result = match cadcraft_fonts::ttf::install_font(name, bytes.clone()) {
+                Ok(installed) => {
+                    if persist && let Some(store) = &app.services.store_font {
+                        store(name, &bytes);
+                    }
+                    Ok(json!({
+                        "key": installed.key,
+                        "families": installed.families,
+                        "faces": installed.faces,
+                        "alreadyAvailable": false,
+                        "shownLanguage": app.language(),
+                    }))
+                }
+                Err(cadcraft_fonts::ttf::FontInstallError::AlreadyAvailable(key)) => Ok(json!({
+                    "key": key,
+                    "alreadyAvailable": true,
+                    "shownLanguage": app.language(),
+                })),
+                Err(e) => Err(e.to_string()),
+            };
+            Some(result)
+        }
+        "font.loadSystem" => match &app.services.load_system_fonts {
+            Some(load) => {
+                load();
+                Some(Ok(json!({ "started": true })))
+            }
+            None => Some(Err("System font loading is only available in the browser.".to_string())),
+        },
+        _ => None,
+    }
+}
+
 fn run_close_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     match id {
         "close" if params.is_null() => {
@@ -420,6 +466,9 @@ fn run_settings_and_close_command(app: &mut CadApp, id: &str, params: &Value) ->
         return Some(result);
     }
     if let Some(result) = run_language_command(app, id, params) {
+        return Some(result);
+    }
+    if let Some(result) = run_font_command(app, id, params) {
         return Some(result);
     }
     if let Some(result) = run_close_command(app, id, params) {

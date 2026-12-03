@@ -396,6 +396,17 @@ pub fn install_fonts(ctx: &egui::Context, language: &str) {
             }
         }
     }
+    let runtime_faces = select_runtime_ui_faces(&cadcraft_fonts::ttf::registered_faces(), language);
+    for (i, face) in runtime_faces.into_iter().enumerate() {
+        let name = format!("runtime-ui-{i}");
+        let data = std::sync::Arc::new(egui::FontData::from_blob(face.bytes.clone(), face.index));
+        fonts.font_data.insert(name.clone(), data);
+        for family in [FontFamily::Proportional, FontFamily::Monospace] {
+            if let Some(f) = fonts.families.get_mut(&family) {
+                f.push(name.clone());
+            }
+        }
+    }
     // `default_fonts` supplies Ubuntu-Light (Proportional) and Hack (Monospace). Hack also
     // carries the modifier symbols (⇧) that proportional shortcut labels use; keep it as a
     // bounded late fallback when Ubuntu-Light lacks one. The monochrome emoji face (enabled by
@@ -441,7 +452,6 @@ fn ui_font_choice(
 
 /// Whether `face` has every letter Vietnamese adds to Latin: the tone-marked vowels of Latin
 /// Extended Additional (U+1EA0–U+1EF9), and ơ, ư, đ.
-#[cfg(not(target_arch = "wasm32"))]
 fn covers_vietnamese(face: &cadcraft_fonts::ttf::Face) -> bool {
     ('\u{1ea0}'..='\u{1ef9}').chain(['ơ', 'Ơ', 'ư', 'Ư', 'đ', 'Đ']).all(|c| face.has_glyph(c))
 }
@@ -470,18 +480,19 @@ pub fn vietnamese_font() -> Option<&'static std::path::Path> {
 }
 
 /// Whether the interface in `language` shows the Vietnamese letters (Tiếng Việt in the language
-/// picker): the Vietnamese interface with [`vietnamese_font`], any other when the system interface
-/// font it loads is that one.
+/// picker): the Vietnamese interface with [`vietnamese_font`] or a runtime-installed Vietnamese
+/// font, any other when the system interface font it loads or a runtime font covers them.
 pub fn shows_vietnamese(language: &str) -> bool {
+    let runtime = runtime_coverage().vi;
     #[cfg(not(target_arch = "wasm32"))]
     {
         let loaded = || ui_font_choice(installed(system_ui_candidates()), false, |_| true);
-        vietnamese_font().is_some_and(|v| language == "vi" || loaded().is_some_and(|p| p == v))
+        runtime || vietnamese_font().is_some_and(|v| language == "vi" || loaded().is_some_and(|p| p == v))
     }
     #[cfg(target_arch = "wasm32")]
     {
         let _ = language;
-        false
+        runtime
     }
 }
 
@@ -845,26 +856,149 @@ pub fn korean_font() -> Option<&'static cadcraft_fonts::ttf::Face> {
 }
 
 /// Whether the interface in `language` shows Hangul (the Korean name in the language picker):
-/// in every language when the CJK fonts cover it, in a Korean interface with [`korean_font`].
+/// in every language when the CJK or runtime fonts cover it, in a Korean interface with
+/// [`korean_font`].
 pub fn shows_hangul(language: &str) -> bool {
-    cjk_covers_hangul() || (language == "ko" && korean_font().is_some())
+    cjk_covers_hangul() || runtime_coverage().ko || (language == "ko" && korean_font().is_some())
 }
 
 /// Whether the interface can show `language` without missing-glyph boxes: Chinese needs a font
-/// with its glyphs (installed, or the CJK face this build embedded from craft-fonts), Korean a
-/// font with Hangul, العربية an installed Arabic font or the embedded Arabic face, Tiếng Việt a
-/// system interface font with its tone-marked letters ([`vietnamese_font`]), ქართული the
-/// embedded Georgian face, தமிழ் an installed Tamil font ([`tamil_font`]) or the embedded Tamil face.
+/// with its glyphs (installed, runtime-registered, or the CJK face embedded from craft-fonts),
+/// Korean a font with Hangul, العربية an installed/runtime/embedded Arabic font, Tiếng Việt a font
+/// with its tone-marked letters, ქართული the embedded or runtime Georgian face, தமிழ் an installed,
+/// runtime, or embedded Tamil face.
 pub fn can_show(language: &str) -> bool {
+    let runtime = runtime_coverage();
     match language {
         "ko" => shows_hangul("ko"),
-        "vi" => vietnamese_font().is_some(),
-        "ar" => arabic_font().is_some() || embedded_script("Arab"),
-        "ka" => embedded_script("Geor"),
-        "ta" => tamil_font().is_some() || embedded_script("Taml"),
-        l if l.starts_with("zh") => cjk_font().is_some() || embedded_script("Hans") || embedded_script("Hant"),
+        "vi" => vietnamese_font().is_some() || runtime.vi,
+        "ar" => arabic_font().is_some() || embedded_script("Arab") || runtime.ar,
+        "ka" => embedded_script("Geor") || runtime.ka,
+        "ta" => tamil_font().is_some() || embedded_script("Taml") || runtime.ta,
+        l if l.starts_with("zh") => cjk_font().is_some() || embedded_script("Hans") || embedded_script("Hant") || runtime.zh,
         _ => true,
     }
+}
+
+/// Preferred CJK UI faces when selecting among runtime-installed fonts.
+const PREFERRED_RUNTIME_CJK: &[&str] =
+    &["notosanscjk", "sourcehansans", "pingfang", "msyh", "hiraginosans", "stheiti", "wqymicrohei", "wqyzenhei"];
+
+const RUNTIME_STYLE_WORDS: &[&str] =
+    &["bold", "light", "thin", "medium", "semibold", "black", "heavy", "italic", "oblique", "condensed", "mono"];
+
+#[derive(Clone, Copy, Default)]
+struct RuntimeCoverage {
+    generation: u64,
+    zh: bool,
+    ko: bool,
+    ar: bool,
+    ka: bool,
+    ta: bool,
+    vi: bool,
+}
+
+/// Whether `face` covers Simplified Chinese interface glyphs (including simplified-only forms such
+/// as 图/简/编/辑/视/绘 so Japanese-only faces do not pass as Chinese UI fonts).
+fn covers_chinese(face: &cadcraft_fonts::ttf::Face) -> bool {
+    "简体中文图层文件编辑视图绘图修改标注测量保存打开关闭确认取消圆弧直线矩形阵列填充样式属性".chars().all(|c| face.has_glyph(c))
+}
+
+fn covers_arabic(face: &cadcraft_fonts::ttf::Face) -> bool {
+    "العربيةابتثجحخدذرزسشصضطظعغفقكلمنهوي".chars().all(|c| face.has_glyph(c))
+}
+
+fn covers_georgian(face: &cadcraft_fonts::ttf::Face) -> bool {
+    ('ა'..='ჰ').all(|c| face.has_glyph(c))
+}
+
+/// Script coverage summary across runtime-registered fonts, cached by [`cadcraft_fonts::ttf::generation`]
+/// so frame-by-frame [`can_show`] checks are O(1) until new runtime fonts arrive.
+fn runtime_coverage() -> RuntimeCoverage {
+    static CACHE: std::sync::Mutex<Option<RuntimeCoverage>> = std::sync::Mutex::new(None);
+    let generation = cadcraft_fonts::ttf::generation();
+    let mut guard = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(cached) = *guard
+        && cached.generation == generation
+    {
+        return cached;
+    }
+    let mut next = RuntimeCoverage { generation, ..RuntimeCoverage::default() };
+    for (_, face) in cadcraft_fonts::ttf::registered_faces() {
+        if face.bytes.len() as u64 > MAX_UI_FONT_BYTES {
+            continue;
+        }
+        next.zh |= covers_chinese(&face);
+        next.ko |= covers_hangul(&face);
+        next.ar |= covers_arabic(&face);
+        next.ka |= covers_georgian(&face);
+        next.ta |= covers_tamil(&face);
+        next.vi |= covers_vietnamese(&face);
+    }
+    *guard = Some(next);
+    next
+}
+
+fn runtime_ui_rank(stem: &str, family: Option<&str>, index: u32) -> (usize, bool, usize, String, u32) {
+    let lower = stem.to_ascii_lowercase();
+    let fam_lower = family.unwrap_or("").to_ascii_lowercase();
+    let joined = format!("{lower} {fam_lower}");
+    let norm_stem: String = lower.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    let style_penalty = RUNTIME_STYLE_WORDS.iter().filter(|w| joined.contains(**w)).count();
+    let not_sans = !(joined.contains("sans")
+        || joined.contains("gothic")
+        || joined.contains("heiti")
+        || joined.contains("pingfang")
+        || joined.contains("msyh")
+        || joined.contains("yahei"));
+    let pref = PREFERRED_RUNTIME_CJK.iter().position(|p| norm_stem.contains(p)).unwrap_or(PREFERRED_RUNTIME_CJK.len());
+    (style_penalty, not_sans, pref, lower, index)
+}
+
+fn push_unique_face(out: &mut Vec<cadcraft_fonts::ttf::Face>, face: cadcraft_fonts::ttf::Face) {
+    let dup = out.iter().any(|existing| std::sync::Arc::ptr_eq(&existing.bytes, &face.bytes) && existing.index == face.index);
+    if !dup {
+        out.push(face);
+    }
+}
+
+fn select_runtime_ui_faces(registered: &[(String, cadcraft_fonts::ttf::Face)], language: &str) -> Vec<cadcraft_fonts::ttf::Face> {
+    if registered.is_empty() {
+        return Vec::new();
+    }
+    let mut ranked: Vec<_> = registered
+        .iter()
+        .filter(|(_, face)| face.bytes.len() as u64 <= MAX_UI_FONT_BYTES)
+        .map(|(stem, face)| (runtime_ui_rank(stem, face.family_name().as_deref(), face.index), face))
+        .collect();
+    ranked.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let pick = |pred: fn(&cadcraft_fonts::ttf::Face) -> bool| -> Option<cadcraft_fonts::ttf::Face> {
+        ranked.iter().find(|(_, face)| pred(face)).map(|(_, face)| (*face).clone())
+    };
+    let mut out = Vec::new();
+    if let Some(cjk) = pick(covers_chinese) {
+        push_unique_face(&mut out, cjk);
+    }
+    if !embedded_script("Geor")
+        && let Some(ka) = pick(covers_georgian)
+    {
+        push_unique_face(&mut out, ka);
+    }
+    let extra: Option<fn(&cadcraft_fonts::ttf::Face) -> bool> = match language {
+        "ko" => Some(covers_hangul),
+        "ar" => Some(covers_arabic),
+        "ta" => Some(covers_tamil),
+        "vi" => Some(covers_vietnamese),
+        _ => None,
+    };
+    if let Some(pred) = extra
+        && !out.iter().any(pred)
+        && let Some(face) = pick(pred)
+    {
+        push_unique_face(&mut out, face);
+    }
+    out
 }
 
 /// Whether a face this build embedded from craft-fonts carries `script` (ISO 15924). The web
@@ -1073,5 +1207,16 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn runtime_ui_rank_prefers_regular_sans_cjk_faces() {
+        let regular_sans = super::runtime_ui_rank("notosanscjksc-regular", Some("Noto Sans CJK SC"), 0);
+        let bold_sans = super::runtime_ui_rank("notosanscjksc-bold", Some("Noto Sans CJK SC"), 0);
+        let serif = super::runtime_ui_rank("notoserifcjksc-regular", Some("Noto Serif CJK SC"), 0);
+        let kai = super::runtime_ui_rank("lxgwwenkailite-regular", Some("LXGW WenKai Lite"), 0);
+        assert!(regular_sans < serif, "sans UI face should beat serif");
+        assert!(regular_sans < kai, "sans UI face should beat kai");
+        assert!(serif < bold_sans, "regular weight should beat bold UI weights");
     }
 }
