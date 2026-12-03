@@ -146,6 +146,40 @@ fn angular_between_lines_follows_rotation() {
 }
 
 #[test]
+fn angular_between_two_lines_measures_the_angle_that_holds_the_arc_location() {
+    // Two lines drawn from one point. Each line gives the leg on the side of the vertex that the arc
+    // location is on along that line (past or short of the perpendicular through the vertex), and the
+    // arc runs between the legs through the arc location: the angle as drawn, 180° less it, the angle
+    // between the lines' extensions, or the rest of the full turn when the location is outside it.
+    let mut s = Session::new();
+    let a = line(&mut s, [-10.0, 0.0], [0.0, 0.0]);
+    let b = line(&mut s, [0.0, 0.0], [10.0, 10.0]);
+    let measured = |s: &mut Session, at: [f64; 2]| {
+        let d = h(&s.execute("dimangular", &json!({ "lines": [a.hex(), b.hex()], "at": at })).unwrap());
+        cadcraft_render::dimension_in(s.doc().unwrap(), &dim(s, d)).value
+    };
+    assert_eq!(measured(&mut s, [-3.0, 5.0]), "135°", "between the two lines as drawn");
+    assert_eq!(measured(&mut s, [8.0, 2.0]), "45°", "beside the second line, on the extension of the first");
+    assert_eq!(measured(&mut s, [-8.0, -3.0]), "45°", "below the first line");
+    assert_eq!(measured(&mut s, [5.0, -6.0]), "135°", "below the second line, past the first");
+    assert_eq!(measured(&mut s, [2.0, 6.0]), "315°", "past both lines, outside the angle between them: the rest of the full turn");
+
+    // A line with nothing on the arc's side is carried out to the arc by an extension line that
+    // starts at the vertex, so the arc's end is joined to the lines it measures.
+    let at: [f64; 2] = [8.0, 2.0];
+    let d = h(&s.execute("dimangular", &json!({ "lines": [a.hex(), b.hex()], "at": at })).unwrap());
+    let g = cadcraft_render::dimension_in(s.doc().unwrap(), &dim(&s, d));
+    let radius = (at[0] * at[0] + at[1] * at[1]).sqrt();
+    let longest = g
+        .lines
+        .iter()
+        .zip(&g.line_roles)
+        .filter(|(_, role)| **role == cadcraft_render::LineRole::Ext)
+        .map(|(l, _)| l.first().zip(l.last()).map_or(0.0, |(p, q)| p.dist(*q)))
+        .fold(0.0_f64, f64::max);
+    assert!(longest > 0.9 * radius, "an extension line runs from the vertex out to the arc: {longest} of {radius}");
+}
+#[test]
 fn interactive_angular_picks_polyline_segments() {
     // Rectangle sides are polyline segments, not lines (issue #10).
     let mut s = Session::new();
