@@ -10,10 +10,12 @@ use crate::pen::MITER_LIMIT;
 /// cross inside a slab (a bowtie, two loops crossing each other) swap order there, so such a slab
 /// is cut again at the crossing and each part is paired on its own. A pair of edges bounds one
 /// trapezoid over all the slabs in a row it pairs in, so the output grows with how often the
-/// pairing changes (at vertices and crossings) rather than with slabs × edges (#3636). Robust for
-/// any input, with hostile inputs bounded in output and in work: past `MAX_FILL_EDGES` edges
-/// nothing is filled, and once the triangles pass `MAX_FILL_POINTS` points, or the passes over
-/// the slabs would visit more than `MAX_FILL_VISITS` edges, the slabs above are left out.
+/// pairing changes (at vertices and crossings) rather than with slabs × edges (#3636). A region
+/// whose passes visit many more edges than its trapezoids make points goes on slab by slab
+/// (`CARRY`). Robust for any input, with hostile inputs bounded in output and in work: past
+/// `MAX_FILL_EDGES` edges nothing is filled, and once the triangles pass `MAX_FILL_POINTS`
+/// points, or the passes over the slabs would visit more than `MAX_FILL_VISITS` edges, the
+/// slabs above are left out.
 /// `triangulate_evenodd_whole` says when that happened.
 pub fn triangulate_evenodd(loops: &[Vec<Vec2>]) -> Vec<Vec2> {
     triangulate_evenodd_within(loops, MAX_FILL_POINTS).0
@@ -35,19 +37,50 @@ const MAX_FILL_POINTS: usize = 6_000_000;
 
 /// Edges the passes over a region's slabs may visit (hostile inputs). Each pass, over a slab or a
 /// part of one cut at crossings, builds and sorts the edges across it; carried trapezoids add no
-/// points, so the point cap does not bound these passes. A little over what the 501-point star
-/// needs (52,957,630 visits), the most of the fills measured for #3636; past it a region stops
-/// within seconds rather than visiting slabs × edges (thin rectangles staggered in height).
+/// points, so the point cap does not bound these passes while they are carried. A little over
+/// what the 501-point star needs (52,957,630 visits), the most of the fills measured for #3636;
+/// past it a region stops within seconds rather than visiting slabs × edges. Regions whose passes
+/// make few points can still reach it: those carried within the [`Carry`] budget throughout, and
+/// those whose crossings cut their slabs into many passes.
 const MAX_FILL_VISITS: usize = 1 << 26;
+
+/// How long a region's trapezoids are carried from slab to slab: while its passes have visited no
+/// more than `floor` edges plus `per_point` for each point its triangles have made so far. Past
+/// that the trapezoids still open end, and the slabs from there up are filled one by one, each
+/// pair emitted on its own as before trapezoids were carried: points then grow with the edges
+/// visited, so the point cap stops a hostile region about where it did then. Carrying saves points
+/// where the pairing holds over many slabs, but every pass still visits every edge across its
+/// slab: n thin rectangles staggered in height keep their pairs over 2n - 1 slabs, 2n² visits for
+/// 6n points. Trapezoids still open earn nothing: keeping them open costs no points, so rectangles
+/// sharing their bottom, all opened in the first slab, would otherwise be visited to the work
+/// bound.
+#[derive(Clone, Copy)]
+struct Carry {
+    floor: usize,
+    per_point: usize,
+}
+
+/// The carry budget fills run with. The floor covers a fill's first passes, made before it has
+/// made many points. Measured with it, the most visits per point made a whole star needs at any
+/// height: 49 for the 501-point star, 96 for it 10^9 from the origin, 94 for the 121-point star
+/// scaled to radii up to 10^15; 128 keeps them whole. 100,000 rectangles staggered in height stop
+/// at the point cap after 2,266,530 visits and 100,000 sharing their bottom after 2,399,868,
+/// against 2,003,640 and 2,399,868 filled slab by slab from the start and the 2^26 of the work
+/// bound with trapezoids carried throughout. Stars scaled to radii of 10^9 and more, whose
+/// crossings cut their slabs into many more passes, may need more (about 225 for the 251-point
+/// star) and go on slab by slab.
+const CARRY: Carry = Carry { floor: 1 << 18, per_point: 128 };
 
 /// [`triangulate_evenodd_whole`] with the triangles stopping once they pass `max` points.
 fn triangulate_evenodd_within(loops: &[Vec<Vec2>], max: usize) -> (Vec<Vec2>, bool) {
-    fill_slabs(loops, max, MAX_CROSSING_CUTS, MAX_FILL_VISITS)
+    let (tris, whole, _) = fill_slabs(loops, max, MAX_CROSSING_CUTS, MAX_FILL_VISITS, CARRY);
+    (tris, whole)
 }
 
-/// [`triangulate_evenodd_within`] cutting slabs at no more than `cuts` crossings in all, and
-/// stopping before a pass that would take the edges visited past `visits`.
-fn fill_slabs(loops: &[Vec<Vec2>], max: usize, cuts: usize, visits: usize) -> (Vec<Vec2>, bool) {
+/// [`triangulate_evenodd_within`] cutting slabs at no more than `cuts` crossings in all, carrying
+/// trapezoids while `carry` allows, and stopping before a pass that would take the edges visited
+/// past `visits`. Also gives the edges its passes visited.
+fn fill_slabs(loops: &[Vec<Vec2>], max: usize, cuts: usize, visits: usize, carry: Carry) -> (Vec<Vec2>, bool, usize) {
     let mut edges: Vec<(Vec2, Vec2)> = Vec::new();
     for l in loops {
         let n = l.len();
@@ -62,10 +95,10 @@ fn fill_slabs(loops: &[Vec<Vec2>], max: usize, cuts: usize, visits: usize) -> (V
         }
     }
     if edges.is_empty() {
-        return (Vec::new(), true);
+        return (Vec::new(), true, 0);
     }
     if edges.len() > MAX_FILL_EDGES {
-        return (Vec::new(), false);
+        return (Vec::new(), false, 0);
     }
     let mut ys: Vec<f64> = edges.iter().flat_map(|(a, b)| [a.y, b.y]).collect();
     ys.sort_by(f64::total_cmp);
@@ -82,6 +115,7 @@ fn fill_slabs(loops: &[Vec<Vec2>], max: usize, cuts: usize, visits: usize) -> (V
     // Edges visited by the passes so far. A window's retain goes over the edges of the pass before
     // it, counted there, and over each edge once more as it comes in.
     let mut visited = 0usize;
+    let mut carrying = true;
     let mut pending: Vec<(f64, f64)> = Vec::new();
     for w in ys.windows(2) {
         let (Some(&y0), Some(&y1)) = (w.first(), w.get(1)) else { continue };
@@ -103,7 +137,13 @@ fn fill_slabs(loops: &[Vec<Vec2>], max: usize, cuts: usize, visits: usize) -> (V
             visited = visited.saturating_add(active.len());
             if visited > visits {
                 runs.finish(&mut out, &edges);
-                return (out, false);
+                return (out, false, visited);
+            }
+            // Past the carry budget the trapezoids still open end below this slab, and the slabs
+            // from here up are filled one by one.
+            if carrying && visited > carry.per_point.saturating_mul(out.len()).saturating_add(carry.floor) {
+                runs.finish(&mut out, &edges);
+                carrying = false;
             }
             let ymid = (ya + yb) / 2.0;
             let mut xs: Vec<Cross> = active.iter().filter_map(|&i| edges.get(i).map(|e| (x_at(e, ymid), x_at(e, ya), x_at(e, yb), i))).collect();
@@ -136,13 +176,19 @@ fn fill_slabs(loops: &[Vec<Vec2>], max: usize, cuts: usize, visits: usize) -> (V
             // the open trapezoids will add, so a region that fits in it is filled whole.
             if xs.len() >= 2 && out.len().saturating_add(runs.points()) > max {
                 runs.finish(&mut out, &edges);
-                return (out, false);
+                return (out, false, visited);
             }
-            runs.slab(&mut out, &edges, &xs, ya, yb);
+            if carrying {
+                runs.slab(&mut out, &edges, &xs, ya, yb);
+            } else {
+                for [l, r] in xs.as_chunks::<2>().0 {
+                    trapezoid(&mut out, l, r, ya, yb);
+                }
+            }
         }
     }
     runs.finish(&mut out, &edges);
-    (out, true)
+    (out, true, visited)
 }
 
 /// How many extra slab boundaries crossings may add over one region.
@@ -210,8 +256,7 @@ impl Runs {
                 }
                 self.lefts.push(l.3);
             } else {
-                let (a, b, c, d) = (Vec2::new(l.1, ya), Vec2::new(r.1, ya), Vec2::new(r.2, yb), Vec2::new(l.2, yb));
-                out.extend_from_slice(&[a, b, c, a, c, d]);
+                trapezoid(out, l, r, ya, yb);
             }
         }
         self.top = yb;
@@ -239,6 +284,12 @@ impl Runs {
         let top = self.top;
         self.end(out, edges, top);
     }
+}
+
+/// The trapezoid edges `l` and `r` bound over slab `ya..yb`, as two triangles.
+fn trapezoid(out: &mut Vec<Vec2>, l: &Cross, r: &Cross, ya: f64, yb: f64) {
+    let (a, b, c, d) = (Vec2::new(l.1, ya), Vec2::new(r.1, ya), Vec2::new(r.2, yb), Vec2::new(l.2, yb));
+    out.extend_from_slice(&[a, b, c, a, c, d]);
 }
 
 fn x_at(e: &(Vec2, Vec2), y: f64) -> f64 {
@@ -375,6 +426,9 @@ fn corner(out: &mut Vec<Vec2>, a: &BandEnd, b: &BandEnd) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// Trapezoids carried however much work it takes, as before the carry budget.
+    const ALWAYS: Carry = Carry { floor: usize::MAX, per_point: usize::MAX };
 
     fn area(tris: &[Vec2]) -> f64 {
         tris.chunks(3).map(|t| ((t[1] - t[0]).cross(t[2] - t[0]) / 2.0).abs()).sum()
@@ -853,7 +907,7 @@ pub(crate) mod tests {
     #[test]
     fn crossings_left_unsplit_are_filled_slab_by_slab() {
         for loops in [vec![star(21)], vec![star(121)], vec![lattice(16)]] {
-            let (tris, whole) = fill_slabs(&loops, usize::MAX, 0, usize::MAX);
+            let (tris, whole, _) = fill_slabs(&loops, usize::MAX, 0, usize::MAX, ALWAYS);
             let want = unsplit_slabs(&loops);
             assert!(whole && tris.len() <= want.len(), "{} of {}", tris.len(), want.len());
             let (lo, hi) = (-1000.0, 1024.0);
@@ -887,14 +941,14 @@ pub(crate) mod tests {
         let n = 200;
         let loops = staggered(n);
         let needed = 2 * n * n;
-        let (all, whole) = fill_slabs(&loops, usize::MAX, MAX_CROSSING_CUTS, needed);
+        let (all, whole, _) = fill_slabs(&loops, usize::MAX, MAX_CROSSING_CUTS, needed, ALWAYS);
         assert!(whole && all.len() == 6 * n, "{} points", all.len());
-        assert_eq!(fill_slabs(&loops, usize::MAX, MAX_CROSSING_CUTS, usize::MAX), (all.clone(), true));
+        assert_eq!(fill_slabs(&loops, usize::MAX, MAX_CROSSING_CUTS, usize::MAX, ALWAYS), (all.clone(), true, needed));
         let top = |tris: &[Vec2]| tris.iter().map(|p| p.y).fold(f64::MIN, f64::max);
         // One visit short: the last slab, across the last rectangle's top, is left out.
-        let (cut, whole) = fill_slabs(&loops, usize::MAX, MAX_CROSSING_CUTS, needed - 1);
+        let (cut, whole, _) = fill_slabs(&loops, usize::MAX, MAX_CROSSING_CUTS, needed - 1, ALWAYS);
         assert!(!whole && cut.len() == all.len() && top(&cut) < top(&all), "{} points up to {}", cut.len(), top(&cut));
-        let (cut, whole) = fill_slabs(&loops, usize::MAX, MAX_CROSSING_CUTS, needed / 2);
+        let (cut, whole, _) = fill_slabs(&loops, usize::MAX, MAX_CROSSING_CUTS, needed / 2, ALWAYS);
         let top = top(&cut);
         assert!(!whole && top < 1.0, "up to {top}");
         for k in 0..37 {
@@ -910,24 +964,114 @@ pub(crate) mod tests {
     #[test]
     fn crossing_cut_passes_count_towards_the_work_bound() {
         let loops = [vec![Vec2::new(0.0, 0.0), Vec2::new(2.0, 2.0), Vec2::new(2.0, 0.0), Vec2::new(0.0, 2.0)]];
-        let (all, whole) = fill_slabs(&loops, usize::MAX, MAX_CROSSING_CUTS, 12);
+        let (all, whole, _) = fill_slabs(&loops, usize::MAX, MAX_CROSSING_CUTS, 12, ALWAYS);
         assert!(whole && (area(&all) - 2.0).abs() < 1e-12, "{}", area(&all));
-        let (cut, whole) = fill_slabs(&loops, usize::MAX, MAX_CROSSING_CUTS, 11);
+        let (cut, whole, _) = fill_slabs(&loops, usize::MAX, MAX_CROSSING_CUTS, 11, ALWAYS);
         let top = cut.iter().map(|p| p.y).fold(f64::MIN, f64::max);
         assert!(!whole && (area(&cut) - 1.0).abs() < 1e-12 && top <= 1.0, "{} up to {top}", area(&cut));
     }
 
-    /// Staggered rectangles as in the review of #3733 (6,000 of them, enough to pass the work bound)
-    /// stop and say so under the bound the filler runs with, rather than visiting every edge of
-    /// every slab.
+    /// With trapezoids carried however much work it takes, staggered rectangles as in the review of
+    /// #3733 (6,000 of them, enough to pass the work bound) stop at the work bound and say so,
+    /// rather than visiting every edge of every slab.
     #[test]
     fn staggered_rectangles_stop_at_the_work_bound() {
         let n = 6_000;
         assert!(2 * n * n > MAX_FILL_VISITS);
-        let (tris, whole) = triangulate_evenodd_whole(&staggered(n));
-        // Stopped below the last rectangle's top, 1 + (n - 1) / 1,000,000.
+        let (tris, whole, visits) = fill_slabs(&staggered(n), MAX_FILL_POINTS, MAX_CROSSING_CUTS, MAX_FILL_VISITS, ALWAYS);
+        // Stopped below the last rectangle's top, 1 + (n - 1) / 1,000,000, by the pass that took
+        // the visits past the bound, of at most 2n edges.
         let top = tris.iter().map(|p| p.y).fold(f64::MIN, f64::max);
         assert!(!whole && top < 1.0 + (n - 1) as f64 * 1e-6, "{} points up to {top}", tris.len());
+        assert!(visits > MAX_FILL_VISITS && visits <= MAX_FILL_VISITS + 2 * n, "{visits} visits");
+    }
+
+    /// Trapezoids never carried: from its first pass a fill goes on slab by slab, as every fill
+    /// did before trapezoids were carried.
+    const SLAB_BY_SLAB: Carry = Carry { floor: 0, per_point: 0 };
+
+    /// `n` thin rectangles side by side sharing their bottom, with tops staggered in height: the
+    /// first slab opens a trapezoid for each, and every slab above visits every rectangle still
+    /// across it.
+    fn same_bottom(n: usize) -> Vec<Vec<Vec2>> {
+        (0..n)
+            .map(|i| {
+                let (x, top) = (3.0 * i as f64, 1.0 + i as f64 * 1e-6);
+                vec![Vec2::new(x, 0.0), Vec2::new(x + 1.0, 0.0), Vec2::new(x + 1.0, top), Vec2::new(x, top)]
+            })
+            .collect()
+    }
+
+    /// 100,000 rectangles (200,000 edges), staggered in height as in the review of #3733 or
+    /// sharing their bottom, under the carry budget the filler runs with: their passes visit far
+    /// more edges than their trapezoids make points, so they go on slab by slab and stop at the
+    /// point cap, not at the work bound, after about as many visits as filled slab by slab from the
+    /// start (2,266,530 against 2,003,640, and 2,399,868 for both; allowed up to 1.25 times as
+    /// many here), and at least as high.
+    #[test]
+    fn hostile_rectangles_go_on_slab_by_slab_within_the_carry_budget() {
+        let top = |tris: &[Vec2]| tris.iter().map(|p| p.y).fold(f64::MIN, f64::max);
+        for (name, loops) in [("staggered", staggered(100_000)), ("sharing their bottom", same_bottom(100_000))] {
+            let (old, old_whole, old_visits) = fill_slabs(&loops, MAX_FILL_POINTS, MAX_CROSSING_CUTS, MAX_FILL_VISITS, SLAB_BY_SLAB);
+            let old_top = top(&old);
+            drop(old);
+            let (tris, whole, visits) = fill_slabs(&loops, MAX_FILL_POINTS, MAX_CROSSING_CUTS, MAX_FILL_VISITS, CARRY);
+            assert!(!old_whole && !whole && tris.len() > MAX_FILL_POINTS, "{name}: {} points", tris.len());
+            assert!(4 * visits <= 5 * old_visits, "{name}: {visits} visits, {old_visits} slab by slab");
+            assert!(top(&tris) >= old_top, "{name}: up to {} against {old_top}", top(&tris));
+        }
+    }
+
+    /// A fill that passes its carry budget goes on slab by slab from there up, with the same
+    /// coverage, and is still whole. Carried throughout, 200 staggered rectangles take 2n² visits:
+    /// a floor of as many keeps them carried, and one of one fewer fills the last slab on its own
+    /// (its rectangle's trapezoid ending below it), 6 points more.
+    #[test]
+    fn past_its_carry_budget_a_fill_goes_on_slab_by_slab() {
+        let n = 200;
+        let loops = staggered(n);
+        let needed = 2 * n * n;
+        let (all, whole, visits) = fill_slabs(&loops, usize::MAX, MAX_CROSSING_CUTS, usize::MAX, ALWAYS);
+        assert!(whole && visits == needed && all.len() == 6 * n, "{} points, {visits} visits", all.len());
+        let floor = |floor| Carry { floor, per_point: 0 };
+        assert_eq!(fill_slabs(&loops, usize::MAX, MAX_CROSSING_CUTS, usize::MAX, floor(needed)), (all.clone(), true, needed));
+        let (last, whole, _) = fill_slabs(&loops, usize::MAX, MAX_CROSSING_CUTS, usize::MAX, floor(needed - 1));
+        assert!(whole && last.len() == all.len() + 6, "{} points", last.len());
+        let (half, whole, _) = fill_slabs(&loops, usize::MAX, MAX_CROSSING_CUTS, usize::MAX, floor(needed / 2));
+        assert!(whole && half.len() > 10 * all.len(), "{} points", half.len());
+        let (old, whole, _) = fill_slabs(&loops, usize::MAX, MAX_CROSSING_CUTS, usize::MAX, SLAB_BY_SLAB);
+        assert!(whole && old.len() == 6 * n * n, "{} points", old.len());
+        // Lines across the fill and inside each of its top slabs, 1e-6 tall, where the last fill
+        // goes on slab by slab.
+        let across = (0..37).map(|k| (1.0 + (n - 1) as f64 * 1e-6) * (k as f64 + 0.6180) / 37.0);
+        let top_slabs = (1..4).map(|k| 1.0 + (n as f64 - 0.5 - k as f64) * 1e-6);
+        for y in across.chain(top_slabs) {
+            let (want, _) = line_cover(&all, y, 1e-9);
+            for tris in [&last, &half, &old] {
+                let (have, twice) = line_cover(tris, y, 1e-9);
+                assert!(differ(&have, &want) < 1e-9 && twice < 1e-9, "at y = {y}");
+            }
+        }
+    }
+
+    /// Self-crossing stars stay within the carry budget, so their trapezoids are carried throughout:
+    /// the 251-point star, and the 501-point star of the review of #3733, the most work of the fills
+    /// measured. With a budget well below what it needs the 251-point star goes on slab by slab
+    /// from where it passes it, with more points and the same coverage.
+    #[test]
+    fn stars_stay_within_the_carry_budget() {
+        for n in [251, 501] {
+            let loops = [star(n)];
+            let carried = fill_slabs(&loops, MAX_FILL_POINTS, MAX_CROSSING_CUTS, MAX_FILL_VISITS, ALWAYS);
+            assert!(carried.1, "star({n}) is whole carried throughout");
+            assert!(fill_slabs(&loops, MAX_FILL_POINTS, MAX_CROSSING_CUTS, MAX_FILL_VISITS, CARRY) == carried, "star({n})");
+        }
+        let loops = [star(251)];
+        let (all, ..) = fill_slabs(&loops, MAX_FILL_POINTS, MAX_CROSSING_CUTS, MAX_FILL_VISITS, ALWAYS);
+        let low = Carry { floor: CARRY.floor, per_point: CARRY.per_point / 16 };
+        let (fell_back, whole, _) = fill_slabs(&loops, usize::MAX, MAX_CROSSING_CUTS, MAX_FILL_VISITS, low);
+        assert!(whole && fell_back.len() > all.len(), "{} points against {}", fell_back.len(), all.len());
+        assert_fills(&loops, &fell_back, 211);
     }
 
     /// A pair of edges bounding the region over many slabs is one trapezoid: a rectangle beside a
