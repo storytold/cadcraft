@@ -73,12 +73,13 @@ fn a_closed_plinegen_band_is_stretched_around_as_a_thin_one_is() {
     let on_first_side = |x: f64| t.iter().any(|q| (q.x - x).abs() < 1e-9 && q.y.abs() <= 0.1 + 1e-9);
     assert!(on_first_side(0.75) && on_first_side(1.25) && !on_first_side(1.0), "{t:?}");
 
-    // With fill off only the centre line is drawn, laid out the same way.
+    // With fill off the outline of each dash of the band is drawn, laid out the same way.
     d.header.set_i64("FILLMODE", 0);
     let l = build(&d, &Space::Model, &Options::default());
-    let starts: Vec<Vec2> = l.prims.iter().filter(|p| p.kind == Kind::Polyline).filter_map(|p| l.points(p).first().copied()).collect();
-    let starts_at = |x: f64| starts.iter().any(|q| (q.x - x).abs() < 1e-9 && q.y.abs() < 1e-9);
-    assert!(starts_at(0.75) && !starts_at(0.5), "{starts:?}");
+    assert!(l.prims.iter().all(|p| p.kind != Kind::Tris), "not filled");
+    let pts: Vec<Vec2> = l.prims.iter().filter(|p| p.kind == Kind::Polyline).flat_map(|p| l.points(p).iter().copied()).collect();
+    let corner = |x: f64| pts.iter().any(|q| (q.x - x).abs() < 1e-9 && (q.y.abs() - 0.1).abs() < 1e-9);
+    assert!(corner(0.75) && corner(1.25) && !corner(1.0) && !corner(0.25), "{pts:?}");
 }
 
 #[test]
@@ -98,7 +99,14 @@ fn a_closed_plinegen_run_is_anchored_at_its_second_vertex_after_an_arc() {
         d.add(&Space::Model, Common { linetype: "DASHED".into(), ..Default::default() }, EntityKind::LwPolyline(p)).unwrap();
         let l = build(&d, &Space::Model, &Options::default());
         let starts: Vec<Vec2> = l.prims.iter().filter(|p| p.kind == Kind::Polyline).filter_map(|p| l.points(p).first().copied()).collect();
-        assert!(starts.iter().any(|q| q.dist(Vec2::new(10.0, 0.0)) < 1e-9), "{width}: {starts:?}");
+        if width > 0.0 {
+            // Fill off: the outline of each dash of the band, whose corners are half the width
+            // to either side of where the dash starts.
+            let pts: Vec<Vec2> = l.prims.iter().filter(|p| p.kind == Kind::Polyline).flat_map(|p| l.points(p).iter().copied()).collect();
+            assert!(pts.iter().any(|q| q.y.abs() < 1e-9 && ((q.x - 10.0).abs() - width / 2.0).abs() < 1e-9), "{width}: {pts:?}");
+        } else {
+            assert!(starts.iter().any(|q| q.dist(Vec2::new(10.0, 0.0)) < 1e-9), "{width}: {starts:?}");
+        }
     }
 }
 
@@ -118,8 +126,15 @@ fn a_closed_plinegen_run_whose_first_two_vertices_coincide_is_anchored_at_them()
         d.add(&Space::Model, Common { linetype: "DASHED".into(), ..Default::default() }, EntityKind::LwPolyline(p)).unwrap();
         let l = build(&d, &Space::Model, &Options { min_dash: 1e-6, ..Default::default() });
         let starts: Vec<Vec2> = l.prims.iter().filter(|p| p.kind == Kind::Polyline).filter_map(|p| l.points(p).first().copied()).collect();
+        // A band with fill off is drawn as the outline of each dash: its corners lie half the
+        // width off the run, where the dash starts.
+        let pts: Vec<Vec2> = l.prims.iter().filter(|p| p.kind == Kind::Polyline).flat_map(|p| l.points(p).iter().copied()).collect();
         for x in [0.0, 40.0 / 53.0] {
-            assert!(starts.iter().any(|q| q.dist(Vec2::new(x, 0.0)) < 1e-9), "{width} {fill} {x}: {starts:?}");
+            if width > 0.0 && fill == 0 {
+                assert!(pts.iter().any(|q| (q.x - x).abs() < 1e-9 && (q.y.abs() - width / 2.0).abs() < 1e-9), "{width} {fill} {x}: {pts:?}");
+            } else {
+                assert!(starts.iter().any(|q| q.dist(Vec2::new(x, 0.0)) < 1e-9), "{width} {fill} {x}: {starts:?}");
+            }
         }
     }
 }
@@ -132,4 +147,31 @@ fn plinegen_runs_the_pattern_along_the_whole_polyline() {
     let whole = area(&tris(&drawing(&[0.0, 0.6, 1.2], "DASHED", true)));
     assert!((per_segment - 0.24).abs() < 1e-9, "{per_segment}");
     assert!((whole - 0.19).abs() < 1e-9, "{whole}");
+}
+
+#[test]
+fn with_fill_off_a_wide_polyline_draws_the_outline_of_its_band() {
+    // FILLMODE 0 draws a wide polyline in outline: both sides of the band and its ends, not the
+    // centre line. With fill on the band is filled.
+    let mut d = Drawing::new_imperial();
+    let p = LwPolyline {
+        vertices: [(0.0, 0.0), (10.0, 0.0)].map(|(x, y)| PolyVertex::new(Vec2::new(x, y))).to_vec(),
+        closed: false,
+        const_width: 2.0,
+        elevation: 0.0,
+        plinegen: false,
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::LwPolyline(p)).unwrap();
+    assert!(!tris(&d).is_empty(), "filled with fill on");
+    d.header.set_i64("FILLMODE", 0);
+    let l = build(&d, &Space::Model, &Options::default());
+    assert!(l.prims.iter().all(|p| p.kind == Kind::Polyline), "outlines only");
+    let pts: Vec<Vec2> = l.prims.iter().flat_map(|p| l.points(p).iter().copied()).collect();
+    // Points on both sides of the band, and none on the centre line between the ends.
+    assert!(pts.iter().any(|q| q.y > 0.5) && pts.iter().any(|q| q.y < -0.5), "{pts:?}");
+    assert!(!pts.iter().any(|q| q.y.abs() < 1e-9 && q.x > 1e-9 && q.x < 10.0 - 1e-9), "{pts:?}");
+    // A build without fills (what picking uses) keeps the centre line.
+    let l = build(&d, &Space::Model, &Options { fill: false, ..Default::default() });
+    let pts: Vec<Vec2> = l.prims.iter().flat_map(|p| l.points(p).iter().copied()).collect();
+    assert!(!pts.is_empty() && pts.iter().all(|q| q.y.abs() < 1e-9), "{pts:?}");
 }

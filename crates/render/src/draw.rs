@@ -216,8 +216,9 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
                         }
                     }
                 }
-            } else {
-                // Fill off: the centre line, dashed as a polyline without width is.
+            } else if !(b.opts.fill && wide_outline(b, ctx, p, (lt.as_ref().filter(|_| b.opts.linetypes), ltscale), tol, rgb, lw)) {
+                // Built without fills (picking), or a band with no outline: the centre line,
+                // dashed as a polyline without width is.
                 centre_line(b, p);
             }
         }
@@ -298,6 +299,41 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             }
         }
     }
+}
+
+/// Fill off (FILLMODE 0): a wide polyline as the outline of its band, not its centre line. With
+/// a linetype, the outline of each dash of the band (laid out as with fill on) and its dots.
+/// Whether anything was drawn (a band of no area has no outline).
+/// `stroke`: the linetype (none without linetypes) and its scale.
+fn wide_outline(
+    b: &mut Builder,
+    ctx: &Ctx,
+    p: &cadcraft_doc::LwPolyline,
+    stroke: (Option<&cadcraft_doc::Linetype>, f64),
+    tol: f64,
+    rgb: Ink,
+    lw: f32,
+) -> bool {
+    let (lt, ltscale) = stroke;
+    let (tris, ticks) = match lt {
+        Some(lt) => {
+            let min = b.opts.min_dash / ctx.xf.scale_factor().max(1e-12);
+            let (tris, ticks, _) = wide::dashed(p, tol, lt, ltscale, min, b);
+            (tris, ticks)
+        }
+        None => (fill::wide_polyline(p, tol), Vec::new()),
+    };
+    let outlines = crate::outline::fill_outlines(&tris);
+    for o in &outlines {
+        b.polyline(ctx, rgb, lw, o);
+    }
+    for t in &ticks {
+        match t.as_slice() {
+            [q] => b.point(ctx, rgb, *q),
+            _ => b.polyline(ctx, rgb, lw, t),
+        }
+    }
+    !(outlines.is_empty() && ticks.is_empty())
 }
 
 /// `own`: the leader's transparency without its locked-layer fade, for its block content.
