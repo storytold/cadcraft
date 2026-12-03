@@ -527,15 +527,20 @@ fn the_look_for_edges_in_references_is_bounded_over_all_of_them() {
 /// A drawing with six references to block "PROXY", whose one object is a proxy that draws the
 /// vertical line x = 50 across the X axis and 5,000 short lines far above it. The first reference
 /// draws the vertical line at x = 70 and the last one at x = 40; the four between draw theirs far
-/// above the X axis. The graphics the six draw are more than one look for edges may visit.
-fn references_to_a_proxy_with_many_graphics() -> Session {
+/// above the X axis. The graphics of the six are more than one look for edges may visit.
+/// `drawn`: whether the short lines are drawn, or hidden (the vertical line always is drawn).
+fn references_to_a_proxy_with_many_graphics(drawn: bool) -> Session {
     use cadcraft_engine::doc::{Common, Insert, Space, Unknown};
     let mut s = Session::new();
     let d = s.doc_mut().unwrap();
     let graphic =
         |a: [f64; 2], b: [f64; 2]| Entity::new(Handle(0), EntityKind::Line(Line { a: Vec3::new(a[0], a[1], 0.0), b: Vec3::new(b[0], b[1], 0.0) }));
     let mut graphics = vec![graphic([50.0, -10.0], [50.0, 10.0])];
-    graphics.extend((0..5_000).map(|i| graphic([f64::from(i), 1000.0], [f64::from(i), 1001.0])));
+    graphics.extend((0..5_000).map(|i| {
+        let mut g = graphic([f64::from(i), 1000.0], [f64::from(i), 1001.0]);
+        g.common.visible = drawn;
+        g
+    }));
     let mut blk = Block::new("PROXY");
     blk.entities.push(Entity::new(d.new_handle(), EntityKind::Unknown(Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics })));
     d.blocks.insert("PROXY".into(), std::sync::Arc::new(blk));
@@ -546,41 +551,44 @@ fn references_to_a_proxy_with_many_graphics() -> Session {
     s
 }
 
-/// The graphics a proxy draws count toward the same bound: a proxy inside a block comes as one
-/// object, but the look takes every graphic it draws, in every reference. With a few references
-/// to a block whose proxy draws thousands of graphics, the edge in the first reference is still
-/// an edge and the edge in the last one, reached after the bound is spent, is none: for TRIM, for
-/// EXTEND and for the highlight under the cursor, which looks for edges on every move.
+/// The graphics of a proxy count toward the same bound: a proxy inside a block comes as one
+/// object, but the look goes through every graphic it holds, in every reference, to take the
+/// drawn ones. With a few references to a block whose proxy holds thousands of graphics, the edge
+/// in the first reference is still an edge and the edge in the last one, reached after the bound
+/// is spent, is none: for TRIM, for EXTEND and for the highlight under the cursor, which looks
+/// for edges on every move, and whether those graphics are drawn or hidden.
 #[test]
 fn the_graphics_of_a_proxy_in_references_count_toward_the_bound() {
     let mut wrong = Vec::new();
-    // TRIM: the pick is left of both lines; the cut is at the first reference's, the farther one.
-    let mut s = references_to_a_proxy_with_many_graphics();
-    let l = line(&mut s, [0.0, 0.0], [100.0, 0.0]);
-    s.execute("trim", &json!({ "handle": l.hex(), "pick": [10, 0] })).unwrap();
-    let (a, b) = ends(&s, l);
-    if !(a.near(Vec2::new(70.0, 0.0), 1e-9) && b.near(Vec2::new(100.0, 0.0), 1e-9)) {
-        wrong.push(format!("trim: {a:?} to {b:?}"));
-    }
-    // EXTEND: the line grows to the right, past x = 40, to the first reference's line.
-    let mut s = references_to_a_proxy_with_many_graphics();
-    let l = line(&mut s, [0.0, 0.0], [30.0, 0.0]);
-    s.execute("extend", &json!({ "handle": l.hex(), "pick": [29, 0] })).unwrap();
-    let (a, b) = ends(&s, l);
-    if !(a.near(Vec2::new(0.0, 0.0), 1e-9) && b.near(Vec2::new(70.0, 0.0), 1e-9)) {
-        wrong.push(format!("extend: {a:?} to {b:?}"));
-    }
-    // The highlight in the running TRIM: the piece a click at x = 10 removes ends at x = 70.
-    let mut s = references_to_a_proxy_with_many_graphics();
-    let l = line(&mut s, [0.0, 0.0], [100.0, 0.0]);
-    s.zoom_extents().unwrap();
-    s.start("trim").unwrap();
-    let part = s.highlight(l, Vec2::new(10.0, 0.0)).expect("a part of the line is highlighted");
-    let outline: Vec<Vec2> = part.iter().flat_map(|e| cadcraft_engine::select::hit_polylines(s.doc().unwrap(), e, 1e-4)).flatten().collect();
-    let by_x = |a: &Vec2, b: &Vec2| a.x.total_cmp(&b.x);
-    let (near, far) = (outline.iter().copied().min_by(by_x).unwrap(), outline.iter().copied().max_by(by_x).unwrap());
-    if !(near.near(Vec2::new(0.0, 0.0), 1e-6) && far.near(Vec2::new(70.0, 0.0), 1e-6)) {
-        wrong.push(format!("highlight: {near:?} to {far:?}"));
+    for drawn in [true, false] {
+        // TRIM: the pick is left of both lines; the cut is at the first reference's, the farther one.
+        let mut s = references_to_a_proxy_with_many_graphics(drawn);
+        let l = line(&mut s, [0.0, 0.0], [100.0, 0.0]);
+        s.execute("trim", &json!({ "handle": l.hex(), "pick": [10, 0] })).unwrap();
+        let (a, b) = ends(&s, l);
+        if !(a.near(Vec2::new(70.0, 0.0), 1e-9) && b.near(Vec2::new(100.0, 0.0), 1e-9)) {
+            wrong.push(format!("trim, drawn {drawn}: {a:?} to {b:?}"));
+        }
+        // EXTEND: the line grows to the right, past x = 40, to the first reference's line.
+        let mut s = references_to_a_proxy_with_many_graphics(drawn);
+        let l = line(&mut s, [0.0, 0.0], [30.0, 0.0]);
+        s.execute("extend", &json!({ "handle": l.hex(), "pick": [29, 0] })).unwrap();
+        let (a, b) = ends(&s, l);
+        if !(a.near(Vec2::new(0.0, 0.0), 1e-9) && b.near(Vec2::new(70.0, 0.0), 1e-9)) {
+            wrong.push(format!("extend, drawn {drawn}: {a:?} to {b:?}"));
+        }
+        // The highlight in the running TRIM: the piece a click at x = 10 removes ends at x = 70.
+        let mut s = references_to_a_proxy_with_many_graphics(drawn);
+        let l = line(&mut s, [0.0, 0.0], [100.0, 0.0]);
+        s.zoom_extents().unwrap();
+        s.start("trim").unwrap();
+        let part = s.highlight(l, Vec2::new(10.0, 0.0)).expect("a part of the line is highlighted");
+        let outline: Vec<Vec2> = part.iter().flat_map(|e| cadcraft_engine::select::hit_polylines(s.doc().unwrap(), e, 1e-4)).flatten().collect();
+        let by_x = |a: &Vec2, b: &Vec2| a.x.total_cmp(&b.x);
+        let (near, far) = (outline.iter().copied().min_by(by_x).unwrap(), outline.iter().copied().max_by(by_x).unwrap());
+        if !(near.near(Vec2::new(0.0, 0.0), 1e-6) && far.near(Vec2::new(70.0, 0.0), 1e-6)) {
+            wrong.push(format!("highlight, drawn {drawn}: {near:?} to {far:?}"));
+        }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }

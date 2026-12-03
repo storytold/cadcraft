@@ -1297,14 +1297,14 @@ fn block_leaves(
                     }
                     EntityKind::Unknown(u) if inside.expand => graphics_leaves(d, u, &mm, z, depth + 1, budget, inside.frozen, f),
                     // A record kept as read that comes as it is spends one count for each graphic
-                    // it draws as well: whoever takes it takes those, in every reference.
+                    // it holds as well, drawn or not: whoever takes it goes through them all to
+                    // find the drawn ones, in every reference.
                     EntityKind::Unknown(u) => {
-                        let drawn = drawn_graphics(d, u, inside.frozen).count();
-                        if drawn > *budget {
+                        if u.graphics.len() > *budget {
                             *budget = 0;
                             return;
                         }
-                        *budget -= drawn;
+                        *budget -= u.graphics.len();
                         f(be, &mm, z);
                     }
                     _ => f(be, &mm, z),
