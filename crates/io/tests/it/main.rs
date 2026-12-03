@@ -62,6 +62,8 @@ mod low_handseed;
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 mod ltype_dwg_dash_count;
 mod ltype_element_cap;
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+mod lwpolyline_vertex_ids;
 mod minsert_marker;
 mod mleader_content;
 mod mleader_roundtrip;
