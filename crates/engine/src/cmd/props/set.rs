@@ -345,6 +345,20 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                     ),
                 ));
             }
+            // On a leader that holds for the DSTYLE list of its `ACAD` run (its overrides); the
+            // rest of the run is kept raw and may be set.
+            if let Some((app, _)) =
+                changes.iter().find(|(app, groups)| cadcraft_doc::is_model_xdata(app, groups.as_deref().unwrap_or_default(), &e.kind))
+            {
+                return Err(bad(
+                    "properties.set",
+                    format!(
+                        "{}: the DSTYLE list in xdata application {app} of a {} holds its dimension-style overrides, written from its own properties, and can't be set as raw data",
+                        h.hex(),
+                        e.kind.dxf_name()
+                    ),
+                ));
+            }
             let mut after = e.common.xdata.clone();
             super::xdata::apply(&mut after, changes);
             if after.len() > cadcraft_doc::MAX_XDATA_GROUPS {
