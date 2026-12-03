@@ -35,13 +35,17 @@ pub(crate) fn edge_segments_over(s: &Session, edges: Edges, exclude: Handle, ove
     let space = s.space();
     let store = d.space(&space).ok_or(EngineError::NoDocument)?;
     let mut out = Vec::new();
+    // One bound for the objects visited inside all the references together: Quick mode looks at
+    // every reference of the space on every preview, so a bound for each reference alone would
+    // leave the whole look unbounded. References past the bound give no edges inside them.
+    let mut budget = crate::snap::MAX_BLOCK_LEAVES;
     let mut add = |kind: &EntityKind| {
         push_edge(&mut out, d, kind, edges.implied, None);
         // A block reference is an edge by what it draws: the objects inside it that are drawn,
         // nested references expanded, each placed by the reference and giving the edges the same
         // object gives outside a block. The reference's own attributes are not among them.
         if let EntityKind::Insert(ins) = kind {
-            crate::snap::reference_leaves(d, ins, &mut |part, place| push_edge(&mut out, d, part, edges.implied, Some(place)));
+            crate::snap::reference_leaves(d, ins, &mut budget, &mut |part, place| push_edge(&mut out, d, part, edges.implied, Some(place)));
         }
     };
     // An object is an edge when it is one of `edges.only` (all of them: `None`). A trim leaves

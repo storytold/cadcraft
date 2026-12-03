@@ -502,3 +502,24 @@ fn proxy_graphics_that_are_not_drawn_are_not_edges() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// One look for edges stays inside one bound on the objects it visits in block references,
+/// however many references the drawing has: with far more references than the bound allows, the
+/// edge in the first reference still cuts and the edge in the last one is no edge. (Each
+/// reference had the whole bound to itself, so the walk over all of them had none.)
+#[test]
+fn the_look_for_edges_in_references_is_bounded_over_all_of_them() {
+    use cadcraft_engine::doc::{Common, Insert, Space};
+    let (mut s, _) = one_reference();
+    let d = s.doc_mut().unwrap();
+    let at = |x: f64, y: f64| EntityKind::Insert(Insert { block: "B".into(), insert: Vec3::new(x, y, 0.0), ..Insert::default() });
+    // The references between the two draw their line far above the X axis, where it cuts nothing.
+    for _ in 0..30_000 {
+        d.add(&Space::Model, Common::default(), at(0.0, 1000.0)).unwrap();
+    }
+    // The last reference draws the block's line at x = 40, nearer the pick than the first one's.
+    d.add(&Space::Model, Common::default(), at(-10.0, 0.0)).unwrap();
+    let l = line(&mut s, [0.0, 0.0], [100.0, 0.0]);
+    s.execute("trim", &json!({ "handle": l.hex(), "pick": [10, 0] })).unwrap();
+    assert_ends(&s, l, [70.0, 0.0], [100.0, 0.0]);
+}

@@ -686,8 +686,9 @@ fn snap_score(mode: u32, point: Vec2, cursor: Vec2, aperture: f64) -> f64 {
     point.dist(cursor) - if mode == mode::INT || mode == mode::END { aperture * 0.15 } else { 0.0 }
 }
 
-/// Upper bound on the block-reference objects one snap query looks at (hostile files).
-const MAX_BLOCK_LEAVES: usize = 20_000;
+/// Upper bound on the block-reference objects one snap query, or one look for TRIM and EXTEND
+/// edges, looks at (hostile files).
+pub(crate) const MAX_BLOCK_LEAVES: usize = 20_000;
 
 /// Collects snap candidates and the primitives near the cursor.
 struct Sink<'a> {
@@ -902,13 +903,14 @@ impl<'a> Inside<'a> {
 }
 
 /// Calls `f` with each object inside the block reference `ins` that is drawn and the transform
-/// placing it in the reference's space, nested references expanded ([`block_leaves`], within
-/// [`MAX_BLOCK_LEAVES`] objects). A dimension and a record kept as read come as they are, so
+/// placing it in the reference's space, nested references expanded ([`block_leaves`]). `budget`
+/// is how many objects the caller's whole walk may still visit and goes down by those visited
+/// here: one count, started at [`MAX_BLOCK_LEAVES`], bounds a walk over every reference of a
+/// drawing as it bounds a snap query. A dimension and a record kept as read come as they are, so
 /// what an object gives inside a reference is what the same object gives outside one. TRIM and
 /// EXTEND take their edges inside a reference from here.
-pub(crate) fn reference_leaves(d: &Drawing, ins: &Insert, f: &mut dyn FnMut(&EntityKind, &Mat3)) {
-    let mut budget = MAX_BLOCK_LEAVES;
-    block_leaves(d, ins, &Mat3::IDENTITY, 0, &mut budget, Inside { frozen: &[], expand: false }, f);
+pub(crate) fn reference_leaves(d: &Drawing, ins: &Insert, budget: &mut usize, f: &mut dyn FnMut(&EntityKind, &Mat3)) {
+    block_leaves(d, ins, &Mat3::IDENTITY, 0, budget, Inside { frozen: &[], expand: false }, f);
 }
 
 /// Calls `f` with each object drawn by a block reference and the transform placing it, nested
