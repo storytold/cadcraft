@@ -271,14 +271,29 @@ fn append_styled(dst: &mut DisplayList, src: &mut DisplayList, unit_mm: f64, cli
     }
     src.truncated = truncated;
     // The size of each primitive clipped as it is (points, pieces), summed from the last: the room
-    // the plain contents after a primitive take.
-    let mut after = vec![(0usize, 0usize); src.prims.len() + 1];
+    // the plain contents after a primitive take. They are measured only while they fit in the
+    // room `dst` has: each primitive is clipped within what is left of it, so its clip stops where
+    // that ends. Once one doesn't fit, no outline before it has room (nor when it is a fill cut at
+    // an outline clip's own ceiling that leaves less room than a triangle takes): the sizes before
+    // it are set over the room (`OVER`) without clipping, and so building, those primitives.
+    const OVER: (usize, usize) = (usize::MAX, usize::MAX);
+    let mut after = vec![OVER; src.prims.len()];
+    after.push((0, 0));
+    let free = Limits { points: limits.points.saturating_sub(held(dst)), prims: limits.prims.saturating_sub(dst.prims.len()) };
+    let (mut points_after, mut pieces_after) = (0usize, 0usize);
     for (i, p) in src.prims.iter().enumerate().rev() {
         let mut one = DisplayList::default();
-        clip_prim(&mut one, src, p, clip, Limits::BUILD);
-        let (points, pieces) = after.get(i + 1).copied().unwrap_or_default();
+        let room = Limits { points: free.points.saturating_sub(points_after), prims: free.prims.saturating_sub(pieces_after) };
+        let fits = clip_prim(&mut one, src, p, clip, room);
+        #[cfg(test)]
+        tests::WORK.with(|w| w.set(tests::Work { measured: w.get().measured + 1, pieces: w.get().pieces + one.prims.len(), ..w.get() }));
+        if !fits {
+            break;
+        }
+        points_after = points_after.saturating_add(held(&one));
+        pieces_after = pieces_after.saturating_add(one.prims.len());
         if let Some(a) = after.get_mut(i) {
-            *a = (points.saturating_add(held(&one)), pieces.saturating_add(one.prims.len()));
+            *a = (points_after, pieces_after);
         }
     }
     let mut budget = pen::MAX_PATTERN_CELLS;
@@ -290,6 +305,8 @@ fn append_styled(dst: &mut DisplayList, src: &mut DisplayList, unit_mm: f64, cli
             prims: limits.prims.saturating_sub(dst.prims.len()).saturating_sub(pieces),
         };
         if let Some(out) = pens.get(i).and_then(|pen| pen::geometry(src, p, pen, unit_mm, &mut budget, room.points)) {
+            #[cfg(test)]
+            tests::WORK.with(|w| w.set(tests::Work { outline: w.get().outline + out.pts.len(), ..w.get() }));
             match clipped_outline(p, out, clip, room) {
                 Some(cut) => {
                     if !cut.prims.iter().all(|q| push_raw(dst, q, q.kind, cut.points(q), limits)) {
@@ -610,6 +627,20 @@ mod tests {
     use super::*;
     use cadcraft_doc::{EndStyle, JoinStyle};
 
+    /// The work [`append_styled`] does when it starts again: the primitives it clips to measure
+    /// the contents after each one, the pieces those clips build and the outline points it makes.
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub(super) struct Work {
+        pub(super) measured: usize,
+        pub(super) pieces: usize,
+        pub(super) outline: usize,
+    }
+
+    thread_local! {
+        /// The work [`append_styled`] has done on this thread.
+        pub(super) static WORK: std::cell::Cell<Work> = const { std::cell::Cell::new(Work { measured: 0, pieces: 0, outline: 0 }) };
+    }
+
     /// Viewport contents in paper units (1 mm a unit): polylines of the given lineweight with their
     /// plot style pens, and a point at (50, 80) after them.
     fn contents(lines: &[(&[Vec2], f32, Pen)]) -> DisplayList {
@@ -723,5 +754,52 @@ mod tests {
         assert!(fits && !all.truncated && kinds(&all) == [&[Kind::Tris][..], &polylines, &[Kind::Point]].concat(), "{:?}", kinds(&all));
         let (fits, l) = appended(&src, usize::MAX, 4);
         assert!(fits && l.truncated && kinds(&l) == [&polylines[..], &[Kind::Point]].concat(), "{:?}", kinds(&l));
+    }
+
+    #[test]
+    fn contents_that_cannot_fit_are_measured_only_as_far_as_they_fit() {
+        // A comb of 1,000 teeth cuts each of 100 plain lines across it into 1,000 pieces of two
+        // points. A short styled line inside the first tooth comes before them, so the append
+        // starts again when the lines run out of room. With room for 10,000 pieces (or 20,000
+        // points), the plain contents after the styled line can't fit: they are measured, from the
+        // last (the point, outside the comb), only as far as the room the list has left: 10 lines
+        // and the one that doesn't fit into an empty list, 5 and that one into a list holding
+        // 5,000 pieces, not all 100 lines and their 100,000 pieces. The styled line's outline,
+        // with no room, isn't made.
+        let teeth = 1000;
+        let mut comb = vec![Vec2::new(0.0, 0.0), Vec2::new(2.0 * f64::from(teeth) - 1.0, 0.0)];
+        for k in (0..teeth).rev() {
+            let x = 2.0 * f64::from(k);
+            comb.extend([Vec2::new(x + 1.0, 10.0), Vec2::new(x, 10.0)]);
+            if k > 0 {
+                comb.extend([Vec2::new(x, 1.0), Vec2::new(x - 1.0, 1.0)]);
+            }
+        }
+        let comb = clip::PolyClip::new(&comb).unwrap();
+        let styled = [Vec2::new(0.25, 3.0), Vec2::new(0.25, 8.0)];
+        let across: Vec<Vec<Vec2>> = (0..100)
+            .map(|k| vec![Vec2::new(-1.0, 5.0 + 0.01 * f64::from(k)), Vec2::new(2.0 * f64::from(teeth), 5.0 + 0.01 * f64::from(k))])
+            .collect();
+        let round = Pen { end: EndStyle::Round, ..Pen::default() };
+        let lines: Vec<(&[Vec2], f32, Pen)> =
+            std::iter::once((&styled[..], 0.3, round)).chain(across.iter().map(|l| (&l[..], 0.0, Pen::default()))).collect();
+        let pieces = Limits { points: usize::MAX, prims: 10_000 };
+        let points = Limits { points: 20_000, prims: usize::MAX };
+        for (full, limits) in [(0, pieces), (5_000, pieces), (0, points)] {
+            let mut src = contents(&lines);
+            let mut dst = DisplayList::default();
+            for _ in 0..full {
+                push_raw(&mut dst, &src.prims[0], Kind::Point, &[Vec2::new(50.0, 50.0)], Limits::BUILD);
+            }
+            WORK.with(|w| w.set(Work::default()));
+            let fits = append_styled(&mut dst, &mut src, 1.0, &Clip::Poly(&comb), limits);
+            // The styled line keeps its plain line, and the lines fill the rest of the list.
+            assert!(!fits && dst.truncated && dst.prims.len() == 10_000, "{fits} {} {}", dst.truncated, dst.prims.len());
+            assert_eq!(dst.points(&dst.prims[full]), styled);
+            // At most the pieces the list has room for (20,000 points are 10,000 pieces), from the
+            // lines that fit, the point and the line that doesn't fit.
+            let (work, room) = (WORK.with(std::cell::Cell::get), 10_000 - full);
+            assert!(work.pieces <= room && work.measured <= room / 1000 + 2 && work.outline == 0, "{work:?}: {full} held, {limits:?}");
+        }
     }
 }
