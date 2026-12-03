@@ -505,14 +505,16 @@ impl Breaker<'_> {
         self.used += width;
     }
 
-    /// Add text `t` in format `f`, one slice per line, each measured as a whole.
+    /// Add text `t` in format `f`, one slice per line, each measured as a whole. Each slice is
+    /// decoded on its own, so one that starts inside an underlined or overlined run opens with
+    /// that run's toggles (which have no width).
     fn text(&mut self, t: &str, format: usize, f: &Fmt) {
         let ends = line_ends(t);
-        let (mut done, mut start) = (0usize, 0usize);
+        let (mut done, mut start, mut under, mut over) = (0usize, 0usize, false, false);
         while let Some(rest) = ends.get(done..).filter(|rest| !rest.is_empty()) {
             let measure = |k: usize| {
                 rest.get(k.saturating_sub(1))
-                    .and_then(|&end| t.get(start..end))
+                    .and_then(|&(end, ..)| t.get(start..end))
                     .map_or(f64::INFINITY, |s| crate::text_width(&f.font, s, f.height, f.wf))
             };
             let (fit, width) = if *self.budget == 0 {
@@ -524,9 +526,10 @@ impl Breaker<'_> {
                     found => found,
                 }
             };
-            let Some(&end) = rest.get(fit.saturating_sub(1)) else { break };
-            self.push(Seg::Text(t.get(start..end).unwrap_or_default().to_string()), format, width);
-            (done, start) = (done + fit, end);
+            let Some(&(end, end_under, end_over)) = rest.get(fit.saturating_sub(1)) else { break };
+            let open = format!("{}{}", if under { "%%u" } else { "" }, if over { "%%o" } else { "" });
+            self.push(Seg::Text(open + t.get(start..end).unwrap_or_default()), format, width);
+            (done, start, under, over) = (done + fit, end, end_under, end_over);
             if done < ends.len() {
                 self.flush();
             }
@@ -537,10 +540,10 @@ impl Breaker<'_> {
 /// Byte offsets in `t` where a line may end inside a word: after each character with its marks
 /// (and a Thai following vowel), never inside a `%%` code such as `%%d` or `%%nnn`, which draws as
 /// one character: codes are read as [`crate::decode_controls`] reads them, so each slice decodes
-/// to its share of the word. A `\U+XXXX` escape is one character too, and a line never ends
-/// right after a `%%u` or `%%o` toggle that turns its style on, which styles the text after it; one
-/// that turns it off may end a line, so the text after it stays plain. The last is `t.len()`.
-fn line_ends(t: &str) -> Vec<usize> {
+/// to its share of the word. A `\U+XXXX` escape is one character too. The last is `t.len()`.
+/// Each offset comes with whether underline and overline are on there, after the `%%u` and `%%o`
+/// toggles before it.
+fn line_ends(t: &str) -> Vec<(usize, bool, bool)> {
     let indices: Vec<(usize, char)> = t.char_indices().collect();
     let chars: Vec<char> = indices.iter().map(|&(_, c)| c).collect();
     let mut ends = Vec::new();
@@ -548,22 +551,17 @@ fn line_ends(t: &str) -> Vec<usize> {
     let mut i = 0;
     while i < chars.len() {
         let len = if crate::unicode_escape(&chars, i).is_some() { 7 } else { crate::percent_code_len(&chars, i).unwrap_or(1) };
-        let opens = len == 3
-            && match chars.get(i + 2).map(char::to_ascii_lowercase) {
-                Some('u') => {
-                    under = !under;
-                    under
-                }
-                Some('o') => {
-                    over = !over;
-                    over
-                }
-                _ => false,
-            };
+        if len == 3 {
+            match chars.get(i + 2).map(char::to_ascii_lowercase) {
+                Some('u') => under = !under,
+                Some('o') => over = !over,
+                _ => {}
+            }
+        }
         i += len;
         match (chars.get(i - 1), indices.get(i)) {
-            (Some(&c), Some(&(at, next))) if !opens && crate::linebreak::cluster_boundary(c, next) => ends.push(at),
-            (_, None) => ends.push(t.len()),
+            (Some(&c), Some(&(at, next))) if crate::linebreak::cluster_boundary(c, next) => ends.push((at, under, over)),
+            (_, None) => ends.push((t.len(), under, over)),
             _ => {}
         }
     }
@@ -1325,41 +1323,22 @@ mod tests {
         }
     }
 
-    /// A toggle that turns underline or overline on stays with the character after it: no line of
-    /// a broken word ends with one, where it would style nothing, in the plain and the paragraph
-    /// layout.
+    /// A broken word draws each character underlined and overlined as the whole word does: every
+    /// line, decoded on its own, carries the styles of the toggles on earlier lines, in the plain
+    /// and the paragraph layout.
     #[test]
-    fn broken_words_keep_toggles_with_the_next_character() {
-        for word in ["WW%%uWWWW", "WW%%OWWWW"] {
-            for contents in [word.to_string(), format!("\\pxql;{word}")] {
-                let l = layout_mtext_with(&contents, &MTextParams { width: 2.0, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) });
-                assert!(l.lines.len() > 1, "{contents}: {:?}", l.lines);
-                assert_eq!(l.lines.concat(), word, "{contents}");
-                for line in &l.lines {
-                    let lower = line.to_ascii_lowercase();
-                    assert!(!lower.ends_with("%%u") && !lower.ends_with("%%o"), "{contents}: {:?}", l.lines);
-                }
-            }
-        }
-    }
-
-    /// A toggle that turns its style off stays with the text it closes, so the text after it is
-    /// not underlined or overlined: no line starts with one, in the plain and the paragraph layout.
-    #[test]
-    fn broken_words_keep_closing_toggles_with_the_styled_text() {
-        let ink = |s: &str| lay(s, 0.0).strokes.iter().map(Vec::len).sum::<usize>();
+    fn broken_words_keep_underline_and_overline() {
         let (two, three) = (crate::line_width("WW", 1.0, 1.0), crate::line_width("WWW", 1.0, 1.0));
-        for word in ["%%uWW%%uWW", "%%oWW%%oWW"] {
+        let words = ["%%uWWWW", "%%uWWW%%uW", "WW%%u%%o%%oWW", "%%oWWWW", "%%uW%%oWWW%%uWW%%oW", "%%UWWW%%uW", "WWWWW"];
+        for word in words {
             for contents in [word.to_string(), format!("\\pxql;{word}")] {
                 let l = layout_mtext_with(
                     &contents,
                     &MTextParams { width: (two + three) / 2.0, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) },
                 );
                 assert!(l.lines.len() > 1, "{contents}: {:?}", l.lines);
-                assert_eq!(l.lines.concat(), word, "{contents}");
-                let last = l.lines.last().map(String::as_str).unwrap_or_default();
-                assert!(ink(last) <= ink("WW"), "{contents}: {:?}", l.lines);
-                assert!(l.lines.iter().skip(1).all(|line| !line.starts_with("%%")), "{contents}: {:?}", l.lines);
+                let drawn: Vec<_> = l.lines.iter().flat_map(|line| crate::decode_controls(line)).collect();
+                assert_eq!(drawn, crate::decode_controls(word), "{contents}: {:?}", l.lines);
             }
         }
     }
