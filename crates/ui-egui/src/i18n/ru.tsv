@@ -207,6 +207,27 @@
 	Edit	Редактирование
 	Edit Text...	Редактировать текст...
 	Elevation	Уровень
+	Import Points	Импорт точек
+	Import Points...	Импорт точек...
+	Point File	Файл точек
+	Path:	Путь к файлу:
+	Browse...	Обзор...
+	Load	Загрузить
+	Format & Delimiter	Формат файла и разделитель
+	Delimiter:	Разделитель:
+	Comma ( , )	Запятая ( , )
+	Tab ( \t )	Табуляция ( \t )
+	Semicolon ( ; )	Точка с запятой ( ; )
+	Space ( )	Пробел ( )
+	Dot ( . )	Точка ( . )
+	Symbol:	Символ:
+	Skip lines:	Пропустить строк:
+	Coordinates:	Координаты:
+	Preview & Column Mapping	Таблица предпросмотра
+	Offset X	Отступ ➔
+	Offset Y	Отступ 🠅
+	Text Height:	Высота текста:
+	Precision:	Точность:
 	Ellipse	Эллипс
 	Elliptical Arc	Эллиптическая дуга
 	Enable Dynamic Input (F12)	Включить динамический ввод (F12)

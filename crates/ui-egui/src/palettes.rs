@@ -1626,7 +1626,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
                     }
                 });
                 let position = |key: &'static str, f: fn(&cadcraft_doc::Insert) -> f64| {
-                    shared(key, &|k| if let EntityKind::Insert(i) = k { Some(len(f(i))) } else { None })
+                    shared(key, &|k| if let EntityKind::Insert(i) = k { Some(lenx(f(i))) } else { None })
                 };
                 for (label, value) in [
                     ("Name", name),

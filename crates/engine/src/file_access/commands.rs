@@ -31,6 +31,7 @@ pub const FILES: &[&str] = &[
     "image",
     "imageattach",
     "import",
+    "importpoints",
     "insert",
     "layout",
     "layout.saveas",

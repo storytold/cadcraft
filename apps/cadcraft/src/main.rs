@@ -224,6 +224,9 @@ fn services() -> Services {
         open_folder: Some(Box::new(|dir: &str| open_folder(dir).map_err(Into::into))),
         // Set in `main` once the Nightly session record exists.
         at_exit: None,
+        pick_points: Some(Box::new(|dir: Option<&str>| {
+            file_dialog(&Pick::Points(dir.unwrap_or_default().into())).pick_file().map(|p| p.to_string_lossy().to_string())
+        })),
     }
 }
 
@@ -262,6 +265,9 @@ fn filters(pick: &Pick) -> Vec<(&'static str, Vec<&'static str>)> {
         Pick::Save(name) => filters_for_save(name).iter().map(|(label, ext)| (i18n::t(label), vec![*ext])).collect(),
         Pick::Lisp(_) => vec![(i18n::t("AutoLISP (LSP)"), vec!["lsp"]), (i18n::t("All files"), vec!["*"])],
         Pick::Pgp(_) => vec![(i18n::t("Alias files (PGP)"), vec!["pgp"])],
+        Pick::Points(_) => {
+            vec![(i18n::t("Point Files (TXT, SDR, CSV, XYZ, DAT)"), vec!["txt", "sdr", "csv", "xyz", "dat"]), (i18n::t("All files"), vec!["*"])]
+        }
     }
 }
 
@@ -299,7 +305,7 @@ fn file_dialog_with(pick: &Pick, filters: &[(&'static str, Vec<&'static str>)]) 
     let dialog = filters.iter().fold(rfd::FileDialog::new(), |d, (label, exts)| d.add_filter(*label, exts));
     match pick {
         Pick::Save(name) => dialog.set_file_name(name),
-        Pick::Lisp(dir) | Pick::Pgp(dir) if !dir.is_empty() => dialog.set_directory(dir),
+        Pick::Lisp(dir) | Pick::Pgp(dir) | Pick::Points(dir) if !dir.is_empty() => dialog.set_directory(dir),
         _ => dialog,
     }
 }

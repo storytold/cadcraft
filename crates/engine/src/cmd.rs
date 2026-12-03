@@ -21,6 +21,7 @@ mod griphot;
 pub(crate) mod groups;
 pub(crate) mod hatch;
 mod image;
+pub mod importpoints;
 pub(crate) mod inquiry;
 pub mod interface;
 mod layer;
@@ -224,6 +225,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(txt2mtxt::specs());
         v.extend(constraints::specs());
         v.extend(lisp::specs());
+        v.extend(importpoints::specs());
         v
     })
 }
