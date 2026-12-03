@@ -1603,7 +1603,7 @@ mod tests {
         let frozen = ["vp".to_string()];
         let end = |x: f64, y: f64| {
             let at = Vec2::new(x, y);
-            osnap_in(&d, &Space::Model, &None, at + Vec2::new(0.02, -0.01), 0.5, mode::END, None, false, &frozen, None)
+            osnap_all_with_frozen(&d, &Space::Model, at + Vec2::new(0.02, -0.01), 0.5, mode::END, None, false, &frozen)
                 .into_iter()
                 .any(|h| h.point.dist(at) < 1e-9)
         };
