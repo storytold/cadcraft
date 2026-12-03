@@ -990,6 +990,24 @@ mod tests {
         let before = s.state().unwrap().view();
         let r = import_drawing(&mut s, &from((-f64::MAX, 1e300), (f64::MAX, 1e300)), Vec2::ZERO, 1.0, "huge.dxf").unwrap();
         assert_eq!((r["zoomed"].as_bool(), s.state().unwrap().view()), (Some(false), before));
+        // The same in a view turned an eighth of a turn, and objects whose box with its margin
+        // still fits in a number but whose corners, turned, don't: turning loses corners to the
+        // overflow, and what is left is not the objects' box (review of #3792).
+        let turned = [((-f64::MAX, 1e300), (f64::MAX, 1e300)), ((1.2e308, 1.3e308), (1.3e308, 1.3e308))].map(|(a, b)| {
+            let mut s = start(std::f64::consts::FRAC_PI_4);
+            let before = s.state().unwrap().view();
+            let r = import_drawing(&mut s, &from(a, b), Vec2::ZERO, 1.0, "huge.dxf").unwrap();
+            (r["zoomed"].as_bool(), s.state().unwrap().view() == before)
+        });
+        assert_eq!(turned, [(Some(false), true); 2]);
+        // Objects whose box fits, on a canvas so narrow (1 pixel wide, 1000 high) that the view
+        // holding their width would be taller than any number: the view is refused, stays, and
+        // the result says so.
+        let mut s = start(0.0);
+        s.viewport_px = (1.0, 1000.0);
+        let before = s.state().unwrap().view();
+        let r = import_drawing(&mut s, &from((1e306, 0.0), (2e306, 0.0)), Vec2::ZERO, 1.0, "wide.dxf").unwrap();
+        assert_eq!((r["zoomed"].as_bool(), s.state().unwrap().view()), (Some(false), before));
 
         // Through a layout viewport the view is the viewport's, which is part of the drawing.
         let mut s = start(0.0);

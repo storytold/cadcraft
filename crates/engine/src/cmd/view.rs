@@ -172,13 +172,19 @@ pub(crate) fn bring_into_view(s: &mut Session, boxes: &[Bounds2]) -> Result<bool
         return Ok(false);
     }
     if b.width() > 0.0 || b.height() > 0.0 {
-        fit(s, b.expand(b.height().max(b.width()) * 0.05))?;
+        let padded = b.expand(b.height().max(b.width()) * 0.05);
+        // Near the limits of a number the margin or the turn overflows, and the corners lost to it
+        // leave a box that is not the objects' (none at all, or part of it): the view stays.
+        if !padded.corners().iter().all(|p| p.rotate(v.twist).is_finite()) {
+            return Ok(false);
+        }
+        fit(s, padded)?;
     } else {
         // A lone point has no size to fit: centre it at the current zoom.
         s.state_mut()?.set_zoom_frame(View { center: b.center(), ..v });
     }
-    // A view too large to keep (coordinates near the limits of a number) is refused, and the
-    // view stays where it was.
+    // A view too large to keep (its height overflows, as on a very narrow canvas) is refused,
+    // and the view stays where it was.
     Ok(s.state()?.view() != v)
 }
 
