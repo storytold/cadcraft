@@ -528,9 +528,10 @@ impl Breaker<'_> {
     fn text(&mut self, t: &str, format: usize, f: &Fmt) {
         let ends = line_ends(t);
         // Units before the zero-width run that ends `t` (measured from the back, stopping at the
-        // first unit with width), which no slice leaves on a line alone.
+        // first unit with width), which no slice leaves on a line alone. Each unit is measured on
+        // its own, so a long zero-width run costs linear time, not one measure per suffix.
         let zero = |s: &str| crate::text_width(&f.font, s, f.height, f.wf) <= 0.0;
-        let tail = ends.len() - ends.iter().rev().skip(1).take_while(|&&(end, ..)| t.get(end..).is_some_and(zero)).count();
+        let tail = ends.len() - ends.windows(2).rev().take_while(|w| matches!(w, [(a, ..), (b, ..)] if t.get(*a..*b).is_some_and(zero))).count();
         let (mut done, mut start, mut under, mut over) = (0usize, 0usize, false, false);
         while let Some(rest) = ends.get(done..).filter(|rest| !rest.is_empty()) {
             let measure = |k: usize| {
