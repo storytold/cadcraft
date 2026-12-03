@@ -19,15 +19,20 @@ CADCraft runs AutoLISP routines (`.lsp` files). What is here and what is not yet
 - **At the command line**, `(expression)` evaluates and shows the value, and `!variable` shows a
   variable. Space types a space while a `(...)` expression is open, and Space or Enter after its
   closing parenthesis evaluates it. Typed at a command's prompt (not a free-text one), an
-  expression's value answers it: `CIRCLE 0,0 (* 2 r)`. The prompt waits for that value, so the
-  window doesn't redraw and Esc doesn't reach the expression until it ends: one that takes more
-  than 20 million steps (its callbacks included) stops with an error. Run long routines at
-  `Command:` instead.
+  expression's value answers it: `CIRCLE 0,0 (* 2 r)`. The prompt waits for that value: one that
+  takes more than 20 million steps (its callbacks included) stops with an error, so run long
+  routines at `Command:` instead. In the window the expression runs a slice per frame, and Esc
+  stops it together with the command it was typed in; anything else typed or clicked meanwhile
+  comes after its value. Without a window (scripts, MCP, the CLI) it runs to its end first.
 - **Programmatically** (scripts, the control channel, MCP, the CLI): `lisp {code, inputs?}` and
   `appload {path} | {name, text | data}` run to the end and return `{value, output, error?}`.
   `appload` also returns `commands`, the `c:` commands the file defined, and a JSON call never
   opens a file dialog. `inputs` answer `get…` calls in order (numbers, strings, `[x, y]` points);
-  a call with none left gets nil.
+  a call with none left gets nil. `getangle` and `getorient` read an input as the same answer at
+  their prompt and return radians: `45` is 45 typed (in AUNITS), `"0.5r"` and `"50g"` carry their
+  unit, a point is a point picked, `null` is Enter. A string is that text typed: `""` is Enter,
+  and coordinates (`"1,1"`, `"@1,1"`, `"1<45"`) are a point in the current UCS. An input they
+  refuse is reported in `output` and the next one is taken.
 
 ### At startup
 
@@ -93,7 +98,7 @@ reached", malformed source is a reader error, and every built-in checks its argu
   selecting; filters with wildcards and `-4` operators) `ssadd ssdel sslength ssname ssmemb
   sssetfirst ssgetfirst`; `tblsearch tblnext` (LAYER, LTYPE, STYLE, BLOCK, DIMSTYLE, APPID);
   `namedobjdict dictsearch dictnext tblobjname`, with `entget` and `handent` of the non-graphic
-  objects they reach (table records, dictionaries, layouts and their plot settings)
+  objects they reach (table records, dictionaries, layouts and their plot settings); `textbox`
 - **Input:** `initget getpoint getcorner getdist getangle getorient getreal getint getstring
   getkword entsel nentsel`
 - **Units:** `rtos angtos distof angtof`
@@ -116,10 +121,20 @@ application); without the second argument the list holds no xdata. `entmake` put
 group on the new entity. `entmod` keeps an entity's xdata unless the list has a `-3` group,
 which replaces the data of the applications it names and removes one listed with no groups
 (`(-3 ("APP"))`); other applications stay. Group codes, values and brace nesting are checked as
-in a file (`entmod` and `entmake` answer nil to a bad `-3`). `(regapp "APP")` returns the name
+in a file (`entmod` and `entmake` answer nil to a bad `-3`). Data the drawing writes from its
+own model is refused the same way: `ACAD` on a dimension, and on a leader an `ACAD` run with a
+`DSTYLE` list (`(1000 . "DSTYLE") (1002 . "{") …`), which holds the dimension-style overrides;
+the rest of a leader's `ACAD` data can be set and is kept. `(regapp "APP")` returns the name
 when it is new and nil when the drawing already has that application's xdata (or `regapp`
 registered it); saving writes an APPID record for every application with xdata anyway, and
 `tblsearch "APPID"` lists them.
+
+`(textbox elist)` gives the smallest box around a TEXT described by an entity list (from `entget`,
+or partial with at least group 1): its lower-left and upper-right corners relative to the
+insertion point, unrotated and measured as left-justified, around the text as it is drawn
+(control codes such as `%%u` included). Groups left out take the current text style and its
+height (TEXTSIZE when the style's is 0), width factor and obliquing; a list that is not a TEXT
+gives nil.
 
 Block definitions can be read: `(tblsearch "BLOCK" name)` gives the block's first entity in group
 -2, `entnext` goes from one entity of a definition to the next (nil after the last) and `entget`

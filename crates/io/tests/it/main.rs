@@ -35,6 +35,7 @@ mod dynblock_params;
 mod dynblock_read;
 mod dynblock_rotate_flip;
 mod dynblock_scale_polar;
+mod dynblock_visibility_position;
 mod entity_props_roundtrip;
 mod exhausted_handseed;
 mod followups_626;
@@ -54,6 +55,7 @@ mod layout_plot_flags;
 #[cfg(not(target_arch = "wasm32"))]
 mod layout_plot_settings;
 mod layout_plot_window;
+mod leader_dstyle_overrides;
 mod leader_vertex_elevation;
 #[cfg(not(target_arch = "wasm32"))]
 mod low_handseed;

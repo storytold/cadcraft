@@ -405,6 +405,8 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
                 }
                 return ok(json!({"world": [wp.x, wp.y]}));
             }
+            // The click comes after a value the frames are still working out for a prompt.
+            app.session.lisp_settle_answer();
             let r = match s("button").unwrap_or("left") {
                 "right" => app.session.input(Input::Enter),
                 _ if app.session.prompting() => app.session.input(Input::Point(wp)),

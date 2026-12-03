@@ -382,6 +382,18 @@ pub fn specs() -> Vec<CommandSpec> {
             )
             .noundo(),
         CommandSpec::new("document.switch", "Switch Drawing", run_switch).params("{index}").enabled(always).noundo(),
+        CommandSpec::new("document.next", "Next Drawing", |s, _| run_cycle(s, true))
+            .menu(&["Window", "Next Drawing"])
+            .key(if cfg!(target_os = "macos") { "Ctrl+Tab" } else { "Cmd+Tab" })
+            .params("{} → {index}: the open drawing after this one, the first after the last")
+            .enabled(always)
+            .noundo(),
+        CommandSpec::new("document.prev", "Previous Drawing", |s, _| run_cycle(s, false))
+            .menu(&["Window", "Previous Drawing"])
+            .key(if cfg!(target_os = "macos") { "Ctrl+Shift+Tab" } else { "Cmd+Shift+Tab" })
+            .params("{} → {index}: the open drawing before this one, the last before the first")
+            .enabled(always)
+            .noundo(),
         CommandSpec::new("document.bytes", "Drawing as bytes", run_bytes)
             .params("{format?: dxf, version?: 2000…2018, binary?: bool, portableFonts?: bool} → {data: base64, warnings?: what an image draws short of the drawing}")
             .noundo(),
@@ -668,6 +680,14 @@ pub(crate) fn save_to(s: &mut Session, path: &str) -> Result<(usize, Vec<String>
 fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs) -> Result<(usize, Vec<String>)> {
     if s.doc()?.refedit.is_some() {
         return Err(bad(cmd, "A block reference is being edited in place: finish with REFCLOSE (Save or Discard) before saving."));
+    }
+    // A saved drawing carries the folder's plot style tables its layouts use.
+    if is_drawing_file(path) {
+        let st = s.state_mut()?;
+        let mut d = st.drawing().clone();
+        if super::layout::keep_used_folder_copies(std::sync::Arc::make_mut(&mut d)) {
+            *st.drawing_arc_mut() = d;
+        }
     }
     let (bytes, notes) = write_bytes(s, cmd, path, opts)?;
     let n = commit_save(s, path, &bytes, store)?;
@@ -1026,6 +1046,17 @@ fn run_switch(s: &mut Session, p: &Value) -> Result<Value> {
     // an image whose queueing identity the client cannot distinguish from a real switch.
     s.bump_doc_epoch();
     ok()
+}
+
+/// `document.next` and `document.prev`: switch to the neighbouring open drawing, wrapping round at either end. With one drawing open nothing changes.
+fn run_cycle(s: &mut Session, forward: bool) -> Result<Value> {
+    let count = s.docs.len();
+    if count < 2 {
+        return Ok(json!({ "index": s.active }));
+    }
+    let i = if forward { (s.active + 1) % count } else { (s.active + count - 1) % count };
+    run_switch(s, &json!({ "index": i }))?;
+    Ok(json!({ "index": i }))
 }
 
 fn run_bytes(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1497,6 +1528,33 @@ mod tests {
         s.execute("document.switch", &json!({"index": 1})).unwrap();
         s.execute("close", &json!({"index": 2})).unwrap();
         assert_eq!(active_title(&s), "Drawing2");
+    }
+
+    #[test]
+    fn next_and_previous_drawing_wrap_round_and_end_the_running_command() {
+        let mut s = Session::new();
+        s.execute("new", &json!({})).unwrap();
+        s.execute("new", &json!({})).unwrap();
+        assert_eq!((s.docs.len(), s.active), (3, 2));
+        assert_eq!(s.execute("document.next", &json!({})).unwrap()["index"], 0, "after the last comes the first");
+        assert_eq!(s.active, 0);
+        assert_eq!(s.execute("document.prev", &json!({})).unwrap()["index"], 2, "before the first comes the last");
+        s.execute("document.prev", &json!({})).unwrap();
+        assert_eq!(s.active, 1);
+        s.cmdline("line").unwrap();
+        assert!(s.running.is_some());
+        s.execute("document.next", &json!({})).unwrap();
+        assert!(s.running.is_none(), "a command left running belongs to the drawing it started in");
+        assert_eq!(s.active, 2);
+    }
+
+    #[test]
+    fn next_drawing_with_one_drawing_open_changes_nothing() {
+        let mut s = Session::new();
+        assert_eq!(s.docs.len(), 1);
+        assert_eq!(s.execute("document.next", &json!({})).unwrap()["index"], 0);
+        assert_eq!(s.execute("document.prev", &json!({})).unwrap()["index"], 0);
+        assert_eq!(s.docs.len(), 1);
     }
 }
 

@@ -366,3 +366,45 @@ fn a_short_piece_far_from_the_origin_is_highlighted_and_removed_as_near_it() {
         assert!((before - drawn(&s) - 0.5).abs() < 1e-3, "at {x0}: the click removes the same 0.5");
     }
 }
+
+#[test]
+fn a_script_extend_ignores_shift_and_extends() {
+    // A script's EXTEND step must ignore the live Shift key: with Shift held it still extends.
+    let mut s = Session::new();
+    line(&mut s, [4.0, -5.0], [4.0, 5.0]);
+    line(&mut s, [10.0, -5.0], [10.0, 5.0]);
+    let l = line(&mut s, [0.0, 0.0], [8.0, 0.0]);
+    s.zoom_extents().unwrap();
+    s.shift_down = true;
+    s.script("_.extend\n6,0\n\n").unwrap();
+    let EntityKind::Line(x) = &s.doc().unwrap().entity(l).unwrap().kind else { panic!() };
+    assert_eq!((x.b.x, x.b.y), (10.0, 0.0), "a scripted extend ignores Shift and extends");
+}
+
+#[test]
+fn a_script_trim_ignores_shift_and_trims() {
+    // A script's TRIM step must ignore the live Shift key: with Shift held it still trims.
+    let mut s = Session::new();
+    line(&mut s, [4.0, -5.0], [4.0, 5.0]);
+    line(&mut s, [10.0, -5.0], [10.0, 5.0]);
+    let l = line(&mut s, [0.0, 0.0], [8.0, 0.0]);
+    s.zoom_extents().unwrap();
+    s.shift_down = true;
+    s.script("_.trim\n6,0\n\n").unwrap();
+    let EntityKind::Line(x) = &s.doc().unwrap().entity(l).unwrap().kind else { panic!() };
+    assert_eq!((x.b.x, x.b.y), (4.0, 0.0), "a scripted trim ignores Shift and trims");
+}
+
+#[test]
+fn a_lisp_extend_ignores_shift_and_extends() {
+    // A LISP `(command …)` EXTEND must ignore the live Shift key: with Shift held it still extends.
+    let mut s = Session::new();
+    line(&mut s, [4.0, -5.0], [4.0, 5.0]);
+    line(&mut s, [10.0, -5.0], [10.0, 5.0]);
+    let l = line(&mut s, [0.0, 0.0], [8.0, 0.0]);
+    s.zoom_extents().unwrap();
+    s.shift_down = true;
+    s.cmdline("(command \"_.extend\" '(6.0 0.0) \"\")").unwrap();
+    let EntityKind::Line(x) = &s.doc().unwrap().entity(l).unwrap().kind else { panic!() };
+    assert_eq!((x.b.x, x.b.y), (10.0, 0.0), "a LISP extend ignores Shift and extends");
+}
