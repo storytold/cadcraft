@@ -74,6 +74,15 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
         return;
     }
     if let Some(blk) = ctx.d.block(&ins.block) {
+        // An external reference whose file was not found or could not be loaded, and so has no
+        // contents, draws its stored path at the insertion point instead of nothing.
+        if let Some(path) = blk.xref_path.as_deref()
+            && matches!(blk.xref_status, cadcraft_doc::XrefStatus::NotFound | cadcraft_doc::XrefStatus::Unresolved)
+            && blk.entities.is_empty()
+        {
+            missing_xref(b, ctx, e, ins, path);
+            return;
+        }
         // ATTMODE (ATTDISP) for the block's constant attributes, as for its other attributes.
         let attmode = ctx.d.header.i64("ATTMODE", 1);
         // The reference's attributes by tag, gathered at the first constant definition that asks
@@ -138,6 +147,30 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
             b.spend();
         }
     }
+}
+
+/// The stand-in for a missing external reference: its stored path as a line of text at the
+/// insertion point, along the reference's rotation, TEXTSIZE high at the reference's scale.
+fn missing_xref(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert, path: &str) {
+    let size = ctx.d.header.f64("TEXTSIZE", 2.5);
+    let size = if size.is_finite() && size > 0.0 { size } else { 2.5 };
+    let scale = ins.scale.x.abs().max(ins.scale.y.abs());
+    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    let text = cadcraft_doc::Text {
+        insert: ins.insert,
+        align_pt: None,
+        height: size * scale,
+        value: path.chars().take(260).collect(),
+        rotation: ins.rotation,
+        width_factor: 1.0,
+        oblique: 0.0,
+        style: "Standard".into(),
+        halign: cadcraft_doc::HAlign::Left,
+        valign: cadcraft_doc::VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
+    };
+    entity(b, ctx, &Entity { handle: e.handle, common: e.common.clone(), kind: EntityKind::Text(text) });
 }
 
 /// A constant attribute definition `a` (`be`) of reference `ins`'s block as the text it draws:
