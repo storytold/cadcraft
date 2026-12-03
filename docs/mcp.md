@@ -38,15 +38,15 @@ Example client configuration (Claude Code / Claude Desktop):
 cadcraft-cli mcp --automation-read-root /work/project --automation-write-root /work/project/out
 ```
 
-The two flags (PhotoCraft, VectorCraft and the other Craft apps take the same ones, so one client
+The two flags, each of which may be repeated to give more folders (PhotoCraft, VectorCraft and the other Craft apps take the same ones, so one client
 configuration works across the suite) keep the agent to the folders you give it:
 
-- Every file a command **reads** must lie inside the **read root or the write root**: `open`,
+- Every file a command **reads** must lie inside **a read root or a write root**: `open`,
   `recover`, `compare`, `script`, `import`, `insert`, `xattach` and every xref it loads, `new`
   templates, `appload` and LISP `load`/`open`, support files (`linetype`, `hatch.patterns`,
   `aliasedit`, `reinit`), data links, plot style and plotter configuration files named by a path,
   and the shared plotter settings folder.
-- Every file a command **writes** must lie inside the **write root**: `save`/`qsave`/`saveas`
+- Every file a command **writes** must lie inside **a write root**: `save`/`qsave`/`saveas`
   (including the temporary file and `.bak` written beside the destination), `export`, `plot`, `publish`,
   `pdfbook`, `wblock`, data extraction, table export, plot style and plotter saves, the shared
   plotter settings folder, and `render {path}`. The write root itself is refused: a save's

@@ -276,13 +276,13 @@ pub(crate) struct McpArgs {
     /// port first (macOS)
     #[arg(long, requires = "connect")]
     pub(crate) launch: bool,
-    /// The only folder the agent's commands may read from; reads are also allowed under the write
-    /// root (headless only)
+    /// A folder the agent's commands may read from; repeat the flag for more; reads are also allowed under the write
+    /// roots (headless only)
     #[arg(long, value_name = "DIR")]
-    pub(crate) automation_read_root: Option<String>,
-    /// The only folder the agent's commands may write to, never the folder itself (headless only)
+    pub(crate) automation_read_root: Vec<String>,
+    /// A folder the agent's commands may write to, never the folder itself; repeat the flag for more (headless only)
     #[arg(long, value_name = "DIR")]
-    pub(crate) automation_write_root: Option<String>,
+    pub(crate) automation_write_root: Vec<String>,
     #[command(flatten)]
     pub(crate) settings: Settings,
 }
@@ -501,7 +501,7 @@ fn framing_error(cli: &Cli) -> Option<UsageError> {
 /// The automation roots confine the headless server only, as the other Craft apps' do.
 fn roots_need_headless(cli: &Cli) -> Option<UsageError> {
     let Command::Mcp(m) = &cli.command else { return None };
-    (m.connect.is_some() && (m.automation_read_root.is_some() || m.automation_write_root.is_some()))
+    (m.connect.is_some() && (!m.automation_read_root.is_empty() || !m.automation_write_root.is_empty()))
         .then_some(UsageError::AutomationRootsNeedHeadless)
 }
 
@@ -523,8 +523,8 @@ fn out_is_input(cli: &Cli) -> Option<UsageError> {
 /// The backend `cadcraft-cli mcp` serves from.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum McpTarget {
-    /// An in-process drawing session (no `--connect`), optionally confined to the two folders.
-    Headless { read_root: Option<String>, write_root: Option<String> },
+    /// An in-process drawing session (no `--connect`), optionally confined to the folders given.
+    Headless { read_roots: Vec<String>, write_roots: Vec<String> },
     /// The running app's control channel at `HOST:PORT`; `lazy`: reached at the first call;
     /// `launch`: opened then if it isn't running.
     Connect { addr: String, lazy: bool, launch: bool },
@@ -536,7 +536,7 @@ impl McpArgs {
         match &self.connect {
             // `--launch` connects at the first call too (the app opens then).
             Some(addr) => McpTarget::Connect { addr: addr.clone(), lazy: self.lazy || self.launch, launch: self.launch },
-            None => McpTarget::Headless { read_root: self.automation_read_root.clone(), write_root: self.automation_write_root.clone() },
+            None => McpTarget::Headless { read_roots: self.automation_read_root.clone(), write_roots: self.automation_write_root.clone() },
         }
     }
 }
@@ -668,7 +668,7 @@ mod tests {
     /// Without `--connect` the server runs headless, confining nothing unless asked.
     #[test]
     fn mcp_without_connect_is_headless() {
-        assert_eq!(mcp(&[]).unwrap(), McpTarget::Headless { read_root: None, write_root: None });
+        assert_eq!(mcp(&[]).unwrap(), McpTarget::Headless { read_roots: vec![], write_roots: vec![] });
     }
 
     /// The automation roots confine a headless server; `--connect` is refused with the reason
@@ -677,12 +677,19 @@ mod tests {
     fn mcp_automation_roots_confine_a_headless_server_only() {
         assert_eq!(
             mcp(&["--automation-read-root", "/work", "--automation-write-root=/work/out"]).unwrap(),
-            McpTarget::Headless { read_root: Some("/work".into()), write_root: Some("/work/out".into()) }
+            McpTarget::Headless { read_roots: vec!["/work".into()], write_roots: vec!["/work/out".into()] }
         );
         let e = mcp(&["--connect", "127.0.0.1:7979", "--automation-read-root", "/work"]).unwrap_err().to_string();
         assert!(e.contains("headless MCP server") && e.contains("#1585"), "{e}");
         let e = mcp(&["--automation-write-root=/work", "--connect", "127.0.0.1:7979"]).unwrap_err().to_string();
         assert!(e.contains("headless MCP server"), "{e}");
+    }
+
+    #[test]
+    fn mcp_root_flags_repeat_in_the_order_given() {
+        let m = mcp(&["--automation-read-root", "/a", "--automation-read-root=/b", "--automation-write-root", "/o", "--automation-write-root", "/p"])
+            .unwrap();
+        assert_eq!(m, McpTarget::Headless { read_roots: vec!["/a".into(), "/b".into()], write_roots: vec!["/o".into(), "/p".into()] });
     }
 
     #[test]

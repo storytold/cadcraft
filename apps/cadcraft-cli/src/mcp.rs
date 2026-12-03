@@ -9,12 +9,8 @@ pub(crate) fn mcp(a: &McpArgs) -> Result {
             Ok(r) => Box::new(r),
             Err(source) => return Err(CliError::McpConnect { addr, source }),
         },
-        McpTarget::Headless { read_root, write_root } => {
-            let roots = cadcraft_engine::file_access::AutomationRoots::new(
-                read_root.as_deref().map(std::path::Path::new),
-                write_root.as_deref().map(std::path::Path::new),
-            )
-            .map_err(CliError::AutomationRoots)?;
+        McpTarget::Headless { read_roots, write_roots } => {
+            let roots = cadcraft_engine::file_access::AutomationRoots::with_roots(&read_roots, &write_roots).map_err(CliError::AutomationRoots)?;
             Box::new(cadcraft_mcp::Headless::default().with_automation_roots(roots))
         }
     };
