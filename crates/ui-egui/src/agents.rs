@@ -223,18 +223,20 @@ impl Agents {
         // While serving: two windows that started at the same moment may both serve, and the
         // connection names only one. If that one has closed (no file, or one nothing answers on),
         // this window publishes its own again, so agents still find an open window.
-        if let (true, Some(port), Some(dir)) = (allowed, link.status().port, self.settings_dir.as_deref())
-            && self.looked.is_none_or(|at| at.elapsed() >= self.look_every)
-        {
-            self.looked = Some(Instant::now());
-            let ours = craft_control::agents::read_connection(dir).ok().flatten().is_some_and(|c| c.pid == std::process::id() && c.port == port);
-            if !ours && !other_window_serves(dir) {
-                let connection = craft_control::agents::Connection::new(port, dir.join(craft_control::agents::TOKEN_FILE), self.app.clone());
-                if let Err(e) = craft_control::agents::write_connection(dir, &connection) {
-                    log::warn!("couldn't publish the agent connection again: {e}");
+        if let (true, Some(port), Some(dir)) = (allowed, link.status().port, self.settings_dir.as_deref()) {
+            if self.looked.is_none_or(|at| at.elapsed() >= self.look_every) {
+                self.looked = Some(Instant::now());
+                let ours = craft_control::agents::read_connection(dir).ok().flatten().is_some_and(|c| c.pid == std::process::id() && c.port == port);
+                if !ours && !other_window_serves(dir) {
+                    let connection = craft_control::agents::Connection::new(port, dir.join(craft_control::agents::TOKEN_FILE), self.app.clone());
+                    if let Err(e) = craft_control::agents::write_connection(dir, &connection) {
+                        log::warn!("couldn't publish the agent connection again: {e}");
+                    }
                 }
             }
-            ctx.request_repaint_after(self.look_every);
+            // The next look runs even while nothing else draws a frame.
+            let since = self.looked.map_or(Duration::ZERO, |at| at.elapsed());
+            ctx.request_repaint_after(self.look_every.saturating_sub(since));
         }
         let update = link.sync(allowed.then_some(&self.settings), &WindowHost::of(ctx));
         if update.changed {
@@ -363,6 +365,33 @@ mod tests {
         first.sync(&ctx);
         assert_eq!(read_connection(&dir).unwrap().map(|c| c.port), Some(first_port), "the window left publishes again");
         drop(first);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A serving window asks for a frame by its next look, so it publishes again after the other
+    /// window closed even when nothing else in the app draws.
+    #[test]
+    fn a_serving_window_schedules_its_next_look() {
+        let dir = temp("schedule");
+        let ctx = egui::Context::default();
+        let every = Duration::from_secs(30);
+        let mut agents = Agents::new(AgentLink::new(Some(dir.clone()), "CADCraft test"), AgentSwitch::fixed(true, true), Some(dir.clone()))
+            .with_default_folder(Some(dir.join("agents")))
+            .look_every(every);
+        agents.sync(&ctx);
+        assert!(agents.status().port.is_some());
+        // Idle frames later (a fresh context asks for a few of its own): nothing but the link asks
+        // for the next one.
+        let mut delay = Duration::ZERO;
+        for _ in 0..4 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                agents.sync(ui.ctx());
+            });
+            out.textures_delta.clear();
+            delay = out.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
+        }
+        assert!(delay <= every, "the next look is scheduled: {delay:?}");
+        drop(agents);
         let _ = std::fs::remove_dir_all(dir);
     }
 
