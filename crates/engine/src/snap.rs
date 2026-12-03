@@ -7,7 +7,7 @@ mod viewport;
 
 pub use viewport::ViewportPoint;
 
-use cadcraft_doc::{Drawing, EntityKind, Handle, Insert, MAX_BLOCK_DEPTH, Prim, Space};
+use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, Insert, MAX_BLOCK_DEPTH, Prim, Space};
 use cadcraft_geom::{Bounds2, Circle, EPS, Ellipse, Mat3, PI, Segment, Vec2, intersect_ext};
 use serde::Serialize;
 
@@ -62,11 +62,36 @@ pub struct SnapHit {
     /// curve) until the other end of the line is known. See [`resolve_deferred`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deferred: Option<Deferred>,
+    /// The entity the snap point lies on (for an intersection, the first of the two), whose Z
+    /// the picked point takes.
+    #[serde(skip)]
+    pub source: Option<SnapSource>,
+}
+
+/// What a snap point lies on: an object of the drawing and, for one inside a block reference,
+/// the object in the block it came from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SnapSource {
+    /// The drawing's object (for a block's contents, the reference).
+    pub handle: Handle,
+    pub leaf: Option<BlockLeaf>,
+}
+
+/// An object inside a block reference and how the reference places it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BlockLeaf {
+    /// The object, in its block.
+    pub handle: Handle,
+    /// From drawing coordinates to the block's, seen from above.
+    pub to_block: Mat3,
+    /// The drawing Z of a block Z `z` is `z0 + zs * z`.
+    pub z0: f64,
+    pub zs: f64,
 }
 
 impl SnapHit {
     fn plain(mode: u32, point: Vec2) -> SnapHit {
-        SnapHit { point, mode, name: name_of(mode), viewport: None, deferred: None }
+        SnapHit { point, mode, name: name_of(mode), viewport: None, deferred: None, source: None }
     }
 
     /// The same snap as `o`, for a Tab list without repeats: the same mode at the same point
@@ -299,19 +324,20 @@ pub(crate) fn osnap_with_neighborhood(
         if !model_cursor.is_finite() || !(model_aperture.is_finite() && model_aperture > 0.0) || model_base.is_some_and(|p| !p.is_finite()) {
             continue;
         }
-        let Some((cands, prims)) = collect_in(d, &model, &model_ix, model_cursor, model_aperture, osmode, &view.viewport.frozen_layers) else {
+        let Some((cands, prims, src)) = collect_in(d, &model, &model_ix, model_cursor, model_aperture, osmode, &view.viewport.frozen_layers) else {
             continue;
         };
         let clip = Some(view.model_clip);
         // The rank was found in model units: paper units are model units times the scale.
         let project = |(h, r): (SnapHit, Rank)| Some((view.hit(h)?, Rank { score: r.score * view.scale, ..r }));
-        let first = finish(cands.clone(), &prims, model_cursor, model_aperture, osmode, model_base, deferred, clip);
+        let first = finish(cands.clone(), &prims, &src, model_cursor, model_aperture, osmode, model_base, deferred, clip);
         // The model clip is the box round the viewport as the model sees it, larger than the
         // viewport when it is twisted: a snap inside it can still fall off the viewport. Then the
         // best of the others that is on it, as Tab ranks them.
         let hit = first.and_then(|f| {
-            project(f)
-                .or_else(|| finish_all(cands, &prims, model_cursor, model_aperture, osmode, model_base, deferred, clip).into_iter().find_map(project))
+            project(f).or_else(|| {
+                finish_all(cands, &prims, &src, model_cursor, model_aperture, osmode, model_base, deferred, clip).into_iter().find_map(project)
+            })
         });
         if let Some((hit, rank)) = hit
             && best.as_ref().is_none_or(|(_, b)| rank.beats(b))
@@ -355,8 +381,8 @@ fn osnap_in_with_prims(
     frozen: &[String],
     clip: Option<Bounds2>,
 ) -> Option<(Option<(SnapHit, Rank)>, Vec<Prim>)> {
-    let (cands, near_prims) = collect_in(d, space, ix, cursor, aperture, osmode, frozen)?;
-    let hit = finish(cands, &near_prims, cursor, aperture, osmode, base, deferred, clip);
+    let (cands, near_prims, src) = collect_in(d, space, ix, cursor, aperture, osmode, frozen)?;
+    let hit = finish(cands, &near_prims, &src, cursor, aperture, osmode, base, deferred, clip);
     Some((hit, near_prims))
 }
 
@@ -391,8 +417,8 @@ pub fn osnap_all_with_frozen(
     }
     let ix = crate::spatial::index(d, space);
     let mut out: Vec<(SnapHit, Rank)> = Vec::new();
-    if let Some((cands, prims)) = collect_in(d, space, &ix, cursor, aperture, osmode, frozen) {
-        out = finish_all(cands, &prims, cursor, aperture, osmode, base, deferred, None);
+    if let Some((cands, prims, src)) = collect_in(d, space, &ix, cursor, aperture, osmode, frozen) {
+        out = finish_all(cands, &prims, &src, cursor, aperture, osmode, base, deferred, None);
     }
     let model = Space::Model;
     let views = viewport::near(d, space, cursor, aperture);
@@ -403,10 +429,10 @@ pub fn osnap_all_with_frozen(
             if !mc.is_finite() || !(ma.is_finite() && ma > 0.0) || mb.is_some_and(|p| !p.is_finite()) {
                 continue;
             }
-            let Some((cands, prims)) = collect_in(d, &model, &model_ix, mc, ma, osmode, &view.viewport.frozen_layers) else { continue };
+            let Some((cands, prims, src)) = collect_in(d, &model, &model_ix, mc, ma, osmode, &view.viewport.frozen_layers) else { continue };
             // The rank was found in model units: paper units are model units times the scale.
             out.extend(
-                finish_all(cands, &prims, mc, ma, osmode, mb, deferred, Some(view.model_clip))
+                finish_all(cands, &prims, &src, mc, ma, osmode, mb, deferred, Some(view.model_clip))
                     .into_iter()
                     .filter_map(|(h, r)| Some((view.hit(h)?, Rank { score: r.score * view.scale, ..r }))),
             );
@@ -429,7 +455,7 @@ pub fn osnap_all_with_frozen(
 const MAX_CYCLE: usize = 256;
 
 /// The candidate snap points near `cursor` (each with its mode) and the primitives near it:
-/// [`gather_in`]'s, plus the intersections between those primitives.
+/// [`gather_in`]'s, plus the intersections between those primitives, and what each lies on.
 #[allow(clippy::too_many_arguments)]
 fn collect_in(
     d: &Drawing,
@@ -439,8 +465,8 @@ fn collect_in(
     aperture: f64,
     osmode: u32,
     frozen: &[String],
-) -> Option<(Vec<(u32, Vec2)>, Vec<Prim>)> {
-    let (mut cands, near_prims) = gather_in(d, space, ix, cursor, aperture, osmode, frozen, None)?;
+) -> Option<(Vec<(u32, Vec2)>, Vec<Prim>, Sources)> {
+    let (mut cands, near_prims, mut src) = gather_in(d, space, ix, cursor, aperture, osmode, frozen, None)?;
     // Intersections between nearby primitives; Apparent Intersection also where their extensions
     // meet (lines extended, arcs as full circles: in 2D, the "apparent" crossing of objects
     // that don't reach each other).
@@ -463,12 +489,14 @@ fn collect_in(
                         for x in intersect_ext(&fix_circle(a), &fix_circle(b), false) {
                             if x.dist(cursor) <= aperture {
                                 cands.push((real, x));
+                                src.cands.push(src.prims.get(i).copied().flatten());
                             }
                         }
                         if extend {
                             for x in intersect_ext(a, b, true) {
                                 if x.is_finite() && x.dist(cursor) <= aperture {
                                     cands.push((mode::APP, x));
+                                    src.cands.push(src.prims.get(i).copied().flatten());
                                 }
                             }
                         }
@@ -477,7 +505,7 @@ fn collect_in(
             }
         }
     }
-    Some((cands, near_prims))
+    Some((cands, near_prims, src))
 }
 
 fn finite_intersection_probe(cursor: Vec2, aperture: f64) -> Option<Bounds2> {
@@ -519,6 +547,26 @@ pub(crate) fn extendable(p: &Prim) -> bool {
     matches!(p, Prim::Seg(_) | Prim::Circle(_) | Prim::Infinite { .. })
 }
 
+/// The entity each gathered candidate and nearby primitive comes from (parallel to them).
+#[derive(Default)]
+pub(crate) struct Sources {
+    cands: Vec<Option<SnapSource>>,
+    prims: Vec<Option<SnapSource>>,
+}
+
+/// What the nearby primitive `i` lies on.
+fn prim_source(src: &Sources, i: usize) -> Option<SnapSource> {
+    src.prims.get(i).copied().flatten()
+}
+
+/// What each candidate lies on: the `n` gathered candidates' sources, then the object of each
+/// point found from the base point.
+fn candidate_sources(n: usize, src: &Sources, from_base: &[FromBase]) -> Vec<Option<SnapSource>> {
+    let mut out: Vec<Option<SnapSource>> = (0..n).map(|i| src.cands.get(i).copied().flatten()).collect();
+    out.extend(from_base.iter().map(|f| prim_source(src, f.prim)));
+    out
+}
+
 /// The point nearest `cursor` within `aperture` on the visible objects of `space` other than
 /// `skip` (and on the objects inside block references), with the object's direction there (a unit
 /// vector; a circle's or arc's runs counterclockwise): what an alignment grip aligns a dynamic
@@ -533,7 +581,7 @@ pub(crate) fn nearest_with_direction(
     skip: Handle,
 ) -> Option<(Vec2, Vec2)> {
     let ix = crate::spatial::index(d, space);
-    let (_, prims) = gather_in(d, space, &ix, cursor, aperture, 0, frozen, Some(skip))?;
+    let (_, prims, _) = gather_in(d, space, &ix, cursor, aperture, 0, frozen, Some(skip))?;
     let mut best: Option<(f64, Vec2, Vec2)> = None;
     let mut consider = |at: Vec2, dir: Vec2| {
         let dd = at.dist(cursor);
@@ -581,10 +629,11 @@ pub(crate) fn gather_in(
     osmode: u32,
     frozen: &[String],
     skip: Option<Handle>,
-) -> Option<(Vec<(u32, Vec2)>, Vec<Prim>)> {
+) -> Option<(Vec<(u32, Vec2)>, Vec<Prim>, Sources)> {
     let probe = Bounds2::new(cursor, cursor).expand(aperture);
     let mut cands: Vec<(u32, Vec2)> = Vec::new();
     let mut near_prims: Vec<Prim> = Vec::new();
+    let mut src = Sources::default();
     let mut count = 0usize;
     let mut budget = MAX_BLOCK_LEAVES;
     for (e, known) in crate::select::candidates(d, space, ix, &probe.expand(aperture), true, false)? {
@@ -624,14 +673,17 @@ pub(crate) fn gather_in(
                 _ => {}
             }
         }
+        let own = Some(SnapSource { handle: e.handle, leaf: None });
         let mut sink = Sink { osmode, aperture, probe, cands: &mut cands, near: &mut near_prims };
         // A record kept as read snaps to its graphics one by one, below.
         if !matches!(e.kind, EntityKind::Unknown(_)) {
             sink.object(&e.kind, None);
         }
-        // A block reference snaps to the objects inside it, placed by its transform.
+        // A block reference snaps to the objects inside it, placed by its transform; each snap
+        // remembers the object it came from, whose Z it takes.
         if let EntityKind::Insert(ins) = &e.kind {
-            block_leaves(d, ins, &Mat3::IDENTITY, 0, &mut budget, frozen, &mut |k, m| sink.object(k, Some(m)));
+            let z = plan_z(&e.common, ins, (0.0, 1.0));
+            leaves_with_sources(d, ins, z, e.handle, &mut budget, frozen, &mut sink, &mut src);
         }
         if let EntityKind::Dimension(dm) = &e.kind {
             sink.dimension(d, dm, &mut budget, frozen);
@@ -639,10 +691,43 @@ pub(crate) fn gather_in(
         // A proxy snaps to what its graphics draw, and a dimension kept as read to the objects of
         // the block it draws through a reference in them (#3438).
         if let EntityKind::Unknown(u) = &e.kind {
-            graphics_leaves(d, u, &Mat3::IDENTITY, 0, &mut budget, frozen, &mut |k, m| sink.object(k, Some(m)));
+            let f = &mut |be: &Entity, m: &Mat3, z| leaf_with_source(be, m, z, e.handle, &mut sink, &mut src);
+            graphics_leaves(d, u, &Mat3::IDENTITY, Some((0.0, 1.0)), 0, &mut budget, frozen, f);
         }
+        src.cands.resize(cands.len(), own);
+        src.prims.resize(near_prims.len(), own);
     }
-    Some((cands, near_prims))
+    Some((cands, near_prims, src))
+}
+
+/// The snaps on the objects inside the block reference `ins` of the drawing's object `handle`
+/// (`z`: how it maps its block's Z, [`plan_z`]), each remembering the object it came from.
+#[allow(clippy::too_many_arguments)]
+fn leaves_with_sources(
+    d: &Drawing,
+    ins: &Insert,
+    z: Option<(f64, f64)>,
+    handle: Handle,
+    budget: &mut usize,
+    frozen: &[String],
+    sink: &mut Sink<'_>,
+    src: &mut Sources,
+) {
+    block_leaves(d, ins, &Mat3::IDENTITY, z, 0, budget, frozen, &mut |be, m, z| leaf_with_source(be, m, z, handle, sink, src));
+}
+
+/// The snaps on `be`, an object drawn inside the drawing's object `handle` and placed by `m` and
+/// `z`, each remembering it.
+fn leaf_with_source(be: &Entity, m: &Mat3, z: Option<(f64, f64)>, handle: Handle, sink: &mut Sink<'_>, src: &mut Sources) {
+    let own = Some(SnapSource { handle, leaf: None });
+    let (c0, p0) = (sink.cands.len(), sink.near.len());
+    sink.object(&be.kind, Some(m));
+    let leaf = z.zip(m.inverse()).map(|((z0, zs), to_block)| BlockLeaf { handle: be.handle, to_block, z0, zs });
+    let from = Some(SnapSource { handle, leaf });
+    src.cands.resize(c0, own);
+    src.cands.resize(sink.cands.len(), from);
+    src.prims.resize(p0, own);
+    src.prims.resize(sink.near.len(), from);
 }
 
 /// Picks the best of the gathered candidates, adding the base-dependent and deferred snaps, with
@@ -662,6 +747,7 @@ pub(crate) fn gather_in(
 fn finish(
     mut cands: Vec<(u32, Vec2)>,
     near_prims: &[Prim],
+    src: &Sources,
     cursor: Vec2,
     aperture: f64,
     osmode: u32,
@@ -670,30 +756,32 @@ fn finish(
     clip: Option<Bounds2>,
 ) -> Option<(SnapHit, Rank)> {
     let from_base = base_snaps(near_prims, osmode, base, cursor, deferred);
+    let sources = candidate_sources(cands.len(), src, &from_base);
     cands.extend(from_base.iter().map(|f| (f.mode, f.point)));
     let visible = |p: Vec2| p.is_finite() && clip.is_none_or(|c| c.contains(p));
     // Prefer more specific modes when nearly equidistant.
     let best = cands
         .iter()
-        .filter(|(_, p)| visible(*p) && p.dist(cursor) <= aperture)
-        .map(|(m, p)| (snap_score(*m, *p, cursor, aperture), *m, *p))
+        .zip(&sources)
+        .filter(|((_, p), _)| visible(*p) && p.dist(cursor) <= aperture)
+        .map(|((m, p), from)| (snap_score(*m, *p, cursor, aperture), *m, *p, *from))
         .min_by(|a, b| a.0.total_cmp(&b.0));
-    if let Some((score, m, p)) = best {
-        return Some((SnapHit::plain(m, p), Rank { tier: 0, score }));
+    if let Some((score, m, p, from)) = best {
+        return Some((SnapHit { source: from, ..SnapHit::plain(m, p) }, Rank { tier: 0, score }));
     }
     // A perpendicular or tangent on the object under the cursor, or the center found from its
     // curve, only when no snap point is in the aperture: the Midpoint or Quadrant under the cursor
     // wins over the center of the same curve, as in AutoCAD. Of the two, the object nearer the
     // cursor; on a tie (the same curve), the perpendicular or tangent.
-    let on_object = from_base_on_objects(&from_base, near_prims, cursor, aperture, visible)
+    let on_object = from_base_on_objects(&from_base, near_prims, &src.prims, cursor, aperture, visible)
         .into_iter()
         .min_by(|a, b| a.1.score.total_cmp(&b.1.score).then(a.2.total_cmp(&b.2)))
         .map(|(h, r, _)| (h, r));
     let center = curve_centers(near_prims, cursor, aperture, osmode)
         .into_iter()
-        .filter(|(_, c)| visible(*c))
+        .filter(|(_, c, _)| visible(*c))
         .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(score, c)| (SnapHit::plain(mode::CEN, c), Rank { tier: 1, score }));
+        .map(|(score, c, i)| (SnapHit { source: prim_source(src, i), ..SnapHit::plain(mode::CEN, c) }, Rank { tier: 1, score }));
     match (on_object, center) {
         (Some(o), Some(c)) => return Some(if c.1.beats(&o.1) { c } else { o }),
         (Some(h), None) | (None, Some(h)) => return Some(h),
@@ -701,15 +789,19 @@ fn finish(
     }
     // With a base, perpendiculars are resolved from it above; only tangents are left to defer.
     let deferrable = if base.is_some() { osmode & mode::TAN } else { osmode };
-    if deferred && let Some(h) = deferred_hit(near_prims, cursor, aperture, deferrable, clip) {
+    if deferred && let Some(h) = deferred_hit(near_prims, &src.prims, cursor, aperture, deferrable, clip) {
         let score = h.point.dist(cursor);
         return Some((h, Rank { tier: 2, score }));
     }
     if osmode & mode::NEA != 0 {
         // The closest point of all nearby objects, whatever their drawing order.
-        let nb = near_prims.iter().filter_map(|p| nearest_point(p, cursor, aperture, &visible)).min_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some((score, p)) = nb {
-            return Some((SnapHit::plain(mode::NEA, p), Rank { tier: 3, score }));
+        let nb = near_prims
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| nearest_point(p, cursor, aperture, &visible).map(|(score, q)| (score, q, i)))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((score, p, i)) = nb {
+            return Some((SnapHit { source: prim_source(src, i), ..SnapHit::plain(mode::NEA, p) }, Rank { tier: 3, score }));
         }
     }
     None
@@ -723,6 +815,7 @@ fn finish(
 fn finish_all(
     mut cands: Vec<(u32, Vec2)>,
     near_prims: &[Prim],
+    src: &Sources,
     cursor: Vec2,
     aperture: f64,
     osmode: u32,
@@ -731,32 +824,34 @@ fn finish_all(
     clip: Option<Bounds2>,
 ) -> Vec<(SnapHit, Rank)> {
     let from_base = base_snaps(near_prims, osmode, base, cursor, deferred);
+    let sources = candidate_sources(cands.len(), src, &from_base);
     cands.extend(from_base.iter().map(|f| (f.mode, f.point)));
     let visible = |p: Vec2| p.is_finite() && clip.is_none_or(|c| c.contains(p));
     let mut out: Vec<(SnapHit, Rank)> = cands
         .iter()
-        .filter(|(_, p)| visible(*p) && p.dist(cursor) <= aperture)
-        .map(|(m, p)| (SnapHit::plain(*m, *p), Rank { tier: 0, score: snap_score(*m, *p, cursor, aperture) }))
+        .zip(&sources)
+        .filter(|((_, p), _)| visible(*p) && p.dist(cursor) <= aperture)
+        .map(|((m, p), from)| (SnapHit { source: *from, ..SnapHit::plain(*m, *p) }, Rank { tier: 0, score: snap_score(*m, *p, cursor, aperture) }))
         .collect();
     // Of several points on one object (a circle's two tangents), the one nearer the cursor first,
     // as `finish` picks it; the sort below is stable.
-    let mut on_object = from_base_on_objects(&from_base, near_prims, cursor, aperture, visible);
+    let mut on_object = from_base_on_objects(&from_base, near_prims, &src.prims, cursor, aperture, visible);
     on_object.sort_by(|a, b| a.1.score.total_cmp(&b.1.score).then(a.2.total_cmp(&b.2)));
     out.extend(on_object.into_iter().map(|(h, r, _)| (h, r)));
     out.extend(
         curve_centers(near_prims, cursor, aperture, osmode)
             .into_iter()
-            .filter(|(_, c)| visible(*c))
-            .map(|(score, c)| (SnapHit::plain(mode::CEN, c), Rank { tier: 1, score })),
+            .filter(|(_, c, _)| visible(*c))
+            .map(|(score, c, i)| (SnapHit { source: prim_source(src, i), ..SnapHit::plain(mode::CEN, c) }, Rank { tier: 1, score })),
     );
     let deferrable = if base.is_some() { osmode & mode::TAN } else { osmode };
     if deferred {
-        let hits = deferred_hits(near_prims, cursor, aperture, deferrable, clip);
+        let hits = deferred_hits(near_prims, &src.prims, cursor, aperture, deferrable, clip);
         out.extend(hits.into_iter().map(|h| (h, Rank { tier: 2, score: h.point.dist(cursor) })));
     }
     if osmode & mode::NEA != 0 {
-        let near = near_prims.iter().filter_map(|p| nearest_point(p, cursor, aperture, &visible));
-        out.extend(near.map(|(score, p)| (SnapHit::plain(mode::NEA, p), Rank { tier: 3, score })));
+        let near = near_prims.iter().enumerate().filter_map(|(i, p)| nearest_point(p, cursor, aperture, &visible).map(|(score, q)| (score, q, i)));
+        out.extend(near.map(|(score, p, i)| (SnapHit { source: prim_source(src, i), ..SnapHit::plain(mode::NEA, p) }, Rank { tier: 3, score })));
     }
     out.sort_by(|a, b| a.1.cmp(&b.1));
     out
@@ -835,22 +930,22 @@ fn base_snaps(near_prims: &[Prim], osmode: u32, base: Option<Vec2>, cursor: Vec2
 /// ellipse, the running Center snap finds its center however far away it is. Each center comes
 /// with how far the curve is from `cursor` (its score); [`finish`] tries them only when no snap
 /// point is in the aperture. Empty unless Center is among `osmode`.
-fn curve_centers(prims: &[Prim], cursor: Vec2, aperture: f64, osmode: u32) -> Vec<(f64, Vec2)> {
+fn curve_centers(prims: &[Prim], cursor: Vec2, aperture: f64, osmode: u32) -> Vec<(f64, Vec2, usize)> {
     let mut out = Vec::new();
     if osmode & mode::CEN == 0 {
         return out;
     }
     // The work limit counts the curves only, so straight segments before them can't hide them.
-    let curves = prims.iter().filter_map(|p| match p {
-        Prim::Circle(c) => Some((c.center, c.closest(cursor))),
-        Prim::Seg(s @ Segment::Arc { arc, .. }) => Some((arc.center, fix_circle(s).closest(cursor))),
-        Prim::Ellipse(e) => Some((e.center, e.closest(cursor))),
+    let curves = prims.iter().enumerate().filter_map(|(i, p)| match p {
+        Prim::Circle(c) => Some((c.center, c.closest(cursor), i)),
+        Prim::Seg(s @ Segment::Arc { arc, .. }) => Some((arc.center, fix_circle(s).closest(cursor), i)),
+        Prim::Ellipse(e) => Some((e.center, e.closest(cursor), i)),
         _ => None,
     });
-    for (center, on) in curves.take(2000) {
+    for (center, on, i) in curves.take(2000) {
         let d = on.dist(cursor);
         if center.is_finite() && d.is_finite() && d <= aperture {
-            out.push((d, center));
+            out.push((d, center, i));
         }
     }
     out
@@ -883,6 +978,7 @@ struct FromBase {
 fn from_base_on_objects(
     found: &[FromBase],
     near_prims: &[Prim],
+    sources: &[Option<SnapSource>],
     cursor: Vec2,
     aperture: f64,
     visible: impl Fn(Vec2) -> bool,
@@ -902,7 +998,8 @@ fn from_base_on_objects(
         if to_object.is_nan() || to_object > aperture {
             continue;
         }
-        out.push((SnapHit::plain(f.mode, f.point), Rank { tier: 1, score: to_object }, f.point.dist(cursor)));
+        let source = sources.get(f.prim).copied().flatten();
+        out.push((SnapHit { source, ..SnapHit::plain(f.mode, f.point) }, Rank { tier: 1, score: to_object }, f.point.dist(cursor)));
     }
     out
 }
@@ -1069,7 +1166,9 @@ impl Sink<'_> {
     fn dimension(&mut self, d: &Drawing, dm: &cadcraft_doc::Dimension, budget: &mut usize, frozen: &[String]) {
         match dm.block.as_ref().and_then(|n| d.block(n)) {
             Some(blk) => {
-                block_leaves(d, &dimension_reference(blk, dm), &Mat3::IDENTITY, 0, budget, frozen, &mut |k, m| self.object(k, Some(m)));
+                block_leaves(d, &dimension_reference(blk, dm), &Mat3::IDENTITY, None, 0, budget, frozen, &mut |be, m, _| {
+                    self.object(&be.kind, Some(m))
+                });
             }
             None => {
                 let g = cadcraft_render::dimension_in(d, dm);
@@ -1114,7 +1213,19 @@ fn dim_def_points(dm: &cadcraft_doc::Dimension) -> Vec<Vec2> {
 /// Calls `f` with each object drawn by a block reference and the transform placing it, nested
 /// references expanded (within [`MAX_BLOCK_DEPTH`] levels and `budget` objects); objects that
 /// aren't drawn (hidden, on a layer that is off or frozen, attribute definitions) are left out.
-fn block_leaves(d: &Drawing, ins: &Insert, m: &Mat3, depth: usize, budget: &mut usize, frozen: &[String], f: &mut dyn FnMut(&EntityKind, &Mat3)) {
+/// The objects inside a block reference, each with its transform and, when every reference on
+/// the way is in plan (`z`, from [`plan_z`]), how its Z maps to the drawing's.
+#[allow(clippy::too_many_arguments)]
+fn block_leaves(
+    d: &Drawing,
+    ins: &Insert,
+    m: &Mat3,
+    z: Option<(f64, f64)>,
+    depth: usize,
+    budget: &mut usize,
+    frozen: &[String],
+    f: &mut dyn FnMut(&Entity, &Mat3, Option<(f64, f64)>),
+) {
     if depth >= MAX_BLOCK_DEPTH {
         return;
     }
@@ -1122,6 +1233,7 @@ fn block_leaves(d: &Drawing, ins: &Insert, m: &Mat3, depth: usize, budget: &mut 
     if blk.entities.is_empty() {
         return;
     }
+    let z = z.map(|(z0, zs)| (z0 - zs * blk.base.z, zs));
     let (cols, rows) = (ins.cols.clamp(1, 10_000), ins.rows.clamp(1, 10_000));
     for r in 0..rows {
         for c in 0..cols {
@@ -1142,17 +1254,36 @@ fn block_leaves(d: &Drawing, ins: &Insert, m: &Mat3, depth: usize, budget: &mut 
                 }
                 match &be.kind {
                     EntityKind::AttDef(_) => {}
-                    EntityKind::Insert(inner) => block_leaves(d, inner, &mm, depth + 1, budget, frozen, f),
+                    EntityKind::Insert(inner) => {
+                        let zz = z.and_then(|z| plan_z(&be.common, inner, z));
+                        block_leaves(d, inner, &mm, zz, depth + 1, budget, frozen, f);
+                    }
                     // A dimension draws its block, as at the top level.
                     EntityKind::Dimension(dm) if let Some(blk) = dm.block.as_ref().and_then(|n| d.block(n)) => {
-                        block_leaves(d, &dimension_reference(blk, dm), &mm, depth + 1, budget, frozen, f);
+                        let r = dimension_reference(blk, dm);
+                        let zz = z.and_then(|z| plan_z(&be.common, &r, z));
+                        block_leaves(d, &r, &mm, zz, depth + 1, budget, frozen, f);
                     }
-                    EntityKind::Unknown(u) => graphics_leaves(d, u, &mm, depth + 1, budget, frozen, f),
-                    k => f(k, &mm),
+                    EntityKind::Unknown(u) => graphics_leaves(d, u, &mm, z, depth + 1, budget, frozen, f),
+                    _ => f(be, &mm, z),
                 }
             }
         }
     }
+}
+
+/// How a block reference in plan maps its block's Z to the drawing's, given `outer`, the map of
+/// the coordinates it is placed in (`(z0, zs)`: drawing Z = `z0 + zs * z`); `None` for a
+/// reference in a tilted or mirrored plane, whose contents keep the reference's own Z.
+fn plan_z(common: &cadcraft_doc::Common, ins: &Insert, outer: (f64, f64)) -> Option<(f64, f64)> {
+    let n = common.extrusion;
+    if n.x.abs() > 1e-9 || n.y.abs() > 1e-9 || n.z <= 0.0 {
+        return None;
+    }
+    // The block's base point is taken off where the block is looked up, in `block_leaves`.
+    let (z0, zs) = outer;
+    let z = (z0 + zs * ins.insert.z, zs * ins.scale.z);
+    (z.0.is_finite() && z.1.is_finite()).then_some(z)
 }
 
 /// Whether `e`, inside a block reference or a record's graphics, is drawn: not hidden, and on
@@ -1165,23 +1296,30 @@ fn drawn_inside(d: &Drawing, e: &cadcraft_doc::Entity, frozen: &[String]) -> boo
 /// kept dimension's reference to its block, #3438) and the transform `m` placing it, as the
 /// renderer draws them: like a block's contents, so graphics on a layer that is off or frozen
 /// are left out. The fill hatches are too: each filled shape's outline is drawn as well, and the
-/// hatch's sides would offer snaps inside it.
+/// hatch's sides would offer snaps inside it. `z` is as in [`block_leaves`]; it is passed on only to
+/// the contents of block references, as the graphics themselves carry the record's handle and
+/// can't be looked up by it.
+#[allow(clippy::too_many_arguments)]
 fn graphics_leaves(
     d: &Drawing,
     u: &cadcraft_doc::Unknown,
     m: &Mat3,
+    z: Option<(f64, f64)>,
     depth: usize,
     budget: &mut usize,
     frozen: &[String],
-    f: &mut dyn FnMut(&EntityKind, &Mat3),
+    f: &mut dyn FnMut(&Entity, &Mat3, Option<(f64, f64)>),
 ) {
     for g in &u.graphics {
         if matches!(g.kind, EntityKind::Hatch(_)) || !drawn_inside(d, g, frozen) {
             continue;
         }
         match &g.kind {
-            EntityKind::Insert(inner) => block_leaves(d, inner, m, depth, budget, frozen, f),
-            k => f(k, m),
+            EntityKind::Insert(inner) => {
+                let zz = z.and_then(|z| plan_z(&g.common, inner, z));
+                block_leaves(d, inner, m, zz, depth, budget, frozen, f);
+            }
+            _ => f(g, m, None),
         }
     }
 }
@@ -1256,12 +1394,12 @@ fn xform_prim(p: &Prim, m: &Mat3) -> Prim {
 /// and mode, in drawing order (the caller ranks them), so Tab can go from the tangent to the
 /// perpendicular on the same circle, and to the deferred snap of each curve nearby. A click takes
 /// the nearest one ([`deferred_hit`]).
-fn deferred_hits(prims: &[Prim], cursor: Vec2, aperture: f64, osmode: u32, clip: Option<Bounds2>) -> Vec<SnapHit> {
+fn deferred_hits(prims: &[Prim], sources: &[Option<SnapSource>], cursor: Vec2, aperture: f64, osmode: u32, clip: Option<Bounds2>) -> Vec<SnapHit> {
     let mut hits = Vec::new();
     if osmode & (mode::TAN | mode::PER) == 0 {
         return hits;
     }
-    for p in prims {
+    for (i, p) in prims.iter().enumerate() {
         let curve = match p {
             Prim::Circle(c) => SnapCurve::Circle { center: c.center, radius: c.radius },
             Prim::Seg(Segment::Arc { arc, .. }) => SnapCurve::Arc { center: arc.center, radius: arc.radius, start: arc.start, end: arc.end },
@@ -1282,21 +1420,22 @@ fn deferred_hits(prims: &[Prim], cursor: Vec2, aperture: f64, osmode: u32, clip:
         if !(at.is_finite() && clip.is_none_or(|c| c.contains(at)) && at.dist(cursor) <= aperture) {
             continue;
         }
+        let source = sources.get(i).copied().flatten();
         let modes: &[(u32, &'static str)] = match curve {
             SnapCurve::Circle { .. } | SnapCurve::Arc { .. } => &[(mode::TAN, "Deferred Tangent"), (mode::PER, "Deferred Perpendicular")],
             SnapCurve::Line { .. } => &[(mode::PER, "Deferred Perpendicular")],
         };
         for &(m, name) in modes.iter().filter(|(m, _)| osmode & m != 0) {
-            hits.push(SnapHit { point: at, mode: m, name, viewport: None, deferred: Some(Deferred { mode: m, curve, at }) });
+            hits.push(SnapHit { point: at, mode: m, name, viewport: None, deferred: Some(Deferred { mode: m, curve, at }), source });
         }
     }
     hits
 }
 
 /// The nearest deferred tangent/perpendicular within `aperture` of `cursor`.
-fn deferred_hit(prims: &[Prim], cursor: Vec2, aperture: f64, osmode: u32, clip: Option<Bounds2>) -> Option<SnapHit> {
+fn deferred_hit(prims: &[Prim], sources: &[Option<SnapSource>], cursor: Vec2, aperture: f64, osmode: u32, clip: Option<Bounds2>) -> Option<SnapHit> {
     let mut best: Option<(f64, SnapHit)> = None;
-    for p in prims {
+    for (i, p) in prims.iter().enumerate() {
         let curve = match p {
             Prim::Circle(c) => SnapCurve::Circle { center: c.center, radius: c.radius },
             Prim::Seg(Segment::Arc { arc, .. }) => SnapCurve::Arc { center: arc.center, radius: arc.radius, start: arc.start, end: arc.end },
@@ -1326,7 +1465,8 @@ fn deferred_hit(prims: &[Prim], cursor: Vec2, aperture: f64, osmode: u32, clip: 
         };
         let dd = at.dist(cursor);
         if at.is_finite() && clip.is_none_or(|c| c.contains(at)) && dd <= aperture && best.is_none_or(|(bd, _)| dd < bd) {
-            best = Some((dd, SnapHit { point: at, mode: m, name, viewport: None, deferred: Some(Deferred { mode: m, curve, at }) }));
+            let source = sources.get(i).copied().flatten();
+            best = Some((dd, SnapHit { point: at, mode: m, name, viewport: None, deferred: Some(Deferred { mode: m, curve, at }), source }));
         }
     }
     best.map(|(_, h)| h)

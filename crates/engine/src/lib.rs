@@ -46,7 +46,7 @@ pub mod units;
 use std::sync::Arc;
 
 use cadcraft_doc::{Common, Drawing, Entity, EntityKind, Handle, Space};
-use cadcraft_geom::{Bounds2, Vec2};
+use cadcraft_geom::{Bounds2, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -138,6 +138,12 @@ pub struct Session {
     pub(crate) last_paste_table: Option<(String, Option<f64>)>,
     /// LASTPOINT.
     pub last_point: Vec2,
+    /// LASTPOINT's Z, as `(last_point, z)`: it holds only while `last_point` is still that point
+    /// (whatever sets `last_point` without a Z puts it back on z = 0). See [`Session::last_point3`].
+    last_point_z: (Vec2, f64),
+    /// The Z of the point being entered: the third number of a typed point
+    /// ([`prompt::parse_point3_with`]), 0 for a picked one. See [`Session::point_z`].
+    point_z: f64,
     /// AREA and PERIMETER: the last area AREA or MEASUREGEOM measured (in their Add and Subtract
     /// modes the running total) and that area's perimeter. Not saved, as in AutoCAD.
     pub area: f64,
@@ -241,6 +247,8 @@ impl Session {
             last_command: None,
             last_paste_table: None,
             last_point: Vec2::ZERO,
+            last_point_z: (Vec2::ZERO, 0.0),
+            point_z: 0.0,
             area: 0.0,
             perimeter: 0.0,
             distance: 0.0,
@@ -284,9 +292,12 @@ impl Session {
     pub fn doc(&self) -> Result<&Drawing> {
         Ok(&self.state()?.doc)
     }
-    /// Copy-on-write access to the drawing.
+    /// Copy-on-write access to the drawing. The revision changes too: a drawing nothing else holds
+    /// is edited in place, so a cache keyed by the drawing's pointer alone would miss the edit.
     pub fn doc_mut(&mut self) -> Result<&mut Drawing> {
-        Ok(Arc::make_mut(&mut self.state_mut()?.doc))
+        let st = self.state_mut()?;
+        st.revision += 1;
+        Ok(Arc::make_mut(&mut st.doc))
     }
     /// Settings for the active drawing, without caching drawing variables in the profile.
     pub fn drafting_settings(&self) -> Settings {
