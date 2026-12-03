@@ -118,12 +118,17 @@ Required:
 - **E5.** With `Defpoints` frozen for the drawing a loose point on it is not selected and not snapped to.
 - **E6.** A lock goes by the point's own layer: `Defpoints` locked protects the point, layer `0` locked does
   not.
-- **E7.** Every other object on `Defpoints` keeps following `Defpoints`.
+- **E7.** Every other object on `Defpoints` keeps following `Defpoints`. Whether the second oddity (¹) is part
+  of E7 is the choice C2. With C2 adopted E7 excludes it: a loose line, reference or dimension on `Defpoints`
+  goes by `Defpoints` alone, and is selected and snapped to wherever the state of `Defpoints` allows it, also
+  while layer `0` is off or frozen. With C2 rejected E7 includes it: such an object is not selected and not
+  snapped to while layer `0` is off or frozen for the drawing, as observed.
 - **E8.** The answers agree with each other: what the view shows, what a selection takes, what is highlighted
   as selected, where grips appear and what object snap finds must not disagree about the same point in the same
   state. One state is excepted until C1 is decided: the loose point while `Defpoints` is frozen for the drawing,
-  which AutoCAD draws but does not select or snap to (E5). With C1 adopted it is not drawn there, and E8 holds
-  without exception; with C1 rejected it is drawn there, and that drawn point is an allowed disagreement.
+  which AutoCAD draws but does not select or snap to (E5). With C1 adopted it is not drawn there, and this
+  exception for the loose point disappears; with C1 rejected it is drawn there, and that drawn point is an
+  allowed disagreement.
   Select All is the other place a choice decides: with C4 adopted it takes what a pick takes and E8 covers it;
   with C4 rejected it goes by the object's own layer being thawed, as observed, and may then differ from a pick
   on such a point in both directions.
