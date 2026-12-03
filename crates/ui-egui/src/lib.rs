@@ -19,6 +19,7 @@ pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
 
 pub mod aliasdlg;
 pub mod animation;
+pub mod attedit;
 pub mod attentry;
 pub mod autosave;
 pub mod bedit;
@@ -80,6 +81,8 @@ pub mod vpscale;
 pub mod wblock;
 
 pub mod exchange;
+mod file_provider_app;
+pub mod file_providers;
 
 use std::path::Path;
 use std::sync::mpsc::Receiver;
@@ -137,11 +140,12 @@ pub struct UiState {
     pub animations: animation::AnimationPref,
     /// The format Save As suggests: "dxf" or "dwg", for new drawings and opened files alike.
     pub save_format: SaveFormat,
-    /// The version Save As writes for a drawing that has no file yet ("2000" … "2018"); a
-    /// drawing opened from a file keeps that file's version.
+    /// The version ("2000" … "2018") Save As and Export write DXF and DWG files in, for every
+    /// drawing, an opened one too. Save (QSAVE) of an opened file keeps that file's version.
     pub save_version: String,
     /// Drawings opened from a path, newest first (File ▸ Open Recent and the Start page).
     pub recent_files: Vec<String>,
+    pub(crate) hatch_patterns: std::collections::BTreeMap<String, String>,
     /// The folder the last APPLOAD file came from: the next pick starts there.
     pub last_lisp_dir: Option<String>,
     /// The folder the Command Aliases dialog last imported a `.pgp` file from.
@@ -223,6 +227,7 @@ impl Default for UiState {
             save_format: SaveFormat::default(),
             save_version: SaveVersion::default().year().to_string(),
             recent_files: Vec::new(),
+            hatch_patterns: Default::default(),
             last_lisp_dir: None,
             last_pgp_dir: None,
         }
@@ -303,6 +308,8 @@ pub struct CadApp {
     /// The interface's own preferences from the Options dialog ([`options`]).
     pub options: options::UiOptions,
     pub services: Services,
+    /// Disabled until an explicit same-origin web host registers a provider.
+    pub file_providers: file_providers::Host,
     pub canvas: canvas::CanvasState,
     /// Desktop HID status and navigation preferences; the web host supplies no HID backend.
     pub spacemouse: spacemouse::State,
@@ -388,6 +395,8 @@ pub struct CadApp {
     pub hatch_dlg: Option<hatchdlg::HatchDlgState>,
     /// The Array dialog while open or picking ([`arraydlg`]).
     pub array_dlg: Option<arraydlg::ArrayDlgState>,
+    /// The Edit Attributes dialog ([`attedit`]).
+    pub attedit: attedit::State,
     /// The Edit Block Definition dialog ([`bedit`]).
     pub bedit: bedit::State,
     /// The Write Block dialog ([`wblock`]).
@@ -411,6 +420,7 @@ impl CadApp {
             ui: UiState::default(),
             options: options::UiOptions::default(),
             services,
+            file_providers: file_providers::Host::default(),
             canvas: canvas::CanvasState::default(),
             spacemouse: spacemouse::State::default(),
             quickcalc: palettes::quickcalc::State::default(),
@@ -456,6 +466,7 @@ impl CadApp {
             alias_dlg: None,
             hatch_dlg: None,
             array_dlg: None,
+            attedit: attedit::State::default(),
             bedit: bedit::State::default(),
             wblock: wblock::State::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -616,13 +627,26 @@ impl CadApp {
 
     /// Run a command programmatically (or a UI command).
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        if self.file_providers.busy() && matches!(id, "close" | "closeall" | "revert") {
+            return Err("finish or cancel the pending file provider operation before closing or reverting".into());
+        }
         if let Some(r) = menus::run_ui_command(self, id, &params) {
             return r;
         }
         // The bars as the interface shows them now (a `ui.set` may have just changed one), and any
         // MENUBAR or TOOLBAR request applied at once.
         self.sync_bars();
-        let r = self.session.execute(id, &params).map_err(|e| e.to_string());
+        let r = self.session.execute(id, &params).map_err(|error| match &error {
+            cadcraft_engine::EngineError::BadParams { cmd, msg } if cmd == "hatch.capture" => match msg.as_str() {
+                "Pick two opposite corners for the tile" => crate::tl!("Pick two opposite corners for the tile").to_owned(),
+                "A segment is too small for the tile capture precision." => {
+                    crate::tl!("A segment is too small for the tile capture precision.").to_owned()
+                }
+                "No complete line segments in the selected tile." => crate::tl!("No complete line segments in the selected tile.").to_owned(),
+                _ => error.to_string(),
+            },
+            _ => error.to_string(),
+        });
         self.sync_bars();
         if let Ok(v) = &r
             && let Some(m) = v.get("message").and_then(Value::as_str)
@@ -746,6 +770,9 @@ impl CadApp {
         if self.spacemouse.settings != spacemouse::Settings::default() {
             prefs["spacemouse"] = json!(self.spacemouse.settings);
         }
+        if !self.ui.hatch_patterns.is_empty() {
+            prefs["hatchPatterns"] = json!(self.ui.hatch_patterns);
+        }
         if !self.ui.recent_files.is_empty() {
             prefs["recentFiles"] = json!(self.ui.recent_files);
         }
@@ -764,6 +791,19 @@ impl CadApp {
     /// Restore preferences saved by [`Self::prefs_json`]; unknown or malformed values are ignored.
     pub fn load_prefs(&mut self, json: &str) {
         let Ok(v) = serde_json::from_str::<Value>(json) else { return };
+        if let Some(patterns) = v["hatchPatterns"].as_object() {
+            for (name, text) in patterns {
+                if let Some(text) = text.as_str()
+                    && self
+                        .session
+                        .execute("hatch.patterns", &json!({"text":text}))
+                        .ok()
+                        .is_some_and(|v| v["added"].as_array().is_some_and(|a| a.iter().any(|n| n.as_str() == Some(name))))
+                {
+                    self.ui.hatch_patterns.insert(name.clone(), text.to_owned());
+                }
+            }
+        }
         if let Some(calculator) = v.get("quickcalc") {
             self.quickcalc.load_prefs(calculator);
         }
@@ -1003,6 +1043,7 @@ impl CadApp {
     /// pass index is zero. `current_pass_index() == 0` is therefore the frame guard: true on the
     /// first pass and every hidden tick, false on later passes.
     pub fn logic(&mut self, ctx: &egui::Context) {
+        file_provider_app::tick(self);
         // Consume-based queues: each item is handled once, whichever callback delivers it. A
         // reply arriving during a later pass is never starved until the next frame.
         self.drain_control(ctx);

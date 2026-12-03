@@ -466,6 +466,7 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
         ucs: src.ucs,
         ucs_previous: Vec::new(),
         limits: src.limits,
+        flags: src.flags,
     });
     Ok(json!({ "name": to }))
 }
