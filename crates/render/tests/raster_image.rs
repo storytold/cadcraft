@@ -258,6 +258,9 @@ fn a_layout_viewport_cuts_the_image_to_its_outline() {
         layer_colors: Vec::new(),
         clip: None,
         on: true,
+        ucs: None,
+        ucs_per_viewport: false,
+        extra: Vec::new(),
         twist: 0.0,
     };
     d.add(&Space::Paper("Layout1".into()), Common::default(), EntityKind::Viewport(vp)).unwrap();
@@ -405,12 +408,8 @@ impl Place {
                     view_center: Vec2::new(5.0, 5.0),
                     view_height: 20.0,
                     id: 2,
-                    locked: false,
-                    frozen_layers: Vec::new(),
-                    layer_colors: Vec::new(),
-                    clip: None,
                     on: true,
-                    twist: 0.0,
+                    ..Viewport::default()
                 };
                 d.add(&Space::Paper("Layout1".into()), Common::default(), EntityKind::Viewport(vp)).unwrap();
             }
