@@ -4,7 +4,7 @@
 
 Menu-breadth parity: a reference menu item counts as covered when a CADCraft command is registered under the same menu label. It measures breadth, not depth; see [target-app-parity.md](target-app-parity.md) for the weighted assessment.
 
-**Menu breadth: 306 / 491 items (62%)** · 489 registered commands.
+**Menu breadth: 306 / 491 items (62%)** · 491 registered commands.
 
 | Menu | Items | Covered | % |
 |---|---|---|---|
