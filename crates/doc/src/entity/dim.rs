@@ -52,6 +52,11 @@ pub struct Dimension {
     /// Anonymous block with the rendered geometry (from files); regenerated when edited.
     #[serde(default)]
     pub block: Option<String>,
+    /// Insertion point (DXF group 12): a dimension moved by an older AutoCAD keeps its offset
+    /// here with the `*D` block's contents left where they were, and is drawn translated by it.
+    /// Zero once the geometry is regenerated from the definition points.
+    #[serde(default)]
+    pub insertion_point: Vec3,
     /// Per-dimension style overrides (DIMOVERRIDE): DimStyle field names (camelCase) → values,
     /// merged over the named style.
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
@@ -95,7 +100,9 @@ impl DimMarks {
     /// Transform the points and angles (part of [`super::EntityKind::transform`]).
     pub(super) fn transform(&mut self, t3: &dyn Fn(&mut Vec3), rot: f64, s: f64, mirror: bool) {
         if let Some(a) = &mut self.oblique {
-            *a = cadcraft_geom::norm_angle(if mirror { rot - (*a - rot) } else { *a + rot });
+            // A mirror reflects a direction about the mirror line: `rot` is the transformed X
+            // axis (twice the mirror line's angle), so a direction `a` lands at `rot - a`.
+            *a = cadcraft_geom::norm_angle(if mirror { rot - *a } else { *a + rot });
         }
         if let Some(j) = &mut self.jog_line {
             t3(j);

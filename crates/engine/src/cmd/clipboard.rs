@@ -10,7 +10,7 @@
 //! The clipboard can also travel as DXF text ([`system_text`], [`load_system_text`]), so a front
 //! end can put it on the system clipboard and paste it into another CADCraft window.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, HVal, Handle};
@@ -79,16 +79,26 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     let defs = s.clipboard_source.as_ref().map(|c| c.defs.clone());
     let space = s.space();
     let d = s.doc_mut()?;
-    let renames = defs.map(|x| merge(d, &x)).unwrap_or_default();
+    let renames = defs.as_ref().map(|x| merge(d, x)).unwrap_or_default();
     let mut out = Vec::new();
+    let mut copies = Vec::new();
     for e in &ents {
+        let old_h = e.handle;
         let mut e = adopt(d, e, &renames);
         e.kind.transform(m);
         d.ensure_layer(&e.common.layer);
         out.push(e.handle);
+        copies.push((old_h, e.handle));
         if let Some(st) = d.space_mut(&space) {
             st.push(e);
         }
+    }
+    if let Some(c) = &defs
+        && !c.groups.is_empty()
+    {
+        super::groups::replicate_groups_from(d, &c.groups, &copies);
+    } else {
+        super::groups::replicate_groups_for_copies(d, &copies);
     }
     s.set_selection(out.clone());
     Ok(out)
@@ -265,13 +275,15 @@ fn defs_for(src: &Drawing, ents: &[Entity]) -> Drawing {
     }
     let mut d = Drawing::new_imperial();
     d.header = src.header.clone();
-    d.layers = pick(&src.layers, &used.layers, |l| &l.name);
-    d.linetypes = pick(&src.linetypes, &used.linetypes, |l| &l.name);
-    d.text_styles = pick(&src.text_styles, &used.text_styles, |t| &t.name);
-    d.dim_styles = pick(&src.dim_styles, &used.dim_styles, |t| &t.name);
+    d.layers = pick(&src.layers, &used.layers, |l| &l.name).into();
+    d.linetypes = pick(&src.linetypes, &used.linetypes, |l| &l.name).into();
+    d.text_styles = pick(&src.text_styles, &used.text_styles, |t| &t.name).into();
+    d.dim_styles = pick(&src.dim_styles, &used.dim_styles, |t| &t.name).into();
     d.mleader_styles = pick(&src.mleader_styles, &used.mleader_styles, |t| &t.name);
-    d.table_styles = pick(&src.table_styles, &used.table_styles, |t| &t.name);
+    d.table_styles = pick(&src.table_styles, &used.table_styles, |t| &t.name).into();
     d.blocks = src.blocks.iter().filter(|(k, _)| used.blocks.contains(&up(k))).map(|(k, b)| (k.clone(), b.clone())).collect();
+    let ent_handles: HashSet<Handle> = ents.iter().map(|e| e.handle).collect();
+    d.groups = src.groups.iter().filter(|g| !g.members.is_empty() && g.members.iter().all(|m| ent_handles.contains(m))).cloned().collect();
     d.layouts.clear();
     d
 }
@@ -279,20 +291,14 @@ fn defs_for(src: &Drawing, ents: &[Entity]) -> Drawing {
 /// Add `defs`' table records and blocks that `d` doesn't have. Returns the blocks copied, from
 /// their name in `defs` to their name in `d`.
 fn merge(d: &mut Drawing, defs: &Drawing) -> BTreeMap<String, String> {
-    fn add<T: Clone>(ours: &mut Vec<T>, theirs: &[T], name: fn(&T) -> &str) {
-        for t in theirs {
-            if !ours.iter().any(|o| name(o).eq_ignore_ascii_case(name(t))) {
-                ours.push(t.clone());
-            }
-        }
-    }
+    use crate::cmd::merge::merge_named as add;
     add(&mut d.layers, &defs.layers, |l| &l.name);
     add(&mut d.linetypes, &defs.linetypes, |l| &l.name);
     add(&mut d.text_styles, &defs.text_styles, |t| &t.name);
     add(&mut d.dim_styles, &defs.dim_styles, |t| &t.name);
     add(&mut d.mleader_styles, &defs.mleader_styles, |t| &t.name);
     add(&mut d.table_styles, &defs.table_styles, |t| &t.name);
-    let renames = block_names(d, defs);
+    let renames = crate::cmd::merge::block_renames(d, defs, None);
     for (from, to) in &renames {
         let Some(b) = defs.blocks.get(from) else { continue };
         let mut nb = (**b).clone();
@@ -306,34 +312,6 @@ fn merge(d: &mut Drawing, defs: &Drawing) -> BTreeMap<String, String> {
         d.blocks.insert(to.clone(), Arc::new(nb));
     }
     renames
-}
-
-/// Which blocks of `defs` to copy, and under which name: a new name keeps its own, a generated
-/// (anonymous `*…`) block whose name is taken gets a fresh generated name, and a named block `d`
-/// already has keeps `d`'s definition (not copied).
-fn block_names(d: &Drawing, defs: &Drawing) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    let mut taken: BTreeSet<String> = d.blocks.keys().map(|k| up(k)).collect();
-    for (name, b) in &defs.blocks {
-        let upper = up(name);
-        if upper.starts_with("*MODEL_SPACE") || upper.starts_with("*PAPER_SPACE") {
-            continue;
-        }
-        let to = if !taken.contains(&upper) {
-            name.clone()
-        } else if b.anonymous || name.starts_with('*') {
-            let prefix: String = name.chars().take_while(|c| !c.is_ascii_digit()).collect();
-            match (1..=1_000_000).map(|i| format!("{prefix}{i}")).find(|n| !taken.contains(&up(n))) {
-                Some(n) => n,
-                None => continue,
-            }
-        } else {
-            continue;
-        };
-        taken.insert(up(&to));
-        out.insert(name.clone(), to);
-    }
-    out
 }
 
 /// A copy of a clipboard object for `d`: a fresh handle, block references renamed, and links to
