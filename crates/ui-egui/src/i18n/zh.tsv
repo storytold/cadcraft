@@ -499,6 +499,7 @@
 	One of the Crafting Apps by the ArtCraft team and community.	由 ArtCraft 团队和社区打造的 Crafting 系列应用之一。
 	Oops	恢复已擦除对象
 	Open (⌘O)	打开 (⌘O)
+	Open Provider File	打开提供方文件
 	Open Sample Drawing	打开示例图形
 	Open sample drawing	打开示例图形
 	Open...	打开...
@@ -1181,6 +1182,7 @@
 	Analyze Shapes	分析形状
 	Over-constrained	过度约束
 	Previous Change	上一个更改
+	Previous Drawing	上一个图形
 	Close Comparison	关闭比较
 	Export Comparison	导出比较
 	Plotter Manager	打印机管理
@@ -1285,6 +1287,7 @@
 	Insert tab	插入选项卡
 	Polyline Edit	多段线编辑
 	Next Change	下一个更改
+	Next Drawing	下一个图形
 	Table Breaks	表格断开
 	Hatch Patterns	填充图案
 	Table Cell Style	表格单元格样式
@@ -1447,6 +1450,7 @@
 	B	B
 	Backup copy	备份副本
 	Block to create or edit	要创建或编辑的块
+	Capture hatch tile	捕获图案填充单元
 	Choose the command the alias starts.	选择别名要启动的命令。
 	Click the ruler to add a tab stop, right-click to remove one	单击标尺可添加制表位，右键单击可将其删除
 	Command	命令
