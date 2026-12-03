@@ -59,6 +59,7 @@ mod text_edit_in_place;
 mod toolsets_gear;
 mod toolsets_parametric;
 mod typed_open;
+mod typed_window_rubber_band;
 mod viewport_double_click_selection;
 mod workspace_focus;
 mod zoomed_far_in;
