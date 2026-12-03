@@ -73,10 +73,13 @@ pub fn specs() -> Vec<CommandSpec> {
 /// A programmatic undo/redo (`engine.execute`, MCP, control channel, scripts) first ends a running
 /// command the way Esc does, exactly as `Session::start` does for Cmd+Z, the menu or the command
 /// line. Otherwise it would swap the drawing under the command and pop the previous command's step.
+/// As there, the value of an expression the frames are working out answers its prompt first: the
+/// command it ends is the step to take back.
 ///
 /// The cancelled routine's `*error*` handler can open a DCL form, which then owns the drawing: the
 /// undo or redo does not go on behind it.
 fn end_running_command(s: &mut Session, id: &str) -> Result<()> {
+    s.lisp_settle_answer();
     if s.running.is_some() {
         s.cancel();
         s.require_dialog_closed(id)?;

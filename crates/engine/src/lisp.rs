@@ -176,6 +176,8 @@ pub struct LispState {
     /// pass: the lowest of its own and its callers' allowances, and of what is left to an
     /// expression typed at a prompt.
     pub(crate) callback_ceiling: Option<u64>,
+    /// The host draws frames and calls [`Session::lisp_tick`] in each ([`Session::lisp_by_frames`]).
+    frames: bool,
 }
 
 /// What U and REDO inside the running routine take back: the commands it ran, each as the drawing
@@ -189,6 +191,10 @@ struct RoutineSteps {
     /// Where the routine's undo step starts, when U or REDO inside it went on to the drawing's
     /// own steps; else where the routine started.
     base: Option<(Arc<Drawing>, Vec<Handle>)>,
+    /// The commands the routine was started in that still run: the one an expression was typed
+    /// at the prompt of, and the one that command interrupted when it is transparent. What they
+    /// did is their own undo step, not the routine's ([`Session::lisp_host_ends`]).
+    hosts: u8,
 }
 
 /// What a run may use (see [`value`]'s memory notes).
@@ -239,6 +245,9 @@ struct Run {
     /// The run began inside a script, so `start_dialog` refuses it. The run can wait for input
     /// past the end of that script, and the rule stays with it.
     scripted: bool,
+    /// An answer the frames carry on ([`Session::lisp_by_frames`]): its value goes to the prompt
+    /// when it ends, since the call that started it has returned.
+    deferred: bool,
     /// Steps taken, for the caps on blocking runs and on routines run on without frames.
     steps: u64,
     /// The `*error*` handler is the one running.
@@ -256,9 +265,11 @@ struct Run {
 const SLICE: u64 = 400_000;
 /// Steps a blocking run (a programmatic call) may take before it is stopped.
 const BLOCKING_CAP: u64 = 500_000_000;
-/// Steps an expression typed at a command's prompt may take, the callbacks it runs included. It
-/// runs blocking, since its value is the prompt's answer, so the interface draws no frame and
-/// Esc doesn't reach it until it ends; a routine at `Command:` runs a slice per frame instead.
+/// Steps an expression typed at a command's prompt may take, the callbacks it runs included. Its
+/// value is the prompt's answer, so every input but Esc waits for it. Without frames it runs
+/// blocking; with them ([`Session::lisp_by_frames`]) it runs a slice per frame, as a routine at
+/// `Command:` does, so Esc stops it. A callback runs inside one step either way, so Esc doesn't
+/// reach it before it ends.
 const ANSWER_CAP: u64 = 20_000_000;
 
 impl Session {
@@ -327,7 +338,9 @@ impl Session {
     }
 
     /// Evaluate an expression typed at a command's prompt, whose value is the answer: it runs to
-    /// the end as a programmatic call does, within [`ANSWER_CAP`] steps.
+    /// the end as a programmatic call does, within [`ANSWER_CAP`] steps. Where the host draws
+    /// frames ([`Session::lisp_by_frames`]) and the first slice doesn't end it, this returns
+    /// `None` and the frames carry it on; its value then answers the prompt by itself.
     pub(crate) fn lisp_eval_answer(&mut self, src: &str) -> crate::Result<Option<std::result::Result<Value, String>>> {
         let forms = read::read_all(src).map_err(|e| crate::EngineError::Other(format!("; error: {}", e.msg)))?;
         self.lisp_start(Machine::forms(forms), false, true, Vec::new(), "LISP".into(), true)
@@ -354,7 +367,11 @@ impl Session {
         let st = self.state()?;
         let before = Some((st.doc.clone(), st.selection.clone()));
         let uid = st.uid;
-        self.lisp.steps = RoutineSteps { uid, ..RoutineSteps::default() };
+        let hosts = u8::from(self.running.is_some()) + u8::from(self.suspended.is_some());
+        self.lisp.steps = RoutineSteps { uid, hosts, ..RoutineSteps::default() };
+        // What an earlier routine left when it ended in a later frame or at a later input, where
+        // no call was waiting for it, is not this one's.
+        self.lisp_last = None;
         self.lisp.run = Some(Box::new(Run {
             machine,
             uid,
@@ -366,6 +383,7 @@ impl Session {
             blocking,
             answer,
             scripted: self.in_script,
+            deferred: false,
             steps: 0,
             handler: false,
             finish_native_command: false,
@@ -375,7 +393,8 @@ impl Session {
         self.lisp_drive();
         if blocking {
             // A blocking run that waits for a command's input (`pause`) can't get it: cancel.
-            if self.lisp.run.is_some() {
+            // An answer the frames carry on is not waiting for input.
+            if self.lisp.run.as_ref().is_some_and(|r| !r.deferred) {
                 self.lisp_abort("Function cancelled");
             }
         }
@@ -400,6 +419,24 @@ impl Session {
                 r.waiting = None;
             }
             self.lisp_drive();
+        }
+    }
+
+    /// Say whether the host draws frames and calls [`Session::lisp_tick`] in each. Where it does,
+    /// an expression typed at a command's prompt runs a slice per frame, so Esc
+    /// ([`Session::cancel`]) stops it; elsewhere it runs to its end before the call returns.
+    pub fn lisp_by_frames(&mut self, on: bool) {
+        self.lisp.frames = on;
+    }
+
+    /// An input other than Esc comes after the answer the frames are working out, as it did when
+    /// the answer ran blocking: run the expression to its end first, within its allowance. The
+    /// input entry points call this themselves; a host calls it before it reads the command's
+    /// state ([`Session::prompting`]) to choose where an input goes, so the choice is the one it
+    /// would make with the answer in.
+    pub fn lisp_settle_answer(&mut self) {
+        if self.lisp.run.as_ref().is_some_and(|r| r.deferred && matches!(r.waiting, Some(Need::Yield))) {
+            self.lisp_run_until_input();
         }
     }
 
@@ -520,10 +557,14 @@ impl Session {
                     return;
                 }
                 Outcome::Wait(Need::Yield) => {
-                    if run.blocking {
+                    // An answer gives the interface a frame where there is one, so Esc reaches
+                    // it. A script's line is answered before its next one, so it runs on.
+                    let by_frames = run.answer && self.lisp.frames && !self.in_script;
+                    if run.blocking && !by_frames {
                         self.lisp.run = Some(run);
                         continue;
                     }
+                    run.deferred |= by_frames;
                     run.waiting = Some(Need::Yield);
                     self.lisp.run = Some(run);
                     return;
@@ -568,7 +609,8 @@ impl Session {
                     return;
                 }
                 Outcome::Wait(Need::Get(req)) => {
-                    if let Some(v) = run.inputs.pop_front() {
+                    let (req, given) = self.lisp_supplied(&mut run.inputs, req);
+                    if let Some(v) = given {
                         run.machine.resume(v);
                         self.lisp.run = Some(run);
                         continue;
@@ -584,6 +626,25 @@ impl Session {
                 }
             }
         }
+    }
+
+    /// The value a `get…` call takes from the inputs given up front, `None` when they ran out, and
+    /// the request as it then stands. `getangle` and `getorient` read each input as the prompt
+    /// would ([`input::GetRequest::supplied`]): one the prompt refuses is echoed with the reason
+    /// and the next one is taken, and the first of two points makes the request ask for the
+    /// second. The other calls take the input as their value.
+    fn lisp_supplied(&mut self, inputs: &mut std::collections::VecDeque<Value>, mut req: input::GetRequest) -> (input::GetRequest, Option<Value>) {
+        if !req.reads_supplied() {
+            return (req, inputs.pop_front());
+        }
+        while let Some(v) = inputs.pop_front() {
+            match req.supplied(self, &v) {
+                input::Answer::Value(v) => return (req, Some(v)),
+                input::Answer::Again(msg) => self.echo(msg),
+                input::Answer::Second(p) => req = input::with_first(&req, p),
+            }
+        }
+        (req, None)
     }
 
     /// Move printed text to the command history: complete lines, and with `all` the rest too.
@@ -618,6 +679,7 @@ impl Session {
             // Keep the routine's undo group open until its command finishes in this drawing.
             self.cancel();
         }
+        let (deferred, handler) = (run.deferred, run.handler);
         self.lisp.active = false;
         if let Some(env) = self.lisp.envs.get_mut(&run.uid) {
             env.dialog.deactivate();
@@ -640,6 +702,16 @@ impl Session {
             st.revision += 1;
         }
         self.lisp_last = Some(result);
+        // The call that started an answer the frames carried on has returned: nothing reads how
+        // it ended, and its value answers the prompt here. A failed answer's `*error*` handler
+        // returns no answer.
+        if deferred
+            && let Some(Ok(v)) = self.lisp_last.take()
+            && !handler
+            && let Err(e) = self.lisp_answer(v)
+        {
+            self.echo(e.to_string());
+        }
     }
 
     /// A LISP error: run `*error*` when the routine defined one, else print it.
@@ -1019,6 +1091,19 @@ impl Session {
     /// Whether the active drawing owns the running routine's undo group.
     pub(crate) fn lisp_groups_undo(&self) -> bool {
         self.routine_steps().is_some()
+    }
+
+    /// A command ends, `nested` when it ran inside another. Whether the running routine was
+    /// started in it (an expression typed at its prompt, or at the prompt of a transparent command
+    /// inside it) rather than having started it: such a command began before the routine, so its
+    /// undo step is its own.
+    pub(crate) fn lisp_host_ends(&mut self, nested: bool) -> bool {
+        let depth = 1 + u8::from(nested);
+        if !self.lisp.active || depth > self.lisp.steps.hosts {
+            return false;
+        }
+        self.lisp.steps.hosts = depth - 1;
+        true
     }
 
     /// A command the running routine ran changed the drawing (`snap` holds it as it was): U inside

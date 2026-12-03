@@ -941,6 +941,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let sense = if accepts_point { Sense::click_and_drag() } else { Sense::hover() };
     let resp = ui.interact(full, crate::framework::drawing_id(), sense);
     focus_on_press(&resp);
+    settle_before_click(app, ui, full);
     let painter = ui.painter_at(rect);
     app.canvas.rect = Some(rect);
     app.session.viewport_px = (f64::from(rect.width()).max(1.0), f64::from(rect.height()).max(1.0));
@@ -1178,6 +1179,22 @@ fn track_cursor(app: &mut CadApp, raw: Option<Vec2>, xf: &Xf, ctx: &egui::Contex
 /// answer the callback and leave the click's point to the grip edit behind the form.
 fn grip_copy_click(app: &CadApp, ctrl: bool) -> bool {
     ctrl && !app.session.dialog_active() && app.session.running.as_ref().is_some_and(|r| r.id == "grip")
+}
+
+/// A left or right button going down or coming up on the drawing area `full` comes after the
+/// value of an expression typed at a prompt that the frames are still working out: the value
+/// answers its prompt first, so the click goes where it would go had the value been there (to
+/// the command's next prompt, or to the drawing when the value ended the command). The wheel and
+/// the middle button only move the view and leave the expression running.
+fn settle_before_click(app: &mut CadApp, ui: &egui::Ui, full: Rect) {
+    let clicks = ui.input(|i| {
+        i.events.iter().any(|e| {
+            matches!(e, egui::Event::PointerButton { pos, button: egui::PointerButton::Primary | egui::PointerButton::Secondary, .. } if full.contains(*pos))
+        })
+    });
+    if clicks {
+        app.session.lisp_settle_answer();
+    }
 }
 
 /// Whether the press at `pos` is acted on when the button goes down ([`press_at`]): at any prompt

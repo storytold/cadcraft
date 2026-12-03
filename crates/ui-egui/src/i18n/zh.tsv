@@ -1182,6 +1182,7 @@
 	Analyze Shapes	分析形状
 	Over-constrained	过度约束
 	Previous Change	上一个更改
+	Previous Drawing	上一个图形
 	Close Comparison	关闭比较
 	Export Comparison	导出比较
 	Plotter Manager	打印机管理
@@ -1286,6 +1287,7 @@
 	Insert tab	插入选项卡
 	Polyline Edit	多段线编辑
 	Next Change	下一个更改
+	Next Drawing	下一个图形
 	Table Breaks	表格断开
 	Hatch Patterns	填充图案
 	Table Cell Style	表格单元格样式
