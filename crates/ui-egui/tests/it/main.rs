@@ -47,6 +47,7 @@ mod properties_described;
 mod properties_units;
 mod rapid_clicks;
 mod realtime_nav_release;
+mod save_changed_on_disk;
 mod selection_cycling;
 mod shared_controls;
 mod shortcut_menus;

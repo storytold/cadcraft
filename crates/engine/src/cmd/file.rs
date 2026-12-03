@@ -700,41 +700,59 @@ fn same_file(a: &str, b: &str) -> bool {
     a == b || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
+/// What saving the active drawing to `path` would replace, before anything is written: whether the
+/// drawing's own file still holds what was opened or last saved here. [`OnDisk::Same`] when there is
+/// nothing to compare: another file, a file that is gone, not a drawing file, or a target the
+/// automation roots refuse (the save refuses it first, [`check_disk`]). The drawing's own path is
+/// resolved only where it may be read. A user's save asks with this; [`check_disk`] refuses with it.
+///
+/// [`OnDisk::Same`]: crate::disk_stamp::OnDisk::Same
+pub fn on_disk(s: &Session, path: &str) -> crate::disk_stamp::OnDisk {
+    use crate::disk_stamp::OnDisk;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Ok(st) = s.state() else { return OnDisk::Same };
+        let Some(stamp) = st.disk else { return OnDisk::Same };
+        if !is_drawing_file(path) || crate::file_access::check_write(path).is_err() {
+            return OnDisk::Same;
+        }
+        let own = st.path.as_deref().filter(|own| *own == path || (crate::file_access::check_read(own).is_ok() && same_file(own, path)));
+        if own.is_none() {
+            return OnDisk::Same;
+        }
+        crate::disk_stamp::compare(std::path::Path::new(path), stamp, MAX_DRAWING_BYTES)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (s, path);
+        OnDisk::Same
+    }
+}
+
 /// Refuse to save over the drawing's own file when it no longer holds what was opened or last
 /// saved here (another program or person wrote it, and a save would silently replace their work),
-/// or when it can't be read to tell.
+/// or when it can't be read to tell ([`on_disk`]).
 ///
 /// The file is compared only where the save may go: with automation roots in force
 /// ([`crate::file_access`]), a target outside the write root is refused first, as the write
-/// itself would be, and the drawing's own path is resolved only where it may be read.
+/// itself would be.
 fn check_disk(s: &Session, cmd: &str, path: &str, overwrite: bool) -> Result<()> {
+    if overwrite || !is_drawing_file(path) || s.state()?.disk.is_none() {
+        return Ok(());
+    }
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        let st = s.state()?;
-        let Some(stamp) = st.disk else { return Ok(()) };
-        if overwrite || !is_drawing_file(path) {
-            return Ok(());
+    crate::file_access::check_write(path).map_err(|e| bad(cmd, e))?;
+    let keep = "Nothing was saved. Save under another name (saveas), or reopen the file to see what it holds; \
+                `overwrite: true` replaces it anyway.";
+    match on_disk(s, path) {
+        crate::disk_stamp::OnDisk::Same => Ok(()),
+        crate::disk_stamp::OnDisk::Changed => {
+            Err(bad(cmd, format!("{path} changed on disk after it was opened: another program or person saved it. {keep}")))
         }
-        crate::file_access::check_write(path).map_err(|e| bad(cmd, e))?;
-        let own = st.path.as_deref().filter(|own| *own == path || (crate::file_access::check_read(own).is_ok() && same_file(own, path)));
-        if own.is_none() {
-            return Ok(());
-        }
-        let keep = "Nothing was saved. Save under another name (saveas), or reopen the file to see what it holds; \
-                    `overwrite: true` replaces it anyway.";
-        match crate::disk_stamp::compare(std::path::Path::new(path), stamp, MAX_DRAWING_BYTES) {
-            crate::disk_stamp::OnDisk::Same => {}
-            crate::disk_stamp::OnDisk::Changed => {
-                return Err(bad(cmd, format!("{path} changed on disk after it was opened: another program or person saved it. {keep}")));
-            }
-            crate::disk_stamp::OnDisk::Unchecked(e) => {
-                return Err(bad(cmd, format!("{path} may have changed on disk after it was opened: it could not be read to check ({e}). {keep}")));
-            }
+        crate::disk_stamp::OnDisk::Unchecked(e) => {
+            Err(bad(cmd, format!("{path} may have changed on disk after it was opened: it could not be read to check ({e}). {keep}")))
         }
     }
-    #[cfg(target_arch = "wasm32")]
-    let _ = (s, cmd, path, overwrite);
-    Ok(())
 }
 
 /// Save to `path` with `opts`. A drawing file then keeps the version and binary choice: the

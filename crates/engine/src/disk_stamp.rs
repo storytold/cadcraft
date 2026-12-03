@@ -26,7 +26,7 @@ impl DiskStamp {
 }
 
 /// What a file holds compared with a [`DiskStamp`].
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OnDisk {
     /// It holds what the stamp says, or it is gone (a file that is gone has nothing to lose).
     Same,
