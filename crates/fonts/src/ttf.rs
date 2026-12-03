@@ -108,6 +108,8 @@ const MAX_FACES_PER_FILE: u32 = 32;
 const MAX_FALLBACK_FILES: usize = 24;
 const MAX_FALLBACK_BYTES: usize = 160 << 20;
 const MAX_FALLBACK_FACES: usize = 256;
+/// Files searched by name for a Korean font CADCraft doesn't know.
+const MAX_KOREAN_NAME_FILES: usize = 16;
 /// Files loaded by one family-name lookup.
 const MAX_FAMILY_FILES: usize = 6;
 /// Further files a family-name lookup loads: those starting with the name's first word.
@@ -218,6 +220,9 @@ fn script_fallback(c: char) -> &'static [&'static str] {
         '\u{0600}'..='\u{08FF}' | '\u{FB50}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}' => ARABIC_FALLBACK,
         '\u{0590}'..='\u{05FF}' | '\u{FB1D}'..='\u{FB4F}' => HEBREW_FALLBACK,
         '\u{0E00}'..='\u{0E7F}' => THAI_FALLBACK,
+        // Hangul from a Korean font: the general search reaches Chinese and Japanese fonts (and
+        // wide-coverage ones such as Arial Unicode) first, which draw Hangul unlike Korean fonts.
+        c if crate::korean::is_hangul(c) => crate::korean::GOTHIC,
         _ => &[],
     }
 }
@@ -249,6 +254,10 @@ struct Fallback {
     bytes: usize,
     /// Faces of the loaded candidates, in candidate order.
     faces: Vec<Face>,
+    /// Indices in `faces` of the faces a script's own search added ([`script_fallback`]): the
+    /// general search skips them, so which characters were looked up first never decides the
+    /// font of others (a Korean font found for Hangul doesn't draw Chinese text's ideographs).
+    script_only: Vec<usize>,
     /// Character → index in `faces` (None: nothing covers it).
     by_char: HashMap<char, Option<usize>>,
 }
@@ -379,7 +388,45 @@ impl Db {
                 return Some(face);
             }
         }
-        self.by_family(k)
+        self.by_family(k).or_else(|| self.korean(k))
+    }
+
+    /// A Korean font by a name no installed file stem resembles (`맑은 고딕`, `굴림`, `HY견고딕`),
+    /// or an installed font of the same kind when the named one is missing (`gulim.ttc` on
+    /// macOS): see [`crate::korean`]. `None` for other names.
+    fn korean(&mut self, k: &str) -> Option<Face> {
+        let want = norm(k);
+        let class = crate::korean::class(&want)?;
+        let known = crate::korean::known(&want);
+        let names: &[&str] = known.map_or(&[], |f| f.names);
+        let stems: Vec<String> = self.paths.keys().chain(self.files.keys()).cloned().collect();
+        // The font itself: a known one in its files (`gulim.ttc` holds 굴림 and 돋움, so the face
+        // is picked by name), any other among the files that may have a Korean name.
+        let prefixes: &[&str] = known.map_or(crate::korean::NAME_HINTS, |f| f.files);
+        let mut files: Vec<String> = stems.iter().filter(|s| prefixes.iter().any(|p| norm(s).starts_with(p))).cloned().collect();
+        files.sort_by(|a, b| weight_penalty(a, &want).cmp(&weight_penalty(b, &want)).then(a.len().cmp(&b.len())).then(a.cmp(b)));
+        files.truncate(MAX_KOREAN_NAME_FILES);
+        for stem in &files {
+            let Some(bytes) = self.file(stem) else { continue };
+            let fs = faces(&bytes);
+            if let Some(face) =
+                fs.iter().find(|f| f.names().iter().any(|n| *n == want || names.contains(&n.as_str()) || format!("{n}regular") == want))
+            {
+                return Some(face.clone());
+            }
+            // A known font's own file (malgun.ttf) whose names CADCraft doesn't list.
+            if fs.len() == 1 && known.is_some_and(|f| f.files.contains(&norm(stem).as_str())) {
+                return fs.into_iter().next();
+            }
+        }
+        // An installed font of the same kind, drawing its Hangul, Latin and digits alike.
+        for stem in script_candidates(&stems, crate::korean::substitutes(class)).into_iter().take(MAX_SCRIPT_FILES) {
+            let Some(bytes) = self.file(&stem) else { continue };
+            if let Some(face) = faces(&bytes).into_iter().find(|f| f.has_glyph('\u{AC00}')) {
+                return Some(face);
+            }
+        }
+        None
     }
 
     /// A face whose family or full name is `k`, among files with a similar stem, then among the
@@ -440,7 +487,9 @@ impl Db {
                 return None;
             }
             self.fallback.faces.push(face);
-            return Some(self.fallback.faces.len() - 1);
+            let i = self.fallback.faces.len() - 1;
+            self.fallback.script_only.push(i);
+            return Some(i);
         }
         None
     }
@@ -456,7 +505,7 @@ impl Db {
             if i >= self.fallback.faces.len() && !self.load_next_fallback() {
                 break;
             }
-            if self.fallback.faces.get(i).is_some_and(|f| f.has_glyph(c)) {
+            if !self.fallback.script_only.contains(&i) && self.fallback.faces.get(i).is_some_and(|f| f.has_glyph(c)) {
                 found = Some(i);
                 break;
             }
@@ -637,6 +686,14 @@ pub fn fallback_for(c: char) -> Option<Face> {
         }
     }
     let mut g = lock();
+    // Hanja, CJK punctuation and symbols in Korean text: from the font that draws its Hangul,
+    // in their Korean forms, rather than a Chinese or Japanese font next to it.
+    if crate::korean::is_cjk_shared(c)
+        && crate::korean::in_korean_text()
+        && let Some(f) = g.search_fallback('\u{AC00}').and_then(|i| g.fallback.faces.get(i)).filter(|f| f.has_glyph(c))
+    {
+        return Some(f.clone());
+    }
     let i = g.search_fallback(c)?;
     g.fallback.faces.get(i).cloned()
 }
@@ -1118,5 +1175,47 @@ mod scan_tests {
         assert!(dirs.iter().any(|d| d == std::path::Path::new("C:\\Windows\\Fonts")), "{dirs:?}");
         #[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_env = "ohos"))))]
         assert!(dirs.iter().any(|d| d == std::path::Path::new("/usr/share/fonts")), "{dirs:?}");
+    }
+}
+
+#[cfg(test)]
+mod korean_tests {
+    use super::*;
+
+    /// Korean font names resolve to an installed Korean font (the font itself or one of its kind),
+    /// which draws Hangul, Latin letters and digits alike. Skipped where no Korean font is installed.
+    #[test]
+    fn korean_font_names_find_an_installed_korean_font() {
+        if fallback_for('\u{AC00}').is_none()
+            || script_candidates(&lock().paths.keys().cloned().collect::<Vec<_>>(), crate::korean::GOTHIC).is_empty()
+        {
+            return;
+        }
+        for name in ["맑은 고딕", "굴림", "gulim.ttc", "돋움체", "HY견고딕", "애플 SD 산돌고딕 Neo"] {
+            let face = find(name).unwrap_or_else(|| panic!("{name}: not found"));
+            assert!(['가', '힣', 'A', '1'].iter().all(|c| face.has_glyph(*c)), "{name}");
+        }
+        // Other names still find nothing.
+        assert!(find("no-such-font-korean").is_none());
+    }
+
+    /// Hanja and CJK symbols in Korean text come from the font that draws its Hangul; in other
+    /// text the general search decides, whatever was looked up before.
+    #[test]
+    fn hanja_in_korean_text_take_the_hangul_font() {
+        let Some(hangul) = fallback_for('\u{AC00}') else { return };
+        let _korean = crate::korean::scope("한글");
+        for c in ['建', '①', '㎡', '「'] {
+            if hangul.has_glyph(c) {
+                assert_eq!(fallback_for(c), Some(hangul.clone()), "{c}");
+            }
+        }
+    }
+
+    #[test]
+    fn script_faces_stay_out_of_the_general_search() {
+        let mut fb = Fallback::default();
+        fb.script_only.push(0);
+        assert!(fb.script_only.contains(&0) && !fb.script_only.contains(&1));
     }
 }

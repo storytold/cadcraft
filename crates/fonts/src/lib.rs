@@ -17,6 +17,7 @@
 
 pub mod bidi;
 mod complex;
+mod korean;
 mod linebreak;
 mod mtext;
 pub mod shx;
@@ -45,7 +46,8 @@ pub struct Run {
 
 /// Replace `%%` control codes: `%%d` degree, `%%p` plus/minus, `%%c` diameter, `%%%` percent,
 /// `%%nnn` character code, and `\U+XXXX` Unicode escapes. Underline/overline toggles (`%%u`,
-/// `%%o`) are returned as flags per character.
+/// `%%o`) are returned as flags per character. Conjoining Hangul jamo (NFD text, such as macOS
+/// file names) come back composed into syllables.
 pub fn decode_controls(s: &str) -> Vec<(char, bool, bool)> {
     let mut out = Vec::with_capacity(s.len());
     let mut under = false;
@@ -90,7 +92,7 @@ pub fn decode_controls(s: &str) -> Vec<(char, bool, bool)> {
         out.push((c, under, over));
         i += 1;
     }
-    out
+    korean::compose(out.into_iter().map(|(c, u, o)| (c, (u, o))).collect()).into_iter().map(|(c, (u, o))| (c, u, o)).collect()
 }
 
 /// The character of a `\U+XXXX` escape (four hex digits) starting at `chars[i]`.
@@ -175,6 +177,7 @@ pub fn shape_stroke(s: &str, height: f64, width_factor: f64, oblique: f64) -> Sh
 /// [`shape_stroke`] in the direction `base_rtl` (`None`: that of the line's first strong
 /// character).
 pub fn shape_stroke_dir(s: &str, height: f64, width_factor: f64, oblique: f64, base_rtl: Option<bool>) -> Shaped {
+    let _korean = korean::scope(s);
     let h = if height.is_finite() && height > 0.0 { height } else { 1.0 };
     let wf = if width_factor.is_finite() && width_factor.abs() > 1e-6 { width_factor } else { 1.0 };
     let sc = h / stroke::CAP;
@@ -277,6 +280,7 @@ pub fn layout_line(s: &str, height: f64, width_factor: f64, oblique: f64) -> Run
 
 /// Width of a line without building strokes.
 pub fn line_width(s: &str, height: f64, width_factor: f64) -> f64 {
+    let _korean = korean::scope(s);
     if complex::needed(s) {
         let h = if height.is_finite() && height > 0.0 { height } else { 1.0 };
         let wf = if width_factor.is_finite() && width_factor.abs() > 1e-6 { width_factor } else { 1.0 };
@@ -483,6 +487,7 @@ pub fn shape_line(font: &TextFont, s: &str, height: f64, width_factor: f64, obli
 /// [`shape_line`] in the direction `base_rtl` (`None`: that of the line's first strong
 /// character).
 pub fn shape_line_dir(font: &TextFont, s: &str, height: f64, width_factor: f64, oblique: f64, base_rtl: Option<bool>) -> Shaped {
+    let _korean = korean::scope(s);
     if let TextFont::Outline(face) = font
         && let Some(sh) = ttf::shape_dir(face, s, height, width_factor, oblique, base_rtl)
     {
@@ -500,6 +505,7 @@ const TEXT_BASE_RTL: Option<bool> = Some(false);
 
 /// Width of one line in `font`.
 pub fn text_width(font: &TextFont, s: &str, height: f64, width_factor: f64) -> f64 {
+    let _korean = korean::scope(s);
     if let TextFont::Outline(face) = font
         && let Some(w) = ttf::width(face, s, height, width_factor)
     {
@@ -836,6 +842,18 @@ mod ttf_tests {
         assert_eq!(r.get(2).map(String::as_str), Some("wqy-zenhei"));
         assert_eq!(r.last().map(String::as_str), Some("zapfino"));
         assert_eq!(r.len(), stems.len());
+    }
+
+    /// NFD Hangul (macOS file names, pasted text) is laid out as syllables: as wide as the NFC
+    /// text, one glyph per syllable.
+    #[test]
+    fn decomposed_hangul_lays_out_as_syllables() {
+        let nfd = "\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}";
+        let d: String = crate::decode_controls(nfd).iter().map(|x| x.0).collect();
+        assert_eq!(d, "한글");
+        assert!((crate::line_width(nfd, 1.0, 1.0) - crate::line_width("한글", 1.0, 1.0)).abs() < 1e-9);
+        let u = crate::decode_controls("%%u\u{1112}\u{1161}%%u");
+        assert_eq!(u, vec![('하', true, false)]);
     }
 
     #[test]

@@ -1,4 +1,10 @@
-//! Line-break opportunities inside Thai text, for MTEXT word wrap.
+//! Line-break opportunities inside Thai and CJK text, for MTEXT word wrap.
+//!
+//! Chinese and Japanese write no spaces at all, and Korean text often runs words together
+//! (a long compound or a sentence typed without spaces): a run of Hangul, Han ideographs or
+//! kana may wrap between any two of its characters ([`cjk_breaks`]), except before closing
+//! punctuation and small kana or after opening punctuation (the usual line-start and line-end
+//! rules), so `」` or `。` never starts a line and `「` never ends one.
 //!
 //! Thai is written without spaces between words (a space ends a phrase or sentence), so a run of
 //! Thai can only wrap where one word ends and the next begins. Those places come from the Unicode
@@ -81,6 +87,129 @@ pub(crate) fn thai_breaks(text: &str) -> Arc<[usize]> {
         c.bytes = c.bytes.saturating_add(bytes);
     }
     breaks
+}
+
+/// Whether a line may break next to `c` in CJK text: Hangul, Han ideographs, kana and CJK
+/// punctuation and fullwidth forms.
+fn is_cjk(c: char) -> bool {
+    matches!(c,
+        '\u{1100}'..='\u{11FF}'
+        | '\u{2E80}'..='\u{2FDF}'
+        | '\u{3000}'..='\u{303F}'
+        | '\u{3040}'..='\u{30FF}'
+        | '\u{3130}'..='\u{318F}'
+        | '\u{31F0}'..='\u{31FF}'
+        | '\u{3200}'..='\u{33FF}'
+        | '\u{3400}'..='\u{4DBF}'
+        | '\u{4E00}'..='\u{9FFF}'
+        | '\u{A960}'..='\u{A97F}'
+        | '\u{AC00}'..='\u{D7FF}'
+        | '\u{F900}'..='\u{FAFF}'
+        | '\u{FE30}'..='\u{FE4F}'
+        | '\u{FF00}'..='\u{FFEF}'
+        | '\u{20000}'..='\u{3FFFF}')
+        && !c.is_whitespace()
+}
+
+/// Characters a line never starts with: closing punctuation, iteration marks, the prolonged
+/// sound mark and small kana.
+fn no_break_before(c: char) -> bool {
+    matches!(
+        c,
+        '、' | '。'
+            | '，'
+            | '．'
+            | '：'
+            | '；'
+            | '？'
+            | '！'
+            | '）'
+            | '」'
+            | '』'
+            | '】'
+            | '〉'
+            | '》'
+            | '〕'
+            | '｝'
+            | '］'
+            | '〙'
+            | '〗'
+            | '〟'
+            | '’'
+            | '”'
+            | '・'
+            | 'ー'
+            | 'ゝ'
+            | 'ゞ'
+            | 'ヽ'
+            | 'ヾ'
+            | '々'
+            | '〻'
+            | 'ぁ'
+            | 'ぃ'
+            | 'ぅ'
+            | 'ぇ'
+            | 'ぉ'
+            | 'っ'
+            | 'ゃ'
+            | 'ゅ'
+            | 'ょ'
+            | 'ゎ'
+            | 'ゕ'
+            | 'ゖ'
+            | 'ァ'
+            | 'ィ'
+            | 'ゥ'
+            | 'ェ'
+            | 'ォ'
+            | 'ッ'
+            | 'ャ'
+            | 'ュ'
+            | 'ョ'
+            | 'ヮ'
+            | 'ヵ'
+            | 'ヶ'
+            | '\u{FF61}'
+            | '\u{FF63}'
+            | '\u{FF64}'
+            | '\u{FF70}'
+    ) || ('\u{FF67}'..='\u{FF6F}').contains(&c)
+}
+
+/// Characters a line never ends with: opening punctuation.
+fn no_break_after(c: char) -> bool {
+    matches!(c, '（' | '「' | '『' | '【' | '〈' | '《' | '〔' | '｛' | '［' | '〘' | '〖' | '〝' | '‘' | '“' | '\u{FF62}')
+}
+
+/// Character offsets in `text`, ascending, where a line may break between two CJK characters
+/// (see the module documentation). Empty when `text` has none or is longer than [`MAX_CHARS`].
+pub(crate) fn cjk_breaks(text: &str) -> Vec<usize> {
+    if !text.chars().any(is_cjk) || text.chars().nth(MAX_CHARS).is_some() {
+        return Vec::new();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    chars
+        .windows(2)
+        .enumerate()
+        .filter_map(|(i, w)| match w {
+            [p, n] if is_cjk(*p) && is_cjk(*n) && !no_break_before(*n) && !no_break_after(*p) && !is_conjoining_tail(*n) => Some(i + 1),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A vowel or trailing consonant jamo, which belongs to the syllable before it.
+fn is_conjoining_tail(c: char) -> bool {
+    matches!(c, '\u{1160}'..='\u{11FF}' | '\u{D7B0}'..='\u{D7FF}')
+}
+
+/// Character offsets in `text`, ascending, where a line may break inside a word: between Thai
+/// words ([`thai_breaks`]) and between CJK characters ([`cjk_breaks`]).
+pub(crate) fn word_breaks(text: &str) -> Vec<usize> {
+    let mut v: Vec<usize> = thai_breaks(text).iter().copied().chain(cjk_breaks(text)).collect();
+    v.sort_unstable();
+    v.dedup();
+    v
 }
 
 /// [`thai_breaks`] without the cache.
@@ -173,6 +302,35 @@ mod tests {
         // Between Thai and Latin or digits there is no break added (spaces still break).
         let text = "ขนาด50x50mm";
         assert!(thai_breaks(text).is_empty(), "{:?}", thai_breaks(text));
+    }
+
+    /// The pieces of `text` between its CJK breaks.
+    fn cjk_pieces(text: &str) -> Vec<String> {
+        let chars: Vec<char> = text.chars().collect();
+        let mut out = Vec::new();
+        let mut from = 0;
+        for at in cjk_breaks(text).into_iter().chain(std::iter::once(chars.len())) {
+            out.push(chars.get(from..at).unwrap_or_default().iter().collect());
+            from = at;
+        }
+        out
+    }
+
+    #[test]
+    fn cjk_breaks_between_characters_but_not_at_punctuation() {
+        assert_eq!(cjk_pieces("띄어쓰기없는"), ["띄", "어", "쓰", "기", "없", "는"]);
+        assert_eq!(cjk_pieces("建築設計"), ["建", "築", "設", "計"]);
+        // Closing punctuation and small kana stay with the character before, opening
+        // punctuation with the one after.
+        assert_eq!(cjk_pieces("「도면」입니다。"), ["「도", "면」", "입", "니", "다。"]);
+        assert_eq!(cjk_pieces("キャッシュ"), ["キャッ", "シュ"]);
+        // Latin, digits and ASCII punctuation next to CJK keep together; spaces are not breaks here.
+        assert_eq!(cjk_pieces("면적120㎡ 이다."), ["면", "적120㎡ 이", "다."]);
+        assert!(cjk_breaks("hello world").is_empty() && cjk_breaks("").is_empty());
+        // Conjoining jamo stay with their syllable.
+        assert_eq!(cjk_pieces("\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}"), ["\u{1112}\u{1161}\u{11AB}", "\u{1100}\u{1173}\u{11AF}"]);
+        assert!(cjk_breaks(&"가".repeat(MAX_CHARS + 1)).is_empty(), "too long: no breaks");
+        assert_eq!(word_breaks("ภาษาไทย한글"), [4, 8]);
     }
 
     #[test]

@@ -422,15 +422,17 @@ fn parse(contents: &str, base: Fmt) -> (Vec<Atom>, Vec<Fmt>) {
 }
 
 /// `word` split where a line may wrap inside it: between two Thai words, as Thai writes no
-/// spaces between words ([`crate::linebreak::thai_breaks`]). The pieces keep the word's segments
-/// and formats in order and are laid out side by side, so the text looks the same and only gains
-/// places to wrap. A word without Thai comes back whole.
+/// spaces between words ([`crate::linebreak::thai_breaks`]), and between CJK characters, as
+/// Chinese and Japanese write no spaces and Korean often runs words together
+/// ([`crate::linebreak::cjk_breaks`]). The pieces keep the word's segments and formats in order
+/// and are laid out side by side, so the text looks the same and only gains places to wrap. A
+/// word without Thai or CJK comes back whole.
 ///
 /// Lines still wrap at spaces first, as before: only a word too wide for a line of its own (which
 /// would run out of the column) is split, so text that fits keeps its line breaks, as its author
 /// saw them.
-fn split_thai(word: Vec<(Seg, usize)>) -> Vec<Vec<(Seg, usize)>> {
-    if !word.iter().any(|(seg, _)| matches!(seg, Seg::Text(t) if t.chars().any(crate::complex::is_thai))) {
+fn split_word(word: Vec<(Seg, usize)>) -> Vec<Vec<(Seg, usize)>> {
+    if !word.iter().any(|(seg, _)| matches!(seg, Seg::Text(t) if !t.is_ascii())) {
         return vec![word];
     }
     // The word's characters, a stacked fraction standing as one object replacement character
@@ -442,7 +444,7 @@ fn split_thai(word: Vec<(Seg, usize)>) -> Vec<Vec<(Seg, usize)>> {
             Seg::Stack(..) => "\u{FFFC}",
         })
         .collect();
-    let breaks = crate::linebreak::thai_breaks(&text);
+    let breaks = crate::linebreak::word_breaks(&text);
     if breaks.is_empty() {
         return vec![word];
     }
@@ -613,7 +615,7 @@ pub fn layout_mtext(contents: &str, insert: Vec2, height: f64, width: f64, attac
 }
 
 /// The lines of MTEXT without paragraph codes: words wrap at spaces to `width` (0: no wrapping),
-/// and a word too wide for a line of its own wraps between its Thai words.
+/// and a word too wide for a line of its own wraps between its Thai words or CJK characters.
 fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64) -> Vec<Line> {
     let fmt = |index: usize| fmts.get(index).unwrap_or(base);
     let mut lines = Vec::new();
@@ -646,10 +648,11 @@ fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64) -> Vec<Line
             Atom::Word(word) => {
                 let word_width =
                     |segments: &[(Seg, usize)]| -> f64 { segments.iter().map(|(segment, format)| seg_width(segment, fmt(*format))).sum() };
-                // Wider than the column: Thai breaks between its words (see `split_thai`).
+                // Wider than the column: Thai breaks between its words, CJK between its
+                // characters (see `split_word`).
                 let split;
                 let pieces = if width > 0.0 && word_width(word) > width + 1e-9 {
-                    split = split_thai(word.clone());
+                    split = split_word(word.clone());
                     split.as_slice()
                 } else {
                     std::slice::from_ref(word)
@@ -692,6 +695,7 @@ fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64) -> Vec<Line
 /// Lay out MTEXT: inline formatting runs, stacked fractions, paragraphs, word wrap to the
 /// column width and the attachment point.
 pub fn layout_mtext_with(contents: &str, p: &MTextParams) -> MTextLayout {
+    let _korean = crate::korean::scope(contents);
     let h = if p.height > 0.0 && p.height.is_finite() { p.height } else { 1.0 };
     let wf = if p.width_factor.is_finite() && p.width_factor > 0.0 { p.width_factor } else { 1.0 };
     let width = if p.width.is_finite() && p.width > 0.0 { p.width } else { 0.0 };
@@ -997,7 +1001,7 @@ mod tests {
         }
         // The pieces sit side by side with nothing between them: drawn with a Thai font they are
         // as wide as the word laid out in one piece (up to kerning).
-        let pieces = split_thai(vec![(Seg::Text(text.to_string()), 0)]);
+        let pieces = split_word(vec![(Seg::Text(text.to_string()), 0)]);
         if one.pieces.iter().any(|p| !p.shaped.glyphs.is_empty()) {
             let base = Fmt { font: TextFont::Stroke, height: 1.0, color: None, under: false, over: false, wf: 1.0, oblique: 0.0, valign: 1 };
             let sum: f64 = pieces.iter().flatten().map(|(seg, _)| seg_width(seg, &base)).sum();
@@ -1005,8 +1009,8 @@ mod tests {
         }
         assert!(pieces.len() > 3);
         // Latin and other words stay whole; stacks keep their place.
-        assert_eq!(split_thai(vec![(Seg::Text("hello".into()), 0)]).len(), 1);
-        let mixed = split_thai(vec![(Seg::Text("ภาษา".into()), 0), (Seg::Stack("1".into(), "2".into(), '/'), 0), (Seg::Text("ภาษาไทย".into()), 1)]);
+        assert_eq!(split_word(vec![(Seg::Text("hello".into()), 0)]).len(), 1);
+        let mixed = split_word(vec![(Seg::Text("ภาษา".into()), 0), (Seg::Stack("1".into(), "2".into(), '/'), 0), (Seg::Text("ภาษาไทย".into()), 1)]);
         let flat: Vec<String> = mixed.iter().map(|p| p.iter().map(|(s, _)| seg_plain(s)).collect()).collect();
         assert_eq!(flat, ["ภาษา1/2ภาษา", "ไทย"]);
     }
@@ -1050,5 +1054,27 @@ mod tests {
         let l = lay(&format!("abc {long}"), lay(long, 0.0).bounds.width() / 2.0);
         assert!(l.lines.len() >= 3 && l.lines.first().is_some_and(|f| f.starts_with("abc ") && f.len() > 4), "{:?}", l.lines);
         assert_eq!(l.lines.concat(), format!("abc {long}"));
+    }
+
+    /// A Korean, Chinese or Japanese run too long for a line wraps between its characters, never
+    /// before closing or after opening punctuation, and loses nothing; spaced Korean text keeps
+    /// its space breaks (words that fit are never split).
+    #[test]
+    fn cjk_runs_wrap_between_characters() {
+        for text in
+            ["띄어쓰기없는아주긴문장도줄바꿈이되는지확인합니다", "建筑设计图纸中文说明文字没有空格也应该自动换行。", "「따옴표」입니다。키캐시"]
+        {
+            let wide = lay(text, 0.0).bounds.width();
+            let l = lay(text, wide / 3.0);
+            assert!(l.lines.len() >= 3, "{text}: {:?}", l.lines);
+            assert_eq!(l.lines.concat(), text, "{:?}", l.lines);
+            for line in &l.lines {
+                assert!(!line.starts_with(['」', '。']) && !line.ends_with('「'), "{line}");
+            }
+        }
+        let spaced = "대한민국 건축 설계 도면";
+        let widest = spaced.split(' ').map(|w| lay(w, 0.0).bounds.width()).fold(0.0, f64::max);
+        let l = lay(spaced, widest * 1.01);
+        assert!(l.lines.iter().all(|line| spaced.split(' ').any(|w| w == line)), "{:?}", l.lines);
     }
 }
