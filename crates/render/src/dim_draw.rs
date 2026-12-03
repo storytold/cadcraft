@@ -2,7 +2,7 @@ use super::display::Kind;
 use super::draw::stroke_with;
 use super::props::default_lineweight;
 use super::text_entity::{layout_mtext_entity, place_text_entity, style_font, text_style};
-use super::{Builder, Color, Ctx, DimGeometry, DimText, Drawing, Entity, EntityKind, LineRole, Lineweight, Vec2, dim, ink};
+use super::{Builder, Color, Ctx, DimGeometry, DimText, Drawing, Entity, EntityKind, Ink, LineRole, Lineweight, Vec2, dim, ink};
 
 /// The font settings of a dimension style's text style.
 pub fn dim_text(d: &Drawing, st: &cadcraft_doc::DimStyle) -> DimText {
@@ -15,6 +15,20 @@ pub fn dimension_in(d: &Drawing, dm: &cadcraft_doc::Dimension) -> DimGeometry {
     let style = d.dim_style(&dm.style).cloned().unwrap_or_default();
     let st = style.with_overrides(&dm.overrides);
     dim::dimension_geometry_with(dm, &style, d.header.f64("DIMSCALE", 1.0), &dim_text(d, &st))
+}
+
+/// The colour a dimension style colour variable (`color`: DIMCLRD, DIMCLRE, DIMCLRT) gives a part
+/// of `e`: ByBlock is the object's own colour and ByLayer its layer's, as [`dimension`] resolves
+/// them.
+pub(crate) fn style_ink(ctx: &Ctx, e: &Entity, color: Color) -> Ink {
+    let layer_name = if e.common.layer == "0" { ctx.block_layer.as_deref().unwrap_or("0") } else { e.common.layer.as_str() };
+    let layer_color = ctx.layer_color(layer_name).unwrap_or(Color::Index(7));
+    let own = match e.common.color {
+        Color::ByLayer => layer_color,
+        Color::ByBlock => ctx.block_color,
+        c => c,
+    };
+    ink(color, layer_color, own)
 }
 
 /// `lw` / `lt` are the dimension's own lineweight and linetype (ByBlock in DIMLWD, DIMLWE,
