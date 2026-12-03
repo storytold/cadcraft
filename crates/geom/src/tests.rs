@@ -445,3 +445,21 @@ fn tiny_arc_sweep_is_not_a_full_circle() {
     assert!(!a.contains_angle(1.0));
     assert!(a.mid_point().near(Vec2::new(1e6, 0.0), 1e-2));
 }
+
+/// `Ellipse::closest` is exact through craft-conic: from just off the major axis, far from the
+/// origin, the nearest point is the off-axis foot `(2, √3)`, not a point of the tessellated curve.
+#[test]
+fn ellipse_closest_is_the_exact_foot_far_from_the_origin() {
+    let e = Ellipse::full(Vec2::new(3.0e6, -2.0e6), Vec2::new(4.0, 0.0), 0.5);
+    let got = e.closest(e.center + Vec2::new(1.5, 1e-20)) - e.center;
+    assert!((got.x - 2.0).abs() < 1e-8 && (got.y.abs() - 3f64.sqrt()).abs() < 1e-8, "{got:?}");
+}
+
+/// A degenerate ellipse (zero ratio, a flat segment) still gives the nearest point of its
+/// tessellated curve, which craft-conic leaves to the app.
+#[test]
+fn a_degenerate_ellipse_falls_back_to_its_tessellated_curve() {
+    let e = Ellipse::full(Vec2::new(10.0, 10.0), Vec2::new(4.0, 0.0), 0.0);
+    let got = e.closest(Vec2::new(11.0, 15.0));
+    assert!(got.is_finite() && (got.y - 10.0).abs() < 1e-9 && (got.x - 11.0).abs() < 1e-2, "{got:?}");
+}
