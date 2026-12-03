@@ -186,7 +186,11 @@ impl PlotStyle {
     /// The printed colour of an object drawn in `rgb`: the style's colour (else `rgb`), turned
     /// grey when asked, then screened toward white.
     pub fn apply_color(&self, rgb: Rgb) -> Rgb {
-        let c = self.color.unwrap_or(rgb);
+        self.shade(self.color.unwrap_or(rgb))
+    }
+    /// `c` turned grey when the style asks for it, then screened toward white: what the style
+    /// does to a colour it does not replace.
+    pub fn shade(&self, c: Rgb) -> Rgb {
         let c = if self.grayscale {
             let g = (c.luma().clamp(0.0, 1.0) * 255.0).round() as u8;
             Rgb(g, g, g)

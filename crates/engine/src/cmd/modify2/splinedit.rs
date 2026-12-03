@@ -240,34 +240,8 @@ fn tolerance(sp: &Spline, tol: f64) -> Result<Spline> {
 
 // ---------------- control points ----------------
 
-/// The number of distinct control points: control points that wrap round repeat their first
-/// `degree` at the end, and a clamped closed spline repeats its first at the end.
-fn distinct(sp: &Spline) -> usize {
-    let n = sp.control.len();
-    if sp.wraps() {
-        n.saturating_sub(sp.degree)
-    } else if sp.closed && n > 2 && sp.control.first().zip(sp.control.last()).is_some_and(|(a, b)| a.near(*b, 1e-12)) {
-        n - 1
-    } else {
-        n
-    }
-}
-
-/// Indices holding distinct control point `j` (with its repeats).
-fn copies(sp: &Spline, j: usize) -> Vec<usize> {
-    let (n, u) = (sp.control.len(), distinct(sp));
-    if j >= u {
-        return Vec::new();
-    }
-    let mut out = vec![j];
-    if u < n {
-        out.extend((j + u..n).step_by(u.max(1)));
-    }
-    out
-}
-
 fn move_control(sp: &Spline, j: usize, to: Vec2) -> Result<Spline> {
-    let ix = copies(sp, j);
+    let ix = sp.control_copies(j);
     if ix.is_empty() {
         return Err(bad("splinedit", "control point index out of range"));
     }
@@ -284,7 +258,7 @@ fn set_weight(sp: &Spline, j: usize, w: f64) -> Result<Spline> {
     if !(w.is_finite() && w > 0.0) {
         return Err(other("Requires a positive weight."));
     }
-    let ix = copies(sp, j);
+    let ix = sp.control_copies(j);
     if ix.is_empty() {
         return Err(bad("splinedit", "control point index out of range"));
     }
@@ -307,7 +281,7 @@ fn set_weight(sp: &Spline, j: usize, w: f64) -> Result<Spline> {
 /// shape as far as it can.
 fn delete_control(sp: &Spline, j: usize) -> Result<Spline> {
     let p = sp.degree;
-    let (n, u) = (sp.control.len(), distinct(sp));
+    let (n, u) = (sp.control.len(), sp.distinct_controls());
     if j >= u {
         return Err(bad("splinedit", "control point index out of range"));
     }
@@ -478,7 +452,7 @@ impl SplineditM {
         if fit {
             sp.fit.clone()
         } else {
-            let u = distinct(&sp);
+            let u = sp.distinct_controls();
             sp.control.into_iter().take(u).collect()
         }
     }
@@ -820,7 +794,7 @@ impl Interactive for SplineditM {
             Sub::VertexOrder => self.input_order(s, &sp, &i)?,
             Sub::VertexDelete => match point {
                 Some(p) => {
-                    let u = distinct(&sp);
+                    let u = sp.distinct_controls();
                     let j = nearest(sp.control.get(..u).unwrap_or_default(), p).ok_or_else(|| other("The spline has no control points."))?;
                     self.apply(s, json!({ "option": "vertexdelete", "index": j }))?;
                 }
