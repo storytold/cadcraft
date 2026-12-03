@@ -158,6 +158,7 @@ mod qdim_modes;
 mod qleader;
 mod query_entities;
 mod quickcalc;
+mod rays_xlines_trim_fillet;
 mod recent_commands;
 mod rectang_ortho;
 mod rectang_polygon_order;
