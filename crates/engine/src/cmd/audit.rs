@@ -117,8 +117,10 @@ fn run_recover(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.state_mut()?;
     let report = crate::audit::fix(Arc::make_mut(&mut st.doc));
     if report.issues.is_empty() {
-        // Nothing to fix: the drawing opens unchanged, like OPEN.
-        st.doc = st.saved.clone();
+        // Nothing to fix: the drawing opens unchanged, like OPEN. `fix` may already
+        // have copied it, so put the saved one back; no record name exists yet.
+        let saved = st.saved.clone();
+        st.restore_drawing(saved);
     }
     if copy && !st.is_dirty() {
         // An unsaved copy (Drawing Recovery): closing it asks to save it under a name.
@@ -134,6 +136,7 @@ fn run_recover(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(r)
 }
 
+/// Write the report to the `.adt` file beside the saved drawing, held to the automation roots.
 #[cfg(not(target_arch = "wasm32"))]
 fn write_audit_log(s: &Session, report: &crate::audit::Report) {
     let (path_str, title) = match s.state() {
@@ -143,6 +146,10 @@ fn write_audit_log(s: &Session, report: &crate::audit::Report) {
     // An unsaved drawing has no folder of its own to hold the log.
     let Some(path) = &path_str else { return };
     let adt_path = std::path::PathBuf::from(path).with_extension("adt");
+    if let Err(e) = crate::file_access::check_write(&adt_path) {
+        log::warn!("AUDITCTL: not writing audit log {}: {e}", adt_path.display());
+        return;
+    }
     let content = report.format_adt(&title, path_str.as_deref());
     // Write through an exclusively-created temporary and rename over the companion path, so a
     // planted `.adt` symlink beside the drawing cannot redirect the report onto another file
@@ -156,10 +163,13 @@ fn write_audit_log(s: &Session, report: &crate::audit::Report) {
 fn write_audit_log(_: &Session, _: &crate::audit::Report) {}
 
 #[cfg(not(target_arch = "wasm32"))]
+/// The bytes of the file at `path`, once the automation roots allow reading it.
 fn read_path(cmd: &str, path: &str) -> Result<Vec<u8>> {
-    std::fs::read(path).map_err(|e| bad(cmd, format!("{path}: {e}")))
+    crate::file_access::check_read(path).map_err(|e| bad(cmd, e))?;
+    crate::capped_read::read_capped(std::path::Path::new(path), file::MAX_DRAWING_BYTES).map_err(|e| bad(cmd, format!("{path}: {e}")))
 }
 
+/// The bytes of the drawing at `path`, held to the automation roots.
 #[cfg(target_arch = "wasm32")]
 fn read_path(cmd: &str, _path: &str) -> Result<Vec<u8>> {
     Err(bad(cmd, "paths are not available on the web; pass `data`"))
