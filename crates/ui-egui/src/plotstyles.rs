@@ -118,7 +118,9 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
 /// The New, Rename or Delete window over the manager; returns the command its button runs.
 fn pop_window(app: &mut CadApp, ctx: &egui::Context) -> Action {
     let pop = temp::<Pop>(ctx, POP).unwrap_or_default();
-    if matches!(pop, Pop::None) {
+    // A modal of its own would take the pointer from an open DCL form and the canvas: it waits,
+    // with its entries kept, until the form closes.
+    if matches!(pop, Pop::None) || app.session.dialog_active() {
         return None;
     }
     let t = Tokens::get();
@@ -591,4 +593,68 @@ fn window(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         app.set_status(crate::tf!("Can't open the plot styles folder: {why}", why = e.to_string()).to_string());
     }
     action
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::{NewForm, POP, Pop, pop_window, set_temp, temp};
+    use crate::{CadApp, Services};
+    use cadcraft_engine::Session;
+
+    /// A pop-up of the manager that is open when a DCL form opens (a control request can open
+    /// one) is a modal of its own, and would take the pointer from the form and the canvas. It is
+    /// not drawn while the form owns the input, keeps its entries, and comes back afterwards.
+    #[test]
+    fn a_plot_style_popup_waits_behind_a_form() {
+        struct Remove(std::path::PathBuf);
+        impl Drop for Remove {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let made = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("cadcraft-pstyle-form-{}-{made}", std::process::id()));
+        // `create_dir` fails on a folder that is already there, so only one made here is removed.
+        std::fs::create_dir(&dir).unwrap();
+        let _remove = Remove(dir.clone());
+        let path = dir.join("probe.dcl");
+        std::fs::write(&path, "probe : dialog {\n  label = \"Probe\";\n  ok_cancel;\n}\n").unwrap();
+        let quoted = path.display().to_string().replace('\\', "\\\\").replace('"', "\\\"");
+
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let ctx = egui::Context::default();
+        let form = NewForm {
+            name: "studio".into(),
+            named: false,
+            from: String::new(),
+            from_where: None,
+            description: String::new(),
+            folder: false,
+            error: String::new(),
+            focused: true,
+        };
+        set_temp(&ctx, POP, Pop::New(form));
+        let shown = |app: &mut CadApp, ctx: &egui::Context| {
+            let raw =
+                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0))), ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| {
+                let _ = pop_window(app, ui.ctx());
+            });
+            out.textures_delta.clear();
+            // A modal shown in a pass is the top modal layer once that pass ends.
+            ctx.memory(|memory| memory.top_modal_layer().is_some())
+        };
+        assert!(shown(&mut app, &ctx), "the pop-up shows with no form open");
+
+        assert!(app.cmdline(&format!("(progn (setq id (load_dialog \"{quoted}\")) (new_dialog \"probe\" id) (start_dialog))")).is_none());
+        assert!(app.session.dialog_active(), "{:?}", app.session.log);
+        assert!(!shown(&mut app, &ctx), "no pop-up while the form owns the input");
+        assert!(matches!(temp::<Pop>(&ctx, POP), Some(Pop::New(f)) if f.name == "studio"), "the pop-up keeps its entries");
+
+        app.session.cancel();
+        assert!(!app.session.dialog_active());
+        assert!(shown(&mut app, &ctx), "the pop-up comes back after the form");
+    }
 }
