@@ -1576,6 +1576,15 @@ mod tests {
         });
         out.textures_delta.clear();
         assert!(a.agent_input_roots.is_none(), "the text went through a UI pass");
+
+        // A `--control` request in a frame that holds an agent's roots is not held to them.
+        let outside = std::env::temp_dir().join(format!("cadcraft-control-unconfined-{}.png", std::process::id()));
+        let (req, reply) = control::ControlRequest::new("ui.render", json!({"path": outside.to_string_lossy()}));
+        a.session.new_drawing(false);
+        cadcraft_engine::file_access::confine(Some(&roots), || a.answer_control(&ctx, &req, None));
+        assert_eq!(reply.wait(std::time::Duration::from_secs(5))["ok"], true);
+        assert!(outside.is_file());
+        let _ = std::fs::remove_file(outside);
     }
 
     /// A routine an agent starts through the agent link, in a frame whose `logic` began with no
@@ -1598,10 +1607,10 @@ mod tests {
         let port = a.agents.status().port.unwrap();
         let token = std::fs::read_to_string(dir.join(TOKEN_FILE)).unwrap().trim().to_string();
         let path = outside.to_string_lossy().replace('\\', "/");
-        let text = format!("(progn (repeat 300000 (setq x 1)) (setq f (open \"{path}\" \"w\")) (if f (close f)))");
+        let text = format!("(progn (repeat 300000 (setq x 1)) (setq f (open \"{path}\" \"w\")) (if f (close f)) (prompt \"agent-routine-done\"))");
         let agent = std::thread::spawn(move || {
             craft_automation::client::ControlClient::connect(([127, 0, 0, 1], port).into(), &token)
-                .unwrap()
+                .map_err(|e| format!("{e:?}"))?
                 .call("cmdline.input", json!({"text": text}))
         });
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -1611,7 +1620,9 @@ mod tests {
             a.logic(&ctx);
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        let _ = agent.join();
+        let reply = agent.join().expect("the agent thread");
+        assert!(reply.is_ok(), "the window took the request: {reply:?}");
+        assert!(a.session.log.iter().any(|l| l.contains("agent-routine-done")), "the routine ran past its file attempt: {:?}", a.session.log);
         assert!(!outside.exists(), "the routine wrote outside the agent folders");
         drop(a);
         let _ = std::fs::remove_dir_all(dir);
