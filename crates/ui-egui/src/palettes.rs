@@ -759,6 +759,24 @@ fn pick_menu(ui: &mut egui::Ui, current: &str, items: impl IntoIterator<Item = S
     out
 }
 
+/// Like [`pick_menu`], but returns the picked item's position. Two items can carry the same
+/// label — the Deg/Min/Sec precision samples do — so the label alone does not say which of
+/// them was picked (#3691).
+fn pick_menu_index(ui: &mut egui::Ui, current: &str, items: impl IntoIterator<Item = String>) -> Option<usize> {
+    let mut out = None;
+    ui.menu_button(current.to_string(), |ui| {
+        egui::ScrollArea::vertical().max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
+            for (n, it) in items.into_iter().enumerate() {
+                if ui.button(it).clicked() {
+                    out = Some(n);
+                    ui.close();
+                }
+            }
+        });
+    });
+    out
+}
+
 /// A greyed value with no command behind it yet: visibly inert, never a silent dead button.
 fn unavailable(ui: &mut egui::Ui, text: &str) {
     value_box(ui, crate::i18n::t(text), false, false).on_hover_text(crate::tl!("Not available yet"));
@@ -1482,15 +1500,20 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
                 }
             });
         }
-        // The precisions as samples in the selected dimensions' unit format (#3691).
+        // The precisions as samples in the selected dimensions' unit format (#3691). An angular
+        // dimension's text is written with DIMADEC, so its row reads and writes that precision;
+        // a selection that mixes angular and linear dimensions keeps the plain decimal labels.
+        let angular = dims.iter().all(|dm| matches!(dm.kind, cadcraft_doc::DimKind::Angular | cadcraft_doc::DimKind::Angular3P));
         let labels = selected_precision_labels(d, &dims).unwrap_or_else(|| (0..=8u8).map(|n| n.to_string()).collect());
         let precision = shared("dim.precision", &|_, st| {
-            let n = usize::from(st.decimals);
+            let n = usize::from(if angular { st.angular_decimals } else { st.decimals });
             labels.get(n).cloned().unwrap_or_else(|| n.to_string())
         });
         prop_row(ui, "Precision", |ui| {
-            if let Some(n) = pick_menu(ui, &precision, labels.iter().cloned()).and_then(|l| labels.iter().position(|x| *x == l)) {
-                set = Some(json!({ "handles": ids, "precision": n }));
+            // The picked position, not the first label that matches it: samples repeat.
+            if let Some(n) = pick_menu_index(ui, &precision, labels.iter().cloned()) {
+                let key = if angular { "angularDecimals" } else { "precision" };
+                set = Some(json!({ "handles": ids, key: n }));
             }
         });
     } else if !drawn && sel.iter().filter_map(|h| d.entity(*h)).all(|x| std::mem::discriminant(&x.kind) == std::mem::discriminant(&e.kind)) {
