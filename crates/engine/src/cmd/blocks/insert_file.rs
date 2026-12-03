@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use cadcraft_doc::{Block, Drawing, Entity, EntityKind, Handle};
+use cadcraft_doc::{Block, Dimension, Drawing, Entity, EntityKind, Handle};
 use serde_json::{Value, json};
 
 use super::super::file::io;
@@ -288,13 +288,14 @@ fn merge_tables(d: &mut Drawing, src: &Drawing) {
 
 /// The names the copied source blocks take, found as `Drawing::block` finds a block: a reference
 /// may spell a name differently from its definition.
-struct Renames {
-    exact: BTreeMap<String, String>,
+#[derive(Default)]
+pub(in crate::cmd) struct Renames {
+    pub(in crate::cmd) exact: BTreeMap<String, String>,
     upper: BTreeMap<String, String>,
 }
 
 impl Renames {
-    fn new(exact: BTreeMap<String, String>) -> Self {
+    pub(in crate::cmd) fn new(exact: BTreeMap<String, String>) -> Self {
         let mut upper = BTreeMap::new();
         for (from, to) in &exact {
             upper.entry(from.to_ascii_uppercase()).or_insert_with(|| to.clone());
@@ -302,19 +303,33 @@ impl Renames {
         Renames { exact, upper }
     }
 
-    fn get(&self, name: &str) -> Option<&String> {
+    pub(in crate::cmd) fn get(&self, name: &str) -> Option<&String> {
         self.exact.get(name).or_else(|| self.upper.get(&name.to_ascii_uppercase()))
     }
 }
 
 /// Point the dimension styles the source brought at their renamed arrowhead blocks. The styles
 /// this drawing already had (`own`) name this drawing's blocks.
-fn rename_style_arrows(d: &mut Drawing, own: &BTreeSet<String>, renames: &Renames) {
+pub(in crate::cmd) fn rename_style_arrows(d: &mut Drawing, own: &BTreeSet<String>, renames: &Renames) {
     for st in d.dim_styles.iter_mut().filter(|t| !own.contains(&t.name.to_ascii_lowercase())) {
         for arrow in [&mut st.arrow_block, &mut st.arrow_block1, &mut st.arrow_block2, &mut st.leader_arrow_block] {
             if let Some(n) = renames.get(arrow.trim()) {
                 arrow.clone_from(n);
             }
+        }
+    }
+}
+
+/// Point the arrowheads a dimension overrides at their renamed blocks.
+pub(in crate::cmd) fn rename_override_arrows(dm: &mut Dimension, renames: &Renames) {
+    for (key, value) in dm.overrides.iter_mut() {
+        // Only a block that was renamed changes the value: a number naming a block that
+        // kept its name stays as it was given.
+        if is_arrow_override(key)
+            && let Some(b) = override_name(value)
+            && let Some(n) = renames.get(&b).filter(|n| **n != b)
+        {
+            *value = json!(n);
         }
     }
 }
@@ -346,16 +361,7 @@ fn adopt(d: &mut Drawing, src: &Drawing, e: &Entity, renames: &Renames) -> Entit
             if let Some(n) = dm.block.as_ref().and_then(|b| renames.get(b)) {
                 dm.block = Some(n.clone());
             }
-            for (key, value) in dm.overrides.iter_mut() {
-                // Only a block that was renamed changes the value: a number naming a block that
-                // kept its name stays as it was given.
-                if is_arrow_override(key)
-                    && let Some(b) = override_name(value)
-                    && let Some(n) = renames.get(&b).filter(|n| **n != b)
-                {
-                    *value = json!(n);
-                }
-            }
+            rename_override_arrows(dm, renames);
         }
         EntityKind::MLeader(m) => {
             if let Some(b) = &mut m.block

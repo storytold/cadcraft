@@ -3,19 +3,21 @@
 //!
 //! Like AutoCAD's, it holds the copied objects together with what they refer to in their drawing:
 //! layers, linetypes, text, dimension, multileader and table styles, and the blocks they reference
-//! (nested ones too). Pasting adds the ones the target drawing doesn't have; a name the target
-//! already has keeps the target's definition, and a generated (anonymous `*…`) block whose name is
-//! taken gets a fresh one. Pasted objects get new handles.
+//! (nested ones and dimension arrowheads too). Pasting adds the ones the target drawing doesn't
+//! have; a name the target already has keeps the target's definition, and a generated (anonymous
+//! `*…`) block whose name is taken gets a fresh one. Pasted objects get new handles.
 //!
 //! The clipboard can also travel as DXF text ([`system_text`], [`load_system_text`]), so a front
 //! end can put it on the system clipboard and paste it into another CADCraft window.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, HVal, Handle};
 use cadcraft_geom::{Mat3, Vec2};
 
+use super::blocks::insert_file::{Renames, rename_override_arrows, rename_style_arrows};
+use super::blocks::purge::override_arrows;
 use super::{bad, has_doc};
 use crate::{Result, Session};
 
@@ -146,7 +148,7 @@ pub fn system_text(s: &Session) -> Option<String> {
             d.header = c.defs.header.clone();
             merge(&mut d, &c.defs)
         }
-        None => BTreeMap::new(),
+        None => Renames::default(),
     };
     d.header.set("INSBASE", HVal::Point(s.clipboard_base.to3(0.0)));
     for e in &s.clipboard {
@@ -195,8 +197,8 @@ fn up(n: &str) -> String {
 }
 
 impl Used {
-    /// Note what `e` uses; returns the blocks it references.
-    fn note(&mut self, e: &Entity) -> Vec<String> {
+    /// Note what `e`, an object of `src`, uses; returns the blocks it references.
+    fn note(&mut self, e: &Entity, src: &Drawing) -> Vec<String> {
         self.layers.insert(up(&e.common.layer));
         self.linetypes.insert(up(&e.common.linetype));
         let mut blocks = Vec::new();
@@ -215,15 +217,12 @@ impl Used {
                 blocks.push(i.block.clone());
             }
             EntityKind::Dimension(dm) => {
-                self.dim_styles.insert(up(&dm.style));
+                blocks.extend(self.note_dim_style(&dm.style, src));
                 blocks.extend(dm.block.clone());
+                blocks.extend(override_arrows(dm));
             }
-            EntityKind::Leader(l) => {
-                self.dim_styles.insert(up(&l.style));
-            }
-            EntityKind::Tolerance(t) => {
-                self.dim_styles.insert(up(&t.style));
-            }
+            EntityKind::Leader(l) => blocks.extend(self.note_dim_style(&l.style, src)),
+            EntityKind::Tolerance(t) => blocks.extend(self.note_dim_style(&t.style, src)),
             EntityKind::MLeader(m) => {
                 self.mleader_styles.insert(up(&m.style));
                 self.text_styles.extend(m.text.iter().map(|t| up(&t.style)));
@@ -236,13 +235,23 @@ impl Used {
         }
         blocks
     }
+
+    /// Note dimension style `name`; returns the arrowhead blocks it names, once per style.
+    fn note_dim_style(&mut self, name: &str, src: &Drawing) -> Vec<String> {
+        if !self.dim_styles.insert(up(name)) {
+            return Vec::new();
+        }
+        let Some(st) = src.dim_style(name) else { return Vec::new() };
+        let arrows = [&st.arrow_block, &st.arrow_block1, &st.arrow_block2, &st.leader_arrow_block];
+        arrows.into_iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect()
+    }
 }
 
 /// The definitions `ents` need from `src`: the layers, linetypes, styles and blocks they (and the
 /// blocks they reference, nested ones too) use, and `src`'s header.
 fn defs_for(src: &Drawing, ents: &[Entity]) -> Drawing {
     let mut used = Used::default();
-    let mut frontier: Vec<String> = ents.iter().flat_map(|e| used.note(e)).collect();
+    let mut frontier: Vec<String> = ents.iter().flat_map(|e| used.note(e, src)).collect();
     let mut walked = 0usize;
     while let Some(name) = frontier.pop() {
         if !used.blocks.insert(up(&name)) {
@@ -254,7 +263,7 @@ fn defs_for(src: &Drawing, ents: &[Entity]) -> Drawing {
             if walked > MAX_WALK {
                 break;
             }
-            frontier.extend(used.note(e));
+            frontier.extend(used.note(e, src));
         }
     }
     // Records referenced by other records.
@@ -290,16 +299,18 @@ fn defs_for(src: &Drawing, ents: &[Entity]) -> Drawing {
 
 /// Add `defs`' table records and blocks that `d` doesn't have. Returns the blocks copied, from
 /// their name in `defs` to their name in `d`.
-fn merge(d: &mut Drawing, defs: &Drawing) -> BTreeMap<String, String> {
+fn merge(d: &mut Drawing, defs: &Drawing) -> Renames {
     use crate::cmd::merge::merge_named as add;
+    let own_dim_styles: BTreeSet<String> = d.dim_styles.iter().map(|t| t.name.to_ascii_lowercase()).collect();
     add(&mut d.layers, &defs.layers, |l| &l.name);
     add(&mut d.linetypes, &defs.linetypes, |l| &l.name);
     add(&mut d.text_styles, &defs.text_styles, |t| &t.name);
     add(&mut d.dim_styles, &defs.dim_styles, |t| &t.name);
     add(&mut d.mleader_styles, &defs.mleader_styles, |t| &t.name);
     add(&mut d.table_styles, &defs.table_styles, |t| &t.name);
-    let renames = crate::cmd::merge::block_renames(d, defs, None);
-    for (from, to) in &renames {
+    let renames = Renames::new(crate::cmd::merge::block_renames(d, defs, None));
+    rename_style_arrows(d, &own_dim_styles, &renames);
+    for (from, to) in &renames.exact {
         let Some(b) = defs.blocks.get(from) else { continue };
         let mut nb = (**b).clone();
         nb.name = to.clone();
@@ -316,7 +327,7 @@ fn merge(d: &mut Drawing, defs: &Drawing) -> BTreeMap<String, String> {
 
 /// A copy of a clipboard object for `d`: a fresh handle, block references renamed, and links to
 /// objects of the source drawing (associative dimension points) dropped.
-fn adopt(d: &mut Drawing, e: &Entity, renames: &BTreeMap<String, String>) -> Entity {
+fn adopt(d: &mut Drawing, e: &Entity, renames: &Renames) -> Entity {
     let mut e = e.clone();
     e.handle = d.new_handle();
     match &mut e.kind {
@@ -330,6 +341,7 @@ fn adopt(d: &mut Drawing, e: &Entity, renames: &BTreeMap<String, String>) -> Ent
             if let Some(n) = dm.block.as_ref().and_then(|b| renames.get(b)) {
                 dm.block = Some(n.clone());
             }
+            rename_override_arrows(dm, renames);
         }
         _ => {}
     }
