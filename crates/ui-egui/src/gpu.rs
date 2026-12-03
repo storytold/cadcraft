@@ -1123,7 +1123,7 @@ mod tests {
     /// See vendor/wgpu-hal/CADCRAFT.md.
     #[test]
     fn wgpu_hal_is_the_patched_copy() {
-        let lock = include_str!("../../../Cargo.lock");
+        let lock = include_str!("../../../Cargo.lock").replace("\r\n", "\n");
         let hal: Vec<&str> = lock.split("[[package]]").filter(|p| p.contains("\nname = \"wgpu-hal\"\n")).collect();
         assert!(!hal.is_empty() && hal.iter().all(|p| !p.contains("\nsource = ")), "wgpu-hal comes from a registry, not vendor/wgpu-hal");
     }
