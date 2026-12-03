@@ -10,9 +10,10 @@
 //! `cadcraft --control` manages its own server for the whole run instead; the Agents page then says
 //! the launch options manage the connection.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
 
 use cadcraft_engine::agent_settings::{self, AgentSettings};
 use cadcraft_engine::file_access::AutomationRoots;
@@ -36,6 +37,22 @@ pub struct Agents {
     default_folder: Option<PathBuf>,
     /// What agent requests may read and write, from the settings' folders.
     roots: Arc<AutomationRoots>,
+    /// Another CADCraft window with the same settings folder serves agents: this one waits, and
+    /// takes over once that window has closed ([`Self::sync`]).
+    other_window: bool,
+    /// When the last look for another window was, and how often to look.
+    looked: Option<Instant>,
+    look_every: Duration,
+}
+
+/// How often a window that waits for another one looks whether that one has closed.
+const LOOK_EVERY: Duration = Duration::from_secs(2);
+
+/// Whether another running CADCraft window has published the agent connection in `dir`: one this
+/// window must not replace, or closing it would leave that window unreachable.
+fn other_window_serves(dir: &Path) -> bool {
+    use craft_control::agents::{PROBE_TIMEOUT, probe, read_connection};
+    read_connection(dir).ok().flatten().is_some_and(|c| c.pid != std::process::id() && probe(c.port, PROBE_TIMEOUT))
 }
 
 impl Default for Agents {
@@ -50,6 +67,9 @@ impl Default for Agents {
             settings: AgentSettings::default(),
             default_folder: None,
             roots: AutomationRoots::none(),
+            other_window: false,
+            looked: None,
+            look_every: LOOK_EVERY,
         }
     }
 }
@@ -75,6 +95,13 @@ impl Agents {
         Agents { switch: Some(switch), launch_flags: Some(port), settings_dir, settings, ..Agents::default() }
     }
 
+    /// [`LOOK_EVERY`] replaced by `every` (tests).
+    #[doc(hidden)]
+    pub fn look_every(mut self, every: Duration) -> Self {
+        self.look_every = every;
+        self
+    }
+
     /// The default agent folder replaced by `folder` (tests).
     #[doc(hidden)]
     pub fn with_default_folder(mut self, folder: Option<PathBuf>) -> Self {
@@ -88,6 +115,9 @@ impl Agents {
         if let Some(port) = self.launch_flags {
             status.launch_flags = true;
             status.port = Some(port);
+        } else if self.other_window && status.port.is_none() {
+            status.problem =
+                Some(LinkProblem::App("Another CADCraft window takes the agents; this one takes over when that window closes.".to_string()));
         }
         status
     }
@@ -109,9 +139,14 @@ impl Agents {
     }
 
     /// Options › AI Agents changed: save the settings for `cadcraft-cli mcp` too. The next
-    /// [`Self::sync`] applies them (another port, other folders). No command reaches this, so an
-    /// agent can't widen its own folders.
+    /// [`Self::sync`] applies them (another port, other folders). No command reaches this, and
+    /// while agent folders are in force (an agent request, or the frames that handle input an agent
+    /// queued, `CadApp::agent_input_roots`) it refuses, so an agent can't widen its own folders by
+    /// clicking and typing in the tab either.
     pub fn set_settings(&mut self, settings: AgentSettings) -> Result<(), String> {
+        if cadcraft_engine::file_access::current().is_some() {
+            return Err("AI agents can't change the AI Agents settings; only you can, in Options".to_string());
+        }
         let saved = match &self.settings_dir {
             Some(dir) => agent_settings::save(dir, &settings).map_err(|e| format!("couldn't save the agent settings: {e}")),
             None => Err("couldn't save the agent settings: CADCraft has no settings folder".to_string()),
@@ -140,6 +175,19 @@ impl Agents {
     pub(crate) fn sync(&mut self, ctx: &egui::Context) -> Vec<ControlRequest> {
         let allowed = self.allowed();
         let Some(link) = self.link.as_mut() else { return Vec::new() };
+        // Before this window starts serving agents: another window that already does keeps the
+        // connection, and this one looks again now and then to take over once it has closed.
+        if allowed && link.status().port.is_none() {
+            let due = self.looked.is_none_or(|at| at.elapsed() >= self.look_every);
+            if due {
+                self.looked = Some(Instant::now());
+                self.other_window = self.settings_dir.as_deref().is_some_and(other_window_serves);
+            }
+            if self.other_window {
+                ctx.request_repaint_after(self.look_every);
+                return Vec::new();
+            }
+        }
         let update = link.sync(allowed.then_some(&self.settings), &WindowHost::of(ctx));
         if update.changed {
             let folders = self.settings.folders_with(self.default_folder.as_deref());
@@ -208,6 +256,55 @@ mod tests {
         agents.sync(&ctx);
         assert_eq!(agents.status().port, None, "stopped when the switch turned off");
         assert!(read_connection(&dir).unwrap().is_none(), "and its connection file is gone");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A second window with the same settings folder doesn't replace the first one's connection
+    /// (closing it would leave the first unreachable); it takes over once the first has closed.
+    #[test]
+    fn a_second_window_waits_for_the_first_and_takes_over() {
+        let dir = temp("two-windows");
+        let ctx = egui::Context::default();
+        let window = || {
+            Agents::new(AgentLink::new(Some(dir.clone()), "CADCraft test"), AgentSwitch::fixed(true, true), Some(dir.clone()))
+                .with_default_folder(Some(dir.join("agents")))
+                .look_every(Duration::ZERO)
+        };
+        let mut first = window();
+        first.sync(&ctx);
+        let port = first.status().port.expect("the first window serves agents");
+        // The second window runs in this process too: name another process in the first's file.
+        let mut published = read_connection(&dir).unwrap().unwrap();
+        published.pid = std::process::id().wrapping_add(1);
+        craft_control::agents::write_connection(&dir, &published).unwrap();
+        let mut second = window();
+        second.sync(&ctx);
+        assert_eq!(second.status().port, None, "the second waits");
+        assert!(second.status().problem.is_some(), "and says why");
+        assert_eq!(read_connection(&dir).unwrap().map(|c| c.port), Some(port), "the first's connection stays");
+        drop(first);
+        let _ = std::fs::remove_file(dir.join(craft_control::agents::CONNECTION_FILE));
+        second.sync(&ctx);
+        let taken = second.status().port.expect("the second takes over once the first has closed");
+        assert_eq!(read_connection(&dir).unwrap().map(|c| c.port), Some(taken));
+        drop(second);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// While agent folders are in force (an agent's request or input), the agent settings can't be
+    /// changed, also not through the Options tab.
+    #[test]
+    fn agents_cannot_change_the_agent_settings() {
+        let dir = temp("refuse");
+        let mut agents = Agents::new(AgentLink::new(Some(dir.clone()), "CADCraft test"), AgentSwitch::fixed(true, true), Some(dir.clone()));
+        let mut wider = agents.settings().clone();
+        wider.write_root = "/".into();
+        let roots = AutomationRoots::none();
+        assert!(cadcraft_engine::file_access::confine(Some(&roots), || agents.set_settings(wider.clone())).is_err());
+        assert_ne!(agents.settings(), &wider);
+        assert_ne!(agent_settings::load(&dir), wider, "nothing saved");
+        agents.set_settings(wider.clone()).unwrap();
+        assert_eq!(agent_settings::load(&dir), wider, "the person can");
         let _ = std::fs::remove_dir_all(dir);
     }
 

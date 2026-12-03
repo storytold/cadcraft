@@ -356,8 +356,8 @@ pub struct CadApp {
     /// One synthetic batch has been put into `RawInput` and is waiting for a real `App::ui` call.
     pub(crate) synthetic_injected: bool,
     /// The agent folders in force while input an agent queued (`ui.click`, `ui.key`, `ui.text`…)
-    /// waits for the frames that handle it, so what that input starts is held to them as the
-    /// request itself was ([`CadApp::guarded_ui`]).
+    /// waits for the frames that handle it, or a LISP routine it started runs on in later slices,
+    /// so what they do is held to them as the request itself was ([`CadApp::guarded_ui`]).
     pub(crate) agent_input_roots: Option<std::sync::Arc<cadcraft_engine::file_access::AutomationRoots>>,
     /// Counts settled UI passes (one per painted frame; never hidden logic-only ticks or
     /// discarded passes).
@@ -1343,7 +1343,9 @@ impl CadApp {
             }
             control::Outcome::Screenshot { path } => capture::admit(self, ctx, path, reply),
         }
-        if roots.is_some() && !self.synthetic.is_empty() {
+        // Input the agent queued, or a LISP routine it started that goes on in later frames' slices,
+        // stays held to its folders.
+        if roots.is_some() && (!self.synthetic.is_empty() || self.session.lisp_running()) {
             self.agent_input_roots = roots.cloned();
         }
         // A command can switch drawings or move the focus; a screenshot queued before it must
@@ -1568,6 +1570,33 @@ mod tests {
         });
         out.textures_delta.clear();
         assert!(a.agent_input_roots.is_none(), "the text went through a UI pass");
+    }
+
+    /// A LISP routine an agent starts that runs past its first slice goes on in later frames, still
+    /// held to the agent folders until it ends.
+    #[test]
+    fn an_agents_long_lisp_routine_keeps_the_agent_folders() {
+        let mut a = app();
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        a.session.new_drawing(false);
+        let roots = cadcraft_engine::file_access::AutomationRoots::none();
+        let (req, _reply) = control::ControlRequest::new("cmdline.input", json!({"text": "(repeat 300000 (setq x 1))"}));
+        a.answer_control(&ctx, &req, Some(&roots));
+        assert!(a.session.lisp_running(), "the routine outlives the request");
+        assert!(a.agent_input_roots.is_some(), "and keeps the agent folders");
+        for _ in 0..2000 {
+            if !a.session.lisp_running() {
+                break;
+            }
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                a.guarded_logic(ui.ctx());
+                a.guarded_ui(ui);
+            });
+            out.textures_delta.clear();
+        }
+        assert!(!a.session.lisp_running(), "the routine ended");
+        assert!(a.agent_input_roots.is_none(), "then the folders are no longer in force");
     }
 
     #[test]

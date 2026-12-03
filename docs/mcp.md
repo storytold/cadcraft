@@ -42,14 +42,18 @@ connected:
 Agent requests in the window are held to the folders of **Options › AI Agents**: files are opened
 only from the read folder (or the write folder) and saved only in the write folder, with the same
 checks as the headless roots below. An empty folder setting is the default agent folder,
-`Documents/ArtCraft/Agents/CADCraft` (made when first used); a folder that can't be used refuses
-every file of its kind rather than none. A headless session made because CADCraft is closed uses the
+`Documents/ArtCraft/Agents/CADCraft` (made when first used). A folder that can't be used grants no
+access through it (with neither usable, every file is refused, never none); a usable write folder
+still allows reads inside it. What an agent's queued input (`ui.click`, `ui.key`, `ui.text`) or a
+LISP routine it started does in later frames is held to the same folders. A headless session made because CADCraft is closed uses the
 same folders unless `--automation-read-root` / `--automation-write-root` name others. The
 `agent_folders` tool tells the agent which folders it has (`read_folder`, `write_folder`) and whether
 files outside them are refused (`confined`).
 
-Only you change these settings, in the Options dialog: the `options` command has no such keys, so an
-agent can't widen its own folders. The tab also shows whether agents can connect and on which port.
+Only you change these settings, in the Options dialog: the `options` command has no such keys, and
+the tab refuses changes while an agent's request or input is being handled, so an agent can't widen
+its own folders. The tab also shows whether agents can connect and on which port. With several CADCraft windows on
+the same settings folder, the first one takes the agents; another takes over when it closes.
 `cadcraft --control PORT` keeps its own server for the whole run; the tab then says the launch
 options manage the connection. A Nightly build takes no agents this way.
 

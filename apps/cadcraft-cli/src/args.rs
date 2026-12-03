@@ -416,6 +416,8 @@ pub(crate) enum ValueError {
     CmdJson(#[from] serde_json::Error),
     #[error("expected a number of 0 or more, got `{0}`")]
     Tolerance(String),
+    #[error("expected one of launch, headless, error, got `{0}`")]
+    WhenClosed(String),
 }
 
 /// Why `parse` refuses flags clap accepted: clap prints it as a usage error (exit 2).
@@ -572,8 +574,8 @@ fn connect_addr(s: &str) -> Result<String, ValueError> {
 }
 
 /// `mcp --when-closed`: one of [`WhenAppClosed::NAMES`].
-fn when_closed(s: &str) -> Result<WhenAppClosed, String> {
-    WhenAppClosed::parse(s.trim()).ok_or_else(|| format!("expected one of {}, got `{s}`", WhenAppClosed::NAMES.join(", ")))
+fn when_closed(s: &str) -> Result<WhenAppClosed, ValueError> {
+    WhenAppClosed::parse(s.trim()).ok_or_else(|| ValueError::WhenClosed(s.to_string()))
 }
 
 /// The values of `id` with their command-line indices.

@@ -47,8 +47,9 @@ impl CadApp {
         let ctx = ui.ctx().clone();
         let roots = self.agent_input_roots.clone();
         cadcraft_engine::file_access::confine(roots.as_ref(), || self.guarded(&ctx, |app| app.ui(ui)));
-        // The input an agent queued has been handled: what the person does next is theirs.
-        if self.synthetic.is_empty() && !self.synthetic_injected {
+        // The input an agent queued has been handled and its LISP routine has ended: what the
+        // person does next is theirs.
+        if self.synthetic.is_empty() && !self.synthetic_injected && !self.session.lisp_running() {
             self.agent_input_roots = None;
         }
         self.show_fault(&ctx);
