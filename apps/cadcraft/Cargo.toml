@@ -53,6 +53,8 @@ zbus = { version = "=5.19.0", default-features = false, features = ["async-io", 
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 craft-update = { workspace = true }
+# The ArtCraft Launcher's switch and the agent link (main.rs `agents`).
+craft-automation = { workspace = true, features = ["ui", "agents"] }
 rfd = { workspace = true }
 sys-locale = "0.3"
 
