@@ -33,6 +33,10 @@ pub fn read_capped(path: &Path, max: usize) -> io::Result<Vec<u8>> {
     // the metadata length (which a device may misreport).
     let mut buf = Vec::new();
     let cap = (max as u64).saturating_add(1);
+    // Room for the file as its metadata gives it (up to the limit), so reading it doesn't grow the
+    // buffer by doubling to as much as twice the file (a 164 MB drawing took a 256 MB buffer);
+    // a wrong length only costs the growth it saves.
+    let _ = buf.try_reserve_exact(usize::try_from(meta.len().min(cap)).unwrap_or(0));
     let read = file.take(cap).read_to_end(&mut buf)?;
     if read as u64 > max as u64 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, format!("file is larger than the {max}-byte limit")));
