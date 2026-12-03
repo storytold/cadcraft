@@ -434,23 +434,34 @@ fn split_thai(word: Vec<(Seg, usize)>) -> Vec<Vec<(Seg, usize)>> {
     pieces
 }
 
-/// `pieces` (of one word) with each piece wider than `room` broken between its characters, for
-/// [`MTextParams::break_long_words`]: every new piece holds as much as fits in `room`, measured
-/// slice by slice in its own format, and at least one character with its marks or one stacked
-/// fraction, so even a column narrower than one character moves on. Segments keep their formats
-/// and order, and a line's share of a format run stays one segment, so it shapes as before.
+/// `pieces` (of one word) with each piece wider than its line broken between its characters, for
+/// [`MTextParams::break_long_words`]: every new piece holds as much as fits in `room` (on the
+/// line the word starts) or `rest` (on the lines after), measured slice by slice in its own
+/// format, and at least one character with its marks or one stacked fraction, so even a column
+/// narrower than one character moves on. A piece is never only toggles or other zero-width text.
+/// Segments keep their formats and order, and a line's share of a format run stays one segment,
+/// so it shapes as before.
 ///
 /// `budget` caps the extra pieces of a whole layout, as `MAX_ATOMS` caps its words: once it is
 /// spent, the rest of a word stays whole and may run over.
 ///
 /// Also returns the indices, ascending, of the pieces that start after a cut made here: each
-/// starts a line, since pieces measured apart are narrower than together and would re-pack.
-fn break_wide(pieces: Vec<Vec<(Seg, usize)>>, room: f64, fmts: &[Fmt], base: &Fmt, budget: &mut usize) -> (Vec<Vec<(Seg, usize)>>, Vec<usize>) {
+/// starts a line, since pieces measured apart are narrower than together and would re-pack. A
+/// cut before the first piece (0) leaves the line the word starts on: nothing fits in `room`.
+fn break_wide(
+    pieces: Vec<Vec<(Seg, usize)>>,
+    room: f64,
+    rest: f64,
+    fmts: &[Fmt],
+    base: &Fmt,
+    budget: &mut usize,
+) -> (Vec<Vec<(Seg, usize)>>, Vec<usize>) {
     let fmt = |index: usize| fmts.get(index).unwrap_or(base);
-    let mut b = Breaker { out: Vec::with_capacity(pieces.len()), cuts: Vec::new(), piece: Vec::new(), used: 0.0, room, budget };
+    let mut b = Breaker { out: Vec::with_capacity(pieces.len()), cuts: Vec::new(), piece: Vec::new(), used: 0.0, room, rest, budget };
     for word in pieces {
-        if word.iter().map(|(segment, format)| seg_width(segment, fmt(*format))).sum::<f64>() <= room + 1e-9 {
+        if word.iter().map(|(segment, format)| seg_width(segment, fmt(*format))).sum::<f64>() <= b.room + 1e-9 {
             b.out.push(word);
+            b.room = rest;
             continue;
         }
         for (segment, format) in word {
@@ -459,8 +470,8 @@ fn break_wide(pieces: Vec<Vec<(Seg, usize)>>, room: f64, fmts: &[Fmt], base: &Fm
                 Seg::Text(t) => b.text(&t, format, f),
                 stack => {
                     let w = seg_width(&stack, f);
-                    if b.used + w > room + 1e-9 {
-                        b.flush();
+                    if b.used + w > b.room + 1e-9 {
+                        b.flush(w);
                     }
                     b.push(stack, format, w);
                 }
@@ -468,7 +479,7 @@ fn break_wide(pieces: Vec<Vec<(Seg, usize)>>, room: f64, fmts: &[Fmt], base: &Fm
         }
         if !b.piece.is_empty() {
             b.out.push(std::mem::take(&mut b.piece));
-            b.used = 0.0;
+            (b.used, b.room) = (0.0, rest);
         }
     }
     (b.out, b.cuts)
@@ -482,21 +493,27 @@ struct Breaker<'a> {
     piece: Vec<(Seg, usize)>,
     /// Width of `piece`.
     used: f64,
+    /// Room on the current line, then on each line after a cut.
     room: f64,
+    rest: f64,
     budget: &'a mut usize,
 }
 
 impl Breaker<'_> {
     /// End the piece so the rest of the word starts a line; false (nothing done) when the piece
-    /// is empty or the budget is spent.
-    fn flush(&mut self) -> bool {
-        if self.piece.is_empty() || *self.budget == 0 {
+    /// has no width or the budget is spent. A piece with no width leaves the word's first line
+    /// only when that line is narrower than the rest and the `next` width fits a line after it.
+    fn flush(&mut self, next: f64) -> bool {
+        let leave = self.room < self.rest && next <= self.rest + 1e-9;
+        if *self.budget == 0 || (self.used <= 0.0 && !leave) {
             return false;
         }
         *self.budget -= 1;
-        self.out.push(std::mem::take(&mut self.piece));
+        if self.used > 0.0 {
+            self.out.push(std::mem::take(&mut self.piece));
+        }
         self.cuts.push(self.out.len());
-        self.used = 0.0;
+        (self.used, self.room) = (0.0, self.rest);
         true
     }
 
@@ -521,17 +538,22 @@ impl Breaker<'_> {
                 (rest.len(), measure(rest.len()))
             } else {
                 match longest_fit(rest.len(), self.room - self.used, measure) {
-                    (0, _) if self.flush() => continue,
+                    (0, _) if self.flush(measure(1)) => continue,
                     (0, _) => (1, measure(1)),
                     found => found,
                 }
             };
             let Some(&(end, end_under, end_over)) = rest.get(fit.saturating_sub(1)) else { break };
+            done += fit;
+            // A piece with no width yet can't end a line: it goes on with the next slice, in one segment.
+            if done < ends.len() && self.used + width <= 0.0 {
+                continue;
+            }
             let open = format!("{}{}", if under { "%%u" } else { "" }, if over { "%%o" } else { "" });
             self.push(Seg::Text(open + t.get(start..end).unwrap_or_default()), format, width);
-            (done, start, under, over) = (done + fit, end, end_under, end_over);
+            (start, under, over) = (end, end_under, end_over);
             if done < ends.len() {
-                self.flush();
+                self.flush(0.0);
             }
         }
     }
@@ -545,13 +567,13 @@ impl Breaker<'_> {
 /// toggles before it. A toggle has no width, so it is never a line of its own: no line ends right
 /// after one, nor right before toggles that end `t`.
 fn line_ends(t: &str) -> Vec<(usize, bool, bool)> {
-    let indices: Vec<(usize, char)> = t.char_indices().collect();
-    let chars: Vec<char> = indices.iter().map(|&(_, c)| c).collect();
+    let chars: Vec<char> = t.chars().collect();
     let mut ends: Vec<(usize, bool, bool)> = Vec::new();
     let (mut under, mut over) = (false, false);
     // Byte offset where the run of toggles just read starts.
     let mut toggles_from = None;
-    let mut i = 0;
+    // `i` in characters and `at` in bytes.
+    let (mut i, mut at) = (0, 0);
     while i < chars.len() {
         let len = if crate::unicode_escape(&chars, i).is_some() { 7 } else { crate::percent_code_len(&chars, i).unwrap_or(1) };
         if len == 3 {
@@ -562,15 +584,16 @@ fn line_ends(t: &str) -> Vec<(usize, bool, bool)> {
             }
         }
         let toggle = len == 3 && matches!(chars.get(i + 2), Some('u' | 'U' | 'o' | 'O'));
-        toggles_from = if toggle { toggles_from.or(indices.get(i).map(|&(at, _)| at)) } else { None };
+        toggles_from = if toggle { toggles_from.or(Some(at)) } else { None };
+        at += chars.get(i..i + len).unwrap_or_default().iter().map(|c| c.len_utf8()).sum::<usize>();
         i += len;
-        match (chars.get(i - 1), indices.get(i)) {
+        match (chars.get(i - 1), chars.get(i)) {
             (_, None) => {
-                ends.pop_if(|&mut (at, ..)| Some(at) == toggles_from);
+                ends.pop_if(|&mut (end, ..)| Some(end) == toggles_from);
                 ends.push((t.len(), under, over));
             }
             _ if toggle => {}
-            (Some(&c), Some(&(at, next))) if crate::linebreak::cluster_boundary(c, next) => ends.push((at, under, over)),
+            (Some(&c), Some(&next)) if crate::linebreak::cluster_boundary(c, next) => ends.push((at, under, over)),
             _ => {}
         }
     }
@@ -578,10 +601,11 @@ fn line_ends(t: &str) -> Vec<(usize, bool, bool)> {
 }
 
 /// The most of `n` units whose run fits `avail` (`width(k)`: the width of the first `k`), with
-/// that width; (0, 0) when not even one fits. Doubles `k`, then bisects: O(log n) measures, none
-/// of more than twice the units that fit, so breaking a word costs O(k log k) per line of k
-/// units, never a re-measure of the rest of the word.
+/// that width; (0, 0) when not even one fits. A run with no width always fits. Doubles `k`, then
+/// bisects: O(log n) measures, none of more than twice the units that fit, so breaking a word
+/// costs O(k log k) per line of k units, never a re-measure of the rest of the word.
 fn longest_fit(n: usize, avail: f64, width: impl Fn(usize) -> f64) -> (usize, f64) {
+    let avail = avail.max(0.0);
     let (mut ok, mut ok_width, mut over) = (0usize, 0.0, n + 1);
     let mut k = 1usize;
     while k <= n {
@@ -777,7 +801,7 @@ fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64, break_long:
                 let pieces = if width > 0.0 && word_width(word) > width + 1e-9 {
                     split = if break_long {
                         let broken;
-                        (broken, cuts) = break_wide(split_thai(word.clone()), width, fmts, base, &mut splits);
+                        (broken, cuts) = break_wide(split_thai(word.clone()), width, width, fmts, base, &mut splits);
                         broken
                     } else {
                         split_thai(word.clone())
@@ -1402,6 +1426,41 @@ mod tests {
     fn no_room_keeps_a_long_word_whole() {
         let l = layout_mtext_with("\\pl10;HELLO", &MTextParams { width: 5.0, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) });
         assert_eq!(l.lines, ["HELLO"]);
+    }
+
+    /// A first-line indent or a leading tab that leaves a short first line shortens only that
+    /// line: the rest of a broken word fills lines from the left indent, inside the column.
+    #[test]
+    fn broken_words_fill_the_lines_after_a_short_first_line() {
+        let (width, word) = (10.0, "W".repeat(60));
+        let (one, total) = (crate::line_width("W", 1.0, 1.0), crate::line_width(&word, 1.0, 1.0));
+        let start = width - one / 2.0;
+        for contents in [format!("\\pi{start},l0;{word}"), format!("\\pxt{start};\t{word}"), format!("\\pi8,l0;{word}")] {
+            let l = layout_mtext_with(&contents, &MTextParams { width, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) });
+            assert!(l.lines.len() as f64 <= total / width + 2.0, "{contents}: {:?}", l.lines);
+            let middle = l.lines.get(1..l.lines.len().saturating_sub(1)).unwrap_or_default();
+            assert!(middle.iter().all(|line| line.chars().count() > 1), "{contents}: {:?}", l.lines);
+            assert_eq!(l.lines.concat().trim_start(), word, "{contents}: {:?}", l.lines);
+            assert!(l.strokes.iter().flatten().all(|p| p.x > -1e-6 && p.x < width + 1e-6), "{contents}: {:?}", l.lines);
+        }
+    }
+
+    /// A piece with no width (a `%%u` or `%%o` toggle, a zero-width character) never makes a line
+    /// of its own next to another format run or a stacked fraction, in a column narrower than one
+    /// character: every line draws something, in the plain and the paragraph layout.
+    #[test]
+    fn broken_words_never_leave_a_zero_width_piece_alone() {
+        let width = crate::line_width("W", 1.0, 1.0) / 4.0;
+        let drawn = |c: char| crate::line_width(&c.to_string(), 1.0, 1.0) > 0.0;
+        for word in ["%%u\\S1111/2222;", "{\\C1;%%u}W", "\\S1111/2222;%%u", "{\\C1;W}{\\C2;%%u}", "\u{200B}W", "\u{200C}W"] {
+            let whole: Vec<_> = lay(word, 0.0).lines.iter().flat_map(|line| crate::decode_controls(line)).collect();
+            for contents in [word.to_string(), format!("\\pxql;{word}")] {
+                let l = layout_mtext_with(&contents, &MTextParams { width, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) });
+                let lines: Vec<Vec<_>> = l.lines.iter().map(|line| crate::decode_controls(line)).collect();
+                assert!(lines.iter().all(|line| line.iter().any(|&(c, ..)| drawn(c))), "{contents}: {:?}", l.lines);
+                assert_eq!(lines.concat(), whole, "{contents}: {:?}", l.lines);
+            }
+        }
     }
 
     /// A Thai run that would fit a line at the left indent but not after a first-line indent or a

@@ -556,7 +556,8 @@ impl<'a> LineBuilder<'a> {
             let mut pieces = split_thai(segments.to_vec());
             let mut cuts = Vec::new();
             let props = self.paragraphs.props(self.paragraph);
-            let (fit, left) = (room.min(self.available_width(props) - props.left.max(0.0)), props.left.max(0.0));
+            let left = props.left.max(0.0);
+            let rest = self.available_width(props) - left;
             // A word that still fits after its space on this line (wider than a continuation line
             // under a hanging indent) is placed whole, as `place` would.
             let space = if index == 0 {
@@ -566,13 +567,15 @@ impl<'a> LineBuilder<'a> {
                 0.0
             };
             let fits_here = !self.line.items.is_empty() && self.line.width + space + self.word_width(segments) <= self.available_width(props) + 1e-9;
-            // No room at all (indents past the column): the word stays whole, as without the switch.
-            if self.break_long && fit > 0.0 && fit.is_finite() && !fits_here {
-                (pieces, cuts) = break_wide(pieces, fit, self.formats, self.base, &mut self.splits);
+            // No room on a line at the left indent (indents past the column): the word stays whole,
+            // as without the switch.
+            if self.break_long && rest > 0.0 && rest.is_finite() && !fits_here {
+                (pieces, cuts) = break_wide(pieces, room, rest, self.formats, self.base, &mut self.splits);
             }
             for (k, piece) in pieces.iter().enumerate() {
-                // A piece cut from the one before starts a line (see `break_wide`).
-                if cuts.binary_search(&k).is_ok() && !self.line.items.is_empty() {
+                // A piece cut from the one before starts a line, the first piece when nothing fit
+                // the line it would start (see `break_wide`).
+                if cuts.binary_search(&k).is_ok() && (k == 0 || !self.line.items.is_empty()) {
                     self.finish(false, left);
                 }
                 self.place(if k == 0 { index } else { index.max(1) }, piece);
