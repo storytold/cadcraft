@@ -542,12 +542,15 @@ impl Breaker<'_> {
 /// one character: codes are read as [`crate::decode_controls`] reads them, so each slice decodes
 /// to its share of the word. A `\U+XXXX` escape is one character too. The last is `t.len()`.
 /// Each offset comes with whether underline and overline are on there, after the `%%u` and `%%o`
-/// toggles before it.
+/// toggles before it. A toggle has no width, so it is never a line of its own: no line ends right
+/// after one, nor right before toggles that end `t`.
 fn line_ends(t: &str) -> Vec<(usize, bool, bool)> {
     let indices: Vec<(usize, char)> = t.char_indices().collect();
     let chars: Vec<char> = indices.iter().map(|&(_, c)| c).collect();
-    let mut ends = Vec::new();
+    let mut ends: Vec<(usize, bool, bool)> = Vec::new();
     let (mut under, mut over) = (false, false);
+    // Byte offset where the run of toggles just read starts.
+    let mut toggles_from = None;
     let mut i = 0;
     while i < chars.len() {
         let len = if crate::unicode_escape(&chars, i).is_some() { 7 } else { crate::percent_code_len(&chars, i).unwrap_or(1) };
@@ -558,10 +561,16 @@ fn line_ends(t: &str) -> Vec<(usize, bool, bool)> {
                 _ => {}
             }
         }
+        let toggle = len == 3 && matches!(chars.get(i + 2), Some('u' | 'U' | 'o' | 'O'));
+        toggles_from = if toggle { toggles_from.or(indices.get(i).map(|&(at, _)| at)) } else { None };
         i += len;
         match (chars.get(i - 1), indices.get(i)) {
+            (_, None) => {
+                ends.pop_if(|&mut (at, ..)| Some(at) == toggles_from);
+                ends.push((t.len(), under, over));
+            }
+            _ if toggle => {}
             (Some(&c), Some(&(at, next))) if crate::linebreak::cluster_boundary(c, next) => ends.push((at, under, over)),
-            (_, None) => ends.push((t.len(), under, over)),
             _ => {}
         }
     }
@@ -1339,6 +1348,26 @@ mod tests {
                 assert!(l.lines.len() > 1, "{contents}: {:?}", l.lines);
                 let drawn: Vec<_> = l.lines.iter().flat_map(|line| crate::decode_controls(line)).collect();
                 assert_eq!(drawn, crate::decode_controls(word), "{contents}: {:?}", l.lines);
+            }
+        }
+    }
+
+    /// `%%u` and `%%o` have no width, so a broken word never leaves them on a line of their own,
+    /// in a column narrower than one character or wider: every line draws a character and the
+    /// styles stay as the whole word draws them, in the plain and the paragraph layout.
+    #[test]
+    fn broken_words_never_leave_a_toggle_alone() {
+        let [one, two, three] = ["W", "WW", "WWW"].map(|s| crate::line_width(s, 1.0, 1.0));
+        for word in ["%%uW", "%%oW", "%%u%%oW", "WW%%u", "W%%u%%oW%%u", "%%uWWW%%uW"] {
+            let whole = crate::decode_controls(word);
+            for width in [one / 2.0, (two + three) / 2.0] {
+                for contents in [word.to_string(), format!("\\pxql;{word}")] {
+                    let l = layout_mtext_with(&contents, &MTextParams { width, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) });
+                    let drawn: Vec<Vec<_>> = l.lines.iter().map(|line| crate::decode_controls(line)).collect();
+                    assert!(drawn.iter().all(|line| !line.is_empty()), "{contents} at {width}: {:?}", l.lines);
+                    assert!(l.lines.len() <= whole.len(), "{contents} at {width}: {:?}", l.lines);
+                    assert_eq!(drawn.concat(), whole, "{contents} at {width}: {:?}", l.lines);
+                }
             }
         }
     }
