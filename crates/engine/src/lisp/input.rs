@@ -49,8 +49,8 @@ pub struct GetRequest {
 }
 
 impl GetRequest {
-    /// The prompt the command line shows.
-    pub fn prompt(&self) -> Prompt {
+    /// The prompt the command line shows (`ucs`: the UCS the routine's points are in).
+    pub fn prompt(&self, ucs: &crate::ucs::UcsFrame) -> Prompt {
         let any = self.initget.bits & 128 != 0 || !self.initget.keywords.is_empty();
         let accept = match self.kind {
             GetKind::Point | GetKind::Corner | GetKind::EntSel => Accept { text: any, ..Accept::POINT },
@@ -63,7 +63,7 @@ impl GetRequest {
             (None, true) => default_message(self.kind).to_string(),
             (None, false) => self.message.clone(),
         };
-        let base = self.first.or(self.base).map(|p| Vec2::new(p[0], p[1]));
+        let base = self.first.or(self.base).map(|p| ucs.to_wcs(Vec2::new(p[0], p[1])));
         let mut p = Prompt::new(message, accept).base_opt(base);
         p.keywords = self.initget.keywords.clone();
         p.raw = true;
@@ -86,6 +86,51 @@ impl GetRequest {
         }
     }
 
+    /// Whether an answer given up front (`lisp {code, inputs}`) is read as the prompt reads one
+    /// ([`GetRequest::supplied`]) instead of being the value as it is: `getangle` and `getorient`
+    /// return radians whatever the form of the answer.
+    pub fn reads_supplied(&self) -> bool {
+        matches!(self.kind, GetKind::Angle { .. })
+    }
+
+    /// What an answer given up front gives, read as the same answer at the prompt: a number as
+    /// that number typed (in AUNITS), a string as the text typed ([`GetRequest::typed`]), a point
+    /// as a point picked, nil as Enter. The point is in the UCS, as the routine sees points.
+    pub fn supplied(&self, s: &mut Session, v: &Value) -> Answer {
+        let r = match v {
+            Value::Nil => self.answer_value(s, Input::Enter),
+            Value::Int(i) => self.text(s, &i.to_string()),
+            Value::Real(x) => self.text(s, &x.to_string()),
+            Value::Str(t) => self.typed(s, t),
+            other => match other.as_point() {
+                Some(p) => self.point(s, p),
+                None => Err("Requires valid numeric angle or second point.".into()),
+            },
+        };
+        match r {
+            Ok(v) => Answer::Value(v),
+            Err(Again::Second(p)) => Answer::Second(p),
+            Err(Again::Msg(m)) => Answer::Again(m),
+        }
+    }
+
+    /// What text gives, read as the command line reads it typed at the prompt
+    /// (`Session::typed_token`): empty or blank text is Enter, a keyword is that keyword,
+    /// coordinates are a point (`1,1`, `@1,1`, `1<45`, `*1,1`: in the current UCS, the relative
+    /// forms from the last point), and anything else is text (`45`, `45d`, `0.5r`, `50g`).
+    fn typed(&self, s: &mut Session, t: &str) -> Result<Value, Again> {
+        let t = t.trim();
+        if t.is_empty() {
+            return self.answer_value(s, Input::Enter);
+        }
+        if keyword(&self.initget.keywords, t).is_none()
+            && let Some(p) = s.parse_typed_point(t, s.last_point)
+        {
+            return self.answer_value(s, Input::Point(p));
+        }
+        self.text(s, t)
+    }
+
     fn answer_value(&self, s: &mut Session, input: Input) -> Result<Value, Again> {
         let ig = &self.initget;
         let no_null = ig.bits & 1 != 0;
@@ -106,11 +151,21 @@ impl GetRequest {
                 Ok(Value::Nil)
             }
             Input::Keyword(k) => Ok(Value::str(&k)),
-            Input::Point(p) => self.point(s, [p.x, p.y, 0.0]),
+            // Points come back in the current UCS, on its XY plane.
+            Input::Point(p) => {
+                let u = s.ucs_point(p);
+                self.point(s, [u.x, u.y, 0.0])
+            }
             // A deferred tangent/perpendicular snap is the point it was picked at here.
-            Input::Deferred(d) => self.point(s, [d.at.x, d.at.y, 0.0]),
+            Input::Deferred(d) => {
+                let u = s.ucs_point(d.at);
+                self.point(s, [u.x, u.y, 0.0])
+            }
             Input::Pick(hs) => match (self.kind, hs.first()) {
-                (GetKind::EntSel, Some(h)) => Ok(Value::list(vec![Value::Ename(*h), Value::point(&[s.last_point.x, s.last_point.y, 0.0])])),
+                (GetKind::EntSel, Some(h)) => {
+                    let u = s.ucs_point(s.last_point);
+                    Ok(Value::list(vec![Value::Ename(*h), Value::point(&[u.x, u.y, 0.0])]))
+                }
                 _ => Err("Invalid point.".into()),
             },
             Input::Text(t) => self.text(s, &t),
@@ -141,7 +196,8 @@ impl GetRequest {
                 let ap = s.settings.pickbox.max(1.0) * s.pixel_size();
                 let space = s.state().map(|st| st.edit_space()).map_err(|e| Again::Msg(e.to_string()))?;
                 let d = s.doc().map_err(|e| Again::Msg(e.to_string()))?;
-                match crate::select::pick(d, &space, Vec2::new(p[0], p[1]), ap) {
+                // `p` is in the UCS; objects are picked at the world point.
+                match crate::select::pick_in(d, &space, s.viewport_frozen(), s.input_ucs().to_wcs(Vec2::new(p[0], p[1])), ap) {
                     Some(h) => Ok(Value::list(vec![Value::Ename(h), Value::point(&p)])),
                     None => Err("Missed, try again.".into()),
                 }
@@ -187,6 +243,8 @@ impl GetRequest {
             },
             GetKind::Angle { orient } => match s.angle_settings().direction(t) {
                 Some(a) => {
+                    // Measured in the UCS, as an angle from two points is.
+                    let a = a - s.angle_settings().ucs;
                     let a = if orient { a } else { a - s.lisp_angbase() };
                     self.check_number(a.rem_euclid(std::f64::consts::TAU), false)
                 }

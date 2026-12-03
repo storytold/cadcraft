@@ -227,21 +227,15 @@ fn compose_pair(a: char, b: char) -> Option<char> {
 /// Compose conjoining jamo into syllables (as NFC does), keeping each syllable's first letter's
 /// flags: text from macOS file names and other NFD sources shows `한` rather than `ㅎㅏㄴ`. Other
 /// characters, and jamo with no modern syllable, are left as they are.
-pub(crate) fn compose<T: Copy>(chars: Vec<(char, T)>) -> Vec<(char, T)> {
-    if !chars.iter().any(|(c, _)| matches!(*c, '\u{1100}'..='\u{11FF}')) {
-        return chars;
+pub(crate) fn compose_controls(chars: &mut Vec<(char, bool, bool)>) {
+    if !chars.iter().any(|(c, _, _)| matches!(*c, '\u{1100}'..='\u{11FF}')) {
+        return;
     }
-    let mut out: Vec<(char, T)> = Vec::with_capacity(chars.len());
-    for (c, flags) in chars {
-        if let Some(last) = out.last_mut()
-            && let Some(s) = compose_pair(last.0, c)
-        {
-            last.0 = s;
-            continue;
-        }
-        out.push((c, flags));
-    }
-    out
+    chars.dedup_by(|next, previous| {
+        let Some(syllable) = compose_pair(previous.0, next.0) else { return false };
+        previous.0 = syllable;
+        true
+    });
 }
 
 #[cfg(test)]
@@ -249,7 +243,9 @@ mod tests {
     use super::*;
 
     fn composed(s: &str) -> String {
-        compose(s.chars().map(|c| (c, ())).collect()).into_iter().map(|(c, _)| c).collect()
+        let mut chars = s.chars().map(|c| (c, false, false)).collect();
+        compose_controls(&mut chars);
+        chars.into_iter().map(|(c, _, _)| c).collect()
     }
 
     #[test]

@@ -79,7 +79,9 @@ impl PlotterStore {
         }
         PlotterStore {
             list: || {
-                let rd = match std::fs::read_dir(dir()?) {
+                let d = dir()?;
+                crate::file_access::check_read(&d)?;
+                let rd = match std::fs::read_dir(d) {
                     Ok(rd) => rd,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
                     Err(e) => return Err(e.to_string()),
@@ -92,6 +94,7 @@ impl PlotterStore {
             },
             read: |n| {
                 let p = file(n)?;
+                crate::file_access::check_read(&p)?;
                 let len = std::fs::metadata(&p).map_err(|e| format!("{n}: {e}"))?.len();
                 if len > cadcraft_doc::MAX_PLOTTER_FILE as u64 {
                     return Err(format!("{n}: the plotter configuration file is too large"));
@@ -100,10 +103,16 @@ impl PlotterStore {
             },
             write: |n, t| {
                 let p = file(n)?;
+                // Checked before the folder it lives in is created. The temporary file sits beside it.
+                crate::file_access::check_write(&p)?;
                 std::fs::create_dir_all(dir()?).map_err(|e| e.to_string())?;
                 crate::atomic_write::write_atomic(&p, t.as_bytes()).map_err(|e| format!("{n}: {e}"))
             },
-            delete: |n| std::fs::remove_file(file(n)?).map_err(|e| format!("{n}: {e}")),
+            delete: |n| {
+                let p = file(n)?;
+                crate::file_access::check_write(&p)?;
+                std::fs::remove_file(p).map_err(|e| format!("{n}: {e}"))
+            },
         }
     }
 }
@@ -206,11 +215,25 @@ fn device_paper<'a>(dev: &'a PlotterConfig, name: &str) -> Option<&'a DevicePape
     dev.paper(name).or_else(|| dev.paper(cadcraft_render::paper_size(name)?.name))
 }
 
+/// A paper's stored portrait margins on the landscape sheet: the sheet's axes swap, so left and
+/// right become bottom and top (#1266).
+pub(crate) fn landscape_margins([l, b, r, t]: [f64; 4]) -> [f64; 4] {
+    [t, l, b, r]
+}
+
+/// The inverse: a landscape page's margins on the stored portrait sheet, for a page that keeps
+/// its paper when its orientation turns (#1266).
+pub(crate) fn portrait_margins([l, b, r, t]: [f64; 4]) -> [f64; 4] {
+    [b, r, t, l]
+}
+
 fn set_paper(page: &mut PageSetup, p: &DevicePaper) {
     page.paper = p.name.clone();
     page.width_mm = p.width;
     page.height_mm = p.height;
-    page.margins_mm = p.margins;
+    // The paper keeps its margins for its stored portrait sheet; the page measures them against
+    // the sheet in the orientation it names, so they turn with it (#1266).
+    page.margins_mm = if page.landscape { landscape_margins(p.margins) } else { p.margins };
 }
 
 fn unknown_device(cmd: &str, name: &str) -> EngineError {
@@ -265,6 +288,11 @@ pub fn page_device(cmd: &str, p: &Value, page: &mut PageSetup) -> Result<bool> {
     Ok(false)
 }
 
+/// The output a path's extension (any case) asks for: png, svg or pdf; other extensions ask for none.
+fn path_output(path: &str) -> Option<PlotOutput> {
+    PlotOutput::parse(&std::path::Path::new(path).extension()?.to_string_lossy())
+}
+
 /// The options PLOT / EXPORTPDF hand the plotter with `device` and the device's papers
 /// resolved: `device` (else the layout's page setup device) picks the output (`output`: pdf,
 /// png or svg; EXPORTPDF always writes PDF) and `resolution`; a paper of the device becomes
@@ -286,9 +314,42 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
         None => layout.as_ref().and_then(|pg| find_device(&pg.device)),
     };
     let mut out = if p.is_object() { p.clone() } else { json!({}) };
-    let (Some(dev), Some(o)) = (dev, out.as_object_mut()) else { return Ok(out) };
+    // The path's extension names the format, like EXPORT, unless a device is given; a given
+    // device that writes another format is refused. EXPORTPDF always writes PDF.
+    let by_path = if cmd == "exportpdf" { None } else { str_param(p, "path").and_then(path_output) };
+    // A path whose extension names no format (or has none) would hold a PDF under that name:
+    // refuse it, as EXPORT does, unless `output` or a device says what to write.
+    if cmd == "plot"
+        && by_path.is_none()
+        && !p.get("output").and_then(Value::as_str).is_some_and(|o| PlotOutput::parse(o).is_some())
+        && !(dev.is_some() && given.is_some_and(|n| !n.is_empty()))
+        && let Some(path) = str_param(p, "path")
+    {
+        return Err(bad(
+            cmd,
+            format!("can't tell the format of `{path}`: give a path ending in .png, .svg or .pdf, or set `output` to png, svg or pdf"),
+        ));
+    }
+    if let (Some(want), Some(dev), true) = (by_path, &dev, given.is_some_and(|n| !n.is_empty()))
+        && dev.output != want
+    {
+        return Err(bad(cmd, format!("plotter `{}` writes {}, but the path asks for {}", dev.name, dev.output.as_str(), want.as_str())));
+    }
+    // An `output` that says another format than the path's extension is refused too, as a device
+    // that does is: either way the file would not hold what its name says.
+    if let (Some(want), Some(asked)) = (by_path, p.get("output").and_then(Value::as_str).and_then(PlotOutput::parse))
+        && asked != want
+    {
+        return Err(bad(cmd, format!("`output` is {}, but the path asks for {}", asked.as_str(), want.as_str())));
+    }
+    let (Some(dev), Some(o)) = (dev, out.as_object_mut()) else {
+        if let (Some(want), Some(o)) = (by_path, out.as_object_mut()) {
+            o.insert("output".into(), json!(want.as_str()));
+        }
+        return Ok(out);
+    };
     o.remove("device");
-    let output = if cmd == "exportpdf" { PlotOutput::Pdf } else { dev.output };
+    let output = if cmd == "exportpdf" { PlotOutput::Pdf } else { by_path.unwrap_or(dev.output) };
     o.insert("output".into(), json!(output.as_str()));
     o.insert("resolution".into(), json!(dev.resolution));
     let paper = match str_param(p, "paper") {
@@ -307,9 +368,16 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
         o.remove("paper");
         o.insert("width".into(), json!(pp.width));
         o.insert("height".into(), json!(pp.height));
-        o.insert("margins".into(), json!(pp.margins));
+        // The paper's margins belong to its stored portrait sheet; the plot draws on the sheet in
+        // the orientation it names, so they turn to it (#1266).
+        let landscape = p.get("landscape").and_then(Value::as_bool).unwrap_or_else(|| match &layout {
+            Some(pg) => pg.landscape,
+            None => dev.orientation == Orientation::Landscape,
+        });
+        let [l, b, r, t] = pp.margins;
+        o.insert("margins".into(), json!(if landscape { [t, l, b, r] } else { [l, b, r, t] }));
         if p.get("landscape").is_none() && layout.is_none() {
-            o.insert("landscape".into(), json!(dev.orientation == Orientation::Landscape));
+            o.insert("landscape".into(), json!(landscape));
         }
     }
     Ok(out)
@@ -480,13 +548,22 @@ fn edit_device(cmd: &str, c: &mut PlotterConfig, p: &Value) -> Result<()> {
             _ => return Err(bad(cmd, "`paper.width` and `paper.height` (mm) are both required")),
         };
         let margins = match pv.get("margins") {
-            None => existing.as_ref().map(|e| e.margins).unwrap_or([0.0; 4]),
+            None => match existing.as_ref() {
+                // Stored margins belong to the stored portrait sheet; naming the same sheet
+                // landscape turns them back, so re-saving a paper does not refuse its own
+                // margins.
+                // Naming the sheet landscape turns the stored portrait margins to it, whatever
+                // its new sides: sanitization turns them back for the stored (portrait) sheet.
+                Some(e) if w > h => {
+                    let [l, b, r, t] = e.margins;
+                    [t, l, b, r]
+                }
+                _ => existing.as_ref().map(|e| e.margins).unwrap_or([0.0; 4]),
+            },
             Some(m) => {
                 let a: Vec<f64> = m.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
                 match a[..] {
-                    [l, b, r, t] if a.iter().all(|v| v.is_finite() && (0.0..=1000.0).contains(v)) && l + r < w.min(h) && b + t < w.max(h) => {
-                        [l, b, r, t]
-                    }
+                    [l, b, r, t] if a.iter().all(|v| v.is_finite() && (0.0..=1000.0).contains(v)) && l + r < w && b + t < h => [l, b, r, t],
                     _ => return Err(bad(cmd, "`paper.margins` must be [left, bottom, right, top] in mm, leaving a printable area")),
                 }
             }
@@ -509,11 +586,18 @@ fn edit_device(cmd: &str, c: &mut PlotterConfig, p: &Value) -> Result<()> {
     Ok(())
 }
 
+/// List, read, change, load, export and delete plotter configurations; any file is held to the automation roots.
 fn run_plottermanager(_s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "plottermanager";
     let action = str_param(p, "action").unwrap_or("list").trim().to_ascii_lowercase();
     match action.as_str() {
-        "list" => Ok(json!({ "devices": devices().iter().map(summary).collect::<Vec<_>>() })),
+        "list" => {
+            // Under the roots a refused settings folder is an error, not a short list.
+            if crate::file_access::current().is_some() {
+                (store().list)().map_err(|e| bad(cmd, e))?;
+            }
+            Ok(json!({ "devices": devices().iter().map(summary).collect::<Vec<_>>() }))
+        }
         "get" => {
             let n = device_name(cmd, p)?;
             let c = find_device(&n).ok_or_else(|| unknown_device(cmd, &n))?;
@@ -598,6 +682,7 @@ fn run_plottermanager(_s: &mut Session, p: &Value) -> Result<Value> {
                 Some(_path) => {
                     #[cfg(not(target_arch = "wasm32"))]
                     {
+                        crate::file_access::check_write(_path).map_err(|e| bad(cmd, e))?;
                         std::fs::write(_path, &text).map_err(|e| bad(cmd, format!("{_path}: {e}")))?;
                         Ok(json!({ "name": name, "path": _path }))
                     }
