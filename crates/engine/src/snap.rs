@@ -950,6 +950,17 @@ fn block_leaves(d: &Drawing, ins: &Insert, m: &Mat3, depth: usize, budget: &mut 
                         block_leaves(d, &dimension_reference(blk, dm), &mm, depth + 1, budget, inside, f);
                     }
                     EntityKind::Unknown(u) if inside.expand => graphics_leaves(d, u, &mm, depth + 1, budget, inside.frozen, f),
+                    // A record kept as read that comes as it is spends one count for each graphic
+                    // it draws as well: whoever takes it takes those, in every reference.
+                    k @ EntityKind::Unknown(u) => {
+                        let drawn = drawn_graphics(d, u, inside.frozen).count();
+                        if drawn > *budget {
+                            *budget = 0;
+                            return;
+                        }
+                        *budget -= drawn;
+                        f(k, &mm);
+                    }
                     k => f(k, &mm),
                 }
             }
