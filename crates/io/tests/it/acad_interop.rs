@@ -390,3 +390,85 @@ fn an_insertion_point_from_autocad_is_kept() {
     let x: f64 = t[i..].iter().find(|(c, _)| *c == 10).unwrap().1.parse().unwrap();
     assert!((x - (ours + 2.5)).abs() < 1e-9, "kept: {x}");
 }
+
+/// A justified text read from a file and then changed is written with the baseline start of what
+/// it now shows, however small the change; one left untouched keeps the group 10 it was read
+/// with, even where that differs a little from CADCraft's own (#3729). A string one letter longer
+/// moves the start by less than the tolerance that keeps another program's group 10.
+#[test]
+fn an_edited_justified_text_writes_its_new_baseline_start() {
+    use HAlign::{Center, Right};
+    use VAlign::Baseline;
+    let just = [(Center, Baseline), (HAlign::Middle, Baseline), (Right, Baseline), (Center, VAlign::Middle)];
+    let mut d = Drawing::new_metric();
+    for (i, &(h, v)) in just.iter().enumerate() {
+        d.add(&Space::Model, Common::default(), text("ABCDEFGHIJ", Vec3::new(100.0, 20.0 * i as f64, 0.0), h, v)).unwrap();
+    }
+    // Another program's font: its baseline starts a little off CADCraft's.
+    let ours = text_starts(&write_dxf(&d));
+    let handles: Vec<_> = d.model.iter().map(|e| e.handle).collect();
+    for (h, (_, p)) in handles.iter().zip(&ours) {
+        d.modify_entity(*h, |e| {
+            if let EntityKind::Text(t) = &mut e.kind {
+                t.insert = Vec3::new(p.x + 0.3, p.y - 0.1, 0.0)
+            }
+        })
+        .unwrap();
+    }
+    for back in [read(write_dxf(&d).as_bytes(), "t.dxf").unwrap(), dwg_roundtrip(&d)] {
+        let read_starts = text_starts(&write_dxf(&back));
+        let mut edited = back.clone();
+        let handles: Vec<_> = edited.model.iter().map(|e| e.handle).collect();
+        for h in &handles {
+            edited
+                .modify_entity(*h, |e| {
+                    if let EntityKind::Text(t) = &mut e.kind {
+                        t.value = "ABCDEFGHIJK".into()
+                    }
+                })
+                .unwrap();
+        }
+        let texts: Vec<Text> = edited.model.iter().filter_map(|e| if let EntityKind::Text(t) = &e.kind { Some(t.clone()) } else { None }).collect();
+        let written = write_dxf(&edited);
+        let starts = text_starts(&written);
+        let near = |a: cadcraft_geom::Vec2, b: cadcraft_geom::Vec2| (a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() < 1e-6;
+        assert_eq!(starts.len(), texts.len());
+        for ((t, (_, p)), (_, stale)) in texts.iter().zip(&starts).zip(&read_starts) {
+            let (_, want) = cadcraft_render::place_text_entity(&edited, t, &t.value);
+            let start = Text { insert: Vec3::new(p.x, p.y, 0.0), align_pt: None, halign: HAlign::Left, valign: Baseline, ..t.clone() };
+            let (_, got) = cadcraft_render::place_text_entity(&edited, &start, &start.value);
+            assert!(near(got.min, want.min) && near(got.max, want.max), "{:?}: drawn {want:?}, from group 10 {got:?}", t.halign);
+            assert!(!near(*p, *stale), "{:?}: group 10 still {stale:?}", t.halign);
+        }
+        // Group 11 is the text's own alignment point, unchanged by the edit.
+        let seconds = |s: &str| tags(s).into_iter().filter(|(c, _)| *c == 11).collect::<Vec<_>>();
+        assert_eq!(seconds(&written), seconds(&write_dxf(&back)));
+        // Untouched, the text keeps the group 10 it was read with.
+        let starts_before: Vec<_> =
+            d.model.iter().filter_map(|e| if let EntityKind::Text(t) = &e.kind { Some(t.insert.xy()) } else { None }).collect();
+        for ((_, p), q) in read_starts.iter().zip(&starts_before) {
+            assert!(near(*p, *q), "untouched: {p:?}, read {q:?}");
+        }
+        // Moved and turned as a whole, it keeps that group 10, moved and turned with it.
+        let turn = |q: Vec3| {
+            let r = q.xy().rotate(0.5) + cadcraft_geom::Vec2::new(30.0, -40.0);
+            Vec3::new(r.x, r.y, q.z)
+        };
+        let mut moved = back.clone();
+        for h in &handles {
+            moved
+                .modify_entity(*h, |e| {
+                    if let EntityKind::Text(t) = &mut e.kind {
+                        t.insert = turn(t.insert);
+                        t.align_pt = t.align_pt.map(turn);
+                        t.rotation += 0.5;
+                    }
+                })
+                .unwrap();
+        }
+        for ((_, p), q) in text_starts(&write_dxf(&moved)).iter().zip(&starts_before) {
+            let q = turn(Vec3::new(q.x, q.y, 0.0)).xy();
+            assert!(near(*p, q), "moved: {p:?}, read and moved {q:?}");
+        }
+    }
+}

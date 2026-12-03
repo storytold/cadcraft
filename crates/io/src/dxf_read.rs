@@ -384,7 +384,9 @@ fn remember_text_fits(d: &mut Drawing) {
             EntityKind::Insert(i) => i.attribs.iter().map(|a| &a.text).collect(),
             _ => continue,
         };
-        if texts.iter().any(|t| matches!(t.halign, HAlign::Aligned | HAlign::Fit)) {
+        // Aligned and fit text for their measured size; other justified text for its baseline
+        // start (group 10), which the writer keeps only while the text is as it was read.
+        if texts.iter().any(|t| !matches!((t.halign, t.valign), (HAlign::Left, VAlign::Baseline))) {
             fits.insert(e.handle, texts.into_iter().map(|t| (t.clone(), d.text_style(&t.style).cloned().unwrap_or_default())).collect());
         }
     }
