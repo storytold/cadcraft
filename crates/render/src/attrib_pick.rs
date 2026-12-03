@@ -1,476 +1,65 @@
-//! Which block reference draws attribute text under a point: what a double-click on a block's
-//! attribute text edits (#2626).
+//! Pick attribute text between its strokes for the Attribute Editor.
 //!
-//! Attribute text is drawn as part of its block reference, not as an object of its own, so the
-//! ordinary pick (a reference's geometry, the box selection measures it by) does not find text the
-//! renderer draws outside that box. This module finds it without changing the shared spatial
-//! index or any ordinary selection:
-//!
-//! - [`AttribTargets`] is a double-click-only list of the references that have an attribute to
-//!   edit, each with the area its attribute text can reach ([`REACH_HEIGHTS_PER_BYTE`]). The
-//!   reach comes from the reference's own data alone, never from text styles, fonts, layers,
-//!   ATTMODE or block definitions, so a store chunk's identity is a complete key: an edit to a
-//!   reference copies its chunk and that chunk's entries are rebuilt. Nothing a layout reads is
-//!   kept between clicks.
-//! - [`attribute_reference_at`] tests the references whose reach holds the click, topmost first and
-//!   above the ordinary pick's object, with the renderer's own layout and visibility rules.
-//! - One [`AttribPick`] budget covers the check for an editable ordinary pick and the text search.
-//!   A confirmed editable pick stands when the text search runs out of work. If the budget runs
-//!   out before that check finds an editable attribute, the editor stays closed.
+//! The ordinary pick already tests drawn strokes. This extra test uses conservative text extents
+//! to find candidates, then the renderer's layout and visibility rules. It checks candidates in
+//! draw order from the top and gives the ordinary hit priority over anything below it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use cadcraft_doc::{AnnoDraw, Attrib, Block, Drawing, Entity, EntityKind, EntityStore, HAlign, Handle, Insert, MAX_CLIP_VERTICES};
+use cadcraft_doc::{AnnoDraw, Attrib, Block, Drawing, Entity, EntityKind, EntityStore, HAlign, Handle, Insert, TagKey};
 use cadcraft_geom::{Bounds2, Vec2};
 
 use crate::clip;
 use crate::text_entity::{layout_mtext_contents, layout_mtext_entity, place_text_entity};
 
-/// The most work units one double-click may spend checking the ordinary pick for an editable
-/// attribute, building the candidate list for store chunks that changed, and testing candidates.
-/// One unit is about one object or attribute read. A text layout costs [`LAYOUT_UNITS`] plus
-/// [`LAYOUT_UNITS_PER_BYTE`] per byte it reads or copies.
-pub const MAX_ATTRIB_PICK_WORK: u64 = 1 << 22;
+/// Limit text layouts on one double-click, including when many text extents overlap.
+const MAX_LAYOUTS_PER_CLICK: usize = 128;
+/// Limit how much of a changed store to index on one double-click. Later clicks can finish it.
+const MAX_ENTITIES_PER_CLICK: usize = 8192;
 
-/// The work of one text layout before its bytes: the style and font lookups, parsing, shaping.
-const LAYOUT_UNITS: u64 = 1024;
+/// Conservative text reach in text heights per byte, plus room for height and justification.
+const REACH_HEIGHTS_PER_BYTE: f64 = 4.0;
 
-/// The work per byte a layout reads or copies: its text, a multiline value's stored contents and
-/// column heights, the style's names and the literal an edited value becomes.
-const LAYOUT_UNITS_PER_BYTE: u64 = 16;
-
-/// Bytes of a name compared, hashed or searched that one work unit pays for.
-const BYTES_PER_UNIT: u64 = 64;
-
-/// The most objects one store chunk holds (the store splits a chunk past twice its size, 1024):
-/// what a search inside a chunk is charged for.
-const CHUNK_BOUND: u64 = 2048;
-
-/// How far a single-line attribute's text can reach from its anchor points, in text heights per
-/// byte of its value (times its width factor when that is wider than 1), plus as many heights
-/// all round for the line's height, depth and justification. The renderer's box for such text is
-/// its advance width by its height and depth (`cadcraft_fonts::place`), so the reach holds it as
-/// long as no character advances more than this many heights: the built-in stroke font advances
-/// about one, and TrueType and SHX fonts in use stay well under it. Text drawn wider than that is
-/// found only inside the reach; the reference's geometry still opens the editor.
-pub const REACH_HEIGHTS_PER_BYTE: f64 = 4.0;
-
-/// What one [`AttribPick`] spent: deterministic counts for tests and diagnostics.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct AttribPickStats {
-    /// Work units spent, at most the budget.
-    pub work: u64,
-    /// Objects read while building candidate-list entries for store chunks that changed.
-    pub entities_visited: u64,
-    /// Store chunks whose entries were built on this click (the others were kept).
-    pub chunks_built: u64,
-    /// Attributes read: building entries, checking the picked object and testing candidates,
-    /// constant and invisible ones included.
-    pub attributes_visited: u64,
-    /// Candidate-list entries looked at.
-    pub candidates_visited: u64,
-    /// Block definition entities read to find attribute definitions.
-    pub definition_entities: u64,
-    /// Attribute texts laid out.
-    pub text_layouts: u64,
-    /// Clip boundaries tested, only for a text box under the click.
-    pub clip_regions: u64,
-    /// Vertices of those boundaries.
-    pub clip_vertices: u64,
-    /// Bytes the text layouts read or copied (paid for before each layout).
-    pub payload_bytes: u64,
-    /// The budget ran out. A confirmed editable ordinary pick can still open the editor.
-    pub exhausted: bool,
-}
-
-/// One double-click's work budget. Every step that reads, copies, allocates or lays out text takes
-/// its units first; a step that does not fit sets [`AttribPickStats::exhausted`], and from then on
-/// nothing more is taken.
-#[derive(Clone, Debug)]
-pub struct AttribPick {
-    remaining: u64,
-    stats: AttribPickStats,
-    /// The drawing's annotation scale, once read.
-    anno_factor: Option<f64>,
-}
-
-impl Default for AttribPick {
-    fn default() -> Self {
-        Self::with_budget(MAX_ATTRIB_PICK_WORK)
-    }
-}
-
-impl AttribPick {
-    /// A budget of [`MAX_ATTRIB_PICK_WORK`] units.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// A budget of `units` (tests use small ones to reach every way the budget runs out).
-    pub fn with_budget(units: u64) -> Self {
-        AttribPick { remaining: units, stats: AttribPickStats::default(), anno_factor: None }
-    }
-
-    /// The work spent so far.
-    pub fn stats(&self) -> AttribPickStats {
-        self.stats
-    }
-
-    /// The budget ran out.
-    pub fn exhausted(&self) -> bool {
-        self.stats.exhausted
-    }
-
-    /// Take `units`, or nothing (and run out) when they do not fit.
-    fn charge(&mut self, units: u64) -> Option<()> {
-        if self.stats.exhausted || units > self.remaining {
-            self.stats.exhausted = true;
-            return None;
-        }
-        self.remaining -= units;
-        self.stats.work = self.stats.work.saturating_add(units);
-        Some(())
-    }
-
-    /// The text layout of `bytes` bytes of payload.
-    fn charge_layout(&mut self, bytes: u64) -> Option<()> {
-        self.charge(LAYOUT_UNITS.saturating_add(bytes.saturating_mul(LAYOUT_UNITS_PER_BYTE)))?;
-        self.stats.text_layouts += 1;
-        self.stats.payload_bytes = self.stats.payload_bytes.saturating_add(bytes);
-        Some(())
-    }
-
-    /// Whether the object `h` of `store` is a block reference with an attribute that can be
-    /// changed: what the ordinary pick's object must be to open the editor. False, too, when the
-    /// budget runs out before an editable attribute is found.
-    fn editable(&mut self, store: &EntityStore, h: Handle) -> bool {
-        if self.charge(store_search_units(store)).is_none() {
-            return false;
-        }
-        let Some(e) = store.get(h) else { return false };
-        let EntityKind::Insert(ins) = &e.kind else { return false };
-        for a in &ins.attribs {
-            if self.charge(1).is_none() {
-                return false;
-            }
-            self.stats.attributes_visited += 1;
-            if !a.constant {
-                return true;
-            }
-        }
-        false
-    }
-
-    /// The smallest and largest scale `e` can be drawn at, or `None` when the budget runs out: 1
-    /// (as stored, and on a layout's sheet) and each annotation scale it lists, a little wider for
-    /// the tolerance a view's scale is matched with. Not annotative: 1 and 1.
-    fn draw_scales(&mut self, e: &Entity) -> Option<(f64, f64)> {
-        if !cadcraft_doc::is_annotative(e) {
-            return Some((1.0, 1.0));
-        }
-        self.charge(1u64.saturating_add(len_u64(e.common.anno_scales.len())))?;
-        let (mut lo, mut hi) = (1.0f64, 1.0f64);
-        for s in &e.common.anno_scales {
-            let f = s.factor();
-            if f.is_finite() && f > 0.0 {
-                lo = lo.min(f);
-                hi = hi.max(f);
-            }
-        }
-        Some((lo * (1.0 - 1e-8), hi * (1.0 + 1e-8)))
-    }
-
-    /// How the view draws top-level object `e` (`entity_parts` in the renderer): as stored, scaled
-    /// for its annotation scale, or not at all.
-    fn anno_mode(&mut self, d: &Drawing, e: &Entity, view: AnnoView) -> Option<AnnoDraw> {
-        if !cadcraft_doc::is_annotative(e) {
-            return Some(AnnoDraw::Plain);
-        }
-        self.charge(1u64.saturating_add(len_u64(e.common.anno_scales.len())))?;
-        let scale = match view {
-            AnnoView::Sheet => return Some(AnnoDraw::Scaled(1.0)),
-            AnnoView::Viewport(v) => v,
-            AnnoView::Model => self.current_scale(d)?,
-        };
-        Some(cadcraft_doc::anno_draw(e, scale, d.anno_all_visible()))
-    }
-
-    /// The drawing's annotation scale factor (CANNOSCALE, [`Drawing::current_anno_scale`]), read
-    /// once for the click: the header's name is copied and searched for in the scale list, and the
-    /// scale found is copied, all paid for first.
-    fn current_scale(&mut self, d: &Drawing) -> Option<f64> {
-        if let Some(f) = self.anno_factor {
-            return Some(f);
-        }
-        let name = d.header.get("CANNOSCALE").and_then(cadcraft_doc::HVal::as_str).map_or(0, str::len);
-        self.charge(name_units(name).saturating_mul(3).saturating_add(table_units(d.scales.len(), name)))?;
-        let f = d.current_anno_scale().factor();
-        self.anno_factor = Some(f);
-        Some(f)
-    }
-
-    /// Whether objects on `layer` are drawn: the layer on and thawed, and not one the viewport
-    /// freezes, as `resolve_common` decides (names compared without case).
-    fn layer_shown(&mut self, d: &Drawing, layer: &str, frozen: &[String]) -> Option<bool> {
-        self.charge(table_units(d.layers.len(), layer.len()).saturating_add(table_units(frozen.len(), layer.len())))?;
-        Some(d.layer(layer).is_none_or(|l| l.visible()) && !frozen.iter().any(|f| f.eq_ignore_ascii_case(layer)))
-    }
-
-    /// Whether the renderer draws block reference `e` itself (`entity`, `entity_parts`): not
-    /// hidden by HIDEOBJECTS, its own visibility, its layer and the viewport's frozen layers.
-    fn reference_shown(&mut self, d: &Drawing, e: &Entity, frozen: &[String]) -> Option<bool> {
-        self.charge(1)?;
-        if d.is_hidden_object(e.handle) || !e.common.visible {
-            return Some(false);
-        }
-        self.layer_shown(d, &e.common.layer, frozen)
-    }
-
-    /// Whether the renderer draws attribute `a` of reference `e` (`attributes` in `blocks.rs`), with
-    /// `def` the block's definition for its tag: with no definition and no properties of its own
-    /// it takes the reference's, which are drawn; otherwise its own layer, else the definition's
-    /// (layer 0 being the reference's), and the definition's visibility. Read in place: nothing is
-    /// copied and no linetype is looked up.
-    fn attribute_shown(&mut self, d: &Drawing, e: &Entity, a: &Attrib, def: Option<&Entity>, frozen: &[String]) -> Option<bool> {
-        if def.is_none() && a.props.is_empty() {
-            return Some(true);
-        }
-        if !def.is_none_or(|d| d.common.visible) {
-            return Some(false);
-        }
-        let layer = a.props.layer.as_deref().unwrap_or_else(|| def.map_or("0", |d| d.common.layer.as_str()));
-        let layer = if layer == "0" { e.common.layer.as_str() } else { layer };
-        self.layer_shown(d, layer, frozen)
-    }
-
-    /// The layout box of attribute `a` of `ins` at scale `f`, empty when the text draws nothing.
-    /// `None` means the budget cannot pay for the layout. Pay for the payload before copying it.
-    fn text_box(&mut self, d: &Drawing, ins: &Insert, a: &Attrib, f: f64) -> Option<Bounds2> {
-        match &a.multiline {
-            None => {
-                let t = &a.text;
-                let style = self.style_payload(d, &t.style)?;
-                // Scaled, the text is copied (its value and style name) before it is laid out.
-                let copy = if f == 1.0 { 0 } else { len_u64(t.value.len()).saturating_add(len_u64(t.style.len())) };
-                self.charge_layout(len_u64(t.value.len()).saturating_add(style).saturating_add(copy))?;
-                // The same transform the renderer applies (`scale_annotative_attrib`), on a copy
-                // of only the text already paid for above.
-                let scaled;
-                let t = if f == 1.0 {
-                    t
-                } else {
-                    scaled = scaled_text_copy(a, ins, f);
-                    &scaled.text
-                };
-                let (shaped, bounds) = place_text_entity(d, t, &t.value);
-                Some(if has_ink(&shaped) { bounds } else { Bounds2::EMPTY })
-            }
-            Some(ml) => {
-                let m = &ml.mtext;
-                // Whether the value was edited since it was read decides what is laid out: the
-                // stored contents, or the value as literal contents (at most twice its length).
-                self.charge(name_units(a.text.value.len().min(ml.read_as.len())))?;
-                let edited = a.text.value != ml.read_as;
-                let contents = if edited { len_u64(a.text.value.len()).saturating_mul(2) } else { len_u64(m.contents.len()) };
-                let style = self.style_payload(d, &m.style)?;
-                let heights = m.columns.as_ref().map_or(0, |c| len_u64(c.heights.len()).saturating_mul(8));
-                // Scaled, the multiline text is copied first: contents, style name, column heights.
-                // `scaled_text_copy` also copies the single-line text it carries (value, style name).
-                let copy = if f == 1.0 {
-                    0
-                } else {
-                    len_u64(m.contents.len())
-                        .saturating_add(len_u64(m.style.len()))
-                        .saturating_add(heights)
-                        .saturating_add(len_u64(a.text.value.len()))
-                        .saturating_add(len_u64(a.text.style.len()))
-                };
-                self.charge_layout(contents.saturating_add(style).saturating_add(heights).saturating_add(copy))?;
-                // Column gutter, height and manual heights stay as stored: `scale_annotative_attrib`
-                // is the renderer's block-reference transform, and it does not scale them.
-                let scaled_attr;
-                let m = if f == 1.0 {
-                    m
-                } else {
-                    scaled_attr = scaled_text_copy(a, ins, f);
-                    scaled_attr.multiline.as_ref().map(|ml| &ml.mtext).unwrap_or(m)
-                };
-                let layout =
-                    if edited { layout_mtext_contents(d, m, &cadcraft_doc::mtext_literal(&a.text.value)) } else { layout_mtext_entity(d, m) };
-                Some(if layout.pieces.iter().any(|p| has_ink(&p.shaped)) { layout.bounds } else { Bounds2::EMPTY })
-            }
-        }
-    }
-
-    /// The bytes of the text style named `name` that a layout copies (`text_style` clones it), after
-    /// paying for this lookup and the layout's own.
-    fn style_payload(&mut self, d: &Drawing, name: &str) -> Option<u64> {
-        self.charge(table_units(d.text_styles.len(), name.len()).saturating_mul(2))?;
-        Some(match d.text_style(name) {
-            Some(s) => len_u64(s.name.len()).saturating_add(len_u64(s.font.len())).saturating_add(len_u64(s.big_font.len())),
-            // The default style it falls back to: two short names.
-            None => 64,
-        })
-    }
-
-    /// Whether the XCLIP boundary of `ins` (drawn at scale `f`) keeps point `p`, as the renderer cuts
-    /// a reference's attribute text (`insert`: the boundary is off, degenerate or without a block
-    /// to place it by, and nothing is cut). The outline is paid for by its vertices before it is
-    /// copied; the test is a point test, not the renderer's fill mesh.
-    fn clip_keeps<'a>(&mut self, d: &'a Drawing, ins: &'a Insert, f: f64, p: Vec2, blocks: &mut Blocks<'a>) -> Option<bool> {
-        let Some(c) = ins.clip.as_ref() else { return Some(true) };
-        if !c.enabled {
-            return Some(true);
-        }
-        let vertices = len_u64(c.points.len().min(MAX_CLIP_VERTICES.saturating_add(1)));
-        self.charge(1u64.saturating_add(vertices))?;
-        let poly = c.polygon();
-        if poly.len() < 3 {
-            return Some(true);
-        }
-        let Some(blk) = self.block(d, &ins.block, blocks)?.block else { return Some(true) };
-        // Transformed, cleaned and tested: about one unit a vertex more.
-        self.charge(1u64.saturating_add(len_u64(poly.len())))?;
-        self.stats.clip_regions += 1;
-        self.stats.clip_vertices = self.stats.clip_vertices.saturating_add(len_u64(poly.len()));
-        let m = ins.transform(blk.base.xy());
-        let o = ins.insert.xy();
-        let world: Vec<Vec2> = poly.iter().map(|q| scaled(o, m.apply(*q), f)).collect();
-        Some(match clip::polygon_contains(&world, p) {
-            None => true,
-            Some(inside) => inside != c.inverted,
-        })
-    }
-
-    /// The block named `name` (and its attribute definitions once read), looked up once per click.
-    fn block<'a, 'b>(&mut self, d: &'a Drawing, name: &'a str, blocks: &'b mut Blocks<'a>) -> Option<&'b mut BlockInfo<'a>> {
-        // Hashing the name for this click's lookups; the first one also searches the block table.
-        self.charge(name_units(name.len()))?;
-        Some(match blocks.entry(name) {
-            std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
-            std::collections::hash_map::Entry::Vacant(v) => {
-                self.charge(table_units(d.blocks.len(), name.len()))?;
-                v.insert(BlockInfo { block: d.block(name).map(|b| b.as_ref()), attdefs: None })
-            }
-        })
-    }
-
-    /// The block's definition for attribute tag `tag`: its first attribute definition with that
-    /// tag without case, as `attributes` takes it. `Some(None)` when there is none.
-    fn definition<'a>(&mut self, d: &'a Drawing, ins: &'a Insert, tag: &str, blocks: &mut Blocks<'a>) -> Option<Option<&'a Entity>> {
-        let info = self.block(d, &ins.block, blocks)?;
-        let Some(blk) = info.block else { return Some(None) };
-        if info.attdefs.is_none() {
-            let mut defs = Vec::new();
-            for be in blk.entities.iter() {
-                self.charge(1)?;
-                self.stats.definition_entities += 1;
-                if matches!(be.kind, EntityKind::AttDef(_)) {
-                    defs.push(be.as_ref());
-                }
-            }
-            info.attdefs = Some(defs);
-        }
-        for be in info.attdefs.iter().flatten() {
-            let EntityKind::AttDef(ad) = &be.kind else { continue };
-            self.charge(name_units(tag.len().min(ad.tag.len())))?;
-            if ad.tag.eq_ignore_ascii_case(tag) {
-                return Some(Some(*be));
-            }
-        }
-        Some(None)
-    }
-
-    /// Whether the renderer draws attribute text of block reference `e` within the click's aperture
-    /// of its point, with ATTMODE `attmode` (ATTDISP: 0 shows no attributes, 1 the visible ones,
-    /// 2 all of them). `None` when the budget runs out first.
-    fn drawn_at<'a>(&mut self, d: &'a Drawing, e: &'a Entity, click: &AttribClick<'_>, attmode: i64, blocks: &mut Blocks<'a>) -> Option<bool> {
-        let EntityKind::Insert(ins) = &e.kind else { return Some(false) };
-        let (p, aperture) = (click.at, click.aperture);
-        if !self.reference_shown(d, e, click.frozen)? {
-            return Some(false);
-        }
-        let f = match self.anno_mode(d, e, click.anno)? {
-            AnnoDraw::Hidden => return Some(false),
-            AnnoDraw::Scaled(f) if f.is_finite() && f > 0.0 => f,
-            _ => 1.0,
-        };
-        if attmode == 0 {
-            return Some(false);
-        }
-        for a in &ins.attribs {
-            // Every attribute is paid for before it is skipped, invisible and constant ones too.
-            self.charge(1)?;
-            self.stats.attributes_visited += 1;
-            if a.invisible && attmode != 2 {
-                continue;
-            }
-            // The attribute's own reach at the scale it is drawn at: text that cannot reach the
-            // click is not laid out (a reference reaches as far as its farthest attribute).
-            match attrib_reach(ins, a, (f, f)) {
-                None => continue,
-                Some(Reach::Within(r)) if !r.expand(aperture).contains(p) => continue,
-                Some(_) => {}
-            }
-            let def = self.definition(d, ins, &a.tag, blocks)?;
-            if !self.attribute_shown(d, e, a, def, click.frozen)? {
-                continue;
-            }
-            let b = self.text_box(d, ins, a, f)?;
-            if !b.is_empty() && b.expand(aperture).contains(p) && self.clip_keeps(d, ins, f, p, blocks)? {
-                return Some(true);
-            }
-        }
-        Some(false)
-    }
-}
-
-/// Spaces can contribute to the layout box without drawing a stroke or outline.
-fn has_ink(shaped: &cadcraft_fonts::Shaped) -> bool {
-    shaped.strokes.iter().chain(shaped.glyphs.iter().flatten()).any(|path| path.len() >= 2)
-}
-
-/// A double-click to answer: where it is, how near counts as on text, what the ordinary pick took
-/// there, and what the view draws (the layers the active layout viewport freezes, and the
-/// annotation scale annotative references are drawn at).
+/// What the view draws and where the user double-clicked.
 #[derive(Clone, Copy, Debug)]
 pub struct AttribClick<'a> {
-    /// The point, in the edited space's coordinates.
     pub at: Vec2,
-    /// How near text counts as on it: the pick aperture.
     pub aperture: f64,
-    /// The ordinary pick at `at`: the topmost object whose geometry or selection box is there.
+    /// The topmost object the ordinary pick hit at `at`.
     pub picked: Option<Handle>,
     /// The layers frozen in the active MSPACE viewport (empty elsewhere).
     pub frozen: &'a [String],
-    /// The annotation scale annotative references are drawn at.
     pub anno: AnnoView,
 }
 
-/// The annotation scale a view draws annotative objects at.
+/// The annotation scale used to draw attribute text.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AnnoView {
-    /// A layout's sheet: every annotative object at 1:1.
+    /// A layout's sheet, where every annotative object is at 1:1.
     Sheet,
-    /// Model space (or a block being edited) on its own: the drawing's annotation scale,
-    /// CANNOSCALE.
+    /// Model space on its own, at CANNOSCALE.
     Model,
-    /// Model space through a layout viewport: the viewport's scale, drawing units per paper unit.
+    /// Model space through a layout viewport, in drawing units per paper unit.
     Viewport(f64),
 }
 
-/// Where a reference's attribute text can be.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Reach {
-    /// Inside this box (before the pick aperture is added).
     Within(Bounds2),
-    /// Anywhere: no bound from the reference's own data (multiline or aligned text).
+    /// The stored anchors do not bound this text, such as multiline or aligned text.
     Anywhere,
 }
 
-/// One candidate: a block reference with an attribute to edit, where it is in its chunk, and the
-/// reach of its attribute text.
+impl Reach {
+    fn contains(self, p: Vec2, aperture: f64) -> bool {
+        match self {
+            Self::Within(b) => b.expand(aperture).contains(p),
+            Self::Anywhere => true,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Target {
     local: usize,
@@ -478,34 +67,36 @@ struct Target {
     reach: Reach,
 }
 
-/// The candidates of one store chunk, with the union of their reaches.
-#[derive(Clone, Debug, Default)]
-struct ChunkTargets {
-    reach: Bounds2,
-    anywhere: bool,
-    refs: Vec<Target>,
-}
-
-/// A store chunk's candidates and where the chunk is: its identity key, length and draw offset.
 #[derive(Clone, Debug)]
 struct TargetChunk {
     key: usize,
     len: usize,
     offset: usize,
-    /// Objects of this chunk already folded into `targets`. `len` when the chunk is finished.
-    /// The next click continues at this index, so a chunk that costs more than one budget
-    /// still finishes. One reference is read whole or retried from its first attribute.
+    /// The number of objects already indexed in this chunk.
     built: usize,
-    targets: ChunkTargets,
+    extent: Bounds2,
+    anywhere: bool,
+    refs: Vec<Target>,
 }
 
-/// The block references of one space that have an attribute to edit, with where their attribute
-/// text can reach: a double-click's candidates, kept between clicks and rebuilt for the store
-/// chunks that change. Separate from the selection index: nothing else reads it.
-///
-/// Each entry depends only on its reference's own data, so the chunk it came from identifies it:
-/// the list holds a clone of the store it was built from, which keeps every chunk's identity key
-/// valid (a key is a chunk's address, and an edit copies the chunk it touches).
+impl TargetChunk {
+    fn extend(&mut self, items: &[Arc<Entity>], remaining: &mut usize) {
+        let end = self.built.saturating_add(*remaining).min(items.len());
+        for (local, e) in items.iter().enumerate().take(end).skip(self.built) {
+            let Some(reach) = target_reach(e) else { continue };
+            match reach {
+                Reach::Within(b) => self.extent = self.extent.union(&b),
+                Reach::Anywhere => self.anywhere = true,
+            }
+            self.refs.push(Target { local, entity: e.clone(), reach });
+        }
+        *remaining -= end - self.built;
+        self.built = end;
+    }
+}
+
+/// Candidate extents for one store. The snapshot keeps the chunk identity keys alive.
+/// The canvas drops this cache when the active drawing changes.
 #[derive(Clone, Debug, Default)]
 pub struct AttribTargets {
     store: EntityStore,
@@ -514,91 +105,46 @@ pub struct AttribTargets {
 }
 
 impl AttribTargets {
-    /// Bring the list up to date with `store`, building entries for the chunks that changed, each
-    /// object and attribute paid for. False when the budget ran out first: the list then cannot
-    /// answer this click, and keeps what it has built, including a part of a chunk, so the next
-    /// click goes on from there. One reference is read whole or retried from its first attribute,
-    /// so a single reference that itself costs more than the budget is not finished by later clicks.
-    pub fn refresh(&mut self, store: &EntityStore, pick: &mut AttribPick) -> bool {
-        // Comparing with the store the list holds looks at each of its chunks; setting them aside
-        // by key, below, takes one more look each.
-        if pick.charge(1u64.saturating_add(len_u64(self.chunks.len()).saturating_mul(2))).is_none() {
-            return false;
-        }
+    fn refresh(&mut self, store: &EntityStore, mut remaining: usize) -> bool {
         if self.complete && self.store.same_as(store) {
             return true;
         }
-        // Paid for before anything changes: two units a chunk of the new store, one to count it
-        // and keep its pointer in the clone below, one to find its entries; one for the clone's
-        // shard pointers.
-        let mut count = 0usize;
-        for _ in store.chunk_slices() {
-            if pick.charge(2).is_none() {
-                return false;
-            }
-            count += 1;
-        }
-        if pick.charge(1).is_none() {
-            return false;
-        }
-        let mut old: HashMap<usize, TargetChunk> = self.chunks.drain(..).map(|c| (c.key, c)).collect();
-        let mut chunks = Vec::with_capacity(count);
-        let mut offset = 0usize;
-        let mut complete = true;
+        let mut old: HashMap<_, _> = self.chunks.drain(..).map(|chunk| (chunk.key, chunk)).collect();
+        let mut offset = 0;
         for (key, items) in store.chunk_slices() {
-            let kept = old.remove(&key).filter(|c| c.len == items.len());
-            // A finished chunk is kept. A chunk started earlier continues from the object it
-            // reached. Past the budget, a partial chunk is kept and nothing more is built.
-            let progress = match kept {
-                Some(c) if c.built >= items.len() || !complete => ChunkProgress { targets: c.targets, built: c.built },
-                Some(c) => build_chunk(items, pick, ChunkProgress { targets: c.targets, built: c.built }),
-                None if complete => build_chunk(items, pick, ChunkProgress { targets: ChunkTargets::default(), built: 0 }),
-                None => {
-                    complete = false;
-                    offset = offset.saturating_add(items.len());
-                    continue;
-                }
-            };
-            if progress.built < items.len() {
-                complete = false;
-            }
-            chunks.push(TargetChunk { key, len: items.len(), offset, built: progress.built, targets: progress.targets });
-            offset = offset.saturating_add(items.len());
+            let mut chunk = old.remove(&key).unwrap_or_else(|| TargetChunk {
+                key,
+                len: items.len(),
+                offset,
+                built: 0,
+                extent: Bounds2::EMPTY,
+                anywhere: false,
+                refs: Vec::new(),
+            });
+            chunk.offset = offset;
+            chunk.extend(items, &mut remaining);
+            self.chunks.push(chunk);
+            offset += items.len();
         }
         self.store = store.clone();
-        self.chunks = chunks;
-        self.complete = complete;
-        complete
+        self.complete = self.chunks.iter().all(|chunk| chunk.built == chunk.len);
+        self.complete
     }
 
-    /// The topmost candidate drawn above draw position `above` (anywhere with `None`) whose
-    /// attribute text the renderer draws under `click`. `None` when there is none or the budget ran
-    /// out first.
-    fn find<'a>(&'a self, d: &'a Drawing, above: Option<usize>, click: &AttribClick<'_>, attmode: i64, pick: &mut AttribPick) -> Option<Handle> {
-        let (p, aperture) = (click.at, click.aperture);
-        let mut blocks: Blocks<'a> = HashMap::new();
-        for c in self.chunks.iter().rev() {
-            pick.charge(1)?;
-            // This chunk and the ones under it are all at or below the ordinary pick's object.
-            if above.is_some_and(|s| c.offset.saturating_add(c.len) <= s.saturating_add(1)) {
-                return None;
+    fn find(&self, d: &Drawing, above: Option<usize>, click: AttribClick<'_>, attmode: i64) -> Option<Handle> {
+        let mut search = TextSearch::new(d, click, attmode);
+        for chunk in self.chunks.iter().rev() {
+            if above.is_some_and(|i| chunk.offset + chunk.len <= i + 1) {
+                break;
             }
-            let t = &c.targets;
-            if !t.anywhere && !t.reach.expand(aperture).contains(p) {
+            if !chunk.anywhere && !chunk.extent.expand(click.aperture).contains(click.at) {
                 continue;
             }
-            for target in t.refs.iter().rev() {
-                pick.charge(1)?;
-                pick.stats.candidates_visited += 1;
-                if above.is_some_and(|s| c.offset.saturating_add(target.local) <= s) {
+            for target in chunk.refs.iter().rev() {
+                if above.is_some_and(|i| chunk.offset + target.local <= i) {
                     return None;
                 }
-                if let Reach::Within(b) = target.reach
-                    && !b.expand(aperture).contains(p)
-                {
-                    continue;
-                }
-                if pick.drawn_at(d, &target.entity, click, attmode, &mut blocks)? {
+                if target.reach.contains(click.at, click.aperture) && search.hits(&target.entity)? {
                     return Some(target.entity.handle);
                 }
             }
@@ -607,62 +153,168 @@ impl AttribTargets {
     }
 }
 
-/// The blocks one click has looked up, by the name references give.
-type Blocks<'a> = HashMap<&'a str, BlockInfo<'a>>;
-
-/// A block looked up for a click, with its attribute definitions once they are read.
-struct BlockInfo<'a> {
-    block: Option<&'a Block>,
-    attdefs: Option<Vec<&'a Entity>>,
+/// The ordinary pick takes a block reference only when it has an attribute the dialog can edit.
+fn editable(e: &Entity) -> bool {
+    matches!(&e.kind, EntityKind::Insert(ins) if ins.attribs.iter().any(|a| !a.constant))
 }
 
-/// How far [`build_chunk`] got. `built` is the next object index; the targets hold only objects
-/// before it.
-struct ChunkProgress {
-    targets: ChunkTargets,
-    built: usize,
-}
-
-/// The candidates of one store chunk, each object and attribute paid for before it is read.
-/// Starts from `progress` (empty, or the part an earlier click kept) and stops at the first
-/// object the budget cannot finish. That object is retried next time, from its first attribute.
-fn build_chunk(items: &[Arc<Entity>], pick: &mut AttribPick, mut progress: ChunkProgress) -> ChunkProgress {
-    pick.stats.chunks_built += 1;
-    for (local, e) in items.iter().enumerate().skip(progress.built) {
-        if pick.charge(1).is_none() {
-            return progress;
-        }
-        pick.stats.entities_visited += 1;
-        let EntityKind::Insert(ins) = &e.kind else {
-            progress.built = local.saturating_add(1);
-            continue;
-        };
-        let Some(scales) = pick.draw_scales(e) else { return progress };
-        let mut editable = false;
-        let mut reach: Option<Reach> = None;
-        for a in &ins.attribs {
-            if pick.charge(1).is_none() {
-                return progress;
-            }
-            pick.stats.attributes_visited += 1;
-            editable |= !a.constant;
-            reach = match (reach, attrib_reach(ins, a, scales)) {
-                (Some(Reach::Anywhere), _) | (_, Some(Reach::Anywhere)) => Some(Reach::Anywhere),
-                (Some(Reach::Within(x)), Some(Reach::Within(y))) => Some(Reach::Within(x.union(&y))),
-                (r, None) | (None, r) => r,
-            };
-        }
-        progress.built = local.saturating_add(1);
-        // A reference whose attributes are all constant has nothing to edit; one whose text is
-        // nowhere (no finite anchor) can't be under a click.
-        let (true, Some(reach)) = (editable, reach) else { continue };
-        match reach {
-            Reach::Anywhere => progress.targets.anywhere = true,
-            Reach::Within(b) => progress.targets.reach = progress.targets.reach.union(&b),
-        }
-        progress.targets.refs.push(Target { local, entity: e.clone(), reach });
+/// The block reference to edit on a double-click. Attribute text can win above the ordinary hit.
+/// An editable ordinary hit takes the click if no text hits or the layout limit is reached.
+pub fn attribute_reference_at(d: &Drawing, store: &EntityStore, click: AttribClick<'_>, targets: &mut AttribTargets) -> Option<Handle> {
+    let fallback = click.picked.filter(|h| store.get(*h).is_some_and(|e| editable(e)));
+    let attmode = d.header.i64("ATTMODE", 1);
+    if attmode == 0 || !targets.refresh(store, MAX_ENTITIES_PER_CLICK) {
+        return fallback;
     }
-    progress
+    let above = match click.picked {
+        Some(h) => Some(store.position(h)?),
+        None => None,
+    };
+    targets.find(d, above, click, attmode).or(fallback)
+}
+
+struct BlockInfo<'a> {
+    block: &'a Block,
+    definitions: BTreeMap<TagKey<'a>, &'a Entity>,
+}
+
+/// Visibility and layout state for one click. Text styles and definitions can change between clicks.
+struct TextSearch<'a> {
+    drawing: &'a Drawing,
+    click: AttribClick<'a>,
+    attmode: i64,
+    scale: Option<f64>,
+    all_visible: bool,
+    remaining: usize,
+    blocks: HashMap<&'a str, Option<BlockInfo<'a>>>,
+}
+
+impl<'a> TextSearch<'a> {
+    fn new(drawing: &'a Drawing, click: AttribClick<'a>, attmode: i64) -> Self {
+        let scale = match click.anno {
+            AnnoView::Sheet => None,
+            AnnoView::Model => Some(drawing.current_anno_scale().factor()),
+            AnnoView::Viewport(f) => Some(f),
+        };
+        Self { drawing, click, attmode, scale, all_visible: drawing.anno_all_visible(), remaining: MAX_LAYOUTS_PER_CLICK, blocks: HashMap::new() }
+    }
+
+    /// True for visible text at the point, or None when the layout limit stops this search.
+    fn hits(&mut self, e: &'a Entity) -> Option<bool> {
+        let EntityKind::Insert(ins) = &e.kind else { return Some(false) };
+        let d = self.drawing;
+        let AttribClick { at, aperture, frozen, .. } = self.click;
+        if self.attmode == 0 || d.is_hidden_object(e.handle) || !e.common.visible || !layer_shown(d, &e.common.layer, frozen) {
+            return Some(false);
+        }
+        let f = match self.scale.map(|scale| cadcraft_doc::anno_draw(e, scale, self.all_visible)) {
+            Some(AnnoDraw::Hidden) => return Some(false),
+            Some(AnnoDraw::Scaled(f)) if f.is_finite() && f > 0.0 => f,
+            _ => 1.0,
+        };
+        let mut in_clip = None;
+        for a in &ins.attribs {
+            if a.invisible && self.attmode != 2 || !attrib_reach(ins, a, (f, f)).is_some_and(|b| b.contains(at, aperture)) {
+                continue;
+            }
+            let info = self
+                .blocks
+                .entry(&ins.block)
+                .or_insert_with(|| d.block(&ins.block).map(|block| BlockInfo { block, definitions: block.attdefs_by_tag() }));
+            let def = info.as_ref().and_then(|info| info.definitions.get(&TagKey(&a.tag)).copied());
+            if !attribute_shown(d, e, a, def, frozen) {
+                continue;
+            }
+            self.remaining = self.remaining.checked_sub(1)?;
+            let b = text_box(d, ins, a, f);
+            if !b.is_empty() && b.expand(aperture).contains(at) && *in_clip.get_or_insert_with(|| clip_keeps(ins, info.as_ref(), f, at)) {
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
+}
+
+fn layer_shown(d: &Drawing, layer: &str, frozen: &[String]) -> bool {
+    d.layer(layer).is_none_or(|l| l.visible()) && !frozen.iter().any(|f| f.eq_ignore_ascii_case(layer))
+}
+
+/// Use the attribute's own layer, then the definition's layer, with layer 0 inheriting the reference's.
+fn attribute_shown(d: &Drawing, e: &Entity, a: &Attrib, def: Option<&Entity>, frozen: &[String]) -> bool {
+    if def.is_none() && a.props.is_empty() {
+        return true;
+    }
+    if def.is_some_and(|def| !def.common.visible) {
+        return false;
+    }
+    let layer = a.props.layer.as_deref().unwrap_or_else(|| def.map_or("0", |def| def.common.layer.as_str()));
+    layer_shown(d, if layer == "0" { &e.common.layer } else { layer }, frozen)
+}
+
+fn clip_keeps(ins: &Insert, info: Option<&BlockInfo<'_>>, f: f64, p: Vec2) -> bool {
+    let Some(c) = ins.clip.as_ref().filter(|c| c.enabled) else { return true };
+    let Some(info) = info else { return true };
+    let m = ins.transform(info.block.base.xy());
+    let o = ins.insert.xy();
+    let world: Vec<Vec2> = c.polygon().iter().map(|q| scaled(o, m.apply(*q), f)).collect();
+    clip::polygon_contains(&world, p).is_none_or(|inside| inside != c.inverted)
+}
+
+/// The renderer's layout box, empty for text that draws no marks.
+fn text_box(d: &Drawing, ins: &Insert, a: &Attrib, f: f64) -> Bounds2 {
+    let edited = a.multiline.as_ref().is_some_and(|ml| a.text.value != ml.read_as);
+    let scaled;
+    let a = if f == 1.0 {
+        a
+    } else {
+        scaled = scaled_text_copy(a, ins, f);
+        &scaled
+    };
+    if let Some(ml) = &a.multiline {
+        let m = &ml.mtext;
+        let layout = if edited { layout_mtext_contents(d, m, &cadcraft_doc::mtext_literal(&a.text.value)) } else { layout_mtext_entity(d, m) };
+        if layout.pieces.iter().any(|p| has_ink(&p.shaped)) { layout.bounds } else { Bounds2::EMPTY }
+    } else {
+        let (shaped, bounds) = place_text_entity(d, &a.text, &a.text.value);
+        if has_ink(&shaped) { bounds } else { Bounds2::EMPTY }
+    }
+}
+
+fn has_ink(shaped: &cadcraft_fonts::Shaped) -> bool {
+    shaped.strokes.iter().chain(shaped.glyphs.iter().flatten()).any(|path| path.len() >= 2)
+}
+
+/// A reference's text extents over the annotation scales for which it can draw.
+fn target_reach(e: &Entity) -> Option<Reach> {
+    let EntityKind::Insert(ins) = &e.kind else { return None };
+    if !editable(e) {
+        return None;
+    }
+    let scales = draw_scales(e);
+    let mut bounds = Bounds2::EMPTY;
+    for a in &ins.attribs {
+        match attrib_reach(ins, a, scales) {
+            Some(Reach::Anywhere) => return Some(Reach::Anywhere),
+            Some(Reach::Within(b)) => bounds = bounds.union(&b),
+            None => {}
+        }
+    }
+    (!bounds.is_empty()).then_some(Reach::Within(bounds))
+}
+
+fn draw_scales(e: &Entity) -> (f64, f64) {
+    if !cadcraft_doc::is_annotative(e) {
+        return (1.0, 1.0);
+    }
+    let (mut lo, mut hi) = (1.0f64, 1.0f64);
+    for s in &e.common.anno_scales {
+        let f = s.factor();
+        if f.is_finite() && f > 0.0 {
+            lo = lo.min(f);
+            hi = hi.max(f);
+        }
+    }
+    (lo * (1.0 - 1e-8), hi * (1.0 + 1e-8))
 }
 
 /// Where attribute `a` of `ins` can draw its text, at any scale in `scales` (smallest, largest),
@@ -725,80 +377,9 @@ fn scaled(o: Vec2, q: Vec2, f: f64) -> Vec2 {
     if f == 1.0 { q } else { o + (q - o) * f }
 }
 
-fn len_u64(n: usize) -> u64 {
-    u64::try_from(n).unwrap_or(u64::MAX)
-}
-
-/// The units a name of `bytes` bytes costs to compare, hash or copy.
-fn name_units(bytes: usize) -> u64 {
-    1u64.saturating_add(len_u64(bytes) / BYTES_PER_UNIT)
-}
-
-/// The units a search of a table of `n` entries for a name of `bytes` bytes costs: one compare
-/// per entry (a compare stops at a length that differs).
-fn table_units(n: usize, bytes: usize) -> u64 {
-    1u64.saturating_add(len_u64(n).saturating_mul(name_units(bytes)))
-}
-
-/// The units finding one object in `store` costs ([`EntityStore::get`], [`EntityStore::position`]):
-/// its chunk among at most as many chunks as objects, then a search of that chunk.
-fn store_search_units(store: &EntityStore) -> u64 {
-    1u64.saturating_add(len_u64(store.len()) / BYTES_PER_UNIT).saturating_add(CHUNK_BOUND / BYTES_PER_UNIT)
-}
-
-/// The block reference with an attribute that can be changed whose attribute text, or whose
-/// geometry, a double-click lands on.
-///
-/// `click.picked` is the ordinary pick at the click in `store` (the space being edited): the
-/// topmost object whose geometry or selection box is there. A reference drawn above it whose
-/// attribute text the renderer draws within the aperture of the click wins (the topmost such
-/// one); otherwise the picked object itself when it is a reference with an attribute to edit;
-/// otherwise nothing. So an object drawn over a reference's attribute text (TEXT, say) still takes
-/// the click.
-///
-/// The budget in `pick` covers both the ordinary pick's editability check and the text search.
-/// When it runs out, the answer is the ordinary pick if the check found an editable attribute,
-/// or `None` otherwise. `targets` is the space's candidate list, kept between clicks.
-pub fn attribute_reference_at(
-    d: &Drawing,
-    store: &EntityStore,
-    click: AttribClick<'_>,
-    targets: &mut AttribTargets,
-    pick: &mut AttribPick,
-) -> Option<Handle> {
-    let fallback = click.picked.filter(|h| pick.editable(store, *h));
-    // ATTMODE (ATTDISP), read once for the click: 0 draws no attribute text, so only the
-    // reference's geometry is there to click.
-    if pick.charge(1).is_none() {
-        return fallback;
-    }
-    let attmode = d.header.i64("ATTMODE", 1);
-    if attmode == 0 {
-        return fallback;
-    }
-    if !targets.refresh(store, pick) {
-        return fallback;
-    }
-    // Only references drawn above the ordinary pick's object compete with it.
-    let above = match click.picked {
-        None => None,
-        Some(h) => {
-            if pick.charge(store_search_units(store)).is_none() {
-                return fallback;
-            }
-            match store.position(h) {
-                Some(i) => Some(i),
-                None => return fallback,
-            }
-        }
-    };
-    targets.find(d, above, &click, attmode, pick).or(fallback)
-}
-
 /// Attribute `a` of `ins` scaled by `f` as the renderer draws an annotative reference's attributes
 /// (`scale_annotative_attrib`), copying only its text and multiline text: the tag, prompt,
-/// properties and the multiline value it was read as stay behind, so their size costs nothing.
-/// The callers pay for the text, style names and column heights before calling.
+/// properties, and the multiline value it was read as stay behind.
 fn scaled_text_copy(a: &Attrib, ins: &Insert, f: f64) -> Attrib {
     let mut s = Attrib {
         tag: String::new(),
@@ -818,8 +399,9 @@ fn scaled_text_copy(a: &Attrib, ins: &Insert, f: f64) -> Attrib {
 mod tests {
     use cadcraft_doc::{Attrib, AttribModes, AttribProps, Common, Drawing, EntityKind, HAlign, Insert, Text, TextStyle, VAlign};
     use cadcraft_geom::{Vec2, Vec3};
+    use serde_json::json;
 
-    use super::{AnnoView, AttribClick, AttribPick, Blocks, Reach, attrib_reach};
+    use super::{AnnoView, AttribClick, Reach, TextSearch, attrib_reach};
 
     /// Whether the renderer draws anything of reference `e` inside `b`: what a display list of the
     /// reference alone holds there (its block's own geometry is far away).
@@ -891,7 +473,7 @@ mod tests {
         let drawn_box = crate::place_text_entity(&d, &value.text, &value.text.value).1;
         let at = drawn_box.center();
         let cases = visibility_cases();
-        assert_eq!(cases.len(), 1_800);
+        let case_count = cases.len();
         let mut drawn_cases = 0;
         for (attmode, invisible, own, def, reference, clip) in cases {
             d.header.set("ATTMODE", cadcraft_doc::HVal::Int(attmode));
@@ -904,8 +486,7 @@ mod tests {
             e.common.layer = reference.into();
             let drawn = renderer_draws_in(&d, &e, &drawn_box);
             let click = AttribClick { at, aperture: 0.0, picked: None, frozen: &[], anno: AnnoView::Model };
-            let mut blocks: Blocks<'_> = std::collections::HashMap::new();
-            let picked = AttribPick::new().drawn_at(&d, &e, &click, attmode, &mut blocks);
+            let picked = TextSearch::new(&d, click, attmode).hits(&e);
             assert_eq!(
                 picked,
                 Some(drawn),
@@ -913,7 +494,7 @@ mod tests {
             );
             drawn_cases += usize::from(drawn);
         }
-        assert!(drawn_cases > 0 && drawn_cases < 1_800, "both outcomes are exercised: {drawn_cases} drawn");
+        assert!(drawn_cases > 0 && drawn_cases < case_count, "both outcomes are exercised: {drawn_cases} drawn");
     }
 
     /// Layers a layout viewport freezes hide the attribute text the viewport would draw: the
@@ -940,9 +521,12 @@ mod tests {
             );
             e.common.layer = reference.into();
             let click = AttribClick { at, aperture: 0.0, picked: None, frozen: &frozen, anno: AnnoView::Viewport(1.0) };
-            let mut blocks: Blocks<'_> = std::collections::HashMap::new();
-            assert_eq!(AttribPick::new().drawn_at(&d, &e, &click, 1, &mut blocks), Some(shown), "own {own:?}, reference on {reference}");
+            assert_eq!(TextSearch::new(&d, click, 1).hits(&e), Some(shown), "own {own:?}, reference on {reference}");
         }
+    }
+
+    fn mtext_at(insert: Vec3, height: f64, width: f64, contents: &str) -> cadcraft_doc::MText {
+        serde_json::from_value(json!({ "insert": insert, "height": height, "width": width, "contents": contents })).unwrap()
     }
 
     fn text(at: Vec3, value: &str, height: f64) -> Text {
@@ -1024,18 +608,7 @@ mod tests {
     fn a_kept_list_sees_a_text_style_change() {
         let mut d = Drawing::default();
         d.blocks.insert("B".into(), std::sync::Arc::new(cadcraft_doc::Block::new("B")));
-        let mtext = cadcraft_doc::MText {
-            insert: Vec3::new(100.0, 0.0, 0.0),
-            height: 1.0,
-            width: 0.0,
-            attach: 1,
-            rotation: 0.0,
-            style: "Standard".into(),
-            contents: "AAAA".into(),
-            line_spacing: 1.0,
-            line_spacing_exact: false,
-            columns: None,
-        };
+        let mtext = mtext_at(Vec3::new(100.0, 0.0, 0.0), 1.0, 0.0, "AAAA");
         let mut a = attrib(text(Vec3::new(100.0, 0.0, 0.0), "AAAA", 1.0));
         a.multiline = Some(cadcraft_doc::MultilineAttrib { mtext: mtext.clone(), read_as: "AAAA".into() });
         let ins = Insert { block: "B".into(), insert: Vec3::new(100.0, 0.0, 0.0), attribs: vec![a], ..Insert::default() };
@@ -1044,7 +617,7 @@ mod tests {
         let mut targets = super::AttribTargets::default();
         let click = |at: Vec2| AttribClick { at, aperture: 0.01, picked: None, frozen: &[], anno: AnnoView::Model };
         let store = d.model.clone();
-        let blank = super::attribute_reference_at(&d, &store, click(Vec2::new(130.0, 15.0)), &mut targets, &mut AttribPick::new());
+        let blank = super::attribute_reference_at(&d, &store, click(Vec2::new(130.0, 15.0)), &mut targets);
         assert_eq!(blank, None);
         if let Some(st) = d.text_styles.iter_mut().find(|s| s.name.eq_ignore_ascii_case("Standard")) {
             st.width_factor = 10.0;
@@ -1054,10 +627,8 @@ mod tests {
         let wide = crate::layout_mtext_entity(&d, &mtext).bounds;
         let at = Vec2::new(f64::midpoint(narrow.max.x, wide.max.x), wide.center().y);
         assert!(wide.contains(at) && !narrow.expand(2.0).contains(at), "{narrow:?} {wide:?} {at:?}");
-        let mut pick = AttribPick::new();
-        let found = super::attribute_reference_at(&d, &store, click(at), &mut targets, &mut pick);
-        assert_eq!(found, Some(h), "{:?}", pick.stats());
-        assert_eq!(pick.stats().chunks_built, 0, "the list was kept: only the layout saw the change");
+        let found = super::attribute_reference_at(&d, &store, click(at), &mut targets);
+        assert_eq!(found, Some(h));
     }
 
     /// An annotative reference draws its attributes scaled about its insertion point: the reach
@@ -1088,18 +659,7 @@ mod tests {
         aligned.text.halign = HAlign::Aligned;
         assert_eq!(attrib_reach(&ins, &aligned, (1.0, 1.0)), Some(Reach::Anywhere));
         let mut multi = attrib(text(Vec3::ZERO, "A", 1.0));
-        let mtext = cadcraft_doc::MText {
-            insert: Vec3::ZERO,
-            height: 1.0,
-            width: 0.0,
-            attach: 1,
-            rotation: 0.0,
-            style: "Standard".into(),
-            contents: "A".into(),
-            line_spacing: 1.0,
-            line_spacing_exact: false,
-            columns: None,
-        };
+        let mtext = mtext_at(Vec3::ZERO, 1.0, 0.0, "A");
         multi.multiline = Some(cadcraft_doc::MultilineAttrib { mtext, read_as: "A".into() });
         assert_eq!(attrib_reach(&ins, &multi, (1.0, 1.0)), Some(Reach::Anywhere));
         let nowhere = attrib(text(Vec3::new(f64::NAN, 0.0, 0.0), "A", 1.0));
@@ -1126,24 +686,14 @@ mod tests {
                 EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(-1_000.0, -1_000.0, 0.0), b: Vec3::new(-999.0, -1_000.0, 0.0) }),
             ));
             d.blocks.insert("B".into(), std::sync::Arc::new(blk));
-            let mtext = cadcraft_doc::MText {
-                insert: Vec3::ZERO,
-                height: 1.0,
-                width: 1.0,
-                attach: 1,
-                rotation: 0.0,
-                style: "Standard".into(),
-                contents: "A\\NB".into(),
-                line_spacing: 1.0,
-                line_spacing_exact: false,
-                columns: Some(cadcraft_doc::MTextColumns {
-                    kind: cadcraft_doc::MTextColumnType::Static,
-                    count: 2,
-                    gutter: 100.0,
-                    height: 10.0,
-                    ..cadcraft_doc::MTextColumns::default()
-                }),
-            };
+            let mut mtext = mtext_at(Vec3::ZERO, 1.0, 1.0, "A\\NB");
+            mtext.columns = Some(cadcraft_doc::MTextColumns {
+                kind: cadcraft_doc::MTextColumnType::Static,
+                count: 2,
+                gutter: 100.0,
+                height: 10.0,
+                ..cadcraft_doc::MTextColumns::default()
+            });
             let mut a = attrib(text(Vec3::ZERO, "A\nB", 1.0));
             a.multiline = Some(cadcraft_doc::MultilineAttrib { mtext, read_as: "A\nB".into() });
             let ins = Insert { block: "B".into(), insert: Vec3::ZERO, attribs: vec![a], ..Insert::default() };
@@ -1161,7 +711,7 @@ mod tests {
             let mut targets = super::AttribTargets::default();
             let mut pick = |at: Vec2| {
                 let click = AttribClick { at, aperture: 0.0, picked: None, frozen: &[], anno: AnnoView::Model };
-                super::attribute_reference_at(&d, &store, click, &mut targets, &mut AttribPick::new())
+                super::attribute_reference_at(&d, &store, click, &mut targets)
             };
             let inside = layout.center();
             assert_eq!(pick(inside), Some(h), "factor {factor} centre {inside:?} of {layout:?}");
@@ -1185,18 +735,7 @@ mod tests {
         a.tag = big.clone();
         a.prompt = big.clone();
         a.props.layer = Some(big.clone());
-        let mtext = cadcraft_doc::MText {
-            insert: Vec3::new(10.0, 0.0, 0.0),
-            height: 1.0,
-            width: 4.0,
-            attach: 1,
-            rotation: 0.0,
-            style: "Standard".into(),
-            contents: "A".into(),
-            line_spacing: 1.0,
-            line_spacing_exact: false,
-            columns: None,
-        };
+        let mtext = mtext_at(Vec3::new(10.0, 0.0, 0.0), 1.0, 4.0, "A");
         a.multiline = Some(cadcraft_doc::MultilineAttrib { mtext, read_as: big });
         let ins = Insert { block: "B".into(), insert: Vec3::new(2.0, 0.0, 0.0), attribs: vec![], ..Insert::default() };
         let copy = super::scaled_text_copy(&a, &ins, 0.5);
@@ -1209,77 +748,26 @@ mod tests {
         assert_eq!(Some(&ml.mtext), full.multiline.as_ref().map(|m| &m.mtext), "the multiline text scales as the renderer scales it");
     }
 
-    /// A scaled text copies its style name as well as its value, so the auxiliary single-line
-    /// style of a multiline attribute is paid for before its layout, even though only the
-    /// multiline style is read. An oversized single-line style stops `text_box` at that charge:
-    /// the pick runs out and lays nothing out rather than laying the text out and reporting its box.
     #[test]
-    fn a_scaled_multiline_attributes_auxiliary_is_paid_for_before_its_layout() {
-        let d = Drawing::default();
-        let mtext = cadcraft_doc::MText {
-            insert: Vec3::new(10.0, 0.0, 0.0),
-            height: 1.0,
-            width: 4.0,
-            attach: 1,
-            rotation: 0.0,
-            style: "Standard".into(),
-            contents: "A".into(),
-            line_spacing: 1.0,
-            line_spacing_exact: false,
-            columns: None,
-        };
-        let mut a = attrib(text(Vec3::new(10.0, 0.0, 0.0), "A", 1.0));
-        a.multiline = Some(cadcraft_doc::MultilineAttrib { mtext, read_as: "A".into() });
-        // The single-line style is not the multiline one; `scaled_text_copy` copies both texts.
-        a.text.style = "S".repeat(2_000_000);
-        let ins = Insert { block: "B".into(), insert: Vec3::new(2.0, 0.0, 0.0), attribs: vec![], ..Insert::default() };
-        // Enough for the layout of a one-byte value without that copy (about 1,500 units), far
-        // too little for the style's 2,000,000 bytes at 16 units each.
-        let mut pick = AttribPick::with_budget(100_000);
-        let laid = pick.text_box(&d, &ins, &a, 0.5);
-        let stats = pick.stats();
-        assert_eq!(stats.text_layouts, 0, "the layout was not paid for: {stats:?}");
-        assert!(stats.exhausted, "the auxiliary style's charge did not run out the budget: {stats:?}");
-        assert_eq!(laid, None, "a budget that cannot pay for the copy lays nothing out");
-    }
-
-    /// One store chunk of 1,024 references costs more than a 1,500-unit budget. Later clicks
-    /// continue that chunk and finish it; each object is read once.
-    #[test]
-    fn a_chunk_bigger_than_the_budget_is_finished_by_later_clicks() {
-        const REFS: usize = 1_024;
+    fn a_chunk_larger_than_one_refresh_can_finish_on_a_later_click() {
         let mut d = Drawing::default();
         d.blocks.insert("B".into(), std::sync::Arc::new(cadcraft_doc::Block::new("B")));
-        for i in 0..REFS {
-            let x = i as f64 * 100.0;
+        let mut last = None;
+        for i in 0..12 {
+            let x = f64::from(i) * 100.0;
             let a = attrib(text(Vec3::new(x, 1.0, 0.0), "A", 1.0));
+            let at = crate::place_text_entity(&d, &a.text, &a.text.value).1.center();
             let ins = Insert { block: "B".into(), insert: Vec3::new(x, 0.0, 0.0), attribs: vec![a], ..Insert::default() };
-            d.add(&cadcraft_doc::Space::Model, Common::default(), EntityKind::Insert(ins)).expect("added");
+            let h = d.add(&cadcraft_doc::Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+            last = Some((h, at));
         }
-        let store = d.model.clone();
-        assert_eq!(store.chunk_slices().count(), 1, "the references share one chunk");
+        let (h, at) = last.unwrap();
+        let batch = d.model.len() / 2;
         let mut targets = super::AttribTargets::default();
-        let mut clicks = 0u32;
-        let mut visits = 0u64;
-        loop {
-            clicks += 1;
-            assert!(clicks <= 4, "a chunk of {REFS} references never finished under a 1,500 budget");
-            let mut pick = AttribPick::with_budget(1_500);
-            let done = targets.refresh(&store, &mut pick);
-            let stats = pick.stats();
-            visits += stats.entities_visited;
-            if clicks == 1 {
-                assert!(!done, "one budget cannot build {REFS} references");
-                assert!(stats.exhausted, "{stats:?}");
-                assert!(stats.entities_visited < REFS as u64, "the first click stops inside the chunk: {stats:?}");
-            }
-            if done {
-                assert!(clicks > 1, "later clicks were not needed");
-                break;
-            }
-            assert!(stats.exhausted, "click {clicks} stopped inside the chunk: {stats:?}");
-        }
-        assert_eq!(visits, REFS as u64, "each object of the chunk is read once");
+        assert!(!targets.refresh(&d.model, batch));
+        assert!(targets.refresh(&d.model, batch));
+        let click = AttribClick { at, aperture: 0.0, picked: None, frozen: &[], anno: AnnoView::Model };
+        assert_eq!(super::attribute_reference_at(&d, &d.model, click, &mut targets), Some(h));
     }
 
     /// Scaling a finite anchor by the reference's largest supported factor overflows. The reach is

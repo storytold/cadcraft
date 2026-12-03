@@ -596,9 +596,7 @@ mod props;
 mod text_entity;
 mod viewports;
 
-pub use attrib_pick::{
-    AnnoView, AttribClick, AttribPick, AttribPickStats, AttribTargets, MAX_ATTRIB_PICK_WORK, REACH_HEIGHTS_PER_BYTE, attribute_reference_at,
-};
+pub use attrib_pick::{AnnoView, AttribClick, AttribTargets, attribute_reference_at};
 pub use dim_draw::{dim_text, dimension_in};
 pub use display::{DImage, DPrim, DisplayList, Kind, MAX_TRANSPARENCY, NO_LAYER, PlotText, VIEWPORT_CONTENT, alpha};
 pub use pipeline::{Options, build, build_entities, build_entities_in_viewport, build_plot};

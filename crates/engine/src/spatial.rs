@@ -57,21 +57,19 @@ fn touches(b: &Bounds2, env: &AABB<[f64; 2]>) -> bool {
 }
 
 impl ChunkIx {
-    fn build(d: &Drawing, key: usize, items: &[Arc<Entity>], anno: AnnoKey) -> ChunkIx {
+    fn build(d: &Drawing, key: usize, items: &[Arc<Entity>]) -> ChunkIx {
         let mut infinite = Vec::new();
         // One block-bounds cache for the chunk: references to the same block measure it once.
         let mut cache = BlockBoundsCache::default();
-        let viewport_scale = anno.viewport.then_some(f64::from_bits(anno.factor));
         let bounds = items
             .iter()
             .enumerate()
             .map(|(i, e)| {
-                let Some(e) = crate::select::entity_for_pick(e, viewport_scale, anno.all_visible) else { return Bounds2::EMPTY };
                 if matches!(e.kind, EntityKind::XLine(_) | EntityKind::Ray(_)) {
                     infinite.push(u32::try_from(i).unwrap_or(u32::MAX));
                 }
-                let b = entity_bounds_cached(d, &e, 0, &mut cache);
-                crate::select::pick_bounds(d, &e, b)
+                let b = entity_bounds_cached(d, e, 0, &mut cache);
+                crate::select::pick_bounds(d, e, b)
             })
             .collect::<Vec<_>>();
         let envelope = bounds.iter().filter_map(rect).reduce(|a, b| a.merged(&b));
@@ -94,7 +92,8 @@ pub struct SpatialIndex {
     dimscale: f64,
     /// ATTMODE: a block reference takes room for the constant attribute values it shows.
     attmode: i64,
-    anno: AnnoKey,
+    /// Annotation scale factor and ANNOALLVISIBLE: annotative objects measure at that scale.
+    anno: (u64, bool),
     /// Layers turned off or frozen: block contents on them take no room in their inserts.
     hidden_layers: Vec<String>,
     /// (draw index of the chunk's first entity, chunk), in draw order.
@@ -107,17 +106,9 @@ pub struct SpatialIndex {
     len: usize,
 }
 
-/// The annotation context for these bounds. Layout sheets in the ordinary index measure at 1:1.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct AnnoKey {
-    factor: u64,
-    all_visible: bool,
-    viewport: bool,
-}
-
-fn anno_key(d: &Drawing, viewport_scale: Option<f64>) -> AnnoKey {
-    let factor = viewport_scale.unwrap_or_else(|| d.current_anno_scale().factor()).to_bits();
-    AnnoKey { factor, all_visible: d.anno_all_visible(), viewport: viewport_scale.is_some() }
+/// What annotative objects' bounds depend on besides the objects themselves.
+fn anno_key(d: &Drawing) -> (u64, bool) {
+    (d.current_anno_scale().factor().to_bits(), d.anno_all_visible())
 }
 
 fn hidden_layers(d: &Drawing) -> impl Iterator<Item = &str> {
@@ -149,13 +140,13 @@ fn patch_tree(tree: &RTree<Item>, removed: impl Iterator<Item = Item>, inserted:
 impl SpatialIndex {
     /// Build an index over a store (no caching).
     pub fn build(d: &Drawing, store: &EntityStore) -> SpatialIndex {
-        Self::build_from(d, store, None, anno_key(d, None))
+        Self::build_from(d, store, None)
     }
 
     /// Build, reusing `prev` for chunks the two stores share (only when the bounds context —
-    /// blocks, dimension styles, DIMSCALE, ATTMODE, annotation scale, hidden layers — is the same).
-    fn build_from(d: &Drawing, store: &EntityStore, prev: Option<&SpatialIndex>, anno: AnnoKey) -> SpatialIndex {
-        let prev = prev.filter(|p| p.same_context(d, anno));
+    /// blocks, dimension styles, DIMSCALE, ATTMODE, hidden layers — is the same).
+    fn build_from(d: &Drawing, store: &EntityStore, prev: Option<&SpatialIndex>) -> SpatialIndex {
+        let prev = prev.filter(|p| p.same_context(d));
         let old: std::collections::HashMap<usize, Arc<ChunkIx>> =
             prev.map(|p| p.chunks.iter().map(|(_, c)| (c.key, c.clone())).collect()).unwrap_or_default();
         let mut chunks = Vec::new();
@@ -169,7 +160,7 @@ impl SpatialIndex {
                     c.clone()
                 }
                 _ => {
-                    let c = Arc::new(ChunkIx::build(d, key, items, anno));
+                    let c = Arc::new(ChunkIx::build(d, key, items));
                     fresh.push(c.clone());
                     c
                 }
@@ -192,7 +183,7 @@ impl SpatialIndex {
             dim_styles: d.dim_styles.to_vec(),
             dimscale: d.header.f64("DIMSCALE", 1.0),
             attmode: d.header.i64("ATTMODE", 1),
-            anno,
+            anno: anno_key(d),
             hidden_layers: hidden_layers(d).map(str::to_owned).collect(),
             chunks,
             offsets,
@@ -202,18 +193,18 @@ impl SpatialIndex {
         }
     }
 
-    fn same_context(&self, d: &Drawing, anno: AnnoKey) -> bool {
+    fn same_context(&self, d: &Drawing) -> bool {
         self.blocks.len() == d.blocks.len()
             && self.blocks.iter().zip(&d.blocks).all(|((ka, a), (kb, b))| ka == kb && Arc::ptr_eq(a, b))
             && self.dimscale.to_bits() == d.header.f64("DIMSCALE", 1.0).to_bits()
             && self.attmode == d.header.i64("ATTMODE", 1)
             && self.dim_styles == *d.dim_styles
-            && self.anno == anno
+            && self.anno == anno_key(d)
             && self.hidden_layers.iter().map(String::as_str).eq(hidden_layers(d))
     }
 
-    fn matches(&self, d: &Drawing, store: &EntityStore, anno: AnnoKey) -> bool {
-        self.store.same_as(store) && self.same_context(d, anno)
+    fn matches(&self, d: &Drawing, store: &EntityStore) -> bool {
+        self.store.same_as(store) && self.same_context(d)
     }
 
     pub fn len(&self) -> usize {
@@ -369,29 +360,20 @@ pub fn index(d: &Drawing, space: &Space) -> Option<Arc<SpatialIndex>> {
     Some(index_store(d, store))
 }
 
-/// A separate set of model-space bounds for the attribute editor's viewport geometry pick.
-pub(crate) fn viewport_index(d: &Drawing, scale: f64) -> Option<Arc<SpatialIndex>> {
-    (d.model.len() >= MIN_INDEXED).then(|| cached_index(d, &d.model, anno_key(d, Some(scale))))
-}
-
 /// The cached index for a store regardless of its size.
 pub fn index_store(d: &Drawing, store: &EntityStore) -> Arc<SpatialIndex> {
-    cached_index(d, store, anno_key(d, None))
-}
-
-fn cached_index(d: &Drawing, store: &EntityStore, anno: AnnoKey) -> Arc<SpatialIndex> {
-    let prev = {
+    {
         let mut cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(pos) = cache.iter().position(|ix| ix.matches(d, store, anno)) {
+        if let Some(pos) = cache.iter().position(|ix| ix.matches(d, store)) {
             let ix = cache.remove(pos);
             cache.push(ix.clone());
             return ix;
         }
-        // The most recent index for this scale is the likeliest ancestor of this store.
-        cache.iter().rev().find(|ix| ix.anno == anno).cloned()
-    };
-    // Build outside the lock so other threads aren't blocked.
-    let ix = Arc::new(SpatialIndex::build_from(d, store, prev.as_deref(), anno));
+    }
+    // The most recent index is the likeliest ancestor of this store (one edit ago): reuse its
+    // unchanged chunks. Build outside the lock so other threads aren't blocked.
+    let prev = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).last().cloned();
+    let ix = Arc::new(SpatialIndex::build_from(d, store, prev.as_deref()));
     let mut cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     // Drop entries whose store this one supersedes cheaply: keep the most recent ones.
     while cache.len() >= CACHE_SIZE {
@@ -564,8 +546,8 @@ mod tests {
             for k in 0..400 {
                 let p = Vec2::new(r.r(-5.0, 105.0), r.r(-5.0, 105.0));
                 let ap = [0.05, 0.3, 1.5][k % 3];
-                let a = select::pick_with(&d, &Space::Model, &ix, &[], p, ap, None);
-                let b = select::pick_with(&d, &Space::Model, &None, &[], p, ap, None);
+                let a = select::pick_with(&d, &Space::Model, &ix, &[], p, ap);
+                let b = select::pick_with(&d, &Space::Model, &None, &[], p, ap);
                 assert_eq!(a, b, "seed {seed} p {p:?} ap {ap}");
                 hits += usize::from(a.is_some());
             }
@@ -621,9 +603,9 @@ mod tests {
             for k in 0..240 {
                 let p = Vec2::new(r.r(-5.0, 105.0), r.r(-5.0, 105.0));
                 let ap = [0.05, 0.3, 1.5, 30.0][k % 4];
-                let want = select::pick_with(&d, &Space::Model, &None, &[], p, ap, None);
+                let want = select::pick_with(&d, &Space::Model, &None, &[], p, ap);
                 for (sorted_max, budget) in [(0, 0), (0, 1), (0, 50), (0, usize::MAX), (3, 7), (1024, 4096), (usize::MAX, 0)] {
-                    let got = select::pick_scanning(&d, &Space::Model, &ix, &[], p, ap, None, sorted_max, budget);
+                    let got = select::pick_scanning(&d, &Space::Model, &ix, &[], p, ap, sorted_max, budget);
                     assert_eq!(got, want, "p {p:?} ap {ap} sorted_max {sorted_max} budget {budget}");
                 }
                 hits += usize::from(want.is_some());
@@ -650,15 +632,11 @@ mod tests {
         let query = Bounds2::new(p, p).expand(2.0 * ap);
         assert!(matches!(ix.as_ref().unwrap().query_at_most(&query, true, 1024), Some(None)), "test needs more than 1024 candidates");
         let frozen = ["frozen".to_string()];
-        assert_eq!(select::pick_with(&d, &Space::Model, &ix, &[], p, ap, None), Some(topmost));
-        assert_eq!(select::pick_with(&d, &Space::Model, &ix, &frozen, p, ap, None), Some(shown), "topmost-first read");
-        assert_eq!(select::pick_with(&d, &Space::Model, &None, &frozen, p, ap, None), Some(shown), "no index");
+        assert_eq!(select::pick_with(&d, &Space::Model, &ix, &[], p, ap), Some(topmost));
+        assert_eq!(select::pick_with(&d, &Space::Model, &ix, &frozen, p, ap), Some(shown), "topmost-first read");
+        assert_eq!(select::pick_with(&d, &Space::Model, &None, &frozen, p, ap), Some(shown), "no index");
         for budget in [0, 1, 3, 9] {
-            assert_eq!(
-                select::pick_scanning(&d, &Space::Model, &ix, &frozen, p, ap, None, 1024, budget),
-                Some(shown),
-                "below the floor, budget {budget}"
-            );
+            assert_eq!(select::pick_scanning(&d, &Space::Model, &ix, &frozen, p, ap, 1024, budget), Some(shown), "below the floor, budget {budget}");
         }
     }
 
@@ -716,7 +694,7 @@ mod tests {
         for (p, ap) in
             [(Vec2::new(f64::NAN, 1.0), 1.0), (Vec2::new(1.0, 1.0), f64::NAN), (Vec2::new(f64::INFINITY, 0.0), 1.0), (Vec2::new(50.0, 50.0), 1e300)]
         {
-            assert_eq!(select::pick_with(&d, &Space::Model, &ix, &[], p, ap, None), select::pick_with(&d, &Space::Model, &None, &[], p, ap, None));
+            assert_eq!(select::pick_with(&d, &Space::Model, &ix, &[], p, ap), select::pick_with(&d, &Space::Model, &None, &[], p, ap));
         }
         let bx = Bounds2 { min: Vec2::new(f64::NEG_INFINITY, 0.0), max: Vec2::new(f64::INFINITY, 50.0) };
         assert_eq!(
@@ -790,9 +768,8 @@ mod tests {
         assert!(select::select_window(&d, &Space::Model, small, false).is_empty());
 
         d.layer_mut("HID").unwrap().on = false;
-        let anno = anno_key(&d, None);
-        assert!(!shown.matches(&d, &d.model, anno));
-        let reused = SpatialIndex::build_from(&d, &d.model, Some(&shown), anno);
+        assert!(!shown.matches(&d, &d.model));
+        let reused = SpatialIndex::build_from(&d, &d.model, Some(&shown));
         let fresh = SpatialIndex::build(&d, &d.model);
         let last = u32::try_from(MIN_INDEXED).unwrap();
         assert_eq!(reused.bounds(last), fresh.bounds(last));
@@ -853,9 +830,8 @@ mod tests {
         let hidden = SpatialIndex::build(&d, &d.model);
 
         d.header.set_i64("ATTMODE", 1);
-        let anno = anno_key(&d, None);
-        assert!(!hidden.matches(&d, &d.model, anno));
-        let reused = SpatialIndex::build_from(&d, &d.model, Some(&hidden), anno);
+        assert!(!hidden.matches(&d, &d.model));
+        let reused = SpatialIndex::build_from(&d, &d.model, Some(&hidden));
         let fresh = SpatialIndex::build(&d, &d.model);
         let last = u32::try_from(MIN_INDEXED).unwrap();
         assert_eq!(reused.bounds(last), fresh.bounds(last));
@@ -901,7 +877,7 @@ mod tests {
                     d.modify_entity(h, |e| e.kind.transform(&cadcraft_geom::Mat3::translate(Vec2::new(dx, dy)))).unwrap();
                 }
             }
-            let inc = SpatialIndex::build_from(&d, &d.model, Some(&prev), anno_key(&d, None));
+            let inc = SpatialIndex::build_from(&d, &d.model, Some(&prev));
             let fresh = SpatialIndex::build(&d, &d.model);
             assert_eq!(inc.len(), fresh.len());
             for _ in 0..20 {

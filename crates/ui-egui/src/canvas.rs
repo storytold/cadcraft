@@ -122,6 +122,7 @@ pub struct CanvasState {
     /// The block references with an attribute to edit, for a double-click on their attribute text
     /// ([`pick::editable_block_at`]); kept between double-clicks, rebuilt for what changed.
     attrib_targets: cadcraft_render::AttribTargets,
+    attrib_drawing: Option<u64>,
     /// Set when the app runs on wgpu: entities are drawn by [`crate::gpu`]; otherwise on the CPU.
     pub gpu: Option<crate::gpu::GpuTarget>,
     /// The wgpu device, for background rebuilds to create their buffers (see [`rebuild`]).
@@ -225,6 +226,14 @@ pub struct CanvasState {
 type CycleKey = (Option<String>, Option<String>, u64, u64, Vec2, f64);
 
 impl CanvasState {
+    /// The attribute target cache owns a store snapshot. Drop it as soon as the active drawing changes.
+    pub(crate) fn sync_attribute_drawing(&mut self, drawing: Option<u64>) {
+        if self.attrib_drawing != drawing {
+            self.attrib_drawing = drawing;
+            self.attrib_targets = cadcraft_render::AttribTargets::default();
+        }
+    }
+
     /// The active MSPACE viewport's contents when they are drawn apart from the layout's list
     /// (see [`VpContent`]): where they are on paper at the viewport's current view, and how many
     /// times they have been built.
@@ -689,7 +698,8 @@ fn handle_double_click(app: &mut CadApp, ctx: DoubleClickContext<'_>) -> Option<
         // viewport, or a click in MSPACE, still goes to the viewport.
         if !in_active
             && app.session.running.is_none()
-            && app.session.state().is_ok_and(|st| st.mspace.is_none() && st.viewport_at(pp).is_none())
+            && app.session.state().is_ok_and(|st| st.mspace.is_none())
+            && app.session.viewport_at(pp).is_none()
             && let Some(h) = editable_block_at(app, pp)
         {
             app.session.set_selection(vec![h]);

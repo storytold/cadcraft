@@ -135,6 +135,123 @@ fn double_clicking_an_attributes_text_opens_the_editor_too() {
     assert_editor_on(h.state(), reference);
 }
 
+#[test]
+fn double_clicking_rotated_and_mirrored_attribute_text_opens_the_editor() {
+    for (rotation, scale) in [(90, [1, 1]), (0, [-1, 1])] {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        define_block(&mut app);
+        let inserted =
+            app.run("insert", json!({ "name": "Tag", "at": [100, 0], "rotation": rotation, "scale": scale, "attribs": { "NO": "7" } })).unwrap();
+        let reference = Handle::parse_hex(inserted["handle"].as_str().unwrap()).unwrap();
+        let bounds = drawn_box(&app, reference, "NO");
+        show_box(&mut app, bounds);
+        let mut h = harness(app);
+        let at = between_strokes(h.state(), reference, "NO", |picked| picked.is_none());
+        double_click(&mut h, at);
+        assert_editor_on(h.state(), reference);
+    }
+}
+
+#[test]
+fn double_clicking_a_locked_reference_refuses_before_opening_the_editor() {
+    let (mut app, reference) = app_with_reference();
+    app.run("layer.set", json!({ "name": "0", "locked": true })).unwrap();
+    let mut h = harness(app);
+    let at = between_strokes(h.state(), reference, "NO", |picked| picked.is_none());
+    double_click(&mut h, at);
+    assert!(h.state().ui.dialog.is_none());
+    assert!(h.state().session.running.is_none());
+    assert!(h.state().session.log.iter().any(|line| line.contains("the reference is on a locked layer")));
+}
+
+#[test]
+fn eattedit_prompts_quietly_when_the_preselection_contains_no_reference() {
+    let (mut app, _) = app_with_reference();
+    let line = app.run("line", json!({ "points": [[0, 0], [1, 1]] })).unwrap();
+    let handle = Handle::parse_hex(line["handles"][0].as_str().unwrap()).unwrap();
+    app.session.set_selection(vec![handle]);
+    app.start("eattedit");
+    assert!(app.ui.dialog.is_none());
+    assert!(app.session.prompt_text().contains("Select block reference"));
+    assert!(!app.session.log.iter().any(|line| line.contains("Select a block reference.")));
+}
+
+#[test]
+fn closing_or_switching_drawings_releases_the_attribute_target_cache() {
+    for switch in [false, true] {
+        let (app, reference) = app_with_reference();
+        let mut h = harness(app);
+        let entity = std::sync::Arc::downgrade(h.state().session.doc().unwrap().entity(reference).unwrap());
+        let before = entity.strong_count();
+        let at = between_strokes(h.state(), reference, "NO", |picked| picked.is_none());
+        double_click(&mut h, at);
+        assert_editor_on(h.state(), reference);
+        let cached = entity.strong_count();
+        assert!(cached > before, "the double-click must populate the cache");
+        if switch {
+            h.state_mut().session.new_drawing(true);
+        } else {
+            h.state_mut().run("close", json!({})).unwrap();
+        }
+        h.run_steps(3);
+        if switch {
+            assert!(entity.upgrade().is_some(), "the inactive drawing is still open");
+            assert!(entity.strong_count() < cached, "the cache no longer holds the inactive drawing");
+        } else {
+            assert!(entity.upgrade().is_none(), "the cache no longer holds the closed drawing");
+        }
+    }
+}
+
+#[test]
+fn the_layout_cap_only_stops_nearby_visible_text() {
+    for (y, hidden, opens) in [(300.0, false, true), (5.0, true, true), (5.0, false, false)] {
+        let (mut app, reference) = app_with_reference();
+        with_attrib(&mut app, reference, "NO", |a| a.text.height = 1.0);
+        {
+            let d = app.session.doc_mut().unwrap();
+            d.ensure_layer("OFF");
+            d.layer_mut("OFF").unwrap().on = false;
+            let EntityKind::Insert(mut miss) = d.entity(reference).unwrap().kind.clone() else { panic!("not a block reference") };
+            miss.attribs.retain(|a| a.tag == "NO");
+            miss.attribs[0].text.insert.y = y;
+            if hidden {
+                miss.attribs[0].props.layer = Some("OFF".into());
+            }
+            // The upper references' text boxes miss the click. Their extents overlap it only
+            // when they are nearby, and hidden text spends none of the layout allowance.
+            for _ in 0..300 {
+                d.add(&Space::Model, Common::default(), EntityKind::Insert(miss.clone())).unwrap();
+            }
+        }
+        let mut h = harness(app);
+        let at = between_strokes(h.state(), reference, "NO", |picked| picked.is_none());
+        double_click(&mut h, at);
+        if opens {
+            assert_editor_on(h.state(), reference);
+        } else {
+            assert!(h.state().ui.dialog.is_none(), "the layout cap stops before the lower reference");
+        }
+    }
+}
+
+#[test]
+fn attmode_controls_whether_invisible_attribute_text_opens_the_editor() {
+    let (mut app, reference) = app_with_reference();
+    with_attrib(&mut app, reference, "NO", |a| a.invisible = true);
+    with_attrib(&mut app, reference, "NOTE", |a| a.text.value.clear());
+    app.session.doc_mut().unwrap().header.set_i64("ATTMODE", 1);
+    let mut h = harness(app);
+    let at = between_strokes(h.state(), reference, "NO", |picked| picked.is_none());
+    double_click(&mut h, at);
+    assert!(h.state().ui.dialog.is_none());
+    h.run_steps(30);
+    h.state_mut().session.doc_mut().unwrap().header.set_i64("ATTMODE", 2);
+    let at = between_strokes(h.state(), reference, "NO", |picked| picked.is_none());
+    double_click(&mut h, at);
+    assert_editor_on_attribute(h.state(), reference, "7");
+}
+
 /// The first click between an attribute's strokes opens a selection window. When the second
 /// press and release arrive in one frame, opening the editor must clear the window.
 #[test]
@@ -362,18 +479,7 @@ fn double_clicking_wrapped_multiline_attribute_text_opens_the_editor() {
     // Wrapped MTEXT: one paragraph, several drawn lines. The extents count its `\P` breaks, not
     // its wrapped lines, so their box stops at the first line.
     let contents = "AAAAA BBBBB CCCCC DDDDD EEEEE FFFFF";
-    let m = MText {
-        insert: Vec3::new(100.0, -10.0, 0.0),
-        height: 1.0,
-        width: 4.0,
-        attach: 1,
-        rotation: 0.0,
-        style: "Standard".into(),
-        contents: contents.into(),
-        line_spacing: 1.0,
-        line_spacing_exact: false,
-        columns: None,
-    };
+    let m = mtext_at(Vec3::new(100.0, -10.0, 0.0), 1.0, 4.0, contents);
     with_attrib(&mut app, reference, "NO", |a| {
         a.text.value = contents.into();
         a.multiline = Some(MultilineAttrib { mtext: m, read_as: contents.into() });
@@ -469,7 +575,7 @@ fn an_attribute_frozen_in_the_viewport_is_not_clickable() {
 }
 
 #[test]
-fn the_attribute_editor_uses_the_viewport_scale_for_reference_geometry() {
+fn the_attribute_editor_uses_the_viewport_scale_for_text() {
     for filler in [0, 300] {
         let (mut app, hidden) = app_with_reference();
         let r = app.run("insert", json!({ "name": "Tag", "at": [135, 0], "attribs": { "NO": "7" } })).unwrap();
@@ -503,16 +609,17 @@ fn the_attribute_editor_uses_the_viewport_scale_for_reference_geometry() {
         app.session.execute("mspace", &json!({})).unwrap();
         assert_eq!(app.session.state().unwrap().mspace, Some(viewport));
         app.canvas.zoom_pending = false;
-        let hidden_at = Vec2::new(105.0, 0.0);
-        let shown_at = Vec2::new(150.0, 0.0);
-        assert_eq!(cadcraft_engine::cmd::curves::pick_at(&app.session, hidden_at), Some(hidden), "ordinary pick still uses CANNOSCALE");
+        let shown_at = {
+            let d = app.session.doc().unwrap();
+            let EntityKind::Insert(ins) = &d.entity(shown).unwrap().kind else { panic!("not a block reference") };
+            let mut a = ins.attribs.iter().find(|a| a.tag == "NO").unwrap().clone();
+            cadcraft_engine::doc::scale_annotative_attrib(&mut a, ins.insert, 2.0);
+            cadcraft_render::place_text_entity(d, &a.text, &a.text.value).1.center()
+        };
         let mut h = harness(app);
-        double_click(&mut h, hidden_at);
-        assert!(h.state().ui.dialog.is_none(), "the viewport does not show the 1:1 reference");
-        h.run_steps(30);
+        assert_eq!(cadcraft_engine::cmd::curves::pick_at(&h.state().session, shown_at), None, "ordinary pick still hides the 1:2 reference");
         double_click(&mut h, shown_at);
         assert_editor_on(h.state(), shown);
-        assert_eq!(cadcraft_engine::cmd::curves::pick_at(&h.state().session, shown_at), None, "ordinary pick still hides the 1:2 reference");
     }
 }
 
@@ -534,6 +641,21 @@ fn attribute_text_clipped_away_by_xclip_is_not_clickable() {
     double_click(&mut h, at);
     assert!(h.state().ui.dialog.is_none(), "the clip boundary hides the attribute's text: no editor");
     assert!(h.state().session.running.is_none(), "and no command starts");
+    h.run_steps(30);
+    h.state_mut()
+        .session
+        .doc_mut()
+        .unwrap()
+        .modify_entity(reference, |e| {
+            if let EntityKind::Insert(i) = &mut e.kind
+                && let Some(c) = &mut i.clip
+            {
+                c.inverted = true;
+            }
+        })
+        .unwrap();
+    double_click(&mut h, at);
+    assert_editor_on(h.state(), reference);
 }
 
 #[test]
@@ -597,6 +719,10 @@ fn show_box(app: &mut CadApp, b: cadcraft_geom::Bounds2) {
 }
 
 /// A multiline attribute value with its contents, drawn as the renderer lays it out.
+fn mtext_at(insert: Vec3, height: f64, width: f64, contents: &str) -> MText {
+    serde_json::from_value(json!({ "insert": insert, "height": height, "width": width, "contents": contents })).unwrap()
+}
+
 fn multiline(value: &str, mtext: MText) -> MultilineAttrib {
     MultilineAttrib { mtext, read_as: value.into() }
 }
@@ -606,18 +732,7 @@ fn double_clicking_multiline_text_with_an_inline_height_opens_the_editor() {
     let (mut app, reference) = app_with_reference();
     // `\H1000x;` makes the line 1,000 units high, as the renderer draws it. A click on the
     // rendered line is far below the nine bytes the old region estimated.
-    let m = MText {
-        insert: Vec3::new(100.0, 0.0, 0.0),
-        height: 1.0,
-        width: 0.0,
-        attach: 1,
-        rotation: 0.0,
-        style: "Standard".into(),
-        contents: "\\H1000x;A".into(),
-        line_spacing: 1.0,
-        line_spacing_exact: false,
-        columns: None,
-    };
+    let m = mtext_at(Vec3::new(100.0, 0.0, 0.0), 1.0, 0.0, "\\H1000x;A");
     with_attrib(&mut app, reference, "NO", |a| {
         a.text.value = "A".into();
         a.multiline = Some(multiline("A", m));
@@ -641,18 +756,7 @@ fn double_clicking_multiline_text_with_an_inline_height_opens_the_editor() {
 fn double_clicking_multiline_text_with_an_inline_width_opens_the_editor() {
     let (mut app, reference) = app_with_reference();
     // `\W50;` is the inline width factor, which the extents' style width (1) does not know.
-    let m = MText {
-        insert: Vec3::new(100.0, 0.0, 0.0),
-        height: 1.0,
-        width: 0.0,
-        attach: 1,
-        rotation: 0.0,
-        style: "Standard".into(),
-        contents: "\\W50;AAAAAAAAAA".into(),
-        line_spacing: 1.0,
-        line_spacing_exact: false,
-        columns: None,
-    };
+    let m = mtext_at(Vec3::new(100.0, 0.0, 0.0), 1.0, 0.0, "\\W50;AAAAAAAAAA");
     with_attrib(&mut app, reference, "NO", |a| {
         a.text.value = "AAAAAAAAAA".into();
         a.multiline = Some(multiline("AAAAAAAAAA", m));
@@ -678,18 +782,8 @@ fn double_clicking_multiline_text_with_wide_line_spacing_opens_the_editor() {
     // Six lines at four times the line spacing: the last line is farther from the insertion
     // point than a byte-count estimate covers.
     let contents = "A\\PB\\PC\\PD\\PE\\PF";
-    let m = MText {
-        insert: Vec3::new(100.0, 0.0, 0.0),
-        height: 1.0,
-        width: 0.0,
-        attach: 1,
-        rotation: 0.0,
-        style: "Standard".into(),
-        contents: contents.into(),
-        line_spacing: 4.0,
-        line_spacing_exact: false,
-        columns: None,
-    };
+    let mut m = mtext_at(Vec3::new(100.0, 0.0, 0.0), 1.0, 0.0, contents);
+    m.line_spacing = 4.0;
     with_attrib(&mut app, reference, "NO", |a| {
         a.text.value = "A\nB\nC\nD\nE\nF".into();
         a.multiline = Some(multiline("A\nB\nC\nD\nE\nF", m));
@@ -709,18 +803,7 @@ fn double_clicking_multiline_text_with_a_repaired_height_opens_the_editor() {
     let (mut app, reference) = app_with_reference();
     // A non-positive height: the layout repairs it to 1, as the renderer draws it. The old
     // region rejected it outright.
-    let m = MText {
-        insert: Vec3::new(100.0, 0.0, 0.0),
-        height: 0.0,
-        width: 0.0,
-        attach: 1,
-        rotation: 0.0,
-        style: "Standard".into(),
-        contents: "A".into(),
-        line_spacing: 1.0,
-        line_spacing_exact: false,
-        columns: None,
-    };
+    let m = mtext_at(Vec3::new(100.0, 0.0, 0.0), 0.0, 0.0, "A");
     with_attrib(&mut app, reference, "NO", |a| {
         a.text.value = "A".into();
         a.multiline = Some(multiline("A", m));
@@ -741,18 +824,7 @@ fn double_clicking_long_multiline_text_opens_the_editor() {
     // Over 10,000 bytes is valid text, drawn like any other; the old byte guard made it
     // unclickable rather than bounding the work.
     let contents = "A".repeat(12_000);
-    let m = MText {
-        insert: Vec3::new(100.0, 0.0, 0.0),
-        height: 0.1,
-        width: 0.0,
-        attach: 1,
-        rotation: 0.0,
-        style: "Standard".into(),
-        contents: contents.clone(),
-        line_spacing: 1.0,
-        line_spacing_exact: false,
-        columns: None,
-    };
+    let m = mtext_at(Vec3::new(100.0, 0.0, 0.0), 0.1, 0.0, &contents);
     with_attrib(&mut app, reference, "NO", |a| {
         a.text.value = contents.clone();
         a.multiline = Some(multiline(&contents, m));
@@ -776,18 +848,7 @@ fn double_clicking_long_multiline_text_opens_the_editor() {
 fn a_text_style_change_is_seen_by_the_next_double_click() {
     let (mut app, reference) = app_with_reference();
     // Unwrapped multiline text: its width follows its text style's width factor.
-    let m = MText {
-        insert: Vec3::new(100.0, 0.0, 0.0),
-        height: 1.0,
-        width: 0.0,
-        attach: 1,
-        rotation: 0.0,
-        style: "Standard".into(),
-        contents: "AAAA".into(),
-        line_spacing: 1.0,
-        line_spacing_exact: false,
-        columns: None,
-    };
+    let m = mtext_at(Vec3::new(100.0, 0.0, 0.0), 1.0, 0.0, "AAAA");
     with_attrib(&mut app, reference, "NO", |a| {
         a.text.value = "AAAA".into();
         a.multiline = Some(multiline("AAAA", m));

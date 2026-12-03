@@ -4,11 +4,12 @@
 //! the reference's geometry and near its attribute text.
 
 use cadcraft_engine::doc::{
-    Attrib, AttribModes, AttribProps, Block, Common, Drawing, Entity, EntityKind, HAlign, HVal, Handle, Insert, Line, MText, MultilineAttrib, Space,
-    Text, VAlign, entity_bounds,
+    Attrib, AttribModes, AttribProps, Block, Common, Drawing, Entity, EntityKind, HAlign, HVal, Handle, Insert, Line, MultilineAttrib, Space, Text,
+    VAlign, entity_bounds,
 };
 use cadcraft_engine::geom::{Bounds2, Vec2, Vec3};
 use cadcraft_engine::{select, spatial};
+use serde_json::json;
 
 fn attrib(at: Vec3, value: &str) -> Attrib {
     Attrib {
@@ -66,18 +67,12 @@ fn variants() -> Vec<(&'static str, Attrib)> {
     hidden.props.layer = Some("OFF".into());
     let mut formatted = attrib(Vec3::new(100.0, 1.0, 0.0), "A");
     formatted.multiline = Some(MultilineAttrib {
-        mtext: MText {
-            insert: Vec3::new(100.0, 1.0, 0.0),
-            height: 1.0,
-            width: 0.0,
-            attach: 1,
-            rotation: 0.0,
-            style: "Standard".into(),
-            contents: "\\H1000x;A".into(),
-            line_spacing: 1.0,
-            line_spacing_exact: false,
-            columns: None,
-        },
+        mtext: serde_json::from_value(json!({
+            "insert": Vec3::new(100.0, 1.0, 0.0),
+            "height": 1.0,
+            "contents": "\\H1000x;A"
+        }))
+        .unwrap(),
         read_as: "A".into(),
     });
     vec![("invisible", invisible), ("hidden layer", hidden), ("formatted multiline", formatted)]

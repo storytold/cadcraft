@@ -1,8 +1,6 @@
 //! Hit testing and window/crossing selection.
 
-use std::borrow::Cow;
-
-use cadcraft_doc::{AnnoDraw, Drawing, Entity, EntityKind, Handle, Prim, Space, ViewportBounds, anno_draw, anno_scaled, entity_bounds};
+use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, Prim, Space, ViewportBounds, entity_bounds};
 use cadcraft_geom::{Bounds2, Line, Vec2, point_in_polygon};
 
 use crate::spatial::{self, SpatialIndex};
@@ -503,27 +501,7 @@ pub fn pick(d: &Drawing, space: &Space, p: Vec2, aperture: f64) -> Option<Handle
 /// in that viewport, are not drawn there and are not picked.
 pub fn pick_in(d: &Drawing, space: &Space, frozen: &[String], p: Vec2, aperture: f64) -> Option<Handle> {
     let ix = spatial::index(d, space);
-    pick_with(d, space, &ix, frozen, p, aperture, None)
-}
-
-/// Model-space pick at a layout viewport's annotation scale, for attribute editor double-clicks.
-pub fn pick_at_viewport_scale(d: &Drawing, frozen: &[String], scale: f64, p: Vec2, aperture: f64) -> Option<Handle> {
-    let ix = spatial::viewport_index(d, scale);
-    pick_with(d, &Space::Model, &ix, frozen, p, aperture, Some(scale))
-}
-
-/// Use the same viewport geometry for the index and the hit test. Clear the annotation scales
-/// after scaling so that the bounds and renderer use the projected entity as it is.
-pub(crate) fn entity_for_pick(e: &Entity, viewport_scale: Option<f64>, all_visible: bool) -> Option<Cow<'_, Entity>> {
-    match viewport_scale.map(|scale| anno_draw(e, scale, all_visible)) {
-        Some(AnnoDraw::Hidden) => None,
-        Some(AnnoDraw::Scaled(scale)) => {
-            let mut e = anno_scaled(e, scale);
-            e.common.anno_scales.clear();
-            Some(Cow::Owned(e))
-        }
-        _ => Some(Cow::Borrowed(e)),
-    }
+    pick_with(d, space, &ix, frozen, p, aperture)
 }
 
 /// Candidates [`pick_with`] takes from the tree and sorts; with more, it reads the index topmost
@@ -540,9 +518,8 @@ pub(crate) fn pick_with(
     frozen: &[String],
     p: Vec2,
     aperture: f64,
-    viewport_scale: Option<f64>,
 ) -> Option<Handle> {
-    pick_scanning(d, space, ix, frozen, p, aperture, viewport_scale, PICK_SORTED_MAX, PICK_TOP_SCAN)
+    pick_scanning(d, space, ix, frozen, p, aperture, PICK_SORTED_MAX, PICK_TOP_SCAN)
 }
 
 /// [`pick_with`] with its limits: up to `sorted_max` candidates are sorted, more are read topmost
@@ -555,7 +532,6 @@ pub(crate) fn pick_scanning(
     frozen: &[String],
     p: Vec2,
     aperture: f64,
-    viewport_scale: Option<f64>,
     sorted_max: usize,
     budget: usize,
 ) -> Option<Handle> {
@@ -563,15 +539,11 @@ pub(crate) fn pick_scanning(
     let query = probe.expand(aperture);
     // One viewport's boxes serve every candidate, from whichever of the readings below asks.
     let view = std::cell::RefCell::new(ViewportBounds::new(frozen));
-    let all_visible = viewport_scale.is_some() && d.anno_all_visible();
     let hit = |e: &Entity, known: Option<Bounds2>| {
-        if !selectable(d, e, frozen) {
-            return false;
-        }
-        let Some(e) = entity_for_pick(e, viewport_scale, all_visible) else { return false };
         let view = &mut *view.borrow_mut();
-        (is_infinite(&e) || touch_box_in(d, &e, known, view).expand(aperture).intersects(&probe))
-            && entity_distance_in(d, &e, view, p, aperture / 4.0) <= aperture
+        selectable(d, e, frozen)
+            && (is_infinite(e) || touch_box_in(d, e, known, view).expand(aperture).intersects(&probe))
+            && entity_distance_in(d, e, view, p, aperture / 4.0) <= aperture
     };
     // Candidates come topmost first: the first within the aperture is the one.
     let topmost = |ix: &SpatialIndex, cands: Vec<u32>, below: u32| {
