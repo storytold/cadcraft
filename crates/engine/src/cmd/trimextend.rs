@@ -485,6 +485,7 @@ impl Interactive for TrimM {
         if self.extend { "EXTEND" } else { "TRIM" }
     }
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
+        let preselected = if s.settings.pickfirst { s.selection() } else { Vec::new() };
         s.set_selection(Vec::new());
         let quick = quick_mode(s);
         let proj = match proj_mode(s) {
@@ -497,7 +498,9 @@ impl Interactive for TrimM {
             if edge_mode(s) { "Extend" } else { "None" },
             if quick { "Quick" } else { "Standard" }
         ));
-        if !quick {
+        if !preselected.is_empty() {
+            self.edges = Some(preselected);
+        } else if !quick {
             self.select_edges(s);
         }
         Ok(Step::Continue)
@@ -696,9 +699,10 @@ impl Interactive for TrimM {
                         }
                         "Undo" => match self.undo.pop() {
                             Some(doc) => {
-                                // Settings changed meanwhile stay.
+                                // Settings changed meanwhile stay. The drawing put back is an
+                                // earlier one: names of INSERT records end with it.
                                 let header = s.doc()?.header.clone();
-                                s.state_mut()?.doc = doc;
+                                s.state_mut()?.restore_drawing(doc);
                                 s.doc_mut()?.header = header;
                             }
                             None => s.echo("Nothing to undo."),
