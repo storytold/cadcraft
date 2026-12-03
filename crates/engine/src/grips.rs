@@ -136,7 +136,14 @@ pub fn stretch_grip(kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityK
         EntityKind::Polyline3d(p) => set_xy(p.points.get_mut(index)?, to),
         EntityKind::Spline(sp) => {
             if sp.fit.is_empty() {
-                *sp.control.get_mut(index)? = to;
+                // A closed spline's repeats of the control vertex move with it (#3566).
+                let copies = sp.control_copies(index);
+                if copies.is_empty() {
+                    return None;
+                }
+                for i in copies {
+                    *sp.control.get_mut(i)? = to;
+                }
             } else {
                 let mut fit = sp.fit.clone();
                 *fit.get_mut(index)? = to;
@@ -170,13 +177,16 @@ pub fn stretch_grip(kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityK
             if index == 0 {
                 return Some(translated(kind, delta));
             }
-            let a = i.attribs.get_mut(index - 1)?;
+            let k = i.grip_attribs().nth(index - 1).map(|(k, _)| k)?;
+            let a = i.attribs.get_mut(k)?;
             let ip = a.text.insert.xy() + delta;
             set_xy(&mut a.text.insert, ip);
             if let Some(al) = &mut a.text.align_pt {
                 let q = al.xy() + delta;
                 set_xy(al, q);
             }
+            // A multiline attribute is drawn from its multiline text: it moves too.
+            a.transform_multiline(&Mat3::translate(delta));
         }
         EntityKind::Dimension(d) => {
             match index {
