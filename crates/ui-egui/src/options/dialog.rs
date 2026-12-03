@@ -105,6 +105,7 @@ fn agents(app: &mut CadApp, ui: &mut egui::Ui) {
         );
         return;
     }
+    app.agents.page_shown(ui.ctx().cumulative_frame_nr());
     let mut draft = SettingsDraft::default();
     if let Err(e) = draft.replace(&json!({ AGENTS_PAGE: app.agents.settings() })) {
         hint(ui, &e.to_string());

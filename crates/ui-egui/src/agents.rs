@@ -43,6 +43,14 @@ pub struct Agents {
     /// When the last look for another window was, and how often to look.
     looked: Option<Instant>,
     look_every: Duration,
+    /// The app named in a connection this window publishes again ([`Self::sync`]).
+    app: String,
+    /// The AI Agents tab was shown in a pass with agent folders in force (an agent opened or drove
+    /// it): until the person shows it afresh, nothing typed there is saved, also when a later pass
+    /// commits it ([`Self::page_shown`]).
+    page_tainted: bool,
+    /// The frame the tab was last shown in.
+    page_frame: Option<u64>,
 }
 
 /// How often a window that waits for another one looks whether that one has closed.
@@ -70,6 +78,9 @@ impl Default for Agents {
             other_window: false,
             looked: None,
             look_every: LOOK_EVERY,
+            app: format!("CADCraft {}", cadcraft_engine::build_version()),
+            page_tainted: false,
+            page_frame: None,
         }
     }
 }
@@ -144,6 +155,11 @@ impl Agents {
     /// queued, `CadApp::agent_input_roots`) it refuses, so an agent can't widen its own folders by
     /// clicking and typing in the tab either.
     pub fn set_settings(&mut self, settings: AgentSettings) -> Result<(), String> {
+        if self.page_tainted {
+            return Err(
+                "An AI agent used the AI Agents settings while they were open, so changes made there aren't saved; close Options, open it again and make the change yourself".to_string(),
+            );
+        }
         if cadcraft_engine::file_access::current().is_some() {
             return Err(
                 "The AI Agents settings can't be saved while an AI agent's work is running in CADCraft; save them again once it has finished"
@@ -156,6 +172,19 @@ impl Agents {
         };
         self.settings = settings;
         saved
+    }
+
+    /// The AI Agents tab is shown in `frame`. Shown in a pass with agent folders in force (an agent
+    /// request or input), it stays tainted, refusing every save, until the person shows it afresh
+    /// (after a frame it wasn't shown in) with no agent folders in force.
+    pub(crate) fn page_shown(&mut self, frame: u64) {
+        let afresh = self.page_frame.is_none_or(|last| frame > last.saturating_add(1));
+        self.page_frame = Some(frame);
+        if cadcraft_engine::file_access::current().is_some() {
+            self.page_tainted = true;
+        } else if afresh {
+            self.page_tainted = false;
+        }
     }
 
     /// What agent requests may read and write.
@@ -190,6 +219,22 @@ impl Agents {
                 ctx.request_repaint_after(self.look_every);
                 return Vec::new();
             }
+        }
+        // While serving: two windows that started at the same moment may both serve, and the
+        // connection names only one. If that one has closed (no file, or one nothing answers on),
+        // this window publishes its own again, so agents still find an open window.
+        if let (true, Some(port), Some(dir)) = (allowed, link.status().port, self.settings_dir.as_deref())
+            && self.looked.is_none_or(|at| at.elapsed() >= self.look_every)
+        {
+            self.looked = Some(Instant::now());
+            let ours = craft_control::agents::read_connection(dir).ok().flatten().is_some_and(|c| c.pid == std::process::id() && c.port == port);
+            if !ours && !other_window_serves(dir) {
+                let connection = craft_control::agents::Connection::new(port, dir.join(craft_control::agents::TOKEN_FILE), self.app.clone());
+                if let Err(e) = craft_control::agents::write_connection(dir, &connection) {
+                    log::warn!("couldn't publish the agent connection again: {e}");
+                }
+            }
+            ctx.request_repaint_after(self.look_every);
         }
         let update = link.sync(allowed.then_some(&self.settings), &WindowHost::of(ctx));
         if update.changed {
@@ -291,6 +336,53 @@ mod tests {
         let taken = second.status().port.expect("the second takes over once the first has closed");
         assert_eq!(read_connection(&dir).unwrap().map(|c| c.port), Some(taken));
         drop(second);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Two windows that started at the same moment both serve; when the one the connection names
+    /// closes, the other publishes its own connection again.
+    #[test]
+    fn the_window_left_publishes_again_after_a_race() {
+        let dir = temp("race");
+        let ctx = egui::Context::default();
+        let window = || {
+            Agents::new(AgentLink::new(Some(dir.clone()), "CADCraft test"), AgentSwitch::fixed(true, true), Some(dir.clone()))
+                .with_default_folder(Some(dir.join("agents")))
+                .look_every(Duration::ZERO)
+        };
+        let (mut first, mut second) = (window(), window());
+        first.sync(&ctx);
+        let first_port = first.status().port.unwrap();
+        // The race: the second checked before the first published, so it serves too and replaces the file.
+        let _ = std::fs::remove_file(dir.join(craft_control::agents::CONNECTION_FILE));
+        second.sync(&ctx);
+        let second_port = second.status().port.unwrap();
+        assert_eq!(read_connection(&dir).unwrap().map(|c| c.port), Some(second_port));
+        drop(second);
+        assert!(read_connection(&dir).unwrap().is_none(), "the closed window took its connection with it");
+        first.sync(&ctx);
+        assert_eq!(read_connection(&dir).unwrap().map(|c| c.port), Some(first_port), "the window left publishes again");
+        drop(first);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The AI Agents tab an agent opened or drove saves nothing, also from a later pass with no
+    /// agent folders in force (a field committing on focus loss), until the person shows it afresh.
+    #[test]
+    fn a_tab_an_agent_used_saves_nothing_until_shown_afresh() {
+        let dir = temp("taint");
+        let mut agents = Agents::new(AgentLink::new(Some(dir.clone()), "CADCraft test"), AgentSwitch::fixed(true, true), Some(dir.clone()));
+        let mut wider = agents.settings().clone();
+        wider.read_root = "/".into();
+        agents.page_shown(1);
+        let roots = AutomationRoots::none();
+        cadcraft_engine::file_access::confine(Some(&roots), || agents.page_shown(2));
+        agents.page_shown(3);
+        assert!(agents.set_settings(wider.clone()).is_err(), "a later unconfined pass of the same showing");
+        assert_ne!(agent_settings::load(&dir), wider);
+        agents.page_shown(6);
+        agents.set_settings(wider.clone()).unwrap();
+        assert_eq!(agent_settings::load(&dir), wider, "shown afresh by the person");
         let _ = std::fs::remove_dir_all(dir);
     }
 
