@@ -527,6 +527,10 @@ impl Breaker<'_> {
     /// that run's toggles (which have no width).
     fn text(&mut self, t: &str, format: usize, f: &Fmt) {
         let ends = line_ends(t);
+        // Units before the zero-width run that ends `t` (measured from the back, stopping at the
+        // first unit with width), which no slice leaves on a line alone.
+        let zero = |s: &str| crate::text_width(&f.font, s, f.height, f.wf) <= 0.0;
+        let tail = ends.len() - ends.iter().rev().skip(1).take_while(|&&(end, ..)| t.get(end..).is_some_and(zero)).count();
         let (mut done, mut start, mut under, mut over) = (0usize, 0usize, false, false);
         while let Some(rest) = ends.get(done..).filter(|rest| !rest.is_empty()) {
             let measure = |k: usize| {
@@ -543,6 +547,7 @@ impl Breaker<'_> {
                     found => found,
                 }
             };
+            let (fit, width) = if fit < rest.len() && done + fit >= tail { (rest.len(), measure(rest.len())) } else { (fit, width) };
             let Some(&(end, end_under, end_over)) = rest.get(fit.saturating_sub(1)) else { break };
             done += fit;
             // A piece with no width yet can't end a line: it goes on with the next slice, in one segment.
@@ -1439,22 +1444,25 @@ mod tests {
             let l = layout_mtext_with(&contents, &MTextParams { width, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) });
             assert!(l.lines.len() as f64 <= total / width + 2.0, "{contents}: {:?}", l.lines);
             let middle = l.lines.get(1..l.lines.len().saturating_sub(1)).unwrap_or_default();
-            assert!(middle.iter().all(|line| line.chars().count() > 1), "{contents}: {:?}", l.lines);
+            assert!(!middle.is_empty() && middle.iter().all(|line| line.chars().count() > 1), "{contents}: {:?}", l.lines);
             assert_eq!(l.lines.concat().trim_start(), word, "{contents}: {:?}", l.lines);
-            assert!(l.strokes.iter().flatten().all(|p| p.x > -1e-6 && p.x < width + 1e-6), "{contents}: {:?}", l.lines);
+            let points: Vec<_> = l.strokes.iter().flatten().collect();
+            assert!(!points.is_empty() && points.iter().all(|p| p.x > -1e-6 && p.x < width + 1e-6), "{contents}: {:?}", l.lines);
         }
     }
 
     /// A piece with no width (a `%%u` or `%%o` toggle, a zero-width character) never makes a line
     /// of its own next to another format run or a stacked fraction, in a column narrower than one
-    /// character: every line draws something, in the plain and the paragraph layout.
+    /// character, also when it ends the word after a cut, and after a first-line indent that
+    /// leaves no room: every line draws something, in the plain and the paragraph layout.
     #[test]
     fn broken_words_never_leave_a_zero_width_piece_alone() {
-        let width = crate::line_width("W", 1.0, 1.0) / 4.0;
+        let narrow = crate::line_width("W", 1.0, 1.0) / 4.0;
         let drawn = |c: char| crate::line_width(&c.to_string(), 1.0, 1.0) > 0.0;
-        for word in ["%%u\\S1111/2222;", "{\\C1;%%u}W", "\\S1111/2222;%%u", "{\\C1;W}{\\C2;%%u}", "\u{200B}W", "\u{200C}W"] {
+        let words = ["%%u\\S1111/2222;", "{\\C1;%%u}W", "\\S1111/2222;%%u", "{\\C1;W}{\\C2;%%u}", "\u{200B}W", "\u{200C}W"];
+        for word in words.into_iter().chain(["W\u{200B}", "W\u{200C}", "WW\u{200B}"]) {
             let whole: Vec<_> = lay(word, 0.0).lines.iter().flat_map(|line| crate::decode_controls(line)).collect();
-            for contents in [word.to_string(), format!("\\pxql;{word}")] {
+            for (contents, width) in [(word.to_string(), narrow), (format!("\\pxql;{word}"), narrow), (format!("\\pi0.25,l0;{word}"), 0.25)] {
                 let l = layout_mtext_with(&contents, &MTextParams { width, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) });
                 let lines: Vec<Vec<_>> = l.lines.iter().map(|line| crate::decode_controls(line)).collect();
                 assert!(lines.iter().all(|line| line.iter().any(|&(c, ..)| drawn(c))), "{contents}: {:?}", l.lines);
