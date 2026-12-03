@@ -323,7 +323,7 @@ mod tests {
         let s = at_factor();
         let prompt = s.current_prompt().unwrap();
         let d = |v: f64| distance_text(&s, v);
-        for c in [Vec2::new(0.3, 0.4), Vec2::new(1.1, 0.0), Vec2::new(30.0, 40.0)] {
+        for c in [Vec2::new(1000.0, 500.0), Vec2::new(2200.0, 1100.0), Vec2::new(6000.0, 3000.0)] {
             let f = s.live_factor(c).unwrap();
             let (value, note) = factor_box_texts(&s, &prompt, "", c);
             // The engine's factor, not a point: no `@`, no angle.

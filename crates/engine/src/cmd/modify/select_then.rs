@@ -187,10 +187,23 @@ impl SelectThen {
         Some(crate::prompt::Drag { handles, matrix, extra, clipboard: false })
     }
 
-    /// SCALE: the factor a point `c` gives with the base point at `base` (its distance from the
-    /// base), while dragging and when picked.
+    /// SCALE: the factor a point `c` gives with the base point at `base`, while dragging and when
+    /// picked: its distance from the base over the unit radius ([`Self::unit_radius`]), so the
+    /// selection's farthest corner gives 1 whatever the drawing's units and size; with no unit
+    /// radius, its distance from the base.
     fn drag_factor(&self, base: Vec2, c: Vec2) -> f64 {
-        base.dist(c)
+        let d = base.dist(c);
+        self.unit_radius(base).map_or(d, |r| d / r)
+    }
+
+    /// SCALE: the distance from `base` that gives a factor of 1: to the farthest corner of the
+    /// selection's extents, unless it is not finite or about zero (the selection is a point at the
+    /// base point). The extents run along the world axes (and text boxes are estimated), so for a
+    /// selection turned off those axes that corner can lie outside the objects.
+    fn unit_radius(&self, base: Vec2) -> Option<f64> {
+        let r = self.extents?.corners().iter().map(|c| base.dist(*c)).fold(0.0, f64::max);
+        let about_zero = UNIT_RADIUS_TINY * base.x.abs().max(base.y.abs()).max(1.0);
+        (r.is_finite() && r > about_zero).then_some(r)
     }
 
     /// SCALE: the width and height of the selection's extents, for Dynamic Input.
@@ -542,6 +555,10 @@ fn needs_mirror_preview(k: &EntityKind) -> bool {
 /// Objects transformed for each frame of a MIRROR preview (on the CPU); more are not drawn.
 const MAX_MIRROR_OBJECT_PREVIEW: usize = 1000;
 
+/// A unit radius ([`SelectThen::unit_radius`]) up to this, relative to the base point's largest
+/// coordinate (at least 1), counts as zero.
+const UNIT_RADIUS_TINY: f64 = 1e-12;
+
 /// The extents of the objects `hs` that are still in the drawing, when not empty (a selection of
 /// nothing but construction lines has none). One block-bounds cache serves the whole selection.
 fn selection_extents(d: &cadcraft_doc::Drawing, hs: &[Handle]) -> Option<cadcraft_geom::Bounds2> {
@@ -626,7 +643,8 @@ impl Interactive for SelectThen {
                 .kw(&["Copy", "Reference"])
                 .default(format!("{:.4}", s.last_used.scale_factor))
                 .base_opt(base)
-                .factor(self.extents_size()),
+                .factor(self.extents_size())
+                .factor_unit(base.and_then(|b| self.unit_radius(b))),
             (Op::Mirror, 0) => Prompt::new("Specify first point of mirror line", Accept::POINT),
             (Op::Mirror, _) => Prompt::new("Specify second point of mirror line", Accept::POINT).base_opt(base),
             _ => Prompt::new("", Accept::POINT),

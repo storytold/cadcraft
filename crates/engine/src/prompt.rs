@@ -122,6 +122,10 @@ pub struct Prompt {
     /// extents along the world axes), which Dynamic Input shows multiplied by the factor.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub factor_size: Option<[f64; 2]>,
+    /// With [`Prompt::factor`]: the distance from the base that gives a factor of 1 when a point
+    /// is dragged or picked, which the UI marks with a circle about the base.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub factor_unit: Option<f64>,
     /// The prompt takes a block's name as well as its keywords: a Greek word that is an existing
     /// block's name is that block, not a keyword read from its Latin keys.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -183,6 +187,11 @@ impl Prompt {
     pub fn factor(mut self, size: Option<[f64; 2]>) -> Self {
         self.factor = true;
         self.factor_size = size;
+        self
+    }
+    /// The distance from the base that gives a factor of 1 (the `factor_unit` field).
+    pub fn factor_unit(mut self, r: Option<f64>) -> Self {
+        self.factor_unit = r;
         self
     }
     /// The visual chooser the UI can show (the `picker` field).

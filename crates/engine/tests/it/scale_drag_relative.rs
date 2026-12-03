@@ -1,0 +1,149 @@
+//! SCALE's factor from a dragged or picked point is measured against the selection (#3788): the
+//! point's distance from the base point over the distance from the base point to the farthest
+//! corner of the selection's extents, so that corner gives 1 in any units and at any size. The
+//! preview and the scaled result agree; typed factors, Copy, Reference and the factor offered
+//! next time work as before.
+
+use cadcraft_engine::Session;
+use cadcraft_engine::doc::EntityKind;
+use cadcraft_engine::geom::Vec2;
+
+/// A session with an open `w` x `h` frame of two lines, (0,0)-(w,0) and (w,0)-(w,h).
+fn frame(w: f64, h: f64) -> Session {
+    let mut s = Session::new();
+    s.cmdline(&format!("LINE 0,0 {w},0 {w},{h}")).unwrap();
+    s.cmdline("").unwrap();
+    s
+}
+
+/// SCALE of everything, at "Specify scale factor" with the base point at `base`.
+fn at_factor(s: &mut Session, base: &str) {
+    for line in ["SCALE", "ALL", "", base] {
+        s.cmdline(line).unwrap();
+    }
+}
+
+/// The lines' lengths, in drawing order.
+fn lengths(s: &Session) -> Vec<f64> {
+    s.doc().unwrap().model.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some(l.a.xy().dist(l.b.xy())) } else { None }).collect()
+}
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-9 * b.abs().max(1.0)
+}
+
+/// The scale the preview is drawn at with the cursor at `c`.
+fn drag_scale(s: &Session, c: Vec2) -> f64 {
+    s.drag(c).unwrap().0.matrix.scale_factor()
+}
+
+#[test]
+fn the_farthest_corner_gives_one_whatever_the_size() {
+    // A frame 30 m across in millimetres and one 3 units across: the same drag gives the same
+    // factor.
+    for size in [30000.0, 3.0] {
+        let mut s = frame(size, size / 2.0);
+        at_factor(&mut s, "0,0");
+        let corner = Vec2::new(size, size / 2.0);
+        assert!(near(s.live_factor(corner).unwrap(), 1.0), "{size}");
+        assert!(near(s.live_factor(corner * 1.1).unwrap(), 1.1), "{size}");
+        assert!(near(s.live_factor(corner * 0.5).unwrap(), 0.5), "{size}");
+        assert!(near(drag_scale(&s, corner * 1.1), 1.1), "{size}");
+        let unit = s.current_prompt().unwrap().factor_unit.unwrap();
+        assert!(near(unit, corner.dist(Vec2::ZERO)), "{size}: {unit}");
+    }
+}
+
+#[test]
+fn the_unit_is_the_farthest_corner_from_the_base_point() {
+    // Base point at the frame's centre: every corner is as far, so each gives 1.
+    let mut s = frame(2000.0, 1000.0);
+    at_factor(&mut s, "1000,500");
+    for corner in [Vec2::new(0.0, 0.0), Vec2::new(2000.0, 1000.0), Vec2::new(0.0, 1000.0)] {
+        assert!(near(s.live_factor(corner).unwrap(), 1.0), "{corner:?}");
+    }
+    s.cancel();
+    s.set_selection(Vec::new());
+    // Base point off to the left: the far right corners set the unit, the near ones give less.
+    at_factor(&mut s, "-1000,0");
+    let unit = Vec2::new(3000.0, 1000.0).dist(Vec2::ZERO);
+    assert!(near(s.current_prompt().unwrap().factor_unit.unwrap(), unit));
+    assert!(near(s.live_factor(Vec2::new(2000.0, 1000.0)).unwrap(), 1.0));
+    assert!(s.live_factor(Vec2::new(0.0, 0.0)).unwrap() < 1.0);
+}
+
+#[test]
+fn a_picked_point_scales_by_the_factor_the_preview_shows() {
+    for (pick, c, factor) in
+        [("2000,1000", Vec2::new(2000.0, 1000.0), 1.0), ("4000,2000", Vec2::new(4000.0, 2000.0), 2.0), ("500,250", Vec2::new(500.0, 250.0), 0.25)]
+    {
+        let mut s = frame(2000.0, 1000.0);
+        at_factor(&mut s, "0,0");
+        let shown = s.live_factor(c).unwrap();
+        assert!(near(shown, factor), "{pick}: shown {shown}");
+        assert!(near(drag_scale(&s, c), shown), "{pick}");
+        s.cmdline(pick).unwrap();
+        assert!(s.running.is_none(), "{pick}: {:?}", s.log);
+        let got = lengths(&s);
+        assert!(near(got[0], 2000.0 * factor) && near(got[1], 1000.0 * factor), "{pick}: {got:?}");
+        // The next SCALE offers the factor the point gave.
+        at_factor(&mut s, "0,0");
+        assert!(s.prompt_text().ends_with(&format!("<{factor:.4}>:")), "{}", s.prompt_text());
+    }
+}
+
+#[test]
+fn typed_numbers_copy_and_reference_are_unchanged() {
+    let mut s = frame(2000.0, 1000.0);
+    at_factor(&mut s, "0,0");
+    s.cmdline("2").unwrap();
+    assert_eq!(lengths(&s), vec![4000.0, 2000.0]);
+    let mut s = frame(2000.0, 1000.0);
+    at_factor(&mut s, "0,0");
+    s.cmdline("C").unwrap();
+    s.cmdline("0.5").unwrap();
+    assert_eq!(lengths(&s), vec![2000.0, 1000.0, 1000.0, 500.0]);
+    // Reference: the new length is still measured from the base point, against the reference.
+    let mut s = frame(2000.0, 1000.0);
+    at_factor(&mut s, "0,0");
+    s.cmdline("R").unwrap();
+    s.cmdline("10").unwrap();
+    assert!(s.current_prompt().unwrap().factor_unit.is_none());
+    s.cmdline("0,30").unwrap();
+    assert_eq!(lengths(&s), vec![6000.0, 3000.0]);
+}
+
+#[test]
+fn copy_with_a_picked_point_scales_the_copies_by_the_factor_shown() {
+    let mut s = frame(2000.0, 1000.0);
+    at_factor(&mut s, "0,0");
+    s.cmdline("C").unwrap();
+    let c = Vec2::new(4000.0, 2000.0);
+    let shown = s.live_factor(c).unwrap();
+    s.cmdline("4000,2000").unwrap();
+    assert!(s.running.is_none(), "{:?}", s.log);
+    let got = lengths(&s);
+    // The originals stay; the copies are the originals times the factor shown.
+    assert_eq!(got.len(), 4, "{got:?}");
+    assert!(near(got[0], 2000.0) && near(got[1], 1000.0), "{got:?}");
+    assert!(near(got[2], 2000.0 * shown) && near(got[3], 1000.0 * shown), "{got:?}");
+    assert!(shown > 1.5, "the far corner's double gives more than the selection: {shown}");
+}
+
+#[test]
+fn with_no_unit_a_point_gives_its_distance_from_the_base_point() {
+    // A point object at the base point: its extents are that point, so there is no unit.
+    let mut s = Session::new();
+    s.cmdline("POINT 5,5").unwrap();
+    at_factor(&mut s, "5,5");
+    assert_eq!(s.current_prompt().unwrap().factor_unit, None);
+    assert!(near(s.live_factor(Vec2::new(8.0, 9.0)).unwrap(), 5.0));
+    assert!(near(drag_scale(&s, Vec2::new(8.0, 9.0)), 5.0));
+    // Construction lines only: no extents, no unit.
+    let mut s = Session::new();
+    s.cmdline("XLINE 0,0 1,1").unwrap();
+    s.cmdline("").unwrap();
+    at_factor(&mut s, "0,0");
+    assert_eq!(s.current_prompt().unwrap().factor_unit, None);
+    assert!(near(s.live_factor(Vec2::new(3.0, 4.0)).unwrap(), 5.0));
+}
