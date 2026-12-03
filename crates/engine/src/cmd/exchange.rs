@@ -1001,6 +1001,33 @@ mod tests {
         assert_eq!((r["zoomed"].as_bool(), s.state().unwrap().view()), (Some(false), before));
     }
 
+    /// A view turned an eighth of a turn covers a diamond of the world. A box beside the diamond
+    /// can still overlap the square that encloses the diamond, so judging by that square left such
+    /// an import off screen (review of #3792).
+    #[test]
+    fn import_beside_a_turned_view_is_brought_into_view() {
+        // A square view of height 2 centred on (10, 5); the line's ends are given from that centre.
+        let import = |a: (f64, f64), b: (f64, f64)| {
+            let mut s = session();
+            s.viewport_px = (1000.0, 1000.0);
+            let v = crate::View { center: Vec2::new(10.0, 5.0), height: 2.0, twist: std::f64::consts::FRAC_PI_4 };
+            s.state_mut().unwrap().set_view_quiet(v);
+            let mut src = Drawing::new_imperial();
+            src.add(&Space::Model, Common::default(), line((a.0 + 10.0, a.1 + 5.0), (b.0 + 10.0, b.1 + 5.0))).unwrap();
+            let r = import_drawing(&mut s, &src, Vec2::ZERO, 1.0, "turned.dxf").unwrap();
+            (r["zoomed"].as_bool(), s.state().unwrap().view() != v)
+        };
+        // From its centre the view shows |x| + |y| <= 1.41 of the world, so it reaches x = 1.41
+        // at most. A box from x = 1.6 is beside it, though the turned box's own enclosure on the
+        // screen overlaps the view.
+        assert_eq!(import((1.6, -1.0), (3.0, 1.0)), (Some(true), true));
+        // A box from x = 1.2 holds (1.2, 0), inside the view near its corner: the view stays.
+        assert_eq!(import((1.2, -0.2), (2.5, 0.2)), (Some(false), false));
+        // A line across from (0, 1.2), inside the view: on the screen it runs up at an eighth of
+        // a turn, and only its box turned with it there reaches the view.
+        assert_eq!(import((0.0, 1.2), (3.0, 1.2)), (Some(false), false));
+    }
+
     #[test]
     fn preview_draws_the_sheet_as_it_plots() {
         let mut s = session();

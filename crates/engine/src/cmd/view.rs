@@ -157,11 +157,16 @@ pub(crate) fn bring_into_view(s: &mut Session, boxes: &[Bounds2]) -> Result<bool
         Bounds2::new(c - Vec2::new(width, height) * 0.5, c + Vec2::new(width, height) * 0.5)
     };
     let shown = screen(v.center, v.height * aspect, v.height);
+    // The view as it sits in the world: its corners turned back.
+    let world = Bounds2::from_points(shown.corners().map(|p| p.rotate(-v.twist)));
     // Each object on its own: objects on both sides of the view make a box over it, with none of
-    // them in it.
+    // them in it. Two rectangles turned to each other are apart exactly when one's sides or the
+    // other's keep them apart (separating axes), so a box is in view when it overlaps the view
+    // both along the screen's sides and along the world's. Judged on the screen alone, an object's
+    // box, turned and enclosed there, also takes in boxes beside a turned view.
     let in_view = |b: &Bounds2| {
         let (center, bw, bh) = View::twisted_box(*b, v.twist);
-        !b.is_empty() && shown.intersects(&screen(center, bw, bh))
+        !b.is_empty() && shown.intersects(&screen(center, bw, bh)) && world.intersects(b)
     };
     if boxes.iter().any(in_view) {
         return Ok(false);
