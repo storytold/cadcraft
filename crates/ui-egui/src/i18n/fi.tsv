@@ -1773,3 +1773,42 @@ menu	View	Näytä
 	{property}: that value can't be used here.	{property}: arvoa ei voi käyttää tässä.
 	New Layout from Area...	Uusi asettelu alueesta...
 	Quick Leader	Pikajohtoviiva
+	A segment is too small for the tile capture precision.	Jana on liian pieni ruudun kaappauksen tarkkuudelle.
+	Add line family	Lisää viivaperhe
+	Backwards	Takaperin
+	Both	Molemmat
+	Capture hatch tile	Kaappaa viivoitusruutu
+	Capture square tile from drawing	Kaappaa neliöruutu piirustuksesta
+	Check the pattern name, spacing and dash values.	Tarkista kuvion nimi, väli ja katkoviiva-arvot.
+	Constant	Vakio
+	Create a custom hatch pattern	Luo mukautettu viivoituskuvio
+	Dash	Viiva
+	Dashed	Katkoviiva
+	Dashes	Katkoviivat
+	Discard Changes	Hylkää muutokset
+	Edit Reference	Muokkaa viittausta
+	Invalid captured PAT definition	Virheellinen kaapattu PAT-määrittely
+	Missing captured PAT definition	Kaapattu PAT-määrittely puuttuu
+	Multiline: edit it with Edit Attributes	Monirivinen: muokkaa sitä toiminnolla Muokkaa määritteitä
+	Next Drawing	Seuraava piirustus
+	No complete line segments in the selected tile.	Valitussa ruudussa ei ole kokonaisia janoja.
+	Open Provider File	Avaa toimittajan tiedosto
+	Pattern name	Kuvion nimi
+	Pick two opposite corners for the tile	Valitse ruudun kaksi vastakkaista kulmaa
+	Pick two opposite corners to define the repeating tile	Määritä toistuva ruutu valitsemalla kaksi vastakkaista kulmaa
+	Previous Drawing	Edellinen piirustus
+	Reference Nesting Levels	Viittausten sisäkkäisyystasot
+	Remove from Working Set	Poista työjoukosta
+	Save Changes	Tallenna muutokset
+	Save pattern	Tallenna kuvio
+	Saving writes {file}	Tallennus kirjoittaa tiedoston {file}
+	Selected Objects Effect	Valittujen kohteiden tehoste
+	Selection Preview Effect	Valinnan esikatselun tehoste
+	Selection color	Valinnan väri
+	Spacing	Väli
+	The attributes changed: the value was not applied.	Määritteet muuttuivat: arvoa ei otettu käyttöön.
+	Thicken	Paksunna
+	Upside down	Ylösalaisin
+	Use spaces between dashes: positive draws, negative skips, zero marks a dot.	Erota katkoviiva-arvot välilyönneillä: positiivinen piirtää, negatiivinen ohittaa, nolla merkitsee pisteen.
+	Who Has	Kenellä auki
+	{n} in the working set	Työjoukossa: {n}
