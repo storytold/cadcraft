@@ -45,6 +45,8 @@ pub(crate) fn sub_ctx<'a>(ctx: &Ctx<'a>, e: &Entity, m: Mat3) -> Ctx<'a> {
         // Proxy graphics are drawn as part of the block they are in; a block reference or a
         // dimension sets its own block instead.
         block: ctx.block,
+        // A block inside a dimension's block (an arrowhead) is an ordinary block.
+        dim_block: false,
     }
 }
 

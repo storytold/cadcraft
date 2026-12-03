@@ -86,6 +86,51 @@ impl GetRequest {
         }
     }
 
+    /// Whether an answer given up front (`lisp {code, inputs}`) is read as the prompt reads one
+    /// ([`GetRequest::supplied`]) instead of being the value as it is: `getangle` and `getorient`
+    /// return radians whatever the form of the answer.
+    pub fn reads_supplied(&self) -> bool {
+        matches!(self.kind, GetKind::Angle { .. })
+    }
+
+    /// What an answer given up front gives, read as the same answer at the prompt: a number as
+    /// that number typed (in AUNITS), a string as the text typed ([`GetRequest::typed`]), a point
+    /// as a point picked, nil as Enter. The point is in the UCS, as the routine sees points.
+    pub fn supplied(&self, s: &mut Session, v: &Value) -> Answer {
+        let r = match v {
+            Value::Nil => self.answer_value(s, Input::Enter),
+            Value::Int(i) => self.text(s, &i.to_string()),
+            Value::Real(x) => self.text(s, &x.to_string()),
+            Value::Str(t) => self.typed(s, t),
+            other => match other.as_point() {
+                Some(p) => self.point(s, p),
+                None => Err("Requires valid numeric angle or second point.".into()),
+            },
+        };
+        match r {
+            Ok(v) => Answer::Value(v),
+            Err(Again::Second(p)) => Answer::Second(p),
+            Err(Again::Msg(m)) => Answer::Again(m),
+        }
+    }
+
+    /// What text gives, read as the command line reads it typed at the prompt
+    /// (`Session::typed_token`): empty or blank text is Enter, a keyword is that keyword,
+    /// coordinates are a point (`1,1`, `@1,1`, `1<45`, `*1,1`: in the current UCS, the relative
+    /// forms from the last point), and anything else is text (`45`, `45d`, `0.5r`, `50g`).
+    fn typed(&self, s: &mut Session, t: &str) -> Result<Value, Again> {
+        let t = t.trim();
+        if t.is_empty() {
+            return self.answer_value(s, Input::Enter);
+        }
+        if keyword(&self.initget.keywords, t).is_none()
+            && let Some(p) = s.parse_typed_point(t, s.last_point)
+        {
+            return self.answer_value(s, Input::Point(p));
+        }
+        self.text(s, t)
+    }
+
     fn answer_value(&self, s: &mut Session, input: Input) -> Result<Value, Again> {
         let ig = &self.initget;
         let no_null = ig.bits & 1 != 0;

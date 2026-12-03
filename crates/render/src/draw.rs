@@ -1,5 +1,7 @@
 use super::blocks::{insert, proxy, sub_ctx};
-use super::dim_draw::{MAX_FILL_SOLIDS, MAX_FILL_TEXTS, block_text_box, dim_text_fill, dimension, dimension_in, solid_covers, starts_text_marks};
+use super::dim_draw::{
+    MAX_FILL_SOLIDS, MAX_FILL_TEXTS, block_text_box, dim_text_fill, dimension, dimension_in, solid_covers, starts_text_marks, style_ink,
+};
 use super::display::{Kind, NO_LAYER, VIEWPORT_CONTENT};
 use super::linetype::Layout;
 use super::props::{resolve, transparency};
@@ -101,8 +103,8 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     };
     let tol = b.opts.tolerance / ctx.xf.scale_factor().max(1e-12);
     let lw = if b.opts.lineweights { lw } else { 0.0 };
-    // Stroke a run with the entity's linetype, laid out as `how` says.
-    let stroke_as = |b: &mut Builder, pts: &[Vec2], how: Layout| match lt.as_ref().filter(|_| b.opts.linetypes) {
+    // Stroke a run with the entity's linetype in colour `col`, laid out as `how` says.
+    let stroke_in = |b: &mut Builder, col: Ink, pts: &[Vec2], how: Layout| match lt.as_ref().filter(|_| b.opts.linetypes) {
         Some(lt) => {
             let min = b.opts.min_dash / ctx.xf.scale_factor().max(1e-12);
             let dashes = linetype::apply_as(pts, lt, ltscale, min, how, b);
@@ -110,22 +112,24 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             for dash in dashes.unwrap_or_else(|| vec![pts.to_vec()]) {
                 if dash.len() == 1 {
                     if let Some(p) = dash.first() {
-                        b.point(ctx, rgb, *p);
+                        b.point(ctx, col, *p);
                     }
                 } else {
-                    b.polyline(ctx, rgb, lw, &dash);
+                    b.polyline(ctx, col, lw, &dash);
                 }
             }
             // Text and shapes embedded in the linetype (shapes when their SHX file is found), on
             // a run whose dashes were laid out.
             if b.opts.text && laid {
                 for sh in linetype_text::texts(ctx.d, pts, lt, ltscale, min, how) {
-                    b.shaped(ctx, rgb, lw, &sh);
+                    b.shaped(ctx, col, lw, &sh);
                 }
             }
         }
-        None => b.polyline(ctx, rgb, lw, pts),
+        None => b.polyline(ctx, col, lw, pts),
     };
+    // The same in the entity's own colour.
+    let stroke_as = |b: &mut Builder, pts: &[Vec2], how: Layout| stroke_in(b, rgb, pts, how);
     let stroke = |b: &mut Builder, pts: &[Vec2]| stroke_as(b, pts, Layout::Open);
     // A polyline's centre line: with PLINEGEN the pattern runs along the whole of it (stretched
     // around a closed one from its second vertex, as AutoCAD lays it); otherwise it restarts at
@@ -233,15 +237,14 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
         EntityKind::Tolerance(t) => tolerance::draw(b, ctx, e, t, lw, tol),
         EntityKind::Leader(l) => {
             let pts: Vec<Vec2> = l.vertices.iter().map(|v| v.xy()).collect();
-            stroke(b, &pts);
+            // The leader's own DIMCLRD (an override in its DSTYLE xdata) colours its line and
+            // arrowhead, as a dimension's dimension line; without one it has its own colour.
+            let rgb = leader_color_override(ctx, e, l).unwrap_or(rgb);
+            stroke_in(b, rgb, &pts, Layout::Open);
             if l.arrow
                 && let (Some(a), Some(n)) = (pts.first(), pts.get(1))
             {
-                let st = ctx.d.dim_style(&l.style);
-                // DIMASZ × DIMSCALE of the leader's style (the drawing's DIMSCALE when it is 0).
-                let size = st.map(|s| s.arrow_size).unwrap_or(0.18) * leader_scale(ctx.d, st);
-                // DIMLDRBLK ("" = closed filled).
-                let kind = dim::Arrowhead::parse(st.map(|s| s.leader_arrow_block.as_str()).unwrap_or(""));
+                let (kind, size) = leader_arrow(ctx.d, l);
                 let g = dim::arrowhead(kind, *a, (*a - *n).normalized(), size);
                 for l in &g.lines {
                     b.polyline(ctx, rgb, lw, l);
@@ -254,7 +257,9 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             // Relative sizes follow the view: undo the block / viewport scale.
             let view = b.opts.view_height / ctx.xf.scale_factor().max(1e-12);
             let size = point::size(ctx.d.header.f64("PDSIZE", 0.0), view);
-            let fig = point::figure(ctx.d.header.i64("PDMODE", 0), size, p.p.xy(), p.angle, tol);
+            // A dimension's definition points are not point objects: always dots.
+            let mode = if ctx.dim_block { 0 } else { ctx.d.header.i64("PDMODE", 0) };
+            let fig = point::figure(mode, size, p.p.xy(), p.angle, tol);
             if fig.dot {
                 b.point(ctx, rgb, p.p.xy());
             }
@@ -393,7 +398,7 @@ fn draw_dimension(
         // DXF group 12: a moved dimension keeps its `*D` block where it was and the offset in
         // the insertion point, so the block draws translated by it (#2634).
         let off = dm.insertion_point.xy();
-        let sub = Ctx { block: Some(blk), block_pstyle: b.named, block_transparency: own, ..sub_ctx(ctx, e, Mat3::translate(off)) };
+        let sub = Ctx { block: Some(blk), block_pstyle: b.named, block_transparency: own, dim_block: true, ..sub_ctx(ctx, e, Mat3::translate(off)) };
         // DIMTFILL: the block's MTEXT carries no background mask here, so a background
         // around each of the block's texts is drawn before the block's first text or first
         // line of the text's marks, except for a text that a SOLID of the block covers.
@@ -457,9 +462,23 @@ fn table(b: &mut Builder, ctx: &Ctx, t: &cadcraft_doc::Table, rgb: Ink, lw: f32)
     table::draw(b, ctx, t, rgb, lw);
 }
 
-/// The overall scale of a leader drawn with dimension style `st`: its DIMSCALE, else the
-/// drawing's.
-fn leader_scale(d: &Drawing, st: Option<&cadcraft_doc::DimStyle>) -> f64 {
-    let dimscale = d.header.f64("DIMSCALE", 1.0);
-    st.map(|s| s.effective_scale(dimscale)).unwrap_or_else(|| cadcraft_doc::DimStyle::default().effective_scale(dimscale))
+/// The arrowhead a leader draws at its first vertex and its size, from the leader's dimension
+/// style with the leader's own overrides applied (as a dimension applies its overrides):
+/// DIMLDRBLK ("" = closed filled), and DIMASZ × DIMSCALE (the drawing's DIMSCALE when the
+/// style's is 0). A leader whose style is missing draws with the default style's values.
+fn leader_arrow(d: &Drawing, l: &cadcraft_doc::Leader) -> (dim::Arrowhead, f64) {
+    let st = d.dim_style(&l.style).cloned().unwrap_or_default().with_overrides(&l.overrides);
+    let size = st.arrow_size * st.effective_scale(d.header.f64("DIMSCALE", 1.0));
+    (dim::Arrowhead::parse(&st.leader_arrow_block), size)
+}
+
+/// The colour a leader's own DIMCLRD override gives its line and arrowhead (ByBlock = the
+/// leader's own colour, as on a dimension); `None` when the leader does not override DIMCLRD,
+/// and it draws in its own colour.
+fn leader_color_override(ctx: &Ctx, e: &Entity, l: &cadcraft_doc::Leader) -> Option<Ink> {
+    if !l.overrides.keys().any(|k| cadcraft_doc::DimStyle::field_name(k) == Some("dimLineColor")) {
+        return None;
+    }
+    let st = ctx.d.dim_style(&l.style).cloned().unwrap_or_default().with_overrides(&l.overrides);
+    Some(style_ink(ctx, e, st.dim_line_color))
 }
