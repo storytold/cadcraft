@@ -185,6 +185,7 @@ fn a_viewport_center_keeps_its_curve_distance_against_paper_space() {
         clip: None,
         on: true,
         twist: 0.0,
+        ..Default::default()
     };
     d.add(&paper, Common::default(), EntityKind::Viewport(vp)).unwrap();
     // A small paper-space circle whose curve passes 0.3 from the cursor and whose center is
