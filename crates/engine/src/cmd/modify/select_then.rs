@@ -187,39 +187,24 @@ impl SelectThen {
         Some(crate::prompt::Drag { handles, matrix, extra, clipboard: false })
     }
 
-    /// SCALE: the factor a point `c` gives with the base point at `base`, while dragging and when
-    /// picked: its distance from the base over the unit radius ([`Self::unit_radius`]), so the
-    /// selection's farthest corner gives 1 whatever the drawing's units and size; with no unit
-    /// radius, its distance from the base.
+    /// SCALE: the factor a point `c` gives with the base point at `base` ([`scale_drag_factor`]).
     fn drag_factor(&self, base: Vec2, c: Vec2) -> f64 {
-        let d = base.dist(c);
-        self.unit_radius(base).map_or(d, |r| d / r)
+        scale_drag_factor(self.extents, base, c)
     }
 
-    /// SCALE: the factor the preview and the drag are drawn at with the cursor at `c`: the factor
-    /// a pick there applies, unchanged (any [`Self::drag_factor`] that [`positive_length`]
-    /// accepts), or [`REFUSED_PICK_PREVIEW_FACTOR`] where a pick would be refused (the cursor on the
-    /// base point, a factor at or below [`positive_length`]'s 1e-12, or not finite), so that the
-    /// preview is still drawn. That fallback is larger than the smallest factors a pick accepts, so
-    /// the preview grows as the cursor enters the refused zone (closer to the base point than 1e-12
-    /// times the unit radius).
+    /// SCALE: the factor the preview and the drag are drawn at ([`scale_preview_factor`]).
     fn preview_factor(&self, base: Vec2, c: Vec2) -> f64 {
-        positive_length(Some(self.drag_factor(base, c))).unwrap_or(REFUSED_PICK_PREVIEW_FACTOR)
+        scale_preview_factor(self.extents, base, c)
     }
 
-    /// SCALE: the distance from `base` that gives a factor of 1: to the farthest corner of the
-    /// selection's extents, unless it is not finite or about zero (the selection is a point at the
-    /// base point). The extents run along the world axes (and text boxes are estimated), so for a
-    /// selection turned off those axes that corner can lie outside the objects.
+    /// SCALE: the distance from `base` that gives a factor of 1 ([`scale_unit_radius`]).
     fn unit_radius(&self, base: Vec2) -> Option<f64> {
-        let r = self.extents?.corners().iter().map(|c| base.dist(*c)).fold(0.0, f64::max);
-        let about_zero = UNIT_RADIUS_TINY * base.x.abs().max(base.y.abs()).max(1.0);
-        (r.is_finite() && r > about_zero).then_some(r)
+        scale_unit_radius(self.extents, base)
     }
 
     /// SCALE: the width and height of the selection's extents, for Dynamic Input.
     fn extents_size(&self) -> Option<[f64; 2]> {
-        self.extents.map(|b| [b.width(), b.height()])
+        extents_size(self.extents)
     }
 
     /// COPY's prompt once the base point is known, as AutoCAD 2024 asks it.
@@ -566,17 +551,53 @@ fn needs_mirror_preview(k: &EntityKind) -> bool {
 /// Objects transformed for each frame of a MIRROR preview (on the CPU); more are not drawn.
 const MAX_MIRROR_OBJECT_PREVIEW: usize = 1000;
 
-/// The factor SCALE's preview is drawn at where a picked point would be refused
-/// ([`SelectThen::preview_factor`]): the selection shrunk almost to the base point.
+/// The factor a scale preview is drawn at where a picked point would be refused
+/// ([`scale_preview_factor`]): the selection shrunk almost to the base point.
 const REFUSED_PICK_PREVIEW_FACTOR: f64 = 1e-9;
 
-/// A unit radius ([`SelectThen::unit_radius`]) up to this, relative to the base point's largest
+/// A unit radius ([`scale_unit_radius`]) up to this, relative to the base point's largest
 /// coordinate (at least 1), counts as zero.
 const UNIT_RADIUS_TINY: f64 = 1e-12;
 
+/// A scale factor given by a point (SCALE, the `** SCALE **` grip mode, MOCORO's Scale): the
+/// factor the point `c` gives with the base point at `base`, while dragging and when picked: its
+/// distance from the base over the unit radius ([`scale_unit_radius`]) of the selection's
+/// `extents`, so the selection's farthest corner gives 1 whatever the drawing's units and size;
+/// with no unit radius, its distance from the base.
+pub(crate) fn scale_drag_factor(extents: Option<cadcraft_geom::Bounds2>, base: Vec2, c: Vec2) -> f64 {
+    let d = base.dist(c);
+    scale_unit_radius(extents, base).map_or(d, |r| d / r)
+}
+
+/// The factor a scale preview and drag are drawn at with the cursor at `c`: the factor a pick
+/// there applies, unchanged (any [`scale_drag_factor`] that [`positive_length`] accepts), or
+/// [`REFUSED_PICK_PREVIEW_FACTOR`] where a pick would be refused (the cursor on the base point, a
+/// factor at or below [`positive_length`]'s 1e-12, or not finite), so that the preview is still
+/// drawn. That fallback is larger than the smallest factors a pick accepts, so the preview grows
+/// as the cursor enters the refused zone (closer to the base point than 1e-12 times the unit
+/// radius).
+pub(crate) fn scale_preview_factor(extents: Option<cadcraft_geom::Bounds2>, base: Vec2, c: Vec2) -> f64 {
+    positive_length(Some(scale_drag_factor(extents, base, c))).unwrap_or(REFUSED_PICK_PREVIEW_FACTOR)
+}
+
+/// The distance from `base` that gives a scale factor of 1: to the farthest corner of the
+/// selection's `extents`, unless there are none, or it is not finite or about zero (the selection
+/// is a point at the base point). The extents run along the world axes (and text boxes are
+/// estimated), so for a selection turned off those axes that corner can lie outside the objects.
+pub(crate) fn scale_unit_radius(extents: Option<cadcraft_geom::Bounds2>, base: Vec2) -> Option<f64> {
+    let r = extents?.corners().iter().map(|c| base.dist(*c)).fold(0.0, f64::max);
+    let about_zero = UNIT_RADIUS_TINY * base.x.abs().max(base.y.abs()).max(1.0);
+    (r.is_finite() && r > about_zero).then_some(r)
+}
+
+/// The width and height of a selection's `extents`, for Dynamic Input at a scale factor prompt.
+pub(crate) fn extents_size(extents: Option<cadcraft_geom::Bounds2>) -> Option<[f64; 2]> {
+    extents.map(|b| [b.width(), b.height()])
+}
+
 /// The extents of the objects `hs` that are still in the drawing, when not empty (a selection of
 /// nothing but construction lines has none). One block-bounds cache serves the whole selection.
-fn selection_extents(d: &cadcraft_doc::Drawing, hs: &[Handle]) -> Option<cadcraft_geom::Bounds2> {
+pub(crate) fn selection_extents(d: &cadcraft_doc::Drawing, hs: &[Handle]) -> Option<cadcraft_geom::Bounds2> {
     let mut cache = cadcraft_doc::BlockBoundsCache::default();
     let b = hs
         .iter()

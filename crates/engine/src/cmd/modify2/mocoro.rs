@@ -16,7 +16,9 @@ use super::other;
 use crate::cmd::curves::KW;
 use crate::cmd::helpers::line;
 use crate::cmd::machines::{SelOutcome, SelectPhase, number};
-use crate::cmd::modify::{refuse_ole_frames, transform_entities};
+use crate::cmd::modify::{
+    extents_size, refuse_ole_frames, scale_drag_factor, scale_preview_factor, scale_unit_radius, selection_extents, transform_entities,
+};
 use crate::cmd::{bad, point_req, point_value, targets};
 use crate::prompt::Drag;
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
@@ -152,6 +154,9 @@ pub(super) struct MocoroM {
     mode: Mode,
     /// The drawing and base point before each option that changed either, for Undo.
     history: Vec<(Arc<Drawing>, Vec2)>,
+    /// Scale: the extents of the objects, measured when the option is chosen; a point's factor is
+    /// measured against them ([`scale_drag_factor`]).
+    extents: Option<cadcraft_geom::Bounds2>,
 }
 
 impl MocoroM {
@@ -198,7 +203,7 @@ impl MocoroM {
         match self.mode {
             Mode::Move | Mode::Copy => Some(Mat3::translate(c - b)),
             Mode::Rotate => Some(Mat3::rotate_about(b, b.angle_to(c))),
-            Mode::Scale => positive_factor(b.dist(c)).map(|f| Mat3::scale_about(b, f)),
+            Mode::Scale => Some(Mat3::scale_about(b, scale_preview_factor(self.extents, b, c))),
             _ => None,
         }
     }
@@ -224,7 +229,10 @@ impl Interactive for MocoroM {
             Mode::Options => Prompt::new("Enter an option", KW).kw(&["Move", "Copy", "Rotate", "Scale", "Base", "Undo", "eXit"]).default("eXit"),
             Mode::Move | Mode::Copy => Prompt::new("Specify second point", Accept::POINT).base(b),
             Mode::Rotate => Prompt::new("Specify rotation angle", Accept::POINT_OR_NUMBER).base(b),
-            Mode::Scale => Prompt::new("Specify scale factor", Accept::POINT_OR_NUMBER).base(b),
+            Mode::Scale => Prompt::new("Specify scale factor", Accept::POINT_OR_NUMBER)
+                .base(b)
+                .factor(extents_size(self.extents))
+                .factor_unit(scale_unit_radius(self.extents, b)),
             Mode::Base => Prompt::new("Specify base point", Accept::POINT).base(b),
         }
     }
@@ -253,7 +261,10 @@ impl Interactive for MocoroM {
                     "Move" => Mode::Move,
                     "Copy" => Mode::Copy,
                     "Rotate" => Mode::Rotate,
-                    "Scale" => Mode::Scale,
+                    "Scale" => {
+                        self.extents = s.doc().ok().and_then(|d| selection_extents(d, &self.objs));
+                        Mode::Scale
+                    }
                     "Base" => Mode::Base,
                     "Undo" => return self.undo(s),
                     _ => {
@@ -282,7 +293,7 @@ impl Interactive for MocoroM {
                 self.run(s, Op::Rotate(a))
             }
             (Mode::Scale, Input::Point(p)) => {
-                let f = positive_factor(self.base.dist(p)).ok_or_else(|| other("Requires a positive number."))?;
+                let f = positive_factor(scale_drag_factor(self.extents, self.base, p)).ok_or_else(|| other("Requires a positive number."))?;
                 self.run(s, Op::Scale(f))
             }
             (Mode::Scale, Input::Text(t)) => {
@@ -311,5 +322,12 @@ impl Interactive for MocoroM {
     fn drag(&self, _s: &Session, c: Vec2) -> Option<Drag> {
         let matrix = self.matrix(c)?;
         Some(Drag { handles: self.objs.clone(), matrix, extra: vec![line(self.base, c)], clipboard: false })
+    }
+    /// Scale: the factor the cursor gives, as the preview draws it.
+    fn live_factor(&self, _s: &Session, c: Vec2) -> Option<f64> {
+        if self.mode != Mode::Scale {
+            return None;
+        }
+        positive_factor(scale_drag_factor(self.extents, self.base, c))
     }
 }
