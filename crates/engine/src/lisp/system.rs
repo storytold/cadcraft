@@ -51,7 +51,11 @@ const MAX_DIR_ENTRIES: usize = 100_000;
 mod fs {
     use std::path::Path;
 
+    use crate::file_access::{check_read, check_write};
+
     pub fn copy(src: &str, dst: &str, append: bool) -> Option<u64> {
+        check_read(src).ok()?;
+        check_write(dst).ok()?;
         if !Path::new(src).is_file() {
             return None;
         }
@@ -76,29 +80,36 @@ mod fs {
         }
     }
     pub fn delete(p: &str) -> bool {
-        Path::new(p).is_file() && std::fs::remove_file(p).is_ok()
+        check_write(p).is_ok() && Path::new(p).is_file() && std::fs::remove_file(p).is_ok()
     }
     pub fn rename(from: &str, to: &str) -> bool {
-        Path::new(from).exists() && !Path::new(to).exists() && std::fs::rename(from, to).is_ok()
+        check_write(from).is_ok()
+            && check_write(to).is_ok()
+            && Path::new(from).exists()
+            && !Path::new(to).exists()
+            && std::fs::rename(from, to).is_ok()
     }
     pub fn size(p: &str) -> Option<u64> {
+        check_read(p).ok()?;
         let m = std::fs::metadata(p).ok()?;
         Some(if m.is_dir() { 0 } else { m.len() })
     }
     pub fn modified(p: &str) -> Option<i64> {
+        check_read(p).ok()?;
         let m = std::fs::metadata(p).ok()?.modified().ok()?;
         let d = m.duration_since(std::time::UNIX_EPOCH).ok()?;
         i64::try_from(d.as_millis()).ok()
     }
     pub fn is_dir(p: &str) -> bool {
-        Path::new(p).is_dir()
+        check_read(p).is_ok() && Path::new(p).is_dir()
     }
     pub fn mkdir(p: &str) -> bool {
-        !Path::new(p).exists() && std::fs::create_dir(p).is_ok()
+        check_write(p).is_ok() && !Path::new(p).exists() && std::fs::create_dir(p).is_ok()
     }
     /// (name, is a folder) of every entry, `.` and `..` first, up to `max`.
     pub fn list(dir: &str, max: usize) -> Option<Vec<(String, bool)>> {
         let dir = if dir.is_empty() { "." } else { dir };
+        check_read(dir).ok()?;
         let rd = std::fs::read_dir(dir).ok()?;
         let mut out = vec![(".".to_string(), true), ("..".to_string(), true)];
         for e in rd.flatten().take(max) {
@@ -543,6 +554,46 @@ pub(super) fn nil(_a: &[Value]) -> R {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn file_builtins_honor_automation_roots() {
+        use crate::file_access::{AutomationRoots, confine};
+
+        let fixture = std::env::temp_dir().join(format!("cadcraft-lisp-roots-{}", std::process::id()));
+        let allowed = fixture.join("allowed");
+        std::fs::create_dir_all(&allowed).unwrap();
+        let path = |parent: &std::path::Path, name| parent.join(name).to_string_lossy().into_owned();
+        let source = path(&allowed, "source.txt");
+        let destination = path(&allowed, "destination.txt");
+        let outside = path(&fixture, "fixture.txt");
+        let outside_destination = path(&fixture, "outside-destination.txt");
+        let outside_folder = path(&fixture, "outside-folder");
+        std::fs::write(&source, b"sample").unwrap();
+        std::fs::write(&outside, b"fixture").unwrap();
+
+        let roots = AutomationRoots::new(Some(&allowed), Some(&allowed)).unwrap();
+        confine(roots.as_ref(), || {
+            assert_eq!(fs::size(&source), Some(6));
+            assert_eq!(fs::size(&outside), None);
+            assert_eq!(fs::modified(&outside), None);
+            assert!(!fs::is_dir(&fixture.to_string_lossy()));
+            assert!(fs::list(&fixture.to_string_lossy(), 10).is_none());
+            assert!(!fs::delete(&outside));
+            assert!(!fs::rename(&outside, &destination));
+            assert!(!fs::rename(&source, &outside_destination));
+            assert_eq!(fs::copy(&outside, &destination, false), None);
+            assert_eq!(fs::copy(&source, &outside_destination, false), None);
+            assert!(!fs::mkdir(&outside_folder));
+
+            assert_eq!(fs::copy(&source, &destination, false), Some(6));
+            assert!(fs::delete(&destination));
+        });
+        assert_eq!(std::fs::read(&outside).unwrap(), b"fixture");
+        assert!(!std::path::Path::new(&outside_destination).exists());
+        assert!(!std::path::Path::new(&outside_folder).exists());
+        std::fs::remove_dir_all(fixture).unwrap();
+    }
 
     #[test]
     fn systime_turns_milliseconds_into_a_utc_date() {

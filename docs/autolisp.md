@@ -124,7 +124,8 @@ reached", malformed source is a reader error, and every built-in checks its argu
 - **Input:** `initget getpoint getcorner getdist getangle getorient getreal getint getstring
   getkword entsel nentsel getfiled`. `getfiled` asks for the name at the command line, as with
   FILEDIA 0 (no dialog opens from LISP): a bare name gets the extension, Enter takes the default
-  (nil without one), and unless flag 1 asks for a new file the file must exist.
+  (nil without one), and unless flag 1 asks for a new file the file must exist. A new-file request
+  asks “Replace it? [Yes/No]” before accepting an existing file unless flag 32 is set.
 - **Units:** `rtos angtos distof angtof`
 - **Angle variables:** `getvar` and `setvar` give and take ANGBASE, SNAPANG, POLARANG, HPANG,
   CHAMFERD and DIMJOGANG in radians, as in AutoCAD; the SETVAR command shows them in degrees.
