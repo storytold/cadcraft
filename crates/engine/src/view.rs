@@ -29,6 +29,29 @@ impl View {
         let r = Bounds2::from_points(b.corners().map(|p| p.rotate(twist)));
         (r.center().rotate(-twist), r.width(), r.height())
     }
+
+    /// [`Self::twisted_box`] of `b`, when every corner of `b`, turned by `twist`, is a finite
+    /// number. Near the limits of an f64 a margin or the turn overflows corners, and
+    /// `twisted_box` drops them: what is left is not `b`'s box (none of it, or part of it), and
+    /// no fit should use it (#3812).
+    pub fn twisted_box_whole(b: Bounds2, twist: f64) -> Option<(Vec2, f64, f64)> {
+        (!b.is_empty() && b.corners().iter().all(|p| p.rotate(twist).is_finite())).then(|| Self::twisted_box(b, twist))
+    }
+}
+
+/// What ZOOM says when the box it fits is too large for a view: the view stays (#3812).
+pub(crate) const ZOOM_TOO_LARGE: &str = "Too large to fit in the view; the view is unchanged.";
+/// What OPEN, and the xref pass after it, say when the drawing is too large for a view.
+pub(crate) const OPEN_TOO_LARGE: &str = "The drawing is too large to fit in the view.";
+
+/// The view OPEN frames extents `ext` with on a `px` canvas (width, height) in a view turned by
+/// `twist`: 10% to spare, at least 1e-6 high. None when `ext` is empty or a number can't hold
+/// the view.
+pub(crate) fn open_fit(ext: Bounds2, twist: f64, px: (f64, f64)) -> Option<View> {
+    let (center, w, h) = View::twisted_box_whole(ext, twist)?;
+    // Divide before multiplying: `w * px.1` overflowed for drawings wider than f64::MAX / px.1.
+    let v = View { center, height: (h.max(w / px.0.max(1.0) * px.1) * 1.1).max(1e-6), twist };
+    usable_view(&v).then_some(v)
 }
 
 pub(crate) fn usable_view(v: &View) -> bool {

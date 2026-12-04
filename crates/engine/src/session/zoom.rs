@@ -24,9 +24,14 @@ impl Session {
         let st = self.state_mut()?;
         let aspect = st.zoom_aspect(w / h.max(1.0));
         let twist = st.zoom_frame().twist;
-        let (center, bw, bh) = View::twisted_box(ext, twist);
-        let height = bh.max(bw / aspect.max(1e-6)).max(1e-6) * 1.05;
-        st.set_zoom_frame(View { center, height, twist });
+        // As ZOOM's other fits: extents a view can't hold keep the view, and say so (#3812).
+        let fitted = View::twisted_box_whole(ext, twist).is_some_and(|(center, bw, bh)| {
+            let height = bh.max(bw / aspect.max(1e-6)).max(1e-6) * 1.05;
+            st.set_zoom_frame(View { center, height, twist })
+        });
+        if !fitted {
+            self.echo(crate::view::ZOOM_TOO_LARGE);
+        }
         Ok(())
     }
 

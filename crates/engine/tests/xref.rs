@@ -547,3 +547,65 @@ fn saved_xref_paths_ignore_letter_case() {
     assert_eq!(status(&s, "plan"), Some(XrefStatus::Loaded), "{:?}", s.log);
     assert!(objects(&s, "plan") > 0);
 }
+
+/// An xref that makes the drawing too large for a view (#3812): OPEN fitted the host alone, and
+/// the xref pass keeps that view and says why it didn't frame the drawing with the xref. Turned
+/// an eighth of a turn, the box of both lines loses its (1.3e308, 1.3e308) corner to the
+/// overflow. The pass used to fit the three corners left; their width times the canvas height
+/// overflowed, so the view was refused and stayed, but nothing said why.
+#[test]
+fn an_xref_too_large_for_the_view_keeps_the_view_and_says_so() {
+    use cadcraft_engine::doc::geom::Vec2;
+    use cadcraft_engine::doc::{VportConfig, VportTile};
+    hooks();
+    let dir = folder("too-large");
+    let mut far = Drawing::new_metric();
+    line(&mut far, "0", (1.2e308, 1.3e308), (1.3e308, 1.3e308));
+    save(&far, &dir.join("far.dxf"));
+    // The host: a 100-long line, the xref, and its view turned pi/4, with no saved view.
+    let turn = std::f64::consts::FRAC_PI_4;
+    let mut host = host_with(&[("far.dxf", false)]);
+    line(&mut host, "0", (0.0, 0.0), (100.0, 0.0));
+    host.vports.retain(|c| !c.is_active());
+    let tile = VportTile { min: Vec2::ZERO, max: Vec2::new(1.0, 1.0), center: Vec2::new(50.0, 0.0), height: 60.0, aspect: 1.5, twist: turn };
+    host.vports.insert(0, VportConfig { name: VportConfig::ACTIVE.into(), tiles: vec![tile] });
+    // The writer always stores a view (the extents, when the drawing holds none), so the file is
+    // written and the view centre (12/22) taken out of its `*Active` record: a DXF file that
+    // keeps a turned tile but no view, as other programs may write one.
+    cadcraft_io::dwg_worker::allow_in_process();
+    let path = dir.join("host.dxf");
+    let text = String::from_utf8(cadcraft_io::write(&host, &path).unwrap()).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let (mut kept, mut in_active, mut dropped) = (Vec::new(), false, 0);
+    for pair in lines.chunks(2) {
+        let code = pair[0].trim();
+        if code == "0" {
+            in_active = false;
+        }
+        if code == "2" && pair.get(1).is_some_and(|v| v.trim().eq_ignore_ascii_case("*Active")) {
+            in_active = true;
+        }
+        if in_active && (code == "12" || code == "22") {
+            dropped += 1;
+            continue;
+        }
+        kept.extend_from_slice(pair);
+    }
+    assert_eq!(dropped, 2, "one *Active record, one centre");
+    std::fs::write(&path, kept.join("\n") + "\n").unwrap();
+    let back = cadcraft_io::read(&std::fs::read(&path).unwrap(), "host.dxf").unwrap();
+    assert!(back.header.saved_view().is_none());
+    assert!(back.vports.iter().any(|c| c.is_active() && c.tiles.iter().any(|t| (t.twist - turn).abs() < 1e-9)), "{:?}", back.vports);
+
+    let mut s = Session::new();
+    s.viewport_px = (1500.0, 1000.0);
+    open(&mut s, &path);
+    assert_eq!((status(&s, "far"), objects(&s, "far")), (Some(XrefStatus::Loaded), 1));
+    // The host's line, framed in the turned view.
+    let v = s.state().unwrap().view();
+    assert!((v.twist - turn).abs() < 1e-9, "{v:?}");
+    assert!((v.center.x - 50.0).abs() < 1e-6 && v.center.y.abs() < 1e-6, "{v:?}");
+    assert!(v.height > 50.0 && v.height < 100.0, "{v:?}");
+    let said = s.log.iter().filter(|m| *m == "The drawing is too large to fit in the view.").count();
+    assert_eq!(said, 1, "{:?}", s.log);
+}

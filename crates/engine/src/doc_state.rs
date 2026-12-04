@@ -346,8 +346,9 @@ impl DocState {
     pub fn zoom_aspect(&self, screen: f64) -> f64 {
         self.zoom_viewport().map_or(screen, |v| v.width / v.height)
     }
-    /// Set the view ZOOM works on (see [`Self::zoom_frame`]), recording view history.
-    pub fn set_zoom_frame(&mut self, f: View) {
+    /// Set the view ZOOM works on (see [`Self::zoom_frame`]), recording view history. False when
+    /// the view is refused (too large to keep, see [`Self::set_view`]) and nothing changed.
+    pub fn set_zoom_frame(&mut self, f: View) -> bool {
         let v = match self.zoom_viewport() {
             // The screen view that `store_view` maps to this model view of the viewport.
             Some(vp) => {
@@ -359,7 +360,7 @@ impl DocState {
             }
             None => f,
         };
-        self.set_view(v);
+        self.set_view(v)
     }
     /// Set without recording view history (realtime pan/zoom frames).
     pub fn set_view_quiet(&mut self, v: View) {

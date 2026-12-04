@@ -129,11 +129,17 @@ fn fit(s: &mut Session, b: Bounds2) -> Result<()> {
     let (w, h) = s.viewport_px;
     let st = s.state_mut()?;
     let aspect = st.zoom_aspect(w / h.max(1.0));
-    // A twisted view fits the box the bounds make on screen.
+    // A twisted view fits the box the bounds make on screen. Near the limits of a number the
+    // margin or the turn overflows corners of the box, or the view holding it would be taller
+    // than a number: the view stays, and the command line says so (#3812).
     let twist = st.zoom_frame().twist;
-    let (center, bw, bh) = View::twisted_box(b, twist);
-    let height = bh.max(bw / aspect.max(1e-6)).max(1e-9);
-    st.set_zoom_frame(View { center, height, twist });
+    let fitted = View::twisted_box_whole(b, twist).is_some_and(|(center, bw, bh)| {
+        let height = bh.max(bw / aspect.max(1e-6)).max(1e-9);
+        st.set_zoom_frame(View { center, height, twist })
+    });
+    if !fitted {
+        s.echo(crate::view::ZOOM_TOO_LARGE);
+    }
     Ok(())
 }
 

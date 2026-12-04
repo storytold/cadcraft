@@ -1943,3 +1943,167 @@ fn additional_tools_keeps_compatible_command_ids() {
         assert!(!command.menu.contains(&"Express Tools"));
     }
 }
+
+/// ZOOM's fits near the limits of an f64 (#3812). The 5% margin, or the view's twist, can overflow
+/// corners of the box being fitted; the corners lost to it used to be dropped, and the view went
+/// to the origin at height 1e-9 (none left) or to a fragment of the box (some left). Now such a
+/// fit keeps the view and says so; fits that a number holds are unchanged.
+mod zoom_fit_overflow {
+    use super::*;
+
+    const TURN: f64 = std::f64::consts::FRAC_PI_4;
+    /// Its box, padded, overflows (x is +-inf), so no corner survives a turn.
+    const MAX_SPAN: [(f64, f64); 2] = [(-f64::MAX, 1e300), (f64::MAX, 1e300)];
+    /// Its box, padded or not, is finite; turned by TURN, (1.3e308, 1.3e308) has y = inf.
+    const TURN_OVERFLOW: [(f64, f64); 2] = [(1.2e308, 1.3e308), (1.3e308, 1.3e308)];
+    const START: View = View { center: Vec2 { x: 50.0, y: 25.0 }, height: 60.0, twist: 0.0 };
+    const ZOOM_REFUSED: &str = "Too large to fit in the view; the view is unchanged.";
+    const OPEN_REFUSED: &str = "The drawing is too large to fit in the view.";
+
+    /// A drawing holding the line, its active tile turned by `twist` (OPEN keeps that twist), and
+    /// with `xref` an xref whose file is missing (the xref pass then fits the host's extents).
+    fn drawing(l: [(f64, f64); 2], twist: f64, xref: bool) -> (cadcraft_doc::Drawing, cadcraft_doc::Handle) {
+        let mut d = cadcraft_doc::Drawing::new_imperial();
+        let line = cadcraft_doc::Line { a: cadcraft_geom::Vec3::new(l[0].0, l[0].1, 0.0), b: cadcraft_geom::Vec3::new(l[1].0, l[1].1, 0.0) };
+        let h = d.add(&Space::Model, cadcraft_doc::Common::default(), EntityKind::Line(line)).unwrap();
+        d.vports.retain(|c| !c.is_active());
+        if twist != 0.0 {
+            let tile =
+                cadcraft_doc::VportTile { min: Vec2::ZERO, max: Vec2::new(1.0, 1.0), center: START.center, height: START.height, aspect: 1.5, twist };
+            d.vports.insert(0, cadcraft_doc::VportConfig { name: cadcraft_doc::VportConfig::ACTIVE.into(), tiles: vec![tile] });
+        }
+        if xref {
+            let mut x = cadcraft_doc::Block::new("XR");
+            x.xref_path = Some("zoom-fit-overflow-missing-xref.dxf".into());
+            d.blocks.insert("XR".into(), std::sync::Arc::new(x));
+        }
+        (d, h)
+    }
+
+    fn session() -> Session {
+        let mut s = Session::new();
+        s.viewport_px = (1500.0, 1000.0);
+        s
+    }
+
+    /// Run ZOOM `mode` on the line in a view at START turned by `twist`: the view before and
+    /// after, and whether the command line says the fit was refused.
+    fn zoom(l: [(f64, f64); 2], twist: f64, mode: &str) -> (View, View, bool) {
+        let mut s = session();
+        let (d, h) = drawing(l, twist, false);
+        s.open_drawing(d, "zoom.dxf", None);
+        s.state_mut().unwrap().set_view_quiet(View { twist, ..START });
+        let before = s.state().unwrap().view();
+        let echoed = s.log.len();
+        match mode {
+            // The overview Dynamic starts with.
+            "dynamic" => s.start("zoom.dynamic").unwrap(),
+            "window" => {
+                let p = |(x, y): (f64, f64)| json!([x, y]);
+                s.execute("zoom", &json!({ "mode": "window", "p1": p(l[0]), "p2": p(l[1]) })).unwrap();
+            }
+            _ => {
+                s.execute("zoom", &json!({ "mode": mode, "handles": [h.hex()] })).unwrap();
+            }
+        }
+        let after = s.state().unwrap().view();
+        (before, after, s.log[echoed..].iter().any(|m| m == ZOOM_REFUSED))
+    }
+
+    #[test]
+    fn a_fit_whose_turned_box_overflows_keeps_the_view_and_says_so() {
+        let cases: &[([(f64, f64); 2], f64, &[&str])] = &[
+            // No corner survives: the view went to the origin at height 1e-9 (Object, All,
+            // Dynamic) or was refused without a word (Extents: the turned box is too wide).
+            (MAX_SPAN, TURN, &["object", "all", "dynamic", "extents"]),
+            // Some corners survive: the view showed part of the line, at worst one end point.
+            (TURN_OVERFLOW, TURN, &["object", "all", "dynamic", "extents", "window"]),
+            // Not turned, the padded box is +-inf: the view stayed without a word.
+            (MAX_SPAN, 0.0, &["object", "all", "dynamic"]),
+        ];
+        for (l, twist, modes) in cases {
+            for mode in *modes {
+                let (before, after, said) = zoom(*l, *twist, mode);
+                assert_eq!((after, said), (before, true), "{mode} {l:?} twist {twist}");
+            }
+        }
+    }
+
+    #[test]
+    fn fits_a_number_holds_still_move_the_view() {
+        // The line whose turn overflows fits whole when the view is not turned.
+        for mode in ["object", "all", "dynamic", "extents", "window"] {
+            let (before, after, said) = zoom(TURN_OVERFLOW, 0.0, mode);
+            assert!(after != before && !said, "{mode}: {after:?}");
+            let half = after.height * 1.5 / 2.0;
+            assert!(after.center.x - half <= 1.2e308 + 1e295 && after.center.x + half >= 1.3e308 - 1e295, "{mode}: {after:?}");
+        }
+        // An ordinary drawing in a turned view.
+        let (before, after, said) = zoom([(0.0, 0.0), (100.0, 0.0)], TURN, "object");
+        assert!(after != before && !said && after.twist == TURN, "{after:?}");
+        assert!(after.center.near(Vec2::new(50.0, 0.0), 1e-9), "{after:?}");
+    }
+
+    /// OPEN of a drawing with no saved view: the view it opens on, and whether the command line
+    /// says the fit was refused.
+    fn open(l: [(f64, f64); 2], twist: f64) -> (View, bool) {
+        let mut s = session();
+        let (d, _) = drawing(l, twist, false);
+        let i = s.open_drawing(d, "open.dxf", None);
+        (s.docs[i].view(), s.log.iter().any(|m| m == OPEN_REFUSED))
+    }
+
+    /// The xref pass after OPEN on its own: the drawing opened, then moved to START (at the
+    /// view's twist) so that the pass's fit shows; the view after the pass, and whether the pass
+    /// says its fit was refused.
+    fn xref_pass(l: [(f64, f64); 2], twist: f64) -> (View, bool) {
+        let mut s = session();
+        let (d, _) = drawing(l, twist, true);
+        let i = s.open_drawing(d, "open.dxf", None);
+        s.state_mut().unwrap().set_view_quiet(View { twist, ..START });
+        let echoed = s.log.len();
+        crate::cmd::blocks::xref::after_open(&mut s, i);
+        (s.docs[i].view(), s.log[echoed..].iter().any(|m| m == OPEN_REFUSED))
+    }
+
+    #[test]
+    fn open_fits_a_drawing_wider_than_max_over_the_canvas_height() {
+        // 1e307 wide: the fit used to multiply by the canvas height (1000 px) first, overflow and
+        // be refused, leaving the new-drawing view (6, 4.5) at height 10 (OPEN) or the view
+        // before (the xref pass).
+        // Height: the line's width over the canvas aspect, plus 10% (dividing first, or this
+        // expectation overflows too).
+        let expected: f64 = 1e307 / 1500.0 * 1000.0 * 1.1;
+        assert!(expected.is_finite());
+        for (path, (v, said)) in [("open", open(TURN_OVERFLOW, 0.0)), ("xref", xref_pass(TURN_OVERFLOW, 0.0))] {
+            assert!(!said, "{path}");
+            assert!(v.center.near(Vec2::new(1.25e308, 1.3e308), 1e293), "{path}: {v:?}");
+            assert!((v.height - expected).abs() <= expected * 1e-12, "{path}: {v:?}");
+        }
+    }
+
+    #[test]
+    fn open_keeps_the_twist_and_says_so_when_the_fit_is_refused() {
+        // The turned box is wider than a number holds: OPEN's fit is refused, and the drawing
+        // opened with twist 0, losing its tile's. Turned, one corner overflows: the drawing
+        // opened on one end of the line at height 1e-6.
+        for l in [MAX_SPAN, TURN_OVERFLOW] {
+            assert_eq!(open(l, TURN), (View { twist: TURN, ..View::default() }, true), "{l:?}");
+            // The xref pass keeps the view it finds. Its xref is missing, so the extents are the
+            // ones OPEN said were too large: the pass does not say it again.
+            assert_eq!(xref_pass(l, TURN), (View { twist: TURN, ..START }, false), "{l:?}");
+        }
+    }
+
+    /// VIEW Window in a turned view: a window whose corner overflows once turned is refused, as
+    /// one too large; the box left without that corner was saved as the view (part of the window).
+    #[test]
+    fn view_window_refuses_a_window_that_loses_a_corner_when_turned() {
+        let mut s = session();
+        let (d, _) = drawing([(0.0, 0.0), (1.0, 0.0)], TURN, false);
+        s.open_drawing(d, "view.dxf", None);
+        let r = s.execute("view", &json!({ "option": "window", "name": "FAR", "p1": [1.2e308, 1.2e308], "p2": [1.3e308, 1.3e308] }));
+        assert!(r.is_err(), "{r:?}");
+        assert!(s.doc().unwrap().views.is_empty());
+    }
+}
