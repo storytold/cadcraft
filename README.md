@@ -412,6 +412,9 @@ instead. `CADCRAFT_TITLEBAR=app` or `CADCRAFT_TITLEBAR=system` overrides the det
 
 ### FreeBSD
 
+Prebuilt FreeBSD archives require FreeBSD 15.1 or later. They are built against
+FreeBSD 15.1-STABLE; older FreeBSD releases are not supported by these binaries.
+
 | Build | File |
 |---|---|
 | x86_64 | `cadcraft-<ver>-freebsd-x86_64.tar.gz` |
