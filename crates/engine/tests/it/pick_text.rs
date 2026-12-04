@@ -103,7 +103,9 @@ fn a_dimension_drawn_from_its_block_is_picked_on_the_block_text() {
         xref_path: None,
         explodable: true,
         units: 0,
+        scale_uniformly: false,
         array: None,
+        xref_stamp: None,
     };
     d.blocks.insert("*D1".into(), std::sync::Arc::new(block));
     d.model.modify(dim, |e| {
@@ -267,4 +269,18 @@ fn attribute_text_picks_only_what_attdisp_shows() {
     assert!(!picks(&s, inside_shown) && !picks(&s, inside_hidden), "OFF: neither");
     // The block's own line is still there to pick.
     assert_eq!(pick(s.doc().unwrap(), &Space::Model, Vec2::new(105.0, 105.0), 0.01), Some(h));
+
+    s.cmdline("attdisp normal").unwrap();
+    s.execute("layer.new", &json!({"name": "Labels"})).unwrap();
+    let d = s.doc_mut().unwrap();
+    d.model.modify(h, |e| {
+        let EntityKind::Insert(insert) = &mut e.kind else { panic!("expected block reference") };
+        let attribute = insert.attribs.iter_mut().find(|a| a.tag == "ID").unwrap();
+        attribute.props.layer = Some("Labels".into());
+    });
+    let frozen = ["Labels".to_string()];
+    let text = inside_shown.center();
+    assert_eq!(pick(d, &Space::Model, text, 0.01), Some(h));
+    assert_eq!(cadcraft_engine::select::pick_in(d, &Space::Model, &frozen, text, 0.01), None);
+    assert!(cadcraft_engine::select::select_window_in(d, &Space::Model, &frozen, inside_shown, true).is_empty());
 }
