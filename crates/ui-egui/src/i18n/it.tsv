@@ -1654,3 +1654,44 @@ menu	Modify	Edita
 	{count} differences	{count} differenze
 	{n} more warnings; see the command line.	Altri {n} avvisi; vedi la riga di comando.
 	{property}: that value can't be used here.	{property}: quel valore non può essere usato qui.
+# Drawing Units dialog (from cadcraft#3628, by @icelyfire).
+	Drawing Units	Unità del disegno
+	Precision	Precisione
+	Insertion scale	Scala di inserimento
+	Units to scale inserted content	Unità per scalare il contenuto inserito
+	Sample output	Esempio di output
+	Architectural	Architettonico
+	Decimal	Decimale
+	Engineering	Ingegneristico
+	Fractional	Frazionario
+	Scientific	Scientifico
+	Decimal Degrees	Gradi decimali
+	Deg/Min/Sec	Gradi/min/sec
+	Grads	Gradi centesimali
+	Radians	Radianti
+	Surveyor's Units	Unità topografiche
+	Unitless	Senza unità
+	Inches	Pollici
+	Feet	Piedi
+	Miles	Miglia
+	Millimeters	Millimetri
+	Centimeters	Centimetri
+	Meters	Metri
+	Kilometers	Chilometri
+	Microinches	Micropollici
+	Mils	Millesimi di pollice
+	Yards	Iarde
+	Angstroms	Angstrom
+	Nanometers	Nanometri
+	Microns	Micron
+	Decimeters	Decimetri
+	Decameters	Decametri
+	Hectometers	Ettometri
+	Gigameters	Gigametri
+	Astronomical Units	Unità astronomiche
+	Light Years	Anni luce
+	Parsecs	Parsec
+	US Survey Feet	Piedi topografici USA
+	US Survey Inch	Pollici topografici USA
+	US Survey Yard	Iarde topografiche USA
+	US Survey Mile	Miglia topografiche USA
