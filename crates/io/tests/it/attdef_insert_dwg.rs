@@ -48,3 +48,61 @@ fn assert_kept(start: f64) {
         }
     }
 }
+
+/// The tag of an ATTDEF with no default value is what is drawn. After the tag changes, the stored
+/// point no longer starts its baseline: a write computes it for the new tag, though the text
+/// itself (its empty value) is as it was read.
+#[test]
+fn centred_attdef_with_an_empty_value_follows_a_new_tag() {
+    let width = |tag: &str| cadcraft_fonts::line_width(tag, 2.5, 1.0);
+    let (old, new) = ("LONGTAG", "A_MUCH_LONGER_TAG_THAN_BEFORE");
+    let start = 100.0 - width(old) / 2.0 - 1.0;
+    let x = x_after_a_new_tag(start, old, new);
+    // The longer tag starts further left of the alignment point: by about half the added width.
+    assert!(start - x > (width(new) - width(old)) / 4.0, "insertion point {x} for the new tag, {start} for the old");
+}
+
+/// One more letter moves the start by less than a stored point may be off its computed place, so
+/// the distance alone would keep the old point. The tag as read is kept with the file's other
+/// read-time text, and the write sees that it changed.
+#[test]
+fn centred_attdef_with_an_empty_value_follows_a_tag_one_letter_longer() {
+    let width = |tag: &str| cadcraft_fonts::line_width(tag, 2.5, 1.0);
+    let (old, new) = ("LONGTAG", "LONGTAGS");
+    let start = 100.0 - width(old) / 2.0;
+    let x = x_after_a_new_tag(start, old, new);
+    assert!(start - x > (width(new) - width(old)) / 4.0, "insertion point {x} for the new tag, {start} for the old");
+}
+
+/// An untouched definition keeps its stored point however far that is from where this program
+/// would start the tag, as other untouched text does.
+#[test]
+fn centred_attdef_far_from_its_tags_start_is_kept_while_untouched() {
+    assert_kept(60.0);
+}
+
+/// A definition stored at its alignment point (group 10 equal to group 11) is where its empty
+/// text would start, so no distance tells it apart. A new tag is still a change: the write gives
+/// the tag its start, left of the point it is centred on.
+#[test]
+fn centred_attdef_stored_at_its_alignment_point_follows_a_new_tag() {
+    let x = x_after_a_new_tag(100.0, "LONGTAG", "LONGTAGS");
+    assert!(100.0 - x > cadcraft_fonts::line_width("LONGTAGS", 2.5, 1.0) / 4.0, "insertion point {x} for a tag centred on x = 100");
+}
+
+/// A centred ATTDEF with an empty default value, the tag `old` and group 10 at `start` (group 11
+/// at x = 100) is read, given the tag `new` and written: its insertion x when read back.
+fn x_after_a_new_tag(start: f64, old: &str, new: &str) -> f64 {
+    let dxf = format!(
+        "0\nSECTION\n2\nENTITIES\n0\nATTDEF\n8\n0\n10\n{start}\n20\n5.0\n40\n2.5\n1\n\n7\nSTANDARD\n72\n1\n11\n100.0\n21\n5.0\n3\nprompt\n2\n{old}\n70\n8\n0\nENDSEC\n0\nEOF\n"
+    );
+    let mut d = read(dxf.as_bytes(), "t.dxf").unwrap();
+    let h = d.model.iter().find(|e| matches!(e.kind, EntityKind::AttDef(_))).expect("an ATTDEF").handle;
+    d.modify_entity(h, |e| {
+        if let EntityKind::AttDef(a) = &mut e.kind {
+            a.tag = new.into()
+        }
+    })
+    .unwrap();
+    attdef_x(&read(&cadcraft_io::write(&d, "t.dxf").unwrap(), "t.dxf").unwrap())
+}
