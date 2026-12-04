@@ -377,6 +377,7 @@ fn number_unknown_viewport_ids(d: &mut Drawing, sheet_dropped: &std::collections
 /// Capture after all tables and entity fixups, including files whose tables follow entities.
 fn remember_text_fits(d: &mut Drawing) {
     let mut fits = std::collections::BTreeMap::new();
+    let mut tags = std::collections::BTreeMap::new();
     for e in d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())).chain(d.blocks.values().flat_map(|b| b.entities.iter())) {
         let texts: Vec<&Text> = match &e.kind {
             EntityKind::Text(t) => vec![t],
@@ -387,10 +388,18 @@ fn remember_text_fits(d: &mut Drawing) {
         // Aligned and fit text for their measured size; other justified text for its baseline
         // start (group 10), which the writer keeps only while the text is as it was read.
         if texts.iter().any(|t| !matches!((t.halign, t.valign), (HAlign::Left, VAlign::Baseline))) {
+            // A definition with no default value draws its tag.
+            if let EntityKind::AttDef(a) = &e.kind
+                && a.text.value.is_empty()
+            {
+                tags.insert(e.handle, a.tag.clone());
+            }
             fits.insert(e.handle, texts.into_iter().map(|t| (t.clone(), d.text_style(&t.style).cloned().unwrap_or_default())).collect());
         }
     }
-    std::sync::Arc::make_mut(&mut d.foreign).text_fits = fits;
+    let foreign = std::sync::Arc::make_mut(&mut d.foreign);
+    foreign.text_fits = fits;
+    foreign.text_fit_tags = tags;
 }
 
 /// An entity from the groups of a DXF record of type `kind` (without its `0` group), as the

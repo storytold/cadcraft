@@ -91,6 +91,10 @@ pub struct Foreign {
     /// attribute position.
     /// Kept with imported metadata so new entities never inherit another entity's fitting.
     pub text_fits: BTreeMap<Handle, Vec<(crate::Text, crate::TextStyle)>>,
+    /// The tag, as read, of each justified attribute definition with no default value. Such a
+    /// definition draws its tag, so the tag is part of what places its baseline start, and the
+    /// copy in [`Foreign::text_fits`] does not hold it. By entity handle.
+    pub text_fit_tags: BTreeMap<Handle, String>,
 
     /// CLASS records (groups after `0 CLASS`) of the kept objects' and entities' types.
     pub classes: Vec<Vec<RawTag>>,

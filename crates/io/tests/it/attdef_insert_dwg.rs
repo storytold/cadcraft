@@ -57,6 +57,33 @@ fn centred_attdef_with_an_empty_value_follows_a_new_tag() {
     let width = |tag: &str| cadcraft_fonts::line_width(tag, 2.5, 1.0);
     let (old, new) = ("LONGTAG", "A_MUCH_LONGER_TAG_THAN_BEFORE");
     let start = 100.0 - width(old) / 2.0 - 1.0;
+    let x = x_after_a_new_tag(start, old, new);
+    // The longer tag starts further left of the alignment point: by about half the added width.
+    assert!(start - x > (width(new) - width(old)) / 4.0, "insertion point {x} for the new tag, {start} for the old");
+}
+
+/// One more letter moves the start by less than a stored point may be off its computed place, so
+/// the distance alone would keep the old point. The tag as read is kept with the file's other
+/// read-time text, and the write sees that it changed.
+#[test]
+fn centred_attdef_with_an_empty_value_follows_a_tag_one_letter_longer() {
+    let width = |tag: &str| cadcraft_fonts::line_width(tag, 2.5, 1.0);
+    let (old, new) = ("LONGTAG", "LONGTAGS");
+    let start = 100.0 - width(old) / 2.0;
+    let x = x_after_a_new_tag(start, old, new);
+    assert!(start - x > (width(new) - width(old)) / 4.0, "insertion point {x} for the new tag, {start} for the old");
+}
+
+/// An untouched definition keeps its stored point however far that is from where this program
+/// would start the tag, as other untouched text does.
+#[test]
+fn centred_attdef_far_from_its_tags_start_is_kept_while_untouched() {
+    assert_kept(60.0);
+}
+
+/// A centred ATTDEF with an empty default value, the tag `old` and group 10 at `start` (group 11
+/// at x = 100) is read, given the tag `new` and written: its insertion x when read back.
+fn x_after_a_new_tag(start: f64, old: &str, new: &str) -> f64 {
     let dxf = format!(
         "0\nSECTION\n2\nENTITIES\n0\nATTDEF\n8\n0\n10\n{start}\n20\n5.0\n40\n2.5\n1\n\n7\nSTANDARD\n72\n1\n11\n100.0\n21\n5.0\n3\nprompt\n2\n{old}\n70\n8\n0\nENDSEC\n0\nEOF\n"
     );
@@ -68,8 +95,5 @@ fn centred_attdef_with_an_empty_value_follows_a_new_tag() {
         }
     })
     .unwrap();
-    let back = read(&cadcraft_io::write(&d, "t.dxf").unwrap(), "t.dxf").unwrap();
-    // The longer tag starts further left of the alignment point: by about half the added width.
-    let moved = start - attdef_x(&back);
-    assert!(moved > (width(new) - width(old)) / 4.0, "insertion point {} for the new tag, {start} for the old", attdef_x(&back));
+    attdef_x(&read(&cadcraft_io::write(&d, "t.dxf").unwrap(), "t.dxf").unwrap())
 }
