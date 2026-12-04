@@ -2044,14 +2044,62 @@ fn registry_functions_are_defined() {
     assert!(eval(&mut s, "(vl-registry-write \"HKCU\\\\x\" \"v\" 1.5)").is_err());
 }
 
-/// Off Windows a read finds nothing, and writes and deletes fail.
+/// Each call in `calls` is nil, and the command line says why with `why`.
+fn refused_saying(s: &mut Session, calls: &[&str], why: &str) {
+    for call in calls {
+        let said = s.log.len();
+        assert_eq!(ok(s, call), "nil", "{call}");
+        assert!(s.log[said..].iter().any(|l| l.contains(why)), "{call}: {:?}", &s.log[said..]);
+    }
+}
+
+/// Off Windows every call is nil, and the command line says why.
 #[cfg(not(windows))]
 #[test]
-fn registry_is_nil_off_windows() {
+fn registry_is_nil_off_windows_and_says_so() {
+    let calls = [
+        r#"(vl-registry-read "HKEY_CURRENT_USER\\Software\\CADCraft" "v")"#,
+        r#"(vl-registry-write "HKEY_CURRENT_USER\\Software\\CADCraft" "v" "x")"#,
+        r#"(vl-registry-delete "HKEY_CURRENT_USER\\Software\\CADCraft")"#,
+    ];
+    refused_saying(&mut session(), &calls, "only available on Windows");
+}
+
+/// Under the automation interface none of the three runs, on any platform, and each says why.
+#[test]
+fn registry_is_refused_under_automation() {
+    use crate::file_access::{AutomationRoots, confine};
+    let root = std::env::temp_dir().join(format!("cadcraft-registry-roots-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let roots = AutomationRoots::new(Some(&root), Some(&root)).unwrap();
+    let calls = [
+        r#"(vl-registry-read "HKEY_CURRENT_USER\\Control Panel\\International" "sDecimal")"#,
+        r#"(vl-registry-write "HKEY_CURRENT_USER\\Software\\CADCraft\\agent" "v" "x")"#,
+        r#"(vl-registry-delete "HKEY_CURRENT_USER\\Software\\CADCraft\\agent")"#,
+    ];
     let mut s = session();
-    assert_eq!(ok(&mut s, r#"(vl-registry-read "HKEY_CURRENT_USER\\Software\\CADCraft" "v")"#), "nil");
-    assert_eq!(ok(&mut s, r#"(vl-registry-write "HKEY_CURRENT_USER\\Software\\CADCraft" "v" "x")"#), "nil");
-    assert_eq!(ok(&mut s, r#"(vl-registry-delete "HKEY_CURRENT_USER\\Software\\CADCraft")"#), "nil");
+    confine(roots.as_ref(), || refused_saying(&mut s, &calls, "automation interface"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A write or delete outside CADCraft's own key changes nothing and says why.
+#[cfg(windows)]
+#[test]
+fn registry_changes_outside_cadcraft_s_key_are_refused() {
+    let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+    let outside = format!("CADCraft-outside-test-{}", std::process::id());
+    let write_outside = format!(r#"(vl-registry-write "HKEY_CURRENT_USER\\Software\\{outside}" "v" "x")"#);
+    let calls = [
+        write_outside.as_str(),
+        r#"(vl-registry-write "HKCU\\Environment" "CADCRAFT_TEST" "x")"#,
+        r#"(vl-registry-delete "HKCU\\Environment" "CADCRAFT_TEST")"#,
+        r#"(vl-registry-write "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" "CADCraftTest" "x")"#,
+        r#"(vl-registry-write "HKLM\\Software\\CADCraft" "v" "x")"#,
+    ];
+    refused_saying(&mut session(), &calls, r"HKEY_CURRENT_USER\Software\CADCraft");
+    assert!(hkcu.open_subkey(format!(r"Software\{outside}")).is_err(), "the key outside was not made");
+    let env = hkcu.open_subkey("Environment").unwrap();
+    assert!(env.get_raw_value("CADCRAFT_TEST").is_err(), "nothing was written to the environment");
 }
 
 /// Write, read back, delete, under a unique key that is removed at the end.
@@ -2059,7 +2107,7 @@ fn registry_is_nil_off_windows() {
 #[test]
 fn registry_round_trip() {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let key = format!(r"HKEY_CURRENT_USER\\Software\\CADCraft-test-{}-{nanos}", std::process::id());
+    let key = format!(r"HKEY_CURRENT_USER\\Software\\CADCraft\\test-{}-{nanos}", std::process::id());
     let mut s = session();
     // Always remove the key, even when an assertion fails.
     struct Cleanup(String);
