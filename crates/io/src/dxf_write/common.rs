@@ -346,13 +346,19 @@ fn attrib_flags(a: &Attrib) -> i64 {
 /// alignment point is only half or a third of a height from the baseline start, must not pass
 /// for AutoCAD's.
 ///
-/// A text read from a file that has changed since in anything that places it (`changed`, see
-/// [`changed_since_read`]) gets the computed point whatever the distance: a string a letter
-/// longer moves the baseline start by less than that tolerance (#3729).
-fn text_insert(d: &Drawing, t: &Text, changed: bool) -> Vec3 {
+/// That distance is a guess at whether the text changed, for a text nothing else is known about.
+/// For a text read from a file, `since_read` says it ([`changed_since_read`]): one that has
+/// changed in anything that places it gets the computed point whatever the distance, as a string
+/// a letter longer moves the baseline start by less than the tolerance (#3729); one that has not
+/// keeps its stored point whatever the distance, as an empty attribute, or a text in a font
+/// CADCraft lacks, is measured far from where its own program put it.
+fn text_insert(d: &Drawing, t: &Text, since_read: Option<bool>) -> Vec3 {
     let computed = computed_text_insert(d, t);
-    if changed || t.align_pt.is_some_and(|a| a.xy() == t.insert.xy()) {
+    if since_read == Some(true) || t.align_pt.is_some_and(|a| a.xy() == t.insert.xy()) {
         return computed;
+    }
+    if since_read == Some(false) && t.insert.x.is_finite() && t.insert.y.is_finite() {
+        return t.insert;
     }
     let h = t.height.abs();
     let off = (t.insert.xy() - computed.xy()).rotate(-t.rotation);
@@ -395,11 +401,9 @@ fn computed_text_insert(d: &Drawing, t: &Text) -> Vec3 {
 /// read from a file and has changed since in what places its baseline start relative to its
 /// alignment point: its string, style, justification, size, width factor, obliquing or flags.
 /// Moving, rotating or scaling it as a whole moves the stored point with it and is no change.
-/// A text with no read-time record (made here, or copied) is not known to have changed.
-fn changed_since_read(d: &Drawing, t: &Text, source: (cadcraft_doc::Handle, usize)) -> bool {
-    let Some((original, style)) = d.foreign.text_fits.get(&source.0).and_then(|texts| texts.get(source.1)) else {
-        return false;
-    };
+/// `None` for a text with no read-time record (made here, or copied): nothing is known of it.
+fn changed_since_read(d: &Drawing, t: &Text, source: (cadcraft_doc::Handle, usize)) -> Option<bool> {
+    let (original, style) = d.foreign.text_fits.get(&source.0).and_then(|texts| texts.get(source.1))?;
     // The stored start relative to the alignment point, along and across the baseline, in heights.
     let local = |t: &Text| {
         let a = t.align_pt?;
@@ -411,7 +415,7 @@ fn changed_since_read(d: &Drawing, t: &Text, source: (cadcraft_doc::Handle, usiz
         (Some(a), Some(b)) => (a - b).len() <= 1e-6 * (1.0 + a.len()),
         _ => false,
     };
-    !(same_offset
+    let same = same_offset
         && original.value == t.value
         && original.style == t.style
         && d.text_style(&t.style).map_or_else(|| *style == cadcraft_doc::TextStyle::default(), |now| now == style)
@@ -420,7 +424,8 @@ fn changed_since_read(d: &Drawing, t: &Text, source: (cadcraft_doc::Handle, usiz
         && relative_match(original.width_factor, t.width_factor)
         && original.oblique == t.oblique
         && original.backwards == t.backwards
-        && original.upside_down == t.upside_down)
+        && original.upside_down == t.upside_down;
+    Some(!same)
 }
 
 fn relative_match(a: f64, b: f64) -> bool {
@@ -491,10 +496,10 @@ pub(super) fn text_tags(
     // baseline start AutoCAD stored is judged against the tag's width too. A stored point that is
     // close to the empty text's own start is kept as it is, so the font's width of the tag never
     // moves it.
-    let changed = changed_since_read(d, t, source);
-    let own = text_insert(d, t, changed);
+    let since_read = changed_since_read(d, t, source);
+    let own = text_insert(d, t, since_read);
     let insert = match attrib {
-        Some((a, _)) if attdef && t.value.is_empty() && own != t.insert => text_insert(d, &Text { value: a.tag.clone(), ..t.clone() }, changed),
+        Some((a, _)) if attdef && t.value.is_empty() && own != t.insert => text_insert(d, &Text { value: a.tag.clone(), ..t.clone() }, since_read),
         _ => own,
     };
     w.p(10, insert);

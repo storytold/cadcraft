@@ -472,3 +472,47 @@ fn an_edited_justified_text_writes_its_new_baseline_start() {
         }
     }
 }
+
+/// `dxf` with the group 10 of every TEXT moved by `dx`.
+fn shift_text_starts(dxf: &str, dx: f64) -> String {
+    let lines: Vec<&str> = dxf.lines().collect();
+    let mut out = String::new();
+    let mut in_text = false;
+    for pair in lines.chunks(2) {
+        let (code, value) = (pair[0].trim(), pair.get(1).copied().unwrap_or(""));
+        if code == "0" {
+            in_text = value.trim() == "TEXT";
+        }
+        let moved = if in_text && code == "10" { value.trim().parse::<f64>().ok().map(|x| (x + dx).to_string()) } else { None };
+        out.push_str(pair[0]);
+        out.push('\n');
+        out.push_str(moved.as_deref().unwrap_or(value));
+        out.push('\n');
+    }
+    out
+}
+
+/// A text nobody touched keeps the group 10 its file gave it, however far that is from where
+/// CADCraft's font would start the baseline: another program's font can be much narrower or
+/// wider, and an empty attribute has no width here at all. Only a text that has changed, or one
+/// nothing is known about, is judged by that distance.
+#[test]
+fn an_untouched_justified_text_keeps_a_far_insertion_point() {
+    let just = [(HAlign::Center, VAlign::Baseline), (HAlign::Right, VAlign::Baseline), (HAlign::Middle, VAlign::Baseline)];
+    let mut d = Drawing::new_metric();
+    for (i, &(h, v)) in just.iter().enumerate() {
+        d.add(&Space::Model, Common::default(), text("ABCDEFGHIJ", Vec3::new(100.0, 20.0 * i as f64, 0.0), h, v)).unwrap();
+    }
+    // The file as another program might have written it: every baseline starts three text
+    // heights further along than CADCraft's font puts it.
+    let own = write_dxf(&d);
+    let ours = text_starts(&own);
+    let far = read(shift_text_starts(&own, 15.0).as_bytes(), "far.dxf").unwrap();
+    for (name, back) in [("dxf", far.clone()), ("dwg", dwg_roundtrip(&far))] {
+        let kept = text_starts(&write_dxf(&back));
+        assert_eq!(kept.len(), ours.len());
+        for ((_, p), (_, q)) in kept.iter().zip(&ours) {
+            assert!((p.x - (q.x + 15.0)).abs() < 1e-6 && (p.y - q.y).abs() < 1e-6, "{name}: written {p:?}, the file's own {:?}", (q.x + 15.0, q.y));
+        }
+    }
+}
