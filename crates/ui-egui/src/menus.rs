@@ -542,7 +542,7 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             app.ui.start_tab = false;
             Ok(Value::Null)
         }
-        "export" | "exp" | "import" | "imp" | "pdfimport" | "pdfi" | "publish" | "preview" | "pre"
+        "export" | "exp" | "import" | "imp" | "pdfimport" | "pdfi" | "importgis" | "mapimport" | "geoimport" | "publish" | "preview" | "pre"
             if params.is_null() && app.session.state().is_ok() =>
         {
             return Some(crate::exchange::route(app, id));
