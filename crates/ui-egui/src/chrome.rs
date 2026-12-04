@@ -44,13 +44,25 @@ const TOOLBAR: &[&[(Icon, &str, &str, Option<&str>)]] = &[
 /// Height of the macOS integrated title row (#161): the standard 28 pt title-bar band AppKit centres the traffic
 /// lights in.
 const MAC_TITLE_BAR: f32 = 28.0;
+/// Height of the framework's title bar where it carries the window buttons (GNOME on Wayland, [`crate::title_bar`]):
+/// the framework theme's `size.bar.title`.
+const INTEGRATED_TITLE_BAR: f32 = 38.0;
 /// The width of the toolbar's More button.
 const MORE_WIDTH: f32 = 30.0;
 
-/// Title row (with the integrated macOS title bar) and the Tool Bar.
+/// Title row (with the integrated macOS title bar, or the framework's title bar with the window buttons where the
+/// desktop leaves the frame to the app) and the Tool Bar.
 pub fn title_and_toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
-    let title_h = if app.integrated_titlebar { MAC_TITLE_BAR } else { 0.0 };
+    let mac = ui.ctx().os().is_mac();
+    // In full screen the framework's bar shows no window buttons, so the row goes too; the macOS row is unchanged.
+    let fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
+    let title_h = match (app.integrated_titlebar, mac) {
+        (false, _) => 0.0,
+        (true, true) => MAC_TITLE_BAR,
+        (true, false) if fullscreen => 0.0,
+        (true, false) => INTEGRATED_TITLE_BAR,
+    };
     let tb_h = if app.ui.show_toolbar { 34.0 } else { 0.0 };
     egui::Panel::top("cc_title_toolbar").exact_size(title_h + tb_h).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
         let r = ui.max_rect();
@@ -70,10 +82,9 @@ pub fn title_and_toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
         }
         if tb_h > 0.0 {
             let row = Rect::from_min_size(pos2(r.left(), r.top() + title_h), vec2(r.width(), tb_h));
-            let mut x = r.left() + if app.integrated_titlebar { 120.0 } else { 12.0 };
+            let mut x = r.left() + if app.integrated_titlebar && mac { 120.0 } else { 12.0 };
             let size = 26.0;
             let mut clicked = None;
-            let mac = ui.ctx().os().is_mac();
             let widths: Vec<_> = TOOLBAR.iter().map(|group| group.len() as f32 * (size + 6.0) - 6.0).collect();
             let available = (row.right() - 12.0 - x).max(0.0);
             let items: Vec<_> = widths.iter().enumerate().map(|(i, w)| FitItem::new(*w, i as u16, FitKeep::Free)).collect();

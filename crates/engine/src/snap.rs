@@ -1216,7 +1216,7 @@ fn dim_def_points(dm: &cadcraft_doc::Dimension) -> Vec<Vec2> {
 /// The objects inside a block reference, each with its transform and, when every reference on
 /// the way is in plan (`z`, from [`plan_z`]), how its Z maps to the drawing's.
 #[allow(clippy::too_many_arguments)]
-fn block_leaves(
+pub(crate) fn block_leaves(
     d: &Drawing,
     ins: &Insert,
     m: &Mat3,
@@ -1358,7 +1358,7 @@ fn prim_near(p: &Prim, probe: &Bounds2, aperture: f64) -> bool {
 
 /// `p` placed by the affine transform `m`, exactly: circles and arcs under a non-uniform scale
 /// become ellipses and elliptical arcs.
-fn xform_prim(p: &Prim, m: &Mat3) -> Prim {
+pub(crate) fn xform_prim(p: &Prim, m: &Mat3) -> Prim {
     let mirror = m.is_mirroring();
     match p {
         Prim::Seg(Segment::Line(l)) => Prim::Seg(Segment::Line(cadcraft_geom::Line::new(m.apply(l.a), m.apply(l.b)))),
