@@ -13,6 +13,11 @@ impl Drop for Form {
 
 /// Open a form with OK and Cancel on the active drawing, as a routine does.
 pub(crate) fn open(app: &mut CadApp) -> Form {
+    open_after(app, "")
+}
+
+/// [`open`], from a routine that first evaluates `before`.
+pub(crate) fn open_after(app: &mut CadApp, before: &str) -> Form {
     static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let made = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
     let dir = std::env::temp_dir().join(format!(
@@ -26,7 +31,7 @@ pub(crate) fn open(app: &mut CadApp) -> Form {
     let path = form.0.join("probe.dcl");
     std::fs::write(&path, "probe : dialog {\n  label = \"Probe\";\n  ok_cancel;\n}\n").unwrap();
     let quoted = path.display().to_string().replace('\\', "\\\\").replace('"', "\\\"");
-    assert!(app.cmdline(&format!("(progn (setq id (load_dialog \"{quoted}\")) (new_dialog \"probe\" id) (start_dialog))")).is_none());
+    assert!(app.cmdline(&format!("(progn {before} (setq id (load_dialog \"{quoted}\")) (new_dialog \"probe\" id) (start_dialog))")).is_none());
     assert!(app.session.dialog_active(), "{:?}", app.session.log);
     form
 }

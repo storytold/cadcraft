@@ -80,6 +80,11 @@ fn result_window_shows(status: &Status, prompt_open: bool) -> bool {
 /// check result dialog closed in the last pass, drives the startup prompt, and keeps the result dialog open and
 /// current while the updater has something to report.
 pub fn show(app: &mut CadApp, ctx: &egui::Context) {
+    // A DCL form owns the input: an answer given just before it opened, and an update that waits
+    // to close the app, wait for it. The check itself goes on ([`tick`]).
+    if app.session.dialog_active() {
+        return;
+    }
     // An update the user is asking for closes the app with drawings unsaved: the close path asks Save / Don't Save /
     // Cancel about each. With the prompt dismissed (Later), a finished installation waits until nothing is unsaved.
     let clean = !app.session.docs.iter().any(|d| d.is_dirty());
@@ -221,6 +226,25 @@ mod tests {
         assert!(app.framework_dialogs.is_open::<UpdateCheckDialog>(), "it stays open");
         app.session.cancel();
         assert!(drawn(&mut app), "it comes back after the form");
+    }
+
+    /// An answer given in an update window just before a DCL form opened (a control request can
+    /// open one in between) waits for the form: Restart to Update would close the app and end the
+    /// form's routine.
+    #[test]
+    fn an_update_answer_waits_for_a_form() {
+        let ctx = egui::Context::default();
+        let mut app = unsaved_with_update_ready(&ctx);
+        check_now(&mut app);
+        tick(&mut app, &ctx);
+        assert!(!frame(&mut app, &ctx));
+        app.framework_dialogs.get_mut::<UpdateCheckDialog>().unwrap().set_choice(CheckChoice::RestartToUpdate);
+        assert!(app.framework_dialogs.confirm::<UpdateCheckDialog>(&ctx), "Restart to Update");
+        let _form = crate::test_form::open(&mut app);
+        assert!(!frame(&mut app, &ctx), "no close while the form is open");
+        assert!(app.session.dialog_active(), "the form stays open");
+        app.session.cancel();
+        assert!(frame(&mut app, &ctx), "the answer is taken after the form");
     }
 
     /// Restart to Update with a drawing unsaved closes through Save Changes. Cancel keeps the drawing and the update.

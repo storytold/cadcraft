@@ -32,11 +32,13 @@ fn closed_popups_id() -> egui::Id {
 
 pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     // A drop-down another window left open must not stay live over the form. Close them once,
-    // when the dialog starts, so the form's own drop-downs still work.
+    // when the dialog starts, so the form's own drop-downs still work. The Dynamic Input options
+    // menu belongs to the prompt it was opened at, not to the form's callbacks: it closes too.
     let dialog = app.session.dialog_id();
     let previous: Option<u64> = ctx.data_mut(|d| d.get_temp(closed_popups_id()));
     if dialog.is_some() && dialog != previous {
         egui::Popup::close_all(ctx);
+        app.cmd.options = None;
     }
     ctx.data_mut(|d| {
         if let Some(id) = dialog {
@@ -473,6 +475,20 @@ fn language(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
 
 #[cfg(test)]
 mod tests {
+    /// The Dynamic Input options menu belongs to the prompt it was opened at. A form that opens
+    /// closes it, so a click on one of its rows can't answer the form's callback later.
+    #[test]
+    fn a_form_closes_the_dynamic_input_options_menu() {
+        let mut app = crate::CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.cmd.options = crate::dyninput::OptionsMenu::open(&["Undo".to_string(), "Close".to_string()]);
+        assert!(app.cmd.options.is_some());
+        let _form = crate::test_form::open(&mut app);
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| super::show(&mut app, ui.ctx()));
+        out.textures_delta.clear();
+        assert!(app.cmd.options.is_none(), "the options menu closed with the form's start");
+    }
+
     #[test]
     fn fractional_length_precisions_list_binary_fractions() {
         let labels = ["1\"", "1/2\"", "1/4\"", "1/8\"", "1/16\"", "1/32\"", "1/64\"", "1/128\"", "1/256\""];

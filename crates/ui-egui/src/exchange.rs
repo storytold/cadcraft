@@ -97,7 +97,8 @@ pub fn pdf_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 let label = ui.label(crate::tl!("Page number"));
                 let page =
                     ui.add(egui::DragValue::new(&mut state.page).range(1..=100_000).clamp_existing_to_range(ui.is_enabled())).labelled_by(label.id);
-                if state.focus_page {
+                // A disabled field would still take the keyboard from a DCL form: wait for it.
+                if state.focus_page && ui.is_enabled() {
                     page.request_focus();
                     state.focus_page = false;
                 }
@@ -525,6 +526,34 @@ mod tests {
         app.finish_pick(&ctx);
         assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("line"), "LINE was not cancelled");
         assert!(status(&app).starts_with("APPLOAD: another command started"), "{:?}", app.status);
+    }
+
+    /// The PDF window asks for the keyboard for its page number when it first shows. A form that
+    /// opened before that (a control request can open one) keeps the keyboard: the request waits,
+    /// and the page number takes the keyboard once the form has closed.
+    #[test]
+    fn the_pdf_window_takes_no_keyboard_from_a_form() {
+        let services = Services { pick_open: Some(Box::new(|| Some("chosen.pdf".to_string()))), ..Services::default() };
+        let mut app = CadApp::new(Session::new(), services);
+        app.start("pdfimport");
+        let _form = crate::test_form::open(&mut app);
+        let focus_page = || super::PDF_PENDING.with(|pending| pending.borrow().as_ref().map(|state| state.focus_page));
+        assert_eq!(focus_page(), Some(true));
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                crate::control::begin_frame(&ctx);
+                crate::dialogs::show(app, &ctx);
+            },
+            app,
+        );
+        h.run_steps(3);
+        assert!(h.state().session.dialog_active());
+        assert_eq!(focus_page(), Some(true), "no keyboard request while the form is open");
+        h.state_mut().session.cancel();
+        h.run_steps(3);
+        assert_eq!(focus_page(), Some(false), "the page number asked for the keyboard after the form");
     }
 
     /// The title bar's close button stays live while a DCL form is open. The window stays, or the
