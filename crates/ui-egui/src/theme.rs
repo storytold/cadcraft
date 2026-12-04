@@ -705,7 +705,7 @@ pub fn tamil_font() -> Option<&'static std::path::Path> {
                         "/usr/share/fonts/truetype/samyak-fonts/Samyak-Tamil.ttf",
                     ]
                 };
-                find_tamil_font(candidates, cadcraft_fonts::ttf::installed_font_path)
+                find_tamil_font(candidates, cadcraft_fonts::ttf::installed_font_path, cadcraft_fonts::ttf::installed_font_files)
             })
             .as_deref()
     }
@@ -714,9 +714,15 @@ pub fn tamil_font() -> Option<&'static std::path::Path> {
 }
 
 /// The first of `candidates` ([`installed_with`], `by_stem` answering where a font file with a
-/// stem is) whose face 0, the one egui loads, has every Tamil letter the interface shows.
+/// stem is) whose face 0, the one egui loads, has every Tamil letter the interface shows. When
+/// none has, the other files with a candidate's stem (`same_stem`) are tried: the font table keeps
+/// one file per stem, and another in a second font folder may have the letters the first lacks.
 #[cfg(not(target_arch = "wasm32"))]
-fn find_tamil_font(candidates: &[&str], by_stem: impl Fn(&str) -> Option<std::path::PathBuf>) -> Option<std::path::PathBuf> {
+fn find_tamil_font(
+    candidates: &[&str],
+    by_stem: impl Fn(&str) -> Option<std::path::PathBuf>,
+    same_stem: impl FnOnce(&[&str]) -> Vec<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
     // `faces` skips collection faces it can't read, so the first face it returns counts only when
     // it is face 0.
     let covers = |p: &std::path::Path| {
@@ -725,7 +731,15 @@ fn find_tamil_font(candidates: &[&str], by_stem: impl Fn(&str) -> Option<std::pa
             .filter(|face| face.index == 0)
             .is_some_and(|face| covers_tamil(&face))
     };
-    installed_with(candidates, by_stem).find(|p| covers(p))
+    let mut tried = Vec::new();
+    for p in installed_with(candidates, by_stem) {
+        if covers(&p) {
+            return Some(p);
+        }
+        tried.push(p);
+    }
+    let stems: Vec<&str> = candidates.iter().filter_map(|c| std::path::Path::new(c).file_stem()?.to_str()).collect();
+    same_stem(&stems).into_iter().filter(|p| !tried.contains(p)).find(|p| covers(p))
 }
 
 /// Whether the interface in `language` shows the Tamil letters (தமிழ் in the language picker): only
@@ -1057,7 +1071,7 @@ mod tests {
         // Neither file is at its fixed path; `dir` stands for wherever the system keeps fonts.
         let candidates = ["/nonexistent/fonts/CadcraftLatinTestFont.ttf", "/nonexistent/fonts/CadcraftTamilTestFont.ttf"];
         let by_stem = |stem: &str| Some(dir.join(format!("{stem}.ttf"))).filter(|p| p.is_file());
-        let found = super::find_tamil_font(&candidates, by_stem);
+        let found = super::find_tamil_font(&candidates, by_stem, |_: &[&str]| Vec::new());
         let bytes = found.as_deref().and_then(|p| super::read_capped(p, super::MAX_UI_FONT_BYTES));
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(found, Some(tamil));
@@ -1076,6 +1090,23 @@ mod tests {
             super::tamil_letters().iter().copied().filter(|c| !chars.contains_key(c)).collect()
         });
         assert!(missing.is_empty(), "Tamil letters egui didn't load: {missing:?}");
+    }
+
+    /// The font table keeps one file per stem. When that file lacks the Tamil letters, another
+    /// installed file with the same name, in a second font folder, is tried.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_second_file_with_the_same_name_is_tried_when_the_first_lacks_tamil() {
+        let dir = std::env::temp_dir().join(format!("cadcraft-tamil-same-name-{}", std::process::id()));
+        let (first, second) = (dir.join("a").join("CadcraftTamilTestFont.ttf"), dir.join("b").join("CadcraftTamilTestFont.ttf"));
+        for (file, (from, to)) in [(&first, ('A', 'Z')), (&second, ('\u{0b80}', '\u{0bff}'))] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, font_for(from, to)).unwrap();
+        }
+        let candidates = ["/nonexistent/fonts/CadcraftTamilTestFont.ttf"];
+        let found = super::find_tamil_font(&candidates, |_: &str| Some(first.clone()), |_: &[&str]| vec![first.clone(), second.clone()]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found, Some(second));
     }
 
     /// The interface's own script leads the embedded faces it loads, and العربية adds its face.
