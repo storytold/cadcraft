@@ -1368,6 +1368,8 @@
 	World	Світова
 	Z	Z
 	Unnamed	Без назви
+	Ignore hatch objects	Ігнорувати об’єкти штрихування
+	Ignore dimension extension-line endpoints	Ігнорувати кінцеві точки виносних ліній розмірів
 	Select using two clicks only	Вибирати лише двома клацаннями
 	Define each corner of the selection window with a separate click.	Задайте кожен кут рамки вибору окремим клацанням.
 	Type an alias name.	Введіть назву псевдоніма.

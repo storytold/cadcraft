@@ -31,6 +31,8 @@ pub mod mode {
     pub const OFF: u32 = 16384;
     /// Not an OSMODE bit: snaps also find hatch objects (OSNAPHATCH = 1).
     pub const HATCH: u32 = 1 << 16;
+    /// Internal query flag for suppressing dimension extension-line endpoint snaps.
+    pub const IGNORE_DIM_ENDS: u32 = 1 << 17;
     pub const ALL: [(u32, &str); 14] = [
         (END, "Endpoint"),
         (MID, "Midpoint"),
@@ -47,6 +49,18 @@ pub mod mode {
         (APP, "Apparent Intersection"),
         (PAR, "Parallel"),
     ];
+}
+
+/// OSOPTIONS bits stored in the user's profile.
+pub mod options {
+    /// Excludes hatch objects from object snap queries.
+    pub const IGNORE_HATCH: u8 = 1;
+    /// Reserved until dynamic UCS supports filtering geometry below its XY plane.
+    pub const IGNORE_NEGATIVE_Z: u8 = 2;
+    /// Excludes endpoint snaps on dimension extension lines.
+    pub const IGNORE_DIM_ENDS: u8 = 4;
+    /// Default OSOPTIONS bitcode.
+    pub const DEFAULT: u8 = IGNORE_HATCH | IGNORE_NEGATIVE_Z | IGNORE_DIM_ENDS;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -257,6 +271,11 @@ pub fn osnap(d: &Drawing, space: &Space, cursor: Vec2, aperture: f64, osmode: u3
     osnap_with_frozen(d, space, cursor, aperture, osmode, base, deferred, &[])
 }
 
+/// Filter flags alone do not enable object snaps.
+fn has_snap_modes(osmode: u32) -> bool {
+    osmode & !(mode::HATCH | mode::IGNORE_DIM_ENDS) != 0 && osmode & mode::OFF == 0
+}
+
 /// [`osnap`] skipping entities (and block leaves) on `frozen` layers in `space`.
 #[allow(clippy::too_many_arguments)]
 pub fn osnap_with_frozen(
@@ -269,7 +288,7 @@ pub fn osnap_with_frozen(
     deferred: bool,
     frozen: &[String],
 ) -> Option<SnapHit> {
-    if osmode == 0 || osmode & mode::OFF != 0 {
+    if !has_snap_modes(osmode) {
         return None;
     }
     let ix = crate::spatial::index(d, space);
@@ -304,7 +323,7 @@ pub(crate) fn osnap_with_neighborhood(
     deferred: bool,
     frozen: &[String],
 ) -> (Option<SnapHit>, Option<Vec<Prim>>) {
-    if osmode == 0 || osmode & mode::OFF != 0 || !cursor.is_finite() || !(aperture.is_finite() && aperture > 0.0) {
+    if !has_snap_modes(osmode) || !cursor.is_finite() || !(aperture.is_finite() && aperture > 0.0) {
         return (None, None);
     }
     let (mut best, near_prims) = match osnap_in_with_prims(d, space, ix, cursor, aperture, osmode, base, deferred, frozen, None) {
@@ -407,12 +426,7 @@ pub fn osnap_all_with_frozen(
     deferred: bool,
     frozen: &[String],
 ) -> Vec<SnapHit> {
-    if osmode == 0
-        || osmode & mode::OFF != 0
-        || !cursor.is_finite()
-        || !(aperture.is_finite() && aperture > 0.0)
-        || base.is_some_and(|b| !b.is_finite())
-    {
+    if !has_snap_modes(osmode) || !cursor.is_finite() || !(aperture.is_finite() && aperture > 0.0) || base.is_some_and(|b| !b.is_finite()) {
         return Vec::new();
     }
     let ix = crate::spatial::index(d, space);
@@ -691,8 +705,10 @@ pub(crate) fn gather_in(
         // A proxy snaps to what its graphics draw, and a dimension kept as read to the objects of
         // the block it draws through a reference in them (#3438).
         if let EntityKind::Unknown(u) = &e.kind {
-            let f = &mut |be: &Entity, m: &Mat3, z| leaf_with_source(be, m, z, e.handle, &mut sink, &mut src);
-            graphics_leaves(d, u, &Mat3::IDENTITY, Some((0.0, 1.0)), 0, &mut budget, frozen, f);
+            let filter = sink.filter_dimension_ends();
+            graphics_leaves_tracked(d, u, &Mat3::IDENTITY, Some((0.0, 1.0)), 0, &mut budget, frozen, filter, None, &mut |be, m, z, scope| {
+                leaf_with_source(be, m, z, scope, e.handle, &mut sink, &mut src)
+            });
         }
         src.cands.resize(cands.len(), own);
         src.prims.resize(near_prims.len(), own);
@@ -713,15 +729,26 @@ fn leaves_with_sources(
     sink: &mut Sink<'_>,
     src: &mut Sources,
 ) {
-    block_leaves(d, ins, &Mat3::IDENTITY, z, 0, budget, Inside::drawn(frozen), &mut |be, m, z| leaf_with_source(be, m, z, handle, sink, src));
+    let filter = sink.filter_dimension_ends();
+    block_leaves_tracked(d, ins, &Mat3::IDENTITY, z, 0, budget, Inside::drawn(frozen), filter, None, &mut |be, m, z, scope| {
+        leaf_with_source(be, m, z, scope, handle, sink, src)
+    });
 }
 
 /// The snaps on `be`, an object drawn inside the drawing's object `handle` and placed by `m` and
 /// `z`, each remembering it.
-fn leaf_with_source(be: &Entity, m: &Mat3, z: Option<(f64, f64)>, handle: Handle, sink: &mut Sink<'_>, src: &mut Sources) {
+fn leaf_with_source(
+    be: &Entity,
+    m: &Mat3,
+    z: Option<(f64, f64)>,
+    scope: Option<(&cadcraft_render::DimGeometry, Mat3)>,
+    handle: Handle,
+    sink: &mut Sink<'_>,
+    src: &mut Sources,
+) {
     let own = Some(SnapSource { handle, leaf: None });
     let (c0, p0) = (sink.cands.len(), sink.near.len());
-    sink.object(&be.kind, Some(m));
+    sink.object(&be.kind, Some(BlockPlacement { world: *m, dimension: scope }));
     let leaf = z.zip(m.inverse()).map(|((z0, zs), to_block)| BlockLeaf { handle: be.handle, to_block, z0, zs });
     let from = Some(SnapSource { handle, leaf });
     src.cands.resize(c0, own);
@@ -1017,6 +1044,15 @@ fn distance_to_prim(p: &Prim, cursor: Vec2) -> f64 {
 /// edges, looks at (hostile files).
 pub(crate) const MAX_BLOCK_LEAVES: usize = 20_000;
 
+/// Places block contents in the drawing and, inside an imported dimension block, in the
+/// dimension's own coordinates. Matching extension lines there keeps the tolerance independent
+/// of scaling on any inserts containing the dimension.
+#[derive(Clone, Copy, Default)]
+struct BlockPlacement<'a> {
+    world: Mat3,
+    dimension: Option<(&'a cadcraft_render::DimGeometry, Mat3)>,
+}
+
 /// Collects snap candidates and the primitives near the cursor.
 struct Sink<'a> {
     osmode: u32,
@@ -1027,44 +1063,46 @@ struct Sink<'a> {
 }
 
 impl Sink<'_> {
-    /// The snap points of one object; `xf` places an object from inside a block reference
-    /// (whose primitives far from the cursor are skipped).
-    fn object(&mut self, kind: &EntityKind, xf: Option<&Mat3>) {
+    /// Collects snaps from one object, placing its geometry first if it is inside a block.
+    fn object(&mut self, kind: &EntityKind, placement: Option<BlockPlacement<'_>>) {
         let osmode = self.osmode;
         // OSNAPHATCH = 0: hatches are left out.
         if osmode & mode::HATCH == 0 && matches!(kind, EntityKind::Hatch(_)) {
             return;
         }
-        let at = |p: Vec2| xf.map_or(p, |m| m.apply(p));
+        let at = |p: Vec2| placement.map_or(p, |m| m.world.apply(p));
         if osmode & mode::END != 0
             && let EntityKind::Solid(s) | EntityKind::Trace(s) = kind
         {
             self.cands.extend(s.corners.iter().map(|c| (mode::END, at(c.xy()))));
         }
         for p in kind.prims() {
-            let p = match xf {
-                Some(m) => {
-                    let p = xform_prim(&p, m);
-                    if !prim_near(&p, &self.probe, self.aperture) {
+            let (p, extension) = match placement {
+                Some(placement) => {
+                    let placed = xform_prim(&p, &placement.world);
+                    if !prim_near(&placed, &self.probe, self.aperture) {
                         continue;
                     }
-                    p
+                    let extension = placement.dimension.is_some_and(|(geometry, local)| dimension_extension(&p, geometry, &local));
+                    (placed, extension)
                 }
-                None => p,
+                None => (p, false),
             };
-            self.primitive(kind, p);
+            self.primitive(kind, p, extension);
         }
         if osmode & mode::GCEN != 0 {
             self.closed_centroid(kind, &at);
         }
     }
 
-    fn primitive(&mut self, kind: &EntityKind, p: Prim) {
+    /// Adds candidates from a placed primitive. Extension segments excluded from Endpoint still
+    /// supply their other snap modes and remain available for proximity queries.
+    fn primitive(&mut self, kind: &EntityKind, p: Prim, extension: bool) {
         let osmode = self.osmode;
         let cands = &mut *self.cands;
         match &p {
             Prim::Seg(s) => {
-                if osmode & mode::END != 0 {
+                if osmode & mode::END != 0 && !extension {
                     cands.push((mode::END, s.start()));
                     cands.push((mode::END, s.end()));
                 }
@@ -1161,32 +1199,31 @@ impl Sink<'_> {
 }
 
 impl Sink<'_> {
+    fn filter_dimension_ends(&self) -> bool {
+        self.osmode & (mode::END | mode::IGNORE_DIM_ENDS) == (mode::END | mode::IGNORE_DIM_ENDS)
+    }
+
     /// A dimension snaps to what it draws, as in AutoCAD (into its block): the objects of its
-    /// block when the drawing has one (read from a file), else the lines generated from it
-    /// (Endpoint on their ends); Node on its definition points.
+    /// block when the drawing has one (read from a file), else the lines generated from it.
+    /// OSOPTIONS can exclude extension-line endpoints. Node uses the dimension's definition points.
     fn dimension(&mut self, d: &Drawing, dm: &cadcraft_doc::Dimension, budget: &mut usize, frozen: &[String]) {
-        match dm.block.as_ref().and_then(|n| d.block(n)) {
-            Some(blk) => {
-                block_leaves(d, &dimension_reference(blk, dm), &Mat3::IDENTITY, None, 0, budget, Inside::drawn(frozen), &mut |be, m, _| {
-                    self.object(&be.kind, Some(m))
-                });
-            }
-            None => {
-                let g = cadcraft_render::dimension_in(d, dm);
-                for line in &g.lines {
-                    let (Some(a), Some(b)) = (line.first(), line.last()) else { continue };
-                    if self.osmode & mode::END != 0 {
-                        self.cands.extend([(mode::END, *a), (mode::END, *b)]);
-                    }
-                    if self.osmode & mode::MID != 0 && line.len() == 2 {
-                        self.cands.push((mode::MID, (*a + *b) * 0.5));
-                    }
-                    for w in line.windows(2) {
-                        if let [p, q] = w {
-                            let s = Prim::Seg(Segment::Line(cadcraft_geom::Line::new(*p, *q)));
-                            if prim_near(&s, &self.probe, self.aperture) {
-                                self.near.push(s);
-                            }
+        if !dimension_block_leaves(d, dm, Mat3::IDENTITY, 0, budget, frozen, self) {
+            let endpoint = self.osmode & mode::END != 0;
+            let filter_endpoints = self.filter_dimension_ends();
+            let g = cadcraft_render::dimension_in(d, dm);
+            for (i, line) in g.lines.iter().enumerate() {
+                let (Some(a), Some(b)) = (line.first(), line.last()) else { continue };
+                if endpoint && !(filter_endpoints && g.extension_lines.contains(&i)) {
+                    self.cands.extend([(mode::END, *a), (mode::END, *b)]);
+                }
+                if self.osmode & mode::MID != 0 && line.len() == 2 {
+                    self.cands.push((mode::MID, (*a + *b) * 0.5));
+                }
+                for w in line.windows(2) {
+                    if let [p, q] = w {
+                        let s = Prim::Seg(Segment::Line(cadcraft_geom::Line::new(*p, *q)));
+                        if prim_near(&s, &self.probe, self.aperture) {
+                            self.near.push(s);
                         }
                     }
                 }
@@ -1196,6 +1233,59 @@ impl Sink<'_> {
             self.cands.extend(dim_def_points(dm).into_iter().map(|p| (mode::NOD, p)));
         }
     }
+}
+
+/// Visit an imported dimension block while retaining dimension-local geometry for END filtering.
+fn dimension_block_leaves(
+    d: &Drawing,
+    dm: &cadcraft_doc::Dimension,
+    world: Mat3,
+    depth: usize,
+    budget: &mut usize,
+    frozen: &[String],
+    sink: &mut Sink<'_>,
+) -> bool {
+    let Some(blk) = dm.block.as_ref().and_then(|n| d.block(n)) else { return false };
+    if depth < MAX_BLOCK_DEPTH && *budget > 0 && !blk.entities.is_empty() {
+        let filter = sink.filter_dimension_ends();
+        let geometry = filter.then(|| cadcraft_render::dimension_in(d, dm));
+        let scope = geometry.as_ref().map(|g| (g, Mat3::IDENTITY));
+        block_leaves_tracked(
+            d,
+            &dimension_reference(blk, dm),
+            &world,
+            None,
+            depth,
+            budget,
+            Inside::drawn(frozen),
+            filter,
+            scope,
+            &mut |be, m, _, scope| sink.object(&be.kind, Some(BlockPlacement { world: *m, dimension: scope })),
+        );
+    }
+    true
+}
+
+/// Whether a line segment, placed in the dimension's coordinates, lies along an extension line.
+/// Unit directions keep the tolerance from depending on squared input-derived lengths.
+fn dimension_extension(primitive: &Prim, g: &cadcraft_render::DimGeometry, local: &Mat3) -> bool {
+    let Prim::Seg(Segment::Line(l)) = primitive else { return false };
+    let (p, q) = (local.apply(l.a), local.apply(l.b));
+    if !(p.is_finite() && q.is_finite()) {
+        return false;
+    }
+    g.extension_lines.iter().filter_map(|i| g.lines.get(*i)).any(|line| {
+        let (Some(a), Some(b)) = (line.first(), line.last()) else { return false };
+        let length = a.dist(*b);
+        let u = (*b - *a).normalized();
+        let tolerance = EPS * (1.0 + length);
+        let within = |point: Vec2| {
+            let delta = point - *a;
+            let along = u.dot(delta);
+            u.cross(delta).abs() <= tolerance && along >= -tolerance && along <= length + tolerance
+        };
+        length.is_finite() && u.is_finite() && u != Vec2::ZERO && within(p) && within(q)
+    })
 }
 
 /// The definition points of a dimension that its kind uses.
@@ -1257,6 +1347,23 @@ pub(crate) fn block_leaves(
     inside: Inside<'_>,
     f: &mut dyn FnMut(&Entity, &Mat3, Option<(f64, f64)>),
 ) {
+    block_leaves_tracked(d, ins, m, z, depth, budget, inside, false, None, &mut |be, m, z, _| f(be, m, z));
+}
+
+/// The same bounded walk, with the dimension-local placement of each leaf for snap filtering.
+#[allow(clippy::too_many_arguments)]
+fn block_leaves_tracked(
+    d: &Drawing,
+    ins: &Insert,
+    m: &Mat3,
+    z: Option<(f64, f64)>,
+    depth: usize,
+    budget: &mut usize,
+    inside: Inside<'_>,
+    filter_dimensions: bool,
+    scope: Option<(&cadcraft_render::DimGeometry, Mat3)>,
+    f: &mut dyn FnMut(&Entity, &Mat3, Option<(f64, f64)>, Option<(&cadcraft_render::DimGeometry, Mat3)>),
+) {
     if depth >= MAX_BLOCK_DEPTH {
         return;
     }
@@ -1274,7 +1381,9 @@ pub(crate) fn block_leaves(
             }
             *budget -= 1;
             let off = Vec2::new(ins.col_spacing * f64::from(c), ins.row_spacing * f64::from(r)).rotate(ins.rotation);
-            let mm = m.then_before(Mat3::translate(off).then_before(ins.transform(blk.base.xy())));
+            let local = Mat3::translate(off).then_before(ins.transform(blk.base.xy()));
+            let mm = m.then_before(local);
+            let scope = scope.map(|(g, place)| (g, place.then_before(local)));
             for be in blk.entities.iter() {
                 if *budget == 0 {
                     return;
@@ -1287,15 +1396,22 @@ pub(crate) fn block_leaves(
                     EntityKind::AttDef(_) => {}
                     EntityKind::Insert(inner) => {
                         let zz = z.and_then(|z| plan_z(&be.common, inner, z));
-                        block_leaves(d, inner, &mm, zz, depth + 1, budget, inside, f);
+                        block_leaves_tracked(d, inner, &mm, zz, depth + 1, budget, inside, filter_dimensions, scope, f);
                     }
                     // A dimension draws its block, as at the top level.
                     EntityKind::Dimension(dm) if let Some(blk) = dm.block.as_ref().filter(|_| inside.expand).and_then(|n| d.block(n)) => {
                         let r = dimension_reference(blk, dm);
                         let zz = z.and_then(|z| plan_z(&be.common, &r, z));
-                        block_leaves(d, &r, &mm, zz, depth + 1, budget, inside, f);
+                        if filter_dimensions {
+                            let geometry = cadcraft_render::dimension_in(d, dm);
+                            block_leaves_tracked(d, &r, &mm, zz, depth + 1, budget, inside, true, Some((&geometry, Mat3::IDENTITY)), f);
+                        } else {
+                            block_leaves_tracked(d, &r, &mm, zz, depth + 1, budget, inside, false, scope, f);
+                        }
                     }
-                    EntityKind::Unknown(u) if inside.expand => graphics_leaves(d, u, &mm, z, depth + 1, budget, inside.frozen, f),
+                    EntityKind::Unknown(u) if inside.expand => {
+                        graphics_leaves_tracked(d, u, &mm, z, depth + 1, budget, inside.frozen, filter_dimensions, scope, f)
+                    }
                     // A record kept as read that comes as it is spends one count for each graphic
                     // it holds as well, drawn or not: whoever takes it goes through them all to
                     // find the drawn ones, in every reference.
@@ -1305,9 +1421,9 @@ pub(crate) fn block_leaves(
                             return;
                         }
                         *budget -= u.graphics.len();
-                        f(be, &mm, z);
+                        f(be, &mm, z, scope);
                     }
-                    _ => f(be, &mm, z),
+                    _ => f(be, &mm, z, scope),
                 }
             }
         }
@@ -1342,7 +1458,7 @@ fn drawn_inside(d: &Drawing, e: &cadcraft_doc::Entity, frozen: &[String]) -> boo
 /// the contents of block references, as the graphics themselves carry the record's handle and
 /// can't be looked up by it.
 #[allow(clippy::too_many_arguments)]
-fn graphics_leaves(
+fn graphics_leaves_tracked(
     d: &Drawing,
     u: &cadcraft_doc::Unknown,
     m: &Mat3,
@@ -1350,15 +1466,17 @@ fn graphics_leaves(
     depth: usize,
     budget: &mut usize,
     frozen: &[String],
-    f: &mut dyn FnMut(&Entity, &Mat3, Option<(f64, f64)>),
+    filter_dimensions: bool,
+    scope: Option<(&cadcraft_render::DimGeometry, Mat3)>,
+    f: &mut dyn FnMut(&Entity, &Mat3, Option<(f64, f64)>, Option<(&cadcraft_render::DimGeometry, Mat3)>),
 ) {
     for g in drawn_graphics(d, u, frozen) {
         match &g.kind {
             EntityKind::Insert(inner) => {
                 let zz = z.and_then(|z| plan_z(&g.common, inner, z));
-                block_leaves(d, inner, m, zz, depth, budget, Inside::drawn(frozen), f);
+                block_leaves_tracked(d, inner, m, zz, depth, budget, Inside::drawn(frozen), filter_dimensions, scope, f);
             }
-            _ => f(g, m, None),
+            _ => f(g, m, None, scope),
         }
     }
 }

@@ -1090,3 +1090,5 @@
 
 # ArtCraft feature naming
 	Additional Tools	Zusätzliche Werkzeuge
+	Ignore hatch objects	Schraffurobjekte ignorieren
+	Ignore dimension extension-line endpoints	Endpunkte von Maßhilfslinien ignorieren

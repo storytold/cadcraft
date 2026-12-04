@@ -1137,6 +1137,8 @@
 	Polar angle measurement	极轴角测量
 	Relative to last segment	相对于上一线段
 	Show command prompting near the crosshairs	在光标附近显示命令提示
+	Ignore hatch objects	忽略填充对象
+	Ignore dimension extension-line endpoints	忽略尺寸界线端点
 	Open Recent	打开最近的图形
 	Sheet Books to PDF...	图纸册转 PDF...
 	Drawing Recovery Manager...	图形恢复管理器...

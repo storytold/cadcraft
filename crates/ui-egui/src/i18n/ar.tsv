@@ -1509,3 +1509,5 @@ menu	View	عرض
 
 # ArtCraft feature naming
 	Additional Tools	أدوات إضافية
+	Ignore hatch objects	تجاهل كائنات التهشير
+	Ignore dimension extension-line endpoints	تجاهل نقاط نهاية خطوط امتداد الأبعاد

@@ -67,6 +67,9 @@ pub struct DimGeometry {
     /// Indices into `lines` of the second extension line (DIMLTEX2); the other extension
     /// lines take DIMLTEX1.
     pub ext2_lines: Vec<usize>,
+    /// Indices into `lines` of actual extension lines. Radial centre marks use the same style
+    /// but are excluded so endpoint snaps still find them.
+    pub extension_lines: Vec<usize>,
     /// DIMTMOVE 1's leader to text moved off the dimension line (its two ends), which is drawn as
     /// a dimension line but isn't the one the text measures.
     pub text_leader: Option<(Vec2, Vec2)>,
@@ -115,14 +118,15 @@ impl DimGeometry {
             self.line_roles.push(LineRole::Ext);
         }
     }
-    /// Leave out the parts of the lines (of `role`, or all) within `r` of `c`.
+    /// Removes line fragments (of `role`, or all) within `r` of `c`, then remaps the line
+    /// indices for the surviving fragments.
     fn cut(&mut self, c: Vec2, r: f64, role: Option<LineRole>) {
         if !(r > 0.0 && r.is_finite() && c.is_finite()) {
             return;
         }
         let mut lines = Vec::with_capacity(self.lines.len());
         let mut roles = Vec::with_capacity(self.lines.len());
-        let (mut ext2, mut marks) = (Vec::new(), Vec::new());
+        let (mut ext2, mut marks, mut extensions) = (Vec::new(), Vec::new(), Vec::new());
         for (i, (l, rl)) in self.lines.iter().zip(&self.line_roles).enumerate() {
             let pieces = if role.is_none_or(|x| x == *rl) { cut_polyline(l, c, r) } else { vec![l.clone()] };
             for p in pieces {
@@ -132,18 +136,23 @@ impl DimGeometry {
                 if self.text_marks.contains(&i) {
                     marks.push(lines.len());
                 }
+                if self.extension_lines.contains(&i) {
+                    extensions.push(lines.len());
+                }
                 lines.push(p);
                 roles.push(*rl);
             }
         }
         (self.lines, self.line_roles, self.ext2_lines, self.text_marks) = (lines, roles, ext2, marks);
+        self.extension_lines = extensions;
     }
-    /// Extension line 1 or 2 (`second`).
+    /// Adds extension line 1 or 2 (`second`) and records its index for endpoint snap filtering.
     fn ext_n(&mut self, l: Option<Vec<Vec2>>, second: bool) {
         if let Some(l) = l.filter(|l| l.len() >= 2) {
             if second {
                 self.ext2_lines.push(self.lines.len());
             }
+            self.extension_lines.push(self.lines.len());
             self.ext(l);
         }
     }
