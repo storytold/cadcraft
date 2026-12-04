@@ -142,6 +142,13 @@ fn tangent_circles_off_the_axes_touch_once() {
             }
         }
     }
+    // The same kind of tangency far from the origin, where world coordinates carry rounding.
+    let base = Vec2::new(2f64.powi(30), 2f64.powi(30));
+    let (small, large) = (Circle::new(base, 1.0), Circle::new(base + Vec2::new(3.0, 4.0), 4.0));
+    for hits in [circle_circle(&small, &large), circle_circle(&large, &small)] {
+        assert_eq!(hits.len(), 1, "far from the origin: {hits:?}");
+        assert!(hits[0].dist(base + Vec2::new(0.6, 0.8)) < 1e-6, "far from the origin: {hits:?}");
+    }
     // Nearly concentric, one inside the other: no point may be reported off either circle.
     let inner = Circle::new(Vec2::ZERO, 1.0);
     let outer = Circle::new(Vec2::new(2f64.powi(-51), 0.0), 1.0 + 2f64.powi(-50));

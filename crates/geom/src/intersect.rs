@@ -88,8 +88,9 @@ pub fn circle_circle(c1: &Circle, c2: &Circle) -> Vec<Vec2> {
     if h2 <= tol {
         // `tol` grows as the centres close in (it divides by ds), so a nearly concentric pair can
         // pass it with no common point: keep the tangent point only if it lies on both circles.
-        let near = 1e-9 * scale;
-        if (p.dist(c1.center) - r1).abs() > near || (p.dist(c2.center) - r2).abs() > near {
+        // Measure along the centre line at unit scale (the point is `a` from the base centre and
+        // `a - ds` from the other), so rounding in large world coordinates does not count.
+        if (a.abs() - rs).abs() > 1e-9 || ((a - ds).abs() - ro).abs() > 1e-9 {
             return Vec::new();
         }
         return vec![p];
