@@ -543,7 +543,7 @@ fn read_bytes(bytes: &[u8], name: &str, path: Option<String>) -> Result<ReadFile
             // The folder holds no record of the roots, and a font's name there can be a link leading
             // out of them: the search asks the roots about each file before it opens one.
             Some(roots) => {
-                let owner = format!("{:?}|{:?}", roots.read_root(), roots.write_root());
+                let owner = format!("{:?}|{:?}", roots.read_roots(), roots.write_roots());
                 let guard = std::sync::Arc::new(move |font: &std::path::Path| roots.check(font, crate::file_access::Access::Read).is_ok());
                 cadcraft_fonts::shx::add_drawing_dir_guarded(&dir, &owner, guard);
             }
