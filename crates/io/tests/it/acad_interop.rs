@@ -589,7 +589,13 @@ fn an_untouched_attribute_keeps_its_stored_point_when_one_before_it_is_removed()
         attrib(70.0, 15.0, "SECOND VALUE", "T2"),
     );
     let attrib_starts = |d: &Drawing| -> Vec<f64> {
-        d.model.iter().filter_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i.attribs.iter().map(|a| a.text.insert.x).collect::<Vec<_>>()) } else { None }).flatten().collect()
+        d.model
+            .iter()
+            .filter_map(
+                |e| if let EntityKind::Insert(i) = &e.kind { Some(i.attribs.iter().map(|a| a.text.insert.x).collect::<Vec<_>>()) } else { None },
+            )
+            .flatten()
+            .collect()
     };
     let mut d = read(dxf.as_bytes(), "t.dxf").unwrap();
     assert_eq!(attrib_starts(&d), [60.0, 70.0], "both centred on x = 100, each stored far from where this font starts it");
