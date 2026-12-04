@@ -9,6 +9,8 @@
 pub const FILES: &[&str] = &[
     "-hatch",
     "-linetype",
+    "-pagesetup",
+    "-plot",
     "-plottermanager",
     "-wblock",
     "-xref",

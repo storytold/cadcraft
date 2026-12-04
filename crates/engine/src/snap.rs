@@ -1213,7 +1213,7 @@ fn dim_def_points(dm: &cadcraft_doc::Dimension) -> Vec<Vec2> {
 
 /// Which of the objects inside a block reference [`block_leaves`] visits.
 #[derive(Clone, Copy)]
-struct Inside<'a> {
+pub(crate) struct Inside<'a> {
     /// Layers frozen in the viewport, whose objects are left out like those of a layer the
     /// drawing has off or frozen.
     frozen: &'a [String],
@@ -1224,7 +1224,7 @@ struct Inside<'a> {
 
 impl<'a> Inside<'a> {
     /// Everything the reference draws, down to the objects a dimension or a kept record draws.
-    fn drawn(frozen: &'a [String]) -> Self {
+    pub(crate) fn drawn(frozen: &'a [String]) -> Self {
         Inside { frozen, expand: true }
     }
 }
@@ -1247,7 +1247,7 @@ pub(crate) fn reference_leaves(d: &Drawing, ins: &Insert, budget: &mut usize, f:
 /// the way is in plan (`z`, from [`plan_z`]), how its Z maps to the drawing's. `inside` says
 /// which of them come ([`Inside`]).
 #[allow(clippy::too_many_arguments)]
-fn block_leaves(
+pub(crate) fn block_leaves(
     d: &Drawing,
     ins: &Insert,
     m: &Mat3,
