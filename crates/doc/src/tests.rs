@@ -852,6 +852,68 @@ fn mirroring_a_gradient_hatch_reflects_its_angles() {
 }
 
 #[test]
+fn mirroring_a_file_defined_hatch_pattern_reflects_its_line_families() {
+    // A family is kept from its hatch: its angle is added to the hatch's, and its base point and
+    // offset are turned by the hatch's angle and scaled. That is how the renderer draws it.
+    let drawn = |h: &Hatch, l: &crate::library::PatternLine| {
+        let ang = l.angle.to_radians() + h.angle;
+        let base = h.origin + Vec2::new(l.origin.0, l.origin.1).rotate(h.angle) * h.scale;
+        (base, Vec2::new(1.0, 0.0).rotate(ang), Vec2::new(l.delta.0, l.delta.1).rotate(ang) * h.scale)
+    };
+    let hatch = || Hatch {
+        pattern: "ORIGINAL".into(),
+        solid: false,
+        loops: vec![],
+        scale: 2.0,
+        angle: std::f64::consts::FRAC_PI_4,
+        associative: false,
+        style: 0,
+        elevation: 0.0,
+        gradient: None,
+        origin: Vec2::new(2.0, 3.0),
+        background: None,
+        pattern_lines: vec![crate::library::PatternLine { angle: 45.0, origin: (1.0, 2.0), delta: (3.0, 4.0), dashes: vec![] }],
+    };
+
+    // Across any mirror line, through any point: the family drawn after the mirror is the mirror
+    // image of the family drawn before it, so its lines fall on the reflected boundary.
+    let family = || crate::library::PatternLine { angle: 45.0, origin: (1.0, 2.0), delta: (3.0, 4.0), dashes: vec![] };
+    let (b, d, o) = drawn(&hatch(), &family());
+    for m in [
+        Mat3::mirror(Vec2::ZERO, Vec2::X),
+        Mat3::mirror(Vec2::ZERO, Vec2::new(1.0, 1.0)),
+        Mat3::mirror(Vec2::new(5.0, 7.0), Vec2::new(3.0_f64.sqrt(), 1.0)),
+        Mat3::mirror(Vec2::new(-3.0, 2.0), Vec2::Y),
+    ] {
+        let mut k = EntityKind::Hatch(hatch());
+        k.transform(&m);
+        let EntityKind::Hatch(h) = k else { panic!("a hatch") };
+        let (b2, d2, o2) = drawn(&h, &h.pattern_lines[0]);
+        assert!(b2.near(m.apply(b), 1e-9), "{m:?}: the base point: {b2:?} against {:?}", m.apply(b));
+        assert!(d2.near(m.apply_vec(d), 1e-9), "{m:?}: the direction: {d2:?} against {:?}", m.apply_vec(d));
+        assert!(o2.near(m.apply_vec(o), 1e-9), "{m:?}: the offset: {o2:?} against {:?}", m.apply_vec(o));
+    }
+
+    // The owner's example, at scale 1: a hatch and a family both at 45 degrees draw vertical
+    // lines. Mirrored across the X axis the hatch turns to -45 degrees and the family to -45
+    // degrees of it, so the lines stay vertical; its base point and offset follow.
+    let mut k = EntityKind::Hatch(hatch());
+    if let EntityKind::Hatch(h) = &mut k {
+        h.scale = 1.0;
+    }
+    k.transform(&Mat3::mirror(Vec2::ZERO, Vec2::X));
+    let EntityKind::Hatch(h) = k else { panic!("a hatch") };
+    let l = &h.pattern_lines[0];
+    assert!(Vec2::new(1.0, 0.0).rotate(l.angle.to_radians() + h.angle).near(Vec2::new(0.0, -1.0), 1e-9), "the lines stay vertical");
+    assert!((l.angle + 45.0).abs() < 1e-9, "the family angle: {}", l.angle);
+    // Kept in [0, 360): -45 degrees is 315.
+    assert!((h.angle.to_degrees() - 315.0).abs() < 1e-9, "the hatch angle: {}", h.angle);
+    assert!(Vec2::new(l.origin.0, l.origin.1).near(Vec2::new(1.0, -2.0), 1e-9), "the family origin: {:?}", l.origin);
+    assert!(Vec2::new(l.delta.0, l.delta.1).near(Vec2::new(3.0, -4.0), 1e-9), "the family offset: {:?}", l.delta);
+    assert!(h.origin.near(Vec2::new(2.0, -3.0), 1e-9), "the hatch origin: {:?}", h.origin);
+}
+
+#[test]
 fn new_handles_skip_the_files_object_handles() {
     let mut d = Drawing::new_metric();
     let next = d.handseed;
