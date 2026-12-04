@@ -393,6 +393,29 @@ fn scan() -> HashMap<String, PathBuf> {
 #[cfg(not(target_arch = "wasm32"))]
 fn scan_dirs(dirs: &[PathBuf], in_order: bool) -> HashMap<String, PathBuf> {
     let mut out = HashMap::new();
+    walk_font_files(dirs, in_order, |stem, p| {
+        out.entry(stem).or_insert(p);
+    });
+    out
+}
+
+/// Every font file under `dirs` whose lower-case stem is one of `stems`, in the order
+/// [`scan_dirs`] meets them: for each stem, the file it keeps first, then those it passes over.
+#[cfg(not(target_arch = "wasm32"))]
+fn files_with_stems(dirs: &[PathBuf], in_order: bool, stems: &[String]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    walk_font_files(dirs, in_order, |stem, p| {
+        if stems.contains(&stem) {
+            out.push(p);
+        }
+    });
+    out
+}
+
+/// Gives `each` the lower-case stem and the path of every font file under `dirs`, in search
+/// order (`in_order`: a folder listed earlier first), stopping after 20 000 entries.
+#[cfg(not(target_arch = "wasm32"))]
+fn walk_font_files(dirs: &[PathBuf], in_order: bool, mut each: impl FnMut(String, PathBuf)) {
     let mut stack: Vec<PathBuf> = if in_order { dirs.iter().rev().cloned().collect() } else { dirs.to_vec() };
     let mut seen = 0usize;
     let mut visited = std::collections::HashSet::new();
@@ -404,7 +427,7 @@ fn scan_dirs(dirs: &[PathBuf], in_order: bool) -> HashMap<String, PathBuf> {
         for e in rd.flatten() {
             seen += 1;
             if seen > 20_000 {
-                return out;
+                return;
             }
             let p = e.path();
             // Linked folders are followed (font folders often are links); `first_visit` keeps a
@@ -418,11 +441,10 @@ fn scan_dirs(dirs: &[PathBuf], in_order: bool) -> HashMap<String, PathBuf> {
                 continue;
             }
             if let Some(stem) = p.file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase()) {
-                out.entry(stem).or_insert(p);
+                each(stem, p);
             }
         }
     }
-    out
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -998,6 +1020,27 @@ pub fn installed_font_path(stem: &str) -> Option<PathBuf> {
         Source::File(p) => Some(p.clone()),
         Source::Static(_) => None,
     }
+}
+
+/// Every installed font file with one of these stems (as [`installed_font_path`] takes them):
+/// those in the user's font folders first, then wherever the system keeps its fonts, each in
+/// search order. The font table keeps one file per stem, the one [`installed_font_path`] gives;
+/// this also lists the files with the same stem in other folders, for a caller whose first file
+/// lacks the letters it needs. It walks the font folders again, so it is for that rare case.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn installed_font_files(stems: &[&str]) -> Vec<PathBuf> {
+    let keys: Vec<String> = stems.iter().map(|s| key(s)).collect();
+    let mut out = files_with_stems(&user_dirs(), true, &keys);
+    out.extend(files_with_stems(&system_font_dirs(), false, &keys));
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|p| seen.insert(p.clone()));
+    out
+}
+
+/// The web build has no font files.
+#[cfg(target_arch = "wasm32")]
+pub fn installed_font_files(_stems: &[&str]) -> Vec<PathBuf> {
+    Vec::new()
 }
 
 struct Prefs {
@@ -1954,5 +1997,25 @@ mod scan_tests {
         let found = scan_dirs(&[other.clone(), looped.clone()], false);
         std::fs::remove_dir_all(&root).unwrap();
         assert!(found.contains_key("a") && found.contains_key("b"), "{found:?}");
+    }
+
+    /// The font table keeps one file per stem; every file with a stem is listed, the one it keeps
+    /// first, then the one with the same stem in a later folder.
+    #[test]
+    fn every_file_with_a_stem_is_listed_after_the_one_the_table_keeps() {
+        let root = std::env::temp_dir().join(format!("cadcraft-font-stems-{}", std::process::id()));
+        let (first, second) = (root.join("first"), root.join("second"));
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        for dir in [&first, &second] {
+            std::fs::write(dir.join("Same.ttf"), b"").unwrap();
+        }
+        std::fs::write(second.join("Other.ttf"), b"").unwrap();
+        let dirs = [first.clone(), second.clone()];
+        let kept = scan_dirs(&dirs, true);
+        let listed = files_with_stems(&dirs, true, &["same".to_string()]);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(listed, [first.join("Same.ttf"), second.join("Same.ttf")]);
+        assert_eq!(kept.get("same"), listed.first());
     }
 }
