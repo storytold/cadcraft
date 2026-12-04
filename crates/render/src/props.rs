@@ -36,12 +36,15 @@ fn resolve_in(ctx: &Ctx, c: &cadcraft_doc::Common, plotting: bool, frozen: &[Str
         Lineweight::Mm100(v) => f32::from(v) / 100.0,
         _ => default_lineweight(d),
     };
-    let lt_name = match c.linetype.to_ascii_lowercase().as_str() {
-        "bylayer" => layer.map(|l| l.linetype.clone()).unwrap_or_else(|| "Continuous".into()),
-        "byblock" => ctx.block_ltype.clone(),
-        _ => c.linetype.clone(),
+    // Without copying the names: this runs for every object drawn.
+    let lt_name: &str = if c.linetype.eq_ignore_ascii_case("bylayer") {
+        layer.map_or("Continuous", |l| l.linetype.as_str())
+    } else if c.linetype.eq_ignore_ascii_case("byblock") {
+        ctx.block_ltype.as_str()
+    } else {
+        c.linetype.as_str()
     };
-    let lt = d.linetype(&lt_name).filter(|l| !l.pattern.is_empty()).cloned();
+    let lt = d.linetype(lt_name).filter(|l| !l.pattern.is_empty()).cloned();
     let scale = d.header.f64("LTSCALE", 1.0) * c.ltscale * ctx.lt_factor;
     (rgb, lw_mm, lt, scale, visible, layer.map_or(0, |l| l.transparency), lock_fade(d, layer, plotting))
 }
