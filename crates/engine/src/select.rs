@@ -498,8 +498,8 @@ fn drawn_text(d: &Drawing, e: &Entity) -> Option<Vec<Vec<Vec2>>> {
     let e = match d.anno_draw(e) {
         cadcraft_doc::AnnoDraw::Plain => e,
         cadcraft_doc::AnnoDraw::Hidden => return None,
-        cadcraft_doc::AnnoDraw::Scaled(f) => {
-            scaled = cadcraft_doc::anno_scaled(e, f);
+        cadcraft_doc::AnnoDraw::Scaled { factor, by } => {
+            scaled = cadcraft_doc::anno_placed(e, factor, by);
             &scaled
         }
     };
