@@ -1472,6 +1472,12 @@
 	Show a basic title bar for the window buttons above CADCraft's own. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme.	Показує простий заголовок вікна з кнопками над заголовком CADCraft. GNOME не малює заголовки для застосунків, тому цей не відповідає його темі.
 	Check for updates when CADCraft starts	Перевіряти оновлення під час запуску CADCraft
 	Turned off, CADCraft never offers an update on its own; Help ▸ Check for Updates… still looks.	Якщо вимкнено, CADCraft ніколи сам не пропонує оновлення; Довідка ▸ Перевірити оновлення… усе одно перевіряє.
+# Save As dialog: file type, version, binary DXF.
+	Save As (file picker)	Зберегти як (вибір файлу)
+	File type	Тип файлу
+	Save...	Зберегти...
+	Binary DXF	Двійковий DXF
+	An export of the drawing as shown: the drawing keeps its own file.	Експорт креслення як воно показане: креслення зберігає власний файл.
 
 # ArtCraft feature naming
 	Additional Tools	Додаткові інструменти
