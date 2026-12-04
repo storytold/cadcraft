@@ -70,9 +70,8 @@ pub fn circle_circle(c1: &Circle, c2: &Circle) -> Vec<Vec2> {
     let (from, dir) = if swapped { (c2.center, -(delta / d)) } else { (c1.center, delta / d) };
     let scale = d.max(r1).max(r2);
     let (ds, r1s, r2s) = (d / scale, r1 / scale, r2 / scale);
-    if ds > r1s + r2s || ds < (r1s - r2s).abs() {
-        return Vec::new();
-    }
+    // No early exit on `ds > r1s + r2s` or `ds < |r1s - r2s|`: a tangent pair often rounds a
+    // few ulps apart, and only the tolerance on `h2` below can tell that from a real miss.
     let (rs, ro) = if swapped { (r2s, r1s) } else { (r1s, r2s) };
     let a = ((rs - ro) * (rs + ro) + ds * ds) / (2.0 * ds);
     let h2 = (rs - a) * (rs + a);

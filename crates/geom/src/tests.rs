@@ -120,6 +120,31 @@ fn circle_circle_hits() {
 }
 
 #[test]
+fn tangent_circles_off_the_axes_touch_once() {
+    // A fillet circle drawn tangent to a boss: its centre distance rounds to 1 ulp past r1 + r2.
+    let boss = Circle::new(Vec2::new(-0.75, 1.875), 0.8125);
+    let fillet = Circle::new(Vec2::new(0.5859769567836768, 2.405633414838367), 0.625);
+    for hits in [circle_circle(&boss, &fillet), circle_circle(&fillet, &boss)] {
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert!((hits[0].dist(boss.center) - boss.radius).abs() < 1e-9, "{hits:?}");
+        assert!((hits[0].dist(fillet.center) - fillet.radius).abs() < 1e-9, "{hits:?}");
+    }
+    // Touching from outside and from inside at angles all around: rounding lands either side.
+    let big = Circle::new(Vec2::new(1.25, -0.5), 1.375);
+    for k in 0..360 {
+        let a = (k as f64).to_radians();
+        let dir = Vec2::new(a.cos(), a.sin());
+        for (r, d) in [(0.625, 1.375 + 0.625), (0.4375, 1.375 - 0.4375)] {
+            let small = Circle::new(big.center + dir * d, r);
+            for hits in [circle_circle(&big, &small), circle_circle(&small, &big)] {
+                assert_eq!(hits.len(), 1, "angle {k}°, r {r}: {hits:?}");
+                assert!(hits[0].dist(big.center + dir * 1.375) < 1e-6, "angle {k}°, r {r}: {hits:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn small_circle_crossing_a_huge_circle_gives_two_hits() {
     // Radii 1e7 and 1 with centres 1e7 apart: the small circle crosses the large one.
     let big = Circle::new(Vec2::ZERO, 1e7);
