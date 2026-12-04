@@ -7,7 +7,8 @@ use cadcraft_doc::{
     Arc, AssocSnap, Attrib, AttribModes, AttribProps, Block, Circle, Common, DashElement, DimAssoc, DimKind, DimStyle, Dimension, Drawing, Ellipse,
     Entity, EntityKind, Face3d, Gradient, Group, HAlign, HVal, Handle, Hatch, HatchLoop, Helix, HelixConstrain, Insert, Layer, Layout, Leader, Line,
     Linetype, Lineweight, LwPolyline, MAX_FRAME_CHARS, MLeaderStyle, MText, MultilineAttrib, NamedView, PageSetup, Point, Polyline3d, RawTag,
-    RayLine, Solid, Table, TableCell, Text, TextStyle, Tolerance, Transparency, Ucs, Unknown, VAlign, Viewport, VportConfig, VportTile, Wipeout,
+    RayLine, Solid, Table, TableCell, Text, TextStyle, Tolerance, Transparency, Ucs, Unknown, VAlign, Viewport, ViewportUcs, VportConfig, VportTile,
+    Wipeout,
 };
 use cadcraft_geom::{PolyVertex, Spline, Vec2, Vec3};
 use craft_dxf::{Tag, record_slices, section_slices};
@@ -24,8 +25,8 @@ mod tables;
 mod text;
 
 use document::{
-    HandlePolicy, append, apply_sortents, count_skipped, dropped_paper_views, out_of_memory, outside_sections, parse_entities, place_blocks,
-    place_entities, read_blocks, read_objects, setup_layouts,
+    HandlePolicy, append, apply_sortents, count_skipped, drop_followed_attrib_layers, dropped_paper_views, out_of_memory, outside_sections,
+    parse_entities, place_blocks, place_entities, read_blocks, read_objects, setup_layouts,
 };
 #[cfg(test)]
 use entities::acad_table;
@@ -34,6 +35,15 @@ use objects::Objects;
 use tables::{header, tables};
 
 pub(crate) mod mtext_dxf;
+
+/// A block record's properties (see [`Rx::block_props`]).
+#[derive(Clone, Copy, Default)]
+struct BlockProps {
+    units: u8,
+    explodable: bool,
+    scale_uniformly: bool,
+    annotative: bool,
+}
 
 /// Handle maps and references gathered while reading.
 #[derive(Default)]
@@ -44,8 +54,9 @@ struct Rx {
     brs: HashMap<String, String>,
     /// LTYPE record handle (upper case) → linetype name (DIMLTYPE, DIMLTEX1, DIMLTEX2).
     ltypes: HashMap<String, String>,
-    /// Upper-case block name → (insertion units, explodable) from its BLOCK_RECORD.
-    block_props: HashMap<String, (u8, bool)>,
+    /// Upper-case block name → its BLOCK_RECORD's properties: units (70), explodable (280),
+    /// scale uniformly (281) and annotative (`AcadAnnotative` xdata).
+    block_props: HashMap<String, BlockProps>,
     /// Upper-case names of anonymous `*T` blocks drawn by ACAD_TABLE entities.
     table_blocks: std::collections::HashSet<String>,
     /// Upper-case block names used by INSERTs.
@@ -65,8 +76,10 @@ struct Rx {
     /// Layer, linetype and text style names in the order of the file's tables, which proxy
     /// graphics refer to by index (the drawing's own tables are ordered differently).
     proxy_tables: cadcraft_doc::ProxyTables,
-    /// UCS record handle (upper case) → UCS name (a layout's named UCS, group 345).
+    /// UCS record handle (upper case) → UCS name (VIEWPORT groups 345 and 346).
     ucss: HashMap<String, String>,
+    /// Upper-case UCS name → UCS name, for a viewport that names its UCS in CADCraft's xdata.
+    ucs_names: HashMap<String, String>,
     /// Owner handle, paper flag and enclosing block (upper case) of each generated sheet viewport
     /// (PAPERVIEW) the reader dropped.
     paper_views_dropped: Vec<(Option<String>, bool, Option<String>)>,
@@ -286,6 +299,7 @@ fn read_budgeted(bytes: &[u8], mut table_cells_left: usize, curve_points: usize,
     // are numbered above it and rebuilt on save, so following $HANDSEED would drift every save.
     let own_seed = objs.xrecord_text(crate::dxf_ext::HANDSEED_KEY).and_then(|t| Handle::parse_hex(t.trim()));
     let (paper_block_for, first_layout) = setup_layouts(&mut d, &mut layout_objs, &rx);
+    drop_followed_attrib_layers(&mut blocks, &mut entities);
     place_blocks(&mut d, blocks, &mut rx, &paper_block_for, &first_layout)?;
     place_entities(&mut d, entities, &rx, &paper_block_for, &first_layout)?;
     draw_kept_dimensions_from_their_blocks(&mut d);
@@ -294,6 +308,9 @@ fn read_budgeted(bytes: &[u8], mut table_cells_left: usize, curve_points: usize,
     objs.apply(&mut d, &rx);
     crate::dxf_image::resolve(&secs, &mut d, &rx.image_defs);
     crate::dxf_mline::resolve(&secs, &mut d);
+    // Annotation scale contexts, after CADCraft's own record (they are newer when AutoCAD edited
+    // the file since).
+    crate::dxf_anno::resolve(&secs, &mut d);
     // Keep handles unique against the header's seed.
     let seed = d.header.str("HANDSEED", "");
     if let Some(h) = own_seed.or_else(|| Handle::parse_hex(&seed)) {

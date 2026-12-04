@@ -8,7 +8,7 @@ EXPORTPDF and anything that plots through them). It also applies it to a layout 
 
 | Kind | Picks the style by | Styles |
 |---|---|---|
-| Colour-dependent (`.ctb`) | the object's index colour (a true colour uses its nearest index colour) | exactly 255, `Color_1` … `Color_255` |
+| Colour-dependent (`.ctb`) | the object's index colour (a true colour uses its nearest index colour, but the style's `color` does not replace it) | exactly 255, `Color_1` … `Color_255` |
 | Named (`.stb`) | the object's **PlotStyle** property | `Normal` first, then any names |
 
 A style can set these:
@@ -23,6 +23,12 @@ A style can set these:
 | `end`, `join`, `fill` | line end, line join and area fill style | `object` |
 
 Colour 7 prints black.
+
+An object with a true colour, its own or its layer's, is not given the `color` of a
+colour-dependent table's style: that colour is for index colours. So through a table that
+prints every colour black a true colour still prints in its own colour, and true white stays
+white and still hides what is under it. The other fields of the nearest index colour's style
+(`grayscale`, `screening`, linetype, lineweight, end, join, fill) apply to it.
 
 ### Line ends, joins and fill patterns
 
@@ -63,6 +69,36 @@ These are CADCraft's own definitions, not copies of any vendor's files.
 
 A table kept in the drawing shadows a built-in table of the same name.
 
+### The plot styles folder
+
+Tables can also be kept as files on the computer, so every drawing can use them. The folder is
+`plotstyles` in the CADCraft settings folder (`CADCRAFT_CONFIG_DIR`, else
+`~/Library/Application Support/CADCraft` on macOS, `%APPDATA%\CADCraft` on Windows and
+`~/.config/cadcraft` on Linux). The web build keeps them for the session.
+
+- Each table is one file in the format below, named after the table plus `.json`:
+  `studio.ctb.json` holds `studio.ctb`. The file name wins over the `name` inside, so renaming
+  the file renames the table. A file without `.ctb`/`.stb` gets its kind's ending; a file whose
+  ending doesn't match its kind is skipped, as is any file we can't read. Saving a change to a
+  table moves it to the file named after it (`studio.json` becomes `studio.ctb.json`). The first
+  1000 files by name are read. STYLESMANAGER `list` reports the skipped files in `warnings`.
+- The folder is read when CADCraft starts and each time the Plot Style Manager opens.
+- A layout that chooses a folder table takes a copy of it into the drawing. From then on the
+  drawing plots with its copy: editing, renaming or deleting the file doesn't change it, and the
+  drawing plots the same on a computer without the file. Choosing the table again keeps the copy
+  the drawing has.
+- A plot (not a preview) with a folder table also takes a copy into the drawing.
+- Model keeps one page setting of its own, its plot style table: a plot from Model, Apply to
+  Layout in the Plot dialog, or the Properties palette in Model remember it in the drawing
+  (`pagesetup` with `layout: "Model"` and only `plotStyleTable`), and the next Model plot starts
+  from it. It is saved in the DXF with Model's page setup.
+- Saving to DWG or DXF also copies into the drawing any folder table a layout or Model uses that
+  it doesn't have yet, so the saved file always carries every table it needs.
+- A table is looked up in the drawing first, then in the folder, then among the built-in ones.
+  The Plot Style Manager lists a name the drawing and the folder both have twice, once for each.
+- Changes to the folder are written at once and can't be undone; changes to the drawing's tables
+  can.
+
 ## Named plot styles
 
 Layers have a plot style name (default `Normal`). Objects have `ByLayer` (the default), `ByBlock`
@@ -80,11 +116,19 @@ prints as `Normal`. A colour-dependent table ignores the property.
   current plot style for new objects (`CPLOTSTYLE`). Without `name`, it reports the current
   style and the named styles.
 - `layer.set {name, plotStyle}` sets a layer's plot style.
-- `stylesmanager {action, …}` manages the tables: `list`, `get`, `new` (`kind`, `from`), `set`
-  (`style: {name, …fields}`, `removeStyle`, `description`; it replies with the table's name and
-  only what changed), `delete`, `load` (`path` or `text`)
-  and `save` (`path`, or returns `text`). Typed or chosen from **File ▸ Plot Styles...**, it
-  opens the Plot Style Manager dialog.
+- `stylesmanager {action, …}` manages the tables: `list` (each table's `source`: `folder`,
+  `drawing` or `builtin`; the folder's place in `folder`), `get`, `new` (`kind`, `from`,
+  `fromWhere`, `description`, `where`), `set` (`style: {name, …fields}`, `removeStyle`, `description`; it
+  replies with the table's name and only what changed; `where: folder` writes the folder's
+  file), `rename` (`to`), `delete` (`where`), `load`
+  (`path` or `text`, `where`), `save` (`path`, or returns `text`) and `reload` (read the folder
+  again). `where` is `folder` or `drawing`: `new` and `load` default to the drawing; `get`, `set`,
+  `rename` and `delete` to the drawing's table, else the folder's file. Renaming the file leaves
+  the drawings' copies and layouts as they are; renaming the drawing's table moves its layouts. Typed or chosen from **File ▸ Plot Styles...**,
+  it opens the Plot Style Manager dialog. Its **New...** window asks the name, the kind, the
+  table to start from, a description and where to save it; **Rename...** and **Delete...** work
+  on the folder's file or the drawing's table, and the folder's place is shown at the bottom, with **Open folder** to show it in the
+  system's file manager.
 
 ## Table files
 

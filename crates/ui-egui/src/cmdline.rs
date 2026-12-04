@@ -18,6 +18,8 @@ pub struct CmdLine {
     typed_since_selection: bool,
     pub history: Vec<String>,
     pub history_pos: Option<usize>,
+    /// Explicit keyboard choice and the command prefix it belongs to.
+    suggestion: Option<(String, usize)>,
     /// What was typed at command prompts (not command names), oldest first: the in-command
     /// shortcut menu's Recent Input.
     pub recent_input: Vec<String>,
@@ -102,7 +104,7 @@ fn tab(app: &mut CadApp) {
             }
             app.cmd.first_active = Some(app.cmd.buffer.clone());
         }
-    } else if let Some(s) = suggestions_in(&app.session, &app.cmd.buffer).first() {
+    } else if let Some(s) = suggestions_in(&app.session, &app.cmd.buffer).get(app.cmd.suggestion_index().unwrap_or(0)) {
         app.cmd.buffer = s.id.clone();
     }
 }
@@ -189,6 +191,10 @@ fn suggestions(prefix: &str, is_own_command: &dyn Fn(&str) -> bool) -> Vec<Sugge
 }
 
 impl CmdLine {
+    fn suggestion_index(&self) -> Option<usize> {
+        self.suggestion.as_ref().filter(|(prefix, _)| prefix == &self.buffer).map(|(_, index)| *index)
+    }
+
     /// Track the selection: a new selection starts with nothing typed since.
     pub fn watch_selection(&mut self, sel: &[cadcraft_doc::Handle]) {
         if self.seen_selection != sel {
@@ -247,6 +253,7 @@ impl CmdLine {
     /// again later does not lock anything without Tab.
     pub fn clear_entry(&mut self) {
         self.buffer.clear();
+        self.suggestion = None;
         self.first_active = None;
         self.locked_second = None;
     }
@@ -452,6 +459,14 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
                         app.cmd.backspace();
                     }
                 }
+                Key::ArrowUp | Key::ArrowDown if modifiers == egui::Modifiers::SHIFT && !app.session.prompting() => {
+                    let count = suggestions_in(&app.session, &app.cmd.buffer).len();
+                    if count > 0 {
+                        let index = app.cmd.suggestion_index().unwrap_or(0);
+                        let step = if key == Key::ArrowDown { 1 } else { count - 1 };
+                        app.cmd.suggestion = Some((app.cmd.buffer.clone(), (index + step) % count));
+                    }
+                }
                 Key::ArrowUp if !modifiers.any() && !app.cmd.history.is_empty() => {
                     let n = app.cmd.history.len();
                     let pos = app.cmd.history_pos.map(|p| p.saturating_sub(1)).unwrap_or(n - 1);
@@ -481,6 +496,9 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
                 _ => {}
             },
             _ => {}
+        }
+        if app.cmd.suggestion_index().is_none() {
+            app.cmd.suggestion = None;
         }
         app.cmd.note_typing();
     }
@@ -512,7 +530,21 @@ pub fn submit(app: &mut CadApp) {
             app.cmd.buffer = text;
         }
     }
-    let text = std::mem::take(&mut app.cmd.buffer);
+    let selected = app.cmd.suggestion_index();
+    app.cmd.suggestion = None;
+    let mut text = std::mem::take(&mut app.cmd.buffer);
+    // Keep the normal alias and unknown-command fallback until the user explicitly chooses a row.
+    let mut completion = None;
+    if !app.session.prompting()
+        && !text.trim().is_empty()
+        && let Some(choice) = suggestions_in(&app.session, text.trim()).into_iter().nth(selected.unwrap_or(0))
+    {
+        if selected.is_some() {
+            text = choice.id;
+        } else {
+            completion = Some(choice.id.to_ascii_lowercase());
+        }
+    }
     app.cmd.locked_second = None;
     app.cmd.first_active = None;
     app.cmd.history_pos = None;
@@ -533,9 +565,7 @@ pub fn submit(app: &mut CadApp) {
     if !app.session.prompting() && app.open_typed(&text) {
         return;
     }
-    // A partly typed command name runs the highlighted (first) AutoComplete suggestion.
-    let completion = if app.session.prompting() { None } else { suggestions_in(&app.session, text.trim()).into_iter().next() };
-    app.cmdline_or(&text, completion.map(|s| s.id.to_ascii_lowercase()).as_deref());
+    app.cmdline_or(&text, completion.as_deref());
 }
 
 fn visible_lines(app: &CadApp, canvas: Rect, bar: Rect) -> usize {
@@ -690,7 +720,9 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect) {
             for (i, s) in sug.iter().enumerate() {
                 let r = Rect::from_min_size(pos2(lr.left(), lr.top() + rh * i as f32), vec2(lr.width(), rh));
                 let resp = ui.interact(r, ui.scope_id().with(("sug", i)), Sense::click());
-                if resp.hovered() || i == 0 {
+                let selected = i == app.cmd.suggestion_index().unwrap_or(0);
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, resp.enabled(), selected, &s.display));
+                if resp.hovered() || selected {
                     p.rect_filled(r.shrink(1.0), 2.0, if resp.hovered() { t.cmd_keyword_hover } else { t.list_row });
                 }
                 p.text(Pos2::new(r.left() + 8.0, r.center().y), egui::Align2::LEFT_CENTER, &s.display, crate::theme::body(), t.text);
@@ -833,7 +865,7 @@ mod tests {
         assert_eq!(app.ui.history_lines, 12);
     }
 
-    fn frame(app: &mut CadApp, ctx: &egui::Context, events: Vec<Event>) -> egui::FullOutput {
+    pub(super) fn frame(app: &mut CadApp, ctx: &egui::Context, events: Vec<Event>) -> egui::FullOutput {
         let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0))), events, ..Default::default() };
         let mut out = ctx.run_ui(raw, |ui| {
             app.logic(ui.ctx());
@@ -1031,6 +1063,7 @@ mod delete_key_tests {
 
 #[cfg(test)]
 mod autocomplete_tests {
+    use super::tests::frame;
     use super::*;
 
     #[test]
@@ -1075,6 +1108,63 @@ mod autocomplete_tests {
         app.cmd.buffer = "rec".to_string();
         tab(&mut app);
         assert_eq!(app.cmd.buffer, "RECTANG");
+    }
+
+    fn key(key: Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+    }
+
+    fn keyboard_context(app: &mut CadApp) -> egui::Context {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        frame(app, &ctx, Vec::new());
+        ctx
+    }
+
+    #[test]
+    fn arrows_browse_history_and_shift_arrows_cycle_before_tab() {
+        use egui::Modifiers as M;
+        let mut app = app();
+        let ctx = keyboard_context(&mut app);
+        app.cmd.history = vec!["line".into(), "rec".into()];
+        frame(&mut app, &ctx, vec![key(Key::ArrowUp, M::NONE), key(Key::ArrowUp, M::NONE)]);
+        assert_eq!(app.cmd.buffer, "line");
+        frame(&mut app, &ctx, vec![key(Key::ArrowDown, M::NONE)]);
+        assert_eq!(app.cmd.buffer, "rec");
+        let count = suggestions_in(&app.session, "rec").len();
+        frame(&mut app, &ctx, vec![key(Key::ArrowUp, M::SHIFT)]);
+        assert_eq!(app.cmd.suggestion_index(), Some(count - 1));
+        frame(&mut app, &ctx, vec![key(Key::ArrowDown, M::SHIFT), key(Key::ArrowDown, M::SHIFT), key(Key::Tab, M::NONE)]);
+        assert_eq!(app.cmd.buffer, "RECOVER");
+        assert_eq!(app.cmd.history_pos, Some(1));
+    }
+
+    #[test]
+    fn enter_and_space_start_the_chosen_command_even_for_an_exact_alias() {
+        use egui::Modifiers as M;
+        for accept in [vec![key(Key::Enter, M::NONE)], vec![key(Key::Space, M::NONE), egui::Event::Text(" ".into())]] {
+            let mut app = app();
+            let ctx = keyboard_context(&mut app);
+            app.cmd.buffer = "c".into();
+            let choices = suggestions_in(&app.session, "c");
+            let index = choices.iter().position(|s| s.id == "COPY").unwrap();
+            assert!(index > 0);
+            frame(&mut app, &ctx, vec![key(Key::ArrowDown, M::SHIFT); index]);
+            frame(&mut app, &ctx, accept);
+            assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("copy"));
+            assert_eq!(app.cmd.history.last().map(String::as_str), Some("COPY"));
+        }
+    }
+
+    #[test]
+    fn editing_the_prefix_discards_the_selection() {
+        use egui::Modifiers as M;
+        let mut app = app();
+        let ctx = keyboard_context(&mut app);
+        app.cmd.buffer = "rec".into();
+        frame(&mut app, &ctx, vec![key(Key::ArrowDown, M::SHIFT), egui::Event::Text("t".into()), key(Key::Backspace, M::NONE)]);
+        assert_eq!(app.cmd.buffer, "rec");
+        assert_eq!(app.cmd.suggestion_index(), None);
     }
 
     fn app() -> CadApp {

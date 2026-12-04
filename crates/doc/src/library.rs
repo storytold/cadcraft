@@ -261,6 +261,11 @@ pub fn is_user_pattern(name: &str) -> bool {
     name.eq_ignore_ascii_case(USER_PATTERN)
 }
 
+/// Names owned by the standard library or the native user-defined hatch form.
+pub fn is_reserved_pattern_name(name: &str) -> bool {
+    is_user_pattern(name) || pattern(name).is_some()
+}
+
 /// Hatch pattern scales must be greater than this limit. For a user-defined hatch, the scale is its line spacing.
 pub const MIN_HATCH_PATTERN_SCALE: f64 = 1e-9;
 
