@@ -140,10 +140,18 @@ fn viewport_extra(tags: &[Tag]) -> Vec<RawTag> {
     // The DWG bridge writes an empty style sheet and UCS-at-origin 0 even for a viewport
     // without its own UCS. Keep nonempty styles and nondefault UCS-icon settings.
     let no_ucs = viewport_ucs(tags).is_none();
+    // Newer DWG bridges write all four lighting defaults even when the viewport has no
+    // lighting settings. Treat them as a unit: an off light, adjusted brightness/contrast,
+    // different light type, or ambient color needs the whole setting preserved.
+    let default_lighting = [(292, 1.0), (282, 1.0), (141, 0.0), (142, 0.0)]
+        .iter()
+        .all(|(code, default)| out.iter().find(|t| t.code == *code).and_then(|t| t.value.trim().parse::<f64>().ok()) == Some(*default))
+        && !out.iter().any(|t| matches!(t.code, 63 | 421 | 431));
     let keep: Vec<bool> = out
         .iter()
         .map(|t| {
             !at_default(&out, t.code, &t.value)
+                && !(default_lighting && matches!(t.code, 292 | 282 | 141 | 142))
                 && !(t.code == 1 && t.value.is_empty())
                 && !(no_ucs && t.code == 74 && t.value.trim().parse::<i32>().ok() == Some(0))
         })

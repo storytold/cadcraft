@@ -406,6 +406,50 @@ fn a_viewport_keeps_its_nondefault_style_sheet_and_ucs_icon_origin() {
     assert!(viewport.extra.iter().any(|t| t.code == 74 && t.value == "1"));
 }
 
+/// A DWG's full default lighting block is redundant; any changed lighting value keeps it.
+#[test]
+fn viewport_default_lighting_is_omitted_but_changed_lighting_is_kept() {
+    let (d, h) = base();
+    let text = cadcraft_io::write_dxf(&d);
+    for (enabled, brightness, ambient, keep) in
+        [("1", "0.0", false, false), ("0", "0.0", false, true), ("1", "0.25", false, true), ("1", "0.0", true, true)]
+    {
+        let mut groups = vec![(292, enabled.into()), (282, "1".into()), (141, brightness.into()), (142, "0.0".into())];
+        if ambient {
+            groups.push((63, "250".into()));
+        }
+        let back = cadcraft_io::read_dxf(inject(&text, h, &groups).as_bytes()).unwrap();
+        let (_, viewport) = the_viewport(&back);
+        for (code, value) in &groups {
+            assert_eq!(viewport.extra.iter().any(|t| t.code == *code && t.value == *value), keep, "{code}: {:?}", viewport.extra);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn dwg_preserves_disabled_lighting_and_adjusted_brightness() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let (d, h) = base();
+    let text = cadcraft_io::write_dxf(&d);
+    for (enabled, brightness) in [("0", "0.0"), ("1", "0.25")] {
+        let groups = [(292, enabled.into()), (282, "1".into()), (141, brightness.into()), (142, "0.0".into())];
+        let drawing = cadcraft_io::read_dxf(inject(&text, h, &groups).as_bytes()).unwrap();
+        let bytes = cadcraft_io::write_with(
+            &drawing,
+            "lighting.dwg",
+            &cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2010), binary: false },
+        )
+        .unwrap();
+        let back = cadcraft_io::read(&bytes, "lighting.dwg").unwrap();
+        let (_, viewport) = the_viewport(&back);
+        for (code, value) in &groups {
+            let want = num(value).unwrap();
+            assert!(viewport.extra.iter().any(|t| t.code == *code && num(&t.value) == Some(want)), "{code}: {:?}", viewport.extra);
+        }
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_default_viewport_reads_back_without_ucs_or_extras() {
