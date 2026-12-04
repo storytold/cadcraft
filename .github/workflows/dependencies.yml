@@ -1,6 +1,6 @@
 # cargo-deny against deny.toml (#1935): licences, sources and bans, then RustSec advisories, plus
-# `cargo xtask licences` for what cargo-deny can't require: every identifier of every licence
-# expression on the allowlist. A separate workflow rather than `cargo xtask ci` steps: the checks
+# `cargo xtask licences`, which applies MPL-2.0's crates.io-only rule and prints the licence elected
+# from each `OR`. A separate workflow rather than `cargo xtask ci` steps: the checks
 # read the whole graph for every target (the network on a cold cache), and a newly published
 # advisory would otherwise turn every open pull request red at once.
 name: Dependencies
@@ -58,7 +58,7 @@ jobs:
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
       # Builds only xtask (std, serde_json and chrono).
-      - name: Every licence identifier
+      - name: Licence expressions and elections
         if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
         run: cargo run --locked --package xtask -- licences
       # Runs even when a policy step failed, so every result shows in one run.

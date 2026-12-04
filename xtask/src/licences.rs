@@ -1,15 +1,21 @@
-//! `cargo xtask licences`: every identifier in every dependency's licence expression must be on
-//! the `[licenses] allow` list in deny.toml (#1935).
+//! `cargo xtask licences`: every dependency's licence expression must have an option whose every
+//! licence is on the `[licenses] allow` list in deny.toml (#1935), and the licence chosen from each
+//! `OR` is printed.
 //!
 //! craft-contrib's standards/licences.md allows an expression "when every identifier in it is on
-//! this list". cargo-deny accepts `MIT OR GPL-3.0-only` because one alternative is allowed, and it
-//! has no option to require all of them, so this step checks what cargo-deny can't. It reads every
-//! package `cargo metadata` resolves (all targets; normal, build and dev dependencies), parses its
-//! SPDX expression (`AND`, `OR`, `WITH`, parentheses, the deprecated `/` for `OR`, `+`,
-//! `LicenseRef-*`) and checks each identifier. `MPL-2.0` follows its section of the standard: it is
-//! allowed only for a third-party crate used unmodified, which here means one from crates.io.
+//! this list". An `OR` offers a choice of licences, so this step reads that rule within the option
+//! chosen (storytold/craft-contrib#83 asks the standard to say so): `A OR B` passes when every
+//! identifier of `A`, or every identifier of `B`, is allowed, and the first such option in the
+//! expression's order is the one elected and printed. Within that option, every licence joined by
+//! `AND` and every `WITH` exception must be on the list. It reads every package `cargo metadata`
+//! resolves (all targets; normal, build and dev dependencies) and parses its SPDX expression (`AND`,
+//! `OR`, `WITH`, parentheses, the deprecated `/` for `OR`, `+`, `LicenseRef-*`); an expression that
+//! can't be read fails. `MPL-2.0` follows its section of the standard: it is allowed only for a
+//! third-party crate used unmodified, which here means one from crates.io. The step also records
+//! which option of each `OR` was taken, in the allowlist's spelling.
 
 use std::collections::BTreeSet;
+use std::fmt;
 use std::path::Path;
 
 use serde_json::Value;
@@ -19,37 +25,6 @@ const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
 
 /// Deepest parenthesis nesting the parser follows (real expressions use one or two levels).
 const MAX_DEPTH: usize = 32;
-
-/// PENDING A MAINTAINER DECISION (storytold/cadcraft#3607, #1935). Each of these packages offers an
-/// allowed licence but its expression also names one that is not on the allowlist. The standard says
-/// such a licence "MUST NOT be used until an RFC adds it", so each needs an RFC or a replacement
-/// crate; this list does not make them compliant, it records them and stops new ones. Until a
-/// decision each prints as a warning. An entry is pinned to one crates.io package version, its whole
-/// expression and the one identifier: another version or source, a changed expression, another
-/// unlisted identifier or any other problem still fails, and an entry that matches nothing in
-/// Cargo.lock fails too, so the list cannot go stale.
-pub const PENDING: &[Pending] = &[
-    // Built for Windows only, through craft-update (craft-libs).
-    Pending { name: "dunce", version: "1.0.5", expr: "CC0-1.0 OR MIT-0 OR Apache-2.0", id: "MIT-0" },
-    // getrandom 0.3.4 (ahash, so egui) uses it only under
-    // `cfg(all(target_os = "uefi", getrandom_backend = "efi_rng"))`.
-    Pending { name: "r-efi", version: "5.3.0", expr: "MIT OR Apache-2.0 OR LGPL-2.1-or-later", id: "LGPL-2.1-or-later" },
-    // getrandom 0.4.3 (cadcraft-mcp, jobserver) uses it only under the same cfg.
-    Pending { name: "r-efi", version: "6.0.0", expr: "MIT OR Apache-2.0 OR LGPL-2.1-or-later", id: "LGPL-2.1-or-later" },
-    // Built for every target, through epaint (storytold/egui).
-    Pending { name: "self_cell", version: "1.3.0", expr: "Apache-2.0 OR GPL-2.0-only", id: "GPL-2.0-only" },
-];
-
-/// A crates.io package and identifier waiting for a maintainer decision (see [`PENDING`]).
-#[derive(Debug, Clone, Copy)]
-pub struct Pending {
-    pub name: &'static str,
-    pub version: &'static str,
-    /// The package's whole licence expression, as `cargo metadata` gives it.
-    pub expr: &'static str,
-    /// The identifier (with its `WITH` exception, if any) that is not on the allowlist.
-    pub id: &'static str,
-}
 
 /// A package from the resolved graph.
 #[derive(Debug, Clone)]
@@ -69,26 +44,61 @@ pub struct Term {
     pub exception: Option<String>,
 }
 
-/// A problem with one package's licence.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Problem {
-    pub name: String,
-    pub version: String,
-    /// The package's licence expression.
-    pub expr: Option<String>,
-    /// Whether the package comes from crates.io.
-    pub crates_io: bool,
-    /// The identifier (with its `WITH` exception) that is not on the allowlist; `None` for the other
-    /// problems (no expression, one that can't be read, MPL-2.0 not from crates.io).
-    pub unlisted: Option<String>,
-    pub text: String,
+impl fmt::Display for Term {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.exception {
+            Some(e) => write!(f, "{} WITH {e}", self.id),
+            None => f.write_str(&self.id),
+        }
+    }
 }
 
-/// The problems, split into warnings ([`PENDING`] entries) and errors.
+/// A parsed SPDX expression.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Expr {
+    Licence(Term),
+    /// Every part applies.
+    And(Vec<Expr>),
+    /// One option is chosen.
+    Or(Vec<Expr>),
+}
+
+impl Expr {
+    fn has_or(&self) -> bool {
+        match self {
+            Expr::Licence(_) => false,
+            Expr::And(parts) => parts.iter().any(Expr::has_or),
+            Expr::Or(_) => true,
+        }
+    }
+}
+
+/// The licence elected for a package whose expression has an `OR`: what a NOTICE or attribution
+/// step names for it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Election {
+    pub name: String,
+    pub version: String,
+    /// The package's whole licence expression, as `cargo metadata` gives it.
+    pub declared: String,
+    /// The licences of the elected option as the allowlist spells them, joined by ` AND `.
+    pub chosen: String,
+}
+
+/// The result over every package: the problems (each fails the step) and the elections.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct Report {
+pub struct Outcome {
     pub errors: Vec<String>,
-    pub warnings: Vec<String>,
+    pub elections: Vec<Election>,
+}
+
+/// Why one licence of an option can't be used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Block {
+    /// The licence (with its `WITH` exception) is not on the allowlist.
+    Unlisted(String),
+    /// `MPL-2.0` from a source other than crates.io.
+    MplSource,
 }
 
 pub fn run(root: &Path) -> Result<(), String> {
@@ -101,17 +111,21 @@ pub fn run(root: &Path) -> Result<(), String> {
     }
     let meta: Value = serde_json::from_slice(&out.stdout).map_err(|e| format!("cargo metadata: bad JSON: {e}"))?;
     let packages = from_metadata(&meta)?;
-    let r = report(violations(&packages, &allow), PENDING);
-    println!("Licence identifiers (standards/licences.md; allowlist from deny.toml [licenses] allow)\n");
-    if !r.warnings.is_empty() {
-        println!("{} pending a maintainer decision (PENDING in xtask/src/licences.rs):", r.warnings.len());
-        for w in &r.warnings {
-            println!("  warning: {w}");
+    let r = check(&packages, &allow);
+    println!("Licences (standards/licences.md; allowlist from deny.toml [licenses] allow)\n");
+    if !r.elections.is_empty() {
+        println!("Elected from each `OR` (the first option, in the expression's order, whose every licence is allowed):");
+        for e in &r.elections {
+            println!("  {} {}: {} (declared `{}`)", e.name, e.version, e.chosen, e.declared);
         }
         println!();
     }
     if r.errors.is_empty() {
-        println!("OK: {} packages; no other identifier in their licence expressions is off the allowlist.", packages.len());
+        println!(
+            "OK: {} packages; every licence expression has an option whose every licence is allowed ({} elected from an `OR`).",
+            packages.len(),
+            r.elections.len()
+        );
         return Ok(());
     }
     println!("{} problem(s):", r.errors.len());
@@ -119,33 +133,6 @@ pub fn run(root: &Path) -> Result<(), String> {
         println!("  - {e}");
     }
     Err(format!("{} licence problem(s) in {} packages", r.errors.len(), packages.len()))
-}
-
-/// Problems that match a [`PENDING`] entry become warnings. Every other problem is an error, and
-/// so is every entry that matches no problem.
-pub fn report(problems: Vec<Problem>, pending: &[Pending]) -> Report {
-    let mut used = vec![false; pending.len()];
-    let mut r = Report::default();
-    for p in problems {
-        let hit = pending.iter().position(|e| {
-            e.name == p.name
-                && e.version == p.version
-                && p.crates_io
-                && p.expr.as_deref() == Some(e.expr)
-                && p.unlisted.as_deref().is_some_and(|u| u.eq_ignore_ascii_case(e.id))
-        });
-        match hit.and_then(|i| used.get_mut(i)) {
-            Some(u) => {
-                *u = true;
-                r.warnings.push(p.text);
-            }
-            None => r.errors.push(p.text),
-        }
-    }
-    for (e, _) in pending.iter().zip(&used).filter(|(_, u)| !**u) {
-        r.errors.push(format!("PENDING entry {} {} (`{}` in `{}`) matches nothing in Cargo.lock: remove it", e.name, e.version, e.id, e.expr));
-    }
-    r
 }
 
 /// The packages of `cargo metadata` output (without `--no-deps`: every package in the resolve).
@@ -164,53 +151,109 @@ pub fn from_metadata(meta: &Value) -> Result<Vec<Package>, String> {
         .collect()
 }
 
-/// Every problem, sorted, each naming the crate, its version and the identifier.
-pub fn violations(packages: &[Package], allow: &[String]) -> Vec<Problem> {
-    let mut out = BTreeSet::new();
+/// Every problem, sorted, each naming the crate and its version, and the licence elected for every
+/// package whose expression has an `OR`.
+pub fn check(packages: &[Package], allow: &[String]) -> Outcome {
+    let mut errors = BTreeSet::new();
+    let mut elections = BTreeSet::new();
     for p in packages {
         let who = format!("{} {}", p.name, p.version);
-        let problem = |unlisted: Option<String>, text: String| Problem {
-            name: p.name.clone(),
-            version: p.version.clone(),
-            expr: p.license.clone(),
-            crates_io: p.source.as_deref() == Some(CRATES_IO),
-            unlisted,
-            text,
-        };
         let Some(expr) = p.license.as_deref() else {
-            out.insert(problem(None, format!("{who}: no SPDX licence expression (`license` is not set)")));
+            errors.insert(format!("{who}: no SPDX licence expression (`license` is not set)"));
             continue;
         };
-        let terms = match parse(expr) {
+        let tree = match parse(expr) {
             Ok(t) => t,
             Err(e) => {
-                out.insert(problem(None, format!("{who}: cannot read the licence expression `{expr}`: {e}")));
+                errors.insert(format!("{who}: cannot read the licence expression `{expr}`: {e}"));
                 continue;
             }
         };
-        for t in terms {
-            // standards/licences.md: "`MPL-2.0+` counts as `MPL-2.0`".
-            let id = if t.id.eq_ignore_ascii_case("MPL-2.0+") { "MPL-2.0" } else { t.id.as_str() };
-            let full = match &t.exception {
-                Some(e) => format!("{id} WITH {e}"),
-                None => id.to_string(),
-            };
-            if !allow.iter().any(|a| a.eq_ignore_ascii_case(&full)) {
-                let text = format!("{who}: `{full}` in `{expr}` is not on the allowlist");
-                out.insert(problem(Some(full), text));
-            } else if id.eq_ignore_ascii_case("MPL-2.0") && p.source.as_deref() != Some(CRATES_IO) {
-                let from = p.source.as_deref().unwrap_or("this workspace or a path");
-                out.insert(problem(
-                    None,
+        let from = p.source.as_deref();
+        match elect(&tree, allow, from == Some(CRATES_IO)) {
+            Ok(chosen) if tree.has_or() => {
+                let chosen = chosen.join(" AND ");
+                elections.insert(Election { name: p.name.clone(), version: p.version.clone(), declared: expr.to_string(), chosen });
+            }
+            Ok(_) => {}
+            Err(blocks) => {
+                let mpl = || {
                     format!(
-                        "{who}: `MPL-2.0` is allowed only for an unmodified third-party dependency from crates.io \
-                         (standards/licences.md, MPL-2.0), and this one comes from {from}"
-                    ),
-                ));
+                        "`MPL-2.0` is allowed only for an unmodified third-party dependency from crates.io \
+                         (standards/licences.md, MPL-2.0), and this one comes from {}",
+                        from.unwrap_or("this workspace or a path")
+                    )
+                };
+                if tree.has_or() {
+                    let why: Vec<String> = blocks
+                        .iter()
+                        .map(|b| match b {
+                            Block::Unlisted(full) => format!("`{full}` is not on the allowlist"),
+                            Block::MplSource => mpl(),
+                        })
+                        .collect();
+                    errors.insert(format!("{who}: no option of `{expr}` has every licence allowed: {}", why.join("; ")));
+                } else {
+                    for b in blocks {
+                        errors.insert(match b {
+                            Block::Unlisted(full) => format!("{who}: `{full}` in `{expr}` is not on the allowlist"),
+                            Block::MplSource => format!("{who}: {}", mpl()),
+                        });
+                    }
+                }
             }
         }
     }
-    out.into_iter().collect()
+    Outcome { errors: errors.into_iter().collect(), elections: elections.into_iter().collect() }
+}
+
+/// The allowlist entries matching the licences of the first option of `e` (in the expression's
+/// order) whose every licence is allowed, or every reason none is (each once, in order).
+fn elect<'a>(e: &Expr, allow: &'a [String], crates_io: bool) -> Result<Vec<&'a str>, Vec<Block>> {
+    match e {
+        Expr::Licence(t) => {
+            // standards/licences.md: "`MPL-2.0+` counts as `MPL-2.0`".
+            let id = if t.id.eq_ignore_ascii_case("MPL-2.0+") { "MPL-2.0" } else { t.id.as_str() };
+            let full = match &t.exception {
+                Some(x) => format!("{id} WITH {x}"),
+                None => id.to_string(),
+            };
+            match allow.iter().find(|a| a.eq_ignore_ascii_case(&full)) {
+                None => Err(vec![Block::Unlisted(full)]),
+                Some(_) if id.eq_ignore_ascii_case("MPL-2.0") && !crates_io => Err(vec![Block::MplSource]),
+                Some(a) => Ok(vec![a.as_str()]),
+            }
+        }
+        Expr::And(parts) => {
+            let mut chosen = Vec::new();
+            let mut blocks = Vec::new();
+            for part in parts {
+                match elect(part, allow, crates_io) {
+                    Ok(c) => chosen.extend(c),
+                    Err(b) => add(&mut blocks, b),
+                }
+            }
+            if blocks.is_empty() { Ok(chosen) } else { Err(blocks) }
+        }
+        Expr::Or(options) => {
+            let mut blocks = Vec::new();
+            for option in options {
+                match elect(option, allow, crates_io) {
+                    Ok(c) => return Ok(c),
+                    Err(b) => add(&mut blocks, b),
+                }
+            }
+            Err(blocks)
+        }
+    }
+}
+
+fn add(blocks: &mut Vec<Block>, more: Vec<Block>) {
+    for b in more {
+        if !blocks.contains(&b) {
+            blocks.push(b);
+        }
+    }
 }
 
 /// The `allow` array of deny.toml's `[licenses]` table, each entry with its spaces normalised.
@@ -276,17 +319,18 @@ enum Tok {
     Id(String),
 }
 
-/// The licences an SPDX expression names, in order, or why it can't be read.
-pub fn parse(expr: &str) -> Result<Vec<Term>, String> {
-    let mut p = Parser { toks: tokens(expr)?, pos: 0, terms: Vec::new() };
+/// An SPDX expression as a tree (`WITH` binds tightest, then `AND`, then `OR`), or why it can't be
+/// read.
+pub fn parse(expr: &str) -> Result<Expr, String> {
+    let mut p = Parser { toks: tokens(expr)?, pos: 0 };
     if p.toks.is_empty() {
         return Err("it is empty".into());
     }
-    p.or_expr(0)?;
+    let tree = p.or_expr(0)?;
     if let Some(t) = p.toks.get(p.pos) {
         return Err(format!("unexpected {} after a complete expression", describe(t)));
     }
-    Ok(p.terms)
+    Ok(tree)
 }
 
 fn tokens(expr: &str) -> Result<Vec<Tok>, String> {
@@ -354,7 +398,11 @@ fn describe(t: &Tok) -> String {
 struct Parser {
     toks: Vec<Tok>,
     pos: usize,
-    terms: Vec<Term>,
+}
+
+/// One node for a single part, `make` for several.
+fn join(mut parts: Vec<Expr>, make: fn(Vec<Expr>) -> Expr) -> Expr {
+    if parts.len() == 1 { parts.remove(0) } else { make(parts) }
 }
 
 impl Parser {
@@ -375,30 +423,30 @@ impl Parser {
         }
     }
 
-    fn or_expr(&mut self, depth: usize) -> Result<(), String> {
-        self.and_expr(depth)?;
+    fn or_expr(&mut self, depth: usize) -> Result<Expr, String> {
+        let mut options = vec![self.and_expr(depth)?];
         while self.eat(&Tok::Or) {
-            self.and_expr(depth)?;
+            options.push(self.and_expr(depth)?);
         }
-        Ok(())
+        Ok(join(options, Expr::Or))
     }
 
-    fn and_expr(&mut self, depth: usize) -> Result<(), String> {
-        self.term(depth)?;
+    fn and_expr(&mut self, depth: usize) -> Result<Expr, String> {
+        let mut parts = vec![self.term(depth)?];
         while self.eat(&Tok::And) {
-            self.term(depth)?;
+            parts.push(self.term(depth)?);
         }
-        Ok(())
+        Ok(join(parts, Expr::And))
     }
 
-    fn term(&mut self, depth: usize) -> Result<(), String> {
+    fn term(&mut self, depth: usize) -> Result<Expr, String> {
         match self.next() {
             Some(Tok::Open) => {
                 if depth >= MAX_DEPTH {
                     return Err(format!("parentheses nest deeper than {MAX_DEPTH}"));
                 }
-                self.or_expr(depth + 1)?;
-                if self.eat(&Tok::Close) { Ok(()) } else { Err("a `(` is not closed".into()) }
+                let inner = self.or_expr(depth + 1)?;
+                if self.eat(&Tok::Close) { Ok(inner) } else { Err("a `(` is not closed".into()) }
             }
             Some(Tok::Id(id)) => {
                 let exception = if self.eat(&Tok::With) {
@@ -409,8 +457,7 @@ impl Parser {
                 } else {
                     None
                 };
-                self.terms.push(Term { id, exception });
-                Ok(())
+                Ok(Expr::Licence(Term { id, exception }))
             }
             Some(t) => Err(format!("expected a licence, found {}", describe(&t))),
             None => Err("it ends where a licence is expected".into()),
@@ -431,46 +478,39 @@ mod tests {
         real(name, "1.0.0", license)
     }
 
-    fn texts(problems: Vec<Problem>) -> Vec<String> {
-        problems.into_iter().map(|p| p.text).collect()
-    }
-
-    fn check(license: &str) -> Vec<String> {
-        texts(violations(&[pkg("dep", license)], &allow()))
-    }
-
     fn real(name: &str, version: &str, license: &str) -> Package {
         Package { name: name.into(), version: version.into(), license: Some(license.into()), source: Some(CRATES_IO.into()) }
     }
 
-    /// A pending list for the tests, so they don't change when a real entry is decided.
-    const FIXTURE: &[Pending] = &[
-        Pending { name: "alpha", version: "1.0.0", expr: "MIT OR GPL-2.0-only", id: "GPL-2.0-only" },
-        Pending { name: "beta", version: "2.0.0", expr: "CC0-1.0 OR MIT-0", id: "MIT-0" },
-    ];
-
-    /// The two FIXTURE packages as they are pinned, and a clean one.
-    fn waiting() -> Vec<Package> {
-        vec![real("alpha", "1.0.0", "MIT OR GPL-2.0-only"), real("beta", "2.0.0", "CC0-1.0 OR MIT-0"), real("serde", "1.0.228", "MIT OR Apache-2.0")]
+    /// The problems of one crates.io package `dep` 1.0.0 with this expression.
+    fn errors(license: &str) -> Vec<String> {
+        check(&[pkg("dep", license)], &allow()).errors
     }
 
-    fn with(name: &str, change: impl Fn(&mut Package)) -> Vec<Package> {
-        let mut pkgs = waiting();
-        for p in pkgs.iter_mut().filter(|p| p.name == name) {
-            change(p);
-        }
-        pkgs
+    /// What `dep` 1.0.0 elects, or `None` when it fails or its expression has no `OR`.
+    fn elected(license: &str) -> Option<String> {
+        let r = check(&[pkg("dep", license)], &allow());
+        assert!(r.elections.len() <= 1, "{r:?}");
+        r.elections.into_iter().next().map(|e| e.chosen)
     }
 
+    /// Every licence of the expression, in order.
     fn ids(expr: &str) -> Vec<String> {
-        parse(expr)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|t| match t.exception {
-                Some(e) => format!("{} WITH {e}", t.id),
-                None => t.id,
-            })
-            .collect()
+        fn walk(e: &Expr, out: &mut Vec<String>) {
+            match e {
+                Expr::Licence(t) => out.push(t.to_string()),
+                Expr::And(v) | Expr::Or(v) => v.iter().for_each(|x| walk(x, out)),
+            }
+        }
+        let mut out = Vec::new();
+        if let Ok(e) = parse(expr) {
+            walk(&e, &mut out);
+        }
+        out
+    }
+
+    fn lic(id: &str) -> Expr {
+        Expr::Licence(Term { id: id.into(), exception: None })
     }
 
     #[test]
@@ -501,7 +541,7 @@ mod tests {
         });
         let packages = from_metadata(&meta).unwrap_or_default();
         assert_eq!(packages.len(), 2);
-        assert_eq!(texts(violations(&packages, &allow())), vec!["gpl-tool 2.3.4: `GPL-3.0-only` in `GPL-3.0-only` is not on the allowlist"]);
+        assert_eq!(check(&packages, &allow()).errors, vec!["gpl-tool 2.3.4: `GPL-3.0-only` in `GPL-3.0-only` is not on the allowlist"]);
         // cargo-deny leaves dev-only dependencies out unless deny.toml says otherwise.
         assert_eq!(licenses_value(include_str!("../../deny.toml"), "include-dev"), Ok(Some("true".to_string())));
         assert_eq!(
@@ -511,10 +551,115 @@ mod tests {
     }
 
     #[test]
-    fn an_or_with_one_disallowed_alternative_fails() {
-        assert_eq!(check("MIT OR GPL-3.0-only"), vec!["dep 1.0.0: `GPL-3.0-only` in `MIT OR GPL-3.0-only` is not on the allowlist"]);
-        assert_eq!(check("MIT/GPL-3.0-only").len(), 1);
-        assert_eq!(check("MIT OR Apache-2.0 OR LGPL-2.1-or-later").len(), 1);
+    fn an_or_with_one_allowed_option_passes_and_records_it() {
+        let r = check(&[pkg("dep", "MIT OR GPL-3.0-only")], &allow());
+        assert_eq!(r.errors, Vec::<String>::new());
+        assert_eq!(
+            r.elections,
+            vec![Election { name: "dep".into(), version: "1.0.0".into(), declared: "MIT OR GPL-3.0-only".into(), chosen: "MIT".into() }]
+        );
+        // The first allowed option in the expression's order, wherever the disallowed one stands.
+        assert_eq!(elected("GPL-3.0-only OR MIT"), Some("MIT".into()));
+        assert_eq!(elected("GPL-3.0-only OR Apache-2.0 OR MIT"), Some("Apache-2.0".into()));
+        assert_eq!(elected("Apache-2.0 OR MIT"), Some("Apache-2.0".into()));
+        assert_eq!(elected("MIT/GPL-3.0-only"), Some("MIT".into()));
+        // The election is spelled as on the allowlist, whatever case or `+` the crate declared.
+        assert_eq!(elected("mit or apache-2.0"), Some("MIT".into()));
+        assert_eq!(elected("MPL-2.0+ OR GPL-3.0-only"), Some("MPL-2.0".into()));
+        assert_eq!(elected("apache-2.0 with llvm-exception OR MIT"), Some("Apache-2.0 WITH LLVM-exception".into()));
+        assert_eq!(elected("MIT OR Apache-2.0 OR LGPL-2.1-or-later"), Some("MIT".into()));
+        // An expression without an `OR` has nothing to elect.
+        let r = check(&[pkg("dep", "MIT"), pkg("dep2", "MIT AND Unicode-3.0")], &allow());
+        assert_eq!(r, Outcome::default());
+    }
+
+    #[test]
+    fn an_or_with_no_fully_allowed_option_fails() {
+        assert_eq!(
+            errors("GPL-2.0-only OR GPL-3.0-only"),
+            vec![
+                "dep 1.0.0: no option of `GPL-2.0-only OR GPL-3.0-only` has every licence allowed: `GPL-2.0-only` is not on the allowlist; `GPL-3.0-only` is not on the allowlist"
+            ]
+        );
+        // Each option has an allowed licence, but none has only allowed ones.
+        assert_eq!(
+            errors("(MIT AND GPL-3.0-only) OR (Apache-2.0 AND LGPL-2.1-only)"),
+            vec![
+                "dep 1.0.0: no option of `(MIT AND GPL-3.0-only) OR (Apache-2.0 AND LGPL-2.1-only)` has every licence allowed: `GPL-3.0-only` is not on the allowlist; `LGPL-2.1-only` is not on the allowlist"
+            ]
+        );
+        // A reason that two options share is named once.
+        assert_eq!(errors("(GPL-3.0-only AND MIT) OR (GPL-3.0-only AND Zlib)").len(), 1);
+        assert!(errors("(GPL-3.0-only AND MIT) OR (GPL-3.0-only AND Zlib)")[0].ends_with(": `GPL-3.0-only` is not on the allowlist"));
+        let r = check(&[pkg("dep", "GPL-2.0-only OR GPL-3.0-only")], &allow());
+        assert_eq!(r.elections, Vec::<Election>::new());
+    }
+
+    #[test]
+    fn an_and_with_one_disallowed_licence_fails() {
+        assert_eq!(errors("MIT AND GPL-3.0-only"), vec!["dep 1.0.0: `GPL-3.0-only` in `MIT AND GPL-3.0-only` is not on the allowlist"]);
+        assert_eq!(
+            errors("GPL-2.0-only AND MIT AND GPL-3.0-only"),
+            vec![
+                "dep 1.0.0: `GPL-2.0-only` in `GPL-2.0-only AND MIT AND GPL-3.0-only` is not on the allowlist",
+                "dep 1.0.0: `GPL-3.0-only` in `GPL-2.0-only AND MIT AND GPL-3.0-only` is not on the allowlist",
+            ]
+        );
+        // An allowed `OR` inside the `AND` doesn't excuse the other part.
+        assert_eq!(
+            errors("(MIT OR Apache-2.0) AND GPL-3.0-only"),
+            vec!["dep 1.0.0: no option of `(MIT OR Apache-2.0) AND GPL-3.0-only` has every licence allowed: `GPL-3.0-only` is not on the allowlist"]
+        );
+        // Every part of an `AND` is part of the election.
+        assert_eq!(elected("(MIT OR Apache-2.0) AND Unicode-3.0"), Some("MIT AND Unicode-3.0".into()));
+        assert_eq!(elected("Unicode-3.0 AND (GPL-3.0-only OR Apache-2.0)"), Some("Unicode-3.0 AND Apache-2.0".into()));
+    }
+
+    #[test]
+    fn an_or_of_and_options_elects_the_fully_allowed_one() {
+        assert_eq!(errors("(MIT AND GPL-3.0-only) OR Apache-2.0"), Vec::<String>::new());
+        assert_eq!(elected("(MIT AND GPL-3.0-only) OR Apache-2.0"), Some("Apache-2.0".into()));
+        // `AND` binds tighter than `OR`, as in SPDX: this is `(GPL-3.0-only AND Apache-2.0) OR MIT`.
+        assert_eq!(elected("GPL-3.0-only AND Apache-2.0 OR MIT"), Some("MIT".into()));
+        assert_eq!(elected("MIT AND Unicode-3.0 OR Apache-2.0"), Some("MIT AND Unicode-3.0".into()));
+        assert_eq!(elected("(MIT AND (GPL-3.0-only OR Zlib)) OR Apache-2.0"), Some("MIT AND Zlib".into()));
+    }
+
+    #[test]
+    fn with_exceptions_are_judged_inside_the_option() {
+        assert_eq!(errors("Apache-2.0 WITH LLVM-exception"), Vec::<String>::new());
+        assert_eq!(elected("Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"), Some("Apache-2.0 WITH LLVM-exception".into()));
+        // An unlisted exception rules out its option only.
+        assert_eq!(elected("Apache-2.0 WITH Classpath-exception-2.0 OR MIT"), Some("MIT".into()));
+        assert_eq!(
+            errors("Apache-2.0 WITH Classpath-exception-2.0"),
+            vec!["dep 1.0.0: `Apache-2.0 WITH Classpath-exception-2.0` in `Apache-2.0 WITH Classpath-exception-2.0` is not on the allowlist"]
+        );
+        assert_eq!(
+            errors("MIT AND Apache-2.0 WITH Classpath-exception-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0"),
+            vec![
+                "dep 1.0.0: no option of `MIT AND Apache-2.0 WITH Classpath-exception-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0` has every licence allowed: \
+                 `Apache-2.0 WITH Classpath-exception-2.0` is not on the allowlist; `GPL-2.0-only WITH Classpath-exception-2.0` is not on the allowlist"
+            ]
+        );
+        // The exception is not an identifier of its own: `LLVM-exception` alone is not allowed.
+        assert_eq!(errors("LLVM-exception").len(), 1);
+        assert_eq!(elected("LLVM-exception OR MIT"), Some("MIT".into()));
+    }
+
+    #[test]
+    fn the_crates_once_pending_pass_by_election() {
+        // Their expressions as `cargo metadata` reports them for today's Cargo.lock.
+        let pkgs = [
+            real("dunce", "1.0.5", "CC0-1.0 OR MIT-0 OR Apache-2.0"),
+            real("r-efi", "5.3.0", "MIT OR Apache-2.0 OR LGPL-2.1-or-later"),
+            real("r-efi", "6.0.0", "MIT OR Apache-2.0 OR LGPL-2.1-or-later"),
+            real("self_cell", "1.3.0", "Apache-2.0 OR GPL-2.0-only"),
+        ];
+        let r = check(&pkgs, &allow());
+        assert_eq!(r.errors, Vec::<String>::new());
+        let got: Vec<String> = r.elections.iter().map(|e| format!("{} {}: {}", e.name, e.version, e.chosen)).collect();
+        assert_eq!(got, vec!["dunce 1.0.5: CC0-1.0", "r-efi 5.3.0: MIT", "r-efi 6.0.0: MIT", "self_cell 1.3.0: Apache-2.0"]);
     }
 
     #[test]
@@ -527,54 +672,56 @@ mod tests {
             "(MIT OR Apache-2.0) AND Unicode-3.0",
             "mit or apache-2.0",
         ] {
-            assert_eq!(check(e), Vec::<String>::new(), "{e}");
+            assert_eq!(errors(e), Vec::<String>::new(), "{e}");
+            assert!(elected(e).is_some(), "{e}");
         }
-    }
-
-    #[test]
-    fn a_listed_with_exception_passes_and_an_unlisted_one_fails() {
-        assert_eq!(check("Apache-2.0 WITH LLVM-exception"), Vec::<String>::new());
-        assert_eq!(check("Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"), Vec::<String>::new());
-        assert_eq!(
-            check("Apache-2.0 WITH Classpath-exception-2.0"),
-            vec!["dep 1.0.0: `Apache-2.0 WITH Classpath-exception-2.0` in `Apache-2.0 WITH Classpath-exception-2.0` is not on the allowlist"]
-        );
-        // The exception is not an identifier of its own: `LLVM-exception` alone is not allowed.
-        assert_eq!(check("LLVM-exception").len(), 1);
     }
 
     #[test]
     fn an_unknown_licence_ref_fails() {
         assert_eq!(
-            check("MIT AND LicenseRef-Proprietary"),
+            errors("MIT AND LicenseRef-Proprietary"),
             vec!["dep 1.0.0: `LicenseRef-Proprietary` in `MIT AND LicenseRef-Proprietary` is not on the allowlist"]
         );
-        assert_eq!(check("DocumentRef-spdx:LicenseRef-Other").len(), 1);
-        assert_eq!(check("LicenseRef-Public-Domain"), Vec::<String>::new());
+        assert_eq!(errors("DocumentRef-spdx:LicenseRef-Other").len(), 1);
+        assert_eq!(errors("LicenseRef-Proprietary OR LicenseRef-Other").len(), 1);
+        assert_eq!(errors("LicenseRef-Public-Domain"), Vec::<String>::new());
+        assert_eq!(elected("LicenseRef-Proprietary OR LicenseRef-Public-Domain"), Some("LicenseRef-Public-Domain".into()));
     }
 
     #[test]
     fn mpl_2_0_passes_from_crates_io_only() {
-        assert_eq!(check("MPL-2.0"), Vec::<String>::new());
-        assert_eq!(check("MPL-2.0+"), Vec::<String>::new());
-        assert_eq!(check("MIT AND MPL-2.0"), Vec::<String>::new());
+        assert_eq!(errors("MPL-2.0"), Vec::<String>::new());
+        assert_eq!(errors("MPL-2.0+"), Vec::<String>::new());
+        assert_eq!(errors("MIT AND MPL-2.0"), Vec::<String>::new());
         let mut git = pkg("fork", "MPL-2.0");
         git.source = Some("git+https://github.com/someone/fork?rev=1#1".into());
         let mut ours = pkg("ours", "MPL-2.0");
         ours.source = None;
-        let bad = texts(violations(&[git, ours], &allow()));
+        let bad = check(&[git.clone(), ours], &allow()).errors;
         assert_eq!(bad.len(), 2, "{bad:?}");
         assert!(bad.iter().all(|b| b.contains("allowed only for an unmodified third-party dependency")), "{bad:?}");
+        // Off crates.io, MPL-2.0 is not an option an `OR` can elect.
+        git.license = Some("MPL-2.0 OR MIT".into());
+        let r = check(std::slice::from_ref(&git), &allow());
+        assert_eq!(r.errors, Vec::<String>::new());
+        assert_eq!(r.elections.iter().map(|e| e.chosen.as_str()).collect::<Vec<_>>(), vec!["MIT"]);
+        git.license = Some("MPL-2.0 OR GPL-3.0-only".into());
+        let bad = check(&[git], &allow()).errors;
+        assert_eq!(bad.len(), 1, "{bad:?}");
+        assert!(bad[0].contains("no option of `MPL-2.0 OR GPL-3.0-only`") && bad[0].contains("comes from git+https"), "{bad:?}");
+        // From crates.io it is elected like any other licence.
+        assert_eq!(elected("MPL-2.0 OR MIT"), Some("MPL-2.0".into()));
         // Without MPL-2.0 on the list, it fails like any other identifier.
         let shorter: Vec<String> = allow().into_iter().filter(|a| a != "MPL-2.0").collect();
-        assert_eq!(violations(&[pkg("dep", "MPL-2.0")], &shorter).len(), 1);
+        assert_eq!(check(&[pkg("dep", "MPL-2.0")], &shorter).errors.len(), 1);
     }
 
     #[test]
     fn a_package_without_an_expression_or_with_a_broken_one_fails() {
         let mut none = pkg("nofield", "MIT");
         none.license = None;
-        assert_eq!(texts(violations(&[none], &allow())), vec!["nofield 1.0.0: no SPDX licence expression (`license` is not set)"]);
+        assert_eq!(check(&[none], &allow()).errors, vec!["nofield 1.0.0: no SPDX licence expression (`license` is not set)"]);
         for e in [
             "",
             "MIT OR",
@@ -588,101 +735,19 @@ mod tests {
             "+MIT",
             "MI+T",
             "A:LicenseRef-x",
+            // An allowed first option doesn't excuse a broken rest.
+            "MIT OR (Apache-2.0",
+            "MIT OR Apache-2.0 GPL-3.0-only",
         ] {
-            let bad = check(e);
-            assert_eq!(bad.len(), 1, "{e}: {bad:?}");
-            assert!(bad.iter().all(|b| b.contains("cannot read the licence expression")), "{e}: {bad:?}");
+            let r = check(&[pkg("dep", e)], &allow());
+            assert_eq!(r.errors.len(), 1, "{e}: {r:?}");
+            assert!(r.errors.iter().all(|b| b.contains("cannot read the licence expression")), "{e}: {r:?}");
+            assert!(r.elections.is_empty(), "{e}: {r:?}");
         }
         let deep = format!("{}MIT{}", "(".repeat(MAX_DEPTH + 1), ")".repeat(MAX_DEPTH + 1));
         assert!(parse(&deep).is_err());
         let ok = format!("{}MIT{}", "(".repeat(MAX_DEPTH), ")".repeat(MAX_DEPTH));
-        assert_eq!(ids(&ok), vec!["MIT"]);
-    }
-
-    #[test]
-    fn pending_entries_warn_and_the_rest_passes() {
-        let r = report(violations(&waiting(), &allow()), FIXTURE);
-        assert_eq!(r.errors, Vec::<String>::new());
-        assert_eq!(
-            r.warnings,
-            vec![
-                "alpha 1.0.0: `GPL-2.0-only` in `MIT OR GPL-2.0-only` is not on the allowlist",
-                "beta 2.0.0: `MIT-0` in `CC0-1.0 OR MIT-0` is not on the allowlist",
-            ]
-        );
-    }
-
-    #[test]
-    fn a_pending_crate_at_another_version_fails() {
-        let r = report(violations(&with("alpha", |p| p.version = "1.0.1".into()), &allow()), FIXTURE);
-        assert_eq!(
-            r.errors,
-            vec![
-                "alpha 1.0.1: `GPL-2.0-only` in `MIT OR GPL-2.0-only` is not on the allowlist",
-                "PENDING entry alpha 1.0.0 (`GPL-2.0-only` in `MIT OR GPL-2.0-only`) matches nothing in Cargo.lock: remove it",
-            ]
-        );
-        assert_eq!(r.warnings.len(), 1);
-    }
-
-    #[test]
-    fn a_pending_crate_with_another_unlisted_identifier_fails() {
-        let r = report(violations(&with("alpha", |p| p.license = Some("MIT OR GPL-2.0-only OR GPL-3.0-only".into())), &allow()), FIXTURE);
-        assert!(
-            r.errors.contains(&"alpha 1.0.0: `GPL-3.0-only` in `MIT OR GPL-2.0-only OR GPL-3.0-only` is not on the allowlist".to_string()),
-            "{r:?}"
-        );
-        // The expression changed, so the pinned identifier is not excused either.
-        assert_eq!(r.errors.len(), 3, "{r:?}");
-        assert_eq!(r.warnings.len(), 1);
-        // An entry pinned to that very expression still excuses only its own identifier.
-        let both = [Pending { name: "alpha", version: "1.0.0", expr: "MIT OR GPL-2.0-only OR GPL-3.0-only", id: "GPL-2.0-only" }];
-        let r = report(violations(&[real("alpha", "1.0.0", "MIT OR GPL-2.0-only OR GPL-3.0-only")], &allow()), &both);
-        assert_eq!(r.errors, vec!["alpha 1.0.0: `GPL-3.0-only` in `MIT OR GPL-2.0-only OR GPL-3.0-only` is not on the allowlist"]);
-        assert_eq!(r.warnings, vec!["alpha 1.0.0: `GPL-2.0-only` in `MIT OR GPL-2.0-only OR GPL-3.0-only` is not on the allowlist"]);
-    }
-
-    #[test]
-    fn a_pending_crate_whose_expression_or_source_changed_fails() {
-        // The allowed alternative dropped: only the unlisted licence is left.
-        let r = report(violations(&with("alpha", |p| p.license = Some("GPL-2.0-only".into())), &allow()), FIXTURE);
-        assert_eq!(
-            r.errors,
-            vec![
-                "alpha 1.0.0: `GPL-2.0-only` in `GPL-2.0-only` is not on the allowlist",
-                "PENDING entry alpha 1.0.0 (`GPL-2.0-only` in `MIT OR GPL-2.0-only`) matches nothing in Cargo.lock: remove it",
-            ]
-        );
-        // The same version from a git fork.
-        let r = report(violations(&with("alpha", |p| p.source = Some("git+https://github.com/someone/alpha?rev=1#1".into())), &allow()), FIXTURE);
-        assert_eq!(r.errors.len(), 2, "{r:?}");
-        assert_eq!(r.warnings.len(), 1);
-    }
-
-    #[test]
-    fn a_pending_entry_that_matches_nothing_fails() {
-        let r = report(Vec::new(), FIXTURE);
-        assert_eq!(r.errors.len(), FIXTURE.len(), "{r:?}");
-        assert!(r.warnings.is_empty());
-        // An entry excuses only its own identifier, never another kind of problem.
-        let r = report(violations(&with("alpha", |p| p.license = Some("MIT OR".into())), &allow()), FIXTURE);
-        assert!(r.errors.iter().any(|e| e.starts_with("alpha 1.0.0: cannot read")), "{r:?}");
-        assert!(r.errors.iter().any(|e| e.starts_with("PENDING entry alpha")), "{r:?}");
-        assert_eq!(r.warnings.len(), 1);
-    }
-
-    #[test]
-    fn every_real_pending_entry_is_well_formed() {
-        // Each entry's identifier is off the list and in its expression, so a package as pinned warns.
-        let a = allow();
-        for e in PENDING {
-            assert!(!a.iter().any(|x| x.eq_ignore_ascii_case(e.id)), "{} {}: `{}` is on the allowlist", e.name, e.version, e.id);
-            assert!(ids(e.expr).iter().any(|i| i == e.id), "{} {}: `{}` is not in `{}`", e.name, e.version, e.id, e.expr);
-        }
-        let as_pinned: Vec<Package> = PENDING.iter().map(|e| real(e.name, e.version, e.expr)).collect();
-        let r = report(violations(&as_pinned, &a), PENDING);
-        assert_eq!(r.errors, Vec::<String>::new());
-        assert_eq!(r.warnings.len(), PENDING.len());
+        assert_eq!(parse(&ok), Ok(lic("MIT")));
     }
 
     #[test]
@@ -692,6 +757,12 @@ mod tests {
         assert_eq!(ids("BSD-3-Clause/MIT"), vec!["BSD-3-Clause", "MIT"]);
         assert_eq!(ids("GPL-2.0+ with Classpath-exception-2.0"), vec!["GPL-2.0+ WITH Classpath-exception-2.0"]);
         assert_eq!(ids("DocumentRef-a:LicenseRef-b"), vec!["DocumentRef-a:LicenseRef-b"]);
+        // `AND` binds tighter than `OR`; parentheses group; one licence is a leaf, not a list of one.
+        assert_eq!(parse("A OR B AND C"), Ok(Expr::Or(vec![lic("A"), Expr::And(vec![lic("B"), lic("C")])])));
+        assert_eq!(parse("(A OR B) AND C"), Ok(Expr::And(vec![Expr::Or(vec![lic("A"), lic("B")]), lic("C")])));
+        assert_eq!(parse("A AND B OR C"), Ok(Expr::Or(vec![Expr::And(vec![lic("A"), lic("B")]), lic("C")])));
+        assert_eq!(parse("A OR B OR C"), Ok(Expr::Or(vec![lic("A"), lic("B"), lic("C")])));
+        assert_eq!(parse("((A))"), Ok(lic("A")));
         // Every package of the expressions in Cargo.lock today parses (mixed `/`, `AND`, `WITH`).
         for e in [
             "(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0",
