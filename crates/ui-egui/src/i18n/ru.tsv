@@ -86,6 +86,7 @@
 	ByLayer	Послою
 	CADCraft Help	Справка CADCraft
 	Cancel	Отмена
+	Cannot read file: {path}	Не удалось прочитать файл: {path}
 	Cartesian (x, y)	Декартовы (x, y)
 	Center	Центр
 	Center Line	Осевая линия

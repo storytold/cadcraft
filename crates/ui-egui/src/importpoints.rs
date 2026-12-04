@@ -222,7 +222,7 @@ pub fn load_file(app: &mut CadApp, path: &str) {
             state.text_path = Some(path.to_string());
         }
         None => {
-            state.load_error = Some(format!("Cannot read file: {path}"));
+            state.load_error = Some(crate::tf!("Cannot read file: {path}", path = path));
         }
     }
 }
@@ -733,8 +733,7 @@ mod tests {
 
     #[test]
     fn preview_schema_uses_complete_input() {
-        let mut state = ImportPointsState::default();
-        state.text = "1,2\n".repeat(15) + "3,4,5\n6,7,8,9\n";
+        let mut state = ImportPointsState { text: "1,2\n".repeat(15) + "3,4,5\n6,7,8,9\n", ..ImportPointsState::default() };
 
         let (rows, display_cols, data_cols) = build_preview(&mut state);
 
@@ -746,8 +745,7 @@ mod tests {
 
     #[test]
     fn reinfer_auto_roles_but_preserve_user_roles() {
-        let mut state = ImportPointsState::default();
-        state.text = "1\n2\n".to_string();
+        let mut state = ImportPointsState { text: "1\n2\n".to_string(), ..ImportPointsState::default() };
         build_preview(&mut state);
         assert!(state.auto_roles);
 
