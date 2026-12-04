@@ -1013,6 +1013,13 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
 /// (where the host has a file dialog) and runs `plot` with those settings.
 fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let t = Tokens::get();
+    // Print... in the preview asks for the file here, a pass later. A DCL form that opened since (a
+    // control request can open one) owns the input: the print asks for no file above it and is
+    // dropped, not kept for after the form.
+    if app.session.dialog_active() && temp::<bool>(ctx, PLOT_NOW) == Some(true) {
+        set_temp(ctx, PLOT_NOW, false);
+        app.session.echo("Print cancelled: a DCL dialog is open.");
+    }
     let Ok(d) = app.session.doc() else {
         no_drawing(app, ctx, "Plot", open);
         return None;
@@ -1277,6 +1284,59 @@ fn constraint_settings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -
 mod plot_dialog_tests {
     use super::*;
     use cadcraft_engine::Session;
+
+    /// Print... in a preview opened from the Plot dialog asks for the file in the Plot dialog's
+    /// next pass. A DCL form that opened in between (a control request can open one) owns the
+    /// input: no file dialog opens above it, and the print is dropped with a message.
+    #[test]
+    fn a_print_from_the_preview_asks_nothing_above_a_form() {
+        struct Remove(std::path::PathBuf);
+        impl Drop for Remove {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let made = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
+        let dir = std::env::temp_dir().join(format!("cadcraft-plot-form-{}-{made}", std::process::id()));
+        // `create_dir` fails on a folder that is already there, so only one made here is removed.
+        std::fs::create_dir(&dir).unwrap();
+        let _remove = Remove(dir.clone());
+        let path = dir.join("probe.dcl");
+        std::fs::write(&path, "probe : dialog {\n  label = \"Probe\";\n  ok_cancel;\n}\n").unwrap();
+        let quoted = path.display().to_string().replace('\\', "\\\\").replace('"', "\\\"");
+
+        let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = asked.clone();
+        let services = crate::Services {
+            pick_save: Some(Box::new(move |_: &str| {
+                count.set(count.get() + 1);
+                None
+            })),
+            ..crate::Services::default()
+        };
+        let mut app = CadApp::new(Session::new(), services);
+        let ctx = egui::Context::default();
+        let print = |app: &mut CadApp, ctx: &egui::Context| {
+            set_flag(ctx, PLOT_NOW, true);
+            let raw =
+                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0))), ..Default::default() };
+            let mut open = true;
+            let mut out = ctx.run_ui(raw, |ui| {
+                let _ = plot(app, ui.ctx(), &mut open);
+            });
+            out.textures_delta.clear();
+        };
+        print(&mut app, &ctx);
+        assert_eq!(asked.get(), 1, "with no form, Print asks where to save");
+
+        assert!(app.cmdline(&format!("(progn (setq id (load_dialog \"{quoted}\")) (new_dialog \"probe\" id) (start_dialog))")).is_none());
+        assert!(app.session.dialog_active(), "{:?}", app.session.log);
+        print(&mut app, &ctx);
+        assert_eq!(asked.get(), 1, "no file dialog above the form");
+        assert_eq!(temp::<bool>(&ctx, PLOT_NOW), Some(false), "the print is dropped, not kept for later");
+        assert!(app.session.log.iter().any(|l| l == "Print cancelled: a DCL dialog is open."), "{:?}", app.session.log);
+        assert!(app.session.dialog_active(), "the form stays open");
+    }
 
     fn state(target: &str) -> PlotState {
         let d = cadcraft_doc::Drawing::new_metric();
