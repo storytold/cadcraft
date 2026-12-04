@@ -488,7 +488,7 @@ pub(super) fn text_tags(
             && original.value == t.value
             && let Some(scale) = imported_fit_scale(original, t)
             && original.style == t.style
-            && *style == d.text_style(&t.style).cloned().unwrap_or_default()
+            && **style == d.text_style(&t.style).cloned().unwrap_or_default()
             && original.halign == t.halign
             && original.valign == t.valign
             && original.oblique == t.oblique
@@ -521,7 +521,14 @@ pub(super) fn text_tags(
     let drawn_tag = attrib.filter(|_| attdef && t.value.is_empty()).map(|(a, _)| a.tag.as_str());
     let new_tag = drawn_tag.is_some() && drawn_tag != d.foreign.text_fit_tags.get(&source.0).map(String::as_str);
     let since_read = changed_since_read(d, t, source).map(|changed| changed || new_tag);
-    let own = text_insert(d, t, since_read);
+    // An attribute or text with no string draws nothing, so nothing of it is drawn from the wrong
+    // end: untouched, it keeps its stored point even where that is its alignment point.
+    let draws_nothing = t.value.is_empty() && !attdef;
+    let own = if draws_nothing && since_read == Some(false) && t.insert.x.is_finite() && t.insert.y.is_finite() {
+        t.insert
+    } else {
+        text_insert(d, t, since_read)
+    };
     // A definition that changed gets the start of its tag wherever its point was stored: also at
     // the empty text's own start, which for centred or right-justified text is the alignment point.
     let stale = own != t.insert || since_read == Some(true);

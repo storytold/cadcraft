@@ -609,3 +609,47 @@ fn an_untouched_attribute_keeps_its_stored_point_when_one_before_it_is_removed()
     let back = attrib_starts(&read(write_dxf(&d).as_bytes(), "t.dxf").unwrap());
     assert!(back.len() == 1 && (back[0] - 70.0).abs() < 1e-6, "the attribute left is untouched and keeps its point: {back:?}");
 }
+
+/// An attribute with no value draws nothing, so nothing is drawn from the wrong end when its
+/// stored point is its alignment point (group 10 equal to group 11). Untouched, it keeps that
+/// point like other untouched text, whatever its justification.
+#[test]
+fn an_untouched_empty_attribute_stored_at_its_alignment_point_keeps_it() {
+    // Centre, Right and Middle on the baseline; then Centre with Bottom, Middle and Top.
+    let just = [(1, 0), (2, 0), (4, 0), (1, 1), (1, 2), (1, 3)];
+    let attribs: String = just
+        .iter()
+        .enumerate()
+        .map(|(i, (h, v))| {
+            let y = 10.0 * i as f64;
+            format!("0\nATTRIB\n8\n0\n10\n100.0\n20\n{y}\n30\n0\n40\n2.5\n1\n\n2\nT{i}\n70\n0\n72\n{h}\n74\n{v}\n11\n100.0\n21\n{y}\n31\n0\n")
+        })
+        .collect();
+    let dxf = format!(
+        "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nBLK\n70\n2\n10\n0\n20\n0\n30\n0\n3\nBLK\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n0\nINSERT\n8\n0\n66\n1\n2\nBLK\n10\n0\n20\n0\n30\n0\n{attribs}0\nSEQEND\n8\n0\n0\nENDSEC\n0\nEOF\n"
+    );
+    let starts = |d: &Drawing| -> Vec<(f64, f64)> {
+        let attribs = d.model.iter().filter_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(&i.attribs) } else { None }).flatten();
+        attribs.map(|a| (a.text.insert.x, a.text.insert.y)).collect()
+    };
+    let d = read(dxf.as_bytes(), "t.dxf").unwrap();
+    let stored = starts(&d);
+    assert_eq!(stored.len(), just.len());
+    let back = starts(&read(write_dxf(&d).as_bytes(), "t.dxf").unwrap());
+    for (i, (p, q)) in stored.iter().zip(&back).enumerate() {
+        assert!((p.0 - q.0).abs() < 1e-9 && (p.1 - q.1).abs() < 1e-9, "justification {:?}: stored {p:?}, written {q:?}", just[i]);
+    }
+}
+
+/// Texts that name one style share its read-time copy: a sheet with thousands of attributes in
+/// one style holds that style once.
+#[test]
+fn read_time_records_share_one_copy_of_a_style() {
+    let text = |y: f64| format!("0\nTEXT\n8\n0\n10\n90.0\n20\n{y}\n40\n2.5\n1\nABC\n72\n1\n11\n100.0\n21\n{y}\n");
+    let dxf = format!("0\nSECTION\n2\nENTITIES\n{}{}0\nENDSEC\n0\nEOF\n", text(0.0), text(10.0));
+    let d = read(dxf.as_bytes(), "t.dxf").unwrap();
+    let styles: Vec<_> = d.foreign.text_fits.values().flatten().map(|(_, style)| style).collect();
+    assert_eq!(styles.len(), 2, "a record for each centred text");
+    assert!(std::sync::Arc::ptr_eq(styles[0], styles[1]));
+}

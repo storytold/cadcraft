@@ -378,6 +378,7 @@ fn number_unknown_viewport_ids(d: &mut Drawing, sheet_dropped: &std::collections
 fn remember_text_fits(d: &mut Drawing) {
     let mut fits = std::collections::BTreeMap::new();
     let mut tags = std::collections::BTreeMap::new();
+    let mut styles = std::collections::BTreeMap::<String, std::sync::Arc<cadcraft_doc::TextStyle>>::new();
     for e in d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())).chain(d.blocks.values().flat_map(|b| b.entities.iter())) {
         let texts: Vec<&Text> = match &e.kind {
             EntityKind::Text(t) => vec![t],
@@ -394,7 +395,12 @@ fn remember_text_fits(d: &mut Drawing) {
             {
                 tags.insert(e.handle, a.tag.clone());
             }
-            fits.insert(e.handle, texts.into_iter().map(|t| (t.clone(), d.text_style(&t.style).cloned().unwrap_or_default())).collect());
+            // One copy of each style, shared by every text that names it.
+            let mut style = |name: &str| {
+                let copy = styles.entry(name.to_owned()).or_insert_with(|| std::sync::Arc::new(d.text_style(name).cloned().unwrap_or_default()));
+                std::sync::Arc::clone(copy)
+            };
+            fits.insert(e.handle, texts.into_iter().map(|t| (t.clone(), style(&t.style))).collect());
         }
     }
     let foreign = std::sync::Arc::make_mut(&mut d.foreign);
