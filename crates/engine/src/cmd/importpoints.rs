@@ -321,6 +321,7 @@ pub fn run_importpoints(s: &mut Session, p: &Value) -> Result<Value> {
     } else if let Some(path) = str_param(p, "path") {
         #[cfg(not(target_arch = "wasm32"))]
         {
+            crate::file_access::check_read(path).map_err(|e| bad("importpoints", e))?;
             read_file_text(path).ok_or_else(|| bad("importpoints", format!("cannot read file `{path}`")))?
         }
         #[cfg(target_arch = "wasm32")]

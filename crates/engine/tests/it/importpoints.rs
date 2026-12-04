@@ -5,6 +5,8 @@ use cadcraft_engine::cmd::importpoints::{decode_cp1251, parse_delimiter, parse_s
 use cadcraft_engine::doc::{EntityKind, Handle};
 use serde_json::json;
 
+use crate::temp_dir::TempDir;
+
 #[test]
 fn sdr_prefix_split_inside_utf8_is_invalid_not_panic() {
     assert_eq!(parse_sdr_line("abcЖ"), None);
@@ -189,6 +191,23 @@ fn import_points_dot_delimited() {
     } else {
         panic!("expected Point entity");
     }
+}
+
+/// A path read by IMPORTPOINTS is held to the automation roots; the `text` form reads no file.
+#[test]
+fn import_points_path_is_held_to_the_automation_roots() {
+    use cadcraft_engine::file_access::{AutomationRoots, confine};
+    let dir = TempDir::new("importpoints-roots");
+    std::fs::create_dir_all(dir.join("in")).unwrap();
+    let file = dir.file("points.csv", "1,2,3\n");
+    let roots = AutomationRoots::new(Some(&dir.join("in")), None).unwrap();
+    let mut s = Session::new();
+
+    let e = confine(roots.as_ref(), || s.execute("importpoints", &json!({ "path": file, "columns": ["x", "y", "z"] }))).unwrap_err().to_string();
+    assert!(e.contains("outside"), "{e}");
+
+    let r = confine(roots.as_ref(), || s.execute("importpoints", &json!({ "text": "1,2,3\n", "columns": ["x", "y", "z"] }))).unwrap();
+    assert_eq!(r["imported"], 1);
 }
 
 #[test]
