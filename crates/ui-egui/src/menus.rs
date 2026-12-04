@@ -524,6 +524,9 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             let name = format.suggested_name(title.as_deref());
             // Bound to this drawing: the answer saves it, not whichever drawing is active then.
             app.pick_then(Pick::Save(name), |app, p| {
+                // A form can open while the dialog is up (a control request, say): the answer is
+                // refused as Save As is at once, before a question about the file opens above it.
+                app.session.require_dialog_closed("saveas").map_err(|e| e.to_string())?;
                 let params = crate::exchange::version_params(&app.ui, &p);
                 // Onto the drawing's own file, which another program changed: ask first.
                 if app.hold_changed_save(&p, crate::save_changed::Save::SaveAs(params.clone())) {

@@ -254,6 +254,10 @@ pub fn prompt(app: &mut CadApp, ctx: &egui::Context) {
         app.advance_close();
         return;
     };
+    // A DCL form that opened while this was up owns the input: this waits behind it, unanswered.
+    if app.session.dialog_active() {
+        return;
+    }
     let t = Tokens::get();
     let mut choice = None;
     crate::modal::instant(ctx, egui::Id::unique("cc_close_prompt")).show(ctx, |ui| {
