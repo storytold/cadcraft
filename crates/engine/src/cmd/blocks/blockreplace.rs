@@ -6,7 +6,7 @@ use cadcraft_doc::{Drawing, Entity, EntityKind};
 use serde_json::{Value, json};
 
 use super::attribs::{attdefs, synced, update_reference_entities};
-use super::purge::{override_arrows, used_blocks};
+use super::purge::{leader_override_arrows, override_arrows, used_blocks};
 use super::references_block;
 use crate::cmd::curves::KW;
 use crate::cmd::machines::{SelOutcome, SelectPhase};
@@ -81,6 +81,8 @@ fn replace(s: &mut Session, old: &str, new: &str, purge: bool) -> Result<(usize,
     });
     let key = d.blocks.keys().find(|k| k.eq_ignore_ascii_case(&old)).cloned();
     let purged = purge && !referenced(d, &old) && key.is_some_and(|k| d.blocks.remove(&k).is_some());
+    // Replaced references have new ATTRIBs: names given to the old ones hold no longer (#1660).
+    s.state_mut()?.expire_names();
     Ok((n, purged))
 }
 
@@ -94,6 +96,7 @@ fn referenced(d: &Drawing, name: &str) -> bool {
         match &e.kind {
             EntityKind::Insert(i) => vec![i.block.clone()],
             EntityKind::Dimension(dm) => dm.block.iter().cloned().chain(override_arrows(dm)).collect(),
+            EntityKind::Leader(l) => leader_override_arrows(l).collect(),
             EntityKind::MLeader(m) => m.block.iter().map(|b| b.block.clone()).collect(),
             _ => Vec::new(),
         }
