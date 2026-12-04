@@ -354,7 +354,10 @@ fn attrib_flags(a: &Attrib) -> i64 {
 /// CADCraft lacks, is measured far from where its own program put it.
 fn text_insert(d: &Drawing, t: &Text, since_read: Option<bool>) -> Vec3 {
     let computed = computed_text_insert(d, t);
-    if since_read == Some(true) || t.align_pt.is_some_and(|a| a.xy() == t.insert.xy()) {
+    // At the alignment point, to within a millionth of the height: no text that draws something
+    // starts its baseline there, and so close a point says nothing of a change of height either.
+    let at_alignment = t.align_pt.is_some_and(|a| a.xy().dist(t.insert.xy()) <= 1e-6 * t.height.abs().max(0.0));
+    if since_read == Some(true) || at_alignment {
         return computed;
     }
     if since_read == Some(false) && t.insert.x.is_finite() && t.insert.y.is_finite() {
@@ -412,7 +415,7 @@ fn changed_since_read(d: &Drawing, t: &Text, source: (cadcraft_doc::Handle, usiz
         (h > 0.0 && off.x.is_finite() && off.y.is_finite()).then_some(off)
     };
     let same_offset = match (local(original), local(t)) {
-        (Some(a), Some(b)) => (a - b).len() <= 1e-6 * (1.0 + a.len()),
+        (Some(a), Some(b)) => (a - b).len() <= 1e-6 * a.len().max(b.len()),
         _ => false,
     };
     let same = same_offset

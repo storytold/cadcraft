@@ -530,3 +530,47 @@ fn an_untouched_text_stored_at_its_alignment_point_is_given_its_baseline_start()
     let half = cadcraft_fonts::line_width("ABCDEFGH", 2.5, 1.0) / 2.0;
     assert!(starts[0].1.x < 100.0 - half / 2.0, "centred on x = 100, the baseline starts well left of it: {:?}", starts[0].1);
 }
+
+/// A stored point that all but coincides with the alignment point cannot show that the text's
+/// height changed, since the two lie together at any height: such a text is given its baseline
+/// start for the height it has now. So is one a little further off whose height changed a little.
+#[test]
+fn a_new_height_is_seen_on_a_text_stored_almost_at_its_alignment_point() {
+    for (stored_x, new_height) in [(100.0000001, 10.0), (100.0001, 5.25)] {
+        let dxf = format!(
+            "0\nSECTION\n2\nENTITIES\n0\nTEXT\n8\n0\n10\n{stored_x}\n20\n50.0\n40\n5.0\n1\nABCDEFGH\n72\n1\n11\n100.0\n21\n50.0\n0\nENDSEC\n0\nEOF\n"
+        );
+        let mut d = read(dxf.as_bytes(), "t.dxf").unwrap();
+        let h = d.model.iter().find(|e| matches!(e.kind, EntityKind::Text(_))).expect("a TEXT").handle;
+        d.modify_entity(h, |e| {
+            if let EntityKind::Text(t) = &mut e.kind {
+                t.height = new_height
+            }
+        })
+        .unwrap();
+        let starts = text_starts(&write_dxf(&d));
+        let half = cadcraft_fonts::line_width("ABCDEFGH", new_height, 1.0) / 2.0;
+        assert!(starts[0].1.x < 100.0 - half / 2.0, "stored at {stored_x}, height now {new_height}: written {:?}", starts[0].1);
+    }
+}
+
+/// Scaled as a whole (both points and the height), a text keeps the group 10 it was read with,
+/// scaled with it: that is no change of the text.
+#[test]
+fn a_text_scaled_as_a_whole_keeps_its_stored_point() {
+    let mut d = Drawing::new_metric();
+    d.add(&Space::Model, Common::default(), text("ABCDEFGHIJ", Vec3::new(100.0, 20.0, 0.0), HAlign::Center, VAlign::Baseline)).unwrap();
+    let own = write_dxf(&d);
+    let (_, ours) = text_starts(&own)[0].clone();
+    let mut far = read(shift_text_starts(&own, 15.0).as_bytes(), "far.dxf").unwrap();
+    let h = far.model.iter().find(|e| matches!(e.kind, EntityKind::Text(_))).expect("a TEXT").handle;
+    far.modify_entity(h, |e| {
+        if let EntityKind::Text(t) = &mut e.kind {
+            let twice = |p: Vec3| Vec3::new(p.x * 2.0, p.y * 2.0, p.z);
+            (t.insert, t.align_pt, t.height) = (twice(t.insert), t.align_pt.map(twice), t.height * 2.0);
+        }
+    })
+    .unwrap();
+    let (_, written) = text_starts(&write_dxf(&far))[0].clone();
+    assert!((written.x - 2.0 * (ours.x + 15.0)).abs() < 1e-6 && (written.y - 2.0 * ours.y).abs() < 1e-6, "written {written:?}");
+}
