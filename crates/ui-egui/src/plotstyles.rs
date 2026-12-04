@@ -315,7 +315,15 @@ fn pop_window(app: &mut CadApp, ctx: &egui::Context) -> Action {
                     if ok.clicked() || (ready && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
                         e.clear();
                         let place = if *folder { FOLDER } else { DRAWING };
-                        action = Some(("stylesmanager", json!({ "action": "rename", "name": from, "to": to.trim(), "where": place })));
+                        let mut p = json!({ "action": "rename", "name": from, "to": to.trim(), "where": place });
+                        // The Plot dialog waiting for the manager follows its table's new name, which
+                        // must not be one the drawing holds.
+                        let for_plot = app.ui.dialog.as_deref() == Some("stylesmanager:plot")
+                            && crate::managers::plot_dialog_table(ctx).is_some_and(|t| t.trim().eq_ignore_ascii_case(from.trim()));
+                        if for_plot {
+                            p["freeInDrawing"] = json!(true);
+                        }
+                        action = Some(("stylesmanager", p));
                     }
                     if ui.add(egui::Button::new(crate::tl!("Cancel")).min_size(size)).clicked() {
                         close = true;

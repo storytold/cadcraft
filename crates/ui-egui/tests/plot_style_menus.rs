@@ -6,7 +6,7 @@
 //! before anything reads the real settings folder (as in the engine's `plot_style_folder.rs`).
 
 use cadcraft_engine::Session;
-use cadcraft_engine::cmd::plotstyle_folder::{PlotStyleStore, set_plot_style_store};
+use cadcraft_engine::cmd::plotstyle_folder::{self, PlotStyleStore, set_plot_style_store};
 use cadcraft_ui_egui::{CadApp, Services};
 use egui::vec2;
 use egui_kittest::Harness;
@@ -30,8 +30,21 @@ fn harness(app: CadApp) -> Harness<'static, CadApp> {
     h
 }
 
-fn app() -> CadApp {
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// One test at a time, each with an empty plot style folder: the folder is process-wide, and a
+/// table another test adds would change the menus under this one.
+fn isolated() -> std::sync::MutexGuard<'static, ()> {
+    let guard = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     set_plot_style_store(PlotStyleStore::memory());
+    for t in plotstyle_folder::reload() {
+        plotstyle_folder::delete(&t.name).unwrap();
+    }
+    plotstyle_folder::reload();
+    guard
+}
+
+fn app() -> CadApp {
     let mut app = CadApp::new(Session::new(), Services::default());
     // The Properties palette has a plot style table menu of its own.
     app.run("ui.dock", json!({ "operation": "close", "panel": "properties" })).unwrap();
@@ -66,6 +79,7 @@ fn close_manager(h: &mut Harness<'_, CadApp>) {
 
 #[test]
 fn new_in_page_setup_makes_a_table_the_layout_then_uses() {
+    let _serial = isolated();
     let mut app = app();
     app.run("pagesetup", json!({ "layout": "Layout1", "plotStyleTable": "monochrome.ctb" })).unwrap();
     app.start("pagesetup");
@@ -84,6 +98,7 @@ fn new_in_page_setup_makes_a_table_the_layout_then_uses() {
 
 #[test]
 fn edit_in_page_setup_opens_the_manager_on_the_layouts_table() {
+    let _serial = isolated();
     let mut app = app();
     app.run("stylesmanager", json!({ "action": "new", "name": "edited.ctb", "from": "monochrome.ctb" })).unwrap();
     app.run("pagesetup", json!({ "layout": "Layout1", "plotStyleTable": "edited.ctb" })).unwrap();
@@ -97,6 +112,7 @@ fn edit_in_page_setup_opens_the_manager_on_the_layouts_table() {
 
 #[test]
 fn new_in_the_plot_dialog_is_kept_with_its_settings() {
+    let _serial = isolated();
     let mut app = app();
     app.start("plot");
     let mut h = harness(app);
@@ -113,7 +129,7 @@ fn new_in_the_plot_dialog_is_kept_with_its_settings() {
 
 #[test]
 fn new_in_the_properties_palette_is_used_by_model() {
-    set_plot_style_store(PlotStyleStore::memory());
+    let _serial = isolated();
     // Nothing selected in Model: the palette shows Model's plot style table.
     let mut h = harness(CadApp::new(Session::new(), Services::default()));
     // The palette's menu is a button showing Model's table, which starts as None.
@@ -129,7 +145,7 @@ fn new_in_the_properties_palette_is_used_by_model() {
 
 #[test]
 fn a_manager_opened_from_plot_still_brings_plot_back_after_the_palette_uses_it() {
-    set_plot_style_store(PlotStyleStore::memory());
+    let _serial = isolated();
     let mut app = CadApp::new(Session::new(), Services::default());
     app.run("pagesetup", json!({ "layout": "Model", "plotStyleTable": "monochrome.ctb" })).unwrap();
     // The manager, opened from the Plot dialog's menu, is open.
@@ -158,6 +174,7 @@ fn rename(h: &mut Harness<'_, CadApp>, to: &str) {
 
 #[test]
 fn renaming_the_table_plot_chose_keeps_plot_on_it() {
+    let _serial = isolated();
     let mut app = app();
     app.start("plot");
     let mut h = harness(app);
@@ -174,6 +191,7 @@ fn renaming_the_table_plot_chose_keeps_plot_on_it() {
 
 #[test]
 fn renaming_the_drawings_table_plot_chose_moves_plot_even_when_the_folder_has_the_old_name() {
+    let _serial = isolated();
     let mut app = app();
     // The folder and the drawing both hold both.ctb; the drawing's is the one Model plots with.
     app.run("stylesmanager", json!({ "action": "new", "name": "both.ctb", "where": "folder" })).unwrap();
@@ -188,4 +206,23 @@ fn renaming_the_drawings_table_plot_chose_moves_plot_even_when_the_folder_has_th
     close_manager(&mut h);
     assert_eq!(h.state().ui.dialog.as_deref(), Some("plot"));
     assert!(h.query_by_value("moved.ctb").is_some(), "Plot keeps the drawing's table, now moved.ctb");
+}
+
+#[test]
+fn renaming_the_folder_table_plot_chose_refuses_a_name_the_drawing_holds() {
+    let _serial = isolated();
+    let mut app = app();
+    app.run("stylesmanager", json!({ "action": "new", "name": "onlyfolder.ctb", "where": "folder" })).unwrap();
+    app.run("stylesmanager", json!({ "action": "new", "name": "drawings.ctb", "from": "monochrome.ctb" })).unwrap();
+    app.start("plot");
+    let mut h = harness(app);
+    // Plot chooses the folder table, which the drawing doesn't hold until it plots.
+    open_menu(&mut h);
+    h.get_by_label("onlyfolder.ctb").click();
+    h.run_steps(3);
+    h.get_by_label("Edit...").click();
+    h.run_steps(5);
+    rename(&mut h, "drawings.ctb");
+    assert!(cadcraft_doc::plot_style_folder_table("onlyfolder.ctb").is_some(), "the folder table keeps its name");
+    assert!(h.query_by_label_contains("which it would use instead").is_some(), "the Rename window says why");
 }

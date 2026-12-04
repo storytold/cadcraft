@@ -633,6 +633,11 @@ pub(crate) fn set_plot_style_table(ctx: &egui::Context, name: &str) {
     }
 }
 
+/// The plot style table an open Plot dialog has chosen.
+pub(crate) fn plot_dialog_table(ctx: &egui::Context) -> Option<String> {
+    temp::<PlotState>(ctx, "plot_state").map(|st| st.page.plot_style_table)
+}
+
 /// The table `from` was renamed `to`: an open Plot dialog that chose it follows.
 pub(crate) fn rename_plot_style_table(ctx: &egui::Context, from: &str, to: &str) {
     if let Some(st) = temp::<PlotState>(ctx, "plot_state").filter(|st| st.page.plot_style_table.trim().eq_ignore_ascii_case(from.trim())) {
