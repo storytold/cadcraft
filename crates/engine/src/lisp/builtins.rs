@@ -53,7 +53,7 @@ use args::R;
 pub use args::args_err;
 pub use files::{LispFile, read_text_file};
 use files::{close, findfile, open, read_line, write_line};
-pub use functions::catch_all_error;
+pub use functions::{MergeSort, Next, Walk, catch_all_error};
 use functions::{
     apply, autoload, boundp, eval_fn, exit, load, mapcar, noop, set, ver, vl_catch_all_apply, vl_catch_all_error_message, vl_catch_all_error_p,
     vl_every, vl_member_if, vl_remove_if, vl_remove_if_not, vl_some, vl_sort, vl_symbol_value,
