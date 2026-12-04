@@ -97,7 +97,8 @@ pub struct Outcome {
 enum Block {
     /// The licence (with its `WITH` exception) is not on the allowlist.
     Unlisted(String),
-    /// `MPL-2.0` from a source other than crates.io.
+    /// `MPL-2.0` from a source other than crates.io or a verified unmodified mirror
+    /// (`unmodified_mpl_source`).
     MplSource,
 }
 
@@ -229,7 +230,7 @@ pub fn check(packages: &[Package], allow: &[String]) -> Outcome {
 
 /// The allowlist entries matching the licences of the first option of `e` (in the expression's
 /// order) whose every licence is allowed, or every reason none is (each once, in order).
-fn elect<'a>(e: &Expr, allow: &'a [String], crates_io: bool) -> Result<Vec<&'a str>, Vec<Block>> {
+fn elect<'a>(e: &Expr, allow: &'a [String], unmodified_mpl: bool) -> Result<Vec<&'a str>, Vec<Block>> {
     match e {
         Expr::Licence(t) => {
             // standards/licences.md: "`MPL-2.0+` counts as `MPL-2.0`".
@@ -240,7 +241,7 @@ fn elect<'a>(e: &Expr, allow: &'a [String], crates_io: bool) -> Result<Vec<&'a s
             };
             match allow.iter().find(|a| a.eq_ignore_ascii_case(&full)) {
                 None => Err(vec![Block::Unlisted(full)]),
-                Some(_) if id.eq_ignore_ascii_case("MPL-2.0") && !crates_io => Err(vec![Block::MplSource]),
+                Some(_) if id.eq_ignore_ascii_case("MPL-2.0") && !unmodified_mpl => Err(vec![Block::MplSource]),
                 Some(a) => Ok(vec![a.as_str()]),
             }
         }
@@ -248,7 +249,7 @@ fn elect<'a>(e: &Expr, allow: &'a [String], crates_io: bool) -> Result<Vec<&'a s
             let mut chosen = Vec::new();
             let mut blocks = Vec::new();
             for part in parts {
-                match elect(part, allow, crates_io) {
+                match elect(part, allow, unmodified_mpl) {
                     Ok(c) => chosen.extend(c),
                     Err(b) => add(&mut blocks, b),
                 }
@@ -258,7 +259,7 @@ fn elect<'a>(e: &Expr, allow: &'a [String], crates_io: bool) -> Result<Vec<&'a s
         Expr::Or(options) => {
             let mut blocks = Vec::new();
             for option in options {
-                match elect(option, allow, crates_io) {
+                match elect(option, allow, unmodified_mpl) {
                     Ok(c) => return Ok(c),
                     Err(b) => add(&mut blocks, b),
                 }
@@ -393,15 +394,19 @@ fn flush(word: &mut String, out: &mut Vec<Tok>) -> Result<(), String> {
     Ok(())
 }
 
-/// An identifier: `+` only at the end, `:` only in `DocumentRef-…:LicenseRef-…`.
+/// An identifier: `+` only at the end; `DocumentRef-…` only as `DocumentRef-…:LicenseRef-…`, the only
+/// form with a `:`; an id after each `DocumentRef-` and `LicenseRef-`. The prefixes match in any case,
+/// as the allowlist does.
 fn check_id(w: &str) -> Result<(), String> {
     let body = w.strip_suffix('+').unwrap_or(w);
+    let has = |s: &str, prefix: &str| s.get(..prefix.len()).is_some_and(|p| p.eq_ignore_ascii_case(prefix));
+    let named = |s: &str, prefix: &str| has(s, prefix) && s.len() > prefix.len();
     let bad_plus = body.is_empty() || body.contains('+');
-    let bad_colon = match body.split_once(':') {
-        Some((doc, lic)) => !doc.starts_with("DocumentRef-") || !lic.starts_with("LicenseRef-") || lic.contains(':'),
-        None => false,
+    let bad_ref = match body.split_once(':') {
+        Some((doc, lic)) => !named(doc, "DocumentRef-") || !named(lic, "LicenseRef-") || lic.contains(':'),
+        None => body.eq_ignore_ascii_case("LicenseRef-") || has(body, "DocumentRef-"),
     };
-    if bad_plus || bad_colon { Err(format!("`{w}` is not an SPDX identifier")) } else { Ok(()) }
+    if bad_plus || bad_ref { Err(format!("`{w}` is not an SPDX identifier")) } else { Ok(()) }
 }
 
 fn describe(t: &Tok) -> String {
@@ -735,6 +740,7 @@ mod tests {
         assert_eq!(errors("LicenseRef-Proprietary OR LicenseRef-Other").len(), 1);
         assert_eq!(errors("LicenseRef-Public-Domain"), Vec::<String>::new());
         assert_eq!(elected("LicenseRef-Proprietary OR LicenseRef-Public-Domain"), Some("LicenseRef-Public-Domain".into()));
+        assert_eq!(elected("DocumentRef-spdx:LicenseRef-Other OR MIT"), Some("MIT".into()));
     }
 
     #[test]
@@ -783,6 +789,16 @@ mod tests {
             "+MIT",
             "MI+T",
             "A:LicenseRef-x",
+            // A reference with no id, or a document reference without its licence, even in an
+            // option that would not be elected.
+            "MIT OR DocumentRef-:LicenseRef-x",
+            "MIT OR DocumentRef-a:LicenseRef-",
+            "MIT OR LicenseRef-",
+            "MIT OR DocumentRef-a",
+            "MIT OR LicenseRef-+",
+            "MIT OR licenseref-",
+            "MIT OR documentref-a",
+            "MIT OR DocumentRef-a:LicenseRef-x:y",
             // An allowed first option doesn't excuse a broken rest.
             "MIT OR (Apache-2.0",
             "MIT OR Apache-2.0 GPL-3.0-only",
@@ -805,6 +821,7 @@ mod tests {
         assert_eq!(ids("BSD-3-Clause/MIT"), vec!["BSD-3-Clause", "MIT"]);
         assert_eq!(ids("GPL-2.0+ with Classpath-exception-2.0"), vec!["GPL-2.0+ WITH Classpath-exception-2.0"]);
         assert_eq!(ids("DocumentRef-a:LicenseRef-b"), vec!["DocumentRef-a:LicenseRef-b"]);
+        assert_eq!(ids("documentref-a:licenseref-b"), vec!["documentref-a:licenseref-b"]);
         // `AND` binds tighter than `OR`; parentheses group; one licence is a leaf, not a list of one.
         assert_eq!(parse("A OR B AND C"), Ok(Expr::Or(vec![lic("A"), Expr::And(vec![lic("B"), lic("C")])])));
         assert_eq!(parse("(A OR B) AND C"), Ok(Expr::And(vec![Expr::Or(vec![lic("A"), lic("B")]), lic("C")])));

@@ -1,6 +1,6 @@
 # cargo-deny against deny.toml (#1935): licences, sources and bans, then RustSec advisories, plus
-# `cargo xtask licences`, which applies MPL-2.0's crates.io-only rule and prints the licence elected
-# from each `OR`. A separate workflow rather than `cargo xtask ci` steps: the checks
+# `cargo xtask licences`, which allows MPL-2.0 only from crates.io or a verified unmodified mirror
+# and prints the licence elected from each `OR`. A separate workflow rather than `cargo xtask ci` steps: the checks
 # read the whole graph for every target (the network on a cold cache), and a newly published
 # advisory would otherwise turn every open pull request red at once.
 name: Dependencies
