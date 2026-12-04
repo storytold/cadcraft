@@ -165,6 +165,18 @@ fn tangent_circles_off_the_axes_touch_once() {
             assert!((p.dist(outer.center) - outer.radius).abs() < 1e-9, "{p:?} is off the outer circle");
         }
     }
+    // Nearly concentric and crossing just short of tangency: the two close points are real.
+    let (inner, outer) = (
+        Circle::new(Vec2::ZERO, 1.0),
+        Circle::new(Vec2::new(2f64.powi(-24), 0.0), 1.0 + 2f64.powi(-24) - 2f64.powi(-52)),
+    );
+    for hits in [circle_circle(&inner, &outer), circle_circle(&outer, &inner)] {
+        assert_eq!(hits.len(), 2, "crossing near tangency: {hits:?}");
+        for p in &hits {
+            assert!((p.dist(inner.center) - inner.radius).abs() < 1e-9, "{p:?} is off the inner circle");
+            assert!((p.dist(outer.center) - outer.radius).abs() < 1e-9, "{p:?} is off the outer circle");
+        }
+    }
     // A real gap far wider than rounding is a miss, outside and inside, in both orders.
     let left = Circle::new(Vec2::ZERO, 100_000.0);
     for other in [

@@ -99,10 +99,13 @@ pub fn circle_circle(c1: &Circle, c2: &Circle) -> Vec<Vec2> {
         // pass it with no common point: keep the tangent point only if it lies on both circles.
         // Measure along the centre line at unit scale (the point is `a` from the base centre and
         // `a - ds` from the other), so rounding in large world coordinates does not count.
-        if (a.abs() - rs).abs() > 1e-9 || ((a - ds).abs() - ro).abs() > 1e-9 {
+        if (a.abs() - rs).abs() <= 1e-9 && ((a - ds).abs() - ro).abs() <= 1e-9 {
+            return vec![p];
+        }
+        // Not a tangency: a pair that meets (h2 > 0) still has its two points, however close.
+        if h2 <= 0.0 {
             return Vec::new();
         }
-        return vec![p];
     }
     let step = dir.perp() * (h2.sqrt() * scale);
     let (p1, p2) = (p + step, p - step);
