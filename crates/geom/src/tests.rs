@@ -165,6 +165,15 @@ fn tangent_circles_off_the_axes_touch_once() {
             assert!((p.dist(outer.center) - outer.radius).abs() < 1e-9, "{p:?} is off the outer circle");
         }
     }
+    // A real gap far wider than rounding is a miss, outside and inside, in both orders.
+    let left = Circle::new(Vec2::ZERO, 100_000.0);
+    for other in [
+        Circle::new(Vec2::new(200_000.00000005, 0.0), 100_000.0),
+        Circle::new(Vec2::new(0.00000005, 0.0), 200_000.0),
+    ] {
+        assert!(circle_circle(&left, &other).is_empty(), "{other:?}");
+        assert!(circle_circle(&other, &left).is_empty(), "{other:?}");
+    }
 }
 
 #[test]

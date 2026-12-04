@@ -76,7 +76,13 @@ pub fn circle_circle(c1: &Circle, c2: &Circle) -> Vec<Vec2> {
     // Take the radius difference from the radii themselves: normalising each one first rounds
     // them, and dividing by a small `ds` below magnifies that (nearly concentric tangent pairs).
     let diff = (if swapped { r2 - r1 } else { r1 - r2 }) / scale;
-    let a = (diff * (rs + ro) + ds * ds) / (2.0 * ds);
+    // A gap wider than rounding is a miss, however small next to the chord tolerance below
+    // (two circles of radius 1e5 a twentieth of a micron apart must not touch).
+    let margin = 16.0 * f64::EPSILON;
+    if ds - (rs + ro) > margin || diff.abs() - ds > margin {
+        return Vec::new();
+    }
+    let a =(diff * (rs + ro) + ds * ds) / (2.0 * ds);
     let h2 = (rs - a) * (rs + a);
     // Tangency is judged against the smaller circle, which sets the size of the chord, with
     // room for the rounding in `a` (a few ulps of the unit scale over ds, times 2a in h2).
