@@ -83,6 +83,12 @@ impl AutomationRoots {
         Ok(Some(Arc::new(Self { read, write })))
     }
 
+    /// Roots that grant nothing: every read and write is refused. For agents whose folders can't
+    /// be used, where leaving the roots out would confine nothing.
+    pub fn none() -> Arc<Self> {
+        Arc::new(Self { read: Vec::new(), write: Vec::new() })
+    }
+
     /// The read roots, absolute with their links followed, in the order given.
     pub fn read_roots(&self) -> &[PathBuf] {
         &self.read

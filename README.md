@@ -396,6 +396,20 @@ RISC-V (riscv64) packages are `cadcraft-<ver>-linux-riscv64.deb`,
 `cadcraft-<ver>-linux-riscv64.rpm`, and `cadcraft-<ver>-linux-riscv64.tar.gz`. They are
 cross-compiled and need glibc 2.39 or newer (Ubuntu 24.04+, Debian 13+).
 
+**Wayland:** on a Wayland desktop the app uses the native Wayland backend, which is sharp at
+fractional scales, works with input methods and accepts files dropped from the file manager. If
+the native backend misbehaves on your desktop, run the app through XWayland instead with
+`CADCRAFT_X11=1` (this needs the X11 libraries: libX11, libX11-xcb, libXcursor, libXi and
+libxkbcommon-x11):
+
+```sh
+CADCRAFT_X11=1 cadcraft
+```
+
+GNOME on Wayland draws no window frames, so there CADCraft's title bar carries the window
+buttons, in GNOME's order. **Options ▸ Display ▸ Use system title bar** shows a basic frame
+instead. `CADCRAFT_TITLEBAR=app` or `CADCRAFT_TITLEBAR=system` overrides the detection.
+
 ### FreeBSD
 
 | Build | File |
