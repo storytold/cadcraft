@@ -549,7 +549,7 @@ impl CadApp {
     /// [`Services::start_pick`] the dialog opens and this returns `Ok(Null)` at once: `then` runs
     /// in a later frame ([`Self::logic`]) with that drawing made active again (if something else
     /// was switched to meanwhile, such as a control-channel `document.switch`), and not at all if
-    /// the drawing was closed. Its error, if any, shows in the status bar. With no drawing open
+    /// the drawing was closed or a DCL form opened. Its error, if any, shows in the status bar. With no drawing open
     /// it refuses without showing a dialog. While one dialog is open, no other is shown: the
     /// request is refused with an error, also shown in the status bar.
     pub fn pick_then(
@@ -652,10 +652,17 @@ impl CadApp {
                 self.set_status("The file dialog could not be shown.");
             }
             Ok(Some(path)) => {
-                if let Some(PendingPick { doc, then, .. }) = self.pending_pick.take()
-                    && let Err(e) = self.make_active(doc, &path).and_then(|()| then(self, path))
-                {
-                    self.set_status(e);
+                if let Some(PendingPick { doc, then, .. }) = self.pending_pick.take() {
+                    // A DCL form that opened while the dialog was up owns the input, and making the
+                    // drawing active again would end it: an answer for a drawing waits for nothing.
+                    let done = if doc.is_some() && self.session.dialog_active() {
+                        Err(format!("A DCL dialog opened before the file dialog answered; nothing was done with {path}."))
+                    } else {
+                        self.make_active(doc, &path).and_then(|()| then(self, path))
+                    };
+                    if let Err(e) = done {
+                        self.set_status(e);
+                    }
                 }
                 ctx.request_repaint();
             }

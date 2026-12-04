@@ -250,14 +250,15 @@ pub fn prompt(app: &mut CadApp, ctx: &egui::Context) {
     if app.closing.is_none() {
         return;
     }
+    // A DCL form that opened while the close waited owns the input: the close waits behind it.
+    // Going on (when the drawing asked about was closed meanwhile) would end the form.
+    if app.session.dialog_active() {
+        return;
+    }
     let Some(title) = app.close_prompt().map(str::to_string) else {
         app.advance_close();
         return;
     };
-    // A DCL form that opened while this was up owns the input: this waits behind it, unanswered.
-    if app.session.dialog_active() {
-        return;
-    }
     let t = Tokens::get();
     let mut choice = None;
     crate::modal::instant(ctx, egui::Id::unique("cc_close_prompt")).show(ctx, |ui| {

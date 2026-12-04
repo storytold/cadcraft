@@ -317,3 +317,59 @@ fn a_question_up_when_a_form_opens_waits_behind_it() {
     app.answer_save_changed(Choice::Cancel);
     assert_eq!(on_disk(&path), THEIRS);
 }
+
+/// A Save As answer is for the drawing that asked. When a form opened on another drawing while
+/// the dialog was up, making the asking drawing active again would end that form: the answer is
+/// refused instead, and the other drawing keeps its form.
+#[test]
+fn a_late_answer_for_another_drawing_leaves_its_form_alone() {
+    type Done = Box<dyn FnOnce(Option<String>) + Send>;
+    let dir = Folder::new("disk-form-other");
+    let slot: std::rc::Rc<std::cell::RefCell<Option<Done>>> = std::rc::Rc::default();
+    let s = slot.clone();
+    let services = Services {
+        pick_save: Some(Box::new(|_: &str| None)),
+        start_pick: Some(Box::new(move |_, done| *s.borrow_mut() = Some(done))),
+        ..Services::default()
+    };
+    let (mut app, path) = opened(&dir, "plan.dxf", services);
+    menus::activate(&mut app, "ui.saveas");
+    let answer = slot.borrow_mut().take().expect("the Save dialog is open");
+    app.session.new_drawing(true);
+    let other = app.session.state().map(|st| st.uid).expect("the other drawing");
+    open_form(&mut app, &dir);
+
+    answer(Some(path.clone()));
+    app.logic(&egui::Context::default());
+    assert!(app.session.dialog_active(), "the other drawing keeps its form: {:?}", app.session.log);
+    assert_eq!(app.session.state().map(|st| st.uid).ok(), Some(other), "the other drawing stays active");
+    assert!(app.save_changed.is_none() && app.save_loss.is_none());
+    assert_eq!(on_disk(&path), MINE, "nothing was saved");
+    let status = app.status.as_ref().map(|(s, _)| s.as_str()).unwrap_or_default();
+    assert!(status.contains("nothing was done"), "{status}");
+}
+
+/// A close that waits for a form (it was asked for before the form opened) does nothing while
+/// the form is open, even when the drawing it asked about was closed meanwhile: going on would
+/// end the form and close its drawing. It goes on once the form closes.
+#[test]
+fn a_waiting_close_leaves_a_form_alone() {
+    let dir = Folder::new("disk-form-close");
+    let (mut app, _path) = opened(&dir, "plan.dxf", Services::default());
+    app.session.new_drawing(true);
+    app.request_close_all();
+    assert!(app.close_prompt().is_some(), "Close All asks about the edited drawing");
+    let asked = app.session.active;
+    // A control request closes the drawing asked about and opens a form on the other one.
+    app.session.execute("close", &json!({ "index": asked })).expect("close without asking");
+    open_form(&mut app, &dir);
+    let ctx = egui::Context::default();
+
+    assert!(!question_drawn(&mut app, &ctx));
+    assert!(app.session.dialog_active(), "the form stays open: {:?}", app.session.log);
+    assert_eq!(app.session.docs.len(), 1, "its drawing stays open");
+
+    app.session.cancel();
+    let _ = question_drawn(&mut app, &ctx);
+    assert!(app.session.docs.is_empty(), "Close All goes on after the form");
+}
