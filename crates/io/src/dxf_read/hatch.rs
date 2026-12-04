@@ -218,10 +218,10 @@ const COARSE_ELLIPSE_POINTS: u32 = 8;
 /// HATCH groups 50/51 are circular ray angles; an ellipse uses eccentric parameters.
 /// Keep the same revolution so full turns and negative angles retain their sweep.
 fn ellipse_parameter(angle: f64, ratio: f64) -> f64 {
-    if !(ratio > 0.0 && ratio.is_finite() && angle.is_finite()) {
+    if ratio == 1.0 || !(ratio > 0.0 && ratio.is_finite() && angle.is_finite()) {
         return angle;
     }
-    let param = (angle.sin() / ratio).atan2(angle.cos());
+    let param = angle.sin().atan2(ratio * angle.cos());
     param + ((angle - param) / std::f64::consts::TAU).round() * std::f64::consts::TAU
 }
 
