@@ -148,6 +148,24 @@ fn a_name_with_blanks_around_it_is_found_as_listed() {
     assert_eq!(eval(&mut s, "(layerstate-getnames)"), "nil");
 }
 
+/// With `" base "` and `"base"` both saved, saving or renaming either never leaves two states of
+/// one name.
+#[test]
+fn a_blank_padded_name_and_its_trimmed_twin_stay_two_states() {
+    let mut s = drawing();
+    for name in [" base ", "base"] {
+        s.execute("layerstate.save", &serde_json::json!({ "name": name })).unwrap();
+    }
+    let both = "(\" base \" \"base\")";
+    assert_eq!(eval(&mut s, "(layerstate-getnames)"), both);
+    assert_eq!(eval(&mut s, "(layerstate-save \" base \" 1 nil)"), "T");
+    assert_eq!(eval(&mut s, "(vl-layerstates-save \"base\")"), "T");
+    assert_eq!(eval(&mut s, "(layerstate-getnames)"), both);
+    // Renaming `" base "` would store `"base"`, which the other state has.
+    assert_eq!(eval(&mut s, "(layerstate-rename \" base \" \" base \")"), "nil");
+    assert_eq!(eval(&mut s, "(layerstate-getnames)"), both);
+}
+
 /// A call that changes nothing records no undo step, so redo stays.
 #[test]
 fn a_call_that_fails_keeps_redo() {

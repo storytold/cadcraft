@@ -134,8 +134,10 @@ fn save_as(ctx: &mut Ctx<'_>, a: &[Value], mask: impl Fn(Option<i32>) -> Option<
     if at.is_none() && d.layer_states.len() >= MAX_STATES {
         return flow(Value::Nil);
     }
+    // A state saved again keeps its own name: `" base "` must not become a second `"base"`.
+    let stored = at.and_then(|i| d.layer_states.get(i)).map_or_else(|| name.trim().to_string(), |st| st.name.clone());
     let Ok(d) = ctx.s.doc_mut() else { return flow(Value::Nil) };
-    let state = LayerState { mask, ..LayerState::new(name.trim(), d.layers.clone(), d.header.str("CLAYER", "0")) };
+    let state = LayerState { mask, ..LayerState::new(&stored, d.layers.clone(), d.header.str("CLAYER", "0")) };
     match at.and_then(|i| d.layer_states.get_mut(i)) {
         Some(slot) => *slot = state,
         None => d.layer_states.push(state),
@@ -222,7 +224,9 @@ pub fn rename(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     }
     let Ok(d) = ctx.s.doc() else { return flow(Value::Nil) };
     let Some(i) = position(d, &old) else { return flow(Value::Nil) };
-    if position(d, &new).is_some_and(|j| j != i) {
+    // The name is stored without its blanks, so that is the name another state must not have.
+    let other = |j: usize| j != i;
+    if position(d, &new).is_some_and(other) || state_index(d, new.trim()).is_some_and(other) {
         return flow(Value::Nil);
     }
     let Ok(d) = ctx.s.doc_mut() else { return flow(Value::Nil) };
