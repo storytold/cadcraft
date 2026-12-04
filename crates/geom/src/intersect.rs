@@ -73,7 +73,10 @@ pub fn circle_circle(c1: &Circle, c2: &Circle) -> Vec<Vec2> {
     // No early exit on `ds > r1s + r2s` or `ds < |r1s - r2s|`: a tangent pair often rounds a
     // few ulps apart, and only the tolerance on `h2` below can tell that from a real miss.
     let (rs, ro) = if swapped { (r2s, r1s) } else { (r1s, r2s) };
-    let a = ((rs - ro) * (rs + ro) + ds * ds) / (2.0 * ds);
+    // Take the radius difference from the radii themselves: normalising each one first rounds
+    // them, and dividing by a small `ds` below magnifies that (nearly concentric tangent pairs).
+    let diff = (if swapped { r2 - r1 } else { r1 - r2 }) / scale;
+    let a = (diff * (rs + ro) + ds * ds) / (2.0 * ds);
     let h2 = (rs - a) * (rs + a);
     // Tangency is judged against the smaller circle, which sets the size of the chord, with
     // room for the rounding in `a` (a few ulps of the unit scale over ds, times 2a in h2).

@@ -149,6 +149,13 @@ fn tangent_circles_off_the_axes_touch_once() {
         assert_eq!(hits.len(), 1, "far from the origin: {hits:?}");
         assert!(hits[0].dist(base + Vec2::new(0.6, 0.8)) < 1e-6, "far from the origin: {hits:?}");
     }
+    // Nearly concentric and touching inside: the radius difference must not be lost to rounding.
+    let q = 5.0 * 2f64.powi(-29);
+    let (inner, outer) = (Circle::new(Vec2::ZERO, 1.0), Circle::new(Vec2::new(q, 0.0), 1.0 + q));
+    for hits in [circle_circle(&inner, &outer), circle_circle(&outer, &inner)] {
+        assert_eq!(hits.len(), 1, "touching inside: {hits:?}");
+        assert!(hits[0].dist(Vec2::new(-1.0, 0.0)) < 1e-9, "touching inside: {hits:?}");
+    }
     // Nearly concentric, one inside the other: no point may be reported off either circle.
     let inner = Circle::new(Vec2::ZERO, 1.0);
     let outer = Circle::new(Vec2::new(2f64.powi(-51), 0.0), 1.0 + 2f64.powi(-50));
