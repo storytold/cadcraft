@@ -682,19 +682,21 @@ mod tests {
             let (a, b, c, d) = (Vec2::new(x, y), Vec2::new(x + s, y), Vec2::new(x + s, y + s), Vec2::new(x, y + s));
             vec![a, b, c, a, c, d]
         };
-        let star = PolyClip::new(&crate::fill::tests::star(251)).unwrap();
-        // The star's middle cell is inside it (each edge passes 6.26 from the centre).
-        let middle = square(-2.0, -2.0, 4.0);
-        assert!(!star.may_leave_out(&middle) && star.clip_triangles(&middle) == middle);
-        // Across the outline near the top, above where the region's triangles stop.
-        let top = square(-20.0, 900.0, 40.0);
-        assert!(star.may_leave_out(&top) && star.clip_triangles(&top).is_empty());
-        // Corners inside it but edges across its outline: cut against the triangles too.
-        let far = (100..1000).map(|k| Vec2::new(0.0, -f64::from(k))).find(|q| star.contains(*q)).unwrap();
-        assert!(star.may_leave_out(&[Vec2::new(-1.0, -1.0), Vec2::new(1.0, -1.0), far]));
-        assert!(!star.may_leave_out(&square(2000.0, 0.0, 1.0)));
+        // Strips leaning each way, all crossing: the first leaning right runs from 0 <= x <= 0.5
+        // at the bottom to 1024 <= x <= 1024.5 at the top, and the others cross it below y = 512.
+        let strips = PolyClip::new(&crate::fill::tests::lattice(512)).unwrap();
+        // Inside the first strip, near the bottom.
+        let inside = square(0.3, 0.1, 0.1);
+        assert!(!strips.may_leave_out(&inside) && strips.clip_triangles(&inside) == inside);
+        // Across its left edge near the top, above where the region's triangles stop.
+        let top = square(999.9, 1000.0, 0.2);
+        assert!(strips.may_leave_out(&top) && strips.clip_triangles(&top).is_empty());
+        // Corners inside it but edges across the strips crossing it: cut against the triangles too.
+        let far = Vec2::new(600.25, 600.0);
+        assert!(strips.contains(far) && strips.may_leave_out(&[Vec2::new(0.3, 0.1), Vec2::new(0.4, 0.1), far]));
+        assert!(!strips.may_leave_out(&square(3000.0, 0.0, 1.0)));
         // A region filled whole leaves nothing out.
-        let whole = PolyClip::new(&crate::fill::tests::star(121)).unwrap();
+        let whole = PolyClip::new(&crate::fill::tests::lattice(21)).unwrap();
         assert!(!whole.may_leave_out(&top) && !whole.clip_triangles(&top).is_empty());
     }
 
