@@ -405,6 +405,11 @@ fn should_pick_file_path(id: &str, params: &Value) -> bool {
 /// ([`crate::save_changed`]). `None` lets the engine save. JSON calls carry params and never get
 /// here; they report the loss in their result, and the engine refuses the changed file.
 fn user_qsave(app: &mut CadApp) -> Option<Result<Value, String>> {
+    // A DCL form owns the input: the engine refuses the save, and a question about the file
+    // would open above the form and take its clicks.
+    if let Err(e) = app.session.require_dialog_closed("qsave") {
+        return Some(Err(e.to_string()));
+    }
     if app.file_providers.enabled() {
         return Some(crate::file_provider_app::save(app, false));
     }
@@ -475,6 +480,10 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
                 app.set_status(hint);
                 return Some(Ok(Value::Null));
             }
+            // A form is open: APPLOAD cannot start, and the picked name would answer its callback.
+            if let Err(e) = app.session.require_dialog_closed("appload") {
+                return Some(Err(app.refuse_pick(e.to_string())));
+            }
             let dir = app.ui.last_lisp_dir.clone().unwrap_or_default();
             let was_prompting = app.session.prompting();
             return app.pick_then(Pick::Lisp(dir), move |app, path| {
@@ -500,6 +509,11 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             })
             .unwrap_or(Ok(Value::Null)),
         "ui.saveas" | "saveas" if no_path => {
+            // A form is open: the engine refuses the save, and a question about the file would
+            // open above the form.
+            if let Err(e) = app.session.require_dialog_closed("saveas") {
+                return Some(Err(app.refuse_pick(e.to_string())));
+            }
             let title = app.session.state().map(|s| s.title.clone()).ok();
             // `format` ("dxf" or "dwg") is only this dialog's suggestion. Without it, Save As uses
             // the user's default format, and neither call changes that default.
@@ -906,8 +920,16 @@ pub fn activate(app: &mut CadApp, id: &str) {
         }
         return;
     }
-    app.cmd.buffer.clear();
+    clear_typed_before(app, id);
     app.start(id);
+}
+
+/// Drop the half-typed command text before the command `id` starts. While a DCL form is open only
+/// New starts, so the text stays: it can be the answer a callback is waiting for.
+pub(crate) fn clear_typed_before(app: &mut CadApp, id: &str) {
+    if id == "new" || !app.session.dialog_active() {
+        app.cmd.buffer.clear();
+    }
 }
 
 /// Activate the menu command `id` from a native menu bar, which takes the Edit menu's key
@@ -990,6 +1012,10 @@ fn text_command(id: &str, mac: bool) -> Option<TextCommand> {
 /// Run `id` with default parameters without cancelling the active command, as the drafting
 /// toggles (F3, F7-F12, the status bar buttons) are in AutoCAD.
 pub fn run_transparent(app: &mut CadApp, id: &str) {
+    // Drafting toggles reach `execute` directly. A modal dialog already owns that input.
+    if app.session.dialog_active() && !id.starts_with("ui.") {
+        return;
+    }
     match app.session.execute(id, &json!({})) {
         Ok(v) => {
             if let Some(m) = v.get("message").and_then(Value::as_str) {
@@ -1111,9 +1137,10 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
     for item in queue {
         let (id, from_clipboard) = match item {
             QueuedShortcut::PasteTable(tsv) => {
-                app.cmd.buffer.clear();
-                if let Err(e) = app.session.start_paste_table(&tsv, None) {
-                    app.session.echo(e.to_string());
+                // A refused paste, as while a DCL dialog is open, keeps the typed text.
+                match app.session.start_paste_table(&tsv, None) {
+                    Ok(()) => app.cmd.buffer.clear(),
+                    Err(e) => app.session.echo(e.to_string()),
                 }
                 continue;
             }
@@ -1127,6 +1154,9 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
         }
         // ISOPLANE (F5, Ctrl+E) switches the plane without cancelling the active command.
         if id == "isoplane" {
+            if app.session.dialog_active() {
+                continue;
+            }
             if let Some(m) = app.session.execute(id, &json!({})).ok().and_then(|v| v.get("message").and_then(Value::as_str).map(str::to_string)) {
                 app.session.echo(m);
             }
@@ -1328,6 +1358,79 @@ mod reference_order_tests {
         let app = CadApp::new(Session::new(), Services::default());
         let edit = tree(&app).into_iter().find(|(m, _)| m == "Edit").map(|(_, e)| e).unwrap_or_default();
         assert_eq!(edit.iter().take(2).map(label).collect::<Vec<_>>(), ["Undo", "Redo"]);
+    }
+
+    /// Quick Properties and drafting keys do not change the drawing while a dialog owns input.
+    #[test]
+    fn dialog_blocks_quick_properties_and_drafting_shortcuts() {
+        use egui::{Event, Key, Modifiers, Pos2, Rect, Vec2 as EVec2};
+
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.execute("line", &serde_json::json!({ "points": [[0.0, 0.0], [10.0, 0.0]] })).unwrap();
+        let (handle, layer) = {
+            let doc = app.session.doc().unwrap();
+            let entity = doc.model.iter().next().unwrap();
+            (entity.handle, entity.common.layer.clone())
+        };
+        app.session.set_selection(vec![handle]);
+        app.session.execute("qpmode", &serde_json::json!({ "on": true })).unwrap();
+        app.session.settings.isoplane = cadcraft_engine::snap::iso::IsoPlane::Left;
+        let ortho = app.session.settings.orthomode;
+        let plane = app.session.settings.isoplane;
+
+        struct Remove(std::path::PathBuf);
+        impl Drop for Remove {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let made = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("cadcraft-dcl-shortcuts-{}-{made}", std::process::id()));
+        // `create_dir` fails on a folder that is already there, so only one made here is removed.
+        std::fs::create_dir(&dir).unwrap();
+        let _remove = Remove(dir.clone());
+        let path = dir.join("probe.dcl");
+        std::fs::write(&path, "probe : dialog {\n  label = \"Probe\";\n}\n").unwrap();
+        let quoted = path.display().to_string().replace('\\', "\\\\").replace('"', "\\\"");
+        app.cmdline(&format!("(progn (setq id (load_dialog \"{quoted}\")) (new_dialog \"probe\" id) (start_dialog))"));
+        assert!(app.session.dialog_active());
+
+        let ctx = egui::Context::default();
+        let press = |key: Key| egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, EVec2::new(900.0, 600.0))),
+            events: vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }],
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(press(Key::F5), |ui| super::shortcuts(&mut app, ui.ctx()));
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(press(Key::F8), |ui| super::shortcuts(&mut app, ui.ctx()));
+        out.textures_delta.clear();
+        assert_eq!(app.session.settings.isoplane, plane, "F5 stays blocked while the dialog owns input");
+        assert_eq!(app.session.settings.orthomode, ortho, "F8 stays blocked while the dialog owns input");
+        assert_eq!(app.session.doc().unwrap().entity(handle).unwrap().common.layer, layer);
+
+        let sel = vec![handle];
+        let qp_id = egui::Id::unique(("quick_properties", &sel));
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, EVec2::new(900.0, 600.0))), ..Default::default() };
+        let mut showed = false;
+        let mut out = egui::Context::default().run_ui(raw.clone(), |ui| {
+            crate::quick::quick_properties(&mut app, ui.ctx());
+            showed = ui.ctx().memory(|memory| memory.area_rect(qp_id).is_some());
+        });
+        out.textures_delta.clear();
+        assert!(!showed, "Quick Properties stays closed while the dialog owns input");
+        assert_eq!(app.session.doc().unwrap().entity(handle).unwrap().common.layer, layer);
+        assert_eq!(app.session.selection(), sel);
+
+        super::run_transparent(&mut app, "ui.panel.properties");
+        assert!(app.ui.docking.layout().contains(&crate::docking::Panel::Properties), "the properties inspector still opens");
+        assert!(app.session.dialog_active());
+
+        let drawings = app.session.summary()["documents"].as_array().map(Vec::len).unwrap_or(0);
+        app.start("new");
+        assert!(!app.session.dialog_active(), "New still cancels the waiting dialog");
+        let after = app.session.summary()["documents"].as_array().map(Vec::len).unwrap_or(0);
+        assert!(after > drawings);
     }
 }
 

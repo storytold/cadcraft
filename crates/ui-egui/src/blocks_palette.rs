@@ -1264,6 +1264,12 @@ fn insert(app: &mut CadApp, item: &Item, st: &State, explode: bool) -> bool {
         app.set_status(e.to_string());
         return false;
     }
+    // Cancelling a command can run its routine's `*error*` handler, which can open a form. The
+    // form owns the input and INSERT did not start: the answers below are not for it, and a
+    // Cancel would close it.
+    if app.session.dialog_active() {
+        return false;
+    }
     let star = explode || st.explode;
     if let Err(e) = app.session.input(Input::Text(if star { format!("*{name}") } else { name })) {
         app.set_status(e.to_string());
@@ -1433,6 +1439,39 @@ mod tests {
 
     fn item(name: &str) -> Item {
         Item { id: name.into(), label: name.into(), description: String::new(), picture: None, source: Source::Current }
+    }
+
+    /// A routine waits in LINE, and its `*error*` handler opens a form. The palette's click cancels
+    /// LINE, so the form opens during the click: INSERT does not start behind it, and the palette
+    /// must leave that form open instead of sending it a Cancel.
+    #[test]
+    fn a_form_opened_while_the_palette_cancels_a_command_stays_open() {
+        struct Remove(std::path::PathBuf);
+        impl Drop for Remove {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let made = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("cadcraft-palette-form-{}-{made}", std::process::id()));
+        // `create_dir` fails on a folder that is already there, so only one made here is removed.
+        std::fs::create_dir(&dir).unwrap();
+        let _remove = Remove(dir.clone());
+        let path = dir.join("probe.dcl");
+        std::fs::write(&path, "probe : dialog {\n  label = \"Probe\";\n  ok_cancel;\n}\n").unwrap();
+        let quoted = path.display().to_string().replace('\\', "\\\\").replace('"', "\\\"");
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.execute("line", &json!({ "points": [[0, 0], [4, 0]] })).unwrap();
+        make_block(&mut app.session, "BOLT");
+        let code = format!(
+            r#"(progn (setq id (load_dialog "{quoted}")) (defun *error* (m) (new_dialog "probe" id) (start_dialog))
+                      (command "line" "0,0" "5,0" pause))"#
+        );
+        assert!(app.cmdline(&code).is_none(), "{:?}", app.session.log);
+        assert!(app.session.running.is_some() && !app.session.dialog_active(), "LINE waits: {:?}", app.session.log);
+        assert!(!insert(&mut app, &item("BOLT"), &State::default(), false), "INSERT did not start");
+        assert!(app.session.dialog_active(), "the handler's form is still open: {:?}", app.session.log);
+        assert!(app.session.running.is_none());
     }
 
     /// The rotation shown in degrees is that rotation, in a drawing that measures angles otherwise.

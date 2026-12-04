@@ -286,7 +286,7 @@ pub fn toolsets(app: &mut CadApp, ui: &mut egui::Ui) {
             }
         }
         if let Some(c) = clicked {
-            app.cmd.buffer.clear();
+            crate::menus::clear_typed_before(app, c);
             app.start(c);
         }
     });
@@ -420,10 +420,14 @@ const LAYER_MENU_HEIGHT: f32 = 300.0;
 
 pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
+    let modal = app.session.dialog_active();
     section_header(ui, "Layers");
     // Layer tools row.
     let mut cmd = None;
     ui.horizontal(|ui| {
+        if modal {
+            ui.disable();
+        }
         ui.add_space(8.0);
         ui.spacing_mut().item_spacing = vec2(3.0, 0.0);
         for (icon, c, tip) in [
@@ -442,7 +446,7 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
             }
         }
     });
-    if let Some(c) = cmd {
+    if !modal && let Some(c) = cmd {
         if c.starts_with("ui.") {
             app.start(c);
         } else {
@@ -460,6 +464,9 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
     let mut set_current = None;
     let mut toggle: Option<(String, &str, bool)> = None;
     ui.horizontal(|ui| {
+        if modal {
+            ui.disable();
+        }
         ui.add_space(8.0);
         let w = ui.available_width() - 10.0;
         let (rect, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
@@ -551,6 +558,9 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
         ui.add_space(2.0);
         for (name, on, frozen, locked, color) in &layers {
             ui.horizontal(|ui| {
+                if modal {
+                    ui.disable();
+                }
                 ui.add_space(14.0);
                 if icons::button(ui, if *on { Icon::Bulb } else { Icon::BulbOff }, 18.0, "On/Off", false).clicked() {
                     toggle = Some((name.clone(), "on", !*on));
@@ -567,9 +577,14 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
                 if r.clicked() {
                     set_current = Some(name.clone());
                 }
-                crate::shortcut_menus::attach(app, &r, |app| crate::shortcut_menus::layer_entries(app, name));
+                if !modal {
+                    crate::shortcut_menus::attach(app, &r, |app| crate::shortcut_menus::layer_entries(app, name));
+                }
             });
         }
+    }
+    if modal {
+        return;
     }
     if let Some(n) = set_current {
         let _ = app.run("layer.current", json!({ "name": n }));
@@ -622,22 +637,11 @@ fn value_box(ui: &mut egui::Ui, text: &str, combo: bool, enabled: bool) -> egui:
 
 /// An editable numeric/text field that commits on Enter or focus loss.
 fn edit_field(ui: &mut egui::Ui, id: egui::Id, value: String) -> Option<String> {
-    let mut buf = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.clone());
+    let mut buf = crate::control::field_buffer(ui, id, &value);
     let w = ui.available_width() - 10.0;
     let te = id.with("te");
     let resp = ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut buf).id(te).font(crate::theme::body()));
-    let mut out = None;
-    // Keyboard focus from memory: `Response::has_focus` is false while the window itself is
-    // unfocused, which dropped the typed text every frame.
-    if ui.memory(|m| m.has_focus(te)) {
-        ui.data_mut(|d| d.insert_temp(id, buf.clone()));
-    } else {
-        ui.data_mut(|d| d.remove::<String>(id));
-    }
-    if resp.lost_focus() && buf != value {
-        out = Some(buf);
-    }
-    out
+    crate::control::field_result(ui, &resp, id, &buf, &value)
 }
 
 /// Text waiting in an attribute's Properties field, kept with the attribute it was typed into: a
@@ -672,8 +676,26 @@ fn attr_field(ui: &mut egui::Ui, id: egui::Id, a: &cadcraft_engine::AttributeRow
     let w = ui.available_width() - 10.0;
     let te = id.with("te");
     let resp = ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut buf).id(te).font(crate::theme::body()));
+    // As `control::field_result` does: text that a DCL form interrupts is kept. When the form is
+    // gone the field gets focus back, and the text waits for the user to leave the field again
+    // (Enter, Tab or a click elsewhere).
+    let waiting = id.with("waiting");
+    if !ui.is_enabled() {
+        if buf != a.value {
+            ui.data_mut(|d| {
+                d.insert_temp(id, PendingAttr { row: a.clone(), text: buf });
+                d.insert_temp(waiting, true);
+            });
+        }
+        return None;
+    }
     // Keyboard focus from memory, as in `edit_field`.
-    if ui.memory(|m| m.has_focus(te)) {
+    let focused = ui.memory(|m| m.has_focus(te));
+    if ui.data_mut(|d| d.remove_temp::<bool>(waiting)).is_some() && !focused {
+        resp.request_focus();
+        return None;
+    }
+    if focused {
         ui.data_mut(|d| d.insert_temp(id, PendingAttr { row: a.clone(), text: buf.clone() }));
     } else {
         ui.data_mut(|d| d.remove::<PendingAttr>(id));
@@ -693,7 +715,10 @@ fn take_stale_pending(ui: &mut egui::Ui, id: egui::Id, current: Option<&cadcraft
     // loses nothing.
     if let Some(p) = pending {
         *stale |= p.text != p.row.value;
-        ui.data_mut(|d| d.remove::<PendingAttr>(id));
+        ui.data_mut(|d| {
+            d.remove::<PendingAttr>(id);
+            d.remove::<bool>(id.with("waiting"));
+        });
     }
     ui.memory_mut(|m| m.surrender_focus(id.with("te")));
     true
@@ -949,6 +974,10 @@ fn shown_part(s: &str) -> String {
 
 /// Properties palette: the selection's common properties, or the current defaults when nothing is selected; formats lengths per drawing units and dispatches setter commands.
 pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
+    // The fields show this drawing's values, so its drafts belong to this drawing.
+    crate::control::note_field_drawing(ui.ctx(), app.session.state().map(|state| state.uid).unwrap_or(0));
+    let modal = app.session.dialog_active();
+    crate::dialogs::disable_if(modal, ui);
     let t = Tokens::get();
     properties_header(app, ui);
     let sel = app.session.selection();
@@ -982,7 +1011,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
                 value_box(ui, &name, false, false).on_hover_text(crate::tl!("Read-only"));
             });
             prop_row(ui, "Description", |ui| {
-                if let Some(text) = edit_field(ui, ui.scope_id().with("block_description"), description) {
+                if let Some(text) = edit_field(ui, ui.scope_id().with(("block_description", &name)), description) {
                     act("blocks.description", json!({ "description": text }));
                 }
             });
@@ -1104,7 +1133,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
             None => "Not available",
         };
         prop_row(ui, "Plot table type", |ui| read_only(ui, kind));
-        if let Some((c, p)) = action {
+        if !modal && let Some((c, p)) = action {
             let _ = app.run(c, p);
         }
         report_bad(app, bad);
@@ -1236,8 +1265,10 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
             let mut pct = ui.data_mut(|d| d.get_temp::<u8>(tid)).or(cur).unwrap_or(0);
             ui.horizontal(|ui| {
                 let label = ui.label(crate::tl!("Percent"));
-                // A slider shows the 0 to 90 range; its box takes a typed value.
-                let r = ui.add(egui::Slider::new(&mut pct, 0..=90)).labelled_by(label.id);
+                // A slider shows the 0 to 90 range; its box takes a typed value. A disabled one
+                // leaves a value outside the range as it is.
+                let clamping = if ui.is_enabled() { egui::SliderClamping::Always } else { egui::SliderClamping::Edits };
+                let r = ui.add(egui::Slider::new(&mut pct, 0..=90).clamping(clamping)).labelled_by(label.id);
                 if r.dragged() || r.has_focus() {
                     ui.data_mut(|d| d.insert_temp(tid, pct));
                 }
@@ -1643,6 +1674,11 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
             }
             _ => {}
         }
+    }
+    if modal {
+        // Nothing is written while a form is open, but text that was just dropped is still said so.
+        report_stale_attribute(app, att_stale);
+        return;
     }
     if let Some(mut p) = set {
         // A rotation is typed as shown (from ANGBASE, in the ANGDIR sense); properties.set takes it
@@ -2066,5 +2102,251 @@ mod tests {
         assert_eq!(rows.remove(0).0, "0", "the combo above the list shows the current layer");
         let order: Vec<&str> = rows.iter().map(|(t, _)| t.as_str()).collect();
         assert_eq!(order, names, "the list runs from top to bottom by name");
+    }
+    #[test]
+    fn a_pending_property_edit_survives_a_disabled_dialog_frame() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("pending-property-edit");
+        let value = "old";
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            ui.memory_mut(|memory| memory.request_focus(id.with("te")));
+            let _ = edit_field(ui, id, value.to_string());
+        });
+        out.textures_delta.clear();
+        let mut out =
+            ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events: vec![egui::Event::Text("new".into())], ..Default::default() }, |ui| {
+                let _ = edit_field(ui, id, value.to_string());
+            });
+        out.textures_delta.clear();
+        assert_eq!(crate::control::field_draft(&ctx, id).as_deref(), Some("oldnew"));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            ui.disable();
+            let _ = edit_field(ui, id, value.to_string());
+        });
+        out.textures_delta.clear();
+        assert_eq!(crate::control::field_draft(&ctx, id).as_deref(), Some("oldnew"), "the typed text is kept");
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            assert_eq!(edit_field(ui, id, value.to_string()), None, "the dialog closing does not write");
+        });
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            assert_eq!(edit_field(ui, id, value.to_string()), None, "still waiting for the user");
+        });
+        out.textures_delta.clear();
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(id.with("te")), "the kept field gets focus again");
+        let enter =
+            |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events: vec![enter(true), enter(false)], ..Default::default() }, |ui| {
+            assert_eq!(edit_field(ui, id, value.to_string()), Some("oldnew".into()), "Enter writes the kept text once")
+        });
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            assert_eq!(edit_field(ui, id, value.to_string()), None, "and not again");
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn a_pending_attribute_edit_survives_a_disabled_dialog_frame() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let line = app.run("line", serde_json::json!({ "points": [[0, 0], [10, 0]] })).unwrap()["handles"][0].clone();
+        let tag = app.run("attdef", serde_json::json!({ "tag": "NO", "default": "1", "at": [0, 1] })).unwrap()["handle"].clone();
+        app.run("block", serde_json::json!({ "name": "Tag", "base": [0, 0], "handles": [line, tag], "keep": "delete" })).unwrap();
+        let made = app.run("insert", serde_json::json!({ "name": "Tag", "at": [100, 0], "attribs": { "NO": "7" } })).unwrap();
+        let handle = cadcraft_engine::doc::Handle::parse_hex(made["handle"].as_str().unwrap()).unwrap();
+        let drawing = app.session.doc().unwrap();
+        let row = cadcraft_engine::attributes(drawing, handle).remove(0);
+
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("pending-attribute-edit");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0));
+        // One frame with the field; `disabled` is a form owning the input.
+        let frame = |events: Vec<egui::Event>, disabled: bool, take_focus: bool| {
+            let mut result = None;
+            let mut stale = false;
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                if take_focus {
+                    ui.memory_mut(|memory| memory.request_focus(id.with("te")));
+                }
+                if disabled {
+                    ui.disable();
+                }
+                result = attr_field(ui, id, &row, &mut stale);
+            });
+            out.textures_delta.clear();
+            assert!(!stale);
+            result
+        };
+        let enter =
+            |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        frame(vec![], false, true);
+        frame(vec![egui::Event::Text("new".into())], false, false);
+        assert_eq!(frame(vec![], true, false), None, "a form writes nothing");
+        assert_eq!(frame(vec![], false, false), None, "nor does its closing");
+        assert_eq!(frame(vec![], false, false), None, "the kept text waits for the user");
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(id.with("te")), "the kept field gets focus again");
+        assert_eq!(frame(vec![enter(true), enter(false)], false, false), Some("7new".into()), "Enter applies the kept text");
+    }
+
+    #[test]
+    fn an_unfocused_field_forgets_a_stale_draft() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("stale-property-edit");
+        let value = "old";
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            ui.memory_mut(|memory| memory.request_focus(id.with("te")));
+            let _ = edit_field(ui, id, value.to_string());
+        });
+        out.textures_delta.clear();
+        let mut out =
+            ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events: vec![egui::Event::Text("draft".into())], ..Default::default() }, |ui| {
+                let _ = edit_field(ui, id, value.to_string());
+            });
+        out.textures_delta.clear();
+        assert_eq!(crate::control::field_draft(&ctx, id).as_deref(), Some("olddraft"));
+        // The field is not drawn for a pass, then comes back without focus.
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |_ui| {});
+        out.textures_delta.clear();
+        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("elsewhere")));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |_ui| {});
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            assert_eq!(edit_field(ui, id, value.to_string()), None);
+        });
+        out.textures_delta.clear();
+        assert_eq!(crate::control::field_draft(&ctx, id), None, "the stale draft is gone");
+    }
+    #[test]
+    fn a_property_draft_belongs_to_its_drawing() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("drawing-property-edit");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0));
+        crate::control::note_field_drawing(&ctx, 1);
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            ui.memory_mut(|memory| memory.request_focus(id.with("te")));
+            let _ = edit_field(ui, id, "mine".to_string());
+        });
+        out.textures_delta.clear();
+        let mut out =
+            ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events: vec![egui::Event::Text(" typed".into())], ..Default::default() }, |ui| {
+                let _ = edit_field(ui, id, "mine".to_string());
+            });
+        out.textures_delta.clear();
+        assert_eq!(crate::control::field_draft(&ctx, id).as_deref(), Some("mine typed"));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            ui.disable();
+            let _ = edit_field(ui, id, "mine".to_string());
+        });
+        out.textures_delta.clear();
+        crate::control::note_field_drawing(&ctx, 2);
+        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("elsewhere")));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |_ui| {});
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            assert_eq!(edit_field(ui, id, "other".to_string()), None, "another drawing writes nothing");
+            assert_ne!(ui.memory(|memory| memory.focused()), Some(id.with("te")), "no focus from the kept draft");
+        });
+        out.textures_delta.clear();
+        assert_eq!(crate::control::field_draft(&ctx, id), None);
+        let enter =
+            |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events: vec![enter(true), enter(false)], ..Default::default() }, |ui| {
+            assert_eq!(edit_field(ui, id, "other".to_string()), None, "Enter writes nothing from the first drawing")
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn a_block_description_draft_belongs_to_its_block() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::by;
+
+        let mut app = CadApp::new(Session::new(), Services::default());
+        {
+            let state = app.session.state_mut().unwrap();
+            let doc = std::sync::Arc::make_mut(&mut state.doc);
+            for (name, description) in [("AlphaBlock", "Alpha description"), ("BetaBlock", "Beta description")] {
+                let mut block = cadcraft_doc::Block::new(name);
+                block.description = description.into();
+                doc.blocks.insert(name.into(), block.into());
+            }
+        }
+        app.session.execute("bedit", &json!({"name": "AlphaBlock"})).unwrap();
+        let mut h = Harness::builder().with_size(vec2(900.0, 700.0)).with_step_dt(0.25).build_ui_state(
+            move |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                crate::control::begin_frame(ui.ctx());
+                super::properties_section(app, ui);
+            },
+            app,
+        );
+        h.run_steps(2);
+        let field = h.get(by().role(egui::accesskit::Role::TextInput).value("Alpha description"));
+        field.focus();
+        h.run_steps(1);
+        h.get(by().role(egui::accesskit::Role::TextInput).value("Alpha description")).type_text(" typed");
+        h.run_steps(2);
+        h.state_mut().session.execute("bedit", &json!({"name": "BetaBlock"})).unwrap();
+        h.run_steps(2);
+        let beta = h.get(by().role(egui::accesskit::Role::TextInput).value("Beta description"));
+        assert!(!beta.is_focused(), "the draft of the first block gives no focus");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        let description = h.state().session.doc().unwrap().block("BetaBlock").map(|block| block.description.clone());
+        assert_eq!(description.as_deref(), Some("Beta description"), "nothing from the first block is written");
+    }
+
+    #[test]
+    fn a_property_draft_belongs_to_the_drawing_its_fields_show() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::by;
+
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.execute("setvar", &json!({"name": "TEXTSIZE", "value": 1.0})).unwrap();
+        app.session.execute("new", &json!({})).unwrap();
+        app.session.execute("setvar", &json!({"name": "TEXTSIZE", "value": 2.0})).unwrap();
+        app.session.execute("document.switch", &json!({"index": 0})).unwrap();
+        let switch = Rc::new(Cell::new(false));
+        let do_switch = switch.clone();
+        let mut h = Harness::builder().with_size(vec2(900.0, 700.0)).with_step_dt(0.25).build_ui_state(
+            move |ui, app: &mut CadApp| {
+                if ui.ctx().current_pass_index() == 0 {
+                    app.logic(ui.ctx());
+                    crate::control::begin_frame(ui.ctx());
+                    crate::chrome::file_tabs(app, ui);
+                    if do_switch.replace(false) {
+                        app.session.execute("document.switch", &json!({"index": 1})).unwrap();
+                    }
+                }
+                super::properties_section(app, ui);
+            },
+            app,
+        );
+        h.run_steps(3);
+        let field = h.get(by().role(egui::accesskit::Role::TextInput).label("Text height"));
+        field.focus();
+        h.run_steps(1);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(1);
+        h.get(by().role(egui::accesskit::Role::TextInput).label("Text height")).type_text("9");
+        h.run_steps(2);
+        assert_eq!(
+            h.get(by().role(egui::accesskit::Role::TextInput).label("Text height")).value(),
+            Some("9".to_string()),
+            "the draft is in the field"
+        );
+        switch.set(true);
+        // One step only: in this frame the tabs have switched the drawing before the palette draws.
+        h.run_steps(1);
+        let field = h.get(by().role(egui::accesskit::Role::TextInput).label("Text height"));
+        assert_eq!(field.value(), Some("2.0000".to_string()), "the new drawing shows its own value");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        assert_eq!(h.state().session.doc().unwrap().header.f64("TEXTSIZE", 0.0), 2.0);
     }
 }

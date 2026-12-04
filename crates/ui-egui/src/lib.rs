@@ -76,6 +76,8 @@ pub mod quick;
 pub mod save_changed;
 pub mod save_loss;
 pub mod shortcut_menus;
+#[cfg(test)]
+mod test_form;
 pub mod theme;
 pub mod title_bar;
 #[cfg(not(target_arch = "wasm32"))]
@@ -437,9 +439,38 @@ pub struct CadApp {
     pub updates_rt: updates_ui::Runtime,
 }
 
+/// Connect the slide decoder. The engine does not parse slide files itself.
+fn install_slide_decoder() {
+    cadcraft_engine::lisp::set_slide_decoder(decode_slide, cadcraft_io::slide::library_span);
+}
+
+fn decode_slide(bytes: &[u8]) -> Option<cadcraft_engine::lisp::SlideSource> {
+    use cadcraft_engine::lisp::{SlideSource, SlideSourcePrimitive, SlideSourceSolid, SlideSourceVector};
+    use cadcraft_io::slide::SlidePrim;
+
+    let slide = cadcraft_io::slide::decode(bytes)?;
+    let primitives = slide
+        .prims
+        .into_iter()
+        .map(|prim| match prim {
+            SlidePrim::Vector(line) => {
+                SlideSourcePrimitive::Vector(SlideSourceVector { x1: line.from.x, y1: line.from.y, x2: line.to.x, y2: line.to.y, color: line.color })
+            }
+            SlidePrim::Solid(solid) => SlideSourcePrimitive::Solid(SlideSourceSolid {
+                points: solid.points.into_iter().map(|point| (point.x, point.y)).collect(),
+                color: solid.color,
+            }),
+        })
+        .collect();
+    Some(SlideSource { high_x: slide.high_x, high_y: slide.high_y, primitives })
+}
+
 impl CadApp {
     /// Construct `CadApp` from a session and services with default UI state, options, canvas and command line; no control channel, capture geometry or pending shots are installed.
     pub fn new(mut session: Session, services: Services) -> Self {
+        install_slide_decoder();
+        // The egui window is what shows a DCL form.
+        session.enable_dialog_window();
         // The window draws frames, and `logic` ticks the session in each: an expression typed at
         // a prompt runs a slice per frame, so Esc reaches it.
         session.lisp_by_frames(true);
@@ -520,7 +551,7 @@ impl CadApp {
     /// [`Services::start_pick`] the dialog opens and this returns `Ok(Null)` at once: `then` runs
     /// in a later frame ([`Self::logic`]) with that drawing made active again (if something else
     /// was switched to meanwhile, such as a control-channel `document.switch`), and not at all if
-    /// the drawing was closed. Its error, if any, shows in the status bar. With no drawing open
+    /// the drawing was closed or a DCL form opened. Its error, if any, shows in the status bar. With no drawing open
     /// it refuses without showing a dialog. While one dialog is open, no other is shown: the
     /// request is refused with an error, also shown in the status bar.
     pub fn pick_then(
@@ -604,7 +635,10 @@ impl CadApp {
         if !was_prompting && self.session.prompting() {
             return Err(format!("{}: another command started while the file dialog was open; run it again.", id.to_ascii_uppercase()));
         }
-        self.session.start(id).map_err(|e| e.to_string())
+        self.session.start(id).map_err(|e| e.to_string())?;
+        // A DCL form can be open, or the cancel inside the start can open one: the command did
+        // not start, and the name its caller sends next is not for the form's callback.
+        self.session.require_dialog_closed(id).map_err(|e| e.to_string())
     }
 
     /// Act on the answer of a dialog started with [`Services::start_pick`], once it arrives.
@@ -620,10 +654,17 @@ impl CadApp {
                 self.set_status("The file dialog could not be shown.");
             }
             Ok(Some(path)) => {
-                if let Some(PendingPick { doc, then, .. }) = self.pending_pick.take()
-                    && let Err(e) = self.make_active(doc, &path).and_then(|()| then(self, path))
-                {
-                    self.set_status(e);
+                if let Some(PendingPick { doc, then, .. }) = self.pending_pick.take() {
+                    // A DCL form that opened while the dialog was up owns the input, and making the
+                    // drawing active again would end it: an answer for a drawing waits for nothing.
+                    let done = if doc.is_some() && self.session.dialog_active() {
+                        Err(format!("A DCL dialog opened before the file dialog answered; nothing was done with {path}."))
+                    } else {
+                        self.make_active(doc, &path).and_then(|()| then(self, path))
+                    };
+                    if let Err(e) = done {
+                        self.set_status(e);
+                    }
                 }
                 ctx.request_repaint();
             }
@@ -1108,6 +1149,8 @@ impl CadApp {
     /// pass index is zero. `current_pass_index() == 0` is therefore the frame guard: true on the
     /// first pass and every hidden tick, false on later passes.
     pub fn logic(&mut self, ctx: &egui::Context) {
+        // Who owns Escape for this pass, before any key handling can close the form.
+        crate::framework::note_dialog_owns_pass(ctx, self.session.dialog_active());
         file_provider_app::tick(self);
         // Consume-based queues: each item is handled once, whichever callback delivers it. A
         // reply arriving during a later pass is never starved until the next frame.
@@ -1168,11 +1211,15 @@ impl CadApp {
         ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
 
-    /// Whether a modal dialog is up: the "Save changes?" prompt, the lossy-save warning, the changed-file question or Drawing Recovery. The
-    /// floating panels' own OS windows take no input meanwhile (egui's `Modal` blocks only the
+    /// Whether a modal dialog is up: the "Save changes?" prompt, the lossy-save warning, the changed-file question, Drawing Recovery or
+    /// a DCL form. The floating panels' own OS windows take no input meanwhile (egui's `Modal` blocks only the
     /// main window). The app's other dialogs are ordinary windows that leave the drawing usable.
     pub fn shows_modal(&self) -> bool {
-        self.close_prompt().is_some() || self.save_loss.is_some() || self.save_changed.is_some() || !self.recovery.items.is_empty()
+        self.close_prompt().is_some()
+            || self.save_loss.is_some()
+            || self.save_changed.is_some()
+            || !self.recovery.items.is_empty()
+            || self.session.dialog_active()
     }
 
     /// Input hook: refresh the raw surface snapshot, put in keys forwarded from floating panels'

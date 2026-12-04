@@ -23,6 +23,10 @@ struct LpmState {
     renaming: Option<(String, String)>,
     /// (layer, buffer) while editing the description.
     describing: Option<(String, String)>,
+    /// The drawing, and its revision, that an open name or description editor was typed against.
+    drawing: Option<(u64, u64)>,
+    /// A DCL form has had the window locked since that editor opened.
+    held: bool,
     sort_desc: bool,
     state_name: String,
     state_sel: Option<String>,
@@ -144,7 +148,7 @@ pub fn color_palette(ui: &mut egui::Ui, id: egui::Id, current: Color, by: bool) 
             for (i, l) in ["R", "G", "B"].iter().enumerate() {
                 ui.label(*l);
                 if let Some(v) = c.get_mut(i) {
-                    ui.add(egui::DragValue::new(v).range(0..=255));
+                    ui.add(egui::DragValue::new(v).range(0..=255).clamp_existing_to_range(ui.is_enabled()));
                 }
             }
         });
@@ -220,6 +224,7 @@ pub(crate) fn natural_lower(s: &str) -> String {
 /// The Layer Properties Manager window.
 pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let t = Tokens::get();
+    let modal = app.session.dialog_active();
     let sid = egui::Id::unique("lpm_state");
     let mut st: LpmState = ctx.data_mut(|d| d.get_temp(sid)).unwrap_or_default();
     let mut actions: Vec<(&str, Value)> = Vec::new();
@@ -227,6 +232,16 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         *open = false;
         return;
     };
+    // Layers are known by name, so unfinished text must not outlive what the name meant. It goes
+    // when another drawing is shown. Once a form has held it, any change to the drawing drops it
+    // too, until the user finishes it: the routine may still be running after its form.
+    st.held = (st.held || modal) && (st.renaming.is_some() || st.describing.is_some());
+    if st.drawing.is_some_and(|(uid, revision)| uid != dst.uid || (st.held && revision != dst.revision)) {
+        (st.renaming, st.describing, st.held) = (None, None, false);
+    }
+    if !st.held {
+        st.drawing = Some((dst.uid, dst.revision));
+    }
     let d = &dst.doc;
     let cur = d.header.str("CLAYER", "0");
     let used = used_layers(d);
@@ -257,6 +272,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         .min_width(640.0)
         .resizable(true)
         .show(ctx, |ui| {
+            crate::dialogs::disable_while_dialog(app, ui);
             // ----- tool row -----
             ui.horizontal(|ui| {
                 if icons::button(ui, Icon::Plus, 24.0, "New Layer", false).clicked() {
@@ -267,6 +283,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     let name = format!("Layer{n}");
                     actions.push(("layer.new", json!({ "name": name })));
                     st.renaming = Some((name.clone(), name.clone()));
+                    st.held = false;
                     st.selected = Some(name);
                 }
                 if icons::button(ui, Icon::Close, 24.0, "Delete Layer", false).clicked()
@@ -414,6 +431,10 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             });
         });
     ctx.data_mut(|dd| dd.insert_temp(sid, st));
+    // The manager stays visible while the DCL dialog owns drawing input.
+    if modal {
+        return;
+    }
     for (c, p) in actions {
         let _ = app.run(c, p);
     }
@@ -564,7 +585,7 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
     // Transparency (commits when the drag or edit ends).
     let tid = egui::Id::unique(("lpm_tr", &name));
     let mut tr = ui.data_mut(|d| d.get_temp::<u8>(tid)).unwrap_or(l.transparency);
-    let r = ui.add(egui::DragValue::new(&mut tr).range(0..=90).speed(0.5));
+    let r = ui.add(egui::DragValue::new(&mut tr).range(0..=90).clamp_existing_to_range(ui.is_enabled()).speed(0.5));
     if r.dragged() || r.has_focus() {
         ui.data_mut(|d| d.insert_temp(tid, tr));
     }
@@ -607,10 +628,11 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
             let r = ui
                 .add(egui::TextEdit::singleline(&mut buf).desired_width(200.0).id(egui::Id::unique(("lpm_desc", &name))))
                 .accessible_name(crate::tl!("Description"));
-            if !r.has_focus() && !r.lost_focus() {
+            let waiting = editor_waits(ui);
+            if !waiting && !r.has_focus() && !r.lost_focus() {
                 r.request_focus();
             }
-            if r.lost_focus() {
+            if !waiting && r.lost_focus() {
                 if !ui.input(|i| i.key_pressed(egui::Key::Escape)) && buf != l.description {
                     actions.push(("layer.set", json!({ "name": name, "description": buf })));
                 }
@@ -624,9 +646,17 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
             let r = ui.add_sized([200.0, 20.0], egui::Label::new(text).sense(Sense::click()).truncate());
             if r.on_hover_text(crate::tl!("Double-click to edit the description")).double_clicked() {
                 st.describing = Some((name.clone(), l.description.clone()));
+                st.held = false;
             }
         }
     }
+}
+
+/// Whether a name or description editor must hold its text: a DCL form has it locked, or owns the
+/// keys of this pass. A waiting editor applies nothing, and doesn't ask for the keyboard, which
+/// would take it from the form.
+fn editor_waits(ui: &egui::Ui) -> bool {
+    !ui.is_enabled() || crate::framework::dialog_owns_pass(ui.ctx())
 }
 
 fn layer_identity(
@@ -664,10 +694,11 @@ fn layer_identity(
             let r = ui
                 .add(egui::TextEdit::singleline(&mut buf).desired_width(150.0).id(egui::Id::unique(("lpm_rename", &name))))
                 .accessible_name(crate::tl!("Name"));
-            if !r.has_focus() && !r.lost_focus() {
+            let waiting = editor_waits(ui);
+            if !waiting && !r.has_focus() && !r.lost_focus() {
                 r.request_focus();
             }
-            if r.lost_focus() {
+            if !waiting && r.lost_focus() {
                 let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
                 if !cancel && buf.trim() != name && !buf.trim().is_empty() {
                     actions.push(("layer.set", json!({ "name": name, "newName": buf.trim() })));
@@ -691,6 +722,7 @@ fn layer_identity(
             }
             if r.double_clicked() && name != "0" && !name.eq_ignore_ascii_case("Defpoints") {
                 st.renaming = Some((name.clone(), name.clone()));
+                st.held = false;
             }
             r.context_menu(|ui| {
                 if ui.button(crate::tl!("Set Current")).clicked() {
@@ -699,6 +731,7 @@ fn layer_identity(
                 }
                 if ui.button(crate::tl!("Rename Layer")).clicked() {
                     st.renaming = Some((name.clone(), name.clone()));
+                    st.held = false;
                     ui.close();
                 }
                 if ui.button(crate::tl!("Delete Layer")).clicked() {
@@ -793,5 +826,175 @@ mod tests {
         }
         let (first, last) = (heights[5], heights[29]);
         assert!(first > 0.0 && first < 700.0 && (last - first).abs() < 0.5, "window height drifted: {heights:?}");
+    }
+
+    /// The layer window with its `Walls` name or description editor open and "Roof" typed in it.
+    fn typing_in_the_layer_window(renaming: bool) -> egui_kittest::Harness<'static, CadApp> {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.session.execute("layer.new", &json!({ "name": "Walls" })).unwrap();
+        app.ui.dialog = Some("layers".into());
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1600.0, 1000.0)).with_accessibility_check(false).build_ui_state(
+            |ui, app: &mut CadApp| {
+                let ctx = ui.ctx().clone();
+                // The sort mark is in the app's fonts, which a test context doesn't load.
+                ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+                app.logic(&ctx);
+                crate::control::begin_frame(&ctx);
+                crate::dialogs::show(app, &ctx);
+            },
+            app,
+        );
+        let state = egui::Id::unique("lpm_state");
+        let mut st: LpmState = h.ctx.data_mut(|d| d.get_temp(state)).unwrap_or_default();
+        *(if renaming { &mut st.renaming } else { &mut st.describing }) = Some(("Walls".into(), String::new()));
+        h.ctx.data_mut(|d| d.insert_temp(state, st));
+        h.run_steps(3);
+        h.event(egui::Event::Text("Roof".into()));
+        h.run_steps(2);
+        assert_eq!(held_text(&h.ctx, renaming).as_deref(), Some("Roof"), "renaming {renaming}: the text was typed");
+        h
+    }
+
+    fn held_text(ctx: &egui::Context, renaming: bool) -> Option<String> {
+        let st: LpmState = ctx.data_mut(|d| d.get_temp(egui::Id::unique("lpm_state"))).unwrap_or_default();
+        (if renaming { st.renaming } else { st.describing }).map(|(_, text)| text)
+    }
+
+    /// A routine, with `before` and `after` around the form it opens. `tag` names its scratch folder.
+    fn open_form(h: &mut egui_kittest::Harness<'static, CadApp>, tag: &str, before: &str, after: &str) {
+        let dir = std::env::temp_dir().join(format!("cadcraft-layer-draft-{}-{tag}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("form.dcl");
+        std::fs::write(&file, "form : dialog { label = \"Form\"; ok_cancel; }").unwrap();
+        let path = file.display().to_string().replace('\\', "/");
+        let code = format!("(progn (setq id (load_dialog \"{path}\")) {before} (new_dialog \"form\" id) (start_dialog) {after} (princ))");
+        let err = h.state_mut().cmdline(&code);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(err.is_none(), "{err:?}");
+        h.run_steps(6);
+        assert!(h.state().session.dialog_active(), "{tag}: the form is open");
+    }
+
+    /// An unfinished name or description stays in its box while a DCL form owns the input, the
+    /// form keeps the keyboard, and the edit is applied only when the user finishes it.
+    #[test]
+    fn an_unfinished_layer_edit_waits_while_a_form_is_open() {
+        for renaming in [false, true] {
+            let mut h = typing_in_the_layer_window(renaming);
+            let editor = egui::Id::unique((if renaming { "lpm_rename" } else { "lpm_desc" }, "Walls"));
+            let stored = |app: &CadApp| {
+                let doc = &app.session.state().unwrap().doc;
+                (doc.layer("Walls").map(|l| l.description.clone()), doc.layer("Roof").is_some())
+            };
+
+            open_form(&mut h, &format!("waits-{renaming}"), "", "");
+            assert_eq!(held_text(&h.ctx, renaming).as_deref(), Some("Roof"), "renaming {renaming}: the unfinished text is kept");
+            assert_eq!(stored(h.state()), (Some(String::new()), false), "renaming {renaming}: nothing is applied behind the form");
+            // Tab reaches a control of the form, and the waiting box doesn't take the keyboard back.
+            h.key_press(egui::Key::Tab);
+            h.run_steps(2);
+            let held = h.ctx.memory(|m| m.focused());
+            assert!(held.is_some() && held != Some(editor), "renaming {renaming}: the form has the keyboard, not {held:?}");
+            h.run_steps(2);
+            assert_eq!(h.ctx.memory(|m| m.focused()), held, "renaming {renaming}: the form keeps the keyboard");
+
+            h.key_press(egui::Key::Escape);
+            h.run_steps(6);
+            assert!(!h.state().session.dialog_active(), "renaming {renaming}: Escape closed the form");
+            assert_eq!(held_text(&h.ctx, renaming).as_deref(), Some("Roof"), "renaming {renaming}: the text comes back");
+            h.key_press(egui::Key::Enter);
+            h.run_steps(3);
+            let want = if renaming { (None, true) } else { (Some("Roof".to_string()), false) };
+            assert_eq!(stored(h.state()), want, "renaming {renaming}: Enter applies it");
+        }
+    }
+
+    /// A routine can rename the layer being edited behind its form and give the old name to a new
+    /// layer. The held text must not move to that new layer.
+    #[test]
+    fn held_layer_text_does_not_move_to_a_layer_that_takes_the_name() {
+        let swap = r#"(command "-LAYER" "Rename" "Walls" "OldWalls" "New" "Walls" "")"#;
+        // The last routine is still running after its form, so its end can't be what drops the text.
+        let prompt = r#"(getpoint "Pick: ")"#;
+        // This one swaps only after the box has been unlocked again for some frames.
+        let later = format!("(repeat 1000000 (setq wait 1)) {swap} {prompt}");
+        let cases = [("swap-before", swap, ""), ("swap-after", "", swap), ("swap-then-prompt", swap, prompt), ("swap-later", "", later.as_str())];
+        for (tag, before, after) in cases {
+            for renaming in [false, true] {
+                let mut h = typing_in_the_layer_window(renaming);
+                open_form(&mut h, &format!("{tag}-{renaming}"), before, after);
+                h.key_press(egui::Key::Escape);
+                h.run_steps(6);
+                // A long routine runs one slice each frame.
+                for _ in 0..40 {
+                    if !h.state().session.lisp_busy() {
+                        break;
+                    }
+                    h.step();
+                }
+                h.run_steps(2);
+                h.key_press(egui::Key::Enter);
+                h.run_steps(3);
+                let session = &h.state().session;
+                let doc = &session.state().unwrap().doc;
+                assert!(doc.layer("OldWalls").is_some(), "{tag}: the routine swapped the layers: {:?}", session.log);
+                let taken = doc.layer("Walls").map(|l| l.description.clone());
+                assert_eq!(taken, Some(String::new()), "{tag}, renaming {renaming}: the new layer is untouched");
+                assert!(doc.layer("Roof").is_none(), "{tag}: nothing took the typed name");
+            }
+        }
+    }
+
+    /// "New Layer" changes the drawing and then takes the new name. That change must not close
+    /// the box, also when a form held the text that was open before it.
+    #[test]
+    fn new_layer_leaves_its_name_box_open() {
+        use egui_kittest::kittest::Queryable as _;
+        for held in [false, true] {
+            let mut h = typing_in_the_layer_window(false);
+            if held {
+                open_form(&mut h, "new-layer", "", "");
+                h.key_press(egui::Key::Escape);
+                h.run_steps(6);
+            }
+            h.get_by_label("New Layer").click();
+            h.run_steps(4);
+            let doc = &h.state().session.state().unwrap().doc;
+            assert!(doc.layer("Layer1").is_some(), "held {held}");
+            assert_eq!(doc.layer("Walls").map(|l| l.description.as_str()), Some("Roof"), "held {held}: leaving the box applied it");
+            assert_eq!(held_text(&h.ctx, true).as_deref(), Some("Layer1"), "held {held}");
+        }
+    }
+
+    /// A description that was waiting behind a form must not follow the user into another drawing,
+    /// which has a layer of the same name.
+    #[test]
+    fn a_waiting_layer_edit_stays_out_of_another_drawing() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.ui.dialog = Some("layers".into());
+        let ctx = egui::Context::default();
+        ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+        let frame = |app: &mut CadApp, events: Vec<egui::Event>| {
+            let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(1600.0, 1000.0));
+            let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                app.logic(ui.ctx());
+                crate::dialogs::show(app, ui.ctx());
+            });
+            out.textures_delta.clear();
+        };
+        let state = egui::Id::unique("lpm_state");
+        frame(&mut app, Vec::new());
+        let mut st: LpmState = ctx.data_mut(|d| d.get_temp(state)).unwrap_or_default();
+        st.describing = Some(("0".into(), "First drawing only".into()));
+        ctx.data_mut(|d| d.insert_temp(state, st));
+        app.session.execute("new", &json!({})).unwrap();
+        for _ in 0..3 {
+            frame(&mut app, Vec::new());
+        }
+        let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        frame(&mut app, vec![enter]);
+        frame(&mut app, Vec::new());
+        assert_eq!(app.session.state().unwrap().doc.layer("0").unwrap().description, "", "the second drawing is untouched");
     }
 }

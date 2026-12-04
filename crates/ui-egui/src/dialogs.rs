@@ -1,6 +1,7 @@
 //! Dialogs: Drafting Settings, Drawing Units, About, command reference, blocks; dispatches the
 //! Layer Properties Manager ([`crate::layers`]), Quick Select ([`crate::quick`]), Parameters
 //! Manager ([`crate::parametric`]) and the style and settings managers ([`crate::managers`]).
+//! A prepared DCL dialog is drawn here while `start_dialog` is waiting.
 
 use egui::{RichText, vec2};
 use serde_json::json;
@@ -8,11 +9,49 @@ use serde_json::json;
 use crate::CadApp;
 use crate::theme::Tokens;
 
+mod dcl;
+
+/// Draw the content of a floating window that can change the drawing, the selection or the
+/// session settings. While a DCL dialog owns the input it is disabled from this one rule, so no
+/// window can keep its own copy, and all of them work again when the form ends.
+pub(crate) fn disable_while_dialog(app: &CadApp, ui: &mut egui::Ui) {
+    disable_if(app.session.dialog_active(), ui);
+}
+
+/// The rule above, for a window whose closure cannot borrow the whole app (a field is borrowed).
+pub(crate) fn disable_if(modal: bool, ui: &mut egui::Ui) {
+    if modal {
+        ui.disable();
+    }
+}
+
+/// egui temp-data key: the dialog whose start already closed the popups other windows left open.
+fn closed_popups_id() -> egui::Id {
+    egui::Id::unique("cadcraft-dcl-closed-popups")
+}
+
 pub fn show(app: &mut CadApp, ctx: &egui::Context) {
+    // A drop-down another window left open must not stay live over the form. Close them once,
+    // when the dialog starts, so the form's own drop-downs still work. The Dynamic Input options
+    // menu belongs to the prompt it was opened at, not to the form's callbacks: it closes too.
+    let dialog = app.session.dialog_id();
+    let previous: Option<u64> = ctx.data_mut(|d| d.get_temp(closed_popups_id()));
+    if dialog.is_some() && dialog != previous {
+        egui::Popup::close_all(ctx);
+        app.cmd.options = None;
+    }
+    ctx.data_mut(|d| {
+        if let Some(id) = dialog {
+            d.insert_temp(closed_popups_id(), id);
+        } else {
+            d.remove::<u64>(closed_popups_id());
+        }
+    });
     crate::mtext_editor::show(app, ctx);
     crate::attentry::show(app, ctx);
     crate::line_editor::show(app, ctx);
     crate::quick::quick_properties(app, ctx);
+    dcl::dcl(app, ctx);
     let Some(d) = app.ui.dialog.clone() else { return };
     let mut open = true;
     match d.as_str() {
@@ -28,7 +67,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         "aliasedit" => crate::aliasdlg::dialog(app, ctx, &mut open),
         "find" => crate::finddlg::dialog(app, ctx, &mut open),
         crate::keys::DIALOG => crate::keys::dialog(app, ctx, &mut open),
-        "about" => about(ctx, &mut open),
+        "about" => about(app, ctx, &mut open),
         "preview" => crate::exchange::dialog(app, ctx, &mut open),
         "pdfimport" => crate::exchange::pdf_dialog(app, ctx, &mut open),
         "commands" => commands(app, ctx, &mut open),
@@ -58,6 +97,7 @@ fn dsettings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     // screen; the window still takes the height of its contents when they fit.
     let window = window.min_height(ctx.content_rect().height());
     window.show(ctx, |ui| {
+        disable_while_dialog(app, ui);
         egui::ScrollArea::vertical().show(ui, |ui| {
             let s = &mut app.session.settings;
             ui.heading(crate::tl!("Snap and Grid"));
@@ -82,7 +122,8 @@ fn dsettings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             ui.add_enabled_ui(s.polarsnap, |ui| {
                 ui.horizontal(|ui| {
                     let label = ui.label(crate::tl!("Polar distance"));
-                    ui.add(egui::DragValue::new(&mut s.polardist).speed(0.05).range(0.0..=1e6)).labelled_by(label.id);
+                    ui.add(egui::DragValue::new(&mut s.polardist).speed(0.05).range(0.0..=1e6).clamp_existing_to_range(ui.is_enabled()))
+                        .labelled_by(label.id);
                 });
             });
             ui.checkbox(&mut s.gridmode, crate::tl!("Grid On (F7)"));
@@ -90,7 +131,7 @@ fn dsettings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 let grid_label = ui.label(crate::tl!("Grid spacing"));
                 ui.add(egui::DragValue::new(&mut gridunit.x).speed(0.05).range(0.0..=1e6).clamp_existing_to_range(false)).labelled_by(grid_label.id);
                 let major_label = ui.label(crate::tl!("Major line every"));
-                ui.add(egui::DragValue::new(&mut s.gridmajor).range(1..=100)).labelled_by(major_label.id);
+                ui.add(egui::DragValue::new(&mut s.gridmajor).range(1..=100).clamp_existing_to_range(ui.is_enabled())).labelled_by(major_label.id);
             });
             ui.separator();
             ui.heading(crate::tl!("Polar Tracking"));
@@ -282,6 +323,7 @@ fn units(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let (mut apply, mut cancel) = (false, false);
     let title = crate::tl!("Drawing Units");
     egui::Window::new(title).id(egui::Id::unique("Drawing Units")).open(open).resizable(false).collapsible(false).show(ctx, |ui| {
+        disable_while_dialog(app, ui);
         let [lu, lp, au, ap, ins] = &mut v;
         let types = |t: &[(i64, &str)]| t.iter().map(|(k, l)| (*k, crate::i18n::t(l).to_string())).collect::<Vec<_>>();
         egui::Grid::new("units_grid").num_columns(2).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
@@ -335,7 +377,7 @@ fn units(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
 }
 
 /// About window with About, Contributors and Models tabs, version, licence and project links.
-fn about(ctx: &egui::Context, open: &mut bool) {
+fn about(app: &CadApp, ctx: &egui::Context, open: &mut bool) {
     let t = Tokens::get();
     let tab_id = egui::Id::unique("about_tab");
     egui::Window::new(crate::tl!("About CADCraft"))
@@ -344,6 +386,7 @@ fn about(ctx: &egui::Context, open: &mut bool) {
         .default_size(vec2(820.0, 420.0))
         .collapsible(false)
         .show(ctx, |ui| {
+            disable_while_dialog(app, ui);
             let mut tab = ui.data_mut(|d| d.get_temp::<u8>(tab_id)).unwrap_or(0);
             ui.horizontal(|ui| {
                 for (i, l) in ["About", "Contributors", "Models"].iter().enumerate() {
@@ -379,6 +422,7 @@ fn commands(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     egui::Window::new(crate::tl!("Command Reference")).id(egui::Id::unique("Command Reference")).open(open).default_size(vec2(640.0, 480.0)).show(
         ctx,
         |ui| {
+            disable_while_dialog(app, ui);
             let id = ui.scope_id().with("cmdfilter");
             let mut filter = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_default();
             ui.horizontal(|ui| {
@@ -417,6 +461,7 @@ fn commands(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
 /// Interface Language combo; selecting a language runs `ui.language` with its code.
 fn language(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     egui::Window::new(crate::tl!("Interface Language")).id(egui::Id::unique("interface_language")).open(open).resizable(false).show(ctx, |ui| {
+        disable_while_dialog(app, ui);
         egui::ComboBox::from_id_salt("interface_language_choice").selected_text(app.ui.interface_language.name()).show_ui(ui, |ui| {
             for preference in crate::i18n::Preference::for_picker() {
                 if ui.selectable_label(app.ui.interface_language == preference, preference.name()).clicked() {
@@ -430,6 +475,20 @@ fn language(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
 
 #[cfg(test)]
 mod tests {
+    /// The Dynamic Input options menu belongs to the prompt it was opened at. A form that opens
+    /// closes it, so a click on one of its rows can't answer the form's callback later.
+    #[test]
+    fn a_form_closes_the_dynamic_input_options_menu() {
+        let mut app = crate::CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.cmd.options = crate::dyninput::OptionsMenu::open(&["Undo".to_string(), "Close".to_string()]);
+        assert!(app.cmd.options.is_some());
+        let _form = crate::test_form::open(&mut app);
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| super::show(&mut app, ui.ctx()));
+        out.textures_delta.clear();
+        assert!(app.cmd.options.is_none(), "the options menu closed with the form's start");
+    }
+
     #[test]
     fn fractional_length_precisions_list_binary_fractions() {
         let labels = ["1\"", "1/2\"", "1/4\"", "1/8\"", "1/16\"", "1/32\"", "1/64\"", "1/128\"", "1/256\""];

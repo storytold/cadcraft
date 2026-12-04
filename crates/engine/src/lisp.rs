@@ -9,6 +9,10 @@
 pub type BlockSlots = HashMap<Handle, (Arc<cadcraft_doc::Entity>, Option<Handle>)>;
 
 pub mod builtins;
+pub mod dcl;
+mod dcl_image;
+mod dcl_load;
+mod dcl_prepare;
 mod drawing;
 pub mod eval;
 pub mod input;
@@ -56,6 +60,14 @@ pub struct Env {
     pub next_pickset: u32,
     pub files: HashMap<u32, builtins::LispFile>,
     pub next_file: u32,
+    /// DCL files `load_dialog` has loaded, by the positive handle returned to Lisp.
+    dialogs: HashMap<i32, dcl_load::LoadedDialog>,
+    /// Next handle to try. Unload frees a handle so a later load can reuse it.
+    next_dialog: i32,
+    /// The one dialog `new_dialog` prepared in this drawing, if any.
+    prepared: Option<dcl_prepare::PreparedDialog>,
+    /// The dialog `start_dialog` is waiting on, if one is active.
+    dialog: dcl_prepare::DialogRun,
     /// Entities `entdel` deleted (it brings them back when called again), with their space.
     pub deleted: HashMap<Handle, (cadcraft_doc::Space, Arc<cadcraft_doc::Entity>)>,
     /// Every entity's handle in creation order (`entlast`, `entnext`), with clones of the spaces
@@ -90,6 +102,10 @@ impl Default for Env {
             next_pickset: 1,
             files: HashMap::new(),
             next_file: 1,
+            dialogs: HashMap::new(),
+            next_dialog: 1,
+            prepared: None,
+            dialog: dcl_prepare::DialogRun::default(),
             deleted: HashMap::new(),
             order: None,
             block_next: None,
@@ -144,6 +160,10 @@ pub struct LispState {
     autoloaded: std::collections::HashSet<u64>,
     /// `acad.lsp` was loaded this session.
     acad_loaded: bool,
+    /// Next session-unique id for a dialog `start_dialog` activates.
+    next_dialog_id: u64,
+    /// Why this slice must refuse `start_dialog`. Empty for an interactive run.
+    dialog_refusal: Option<&'static str>,
     /// Memory caps (lowered by tests).
     pub(crate) limits: Limits,
     /// Interpreter steps all synchronous callbacks have run, nested ones included. A callback's
@@ -222,6 +242,9 @@ struct Run {
     /// An expression typed at a command's prompt ([`Session::lisp_eval_answer`]): blocking, with
     /// [`ANSWER_CAP`] steps instead of [`BLOCKING_CAP`].
     answer: bool,
+    /// The run began inside a script, so `start_dialog` refuses it. The run can wait for input
+    /// past the end of that script, and the rule stays with it.
+    scripted: bool,
     /// An answer the frames carry on ([`Session::lisp_by_frames`]): its value goes to the prompt
     /// when it ends, since the call that started it has returned.
     deferred: bool,
@@ -229,6 +252,8 @@ struct Run {
     steps: u64,
     /// The `*error*` handler is the one running.
     handler: bool,
+    /// A drawing change needs the handler's native command to end within this undo group.
+    finish_native_command: bool,
     /// Bytes of strings and printed text the run has made ([`value::charge_bytes`]).
     string_bytes: u64,
     /// Cons cells alive when the run started: cells the drawing's variables already hold don't
@@ -248,9 +273,8 @@ const BLOCKING_CAP: u64 = 500_000_000;
 const ANSWER_CAP: u64 = 20_000_000;
 
 impl Session {
-    /// The LISP environment of the active drawing.
-    fn lisp_env_take(&mut self) -> Env {
-        let uid = self.state().map(|s| s.uid).unwrap_or(0);
+    /// The LISP environment of drawing `uid`, not whichever drawing is active now.
+    fn lisp_env_take(&mut self, uid: u64) -> Env {
         self.lisp.envs.remove(&uid).unwrap_or_default()
     }
 
@@ -281,10 +305,10 @@ impl Session {
         self.lisp.active
     }
 
-    /// A prompt waits for input: a command's, or a LISP routine's `get…` function. Clicks and
-    /// typing answer it; with none, the interface is idle (clicks select, Delete erases).
+    /// Whether a drawing command, LISP input prompt, or modal dialog owns the input.
+    /// Idle drawing input becomes available when all of these finish.
     pub fn prompting(&self) -> bool {
-        self.running.is_some() || self.lisp_prompt().is_some()
+        self.running.is_some() || self.lisp_prompt().is_some() || self.dialog_active()
     }
 
     /// A routine is stopped, waiting for input or for a frame.
@@ -358,9 +382,11 @@ impl Session {
             inputs: inputs.into(),
             blocking,
             answer,
+            scripted: self.in_script,
             deferred: false,
             steps: 0,
             handler: false,
+            finish_native_command: false,
             string_bytes: 0,
             cells_at_start: value::live_cells(),
         }));
@@ -455,7 +481,7 @@ impl Session {
                 self.lisp_abort("Function cancelled");
                 return;
             }
-            let mut env = self.lisp_env_take();
+            let mut env = self.lisp_env_take(run.uid);
             value::set_string_budget(run.string_bytes, self.lisp.limits.string_bytes);
             value::set_cell_limit(self.lisp.limits.cells.max(run.cells_at_start));
             // What the routine feeds the command line is the program's input: the command it
@@ -467,12 +493,14 @@ impl Session {
             // (`vl-sort`'s comparator…) run inside one of its steps: they share what is left of
             // its allowance instead of each taking a callback's own.
             self.lisp.callback_ceiling = run.answer.then(|| self.lisp.callback_used.saturating_add(ANSWER_CAP.saturating_sub(run.steps)));
+            self.lisp.dialog_refusal = dialog_refusal_of(&run, self.dialog_window);
             let outcome = {
                 let machine = &mut run.machine;
                 let mut ctx = Ctx { s: self, env: &mut env, depth: 0 };
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| machine.run(&mut ctx, SLICE)))
             };
             self.program_input = program_input;
+            self.lisp.dialog_refusal = None;
             run.string_bytes = value::string_bytes_used();
             let outcome = match outcome {
                 Ok(o) => o,
@@ -511,6 +539,12 @@ impl Session {
                 self.lisp_error(LispError::quit(msg));
                 return;
             }
+            // A command in this slice may have changed drawings. A wait needs its owning drawing.
+            if matches!(&outcome, Outcome::Wait(_)) && self.state().map(|s| s.uid).ok() != Some(uid) {
+                self.lisp.run = Some(run);
+                self.lisp_abort("Function cancelled");
+                return;
+            }
             match outcome {
                 Outcome::Done(v) => {
                     self.lisp.run = Some(run);
@@ -547,6 +581,30 @@ impl Session {
                         continue;
                     }
                     run.waiting = Some(Need::Pause);
+                    self.lisp.run = Some(run);
+                    return;
+                }
+                Outcome::Wait(Need::Dialog) => {
+                    // A callback that finished without closing returns here with the dialog already
+                    // active. Activating again would drop the status and the position it recorded.
+                    // A blocking or scripted start never reaches this arm: the evaluator raises it.
+                    if self.lisp.envs.get(&run.uid).is_some_and(|env| env.dialog.active()) {
+                        run.waiting = Some(Need::Dialog);
+                        self.lisp.run = Some(run);
+                        return;
+                    }
+                    let position = self.lisp.envs.get(&run.uid).and_then(|env| env.prepared.as_ref().map(|dialog| dialog.position));
+                    if position.is_none() {
+                        run.machine.resume(Value::Nil);
+                        self.lisp.run = Some(run);
+                        continue;
+                    }
+                    self.lisp.next_dialog_id = self.lisp.next_dialog_id.saturating_add(1);
+                    let id = self.lisp.next_dialog_id;
+                    if let Some(env) = self.lisp.envs.get_mut(&run.uid) {
+                        env.dialog.activate(id, position.flatten());
+                    }
+                    run.waiting = Some(Need::Dialog);
                     self.lisp.run = Some(run);
                     return;
                 }
@@ -617,8 +675,15 @@ impl Session {
     /// The routine finished: print its value (command-line expressions), record its undo step.
     fn lisp_end(&mut self, result: std::result::Result<Value, String>) {
         let Some(run) = self.lisp.run.take() else { return };
+        if run.finish_native_command && self.running.is_some() && self.state().map(|st| st.uid).ok() == Some(run.uid) {
+            // Keep the routine's undo group open until its command finishes in this drawing.
+            self.cancel();
+        }
         let (deferred, handler) = (run.deferred, run.handler);
         self.lisp.active = false;
+        if let Some(env) = self.lisp.envs.get_mut(&run.uid) {
+            env.dialog.deactivate();
+        }
         let steps = std::mem::take(&mut self.lisp.steps);
         let mut env = self.lisp.envs.remove(&run.uid).unwrap_or_default();
         self.lisp_flush(&mut env, true);
@@ -652,22 +717,26 @@ impl Session {
     /// A LISP error: run `*error*` when the routine defined one, else print it.
     fn lisp_error(&mut self, e: LispError) {
         let Some(mut run) = self.lisp.run.take() else { return };
+        let uid = run.uid;
+        // Keep the handler's locals until it returns. A normal error already restored these.
+        let restores = run.machine.take_unwind_bindings();
         // A block definition the failed routine began is dropped: a later routine's entities
         // would otherwise go into it instead of the drawing (#1662). A definition still spans
         // runs that end normally.
-        if let Some(env) = self.lisp.envs.get_mut(&run.uid) {
+        if let Some(env) = self.lisp.envs.get_mut(&uid) {
             env.pending_block = None;
+            env.dialog.deactivate();
         }
         // The command a failed routine left running is cancelled.
         if self.running.is_some() {
             self.cancel();
         }
-        let handler = self.lisp.envs.get(&run.uid).map(|env| env.get("*ERROR*")).unwrap_or_default();
-        if !run.handler && matches!(handler, Value::Func(_) | Value::Subr(_)) {
+        let handler = self.lisp.envs.get(&uid).map(|env| env.get("*ERROR*")).unwrap_or_default();
+        if !run.handler && self.state().map(|s| s.uid).ok() == Some(uid) && matches!(handler, Value::Func(_) | Value::Subr(_)) {
             run.handler = true;
             run.waiting = None;
             run.print = false;
-            run.machine = Machine::calling(handler, vec![Value::str(&e.msg)]);
+            run.machine = Machine::calling_then_restore(handler, vec![Value::str(&e.msg)], restores);
             self.lisp.run = Some(run);
             self.lisp_drive();
             // The routine failed whatever its handler returned.
@@ -676,10 +745,14 @@ impl Session {
             }
             return;
         }
+        if let Some(env) = self.lisp.envs.get_mut(&uid) {
+            for group in restores {
+                eval::restore_bindings(env, group);
+            }
+        }
         self.lisp.run = Some(run);
-        let mut env = self.lisp_env_take();
+        let mut env = self.lisp_env_take(uid);
         self.lisp_flush(&mut env, true);
-        let uid = self.state().map(|s| s.uid).unwrap_or(0);
         self.lisp_env_put(uid, env);
         self.echo(format!("; error: {}", e.msg));
         self.lisp_end(Err(e.msg));
@@ -705,10 +778,63 @@ impl Session {
         }
     }
 
+    /// End input and unwind a cancellation handler that waits during a drawing change.
+    pub(crate) fn cancel_for_drawing_change(&mut self) {
+        if let Some(run) = self.lisp.run.as_mut() {
+            run.finish_native_command = true;
+        }
+        self.cancel();
+        if self.lisp_waiting() {
+            self.lisp_abort("Function cancelled");
+        }
+        // A handler may itself switch drawings and begin a command there.
+        if self.running.is_some() {
+            self.cancel();
+        }
+    }
+
     /// Stop the routine (Esc while it waits, its drawing closed) with `msg` as its error.
     pub fn lisp_abort(&mut self, msg: &str) {
         if self.lisp.run.is_some() {
+            // Leave the local `*error*` handler and its locals in place. `lisp_error` restores
+            // the outer bindings after that handler returns.
             self.lisp_error(LispError::quit(msg));
+        }
+    }
+
+    /// An event or callback failed. Unwind to a surrounding `vl-catch-all-apply` when there is one.
+    fn raise_dialog_error(&mut self, mut run: Box<Run>, mut env: Env, error: LispError) {
+        let uid = run.uid;
+        let message = error.msg.clone();
+        let quit = error.quit;
+        let caught = {
+            let mut ctx = Ctx { s: self, env: &mut env, depth: 0 };
+            run.machine.raise(&mut ctx, error).is_none()
+        };
+        if !caught || !env.dialog.in_action() {
+            env.dialog.deactivate();
+        }
+        self.lisp_env_put(uid, env);
+        run.waiting = None;
+        self.lisp.run = Some(run);
+        if caught {
+            self.lisp_drive();
+        } else if quit {
+            self.lisp_error(LispError::quit(message));
+        } else {
+            self.lisp_error(LispError::new(message));
+        }
+    }
+
+    /// A routine waits in `getstring`: whether its answer may contain spaces, as `(getstring T)`
+    /// asks. `None` when it waits for something else, or for nothing.
+    pub(crate) fn lisp_getstring(&self) -> Option<bool> {
+        match self.lisp.run.as_ref()?.waiting.as_ref()? {
+            Need::Get(req) => match req.kind {
+                input::GetKind::String { spaces } => Some(spaces),
+                _ => None,
+            },
+            _ => None,
         }
     }
 
@@ -740,6 +866,182 @@ impl Session {
             input::GetKind::Point | input::GetKind::Dist | input::GetKind::Angle { .. } => vec![line(b, cursor)],
             _ => Vec::new(),
         })
+    }
+
+    /// Give a tile event to the dialog `start_dialog` is waiting on. An event whose id is not the
+    /// active dialog, including one from a dialog that already closed, leaves the session unchanged.
+    pub fn dialog_event(&mut self, event: DialogEvent<'_>) -> crate::Result<DialogEventOutcome> {
+        if !self.lisp.run.as_ref().is_some_and(|run| matches!(run.waiting, Some(Need::Dialog))) {
+            return Ok(DialogEventOutcome::Ignored);
+        }
+        let Some(mut run) = self.lisp.run.take() else { return Ok(DialogEventOutcome::Ignored) };
+        let uid = run.uid;
+        if self.state().map(|st| st.uid).ok() != Some(uid) {
+            self.lisp.run = Some(run);
+            self.lisp_abort("Function cancelled");
+            return Ok(DialogEventOutcome::Ignored);
+        }
+        let mut env = self.lisp_env_take(uid);
+        if env.dialog.id() != event.id || event.position.is_some_and(|(x, y)| !x.is_finite() || !y.is_finite()) {
+            self.lisp_env_put(uid, env);
+            self.lisp.run = Some(run);
+            return Ok(DialogEventOutcome::Ignored);
+        }
+        let dispatch = env.prepared.as_ref().map(|dialog| dialog.action_for(event.key)).unwrap_or(dcl_prepare::DialogDispatch::Missing);
+        if let Some(text) = event.value
+            && !matches!(dispatch, dcl_prepare::DialogDispatch::Missing | dcl_prepare::DialogDispatch::Ignore)
+            && let Some(dialog) = env.prepared.as_ref()
+        {
+            let rejection = match dialog.can_set_tile(event.key, text) {
+                None => Some(DialogEventOutcome::Ignored),
+                Some(false) => Some(DialogEventOutcome::TextLimit),
+                Some(true) if !dialog.valid_event_value(event.key, text) => Some(DialogEventOutcome::Ignored),
+                Some(true) => None,
+            };
+            if let Some(outcome) = rejection {
+                self.lisp_env_put(uid, env);
+                self.lisp.run = Some(run);
+                return Ok(outcome);
+            }
+        }
+        match dispatch {
+            dcl_prepare::DialogDispatch::Missing | dcl_prepare::DialogDispatch::Ignore => {
+                self.lisp_env_put(uid, env);
+                self.lisp.run = Some(run);
+                Ok(DialogEventOutcome::Ignored)
+            }
+            dcl_prepare::DialogDispatch::Update | dcl_prepare::DialogDispatch::Close(_) => {
+                if let Err(error) = charge_dialog_event(&mut run, self.lisp.limits.string_bytes, 0, event.value, None) {
+                    self.raise_dialog_error(run, env, error);
+                    return Ok(DialogEventOutcome::Ignored);
+                }
+                if !apply_dialog_edit(&mut env, event.key, event.value, event.position) {
+                    self.lisp_env_put(uid, env);
+                    self.lisp.run = Some(run);
+                    return Ok(DialogEventOutcome::TextLimit);
+                }
+                let cancel = env.prepared.as_ref().is_some_and(|dialog| dialog.is_cancel_key(event.key));
+                if let dcl_prepare::DialogDispatch::Close(status) = dispatch {
+                    env.dialog.deactivate();
+                    run.waiting = None;
+                    run.machine.resume(Value::Int(status));
+                } else if cancel {
+                    // A cancel button with no action (or an update) closes with 0.
+                    env.dialog.deactivate();
+                    run.waiting = None;
+                    run.machine.resume(Value::Int(0));
+                }
+                self.lisp_env_put(uid, env);
+                let resume = run.waiting.is_none();
+                self.lisp.run = Some(run);
+                if resume {
+                    self.lisp_drive();
+                }
+                Ok(DialogEventOutcome::Applied)
+            }
+            dcl_prepare::DialogDispatch::Run { action, key } => {
+                // A tile's own action sees its key; a radio group's action sees the group's key.
+                let callback_key = key.as_deref().unwrap_or(event.key);
+                let cancel = env.prepared.as_ref().is_some_and(|dialog| dialog.is_cancel_key(event.key));
+                env.dialog.set_close_on_finish(cancel);
+                match self.prepare_dialog_action(&mut env, &mut run, &event, callback_key, &action) {
+                    Ok(()) => {
+                        self.lisp_env_put(uid, env);
+                        self.lisp.run = Some(run);
+                        self.lisp_drive();
+                        Ok(DialogEventOutcome::Applied)
+                    }
+                    Err(error) => {
+                        self.raise_dialog_error(run, env, error);
+                        Ok(DialogEventOutcome::Ignored)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Parse and bind one callback. The run's string budget pays before the parse and the new strings.
+    fn prepare_dialog_action(
+        &mut self,
+        env: &mut Env,
+        run: &mut Run,
+        event: &dcl_prepare::DialogEvent<'_>,
+        key: &str,
+        action: &str,
+    ) -> Result<(), LispError> {
+        charge_dialog_event(run, self.lisp.limits.string_bytes, key.len(), event.value, Some(action))?;
+        let forms = read::read_all(action)?;
+        let _ = apply_dialog_edit(env, event.key, event.value, event.position);
+        let value = env.prepared.as_ref().and_then(|dialog| dialog.get_tile(key)).unwrap_or_else(|| Arc::from(""));
+        let saved = bind_dialog_action(env, key, value, event.reason, event.image_position);
+        env.dialog.begin_action();
+        run.waiting = None;
+        run.machine.run_dialog_action(forms, saved);
+        Ok(())
+    }
+
+    /// The session-unique id of the active dialog, for the native adapter.
+    pub fn dialog_id(&self) -> Option<u64> {
+        let uid = self.state().ok()?.uid;
+        let dialog = &self.lisp.envs.get(&uid)?.dialog;
+        dialog.active().then_some(dialog.id()).filter(|id| *id != 0)
+    }
+
+    /// Whether `start_dialog` is waiting, or one of its callbacks is running.
+    pub fn dialog_active(&self) -> bool {
+        let Ok(uid) = self.state().map(|st| st.uid) else { return false };
+        self.lisp.envs.get(&uid).is_some_and(|env| env.dialog.active())
+    }
+
+    /// Refuse drawing input while a DCL dialog owns it.
+    pub fn require_dialog_closed(&self, command: &str) -> crate::Result<()> {
+        if self.dialog_active() {
+            return Err(crate::EngineError::Disabled(command.into(), "close the active DCL dialog before editing the drawing".into()));
+        }
+        Ok(())
+    }
+
+    /// `Some(false)` when `mode_tile` disabled the tile or an enclosing cluster. `None` for an unknown key.
+    pub fn dialog_tile_enabled(&self, key: &str) -> Option<bool> {
+        let uid = self.state().ok()?.uid;
+        self.lisp.envs.get(&uid)?.prepared.as_ref()?.tile_enabled(key)
+    }
+
+    /// A callback can rebuild a list before the native adapter sends a queued click.
+    /// A double-click commit can follow an applied selection while its row survives at the same index.
+    pub fn dialog_list_rows_current(&self, key: &str, rows: &Arc<Vec<Arc<str>>>, commit_at: Option<usize>) -> bool {
+        let Ok(uid) = self.state().map(|st| st.uid) else { return false };
+        self.lisp.envs.get(&uid).and_then(|env| env.prepared.as_ref()).is_some_and(|dialog| dialog.list_rows_current(key, rows, commit_at))
+    }
+
+    /// Whether the routine is ready for tile events. A suspended callback owns its own prompt.
+    pub fn dialog_waiting_for_tile(&self) -> bool {
+        self.dialog_active() && self.lisp.run.as_ref().is_some_and(|run| matches!(run.waiting, Some(Need::Dialog)))
+    }
+
+    /// Whether a dialog callback is waiting for a point from the drawing.
+    pub fn dialog_waiting_for_point(&self) -> bool {
+        self.dialog_active() && self.lisp_prompt().is_some_and(|prompt| prompt.accept.point)
+    }
+
+    /// The waiting dialog's title and controls in source order.
+    pub fn dialog_view(&self) -> Option<dcl_prepare::DialogView> {
+        if !self.dialog_waiting_for_tile() {
+            return None;
+        }
+        let uid = self.state().ok()?.uid;
+        let env = self.lisp.envs.get(&uid)?;
+        let id = env.dialog.id();
+        if id == 0 {
+            return None;
+        }
+        env.prepared.as_ref().map(|dialog| dialog.view(id))
+    }
+
+    /// Drain focus, selection, and highlight requests so the adapter applies each once.
+    pub fn take_dialog_requests(&mut self) -> Vec<dcl_prepare::DialogRequest> {
+        let Ok(uid) = self.state().map(|st| st.uid) else { return Vec::new() };
+        self.lisp.envs.get_mut(&uid).and_then(|env| env.prepared.as_mut()).map(|dialog| dialog.take_requests()).unwrap_or_default()
     }
 
     /// Give an input to a waiting routine. `true` when the routine took it.
@@ -786,9 +1088,9 @@ impl Session {
         }
     }
 
-    /// Whether commands' undo steps go into a running routine's (one step per routine).
+    /// Whether the active drawing owns the running routine's undo group.
     pub(crate) fn lisp_groups_undo(&self) -> bool {
-        self.lisp.active
+        self.routine_steps().is_some()
     }
 
     /// A command ends, `nested` when it ran inside another. Whether the running routine was
@@ -904,6 +1206,11 @@ impl Session {
     }
 }
 
+pub use dcl_image::{SlideSource, SlideSourcePrimitive, SlideSourceSolid, SlideSourceVector, set_slide_decoder};
+pub use dcl_prepare::{
+    DialogControl, DialogEvent, DialogEventOutcome, DialogImage, DialogPicture, DialogPrimitive, DialogRequest, DialogSolid, DialogVector, DialogView,
+};
+
 pub(crate) use drawing::from_json as drawing_from_json;
 pub(crate) use drawing::load_source;
 
@@ -928,6 +1235,59 @@ impl Session {
     }
 }
 
+/// Count the callback source, the new key, and an accepted edit before any of them is allocated.
+fn charge_dialog_event(run: &mut Run, budget: u64, key_bytes: usize, value: Option<&str>, action: Option<&str>) -> Result<(), LispError> {
+    value::set_string_budget(run.string_bytes, budget);
+    let bytes = key_bytes.saturating_add(value.map_or(0, str::len)).saturating_add(action.map_or(0, str::len));
+    let charged = value::charge_bytes(bytes);
+    run.string_bytes = value::string_bytes_used();
+    charged
+}
+
+/// Store an accepted edit and the dialog position. Rejected events never call this.
+/// `false` means the prepared dialog refused the value; the position still moves.
+fn apply_dialog_edit(env: &mut Env, key: &str, value: Option<&str>, position: Option<(f64, f64)>) -> bool {
+    if let Some(position) = position {
+        env.dialog.set_position(position);
+    }
+    match (value, env.prepared.as_mut()) {
+        (Some(text), Some(dialog)) => dialog.set_tile(key, Arc::from(text)).is_some(),
+        _ => true,
+    }
+}
+
+/// Bind the callback variables and remember their previous values for the frame that restores them.
+fn bind_dialog_action(env: &mut Env, key: &str, value: Arc<str>, reason: i32, image_position: Option<(i32, i32)>) -> Vec<(Sym, Option<Value>)> {
+    let (x, y) = image_position.map_or((Value::Nil, Value::Nil), |(x, y)| (Value::Int(x), Value::Int(y)));
+    let bindings = [
+        (Sym::new("$KEY"), Value::Str(Arc::from(key))),
+        (Sym::new("$VALUE"), Value::Str(value)),
+        (Sym::new("$REASON"), Value::Int(reason)),
+        (Sym::new("$DATA"), Value::Nil),
+        (Sym::new("$X"), x),
+        (Sym::new("$Y"), y),
+    ];
+    let mut saved = Vec::with_capacity(bindings.len());
+    for (sym, bound) in bindings {
+        saved.push((sym.clone(), env.globals.get(&sym).cloned()));
+        env.set(&sym, bound);
+    }
+    saved
+}
+
+/// Why `start_dialog` must fail for this run, before the dialog is activated.
+fn dialog_refusal_of(run: &Run, dialog_window: bool) -> Option<&'static str> {
+    if run.blocking {
+        Some("a dialog cannot start from a blocking call")
+    } else if run.scripted {
+        Some("a dialog cannot start from a script")
+    } else if !dialog_window {
+        Some("a dialog needs the CADCraft desktop window")
+    } else {
+        None
+    }
+}
+
 fn file_key(name: &str) -> String {
     let base = std::path::Path::new(&name.replace('\\', "/")).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(name).to_ascii_lowercase();
     base.strip_suffix(".lsp").map(str::to_string).unwrap_or(base)
@@ -940,3 +1300,6 @@ mod ucs_tests;
 
 #[cfg(test)]
 mod block_tests;
+
+#[cfg(test)]
+mod dcl_tests;

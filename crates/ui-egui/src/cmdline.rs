@@ -362,6 +362,13 @@ fn enable_ime(app: &mut CadApp, ctx: &egui::Context) {
 
 /// Handle keyboard input destined for the command line (with nothing or the drawing focused).
 pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
+    // A form waiting for a tile owns Enter and Escape. Leave both for it, including the window's
+    // cancel intent, so the form handles them once.
+    if app.session.dialog_waiting_for_tile() {
+        app.cmd.preedit.clear();
+        app.cmd.ime_on = false;
+        return;
+    }
     if crate::framework::widget_has_keyboard(ctx) {
         app.cmd.preedit.clear();
         app.cmd.ime_on = false;
@@ -385,6 +392,11 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
     }
     options_still_fit(app);
     for ev in events {
+        // A previous event in this batch can hand input back to the form, including through the
+        // options menu's `continue` paths. Do not pass later events to the command line.
+        if app.session.dialog_waiting_for_tile() {
+            break;
+        }
         app.cmd.forget_stale_first(dyn_frame(app).is_some());
         let space_is_text = app.session.space_is_text(&app.cmd.buffer);
         // The options menu takes the arrows, Enter and Escape; typing closes it.

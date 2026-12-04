@@ -27,7 +27,7 @@ impl Session {
         }
         let accepts_lisp = match self.current_prompt() {
             None => self.lisp_prompt().is_none(),
-            Some(p) => !p.accept.text && self.lisp_prompt().is_none() && !self.lisp_groups_undo(),
+            Some(p) => !p.accept.text && self.lisp_prompt().is_none() && !self.lisp_running(),
         };
         let rest = if self.running.is_none() { typed.trim_start() } else { typed };
         accepts_lisp && matches!(lisp_token_end(rest), Some(None))
@@ -48,6 +48,14 @@ impl Session {
                 self.lisp_run_until_input();
             } else {
                 self.lisp_settle_answer();
+            }
+            // While a dialog owns command-line input, only its callback's prompts take input. This
+            // comes after the carry-on, which can close the dialog or reach the next prompt.
+            if self.dialog_active() {
+                let Some(more) = self.dialog_input(rest, script, !first)? else { return Ok(()) };
+                first = false;
+                rest = more;
+                continue;
             }
             if self.running.is_none() {
                 if !script && !first {
@@ -91,6 +99,31 @@ impl Session {
         }
     }
 
+    /// Input while a dialog owns the command line. A typed line is one answer. In a script a space
+    /// still ends an answer; what is left of the line comes back. `(getstring T)` takes the whole
+    /// rest, and outside a string answer a parenthesized form stays one answer, as elsewhere in a
+    /// script. `answered` says that this script line already gave an answer.
+    fn dialog_input<'a>(&mut self, rest: &'a str, script: bool, answered: bool) -> Result<Option<&'a str>> {
+        if self.lisp_prompt().is_some() {
+            if script {
+                let (token, more) = match self.lisp_getstring() {
+                    // `(getstring T)` takes the rest of the line.
+                    Some(true) => (rest, None),
+                    // In a string a parenthesis is ordinary text: only a space or a tab ends it.
+                    Some(false) => rest.split_once([' ', '\t']).map_or((rest, None), |(token, more)| (token, Some(more))),
+                    None => next_token(rest),
+                };
+                self.typed(token)?;
+                return Ok(more);
+            }
+            self.typed(rest)?;
+        } else if script && !(answered && rest.is_empty()) {
+            // A space after the last answer is no new input. Anything else has no prompt to go to.
+            return Err(EngineError::Other("a script cannot run while a dialog is waiting for input".into()));
+        }
+        Ok(None)
+    }
+
     /// One token typed while a command runs.
     pub(crate) fn typed(&mut self, t: &str) -> Result<()> {
         self.typed_token(t, true)
@@ -101,22 +134,29 @@ impl Session {
     /// let `(setq q "!q")` evaluate itself forever and overflow the stack (#1920).
     fn typed_token(&mut self, t: &str, lisp: bool) -> Result<()> {
         let Some(prompt) = self.current_prompt() else { return Ok(()) };
+        let modal = self.dialog_active();
+        // At a raw text callback prompt, spaces are part of the answer.
+        if modal && !t.is_empty() && prompt.raw && prompt.accept.text && !prompt.accept.point && !prompt.accept.number {
+            return self.input(Input::Text(t.to_owned()));
+        }
         let tt = t.trim();
         if tt.is_empty() {
             return self.input(Input::Enter);
         }
-        // FROM, M2P, point filters, `<a` (before `'`: `'_from` is a modifier).
-        if let Some(r) = self.typed_modifier(&prompt, tt) {
+        // FROM, M2P, point filters, `<a` (before `'`: `'_from` is a modifier). Not while a dialog
+        // owns the input: a modifier hands its point straight to the running command, past the
+        // dialog's guard and the callback that asked.
+        if !modal && let Some(r) = self.typed_modifier(&prompt, tt) {
             return r;
         }
         // Transparent command.
-        if tt.starts_with('\'') {
+        if !modal && tt.starts_with('\'') {
             return self.start(tt);
         }
         // A LISP expression typed at a command's prompt: its value is the answer, so it runs to
         // the end first, with a short allowance (the interface waits for it).
         // Not at a free-text prompt: there the text is the answer (CAL takes "(3+4)*2").
-        if lisp && lisp_expression(tt) && !prompt.accept.text && self.lisp_prompt().is_none() && !self.lisp_groups_undo() {
+        if lisp && lisp_expression(tt) && !prompt.accept.text && self.lisp_prompt().is_none() && !self.lisp_running() {
             let src = tt.strip_prefix('!').unwrap_or(tt).to_string();
             let v = match self.lisp_eval_answer(&src) {
                 Ok(Some(Ok(v))) => v,
@@ -161,7 +201,11 @@ impl Session {
         if prompt.accept.point {
             self.note_tilted_ucs();
             if let Some(p) = self.parse_typed_point3(tt, self.last_point3()) {
-                self.last_polar = prompt::parse_polar_text(tt, &self.angle_settings());
+                // LINE may take a saved polar entry in place of its next point, so a callback's
+                // own entry is not saved for the command that waits behind its form.
+                if !modal {
+                    self.last_polar = prompt::parse_polar_text(tt, &self.angle_settings());
+                }
                 self.point_z = p.z;
                 let r = self.input(Input::Point(p.xy()));
                 self.point_z = 0.0;

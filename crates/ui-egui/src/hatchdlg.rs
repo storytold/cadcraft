@@ -385,6 +385,10 @@ pub fn open_create(app: &mut CadApp, gradient: bool) {
 /// Edit mode (HATCHEDIT, right-click, double-click) on the selected hatches; with none selected,
 /// pick a hatch first.
 pub fn open_edit(app: &mut CadApp) {
+    // HATCHEDIT does not start while a DCL form is open.
+    if app.session.dialog_active() {
+        return;
+    }
     let Ok(st) = app.session.state() else { return };
     let (mut edit, mut create) = (edit_state(&st.doc, st.uid, st.shown_selection()), create_state(&st.doc, st.uid, false));
     create.space = st.edit_space();
@@ -411,6 +415,15 @@ pub fn start_pick(app: &mut CadApp, mode: PickMode) {
     app.session.hatch_picks = None;
     app.ui.dialog = None;
     app.start("hatchpick");
+    // A DCL form owns the input (the cancel of a running command can open one): HATCHPICK did not
+    // start, and the keyword below would answer the form's callback. The window stays as it was.
+    if app.session.dialog_active() {
+        if let Some(st) = app.hatch_dlg.as_mut() {
+            st.picking = None;
+        }
+        app.ui.dialog = Some("hatch".into());
+        return;
+    }
     let kw = match mode {
         PickMode::Points => "Points",
         PickMode::TileRect => "TileRect",
@@ -581,6 +594,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     // Esc cancels, as the Cancel button does.
     let mut action = if crate::framework::escape_pressed(ctx) { Action::Cancel } else { Action::None };
     egui::Window::new(title).id(egui::Id::unique("hatch_dialog")).open(open).collapsible(false).resizable(false).show(ctx, |ui| {
+        crate::dialogs::disable_while_dialog(app, ui);
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(340.0);

@@ -182,6 +182,10 @@ pub(crate) fn click(app: &mut CadApp, (h, g): (Handle, DynGrip)) {
 /// sets the property (one undo step); a click elsewhere closes it.
 pub(crate) fn menu(app: &mut CadApp, ctx: &egui::Context, xf: &Xf) {
     let Some((h, g)) = app.canvas.dyn_menu.clone() else { return };
+    // A DCL form that opened while the list was open owns the input: the list waits behind it.
+    if app.session.dialog_active() {
+        return;
+    }
     let current = app
         .session
         .state()
@@ -223,6 +227,43 @@ mod tests {
 
     use super::of_selection;
     use crate::{CadApp, Services};
+
+    /// A list grip's choices are drawn above windows. A list that is open when a DCL form opens (a
+    /// control request can open one) is not drawn while the form is open, stays open, and comes
+    /// back after the form.
+    #[test]
+    fn an_open_list_waits_behind_a_form() {
+        use cadcraft_engine::doc::dynblock::{DynGrip, GripPart, GripShape};
+        use cadcraft_geom::Vec2;
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let grip = DynGrip {
+            node: 7,
+            part: GripPart::At,
+            shape: GripShape::List,
+            at: Vec2::new(0.0, 0.0),
+            dir: Vec2::new(0.0, 0.0),
+            property: "Visibility".into(),
+            choices: vec!["Open".into(), "Closed".into()],
+        };
+        app.canvas.dyn_menu = Some((Handle::parse_hex("1F").unwrap(), grip));
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let xf = crate::canvas::Xf { rect: screen, center: Vec2::new(0.0, 0.0), scale: 1.0, twist: 0.0 };
+        let shown = |app: &mut CadApp| {
+            for _ in 0..2 {
+                let raw = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+                let mut out = ctx.run_ui(raw, |ui| super::menu(app, ui.ctx(), &xf));
+                out.textures_delta.clear();
+            }
+            ctx.memory(|m| m.areas().visible_layer_ids().iter().any(|l| l.order == egui::Order::Foreground))
+        };
+        assert!(shown(&mut app), "the list shows with no form open");
+        let _form = crate::test_form::open(&mut app);
+        assert!(!shown(&mut app), "not drawn above the form");
+        assert!(app.canvas.dyn_menu.is_some(), "the list stays open");
+        app.session.cancel();
+        assert!(shown(&mut app), "the list comes back after the form");
+    }
 
     /// DXF text from lines of `code value`.
     fn dxf(src: &str) -> String {
