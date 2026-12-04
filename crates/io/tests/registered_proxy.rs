@@ -65,7 +65,16 @@ fn check(bytes: &[u8], name: &str) -> cadcraft_doc::Drawing {
     assert_eq!(proxy.payload.bit_count, 9);
     assert_eq!(proxy.payload.data(), [0xA5, 0x80]);
     assert_eq!(proxy.graphics.data(), [0x12, 0x34, 0x56]);
-    let class = classes.get(usize::try_from(proxy.class_id - 500).unwrap()).unwrap();
+    // The DXF refers to the CLASSES section by ordinal, while the decoder renumbers
+    // that same proxy against its document class table.
+    let entities = sections.iter().find(|s| s.name == "ENTITIES").unwrap();
+    let records = craft_dxf::records(&entities.tags);
+    let (_, record) = records.iter().find(|(kind, _)| kind == "ACAD_PROXY_ENTITY").unwrap();
+    let file_id = record.iter().skip_while(|t| t.code != 100 || t.str() != "AcDbProxyEntity").find(|t| t.code == 91).unwrap().i64();
+    let class = classes.get(usize::try_from(file_id - 500).unwrap()).unwrap();
+    let decoded_class = decoded.classes.iter().find(|c| i32::from(c.class_number) == proxy.class_id).unwrap();
+    assert_eq!(decoded_class.dxf_name, "SPDSNOTEPOSITION");
+    assert_eq!(decoded_class.cpp_class_name, "mcsDbObjectNotePosition");
     assert!(class.1.iter().any(|t| t.code == 1 && t.str() == "SPDSNOTEPOSITION"));
     assert!(class.1.iter().any(|t| t.code == 2 && t.str() == "mcsDbObjectNotePosition"));
     drawing
@@ -121,7 +130,7 @@ fn duplicate_names_keep_distinct_classes_for_entities_and_dictionary_objects() {
     cadcraft_io::dwg_worker::allow_in_process();
     let source = duplicate_class_dxf();
     for binary in [false, true] {
-        let input = if binary { craft_dxf::write_binary(&craft_dxf::parse(&source).unwrap(), true) } else { source.clone() };
+        let input = if binary { craft_dxf::write_binary(&craft_dxf::parse(&source).unwrap(), true).unwrap() } else { source.clone() };
         let mut drawing = cadcraft_io::read(&input, "source.dxf").unwrap();
         for _ in 0..3 {
             for name in ["copy.dxf", "copy.dwg"] {

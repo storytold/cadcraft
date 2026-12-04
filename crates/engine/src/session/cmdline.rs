@@ -5,6 +5,8 @@ impl Session {
     /// script line (see [`Session::script`]), so `MOVE L  0,0 5,5` ends the selection with the
     /// second space and `ERASE L ` with the trailing one. Input after the command ends is ignored.
     pub fn cmdline(&mut self, text: &str) -> Result<()> {
+        // The line is typed at the prompt that follows the value the frames are working out.
+        self.lisp_settle_answer();
         let t = text.trim_end_matches(['\r', '\n']);
         // The command line types spaces literally at free-text prompts: the line is one input.
         if self.current_prompt().is_some_and(|p| p.accept.text && !p.accept.point && !p.accept.number) {
@@ -44,6 +46,8 @@ impl Session {
             // comes after that routine: carry it on first, as the window's frames would.
             if script {
                 self.lisp_run_until_input();
+            } else {
+                self.lisp_settle_answer();
             }
             if self.running.is_none() {
                 if !script && !first {
@@ -122,28 +126,7 @@ impl Session {
                     return Ok(());
                 }
             };
-            return match v {
-                lisp::value::Value::Nil => Ok(()),
-                lisp::value::Value::Int(i) => self.typed_token(&i.to_string(), false),
-                lisp::value::Value::Real(r) => self.typed_token(&format!("{r}"), false),
-                lisp::value::Value::Str(s) => self.typed_token(&s, false),
-                other => match other.as_point() {
-                    // A point from LISP is in the current UCS, as typed coordinates are, and a 3D
-                    // point keeps its Z, as a typed `x,y,z` does.
-                    Some(p) => {
-                        let ucs = self.input_ucs();
-                        let xy = ucs.to_wcs(Vec2::new(p[0], p[1]));
-                        self.point_z = p.get(2).copied().filter(|z| z.is_finite()).map_or(0.0, |z| ucs.to_wcs3(Vec3::new(p[0], p[1], z)).z);
-                        let r = self.input(Input::Point(xy));
-                        self.point_z = 0.0;
-                        r
-                    }
-                    None => {
-                        self.echo(format!("Invalid input: {}", lisp::value::to_text(&other, true)));
-                        Ok(())
-                    }
-                },
-            };
+            return self.lisp_answer(v);
         }
         // At "Select objects" prompts the selection modes (Previous, Last, ALL) win over a command
         // keyword sharing the letter (HATCH's "picK internal point" against `P`). A word typed with
@@ -205,6 +188,32 @@ impl Session {
             }
         }
         self.input(Input::Text(tt.to_string()))
+    }
+
+    /// Answer the running command's prompt with the value of a LISP expression typed at it.
+    pub(crate) fn lisp_answer(&mut self, v: lisp::value::Value) -> Result<()> {
+        match v {
+            lisp::value::Value::Nil => Ok(()),
+            lisp::value::Value::Int(i) => self.typed_token(&i.to_string(), false),
+            lisp::value::Value::Real(r) => self.typed_token(&format!("{r}"), false),
+            lisp::value::Value::Str(s) => self.typed_token(&s, false),
+            other => match other.as_point() {
+                // A point from LISP is in the current UCS, as typed coordinates are, and a 3D
+                // point keeps its Z, as a typed `x,y,z` does.
+                Some(p) => {
+                    let ucs = self.input_ucs();
+                    let xy = ucs.to_wcs(Vec2::new(p[0], p[1]));
+                    self.point_z = p.get(2).copied().filter(|z| z.is_finite()).map_or(0.0, |z| ucs.to_wcs3(Vec3::new(p[0], p[1], z)).z);
+                    let r = self.input(Input::Point(xy));
+                    self.point_z = 0.0;
+                    r
+                }
+                None => {
+                    self.echo(format!("Invalid input: {}", lisp::value::to_text(&other, true)));
+                    Ok(())
+                }
+            },
+        }
     }
 
     /// Run a script, as AutoCAD reads one: a space or a line end ends an input, and an empty

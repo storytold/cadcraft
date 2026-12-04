@@ -43,6 +43,8 @@ pub enum Preference {
     Swedish,
     #[serde(rename = "ar")]
     Arabic,
+    #[serde(rename = "he")]
+    Hebrew,
     #[serde(rename = "hu")]
     Hungarian,
     #[serde(rename = "tr")]
@@ -59,9 +61,11 @@ pub enum Preference {
     Dutch,
     #[serde(rename = "pt-PT")]
     Portuguese,
+    #[serde(rename = "fi")]
+    Finnish,
 }
 impl Preference {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 26] = [
         Self::Auto,
         Self::English,
         Self::Greek,
@@ -78,6 +82,7 @@ impl Preference {
         Self::Korean,
         Self::Swedish,
         Self::Arabic,
+        Self::Hebrew,
         Self::Hungarian,
         Self::Turkish,
         Self::Georgian,
@@ -86,13 +91,14 @@ impl Preference {
         Self::Tamil,
         Self::Dutch,
         Self::Portuguese,
+        Self::Finnish,
     ];
 
     /// Every preference in the order the Interface Language dialog lists them: Auto, then English
     /// (the source language), then the rest by the language's own name with accents folded, so
     /// Čeština sits under C and Magyar under M. Names in other scripts follow the Latin ones in
-    /// code point order: Greek, Cyrillic, Arabic, Tamil, Georgian, then the CJK languages. The
-    /// order follows the registry's native name even where the dialog shows an English label
+    /// code point order: Greek, Cyrillic, Hebrew, Arabic, Tamil, Georgian, then the CJK languages.
+    /// The order follows the registry's native name even where the dialog shows an English label
     /// instead (Korean without a Hangul face), so the list does not reorder when a font appears.
     pub fn for_picker() -> Vec<Self> {
         let mut rest: Vec<Self> = Self::ALL.into_iter().filter(|p| !matches!(p, Self::Auto | Self::English)).collect();
@@ -132,6 +138,7 @@ impl Preference {
             Self::Korean => "ko",
             Self::Swedish => "sv",
             Self::Arabic => "ar",
+            Self::Hebrew => "he",
             Self::Hungarian => "hu",
             Self::Turkish => "tr",
             Self::Georgian => "ka",
@@ -140,7 +147,13 @@ impl Preference {
             Self::Tamil => "ta",
             Self::Dutch => "nl",
             Self::Portuguese => "pt-PT",
+            Self::Finnish => "fi",
         }
+    }
+
+    /// Picker label for Hebrew given whether a Hebrew UI font is available.
+    pub(crate) fn hebrew_picker_name(can_show: bool) -> &'static str {
+        if can_show { "עברית" } else { "Hebrew" }
     }
 
     pub fn name(self) -> &'static str {
@@ -167,6 +180,7 @@ impl Preference {
             }
             Self::Swedish => "Svenska",
             Self::Arabic => "العربية",
+            Self::Hebrew => Self::hebrew_picker_name(crate::theme::can_show("he")),
             Self::Hungarian => "Magyar",
             Self::Turkish => "Türkçe",
             // Georgian letters come from the craft-fonts Georgian face; a build without it shows
@@ -198,6 +212,7 @@ impl Preference {
             }
             Self::Dutch => "Nederlands",
             Self::Portuguese => "Português (Portugal)",
+            Self::Finnish => "Suomi",
         }
     }
 
@@ -227,6 +242,7 @@ impl Preference {
             Self::Korean => "ko",
             Self::Swedish => "sv",
             Self::Arabic => "ar",
+            Self::Hebrew => "he",
             Self::Hungarian => "hu",
             Self::Turkish => "tr",
             Self::Georgian => "ka",
@@ -236,6 +252,7 @@ impl Preference {
             Self::Dutch => "nl",
             Self::Portuguese => "pt-PT",
             Self::Auto => locales.iter().find_map(|s| resolve_locale(s, language_is_available)).unwrap_or("en"),
+            Self::Finnish => "fi",
         }
     }
 }
@@ -251,7 +268,7 @@ pub struct Language {
     catalog: OnceLock<Catalog<'static>>,
 }
 
-pub static LANGUAGES: [Language; 23] = [
+pub static LANGUAGES: [Language; 25] = [
     Language { code: "en", name: "English", source: "", plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
     Language { code: "pl", name: "Polski", source: include_str!("i18n/pl.tsv"), plural: plural_pl, plural_forms: 3, catalog: OnceLock::new() },
     // Greek: one for exactly 1; other for zero and all other integer counts.
@@ -295,6 +312,10 @@ pub static LANGUAGES: [Language; 23] = [
     Language {
         code: "ar", name: "العربية", source: include_str!("i18n/ar.tsv"), plural: plural_arabic, plural_forms: 6, catalog: OnceLock::new()
     },
+    // עברית (Hebrew) is right-to-left; an installed Hebrew font (`theme::hebrew_font`) or
+    // embedded `Hebr` face covers its glyphs, and the shell keeps egui's left-to-right run order.
+    // Three integer plural forms: one (1), two (2), other (0, 3+).
+    Language { code: "he", name: "עברית", source: include_str!("i18n/he.tsv"), plural: plural_he, plural_forms: 3, catalog: OnceLock::new() },
     // Hungarian uses the singular after a numeral, so one form covers every count (the Korean rule).
     Language { code: "hu", name: "Magyar", source: include_str!("i18n/hu.tsv"), plural: plural_ko, plural_forms: 1, catalog: OnceLock::new() },
     // Turkish keeps a noun singular after a number ("3 commit"), so like Korean it has one form.
@@ -322,6 +343,8 @@ pub static LANGUAGES: [Language; 23] = [
     // European Portuguese integer plurals (CLDR `pt-PT`): one (1), other.
     // Catalog lives in storytold/craft-i18n (`locales/pt-pt/cadcraft.tsv`); falls back to English until cutover.
     Language { code: "pt-PT", name: "Português (Portugal)", source: "", plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
+    // Finnish plurals follow the English rule: one (1), other (partitive singular after the number).
+    Language { code: "fi", name: "Suomi", source: include_str!("i18n/fi.tsv"), plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
 ];
 
 /// BCP 47 and POSIX locale tags, including `uk-UA`, `uk_UA.UTF-8`, `pt_BR.UTF-8`, `pt-PT`
@@ -344,6 +367,8 @@ fn resolve_locale(tag: &str, eligible: impl Fn(&Language) -> bool) -> Option<&'s
     let base = tag.trim().split(['.', '@']).next()?;
     let mut parts = base.split(['-', '_']);
     let primary = parts.next()?;
+    // Legacy tag for Hebrew.
+    let primary = if primary.eq_ignore_ascii_case("iw") { "he" } else { primary };
     if let Some(reg) = bcp47_region(parts)
         && let Some(exact) = LANGUAGES
             .iter()
@@ -536,6 +561,15 @@ pub fn plural_cs(n: u64) -> usize {
     match n {
         1 => 0,
         2..=4 => 1,
+        _ => 2,
+    }
+}
+
+/// Hebrew integer plurals: one (1), two (2), other (0 and 3 or more).
+pub fn plural_he(n: u64) -> usize {
+    match n {
+        1 => 0,
+        2 => 1,
         _ => 2,
     }
 }

@@ -109,6 +109,9 @@ struct Ctx<'a> {
     /// The block whose contents are being drawn (`None` at the top level): a dimension in it whose
     /// own block leads back to it is drawn from its definition points (see [`loops`]).
     block: Option<&'a cadcraft_doc::Block>,
+    /// The entities drawn are a dimension's block: its POINT objects are the dimension's
+    /// definition points, drawn as dots whatever the point style (`PDMODE`).
+    dim_block: bool,
 }
 
 impl Ctx<'_> {

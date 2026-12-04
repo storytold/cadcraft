@@ -7,6 +7,8 @@
 //! [`Session::input`], [`Session::cmdline`]) exactly like typing at AutoCAD's command line.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
+#[cfg(not(target_arch = "wasm32"))]
+pub mod agent_settings;
 pub mod array_live;
 
 pub mod assoc;
@@ -18,6 +20,7 @@ pub mod blockedit;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod capped_read;
 pub mod cmd;
+pub mod disk_stamp;
 pub mod doc_path;
 pub mod drawlock;
 pub mod file_access;
@@ -62,6 +65,13 @@ pub use cmd::{CommandInfo, CommandSpec, command_specs, find_command};
 pub use prompt::{Accept, AttribAsk, AttribEntry, DisplayOnly, Drag, EditorKind, Input, Interactive, Picker, Prompt, Step, TextEditor};
 
 mod dimblock;
+/// The most selected objects [`Session::selection_anno_others`] shows at their other scales (as
+/// grips, a big selection is drawn without them).
+pub const MAX_ANNO_OTHERS: usize = 200;
+/// The most faded representations [`Session::selection_anno_others`] makes for a whole selection
+/// (each selected object can support many scales).
+pub const MAX_ANNO_FADED: usize = 1000;
+
 mod doc_state;
 mod error;
 mod last_used;
@@ -171,7 +181,8 @@ pub struct Session {
     /// this instead of receiving modifiers through `Input`, which stays free of UI state.
     pub ctrl_down: bool,
     /// Whether Shift is held right now (from the UI, overwritten every frame). TRIM/EXTEND read
-    /// this to temporarily toggle the active mode, as in AutoCAD.
+    /// this to temporarily toggle the active mode, as in AutoCAD; commands should gate it through
+    /// [`Session::person_input`], which is false for program-fed input.
     pub shift_down: bool,
     /// Origin of the point currently being fed by `input_snapped`; never reused by typed points.
     picked_viewport: Option<snap::ViewportPoint>,
@@ -230,6 +241,8 @@ impl Session {
     }
     /// A session with no open drawing (the Start tab).
     pub fn empty() -> Self {
+        // The user's plot style folder, read once per process (STYLESMANAGER reads it again).
+        cmd::plotstyle_folder::read_once();
         Session {
             docs: Vec::new(),
             active: 0,
@@ -412,6 +425,11 @@ impl Session {
         }
         let h = self.doc_mut()?.add(&space, common, kind)?;
         Ok(h)
+    }
+
+    /// The annotation scale of the active MSPACE viewport ([`DocState::anno_view`]).
+    pub fn anno_view(&self) -> Option<f64> {
+        self.state().ok().and_then(DocState::anno_view)
     }
 
     /// World units per pixel at the current view.

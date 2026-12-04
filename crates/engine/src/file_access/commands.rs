@@ -9,6 +9,8 @@
 pub const FILES: &[&str] = &[
     "-hatch",
     "-linetype",
+    "-pagesetup",
+    "-plot",
     "-plottermanager",
     "-wblock",
     "-xref",
@@ -93,6 +95,8 @@ pub const NO_FILES: &[&str] = &[
     "close",
     "closeall",
     "document.switch",
+    "document.next",
+    "document.prev",
     "document.bytes",
     "u",
     "undo",

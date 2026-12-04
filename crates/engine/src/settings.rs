@@ -110,6 +110,8 @@ pub struct Settings {
     /// SELECTIONPREVIEW bits: the object under the cursor is highlighted (1) when no command is
     /// active, (2) when a command asks for objects.
     pub selectionpreview: u8,
+    /// SELECTIONANNODISPLAY: a selected annotative object also shows faded at its other scales.
+    pub selectionannodisplay: bool,
     /// PREVIEWEFFECT: how that object is highlighted: 0 dashed, 1 thicker, 2 dashed and thicker.
     pub previeweffect: u8,
     /// PREVIEWFILTER bits: objects the cursor never highlights: 1 on locked layers, 2 xrefs,
@@ -149,6 +151,9 @@ pub struct Settings {
     /// ATTDIA: INSERT typed or from a menu asks for attribute values in the Edit Attributes
     /// dialog; on by default, as in AutoCAD (Initial value 1).
     pub attdia: bool,
+    /// TEXTEVAL: 1 lets a routine's input be read as LISP where it would be text (default: 0).
+    /// Kept for routines that switch it around their prompts; no prompt reads it yet.
+    pub texteval: bool,
 }
 
 impl Default for Settings {
@@ -204,6 +209,7 @@ impl Default for Settings {
             highlight: true,
             selectioneffect: 1,
             selectionpreview: 3,
+            selectionannodisplay: true,
             previeweffect: 2,
             previewfilter: 3,
             grips: 1,
@@ -220,6 +226,7 @@ impl Default for Settings {
             auditctl: false,
             attreq: true,
             attdia: true,
+            texteval: false,
         }
     }
 }
