@@ -1535,3 +1535,37 @@ menu	View	视图
 
 # ArtCraft feature naming
 	Additional Tools	其他工具
+
+# QLEADER's Leader Settings dialog.
+	Leader Settings	引线设置
+	Annotation	注释
+	Leader Line & Arrow	引线和箭头
+	Attachment	附着
+	Annotation Type	注释类型
+	Copy an Object	复制对象
+	Tolerance	公差
+	MText options	多行文字选项
+	Prompt for width	提示输入宽度
+	Always left justify	始终左对齐
+	Annotation Reuse	重复使用注释
+	Reuse Next	重复使用下一个
+	Reuse Current	重复使用当前
+	Leader Line	引线
+	Straight	直线
+	Arrowhead	箭头
+	Dimension style's	按标注样式
+	Number of Points	点数
+	No limit	无限制
+	Maximum	最大值
+	Angle Constraints	角度约束
+	First segment	第一段
+	Second segment	第二段
+	0 is any angle	0 表示任意角度
+	Text on left side	文字在左边
+	Text on right side	文字在右边
+	Top of top line	第一行顶部
+	Middle of top line	第一行中间
+	Middle of multi-line text	多行文字中间
+	Middle of bottom line	最后一行中间
+	Bottom of bottom line	最后一行底部
+	Underline bottom line	最后一行加下划线

@@ -81,7 +81,9 @@ mod view;
 
 pub use doc_state::{DocState, Snapshot};
 pub use error::{EngineError, Result};
-pub use last_used::{LastUsed, LeaderOrder, LeaderType, MLeaderOptions};
+pub use last_used::{
+    LastUsed, LeaderOrder, LeaderType, MLeaderOptions, QLeaderAnnotation, QLeaderAttach, QLeaderReuse, QLeaderReused, QLeaderSettings,
+};
 pub use running::{PendingWindow, Running};
 pub use settings::Settings;
 pub use view::{ModelTile, ModelTiles, View};

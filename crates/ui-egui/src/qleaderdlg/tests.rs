@@ -1,0 +1,226 @@
+use cadcraft_engine::{QLeaderAnnotation, QLeaderAttach, QLeaderReuse, QLeaderSettings, Session};
+use serde_json::json;
+
+use super::*;
+use crate::{CadApp, Services};
+
+fn app() -> CadApp {
+    CadApp::new(Session::new(), Services::default())
+}
+
+fn frames(app: &mut CadApp) {
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    app.logic(&ctx);
+    let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))), ..Default::default() };
+    for _ in 0..4 {
+        let mut output = ctx.run_ui(input.clone(), |ui| app.ui(ui));
+        output.textures_delta.clear();
+    }
+}
+
+/// One frame on a new context, after one without input: `k` pressed with nothing focused.
+fn key(app: &mut CadApp, k: egui::Key) {
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let screen = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0)));
+    let idle = egui::RawInput { screen_rect: screen, ..Default::default() };
+    let mut output = ctx.run_ui(idle, |ui| app.ui(ui));
+    output.textures_delta.clear();
+    let input = egui::RawInput {
+        screen_rect: screen,
+        events: vec![egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(input, |ui| app.ui(ui));
+    output.textures_delta.clear();
+}
+
+/// QLEADER typed, then Settings: the dialog is up.
+fn opened() -> CadApp {
+    let mut app = app();
+    app.cmdline("qleader");
+    app.cmdline("s");
+    frames(&mut app);
+    app
+}
+
+#[test]
+fn settings_open_the_dialog_with_the_sessions_settings() {
+    let mut app = app();
+    app.session.execute("qleader.settings", &json!({ "annotation": "none", "maxPoints": 5 })).unwrap();
+    app.cmdline("qleader");
+    frames(&mut app);
+    assert!(app.qleader_dlg.is_none());
+    // Enter at the first prompt is Settings too.
+    app.cmdline("");
+    frames(&mut app);
+    let st = app.qleader_dlg.clone().unwrap();
+    assert_eq!(st.draft, app.session.last_used.qleader);
+    assert_eq!((st.draft.annotation, st.draft.max_points), (QLeaderAnnotation::None, Some(5)));
+    assert_eq!(st.tab, 0);
+}
+
+#[test]
+fn ok_sets_the_draft_and_goes_back_to_the_first_point() {
+    let mut app = opened();
+    {
+        let st = app.qleader_dlg.as_mut().unwrap();
+        st.draft.annotation = QLeaderAnnotation::Copy;
+        st.draft.spline = true;
+        st.draft.arrowhead = Some("_DOT".into());
+        st.draft.max_points = None;
+        st.draft.angles = [std::f64::consts::FRAC_PI_2, std::f64::consts::TAU];
+        st.draft.attach_right = QLeaderAttach::BottomOfBottomLine;
+        st.draft.underline = true;
+    }
+    assert!(ok(&mut app));
+    frames(&mut app);
+    assert!(app.qleader_dlg.is_none());
+    assert_eq!(app.session.settings_dialog(), None);
+    let q = &app.session.last_used.qleader;
+    assert_eq!(q.annotation, QLeaderAnnotation::Copy);
+    assert!(q.spline && q.underline && q.max_points.is_none());
+    assert_eq!(q.arrowhead.as_deref(), Some("_DOT"));
+    assert!((q.angles[0] - std::f64::consts::FRAC_PI_2).abs() < 1e-12 && (q.angles[1] - std::f64::consts::TAU).abs() < 1e-12);
+    assert_eq!(q.attach_right, QLeaderAttach::BottomOfBottomLine);
+    // QLEADER goes on, at its first point.
+    assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("qleader"));
+    assert_eq!(app.session.current_prompt().unwrap().display(), "Specify first leader point, or [Settings] <Settings>:");
+}
+
+#[test]
+fn cancel_and_escape_set_nothing() {
+    let mut app = opened();
+    app.qleader_dlg.as_mut().unwrap().draft.annotation = QLeaderAnnotation::Block;
+    cancel(&mut app);
+    frames(&mut app);
+    assert!(app.qleader_dlg.is_none());
+    assert_eq!(app.session.last_used.qleader, QLeaderSettings::default());
+    assert!(app.session.running.is_some());
+    // Escape closes the dialog the same way; the command waits at its first point (the command
+    // line leaves Escape to the dialog).
+    let mut app = opened();
+    app.qleader_dlg.as_mut().unwrap().draft.underline = true;
+    key(&mut app, egui::Key::Escape);
+    assert!(app.qleader_dlg.is_none());
+    assert!(!app.session.last_used.qleader.underline);
+    assert_eq!(app.session.settings_dialog(), None);
+    assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("qleader"));
+    assert_eq!(app.session.current_prompt().unwrap().display(), "Specify first leader point, or [Settings] <Settings>:");
+}
+
+#[test]
+fn a_refused_draft_keeps_the_dialog_with_the_reason() {
+    let mut app = opened();
+    // A block that isn't in the drawing (say, purged while the dialog was open).
+    app.qleader_dlg.as_mut().unwrap().draft.arrowhead = Some("GONE".into());
+    assert!(!ok(&mut app));
+    let st = app.qleader_dlg.clone().unwrap();
+    assert!(st.error.as_deref().is_some_and(|e| e.contains("GONE")), "{:?}", st.error);
+    assert_eq!(app.session.settings_dialog(), Some("qleader"));
+    assert_eq!(app.session.last_used.qleader, QLeaderSettings::default());
+    // A draft kept across frames: the error stays until the draft is fixed.
+    frames(&mut app);
+    assert!(app.qleader_dlg.as_ref().unwrap().error.is_some());
+    app.qleader_dlg.as_mut().unwrap().draft.arrowhead = None;
+    assert!(ok(&mut app));
+}
+
+#[test]
+fn the_draft_belongs_to_the_command_that_opened_it() {
+    let mut app = opened();
+    app.qleader_dlg.as_mut().unwrap().draft.annotation = QLeaderAnnotation::Tolerance;
+    // Another QLEADER replaces this one: its dialog starts from the session's settings.
+    app.session.cancel();
+    app.cmdline("qleader");
+    app.cmdline("s");
+    frames(&mut app);
+    assert_eq!(app.qleader_dlg.as_ref().unwrap().draft.annotation, QLeaderAnnotation::MText);
+    // A command that is no QLEADER closes it.
+    app.session.cancel();
+    frames(&mut app);
+    assert!(app.qleader_dlg.is_none());
+}
+
+#[test]
+fn every_tab_draws_and_reuse_round_trips() {
+    for tab in 0..3 {
+        let mut app = opened();
+        app.qleader_dlg.as_mut().unwrap().tab = tab;
+        frames(&mut app);
+        assert_eq!(app.qleader_dlg.as_ref().unwrap().tab, tab);
+    }
+    // The Attachment tab is for multiline text only: another type goes back to the first tab.
+    let mut app = opened();
+    {
+        let st = app.qleader_dlg.as_mut().unwrap();
+        st.draft.annotation = QLeaderAnnotation::None;
+        st.tab = 2;
+    }
+    frames(&mut app);
+    assert_eq!(app.qleader_dlg.as_ref().unwrap().tab, 0);
+    // Reuse Next set in the dialog, then a text drawn: Current keeps it, and OK with Current
+    // unchanged keeps what is kept.
+    let mut app = opened();
+    app.qleader_dlg.as_mut().unwrap().draft.reuse = QLeaderReuse::Next;
+    assert!(ok(&mut app));
+    for t in ["0,0", "20,15", "40,15", "0", "AB", ""] {
+        app.cmdline(t);
+    }
+    assert_eq!(app.session.last_used.qleader.reuse, QLeaderReuse::Current);
+    app.cmdline("qleader");
+    app.cmdline("s");
+    frames(&mut app);
+    assert!(ok(&mut app));
+    assert!(app.session.last_used.qleader.reused.is_some());
+    app.session.cancel();
+}
+
+#[test]
+fn the_params_are_what_qleader_settings_takes() {
+    let mut s = Session::new();
+    let q = QLeaderSettings {
+        annotation: QLeaderAnnotation::Tolerance,
+        prompt_width: false,
+        left_justify: true,
+        reuse: QLeaderReuse::Next,
+        spline: true,
+        arrowhead: Some("_OPEN30".into()),
+        max_points: Some(64),
+        angles: [std::f64::consts::TAU, 0.25],
+        attach_left: QLeaderAttach::TopOfTopLine,
+        attach_right: QLeaderAttach::MiddleOfText,
+        underline: true,
+        reused: None,
+    };
+    s.execute("qleader.settings", &params(&q)).unwrap();
+    let got = &s.last_used.qleader;
+    assert!((got.angles[1] - 0.25).abs() < 1e-9);
+    assert_eq!(QLeaderSettings { angles: q.angles, ..got.clone() }, q);
+}
+
+#[test]
+fn enter_is_ok_and_the_first_frame_takes_no_answer() {
+    let mut app = opened();
+    app.qleader_dlg.as_mut().unwrap().draft.annotation = QLeaderAnnotation::None;
+    key(&mut app, egui::Key::Enter);
+    assert!(app.qleader_dlg.is_none());
+    assert_eq!(app.session.last_used.qleader.annotation, QLeaderAnnotation::None);
+    assert_eq!(app.session.current_prompt().unwrap().display(), "Specify first leader point, or [Settings] <Settings>:");
+    // Enter on the frame the dialog first shows is no answer to it: it stays, nothing set.
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.cmdline("qleader");
+    app.cmdline("s");
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))),
+        events: vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(input, |ui| app.ui(ui));
+    output.textures_delta.clear();
+    assert!(app.qleader_dlg.is_some());
+    assert_eq!(app.session.settings_dialog(), Some("qleader"));
+}
