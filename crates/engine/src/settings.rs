@@ -16,6 +16,9 @@ pub struct Settings {
     pub snapunit: Vec2,
     /// OSNAPHATCH: object snaps find hatch objects (off by default, as in AutoCAD).
     pub osnaphatch: bool,
+    /// OSNAPZ: an object snap gives the point the current elevation (on) instead of the Z of the
+    /// object it snapped to (off, the default, as in AutoCAD).
+    pub osnapz: bool,
     /// GRIDUNIT in a drafting settings snapshot; zero components follow SNAPUNIT.
     pub gridunit: Vec2,
     /// Major grid line every N minor lines (GRIDMAJOR).
@@ -146,6 +149,9 @@ pub struct Settings {
     /// ATTDIA: INSERT typed or from a menu asks for attribute values in the Edit Attributes
     /// dialog; on by default, as in AutoCAD (Initial value 1).
     pub attdia: bool,
+    /// TEXTEVAL: 1 lets a routine's input be read as LISP where it would be text (default: 0).
+    /// Kept for routines that switch it around their prompts; no prompt reads it yet.
+    pub texteval: bool,
 }
 
 impl Default for Settings {
@@ -159,6 +165,7 @@ impl Default for Settings {
             snapmode: false,
             snapunit: Vec2::new(0.5, 0.5),
             osnaphatch: false,
+            osnapz: false,
             gridunit: Vec2::new(0.5, 0.5),
             gridmajor: 5,
             zoomfactor: 60,
@@ -216,6 +223,7 @@ impl Default for Settings {
             auditctl: false,
             attreq: true,
             attdia: true,
+            texteval: false,
         }
     }
 }
