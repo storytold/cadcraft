@@ -14,6 +14,8 @@ fn main() {
     println!("cargo:rerun-if-changed=../../assets/app-icon/cadcraft-nightly.ico");
     println!("cargo:rerun-if-env-changed=CADCRAFT_REQUIRE_WINRES");
     println!("cargo:rerun-if-env-changed=CADCRAFT_BUILD_SHA");
+    // The target triple, for `tests/winit_startup_token.rs`'s `cargo metadata --filter-platform`.
+    println!("cargo:rustc-env=CADCRAFT_TARGET={}", std::env::var("TARGET").unwrap_or_default());
     println!("cargo:rerun-if-env-changed=CADCRAFT_BUILD_CHANNEL");
     println!("cargo:rerun-if-env-changed=CADCRAFT_VERSION");
     println!("cargo:rustc-check-cfg=cfg(cadcraft_nightly_v1)");
