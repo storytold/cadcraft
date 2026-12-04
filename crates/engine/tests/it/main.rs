@@ -65,6 +65,7 @@ mod dim_text_frame;
 mod dim_vars;
 mod dimassoc_mode;
 mod dimassoc_saved;
+mod dimension_block_at_creation;
 mod dimstyle_cli;
 mod dimtedit_prompts;
 mod drafting_spacing;

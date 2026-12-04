@@ -7,7 +7,8 @@ use super::{Color, DimGeometry, Drawing, Entity, EntityKind, Handle, LineRole, V
 /// Anonymous dimension blocks (`*D1`…) with the rendered geometry, as consumers expect.
 ///
 /// The entities of the block of dimension `dm` on layer `layer`, with handle 0. The DXF/DWG
-/// writer makes the blocks of a saved file with it.
+/// writer makes the blocks of a saved file with it, and the engine the block of a dimension a
+/// command adds or changes, so both hold the same graphics.
 pub fn dim_block_entities(d: &Drawing, dm: &Dimension, layer: &str) -> Vec<Entity> {
     // The dimension as drawn: its overrides, DIMSCALE (0 = the drawing's) and text font.
     let style = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);

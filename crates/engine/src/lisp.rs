@@ -629,7 +629,13 @@ impl Session {
                 self.echo(text);
             }
         }
-        if let Some((doc, sel)) = steps.base.or(run.before)
+        let before = steps.base.or(run.before);
+        // The dimensions the routine made or changed itself (`entmake`, `entmod`) get their
+        // blocks here, in the routine's undo step, as those of a command do after it (#2421).
+        if let Some((doc, _)) = &before {
+            crate::dimblock::after_command(self, Some(doc), Some(run.uid));
+        }
+        if let Some((doc, sel)) = before
             && let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.uid)
             && !Arc::ptr_eq(&doc, &st.doc)
         {
