@@ -274,12 +274,12 @@ const LINE_ON_ONLYHERE: &str = "0\nLINE\n8\nONLYHERE\n10\n0\n20\n0\n30\n0\n11\n5
 const INSERT_WITH_ATTRIB_ON_ONLYHERE: &str = "0\nINSERT\n8\n0\n66\n1\n2\nBLK\n10\n0\n20\n0\n30\n0\n\
 0\nATTRIB\n8\nONLYHERE\n10\n0\n20\n1\n30\n0\n40\n1\n1\nv\n2\nT1\n70\n0\n0\nSEQEND\n8\n0\n";
 
-/// An ordinary block BLK (with an ATTDEF on layer 0 for the INSERT's ATTRIB to follow) holding `body`.
+/// An ordinary block `name` holding `body`; its BLOCK and ENDBLK are on layer 0.
 fn block_with(name: &str, body: &str) -> String {
     format!("0\nBLOCK\n8\n0\n2\n{name}\n70\n2\n10\n0\n20\n0\n30\n0\n3\n{name}\n{body}0\nENDBLK\n8\n0\n")
 }
 
-/// Entities of the first layout and of every block, as (layer, attribute layers).
+/// Entities of every block and every layout, as (layer, attribute layers).
 fn block_and_paper_layers(d: &Drawing) -> Vec<(String, Vec<Option<String>>)> {
     let ents = d.blocks.values().flat_map(|b| b.entities.iter()).chain(d.layouts.iter().flat_map(|l| l.entities.iter()));
     ents.map(|e| {
