@@ -76,6 +76,8 @@ pub mod quick;
 pub mod save_changed;
 pub mod save_loss;
 pub mod shortcut_menus;
+#[cfg(test)]
+mod test_form;
 pub mod theme;
 pub mod title_bar;
 #[cfg(not(target_arch = "wasm32"))]

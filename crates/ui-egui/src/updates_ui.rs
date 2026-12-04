@@ -201,6 +201,28 @@ mod tests {
         assert!(app.close_prompt().is_some(), "Save Changes asks about the drawing");
     }
 
+    /// The update windows are framework dialogs, drawn above CADCraft's windows. One that is up
+    /// when a DCL form opens (a control request can open one) is not drawn while the form is open,
+    /// stays open, and comes back after the form.
+    #[test]
+    fn an_update_window_waits_behind_a_form() {
+        use craft_ui::runtime::overlay::{OpenFilter, any_open};
+        let ctx = egui::Context::default();
+        let mut app = unsaved_with_update_ready(&ctx);
+        check_now(&mut app);
+        tick(&mut app, &ctx);
+        let drawn = |app: &mut CadApp| {
+            frame(app, &ctx);
+            any_open(&ctx, OpenFilter::Modal)
+        };
+        assert!(drawn(&mut app), "the check's result shows with no form open");
+        let _form = crate::test_form::open(&mut app);
+        assert!(!drawn(&mut app), "not drawn above the form");
+        assert!(app.framework_dialogs.is_open::<UpdateCheckDialog>(), "it stays open");
+        app.session.cancel();
+        assert!(drawn(&mut app), "it comes back after the form");
+    }
+
     /// Restart to Update with a drawing unsaved closes through Save Changes. Cancel keeps the drawing and the update.
     #[test]
     fn restart_to_update_with_unsaved_work_asks_to_save() {

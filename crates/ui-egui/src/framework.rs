@@ -190,6 +190,10 @@ impl CadApp {
 
     /// The framework dialogs open on [`CadApp::framework_dialogs`], once per pass after CADCraft's own UI.
     pub(crate) fn run_framework_dialogs(&mut self, ui: &mut egui::Ui) {
+        // A DCL form owns the input: the dialogs open on the host (the update windows) wait behind it.
+        if self.session.dialog_active() {
+            return;
+        }
         self.framework_dialogs.run(ui);
     }
 }

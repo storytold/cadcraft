@@ -556,6 +556,10 @@ pub fn draw_overlay(app: &mut CadApp, ui: &mut egui::Ui, painter: &egui::Painter
 fn act_take(app: &mut CadApp, act: Option<Act>, ui: &mut egui::Ui) -> Option<()> {
     let te_id = egui::Id::unique("dimcon_edit_te");
     let uid = app.session.state().ok()?.uid;
+    // A DCL form owns the input: no edit starts, and an open one waits behind the form, unapplied.
+    if app.session.dialog_active() {
+        return None;
+    }
     if let Some(Act::Edit(name, expr, at)) = act {
         ui.ctx().data_mut(|d| d.remove::<egui::text_edit::TextEditState>(te_id));
         app.canvas.param.editing = Some(InlineEdit { uid, name, original: expr.clone(), buf: expr, at });
@@ -800,6 +804,36 @@ mod tests {
         let p = intersect((Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0)), (Vec2::new(5.0, -1.0), Vec2::new(5.0, 3.0)));
         assert!(p.is_some_and(|p| (p.x - 5.0).abs() < 1e-9 && p.y.abs() < 1e-9));
         assert!(intersect((Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0)), (Vec2::new(0.0, 1.0), Vec2::new(1.0, 1.0))).is_none());
+    }
+
+    /// The inline expression box is drawn above windows. One that is open when a DCL form opens
+    /// (a control request can open one) is not drawn while the form is open, keeps its text
+    /// without applying it, and comes back after the form.
+    #[test]
+    fn an_open_expression_box_waits_behind_a_form() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let uid = app.session.state().unwrap().uid;
+        let edit = InlineEdit { uid, name: "d1".into(), original: "10".into(), buf: "12".into(), at: egui::pos2(100.0, 100.0) };
+        app.canvas.param.editing = Some(edit);
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let shown = |app: &mut CadApp| {
+            for _ in 0..2 {
+                let raw = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+                let mut out = ctx.run_ui(raw, |ui| {
+                    let _ = act_take(app, None, ui);
+                });
+                out.textures_delta.clear();
+            }
+            ctx.memory(|m| m.areas().visible_layer_ids().iter().any(|l| l.order == egui::Order::Foreground))
+        };
+        assert!(shown(&mut app), "the box shows with no form open");
+        let _form = crate::test_form::open(&mut app);
+        assert!(!shown(&mut app), "not drawn above the form");
+        assert!(app.canvas.param.editing.as_ref().is_some_and(|e| e.buf == "12"), "the box keeps its text");
+        app.session.cancel();
+        assert!(shown(&mut app), "the box comes back after the form");
+        assert!(app.canvas.param.editing.as_ref().is_some_and(|e| e.buf == "12"));
     }
 
     #[test]
