@@ -169,6 +169,39 @@ fn other_objects_keep_their_own_rows() {
     field(&h, "10.0000");
 }
 
+#[test]
+fn an_angular_dimension_edits_the_angular_precision() {
+    let mut h = palettes(|app| {
+        app.run("dimstyle", json!({ "name": "Standard", "DIMAUNIT": 3 })).unwrap();
+        app.run("dimangular", json!({ "vertex": [0, 0], "p1": [10, 0], "p2": [0, 10], "at": [5, 5] })).unwrap();
+    });
+    // Radians: the row shows DIMADEC, and the choice changes the precision the text is drawn with.
+    h.get(by().label("0r").role(egui::accesskit::Role::Button)).click();
+    h.run_steps(3);
+    h.get_by_label("0.00r").click();
+    h.run_steps(3);
+    let d = &dims(h.state())[0];
+    assert_eq!(d.overrides.get("angularDecimals"), Some(&json!(2)));
+    assert_eq!(d.overrides.get("decimals"), None, "the linear precision is left alone");
+}
+
+#[test]
+fn a_precision_sample_is_taken_by_position_not_by_its_text() {
+    let mut h = palettes(|app| {
+        // Deg/Min/Sec draws whole seconds, so precisions 3 to 8 share one sample.
+        app.run("dimstyle", json!({ "name": "Standard", "DIMAUNIT": 1 })).unwrap();
+        app.run("dimangular", json!({ "vertex": [0, 0], "p1": [10, 0], "p2": [0, 10], "at": [5, 5] })).unwrap();
+    });
+    h.get(by().label("0°").role(egui::accesskit::Role::Button)).click();
+    h.run_steps(3);
+    let samples: Vec<_> = h.get_all_by_label("0°0'0\"").collect();
+    assert_eq!(samples.len(), 6, "precisions 3 to 8 share one sample");
+    // The second of them is precision 4; matching the label's text would give 3.
+    samples[1].click();
+    h.run_steps(3);
+    assert_eq!(dims(h.state())[0].overrides.get("angularDecimals"), Some(&json!(4)));
+}
+
 /// With `CADCRAFT_PROPERTIES_SHOTS=<directory>`, pictures of the palette for a dimension with a
 /// text height override, an MTEXT and two TEXTs of different heights, to look at the rows.
 #[test]
