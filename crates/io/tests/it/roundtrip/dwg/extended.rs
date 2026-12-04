@@ -375,7 +375,27 @@ fn layer_states() {
 }
 #[test]
 fn layouts_and_paperspace() {
-    collection(collections::layouts(), collections::assert_layouts);
+    let case = collections::layouts();
+    for version in Version::ALL {
+        let mut expected = case.drawing.clone();
+        if version >= Version::R2007 {
+            // DWG stores effective viewport lighting from R2007 onward. Preserve it for DXF export.
+            for layout in expected.layouts.iter_mut() {
+                let handles: Vec<_> = layout.entities.iter().map(|e| e.handle).collect();
+                for handle in handles {
+                    layout.entities.modify(handle, |e| {
+                        if let cadcraft_doc::EntityKind::Viewport(v) = &mut e.kind {
+                            v.extra = [(292, "1"), (282, "1"), (141, "0.0"), (142, "0.0")]
+                                .into_iter()
+                                .map(|(code, value)| cadcraft_doc::RawTag { code, value: value.into() })
+                                .collect();
+                        }
+                    });
+                }
+            }
+        }
+        super::check_version_with(&case.name, &case.drawing, &expected, version, collections::assert_layouts);
+    }
 }
 
 fn with_dimension_styles(cases: Vec<Case>) {

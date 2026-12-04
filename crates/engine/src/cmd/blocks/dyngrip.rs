@@ -115,7 +115,13 @@ fn drawn(d: &Drawing, h: Handle) -> Vec<Entity> {
     let defs = b.attdefs_by_tag();
     out.extend(ins.attribs.iter().filter(|a| !a.invisible).map(|a| {
         let def = defs.get(&TagKey(&a.tag)).map(|e| &e.common);
-        let common = under(&a.props.over(def.unwrap_or(&by_block)), r);
+        let own = a.props.over(def.unwrap_or(&by_block));
+        let mut common = under(&own, r);
+        // An attribute set on layer 0 itself stays there; only layer 0 from its definition is
+        // the reference's layer.
+        if a.props.layer.is_some() {
+            common.layer.clone_from(&own.layer);
+        }
         let kind = match a.multiline_text() {
             Some(m) => EntityKind::MText(m),
             None => EntityKind::Text(a.text.clone()),
@@ -224,6 +230,9 @@ impl Session {
     /// UI's click on a dynamic grip). A list grip (visibility, lookup) or a flip grip has no
     /// drag: the UI offers the choices, or flips, with `blocks.reference.set`.
     pub fn start_dyn_grip(&mut self, handle: Handle, node: i32, part: GripPart) -> Result<()> {
+        // The value of an expression the frames are working out answers its prompt before the
+        // command it was typed in is cancelled for the grip.
+        self.lisp_settle_answer();
         if self.running.is_some() {
             self.cancel();
         }
@@ -274,6 +283,8 @@ mod tests {
                 style: "Standard".into(),
                 halign: Default::default(),
                 valign: Default::default(),
+                backwards: false,
+                upside_down: false,
             },
             invisible: false,
             constant: false,
