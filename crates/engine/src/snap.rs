@@ -1279,7 +1279,12 @@ fn dimension_extension(primitive: &Prim, g: &cadcraft_render::DimGeometry, local
         let length = a.dist(*b);
         let u = (*b - *a).normalized();
         let tolerance = EPS * (1.0 + length);
-        length.is_finite() && u.is_finite() && u != Vec2::ZERO && u.cross(p - *a).abs() <= tolerance && u.cross(q - *a).abs() <= tolerance
+        let within = |point: Vec2| {
+            let delta = point - *a;
+            let along = u.dot(delta);
+            u.cross(delta).abs() <= tolerance && along >= -tolerance && along <= length + tolerance
+        };
+        length.is_finite() && u.is_finite() && u != Vec2::ZERO && within(p) && within(q)
     })
 }
 

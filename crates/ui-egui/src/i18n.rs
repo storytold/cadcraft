@@ -61,9 +61,11 @@ pub enum Preference {
     Dutch,
     #[serde(rename = "pt-PT")]
     Portuguese,
+    #[serde(rename = "fi")]
+    Finnish,
 }
 impl Preference {
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::Auto,
         Self::English,
         Self::Greek,
@@ -89,6 +91,7 @@ impl Preference {
         Self::Tamil,
         Self::Dutch,
         Self::Portuguese,
+        Self::Finnish,
     ];
 
     /// Every preference in the order the Interface Language dialog lists them: Auto, then English
@@ -144,6 +147,7 @@ impl Preference {
             Self::Tamil => "ta",
             Self::Dutch => "nl",
             Self::Portuguese => "pt-PT",
+            Self::Finnish => "fi",
         }
     }
 
@@ -208,6 +212,7 @@ impl Preference {
             }
             Self::Dutch => "Nederlands",
             Self::Portuguese => "Português (Portugal)",
+            Self::Finnish => "Suomi",
         }
     }
 
@@ -247,6 +252,7 @@ impl Preference {
             Self::Dutch => "nl",
             Self::Portuguese => "pt-PT",
             Self::Auto => locales.iter().find_map(|s| resolve_locale(s, language_is_available)).unwrap_or("en"),
+            Self::Finnish => "fi",
         }
     }
 }
@@ -262,7 +268,7 @@ pub struct Language {
     catalog: OnceLock<Catalog<'static>>,
 }
 
-pub static LANGUAGES: [Language; 24] = [
+pub static LANGUAGES: [Language; 25] = [
     Language { code: "en", name: "English", source: "", plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
     Language { code: "pl", name: "Polski", source: include_str!("i18n/pl.tsv"), plural: plural_pl, plural_forms: 3, catalog: OnceLock::new() },
     // Greek: one for exactly 1; other for zero and all other integer counts.
@@ -337,6 +343,8 @@ pub static LANGUAGES: [Language; 24] = [
     // European Portuguese integer plurals (CLDR `pt-PT`): one (1), other.
     // Catalog lives in storytold/craft-i18n (`locales/pt-pt/cadcraft.tsv`); falls back to English until cutover.
     Language { code: "pt-PT", name: "Português (Portugal)", source: "", plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
+    // Finnish plurals follow the English rule: one (1), other (partitive singular after the number).
+    Language { code: "fi", name: "Suomi", source: include_str!("i18n/fi.tsv"), plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
 ];
 
 /// BCP 47 and POSIX locale tags, including `uk-UA`, `uk_UA.UTF-8`, `pt_BR.UTF-8`, `pt-PT`

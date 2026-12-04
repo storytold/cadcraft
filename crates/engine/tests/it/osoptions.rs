@@ -151,6 +151,18 @@ fn imported_dimension_blocks_filter_extension_lines_but_keep_dimension_lines() {
             });
         }
     }
+    // A separate segment in the same dimension block lies on the extension's infinite axis,
+    // but beyond its actual endpoints; it remains a normal Endpoint target.
+    let extension = &g.lines[g.extension_lines[0]];
+    let end = *extension.last().unwrap();
+    let direction = (end - extension[0]).normalized();
+    let separate = end + direction * 2.0;
+    let other = end + direction * 3.0;
+    block.entities.push(Entity {
+        handle: d.new_handle(),
+        common: Common::default(),
+        kind: EntityKind::Line(Line { a: Vec3::new(separate.x, separate.y, 0.0), b: Vec3::new(other.x, other.y, 0.0) }),
+    });
     d.blocks.insert(block.name.clone(), std::sync::Arc::new(block));
     d.model.modify(h, |e| {
         if let EntityKind::Dimension(dm) = &mut e.kind {
@@ -164,6 +176,7 @@ fn imported_dimension_blocks_filter_extension_lines_but_keep_dimension_lines() {
         set(&mut s, "OSOPTIONS", json!(7));
     }
     assert_eq!(pick(&mut s, Vec2::new(10.0, 3.0), mode::END).unwrap().point, Vec2::new(10.0, 3.0));
+    assert!(pick(&mut s, separate, mode::END).is_some_and(|hit| hit.point.near(separate, 1e-9)), "a disjoint collinear segment stays snappable");
 }
 
 #[test]
@@ -199,7 +212,7 @@ fn imported_dimension_inside_a_transformed_insert_filters_only_its_extension_end
         Insert { block: part.name.clone(), insert: Vec3::new(80.0, 30.0, 0.0), scale: Vec3::new(2.0, 0.5, 1.0), rotation: 0.7, ..Insert::default() };
     let transform = insert.transform(part.base.xy());
     d.blocks.insert(part.name.clone(), std::sync::Arc::new(part));
-    d.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).unwrap();
+    let reference = d.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).unwrap();
 
     for bits in [3, 7] {
         set(&mut s, "OSOPTIONS", json!(bits));
@@ -214,9 +227,15 @@ fn imported_dimension_inside_a_transformed_insert_filters_only_its_extension_end
         }
         for p in [Vec2::new(10.0, 3.0), ordinary_end.xy()] {
             let p = transform.apply(p);
-            assert!(pick(&mut s, p, mode::END).is_some_and(|h| h.point.near(p, 1e-9)), "missing visible endpoint at {p:?}");
+            let hit = pick(&mut s, p, mode::END).expect("visible endpoint");
+            assert!(hit.point.near(p, 1e-9), "wrong endpoint at {p:?}");
+            assert_eq!(hit.source.map(|source| source.handle), Some(reference), "the snap retains its containing reference");
         }
     }
+    let p = transform.apply(ordinary_end.xy());
+    let modes = s.settings.object_snap_modes(mode::END);
+    let frozen = ["0".to_string()];
+    assert!(snap::osnap_all_with_frozen(s.doc().unwrap(), &Space::Model, p, 0.05, modes, None, false, &frozen).is_empty());
 }
 
 /// Covers imported blocks containing a mix of extension and dimension segments in one entity.
