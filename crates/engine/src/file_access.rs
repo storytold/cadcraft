@@ -74,6 +74,12 @@ impl AutomationRoots {
         Ok(Some(Arc::new(Self { read, write })))
     }
 
+    /// Roots that grant nothing: every read and write is refused. For agents whose folders can't
+    /// be used, where leaving the roots out would confine nothing.
+    pub fn none() -> Arc<Self> {
+        Arc::new(Self { read: None, write: None })
+    }
+
     /// The read root, absolute with its links followed.
     pub fn read_root(&self) -> Option<&Path> {
         self.read.as_deref()
