@@ -48,6 +48,39 @@ pub(super) fn edit_text_at(app: &mut CadApp, p: Vec2) -> bool {
     true
 }
 
+/// The block reference with an attribute that can be changed that a double-click at world point
+/// `p` lands on: on its geometry, as a pick takes it, or on one of its attributes' text where the
+/// renderer draws it (attribute text is drawn as part of the reference, not as an object of its
+/// own). The topmost of those wins, so an object drawn over the reference takes the click. `None`
+/// when there is none or the reference has only constant attributes.
+///
+/// Geometry uses the ordinary pick, including its CANNOSCALE behavior in MSPACE. The extra text
+/// hit uses the scale at which the view draws the text. It only applies to double-clicks, so the
+/// EATTEDIT selection prompt can miss clicks between attribute strokes.
+pub(super) fn editable_block_at(app: &mut CadApp, p: Vec2) -> Option<Handle> {
+    use cadcraft_engine::doc::Space;
+    let aperture = cadcraft_engine::cmd::curves::pick_aperture(&app.session);
+    let st = app.session.state().ok()?;
+    // Inside the active MSPACE viewport the edited space is model space, seen at the viewport's
+    // scale (read in place, as `DocState::edit_space` finds that viewport).
+    let viewport = st.mspace.and_then(|h| st.doc.space(&st.space)?.get(h)).and_then(|e| match &e.kind {
+        cadcraft_engine::doc::EntityKind::Viewport(v) if v.height > 1e-12 && v.view_height > 1e-12 => Some(v.view_height / v.height),
+        _ => None,
+    });
+    let space = st.edit_space();
+    let store = st.doc.space(&space)?;
+    let anno = match (viewport, &space) {
+        (Some(scale), _) => cadcraft_render::AnnoView::Viewport(scale),
+        (None, Space::Paper(_)) => cadcraft_render::AnnoView::Sheet,
+        (None, _) => cadcraft_render::AnnoView::Model,
+    };
+    let frozen = st.viewport_frozen();
+    let picked = cadcraft_engine::cmd::curves::pick_at(&app.session, p);
+    let click = cadcraft_render::AttribClick { at: p, aperture, picked, frozen, anno };
+    app.canvas.sync_attribute_drawing(Some(st.uid));
+    cadcraft_render::attribute_reference_at(&st.doc, store, click, &mut app.canvas.attrib_targets)
+}
+
 /// The hatch under world point `w` within the pick aperture (PICKBOX × 1.5 pixels at `scale`
 /// pixels per unit), if any.
 pub(super) fn hatch_at(app: &CadApp, w: Vec2, scale: f64) -> Option<Handle> {

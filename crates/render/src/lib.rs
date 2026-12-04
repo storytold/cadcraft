@@ -589,6 +589,7 @@ pub use table::{
     table_text_mtext_params,
 };
 
+mod attrib_pick;
 mod blocks;
 mod dim_block;
 mod dim_draw;
@@ -599,6 +600,7 @@ mod props;
 mod text_entity;
 mod viewports;
 
+pub use attrib_pick::{AnnoView, AttribClick, AttribTargets, attribute_reference_at};
 pub use dim_block::dim_block_entities;
 pub use dim_draw::{dim_text, dimension_in};
 pub use display::{DImage, DPrim, DisplayList, Kind, MAX_TRANSPARENCY, NO_LAYER, PlotText, VIEWPORT_CONTENT, alpha};
