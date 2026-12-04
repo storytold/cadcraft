@@ -24,7 +24,7 @@ mod radial;
 
 use angular::{AngularM, ArcLenM, run_angular, run_arclen};
 pub(super) use common::segment_at;
-use common::{DimText, add_dim, assoc_enabled, circle_of, dim, pick_at};
+use common::{DimText, add_dim, assoc_enabled, circle_at_pick, dim, pick_at, radial_of};
 use edit::{DimSpaceM, OverrideM, dims_of, run_dimspace, run_dimtedit, run_disassociate, run_override, run_reassociate, run_tedit, run_update};
 use linear::{ChainM, LinearM, MAX_CHAIN, OrdinateM, run_aligned, run_baseline, run_continue, run_linear, run_ordinate};
 use mleader::{MLeaderM, run_leader, run_mleader};
@@ -46,12 +46,12 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("dimradius", "Radius", run_radius)
             .menu(&["Dimension", "Radius"])
             .alias(&["dra", "dimrad"])
-            .params("{handle, at?} | {center, point}")
+            .params("{handle, point?, at?} | {center, point}")
             .interactive(|_| Ok(Box::new(RadialM::new(false)))),
         CommandSpec::new("dimdiameter", "Diameter", run_diameter)
             .menu(&["Dimension", "Diameter"])
             .alias(&["ddi", "dimdia"])
-            .params("{handle, at?} | {center, point}")
+            .params("{handle, point?, at?} | {center, point}")
             .interactive(|_| Ok(Box::new(RadialM::new(true)))),
         CommandSpec::new("dimangular", "Angular", run_angular)
             .menu(&["Dimension", "Angular"])
