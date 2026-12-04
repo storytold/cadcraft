@@ -1,10 +1,12 @@
 #[path = "../support/temp_dir.rs"]
 mod temp_dir;
 
+mod acadver;
 mod angle_prompts;
 mod angle_settings;
 mod annotate_options;
 mod annotative;
+mod annotative_positions;
 mod arc_ctrl_direction;
 mod array_commands;
 mod array_counts;
@@ -104,6 +106,7 @@ mod layout_prompts;
 mod leader_command;
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod leader_text_scale;
+mod legacy_sysvars;
 mod lisp_answer_by_frames;
 mod lisp_corpus;
 mod lisp_findfile;
