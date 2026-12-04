@@ -9,6 +9,7 @@
 
 use super::common::style;
 use super::{Accept, EntityKind, Handle, Input, Interactive, MText, Prompt, Result, Session, Step, Vec2, v3};
+use crate::QLeaderAttach;
 use crate::cmd::curves::KW;
 
 /// Where LEADER is in its prompts.
@@ -22,11 +23,8 @@ enum Ask {
     Option,
     /// Copy: the text or multiline text to copy.
     Copy,
-    BlockName,
-    BlockPoint,
-    BlockX,
-    BlockY,
-    BlockRotation,
+    /// Block: the block's name, insertion point, scales and rotation ([`BlockAsk`]).
+    Block,
 }
 
 #[derive(Default)]
@@ -36,21 +34,22 @@ pub(super) struct LeaderM {
     spline: bool,
     no_arrow: bool,
     lines: Vec<String>,
-    block: String,
-    block_at: Vec2,
-    block_scale: Vec2,
+    block: BlockAsk,
 }
 
 /// What follows the leader.
 pub(super) enum Annotation {
     Text(Vec<String>),
-    /// QLEADER's text: its lines and its width.
+    /// QLEADER's text: its lines, its width, and where it meets the leader.
     Quick {
         lines: Vec<String>,
         width: f64,
+        place: QuickPlace,
     },
     /// A copy of a text or multiline text: its contents, height, width and style.
     Copy(MText),
+    /// A feature control frame's contents (QLEADER's Tolerance).
+    Tolerance(String),
     None,
     Block {
         name: String,
@@ -58,6 +57,30 @@ pub(super) enum Annotation {
         scale: Vec2,
         rotation: f64,
     },
+}
+
+/// Where QLEADER's text meets the leader: the Attachment tab for text on the left and on the
+/// right, Always Left Justify and Underline Bottom Line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct QuickPlace {
+    pub left: QLeaderAttach,
+    pub right: QLeaderAttach,
+    pub left_justify: bool,
+    pub underline: bool,
+}
+
+impl Default for QuickPlace {
+    /// What QLEADER did before its settings could change (#2740): the middle of the first line
+    /// level with the end on the right, of the last line on the left.
+    fn default() -> Self {
+        QuickPlace { left: QLeaderAttach::MiddleOfBottomLine, right: QLeaderAttach::MiddleOfTopLine, left_justify: false, underline: false }
+    }
+}
+
+impl QuickPlace {
+    pub fn of(q: &crate::QLeaderSettings) -> Self {
+        QuickPlace { left: q.attach_left, right: q.attach_right, left_justify: q.left_justify, underline: q.underline }
+    }
 }
 
 impl Interactive for LeaderM {
@@ -76,13 +99,9 @@ impl Interactive for LeaderM {
             // "or <options>": the default is the options, not a keyword list.
             Ask::FirstLine => Prompt::new("Enter first line of annotation text or", Accept::TEXT).default("options"),
             Ask::NextLine => Prompt::new("Enter next line of annotation text", Accept::TEXT),
-            Ask::Copy => Prompt::new("Select an object to copy", Accept::SELECT),
+            Ask::Copy => copy_prompt(),
             Ask::Option => Prompt::new("Enter an annotation option", KW).kw(&["Tolerance", "Copy", "Block", "None", "Mtext"]).default("Mtext"),
-            Ask::BlockName => Prompt::new("Enter block name", Accept::TEXT).kw(&["?"]),
-            Ask::BlockPoint => Prompt::new("Specify insertion point", Accept::POINT).kw(&["Basepoint", "Scale", "X", "Y", "Z", "Rotate"]),
-            Ask::BlockX => Prompt::new("Enter X scale factor, specify opposite corner", Accept::NUMBER).kw(&["Corner", "XYZ"]).default("1"),
-            Ask::BlockY => Prompt::new("Enter Y scale factor", Accept::NUMBER).default("use X scale factor"),
-            Ask::BlockRotation => Prompt::new("Specify rotation angle", Accept::NUMBER).default("0"),
+            Ask::Block => self.block.prompt(),
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
@@ -126,7 +145,10 @@ impl Interactive for LeaderM {
             },
             Ask::Option => match &i {
                 Input::Keyword(k) if k == "None" => return self.finish(s, Annotation::None),
-                Input::Keyword(k) if k == "Block" => self.ask = Ask::BlockName,
+                Input::Keyword(k) if k == "Block" => {
+                    self.block = BlockAsk::default();
+                    self.ask = Ask::Block;
+                }
                 Input::Keyword(k) if k == "Copy" => self.ask = Ask::Copy,
                 Input::Text(_) => s.echo("Invalid option keyword."),
                 // Mtext (the default) and Tolerance open an editor or a dialog in AutoCAD; at the
@@ -134,39 +156,96 @@ impl Interactive for LeaderM {
                 _ => self.ask = Ask::FirstLine,
             },
             Ask::Copy => {
-                let picked = match &i {
-                    Input::Pick(hs) => hs.first().copied(),
-                    Input::Point(p) => crate::select::pick(s.doc()?, &s.state()?.edit_space(), *p, s.settings.pickbox.max(1.0) * s.pixel_size()),
-                    _ => None,
-                };
-                let text = picked.and_then(|h| s.doc().ok()?.entity(h).cloned()).and_then(|e| match &e.kind {
-                    EntityKind::Text(t) => Some(MText {
-                        insert: t.insert,
-                        height: t.height,
-                        width: 0.0,
-                        attach: 4,
-                        rotation: 0.0,
-                        style: t.style.clone(),
-                        contents: t.value.clone(),
-                        line_spacing: 1.0,
-                        line_spacing_exact: false,
-                        columns: None,
-                        background: None,
-                    }),
-                    EntityKind::MText(m) => Some(m.clone()),
-                    _ => None,
-                });
-                match text {
-                    Some(m) => return self.finish(s, Annotation::Copy(m)),
-                    None if picked.is_some() => s.echo("The object is not text."),
-                    None => {}
+                if let Some(m) = copy_pick(s, &i)? {
+                    return self.finish(s, Annotation::Copy(m));
                 }
             }
-            Ask::BlockName => {
+            Ask::Block => {
+                if let Some(a) = self.block.input(s, i)? {
+                    return self.finish(s, a);
+                }
+            }
+        }
+        Ok(Step::Continue)
+    }
+}
+
+/// The prompt for the text or multiline text an annotation copies.
+pub(super) fn copy_prompt() -> Prompt {
+    Prompt::new("Select an object to copy", Accept::SELECT)
+}
+
+/// The text or multiline text picked to copy, as multiline text; `None` to ask again (said when
+/// the object picked isn't text).
+pub(super) fn copy_pick(s: &mut Session, i: &Input) -> Result<Option<MText>> {
+    let picked = match i {
+        Input::Pick(hs) => hs.first().copied(),
+        Input::Point(p) => crate::select::pick(s.doc()?, &s.state()?.edit_space(), *p, s.settings.pickbox.max(1.0) * s.pixel_size()),
+        _ => None,
+    };
+    let text = picked.and_then(|h| s.doc().ok()?.entity(h).cloned()).and_then(|e| match &e.kind {
+        EntityKind::Text(t) => Some(MText {
+            insert: t.insert,
+            height: t.height,
+            width: 0.0,
+            attach: 4,
+            rotation: 0.0,
+            style: t.style.clone(),
+            contents: t.value.clone(),
+            line_spacing: 1.0,
+            line_spacing_exact: false,
+            columns: None,
+            background: None,
+        }),
+        EntityKind::MText(m) => Some(m.clone()),
+        _ => None,
+    });
+    if text.is_none() && picked.is_some() {
+        s.echo("The object is not text.");
+    }
+    Ok(text)
+}
+
+/// Where the block prompts are.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum BlockStep {
+    #[default]
+    Name,
+    Point,
+    X,
+    Y,
+    Rotation,
+}
+
+/// The block an annotation inserts, asked as LEADER's Block option asks for it: its name (`?`
+/// lists the drawing's blocks), insertion point, X and Y scales and rotation.
+#[derive(Clone, Debug, Default)]
+pub(super) struct BlockAsk {
+    step: BlockStep,
+    name: String,
+    at: Vec2,
+    scale: Vec2,
+}
+
+impl BlockAsk {
+    pub fn prompt(&self) -> Prompt {
+        match self.step {
+            BlockStep::Name => Prompt::new("Enter block name", Accept::TEXT).kw(&["?"]),
+            BlockStep::Point => Prompt::new("Specify insertion point", Accept::POINT).kw(&["Basepoint", "Scale", "X", "Y", "Z", "Rotate"]),
+            BlockStep::X => Prompt::new("Enter X scale factor, specify opposite corner", Accept::NUMBER).kw(&["Corner", "XYZ"]).default("1"),
+            BlockStep::Y => Prompt::new("Enter Y scale factor", Accept::NUMBER).default("use X scale factor"),
+            BlockStep::Rotation => Prompt::new("Specify rotation angle", Accept::NUMBER).default("0"),
+        }
+    }
+
+    /// Take `i`: the block annotation once its rotation is given, `None` while more is asked.
+    pub fn input(&mut self, s: &mut Session, i: Input) -> Result<Option<Annotation>> {
+        match self.step {
+            BlockStep::Name => {
                 let name = match i {
                     Input::Text(t) => t.trim().to_string(),
                     Input::Keyword(k) => k,
-                    _ => return Ok(Step::Continue),
+                    _ => return Ok(None),
                 };
                 if name == "?" {
                     let names: Vec<String> = s.doc()?.blocks.values().filter(|b| !b.anonymous).map(|b| b.name.clone()).collect();
@@ -174,53 +253,52 @@ impl Interactive for LeaderM {
                 } else if s.doc()?.block(&name).is_none() {
                     s.echo(format!("Block \"{name}\" not found."));
                 } else {
-                    self.block = name;
-                    self.ask = Ask::BlockPoint;
+                    self.name = name;
+                    self.step = BlockStep::Point;
                 }
             }
-            Ask::BlockPoint => match i {
+            BlockStep::Point => match i {
                 Input::Point(p) => {
-                    self.block_at = p;
-                    self.ask = Ask::BlockX;
+                    self.at = p;
+                    self.step = BlockStep::X;
                 }
                 Input::Keyword(_) => s.echo("This option is not available here yet."),
                 _ => {}
             },
-            Ask::BlockX => match scale(&i) {
+            BlockStep::X => match scale(&i) {
                 Some(x) => {
-                    self.block_scale = Vec2::new(x, x);
-                    self.ask = Ask::BlockY;
+                    self.scale = Vec2::new(x, x);
+                    self.step = BlockStep::Y;
                 }
                 None => s.echo("Requires a nonzero number."),
             },
-            Ask::BlockY => {
+            BlockStep::Y => {
                 match scale(&i) {
-                    Some(y) if !matches!(i, Input::Enter) => self.block_scale.y = y,
+                    Some(y) if !matches!(i, Input::Enter) => self.scale.y = y,
                     Some(_) => {}
                     None => {
                         s.echo("Requires a nonzero number.");
-                        return Ok(Step::Continue);
+                        return Ok(None);
                     }
                 }
-                self.ask = Ask::BlockRotation;
+                self.step = BlockStep::Rotation;
             }
-            Ask::BlockRotation => {
+            BlockStep::Rotation => {
                 let rotation = match &i {
                     Input::Enter => 0.0,
                     Input::Text(t) => match s.angle_settings().direction(t) {
                         Some(a) => a,
                         None => {
                             s.echo("Requires a valid angle.");
-                            return Ok(Step::Continue);
+                            return Ok(None);
                         }
                     },
-                    _ => return Ok(Step::Continue),
+                    _ => return Ok(None),
                 };
-                let a = Annotation::Block { name: self.block.clone(), at: self.block_at, scale: self.block_scale, rotation };
-                return self.finish(s, a);
+                return Ok(Some(Annotation::Block { name: self.name.clone(), at: self.at, scale: self.scale, rotation }));
             }
         }
-        Ok(Step::Continue)
+        Ok(None)
     }
 }
 
@@ -281,12 +359,21 @@ pub(super) fn json_leader(s: &mut Session, pts: &[Vec2], text: Option<&str>) -> 
 
 /// Draw the leader through `pts` and its annotation, as AutoCAD 2024 places them; their handles.
 pub(super) fn add_leader(s: &mut Session, pts: &[Vec2], spline: bool, arrow: bool, ann: Annotation) -> Result<Vec<Handle>> {
+    add_leader_with(s, pts, spline, if arrow { None } else { Some(NO_ARROW) }, ann)
+}
+
+/// The DIMLDRBLK value that draws no arrowhead.
+pub(super) const NO_ARROW: &str = "_NONE";
+
+/// [`add_leader`] with the leader's arrowhead: `None` for its dimension style's, [`NO_ARROW`]
+/// for none, or a DIMLDRBLK value the leader keeps as its own override.
+pub(super) fn add_leader_with(s: &mut Session, pts: &[Vec2], spline: bool, head: Option<&str>, ann: Annotation) -> Result<Vec<Handle>> {
     let (Some(&end), Some(&before)) = (pts.last(), pts.len().checked_sub(2).and_then(|i| pts.get(i))) else { return Ok(Vec::new()) };
     let z = sizes(s);
     // The side the leader runs to: right unless its last segment runs left.
     let dir = if end.x < before.x { -1.0 } else { 1.0 };
     let mut vertices = pts.to_vec();
-    if let Annotation::Text(_) | Annotation::Quick { .. } | Annotation::Copy(_) = ann {
+    if let Annotation::Text(_) | Annotation::Quick { .. } | Annotation::Copy(_) | Annotation::Tolerance(_) = ann {
         let d = end - before;
         // A copied text is centred on its line, and with DIMTAD on that line is above the leader:
         // the leader ends half the text height lower.
@@ -300,14 +387,25 @@ pub(super) fn add_leader(s: &mut Session, pts: &[Vec2], spline: bool, arrow: boo
             vertices.insert(at, Vec2::new(end.x - dir * z.arrow, end.y));
         }
     }
+    // The drawing's DIM* overrides, as a new dimension takes them: the arrowhead is then drawn
+    // with the DIMASZ the hook line above was sized from, and they are saved with the leader.
+    let mut overrides = s.doc().map(|d| d.dim_overrides()).unwrap_or_default();
+    if let Some(h) = head.filter(|h| !h.eq_ignore_ascii_case(NO_ARROW)) {
+        // A block named in settings that outlive the drawing (another drawing, or purged since):
+        // the dimension style's arrowhead, rather than a reference to a block that isn't there.
+        let drawn = crate::properties::ARROWHEADS.iter().any(|(n, _)| n.eq_ignore_ascii_case(h));
+        if drawn || s.doc().is_ok_and(|d| d.block(h).is_some()) {
+            overrides.insert("leaderArrowBlock".into(), h.into());
+        } else {
+            s.echo(format!("Block \"{h}\" not found; the leader takes the dimension style's arrowhead."));
+        }
+    }
     let leader = s.add_entity(EntityKind::Leader(cadcraft_doc::Leader {
         vertices: vertices.iter().map(|p| v3(*p)).collect(),
-        arrow,
+        arrow: !head.is_some_and(|h| h.eq_ignore_ascii_case(NO_ARROW)),
         spline,
         style: style(s),
-        // The drawing's DIM* overrides, as a new dimension takes them: the arrowhead is then drawn
-        // with the DIMASZ the hook line above was sized from, and they are saved with the leader.
-        overrides: s.doc().map(|d| d.dim_overrides()).unwrap_or_default(),
+        overrides,
     }))?;
     let annotation = match ann {
         Annotation::Text(lines) => {
@@ -331,28 +429,26 @@ pub(super) fn add_leader(s: &mut Session, pts: &[Vec2], spline: bool, arrow: boo
                 background: None,
             }))?)
         }
-        Annotation::Quick { lines, width } => {
-            // The middle of the first line level with the end on the right, of the last line on
-            // the left, whatever DIMTAD.
-            let (attach, lift) = if dir > 0.0 { (1, z.text / 2.0) } else { (9, -z.text / 2.0) };
-            Some(s.add_entity(EntityKind::MText(MText {
-                insert: v3(end + Vec2::new(dir * z.gap, lift)),
-                height: z.text,
-                width,
-                attach,
-                rotation: 0.0,
-                style: z.text_style,
-                contents: lines.join("\\P"),
-                line_spacing: 1.0,
-                line_spacing_exact: false,
-                columns: None,
-                background: None,
-            }))?)
+        Annotation::Quick { lines, width, place } => {
+            let m = quick_text(s, &z, end, dir, lines, width, place);
+            Some(s.add_entity(EntityKind::MText(m))?)
         }
         Annotation::Copy(m) => {
             let lift = if z.above { z.gap } else { 0.0 };
             let attach = if dir > 0.0 { 4 } else { 6 };
             Some(s.add_entity(EntityKind::MText(MText { insert: v3(end + Vec2::new(dir * z.gap, lift)), attach, rotation: 0.0, ..m }))?)
+        }
+        Annotation::Tolerance(text) => {
+            // The frame's near side, at its middle, on the leader's end.
+            let mut t = cadcraft_doc::Tolerance { insert: v3(Vec2::ZERO), dir: Vec2::new(1.0, 0.0).to3(0.0), style: style(s), text };
+            let b = cadcraft_render::tolerance_in(s.doc()?, &t).bounds;
+            let near = if dir > 0.0 { b.min.x } else { b.max.x };
+            if near.is_finite() && b.min.y.is_finite() && b.max.y.is_finite() {
+                t.insert = v3(Vec2::new(end.x - near, end.y - (b.min.y + b.max.y) / 2.0));
+            } else {
+                t.insert = v3(end);
+            }
+            Some(s.add_entity(EntityKind::Tolerance(t))?)
         }
         Annotation::Block { name, at, scale, rotation } => {
             match crate::cmd::blocks::insert_with(s, &name, at, scale, rotation, None, &serde_json::Map::new()) {
@@ -373,4 +469,48 @@ pub(super) fn add_leader(s: &mut Session, pts: &[Vec2], spline: bool, arrow: boo
         d.modify_entity(t, |e| cadcraft_doc::set_annotative(e, true, &cur))?;
     }
     Ok(std::iter::once(leader).chain(annotation).collect())
+}
+
+/// QLEADER's multiline text at the leader's `end`, DIMGAP past it on the side `dir` the leader
+/// runs to, meeting it where the Attachment tab says for that side.
+fn quick_text(s: &Session, z: &Sizes, end: Vec2, dir: f64, lines: Vec<String>, width: f64, place: QuickPlace) -> MText {
+    let h = z.text;
+    // The attachment's row (top, middle, bottom) and how far above the end that row's point is.
+    let (row, lift) = match if dir > 0.0 { place.right } else { place.left } {
+        QLeaderAttach::TopOfTopLine => (0, 0.0),
+        QLeaderAttach::MiddleOfTopLine => (0, h / 2.0),
+        QLeaderAttach::MiddleOfText => (1, 0.0),
+        QLeaderAttach::MiddleOfBottomLine => (2, -h / 2.0),
+        QLeaderAttach::BottomOfBottomLine => (2, 0.0),
+    };
+    let mut lines = lines;
+    if let (true, Some(last)) = (place.underline, lines.last_mut()) {
+        *last = format!("\\L{last}\\l");
+    }
+    let mut m = MText {
+        insert: v3(end + Vec2::new(dir * z.gap, lift)),
+        height: h,
+        width,
+        // Left-justified on the right, right-justified on the left.
+        attach: row * 3 + if dir > 0.0 { 1 } else { 3 },
+        rotation: 0.0,
+        style: z.text_style.clone(),
+        contents: lines.join("\\P"),
+        line_spacing: 1.0,
+        line_spacing_exact: false,
+        columns: None,
+        background: None,
+    };
+    // Always Left Justify on the left: the same text, left-justified, its left side where the
+    // right-justified text's is (the width given, or the text's own).
+    if dir < 0.0 && place.left_justify {
+        let left = if width > 0.0 {
+            Some(m.insert.x - width)
+        } else {
+            s.doc().ok().map(|d| cadcraft_render::layout_mtext_entity(d, &m).bounds.min.x).filter(|x| x.is_finite() && *x <= m.insert.x)
+        };
+        m.attach = row * 3 + 1;
+        m.insert.x = left.unwrap_or(m.insert.x);
+    }
+    m
 }
