@@ -23,7 +23,9 @@ pub struct EntityStyleConfig {
     pub color: String,
 }
 
-fn default_true() -> bool { true }
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ImportPointsState {
@@ -163,7 +165,75 @@ fn layer_combo(ui: &mut Ui, app: &CadApp, id: &str, cur_layer: &mut String, tota
     });
 }
 
-fn section_file(ui: &mut Ui, state: &mut ImportPointsState, action: &mut Option<(&'static str, serde_json::Value)>) {
+fn no_picker_message() -> String {
+    crate::tl!("Import Points: there is no file dialog here; run IMPORTPOINTS with the file's contents using its text parameter.").to_string()
+}
+
+fn no_file_system_message() -> String {
+    crate::tl!("Import Points: there is no file system here; run IMPORTPOINTS with the file's contents using its text parameter.").to_string()
+}
+
+fn set_load_error(app: &mut CadApp, message: String) {
+    if let Some(state) = &mut app.ui.import_points {
+        state.load_error = Some(message);
+    }
+}
+
+/// Browse...: pick a points file and load it. Where the host has no file dialog (the web), the
+/// dialog says so instead of doing nothing.
+pub fn pick_file(app: &mut CadApp) {
+    let dir = app
+        .ui
+        .import_points
+        .as_ref()
+        .map(|s| {
+            if s.path.is_empty() {
+                String::new()
+            } else {
+                std::path::Path::new(&s.path).parent().unwrap_or(std::path::Path::new("")).to_string_lossy().to_string()
+            }
+        })
+        .unwrap_or_default();
+    let picked = app.pick_then(crate::Pick::Points(dir), |app, path| {
+        load_file(app, &path);
+        Ok(serde_json::Value::Null)
+    });
+    if picked.is_none() {
+        set_load_error(app, no_picker_message());
+    }
+}
+
+/// Update: load the typed path. The web has no file system to read a path from, so it points at
+/// the `text` form instead.
+pub fn load_file(app: &mut CadApp, path: &str) {
+    let unreadable = app.services.no_file_system || cfg!(target_arch = "wasm32");
+    let Some(state) = &mut app.ui.import_points else { return };
+    state.path = path.to_string();
+    state.load_error = None;
+    state.text.clear();
+    state.text_path = None;
+    if unreadable {
+        state.load_error = Some(no_file_system_message());
+        return;
+    }
+    match cadcraft_engine::cmd::importpoints::read_file_text(path) {
+        Some(text) => {
+            state.text = text;
+            state.text_path = Some(path.to_string());
+        }
+        None => {
+            state.load_error = Some(format!("Cannot read file: {path}"));
+        }
+    }
+}
+
+fn section_file(
+    ui: &mut Ui,
+    state: &mut ImportPointsState,
+    action: &mut Option<(&'static str, serde_json::Value)>,
+    pick_available: bool,
+    paths_readable: bool,
+) {
     section_frame(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -181,10 +251,14 @@ fn section_file(ui: &mut Ui, state: &mut ImportPointsState, action: &mut Option<
                 state.load_error = None;
             }
 
-            if ui.add_sized([btn_w, ROW_H], egui::Button::new(crate::tl!("Browse..."))).clicked() {
+            let browse = ui.add_enabled_ui(pick_available, |ui| ui.add_sized([btn_w, ROW_H], egui::Button::new(crate::tl!("Browse...")))).inner;
+            if browse.clicked() {
                 *action = Some(("ui.pick_points_file", json!({})));
             }
-            if ui.add_sized([btn_w, ROW_H], egui::Button::new(crate::tl!("Update"))).clicked() && !state.path.is_empty() {
+            let update = ui
+                .add_enabled_ui(paths_readable && !state.path.is_empty(), |ui| ui.add_sized([btn_w, ROW_H], egui::Button::new(crate::tl!("Update"))))
+                .inner;
+            if update.clicked() {
                 state.load_error = None;
                 state.text.clear();
                 state.text_path = None;
@@ -194,6 +268,11 @@ fn section_file(ui: &mut Ui, state: &mut ImportPointsState, action: &mut Option<
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
         });
+        if !paths_readable {
+            ui.add(egui::Label::new(egui::RichText::new(no_file_system_message()).small()).wrap());
+        } else if !pick_available {
+            ui.add(egui::Label::new(egui::RichText::new(no_picker_message()).small()).wrap());
+        }
     });
 }
 
@@ -618,6 +697,8 @@ fn section_buttons(
 
 pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<(&'static str, serde_json::Value)> {
     let t = Tokens::get();
+    let pick_available = app.services.pick_points.is_some();
+    let paths_readable = !app.services.no_file_system;
     let mut state = app.ui.import_points.clone().unwrap_or_default();
     let mut action = None;
     let mut close_dialog = false;
@@ -627,7 +708,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
         |ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
 
-            section_file(ui, &mut state, &mut action);
+            section_file(ui, &mut state, &mut action, pick_available, paths_readable);
             section_format(ui, &mut state);
 
             let (preview_rows, max_cols, data_cols) = build_preview(&mut state);

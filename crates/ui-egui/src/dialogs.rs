@@ -34,56 +34,10 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         "importpoints" => {
             if let Some((cmd_id, params)) = crate::importpoints::dialog(app, ctx, &mut open) {
                 match cmd_id {
-                    "ui.pick_points_file" => {
-                        let dir = app.ui.import_points.as_ref()
-                            .map(|s| {
-                                if s.path.is_empty() {
-                                    String::new()
-                                } else {
-                                    std::path::Path::new(&s.path).parent().unwrap_or(std::path::Path::new("")).to_string_lossy().to_string()
-                                }
-                            })
-                            .unwrap_or_default();
-                        let _ = app.pick_then(crate::Pick::Points(dir), |app, path| {
-                            if let Some(st) = &mut app.ui.import_points {
-                                st.path = path.clone();
-                                st.load_error = None;
-                                st.text.clear();
-                                st.text_path = None;
-                                match cadcraft_engine::cmd::importpoints::read_file_text(&st.path) {
-                                    Some(text) => {
-                                        st.text = text;
-                                        st.text_path = Some(st.path.clone());
-                                    }
-                                    None => {
-                                        st.text.clear();
-                                        st.text_path = None;
-                                        st.load_error = Some(format!("Cannot read file: {}", st.path));
-                                    }
-                                }
-                            }
-                            Ok(serde_json::Value::Null)
-                        });
-                    }
+                    "ui.pick_points_file" => crate::importpoints::pick_file(app),
                     "ui.load_points_file" => {
                         let path = params.get("path").and_then(|v| v.as_str()).unwrap_or("");
-                        if let Some(st) = &mut app.ui.import_points {
-                            st.path = path.to_string();
-                            st.load_error = None;
-                            st.text.clear();
-                            st.text_path = None;
-                            match cadcraft_engine::cmd::importpoints::read_file_text(path) {
-                                Some(text) => {
-                                    st.text = text;
-                                    st.text_path = Some(path.to_string());
-                                }
-                                None => {
-                                    st.text.clear();
-                                    st.text_path = None;
-                                    st.load_error = Some(format!("Cannot read file: {path}"));
-                                }
-                            }
-                        }
+                        crate::importpoints::load_file(app, path);
                     }
                     _ => {
                         let _ = app.run(cmd_id, params);
