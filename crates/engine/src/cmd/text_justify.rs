@@ -102,8 +102,8 @@ fn frame(d: &Drawing, t: &Text) -> Frame {
         oblique: t.oblique,
         h,
         v,
-        backwards: ts.backwards,
-        upside_down: ts.upside_down,
+        backwards: t.backwards,
+        upside_down: t.upside_down,
     };
     let start = baseline_start(&font, &t.value, &p);
     let mut f = Frame {
@@ -113,8 +113,8 @@ fn frame(d: &Drawing, t: &Text) -> Frame {
         wf: t.width_factor,
         width: place(&font, &t.value, &p).0.width,
         font,
-        backwards: ts.backwards,
-        upside_down: ts.upside_down,
+        backwards: t.backwards,
+        upside_down: t.upside_down,
     };
     if let (true, Some(end)) = (two_points(t.halign), t.align_pt) {
         // As the renderer fits it between its points.

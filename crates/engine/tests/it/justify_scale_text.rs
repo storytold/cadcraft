@@ -98,6 +98,29 @@ fn justifytext_keeps_text_drawn_where_it_is_for_every_justification() {
     }
 }
 
+/// A TEXT is mirrored by its own flags, not its style's (#3679), so a Backwards or Upside-down
+/// TEXT in a plain style stays drawn where it is.
+#[test]
+fn justifytext_keeps_mirrored_text_in_a_plain_style_where_it_is() {
+    for (backwards, upside_down) in [(true, false), (false, true), (true, true)] {
+        let (mut s, h) = session_with_text(json!({"at": [10, 5], "text": "Mirror", "height": 2.5, "rotation": 15}));
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                if let EntityKind::Text(t) = &mut e.kind {
+                    t.backwards = backwards;
+                    t.upside_down = upside_down;
+                }
+            })
+            .unwrap();
+        let before = ink(s.doc().unwrap(), &text_of(&s, h));
+        for name in ["Right", "TC", "MR", "BL"] {
+            s.execute("justifytext", &json!({"handles": [h.hex()], "justify": name})).unwrap();
+            same(&before, &ink(s.doc().unwrap(), &text_of(&s, h)), &format!("{name} backwards={backwards} upside_down={upside_down}"));
+        }
+    }
+}
+
 #[test]
 fn justifytext_moves_the_alignment_point_not_the_text() {
     let (mut s, h) = session_with_text(json!({"at": [10, 5], "text": "ABCD", "height": 2}));
