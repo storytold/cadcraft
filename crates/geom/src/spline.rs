@@ -208,10 +208,16 @@ impl Spline {
             let seg = 1 + upto - used;
             used = upto;
             let divisor = u32::try_from(seg).map(f64::from).unwrap_or(1.0);
-            out.extend((0..seg).map(|i| {
+            out.push(self.eval_valid(a, lo, hi));
+            let mut previous = a;
+            for i in 1..seg {
                 let step = u32::try_from(i).map(f64::from).unwrap_or(0.0);
-                self.eval_valid(a + (b - a) * step / divisor, lo, hi)
-            }));
+                let t = a + (b - a) * step / divisor;
+                if t > previous && t < b {
+                    out.push(self.eval_valid(t, lo, hi));
+                    previous = t;
+                }
+            }
         }
         out.push(self.eval_valid(hi, lo, hi));
         out
