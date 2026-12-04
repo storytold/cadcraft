@@ -20,6 +20,13 @@ pub struct Spline {
     pub weights: Vec<f64>,
     #[serde(default)]
     pub fit: Vec<Vec2>,
+    /// Z of each fit point (DXF group 31), kept for 3D splines. Empty = all zero. The curve
+    /// itself is planar (XY), so this is carried through DXF only and never drawn.
+    #[serde(default)]
+    pub fit_z: Vec<f64>,
+    /// Z of each control point (DXF group 30). Empty = all zero.
+    #[serde(default)]
+    pub control_z: Vec<f64>,
     #[serde(default)]
     pub closed: bool,
     /// How the curve was built from `fit` (knot parametrisation, end tangents, fit tolerance), so
@@ -34,7 +41,17 @@ impl Spline {
         let n = control.len();
         let degree = degree.clamp(1, n.saturating_sub(1).max(1));
         let knots = clamped_uniform_knots(n, degree);
-        Spline { degree, knots, control, weights: Vec::new(), fit: Vec::new(), closed: false, fit_opts: FitOptions::default() }
+        Spline {
+            degree,
+            knots,
+            control,
+            weights: Vec::new(),
+            fit: Vec::new(),
+            fit_z: Vec::new(),
+            control_z: Vec::new(),
+            closed: false,
+            fit_opts: FitOptions::default(),
+        }
     }
 
     /// Cubic interpolation through fit points (chord-length parametrisation, natural-ish ends
