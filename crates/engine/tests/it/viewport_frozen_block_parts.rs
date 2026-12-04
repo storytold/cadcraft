@@ -1287,6 +1287,7 @@ fn dimension_with_its_text_on_hidden() -> (cadcraft_engine::doc::Drawing, Handle
         line_spacing: 1.0,
         line_spacing_exact: false,
         columns: None,
+        background: None,
     };
     let mut text = Entity::new(Handle(5), EntityKind::MText(words));
     text.common.layer = "Hidden".into();

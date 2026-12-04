@@ -1,9 +1,10 @@
 use super::blocks::table_size;
-use super::common::{attrib_common, common, common_x, dim_xdata, layer_and_props, multiline_tags, oblique_52, text_tags};
+use super::common::{attrib_common, common, common_x, dim_xdata, dstyle_xdata, layer_and_props, multiline_tags, oblique_52, text_tags};
 use super::ctx::Ctx;
 use super::layout::paper_view;
 use super::{
-    Bounds2, Color, DimKind, Drawing, Entity, EntityKind, Gradient, Handle, HashMap, Hatch, Leader, MLeader, Point, Vec2, Vec3, Version, W, dxf_ext,
+    Attrib, Bounds2, Color, Common, DimKind, Drawing, Entity, EntityKind, Gradient, Handle, HashMap, Hatch, Leader, MLeader, Point, Vec2, Vec3,
+    Version, W, dxf_ext,
 };
 
 /// The persistent reactors of boundary objects: each source object of an associative hatch in
@@ -168,7 +169,11 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
                 w.f(38, elevation);
             }
             thickness(w, e);
-            for v in &p.vertices {
+            // The vertex identifiers the file gave the polyline (DXF 2010 and later), while its
+            // vertices are where they were read: geometric constraints name its segments by them.
+            let kept = d.foreign.entities.get(&e.handle).map(|x| x.vertex_ids.as_slice()).filter(|_| cx.target >= Version::R2010);
+            let ids = kept.and_then(|kept| cadcraft_doc::foreign::vertex_ids_for(kept, p.vertices.iter().map(|v| (v.p.x, v.p.y))));
+            for (i, v) in p.vertices.iter().enumerate() {
                 w.p2(10, v.p);
                 if v.start_width != 0.0 || v.end_width != 0.0 {
                     w.f(40, v.start_width);
@@ -176,6 +181,9 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
                 }
                 if v.bulge != 0.0 {
                     w.f(42, v.bulge);
+                }
+                if let Some(id) = ids.as_ref().and_then(|ids| ids.get(i)).filter(|id| **id != 0) {
+                    w.i(91, i64::from(*id));
                 }
             }
         }
@@ -368,6 +376,30 @@ fn write_text_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
             // Line spacing style: 1 = at least, 2 = exactly.
             w.i(73, if t.line_spacing_exact { 2 } else { 1 });
             w.f(44, t.line_spacing);
+            // Why: Strict DXF parsers (e.g. AutoCAD 2027) reject conditional MTEXT background tags
+            // (63/421/45) when group 90 disables the mask or color bit; emit only tags active for
+            // the current bitmask, and keep them before column tags (75/101) where the reader stops.
+            if let Some(bg) = &t.background {
+                let mask = bg.mask & 0x03;
+                if mask != 0 {
+                    w.i(90, i64::from(mask));
+                    let uses_window_bg = (mask & 2) != 0;
+                    if !uses_window_bg
+                        && (mask & 1) != 0
+                        && let Some(c) = bg.color
+                    {
+                        match c {
+                            Color::True(rgb) => {
+                                w.i(63, i64::from(cadcraft_color::nearest_aci(rgb)));
+                                w.i(421, i64::from(rgb.to_u32()));
+                            }
+                            c => w.i(63, i64::from(c.to_aci())),
+                        }
+                    }
+                    let scale = if bg.scale.is_finite() { bg.scale.clamp(1.0, 5.0) } else { 1.5 };
+                    w.f(45, scale);
+                }
+            }
             w.t.extend(crate::dxf_read::mtext_dxf::column_tags(t, cx.target >= Version::R2018 && !cx.legacy_columns));
             cx.anno_xdata(w, e);
         }
@@ -401,31 +433,43 @@ fn write_insert_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: b
             // The block's definitions by tag, gathered once for all the attributes (#1923).
             let defs = d.block(&i.block).map(|b| b.attdefs_by_tag()).unwrap_or_default();
             for (index, a) in i.attribs.iter().enumerate() {
-                let ah = w.h();
-                w.s(0, "ATTRIB");
-                w.s(5, ah);
-                w.s(330, e.handle.hex());
-                w.s(100, "AcDbEntity");
-                let (c, base) = attrib_common(e, &defs, a);
-                layer_and_props(w, &c, Some(&base));
-                // Hidden with its definition (a dynamic block's visibility state hides it).
-                if !base.visible {
-                    w.i(60, 1);
-                }
-                w.s(100, "AcDbText");
-                text_tags(w, d, &a.text, Some((a, cx.target)), None, (e.handle, index));
-                if cx.target >= Version::R2007 {
-                    multiline_tags(w, a, false);
-                }
+                let base = defs.get(&cadcraft_doc::TagKey(&a.tag)).map(|de| &de.common);
+                attrib_record(w, d, e, index, a, base, cx);
             }
-            let sh = w.h();
-            w.s(0, "SEQEND");
-            w.s(5, sh);
-            w.s(330, e.handle.hex());
-            w.s(100, "AcDbEntity");
-            w.s(8, &e.common.layer);
+            seqend_record(w, e);
         }
     }
+}
+
+/// One ATTRIB record of the block reference `e`, for its attribute `a` (as written after its
+/// INSERT): its handle is a new one, its owner the reference's.
+pub(super) fn attrib_record(w: &mut W, d: &Drawing, e: &Entity, index: usize, a: &Attrib, base: Option<&Common>, cx: &Ctx) {
+    let ah = w.h();
+    w.s(0, "ATTRIB");
+    w.s(5, ah);
+    w.s(330, e.handle.hex());
+    w.s(100, "AcDbEntity");
+    let (c, base) = attrib_common(e, a, base);
+    layer_and_props(w, &c, Some(&base));
+    // Hidden with its definition (a dynamic block's visibility state hides it).
+    if !base.visible {
+        w.i(60, 1);
+    }
+    w.s(100, "AcDbText");
+    text_tags(w, d, &a.text, Some((a, cx.target)), None, (e.handle, index));
+    if cx.target >= Version::R2007 {
+        multiline_tags(w, a, false);
+    }
+}
+
+/// The SEQEND record that ends a block reference's attributes (written after its last ATTRIB).
+pub(super) fn seqend_record(w: &mut W, e: &Entity) {
+    let sh = w.h();
+    w.s(0, "SEQEND");
+    w.s(5, sh);
+    w.s(330, e.handle.hex());
+    w.s(100, "AcDbEntity");
+    w.s(8, &e.common.layer);
 }
 
 fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx) {
@@ -634,6 +678,7 @@ fn write_annotations_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, pap
             let mut tags = cx.mleader_tags(d, m);
             if let Some(o) = cx.anno.objs.get(&e.handle) {
                 crate::dxf_anno::mleader_at(&mut tags, crate::dxf_anno::default_factor(o));
+                crate::dxf_anno::mleader_annotative(&mut tags);
             }
             w.t.extend(tags);
             cx.anno_xdata(w, e);
@@ -648,6 +693,9 @@ fn write_annotations_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, pap
             for v in &l.vertices {
                 w.p(10, *v);
             }
+            // Its overrides, as a dimension's. Other `ACAD` data kept for the leader joins this
+            // run when the file is finished (`dxf_raw`).
+            dstyle_xdata(w, &l.overrides, cx);
         }
         EntityKind::Image(i) => {
             // Every image has its IMAGEDEF (planned in `write`); the fallback never happens.
@@ -903,7 +951,7 @@ fn mleader_fallback(w: &mut W, d: &Drawing, e: &Entity, m: &MLeader, owner: &str
     for arm in m.leaders.iter().take(64) {
         let mut vertices = arm.clone();
         vertices.push(m.landing);
-        let le = part(w, EntityKind::Leader(Leader { vertices, arrow: true, spline: m.spline, style: style.clone() }));
+        let le = part(w, EntityKind::Leader(Leader { vertices, arrow: true, spline: m.spline, style: style.clone(), overrides: Default::default() }));
         entity(w, d, &le, owner, paper, cx);
     }
     if let Some(t) = &m.text {

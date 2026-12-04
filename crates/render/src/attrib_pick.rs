@@ -207,11 +207,16 @@ impl<'a> TextSearch<'a> {
         if self.attmode == 0 || d.is_hidden_object(e.handle) || !e.common.visible || !layer_shown(d, &e.common.layer, frozen) {
             return Some(false);
         }
-        let f = match self.scale.map(|scale| cadcraft_doc::anno_draw(e, scale, self.all_visible)) {
-            Some(AnnoDraw::Hidden) => return Some(false),
-            Some(AnnoDraw::Scaled(f)) if f.is_finite() && f > 0.0 => f,
-            _ => 1.0,
+        let (f, by) = match self.scale {
+            Some(scale) => match cadcraft_doc::anno_draw(e, scale, self.all_visible) {
+                AnnoDraw::Hidden => return Some(false),
+                AnnoDraw::Scaled { factor, by } => (factor, by),
+                AnnoDraw::Plain => (1.0, Vec2::ZERO),
+            },
+            None => (1.0, e.common.moved_at_factor(1.0)),
         };
+        // Test in the reference's scaled coordinates by undoing its per-scale translation.
+        let at = at - by;
         let mut in_clip = None;
         for a in &ins.attribs {
             if a.invisible && self.attmode != 2 || !attrib_reach(ins, a, (f, f)).is_some_and(|b| b.contains(at, aperture)) {
@@ -284,7 +289,7 @@ fn has_ink(shaped: &cadcraft_fonts::Shaped) -> bool {
     shaped.strokes.iter().chain(shaped.glyphs.iter().flatten()).any(|path| path.len() >= 2)
 }
 
-/// A reference's text extents over the annotation scales for which it can draw.
+/// A reference's text extents over its annotation scales and their position offsets.
 fn target_reach(e: &Entity) -> Option<Reach> {
     let EntityKind::Insert(ins) = &e.kind else { return None };
     if !editable(e) {
@@ -299,7 +304,15 @@ fn target_reach(e: &Entity) -> Option<Reach> {
             None => {}
         }
     }
-    (!bounds.is_empty()).then_some(Reach::Within(bounds))
+    if bounds.is_empty() {
+        return None;
+    }
+    // Include every possible translation as well as the reference's shared placement.
+    let mut moves = Bounds2::new(Vec2::ZERO, Vec2::ZERO);
+    for by in e.common.anno_moves.iter().map(|m| m.by).filter(|by| by.is_finite()) {
+        moves.add(by);
+    }
+    Some(Reach::Within(Bounds2 { min: bounds.min + moves.min, max: bounds.max + moves.max }))
 }
 
 fn draw_scales(e: &Entity) -> (f64, f64) {

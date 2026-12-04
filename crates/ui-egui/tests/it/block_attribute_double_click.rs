@@ -575,7 +575,8 @@ fn an_attribute_frozen_in_the_viewport_is_not_clickable() {
 }
 
 #[test]
-fn the_attribute_editor_uses_the_viewport_scale_for_text() {
+fn the_attribute_editor_follows_text_moved_at_the_viewport_scale() {
+    let by = Vec2::new(0.0, 32.0);
     for filler in [0, 300] {
         let (mut app, hidden) = app_with_reference();
         let r = app.run("insert", json!({ "name": "Tag", "at": [135, 0], "attribs": { "NO": "7" } })).unwrap();
@@ -587,7 +588,16 @@ fn the_attribute_editor_uses_the_viewport_scale_for_text() {
             d.header.set("CANNOSCALE", HVal::Str("1:1".into()));
             d.header.set("ANNOALLVISIBLE", HVal::Int(0));
             d.modify_entity(hidden, |e| e.common.anno_scales = vec![AnnoScale::unit()]).unwrap();
-            d.modify_entity(shown, |e| e.common.anno_scales = vec![AnnoScale::new("1:2", 1.0, 2.0)]).unwrap();
+            d.modify_entity(shown, |e| {
+                e.common.anno_scales = vec![AnnoScale::new("1:2", 1.0, 2.0)];
+                e.common.move_at("1:2", by);
+                let EntityKind::Insert(ins) = &mut e.kind else { panic!("not a block reference") };
+                for a in &mut ins.attribs {
+                    a.text.height = 0.25;
+                }
+                ins.clip = Some(ClipBoundary::new(vec![Vec2::new(-1.0, 0.5), Vec2::new(3.0, 0.5), Vec2::new(3.0, 1.5), Vec2::new(-1.0, 1.5)]));
+            })
+            .unwrap();
             for i in 0..filler {
                 let x = 1_000.0 + f64::from(i) * 3.0;
                 let line = cadcraft_engine::doc::Line { a: Vec3::new(x, 500.0, 0.0), b: Vec3::new(x + 1.0, 500.0, 0.0) };
@@ -611,13 +621,16 @@ fn the_attribute_editor_uses_the_viewport_scale_for_text() {
         app.canvas.zoom_pending = false;
         let shown_at = {
             let d = app.session.doc().unwrap();
-            let EntityKind::Insert(ins) = &d.entity(shown).unwrap().kind else { panic!("not a block reference") };
-            let mut a = ins.attribs.iter().find(|a| a.tag == "NO").unwrap().clone();
-            cadcraft_engine::doc::scale_annotative_attrib(&mut a, ins.insert, 2.0);
+            let placed = cadcraft_engine::doc::anno_placed(d.entity(shown).unwrap(), 2.0, by);
+            let EntityKind::Insert(ins) = &placed.kind else { panic!("not a block reference") };
+            let a = ins.attribs.iter().find(|a| a.tag == "NO").unwrap();
             cadcraft_render::place_text_entity(d, &a.text, &a.text.value).1.center()
         };
         let mut h = harness(app);
         assert_eq!(cadcraft_engine::cmd::curves::pick_at(&h.state().session, shown_at), None, "ordinary pick still hides the 1:2 reference");
+        double_click(&mut h, shown_at - by);
+        assert!(h.state().ui.dialog.is_none(), "the shared position is empty at this scale");
+        h.run_steps(30);
         double_click(&mut h, shown_at);
         assert_editor_on(h.state(), shown);
     }
