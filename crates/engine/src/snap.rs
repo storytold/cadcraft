@@ -713,7 +713,7 @@ fn leaves_with_sources(
     sink: &mut Sink<'_>,
     src: &mut Sources,
 ) {
-    block_leaves(d, ins, &Mat3::IDENTITY, z, 0, budget, frozen, &mut |be, m, z| leaf_with_source(be, m, z, handle, sink, src));
+    block_leaves(d, ins, &Mat3::IDENTITY, z, 0, budget, Inside::drawn(frozen), &mut |be, m, z| leaf_with_source(be, m, z, handle, sink, src));
 }
 
 /// The snaps on `be`, an object drawn inside the drawing's object `handle` and placed by `m` and
@@ -1013,8 +1013,9 @@ fn distance_to_prim(p: &Prim, cursor: Vec2) -> f64 {
     prim_segments(p).iter().map(|s| fix_circle(s).closest(cursor).dist(cursor)).fold(f64::INFINITY, f64::min)
 }
 
-/// Upper bound on the block-reference objects one snap query looks at (hostile files).
-const MAX_BLOCK_LEAVES: usize = 20_000;
+/// Upper bound on the block-reference objects one snap query, or one look for TRIM and EXTEND
+/// edges, looks at (hostile files).
+pub(crate) const MAX_BLOCK_LEAVES: usize = 20_000;
 
 /// Collects snap candidates and the primitives near the cursor.
 struct Sink<'a> {
@@ -1166,7 +1167,7 @@ impl Sink<'_> {
     fn dimension(&mut self, d: &Drawing, dm: &cadcraft_doc::Dimension, budget: &mut usize, frozen: &[String]) {
         match dm.block.as_ref().and_then(|n| d.block(n)) {
             Some(blk) => {
-                block_leaves(d, &dimension_reference(blk, dm), &Mat3::IDENTITY, None, 0, budget, frozen, &mut |be, m, _| {
+                block_leaves(d, &dimension_reference(blk, dm), &Mat3::IDENTITY, None, 0, budget, Inside::drawn(frozen), &mut |be, m, _| {
                     self.object(&be.kind, Some(m))
                 });
             }
@@ -1210,20 +1211,50 @@ fn dim_def_points(dm: &cadcraft_doc::Dimension) -> Vec<Vec2> {
     pts.into_iter().map(|p| p.xy()).filter(|p| p.is_finite()).collect()
 }
 
+/// Which of the objects inside a block reference [`block_leaves`] visits.
+#[derive(Clone, Copy)]
+pub(crate) struct Inside<'a> {
+    /// Layers frozen in the viewport, whose objects are left out like those of a layer the
+    /// drawing has off or frozen.
+    frozen: &'a [String],
+    /// Whether a dimension and a record kept as read give the objects they draw (a snap finds
+    /// those) or come as they are, like the same object outside a block.
+    expand: bool,
+}
+
+impl<'a> Inside<'a> {
+    /// Everything the reference draws, down to the objects a dimension or a kept record draws.
+    pub(crate) fn drawn(frozen: &'a [String]) -> Self {
+        Inside { frozen, expand: true }
+    }
+}
+
+/// Calls `f` with each object inside the block reference `ins` that is drawn and the transform
+/// placing it in the reference's space, nested references expanded ([`block_leaves`]). `budget`
+/// is how many objects the caller's whole walk may still visit and goes down by those visited
+/// here: one count, started at [`MAX_BLOCK_LEAVES`], bounds a walk over every reference of a
+/// drawing as it bounds a snap query. A dimension and a record kept as read come as they are, so
+/// what an object gives inside a reference is what the same object gives outside one. TRIM and
+/// EXTEND take their edges inside a reference from here.
+pub(crate) fn reference_leaves(d: &Drawing, ins: &Insert, budget: &mut usize, f: &mut dyn FnMut(&EntityKind, &Mat3)) {
+    block_leaves(d, ins, &Mat3::IDENTITY, None, 0, budget, Inside { frozen: &[], expand: false }, &mut |be, m, _| f(&be.kind, m));
+}
+
 /// Calls `f` with each object drawn by a block reference and the transform placing it, nested
 /// references expanded (within [`MAX_BLOCK_DEPTH`] levels and `budget` objects); objects that
 /// aren't drawn (hidden, on a layer that is off or frozen, attribute definitions) are left out.
 /// The objects inside a block reference, each with its transform and, when every reference on
-/// the way is in plan (`z`, from [`plan_z`]), how its Z maps to the drawing's.
+/// the way is in plan (`z`, from [`plan_z`]), how its Z maps to the drawing's. `inside` says
+/// which of them come ([`Inside`]).
 #[allow(clippy::too_many_arguments)]
-fn block_leaves(
+pub(crate) fn block_leaves(
     d: &Drawing,
     ins: &Insert,
     m: &Mat3,
     z: Option<(f64, f64)>,
     depth: usize,
     budget: &mut usize,
-    frozen: &[String],
+    inside: Inside<'_>,
     f: &mut dyn FnMut(&Entity, &Mat3, Option<(f64, f64)>),
 ) {
     if depth >= MAX_BLOCK_DEPTH {
@@ -1249,22 +1280,33 @@ fn block_leaves(
                     return;
                 }
                 *budget -= 1;
-                if !drawn_inside(d, be, frozen) {
+                if !drawn_inside(d, be, inside.frozen) {
                     continue;
                 }
                 match &be.kind {
                     EntityKind::AttDef(_) => {}
                     EntityKind::Insert(inner) => {
                         let zz = z.and_then(|z| plan_z(&be.common, inner, z));
-                        block_leaves(d, inner, &mm, zz, depth + 1, budget, frozen, f);
+                        block_leaves(d, inner, &mm, zz, depth + 1, budget, inside, f);
                     }
                     // A dimension draws its block, as at the top level.
-                    EntityKind::Dimension(dm) if let Some(blk) = dm.block.as_ref().and_then(|n| d.block(n)) => {
+                    EntityKind::Dimension(dm) if let Some(blk) = dm.block.as_ref().filter(|_| inside.expand).and_then(|n| d.block(n)) => {
                         let r = dimension_reference(blk, dm);
                         let zz = z.and_then(|z| plan_z(&be.common, &r, z));
-                        block_leaves(d, &r, &mm, zz, depth + 1, budget, frozen, f);
+                        block_leaves(d, &r, &mm, zz, depth + 1, budget, inside, f);
                     }
-                    EntityKind::Unknown(u) => graphics_leaves(d, u, &mm, z, depth + 1, budget, frozen, f),
+                    EntityKind::Unknown(u) if inside.expand => graphics_leaves(d, u, &mm, z, depth + 1, budget, inside.frozen, f),
+                    // A record kept as read that comes as it is spends one count for each graphic
+                    // it holds as well, drawn or not: whoever takes it goes through them all to
+                    // find the drawn ones, in every reference.
+                    EntityKind::Unknown(u) => {
+                        if u.graphics.len() > *budget {
+                            *budget = 0;
+                            return;
+                        }
+                        *budget -= u.graphics.len();
+                        f(be, &mm, z);
+                    }
                     _ => f(be, &mm, z),
                 }
             }
@@ -1310,18 +1352,28 @@ fn graphics_leaves(
     frozen: &[String],
     f: &mut dyn FnMut(&Entity, &Mat3, Option<(f64, f64)>),
 ) {
-    for g in &u.graphics {
-        if matches!(g.kind, EntityKind::Hatch(_)) || !drawn_inside(d, g, frozen) {
-            continue;
-        }
+    for g in drawn_graphics(d, u, frozen) {
         match &g.kind {
             EntityKind::Insert(inner) => {
                 let zz = z.and_then(|z| plan_z(&g.common, inner, z));
-                block_leaves(d, inner, m, zz, depth, budget, frozen, f);
+                block_leaves(d, inner, m, zz, depth, budget, Inside::drawn(frozen), f);
             }
             _ => f(g, m, None),
         }
     }
+}
+
+/// The graphics of the record kept as read `u` that are drawn, as the renderer draws them: like
+/// a block's contents, so not the hidden ones nor those on a layer that is off, frozen or among
+/// `frozen` (the layers frozen in the viewport); those on layer 0 take the layer of the record.
+/// The fill hatches are left out too, each filled shape's outline being drawn as well. A snap
+/// and a TRIM or EXTEND edge both take a proxy's geometry from here.
+pub(crate) fn drawn_graphics<'a>(
+    d: &'a Drawing,
+    u: &'a cadcraft_doc::Unknown,
+    frozen: &'a [String],
+) -> impl Iterator<Item = &'a cadcraft_doc::Entity> {
+    u.graphics.iter().filter(move |g| !matches!(g.kind, EntityKind::Hatch(_)) && drawn_inside(d, g, frozen))
 }
 
 /// The reference that places a dimension's block as the renderer draws it: the block holds world
@@ -1356,9 +1408,19 @@ fn prim_near(p: &Prim, probe: &Bounds2, aperture: f64) -> bool {
     b.expand(aperture).intersects(probe)
 }
 
+/// The unit direction `v` has once `m` places it: zero only when the placed vector has no length
+/// or is not finite. Its length is compared with zero, not with the drawing tolerance, so a
+/// direction keeps pointing the same way however small or large the scale of `m` is.
+pub(crate) fn placed_dir(v: Vec2, m: &Mat3) -> Vec2 {
+    let v = m.apply_vec(v);
+    let len = v.len();
+    if len > 0.0 && len.is_finite() { v / len } else { Vec2::ZERO }
+}
+
 /// `p` placed by the affine transform `m`, exactly: circles and arcs under a non-uniform scale
-/// become ellipses and elliptical arcs.
-fn xform_prim(p: &Prim, m: &Mat3) -> Prim {
+/// become ellipses and elliptical arcs. An xline or a ray keeps its direction at any scale
+/// ([`placed_dir`]).
+pub(crate) fn xform_prim(p: &Prim, m: &Mat3) -> Prim {
     let mirror = m.is_mirroring();
     match p {
         Prim::Seg(Segment::Line(l)) => Prim::Seg(Segment::Line(cadcraft_geom::Line::new(m.apply(l.a), m.apply(l.b)))),
@@ -1385,7 +1447,7 @@ fn xform_prim(p: &Prim, m: &Mat3) -> Prim {
             Prim::Spline(s)
         }
         Prim::Point(q) => Prim::Point(m.apply(*q)),
-        Prim::Infinite { base, dir, ray } => Prim::Infinite { base: m.apply(*base), dir: m.apply_vec(*dir).normalized(), ray: *ray },
+        Prim::Infinite { base, dir, ray } => Prim::Infinite { base: m.apply(*base), dir: placed_dir(*dir, m), ray: *ray },
         Prim::Fill(f) => Prim::Fill(f.iter().map(|q| m.apply(*q)).collect()),
     }
 }

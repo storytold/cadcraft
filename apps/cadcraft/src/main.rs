@@ -428,6 +428,32 @@ fn log_version() -> String {
     format!("{} ({})", reported_version(), option_env!("CADCRAFT_BUILD_SHA").unwrap_or("dev"))
 }
 
+/// Agents in the open window: while the ArtCraft Launcher's switch (Settings › AI agents) names
+/// CADCraft, the agent link serves the control channel for `cadcraft-cli mcp` and publishes
+/// `agent-connection.json` in the settings folder (`cadcraft_ui_egui::agents`). `--control` manages
+/// its own server for the whole run instead. A Nightly build is not the app the launcher's switch
+/// names, so it takes no agents this way.
+fn agents(control_port: Option<u16>, settings_dir: Option<std::path::PathBuf>, ctx: &egui::Context) -> cadcraft_ui_egui::agents::Agents {
+    use craft_automation::agents::{AgentLink, AgentSwitch, remove_stale_connection};
+    if is_nightly() {
+        return Default::default();
+    }
+    // A file a crashed launch left behind names a port nothing serves.
+    if let Some(dir) = &settings_dir {
+        remove_stale_connection(dir);
+    }
+    let wake = ctx.clone();
+    // The launcher's app list names CADCraft by its catalog id.
+    let switch = AgentSwitch::watch(profile_root::APP_ID, move || wake.request_repaint());
+    match control_port {
+        Some(port) => cadcraft_ui_egui::agents::Agents::managed_by_launch(port, switch, settings_dir),
+        None => {
+            let link = AgentLink::new(settings_dir.clone(), format!("CADCraft {}", cadcraft_engine::build_version()));
+            cadcraft_ui_egui::agents::Agents::new(link, switch, settings_dir)
+        }
+    }
+}
+
 /// Whether this start runs the isolated Nightly flavor.
 fn is_nightly() -> bool {
     launch_profile::current().is_nightly()
@@ -768,6 +794,7 @@ fn main() -> eframe::Result {
                 let rx = control_server::start(port, cc.egui_ctx.clone());
                 app = app.with_control(rx);
             }
+            app.agents = agents(control_port, vars.config_dir.clone(), &cc.egui_ctx);
             if sample {
                 let _ = app.run("ui.sample", serde_json::json!({}));
             }
