@@ -574,3 +574,32 @@ fn a_text_scaled_as_a_whole_keeps_its_stored_point() {
     let (_, written) = text_starts(&write_dxf(&far))[0].clone();
     assert!((written.x - 2.0 * (ours.x + 15.0)).abs() < 1e-6 && (written.y - 2.0 * ours.y).abs() < 1e-6, "written {written:?}");
 }
+
+/// The read-time record of an attribute follows the attribute, not its position in the INSERT:
+/// with the attribute before it removed, an untouched one still keeps its far stored point.
+#[test]
+fn an_untouched_attribute_keeps_its_stored_point_when_one_before_it_is_removed() {
+    let attrib = |x: f64, y: f64, value: &str, tag: &str| {
+        format!("0\nATTRIB\n8\n0\n10\n{x}\n20\n{y}\n30\n0\n40\n2.5\n1\n{value}\n2\n{tag}\n70\n0\n72\n1\n11\n100.0\n21\n{y}\n31\n0\n")
+    };
+    let dxf = format!(
+        "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nBLK\n70\n2\n10\n0\n20\n0\n30\n0\n3\nBLK\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n0\nINSERT\n8\n0\n66\n1\n2\nBLK\n10\n0\n20\n0\n30\n0\n{}{}0\nSEQEND\n8\n0\n0\nENDSEC\n0\nEOF\n",
+        attrib(60.0, 5.0, "FIRST", "T1"),
+        attrib(70.0, 15.0, "SECOND VALUE", "T2"),
+    );
+    let attrib_starts = |d: &Drawing| -> Vec<f64> {
+        d.model.iter().filter_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i.attribs.iter().map(|a| a.text.insert.x).collect::<Vec<_>>()) } else { None }).flatten().collect()
+    };
+    let mut d = read(dxf.as_bytes(), "t.dxf").unwrap();
+    assert_eq!(attrib_starts(&d), [60.0, 70.0], "both centred on x = 100, each stored far from where this font starts it");
+    let insert = d.model.iter().find(|e| matches!(e.kind, EntityKind::Insert(_))).expect("an INSERT").handle;
+    d.modify_entity(insert, |e| {
+        if let EntityKind::Insert(i) = &mut e.kind {
+            i.attribs.remove(0);
+        }
+    })
+    .unwrap();
+    let back = attrib_starts(&read(write_dxf(&d).as_bytes(), "t.dxf").unwrap());
+    assert!(back.len() == 1 && (back[0] - 70.0).abs() < 1e-6, "the attribute left is untouched and keeps its point: {back:?}");
+}

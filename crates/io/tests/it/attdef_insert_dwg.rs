@@ -81,6 +81,15 @@ fn centred_attdef_far_from_its_tags_start_is_kept_while_untouched() {
     assert_kept(60.0);
 }
 
+/// A definition stored at its alignment point (group 10 equal to group 11) is where its empty
+/// text would start, so no distance tells it apart. A new tag is still a change: the write gives
+/// the tag its start, left of the point it is centred on.
+#[test]
+fn centred_attdef_stored_at_its_alignment_point_follows_a_new_tag() {
+    let x = x_after_a_new_tag(100.0, "LONGTAG", "LONGTAGS");
+    assert!(100.0 - x > cadcraft_fonts::line_width("LONGTAGS", 2.5, 1.0) / 4.0, "insertion point {x} for a tag centred on x = 100");
+}
+
 /// A centred ATTDEF with an empty default value, the tag `old` and group 10 at `start` (group 11
 /// at x = 100) is read, given the tag `new` and written: its insertion x when read back.
 fn x_after_a_new_tag(start: f64, old: &str, new: &str) -> f64 {
