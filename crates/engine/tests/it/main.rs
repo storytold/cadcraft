@@ -196,6 +196,8 @@ mod rename_keeps_extras;
 mod revcloud_recognised;
 mod rotate_reference;
 mod rotation_grip_input;
+#[cfg(not(target_arch = "wasm32"))]
+mod save_changed_on_disk;
 mod scale_offset_z;
 mod scale_zero_factor;
 mod select_keywords;
