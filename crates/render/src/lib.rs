@@ -109,6 +109,9 @@ struct Ctx<'a> {
     /// The block whose contents are being drawn (`None` at the top level): a dimension in it whose
     /// own block leads back to it is drawn from its definition points (see [`loops`]).
     block: Option<&'a cadcraft_doc::Block>,
+    /// The entities drawn are a dimension's block: its POINT objects are the dimension's
+    /// definition points, drawn as dots whatever the point style (`PDMODE`).
+    dim_block: bool,
 }
 
 impl Ctx<'_> {
@@ -347,6 +350,13 @@ impl<'a> Builder<'a> {
             len,
         });
     }
+    /// The triangles of the even-odd region bounded by `loops` ([`fill::triangulate_evenodd`]),
+    /// marking the list truncated when a cap left part of the region out of them (#3636).
+    fn region_tris(&mut self, loops: &[Vec<Vec2>]) -> Vec<Vec2> {
+        let (tris, whole) = fill::triangulate_evenodd_whole(loops);
+        self.list.truncated |= !whole;
+        tris
+    }
     /// Shaped text: strokes as polylines; TrueType glyphs filled (TEXTFILL) or outlined.
     fn shaped(&mut self, ctx: &Ctx, color: Ink, lw: f32, sh: &cadcraft_fonts::Shaped) {
         for s in &sh.strokes {
@@ -580,6 +590,7 @@ pub use table::{
 };
 
 mod blocks;
+mod dim_block;
 mod dim_draw;
 mod display;
 mod draw;
@@ -588,6 +599,7 @@ mod props;
 mod text_entity;
 mod viewports;
 
+pub use dim_block::dim_block_entities;
 pub use dim_draw::{dim_text, dimension_in};
 pub use display::{DImage, DPrim, DisplayList, Kind, MAX_TRANSPARENCY, NO_LAYER, PlotText, VIEWPORT_CONTENT, alpha};
 pub use pipeline::{Options, build, build_entities, build_entities_in_viewport, build_plot};

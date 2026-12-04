@@ -795,6 +795,8 @@ fn block_drawers() -> BlockDrawers {
         style: "Standard".into(),
         halign: HAlign::Left,
         valign: VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
     };
     let attribute = Attrib {
         tag: "TAG".into(),
@@ -1224,6 +1226,8 @@ fn a_constant_attribute_value_counts_where_the_viewport_draws_it() {
         style: "Standard".into(),
         halign: HAlign::Left,
         valign: VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
     };
     let constant = Attrib {
         tag: "TAG".into(),
@@ -1283,6 +1287,7 @@ fn dimension_with_its_text_on_hidden() -> (cadcraft_engine::doc::Drawing, Handle
         line_spacing: 1.0,
         line_spacing_exact: false,
         columns: None,
+        background: None,
     };
     let mut text = Entity::new(Handle(5), EntityKind::MText(words));
     text.common.layer = "Hidden".into();

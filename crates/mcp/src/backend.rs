@@ -2,6 +2,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,6 +19,9 @@ pub trait Backend {
     fn has_ui(&self) -> bool;
     /// Describe the backend connection for client-facing status.
     fn describe(&self) -> String;
+    /// The `agent_folders` tool's answer: the folders this session may open from and save to, and
+    /// whether files outside them are refused ([`crate::live::folders_reply`]).
+    fn agent_folders(&mut self) -> Result<Value, String>;
 }
 
 /// A running CADCraft app reached through its loopback control port.
@@ -35,12 +39,25 @@ pub struct Remote {
     authed: bool,
     /// Longest reply line accepted (`MAX_REPLY_LINE`; smaller in tests).
     max_reply: usize,
+    /// The open window's agent server ([`Remote::signed_in`]): each connection signs in once with
+    /// the challenge handshake and this token, which never crosses the wire. `None`: the `--control`
+    /// server, which takes the token from its token file on every request.
+    handshake: Option<String>,
 }
 
 /// The port component of a `HOST:PORT` address, for locating the token file.
 fn port_of(addr: &str) -> Option<u16> {
     addr.rsplit(':').next().and_then(|p| p.parse::<u16>().ok())
 }
+
+/// How long a reply may take; the app answers a request within its own 60 s deadline.
+const REPLY_WAIT: Duration = Duration::from_secs(90);
+
+/// How long each sign-in reply of the agent server may take.
+const SIGN_IN_WAIT: Duration = Duration::from_secs(10);
+
+/// Longest sign-in reply read (two nonces and a proof).
+const SIGN_IN_REPLY: usize = 64 * 1024;
 
 /// How long a launched app has to open its control port.
 const LAUNCH_WAIT: Duration = Duration::from_secs(30);
@@ -67,7 +84,17 @@ fn read_reply_line(reader: &mut impl BufRead, reply: &mut String, max: usize) ->
 impl Remote {
     /// Connect to a running control server; its session token is read lazily when the first request is sent.
     pub fn connect(addr: &str) -> std::io::Result<Self> {
-        let mut r = Self { addr: addr.to_string(), conn: None, next_id: 1, launch: false, token: None, authed: false, max_reply: MAX_REPLY_LINE };
+        let mut r = Self::lazy(addr, false);
+        r.reconnect()?;
+        Ok(r)
+    }
+    /// The open window's agent server at `addr` (`127.0.0.1:<port>` from the connection file the
+    /// app publishes while the ArtCraft Launcher's switch lets agents in), signed in with the
+    /// challenge handshake and `token` from the token file it names: the app proves it holds the
+    /// token before anything derived from it is sent, so a program that took the port of an app
+    /// that quit learns nothing.
+    pub fn signed_in(addr: &str, token: String) -> std::io::Result<Self> {
+        let mut r = Self { handshake: Some(token), ..Self::lazy(addr, false) };
         r.reconnect()?;
         Ok(r)
     }
@@ -75,7 +102,7 @@ impl Remote {
     /// the server before the app is open. With `launch`, a call that finds nothing at `addr`
     /// opens the app with that control port first (macOS) and waits for it.
     pub fn lazy(addr: &str, launch: bool) -> Self {
-        Self { addr: addr.to_string(), conn: None, next_id: 1, launch, token: None, authed: false, max_reply: MAX_REPLY_LINE }
+        Self { addr: addr.to_string(), conn: None, next_id: 1, launch, token: None, authed: false, max_reply: MAX_REPLY_LINE, handshake: None }
     }
 
     /// The per-session token for this port, read (and cached) from the owner-only token file. A
@@ -86,6 +113,10 @@ impl Remote {
     /// peer: a name that also resolves elsewhere (`localhost` → `::1`, where another local account
     /// may listen on the same port) must not be handed the desktop's credential (CWE-522).
     fn token(&mut self) -> Option<&str> {
+        // The agent server took the handshake: no request carries the token.
+        if self.handshake.is_some() {
+            return None;
+        }
         let port = port_of(&self.addr)?;
         let peer = self.conn.as_ref().and_then(|(_, s)| s.peer_addr().ok());
         if peer != Some(SocketAddr::from((Ipv4Addr::LOCALHOST, port))) {
@@ -131,15 +162,64 @@ impl Remote {
             match TcpStream::connect_timeout(&sa, Duration::from_millis(800)) {
                 Ok(s) => {
                     s.set_nodelay(true).ok();
-                    s.set_read_timeout(Some(Duration::from_secs(90))).ok();
+                    s.set_read_timeout(Some(REPLY_WAIT)).ok();
                     let read = s.try_clone()?;
                     self.conn = Some((BufReader::new(read), s));
+                    if let Some(token) = self.handshake.clone() {
+                        return self.sign_in(&token).inspect_err(|_| self.conn = None);
+                    }
                     return Ok(());
                 }
                 Err(e) => last = e,
             }
         }
         Err(last)
+    }
+    /// The challenge handshake of the agent server (`craft_automation::security`) on the new
+    /// connection: send a nonce, check the app's proof that it holds the token, then send this
+    /// side's proof.
+    fn sign_in(&mut self, token: &str) -> std::io::Result<()> {
+        use craft_automation::security::{AUTH_METHOD, CHALLENGE_METHOD, ProofRole, generate_nonce, handshake_proof, proof_matches};
+        let addr = self.addr.clone();
+        let refused =
+            |why: &str| std::io::Error::new(std::io::ErrorKind::PermissionDenied, format!("CADCraft at {addr} refused the agent connection: {why}"));
+        let client_nonce = generate_nonce().map_err(|e| std::io::Error::other(e.to_string()))?;
+        let challenge = self.sign_in_frame(CHALLENGE_METHOD, json!({"clientNonce": client_nonce}))?;
+        if challenge.get("ok") != Some(&Value::Bool(true)) {
+            return Err(refused(challenge.get("error").and_then(Value::as_str).unwrap_or("no challenge")));
+        }
+        let field = |key: &str| challenge.pointer(&format!("/result/{key}")).and_then(Value::as_str).unwrap_or_default().to_string();
+        let (server_nonce, server_proof) = (field("serverNonce"), field("serverProof"));
+        if !proof_matches(token, ProofRole::Server, &client_nonce, &server_nonce, &server_proof) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("the program on {addr} did not prove it is the CADCraft that published the agent connection; start CADCraft again"),
+            ));
+        }
+        let proof = handshake_proof(token, ProofRole::Client, &client_nonce, &server_nonce).map_err(|e| std::io::Error::other(e.to_string()))?;
+        let signed = self.sign_in_frame(AUTH_METHOD, json!({"proof": proof}))?;
+        if signed.get("ok") != Some(&Value::Bool(true)) {
+            return Err(refused(signed.get("error").and_then(Value::as_str).unwrap_or("authentication failed")));
+        }
+        self.authed = true;
+        Ok(())
+    }
+    /// One sign-in frame (id 0; requests count from 1) and its reply, within [`SIGN_IN_WAIT`].
+    fn sign_in_frame(&mut self, method: &str, params: Value) -> std::io::Result<Value> {
+        let addr = self.addr.clone();
+        let Some((reader, writer)) = self.conn.as_mut() else { return Err(std::io::Error::other("not connected")) };
+        writer.set_read_timeout(Some(SIGN_IN_WAIT)).ok();
+        writeln!(writer, "{}", json!({"id": 0, "method": method, "params": params}))?;
+        writer.flush()?;
+        let mut reply = String::new();
+        let n = read_reply_line(reader, &mut reply, SIGN_IN_REPLY)?;
+        writer.set_read_timeout(Some(REPLY_WAIT)).ok();
+        if n == 0 {
+            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, format!("{addr} closed the connection during the sign-in")));
+        }
+        serde_json::from_str(&reply).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{addr} did not answer the sign-in; is that CADCraft's agent connection?"))
+        })
     }
     /// On failure the flag says whether the request may already have reached the server.
     fn roundtrip(&mut self, line: &str) -> Result<String, (std::io::Error, bool)> {
@@ -230,6 +310,11 @@ impl Remote {
         }
         self.set_token(req);
         let line = req.to_string();
+        // The agent server refuses a longer line and closes the connection; nothing was sent.
+        if self.handshake.is_some() && line.len() > craft_automation::security::MAX_REQUEST_BYTES {
+            let why = format!("the request is longer than the {} bytes the agent connection takes", craft_automation::security::MAX_REQUEST_BYTES);
+            return Err((std::io::Error::new(std::io::ErrorKind::InvalidInput, why), false));
+        }
         if !self.authed && line.len() > crate::control_token::MAX_UNAUTHENTICATED_LINE {
             let mut ping = json!({"id": req.get("id").cloned().unwrap_or(Value::Null), "method": "ping"});
             self.set_token(&mut ping);
@@ -333,7 +418,18 @@ impl Backend for Remote {
     }
     /// What this backend talks to, for messages.
     fn describe(&self) -> String {
-        format!("connected to CADCraft at {}", self.addr)
+        if self.handshake.is_some() {
+            format!("the open CADCraft window at {}", self.addr)
+        } else {
+            format!("connected to CADCraft at {}", self.addr)
+        }
+    }
+    /// The window's agent server holds requests to Options › AI Agents' folders; `--control` to none.
+    fn agent_folders(&mut self) -> Result<Value, String> {
+        if self.handshake.is_some() {
+            return Err("the window holds agents to the folders of Options › AI Agents; `cadcraft-cli mcp` answers `agent_folders` for it".into());
+        }
+        Ok(crate::live::folders_reply(&craft_control::agents::AgentFolders::default(), false))
     }
 }
 
@@ -524,6 +620,13 @@ impl Backend for Headless {
     /// What this backend talks to, for messages.
     fn describe(&self) -> String {
         "headless CADCraft session".into()
+    }
+    /// The automation roots it runs in, if any.
+    fn agent_folders(&mut self) -> Result<Value, String> {
+        let mut folders = craft_control::agents::AgentFolders::default();
+        folders.read = self.roots.as_ref().and_then(|r| r.read_root().map(Path::to_path_buf));
+        folders.write = self.roots.as_ref().and_then(|r| r.write_root().map(Path::to_path_buf));
+        Ok(crate::live::folders_reply(&folders, self.roots.is_some()))
     }
 }
 

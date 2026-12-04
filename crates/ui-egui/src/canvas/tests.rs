@@ -28,6 +28,33 @@ fn hs(v: &[u64]) -> Vec<Handle> {
     v.iter().map(|&h| Handle(h)).collect()
 }
 
+/// Zooming an unlocked viewport (no new revision) changes its scale: the faded other scales
+/// of the selection are built again.
+#[test]
+fn anno_others_follow_a_viewport_zoom() {
+    use serde_json::json;
+    let mut s = cadcraft_engine::Session::new();
+    s.execute("style", &json!({ "name": "Notes", "annotative": true, "current": true })).unwrap();
+    let r = s.execute("text", &json!({ "at": [0, 0], "text": "NOTE", "height": 0.25 })).unwrap();
+    let h = r["handle"].as_str().unwrap().to_string();
+    s.execute("objectscale", &json!({ "handles": [h], "add": "1:50" })).unwrap();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let vp = s.execute("mview", &json!({ "p1": [0, 0], "p2": [200, 100] })).unwrap();
+    let vh = vp["viewports"][0].as_str().unwrap().to_string();
+    s.execute("viewport.set", &json!({ "handle": vh, "scale": "1:50", "center": [0, 0] })).unwrap();
+    s.execute("mspace", &json!({ "handle": vh })).unwrap();
+    s.execute("select", &json!({ "handles": [h] })).unwrap();
+    let sel = s.selection();
+    let mut others = AnnoOthers::default();
+    others.update(&s, &sel, 1.0);
+    let before = others.key;
+    let v = s.state().unwrap().view();
+    s.state_mut().unwrap().set_view_quiet(cadcraft_engine::View { height: v.height / 50.0, ..v });
+    assert!((s.anno_view().unwrap() - 1.0).abs() < 1e-9, "{:?}", s.anno_view());
+    others.update(&s, &sel, 1.0);
+    assert_ne!(others.key, before);
+}
+
 /// A dragged object keeps its transparency in the GPU preview when TRANSPARENCYDISPLAY is
 /// on, and is opaque when it is off.
 #[test]
@@ -200,6 +227,11 @@ fn a_wheel_notch_zooms_whole_in_its_own_frame() {
 
 /// The text painted by one frame of the app at `pointer`.
 pub(crate) fn painted_text(app: &mut CadApp, ctx: &egui::Context, pointer: Pos2) -> String {
+    painted_text_with(app, ctx, pointer, egui::Modifiers::NONE)
+}
+
+/// The text painted by one frame at `pointer`, with `modifiers` held (as egui reports them).
+fn painted_text_with(app: &mut CadApp, ctx: &egui::Context, pointer: Pos2, modifiers: egui::Modifiers) -> String {
     fn collect(shape: &Shape, text: &mut String) {
         match shape {
             Shape::Text(s) => {
@@ -212,7 +244,7 @@ pub(crate) fn painted_text(app: &mut CadApp, ctx: &egui::Context, pointer: Pos2)
     }
     let raw = egui::RawInput {
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0))),
-        events: vec![egui::Event::PointerMoved(pointer)],
+        events: vec![egui::Event::ModifiersChanged(modifiers), egui::Event::PointerMoved(pointer)],
         ..Default::default()
     };
     let mut out = ctx.run_ui(raw, |ui| {
@@ -567,4 +599,73 @@ fn a_fence_point_taken_back_with_undo_updates_the_highlight_at_once() {
     let below = app.canvas.xf.unwrap().to_screen(Vec2::new(6.0, -4.5));
     painted_text(&mut app, &ctx, below);
     assert!(app.canvas.hover_part.list.as_ref().is_none_or(|l| l.prims.is_empty()), "nothing is crossed");
+}
+/// #1118: at TRIM's Crossing stage the prompt does not change with Shift, so holding Shift flips
+/// the cached highlight to the opposite edit and back only through the `session.shift_down` cache bit.
+/// The cursor stays fixed; only `shift_down` changes across the frames below.
+#[test]
+fn trim_shift_flips_the_cached_crossing_highlight_with_a_steady_prompt() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    for points in [[[4, -5], [4, 5]], [[10, -5], [10, 5]], [[0, 0], [8, 0]]] {
+        app.run("line", serde_json::json!({ "points": points })).unwrap();
+    }
+    app.session.zoom_extents().unwrap();
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    painted_text(&mut app, &ctx, pos2(700.0, 450.0));
+    app.session.cmdline("trim").unwrap();
+    app.session.input(Input::Keyword("Crossing".into())).unwrap();
+    app.session.input(Input::Point(Vec2::new(4.5, -1.0))).unwrap();
+    let cursor = app.canvas.xf.unwrap().to_screen(Vec2::new(6.0, 1.0));
+    painted_text(&mut app, &ctx, cursor);
+    let prompt = app.session.prompt_text();
+    assert_eq!(prompt, "TRIM Specify opposite corner:", "the Crossing prompt is steady under Shift");
+    let part = app.canvas.hover_part.list.as_ref().expect("a part of the line is highlighted");
+    assert!((part.bounds.min.x - 4.0).abs() < 1e-6 && (part.bounds.max.x - 8.0).abs() < 1e-6, "the piece a click removes: {:?}", part.bounds);
+    let (hover, cursor, scale) = (app.canvas.hover, app.canvas.cursor, app.canvas.xf.unwrap().scale);
+    let computed = app.canvas.hover_part.list_gen;
+    app.session.shift_down = true;
+    app.canvas.hover_part.update(&app.session, hover, cursor, scale);
+    assert_eq!(app.session.prompt_text(), prompt, "the prompt is unchanged by Shift at Crossing");
+    assert_ne!(app.canvas.hover_part.list_gen, computed, "shift recomputes the highlight at a resting cursor");
+    let part = app.canvas.hover_part.list.as_ref().expect("the opposite part is highlighted");
+    assert!((part.bounds.min.x - 8.0).abs() < 1e-6 && (part.bounds.max.x - 10.0).abs() < 1e-6, "the stretch a shift-click adds: {:?}", part.bounds);
+    let flipped = app.canvas.hover_part.list_gen;
+    app.session.shift_down = false;
+    app.canvas.hover_part.update(&app.session, hover, cursor, scale);
+    assert_eq!(app.session.prompt_text(), prompt, "releasing Shift keeps the Crossing prompt");
+    assert_ne!(app.canvas.hover_part.list_gen, flipped, "releasing shift recomputes it again");
+    let part = app.canvas.hover_part.list.as_ref().expect("the original part is highlighted");
+    assert!((part.bounds.min.x - 4.0).abs() < 1e-6 && (part.bounds.max.x - 8.0).abs() < 1e-6, "back to the trim piece: {:?}", part.bounds);
+}
+/// #1118: pressing and releasing Shift through the UI (an `egui::Event::ModifiersChanged`
+/// in the frame's events) flips the TRIM rollover preview to the opposite edit and back, at a resting
+/// cursor: `canvas.rs` reads `p.mods.shift` into `session.shift_down`.
+#[test]
+fn shift_modifier_at_rest_flips_the_rollover_preview_through_the_canvas() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    for points in [[[4, -5], [4, 5]], [[10, -5], [10, 5]], [[0, 0], [8, 0]]] {
+        app.run("line", serde_json::json!({ "points": points })).unwrap();
+    }
+    app.session.zoom_extents().unwrap();
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    painted_text(&mut app, &ctx, pos2(700.0, 450.0));
+    app.session.cmdline("trim").unwrap();
+    let cursor = app.canvas.xf.unwrap().to_screen(Vec2::new(6.0, 0.0));
+
+    painted_text_with(&mut app, &ctx, cursor, egui::Modifiers::NONE);
+    assert!(!app.session.shift_down, "no modifier held: shift is up");
+    let part = app.canvas.hover_part.list.as_ref().expect("a part of the line is highlighted");
+    assert!((part.bounds.min.x - 4.0).abs() < 1e-6 && (part.bounds.max.x - 8.0).abs() < 1e-6, "the piece a click removes: {:?}", part.bounds);
+
+    painted_text_with(&mut app, &ctx, cursor, egui::Modifiers::SHIFT);
+    assert!(app.session.shift_down, "shift held through the canvas reaches the session");
+    let part = app.canvas.hover_part.list.as_ref().expect("the opposite part is highlighted");
+    assert!((part.bounds.min.x - 8.0).abs() < 1e-6 && (part.bounds.max.x - 10.0).abs() < 1e-6, "the stretch a shift-click adds: {:?}", part.bounds);
+
+    painted_text_with(&mut app, &ctx, cursor, egui::Modifiers::NONE);
+    assert!(!app.session.shift_down, "shift released: shift is up again");
+    let part = app.canvas.hover_part.list.as_ref().expect("the original part is highlighted");
+    assert!((part.bounds.min.x - 4.0).abs() < 1e-6 && (part.bounds.max.x - 8.0).abs() < 1e-6, "back to the trim piece: {:?}", part.bounds);
 }

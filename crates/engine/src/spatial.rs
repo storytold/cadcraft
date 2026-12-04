@@ -428,6 +428,7 @@ mod tests {
             xref_path: None,
             explodable: true,
             units: 0,
+            scale_uniformly: false,
             array: None,
             xref_stamp: None,
         };
@@ -471,6 +472,8 @@ mod tests {
                     style: "Standard".into(),
                     halign: Default::default(),
                     valign: Default::default(),
+                    backwards: false,
+                    upside_down: false,
                 }),
                 6 => EntityKind::Point(cadcraft_doc::Point { p: v3(x, y), angle: 0.0 }),
                 7 => EntityKind::Insert(Insert {
@@ -791,6 +794,8 @@ mod tests {
             style: "Standard".into(),
             halign: Default::default(),
             valign: Default::default(),
+            backwards: false,
+            upside_down: false,
         };
         let def = cadcraft_doc::Attrib {
             tag: "C".into(),

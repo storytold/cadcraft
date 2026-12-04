@@ -357,7 +357,11 @@ fn clip_prim(dst: &mut DisplayList, src: &DisplayList, p: &DPrim, clip: &Clip, l
         (Kind::Polyline, Clip::Poly(c)) => pieces(dst, c.clip_polyline_within(pts, cap)),
         (Kind::Polyline, Clip::Outside(c)) => pieces(dst, c.clip_polyline_outside_within(pts, cap)),
         (Kind::Tris | Kind::Mask, Clip::Rect(rect)) => fill(dst, clip::clip_triangles_within(pts, rect, cap.points)),
-        (Kind::Tris | Kind::Mask, Clip::Poly(c)) => fill(dst, c.clip_triangles_within(pts, cap.points)),
+        (Kind::Tris | Kind::Mask, Clip::Poly(c)) => {
+            // Cut against region triangles that stop short: drawn as far as they reach (#3636).
+            dst.truncated |= c.may_leave_out(pts);
+            fill(dst, c.clip_triangles_within(pts, cap.points))
+        }
         (Kind::Tris | Kind::Mask, Clip::Outside(c)) => fill(dst, c.clip_triangles_outside_within(pts, cap.points)),
         (Kind::Point, _) => {
             let inside = |q: Vec2| match clip {
