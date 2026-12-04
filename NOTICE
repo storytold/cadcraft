@@ -10,11 +10,10 @@ docs/brand/LICENSE-brand.txt.
 Third-party material
 
 Software dependencies are listed in Cargo.lock. One is under a weak-copyleft licence: the acadrust
-crate (DWG reading and writing, https://github.com/hakanaktt/acadrust) 0.6.6 is licensed under the
-Mozilla Public License 2.0 and is used unmodified as a separate library via craft-dwg. Its source
-is available from crates.io and the repository above. The licence text and upstream third-party
-notices are retained in licenses/dwg/, copied verbatim from craft-libs at
-8fa4db64a9bb943520259ea95331a303ba788f21, the revision this repository pins.
+crate (DWG reading and writing) 0.6.9 is licensed under the Mozilla Public License 2.0
+and is used as a separate library via craft-dwg. Its source is available at
+https://github.com/storytold/acadrust/tree/468b9d8e317755209020d5d3f2f1c8a76210c47f. The licence text and
+upstream third-party notices are retained in licenses/dwg/.
 
 acadrust's DWG reader and writer include code ported and adapted from ACadSharp
 (https://github.com/DomCR/ACadSharp), Copyright (c) 2021 Albert Domenech, under the MIT License.
@@ -432,13 +431,12 @@ SOFTWARE.
 
 ## DWG Format References
 
-DWG field layouts and version behavior are based on the Open Design Alliance (ODA) DWG
-specification and reverse engineering, including comparison with drawings produced by CAD
-applications. LibreDWG is used as a secondary cross-check for selected field names and
-layouts. The Reed-Solomon tests cite numeric reference values from LibreDWG's
-`src/reedsolomon.c` to validate the Rust implementation; those values are test data, not
-translated routines. The repository history and source review found no LibreDWG routines
-ported into the implementation. The source comments identify the specific cross-checks.
+The Open Design Alliance (ODA) DWG specification is the primary published reference for
+the binary layouts documented by this project. Where the specification is incomplete or
+ambiguous, implementation details are checked against native DWG files produced by CAD
+applications. Source comments and regression tests identify the evidence used for each
+layout and behavior. ACadSharp remains the attributed origin of the existing reader and
+writer code described above.
 
 
 CADCraft's icons, drafting font, hatch patterns and linetypes are drawn or defined in code.
