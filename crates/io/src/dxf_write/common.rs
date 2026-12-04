@@ -496,7 +496,9 @@ pub(super) fn text_tags(
     // baseline start AutoCAD stored is judged against the tag's width too. A stored point that is
     // close to the empty text's own start is kept as it is, so the font's width of the tag never
     // moves it.
-    let since_read = changed_since_read(d, t, source);
+    // What is known of the text since it was read says nothing of such a definition: its tag
+    // is what is drawn, and the copy as read does not hold the tag. It is judged by distance.
+    let since_read = if attdef && t.value.is_empty() { None } else { changed_since_read(d, t, source) };
     let own = text_insert(d, t, since_read);
     let insert = match attrib {
         Some((a, _)) if attdef && t.value.is_empty() && own != t.insert => text_insert(d, &Text { value: a.tag.clone(), ..t.clone() }, since_read),

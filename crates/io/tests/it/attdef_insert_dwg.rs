@@ -48,3 +48,28 @@ fn assert_kept(start: f64) {
         }
     }
 }
+
+/// The tag of an ATTDEF with no default value is what is drawn. After the tag changes, the stored
+/// point no longer starts its baseline: a write computes it for the new tag, though the text
+/// itself (its empty value) is as it was read.
+#[test]
+fn centred_attdef_with_an_empty_value_follows_a_new_tag() {
+    let width = |tag: &str| cadcraft_fonts::line_width(tag, 2.5, 1.0);
+    let (old, new) = ("LONGTAG", "A_MUCH_LONGER_TAG_THAN_BEFORE");
+    let start = 100.0 - width(old) / 2.0 - 1.0;
+    let dxf = format!(
+        "0\nSECTION\n2\nENTITIES\n0\nATTDEF\n8\n0\n10\n{start}\n20\n5.0\n40\n2.5\n1\n\n7\nSTANDARD\n72\n1\n11\n100.0\n21\n5.0\n3\nprompt\n2\n{old}\n70\n8\n0\nENDSEC\n0\nEOF\n"
+    );
+    let mut d = read(dxf.as_bytes(), "t.dxf").unwrap();
+    let h = d.model.iter().find(|e| matches!(e.kind, EntityKind::AttDef(_))).expect("an ATTDEF").handle;
+    d.modify_entity(h, |e| {
+        if let EntityKind::AttDef(a) = &mut e.kind {
+            a.tag = new.into()
+        }
+    })
+    .unwrap();
+    let back = read(&cadcraft_io::write(&d, "t.dxf").unwrap(), "t.dxf").unwrap();
+    // The longer tag starts further left of the alignment point: by about half the added width.
+    let moved = start - attdef_x(&back);
+    assert!(moved > (width(new) - width(old)) / 4.0, "insertion point {} for the new tag, {start} for the old", attdef_x(&back));
+}
