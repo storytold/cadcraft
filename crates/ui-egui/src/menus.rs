@@ -405,6 +405,11 @@ fn should_pick_file_path(id: &str, params: &Value) -> bool {
 /// ([`crate::save_changed`]). `None` lets the engine save. JSON calls carry params and never get
 /// here; they report the loss in their result, and the engine refuses the changed file.
 fn user_qsave(app: &mut CadApp) -> Option<Result<Value, String>> {
+    // A DCL form owns the input: the engine refuses the save, and a question about the file
+    // would open above the form and take its clicks.
+    if let Err(e) = app.session.require_dialog_closed("qsave") {
+        return Some(Err(e.to_string()));
+    }
     if app.file_providers.enabled() {
         return Some(crate::file_provider_app::save(app, false));
     }
@@ -504,6 +509,11 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             })
             .unwrap_or(Ok(Value::Null)),
         "ui.saveas" | "saveas" if no_path => {
+            // A form is open: the engine refuses the save, and a question about the file would
+            // open above the form.
+            if let Err(e) = app.session.require_dialog_closed("saveas") {
+                return Some(Err(app.refuse_pick(e.to_string())));
+            }
             let title = app.session.state().map(|s| s.title.clone()).ok();
             // `format` ("dxf" or "dwg") is only this dialog's suggestion. Without it, Save As uses
             // the user's default format, and neither call changes that default.

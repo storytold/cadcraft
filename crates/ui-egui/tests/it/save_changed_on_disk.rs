@@ -204,3 +204,25 @@ fn overwrite_never_writes_to_a_file_the_question_did_not_name() {
     assert_eq!(on_disk(&path), THEIRS, "the file it named is no longer the drawing's");
     assert!(dirty(&app), "the drawing keeps its changes");
 }
+
+/// A DCL form owns the input: the engine refuses a save then, and a question about the file
+/// would open above the form and take its clicks. File ▸ Save (Ctrl+S) and Save As onto the same
+/// file ask nothing and change nothing on disk.
+#[test]
+fn a_save_during_a_dcl_form_asks_nothing() {
+    let dir = Folder::new("disk-form");
+    let target = dir.path_str("plan.dxf");
+    let services = Services { pick_save: Some(Box::new(move |_| Some(target.clone()))), ..Services::default() };
+    let (mut app, path) = opened(&dir, "plan.dxf", services);
+    std::fs::write(&path, THEIRS).expect("another program saves");
+    let dcl = dir.file("probe.dcl", b"probe : dialog {\n  label = \"Probe\";\n  ok_cancel;\n}\n");
+    let quoted = dcl.replace('\\', "\\\\").replace('"', "\\\"");
+    assert!(app.cmdline(&format!("(progn (setq id (load_dialog \"{quoted}\")) (new_dialog \"probe\" id) (start_dialog))")).is_none());
+    assert!(app.session.dialog_active(), "{:?}", app.session.log);
+    for id in ["qsave", "ui.saveas"] {
+        menus::activate(&mut app, id);
+        assert!(app.save_changed.is_none() && app.save_loss.is_none(), "{id}: no question above the form");
+        assert!(app.session.dialog_active(), "{id}: the form stays open");
+    }
+    assert_eq!(on_disk(&path), THEIRS);
+}
