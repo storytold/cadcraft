@@ -142,6 +142,15 @@ fn tangent_circles_off_the_axes_touch_once() {
             }
         }
     }
+    // Nearly concentric, one inside the other: no point may be reported off either circle.
+    let inner = Circle::new(Vec2::ZERO, 1.0);
+    let outer = Circle::new(Vec2::new(2f64.powi(-51), 0.0), 1.0 + 2f64.powi(-50));
+    for hits in [circle_circle(&inner, &outer), circle_circle(&outer, &inner)] {
+        for p in &hits {
+            assert!((p.dist(inner.center) - inner.radius).abs() < 1e-9, "{p:?} is off the inner circle");
+            assert!((p.dist(outer.center) - outer.radius).abs() < 1e-9, "{p:?} is off the outer circle");
+        }
+    }
 }
 
 #[test]
