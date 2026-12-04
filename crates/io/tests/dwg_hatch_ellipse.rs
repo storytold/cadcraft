@@ -1,6 +1,6 @@
 //! A hatch boundary stored in a DWG as an elliptic edge keeps its sweep: a circle (0 to 2π) stays a
-//! circle, so the hatch leaves the hole open. The DWG decoder writes the edge's angles in radians
-//! and DXF reads degrees, so the circle used to come out as an arc of 6.28 degrees.
+//! circle, so the hatch leaves the hole open. The DWG decoder used to write the edge's angles in radians
+//! while DXF reads degrees, so the circle came out as an arc of 6.28 degrees.
 
 // The DWG bridge is unavailable on wasm and FreeBSD ARM64 (#2526); DXF still works.
 #![cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
