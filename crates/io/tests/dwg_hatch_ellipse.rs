@@ -1,6 +1,6 @@
 //! A hatch boundary stored in a DWG as an elliptic edge keeps its sweep: a circle (0 to 2π) stays a
-//! circle, so the hatch leaves the hole open. The DWG decoder writes the edge's angles in radians
-//! and DXF reads degrees, so the circle used to come out as an arc of 6.28 degrees.
+//! circle, so the hatch leaves the hole open. The DWG decoder used to write the edge's angles in radians
+//! while DXF reads degrees, so the circle came out as an arc of 6.28 degrees.
 
 // The DWG bridge is unavailable on wasm and FreeBSD ARM64 (#2526); DXF still works.
 #![cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
@@ -16,6 +16,10 @@ fn line(a: (f64, f64), b: (f64, f64)) -> BoundaryEdge {
 /// A DWG with a pattern hatch over a 100 x 100 square with a round hole of radius 10 stored as an
 /// elliptic edge from `start` to `end` radians.
 fn dwg_with_hole(start: f64, end: f64) -> Vec<u8> {
+    dwg_with_elliptic_hole(start, end, 1.0)
+}
+
+fn dwg_with_elliptic_hole(start: f64, end: f64, ratio: f64) -> Vec<u8> {
     let mut hatch = Hatch::new();
     hatch.is_solid = false;
     let mut outer = BoundaryPath::new();
@@ -27,7 +31,7 @@ fn dwg_with_hole(start: f64, end: f64) -> Vec<u8> {
     hole.edges = vec![BoundaryEdge::EllipticArc(EllipticArcEdge {
         center: Vector2::new(50.0, 50.0),
         major_axis_endpoint: Vector2::new(-10.0, 0.0),
-        minor_axis_ratio: 1.0,
+        minor_axis_ratio: ratio,
         start_angle: start,
         end_angle: end,
         counter_clockwise: true,
@@ -65,4 +69,11 @@ fn a_quarter_arc_stored_as_an_elliptic_edge_keeps_its_quarter() {
     let (min, max) = hole_extent(&dwg_with_hole(0.0, std::f64::consts::FRAC_PI_2));
     // From the point at 0 degrees (60, 50) to the one at 90 degrees (50, 60), closed by a chord: x spans 10.
     assert!(max - min > 9.9 && max - min < 10.5, "the arc spans {} in x", max - min);
+}
+
+#[test]
+fn a_non_circular_elliptic_arc_keeps_its_dwg_endpoints() {
+    let (min, max) = hole_extent(&dwg_with_elliptic_hole(std::f64::consts::FRAC_PI_4, std::f64::consts::FRAC_PI_2, 0.5));
+    let expected_min = 50.0 - 10.0 / 2.0_f64.sqrt();
+    assert!((min - expected_min).abs() < 0.02 && (max - 50.0).abs() < 0.02, "arc x range {min}..{max}");
 }

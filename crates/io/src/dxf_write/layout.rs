@@ -120,6 +120,8 @@ pub(super) fn vport_table(w: &mut W, d: &Drawing, ext: Bounds2) {
     records.extend(d.vports.iter().filter(|c| !c.is_active() && !c.name.is_empty()).flat_map(|c| c.tiles.iter().map(|t| (c.name.as_str(), t))));
     let th = table_head(w, "VPORT", records.len());
     let finite = |p: Vec2, or: Vec2| if p.is_finite() { p } else { or };
+    // The `*Active` records' group 72 as the drawing was read with it, if it was.
+    let circle_sides = d.header.get(dxf_ext::VPORT_CIRCLE_SIDES_KEY).and_then(|v| v.as_i64()).and_then(dxf_ext::circle_sides);
     for (name, t) in records {
         record_head(w, "VPORT", &th, "AcDbViewportTableRecord");
         w.s(2, name);
@@ -139,6 +141,10 @@ pub(super) fn vport_table(w: &mut W, d: &Drawing, ext: Bounds2) {
         w.f(42, 50.0);
         w.f(50, d.header.f64("SNAPANG", 0.0));
         w.f(51, twist.to_degrees());
+        // Circle sides ([`dxf_ext::VPORT_CIRCLE_SIDES_KEY`]), carried as read on the `*Active` records.
+        if let Some(v) = circle_sides.filter(|_| name == VportConfig::ACTIVE) {
+            w.i(72, v);
+        }
         // UCSICON: bit 1 shows the icon, bit 2 puts it at the UCS origin. A setting of the shown
         // configuration (there is no header variable for it).
         if name == VportConfig::ACTIVE {

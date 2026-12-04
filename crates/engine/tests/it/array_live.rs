@@ -439,3 +439,72 @@ fn live_rect_excludes_levels_when_not_associative() {
     s.set_array_live(&v).unwrap();
     assert_eq!(s.array_live().unwrap().levels, 50);
 }
+
+/// How wide the drawing in model space is.
+fn drawn_width(s: &Session) -> f64 {
+    let b = s.doc().unwrap().extents(&cadcraft_engine::doc::Space::Model);
+    b.max.x - b.min.x
+}
+
+/// OK in the array window while the frames work out a count typed at the command line: the count
+/// answers its prompt first, as it has when it was worked out at once, and the array has it.
+#[test]
+fn commit_comes_after_a_pending_expressions_value() {
+    let committed = [false, true].map(|frames| {
+        let mut s = selected();
+        s.lisp_by_frames(frames);
+        s.start("arrayrect").unwrap();
+        s.cmdline("columns").unwrap();
+        s.cmdline(&super::lisp_answer_by_frames::slow("6")).unwrap();
+        assert_eq!(s.lisp_busy(), frames);
+        assert!(s.commit_array().unwrap(), "frames {frames}");
+        assert!(!s.lisp_running(), "frames {frames}: nothing of the expression is left");
+        drawn_width(&s)
+    });
+    let mut plain = selected();
+    plain.start("arrayrect").unwrap();
+    assert!(plain.commit_array().unwrap());
+    assert!(committed[0] > drawn_width(&plain), "six columns are wider than the default four");
+    assert_eq!(committed[1], committed[0], "over frames, and at once");
+}
+
+/// "Pick center" in the array window while the frames work out an item count: the count answers
+/// the prompt it was typed at, then the command asks for the centre.
+#[test]
+fn pick_center_comes_after_a_pending_expressions_value() {
+    for frames in [false, true] {
+        let mut s = selected();
+        s.lisp_by_frames(frames);
+        s.start("arraypolar").unwrap();
+        s.input(Input::Point(Vec2::new(5.0, 5.0))).unwrap();
+        s.cmdline("items").unwrap();
+        s.cmdline(&super::lisp_answer_by_frames::slow("8")).unwrap();
+        assert_eq!(s.lisp_busy(), frames);
+        assert!(s.array_pick_center(), "frames {frames}");
+        assert_eq!(s.array_live().unwrap().items, 8, "frames {frames}: the count answered its own prompt");
+        assert!(s.current_prompt().unwrap().message.contains("center point of array"), "frames {frames}: {}", s.prompt_text());
+    }
+}
+
+/// An edit in the array window while the frames work out a column count typed at the command
+/// line comes after that count, as it does when the count was worked out at once: the window's
+/// values are the last ones given, so the array has them.
+#[test]
+fn an_edit_comes_after_a_pending_expressions_value() {
+    let lives = [false, true].map(|frames| {
+        let mut s = selected();
+        s.lisp_by_frames(frames);
+        s.start("arrayrect").unwrap();
+        let mut edited = s.array_live().unwrap();
+        edited.rows += 2;
+        s.cmdline("columns").unwrap();
+        s.cmdline(&super::lisp_answer_by_frames::slow("9")).unwrap();
+        assert_eq!(s.lisp_busy(), frames);
+        s.set_array_live(&edited).unwrap();
+        assert!(!s.lisp_running(), "frames {frames}: nothing of the expression is left");
+        let live = s.array_live().unwrap();
+        assert_eq!((live.cols, live.rows), (edited.cols, edited.rows), "frames {frames}");
+        live
+    });
+    assert_eq!(lives[1], lives[0], "over frames, and at once");
+}
