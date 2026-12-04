@@ -332,7 +332,10 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) ->
             }
         }
     });
-    handle_scroll_zoom(app, ui, nav, inside);
+    // The wheel over an options menu that scrolls moves the menu, not the view; over a short one,
+    // or the selection cycling list, it zooms as before.
+    let on_scrolling_menu = p.hover_pos.is_some_and(|at| app.cmd.on_scrolling_options_menu(at));
+    handle_scroll_zoom(app, ui, nav, inside && !on_scrolling_menu);
     handle_button_navigation(app, nav, inside);
     if nav.response.dragged_by(egui::PointerButton::Primary) && app.session.realtime_zoom_active() {
         let _ = app.session.realtime_zoom(f64::from(nav.response.drag_delta().y));
@@ -1028,7 +1031,8 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
 
     let (raw_world, dyn_frame) = update_canvas_cursor(app, ui, &xf, inside, hover_pos);
 
-    // A click on the Dynamic Input options menu picks the keyword; elsewhere it closes the menu.
+    // A click on a row of the Dynamic Input options menu picks its keyword; one on the rest of the
+    // menu (the scroll bar, the border) does nothing; elsewhere it closes the menu.
     let mut picked = false;
     if pressed_primary && app.cmd.options.is_some() {
         match hover_pos.and_then(|h| app.cmd.option_at(h)) {
@@ -1036,6 +1040,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                 crate::cmdline::pick_option(app, k);
                 picked = true;
             }
+            None if hover_pos.is_some_and(|h| app.cmd.on_options_menu(h)) => picked = true,
             None => app.cmd.options = None,
         }
     }

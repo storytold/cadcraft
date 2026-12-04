@@ -284,26 +284,58 @@ pub fn complete(entry: &Entry<'_>, frame: &Frame, cursor: Vec2, last: Vec2) -> O
 }
 
 /// The Dynamic Input options menu (DYNPROMPT): Down Arrow at a prompt with keywords lists them
-/// at the cursor; the arrows move the highlight and Enter or a click sends the keyword.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// at the cursor; the arrows move the highlight and Enter or a click sends the keyword. A list
+/// taller than the room under the cursor shows a window of `fit` rows from `first`, with a scroll
+/// bar; the arrows keep the highlight in view and the mouse wheel scrolls it.
+#[derive(Clone, Debug, PartialEq)]
 pub struct OptionsMenu {
     /// The prompt's keywords, as they were when the menu opened.
     pub keywords: Vec<String>,
     /// The highlighted keyword.
     pub index: usize,
+    /// The first keyword on show.
+    pub first: usize,
+    /// How many rows fit on screen (set when the menu is drawn; all of them until then).
+    pub fit: usize,
+    /// Where the pointer was when the menu was last drawn: the row under it is highlighted only
+    /// when it moves, so the arrow keys' choice holds while it rests on a row.
+    pub pointer: Option<egui::Pos2>,
 }
 
 impl OptionsMenu {
     /// The menu for a prompt's keywords, or `None` when it has none.
     pub fn open(keywords: &[String]) -> Option<Self> {
-        (!keywords.is_empty()).then(|| OptionsMenu { keywords: keywords.to_vec(), index: 0 })
+        (!keywords.is_empty()).then(|| OptionsMenu { keywords: keywords.to_vec(), index: 0, first: 0, fit: keywords.len(), pointer: None })
     }
-    /// Move the highlight down (`step` = 1) or up (-1), wrapping around.
+    /// Move the highlight down (`step` = 1) or up (-1), wrapping around, and scroll it into view.
     pub fn step(&mut self, step: isize) {
         let n = self.keywords.len();
         if n > 0 {
             self.index = (self.index % n).checked_add_signed(step).unwrap_or(n - 1) % n;
+            self.reveal();
         }
+    }
+    /// Set how many rows fit, keeping the window inside the list.
+    pub fn set_fit(&mut self, fit: usize) {
+        self.fit = fit.clamp(1, self.keywords.len().max(1));
+        self.first = self.first.min(self.keywords.len().saturating_sub(self.fit));
+    }
+    /// Scroll the window so the highlighted row is on show.
+    pub fn reveal(&mut self) {
+        if self.index < self.first {
+            self.first = self.index;
+        } else if self.index >= self.first + self.fit {
+            self.first = self.index + 1 - self.fit;
+        }
+    }
+    /// Scroll the window by `rows` (negative: up), without moving past either end.
+    pub fn scroll(&mut self, rows: isize) {
+        let last = self.keywords.len().saturating_sub(self.fit);
+        self.first = self.first.saturating_add_signed(rows).min(last);
+    }
+    /// Whether the list is longer than the window.
+    pub fn scrolls(&self) -> bool {
+        self.fit < self.keywords.len()
     }
     /// The highlighted keyword.
     pub fn current(&self) -> Option<&str> {
@@ -523,6 +555,33 @@ mod tests {
     }
 
     #[test]
+    fn a_long_menu_scrolls_to_keep_the_highlight_in_view() {
+        let kws: Vec<String> = (0..30).map(|i| format!("K{i}")).collect();
+        let mut m = OptionsMenu::open(&kws).unwrap();
+        m.set_fit(10);
+        assert!(m.scrolls());
+        for _ in 0..12 {
+            m.step(1);
+        }
+        assert_eq!((m.index, m.first), (12, 3), "row 13 is the last on show");
+        m.step(-1);
+        assert_eq!(m.first, 3, "moving inside the window does not scroll");
+        // Up from the top wraps to the end, and the window follows.
+        let mut m = OptionsMenu::open(&kws).unwrap();
+        m.set_fit(10);
+        m.step(-1);
+        assert_eq!((m.index, m.first), (29, 20));
+        // The wheel scrolls the window but stops at both ends.
+        m.scroll(-50);
+        assert_eq!(m.first, 0);
+        m.scroll(50);
+        assert_eq!(m.first, 20);
+        // A short list does not scroll.
+        let mut m = OptionsMenu::open(&kws[..4]).unwrap();
+        m.set_fit(10);
+        assert!(!m.scrolls() && m.fit == 4);
+    }
+    #[test]
     fn plain_numbers_and_other_text_go_through_as_typed() {
         let f = second_point(Vec2::ZERO);
         // Direct distance entry.
@@ -621,6 +680,151 @@ mod tests {
         app.cmdline("circle");
         run_frame(&mut app, &ctx, key(egui::Key::ArrowDown));
         assert!(app.cmd.options.is_none());
+    }
+
+    /// A long menu opened with the pointer at `at(drawing area)` stays inside the drawing area, the highlighted row on show wherever the arrows take it, and a
+    /// click on its scroll bar keeps it open and places no point.
+    fn long_menu_stays_in_the_drawing_area(at: impl Fn(egui::Rect) -> egui::Pos2) {
+        let mut app = crate::CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let ctx = egui::Context::default();
+        run_frame(&mut app, &ctx, Vec::new());
+        let area = app.canvas.rect.expect("the canvas is laid out");
+        let kws: Vec<String> = (0..40).map(|i| format!("K{i:02}")).collect();
+        app.cmdline(&format!("(defun c:many () (initget \"{}\") (getkword \"Pick [{}]: \"))", kws.join(" "), kws.join("/")));
+        app.cmdline("many");
+        let pointer = at(area);
+        let hover = vec![egui::Event::PointerMoved(pointer)];
+        run_frame(&mut app, &ctx, hover.clone());
+        assert!(app.canvas.cursor.is_some(), "the pointer at {pointer:?} is on the drawing");
+        run_frame(&mut app, &ctx, key(egui::Key::ArrowDown));
+        run_frame(&mut app, &ctx, hover.clone());
+        let in_area = |app: &crate::CadApp| {
+            let menu = app.cmd.option_rows.iter().find(|(_, k)| k.is_empty()).map(|(r, _)| *r).expect("the menu is drawn");
+            assert!(area.contains_rect(menu), "menu {menu:?} outside the drawing area {area:?}");
+            let m = app.cmd.options.clone().expect("the menu is open");
+            let current = m.current().unwrap().to_string();
+            let row = app.cmd.option_rows.iter().find(|(_, k)| *k == current).map(|(r, _)| *r);
+            assert!(row.is_some_and(|r| area.contains_rect(r)), "{current} is not on show: {row:?}");
+            (m, menu)
+        };
+        let (m, _) = in_area(&app);
+        assert!(m.scrolls() && m.fit >= 3, "fit {}", m.fit);
+        // Up wraps to the last keyword, and the window follows it.
+        run_frame(&mut app, &ctx, key(egui::Key::ArrowUp));
+        run_frame(&mut app, &ctx, hover.clone());
+        let (m, menu) = in_area(&app);
+        assert_eq!(m.current(), Some("K39"));
+        // A click on the scroll bar, at the menu's right edge: still open, nothing picked, no point placed.
+        let bar = egui::pos2(menu.right() - 4.0, menu.center().y);
+        assert!(area.contains(bar), "the scroll bar is reachable");
+        let click =
+            |pressed| egui::Event::PointerButton { pos: bar, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        run_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(bar)]);
+        run_frame(&mut app, &ctx, vec![click(true)]);
+        run_frame(&mut app, &ctx, vec![click(false)]);
+        assert!(app.cmd.options.is_some(), "the menu stays open");
+        assert!(app.session.current_prompt().is_some_and(|p| p.message.starts_with("Pick")), "no keyword was sent");
+        assert!(app.session.doc().unwrap().model.iter().next().is_none());
+    }
+
+    /// A short menu opened near the right edge, where it is moved left over the pointer: the arrow
+    /// keys' highlight holds while the pointer rests on a row, Enter sends that keyword, and moving
+    /// the pointer onto a row highlights it again.
+    #[test]
+    fn arrows_keep_their_highlight_while_the_pointer_rests_on_the_menu() {
+        let mut app = crate::CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let ctx = egui::Context::default();
+        run_frame(&mut app, &ctx, Vec::new());
+        let area = app.canvas.rect.expect("the canvas is laid out");
+        app.cmdline("(defun c:few () (initget \"K00 K01 K02 K03\") (setq *picked* (getkword \"Pick [K00/K01/K02/K03]: \")) (princ))");
+        app.cmdline("few");
+        let at = egui::pos2(area.right() - 20.0, area.top() + area.height() * 0.3);
+        let rest = || vec![egui::Event::PointerMoved(at)];
+        run_frame(&mut app, &ctx, rest());
+        run_frame(&mut app, &ctx, key(egui::Key::ArrowDown));
+        run_frame(&mut app, &ctx, rest());
+        assert!(app.cmd.on_options_menu(at), "the menu covers the pointer");
+        for _ in 0..2 {
+            run_frame(&mut app, &ctx, key(egui::Key::ArrowDown));
+            run_frame(&mut app, &ctx, rest());
+        }
+        for _ in 0..3 {
+            run_frame(&mut app, &ctx, Vec::new());
+        }
+        assert_eq!(app.cmd.options.as_ref().and_then(|m| m.current()), Some("K02"));
+        // Moving the pointer onto a row highlights it.
+        let k01 = app.cmd.option_rows.iter().find(|(_, k)| k == "K01").map(|(r, _)| r.center()).unwrap();
+        run_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(k01)]);
+        run_frame(&mut app, &ctx, Vec::new());
+        assert_eq!(app.cmd.options.as_ref().and_then(|m| m.current()), Some("K01"));
+        // The arrows again, the pointer at rest: Enter sends the keyword they chose.
+        run_frame(&mut app, &ctx, key(egui::Key::ArrowDown));
+        run_frame(&mut app, &ctx, Vec::new());
+        run_frame(&mut app, &ctx, key(egui::Key::Enter));
+        run_frame(&mut app, &ctx, Vec::new());
+        app.cmdline("(princ *picked*)");
+        assert!(app.session.log.iter().any(|l| l.trim() == "K02"), "{:?}", app.session.log.iter().rev().take(4).collect::<Vec<_>>());
+    }
+
+    /// One wheel notch with `keywords` in the options menu and the pointer on its first row: the
+    /// view height before over after, once the zoom has played out, and the menu's first row then.
+    fn wheel_on_menu(keywords: usize) -> (f64, usize) {
+        let mut app = crate::CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.system_animations = Some(false);
+        let ctx = egui::Context::default();
+        run_frame(&mut app, &ctx, Vec::new());
+        let area = app.canvas.rect.expect("the canvas is laid out");
+        let kws: Vec<String> = (0..keywords).map(|i| format!("K{i:02}")).collect();
+        app.cmdline(&format!("(defun c:many () (initget \"{}\") (getkword \"Pick [{}]: \"))", kws.join(" "), kws.join("/")));
+        app.cmdline("many");
+        // Near the top, so that a long menu opens below and scrolls.
+        let hover = vec![egui::Event::PointerMoved(egui::pos2(area.left() + area.width() * 0.3, area.top() + 40.0))];
+        run_frame(&mut app, &ctx, hover.clone());
+        run_frame(&mut app, &ctx, key(egui::Key::ArrowDown));
+        run_frame(&mut app, &ctx, hover);
+        let row = app.cmd.option_rows.iter().find(|(_, k)| k == "K00").map(|(r, _)| r.center()).expect("the menu is drawn");
+        run_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(row)]);
+        run_frame(&mut app, &ctx, Vec::new());
+        let height = |app: &crate::CadApp| app.session.state().map(|s| s.view().height).unwrap();
+        let before = height(&app);
+        let notch = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, -1.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run_frame(&mut app, &ctx, vec![notch]);
+        for _ in 0..30 {
+            run_frame(&mut app, &ctx, Vec::new());
+        }
+        assert!(app.cmd.options.is_some(), "the menu stays open");
+        (before / height(&app), app.cmd.options.as_ref().unwrap().first)
+    }
+
+    /// The wheel over a short options menu, which has nothing to scroll, zooms the drawing as it did
+    /// before menus scrolled; over a long one it scrolls the menu and leaves the view alone.
+    #[test]
+    fn the_wheel_zooms_over_a_short_menu_and_scrolls_a_long_one() {
+        let (zoom, first) = wheel_on_menu(3);
+        assert!((zoom - 1.0).abs() > 1e-6, "a short menu: the drawing zooms ({zoom})");
+        assert_eq!(first, 0);
+        let (zoom, first) = wheel_on_menu(40);
+        assert!((zoom - 1.0).abs() < 1e-9, "a long menu: the view stays ({zoom})");
+        assert!(first > 0, "a long menu scrolls");
+    }
+
+    /// Near the bottom, left of the floating command line (which takes the pointer at the bottom
+    /// centre).
+    #[test]
+    fn a_long_menu_opened_near_the_bottom_stays_in_the_drawing_area() {
+        long_menu_stays_in_the_drawing_area(|a| egui::pos2(a.left() + a.width() * 0.15, a.bottom() - 30.0));
+    }
+
+    /// Near the bottom-right corner, where the tooltip's left edge leaves no room for the menu.
+    #[test]
+    fn a_long_menu_opened_near_the_bottom_right_stays_in_the_drawing_area() {
+        long_menu_stays_in_the_drawing_area(|a| egui::pos2(a.right() - 10.0, a.bottom() - 30.0));
     }
 
     #[test]

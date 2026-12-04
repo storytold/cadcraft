@@ -276,7 +276,16 @@ impl CmdLine {
     /// The options menu row under `at` (screen), if the menu is open.
     pub fn option_at(&self, at: Pos2) -> Option<String> {
         self.options.as_ref()?;
-        self.option_rows.iter().find(|(r, _)| r.contains(at)).map(|(_, k)| k.clone())
+        // The whole menu's entry has no keyword: it only keeps the pointer off the drawing.
+        self.option_rows.iter().find(|(r, k)| !k.is_empty() && r.contains(at)).map(|(_, k)| k.clone())
+    }
+    /// Whether `at` (screen) is on the open options menu: a row, its scroll bar or its border.
+    pub fn on_options_menu(&self, at: Pos2) -> bool {
+        self.options.is_some() && self.option_rows.iter().any(|(r, _)| r.contains(at))
+    }
+    /// Whether `at` is on the open options menu and the menu scrolls: the wheel there is the menu's.
+    pub fn on_scrolling_options_menu(&self, at: Pos2) -> bool {
+        self.options.as_ref().is_some_and(|m| m.scrolls()) && self.on_options_menu(at)
     }
 }
 
