@@ -403,6 +403,7 @@ pub fn table_text_mtext_params(d: &Drawing, style: &str, at: Vec2, height: f64, 
         font,
         width_factor: ts.width_factor,
         oblique: ts.oblique,
+        break_long_words: true,
         ..cadcraft_fonts::MTextParams::new(at, height)
     }
 }
@@ -526,6 +527,60 @@ mod budget_tests {
             for p in s {
                 assert!(p.x >= -1e-6 && p.x <= 30.0 + 1e-6, "glyph spilled past column 0: {p:?}");
             }
+        }
+    }
+
+    #[test]
+    fn cell_wraps_an_overwide_word_within_column() {
+        let word = "W".repeat(120);
+        assert_overwide_word_wraps(&word, &word);
+    }
+
+    #[test]
+    fn paragraph_cell_wraps_an_overwide_word_within_column() {
+        let word = "W".repeat(120);
+        assert_overwide_word_wraps(&format!(r"\pxql;{word}"), &word);
+    }
+
+    fn assert_overwide_word_wraps(contents: &str, word: &str) {
+        let d = Drawing::new_metric();
+        let t = single_cell_table(contents, 30.0);
+        let g = table_geometry(&d, &t);
+        let laid = layout_table_text(&d, &g.texts[0]);
+
+        assert!(laid.lines.len() > 1, "an overwide table word must wrap onto multiple lines");
+        assert_eq!(laid.lines.concat(), word, "wrapping must preserve the word");
+        let left = t.insert.x;
+        let right = left + t.col_widths[0];
+        assert!(!laid.strokes.is_empty(), "the wrapped word must draw glyphs");
+        for p in laid.strokes.iter().flatten() {
+            assert!((left - 1e-6..=right + 1e-6).contains(&p.x), "glyph spilled outside column [{left}, {right}]: {p:?}");
+        }
+    }
+
+    #[test]
+    fn cell_narrower_than_a_glyph_keeps_all_characters() {
+        let word = "WWWWWWWWWW";
+        let d = Drawing::new_metric();
+        let t = single_cell_table(word, 2.1);
+        let g = table_geometry(&d, &t);
+        let tx = &g.texts[0];
+        let glyph_width = cadcraft_fonts::line_width("W", tx.height, 1.0);
+        assert!(tx.wrap_width > 0.0 && tx.wrap_width < glyph_width, "the wrap width must be positive and narrower than a glyph");
+
+        let laid = layout_table_text(&d, tx);
+        assert!(laid.lines.len() > 1, "a word wider than the cell must wrap onto multiple lines");
+        assert!(laid.lines.iter().all(|line| !line.is_empty()), "every line must consume a character");
+        assert_eq!(laid.lines.concat(), word, "wrapping must preserve the word even when one glyph cannot fit");
+    }
+
+    fn single_cell_table(contents: &str, width: f64) -> Table {
+        Table {
+            col_widths: vec![width],
+            row_heights: vec![100.0],
+            text_height: 2.5,
+            cells: vec![vec![TableCell { text: contents.into(), ..Default::default() }]],
+            ..Default::default()
         }
     }
 

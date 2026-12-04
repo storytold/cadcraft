@@ -65,6 +65,7 @@ pub fn layout_mtext_entity(d: &Drawing, t: &cadcraft_doc::MText) -> cadcraft_fon
             heights: if c.kind == cadcraft_doc::MTextColumnType::Dynamic && !c.auto_height { c.heights.clone() } else { Vec::new() },
             reversed: c.flow_reversed,
         }),
+        break_long_words: false,
     };
     cadcraft_fonts::layout_mtext_with(&t.contents, &params)
 }
