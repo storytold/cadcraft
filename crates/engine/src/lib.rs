@@ -7,6 +7,8 @@
 //! [`Session::input`], [`Session::cmdline`]) exactly like typing at AutoCAD's command line.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
+#[cfg(not(target_arch = "wasm32"))]
+pub mod agent_settings;
 pub mod array_live;
 
 pub mod assoc;
