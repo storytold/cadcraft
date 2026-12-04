@@ -9,7 +9,7 @@
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use cadcraft_doc::library::files::{UserPattern, parse_pat};
-use cadcraft_doc::library::{PatternLine, pattern, standard_patterns};
+use cadcraft_doc::library::{PatternLine, is_reserved_pattern_name, standard_patterns};
 use serde_json::{Value, json};
 
 use super::super::helpers::support_text;
@@ -38,7 +38,7 @@ pub(crate) fn user_pattern_name(name: &str) -> Option<String> {
 /// The line families a new hatch of pattern `name` carries: a user pattern's, else none (the
 /// library's patterns are drawn and saved from the library).
 pub(crate) fn lines_for(name: &str) -> Vec<PatternLine> {
-    if pattern(name).is_some() {
+    if is_reserved_pattern_name(name) {
         return Vec::new();
     }
     user_pattern(name).map(|p| p.lines).unwrap_or_default()
@@ -70,6 +70,54 @@ pub fn pattern_choices() -> Vec<PatternChoice> {
     v
 }
 
+fn embedded(d: &cadcraft_doc::Drawing) -> impl Iterator<Item = &cadcraft_doc::Hatch> {
+    let stores = std::iter::once(&d.model)
+        .chain(d.layouts.iter().map(|l| &l.entities))
+        .chain(d.blocks.values().filter(|b| b.xref_path.is_none()).map(|b| &b.entities));
+    stores.flat_map(|s| s.iter()).filter_map(|e| match &e.kind {
+        cadcraft_doc::EntityKind::Hatch(h) if !h.pattern_lines.is_empty() => Some(h),
+        _ => None,
+    })
+}
+
+pub(crate) fn drawing_lines(d: &cadcraft_doc::Drawing, name: &str) -> Option<Vec<PatternLine>> {
+    if is_reserved_pattern_name(name) {
+        return None;
+    }
+    embedded(d).find(|h| h.pattern.eq_ignore_ascii_case(name)).map(|h| h.pattern_lines.clone())
+}
+
+/// An embedded definition takes precedence over the session library in its own drawing.
+pub fn pattern_choices_in(d: &cadcraft_doc::Drawing) -> Vec<PatternChoice> {
+    let mut choices = pattern_choices();
+    let mut seen = std::collections::HashSet::new();
+    for h in embedded(d) {
+        if !seen.insert(h.pattern.to_ascii_uppercase()) || is_reserved_pattern_name(&h.pattern) {
+            continue;
+        }
+        if let Some(c) = choices.iter_mut().find(|c| c.name.eq_ignore_ascii_case(&h.pattern)) {
+            c.lines.clone_from(&h.pattern_lines);
+        } else {
+            choices.push(PatternChoice { name: h.pattern.clone(), description: String::new(), lines: h.pattern_lines.clone() });
+        }
+    }
+    choices
+}
+
+/// Make embedded custom definitions available when opening the hatch manager in an older drawing.
+pub fn register_drawing_patterns(d: &cadcraft_doc::Drawing) {
+    let mut user = store();
+    let mut known: std::collections::HashSet<_> = user.iter().map(|p| p.name.to_ascii_uppercase()).collect();
+    for h in embedded(d) {
+        if user.len() >= MAX_USER_PATTERNS {
+            break;
+        }
+        if !h.pattern_lines.is_empty() && known.insert(h.pattern.to_ascii_uppercase()) && !is_reserved_pattern_name(&h.pattern) {
+            user.push(UserPattern { name: h.pattern.clone(), description: String::new(), lines: h.pattern_lines.clone() });
+        }
+    }
+}
+
 /// Add the patterns of a `.pat` file's text (a pattern loaded before under the same name is
 /// replaced). Returns the names added and the file's problems.
 pub(crate) fn load(text: &str) -> (Vec<String>, Vec<String>) {
@@ -78,7 +126,7 @@ pub(crate) fn load(text: &str) -> (Vec<String>, Vec<String>) {
     let mut added = Vec::new();
     let mut user = store();
     for p in parsed.items {
-        if pattern(&p.name).is_some() {
+        if is_reserved_pattern_name(&p.name) {
             warnings.push(format!("{} is a built-in pattern; the built-in definition is kept", p.name));
             continue;
         }
@@ -97,14 +145,15 @@ pub(crate) fn load(text: &str) -> (Vec<String>, Vec<String>) {
 }
 
 /// Load the pattern file a HATCH call names (`patternFile` path or `patternText` contents).
-pub(super) fn load_param(p: &Value) -> Result<()> {
+pub(super) fn load_param(p: &Value) -> Result<Vec<String>> {
     if let Some((text, source)) = support_text("hatch", p, "patternFile", "patternText")? {
         let (added, warnings) = load(&text);
         if added.is_empty() {
             return Err(bad("hatch", format!("no hatch pattern could be read from {source}: {}", warnings.join("; "))));
         }
+        return Ok(added);
     }
-    Ok(())
+    Ok(Vec::new())
 }
 
 /// A `.pat` file typed at HATCH's pattern prompt: load it and return the pattern to use (the

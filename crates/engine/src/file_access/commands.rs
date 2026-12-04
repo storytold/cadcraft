@@ -7,7 +7,10 @@
 
 /// Commands that read or write files, each path held to the roots where the file is touched.
 pub const FILES: &[&str] = &[
+    "-hatch",
     "-linetype",
+    "-pagesetup",
+    "-plot",
     "-plottermanager",
     "-wblock",
     "-xref",
@@ -92,6 +95,8 @@ pub const NO_FILES: &[&str] = &[
     "close",
     "closeall",
     "document.switch",
+    "document.next",
+    "document.prev",
     "document.bytes",
     "u",
     "undo",
@@ -240,6 +245,7 @@ pub const NO_FILES: &[&str] = &[
     "gradient",
     "boundary",
     "region",
+    "hatch.capture",
     "hatchedit",
     "hatchgenerateboundary",
     "hatchpick",

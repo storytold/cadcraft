@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use cadcraft_doc::{Drawing, EntityKind, Handle};
-use cadcraft_geom::{Mat3, Vec2};
+use cadcraft_geom::{Mat3, Vec2, Vec3};
 
 use super::gripcmds::stretch_grips;
 use super::helpers::line;
@@ -47,6 +47,7 @@ pub(crate) struct GripEdit {
     /// selection that the view being edited shows.
     targets: Vec<Handle>,
     base: Vec2,
+    base_z: Option<f64>,
     mode: GripMode,
     copy: bool,
     ask: Ask,
@@ -84,6 +85,7 @@ impl GripEdit {
             picking: false,
             targets: Vec::new(),
             base: Vec2::ZERO,
+            base_z: None,
             mode: GripMode::Stretch,
             copy: false,
             ask: Ask::Mode,
@@ -102,13 +104,16 @@ impl GripEdit {
         if self.hot.contains(&(h, i)) || self.hot.len() >= MAX_HOT {
             return Ok(());
         }
-        let p = s.grips_of(h)?.get(i).copied().ok_or_else(|| other("no such grip"))?;
+        let d = s.doc()?;
+        let e = d.entity(h).ok_or_else(|| other("no such object"))?;
+        let (p, z) = super::gripcmds::shown_grip_location(d, e, i, s.anno_view()).ok_or_else(|| other("no such grip"))?;
         // After the lookup: a missing object or grip stays the error it was.
         if !shown(s, h) {
             return Ok(());
         }
         if self.hot.is_empty() {
             self.base = p;
+            self.base_z = z;
             self.targets.push(h);
             self.targets.extend(s.selection().into_iter().filter(|x| *x != h && shown(s, *x)));
         } else if !self.targets.contains(&h) {
@@ -128,7 +133,7 @@ impl GripEdit {
                 continue;
             }
             let Some(e) = st.doc.entity(h).filter(|e| st.shows(e)) else { continue };
-            let gs = e.kind.grips();
+            let gs = crate::grips::shown_grips(&st.doc, e, s.anno_view());
             // The nearest grip of this object within the tolerance.
             let best = gs
                 .iter()
@@ -250,7 +255,13 @@ impl GripEdit {
             return Err(other("Invalid point."));
         }
         let before = s.state()?.doc.clone();
-        let changed = !scale_entities(s, &self.targets, at_elevation(s, self.base), f, self.copy)?.is_empty();
+        // Why: Selected grip is the SCALE base point and must remain stationary in all three
+        // coordinates; fall back to ELEVATION only when the base has no stored 3D Z.
+        let base = match self.base_z.filter(|z| z.is_finite()) {
+            Some(z) => Vec3::new(self.base.x, self.base.y, z),
+            None => at_elevation(s, self.base),
+        };
+        let changed = !scale_entities(s, &self.targets, base, f, self.copy)?.is_empty();
         self.finish_edit(before, changed)
     }
 
@@ -267,9 +278,10 @@ impl GripEdit {
                 }
                 "Undo" => match self.undo.pop() {
                     Some(doc) => {
-                        // Settings changed meanwhile stay.
+                        // Settings changed meanwhile stay. The drawing put back is an earlier
+                        // one: names of INSERT records end with it.
                         let header = s.doc()?.header.clone();
-                        s.state_mut()?.doc = doc;
+                        s.state_mut()?.restore_drawing(doc);
                         s.doc_mut()?.header = header;
                         Ok(Step::Continue)
                     }
@@ -299,20 +311,12 @@ impl GripEdit {
                 s.echo(self.label());
                 Ok(Step::Continue)
             }
-            Input::Point(p) => {
+            Input::Point(p) | Input::Deferred(crate::snap::Deferred { at: p, .. }) => {
                 if self.mode == GripMode::Scale {
                     self.edit_scale(s, self.base.dist(p))
                 } else {
                     let m = self.matrix(p);
                     self.edit(s, p, m)
-                }
-            }
-            Input::Deferred(d) => {
-                if self.mode == GripMode::Scale {
-                    self.edit_scale(s, self.base.dist(d.at))
-                } else {
-                    let m = self.matrix(d.at);
-                    self.edit(s, d.at, m)
                 }
             }
             Input::Text(t) => match self.mode {
@@ -458,6 +462,7 @@ impl Interactive for GripEdit {
             Ask::Base => match i {
                 Input::Point(p) => {
                     self.base = p;
+                    self.base_z = None;
                     self.ask = Ask::Mode;
                     Ok(Step::Continue)
                 }
@@ -488,7 +493,11 @@ impl Interactive for GripEdit {
         };
         let Ok(d) = s.doc() else { return Vec::new() };
         let mut out: Vec<EntityKind> = if self.mode == GripMode::Stretch {
-            super::gripcmds::stretched(s, &self.hot, &self.targets, c - base).into_iter().take(500).map(|(_, k)| k).collect()
+            super::gripcmds::stretched(s, &self.hot, &self.targets, c - base)
+                .into_iter()
+                .take(500)
+                .map(|(_, e)| d.anno_shown_in(&e, s.anno_view()))
+                .collect()
         } else {
             match self.matrix(c) {
                 Some(m) => self
@@ -517,6 +526,9 @@ impl Session {
     /// view being edited does not show are left out (the first grip left is the base grip), and it
     /// is an error when none is left.
     pub fn start_grip_edit(&mut self, hot: &[(Handle, usize)]) -> Result<()> {
+        // The value of an expression the frames are working out answers its prompt before the
+        // command it was typed in is cancelled for the grips.
+        self.lisp_settle_answer();
         if self.running.is_some() {
             self.cancel();
         }

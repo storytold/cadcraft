@@ -31,8 +31,8 @@ pub use cadcraft_geom as geom;
 pub use constraint::*;
 pub use entity::*;
 pub use extents::{
-    BlockBoundsCache, MAX_BLOCK_DEPTH, entity_bounds, entity_bounds_cached, extent_bounds, extent_bounds_cached, ole_frame, ole_frame_accepts,
-    ole_frame_transform,
+    BlockBoundsCache, MAX_BLOCK_DEPTH, ViewportBounds, entity_bounds, entity_bounds_cached, extent_bounds, extent_bounds_cached, ole_frame,
+    ole_frame_accepts, ole_frame_transform, point_on_defpoints,
 };
 pub use format::Format;
 pub use gdt::*;
@@ -367,19 +367,16 @@ impl Drawing {
             }
             let Some(cv) = serde_json::to_value(&cand).ok().and_then(|c| c.get(*field).cloned()) else { continue };
             let same = match (base.get(*field), &cv) {
-                // Text style and arrow block names compare without case.
+                // An empty dimension linetype names ByBlock. DWG can spell that builtin explicitly.
                 (Some(serde_json::Value::String(a)), serde_json::Value::String(b))
-                    if matches!(
-                        *field,
-                        "textStyle"
-                            | "arrowBlock"
-                            | "arrowBlock1"
-                            | "arrowBlock2"
-                            | "leaderArrowBlock"
-                            | "dimLinetype"
-                            | "extLinetype1"
-                            | "extLinetype2"
-                    ) =>
+                    if matches!(*field, "dimLinetype" | "extLinetype1" | "extLinetype2") =>
+                {
+                    let a = if a.is_empty() { "ByBlock" } else { a };
+                    let b = if b.is_empty() { "ByBlock" } else { b };
+                    a.eq_ignore_ascii_case(b)
+                }
+                (Some(serde_json::Value::String(a)), serde_json::Value::String(b))
+                    if matches!(*field, "textStyle" | "arrowBlock" | "arrowBlock1" | "arrowBlock2" | "leaderArrowBlock") =>
                 {
                     a.eq_ignore_ascii_case(b)
                 }
