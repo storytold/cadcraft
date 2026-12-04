@@ -110,15 +110,15 @@ const DOLLAR_VARS: &[&str] = &["DIMASO", "TEXTEVAL", "REGENMODE", "POPUPS"];
 /// typed at the command line arrives as text and goes through [`typed_value`] first.
 const NUMBER_ONLY: &[&str] = &["DIMASO", "TEXTEVAL", "REGENMODE"];
 
-/// The value of `text` typed at a SETVAR prompt for `name`: typed digits are a number for the
-/// [`NUMBER_ONLY`] variables. Anything else stays text.
+/// Convert a typed SETVAR reply to an integer for [`NUMBER_ONLY`] and integer-mode variables
+/// such as IMAGEFRAME. Other replies keep their original text.
 pub(crate) fn typed_value(name: &str, text: String) -> Value {
-    if NUMBER_ONLY.contains(&bare_name(name).as_str())
-        && let Ok(number) = text.trim().parse::<i64>()
-    {
-        return json!(number);
+    let n = bare_name(name);
+    let number = if NUMBER_ONLY.contains(&n.as_str()) { text.trim().parse().ok() } else { table::typed_int(&n, &text) };
+    match number {
+        Some(number) => json!(number),
+        None => Value::String(text),
     }
-    Value::String(text)
 }
 
 /// `name` trimmed and upper case, without the `$` those names take. Every other name keeps the
