@@ -11,7 +11,7 @@
 //! resolves (all targets; normal, build and dev dependencies) and parses its SPDX expression (`AND`,
 //! `OR`, `WITH`, parentheses, the deprecated `/` for `OR`, `+`, `LicenseRef-*`); an expression that
 //! can't be read fails. `MPL-2.0` follows its section of the standard: it is allowed only for a
-//! third-party crate used unmodified, which here means one from crates.io. The step also records
+//! third-party crate used unmodified: crates.io or an explicitly verified upstream mirror. The step also records
 //! which option of each `OR` was taken, in the allowlist's spelling.
 
 use std::collections::BTreeSet;
@@ -151,6 +151,26 @@ pub fn from_metadata(meta: &Value) -> Result<Vec<Package>, String> {
         .collect()
 }
 
+/// Verified upstream releases mirrored without changes. Both commits match upstream acadrust tags
+/// and the `.cargo_vcs_info.json` in their corresponding crates.io release archives. Match the
+/// entire Cargo metadata source, including the requested revision and resolved commit: other refs,
+/// URLs and revisions require separate provenance review.
+fn unmodified_mpl_source(p: &Package) -> bool {
+    if p.source.as_deref() == Some(CRATES_IO) {
+        return true;
+    }
+    let source = match (p.name.as_str(), p.version.as_str()) {
+        ("acadrust", "0.6.6") => {
+            "git+https://github.com/storytold/acadrust.git?rev=5d5c482b3fcb3dc77e8281474461760f32959436#5d5c482b3fcb3dc77e8281474461760f32959436"
+        }
+        ("acadrust", "0.6.9") => {
+            "git+https://github.com/storytold/acadrust.git?rev=468b9d8e317755209020d5d3f2f1c8a76210c47f#468b9d8e317755209020d5d3f2f1c8a76210c47f"
+        }
+        _ => return false,
+    };
+    p.source.as_deref() == Some(source)
+}
+
 /// Every problem, sorted, each naming the crate and its version, and the licence elected for every
 /// package whose expression has an `OR`.
 pub fn check(packages: &[Package], allow: &[String]) -> Outcome {
@@ -170,7 +190,7 @@ pub fn check(packages: &[Package], allow: &[String]) -> Outcome {
             }
         };
         let from = p.source.as_deref();
-        match elect(&tree, allow, from == Some(CRATES_IO)) {
+        match elect(&tree, allow, unmodified_mpl_source(p)) {
             Ok(chosen) if tree.has_or() => {
                 let chosen = chosen.join(" AND ");
                 elections.insert(Election { name: p.name.clone(), version: p.version.clone(), declared: expr.to_string(), chosen });
@@ -179,7 +199,7 @@ pub fn check(packages: &[Package], allow: &[String]) -> Outcome {
             Err(blocks) => {
                 let mpl = || {
                     format!(
-                        "`MPL-2.0` is allowed only for an unmodified third-party dependency from crates.io \
+                        "`MPL-2.0` is allowed only for an unmodified third-party dependency from crates.io or a verified mirror \
                          (standards/licences.md, MPL-2.0), and this one comes from {}",
                         from.unwrap_or("this workspace or a path")
                     )
@@ -511,6 +531,34 @@ mod tests {
 
     fn lic(id: &str) -> Expr {
         Expr::Licence(Term { id: id.into(), exception: None })
+    }
+
+    #[test]
+    fn mpl_verified_mirrors_require_the_exact_package_and_source() {
+        let revisions = [("0.6.6", "5d5c482b3fcb3dc77e8281474461760f32959436"), ("0.6.9", "468b9d8e317755209020d5d3f2f1c8a76210c47f")];
+        for (version, rev) in revisions {
+            let source = format!("git+https://github.com/storytold/acadrust.git?rev={rev}#{rev}");
+            let mut p = real("acadrust", version, "MPL-2.0");
+            p.source = Some(source.clone());
+            assert!(check(&[p.clone()], &allow()).errors.is_empty());
+            for bad in [
+                source.replace("storytold/", "another/"),
+                source.replace(&format!("#{rev}"), "#0000000000000000000000000000000000000000"),
+                source.replace("?rev=", "?branch="),
+                source.replace("?rev=", "?tag="),
+                source.replace("?rev=", "?rev=other&rev="),
+            ] {
+                let mut wrong = p.clone();
+                wrong.source = Some(bad);
+                assert!(!check(&[wrong], &allow()).errors.is_empty());
+            }
+            let mut wrong_name = p.clone();
+            wrong_name.name = "other".into();
+            assert!(!check(&[wrong_name], &allow()).errors.is_empty());
+            let mut wrong_version = p;
+            wrong_version.version = "0.0.0".into();
+            assert!(!check(&[wrong_version], &allow()).errors.is_empty());
+        }
     }
 
     #[test]
