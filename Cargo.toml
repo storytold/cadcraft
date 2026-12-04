@@ -33,6 +33,11 @@ cadcraft-ui-egui = { path = "crates/ui-egui" }
 cadcraft-mcp = { path = "crates/mcp" }
 craft-mcp = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21" }
 craft-jsonrpc = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21" }
+# Agents in the open window: the agent settings, the ArtCraft Launcher's switch, the connection file and
+# the CLI's live client (`agents`), shared by every Craft app.
+craft-control = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21" }
+# The agent link host (the window's control server for agents) and the Agents page of Options.
+craft-automation = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21" }
 # SVG/SVGZ import and export geometry (craft-libs#778).
 craft-svg = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21" }
 # Which paths stored in a drawing (xrefs, data links) may be opened.

@@ -645,7 +645,9 @@ fn bounds_of<'a>(
         match d.anno_draw(e) {
             crate::AnnoDraw::Plain => {}
             crate::AnnoDraw::Hidden => return Bounds2::EMPTY,
-            crate::AnnoDraw::Scaled(f) => return bounds_in(d, &crate::anno_scaled(e, f), 0, blocks, in_drawing, off_counts, frozen),
+            crate::AnnoDraw::Scaled { factor, by } => {
+                return bounds_in(d, &crate::anno_placed(e, factor, by), 0, blocks, in_drawing, off_counts, frozen);
+            }
         }
     }
     bounds_in(d, e, depth, blocks, in_drawing, off_counts, frozen)
