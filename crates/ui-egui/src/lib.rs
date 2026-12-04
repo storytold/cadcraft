@@ -978,6 +978,24 @@ impl CadApp {
         }
     }
 
+    /// Cancel the drawings being read in the background (the Opening card's Cancel, or Esc with
+    /// nothing else to cancel): nothing they read is added, the recent files stay as they are, and
+    /// the command line and status bar say which open was cancelled. False when none was being read.
+    pub fn cancel_opening(&mut self) -> bool {
+        let cancelled = self.opening.cancel_all();
+        let Some(first) = cancelled.first() else { return false };
+        let name = |p: &Path| p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().to_string();
+        for p in &cancelled {
+            self.session.echo(crate::tf!("Open cancelled: {file}", file = name(p)));
+        }
+        let status = match cancelled.len() {
+            1 => crate::tf!("Open cancelled: {file}", file = name(first)),
+            n => crate::tf!("Open cancelled: {file} and {count} more", file = name(first), count = n - 1),
+        };
+        self.set_status(status);
+        true
+    }
+
     /// Reuse the existing document through the normal tab-switch command, including symlink paths.
     fn select_open_drawing(&mut self, path: &Path) -> bool {
         let existing = self.session.docs.iter().position(|d| d.path.as_deref().is_some_and(|p| opening::same_path(Path::new(p), path)));
@@ -1348,7 +1366,9 @@ impl CadApp {
                 chrome::start_page(self, ui);
             }
         });
-        self.opening.show(ui.ctx());
+        if self.opening.show(ui.ctx()) {
+            self.cancel_opening();
+        }
         #[cfg(not(target_arch = "wasm32"))]
         updates_ui::show(self, ui.ctx());
         dialogs::show(self, ui.ctx());

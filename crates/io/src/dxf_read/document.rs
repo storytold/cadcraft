@@ -135,7 +135,13 @@ pub(super) fn parse_entities(
     let records = recs.iter().filter(|(kind, _)| !matches!(kind.as_str(), "VERTEX" | "ATTRIB" | "SEQEND")).count();
     let mut out = entity_list(records, MAX_RESERVED_ENTITIES)?;
     let mut i = 0;
+    let mut next_check = 0;
     while let Some((kind, tags)) = recs.get(i) {
+        // A record can take the ones after it (a polyline's vertices), so `i` can jump.
+        if i >= next_check {
+            rx.check_record(i)?;
+            next_check = i + Rx::RECORDS_PER_CHECK;
+        }
         let t = T(tags);
         let owner = crate::dxf_ext::owner(tags);
         let paper = t.i(67) == Some(1);
@@ -210,6 +216,7 @@ pub(super) fn parse_entities(
             *skipped = skipped.saturating_add(1);
         }
     }
+    rx.records_done = rx.records_done.saturating_add(recs.len());
     Ok(out)
 }
 

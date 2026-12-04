@@ -368,6 +368,9 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
         return;
     }
     let mut events = ctx.input(|i| i.events.clone());
+    // An Esc that a dialog, menu, popup or the selection cycling list also reads is theirs: it
+    // must not also throw away a drawing being opened in the background (#3830).
+    let esc_reaches_open = !crate::framework::overlay_open(app, ctx) && app.canvas.cycle_rows().is_empty();
     // With nothing focused, Escape is the window's cancel, which the runtime keeps out of egui's events.
     if crate::framework::window_cancel_pending(ctx) {
         events.push(egui::Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
@@ -442,7 +445,8 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
             egui::Event::Ime(_) => {}
             egui::Event::Key { key, pressed: true, repeat, modifiers, .. } => match key {
                 Key::Enter => submit(app),
-                Key::Escape => escape(app),
+                // A held Esc's repeats reach no one: the window's cancel comes once per press.
+                Key::Escape => escape_with(app, esc_reaches_open),
                 Key::Backspace => {
                     let press = KeyPress { repeat, plain: !(modifiers.alt || modifiers.ctrl || modifiers.command) };
                     let erase = backspace_erases(
@@ -506,8 +510,28 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
 }
 
 /// What Escape does, and the right-click or menu "Cancel" that stand for it: what was typed so far
-/// goes, and so does the running command.
+/// goes, and so does the running command. When nothing else would take it (no command, LISP
+/// routine or held paste, nothing typed or being composed, no selection or half-drawn selection
+/// window), it cancels the drawings being opened in the background instead (#3830), so an Esc
+/// meant for something else never throws an open away.
 pub fn escape(app: &mut CadApp) {
+    escape_with(app, true);
+}
+
+/// [`escape`]; with `may_cancel_open` false (an Esc a dialog, menu or popup also reads) it leaves
+/// the drawings being opened alone.
+fn escape_with(app: &mut CadApp, may_cancel_open: bool) {
+    let nothing_else = may_cancel_open
+        && !app.session.prompting()
+        && !app.session.lisp_running()
+        && !app.paste.holding()
+        && app.cmd.buffer.trim().is_empty()
+        && app.cmd.preedit.is_empty()
+        && app.session.pending_window.is_none()
+        && !app.session.state().is_ok_and(|s| !s.selection.is_empty());
+    if nothing_else && app.cancel_opening() {
+        return;
+    }
     app.paste.cancel();
     app.cmd.clear_entry();
     app.cmd.preedit.clear();
