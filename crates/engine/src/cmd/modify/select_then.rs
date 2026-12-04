@@ -208,13 +208,14 @@ impl SelectThen {
     }
 
     /// SCALE: the distance from `base` that gives a factor of 1: to the farthest corner of the
-    /// selection's extents, unless it is not finite or about zero (the selection is a point at the
-    /// base point). The extents run along the world axes (and text boxes are estimated), so for a
-    /// selection turned off those axes that corner can lie outside the objects.
+    /// selection's extents, unless it is not finite or no more than rounding (the selection is a
+    /// point at the base point, or a rounding error away from it). The extents run along the world
+    /// axes (and text boxes are estimated), so for a selection turned off those axes that corner
+    /// can lie outside the objects.
     fn unit_radius(&self, base: Vec2) -> Option<f64> {
         let r = self.extents?.corners().iter().map(|c| base.dist(*c)).fold(0.0, f64::max);
-        let about_zero = UNIT_RADIUS_TINY * base.x.abs().max(base.y.abs()).max(1.0);
-        (r.is_finite() && r > about_zero).then_some(r)
+        let rounding = UNIT_RADIUS_ROUNDING_EPSILONS * f64::EPSILON * base.x.abs().max(base.y.abs()).max(1.0);
+        (r.is_finite() && r > rounding).then_some(r)
     }
 
     /// SCALE: the width and height of the selection's extents, for Dynamic Input.
@@ -570,9 +571,11 @@ const MAX_MIRROR_OBJECT_PREVIEW: usize = 1000;
 /// ([`SelectThen::preview_factor`]): the selection shrunk almost to the base point.
 const REFUSED_PICK_PREVIEW_FACTOR: f64 = 1e-9;
 
-/// A unit radius ([`SelectThen::unit_radius`]) up to this, relative to the base point's largest
-/// coordinate (at least 1), counts as zero.
-const UNIT_RADIUS_TINY: f64 = 1e-12;
+/// A unit radius ([`SelectThen::unit_radius`]) up to this many machine epsilons of the base point's
+/// largest coordinate (at least 1), 64 to 128 units in its last place, is rounding, not a size: a
+/// point object a rounding error away from a base point computed or snapped to it. That is about
+/// 1.4e-14 near the origin and 0.014 a million million units out.
+const UNIT_RADIUS_ROUNDING_EPSILONS: f64 = 64.0;
 
 /// The extents of the objects `hs` that are still in the drawing, when not empty (a selection of
 /// nothing but construction lines has none). One block-bounds cache serves the whole selection.

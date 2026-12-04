@@ -162,6 +162,52 @@ fn a_tiny_factor_is_drawn_as_it_is_applied() {
 }
 
 #[test]
+fn the_unit_is_measured_to_the_extents_box_not_the_objects() {
+    // A line from (-1,0) to (0,1) with the base point at the origin: both its ends are 1 away, but
+    // the far corner of its extents, (-1,1), is sqrt 2 away, and that corner gives 1.
+    let mut s = Session::new();
+    s.cmdline("LINE -1,0 0,1").unwrap();
+    s.cmdline("").unwrap();
+    at_factor(&mut s, "0,0");
+    let unit = s.current_prompt().unwrap().factor_unit.unwrap();
+    assert!(near(unit, 2f64.sqrt()), "{unit}");
+    assert!(near(s.live_factor(Vec2::new(-1.0, 1.0)).unwrap(), 1.0));
+    assert!(s.live_factor(Vec2::new(0.0, 1.0)).unwrap() < 1.0);
+}
+
+#[test]
+fn a_small_selection_far_from_the_origin_has_a_unit() {
+    // Half a unit long, a million million units out: its far end still gives 1.
+    let mut s = Session::new();
+    s.cmdline("LINE 1000000000000,0 1000000000000.5,0").unwrap();
+    s.cmdline("").unwrap();
+    at_factor(&mut s, "1000000000000,0");
+    let unit = s.current_prompt().unwrap().factor_unit;
+    assert!(unit.is_some_and(|r| (r - 0.5).abs() < 1e-3), "{unit:?}");
+    let f = s.live_factor(Vec2::new(1_000_000_000_001.0, 0.0)).unwrap();
+    assert!((f - 2.0).abs() < 1e-3, "{f}");
+}
+
+#[test]
+fn a_radius_left_by_rounding_alone_is_no_unit() {
+    // A point object one unit in the last place from the base point, near the origin and far from
+    // it along either axis: that distance is rounding, not a size, so there is no unit and a point
+    // gives its distance from the base point.
+    for (point, base, far) in [
+        ("0.30000000000000004,0", "0.3,0", Vec2::new(3.3, 4.0)),
+        ("1000000000000.0001,0", "1000000000000,0", Vec2::new(1_000_000_000_003.0, 4.0)),
+        ("0,1000000000000.0001", "0,1000000000000", Vec2::new(3.0, 1_000_000_000_004.0)),
+    ] {
+        let mut s = Session::new();
+        s.cmdline(&format!("POINT {point}")).unwrap();
+        at_factor(&mut s, base);
+        assert_eq!(s.current_prompt().unwrap().factor_unit, None, "{point}");
+        let f = s.live_factor(far).unwrap();
+        assert!((f - 5.0).abs() < 1e-3, "{point}: {f}");
+    }
+}
+
+#[test]
 fn with_no_unit_a_point_gives_its_distance_from_the_base_point() {
     // A point object at the base point: its extents are that point, so there is no unit.
     let mut s = Session::new();
