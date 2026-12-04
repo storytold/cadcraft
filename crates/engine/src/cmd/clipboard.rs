@@ -86,6 +86,7 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
         let old_h = e.handle;
         let mut e = adopt(d, e, &renames);
         e.kind.transform(m);
+        e.common.transform_moves(m);
         d.ensure_layer(&e.common.layer);
         out.push(e.handle);
         copies.push((old_h, e.handle));

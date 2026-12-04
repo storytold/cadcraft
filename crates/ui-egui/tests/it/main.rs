@@ -1,4 +1,5 @@
 mod accessibility_names;
+mod agents_window;
 mod alias_dialog;
 mod animation_effects;
 mod appload_dialog;
