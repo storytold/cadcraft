@@ -17,13 +17,15 @@ pub(crate) fn transform_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy:
 /// Keep this in the command layer: a reflection of an entire inserted block still transforms
 /// all of its contents, rather than applying the policy for individually selected hatches.
 pub(super) fn mirror_kind(k: &mut EntityKind, m: &Mat3) {
-    let angles = match k {
-        EntityKind::Hatch(h) => Some((h.angle, h.gradient.as_ref().map(|g| g.angle))),
+    // The file-defined line families are part of the hatch's fill direction too, so keep them.
+    let retained = match k {
+        EntityKind::Hatch(h) => Some((h.angle, h.gradient.as_ref().map(|g| g.angle), std::mem::take(&mut h.pattern_lines))),
         _ => None,
     };
     k.transform(m);
-    if let (EntityKind::Hatch(h), Some((angle, gradient_angle))) = (k, angles) {
+    if let (EntityKind::Hatch(h), Some((angle, gradient_angle, pattern_lines))) = (k, retained) {
         h.angle = angle;
+        h.pattern_lines = pattern_lines;
         if let (Some(g), Some(angle)) = (&mut h.gradient, gradient_angle) {
             g.angle = angle;
         }
