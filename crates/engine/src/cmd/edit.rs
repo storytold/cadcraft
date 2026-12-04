@@ -73,7 +73,10 @@ pub fn specs() -> Vec<CommandSpec> {
 /// A programmatic undo/redo (`engine.execute`, MCP, control channel, scripts) first ends a running
 /// command the way Esc does, exactly as `Session::start` does for Cmd+Z, the menu or the command
 /// line. Otherwise it would swap the drawing under the command and pop the previous command's step.
+/// As there, the value of an expression the frames are working out answers its prompt first: the
+/// command it ends is the step to take back.
 fn end_running_command(s: &mut Session) {
+    s.lisp_settle_answer();
     if s.running.is_some() {
         s.cancel();
     }
@@ -593,7 +596,9 @@ fn run_select(s: &mut Session, p: &Value) -> Result<Value> {
     } else if let Some(f) = points_param(p, "fence") {
         crate::select::select_fence_in(s.doc()?, &space, s.viewport_frozen(), &f)
     } else if ["handles", "handle"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null())) {
-        targets(s, p)?
+        // Handles named outright, less the proxies: no selection takes one in.
+        let d = s.doc()?;
+        targets(s, p)?.into_iter().filter(|h| !d.entity(*h).is_some_and(|e| crate::select::kept_as_read(&e.kind))).collect()
     } else {
         // Nothing to select with: the selection stays, also what the active viewport does not draw.
         s.stored_selection()
