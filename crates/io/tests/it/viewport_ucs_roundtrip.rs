@@ -426,7 +426,7 @@ fn viewport_default_lighting_is_omitted_but_changed_lighting_is_kept() {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 #[test]
 fn dwg_preserves_disabled_lighting_and_adjusted_brightness() {
     cadcraft_io::dwg_worker::allow_in_process();

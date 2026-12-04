@@ -143,10 +143,10 @@ fn viewport_extra(tags: &[Tag]) -> Vec<RawTag> {
     // Newer DWG bridges write all four lighting defaults even when the viewport has no
     // lighting settings. Treat them as a unit: an off light, adjusted brightness/contrast,
     // different light type, or ambient color needs the whole setting preserved.
-    let default_lighting = [(292, 1.0), (282, 1.0), (141, 0.0), (142, 0.0)]
-        .iter()
-        .all(|(code, default)| out.iter().find(|t| t.code == *code).and_then(|t| t.value.trim().parse::<f64>().ok()) == Some(*default))
-        && !out.iter().any(|t| matches!(t.code, 63 | 421 | 431));
+    let default_lighting = [(292, 1.0), (282, 1.0), (141, 0.0), (142, 0.0)].iter().all(|(code, default)| {
+        let mut matching = out.iter().filter(|t| t.code == *code);
+        matching.next().and_then(|t| t.value.trim().parse::<f64>().ok()) == Some(*default) && matching.next().is_none()
+    }) && !out.iter().any(|t| matches!(t.code, 63 | 421 | 431));
     let keep: Vec<bool> = out
         .iter()
         .map(|t| {
