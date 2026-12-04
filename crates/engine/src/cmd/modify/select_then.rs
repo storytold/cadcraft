@@ -555,9 +555,11 @@ const MAX_MIRROR_OBJECT_PREVIEW: usize = 1000;
 /// ([`scale_preview_factor`]): the selection shrunk almost to the base point.
 const REFUSED_PICK_PREVIEW_FACTOR: f64 = 1e-9;
 
-/// A unit radius ([`scale_unit_radius`]) up to this, relative to the base point's largest
-/// coordinate (at least 1), counts as zero.
-const UNIT_RADIUS_TINY: f64 = 1e-12;
+/// A unit radius ([`scale_unit_radius`]) up to this many machine epsilons of the base point's
+/// largest coordinate (at least 1), 64 to 128 units in its last place, is rounding, not a size: a
+/// point object a rounding error away from a base point computed or snapped to it. That is about
+/// 1.4e-14 near the origin and 0.014 a million million units out.
+const UNIT_RADIUS_ROUNDING_EPSILONS: f64 = 64.0;
 
 /// A scale factor given by a point (SCALE, the `** SCALE **` grip mode, MOCORO's Scale): the
 /// factor the point `c` gives with the base point at `base`, while dragging and when picked: its
@@ -581,13 +583,14 @@ pub(crate) fn scale_preview_factor(extents: Option<cadcraft_geom::Bounds2>, base
 }
 
 /// The distance from `base` that gives a scale factor of 1: to the farthest corner of the
-/// selection's `extents`, unless there are none, or it is not finite or about zero (the selection
-/// is a point at the base point). The extents run along the world axes (and text boxes are
-/// estimated), so for a selection turned off those axes that corner can lie outside the objects.
+/// selection's `extents`, unless there are none, or it is not finite or no more than rounding (the
+/// selection is a point at the base point, or a rounding error away from it). The extents run
+/// along the world axes (and text boxes are estimated), so for a selection turned off those axes
+/// that corner can lie outside the objects.
 pub(crate) fn scale_unit_radius(extents: Option<cadcraft_geom::Bounds2>, base: Vec2) -> Option<f64> {
     let r = extents?.corners().iter().map(|c| base.dist(*c)).fold(0.0, f64::max);
-    let about_zero = UNIT_RADIUS_TINY * base.x.abs().max(base.y.abs()).max(1.0);
-    (r.is_finite() && r > about_zero).then_some(r)
+    let rounding = UNIT_RADIUS_ROUNDING_EPSILONS * f64::EPSILON * base.x.abs().max(base.y.abs()).max(1.0);
+    (r.is_finite() && r > rounding).then_some(r)
 }
 
 /// The width and height of a selection's `extents`, for Dynamic Input at a scale factor prompt.
