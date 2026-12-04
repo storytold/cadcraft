@@ -103,7 +103,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("rename", "Rename...", run_rename)
             .menu(&["Format", "Rename..."])
             .alias(&["ren", "-rename"])
-            .params("{table: layer|linetype|style|dimstyle|block|mleaderstyle|tablestyle|view|ucs|vport, from, to}")
+            .params("{table: layer|linetype|style|dimstyle|block|mleaderstyle|tablestyle|view|ucs|vport|material|plotstyle, from, to} (not renamed: materials Global, ByLayer and ByBlock, plot style Normal, and plot styles of a drawing of colour-dependent ones, PSTYLEMODE 1)")
             .interactive(|_| Ok(Box::new(rename::RenameM::default()))),
     ]
 }
@@ -1001,6 +1001,8 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
             (set.run)(s, &json!({ "name": from, "newName": to }))?;
         }
         "block" => rename::block(s, &from, &to)?,
+        "material" | "materials" => rename::material(s, &from, &to)?,
+        "plotstyle" | "plotstyles" => rename::plotstyle(s, &from, &to)?,
         "mleaderstyle" | "multileaderstyle" => rename::simple(s, "mleaderstyle", &from, &to)?,
         "tablestyle" | "view" | "ucs" | "vport" => rename::simple(s, &table, &from, &to)?,
         "style" | "textstyle" => {

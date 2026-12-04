@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use cadcraft_doc::foreign::Foreign;
-use cadcraft_doc::{Drawing, EntityKind, EntityStore, Handle};
+use cadcraft_doc::{Drawing, Entity, EntityKind, EntityStore, Handle};
 use serde_json::json;
 
 use super::super::bad;
@@ -14,27 +14,32 @@ pub(super) fn valid_name(n: &str) -> bool {
 }
 
 /// Handles in `store` whose entity `uses` the old name.
-fn users(store: &EntityStore, uses: &dyn Fn(&EntityKind) -> bool) -> Vec<Handle> {
-    store.iter().filter(|e| uses(&e.kind)).map(|e| e.handle).collect()
+fn users(store: &EntityStore, uses: &dyn Fn(&Entity) -> bool) -> Vec<Handle> {
+    store.iter().filter(|e| uses(e)).map(|e| e.handle).collect()
 }
 
 /// Apply `fix` to every entity that `uses` the old name: model space, layouts and block definitions.
-fn repoint(d: &mut Drawing, uses: &dyn Fn(&EntityKind) -> bool, fix: &dyn Fn(&mut EntityKind)) -> Result<()> {
+fn repoint_entities(d: &mut Drawing, uses: &dyn Fn(&Entity) -> bool, fix: &dyn Fn(&mut Entity)) -> Result<()> {
     let mut hs = users(&d.model, uses);
     hs.extend(d.layouts.iter().flat_map(|l| users(&l.entities, uses)));
     for h in hs {
-        d.modify_entity(h, |e| fix(&mut e.kind))?;
+        d.modify_entity(h, fix)?;
     }
     for block in d.blocks.values_mut() {
         let hs = users(&block.entities, uses);
         if !hs.is_empty() {
             let b = Arc::make_mut(block);
             for h in hs {
-                b.entities.modify(h, |e| fix(&mut e.kind));
+                b.entities.modify(h, fix);
             }
         }
     }
     Ok(())
+}
+
+/// [`repoint_entities`] for a name an entity's own data holds.
+fn repoint(d: &mut Drawing, uses: &dyn Fn(&EntityKind) -> bool, fix: &dyn Fn(&mut EntityKind)) -> Result<()> {
+    repoint_entities(d, &|e| uses(&e.kind), &|e| fix(&mut e.kind))
 }
 
 /// Rename a block definition; inserts everywhere (nested ones and those with attributes
@@ -132,22 +137,138 @@ pub(super) fn simple(s: &mut Session, table: &str, from: &str, to: &str) -> Resu
     repoint(d, &uses, &fix)
 }
 
+/// Materials that can't be renamed: `Global`, taken for one of the standard items the Rename
+/// dialog's help says can't be renamed ("You can't rename some standard items",
+/// help.autodesk.com GUID-D6330A0F-E738-47B3-BAA3-6F5AB93600AC; it names only layer 0 and
+/// Continuous, so Global is our inference), and the logical `ByLayer` and `ByBlock`, as for
+/// linetypes.
+const STANDARD_MATERIALS: &[&str] = &["Global", "ByLayer", "ByBlock"];
+
+/// `ByLayer` or `ByBlock`: a logical value, not a name of its own.
+fn logical(name: &str) -> bool {
+    name.trim().eq_ignore_ascii_case("bylayer") || name.trim().eq_ignore_ascii_case("byblock")
+}
+
+/// The drawing's materials (kept from its file: CADCraft doesn't model them), by name.
+fn material_names(d: &Drawing) -> Vec<String> {
+    d.foreign.materials().into_iter().map(|(n, _)| n.trim().to_string()).collect()
+}
+
+/// Rename a material: its `ACAD_MATERIAL` dictionary key and its MATERIAL object's name. Objects
+/// and layers name a material by handle, so nothing else changes.
+pub(super) fn material(s: &mut Session, from: &str, to: &str) -> Result<()> {
+    let to = to.trim().to_string();
+    if !valid_name(&to) || logical(&to) {
+        return Err(bad("rename", "invalid material name"));
+    }
+    if STANDARD_MATERIALS.iter().any(|n| from.trim().eq_ignore_ascii_case(n)) {
+        return Err(bad("rename", format!("the {} material cannot be renamed", from.trim())));
+    }
+    // Checked on the drawing as it is: a refused rename records no undo step.
+    let names = material_names(s.doc()?);
+    let old = any_named(names.iter(), from.trim()).ok_or_else(|| bad("rename", format!("no material `{}`", from.trim())))?;
+    let taken = names.iter().map(String::as_str).chain(STANDARD_MATERIALS.iter().copied()).any(|n| n.eq_ignore_ascii_case(&to));
+    if taken && !to.eq_ignore_ascii_case(&old) {
+        return Err(bad("rename", format!("a material `{to}` already exists")));
+    }
+    if old != to {
+        Arc::make_mut(&mut s.doc_mut()?.foreign).rename_material(&old, &to);
+    }
+    Ok(())
+}
+
+/// Whether the drawing uses colour-dependent plot styles (PSTYLEMODE 1, the default, and what a
+/// drawing made in CADCraft has: only a file read with PSTYLEMODE 0 has named ones). Their styles
+/// aren't renamed, by analogy with the plot style table editor's help ("You cannot rename plot
+/// styles in a color-dependent plot style table", help.autodesk.com
+/// GUID-79BA202E-41F5-4B30-838D-81193935CC52), which is about renaming a style in a table.
+fn colour_dependent(d: &Drawing) -> bool {
+    d.header.i64("PSTYLEMODE", 1) != 0
+}
+
+/// The plot style names a drawing of named plot styles holds, each once: `Normal`, which every
+/// such drawing has and which isn't renamed (by analogy with "You cannot rename the NORMAL
+/// style", the same page), and those its layers, objects (block definitions' included), saved
+/// layer states and CPLOTSTYLE name. Saving writes the `ACAD_PLOTSTYLENAME` dictionary from
+/// these. Styles a table defines that nothing names are not among them.
+fn plot_style_names(d: &Drawing) -> Vec<String> {
+    let entities = d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())).chain(d.blocks.values().flat_map(|b| b.entities.iter()));
+    let layers = d.layers.iter().chain(d.layer_states.iter().flat_map(|s| s.layers.iter()));
+    let all = std::iter::once(cadcraft_doc::NORMAL_STYLE.to_string())
+        .chain(layers.map(|l| l.plot_style.clone()))
+        .chain(entities.map(|e| e.common.plot_style.clone()))
+        .chain(std::iter::once(d.header.str("CPLOTSTYLE", "ByLayer")));
+    // A set of the names seen, not a search of the list: a file can name many styles.
+    let mut seen = std::collections::HashSet::new();
+    let mut out: Vec<String> = Vec::new();
+    for n in all {
+        let n = n.trim();
+        if !n.is_empty() && !logical(n) && seen.insert(n.to_ascii_uppercase()) {
+            out.push(n.to_string());
+        }
+    }
+    out
+}
+
+/// Rename a plot style of a drawing of named plot styles wherever the drawing names it: layers,
+/// objects (in block definitions too), the layers of saved layer states and CPLOTSTYLE. The plot
+/// style tables are left as they are (STYLESMANAGER edits them): an object whose new name the
+/// table it plots with lacks plots with that table's Normal style, and one whose new name the
+/// table defines plots with that style. What the file kept for objects CADCraft doesn't model
+/// names the style by the dictionary entry's role, which follows the new name.
+pub(super) fn plotstyle(s: &mut Session, from: &str, to: &str) -> Result<()> {
+    let to = to.trim().to_string();
+    if !valid_name(&to) || logical(&to) {
+        return Err(bad("rename", "invalid plot style name"));
+    }
+    // Checked on the drawing as it is: a refused rename records no undo step.
+    let d = s.doc()?;
+    if colour_dependent(d) {
+        return Err(bad("rename", "the drawing uses colour-dependent plot styles, which cannot be renamed"));
+    }
+    if from.trim().eq_ignore_ascii_case(cadcraft_doc::NORMAL_STYLE) || logical(from) {
+        return Err(bad("rename", format!("the {} plot style cannot be renamed", from.trim())));
+    }
+    let names = plot_style_names(d);
+    let old = any_named(names.iter(), from.trim()).ok_or_else(|| bad("rename", format!("no plot style `{}`", from.trim())))?;
+    if !to.eq_ignore_ascii_case(&old) && names.iter().any(|n| n.eq_ignore_ascii_case(&to)) {
+        return Err(bad("rename", format!("a plot style `{to}` already exists")));
+    }
+    if old == to {
+        return Ok(());
+    }
+    let d = s.doc_mut()?;
+    let named = |n: &str| n.trim().eq_ignore_ascii_case(&old);
+    let fix = |n: &mut String| {
+        if named(n) {
+            *n = to.clone();
+        }
+    };
+    d.layers.iter_mut().for_each(|l| fix(&mut l.plot_style));
+    d.layer_states.iter_mut().flat_map(|s| s.layers.iter_mut()).for_each(|l| fix(&mut l.plot_style));
+    if named(&d.header.str("CPLOTSTYLE", "ByLayer")) {
+        d.header.set_str("CPLOTSTYLE", &to);
+    }
+    Foreign::rename_shared(&mut d.foreign, &["NOD/ACAD_PLOTSTYLENAME"], &old, &to);
+    repoint_entities(d, &|e| named(&e.common.plot_style), &|e| fix(&mut e.common.plot_style))
+}
+
 // ---------------- -RENAME prompts ----------------
 
-/// Prompt keyword, `rename` table (None: not available yet), noun.
-const TYPES: &[(&str, Option<&str>, &str)] = &[
-    ("Block", Some("block"), "block"),
-    ("Dimstyle", Some("dimstyle"), "dimension style"),
-    ("LAyer", Some("layer"), "layer"),
-    ("LType", Some("linetype"), "linetype"),
-    ("Material", None, "material"),
-    ("multileadeRstyle", Some("mleaderstyle"), "multileader style"),
-    ("Plotstyle", None, "plot style"),
-    ("textStyle", Some("style"), "text style"),
-    ("Tablestyle", Some("tablestyle"), "table style"),
-    ("Ucs", Some("ucs"), "ucs"),
-    ("VIew", Some("view"), "view"),
-    ("VPort", Some("vport"), "viewport configuration"),
+/// Prompt keyword, `rename` table, noun.
+const TYPES: &[(&str, &str, &str)] = &[
+    ("Block", "block", "block"),
+    ("Dimstyle", "dimstyle", "dimension style"),
+    ("LAyer", "layer", "layer"),
+    ("LType", "linetype", "linetype"),
+    ("Material", "material", "material"),
+    ("multileadeRstyle", "mleaderstyle", "multileader style"),
+    ("Plotstyle", "plotstyle", "plot style"),
+    ("textStyle", "style", "text style"),
+    ("Tablestyle", "tablestyle", "table style"),
+    ("Ucs", "ucs", "ucs"),
+    ("VIew", "view", "view"),
+    ("VPort", "vport", "viewport configuration"),
 ];
 
 /// The noun in "Cannot find …" and "Invalid … name.": AutoCAD 2024 writes "UCS" there, "ucs" in
@@ -178,12 +299,15 @@ fn stored(d: &Drawing, table: &str, name: &str) -> Option<String> {
         "view" => any_named(d.views.iter().map(|t| &t.name), name),
         "ucs" => any_named(d.ucss.iter().map(|t| &t.name), name),
         "vport" => any_named(d.vports.iter().filter(|v| !v.is_active()).map(|t| &t.name), name),
+        "material" => any_named(material_names(d).iter(), name),
+        "plotstyle" => any_named(plot_style_names(d).iter(), name),
         _ => Some(name.to_string()),
     }
 }
 
+/// Whether a new name is taken: by an entry of `table`, or by a standard material a file may lack.
 fn exists(d: &Drawing, table: &str, name: &str) -> bool {
-    stored(d, table, name).is_some()
+    stored(d, table, name).is_some() || (table == "material" && STANDARD_MATERIALS.iter().any(|n| n.eq_ignore_ascii_case(name.trim())))
 }
 
 #[derive(Default)]
@@ -226,7 +350,7 @@ impl Interactive for RenameM {
         // viewport configurations).
         if i == Input::Enter
             && let Stage::New(t, _) = &self.stage
-            && let Some((_, Some(_), noun)) = TYPES.get(*t)
+            && let Some((_, _, noun)) = TYPES.get(*t)
         {
             s.echo(format!("Invalid {} name.", title(noun)));
             return Ok(Step::Done);
@@ -249,22 +373,32 @@ impl Interactive for RenameM {
                     self.stage = Stage::Old(t);
                     return Ok(Step::Continue);
                 };
+                // A drawing of colour-dependent plot styles has none to rename (see `colour_dependent`).
+                if *table == "plotstyle" && colour_dependent(s.doc()?) {
+                    s.echo("This drawing uses colour-dependent plot styles, which cannot be renamed.");
+                    return Ok(Step::Done);
+                }
                 // AutoCAD 2024 ends -RENAME on an old name it won't rename (measured): "Invalid … name."
                 // for a viewport configuration or block whose name starts with "*" (*Active,
                 // *Model_Space, an anonymous block's *U0) and for linetypes ByLayer and ByBlock;
-                // "Cannot rename …" and "*Invalid*" for layer 0 and linetype Continuous.
+                // "Cannot rename …" and "*Invalid*" for layer 0 and linetype Continuous. Materials
+                // and plot styles ByLayer and ByBlock take the linetypes' message (not measured).
                 let invalid = match *table {
-                    Some("vport" | "block") => name.starts_with('*'),
-                    Some("linetype") => name.eq_ignore_ascii_case("bylayer") || name.eq_ignore_ascii_case("byblock"),
+                    "vport" | "block" => name.starts_with('*'),
+                    "linetype" | "material" | "plotstyle" => logical(&name),
                     _ => false,
                 };
                 if invalid {
                     s.echo(format!("Invalid {} name.", title(noun)));
                     return Ok(Step::Done);
                 }
+                // Standard items take layer 0's message (not measured): material Global and plot
+                // style Normal (see `STANDARD_MATERIALS` and `plot_style_names`).
                 let fixed = match *table {
-                    Some("layer") => name == "0",
-                    Some("linetype") => name.eq_ignore_ascii_case("continuous"),
+                    "layer" => name == "0",
+                    "linetype" => name.eq_ignore_ascii_case("continuous"),
+                    "material" => name.eq_ignore_ascii_case("global"),
+                    "plotstyle" => name.eq_ignore_ascii_case(cadcraft_doc::NORMAL_STYLE),
                     _ => false,
                 };
                 if fixed {
@@ -273,16 +407,14 @@ impl Interactive for RenameM {
                     return Ok(Step::Done);
                 }
                 // The old name as the drawing spells it: a new name in another case than that is a
-                // rename, even when it is the old name as typed (AutoCAD 2024, measured).
-                let name = match table {
-                    Some(table) => match stored(s.doc()?, table, &name) {
-                        Some(n) => n,
-                        None => {
-                            s.echo(format!("Cannot find {} \"{name}\".", title(noun)));
-                            return Ok(Step::Done);
-                        }
-                    },
-                    None => name,
+                // rename, even when it is the old name as typed (AutoCAD 2024, measured; for
+                // materials and plot styles as for the others, not measured).
+                let name = match stored(s.doc()?, table, &name) {
+                    Some(n) => n,
+                    None => {
+                        s.echo(format!("Cannot find {} \"{name}\".", title(noun)));
+                        return Ok(Step::Done);
+                    }
                 };
                 self.stage = Stage::New(t, name);
                 Ok(Step::Continue)
@@ -292,12 +424,9 @@ impl Interactive for RenameM {
                     self.stage = Stage::New(t, old);
                     return Ok(Step::Continue);
                 };
-                let Some(table) = table else {
-                    s.echo(format!("Renaming a {noun} is not available yet."));
-                    return Ok(Step::Done);
-                };
-                // AutoCAD 2024's messages, each ending the command (measured).
-                if !valid_name(&name) {
+                // AutoCAD 2024's messages, each ending the command (measured; for materials and
+                // plot styles, which also refuse ByLayer and ByBlock, not measured).
+                if !valid_name(&name) || (matches!(*table, "material" | "plotstyle") && logical(&name)) {
                     s.echo(format!("Invalid {} name.", title(noun)));
                     return Ok(Step::Done);
                 }
