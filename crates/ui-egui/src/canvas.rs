@@ -620,11 +620,11 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
     if let (Some(hit), Some(_)) = (app.canvas.snap, app.canvas.cursor) {
         draw_snap_marker(painter, xf.to_screen(hit.point), &hit);
     }
-    draw_tiles(app, ui, tiles);
+    draw_tiles(app, ui, tiles, &t);
     // UCS icon, ViewCube and viewport label.
     if app.session.ucsicon_bits() & 1 != 0 {
         let place = crate::viewcube::IconPlace::of(app, rect, xf.twist, |p| xf.to_screen(p));
-        draw_ucs_icon(painter, &place);
+        draw_ucs_icon(painter, &place, &t);
         // Clickable only at the Command prompt: while a command runs, a pick or a snap at the UCS
         // origin (where the icon may sit) reaches the drawing.
         if app.session.running.is_none() && app.session.pending_window.is_none() {
@@ -634,7 +634,7 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
     if app.ui.show_viewcube && sheet.is_none() {
         draw_viewcube(app, ui, rect);
     }
-    viewport_label(painter, rect);
+    viewport_label(painter, rect, &t);
     // Typing and Escape reach the command line even when its overlay is hidden, unless the
     // inline constraint editor already handled this frame's keys (Enter would otherwise repeat
     // `last_command`, e.g. immediately undoing the edit after Cmd+Z).
@@ -1283,6 +1283,8 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
         raw_world,
     } = frame;
     let scale = xf.scale;
+    let in_block_editor = blockedit::active(app);
+    let t = if in_block_editor { t.for_block_editor() } else { t };
     painter.rect_filled(rect, 0.0, t.canvas);
     let t0 = crate::now_ms();
     let mut views = vec![(xf_paper.world_bounds(), 1.0 / xf_paper.scale)];
@@ -1310,8 +1312,7 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
             (Rgb(t.paper.r(), t.paper.g(), t.paper.b()), Some(paper))
         }
         None => {
-            blockedit::wash(app, painter, rect);
-            draw_grid(app, painter, &xf);
+            draw_grid(app, painter, &xf, &t);
             (Rgb(t.canvas.r(), t.canvas.g(), t.canvas.b()), None)
         }
     };
