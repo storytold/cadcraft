@@ -35,6 +35,7 @@ use offset::{OffsetM, run_offset};
 use oops::run_oops;
 pub(crate) use oops::{Erased, erase_kept};
 use select_then::{DisplaceM, Op, SelectThen};
+pub(crate) use select_then::{extents_size, scale_drag_factor, scale_preview_factor, scale_unit_radius, selection_extents};
 use stretch::{StretchM, run_stretch};
 pub(crate) use transform::{at_elevation, holds_ole_frame, ole_refusal, refuse_ole_frames, scale_entities, transform_entities};
 use transform::{mirror_entities, mirror_kind, run_copy, run_erase, run_mirror, run_move, run_rotate, run_scale};

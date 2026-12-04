@@ -21,6 +21,8 @@ fn scale_factor_point_on_base_point_keeps_the_prompt() {
     assert!(s.running.is_some(), "the command ended: {:?}", s.log);
     assert_eq!(length(&s), before);
     assert!(!s.selection().is_empty(), "the selection was cleared");
-    s.cmdline("0,3").unwrap();
-    assert!(length(&s) > before, "line not scaled: {}", length(&s));
+    // Three times the line's length from the base point: a factor of 3 (#3788 measures a
+    // picked point against the selection, here 10 long).
+    s.cmdline("0,30").unwrap();
+    assert!((length(&s) - 3.0 * before).abs() < 1e-9, "line not scaled by 3: {}", length(&s));
 }

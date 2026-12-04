@@ -667,12 +667,13 @@ fn scale_reference_preview_and_drag() {
     let mut s = Session::new();
     s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
 
-    // Plain SCALE preview and drag.
+    // Plain SCALE preview and drag: twice the 10-long line's length from the base point is a
+    // factor of 2 (#3788).
     for t in ["scale", "all", "", "0,0"] {
         s.cmdline(t).unwrap();
     }
-    assert_eq!(s.preview(Vec2::new(2.0, 0.0)).len(), 2);
-    let (d, extra) = s.drag(Vec2::new(2.0, 0.0)).unwrap();
+    assert_eq!(s.preview(Vec2::new(20.0, 0.0)).len(), 2);
+    let (d, extra) = s.drag(Vec2::new(20.0, 0.0)).unwrap();
     assert!(d.matrix.apply(Vec2::new(10.0, 0.0)).near(Vec2::new(20.0, 0.0), 1e-9));
     assert_eq!(extra.len(), 1);
 
@@ -752,7 +753,10 @@ fn hot_grip_scale_and_reference_point_picks() {
     }
     s.cmdline("0,0").unwrap();
     assert!(s.running.is_some());
-    s.cmdline("2,0").unwrap();
+    // A picked point's factor is measured against the selection (#3788): twice the distance to its
+    // farthest corner is a factor of 2.
+    let unit = s.current_prompt().unwrap().factor_unit.expect("a unit radius");
+    s.cmdline(&format!("{},0", 2.0 * unit)).unwrap();
     assert!(s.running.is_none());
     let EntityKind::Line(ln) = &s.doc().unwrap().entity(l).unwrap().kind else { panic!("expected line") };
     assert!(ln.b.xy().near(Vec2::new(20.0, 0.0), 1e-9));

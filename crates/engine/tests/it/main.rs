@@ -85,6 +85,7 @@ mod greek_keyboard;
 mod greek_keyboard_aliases;
 mod grip_dim_input;
 mod grip_options;
+mod grip_scale_relative;
 mod grip_selection;
 mod group_selection;
 mod groups;
@@ -198,6 +199,8 @@ mod rotate_reference;
 mod rotation_grip_input;
 #[cfg(not(target_arch = "wasm32"))]
 mod save_changed_on_disk;
+mod scale_drag_relative;
+mod scale_factor_field;
 mod scale_offset_z;
 mod scale_zero_factor;
 mod select_keywords;
