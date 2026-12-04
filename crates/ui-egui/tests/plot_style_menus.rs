@@ -226,3 +226,27 @@ fn renaming_the_folder_table_plot_chose_refuses_a_name_the_drawing_holds() {
     assert!(cadcraft_doc::plot_style_folder_table("onlyfolder.ctb").is_some(), "the folder table keeps its name");
     assert!(h.query_by_label_contains("which it would use instead").is_some(), "the Rename window says why");
 }
+
+#[test]
+fn renaming_a_folder_table_plot_doesnt_use_is_not_held_back_by_the_drawing() {
+    let _serial = isolated();
+    let mut app = app();
+    // Both hold samename.ctb, and Plot uses the drawing's; the drawing also holds taken.ctb.
+    app.run("stylesmanager", json!({ "action": "new", "name": "samename.ctb", "where": "folder" })).unwrap();
+    app.run("stylesmanager", json!({ "action": "new", "name": "samename.ctb", "from": "monochrome.ctb" })).unwrap();
+    app.run("stylesmanager", json!({ "action": "new", "name": "taken.ctb" })).unwrap();
+    app.run("pagesetup", json!({ "layout": "Model", "plotStyleTable": "samename.ctb" })).unwrap();
+    app.start("plot");
+    let mut h = harness(app);
+    h.get_by_label("Edit...").click();
+    h.run_steps(5);
+    // The folder's samename.ctb, renamed taken.ctb: Plot keeps the drawing's samename.ctb.
+    h.get_by_value("samename.ctb  (drawing)").click();
+    h.run_steps(2);
+    h.get_by_label("samename.ctb  (folder)").click();
+    h.run_steps(3);
+    rename(&mut h, "taken.ctb");
+    assert!(cadcraft_doc::plot_style_folder_table("taken.ctb").is_some(), "the folder table is renamed");
+    close_manager(&mut h);
+    assert!(h.query_by_value("samename.ctb").is_some(), "Plot keeps the drawing's table");
+}

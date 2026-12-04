@@ -316,9 +316,13 @@ fn pop_window(app: &mut CadApp, ctx: &egui::Context) -> Action {
                         e.clear();
                         let place = if *folder { FOLDER } else { DRAWING };
                         let mut p = json!({ "action": "rename", "name": from, "to": to.trim(), "where": place });
-                        // The Plot dialog waiting for the manager follows its table's new name, which
-                        // must not be one the drawing holds.
-                        let for_plot = app.ui.dialog.as_deref() == Some("stylesmanager:plot")
+                        // The Plot dialog waiting for the manager follows its folder table's new name,
+                        // which must not be one the drawing holds. It stays on a drawing's table of
+                        // the old name, and the folder rename then doesn't concern it.
+                        let drawing_holds_it = app.session.doc().is_ok_and(|d| d.plot_style_tables.iter().any(|t| t.name.eq_ignore_ascii_case(from.trim())));
+                        let for_plot = *folder
+                            && !drawing_holds_it
+                            && app.ui.dialog.as_deref() == Some("stylesmanager:plot")
                             && crate::managers::plot_dialog_table(ctx).is_some_and(|t| t.trim().eq_ignore_ascii_case(from.trim()));
                         if for_plot {
                             p["freeInDrawing"] = json!(true);
