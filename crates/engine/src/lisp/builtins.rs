@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use super::eval::{Ctx, Flow, Special};
 use super::value::{Builtin, BuiltinKind, Sym, Value, charge_bytes, check_string_len, eq, equal, real_text, to_text};
-use super::{Env, LispError, drawing, input, read};
+use super::{Env, LispError, drawing, input, objects, read};
 
 macro_rules! cxrs {
     ($($name:ident $path:literal),*) => {
@@ -252,6 +252,8 @@ static BUILTINS: &[Builtin] = &[
     ctx!("ENTNEXT", drawing::entnext),
     ctx!("ENTUPD", drawing::entupd),
     ctx!("HANDENT", drawing::handent),
+    ctx!("REGAPP", drawing::regapp),
+    ctx!("TEXTBOX", drawing::textbox),
     ctx!("SSGET", drawing::ssget),
     ctx!("SSADD", drawing::ssadd),
     ctx!("SSDEL", drawing::ssdel),
@@ -262,6 +264,10 @@ static BUILTINS: &[Builtin] = &[
     ctx!("SSGETFIRST", drawing::ssgetfirst),
     ctx!("TBLSEARCH", drawing::tblsearch),
     ctx!("TBLNEXT", drawing::tblnext),
+    ctx!("TBLOBJNAME", objects::tblobjname),
+    ctx!("NAMEDOBJDICT", objects::namedobjdict),
+    ctx!("DICTSEARCH", objects::dictsearch),
+    ctx!("DICTNEXT", objects::dictnext),
     ctx!("RTOS", drawing::rtos),
     ctx!("ANGTOS", drawing::angtos),
     ctx!("DISTOF", drawing::distof),
