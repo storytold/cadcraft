@@ -83,6 +83,20 @@ fn laymch_takes_a_layer_by_name_and_a_selection_made_before() {
     assert!(s.doc().unwrap().layer("nosuch").is_none());
 }
 
+/// A pick at "Enter target layer name" takes the picked object's layer, as at the object prompt.
+#[test]
+fn laymch_takes_a_pick_at_the_layer_name_prompt() {
+    let (mut s, a, zero) = two_layers();
+    s.start("laymch").unwrap();
+    s.input(Input::Pick(vec![zero])).unwrap();
+    s.input(Input::Enter).unwrap();
+    s.cmdline("n").unwrap();
+    assert!(!s.picking_objects(), "{}", s.prompt_text());
+    s.input(Input::Pick(vec![a])).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(layer_of(&s, zero), "A");
+}
+
 #[test]
 fn a_laymch_given_no_layer_changes_nothing() {
     for esc in [false, true] {

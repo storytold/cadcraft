@@ -79,7 +79,9 @@ impl Interactive for LayerMatch {
                 SelOutcome::Empty => return Ok(Step::Done),
                 SelOutcome::Done(_) => self.stage = Stage::Target,
             },
-            (Stage::Target, Input::Pick(hs)) => {
+            // A pick at the name prompt answers it too: the picked object's layer.
+            (Stage::Target | Stage::TargetName, Input::Pick(hs)) => {
+                self.stage = Stage::Target;
                 if let Some(l) = hs.iter().find_map(|h| Some(s.doc().ok()?.entity(*h)?.common.layer.clone())) {
                     return self.apply(s, &l);
                 }
