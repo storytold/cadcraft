@@ -947,6 +947,16 @@ fn shown_part(s: &str) -> String {
     }
 }
 
+/// The current Annotation scale (CANNOSCALE), picked from the drawing's scale list.
+fn annotation_scale_row(ui: &mut egui::Ui, d: &cadcraft_doc::Drawing, act: &mut impl FnMut(&'static str, Value)) {
+    let scales: Vec<String> = d.scales.iter().filter(|s| s.is_valid()).map(|s| s.name.clone()).collect();
+    prop_row(ui, "Annotation scale", |ui| {
+        if let Some(n) = pick_menu(ui, &d.current_anno_scale().name, scales) {
+            act("setvar", json!({ "name": "CANNOSCALE", "value": n }));
+        }
+    });
+}
+
 /// Properties palette: the selection's common properties, or the current defaults when nothing is selected; formats lengths per drawing units and dispatches setter commands.
 pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
@@ -1068,7 +1078,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
                 act("tablestyle", json!({ "name": n, "current": true }));
             }
         });
-        prop_row(ui, "Annotation scale", |ui| unavailable(ui, "1:1"));
+        annotation_scale_row(ui, d, &mut act);
         prop_row(ui, "Text height", |ui| {
             if let Some(f) = number(edit_field(ui, ui.scope_id().with("cur_textsize"), len(h.f64("TEXTSIZE", 0.2))), &mut bad) {
                 act("setvar", json!({ "name": "TEXTSIZE", "value": f }));
@@ -1644,6 +1654,9 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
             _ => {}
         }
     }
+    // A hatch's or multileader's annotative scaling, after its own rows.
+    described::extra_groups(ui, d, desc.as_deref(), ids, &mut edit, &mut bad);
+    described::open_scales_if_asked(app, ui, &sel);
     if let Some(mut p) = set {
         // A rotation is typed as shown (from ANGBASE, in the ANGDIR sense); properties.set takes it
         // from +X counterclockwise.
