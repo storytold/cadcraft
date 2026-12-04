@@ -31,7 +31,7 @@ below, and ≈ 20–40 h for 3D exchange formats that wait for 3D modelling.
 
 AutoCAD 2027 opens every DWG version from R2.0 onward and saves 2018 (AC1032, still the current
 DWG format), 2013, 2010, 2007, 2004, 2000 and R14. CADCraft reads DWG by converting it to DXF
-with the `acadrust` 0.6.6 crate (failsafe mode since 0.6.4: an object record it can't decode is left out and a note says so, #859; if the file's header or section map can't be read, or it isn't a DWG, the file is rejected) and reading that DXF; saving uses an internal R2000 DXF as a
+with the `acadrust` 0.6.9 crate (failsafe mode since 0.6.4: an object record it can't decode is left out and a note says so, #859; if the file's header or section map can't be read, or it isn't a DWG, the file is rejected) and reading that DXF; saving uses an internal R2000 DXF as a
 bridge, not as the output DWG version. The bridge converts it to the chosen DWG version
 (2000/2004/2007/2010/2013/2018, #421): SAVEAS `version`, else the drawing's own version as
 selected below, at least 2004 unless 2000 is explicitly asked for. New drawings therefore

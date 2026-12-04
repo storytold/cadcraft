@@ -35,8 +35,6 @@ craft-pdf = { workspace = true, features = ["read"] }
 
 # Inspect DWG output only where craft-dwg builds its native bridge. An unconditional
 # dev-dependency also builds acadrust during --all-targets, breaking FreeBSD aarch64 (#2526).
-# The storytold/acadrust fork at tag `storytold/v0.6.6` (upstream v0.6.6), the source craft-dwg moves
-# to in storytold/craft-libs#4762; until craft-libs is repinned, craft-dwg still takes the identical
-# crates.io 0.6.6.
+# Use the same fork revision as craft-dwg so these fixtures exercise its DWG representation.
 [target.'cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))'.dev-dependencies]
-acadrust = { git = "https://github.com/storytold/acadrust.git", rev = "5d5c482b3fcb3dc77e8281474461760f32959436" }
+acadrust = { git = "https://github.com/storytold/acadrust.git", rev = "468b9d8e317755209020d5d3f2f1c8a76210c47f" }
