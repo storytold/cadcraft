@@ -168,17 +168,17 @@ pub fn parse_f64(token: &str) -> Option<f64> {
     if s.is_empty() {
         return None;
     }
-    if let Ok(v) = s.parse::<f64>() {
-        if v.is_finite() {
-            return Some(v);
-        }
+    if let Ok(v) = s.parse::<f64>()
+        && v.is_finite()
+    {
+        return Some(v);
     }
     if s.contains(',') && !s.contains('.') {
         let replaced = s.replace(',', ".");
-        if let Ok(v) = replaced.parse::<f64>() {
-            if v.is_finite() {
-                return Some(v);
-            }
+        if let Ok(v) = replaced.parse::<f64>()
+            && v.is_finite()
+        {
+            return Some(v);
         }
     }
     None
@@ -228,6 +228,87 @@ fn parse_style(p: &Value, key: &str, def_layer: &str, def_color: &str, def_ox: f
             offset_y: def_oy,
         }
     }
+}
+
+/// The values one data row names after its columns are assigned.
+#[derive(Default)]
+struct RowValues {
+    x: Option<f64>,
+    y: Option<f64>,
+    z: Option<f64>,
+    name: Option<String>,
+    code: Option<String>,
+}
+
+fn default_roles(len: usize) -> Vec<ColumnRole> {
+    if len >= 5 {
+        vec![ColumnRole::Name, ColumnRole::X, ColumnRole::Y, ColumnRole::Z, ColumnRole::Code]
+    } else if len >= 4 {
+        vec![ColumnRole::Name, ColumnRole::X, ColumnRole::Y, ColumnRole::Z]
+    } else if len == 3 {
+        vec![ColumnRole::X, ColumnRole::Y, ColumnRole::Z]
+    } else {
+        vec![ColumnRole::X, ColumnRole::Y]
+    }
+}
+
+/// The tokens of one data row, or `None` for a line that carries no point.
+fn line_tokens(line: &str, is_sdr: bool, delimiter: &str) -> Option<Vec<String>> {
+    if is_sdr {
+        let (pt_id, north, east, z, code) = parse_sdr_line(line)?;
+        return Some(vec![pt_id, north.to_string(), east.to_string(), z.to_string(), code]);
+    }
+    let parts = split_line(line, delimiter);
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts.into_iter().map(String::from).collect())
+}
+
+fn trimmed_token(token: &str) -> Option<String> {
+    let clean = token.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
+    (!clean.is_empty()).then(|| clean.to_string())
+}
+
+/// Reads the coordinate, name and code columns of one row.
+fn read_row(tokens: &[String], roles: &[ColumnRole]) -> RowValues {
+    let roles = if roles.is_empty() { default_roles(tokens.len()) } else { roles.to_vec() };
+    let mut row = RowValues::default();
+    for (idx, token) in tokens.iter().enumerate() {
+        match roles.get(idx).copied().unwrap_or(ColumnRole::Ignore) {
+            ColumnRole::X => row.x = parse_f64(token),
+            ColumnRole::Y => row.y = parse_f64(token),
+            ColumnRole::Z => row.z = parse_f64(token),
+            ColumnRole::Name => row.name = trimmed_token(token),
+            ColumnRole::Code => row.code = trimmed_token(token),
+            ColumnRole::Ignore => {}
+        }
+    }
+    row
+}
+
+/// Adds one text label in the style it belongs to.
+fn add_text(s: &mut Session, insert: Vec3, height: f64, value: String, style: &StyleParams) -> Result<String> {
+    let kind = EntityKind::Text(Text {
+        insert,
+        align_pt: None,
+        height,
+        value,
+        rotation: 0.0,
+        width_factor: 1.0,
+        oblique: 0.0,
+        style: "Standard".into(),
+        halign: cadcraft_doc::HAlign::Left,
+        valign: cadcraft_doc::VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
+    });
+    let h = s.add_entity(kind)?;
+    s.doc_mut()?.modify_entity(h, |e| {
+        e.common.layer = style.layer.clone();
+        e.common.color = style.color;
+    })?;
+    Ok(h.hex())
 }
 
 pub fn is_sdr_file(text: &str, path: &str) -> bool {
@@ -397,78 +478,15 @@ pub fn run_importpoints(s: &mut Session, p: &Value) -> Result<Value> {
             continue;
         }
 
-        let mut x_val: Option<f64> = None;
-        let mut y_val: Option<f64> = None;
-        let mut z_val: Option<f64> = None;
-        let mut name_val: Option<String> = None;
-        let mut code_val: Option<String> = None;
+        // Non-coordinate SDR lines (observations 09F1, headers 00NM, ...) carry no point.
+        let Some(tokens) = line_tokens(line, is_sdr, &delimiter) else { continue };
+        let row = read_row(&tokens, &roles);
 
-        let tokens: Vec<String> = if is_sdr {
-            let Some((pt_id, n_sdr, e_sdr, z_val_sdr, code_sdr)) = parse_sdr_line(line) else {
-                continue; // Strictly skip non-coordinate SDR lines (observations 09F1, headers 00NM, etc.)
-            };
-            vec![pt_id, n_sdr.to_string(), e_sdr.to_string(), z_val_sdr.to_string(), code_sdr]
-        } else {
-            let parts = split_line(line, &delimiter);
-            if parts.is_empty() {
-                continue;
-            }
-            parts.into_iter().map(String::from).collect()
-        };
-
-        let default_roles = if roles.is_empty() {
-            if tokens.len() >= 5 {
-                vec![ColumnRole::Name, ColumnRole::X, ColumnRole::Y, ColumnRole::Z, ColumnRole::Code]
-            } else if tokens.len() >= 4 {
-                vec![ColumnRole::Name, ColumnRole::X, ColumnRole::Y, ColumnRole::Z]
-            } else if tokens.len() == 3 {
-                vec![ColumnRole::X, ColumnRole::Y, ColumnRole::Z]
-            } else {
-                vec![ColumnRole::X, ColumnRole::Y]
-            }
-        } else {
-            roles.clone()
-        };
-
-        for (idx, token) in tokens.iter().enumerate() {
-            let role = default_roles.get(idx).copied().unwrap_or(ColumnRole::Ignore);
-            match role {
-                ColumnRole::X => {
-                    if let Some(v) = parse_f64(token) {
-                        x_val = Some(v);
-                    }
-                }
-                ColumnRole::Y => {
-                    if let Some(v) = parse_f64(token) {
-                        y_val = Some(v);
-                    }
-                }
-                ColumnRole::Z => {
-                    if let Some(v) = parse_f64(token) {
-                        z_val = Some(v);
-                    }
-                }
-                ColumnRole::Name => {
-                    let clean = token.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
-                    if !clean.is_empty() {
-                        name_val = Some(clean.to_string());
-                    }
-                }
-                ColumnRole::Code => {
-                    let clean = token.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
-                    if !clean.is_empty() {
-                        code_val = Some(clean.to_string());
-                    }
-                }
-                ColumnRole::Ignore => {}
-            }
-        }
-
-        let (Some(raw_1), Some(raw_2)) = (x_val, y_val) else {
+        let (Some(raw_1), Some(raw_2)) = (row.x, row.y) else {
             continue;
         };
         let (x, y) = if coord_nez { (raw_2, raw_1) } else { (raw_1, raw_2) };
-        let z = z_val.unwrap_or(0.0);
+        let z = row.z.unwrap_or(0.0);
 
         imported += 1;
         let pt_v3 = Vec3::new(x, y, z);
@@ -505,79 +523,25 @@ pub fn run_importpoints(s: &mut Session, p: &Value) -> Result<Value> {
 
         if def_create_lbls {
             if name_style.enabled
-                && let Some(name) = &name_val
+                && let Some(name) = &row.name
             {
-                let txt_kind = EntityKind::Text(Text {
-                    insert: Vec3::new(x + name_style.offset_x, y + name_style.offset_y, z),
-                    align_pt: None,
-                    height: text_height,
-                    value: name.clone(),
-                    rotation: 0.0,
-                    width_factor: 1.0,
-                    oblique: 0.0,
-                    style: "Standard".into(),
-                    halign: cadcraft_doc::HAlign::Left,
-                    valign: cadcraft_doc::VAlign::Baseline,
-                    backwards: false,
-                    upside_down: false,
-                });
-                let h = s.add_entity(txt_kind)?;
-                s.doc_mut()?.modify_entity(h, |e| {
-                    e.common.layer = name_style.layer.clone();
-                    e.common.color = name_style.color;
-                })?;
-                handles.push(h.hex());
+                let at = Vec3::new(x + name_style.offset_x, y + name_style.offset_y, z);
+                handles.push(add_text(s, at, text_height, name.clone(), &name_style)?);
                 labels_created += 1;
             }
 
-            if elev_style.enabled && z_val.is_some() {
+            if elev_style.enabled && row.z.is_some() {
                 let z_str = format!("{:.precision$}", z, precision = z_precision);
-                let txt_kind = EntityKind::Text(Text {
-                    insert: Vec3::new(x + elev_style.offset_x, y + elev_style.offset_y, z),
-                    align_pt: None,
-                    height: text_height,
-                    value: z_str,
-                    rotation: 0.0,
-                    width_factor: 1.0,
-                    oblique: 0.0,
-                    style: "Standard".into(),
-                    halign: cadcraft_doc::HAlign::Left,
-                    valign: cadcraft_doc::VAlign::Baseline,
-                    backwards: false,
-                    upside_down: false,
-                });
-                let h = s.add_entity(txt_kind)?;
-                s.doc_mut()?.modify_entity(h, |e| {
-                    e.common.layer = elev_style.layer.clone();
-                    e.common.color = elev_style.color;
-                })?;
-                handles.push(h.hex());
+                let at = Vec3::new(x + elev_style.offset_x, y + elev_style.offset_y, z);
+                handles.push(add_text(s, at, text_height, z_str, &elev_style)?);
                 labels_created += 1;
             }
 
             if code_style.enabled
-                && let Some(code) = &code_val
+                && let Some(code) = &row.code
             {
-                let txt_kind = EntityKind::Text(Text {
-                    insert: Vec3::new(x + code_style.offset_x, y + code_style.offset_y, z),
-                    align_pt: None,
-                    height: text_height,
-                    value: code.clone(),
-                    rotation: 0.0,
-                    width_factor: 1.0,
-                    oblique: 0.0,
-                    style: "Standard".into(),
-                    halign: cadcraft_doc::HAlign::Left,
-                    valign: cadcraft_doc::VAlign::Baseline,
-                    backwards: false,
-                    upside_down: false,
-                });
-                let h = s.add_entity(txt_kind)?;
-                s.doc_mut()?.modify_entity(h, |e| {
-                    e.common.layer = code_style.layer.clone();
-                    e.common.color = code_style.color;
-                })?;
-                handles.push(h.hex());
+                let at = Vec3::new(x + code_style.offset_x, y + code_style.offset_y, z);
+                handles.push(add_text(s, at, text_height, code.clone(), &code_style)?);
                 labels_created += 1;
             }
         }

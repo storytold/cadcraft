@@ -54,7 +54,7 @@ impl Session {
                     st.restore_drawing(doc.clone());
                     st.selection = sel.clone();
                 }
-                return Err(EngineError::Internal(id.into(), msg));
+                return Err(EngineError::Internal(id, msg));
             }
         };
         let violation = before.as_ref().and_then(|b| cmd::blocks::refedit::after_command(self, &b.0, spec.id));
