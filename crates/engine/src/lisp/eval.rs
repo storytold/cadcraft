@@ -423,7 +423,9 @@ impl Machine {
             let args = match walk.advance(last.take()) {
                 Next::Call(args) => args,
                 Next::Done(v) => {
-                    super::value::charge_result(&v)?;
+                    // Not charged here: a walk returns a list it made with `Value::cons` (its cells
+                    // are counted), T or nil, part of its argument, or a value a call of `f` returned,
+                    // which was charged when that call made it.
                     self.state = State::Ret(v);
                     return Ok(());
                 }

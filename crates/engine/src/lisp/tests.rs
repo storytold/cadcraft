@@ -1665,6 +1665,42 @@ fn strings_are_capped() {
     assert_eq!(ok(&mut s, "(strcat \"a\" \"b\")"), "\"ab\"");
 }
 
+/// A built-in given to `vl-every`, `vl-sort` and the like is called inside the routine's step, and
+/// the strings it makes count against the run's text budget as when the routine calls it itself.
+#[test]
+fn a_built_in_callbacks_strings_count_against_the_budget() {
+    let _heavy = super::value::HEAVY_CELLS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = session();
+    s.lisp.limits.string_bytes = 1_000_000;
+    let setup = "(setq a \"0123456789\") (repeat 3 (setq a (strcat a a a a))) (setq l nil) (repeat 2000 (setq l (cons a l))) (strlen a)";
+    assert_eq!(ok(&mut s, setup), "640");
+    // 2,000 copies of 640 bytes: more than the budget, though each call stays far under it.
+    let e = eval(&mut s, "(vl-every 'strcat l)").unwrap_err();
+    assert!(e.contains("too much text"), "{e}");
+    let e = eval(&mut s, "(vl-sort l 'strcat)").unwrap_err();
+    assert!(e.contains("too much text"), "{e}");
+    // Under the budget it gives its value.
+    assert_eq!(ok(&mut s, "(vl-every 'strcat (list a a))"), "T");
+    ok(&mut s, "(setq l nil)");
+}
+
+/// A string a callback makes and `vl-some` returns is counted once, when the callback makes it,
+/// as when the routine makes it itself: 640 bytes fit a budget of 640 and not one of 639.
+#[test]
+fn a_string_vl_some_returns_is_charged_once() {
+    let _heavy = super::value::HEAVY_CELLS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = session();
+    let setup = "(setq a \"0123456789\") (repeat 3 (setq a (strcat a a a a))) (strlen a)";
+    assert_eq!(ok(&mut s, setup), "640");
+    for expr in ["(strlen (strcat a))", "(strlen (vl-some 'strcat (list a)))", "(strlen (vl-some '(lambda (x) (strcat x)) (list a)))"] {
+        s.lisp.limits.string_bytes = 640;
+        assert_eq!(ok(&mut s, expr), "640", "{expr}");
+        s.lisp.limits.string_bytes = 639;
+        let e = eval(&mut s, expr).unwrap_err();
+        assert!(e.contains("too much text"), "{expr}: {e}");
+    }
+}
+
 #[test]
 fn a_panic_inside_a_routine_ends_it_with_an_error() {
     let mut s = session();
