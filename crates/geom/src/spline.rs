@@ -168,7 +168,59 @@ impl Spline {
         if !self.is_valid() {
             return self.control.clone();
         }
-        self.samples(self.sample_count(tol)).collect()
+        let spans: Vec<_> = self
+            .indexed_knot_spans()
+            .take(MAX_SAMPLES + 1)
+            .map(|(j, a, b)| {
+                let length: f64 = self
+                    .control
+                    .get(j..=j + self.degree)
+                    .unwrap_or(&[])
+                    .windows(2)
+                    .filter_map(|w| w.first().zip(w.get(1)).map(|(a, b)| a.dist(*b)))
+                    .sum();
+                (a, b, self.segments_for(length / tol.max(1e-9)).max(1))
+            })
+            .collect();
+        if spans.is_empty() || spans.len() > MAX_SAMPLES {
+            return self.samples(self.sample_count(tol).max(1)).collect();
+        }
+        // Each span gets the samples its own control polygon calls for when they fit. If their
+        // sum exceeds the global cap, reserve one segment for each and share the rest in
+        // proportion to the remaining per-span requests.
+        let requested: usize = spans.iter().map(|s| s.2).sum();
+        let base = spans.len();
+        let available = MAX_SAMPLES - base;
+        let requested_extra = requested - base;
+        let extra = requested_extra.min(available);
+        let (lo, hi) = self.domain();
+        let mut out = Vec::with_capacity(base + extra + 1);
+        let (mut acc, mut used) = (0usize, 0usize);
+        for (a, b, wanted) in spans {
+            acc += wanted - 1;
+            let upto = if requested_extra == 0 {
+                0
+            } else {
+                let numerator = u64::try_from(extra).unwrap_or(u64::MAX) * u64::try_from(acc).unwrap_or(u64::MAX);
+                let denominator = u64::try_from(requested_extra).unwrap_or(u64::MAX);
+                usize::try_from(numerator / denominator).unwrap_or(extra)
+            };
+            let seg = 1 + upto - used;
+            used = upto;
+            let divisor = u32::try_from(seg).map(f64::from).unwrap_or(1.0);
+            out.push(self.eval_valid(a, lo, hi));
+            let mut previous = a;
+            for i in 1..seg {
+                let step = u32::try_from(i).map(f64::from).unwrap_or(0.0);
+                let t = a + (b - a) * step / divisor;
+                if t > previous && t < b {
+                    out.push(self.eval_valid(t, lo, hi));
+                    previous = t;
+                }
+            }
+        }
+        out.push(self.eval_valid(hi, lo, hi));
+        out
     }
 
     /// How many segments a tessellation at `tol` takes: the control-polygon length guides it,
