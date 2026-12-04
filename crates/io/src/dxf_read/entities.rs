@@ -137,7 +137,17 @@ fn viewport_extra(tags: &[Tag]) -> Vec<RawTag> {
             out.push(RawTag { code, value });
         }
     }
-    let keep: Vec<bool> = out.iter().map(|t| !at_default(&out, t.code, &t.value)).collect();
+    // The DWG bridge writes an empty style sheet and UCS-at-origin 0 even for a viewport
+    // without its own UCS. Keep nonempty styles and nondefault UCS-icon settings.
+    let no_ucs = viewport_ucs(tags).is_none();
+    let keep: Vec<bool> = out
+        .iter()
+        .map(|t| {
+            !at_default(&out, t.code, &t.value)
+                && !(t.code == 1 && t.value.is_empty())
+                && !(no_ucs && t.code == 74 && t.value.trim().parse::<i32>().ok() == Some(0))
+        })
+        .collect();
     let mut keep = keep.into_iter();
     out.retain(|_| keep.next().unwrap_or(true));
     out

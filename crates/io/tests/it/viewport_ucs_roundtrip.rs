@@ -395,6 +395,17 @@ fn hostile_viewport_ucs_groups_do_not_panic() {
     assert_eq!((u.x_axis, u.y_axis), (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)));
 }
 
+#[test]
+fn a_viewport_keeps_its_nondefault_style_sheet_and_ucs_icon_origin() {
+    let (d, h) = base();
+    let text = cadcraft_io::write_dxf(&d);
+    let groups = [(1, "monochrome.ctb".into()), (74, "1".into())];
+    let back = cadcraft_io::read_dxf(inject(&text, h, &groups).as_bytes()).unwrap();
+    let (_, viewport) = the_viewport(&back);
+    assert!(viewport.extra.iter().any(|t| t.code == 1 && t.value == "monochrome.ctb"));
+    assert!(viewport.extra.iter().any(|t| t.code == 74 && t.value == "1"));
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_default_viewport_reads_back_without_ucs_or_extras() {
