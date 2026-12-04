@@ -48,9 +48,10 @@ wildcards = "allow"
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-# The git sources in Cargo.lock today: Cargo.toml pins craft-libs, egui and winit by `rev`, and
-# vectorcraft comes through craft-libs. A new repository needs a line here.
+# Git sources in Cargo.lock; a new repository needs a line here.
 allow-git = [
+    "https://github.com/storytold/acadrust",
+    "https://github.com/storytold/craft-ai-integrations",
     "https://github.com/storytold/craft-libs",
     "https://github.com/storytold/egui",
     "https://github.com/storytold/vectorcraft",
