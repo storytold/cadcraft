@@ -60,6 +60,9 @@ pub struct DocState {
     /// DATALINKUPDATE reads these also outside the drawing's folder ([`crate::doc_path`]). Kept
     /// with the open drawing only, never saved.
     pub(crate) chosen_links: std::collections::HashMap<std::path::PathBuf, u64>,
+    /// OPEN could not fit the drawing's own extents in a view and said so: the xref pass after
+    /// it does not say it again, nor measure the drawing again to find out (#3812).
+    pub(crate) open_fit_refused: bool,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -91,6 +94,7 @@ impl DocState {
             erased: Default::default(),
             fonts_noted: String::new(),
             chosen_links: Default::default(),
+            open_fit_refused: false,
         }
     }
     /// The drawing has changes not saved to its file, or the Block Editor has changes not yet

@@ -35,6 +35,7 @@ impl Session {
             too_large = !ext.is_empty();
             st.set_view_quiet(View { twist, ..st.view() });
         }
+        st.open_fit_refused = too_large;
         self.end_running();
         self.docs.push(st);
         self.active = self.docs.len() - 1;
