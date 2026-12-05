@@ -198,6 +198,8 @@ mod rotate_reference;
 mod rotation_grip_input;
 #[cfg(not(target_arch = "wasm32"))]
 mod save_changed_on_disk;
+mod scale_drag_relative;
+mod scale_factor_field;
 mod scale_offset_z;
 mod scale_zero_factor;
 mod select_keywords;
