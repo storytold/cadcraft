@@ -207,6 +207,18 @@ fn angular_with_extension_legs_far_from_the_origin_still_measures_the_angle() {
     assert_eq!(cadcraft_render::dimension_in(s.doc().unwrap(), &dim(&s, d)).value, "90°");
 }
 #[test]
+fn angular_with_coordinates_too_coarse_for_the_arc_keeps_the_old_legs() {
+    // At 1e15 a step of the coordinates is 0.125, a few of them as long as the arc's radius: no leg end
+    // can sit just off the vertex, so the far ends are used, as with an arc location on a line.
+    let mut s = Session::new();
+    let v = 1.0e15_f64;
+    let a = line(&mut s, [v, 0.0], [v - 10.0, 0.0]);
+    let b = line(&mut s, [v, 0.0], [v, 10.0]);
+    let d = h(&s.execute("dimangular", &json!({ "lines": [a.hex(), b.hex()], "at": [v + 1.0, 1.0] })).unwrap());
+    let g = cadcraft_render::dimension_in(s.doc().unwrap(), &dim(&s, d));
+    assert_eq!(g.value, "270°");
+}
+#[test]
 fn interactive_angular_picks_polyline_segments() {
     // Rectangle sides are polyline segments, not lines (issue #10).
     let mut s = Session::new();

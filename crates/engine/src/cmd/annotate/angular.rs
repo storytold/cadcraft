@@ -23,7 +23,11 @@ fn sector_legs(v: Vec2, (a1, a2): (Vec2, Vec2), (b1, b2): (Vec2, Vec2), at: Vec2
     let cross = |p: Vec2, q: Vec2| p.x * q.y - p.y * q.x;
     let (d1, d2, u) = ((a2 - a1).normalized(), (b2 - b1).normalized(), at - v);
     let on_line = |d: Vec2| cross(u.normalized(), d).abs() < 1e-9;
-    if cross(d1, d2).abs() < 1e-12 || u.len() < 1e-12 || on_line(d1) || on_line(d2) {
+    // Coordinates so large that a few of their steps are as long as the arc's radius cannot place a
+    // leg end off the vertex: the old far-end selection applies.
+    let scale = v.x.abs().max(v.y.abs()).max(at.x.abs()).max(at.y.abs());
+    let too_coarse = scale * f64::EPSILON * 8.0 > u.len() * 0.5;
+    if cross(d1, d2).abs() < 1e-12 || u.len() < 1e-12 || too_coarse || on_line(d1) || on_line(d2) {
         return None;
     }
     let ray = |d: Vec2| if u.dot(d) < 0.0 { -d } else { d };
@@ -37,10 +41,9 @@ fn sector_legs(v: Vec2, (a1, a2): (Vec2, Vec2), (b1, b2): (Vec2, Vec2), at: Vec2
             // Nothing of the line lies on this side: the leg is its extension, out to the arc. The
             // renderer draws the extension line from the leg's end to the arc, so the end sits just
             // off the vertex and the extension line runs the whole way.
-            // At huge coordinates a millimetre fraction rounds away, so the offset is at least a few
-            // steps of the coordinates' own precision (and at most half way to the arc).
-            let scale = v.x.abs().max(v.y.abs()).max(at.x.abs()).max(at.y.abs());
-            let off = (u.len() * 1e-3).max(scale * f64::EPSILON * 8.0).min(u.len() * 0.5);
+            // At large coordinates a millimetre fraction rounds away: the offset is at least a few steps of
+            // their own precision (sector_legs gives up when that is not well short of the arc's radius).
+            let off = (u.len() * 1e-3).max(scale * f64::EPSILON * 8.0);
             Leg { far: v + ray * off, near: far, snap_far: None, snap_near: Some(snap_far) }
         }
     };
