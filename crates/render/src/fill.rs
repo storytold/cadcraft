@@ -76,9 +76,18 @@ fn triangulate_within(loops: &[Vec<Vec2>], max: usize, rule: Rule) -> (Vec<Vec2>
         return (Vec::new(), false);
     }
     // How near two edges' ends at a slab's bottom and top are for the non-zero rule to take them
-    // as one: a billionth of the region's size.
-    let size = edges.iter().flat_map(|(a, b)| [a.x.abs(), a.y.abs(), b.x.abs(), b.y.abs()]).fold(1.0, f64::max);
-    let close = size * 1e-9;
+    // as one: a billionth of the region's extent, which doesn't change when the region is moved,
+    // plus the rounding of coordinates that far from 0 (64 units in the last place), so pieces of
+    // a region far from the origin that touch still meet.
+    let mut lo = Vec2::new(f64::INFINITY, f64::INFINITY);
+    let mut hi = Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for p in edges.iter().flat_map(|(a, b)| [a, b]) {
+        lo = Vec2::new(lo.x.min(p.x), lo.y.min(p.y));
+        hi = Vec2::new(hi.x.max(p.x), hi.y.max(p.y));
+    }
+    let extent = (hi.x - lo.x).max(hi.y - lo.y);
+    let far = [lo.x, lo.y, hi.x, hi.y].iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    let close = extent * 1e-9 + far * 64.0 * f64::EPSILON;
     let mut ys: Vec<f64> = edges.iter().flat_map(|(a, b)| [a.y, b.y]).collect();
     ys.sort_by(f64::total_cmp);
     ys.dedup_by(|a, b| (*a - *b).abs() < 1e-12);

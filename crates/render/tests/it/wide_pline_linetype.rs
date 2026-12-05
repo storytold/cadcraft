@@ -293,6 +293,26 @@ fn with_fill_off_long_and_curved_bands_are_one_loop_per_edge() {
 }
 
 #[test]
+fn with_fill_off_a_narrow_band_far_from_the_origin_keeps_both_sides() {
+    // A 0.2-wide vertical band at x = 1e9: its two sides are 0.2 apart, far more than the
+    // rounding there, so they stay two edges of one outline (not merged into nothing, which
+    // drew the centre line instead), as the same band at the origin does.
+    for x0 in [0.0, 1e9] {
+        let mut d = Drawing::new_imperial();
+        d.header.set_i64("FILLMODE", 0);
+        let vertices: Vec<PolyVertex> = [(x0, 0.0), (x0, 10.0)].map(|(x, y)| PolyVertex::new(Vec2::new(x, y))).to_vec();
+        let p = LwPolyline { vertices, closed: false, const_width: 0.2, elevation: 0.0, plinegen: false };
+        d.add(&Space::Model, Common::default(), EntityKind::LwPolyline(p)).unwrap();
+        let l = build(&d, &Space::Model, &Options::default());
+        let lines: Vec<Vec<Vec2>> = l.prims.iter().filter(|p| p.kind == Kind::Polyline).map(|p| l.points(p).to_vec()).collect();
+        assert_eq!(lines.len(), 1, "{x0}: {lines:?}");
+        let pts: Vec<Vec2> = lines.iter().flatten().copied().collect();
+        assert!(pts.iter().any(|q| q.x > x0 + 0.05) && pts.iter().any(|q| q.x < x0 - 0.05), "{x0}: both sides: {pts:?}");
+        assert!((perimeter(&lines) - 20.4).abs() < 1e-5, "{x0}: {}: {lines:?}", perimeter(&lines));
+    }
+}
+
+#[test]
 fn with_fill_off_a_segment_without_width_still_draws_its_centre_line() {
     // 2 wide from (0, 0), narrowing to nothing at (10, 0); no width on to (20, 0).
     let mut d = Drawing::new_imperial();
