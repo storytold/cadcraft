@@ -1,7 +1,7 @@
 //! A TEXT or MTEXT whose file stores a height of 0 (the DXF reader keeps it as 1e-9) is drawn and
 //! measured at the height a new text gets: its style's fixed height, else TEXTSIZE.
 
-use cadcraft_doc::{Common, Drawing, EntityKind, MText, Space, Text, TextStyle};
+use cadcraft_doc::{Common, Drawing, EntityKind, MText, MTextBackground, Space, Text, TextStyle};
 use cadcraft_geom::{Bounds2, Vec3};
 use cadcraft_render::{Options, build};
 
@@ -72,5 +72,23 @@ fn a_text_stored_without_a_height_is_drawn_and_measured_at_the_height_a_new_text
                 assert!(same(extents, extents_sized), "{name}: extents {extents:?}, at {size}: {extents_sized:?}");
             }
         }
+    }
+}
+
+/// The background mask's border is a factor of the height the MTEXT is laid out at, so one stored
+/// without a height gets the border of one stored at that height.
+#[test]
+fn a_masked_mtext_stored_without_a_height_gets_the_border_of_its_drawn_height() {
+    let masked = |height: f64| match mtext(height, "Standard") {
+        EntityKind::MText(m) => EntityKind::MText(MText { background: Some(MTextBackground { mask: 3, color: None, scale: 1.5 }), ..m }),
+        _ => unreachable!(),
+    };
+    let unmasked = drawn_and_extents(mtext(3.0, "Standard")).0;
+    for stored in [0.0, 1e-9] {
+        let (drawn, _) = drawn_and_extents(masked(stored));
+        let (drawn_sized, _) = drawn_and_extents(masked(3.0));
+        assert!(same(drawn, drawn_sized), "{stored}: drawn {drawn:?}, at 3: {drawn_sized:?}");
+        // The border reaches past the text by (1.5 - 1) * 3 on each side.
+        assert!((unmasked.min.x - drawn.min.x - 1.5).abs() < 1e-6, "{stored}: border {:?} vs text {unmasked:?}", drawn);
     }
 }

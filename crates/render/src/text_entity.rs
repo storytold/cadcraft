@@ -159,7 +159,9 @@ fn mtext_bg_tris(d: &Drawing, t: &cadcraft_doc::MText, l: &cadcraft_fonts::MText
             from = Some(nearest);
         }
     }
-    let gap = (scale - 1.0).clamp(0.0, 4.0) * t.height.max(0.0);
+    // The border is a factor of the height the text is laid out at, not of the stored one (a text
+    // stored without a height is laid out at its style's or the drawing's text size).
+    let gap = (scale - 1.0).clamp(0.0, 4.0) * d.mtext_height(t);
     let at = t.insert.xy();
     let (x, y) = (cadcraft_geom::Vec2::from_angle(rot), cadcraft_geom::Vec2::from_angle(rot).perp());
     let turn = |p: cadcraft_geom::Vec2| at + x * (p.x - at.x) + y * (p.y - at.y);
