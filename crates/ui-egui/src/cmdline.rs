@@ -521,13 +521,13 @@ pub fn escape(app: &mut CadApp) {
 const DIALOGS_TAKING_ESC: [&str; 5] = ["hatch", "wblock", "preview", "pdfimport", "stylesmanager"];
 
 /// Whether an Esc may reach the drawings being opened in the background (#3830): not one that a
-/// modal, menu, popup, a dialog that closes on Esc, the shortcut editor while it records a key or
-/// the selection cycling list also reads. Those are theirs.
+/// modal, menu, popup, a dialog that closes on Esc, the shortcut editor while it records a key, the
+/// selection cycling list or a list grip's choices also reads. Those are theirs.
 fn esc_reaches_open(app: &CadApp, ctx: &egui::Context) -> bool {
     !crate::framework::overlay_open(app, ctx)
         && !crate::keys::recording(ctx)
         && !app.ui.dialog.as_deref().is_some_and(|d| DIALOGS_TAKING_ESC.contains(&d))
-        && app.canvas.cycle_rows().is_empty()
+        && !app.canvas.esc_used
 }
 
 /// Whether nothing but the opens would take an Esc: no command, LISP routine or held paste,

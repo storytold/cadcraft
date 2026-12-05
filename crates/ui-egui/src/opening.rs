@@ -510,6 +510,62 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The Esc that closes the selection cycling list is the list's, though the list closes before
+    /// the command line reads the key: the open keeps going, and the next Esc cancels it.
+    #[test]
+    fn the_escape_that_closes_the_selection_cycling_list_does_not_cancel_the_open() {
+        let dir = temp("esc-cycle");
+        let a = dir.join("a.dxf");
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        app_frame(&mut app, &ctx, Vec::new());
+        app.opening.start_with(&a, slow);
+        let row = |n| (cadcraft_engine::doc::Handle(n), "Line".to_string(), "0".to_string());
+        app.canvas.open_cycle_list(egui::pos2(500.0, 400.0), vec![row(1), row(2)]);
+        app_frame(&mut app, &ctx, Vec::new());
+        assert_eq!(app.canvas.cycle_rows().len(), 2, "the list is open");
+        assert!(app.session.state().is_ok_and(|s| s.selection.is_empty()), "nothing is selected");
+        app_frame(&mut app, &ctx, vec![esc_key(true), esc_key(false)]);
+        assert!(app.canvas.cycle_rows().is_empty(), "the Esc closed the list");
+        assert!(app.opening.busy(), "the list's Esc left the open running");
+        app_frame(&mut app, &ctx, vec![esc_key(true), esc_key(false)]);
+        assert!(!app.opening.busy(), "the next Esc cancels it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Esc that closes a list grip's choices is theirs, even once the selection that showed the
+    /// grip is gone (a list left open after Delete): the open keeps going.
+    #[test]
+    fn the_escape_that_closes_a_list_grips_choices_does_not_cancel_the_open() {
+        use cadcraft_engine::doc::dynblock::{DynGrip, GripPart, GripShape};
+        let dir = temp("esc-dyngrip");
+        let a = dir.join("a.dxf");
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        app_frame(&mut app, &ctx, Vec::new());
+        app.opening.start_with(&a, slow);
+        let grip = DynGrip {
+            node: 1,
+            part: GripPart::At,
+            shape: GripShape::List,
+            at: cadcraft_engine::geom::Vec2::new(0.0, 0.0),
+            dir: cadcraft_engine::geom::Vec2::new(0.0, 0.0),
+            property: "Visibility".into(),
+            choices: vec!["Open".into(), "Closed".into()],
+        };
+        app.canvas.dyn_menu = Some((cadcraft_engine::doc::Handle(1), grip));
+        app.canvas.dyn_menu_fresh = true;
+        app_frame(&mut app, &ctx, Vec::new());
+        assert!(app.canvas.dyn_menu.is_some(), "the list is open");
+        assert!(app.session.state().is_ok_and(|s| s.selection.is_empty()), "nothing is selected");
+        app_frame(&mut app, &ctx, vec![esc_key(true), esc_key(false)]);
+        assert!(app.canvas.dyn_menu.is_none(), "the Esc closed the list");
+        assert!(app.opening.busy(), "the list's Esc left the open running");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// On the Start page (Open Recent opens from there) Esc cancels the open too: a key repeat, an
     /// Esc the shortcut editor reads or one with a command running in the drawing behind the
     /// Start tab doesn't; a fresh press with nothing else does, and leaves that drawing alone.
