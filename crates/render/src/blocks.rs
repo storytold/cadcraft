@@ -152,9 +152,15 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
 /// The stand-in for a missing external reference: its stored path as a line of text at the
 /// insertion point, along the reference's rotation, TEXTSIZE high at the reference's scale. The
 /// path is shown as stored: `%` and `\` are written as text codes, so a `%%d` or `\U+` in it is
-/// not read as one. Control characters (a line break, a tab, an escape) are left out, and at most
-/// 260 characters are shown.
+/// not read as one. Control characters (a line break, a tab, an escape) are left out. A path
+/// longer than 260 characters shows its last 257 after `...`, so the file name stays.
 fn missing_xref(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert, path: &str) {
+    const MAX: usize = 260;
+    let shown: Vec<char> = path.chars().filter(|c| !c.is_control()).collect();
+    let (dots, tail) = match shown.len().checked_sub(MAX) {
+        Some(over) if over > 0 => ("...", shown.get(over + 3..).unwrap_or_default()),
+        _ => ("", shown.as_slice()),
+    };
     let size = ctx.d.header.f64("TEXTSIZE", 2.5);
     let size = if size.is_finite() && size > 0.0 { size } else { 2.5 };
     let scale = ins.scale.x.abs().max(ins.scale.y.abs());
@@ -163,15 +169,12 @@ fn missing_xref(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Inse
         insert: ins.insert,
         align_pt: None,
         height: size * scale,
-        value: path
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(260)
-            .map(|c| match c {
+        value: std::iter::once(dots.to_string())
+            .chain(tail.iter().map(|&c| match c {
                 '%' => "%%%".to_string(),
                 '\\' => "%%092".to_string(),
                 c => c.to_string(),
-            })
+            }))
             .collect(),
         rotation: ins.rotation,
         width_factor: 1.0,

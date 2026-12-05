@@ -58,6 +58,13 @@ fn a_missing_xref_draws_its_path_at_its_insertion_point() {
     let plain = drawn_path(XrefStatus::NotFound, "C:/xref/site.dwg");
     let controls = drawn_path(XrefStatus::NotFound, "C:/xref/\n\r\t\u{1b}\u{7f}\u{85}site.dwg");
     assert!(!plain.is_empty() && plain.min.dist(controls.min) < 1e-9 && plain.max.dist(controls.max) < 1e-9, "{plain:?} vs {controls:?}");
+    // A path over 260 characters keeps its end (the file name) after "...": as wide as one of
+    // exactly 260 characters, and its end drawn where that one's is.
+    let long = drawn_path(XrefStatus::NotFound, &format!("{}{}", "a/".repeat(130), "site.dwg"));
+    let shown = drawn_path(XrefStatus::NotFound, &format!(".../{}site.dwg", "a/".repeat(124)));
+    let front = drawn_path(XrefStatus::NotFound, &"a/".repeat(130));
+    assert!(front.max.dist(shown.max) > 1e-6, "the two are told apart: {front:?} vs {shown:?}");
+    assert!(!long.is_empty() && long.min.dist(shown.min) < 1e-9 && long.max.dist(shown.max) < 1e-9, "{long:?} vs {shown:?}");
     // An xref the user unloaded, or one not looked for yet, still draws nothing.
     for status in [XrefStatus::Unloaded, XrefStatus::NotLoaded] {
         assert!(drawn(status).is_empty(), "{status:?}");
