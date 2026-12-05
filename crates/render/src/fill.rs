@@ -13,14 +13,29 @@ use crate::pen::MITER_LIMIT;
 /// filled, and once the triangles pass `MAX_FILL_POINTS` points the slabs above are left out.
 /// `triangulate_evenodd_whole` says when that happened.
 pub fn triangulate_evenodd(loops: &[Vec<Vec2>]) -> Vec<Vec2> {
-    triangulate_evenodd_within(loops, MAX_FILL_POINTS).0
+    triangulate_within(loops, MAX_FILL_POINTS, Rule::EvenOdd).0
 }
 
 /// [`triangulate_evenodd`], and whether its triangles cover the whole region (false when a cap
 /// left part of it out). A display list drawn from triangles that don't is marked truncated, so a
 /// fill left part-done is never silent (#3636).
 pub(crate) fn triangulate_evenodd_whole(loops: &[Vec<Vec2>]) -> (Vec<Vec2>, bool) {
-    triangulate_evenodd_within(loops, MAX_FILL_POINTS)
+    triangulate_within(loops, MAX_FILL_POINTS, Rule::EvenOdd)
+}
+
+/// [`triangulate_evenodd_whole`] for the non-zero region: what any loop winds around, so loops
+/// that overlap (wound the same way) fill their union, with no edges inside it.
+pub(crate) fn triangulate_nonzero_whole(loops: &[Vec<Vec2>]) -> (Vec<Vec2>, bool) {
+    triangulate_within(loops, MAX_FILL_POINTS, Rule::NonZero)
+}
+
+/// Which parts of the plane a set of loops fills.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rule {
+    /// Points inside an odd number of loops.
+    EvenOdd,
+    /// Points the loops wind around (their winding numbers add to other than 0).
+    NonZero,
 }
 
 /// Most edges a region may have to be filled at all (hostile inputs).
@@ -31,8 +46,16 @@ const MAX_FILL_EDGES: usize = 200_000;
 const MAX_FILL_POINTS: usize = 6_000_000;
 
 /// [`triangulate_evenodd_whole`] with the triangles stopping once they pass `max` points.
+#[cfg(test)]
 fn triangulate_evenodd_within(loops: &[Vec<Vec2>], max: usize) -> (Vec<Vec2>, bool) {
+    triangulate_within(loops, max, Rule::EvenOdd)
+}
+
+/// The region of `loops` by `rule`, with the triangles stopping once they pass `max` points.
+fn triangulate_within(loops: &[Vec<Vec2>], max: usize, rule: Rule) -> (Vec<Vec2>, bool) {
+    // Each edge bottom to top, with +1 when its loop runs up it and -1 when down.
     let mut edges: Vec<(Vec2, Vec2)> = Vec::new();
+    let mut winds: Vec<i32> = Vec::new();
     for l in loops {
         let n = l.len();
         if n < 3 {
@@ -42,6 +65,7 @@ fn triangulate_evenodd_within(loops: &[Vec<Vec2>], max: usize) -> (Vec<Vec2>, bo
             let (Some(&a), Some(&b)) = (l.get(i), l.get((i + 1) % n)) else { continue };
             if (a.y - b.y).abs() > 1e-15 && a.is_finite() && b.is_finite() {
                 edges.push(if a.y < b.y { (a, b) } else { (b, a) });
+                winds.push(if a.y < b.y { 1 } else { -1 });
             }
         }
     }
@@ -51,12 +75,26 @@ fn triangulate_evenodd_within(loops: &[Vec<Vec2>], max: usize) -> (Vec<Vec2>, bo
     if edges.len() > MAX_FILL_EDGES {
         return (Vec::new(), false);
     }
+    // How near two edges' ends at a slab's bottom and top are for the non-zero rule to take them
+    // as one: a billionth of the region's extent, which doesn't change when the region is moved,
+    // plus the rounding of coordinates that far from 0 (64 units in the last place), so pieces of
+    // a region far from the origin that touch still meet.
+    let mut lo = Vec2::new(f64::INFINITY, f64::INFINITY);
+    let mut hi = Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for p in edges.iter().flat_map(|(a, b)| [a, b]) {
+        lo = Vec2::new(lo.x.min(p.x), lo.y.min(p.y));
+        hi = Vec2::new(hi.x.max(p.x), hi.y.max(p.y));
+    }
+    let extent = (hi.x - lo.x).max(hi.y - lo.y);
+    let far = [lo.x, lo.y, hi.x, hi.y].iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    let close = extent * 1e-9 + far * 64.0 * f64::EPSILON;
     let mut ys: Vec<f64> = edges.iter().flat_map(|(a, b)| [a.y, b.y]).collect();
     ys.sort_by(f64::total_cmp);
     ys.dedup_by(|a, b| (*a - *b).abs() < 1e-12);
-    edges.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
+    let mut edges: Vec<((Vec2, Vec2), i32)> = edges.into_iter().zip(winds).collect();
+    edges.sort_by(|a, b| a.0.0.y.total_cmp(&b.0.0.y));
     let mut out = Vec::new();
-    let mut active: Vec<(Vec2, Vec2)> = Vec::new();
+    let mut active: Vec<((Vec2, Vec2), i32)> = Vec::new();
     let mut next = 0usize;
     // Slabs created by cutting at crossings, over the whole region; past this the remaining
     // crossings are left unsplit rather than letting a hostile input run away.
@@ -66,19 +104,19 @@ fn triangulate_evenodd_within(loops: &[Vec<Vec2>], max: usize) -> (Vec<Vec2>, bo
         let (Some(&y0), Some(&y1)) = (w.first(), w.get(1)) else { continue };
         let ym = (y0 + y1) / 2.0;
         while let Some(e) = edges.get(next) {
-            if e.0.y <= ym {
+            if e.0.0.y <= ym {
                 active.push(*e);
                 next += 1;
             } else {
                 break;
             }
         }
-        active.retain(|e| e.1.y > ym);
+        active.retain(|e| e.0.1.y > ym);
         pending.clear();
         pending.push((y0, y1));
         while let Some((ya, yb)) = pending.pop() {
             let ymid = (ya + yb) / 2.0;
-            let mut xs: Vec<(f64, f64, f64)> = active.iter().map(|e| (x_at(e, ymid), x_at(e, ya), x_at(e, yb))).collect();
+            let mut xs: Vec<(f64, f64, f64, i32)> = active.iter().map(|(e, w)| (x_at(e, ymid), x_at(e, ya), x_at(e, yb), *w)).collect();
             xs.sort_by(|a, b| a.0.total_cmp(&b.0));
             if cuts_left > 0 {
                 let mut cuts: Vec<f64> = Vec::new();
@@ -109,10 +147,46 @@ fn triangulate_evenodd_within(loops: &[Vec<Vec2>], max: usize) -> (Vec<Vec2>, bo
             if xs.len() >= 2 && out.len() > max {
                 return (out, false);
             }
-            for pair in xs.chunks(2) {
-                if let [l, r] = pair {
-                    let (a, b, c, d) = (Vec2::new(l.1, ya), Vec2::new(r.1, ya), Vec2::new(r.2, yb), Vec2::new(l.2, yb));
-                    out.extend_from_slice(&[a, b, c, a, c, d]);
+            let mut trapezoid = |l: &(f64, f64, f64, i32), r: &(f64, f64, f64, i32)| {
+                let (a, b, c, d) = (Vec2::new(l.1, ya), Vec2::new(r.1, ya), Vec2::new(r.2, yb), Vec2::new(l.2, yb));
+                out.extend_from_slice(&[a, b, c, a, c, d]);
+            };
+            match rule {
+                Rule::EvenOdd => {
+                    for pair in xs.chunks(2) {
+                        if let [l, r] = pair {
+                            trapezoid(l, r);
+                        }
+                    }
+                }
+                // From where the winding leaves 0 to where it comes back, as one trapezoid. Edges
+                // that meet across the whole slab (within `close`: two pieces' edges on one line,
+                // from different end points) count as one place, so pieces that only touch there
+                // leave no gap between them.
+                Rule::NonZero => {
+                    let mut wind = 0;
+                    let mut from = None;
+                    let mut i = 0;
+                    while let Some(first) = xs.get(i) {
+                        let mut last = first;
+                        let before = wind;
+                        while let Some(x) = xs.get(i) {
+                            if (x.1 - first.1).abs() > close || (x.2 - first.2).abs() > close {
+                                break;
+                            }
+                            wind += x.3;
+                            last = x;
+                            i += 1;
+                        }
+                        if before == 0 && wind != 0 {
+                            from = Some(*first);
+                        } else if before != 0
+                            && wind == 0
+                            && let Some(l) = from.take()
+                        {
+                            trapezoid(&l, last);
+                        }
+                    }
                 }
             }
         }
@@ -130,7 +204,7 @@ fn x_at(e: &(Vec2, Vec2), y: f64) -> f64 {
 
 /// Where two edges ordered `l` before `r` at the slab's middle swap sides, if that happens
 /// strictly inside the slab. Each entry is (x at the middle, x at `ya`, x at `yb`).
-fn crossing_y(l: &(f64, f64, f64), r: &(f64, f64, f64), ya: f64, yb: f64) -> Option<f64> {
+fn crossing_y(l: &(f64, f64, f64, i32), r: &(f64, f64, f64, i32), ya: f64, yb: f64) -> Option<f64> {
     let (da, db) = (l.1 - r.1, l.2 - r.2);
     // Ordered at the middle, so a swap shows as `l` right of `r` at one boundary.
     if da <= 0.0 && db <= 0.0 {
@@ -268,6 +342,17 @@ pub(crate) mod tests {
         let hole = vec![Vec2::new(4.0, 4.0), Vec2::new(6.0, 4.0), Vec2::new(6.0, 6.0), Vec2::new(4.0, 6.0)];
         let t = triangulate_evenodd(&[outer, hole]);
         assert!((area(&t) - 96.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn nonzero_fills_the_union_of_overlapping_loops() {
+        let sq = |x: f64, y: f64| vec![Vec2::new(x, y), Vec2::new(x + 4.0, y), Vec2::new(x + 4.0, y + 4.0), Vec2::new(x, y + 4.0)];
+        // Two 4x4 squares overlapping in a 2x2 square: even-odd leaves the overlap out, non-zero
+        // fills it once.
+        let loops = [sq(0.0, 0.0), sq(2.0, 2.0)];
+        assert!((area(&triangulate_evenodd(&loops)) - 24.0).abs() < 1e-9);
+        let (t, whole) = triangulate_nonzero_whole(&loops);
+        assert!(whole && (area(&t) - 28.0).abs() < 1e-9, "{}", area(&t));
     }
 
     #[test]
