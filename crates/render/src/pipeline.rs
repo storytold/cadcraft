@@ -85,6 +85,19 @@ pub fn build_plot(d: &Drawing, space: &Space, opts: &Options) -> DisplayList {
     build_space(d, space, opts, true)
 }
 
+/// The extra linetype scale of model space drawn on its own (its tab, a model-space plot): with
+/// `MSLTSCALE` 1, model-space linetypes are scaled by the current annotation scale, so at 1:50 a
+/// pattern 2.5 units long repeats every 125 units. Seen through a layout viewport the viewport's
+/// own scale applies instead (`PSLTSCALE`, [`super::viewports`]). `MSLTSCALE` is 0 unless the
+/// drawing says otherwise, so a drawing without it is drawn as before.
+pub(crate) fn model_lt_factor(d: &Drawing) -> f64 {
+    if d.header.i64("MSLTSCALE", 0) == 0 {
+        return 1.0;
+    }
+    let f = d.current_anno_scale().factor();
+    if f.is_finite() && f > 0.0 { f } else { 1.0 }
+}
+
 pub(crate) fn top_ctx<'a>(d: &'a Drawing, xf: Mat3, top: Handle, frozen: &'a [String], vp_colors: &'a [(String, Color)]) -> Ctx<'a> {
     Ctx {
         d,
@@ -170,6 +183,7 @@ pub(crate) fn build_space_within(
             return b.list;
         }
         let mut viewports = 0usize;
+        let lt_factor = if paper { 1.0 } else { model_lt_factor(d) };
         for e in store.iter() {
             if paper && let EntityKind::Viewport(vp) = &e.kind {
                 if viewports < MAX_VIEWPORTS {
@@ -181,7 +195,7 @@ pub(crate) fn build_space_within(
                 }
                 continue;
             }
-            entity(&mut b, &top_ctx(d, Mat3::IDENTITY, e.handle, &paper_frozen, &[]), e);
+            entity(&mut b, &Ctx { lt_factor, ..top_ctx(d, Mat3::IDENTITY, e.handle, &paper_frozen, &[]) }, e);
         }
     }
     // A layout is drawn in paper units, so its pens become geometry now.
@@ -205,6 +219,7 @@ fn build_parallel(b: &mut Builder, d: &Drawing, store: &cadcraft_doc::EntityStor
     use rayon::prelude::*;
     let ents: Vec<&std::sync::Arc<Entity>> = store.iter().collect();
     let budget = std::sync::atomic::AtomicUsize::new(0);
+    let lt_factor = model_lt_factor(d);
     let (opts, plotting, points, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
         (b.opts, b.plotting, b.points, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
     let parts: Vec<DisplayList> = ents
@@ -228,7 +243,7 @@ fn build_parallel(b: &mut Builder, d: &Drawing, store: &cadcraft_doc::EntityStor
                 fade,
             };
             for e in chunk {
-                entity(&mut part, &top_ctx(d, Mat3::IDENTITY, e.handle, &[], &[]), e);
+                entity(&mut part, &Ctx { lt_factor, ..top_ctx(d, Mat3::IDENTITY, e.handle, &[], &[]) }, e);
             }
             part.list
         })

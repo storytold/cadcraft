@@ -451,6 +451,7 @@ pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
         }
     });
     current_scale(&objs, d);
+    model_linetype_scaling(&objs, d);
     if !objs.values().any(|(k, _)| k.ends_with("OBJECTCONTEXTDATA_CLASS")) {
         return;
     }
@@ -528,18 +529,32 @@ pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
     }
 }
 
+/// The value (group 1) of the variable `name` in the named object dictionary's
+/// `AcDbVariableDictionary`, a DICTIONARYVAR object.
+fn dictionary_variable(objs: &HashMap<Handle, (String, &[Tag])>, name: &str) -> Option<String> {
+    let root = objs.iter().filter(|(_, (k, t))| k == "DICTIONARY" && own(t).iter().find(|t| t.code == 330).is_some_and(|o| o.str().trim() == "0"));
+    let (_, (_, root)) = root.min_by_key(|(h, _)| h.0)?;
+    let var = entry(root, "AcDbVariableDictionary").and_then(|v| objs.get(&v)).and_then(|(_, t)| entry(t, name)).and_then(|c| objs.get(&c));
+    var.and_then(|(_, t)| own(t).iter().find(|t| t.code == 1).map(Tag::str))
+}
+
 /// The current annotation scale as AutoCAD keeps it: in the named object dictionary's
 /// `AcDbVariableDictionary`, a DICTIONARYVAR `CANNOSCALE` with the scale's name (group 1). It is
 /// newer than CADCraft's own record when AutoCAD saved the file last (AutoCAD keeps that record as
 /// it was), and CADCraft writes the two alike. A name the scale list lacks is passed over.
 fn current_scale(objs: &HashMap<Handle, (String, &[Tag])>, d: &mut Drawing) {
-    let root = objs.iter().filter(|(_, (k, t))| k == "DICTIONARY" && own(t).iter().find(|t| t.code == 330).is_some_and(|o| o.str().trim() == "0"));
-    let Some((_, (_, root))) = root.min_by_key(|(h, _)| h.0) else { return };
-    let var = entry(root, "AcDbVariableDictionary").and_then(|v| objs.get(&v)).and_then(|(_, t)| entry(t, "CANNOSCALE")).and_then(|c| objs.get(&c));
-    let Some(name) = var.and_then(|(_, t)| own(t).iter().find(|t| t.code == 1).map(Tag::str)) else { return };
+    let Some(name) = dictionary_variable(objs, "CANNOSCALE") else { return };
     let name = name.trim();
     if d.anno_scale(name).is_some_and(AnnoScale::is_valid) {
         d.header.set_str("CANNOSCALE", name);
+    }
+}
+
+/// `MSLTSCALE` (model-space linetypes scaled by the annotation scale), which AutoCAD keeps in the
+/// same dictionary, not in the header: 0 or 1. A value that is not a number is passed over.
+fn model_linetype_scaling(objs: &HashMap<Handle, (String, &[Tag])>, d: &mut Drawing) {
+    if let Some(n) = dictionary_variable(objs, "MSLTSCALE").and_then(|v| v.trim().parse::<i64>().ok()) {
+        d.header.set_i64("MSLTSCALE", i64::from(n != 0));
     }
 }
 
