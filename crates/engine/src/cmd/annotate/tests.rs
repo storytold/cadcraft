@@ -163,6 +163,7 @@ fn angular_between_two_lines_measures_the_angle_that_holds_the_arc_location() {
     assert_eq!(measured(&mut s, [-8.0, -3.0]), "45°", "below the first line");
     assert_eq!(measured(&mut s, [5.0, -6.0]), "135°", "below the second line, past the first");
     assert_eq!(measured(&mut s, [2.0, 6.0]), "315°", "past both lines, outside the angle between them: the rest of the full turn");
+    assert_eq!(measured(&mut s, [8.0, 0.0]), "225°", "on the extension of the first line: the far ends, as before");
 
     // A line with nothing on the arc's side is carried out to the arc by an extension line that
     // starts at the vertex, so the arc's end is joined to the lines it measures.
@@ -178,6 +179,20 @@ fn angular_between_two_lines_measures_the_angle_that_holds_the_arc_location() {
         .map(|(l, _)| l.first().zip(l.last()).map_or(0.0, |(p, q)| p.dist(*q)))
         .fold(0.0_f64, f64::max);
     assert!(longest > 0.9 * radius, "an extension line runs from the vertex out to the arc: {longest} of {radius}");
+}
+#[test]
+fn angular_with_both_legs_on_extensions_keeps_no_associations() {
+    // Both lines start at one point and the arc location is behind it, so neither line has an end on
+    // the arc's side: both legs are extensions and carry no association. The dimension must not be
+    // re-associated from its definition points, which at large coordinates fall within snap range of
+    // a real endpoint and would collapse the dimension when that endpoint moves.
+    let mut s = Session::new();
+    let o = [1_000_000.0, 1_000_000.0];
+    let a = line(&mut s, o, [o[0] + 10.0, o[1]]);
+    let b = line(&mut s, o, [o[0] + 10.0, o[1] + 10.0]);
+    let at = [o[0] - 3.0, o[1] - 5.0];
+    let d = h(&s.execute("dimangular", &json!({ "lines": [a.hex(), b.hex()], "at": at })).unwrap());
+    assert!(dim(&s, d).assoc.is_empty(), "no leg has an end to tie to: {:?}", dim(&s, d).assoc);
 }
 #[test]
 fn interactive_angular_picks_polyline_segments() {

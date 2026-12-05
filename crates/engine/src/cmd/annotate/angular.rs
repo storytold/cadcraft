@@ -1,4 +1,4 @@
-use super::common::{DimText, add_dim, assoc_enabled, dim, hex_param, pick_at, segment_at, with_assoc};
+use super::common::{DimText, add_dim, add_dim_with, assoc_enabled, dim, hex_param, pick_at, segment_at, with_assoc};
 use super::{
     Accept, AssocSnap, DimAssoc, DimKind, EntityKind, Handle, Input, Interactive, Prompt, Result, Segment, Session, Step, Value, Vec2, bad, json,
     point_req, targets, v3,
@@ -22,7 +22,8 @@ struct Leg {
 fn sector_legs(v: Vec2, (a1, a2): (Vec2, Vec2), (b1, b2): (Vec2, Vec2), at: Vec2) -> Option<(Leg, Leg)> {
     let cross = |p: Vec2, q: Vec2| p.x * q.y - p.y * q.x;
     let (d1, d2, u) = ((a2 - a1).normalized(), (b2 - b1).normalized(), at - v);
-    if cross(d1, d2).abs() < 1e-12 || u.len() < 1e-12 {
+    let on_line = |d: Vec2| cross(u.normalized(), d).abs() < 1e-9;
+    if cross(d1, d2).abs() < 1e-12 || u.len() < 1e-12 || on_line(d1) || on_line(d2) {
         return None;
     }
     let ray = |d: Vec2| if u.dot(d) < 0.0 { -d } else { d };
@@ -89,7 +90,7 @@ pub(super) fn run_angular(s: &mut Session, p: &Value) -> Result<Value> {
         let (Some(h1), Some(h2)) = (hs.first(), hs.get(1)) else { return Err(bad("dimangular", "`lines` needs two line handles")) };
         let at = point_req("dimangular", p, "at")?;
         let k = angular_from_lines(s, *h1, *h2, at).ok_or_else(|| bad("dimangular", "objects must be two non-parallel lines"))?;
-        return Ok(json!({ "handle": add_dim(s, k)?.hex() }));
+        return Ok(json!({ "handle": add_two_line_angular(s, k)?.hex() }));
     }
     if let Some(h) = hex_param(p, "arc") {
         let at = point_req("dimangular", p, "at")?;
@@ -209,7 +210,7 @@ impl Interactive for AngularM {
                         _ => None,
                     };
                     let k = k.unwrap_or_else(|| dim(s, DimKind::Angular3P, at, a, b, v, ""));
-                    add_dim(s, self.text.apply(k))?;
+                    add_two_line_angular(s, self.text.apply(k))?;
                     Ok(Step::Done)
                 }
                 Input::Keyword(k) => {
@@ -382,4 +383,12 @@ impl Interactive for ArcLenM {
         }
         self.arc.map(|g| vec![self.text.apply(dim(s, DimKind::ArcLength, c, g.start_point(), g.end_point(), g.center, ""))]).unwrap_or_default()
     }
+}
+
+/// Add a two-line angular dimension with the associations `angular_from_lines` chose. A leg on a
+/// line's extension is not tied to the line; the dimension must not be re-associated from its
+/// definition points, or those (synthetic) points could attach to a nearby real endpoint.
+fn add_two_line_angular(s: &mut Session, k: EntityKind) -> Result<Handle> {
+    let from_lines = matches!(&k, EntityKind::Dimension(d) if matches!(d.kind, DimKind::Angular));
+    add_dim_with(s, k, !from_lines)
 }
