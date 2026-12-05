@@ -12,6 +12,11 @@ pub(super) struct CycleList {
 }
 
 impl CycleList {
+    #[cfg(test)]
+    pub(super) fn new(at: Pos2, items: Vec<(Handle, String, String)>) -> Self {
+        Self { at, items, shift: false, rows: Vec::new() }
+    }
+
     pub(super) fn row_at(&self, p: Pos2) -> Option<Handle> {
         self.rows.iter().zip(&self.items).find(|(r, _)| r.contains(p)).map(|(_, (h, _, _))| *h)
     }

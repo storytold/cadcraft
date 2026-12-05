@@ -183,6 +183,9 @@ pub fn install_io() {
         write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
         plot: Some(|d, space, opts| cadcraft_io::plotter::plot(d, space, opts).map_err(|e| e.to_string())),
     });
+    // The same reader for a drawing opened in the background, which can be cancelled and shows
+    // how far it has got (#3830).
+    cadcraft_engine::cmd::file::set_controlled_read(|b, name, control| cadcraft_io::read_controlled(b, name, control).map_err(|e| e.to_string()));
     // The same writers, with what an image draws short of the drawing (dashed lines past the
     // dash limit), so EXPORT, SAVEAS and PLOT can say so.
     cadcraft_engine::cmd::file::set_noted_io(cadcraft_engine::cmd::file::NotedIo {

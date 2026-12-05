@@ -181,6 +181,9 @@ pub struct CanvasState {
     pub(crate) dyn_hot: Option<(Handle, i32, cadcraft_engine::doc::dynblock::GripPart)>,
     pub(crate) dyn_menu: Option<(Handle, cadcraft_engine::doc::dynblock::DynGrip)>,
     pub(crate) dyn_menu_fresh: bool,
+    /// This pass's Esc closed the selection cycling list or a list grip's choices. Both close
+    /// before the command line reads the key, so it can't see them open (#3830).
+    pub(crate) esc_used: bool,
     /// Zoom to extents once the canvas size is known (after opening a drawing).
     pub zoom_pending: bool,
     pub build_ms: f64,
@@ -229,6 +232,12 @@ impl CanvasState {
     /// times they have been built.
     pub fn viewport_content(&self) -> Option<(Bounds2, u64)> {
         self.vp.key.and(self.vp.paper_bounds()).map(|b| (b, self.vp.builds))
+    }
+
+    /// Open the selection cycling list over `items` at `at`, as a click over them does.
+    #[cfg(test)]
+    pub(crate) fn open_cycle_list(&mut self, at: Pos2, items: Vec<(Handle, String, String)>) {
+        self.cycle = Some(CycleList::new(at, items));
     }
 
     /// The rows of the open selection cycling list (screen rectangle, object), top to bottom.
@@ -783,6 +792,7 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
     // The open selection cycling list highlights the object of the row under the pointer.
     if app.canvas.cycle.is_some() && crate::framework::escape_pressed(ui.ctx()) {
         app.canvas.cycle = None;
+        app.canvas.esc_used = true;
     }
     if let Some(c) = &app.canvas.cycle {
         app.canvas.hover = hover_pos.and_then(|hp| c.row_at(hp));
