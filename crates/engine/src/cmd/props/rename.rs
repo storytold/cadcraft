@@ -186,25 +186,38 @@ fn colour_dependent(d: &Drawing) -> bool {
     d.header.i64("PSTYLEMODE", 1) != 0
 }
 
-/// The plot style names a drawing of named plot styles holds, each once: `Normal`, which every
-/// such drawing has and which isn't renamed (by analogy with "You cannot rename the NORMAL
-/// style", the same page), and those its layers, objects (block definitions' included), saved
-/// layer states and CPLOTSTYLE name. Saving writes the `ACAD_PLOTSTYLENAME` dictionary from
-/// these. Styles a table defines that nothing names are not among them.
-fn plot_style_names(d: &Drawing) -> Vec<String> {
+/// The plot style names a drawing of named plot styles holds, borrowed, in the order a name's
+/// spelling is taken from: `Normal`, which every such drawing has and which isn't renamed (by
+/// analogy with "You cannot rename the NORMAL style", the same page), then those its layers,
+/// saved layer states and objects (block definitions' included) name. CPLOTSTYLE, a header
+/// value, comes after them in [`plot_styles_named`]. Saving writes the `ACAD_PLOTSTYLENAME`
+/// dictionary from these. Styles a table defines that nothing names are not among them. Every
+/// value held is yielded, `ByLayer`, `ByBlock` and empty ones too: [`plot_styles_named`] skips
+/// those, which are not names.
+fn plot_style_names(d: &Drawing) -> impl Iterator<Item = &str> {
     let entities = d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())).chain(d.blocks.values().flat_map(|b| b.entities.iter()));
     let layers = d.layers.iter().chain(d.layer_states.iter().flat_map(|s| s.layers.iter()));
-    let all = std::iter::once(cadcraft_doc::NORMAL_STYLE.to_string())
-        .chain(layers.map(|l| l.plot_style.clone()))
-        .chain(entities.map(|e| e.common.plot_style.clone()))
-        .chain(std::iter::once(d.header.str("CPLOTSTYLE", "ByLayer")));
-    // A set of the names seen, not a search of the list: a file can name many styles.
-    let mut seen = std::collections::HashSet::new();
-    let mut out: Vec<String> = Vec::new();
-    for n in all {
-        let n = n.trim();
-        if !n.is_empty() && !logical(n) && seen.insert(n.to_ascii_uppercase()) {
-            out.push(n.to_string());
+    std::iter::once(cadcraft_doc::NORMAL_STYLE).chain(layers.map(|l| l.plot_style.as_str())).chain(entities.map(|e| e.common.plot_style.as_str()))
+}
+
+/// For each of `names` (any case), the spelling of the first plot style name the drawing holds
+/// that matches it, or `None`: one walk of the drawing, which stops once every name is found, and
+/// a copy only of a name found. A drawing can hold many objects, nearly all `ByLayer`.
+fn plot_styles_named<const N: usize>(d: &Drawing, names: [&str; N]) -> [Option<String>; N] {
+    let mut out: [Option<String>; N] = std::array::from_fn(|_| None);
+    let current = d.header.str("CPLOTSTYLE", "ByLayer");
+    for held in plot_style_names(d).chain(std::iter::once(current.as_str())) {
+        let held = held.trim();
+        if held.is_empty() || logical(held) {
+            continue;
+        }
+        for (name, found) in names.iter().zip(out.iter_mut()) {
+            if found.is_none() && held.eq_ignore_ascii_case(name.trim()) {
+                *found = Some(held.to_string());
+            }
+        }
+        if out.iter().all(Option::is_some) {
+            break;
         }
     }
     out
@@ -229,9 +242,9 @@ pub(super) fn plotstyle(s: &mut Session, from: &str, to: &str) -> Result<()> {
     if from.trim().eq_ignore_ascii_case(cadcraft_doc::NORMAL_STYLE) || logical(from) {
         return Err(bad("rename", format!("the {} plot style cannot be renamed", from.trim())));
     }
-    let names = plot_style_names(d);
-    let old = any_named(names.iter(), from.trim()).ok_or_else(|| bad("rename", format!("no plot style `{}`", from.trim())))?;
-    if !to.eq_ignore_ascii_case(&old) && names.iter().any(|n| n.eq_ignore_ascii_case(&to)) {
+    let [old, taken] = plot_styles_named(d, [from.trim(), &to]);
+    let old = old.ok_or_else(|| bad("rename", format!("no plot style `{}`", from.trim())))?;
+    if !to.eq_ignore_ascii_case(&old) && taken.is_some() {
         return Err(bad("rename", format!("a plot style `{to}` already exists")));
     }
     if old == to {
@@ -300,7 +313,10 @@ fn stored(d: &Drawing, table: &str, name: &str) -> Option<String> {
         "ucs" => any_named(d.ucss.iter().map(|t| &t.name), name),
         "vport" => any_named(d.vports.iter().filter(|v| !v.is_active()).map(|t| &t.name), name),
         "material" => any_named(material_names(d).iter(), name),
-        "plotstyle" => any_named(plot_style_names(d).iter(), name),
+        "plotstyle" => {
+            let [held] = plot_styles_named(d, [name]);
+            held
+        }
         _ => Some(name.to_string()),
     }
 }

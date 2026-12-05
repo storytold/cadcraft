@@ -419,3 +419,54 @@ fn json_plot_style_rename_refuses_as_the_prompts_do() {
     s.execute("rename", &json!({ "table": "plotstyle", "from": "lonely", "to": "Single" })).unwrap();
     assert_eq!(s.doc().unwrap().header.str("CPLOTSTYLE", ""), "Single");
 }
+
+#[test]
+fn a_drawing_of_many_by_layer_objects_refuses_a_taken_name_and_renames_to_a_free_one() {
+    // Nearly every object plots ByLayer: the layer Walls names Pen1, and only the object after
+    // the 5,000 ByLayer ones names Ink, so finding Ink walks past them.
+    let mut s = Session::new();
+    s.doc_mut().unwrap().header.set_i64("PSTYLEMODE", 0);
+    s.execute("layer.new", &json!({ "name": "Walls" })).unwrap();
+    s.execute("layer.set", &json!({ "name": "Walls", "plotStyle": "Pen1" })).unwrap();
+    let line = s.execute("line", &json!({ "points": [[0, 0], [1, 0]] })).unwrap()["handles"][0].as_str().unwrap().to_string();
+    let d = s.doc_mut().unwrap();
+    let proto = d.model.iter().find(|e| e.handle.hex() == line).unwrap().as_ref().clone();
+    assert_eq!(proto.common.plot_style, "ByLayer");
+    for _ in 0..5000 {
+        let mut e = proto.clone();
+        e.handle = d.new_handle();
+        d.model.push(e);
+    }
+    let mut last = proto.clone();
+    last.handle = d.new_handle();
+    last.common.plot_style = "Ink".into();
+    d.model.push(last);
+    // An object with no plot style name (a damaged file): an empty value is not a name.
+    let mut blank = proto.clone();
+    blank.handle = d.new_handle();
+    blank.common.plot_style = String::new();
+    d.model.push(blank);
+    let undo = s.state().unwrap().undo.len();
+    let err = s.execute("rename", &json!({ "table": "plotstyle", "from": "", "to": "Named" })).unwrap_err().to_string();
+    assert!(err.contains("no plot style"), "{err}");
+    assert!(says(&said(&mut s, "-RENAME P pen1 INK\n"), "A plot style named \"INK\" already exists."));
+    let err = s.execute("rename", &json!({ "table": "plotstyle", "from": "Pen1", "to": "ink" })).unwrap_err().to_string();
+    assert!(err.contains("already exists"), "{err}");
+    assert_eq!(s.state().unwrap().undo.len(), undo, "a refused rename records no step");
+    // The layer's spelling, found first, is the stored one: renaming to an object's other
+    // spelling of the same name is a rename, and gives every holder that spelling.
+    let mut shout = proto.clone();
+    shout.handle = s.doc_mut().unwrap().new_handle();
+    shout.common.plot_style = "PEN1".into();
+    s.doc_mut().unwrap().model.push(shout);
+    let undo = s.state().unwrap().undo.len();
+    said(&mut s, "-RENAME P pen1 PEN1\n");
+    assert_eq!(s.state().unwrap().undo.len(), undo + 1);
+    assert_eq!(s.doc().unwrap().layer("Walls").unwrap().plot_style, "PEN1");
+    said(&mut s, "-RENAME P pen1 Free\n");
+    assert_eq!(s.state().unwrap().undo.len(), undo + 2, "one undo step");
+    let d = s.doc().unwrap();
+    assert_eq!(d.layer("Walls").unwrap().plot_style, "Free");
+    let styles: Vec<&str> = d.model.iter().map(|e| e.common.plot_style.as_str()).filter(|p| *p != "ByLayer").collect();
+    assert_eq!(styles, ["Ink", "", "Free"]);
+}
