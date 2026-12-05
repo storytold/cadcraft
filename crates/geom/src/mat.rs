@@ -51,13 +51,27 @@ impl Mat3 {
     }
     /// `self * o`: apply `o` first, then `self`.
     pub fn then_before(self, o: Mat3) -> Mat3 {
+        self.compose(o, |left, right| left + right)
+    }
+
+    /// Compose transforms for straight-edge picking. Round off a residue when two matrix
+    /// products cancel to machine precision. Apply the outer translation after that comparison.
+    pub fn then_before_stable(self, o: Mat3) -> Mat3 {
+        self.compose(o, |left, right| {
+            let sum = left + right;
+            let bound = (4.0 * f64::EPSILON) * left.abs() + (4.0 * f64::EPSILON) * right.abs();
+            if sum.is_finite() && sum.abs() <= bound { 0.0 } else { sum }
+        })
+    }
+
+    fn compose(self, o: Mat3, sum: impl Fn(f64, f64) -> f64) -> Mat3 {
         Mat3 {
-            a: self.a * o.a + self.c * o.b,
-            b: self.b * o.a + self.d * o.b,
-            c: self.a * o.c + self.c * o.d,
-            d: self.b * o.c + self.d * o.d,
-            e: self.a * o.e + self.c * o.f + self.e,
-            f: self.b * o.e + self.d * o.f + self.f,
+            a: sum(self.a * o.a, self.c * o.b),
+            b: sum(self.b * o.a, self.d * o.b),
+            c: sum(self.a * o.c, self.c * o.d),
+            d: sum(self.b * o.c, self.d * o.d),
+            e: sum(self.a * o.e, self.c * o.f) + self.e,
+            f: sum(self.b * o.e, self.d * o.f) + self.f,
         }
     }
     /// Apply `self` first, then `o`.

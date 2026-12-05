@@ -67,6 +67,18 @@ pub(crate) fn proxy(b: &mut Builder, ctx: &Ctx, e: &Entity, u: &cadcraft_doc::Un
     }
 }
 
+/// Use the exact axes of a quarter turn for the straight-edge selection pass.
+fn exact_quarter_turn(angle: f64) -> Option<Mat3> {
+    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+    match angle.rem_euclid(TAU) {
+        0.0 => Some(Mat3::IDENTITY),
+        FRAC_PI_2 => Some(Mat3 { a: 0.0, b: 1.0, c: -1.0, d: 0.0, ..Mat3::IDENTITY }),
+        PI => Some(Mat3::scale(-1.0, -1.0)),
+        a if a == PI + FRAC_PI_2 => Some(Mat3 { a: 0.0, b: -1.0, c: 1.0, d: 0.0, ..Mat3::IDENTITY }),
+        _ => None,
+    }
+}
+
 /// `own` is the reference's resolved transparency without its locked-layer fade: what ByBlock
 /// children inherit (a child fades only for its own layer).
 pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert, rgb: Ink, own: u8) {
@@ -81,14 +93,21 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
         let mut carried = None;
         let cols = ins.cols.clamp(1, 10_000);
         let rows = ins.rows.clamp(1, 10_000);
+        let rotation = if b.straight { exact_quarter_turn(ins.rotation) } else { None };
+        let base = blk.base.xy();
+        let transform = rotation.map_or_else(|| ins.transform(base), |m| ins.transform_with_rotation(base, m));
         'copies: for r in 0..rows {
             for c in 0..cols {
                 if !b.expand() {
                     break 'copies;
                 }
-                let off = Vec2::new(ins.col_spacing * f64::from(c), ins.row_spacing * f64::from(r)).rotate(ins.rotation);
-                let m = Mat3::translate(off).then_before(ins.transform(blk.base.xy()));
-                let sub = Ctx { block: Some(blk), block_pstyle: b.named, block_transparency: own, ..sub_ctx(ctx, e, m) };
+                let off = Vec2::new(ins.col_spacing * f64::from(c), ins.row_spacing * f64::from(r));
+                let off = rotation.map_or_else(|| off.rotate(ins.rotation), |m| m.apply_vec(off));
+                let m = Mat3::translate(off).then_before(transform);
+                let mut sub = Ctx { block: Some(blk), block_pstyle: b.named, block_transparency: own, ..sub_ctx(ctx, e, m) };
+                if b.straight {
+                    sub.xf = ctx.xf.then_before_stable(m);
+                }
                 // XCLIP: the copy is drawn on its own, then cut to the boundary.
                 let clip = xclip_region(ins, &sub.xf);
                 let mut part = clip.as_ref().map(|_| b.part());
@@ -179,6 +198,10 @@ fn xclip_region(ins: &cadcraft_doc::Insert, xf: &Mat3) -> Option<(clip::PolyClip
 /// The clipping boundary's frame as XCLIPFRAME says: 0 hidden, 1 shown and plotted, 2 shown but
 /// not plotted (the default).
 fn xclip_frame(b: &mut Builder, ctx: &Ctx, region: &clip::PolyClip, rgb: Ink) {
+    if b.straight {
+        // A selection along a fence looks for the block's own edges, not its clip frame.
+        return;
+    }
     let mode = ctx.d.header.i64("XCLIPFRAME", 2);
     if mode == 0 || (b.plotting && mode != 1) {
         return;

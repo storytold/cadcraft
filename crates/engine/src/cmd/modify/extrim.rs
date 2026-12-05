@@ -409,7 +409,7 @@ fn plan(d: &Drawing, space: &cadcraft_doc::Space, frozen: &[String], edge: &Edge
     let tol = edge.gap / 20.0;
     let mut p = Plan::default();
     let mut stretches_total = 0;
-    for h in crate::select::select_fence_in(d, space, frozen, &trace) {
+    for h in crate::select::select_fence_crossings_in(d, space, frozen, &trace) {
         if h == edge.handle {
             continue;
         }
