@@ -83,7 +83,7 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
         match mode {
             cadcraft_doc::AnnoDraw::Hidden => return,
             cadcraft_doc::AnnoDraw::Scaled(f) => {
-                let mut scaled = cadcraft_doc::anno_scaled(e, f);
+                let mut scaled = ctx.d.anno_scaled(e, f);
                 scaled.common.anno_scales.clear();
                 return entity_parts(b, ctx, &scaled);
             }

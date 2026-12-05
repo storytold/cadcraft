@@ -1,7 +1,7 @@
 //! A TEXT or MTEXT whose file stores a height of 0 (the DXF reader keeps it as 1e-9) is drawn and
 //! measured at the height a new text gets: its style's fixed height, else TEXTSIZE.
 
-use cadcraft_doc::{Common, Drawing, EntityKind, MText, MTextBackground, Space, Text, TextStyle};
+use cadcraft_doc::{AnnoScale, Common, Drawing, EntityKind, MText, MTextBackground, Space, Text, TextStyle};
 use cadcraft_geom::{Bounds2, Vec3};
 use cadcraft_render::{Options, build};
 
@@ -41,11 +41,17 @@ fn mtext(height: f64, style: &str) -> EntityKind {
 /// A drawing with TEXTSIZE 3 and a style "FIXED" of fixed height 5, holding `kind` alone: the box
 /// of what it draws, and its extents.
 fn drawn_and_extents(kind: EntityKind) -> (Bounds2, Bounds2) {
+    drawn_and_extents_with(kind, Common::default())
+}
+
+/// [`drawn_and_extents`] for an object with `common`.
+fn drawn_and_extents_with(kind: EntityKind, common: Common) -> (Bounds2, Bounds2) {
     let mut d = Drawing::new_metric();
     d.header.set_f64("TEXTSIZE", 3.0);
     let standard = d.text_style("Standard").cloned().unwrap_or_default();
     d.text_styles.push(TextStyle { name: "FIXED".into(), height: 5.0, ..standard });
-    d.add(&Space::Model, Common::default(), kind).unwrap();
+    d.header.set_str("CANNOSCALE", "1:100");
+    d.add(&Space::Model, common, kind).unwrap();
     let l = build(&d, &Space::Model, &Options::default());
     let mut drawn = Bounds2::EMPTY;
     for p in &l.prims {
@@ -90,5 +96,23 @@ fn a_masked_mtext_stored_without_a_height_gets_the_border_of_its_drawn_height() 
         assert!(same(drawn, drawn_sized), "{stored}: drawn {drawn:?}, at 3: {drawn_sized:?}");
         // The border reaches past the text by (1.5 - 1) * 3 on each side.
         assert!((unmasked.min.x - drawn.min.x - 1.5).abs() < 1e-6, "{stored}: border {:?} vs text {unmasked:?}", drawn);
+    }
+}
+
+/// An annotative text stored without a height takes the paper height a new text gets, and that
+/// is scaled to the annotation scale: at 1:100 with TEXTSIZE 3 it is drawn 300 high, as one
+/// stored 3 high is, not 3 (the fallback unscaled) or 1e-7 (the reader's 1e-9 scaled).
+#[test]
+fn an_annotative_text_stored_without_a_height_takes_the_scaled_text_size() {
+    let anno = || Common { anno_scales: vec![AnnoScale::new("1:100", 1.0, 100.0)], ..Default::default() };
+    for stored in [0.0, 1e-9] {
+        for (kind, sized) in [(text(stored, "Standard"), text(3.0, "Standard")), (mtext(stored, "Standard"), mtext(3.0, "Standard"))] {
+            let name = format!("{stored} {}", if matches!(kind, EntityKind::Text(_)) { "TEXT" } else { "MTEXT" });
+            let (drawn, extents) = drawn_and_extents_with(kind, anno());
+            let (drawn_sized, extents_sized) = drawn_and_extents_with(sized, anno());
+            assert!(drawn_sized.height() > 100.0, "{name}: scaled at all: {drawn_sized:?}");
+            assert!(same(drawn, drawn_sized), "{name}: drawn {drawn:?}, at 3: {drawn_sized:?}");
+            assert!(same(extents, extents_sized), "{name}: extents {extents:?}, at 3: {extents_sized:?}");
+        }
     }
 }
