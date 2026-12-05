@@ -25,18 +25,24 @@ impl Session {
         let ext = st.doc.extents(&Space::Model);
         // The current tile (the first), or the lone untiled view, keeps its saved twist.
         let twist = cadcraft_geom::norm_angle(st.doc.vports.iter().find(|c| c.is_active()).and_then(|c| c.tiles.first()).map_or(0.0, |t| t.twist));
+        let mut too_large = false;
         if let Some(v) = saved {
             st.set_view_quiet(View { twist, ..v });
-        } else if ext.is_empty() {
-            st.set_view_quiet(View { twist, ..st.view() });
+        } else if let Some(v) = crate::view::open_fit(ext, twist, self.viewport_px) {
+            st.set_view_quiet(v);
         } else {
-            let (center, w, h) = View::twisted_box(ext, twist);
-            st.set_view_quiet(View { center, height: (h.max(w * self.viewport_px.1 / self.viewport_px.0.max(1.0)) * 1.1).max(1e-6), twist });
+            // Nothing to fit, or too large for a view: the new-drawing view, keeping the twist.
+            too_large = !ext.is_empty();
+            st.set_view_quiet(View { twist, ..st.view() });
         }
+        st.open_fit_refused = too_large;
         self.end_running();
         self.docs.push(st);
         self.active = self.docs.len() - 1;
         self.bump_doc_epoch();
+        if too_large {
+            self.echo(crate::view::OPEN_TOO_LARGE);
+        }
         self.active
     }
 

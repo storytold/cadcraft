@@ -63,6 +63,9 @@ pub struct DocState {
     /// DATALINKUPDATE reads these also outside the drawing's folder ([`crate::doc_path`]). Kept
     /// with the open drawing only, never saved.
     pub(crate) chosen_links: std::collections::HashMap<std::path::PathBuf, u64>,
+    /// OPEN could not fit the drawing's own extents in a view and said so: the xref pass after
+    /// it does not say it again, nor measure the drawing again to find out (#3812).
+    pub(crate) open_fit_refused: bool,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -95,6 +98,7 @@ impl DocState {
             erased: Default::default(),
             fonts_noted: String::new(),
             chosen_links: Default::default(),
+            open_fit_refused: false,
         }
     }
     /// The drawing has changes not saved to its file, or the Block Editor has changes not yet
@@ -356,8 +360,9 @@ impl DocState {
     pub fn zoom_aspect(&self, screen: f64) -> f64 {
         self.zoom_viewport().map_or(screen, |v| v.width / v.height)
     }
-    /// Set the view ZOOM works on (see [`Self::zoom_frame`]), recording view history.
-    pub fn set_zoom_frame(&mut self, f: View) {
+    /// Set the view ZOOM works on (see [`Self::zoom_frame`]), recording view history. False when
+    /// the view is refused (too large to keep, see [`Self::set_view`]) and nothing changed.
+    pub fn set_zoom_frame(&mut self, f: View) -> bool {
         let v = match self.zoom_viewport() {
             // The screen view that `store_view` maps to this model view of the viewport.
             Some(vp) => {
@@ -369,7 +374,7 @@ impl DocState {
             }
             None => f,
         };
-        self.set_view(v);
+        self.set_view(v)
     }
     /// Set without recording view history (realtime pan/zoom frames).
     pub fn set_view_quiet(&mut self, v: View) {
