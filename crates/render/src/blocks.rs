@@ -152,7 +152,8 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
 /// The stand-in for a missing external reference: its stored path as a line of text at the
 /// insertion point, along the reference's rotation, TEXTSIZE high at the reference's scale. The
 /// path is shown as stored: `%` and `\` are written as text codes, so a `%%d` or `\U+` in it is
-/// not read as one.
+/// not read as one. Control characters (a line break, a tab, an escape) are left out, and at most
+/// 260 characters are shown.
 fn missing_xref(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert, path: &str) {
     let size = ctx.d.header.f64("TEXTSIZE", 2.5);
     let size = if size.is_finite() && size > 0.0 { size } else { 2.5 };
@@ -164,6 +165,7 @@ fn missing_xref(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Inse
         height: size * scale,
         value: path
             .chars()
+            .filter(|c| !c.is_control())
             .take(260)
             .map(|c| match c {
                 '%' => "%%%".to_string(),

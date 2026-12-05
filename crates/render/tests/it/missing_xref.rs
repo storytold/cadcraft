@@ -54,6 +54,10 @@ fn a_missing_xref_draws_its_path_at_its_insertion_point() {
     // A path is shown as stored, not read as text codes: one made only of codes still shows.
     let codes = drawn_path(XrefStatus::NotFound, "%%u%%o\\U+0041");
     assert!(!codes.is_empty() && codes.width() > 4.0 * codes.height(), "{codes:?}");
+    // Control characters in a stored path are left out: the label is the path without them.
+    let plain = drawn_path(XrefStatus::NotFound, "C:/xref/site.dwg");
+    let controls = drawn_path(XrefStatus::NotFound, "C:/xref/\n\r\t\u{1b}\u{7f}\u{85}site.dwg");
+    assert!(!plain.is_empty() && plain.min.dist(controls.min) < 1e-9 && plain.max.dist(controls.max) < 1e-9, "{plain:?} vs {controls:?}");
     // An xref the user unloaded, or one not looked for yet, still draws nothing.
     for status in [XrefStatus::Unloaded, XrefStatus::NotLoaded] {
         assert!(drawn(status).is_empty(), "{status:?}");
