@@ -1160,3 +1160,21 @@ fn layout_lookups_by_name_cost_about_the_same_for_any_table_size() {
     d.layouts = long_names("L").zip(1..).map(|(n, tab)| Layout::new(&n, tab)).collect();
     lookups_by_name_are_quick("L", |n| d.layout(n).is_some());
 }
+
+#[test]
+fn dimension_linetype_overrides_compare_effective_names() {
+    let mut d = Drawing::default();
+    for var in ["DIMLTYPE", "DIMLTEX1", "DIMLTEX2"] {
+        d.header.set_str(var, "byBLOCK");
+    }
+    assert!(d.dim_overrides().is_empty());
+
+    let style = d.dim_styles.iter_mut().find(|s| s.name.eq_ignore_ascii_case("Standard")).unwrap();
+    style.dim_linetype = "ByBlock".into();
+    style.ext_linetype1 = "DASHED".into();
+    style.ext_linetype2 = "ByLayer".into();
+    d.header.set_str("DIMLTYPE", "");
+    d.header.set_str("DIMLTEX1", "dashed");
+    d.header.set_str("DIMLTEX2", "ByBlock");
+    assert_eq!(d.dim_overrides(), serde_json::Map::from_iter([("extLinetype2".into(), serde_json::json!("ByBlock"))]));
+}

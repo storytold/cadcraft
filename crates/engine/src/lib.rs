@@ -20,6 +20,7 @@ pub mod blockedit;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod capped_read;
 pub mod cmd;
+pub mod disk_stamp;
 pub mod doc_path;
 pub mod drawlock;
 pub mod file_access;
@@ -62,6 +63,13 @@ pub use cmd::blocks::attedit::{AttributeRow, attributes};
 pub use cmd::hatch::{HatchPicks, PatternChoice, PickMode, pattern_choices, pattern_choices_in, register_drawing_patterns};
 pub use cmd::{CommandInfo, CommandSpec, command_specs, find_command};
 pub use prompt::{Accept, AttribAsk, AttribEntry, DisplayOnly, Drag, EditorKind, Input, Interactive, Picker, Prompt, Step, TextEditor};
+
+/// The most selected objects [`Session::selection_anno_others`] shows at their other scales (as
+/// grips, a big selection is drawn without them).
+pub const MAX_ANNO_OTHERS: usize = 200;
+/// The most faded representations [`Session::selection_anno_others`] makes for a whole selection
+/// (each selected object can support many scales).
+pub const MAX_ANNO_FADED: usize = 1000;
 
 mod doc_state;
 mod error;
