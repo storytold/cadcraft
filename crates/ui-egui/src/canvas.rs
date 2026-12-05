@@ -37,7 +37,7 @@ use grips::{click_grip, draw_selection_grips, grip_at, grip_menu, grip_options};
 use list::{AnnoOthers, OnlyList, PrimIndex, draw_anno_others, ensure_list, rebuilt_preview};
 #[cfg(test)]
 use list::{preview_options, prims_of};
-use pick::{edit_text_at, hatch_at, wheel_zoom_points};
+use pick::{array_at, edit_text_at, hatch_at, wheel_zoom_points};
 #[cfg(test)]
 use viewport::viewport_highlight_tolerance;
 use viewport::{HoverPart, VpContent, VpHighlight, draw_vp_content, ensure_vp_content};
@@ -734,6 +734,18 @@ fn handle_double_click(app: &mut CadApp, ctx: DoubleClickContext<'_>) -> Option<
         app.session.set_selection(vec![h]);
         crate::hatchdlg::open_edit(app);
         hatch_dialog = true;
+    }
+    // Double-click an array (no command running) to edit it in the live Array window. The click is
+    // used up: it must not also start a grip edit on the array's grips below.
+    if inside
+        && double
+        && app.session.running.is_none()
+        && let Some(hp) = hover
+        && let Some(h) = array_at(app, xf.to_world(hp), scale)
+    {
+        app.session.set_selection(vec![h]);
+        crate::arraydlg::open_edit(app);
+        return Some(true);
     }
 
     Some(hatch_dialog)

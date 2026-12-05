@@ -453,7 +453,7 @@ fn apply_params(a: &mut ArrayParams, p: &Value, to_local: &Mat3) -> Result<()> {
                 k.fill = fill_angle(f)?;
             }
             if let Some(b) = num_param(p, "angleBetween")? {
-                k.fill = fill_from_between(b, k.items)?;
+                k.fill = super::fill_for_between(u64::from(k.items), b)?;
             }
             if let Some(r) = p.get("rotate").and_then(Value::as_bool) {
                 k.rotate = r;
@@ -471,18 +471,6 @@ fn fill_angle(f: f64) -> Result<f64> {
         return Err(other("Requires a fill angle between -360 and 360 degrees (not 0)."));
     }
     Ok(f.clamp(-360.0, 360.0))
-}
-
-fn fill_from_between(b: f64, items: u32) -> Result<f64> {
-    if b.abs() < 1e-9 {
-        return Err(other("Requires a nonzero angle."));
-    }
-    let n = f64::from(items);
-    let fill = if (b.abs() * n - 360.0).abs() < 1e-9 { 360.0 * b.signum() } else { b * (n - 1.0).max(1.0) };
-    if fill.abs() > 360.0 + 1e-9 {
-        return Err(other("The items would span more than 360 degrees; enter a smaller angle or fewer items."));
-    }
-    Ok(fill)
 }
 
 fn run_arrayedit(s: &mut Session, p: &Value) -> Result<Value> {
@@ -591,6 +579,85 @@ struct EditM {
     sel: SelectPhase,
     rep_objs: Vec<Handle>,
     rep_block: Option<String>,
+    /// The array's live parameters, cached for the window (`array_live` has no `Session`).
+    live: Option<crate::ArrayLive>,
+}
+
+/// The array window's view of stored array parameters (`edit: true`).
+fn live_of(p: &ArrayParams, to_world: Option<Mat3>) -> crate::ArrayLive {
+    let (kind, cols, rows, cs, rs, elev, items, fill, rotate, center, between) = match &p.kind {
+        ArrayKind::Rect(r) => (
+            crate::ArrayLiveKind::Rectangular,
+            u64::from(r.cols),
+            u64::from(r.rows),
+            r.col_spacing,
+            r.row_spacing,
+            r.row_elevation,
+            0,
+            0.0,
+            false,
+            None,
+            None,
+        ),
+        ArrayKind::Polar(k) => {
+            let between = match k.items {
+                0 | 1 => k.fill,
+                n if (k.fill.abs() - 360.0).abs() < 1e-9 => k.fill / f64::from(n),
+                n => k.fill / f64::from(n - 1),
+            };
+            (
+                crate::ArrayLiveKind::Polar,
+                0,
+                u64::from(k.rows),
+                0.0,
+                k.row_spacing,
+                k.row_elevation,
+                u64::from(k.items),
+                k.fill,
+                k.rotate,
+                to_world.map(|m| m.apply(k.center)),
+                Some(between),
+            )
+        }
+    };
+    crate::ArrayLive {
+        kind,
+        cols,
+        rows,
+        col_spacing: cs,
+        row_spacing: rs,
+        levels: u64::from(p.levels),
+        level_spacing: p.level_spacing,
+        row_elevation: elev,
+        associative: true,
+        items,
+        fill,
+        rotate,
+        center,
+        between,
+        edit: true,
+    }
+}
+
+/// The window's defaults before an array is selected (the Select stage).
+fn default_live() -> crate::ArrayLive {
+    crate::ArrayLive {
+        kind: crate::ArrayLiveKind::Rectangular,
+        cols: 1,
+        rows: 1,
+        col_spacing: 0.0,
+        row_spacing: 0.0,
+        levels: 1,
+        level_spacing: 0.0,
+        row_elevation: 0.0,
+        associative: true,
+        items: 0,
+        fill: 0.0,
+        rotate: false,
+        center: None,
+        between: None,
+        edit: true,
+    }
 }
 
 impl EditM {
@@ -603,12 +670,38 @@ impl EditM {
         }
     }
 
-    /// Apply `f` to the array's parameters and rebuild it.
-    fn change(&self, s: &mut Session, f: impl FnOnce(&mut ArrayParams) -> Result<()>) -> Result<()> {
+    /// Apply `f` to the array's parameters and rebuild it. The window's live view is refreshed
+    /// from the rebuilt array, so a failed change leaves both the array and the view untouched.
+    fn change(&mut self, s: &mut Session, f: impl FnOnce(&mut ArrayParams) -> Result<()>) -> Result<()> {
         let h = self.array.ok_or_else(|| other("No array selected."))?;
-        let (_, _, mut p) = array_of(s.doc()?, h)?;
+        let (ins, blk, mut p) = array_of(s.doc()?, h)?;
+        let to_world = match &p.kind {
+            ArrayKind::Polar(_) => Some(ins.transform(blk.base.xy())),
+            ArrayKind::Rect(_) => None,
+        };
         f(&mut p)?;
-        rebuild(s, h, p, None)
+        let live = live_of(&p, to_world);
+        rebuild(s, h, p, None)?;
+        self.live = Some(live);
+        Ok(())
+    }
+
+    /// Refresh the window's cached live view from the array as it is now.
+    fn refresh(&mut self, s: &Session) {
+        self.live = Some(match self.params(s) {
+            Some(p) => {
+                let to_world = self.array.and_then(|h| {
+                    let d = s.doc().ok()?;
+                    let (ins, blk, q) = array_of(d, h).ok()?;
+                    match q.kind {
+                        ArrayKind::Polar(_) => Some(ins.transform(blk.base.xy())),
+                        ArrayKind::Rect(_) => None,
+                    }
+                });
+                live_of(&p, to_world)
+            }
+            None => default_live(),
+        });
     }
 
     fn objs(&self, s: &Session) -> usize {
@@ -674,6 +767,116 @@ impl Interactive for EditM {
     fn name(&self) -> &'static str {
         "ARRAYEDIT"
     }
+    fn array_live(&self) -> Option<crate::ArrayLive> {
+        Some(self.live.clone().unwrap_or_else(default_live))
+    }
+    fn array_alive(&self, s: &Session) -> bool {
+        // Before an array is chosen the window opens disabled on the defaults.
+        if self.stage == Stage::Select {
+            return true;
+        }
+        // Otherwise the chosen handle must still name an array with stored parameters.
+        self.array.is_some() && self.params(s).is_some()
+    }
+    fn set_array_live(&mut self, s: &mut Session, v: &crate::ArrayLive) -> Result<()> {
+        // Refuse a kind that does not match the array before touching anything.
+        let kind = self.params(s).map(|p| match p.kind {
+            ArrayKind::Rect(_) => crate::ArrayLiveKind::Rectangular,
+            ArrayKind::Polar(_) => crate::ArrayLiveKind::Polar,
+        });
+        if let Some(k) = kind
+            && k != v.kind
+        {
+            return Err(other(if k == crate::ArrayLiveKind::Polar {
+                "That is a polar array; these are the rectangular parameters."
+            } else {
+                "That is a rectangular array; these are the polar parameters."
+            }));
+        }
+        // Validate exactly like ARRAYRECT/ARRAYPOLAR's apply_live, so the live window shows the
+        // same explicit errors and a refused value leaves the array (and the view) untouched.
+        match kind {
+            Some(crate::ArrayLiveKind::Rectangular) => {
+                if v.cols < 1 || v.rows < 1 || v.levels < 1 {
+                    return Err(other("Requires at least one column, row and level."));
+                }
+                if ![v.col_spacing, v.row_spacing, v.level_spacing, v.row_elevation].iter().all(|d| d.is_finite()) {
+                    return Err(other("Requires finite distances."));
+                }
+            }
+            Some(crate::ArrayLiveKind::Polar) => {
+                if v.items < 1 || v.rows < 1 || v.levels < 1 {
+                    return Err(other("Requires at least one item, row and level."));
+                }
+                if ![v.row_spacing, v.level_spacing, v.row_elevation].iter().all(|d| d.is_finite()) {
+                    return Err(other("Requires finite distances."));
+                }
+                if !v.fill.is_finite() || v.fill.abs() <= 0.0 || v.fill.abs() > 360.0 {
+                    return Err(other("Requires a fill angle between -360 and 360 degrees (not 0)."));
+                }
+                if let Some(c) = v.center
+                    && !c.is_finite()
+                {
+                    return Err(other("Requires a finite center point."));
+                }
+            }
+            None => {}
+        }
+        let to_world = self.array.and_then(|h| {
+            let d = s.doc().ok()?;
+            let (ins, blk, p) = array_of(d, h).ok()?;
+            match p.kind {
+                ArrayKind::Polar(_) => Some(ins.transform(blk.base.xy())),
+                ArrayKind::Rect(_) => None,
+            }
+        });
+        self.change(s, |p| {
+            p.levels = super::count32(v.levels);
+            p.level_spacing = v.level_spacing;
+            match &mut p.kind {
+                ArrayKind::Rect(r) => {
+                    r.cols = super::count32(v.cols);
+                    r.rows = super::count32(v.rows);
+                    r.col_spacing = v.col_spacing;
+                    r.row_spacing = v.row_spacing;
+                    r.row_elevation = v.row_elevation;
+                }
+                ArrayKind::Polar(k) => {
+                    let old_fill = k.fill;
+                    let old_between = match k.items {
+                        0 | 1 => k.fill,
+                        n if (k.fill.abs() - 360.0).abs() < 1e-9 => k.fill / f64::from(n),
+                        n => k.fill / f64::from(n - 1),
+                    };
+                    k.items = super::count32(v.items);
+                    k.rows = super::count32(v.rows);
+                    k.row_spacing = v.row_spacing;
+                    k.row_elevation = v.row_elevation;
+                    k.fill = match v.between {
+                        Some(b) if (!b.is_finite() || (b - old_between).abs() > 1e-12) && (v.fill - old_fill).abs() <= 1e-9 => {
+                            super::fill_for_between(v.items, b)?
+                        }
+                        _ => v.fill,
+                    };
+                    k.rotate = v.rotate;
+                    if let Some(c) = v.center {
+                        let w = to_world.ok_or_else(|| other("The array's scale is zero."))?;
+                        let to_local = w.inverse().ok_or_else(|| other("The array's scale is zero."))?;
+                        k.center = to_local.apply(c);
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        // A live edit changes the drawing: bump the revision so the canvas cache is invalidated
+        // and the preview refreshes on the next frame, without pushing an undo step.
+        s.touch();
+        Ok(())
+    }
+    fn array_set_main(&mut self) -> bool {
+        self.stage = Stage::Main;
+        true
+    }
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
         refuse_while_editing(s)?;
         let pre = s.selection();
@@ -683,6 +886,7 @@ impl Interactive for EditM {
             self.array = Some(*h);
             self.stage = Stage::Main;
         }
+        self.refresh(s);
         Ok(Step::Continue)
     }
     fn prompt(&self, s: &Session) -> Prompt {
@@ -753,11 +957,15 @@ impl Interactive for EditM {
         if stage == Select {
             return match i {
                 Input::Pick(hs) => {
-                    let d = s.doc()?;
-                    match hs.iter().copied().find(|h| d.entity(*h).and_then(|e| d.array_params(e)).is_some()) {
+                    let found = {
+                        let d = s.doc()?;
+                        hs.iter().copied().find(|h| d.entity(*h).and_then(|e| d.array_params(e)).is_some())
+                    };
+                    match found {
                         Some(h) => {
                             self.array = Some(h);
                             self.stage = Main;
+                            self.refresh(s);
                             Ok(Step::Continue)
                         }
                         None => Err(other("The object is not an associative array.")),
@@ -789,6 +997,7 @@ impl Interactive for EditM {
             (Main, _) => return self.main(s, i),
             (Base, Input::Point(p)) => {
                 rebase(s, h, *p)?;
+                self.refresh(s);
                 Main
             }
             (Base, Input::Enter) => {
@@ -799,6 +1008,7 @@ impl Interactive for EditM {
                 let at = ins.transform(blk.base.xy()).then_before(Mat3::translate(-src.base.xy())).apply(local.center());
                 if at.is_finite() {
                     rebase(s, h, at)?;
+                    self.refresh(s);
                 }
                 Main
             }
@@ -808,6 +1018,7 @@ impl Interactive for EditM {
                 let tol = s.pixel_size() * s.settings.pickbox;
                 let at = source_key_point(s.doc()?, h, *p, tol)?;
                 rebase(s, h, at)?;
+                self.refresh(s);
                 Main
             }
             (BaseKey, Input::Enter) => Base,
@@ -907,7 +1118,7 @@ impl Interactive for EditM {
                 Some(a) => {
                     self.change(s, |p| {
                         if let ArrayKind::Polar(k) = &mut p.kind {
-                            k.fill = if stage == Fill { fill_angle(a)? } else { fill_from_between(a, k.items)? };
+                            k.fill = if stage == Fill { fill_angle(a)? } else { super::fill_for_between(u64::from(k.items), a)? };
                         }
                         Ok(())
                     })?;

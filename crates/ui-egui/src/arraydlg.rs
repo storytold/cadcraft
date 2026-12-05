@@ -64,6 +64,21 @@ pub fn open(app: &mut CadApp, kind: ArrayLiveKind) {
     app.ui.dialog = Some("array".into());
 }
 
+/// Start ARRAYEDIT and open the window on it (no Cancel: only Exit).
+pub fn open_edit(app: &mut CadApp) {
+    let (uid, space) = {
+        let Ok(st) = app.session.state() else { return };
+        (st.uid, st.edit_space())
+    };
+    // The session, not `CadApp::start`: that one would come back here through the UI commands.
+    if let Err(e) = app.session.start("arrayedit") {
+        app.session.echo(e.to_string());
+        return;
+    }
+    app.array_dlg = Some(ArrayDlgState { error: None, hint: None, error_new: false, error_seen: false, uid, space });
+    app.ui.dialog = Some("array".into());
+}
+
 /// OK: finish the running array. True when the window closes.
 pub fn ok(app: &mut CadApp) -> bool {
     if let Some(st) = app.array_dlg.as_mut() {
@@ -105,6 +120,7 @@ enum Action {
     Ok,
     Cancel,
     PickCenter,
+    Keyword(&'static str),
 }
 
 /// A clamped 1..=1_000_000 DragValue; returns the widget response so the caller can label it.
@@ -113,7 +129,7 @@ fn count_field(ui: &mut egui::Ui, v: &mut u32) -> egui::Response {
 }
 
 /// The fields both kinds have; the counts come back through the caller's locals.
-fn common_fields(ui: &mut egui::Ui, rows: &mut u32, levels: &mut u32, live: &mut ArrayLive) -> (bool, bool) {
+fn common_fields(ui: &mut egui::Ui, rows: &mut u32, levels: &mut u32, live: &mut ArrayLive, associative: bool) -> (bool, bool) {
     let mut changed = false;
     let mut lost_focus = false;
     egui::Grid::new("array_common").num_columns(2).spacing(egui::vec2(12.0, 6.0)).show(ui, |ui| {
@@ -143,9 +159,11 @@ fn common_fields(ui: &mut egui::Ui, rows: &mut u32, levels: &mut u32, live: &mut
         lost_focus |= r.lost_focus();
         ui.end_row();
     });
-    let r = ui.checkbox(&mut live.associative, crate::tl!("Associative"));
-    changed |= r.changed();
-    lost_focus |= r.lost_focus();
+    if associative {
+        let r = ui.checkbox(&mut live.associative, crate::tl!("Associative"));
+        changed |= r.changed();
+        lost_focus |= r.lost_focus();
+    }
     (changed, lost_focus)
 }
 
@@ -169,27 +187,32 @@ fn rect_fields(ui: &mut egui::Ui, cols: &mut u32, live: &mut ArrayLive) -> (bool
 }
 
 /// The polar-only fields. "Pick center" asks the running command for the point; the window stays.
-fn polar_fields(ui: &mut egui::Ui, center: &mut Vec2, items: &mut u32, live: &mut ArrayLive, action: &mut Action) -> (bool, bool) {
+fn polar_fields(ui: &mut egui::Ui, center: &mut Vec2, items: &mut u32, live: &mut ArrayLive, action: &mut Action, pick: bool) -> (bool, bool, bool) {
     let mut changed = false;
     let mut lost_focus = false;
+    let mut center_changed = false;
     egui::Grid::new("array_polar").num_columns(2).spacing(egui::vec2(12.0, 6.0)).show(ui, |ui| {
         let label = ui.label(crate::tl!("Center X"));
         let r = ui.add(egui::DragValue::new(&mut center.x).speed(0.1)).labelled_by(label.id);
         changed |= r.changed();
+        center_changed |= r.changed();
         lost_focus |= r.lost_focus();
         ui.end_row();
         let label = ui.label(crate::tl!("Center Y"));
         let r = ui.add(egui::DragValue::new(&mut center.y).speed(0.1)).labelled_by(label.id);
         changed |= r.changed();
+        center_changed |= r.changed();
         lost_focus |= r.lost_focus();
         ui.end_row();
-        ui.label("");
-        let r = ui.button(crate::tl!("Pick center"));
-        lost_focus |= r.lost_focus();
-        if r.clicked() {
-            *action = Action::PickCenter;
+        if pick {
+            ui.label("");
+            let r = ui.button(crate::tl!("Pick center"));
+            lost_focus |= r.lost_focus();
+            if r.clicked() {
+                *action = Action::PickCenter;
+            }
+            ui.end_row();
         }
-        ui.end_row();
         let label = ui.label(crate::tl!("Items"));
         let r = count_field(ui, items).labelled_by(label.id);
         changed |= r.changed();
@@ -215,7 +238,12 @@ fn polar_fields(ui: &mut egui::Ui, center: &mut Vec2, items: &mut u32, live: &mu
         lost_focus |= r.lost_focus();
         ui.end_row();
     });
-    (changed, lost_focus)
+    (changed, lost_focus, center_changed)
+}
+/// The window's buttons: the confirm button is always `OK`; `Cancel` only shows in create mode
+/// (not while editing an existing array, where the window's X only hides it).
+fn buttons(edit: bool) -> (&'static str, bool) {
+    (crate::tl!("OK"), !edit)
 }
 
 /// Apply the window's edits, only when a widget reported a change this frame. A refused value is
@@ -264,9 +292,13 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         return;
     };
     let selecting = app.session.current_prompt().is_some_and(|p| p.accept.select);
-    let title = match live.kind {
-        ArrayLiveKind::Rectangular => crate::tl!("Rectangular Array"),
-        ArrayLiveKind::Polar => crate::tl!("Polar Array"),
+    let title = if live.edit {
+        crate::tl!("Edit Array")
+    } else {
+        match live.kind {
+            ArrayLiveKind::Rectangular => crate::tl!("Rectangular Array"),
+            ArrayLiveKind::Polar => crate::tl!("Polar Array"),
+        }
     };
     let mut edited = live.clone();
     let mut cols = live.cols.min(u64::from(u32::MAX)) as u32;
@@ -277,6 +309,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let mut action = Action::None;
     let mut changed = false;
     let mut lost_focus = false;
+    let mut center_changed = false;
     egui::Window::new(title)
         .id(egui::Id::unique("array_dialog"))
         .open(open)
@@ -288,13 +321,17 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
                 let fields = ui.add_enabled_ui(!selecting, |ui| {
                     let mut lost_focus = false;
-                    let (changed, lf) = match live.kind {
-                        ArrayLiveKind::Rectangular => rect_fields(ui, &mut cols, &mut edited),
-                        ArrayLiveKind::Polar => polar_fields(ui, &mut center, &mut items, &mut edited, &mut action),
+                    let (changed, lf, cc) = match live.kind {
+                        ArrayLiveKind::Rectangular => {
+                            let (changed, lf) = rect_fields(ui, &mut cols, &mut edited);
+                            (changed, lf, true)
+                        }
+                        ArrayLiveKind::Polar => polar_fields(ui, &mut center, &mut items, &mut edited, &mut action, !live.edit),
                     };
                     lost_focus |= lf;
-                    let (common_changed, common_lf) = common_fields(ui, &mut rows, &mut levels, &mut edited);
+                    let (common_changed, common_lf) = common_fields(ui, &mut rows, &mut levels, &mut edited, !live.edit);
                     lost_focus |= common_lf;
+                    center_changed = cc;
                     (changed | common_changed, lost_focus)
                 });
                 changed |= fields.inner.0;
@@ -308,11 +345,21 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             }
             ui.separator();
             ui.horizontal(|ui| {
-                if ui.add_enabled(!selecting, egui::Button::new(crate::tl!("OK"))).clicked() {
+                let (ok_label, show_cancel) = buttons(live.edit);
+                if ui.add_enabled(!selecting, egui::Button::new(ok_label)).clicked() {
                     action = Action::Ok;
                 }
-                if ui.button(crate::tl!("Cancel")).clicked() {
+                if show_cancel && ui.button(crate::tl!("Cancel")).clicked() {
                     action = Action::Cancel;
+                }
+                // Edit-only actions: sent to the running command only at the Main prompt.
+                let at_main = app.session.current_prompt().is_some_and(|p| p.keywords.iter().any(|k| k == "REPlace"));
+                if live.edit && at_main && !selecting {
+                    for kw in ["Source", "REPlace", "Base point", "RESet"] {
+                        if ui.button(kw).clicked() {
+                            action = Action::Keyword(kw);
+                        }
+                    }
                 }
                 if selecting {
                     ui.label(crate::tl!("Select objects first"));
@@ -325,9 +372,16 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     edited.items = u64::from(items);
     if live.kind == ArrayLiveKind::Polar && live.center.is_some() {
         edited.center = Some(center);
+        if !center_changed {
+            edited.center = None;
+        }
     }
     // Only the running command draws; a refused value is reported and the old one stays.
     apply_live(app, &edited, changed);
+    // A field change must repaint now so the canvas picks up the new revision on the next frame.
+    if changed {
+        ctx.request_repaint();
+    }
     match action {
         Action::Ok => {
             if ok(app) {
@@ -342,7 +396,13 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         Action::PickCenter => {
             app.session.array_pick_center();
         }
-        // The window's X: Cancel.
+        Action::Keyword(k) => {
+            // The command owns the flow: send the keyword and let it start its own sub-flow.
+            if let Err(e) = app.session.input(cadcraft_engine::Input::Keyword(k.into())) {
+                app.session.echo(e.to_string());
+            }
+        }
+        // The window's X: always cancel the command (create and edit).
         Action::None if !*open => {
             app.session.cancel();
             app.array_dlg = None;
