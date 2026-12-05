@@ -111,6 +111,8 @@ pub struct UiState {
     pub docking: docking::Workspace,
 
     pub interface_language: i18n::Preference,
+    #[serde(default)]
+    pub canvas_only: bool,
     pub show_toolsets: bool,
     pub show_palettes: bool,
     pub show_toolbar: bool,
@@ -213,6 +215,7 @@ impl Default for UiState {
             docking: docking::default_workspace(),
 
             interface_language: i18n::Preference::default(),
+            canvas_only: false,
             show_toolsets: true,
             show_palettes: true,
             show_toolbar: true,
@@ -1337,7 +1340,7 @@ impl CadApp {
             chrome::file_tabs(self, ui);
         }
         let has_doc = !self.session.docs.is_empty() && !self.ui.start_tab;
-        if has_doc && !self.ui.show_toolsets {
+        if has_doc && !self.ui.show_toolsets && !self.ui.canvas_only {
             palettes::toolsets_strip(self, ui);
         }
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.canvas)).show(ui, |ui| {
@@ -1780,6 +1783,21 @@ mod tests {
         }
         assert!(!a.session.lisp_running(), "the routine ended");
         assert!(a.agent_input_roots.is_none(), "then the folders are no longer in force");
+    }
+
+    #[test]
+    fn canvas_only_serde_round_trip_defaults_false() {
+        assert!(!UiState::default().canvas_only);
+        let ui: UiState = serde_json::from_value(json!({})).unwrap();
+        assert!(!ui.canvas_only);
+        for enabled in [false, true] {
+            let ui: UiState = serde_json::from_value(json!({ "canvasOnly": enabled })).unwrap();
+            assert_eq!(ui.canvas_only, enabled);
+            let serialized = serde_json::to_value(&ui).unwrap();
+            assert_eq!(serialized["canvasOnly"], enabled);
+            let restored: UiState = serde_json::from_value(serialized).unwrap();
+            assert_eq!(restored.canvas_only, enabled);
+        }
     }
 
     #[test]
