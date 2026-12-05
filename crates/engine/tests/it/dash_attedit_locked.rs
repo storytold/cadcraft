@@ -72,6 +72,18 @@ fn dash_attedit_with_parameters_skips_references_on_locked_layers() {
     assert_eq!((r["changed"].as_u64(), r["locked"].as_u64()), (Some(0), Some(0)), "{r}");
 }
 
+/// A reference given more than once is one object: it is counted once when left out, and its
+/// attributes are changed once (the replacement here contains the string replaced).
+#[test]
+fn dash_attedit_with_parameters_takes_a_repeated_handle_once() {
+    let Drawing { mut s, locked, free } = drawing();
+    let hs = [locked.hex(), locked.hex(), free.hex(), free.hex()];
+    let r = s.execute("-attedit", &json!({"find": "b", "replace": "bb", "handles": hs})).unwrap();
+    assert_eq!((r["changed"].as_u64(), r["locked"].as_u64()), (Some(2), Some(1)), "{r}");
+    assert_eq!(values(&s, locked), unchanged());
+    assert_eq!(values(&s, free), ("abbc".into(), "ubbu".into()));
+}
+
 #[test]
 fn dash_attedit_global_at_the_command_line_skips_references_on_locked_layers() {
     // Every attribute in the drawing: no selection asked for.

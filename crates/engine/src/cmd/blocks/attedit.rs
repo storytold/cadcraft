@@ -188,13 +188,15 @@ impl Default for Specs {
 
 /// The attributes of block references `hs` that match `specs`, as (block reference, attribute
 /// index), and how many references with a matching attribute were left out for being on a locked
-/// layer. Invisible attributes count only with `invisible` (or while ATTMODE shows them).
+/// layer. A reference given more than once is taken once. Invisible attributes count only with
+/// `invisible` (or while ATTMODE shows them).
 fn matching(s: &Session, hs: &[Handle], specs: &Specs, invisible: bool) -> Result<(Vec<(Handle, usize)>, usize)> {
     let d = s.doc()?;
     let invisible = invisible || d.header.i64("ATTMODE", 1) == 2;
     let mut out = Vec::new();
     let mut locked = 0;
-    for h in hs {
+    let mut seen = std::collections::HashSet::new();
+    for h in hs.iter().filter(|h| seen.insert(**h)) {
         let Some(EntityKind::Insert(ins)) = d.entity(*h).map(|e| &e.kind) else { continue };
         if !spec_matches(&specs.block, &ins.block) {
             continue;
