@@ -368,7 +368,6 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
         return;
     }
     let mut events = ctx.input(|i| i.events.clone());
-    let esc_reaches_open = esc_reaches_open(app, ctx);
     // With nothing focused, Escape is the window's cancel, which the runtime keeps out of egui's events.
     if crate::framework::window_cancel_pending(ctx) {
         events.push(egui::Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
@@ -444,7 +443,11 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
             egui::Event::Key { key, pressed: true, repeat, modifiers, .. } => match key {
                 Key::Enter => submit(app),
                 // A held Esc's repeats reach no one: the window's cancel comes once per press.
-                Key::Escape => escape_with(app, esc_reaches_open),
+                // Asked at the key: an Enter before it in the same pass can open a dialog that reads Esc.
+                Key::Escape => {
+                    let reaches = esc_reaches_open(app, ctx);
+                    escape_with(app, reaches);
+                }
                 Key::Backspace => {
                     let press = KeyPress { repeat, plain: !(modifiers.alt || modifiers.ctrl || modifiers.command) };
                     let erase = backspace_erases(

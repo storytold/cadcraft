@@ -566,6 +566,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// An Esc that comes in the same pass as the Enter that opens a dialog reading Esc is the
+    /// dialog's: whether it may reach the open is asked at the key, not before the pass's keys.
+    #[test]
+    fn an_escape_after_an_enter_that_opens_a_dialog_does_not_cancel_the_open() {
+        let dir = temp("esc-enter");
+        let a = dir.join("a.dxf");
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        app_frame(&mut app, &ctx, Vec::new());
+        app.opening.start_with(&a, slow);
+        let enter =
+            |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        let typed = egui::Event::Text("stylesmanager".into());
+        app_frame(&mut app, &ctx, vec![typed, enter(true), enter(false), esc_key(true), esc_key(false)]);
+        assert!(app.cmd.buffer.is_empty(), "the Enter ran what was typed");
+        assert!(app.opening.busy(), "the Esc went to the Plot Style Manager the Enter opened");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// On the Start page (Open Recent opens from there) Esc cancels the open too: a key repeat, an
     /// Esc the shortcut editor reads or one with a command running in the drawing behind the
     /// Start tab doesn't; a fresh press with nothing else does, and leaves that drawing alone.

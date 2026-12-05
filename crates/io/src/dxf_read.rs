@@ -111,6 +111,8 @@ struct Rx {
 #[cfg(test)]
 thread_local! {
     static CANCEL_AT_RECORD: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// Cancel the read while its text is split into groups, which has no check inside.
+    static CANCEL_IN_PARSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 impl Rx {
@@ -244,10 +246,16 @@ fn read_budgeted(
 ) -> Result<Drawing> {
     // Splitting the text into groups (craft-dxf) has no check inside; it is checked around.
     control.stage(ReadStage::ParsingDxf);
-    let tags = craft_dxf::parse(bytes).map_err(|e| IoError::Format(e.to_string()))?;
+    let parsed = craft_dxf::parse(bytes);
+    #[cfg(test)]
+    if CANCEL_IN_PARSE.with(std::cell::Cell::get) {
+        control.cancel();
+    }
+    // A cancel that came while the text was split wins over the split's own failure.
     if control.cancelled() {
         return Err(IoError::Cancelled);
     }
+    let tags = parsed.map_err(|e| IoError::Format(e.to_string()))?;
     let secs = section_slices(&tags);
     if secs.is_empty() {
         return Err(IoError::Format("no sections found".into()));
@@ -478,7 +486,7 @@ pub fn entity_from_groups(kind: &str, tags: &[Tag]) -> Option<(Common, EntityKin
 
 #[cfg(test)]
 mod cancel_tests {
-    use super::{CANCEL_AT_RECORD, ReadControl, ReadStage, read_with_origin};
+    use super::{CANCEL_AT_RECORD, CANCEL_IN_PARSE, ReadControl, ReadStage, read_with_origin};
     use crate::IoError;
 
     /// A DXF with `n` lines in ENTITIES and one block holding `n` lines.
@@ -528,6 +536,21 @@ mod cancel_tests {
         let control = ReadControl::new();
         control.cancel();
         let r = read_with_origin(not_a_drawing, false, &control);
+        assert!(matches!(r, Err(IoError::Cancelled)), "{:?}", r.err());
+        assert_eq!(control.progress().0, ReadStage::ParsingDxf);
+    }
+
+    /// A cancel that comes while the text is split into groups is a cancel even when the split
+    /// then fails.
+    #[test]
+    fn a_cancel_during_a_failing_split_is_a_cancel() {
+        let not_groups = b"abc\nx\n";
+        let r = read_with_origin(not_groups, false, &ReadControl::new());
+        assert!(matches!(r, Err(IoError::Format(_))), "not cancelled, the split fails: {:?}", r.err());
+        let control = ReadControl::new();
+        CANCEL_IN_PARSE.with(|c| c.set(true));
+        let r = read_with_origin(not_groups, false, &control);
+        CANCEL_IN_PARSE.with(|c| c.set(false));
         assert!(matches!(r, Err(IoError::Cancelled)), "{:?}", r.err());
         assert_eq!(control.progress().0, ReadStage::ParsingDxf);
     }
