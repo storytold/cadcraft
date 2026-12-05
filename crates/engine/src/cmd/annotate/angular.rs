@@ -1,8 +1,54 @@
-use super::common::{DimText, add_dim, assoc_enabled, dim, hex_param, pick_at, segment_at, with_assoc};
+use super::common::{DimText, add_dim, add_dim_with, assoc_enabled, dim, hex_param, pick_at, segment_at, with_assoc};
 use super::{
     Accept, AssocSnap, DimAssoc, DimKind, EntityKind, Handle, Input, Interactive, Prompt, Result, Segment, Session, Step, Value, Vec2, bad, json,
     point_req, targets, v3,
 };
+
+/// One leg of a two-line angular dimension: the point the measured angle runs to, the line's other
+/// point, and which end of the line the leg is (`None` for a leg on the line's extension).
+#[derive(Clone)]
+struct Leg {
+    far: Vec2,
+    near: Vec2,
+    snap_far: Option<AssocSnap>,
+    snap_near: Option<AssocSnap>,
+}
+
+/// The legs of the angle between two lines (a1-a2, b1-b2) meeting at `v`, chosen by the arc location
+/// `at`. Each line gives the leg on the side of `v` that `at` is on, measured along that line (the
+/// side of the perpendicular to the line through `v`); the arc runs from one leg to the other
+/// through `at`. A leg is the end of its line on that side of the vertex, or, when the line has none
+/// (the vertex is its end, as in two lines drawn from one point), its extension.
+fn sector_legs(v: Vec2, (a1, a2): (Vec2, Vec2), (b1, b2): (Vec2, Vec2), at: Vec2) -> Option<(Leg, Leg)> {
+    let cross = |p: Vec2, q: Vec2| p.x * q.y - p.y * q.x;
+    let (d1, d2, u) = ((a2 - a1).normalized(), (b2 - b1).normalized(), at - v);
+    let on_line = |d: Vec2| cross(u.normalized(), d).abs() < 1e-9;
+    // Coordinates so large that a few of their steps are as long as the arc's radius cannot place a
+    // leg end off the vertex: the old far-end selection applies.
+    let scale = v.x.abs().max(v.y.abs()).max(at.x.abs()).max(at.y.abs());
+    let too_coarse = scale * f64::EPSILON * 8.0 > u.len() * 0.5;
+    if cross(d1, d2).abs() < 1e-12 || u.len() < 1e-12 || too_coarse || on_line(d1) || on_line(d2) {
+        return None;
+    }
+    let ray = |d: Vec2| if u.dot(d) < 0.0 { -d } else { d };
+    let leg = |p: Vec2, q: Vec2, ray: Vec2| {
+        let side = |x: Vec2| (x - v).dot(ray);
+        let (far, near, snap_far, snap_near) =
+            if side(p) >= side(q) { (p, q, AssocSnap::Start, AssocSnap::End) } else { (q, p, AssocSnap::End, AssocSnap::Start) };
+        if side(far) > 1e-9 {
+            Leg { far, near, snap_far: Some(snap_far), snap_near: Some(snap_near) }
+        } else {
+            // Nothing of the line lies on this side: the leg is its extension, out to the arc. The
+            // renderer draws the extension line from the leg's end to the arc, so the end sits just
+            // off the vertex and the extension line runs the whole way.
+            // At large coordinates a millimetre fraction rounds away: the offset is at least a few steps of
+            // their own precision (sector_legs gives up when that is not well short of the arc's radius).
+            let off = (u.len() * 1e-3).max(scale * f64::EPSILON * 8.0);
+            Leg { far: v + ray * off, near: far, snap_far: None, snap_near: Some(snap_far) }
+        }
+    };
+    Some((leg(a1, a2, ray(d1)), leg(b1, b2, ray(d2))))
+}
 
 /// Two-line angular dimension (type 2) between two lines, attached to them.
 fn angular_from_lines(s: &Session, h1: Handle, h2: Handle, at: Vec2) -> Option<EntityKind> {
@@ -13,31 +59,34 @@ fn angular_from_lines(s: &Session, h1: Handle, h2: Handle, at: Vec2) -> Option<E
     };
     let ((a1, a2), (b1, b2)) = (line(h1)?, line(h2)?);
     let (v, _, _) = cadcraft_geom::line_line_infinite(a1, a2, b1, b2)?;
-    // Use the leg ends on the side of the picked arc location (the quadrant the user meant).
-    let pick = |p: Vec2, q: Vec2, snap_p: AssocSnap, snap_q: AssocSnap| {
-        let dir = if (p - v).len() > (q - v).len() { (p, snap_p) } else { (q, snap_q) };
-        let other = if dir.1 == AssocSnap::Start { (q, AssocSnap::End) } else { (p, AssocSnap::Start) };
-        let side = |x: Vec2| (x - v).normalized().dot((at - v).normalized());
-        if side(other.0) > side(dir.0) && other.0.dist(v) > 1e-9 { other } else { dir }
+    let (l1, l2) = match sector_legs(v, (a1, a2), (b1, b2), at) {
+        Some(legs) => legs,
+        None => {
+            // `at` on a line or at the vertex: the leg ends on the side of `at`, as far as there is one.
+            let pick = |p: Vec2, q: Vec2| {
+                let (far, near, sf, sn) =
+                    if (p - v).len() > (q - v).len() { (p, q, AssocSnap::Start, AssocSnap::End) } else { (q, p, AssocSnap::End, AssocSnap::Start) };
+                Leg { far, near, snap_far: Some(sf), snap_near: Some(sn) }
+            };
+            (pick(a1, a2), pick(b1, b2))
+        }
     };
-    let (p1, s1) = pick(a1, a2, AssocSnap::Start, AssocSnap::End);
-    let (p2, s2) = pick(b1, b2, AssocSnap::Start, AssocSnap::End);
     // A two-line angular dimension (type 2): line 1 is p13 -> p14, line 2 is defpt -> p15, p16 is on the arc.
-    // The picked leg end goes last in each pair, so the renderer measures between p14 and p15.
-    let (o1, t1) = if s1 == AssocSnap::Start { (a2, AssocSnap::End) } else { (a1, AssocSnap::Start) };
-    let (o2, t2) = if s2 == AssocSnap::Start { (b2, AssocSnap::End) } else { (b1, AssocSnap::Start) };
-    let mut k = dim(s, DimKind::Angular, o2, o1, p1, p2, "");
+    // The leg end goes last in each pair, so the renderer measures between p14 and p15.
+    let mut k = dim(s, DimKind::Angular, l2.near, l1.near, l1.far, l2.far, "");
     if let EntityKind::Dimension(d) = &mut k {
         d.p16 = v3(at);
     }
     let mut assoc = Vec::new();
     if assoc_enabled(s) {
-        assoc = vec![
-            DimAssoc { point: "p13".into(), handle: h1, snap: t1 },
-            DimAssoc { point: "p14".into(), handle: h1, snap: s1 },
-            DimAssoc { point: "defpt".into(), handle: h2, snap: t2 },
-            DimAssoc { point: "p15".into(), handle: h2, snap: s2 },
-        ];
+        let mut tie = |first: &str, second: &str, h: Handle, l: &Leg| {
+            if let (Some(near), Some(far)) = (l.snap_near.clone(), l.snap_far.clone()) {
+                assoc.push(DimAssoc { point: first.into(), handle: h, snap: near });
+                assoc.push(DimAssoc { point: second.into(), handle: h, snap: far });
+            }
+        };
+        tie("p13", "p14", h1, &l1);
+        tie("defpt", "p15", h2, &l2);
     }
     Some(with_assoc(k, assoc))
 }
@@ -48,7 +97,7 @@ pub(super) fn run_angular(s: &mut Session, p: &Value) -> Result<Value> {
         let (Some(h1), Some(h2)) = (hs.first(), hs.get(1)) else { return Err(bad("dimangular", "`lines` needs two line handles")) };
         let at = point_req("dimangular", p, "at")?;
         let k = angular_from_lines(s, *h1, *h2, at).ok_or_else(|| bad("dimangular", "objects must be two non-parallel lines"))?;
-        return Ok(json!({ "handle": add_dim(s, k)?.hex() }));
+        return Ok(json!({ "handle": add_two_line_angular(s, k)?.hex() }));
     }
     if let Some(h) = hex_param(p, "arc") {
         let at = point_req("dimangular", p, "at")?;
@@ -168,7 +217,7 @@ impl Interactive for AngularM {
                         _ => None,
                     };
                     let k = k.unwrap_or_else(|| dim(s, DimKind::Angular3P, at, a, b, v, ""));
-                    add_dim(s, self.text.apply(k))?;
+                    add_two_line_angular(s, self.text.apply(k))?;
                     Ok(Step::Done)
                 }
                 Input::Keyword(k) => {
@@ -233,7 +282,18 @@ impl Interactive for AngularM {
         }
     }
     fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
-        self.geometry().map(|(v, a, b)| vec![self.text.apply(dim(s, DimKind::Angular3P, self.located(v, c), a, b, v, ""))]).unwrap_or_default()
+        // Between two lines the preview is the same angle the dimension will measure: the one that
+        // holds the cursor, not always the one between the far ends.
+        self.geometry()
+            .map(|(v, a, b)| {
+                let at = self.located(v, c);
+                let k = match (self.handles.as_slice(), self.arc) {
+                    ([h1, h2], None) => angular_from_lines(s, *h1, *h2, at),
+                    _ => None,
+                };
+                vec![self.text.apply(k.unwrap_or_else(|| dim(s, DimKind::Angular3P, at, a, b, v, "")))]
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -330,4 +390,12 @@ impl Interactive for ArcLenM {
         }
         self.arc.map(|g| vec![self.text.apply(dim(s, DimKind::ArcLength, c, g.start_point(), g.end_point(), g.center, ""))]).unwrap_or_default()
     }
+}
+
+/// Add a two-line angular dimension with the associations `angular_from_lines` chose. A leg on a
+/// line's extension is not tied to the line; the dimension must not be re-associated from its
+/// definition points, or those (synthetic) points could attach to a nearby real endpoint.
+fn add_two_line_angular(s: &mut Session, k: EntityKind) -> Result<Handle> {
+    let from_lines = matches!(&k, EntityKind::Dimension(d) if matches!(d.kind, DimKind::Angular));
+    add_dim_with(s, k, !from_lines)
 }

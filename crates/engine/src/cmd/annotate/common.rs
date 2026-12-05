@@ -49,8 +49,15 @@ pub(super) fn linear_kind(p1: Vec2, p2: Vec2, at: Vec2, rotation: Option<f64>, a
 /// Add a dimension. With DIMASSOC 2, definition points that sit on object endpoints,
 /// vertices or centres are attached to them (associative dimensions).
 pub(super) fn add_dim(s: &mut Session, k: EntityKind) -> Result<Handle> {
+    add_dim_with(s, k, true)
+}
+
+/// `add_dim`, where `reassociate` says whether an empty association list is filled in from the
+/// definition points. A caller that has decided the associations itself passes `false`.
+pub(super) fn add_dim_with(s: &mut Session, k: EntityKind, reassociate: bool) -> Result<Handle> {
     let mut k = k;
     if let EntityKind::Dimension(dm) = &mut k
+        && reassociate
         && dm.assoc.is_empty()
         && assoc_enabled(s)
     {
