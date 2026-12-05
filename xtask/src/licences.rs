@@ -112,7 +112,7 @@ pub fn run(root: &Path) -> Result<(), String> {
     }
     let meta: Value = serde_json::from_slice(&out.stdout).map_err(|e| format!("cargo metadata: bad JSON: {e}"))?;
     let packages = from_metadata(&meta)?;
-    let r = check(&packages, &allow);
+    let r = check_graph(&packages, &allow, UNMODIFIED_MPL_MIRRORS);
     println!("Licences (standards/licences.md; allowlist from deny.toml [licenses] allow)\n");
     if !r.elections.is_empty() {
         println!("Elected from each `OR` (the first option, in the expression's order, whose every licence is allowed):");
@@ -152,24 +152,45 @@ pub fn from_metadata(meta: &Value) -> Result<Vec<Package>, String> {
         .collect()
 }
 
-/// Verified upstream releases mirrored without changes. Both commits match upstream acadrust tags
-/// and the `.cargo_vcs_info.json` in their corresponding crates.io release archives. Match the
-/// entire Cargo metadata source, including the requested revision and resolved commit: other refs,
-/// URLs and revisions require separate provenance review.
+/// Verified upstream releases mirrored without changes, as (name, version, `cargo metadata`
+/// source). Each commit matches an upstream acadrust tag and the `.cargo_vcs_info.json` in the
+/// corresponding crates.io release archive. The entire source must match, including the requested
+/// revision and resolved commit: other refs, URLs and revisions require separate provenance review.
+/// An entry must name a package of the resolved graph (`stale_mirrors`, run on `cargo metadata`), so
+/// a mirror is approved in the change that brings it in.
+const UNMODIFIED_MPL_MIRRORS: &[(&str, &str, &str)] = &[(
+    "acadrust",
+    "0.6.9",
+    "git+https://github.com/storytold/acadrust.git?rev=468b9d8e317755209020d5d3f2f1c8a76210c47f#468b9d8e317755209020d5d3f2f1c8a76210c47f",
+)];
+
+fn is_mirror(p: &Package, &(name, version, source): &(&str, &str, &str)) -> bool {
+    p.name == name && p.version == version && p.source.as_deref() == Some(source)
+}
+
 fn unmodified_mpl_source(p: &Package) -> bool {
-    if p.source.as_deref() == Some(CRATES_IO) {
-        return true;
-    }
-    let source = match (p.name.as_str(), p.version.as_str()) {
-        ("acadrust", "0.6.6") => {
-            "git+https://github.com/storytold/acadrust.git?rev=5d5c482b3fcb3dc77e8281474461760f32959436#5d5c482b3fcb3dc77e8281474461760f32959436"
-        }
-        ("acadrust", "0.6.9") => {
-            "git+https://github.com/storytold/acadrust.git?rev=468b9d8e317755209020d5d3f2f1c8a76210c47f#468b9d8e317755209020d5d3f2f1c8a76210c47f"
-        }
-        _ => return false,
-    };
-    p.source.as_deref() == Some(source)
+    p.source.as_deref() == Some(CRATES_IO) || UNMODIFIED_MPL_MIRRORS.iter().any(|m| is_mirror(p, m))
+}
+
+/// A problem for each mirror entry that matches no package: it would approve a source nothing uses.
+fn stale_mirrors(packages: &[Package], mirrors: &[(&str, &str, &str)]) -> Vec<String> {
+    mirrors
+        .iter()
+        .filter(|m| !packages.iter().any(|p| is_mirror(p, m)))
+        .map(|(name, version, source)| {
+            format!(
+                "{name} {version}: the verified MPL-2.0 mirror `{source}` is not in the dependency graph; remove it from `UNMODIFIED_MPL_MIRRORS`, or replace it once the new source is verified"
+            )
+        })
+        .collect()
+}
+
+/// `check`, plus a problem for each mirror in `mirrors` that no package uses; every problem sorted.
+fn check_graph(packages: &[Package], allow: &[String], mirrors: &[(&str, &str, &str)]) -> Outcome {
+    let mut r = check(packages, allow);
+    r.errors.extend(stale_mirrors(packages, mirrors));
+    r.errors.sort();
+    r
 }
 
 /// Every problem, sorted, each naming the crate and its version, and the licence elected for every
@@ -540,11 +561,10 @@ mod tests {
 
     #[test]
     fn mpl_verified_mirrors_require_the_exact_package_and_source() {
-        let revisions = [("0.6.6", "5d5c482b3fcb3dc77e8281474461760f32959436"), ("0.6.9", "468b9d8e317755209020d5d3f2f1c8a76210c47f")];
-        for (version, rev) in revisions {
-            let source = format!("git+https://github.com/storytold/acadrust.git?rev={rev}#{rev}");
-            let mut p = real("acadrust", version, "MPL-2.0");
-            p.source = Some(source.clone());
+        for &(name, version, source) in UNMODIFIED_MPL_MIRRORS {
+            let rev = source.rsplit('#').next().unwrap_or_default();
+            let mut p = real(name, version, "MPL-2.0");
+            p.source = Some(source.into());
             assert!(check(&[p.clone()], &allow()).errors.is_empty());
             for bad in [
                 source.replace("storytold/", "another/"),
@@ -564,6 +584,55 @@ mod tests {
             wrong_version.version = "0.0.0".into();
             assert!(!check(&[wrong_version], &allow()).errors.is_empty());
         }
+    }
+
+    /// `name`, `version` and `source` of every package in a `Cargo.lock`.
+    fn locked(lock: &str) -> Vec<Package> {
+        lock.split("[[package]]")
+            .skip(1)
+            .map(|block| {
+                let field =
+                    |k: &str| block.lines().find_map(|l| l.strip_prefix(&format!("{k} = \"")).and_then(|v| v.strip_suffix('"')).map(str::to_string));
+                Package {
+                    name: field("name").unwrap_or_default(),
+                    version: field("version").unwrap_or_default(),
+                    license: None,
+                    source: field("source"),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_verified_mirror_is_in_cargo_lock() {
+        let packages = locked(include_str!("../../Cargo.lock"));
+        assert!(packages.iter().any(|p| p.name == "acadrust"), "Cargo.lock was not read");
+        assert_eq!(stale_mirrors(&packages, UNMODIFIED_MPL_MIRRORS), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_mirror_absent_from_the_graph_is_stale() {
+        let mirror = ("m", "1.0.0", "git+https://example.com/m?rev=1#1");
+        let mut p = real("m", "1.0.0", "MPL-2.0");
+        p.source = Some(mirror.2.into());
+        assert_eq!(stale_mirrors(&[p.clone()], &[mirror]), Vec::<String>::new());
+        for (field, value) in [("name", "other"), ("version", "2.0.0"), ("source", "git+https://example.com/m?rev=2#2")] {
+            let mut wrong = p.clone();
+            match field {
+                "name" => wrong.name = value.into(),
+                "version" => wrong.version = value.into(),
+                _ => wrong.source = Some(value.into()),
+            }
+            let stale = stale_mirrors(&[wrong], &[mirror]);
+            assert_eq!(stale.len(), 1, "{field}: {stale:?}");
+            assert!(stale[0].contains("m 1.0.0") && stale[0].contains(mirror.2), "{stale:?}");
+        }
+        assert_eq!(stale_mirrors(&[], &[mirror]).len(), 1);
+        // The full check reports it next to the licence problems.
+        p.license = Some("MIT".into());
+        assert_eq!(check_graph(std::slice::from_ref(&p), &allow(), &[mirror]).errors, Vec::<String>::new());
+        let both = check_graph(&[pkg("gpl", "GPL-3.0-only")], &allow(), &[mirror]).errors;
+        assert_eq!(both.len(), 2, "{both:?}");
     }
 
     #[test]
@@ -744,7 +813,7 @@ mod tests {
     }
 
     #[test]
-    fn mpl_2_0_passes_from_crates_io_only() {
+    fn mpl_2_0_passes_only_from_crates_io_or_a_verified_mirror() {
         assert_eq!(errors("MPL-2.0"), Vec::<String>::new());
         assert_eq!(errors("MPL-2.0+"), Vec::<String>::new());
         assert_eq!(errors("MIT AND MPL-2.0"), Vec::<String>::new());
@@ -755,7 +824,7 @@ mod tests {
         let bad = check(&[git.clone(), ours], &allow()).errors;
         assert_eq!(bad.len(), 2, "{bad:?}");
         assert!(bad.iter().all(|b| b.contains("allowed only for an unmodified third-party dependency")), "{bad:?}");
-        // Off crates.io, MPL-2.0 is not an option an `OR` can elect.
+        // Off crates.io and the verified mirrors, MPL-2.0 is not an option an `OR` can elect.
         git.license = Some("MPL-2.0 OR MIT".into());
         let r = check(std::slice::from_ref(&git), &allow());
         assert_eq!(r.errors, Vec::<String>::new());
@@ -764,8 +833,15 @@ mod tests {
         let bad = check(&[git], &allow()).errors;
         assert_eq!(bad.len(), 1, "{bad:?}");
         assert!(bad[0].contains("no option of `MPL-2.0 OR GPL-3.0-only`") && bad[0].contains("comes from git+https"), "{bad:?}");
-        // From crates.io it is elected like any other licence.
+        // From crates.io or a verified mirror it is elected like any other licence.
         assert_eq!(elected("MPL-2.0 OR MIT"), Some("MPL-2.0".into()));
+        for &(name, version, source) in UNMODIFIED_MPL_MIRRORS {
+            let mut mirror = real(name, version, "MPL-2.0 OR MIT");
+            mirror.source = Some(source.into());
+            let r = check(&[mirror], &allow());
+            assert_eq!(r.errors, Vec::<String>::new());
+            assert_eq!(r.elections.iter().map(|e| e.chosen.as_str()).collect::<Vec<_>>(), vec!["MPL-2.0"]);
+        }
         // Without MPL-2.0 on the list, it fails like any other identifier.
         let shorter: Vec<String> = allow().into_iter().filter(|a| a != "MPL-2.0").collect();
         assert_eq!(check(&[pkg("dep", "MPL-2.0")], &shorter).errors.len(), 1);
