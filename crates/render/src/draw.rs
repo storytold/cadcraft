@@ -216,7 +216,14 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
                         }
                     }
                 }
-            } else if !(b.opts.fill && wide_outline(b, ctx, p, (lt.as_ref().filter(|_| b.opts.linetypes), ltscale), tol, rgb, lw)) {
+            } else if b.opts.fill
+                && let Some(thin) = wide_outline(b, ctx, p, (lt.as_ref().filter(|_| b.opts.linetypes), ltscale), tol, rgb, lw)
+            {
+                // Its segments without width have no band: their centre line.
+                for run in &thin {
+                    centre_line(b, run);
+                }
+            } else {
                 // Built without fills (picking), or a band with no outline: the centre line,
                 // dashed as a polyline without width is.
                 centre_line(b, p);
@@ -302,8 +309,11 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
 }
 
 /// Fill off (FILLMODE 0): a wide polyline as the outline of its band, not its centre line. With
-/// a linetype, the outline of each dash of the band (laid out as with fill on) and its dots.
-/// Whether anything was drawn (a band of no area has no outline).
+/// a linetype, the outline of each dash of the band (laid out as with fill on) and its dots. The
+/// outline is the boundary of the band as filled: where segments meet at a corner, or the band
+/// crosses itself, no edges are drawn inside it ([`crate::outline::union_outlines`]).
+/// `None` when nothing was drawn (a band of no area has no outline); otherwise the runs of
+/// segments without width, which have no band, for the caller to draw as centre lines.
 /// `stroke`: the linetype (none without linetypes) and its scale.
 fn wide_outline(
     b: &mut Builder,
@@ -313,7 +323,7 @@ fn wide_outline(
     tol: f64,
     rgb: Ink,
     lw: f32,
-) -> bool {
+) -> Option<Vec<cadcraft_doc::LwPolyline>> {
     let (lt, ltscale) = stroke;
     let (tris, ticks) = match lt {
         Some(lt) => {
@@ -323,7 +333,10 @@ fn wide_outline(
         }
         None => (fill::wide_polyline(p, tol), Vec::new()),
     };
-    let outlines = crate::outline::fill_outlines(&tris);
+    let outlines = crate::outline::union_outlines(&tris);
+    if outlines.is_empty() && ticks.is_empty() {
+        return None;
+    }
     for o in &outlines {
         b.polyline(ctx, rgb, lw, o);
     }
@@ -333,7 +346,33 @@ fn wide_outline(
             _ => b.polyline(ctx, rgb, lw, t),
         }
     }
-    !(outlines.is_empty() && ticks.is_empty())
+    Some(thin_runs(p))
+}
+
+/// The runs of consecutive segments of `p` with no width at either end, each as an open polyline
+/// without width (a closed polyline's run through its last vertex is split there).
+fn thin_runs(p: &cadcraft_doc::LwPolyline) -> Vec<cadcraft_doc::LwPolyline> {
+    let n = p.vertices.len();
+    if p.const_width > 0.0 || n < 2 {
+        return Vec::new();
+    }
+    let segments = if p.closed { n } else { n - 1 };
+    let thin = |i: usize| p.vertices.get(i).is_some_and(|v| v.start_width <= 0.0 && v.end_width <= 0.0);
+    let mut runs = Vec::new();
+    let mut i = 0;
+    while i < segments {
+        if !thin(i) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < segments && thin(i) {
+            i += 1;
+        }
+        let vertices: Vec<_> = (start..=i).filter_map(|k| p.vertices.get(k % n).copied()).collect();
+        runs.push(cadcraft_doc::LwPolyline { vertices, closed: false, const_width: 0.0, elevation: p.elevation, plinegen: p.plinegen });
+    }
+    runs
 }
 
 /// `own`: the leader's transparency without its locked-layer fade, for its block content.
