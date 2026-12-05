@@ -37,7 +37,11 @@ fn sector_legs(v: Vec2, (a1, a2): (Vec2, Vec2), (b1, b2): (Vec2, Vec2), at: Vec2
             // Nothing of the line lies on this side: the leg is its extension, out to the arc. The
             // renderer draws the extension line from the leg's end to the arc, so the end sits just
             // off the vertex and the extension line runs the whole way.
-            Leg { far: v + ray * (u.len() * 1e-3), near: far, snap_far: None, snap_near: Some(snap_far) }
+            // At huge coordinates a millimetre fraction rounds away, so the offset is at least a few
+            // steps of the coordinates' own precision (and at most half way to the arc).
+            let scale = v.x.abs().max(v.y.abs()).max(at.x.abs()).max(at.y.abs());
+            let off = (u.len() * 1e-3).max(scale * f64::EPSILON * 8.0).min(u.len() * 0.5);
+            Leg { far: v + ray * off, near: far, snap_far: None, snap_near: Some(snap_far) }
         }
     };
     Some((leg(a1, a2, ray(d1)), leg(b1, b2, ray(d2))))

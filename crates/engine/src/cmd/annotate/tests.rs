@@ -195,6 +195,18 @@ fn angular_with_both_legs_on_extensions_keeps_no_associations() {
     assert!(dim(&s, d).assoc.is_empty(), "no leg has an end to tie to: {:?}", dim(&s, d).assoc);
 }
 #[test]
+fn angular_with_extension_legs_far_from_the_origin_still_measures_the_angle() {
+    // At coordinates around 1e12 a tiny offset from the vertex rounds away, both legs would sit on the
+    // vertex and the angle would read as a full turn. The legs stay distinct, so the angle is measured.
+    let mut s = Session::new();
+    let v = 1_099_511_627_776.0_f64;
+    let a = line(&mut s, [v, v], [v + 10.0, v]);
+    let b = line(&mut s, [v, v], [v, v + 10.0]);
+    let at = [v - 0.01, v - 0.01];
+    let d = h(&s.execute("dimangular", &json!({ "lines": [a.hex(), b.hex()], "at": at })).unwrap());
+    assert_eq!(cadcraft_render::dimension_in(s.doc().unwrap(), &dim(&s, d)).value, "90°");
+}
+#[test]
 fn interactive_angular_picks_polyline_segments() {
     // Rectangle sides are polyline segments, not lines (issue #10).
     let mut s = Session::new();
