@@ -212,3 +212,26 @@ fn cpolygon_points_clicked_on_the_move_all_count() {
     enter(&mut h);
     assert!(lines(&h).is_empty(), "the polygon crossed the line and ERASE removed it");
 }
+
+/// A Shift-click submitted through the drawing changes the vertex selection exactly once.
+#[test]
+fn shift_click_toggles_a_single_vertex_before_displacement() {
+    let mut h = harness();
+    let line = h.state().session.doc().unwrap().model.last().unwrap().handle;
+    h.state_mut().session.set_selection(vec![line]);
+    h.state_mut().session.start("vertexedit").unwrap();
+    let pos = screen(&h, Vec2::new(60., 20.));
+    h.event(Event::ModifiersChanged(Modifiers::SHIFT));
+    h.event(Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::SHIFT });
+        h.run_steps(1);
+    }
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    let session = &mut h.state_mut().session;
+    session.input(Input::Enter).unwrap();
+    session.input(Input::Point(Vec2::ZERO)).unwrap();
+    session.input(Input::Point(Vec2::new(5., 0.))).unwrap();
+    let EntityKind::Line(edited) = &session.doc().unwrap().entity(line).unwrap().kind else { panic!() };
+    assert_eq!((edited.a.x, edited.b.x), (20., 65.));
+}
