@@ -82,9 +82,9 @@ pub fn factor_box(app: &CadApp) -> bool {
 }
 
 /// The factor typed in the scale factor box: the command line's `text` read as SCALE reads a
-/// typed factor, when it is a number above zero.
+/// typed factor, when it is one SCALE applies ([`cadcraft_engine::cmd::applied_scale_factor`]).
 pub fn typed_factor(text: &str) -> Option<f64> {
-    cadcraft_engine::units::parse_distance(text.trim()).filter(|f| f.is_finite() && *f > 0.0)
+    cadcraft_engine::units::parse_distance(text.trim()).and_then(cadcraft_engine::cmd::applied_scale_factor)
 }
 
 /// Whether Tab on the command line has something to act on: a running command or LISP prompt, typed

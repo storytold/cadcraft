@@ -353,10 +353,13 @@ mod tests {
         let d = |v: f64| distance_text(&s, v);
         let c = Vec2::new(30.0, 40.0);
         assert_eq!(factor_box_texts(&s, &prompt, "0.5", c), ("0.5".to_owned(), Some(format!("{} × {}", d(1000.0), d(500.0)))));
-        // Not a factor (a keyword, a point, nothing above zero), or a size too large to show: no size.
-        for typed in ["R", "3,4", "-2", "0", "1e306"] {
+        // Not a factor SCALE applies (a keyword, a point, nothing above 1e-12), or a size too large
+        // to show: no size.
+        for typed in ["R", "3,4", "-2", "0", "1e-12", "1e-13", "1e306"] {
             assert_eq!(factor_box_texts(&s, &prompt, typed, c), (typed.to_owned(), None), "{typed}");
         }
+        // Just above 1e-12 SCALE applies the factor, so its size shows.
+        assert_eq!(factor_box_texts(&s, &prompt, "2e-12", c).1, Some(format!("{} × {}", d(2000.0 * 2e-12), d(1000.0 * 2e-12))));
         // No size known (nothing but construction lines): the factor alone.
         let no_size = cadcraft_engine::Prompt { factor_size: None, ..prompt };
         assert_eq!(factor_box_texts(&s, &no_size, "", c).1, None);
