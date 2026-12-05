@@ -373,15 +373,27 @@ pub fn specs() -> Vec<CommandSpec> {
             .noundo(),
         CommandSpec::new("close", "Close", run_close).menu(&["File", "Close"]).key("Cmd+W").params("{index?}").noundo(),
         CommandSpec::new("closeall", "Close All", run_closeall).menu(&["File", "Close All"]).enabled(always).noundo(),
-        CommandSpec::new("qsave", "Save", run_qsave_reporting).menu(&["File", "Save"]).key("Cmd+S").alias(&["save"]).params("{path?}").noundo(),
+        CommandSpec::new("qsave", "Save", run_qsave_reporting).menu(&["File", "Save"]).key("Cmd+S").alias(&["save"]).params("{path?, overwrite?: bool}").noundo(),
         CommandSpec::new("saveas", "Save As...", run_saveas_reporting)
             .menu(&["File", "Save As..."])
             .key("Cmd+Shift+S")
             .params(
-                "{path, version?: 2000|2004|2007|2010|2013|2018, binary?: bool, portableFonts?: bool (Windows fonts for Linux ones, in this file)}",
+                "{path, version?: 2000|2004|2007|2010|2013|2018, binary?: bool, portableFonts?: bool (Windows fonts for Linux ones, in this file), overwrite?: bool}",
             )
             .noundo(),
         CommandSpec::new("document.switch", "Switch Drawing", run_switch).params("{index}").enabled(always).noundo(),
+        CommandSpec::new("document.next", "Next Drawing", |s, _| run_cycle(s, true))
+            .menu(&["Window", "Next Drawing"])
+            .key(if cfg!(target_os = "macos") { "Ctrl+Tab" } else { "Cmd+Tab" })
+            .params("{} → {index}: the open drawing after this one, the first after the last")
+            .enabled(always)
+            .noundo(),
+        CommandSpec::new("document.prev", "Previous Drawing", |s, _| run_cycle(s, false))
+            .menu(&["Window", "Previous Drawing"])
+            .key(if cfg!(target_os = "macos") { "Ctrl+Shift+Tab" } else { "Cmd+Shift+Tab" })
+            .params("{} → {index}: the open drawing before this one, the last before the first")
+            .enabled(always)
+            .noundo(),
         CommandSpec::new("document.bytes", "Drawing as bytes", run_bytes)
             .params("{format?: dxf, version?: 2000…2018, binary?: bool, portableFonts?: bool} → {data: base64, warnings?: what an image draws short of the drawing}")
             .noundo(),
@@ -471,6 +483,7 @@ pub struct ReadFile {
     binary_dxf: bool,
     name: String,
     path: Option<String>,
+    disk: Option<crate::disk_stamp::DiskStamp>,
 }
 
 /// Read and decode `path` (the slow half of `OPEN {path}`). Needs no session; runs anywhere.
@@ -501,8 +514,8 @@ pub fn read_file(path: &std::path::Path) -> std::result::Result<ReadFile, String
 
 /// Add a [`read_file`] result to the session as the active drawing: the fast half of OPEN.
 pub fn finish_open(s: &mut Session, f: ReadFile) -> Result<Value> {
-    let ReadFile { drawing, binary_dxf, name, path } = f;
-    let i = add_read(s, drawing, binary_dxf, &name, path);
+    let ReadFile { drawing, binary_dxf, name, path, disk } = f;
+    let i = add_read(s, drawing, binary_dxf, &name, path, disk);
     super::blocks::xref::after_open(s, i);
     super::image::after_open(s, i);
     Ok(opened(s, i, true))
@@ -536,15 +549,24 @@ fn read_bytes(bytes: &[u8], name: &str, path: Option<String>) -> Result<ReadFile
             }
         }
     }
-    Ok(ReadFile { drawing, binary_dxf: craft_dxf::is_binary(bytes), name: name.to_string(), path })
+    let disk = path.as_ref().map(|_| crate::disk_stamp::DiskStamp::of(bytes));
+    Ok(ReadFile { drawing, binary_dxf: craft_dxf::is_binary(bytes), name: name.to_string(), path, disk })
 }
 
-fn add_read(s: &mut Session, drawing: Drawing, binary_dxf: bool, name: &str, path: Option<String>) -> usize {
+fn add_read(
+    s: &mut Session,
+    drawing: Drawing,
+    binary_dxf: bool,
+    name: &str,
+    path: Option<String>,
+    disk: Option<crate::disk_stamp::DiskStamp>,
+) -> usize {
     let notes = drawing.read_notes.clone();
     let i = s.open_drawing(drawing, &file_name(name), path);
     if let Some(st) = s.docs.get_mut(i) {
         // QSAVE keeps a binary DXF binary.
         st.binary_dxf = binary_dxf;
+        st.disk = disk;
     }
     for note in notes {
         s.echo(note);
@@ -553,8 +575,8 @@ fn add_read(s: &mut Session, drawing: Drawing, binary_dxf: bool, name: &str, pat
 }
 
 pub(crate) fn open_bytes(s: &mut Session, bytes: &[u8], name: &str, path: Option<String>) -> Result<usize> {
-    let ReadFile { drawing, binary_dxf, name, path } = read_bytes(bytes, name, path)?;
-    Ok(add_read(s, drawing, binary_dxf, &name, path))
+    let ReadFile { drawing, binary_dxf, name, path, disk } = read_bytes(bytes, name, path)?;
+    Ok(add_read(s, drawing, binary_dxf, &name, path, disk))
 }
 
 /// OPEN's reply: the drawing's index and what reading it left out.
@@ -657,17 +679,97 @@ fn run_closeall(s: &mut Session, _p: &Value) -> Result<Value> {
     ok()
 }
 
-pub(crate) fn save_to(s: &mut Session, path: &str) -> Result<(usize, Vec<String>)> {
+pub(crate) fn save_to(s: &mut Session, path: &str, overwrite: bool) -> Result<(usize, Vec<String>)> {
     let opts = SaveAs { binary: s.state()?.binary_dxf && is_dxf(path), ..SaveAs::default() };
-    save_as(s, "save", path, &opts)
+    save_as(s, "save", path, &opts, overwrite)
+}
+
+/// `overwrite`: save over the drawing's own file although another program changed it.
+fn overwrite_param(cmd: &str, p: &Value) -> Result<bool> {
+    match p.get("overwrite") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(bad(cmd, "`overwrite` must be true or false")),
+    }
+}
+
+/// Whether `a` and `b` name the same file: the same text, or the same file once resolved
+/// (`./plan.dxf` and `plan.dxf`, a relative and an absolute path, a link).
+#[cfg(not(target_arch = "wasm32"))]
+fn same_file(a: &str, b: &str) -> bool {
+    a == b || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// What saving the active drawing to `path` would replace, before anything is written: whether the
+/// drawing's own file still holds what was opened or last saved here. [`OnDisk::Same`] when there is
+/// nothing to compare: another file, a file that is gone, not a drawing file, or a target the
+/// automation roots refuse (the save refuses it first, [`check_disk`]). The drawing's own path is
+/// resolved only where it may be read. A user's save asks with this; [`check_disk`] refuses with it.
+///
+/// [`OnDisk::Same`]: crate::disk_stamp::OnDisk::Same
+pub fn on_disk(s: &Session, path: &str) -> crate::disk_stamp::OnDisk {
+    use crate::disk_stamp::OnDisk;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Ok(st) = s.state() else { return OnDisk::Same };
+        let Some(stamp) = st.disk else { return OnDisk::Same };
+        if !is_drawing_file(path) || crate::file_access::check_write(path).is_err() {
+            return OnDisk::Same;
+        }
+        let own = st.path.as_deref().filter(|own| *own == path || (crate::file_access::check_read(own).is_ok() && same_file(own, path)));
+        if own.is_none() {
+            return OnDisk::Same;
+        }
+        crate::disk_stamp::compare(std::path::Path::new(path), stamp, MAX_DRAWING_BYTES)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (s, path);
+        OnDisk::Same
+    }
+}
+
+/// Refuse to save over the drawing's own file when it no longer holds what was opened or last
+/// saved here (another program or person wrote it, and a save would silently replace their work),
+/// or when it can't be read to tell ([`on_disk`]).
+///
+/// The file is compared only where the save may go: with automation roots in force
+/// ([`crate::file_access`]), a target outside the write root is refused first, as the write
+/// itself would be.
+fn check_disk(s: &Session, cmd: &str, path: &str, overwrite: bool) -> Result<()> {
+    if overwrite || !is_drawing_file(path) || s.state()?.disk.is_none() {
+        return Ok(());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::file_access::check_write(path).map_err(|e| bad(cmd, e))?;
+    let keep = "Nothing was saved. Save under another name (saveas), or reopen the file to see what it holds; \
+                `overwrite: true` replaces it anyway.";
+    match on_disk(s, path) {
+        crate::disk_stamp::OnDisk::Same => Ok(()),
+        crate::disk_stamp::OnDisk::Changed => {
+            Err(bad(cmd, format!("{path} changed on disk after it was opened: another program or person saved it. {keep}")))
+        }
+        crate::disk_stamp::OnDisk::Unchecked(e) => {
+            Err(bad(cmd, format!("{path} may have changed on disk after it was opened: it could not be read to check ({e}). {keep}")))
+        }
+    }
 }
 
 /// Save to `path` with `opts`. A drawing file then keeps the version and binary choice: the
 /// version goes into the drawing's `$ACADVER`, so later saves (QSAVE) write it again. Also an
 /// image's notes ([`write_noted`]).
-fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs) -> Result<(usize, Vec<String>)> {
+fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: bool) -> Result<(usize, Vec<String>)> {
     if s.doc()?.refedit.is_some() {
         return Err(bad(cmd, "A block reference is being edited in place: finish with REFCLOSE (Save or Discard) before saving."));
+    }
+    check_disk(s, cmd, path, overwrite)?;
+    // A saved drawing carries the folder's plot style tables its layouts use.
+    if is_drawing_file(path) {
+        let st = s.state_mut()?;
+        let mut d = st.drawing().clone();
+        if super::layout::keep_used_folder_copies(std::sync::Arc::make_mut(&mut d)) {
+            *st.drawing_arc_mut() = d;
+        }
     }
     let (bytes, notes) = write_bytes(s, cmd, path, opts)?;
     let n = commit_save(s, path, &bytes, store)?;
@@ -954,6 +1056,7 @@ fn commit_save(s: &mut Session, path: &str, bytes: &[u8], store: impl FnOnce(&st
     st.saved = st.drawing().clone();
     st.path = Some(path.to_string());
     st.title = file_name(path);
+    st.disk = Some(crate::disk_stamp::DiskStamp::of(bytes));
     // A BEgin group still open when the drawing is saved ends there.
     st.end_undo_group();
     Ok(bytes.len())
@@ -973,7 +1076,7 @@ fn run_save(s: &mut Session, p: &Value) -> Result<Value> {
         Some(p) => p.to_string(),
         None => s.state()?.path.clone().ok_or_else(|| bad("qsave", "drawing has no file name yet; use saveas {path}"))?,
     };
-    let (n, notes) = save_to(s, &path)?;
+    let (n, notes) = save_to(s, &path, overwrite_param("qsave", p)?)?;
     let mut r = saved(&path, n);
     report_notes(s, &mut r, notes);
     Ok(r)
@@ -982,7 +1085,7 @@ fn run_save(s: &mut Session, p: &Value) -> Result<Value> {
 fn run_saveas(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_param(p, "path").ok_or_else(|| bad("saveas", "`path` is required"))?.to_string();
     let opts = save_options("saveas", p)?;
-    let (n, notes) = save_as(s, "saveas", &path, &opts)?;
+    let (n, notes) = save_as(s, "saveas", &path, &opts, overwrite_param("saveas", p)?)?;
     let mut r = saved(&path, n);
     report_notes(s, &mut r, notes);
     if is_drawing_file(&path) {
@@ -1026,6 +1129,17 @@ fn run_switch(s: &mut Session, p: &Value) -> Result<Value> {
     // an image whose queueing identity the client cannot distinguish from a real switch.
     s.bump_doc_epoch();
     ok()
+}
+
+/// `document.next` and `document.prev`: switch to the neighbouring open drawing, wrapping round at either end. With one drawing open nothing changes.
+fn run_cycle(s: &mut Session, forward: bool) -> Result<Value> {
+    let count = s.docs.len();
+    if count < 2 {
+        return Ok(json!({ "index": s.active }));
+    }
+    let i = if forward { (s.active + 1) % count } else { (s.active + count - 1) % count };
+    run_switch(s, &json!({ "index": i }))?;
+    Ok(json!({ "index": i }))
 }
 
 fn run_bytes(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1497,6 +1611,33 @@ mod tests {
         s.execute("document.switch", &json!({"index": 1})).unwrap();
         s.execute("close", &json!({"index": 2})).unwrap();
         assert_eq!(active_title(&s), "Drawing2");
+    }
+
+    #[test]
+    fn next_and_previous_drawing_wrap_round_and_end_the_running_command() {
+        let mut s = Session::new();
+        s.execute("new", &json!({})).unwrap();
+        s.execute("new", &json!({})).unwrap();
+        assert_eq!((s.docs.len(), s.active), (3, 2));
+        assert_eq!(s.execute("document.next", &json!({})).unwrap()["index"], 0, "after the last comes the first");
+        assert_eq!(s.active, 0);
+        assert_eq!(s.execute("document.prev", &json!({})).unwrap()["index"], 2, "before the first comes the last");
+        s.execute("document.prev", &json!({})).unwrap();
+        assert_eq!(s.active, 1);
+        s.cmdline("line").unwrap();
+        assert!(s.running.is_some());
+        s.execute("document.next", &json!({})).unwrap();
+        assert!(s.running.is_none(), "a command left running belongs to the drawing it started in");
+        assert_eq!(s.active, 2);
+    }
+
+    #[test]
+    fn next_drawing_with_one_drawing_open_changes_nothing() {
+        let mut s = Session::new();
+        assert_eq!(s.docs.len(), 1);
+        assert_eq!(s.execute("document.next", &json!({})).unwrap()["index"], 0);
+        assert_eq!(s.execute("document.prev", &json!({})).unwrap()["index"], 0);
+        assert_eq!(s.docs.len(), 1);
     }
 }
 

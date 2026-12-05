@@ -143,8 +143,9 @@ pub(super) fn annotative_xdata(w: &mut W) {
     w.s(1002, "}");
 }
 
-/// Override (`ACAD` DSTYLE) and associativity (`CADCRAFT` ASSOC) xdata of a dimension.
-pub(super) fn dim_xdata(w: &mut W, dm: &Dimension, cx: &Ctx) {
+/// The `ACAD` DSTYLE xdata of a dimension's or a leader's style `overrides`: nothing when none
+/// of them can be written.
+pub(super) fn dstyle_xdata(w: &mut W, overrides: &serde_json::Map<String, serde_json::Value>, cx: &Ctx) {
     let mut ov = W {
         t: Vec::new(),
         next: 0,
@@ -157,7 +158,7 @@ pub(super) fn dim_xdata(w: &mut W, dm: &Dimension, cx: &Ctx) {
         xdicts: HashMap::new(),
     };
     let mut sah = false;
-    for (k, v) in &dm.overrides {
+    for (k, v) in overrides {
         let Some(field) = DimStyle::field_name(k) else { continue };
         let Some((code, kind)) = dxf_ext::dim_code(field) else { continue };
         let Some(val) = dxf_ext::canonical(field, v) else { continue };
@@ -172,11 +173,16 @@ pub(super) fn dim_xdata(w: &mut W, dm: &Dimension, cx: &Ctx) {
     }
     if !ov.t.is_empty() {
         w.s(1001, "ACAD");
-        w.s(1000, "DSTYLE");
+        w.s(1000, dxf_ext::DSTYLE_LIST);
         w.s(1002, "{");
         w.xdata(ov.t);
         w.s(1002, "}");
     }
+}
+
+/// Override (`ACAD` DSTYLE) and associativity (`CADCRAFT` ASSOC) xdata of a dimension.
+pub(super) fn dim_xdata(w: &mut W, dm: &Dimension, cx: &Ctx) {
+    dstyle_xdata(w, &dm.overrides, cx);
     let mut ours = Vec::new();
     if matches!(dm.kind, DimKind::ArcLength) {
         ours.extend(dxf_ext::arclen_xdata(dm.p15));

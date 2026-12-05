@@ -1,5 +1,5 @@
 use super::blocks::table_size;
-use super::common::{attrib_common, common, common_x, dim_xdata, layer_and_props, multiline_tags, oblique_52, text_tags};
+use super::common::{attrib_common, common, common_x, dim_xdata, dstyle_xdata, layer_and_props, multiline_tags, oblique_52, text_tags};
 use super::ctx::Ctx;
 use super::layout::paper_view;
 use super::{
@@ -169,7 +169,11 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
                 w.f(38, elevation);
             }
             thickness(w, e);
-            for v in &p.vertices {
+            // The vertex identifiers the file gave the polyline (DXF 2010 and later), while its
+            // vertices are where they were read: geometric constraints name its segments by them.
+            let kept = d.foreign.entities.get(&e.handle).map(|x| x.vertex_ids.as_slice()).filter(|_| cx.target >= Version::R2010);
+            let ids = kept.and_then(|kept| cadcraft_doc::foreign::vertex_ids_for(kept, p.vertices.iter().map(|v| (v.p.x, v.p.y))));
+            for (i, v) in p.vertices.iter().enumerate() {
                 w.p2(10, v.p);
                 if v.start_width != 0.0 || v.end_width != 0.0 {
                     w.f(40, v.start_width);
@@ -177,6 +181,9 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
                 }
                 if v.bulge != 0.0 {
                     w.f(42, v.bulge);
+                }
+                if let Some(id) = ids.as_ref().and_then(|ids| ids.get(i)).filter(|id| **id != 0) {
+                    w.i(91, i64::from(*id));
                 }
             }
         }
@@ -671,6 +678,7 @@ fn write_annotations_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, pap
             let mut tags = cx.mleader_tags(d, m);
             if let Some(o) = cx.anno.objs.get(&e.handle) {
                 crate::dxf_anno::mleader_at(&mut tags, crate::dxf_anno::default_factor(o));
+                crate::dxf_anno::mleader_annotative(&mut tags);
             }
             w.t.extend(tags);
             cx.anno_xdata(w, e);
@@ -685,6 +693,9 @@ fn write_annotations_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, pap
             for v in &l.vertices {
                 w.p(10, *v);
             }
+            // Its overrides, as a dimension's. Other `ACAD` data kept for the leader joins this
+            // run when the file is finished (`dxf_raw`).
+            dstyle_xdata(w, &l.overrides, cx);
         }
         EntityKind::Image(i) => {
             // Every image has its IMAGEDEF (planned in `write`); the fallback never happens.
@@ -940,7 +951,7 @@ fn mleader_fallback(w: &mut W, d: &Drawing, e: &Entity, m: &MLeader, owner: &str
     for arm in m.leaders.iter().take(64) {
         let mut vertices = arm.clone();
         vertices.push(m.landing);
-        let le = part(w, EntityKind::Leader(Leader { vertices, arrow: true, spline: m.spline, style: style.clone() }));
+        let le = part(w, EntityKind::Leader(Leader { vertices, arrow: true, spline: m.spline, style: style.clone(), overrides: Default::default() }));
         entity(w, d, &le, owner, paper, cx);
     }
     if let Some(t) = &m.text {

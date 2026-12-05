@@ -373,6 +373,7 @@ fn run_language_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
                 "No installed interface font has the Vietnamese letters, so the interface stays in English. Install one that does (Segoe UI, Arial, DejaVu Sans or Noto Sans) to use Vietnamese."
             }
             "ar" => "No Arabic font is installed, so the interface stays in English. Install one (Noto Sans Arabic, for example) to use Arabic.",
+            "he" => "No Hebrew font is installed, so the interface stays in English. Install one (Noto Sans Hebrew, for example) to use Hebrew.",
             "ka" => "This build has no Georgian font, so the interface stays in English. Build with craft-fonts (its Geor face) to use Georgian.",
             "ta" => "No Tamil font is installed, so the interface stays in English. Install one (Noto Sans Tamil or Lohit Tamil, for example) to use Tamil.",
             _ => "No Chinese font is installed, so the interface stays in English. Install one (Noto Sans CJK, for example) to use Chinese.",
@@ -400,8 +401,9 @@ fn should_pick_file_path(id: &str, params: &Value) -> bool {
 }
 
 /// A user's QSAVE: a drawing with no file yet picks one, and saving over a file that would lose
-/// content asks first. `None` lets the engine save. JSON calls carry params and never get here;
-/// they report the loss in their result instead.
+/// content asks first ([`crate::save_loss`]), then saving over a file another program changed
+/// ([`crate::save_changed`]). `None` lets the engine save. JSON calls carry params and never get
+/// here; they report the loss in their result, and the engine refuses the changed file.
 fn user_qsave(app: &mut CadApp) -> Option<Result<Value, String>> {
     if app.file_providers.enabled() {
         return Some(crate::file_provider_app::save(app, false));
@@ -409,7 +411,11 @@ fn user_qsave(app: &mut CadApp) -> Option<Result<Value, String>> {
     if app.session.state().is_ok_and(|s| s.path.is_none()) {
         return run_ui_command(app, "ui.saveas", &Value::Null);
     }
-    app.hold_lossy_save().then_some(Ok(Value::Null))
+    if app.hold_lossy_save() {
+        return Some(Ok(Value::Null));
+    }
+    let path = app.session.state().ok().and_then(|s| s.path.clone())?;
+    app.hold_changed_save(&path, crate::save_changed::Save::Qsave).then_some(Ok(Value::Null))
 }
 
 fn run_settings_and_close_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
@@ -504,7 +510,12 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             let name = format.suggested_name(title.as_deref());
             // Bound to this drawing: the answer saves it, not whichever drawing is active then.
             app.pick_then(Pick::Save(name), |app, p| {
-                app.session.execute("saveas", &crate::exchange::version_params(&app.ui, &p)).map_err(|e| e.to_string())
+                let params = crate::exchange::version_params(&app.ui, &p);
+                // Onto the drawing's own file, which another program changed: ask first.
+                if app.hold_changed_save(&p, crate::save_changed::Save::SaveAs(params.clone())) {
+                    return Ok(Value::Null);
+                }
+                app.session.execute("saveas", &params).map_err(|e| e.to_string())
             })
             .unwrap_or(Ok(Value::Null))
         }
@@ -885,6 +896,16 @@ pub fn activate(app: &mut CadApp, id: &str) {
         }
         return;
     }
+    // From the Start tab, Ctrl+Tab returns to the drawing that was current; from a drawing it moves to the neighbour.
+    // With fewer than two drawings there is nothing to move to, and a command waiting for input is left alone.
+    if matches!(id, "document.next" | "document.prev") {
+        if app.ui.start_tab && !app.session.docs.is_empty() {
+            app.ui.start_tab = false;
+        } else if app.session.docs.len() > 1 {
+            let _ = app.run(id, json!({}));
+        }
+        return;
+    }
     app.cmd.buffer.clear();
     app.start(id);
 }
@@ -988,6 +1009,8 @@ pub(crate) fn builtin_shortcuts() -> Vec<(egui::KeyboardShortcut, &'static str)>
     let sc = |m: Modifiers, k: Key| KeyboardShortcut::new(m, k);
     let cmd = Modifiers::COMMAND;
     let cmd_shift = Modifiers::COMMAND | Modifiers::SHIFT;
+    // Next and previous drawing: Ctrl+Tab, which on macOS is the Control key, as Cmd+Tab switches applications there.
+    let next_drawing = if cfg!(target_os = "macos") { Modifiers::CTRL } else { Modifiers::COMMAND };
     vec![
         (sc(cmd_shift, Key::A), "pickstyle"),
         (sc(cmd_shift, Key::Z), "redo"),
@@ -1009,6 +1032,8 @@ pub(crate) fn builtin_shortcuts() -> Vec<(egui::KeyboardShortcut, &'static str)>
         (sc(cmd, Key::Num1), "ui.panel.properties"),
         (sc(cmd, Key::Num3), "ui.toggle.toolsets"),
         (sc(cmd, Key::Num9), "ui.toggle.cmdline"),
+        (sc(next_drawing | Modifiers::SHIFT, Key::Tab), "document.prev"),
+        (sc(next_drawing, Key::Tab), "document.next"),
         (sc(Modifiers::NONE, Key::F1), "ui.dialog.commands"),
         (sc(Modifiers::NONE, Key::F2), "ui.toggle.history"),
         (sc(Modifiers::NONE, Key::F3), "osnap"),
@@ -1154,6 +1179,7 @@ mod tests {
         for part in mods.split('+').filter(|p| !p.is_empty()) {
             match part {
                 "Cmd" => m |= egui::Modifiers::COMMAND,
+                "Ctrl" => m |= egui::Modifiers::CTRL,
                 "Shift" => m |= egui::Modifiers::SHIFT,
                 "Alt" => m |= egui::Modifiers::ALT,
                 _ => return None,

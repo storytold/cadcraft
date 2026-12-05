@@ -17,6 +17,8 @@ pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
     ..craft_update::suite::CADCRAFT
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod agents;
 pub mod aliasdlg;
 pub mod animation;
 pub mod attedit;
@@ -71,14 +73,17 @@ pub mod palettes;
 pub mod parametric;
 pub mod plotstyles;
 pub mod quick;
+pub mod save_changed;
 pub mod save_loss;
 pub mod shortcut_menus;
 pub mod theme;
+pub mod title_bar;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod updates_ui;
 pub mod viewcube;
 pub mod vpscale;
 pub mod wblock;
+mod window_edges;
 
 pub mod exchange;
 mod file_provider_app;
@@ -145,10 +150,15 @@ pub struct UiState {
     pub save_version: String,
     /// Drawings opened from a path, newest first (File ▸ Open Recent and the Start page).
     pub recent_files: Vec<String>,
+    pub(crate) hatch_patterns: std::collections::BTreeMap<String, String>,
     /// The folder the last APPLOAD file came from: the next pick starts there.
     pub last_lisp_dir: Option<String>,
     /// The folder the Command Aliases dialog last imported a `.pgp` file from.
     pub last_pgp_dir: Option<String>,
+    /// Options ▸ Display ▸ Use system title bar: where the desktop leaves the window frame to the app (GNOME on
+    /// Wayland), keep the desktop's frame instead of the framework's title bar ([`title_bar`]). Kept in the desktop
+    /// workspace file, which is read before the window opens.
+    pub system_title_bar: bool,
 }
 
 /// A DXF/DWG file version (2000 … 2018).
@@ -226,8 +236,10 @@ impl Default for UiState {
             save_format: SaveFormat::default(),
             save_version: SaveVersion::default().year().to_string(),
             recent_files: Vec::new(),
+            hatch_patterns: Default::default(),
             last_lisp_dir: None,
             last_pgp_dir: None,
+            system_title_bar: false,
         }
     }
 }
@@ -252,6 +264,9 @@ pub struct Services {
     pub no_file_system: bool,
     /// Pick a `.pgp` alias file, starting in the folder given (the last import's).
     pub pick_pgp: Option<Box<dyn Fn(Option<&str>) -> Option<String>>>,
+    /// Show a folder in the system's file manager, creating it first if needed. `None` where
+    /// there is no file manager to open (the web).
+    pub open_folder: Option<Box<dyn Fn(&str) -> Result<(), Box<dyn std::error::Error>>>>,
     /// The app binary's last step as the app leaves, run once at the end of its `on_exit`. On
     /// macOS every quit ends the process inside AppKit's terminate, after `on_exit`, so code
     /// after `eframe::run_native` never runs there (the Nightly session record is finished here).
@@ -318,7 +333,12 @@ pub struct CadApp {
     /// Drawings being read on worker threads ([`opening`]).
     pub opening: opening::Opening,
     pub integrated_titlebar: bool,
+    /// Both frames of Use system title bar, where it applies ([`title_bar::TitleBar`]).
+    title_bar: Option<title_bar::TitleBar>,
     control_rx: Option<Receiver<ControlRequest>>,
+    /// Agents in the open window through the ArtCraft Launcher's switch ([`agents`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub agents: agents::Agents,
     /// Fresh surface and identity snapshot (see [`capture`]).
     pub(crate) capture_geometry: Option<capture::CaptureGeometry>,
     /// Monotonic surface epoch, bumped whenever the window/viewport geometry changes.
@@ -347,7 +367,11 @@ pub struct CadApp {
     /// The framework dialogs CADCraft keeps open (the update dialogs), run after its own UI.
     pub framework_dialogs: craft_ui::dialog::DialogHost,
     /// One synthetic batch has been put into `RawInput` and is waiting for a real `App::ui` call.
-    synthetic_injected: bool,
+    pub(crate) synthetic_injected: bool,
+    /// The agent folders in force while input an agent queued (`ui.click`, `ui.key`, `ui.text`…)
+    /// waits for the frames that handle it, or a LISP routine it started runs on in later slices,
+    /// so what they do is held to them as the request itself was ([`CadApp::guarded_ui`]).
+    pub(crate) agent_input_roots: Option<std::sync::Arc<cadcraft_engine::file_access::AutomationRoots>>,
     /// Counts settled UI passes (one per painted frame; never hidden logic-only ticks or
     /// discarded passes).
     pub ui_frames: u64,
@@ -356,6 +380,11 @@ pub struct CadApp {
     pub frame_cap: Option<gpu::FrameCap>,
     /// Language whose interface fonts are installed (`None` until the first frame).
     fonts_language: Option<&'static str>,
+    /// The scripts of the names shown the fonts were installed for, and the name-font loads they
+    /// include (`None` until the first frame): a Korean layer name, a Thai drawing name.
+    fonts_names: Option<(theme::Scripts, u64)>,
+    /// The names last scanned for their scripts (a fingerprint), and those scripts.
+    font_names: Option<(u64, theme::Scripts)>,
     /// Language last given to egui (and so to the AccessKit root; `None` until the first frame).
     shown_language: Option<&'static str>,
     /// The theme last installed into egui (`None` until the first frame).
@@ -375,6 +404,8 @@ pub struct CadApp {
     pub save_loss: Option<save_loss::Pending>,
     /// The loss the user last agreed to, so saving again doesn't ask again ([`save_loss`]).
     pub save_loss_accepted: Option<save_loss::Accepted>,
+    /// A save waiting for an answer about a file another program changed ([`save_changed`]).
+    pub save_changed: Option<save_changed::Pending>,
     /// Autosave (desktop; `None` until [`Self::enable_autosave`]).
     pub autosave: Option<cadcraft_engine::autosave::Autosaver>,
     /// Drawing Recovery: autosave files a crashed app left behind.
@@ -408,7 +439,10 @@ pub struct CadApp {
 
 impl CadApp {
     /// Construct `CadApp` from a session and services with default UI state, options, canvas and command line; no control channel, capture geometry or pending shots are installed.
-    pub fn new(session: Session, services: Services) -> Self {
+    pub fn new(mut session: Session, services: Services) -> Self {
+        // The window draws frames, and `logic` ticks the session in each: an expression typed at
+        // a prompt runs a slice per frame, so Esc reaches it.
+        session.lisp_by_frames(true);
         CadApp {
             system_languages: Vec::new(),
             system_animations: None,
@@ -426,7 +460,10 @@ impl CadApp {
             status: None,
             opening: opening::Opening::default(),
             integrated_titlebar: false,
+            title_bar: None,
             control_rx: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            agents: agents::Agents::default(),
             capture_geometry: None,
             capture_epoch: 0,
             capture_identity_epoch: 0,
@@ -441,10 +478,13 @@ impl CadApp {
             framework_host: framework::host(),
             framework_dialogs: craft_ui::dialog::DialogHost::default(),
             synthetic_injected: false,
+            agent_input_roots: None,
             ui_frames: 0,
             #[cfg(not(target_arch = "wasm32"))]
             frame_cap: None,
             fonts_language: None,
+            fonts_names: None,
+            font_names: None,
             shown_language: None,
             shown_theme: None,
             shown_follows_system: false,
@@ -455,6 +495,7 @@ impl CadApp {
             closing: None,
             save_loss: None,
             save_loss_accepted: None,
+            save_changed: None,
             autosave: None,
             recovery: autosave::Recovery::default(),
             gpu_faults: std::sync::Arc::default(),
@@ -634,7 +675,17 @@ impl CadApp {
         // The bars as the interface shows them now (a `ui.set` may have just changed one), and any
         // MENUBAR or TOOLBAR request applied at once.
         self.sync_bars();
-        let r = self.session.execute(id, &params).map_err(|e| e.to_string());
+        let r = self.session.execute(id, &params).map_err(|error| match &error {
+            cadcraft_engine::EngineError::BadParams { cmd, msg } if cmd == "hatch.capture" => match msg.as_str() {
+                "Pick two opposite corners for the tile" => crate::tl!("Pick two opposite corners for the tile").to_owned(),
+                "A segment is too small for the tile capture precision." => {
+                    crate::tl!("A segment is too small for the tile capture precision.").to_owned()
+                }
+                "No complete line segments in the selected tile." => crate::tl!("No complete line segments in the selected tile.").to_owned(),
+                _ => error.to_string(),
+            },
+            _ => error.to_string(),
+        });
         self.sync_bars();
         if let Ok(v) = &r
             && let Some(m) = v.get("message").and_then(Value::as_str)
@@ -758,6 +809,9 @@ impl CadApp {
         if self.spacemouse.settings != spacemouse::Settings::default() {
             prefs["spacemouse"] = json!(self.spacemouse.settings);
         }
+        if !self.ui.hatch_patterns.is_empty() {
+            prefs["hatchPatterns"] = json!(self.ui.hatch_patterns);
+        }
         if !self.ui.recent_files.is_empty() {
             prefs["recentFiles"] = json!(self.ui.recent_files);
         }
@@ -776,6 +830,19 @@ impl CadApp {
     /// Restore preferences saved by [`Self::prefs_json`]; unknown or malformed values are ignored.
     pub fn load_prefs(&mut self, json: &str) {
         let Ok(v) = serde_json::from_str::<Value>(json) else { return };
+        if let Some(patterns) = v["hatchPatterns"].as_object() {
+            for (name, text) in patterns {
+                if let Some(text) = text.as_str()
+                    && self
+                        .session
+                        .execute("hatch.patterns", &json!({"text":text}))
+                        .ok()
+                        .is_some_and(|v| v["added"].as_array().is_some_and(|a| a.iter().any(|n| n.as_str() == Some(name))))
+                {
+                    self.ui.hatch_patterns.insert(name.clone(), text.to_owned());
+                }
+            }
+        }
         if let Some(calculator) = v.get("quickcalc") {
             self.quickcalc.load_prefs(calculator);
         }
@@ -1006,6 +1073,32 @@ impl CadApp {
         recent.truncate(RECENT_FILES);
     }
 
+    /// The scripts of the names the interface shows (drawing titles and their layers, layouts and
+    /// blocks) that need a font beyond the interface language's. The names are scanned again only
+    /// when a drawing changes (a new revision, or a new drawing), opens or closes.
+    fn name_scripts(&mut self) -> theme::Scripts {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for d in &self.session.docs {
+            (d.uid, d.revision, std::sync::Arc::as_ptr(&d.doc) as usize, &d.title).hash(&mut h);
+        }
+        let key = h.finish();
+        if let Some((k, s)) = self.font_names
+            && k == key
+        {
+            return s;
+        }
+        let mut s = theme::Scripts::NONE;
+        for d in &self.session.docs {
+            s |= theme::Scripts::of(&d.title);
+            for name in d.doc.layers.iter().map(|l| &l.name).chain(d.doc.layouts.iter().map(|l| &l.name)).chain(d.doc.blocks.keys()) {
+                s |= theme::Scripts::of(name);
+            }
+        }
+        self.font_names = Some((key, s));
+        s
+    }
+
     /// Consume asynchronous work on every logic callback, including hidden `run_logic` ticks.
     ///
     /// Consume-based queues and screenshot settlement run on **every** call, whichever pass
@@ -1037,7 +1130,13 @@ impl CadApp {
         }
         // A long AutoLISP routine runs one bounded slice per frame, including hidden web/native
         // ticks; it must not depend on a paint or `RequestPaintWhileHidden`.
-        self.session.lisp_tick();
+        // An agent's routine keeps its folders from its first slice on, also when the request that
+        // started it ran earlier in this same call (`drain_control`), after the frame's roots were
+        // taken (`guarded_logic`). A routine without agent roots runs as before.
+        match self.agent_input_roots.clone() {
+            Some(roots) => cadcraft_engine::file_access::confine(Some(&roots), || self.session.lisp_tick()),
+            None => self.session.lisp_tick(),
+        }
         // Time-based and idempotent by its own deadline; keeps autosave alive while hidden.
         self.autosave_tick(ctx);
         #[cfg(not(target_arch = "wasm32"))]
@@ -1069,11 +1168,11 @@ impl CadApp {
         ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
 
-    /// Whether a modal dialog is up: the "Save changes?" prompt, the lossy-save warning or Drawing Recovery. The
+    /// Whether a modal dialog is up: the "Save changes?" prompt, the lossy-save warning, the changed-file question or Drawing Recovery. The
     /// floating panels' own OS windows take no input meanwhile (egui's `Modal` blocks only the
     /// main window). The app's other dialogs are ordinary windows that leave the drawing usable.
     pub fn shows_modal(&self) -> bool {
-        self.close_prompt().is_some() || self.save_loss.is_some() || !self.recovery.items.is_empty()
+        self.close_prompt().is_some() || self.save_loss.is_some() || self.save_changed.is_some() || !self.recovery.items.is_empty()
     }
 
     /// Input hook: refresh the raw surface snapshot, put in keys forwarded from floating panels'
@@ -1157,10 +1256,14 @@ impl CadApp {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
         let language = self.language();
-        if self.fonts_language != Some(language) {
-            drawing_fonts::install(ctx);
-            theme::install_fonts(ctx, language);
+        let names = (self.name_scripts(), theme::fonts_generation());
+        if self.fonts_language != Some(language) || self.fonts_names != Some(names) {
+            if self.fonts_language != Some(language) {
+                drawing_fonts::install(ctx);
+            }
+            theme::install_fonts_for(ctx, language, names.0);
             self.fonts_language = Some(language);
+            self.fonts_names = Some(names);
         }
         // The AccessKit root carries the language the interface is actually shown in; egui copies
         // it onto the root node at the end of the pass.
@@ -1222,6 +1325,7 @@ impl CadApp {
         self.sync_bars();
         control::begin_frame(ui.ctx());
         let t = theme::Tokens::get();
+        self.follow_title_bar(ui.ctx());
         chrome::title_and_toolbar(self, ui);
         if self.ui.in_window_menu {
             menus::menu_bar(self, ui);
@@ -1251,34 +1355,70 @@ impl CadApp {
         palettes::patterns::prompt_picker(self, ui.ctx());
         closing::prompt(self, ui.ctx());
         save_loss::prompt(self, ui.ctx());
+        save_changed::prompt(self, ui.ctx());
         autosave::show(self, ui.ctx());
         autosave::gpu_notice(self, ui.ctx());
         autosave::failure_notice(self, ui.ctx());
         self.run_framework_dialogs(ui);
+        // Last, so the edges' resize cursors win over the drawing area's.
+        window_edges::show(ui.ctx());
         self.frame_ms = now_ms() - t0;
     }
 
     /// Drain each queued control request at most once (timed-out requests are skipped), dispatch it to `control::handle` or `capture::admit`, note the resulting capture identity and request a repaint.
     fn drain_control(&mut self, ctx: &egui::Context) {
+        self.drain_agents(ctx);
         let Some(rx) = self.control_rx.take() else { return };
         while let Ok(req) = rx.try_recv() {
             // Timed out while queued: the client was told it did not run (#345).
             if !req.begin() {
                 continue;
             }
-            let reply = req.reply.clone();
-            match control::handle(self, ctx, &req) {
-                control::Outcome::Done(v) => {
-                    let _ = reply.send(v);
-                }
-                control::Outcome::Screenshot { path } => capture::admit(self, ctx, path, reply),
-            }
-            // A command can switch drawings or move the focus; a screenshot queued before it must
-            // see that transition even if a later command returns to the same drawing.
-            capture::note_identity(self, ctx);
-            ctx.request_repaint();
+            self.answer_control(ctx, &req, None);
         }
         self.control_rx = Some(rx);
+    }
+
+    /// The agent link's requests, each held to the agent folders ([`agents::Agents::roots`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn drain_agents(&mut self, ctx: &egui::Context) {
+        let requests = self.agents.sync(ctx);
+        if requests.is_empty() {
+            return;
+        }
+        let roots = self.agents.roots();
+        for req in requests {
+            self.answer_control(ctx, &req, Some(&roots));
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn drain_agents(&mut self, _: &egui::Context) {}
+
+    /// Run one control request, with `roots` in force while it runs, and send its reply (a
+    /// screenshot's once captured).
+    fn answer_control(
+        &mut self,
+        ctx: &egui::Context,
+        req: &ControlRequest,
+        roots: Option<&std::sync::Arc<cadcraft_engine::file_access::AutomationRoots>>,
+    ) {
+        let reply = req.reply.clone();
+        match cadcraft_engine::file_access::confine(roots, || control::handle(self, ctx, req)) {
+            control::Outcome::Done(v) => {
+                let _ = reply.send(v);
+            }
+            control::Outcome::Screenshot { path } => capture::admit(self, ctx, path, reply),
+        }
+        // Input the agent queued, or a LISP routine it started that goes on in later frames' slices,
+        // stays held to its folders.
+        if roots.is_some() && (!self.synthetic.is_empty() || self.session.lisp_running()) {
+            self.agent_input_roots = roots.cloned();
+        }
+        // A command can switch drawings or move the focus; a screenshot queued before it must
+        // see that transition even if a later command returns to the same drawing.
+        capture::note_identity(self, ctx);
+        ctx.request_repaint();
     }
 }
 
@@ -1335,12 +1475,78 @@ mod tests {
 
     /// One real UI frame, with the OS reporting `system` as its appearance.
     fn frame(app: &mut CadApp, ctx: &egui::Context, system: Option<egui::Theme>) {
-        let raw = egui::RawInput { system_theme: system, ..Default::default() };
+        let mut raw = egui::RawInput { system_theme: system, ..Default::default() };
+        app.raw_input_hook(ctx, &mut raw);
+        app.before_input(ctx);
         let mut out = ctx.run_ui(raw, |ui| {
             app.logic(ui.ctx());
             app.ui(ui);
         });
         out.textures_delta.clear();
+    }
+
+    /// Frames until the interface fonts have every glyph of `text` (faces for names load off the
+    /// UI thread), at most about five seconds.
+    fn fonts_show(a: &mut CadApp, ctx: &egui::Context, text: &str) -> bool {
+        for _ in 0..500 {
+            frame(a, ctx, None);
+            if ctx.fonts_mut(|f| f.has_glyphs(&theme::body(), text)) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    }
+
+    /// A Latin-named drawing in an English interface with a Korean layer name: the scan finds
+    /// Hangul and a font that shows it is installed (when one is installed on this machine);
+    /// renaming it away drops the need. Names are scanned again only when the drawings change.
+    #[test]
+    fn a_layer_name_brings_the_font_its_script_needs() {
+        let mut a = app();
+        a.session.new_drawing(false);
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        frame(&mut a, &ctx, None);
+        assert_eq!(a.fonts_names.map(|f| f.0), Some(theme::Scripts::NONE), "English interface, Latin names");
+        let rename = |a: &mut CadApp, name: &str| {
+            if let Some(d) = a.session.docs.first_mut() {
+                let mut doc = (*d.doc).clone();
+                if let Some(l) = doc.layers.first_mut() {
+                    l.name = name.into();
+                }
+                d.doc = std::sync::Arc::new(doc);
+            }
+        };
+        rename(&mut a, "도면 레이어");
+        frame(&mut a, &ctx, None);
+        assert_eq!(a.fonts_names.map(|f| f.0), Some(theme::Scripts::HANGUL), "the Layers palette needs Hangul");
+        if cadcraft_fonts::ttf::fallback_for('한').is_some() {
+            assert!(fonts_show(&mut a, &ctx, "도면"), "the layer name shows its characters, not boxes");
+        }
+        let scanned = a.font_names;
+        frame(&mut a, &ctx, None);
+        assert_eq!(a.font_names, scanned, "no change, no new scan");
+        // Installing again for a name's script (and when its face arrives) reuses the language's
+        // fonts read before: the UI and CJK font files aren't read on the UI thread again.
+        let reads = theme::LANGUAGE_FONT_READS.with(std::cell::Cell::get);
+        rename(&mut a, "แผนผัง");
+        frame(&mut a, &ctx, None);
+        frame(&mut a, &ctx, None);
+        assert_eq!(theme::LANGUAGE_FONT_READS.with(std::cell::Cell::get), reads, "the language's fonts are reused");
+        rename(&mut a, "도면 레이어");
+        frame(&mut a, &ctx, None);
+        rename(&mut a, "Walls");
+        frame(&mut a, &ctx, None);
+        assert_eq!(a.fonts_names.map(|f| f.0), Some(theme::Scripts::NONE));
+        // An edit in place through `doc_mut` keeps the drawing's pointer; the scan still sees it.
+        let before = a.session.state().map(|st| std::sync::Arc::as_ptr(&st.doc)).unwrap();
+        if let Some(l) = a.session.doc_mut().unwrap().layers.first_mut() {
+            l.name = "도면 레이어".into();
+        }
+        assert_eq!(a.session.state().map(|st| std::sync::Arc::as_ptr(&st.doc)).unwrap(), before, "edited in place");
+        frame(&mut a, &ctx, None);
+        assert_eq!(a.fonts_names.map(|f| f.0), Some(theme::Scripts::HANGUL), "the in-place rename is scanned");
     }
 
     /// One real UI frame whose first pass asks egui for a second layout pass, as a popup or a
@@ -1471,6 +1677,109 @@ mod tests {
         let mut third = egui::RawInput::default();
         a.raw_input_hook(&ctx, &mut third);
         assert!(third.events.iter().any(|event| matches!(event, egui::Event::Key { key: egui::Key::B, .. })));
+    }
+
+    /// Input an agent queues in the window (`ui.text`, `ui.key`, `ui.click`) is handled frames later,
+    /// so the agent folders stay in force until that input has gone through a UI pass; input from
+    /// `--control` (no roots) leaves nothing in force.
+    #[test]
+    fn agent_input_keeps_the_agent_folders_until_it_is_handled() {
+        let mut a = app();
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let (req, _reply) = control::ControlRequest::new("ui.text", json!({"text": "x"}));
+        a.answer_control(&ctx, &req, None);
+        assert!(a.agent_input_roots.is_none(), "--control input is not confined");
+        a.synthetic.clear();
+        let roots = cadcraft_engine::file_access::AutomationRoots::none();
+        let (req, _reply) = control::ControlRequest::new("ui.text", json!({"text": "x"}));
+        a.answer_control(&ctx, &req, Some(&roots));
+        assert!(a.agent_input_roots.is_some(), "in force while the text waits");
+        let mut raw = egui::RawInput::default();
+        a.raw_input_hook(&ctx, &mut raw);
+        let mut out = ctx.run_ui(raw, |ui| {
+            a.guarded_logic(ui.ctx());
+            a.guarded_ui(ui);
+        });
+        out.textures_delta.clear();
+        assert!(a.agent_input_roots.is_none(), "the text went through a UI pass");
+
+        // A `--control` request in a frame that holds an agent's roots is not held to them.
+        let outside = std::env::temp_dir().join(format!("cadcraft-control-unconfined-{}.png", std::process::id()));
+        let (req, reply) = control::ControlRequest::new("ui.render", json!({"path": outside.to_string_lossy()}));
+        a.session.new_drawing(false);
+        cadcraft_engine::file_access::confine(Some(&roots), || a.answer_control(&ctx, &req, None));
+        assert_eq!(reply.wait(std::time::Duration::from_secs(5))["ok"], true);
+        assert!(outside.is_file());
+        let _ = std::fs::remove_file(outside);
+    }
+
+    /// A routine an agent starts through the agent link, in a frame whose `logic` began with no
+    /// agent folders in force, writes nothing outside them in any later slice, the first one of the
+    /// same `logic` call included.
+    #[test]
+    fn an_agents_routine_is_confined_from_the_same_frame_on() {
+        use craft_automation::agents::{AgentLink, AgentSwitch, TOKEN_FILE};
+        let dir = std::env::temp_dir().join(format!("cadcraft-lisp-same-frame-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let outside = dir.join("outside.txt");
+        let mut a = app();
+        a.session.new_drawing(false);
+        let link = AgentLink::new(Some(dir.clone()), "CADCraft test");
+        a.agents = agents::Agents::new(link, AgentSwitch::fixed(true, true), Some(dir.clone())).with_default_folder(Some(folder));
+        let ctx = egui::Context::default();
+        a.logic(&ctx);
+        let port = a.agents.status().port.unwrap();
+        let token = std::fs::read_to_string(dir.join(TOKEN_FILE)).unwrap().trim().to_string();
+        let path = outside.to_string_lossy().replace('\\', "/");
+        let text = format!("(progn (repeat 300000 (setq x 1)) (setq f (open \"{path}\" \"w\")) (if f (close f)) (prompt \"agent-routine-done\"))");
+        let agent = std::thread::spawn(move || {
+            craft_automation::client::ControlClient::connect(([127, 0, 0, 1], port).into(), &token)
+                .map_err(|e| format!("{e:?}"))?
+                .call("cmdline.input", json!({"text": text}))
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !agent.is_finished() || a.session.lisp_running() {
+            assert!(std::time::Instant::now() < deadline, "the routine never ended");
+            // `logic` alone, as `guarded_logic` with no roots taken: only the stored agent roots confine.
+            a.logic(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let reply = agent.join().expect("the agent thread");
+        assert!(reply.is_ok(), "the window took the request: {reply:?}");
+        assert!(a.session.log.iter().any(|l| l.contains("agent-routine-done")), "the routine ran past its file attempt: {:?}", a.session.log);
+        assert!(!outside.exists(), "the routine wrote outside the agent folders");
+        drop(a);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A LISP routine an agent starts that runs past its first slice goes on in later frames, still
+    /// held to the agent folders until it ends.
+    #[test]
+    fn an_agents_long_lisp_routine_keeps_the_agent_folders() {
+        let mut a = app();
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        a.session.new_drawing(false);
+        let roots = cadcraft_engine::file_access::AutomationRoots::none();
+        let (req, _reply) = control::ControlRequest::new("cmdline.input", json!({"text": "(repeat 300000 (setq x 1))"}));
+        a.answer_control(&ctx, &req, Some(&roots));
+        assert!(a.session.lisp_running(), "the routine outlives the request");
+        assert!(a.agent_input_roots.is_some(), "and keeps the agent folders");
+        for _ in 0..2000 {
+            if !a.session.lisp_running() {
+                break;
+            }
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                a.guarded_logic(ui.ctx());
+                a.guarded_ui(ui);
+            });
+            out.textures_delta.clear();
+        }
+        assert!(!a.session.lisp_running(), "the routine ended");
+        assert!(a.agent_input_roots.is_none(), "then the folders are no longer in force");
     }
 
     #[test]

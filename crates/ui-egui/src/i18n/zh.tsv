@@ -1182,6 +1182,7 @@
 	Analyze Shapes	分析形状
 	Over-constrained	过度约束
 	Previous Change	上一个更改
+	Previous Drawing	上一个图形
 	Close Comparison	关闭比较
 	Export Comparison	导出比较
 	Plotter Manager	打印机管理
@@ -1286,6 +1287,7 @@
 	Insert tab	插入选项卡
 	Polyline Edit	多段线编辑
 	Next Change	下一个更改
+	Next Drawing	下一个图形
 	Table Breaks	表格断开
 	Hatch Patterns	填充图案
 	Table Cell Style	表格单元格样式
@@ -1448,6 +1450,7 @@
 	B	B
 	Backup copy	备份副本
 	Block to create or edit	要创建或编辑的块
+	Capture hatch tile	捕获图案填充单元
 	Choose the command the alias starts.	选择别名要启动的命令。
 	Click the ruler to add a tab stop, right-click to remove one	单击标尺可添加制表位，右键单击可将其删除
 	Command	命令
@@ -1527,6 +1530,8 @@ menu	View	视图
 	Ctrl+Enter to apply	Ctrl+Enter 应用
 	Edit Text	编辑文字
 	The drawing changed. Close the window and open it again.	图纸已切换。请关闭窗口后重新打开。
+	Use system title bar	使用系统标题栏
+	Show a basic title bar for the window buttons above CADCraft's own. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme.	在 CADCraft 自己的标题栏上方显示带窗口按钮的基本标题栏。GNOME 不为应用绘制标题栏，因此此标题栏不跟随其主题。
 
 # ArtCraft feature naming
 	Additional Tools	其他工具
