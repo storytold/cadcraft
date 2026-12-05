@@ -244,6 +244,15 @@ impl Drawing {
                 }
                 &resolved
             }
+            EntityKind::MLeader(m) if m.text.as_ref().is_some_and(|t| self.mtext_height(t) != t.height) => {
+                resolved = e.clone();
+                if let EntityKind::MLeader(r) = &mut resolved.kind
+                    && let Some(t) = &mut r.text
+                {
+                    t.height = self.mtext_height(t);
+                }
+                &resolved
+            }
             _ => e,
         };
         anno_scaled(e, f)

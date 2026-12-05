@@ -1,7 +1,7 @@
 //! A TEXT or MTEXT whose file stores a height of 0 (the DXF reader keeps it as 1e-9) is drawn and
 //! measured at the height a new text gets: its style's fixed height, else TEXTSIZE.
 
-use cadcraft_doc::{AnnoScale, Common, Drawing, EntityKind, MText, MTextBackground, Space, Text, TextStyle};
+use cadcraft_doc::{AnnoScale, Common, Drawing, EntityKind, MLeader, MText, MTextBackground, Space, Text, TextStyle};
 use cadcraft_geom::{Bounds2, Vec3};
 use cadcraft_render::{Options, build};
 
@@ -114,5 +114,32 @@ fn an_annotative_text_stored_without_a_height_takes_the_scaled_text_size() {
             assert!(same(drawn, drawn_sized), "{name}: drawn {drawn:?}, at 3: {drawn_sized:?}");
             assert!(same(extents, extents_sized), "{name}: extents {extents:?}, at 3: {extents_sized:?}");
         }
+    }
+}
+
+/// A multileader's text stored without a height is scaled the same way: the fallback is resolved
+/// first and then scaled with the rest of the annotative multileader.
+#[test]
+fn an_annotative_multileader_text_stored_without_a_height_takes_the_scaled_text_size() {
+    let anno = || Common { anno_scales: vec![AnnoScale::new("1:100", 1.0, 100.0)], ..Default::default() };
+    let leader = |height: f64| {
+        let EntityKind::MText(t) = mtext(height, "Standard") else { unreachable!() };
+        EntityKind::MLeader(MLeader {
+            leaders: vec![vec![Vec3::new(0.0, 0.0, 0.0)]],
+            landing: Vec3::new(10.0, 5.0, 0.0),
+            dogleg: 0.0,
+            text: Some(t),
+            style: "Standard".into(),
+            arrow_size: 0.0,
+            spline: false,
+            block: None,
+        })
+    };
+    for stored in [0.0, 1e-9] {
+        let (drawn, extents) = drawn_and_extents_with(leader(stored), anno());
+        let (drawn_sized, extents_sized) = drawn_and_extents_with(leader(3.0), anno());
+        assert!(drawn_sized.height() > 100.0, "{stored}: scaled at all: {drawn_sized:?}");
+        assert!(same(drawn, drawn_sized), "{stored}: drawn {drawn:?}, at 3: {drawn_sized:?}");
+        assert!(same(extents, extents_sized), "{stored}: extents {extents:?}, at 3: {extents_sized:?}");
     }
 }
