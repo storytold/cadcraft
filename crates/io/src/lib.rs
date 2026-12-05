@@ -114,14 +114,26 @@ pub(crate) fn read_source(bytes: &[u8], name: &Path) -> Result<(Drawing, Option<
     read_source_with(bytes, name, &ReadControl::default())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests: cancel the read while its DWG is converted, which can't be stopped from inside.
+    pub(crate) static CANCEL_IN_DECODE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// [`read_source`] with a [`ReadControl`] ([`read_controlled`]).
 fn read_source_with(bytes: &[u8], name: &Path, control: &ReadControl) -> Result<(Drawing, Option<Vec<u8>>)> {
     let stop = || if control.cancelled() { Err(IoError::Cancelled) } else { Ok(()) };
     stop()?;
     if craft_dwg::is_dwg(bytes) {
         control.stage(ReadStage::ConvertingDwg);
-        let (dxf, notes) = craft_dwg::decode(bytes, craft_dwg::Limits::DEFAULT).map_err(dwg_error)?;
+        let decoded = craft_dwg::decode(bytes, craft_dwg::Limits::DEFAULT);
+        #[cfg(test)]
+        if CANCEL_IN_DECODE.with(std::cell::Cell::get) {
+            control.cancel();
+        }
+        // A cancel that came while the DWG was converted wins over the conversion's own failure.
         stop()?;
+        let (dxf, notes) = decoded.map_err(dwg_error)?;
         let mut d = dxf_read::read_with_origin(&dxf, true, control).map_err(|e| match e {
             IoError::Cancelled => IoError::Cancelled,
             e => IoError::Format(format!("{e} (in the DXF converted from this DWG)")),

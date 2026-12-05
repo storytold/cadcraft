@@ -160,7 +160,7 @@ pub(super) fn parse_entities(
         i += 1;
         match kind.as_str() {
             "POLYLINE" => {
-                let Some((c, k, more)) = polyline_entity(recs, &mut i, &t) else {
+                let Some((c, k, more)) = polyline_entity(recs, &mut i, &t, &|j| rx.check_record(j).is_ok()) else {
                     *skipped = skipped.saturating_add(1);
                     continue;
                 };
@@ -169,7 +169,7 @@ pub(super) fn parse_entities(
             }
             "INSERT" if t.i(66) == Some(1) => {
                 let left_tilted = kindent.as_ref().is_some_and(|(c, _)| reference_left_tilted(c.extrusion));
-                let attribs = insert_attribs(recs, &mut i, left_tilted);
+                let attribs = insert_attribs(recs, &mut i, left_tilted, &|j| rx.check_record(j).is_ok());
                 if let Some((_, EntityKind::Insert(ins))) = kindent.as_mut() {
                     ins.attribs = attribs;
                 }
@@ -240,7 +240,16 @@ pub(super) fn read_blocks(
     let mut blocks = Vec::new();
     let mut n = 0;
     let mut i = 0;
+    // Blocks with no records in them never reach the checks in `parse_entities`: the blocks are
+    // checked here too, as often as records are (#3830).
+    let mut next_check = 0;
     while let Some((k, tg)) = recs.get(i) {
+        if i >= next_check {
+            rx.check_record(0)?;
+            next_check = i + Rx::RECORDS_PER_CHECK;
+        }
+        // The BLOCK and ENDBLK records count as read, as the records between them do.
+        rx.records_done = rx.records_done.saturating_add(1);
         if k == "BLOCK" {
             let t = T(tg);
             let name = t.s(2).unwrap_or_default();
@@ -265,6 +274,7 @@ pub(super) fn read_blocks(
             rx.block = None;
             blocks.try_reserve(1).map_err(|_| out_of_memory(blocks.len().saturating_add(1), "block definitions"))?;
             blocks.push((name, base, description, ents, xref));
+            rx.records_done = rx.records_done.saturating_add(usize::from(j < recs.len()));
             i = j + 1;
         } else {
             // A record outside any BLOCK ... ENDBLK pair.

@@ -101,7 +101,7 @@ struct Rx {
     /// The read's cancel flag and progress (#3830); a default one when nobody watches.
     control: ReadControl,
     /// Block and entity records read in the lists already finished, and in the whole file, for
-    /// the progress shown (BLOCK and ENDBLK are counted in the total, so it ends a little short).
+    /// the progress shown (BLOCK and ENDBLK records count, in the total and as they are read).
     records_done: usize,
     records_total: usize,
 }
@@ -586,6 +586,65 @@ mod cancel_tests {
         let read = read_cancelled_at(&dwg, "plan.dwg", None, &control).unwrap();
         assert_eq!(read.model.len(), 1000);
         assert_eq!(control.progress(), (ReadStage::Finishing, None));
+    }
+
+    /// A file of empty blocks: no records between BLOCK and ENDBLK, so only the checks among the
+    /// blocks themselves can see a cancel there.
+    #[test]
+    fn a_read_cancelled_among_empty_blocks_stops_there() {
+        let blocks: String = (0..2000).map(|i| format!("0\nBLOCK\n2\nB{i}\n70\n0\n10\n0\n20\n0\n30\n0\n0\nENDBLK\n")).collect();
+        let dxf =
+            format!("0\nSECTION\n2\nBLOCKS\n{blocks}0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nPOINT\n8\n0\n10\n0\n20\n0\n30\n0\n0\nENDSEC\n0\nEOF\n");
+        // BLOCK and ENDBLK count as records: 4000 of them, then the point. The progress shown is
+        // the last check's before the one that saw the cancel (256 records earlier).
+        for (at, low, high) in [(1000, 0.15, 0.3), (4000, 0.9, 1.0)] {
+            let control = ReadControl::new();
+            let r = read_cancelled_at(dxf.as_bytes(), "plan.dxf", Some(at), &control);
+            assert!(matches!(r, Err(IoError::Cancelled)), "at {at}: {:?}", r.err());
+            let (stage, fraction) = control.progress();
+            assert_eq!(stage, ReadStage::ReadingRecords);
+            let fraction = fraction.unwrap();
+            assert!(fraction > low && fraction <= high, "at {at}: stopped at {fraction}");
+        }
+        let all = read_cancelled_at(dxf.as_bytes(), "plan.dxf", None, &ReadControl::new()).unwrap();
+        assert_eq!((all.block("B1999").is_some(), all.model.len()), (true, 1));
+    }
+
+    /// The last entity's VERTEX or ATTRIB records are read in one run: a cancel there stops the
+    /// run, not only the record after it.
+    #[test]
+    fn a_read_cancelled_in_a_long_run_of_vertices_or_attributes_stops_there() {
+        let vertices: String = (0..2000).map(|i| format!("0\nVERTEX\n8\n0\n10\n{i}\n20\n0\n30\n0\n")).collect();
+        let attribs: String = (0..2000).map(|i| format!("0\nATTRIB\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nv\n2\nT{i}\n70\n0\n")).collect();
+        let block = "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nB\n70\n0\n10\n0\n20\n0\n30\n0\n0\nENDBLK\n0\nENDSEC\n";
+        for (last, why) in [
+            (format!("0\nPOLYLINE\n8\n0\n66\n1\n70\n0\n{vertices}0\nSEQEND\n"), "vertices"),
+            (format!("0\nINSERT\n8\n0\n2\nB\n66\n1\n10\n0\n20\n0\n30\n0\n{attribs}0\nSEQEND\n"), "attributes"),
+        ] {
+            let dxf = format!("{block}0\nSECTION\n2\nENTITIES\n{last}0\nENDSEC\n0\nEOF\n");
+            let control = ReadControl::new();
+            let r = read_cancelled_at(dxf.as_bytes(), "plan.dxf", Some(1000), &control);
+            assert!(matches!(r, Err(IoError::Cancelled)), "{why}: {:?}", r.err());
+            let fraction = control.progress().1.unwrap();
+            assert!(fraction > 0.3 && fraction < 0.7, "{why}: stopped at {fraction}");
+            let all = read_cancelled_at(dxf.as_bytes(), "plan.dxf", None, &ReadControl::new()).unwrap();
+            assert_eq!(all.model.len(), 1, "{why}: uncancelled, the one entity");
+        }
+    }
+
+    /// A cancel that comes while a DWG is converted is a cancel even when the conversion then
+    /// fails.
+    #[test]
+    fn a_cancel_during_a_failing_dwg_conversion_is_a_cancel() {
+        crate::dwg_worker::allow_in_process();
+        let mut bad = b"AC1032".to_vec();
+        bad.resize(4096, 0);
+        let control = ReadControl::new();
+        crate::CANCEL_IN_DECODE.with(|c| c.set(true));
+        let r = crate::read_controlled(&bad, "bad.dwg", &control);
+        crate::CANCEL_IN_DECODE.with(|c| c.set(false));
+        assert!(matches!(r, Err(IoError::Cancelled)), "{:?}", r.err());
+        assert_eq!(control.progress(), (ReadStage::ConvertingDwg, None));
     }
 }
 

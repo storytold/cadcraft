@@ -1366,6 +1366,9 @@ impl CadApp {
                 chrome::start_page(self, ui);
             }
         });
+        if !has_doc {
+            cmdline::start_page_escape(self, ui.ctx());
+        }
         if self.opening.show(ui.ctx()) {
             self.cancel_opening();
         }

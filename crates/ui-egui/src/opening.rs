@@ -460,6 +460,97 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// One frame of the whole app with `events`.
+    fn app_frame(app: &mut CadApp, ctx: &egui::Context, events: Vec<egui::Event>) {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        });
+        out.textures_delta.clear();
+    }
+
+    fn esc_key(pressed: bool) -> egui::Event {
+        egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE }
+    }
+
+    /// The Esc that closes one of the app's dialogs that read it (plain windows, not modals) or
+    /// stops recording a shortcut is theirs: the open keeps going. A dialog that doesn't read Esc
+    /// (Find) leaves it to the open.
+    #[test]
+    fn the_escape_that_closes_a_dialog_or_stops_recording_a_shortcut_does_not_cancel_the_open() {
+        let dir = temp("esc-record");
+        let a = dir.join("a.dxf");
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        app_frame(&mut app, &ctx, Vec::new());
+        app.opening.start_with(&a, slow);
+        app.ui.dialog = Some("stylesmanager".into());
+        app_frame(&mut app, &ctx, Vec::new());
+        assert_eq!(app.ui.dialog.as_deref(), Some("stylesmanager"));
+        app_frame(&mut app, &ctx, vec![esc_key(true), esc_key(false)]);
+        assert!(app.opening.busy(), "the Esc went to the Plot Style Manager");
+        app.ui.dialog = None;
+        app.ui.dialog = Some(crate::keys::DIALOG.into());
+        ctx.data_mut(|m| m.insert_temp(egui::Id::unique("user_keys_recording"), "circle".to_string()));
+        assert!(crate::keys::recording(&ctx));
+        app_frame(&mut app, &ctx, vec![esc_key(true), esc_key(false)]);
+        assert!(app.opening.busy(), "the Esc went to the recording");
+        crate::keys::stop_recording(&ctx);
+        app.ui.dialog = Some("find".into());
+        app_frame(&mut app, &ctx, Vec::new());
+        app_frame(&mut app, &ctx, vec![esc_key(true), esc_key(false)]);
+        assert_eq!(app.ui.dialog.as_deref(), Some("find"), "Find doesn't read Esc");
+        assert!(!app.opening.busy(), "with Find up and nothing recorded, a fresh Esc cancels it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// On the Start page (Open Recent opens from there) Esc cancels the open too: a key repeat, an
+    /// Esc the shortcut editor reads or one with a command running in the drawing behind the
+    /// Start tab doesn't; a fresh press with nothing else does, and leaves that drawing alone.
+    #[test]
+    fn escape_on_the_start_page_cancels_the_open() {
+        let dir = temp("esc-start");
+        let a = dir.join("a.dxf");
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        app.ui.start_tab = true;
+        app_frame(&mut app, &ctx, Vec::new());
+        app.opening.start_with(&a, slow);
+        let _ = app.cmdline("line");
+        app_frame(&mut app, &ctx, vec![esc_key(true)]);
+        assert!(app.opening.busy() && app.session.prompting(), "a command in the drawing behind keeps the Esc from the open");
+        app.session.cancel();
+        app_frame(&mut app, &ctx, Vec::new());
+        assert!(!app.session.prompting() && app.opening.busy());
+        // The key is still down: its repeats bring no new window cancel.
+        app_frame(&mut app, &ctx, vec![esc_key(true)]);
+        app_frame(&mut app, &ctx, vec![esc_key(true)]);
+        assert!(app.opening.busy(), "a key repeat leaves it running");
+        app_frame(&mut app, &ctx, vec![esc_key(false)]);
+        app.ui.dialog = Some(crate::keys::DIALOG.into());
+        ctx.data_mut(|m| m.insert_temp(egui::Id::unique("user_keys_recording"), "circle".to_string()));
+        app_frame(&mut app, &ctx, vec![esc_key(true), esc_key(false)]);
+        assert!(app.opening.busy(), "the recording's Esc leaves it running");
+        crate::keys::stop_recording(&ctx);
+        app.ui.dialog = None;
+        let docs = app.session.docs.len();
+        app_frame(&mut app, &ctx, Vec::new());
+        app_frame(&mut app, &ctx, vec![esc_key(true), esc_key(false)]);
+        assert!(!app.opening.busy(), "a fresh Esc on the Start page cancels it");
+        assert!(app.ui.start_tab, "the Start page stays");
+        assert_eq!(app.session.docs.len(), docs);
+        assert_eq!(app.status.clone().unwrap_or_default().0, "Open cancelled: a.dxf");
+        assert_eq!(seen(&a), Some(true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// In the running app, the card's Cancel button cancels the open as Esc does.
     #[test]
     fn the_cards_cancel_button_cancels_the_open_in_the_app() {
