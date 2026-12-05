@@ -41,6 +41,14 @@ thread_local! {
 #[derive(Clone)]
 pub struct Bridge {
     host: Rc<Host>,
+    state: Rc<RefCell<Option<SentState>>>,
+    parent: Option<(web_sys::Window, String)>,
+}
+
+struct SentState {
+    json: String,
+    without_cursor: String,
+    at: f64,
 }
 
 impl Bridge {
@@ -48,7 +56,16 @@ impl Bridge {
     /// `data-host="page"` on the canvas, an unframed `?host=parent` page (it stays the normal app
     /// with downloads), or a parent on another origin.
     pub fn connect(canvas: &web_sys::HtmlCanvasElement) -> Option<Self> {
-        Some(Self { host: Rc::new(Host::connect(APP, canvas)?) })
+        let host = Rc::new(Host::connect(APP, canvas)?);
+        // Host has validated the parent and its origin. Its generic post method is private,
+        // so retain the same destination for CADCraft's additional state message.
+        let parent = if host.mode() == craft_web_host::Mode::Parent {
+            let window = web_sys::window()?;
+            Some((window.parent().ok().flatten()?, window.location().origin().ok()?))
+        } else {
+            None
+        };
+        Some(Self { host, state: Rc::new(RefCell::new(None)), parent })
     }
 
     /// Make this the bridge [`deliver`] uses.
@@ -68,7 +85,7 @@ impl Bridge {
     pub fn listen(&self, inbox: crate::upload::Inbox) {
         self.host.listen(move |message| {
             if let Message::Open { name, data } = message {
-                receive_open(&name, &data, &inbox);
+                receive_open(name.as_deref().unwrap_or("document"), &data, &inbox);
             }
         });
     }
@@ -78,6 +95,49 @@ impl Bridge {
     /// idempotent.
     pub fn report_dirty(&self, app: &CadApp) {
         self.host.post_dirty(app.session.docs.iter().any(|d| d.is_dirty()));
+    }
+
+    /// Push the polling snapshot after the frame updates. Page hosts and standalone apps
+    /// receive no state events. Only cursor-only changes wait for the 50 ms interval.
+    pub fn report_state(&self, app: &CadApp, ctx: &egui::Context) {
+        let Some((parent, origin)) = &self.parent else { return };
+        let inspect = cadcraft_ui_egui::control::inspect(app, ctx);
+        let cmdline = cadcraft_ui_egui::control::cmdline_state(app);
+        let revision = inspect["session"]["documents"]
+            .as_array()
+            .and_then(|docs| docs.iter().find(|doc| doc["active"] == true))
+            .map(|doc| &doc["revision"]);
+        let mut snapshot = serde_json::json!({
+            "revision": revision,
+            "selection": inspect["session"]["selection"],
+            "running": cmdline["running"],
+            "prompt": cmdline["prompt"],
+            "keywords": cmdline["keywords"],
+            "historyLen": cmdline["history"].as_array().map_or(0, Vec::len),
+            "cursor": inspect["cursor"],
+            "keyboardInput": inspect["focus"]["keyboardInput"],
+        });
+        let json = snapshot.to_string();
+        snapshot["cursor"] = serde_json::Value::Null;
+        let without_cursor = snapshot.to_string();
+        let now = ctx.input(|input| input.time);
+        let mut sent = self.state.borrow_mut();
+        if let Some(last) = sent.as_ref() {
+            if last.json == json {
+                return;
+            }
+            let remaining = 0.050 - (now - last.at);
+            if last.without_cursor == without_cursor && remaining > 0.0 {
+                // Deliver the final position even if pointer movement stops before the deadline.
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(remaining));
+                return;
+            }
+        }
+        let message = format!("{{\"type\":\"cadcraft:state\",\"state\":{json}}}");
+        match js_sys::JSON::parse(&message).and_then(|message| parent.post_message(&message, origin)) {
+            Ok(()) => *sent = Some(SentState { json, without_cursor, at: now }),
+            Err(error) => log::warn!("couldn't post cadcraft:state: {error:?}"),
+        }
     }
 
     fn post_save(&self, name: &str, bytes: &[u8]) -> Result<(), String> {

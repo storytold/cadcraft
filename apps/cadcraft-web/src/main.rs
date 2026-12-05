@@ -58,6 +58,12 @@ mod web {
                 bridge.report_dirty(&self.0);
             }
             self.0.close_path(ctx);
+            // Hidden tabs only run logic; visible frames report after the UI has updated too.
+            if ctx.input(|input| input.viewport().visible() == Some(false))
+                && let Some(bridge) = &self.2
+            {
+                bridge.report_state(&self.0, ctx);
+            }
         }
         /// Forward raw input to the web `CadApp` and hand the frame's root values to the UI runtime.
         fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
@@ -86,6 +92,11 @@ mod web {
             }
             self.0.ui(ui);
             crate::file_providers::publish(&self.0.file_providers);
+            if first_pass
+                && let Some(bridge) = &self.2
+            {
+                bridge.report_state(&self.0, ui.ctx());
+            }
         }
     }
 
