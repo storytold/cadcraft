@@ -47,6 +47,7 @@ mod constraint_infer;
 mod copy_count;
 mod copy_modes;
 mod count;
+mod dash_attedit_locked;
 mod dash_block;
 mod dash_units;
 mod data_extraction;

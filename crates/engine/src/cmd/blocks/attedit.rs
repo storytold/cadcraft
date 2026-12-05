@@ -28,7 +28,7 @@ pub(super) fn dash_attedit_spec() -> CommandSpec {
     CommandSpec::new("-attedit", "Global", run_global)
         .menu(&["Modify", "Object", "Attribute", "Global"])
         .alias(&["-ate", "atte"])
-        .params("{find, replace?, block?, tag?, value? (wildcard specifications, default *), handles? (default: every block reference in the current space)} → {changed}")
+        .params("{find, replace?, block?, tag?, value? (wildcard specifications, default *), handles? (default: every block reference in the current space); references on locked layers are left out} → {changed, locked}")
         .interactive(|_| Ok(Box::new(DashAtteditM::default())))
 }
 
@@ -187,23 +187,45 @@ impl Default for Specs {
 }
 
 /// The attributes of block references `hs` that match `specs`, as (block reference, attribute
-/// index). Invisible attributes count only with `invisible` (or while ATTMODE shows them).
-fn matching(s: &Session, hs: &[Handle], specs: &Specs, invisible: bool) -> Result<Vec<(Handle, usize)>> {
+/// index), and how many references with a matching attribute were left out for being on a locked
+/// layer. A reference given more than once is taken once. Invisible attributes count only with
+/// `invisible` (or while ATTMODE shows them).
+fn matching(s: &Session, hs: &[Handle], specs: &Specs, invisible: bool) -> Result<(Vec<(Handle, usize)>, usize)> {
     let d = s.doc()?;
     let invisible = invisible || d.header.i64("ATTMODE", 1) == 2;
     let mut out = Vec::new();
-    for h in hs {
+    let mut locked = 0;
+    let mut seen = std::collections::HashSet::new();
+    for h in hs.iter().filter(|h| seen.insert(**h)) {
         let Some(EntityKind::Insert(ins)) = d.entity(*h).map(|e| &e.kind) else { continue };
         if !spec_matches(&specs.block, &ins.block) {
             continue;
         }
-        for (k, a) in ins.attribs.iter().enumerate() {
-            if !a.constant && (invisible || !a.invisible) && spec_matches(&specs.tag, &a.tag) && spec_matches(&specs.value, &a.text.value) {
-                out.push((*h, k));
-            }
+        let found = ins.attribs.iter().enumerate().filter(|(_, a)| {
+            !a.constant && (invisible || !a.invisible) && spec_matches(&specs.tag, &a.tag) && spec_matches(&specs.value, &a.text.value)
+        });
+        if super::super::curves::is_locked(s, *h) {
+            locked += usize::from(found.count() > 0);
+        } else {
+            out.extend(found.map(|(k, _)| (*h, k)));
         }
     }
-    Ok(out)
+    Ok((out, locked))
+}
+
+/// Refuse to change block reference `h` when it is on a locked layer (it may have been locked
+/// after it was chosen), with the message `attedit` gives.
+fn unlocked(s: &Session, h: Handle) -> Result<()> {
+    if super::super::curves::is_locked(s, h) { Err(EngineError::Other("the reference is on a locked layer".into())) } else { Ok(()) }
+}
+
+/// What the command line says about `n` objects left out for being on a locked layer.
+fn locked_note(n: usize) -> Option<String> {
+    match n {
+        0 => None,
+        1 => Some("1 object was on a locked layer.".into()),
+        n => Some(format!("{n} objects were on a locked layer.")),
+    }
 }
 
 /// Every object in the current space.
@@ -286,6 +308,7 @@ fn turn_text(text: &mut Text, ang: f64) {
 
 /// Change the properties set on attribute `k` of block reference `h`.
 fn set_props(s: &mut Session, (h, k): (Handle, usize), f: impl FnOnce(&mut AttribProps)) -> Result<()> {
+    unlocked(s, h)?;
     s.doc_mut()?.modify_entity(h, |e| {
         if let EntityKind::Insert(ins) = &mut e.kind
             && let Some(a) = ins.attribs.get_mut(k)
@@ -298,6 +321,7 @@ fn set_props(s: &mut Session, (h, k): (Handle, usize), f: impl FnOnce(&mut Attri
 
 /// Modify the attribute `k` of block reference `h`.
 fn modify_attrib(s: &mut Session, (h, k): (Handle, usize), f: impl FnOnce(&mut cadcraft_doc::Attrib)) -> Result<()> {
+    unlocked(s, h)?;
     s.doc_mut()?.modify_entity(h, |e| {
         if let EntityKind::Insert(ins) = &mut e.kind
             && let Some(a) = ins.attribs.get_mut(k)
@@ -359,8 +383,12 @@ fn replaced(value: &str, find: &str, with: &str) -> Option<String> {
     (len <= MAX_VALUE).then(|| value.replace(find, with))
 }
 
-/// Replace `find` with `with` in the given attributes; returns how many changed.
+/// Replace `find` with `with` in the given attributes; returns how many changed. Nothing changes
+/// when one of their references is on a locked layer.
 fn replace_all(s: &mut Session, items: &[(Handle, usize)], find: &str, with: &str) -> Result<usize> {
+    for (h, _) in items {
+        unlocked(s, *h)?;
+    }
     let mut n = 0;
     for it in items {
         if edit(s, *it, |v| replaced(v, find, with))? {
@@ -376,9 +404,9 @@ fn run_global(s: &mut Session, p: &Value) -> Result<Value> {
     let spec = |k| str_param(p, k).unwrap_or("*").to_string();
     let specs = Specs { block: spec("block"), tag: spec("tag"), value: spec("value") };
     let hs = if p.get("handles").is_some() || p.get("handle").is_some() { targets(s, p)? } else { all_in_space(s)? };
-    let items = matching(s, &hs, &specs, true)?;
+    let (items, locked) = matching(s, &hs, &specs, true)?;
     let (find, with) = (find.to_string(), with.to_string());
-    Ok(json!({ "changed": replace_all(s, &items, &find, &with)? }))
+    Ok(json!({ "changed": replace_all(s, &items, &find, &with)?, "locked": locked }))
 }
 
 // ---------------- ATTEDIT / EATTEDIT ----------------
@@ -512,8 +540,12 @@ impl DashAtteditM {
     }
     /// The attributes are chosen: start editing them.
     fn chosen(&mut self, s: &mut Session, hs: &[Handle]) -> Result<Step> {
-        self.items = matching(s, hs, &self.specs, !self.visible_only && !self.one_at_a_time)?;
+        let (items, locked) = matching(s, hs, &self.specs, !self.visible_only && !self.one_at_a_time)?;
+        self.items = items;
         s.set_selection(Vec::new());
+        if let Some(note) = locked_note(locked) {
+            s.echo(note);
+        }
         let n = self.items.len();
         s.echo(format!("{n} attribute{} selected.", if n == 1 { "" } else { "s" }));
         if n == 0 {
@@ -783,6 +815,7 @@ impl Interactive for DashAtteditM {
             Stage::NewValue => {
                 let Some(v) = text else { return Ok(Step::Continue) };
                 if let Some(it) = self.items.get(self.cur).copied() {
+                    unlocked(s, it.0)?;
                     edit(s, it, |_| Some(v))?;
                 }
                 self.show_current(s);
@@ -832,7 +865,8 @@ impl Interactive for DashAtteditM {
             },
             Stage::Replace => {
                 let Some(with) = text else { return Ok(Step::Continue) };
-                let find = std::mem::take(&mut self.find);
+                // Kept until the replacement is made: a refused one (a locked layer) can be retried.
+                let find = self.find.clone();
                 if self.one_at_a_time {
                     let items: Vec<(Handle, usize)> = self.items.get(self.cur).copied().into_iter().collect();
                     replace_all(s, &items, &find, &with)?;
