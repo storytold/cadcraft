@@ -4,7 +4,7 @@
 use super::{Builder, Ctx, Ink, ink, linetype, resolve_common};
 use cadcraft_color::Color;
 use cadcraft_doc::{Entity, MLine};
-use cadcraft_geom::Vec2;
+use cadcraft_geom::{Segment, Vec2};
 
 pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, m: &MLine, rgb: Ink, lw: f32, tol: f64) {
     let g = m.geometry();
@@ -52,9 +52,16 @@ pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, m: &MLine, rgb: Ink, 
         None => own.2,
     };
     for s in &g.caps {
-        let mut pts = Vec::new();
-        s.tessellate(tol, &mut pts);
-        stroke(b, ctx, rgb, lw, lt.as_ref(), own.3, min, &pts);
+        match s {
+            // A selection along a fence takes a straight cap as drawn, and no curve's chord.
+            Segment::Line(l) if b.straight => stroke(b, ctx, rgb, lw, lt.as_ref(), own.3, min, &[l.a, l.b]),
+            Segment::Arc { .. } if b.straight => {}
+            s => {
+                let mut pts = Vec::new();
+                s.tessellate(tol, &mut pts);
+                stroke(b, ctx, rgb, lw, lt.as_ref(), own.3, min, &pts);
+            }
+        }
     }
 }
 

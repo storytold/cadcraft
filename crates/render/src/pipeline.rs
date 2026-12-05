@@ -131,6 +131,7 @@ pub(crate) fn build_space_within(
         list: DisplayList::default(),
         opts,
         plotting,
+        straight: false,
         styles: styler.as_ref(),
         named: None,
         shared_budget: None,
@@ -190,8 +191,8 @@ fn build_parallel(b: &mut Builder, d: &Drawing, store: &cadcraft_doc::EntityStor
     use rayon::prelude::*;
     let ents: Vec<&std::sync::Arc<Entity>> = store.iter().collect();
     let budget = std::sync::atomic::AtomicUsize::new(0);
-    let (opts, plotting, points, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
-        (b.opts, b.plotting, b.points, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
+    let (opts, plotting, straight, points, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
+        (b.opts, b.plotting, b.straight, b.points, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
     let parts: Vec<DisplayList> = ents
         .par_chunks(PARALLEL_CHUNK)
         .map(|chunk| {
@@ -199,6 +200,7 @@ fn build_parallel(b: &mut Builder, d: &Drawing, store: &cadcraft_doc::EntityStor
                 list: DisplayList::default(),
                 opts,
                 plotting,
+                straight,
                 styles: None,
                 named: None,
                 shared_budget: Some(&budget),
@@ -263,6 +265,32 @@ pub fn build_entities<'a, I: IntoIterator<Item = &'a Entity>>(d: &Drawing, ents:
 /// viewport tests objects against this, so a part the viewport does not draw is not hit, and the
 /// highlight of an object seen through the viewport is built from it.
 pub fn build_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity>>(d: &Drawing, ents: I, opts: &Options, frozen: &[String]) -> DisplayList {
+    build_entities_with(d, ents, opts, frozen, false)
+}
+
+/// [`build_entities_in_viewport`] for a selection that asks which objects draw straight pieces
+/// along a fence: curves are left out rather than drawn as their chords, and lines are taken whole
+/// as picking sees them, so every polyline in the list is a run of drawn straight segments. Text is
+/// left out: its strokes are not an object's edges. The object's transform, block contents, frozen
+/// layers, clips and budgets are those of the selection build. Not for drawing or plotting: it
+/// leaves out what those show.
+pub fn build_straight_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity>>(
+    d: &Drawing,
+    ents: I,
+    opts: &Options,
+    frozen: &[String],
+) -> DisplayList {
+    let opts = Options { text: false, linetypes: false, ..opts.clone() };
+    build_entities_with(d, ents, &opts, frozen, true)
+}
+
+fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
+    d: &Drawing,
+    ents: I,
+    opts: &Options,
+    frozen: &[String],
+    straight: bool,
+) -> DisplayList {
     let ents: Vec<&Entity> = ents.into_iter().collect();
     // Only previews holding points need the model extents for relative point sizes.
     let with_view;
@@ -280,6 +308,7 @@ pub fn build_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity>>(d: &Dr
         list: DisplayList::default(),
         opts,
         plotting: false,
+        straight,
         styles: None,
         named: None,
         shared_budget: None,

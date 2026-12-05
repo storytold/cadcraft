@@ -279,8 +279,13 @@ impl Insert {
 
     /// Block-to-world transform (2D part).
     pub fn transform(&self, base: Vec2) -> Mat3 {
+        self.transform_with_rotation(base, Mat3::rotate(self.rotation))
+    }
+
+    /// Block-to-world transform with the given rotation matrix.
+    pub fn transform_with_rotation(&self, base: Vec2, rotation: Mat3) -> Mat3 {
         Mat3::translate(self.insert.xy())
-            .then_before(Mat3::rotate(self.rotation))
+            .then_before(rotation)
             .then_before(Mat3::scale(self.scale.x, self.scale.y))
             .then_before(Mat3::translate(-base))
     }

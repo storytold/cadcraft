@@ -46,6 +46,9 @@ pub struct DimGeometry {
     /// Indices into `lines` of the marks drawn with the text, over `text_fill`: the arc length
     /// symbol above the text (DIMARCSYM 1) and the DIMINSPECT frame.
     pub text_marks: Vec<usize>,
+    /// Indices into `lines` of dimension lines that are curves sampled into points (an angular
+    /// or arc length dimension's arc, the arc length symbol): runs of chords, not straight pieces.
+    pub curves: Vec<usize>,
     /// Text strokes (stroke font, fraction bars, underlines).
     pub text: Vec<Vec<Vec2>>,
     /// Text glyph outlines (TrueType), grouped per glyph.
@@ -96,6 +99,14 @@ impl DimGeometry {
         }
         out
     }
+    /// A dimension line that is a curve sampled into points: drawn as the run, but not a
+    /// straight piece of the dimension.
+    fn curve(&mut self, l: Vec<Vec2>) {
+        if l.len() >= 2 {
+            self.curves.push(self.lines.len());
+            self.dim(l);
+        }
+    }
     fn dim(&mut self, l: Vec<Vec2>) {
         if l.len() >= 2 {
             self.lines.push(l);
@@ -107,6 +118,14 @@ impl DimGeometry {
         if l.len() >= 2 {
             self.text_marks.push(self.lines.len());
             self.dim(l);
+        }
+    }
+    /// A mark drawn with the text that is a curve sampled into points (the arc length symbol):
+    /// drawn over the text, but not a straight piece of the dimension.
+    fn curve_mark(&mut self, l: Vec<Vec2>) {
+        if l.len() >= 2 {
+            self.curves.push(self.lines.len());
+            self.text_mark(l);
         }
     }
     fn ext(&mut self, l: Vec<Vec2>) {
@@ -122,7 +141,7 @@ impl DimGeometry {
         }
         let mut lines = Vec::with_capacity(self.lines.len());
         let mut roles = Vec::with_capacity(self.lines.len());
-        let (mut ext2, mut marks) = (Vec::new(), Vec::new());
+        let (mut ext2, mut marks, mut curves) = (Vec::new(), Vec::new(), Vec::new());
         for (i, (l, rl)) in self.lines.iter().zip(&self.line_roles).enumerate() {
             let pieces = if role.is_none_or(|x| x == *rl) { cut_polyline(l, c, r) } else { vec![l.clone()] };
             for p in pieces {
@@ -132,11 +151,14 @@ impl DimGeometry {
                 if self.text_marks.contains(&i) {
                     marks.push(lines.len());
                 }
+                if self.curves.contains(&i) {
+                    curves.push(lines.len());
+                }
                 lines.push(p);
                 roles.push(*rl);
             }
         }
-        (self.lines, self.line_roles, self.ext2_lines, self.text_marks) = (lines, roles, ext2, marks);
+        (self.lines, self.line_roles, self.ext2_lines, self.text_marks, self.curves) = (lines, roles, ext2, marks, curves);
     }
     /// Extension line 1 or 2 (`second`).
     fn ext_n(&mut self, l: Option<Vec<Vec2>>, second: bool) {
@@ -158,9 +180,13 @@ impl DimGeometry {
     pub fn lines_of(&self, role: LineRole) -> impl Iterator<Item = &Vec<Vec2>> {
         self.lines.iter().zip(&self.line_roles).filter(move |(_, r)| **r == role).map(|(l, _)| l)
     }
-    fn add_arrow(&mut self, a: ArrowGeom) {
+    fn add_arrow(&mut self, kind: Arrowhead, a: ArrowGeom) {
         for l in a.lines {
-            self.dim(l);
+            if kind.has_curved_outline() {
+                self.curve(l);
+            } else {
+                self.dim(l);
+            }
         }
         self.fill(a.tris);
     }
@@ -304,7 +330,7 @@ impl<'a> DimConfig<'a> {
             geometry.dim(tick(tip, direction, self.tick_size));
             0.0
         } else {
-            geometry.add_arrow(arrowhead(kind, tip, direction, self.arrow_size));
+            geometry.add_arrow(kind, arrowhead(kind, tip, direction, self.arrow_size));
             kind.inset(self.arrow_size)
         }
     }
@@ -372,12 +398,13 @@ pub fn dimension_geometry_with(d: &Dimension, st: &DimStyle, dimscale: f64, font
         g.text_mark(vec![at(-hw, hh), at(hw, hh)]);
         g.text_mark(vec![at(-hw, -hh), at(hw, -hh)]);
         for side in [-1.0, 1.0] {
-            let ends: Vec<Vec2> = if ins.shape == 0 {
-                (0..=12).map(|i| f64::from(i) * std::f64::consts::PI / 12.0).map(|a| at(side * (hw + hh * a.sin()), hh * a.cos())).collect()
+            if ins.shape == 0 {
+                let ends =
+                    (0..=12).map(|i| f64::from(i) * std::f64::consts::PI / 12.0).map(|a| at(side * (hw + hh * a.sin()), hh * a.cos())).collect();
+                g.curve_mark(ends);
             } else {
-                vec![at(side * hw, hh), at(side * (hw + hh), 0.0), at(side * hw, -hh)]
-            };
-            g.text_mark(ends);
+                g.text_mark(vec![at(side * hw, hh), at(side * (hw + hh), 0.0), at(side * hw, -hh)]);
+            }
         }
     }
     // `\X`: the text before it goes above the dimension line, the text after it below.
