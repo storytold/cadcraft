@@ -76,13 +76,40 @@ fn short(s: &str, n: usize) -> String {
     if more { format!("{cut}…") } else { cut }
 }
 
-/// The polyline segment nearest `at` (world), with its length.
-fn segment_at(p: &cadcraft_geom::Polyline, at: Vec2) -> Option<(usize, f64)> {
-    let segs = p.segments();
-    if segs.len() < 2 {
-        return None;
+/// The polyline segment nearest `at` (world), with its length, numbered as
+/// [`cadcraft_geom::Polyline::segments`] numbers them; `None` with fewer than two segments.
+/// Walks the vertices in place, so following the cursor along a large polyline allocates nothing.
+fn segment_at(vertices: &[cadcraft_geom::PolyVertex], closed: bool, at: Vec2) -> Option<(usize, f64)> {
+    let n = vertices.len();
+    let count = if closed { n } else { n.saturating_sub(1) };
+    let mut nearest: Option<(usize, f64, f64)> = None;
+    let mut index = 0;
+    for i in 0..count {
+        let (Some(v), Some(w)) = (vertices.get(i), vertices.get((i + 1) % n.max(1))) else { continue };
+        if v.p.near(w.p, cadcraft_geom::EPS) && v.bulge.abs() < 1e-12 {
+            continue;
+        }
+        let seg = match cadcraft_geom::bulge_to_arc(v.p, w.p, v.bulge) {
+            Some((arc, ccw)) => cadcraft_geom::Segment::Arc { arc, ccw },
+            None => cadcraft_geom::Segment::Line(cadcraft_geom::Line::new(v.p, w.p)),
+        };
+        let d = seg.closest(at).dist(at);
+        if nearest.is_none_or(|(_, best, _)| d < best) {
+            nearest = Some((index, d, seg.len()));
+        }
+        index += 1;
     }
-    segs.iter().enumerate().map(|(i, s)| (i, s.closest(at).dist(at), s.len())).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _, l)| (i, l))
+    nearest.filter(|_| index >= 2).map(|(i, _, l)| (i, l))
+}
+
+/// The segment under `at` (world) when `h` is a polyline: `Some(segment)` for a polyline,
+/// `None` for anything else.
+fn polyline_segment(app: &CadApp, h: Handle, at: Option<Vec2>) -> Option<Option<usize>> {
+    let doc = app.session.doc().ok()?;
+    match &doc.entity(h)?.kind {
+        EntityKind::LwPolyline(p) => Some(at.and_then(|at| segment_at(&p.vertices, p.closed, at)).map(|(i, _)| i)),
+        _ => None,
+    }
 }
 
 /// The card's title and rows for object `h`, with the polyline segment under `at` (world).
@@ -97,7 +124,11 @@ pub(super) fn describe(app: &CadApp, h: Handle, at: Option<Vec2>) -> Option<(Str
         EntityKind::Line(l) => {
             let d = l.b - l.a;
             rows.push(row(crate::tl!("Length"), f.len(d.len())));
-            rows.push(row(crate::tl!("Angle"), f.dir(d.xy().angle())));
+            // A line straight up the Z axis has no direction in plan: leave the angle out rather
+            // than show 0.
+            if d.xy().len() > cadcraft_geom::EPS {
+                rows.push(row(crate::tl!("Angle"), f.dir(d.xy().angle())));
+            }
             rows.push(row(crate::tl!("Delta X"), f.len(d.x)));
             rows.push(row(crate::tl!("Delta Y"), f.len(d.y)));
             if d.z != 0.0 {
@@ -130,7 +161,7 @@ pub(super) fn describe(app: &CadApp, h: Handle, at: Option<Vec2>) -> Option<(Str
             if p.closed {
                 rows.push(row(crate::tl!("Area"), f.area(g.area())));
             }
-            if let Some((i, l)) = at.and_then(|at| segment_at(&g, at)) {
+            if let Some((i, l)) = at.and_then(|at| segment_at(&p.vertices, p.closed, at)) {
                 rows.push((crate::tf!("Segment {n}", n = i + 1), f.len(l)));
                 segment = Some(i);
             }
@@ -204,8 +235,9 @@ pub(super) fn update(app: &mut CadApp, now: f64, screen: Pos2, at: Option<Vec2>)
         _ => (screen, now),
     };
     // A card only changes with its drawing's revision, except a polyline's, which follows the
-    // segment under the cursor.
-    let fresh = old.is_some_and(|t| t.doc == doc && t.segment.is_none());
+    // segment under the cursor: that is looked up in place, and the card worked out again only
+    // when it changes.
+    let fresh = old.is_some_and(|t| t.doc == doc && (t.segment.is_none() || polyline_segment(app, h, at) == Some(t.segment)));
     if fresh {
         if let Some(t) = app.canvas.hover_details.as_mut() {
             (t.rest_at, t.since) = (rest_at, since);
@@ -332,6 +364,17 @@ mod tests {
         assert!(close(number(&rows, "Length"), 3f64.hypot(10.0)), "{rows:?}");
     }
 
+    /// A line straight up the Z axis has no plan direction, so its card shows no angle.
+    #[test]
+    fn a_vertical_line_shows_no_angle() {
+        let mut s = Session::new();
+        let line = cadcraft_doc::Line { a: cadcraft_geom::Vec3::new(5.0, 5.0, 0.0), b: cadcraft_geom::Vec3::new(5.0, 5.0, 10.0) };
+        s.add_entity(EntityKind::Line(line)).unwrap();
+        let (_, rows) = card(s, None);
+        assert!(close(number(&rows, "Length"), 10.0), "{rows:?}");
+        assert!(rows.iter().all(|(l, _)| l != "Angle"), "{rows:?}");
+    }
+
     #[test]
     fn a_circles_diameter_is_twice_its_radius_and_its_area_matches() {
         let mut s = Session::new();
@@ -356,7 +399,7 @@ mod tests {
         let (short, total, area) = segment(Vec2::new(100.0, 20.0));
         let (long, _, _) = segment(Vec2::new(50.0, 0.0));
         assert!(short < long, "short side {short}, long side {long}");
-        assert!(2.0 * (short + long) - total < 1e-3, "sides {short} + {long}, total {total}");
+        assert!(close(2.0 * (short + long), total), "sides {short} + {long}, total {total}");
         assert!(close(area, short * long), "area {area}");
     }
 
