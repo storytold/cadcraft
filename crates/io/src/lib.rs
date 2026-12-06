@@ -5,6 +5,8 @@
 /// What a DXF file holds that CADCraft doesn't model, kept and written back (#528).
 mod dxf_raw;
 
+/// System printers as plot devices, through craft-print.
+pub mod printers;
 /// Annotative text, MText and dimensions: AutoCAD's annotation scale contexts.
 mod dxf_anno;
 /// XCLIP boundaries as SPATIAL_FILTER objects.
