@@ -2,6 +2,7 @@
 //! prompt.
 
 use cadcraft_engine::doc::Handle;
+use cadcraft_engine::geom::Vec2;
 use cadcraft_engine::{Input, Session};
 use serde_json::json;
 
@@ -75,7 +76,7 @@ fn laymch_takes_a_layer_by_name_and_a_selection_made_before() {
     for name in ["nosuch", "Site|Walls", "0"] {
         assert_eq!(layer_of(&s, a), "A");
         s.cmdline("n").unwrap();
-        assert!(!s.picking_objects(), "{}", s.prompt_text());
+        assert!(s.prompt_text().contains("layer name"), "{}", s.prompt_text());
         s.cmdline(name).unwrap();
     }
     assert!(s.running.is_none(), "{}", s.prompt_text());
@@ -83,16 +84,22 @@ fn laymch_takes_a_layer_by_name_and_a_selection_made_before() {
     assert!(s.doc().unwrap().layer("nosuch").is_none());
 }
 
-/// A pick at "Enter target layer name" takes the picked object's layer, as at the object prompt.
+/// A click on an object at "Enter target layer name" (a point, as the canvas sends it) takes that
+/// object's layer, as at the object prompt; a click on nothing says so and asks again.
 #[test]
-fn laymch_takes_a_pick_at_the_layer_name_prompt() {
-    let (mut s, a, zero) = two_layers();
+fn laymch_takes_a_click_at_the_layer_name_prompt() {
+    let (mut s, _, zero) = two_layers();
     s.start("laymch").unwrap();
     s.input(Input::Pick(vec![zero])).unwrap();
     s.input(Input::Enter).unwrap();
     s.cmdline("n").unwrap();
-    assert!(!s.picking_objects(), "{}", s.prompt_text());
-    s.input(Input::Pick(vec![a])).unwrap();
+    assert!(s.picking_objects(), "the cursor picks an object here too: {}", s.prompt_text());
+    let said = s.log.len();
+    s.input(Input::Point(Vec2::new(5.0, 50.0))).unwrap();
+    assert!(s.running.is_some() && s.log[said..].iter().any(|l| l.contains("Invalid selection")), "{:?}", &s.log[said..]);
+    assert_eq!(layer_of(&s, zero), "0");
+    // The line on layer A runs from (0, 0) to (10, 0).
+    s.input(Input::Point(Vec2::new(5.0, 0.0))).unwrap();
     assert!(s.running.is_none(), "{}", s.prompt_text());
     assert_eq!(layer_of(&s, zero), "A");
 }

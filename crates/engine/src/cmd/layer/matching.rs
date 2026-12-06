@@ -68,7 +68,12 @@ impl Interactive for LayerMatch {
         match self.stage {
             Stage::Objects => self.sel.prompt(),
             Stage::Target => Prompt::new("Select object on target layer", Accept::SELECT).kw(&["Name"]),
-            Stage::TargetName => Prompt::new("Enter target layer name", NAME),
+            // It also takes a click on an object, whose layer it then uses.
+            Stage::TargetName => {
+                let mut p = Prompt::new("Enter target layer name", Accept { point: true, ..NAME });
+                p.picks_one = true;
+                p
+            }
         }
     }
 
@@ -86,6 +91,11 @@ impl Interactive for LayerMatch {
                     return self.apply(s, &l);
                 }
             }
+            // A click in the drawing at the name prompt arrives as a point: the object under it.
+            (Stage::TargetName, Input::Point(p)) => match crate::cmd::curves::pick_at(s, p) {
+                Some(h) => return self.input(s, Input::Pick(vec![h])),
+                None => s.echo("*Invalid selection*"),
+            },
             // At "Select object" prompts the selection layer hands typed keywords over as text.
             (Stage::Target, Input::Text(t) | Input::Keyword(t)) => match self.prompt(s).match_keyword(&t) {
                 Some(_) => self.stage = Stage::TargetName,
