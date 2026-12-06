@@ -30,6 +30,11 @@ pub struct DocState {
     /// The drawing the selection windows were drawn over: once it changes (a grip edit moves a
     /// vertex out of a window) the windows no longer say what to stretch.
     pub selection_windows_doc: std::sync::Weak<Drawing>,
+    /// The objects of [`DocState::selection`] that a selection window picked, kept when an edit
+    /// leaves the windows behind: a later window over one of them stretches it, where an object
+    /// selected by a pick keeps moving whole. UNDO and REDO bring back another selection and forget
+    /// these with the windows.
+    pub selection_windowed: std::collections::HashSet<Handle>,
     pub previous_selection: Vec<Handle>,
     pub path: Option<String>,
     pub title: String,
@@ -71,6 +76,7 @@ impl DocState {
             selection: Vec::new(),
             selection_windows: Vec::new(),
             selection_windows_doc: std::sync::Weak::new(),
+            selection_windowed: std::collections::HashSet::new(),
             previous_selection: Vec::new(),
             path,
             title: title.into(),

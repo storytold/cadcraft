@@ -53,11 +53,14 @@ impl Session {
             if let Ok(st) = self.state_mut() {
                 if !adding {
                     st.selection_windows.clear();
+                    st.selection_windowed.clear();
                 }
                 // An object already selected by a pick keeps moving whole, as in STRETCH's own
-                // selection; one selected by a window takes this window too.
-                hit.retain(|h| !sel_before.contains(h) || st.selection_windows.iter().any(|(_, hs)| hs.contains(h)));
+                // selection; one selected by a window takes this window too, also after the
+                // earlier windows were dropped.
+                hit.retain(|h| !sel_before.contains(h) || st.selection_windowed.contains(h));
                 if !removing && !hit.is_empty() {
+                    st.selection_windowed.extend(hit.iter().copied());
                     st.selection_windows.push((bx, hit));
                     st.selection_windows_doc = std::sync::Arc::downgrade(&st.doc);
                 }
@@ -83,6 +86,7 @@ impl Session {
             && let Ok(st) = self.state_mut()
         {
             st.selection_windows.clear();
+            st.selection_windowed.clear();
         }
         let had = sel.contains(&h);
         if shift && (pickadd || had) {

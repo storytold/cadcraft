@@ -414,6 +414,36 @@ fn a_pick_beats_a_later_window_and_an_edit_drops_the_windows() {
     assert!(s.prompt_text().contains("Select objects"), "{}", s.prompt_text());
 }
 
+/// An object a window selected still takes a new window after a grip edit left the old ones
+/// behind: STRETCH stretches it by the new window instead of moving it whole.
+#[test]
+fn a_new_window_stretches_a_window_selected_object_after_a_grip_edit() {
+    let mut s = Session::new();
+    s.viewport_px = (1000.0, 1000.0);
+    s.state_mut().unwrap().set_view(View { center: Vec2::new(5.0, 2.5), height: 20.0, twist: 0.0 });
+    s.cmdline("LINE 0,0 10,0").unwrap();
+    s.cmdline("").unwrap();
+    let l = s.doc().unwrap().model.last().unwrap().handle;
+    // A crossing window over the line's right end, then that end moved by its grip.
+    s.idle_click(Vec2::new(12.0, 1.0), false).unwrap();
+    s.idle_click(Vec2::new(8.0, -1.0), false).unwrap();
+    let end = s.grips_of(l).unwrap().iter().position(|g| *g == Vec2::new(10.0, 0.0)).unwrap();
+    s.grip_edit(l, end, Vec2::new(10.0, 1.0), crate::grips::GripMode::Stretch).unwrap();
+    assert_eq!(s.selection_windows(), None);
+    assert_eq!(s.selection(), vec![l]);
+    // A new crossing window over its left end.
+    s.idle_click(Vec2::new(1.0, 2.0), false).unwrap();
+    s.idle_click(Vec2::new(-1.0, -1.0), false).unwrap();
+    assert_eq!(s.selection_windows().map(|w| w.len()), Some(1));
+    s.cmdline("STRETCH").unwrap();
+    s.cmdline("0,0").unwrap();
+    s.cmdline("0,3").unwrap();
+    match &s.doc().unwrap().entity(l).unwrap().kind {
+        EntityKind::Line(ln) => assert!(ln.a.xy() == Vec2::new(0.0, 3.0) && ln.b.xy() == Vec2::new(10.0, 1.0), "only the left end stretches: {ln:?}"),
+        _ => panic!(),
+    }
+}
+
 /// The Block Editor starts and ends with nothing selected, and with no selection windows left
 /// over to stretch by.
 #[test]

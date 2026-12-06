@@ -319,6 +319,7 @@ impl Session {
                 hs.retain(|h| kept.contains(h));
                 !hs.is_empty()
             });
+            st.selection_windowed.retain(|h| kept.contains(h));
         }
     }
 
