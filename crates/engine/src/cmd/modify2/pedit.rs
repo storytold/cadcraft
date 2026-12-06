@@ -128,25 +128,14 @@ pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f6
     }
     let mut chain = Chain::of(&EntityKind::LwPolyline(base.clone())).unwrap_or_default();
     let tol = fuzz.max(1e-6);
-    // Which way an object faces, and its two ends' world heights.
-    let down = |e: &Entity| !matches!(e.kind, EntityKind::Line(_)) && e.common.extrusion.z < 0.0;
-    let heights = |e: &Entity| match &e.kind {
-        EntityKind::Line(l) => (l.a.z, l.b.z),
-        // An arc's centre is in world coordinates.
-        EntityKind::Arc(a) => (a.center.z, a.center.z),
-        // A polyline's elevation runs along its normal.
-        EntityKind::LwPolyline(p) => {
-            let z = if down(e) { -p.elevation } else { p.elevation };
-            (z, z)
-        }
-        _ => (0.0, 0.0),
-    };
-    // Two ends meet: in plan within the fuzz distance, and for PEDIT's own Join at the same height.
-    let at = |p: Vec2, ph: f64, q: Vec2, qh: f64| p.near(q, tol) && (!same_height || (ph - qh).abs() < 1e-6);
+    // Two ends meet in plan within the fuzz distance and, for PEDIT's own Join, at the same height
+    // ([`curves::ends_meet`]); which way an object faces and its end heights are
+    // [`curves::faces_down`] and [`curves::end_heights`].
+    let at = |p: Vec2, ph: f64, q: Vec2, qh: f64| curves::ends_meet((p, ph), (q, qh), tol, same_height.then_some(1e-6));
     let picked: Vec<(Handle, Entity)> = others.iter().filter(|o| **o != h).filter_map(|o| Some((*o, curves::entity(s, *o).ok()?))).collect();
     // The plane PEDIT's own Join works in (AutoCAD 2024, measured): the polyline's points, with a
     // point off the chord of an arc segment, which lies flat, and the ends of every line picked.
-    let z0 = heights(&e).0;
+    let z0 = curves::end_heights(&e).0;
     let mut pts: Vec<Vec3> = base.vertices.iter().map(|v| Vec3::new(v.p.x, v.p.y, z0)).collect();
     if let Some(w) = base.vertices.windows(2).find(|w| w[0].bulge.abs() > 1e-12) {
         let (a, b) = (w[0].p, w[1].p);
@@ -161,11 +150,11 @@ pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f6
     let level = lines.iter().all(|(a, b)| (a.z - z0).abs() < 1e-6 && (b.z - z0).abs() < 1e-6);
     let mut pool: Vec<(Handle, Chain, (f64, f64))> = Vec::new();
     for (o, oe) in &picked {
-        if down(oe) != down(&e) {
+        if curves::faces_down(oe) != curves::faces_down(&e) {
             continue;
         }
         let line = matches!(oe.kind, EntityKind::Line(_));
-        let (ah, bh) = heights(oe);
+        let (ah, bh) = curves::end_heights(oe);
         // A sloped line lies in no flat plane, and an arc or a polyline in no other.
         let off_plane = if shared && !level { !line } else { (ah - bh).abs() >= 1e-6 };
         if same_height && off_plane {
@@ -176,7 +165,7 @@ pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f6
             pool.push((*o, c, (ah, bh)));
         }
     }
-    let (mut st_h, mut en_h) = heights(&e);
+    let (mut st_h, mut en_h) = curves::end_heights(&e);
     let mut joined = Vec::new();
     while let (Some(st), Some(en)) = (chain.start(), chain.end()) {
         let meets = |c: &Chain, (ah, bh): (f64, f64)| {
