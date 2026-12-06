@@ -402,8 +402,9 @@ pub struct CadApp {
 /// The numeric keypad's decimal key types a point at the command line, whatever the system's
 /// language: with a German (or any decimal-comma) layout it sends a comma, and a comma separates
 /// coordinates here (`10,20`), so `2,5` typed on the keypad would be a point instead of a number.
-/// The main keyboard's comma stays. Text fields and prompts that take text never see this, so a
-/// keypad comma typed into MText, a dialog or a list of names stays a comma ([`cmdline::keyboard`]).
+/// The main keyboard's comma stays. Only [`cmdline::keyboard`] passes events through this, and only
+/// while the prompt reads numbers or points: text prompts, text fields, dialogs and lists of names
+/// keep a keypad comma a comma.
 ///
 /// The keypad key is told apart by its physical key: egui-winit (desktop) maps none for
 /// `KeyCode::NumpadDecimal`, and of the other keys that could type a comma only the ISO/JIS extra
@@ -411,14 +412,6 @@ pub struct CadApp {
 /// key, followed by a typed comma, is the keypad's. A release in between doesn't change that; any
 /// other event does. The web shell reads the DOM code `NumpadDecimal` as `Period`, the same as the
 /// main point key, so there the two can't be told apart and nothing changes.
-pub fn numpad_decimal_point(events: &mut [egui::Event]) {
-    let mut keypad = NumpadDecimal::default();
-    for e in events.iter_mut() {
-        keypad.step(e, true);
-    }
-}
-
-/// [`numpad_decimal_point`] one event at a time, for input whose prompt can change between events.
 #[derive(Default)]
 pub struct NumpadDecimal {
     armed: bool,
