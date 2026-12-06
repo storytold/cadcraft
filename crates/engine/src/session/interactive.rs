@@ -116,6 +116,23 @@ impl Session {
         blocks.keys().find(|k| *k == word).or_else(|| blocks.keys().find(|k| same(k))).cloned()
     }
 
+    /// Give an interactive drawing edit outside the command registry the same ownership checks
+    /// as any command that edits the drawing. A real pause can be cancelled by the person, but a
+    /// handler that takes over can still own the drawing after cancellation.
+    pub(crate) fn prepare_interactive_edit(&mut self, id: &str) -> Result<()> {
+        self.lisp_settle_answer();
+        if self.lisp_owns_drawing() && !self.lisp_paused_in_command() {
+            return Err(EngineError::Busy(id.into()));
+        }
+        if self.running.is_some() {
+            self.cancel();
+        }
+        if self.lisp_owns_drawing() {
+            return Err(EngineError::Busy(id.into()));
+        }
+        Ok(())
+    }
+
     /// Launch a non-nested interactive state machine through the standard command-start checks
     /// (`enabled`, `refused_in_editor`, `commands_started`, `last_command`, `Guarded`, `feed`).
     /// As in [`Session::start`], the value of an expression the frames are working out answers
@@ -126,12 +143,9 @@ impl Session {
         enabled: fn(&Session) -> std::result::Result<(), String>,
         machine: Box<dyn crate::Interactive>,
     ) -> Result<()> {
-        self.lisp_settle_answer();
+        self.prepare_interactive_edit(id)?;
         self.last_polar = None;
         self.pick_hint = None;
-        if self.running.is_some() {
-            self.cancel();
-        }
         self.commands_started = self.commands_started.wrapping_add(1);
         self.command_origin = if self.in_script || self.program_input { Origin::Program } else { Origin::Person };
         enabled(self).map_err(|m| EngineError::Disabled(id.into(), m))?;
@@ -252,7 +266,11 @@ impl Session {
         // the origin is recorded or the command count changes.
         let replacing_paused = !nested && self.lisp_paused_in_command();
         let own_step = self.lisp_takes_its_own_step(spec);
-        if self.lisp_owns_change(spec, &Value::Null) && !own_step && !replacing_paused {
+        let blocked = |s: &Self| {
+            s.lisp_owns_change(spec, &Value::Null)
+                || (!nested && spec.interactive.is_some() && s.lisp_owns_drawing() && (s.lisp_holds_prompt() || s.lisp_prompt().is_some()))
+        };
+        if blocked(self) && !own_step && !replacing_paused {
             return Err(EngineError::Busy(spec.id.into()));
         }
         if !nested {
@@ -270,7 +288,7 @@ impl Session {
             // as ordinary ones do, leaves `lisp_running` false and the replacement proceeds. A
             // clean keyword wait only the handler reaches now is not a place to take the input:
             // the start was decided before the cancel.
-            if self.lisp_owns_change(spec, &Value::Null) && !own_step {
+            if blocked(self) && !own_step {
                 return Err(EngineError::Busy(spec.id.into()));
             }
             self.commands_started = self.commands_started.wrapping_add(1);
@@ -440,6 +458,14 @@ impl Session {
             }
             None => Ok(()),
         }
+    }
+
+    /// Words the native selection prompt processes as input, even if a word is also a command alias.
+    pub(crate) fn selection_word_takes_input(text: &str) -> bool {
+        let text = text.strip_prefix('_').unwrap_or(text);
+        let word = crate::keyboard::latin_keys(text).unwrap_or_else(|| text.to_ascii_lowercase());
+        select::SelectMode::from_keyword(&word).is_some()
+            || matches!(word.as_str(), "all" | "l" | "last" | "p" | "previous" | "si" | "single" | "au" | "auto" | "m" | "multiple")
     }
 
     fn preprocess_selection(&mut self, input: Input) -> Result<Option<Input>> {
@@ -762,15 +788,12 @@ impl Session {
         // Esc stops a LISP routine waiting for input, and the command it paused in. A person's own
         // command at a clean keyword wait is not that: its Esc cancels the command, and the routine
         // waits at the keyword prompt it kept ([`Session::lisp_takes_its_own_step`]).
-        if self.lisp_waiting() {
-            let held = self.lisp_holds_prompt();
+        if self.lisp_waiting() && !self.lisp_holds_prompt() {
             if self.running.is_some() {
                 let _ = self.feed(Some(Input::Cancel));
             }
-            if !held {
-                self.echo("*Cancel*");
-                self.lisp_abort("Function cancelled");
-            }
+            self.echo("*Cancel*");
+            self.lisp_abort("Function cancelled");
             return;
         }
         if self.running.is_some() {

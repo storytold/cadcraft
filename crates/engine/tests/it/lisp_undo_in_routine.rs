@@ -1358,3 +1358,105 @@ fn the_guard_keeps_the_answers_the_prompt_takes() {
     assert!(!s.lisp_running(), "GETFILED took LINE as its name: {:?}", s.log);
     assert_eq!(cadcraft_engine::lisp::value::to_text(&s.lisp_var("NAME"), true), "\"LINE.lsp\"", "the file name is the routine's value");
 }
+
+fn review_session_at_held_move() -> (Session, Handle, String) {
+    let mut s = Session::new();
+    s.execute("line", &json!({"points": [[0, 1], [10, 1]]})).unwrap();
+    let handle = handles(&s)[0];
+    s.cmdline(r#"(progn (initget "Go") (getkword "Direction: ") (princ))"#).unwrap();
+    let prompt = s.prompt_text();
+    s.start("move").unwrap();
+    assert_eq!(s.running.as_ref().unwrap().id, "move");
+    (s, handle, prompt)
+}
+
+#[test]
+fn review_interactive_replacements_keep_the_held_command() {
+    use cadcraft_engine::{EngineError, Result};
+    let attempts: [fn(&mut Session, Handle) -> Result<()>; 4] = [
+        |s, handle| s.start_grip_edit(&[(handle, 0)]),
+        |s, _| s.start_paste_table("one\ttwo\nthree\tfour", None),
+        |s, _| s.start("zoom"),
+        |s, _| s.start("zoom"),
+    ];
+    for (index, start) in attempts.into_iter().enumerate() {
+        let (mut s, handle, keyword_prompt) = review_session_at_held_move();
+        if index == 3 {
+            s.start("'pan").unwrap();
+            assert_eq!(s.running.as_ref().unwrap().id, "pan");
+        }
+        let prompt = s.prompt_text();
+        assert!(matches!(start(&mut s, handle), Err(EngineError::Busy(_))), "{index}: {}", s.prompt_text());
+        assert_eq!(s.prompt_text(), prompt, "a refused replacement kept its existing prompt");
+        s.cancel();
+        assert!(s.running.is_none());
+        assert_eq!(s.prompt_text(), keyword_prompt);
+        assert!(s.lisp_running());
+        s.cmdline("Go").unwrap();
+        assert!(!s.lisp_running());
+    }
+}
+
+#[test]
+fn review_escape_cancels_nested_pan_and_move_but_keeps_lisp() {
+    let (mut s, _, keyword_prompt) = review_session_at_held_move();
+    s.start("'pan").unwrap();
+    assert_eq!(s.running.as_ref().unwrap().id, "pan");
+    s.cancel();
+    assert!(s.running.is_none(), "Esc cancels the transparent command and MOVE");
+    assert_eq!(s.prompt_text(), keyword_prompt);
+    assert!(s.lisp_running());
+    s.cmdline("Go").unwrap();
+    assert!(!s.lisp_running());
+}
+
+#[test]
+fn review_block_editor_discard_does_not_take_the_workspace_from_a_held_line() {
+    use cadcraft_engine::EngineError;
+    let mut s = Session::new();
+    s.execute("line", &json!({"points": [[0, 1], [10, 1]]})).unwrap();
+    let handle = handles(&s)[0];
+    s.execute("block", &json!({"name":"K","base":[0,0],"handles":[handle.hex()],"keep":"delete"})).unwrap();
+    s.execute("line", &json!({"points": [[0, 4], [10, 4]]})).unwrap();
+    let host = s.state().unwrap().doc.clone();
+    s.execute("bedit", &json!({"name":"K"})).unwrap();
+    let editor = s.state().unwrap().doc.clone();
+    s.cmdline(r#"(progn (initget "Go") (getkword "Direction: ") (princ))"#).unwrap();
+    let keyword_prompt = s.prompt_text();
+    s.start("line").unwrap();
+    s.cmdline("0,7").unwrap();
+    let line_prompt = s.prompt_text();
+    assert!(matches!(s.execute("bclose", &json!({"save":false})), Err(EngineError::Busy(_))));
+    assert!(std::sync::Arc::ptr_eq(&editor, &s.state().unwrap().doc));
+    assert_eq!(s.prompt_text(), line_prompt);
+    s.cmdline("10,7 ").unwrap();
+    assert_eq!(s.prompt_text(), keyword_prompt);
+    s.cmdline("Go").unwrap();
+    s.execute("bclose", &json!({"save":false})).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&host, &s.state().unwrap().doc), "discard restores the host drawing");
+}
+
+#[test]
+fn review_paused_line_takes_its_underscore_undo_keyword() {
+    let mut s = Session::new();
+    s.cmdline(r#"(progn (command "_.LINE" "0,0" "10,0" pause) (princ))"#).unwrap();
+    assert!(s.lisp_paused_in_command());
+    let previous = handles(&s);
+    assert_eq!(previous.len(), 1);
+    s.cmdline("_U").unwrap();
+    assert!(handles(&s).is_empty(), "LINE took back its own segment");
+    assert_eq!(s.running.as_ref().unwrap().id, "line");
+}
+
+#[test]
+fn review_paused_selection_takes_last_and_crossing_inputs() {
+    for input in ["L  0,0 0,3", "_C -1,0 11,2  0,0 0,3", "F -1,0 11,2   0,0 0,3"] {
+        let mut s = Session::new();
+        s.execute("line", &json!({"points": [[0, 1], [10, 1]]})).unwrap();
+        let handle = handles(&s)[0];
+        s.cmdline(r#"(progn (command "_.MOVE" pause) (princ))"#).unwrap();
+        assert!(s.lisp_paused_in_command(), "{}", s.prompt_text());
+        s.cmdline(input).unwrap();
+        assert!((line_y(&s, handle) - 4.0).abs() < 1e-9, "{input}: {}", s.prompt_text());
+    }
+}

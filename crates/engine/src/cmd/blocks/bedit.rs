@@ -151,6 +151,9 @@ fn open(s: &mut Session, name: &str, create: bool, save: Option<bool>) -> Result
             return Ok(json!({ "block": current, "new": false }));
         }
         check_target(s, name, create)?;
+        if s.lisp_holds_prompt() {
+            return Err(crate::EngineError::Busy("bedit".into()));
+        }
         let save = match (s.state()?.block_unsaved(), save) {
             (false, _) => false,
             (true, Some(save)) => save,
@@ -172,6 +175,9 @@ fn open(s: &mut Session, name: &str, create: bool, save: Option<bool>) -> Result
 
 /// [`open`] with the Block Editor closed.
 fn open_closed(s: &mut Session, name: &str, create: bool) -> Result<Value> {
+    if s.lisp_holds_prompt() {
+        return Err(crate::EngineError::Busy("bedit".into()));
+    }
     let new = create && !name.eq_ignore_ascii_case(crate::blockedit::CURRENT_DRAWING) && s.doc()?.block(name).is_none();
     s.state_mut()?.open_block_editor(name, create)?;
     let name = s.state()?.block_editor().unwrap_or(name).to_string();
@@ -261,6 +267,11 @@ fn run_bsaveas(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn close(s: &mut Session, save: bool) -> Result<Value> {
+    // A command holding the routine's prompt still owns an editor snapshot. Do not swap the
+    // workspace out from under it, even for a discard that does not save a block.
+    if s.lisp_holds_prompt() {
+        return Err(crate::EngineError::Busy("bclose".into()));
+    }
     let st = s.state()?;
     let name = st.block_editor().unwrap_or_default().to_string();
     let saved = save && st.block_unsaved();

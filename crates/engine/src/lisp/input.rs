@@ -445,7 +445,7 @@ fn keyword(keywords: &[String], t: &str) -> Option<String> {
     }
     let mut p = Prompt::new("", Accept::TEXT);
     p.keywords = keywords.to_vec();
-    p.match_keyword(t).or_else(|| t.strip_prefix('_').and_then(|r| p.match_keyword(r)))
+    p.match_typed_keyword(t)
 }
 
 impl Session {

@@ -84,11 +84,38 @@ pub(crate) const MAX_DEFERRED: usize = 64;
 /// supplies the same count; both transports share this one held queue and its bounds.
 pub(crate) const MAX_DEFERRED_BYTES: usize = 512 * 1024 * 1024;
 
-/// The bytes a control request's arguments take, as they would cross the transport. Holding a
-/// request holds its `params` (and its small method and id strings), so this is what counts
-/// against [`MAX_DEFERRED_BYTES`].
-pub(crate) fn request_bytes(req: &ControlRequest) -> usize {
-    req.method.len() + serde_json::to_vec(&req.params).map_or(0, |b| b.len())
+/// The encoded size of the method and arguments, or `None` past the available queue budget.
+/// Count directly so a held file import does not allocate a second copy of its parameters.
+pub(crate) fn request_bytes(req: &ControlRequest, budget: usize) -> Option<usize> {
+    use std::io::{self, Write};
+
+    struct Remaining(usize);
+    impl Write for Remaining {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 = self.0.checked_sub(bytes.len()).ok_or(io::ErrorKind::WriteZero)?;
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut remaining = Remaining(budget.checked_sub(req.method.len())?);
+    serde_json::to_writer(&mut remaining, &req.params).ok()?;
+    Some(budget - remaining.0)
+}
+
+#[cfg(test)]
+#[test]
+fn review_request_bytes_counts_json_escaping_within_the_budget() {
+    let params = json!({"note": "quote \" and newline \n and Ω"});
+    let (req, _reply) = ControlRequest::new("engine.execute", params);
+    let expected = req.method.len() + serde_json::to_vec(&req.params).unwrap().len();
+    assert_eq!(request_bytes(&req, expected), Some(expected));
+    assert_eq!(request_bytes(&req, expected + 5), Some(expected));
+    assert_eq!(request_bytes(&req, expected - 1), None);
+    assert_eq!(request_bytes(&req, req.method.len() - 1), None);
 }
 
 /// The transport's side of a [`ControlRequest`]: waits for the reply.

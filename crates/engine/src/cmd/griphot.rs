@@ -528,10 +528,7 @@ impl Session {
     pub fn start_grip_edit(&mut self, hot: &[(Handle, usize)]) -> Result<()> {
         // The value of an expression the frames are working out answers its prompt before the
         // command it was typed in is cancelled for the grips.
-        self.lisp_settle_answer();
-        if self.running.is_some() {
-            self.cancel();
-        }
+        self.prepare_interactive_edit("grip")?;
         if hot.is_empty() {
             return Err(other("no grip"));
         }

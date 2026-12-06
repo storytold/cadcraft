@@ -1453,13 +1453,17 @@ impl CadApp {
             let ends = spec.ends_running_command && self.session.lisp_paused_in_command();
             let waits = self.session.lisp_busy() && !ends;
             let blocked = self.session.lisp_running() && !ends && !own_step;
-            if roots.is_none() && (behind || (waits && !own_step)) {
-                let bytes = control::request_bytes(&req);
-                let held_bytes: usize = self.deferred.iter().map(|held| held.bytes).sum();
-                if self.deferred.len() >= control::MAX_DEFERRED || held_bytes.saturating_add(bytes) > control::MAX_DEFERRED_BYTES {
+            if roots.is_none() && (waits || !blocked) && (behind || (waits && !own_step)) {
+                if self.deferred.len() >= control::MAX_DEFERRED {
                     let _ = req.reply.send(control::full_reply(command));
                     return;
                 }
+                let held_bytes: usize = self.deferred.iter().map(|held| held.bytes).sum();
+                let budget = control::MAX_DEFERRED_BYTES.saturating_sub(held_bytes);
+                let Some(bytes) = control::request_bytes(&req, budget) else {
+                    let _ = req.reply.send(control::full_reply(command));
+                    return;
+                };
                 if let Ok(st) = self.session.state() {
                     self.deferred.push(DeferredControl { command, request: req, drawing: st.uid, bytes });
                 } else {
@@ -1798,6 +1802,35 @@ mod tests {
         assert_eq!(app.session.doc().map(cadcraft_doc::Drawing::entity_count).unwrap_or_default(), 0);
         assert!(app.session.lisp_running(), "the routine still waits");
         assert!(app.session.prompt_text().contains("Point"), "{}", app.session.prompt_text());
+    }
+
+    #[test]
+    fn review_a_new_control_command_at_a_point_wait_does_not_join_the_held_queue() {
+        use std::time::Duration;
+
+        use crate::control::ControlRequest;
+
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.new_drawing(false);
+        app.session.cmdline(r#"(progn (setq i 0) (while (< i 600000) (setq i (1+ i))) (getpoint "Point: "))"#).unwrap();
+        assert!(app.session.lisp_busy());
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let (older, older_reply) = ControlRequest::new("engine.execute", json!({ "command": "line", "params": { "points": [[0, 30], [10, 30]] } }));
+        app.answer_control(&ctx, older, None);
+        assert_eq!(app.deferred.len(), 1);
+        // The routine reaches its prompt between requests, before the app has drained the held queue.
+        app.session.lisp_run_until_input();
+        assert!(app.session.prompt_text().contains("Point"), "{}", app.session.prompt_text());
+        let (later, later_reply) = ControlRequest::new("engine.execute", json!({ "command": "line", "params": { "points": [[0, 40], [10, 40]] } }));
+        app.answer_control(&ctx, later, None);
+        assert_eq!(app.deferred.len(), 1, "the point prompt refuses the later request at admission");
+        let reply = later_reply.try_reply().expect("an immediate refusal");
+        assert_eq!(reply["state"], "not-run", "{reply}");
+        app.session.cmdline("2,3").unwrap();
+        app.drain_deferred(&ctx);
+        assert_eq!(older_reply.wait(Duration::from_secs(1))["ok"], true);
+        assert_eq!(app.session.doc().unwrap().entity_count(), 1, "only the earlier request ran");
     }
 
     /// A request's command is the first of `command` and `id` that is a string, as dispatch reads

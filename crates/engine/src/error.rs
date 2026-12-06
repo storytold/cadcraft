@@ -8,8 +8,9 @@ pub enum EngineError {
     BadParams { cmd: String, msg: String },
     #[error("no active document")]
     NoDocument,
-    /// A drawing-changing command was asked to run while a LISP routine owns the drawing and
-    /// this route cannot wait for it. Nothing of the command ran.
+    /// A command conflicts with an active LISP routine. A refusal before dispatch changes
+    /// nothing. An Undo route can cancel the command a routine paused in before an error handler
+    /// takes the input and prevents the Undo.
     #[error("command `{0}` is busy: a LISP routine is active; finish or cancel it first")]
     Busy(String),
     #[error("{0}")]

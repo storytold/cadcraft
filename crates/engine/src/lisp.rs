@@ -567,7 +567,11 @@ impl Session {
         if t.is_empty() {
             return p.accept.enter;
         }
-        if allow_keyword && p.match_keyword(t).is_some() {
+        let keyword = p.match_typed_keyword(t);
+        if (allow_keyword && keyword.is_some())
+            || (p.accept.select && Self::selection_word_takes_input(t))
+            || ((p.accept.select || self.select_mode.is_some()) && keyword.as_deref() == Some("Undo"))
+        {
             return true;
         }
         if p.accept.point && self.parse_typed_point(t, self.last_point).is_some() {
