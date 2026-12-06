@@ -98,7 +98,7 @@ page over `postMessage`, with plain window messages that carry a `type`:
 | `cadcraft:open` | page → app | `name`, `bytes` (an `ArrayBuffer` or `Uint8Array`): open like File › Open |
 | `cadcraft:save` | app → page | `name`, `bytes` (a transferred `ArrayBuffer`): every file the app would otherwise download (SAVE, SAVEAS, exports). The page stores it and reports failures itself. |
 | `cadcraft:dirty` | app → page | `dirty`: unsaved changes appeared or went away |
-| `cadcraft:failed` | app → page | `error`: the app couldn't start |
+| `cadcraft:failed` | app → page | `error`: the app couldn't start, or a file couldn't be opened (a drawing the page sent, a drawing or SHX font picked or dropped in the app, or any other open in the app that fails), posted once |
 
 In host mode the app starts on the Start tab instead of an empty Drawing1, so the page should
 guard leaving it while changes are unsaved (that is what `cadcraft:dirty` reports).
