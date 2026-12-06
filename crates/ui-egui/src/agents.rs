@@ -35,8 +35,13 @@ pub struct Agents {
     settings_dir: Option<PathBuf>,
     settings: AgentSettings,
     /// CADCraft's own consent, which counts without the suite's `AI-MCP` flag
-    /// ([`agent_settings::consent`]).
+    /// ([`agent_settings::consent`]); read again now and then ([`Self::refresh_consent`]).
     consent: bool,
+    /// When the consent was last read from the settings folder.
+    consent_read: Option<Instant>,
+    /// The person turned the consent off here but it couldn't be saved: it stays off in this window
+    /// whatever the settings folder says.
+    revoke_unsaved: bool,
     /// The default agent folder for an empty folder setting, `Documents/ArtCraft/Agents/CADCraft`.
     default_folder: Option<PathBuf>,
     /// What agent requests may read and write, from the settings' folders.
@@ -78,6 +83,8 @@ impl Default for Agents {
             settings_dir: None,
             settings: AgentSettings::default(),
             consent: false,
+            consent_read: None,
+            revoke_unsaved: false,
             default_folder: None,
             roots: AutomationRoots::none(),
             other_window: false,
@@ -110,7 +117,8 @@ impl Agents {
     /// `cadcraft --control <port>` serves the control channel for the whole run: no agent link.
     pub fn managed_by_launch(port: u16, switch: AgentSwitch, settings_dir: Option<PathBuf>) -> Self {
         let settings = settings_dir.as_deref().map(agent_settings::load).unwrap_or_default();
-        Agents { switch: Some(switch), launch_flags: Some(port), settings_dir, settings, ..Agents::default() }
+        let consent = settings_dir.as_deref().is_some_and(agent_settings::consent);
+        Agents { switch: Some(switch), launch_flags: Some(port), settings_dir, settings, consent, ..Agents::default() }
     }
 
     /// [`LOOK_EVERY`] replaced by `every` (tests).
@@ -158,15 +166,40 @@ impl Agents {
     }
 
     /// Options › AI Agents › Let AI agents use this window changed: save it for `cadcraft-cli mcp`
-    /// too. Refused as [`Self::set_settings`] is, so an agent can't let itself in.
+    /// too. Refused as [`Self::set_settings`] is, so an agent can't let itself in. Turning it on
+    /// counts only once saved, so the window and the CLI agree; turning it off counts here at once,
+    /// also when it couldn't be saved.
     pub fn set_consent(&mut self, on: bool) -> Result<(), String> {
         self.may_save()?;
         let saved = match &self.settings_dir {
             Some(dir) => agent_settings::save_consent(dir, on).map_err(|e| format!("couldn't save the agent settings: {e}")),
             None => Err("couldn't save the agent settings: CADCraft has no settings folder".to_string()),
         };
+        if on && saved.is_err() {
+            return saved;
+        }
         self.consent = on;
+        self.revoke_unsaved = !on && saved.is_err();
+        self.consent_read = Some(Instant::now());
         saved
+    }
+
+    /// Without the suite's `AI-MCP` flag: reads the consent saved in the settings folder again
+    /// every [`LOOK_EVERY`], so this window stops taking agents once another CADCraft window with
+    /// the same settings folder turned it off; while it is on, a frame comes that often to look.
+    fn refresh_consent(&mut self, ctx: &egui::Context) {
+        if self.link.is_none() || self.mcp_flag() {
+            return;
+        }
+        let Some(dir) = self.settings_dir.as_deref() else { return };
+        if self.consent_read.is_none_or(|at| at.elapsed() >= self.look_every) {
+            self.consent_read = Some(Instant::now());
+            self.consent = agent_settings::consent(dir) && !self.revoke_unsaved;
+        }
+        if self.consent {
+            let since = self.consent_read.map_or(Duration::ZERO, |at| at.elapsed());
+            ctx.request_repaint_after(self.look_every.saturating_sub(since));
+        }
     }
 
     /// Whether the person may save the agent settings now ([`Self::set_settings`]).
@@ -236,6 +269,7 @@ impl Agents {
     /// that changed, then hands over the requests its server received as the app's own control
     /// requests. A request whose client already gave up is dropped.
     pub(crate) fn sync(&mut self, ctx: &egui::Context) -> Vec<ControlRequest> {
+        self.refresh_consent(ctx);
         let allowed = self.allowed();
         let Some(link) = self.link.as_mut() else { return Vec::new() };
         // Before this window starts serving agents: another window that already does keeps the
@@ -339,6 +373,37 @@ mod tests {
         assert_eq!(agents.status().port, None, "stopped when the switch turned off");
         assert!(read_connection(&dir).unwrap().is_none(), "and its connection file is gone");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Without the suite's flag the window follows the consent saved in the settings folder: turned
+    /// off there (by another window), it stops serving without a restart.
+    #[test]
+    fn the_window_stops_when_the_saved_consent_turns_off() {
+        let dir = temp("consent-off");
+        let ctx = egui::Context::default();
+        agent_settings::save_consent(&dir, true).unwrap();
+        let link = AgentLink::new(Some(dir.clone()), "CADCraft test");
+        let mut agents = Agents::new(link, AgentSwitch::fixed(false, false), Some(dir.clone()))
+            .with_default_folder(Some(dir.join("agents")))
+            .look_every(Duration::ZERO);
+        agents.sync(&ctx);
+        assert!(agents.status().port.is_some(), "serving while the saved consent is on");
+        agent_settings::save_consent(&dir, false).unwrap();
+        agents.sync(&ctx);
+        assert_eq!(agents.status().port, None, "stopped once another window turned it off");
+        assert!(!agents.consent());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Turning the consent on counts only once saved; turning it off counts at once.
+    #[test]
+    fn an_unsaved_consent_does_not_let_agents_in() {
+        let mut agents = Agents::new(AgentLink::new(None, "CADCraft test"), AgentSwitch::fixed(false, false), None);
+        assert!(agents.set_consent(true).is_err(), "no settings folder to save it in");
+        assert!(!agents.consent() && !agents.allowed());
+        agents.consent = true;
+        assert!(agents.set_consent(false).is_err());
+        assert!(!agents.consent(), "off here although it couldn't be saved");
     }
 
     /// A second window with the same settings folder doesn't replace the first one's connection

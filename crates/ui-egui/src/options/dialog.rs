@@ -7,6 +7,9 @@
 use egui::{Color32, RichText, Sense, Stroke, vec2};
 use serde_json::{Map, Value, json};
 
+#[cfg(not(target_arch = "wasm32"))]
+use cadcraft_engine::agent_settings::{AgentSettings, WhenAppClosed};
+
 use crate::CadApp;
 use crate::animation::AnimationPref;
 use crate::theme::{ThemePref, Tokens};
@@ -93,7 +96,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
 /// too ([`crate::agents::Agents::set_settings`]). With the suite's `AI-MCP` flag the ArtCraft
 /// Launcher's switch lets agents in; without it CADCraft's own consent, Let AI agents use this
 /// window (off by default, as PhotoCraft's `connectAgents`), above the page's Allow Agent Control
-/// and Control Port.
+/// and Control Port, with the agent folders and the closed-app choice below them
+/// ([`agent_folders_and_closed`]), which the page shows only with the flag.
 #[cfg(not(target_arch = "wasm32"))]
 fn agents(app: &mut CadApp, ui: &mut egui::Ui) {
     use craft_ui::patterns::preferences::SettingsDraft;
@@ -121,15 +125,79 @@ fn agents(app: &mut CadApp, ui: &mut egui::Ui) {
     }
     let status = app.agents.status();
     let out = craft_automation::ui::agents::AgentsPage::new(AGENTS_PAGE, &mut draft, &status).mcp_flag(mcp_flag).show(ui);
-    if !out.changed {
-        return;
+    let mut settings =
+        if out.changed { draft.to::<Value>().and_then(|v| serde_json::from_value::<AgentSettings>(v[AGENTS_PAGE].clone()).ok()) } else { None };
+    if !mcp_flag {
+        let mut next = settings.clone().unwrap_or_else(|| app.agents.settings().clone());
+        if agent_folders_and_closed(ui, &mut next) {
+            settings = Some(next);
+        }
     }
-    let settings = draft.to::<Value>().and_then(|v| serde_json::from_value(v[AGENTS_PAGE].clone()).ok());
     if let Some(settings) = settings
         && let Err(e) = app.agents.set_settings(settings)
     {
         log::warn!("{e}");
         app.session.echo(e);
+    }
+}
+
+/// The rows the shared Agents page shows only with the suite's `AI-MCP` flag, for the window without
+/// it: the folders agents may open from and save to (a folder is taken when its field loses focus)
+/// and what `cadcraft-cli mcp` does while CADCraft is closed. True when one of them changed.
+#[cfg(not(target_arch = "wasm32"))]
+fn agent_folders_and_closed(ui: &mut egui::Ui, settings: &mut AgentSettings) -> bool {
+    let mut changed = false;
+    grid(ui, "options_agents", |ui| {
+        for (name, label, folder) in [
+            ("read", crate::tl!("Folder agents can open from"), &mut settings.read_root),
+            ("write", crate::tl!("Folder agents can save to"), &mut settings.write_root),
+        ] {
+            let caption = ui.label(label);
+            changed |= folder_field(ui, name, folder, caption.id);
+            ui.end_row();
+        }
+        let caption = ui.label(crate::tl!("When CADCraft is closed"));
+        let current = settings.when_app_closed;
+        let combo = egui::ComboBox::from_id_salt("options_agents_closed").selected_text(closed_label(current)).show_ui(ui, |ui| {
+            for choice in WhenAppClosed::ALL {
+                ui.selectable_value(&mut settings.when_app_closed, choice, closed_label(choice));
+            }
+        });
+        combo.response.labelled_by(caption.id);
+        changed |= settings.when_app_closed != current;
+        ui.end_row();
+    });
+    changed
+}
+
+/// A folder field that keeps what is typed until it loses focus, then takes it into `saved`; true
+/// when that changed it.
+#[cfg(not(target_arch = "wasm32"))]
+fn folder_field(ui: &mut egui::Ui, name: &str, saved: &mut String, caption: egui::Id) -> bool {
+    let id = ui.make_persistent_id(("options_agents_folder", name));
+    let typed = id.with("typed");
+    let mut text = ui.data(|d| d.get_temp::<String>(typed)).unwrap_or_else(|| saved.clone());
+    let response = ui.add(egui::TextEdit::singleline(&mut text).id(id).hint_text(crate::tl!("None"))).labelled_by(caption);
+    if response.changed() {
+        ui.data_mut(|d| d.insert_temp(typed, text.clone()));
+    }
+    if !response.lost_focus() {
+        return false;
+    }
+    ui.data_mut(|d| d.remove::<String>(typed));
+    if text == *saved {
+        return false;
+    }
+    *saved = text;
+    true
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn closed_label(choice: WhenAppClosed) -> &'static str {
+    match choice {
+        WhenAppClosed::Launch => crate::tl!("Open CADCraft"),
+        WhenAppClosed::Headless => crate::tl!("Work without a window"),
+        WhenAppClosed::Error => crate::tl!("Ask to open CADCraft"),
     }
 }
 
