@@ -113,6 +113,8 @@ thread_local! {
     static CANCEL_AT_RECORD: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     /// Cancel the read while its text is split into groups, which has no check inside.
     static CANCEL_IN_PARSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Cancel the read after its last check, as a cancel that comes during the final pass would.
+    static CANCEL_AFTER_LAST_CHECK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 impl Rx {
@@ -404,6 +406,10 @@ fn read_budgeted(
     crate::dxf_raw::read(&secs, &mut d);
     rx.check()?;
     crate::dxf_clip::read(&mut d);
+    #[cfg(test)]
+    if CANCEL_AFTER_LAST_CHECK.with(std::cell::Cell::get) {
+        control.cancel();
+    }
     if rx.linetypes_cut > 0 {
         let (n, max) = (rx.linetypes_cut, craft_dxf::lin_pat::MAX_LINETYPE_ELEMENTS);
         d.read_notes.push(if n == 1 {
@@ -486,7 +492,7 @@ pub fn entity_from_groups(kind: &str, tags: &[Tag]) -> Option<(Common, EntityKin
 
 #[cfg(test)]
 mod cancel_tests {
-    use super::{CANCEL_AT_RECORD, CANCEL_IN_PARSE, ReadControl, ReadStage, read_with_origin};
+    use super::{CANCEL_AFTER_LAST_CHECK, CANCEL_AT_RECORD, CANCEL_IN_PARSE, ReadControl, ReadStage, read_with_origin};
     use crate::IoError;
 
     /// A DXF with `n` lines in ENTITIES and one block holding `n` lines.
@@ -553,6 +559,22 @@ mod cancel_tests {
         CANCEL_IN_PARSE.with(|c| c.set(false));
         assert!(matches!(r, Err(IoError::Cancelled)), "{:?}", r.err());
         assert_eq!(control.progress().0, ReadStage::ParsingDxf);
+    }
+
+    /// A cancel that comes after the reader's last check (during its final pass) is a cancel, for
+    /// a DWG as for a DXF: the read is checked once more after the reader returns.
+    #[test]
+    fn a_cancel_after_the_readers_last_check_is_a_cancel_for_a_dwg_too() {
+        crate::dwg_worker::allow_in_process();
+        let dxf = lines(10);
+        let dwg = crate::write(&crate::read(dxf.as_bytes(), "plan.dxf").unwrap(), "plan.dwg").unwrap();
+        for (bytes, name) in [(dxf.as_bytes(), "plan.dxf"), (dwg.as_slice(), "plan.dwg")] {
+            assert!(crate::read_controlled(bytes, name, &ReadControl::new()).is_ok(), "{name}: uncancelled, it reads");
+            CANCEL_AFTER_LAST_CHECK.with(|c| c.set(true));
+            let r = crate::read_controlled(bytes, name, &ReadControl::new());
+            CANCEL_AFTER_LAST_CHECK.with(|c| c.set(false));
+            assert!(matches!(r, Err(IoError::Cancelled)), "{name}: {:?}", r.err());
+        }
     }
 
     /// A DWG whose conversion fails stops at the conversion stage: that is where the card says

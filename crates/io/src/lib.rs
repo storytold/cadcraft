@@ -138,6 +138,8 @@ fn read_source_with(bytes: &[u8], name: &Path, control: &ReadControl) -> Result<
             IoError::Cancelled => IoError::Cancelled,
             e => IoError::Format(format!("{e} (in the DXF converted from this DWG)")),
         })?;
+        // As for the other formats below: a cancel after the reader's last check is still a cancel.
+        stop()?;
         d.read_notes = notes.into_iter().map(|note| cadcraft_dwg_message(&note)).collect();
         return Ok((d, Some(dxf)));
     }
