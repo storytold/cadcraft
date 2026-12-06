@@ -22,12 +22,16 @@ the client starts it. There are two setups.
 
 The agent works in the drawing you have open, and you watch it there.
 
-1. In CADCraft, open **Options › AI Agents** and turn on **Let AI agents use this window** (off by
-   default), with **Allow Agent Control** on (it is on by default; off refuses agents). The window
+1. Let agents in. Without the suite's `AI-MCP` flag: in CADCraft, open **Options › AI Agents** and
+   turn on **Let AI agents use this window** (off by default), with **Allow Agent Control** on (it
+   is on by default; off refuses agents). With the `AI-MCP` flag that checkbox is not shown: turn on
+   **ArtCraft Launcher › Settings › AI agents** instead. The window
    then serves agents on `127.0.0.1`, with a token only your account can read, and publishes the
    port in `agent-connection.json` in CADCraft's settings folder. **Control Port** is optional: 0,
    the default, picks any free port. Only you can turn this on: an agent's request or input
-   can't change these settings.
+   can't change these settings, and an agent can't write `agent-settings.json`, the file they are
+   saved in, even inside its write folder. Turning it off in one CADCraft window stops the other
+   open windows too, within a few seconds.
 2. Register plain `cadcraft-cli mcp`, with no other arguments, by the binary's absolute path:
 
 ```json
@@ -48,6 +52,10 @@ files only inside the agent folders, by default `Documents/ArtCraft/Agents/CADCr
 closed decides (`--when-closed launch|headless|error` overrides it): open CADCraft and wait for it,
 work without a window, or answer with an error that asks to open it. While agents are not allowed,
 plain `mcp` works without a window, as it always did.
+
+A session that has gone without a window stays that way for the rest of the MCP session, so the
+drawing doesn't change under the agent: letting agents in or opening CADCraft afterwards doesn't move
+it to the window. Restart the MCP client (or reconnect the server in it) to reach the window.
 
 ### Without a window (`--headless`)
 
@@ -107,7 +115,8 @@ configuration works across the suite) keep the agent to the folders you give it:
   (including the temporary file and `.bak` written beside the destination), `export`, `plot`, `publish`,
   `pdfbook`, `wblock`, data extraction, table export, plot style and plotter saves, the shared
   plotter settings folder, and `render {path}`. The write root itself is refused: a save's
-  temporary file would sit beside it, outside the root.
+  temporary file would sit beside it, outside the root. A file named `agent-settings.json` (in any
+  case) is refused too: it holds the consent to agents and the agent folders.
 - Give the same folder twice for both. A root left out grants none of its *own* access: a read
   root allows no writes, while a write root still allows reads inside it (files the agent wrote it
   can read back). Without either flag nothing changes.

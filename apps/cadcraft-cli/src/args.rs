@@ -264,7 +264,7 @@ pub(crate) struct CommandsArgs {
 }
 
 /// Run the MCP server on stdio: the open CADCraft window while agents may use it (Options › AI
-/// Agents), otherwise a headless drawing session
+/// Agents, or the launcher with AI-MCP), otherwise a headless drawing session, kept until the MCP client restarts
 #[derive(Args)]
 pub(crate) struct McpArgs {
     /// Deprecated: plain `mcp` finds the open window by itself while agents may use CADCraft.
