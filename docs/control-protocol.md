@@ -116,10 +116,24 @@ contents or undo history. `entities` is a command, not a top-level protocol meth
 
 ## The agent server
 
-The app has a second, token-signed server for agents (`craft_automation::server`) that runs only
-behind the suite's `AI-MCP` flag. It is not a setup route: scripts and tests use `--control PORT`,
-agents `cadcraft-cli mcp --headless` ([mcp.md](mcp.md)). `ui.inspect` reports its state under
-`agents`: `port`, `launchFlags`, `error`, `mcpFlag` and `allowed`.
+While the person lets agents use CADCraft (Options › AI Agents › Control Port set, with Allow Agent
+Control on), the app runs a second server for them on `127.0.0.1` at that port and publishes it in
+`agent-connection.json` in the settings folder: `{"version", "pid", "port", "tokenFile", "app"}`.
+The token is in `agent-control.token` beside it, kept across launches. Plain `cadcraft-cli mcp`
+finds it there ([mcp.md](mcp.md)). This server is the shared one of the Craft apps
+(`craft_automation::server`), so it differs from `--control`:
+
+- A connection signs in first, within 10 s: `{"id": 0, "method": "auth.challenge", "params":
+  {"clientNonce": "<hex>"}}` answers with `serverNonce` and `serverProof`, the app's proof that it
+  holds the token; the client checks it and sends `{"id": 0, "method": "auth", "params": {"proof":
+  "<hex>"}}`. Requests after that carry no `token`.
+- A request line is at most 1 MiB; a timeout reply says in its `error` whether the request can still
+  have run (`timeout: not run` is safe to send again).
+- Every request runs inside the agent folders (`docs/mcp.md`): `app.open`, `app.save`, commands that
+  read or write files, and the `path` of `ui.render` and `ui.screenshot` are refused outside them.
+
+The methods and replies are the same as below. `ui.inspect` reports the agent link under `agents`:
+`port`, `launchFlags` (`--control` manages the connection), `error`, `mcpFlag` and `allowed`.
 
 ## Extended data (xdata)
 

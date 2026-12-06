@@ -16,7 +16,39 @@ of `target/release/cadcraft-cli` (`cadcraft-cli.exe` on Windows); the client doe
 build folder.
 
 You don't run the server in a terminal: register it with your agent tool as a stdio MCP server, and
-the client starts it with these arguments:
+the client starts it. There are two setups.
+
+### In the open CADCraft window
+
+The agent works in the drawing you have open, and you watch it there.
+
+1. In CADCraft, open **Options › AI Agents** and set a **Control Port** (for example 7979), with
+   **Allow Agent Control** on (it is on by default). The window then serves agents on that port on
+   `127.0.0.1`, with a token only your account can read, and publishes where in
+   `agent-connection.json` in CADCraft's settings folder. Control Port 0, the default, leaves this
+   off; Allow Agent Control off refuses agents.
+2. Register plain `cadcraft-cli mcp`, with no other arguments, by the binary's absolute path:
+
+```json
+{
+  "mcpServers": {
+    "cadcraft": {
+      "command": "/path/to/cadcraft-cli",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+The CLI reads `agent-connection.json` before every tool call, so the configuration holds no port
+and no token and keeps working when CADCraft restarts. Agent requests in the window may open and save
+files only inside the agent folders, by default `Documents/ArtCraft/Agents/CADCraft`; the
+`agent_folders` tool names them. While CADCraft is closed, Options › AI Agents › When CADCraft is
+closed decides (`--when-closed launch|headless|error` overrides it): open CADCraft and wait for it,
+work without a window, or answer with an error that asks to open it. While agents are not allowed,
+plain `mcp` works without a window, as it always did.
+
+### Without a window (`--headless`)
 
 ```sh
 cadcraft-cli mcp --headless --automation-read-root /work/project --automation-write-root /work/project/out
@@ -41,10 +73,11 @@ your `PATH`, else the binary's absolute path):
 ```
 
 `--headless` makes the server an in-process drawing session of its own; it needs no open CADCraft
-window. Both roots must be existing folders. The agent may open files only inside the read root (or
-the write root) and save only inside the write root; see [Confining file access](#confining-file-access).
-The `agent_folders` tool tells the agent which folders it has (`read_folder`, `write_folder`) and
-whether files outside them are refused (`confined`).
+window and never uses one. Both roots must be existing folders. The agent may open files only inside
+the read root (or the write root) and save only inside the write root; see
+[Confining file access](#confining-file-access). The `agent_folders` tool tells the agent which
+folders it has (`read_folder`, `write_folder`) and whether files outside them are refused
+(`confined`).
 
 ### `--connect` (deprecated)
 
