@@ -33,7 +33,13 @@ pub fn resolve(stored: &str, document: Option<&Path>) -> Result<PathBuf, Refused
 pub fn drawing_folder(document: Option<&Path>) -> Option<PathBuf> {
     let document = document.filter(|d| !d.as_os_str().is_empty())?;
     let folder = std::path::absolute(document).ok()?.parent()?.to_path_buf();
-    std::fs::canonicalize(folder).ok()
+    match std::fs::canonicalize(&folder) {
+        Ok(p) => Some(p),
+        Err(e) => {
+            log::trace!("drawing folder {}: {e}", folder.display());
+            None
+        }
+    }
 }
 
 #[cfg(test)]
