@@ -109,6 +109,21 @@ fn a_bad_dimlayer_is_refused_and_changes_nothing() {
 }
 
 #[test]
+fn a_dimlayer_name_is_kept_as_typed_like_the_layer_it_names() {
+    let mut s = session_with_layers();
+    // LAYER keeps " Dims " with its spaces, so DIMLAYER must name that very layer.
+    s.execute("layer.new", &json!({ "name": " Dims ", "color": 5 })).unwrap();
+    set(&mut s, "DIMLAYER", json!(" Dims "));
+    assert_eq!(s.execute("getvar", &json!({ "name": "DIMLAYER" })).unwrap()["value"], json!(" Dims "));
+    let r = s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [10, 0], "at": [5, 5] })).unwrap();
+    assert_eq!(layer_of(&s, &r), " Dims ", "the existing layer, not a new \"Dims\"");
+    assert!(s.doc().unwrap().layer("Dims").is_none());
+    // A trailing newline makes the name invalid, as it does for LAYER: refused, nothing changes.
+    assert!(s.execute("setvar", &json!({ "name": "DIMLAYER", "value": "Dims\n" })).is_err());
+    assert_eq!(s.execute("getvar", &json!({ "name": "DIMLAYER" })).unwrap()["value"], json!(" Dims "));
+}
+
+#[test]
 fn dimlayer_is_kept_in_the_saved_profile_and_follows_the_user_to_new_drawings() {
     let mut a = session_with_layers();
     a.execute("options", &json!({ "DIMLAYER": "QUOTE" })).unwrap();
