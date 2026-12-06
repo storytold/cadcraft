@@ -631,6 +631,14 @@ pub fn snap_ends(polys: &[Vec<Vec2>], snap: f64, tol: f64) -> Vec<Vec<Vec2>> {
     out
 }
 
+/// The open ends `boundary_at_gap` can bridge in `polys` (vertex tolerance `tol`): vertices
+/// with one edge in its graph, before its cap on how many it bridges. `None` when the search
+/// refuses `polys`.
+pub fn free_ends(polys: &[Vec<Vec2>], tol: f64) -> Option<Vec<Vec2>> {
+    let g = build(polys, tol.max(1e-12))?;
+    Some(g.adj.iter().zip(&g.pts).filter(|(ns, _)| ns.len() == 1).map(|(_, &q)| q).collect())
+}
+
 /// The closed loop enclosing `p`, counter-clockwise, or `None`.
 pub fn enclosing_loop(polys: &[Vec<Vec2>], p: Vec2, tol: f64) -> Option<Vec<Vec2>> {
     enclosing_loop_gap(polys, p, tol, 0.0)
@@ -1172,6 +1180,24 @@ mod tests {
         assert!((shoelace(&l) - 20.0).abs() < 1e-6, "{}", shoelace(&l));
         // Too far away: left alone.
         assert_eq!(snap_ends(&polys, 0.01, 1e-9), polys);
+    }
+
+    #[test]
+    fn free_ends_are_the_vertices_with_one_edge() {
+        let v = Vec2::new;
+        // A closed square has none; a line across it adds its two ends. A narrow V whose arms
+        // are crossed next to its tip, the crossings under the vertex tolerance apart and here
+        // in one merge cell, leaves the tip with one edge.
+        let square = vec![v(0.0, 0.0), v(10.0, 0.0), v(10.0, 10.0), v(0.0, 10.0), v(0.0, 0.0)];
+        assert_eq!(free_ends(std::slice::from_ref(&square), 1e-9), Some(vec![]));
+        let mut ends = free_ends(&[square, vec![v(5.0, -1.0), v(5.0, 11.0)]], 1e-9).unwrap_or_default();
+        ends.sort_by(|a, b| a.y.total_cmp(&b.y));
+        assert_eq!(ends, vec![v(5.0, -1.0), v(5.0, 11.0)]);
+        let tip = v(20.0, 5.0);
+        let vee = vec![v(21.2, 5.05), tip, v(21.2, 4.95)];
+        let cross = vec![v(20.0 + 1e-8, 0.0), v(20.0 + 1e-8, 10.0)];
+        let ends = free_ends(&[vee, cross], 1e-9).unwrap_or_default();
+        assert!(ends.contains(&tip), "{ends:?}");
     }
 
     #[test]

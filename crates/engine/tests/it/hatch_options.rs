@@ -314,3 +314,35 @@ fn pick_point_in_a_crowded_drawing_finds_the_boundary() {
     assert!(s.execute("hatch", &json!({ "points": [[-5000, -5000]] })).is_err());
     assert!(s.execute("hatch", &json!({ "points": [[1700.2, 1200.9]] })).is_err());
 }
+
+#[test]
+fn a_gap_bridge_chain_from_outside_the_search_window_does_not_close_the_boundary() {
+    // A square whose right side has a 0.8 gap, HPGAPTOL 1, and free line ends above it, in x
+    // order: w, x, y. Gap bridges go greedily, so in the whole drawing w takes x, y takes the
+    // gap's upper end and the square stays open: no boundary. The drawing is 896 x 896, so one
+    // of the windows around the pick reaches 7 units out, holds the square with a margin of
+    // the gap and every line but w's; without w, x takes y, the gap closes, and the search
+    // must not stop at that square.
+    let mut s = Session::new();
+    s.execute("setvar", &json!({ "name": "HPGAPTOL", "value": 1 })).unwrap();
+    let mut lines = Vec::new();
+    for pts in [
+        [[0.0, 0.0], [10.0, 0.0]],
+        [[0.0, 0.0], [0.0, 10.0]],
+        [[0.0, 10.0], [10.0, 10.0]],
+        [[10.0, 0.0], [10.0, 9.0]],
+        [[10.0, 10.0], [10.0, 9.8]],
+        [[9.7, 10.6], [11.5, 10.6]], // y
+        [[8.0, 11.4], [9.2, 11.4]],  // x
+        [[8.9, 12.3], [8.9, 13.5]],  // w
+        [[895.0, 895.0], [896.0, 896.0]],
+    ] {
+        lines.push(s.execute("line", &json!({ "points": pts })).unwrap()["handles"][0].clone());
+    }
+    let e = s.execute("hatch", &json!({ "points": [[5, 5]], "pattern": "SOLID" })).unwrap_err();
+    assert_eq!(e.to_string(), "Valid hatch boundary not found.");
+    // Without the line that starts the chain, the gap closes in the whole drawing too.
+    s.execute("erase", &json!({ "handles": [lines[7]] })).unwrap();
+    let h = handle(&s.execute("hatch", &json!({ "points": [[5, 5]], "pattern": "SOLID" })).unwrap());
+    assert_eq!(hatch(&s, &h).loops[0].sources.len(), 5, "the square's five lines, bridged");
+}
