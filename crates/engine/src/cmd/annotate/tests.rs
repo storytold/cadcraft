@@ -206,6 +206,8 @@ fn angular_with_extension_legs_far_from_the_origin_still_measures_the_angle() {
     let d = h(&s.execute("dimangular", &json!({ "lines": [a.hex(), b.hex()], "at": at })).unwrap());
     // 360° less atan(3/10) = 343.3°; the slope 1/3 of a rounded leg would read 342°.
     assert_eq!(cadcraft_render::dimension_in(s.doc().unwrap(), &dim(&s, d)).value, "343°");
+    // Both legs are extensions, built at a distance from the vertex: nothing to tie them to.
+    assert!(dim(&s, d).assoc.is_empty(), "extension legs: {:?}", dim(&s, d).assoc);
 }
 #[test]
 fn angular_with_legs_that_cannot_keep_their_direction_uses_the_far_ends() {
@@ -217,6 +219,8 @@ fn angular_with_legs_that_cannot_keep_their_direction_uses_the_far_ends() {
     let b = line(&mut s, [v, v], [v + 10.0, v + 3.0]);
     let d = h(&s.execute("dimangular", &json!({ "lines": [a.hex(), b.hex()], "at": [v - 0.01, v - 0.01] })).unwrap());
     assert_eq!(cadcraft_render::dimension_in(s.doc().unwrap(), &dim(&s, d)).value, "343°");
+    // The far ends are real line ends: the dimension stays tied to them at all four points.
+    assert_eq!(dim(&s, d).assoc.len(), 4, "far ends: {:?}", dim(&s, d).assoc);
 }
 #[test]
 fn angular_fallback_takes_the_leg_on_the_side_of_the_arc_location() {
