@@ -1,17 +1,17 @@
 # Interface languages
 
 Choose **Edit → Interface Language** and select **Auto (system language)**, **English**,
-**Українська**, **Português (Brasil)**, **Deutsch**, **Español**, **Čeština** (Czech), **Русский**, **Français**, **简体中文**, **Italiano**, **한국어** (Korean), **Svenska** (Swedish), **العربية** (Arabic), **Magyar** (Hungarian), **Türkçe** (Turkish), **Ελληνικά** (Greek), **Bosanski** (Bosnian), **ქართული** (Georgian), or **Tiếng Việt** (Vietnamese).
+**Українська**, **Português (Brasil)**, **Deutsch**, **Español**, **Čeština** (Czech), **Русский**, **Français**, **简体中文**, **Italiano**, **한국어** (Korean), **Svenska** (Swedish), **العربية** (Arabic), **עברית** (Hebrew), **Magyar** (Hungarian), **Türkçe** (Turkish), **Ελληνικά** (Greek), **Bosanski** (Bosnian), **ქართული** (Georgian), **Tiếng Việt** (Vietnamese), **தமிழ்** (Tamil), **Nederlands** (Dutch), **Português (Portugal)** (European Portuguese), or **Suomi** (Finnish).
 The interface updates without restarting, including the native macOS menus.
 The choice is saved with the other interface preferences (`cadcraft.prefs`, beside the theme):
 eframe storage on the desktop, browser local storage on the web. Installations without a saved
 choice use Auto.
 
 Auto uses the first supported language in the operating system's preferred locales, or the
-browser's `navigator.languages` on the web. BCP 47 and POSIX tags select their primary language:
+browser's `navigator.languages` on the web. BCP 47 and POSIX tags match an exact `<language>-<region>` catalog first (e.g. `pt-PT`) and otherwise select their primary language:
 `uk-UA` → `uk`, `de_AT.UTF-8` → `de`, `es-MX` → `es`, `pt_BR.UTF-8` → `pt-BR`,
 `cs-CZ` and `cs_CZ.UTF-8` → `cs`, `it-IT` and `it_CH.UTF-8` → `it`, `ko-KR` and `ko_KR.UTF-8` → `ko`,
-`sv-SE`, `sv-FI` and `sv_SE.UTF-8` → `sv`, `hu-HU` and `hu_HU.UTF-8` → `hu`, `tr-TR` and `tr_TR.UTF-8` → `tr`, `ka-GE` and `ka_GE.UTF-8` → `ka`. Unsupported languages fall back to English.
+`sv-SE`, `sv-FI` and `sv_SE.UTF-8` → `sv`, `he-IL` and `iw-IL` → `he`, `hu-HU` and `hu_HU.UTF-8` → `hu`, `tr-TR` and `tr_TR.UTF-8` → `tr`, `ka-GE` and `ka_GE.UTF-8` → `ka`, `ta-IN`, `ta-LK` and `ta_IN.UTF-8` → `ta`, `fi-FI` and `fi_FI.UTF-8` → `fi`, `nl-NL`, `nl-BE` and `nl_NL.UTF-8` → `nl`, `pt-PT`, `pt_PT.UTF-8` and `pt-Latn-PT` → `pt-PT` (extension/private-use tags like `pt-x-pt` fall back to `pt-BR`). Until CADCraft embeds the `nl` and `pt-PT` catalogs from `storytold/craft-i18n`, `Auto` skips empty catalogs so existing translated fallbacks stay intact (`nl-NL, de-DE` → `de`; `pt-PT` → `pt-BR`), while explicitly selecting `nl` or `pt-PT` saves the preference and displays English.
 Set `CADCRAFT_LOCALE=cs-CZ` to override the desktop's locale for a launch.
 An explicit saved language choice takes precedence over that override.
 
@@ -22,7 +22,7 @@ Automation can select the language through the existing control channel:
 ```
 
 The `ui.set` method also accepts `{"interfaceLanguage":"cs"}`. Supported values are `auto`,
-`en`, `uk`, `pt-BR`, `de`, `es`, `cs`, `ru`, `fr`, `zh`, `it`, `ko`, `sv`, `ar`, `hu`, `tr`, `bs`, `el`, `ka`, and `vi`; invalid values are rejected without changing the current
+`en`, `uk`, `pt-BR`, `de`, `es`, `cs`, `ru`, `fr`, `zh`, `it`, `ko`, `sv`, `ar`, `he`, `hu`, `tr`, `bs`, `el`, `ka`, `vi`, `ta`, `nl`, `pt-PT`, and `fi`; invalid values are rejected without changing the current
 selection. Resetting palettes keeps the language choice.
 
 ## Translation coverage
@@ -33,11 +33,19 @@ dialogs, and the About window's controls. The command reference can be searched 
 command ID, English label, or translated label. A missing entry falls back to English and
 never fails a build; `cargo xtask i18n` (a step of `cargo xtask ci`) lists each language's.
 
-Czech has 1,215 catalog rows (counted 2026-10-24), covering the reference catalog and every marked UI
-literal when it landed, including Options. Four `menu` entries distinguish menu headings from object/command
+Czech has 1,672 catalog rows (counted 2026-11-28), including the Dimension Style Manager,
+dimension and text properties, unit formats and arrowheads, and 19 later strings for the Array
+dialog, the update and right-click option hints, the unsaved-changes prompt, and Unnamed. Four `menu` entries distinguish menu headings from object/command
 labels: **Zobrazení / Pohled**, **Kreslení / Kreslit**, **Kótování / Kóta**, and **Modifikace / Upravit**.
 The translation is AI-assisted work by @Losminek, reviewed against Czech desktop and CAD UI
 conventions and an independent review pass; it has not yet been proofread by a native speaker.
+
+Russian has 2,274 catalog rows (counted 2026-11-28). The original catalog was contributed by
+@pechnikov2026-star; this update adds the remaining rows, Linux desktop, AppStream and MIME
+strings, and 15 later UI labels (the Array dialog, and the update and right-click option hints).
+Four `menu` entries are present. Wording corrections from @JaffarSk24 on #2296 are included.
+Native-speaker polish on the new rows is welcome.
+
 
 Korean has **1,235 rows**: 1,229 ordinary labels, four contextual menu headings, and
 two single-form count templates. It covers the union of the existing catalogs, including
@@ -64,16 +72,27 @@ a count takes one form because a Hungarian numeral is followed by the singular. 
 was written from the meaning of CADCraft's English strings; no other product's localization was
 used as a source. It has not yet been proofread by an independent native speaker.
 
-Turkish has **1,330 rows**: the union of the existing catalogs, four contextual menu headings
-(**Ölçülendirme** for the Dimension menu, **Ölçü** for the object) and two single-form count
-templates, since a Turkish noun stays singular after a number ("3 commit"). No marked UI literal
+Turkish has **2,248 rows** (2,242 ordinary labels, four contextual menu headings —
+**Ölçülendirme** for the Dimension menu, **Ölçü** for the object — and two single-form count
+templates, since a Turkish noun stays singular after a number, "3 commit"). No marked UI literal
 falls back to English. Prompts read "… girin" for Enter and "… belirtin" for Specify, and clickable
 keywords (`Top`, `Zero`, `Bottom`, `_tan to`, `nX`/`nXP`) keep the spelling the engine accepts.
-The translation is original, AI-assisted work by @ogzhnklvz, written from the English strings with
-Turkish desktop-CAD vocabulary (Katman, Tarama, Yuvarlatma, Pah, Öteleme, Nesne Kenetleme,
-Görünüm Penceresi); the running app was reviewed by a native speaker, and line-by-line
-proofreading is still to do. The bundled
-egui fonts cover `Ç Ğ İ Ö Ş Ü ç ğ ı ö ş ü`.
+The original catalog is AI-assisted work by @ogzhnklvz, written from the English strings
+with Turkish desktop-CAD vocabulary (Katman, Tarama, Yuvarlatma, Pah, Öteleme, Nesne Kenetleme,
+Görünüm Penceresi); the running app for that original catalog was reviewed by a native speaker, and
+line-by-line proofreading is still to do. The 870 additional rows added in #3291 are original,
+AI-assisted translations by @HolyZephyros written from CADCraft's English strings (no other catalog
+or proprietary localization used as a source) and have not yet been reviewed by a native speaker.
+The bundled egui fonts cover `Ç Ğ İ Ö Ş Ü ç ğ ı ö ş ü`.
+
+Finnish has 1,803 catalog rows: the union of the existing catalogs, including the Ukrainian
+reference, four contextual menu headings and two count templates. Its plural rule is `one|other`
+like English; after any number but 1 Finnish uses the partitive singular (`1 osallistuja`,
+`2 osallistujaa`). The menu headings **Muokkaa** (Edit) and **Muuta** (Modify) are kept apart, and
+**Mitoitus** heads the Dimension menu while a dimension object is **Mitta**. A Finnish system
+locale (`fi-FI`) selects Finnish; `sv-FI` keeps Swedish. The bundled fonts cover `ÄÖÅäöå` and
+`ŠšŽž`. The translation is AI-assisted (Claude Code), written from the English strings in
+ordinary Finnish CAD vocabulary; it has not yet been proofread line by line.
 
 Drawing titles, layer/layout/block/style names, parameter names and expressions, text in a
 drawing, and command-line input are user data and retain their original spelling. Clickable
@@ -143,6 +162,40 @@ Georgian (`Geor`) face, which loads in every interface language when a build emb
 then shows **ქართული**. A build without that face keeps the saved `ka` choice but shows the interface
 in English, names the language **Georgian** in the picker, and the language command reports that a
 Georgian font is needed.
+
+## Tamil (`ta`) interface
+
+Tamil has **1,507 rows**: 1,505 ordinary labels and two count templates with one and other forms
+(**1 கமிட்**, **5 கமிட்கள்**). Menu headings take their ordinary translation, so there are no `menu`
+rows, and no marked UI literal falls back to English. 1,289 rows come from the Tamil CADCraft and
+shared catalogs in [storytold/craft-i18n](https://github.com/storytold/craft-i18n) (`locales/ta/`),
+reviewed there for language and terminology by native speakers; the other 218 (newer strings: the
+Hatch and Gradient dialog, dynamic blocks, selection and grip options, command aliases, plot
+settings, drawing units and save warnings) are AI-assisted. Native speakers Radhika and Mohan Raj
+reviewed the whole Tamil interface in the running app on 2026-11-14. Commands use the
+imperative (**சேமி**, **திற**); prompts read "… குறிப்பிடவும்" for Specify, "… உள்ளிடவும்" for
+Enter and "… தேர்ந்தெடுக்கவும்" for Select. The vocabulary is ordinary Tamil drafting language:
+அடுக்கு (layer), தொகுதி (block), பரிமாணம் (dimension), கோட்டு நிரப்பு (hatch), தளவமைப்பு
+(layout), காட்சிப்புலம் (viewport), பிடிப்புள்ளி (grip), வெளிப்புறக் குறிப்பீடு (xref). Command
+IDs, keywords the engine accepts and product and format names (DXF, PDF, AutoLISP) keep their
+spelling. No other product's localization was consulted.
+
+egui's bundled faces have no Tamil letters. The Tamil interface loads an installed Tamil font whose
+first face has every Tamil letter the catalog uses (Nirmala UI or Latha on Windows, Tamil Sangam MN
+or Tamil MN on macOS, Noto Sans Tamil, Lohit Tamil or Samyak Tamil on Linux), or the craft-fonts
+Noto Sans Tamil (`Taml`) face when a build embeds it; the web build keeps that face among its
+embedded ones. egui shapes the text with HarfRust, so vowel signs take their places around the
+consonant. Only the Tamil interface loads a Tamil font, so the picker shows **தமிழ்** there and
+**Tamil** in every other language. Without a Tamil font the saved `ta` choice is kept, the
+interface stays in English, and the language command reports that a Tamil font is needed.
+
+## Hebrew (`he`) interface
+
+Hebrew has **1,887 rows**: **1,881** ordinary labels, **4** contextual `menu` headings (**מידות / מידה** for Dimension, **שינוי / עריכה** for Modify, plus **ציור** for Draw and **תצוגה** for View), and **2** integer-count `@plural` templates using CLDR 3-form Hebrew pluralization (`one|two|other`). It accepts `he`, `he-*`, and legacy `iw` / `iw-*` locale tags. Commands use Hebrew action/construct nouns, instructions use gender-neutral impersonal forms, and command IDs, clickable keywords, technology/product names, and user data stay unchanged. CADCraft keeps its existing left-to-right shell layout (matching Arabic `ar`), while `egui` shapes inline bidirectional Hebrew/numeral/Latin text.
+
+The translations are original, clean-room, AI-assisted work written from the plain meaning of CADCraft's English strings; no other product's localization was consulted. **1,444** rows come from [storytold/craft-i18n#42](https://github.com/storytold/craft-i18n/pull/42) (`locales/he/common.tsv` and `locales/he/cadcraft.tsv`, revision `fdff86e3`, by @hrb9 with additional CADCraft rows by @nocturney with ChatGPT), and **443** additional CADCraft rows were written by @hrb9. Terminology and the running app were reviewed by @hrb9 (a native Hebrew speaker); independent line-by-line proofreading by a second native speaker remains pending.
+
+egui's bundled faces have no Hebrew letters. Desktop builds search for an installed Hebrew font whose first matching face covers `"עברית"` and every Hebrew letter in `he.tsv` (macOS `SFHebrew.ttf`, `ArialHB.ttc`, `Raanana.ttc`, `Arial.ttf`; Windows `segoeui.ttf`, `tahoma.ttf`, `arial.ttf`, `david.ttf`; Linux/BSD Noto Sans Hebrew, DejaVu Sans, FreeSans), or load a `Hebr` face from the optional `CRAFT_FONTS_DIR` build input when embedded. That validated face loads in every interface language so the language picker shows **עברית**; without a usable Hebrew font, the saved `he` choice is kept, the interface stays in English, the picker shows **Hebrew**, and the language command reports that a Hebrew font is needed.
 
 ## Adding translations
 

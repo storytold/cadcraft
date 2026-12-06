@@ -1,0 +1,344 @@
+//! Plain `cadcraft-cli mcp` with the suite's `AI-MCP` flag: tools go to the open CADCraft window
+//! while the ArtCraft Launcher's switch lets agents use it, found through the connection file the
+//! app publishes in its settings folder, and otherwise to a session without a window, as `mcp`
+//! always did (`--headless` forces that). The file is read again on every tool call, so the app may
+//! start, quit or move to another port while the MCP client stays connected; the client's
+//! configuration holds no port and no token.
+//!
+//! While agents may use the app but it is closed, Options › AI Agents › When CADCraft is closed (or
+//! `--when-closed`) decides: start the app and wait for it, work without a window, or an error that
+//! says what to do. A session that went headless stays headless for the rest of the MCP session, so
+//! the drawing doesn't move under the agent.
+//!
+//! The lookup is the framework's, shared by every Craft app ([`craft_control::agents::Live`]); this
+//! module supplies CADCraft's parts: where its settings are, its window client
+//! ([`Remote::signed_in`]) and its headless session ([`Headless`]).
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use cadcraft_engine::agent_settings;
+use cadcraft_engine::file_access::AutomationRoots;
+use craft_control::agents::{self, AgentFolders, Consent, HeadlessFolders, Route, Window};
+use serde_json::{Value, json};
+
+pub use craft_control::agents::{LAUNCH_TIMEOUT, LaunchFn, WhenAppClosed, mcp_flag};
+
+use crate::backend::{Backend, Headless, Remote};
+
+/// The id the ArtCraft Launcher's app list names CADCraft by (its catalog id).
+pub const LAUNCHER_APP_ID: &str = "cadcraft";
+/// The app's name in the lookup's messages and in its default agent folder,
+/// `Documents/ArtCraft/Agents/CADCraft`.
+pub const APP_NAME: &str = "CADCraft";
+/// The desktop app's file name beside the CLI (without `.exe`).
+const APP_EXE: &str = "cadcraft";
+
+/// Whether agents may use the open window now: with the suite's `AI-MCP` flag, the ArtCraft
+/// Launcher's switch. CADCraft had no agent consent of its own before the switch (`--control` is a
+/// launch option, not a consent), so without the flag agents get no window this way.
+pub fn agents_allowed_now() -> bool {
+    agents::agents_allowed(agents::mcp_flag(), agents::launcher_allows(LAUNCHER_APP_ID), false)
+}
+
+/// The default agent folder, `Documents/ArtCraft/Agents/CADCraft`.
+pub fn default_folder() -> Option<PathBuf> {
+    agents::default_folder(APP_NAME)
+}
+
+/// The folders the open window holds agent requests to: Options › AI Agents' folders, the default
+/// agent folder for an empty one (made when used). The app uses the same.
+pub fn window_folders(settings: &agent_settings::AgentSettings, default: Option<&Path>) -> AgentFolders {
+    settings.folders_with(default)
+}
+
+/// The `agent_folders` tool's answer: the folders, and whether files outside them are refused.
+pub fn folders_reply(folders: &AgentFolders, confined: bool) -> Value {
+    let mut answer = agents::folders_answer(folders);
+    answer["confined"] = json!(confined);
+    if !confined {
+        answer["note"] = json!("This session is not held to folders: keep to the files the person gave you.");
+    }
+    answer
+}
+
+/// What [`Live`] needs from the CLI.
+pub struct LiveConfig {
+    /// The app's settings folder: its connection file, token file and agent settings.
+    pub config_dir: PathBuf,
+    /// Overrides the app's closed-app choice (`--when-closed`).
+    pub when_closed: Option<WhenAppClosed>,
+    /// The CLI's `--automation-read-root` and `--automation-write-root`.
+    pub read_root: Option<PathBuf>,
+    pub write_root: Option<PathBuf>,
+    /// Starts the app; `None` when this install can't (no app beside the CLI).
+    pub launch: Option<LaunchFn>,
+    pub launch_timeout: Duration,
+    /// Whether the person lets agents use the open app ([`agents_allowed_now`]); tests replace it.
+    pub allowed: fn() -> bool,
+    /// The default agent folder for an empty folder setting ([`default_folder`]); tests replace it.
+    pub default_folder: Option<PathBuf>,
+}
+
+impl LiveConfig {
+    /// The lookup for the app with its settings in `config_dir`.
+    pub fn new(config_dir: PathBuf) -> Self {
+        LiveConfig {
+            config_dir,
+            when_closed: None,
+            read_root: None,
+            write_root: None,
+            launch: None,
+            launch_timeout: LAUNCH_TIMEOUT,
+            allowed: agents_allowed_now,
+            default_folder: default_folder(),
+        }
+    }
+}
+
+/// A session without a window and the folders it is held to.
+struct HeadlessSession {
+    backend: Headless,
+    folders: AgentFolders,
+    confined: bool,
+}
+
+type Shared = agents::Live<Arc<Mutex<Remote>>, Arc<Mutex<HeadlessSession>>>;
+
+/// The backend of plain `cadcraft-cli mcp` with the `AI-MCP` flag: each call goes where
+/// [`craft_control::agents::Live::resolve`] says.
+pub struct Live {
+    shared: Shared,
+    config_dir: PathBuf,
+    default_folder: Option<PathBuf>,
+    allowed: fn() -> bool,
+}
+
+impl Live {
+    /// The lookup with `cfg`; nothing is looked up until the first call.
+    pub fn new(cfg: LiveConfig) -> Self {
+        let LiveConfig { config_dir, when_closed, read_root, write_root, launch, launch_timeout, allowed, default_folder } = cfg;
+        let consent = move |dir: &Path| Consent::new(allowed(), agent_settings::load(dir));
+        let connect = |w: &Window| Remote::signed_in(&w.addr(), w.token.clone()).map(|r| Arc::new(Mutex::new(r))).map_err(|e| e.to_string());
+        let headless = move |folders: &HeadlessFolders| headless_session(folders, allowed()).map(|h| Arc::new(Mutex::new(h)));
+        let mut shared = agents::LiveConfig::new(APP_NAME, config_dir.clone(), consent, connect, headless);
+        shared.when_closed = when_closed;
+        shared.read_roots = read_root.into_iter().collect();
+        shared.write_root = write_root;
+        shared.launch = launch;
+        shared.launch_timeout = launch_timeout;
+        shared.default_folder = default_folder.clone();
+        Live { shared: agents::Live::new(shared), config_dir, default_folder, allowed }
+    }
+}
+
+/// The headless session for `folders`. Without folders it is held to none, as `mcp` always was,
+/// unless agents are `allowed`: then the folders are the app's agent folders, and having none
+/// (the default folder couldn't be made) refuses every file rather than none.
+fn headless_session(folders: &HeadlessFolders, allowed: bool) -> Result<HeadlessSession, String> {
+    // The CLI takes one read root, and the agent settings name one read folder.
+    let read = folders.read.first().map(PathBuf::as_path);
+    let write = folders.write.as_deref();
+    let roots = match AutomationRoots::new(read, write)? {
+        Some(roots) => Some(roots),
+        None if allowed => Some(AutomationRoots::none()),
+        None => None,
+    };
+    let mut shown = AgentFolders::default();
+    shown.read = read.map(Path::to_path_buf);
+    shown.write = write.map(Path::to_path_buf);
+    Ok(HeadlessSession { confined: roots.is_some(), backend: Headless::default().with_automation_roots(roots), folders: shown })
+}
+
+impl Backend for Live {
+    fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        match self.shared.resolve()? {
+            Route::Window(window) => window.lock().unwrap_or_else(PoisonError::into_inner).call(method, params),
+            Route::Headless(session) => session.lock().unwrap_or_else(PoisonError::into_inner).backend.call(method, params),
+        }
+    }
+    /// A window may answer while agents are allowed and the session hasn't gone headless.
+    fn has_ui(&self) -> bool {
+        match self.shared.current() {
+            Some(Route::Window(_)) => true,
+            Some(Route::Headless(_)) => false,
+            None => (self.allowed)(),
+        }
+    }
+    fn describe(&self) -> String {
+        match self.shared.current() {
+            Some(Route::Window(window)) => window.lock().unwrap_or_else(PoisonError::into_inner).describe(),
+            Some(Route::Headless(session)) => session.lock().unwrap_or_else(PoisonError::into_inner).backend.describe(),
+            None => "the open CADCraft window while ArtCraft Launcher › Settings › AI agents lets agents use it, otherwise a headless session".into(),
+        }
+    }
+    fn agent_folders(&mut self) -> Result<Value, String> {
+        match self.shared.resolve()? {
+            Route::Window(_) => {
+                let settings = agent_settings::load(&self.config_dir);
+                Ok(folders_reply(&window_folders(&settings, self.default_folder.as_deref()), true))
+            }
+            Route::Headless(session) => {
+                let session = session.lock().unwrap_or_else(PoisonError::into_inner);
+                Ok(folders_reply(&session.folders, session.confined))
+            }
+        }
+    }
+}
+
+/// How to start the desktop app that ships with the CLI at `cli` (detached, with no standard
+/// streams: the CLI's carry the MCP protocol, and the app must outlive the MCP client).
+pub fn launcher(cli: &Path) -> Option<LaunchFn> {
+    agents::launcher(cli, APP_EXE)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    use super::*;
+    use craft_automation::security::{AuthStep, ServerHandshake};
+    use craft_control::agents::{Connection, TOKEN_FILE, write_connection};
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const OTHER: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cadcraft-live-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A stand-in for the window's agent server (`craft_automation::server`): the challenge
+    /// handshake with `token`, then every request answered `{"window": true}`. Returns the port and
+    /// every line it read.
+    fn agent_server(token: &'static str) -> (u16, Arc<Mutex<Vec<Value>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(conn) = conn else { continue };
+                let log = Arc::clone(&log);
+                std::thread::spawn(move || {
+                    let mut out = conn.try_clone().unwrap();
+                    let mut handshake = ServerHandshake::new();
+                    let mut signed_in = false;
+                    for line in BufReader::new(conn).lines() {
+                        let Ok(line) = line else { return };
+                        let req: Value = serde_json::from_str(&line).unwrap();
+                        log.lock().unwrap().push(req.clone());
+                        let reply = if signed_in {
+                            json!({"id": req["id"], "ok": true, "result": {"window": true}})
+                        } else {
+                            let (reply, step) = handshake.reply(&line, token);
+                            signed_in = step == AuthStep::Authenticated;
+                            if step == AuthStep::Rejected {
+                                let _ = writeln!(out, "{reply}");
+                                return;
+                            }
+                            reply
+                        };
+                        if writeln!(out, "{reply}").is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (port, seen)
+    }
+
+    /// Publish a window on `port` in `dir` with `token` in its token file, as the app's link does.
+    fn publish(dir: &Path, port: u16, token: &str) {
+        let token_file = dir.join(TOKEN_FILE);
+        std::fs::write(&token_file, token).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        write_connection(dir, &Connection::new(port, token_file, "CADCraft test")).unwrap();
+    }
+
+    fn live(dir: &Path, allowed: fn() -> bool, when_closed: Option<WhenAppClosed>) -> Live {
+        let mut cfg = LiveConfig::new(dir.to_path_buf());
+        cfg.allowed = allowed;
+        cfg.when_closed = when_closed;
+        cfg.default_folder = Some(dir.join("Agents"));
+        Live::new(cfg)
+    }
+
+    /// With the window published, calls go to it after the challenge handshake, and nothing sent
+    /// carries the token.
+    #[test]
+    fn live_calls_go_to_the_open_window_while_the_switch_allows() {
+        let dir = temp("window");
+        let (port, seen) = agent_server(TOKEN);
+        publish(&dir, port, TOKEN);
+        let mut live = live(&dir, || true, None);
+        assert_eq!(live.call("ping", json!({})), Ok(json!({"window": true})));
+        assert_eq!(live.call("drawing.inspect", json!({})), Ok(json!({"window": true})));
+        assert!(live.has_ui());
+        let seen = seen.lock().unwrap();
+        assert!(seen.iter().any(|req| req["method"] == "drawing.inspect"), "{seen:?}");
+        assert!(!serde_json::to_string(&*seen).unwrap().contains(TOKEN), "the token crossed the wire: {seen:?}");
+        drop(seen);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// While the launcher's switch doesn't let agents in and no window is published, calls work
+    /// without a window, as plain `mcp` always did, held to no folders the command didn't give.
+    #[test]
+    fn live_without_the_switch_works_without_a_window() {
+        let dir = temp("no-switch");
+        let mut live = live(&dir, || false, None);
+        assert_eq!(live.call("ping", json!({})), Ok(json!("pong")));
+        assert!(!live.has_ui());
+        assert_eq!(live.agent_folders().unwrap()["confined"], json!(false));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A connection file a crashed app left behind (nothing listens on its port) is not a window:
+    /// the closed-app choice decides, and a headless session is held to the agent folders.
+    #[test]
+    fn live_with_the_app_closed_follows_the_closed_app_choice() {
+        let dir = temp("closed");
+        let gone = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = gone.local_addr().unwrap().port();
+        drop(gone);
+        publish(&dir, port, TOKEN);
+
+        let err = live(&dir, || true, Some(WhenAppClosed::Error)).call("ping", json!({})).unwrap_err();
+        assert!(err.contains("isn't running"), "{err}");
+
+        let mut headless = live(&dir, || true, Some(WhenAppClosed::Headless));
+        assert_eq!(headless.call("ping", json!({})), Ok(json!("pong")));
+        let folders = headless.agent_folders().unwrap();
+        assert_eq!(folders["confined"], json!(true));
+        assert_eq!(folders["write_folder"], json!(dir.join("Agents").to_string_lossy()));
+        let outside = dir.parent().unwrap().join("outside.png");
+        let err = headless.call("ui.render", json!({"path": outside.to_string_lossy()})).unwrap_err();
+        assert!(err.contains("outside the write root"), "a file outside the agent folder is refused: {err}");
+        let inside = dir.join("Agents").join("plan.png");
+        assert!(headless.call("ui.render", json!({"path": inside.to_string_lossy()})).is_ok(), "one inside it is written");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A program on the published port that doesn't hold the token gets nothing from the client:
+    /// it can't prove itself, so no request is sent.
+    #[test]
+    fn a_window_without_the_token_is_refused() {
+        let dir = temp("bad-token");
+        let (port, seen) = agent_server(OTHER);
+        publish(&dir, port, TOKEN);
+        let err = live(&dir, || true, Some(WhenAppClosed::Error)).call("drawing.inspect", json!({})).unwrap_err();
+        assert!(err.contains("did not prove"), "{err}");
+        assert!(seen.lock().unwrap().iter().all(|req| req["method"] != "drawing.inspect"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

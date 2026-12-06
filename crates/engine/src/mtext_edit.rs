@@ -437,7 +437,7 @@ impl Formatted {
                 out.push_str("\\P");
             }
             if *props != emitted {
-                out.push_str(&props.code());
+                out.push_str(&props.code_after(&emitted));
                 emitted = props.clone();
             }
             let end = chars.iter().skip(i).position(|c| *c == '\n').map_or(chars.len(), |n| i + n);
@@ -663,5 +663,54 @@ mod tests {
         // Nesting past the 64 levels the editor keeps doesn't fit.
         assert!(Formatted::fits(&format!("{}a{}", "{".repeat(64), "}".repeat(64))));
         assert!(!Formatted::fits(&format!("{}a{}", "{".repeat(65), "}".repeat(65))));
+    }
+
+    #[test]
+    fn mixed_paragraph_line_spacing_reset_survives_textedit_roundtrip() {
+        let mut s = crate::Session::new();
+        let res = s
+            .execute(
+                "mtext",
+                &serde_json::json!({
+                    "at": [0.0, 0.0],
+                    "height": 0.2,
+                    "text": "\\pxsm1.5;First\\P\\pxs*;Second\\PThird",
+                }),
+            )
+            .unwrap();
+        let handle = res["handle"].as_str().unwrap().to_string();
+        let doc_handle = cadcraft_doc::Handle::parse_hex(&handle).unwrap();
+        let orig_contents = match &s.doc().unwrap().entity(doc_handle).unwrap().kind {
+            cadcraft_doc::EntityKind::MText(m) => m.contents.clone(),
+            _ => panic!("expected MText"),
+        };
+
+        let mut f = Formatted::from_contents_with_height(&orig_contents, Some(0.2));
+        assert!(f.set_text("First\nSecond edited\nThird", &CharFmt::default()));
+        let edited = f.to_contents();
+        s.execute("textedit", &serde_json::json!({"handle": handle, "text": edited})).unwrap();
+
+        let saved_contents = match &s.doc().unwrap().entity(doc_handle).unwrap().kind {
+            cadcraft_doc::EntityKind::MText(m) => m.contents.clone(),
+            _ => panic!("expected MText"),
+        };
+        let reopened = Formatted::from_contents_with_height(&saved_contents, Some(0.2));
+        assert_eq!(reopened.para(0).line_spacing, Some(cadcraft_fonts::ParaLineSpacing::Multiple(1.5)), "{saved_contents}");
+        assert_eq!(reopened.para(1).line_spacing, None, "{saved_contents}");
+        assert_eq!(reopened.para(2).line_spacing, None, "{saved_contents}");
+
+        let p_08 = cadcraft_fonts::MTextParams {
+            line_spacing: 0.8,
+            line_spacing_exact: false,
+            ..cadcraft_fonts::MTextParams::new(cadcraft_geom::Vec2::ZERO, 0.2)
+        };
+        let saved_layout = cadcraft_fonts::layout_mtext_with(&saved_contents, &p_08);
+        let all_15 = cadcraft_fonts::layout_mtext_with("\\pxsm1.5;First\\PSecond edited\\PThird", &p_08);
+        assert!(
+            saved_layout.bounds.height() < all_15.bounds.height() - 0.05,
+            "saved={:?} vs all_15={:?} ({saved_contents})",
+            saved_layout.bounds.height(),
+            all_15.bounds.height()
+        );
     }
 }
