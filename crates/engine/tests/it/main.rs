@@ -1,3 +1,11 @@
+/// Serialises the tests that change the process-wide command aliases (ALIASEDIT): `aliases` and
+/// `greek_keyboard_aliases` both hold this for their whole run, so one module's sequence of
+/// `aliasedit` calls is never interleaved with the other's.
+pub(crate) fn lock_aliases() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[path = "../support/temp_dir.rs"]
 mod temp_dir;
 
