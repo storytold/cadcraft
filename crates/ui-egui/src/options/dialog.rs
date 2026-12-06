@@ -294,11 +294,17 @@ fn files(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
         ui.end_row();
         savefile_row(ui, changes);
         ui.end_row();
-        template_row(app, ui, changes);
-        ui.end_row();
+        // The web build cannot read a template path, so a bare NEW ignores the setting there: the
+        // row is only offered where it has an effect. A value in an imported profile is left as is.
+        if !cfg!(target_arch = "wasm32") {
+            template_row(app, ui, changes);
+            ui.end_row();
+        }
     });
     hint(ui, crate::tl!("New and the first drawing at startup use these units unless a default template is set (QNEWTEMPLATE)."));
-    hint(ui, crate::tl!("Leave the default template empty to start from a blank drawing."));
+    if !cfg!(target_arch = "wasm32") {
+        hint(ui, crate::tl!("Leave the default template empty to start from a blank drawing."));
+    }
     hint(ui, crate::tl!("A drawing opened from a file keeps that file's format."));
     hint(ui, crate::tl!("Drawings with no file yet are saved in the default version. 0 minutes turns automatic save off."));
 }
