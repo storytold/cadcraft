@@ -51,7 +51,15 @@ pub fn roots(read: Option<&Path>, write: Option<&Path>) -> (Arc<AutomationRoots>
     let mut problems = Vec::new();
     let read = read.filter(|r| AutomationRoots::new(Some(r), None).map_err(|e| problems.push(e)).is_ok());
     let write = write.filter(|w| AutomationRoots::new(None, Some(w)).map_err(|e| problems.push(e)).is_ok());
-    let roots = AutomationRoots::new(read, write).ok().flatten().unwrap_or_else(AutomationRoots::none);
+    let roots = match AutomationRoots::new(read, write) {
+        Ok(Some(roots)) => roots,
+        Ok(None) => AutomationRoots::none(),
+        Err(e) => {
+            log::warn!("automation roots: {e}; using none");
+            problems.push(e);
+            AutomationRoots::none()
+        }
+    };
     (roots, (!problems.is_empty()).then(|| problems.join("; ")))
 }
 
