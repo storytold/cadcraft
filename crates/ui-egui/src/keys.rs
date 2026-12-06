@@ -306,13 +306,29 @@ pub fn stop_recording(ctx: &egui::Context) {
 
 /// Once per frame, before anything reads keys: forgets the key that ended the recording once it is
 /// no longer down, or when the user moves on (a release and a new press of it in one frame is a
-/// fresh press). The main window can miss the release: a key typed in a floating panel's own
-/// window is forwarded to it, but not once a field in that window has the keyboard.
+/// fresh press). Repeats that came before that in the frame, such as the held key's last one before
+/// its release, are still the recorder's, so they are dropped (a shortcut counts repeats). Text is
+/// kept: on the web a key's text comes before its press, so a held letter's repeated text before a
+/// fresh key reaches the command line. The main window can miss the release: a key typed in a
+/// floating panel's own window is forwarded to it, but not once a field in that window has the
+/// keyboard.
 pub fn settle_recording(ctx: &egui::Context) {
     let id = egui::Id::unique(ENDED_BY);
-    if let Some(k) = ctx.data(|m| m.get_temp::<Key>(id))
-        && ctx.input(|i| !i.key_down(k) || i.events.iter().any(moves_on))
-    {
+    let Some(k) = ctx.data(|m| m.get_temp::<Key>(id)) else { return };
+    let ended = ctx.input_mut(|i| {
+        let moved = i.events.iter().position(moves_on);
+        if moved.is_none() && i.key_down(k) {
+            return false;
+        }
+        let at = moved.unwrap_or(i.events.len());
+        let mut n = 0;
+        i.events.retain(|e| {
+            n += 1;
+            n > at || !matches!(e, egui::Event::Key { pressed: true, repeat: true, .. })
+        });
+        true
+    });
+    if ended {
         ctx.data_mut(|m| m.remove::<Key>(id));
     }
 }
@@ -803,6 +819,27 @@ mod tests {
         frame(&mut one, &ctx, vec![key(Key::F4)]);
         assert!(!recording(&ctx), "another key ends the wait for F6's release");
         assert_eq!(one.session.summary()["running"], json!("line"), "and runs its command");
+        // F6's repeat and a fresh key in one frame: the repeat came while the keys were still the
+        // recorder's, so it runs nothing; the fresh key ends the wait. Its text comes first, as on the web.
+        let mut five = app();
+        let ctx = ended_by_f6(&mut five);
+        let f6_repeat_of = || egui::Event::Key { key: Key::F6, physical_key: None, pressed: true, repeat: true, modifiers: Modifiers::NONE };
+        let events = vec![f6_repeat_of(), egui::Event::Text("a".into()), key(Key::A)];
+        let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+            crate::menus::shortcuts(&mut five, ui.ctx());
+            crate::cmdline::keyboard(&mut five, ui.ctx());
+        });
+        out.textures_delta.clear();
+        assert!(!recording(&ctx), "the fresh key ends the wait");
+        assert_eq!(five.session.summary()["running"], Value::Null, "F6's repeat before it runs nothing");
+        assert_eq!(five.cmd.buffer, "a", "and the fresh key's text is typed");
+        // F6's last repeat and its release in one frame: the repeat is still the recorder's.
+        let mut six = app();
+        let ctx = ended_by_f6(&mut six);
+        let f6_up = egui::Event::Key { key: Key::F6, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE };
+        frame(&mut six, &ctx, vec![f6_repeat_of(), f6_up]);
+        assert!(!recording(&ctx), "the release ends the wait");
+        assert_eq!(six.session.summary()["running"], Value::Null, "F6's repeat before it runs nothing");
         // A clipboard chord, which comes without a key press.
         let mut two = app();
         let ctx = ended_by_f6(&mut two);
