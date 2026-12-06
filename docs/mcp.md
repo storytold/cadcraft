@@ -22,11 +22,11 @@ the client starts it. There are two setups.
 
 The agent works in the drawing you have open, and you watch it there.
 
-1. In CADCraft, open **Options › AI Agents** and set a **Control Port** (for example 7979), with
-   **Allow Agent Control** on (it is on by default). The window then serves agents on that port on
-   `127.0.0.1`, with a token only your account can read, and publishes where in
-   `agent-connection.json` in CADCraft's settings folder. Control Port 0, the default, leaves this
-   off; Allow Agent Control off refuses agents.
+1. In CADCraft, open **Options › AI Agents** and turn on **Let AI agents use this window** (off by
+   default), with **Allow Agent Control** on (it is on by default; off refuses agents). The window
+   then serves agents on `127.0.0.1`, with a token only your account can read, and publishes the
+   port in `agent-connection.json` in CADCraft's settings folder. **Control Port** is optional: 0,
+   the default, picks any free port.
 2. Register plain `cadcraft-cli mcp`, with no other arguments, by the binary's absolute path:
 
 ```json

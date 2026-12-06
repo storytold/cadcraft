@@ -240,7 +240,7 @@ The logger is `apps/cadcraft/src/logging.rs`; the web build logs to the browser 
 ```sh
 # What your MCP client starts (stdio); install the CLI first with
 # `cargo install --path apps/cadcraft-cli --locked` or give the client its absolute path (docs/mcp.md).
-# In the open window, once Options › AI Agents has a Control Port set:
+# In the open window, once Options › AI Agents › Let AI agents use this window is on:
 cadcraft-cli mcp
 # …or without a window, confined to a work folder:
 cadcraft-cli mcp --headless --automation-read-root ~/work --automation-write-root ~/work/out

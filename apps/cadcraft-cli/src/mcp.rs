@@ -4,8 +4,8 @@ use super::args::{McpArgs, McpTarget};
 use super::error::{CliError, Result};
 
 /// Serve MCP on stdin and stdout: plain `mcp` against the open window while the person lets agents
-/// use CADCraft (the ArtCraft Launcher's switch with the suite's `AI-MCP` flag, a Control Port in
-/// Options › AI Agents without it), otherwise (and with `--headless`) a headless session held to any
+/// use CADCraft (the ArtCraft Launcher's switch with the suite's `AI-MCP` flag, Options › AI Agents ›
+/// Let AI agents use this window without it), otherwise (and with `--headless`) a headless session held to any
 /// roots given; `--connect` against an app's `--control` port.
 pub(crate) fn mcp(a: &McpArgs) -> Result {
     let backend: Box<dyn cadcraft_mcp::Backend> = match a.target() {

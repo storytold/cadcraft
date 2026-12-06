@@ -84,7 +84,7 @@ name. Detail and gaps: [file-format-parity.md](file-format-parity.md).
 
 - **Control channel:** `cadcraft --control PORT` accepts JSON lines (`cmdline.input`,
   `engine.execute`, `ui.screenshot`, `ui.render` …); see [control-protocol.md](control-protocol.md).
-- **MCP:** plain `cadcraft-cli mcp` (the open window, once Options › AI Agents has a Control Port),
+- **MCP:** plain `cadcraft-cli mcp` (the open window, once Options › AI Agents lets agents in),
   `--headless` (an in-process session) or `--connect HOST:PORT` (an app started with `--control`); see
   [mcp.md](mcp.md).
 - **CLI:** `cadcraft-cli run --script … --export out.png` for headless batch work. A reader that

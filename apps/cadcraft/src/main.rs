@@ -429,8 +429,8 @@ fn log_version() -> String {
 }
 
 /// Agents in the open window: while the person lets agents use CADCraft (with the suite's `AI-MCP`
-/// flag the ArtCraft Launcher's switch, Settings › AI agents; without it a Control Port set in
-/// Options › AI Agents), the agent link serves the control channel for `cadcraft-cli mcp` and
+/// flag the ArtCraft Launcher's switch, Settings › AI agents; without it Options › AI Agents › Let
+/// AI agents use this window), the agent link serves the control channel for `cadcraft-cli mcp` and
 /// publishes `agent-connection.json` in the settings folder (`cadcraft_ui_egui::agents`).
 /// `--control` manages its own server for the whole run instead. A Nightly build is not the app the launcher's switch
 /// names, so it takes no agents this way.

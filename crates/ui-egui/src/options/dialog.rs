@@ -91,21 +91,29 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
 /// Unlike the other tabs it doesn't go through OPTIONS: no command may change these settings, or an
 /// agent in the window could widen its own folders. They are saved at once for `cadcraft-cli mcp`
 /// too ([`crate::agents::Agents::set_settings`]). With the suite's `AI-MCP` flag the ArtCraft
-/// Launcher's switch lets agents in; without it the page shows Allow Agent Control and Control Port,
-/// as PhotoCraft's does, and a Control Port set there lets them in.
+/// Launcher's switch lets agents in; without it CADCraft's own consent, Let AI agents use this
+/// window (off by default, as PhotoCraft's `connectAgents`), above the page's Allow Agent Control
+/// and Control Port.
 #[cfg(not(target_arch = "wasm32"))]
 fn agents(app: &mut CadApp, ui: &mut egui::Ui) {
     use craft_ui::patterns::preferences::SettingsDraft;
     let mcp_flag = app.agents.mcp_flag();
+    app.agents.page_shown(ui.ctx().cumulative_frame_nr());
     if !mcp_flag {
+        let mut on = app.agents.consent();
+        if ui.checkbox(&mut on, crate::tl!("Let AI agents use this window")).changed()
+            && let Err(e) = app.agents.set_consent(on)
+        {
+            log::warn!("{e}");
+            app.session.echo(e);
+        }
         hint(
             ui,
             crate::tl!(
-                "Set a Control Port to let AI apps work in this window through cadcraft-cli mcp. With port 0 they work with CADCraft without a window."
+                "AI apps then work in this window through cadcraft-cli mcp; Control Port 0 picks any free port. While this is off they work with CADCraft without a window."
             ),
         );
     }
-    app.agents.page_shown(ui.ctx().cumulative_frame_nr());
     let mut draft = SettingsDraft::default();
     if let Err(e) = draft.replace(&json!({ AGENTS_PAGE: app.agents.settings() })) {
         hint(ui, &e.to_string());

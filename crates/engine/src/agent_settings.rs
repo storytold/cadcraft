@@ -37,18 +37,42 @@ pub fn load(dir: &Path) -> AgentSettings {
     }
 }
 
-/// Saves `settings` in the settings folder `dir` (made if missing), replacing the file whole.
-pub fn save(dir: &Path, settings: &AgentSettings) -> io::Result<()> {
-    let json = serde_json::to_vec_pretty(settings).map_err(io::Error::other)?;
-    crate::atomic_write::write_atomic_making_folders(&dir.join(FILE), &json)
+/// The key of CADCraft's own consent in [`FILE`], beside the shared settings (as PhotoCraft's
+/// `integrations.connectAgents`).
+pub const CONSENT_KEY: &str = "connectAgents";
+
+/// CADCraft's own consent to agents in the open window, saved in the settings folder `dir`: Options
+/// › AI Agents › Let AI agents use this window. It counts only without the suite's `AI-MCP` flag
+/// (with it the ArtCraft Launcher's switch decides). Off by default and when the file can't be
+/// read, as PhotoCraft's `connectAgents`. Allow Agent Control off still refuses agents: the link and
+/// `cadcraft-cli mcp` check it too.
+pub fn consent(dir: &Path) -> bool {
+    crate::capped_read::read_capped(&dir.join(FILE), MAX_BYTES)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|v| v.get(CONSENT_KEY).and_then(serde_json::Value::as_bool))
+        .unwrap_or(false)
 }
 
-/// CADCraft's own consent to agents in the open window, which counts only without the suite's
-/// `AI-MCP` flag (with it the ArtCraft Launcher's switch decides): a Control Port set in Options ›
-/// AI Agents, as a saved Control Port lets agents connect in PhotoCraft. The default (0) is off.
-/// Allow Agent Control off still refuses them: the link and `cadcraft-cli mcp` check it too.
-pub fn consent(settings: &AgentSettings) -> bool {
-    (1..=u32::from(u16::MAX)).contains(&settings.control_port)
+/// Saves `settings` in the settings folder `dir` (made if missing), replacing the file whole and
+/// keeping the consent saved there ([`consent`]).
+pub fn save(dir: &Path, settings: &AgentSettings) -> io::Result<()> {
+    write(dir, settings, consent(dir))
+}
+
+/// Saves CADCraft's own consent ([`consent`]) in the settings folder `dir`, keeping the settings
+/// saved there.
+pub fn save_consent(dir: &Path, on: bool) -> io::Result<()> {
+    write(dir, &load(dir), on)
+}
+
+fn write(dir: &Path, settings: &AgentSettings, consent: bool) -> io::Result<()> {
+    let mut value = serde_json::to_value(settings).map_err(io::Error::other)?;
+    if let Some(map) = value.as_object_mut() {
+        map.insert(CONSENT_KEY.into(), serde_json::Value::Bool(consent));
+    }
+    let json = serde_json::to_vec_pretty(&value).map_err(io::Error::other)?;
+    crate::atomic_write::write_atomic_making_folders(&dir.join(FILE), &json)
 }
 
 /// The roots agent requests run in, for the agent folders `read` and `write`. A folder that is

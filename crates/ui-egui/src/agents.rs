@@ -1,6 +1,6 @@
 //! Agents in the open window. While the person lets agents use CADCraft (with the suite's `AI-MCP`
-//! flag the ArtCraft Launcher's switch, Settings › AI agents; without it a Control Port set in
-//! Options › AI Agents, [`agent_settings::consent`]), the app serves its control channel on loopback for them, with a token kept in its
+//! flag the ArtCraft Launcher's switch, Settings › AI agents; without it Options › AI Agents › Let
+//! AI agents use this window, [`agent_settings::consent`]), the app serves its control channel on loopback for them, with a token kept in its
 //! settings folder, and publishes where in `agent-connection.json` beside it; `cadcraft-cli mcp`
 //! reads that file on every tool call. When that turns off, the server stops and the file
 //! goes, without a restart. The link, the switch and the Agents page are the framework's
@@ -34,6 +34,9 @@ pub struct Agents {
     /// Where the agent settings are saved; `None`: nowhere (no settings folder).
     settings_dir: Option<PathBuf>,
     settings: AgentSettings,
+    /// CADCraft's own consent, which counts without the suite's `AI-MCP` flag
+    /// ([`agent_settings::consent`]).
+    consent: bool,
     /// The default agent folder for an empty folder setting, `Documents/ArtCraft/Agents/CADCraft`.
     default_folder: Option<PathBuf>,
     /// What agent requests may read and write, from the settings' folders.
@@ -74,6 +77,7 @@ impl Default for Agents {
             launch_flags: None,
             settings_dir: None,
             settings: AgentSettings::default(),
+            consent: false,
             default_folder: None,
             roots: AutomationRoots::none(),
             other_window: false,
@@ -91,11 +95,13 @@ impl Agents {
     /// `settings_dir`.
     pub fn new(link: AgentLink, switch: AgentSwitch, settings_dir: Option<PathBuf>) -> Self {
         let settings = settings_dir.as_deref().map(agent_settings::load).unwrap_or_default();
+        let consent = settings_dir.as_deref().is_some_and(agent_settings::consent);
         Agents {
             link: Some(link),
             switch: Some(switch),
             settings_dir,
             settings,
+            consent,
             default_folder: craft_control::agents::default_folder("CADCraft"),
             ..Agents::default()
         }
@@ -140,9 +146,43 @@ impl Agents {
     }
 
     /// Whether agents may use CADCraft now: with the suite's `AI-MCP` flag the launcher's switch,
-    /// without it a Control Port set in Options › AI Agents ([`agent_settings::consent`]).
+    /// without it Options › AI Agents › Let AI agents use this window ([`Self::consent`]).
     pub fn allowed(&self) -> bool {
-        self.switch.as_ref().is_some_and(|switch| switch.allows(agent_settings::consent(&self.settings)))
+        self.switch.as_ref().is_some_and(|switch| switch.allows(self.consent))
+    }
+
+    /// CADCraft's own consent to agents in the window, which counts without the suite's `AI-MCP`
+    /// flag; off by default.
+    pub fn consent(&self) -> bool {
+        self.consent
+    }
+
+    /// Options › AI Agents › Let AI agents use this window changed: save it for `cadcraft-cli mcp`
+    /// too. Refused as [`Self::set_settings`] is, so an agent can't let itself in.
+    pub fn set_consent(&mut self, on: bool) -> Result<(), String> {
+        self.may_save()?;
+        let saved = match &self.settings_dir {
+            Some(dir) => agent_settings::save_consent(dir, on).map_err(|e| format!("couldn't save the agent settings: {e}")),
+            None => Err("couldn't save the agent settings: CADCraft has no settings folder".to_string()),
+        };
+        self.consent = on;
+        saved
+    }
+
+    /// Whether the person may save the agent settings now ([`Self::set_settings`]).
+    fn may_save(&self) -> Result<(), String> {
+        if self.page_tainted {
+            return Err(
+                "An AI agent used the AI Agents settings while they were open, so changes made there aren't saved; close Options, open it again and make the change yourself".to_string(),
+            );
+        }
+        if cadcraft_engine::file_access::current().is_some() {
+            return Err(
+                "The AI Agents settings can't be saved while an AI agent's work is running in CADCraft; save them again once it has finished"
+                    .to_string(),
+            );
+        }
+        Ok(())
     }
 
     /// The agent settings of Options › AI Agents.
@@ -156,17 +196,7 @@ impl Agents {
     /// queued, `CadApp::agent_input_roots`) it refuses, so an agent can't widen its own folders by
     /// clicking and typing in the tab either.
     pub fn set_settings(&mut self, settings: AgentSettings) -> Result<(), String> {
-        if self.page_tainted {
-            return Err(
-                "An AI agent used the AI Agents settings while they were open, so changes made there aren't saved; close Options, open it again and make the change yourself".to_string(),
-            );
-        }
-        if cadcraft_engine::file_access::current().is_some() {
-            return Err(
-                "The AI Agents settings can't be saved while an AI agent's work is running in CADCraft; save them again once it has finished"
-                    .to_string(),
-            );
-        }
+        self.may_save()?;
         let saved = match &self.settings_dir {
             Some(dir) => agent_settings::save(dir, &settings).map_err(|e| format!("couldn't save the agent settings: {e}")),
             None => Err("couldn't save the agent settings: CADCraft has no settings folder".to_string()),
@@ -444,29 +474,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Without the suite's `AI-MCP` flag, nothing listens until the person sets a Control Port in
-    /// Options › AI Agents: then the window serves agents on it and publishes the connection
-    /// `cadcraft-cli mcp` finds, as with the launcher's switch; Allow Agent Control off stops it.
+    /// Without the suite's `AI-MCP` flag, nothing listens until the person turns on Let AI agents
+    /// use this window: then the window serves agents (on any free port while Control Port is 0)
+    /// and publishes the connection `cadcraft-cli mcp` finds, as with the launcher's switch, and the
+    /// consent is saved for the CLI and the next launch. Allow Agent Control off still refuses.
     #[test]
-    fn without_the_flag_a_control_port_lets_agents_in() {
+    fn without_the_flag_the_apps_consent_lets_agents_in() {
         let dir = temp("no-flag");
         let ctx = egui::Context::default();
-        let mut agents = Agents::new(AgentLink::new(Some(dir.clone()), "CADCraft test"), AgentSwitch::fixed(false, false), Some(dir.clone()));
+        let new = || Agents::new(AgentLink::new(Some(dir.clone()), "CADCraft test"), AgentSwitch::fixed(false, false), Some(dir.clone()));
+        let mut agents = new();
         agents.sync(&ctx);
         assert_eq!(agents.status().port, None, "off by default");
         assert!(read_connection(&dir).unwrap().is_none());
 
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let mut on = agents.settings().clone();
-        on.control_port = u32::from(free);
-        agents.set_settings(on.clone()).unwrap();
+        agents.set_consent(true).unwrap();
         agents.sync(&ctx);
-        assert_eq!(agents.status().port, Some(free), "{:?}", agents.status());
-        assert_eq!(read_connection(&dir).unwrap().map(|c| c.port), Some(free), "published for the CLI");
+        let port = agents.status().port;
+        assert!(port.is_some(), "{:?}", agents.status());
+        assert_eq!(read_connection(&dir).unwrap().map(|c| c.port), port, "published for the CLI");
+        assert!(agent_settings::consent(&dir) && new().consent(), "saved for the CLI and the next launch");
 
-        let mut refused = on;
+        let mut refused = agents.settings().clone();
         refused.allow_agent_control = false;
         agents.set_settings(refused).unwrap();
+        assert!(agent_settings::consent(&dir), "saving the settings keeps the consent");
         agents.sync(&ctx);
         assert_eq!(agents.status().port, None, "Allow Agent Control off refuses agents");
         let _ = std::fs::remove_dir_all(dir);

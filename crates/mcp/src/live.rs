@@ -1,8 +1,8 @@
 //! Plain `cadcraft-cli mcp`: tools go to the open CADCraft window while the person lets agents use
 //! it, found through the connection file the app publishes in its settings folder, and otherwise to
 //! a session without a window, as `mcp` always did (`--headless` forces that). With the suite's
-//! `AI-MCP` flag the ArtCraft Launcher's switch lets agents in; without it a Control Port set in
-//! Options › AI Agents ([`agent_settings::consent`]). The file is read again on every tool call, so
+//! `AI-MCP` flag the ArtCraft Launcher's switch lets agents in; without it Options › AI Agents › Let
+//! AI agents use this window ([`agent_settings::consent`]). The file is read again on every tool call, so
 //! the app may start, quit or move to another port while the MCP client stays connected; the
 //! client's configuration holds no port and no token.
 //!
@@ -36,11 +36,11 @@ pub const APP_NAME: &str = "CADCraft";
 /// The desktop app's file name beside the CLI (without `.exe`).
 const APP_EXE: &str = "cadcraft";
 
-/// Whether agents may use the open window now, with the agent `settings` saved in the settings
-/// folder: with the suite's `AI-MCP` flag, the ArtCraft Launcher's switch; without it, CADCraft's
-/// own consent ([`agent_settings::consent`]).
-pub fn agents_allowed_now(settings: &agent_settings::AgentSettings) -> bool {
-    agents::agents_allowed(agents::mcp_flag(), agents::launcher_allows(LAUNCHER_APP_ID), agent_settings::consent(settings))
+/// Whether agents may use the open window now, with the app's settings in `dir`: with the suite's
+/// `AI-MCP` flag, the ArtCraft Launcher's switch; without it, CADCraft's own consent saved there
+/// ([`agent_settings::consent`]).
+pub fn agents_allowed_now(dir: &Path) -> bool {
+    agents::agents_allowed(agents::mcp_flag(), agents::launcher_allows(LAUNCHER_APP_ID), agent_settings::consent(dir))
 }
 
 /// The default agent folder, `Documents/ArtCraft/Agents/CADCraft`.
@@ -76,9 +76,9 @@ pub struct LiveConfig {
     /// Starts the app; `None` when this install can't (no app beside the CLI).
     pub launch: Option<LaunchFn>,
     pub launch_timeout: Duration,
-    /// Whether the person lets agents use the open app, given the saved agent settings
+    /// Whether the person lets agents use the open app, given its settings folder
     /// ([`agents_allowed_now`]); tests replace it.
-    pub allowed: fn(&agent_settings::AgentSettings) -> bool,
+    pub allowed: fn(&Path) -> bool,
     /// The default agent folder for an empty folder setting ([`default_folder`]); tests replace it.
     pub default_folder: Option<PathBuf>,
 }
@@ -114,22 +114,17 @@ pub struct Live {
     shared: Shared,
     config_dir: PathBuf,
     default_folder: Option<PathBuf>,
-    allowed: fn(&agent_settings::AgentSettings) -> bool,
+    allowed: fn(&Path) -> bool,
 }
 
 impl Live {
     /// The lookup with `cfg`; nothing is looked up until the first call.
     pub fn new(cfg: LiveConfig) -> Self {
         let LiveConfig { config_dir, when_closed, read_root, write_root, launch, launch_timeout, allowed, default_folder } = cfg;
-        let consent = move |dir: &Path| {
-            let settings = agent_settings::load(dir);
-            Consent::new(allowed(&settings), settings)
-        };
+        let consent = move |dir: &Path| Consent::new(allowed(dir), agent_settings::load(dir));
         let connect = |w: &Window| Remote::signed_in(&w.addr(), w.token.clone()).map(|r| Arc::new(Mutex::new(r))).map_err(|e| e.to_string());
         let settings_dir = config_dir.clone();
-        let headless = move |folders: &HeadlessFolders| {
-            headless_session(folders, allowed(&agent_settings::load(&settings_dir))).map(|h| Arc::new(Mutex::new(h)))
-        };
+        let headless = move |folders: &HeadlessFolders| headless_session(folders, allowed(&settings_dir)).map(|h| Arc::new(Mutex::new(h)));
         let mut shared = agents::LiveConfig::new(APP_NAME, config_dir.clone(), consent, connect, headless);
         shared.when_closed = when_closed;
         shared.read_roots = read_root.into_iter().collect();
@@ -171,7 +166,7 @@ impl Backend for Live {
         match self.shared.current() {
             Some(Route::Window(_)) => true,
             Some(Route::Headless(_)) => false,
-            None => (self.allowed)(&agent_settings::load(&self.config_dir)),
+            None => (self.allowed)(&self.config_dir),
         }
     }
     fn describe(&self) -> String {
@@ -273,7 +268,7 @@ mod tests {
         write_connection(dir, &Connection::new(port, token_file, "CADCraft test")).unwrap();
     }
 
-    fn live(dir: &Path, allowed: fn(&agent_settings::AgentSettings) -> bool, when_closed: Option<WhenAppClosed>) -> Live {
+    fn live(dir: &Path, allowed: fn(&Path) -> bool, when_closed: Option<WhenAppClosed>) -> Live {
         let mut cfg = LiveConfig::new(dir.to_path_buf());
         cfg.allowed = allowed;
         cfg.when_closed = when_closed;

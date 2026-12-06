@@ -539,7 +539,8 @@ pub(crate) enum McpTarget {
     /// An in-process drawing session (`--headless`), optionally confined to the two folders.
     Headless { read_root: Option<String>, write_root: Option<String> },
     /// Plain `mcp`: the open window while agents may use CADCraft (the ArtCraft Launcher's switch
-    /// with the suite's `AI-MCP` flag, a Control Port in Options › AI Agents without it), otherwise
+    /// with the suite's `AI-MCP` flag, Options › AI Agents › Let AI agents use this window without
+    /// it), otherwise
     /// a headless session with the two folders (`cadcraft_mcp::Live`).
     Live { read_root: Option<String>, write_root: Option<String>, when_closed: Option<WhenAppClosed> },
     /// The running app's control channel at `HOST:PORT`; `lazy`: reached at the first call;
