@@ -2,9 +2,11 @@
 //!
 //! The boundary search (`region::boundary_at_gap`) refuses more than
 //! [`region::MAX_SEGMENTS`] segments, so feeding it every curve of a large drawing found no
-//! boundary anywhere. Here it gets only the curves whose outlines reach into a square window
-//! around the point, and the window doubles until the boundary found is *settled*: nothing
-//! outside the window can change it. The last try is the whole space, the search as it was.
+//! boundary anywhere. Here it gets only the curves with a segment in a square window around
+//! the point, and the window doubles until the boundary found is *settled*: nothing outside the
+//! window can change it. The last try is the whole space, the search as it was. The first
+//! window is a fraction of the space's size; when one far curve makes that window take in more
+//! than the cap, it is halved until it doesn't, and smaller windows go first.
 //!
 //! Why a settled boundary is the one the whole-space search finds:
 //!
@@ -19,8 +21,9 @@
 //!   flattening tolerance, which may be outside the window, and that turns the end's segment.
 //!   Where an end lands, it inserts a vertex, and only the piece past the last vertex inserted
 //!   on an end segment turns with the end. So a boundary is settled only when, for every end
-//!   segment of a searched curve near it, no curve outside the window is within twice that
-//!   reach of the end, and, when the end moves, of the segment. Then the end goes to the same
+//!   segment of a searched curve near it (or, with a gap tolerance, near the ends whose bridges
+//!   can reach it, below), no curve outside the window is within twice that reach of the end,
+//!   and, when the end moves, of the segment. Then the end goes to the same
 //!   place in both searches, no end of a curve outside lands on the segment, and an end of a
 //!   searched curve that could land on it is too far from the curves outside to go elsewhere.
 //! - With a gap tolerance, bridges are chosen greedily: an end takes the nearest free end
@@ -29,7 +32,9 @@
 //!   inside the window. So the free ends of the window's graph (`region::free_ends`, the ends
 //!   the bridging works on) are grouped by distance, and a boundary is settled only when no
 //!   group that comes near it has an end near the window's edge. Then every end that could
-//!   take part in a bridge near the boundary was searched.
+//!   take part in a bridge near the boundary was searched. A turned segment can also free
+//!   the end of a curve that touched it, or catch one, so the snapping check above covers
+//!   these groups' ends, grown by `reach`, as well as the boundary.
 //!
 //! Not covered:
 //!
@@ -55,11 +60,14 @@ use crate::{EngineError, Result};
 /// How many times the window around a pick point doubles before the whole space is searched.
 const WINDOW_STEPS: u32 = 12;
 
+/// How many times the first window may halve when its curves are over the search's cap.
+const MAX_HALVINGS: u32 = 64;
+
 /// Upper bound on the end pairs compared when grouping ends; past it the window grows.
 const MAX_END_PAIRS: usize = 5_000_000;
 
-/// Upper bound on the (end, curve outside the window) pairs compared for `snap_ends`' reach;
-/// past it the window grows.
+/// Upper bound on the (end, segment outside the window) pairs compared for `snap_ends`'
+/// reach; past it the window grows.
 const MAX_SNAP_CHECKS: usize = 20_000_000;
 
 /// Every boundary candidate in a space: tessellated outlines, the object and exact piece behind
@@ -117,12 +125,31 @@ pub(super) fn boundary_near(o: &Outlines, p: Vec2, tol: f64, gap: f64, radii: im
     // through it on both sides, within the space's width of each other, so with no curve
     // within half the space's size of the point there is none.
     let mut near_curves = false;
-    for r in radii {
-        if !(r.is_finite() && r > 0.0) {
-            continue;
+    let square = |r: f64| Bounds2::new(p - Vec2::new(r, r), p + Vec2::new(r, r));
+    // The curves with a segment in the window: a long curve's bounds can hold the point while
+    // the curve passes far from it.
+    let curves_in = |w: &Bounds2| -> Vec<usize> {
+        bounds.iter().zip(&o.polys).enumerate().filter(|(_, (b, pl))| b.intersects(w) && reaches_into(pl, w)).map(|(i, _)| i).collect()
+    };
+    let mut radii: Vec<f64> = radii.into_iter().filter(|r| r.is_finite() && *r > 0.0).collect();
+    // One far curve makes the space, and so the first window, large. While that window's curves
+    // are over the cap (so every larger one's are too), halve it. After MAX_HALVINGS it can
+    // still be over the cap, and its search answers "Too many objects".
+    if let Some(&first) = radii.first() {
+        let mut r = first;
+        let mut halvings = 0;
+        while halvings < MAX_HALVINGS && raw_segments(o, &curves_in(&square(r)), tol) > region::MAX_SEGMENTS {
+            r /= 2.0;
+            halvings += 1;
         }
-        let w = Bounds2::new(p - Vec2::new(r, r), p + Vec2::new(r, r));
-        let used: Vec<usize> = bounds.iter().enumerate().filter(|(_, b)| b.intersects(&w)).map(|(i, _)| i).collect();
+        if r < first {
+            // The windows from that one down, small ones first, as for a space of its size.
+            radii.splice(0..0, self::radii(2.0 * r));
+        }
+    }
+    for r in radii {
+        let w = square(r);
+        let used = curves_in(&w);
         near_curves |= !used.is_empty();
         if used.len() == o.polys.len() {
             break;
@@ -132,16 +159,19 @@ pub(super) fn boundary_near(o: &Outlines, p: Vec2, tol: f64, gap: f64, radii: im
         if last.as_ref().is_none_or(|(u, ..)| u.len() != used.len()) {
             let polys = snapped(o, &used, tol);
             let b = region::boundary_at_gap(&polys, p, tol, gap);
-            // Every larger window holds these curves too.
-            if b.is_none() && segments(&polys, tol) > region::MAX_SEGMENTS {
+            // Every larger window holds these curves too, and so does the whole space. Counted
+            // before snapping, which can add vertices here that the whole space doesn't.
+            if b.is_none() && raw_segments(o, &used, tol) > region::MAX_SEGMENTS {
                 return Err(too_many());
             }
             last = Some((used, polys, b));
         }
         if let Some((used, polys, Some(b))) = &last
-            && settled(b, polys, w, reach, tol, gap)
-            && no_snap_from_outside(o, used, polys, b, w, tol, || {
-                bounds.iter().enumerate().filter(|(i, _)| used.binary_search(i).is_err()).map(|(_, b)| *b).collect()
+            && let Some(zone) = settled(b, polys, w, reach, tol, gap)
+            && no_snap_from_outside(o, used, polys, zone, w, tol, || {
+                // Segment by segment: a long curve's bounds can cover the window.
+                let outside = o.polys.iter().enumerate().filter(|(i, _)| used.binary_search(i).is_err());
+                outside.flat_map(|(_, pl)| segments_of(pl)).collect()
             })
             && let Some((used, _, Some(b))) = last.take()
         {
@@ -170,33 +200,85 @@ fn snapped(o: &Outlines, used: &[usize], tol: f64) -> Vec<Vec<Vec2>> {
 }
 
 /// The segments the boundary search counts against its cap (finite, longer than `tol`).
-fn segments(polys: &[Vec<Vec2>], tol: f64) -> usize {
+fn segments<'a>(polys: impl IntoIterator<Item = &'a Vec<Vec2>>, tol: f64) -> usize {
     let tol = tol.max(1e-12);
-    polys.iter().flat_map(|pl| pl.windows(2)).filter(|w| matches!(w, [a, b] if a.is_finite() && b.is_finite() && !a.near(*b, tol))).count()
+    polys.into_iter().flat_map(|pl| pl.windows(2)).filter(|w| matches!(w, [a, b] if a.is_finite() && b.is_finite() && !a.near(*b, tol))).count()
 }
 
-/// True when nothing outside the window `w` can change the boundary `b` found among `polys`
-/// (see the module comment).
-fn settled(b: &region::Boundary, polys: &[Vec<Vec2>], w: Bounds2, reach: f64, tol: f64, gap: f64) -> bool {
+/// The finite segments of `pl`, or its single point as one of no length.
+fn segments_of(pl: &[Vec2]) -> Vec<(Vec2, Vec2)> {
+    if let [a] = pl {
+        return if a.is_finite() { vec![(*a, *a)] } else { Vec::new() };
+    }
+    pl.windows(2)
+        .filter_map(|s| {
+            if let [a, b] = s
+                && a.is_finite()
+                && b.is_finite()
+            {
+                Some((*a, *b))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// [`segments`] of the curves `used` as drawn, before snapping.
+fn raw_segments(o: &Outlines, used: &[usize], tol: f64) -> usize {
+    segments(used.iter().filter_map(|&i| o.polys.get(i)), tol)
+}
+
+/// True when a finite segment (or the single point) of `pl` lies in `w` at least in part.
+fn reaches_into(pl: &[Vec2], w: &Bounds2) -> bool {
+    if let [a] = pl {
+        return a.is_finite() && w.contains(*a);
+    }
+    pl.windows(2).any(|s| match s {
+        [a, b] if a.is_finite() && b.is_finite() => segment_meets(*a, *b, w),
+        _ => false,
+    })
+}
+
+/// True when the segment `a`-`b` meets the box `w`: its bounds meet the box, and the box's
+/// corners are not all strictly on one side of its line.
+fn segment_meets(a: Vec2, b: Vec2, w: &Bounds2) -> bool {
+    if !Bounds2::new(a, b).intersects(w) {
+        return false;
+    }
+    if w.contains(a) || w.contains(b) {
+        return true;
+    }
+    let side = w.corners().map(|c| (b - a).cross(c - a));
+    !(side.iter().all(|&x| x > 0.0) || side.iter().all(|&x| x < 0.0))
+}
+
+/// The area around the boundary `b` found among `polys` where snapping can change it, when
+/// nothing outside the window `w` can change it otherwise (see the module comment): the
+/// boundary's bounding box and, with a gap tolerance, the ends whose bridges can reach it,
+/// grown by `reach`. `None` when something outside can.
+fn settled(b: &region::Boundary, polys: &[Vec<Vec2>], w: Bounds2, reach: f64, tol: f64, gap: f64) -> Option<Bounds2> {
     // The islands lie inside the outer loop.
     let near = Bounds2::from_points(b.outer.iter().copied()).expand(reach);
     if !w.contains_box(&near) {
-        return false;
+        return None;
     }
     // No bridges: as `region::build_gap` decides.
     if !(gap.is_finite() && gap > tol) {
-        return true;
+        return Some(near);
     }
     // The ends `build_gap` bridges: vertices with one edge in the search's graph.
-    region::free_ends(polys, tol).is_some_and(|ends| ends_stay_inside(&ends, near, w.expand(-reach), reach))
+    let ends = region::free_ends(polys, tol)?;
+    let chained = ends_stay_inside(&ends, near, w.expand(-reach), reach)?;
+    Some(near.union(&chained.expand(reach)))
 }
 
-/// True when `snap_ends` moves the searched curves near the boundary `b` the same way in the
-/// window `w` as in the whole space. It works from the curves as drawn (`used`; `polys` are
+/// True when `snap_ends` moves the searched curves in `zone` (from [`settled`]) the same way in
+/// the window `w` as in the whole space. It works from the curves as drawn (`used`; `polys` are
 /// them as the window snapped them), one end at a time: an end goes to the nearest curve
 /// within the flattening tolerance, and a vertex is inserted on that curve where it lands.
 /// The whole space differs only through curves outside the window (`outside` gives their
-/// bounds). For every end segment of a searched open curve that comes near `b`:
+/// segments). For every end segment of a searched open curve that comes near `zone`:
 ///
 /// - no curve outside the window is within twice that reach of the end, so the end goes where
 ///   it goes in the window;
@@ -211,15 +293,15 @@ fn no_snap_from_outside(
     o: &Outlines,
     used: &[usize],
     polys: &[Vec<Vec2>],
-    b: &region::Boundary,
+    zone: Bounds2,
     w: Bounds2,
     tol: f64,
-    outside: impl Fn() -> Vec<Bounds2>,
+    outside: impl Fn() -> Vec<(Vec2, Vec2)>,
 ) -> bool {
     let slack = 2.0 * o.ftol + 2.0 * tol;
-    let near = Bounds2::from_points(b.outer.iter().copied()).expand(slack);
+    let near = zone.expand(slack);
     let safe = w.expand(-slack);
-    let mut far: Option<Vec<Bounds2>> = None;
+    let mut far: Option<Vec<(Vec2, Vec2)>> = None;
     let mut budget = MAX_SNAP_CHECKS;
     for (k, pl) in used.iter().filter_map(|&i| o.polys.get(i)).enumerate() {
         let (Some(&first), Some(&last)) = (pl.first(), pl.last()) else { continue };
@@ -246,7 +328,7 @@ fn no_snap_from_outside(
             let Some(left) = budget.checked_sub(curves.len()) else { return false };
             budget = left;
             let reach = if moved { seg.expand(slack) } else { Bounds2::from_points([e]).expand(slack) };
-            if curves.iter().any(|c| c.intersects(&reach)) {
+            if curves.iter().any(|&(a, b)| segment_meets(a, b, &reach)) {
                 return false;
             }
         }
@@ -254,16 +336,17 @@ fn no_snap_from_outside(
     true
 }
 
-/// True when every group of ends (ends within `reach` of each other, chained) that has an end
-/// in `near` lies inside `inner` (the window shrunk by `reach`), so no end outside the window
-/// is within bridging distance of any of them. False also when grouping runs out of budget.
+/// When every group of ends (ends within `reach` of each other, chained) that has an end in
+/// `near` lies inside `inner` (the window shrunk by `reach`), so no end outside the window is
+/// within bridging distance of any of them: the bounds of those groups' ends. `None` when one
+/// doesn't, or when grouping runs out of budget.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "Rounded cell coordinates intentionally use the saturating f64-to-i64 conversion; a saturated cell only costs comparisons."
 )]
-fn ends_stay_inside(ends: &[Vec2], near: Bounds2, inner: Bounds2, reach: f64) -> bool {
+fn ends_stay_inside(ends: &[Vec2], near: Bounds2, inner: Bounds2, reach: f64) -> Option<Bounds2> {
     if !(reach.is_finite() && reach > 0.0) {
-        return false;
+        return None;
     }
     let origin = near.min;
     let cell = |q: Vec2| (((q.x - origin.x) / reach).floor() as i64, ((q.y - origin.y) / reach).floor() as i64);
@@ -295,7 +378,7 @@ fn ends_stay_inside(ends: &[Vec2], near: Bounds2, inner: Bounds2, reach: f64) ->
                     if j <= i {
                         continue;
                     }
-                    let Some(left) = budget.checked_sub(1) else { return false };
+                    let left = budget.checked_sub(1)?;
                     budget = left;
                     if ends.get(j).is_some_and(|e| e.dist(*q) <= reach) {
                         let (ri, rj) = (root(&mut parent, i), root(&mut parent, j));
@@ -313,7 +396,16 @@ fn ends_stay_inside(ends: &[Vec2], near: Bounds2, inner: Bounds2, reach: f64) ->
             touching.insert(root(&mut parent, i));
         }
     }
-    ends.iter().enumerate().all(|(i, q)| inner.contains(*q) || !touching.contains(&root(&mut parent, i)))
+    let mut chained = Bounds2::EMPTY;
+    for (i, q) in ends.iter().enumerate() {
+        if touching.contains(&root(&mut parent, i)) {
+            if !inner.contains(*q) {
+                return None;
+            }
+            chained.add(*q);
+        }
+    }
+    Some(chained)
 }
 
 #[cfg(test)]
@@ -432,7 +524,7 @@ mod tests {
             let w = Bounds2::new(p - Vec2::new(r, r), p + Vec2::new(r, r));
             let polys: Vec<Vec<Vec2>> = o.polys.iter().filter(|pl| Bounds2::from_points(pl.iter().copied()).intersects(&w)).cloned().collect();
             if let Some(b) = region::boundary_at_gap(&polys, p, 1e-9, 0.0) {
-                assert!(!settled(&b, &polys, w, 2e-3, 1e-9, 0.0), "window {r} settled on {:?}", b.outer_sources);
+                assert!(settled(&b, &polys, w, 2e-3, 1e-9, 0.0).is_none(), "window {r} settled on {:?}", b.outer_sources);
             }
         }
         let f = boundary_near(&o, p, 1e-9, 0.0, windows).unwrap();
@@ -454,7 +546,8 @@ mod tests {
             polys.push(vec![v(x, y), v(x + 1.0, y + 1.0)]);
         }
         let o = loose(polys, 1e-3);
-        let f = boundary_near(&o, v(5.0, 5.0), 1e-9, 0.0, [1.0, 8.0, 1000.0]).unwrap();
+        // The smallest window's edges touch the room's sides.
+        let f = boundary_near(&o, v(5.0, 5.0), 1e-9, 0.0, [5.0, 8.0, 1000.0]).unwrap();
         assert_eq!(f.used, vec![0]);
     }
 
@@ -603,6 +696,130 @@ mod tests {
         agree(&o, v(2.0, 8.0), 1e-9, 0.0, [19.0, 1000.0]);
     }
 
+    /// The room (0, 0)-(10, 10), and `n` lines that don't touch it.
+    fn room_and(lines: impl IntoIterator<Item = Vec<Vec2>>) -> Vec<Vec<Vec2>> {
+        let mut polys = vec![vec![v(0.0, 0.0), v(10.0, 0.0), v(10.0, 10.0), v(0.0, 10.0), v(0.0, 0.0)]];
+        polys.extend(lines);
+        polys
+    }
+
+    #[test]
+    fn one_far_curve_does_not_make_the_first_window_take_in_a_crowd() {
+        // A crowd over the search's cap 100 units from the room, and one line ten million units
+        // away: the space's size makes the first window thousands of units wide. Smaller
+        // windows are tried until one is under the cap.
+        let crowd = (0..70_000u32).map(|i| {
+            let (x, y) = (100.0 + f64::from(i % 500) * 3.0, f64::from(i / 500) * 3.0);
+            vec![v(x, y), v(x + 1.0, y + 1.0)]
+        });
+        let mut polys = room_and(crowd);
+        polys.push(vec![v(1.0e7, 1.0e7), v(1.0e7 + 1.0, 1.0e7 + 1.0)]);
+        let o = loose(polys, 1e-3);
+        let size = 2.0e7;
+        assert!(radii(size).next().is_some_and(|r| r > 1000.0), "the first window holds the crowd");
+        let f = boundary_near(&o, v(5.0, 5.0), 1e-9, 0.0, radii(size)).unwrap();
+        assert_eq!(f.used, vec![0]);
+    }
+
+    #[test]
+    fn long_lines_whose_bounds_hold_the_point_are_not_searched() {
+        // Over the search's cap, long diagonal lines pass 600 units from the room, but each one's
+        // bounds hold the point.
+        let far = (0..70_000u32).map(|i| {
+            let d = f64::from(i) * 0.01;
+            vec![v(100.0 + d, -1000.0), v(-1000.0, 100.0 + d)]
+        });
+        let o = loose(room_and(far), 1e-4);
+        let f = boundary_near(&o, v(5.0, 5.0), 1e-9, 0.0, [1.0, 8.0, 1000.0]).unwrap();
+        assert_eq!(f.used, vec![0]);
+    }
+
+    #[test]
+    fn a_line_end_under_a_long_line_s_bounds_still_settles() {
+        // As long_lines_whose_bounds_hold_the_point_are_not_searched, with a line across the
+        // room that runs out of the window: its far end lies inside the long lines' bounds but
+        // far from every one of them, so nothing outside can pull it.
+        let far = (0..70_000u32).map(|i| {
+            let d = f64::from(i) * 0.01;
+            vec![v(100.0 + d, -1000.0), v(-1000.0, 100.0 + d)]
+        });
+        let mut polys = room_and([vec![v(0.0, 5.0), v(30.0, 5.0)]]);
+        polys.extend(far);
+        let o = loose(polys, 1e-4);
+        let f = boundary_near(&o, v(5.0, 2.0), 1e-9, 0.0, [8.0, 1000.0]).unwrap();
+        assert_eq!(f.used, vec![0, 1]);
+    }
+
+    #[test]
+    fn a_window_over_the_cap_only_after_snapping_keeps_growing() {
+        // The window holds 59,999 segments. Two lines in it end 0.006 from a line in the window
+        // and 0.005 from the ends of a line outside it: the window snaps them onto the first,
+        // which gains two vertices and goes over the cap, while the whole space snaps them onto
+        // the second's ends, adds none, and stays at the cap.
+        let rows = (0..1000u32).map(|k| {
+            let y = -14.0 + f64::from(k) * 0.038;
+            let n = if k < 999 { 60 } else { 52 };
+            (0..=n).map(|j| v(-14.0 + f64::from(j) * 13.0 / f64::from(n), y)).collect::<Vec<_>>()
+        });
+        // The snapping lines come first: `snap_ends` stops after a budget of comparisons.
+        let mut polys = room_and([vec![v(24.993, 0.0), v(24.993, 10.0)], vec![v(20.0, 3.0), v(24.999, 3.0)], vec![v(20.0, 7.0), v(24.999, 7.0)]]);
+        polys.extend(rows);
+        polys.push(vec![v(25.004, 3.0), v(25.004, 7.0)]);
+        let o = loose(polys, 0.01);
+        let n = o.polys.len();
+        let all: Vec<usize> = (0..n).collect();
+        let inside: Vec<usize> = (0..n - 1).collect();
+        assert_eq!(segments(&snapped(&o, &all, 1e-9), 1e-9), region::MAX_SEGMENTS);
+        assert_eq!(segments(&snapped(&o, &inside, 1e-9), 1e-9), region::MAX_SEGMENTS + 1);
+        assert!(agree(&o, v(5.0, 5.0), 1e-9, 0.0, [20.0]).is_some(), "the whole space finds the room");
+    }
+
+    #[test]
+    fn a_line_snapped_from_outside_the_window_frees_an_end_near_the_boundary() {
+        // The square's right side has a gap (HPGAPTOL 1). A line from above ends on a long line
+        // at y = 10.5, whose far end is 0.005 short of a line outside the window. In the whole
+        // space that end is pulled up, the long line passes just above the other's end, and that
+        // end, now free, takes the gap's upper end first: the square stays open.
+        let polys = vec![
+            vec![v(0.0, 0.0), v(10.0, 0.0)],
+            vec![v(0.0, 0.0), v(0.0, 10.0)],
+            vec![v(0.0, 10.0), v(10.0, 10.0)],
+            vec![v(10.0, 0.0), v(10.0, 9.0)],
+            vec![v(10.0, 10.0), v(10.0, 9.8)],
+            vec![v(0.0, 10.5), v(30.0, 10.5)],
+            vec![v(9.8, 15.0), v(9.8, 10.5)],
+            vec![v(30.0, 10.505), v(40.0, 10.505)],
+        ];
+        let o = loose(polys, 0.01);
+        let p = v(5.0, 5.0);
+        assert!(boundary_near(&o, p, 1e-9, 1.0, []).is_err(), "the whole-space search finds no boundary");
+        assert_eq!(agree(&o, p, 1e-9, 1.0, [20.0, 1000.0]), None);
+    }
+
+    #[test]
+    fn a_line_snapped_from_outside_the_window_frees_an_end_in_a_bridge_chain() {
+        // As a_bridge_chain_from_outside_the_window_is_not_settled, with the end that takes x
+        // first made free by snapping: a line from above ends on a long line at y = 12.3, whose
+        // far end is 0.005 short of a line outside the window. That end is farther than the gap
+        // from the square, but within it of the chain of ends that reaches the square.
+        let polys = vec![
+            vec![v(0.0, 0.0), v(10.0, 0.0)],
+            vec![v(0.0, 0.0), v(0.0, 10.0)],
+            vec![v(0.0, 10.0), v(10.0, 10.0)],
+            vec![v(10.0, 0.0), v(10.0, 9.0)],
+            vec![v(10.0, 10.0), v(10.0, 9.8)],
+            vec![v(9.7, 10.6), v(11.5, 10.6)],
+            vec![v(8.0, 11.4), v(9.2, 11.4)],
+            vec![v(0.0, 12.3), v(30.0, 12.3)],
+            vec![v(9.0, 15.0), v(9.0, 12.3)],
+            vec![v(30.0, 12.305), v(40.0, 12.305)],
+        ];
+        let o = loose(polys, 0.01);
+        let p = v(5.0, 5.0);
+        assert!(boundary_near(&o, p, 1e-9, 1.0, []).is_err(), "the whole-space search finds no boundary");
+        assert_eq!(agree(&o, p, 1e-9, 1.0, [20.0, 1000.0]), None);
+    }
+
     #[test]
     fn hostile_points_and_windows() {
         let o = loose(vec![vec![v(0.0, 0.0), v(1.0, 0.0), v(1.0, 1.0), v(0.0, 1.0), v(0.0, 0.0)]], 1e-4);
@@ -707,6 +924,8 @@ mod tests {
         let f = boundary_near(&o, v(0.0, 5.0), tol, 0.0, radii(size)).unwrap();
         let b = Bounds2::from_points(f.boundary.outer.iter().copied());
         assert!(b.min.y > -1.0, "the XLINE cuts the room: {b:?}");
+        // A window found it, not the whole space: the block's other line was not searched.
+        assert!(f.used.len() < o.polys.len(), "searched {} of {} curves", f.used.len(), o.polys.len());
     }
 
     #[test]
