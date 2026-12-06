@@ -308,7 +308,7 @@ impl PlotM {
     /// The stored page setup of the tab; `None` on the Model tab, which stores none.
     fn page(&self, s: &Session) -> Option<PageSetup> {
         let tab = self.tab(s)?;
-        s.doc().ok()?.layout(&tab).map(|l| l.page.clone())
+        s.try_doc()?.layout(&tab).map(|l| l.page.clone())
     }
 
     /// Whether the tab is a layout.
@@ -482,7 +482,7 @@ impl PlotM {
         let tab = self.tab(s).unwrap_or_else(|| MODEL.into());
         // A layout name from a file may hold path separators; the suggestion is one file name.
         let tab: String = tab.chars().map(|c| if matches!(c, '/' | '\\' | ':') || c.is_control() { '_' } else { c }).collect();
-        let st = s.state().ok();
+        let st = s.try_state();
         let saved = st.and_then(|st| st.path.clone());
         let stem = |p: &str| std::path::Path::new(p).file_stem().map(|n| n.to_string_lossy().into_owned()).filter(|n| !n.is_empty());
         let drawing = saved.as_deref().and_then(stem).or_else(|| st.and_then(|st| stem(&st.title))).unwrap_or_else(|| "Drawing".into());
