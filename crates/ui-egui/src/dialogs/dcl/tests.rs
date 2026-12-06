@@ -178,6 +178,16 @@ list_accept : dialog {
   : list_box { key = "rows"; list = "Panel\nBeam"; value = "0"; allow_accept = true; }
   ok_cancel;
 }
+popup_no_accept : dialog {
+  label = "Popup no accept";
+  : popup_list { key = "kind"; list = "Oak\nPine"; value = "0"; }
+  ok_cancel;
+}
+popup_accept : dialog {
+  label = "Popup accept";
+  : popup_list { key = "kind"; list = "Oak\nPine"; value = "0"; allow_accept = true; }
+  ok_cancel;
+}
 focus_buttons : dialog {
   label = "Focus buttons";
   : row {
@@ -2580,6 +2590,26 @@ fn native_dialog_enter_on_a_focused_list_row_selects_it_without_accept() {
 }
 
 #[test]
+fn native_dialog_enter_on_a_focused_popup_follows_allow_accept() {
+    for (dialog, ok_runs) in [("popup_no_accept", "0"), ("popup_accept", "1")] {
+        let (_scratch, mut h) = start(&format!(
+            r#"(new_dialog "{dialog}" id)
+               (setq ok_runs 0)
+               (action_tile "accept" "(setq ok_runs (1+ ok_runs))")
+               (setq st (start_dialog))"#
+        ));
+        h.get(by().role(egui::accesskit::Role::ComboBox).label("kind")).focus();
+        h.run_steps(1);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(lisp(h.state(), "OK_RUNS"), ok_runs, "{dialog}: only allow_accept lets Enter on a popup press the default");
+        assert!(h.state().session.dialog_active(), "{dialog}");
+        h.get_by_label("Cancel").click();
+        h.run_steps(2);
+    }
+}
+
+#[test]
 fn native_dialog_enter_on_a_focused_list_row_selects_it_then_accepts() {
     let (_scratch, mut h) = start(
         r#"(new_dialog "list_accept" id)
@@ -2698,6 +2728,30 @@ fn drawing_the_options_sliders_changes_no_stored_value() {
         h.run_steps(2);
         assert_eq!(stored(h.state()), before, "{tab}");
     }
+}
+
+#[test]
+fn drawing_the_opacity_slider_changes_no_stored_value() {
+    let scratch = Scratch::new();
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.session.settings.selectionarea = true;
+    // A stored value above the slider's range (the setting is a byte, and only the system variable limits it).
+    app.session.settings.selectionareaopacity = 150;
+    app.ui.dialog = Some("options:selection".into());
+    let mut h = harness_dialogs(app);
+    h.run_steps(2);
+    h.get_by_label("Visual Effect Settings...").click();
+    h.run_steps(3);
+    h.get(by().role(egui::accesskit::Role::Slider).label("Selection area opacity:"));
+    assert_eq!(h.state().session.settings.selectionareaopacity, 150, "drawing the window changes nothing");
+    // A form that opens now disables the window; drawing it changes nothing either.
+    let code = format!("(progn (setq id (load_dialog \"{}\")) (new_dialog \"parts\" id) (setq st (start_dialog)))", scratch.dcl());
+    assert!(h.state_mut().cmdline(&code).is_none(), "{:?}", h.state().session.log);
+    h.run_steps(4);
+    assert!(h.state().session.dialog_active());
+    let slider = h.get(by().role(egui::accesskit::Role::Slider).label("Selection area opacity:"));
+    assert!(slider.accesskit_node().is_disabled(), "the window is drawn disabled while the form waits");
+    assert_eq!(h.state().session.settings.selectionareaopacity, 150, "a disabled window changes nothing");
 }
 
 #[test]

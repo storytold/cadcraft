@@ -333,9 +333,11 @@ fn handle_keys(
                 }
             }
             "popup_list" => {
+                // Like an edit box: only `allow_accept` lets Enter go on to the default button.
                 if control.allow_accept {
                     commit_press = Some(press(key, 1, None));
                 }
+                press_default = control.allow_accept;
             }
             kind if is_button(kind) => {
                 input.activations.push(press(key, 1, None));
