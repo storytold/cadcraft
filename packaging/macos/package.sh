@@ -187,7 +187,12 @@ ditto -c -k --keepParent "$CLI_DIR" "$CLI_ZIP"
 # A bare Mach-O can't carry a stapled ticket; Gatekeeper looks the notarization up online.
 if [[ "$NOTARIZE" = 1 ]]; then notarize "$CLI_ZIP"; fi
 
-"$WORK/bin/cadcraft-cli" --version
-"$APP/Contents/MacOS/cadcraft-cli" --version
+HOST_ARCH="$(uname -m)"
+if [[ "$ARCH" = universal || ( "$ARCH" = aarch64 && "$HOST_ARCH" = arm64 ) || ( "$ARCH" = x86_64 && "$HOST_ARCH" = x86_64 ) ]]; then
+  "$WORK/bin/cadcraft-cli" --version
+  "$APP/Contents/MacOS/cadcraft-cli" --version
+else
+  echo "==> skipping cadcraft-cli --version (cannot execute $ARCH binary on $HOST_ARCH host)"
+fi
 echo "==> done"
 ls -lh "$DMG" "$CLI_ZIP"
