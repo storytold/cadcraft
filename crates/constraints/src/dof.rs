@@ -268,4 +268,28 @@ mod budget_tests {
         assert!(matches!(comp.run(None), Err(SolveError::TooLarge)));
         assert!(crate::purge_invalid(&mut d).is_empty());
     }
+
+    /// A constraint whose component is too large to solve is refused without charging the
+    /// allowance, so the candidates after it are still tried.
+    #[test]
+    fn a_refused_large_solve_does_not_spend_the_allowance() {
+        use cadcraft_doc::{Constraint, Line};
+        use cadcraft_geom::Vec3;
+        let mut d = Drawing::default();
+        let pts: Vec<_> = (0..400).map(|i| Vec2::new(i as f64, (i % 3) as f64)).collect();
+        let h = d.add(&Space::Model, Common::default(), EntityKind::Spline(Spline::fit_with(&pts, false, Default::default()))).unwrap();
+        let l =
+            d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(-1.0, 0.0, 0.0), b: Vec3::new(-1.0, 5.0, 0.0) })).unwrap();
+        let tangent = |id| Constraint {
+            id,
+            kind: ConstraintKind::Tangent,
+            refs: vec![GeomRef::whole(h), GeomRef::whole(l)],
+            name: String::new(),
+            expr: String::new(),
+        };
+        d.constraints.extend((1..200).map(&tangent));
+        let mut work = 4.0 * MAX_EVAL_WORK;
+        assert!(matches!(crate::add_within(&mut d, tangent(0), &SolveOptions::default(), &mut work), Err(SolveError::TooLarge)));
+        assert_eq!(work, 4.0 * MAX_EVAL_WORK);
+    }
 }

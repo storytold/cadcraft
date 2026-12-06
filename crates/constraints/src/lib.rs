@@ -303,15 +303,17 @@ impl Comp {
             .sum();
         evals * rows + rebuilds
     }
+    /// Whether [`Comp::run`] refuses to solve over `free` as too large, without solving.
+    fn too_large(&self, free: &[usize], skip: Option<usize>) -> bool {
+        let rows = self.rows(skip);
+        rows > lm::MAX_ROWS || (rows as f64) * (rows as f64) * (free.len() as f64) > 4e8
+            // Numerical differentiation rebuilds a fit spline through a dense solve for every move of
+            // its own fit points: refuse before iterating when that alone is too much (CWE-407).
+            || self.eval_work(free, skip) > MAX_EVAL_WORK
+    }
     fn run(&self, skip: Option<usize>) -> Result<lm::Outcome, SolveError> {
         let free = self.free(skip);
-        let rows = self.rows(skip);
-        if rows > lm::MAX_ROWS || (rows as f64) * (rows as f64) * (free.len() as f64) > 4e8 {
-            return Err(SolveError::TooLarge);
-        }
-        // Numerical differentiation rebuilds a fit spline through a dense solve for every move of
-        // its own fit points: refuse before iterating when that alone is too much (CWE-407).
-        if self.eval_work(&free, skip) > MAX_EVAL_WORK {
+        if self.too_large(&free, skip) {
             return Err(SolveError::TooLarge);
         }
         let f = |x: &[f64], out: &mut Vec<f64>| self.eval(x, out, skip);
@@ -801,7 +803,12 @@ pub(crate) fn add_within(d: &mut Drawing, mut c: Constraint, opts: &SolveOptions
     let Some(comp) = comps.into_iter().find(|k| k.built.iter().any(|b| b.id == id)) else {
         return Err(SolveError::Invalid { id, msg: "could not be interpreted".into() });
     };
-    *work -= comp.eval_work(&comp.free(None), None);
+    // A solve `run` refuses is not charged: it leaves the allowance to the candidates still to try.
+    let free = comp.free(None);
+    if comp.too_large(&free, None) {
+        return Err(SolveError::TooLarge);
+    }
+    *work -= comp.eval_work(&free, None);
     if *work < 0.0 {
         return Err(SolveError::TooLarge);
     }
