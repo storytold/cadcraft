@@ -40,6 +40,7 @@ pub(super) fn run_areas(s: &mut Session, _p: &Value) -> Result<Value> {
                 "window": [[a.x, a.y], [b.x, b.y]],
                 "on": v.on,
                 "locked": v.locked,
+                "clipped": v.clip.is_some(),
             }));
         }
     }
@@ -67,7 +68,9 @@ pub(super) fn fit_viewport(s: &mut Session, h: Handle, w: Bounds2) -> Result<()>
     let (ww, wh) = (w.width(), w.height());
     // Refused before anything changes: a window this long or this tall would shrink the viewport's short
     // side to nothing, and a viewport that small is no longer listed or selectable.
-    if !proportion_ok(w) {
+    // A viewport clipped by an object keeps its shape: neither check below applies to it.
+    let unclipped = matches!(s.doc()?.entity(h).map(|e| &e.kind), Some(EntityKind::Viewport(v)) if v.clip.is_none());
+    if unclipped && !proportion_ok(w) {
         return Err(bad("layout.setarea", "the window is too long or too tall for a viewport to take its proportion"));
     }
     // The rectangle the viewport would have, worked out before anything changes: neither side may fall
@@ -102,10 +105,49 @@ pub(super) fn fit_viewport(s: &mut Session, h: Handle, w: Bounds2) -> Result<()>
 /// its shape (see [`fit_viewport`]). Without it, `center` moves the area and `height` resizes it keeping the
 /// viewport's shape; the one left out stays. A locked viewport is refused, as for a zoom inside it.
 pub(super) fn run_setarea(s: &mut Session, p: &Value) -> Result<Value> {
-    let h = p
-        .get("handle")
-        .and_then(|v| v.as_str().and_then(Handle::parse_hex).or_else(|| v.as_u64().map(Handle)))
-        .ok_or_else(|| bad("layout.setarea", "`handle` is required"))?;
+    let given = p.get("handle").and_then(|v| v.as_str().and_then(Handle::parse_hex).or_else(|| v.as_u64().map(Handle)));
+    let mut made = false;
+    let h = match (given, p.get("layout").and_then(Value::as_str)) {
+        (Some(h), _) => h,
+        (None, Some(name)) => {
+            let (h, new) = viewport_of_layout(s, name, p)?;
+            made = new;
+            h
+        }
+        (None, None) => return Err(bad("layout.setarea", "`handle` or `layout` is required")),
+    };
+    let r = set_area(s, p, h);
+    if r.is_err() && made {
+        // The viewport made for this call goes again: a refused window leaves nothing behind.
+        s.doc_mut()?.remove_entity(h);
+    }
+    r
+}
+
+/// The viewport of layout `name` that `layout.setarea` acts on, and whether it was made now: the layout's
+/// first viewport, or, when it has none, a new one over the printable area (which needs a `window`).
+fn viewport_of_layout(s: &mut Session, name: &str, p: &Value) -> Result<(Handle, bool)> {
+    let name = super::layout_name("layout.setarea", s.doc()?, name)?;
+    let existing =
+        s.doc()?.layout(&name).and_then(|l| l.entities.iter().find(|e| matches!(&e.kind, EntityKind::Viewport(v) if v.id != 1)).map(|e| e.handle));
+    if let Some(h) = existing {
+        return Ok((h, false));
+    }
+    let Some(w) = super::window_param(p, "layout.setarea")? else {
+        return Err(bad("layout.setarea", "a layout without a viewport needs a `window`"));
+    };
+    if !proportion_ok(w) {
+        return Err(bad("layout.setarea", "the window is too long or too tall for a viewport to take its proportion"));
+    }
+    let rect = super::printable(s, &name)?;
+    let h = super::add_viewports(s, &Space::Paper(name), rect, 1, "")?
+        .first()
+        .copied()
+        .ok_or_else(|| bad("layout.setarea", "the layout could not get a viewport"))?;
+    Ok((h, true))
+}
+
+fn set_area(s: &mut Session, p: &Value, h: Handle) -> Result<Value> {
     let space = s.doc()?.space_of(h);
     let Some(Space::Paper(layout)) = space else {
         return Err(bad("layout.setarea", "`handle` is not a layout viewport"));

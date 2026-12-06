@@ -240,8 +240,11 @@ fn a_tiny_drag_only_starts_the_window_and_escape_drops_it() {
 fn double_clicking_a_rectangle_opens_its_layout() {
     let mut h = harness();
     let b = win(&areas(&mut h)[0]);
-    let p = px(&h, (b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+    // Off the grips: on one of them the second click would take the grip.
+    let off = 40.0 * pixel(&h);
+    let p = px(&h, b[0] + off, b[1] + off + 30.0 * pixel(&h));
     h.event(Event::PointerMoved(p));
+    h.run_steps(1);
     for _ in 0..2 {
         h.event(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
         h.event(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
@@ -455,4 +458,43 @@ fn a_double_click_over_text_opens_the_layout_instead_of_editing_the_text() {
     h.run_steps(3);
     assert_eq!(h.state().session.layout_space(), Space::Paper("A".into()), "the layout opened");
     assert!(h.state().session.running.is_none(), "no text edit was started");
+}
+
+/// A layout that shows nothing (the starting ones have no viewport) has no rectangle: its tag, then a
+/// window, gives it one, and no new layout is made.
+#[test]
+fn a_layout_with_no_area_gets_one_from_its_tag_and_a_window() {
+    let mut h = harness();
+    assert_eq!(areas(&mut h).len(), 1, "only layout A shows an area");
+    let count = layouts(&h);
+    let tag = h.state().canvas.xf.unwrap().rect.left_top() + vec2(30.0, 62.0);
+    click(&mut h, tag);
+    drag_world(&mut h, (60.0, 40.0), (90.0, 60.0));
+    let a = areas(&mut h);
+    assert_eq!(a.len(), 2, "the first starting layout shows an area now");
+    assert!(a.iter().any(|x| x["layout"] == "Layout1"), "{a:?}");
+    assert_eq!(layouts(&h), count, "no layout was added");
+    // Once given one, a window on empty ground adds a layout again.
+    drag_world(&mut h, (60.0, -10.0), (80.0, -5.0));
+    assert_eq!(layouts(&h), count + 1);
+}
+
+/// Clicking a rectangle and, within the double-click delay, a grip of it takes the grip: it does not open
+/// the layout.
+#[test]
+fn a_quick_second_click_on_a_grip_takes_it_instead_of_opening_the_layout() {
+    let mut h = harness();
+    let b = select_a(&mut h);
+    let c = center(&b);
+    // Two clicks in a row on the middle of the rectangle: the grip is taken.
+    let p = px(&h, c.0, c.1);
+    h.event(Event::PointerMoved(p));
+    h.run_steps(1);
+    h.run_steps(1);
+    for _ in 0..2 {
+        h.event(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+        h.event(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    assert_eq!(h.state().session.layout_space(), Space::Model, "the layout did not open");
 }

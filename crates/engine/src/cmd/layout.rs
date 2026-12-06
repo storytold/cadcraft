@@ -34,10 +34,10 @@ pub fn specs() -> Vec<CommandSpec> {
             .params("{name?, viewport?: bool (default true), window?: [[x1,y1],[x2,y2]] (the model area the viewport shows; default the model extents), adapt?: bool (with window: the viewport takes the window's proportion instead of the printable area's)} → {name, viewport} (typed: asks the name, then the area)")
             .interactive(|_| Ok(Box::new(NewLayoutAreaM::default()))),
         CommandSpec::new("layout.areas", "Layout Areas", areas::run_areas)
-            .params("→ [{layout, tabOrder, handle, window: [[x1,y1],[x2,y2]] (the model area the viewport shows), on, locked}]")
+            .params("→ [{layout, tabOrder, handle, window: [[x1,y1],[x2,y2]] (the model area the viewport shows), on, locked, clipped (an object clips the viewport: it keeps its shape)}]")
             .noundo(),
         CommandSpec::new("layout.setarea", "Set Layout Area", areas::run_setarea)
-            .params("{handle: viewport, window?: [[x1,y1],[x2,y2]] (shows exactly that area, in any proportion: the viewport takes its shape), center?: [x,y], height?} (without window: the model area it shows, keeping the viewport's shape) → {layout, handle, center, height}"),
+            .params("{handle: viewport (or layout: a layout name, its first viewport; with window, a layout that has none gets one), window?: [[x1,y1],[x2,y2]] (shows exactly that area, in any proportion: the viewport takes its shape), center?: [x,y], height?} (without window: the model area it shows, keeping the viewport's shape) → {layout, handle, center, height}"),
         CommandSpec::new("layout.delete", "Delete Layout", run_delete).params("{name}"),
         CommandSpec::new("layout.rename", "Rename Layout", run_rename).params("{from?: current layout, to}"),
         CommandSpec::new("layout.copy", "Copy Layout", run_copy).params("{from, to?}"),
@@ -384,7 +384,11 @@ fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(h) = add_viewports(s, &space, rect, 1, "")?.first() {
             if let Some(w) = window {
                 if bool_or(p, "adapt", false) {
-                    areas::fit_viewport(s, *h, w)?;
+                    // The window can still be refused for the viewport's size: no layout is left behind.
+                    if let Err(e) = areas::fit_viewport(s, *h, w) {
+                        s.doc_mut()?.layouts.retain(|l| l.name != name);
+                        return Err(e);
+                    }
                 } else {
                     show_window(s, *h, w)?;
                 }

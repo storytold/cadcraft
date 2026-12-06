@@ -222,6 +222,28 @@ fn a_clipped_viewport_keeps_its_shape_and_shows_the_whole_window() {
     );
 }
 
+/// A clipped viewport keeps its shape, so a window of a proportion an unclipped one cannot take is
+/// shown through it all the same, and the viewport stays listed.
+#[test]
+fn a_clipped_viewport_takes_a_window_an_unclipped_one_refuses() {
+    let mut s = session();
+    s.execute("layout.new", &json!({"name": "A", "window": [[0, 0], [40, 20]]})).unwrap();
+    let h = areas(&mut s)[0]["handle"].as_str().unwrap().to_string();
+    let hh = cadcraft_doc::Handle::parse_hex(&h).unwrap();
+    assert!(s.execute("layout.setarea", &json!({"handle": h, "window": [[0, 0], [1e5, 1]]})).is_err(), "unclipped: refused");
+    let any = s.doc().unwrap().layout("A").unwrap().entities.iter().map(|e| e.handle).find(|x| *x != hh).unwrap_or(hh);
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(hh, |e| {
+            if let cadcraft_doc::EntityKind::Viewport(v) = &mut e.kind {
+                v.clip = Some(any);
+            }
+        })
+        .unwrap();
+    s.execute("layout.setarea", &json!({"handle": h, "window": [[0, 0], [1e5, 1]]})).unwrap();
+    assert_eq!(areas(&mut s).len(), 1, "the viewport is still listed");
+}
+
 #[test]
 fn bad_windows_for_setarea_are_errors_that_change_nothing() {
     let mut s = session();
@@ -308,4 +330,24 @@ fn a_window_that_would_leave_a_tiny_viewport_too_small_is_refused() {
     // 1e4 : 1 is within the proportion limit, but the short side would be 1e-9.
     assert!(s.execute("layout.setarea", &json!({"handle": h, "window": [[0, 0], [1e4, 1]]})).is_err());
     assert_eq!((areas(&mut s), viewport_of(&s, "A")), before, "nothing changed");
+}
+
+/// The layouts a drawing starts with have no viewport and so no area: `layout.setarea` with a layout
+/// name and a window gives one, and a refused window leaves the layout as it was.
+#[test]
+fn a_layout_without_a_viewport_gets_one_from_a_window() {
+    let mut s = session();
+    assert!(areas(&mut s).is_empty(), "the starting layouts show nothing");
+    let before = s.doc().unwrap().layout("Layout1").unwrap().entities.len();
+    assert!(s.execute("layout.setarea", &json!({"layout": "Layout1", "window": [[0, 0], [1e5, 1]]})).is_err(), "too thin");
+    assert!(s.execute("layout.setarea", &json!({"layout": "Layout1"})).is_err(), "no window");
+    assert_eq!(s.doc().unwrap().layout("Layout1").unwrap().entities.len(), before, "nothing was left behind");
+    s.execute("layout.setarea", &json!({"layout": "Layout1", "window": [[0, 0], [40, 20]]})).unwrap();
+    let a = areas(&mut s);
+    assert_eq!(a.len(), 1);
+    assert_eq!(a[0]["layout"], "Layout1");
+    // Once it has one, the layout name moves that viewport.
+    s.execute("layout.setarea", &json!({"layout": "Layout1", "window": [[10, 10], [50, 30]]})).unwrap();
+    assert_eq!(areas(&mut s).len(), 1, "still one viewport");
+    assert!(corner(&area_of(&mut s, "Layout1"), 0, 0) >= 9.0);
 }
