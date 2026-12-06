@@ -19,6 +19,7 @@ mod draw;
 mod dyn_boxes;
 mod grid;
 mod grips;
+mod hover_details;
 mod list;
 mod pick;
 mod press;
@@ -208,6 +209,8 @@ pub struct CanvasState {
     /// Selection cycling's badge shows beside the cursor, and where it was last worked out.
     cycle_badge: bool,
     cycle_badge_at: Option<Pos2>,
+    /// The details card for the object under the cursor (see `hover_details`).
+    hover_details: Option<hover_details::HoverTip>,
     /// Shift+Space stepping the highlight through the objects under the cursor (selection
     /// cycling's temporary override): where it started, the objects, which one is highlighted.
     hover_cycle: Option<(Pos2, Vec<Handle>, usize)>,
@@ -232,6 +235,11 @@ impl CanvasState {
     }
 
     /// The rows of the open selection cycling list (screen rectangle, object), top to bottom.
+    /// The details card for the object under the cursor: its title and (label, value) rows.
+    pub fn hover_details(&self) -> Option<(&str, &[(String, String)])> {
+        self.hover_details.as_ref().map(|t| (t.title.as_str(), t.rows.as_slice()))
+    }
+
     pub fn cycle_rows(&self) -> Vec<(Rect, Handle)> {
         self.cycle.as_ref().map(|c| c.rows.iter().copied().zip(c.items.iter().map(|(h, _, _)| *h)).collect()).unwrap_or_default()
     }
@@ -658,6 +666,10 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
             if app.canvas.cycle_badge && app.canvas.cycle.is_none() {
                 cycle_badge(painter, hp);
             }
+            let now = ui.input(|i| i.time);
+            let world = app.canvas.xf.map(|xf| xf.to_world(hp));
+            hover_details::update(app, now, world);
+            hover_details::draw(app, painter, hp, now);
         }
     }
     if inside
