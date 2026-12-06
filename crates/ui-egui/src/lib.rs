@@ -92,6 +92,7 @@ pub mod file_providers;
 use std::path::Path;
 use std::sync::mpsc::Receiver;
 
+use cadcraft_doc::{Handle, Space};
 use cadcraft_engine::Session;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -293,14 +294,36 @@ pub type StartPick = Box<dyn Fn(Pick, Box<dyn FnOnce(Option<String>) + Send>)>;
 /// What to do with the path a file dialog chose ([`CadApp::pick_then`]).
 type PickDone = Box<dyn FnOnce(&mut CadApp, String) -> Result<Value, String>>;
 
+/// The target of a held command, independent of edits to objects within its workspace.
+#[derive(PartialEq, Eq)]
+struct DeferredTarget {
+    uid: u64,
+    space: Space,
+    viewport: Option<Handle>,
+    block: Option<String>,
+    reference: Option<(Handle, Vec<Handle>)>,
+}
+
+impl DeferredTarget {
+    fn current(session: &Session) -> Option<Self> {
+        let state = session.state().ok()?;
+        Some(Self {
+            uid: state.uid,
+            space: state.space.clone(),
+            viewport: state.mspace,
+            block: state.block_editor().map(str::to_owned),
+            reference: state.doc.refedit.as_ref().map(|r| (r.insert, r.path.clone())),
+        })
+    }
+}
+
 /// A control request that changes the drawing, held while a LISP routine owns it. The request
 /// stays `QUEUED`, so a transport timeout or a dropped pending reply cancels it before
 /// [`ControlRequest::begin`] can let it run. Held requests run in the order they were accepted.
 struct DeferredControl {
     command: &'static str,
     request: ControlRequest,
-    /// The drawing it was requested in: a request never runs in another one.
-    drawing: u64,
+    target: DeferredTarget,
     /// What holding its arguments costs, against the queue's byte bound.
     bytes: usize,
 }
@@ -1446,8 +1469,8 @@ impl CadApp {
             // its place, so nothing overtakes it.
             //
             // A routine paused in the command is ended by the undo routes themselves, as
-            // `engine.execute` does: they cancel the command and take back only the routine's
-            // step, so there is nothing to wait for. A yielding routine is still held, and one at
+            // `engine.execute` does: they cancel the command before performing the requested
+            // Undo or Redo. A yielding routine is still held, and one at
             // a prompt of its own is told the request did not run.
             let behind = !self.deferred.is_empty();
             let ends = spec.ends_running_command && self.session.lisp_paused_in_command();
@@ -1464,8 +1487,8 @@ impl CadApp {
                     let _ = req.reply.send(control::full_reply(command));
                     return;
                 };
-                if let Ok(st) = self.session.state() {
-                    self.deferred.push(DeferredControl { command, request: req, drawing: st.uid, bytes });
+                if let Some(target) = DeferredTarget::current(&self.session) {
+                    self.deferred.push(DeferredControl { command, request: req, target, bytes });
                 } else {
                     // No drawing to hold it for: do not let it run while the routine owns input.
                     let _ = req.reply.send(control::busy_reply(command));
@@ -1508,11 +1531,14 @@ impl CadApp {
             return;
         }
         for held in std::mem::take(&mut self.deferred) {
-            if self.session.state().ok().map(|st| st.uid) != Some(held.drawing) {
-                let _ = held
-                    .request
-                    .reply
-                    .send(control::not_run(format!("`{}` did not run: the drawing changed while a LISP routine was active", held.command)));
+            let target = DeferredTarget::current(&self.session);
+            if target.as_ref() != Some(&held.target) {
+                let reason = match target {
+                    Some(target) if target.uid == held.target.uid && target.block != held.target.block => "the Block Editor changed",
+                    _ => "the drawing changed or the editing context switched",
+                };
+                let message = format!("`{}` did not run: {reason} while the request was waiting", held.command);
+                let _ = held.request.reply.send(control::not_run(message));
                 continue;
             }
             self.run_control(ctx, held.request, None);
@@ -1989,8 +2015,8 @@ mod tests {
         assert!(app.session.lisp_running(), "the routine still waits for its keyword");
     }
 
-    /// A held command is rechecked by the command gates at actual dispatch: a routine that opens
-    /// the Block Editor while it yields leaves a queued layout command refused there.
+    /// Opening the Block Editor while a command waits refuses it with an explanation of the
+    /// editor change. The command never creates a layout in that scope.
     #[test]
     fn a_held_layout_command_is_refused_after_the_routine_opens_the_block_editor() {
         use std::time::Duration;
@@ -2322,6 +2348,33 @@ mod tests {
         assert!(reply["error"].as_str().is_some_and(|e| e.contains("drawing changed")), "{reply}");
         assert_eq!(reply["state"], "not-run");
         assert_eq!(app.session.doc().map(cadcraft_doc::Drawing::entity_count).unwrap_or_default(), 0);
+    }
+
+    #[test]
+    fn a_held_control_command_does_not_run_in_the_block_editor_opened_by_lisp() {
+        use std::time::Duration;
+
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.new_drawing(false);
+        app.session.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        let handle = app.session.doc().unwrap().model.iter().next().unwrap().handle;
+        app.session.execute("block", &json!({ "name": "K", "base": [0, 0], "handles": [handle.hex()], "keep": "delete" })).unwrap();
+        let uid = app.session.state().unwrap().uid;
+        app.session.cmdline(r#"(progn (repeat 600000 (setq i 1)) (command "_.BEDIT" "K") (princ))"#).unwrap();
+        assert!(app.session.lisp_busy());
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let (request, reply) = ControlRequest::new("engine.execute", json!({ "command": "line", "params": { "points": [[0, 30], [10, 30]] } }));
+        app.answer_control(&ctx, request, None);
+        assert_eq!(app.deferred.len(), 1);
+        app.session.lisp_run_until_input();
+        assert_eq!(app.session.state().unwrap().block_editor(), Some("K"));
+        assert_eq!(app.session.state().unwrap().uid, uid, "the editor shares the host's drawing id");
+        let before = app.session.doc().unwrap().model.len();
+        app.drain_deferred(&ctx);
+        let reply = reply.wait(Duration::from_secs(1));
+        assert_eq!(reply["state"], "not-run", "{reply}");
+        assert_eq!(app.session.doc().unwrap().model.len(), before);
     }
 
     /// A drawing command accepted while a routine yields keeps its place: a later command, even

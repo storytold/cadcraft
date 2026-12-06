@@ -155,3 +155,61 @@ fn a_coordinate_shaped_alias_does_not_answer_an_integer_prompt() {
     assert!(!s.lisp_running(), "the integer answered the prompt: {:?}", s.log);
     assert!(s.log.iter().any(|l| l.contains("14")), "the routine read 7 as its integer: {:?}", s.log);
 }
+
+#[test]
+fn review_prompt_plain_selection_undo_takes_one_word() {
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0, 1], [10, 1]] })).unwrap();
+    s.cmdline(r#"(progn (command "_.MOVE" pause) (princ))"#).unwrap();
+    assert!(s.lisp_paused_in_command());
+    s.cmdline("L").unwrap();
+    assert_eq!(s.state().unwrap().selection.len(), 1);
+    s.cmdline("_U").unwrap();
+    assert!(s.state().unwrap().selection.is_empty(), "the single word undoes the selection");
+}
+
+#[test]
+fn review_prompt_fence_undo_rejects_arguments() {
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0, 1], [10, 1]] })).unwrap();
+    s.cmdline(r#"(progn (command "_.MOVE" "_F" "-1,0" "11,2" pause) (princ))"#).unwrap();
+    assert!(s.lisp_paused_in_command());
+    let prompt = s.current_prompt().unwrap();
+    let before = s.inputs;
+    assert!(prompt.keywords.contains(&"Undo".to_string()), "{}", prompt.display());
+    let tip = prompt.base.unwrap();
+    assert!(matches!(s.cmdline("UNDO 1"), Err(cadcraft_engine::EngineError::Busy(_))));
+    assert_eq!((s.current_prompt().unwrap().base, s.inputs), (Some(tip), before));
+    s.cmdline("UNDO").unwrap();
+    let previous = s.current_prompt().unwrap().base.unwrap();
+    assert!(previous.x < tip.x && previous.y < tip.y, "Undo returns to the first fence point");
+}
+
+#[test]
+fn review_prompt_fractional_radius_takes_a_command_alias_as_a_number() {
+    let _one = alias_lock();
+    let _clear = ClearAliases;
+    let mut s = Session::new();
+    s.execute("aliasedit", &json!({ "set": { "3/4": "line" } })).unwrap();
+    assert_eq!(cadcraft_engine::cmd::resolve_alias("3/4"), "line");
+    s.cmdline(r#"(progn (command "_.CIRCLE" "0,0" pause) (princ))"#).unwrap();
+    assert!(s.lisp_paused_in_command(), "{}", s.prompt_text());
+    s.cmdline("3/4").unwrap();
+    assert!(!s.lisp_running());
+    let entity = s.doc().unwrap().model.iter().next().unwrap();
+    assert!(matches!(&entity.kind, cadcraft_engine::doc::EntityKind::Circle(c) if (c.radius - 0.75).abs() < 1e-9));
+}
+
+#[test]
+fn review_prompt_block_editor_takes_an_existing_command_named_block() {
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0, 0], [1, 0]] })).unwrap();
+    let handle = s.doc().unwrap().model.iter().next().unwrap().handle;
+    s.execute("block", &json!({ "name": "LINE", "base": [0, 0], "handles": [handle.hex()], "keep": "delete" })).unwrap();
+    s.cmdline(r#"(progn (command "_.BEDIT" pause) (princ))"#).unwrap();
+    assert!(s.lisp_paused_in_command(), "{}", s.prompt_text());
+    assert!(matches!(s.cmdline("LINE 0,0"), Err(cadcraft_engine::EngineError::Busy(_))));
+    s.cmdline("LINE").unwrap();
+    assert_eq!(s.state().unwrap().block_editor(), Some("LINE"));
+    assert!(!s.lisp_running());
+}

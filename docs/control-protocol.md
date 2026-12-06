@@ -47,12 +47,15 @@ queue is bounded like both transports: 64 requests (their queue or in-flight lim
 `{"ok": false, "error": "… did not run: …", "state": "not-run"}`. A request
 whose client timed out or dropped its reply is pruned without running. A later drawing command waits
 behind an earlier held one even if the routine ends meanwhile, so accepted commands keep their order.
-A routine paused in a running command (`pause`) is not this: `U`, `UNDO`, `REDO` and `MREDO` run at
-once, cancel that command as Esc does, and take back only the routine's step. A routine waiting at
-a keyword prompt that takes only its keywords is not this either: a drawing command that records
-its own undo step runs at once, in a step of its own, while the routine's prompt waits untouched
-and is put back after it; a command with no step of its own (`U`, `UNDO`, `REDO`, a viewport's
-stored view, a block save) is answered `busy`. A request is read the same way by admission and
+A change to the active drawing, layout, viewport, block or in-place reference edit returns
+`state: "not-run"` for a held request aimed at the previous editing context.
+
+When a routine pauses in a running command (`pause`), `U`, `UNDO`, `REDO` and `MREDO` can run
+immediately. They cancel that command as Esc does, then attempt the requested history operation.
+At a clean keyword wait, an eligible drawing command can run in its own Undo step. A clean wait
+accepts only its listed keywords, with the drawing and history unchanged and no active command
+or error handler. The routine's prompt returns after the command ends. A command refused at a
+routine input prompt returns `busy` and `state: "not-run"`. A request is read the same way by admission and
 dispatch: the first of `command` and `id` that is a string names it, so a non-string `command`
 (such as `null`) does not hide a string `id`. If the routine reaches
 a prompt for its own input, held requests are answered `busy` with

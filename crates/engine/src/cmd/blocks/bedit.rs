@@ -327,6 +327,7 @@ impl Interactive for BeditM {
             return Prompt::new(format!("Save changes to block \"{name}\"?"), KW).kw(&["Yes", "No"]).default("Y");
         }
         Prompt::new("Enter block name or select a block reference [?]", Accept { point: true, number: false, text: true, select: true, enter: true })
+            .takes_block()
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if let Some(name) = self.pending.clone() {

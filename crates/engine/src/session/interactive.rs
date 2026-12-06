@@ -110,7 +110,7 @@ impl Session {
 
     /// The existing block that is the Greek word `word`: as spelled, else in another case or accent
     /// (μ for Μ).
-    pub(super) fn greek_block_name(&self, word: &str) -> Option<String> {
+    pub(crate) fn greek_block_name(&self, word: &str) -> Option<String> {
         let same = crate::keyboard::same_greek_word_as(word)?;
         let blocks = &self.doc().ok()?.blocks;
         blocks.keys().find(|k| *k == word).or_else(|| blocks.keys().find(|k| same(k))).cloned()
@@ -461,11 +461,12 @@ impl Session {
     }
 
     /// Words the native selection prompt processes as input, even if a word is also a command alias.
-    pub(crate) fn selection_word_takes_input(text: &str) -> bool {
+    pub(crate) fn selection_word_takes_input(text: &str, allow_keyword: bool) -> bool {
         let text = text.strip_prefix('_').unwrap_or(text);
         let word = crate::keyboard::latin_keys(text).unwrap_or_else(|| text.to_ascii_lowercase());
         select::SelectMode::from_keyword(&word).is_some()
             || matches!(word.as_str(), "all" | "l" | "last" | "p" | "previous" | "si" | "single" | "au" | "auto" | "m" | "multiple")
+            || (allow_keyword && matches!(word.as_str(), "u" | "undo"))
     }
 
     fn preprocess_selection(&mut self, input: Input) -> Result<Option<Input>> {

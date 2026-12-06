@@ -567,11 +567,10 @@ impl Session {
         if t.is_empty() {
             return p.accept.enter;
         }
-        let keyword = p.match_typed_keyword(t);
-        if (allow_keyword && keyword.is_some())
-            || (p.accept.select && Self::selection_word_takes_input(t))
-            || ((p.accept.select || self.select_mode.is_some()) && keyword.as_deref() == Some("Undo"))
-        {
+        if (allow_keyword && p.match_typed_keyword(t).is_some()) || (p.accept.select && Self::selection_word_takes_input(t, allow_keyword)) {
+            return true;
+        }
+        if allow_keyword && p.takes_block && (self.doc().is_ok_and(|doc| doc.block(t).is_some()) || self.greek_block_name(t).is_some()) {
             return true;
         }
         if p.accept.point && self.parse_typed_point(t, self.last_point).is_some() {
@@ -580,7 +579,7 @@ impl Session {
         if self.direct_distance_point(&p, t).is_some() {
             return true;
         }
-        if p.accept.number && t.parse::<f64>().is_ok_and(f64::is_finite) {
+        if p.accept.number && crate::units::parse_distance(t).is_some() {
             return true;
         }
         p.accept.text && !p.accept.point && !p.accept.number
