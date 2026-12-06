@@ -13,15 +13,36 @@ use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         // U undoes the last operation at once (Edit > Undo, Cmd+Z); UNDO asks how many.
-        CommandSpec::new("u", "Undo", run_u).menu(&["Edit", "Undo"]).key("Cmd+Z").params("{}").noundo(),
+        // The undo routes change what the drawing holds and the steps U takes with no step of
+        // their own: a routine that owns the drawing keeps the steps they would take.
+        CommandSpec::new("u", "Undo", run_u)
+            .menu(&["Edit", "Undo"])
+            .key("Cmd+Z")
+            .params("{}")
+            .noundo()
+            .ends_running_command()
+            .no_step_drawing(),
         CommandSpec::new("undo", "Undo", run_undo)
             .params(
                 "{count?: n} | {mode: mark|begin|end} | {mode: back, confirm?: bool (no mark: undo everything; default true)} | {mode: auto, on: bool} | {mode: control, control: all|none|one|combine|layer, on?: bool (combine/layer)}",
             )
             .noundo()
+            .ends_running_command()
+            .no_step_drawing()
             .interactive(|_| Ok(Box::new(UndoM::default()))),
-        CommandSpec::new("redo", "Redo", run_redo).menu(&["Edit", "Redo"]).key("Cmd+Shift+Z").params("{count?: n}").noundo(),
-        CommandSpec::new("mredo", "Redo", run_mredo).params("{count?: n} | {all: true}").noundo().interactive(|_| Ok(Box::new(MredoM))),
+        CommandSpec::new("redo", "Redo", run_redo)
+            .menu(&["Edit", "Redo"])
+            .key("Cmd+Shift+Z")
+            .params("{count?: n}")
+            .noundo()
+            .ends_running_command()
+            .no_step_drawing(),
+        CommandSpec::new("mredo", "Redo", run_mredo)
+            .params("{count?: n} | {all: true}")
+            .noundo()
+            .ends_running_command()
+            .no_step_drawing()
+            .interactive(|_| Ok(Box::new(MredoM))),
         CommandSpec::new("cutclip", "Cut", run_cut)
             .menu(&["Edit", "Cut"])
             .key("Cmd+X")
@@ -75,11 +96,20 @@ pub fn specs() -> Vec<CommandSpec> {
 /// line. Otherwise it would swap the drawing under the command and pop the previous command's step.
 /// As there, the value of an expression the frames are working out answers its prompt first: the
 /// command it ends is the step to take back.
-fn end_running_command(s: &mut Session) {
+///
+/// Settling that value or cancelling the command can leave a routine owning the drawing: the
+/// `*error*` handler that cancelling a command a routine paused in runs can yield or ask for a
+/// point. Its step is then the drawing's last and its prompt takes the next input, so `id` is busy
+/// and the undo steps are kept.
+fn end_running_command(s: &mut Session, id: &'static str) -> Result<()> {
     s.lisp_settle_answer();
     if s.running.is_some() {
         s.cancel();
     }
+    if s.lisp_owns_drawing() {
+        return Err(EngineError::Busy(id.into()));
+    }
+    Ok(())
 }
 
 /// The UNDO options of the JSON form (`mode`) and the command line (keywords).
@@ -127,7 +157,11 @@ fn undo_off() -> EngineError {
 }
 
 fn run_undo(s: &mut Session, p: &Value) -> Result<Value> {
-    end_running_command(s);
+    run_undo_as(s, p, "undo")
+}
+
+fn run_undo_as(s: &mut Session, p: &Value, id: &'static str) -> Result<Value> {
+    end_running_command(s, id)?;
     let mode = match p.get("mode") {
         None | Some(Value::Null) => UndoMode::Count,
         Some(v) => v.as_str().and_then(undo_mode).ok_or_else(|| bad("undo", "mode: count, mark, back, begin, end, auto or control"))?,
@@ -236,7 +270,7 @@ fn undo_back(s: &mut Session, confirm: bool) -> Result<Value> {
 }
 
 fn run_u(s: &mut Session, _p: &Value) -> Result<Value> {
-    run_undo(s, &json!({}))
+    run_undo_as(s, &json!({}), "u")
 }
 
 /// What the UNDO prompt machine asks.
@@ -384,8 +418,8 @@ impl Interactive for UndoM {
 }
 
 /// Redo up to `n` undone steps.
-fn redo_steps(s: &mut Session, n: u64) -> Result<Value> {
-    end_running_command(s);
+fn redo_steps(s: &mut Session, n: u64, id: &'static str) -> Result<Value> {
+    end_running_command(s, id)?;
     let mut labels = Vec::new();
     for _ in 0..n {
         match s.redo()? {
@@ -397,16 +431,17 @@ fn redo_steps(s: &mut Session, n: u64) -> Result<Value> {
 }
 
 fn run_redo(s: &mut Session, p: &Value) -> Result<Value> {
-    redo_steps(s, p.get("count").and_then(Value::as_u64).unwrap_or(1).clamp(1, 1000))
+    redo_steps(s, p.get("count").and_then(Value::as_u64).unwrap_or(1).clamp(1, 1000), "redo")
 }
 
 /// MREDO: `{count}` steps, or `{all: true}` every undone step.
 fn run_mredo(s: &mut Session, p: &Value) -> Result<Value> {
-    if p.get("all").and_then(Value::as_bool).unwrap_or(false) {
-        let n = s.state()?.redo.len() as u64;
-        return redo_steps(s, n.max(1));
-    }
-    run_redo(s, p)
+    let n = if p.get("all").and_then(Value::as_bool).unwrap_or(false) {
+        s.state()?.redo.len() as u64
+    } else {
+        p.get("count").and_then(Value::as_u64).unwrap_or(1).clamp(1, 1000)
+    };
+    redo_steps(s, n.max(1), "mredo")
 }
 
 /// MREDO at the command line: a number of actions, All or Last.

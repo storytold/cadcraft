@@ -36,6 +36,34 @@ the connection), 64 queued requests (more are
 answered `{"ok": false, "error": "busy: …", "state": "not-run"}`), and 10 minutes idle or 30 seconds
 per blocked reply write before the socket is closed.
 
+A request that would change the drawing while a LISP routine is yielding is held until the routine
+ends, in the order the requests were accepted, instead of joining the routine's undo step. That is
+the engine's own classification, read with the request's own parameters: a drawing command, and the
+commands that change drawing state with no undo step of their own (`U`, `UNDO`, `REDO`, `MREDO`, a
+viewport's stored view, and ZOOM's Previous, where `zoom {"mode":"previous"}` counts while it would
+put back a twist the Model tab keeps in the drawing). The held
+queue is bounded like both transports: 64 requests (their queue or in-flight limit) and
+512 MiB of arguments in total (the server's request-byte budget), and a full queue answers
+`{"ok": false, "error": "… did not run: …", "state": "not-run"}`. A request
+whose client timed out or dropped its reply is pruned without running. A later drawing command waits
+behind an earlier held one even if the routine ends meanwhile, so accepted commands keep their order.
+A routine paused in a running command (`pause`) is not this: `U`, `UNDO`, `REDO` and `MREDO` run at
+once, cancel that command as Esc does, and take back only the routine's step. A routine waiting at
+a keyword prompt that takes only its keywords is not this either: a drawing command that records
+its own undo step runs at once, in a step of its own, while the routine's prompt waits untouched
+and is put back after it; a command with no step of its own (`U`, `UNDO`, `REDO`, a viewport's
+stored view, a block save) is answered `busy`. A request is read the same way by admission and
+dispatch: the first of `command` and `id` that is a string names it, so a non-string `command`
+(such as `null`) does not hide a string `id`. If the routine reaches
+a prompt for its own input, held requests are answered `busy` with
+`state: "not-run"` and may be retried after the answer. Inspection, real input, view commands that
+write no drawing state (`PAN` and ZOOM's other modes outside an unlocked viewport, and
+`zoom {"mode":"previous"}` in paper space, in a locked viewport, or where it would put back the twist
+the drawing already keeps) and other requests are not held.
+Live navigation is not a request: the wheel, a pan drag and the 3D mouse leave an unlocked
+viewport's stored view alone while a routine owns the drawing, moving only the session's view
+(model space, paper space, a locked viewport).
+
 The server waits up to 60 s for the app to answer a request. After that it replies with a timeout, and
 `state` tells whether sending the request again is safe:
 
@@ -113,6 +141,15 @@ page. The selection filter combines with `type`, `layer` and `window` before `of
 The existing response is unchanged: `count` is all matches, `returned` is the page size and
 `entities` contains handles, layers and geometry. This query does not change selection, drawing
 contents or undo history. `entities` is a command, not a top-level protocol method.
+
+## The web page API
+
+The web build installs `window.cadcraft` (`request`, `execute`, `commands`, `docInspect`,
+`uiInspect`, `screenshot`) over the same control channel and methods described here; see
+`apps/cadcraft-web/src/api.rs`. It allows 64 calls in flight, and a page timeout or a dropped call
+cancels its request, which the app prunes if it has not started it. A drawing command held while a
+LISP routine yields follows the ordering and bounds above: the page and `--control` share one held
+queue and one FIFO rule.
 
 ## The agent server
 

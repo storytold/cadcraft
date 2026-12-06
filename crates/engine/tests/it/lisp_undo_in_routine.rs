@@ -6,6 +6,8 @@ use cadcraft_engine::cmd::file::{EntityCodec, set_entity_codec};
 use cadcraft_engine::doc::Handle;
 use serde_json::json;
 
+use crate::alias_lock::alias_lock;
+
 /// A session with A, B, C and D in draw order, each its own undo step, and their handles.
 fn drawing() -> (Session, Vec<Handle>) {
     set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });
@@ -43,6 +45,147 @@ const EC: &str = "(command \"_.ERASE\" @C \"\")";
 const U: &str = "(command \"_.U\")";
 const LINE: &str = "(command \"_.LINE\" '(0.0 50.0) '(10.0 50.0) \"\")";
 const MAKE: &str = "(entmake '((0 . \"LINE\") (8 . \"0\") (10 0.0 60.0 0.0) (11 10.0 60.0 0.0)))";
+
+#[test]
+fn a_drawing_command_while_a_routine_yields_is_busy_then_its_own_step() {
+    // The routine draws, gives the interface a frame, then draws again. An independent command
+    // must neither join the routine's step nor answer its next input: it is refused while the
+    // routine is active. Once the frames end the routine, the command runs as its own step.
+    let routine = r#"(progn (command "_.LINE" '(0 10) '(10 10) "")
+            (setq i 0) (while (< i 600000) (setq i (1+ i)))
+            (command "_.LINE" '(0 20) '(10 20) "") (princ))"#;
+    let lines = |s: &Session| s.doc().unwrap().model.handles().len();
+    // The typed command line and the programmatic route (engine.execute, control, MCP) both
+    // refuse without changing the drawing.
+    for typed in [false, true] {
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.cmdline(routine).unwrap();
+        assert!(s.lisp_busy(), "the routine gave the interface a frame");
+        let before = lines(&s);
+        let refused = if typed {
+            s.cmdline("LINE 0,30 10,30 ").unwrap_err()
+        } else {
+            s.execute("line", &json!({ "points": [[0, 30], [10, 30]] })).unwrap_err()
+        };
+        assert!(refused.to_string().contains("busy"), "{refused}");
+        assert_eq!(lines(&s), before, "the refused command changed nothing (typed: {typed})");
+        assert!(s.lisp_busy(), "the refused command left the routine where it was (typed: {typed})");
+        assert!(s.execute("drawing.inspect", &json!({})).is_ok(), "inspection still works while the routine is active");
+        for _ in 0..100 {
+            if !s.lisp_busy() {
+                break;
+            }
+            s.lisp_tick();
+        }
+        assert!(
+            !s.lisp_running(),
+            "the routine finished in its frames (typed: {typed}): busy={} running={} prompt={:?} log={:?}",
+            s.lisp_busy(),
+            s.running.is_some(),
+            s.prompt_text(),
+            s.log
+        );
+        assert_eq!(lines(&s), 3, "the routine's two lines are there (typed: {typed})");
+        if typed {
+            s.cmdline("LINE 0,30 10,30 ").unwrap();
+        } else {
+            s.execute("line", &json!({ "points": [[0, 30], [10, 30]] })).unwrap();
+        }
+        assert_eq!(lines(&s), 4, "the command runs after the routine (typed: {typed})");
+        s.cmdline("U").unwrap();
+        assert_eq!(lines(&s), 3, "U takes back the command's line, not the routine's (typed: {typed})");
+        s.cmdline("U").unwrap();
+        assert_eq!(lines(&s), 1, "the routine's two lines are one step (typed: {typed})");
+    }
+}
+
+#[test]
+fn a_typed_command_does_not_answer_a_routines_point_prompt() {
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let routine = r#"(progn (command "_.LINE" '(0 10) '(10 10) "")
+            (setq p (getpoint "Point: "))
+            (command "_.LINE" '(0 20) '(10 20) "") (princ))"#;
+    s.cmdline(routine).unwrap();
+    assert!(s.lisp_running());
+    assert!(!s.lisp_busy(), "the routine waits for its own point");
+    let lines = |s: &Session| s.doc().unwrap().model.handles().len();
+    let before = lines(&s);
+    let refused = s.cmdline("LINE 0,30 10,30 ").unwrap_err();
+    assert!(refused.to_string().contains("busy"), "{refused}");
+    assert_eq!(lines(&s), before, "the command's coordinates did not reach the drawing");
+    assert!(s.lisp_running(), "the routine still waits for its point");
+    assert!(s.prompt_text().contains("Point"), "the prompt is still the routine's: {}", s.prompt_text());
+    // The routine's own answer carries it on and ends it.
+    s.input(cadcraft_engine::Input::Point(cadcraft_engine::geom::Vec2::new(5.0, 5.0))).unwrap();
+    assert!(!s.lisp_running(), "the routine took the point and finished");
+    assert_eq!(lines(&s), 3, "the routine drew its two lines");
+    s.execute("line", &json!({ "points": [[0, 30], [10, 30]] })).unwrap();
+    assert_eq!(lines(&s), 4);
+    s.cmdline("U").unwrap();
+    assert_eq!(lines(&s), 3, "U takes the external command's line");
+    s.cmdline("U").unwrap();
+    assert_eq!(lines(&s), 1, "the routine's two lines are one step");
+}
+
+#[test]
+fn a_routine_that_opens_the_block_editor_leaves_layout_new_refused() {
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let h = handles(&s)[0];
+    s.execute("block", &json!({ "name": "K", "base": [0, 0], "handles": [h.hex()], "keep": "delete" })).unwrap();
+    let layouts = s.doc().unwrap().layouts.len();
+    let routine = r#"(progn (command "_.LINE" '(0 10) '(10 10) "")
+            (setq i 0) (while (< i 600000) (setq i (1+ i)))
+            (command "_.BEDIT" "K") (princ))"#;
+    s.cmdline(routine).unwrap();
+    assert!(s.lisp_busy(), "the routine gave the interface a frame");
+    // A layout command asked for before the routine reaches BEDIT is refused there, not started
+    // and later allowed through the guard it passed before the routine ran on.
+    let refused = s.start("layout.new").unwrap_err();
+    assert!(refused.to_string().contains("busy"), "{refused}");
+    for _ in 0..100 {
+        if !s.lisp_busy() {
+            break;
+        }
+        s.lisp_tick();
+    }
+    assert!(!s.lisp_running(), "the routine finished: {:?}", s.log);
+    assert!(s.state().unwrap().block_edit.is_some(), "the routine opened the Block Editor: {:?}", s.log);
+    let refused = s.start("layout.new").unwrap_err();
+    assert!(refused.to_string().contains("Block Editor"), "{refused}");
+    let refused = s.execute("layout.new", &json!({ "name": "During" })).unwrap_err();
+    assert!(refused.to_string().contains("Block Editor"), "{refused}");
+    assert_eq!(s.doc().unwrap().layouts.len(), layouts, "no layout was created in the editor");
+}
+
+#[test]
+fn a_person_command_after_a_routine_yields_keeps_person_origin() {
+    let mut s = Session::new();
+    let routine = r#"(progn (setq i 0) (while (< i 600000) (setq i (1+ i)))
+            (command "_.LINE" '(0 10) '(10 10) "") (princ))"#;
+    s.cmdline(routine).unwrap();
+    assert!(s.lisp_busy());
+    let started = s.commands_started;
+    let origin = s.command_origin();
+    let refused = s.start("insert").unwrap_err();
+    assert!(refused.to_string().contains("busy"), "{refused}");
+    assert_eq!(s.commands_started, started, "a refused start does not count as a command");
+    assert_eq!(s.command_origin(), origin, "a refused start does not record its origin");
+    assert!(s.lisp_busy(), "the routine still owns the drawing");
+    for _ in 0..100 {
+        if !s.lisp_busy() {
+            break;
+        }
+        s.lisp_tick();
+    }
+    assert!(!s.lisp_running(), "busy={} running={} prompt={:?} log={:?}", s.lisp_busy(), s.running.is_some(), s.prompt_text(), s.log);
+    // Nothing of the routine's start can overwrite the origin now that a person starts it.
+    s.start("insert").unwrap();
+    assert_eq!(s.command_origin(), cadcraft_engine::Origin::Person);
+    s.cancel();
+}
 
 #[test]
 fn u_in_a_routine_takes_back_the_routines_last_command() {
@@ -151,4 +294,1067 @@ fn a_routine_keeps_as_many_steps_as_the_drawing() {
     s.cmdline(&code).unwrap();
     assert!(s.running.is_none());
     assert_eq!(order(&s, &hs), "A B C");
+}
+
+/// A person replacing the command a routine paused in is the replacement exception. Cancelling
+/// that command can run the routine's `*error*` handler; when the handler only yields, the routine
+/// still owns the drawing, so the person's command must not start or record its own undo step yet.
+#[test]
+fn a_replacement_command_does_not_start_while_the_error_handler_yields() {
+    let mut s = Session::new();
+    s.cmdline(r#"(defun *error* (msg) (setq i 0) (while (< i 600000) (setq i (1+ i))))"#).unwrap();
+    s.cmdline(r#"(command "_.LINE" "0,0" pause)"#).unwrap();
+    assert!(s.running.is_some(), "the routine's LINE waits for the person: {:?}", s.prompt_text());
+    assert!(s.lisp_running() && !s.lisp_busy(), "the routine waits in a paused command");
+    let started = s.commands_started;
+    let origin = s.command_origin();
+    let refused = s.start("line").unwrap_err();
+    assert!(refused.to_string().contains("busy"), "{refused}");
+    assert_eq!(s.commands_started, started, "a refused start does not count as a command");
+    assert_eq!(s.command_origin(), origin, "a refused start does not record its origin");
+    assert!(s.lisp_busy(), "the error handler gave the interface a frame");
+    assert!(s.running.is_none(), "the paused command was cancelled, as the replacement does");
+    assert_eq!(s.doc().unwrap().model.handles().len(), 0, "nothing was drawn");
+    for _ in 0..100 {
+        if !s.lisp_busy() {
+            break;
+        }
+        s.lisp_tick();
+    }
+    assert!(
+        !s.lisp_running(),
+        "the handler finished: busy={} running={} prompt={:?} log={:?}",
+        s.lisp_busy(),
+        s.running.is_some(),
+        s.prompt_text(),
+        s.log
+    );
+    s.start("line").unwrap();
+    assert_eq!(s.command_origin(), cadcraft_engine::Origin::Person);
+    s.cancel();
+}
+
+/// The same replacement, but the handler asks for a point: the routine now waits for its own
+/// input, which must not receive the person's replacement command or its tokens.
+#[test]
+fn a_replacement_command_does_not_start_while_the_error_handler_waits_for_input() {
+    let mut s = Session::new();
+    s.cmdline(r#"(defun *error* (msg) (getpoint "Handler point: "))"#).unwrap();
+    s.cmdline(r#"(command "_.LINE" "0,0" pause)"#).unwrap();
+    assert!(s.running.is_some(), "the routine's LINE waits for the person: {:?}", s.prompt_text());
+    let started = s.commands_started;
+    let origin = s.command_origin();
+    let refused = s.start("line").unwrap_err();
+    assert!(refused.to_string().contains("busy"), "{refused}");
+    assert_eq!(s.commands_started, started, "a refused start does not count as a command");
+    assert_eq!(s.command_origin(), origin, "a refused start does not record its origin");
+    assert!(s.lisp_running(), "the handler still owns the drawing");
+    assert!(s.prompt_text().contains("Handler point"), "the handler's prompt is untouched: {}", s.prompt_text());
+    assert_eq!(s.doc().unwrap().model.handles().len(), 0, "nothing was drawn");
+    s.input(cadcraft_engine::Input::Point(cadcraft_engine::geom::Vec2::new(1.0, 1.0))).unwrap();
+    assert!(!s.lisp_running(), "the handler took the point and finished: {:?}", s.log);
+    s.start("line").unwrap();
+    assert_eq!(s.command_origin(), cadcraft_engine::Origin::Person);
+    s.cancel();
+}
+
+/// A getpoint prompt with INITGET keywords shows `accept.text` in its prompt, but it accepts only
+/// a keyword or a point, not arbitrary text. A command line naming a drawing command must not be
+/// read as its answer, so none of the coordinates after it can reach the routine.
+#[test]
+fn a_typed_command_is_busy_at_a_keyword_point_prompt_that_takes_no_text() {
+    let mut s = Session::new();
+    s.cmdline(r#"(progn (initget "Close") (setq p (getpoint "Point: ")) (command "_.LINE" pause pause) (princ))"#).unwrap();
+    assert!(s.lisp_running() && !s.lisp_busy(), "the routine waits at its getpoint: {:?}", s.prompt_text());
+    let started = s.commands_started;
+    let refused = s.cmdline("LINE 0,30 10,30 ").unwrap_err();
+    assert!(refused.to_string().contains("busy"), "{refused}");
+    assert_eq!(s.commands_started, started, "no command started");
+    assert!(s.lisp_running(), "the routine still waits for its own point");
+    assert!(s.prompt_text().contains("Point"), "the prompt did not take the command line: {}", s.prompt_text());
+    assert_eq!(s.doc().unwrap().model.handles().len(), 0, "no coordinate answered or drew anything");
+    // A real keyword still answers the routine.
+    s.cmdline("Close").unwrap();
+    assert_eq!(s.prompt_text(), "LINE Specify first point:", "the routine ran on to its LINE: {:?}", s.log);
+    s.cancel();
+    s.cancel();
+}
+
+/// An alias is looked up only after the prompt's own input kinds: an integer that is also an
+/// alias is the integer the routine asked for, not a command.
+#[test]
+fn a_number_that_is_a_command_alias_answers_the_routines_integer_prompt() {
+    /// The alias store is process-wide; clear it even when an assertion fails.
+    struct ClearAliases;
+    impl Drop for ClearAliases {
+        fn drop(&mut self) {
+            let mut s = Session::new();
+            let _ = s.execute("aliasedit", &json!({ "clear": true }));
+        }
+    }
+    let _one = alias_lock();
+    let _clear = ClearAliases;
+    let mut s = Session::new();
+    s.execute("aliasedit", &json!({ "set": { "4242": "line" } })).unwrap();
+    assert_eq!(cadcraft_engine::cmd::resolve_alias("4242"), "line");
+    s.cmdline(r#"(getint "N: ")"#).unwrap();
+    assert!(s.lisp_running(), "the routine waits for its integer");
+    s.cmdline("4242").unwrap();
+    assert!(!s.lisp_running(), "the integer answered the prompt: {:?}", s.log);
+    assert!(s.log.iter().any(|l| l.contains("4242")), "the routine saw the number: {:?}", s.log);
+    // Outside a prompt the alias still starts its command.
+    s.cmdline("4242 0,0 10,0 ").unwrap();
+    assert_eq!(s.doc().unwrap().model.handles().len(), 1, "the alias started LINE when no prompt waited");
+    s.execute("aliasedit", &json!({ "clear": true })).unwrap();
+}
+
+/// A command name is still free text where the prompt really takes text: a `getstring`, and any
+/// `get…` with INITGET bit 128. The command-line guard must not refuse those answers.
+#[test]
+fn a_command_name_is_still_free_text_where_the_prompt_takes_it() {
+    let mut s = Session::new();
+    s.cmdline(r#"(getstring "Text: ")"#).unwrap();
+    s.cmdline("LINE").unwrap();
+    assert!(!s.lisp_running(), "GETSTRING took LINE as its text: {:?}", s.log);
+
+    s.cmdline(r#"(progn (initget 128) (setq n (getint "N: ")) (princ))"#).unwrap();
+    assert!(s.lisp_running(), "the integer prompt waits");
+    s.cmdline("LINE").unwrap();
+    assert!(!s.lisp_running(), "INITGET 128 lets the integer prompt take LINE as text: {:?}", s.log);
+}
+
+// ---------- the routine owns the drawing's viewport view and its undo ----------
+
+/// A drawing in the Model tab whose `Layout1` has one floating viewport: (session, viewport).
+fn layout_session() -> (Session, Handle) {
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let r = s.execute("mview", &json!({ "p1": [20, 20], "p2": [220, 120] })).unwrap();
+    let h = Handle::parse_hex(r["viewports"][0].as_str().unwrap()).unwrap();
+    s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
+    (s, h)
+}
+
+/// The twist the viewport keeps in the drawing, in degrees.
+fn viewport_twist(s: &Session, h: Handle) -> f64 {
+    match &s.doc().unwrap().entity(h).unwrap().kind {
+        cadcraft_doc::EntityKind::Viewport(vp) => Some(vp.twist.to_degrees()),
+        _ => None,
+    }
+    .expect("the layout's viewport")
+}
+
+/// A routine that draws, gives the interface a frame, then draws again.
+const YIELDING: &str = r#"(progn (command "_.LINE" '(0 10) '(10 10) "")
+    (setq i 0) (while (< i 600000) (setq i (1+ i)))
+    (command "_.LINE" '(0 20) '(10 20) "") (princ))"#;
+
+/// Run the frames until the routine that owns the drawing ends.
+fn finish(s: &mut Session) {
+    for _ in 0..100 {
+        if !s.lisp_running() {
+            break;
+        }
+        s.lisp_tick();
+    }
+    assert!(!s.lisp_running(), "the routine finished: busy={} prompt={:?} log={:?}", s.lisp_busy(), s.prompt_text(), s.log);
+}
+
+/// A viewport's stored view is the drawing's, so an outside VIEW SET or DVIEW TWist must not change
+/// it while a routine owns the drawing: the edit would join the routine's single step. Both are
+/// refused while the routine yields, the viewport and the routine's steps are kept, and once the
+/// routine ends the same requests are steps of their own.
+#[test]
+fn a_viewport_twist_cannot_join_a_routine_that_owns_the_drawing() {
+    let (mut s, h) = layout_session();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    s.execute("mspace", &json!({ "handle": h.hex() })).unwrap();
+    let twist = viewport_twist(&s, h);
+    let undo = s.state().unwrap().undo.len();
+    s.cmdline(YIELDING).unwrap();
+    assert!(s.lisp_busy(), "the routine gave the interface a frame");
+    let before = s.state().unwrap().doc.clone();
+    let requests = [("dview", json!({ "twist": 30 })), ("view.set", json!({ "center": [0, 0], "height": 5, "twist": 30 }))];
+    for (id, params) in &requests {
+        let id = *id;
+        let refused = s.execute(id, params).unwrap_err();
+        assert!(refused.to_string().contains("busy"), "{id}: {refused}");
+        let refused = s.start(id).unwrap_err();
+        assert!(refused.to_string().contains("busy"), "{id} typed: {refused}");
+        assert!((viewport_twist(&s, h) - twist).abs() < 1e-9, "{id}: the viewport kept its twist");
+        assert!(std::sync::Arc::ptr_eq(&before, &s.state().unwrap().doc), "{id}: the drawing was not written");
+        assert_eq!(s.state().unwrap().undo.len(), undo, "{id}: no step was recorded");
+        assert!(s.lisp_busy(), "{id}: the routine still owns the drawing");
+    }
+    assert!(s.execute("drawing.inspect", &json!({})).is_ok(), "inspection still runs");
+    finish(&mut s);
+    assert_eq!(s.doc().unwrap().model.handles().len(), 3, "the seed and the routine's two lines");
+    assert_eq!(s.state().unwrap().undo.len(), undo + 1, "the routine is one step");
+    // Once the routine has ended, the request runs and is a step of its own.
+    for (id, params) in requests {
+        s.execute(id, &params).unwrap();
+        assert!((viewport_twist(&s, h) - 30.0).abs() < 1e-9, "{id}: the viewport took the twist");
+        assert_eq!(s.state().unwrap().undo.len(), undo + 2, "{id}: one step of its own");
+        s.execute("u", &json!({})).unwrap();
+        assert!((viewport_twist(&s, h) - twist).abs() < 1e-9, "{id}: U takes its step back");
+        s.execute("redo", &json!({})).unwrap();
+        assert!((viewport_twist(&s, h) - 30.0).abs() < 1e-9, "{id}: REDO brings it back");
+        s.execute("u", &json!({})).unwrap();
+        assert_eq!(s.state().unwrap().undo.len(), undo + 1);
+    }
+    s.execute("u", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().model.handles().len(), 1, "the next U takes the routine's step");
+}
+
+/// U, UNDO, REDO and MREDO change the drawing and the steps above it with no step of their own: an
+/// outside one would take back what the routine holds. They are refused while it yields, and once
+/// it has ended U takes back its step.
+#[test]
+fn undo_cannot_take_back_what_a_routine_holds() {
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let undo = s.state().unwrap().undo.len();
+    s.cmdline(YIELDING).unwrap();
+    assert!(s.lisp_busy(), "the routine gave the interface a frame");
+    for id in ["u", "undo", "redo", "mredo"] {
+        let refused = s.execute(id, &json!({})).unwrap_err();
+        assert!(refused.to_string().contains("busy"), "{id}: {refused}");
+        assert_eq!(s.doc().unwrap().model.handles().len(), 2, "{id}: nothing was taken back");
+        assert_eq!(s.state().unwrap().undo.len(), undo, "{id}: no step was taken or added");
+        assert!(s.lisp_busy(), "{id}: the routine still owns the drawing");
+    }
+    for typed in ["U", "UNDO", "REDO", "MREDO"] {
+        let refused = s.cmdline(typed).unwrap_err();
+        assert!(refused.to_string().contains("busy"), "{typed}: {refused}");
+    }
+    assert!(s.start("undo").is_err(), "the interactive route is refused too");
+    assert_eq!(s.doc().unwrap().model.handles().len(), 2, "no refused route changed the drawing");
+    assert_eq!(s.state().unwrap().undo.len(), undo);
+    finish(&mut s);
+    assert_eq!(s.doc().unwrap().model.handles().len(), 3, "the routine's two lines");
+    assert_eq!(s.state().unwrap().undo.len(), undo + 1, "the routine is one step");
+    s.cmdline("U").unwrap();
+    assert_eq!(s.doc().unwrap().model.handles().len(), 1, "U takes the routine's step");
+    assert_eq!(s.state().unwrap().undo.len(), undo);
+}
+
+/// The same refusals while the routine waits for its own point: its prompt takes no command, and
+/// the drawing, the viewport and its steps are kept.
+#[test]
+fn undo_and_a_viewport_write_are_busy_while_a_routine_waits_for_its_point() {
+    let (mut s, h) = layout_session();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    s.execute("mspace", &json!({ "handle": h.hex() })).unwrap();
+    let twist = viewport_twist(&s, h);
+    s.cmdline(r#"(progn (command "_.LINE" '(0 10) '(10 10) "") (setq p (getpoint "Point: ")) (princ))"#).unwrap();
+    assert!(s.lisp_running() && !s.lisp_busy(), "the routine waits for its own point: {:?}", s.prompt_text());
+    let prompt = s.prompt_text();
+    let undo = s.state().unwrap().undo.len();
+    let requests = [("u", json!({})), ("redo", json!({})), ("view.set", json!({ "center": [0, 0], "height": 5, "twist": 30 }))];
+    for (id, params) in requests {
+        let refused = s.execute(id, &params).unwrap_err();
+        assert!(refused.to_string().contains("busy"), "{id}: {refused}");
+        assert_eq!(s.prompt_text(), prompt, "{id}: the routine's prompt is untouched");
+        assert!((viewport_twist(&s, h) - twist).abs() < 1e-9, "{id}: the viewport kept its twist");
+        assert_eq!(s.doc().unwrap().model.handles().len(), 2, "{id}: nothing was drawn or taken back");
+        assert_eq!(s.state().unwrap().undo.len(), undo, "{id}: no step was taken or added");
+        assert!(s.lisp_running(), "{id}: the routine still waits");
+    }
+    s.input(cadcraft_engine::Input::Point(cadcraft_engine::geom::Vec2::new(5.0, 5.0))).unwrap();
+    assert!(!s.lisp_running(), "the point answered the routine: {:?}", s.log);
+    s.execute("view.set", &json!({ "center": [0, 0], "height": 5, "twist": 30 })).unwrap();
+    assert!((viewport_twist(&s, h) - 30.0).abs() < 1e-9, "the request runs after the routine");
+    s.cmdline("U").unwrap();
+    assert!((viewport_twist(&s, h) - twist).abs() < 1e-9, "U takes back the viewport's step");
+}
+
+/// A view command that writes no drawing state still runs: on the Model tab the view is the
+/// session's, while inside an unlocked viewport the same zoom would write the viewport entity.
+#[test]
+fn a_zoom_that_writes_no_drawing_still_runs_while_a_routine_yields() {
+    let (mut s, h) = layout_session();
+    s.cmdline(YIELDING).unwrap();
+    assert!(s.lisp_busy(), "the routine gave the interface a frame");
+    let view = s.state().unwrap().view();
+    s.execute("zoom", &json!({ "mode": "in" })).unwrap();
+    assert!(s.state().unwrap().view().height < view.height, "the session's view zoomed in");
+    assert_eq!(s.doc().unwrap().model.handles().len(), 2, "the drawing was not written");
+    // Inside the unlocked viewport the same zoom keeps its view in the drawing: busy.
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    s.execute("mspace", &json!({ "handle": h.hex() })).unwrap();
+    let before = s.state().unwrap().doc.clone();
+    let refused = s.execute("zoom", &json!({ "mode": "in" })).unwrap_err();
+    assert!(refused.to_string().contains("busy"), "{refused}");
+    assert!(std::sync::Arc::ptr_eq(&before, &s.state().unwrap().doc), "the viewport was not written");
+    finish(&mut s);
+    assert_eq!(s.doc().unwrap().model.handles().len(), 3);
+}
+
+// ---------- ZOOM Previous and the Model tab's untiled twist ----------
+
+/// The twist the Model tab keeps in the drawing: its untiled `*Active` VPORT record, or 0.
+fn untiled_twist(s: &Session) -> f64 {
+    s.doc().unwrap().vports.iter().find(|c| c.is_active()).and_then(|c| c.tiles.first()).map_or(0.0, |t| t.twist)
+}
+
+/// A Model-tab session whose view is twisted 30° and keeps that twist in the drawing, with the
+/// untwisted view it replaced in the history: ZOOM Previous would put that twist back into it.
+fn twisted_model_session() -> Session {
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    s.execute("view.set", &json!({ "center": [0, 0], "height": 10, "twist": 30 })).unwrap();
+    assert!((untiled_twist(&s) - 30.0f64.to_radians()).abs() < 1e-9, "the Model tab keeps its twist in the drawing");
+    s
+}
+
+/// ZOOM Previous puts back a view that was current before, and the Model tab keeps a view's twist in
+/// the drawing: an outside Previous must not pop the history and write that twist under a routine
+/// that owns the drawing. Both documented spellings are refused while it yields, as is a typed
+/// `Previous` (ZOOM's start cannot know the mode it will take), so the drawing, the history and the
+/// routine's step stay as they were; once the routine ends, the same request puts the view back.
+#[test]
+fn zoom_previous_cannot_write_the_model_tabs_untiled_twist_while_a_routine_owns_the_drawing() {
+    let mut s = twisted_model_session();
+    let history = s.state().unwrap().view_history.len();
+    assert!(history >= 1, "VIEW SET records the view it replaced");
+    s.cmdline(YIELDING).unwrap();
+    assert!(s.lisp_busy(), "the routine gave the interface a frame");
+    let doc = s.state().unwrap().doc.clone();
+    let undo = s.state().unwrap().undo.len();
+    for mode in ["previous", "p"] {
+        let refused = s.execute("zoom", &json!({ "mode": mode })).unwrap_err();
+        assert!(refused.to_string().contains("busy"), "zoom {mode}: {refused}");
+    }
+    assert!(matches!(s.start("zoom.previous"), Err(cadcraft_engine::EngineError::Busy(_))));
+    s.start("zoom").unwrap();
+    s.input(cadcraft_engine::Input::Keyword("Previous".into())).unwrap();
+    assert!(s.running.is_some(), "ZOOM kept prompting after the refusal: {:?}", s.log);
+    assert!(std::sync::Arc::ptr_eq(&doc, &s.state().unwrap().doc), "no previous view wrote the untiled twist");
+    assert!((untiled_twist(&s) - 30.0f64.to_radians()).abs() < 1e-9, "the Model tab kept its twist");
+    assert_eq!(s.state().unwrap().view_history.len(), history, "the history was not popped");
+    assert_eq!(s.state().unwrap().undo.len(), undo, "no step was recorded");
+    assert!(s.lisp_busy(), "the routine still owns the drawing");
+    // End the outside ZOOM prompt before the routine submits the rest of its own command input.
+    s.input(cadcraft_engine::Input::Cancel).unwrap();
+    assert!(s.running.is_none() && s.lisp_busy(), "only the ZOOM prompt closed");
+    assert_eq!(s.state().unwrap().view_history.len(), history, "closing ZOOM kept the previous view");
+    finish(&mut s);
+    let after_routine = s.state().unwrap().undo.len();
+    assert!(after_routine > undo, "the routine's drawing is one step of its own");
+    // Once the routine has ended, Previous puts the untwisted view back: the record goes with it,
+    // and ZOOM records no undo step of its own.
+    s.execute("zoom", &json!({ "mode": "previous" })).unwrap();
+    assert!(untiled_twist(&s).abs() < 1e-9, "the previous view's twist is the drawing's now");
+    assert_eq!(s.state().unwrap().view_history.len(), history - 1, "Previous popped the recorded view");
+    assert_eq!(s.state().unwrap().undo.len(), after_routine, "ZOOM still records no undo step");
+}
+
+/// While the routine waits for its own point, the outside Previous changes nothing and leaves its
+/// prompt alone; the point answers the routine, and the request then puts the view back.
+#[test]
+fn zoom_previous_keeps_a_routines_point_prompt_and_puts_the_view_back_after_the_answer() {
+    let mut s = twisted_model_session();
+    let history = s.state().unwrap().view_history.len();
+    s.cmdline(r#"(progn (setq p (getpoint "Point: ")) (command "_.LINE" '(0 10) '(10 10) "") (princ))"#).unwrap();
+    assert!(s.lisp_running() && !s.lisp_busy(), "the routine waits for its own point: {:?}", s.prompt_text());
+    let prompt = s.prompt_text();
+    let height = s.state().unwrap().view().height;
+    let doc = s.state().unwrap().doc.clone();
+    let undo = s.state().unwrap().undo.len();
+    let refused = s.execute("zoom", &json!({ "mode": "previous" })).unwrap_err();
+    assert!(refused.to_string().contains("busy"), "{refused}");
+    assert_eq!(s.prompt_text(), prompt, "the routine's prompt is untouched");
+    assert!(std::sync::Arc::ptr_eq(&doc, &s.state().unwrap().doc), "the untiled twist was not written");
+    assert!((untiled_twist(&s) - 30.0f64.to_radians()).abs() < 1e-9, "the Model tab kept its twist");
+    assert_eq!(s.state().unwrap().view_history.len(), history, "the history was not popped");
+    assert!((s.state().unwrap().view().height - height).abs() < 1e-9, "the view did not move");
+    assert_eq!(s.state().unwrap().undo.len(), undo, "no step was recorded");
+    assert!(s.lisp_running(), "the routine still waits");
+    s.input(cadcraft_engine::Input::Point(cadcraft_engine::geom::Vec2::new(5.0, 5.0))).unwrap();
+    assert!(!s.lisp_running(), "the point answered the routine: {:?}", s.log);
+    s.execute("zoom", &json!({ "mode": "previous" })).unwrap();
+    assert!(untiled_twist(&s).abs() < 1e-9, "the request runs after the routine");
+}
+
+/// Previous is judged by what it would write. ZOOM's other modes keep the twist the record has, so
+/// they still run on the Model tab; Previous in paper space keeps the view in the session, and in a
+/// locked viewport it pans the sheet, so both still run under a routine and write no drawing state.
+#[test]
+fn ordinary_navigation_still_runs_while_a_routine_owns_the_drawing() {
+    fn menu_previous(s: &mut Session) {
+        let height = s.state().unwrap().view().height;
+        s.execute("zoom.in", &json!({})).unwrap();
+        assert!(s.state().unwrap().view().height < height);
+        s.start("zoom.previous").unwrap();
+        assert!((s.state().unwrap().view().height - height).abs() < 1e-9, "the menu put back the previous view");
+    }
+
+    // The Model tab: ZOOM In and PAN keep the twist the record has.
+    let mut s = twisted_model_session();
+    let view = s.state().unwrap().view();
+    s.cmdline(YIELDING).unwrap();
+    assert!(s.lisp_busy(), "the routine gave the interface a frame");
+    // The routine's first line is drawn: compare against the drawing as the frame left it.
+    let doc = s.state().unwrap().doc.clone();
+    s.execute("zoom", &json!({ "mode": "in" })).unwrap();
+    assert!(s.state().unwrap().view().height < view.height, "the session's view zoomed in");
+    s.execute("pan", &json!({ "center": [1.0, 1.0] })).unwrap();
+    menu_previous(&mut s);
+    assert!(std::sync::Arc::ptr_eq(&doc, &s.state().unwrap().doc), "model navigation wrote no twist record");
+    finish(&mut s);
+
+    // Paper space: the sheet's view is the session's, and the viewport keeps its own.
+    let (mut s, h) = layout_session();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    s.execute("zoom", &json!({ "mode": "in" })).unwrap();
+    let paper = s.state().unwrap().view().height;
+    let vp = viewport_view(&s, h);
+    s.cmdline(YIELDING).unwrap();
+    assert!(s.lisp_busy(), "the routine gave the interface a frame");
+    let doc = s.state().unwrap().doc.clone();
+    s.execute("zoom", &json!({ "mode": "previous" })).unwrap();
+    assert!((s.state().unwrap().view().height - paper).abs() > 1e-9, "paper space took its previous view");
+    menu_previous(&mut s);
+    assert!(std::sync::Arc::ptr_eq(&doc, &s.state().unwrap().doc), "the drawing was not written");
+    assert_eq!(viewport_view(&s, h), vp, "the viewport kept its own stored view");
+    finish(&mut s);
+
+    // A locked viewport pans its sheet instead of its view: Previous is still the session's.
+    s.execute("mspace", &json!({ "handle": h.hex() })).unwrap();
+    s.execute("mview", &json!({ "option": "lock", "handles": [h.hex()], "locked": true })).unwrap();
+    assert!(!s.view_writes_drawing(), "a locked viewport keeps the view in the session");
+    s.execute("zoom", &json!({ "mode": "in" })).unwrap();
+    let sheet = s.state().unwrap().view().height;
+    s.cmdline(YIELDING).unwrap();
+    assert!(s.lisp_busy(), "the routine gave the interface a frame");
+    let doc = s.state().unwrap().doc.clone();
+    s.execute("zoom", &json!({ "mode": "previous" })).unwrap();
+    assert!((s.state().unwrap().view().height - sheet).abs() > 1e-9, "the sheet took its previous view");
+    menu_previous(&mut s);
+    assert!(std::sync::Arc::ptr_eq(&doc, &s.state().unwrap().doc), "the locked viewport was not written");
+    assert_eq!(viewport_view(&s, h), vp, "the locked viewport kept its scale");
+    finish(&mut s);
+}
+
+/// The view the layout viewport keeps in the drawing: its centre and height.
+fn viewport_view(s: &Session, h: Handle) -> (cadcraft_engine::geom::Vec2, f64) {
+    match &s.doc().unwrap().entity(h).unwrap().kind {
+        cadcraft_doc::EntityKind::Viewport(vp) => Some((vp.view_center, vp.view_height)),
+        _ => None,
+    }
+    .expect("the layout's viewport")
+}
+
+/// Live navigation is not a command, so the viewport's stored view is the drawing's while a routine
+/// owns it: the wheel, a pinch and a double middle-click's ZOOM Extents must leave it alone, for the
+/// write would join the routine's undo step. Once the routine ends they write it again.
+#[test]
+fn live_navigation_keeps_the_viewport_while_a_routine_owns_the_drawing() {
+    let (mut s, h) = layout_session();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    s.execute("mspace", &json!({ "handle": h.hex() })).unwrap();
+    assert!(s.view_writes_drawing(), "the viewport is unlocked: moving the view writes the drawing");
+    let before = viewport_view(&s, h);
+    s.cmdline(YIELDING).unwrap();
+    assert!(s.lisp_busy(), "the routine gave the interface a frame");
+    s.zoom_about(2.0, before.0).unwrap();
+    s.zoom_extents().unwrap();
+    assert_eq!(viewport_view(&s, h), before, "live navigation wrote the viewport under the routine");
+    assert!(s.lisp_busy(), "navigation settled the routine");
+    finish(&mut s);
+    s.zoom_about(2.0, before.0).unwrap();
+    let zoomed = viewport_view(&s, h);
+    assert!(zoomed.1 < before.1, "the wheel writes the viewport once the routine ended: {zoomed:?}");
+    s.zoom_extents().unwrap();
+    assert_ne!(viewport_view(&s, h), zoomed, "ZOOM Extents writes the viewport once the routine ended");
+}
+
+/// Model space, paper space and a locked viewport keep the view in the session, so live navigation
+/// still moves them while a routine owns the drawing.
+#[test]
+fn model_paper_and_locked_view_navigation_still_moves_while_a_routine_owns_the_drawing() {
+    // Model space: the view is the session's.
+    let (mut s, h) = layout_session();
+    let model = s.state().unwrap().view().height;
+    s.cmdline(YIELDING).unwrap();
+    assert!(s.lisp_busy(), "the routine gave the interface a frame");
+    s.zoom_about(2.0, cadcraft_engine::geom::Vec2::ZERO).unwrap();
+    assert!(s.state().unwrap().view().height < model, "model space zooms while the routine owns the drawing");
+    finish(&mut s);
+
+    // Paper space: the sheet's view is the session's, and the viewport keeps its own.
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let vp = viewport_view(&s, h);
+    let paper = s.state().unwrap().view().height;
+    s.cmdline(YIELDING).unwrap();
+    assert!(s.lisp_busy(), "the routine gave the interface a frame");
+    s.zoom_about(2.0, cadcraft_engine::geom::Vec2::ZERO).unwrap();
+    assert!(s.state().unwrap().view().height < paper, "paper space zooms while the routine owns the drawing");
+    assert_eq!(viewport_view(&s, h), vp, "the viewport kept its own stored view");
+    finish(&mut s);
+
+    // A locked viewport pans its sheet instead of its view: still live.
+    s.execute("mspace", &json!({ "handle": h.hex() })).unwrap();
+    s.execute("mview", &json!({ "option": "lock", "handles": [h.hex()], "locked": true })).unwrap();
+    assert!(!s.view_writes_drawing(), "a locked viewport keeps the view in the session");
+    let sheet = s.state().unwrap().view().height;
+    s.cmdline(YIELDING).unwrap();
+    assert!(s.lisp_busy(), "the routine gave the interface a frame");
+    s.zoom_about(2.0, cadcraft_engine::geom::Vec2::ZERO).unwrap();
+    assert!(s.state().unwrap().view().height < sheet, "the sheet zooms while the routine owns the drawing");
+    assert_eq!(viewport_view(&s, h), vp, "the locked viewport kept its scale");
+    finish(&mut s);
+}
+
+/// A command a routine pauses in (`pause`) is not an independent routine: a direct JSON U, UNDO,
+/// REDO or MREDO ends that command as Esc does, as the original route did. U and UNDO then take
+/// back the routine's step, the segment LINE drew before the pause; REDO and MREDO end the command
+/// and leave the last step.
+#[test]
+fn a_programmatic_undo_ends_a_command_a_routine_paused_in() {
+    let lines = |s: &Session| s.doc().unwrap().model.handles().len();
+    for id in ["u", "undo", "redo", "mredo"] {
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.cmdline(r#"(command "_.LINE" "0,10" "10,10" pause)"#).unwrap();
+        assert!(s.running.is_some(), "{id}: the routine's LINE waits for the person: {:?}", s.prompt_text());
+        assert!(s.lisp_paused_in_command(), "{id}: the routine is paused in the command");
+        assert_eq!(lines(&s), 2, "{id}: the seed and the routine's first segment");
+        let r = s.execute(id, &json!({})).unwrap();
+        assert!(s.running.is_none() && !s.lisp_running(), "{id}: the cancelled command ended the routine: {:?}", s.log);
+        if matches!(id, "u" | "undo") {
+            assert_eq!(r["undone"], json!(["LISP"]), "{id}: the routine's step: {r}");
+            assert_eq!(lines(&s), 1, "{id}: its LINE went with it");
+        } else {
+            assert_eq!(lines(&s), 2, "{id}: nothing was taken back, and the command ended");
+        }
+    }
+}
+
+/// Cancelling the command a routine paused in runs its `*error*` handler. A handler that yields, or
+/// that asks for a point, still owns the drawing: the undo keeps its steps and that prompt as they
+/// are, and takes back the routine's step once the handler has ended.
+#[test]
+fn an_undo_keeps_its_steps_while_the_error_handler_owns_the_drawing() {
+    let lines = |s: &Session| s.doc().unwrap().model.handles().len();
+    for (handler, point) in [
+        (r#"(defun *error* (msg) (setq i 0) (while (< i 600000) (setq i (1+ i))))"#, false),
+        (r#"(defun *error* (msg) (getpoint "Handler point: "))"#, true),
+    ] {
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.cmdline(handler).unwrap();
+        s.cmdline(r#"(command "_.LINE" "0,10" "10,10" pause)"#).unwrap();
+        assert!(s.lisp_paused_in_command(), "the routine is paused in the command");
+        let undo = s.state().unwrap().undo.len();
+        let refused = s.execute("u", &json!({})).unwrap_err();
+        assert!(refused.to_string().contains("busy"), "{handler}: {refused}");
+        assert!(s.running.is_none(), "the paused command was cancelled, as Esc does");
+        assert!(s.lisp_running(), "the handler still owns the drawing");
+        assert_eq!(s.state().unwrap().undo.len(), undo, "no step was taken or added");
+        assert_eq!(lines(&s), 2, "the routine's segment was not taken back");
+        if point {
+            assert!(s.prompt_text().contains("Handler point"), "the handler's prompt is untouched: {}", s.prompt_text());
+            s.input(cadcraft_engine::Input::Point(cadcraft_engine::geom::Vec2::new(1.0, 1.0))).unwrap();
+        } else {
+            assert!(s.lisp_busy(), "the handler gave the interface a frame");
+            for _ in 0..100 {
+                if !s.lisp_running() {
+                    break;
+                }
+                s.lisp_tick();
+            }
+        }
+        assert!(!s.lisp_running(), "the handler finished: busy={} prompt={:?} log={:?}", s.lisp_busy(), s.prompt_text(), s.log);
+        let r = s.execute("u", &json!({})).unwrap();
+        assert_eq!(r["undone"], json!(["LISP"]), "the routine's step is taken back now: {r}");
+        assert_eq!(lines(&s), 1);
+    }
+}
+
+/// A `getpoint` with a command still running is not a `pause`: the routine waits for its own
+/// input, which is not the undo routes' to answer or cancel. The undo is refused, and the prompt,
+/// the command and the steps stay as they are.
+#[test]
+fn an_undo_does_not_take_a_getpoint_for_a_pause() {
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    s.cmdline(r#"(progn (command "_.LINE" "0,0" pause) (getpoint "Routine point: ") (princ))"#).unwrap();
+    assert!(s.lisp_paused_in_command(), "the routine is paused in LINE: {:?}", s.prompt_text());
+    let lines = |s: &Session| s.doc().unwrap().model.handles().len();
+    let undo = s.state().unwrap().undo.len();
+    s.input(cadcraft_engine::Input::Point(cadcraft_engine::geom::Vec2::new(5.0, 0.0))).unwrap();
+    let before = lines(&s);
+    assert!(s.running.is_some(), "LINE still runs: {:?}", s.prompt_text());
+    assert!(s.lisp_running() && !s.lisp_busy() && !s.lisp_paused_in_command(), "the routine waits at its own point");
+    let prompt = s.prompt_text();
+    assert!(prompt.contains("Routine point"), "{prompt}");
+    let refused = s.execute("u", &json!({})).unwrap_err();
+    assert!(refused.to_string().contains("busy"), "{refused}");
+    assert_eq!(s.prompt_text(), prompt, "the routine's prompt is untouched");
+    assert!(s.running.is_some() && s.lisp_running(), "the command and the routine still wait");
+    assert_eq!(s.state().unwrap().undo.len(), undo, "no step was taken or added");
+    assert_eq!(lines(&s), before, "nothing was drawn or taken back");
+}
+
+// ---------- BSAVE and the host's history ----------
+
+/// BSAVE composes the Block Editor's partly edited block into the drawing and pushes the host's
+/// history entry, so it changes what the drawing holds and the steps U takes with no undo step of its
+/// own: an outside BSAVE must not save under a routine that owns the drawing. The routine's own Block
+/// Save, and an ordinary one after it, still save.
+#[test]
+fn bsave_cannot_save_a_block_while_a_routine_owns_the_drawing() {
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let h = handles(&s)[0];
+    s.execute("block", &json!({ "name": "K", "base": [0, 0], "handles": [h.hex()], "keep": "delete" })).unwrap();
+    s.execute("bedit", &json!({ "name": "K" })).unwrap();
+    assert!(s.state().unwrap().block_edit.is_some(), "the Block Editor is open");
+    // A partly edited block: a line the last BSAVE did not save.
+    s.execute("line", &json!({ "points": [[0, 3], [3, 3]] })).unwrap();
+    assert!(s.state().unwrap().block_unsaved(), "the edit is not saved yet");
+    let host_history = |s: &Session| s.state().unwrap().block_edit.as_ref().map_or(0, |be| be.host.undo.len());
+    let block_len = |s: &Session| s.state().unwrap().drawing().block("K").unwrap().entities.len();
+    let history = host_history(&s);
+    let saved_len = block_len(&s);
+    let editor_saved = s.state().unwrap().block_edit.as_ref().unwrap().saved.clone();
+    s.cmdline(YIELDING).unwrap();
+    assert!(s.lisp_busy(), "the routine gave the interface a frame");
+    let refused = s.execute("bsave", &json!({})).unwrap_err();
+    assert!(refused.to_string().contains("busy"), "{refused}");
+    let refused = s.start("bsave").unwrap_err();
+    assert!(refused.to_string().contains("busy"), "typed: {refused}");
+    assert_eq!(host_history(&s), history, "no host history entry was pushed");
+    assert_eq!(block_len(&s), saved_len, "the refused save did not reach the block");
+    assert!(std::sync::Arc::ptr_eq(&editor_saved, &s.state().unwrap().block_edit.as_ref().unwrap().saved), "the block was not saved");
+    assert!(s.state().unwrap().block_unsaved(), "the part-saved edit is still unsaved");
+    assert!(s.lisp_busy(), "the routine still owns the drawing");
+    finish(&mut s);
+    // An ordinary Block Save after the routine saves the block as it is, one host history entry of
+    // the drawing's own (the editor's undo does not hold it).
+    let editor_undo = s.state().unwrap().undo.len();
+    s.execute("bsave", &json!({})).unwrap();
+    assert_eq!(host_history(&s), history + 1, "BSAVE pushes the host's history entry");
+    assert_eq!(s.state().unwrap().undo.len(), editor_undo, "the save is not a step of the editor's own");
+    assert!(!s.state().unwrap().block_unsaved(), "the block is saved");
+    assert!(block_len(&s) > saved_len, "the block the drawing keeps grew with the edits");
+    // A routine's own Block Save is the routine's input: it still saves.
+    let history = host_history(&s);
+    s.cmdline(r#"(progn (command "_.LINE" '(0 6) '(6 6) "") (command "_.BSAVE") (princ))"#).unwrap();
+    assert!(!s.lisp_running(), "the routine finished: {:?}", s.log);
+    assert_eq!(host_history(&s), history + 1, "the routine's own BSAVE saved the block");
+    assert!(!s.state().unwrap().block_unsaved(), "the block is saved");
+}
+
+// ---------- BSAVEAS, BCLOSE and the host's history ----------
+
+/// A Block Editor session on block `K`, with one edit the last BSAVE did not save yet.
+fn block_editor_with_an_edit() -> Session {
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let h = handles(&s)[0];
+    s.execute("block", &json!({ "name": "K", "base": [0, 0], "handles": [h.hex()], "keep": "delete" })).unwrap();
+    s.execute("bedit", &json!({ "name": "K" })).unwrap();
+    s.execute("line", &json!({ "points": [[0, 3], [3, 3]] })).unwrap();
+    assert!(s.state().unwrap().block_unsaved(), "the edit is not saved yet");
+    s
+}
+
+/// The Block Editor's saves as the host's history holds them.
+fn host_undo_len(s: &Session) -> usize {
+    s.state().unwrap().block_edit.as_ref().map_or(0, |be| be.host.undo.len())
+}
+
+/// The entities of a block the host drawing keeps.
+fn block_entities(s: &Session, name: &str) -> usize {
+    s.state().unwrap().drawing().block(name).map_or(0, |b| b.entities.len())
+}
+
+/// BSAVEAS writes the edited block into the drawing under another name, and BCLOSE with `save`
+/// writes it into the block it leaves: neither may run while a routine owns the drawing, where the
+/// write would join the routine's step. The refused requests change nothing, the routine keeps its
+/// frame, and its own save still works. BEDIT's check and BCLOSE's discard write nothing and still
+/// run: the check reaches its own answer, a switch that would have to save is refused, and one the
+/// command cannot make without `save` keeps its own validation answer.
+#[test]
+fn bsaveas_and_a_saving_bclose_cannot_write_the_block_while_a_routine_owns_the_drawing() {
+    let mut s = block_editor_with_an_edit();
+    let history = host_undo_len(&s);
+    let saved_len = block_entities(&s, "K");
+    let saved = s.state().unwrap().block_edit.as_ref().unwrap().saved.clone();
+    s.cmdline(YIELDING).unwrap();
+    assert!(s.lisp_busy(), "the routine gave the interface a frame");
+    for (id, params) in [("bsaveas", json!({ "name": "Second" })), ("bclose", json!({ "save": true }))] {
+        let refused = s.execute(id, &params).unwrap_err();
+        assert!(refused.to_string().contains("busy"), "{id}: {refused}");
+        let refused = s.start(id).unwrap_err();
+        assert!(refused.to_string().contains("busy"), "{id} typed: {refused}");
+    }
+    assert!(s.state().unwrap().drawing().block("Second").is_none(), "BSAVEAS made no block");
+    assert_eq!(block_entities(&s, "K"), saved_len, "the block kept what BSAVE saved");
+    assert!(s.state().unwrap().block_edit.is_some(), "the editor stayed open");
+    assert!(s.state().unwrap().block_unsaved(), "the edit is still not saved");
+    assert!(std::sync::Arc::ptr_eq(&saved, &s.state().unwrap().block_edit.as_ref().unwrap().saved), "the saved block is unchanged");
+    assert_eq!(host_undo_len(&s), history, "no host history entry was pushed");
+    // Checking a switch writes nothing, so it still runs; one that would have to save first is
+    // refused, and one with no `save` answer keeps the command's own validation.
+    let checked = s.execute("bedit", &json!({ "name": "Second", "create": true, "check": true })).unwrap();
+    assert_eq!(checked["checked"], json!(true), "the switch was only checked");
+    assert!(s.state().unwrap().drawing().block("Second").is_none(), "checking made no block");
+    let unsaved = s.execute("bedit", &json!({ "name": "Second", "create": true })).unwrap_err();
+    assert!(unsaved.to_string().contains("changes not saved"), "the command's validation still answers: {unsaved}");
+    let refused = s.execute("bedit", &json!({ "name": "Second", "create": true, "save": true })).unwrap_err();
+    assert!(refused.to_string().contains("busy"), "a switch that saves is busy: {refused}");
+    assert!(s.state().unwrap().block_unsaved(), "the refused switch saved nothing");
+    assert_eq!(host_undo_len(&s), history);
+    finish(&mut s);
+    // The routine ended with the edit still unsaved: BSAVEAS writes it now, into the host history.
+    s.execute("bsaveas", &json!({ "name": "Second" })).unwrap();
+    assert_eq!(host_undo_len(&s), history + 1, "BSAVEAS pushes the host's history entry");
+    assert!(block_entities(&s, "Second") > saved_len, "the new block has the edit");
+    assert!(!s.state().unwrap().block_unsaved(), "the edit is saved");
+    let saved_host = s.state().unwrap().block_edit.as_ref().unwrap().host.doc.clone();
+    // Discarding writes nothing, so a BCLOSE that discards still runs under a routine.
+    s.cmdline(YIELDING).unwrap();
+    assert!(s.lisp_busy(), "the routine gave the interface a frame");
+    assert!(s.state().unwrap().block_unsaved(), "the routine drew before giving the interface a frame");
+    let closed = s.execute("bclose", &json!({ "save": false })).unwrap();
+    assert_eq!(closed["saved"], json!(false), "nothing was saved on the way out");
+    assert!(s.state().unwrap().block_edit.is_none(), "the editor closed");
+    assert!(std::sync::Arc::ptr_eq(&saved_host, &s.state().unwrap().doc), "discard brings back the drawing as BSAVEAS saved it");
+}
+
+// ---------- a person's own command at a clean keyword wait ----------
+
+/// The y of the seed line's start point.
+fn line_y(s: &Session, h: Handle) -> f64 {
+    match &s.doc().unwrap().entity(h).unwrap().kind {
+        cadcraft_doc::EntityKind::Line(l) => Some(l.a.y),
+        _ => None,
+    }
+    .expect("the seed line")
+}
+
+/// A routine waiting at its `getkword` takes no point, number or text, so a person's own undoable
+/// drawing command may run beside it: the prompt waits untouched, the command's input is its own,
+/// and it records a separate undo step. The routine's keyword still answers it afterwards, and U
+/// takes back the routine's work first, then the person's command.
+#[test]
+fn a_move_at_a_clean_keyword_wait_is_its_own_step_and_keeps_the_prompt() {
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0, 2], [10, 2]] })).unwrap();
+    let h = handles(&s)[0];
+    let undo = s.state().unwrap().undo.len();
+    s.cmdline(r#"(progn (initget "Forward") (getkword "Direction: ") (command "_.LINE" '(3 8) '(9 8) "") (princ))"#).unwrap();
+    assert!(s.lisp_running() && !s.lisp_busy(), "the routine waits at its keyword: {:?}", s.prompt_text());
+    assert!(s.lisp_keyword_wait(), "the wait takes only its keyword");
+    let prompt = s.prompt_text();
+    s.execute("move", &json!({ "handles": [h.hex()], "delta": [0, 3] })).unwrap();
+    assert_eq!(s.prompt_text(), prompt, "the routine's keyword prompt is untouched");
+    assert!((line_y(&s, h) - 5.0).abs() < 1e-9, "MOVE moved the line");
+    assert_eq!(s.state().unwrap().undo.len(), undo + 1, "MOVE is an undo step of its own");
+    assert_eq!(s.doc().unwrap().model.handles().len(), 1, "MOVE drew nothing else");
+    assert!(s.lisp_running(), "the routine still waits for its keyword");
+    s.cmdline("Forward").unwrap();
+    assert!(!s.lisp_running(), "the keyword finished the routine: {:?}", s.log);
+    assert_eq!(s.doc().unwrap().model.handles().len(), 2, "the routine drew its line");
+    assert_eq!(s.state().unwrap().undo.len(), undo + 2, "the routine is one step of its own");
+    s.cmdline("U").unwrap();
+    assert_eq!(s.doc().unwrap().model.handles().len(), 1, "U takes the routine's line, not the move");
+    assert!((line_y(&s, h) - 5.0).abs() < 1e-9, "the moved line stays moved");
+    s.cmdline("U").unwrap();
+    assert!((line_y(&s, h) - 2.0).abs() < 1e-9, "the next U takes the move back");
+}
+
+/// The command line that names a person's own undoable command at a clean keyword wait is that
+/// command's input as a whole: none of its tokens reaches the routine's prompt.
+#[test]
+fn a_typed_move_at_a_clean_keyword_wait_takes_the_whole_line() {
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0, 2], [10, 2]] })).unwrap();
+    let h = handles(&s)[0];
+    let undo = s.state().unwrap().undo.len();
+    s.cmdline(r#"(progn (initget "Move") (setq picked (getkword "Direction: ")) (princ))"#).unwrap();
+    assert!(s.lisp_keyword_wait(), "the routine waits at its keyword: {:?}", s.prompt_text());
+    let prompt = s.prompt_text();
+    s.cmdline("MOVE ALL  0,0 0,3").unwrap();
+    assert_eq!(s.prompt_text(), prompt, "the line was MOVE's, not the routine's");
+    assert!((line_y(&s, h) - 5.0).abs() < 1e-9, "MOVE moved the line");
+    assert_eq!(s.state().unwrap().undo.len(), undo + 1, "MOVE is an undo step of its own");
+    assert!(s.lisp_running() && !s.lisp_busy(), "the routine still waits for its keyword");
+    s.cmdline("Move").unwrap();
+    assert!(!s.lisp_running(), "the keyword finished the routine: {:?}", s.log);
+    assert_eq!(cadcraft_engine::lisp::value::to_text(&s.lisp_var("PICKED"), true), "\"Move\"");
+    assert_eq!(s.state().unwrap().undo.len(), undo + 1, "the read-only routine records no step for MOVE");
+    s.cmdline("U").unwrap();
+    assert!((line_y(&s, h) - 2.0).abs() < 1e-9, "the first U takes back the move");
+
+    // Esc at a command started there cancels that command only: the routine still waits.
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0, 2], [10, 2]] })).unwrap();
+    s.cmdline(r#"(progn (initget "Forward") (getkword "Direction: ") (princ))"#).unwrap();
+    let prompt = s.prompt_text();
+    s.cmdline("MOVE").unwrap();
+    assert!(s.running.is_some(), "MOVE waits for its selection: {:?}", s.prompt_text());
+    s.cancel();
+    assert!(s.running.is_none(), "Esc cancelled MOVE");
+    assert_eq!(s.prompt_text(), prompt, "the routine waits at its keyword again");
+    assert!(s.lisp_running() && !s.lisp_busy(), "the routine was not cancelled");
+}
+
+#[test]
+fn an_internal_command_error_restores_the_waiting_keyword_prompt() {
+    use cadcraft_engine::{Accept, EngineError, Input, Interactive, Prompt, Result, Step};
+
+    struct FailingMove;
+    impl Interactive for FailingMove {
+        fn name(&self) -> &'static str {
+            "MOVE"
+        }
+        fn prompt(&self, _: &Session) -> Prompt {
+            Prompt::new("Move input", Accept::TEXT)
+        }
+        fn input(&mut self, _: &mut Session, _: Input) -> Result<Step> {
+            Err(EngineError::Internal("move".into(), "synthetic command failure".into()))
+        }
+    }
+
+    let mut s = Session::new();
+    s.cmdline(r#"(progn (initget "Go") (setq picked (getkword "Direction: ")) (princ))"#).unwrap();
+    let prompt = s.prompt_text();
+    let undo = s.state().unwrap().undo.len();
+    s.start("move").unwrap();
+    s.running.as_mut().unwrap().machine = Box::new(FailingMove);
+    assert!(matches!(s.input(Input::Enter), Err(EngineError::Internal(_, _))));
+    assert!(s.running.is_none(), "MOVE ended on the internal error");
+    assert_eq!(s.prompt_text(), prompt, "the keyword prompt came back");
+    assert!(s.lisp_running() && !s.lisp_busy());
+    s.cmdline("Go").unwrap();
+    assert!(!s.lisp_running());
+    assert_eq!(s.state().unwrap().undo.len(), undo, "the failed command and read-only routine took no step");
+}
+
+#[test]
+fn a_named_view_cannot_change_the_space_of_a_waiting_routine() {
+    for in_viewport in [false, true] {
+        let (mut s, _) = layout_session();
+        s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+        s.execute("view", &json!({ "option": "save", "name": "Paper", "layerSnapshot": false })).unwrap();
+        if in_viewport {
+            s.execute("mspace", &json!({})).unwrap();
+        } else {
+            s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
+        }
+        let space = s.layout_space();
+        let viewport = s.state().unwrap().mspace;
+        assert_eq!(viewport.is_some(), in_viewport);
+        s.cmdline(r#"(progn (initget "Forward") (getkword "Direction: ") (princ))"#).unwrap();
+        let prompt = s.prompt_text();
+        let undo = s.state().unwrap().undo.len();
+        let restore = json!({ "option": "restore", "name": "Paper" });
+        assert!(matches!(s.execute("view", &restore), Err(cadcraft_engine::EngineError::Busy(_))));
+        assert_eq!(s.prompt_text(), prompt);
+        s.cmdline("VIEW Restore Paper").unwrap();
+        assert!(s.running.is_some(), "the VIEW command can still take a view name");
+        s.cancel();
+        assert_eq!(s.prompt_text(), prompt);
+        assert_eq!(s.layout_space(), space);
+        assert_eq!(s.state().unwrap().mspace, viewport);
+        assert_eq!(s.state().unwrap().undo.len(), undo);
+        s.cmdline("Forward").unwrap();
+        s.execute("view", &restore).unwrap();
+        assert_eq!(s.layout_space().layout(), Some("Layout1"));
+        assert!(s.state().unwrap().mspace.is_none());
+    }
+}
+
+#[test]
+fn a_move_cannot_interrupt_a_keyword_wait_after_the_routine_changes_the_drawing() {
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0, 2], [10, 2]] })).unwrap();
+    let handle = handles(&s)[0];
+    let undo = s.state().unwrap().undo.len();
+    s.cmdline(r#"(progn (command "_.LINE" '(3 8) '(9 8) "") (initget "Forward") (getkword "Direction: ") (princ))"#).unwrap();
+    let prompt = s.prompt_text();
+    let refused = s.execute("move", &json!({ "handles": [handle.hex()], "delta": [0, 3] })).unwrap_err();
+    assert!(matches!(refused, cadcraft_engine::EngineError::Busy(_)), "{refused}");
+    assert_eq!(s.prompt_text(), prompt);
+    assert!((line_y(&s, handle) - 2.0).abs() < 1e-9, "the line stays in place");
+    assert_eq!(s.state().unwrap().undo.len(), undo, "the routine still holds its step");
+    s.cmdline("Forward").unwrap();
+    s.cmdline("U").unwrap();
+    assert_eq!(handles(&s), vec![handle], "one U takes back only the routine's line");
+}
+
+/// The same MOVE is refused where the routine owns input that is not a clean keyword wait: a point
+/// prompt, a keyword point prompt, the command it paused in, and its `*error*` handler's keyword
+/// prompt. Nothing runs: the prompt, the drawing and the steps stay as they were.
+#[test]
+fn only_a_clean_keyword_wait_lets_a_person_command_run() {
+    fn refused(s: &mut Session, h: Handle) {
+        let before = s.state().unwrap().doc.clone();
+        let undo = s.state().unwrap().undo.len();
+        let prompt = s.prompt_text();
+        let refused = s.execute("move", &json!({ "handles": [h.hex()], "delta": [0, 3] })).unwrap_err();
+        assert!(refused.to_string().contains("busy"), "{prompt}: {refused}");
+        let typed = s.cmdline("MOVE ALL  0,0 0,3").unwrap_err();
+        assert!(typed.to_string().contains("busy"), "{prompt}: {typed}");
+        assert!(std::sync::Arc::ptr_eq(&before, &s.state().unwrap().doc), "{prompt}: the drawing was not written");
+        assert_eq!(s.state().unwrap().undo.len(), undo, "{prompt}: no step was recorded");
+        assert_eq!(s.prompt_text(), prompt, "{prompt}: the prompt is untouched");
+    }
+    // A point prompt.
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let h = handles(&s)[0];
+    s.cmdline(r#"(progn (setq p (getpoint "Point: ")) (princ))"#).unwrap();
+    assert!(!s.lisp_keyword_wait(), "a point is not a keyword");
+    refused(&mut s, h);
+    s.input(cadcraft_engine::Input::Point(cadcraft_engine::geom::Vec2::new(5.0, 5.0))).unwrap();
+    assert!(!s.lisp_running(), "the point answered the routine: {:?}", s.log);
+
+    // A getpoint prompt with keywords takes a point or its keyword, not a command.
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let h = handles(&s)[0];
+    s.cmdline(r#"(progn (initget "Close") (setq p (getpoint "Point: ")) (princ))"#).unwrap();
+    assert!(!s.lisp_keyword_wait(), "a point prompt with keywords is not a keyword wait");
+    refused(&mut s, h);
+    s.cmdline("Close").unwrap();
+    assert!(!s.lisp_running(), "the keyword answered the routine: {:?}", s.log);
+    assert_eq!(cadcraft_engine::lisp::value::to_text(&s.lisp_var("P"), true), "\"Close\"", "the routine's answer is its keyword");
+
+    // The command the routine paused in.
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let h = handles(&s)[0];
+    s.cmdline(r#"(progn (command "_.LINE" "0,10" pause) (princ))"#).unwrap();
+    assert!(s.lisp_paused_in_command(), "the routine is paused in LINE: {:?}", s.prompt_text());
+    assert!(!s.lisp_keyword_wait(), "the command's prompt is not the routine's keyword wait");
+    refused(&mut s, h);
+    s.cancel();
+    s.cancel();
+
+    // The routine's `*error*` handler, waiting at a keyword prompt of its own.
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let h = handles(&s)[0];
+    s.cmdline(r#"(defun *error* (msg) (initget "Okay") (getkword "Handler: "))"#).unwrap();
+    s.cmdline(r#"(command "_.LINE" "0,10" "10,10" pause)"#).unwrap();
+    assert!(s.lisp_paused_in_command(), "the routine is paused in LINE");
+    let undo = s.execute("u", &json!({})).unwrap_err();
+    assert!(undo.to_string().contains("busy"), "{undo}");
+    assert!(s.lisp_running() && !s.lisp_busy(), "the handler waits for its keyword: {:?}", s.prompt_text());
+    assert!(s.prompt_text().contains("Handler"), "{}", s.prompt_text());
+    assert!(!s.lisp_keyword_wait(), "a handler's keyword prompt is not the routine's own wait");
+    refused(&mut s, h);
+    s.input(cadcraft_engine::Input::Keyword("Okay".into())).unwrap();
+    assert!(!s.lisp_running(), "the handler took the keyword and finished: {:?}", s.log);
+}
+
+#[test]
+fn a_transparent_drawing_change_cannot_nest_in_a_paused_routines_command() {
+    let mut s = Session::new();
+    s.cmdline(r#"(command "_.LINE" "0,0" pause)"#).unwrap();
+    assert!(s.lisp_paused_in_command());
+    let prompt = s.prompt_text();
+    let started = s.commands_started;
+    let result = s.start("'setvar");
+    assert!(matches!(result, Err(cadcraft_engine::EngineError::Busy(_))), "{result:?}");
+    assert!(s.lisp_paused_in_command());
+    assert_eq!(s.prompt_text(), prompt);
+    assert_eq!(s.commands_started, started);
+}
+
+/// A typed ZOOM takes its mode from the line, and Previous puts back a view whose twist the Model
+/// tab keeps in the drawing with no undo step of its own: the whole line is refused at a routine's
+/// prompt, so its second token cannot answer the routine, and at the prompt of the command the
+/// routine is paused in, where it could cancel that command. The routine keeps its prompt and its
+/// history, and a point or keyword still answers it.
+#[test]
+fn a_typed_zoom_previous_cannot_take_a_routines_prompt() {
+    let mut s = twisted_model_session();
+    let history = s.state().unwrap().view_history.len();
+    s.cmdline(r#"(progn (initget "Previous") (setq answer (getpoint "Point: ")) (princ))"#).unwrap();
+    assert!(s.lisp_running() && !s.lisp_busy(), "the routine waits at its getpoint: {:?}", s.prompt_text());
+    let prompt = s.prompt_text();
+    let refused = s.cmdline("ZOOM Previous").unwrap_err();
+    assert!(refused.to_string().contains("busy"), "{refused}");
+    assert_eq!(s.prompt_text(), prompt, "the routine's prompt is untouched");
+    assert!(s.lisp_running(), "the routine still waits for its point");
+    assert_eq!(s.state().unwrap().view_history.len(), history, "the history was not popped");
+    // The keyword is still the prompt's answer, as a point would be.
+    s.cmdline("Previous").unwrap();
+    assert!(!s.lisp_running(), "the keyword answered the routine: {:?}", s.log);
+    assert_eq!(s.state().unwrap().view_history.len(), history, "no previous view was put back");
+
+    // The same line at the prompt of the command the routine is paused in.
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    s.cmdline(r#"(progn (command "_.LINE" "0,10" pause) (princ))"#).unwrap();
+    assert!(s.lisp_paused_in_command(), "the routine is paused in LINE: {:?}", s.prompt_text());
+    let prompt = s.prompt_text();
+    let refused = s.cmdline("ZOOM Previous").unwrap_err();
+    assert!(refused.to_string().contains("busy"), "{refused}");
+    assert_eq!(s.prompt_text(), prompt, "LINE's prompt is untouched");
+    assert!(s.running.is_some() && s.lisp_paused_in_command(), "the routine's LINE still waits");
+    // The prompt's own input still reaches it: a point draws the segment LINE waits for.
+    let lines = |s: &Session| s.doc().unwrap().model.handles().len();
+    let before = lines(&s);
+    s.cmdline("10,20").unwrap();
+    assert_eq!(lines(&s), before + 1, "LINE took the point: {:?}", s.log);
+    s.cancel();
+    s.cancel();
+
+    let mut s = twisted_model_session();
+    s.cmdline(r#"(progn (initget "Zoom") (setq answer (getpoint "Point: ")) (princ))"#).unwrap();
+    let prompt = s.prompt_text();
+    let refused = s.cmdline("ZOOM 4,5").unwrap_err();
+    assert!(matches!(refused, cadcraft_engine::EngineError::Busy(_)), "{refused}");
+    assert_eq!(s.prompt_text(), prompt, "the multi-token command line supplied no answer");
+    s.cmdline("Zoom").unwrap();
+    assert!(!s.lisp_running(), "the bare keyword still answered the routine");
+    assert_eq!(cadcraft_engine::lisp::value::to_text(&s.lisp_var("ANSWER"), true), "\"Zoom\"");
+}
+
+/// The guard reads the prompt's own answers first, so it refuses no command line that is one: a
+/// point at a getpoint prompt, a distance at the command a routine paused in, free text at a
+/// `getstring`, and a file name, a command's name included, at a `getfiled`.
+#[test]
+fn the_guard_keeps_the_answers_the_prompt_takes() {
+    // A point answers the routine's getpoint and it draws.
+    let mut s = Session::new();
+    s.cmdline(r#"(progn (setq p (getpoint "Point: ")) (command "_.LINE" '(0 5) '(5 5) "") (princ))"#).unwrap();
+    assert!(s.lisp_running());
+    s.cmdline("5,5").unwrap();
+    assert!(!s.lisp_running(), "the point answered the routine: {:?}", s.log);
+    assert_eq!(s.doc().unwrap().model.handles().len(), 1, "the routine drew its line");
+
+    // A distance is the paused command's next point.
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    s.cmdline(r#"(progn (command "_.LINE" "0,10" pause) (princ))"#).unwrap();
+    assert!(s.lisp_paused_in_command());
+    let lines = |s: &Session| s.doc().unwrap().model.handles().len();
+    let before = lines(&s);
+    s.cmdline("1").unwrap();
+    assert_eq!(lines(&s), before + 1, "the distance was LINE's point: {:?}", s.log);
+    s.cancel();
+    s.cancel();
+
+    // Free text is the routine's answer, a command's name included.
+    let mut s = Session::new();
+    s.cmdline(r#"(getstring "Text: ")"#).unwrap();
+    s.cmdline("LINE").unwrap();
+    assert!(!s.lisp_running(), "GETSTRING took LINE as its text: {:?}", s.log);
+
+    // So is a file name at `getfiled`, which now takes a text answer.
+    let mut s = Session::new();
+    s.cmdline(r#"(setq name (getfiled "Name: " "" "lsp" 33))"#).unwrap();
+    assert!(s.lisp_running() && !s.lisp_busy(), "the file prompt waits: {:?}", s.prompt_text());
+    s.cmdline("LINE").unwrap();
+    assert!(!s.lisp_running(), "GETFILED took LINE as its name: {:?}", s.log);
+    assert_eq!(cadcraft_engine::lisp::value::to_text(&s.lisp_var("NAME"), true), "\"LINE.lsp\"", "the file name is the routine's value");
 }

@@ -1,0 +1,157 @@
+//! What a command line may give a routine's waiting `get…` prompt, and what stays a drawing
+//! command: direct distance entry at a point prompt, and a command named with the Greek keyboard
+//! layout.
+//!
+//! The alias store is process-wide: each test holds the binary's one alias lock (see
+//! `alias_lock`) while it changes the aliases, and clears them in a drop guard.
+
+use cadcraft_engine::Session;
+use cadcraft_engine::geom::Vec2;
+use cadcraft_engine::snap::tracking::{Acquired, CursorQuery};
+use serde_json::json;
+
+use crate::alias_lock::alias_lock;
+
+fn v(x: f64, y: f64) -> Vec2 {
+    Vec2::new(x, y)
+}
+
+/// The aliases these tests set, cleared even when an assertion fails.
+struct ClearAliases;
+
+impl Drop for ClearAliases {
+    fn drop(&mut self) {
+        let mut s = Session::new();
+        let _ = s.execute("aliasedit", &json!({ "clear": true }));
+    }
+}
+
+/// `4242` and `7` name LINE as user aliases: both are also numbers a point prompt may read as a
+/// direct distance.
+fn aliased_line(s: &mut Session) {
+    s.execute("aliasedit", &json!({ "clear": true })).unwrap();
+    s.execute("aliasedit", &json!({ "set": { "4242": "line", "7": "line" } })).unwrap();
+    assert_eq!(cadcraft_engine::cmd::resolve_alias("4242"), "line");
+    assert_eq!(cadcraft_engine::cmd::resolve_alias("7"), "line");
+}
+
+fn saw(s: &Session, text: &str) -> bool {
+    s.log.iter().any(|l| l.contains(text))
+}
+
+#[test]
+fn a_distance_that_is_a_command_alias_answers_a_point_prompt_with_a_base() {
+    let _one = alias_lock();
+    let _clear = ClearAliases;
+    let mut s = Session::new();
+    aliased_line(&mut s);
+    // The rubber band runs out along +X from the base.
+    s.cursor = v(0.0, 0.0);
+    s.cmdline(r#"(progn (setq p (getpoint '(0 0))) (princ p))"#).unwrap();
+    assert!(s.lisp_running() && !s.lisp_busy(), "the routine waits at its getpoint: {:?}", s.prompt_text());
+    let (inputs, started, origin) = (s.inputs, s.commands_started, s.command_origin());
+    s.cmdline("4242").unwrap();
+    assert!(!s.lisp_running(), "the distance answered the point prompt: {:?}", s.log);
+    assert!(saw(&s, "(4242.0 0.0 0.0)"), "the routine got the point the distance names: {:?}", s.log);
+    assert_eq!(s.inputs, inputs + 1, "one typed answer");
+    assert_eq!(s.commands_started, started, "no command started");
+    assert_eq!(s.command_origin(), origin, "an answer records no command origin");
+}
+
+#[test]
+fn a_distance_that_is_a_command_alias_answers_a_tracking_point_prompt_without_a_base() {
+    let _one = alias_lock();
+    let _clear = ClearAliases;
+    let mut s = Session::new();
+    aliased_line(&mut s);
+    s.cmdline(r#"(progn (setq p (getpoint)) (princ p))"#).unwrap();
+    assert!(s.lisp_running() && !s.lisp_busy(), "the routine waits at its getpoint: {:?}", s.prompt_text());
+    // An acquired point sends the path the cursor slides on; there is no prompt base point.
+    s.tracking.toggle(Acquired::Temporary { at: v(5.0, 5.0) });
+    let q = CursorQuery { base: None, deferred: false, corner: false, aperture: 0.5, tol: 0.1, now: 100.0, shift: false };
+    let hit = s.snap_cursor(v(8.0, 5.04), &q);
+    s.cursor = hit.point;
+    let track = s.tracking.last.as_ref().expect("the cursor is on the tracking path");
+    assert!(track.along().is_some(), "the path is one straight line from the acquired point: {track:?}");
+    let (inputs, started, origin) = (s.inputs, s.commands_started, s.command_origin());
+    s.cmdline("7").unwrap();
+    assert!(!s.lisp_running(), "the distance answered the point prompt: {:?}", s.log);
+    assert!(saw(&s, "(12.0 5.0 0.0)"), "the point is the distance along the tracking path: {:?}", s.log);
+    assert_eq!(s.inputs, inputs + 1, "one typed answer");
+    assert_eq!(s.commands_started, started, "no command started");
+    assert_eq!(s.command_origin(), origin, "an answer records no command origin");
+}
+
+#[test]
+fn a_command_alias_that_is_no_distance_is_still_busy_and_changes_nothing() {
+    let _one = alias_lock();
+    let _clear = ClearAliases;
+    let mut s = Session::new();
+    aliased_line(&mut s);
+    s.cmdline(r#"(getpoint "Point: ")"#).unwrap();
+    assert!(s.lisp_running() && !s.lisp_busy(), "the routine waits at its getpoint: {:?}", s.prompt_text());
+    let (inputs, started, origin) = (s.inputs, s.commands_started, s.command_origin());
+    let refused = s.cmdline("4242").unwrap_err();
+    assert!(refused.to_string().contains("busy"), "{refused}");
+    assert_eq!(s.inputs, inputs, "the refused line answered nothing");
+    assert_eq!(s.commands_started, started, "the refused line started nothing");
+    assert_eq!(s.command_origin(), origin, "the refused line recorded no origin");
+    assert!(s.lisp_running(), "the routine still waits for its point");
+    assert!(s.prompt_text().contains("Point"), "the prompt is still the routine's: {}", s.prompt_text());
+    assert_eq!(s.doc().unwrap().model.handles().len(), 0, "nothing was drawn or taken");
+    s.cancel();
+}
+
+/// A routine whose LINE waits for its next point, and its `getpoint` with INITGET keywords: a
+/// line naming LINE with the Greek keyboard layout is the drawing command, not the point.
+#[test]
+fn a_greek_command_name_does_not_answer_a_routines_point_prompt() {
+    let _one = alias_lock();
+    let mut s = Session::new();
+    s.cmdline(r#"(progn (command "_.LINE" "0,0") (initget "Close") (getpoint) (princ))"#).unwrap();
+    assert!(s.running.is_some() && s.lisp_running() && !s.lisp_busy(), "LINE and the getpoint both wait: {:?}", s.prompt_text());
+    let prompt = s.prompt_text();
+    for typed in ["ΛΙΝΕ 0,30 10,30 ", "_.ΛΙΝΕ 0,30 10,30 "] {
+        let (inputs, started, origin) = (s.inputs, s.commands_started, s.command_origin());
+        let refused = s.cmdline(typed).unwrap_err();
+        assert!(refused.to_string().contains("busy"), "{typed}: {refused}");
+        assert_eq!(s.inputs, inputs, "{typed}: the refused line answered nothing");
+        assert_eq!(s.commands_started, started, "{typed}: the refused line started nothing");
+        assert_eq!(s.command_origin(), origin, "{typed}: the refused line recorded no origin");
+        assert!(s.lisp_running(), "{typed}: the routine still waits for its point");
+        assert_eq!(s.prompt_text(), prompt, "{typed}: the getpoint prompt is untouched");
+        assert_eq!(s.doc().unwrap().model.handles().len(), 0, "{typed}: LINE drew no segment");
+    }
+    // The routine's own keyword still answers it; LINE stays where it was.
+    s.cmdline("Close").unwrap();
+    assert!(!s.lisp_running(), "the keyword finished the routine: {:?}", s.log);
+    assert!(s.running.is_some(), "LINE still waits for its next point");
+    assert_eq!(s.doc().unwrap().model.handles().len(), 0, "neither line drew a segment");
+    s.cancel();
+}
+
+/// A coordinate answers only a prompt that takes a point, as the command line reads one
+/// (`typed_token`): an alias spelled `0,0` names LINE at a `getint` prompt too, so the line
+/// naming it gives the routine nothing, and the next token is not its integer.
+#[test]
+fn a_coordinate_shaped_alias_does_not_answer_an_integer_prompt() {
+    let _one = alias_lock();
+    let _clear = ClearAliases;
+    let mut s = Session::new();
+    s.execute("aliasedit", &json!({ "clear": true })).unwrap();
+    s.execute("aliasedit", &json!({ "set": { "0,0": "line" } })).unwrap();
+    assert_eq!(cadcraft_engine::cmd::resolve_alias("0,0"), "line");
+    s.cmdline(r#"(progn (setq n (getint "N: ")) (princ (* n 2)))"#).unwrap();
+    assert!(s.lisp_running() && !s.lisp_busy(), "the routine waits for its integer: {:?}", s.prompt_text());
+    let (inputs, started) = (s.inputs, s.commands_started);
+    let refused = s.cmdline("0,0 7").unwrap_err();
+    assert!(refused.to_string().contains("busy"), "{refused}");
+    assert_eq!((s.inputs, s.commands_started), (inputs, started), "the refused line answered and started nothing");
+    assert!(s.lisp_running(), "the routine still waits for its integer");
+    assert!(s.prompt_text().contains("N:"), "the prompt is still the routine's: {}", s.prompt_text());
+    assert_eq!(s.doc().unwrap().model.handles().len(), 0, "LINE drew no segment");
+    // The prompt still takes the integer it asked for.
+    s.cmdline("7").unwrap();
+    assert!(!s.lisp_running(), "the integer answered the prompt: {:?}", s.log);
+    assert!(s.log.iter().any(|l| l.contains("14")), "the routine read 7 as its integer: {:?}", s.log);
+}

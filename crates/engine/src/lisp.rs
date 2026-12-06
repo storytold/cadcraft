@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use cadcraft_doc::{Drawing, Handle};
 
-use crate::{Input, Prompt, Session, undoctl};
+use crate::{CommandSpec, Input, Prompt, Session, undoctl};
 use eval::{Ctx, Machine, Need, Outcome};
 use value::{Sym, Value};
 
@@ -136,6 +136,9 @@ pub struct LispState {
     run: Option<Box<Run>>,
     /// A routine runs, from its start to its end (also while its machine is out of `run`).
     active: bool,
+    /// A routine's waiting `get…` prompt, set aside while a person's own command takes the input
+    /// at a clean keyword wait ([`Session::lisp_takes_its_own_step`]); put back when it ends.
+    held: Option<Need>,
     /// The running routine's own undo steps (also while its machine is out of `run`).
     steps: RoutineSteps,
     /// Files loaded by APPLOAD, by name, for `(load name)` where there is no file system.
@@ -421,6 +424,164 @@ impl Session {
         self.lisp.run.as_ref().is_some_and(|r| matches!(r.waiting, Some(Need::Yield)))
     }
 
+    /// A routine owns the drawing: it takes the next input, and every change made while it runs is
+    /// its single undo step. A script's lines and the commands the routine runs itself
+    /// ([`Session::lisp_program_input`]) are the program's input, not someone else's, so they are
+    /// not refused by it.
+    pub fn lisp_owns_drawing(&self) -> bool {
+        self.lisp_running() && !self.program_input && !self.in_script
+    }
+
+    /// Whether `spec`, run with `params`, must not run from outside the routine that owns the
+    /// drawing: it would change the drawing, a viewport's stored view or the steps U takes, and so
+    /// join the routine's undo step or take back what it holds
+    /// ([`CommandSpec::changes_drawing`]). Asked at dispatch with the request's own parameters, so
+    /// a view command is judged by the viewport that is active then and ZOOM by the mode it is
+    /// asked for. A start that cannot know its parameters yet ([`Session::start`]) asks with none;
+    /// a command whose later input decides its effect checks it again there (ZOOM's Previous before
+    /// it pops the history). A person's own undoable command at a clean keyword wait takes its own
+    /// step instead ([`Session::lisp_takes_its_own_step`]).
+    pub fn lisp_owns_change(&self, spec: &CommandSpec, params: &serde_json::Value) -> bool {
+        self.lisp_owns_drawing() && spec.changes_drawing(self, params)
+    }
+
+    /// Whether a command line that names `spec` must not be fed to the prompt the routine owns:
+    /// the command could change the drawing or the steps U takes with the input the line carries
+    /// ([`CommandSpec::may_change_drawing`]), as ZOOM's Previous would put back a twist. Judged
+    /// from the name alone, before any of the line's tokens can answer the routine.
+    pub fn lisp_owns_typed_command(&self, spec: &CommandSpec) -> bool {
+        self.lisp_owns_drawing() && spec.may_change_drawing(self)
+    }
+
+    /// The routine owns the drawing's next input: it is running and waiting, and no person's own
+    /// command has set its keyword prompt aside for the input
+    /// ([`Session::lisp_takes_its_own_step`]). A script's lines and the commands the routine runs
+    /// itself ([`Session::lisp_program_input`]) are the program's input, not someone else's, so
+    /// they are not refused by it.
+    pub fn lisp_owns_input(&self) -> bool {
+        self.lisp_owns_drawing() && self.lisp.held.is_none()
+    }
+
+    /// Whether the routine's keyword prompt is set aside for a person's command.
+    pub(crate) fn lisp_holds_prompt(&self) -> bool {
+        self.lisp.held.is_some()
+    }
+
+    /// Whether live view navigation would write the drawing now: a routine owns the drawing and the
+    /// active unlocked layout viewport keeps the view in its entity ([`Session::view_writes_drawing`]),
+    /// so a pan or zoom would join the routine's undo step. Model space, paper space and a locked
+    /// viewport keep the view in the session, so they stay free to move, as do the routine's own
+    /// commands and its point input.
+    pub fn lisp_owns_view(&self) -> bool {
+        self.lisp_owns_drawing() && self.view_writes_drawing()
+    }
+
+    /// The routine waits at a keyword prompt that takes only its keywords (and Enter): no point,
+    /// number, file name or free text. A command it paused in, a `*error*` handler, or a routine
+    /// that already changed the drawing or its undo history owns its step and cannot be interrupted.
+    /// Otherwise a person's own undoable command may run, with the prompt set aside and put back
+    /// ([`Session::lisp_takes_its_own_step`]). A `getkword` that also takes any text (INITGET
+    /// bit 128) is not this: the command line would answer it.
+    pub fn lisp_keyword_wait(&self) -> bool {
+        let Some(run) = self.lisp.run.as_ref() else { return false };
+        let steps = &self.lisp.steps;
+        if self.running.is_some() || run.handler || steps.base.is_some() || !steps.undo.is_empty() || !steps.redo.is_empty() {
+            return false;
+        }
+        matches!(&run.waiting, Some(Need::Get(req)) if req.kind == input::GetKind::Kword && req.initget.bits & 128 == 0)
+            && run.before.as_ref().is_some_and(|(before, _)| self.state().is_ok_and(|st| st.uid == run.uid && Arc::ptr_eq(before, &st.doc)))
+    }
+
+    /// Whether a person's own command `spec` may start at a clean keyword wait
+    /// ([`Session::lisp_keyword_wait`]) and be a step of the drawing itself: it records an undo
+    /// step (`spec.undoable`), so it neither joins the routine's single step nor takes anything
+    /// back. Its input is its own: the routine's prompt is set aside until the command ends, then
+    /// put back where it waited. A command with no step of its own (U, UNDO, REDO, a viewport's
+    /// stored view, a block save) would change what the routine holds without one, and is still
+    /// refused.
+    pub fn lisp_takes_its_own_step(&self, spec: &CommandSpec) -> bool {
+        self.lisp_owns_input() && spec.undoable && self.lisp_keyword_wait()
+    }
+
+    /// Set the routine's waiting `get…` prompt aside for a person's own command
+    /// ([`Session::lisp_takes_its_own_step`]).
+    pub(crate) fn lisp_hold_prompt(&mut self) {
+        if self.lisp.held.is_some() {
+            return;
+        }
+        let Some(run) = self.lisp.run.as_mut() else { return };
+        self.lisp.held = run.waiting.take();
+    }
+
+    /// Put the routine's prompt back where it waited. A routine that ended meanwhile, or a handler
+    /// that took over, keeps no prompt: the one it held is gone with it.
+    pub(crate) fn lisp_release_prompt(&mut self) {
+        let Some(need) = self.lisp.held.take() else { return };
+        if let Some(run) = self.lisp.run.as_mut()
+            && run.waiting.is_none()
+        {
+            // The command owns its separate step. The routine's step starts after it.
+            if let Some(st) = self.docs.iter().find(|st| st.uid == run.uid) {
+                run.before = Some((st.doc.clone(), st.selection.clone()));
+            }
+            run.waiting = Some(need);
+        }
+    }
+
+    /// The routine is paused in a command (`pause`): the command takes the next input, and a
+    /// person's own command may replace it after cancelling it. Any other waiting state, including
+    /// a `get…` prompt while a command happens to run, is not a replacement.
+    pub fn lisp_paused_in_command(&self) -> bool {
+        self.running.is_some() && self.lisp.run.as_ref().is_some_and(|r| matches!(r.waiting, Some(Need::Pause)))
+    }
+
+    /// A value the frames are working out for the running command's prompt
+    /// ([`Session::lisp_settle_answer`] answers it before the next input): ending that command is
+    /// the value's own. A routine yielding on its own is not this.
+    pub fn lisp_answers_prompt(&self) -> bool {
+        self.running.is_some() && self.lisp.run.as_ref().is_some_and(|r| r.deferred && matches!(r.waiting, Some(Need::Yield)))
+    }
+
+    /// Whether the running command holds the routine that owns the drawing: the routine is paused
+    /// in it (`pause`), or a value the frames are working out answers its prompt. The undo routes
+    /// end that command first ([`CommandSpec::ends_running_command`]); a routine yielding on its
+    /// own, or waiting for a `get…` prompt of its own, is not theirs to end.
+    pub fn lisp_held_by_command(&self) -> bool {
+        self.lisp_paused_in_command() || self.lisp_answers_prompt()
+    }
+
+    /// Whether the prompt waiting now takes `text` as one input, as the command line reads one
+    /// there: the routine's own `get…` prompt by its kind ([`input::GetRequest::takes`]), else the
+    /// command it paused in by the keywords, points, distances and numbers that prompt accepts, or
+    /// any word where it takes free text. A command line that names a drawing command must not be
+    /// read as the answer of a prompt that does not take it; one it does take is still an answer,
+    /// so a person can give the routine what it asks for. Non-mutating, so a refusal changes
+    /// nothing. A keyword can answer by itself; it does not make the first word of a drawing
+    /// command with arguments an answer.
+    pub(crate) fn prompt_takes(&self, text: &str, allow_keyword: bool) -> bool {
+        let t = text.trim();
+        if let Some(Need::Get(req)) = self.lisp.run.as_ref().and_then(|r| r.waiting.as_ref()) {
+            return req.takes(self, t, allow_keyword);
+        }
+        let Some(p) = self.current_prompt() else { return false };
+        if t.is_empty() {
+            return p.accept.enter;
+        }
+        if allow_keyword && p.match_keyword(t).is_some() {
+            return true;
+        }
+        if p.accept.point && self.parse_typed_point(t, self.last_point).is_some() {
+            return true;
+        }
+        if self.direct_distance_point(&p, t).is_some() {
+            return true;
+        }
+        if p.accept.number && t.parse::<f64>().is_ok_and(f64::is_finite) {
+            return true;
+        }
+        p.accept.text && !p.accept.point && !p.accept.number
+    }
+
     /// Carry on a routine that gave the interface a frame ([`Session::lisp_busy`]) until it ends or
     /// waits for input, where nothing else would: a script calls this before each input it gives,
     /// which belongs to what the routine waits for or comes after it, and once it ends; a host
@@ -620,6 +781,8 @@ impl Session {
     /// The routine finished: print its value (command-line expressions), record its undo step.
     fn lisp_end(&mut self, result: std::result::Result<Value, String>) {
         let Some(run) = self.lisp.run.take() else { return };
+        // The prompt a command held for the routine is gone with the routine.
+        self.lisp.held = None;
         let (deferred, handler) = (run.deferred, run.handler);
         self.lisp.active = false;
         let steps = std::mem::take(&mut self.lisp.steps);
@@ -655,6 +818,9 @@ impl Session {
     /// A LISP error: run `*error*` when the routine defined one, else print it.
     fn lisp_error(&mut self, e: LispError) {
         let Some(mut run) = self.lisp.run.take() else { return };
+        // The routine fails from where it waits: no prompt is held for it any more.
+        self.lisp.held = None;
+        run.waiting = None;
         // A block definition the failed routine began is dropped: a later routine's entities
         // would otherwise go into it instead of the drawing (#1662). A definition still spans
         // runs that end normally.
@@ -795,9 +961,11 @@ impl Session {
         }
     }
 
-    /// Whether commands' undo steps go into a running routine's (one step per routine).
+    /// Whether commands' undo steps go into a running routine's (one step per routine). While a
+    /// person's own command holds the routine's keyword prompt
+    /// ([`Session::lisp_takes_its_own_step`]), it records its own step instead.
     pub(crate) fn lisp_groups_undo(&self) -> bool {
-        self.lisp.active
+        self.lisp.active && self.lisp.held.is_none()
     }
 
     /// A command ends, `nested` when it ran inside another. Whether the running routine was

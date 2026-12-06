@@ -74,8 +74,12 @@ pub fn specs() -> Vec<CommandSpec> {
             )
             .noundo()
             .interactive(|_| Ok(Box::new(CompareM))),
-        CommandSpec::new("compare.next", "Next Change", |s, _| step(s, 1)).params("→ {region, of}: zoom to the next area with changes").noundo(),
-        CommandSpec::new("compare.previous", "Previous Change", |s, _| step(s, -1)).params("→ {region, of}").noundo(),
+        CommandSpec::new("compare.next", "Next Change", |s, _| step(s, 1))
+            .params("→ {region, of}: zoom to the next area with changes")
+            .noundo()
+            // It zooms to the area, which writes an active layout viewport's stored view.
+            .no_step_viewport_view(),
+        CommandSpec::new("compare.previous", "Previous Change", |s, _| step(s, -1)).params("→ {region, of}").noundo().no_step_viewport_view(),
         CommandSpec::new("compareclose", "Close Comparison", run_close).params("{}: end the comparison and its overlay").noundo(),
         export::spec(),
     ]

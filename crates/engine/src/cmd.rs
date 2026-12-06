@@ -74,6 +74,25 @@ pub type Run = fn(&mut Session, &Value) -> Result<Value>;
 pub type Enabled = fn(&Session) -> std::result::Result<(), String>;
 pub type Factory = fn(&Session) -> Result<Box<dyn Interactive>>;
 
+/// What a command changes in the drawing when it takes no undo step of its own
+/// ([`CommandSpec::noundo`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NoStep {
+    /// Nothing the drawing holds: the session's view, selection or settings only.
+    #[default]
+    Nothing,
+    /// The stored view of the active layout viewport: moving the view while an unlocked one is
+    /// active writes the viewport entity ([`crate::DocState::view_writes_drawing`]). Live
+    /// navigation (the wheel, a drag, the space mouse) is not a command, so it writes the view
+    /// inside any command; while a routine owns the drawing it does not write it
+    /// ([`crate::Session::lisp_owns_view`]), and only the routine's own commands still do.
+    ViewportView,
+    /// The drawing itself, or the steps U takes: a persisted view twist (VIEW SET, DVIEW TWist,
+    /// ZOOM Previous putting a twisted view back), REGEN's recalculated table fields, and U, UNDO,
+    /// REDO and MREDO.
+    Drawing,
+}
+
 pub struct CommandSpec {
     pub id: &'static str,
     pub label: &'static str,
@@ -85,6 +104,17 @@ pub struct CommandSpec {
     pub enabled: Enabled,
     pub run: Run,
     pub undoable: bool,
+    /// Ends the running command first, as U, UNDO, REDO and MREDO do: a routine that command holds
+    /// ([`crate::Session::lisp_held_by_command`]) is settled or cancelled by them, so they may run
+    /// where another drawing command is refused.
+    pub ends_running_command: bool,
+    /// What it changes in the drawing with no undo step of its own; an `undoable` command changes
+    /// the drawing and records a step. This is the ownership question, not the snapshot policy:
+    /// see [`CommandSpec::changes_drawing`].
+    pub no_step: NoStep,
+    /// What [`CommandSpec::no_step`] says instead when the command's own parameters decide it:
+    /// one command's modes can differ (ZOOM's Previous puts back a view, the others keep it).
+    pub no_step_params: Option<fn(&Session, &Value) -> NoStep>,
     pub interactive: Option<Factory>,
     /// Can run inside another command with a leading apostrophe.
     pub transparent: bool,
@@ -102,6 +132,9 @@ impl CommandSpec {
             enabled: has_doc,
             run,
             undoable: true,
+            ends_running_command: false,
+            no_step: NoStep::Nothing,
+            no_step_params: None,
             interactive: None,
             transparent: false,
         }
@@ -129,6 +162,61 @@ impl CommandSpec {
     pub const fn noundo(mut self) -> Self {
         self.undoable = false;
         self
+    }
+    /// Ends the running command first, as U, UNDO, REDO and MREDO do.
+    pub const fn ends_running_command(mut self) -> Self {
+        self.ends_running_command = true;
+        self
+    }
+    /// Changes the drawing, or the steps U takes, without an undo step of its own.
+    pub const fn no_step_drawing(mut self) -> Self {
+        self.no_step = NoStep::Drawing;
+        self
+    }
+    /// Moves the view that the active unlocked layout viewport keeps in the drawing.
+    pub const fn no_step_viewport_view(mut self) -> Self {
+        self.no_step = NoStep::ViewportView;
+        self
+    }
+    /// Reads what the command changes with no undo step of its own from the parameters it is run
+    /// with, for one whose modes differ ([`CommandSpec::no_step_params`]). Its answer is the one
+    /// [`CommandSpec::no_step_for`] gives for every run, so it says what the parameters do not
+    /// decide too; `no_step` stays the spec table's default.
+    pub const fn no_step_from_params(mut self, f: fn(&Session, &Value) -> NoStep) -> Self {
+        self.no_step_params = Some(f);
+        self
+    }
+    /// What running this command with `params` changes when it takes no undo step of its own.
+    pub fn no_step_for(&self, s: &Session, params: &Value) -> NoStep {
+        match self.no_step_params {
+            Some(f) => f(s, params),
+            None => self.no_step,
+        }
+    }
+    /// Whether running this command now, with `params`, would change what the drawing holds, or the
+    /// steps U takes. `undoable` records a step for its change, so it is one; `no_step` says what a
+    /// command that records none still changes, and `no_step_params` reads it from the parameters
+    /// for a command whose modes differ. Reads the session, so a view command counts only while an
+    /// unlocked layout viewport keeps the view in the drawing, and ZOOM Previous only while it
+    /// would put back a twist the drawing keeps.
+    pub fn changes_drawing(&self, s: &Session, params: &Value) -> bool {
+        self.undoable || self.no_step_writes(s, self.no_step_for(s, params))
+    }
+    /// Whether a start whose own input decides the effect (a typed or menu start,
+    /// [`crate::Session::start`]) could change the drawing, or the steps U takes. As
+    /// [`CommandSpec::changes_drawing`], but a command whose parameters decide its no-step effect
+    /// ([`CommandSpec::no_step_params`], ZOOM) counts whatever the session is: the input it takes
+    /// can choose a mode that writes, such as ZOOM's Previous. Read before that input is known.
+    pub fn may_change_drawing(&self, s: &Session) -> bool {
+        self.undoable || self.no_step_params.is_some() || self.no_step_writes(s, self.no_step)
+    }
+    /// Whether a no-step effect writes what the drawing holds ([`NoStep`]).
+    fn no_step_writes(&self, s: &Session, no_step: NoStep) -> bool {
+        match no_step {
+            NoStep::Nothing => false,
+            NoStep::ViewportView => s.view_writes_drawing(),
+            NoStep::Drawing => true,
+        }
     }
     pub const fn interactive(mut self, f: Factory) -> Self {
         self.interactive = Some(f);

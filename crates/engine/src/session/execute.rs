@@ -9,6 +9,7 @@ impl Session {
     /// for everything around it: the passes after a command (constraints, associativity, groups)
     /// are as able to panic as the command, and a panic there restores the drawing the same way.
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value> {
+        let held_prompt = self.lisp_holds_prompt();
         let before = self.state().ok().map(|s| (s.doc.clone(), s.selection.clone(), s.uid));
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.execute_guarded(id, params))) {
             Ok(r) => r,
@@ -19,6 +20,9 @@ impl Session {
                     st.restore_drawing(doc);
                     st.selection = sel;
                 }
+                if !held_prompt {
+                    self.lisp_release_prompt();
+                }
                 Err(EngineError::Internal(id.into(), crate::guard::message(&*p)))
             }
         }
@@ -27,12 +31,30 @@ impl Session {
     /// Run a command by id, unless the automation roots, its own state or the block editor refuse it.
     fn execute_guarded(&mut self, id: &str, params: &Value) -> Result<Value> {
         let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
+        // A direct JSON call cannot wait for a routine: it must not join the routine's undo step,
+        // answer its input, or change what the routine owns. `undoable` is the snapshot policy,
+        // not this question: U, UNDO, REDO and a viewport's stored view change drawing state
+        // with no step of their own ([`CommandSpec::changes_drawing`]). U, UNDO, REDO and MREDO
+        // end the command that holds a routine first ([`CommandSpec::ends_running_command`]); a
+        // routine yielding on its own, or at a prompt of its own, is still refused. A host that
+        // can defer (the desktop control queue) holds the request and asks again once the routine
+        // has ended. A script already carries the routine on before each of its own lines, so it
+        // is not refused. A person's own undoable command at a clean keyword wait takes its own
+        // step instead ([`Session::lisp_takes_its_own_step`]): the routine's prompt is set aside
+        // for it and put back after, so its input cannot answer the routine.
+        let own_step = self.lisp_takes_its_own_step(spec);
+        if self.lisp_owns_change(spec, params) && !own_step && !(spec.ends_running_command && self.lisp_held_by_command()) {
+            return Err(EngineError::Busy(spec.id.into()));
+        }
         if let Some(why) = crate::file_access::commands::refusal(spec.id) {
             return Err(EngineError::Disabled(spec.id.into(), why));
         }
         (spec.enabled)(self).map_err(|m| EngineError::Disabled(spec.id.into(), m))?;
         if let Some(why) = cmd::blocks::bedit::refused_in_editor(self, spec.id) {
             return Err(EngineError::Disabled(spec.id.into(), why));
+        }
+        if own_step {
+            self.lisp_hold_prompt();
         }
         let before = self.state().ok().map(|s| (s.doc.clone(), s.selection.clone(), s.uid));
         let editing = self.state().is_ok_and(|s| s.block_edit.is_some());
@@ -52,6 +74,9 @@ impl Session {
                 {
                     st.restore_drawing(doc.clone());
                     st.selection = sel.clone();
+                }
+                if own_step {
+                    self.lisp_release_prompt();
                 }
                 return Err(EngineError::Internal(id.into(), msg));
             }
@@ -89,6 +114,9 @@ impl Session {
         if let Some(snap) = in_routine {
             self.lisp_record_step(snap);
         }
+        if own_step {
+            self.lisp_release_prompt();
+        }
         result
     }
 
@@ -97,6 +125,12 @@ impl Session {
         if let Ok(st) = self.state_mut() {
             st.revision += 1;
         }
+    }
+
+    /// Whether moving the view would write it into the drawing's active layout viewport
+    /// ([`DocState::view_writes_drawing`]).
+    pub fn view_writes_drawing(&self) -> bool {
+        self.state().is_ok_and(|st| st.view_writes_drawing())
     }
 
     // ---------------- undo ----------------

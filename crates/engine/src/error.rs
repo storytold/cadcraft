@@ -8,6 +8,10 @@ pub enum EngineError {
     BadParams { cmd: String, msg: String },
     #[error("no active document")]
     NoDocument,
+    /// A drawing-changing command was asked to run while a LISP routine owns the drawing and
+    /// this route cannot wait for it. Nothing of the command ran.
+    #[error("command `{0}` is busy: a LISP routine is active; finish or cancel it first")]
+    Busy(String),
     #[error("{0}")]
     Other(String),
     /// A command panicked; the guard kept the drawing as it was (a bug: please report it).
