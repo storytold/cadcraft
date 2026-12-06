@@ -21,7 +21,11 @@ jobs:
     # Tracks @main so suite-wide CI fixes reach every app without a PR in each repository.
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
-      os: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && '["artcraft-k8s-main"]' || '["ubuntu-24.04"]' }}
+      # The self-hosted artcraft-k8s-main runner only for a push to, or a manual run on, main of this
+      # repository; everything else (pull requests, forks, other branches) stays on the hosted runner.
+      # To check the trusted route, a maintainer starts this workflow by hand on main (Actions > CI >
+      # Run workflow) and confirms the gate job ran on artcraft-k8s-main and passed.
+      os: ${{ github.repository == 'storytold/cadcraft' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && '["artcraft-k8s-main"]' || '["ubuntu-24.04"]' }}
       # Same craft-fonts commit as release.yml.
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
       timeout-minutes: 90
