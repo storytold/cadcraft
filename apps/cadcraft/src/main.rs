@@ -810,6 +810,13 @@ fn main() -> eframe::Result {
                 inbox
             };
             if app.session.docs.is_empty() {
+                // From the default template when the profile names one (QNEWTEMPLATE, restored
+                // above); a template that cannot be read leaves a blank drawing and says why.
+                if let Err(e) = app.session.execute("new", &serde_json::json!({})) {
+                    app.set_status(e.to_string());
+                }
+            }
+            if app.session.docs.is_empty() {
                 // In the units the profile asks for (MEASUREINIT, restored above).
                 let metric = app.session.settings.measureinit;
                 app.session.new_drawing(metric);

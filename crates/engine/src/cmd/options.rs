@@ -55,6 +55,7 @@ pub const PROFILE_VARS: &[&str] = &[
     "PICKDRAG",
     "MAXARRAY",
     "MEASUREINIT",
+    "QNEWTEMPLATE",
 ];
 
 /// The most profile entries [`restore`] reads (a saved profile is untrusted input).
@@ -178,6 +179,7 @@ pub fn reset(s: &mut Session) {
     st.selectionareaopacity = d.selectionareaopacity;
     st.pickstyle = d.pickstyle;
     st.measureinit = d.measureinit;
+    st.qnewtemplate = d.qnewtemplate;
 }
 
 fn run_options(s: &mut Session, p: &Value) -> Result<Value> {
