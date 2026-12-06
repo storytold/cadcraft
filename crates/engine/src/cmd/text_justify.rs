@@ -273,9 +273,11 @@ fn edit_texts(
             EntityKind::Text(t) => count(text(d, t)),
             EntityKind::MText(m) => count(mtext(d, m)),
             EntityKind::AttDef(a) if a.multiline.is_none() => count(text(d, &mut a.text)),
+            // A multiline attribute, or a reference with no attributes, is counted as not changed.
+            EntityKind::Insert(i) if i.attribs.is_empty() => count(false),
             EntityKind::Insert(i) => {
-                for a in i.attribs.iter_mut().filter(|a| a.multiline.is_none()) {
-                    count(text(d, &mut a.text));
+                for a in &mut i.attribs {
+                    count(a.multiline.is_none() && text(d, &mut a.text));
                 }
             }
             _ => no += 1,

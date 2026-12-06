@@ -280,6 +280,38 @@ fn justifytext_changes_attribute_definitions_and_block_attributes() {
     same(&before, &ink(s.doc().unwrap(), &t), "attribute");
 }
 
+/// A multiline attribute, and a block reference with no attributes, are counted as not changed,
+/// so the tally accounts for every object and attribute it was given.
+#[test]
+fn justifytext_counts_what_a_block_reference_leaves_unchanged() {
+    let mut s = Session::new();
+    let mh = handle(&s.execute("mtext", &json!({"at": [0, 0], "text": "M", "height": 1})).unwrap());
+    let m = mtext_of(&s, mh);
+    s.execute("attdef", &json!({"tag": "T", "default": "ONE", "at": [0, 15], "height": 3})).unwrap();
+    s.execute("line", &json!({"points": [[0, 0], [1, 1]]})).unwrap();
+    let handles: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+    s.execute("block", &json!({"name": "Eq", "handles": handles, "base": [0, 0], "keep": "delete"})).unwrap();
+    let ins = handle(&s.execute("insert", &json!({"name": "Eq", "at": [100, 200]})).unwrap());
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(ins, |e| {
+            if let EntityKind::Insert(i) = &mut e.kind {
+                let mut two = i.attribs[0].clone();
+                two.multiline = Some(cadcraft_doc::MultilineAttrib { mtext: m, read_as: "M".into() });
+                i.attribs.push(two);
+            }
+        })
+        .unwrap();
+    let r = s.execute("justifytext", &json!({"handles": [ins.hex()], "justify": "MC"})).unwrap();
+    assert_eq!((r["changed"].clone(), r["ignored"].clone()), (json!(1), json!(1)), "{r}");
+
+    let line = handle(&s.execute("line", &json!({"points": [[0, 0], [2, 2]]})).unwrap());
+    s.execute("block", &json!({"name": "Bare", "handles": [line.hex()], "base": [0, 0], "keep": "delete"})).unwrap();
+    let bare = handle(&s.execute("insert", &json!({"name": "Bare", "at": [0, 0]})).unwrap());
+    let r = s.execute("justifytext", &json!({"handles": [bare.hex()], "justify": "MC"})).unwrap();
+    assert_eq!((r["changed"].clone(), r["ignored"].clone()), (json!(0), json!(1)), "{r}");
+}
+
 #[test]
 fn justifytext_at_the_command_line_is_one_undo_step() {
     let (mut s, h) = session_with_text(json!({"at": [10, 5], "text": "Line", "height": 2}));
