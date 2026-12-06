@@ -1676,17 +1676,6 @@ fn proxy_drawing() -> (Session, cadcraft_doc::Handle, cadcraft_doc::Handle) {
     (s, line, proxy)
 }
 
-/// The y of the line a proxy draws.
-fn proxy_picture_y(s: &Session, proxy: cadcraft_doc::Handle) -> f64 {
-    match &s.doc().unwrap().entity(proxy).unwrap().kind {
-        EntityKind::Unknown(u) => match &u.graphics[0].kind {
-            EntityKind::Line(l) => l.a.y,
-            _ => f64::NAN,
-        },
-        _ => f64::NAN,
-    }
-}
-
 #[test]
 fn erase_takes_a_proxy_but_move_does_not() {
     let (mut s, line, proxy) = proxy_drawing();
@@ -1698,10 +1687,10 @@ fn erase_takes_a_proxy_but_move_does_not() {
     // A window round both: the line moves, the proxy stays where it is.
     s.input(Input::Point(Vec2::new(-1.0, -1.0))).unwrap();
     s.input(Input::Point(Vec2::new(11.0, 6.0))).unwrap();
+    assert_eq!(s.selection(), vec![line], "the window took the line and left the proxy");
     s.input(Input::Enter).unwrap();
     s.input(Input::Point(Vec2::new(0.0, 0.0))).unwrap();
     s.input(Input::Point(Vec2::new(0.0, 20.0))).unwrap();
-    assert_eq!(proxy_picture_y(&s, proxy), 5.0, "a window round the proxy did not move it");
     assert!(matches!(&s.doc().unwrap().entity(line).unwrap().kind, EntityKind::Line(l) if l.a.y == 20.0), "the line in the window moved");
     let (mut s, line, proxy) = proxy_drawing();
     // ERASE's takes it, by a pick and by a window, and takes the line with it.
@@ -1792,14 +1781,14 @@ fn a_typed_window_takes_a_proxy_at_erase_and_explode_alike() {
         }
     }
     // MOVE's typed window still leaves it.
-    let (mut s, line, proxy) = proxy_drawing();
+    let (mut s, line, _proxy) = proxy_drawing();
     s.start("move").unwrap();
     s.cmdline("w").unwrap();
     s.input(Input::Point(Vec2::new(-1.0, -1.0))).unwrap();
     s.input(Input::Point(Vec2::new(11.0, 6.0))).unwrap();
+    assert_eq!(s.selection(), vec![line], "the typed window took the line and left the proxy");
     s.input(Input::Enter).unwrap();
     s.input(Input::Point(Vec2::new(0.0, 0.0))).unwrap();
     s.input(Input::Point(Vec2::new(0.0, 20.0))).unwrap();
-    assert_eq!(proxy_picture_y(&s, proxy), 5.0, "the typed window left the proxy where it was");
     assert!(matches!(&s.doc().unwrap().entity(line).unwrap().kind, EntityKind::Line(l) if l.a.y == 20.0), "and moved the line");
 }
