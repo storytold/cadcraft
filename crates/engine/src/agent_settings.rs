@@ -43,6 +43,14 @@ pub fn save(dir: &Path, settings: &AgentSettings) -> io::Result<()> {
     crate::atomic_write::write_atomic_making_folders(&dir.join(FILE), &json)
 }
 
+/// CADCraft's own consent to agents in the open window, which counts only without the suite's
+/// `AI-MCP` flag (with it the ArtCraft Launcher's switch decides): a Control Port set in Options ›
+/// AI Agents, as a saved Control Port lets agents connect in PhotoCraft. The default (0) is off.
+/// Allow Agent Control off still refuses them: the link and `cadcraft-cli mcp` check it too.
+pub fn consent(settings: &AgentSettings) -> bool {
+    (1..=u32::from(u16::MAX)).contains(&settings.control_port)
+}
+
 /// The roots agent requests run in, for the agent folders `read` and `write`. A folder that is
 /// missing or can't be opened grants nothing in its direction, and with neither every file is
 /// refused: leaving the roots out would confine nothing. The error names the folders that could

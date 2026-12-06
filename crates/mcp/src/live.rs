@@ -1,9 +1,10 @@
-//! Plain `cadcraft-cli mcp` with the suite's `AI-MCP` flag: tools go to the open CADCraft window
-//! while the ArtCraft Launcher's switch lets agents use it, found through the connection file the
-//! app publishes in its settings folder, and otherwise to a session without a window, as `mcp`
-//! always did (`--headless` forces that). The file is read again on every tool call, so the app may
-//! start, quit or move to another port while the MCP client stays connected; the client's
-//! configuration holds no port and no token.
+//! Plain `cadcraft-cli mcp`: tools go to the open CADCraft window while the person lets agents use
+//! it, found through the connection file the app publishes in its settings folder, and otherwise to
+//! a session without a window, as `mcp` always did (`--headless` forces that). With the suite's
+//! `AI-MCP` flag the ArtCraft Launcher's switch lets agents in; without it a Control Port set in
+//! Options › AI Agents ([`agent_settings::consent`]). The file is read again on every tool call, so
+//! the app may start, quit or move to another port while the MCP client stays connected; the
+//! client's configuration holds no port and no token.
 //!
 //! While agents may use the app but it is closed, Options › AI Agents › When CADCraft is closed (or
 //! `--when-closed`) decides: start the app and wait for it, work without a window, or an error that
@@ -35,11 +36,11 @@ pub const APP_NAME: &str = "CADCraft";
 /// The desktop app's file name beside the CLI (without `.exe`).
 const APP_EXE: &str = "cadcraft";
 
-/// Whether agents may use the open window now: with the suite's `AI-MCP` flag, the ArtCraft
-/// Launcher's switch. CADCraft had no agent consent of its own before the switch (`--control` is a
-/// launch option, not a consent), so without the flag agents get no window this way.
-pub fn agents_allowed_now() -> bool {
-    agents::agents_allowed(agents::mcp_flag(), agents::launcher_allows(LAUNCHER_APP_ID), false)
+/// Whether agents may use the open window now, with the agent `settings` saved in the settings
+/// folder: with the suite's `AI-MCP` flag, the ArtCraft Launcher's switch; without it, CADCraft's
+/// own consent ([`agent_settings::consent`]).
+pub fn agents_allowed_now(settings: &agent_settings::AgentSettings) -> bool {
+    agents::agents_allowed(agents::mcp_flag(), agents::launcher_allows(LAUNCHER_APP_ID), agent_settings::consent(settings))
 }
 
 /// The default agent folder, `Documents/ArtCraft/Agents/CADCraft`.
@@ -75,8 +76,9 @@ pub struct LiveConfig {
     /// Starts the app; `None` when this install can't (no app beside the CLI).
     pub launch: Option<LaunchFn>,
     pub launch_timeout: Duration,
-    /// Whether the person lets agents use the open app ([`agents_allowed_now`]); tests replace it.
-    pub allowed: fn() -> bool,
+    /// Whether the person lets agents use the open app, given the saved agent settings
+    /// ([`agents_allowed_now`]); tests replace it.
+    pub allowed: fn(&agent_settings::AgentSettings) -> bool,
     /// The default agent folder for an empty folder setting ([`default_folder`]); tests replace it.
     pub default_folder: Option<PathBuf>,
 }
@@ -106,22 +108,28 @@ struct HeadlessSession {
 
 type Shared = agents::Live<Arc<Mutex<Remote>>, Arc<Mutex<HeadlessSession>>>;
 
-/// The backend of plain `cadcraft-cli mcp` with the `AI-MCP` flag: each call goes where
+/// The backend of plain `cadcraft-cli mcp`: each call goes where
 /// [`craft_control::agents::Live::resolve`] says.
 pub struct Live {
     shared: Shared,
     config_dir: PathBuf,
     default_folder: Option<PathBuf>,
-    allowed: fn() -> bool,
+    allowed: fn(&agent_settings::AgentSettings) -> bool,
 }
 
 impl Live {
     /// The lookup with `cfg`; nothing is looked up until the first call.
     pub fn new(cfg: LiveConfig) -> Self {
         let LiveConfig { config_dir, when_closed, read_root, write_root, launch, launch_timeout, allowed, default_folder } = cfg;
-        let consent = move |dir: &Path| Consent::new(allowed(), agent_settings::load(dir));
+        let consent = move |dir: &Path| {
+            let settings = agent_settings::load(dir);
+            Consent::new(allowed(&settings), settings)
+        };
         let connect = |w: &Window| Remote::signed_in(&w.addr(), w.token.clone()).map(|r| Arc::new(Mutex::new(r))).map_err(|e| e.to_string());
-        let headless = move |folders: &HeadlessFolders| headless_session(folders, allowed()).map(|h| Arc::new(Mutex::new(h)));
+        let settings_dir = config_dir.clone();
+        let headless = move |folders: &HeadlessFolders| {
+            headless_session(folders, allowed(&agent_settings::load(&settings_dir))).map(|h| Arc::new(Mutex::new(h)))
+        };
         let mut shared = agents::LiveConfig::new(APP_NAME, config_dir.clone(), consent, connect, headless);
         shared.when_closed = when_closed;
         shared.read_roots = read_root.into_iter().collect();
@@ -163,14 +171,14 @@ impl Backend for Live {
         match self.shared.current() {
             Some(Route::Window(_)) => true,
             Some(Route::Headless(_)) => false,
-            None => (self.allowed)(),
+            None => (self.allowed)(&agent_settings::load(&self.config_dir)),
         }
     }
     fn describe(&self) -> String {
         match self.shared.current() {
             Some(Route::Window(window)) => window.lock().unwrap_or_else(PoisonError::into_inner).describe(),
             Some(Route::Headless(session)) => session.lock().unwrap_or_else(PoisonError::into_inner).backend.describe(),
-            None => "the open CADCraft window while ArtCraft Launcher › Settings › AI agents lets agents use it, otherwise a headless session".into(),
+            None => "the open CADCraft window while agents may use it, otherwise a headless session".into(),
         }
     }
     fn agent_folders(&mut self) -> Result<Value, String> {
@@ -265,7 +273,7 @@ mod tests {
         write_connection(dir, &Connection::new(port, token_file, "CADCraft test")).unwrap();
     }
 
-    fn live(dir: &Path, allowed: fn() -> bool, when_closed: Option<WhenAppClosed>) -> Live {
+    fn live(dir: &Path, allowed: fn(&agent_settings::AgentSettings) -> bool, when_closed: Option<WhenAppClosed>) -> Live {
         let mut cfg = LiveConfig::new(dir.to_path_buf());
         cfg.allowed = allowed;
         cfg.when_closed = when_closed;
@@ -280,7 +288,7 @@ mod tests {
         let dir = temp("window");
         let (port, seen) = agent_server(TOKEN);
         publish(&dir, port, TOKEN);
-        let mut live = live(&dir, || true, None);
+        let mut live = live(&dir, |_| true, None);
         assert_eq!(live.call("ping", json!({})), Ok(json!({"window": true})));
         assert_eq!(live.call("drawing.inspect", json!({})), Ok(json!({"window": true})));
         assert!(live.has_ui());
@@ -296,7 +304,7 @@ mod tests {
     #[test]
     fn live_without_the_switch_works_without_a_window() {
         let dir = temp("no-switch");
-        let mut live = live(&dir, || false, None);
+        let mut live = live(&dir, |_| false, None);
         assert_eq!(live.call("ping", json!({})), Ok(json!("pong")));
         assert!(!live.has_ui());
         assert_eq!(live.agent_folders().unwrap()["confined"], json!(false));
@@ -313,10 +321,10 @@ mod tests {
         drop(gone);
         publish(&dir, port, TOKEN);
 
-        let err = live(&dir, || true, Some(WhenAppClosed::Error)).call("ping", json!({})).unwrap_err();
+        let err = live(&dir, |_| true, Some(WhenAppClosed::Error)).call("ping", json!({})).unwrap_err();
         assert!(err.contains("isn't running"), "{err}");
 
-        let mut headless = live(&dir, || true, Some(WhenAppClosed::Headless));
+        let mut headless = live(&dir, |_| true, Some(WhenAppClosed::Headless));
         assert_eq!(headless.call("ping", json!({})), Ok(json!("pong")));
         let folders = headless.agent_folders().unwrap();
         assert_eq!(folders["confined"], json!(true));
@@ -336,7 +344,7 @@ mod tests {
         let dir = temp("bad-token");
         let (port, seen) = agent_server(OTHER);
         publish(&dir, port, TOKEN);
-        let err = live(&dir, || true, Some(WhenAppClosed::Error)).call("drawing.inspect", json!({})).unwrap_err();
+        let err = live(&dir, |_| true, Some(WhenAppClosed::Error)).call("drawing.inspect", json!({})).unwrap_err();
         assert!(err.contains("did not prove"), "{err}");
         assert!(seen.lock().unwrap().iter().all(|req| req["method"] != "drawing.inspect"));
         let _ = std::fs::remove_dir_all(dir);

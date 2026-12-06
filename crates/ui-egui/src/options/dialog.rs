@@ -90,20 +90,20 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
 /// AI Agents tab: the shared Agents page (`craft_automation::ui::agents`) over the agent settings.
 /// Unlike the other tabs it doesn't go through OPTIONS: no command may change these settings, or an
 /// agent in the window could widen its own folders. They are saved at once for `cadcraft-cli mcp`
-/// too ([`crate::agents::Agents::set_settings`]).
+/// too ([`crate::agents::Agents::set_settings`]). With the suite's `AI-MCP` flag the ArtCraft
+/// Launcher's switch lets agents in; without it the page shows Allow Agent Control and Control Port,
+/// as PhotoCraft's does, and a Control Port set there lets them in.
 #[cfg(not(target_arch = "wasm32"))]
 fn agents(app: &mut CadApp, ui: &mut egui::Ui) {
     use craft_ui::patterns::preferences::SettingsDraft;
-    if !app.agents.mcp_flag() {
-        // CADCraft had no agent consent of its own before the launcher's switch, so without the
-        // flag there is nothing to set here.
+    let mcp_flag = app.agents.mcp_flag();
+    if !mcp_flag {
         hint(
             ui,
             crate::tl!(
-                "AI apps reach the open CADCraft window once ArtCraft Launcher › Settings › AI agents is available on this computer. Until then they work with CADCraft without a window."
+                "Set a Control Port to let AI apps work in this window through cadcraft-cli mcp. With port 0 they work with CADCraft without a window."
             ),
         );
-        return;
     }
     app.agents.page_shown(ui.ctx().cumulative_frame_nr());
     let mut draft = SettingsDraft::default();
@@ -112,7 +112,7 @@ fn agents(app: &mut CadApp, ui: &mut egui::Ui) {
         return;
     }
     let status = app.agents.status();
-    let out = craft_automation::ui::agents::AgentsPage::new(AGENTS_PAGE, &mut draft, &status).mcp_flag(true).show(ui);
+    let out = craft_automation::ui::agents::AgentsPage::new(AGENTS_PAGE, &mut draft, &status).mcp_flag(mcp_flag).show(ui);
     if !out.changed {
         return;
     }

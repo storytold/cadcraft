@@ -89,7 +89,7 @@ impl Remote {
         Ok(r)
     }
     /// The open window's agent server at `addr` (`127.0.0.1:<port>` from the connection file the
-    /// app publishes while the ArtCraft Launcher's switch lets agents in), signed in with the
+    /// app publishes while agents may use it), signed in with the
     /// challenge handshake and `token` from the token file it names: the app proves it holds the
     /// token before anything derived from it is sent, so a program that took the port of an app
     /// that quit learns nothing.

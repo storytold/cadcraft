@@ -1,7 +1,8 @@
-//! Agents in the open window. While the ArtCraft Launcher's switch (Settings › AI agents) lets agents
-//! use CADCraft, the app serves its control channel on loopback for them, with a token kept in its
+//! Agents in the open window. While the person lets agents use CADCraft (with the suite's `AI-MCP`
+//! flag the ArtCraft Launcher's switch, Settings › AI agents; without it a Control Port set in
+//! Options › AI Agents, [`agent_settings::consent`]), the app serves its control channel on loopback for them, with a token kept in its
 //! settings folder, and publishes where in `agent-connection.json` beside it; `cadcraft-cli mcp`
-//! reads that file on every tool call. When the switch turns off, the server stops and the file
+//! reads that file on every tool call. When that turns off, the server stops and the file
 //! goes, without a restart. The link, the switch and the Agents page are the framework's
 //! (`craft_automation::agents`, `craft_automation::ui::agents`); CADCraft runs the requests through
 //! its own control methods ([`crate::control::handle`]), held to the agent folders of Options › AI
@@ -138,10 +139,10 @@ impl Agents {
         self.switch.as_ref().is_some_and(AgentSwitch::mcp_flag)
     }
 
-    /// Whether the launcher's switch lets agents use CADCraft now.
+    /// Whether agents may use CADCraft now: with the suite's `AI-MCP` flag the launcher's switch,
+    /// without it a Control Port set in Options › AI Agents ([`agent_settings::consent`]).
     pub fn allowed(&self) -> bool {
-        // CADCraft had no consent of its own before the switch.
-        self.switch.as_ref().is_some_and(|switch| switch.allows(false))
+        self.switch.as_ref().is_some_and(|switch| switch.allows(agent_settings::consent(&self.settings)))
     }
 
     /// The agent settings of Options › AI Agents.
@@ -443,15 +444,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Without the suite's `AI-MCP` flag CADCraft takes no agents this way: it had no consent of
-    /// its own before the launcher's switch.
+    /// Without the suite's `AI-MCP` flag, nothing listens until the person sets a Control Port in
+    /// Options › AI Agents: then the window serves agents on it and publishes the connection
+    /// `cadcraft-cli mcp` finds, as with the launcher's switch; Allow Agent Control off stops it.
     #[test]
-    fn without_the_flag_nothing_listens() {
+    fn without_the_flag_a_control_port_lets_agents_in() {
         let dir = temp("no-flag");
-        let mut agents = Agents::new(AgentLink::new(Some(dir.clone()), "CADCraft test"), AgentSwitch::fixed(false, true), Some(dir.clone()));
-        agents.sync(&egui::Context::default());
-        assert_eq!(agents.status().port, None);
+        let ctx = egui::Context::default();
+        let mut agents = Agents::new(AgentLink::new(Some(dir.clone()), "CADCraft test"), AgentSwitch::fixed(false, false), Some(dir.clone()));
+        agents.sync(&ctx);
+        assert_eq!(agents.status().port, None, "off by default");
         assert!(read_connection(&dir).unwrap().is_none());
+
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let mut on = agents.settings().clone();
+        on.control_port = u32::from(free);
+        agents.set_settings(on.clone()).unwrap();
+        agents.sync(&ctx);
+        assert_eq!(agents.status().port, Some(free), "{:?}", agents.status());
+        assert_eq!(read_connection(&dir).unwrap().map(|c| c.port), Some(free), "published for the CLI");
+
+        let mut refused = on;
+        refused.allow_agent_control = false;
+        agents.set_settings(refused).unwrap();
+        agents.sync(&ctx);
+        assert_eq!(agents.status().port, None, "Allow Agent Control off refuses agents");
         let _ = std::fs::remove_dir_all(dir);
     }
 
