@@ -129,12 +129,16 @@ impl AutomationRoots {
         }
         // The agent settings hold the person's consent to agents and the agent folders: an agent
         // must not write them, also when the write root holds the settings folder.
-        if target.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(crate::agent_settings::FILE)) {
+        if target.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(AGENT_SETTINGS_FILE)) {
             return Err(format!("automation path rejected: the agent settings file cannot be written: {path}"));
         }
         Ok(())
     }
 }
+
+/// The agent settings file in the settings folder (`agent_settings::FILE`): agent writes may not
+/// name it ([`AutomationRoots::check`]).
+pub const AGENT_SETTINGS_FILE: &str = "agent-settings.json";
 
 thread_local! {
     /// The roots in force on this thread.
@@ -492,12 +496,12 @@ mod tests {
     #[test]
     fn the_agent_settings_file_is_never_written() {
         let (base, roots) = folders("agent-settings");
-        std::fs::write(base.join("out").join(crate::agent_settings::FILE), "{}").unwrap();
-        for name in [crate::agent_settings::FILE.to_string(), crate::agent_settings::FILE.to_uppercase()] {
+        std::fs::write(base.join("out").join(AGENT_SETTINGS_FILE), "{}").unwrap();
+        for name in [AGENT_SETTINGS_FILE.to_string(), AGENT_SETTINGS_FILE.to_uppercase()] {
             let e = roots.check(s(base.join("out").join(&name)), Access::Write).unwrap_err();
             assert!(e.contains("agent settings"), "{name}: {e}");
         }
-        assert_eq!(roots.check(s(base.join("out").join(crate::agent_settings::FILE)), Access::Read), Ok(()));
+        assert_eq!(roots.check(s(base.join("out").join(AGENT_SETTINGS_FILE)), Access::Read), Ok(()));
         assert_eq!(roots.check(s(base.join("out/settings.json")), Access::Write), Ok(()));
     }
 

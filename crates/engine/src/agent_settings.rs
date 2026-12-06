@@ -15,7 +15,7 @@ pub use craft_control::agents::{AgentSettings, WhenAppClosed};
 use crate::file_access::AutomationRoots;
 
 /// The settings file in the settings folder.
-pub const FILE: &str = "agent-settings.json";
+pub const FILE: &str = crate::file_access::AGENT_SETTINGS_FILE;
 
 /// The largest settings file read; the settings are a few short fields.
 const MAX_BYTES: usize = 64 * 1024;
