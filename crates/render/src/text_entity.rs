@@ -37,8 +37,8 @@ fn text_params(d: &Drawing, t: &cadcraft_doc::Text) -> (cadcraft_fonts::TextFont
         oblique: t.oblique,
         h,
         v,
-        backwards: ts.backwards,
-        upside_down: ts.upside_down,
+        backwards: t.backwards,
+        upside_down: t.upside_down,
     };
     (font, p)
 }
@@ -81,11 +81,94 @@ fn mtext_color(c: Option<cadcraft_fonts::MTextColor>, rgb: Ink) -> Ink {
     }
 }
 
-pub(crate) fn mtext(b: &mut Builder, ctx: &Ctx, t: &cadcraft_doc::MText, rgb: Ink, lw: f32) {
+pub(crate) fn mtext(b: &mut Builder, ctx: &Ctx, layer: &str, t: &cadcraft_doc::MText, rgb: Ink, lw: f32) {
     let l = layout_mtext_entity(ctx.d, t);
+    let layer_name = if layer == "0" { ctx.block_layer.as_deref().unwrap_or("0") } else { layer };
+    let layer_color = ctx.layer_color(layer_name).unwrap_or(Color::Index(7));
+    if b.opts.fill
+        && let Some(bg) = &t.background
+        && (bg.mask & 0x03) != 0
+        && let tris = mtext_bg_tris(ctx.d, t, &l, bg.scale)
+        && !tris.is_empty()
+    {
+        let n = b.list.prims.len();
+        let use_mask = (bg.mask & 2) != 0 || bg.color.is_none();
+        let fill_ink = match bg.color {
+            Some(c) if !use_mask => ink(c, layer_color, ctx.block_color),
+            _ => Ink { rgb: Rgb(255, 255, 255), aci7: false, aci: 0 },
+        };
+        b.tris(ctx, fill_ink, &tris);
+        if use_mask && let Some(p) = b.list.prims.get_mut(n) {
+            p.kind = super::Kind::Mask;
+        }
+    }
     for p in &l.pieces {
         b.shaped(ctx, mtext_color(p.color, rgb), lw, &p.shaped);
     }
+}
+
+/// The background's triangles: two per column, each column's box grown by its own text and the
+/// border offset, so the gutters between columns stay unmasked.
+fn mtext_bg_tris(d: &Drawing, t: &cadcraft_doc::MText, l: &cadcraft_fonts::MTextLayout, scale: f64) -> Vec<cadcraft_geom::Vec2> {
+    let rot = if t.rotation.is_finite() { t.rotation } else { 0.0 };
+    let u_owned;
+    let u = if rot == 0.0 {
+        l
+    } else {
+        u_owned = layout_mtext_entity(d, &cadcraft_doc::MText { rotation: 0.0, background: None, ..t.clone() });
+        &u_owned
+    };
+    let mut boxes = u.column_bounds.clone();
+    // Each point grows the column nearest to it across: the last one starting at or left of it,
+    // or the next one when that is closer.
+    let mut starts: Vec<(f64, usize)> = boxes.iter().map(|c| c.min.x).zip(0..).collect();
+    starts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for stroke in &u.strokes {
+        // The column of the stroke's point before this one. A stroke that goes on into another
+        // column (text too wide for its own) crosses the gutter: the column it comes from grows
+        // to its far end too, so the whole of it is behind that column's quad.
+        let mut from: Option<usize> = None;
+        for q in stroke {
+            if !q.is_finite() {
+                from = None;
+                continue;
+            }
+            let k = starts.partition_point(|(x, _)| *x <= q.x);
+            let next = starts.get(k).map(|&(x, i)| (x - q.x, i));
+            let prev = k.checked_sub(1).and_then(|k| starts.get(k)).map(|&(_, i)| (boxes.get(i).map_or(0.0, |c| q.x - c.max.x), i));
+            let nearest = match (prev, next) {
+                (Some((past, i)), Some((short, j))) => {
+                    if short < past {
+                        j
+                    } else {
+                        i
+                    }
+                }
+                (Some((_, i)), None) | (None, Some((_, i))) => i,
+                (None, None) => break,
+            };
+            for column in [Some(nearest), from.filter(|i| *i != nearest)].into_iter().flatten() {
+                if let Some(c) = boxes.get_mut(column) {
+                    c.add(*q);
+                }
+            }
+            from = Some(nearest);
+        }
+    }
+    let gap = (scale - 1.0).clamp(0.0, 4.0) * t.height.max(0.0);
+    let at = t.insert.xy();
+    let (x, y) = (cadcraft_geom::Vec2::from_angle(rot), cadcraft_geom::Vec2::from_angle(rot).perp());
+    let turn = |p: cadcraft_geom::Vec2| at + x * (p.x - at.x) + y * (p.y - at.y);
+    let mut tris = Vec::with_capacity(boxes.len() * 6);
+    for bounds in boxes {
+        if !(bounds.width().is_finite() && bounds.height().is_finite()) || bounds.width() <= 0.0 || bounds.height() <= 0.0 {
+            continue;
+        }
+        let (lo, hi) = (bounds.min - cadcraft_geom::Vec2::new(gap, gap), bounds.max + cadcraft_geom::Vec2::new(gap, gap));
+        let [p0, p1, p2, p3] = [lo, cadcraft_geom::Vec2::new(hi.x, lo.y), hi, cadcraft_geom::Vec2::new(lo.x, hi.y)].map(turn);
+        tris.extend([p0, p1, p2, p0, p2, p3]);
+    }
+    tris
 }
 
 /// A TEXT's justification as the fonts' alignment (used where text is placed outside a build).
