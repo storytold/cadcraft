@@ -73,11 +73,17 @@ fn explode_block_ref(d: &cadcraft_doc::Drawing, e: &Entity, ins: &cadcraft_doc::
                 })
             })
             .map(|mut ne| {
-                inherit_from_reference(d, e, &mut ne, ins.block.starts_with("PROXY_"));
+                inherit_from_reference(d, e, &mut ne, is_proxy_block(blk));
                 ne
             })
             .collect(),
     )
+}
+
+/// Whether a block is the picture of a proxy made by [`proxies_to_blocks`]: its name and its description,
+/// which a block of the user's making does not carry together.
+fn is_proxy_block(b: &cadcraft_doc::Block) -> bool {
+    b.name.starts_with("PROXY_") && b.description.starts_with("Picture of a ") && b.description.ends_with(" object")
 }
 
 /// What a piece of an exploded reference takes from the reference: layer 0 becomes the reference's

@@ -1639,21 +1639,24 @@ mod proxy_objects_import_on_open_tests {
     #[test]
     fn exploding_an_ordinary_block_leaves_its_by_block_linetype_and_lineweight_as_before() {
         use cadcraft_doc::{Block, Insert, Lineweight};
-        let mut d = Drawing::new_metric();
-        let mut line = Entity::new(Handle(1), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(10.0, 0.0, 0.0) }));
-        line.common.linetype = "ByBlock".into();
-        line.common.lineweight = Lineweight::ByBlock;
-        let mut block = Block::new("BOX");
-        block.entities.push(line);
-        d.blocks.insert("BOX".into(), std::sync::Arc::new(block));
-        let common = Common { linetype: "DASHED".into(), lineweight: Lineweight::Mm100(50), ..Common::default() };
-        let reference = d.add(&Space::Model, common, EntityKind::Insert(Insert { block: "BOX".into(), ..Default::default() })).unwrap();
-        let mut s = Session::new();
-        add_read(&mut s, d, false, "a.dxf", None);
-        s.execute("explode", &json!({"handles": [reference.hex()]})).unwrap();
-        let piece = s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::Line(_))).cloned().expect("the block's line");
-        assert!(piece.common.linetype.eq_ignore_ascii_case("ByBlock"), "general EXPLODE is not changed by this PR");
-        assert_eq!(piece.common.lineweight, Lineweight::ByBlock);
+        // A user's block named like a generated one is still an ordinary block.
+        for name in ["BOX", "PROXY_BOX"] {
+            let mut d = Drawing::new_metric();
+            let mut line = Entity::new(Handle(1), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(10.0, 0.0, 0.0) }));
+            line.common.linetype = "ByBlock".into();
+            line.common.lineweight = Lineweight::ByBlock;
+            let mut block = Block::new(name);
+            block.entities.push(line);
+            d.blocks.insert(name.into(), std::sync::Arc::new(block));
+            let common = Common { linetype: "DASHED".into(), lineweight: Lineweight::Mm100(50), ..Common::default() };
+            let reference = d.add(&Space::Model, common, EntityKind::Insert(Insert { block: name.into(), ..Default::default() })).unwrap();
+            let mut s = Session::new();
+            add_read(&mut s, d, false, "a.dxf", None);
+            s.execute("explode", &json!({"handles": [reference.hex()]})).unwrap();
+            let piece = s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::Line(_))).cloned().expect("the block's line");
+            assert!(piece.common.linetype.eq_ignore_ascii_case("ByBlock"), "general EXPLODE is not changed by this PR");
+            assert_eq!(piece.common.lineweight, Lineweight::ByBlock);
+        }
     }
     #[test]
     fn proxies_can_become_blocks_that_explode_back_into_their_picture() {
