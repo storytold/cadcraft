@@ -164,6 +164,34 @@ fn restoring_the_current_layer_keeps_the_previous_undo_step() {
 }
 
 #[test]
+fn saving_in_a_routine_after_restoring_the_layer_keeps_the_drawing_clean() {
+    use cadcraft_engine::cmd::file::{IoHooks, set_io};
+
+    set_io(IoHooks {
+        read: |b, n| cadcraft_io::read(b, n).map_err(|e| e.to_string()),
+        write: |d, n| cadcraft_io::write(d, n).map_err(|e| e.to_string()),
+        plot: None,
+    });
+    let temp = crate::temp_dir::TempDir::new("lisp-save");
+    let path = temp.path_str("drawing.dxf");
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({ "name": "Other" })).unwrap();
+    s.execute("setvar", &json!({ "name": "CLAYER", "value": "0" })).unwrap();
+    s.execute("saveas", &json!({ "path": path })).unwrap();
+    let saved_before = std::fs::read(&path).unwrap();
+    s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    assert!(s.state().unwrap().is_dirty());
+
+    s.cmdline(r#"(progn (setvar "CLAYER" "Other") (setvar "CLAYER" "0") (command "_.QSAVE") (princ))"#).unwrap();
+
+    assert_ne!(std::fs::read(&path).unwrap(), saved_before, "QSAVE wrote the line");
+    assert!(!s.state().unwrap().is_dirty(), "the routine left the drawing as saved");
+    s.execute("u", &json!({})).unwrap();
+    assert!(s.doc().unwrap().model.is_empty(), "Undo takes back the line");
+    assert!(s.state().unwrap().is_dirty(), "the saved file still contains the line");
+}
+
+#[test]
 fn restoring_the_layer_after_drawing_keeps_the_routines_undo_step() {
     let mut s = Session::new();
     s.execute("layer.new", &json!({ "name": "Other" })).unwrap();

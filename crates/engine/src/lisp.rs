@@ -638,7 +638,10 @@ impl Session {
         {
             // Restoring drawing settings can change the Arc without leaving an edit to undo.
             if sel == st.selection && doc.model.content_token() == st.doc.model.content_token() && doc == st.doc {
-                st.doc = doc;
+                // Keep the saved Arc if the routine saved this drawing after restoring its settings.
+                if !Arc::ptr_eq(&st.doc, &st.saved) {
+                    st.doc = doc;
+                }
             } else {
                 st.push_undo(crate::Snapshot { label: run.label.clone(), doc, selection: sel });
                 st.revision += 1;
