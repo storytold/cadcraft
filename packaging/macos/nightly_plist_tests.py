@@ -198,5 +198,18 @@ class NightlyMetadata(unittest.TestCase):
             self.assertEqual(plistlib.loads((retained / "Info.plist").read_bytes())["CADCraftVersion"], VERSION)
 
 
+class BundleLocalizations(unittest.TestCase):
+    def test_plist_lists_every_shipped_catalog_language(self):
+        i18n = HERE.parents[1] / "crates" / "ui-egui" / "src" / "i18n"
+        apple = {"pt_br": "pt-BR", "zh": "zh-Hans"}
+        shipped = {"en"}
+        for tsv in i18n.glob("*.tsv"):
+            if tsv.stem != "zh_shared":
+                shipped.add(apple.get(tsv.stem, tsv.stem))
+        listed = plistlib.loads((HERE / "Info.plist.in").read_bytes())["CFBundleLocalizations"]
+        self.assertEqual(len(listed), len(set(listed)))
+        self.assertEqual(set(listed), shipped)
+
+
 if __name__ == "__main__":
     unittest.main()
