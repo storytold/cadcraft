@@ -180,8 +180,9 @@ mod imp {
                 Some(Value::Int(i32::from_ne_bytes(u32::from_ne_bytes(bytes).to_ne_bytes())))
             }
             REG_SZ | REG_EXPAND_SZ => {
-                // Bound the text before decoding: UTF-16 is two bytes per unit.
-                if raw.bytes.len() / 2 > MAX_STRING {
+                // Bound the text before decoding: UTF-16 is two bytes per unit, and the stored
+                // value ends with a NUL unit, so a string of exactly the limit still passes.
+                if raw.bytes.len() / 2 > MAX_STRING + 1 {
                     return None;
                 }
                 let units: Vec<u16> = raw.bytes.chunks(2).filter_map(|c| <[u8; 2]>::try_from(c).ok()).map(u16::from_le_bytes).collect();
