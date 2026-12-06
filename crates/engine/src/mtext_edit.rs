@@ -353,8 +353,8 @@ impl Formatted {
         }
     }
 
-    /// Set the indents (in drawing units, as `\p` codes have them) of the paragraphs `range` touches: `first` is relative
-    /// to `left`.
+    /// Set the indents (in the paragraphs' own units: drawing units, or text heights when their `\p` code carries the
+    /// `x` flag) of the paragraphs `range` touches: `first` is relative to `left`.
     pub fn set_indents(&mut self, range: std::ops::Range<usize>, first: f64, left: f64) {
         if first.is_finite() && left.is_finite() {
             let left = left.clamp(0.0, MAX_INDENT);
@@ -365,7 +365,7 @@ impl Formatted {
         }
     }
 
-    /// Add a tab stop at `pos` drawing units to the paragraphs `range` touches.
+    /// Add a tab stop at `pos` (in the paragraphs' own units) to the paragraphs `range` touches.
     pub fn add_tab(&mut self, range: std::ops::Range<usize>, pos: f64, kind: TabKind) {
         if !pos.is_finite() || !(0.0..=MAX_INDENT).contains(&pos) {
             return;
@@ -614,10 +614,10 @@ mod tests {
         f.set_indents(0..0, -2.0, 4.0);
         f.add_tab(0..3, 4.0, TabKind::Left);
         let c = f.to_contents();
-        assert!(c.starts_with("\\pxi-2,l4,t4;one"), "{c}");
+        assert!(c.starts_with("\\pi-2,l4,t4;one"), "{c}");
         f.make_list(0..f.len(), ListStyle::Number, 3.0);
         assert_eq!(f.text(), "1.\tone\n2.\ttwo");
-        assert_eq!(f.to_contents(), "\\pxi-3,l3,t3;1.\tone\\P2.\ttwo");
+        assert_eq!(f.to_contents(), "\\pi-3,l3,t3;1.\tone\\P2.\ttwo");
         f.remove_tab(0..f.len(), 3.0, 0.1);
         assert!(!f.to_contents().contains("t3"));
     }

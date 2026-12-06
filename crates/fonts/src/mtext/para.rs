@@ -68,8 +68,10 @@ pub enum ParaLineSpacing {
 }
 
 /// Paragraph properties set by `\p…;`. Indents and tab stops are in drawing units (as in
-/// `AutoCAD` files: `\pi4.86;` indents the first line by 4.86 units), space before and after in
-/// text heights. They stay in effect for the following paragraphs until another `\p` changes them.
+/// `AutoCAD` files: `\pi4.86;` indents the first line by 4.86 units), unless the code carries the
+/// `x` flag (`\px…;`), when `i`, `l`, `r` and `t` are multiples of the text height instead. Space
+/// before and after are in text heights either way. They stay in effect for the following
+/// paragraphs until another `\p` changes them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ParaProps {
     /// `i`: first-line indent, relative to the left indent (negative: a hanging indent).
@@ -88,6 +90,9 @@ pub struct ParaProps {
     pub before: f64,
     /// `a`: space after the paragraph.
     pub after: f64,
+    /// The `x` flag of the last `\p` code: `first`, `left`, `right` and the tab stops are then
+    /// multiples of the text height, not drawing units ([`ParaProps::scaled`]).
+    pub relative: bool,
 }
 
 /// Upper bound on tab stops per paragraph (hostile contents).
@@ -113,6 +118,8 @@ impl ParaProps {
     /// properties. Unknown items are ignored.
     pub fn apply(&mut self, arg: &str) {
         let a = arg.trim();
+        // The `x` flag: the indents and tab stops in this code are text heights, not drawing units.
+        self.relative = a.starts_with('x');
         let a = a.strip_prefix('x').unwrap_or(a);
         let mut in_tabs = false;
         for item in a.split(',').map(str::trim) {
@@ -193,6 +200,23 @@ impl ParaProps {
         }
     }
 
+    /// These properties in drawing units for an entity `height` high: with the `x` flag, `first`,
+    /// `left`, `right` and the tab stops are text heights, so they are multiplied by `height`.
+    /// Space before and after are text heights already and are left as they are.
+    pub fn scaled(&self, height: f64) -> ParaProps {
+        if !self.relative {
+            return self.clone();
+        }
+        let h = if height.is_finite() { height } else { 1.0 };
+        ParaProps {
+            first: self.first * h,
+            left: self.left * h,
+            right: self.right * h,
+            tabs: self.tabs.iter().map(|(p, k)| (*p * h, *k)).collect(),
+            ..self.clone()
+        }
+    }
+
     fn push_tab(&mut self, t: (f64, TabKind)) {
         if self.tabs.len() < MAX_TABS && t.0 >= 0.0 {
             let at = self.tabs.partition_point(|(p, _)| *p < t.0);
@@ -249,7 +273,7 @@ impl ParaProps {
             };
             items.push(format!("{}{kind}{}", if i == 0 { "t" } else { "" }, n(*p)));
         }
-        format!("\\px{};", items.join(","))
+        format!("\\p{}{};", if self.relative { "x" } else { "" }, items.join(","))
     }
 }
 
@@ -363,8 +387,17 @@ impl Paragraphs {
     }
 }
 
-static DEFAULT_PROPS: ParaProps =
-    ParaProps { first: 0.0, left: 0.0, right: 0.0, align: ParaAlign::Default, line_spacing: None, tabs: Vec::new(), before: 0.0, after: 0.0 };
+static DEFAULT_PROPS: ParaProps = ParaProps {
+    first: 0.0,
+    left: 0.0,
+    right: 0.0,
+    align: ParaAlign::Default,
+    line_spacing: None,
+    tabs: Vec::new(),
+    before: 0.0,
+    after: 0.0,
+    relative: false,
+};
 
 /// Contents or columns that need the paragraph layout.
 pub(super) fn needed(contents: &str, p: &MTextParams) -> bool {
@@ -441,7 +474,7 @@ struct LineBuilder<'a> {
 
 impl<'a> LineBuilder<'a> {
     fn new(paragraphs: &'a Paragraphs, formats: &'a [Fmt], base: &'a Fmt, width: f64, height: f64) -> Self {
-        let first = paragraphs.props(0);
+        let first = paragraphs.props(0).scaled(height);
         Self {
             paragraphs,
             formats,
@@ -458,6 +491,12 @@ impl<'a> LineBuilder<'a> {
 
     fn format(&self, index: usize) -> &Fmt {
         self.formats.get(index).unwrap_or(self.base)
+    }
+
+    /// The paragraph's properties in drawing units: a `\px` code's indents and tab stops are text
+    /// heights, so [`ParaProps::scaled`] turns them into units for this entity's height.
+    fn props(&self, paragraph: usize) -> ParaProps {
+        self.paragraphs.props(paragraph).scaled(self.height)
     }
 
     fn build(mut self, atoms: &[Atom]) -> Vec<PLine> {
@@ -488,7 +527,7 @@ impl<'a> LineBuilder<'a> {
     }
 
     fn first_start(&self, paragraph: usize) -> f64 {
-        let props = self.paragraphs.props(paragraph);
+        let props = self.props(paragraph);
         (props.left + props.first).max(0.0)
     }
 
@@ -515,10 +554,10 @@ impl<'a> LineBuilder<'a> {
     fn push_tab(&mut self, parts: &[Part], index: usize) {
         self.pending_space = None;
         let (available, left) = {
-            let props = self.paragraphs.props(self.paragraph);
-            (self.available_width(props), props.left.max(0.0))
+            let props = self.props(self.paragraph);
+            (self.available_width(&props), props.left.max(0.0))
         };
-        let (stop, kind) = next_tab(self.line.width, self.paragraphs.props(self.paragraph), self.height);
+        let (stop, kind) = next_tab(self.line.width, &self.props(self.paragraph), self.height);
         let next_width: f64 = match parts.get(index + 1) {
             Some(Part::Text(segments)) => segments.iter().map(|(segment, format)| seg_width(segment, self.format(*format))).sum(),
             _ => 0.0,
@@ -542,9 +581,9 @@ impl<'a> LineBuilder<'a> {
         // An empty line can't wrap, so the word gets the room from where the line starts (a
         // first-line indent or a tab stop); otherwise it can wrap to a line at the left indent.
         let room = {
-            let props = self.paragraphs.props(self.paragraph);
+            let props = self.props(self.paragraph);
             let start = if self.line.items.is_empty() { self.line.width } else { props.left.max(0.0) };
-            self.available_width(props) - start
+            self.available_width(&props) - start
         };
         if self.width > 0.0 && self.word_width(segments) > room + 1e-9 {
             for (k, piece) in split_thai(segments.to_vec()).iter().enumerate() {
@@ -570,8 +609,8 @@ impl<'a> LineBuilder<'a> {
             0.0
         };
         let (available, left) = {
-            let props = self.paragraphs.props(self.paragraph);
-            (self.available_width(props), props.left.max(0.0))
+            let props = self.props(self.paragraph);
+            (self.available_width(&props), props.left.max(0.0))
         };
         if self.width > 0.0 && !self.line.items.is_empty() && self.line.width + space_width + word_width > available + 1e-9 {
             self.finish(false, left);
@@ -651,7 +690,7 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextL
     let mut col_bottom = vec![0.0f64];
     let mut prev_para: Option<usize> = None;
     for line in &lines {
-        let pp = paragraphs.props(line.para);
+        let pp = paragraphs.props(line.para).scaled(height);
         let line_height = if line.max_h > 0.0 { line.max_h } else { height };
         let new_para = prev_para != Some(line.para);
         let before = if new_para && prev_para.is_some() { pp.before * height } else { 0.0 };
@@ -692,7 +731,8 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextL
         Some(_) => (0..n_cols).map(col_height).fold(content_h, f64::max),
         None => content_h,
     };
-    let col_w = if width > 0.0 { width } else { lines.iter().map(|line| line.width + paragraphs.props(line.para).right).fold(0.0, f64::max) };
+    let col_w =
+        if width > 0.0 { width } else { lines.iter().map(|line| line.width + paragraphs.props(line.para).scaled(height).right).fold(0.0, f64::max) };
     let gutter = cols.map(|spec| spec.gutter).filter(|g| g.is_finite() && *g >= 0.0).unwrap_or(0.0);
     let total_w = col_w * n_cols as f64 + gutter * n_cols.saturating_sub(1) as f64;
     let attach = params.attach.clamp(1, 9) - 1;
@@ -713,7 +753,7 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextL
     let mut out = MTextLayout { lines: lines.iter().map(|line| line.text.clone()).collect(), ..Default::default() };
     let mut allowance = super::Allowance::new();
     for (line, (column, base_y)) in lines.iter().zip(placed) {
-        let pp = paragraphs.props(line.para);
+        let pp = paragraphs.props(line.para).scaled(height);
         let slot = if reversed { n_cols.saturating_sub(1).saturating_sub(column) } else { column };
         let col_x = box_x0 + slot as f64 * (col_w + gutter);
         let right_edge = col_w - pp.right;
@@ -800,7 +840,7 @@ mod tests {
         assert_eq!(ListStyle::LowerLetter.label(0), "a.");
         assert_eq!(ListStyle::LowerLetter.label(26), "aa.");
         assert_eq!(ListStyle::UpperLetter.label(27), "AB.");
-        assert_eq!(list_contents(&["one", "two"], ListStyle::Number, 2.0), "\\pxi-2,l2,t2;1.\tone\\P2.\ttwo");
+        assert_eq!(list_contents(&["one", "two"], ListStyle::Number, 2.0), "\\pi-2,l2,t2;1.\tone\\P2.\ttwo");
     }
 
     #[test]
@@ -838,6 +878,22 @@ mod tests {
             round.apply(pp.code().trim_start_matches("\\p").trim_end_matches(';'));
             assert_eq!(round, pp, "{code}");
         }
+    }
+
+    #[test]
+    fn x_codes_are_text_heights_and_plain_codes_drawing_units() {
+        // Plain `\p` values are drawing units; the `x` flag makes i/l/r/t text heights.
+        let plain = Paragraphs::scan("\\pi2,l3,t4;x");
+        assert!(!plain.props(0).relative);
+        assert_eq!(plain.props(0).scaled(10.0).left, 3.0);
+        let rel = Paragraphs::scan("\\pxi-3,l3,t4;x");
+        assert!(rel.props(0).relative);
+        let units = rel.props(0).scaled(10.0);
+        assert_eq!((units.first, units.left, units.right), (-30.0, 30.0, 0.0));
+        assert_eq!(units.tabs, vec![(40.0, TabKind::Left)]);
+        // The code comes back with the same flag, so the units survive a round trip.
+        assert!(plain.props(0).code().starts_with("\\pi"));
+        assert!(rel.props(0).code().starts_with("\\pxi"));
     }
 
     #[test]

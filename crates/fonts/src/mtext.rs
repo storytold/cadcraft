@@ -915,6 +915,16 @@ mod tests {
     }
 
     #[test]
+    fn x_flag_makes_indents_text_heights() {
+        // `\pxi4.8634;` on 4.6652-high text indents by 4.8634 x 4.6652 = 22.69 units, so the text
+        // that fits at the plain drawing-unit indent wraps.
+        let plain = layout_mtext("\\pi4.8634;AAA BBB CCC", Vec2::ZERO, 4.6652, 50.2, 1, 0.0, 1.0);
+        assert_eq!(plain.lines, vec!["AAA BBB CCC"]);
+        let scaled = layout_mtext("\\pxi4.8634;AAA BBB CCC", Vec2::ZERO, 4.6652, 50.2, 1, 0.0, 1.0);
+        assert!(scaled.lines.len() > 1, "{:?}", scaled.lines);
+    }
+
+    #[test]
     fn paragraphs_make_lines() {
         let l = lay("one\\Ptwo\\P\\Pfour", 0.0);
         assert_eq!(l.lines, vec!["one", "two", "", "four"]);
