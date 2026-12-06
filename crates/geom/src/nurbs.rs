@@ -585,7 +585,8 @@ impl Spline {
         // far point of tiny weight does not loosen the floor. Magnitudes, since negating every weight
         // leaves the curve unchanged.
         let heaviest = (first..=last).map(|i| self.weight(i).abs()).fold(f64::MIN_POSITIVE, f64::max);
-        1e-15 * local.iter().enumerate().map(|(k, c)| c.x.abs().max(c.y.abs()) * (self.weight(first + k).abs() / heaviest).min(1.0)).fold(0.0, f64::max)
+        1e-15
+            * local.iter().enumerate().map(|(k, c)| c.x.abs().max(c.y.abs()) * (self.weight(first + k).abs() / heaviest).min(1.0)).fold(0.0, f64::max)
     }
 
     /// ∫ ((x − o.x) dy − (y − o.y) dx) / 2 from parameter `a` to `b`, `o` being `origin`: the
