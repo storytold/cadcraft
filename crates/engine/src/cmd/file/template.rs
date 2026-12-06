@@ -23,6 +23,9 @@ fn template_for(s: &Session, p: &Value) -> Result<Option<String>> {
     match p.get("template") {
         Some(Value::String(t)) => Ok(Some(t.trim().to_string()).filter(|t| !t.is_empty() && t != ".")),
         Some(Value::Null) | None if p.get("metric").is_some_and(|m| !m.is_null()) => Ok(None),
+        // The web build cannot read a path, and its saved profile may name one (a profile made on
+        // the desktop, or QNEWTEMPLATE set there): a bare NEW stays a blank drawing there.
+        Some(Value::Null) | None if cfg!(target_arch = "wasm32") => Ok(None),
         Some(Value::Null) | None => Ok(Some(s.settings.qnewtemplate.clone()).filter(|t| !t.is_empty())),
         Some(_) => Err(bad("new", "`template` must be a file path")),
     }
