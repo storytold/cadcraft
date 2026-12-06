@@ -1501,13 +1501,19 @@ mod tests {
             .into_iter()
             .any(|p| p.is_file());
         if has_hangul {
+            let mut init = ui_ctx.run_ui(egui::RawInput::default(), |_| {});
+            init.textures_delta.clear();
+            let needs_on_demand =
+                ui_ctx.fonts_mut(|view| "도면레이어".chars().any(|c| !view.has_glyph(&egui::FontId::proportional(12.0), c)));
             for _ in 0..3 {
                 let mut out = ui_ctx.run_ui(egui::RawInput::default(), |ui| {
                     ui.label("도면 레이어");
                 });
                 out.textures_delta.clear();
             }
-            assert!(!craft_ui::fonts::on_demand_registered(&ui_ctx).is_empty(), "drawing the Hangul layer name registers an on-demand font");
+            if needs_on_demand {
+                assert!(!craft_ui::fonts::on_demand_registered(&ui_ctx).is_empty(), "drawing the Hangul layer name registers an on-demand font");
+            }
             ui_ctx.fonts_mut(|view| {
                 for c in "도면레이어".chars() {
                     assert!(view.has_glyph(&egui::FontId::proportional(12.0), c), "missing Hangul glyph {c}");

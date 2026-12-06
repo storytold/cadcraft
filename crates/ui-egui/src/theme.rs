@@ -359,19 +359,23 @@ fn craft_embedded_faces() -> &'static [craft_ui::fonts::EmbeddedFace] {
 pub fn install_fonts(ctx: &egui::Context, language: &str) {
     crate::mtext_editor::install_diameter_glyph(ctx);
     #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
-    let mut fonts = ui_fonts().ui_language(language);
+    let mut stack = ui_fonts().ui_language(language).stack();
     #[cfg(not(target_arch = "wasm32"))]
     if language == "vi"
         && let Some(bytes) = vietnamese_font().and_then(|p| read_capped(p, MAX_UI_FONT_BYTES))
     {
-        // Inter-Regular and Hack lack Latin Extended Additional (Vietnamese tone-marked vowels).
-        fonts = fonts.app_face(
-            "system-ui-vi",
-            egui::FontData::from_owned(bytes),
-            &[craft_ui::fonts::FontRef::proportional(), craft_ui::fonts::FontRef::monospace()],
-        );
+        // Keep Inter-Regular and Hack first in their families; insert the validated Vietnamese
+        // system face right after them for glyphs they lack (Latin Extended Additional).
+        let data = egui::FontData::from_owned(bytes);
+        stack.insert(&craft_ui::fonts::FontRef::proportional(), 1, "system-ui-vi", data.clone());
+        stack.insert(&craft_ui::fonts::FontRef::monospace(), 1, "system-ui-vi", data);
     }
-    fonts.install(ctx);
+    stack.install(ctx);
+    #[cfg(not(target_arch = "wasm32"))]
+    let candidates: std::sync::Arc<dyn craft_ui::fonts::FontCandidates> = std::sync::Arc::new(craft_ui::fonts::SystemCandidates);
+    #[cfg(target_arch = "wasm32")]
+    let candidates: std::sync::Arc<dyn craft_ui::fonts::FontCandidates> = std::sync::Arc::new(craft_ui::fonts::NoCandidates);
+    craft_ui::fonts::OnDemandFonts::new(candidates, craft_ui::fonts::han_for_locale(language, None)).install(ctx);
 }
 
 /// The system interface fonts [`install_fonts`] looks for, in order; it loads the first installed
