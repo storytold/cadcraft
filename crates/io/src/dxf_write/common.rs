@@ -354,10 +354,9 @@ fn attrib_flags(a: &Attrib) -> i64 {
 /// CADCraft lacks, is measured far from where its own program put it.
 fn text_insert(d: &Drawing, t: &Text, since_read: Option<bool>) -> Vec3 {
     let computed = computed_text_insert(d, t);
-    // At the alignment point, to within a millionth of the height: no text that draws something
-    // starts its baseline there, and so close a point says nothing of a change of height either.
-    let at_alignment = t.align_pt.is_some_and(|a| a.xy().dist(t.insert.xy()) <= 1e-6 * t.height.abs().max(0.0));
-    if since_read == Some(true) || at_alignment {
+    // At the alignment point no text that draws something starts its baseline, and so close a
+    // point says nothing of a change of height either.
+    if since_read == Some(true) || at_alignment(t) {
         return computed;
     }
     if since_read == Some(false) && t.insert.x.is_finite() && t.insert.y.is_finite() {
@@ -375,6 +374,11 @@ fn text_insert(d: &Drawing, t: &Text, since_read: Option<bool>) -> Vec3 {
         off.x.abs() <= 0.1 * width + 0.5 * h && off.y.abs() <= 0.2 * h
     };
     if close { t.insert } else { computed }
+}
+
+/// Whether `t` is stored at its alignment point, to within a millionth of its height.
+fn at_alignment(t: &Text) -> bool {
+    t.align_pt.is_some_and(|a| a.xy().dist(t.insert.xy()) <= 1e-6 * t.height.abs().max(0.0))
 }
 
 fn computed_text_insert(d: &Drawing, t: &Text) -> Vec3 {
@@ -520,7 +524,17 @@ pub(super) fn text_tags(
     // Its tag is then part of what was read: a new tag is a change, like a new string.
     let drawn_tag = attrib.filter(|_| attdef && t.value.is_empty()).map(|(a, _)| a.tag.as_str());
     let new_tag = drawn_tag.is_some() && drawn_tag != d.foreign.text_fit_tags.get(&source.0).map(String::as_str);
-    let since_read = changed_since_read(d, t, source).map(|changed| changed || new_tag);
+    // Stored at its alignment point, it is no further from it at another height or angle, so the
+    // two are compared themselves: there a new one is a change as well. Turning or scaling the
+    // whole definition can't be told from that at this point, and the tag's start is right for both.
+    let reshaped = drawn_tag.is_some()
+        && at_alignment(t)
+        && d.foreign
+            .text_fits
+            .get(&source.0)
+            .and_then(|texts| texts.get(source.1))
+            .is_some_and(|(original, _)| !relative_match(original.height, t.height) || !relative_match(original.rotation, t.rotation));
+    let since_read = changed_since_read(d, t, source).map(|changed| changed || new_tag || reshaped);
     // An attribute or text with no string draws nothing, so nothing of it is drawn from the wrong
     // end: untouched, it keeps its stored point even where that is its alignment point.
     let draws_nothing = t.value.is_empty() && !attdef;
