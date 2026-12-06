@@ -69,7 +69,9 @@ pub(super) fn add_dim(s: &mut Session, k: EntityKind) -> Result<Handle> {
             dm.text_mid = g.text_pos.to3(0.0);
         }
     }
-    let h = s.add_entity(k)?;
+    // DIMLAYER: new dimensions go on that layer, whatever layer is current.
+    let layer = Some(s.settings.dimlayer.clone()).filter(|l| !l.is_empty());
+    let h = s.add_entity_on(k, layer.as_deref())?;
     s.last_dim = Some(h);
     Ok(h)
 }

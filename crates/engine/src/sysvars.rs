@@ -31,6 +31,7 @@ const SESSION_VARS: &[&str] = &[
     "SNAPTYPE",
     "AUTOSNAP",
     "QNEWTEMPLATE",
+    "DIMLAYER",
     "GRIDMODE",
     "SNAPMODE",
     "SNAPSTYL",
@@ -259,6 +260,8 @@ pub fn get(s: &Session, name: &str) -> Option<Value> {
         "BLOCKEDITOR" => json!(i32::from(s.state().is_ok_and(|d| d.block_edit.is_some()))),
         // The template NEW/QNEW start from (a profile setting, like FONTALT; "" = none).
         "QNEWTEMPLATE" => json!(s.settings.qnewtemplate),
+        // The layer new dimensions go on (a profile setting; "" = the current layer).
+        "DIMLAYER" => json!(s.settings.dimlayer),
         "CTAB" => json!(s.state().map(|d| d.space.tab_name().to_string()).unwrap_or_default()),
         // UNDO state of the drawing: Control/Auto/group bits and the number of marks.
         "UNDOCTL" => json!(s.state().ok()?.undo_ctl.bits()),
@@ -332,6 +335,16 @@ fn as_bool(v: &Value) -> Option<bool> {
     v.as_bool().or_else(|| v.as_i64().map(|i| i != 0)).or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()).map(|i| i != 0))
 }
 /// QPMODE is -1/0 (off), 1 or 2 (on) in AutoCAD; booleans work too.
+/// A DIMLAYER value as the setting keeps it: "" or "." is the current layer, anything else must
+/// be a valid layer name.
+fn dim_layer_name(text: &str) -> Option<String> {
+    let t = text.trim();
+    if t.is_empty() || t == "." {
+        return Some(String::new());
+    }
+    crate::cmd::valid_layer_name(t).then(|| t.to_string())
+}
+
 fn as_i(v: &Value) -> Option<i64> {
     v.as_i64().or_else(|| v.as_bool().map(i64::from)).or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
 }
@@ -447,6 +460,7 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
             st.otrack = bits & 16 != 0;
         }
         "QNEWTEMPLATE" => st.qnewtemplate = crate::cmd::file::clean_template(v.as_str().ok_or_else(bad)?),
+        "DIMLAYER" => st.dimlayer = dim_layer_name(v.as_str().ok_or_else(bad)?).ok_or_else(bad)?,
         "POLARANG" => st.polarang = as_f64(v).filter(|a| *a > 0.0).ok_or_else(bad)?.to_radians(),
         "GRIDMODE" => st.gridmode = as_bool(v).ok_or_else(bad)?,
         "SNAPMODE" => st.snapmode = as_bool(v).ok_or_else(bad)?,
