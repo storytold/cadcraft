@@ -830,3 +830,35 @@ fn profiles(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
     });
     hint(ui, crate::tl!("Reset keeps the interface language."));
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The Visual Effect Settings window asks OPTIONS for nothing just by being drawn, whether the
+    /// window works or a DCL form has disabled it. The stored opacity is above the slider's range:
+    /// the setting is a byte, and only the system variable keeps it to 100. OPTIONS refuses a
+    /// change while a form is open, so the stored value alone would not show a request.
+    #[test]
+    fn drawing_the_opacity_row_asks_for_no_change() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.session.settings.selectionarea = true;
+        app.session.settings.selectionareaopacity = 150;
+        let ctx = egui::Context::default();
+        let draw = |app: &CadApp| {
+            let st = app.session.settings.clone();
+            let mut changes = Map::new();
+            for _ in 0..3 {
+                let mut open = true;
+                let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 600.0))), ..Default::default() };
+                let mut out = ctx.run_ui(raw, |ui| visual_effects(app, ui.ctx(), &st, &mut open, &mut changes));
+                out.textures_delta.clear();
+            }
+            changes
+        };
+        let usable = draw(&app);
+        let _form = crate::test_form::open(&mut app);
+        let disabled = draw(&app);
+        assert!(usable.is_empty() && disabled.is_empty(), "a usable window asked for {usable:?}; a window disabled by a form asked for {disabled:?}");
+    }
+}
