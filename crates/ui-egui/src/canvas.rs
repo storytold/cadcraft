@@ -780,10 +780,11 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
         app.canvas.hover = None;
         app.canvas.hover_at = None;
     }
-    // The open selection cycling list highlights the object of the row under the pointer.
-    if app.canvas.cycle.is_some() && crate::framework::escape_pressed(ui.ctx()) {
+    // An Esc while a shortcut is being recorded is the recorder's.
+    if app.canvas.cycle.is_some() && !crate::keys::recording(ui.ctx()) && crate::framework::escape_pressed(ui.ctx()) {
         app.canvas.cycle = None;
     }
+    // The open selection cycling list highlights the object of the row under the pointer.
     if let Some(c) = &app.canvas.cycle {
         app.canvas.hover = hover_pos.and_then(|hp| c.row_at(hp));
         app.canvas.hover_at = None;

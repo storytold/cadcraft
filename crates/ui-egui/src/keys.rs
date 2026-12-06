@@ -286,14 +286,35 @@ pub fn command(app: &mut CadApp, params: &Value) -> Result<Value, String> {
 }
 
 const RECORDING: &str = "user_keys_recording";
+/// The key whose press ended the recording, until it is released.
+const ENDED_BY: &str = "user_keys_recording_ended_by";
 
-/// Whether a shortcut is being recorded (every shortcut stays quiet meanwhile).
+/// Whether a shortcut is being recorded, or the key that ended the recording is still down: every
+/// key, and the text a key types (which can come a frame after its press), is the recorder's, and
+/// every shortcut stays quiet meanwhile.
 pub fn recording(ctx: &egui::Context) -> bool {
-    ctx.data(|m| m.get_temp::<String>(egui::Id::unique(RECORDING))).is_some()
+    ctx.data(|m| m.get_temp::<String>(egui::Id::unique(RECORDING)).is_some() || m.get_temp::<Key>(egui::Id::unique(ENDED_BY)).is_some())
 }
 
 pub fn stop_recording(ctx: &egui::Context) {
     ctx.data_mut(|m| m.remove::<String>(egui::Id::unique(RECORDING)));
+}
+
+/// Once per frame, before anything reads keys: forgets the key that ended the recording when it is
+/// released (or no longer down).
+pub fn settle_recording(ctx: &egui::Context) {
+    let id = egui::Id::unique(ENDED_BY);
+    if let Some(k) = ctx.data(|m| m.get_temp::<Key>(id))
+        && ctx.input(|i| i.key_released(k) || !i.key_down(k))
+    {
+        ctx.data_mut(|m| m.remove::<Key>(id));
+    }
+}
+
+/// Start recording a shortcut for command `id`, as a click on its row in the dialog does.
+#[cfg(test)]
+pub(crate) fn start_recording(ctx: &egui::Context, id: &str) {
+    ctx.data_mut(|m| m.insert_temp(egui::Id::unique(RECORDING), id.to_string()));
 }
 
 /// The commands the editor lists, sorted by the label shown: (id, label, what tells same labels
@@ -356,6 +377,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             }
             recording = None;
             ctx.input_mut(|inp| inp.events.clear());
+            ctx.data_mut(|m| m.insert_temp(egui::Id::unique(ENDED_BY), k));
         }
     }
     let mut reset_all = false;
@@ -366,8 +388,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         .default_size(vec2(600.0, 520.0))
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(crate::tl!("Filter"));
-                ui.text_edit_singleline(&mut filter);
+                let label = ui.label(crate::tl!("Filter"));
+                ui.text_edit_singleline(&mut filter).labelled_by(label.id);
             });
             let f = filter.trim().to_lowercase();
             let rows: Vec<(&'static str, String, String)> = rows()
@@ -694,6 +716,33 @@ mod tests {
         out.textures_delta.clear();
         assert_eq!(app.session.summary()["running"], Value::Null);
         assert_eq!(app.ui.shortcuts.get("circle").map(String::as_str), Some("F6"));
+        // F6 stays the recorder's until it is released.
+        assert!(recording(&ctx));
+        let release = egui::RawInput {
+            events: vec![egui::Event::Key { key: Key::F6, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE }],
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(release, |ui| crate::menus::shortcuts(&mut app, ui.ctx()));
+        out.textures_delta.clear();
         assert!(!recording(&ctx));
+        assert_eq!(app.session.summary()["running"], Value::Null, "the release runs nothing");
+    }
+
+    /// The key that ended a recording stays the recorder's while it is held, and is forgotten on
+    /// its release, also when the same key goes down again in that frame.
+    #[test]
+    fn the_key_that_ended_a_recording_is_forgotten_on_its_release() {
+        let ctx = egui::Context::default();
+        let a = |pressed| egui::Event::Key { key: Key::A, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+        let frame = |events: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| settle_recording(ui.ctx()));
+            out.textures_delta.clear();
+        };
+        frame(vec![a(true)]);
+        ctx.data_mut(|m| m.insert_temp(egui::Id::unique(ENDED_BY), Key::A));
+        frame(vec![]);
+        assert!(recording(&ctx), "held: still the recorder's");
+        frame(vec![a(false), a(true)]);
+        assert!(!recording(&ctx), "released and pressed again: the new press is the user's");
     }
 }
