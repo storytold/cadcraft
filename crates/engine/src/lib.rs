@@ -408,6 +408,12 @@ impl Session {
         self.add_entity_on(kind, None)
     }
 
+    /// Add a new dimension: like [`Session::add_entity`], on the DIMLAYER layer when one is set.
+    pub fn add_dimension(&mut self, kind: EntityKind) -> Result<Handle> {
+        let layer = Some(self.settings.dimlayer.clone()).filter(|l| !l.is_empty());
+        self.add_entity_on(kind, layer.as_deref())
+    }
+
     /// Add an entity to the current space with current properties, except its layer: `layer`
     /// names the one to put it on (made when the drawing has none of that name), `None` is the
     /// current layer.
