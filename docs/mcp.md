@@ -4,19 +4,25 @@ CADCraft speaks the [Model Context Protocol](https://modelcontextprotocol.io) ov
 
 ## Set it up
 
-Build the CLI (the binary is `target/release/cadcraft-cli`):
+Install the CLI, so `cadcraft-cli` is on your `PATH` (Cargo puts it in `~/.cargo/bin`):
 
 ```sh
-cargo build --release -p cadcraft-cli
+cargo install --path apps/cadcraft-cli --locked
 ```
 
-Register it with your agent tool as a stdio MCP server that runs:
+Or build it with `cargo build --release -p cadcraft-cli` and give your MCP client the absolute path
+of `target/release/cadcraft-cli` (`cadcraft-cli.exe` on Windows); the client does not look in the
+build folder.
+
+You don't run the server in a terminal: register it with your agent tool as a stdio MCP server, and
+the client starts it with these arguments:
 
 ```sh
 cadcraft-cli mcp --headless --automation-read-root /work/project --automation-write-root /work/project/out
 ```
 
-In an MCP client's JSON configuration that is:
+In an MCP client's JSON configuration that is (`command`: `cadcraft-cli` when it is installed on
+your `PATH`, else the binary's absolute path):
 
 ```json
 {
