@@ -163,3 +163,53 @@ fn change_point_takes_a_repeated_circle_as_one_object() {
     let EntityKind::Circle(c) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("not a circle") };
     assert!((c.radius - 5.0).abs() < 1e-9, "radius {}", c.radius);
 }
+
+/// PEDIT Join with the line to join listed twice adds it once.
+#[test]
+fn pedit_join_takes_a_repeated_handle_once() {
+    let mut s = Session::new();
+    s.execute("pline", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+    let pl = s.doc().unwrap().model.iter().last().unwrap().handle;
+    s.execute("line", &json!({"points": [[10, 0], [20, 0]]})).unwrap();
+    let l = s.doc().unwrap().model.iter().last().unwrap().handle;
+    let r = s.execute("pedit", &json!({"handle": pl.hex(), "option": "join", "join": [l.hex(), l.hex()]})).unwrap();
+    let EntityKind::LwPolyline(p) = &s.doc().unwrap().entity(pl).unwrap().kind else { panic!("not a polyline") };
+    let xs: Vec<f64> = p.vertices.iter().map(|v| v.p.x).collect();
+    assert_eq!(xs, [0.0, 10.0, 20.0], "{r}");
+    assert_eq!(r["joined"], 1, "{r}");
+}
+
+/// FIND with an object listed twice reports and replaces its matches once.
+#[test]
+fn find_takes_a_repeated_handle_once() {
+    let mut s = Session::new();
+    s.execute("text", &json!({"at": [0, 0], "text": "abc", "height": 1})).unwrap();
+    let h = s.doc().unwrap().model.iter().last().unwrap().handle;
+    let r = s.execute("find", &twice(h, json!({"find": "b"}))).unwrap();
+    assert_eq!((r["total"].as_u64(), r["matches"].as_array().map(Vec::len)), (Some(1), Some(1)), "{r}");
+    let r = s.execute("find", &twice(h, json!({"find": "b", "replace": "bb"}))).unwrap();
+    assert_eq!((r["total"].as_u64(), r["matches"].as_array().map(Vec::len)), (Some(1), Some(1)), "{r}");
+    let EntityKind::Text(t) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("not a text") };
+    assert_eq!(t.value, "abbc");
+}
+
+/// SUBTRACT with a region listed twice, in `from` or in `remove`, takes it once: the hole is cut.
+#[test]
+fn subtract_takes_a_repeated_region_once() {
+    for (from_twice, remove_twice) in [(true, false), (false, true)] {
+        let mut s = Session::new();
+        let square = |s: &mut Session, a: f64, b: f64| {
+            s.execute("pline", &json!({"points": [[a, a], [b, a], [b, b], [a, b]], "closed": true})).unwrap();
+            s.doc().unwrap().model.iter().last().unwrap().handle
+        };
+        let (a, c) = (square(&mut s, 0.0, 10.0), square(&mut s, 3.0, 5.0));
+        s.execute("region", &json!({"handles": [a.hex(), c.hex()]})).unwrap();
+        let regions: Vec<Handle> = s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::Region(_))).map(|e| e.handle).collect();
+        let (ra, rc) = (regions[0].hex(), regions[1].hex());
+        let list = |h: &str, twice: bool| if twice { json!([h, h]) } else { json!([h]) };
+        let r = s.execute("subtract", &json!({"from": list(&ra, from_twice), "remove": list(&rc, remove_twice)}));
+        assert!(r.is_ok(), "from twice {from_twice}, remove twice {remove_twice}: {r:?}");
+        let EntityKind::Region(g) = &s.doc().unwrap().entity(regions[0]).unwrap().kind else { panic!("not a region") };
+        assert_eq!(g.loops.len(), 2, "an outer loop and the hole");
+    }
+}

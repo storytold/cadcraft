@@ -273,7 +273,7 @@ pub(super) fn pedit_apply(s: &mut Session, h: Handle, opt: &str, p: &Value) -> R
                 .get("handles2")
                 .or_else(|| p.get("join"))
                 .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(curves::handle_value).collect())
+                .map(|a| crate::cmd::distinct(a.iter().filter_map(curves::handle_value)))
                 .unwrap_or_default();
             let n = pedit_join(s, h, &others, f64_or(p, "fuzz", 0.0), true)?;
             return Ok(json!({ "handle": h.hex(), "joined": n }));
