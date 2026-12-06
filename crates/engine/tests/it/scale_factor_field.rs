@@ -146,3 +146,20 @@ fn copy_and_reference_scale_as_before() {
     s.cmdline("250").unwrap();
     assert_eq!(lengths(&s), vec![500.0, 250.0]);
 }
+
+#[test]
+fn a_typed_factor_scales_only_when_scale_applies_it() {
+    // At or below 1e-12 a typed factor ends SCALE with nothing scaled; just above, it scales. The
+    // factor box's size note uses the same rule, `applied_scale_factor`.
+    for (typed, want) in [("1e-12", None), ("1e-13", None), ("2e-12", Some(2e-12))] {
+        let mut s = frame();
+        at_factor(&mut s, "0,0");
+        s.cmdline(typed).unwrap();
+        assert!(s.running.is_none(), "{typed}: SCALE still running");
+        let l = lengths(&s);
+        match want {
+            None => assert_eq!(l, vec![2000.0, 1000.0], "{typed}"),
+            Some(f) => assert!((l[0] / (2000.0 * f) - 1.0).abs() < 1e-9 && (l[1] / (1000.0 * f) - 1.0).abs() < 1e-9, "{typed}: {l:?}"),
+        }
+    }
+}

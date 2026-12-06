@@ -593,6 +593,13 @@ fn positive_length(v: Option<f64>) -> Option<f64> {
     v.filter(|f| f.is_finite() && *f > 1e-12)
 }
 
+/// The factor SCALE applies for a typed factor `f` (or the last one, on Enter): `f` when it is
+/// finite and above 1e-12 ([`positive_length`], the rule a picked factor must meet too). A typed
+/// factor above zero but not above 1e-12 ends SCALE and leaves the objects as they are.
+pub fn applied_scale_factor(f: f64) -> Option<f64> {
+    positive_length(Some(f))
+}
+
 /// [`positive_length`], or the error that makes the prompt ask again.
 fn require_length(v: Option<f64>) -> Result<f64> {
     positive_length(v).ok_or_else(|| EngineError::Other("Requires a positive number.".into()))
@@ -755,7 +762,7 @@ impl Interactive for SelectThen {
                     }
                     _ => s.last_used.scale_factor,
                 };
-                if f > 1e-12 && f.is_finite() {
+                if let Some(f) = applied_scale_factor(f) {
                     s.last_used.scale_factor = f;
                     scale_entities(s, &self.objs, at_elevation(s, self.pts[0]), f, self.copy_mode)?;
                 }
