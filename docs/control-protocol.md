@@ -153,7 +153,9 @@ one undo step, like any other property edit. In AutoLISP the same data is the `-
 (see [autolisp.md](autolisp.md)).
 
 The MCP server (`cadcraft-cli mcp --connect 127.0.0.1:PORT`) wraps this protocol; headless
-(`cadcraft-cli mcp --headless`) it serves the same methods from an in-process session.
+(`cadcraft-cli mcp --headless`) it serves a subset of them from an in-process session:
+`control.methods` lists which, and UI-only methods are refused (`ui.screenshot` answers "no UI in
+headless mode; use render"), so an agent that needs an image uses `ui.render`.
 MCP tool names are another interface: `execute` maps to `engine.execute`, `list_commands` to
 `engine.commands`, and the MCP `open` tool to `app.open`. See [mcp.md](mcp.md).
 
