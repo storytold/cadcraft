@@ -8,9 +8,10 @@
   <string>en</string>
   <key>CFBundleDisplayName</key>
   <string>CADCraft</string>
-  <!-- Every language the app ships (crates/ui-egui/src/i18n/*.tsv plus English). Without this
-       list macOS reports only English to the app, so the language picked in System Settings
-       never reaches it. A test keeps this in step with the catalogs. -->
+  <!-- Every language the app ships (crates/ui-egui/src/i18n/*.tsv plus English). AppKit picks
+       the language of its own UI (file sheet buttons, system menu items, text context menus)
+       from this list, so without it those stay English on a non-English Mac. A test keeps this
+       in step with the catalogs. -->
   <key>CFBundleLocalizations</key>
   <array>
     <string>en</string>
