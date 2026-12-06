@@ -3,6 +3,7 @@ use super::{
     Accept, Arc, EngineError, Entity, EntityKind, Handle, Input, Interactive, Line, PolyVertex, Polyline, Prompt, Result, Segment, Session, Step,
     Value, Vec2, arc, bad, json, lwpoly, norm_angle, point_param, point_req, targets,
 };
+use crate::cmd::curves;
 
 /// Break `h` between two points (or at one point when p1 == p2).
 pub(crate) fn break_entity(s: &mut Session, h: Handle, p1: Vec2, p2: Vec2) -> Result<Vec<Handle>> {
@@ -142,34 +143,32 @@ pub(crate) fn join(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
     // normal (AutoCAD 2024 joins one with normal 0,0,-1 to a polyline facing up, and no line to a
     // polyline facing down; measured).
     let mut units: Vec<(bool, Vec<Piece>)> = Vec::new();
-    let down = |e: &Entity| !matches!(e.kind, EntityKind::Line(_)) && e.common.extrusion.z < 0.0;
     for h in hs {
         let Some(e) = d.entity(*h) else { continue };
         let piece =
             |ends: (Vec2, Vec2), heights: (f64, f64), bulge: f64, widths: Option<(f64, f64)>| Piece { owner: *h, ends, heights, bulge, widths };
+        // A line's own Z, an arc's centre Z, a polyline's elevation (negated for one facing down).
+        let (h0, h1) = curves::end_heights(e);
         let unit: Vec<Piece> = match &e.kind {
             // A line of no length joins as AutoCAD 2024 joins it, a repeated vertex.
-            EntityKind::Line(l) => vec![piece((l.a.xy(), l.b.xy()), (l.a.z, l.b.z), 0.0, None)],
+            EntityKind::Line(l) => vec![piece((l.a.xy(), l.b.xy()), (h0, h1), 0.0, None)],
             EntityKind::Arc(a) => {
                 let arc = Arc::new(a.center.xy(), a.radius, a.start, a.end);
-                vec![piece((arc.start_point(), arc.end_point()), (a.center.z, a.center.z), cadcraft_geom::arc_to_bulge(arc.sweep()), None)]
+                vec![piece((arc.start_point(), arc.end_point()), (h0, h1), cadcraft_geom::arc_to_bulge(arc.sweep()), None)]
             }
             // Repeated vertices included: AutoCAD 2024 keeps them.
-            EntityKind::LwPolyline(p) if !p.closed => {
-                // The elevation is along the polyline's normal: down Z for a mirrored one.
-                let z = if down(e) { -p.elevation } else { p.elevation };
-                p.vertices
-                    .windows(2)
-                    .map(|w| {
-                        let widths = if p.const_width > 0.0 { (p.const_width, p.const_width) } else { (w[0].start_width, w[0].end_width) };
-                        piece((w[0].p, w[1].p), (z, z), w[0].bulge, Some(widths))
-                    })
-                    .collect()
-            }
+            EntityKind::LwPolyline(p) if !p.closed => p
+                .vertices
+                .windows(2)
+                .map(|w| {
+                    let widths = if p.const_width > 0.0 { (p.const_width, p.const_width) } else { (w[0].start_width, w[0].end_width) };
+                    piece((w[0].p, w[1].p), (h0, h1), w[0].bulge, Some(widths))
+                })
+                .collect(),
             _ => Vec::new(),
         };
         if !unit.is_empty() {
-            units.push((down(e), unit));
+            units.push((curves::faces_down(e), unit));
         }
     }
     if units.iter().map(|u| u.1.len()).sum::<usize>() < 2 {
@@ -188,7 +187,7 @@ pub(crate) fn join(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
     let links = chain_units(units, tol);
     // One object alone joins nothing, even a polyline whose ends meet: AutoCAD 2024 leaves it open
     // ("0 segments added to polyline").
-    let closed = links.first().zip(links.last()).is_some_and(|(a, b)| meet(a.start(), b.end(), tol));
+    let closed = links.first().zip(links.last()).is_some_and(|(a, b)| curves::ends_meet(a.start(), b.end(), tol, Some(tol)));
     let one_object = links.first().is_some_and(|f| links.iter().all(|l| l.owner == f.owner));
     if links.len() < 2 || one_object {
         return Err(EngineError::Other("Objects are not connected.".into()));
@@ -301,7 +300,7 @@ fn arc_reach(g: &cadcraft_doc::Arc, others: &[&cadcraft_doc::Arc], tol: f64) -> 
 /// their heights.
 fn chain_units(mut units: Vec<Vec<Piece>>, tol: f64) -> Vec<Piece> {
     let ends = |u: &[Piece]| u.first().zip(u.last()).map(|(a, b)| (a.start(), b.end()));
-    let near = |p, q| meet(p, q, tol);
+    let near = |p, q| curves::ends_meet(p, q, tol, Some(tol));
     if units.is_empty() {
         return Vec::new();
     }
@@ -382,13 +381,6 @@ impl Piece {
     fn end(&self) -> (Vec2, f64) {
         (self.ends.1, self.heights.1)
     }
-}
-
-/// Whether two ends meet: in plan and at the same height. AutoCAD 2024 leaves an end that meets
-/// another only in plan apart (measured: a line or a polyline at 0 and a line at 5, or a polyline
-/// at 5 and a line at 0, end to end in plan, stay as they are).
-fn meet(p: (Vec2, f64), q: (Vec2, f64), tol: f64) -> bool {
-    p.0.near(q.0, tol) && (p.1 - q.1).abs() < tol
 }
 
 /// The open polyline `sp` (handle `src`) with the chain's other pieces added before and after
