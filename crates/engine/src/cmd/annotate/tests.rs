@@ -196,14 +196,37 @@ fn angular_with_both_legs_on_extensions_keeps_no_associations() {
 }
 #[test]
 fn angular_with_extension_legs_far_from_the_origin_still_measures_the_angle() {
-    // At coordinates around 1e12 a tiny offset from the vertex rounds away, both legs would sit on the
-    // vertex and the angle would read as a full turn. The legs stay distinct, so the angle is measured.
+    // At coordinates around 1e9 a millimetre fraction rounds away from the vertex; the extension legs
+    // are put further out, in the lines' own directions, so the angle is still the one between them.
+    let mut s = Session::new();
+    let v = 1.0e9_f64;
+    let a = line(&mut s, [v, v], [v + 10.0, v]);
+    let b = line(&mut s, [v, v], [v + 10.0, v + 3.0]);
+    let at = [v - 5.0, v - 5.0];
+    let d = h(&s.execute("dimangular", &json!({ "lines": [a.hex(), b.hex()], "at": at })).unwrap());
+    // 360° less atan(3/10) = 343.3°; the slope 1/3 of a rounded leg would read 342°.
+    assert_eq!(cadcraft_render::dimension_in(s.doc().unwrap(), &dim(&s, d)).value, "343°");
+}
+#[test]
+fn angular_with_legs_that_cannot_keep_their_direction_uses_the_far_ends() {
+    // Around 2^40 the legs on the extensions would lose their slope (1/3 for 3/10) and the arc is
+    // smaller than their offset: the far ends are used and the angle between the lines is exact.
     let mut s = Session::new();
     let v = 1_099_511_627_776.0_f64;
     let a = line(&mut s, [v, v], [v + 10.0, v]);
-    let b = line(&mut s, [v, v], [v, v + 10.0]);
-    let at = [v - 0.01, v - 0.01];
-    let d = h(&s.execute("dimangular", &json!({ "lines": [a.hex(), b.hex()], "at": at })).unwrap());
+    let b = line(&mut s, [v, v], [v + 10.0, v + 3.0]);
+    let d = h(&s.execute("dimangular", &json!({ "lines": [a.hex(), b.hex()], "at": [v - 0.01, v - 0.01] })).unwrap());
+    assert_eq!(cadcraft_render::dimension_in(s.doc().unwrap(), &dim(&s, d)).value, "343°");
+}
+#[test]
+fn angular_fallback_takes_the_leg_on_the_side_of_the_arc_location() {
+    // A line that crosses the vertex, with the arc location on its short side, at coordinates too coarse
+    // for extension legs: the leg is the short end on the arc's side, not the farthest end.
+    let mut s = Session::new();
+    let v = 1.0e15_f64;
+    let a = line(&mut s, [v - 10.0, 0.0], [v + 2.0, 0.0]);
+    let b = line(&mut s, [v, -10.0], [v, 10.0]);
+    let d = h(&s.execute("dimangular", &json!({ "lines": [a.hex(), b.hex()], "at": [v + 1.0, 1.0] })).unwrap());
     assert_eq!(cadcraft_render::dimension_in(s.doc().unwrap(), &dim(&s, d)).value, "90°");
 }
 #[test]

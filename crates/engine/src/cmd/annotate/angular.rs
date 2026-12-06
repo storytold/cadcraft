@@ -23,31 +23,38 @@ fn sector_legs(v: Vec2, (a1, a2): (Vec2, Vec2), (b1, b2): (Vec2, Vec2), at: Vec2
     let cross = |p: Vec2, q: Vec2| p.x * q.y - p.y * q.x;
     let (d1, d2, u) = ((a2 - a1).normalized(), (b2 - b1).normalized(), at - v);
     let on_line = |d: Vec2| cross(u.normalized(), d).abs() < 1e-9;
-    // Coordinates so large that a few of their steps are as long as the arc's radius cannot place a
-    // leg end off the vertex: the old far-end selection applies.
+    // Coordinates so large that the end of an extension leg cannot be put off the vertex in its own
+    // direction (see `leg`): the far-end selection applies.
     let scale = v.x.abs().max(v.y.abs()).max(at.x.abs()).max(at.y.abs());
-    let too_coarse = scale * f64::EPSILON * 8.0 > u.len() * 0.5;
+    let step = scale * f64::EPSILON * 1e6;
+    let too_coarse = step > u.len() * 0.05;
     if cross(d1, d2).abs() < 1e-12 || u.len() < 1e-12 || too_coarse || on_line(d1) || on_line(d2) {
         return None;
     }
     let ray = |d: Vec2| if u.dot(d) < 0.0 { -d } else { d };
-    let leg = |p: Vec2, q: Vec2, ray: Vec2| {
+    let leg = |p: Vec2, q: Vec2, ray: Vec2| -> Option<Leg> {
         let side = |x: Vec2| (x - v).dot(ray);
         let (far, near, snap_far, snap_near) =
             if side(p) >= side(q) { (p, q, AssocSnap::Start, AssocSnap::End) } else { (q, p, AssocSnap::End, AssocSnap::Start) };
         if side(far) > 1e-9 {
-            Leg { far, near, snap_far: Some(snap_far), snap_near: Some(snap_near) }
+            Some(Leg { far, near, snap_far: Some(snap_far), snap_near: Some(snap_near) })
         } else {
             // Nothing of the line lies on this side: the leg is its extension, out to the arc. The
             // renderer draws the extension line from the leg's end to the arc, so the end sits just
             // off the vertex and the extension line runs the whole way.
-            // At large coordinates a millimetre fraction rounds away: the offset is at least a few steps of
-            // their own precision (sector_legs gives up when that is not well short of the arc's radius).
-            let off = (u.len() * 1e-3).max(scale * f64::EPSILON * 8.0);
-            Leg { far: v + ray * off, near: far, snap_far: None, snap_near: Some(snap_far) }
+            // At large coordinates a millimetre fraction rounds away, so the offset is at least a million
+            // steps of their precision. The rounded point must still lie in the line's direction and well
+            // short of the arc's radius, or the far-end selection applies.
+            let off = (u.len() * 1e-3).max(step);
+            let end = v + ray * off;
+            let dir = (end - v).normalized();
+            if (end - v).len() > u.len() * 0.05 || dir.dot(ray) <= 0.0 || cross(dir, ray).abs() > 1e-6 {
+                return None;
+            }
+            Some(Leg { far: end, near: far, snap_far: None, snap_near: Some(snap_far) })
         }
     };
-    Some((leg(a1, a2, ray(d1)), leg(b1, b2, ray(d2))))
+    Some((leg(a1, a2, ray(d1))?, leg(b1, b2, ray(d2))?))
 }
 
 /// Two-line angular dimension (type 2) between two lines, attached to them.
@@ -62,10 +69,13 @@ fn angular_from_lines(s: &Session, h1: Handle, h2: Handle, at: Vec2) -> Option<E
     let (l1, l2) = match sector_legs(v, (a1, a2), (b1, b2), at) {
         Some(legs) => legs,
         None => {
-            // `at` on a line or at the vertex: the leg ends on the side of `at`, as far as there is one.
+            // `at` on a line or at the vertex, or too far out for the legs: the leg end on the side of `at`,
+            // else the farther end, as before.
             let pick = |p: Vec2, q: Vec2| {
-                let (far, near, sf, sn) =
-                    if (p - v).len() > (q - v).len() { (p, q, AssocSnap::Start, AssocSnap::End) } else { (q, p, AssocSnap::End, AssocSnap::Start) };
+                let (dir, other) = if (p - v).len() > (q - v).len() { (p, q) } else { (q, p) };
+                let side = |x: Vec2| (x - v).normalized().dot((at - v).normalized());
+                let (far, near) = if side(other) > side(dir) && other.dist(v) > 1e-9 { (other, dir) } else { (dir, other) };
+                let (sf, sn) = if far == p { (AssocSnap::Start, AssocSnap::End) } else { (AssocSnap::End, AssocSnap::Start) };
                 Leg { far, near, snap_far: Some(sf), snap_near: Some(sn) }
             };
             (pick(a1, a2), pick(b1, b2))
