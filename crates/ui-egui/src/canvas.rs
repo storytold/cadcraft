@@ -668,9 +668,13 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
             }
             let now = ui.input(|i| i.time);
             let world = app.canvas.xf.map(|xf| xf.to_world(hp));
-            hover_details::update(app, now, world);
-            hover_details::draw(app, painter, hp, now);
+            hover_details::update(app, now, hp, world);
+            hover_details::draw(app, ui, painter, hp, now);
+        } else {
+            hover_details::clear(app);
         }
+    } else {
+        hover_details::clear(app);
     }
     if inside
         && app.session.settings.dynmode

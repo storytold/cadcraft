@@ -9,14 +9,21 @@ use cadcraft_geom::Vec2;
 
 /// How long the cursor rests on an object before its card shows, in seconds.
 const DELAY: f64 = 0.4;
+/// How far (screen points) the cursor may drift and still count as resting.
+const REST_SLOP: f32 = 3.0;
 
 /// The details card for one hovered object.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HoverTip {
+    /// The drawing (`DocState::uid`) and its revision the rows were worked out from: handles
+    /// repeat across drawings, and an edit (Properties, undo, a units change) changes the rows.
+    doc: (u64, u64),
     handle: Handle,
     /// The polyline segment under the cursor, when that changes what the card says.
     segment: Option<usize>,
-    /// When the cursor came to rest on `handle` (egui time, seconds).
+    /// Where the cursor came to rest (screen) and when (egui time, seconds): moving it starts the
+    /// wait again, so the card shows only once the cursor rests.
+    rest_at: Pos2,
     since: f64,
     pub title: String,
     pub rows: Vec<(String, String)>,
@@ -36,6 +43,10 @@ impl Fmt {
         let (lu, lp) = super::length_units(&app.session);
         let (au, ap) = app.session.doc().map(|d| (d.header.i64("AUNITS", 0), d.header.i64("AUPREC", 0))).unwrap_or((0, 0));
         Fmt { lu, lp, au, ap, angles: app.session.angle_settings() }
+    }
+    /// A plain number (a scale factor), not a distance in the drawing's units.
+    fn num(&self, v: f64) -> String {
+        cadcraft_engine::units::fixed(v, self.lp.clamp(0, 8) as usize)
     }
     fn len(&self, v: f64) -> String {
         cadcraft_engine::units::format_distance(v, self.lu, self.lp)
@@ -84,11 +95,14 @@ pub(super) fn describe(app: &CadApp, h: Handle, at: Option<Vec2>) -> Option<(Str
     let mut segment = None;
     match &e.kind {
         EntityKind::Line(l) => {
-            let d = l.b.xy() - l.a.xy();
+            let d = l.b - l.a;
             rows.push(row(crate::tl!("Length"), f.len(d.len())));
-            rows.push(row(crate::tl!("Angle"), f.dir(d.angle())));
+            rows.push(row(crate::tl!("Angle"), f.dir(d.xy().angle())));
             rows.push(row(crate::tl!("Delta X"), f.len(d.x)));
             rows.push(row(crate::tl!("Delta Y"), f.len(d.y)));
+            if d.z != 0.0 {
+                rows.push(row(crate::tl!("Delta Z"), f.len(d.z)));
+            }
         }
         EntityKind::Arc(a) => {
             let g = cadcraft_geom::Arc::new(a.center.xy(), a.radius, a.start, a.end);
@@ -137,7 +151,7 @@ pub(super) fn describe(app: &CadApp, h: Handle, at: Option<Vec2>) -> Option<(Str
         EntityKind::Insert(i) => {
             rows.push(row(crate::tl!("Name"), i.block.clone()));
             rows.push(row(crate::tl!("Rotation"), f.dir(i.rotation)));
-            let s = if i.scale.x == i.scale.y { f.len(i.scale.x) } else { format!("{} × {}", f.len(i.scale.x), f.len(i.scale.y)) };
+            let s = if i.scale.x == i.scale.y { f.num(i.scale.x) } else { format!("{} × {}", f.num(i.scale.x), f.num(i.scale.y)) };
             rows.push(row(crate::tl!("Scale"), s));
         }
         EntityKind::Dimension(dm) => {
@@ -171,31 +185,58 @@ pub(super) fn describe(app: &CadApp, h: Handle, at: Option<Vec2>) -> Option<(Str
     Some((crate::i18n::t(e.kind.type_name()).to_string(), rows, segment))
 }
 
-/// Keep the card in step with the hovered object; work it out again only when the object (or the
-/// polyline segment under the cursor) changes.
-pub(super) fn update(app: &mut CadApp, now: f64, at: Option<Vec2>) {
+/// Keep the card in step with the hovered object; work it out again only when the object, its
+/// drawing's revision or (for a polyline) the segment under the cursor changes. `screen` is the
+/// cursor on screen, `at` the same point in the drawing.
+pub(super) fn update(app: &mut CadApp, now: f64, screen: Pos2, at: Option<Vec2>) {
     // Only between commands: while a command asks for objects, the card would cover what is picked.
     let idle = app.session.running.is_none();
     let hover = app.canvas.hover.filter(|_| app.options.hover_details && idle && app.canvas.cycle.is_none());
-    let Some(h) = hover else {
-        app.canvas.hover_details = None;
+    let (Some(h), Ok(st)) = (hover, app.session.state()) else {
+        clear(app);
         return;
     };
-    let same_object = app.canvas.hover_details.as_ref().is_some_and(|t| t.handle == h);
-    let since = if same_object { app.canvas.hover_details.as_ref().map_or(now, |t| t.since) } else { now };
-    // A polyline's card follows the segment under the cursor; other cards never change.
-    if same_object && app.canvas.hover_details.as_ref().is_some_and(|t| t.segment.is_none()) {
+    let doc = (st.uid, st.revision);
+    let old = app.canvas.hover_details.as_ref().filter(|t| t.doc.0 == doc.0 && t.handle == h);
+    // The wait starts again whenever the cursor moves, even along the same object.
+    let (rest_at, since) = match old {
+        Some(t) if t.rest_at.distance(screen) <= REST_SLOP => (t.rest_at, t.since),
+        _ => (screen, now),
+    };
+    // A card only changes with its drawing's revision, except a polyline's, which follows the
+    // segment under the cursor.
+    let fresh = old.is_some_and(|t| t.doc == doc && t.segment.is_none());
+    if fresh {
+        if let Some(t) = app.canvas.hover_details.as_mut() {
+            (t.rest_at, t.since) = (rest_at, since);
+        }
         return;
     }
-    let next = describe(app, h, at);
-    if same_object && next.as_ref().map(|n| n.2) == app.canvas.hover_details.as_ref().map(|t| t.segment) {
-        return;
-    }
-    app.canvas.hover_details = next.map(|(title, rows, segment)| HoverTip { handle: h, segment, since, title, rows });
+    app.canvas.hover_details = describe(app, h, at).map(|(title, rows, segment)| HoverTip { doc, handle: h, segment, rest_at, since, title, rows });
+}
+
+/// Drop the card (the cursor left the drawing area, or nothing is under it).
+pub(super) fn clear(app: &mut CadApp) {
+    app.canvas.hover_details = None;
+}
+
+/// `r` moved the least distance that puts it inside `clip`; a card larger than `clip` keeps its
+/// top-left corner inside.
+fn keep_inside(r: Rect, clip: Rect) -> Rect {
+    let shift = |lo: f32, hi: f32, min: f32, max: f32| {
+        if lo < min || hi - lo > max - min {
+            min - lo
+        } else if hi > max {
+            max - hi
+        } else {
+            0.0
+        }
+    };
+    r.translate(vec2(shift(r.left(), r.right(), clip.left(), clip.right()), shift(r.top(), r.bottom(), clip.top(), clip.bottom())))
 }
 
 /// Paint the card below and right of the cursor at `at`, once it has rested for [`DELAY`].
-pub(super) fn draw(app: &CadApp, p: &egui::Painter, at: Pos2, now: f64) {
+pub(super) fn draw(app: &CadApp, ui: &egui::Ui, p: &egui::Painter, at: Pos2, now: f64) {
     let Some(tip) = &app.canvas.hover_details else { return };
     let wait = tip.since + DELAY - now;
     if wait > 0.0 {
@@ -224,6 +265,8 @@ pub(super) fn draw(app: &CadApp, p: &egui::Painter, at: Pos2, now: f64) {
     if r.bottom() > clip.bottom() {
         r = r.translate(vec2(0.0, -(h + 36.0)));
     }
+    // A flip can push it past the other edge of a small drawing area: slide it back inside.
+    let r = keep_inside(r, clip);
     p.rect_filled(r, 3.0, t.cmd_bg);
     p.rect_stroke(r, 3.0, Stroke::new(1.0, t.cmd_border), egui::StrokeKind::Inside);
     let mut y = r.min.y + pad;
@@ -236,6 +279,14 @@ pub(super) fn draw(app: &CadApp, p: &egui::Painter, at: Pos2, now: f64) {
         p.galley(Pos2::new(r.min.x + pad + label_w + gap, y), v, t.text);
         y += line;
     }
+    // Painted, so give assistive technology the same text as a tooltip node, announced politely
+    // when it appears.
+    let text = std::iter::once(tip.title.clone()).chain(tip.rows.iter().map(|(l, v)| format!("{l}: {v}"))).collect::<Vec<_>>().join(", ");
+    ui.ctx().accesskit_node_builder(egui::Id::unique("cadcraft-hover-details"), |node| {
+        node.set_role(egui::accesskit::Role::Tooltip);
+        node.set_label(text);
+        node.set_live(egui::accesskit::Live::Polite);
+    });
 }
 
 #[cfg(test)]
@@ -271,6 +322,16 @@ mod tests {
         assert!(rows.iter().any(|(l, v)| l == "Layer" && v == "0"), "{rows:?}");
     }
 
+    /// A line rising out of the XY plane reports its true length, not its plan length.
+    #[test]
+    fn a_sloped_lines_length_includes_its_rise() {
+        let mut s = Session::new();
+        let line = cadcraft_doc::Line { a: cadcraft_geom::Vec3::new(0.0, 0.0, 0.0), b: cadcraft_geom::Vec3::new(3.0, 0.0, 10.0) };
+        s.add_entity(EntityKind::Line(line)).unwrap();
+        let (_, rows) = card(s, None);
+        assert!(close(number(&rows, "Length"), 3f64.hypot(10.0)), "{rows:?}");
+    }
+
     #[test]
     fn a_circles_diameter_is_twice_its_radius_and_its_area_matches() {
         let mut s = Session::new();
@@ -297,6 +358,19 @@ mod tests {
         assert!(short < long, "short side {short}, long side {long}");
         assert!(2.0 * (short + long) - total < 1e-3, "sides {short} + {long}, total {total}");
         assert!(close(area, short * long), "area {area}");
+    }
+
+    /// A card flipped to the left of a cursor near the middle of a narrow drawing area slides
+    /// back inside it instead of being cut off; a card already inside stays where it is.
+    #[test]
+    fn a_card_is_kept_inside_the_drawing_area() {
+        let clip = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 300.0));
+        let flipped = Rect::from_min_size(Pos2::new(-68.0, 40.0), vec2(200.0, 80.0));
+        let kept = keep_inside(flipped, clip);
+        assert!(clip.contains_rect(kept), "{kept:?}");
+        assert_eq!(kept.size(), flipped.size());
+        let inside = Rect::from_min_size(Pos2::new(20.0, 20.0), vec2(100.0, 50.0));
+        assert_eq!(keep_inside(inside, clip), inside);
     }
 
     #[test]
