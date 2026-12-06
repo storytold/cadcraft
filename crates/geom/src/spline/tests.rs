@@ -1,6 +1,11 @@
 use super::*;
 
 /// `basis` before it evaluated on the stack, kept as the reference.
+#[expect(
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    reason = "Spline indices are bounded by slice lengths, and max(0) makes the converted index nonnegative."
+)]
 fn basis_ref(span: usize, u: f64, p: usize, knots: &[f64]) -> Vec<f64> {
     let mut n = vec![0.0; p + 1];
     let mut left = vec![0.0; p + 1];
@@ -23,6 +28,7 @@ fn basis_ref(span: usize, u: f64, p: usize, knots: &[f64]) -> Vec<f64> {
 }
 
 /// `eval` before it evaluated on the stack, kept as the reference.
+#[expect(clippy::many_single_char_names, reason = "The reference implementation keeps the NURBS equation notation used by the algorithm under test.")]
 fn eval_ref(s: &Spline, t: f64) -> Vec2 {
     let n = s.control.len() - 1;
     let (lo, hi) = s.domain();
@@ -41,21 +47,26 @@ fn eval_ref(s: &Spline, t: f64) -> Vec2 {
 }
 
 /// Deterministic pseudo-random numbers in `0..1`.
+#[expect(clippy::cast_precision_loss, reason = "The generator keeps exactly 53 random bits, and 2^53 is exactly representable as f64.")]
 fn noise(seed: &mut u64) -> f64 {
-    *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    *seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
     (*seed >> 11) as f64 / (1u64 << 53) as f64
 }
 
 /// Splines of degree 1..=11 over 14 control points: clamped and unclamped (uniform) knots,
 /// unit and random weights.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "The test uses 14 control points and degrees through 11, so every knot index is exactly representable as f64."
+)]
 fn samples() -> Vec<Spline> {
     let mut seed = 7;
     let mut out = Vec::new();
     for degree in 1..=11 {
-        let control: Vec<Vec2> = (0..14).map(|i| Vec2::new(i as f64 * 3.0 + noise(&mut seed), 10.0 * noise(&mut seed) - 5.0)).collect();
+        let control: Vec<Vec2> = (0..14).map(|i| Vec2::new(f64::from(i) * 3.0 + noise(&mut seed), 10.0 * noise(&mut seed) - 5.0)).collect();
         let weights: Vec<f64> = (0..14).map(|_| 0.5 + 1.5 * noise(&mut seed)).collect();
         let clamped = Spline::from_control(control.clone(), degree);
-        let uniform = Spline { knots: (0..control.len() + degree + 1).map(|i| i as f64 * 0.25).collect(), ..clamped.clone() };
+        let uniform = Spline { knots: (0..=(control.len() + degree)).map(|i| i as f64 * 0.25).collect(), ..clamped.clone() };
         for base in [clamped, uniform] {
             out.push(Spline { weights: weights.clone(), ..base.clone() });
             out.push(base);
@@ -70,7 +81,7 @@ fn stack_basis_matches_the_heap_basis_bit_for_bit() {
         assert!(s.is_valid());
         let (lo, hi) = s.domain();
         for i in -20..=1020 {
-            let t = lo + (hi - lo) * i as f64 / 1000.0;
+            let t = lo + (hi - lo) * f64::from(i) / 1000.0;
             let got = s.eval(t);
             let want = eval_ref(&s, t);
             assert_eq!((got.x.to_bits(), got.y.to_bits()), (want.x.to_bits(), want.y.to_bits()), "degree {} at {t}: {got:?} vs {want:?}", s.degree);
@@ -87,14 +98,14 @@ fn basis_into_needs_room_for_every_function() {
     let knots = clamped_uniform_knots(6, 3);
     let (mut n, mut left, mut right) = ([0.5; 3], [0.0; 4], [0.0; 4]);
     basis_into(3, 0.5, 3, &knots, &mut n, &mut left, &mut right);
-    assert_eq!(n, [0.5; 3]);
+    assert_eq!(n.map(f64::to_bits), [0.5; 3].map(f64::to_bits));
 }
 
 /// A cubic through 300 points of a sine wave, open or closed.
 fn wiggly(closed: bool) -> Spline {
     let fit: Vec<Vec2> = (0..300)
         .map(|i| {
-            let x = i as f64 / 299.0;
+            let x = f64::from(i) / 299.0;
             Vec2::new(x * 100.0, 10.0 * (x * 60.0).sin())
         })
         .collect();
@@ -108,6 +119,7 @@ fn fine_box(s: &Spline) -> Bounds2 {
 
 /// The box of `n + 1` samples evenly spaced in parameter over the domain, as `bounds` sampled
 /// before it spread its samples over the knot spans.
+#[expect(clippy::cast_precision_loss, reason = "Test grids are capped at MAX_SAMPLES (4000), so sample indices are exactly representable as f64.")]
 fn uniform_box(s: &Spline, n: usize) -> Bounds2 {
     let (lo, hi) = s.domain();
     Bounds2::from_points((0..=n).map(|i| s.eval(lo + (hi - lo) * i as f64 / n as f64)))
@@ -118,7 +130,7 @@ fn uniform_box(s: &Spline, n: usize) -> Bounds2 {
 /// except for a peak of 50 at t = 0.50035, inside a span of width 1e-4 that no point of a
 /// uniform grid of up to 4000 hits (0.50025 and 0.5005 are the nearest).
 fn narrow_span() -> Spline {
-    let control = (0..7).map(|i| Vec2::new(i as f64, if i == 3 { 100.0 } else { 0.0 })).collect();
+    let control = (0..7).map(|i| Vec2::new(f64::from(i), if i == 3 { 100.0 } else { 0.0 })).collect();
     Spline { degree: 2, knots: vec![0.0, 0.0, 0.0, 0.5003, 0.5003, 0.5004, 0.5004, 1.0, 1.0, 1.0], control, ..Spline::default() }
 }
 
@@ -132,14 +144,14 @@ fn an_off_grid_peak_in_a_narrow_span_is_within_a_percent() {
     s.control[4].y = 30.0;
     assert!(s.is_valid());
     let (a, b) = (0.5003, 0.5004);
-    let peak = (0..=10_000).map(|i| s.eval(a + (b - a) * i as f64 / 10_000.0)).fold(Vec2::ZERO, |m, p| if p.y > m.y { p } else { m });
+    let peak = (0..=10_000).map(|i| s.eval(a + (b - a) * f64::from(i) / 10_000.0)).fold(Vec2::ZERO, |m, p| if p.y > m.y { p } else { m });
     assert!(peak.y > 58.0 && peak.y < 59.0, "{peak:?}");
     let hull = Bounds2::from_points(s.control.iter().copied());
     let diag = hull.min.dist(hull.max);
     let got = s.bounds();
     assert!(got.max.y <= peak.y + 1e-9 * diag && got.max.y >= peak.y - 1e-2 * diag, "{got:?} vs peak {peak:?}");
     // Four segments, the floor before, missed it by more than that.
-    let four = (0..=4).map(|i| s.eval(a + (b - a) * i as f64 / 4.0)).fold(f64::MIN, |m, p| m.max(p.y));
+    let four = (0..=4).map(|i| s.eval(a + (b - a) * f64::from(i) / 4.0)).fold(f64::MIN, |m, p| m.max(p.y));
     assert!(four < peak.y - 1e-2 * diag, "{four} vs {peak:?}");
 }
 
@@ -148,7 +160,7 @@ fn bounds_see_an_extreme_inside_a_narrow_knot_span() {
     let s = narrow_span();
     assert!(s.is_valid());
     let (a, b) = (0.5003, 0.5004);
-    let peak = (0..=1000).map(|i| s.eval(a + (b - a) * i as f64 / 1000.0)).fold(Vec2::ZERO, |m, p| if p.y > m.y { p } else { m });
+    let peak = (0..=1000).map(|i| s.eval(a + (b - a) * f64::from(i) / 1000.0)).fold(Vec2::ZERO, |m, p| if p.y > m.y { p } else { m });
     assert!((peak.x - 3.0).abs() < 1e-9 && (peak.y - 50.0).abs() < 1e-9, "{peak:?}");
     let hull = Bounds2::from_points(s.control.iter().copied());
     let diag = hull.min.dist(hull.max);
@@ -165,6 +177,7 @@ fn bounds_see_an_extreme_inside_a_narrow_knot_span() {
 }
 
 #[test]
+#[expect(clippy::cast_precision_loss, reason = "The test grids contain 1502 or 2502 points, so all sample indices are exact as f64.")]
 fn bounds_keep_their_cap_over_many_spans() {
     // 1500 spans: eight per span would pass the cap, so two; 2500 spans: more than the cap
     // allows two for, so the control box, which contains the curve. A smooth curve stays
@@ -210,7 +223,7 @@ fn tessellate_spans_measures_narrow_knot_spans() {
     let control = vec![Vec2::ZERO, Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0), Vec2::ZERO];
     let s = Spline { degree: 1, knots: vec![0.0, 0.0, 1e-9, 2e-9, 1.0, 1.0], control, ..Spline::default() };
     assert!(s.is_valid());
-    assert!(crate::shoelace(&s.tessellate(1e-3)).abs() < 1e-6);
+    assert!((crate::shoelace(&s.tessellate(1e-3)).abs() - 0.5).abs() < 1e-6);
     let pts = s.tessellate_spans(1e-3);
     assert!(pts.iter().any(|p| p.near(Vec2::new(1.0, 0.0), 1e-12)), "{pts:?}");
     assert!((crate::shoelace(&pts).abs() - 0.5).abs() < 1e-12);
@@ -462,6 +475,52 @@ fn banded_solve_matches_the_dense_sweep_bit_for_bit() {
     }
 }
 
+/// A 20 × 12 rectangle as one closed cubic with triple internal knots at irrational
+/// parameters (#2055): every corner is a C0 knot no uniform parameter grid hits.
+fn rectangle(scale: f64) -> Spline {
+    let (a, b, c) = (2f64.sqrt() / 100.0, 3f64.sqrt() / 50.0, 5f64.sqrt() / 40.0);
+    let mut knots = vec![0.0; 4];
+    for k in [a, b, c] {
+        knots.extend([k; 3]);
+    }
+    knots.extend([1.0; 4]);
+    let pts = [
+        (0.0, 0.0),
+        (20.0 / 3.0, 0.0),
+        (40.0 / 3.0, 0.0),
+        (20.0, 0.0),
+        (20.0, 4.0),
+        (20.0, 8.0),
+        (20.0, 12.0),
+        (40.0 / 3.0, 12.0),
+        (20.0 / 3.0, 12.0),
+        (0.0, 12.0),
+        (0.0, 8.0),
+        (0.0, 4.0),
+        (0.0, 0.0),
+    ];
+    let control = pts.iter().map(|&(x, y)| Vec2::new(x * scale, y * scale)).collect();
+    Spline { degree: 3, knots, control, weights: vec![1.0; 13], closed: true, ..Spline::default() }
+}
+
+#[test]
+fn tessellation_keeps_repeated_knot_corners() {
+    for scale in [1.0, 1000.0] {
+        let s = rectangle(scale);
+        assert!(s.is_valid());
+        let corners = [(0.0, 0.0), (20.0, 0.0), (20.0, 12.0), (0.0, 12.0)].map(|(x, y)| Vec2::new(x * scale, y * scale));
+        for tol in [0.1, 0.01, 0.001, 1e-6] {
+            let pts = s.tessellate(tol * scale);
+            assert!(pts.len() <= MAX_SAMPLES + 1, "{} points", pts.len());
+            for c in corners {
+                let near = pts.iter().map(|p| p.dist(c)).fold(f64::INFINITY, f64::min);
+                assert!(near <= 1e-9 * scale, "corner {c:?} missing at tol {tol}, nearest vertex {near}");
+            }
+            assert!(pts.windows(2).all(|w| w[0] != w[1]), "zero-length join at tol {tol}");
+        }
+    }
+}
+
 #[test]
 fn solve_handles_negative_zeros_signed_zero_sums_and_hostile_values() {
     let mut seed = 77_u64;
@@ -537,22 +596,39 @@ fn fits_are_bit_identical_to_the_dense_solver() {
     let tolerant = FitOptions { tolerance: 0.5, ..FitOptions::default() };
     let tangents = FitOptions { start_tangent: Some(Vec2::new(0.0, 1.0)), end_tangent: Some(Vec2::new(1.0, -1.0)), ..FitOptions::default() };
     let chord = FitOptions { knots: crate::KnotParam::Chord, ..FitOptions::default() };
+    // Chord-length knots fit open curves with `chord_interpolate` and closed ones with
+    // `chord_closed`; the others with `interpolate`, whose end tangents add rows of their own, and
+    // with the cyclic matrix.
+    let sqrt = FitOptions { knots: crate::KnotParam::SqrtChord, ..FitOptions::default() };
+    let uniform = FitOptions { knots: crate::KnotParam::Uniform, ..FitOptions::default() };
+    let sqrt_tangents = FitOptions { knots: crate::KnotParam::SqrtChord, ..tangents };
     for n in [3, 4, 5, 7, 12, 30, 100] {
         for round in 0..4 {
             let zero_every = [0, 2, 3, 1][round];
             let pts = fit_points(n, &mut seed, zero_every);
             for closed in [false, true] {
-                for (name, opts) in [("default", FitOptions::default()), ("tolerance", tolerant), ("tangents", tangents), ("chord", chord)] {
+                for (name, opts) in [
+                    ("default", FitOptions::default()),
+                    ("tolerance", tolerant),
+                    ("tangents", tangents),
+                    ("chord", chord),
+                    ("sqrt", sqrt),
+                    ("uniform", uniform),
+                    ("sqrt tangents", sqrt_tangents),
+                ] {
                     assert_fit_unchanged(&pts, closed, opts, &format!("n={n} closed={closed} {name} zero_every={zero_every}"));
                 }
             }
         }
     }
-    // Large point sets: open interpolation (banded) and a closed one (full bandwidth), and a
-    // tolerance fit at the size the approximation search still accepts.
+    // Large point sets: open and closed interpolation with chord-length and square-root knots (the
+    // closed square-root one is the cyclic matrix, full bandwidth), and a tolerance fit at the size
+    // the approximation search still accepts.
     let big = fit_points(1000, &mut seed, 0);
     assert_fit_unchanged(&big, false, FitOptions::default(), "n=1000 open");
+    assert_fit_unchanged(&big, false, sqrt, "n=1000 open sqrt");
     assert_fit_unchanged(&big[..150], true, FitOptions::default(), "n=150 closed");
+    assert_fit_unchanged(&big[..150], true, sqrt, "n=150 closed sqrt");
     assert_fit_unchanged(&big[..300], false, tolerant, "n=300 tolerance");
     // Repeated points are kinks, which fit each piece on its own.
     let mut kinked = fit_points(40, &mut seed, 0);
@@ -571,5 +647,113 @@ fn the_cyclic_matrix_of_a_closed_fit_keeps_the_full_sweep() {
         a[n - 1][0] = -0.3;
         let b: Vec<f64> = (0..n).map(|_| noise(&mut seed)).collect();
         assert_same_solution(&a, &b, &format!("cyclic n={n}"));
+    }
+}
+
+#[test]
+fn tessellation_of_a_smooth_rational_span_stays_within_tolerance() {
+    // A quarter circle as a rational quadratic Bezier.
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let s = Spline {
+        degree: 2,
+        knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        control: vec![Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0), Vec2::new(0.0, 10.0)],
+        weights: vec![1.0, h, 1.0],
+        ..Spline::default()
+    };
+    for tol in [0.1, 0.01, 0.001] {
+        let pts = s.tessellate(tol);
+        for w in pts.windows(2) {
+            let mid = (w[0] + w[1]) * 0.5;
+            assert!(10.0 - mid.dist(Vec2::ZERO) <= tol, "chord sag over {tol}");
+        }
+    }
+}
+
+/// Control points count as copies only where they repeat: a closed spline whose knots wrap but
+/// whose last control points don't repeat the first ones keeps every control point its own.
+#[test]
+fn only_repeated_control_points_are_copies() {
+    let v = Vec2::new;
+    let square = [v(0.0, 0.0), v(4.0, 0.0), v(4.0, 4.0), v(0.0, 4.0)];
+    let wraps = Spline {
+        degree: 2,
+        knots: (0..9).map(f64::from).collect(),
+        control: square.iter().chain(&square[..2]).copied().collect(),
+        closed: true,
+        ..Spline::default()
+    };
+    assert!(wraps.wraps() && wraps.distinct_controls() < wraps.control.len());
+    assert_eq!(wraps.control_copies(0), [0, 4]);
+
+    let tail = Spline {
+        degree: 2,
+        knots: vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0, 4.0],
+        control: square.iter().copied().chain([v(2.0, 0.0)]).collect(),
+        closed: true,
+        ..Spline::default()
+    };
+    assert!(tail.is_valid() && tail.wraps());
+    assert_eq!(tail.distinct_controls(), tail.control.len());
+    assert_eq!(tail.control_copies(0), [0]);
+
+    let first_again = Spline { control: square.iter().copied().chain([v(0.0, 0.0)]).collect(), ..tail };
+    assert!(first_again.is_valid() && first_again.wraps());
+    assert_eq!(first_again.distinct_controls(), first_again.control.len());
+    assert_eq!(first_again.control_copies(0), [0]);
+}
+
+#[test]
+fn a_short_parameter_span_keeps_its_curved_peak() {
+    let s = Spline {
+        degree: 2,
+        knots: vec![0.0, 0.0, 0.0, 0.05, 0.05, 0.08, 0.08, 1.0, 1.0, 1.0],
+        control: vec![
+            Vec2::new(0.0, 0.0),
+            Vec2::new(1.0, 0.0),
+            Vec2::new(2.0, 0.0),
+            Vec2::new(3.0, 10.0),
+            Vec2::new(4.0, 0.0),
+            Vec2::new(5.0, 0.0),
+            Vec2::new(6.0, 0.0),
+        ],
+        ..Spline::default()
+    };
+    // At this tolerance the old parameter-length allocation gives the middle span one segment.
+    let points = s.tessellate(0.2);
+    let peak = s.eval(0.065);
+    assert!(points.iter().any(|p| p.y > 0.95 * peak.y), "short curved span lost its peak: {points:?}");
+    for knot in [0.05, 0.08] {
+        assert!(points.iter().any(|p| p.near(s.eval(knot), 1e-9)), "missing repeated knot {knot}");
+    }
+    assert!(points.len() <= MAX_SAMPLES + 1);
+}
+
+#[test]
+fn a_collinear_span_that_doubles_back_is_not_flattened_to_its_endpoints() {
+    let s = Spline {
+        degree: 3,
+        knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        control: vec![Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0), Vec2::new(-10.0, 0.0), Vec2::new(0.0, 0.0)],
+        ..Spline::default()
+    };
+    let points = s.tessellate(0.1);
+    assert!(points.iter().any(|p| p.x > 2.0));
+    assert!(points.iter().any(|p| p.x < -2.0));
+    assert!(points.len() <= MAX_SAMPLES + 1);
+}
+
+#[test]
+fn tessellation_with_nonfinite_control_coordinates_does_not_underflow_the_span_budget() {
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let s = Spline {
+            degree: 2,
+            knots: vec![0.0, 0.0, 0.0, 0.05, 0.05, 1.0, 1.0, 1.0],
+            control: vec![Vec2::new(0.0, 0.0), Vec2::new(value, 1.0), Vec2::new(2.0, 0.0), Vec2::new(3.0, 1.0), Vec2::new(4.0, 0.0)],
+            ..Spline::default()
+        };
+        assert!(s.is_valid());
+        let points = s.tessellate(0.1);
+        assert!(!points.is_empty() && points.len() <= MAX_SAMPLES + 1);
     }
 }

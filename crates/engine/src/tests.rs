@@ -483,6 +483,21 @@ fn copy_and_rotate_drag_as_a_transform_of_the_selection() {
     let EntityKind::Text(t) = &extra[1].kind else { panic!("expected the text") };
     assert!(t.insert.xy().near(Vec2::new(-2.0, 2.0), 1e-9) && t.rotation.abs() < 1e-9, "mirrored, still reading left to right");
 
+    // At "Erase source objects?" the copy stays mirrored in the picked line, wherever the cursor
+    // goes, and the rubber band is gone (#2667).
+    s.cmdline("0,1").unwrap();
+    assert!(s.prompt_text().contains("Erase source objects?"));
+    let (d, extra) = s.drag(Vec2::new(7.0, -3.0)).expect("MIRROR still shows the mirrored copy");
+    assert_eq!(d.handles.len(), 1);
+    assert!(d.matrix.apply(Vec2::new(1.0, 0.0)).near(Vec2::new(-1.0, 0.0), 1e-9), "mirrored in the line from 0,0 to 0,1");
+    assert_eq!(extra.len(), 1, "only the text, no line to the cursor");
+    let preview = s.preview(Vec2::new(7.0, -3.0));
+    assert!(
+        preview.iter().any(|e| matches!(&e.kind, EntityKind::Line(l) if l.b.xy().near(Vec2::new(-1.0, 0.0), 1e-9))),
+        "the preview without a GPU shows the mirrored line too"
+    );
+    assert_eq!(preview.len(), 2, "the line and the text, no rubber band");
+
     // PASTECLIP drags the clipboard.
     let mut s = Session::new();
     let l = s.execute("line", &json!({"points": [[0, 0], [1, 0]]})).unwrap();
@@ -530,6 +545,264 @@ fn scale_reference_typed_and_picked() {
     s.cmdline("25").unwrap();
     s.cmdline("50").unwrap();
     assert!(end(&s).near(Vec2::new(50.0, 0.0), 1e-9));
+}
+
+#[test]
+fn scale_reference_points_and_copy() {
+    fn line_ends(s: &Session) -> Vec<Vec2> {
+        s.doc()
+            .unwrap()
+            .model
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntityKind::Line(l) => Some(l.b.xy()),
+                _ => None,
+            })
+            .collect()
+    }
+    let mut s = Session::new();
+    s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+    // Reference 10 via two points, then Points option with two points of length 30 -> (30, 0).
+    for t in ["scale", "all", "", "0,0", "r", "0,0", "10,0"] {
+        s.cmdline(t).unwrap();
+    }
+    let p = s.current_prompt().unwrap();
+    assert_eq!(p.message, "Specify new length");
+    assert!(p.keywords.contains(&"Points".to_string()));
+    assert!(p.keywords.contains(&"Copy".to_string()));
+    s.cmdline("p").unwrap();
+    assert_eq!(s.current_prompt().unwrap().message, "Specify first point");
+    s.cmdline("5,5").unwrap();
+    assert_eq!(s.current_prompt().unwrap().message, "Specify second point");
+    s.cmdline("5,35").unwrap();
+    assert!(s.running.is_none());
+    assert!(line_ends(&s)[0].near(Vec2::new(30.0, 0.0), 1e-9));
+
+    // Coinciding Points are rejected without leaving the second-point prompt; a valid point completes.
+    for t in ["scale", "all", "", "0,0", "r", "30", "p", "5,5", "5,5"] {
+        s.cmdline(t).unwrap();
+    }
+    assert!(s.running.is_some());
+    assert_eq!(s.current_prompt().unwrap().message, "Specify second point");
+    s.cmdline("5,25").unwrap();
+    assert!(s.running.is_none());
+    assert!(line_ends(&s)[0].near(Vec2::new(20.0, 0.0), 1e-9));
+
+    // Copy entered inside Reference mode before reference length keeps the original and adds a scaled copy.
+    for t in ["scale", "all", "", "0,0", "r", "c", "20", "40"] {
+        s.cmdline(t).unwrap();
+    }
+    assert!(s.running.is_none());
+    let ends = line_ends(&s);
+    assert_eq!(ends.len(), 2);
+    assert!(ends.iter().any(|p| p.near(Vec2::new(20.0, 0.0), 1e-9)));
+    assert!(ends.iter().any(|p| p.near(Vec2::new(40.0, 0.0), 1e-9)));
+
+    // Copy entered at "Specify new length" combined with Points scales a copy.
+    for t in ["scale", "l", "", "0,0", "r", "40", "c", "p", "0,0", "10,0"] {
+        s.cmdline(t).unwrap();
+    }
+    assert!(s.running.is_none());
+    let ends = line_ends(&s);
+    assert_eq!(ends.len(), 3);
+    assert!(ends.iter().any(|p| p.near(Vec2::new(10.0, 0.0), 1e-9)));
+}
+
+#[test]
+fn hot_grip_scale_scales_heights_and_thickness() {
+    let mut s = Session::new();
+    let r = s.execute("text", &json!({"at": [10, 0], "height": 2.0, "text": "H"})).unwrap();
+    let h = cadcraft_doc::Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    let h2 = s
+        .doc_mut()
+        .unwrap()
+        .add(
+            &cadcraft_doc::Space::Model,
+            cadcraft_doc::Common::default(),
+            EntityKind::Line(cadcraft_doc::Line { a: cadcraft_geom::Vec3::new(10.0, 0.0, 5.0), b: cadcraft_geom::Vec3::new(15.0, 0.0, 8.0) }),
+        )
+        .unwrap();
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            e.common.thickness = 3.0;
+            if let EntityKind::Text(t) = &mut e.kind {
+                t.insert.z = 5.0;
+            }
+        })
+        .unwrap();
+    s.set_selection(vec![h, h2]);
+    s.start_grip_edit(&[(h, 0)]).unwrap();
+    // STRETCH -> MOVE -> ROTATE -> SCALE
+    for _ in 0..3 {
+        s.input(Input::Enter).unwrap();
+    }
+    assert!(s.current_prompt().unwrap().message.contains("** SCALE **"));
+    s.cmdline("2").unwrap();
+    assert!(s.running.is_none());
+    let e = s.doc().unwrap().entity(h).unwrap();
+    assert_eq!(e.common.thickness, 6.0);
+    let EntityKind::Text(t) = &e.kind else { panic!("expected text") };
+    assert_eq!(t.height, 4.0);
+    // Selected grip is the SCALE base point and must remain stationary in all three coordinates.
+    assert!((t.insert.x - 10.0).abs() < 1e-9);
+    assert!(t.insert.y.abs() < 1e-9);
+    assert!((t.insert.z - 5.0).abs() < 1e-9);
+
+    let EntityKind::Line(l) = &s.doc().unwrap().entity(h2).unwrap().kind else { panic!("expected line") };
+    assert!((l.a.x - 10.0).abs() < 1e-9 && l.a.y.abs() < 1e-9 && (l.a.z - 5.0).abs() < 1e-9);
+    assert!((l.b.x - 20.0).abs() < 1e-9 && l.b.y.abs() < 1e-9 && (l.b.z - 11.0).abs() < 1e-9);
+
+    // JSON `grip.scale` using `index` also keeps the selected grip stationary in 3D.
+    s.execute("grip.scale", &json!({"handles": [h.hex()], "index": 0, "factor": 0.5})).unwrap();
+    let e = s.doc().unwrap().entity(h).unwrap();
+    assert_eq!(e.common.thickness, 3.0);
+    let EntityKind::Text(t) = &e.kind else { panic!("expected text") };
+    assert_eq!(t.height, 2.0);
+    assert!((t.insert.x - 10.0).abs() < 1e-9 && t.insert.y.abs() < 1e-9 && (t.insert.z - 5.0).abs() < 1e-9);
+}
+
+#[test]
+fn scale_reference_preview_and_drag() {
+    let mut s = Session::new();
+    s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+
+    // Plain SCALE preview and drag.
+    for t in ["scale", "all", "", "0,0"] {
+        s.cmdline(t).unwrap();
+    }
+    assert_eq!(s.preview(Vec2::new(2.0, 0.0)).len(), 2);
+    let (d, extra) = s.drag(Vec2::new(2.0, 0.0)).unwrap();
+    assert!(d.matrix.apply(Vec2::new(10.0, 0.0)).near(Vec2::new(20.0, 0.0), 1e-9));
+    assert_eq!(extra.len(), 1);
+
+    // Enter accepts default reference length 1.0, then drag/preview at new length, then Points option.
+    for t in ["r", ""] {
+        s.cmdline(t).unwrap();
+    }
+    assert_eq!(s.current_prompt().unwrap().message, "Specify new length");
+    let (d, extra) = s.drag(Vec2::new(3.0, 0.0)).unwrap();
+    assert!(d.matrix.apply(Vec2::new(10.0, 0.0)).near(Vec2::new(30.0, 0.0), 1e-9));
+    assert!(matches!(&extra[0].kind, EntityKind::Line(l) if l.a.xy().near(Vec2::ZERO, 1e-9) && l.b.xy().near(Vec2::new(3.0, 0.0), 1e-9)));
+    assert_eq!(s.preview(Vec2::new(3.0, 0.0)).len(), 2);
+
+    s.cmdline("p").unwrap();
+    assert!(s.drag(Vec2::new(5.0, 0.0)).is_none());
+    assert!(s.preview(Vec2::new(5.0, 0.0)).is_empty());
+    s.cmdline("5,5").unwrap();
+    let (d, extra) = s.drag(Vec2::new(5.0, 7.0)).unwrap();
+    assert!(d.matrix.apply(Vec2::new(10.0, 0.0)).near(Vec2::new(20.0, 0.0), 1e-9));
+    assert!(matches!(&extra[0].kind, EntityKind::Line(l) if l.a.xy().near(Vec2::new(5.0, 5.0), 1e-9) && l.b.xy().near(Vec2::new(5.0, 7.0), 1e-9)));
+    assert_eq!(s.preview(Vec2::new(5.0, 7.0)).len(), 2);
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none());
+}
+
+#[test]
+fn select_then_reference_cancel_and_previews() {
+    fn line_end(s: &Session) -> Vec2 {
+        let e = s.doc().unwrap().model.iter().next().unwrap();
+        let EntityKind::Line(l) = &e.kind else { panic!("expected line") };
+        l.b.xy()
+    }
+    let mut s = Session::new();
+    s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+
+    // Reference before length is given: no drag/preview; after first point, only rubber-band preview; Enter cancels.
+    for t in ["scale", "all", "", "0,0", "r"] {
+        s.cmdline(t).unwrap();
+    }
+    assert!(s.drag(Vec2::new(5.0, 0.0)).is_none());
+    assert!(s.preview(Vec2::new(5.0, 0.0)).is_empty());
+    s.cmdline("0,0").unwrap();
+    let pv = s.preview(Vec2::new(5.0, 0.0));
+    assert_eq!(pv.len(), 1);
+    assert!(matches!(&pv[0].kind, EntityKind::Line(l) if l.a.xy().near(Vec2::ZERO, 1e-9) && l.b.xy().near(Vec2::new(5.0, 0.0), 1e-9)));
+    assert!(s.drag(Vec2::new(5.0, 0.0)).is_none());
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none());
+    assert!(line_end(&s).near(Vec2::new(10.0, 0.0), 1e-9));
+
+    // COPY and ROTATE previews also emit transformed geometry plus rubber-band.
+    for cmd in ["copy", "rotate"] {
+        let mut s = Session::new();
+        s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+        for t in [cmd, "all", "", "0,0"] {
+            s.cmdline(t).unwrap();
+        }
+        assert_eq!(s.preview(Vec2::new(4.0, 3.0)).len(), 2);
+        s.input(Input::Cancel).unwrap();
+    }
+}
+
+#[test]
+fn hot_grip_scale_and_reference_point_picks() {
+    let mut s = Session::new();
+    let rl = s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+    let l = cadcraft_doc::Handle::parse_hex(rl["handles"][0].as_str().unwrap()).unwrap();
+    let rt = s.execute("text", &json!({"at": [10, 0], "height": 2.0, "text": "H"})).unwrap();
+    let t = cadcraft_doc::Handle::parse_hex(rt["handle"].as_str().unwrap()).unwrap();
+    s.doc_mut().unwrap().modify_entity(t, |e| e.common.thickness = 3.0).unwrap();
+
+    // Hot-grip SCALE: coincident point is rejected; valid point scales line, text height, and thickness.
+    s.set_selection(vec![l, t]);
+    s.start_grip_edit(&[(l, 0)]).unwrap();
+    for _ in 0..3 {
+        s.input(Input::Enter).unwrap();
+    }
+    s.cmdline("0,0").unwrap();
+    assert!(s.running.is_some());
+    s.cmdline("2,0").unwrap();
+    assert!(s.running.is_none());
+    let EntityKind::Line(ln) = &s.doc().unwrap().entity(l).unwrap().kind else { panic!("expected line") };
+    assert!(ln.b.xy().near(Vec2::new(20.0, 0.0), 1e-9));
+    let te = s.doc().unwrap().entity(t).unwrap();
+    assert_eq!(te.common.thickness, 6.0);
+    let EntityKind::Text(tx) = &te.kind else { panic!("expected text") };
+    assert_eq!(tx.height, 4.0);
+
+    // Hot-grip SCALE Reference: zero new length point is rejected; valid point scales back by 0.5.
+    s.set_selection(vec![l, t]);
+    s.start_grip_edit(&[(l, 0)]).unwrap();
+    for _ in 0..3 {
+        s.input(Input::Enter).unwrap();
+    }
+    for cmd in ["r", "20", "0,0"] {
+        s.cmdline(cmd).unwrap();
+    }
+    assert!(s.running.is_some());
+    s.cmdline("10,0").unwrap();
+    assert!(s.running.is_none());
+    let EntityKind::Line(ln) = &s.doc().unwrap().entity(l).unwrap().kind else { panic!("expected line") };
+    assert!(ln.b.xy().near(Vec2::new(10.0, 0.0), 1e-9));
+    let te = s.doc().unwrap().entity(t).unwrap();
+    assert_eq!(te.common.thickness, 3.0);
+    let EntityKind::Text(tx) = &te.kind else { panic!("expected text") };
+    assert_eq!(tx.height, 2.0);
+
+    // Hot-grip ROTATE Reference with picked new-angle point.
+    s.set_selection(vec![l]);
+    s.start_grip_edit(&[(l, 0)]).unwrap();
+    for _ in 0..2 {
+        s.input(Input::Enter).unwrap();
+    }
+    for cmd in ["r", "0", "0,10"] {
+        s.cmdline(cmd).unwrap();
+    }
+    assert!(s.running.is_none());
+    let EntityKind::Line(ln) = &s.doc().unwrap().entity(l).unwrap().kind else { panic!("expected line") };
+    assert!(ln.b.xy().near(Vec2::new(0.0, 10.0), 1e-9));
+
+    // Hot-grip MIRROR with coincident point is rejected; eXit ends cleanly.
+    s.set_selection(vec![l]);
+    s.start_grip_edit(&[(l, 0)]).unwrap();
+    for _ in 0..4 {
+        s.input(Input::Enter).unwrap();
+    }
+    s.cmdline("0,0").unwrap();
+    assert!(s.running.is_some());
+    s.cmdline("x").unwrap();
+    assert!(s.running.is_none());
 }
 
 #[test]
@@ -692,6 +965,33 @@ fn setvar_at_command_line() {
     assert!(s.running.is_none());
 }
 
+/// #3273: GETVAR at the command line asks for a name and echoes its value, without changing it;
+/// it said only that `name` was required.
+#[test]
+fn getvar_at_command_line() {
+    let mut s = Session::new();
+    let dimscale = sysvars::get(&s, "DIMSCALE").unwrap();
+    // One line, as typed in the issue.
+    s.cmdline("GETVAR DIMSCALE").unwrap();
+    assert!(s.running.is_none());
+    assert!(s.log.last().is_some_and(|l| l.starts_with("DIMSCALE = ")), "{:?}", s.log.last());
+    assert_eq!(sysvars::get(&s, "DIMSCALE").unwrap(), dimscale, "reading changes nothing");
+    // Step by step, in any case.
+    s.cmdline("getvar").unwrap();
+    assert!(s.running.is_some());
+    s.cmdline("lunits").unwrap();
+    assert!(s.running.is_none());
+    assert!(s.log.last().is_some_and(|l| l.starts_with("LUNITS = ")), "{:?}", s.log.last());
+    // An unknown name says so, and Enter ends it.
+    s.cmdline("GETVAR NOSUCHVAR").unwrap();
+    assert_eq!(s.log.last().map(String::as_str), Some("Unknown variable NOSUCHVAR. Type SETVAR ? to list variables."));
+    s.cmdline("getvar").unwrap();
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none());
+    // The command an agent runs is unchanged.
+    assert_eq!(s.execute("getvar", &json!({"name": "dimscale"})).unwrap(), json!({"name": "DIMSCALE", "value": dimscale}));
+}
+
 #[test]
 fn setvar_keeps_header_types() {
     let mut s = Session::new();
@@ -744,6 +1044,15 @@ fn script_runs_commands() {
     assert_eq!(kinds(&s), vec!["Line", "Line", "Circle", "Text"]);
     let t = s.doc().unwrap().model.last().unwrap();
     assert!(matches!(&t.kind, EntityKind::Text(t) if t.value == "Hello world"));
+}
+
+#[test]
+fn scripts_allow_one_leading_utf8_bom() {
+    for text in ["\u{feff}LINE 0,0 10,10\n\n", "\u{feff}; first comment\r\nLINE 0,0 10,10\r\n\r\n"] {
+        let mut s = Session::new();
+        s.script(text).unwrap();
+        assert_eq!(kinds(&s), vec!["Line"]);
+    }
 }
 
 #[test]
@@ -1300,6 +1609,62 @@ fn pline_width_answers_taper_the_next_segment() {
     assert_eq!(widths(&p), (0.0, vec![(0.0, 0.0), (0.0, 0.0)]));
 }
 
+/// PLINE against what AutoCAD 2024 stores for the same typed input (black-box: synthetic input
+/// in accoreconsole, read back with `entget` and GETVAR).
+#[test]
+fn pline_undo_mode_and_plinewid_match_autocad() {
+    // Undo after an arc segment returns to line mode, where `_L` is Length (a point gives the
+    // length, along the last segment).
+    let p = typed_pline(
+        "pline -0.702422643378533,-28.46727901968281 -27.912058384977463,-34.74188138168937 -22.546524604415925,32.44142803067136 _U \
+         25.831317263304115,13.510616645626207 _A -33.2372517304228,12.083585785350365 _U _L -22.546524604415925,32.44142803067136",
+    );
+    let want = [
+        (-0.7024226433785329, -28.4672790196828),
+        (-27.91205838497746, -34.74188138168937),
+        (25.83131726330411, 13.5106166456262),
+        (64.48701958199356, 48.21692560701169),
+    ];
+    assert_eq!(p.vertices.len(), want.len(), "{p:?}");
+    for (v, (x, y)) in p.vertices.iter().zip(want) {
+        assert!(v.p.near(Vec2::new(x, y), 1e-9 * x.abs().max(y.abs())) && v.bulge == 0.0, "{p:?}");
+    }
+    // PLINEWID is the width a new polyline starts with…
+    let mut s = Session::new();
+    s.cmdline("(setvar \"PLINEWID\" 0.75)").unwrap();
+    s.cmdline("pline -21.06802233135781,9.943678105070298 -29.261665218975015,-28.460093326613574 7.898763272534772,6.73634194079888").unwrap();
+    s.cmdline("").unwrap();
+    assert!(matches!(&s.doc().unwrap().model.last().unwrap().kind, EntityKind::LwPolyline(p) if p.const_width == 0.75));
+    // …and the ending width of the last Width or Halfwidth answer (half-width 0.5: PLINEWID 1).
+    let mut s = Session::new();
+    s.cmdline("pline -9.151085154682761,12.9438035725412 _W 0.0934460985004879 1.547654372298795").unwrap();
+    assert_eq!(s.doc().unwrap().header.f64("PLINEWID", 0.0), 1.547654372298795);
+    s.cmdline("19.161590651864245,38.23079339857958 26.720225103092986,-9.028145532375504 _H 0.5 0.5 -24.7035288980598,-14.309723714209586").unwrap();
+    s.cmdline("").unwrap();
+    assert_eq!(s.doc().unwrap().header.f64("PLINEWID", 0.0), 1.0);
+    // PLINEWID is an ordinary system variable: 0 until set, typed at the command line or set
+    // with SETVAR, and that width is where the next polyline starts.
+    let mut s = Session::new();
+    let r = s.execute("getvar", &json!({"name": "PLINEWID"})).unwrap();
+    assert_eq!(r["value"].as_f64(), Some(0.0), "{r}");
+    s.cmdline("plinewid 0.5").unwrap();
+    assert_eq!(s.doc().unwrap().header.f64("PLINEWID", 0.0), 0.5);
+    s.cmdline("pline 0,0 10,0").unwrap();
+    s.cmdline("").unwrap();
+    assert!(matches!(&s.doc().unwrap().model.last().unwrap().kind, EntityKind::LwPolyline(p) if p.const_width == 0.5));
+    // The JSON form starts there too, unless it gives a width or its vertices give theirs.
+    let width = |s: &mut Session, p: serde_json::Value| {
+        s.execute("pline", &p).unwrap();
+        match &s.doc().unwrap().model.last().unwrap().kind {
+            EntityKind::LwPolyline(p) => p.const_width,
+            k => panic!("{k:?}"),
+        }
+    };
+    assert_eq!(width(&mut s, json!({"vertices": [[0, 0], [10, 0]]})), 0.5);
+    assert_eq!(width(&mut s, json!({"vertices": [[0, 0], [10, 0]], "width": 0})), 0.0);
+    assert_eq!(width(&mut s, json!({"vertices": [{"p": [0, 0], "startWidth": 1, "endWidth": 2}, [10, 0]]})), 0.0);
+}
+
 #[test]
 fn press_and_drag_selection_window() {
     let mut s = Session::new();
@@ -1549,5 +1914,59 @@ fn setvar_rejects_non_finite_text_for_real_variables() {
             assert!(r.is_err(), "SETVAR {name} {text} was accepted");
             assert_eq!(s.execute("getvar", &json!({"name": name})).unwrap(), before);
         }
+    }
+}
+
+#[test]
+fn a_proxy_is_drawn_but_no_selection_takes_it_in() {
+    // A proxy's graphics are drawn and measured, but saving writes its record unchanged: an edit
+    // could not hold. So a window round a line and a proxy, ALL, SELECTALL and a pick on the
+    // proxy's graphics leave the proxy out, and MOVE moves the line alone.
+    use cadcraft_doc::{Common, Entity, Handle, Line, Space, Unknown, entity_bounds};
+    use cadcraft_geom::Vec3;
+    let mut s = Session::new();
+    s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+    let line = s.doc().unwrap().model.last().unwrap().handle;
+    let drawn = Entity::new(Handle(0), EntityKind::Line(Line { a: Vec3::new(0.0, 5.0, 0.0), b: Vec3::new(10.0, 5.0, 0.0) }));
+    let unknown = Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics: vec![drawn] };
+    let proxy = s.doc_mut().unwrap().add(&Space::Model, Common::default(), EntityKind::Unknown(unknown)).unwrap();
+    let bounds = |s: &Session| entity_bounds(s.doc().unwrap(), s.doc().unwrap().entity(proxy).unwrap(), 0);
+    let before = bounds(&s);
+    assert!(!before.is_empty(), "the proxy measures as its graphics");
+
+    s.idle_click(Vec2::new(5.0, 5.0), false).unwrap();
+    assert_eq!(s.selection(), Vec::<Handle>::new(), "a pick on the proxy's graphics");
+    s.idle_click(Vec2::new(-1.0, -1.0), false).unwrap();
+    s.idle_click(Vec2::new(11.0, 6.0), false).unwrap();
+    assert_eq!(s.selection(), vec![line], "a window round both");
+    s.execute("selectall", &json!({})).unwrap();
+    assert_eq!(s.selection(), vec![line], "SELECTALL");
+
+    s.execute("move", &json!({"delta": [0, 20]})).unwrap();
+    let d = s.doc().unwrap();
+    assert!(matches!(&d.entity(line).unwrap().kind, EntityKind::Line(l) if l.a.y == 20.0), "the line moved");
+    assert_eq!(bounds(&s), before, "the proxy stayed where its record puts it");
+
+    // Handles named outright leave the proxy out too.
+    s.execute("select", &json!({"handles": [proxy.hex(), line.hex()]})).unwrap();
+    assert_eq!(s.selection(), vec![line], "SELECT by handles");
+
+    // Last passes over the proxy drawn last: it takes the line.
+    s.set_selection(Vec::new());
+    s.start("erase").unwrap();
+    s.input(Input::Text("L".into())).unwrap();
+    s.input(Input::Enter).unwrap();
+    let d = s.doc().unwrap();
+    assert!(d.entity(line).is_none(), "Last took the line");
+    assert!(d.entity(proxy).is_some(), "the proxy is kept");
+}
+
+#[test]
+fn additional_tools_keeps_compatible_command_ids() {
+    assert_eq!(crate::cmd::resolve_alias("-blockreplace"), "blockreplace");
+    for id in ["blockreplace", "burst", "breakline", "mocoro", "txt2mtxt"] {
+        let command = crate::cmd::find_command(id).expect("existing command id");
+        assert!(command.menu.contains(&"Additional Tools"), "{id}: {:?}", command.menu);
+        assert!(!command.menu.contains(&"Express Tools"));
     }
 }

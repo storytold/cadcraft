@@ -1,11 +1,18 @@
 #![allow(clippy::unwrap_used)]
 
+use cadcraft_doc::Handle;
+use serde_json::json;
+
 use super::value::{Value, to_text};
 use crate::Session;
-use crate::cmd::file::{EntityCodec, set_entity_codec};
+use crate::cmd::file::{EntityCodec, set_entity_codec, set_entity_sub_record, set_object_records};
 
 pub(super) fn session() -> Session {
     set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });
+    // ... and one record after an entity's own (an INSERT's ATTRIBs and SEQEND) for `entnext`.
+    set_entity_sub_record(cadcraft_io::entity_sub_record);
+    // ... and non-graphic objects (tables, dictionaries, layouts) as DXF records.
+    set_object_records(cadcraft_io::object_records);
     Session::new()
 }
 
@@ -245,6 +252,112 @@ fn synchronous_callback_loop_is_an_error_not_a_hang() {
     assert_eq!(ok(&mut s, "(vl-sort '(3 1 2) '<)"), "(1 2 3)");
 }
 
+/// A step that walks a long list counts its work: one `length` of 32768 cells is past a 1000-step
+/// slice, so the slice yields after it.
+#[test]
+fn walking_a_long_list_counts_against_the_slice() {
+    use super::eval::{Ctx, Machine, Need, Outcome};
+    let _heavy = super::value::HEAVY_CELLS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = session();
+    let mut env = super::Env::default();
+    let mut ctx = Ctx { s: &mut s, env: &mut env, depth: 0 };
+    // Built before the measured run, so only the `length` is counted.
+    let mut build = Machine::forms(super::read::read_all("(setq l '(1)) (repeat 15 (setq l (append l l)))").unwrap());
+    assert!(matches!(build.run(&mut ctx, u64::MAX), Outcome::Done(_)));
+    let mut m = Machine::forms(super::read::read_all("(length l)").unwrap());
+    // Counted as one step, the walk left the few steps of `(length l)` well inside the slice.
+    assert!(matches!(m.run(&mut ctx, 1_000), Outcome::Wait(Need::Yield)), "the walk was not charged");
+    assert!(m.used > 32_768, "{}", m.used);
+    match m.run(&mut ctx, u64::MAX) {
+        Outcome::Done(v) => assert_eq!(to_text(&v, true), "32768"),
+        _ => panic!("the length did not finish"),
+    }
+    assert_eq!(super::value::take_work(), 0, "nothing is left for the next run");
+}
+
+/// A routine is charged the work its slice did, not the slice's length: one `length` of 2^19
+/// cells is far past a 400000-step slice.
+#[test]
+fn a_routine_is_charged_the_work_of_its_slice() {
+    let _heavy = super::value::HEAVY_CELLS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = session();
+    ok(&mut s, "(setq l '(1)) (repeat 19 (setq l (append l l))) nil");
+    let r = s.lisp_eval("(length l) (repeat 10 (setq x 1))", false, false, Vec::new()).unwrap();
+    assert!(r.is_none(), "the routine gave the interface a frame");
+    assert!(s.lisp_busy());
+    let steps = s.lisp.run.as_ref().map(|r| r.steps).unwrap_or(0);
+    assert!(steps >= 1 << 19, "{steps}");
+    for _ in 0..100 {
+        if !s.lisp_busy() {
+            break;
+        }
+        s.lisp_tick();
+    }
+    assert!(!s.lisp_running());
+    ok(&mut s, "(setq l nil)");
+}
+
+/// A run's last step walking a long list is charged to that run, not left for the next one: here
+/// it fails after the walk (a list of numbers isn't a list of strings), so no step follows it.
+#[test]
+fn the_last_steps_list_walk_is_charged_to_its_run() {
+    let _heavy = super::value::HEAVY_CELLS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = session();
+    let mut env = super::Env::default();
+    env.globals.insert(super::value::Sym::new("L"), Value::list(vec![Value::Int(1); 100_000]));
+    let mut m = super::eval::Machine::forms(super::read::read_all("(acad_strlsort l)").unwrap());
+    let mut ctx = super::eval::Ctx { s: &mut s, env: &mut env, depth: 0 };
+    assert!(matches!(m.run(&mut ctx, u64::MAX), super::eval::Outcome::Error(_)));
+    assert!(m.used > 100_000, "{}", m.used);
+    assert_eq!(super::value::take_work(), 0, "nothing is left for the next run");
+}
+
+/// Nested callbacks share one cap: an inner endless callback retried by an outer one stops.
+#[test]
+fn nested_callback_steps_count_against_the_outer_callback() {
+    let mut s = session();
+    s.lisp.limits.callback_steps = 10_000;
+    // Each level retried the endless level inside it with a fresh cap: 10000^3 steps, a hang.
+    let code = "(defun g (a b) (while t)) \
+                (defun f (a b) (while t (vl-catch-all-apply 'vl-sort (list '(1 2) 'g)))) \
+                (defun h (a b) (while t (vl-catch-all-apply 'vl-sort (list '(1 2) 'f)))) \
+                (vl-sort '(1 2) 'h)";
+    assert_eq!(eval(&mut s, code), Err("callback stopped after 10000 steps".into()));
+    // A callback's own steps count once, however many slices it runs in: three slices do three
+    // times the work of one.
+    let counts: Vec<u64> = [400_000, 1_200_000]
+        .into_iter()
+        .map(|cap| {
+            s.lisp.limits.callback_steps = cap;
+            ok(&mut s, "(setq n 0)");
+            assert!(eval(&mut s, "(vl-remove-if '(lambda (x) (while t (setq n (1+ n)))) '(1))").is_err());
+            ok(&mut s, "n").parse().unwrap()
+        })
+        .collect();
+    assert!(counts[1] * 10 >= counts[0] * 29, "{counts:?}");
+}
+
+/// The callback cap holds for each callback: a sort's comparisons together take more steps than
+/// it, and all their work still reaches the enclosing run.
+#[test]
+fn each_callback_has_its_own_cap_and_its_work_reaches_the_caller() {
+    let mut s = session();
+    s.lisp.limits.callback_steps = 1_000;
+    let mut env = super::Env::default();
+    env.globals.insert(super::value::Sym::new("L"), Value::list((0..300).rev().map(Value::Int)));
+    let mut m = super::eval::Machine::forms(super::read::read_all("(vl-sort l (function (lambda (a b) (< a b))))").unwrap());
+    let mut ctx = super::eval::Ctx { s: &mut s, env: &mut env, depth: 0 };
+    let v = match m.run(&mut ctx, u64::MAX) {
+        super::eval::Outcome::Done(v) => v,
+        super::eval::Outcome::Error(e) => panic!("the sort failed: {e:?}"),
+        super::eval::Outcome::Wait(_) => panic!("the sort waited"),
+    };
+    assert_eq!(to_text(&v, true), to_text(&Value::list((0..300).map(Value::Int)), true));
+    // Over a thousand comparisons of several steps each, together well past the cap.
+    assert!(m.used > 3_000, "{}", m.used);
+    assert_eq!(super::value::take_work(), 0, "nothing is left for the next run");
+}
+
 /// A zero-step callback limit prevents even the first callback side effect.
 #[test]
 fn a_zero_callback_budget_does_not_run_the_callback() {
@@ -347,6 +460,19 @@ fn printing_many_lines_is_linear() {
 }
 
 #[test]
+fn lisp_pline_keeps_current_elevation() {
+    let mut s = session();
+    ok(&mut s, r#"(setvar "ELEVATION" 800.0)"#);
+    ok(&mut s, r#"(command "_PLINE" '(0 0) '(1000 0) '(1000 100) "")"#);
+    assert_eq!(ok(&mut s, "(cdr (assoc 38 (entget (entlast))))"), "800.0");
+
+    ok(&mut s, r#"(setvar "ELEVATION" -2.5)"#);
+    s.execute("pline", &serde_json::json!({"vertices": [[0, 0], [10, 0]], "width": 2})).unwrap();
+    assert_eq!(ok(&mut s, "(cdr (assoc 38 (entget (entlast))))"), "-2.5");
+    assert_eq!(ok(&mut s, "(cdr (assoc 43 (entget (entlast))))"), "2.0");
+}
+
+#[test]
 fn command_draws_and_one_routine_is_one_undo_step() {
     let mut s = session();
     let n = |s: &Session| s.doc().unwrap().model.handles().len();
@@ -402,6 +528,380 @@ fn entity_lists_round_trip() {
     assert_eq!(ok(&mut s, "(cdr (assoc 0 (entget e)))"), "\"LINE\"");
     assert_eq!(ok(&mut s, "(entmake '((0 . \"NOSUCHTHING\")))"), "nil");
     assert_eq!(ok(&mut s, "(handent \"ZZZZZZ\")"), "nil");
+}
+
+/// entlast, entnext and (ssget "L") see what the routine itself just made, changed or deleted:
+/// the order they share isn't kept past an edit, even one that leaves the drawing where it was.
+#[test]
+fn entlast_follows_edits_within_one_routine() {
+    let mut s = session();
+    assert_eq!(
+        ok(
+            &mut s,
+            "(entmake '((0 . \"LINE\") (10 0.0 0.0 0.0) (11 1.0 0.0 0.0))) (setq a (entlast))
+             (entmake '((0 . \"LINE\") (10 0.0 0.0 0.0) (11 2.0 0.0 0.0))) (setq b (entlast))
+             (list (eq a b) (cdr (assoc 11 (entget b))) (eq (entnext a) b) (eq (ssname (ssget \"L\") 0) b))"
+        ),
+        "(nil (2.0 0.0 0.0) T T)"
+    );
+    // Deleting the last makes the one before it last; entdel brings it back last again.
+    assert_eq!(ok(&mut s, "(entdel b) (setq c (entlast)) (entdel b) (list (eq c a) (eq (entlast) b))"), "(T T)");
+    // A command, an entmod and entlast, over and over in one routine: each entlast is the line
+    // just drawn.
+    assert_eq!(
+        ok(
+            &mut s,
+            "(setq seen nil i 0)
+             (repeat 40
+               (command \"_.LINE\" (list i 10) (list i 20) \"\")
+               (setq e (entlast) d (entget e))
+               (entmod (subst (cons 8 \"MOVED\") (assoc 8 d) d))
+               (if (and (not (member e seen)) (equal (cdr (assoc 10 (entget (entlast)))) (list (float i) 10.0 0.0) 1e-9))
+                 (setq seen (cons e seen)))
+               (setq i (1+ i)))
+             (list (length seen) (cdr (assoc 8 (entget (entlast)))))"
+        ),
+        "(40 \"MOVED\")"
+    );
+    // The same across routines, with an undo between them.
+    for i in 0..10 {
+        ok(&mut s, &format!("(entmake '((0 . \"CIRCLE\") (10 {i}.0 50.0 0.0) (40 . 1.0)))"));
+        assert_eq!(ok(&mut s, "(cadr (assoc 10 (entget (entlast))))"), format!("{i}.0"));
+        s.undo().unwrap();
+        ok(&mut s, &format!("(entmake '((0 . \"CIRCLE\") (10 {i}.0 60.0 0.0) (40 . 1.0)))"));
+        assert_eq!(ok(&mut s, "(caddr (assoc 10 (entget (entlast))))"), "60.0");
+    }
+}
+
+/// entmod of a block reference keeps its attributes and their values: they aren't in its list
+/// (in AutoCAD they are entities of their own, which entmod of the INSERT leaves alone).
+#[test]
+fn entmod_of_a_block_reference_keeps_its_attributes() {
+    let mut s = session();
+    ok(
+        &mut s,
+        "(entmake '((0 . \"BLOCK\") (2 . \"TAGGED\") (70 . 0) (10 0.0 0.0 0.0)))
+         (entmake '((0 . \"CIRCLE\") (10 0.0 0.0 0.0) (40 . 1.0)))
+         (entmake '((0 . \"ATTDEF\") (10 0.0 2.0 0.0) (40 . 1.0) (1 . \"\") (3 . \"Name\") (2 . \"PSTN\") (70 . 0)))
+         (entmake '((0 . \"ENDBLK\")))",
+    );
+    s.execute("insert", &serde_json::json!({"name": "TAGGED", "at": [10, 10], "attribs": {"PSTN": "ARK1"}})).unwrap();
+    let insert = |s: &Session| {
+        s.doc()
+            .unwrap()
+            .model
+            .iter()
+            .find_map(|e| match &e.kind {
+                cadcraft_doc::EntityKind::Insert(i) => {
+                    Some((e.common.layer.clone(), i.attribs.iter().map(|a| (a.tag.clone(), a.text.value.clone())).collect::<Vec<_>>()))
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    let want = vec![("PSTN".to_string(), "ARK1".to_string())];
+    assert_eq!(insert(&s).1, want);
+    ok(&mut s, "(setq d (entget (entlast))) (entmod (subst (cons 8 \"UGO\") (assoc 8 d) d))");
+    assert_eq!(insert(&s), ("UGO".to_string(), want.clone()));
+    // A new rotation keeps them too.
+    ok(&mut s, "(setq d (entget (entlast))) (entmod (subst (cons 50 (/ pi 2)) (assoc 50 d) d))");
+    let rotation = s
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .find_map(|e| match &e.kind {
+            cadcraft_doc::EntityKind::Insert(i) => Some(i.rotation),
+            _ => None,
+        })
+        .unwrap();
+    assert!((rotation - std::f64::consts::FRAC_PI_2).abs() < 1e-9, "the entmod took: {rotation}");
+    assert_eq!(insert(&s).1, want);
+}
+
+/// entmod of a leader keeps its own dimension style overrides: they come from its DSTYLE xdata,
+/// read with the file's handle tables, and a list rebuilds the leader without them (#3721).
+#[test]
+fn entmod_of_a_leader_keeps_its_style_overrides() {
+    let mut s = session();
+    let overrides = serde_json::json!({ "arrowSize": 1.5, "leaderArrowBlock": "_ArchTick" });
+    let overrides = overrides.as_object().cloned().unwrap();
+    let leader = cadcraft_doc::Leader {
+        vertices: vec![cadcraft_geom::Vec3::ZERO, cadcraft_geom::Vec3::new(10.0, 0.0, 0.0)],
+        arrow: true,
+        spline: false,
+        style: "Standard".into(),
+        overrides: overrides.clone(),
+    };
+    s.doc_mut().unwrap().add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), cadcraft_doc::EntityKind::Leader(leader)).unwrap();
+    let leader = |s: &Session| {
+        s.doc()
+            .unwrap()
+            .model
+            .iter()
+            .find_map(|e| match &e.kind {
+                cadcraft_doc::EntityKind::Leader(l) => Some((e.common.layer.clone(), l.overrides.clone())),
+                _ => None,
+            })
+            .unwrap()
+    };
+    ok(&mut s, "(setq d (entget (entlast))) (entmod (subst (cons 8 \"UGO\") (assoc 8 d) d))");
+    assert_eq!(leader(&s), ("UGO".to_string(), overrides));
+}
+
+/// A session with one leader that has `overrides`.
+fn session_with_leader(overrides: serde_json::Value) -> Session {
+    let mut s = session();
+    let leader = cadcraft_doc::Leader {
+        vertices: vec![cadcraft_geom::Vec3::ZERO, cadcraft_geom::Vec3::new(10.0, 0.0, 0.0)],
+        arrow: true,
+        spline: false,
+        style: "Standard".into(),
+        overrides: overrides.as_object().cloned().unwrap(),
+    };
+    s.doc_mut().unwrap().add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), cadcraft_doc::EntityKind::Leader(leader)).unwrap();
+    s
+}
+
+/// The overrides of the one leader of a drawing.
+fn leader_overrides(d: &cadcraft_doc::Drawing) -> serde_json::Map<String, serde_json::Value> {
+    d.model
+        .iter()
+        .find_map(|e| match &e.kind {
+            cadcraft_doc::EntityKind::Leader(l) => Some(l.overrides.clone()),
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// A leader's DSTYLE list is its style overrides, written from the model: `ACAD` xdata that
+/// holds one is refused by entmod and entmake (nil, nothing changes), with or without overrides
+/// on the leader. Other `ACAD` data on a leader is taken and survives a save beside them.
+#[test]
+fn a_dstyle_list_in_a_leaders_acad_xdata_is_refused_and_other_acad_data_kept() {
+    const DSTYLE: &str = "(-3 (\"ACAD\" (1000 . \"DSTYLE\") (1002 . \"{\") (1070 . 41) (1040 . 9.0) (1002 . \"}\")))";
+    for overrides in [serde_json::json!({}), serde_json::json!({ "arrowSize": 1.5 })] {
+        let mut s = session_with_leader(overrides.clone());
+        let want = overrides.as_object().cloned().unwrap();
+        let count = s.doc().unwrap().model.len();
+        assert_eq!(ok(&mut s, &format!("(entmod (append (entget (entlast)) '({DSTYLE})))")), "nil", "{overrides}");
+        assert_eq!(ok(&mut s, "(assoc -3 (entget (entlast) '(\"*\")))"), "nil", "{overrides}");
+        assert_eq!(leader_overrides(s.doc().unwrap()), want);
+        // The same list after other groups of the run, and a new leader made with it.
+        let later = DSTYLE.replace("(\"ACAD\" ", "(\"ACAD\" (1000 . \"MINE\") ");
+        assert_eq!(ok(&mut s, &format!("(entmod (append (entget (entlast)) '({later})))")), "nil", "{overrides}");
+        assert_eq!(ok(&mut s, &format!("(entmake (append (entget (entlast)) '({DSTYLE})))")), "nil", "{overrides}");
+        assert_eq!(s.doc().unwrap().model.len(), count, "nothing was made");
+        // Other ACAD data, also a string that only reads DSTYLE, is foreign data and stays.
+        let other = "(\"ACAD\" (1000 . \"DSTYLE\") (1000 . \"MINE\") (1070 . 42))";
+        assert!(ok(&mut s, &format!("(entmod (append (entget (entlast)) '((-3 {other}))))")).contains("LEADER"));
+        assert_eq!(ok(&mut s, "(cdr (assoc -3 (entget (entlast) '(\"ACAD\"))))"), format!("({other})"));
+        assert_eq!(leader_overrides(s.doc().unwrap()), want);
+        let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(s.doc().unwrap()).as_bytes()).unwrap();
+        assert_eq!(leader_overrides(&back), want, "the overrides after a save and reopen");
+        s.open_drawing(back, "back", None);
+        assert_eq!(ok(&mut s, "(cdr (assoc -3 (entget (entlast) '(\"ACAD\"))))"), format!("({other})"), "{overrides}");
+    }
+}
+
+/// An edit that leaves every handle where it was (a layer change) keeps entlast's cached order;
+/// one that adds an entity rebuilds it.
+#[test]
+fn entlast_keeps_its_order_across_property_edits() {
+    let mut s = session();
+    ok(&mut s, "(entmake '((0 . \"LINE\") (10 0.0 0.0 0.0) (11 1.0 0.0 0.0))) (entlast)");
+    let uid = s.state().unwrap().uid;
+    // The cached order itself is held, so a rebuilt one can't take its address.
+    let order = |s: &Session| s.lisp.envs[&uid].order.as_ref().unwrap().1.clone();
+    let before = order(&s);
+    assert_eq!(
+        ok(&mut s, "(setq d (entget (entlast))) (entmod (subst (cons 8 \"MOVED\") (assoc 8 d) d)) (cdr (assoc 8 (entget (entlast))))"),
+        "\"MOVED\""
+    );
+    assert!(std::sync::Arc::ptr_eq(&order(&s), &before), "a layer change keeps the order");
+    ok(&mut s, "(entmake '((0 . \"LINE\") (10 0.0 0.0 0.0) (11 2.0 0.0 0.0))) (entlast)");
+    assert!(!std::sync::Arc::ptr_eq(&order(&s), &before), "a new entity rebuilds it");
+}
+
+/// Closing a drawing drops its LISP environment, and with it the entity stores its cached
+/// order holds.
+#[test]
+fn closing_a_drawing_drops_its_environment() {
+    let mut s = session();
+    ok(&mut s, "(entmake '((0 . \"LINE\") (10 0.0 0.0 0.0) (11 1.0 0.0 0.0))) (entlast)");
+    let uid = s.state().unwrap().uid;
+    assert!(s.lisp.envs.get(&uid).is_some_and(|e| e.order.is_some()));
+    s.execute("close", &serde_json::json!({})).unwrap();
+    assert!(!s.lisp.envs.contains_key(&uid));
+}
+
+/// HANDSEED is the next handle the drawing gives out, in hex, and moves as objects are made.
+#[test]
+fn handseed_follows_new_objects() {
+    let mut s = session();
+    let seed = |s: &Session| format!("\"{:X}\"", s.doc().unwrap().next_handle().0);
+    let before = ok(&mut s, "(getvar \"HANDSEED\")");
+    assert_eq!(before, seed(&s));
+    ok(&mut s, "(entmake '((0 . \"LINE\") (10 0.0 0.0 0.0) (11 1.0 0.0 0.0)))");
+    let after = ok(&mut s, "(getvar \"HANDSEED\")");
+    assert_eq!(after, seed(&s));
+    assert_ne!(after, before);
+    assert!(eval(&mut s, "(setvar \"HANDSEED\" \"FFFFFF\")").is_err(), "read-only");
+    // A handle the file's own objects hold is skipped, as allocation skips it.
+    let d = s.doc_mut().unwrap();
+    let held = d.handseed;
+    std::sync::Arc::make_mut(&mut d.foreign).handles.insert(cadcraft_doc::Handle(held), ("NOD".into(), String::new()));
+    assert_eq!(ok(&mut s, "(getvar \"HANDSEED\")"), format!("\"{:X}\"", held + 1));
+    ok(&mut s, "(entmake '((0 . \"LINE\") (10 0.0 0.0 0.0) (11 1.0 0.0 0.0)))");
+    assert_eq!(ok(&mut s, "(cdr (assoc 5 (entget (entlast))))"), format!("\"{:X}\"", held + 1));
+}
+
+#[test]
+fn entity_lists_carry_xdata_in_group_minus_3() {
+    let mut s = session();
+    // entmake with a -3 group puts the xdata on the new entity; entget shows it only when asked.
+    let made = ok(
+        &mut s,
+        "(entmake '((0 . \"LINE\") (10 0 0 0) (11 5 0 0) (-3 (\"ACME\" (1000 . \"D-07\") (1070 . 3) (1040 . 2.5) (1010 1.0 2.0 0.0) (1005 . \"2A\") (1071 . 100000)) (\"PE_URL\" (1000 . \"https://example.com\")))))",
+    );
+    assert!(made.contains("LINE"));
+    assert_eq!(ok(&mut s, "(assoc -3 (entget (entlast)))"), "nil");
+    assert_eq!(
+        ok(&mut s, "(cdr (assoc -3 (entget (entlast) '(\"acme\"))))"),
+        "((\"ACME\" (1000 . \"D-07\") (1070 . 3) (1040 . 2.5) (1010 1.0 2.0 0.0) (1005 . \"2A\") (1071 . 100000.0)))"
+    );
+    // Group 1070 is INT, whereas group 1071 is REAL in AutoLISP's entget while remaining a 32-bit
+    // integer in the drawing/API and when written back with entmod.
+    assert_eq!(
+        ok(
+            &mut s,
+            "(setq g (cdr (car (cdr (assoc -3 (entget (entlast) '(\"ACME\"))))))) (list (type (cdr (assoc 1070 g))) (type (cdr (assoc 1071 g))))"
+        ),
+        "(INT REAL)"
+    );
+    assert!(ok(&mut s, "(entmod (entget (entlast) '(\"ACME\")))").contains("LINE"));
+    assert_eq!(ok(&mut s, "(length (cdr (assoc -3 (entget (entlast) '(\"*\")))))"), "2");
+    assert_eq!(ok(&mut s, "(length (cdr (assoc -3 (entget (entlast) '(\"PE_*\" \"nope\")))))"), "1");
+    assert_eq!(ok(&mut s, "(assoc -3 (entget (entlast) '(\"nope\")))"), "nil");
+    // The xdata is what the drawing holds (the API sees 1070 and 1071 as integers too).
+    let x = s.execute("entities", &serde_json::json!({"xdata": "ACME"})).unwrap();
+    assert_eq!(x["entities"][0]["xdata"]["ACME"][1], serde_json::json!([1070, 3]));
+    assert_eq!(x["entities"][0]["xdata"]["ACME"][5], serde_json::json!([1071, 100000]));
+    // entmod without -3 keeps the xdata; with -3 it replaces the named applications' data and
+    // removes one listed without groups; the others stay.
+    ok(&mut s, "(setq d (entget (entlast))) (entmod (subst (cons 8 \"WALLS\") (assoc 8 d) d))");
+    assert_eq!(ok(&mut s, "(length (cdr (assoc -3 (entget (entlast) '(\"*\")))))"), "2");
+    ok(&mut s, "(entmod (append (entget (entlast)) (list (list -3 (list \"ACME\" (cons 1070 9))))))");
+    assert_eq!(ok(&mut s, "(cdr (assoc -3 (entget (entlast) '(\"ACME\"))))"), "((\"ACME\" (1070 . 9)))");
+    assert_eq!(ok(&mut s, "(length (cdr (assoc -3 (entget (entlast) '(\"*\")))))"), "2");
+    ok(&mut s, "(entmod (append (entget (entlast)) '((-3 (\"PE_URL\")))))");
+    assert_eq!(ok(&mut s, "(cdr (assoc -3 (entget (entlast) '(\"*\"))))"), "((\"ACME\" (1070 . 9)))");
+    // Bad xdata is refused as a bad list (nil), and nothing changes.
+    for bad in [
+        "(-3 (\"ACME\" (1002 . \"{\")))",
+        "(-3 (\"ACME\" (8 . \"0\")))",
+        "(-3 (\"ACME\" (1070 . 70000)))",
+        "(-3 (\"ACME\" (1071 . 1.5)))",
+        "(-3 (\"ACME\" (1071 . 2147483648.0)))",
+        "(-3 (\"ACME\" (1071 . -2147483649.0)))",
+        "(-3 (\"ACME\" (1010 1.0)))",
+        "(-3 (\"CADCRAFT\" (1000 . \"x\")))",
+        "(-3 (\"\" (1000 . \"x\")))",
+        "(-3 (7 (1000 . \"x\")))",
+        "(-3 (\"ACME\" 5))",
+    ] {
+        assert_eq!(ok(&mut s, &format!("(entmod (append (entget (entlast)) '({bad})))")), "nil", "{bad}");
+        assert_eq!(ok(&mut s, "(cdr (assoc -3 (entget (entlast) '(\"*\"))))"), "((\"ACME\" (1070 . 9)))", "{bad}");
+    }
+    assert!(eval(&mut s, "(entget (entlast) \"ACME\")").is_err(), "the second argument is a list");
+    // regapp: the name when new, nil once registered (by regapp or by xdata an object carries);
+    // the APPID table lists both.
+    assert_eq!(ok(&mut s, "(regapp \"ACME\")"), "nil");
+    assert_eq!(ok(&mut s, "(regapp \"MYAPP\")"), "\"MYAPP\"");
+    assert_eq!(ok(&mut s, "(regapp \"myapp\")"), "nil");
+    assert_eq!(ok(&mut s, "(regapp \"bad*name\")"), "nil");
+    assert_eq!(ok(&mut s, "(cdr (assoc 2 (tblsearch \"APPID\" \"acme\")))"), "\"ACME\"");
+    assert_eq!(ok(&mut s, "(cdr (assoc 2 (tblsearch \"APPID\" \"MYAPP\")))"), "\"MYAPP\"");
+    assert_eq!(ok(&mut s, "(tblsearch \"APPID\" \"PE_URL\")"), "nil");
+}
+
+#[test]
+fn group_1071_boundary_reals_round_trip_as_32bit_integers() {
+    let mut s = session();
+    let made =
+        ok(&mut s, "(entmake '((0 . \"LINE\") (10 0 0 0) (11 5 0 0) (-3 (\"LIMITS\" (1071 . 2147483647.0) (1071 . -2147483648.0) (1071 . -0.0)))))");
+    assert!(made.contains("LINE"));
+    assert_eq!(ok(&mut s, "(type (cdr (assoc 1071 (cdr (car (cdr (assoc -3 (entget (entlast) '(\"LIMITS\")))))))))"), "REAL");
+    assert!(ok(&mut s, "(entmod (entget (entlast) '(\"LIMITS\")))").contains("LINE"));
+    let lim = s.execute("entities", &serde_json::json!({"xdata": "LIMITS"})).unwrap();
+    assert_eq!(lim["entities"][0]["xdata"]["LIMITS"], serde_json::json!([[1071, 2147483647], [1071, -2147483648], [1071, 0]]));
+}
+
+#[test]
+fn entmake_refuses_xdata_over_the_object_limit_across_applications() {
+    // Each application's groups fit the per-application cap; together they exceed what an object
+    // may hold, so the list is refused (nil) and nothing is made.
+    let mut s = session();
+    ok(&mut s, "(entmake '((0 . \"LINE\") (10 0 0 0) (11 5 0 0)))");
+    let last = ok(&mut s, "(entlast)");
+    let groups = "(1000 . \"x\") ".repeat(cadcraft_doc::MAX_XDATA_GROUPS / 2 + 8);
+    let code = format!("(entmake '((0 . \"LINE\") (10 0 0 0) (11 9 0 0) (-3 (\"A1\" {groups}) (\"A2\" {groups}))))");
+    assert_eq!(ok(&mut s, &code), "nil");
+    assert_eq!(ok(&mut s, "(entlast)"), last, "nothing was made");
+    // Half of that on one application is within the limit and is made.
+    let code = format!("(entmake '((0 . \"LINE\") (10 0 0 0) (11 9 0 0) (-3 (\"A1\" {groups}))))");
+    assert!(ok(&mut s, &code).contains("LINE"));
+    assert_ne!(ok(&mut s, "(entlast)"), last);
+}
+
+#[test]
+fn a_dotted_minus_3_group_is_refused() {
+    // `(-3 . 7)` names no applications; it is a bad list (nil), not an empty one.
+    let mut s = session();
+    ok(&mut s, "(entmake '((0 . \"LINE\") (10 0 0 0) (11 5 0 0) (-3 (\"ACME\" (1070 . 9)))))");
+    let last = ok(&mut s, "(entlast)");
+    assert_eq!(ok(&mut s, "(entmake '((0 . \"LINE\") (10 0 0 0) (11 9 0 0) (-3 . 7)))"), "nil");
+    assert_eq!(ok(&mut s, "(entlast)"), last, "nothing was made");
+    assert_eq!(ok(&mut s, "(entmod (append (entget (entlast)) '((-3 . 7))))"), "nil");
+    assert_eq!(ok(&mut s, "(cdr (assoc -3 (entget (entlast) '(\"*\"))))"), "((\"ACME\" (1070 . 9)))");
+    // The same one level down: an application whose groups are not a proper list is refused,
+    // not read as "no groups" (which would remove its data), and a dotted tail after real
+    // groups is not dropped.
+    for bad in ["(\"ACME\" . 7)", "(\"ACME\" (1070 . 1) . 5)", "(\"NEW\" . \"x\")"] {
+        assert_eq!(ok(&mut s, &format!("(entmod (append (entget (entlast)) '((-3 {bad}))))")), "nil", "{bad}");
+        assert_eq!(ok(&mut s, "(cdr (assoc -3 (entget (entlast) '(\"*\"))))"), "((\"ACME\" (1070 . 9)))", "{bad}");
+        assert_eq!(ok(&mut s, &format!("(entmake '((0 . \"LINE\") (10 0 0 0) (11 9 0 0) (-3 {bad})))")), "nil", "{bad}");
+        assert_eq!(ok(&mut s, "(entlast)"), last, "{bad}");
+    }
+}
+
+#[test]
+fn runs_of_one_application_in_any_case_are_one_list() {
+    // A file with `ACME` and `acme` runs on one entity: entget shows one application with every
+    // group, and writing that list back with entmod keeps them all.
+    let dxf = "0\nSECTION\n2\nENTITIES\n0\nLINE\n5\n2A\n8\n0\n10\n0\n20\n0\n30\n0\n11\n10\n21\n0\n31\n0\n\
+        1001\nACME\n1070\n1\n1001\nacme\n1070\n2\n1001\nOTHER\n1000\nx\n0\nENDSEC\n0\nEOF\n";
+    let mut s = session();
+    s.open_drawing(cadcraft_io::read_dxf(dxf.as_bytes()).unwrap(), "runs", None);
+    let want = "((\"ACME\" (1070 . 1) (1070 . 2)) (\"OTHER\" (1000 . \"x\")))";
+    assert_eq!(ok(&mut s, "(cdr (assoc -3 (entget (entlast) '(\"*\"))))"), want);
+    assert_eq!(ok(&mut s, "(cdr (assoc -3 (entget (entlast) '(\"acme\"))))"), "((\"ACME\" (1070 . 1) (1070 . 2)))");
+    assert!(ok(&mut s, "(entmod (entget (entlast) '(\"*\")))").contains("LINE"));
+    assert_eq!(ok(&mut s, "(cdr (assoc -3 (entget (entlast) '(\"*\"))))"), want);
+}
+
+#[test]
+fn acad_xdata_of_a_dimension_is_refused_but_kept_on_other_entities() {
+    // A dimension's ACAD run is its DSTYLE overrides, written from the model: raw ACAD groups
+    // on it are refused (nil, nothing changes). On a line, ACAD is foreign data and stays.
+    let mut s = session();
+    s.script("dimlinear 0,0 10,0 5,-3\n").unwrap();
+    assert_eq!(ok(&mut s, "(cdr (assoc 0 (entget (entlast))))"), "\"DIMENSION\"");
+    assert_eq!(ok(&mut s, "(entmod (append (entget (entlast)) '((-3 (\"ACAD\" (1070 . 1))))))"), "nil");
+    assert_eq!(ok(&mut s, "(assoc -3 (entget (entlast) '(\"*\")))"), "nil");
+    let made = ok(&mut s, "(entmake '((0 . \"LINE\") (10 0 0 0) (11 5 0 0) (-3 (\"ACAD\" (1000 . \"MINE\") (1070 . 42)))))");
+    assert!(made.contains("LINE"));
+    assert_eq!(ok(&mut s, "(cdr (assoc -3 (entget (entlast) '(\"ACAD\"))))"), "((\"ACAD\" (1000 . \"MINE\") (1070 . 42)))");
 }
 
 #[test]
@@ -504,6 +1004,17 @@ fn getvar_drawing_and_session_variables() {
     let want = format!("{}{}", dir.to_string_lossy().trim_end_matches(std::path::MAIN_SEPARATOR), std::path::MAIN_SEPARATOR);
     assert_eq!(crate::sysvars::get(&s, "DWGPREFIX"), Some(serde_json::json!(want)));
     assert_eq!(ok(&mut s, "(getvar \"DWGTITLED\")"), "1");
+}
+
+/// LIMMIN, LIMMAX, SNAPBASE and HPORIGIN read as 2D point lists and INSBASE as a 3D one, not as JSON text (#2988).
+#[test]
+fn getvar_point_variables_are_point_lists() {
+    let mut s = session();
+    assert_eq!(ok(&mut s, "(getvar \"LIMMIN\")"), "(0.0 0.0)");
+    assert_eq!(ok(&mut s, "(getvar \"LIMMAX\")"), "(12.0 9.0)");
+    assert_eq!(ok(&mut s, "(getvar \"SNAPBASE\")"), "(0.0 0.0)");
+    assert_eq!(ok(&mut s, "(getvar \"INSBASE\")"), "(0.0 0.0 0.0)");
+    assert_eq!(ok(&mut s, "(setvar \"HPORIGIN\" '(3.0 4.0)) (getvar \"HPORIGIN\")"), "(3.0 4.0)");
 }
 
 /// CECOLOR is a string in AutoCAD, whatever it was set from (#1999).
@@ -633,6 +1144,48 @@ fn appload_and_load() {
     assert_eq!(r["output"][0], "x");
     let r = s.execute("lisp", &serde_json::json!({"code": "(car 1)"})).unwrap();
     assert!(r["error"].as_str().is_some_and(|e| e.contains("bad argument type")));
+}
+
+/// Echo lines until the next one trims the command history from the front.
+fn fill_history(s: &mut Session) {
+    // Grow it to its first trim, then back up to the length it had just before it.
+    let mut top = 0;
+    loop {
+        let len = s.log.len();
+        s.echo("filler");
+        if s.log.len() < len {
+            break;
+        }
+        top = s.log.len();
+    }
+    while s.log.len() < top {
+        s.echo("filler");
+    }
+}
+
+/// #3643: the `lisp` and `appload` JSON commands report the lines their run printed, also when
+/// the command history is trimmed from the front while it runs.
+#[test]
+fn a_lisp_calls_output_survives_the_history_trim() {
+    let mut s = session();
+    // The `y` lines a reply reports; it reports nothing from before the call.
+    let ys = |r: &serde_json::Value| {
+        let out = r["output"].as_array().cloned().unwrap_or_default();
+        assert!(!out.contains(&serde_json::json!("filler")), "{r}");
+        out.iter().filter(|l| *l == "y").count()
+    };
+    let lines = |n: usize| format!("(repeat {n} (princ \"y\") (terpri))");
+    fill_history(&mut s);
+    let r = s.execute("lisp", &serde_json::json!({"code": lines(20)})).unwrap();
+    assert_eq!(ys(&r), 20, "{r}");
+    fill_history(&mut s);
+    let r = s.execute("appload", &serde_json::json!({"name": "ys.lsp", "text": lines(20)})).unwrap();
+    assert_eq!(ys(&r), 20, "{r}");
+    // A run that prints more than the history holds reports every line still held: all its own.
+    fill_history(&mut s);
+    let held = s.log.len();
+    let r = s.execute("lisp", &serde_json::json!({"code": lines(held + 100)})).unwrap();
+    assert_eq!(ys(&r), s.log.len(), "{r}");
 }
 
 /// `command` gives an entity name, alone or as `entsel` returns it (name and point), to a prompt
@@ -908,6 +1461,51 @@ fn a_leading_newline_ends_the_command_line_instead_of_adding_an_empty_one() {
     assert_eq!(&s.log[from..], ["Hello", "", "After a blank"]);
 }
 
+/// A module written on Windows names its include in one case and ships the file in another.
+/// Windows resolved that for free; a case-sensitive file system does not.
+#[test]
+fn load_finds_a_support_file_named_in_another_case() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-lisp-case-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("UpperCase.lsp"), "(setq case-test-loaded 1)").unwrap();
+
+    let mut s = session();
+    s.set_lisp_support_dir(Some(dir.clone()));
+    let _ = ok(&mut s, "(load \"uppercase\")");
+    assert_eq!(to_text(&s.lisp_var("CASE-TEST-LOADED"), true), "1", "(load \"uppercase\") reads UpperCase.lsp");
+
+    // An exact name still wins when the folder also holds a spelling that differs only by case.
+    // Where the folder ignores case (Windows and macOS by default) the two names are one file, so
+    // there is nothing to choose between.
+    std::fs::write(dir.join("case-probe"), "").unwrap();
+    if !dir.join("CASE-PROBE").exists() {
+        std::fs::write(dir.join("variant.lsp"), "(setq picked 1)").unwrap();
+        std::fs::write(dir.join("Variant.lsp"), "(setq picked 2)").unwrap();
+        let _ = ok(&mut s, "(load \"variant\")");
+        assert_eq!(to_text(&s.lisp_var("PICKED"), true), "1", "the exact name wins");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A support file may be a link: it counts as the file it leads to.
+#[cfg(unix)]
+#[test]
+fn load_finds_a_linked_support_file_named_in_another_case() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-lisp-case-link-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("kept")).unwrap();
+    std::fs::write(dir.join("kept/real.lsp"), "(setq linked-loaded 1)").unwrap();
+    // The target is read from the link's own folder, so it holds even where `dir` is relative.
+    std::os::unix::fs::symlink("kept/real.lsp", dir.join("Linked.lsp")).unwrap();
+
+    let mut s = session();
+    s.set_lisp_support_dir(Some(dir.clone()));
+    let _ = ok(&mut s, "(load \"linked\")");
+    assert_eq!(to_text(&s.lisp_var("LINKED-LOADED"), true), "1", "(load \"linked\") reads through Linked.lsp");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn startup_files_load_from_the_support_folder() {
     let dir = std::env::temp_dir().join(format!("cadcraft-lisp-startup-{}", std::process::id()));
@@ -1048,6 +1646,253 @@ fn a_panic_inside_a_routine_ends_it_with_an_error() {
     assert_eq!(ok(&mut s, "(+ 1 2)"), "3");
 }
 
+/// The handle (group 5, a DIMSTYLE's 105) of the `kind` record named `name` (group 2, or 1 for a
+/// LAYOUT; any for "") in DXF text.
+fn dxf_handle(dxf: &str, kind: &str, name: &str) -> String {
+    let lines: Vec<&str> = dxf.lines().map(str::trim).collect();
+    let pairs: Vec<(&str, &str)> = lines.chunks(2).filter_map(|c| Some((*c.first()?, *c.get(1)?))).collect();
+    let mut i = 0;
+    while i < pairs.len() {
+        if pairs[i] == ("0", kind) {
+            let rec: Vec<(&str, &str)> = pairs[i + 1..].iter().take_while(|p| p.0 != "0").copied().collect();
+            let named = name.is_empty() || rec.iter().any(|p| (p.0 == "2" || (kind == "LAYOUT" && p.0 == "1")) && p.1 == name);
+            if named {
+                return rec.iter().find(|p| p.0 == "5" || p.0 == "105").unwrap().1.to_string();
+            }
+        }
+        i += 1;
+    }
+    panic!("no {kind} {name}")
+}
+
+#[test]
+fn namedobjdict_and_dictsearch_reach_the_layouts() {
+    let mut s = session();
+    assert!(ok(&mut s, "(namedobjdict)").starts_with("<Entity name: "));
+    assert_eq!(ok(&mut s, "(eq (namedobjdict) (namedobjdict))"), "T");
+    assert_eq!(ok(&mut s, "(cdr (assoc 0 (entget (namedobjdict))))"), "\"DICTIONARY\"");
+    // Keys in any case; the entry's own list, owned by the dictionary it is in.
+    ok(&mut s, "(setq layouts (dictsearch (namedobjdict) \"acad_layout\"))");
+    assert_eq!(ok(&mut s, "(cdr (assoc 0 layouts))"), "\"DICTIONARY\"");
+    assert_eq!(ok(&mut s, "(eq (cdr (assoc 330 layouts)) (namedobjdict))"), "T");
+    ok(&mut s, "(setq l1 (dictsearch (cdr (assoc -1 layouts)) \"Layout1\"))");
+    assert_eq!(ok(&mut s, "(list (cdr (assoc 0 l1)) (cdr (assoc 1 (member '(100 . \"AcDbLayout\") l1))))"), "(\"LAYOUT\" \"Layout1\")");
+    // The plot settings are there to read; the layout's block record is an entity name.
+    assert_eq!(ok(&mut s, "(cdr (assoc 2 l1))"), "\"none_device\"");
+    assert_eq!(ok(&mut s, "(cdr (assoc 0 (entget (cdr (assoc 330 (reverse l1))))))"), "\"BLOCK_RECORD\"");
+    // The name in group 5 leads back to the object.
+    assert_eq!(ok(&mut s, "(eq (handent (cdr (assoc 5 l1))) (cdr (assoc -1 l1)))"), "T");
+    assert_eq!(ok(&mut s, "(dictsearch (namedobjdict) \"NO_SUCH_KEY\")"), "nil");
+    // A layer is not a dictionary: nothing to search.
+    assert_eq!(ok(&mut s, "(dictsearch (tblobjname \"LAYER\" \"0\") \"ACAD_LAYOUT\")"), "nil");
+    assert!(eval(&mut s, "(dictsearch \"ACAD_LAYOUT\" \"x\")").unwrap_err().contains("lentityp"));
+    assert!(eval(&mut s, "(namedobjdict 1)").is_err());
+}
+
+#[test]
+fn dictnext_walks_a_dictionary() {
+    let mut s = session();
+    ok(&mut s, "(setq d (cdr (assoc -1 (dictsearch (namedobjdict) \"ACAD_LAYOUT\"))))");
+    let names = "(progn (setq out nil e (dictnext d T)) (while e (setq out (cons (cdr (assoc 1 (member '(100 . \"AcDbLayout\") e))) out) e (dictnext d))) (reverse out))";
+    assert_eq!(ok(&mut s, names), "(\"Model\" \"Layout1\" \"Layout2\")");
+    // Past the end it stays nil until rewound.
+    assert_eq!(ok(&mut s, "(dictnext d)"), "nil");
+    assert_eq!(ok(&mut s, "(cdr (assoc 0 (dictnext d T)))"), "\"LAYOUT\"");
+    // dictsearch with setnext: dictnext goes on after the entry found.
+    ok(&mut s, "(dictsearch d \"Model\" T)");
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (member '(100 . \"AcDbLayout\") (dictnext d))))"), "\"Layout1\"");
+}
+
+#[test]
+fn tblobjname_names_table_records() {
+    let mut s = session();
+    ok(&mut s, "(setq l (tblobjname \"layer\" \"0\"))");
+    assert_eq!(ok(&mut s, "(list (cdr (assoc 0 (entget l))) (cdr (assoc 2 (entget l))))"), "(\"LAYER\" \"0\")");
+    // Its owner is the LAYER table.
+    assert_eq!(ok(&mut s, "(cdr (assoc 2 (entget (cdr (assoc 330 (entget l))))))"), "\"LAYER\"");
+    // The BLOCK table gives the block's BLOCK entity.
+    assert_eq!(ok(&mut s, "(cdr (assoc 0 (entget (tblobjname \"BLOCK\" \"*Model_Space\"))))"), "\"BLOCK\"");
+    assert_eq!(ok(&mut s, "(tblobjname \"LAYER\" \"NO_SUCH_LAYER\")"), "nil");
+    // Names outside ASCII: found in the case they have, ASCII letters in any case.
+    s.execute("layer.new", &serde_json::json!({"name": "ébauche"})).unwrap();
+    assert_eq!(ok(&mut s, "(cdr (assoc 2 (entget (tblobjname \"LAYER\" \"éBAUCHE\"))))"), "\"ébauche\"");
+    assert_eq!(ok(&mut s, "(tblobjname \"NO_SUCH_TABLE\" \"0\")"), "nil");
+    // A DIMSTYLE has its handle in group 105.
+    ok(&mut s, "(setq ds (tblobjname \"DIMSTYLE\" (cdr (assoc 2 (tblnext \"DIMSTYLE\" T)))))");
+    assert_eq!(ok(&mut s, "(cdr (assoc 0 (entget ds)))"), "\"DIMSTYLE\"");
+    assert_eq!(ok(&mut s, "(eq ds (handent (cdr (assoc 105 (entget ds)))))"), "T");
+    assert!(eval(&mut s, "(tblobjname \"LAYER\")").is_err());
+    // The name holds while the drawing changes.
+    ok(&mut s, "(entmake '((0 . \"LINE\") (10 0.0 0.0 0.0) (11 10.0 0.0 0.0)))");
+    assert_eq!(ok(&mut s, "(eq l (tblobjname \"LAYER\" \"0\"))"), "T");
+    assert_eq!(ok(&mut s, "(eq l (handent (cdr (assoc 5 (entget l)))))"), "T");
+}
+
+/// #1661: the handles of a layer and a layout in a file lead to them once the file is open.
+#[test]
+fn handent_names_a_files_layer_and_layout() {
+    let mut s = session();
+    ok(&mut s, "(entmake '((0 . \"LINE\") (10 0.0 0.0 0.0) (11 10.0 0.0 0.0)))");
+    let bytes = cadcraft_io::write(s.doc().unwrap(), "h.dxf").unwrap();
+    let dxf = String::from_utf8(bytes.clone()).unwrap();
+    let (layer, layout) = (dxf_handle(&dxf, "LAYER", "0"), dxf_handle(&dxf, "LAYOUT", "Layout1"));
+    let line = dxf_handle(&dxf, "LINE", "");
+    let dimstyle = dxf_handle(&dxf, "DIMSTYLE", "Standard");
+    let mut s = session();
+    s.open_drawing(cadcraft_io::read(&bytes, "h.dxf").unwrap(), "h.dxf", None);
+    assert_eq!(ok(&mut s, &format!("(cdr (assoc 0 (entget (handent \"{line}\"))))")), "\"LINE\"");
+    assert_eq!(ok(&mut s, &format!("(cdr (assoc 2 (entget (handent \"{layer}\"))))")), "\"0\"");
+    assert_eq!(ok(&mut s, &format!("(eq (handent \"{layer}\") (tblobjname \"LAYER\" \"0\"))")), "T");
+    assert_eq!(ok(&mut s, &format!("(cdr (assoc 0 (entget (handent \"{layout}\"))))")), "\"LAYOUT\"");
+    assert_eq!(ok(&mut s, &format!("(cdr (assoc 5 (entget (handent \"{layout}\"))))")), format!("\"{layout}\""));
+    // A DIMSTYLE's handle is in group 105, in the file and in its list.
+    assert_eq!(ok(&mut s, &format!("(cdr (assoc 0 (entget (handent \"{dimstyle}\"))))")), "\"DIMSTYLE\"");
+    assert_eq!(ok(&mut s, &format!("(cdr (assoc 105 (entget (handent \"{dimstyle}\"))))")), format!("\"{dimstyle}\""));
+    assert_eq!(ok(&mut s, &format!("(eq (handent \"{dimstyle}\") (tblobjname \"DIMSTYLE\" \"Standard\"))")), "T");
+    assert_eq!(ok(&mut s, "(handent \"FFFFF\")"), "nil");
+    assert_eq!(ok(&mut s, "(handent \"not hex\")"), "nil");
+}
+
+/// A drawing with a dictionary two levels below the named object dictionary (kept from its file):
+/// NOD › MY_DICT › INNER › LEAF (an XRECORD).
+fn nested_dictionary_file() -> Vec<u8> {
+    let s = session();
+    let bytes = cadcraft_io::write(s.doc().unwrap(), "n.dxf").unwrap();
+    let text = String::from_utf8(bytes).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let mut pairs: Vec<(String, String)> = lines.chunks(2).map(|c| (c[0].trim().to_string(), c[1].to_string())).collect();
+    let objects = pairs.iter().position(|p| p.0 == "2" && p.1 == "OBJECTS").unwrap();
+    let nod = objects + pairs[objects..].iter().position(|p| p.0 == "0" && p.1 == "DICTIONARY").unwrap();
+    let nod_handle = pairs[nod + 1].1.clone();
+    let after = nod + pairs[nod..].iter().position(|p| p.0 == "281").unwrap() + 1;
+    pairs.splice(after..after, [("3".into(), "MY_DICT".into()), ("350".into(), "AAA1".into())]);
+    let end = objects + pairs[objects..].iter().position(|p| p.0 == "0" && p.1 == "ENDSEC").unwrap();
+    let p = |c: &str, v: &str| (c.to_string(), v.to_string());
+    let added = vec![
+        p("0", "DICTIONARY"),
+        p("5", "AAA1"),
+        p("330", &nod_handle),
+        p("100", "AcDbDictionary"),
+        p("281", "1"),
+        p("3", "INNER"),
+        p("350", "AAA2"),
+        p("0", "DICTIONARY"),
+        p("5", "AAA2"),
+        p("330", "AAA1"),
+        p("100", "AcDbDictionary"),
+        p("281", "1"),
+        p("3", "LEAF"),
+        p("350", "AAA3"),
+        p("0", "XRECORD"),
+        p("5", "AAA3"),
+        p("330", "AAA2"),
+        p("100", "AcDbXrecord"),
+        p("280", "1"),
+        p("1", "hello"),
+    ];
+    pairs.splice(end..end, added);
+    pairs.iter().map(|(c, v)| format!("{c}\n{v}\n")).collect::<String>().into_bytes()
+}
+
+/// An object found below a dictionary entry has no role: once the drawing changes, its old name
+/// finds nothing rather than whatever now has its written handle.
+#[test]
+fn a_deeper_objects_name_lapses_when_the_drawing_changes() {
+    let mut s = session();
+    s.open_drawing(cadcraft_io::read(&nested_dictionary_file(), "n.dxf").unwrap(), "n.dxf", None);
+    ok(&mut s, "(setq inner (cdr (assoc -1 (dictsearch (cdr (assoc -1 (dictsearch (namedobjdict) \"MY_DICT\"))) \"INNER\"))))");
+    ok(&mut s, "(setq leaf (cdr (assoc -1 (dictsearch inner \"LEAF\"))))");
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget leaf)))"), "\"hello\"");
+    // Unchanged drawing: the same name.
+    assert_eq!(ok(&mut s, "(eq leaf (cdr (assoc -1 (dictsearch inner \"LEAF\"))))"), "T");
+    s.execute("layer.new", &serde_json::json!({"name": "Walls"})).unwrap();
+    assert_eq!(ok(&mut s, "(entget leaf)"), "nil");
+    // Looked up again, it is there (under a new name); the entry with a role kept its name.
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (dictsearch inner \"LEAF\")))"), "\"hello\"");
+}
+
+// ---------------- entities of block definitions (#1700) ----------------
+
+/// A drawing with one linear dimension measuring 100 whose `*D1` block, as stored in the file,
+/// says 99.5 (a stale block: the defpoints moved, the block wasn't rebuilt).
+fn stale_dimension() -> Session {
+    let mut s = session();
+    s.execute("dimlinear", &serde_json::json!({"p1": [0, 0], "p2": [100, 0], "at": [50, -20], "rotation": 0})).unwrap();
+    let dxf = cadcraft_io::write_dxf(s.doc().unwrap());
+    // The *D1 block's MTEXT says 100 (100.0000 here); make the file say 99.5.
+    let lines: Vec<&str> = dxf.lines().collect();
+    let (mut kind, mut block, mut out, mut changed) = (String::new(), String::new(), Vec::new(), 0);
+    for (i, l) in lines.iter().enumerate() {
+        let code = if i % 2 == 0 { l.trim() } else { "" };
+        let value = lines.get(i + 1).map(|v| v.trim()).unwrap_or("");
+        if code == "0" {
+            kind = value.to_string();
+        }
+        if code == "2" && kind == "BLOCK" {
+            block = value.to_string();
+        }
+        if i % 2 == 1 && kind == "MTEXT" && block == "*D1" && lines.get(i - 1).map(|c| c.trim()) == Some("1") && l.trim().starts_with("100") {
+            out.push("99.5".to_string());
+            changed += 1;
+            continue;
+        }
+        out.push(l.to_string());
+    }
+    assert_eq!(changed, 1, "the fixture found the *D1 text");
+    let mut s = session();
+    s.open_drawing(cadcraft_io::read_dxf(out.join("\n").as_bytes()).unwrap(), "stale", None);
+    s
+}
+
+/// The issue's use: a routine reads the text a dimension's block stores and compares it with the
+/// measurement, so it finds the stale block.
+#[test]
+fn a_routine_reads_the_text_a_dimension_block_stores() {
+    let mut s = stale_dimension();
+    let code = r#"(progn
+      (defun dtext (dim / e txt)
+        (setq e (cdr (assoc -2 (tblsearch "BLOCK" (cdr (assoc 2 (entget dim)))))))
+        (while e
+          (if (= (cdr (assoc 0 (entget e))) "MTEXT") (setq txt (cdr (assoc 1 (entget e)))))
+          (setq e (entnext e)))
+        txt)
+      (setq dim (entlast))
+      (list (dtext dim) (cdr (assoc 42 (entget dim)))))"#;
+    assert_eq!(ok(&mut s, code), "(\"99.5\" 100.0)");
+}
+
+/// tblsearch names a block's first entity (-2); entnext walks the definition in order and ends
+/// with nil; entget lists each one (without a layout); handent finds them by handle.
+#[test]
+fn entnext_and_entget_walk_a_block_definition() {
+    let mut s = session();
+    let l = s.execute("line", &serde_json::json!({"points": [[0, 0], [10, 0]]})).unwrap()["handles"][0].as_str().unwrap().to_string();
+    let c = s.execute("circle", &serde_json::json!({"center": [5, 5], "radius": 2})).unwrap()["handle"].as_str().unwrap().to_string();
+    s.execute("block", &serde_json::json!({"name": "B", "base": [0, 0], "handles": [l, c], "keep": "delete"})).unwrap();
+    s.execute("line", &serde_json::json!({"points": [[50, 0], [60, 0]]})).unwrap();
+    let walk = r#"(progn (setq e (cdr (assoc -2 (tblsearch "BLOCK" "B"))) types nil)
+      (while e (setq types (cons (cdr (assoc 0 (entget e))) types) e (entnext e)))
+      (reverse types))"#;
+    assert_eq!(ok(&mut s, walk), "(\"LINE\" \"CIRCLE\")", "the block's own entities, not the drawing's");
+    let first = "(cdr (assoc -2 (tblsearch \"BLOCK\" \"B\")))";
+    assert_eq!(ok(&mut s, &format!("(assoc 410 (entget {first}))")), "nil", "no layout");
+    assert_eq!(ok(&mut s, &format!("(equal (handent (cdr (assoc 5 (entget {first})))) {first})")), "T");
+    // The drawing's own entities walk as before.
+    assert_eq!(ok(&mut s, "(cdr (assoc 0 (entget (entnext))))"), "\"LINE\"");
+    assert_eq!(ok(&mut s, "(entnext (entlast))"), "nil");
+    // Editing a block's entity through entmod or entdel isn't offered: nil, nothing changes.
+    assert_eq!(ok(&mut s, &format!("(entdel {first})")), "nil");
+    assert_eq!(ok(&mut s, &format!("(entmod (entget {first}))")), "nil");
+    assert_eq!(s.doc().unwrap().block("B").unwrap().entities.len(), 2);
+}
+
+#[test]
+fn an_empty_block_has_no_first_entity() {
+    let mut s = session();
+    s.doc_mut().unwrap().blocks.insert("EMPTY".into(), std::sync::Arc::new(cadcraft_doc::Block::new("EMPTY")));
+    assert_eq!(ok(&mut s, "(assoc -2 (tblsearch \"BLOCK\" \"EMPTY\"))"), "nil");
+}
+
 #[test]
 fn angtof_reads_the_string_in_the_given_units() {
     let mut s = Session::new();
@@ -1082,6 +1927,101 @@ fn a_lisp_value_at_a_prompt_is_not_evaluated_again() {
     assert_eq!(r, Some(4.0));
 }
 
+/// #1926: an expression typed at a command's prompt runs to the end before the prompt takes its
+/// value, so the interface waits for it: it gets a far smaller allowance than a programmatic run,
+/// and the callbacks it runs share that allowance instead of each taking a callback's own.
+#[test]
+fn an_expression_at_a_prompt_has_a_short_allowance() {
+    let mut s = session();
+    let circles = |s: &Session| s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Circle(_))).count();
+    let last_error = |s: &Session, from: usize| s.log.get(from..).and_then(|l| l.iter().rev().find(|l| l.starts_with("; error:")).cloned());
+    let endless = "(while (< i 2000000000) (setq i (1+ i)))";
+    s.cmdline(&format!("circle 0,0 (progn (setq i 0) {endless} 5)")).unwrap();
+    let typed: i64 = ok(&mut s, "i").parse().unwrap();
+    let stopped = last_error(&s, 0);
+    assert!(typed > 0 && stopped.is_some(), "the loop ran and was stopped");
+    assert_eq!(circles(&s), 0, "the stopped expression gave no radius");
+    assert!(s.running.is_none(), "CIRCLE ends with the failed expression");
+    // The same loop run programmatically goes on to twice as far.
+    let further = format!("(setq i 0) (while (< i {}) (setq i (1+ i))) i", typed * 2);
+    assert_eq!(ok(&mut s, &further), (typed * 2).to_string());
+    // Half the loop, then a comparator's endless loop: the comparator gets what the expression
+    // has left, not a callback's own allowance, and the expression stops as the loop alone did.
+    let half = format!("(while (< i {}) (setq i (1+ i)))", typed / 2);
+    let from = s.log.len();
+    s.cmdline(&format!("circle 0,0 (progn (setq i 0) {half} (vl-sort '(1 2) '(lambda (a b) {endless} (< a b))) 5)")).unwrap();
+    let with_callback: i64 = ok(&mut s, "i").parse().unwrap();
+    assert!(with_callback > typed / 2 && with_callback < typed * 5 / 4, "{with_callback} against {typed}");
+    assert_eq!(last_error(&s, from), stopped);
+    assert_eq!(circles(&s), 0);
+}
+
+/// #3635: a script's next input goes to a routine an earlier input started only once that routine
+/// has run on to its end or to the input it waits for: where there is no window, nothing else
+/// carries on a routine that gave the interface a frame. Each loop here takes more than a slice.
+#[test]
+fn a_script_runs_a_long_routine_on_before_its_next_input() {
+    let mut s = session();
+    let circles = |s: &Session| s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Circle(_))).count();
+    let n = super::SLICE;
+    // CIRCLE's radius (a `pause`) and the `getint` answer come on the next lines, after a loop
+    // each; the last line's routine runs on before the script returns.
+    let script = format!(
+        "(progn (repeat {n} (setq x 1)) (command \"circle\" \"0,0\" pause) (setq k (getint \"Count: \")) (repeat {n} (setq x 2)))\n\
+         5\n\
+         42\n\
+         (setq after (list x k))\n\
+         (progn (repeat {n} (setq x 3)) (setq last x))\n"
+    );
+    s.script(&script).unwrap();
+    assert!(!s.lisp_running(), "{:?}", s.log);
+    assert_eq!(circles(&s), 1, "{:?}", s.log);
+    assert_eq!(ok(&mut s, "after"), "(2 42)");
+    assert_eq!(ok(&mut s, "last"), "3");
+}
+
+/// #3635: a routine a script runs on gets no frames, so nothing can stop it by hand: an endless
+/// one is stopped with an error once it has taken the steps it may, an endless `*error*` handler
+/// in turn, and the script goes on.
+#[test]
+fn a_script_stops_an_endless_routine() {
+    let mut s = session();
+    let slice = super::SLICE;
+    // How far an endless count gets with a cap of `cap` steps; the line after it still runs.
+    let count = |s: &mut Session, cap: u64| {
+        s.lisp.limits.frameless_steps = cap;
+        s.script("(setq i 0)\n(while T (setq i (1+ i)))\n(setq after i)\n").unwrap();
+        assert!(!s.lisp_running(), "{:?}", s.log);
+        ok(s, "after").parse::<i64>().unwrap()
+    };
+    // Stopped after its first slice, and after five: about five times as far, not unbounded.
+    let first = count(&mut s, 0);
+    let five = count(&mut s, 4 * slice);
+    assert!(first > 0 && five > 3 * first && five < 7 * first, "{first} {five}");
+    assert!(s.log.iter().any(|l| l.starts_with("; error: routine stopped after")), "{:?}", s.log);
+    s.script("(defun *error* (msg) (setq caught msg) (while T))\n(while T)\n").unwrap();
+    assert!(!s.lisp_running(), "the routine and its handler were stopped: {:?}", s.log);
+    assert!(ok(&mut s, "caught").contains("routine stopped after"));
+}
+
+/// #1933: a whole number past 32 bits is a real, as the reader and `fix` make one, not a wrapped
+/// or clamped integer: `atoi` gives the number its digits read as, `gcd` the true divisor.
+#[test]
+fn atoi_and_gcd_past_32_bits_give_reals() {
+    let mut s = session();
+    for digits in ["2147483648", "-2147483649", "99999999999", "99999999999999999999"] {
+        assert_eq!(ok(&mut s, &format!("(= (atoi \"{digits}\") (read \"{digits}\"))")), "T", "{digits}");
+    }
+    // Past every real too: the largest, as `atof` reads it.
+    let huge = "9".repeat(400);
+    assert_eq!(ok(&mut s, &format!("(= (atoi \"{huge}\") (atof \"{huge}\"))")), "T");
+    // Within the range, integers as before.
+    assert_eq!(ok(&mut s, "(list (atoi \" -2147483648x\") (atoi \"+2147483647\") (atoi \"-\"))"), "(-2147483648 2147483647 0)");
+    let past = "(abs (float -2147483648))";
+    assert_eq!(ok(&mut s, &format!("(= (gcd -2147483648 0) (gcd 0 -2147483648) (gcd -2147483648 -2147483648) {past})")), "T");
+    assert_eq!(ok(&mut s, "(list (gcd -2147483648 6) (gcd 2147483647 0))"), "(2 2147483647)");
+}
+
 #[test]
 fn atof_out_of_range_exponent_reads_whole_token() {
     let mut s = Session::new();
@@ -1089,4 +2029,776 @@ fn atof_out_of_range_exponent_reads_whole_token() {
     assert_eq!(ok(&mut s, "(> (atof \"1e400\") 1e300)"), "T");
     assert_eq!(ok(&mut s, "(< (atof \"-1e400\") -1e300)"), "T");
     assert_eq!(ok(&mut s, "(= (atof \"1e-400\") 0.0)"), "T");
+}
+
+/// #1927: with a support folder, a relative `load` name is found there, never through the
+/// process working folder; an absolute path is still read as given.
+#[cfg(unix)]
+#[test]
+fn relative_load_uses_the_support_folder_not_the_working_folder() {
+    let base = std::env::temp_dir().join(format!("cadcraft-lisp-loadpath-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (support, other) = (base.join("support"), base.join("other"));
+    std::fs::create_dir_all(&support).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(support.join("tools.lsp"), "(setq which \"support\")").unwrap();
+    std::fs::write(other.join("tools.lsp"), "(setq which \"other\")").unwrap();
+    std::fs::write(other.join("only.lsp"), "(setq only 1)").unwrap();
+    // `other/…` as a path relative to the working folder.
+    let cwd = std::env::current_dir().unwrap();
+    let up = "../".repeat(cwd.components().count().saturating_sub(1));
+    let rel = |f: &str| format!("{up}{}", other.join(f).to_string_lossy().trim_start_matches('/'));
+
+    let mut s = session();
+    s.set_lisp_support_dir(Some(support.clone()));
+    assert_eq!(ok(&mut s, "(load \"tools\") which"), "\"support\"");
+    let r = eval(&mut s, &format!("(load \"{}\") only", rel("only.lsp")));
+    assert!(!matches!(r.as_deref(), Ok("1")), "not read through the working folder: {r:?}");
+    assert_eq!(ok(&mut s, &format!("(load \"{}\") which", other.join("tools.lsp").to_string_lossy())), "\"other\"");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// #1927 on Windows: a rooted name (`\folder\tools.lsp`, no drive) or a drive-relative one
+/// (`C:tools`) is not absolute, but joined to the support folder it replaces that folder; such a
+/// name is refused rather than read from outside the support folder.
+#[cfg(windows)]
+#[test]
+fn rooted_and_drive_relative_load_names_stay_in_the_support_folder() {
+    let base = std::env::temp_dir().join(format!("cadcraft-lisp-rooted-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (support, other) = (base.join("support"), base.join("other"));
+    std::fs::create_dir_all(&support).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let outside = other.join("only.lsp");
+    std::fs::write(&outside, "(setq only 1)").unwrap();
+    // The same file without its drive (`\Users\...\other\only.lsp`), escaped for a LISP string.
+    let full = outside.to_string_lossy().into_owned();
+    let rooted = full.get(full.find('\\').unwrap()..).unwrap().replace('\\', "\\\\");
+    let drive = full.get(..2).unwrap().to_string();
+
+    let mut s = session();
+    s.set_lisp_support_dir(Some(support.clone()));
+    let r = eval(&mut s, &format!("(load \"{rooted}\") only"));
+    assert!(!matches!(r.as_deref(), Ok("1")), "a rooted name is not read outside the support folder: {r:?}");
+    let r = eval(&mut s, &format!("(load \"{drive}only\") only"));
+    assert!(!matches!(r.as_deref(), Ok("1")), "a drive-relative name is refused: {r:?}");
+    std::fs::write(support.join("only.lsp"), "(setq only 2)").unwrap();
+    assert_eq!(ok(&mut s, "(load \".\\\\only\") only"), "2", "a plain relative name is still read from the support folder");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// #1930: `append` over many references to one long list is refused before it builds the
+/// result, not after it has filled memory.
+#[test]
+fn append_checks_the_cell_cap_before_building_its_result() {
+    let _heavy = super::value::HEAVY_CELLS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = session();
+    s.lisp.limits.cells = 50_000;
+    let before = super::value::live_cells();
+    let e =
+        eval(&mut s, "(setq l nil) (repeat 10000 (setq l (cons 1 l))) (setq m nil) (repeat 1000 (setq m (cons l m))) (apply 'append m)").unwrap_err();
+    assert!(e.contains("too many list cells"), "{e}");
+    assert!(super::value::live_cells() < before + 50_000, "no oversized result was built");
+    assert_eq!(ok(&mut s, "(setq l nil m nil) (length (append '(1) '(2 3)))"), "3");
+}
+
+// ---------------- an INSERT's ATTRIBs and SEQEND (#1660) ----------------
+
+/// A session with block K: a circle and attributes (tag, DXF flags, default value). `entmake`
+/// goes through the DXF codec, as in the app.
+fn with_attributes(defs: &[(&str, i32, &str)]) -> Session {
+    let mut s = session();
+    let mut code =
+        String::from("(entmake '((0 . \"BLOCK\") (2 . \"K\") (70 . 2) (10 0.0 0.0 0.0))) (entmake '((0 . \"CIRCLE\") (10 0.0 0.0 0.0) (40 . 3.0)))");
+    for (i, (tag, flags, default)) in defs.iter().enumerate() {
+        let y = 5.0 + 3.0 * i as f64;
+        code += &format!(
+            " (entmake '((0 . \"ATTDEF\") (10 0.0 {y:.1} 0.0) (40 . 2.5) (1 . \"{default}\") (3 . \"P{tag}\") (2 . \"{tag}\") (70 . {flags})))"
+        );
+    }
+    code += " (entmake '((0 . \"ENDBLK\")))";
+    s.cmdline(&format!("(progn {code})")).unwrap();
+    s.log.clear();
+    s
+}
+
+/// `s` with one reference of K at (10,10), its values `attribs`, and the reference's handle; the
+/// LISP global `i` names it.
+fn inserted(s: &mut Session, attribs: serde_json::Value) -> Handle {
+    s.execute("insert", &json!({ "name": "K", "at": [10, 10], "attribs": attribs })).unwrap();
+    let h = *s.doc().unwrap().model.handles().last().unwrap();
+    ok(s, &format!("(setq i (handent \"{}\")) i", h.hex()));
+    h
+}
+
+/// Every reference's attributes (tag, value) from the model, in order.
+fn attribute_values(s: &Session) -> Vec<(String, String)> {
+    let d = s.doc().unwrap();
+    d.model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            cadcraft_doc::EntityKind::Insert(i) => Some(i.attribs.iter().map(|a| (a.tag.clone(), a.text.value.clone())).collect::<Vec<_>>()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// The records from `i` in order: (type, tag, value) and the SEQEND's owner.
+const WALK: &str = r#"(progn
+  (setq e (entnext i) out nil)
+  (while (and e (= "ATTRIB" (cdr (assoc 0 (setq ed (entget e))))))
+    (setq out (append out (list (list (cdr (assoc 0 ed)) (cdr (assoc 2 ed)) (cdr (assoc 1 ed))
+                                     (if (equal (cdr (assoc -2 ed)) i) T nil))))
+          e (entnext e)))
+  (list out (cdr (assoc 0 ed)) (equal (cdr (assoc -2 ed)) i)))"#;
+
+#[test]
+fn entnext_walks_an_inserts_attribs_then_the_seqend_then_the_next_entity() {
+    let mut s = with_attributes(&[("T1", 0, "D1"), ("T2", 8, "P2"), ("T3", 0, "D3")]);
+    inserted(&mut s, json!({ "T1": "A1", "T3": "A3" }));
+    assert_eq!(ok(&mut s, "(cdr (assoc 0 (entget i)))"), "\"INSERT\"");
+    assert_eq!(ok(&mut s, "(cdr (assoc 66 (entget i)))"), "1");
+    assert_eq!(ok(&mut s, WALK), "(((\"ATTRIB\" \"T1\" \"A1\" T) (\"ATTRIB\" \"T2\" \"P2\" T) (\"ATTRIB\" \"T3\" \"A3\" T)) \"SEQEND\" T)");
+    // After the SEQEND the main order goes on: a line made later is next, then nil.
+    s.execute("line", &json!({ "points": [[0, -10], [10, -10]] })).unwrap();
+    assert_eq!(ok(&mut s, "(cdr (assoc 0 (entget (entnext (entnext (entnext (entnext (entnext i))))))))"), "\"LINE\"");
+    assert_eq!(ok(&mut s, "(entnext (entlast))"), "nil");
+    // A reference of a block without attributes is followed by the next main entity, no SEQEND.
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    s.cmdline("(progn (entmake '((0 . \"BLOCK\") (2 . \"E\") (70 . 2) (10 0.0 0.0 0.0))) (entmake '((0 . \"LINE\") (10 0.0 0.0 0.0) (11 1.0 0.0 0.0))) (entmake '((0 . \"ENDBLK\"))))").unwrap();
+    s.execute("insert", &json!({ "name": "E", "at": [0, 0] })).unwrap();
+    let plain = *s.doc().unwrap().model.handles().last().unwrap();
+    s.execute("line", &json!({ "points": [[0, -20], [10, -20]] })).unwrap();
+    assert_eq!(ok(&mut s, &format!("(cdr (assoc 0 (entget (entnext (handent \"{}\")))))", plain.hex())), "\"LINE\"");
+    // The owner is group -2 in a record's list and not 330, and the reference's own list has
+    // neither (as `entity_groups` keeps it).
+    inserted(&mut s, json!({ "T1": "A1" }));
+    assert_eq!(ok(&mut s, "(assoc 330 (entget (entnext i)))"), "nil");
+    assert!(attribute_values(&s).iter().any(|(t, v)| t == "T1" && v == "A1"));
+}
+
+#[test]
+fn entmod_of_an_attrib_changes_only_its_value() {
+    let mut s = with_attributes(&[("T1", 0, "D1"), ("T2", 8, "P2")]);
+    inserted(&mut s, json!({ "T1": "A1" }));
+    ok(&mut s, "(setq a (entnext i) d (entget a) seq (entnext (entnext a)))");
+    // The value (group 1) is the one edit an ATTRIB's list takes.
+    let r = ok(&mut s, "(entmod (subst (cons 1 \"A2\") (assoc 1 d) d))");
+    assert!(r.contains("(1 . \"A2\")"), "{r}");
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget a)))"), "\"A2\"");
+    assert_eq!(ok(&mut s, "(cdr (assoc 2 (entget a)))"), "\"T1\"");
+    assert_eq!(attribute_values(&s), [("T1".into(), "A2".into()), ("T2".into(), "P2".into())]);
+    // A list asking for anything else, and any edit of the SEQEND, is refused and changes nothing.
+    for code in [
+        "(entmod (subst (cons 2 \"X\") (assoc 2 d) d))",
+        "(entmod (subst (cons 40 9.0) (assoc 40 d) d))",
+        "(entmod (subst (cons 8 \"L\") (assoc 8 d) d))",
+        "(entmod (subst (cons 0 \"SEQEND\") (assoc 0 d) d))",
+        "(entmod (entget seq))",
+        // Groups `list_to_groups` does not keep are still the reference's: an edit (or an added
+        // group) is refused, also when the same list changes group 1.
+        "(entmod (subst (cons 410 \"Layout2\") (assoc 410 d) d))",
+        "(entmod (subst (cons -2 a) (assoc -2 d) d))",
+        "(entmod (append d (list (cons 5 \"FF\"))))",
+        "(entmod (append d (list (cons 330 a))))",
+        "(entmod (append d (list (cons 360 \"FF\"))))",
+        "(entmod (append d (list (cons 102 \"{X\"))))",
+        "(entmod (subst (cons 1 \"A2\") (assoc 1 d) (subst (cons 410 \"Layout2\") (assoc 410 d) d)))",
+        // The same items, but the outer list ends in an atom: iterating it would drop the tail
+        // and accept a list `entget` never returned.
+        "(progn (setq r \"X\" p (reverse d)) (while p (setq r (cons (car p) r) p (cdr p))) (entmod r))",
+    ] {
+        assert_eq!(ok(&mut s, code), "nil", "{code}");
+    }
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget a)))"), "\"A2\"", "no refused edit changed the value");
+    // `entdel` of a record, and `entdel` of the SEQEND, do nothing either.
+    assert_eq!(ok(&mut s, "(progn (entdel a) (entdel seq))"), "nil");
+    assert_eq!(attribute_values(&s), [("T1".into(), "A2".into()), ("T2".into(), "P2".into())]);
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget a)))"), "\"A2\"", "the name still holds: nothing changed");
+    // The edit is one undo step: the value goes back with it.
+    s.undo().unwrap();
+    assert_eq!(attribute_values(&s), [("T1".into(), "A1".into()), ("T2".into(), "P2".into())]);
+}
+
+#[test]
+fn a_subentity_name_expires_when_its_record_is_rebuilt() {
+    let mut s = with_attributes(&[("T1", 0, "D1"), ("T2", 8, "P2")]);
+    let h = inserted(&mut s, json!({ "T1": "A1" }));
+    ok(&mut s, "(setq a (entnext i))");
+    // Erased: the records go with the reference.
+    s.execute("erase", &json!({ "handles": [h.hex()] })).unwrap();
+    assert_eq!(ok(&mut s, "(list (entget a) (entnext a))"), "(nil nil)");
+    // Undone: the reference is back, the name given before the Undo is not.
+    s.undo().unwrap();
+    assert_eq!(ok(&mut s, "(entget a)"), "nil");
+    assert_eq!(ok(&mut s, &format!("(cdr (assoc 1 (entget (entnext (handent \"{}\")))))", h.hex())), "\"A1\"");
+    // ATTSYNC rebuilds the attributes in place: the old name names nothing, the values stay.
+    ok(&mut s, "(setq b (entnext i))");
+    s.execute("attsync", &json!({ "name": "K" })).unwrap();
+    assert_eq!(ok(&mut s, "(entget b)"), "nil");
+    assert_eq!(attribute_values(&s), [("T1".into(), "A1".into()), ("T2".into(), "P2".into())]);
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget (entnext i))))"), "\"A1\"");
+    // A name never resolves to another attribute: when the record at its place has another tag
+    // now, it names nothing (the change makes no new epoch), and a new walk reaches the new tag.
+    ok(&mut s, "(setq c (entnext i))");
+    assert_eq!(ok(&mut s, "(cdr (assoc 2 (entget c)))"), "\"T1\"");
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            if let cadcraft_doc::EntityKind::Insert(i) = &mut e.kind
+                && let Some(a) = i.attribs.first_mut()
+            {
+                a.tag = "T9".into();
+            }
+        })
+        .unwrap();
+    assert_eq!(ok(&mut s, "(entget c)"), "nil", "the record at that place has another tag now");
+    assert_eq!(ok(&mut s, "(list (cdr (assoc 0 (entget (entnext i)))) (cdr (assoc 2 (entget (entnext i)))))"), "(\"ATTRIB\" \"T9\")");
+}
+
+#[test]
+fn an_empty_attrib_and_a_seqend_have_distinct_names() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    let h = inserted(&mut s, json!({ "T1": "A1" }));
+    ok(&mut s, "(setq a (entnext i) end (entnext a))");
+    assert_eq!(ok(&mut s, "(cdr (assoc 0 (entget end)))"), "\"SEQEND\"");
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            if let cadcraft_doc::EntityKind::Insert(i) = &mut e.kind {
+                let mut blank = i.attribs[0].clone();
+                blank.tag.clear();
+                i.attribs.push(blank);
+            }
+        })
+        .unwrap();
+    assert_eq!(ok(&mut s, "(entget end)"), "nil");
+    assert_eq!(ok(&mut s, "(setq b (entnext a)) (list (cdr (assoc 0 (entget b))) (eq b (entnext a)))"), "(\"ATTRIB\" T)");
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            if let cadcraft_doc::EntityKind::Insert(i) = &mut e.kind {
+                i.attribs.truncate(1);
+            }
+        })
+        .unwrap();
+    assert_eq!(ok(&mut s, "(list (entget b) (cdr (assoc 0 (entget (entnext a)))))"), "(nil \"SEQEND\")");
+}
+
+#[test]
+fn explode_and_burst_retire_the_removed_inserts_record_names() {
+    for command in ["explode", "burst"] {
+        let mut s = with_attributes(&[("T1", 0, "D1"), ("T2", 0, "D2")]);
+        let h = inserted(&mut s, json!({ "T1": "A1" }));
+        ok(&mut s, "(setq a (entnext i) end (entnext (entnext a)))");
+        let original = s.doc().unwrap().entity(h).unwrap().as_ref().clone();
+        inserted(&mut s, json!({ "T1": "B1" }));
+        ok(&mut s, "(setq b (entnext i))");
+        // A host can shorten the run before removal and later reuse the handle.
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                if let cadcraft_doc::EntityKind::Insert(i) = &mut e.kind {
+                    i.attribs.truncate(1);
+                }
+            })
+            .unwrap();
+        let result = s.execute(command, &json!({ "handles": [h.hex()] })).unwrap();
+        assert!(!result["handles"].as_array().unwrap().is_empty(), "{command} creates pieces");
+        assert!(s.doc().unwrap().entity(h).is_none(), "{command} removes the reference");
+        s.doc_mut().unwrap().model.push(original);
+        assert_eq!(ok(&mut s, "(list (entget a) (entget end) (cdr (assoc 1 (entget b))))"), "(nil nil \"B1\")", "{command}");
+    }
+}
+
+#[test]
+fn entmod_obeys_the_refedit_working_set_for_attrib_owners() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    let editing = inserted(&mut s, json!({ "T1": "E1" }));
+    let outside = inserted(&mut s, json!({ "T1": "A1" }));
+    s.execute("refedit", &json!({ "handle": editing.hex() })).unwrap();
+    let read = "(cdr (assoc 1 (entget (entnext i))))";
+    let edit = r#"(progn (setq d (entget (entnext i))) (entmod (subst (cons 1 "A2") (assoc 1 d) d)))"#;
+    assert_eq!(ok(&mut s, read), "\"A1\"");
+    assert_eq!(ok(&mut s, edit), "nil");
+    assert_eq!(ok(&mut s, read), "\"A1\"");
+    s.execute("refset", &json!({ "add": [outside.hex()] })).unwrap();
+    assert_ne!(ok(&mut s, edit), "nil");
+    assert_eq!(ok(&mut s, read), "\"A2\"");
+}
+
+#[test]
+fn a_restored_reference_does_not_revive_an_old_name() {
+    // entdel of the reference, then entdel again to bring it back: the name given before the
+    // first entdel names nothing, also after the reference returns.
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    inserted(&mut s, json!({ "T1": "A1" }));
+    ok(&mut s, "(setq a (entnext i))");
+    assert_eq!(ok(&mut s, "(progn (entdel i) (entget a))"), "nil");
+    assert_eq!(ok(&mut s, "(progn (entdel i) (entget a))"), "nil", "the name must not come back");
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget (entnext i))))"), "\"A1\"");
+    // ERASE, then OOPS: the same. Erasing expires the names it took with it.
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    let h = inserted(&mut s, json!({ "T1": "A1" }));
+    ok(&mut s, "(setq a (entnext i))");
+    s.execute("erase", &json!({ "handles": [h.hex()] })).unwrap();
+    assert_eq!(ok(&mut s, "(entget a)"), "nil");
+    s.execute("oops", &json!({})).unwrap();
+    assert_eq!(ok(&mut s, "(entget a)"), "nil", "OOPS must not revive the name");
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget (entnext i))))"), "\"A1\"");
+}
+
+#[test]
+fn erasing_another_object_keeps_an_attrib_name() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    let h = inserted(&mut s, json!({ "T1": "A1" }));
+    ok(&mut s, "(setq a (entnext i) d (entget a))");
+    s.execute("line", &json!({ "points": [[0, -10], [10, -10]] })).unwrap();
+    let line = *s.doc().unwrap().model.handles().last().unwrap();
+    // Erasing another object leaves the reference and its records as they were: the name holds
+    // and takes the value edit it always took.
+    s.execute("erase", &json!({ "handles": [line.hex()] })).unwrap();
+    assert_eq!(ok(&mut s, "(cdr (assoc 2 (entget a)))"), "\"T1\"");
+    let r = ok(&mut s, "(entmod (subst (cons 1 \"A2\") (assoc 1 d) d))");
+    assert!(r.contains("(1 . \"A2\")"), "{r}");
+    assert_eq!(attribute_values(&s), [("T1".into(), "A2".into())]);
+    // Erasing the reference itself ends its names, and OOPS bringing it back revives none.
+    s.execute("erase", &json!({ "handles": [h.hex()] })).unwrap();
+    assert_eq!(ok(&mut s, "(entget a)"), "nil");
+    s.execute("oops", &json!({})).unwrap();
+    assert_eq!(ok(&mut s, "(entget a)"), "nil", "the name of an erased reference stays dead");
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget (entnext i))))"), "\"A2\"");
+}
+
+#[test]
+fn entdel_of_another_object_keeps_an_attrib_name() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    inserted(&mut s, json!({ "T1": "A1" }));
+    ok(&mut s, "(setq a (entnext i))");
+    s.execute("line", &json!({ "points": [[0, -10], [10, -10]] })).unwrap();
+    ok(&mut s, "(setq line (entlast))");
+    assert_eq!(ok(&mut s, "(cdr (assoc 0 (entget line)))"), "\"LINE\"");
+    ok(&mut s, "(entdel line)");
+    assert_eq!(ok(&mut s, "(entget line)"), "nil");
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget a)))"), "\"A1\"");
+}
+
+#[test]
+fn a_name_given_in_the_block_editor_never_resolves_in_the_host() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    inserted(&mut s, json!({ "T1": "A1" }));
+    s.execute("bedit", &json!({ "name": "K" })).unwrap();
+    // A reference made in the editor's drawing, named there. The editor starts from the host's
+    // drawing, so its handle is the one the host gives its next new object.
+    s.execute("insert", &json!({ "name": "K", "at": [40, 40], "attribs": { "T1": "E1" } })).unwrap();
+    let editor = *s.doc().unwrap().model.handles().last().unwrap();
+    ok(&mut s, &format!("(setq a (entnext (handent \"{}\")))", editor.hex()));
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget a)))"), "\"E1\"");
+    s.execute("bclose", &json!({ "save": false })).unwrap();
+    // The host's next reference takes the handle the editor's reference had: the name given in
+    // the editor must not reach its ATTRIB, or `entmod` through it would edit the wrong one.
+    s.execute("insert", &json!({ "name": "K", "at": [80, 80], "attribs": { "T1": "H1" } })).unwrap();
+    let host = *s.doc().unwrap().model.handles().last().unwrap();
+    assert_eq!(host, editor, "the host takes the handle the editor's reference had");
+    assert_eq!(ok(&mut s, "(entget a)"), "nil");
+    assert_eq!(ok(&mut s, "(entdel a)"), "nil");
+    assert_eq!(
+        ok(&mut s, &format!("(cdr (assoc 1 (entget (entnext (handent \"{}\")))))", host.hex())),
+        "\"H1\"",
+        "the host's own attribute is untouched"
+    );
+}
+
+#[test]
+fn without_a_record_provider_entnext_walks_the_next_entity() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    inserted(&mut s, json!({ "T1": "A1" }));
+    s.execute("line", &json!({ "points": [[0, -20], [10, -20]] })).unwrap();
+    // A host that installed no provider has no records to name: the walk goes on to the next
+    // main entity as it always did, rather than answering nil at the reference.
+    let next = crate::cmd::file::without_entity_sub_record(|| ok(&mut s, "(entnext i)"));
+    assert_ne!(next, "nil");
+    assert_eq!(crate::cmd::file::without_entity_sub_record(|| ok(&mut s, "(cdr (assoc 0 (entget (entnext i))))")), "\"LINE\"");
+}
+
+#[test]
+fn a_redo_does_not_revive_an_old_name() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    inserted(&mut s, json!({ "T1": "A1" }));
+    ok(&mut s, "(setq a (entnext i) d (entget a))");
+    ok(&mut s, "(entmod (subst (cons 1 \"A2\") (assoc 1 d) d))");
+    s.undo().unwrap();
+    assert_eq!(ok(&mut s, "(entget a)"), "nil");
+    s.redo().unwrap();
+    assert_eq!(ok(&mut s, "(entget a)"), "nil", "Redo must not revive the name");
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget (entnext i))))"), "\"A2\"");
+}
+
+#[test]
+fn a_block_replace_expires_an_old_attrib_name() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    // A replacement block with the same tag as K's first attribute: without the expiry, the old
+    // name would keep naming that place and return the new record.
+    s.cmdline(
+        "(progn (entmake '((0 . \"BLOCK\") (2 . \"L\") (70 . 2) (10 0.0 0.0 0.0))) \
+         (entmake '((0 . \"ATTDEF\") (10 0.0 0.0 0.0) (40 . 2.5) (1 . \"Z1\") (3 . \"P\") (2 . \"T1\") (70 . 0))) \
+         (entmake '((0 . \"ENDBLK\"))))",
+    )
+    .unwrap();
+    inserted(&mut s, json!({ "T1": "A1" }));
+    ok(&mut s, "(setq a (entnext i))");
+    s.execute("blockreplace", &json!({ "block": "K", "with": "L" })).unwrap();
+    assert_eq!(ok(&mut s, "(entget a)"), "nil", "-BLOCKREPLACE rebuilt the record");
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget (entnext i))))"), "\"A1\"");
+}
+
+#[test]
+fn a_reinsert_after_undo_takes_the_handle_and_no_old_name() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    let h = inserted(&mut s, json!({ "T1": "A1" }));
+    ok(&mut s, "(setq a (entnext i))");
+    // U takes the reference back; INSERT then gives a new one the handle it had.
+    s.undo().unwrap();
+    assert!(s.doc().unwrap().entity(h).is_none());
+    let again = inserted(&mut s, json!({ "T1": "B1" }));
+    assert_eq!(again, h, "the same handle");
+    assert_eq!(ok(&mut s, "(list (entget a) (cdr (assoc 1 (entget (entnext i)))))"), "(nil \"B1\")");
+}
+
+/// A drawing with one reference of `attribs` attributes (all value V), for the bounds.
+fn drawing_with_attributes(attribs: usize) -> (Session, Handle) {
+    let text = |v: &str| cadcraft_doc::Text {
+        insert: cadcraft_geom::Vec3::ZERO,
+        align_pt: None,
+        height: 1.0,
+        value: v.into(),
+        rotation: 0.0,
+        width_factor: 1.0,
+        oblique: 0.0,
+        style: "Standard".into(),
+        halign: cadcraft_doc::HAlign::Left,
+        valign: cadcraft_doc::VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
+    };
+    let mut d = cadcraft_doc::Drawing::new_metric();
+    let list = (0..attribs)
+        .map(|i| cadcraft_doc::Attrib {
+            tag: format!("T{i}"),
+            text: text("V"),
+            invisible: false,
+            constant: false,
+            prompt: String::new(),
+            props: cadcraft_doc::AttribProps::default(),
+            multiline: None,
+            modes: cadcraft_doc::AttribModes::default(),
+        })
+        .collect();
+    let insert = cadcraft_doc::Insert { block: "B".into(), attribs: list, ..cadcraft_doc::Insert::default() };
+    let h = d.add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), cadcraft_doc::EntityKind::Insert(insert)).expect("add");
+    let mut s = session();
+    s.open_drawing(d, "attributes", None);
+    ok(&mut s, &format!("(setq i (handent \"{}\"))", h.hex()));
+    (s, h)
+}
+
+/// The number of records a walk from `i` names.
+const COUNT: &str = "(progn (setq e (entnext i) n 0) (while e (setq n (1+ n) e (entnext e))) n)";
+
+#[test]
+fn a_session_names_at_most_65536_records_and_nothing_changes() {
+    let (mut s, h) = drawing_with_attributes(65_537);
+    assert_eq!(ok(&mut s, COUNT), "65536");
+    // The names given hold: a second walk is the same, and the drawing kept every attribute.
+    assert_eq!(ok(&mut s, COUNT), "65536");
+    // Erasing and bringing the reference back frees the 65,536 names it held: the old name names
+    // nothing, and a new walk can name the records again.
+    ok(&mut s, "(setq a (entnext i))");
+    ok(&mut s, "(progn (entdel i) (entdel i))");
+    assert_eq!(ok(&mut s, "(entget a)"), "nil");
+    assert_eq!(ok(&mut s, COUNT), "65536");
+    let d = s.doc().unwrap();
+    let kept = d.entity(h).and_then(|e| match &e.kind {
+        cadcraft_doc::EntityKind::Insert(i) => Some(i.attribs.len()),
+        _ => None,
+    });
+    assert_eq!(kept, Some(65_537));
+}
+
+#[test]
+fn a_new_object_at_any_handle_is_never_a_record() {
+    // A hostile $HANDSEED at the top of the range: the line made after the walk takes that
+    // handle, and the record keeps its own name, which is no handle.
+    let (mut s, _) = drawing_with_attributes(1);
+    s.doc_mut().unwrap().handseed = u64::MAX - 1;
+    ok(&mut s, "(setq a (entnext i))");
+    assert_eq!(
+        ok(&mut s, r#"(progn (entmake '((0 . "LINE") (10 0.0 0.0 0.0) (11 1.0 0.0 0.0))) (cdr (assoc 5 (entget (entlast)))))"#),
+        "\"FFFFFFFFFFFFFFFE\""
+    );
+    assert_eq!(
+        ok(&mut s, "(list (cdr (assoc 0 (entget a))) (eq a (entlast)) (entdel a) (cdr (assoc 0 (entget (entlast)))))"),
+        "(\"ATTRIB\" nil nil \"LINE\")"
+    );
+}
+
+#[test]
+fn objects_at_the_top_of_the_handle_range_walk_as_objects() {
+    let (mut s, _) = drawing_with_attributes(1);
+    {
+        let d = s.doc_mut().unwrap();
+        d.handseed = u64::MAX;
+        for handle in [Handle(u64::MAX - 1), Handle(u64::MAX)] {
+            let line =
+                cadcraft_doc::EntityKind::Line(cadcraft_doc::Line { a: cadcraft_geom::Vec3::ZERO, b: cadcraft_geom::Vec3::new(1.0, 0.0, 0.0) });
+            d.model.push(cadcraft_doc::Entity { handle, common: cadcraft_doc::Common::default(), kind: line });
+        }
+    }
+    ok(&mut s, "(setq a (entnext i))");
+    // The lines' handles are theirs: `entnext` of the first finds the second, then the end.
+    assert_eq!(ok(&mut s, "(equal (entnext (handent \"FFFFFFFFFFFFFFFE\")) (handent \"FFFFFFFFFFFFFFFF\"))"), "T");
+    assert_eq!(ok(&mut s, "(entnext (handent \"FFFFFFFFFFFFFFFF\"))"), "nil");
+    // The record, a table record and the lines each keep their own name.
+    assert_eq!(
+        ok(&mut s, "(list (cdr (assoc 0 (entget a))) (equal a (tblobjname \"LAYER\" \"0\")) (equal a (handent \"FFFFFFFFFFFFFFFE\")))"),
+        "(\"ATTRIB\" nil nil)"
+    );
+}
+
+#[test]
+fn a_record_name_is_an_entity_name_but_no_handle() {
+    let mut s = with_attributes(&[("T1", 0, "D1"), ("T2", 0, "D2")]);
+    let h = inserted(&mut s, json!({ "T1": "A1" }));
+    ok(&mut s, "(setq a (entnext i) b (entnext a))");
+    assert_eq!(ok(&mut s, "(type a)"), "ENAME");
+    // The same record has the same name on every walk; another record and the reference have
+    // their own.
+    assert_eq!(ok(&mut s, "(list (eq a (entnext i)) (equal a (entnext i)) (eq a b) (eq a i) (equal a i))"), "(T T nil nil nil)");
+    // It prints as the reference's handle, a dot and its number: never a handle's text.
+    let printed = ok(&mut s, "a");
+    assert!(printed.starts_with(&format!("<Entity name: {:x}.", h.0)) && printed.ends_with('>'), "{printed}");
+    // No handle reaches it: its list has no group 5, and `handent` of the reference's handle is
+    // the reference.
+    assert_eq!(ok(&mut s, "(list (assoc 5 (entget a)) (eq a (handent (cdr (assoc 5 (entget i))))))"), "(nil nil)");
+    // A DXF group cannot point at it: `entmake` of a list that does is refused.
+    assert_eq!(ok(&mut s, "(entmake (list '(0 . \"LINE\") '(10 0.0 0.0 0.0) '(11 1.0 0.0 0.0) (cons 340 a)))"), "nil");
+}
+
+#[test]
+fn selection_sets_and_commands_take_no_record() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    let h = inserted(&mut s, json!({ "T1": "A1" }));
+    ok(&mut s, "(setq a (entnext i) ss (ssadd i))");
+    // A selection set holds objects of the drawing; a record is not one on its own.
+    assert_eq!(ok(&mut s, "(list (ssadd a) (ssadd a ss) (sslength ss) (ssmemb a ss) (ssdel a ss) (sslength ss))"), "(nil nil 1 nil nil 1)");
+    // A command given the name picks nothing: the reference stays, and the name holds.
+    ok(&mut s, "(command \"_.ERASE\" a \"\")");
+    assert!(s.doc().unwrap().entity(h).is_some());
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget a)))"), "\"A1\"");
+}
+
+#[test]
+fn entupd_of_a_record_answers_its_name_while_it_holds() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    let h = inserted(&mut s, json!({ "T1": "A1" }));
+    ok(&mut s, "(setq a (entnext i) d (entget a))");
+    assert_eq!(ok(&mut s, "(progn (entmod (subst (cons 1 \"A2\") (assoc 1 d) d)) (eq (entupd a) a))"), "T");
+    s.execute("erase", &json!({ "handles": [h.hex()] })).unwrap();
+    assert_eq!(ok(&mut s, "(entupd a)"), "nil");
+}
+
+#[test]
+fn a_record_name_holds_while_commands_keep_its_record() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    let h = inserted(&mut s, json!({ "T1": "A1" }));
+    ok(&mut s, "(setq a (entnext i))");
+    // Moving the reference, or changing its colour, keeps its records in their places.
+    s.execute("move", &json!({ "handles": [h.hex()], "delta": [5, 5] })).unwrap();
+    s.execute("chprop", &json!({ "handles": [h.hex()], "color": 1 })).unwrap();
+    assert_eq!(ok(&mut s, "(list (cdr (assoc 1 (entget a))) (eq a (entnext i)))"), "(\"A1\" T)");
+}
+
+#[test]
+fn each_record_name_is_one_entry_and_walking_again_adds_none() {
+    const N: usize = 64;
+    let (mut s, _) = drawing_with_attributes(N);
+    let before = s.state().unwrap().doc.clone();
+    ok(&mut s, "(setq e nil)");
+    // The R3 pattern: each new name, then state access. Nothing is copied or replayed.
+    for _ in 0..=N {
+        ok(&mut s, "(setq e (if e (entnext e) (entnext i)))");
+        let _ = s.state_mut().unwrap();
+    }
+    let uid = s.state().unwrap().uid;
+    let held = |s: &Session| s.lisp.records.get(&uid).map_or(0, super::drawing::RecordNames::count);
+    assert_eq!(held(&s), N + 1, "the attributes and the SEQEND, one entry each");
+    assert_eq!(ok(&mut s, COUNT), (N + 1).to_string());
+    assert_eq!(held(&s), N + 1, "a walk again gives the same names");
+    assert!(std::sync::Arc::ptr_eq(&before, &s.state().unwrap().doc), "naming changes nothing in the drawing");
+    // Undo or redo ends them: the next walk starts over with as many.
+    s.execute("line", &json!({ "points": [[0, -4], [1, -4]] })).unwrap();
+    s.undo().unwrap();
+    assert_eq!(ok(&mut s, COUNT), (N + 1).to_string());
+    assert_eq!(held(&s), N + 1);
+}
+
+/// A saved drawing with one named attribute. The name comes from the command line, which does
+/// not run the after-command pass.
+fn clean_named() -> Session {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    inserted(&mut s, json!({ "T1": "A1" }));
+    {
+        let st = s.state_mut().unwrap();
+        st.saved = st.doc.clone();
+        st.undo.clear();
+        st.redo.clear();
+    }
+    s.cmdline("(setq a (entnext i))").unwrap();
+    assert_eq!(ok(&mut s, "(cdr (assoc 0 (entget a)))"), "\"ATTRIB\"");
+    assert!(!s.state().unwrap().is_dirty(), "naming from the command line saves nothing");
+    s
+}
+
+#[test]
+fn issued_name_reads_keep_the_drawing_clean() {
+    let mut s = clean_named();
+    s.cmdline("(getvar \"DBMOD\")").unwrap();
+    assert_eq!(ok(&mut s, "(getvar \"DBMOD\")"), "0");
+    assert!(std::sync::Arc::ptr_eq(&s.state().unwrap().doc, &s.state().unwrap().saved));
+    // A programmatic read runs the after-command pass. That pass must not make a saved drawing dirty.
+    s.execute("lisp", &json!({ "code": "(entget a)" })).unwrap();
+    assert_eq!(ok(&mut s, "(getvar \"DBMOD\")"), "0");
+    assert!(std::sync::Arc::ptr_eq(&s.state().unwrap().doc, &s.state().unwrap().saved));
+    assert_eq!(s.state().unwrap().undo.len(), 0, "a read is not an undo step");
+}
+
+#[test]
+fn issued_name_selection_keeps_the_drawing_clean() {
+    let mut s = clean_named();
+    let saved = s.state().unwrap().saved.clone();
+    s.execute("select", &json!({ "clear": true })).unwrap();
+    assert!(s.state().unwrap().selection.is_empty());
+    assert!(std::sync::Arc::ptr_eq(&s.state().unwrap().doc, &saved));
+    assert!(!s.state().unwrap().is_dirty());
+    assert_eq!(ok(&mut s, "(getvar \"DBMOD\")"), "0");
+    assert_eq!(s.state().unwrap().undo.len(), 0, "clearing an empty selection is not an undo step");
+}
+
+#[test]
+fn issued_name_undo_restores_the_saved_drawing() {
+    let mut s = clean_named();
+    let saved = s.state().unwrap().saved.clone();
+    // A selection change writes no undo step. If it also changes the drawing, the next command
+    // records that copy, and undo cannot return to the saved drawing.
+    s.execute("select", &json!({ "clear": true })).unwrap();
+    assert_eq!(s.state().unwrap().undo.len(), 0);
+    s.execute("line", &json!({ "points": [[0, -3], [1, -3]] })).unwrap();
+    assert!(s.undo().unwrap().is_some());
+    assert!(std::sync::Arc::ptr_eq(&s.state().unwrap().doc, &saved), "undo returns the saved drawing, not a reservation copy");
+    assert!(!s.state().unwrap().is_dirty());
+    assert_eq!(ok(&mut s, "(getvar \"DBMOD\")"), "0");
+}
+
+#[test]
+fn a_name_given_in_the_host_never_resolves_in_the_block_editor() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    let h = inserted(&mut s, json!({ "T1": "A1" }));
+    ok(&mut s, "(setq a (entnext i))");
+    let mut same = cadcraft_doc::Entity::clone(s.doc().unwrap().entity(h).unwrap());
+    if let cadcraft_doc::EntityKind::Insert(ins) = &mut same.kind
+        && let Some(at) = ins.attribs.first_mut()
+    {
+        at.text.value = "E1".into();
+    }
+    s.execute("bedit", &json!({ "name": "K" })).unwrap();
+    // An object of the editor's drawing with the handle the host's reference has: the host's
+    // name must not reach its ATTRIB.
+    s.doc_mut().unwrap().model.push(same);
+    assert_eq!(ok(&mut s, "(entget a)"), "nil");
+    s.execute("bclose", &json!({ "save": false })).unwrap();
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget (entnext i))))"), "\"A1\"");
+}
+
+#[test]
+fn a_drawing_put_back_after_a_refused_change_ends_its_names() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    let before = s.state().unwrap().doc.clone();
+    let h = inserted(&mut s, json!({ "T1": "A1" }));
+    ok(&mut s, "(setq a (entnext i))");
+    // A change with a number that is not finite: the drawing goes back as it was, without the
+    // reference the name was given for.
+    let bad = cadcraft_doc::EntityKind::Line(cadcraft_doc::Line { a: cadcraft_geom::Vec3::new(f64::NAN, 0.0, 0.0), b: cadcraft_geom::Vec3::ZERO });
+    s.doc_mut().unwrap().add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), bad).unwrap();
+    assert!(s.refuse_non_finite(None, &before, &[], "line").is_err());
+    assert!(s.doc().unwrap().entity(h).is_none());
+    // The next reference takes the handle back: the old name names nothing in it.
+    assert_eq!(inserted(&mut s, json!({ "T1": "B1" })), h);
+    assert_eq!(ok(&mut s, "(entget a)"), "nil");
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget (entnext i))))"), "\"B1\"");
+}
+
+/// MOCORO's own Undo puts the drawing from before the Copy back, handle seed included.
+/// The next Copy is given that handle again. The name of the removed copy's attribute
+/// must not read it, walk from it, or change it.
+#[test]
+fn mocoro_undo_does_not_let_an_old_record_name_reach_the_next_copy() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    inserted(&mut s, json!({ "T1": "A1" }));
+    ok(
+        &mut s,
+        r#"(progn
+        (sssetfirst nil nil)
+        (command "_.MOCORO" i "" '(0 0) "_Copy" '(10 0))
+        (setq c (entlast) ch (cdr (assoc 5 (entget c))) a (entnext c) v (cdr (assoc 1 (entget a))))
+        (command "_Undo" "_Copy" '(20 0) "_eXit"))"#,
+    );
+    // The name was given for a copy with a handle of its own, and it read that copy's attribute.
+    // The copy made after the Undo has the removed copy's handle.
+    assert_eq!(ok(&mut s, "(list (= ch (cdr (assoc 5 (entget i)))) v (= ch (cdr (assoc 5 (entget (entlast))))))"), "(nil \"A1\" T)");
+    assert_eq!(
+        ok(
+            &mut s,
+            r#"(progn
+            (setq d (entget a) w (entnext a))
+            (if d (entmod (subst (cons 1 "WRONG") (assoc 1 d) d)))
+            (list (null d) (null w) (cdr (assoc 1 (entget (entnext (entlast)))))))"#
+        ),
+        "(T T \"A1\")"
+    );
+}
+
+/// A grip Copy's Undo is the same kind of restore: the next copy reuses the handle.
+#[test]
+fn grip_copy_undo_does_not_let_an_old_record_name_reach_the_next_copy() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    let h = inserted(&mut s, json!({ "T1": "A1" }));
+    s.start_grip_edit(&[(h, 0)]).unwrap();
+    // Enter leaves STRETCH for MOVE, which copies the reference whole.
+    s.input(crate::Input::Enter).unwrap();
+    s.input(crate::Input::Keyword("Copy".into())).unwrap();
+    s.input(crate::Input::Point(cadcraft_geom::Vec2::new(20.0, 10.0))).unwrap();
+    // The name is given for a copy with a handle of its own, and it reads that copy's attribute.
+    assert_eq!(
+        ok(
+            &mut s,
+            r#"(progn
+            (setq c (entlast) ch (cdr (assoc 5 (entget c))) a (entnext c))
+            (list (= ch (cdr (assoc 5 (entget i)))) (cdr (assoc 1 (entget a)))))"#
+        ),
+        "(nil \"A1\")"
+    );
+    s.input(crate::Input::Keyword("Undo".into())).unwrap();
+    s.input(crate::Input::Point(cadcraft_geom::Vec2::new(30.0, 10.0))).unwrap();
+    assert_eq!(ok(&mut s, "(= ch (cdr (assoc 5 (entget (entlast)))))"), "T", "the next copy takes the removed copy's handle");
+    assert_eq!(
+        ok(
+            &mut s,
+            r#"(progn
+            (setq d (entget a) w (entnext a))
+            (if d (entmod (subst (cons 1 "WRONG") (assoc 1 d) d)))
+            (list (null d) (null w) (cdr (assoc 1 (entget (entnext (entlast)))))))"#
+        ),
+        "(T T \"A1\")"
+    );
 }

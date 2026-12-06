@@ -7,6 +7,9 @@
 //! [`Session::input`], [`Session::cmdline`]) exactly like typing at AutoCAD's command line.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
+#[cfg(not(target_arch = "wasm32"))]
+pub mod agent_settings;
+pub mod array_live;
 
 pub mod assoc;
 #[cfg(not(target_arch = "wasm32"))]
@@ -17,15 +20,20 @@ pub mod blockedit;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod capped_read;
 pub mod cmd;
+pub mod disk_stamp;
 pub mod doc_path;
+pub mod drawlock;
+pub mod file_access;
 mod finite;
 pub mod grip_dims;
 pub mod grips;
 mod guard;
+pub mod keyboard;
 pub mod lisp;
 pub mod mtext_edit;
 pub mod pointmod;
 pub mod prompt;
+pub mod properties;
 mod recent;
 pub mod render_look;
 pub mod sample;
@@ -34,23 +42,34 @@ pub mod settings_dir;
 pub mod snap;
 pub mod spatial;
 pub mod sysvars;
+pub mod ucs;
 pub mod undoctl;
 pub mod units;
 
 use std::sync::Arc;
 
 use cadcraft_doc::{Common, Drawing, Entity, EntityKind, Handle, Space};
-use cadcraft_geom::{Bounds2, Vec2};
+use cadcraft_geom::{Bounds2, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use array_live::{ArrayLive, ArrayLiveKind};
 pub use cadcraft_doc as doc;
 pub use cadcraft_fonts as fonts;
 pub use cadcraft_geom as geom;
 pub use cadcraft_render as render;
-pub use cmd::hatch::{HatchPicks, PatternChoice, PickMode, pattern_choices};
+pub use cmd::blocks::WblockPicks;
+pub use cmd::blocks::attedit::{AttributeRow, attributes};
+pub use cmd::hatch::{HatchPicks, PatternChoice, PickMode, pattern_choices, pattern_choices_in, register_drawing_patterns};
 pub use cmd::{CommandInfo, CommandSpec, command_specs, find_command};
-pub use prompt::{Accept, DisplayOnly, Drag, Input, Interactive, Picker, Prompt, Step};
+pub use prompt::{Accept, AttribAsk, AttribEntry, DisplayOnly, Drag, EditorKind, Input, Interactive, Picker, Prompt, Step, TextEditor};
+
+/// The most selected objects [`Session::selection_anno_others`] shows at their other scales (as
+/// grips, a big selection is drawn without them).
+pub const MAX_ANNO_OTHERS: usize = 200;
+/// The most faded representations [`Session::selection_anno_others`] makes for a whole selection
+/// (each selected object can support many scales).
+pub const MAX_ANNO_FADED: usize = 1000;
 
 mod doc_state;
 mod error;
@@ -75,6 +94,18 @@ pub fn build_version() -> &'static str {
     &VERSION
 }
 
+/// Who started the command running now ([`Session::start`]): a person at the command line or
+/// from a menu, toolbar or palette, or a program (a script, an AutoLISP `(command …)`, a JSON
+/// call). The origin is fixed when the command starts and kept for its whole life: only a
+/// person's INSERT opens the Edit Attributes dialog, since nobody is there to answer one that a
+/// program opened, and nobody has seen it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Origin {
+    #[default]
+    Person,
+    Program,
+}
+
 /// The editor session: open drawings, settings, the running command and the command log.
 pub struct Session {
     pub docs: Vec<DocState>,
@@ -84,15 +115,45 @@ pub struct Session {
     pub doc_epoch: u64,
     pub settings: Settings,
     pub running: Option<Running>,
+    /// How many commands were started, nested transparent ones left out.
+    pub commands_started: u64,
+    /// How many inputs the session was given ([`Session::input`]): answers to a running command or
+    /// to a LISP routine waiting for one, and the Enter that repeats the last command.
+    pub inputs: u64,
+    /// Who started the command running now ([`Origin`]): a command keeps the origin it started
+    /// with, so a scripted or LISP-started INSERT never opens a dialog, even when the user then
+    /// answers its prompts by hand.
+    command_origin: Origin,
+    /// The last command that ended by itself, not cancelled: its number in `commands_started`, and
+    /// whether it took new handles (it added to the drawing, and nothing took that back).
+    pub last_finished: Option<(u64, bool)>,
     /// A script is running ([`Session::script`]); a SCRIPT command inside it is refused.
     in_script: bool,
+    /// The LISP evaluator is running ([`Session::lisp_drive`]): what a routine feeds the command
+    /// line — the command it starts, or a `'command` token it types into a running one — is the
+    /// program's input, so [`Session::start`] records [`Origin::Program`] for it. Saved and
+    /// restored around each slice of a routine, so nesting keeps the outer answer.
+    program_input: bool,
     /// The command suspended while a transparent command (`'ZOOM`, `'PAN`…) prompts inside it;
     /// it resumes when that command ends. One level, as in AutoCAD.
     pub suspended: Option<Running>,
+    /// The command history. It is trimmed from the front when it grows long, so to find the lines
+    /// echoed since some moment keep a [`Session::log_mark`], not an index into it.
     pub log: Vec<String>,
+    /// Lines [`Session::echo`] has added to `log`, trimmed and cleared ones included.
+    echoed: u64,
     pub last_command: Option<String>,
+    /// Last TSV payload and optional text height passed to [`Session::start_paste_table`], so
+    /// pressing Enter to repeat `pastetable` restarts interactive placement.
+    pub(crate) last_paste_table: Option<(String, Option<f64>)>,
     /// LASTPOINT.
     pub last_point: Vec2,
+    /// LASTPOINT's Z, as `(last_point, z)`: it holds only while `last_point` is still that point
+    /// (whatever sets `last_point` without a Z puts it back on z = 0). See [`Session::last_point3`].
+    last_point_z: (Vec2, f64),
+    /// The Z of the point being entered: the third number of a typed point
+    /// ([`prompt::parse_point3_with`]), 0 for a picked one. See [`Session::point_z`].
+    point_z: f64,
     /// AREA and PERIMETER: the last area AREA or MEASUREGEOM measured (in their Add and Subtract
     /// modes the running total) and that area's perimeter. Not saved, as in AutoCAD.
     pub area: f64,
@@ -118,6 +179,10 @@ pub struct Session {
     /// change behavior on Ctrl — currently only ARC's "hold Ctrl to switch direction" — read
     /// this instead of receiving modifiers through `Input`, which stays free of UI state.
     pub ctrl_down: bool,
+    /// Whether Shift is held right now (from the UI, overwritten every frame). TRIM/EXTEND read
+    /// this to temporarily toggle the active mode, as in AutoCAD; commands should gate it through
+    /// [`Session::person_input`], which is false for program-fed input.
+    pub shift_down: bool,
     /// Origin of the point currently being fed by `input_snapped`; never reused by typed points.
     picked_viewport: Option<snap::ViewportPoint>,
     /// The last drawing comparison (COMPARE), drawn over the drawing it was made for.
@@ -149,6 +214,12 @@ pub struct Session {
     lisp_last: Option<std::result::Result<lisp::value::Value, String>>,
     /// What the last HATCHPICK kept (the Hatch and Gradient dialog's picks).
     pub hatch_picks: Option<cmd::hatch::HatchPicks>,
+    /// What the last WBLOCKPICK kept (the Write Block dialog's picks).
+    pub wblock_picks: Option<cmd::blocks::WblockPicks>,
+    /// The window's menu bar and tool bar as the UI shows them (it reports them every frame).
+    pub bars_shown: cmd::interface::InterfaceBars,
+    /// The bars MENUBAR or TOOLBAR asked to change, for the UI to apply.
+    pub bars_request: cmd::interface::BarsRequest,
     /// The object named with a point for the input a prompt picking one object is taking
     /// ([`Session::input_object`]): a pick at exactly that point picks that object
     /// ([`Session::pick_object`]).
@@ -169,17 +240,28 @@ impl Session {
     }
     /// A session with no open drawing (the Start tab).
     pub fn empty() -> Self {
+        // The user's plot style folder, read once per process (STYLESMANAGER reads it again).
+        cmd::plotstyle_folder::read_once();
         Session {
             docs: Vec::new(),
             active: 0,
             doc_epoch: 0,
             settings: Settings::default(),
             running: None,
+            commands_started: 0,
+            inputs: 0,
+            command_origin: Origin::Person,
+            last_finished: None,
             in_script: false,
+            program_input: false,
             suspended: None,
             log: Vec::new(),
+            echoed: 0,
             last_command: None,
+            last_paste_table: None,
             last_point: Vec2::ZERO,
+            last_point_z: (Vec2::ZERO, 0.0),
+            point_z: 0.0,
             area: 0.0,
             perimeter: 0.0,
             distance: 0.0,
@@ -189,6 +271,7 @@ impl Session {
             cursor: Vec2::ZERO,
             cursor_deferred: None,
             ctrl_down: false,
+            shift_down: false,
             picked_viewport: None,
             compare: None,
             tracking: snap::tracking::Tracker::default(),
@@ -206,6 +289,9 @@ impl Session {
             lisp: lisp::LispState::default(),
             lisp_last: None,
             hatch_picks: None,
+            wblock_picks: None,
+            bars_shown: Default::default(),
+            bars_request: Default::default(),
             pick_hint: None,
         }
     }
@@ -219,9 +305,12 @@ impl Session {
     pub fn doc(&self) -> Result<&Drawing> {
         Ok(&self.state()?.doc)
     }
-    /// Copy-on-write access to the drawing.
+    /// Copy-on-write access to the drawing. The revision changes too: a drawing nothing else holds
+    /// is edited in place, so a cache keyed by the drawing's pointer alone would miss the edit.
     pub fn doc_mut(&mut self) -> Result<&mut Drawing> {
-        Ok(Arc::make_mut(&mut self.state_mut()?.doc))
+        let st = self.state_mut()?;
+        st.revision += 1;
+        Ok(Arc::make_mut(&mut st.doc))
     }
     /// Settings for the active drawing, without caching drawing variables in the profile.
     pub fn drafting_settings(&self) -> Settings {
@@ -230,17 +319,33 @@ impl Session {
             settings.snapunit = d.header.snap_unit();
             settings.gridunit = d.header.grid_unit();
         }
+        let a = self.input_ucs().rotation();
+        settings.ucs_angle = if a.is_finite() { a } else { 0.0 };
         settings
     }
     /// The space commands act on (model space while working inside a layout viewport).
     pub fn space(&self) -> Space {
         self.state().map(DocState::edit_space).unwrap_or_default()
     }
+    /// The layers frozen in the active MSPACE viewport ([`DocState::viewport_frozen`]): what a
+    /// pick or a selection in [`Session::space`] leaves out. Empty with no drawing open.
+    pub fn viewport_frozen(&self) -> &[String] {
+        self.state().map(DocState::viewport_frozen).unwrap_or_default()
+    }
     /// The tab being displayed: Model or a layout, regardless of MSPACE.
     pub fn layout_space(&self) -> Space {
         self.state().map(|s| s.space.clone()).unwrap_or_default()
     }
+    /// The selected objects as the view being edited has them ([`DocState::shown_selection`]):
+    /// inside an MSPACE viewport, without the objects on layers frozen in that viewport. Commands,
+    /// grips and palettes start from this; [`DocState::selection`] holds every selected object.
     pub fn selection(&self) -> Vec<Handle> {
+        self.state().map(DocState::shown_selection).unwrap_or_default()
+    }
+    /// Every selected object ([`DocState::selection`]), also the ones the active MSPACE viewport
+    /// does not draw, which [`Session::selection`] leaves out. Adding to the selection or removing
+    /// from it starts from this, so that it keeps them.
+    pub(crate) fn stored_selection(&self) -> Vec<Handle> {
         self.state().map(|s| s.selection.clone()).unwrap_or_default()
     }
     pub fn set_selection(&mut self, sel: Vec<Handle>) {
@@ -255,9 +360,23 @@ impl Session {
         let m = msg.into();
         log::debug!("{m}");
         self.log.push(m);
+        self.echoed = self.echoed.saturating_add(1);
         if self.log.len() > 5000 {
             self.log.drain(..1000);
         }
+    }
+
+    /// A mark in the command history: the number of lines echoed so far. Unlike an index into
+    /// `log`, it stays valid when the history is trimmed from the front or cleared.
+    pub fn log_mark(&self) -> u64 {
+        self.echoed
+    }
+
+    /// The lines echoed since `mark` ([`Session::log_mark`]) that the history still holds: all of
+    /// them, or the last ones when the history was trimmed past the first.
+    pub fn log_since(&self, mark: u64) -> &[String] {
+        let new = usize::try_from(self.echoed.saturating_sub(mark)).unwrap_or(usize::MAX);
+        self.log.get(self.log.len().saturating_sub(new)..).unwrap_or_default()
     }
 
     /// Common properties for new objects (CLAYER, CECOLOR, CELTYPE, CELWEIGHT, CELTSCALE).
@@ -307,10 +426,20 @@ impl Session {
         Ok(h)
     }
 
+    /// The annotation scale of the active MSPACE viewport ([`DocState::anno_view`]).
+    pub fn anno_view(&self) -> Option<f64> {
+        self.state().ok().and_then(DocState::anno_view)
+    }
+
     /// World units per pixel at the current view.
     pub fn pixel_size(&self) -> f64 {
         let v = self.state().map(DocState::view).unwrap_or_default();
         v.height / self.viewport_px.1.max(1.0)
+    }
+
+    /// The running interactive command id, or `None` if the command line is idle.
+    pub fn active_command_id(&self) -> Option<&str> {
+        self.running.as_ref().map(|r| r.id.as_str())
     }
 
     /// Serializable summary for inspect/automation.

@@ -8,7 +8,7 @@ use cadcraft_geom::{Bounds2, Polyline, Vec2, point_in_polygon};
 use serde_json::{Value, json};
 
 use super::assoc::{detach, same_shape};
-use super::{GRADIENT_NAMES, ORIGIN_KW, OriginMode, closed_loop, dedup_loops, gradient_name, island_style, loops_at, loops_from_handles};
+use super::{GRADIENT_NAMES, ORIGIN_KW, OriginMode, closed_loop, dedup_loops, gradient_name, island_style, loops_at, loops_from_handles, same_loop};
 use crate::cmd::helpers::lwpoly;
 use crate::cmd::{bad, bool_or, point_param, points_param, size_param, str_param, targets};
 use crate::{Accept, Input, Interactive, Picker, Prompt, Result, Session, Step};
@@ -27,6 +27,59 @@ fn hatches(s: &Session, p: &Value) -> Result<Vec<Handle>> {
         return Err(bad("hatchedit", "select one or more hatches"));
     }
     Ok(out)
+}
+
+/// Most polylines one HATCHGENERATEBOUNDARY call creates.
+const MAX_GENERATED: usize = 10_000;
+
+/// HATCHGENERATEBOUNDARY: a closed polyline around every boundary loop (outer and islands) of
+/// the selected hatches, at each hatch's height. The hatches are not changed: an associative
+/// hatch stays linked to its own boundary objects and is not linked to the new polylines.
+pub(super) fn run_hatchgenerateboundary(s: &mut Session, p: &Value) -> Result<Value> {
+    let selected = targets(s, p)?;
+    // The polylines go to the current space, so every hatch must be there too.
+    let space = s.space();
+    let mut loops = Vec::new();
+    let mut found = false;
+    // A hatch named twice gets its boundary once.
+    let mut seen = std::collections::HashSet::new();
+    {
+        let d = s.doc()?;
+        for h in selected {
+            let Some(e) = d.entity(h) else { continue };
+            let EntityKind::Hatch(x) = &e.kind else { continue };
+            if !seen.insert(h) {
+                continue;
+            }
+            found = true;
+            if d.space_of(h).as_ref() != Some(&space) {
+                return Err(bad("hatchgenerateboundary", format!("hatch {} is not in the current space; switch to its layout first", h.hex())));
+            }
+            // Every selected hatch counts: none is left out of a call that succeeds. Compared
+            // against the room left, so a hostile loop count can't overflow the sum.
+            if x.loops.len() > MAX_GENERATED.saturating_sub(loops.len()) {
+                return Err(bad("hatchgenerateboundary", format!("more than {MAX_GENERATED} boundary polylines in one call; select fewer hatches")));
+            }
+            // The elevation runs along the hatch's normal: one facing down Z (mirrored) lies at its
+            // negative, where the polyline, facing up, goes.
+            let z = if e.common.extrusion.z < 0.0 { -x.elevation } else { x.elevation };
+            loops.extend(x.loops.iter().map(|l| (l.vertices.clone(), z)));
+        }
+    }
+    if !found {
+        return Err(bad("hatchgenerateboundary", "select one or more hatches"));
+    }
+    // Everything is checked before anything is added, so a refused call leaves nothing behind.
+    let mut created = Vec::new();
+    for (vs, elevation) in loops {
+        let mut kind = lwpoly(vs, true);
+        if let EntityKind::LwPolyline(pl) = &mut kind {
+            pl.elevation = elevation;
+        }
+        created.push(s.add_entity(kind)?.hex());
+    }
+    let n = created.len();
+    Ok(json!({ "handles": created, "message": format!("{n} boundary polyline(s) created.") }))
 }
 
 fn outline(l: &HatchLoop) -> Vec<Vec2> {
@@ -142,22 +195,9 @@ fn separate(s: &mut Session, handle: Handle) -> Result<Vec<Handle>> {
 }
 
 /// Pattern, scale and angle (degrees) from the parameters.
-fn properties(h: &mut Hatch, p: &Value) {
-    if let Some(v) = str_param(p, "pattern").map(str::trim).filter(|v| !v.is_empty()) {
-        h.pattern = v.to_ascii_uppercase();
-        h.solid = h.pattern == "SOLID";
-        // A named pattern, SOLID included, replaces the gradient fill; the renderer draws the
-        // gradient first when it is set.
-        h.gradient = None;
-        if !h.solid {
-            // A library pattern is drawn from the library; a loaded .pat pattern brings its lines;
-            // any other name is the hatch's own and keeps its definition.
-            if cadcraft_doc::library::pattern(&h.pattern).is_some() {
-                h.pattern_lines.clear();
-            } else if let Some(user) = super::patfile::user_pattern(&h.pattern) {
-                h.pattern_lines = user.lines;
-            }
-        }
+fn properties(h: &mut Hatch, p: &Value, local: Option<&[cadcraft_doc::library::PatternLine]>) {
+    if let Some(v) = str_param(p, "pattern") {
+        set_pattern(h, v, local);
     }
     if let Some(x) = p.get("scale").and_then(Value::as_f64).filter(|x| x.is_finite() && *x > 0.0) {
         h.scale = x;
@@ -165,6 +205,48 @@ fn properties(h: &mut Hatch, p: &Value) {
     if let Some(x) = p.get("angle").and_then(Value::as_f64).filter(|x| x.is_finite()) {
         h.angle = x.to_radians();
     }
+}
+
+/// Whether the pattern called `up` (upper case) is defined: SOLID, one CADCraft defines, or a
+/// loaded .pat pattern.
+fn defined_pattern(up: &str) -> bool {
+    up == "SOLID" || cadcraft_doc::library::pattern(up).is_some() || super::patfile::user_pattern(up).is_some()
+}
+
+/// Whether `h` can take the pattern called `name`: a defined one, or the hatch's own (a pattern
+/// read from a file keeps its definition).
+pub(crate) fn takes_pattern(h: &Hatch, name: &str) -> bool {
+    let up = name.trim().to_ascii_uppercase();
+    defined_pattern(&up) || h.pattern.eq_ignore_ascii_case(&up)
+}
+
+/// Give `h` the pattern called `name` (HATCHEDIT's and Properties' pattern edit); false, and
+/// nothing changes, for a blank name or one the hatch can't take ([`takes_pattern`]).
+pub(crate) fn set_pattern(h: &mut Hatch, name: &str, local: Option<&[cadcraft_doc::library::PatternLine]>) -> bool {
+    let name = name.trim();
+    if name.is_empty() || (local.is_none() && !takes_pattern(h, name)) {
+        return false;
+    }
+    let keep_lines = h.pattern.eq_ignore_ascii_case(name) && !h.pattern_lines.is_empty();
+    h.pattern = name.to_ascii_uppercase();
+    h.solid = h.pattern == "SOLID";
+    // A named pattern, SOLID included, replaces the gradient fill; the renderer draws the
+    // gradient first when it is set.
+    h.gradient = None;
+    if !h.solid {
+        // A library pattern is drawn from the library; a loaded .pat pattern brings its lines;
+        // any other name is the hatch's own and keeps its definition.
+        if cadcraft_doc::library::pattern(&h.pattern).is_some() {
+            h.pattern_lines.clear();
+        } else if keep_lines {
+            return true;
+        } else if let Some(lines) = local {
+            h.pattern_lines = lines.to_vec();
+        } else if let Some(user) = super::patfile::user_pattern(&h.pattern) {
+            h.pattern_lines = user.lines;
+        }
+    }
+    true
 }
 
 /// HATCHEDIT's `gradient`: the fields to change, all checked before any hatch is touched.
@@ -343,7 +425,21 @@ fn edit_loops(h: &mut Hatch, added: &[HatchLoop], removed: &[usize]) -> Result<(
         return Ok(());
     }
     h.loops = h.loops.drain(..).enumerate().filter_map(|(i, l)| (!removed.contains(&i)).then_some(l)).collect();
-    h.loops.extend_from_slice(added);
+    // A boundary the hatch already has is not added again (whatever role it has here): a second
+    // copy would cancel it under the odd-parity fill. Its objects join the loop there, so picking
+    // it links an unlinked loop to them.
+    for a in added {
+        match h.loops.iter_mut().find(|l| same_loop(l, a)) {
+            Some(l) => {
+                for s in &a.sources {
+                    if !l.sources.contains(s) {
+                        l.sources.push(*s);
+                    }
+                }
+            }
+            None => h.loops.push(a.clone()),
+        }
+    }
     dedup_loops(&mut h.loops);
     if h.loops.is_empty() {
         return Err(bad("hatchedit", "a hatch needs at least one boundary loop"));
@@ -388,10 +484,10 @@ pub(super) fn run_hatchedit(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Like the prompt: a pattern must be one CADCraft defines, SOLID, or the hatches' own (a
     // pattern read from a file keeps its definition).
+    let local = str_param(p, "pattern").and_then(|n| super::drawing_lines(s.doc().ok()?, n.trim()));
     if let Some(up) = str_param(p, "pattern").map(|v| v.trim().to_ascii_uppercase()).filter(|v| !v.is_empty())
-        && up != "SOLID"
-        && cadcraft_doc::library::pattern(&up).is_none()
-        && super::patfile::user_pattern(&up).is_none()
+        && local.is_none()
+        && !defined_pattern(&up)
     {
         let d = s.doc()?;
         let own = hs.iter().all(|h| matches!(d.entity(*h).map(|e| &e.kind), Some(EntityKind::Hatch(x)) if x.pattern == up));
@@ -418,7 +514,7 @@ pub(super) fn run_hatchedit(s: &mut Session, p: &Value) -> Result<Value> {
                 notes.push(format!("Hatch {}: {missing} new boundary loop(s) could not be linked; it is now non-associative.", handle.hex()));
             }
         }
-        properties(&mut h, p);
+        properties(&mut h, p, local.as_deref());
         if let Some(g) = &grad {
             g.apply(&mut h);
         }
@@ -631,7 +727,10 @@ impl Interactive for HatchEditM {
             (Ask::Pattern, _) => {
                 if let Some(t) = text.filter(|t| !t.is_empty()) {
                     let up = t.to_ascii_uppercase();
-                    if cadcraft_doc::library::pattern(&up).is_none() && super::patfile::user_pattern(&up).is_none() {
+                    if cadcraft_doc::library::pattern(&up).is_none()
+                        && super::patfile::user_pattern(&up).is_none()
+                        && super::drawing_lines(s.doc()?, &up).is_none()
+                    {
                         s.echo(format!("Unknown pattern {up}."));
                         return Ok(Step::Continue);
                     }
