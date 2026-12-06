@@ -127,6 +127,11 @@ impl AutomationRoots {
         if !inside(&resolve(given.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")), self)?, folder) {
             return Err(format!("automation path rejected: stands outside the write root {}: {path}", folder.display()));
         }
+        // The agent settings hold the person's consent to agents and the agent folders: an agent
+        // must not write them, also when the write root holds the settings folder.
+        if target.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(crate::agent_settings::FILE)) {
+            return Err(format!("automation path rejected: the agent settings file cannot be written: {path}"));
+        }
         Ok(())
     }
 }
@@ -480,6 +485,20 @@ mod tests {
         }
         assert_eq!(roots.check(&out, Access::Read), Ok(()), "reading the root stays allowed");
         assert_eq!(roots.check(s(base.join("out/new/x.png")), Access::Write), Ok(()), "a normal save inside still works");
+    }
+
+    /// The agent settings hold the consent to agents: an agent may not write them, in any case of
+    /// the name, even inside its write root; reading them and writing other files stays allowed.
+    #[test]
+    fn the_agent_settings_file_is_never_written() {
+        let (base, roots) = folders("agent-settings");
+        std::fs::write(base.join("out").join(crate::agent_settings::FILE), "{}").unwrap();
+        for name in [crate::agent_settings::FILE.to_string(), crate::agent_settings::FILE.to_uppercase()] {
+            let e = roots.check(s(base.join("out").join(&name)), Access::Write).unwrap_err();
+            assert!(e.contains("agent settings"), "{name}: {e}");
+        }
+        assert_eq!(roots.check(s(base.join("out").join(crate::agent_settings::FILE)), Access::Read), Ok(()));
+        assert_eq!(roots.check(s(base.join("out/settings.json")), Access::Write), Ok(()));
     }
 
     /// `in2` starts like `in` and isn't inside it.

@@ -116,15 +116,17 @@ contents or undo history. `entities` is a command, not a top-level protocol meth
 
 ## The agent server
 
-While the person lets agents use CADCraft (Options › AI Agents › Let AI agents use this window, saved
-as `connectAgents` in `agent-settings.json`, with Allow Agent Control on), the app runs a second
+While the person lets agents use CADCraft (without the suite's `AI-MCP` flag Options › AI Agents ›
+Let AI agents use this window, saved as `connectAgents` in `agent-settings.json`; with the flag
+ArtCraft Launcher › Settings › AI agents; with Allow Agent Control on), the app runs a second
 server for them on `127.0.0.1` (Control Port; 0 is any free port) and publishes it in
 `agent-connection.json` in the settings folder: `{"version", "pid", "port", "tokenFile", "app"}`.
 The token is in `agent-control.token` beside it, kept across launches. Plain `cadcraft-cli mcp`
-finds it there ([mcp.md](mcp.md)). Off by default; a file without `connectAgents` whose
-`controlPort` names a port (1 to 65535) reads as on, and an explicit value wins. Only the person
-sets it, on the Options tab: no method or OPTIONS key writes it, and the tab refuses to save while an
-agent's request or input runs or after an agent used it. This server is the shared one of the Craft apps
+finds it there ([mcp.md](mcp.md)). `connectAgents` is off by default and when it is missing (a saved
+`controlPort` is no consent). Only the person sets it, on the Options tab: no method or OPTIONS key
+writes it, the tab refuses to save while an agent's request or input runs or after an agent used it,
+and an agent's file writes may not name `agent-settings.json`, also inside its write folder. Every
+open window reads it again every 2 s, so turning it off in one window stops the others too. This server is the shared one of the Craft apps
 (`craft_automation::server`), so it differs from `--control`:
 
 - A connection signs in first, within 10 s: `{"id": 0, "method": "auth.challenge", "params":

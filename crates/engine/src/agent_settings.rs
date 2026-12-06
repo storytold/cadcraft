@@ -43,35 +43,48 @@ pub const CONSENT_KEY: &str = "connectAgents";
 
 /// CADCraft's own consent to agents in the open window, saved in the settings folder `dir`: Options
 /// › AI Agents › Let AI agents use this window. It counts only without the suite's `AI-MCP` flag
-/// (with it the ArtCraft Launcher's switch decides). Off by default and when the file can't be
-/// read, as PhotoCraft's `connectAgents`; a file without the key whose Control Port names a port
-/// (1 to 65535) reads as on, as PhotoCraft migrates a saved Control Port, and an explicit value
-/// wins. Allow Agent Control off still refuses agents: the link and `cadcraft-cli mcp` check it too.
+/// (with it the ArtCraft Launcher's switch decides). On only when the file says `true` under
+/// [`CONSENT_KEY`]: off by default, when the key is missing (a saved Control Port is no consent) and
+/// when the file can't be read. Allow Agent Control off still refuses agents: the link and
+/// `cadcraft-cli mcp` check it too.
 ///
 /// Only the person sets it, on the Options tab (`Agents::set_consent` in the UI crate refuses while
-/// an agent's request or input runs); no command or OPTIONS key writes [`FILE`].
+/// an agent's request or input runs); no command or OPTIONS key writes [`FILE`], and agent requests
+/// may not write a file of that name ([`crate::file_access`]).
 pub fn consent(dir: &Path) -> bool {
-    let Some(saved) =
-        crate::capped_read::read_capped(&dir.join(FILE), MAX_BYTES).ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-    else {
-        return false;
-    };
-    match saved.get(CONSENT_KEY) {
-        Some(value) => value.as_bool().unwrap_or(false),
-        None => saved.get("controlPort").and_then(serde_json::Value::as_u64).is_some_and(|port| (1..=u64::from(u16::MAX)).contains(&port)),
-    }
+    crate::capped_read::read_capped(&dir.join(FILE), MAX_BYTES)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|saved| saved.get(CONSENT_KEY).and_then(serde_json::Value::as_bool))
+        .unwrap_or(false)
 }
 
 /// Saves `settings` in the settings folder `dir` (made if missing), replacing the file whole and
 /// keeping the consent saved there ([`consent`]).
 pub fn save(dir: &Path, settings: &AgentSettings) -> io::Result<()> {
-    write(dir, settings, consent(dir))
+    locked(dir, || write(dir, settings, consent(dir)))
 }
 
 /// Saves CADCraft's own consent ([`consent`]) in the settings folder `dir`, keeping the settings
 /// saved there.
 pub fn save_consent(dir: &Path, on: bool) -> io::Result<()> {
-    write(dir, &load(dir), on)
+    locked(dir, || write(dir, &load(dir), on))
+}
+
+/// The lock file beside [`FILE`] that [`save`] and [`save_consent`] hold from reading the file to
+/// replacing it, so two windows with the same settings folder can't undo each other's save (a
+/// revoked consent coming back with the other window's settings).
+const LOCK: &str = "agent-settings.lock";
+
+/// Runs `f` holding the lock on [`LOCK`] in `dir` (made if missing), across processes; the lock goes
+/// when the file is closed.
+fn locked<T>(dir: &Path, f: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    std::fs::create_dir_all(dir)?;
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(LOCK))?;
+    lock.lock()?;
+    let out = f();
+    drop(lock);
+    out
 }
 
 fn write(dir: &Path, settings: &AgentSettings, consent: bool) -> io::Result<()> {
@@ -122,10 +135,10 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// The consent is off by default; a Control Port saved without it migrates as on, as in
-    /// PhotoCraft, and an explicit value wins over the port.
+    /// The consent is on only when saved as `true`: a saved Control Port is no consent, and saving
+    /// the settings keeps it.
     #[test]
-    fn consent_is_off_by_default_and_a_saved_control_port_migrates() {
+    fn consent_is_on_only_when_saved_and_saving_the_settings_keeps_it() {
         let dir = temp("consent");
         let with = |json: &str| {
             std::fs::write(dir.join(FILE), json).unwrap();
@@ -133,15 +146,17 @@ mod tests {
         };
         assert!(!consent(&dir), "no file");
         assert!(!with("{}"));
-        assert!(!with(r#"{"controlPort":0}"#));
-        assert!(with(r#"{"controlPort":7979}"#), "a saved port from before");
-        assert!(!with(r#"{"controlPort":7979,"connectAgents":false}"#), "an explicit choice wins");
-        assert!(!with(r#"{"controlPort":70000}"#), "not a usable port");
+        assert!(!with(r#"{"controlPort":7979}"#), "a saved port is no consent");
+        assert!(!with(r#"{"controlPort":7979,"connectAgents":"yes"}"#), "not a boolean");
+        assert!(with(r#"{"controlPort":7979,"connectAgents":true}"#));
         save_consent(&dir, true).unwrap();
         let mut settings = load(&dir);
         settings.read_root = "/agents/in".into();
         save(&dir, &settings).unwrap();
         assert!(consent(&dir), "saving the settings keeps it");
+        save_consent(&dir, false).unwrap();
+        assert!(!consent(&dir));
+        assert_eq!(load(&dir).read_root, settings.read_root, "saving the consent keeps the settings");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
