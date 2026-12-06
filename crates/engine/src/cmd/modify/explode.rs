@@ -190,10 +190,11 @@ pub(crate) fn explode_kind(d: &cadcraft_doc::Drawing, e: &Entity) -> Option<Vec<
     // An annotative object explodes into plain objects as it draws at the current annotation scale.
     if cadcraft_doc::is_annotative(e) {
         let mut se = match d.anno_draw(e) {
-            cadcraft_doc::AnnoDraw::Scaled(f) => cadcraft_doc::anno_scaled(e, f),
+            cadcraft_doc::AnnoDraw::Scaled { factor, by } => cadcraft_doc::anno_placed(e, factor, by),
             _ => e.clone(),
         };
         se.common.anno_scales.clear();
+        se.common.anno_moves.clear();
         return explode_kind(d, &se);
     }
     match &e.kind {
@@ -267,7 +268,7 @@ pub(crate) fn explode_with(
         // pieces are copies of the block's objects and keep theirs.
         let own_pieces = !matches!(e.kind, EntityKind::Insert(_));
         let d = s.doc_mut()?;
-        d.remove_entity(*h);
+        let Some(removed) = d.remove_entity(*h) else { continue };
         for mut p in parts {
             if own_pieces {
                 p.common.xdata.clear();
@@ -277,6 +278,9 @@ pub(crate) fn explode_with(
             if let Some(st) = d.space_mut(&space) {
                 st.push(p);
             }
+        }
+        if !own_pieces && let Some(names) = s.record_names() {
+            names.erased(&removed);
         }
     }
     s.set_selection(Vec::new());

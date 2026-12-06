@@ -262,9 +262,11 @@ fn in_text(d: &Drawing, e: &Entity, view: &ViewportBounds<'_>, p: Vec2) -> bool 
         // the text there, not the text the dimension's own geometry would place.
         EntityKind::Dimension(dm) => match dm.block.as_ref().and_then(|n| d.block(n)) {
             // The block draws translated by the insertion point (group 12): test there (#2634).
+            // A text the block does not draw, on a layer frozen for the drawing or turned off, is
+            // not there to pick (#3218).
             Some(blk) => {
                 let p = p - dm.insertion_point.xy();
-                blk.entities.iter().filter(|be| !view.leaves_out(be)).any(|be| match &be.kind {
+                blk.entities.iter().filter(|be| !view.leaves_out(be) && block_object_drawn(d, e, be)).any(|be| match &be.kind {
                     EntityKind::MText(t) => in_box(cadcraft_render::layout_mtext_entity(d, t).strokes.into_iter().flatten(), t.rotation, p),
                     EntityKind::Text(_) => entity_bounds(d, be, 0).contains(p),
                     _ => false,
@@ -280,6 +282,18 @@ fn in_text(d: &Drawing, e: &Entity, view: &ViewportBounds<'_>, p: Vec2) -> bool 
         }
         _ => false,
     }
+}
+
+/// Whether a block's object `be` is drawn on its layer: its own visibility and its layer's, layer
+/// "0" inside a block taking the layer of the reference `e` that draws it, as the renderer resolves
+/// them (`crates/render/src/props.rs`). A layer frozen for the whole drawing, or turned off, draws
+/// nothing there, so nothing there is picked.
+fn block_object_drawn(d: &Drawing, e: &Entity, be: &Entity) -> bool {
+    if !be.common.visible {
+        return false;
+    }
+    let layer = if be.common.layer == "0" { e.common.layer.as_str() } else { be.common.layer.as_str() };
+    d.layer(layer).is_none_or(cadcraft_doc::Layer::visible)
 }
 
 /// Whether `p` is inside the box around `pts` turned by `angle` (the box of text set at `angle`).
@@ -346,15 +360,16 @@ fn blank_mtext_frame(d: &Drawing, e: &Entity) -> Option<(Vec2, f64, [f64; 4])> {
     if !is_blank_mtext(text) {
         return None;
     }
-    let f = match d.anno_draw(e) {
-        cadcraft_doc::AnnoDraw::Plain => 1.0,
-        cadcraft_doc::AnnoDraw::Scaled(f) if f.is_finite() && f > 0.0 => f,
-        cadcraft_doc::AnnoDraw::Scaled(_) => 1.0,
+    // As it is drawn: at the current scale, where that scale places it.
+    let (f, by) = match d.anno_draw(e) {
+        cadcraft_doc::AnnoDraw::Plain => (1.0, Vec2::ZERO),
+        cadcraft_doc::AnnoDraw::Scaled { factor, by } if factor.is_finite() && factor > 0.0 => (factor, by),
+        cadcraft_doc::AnnoDraw::Scaled { .. } => (1.0, Vec2::ZERO),
         cadcraft_doc::AnnoDraw::Hidden => return None,
     };
     let scaled;
-    let e = if f != 1.0 {
-        scaled = cadcraft_doc::anno_scaled(e, f);
+    let e = if f != 1.0 || by != Vec2::ZERO {
+        scaled = cadcraft_doc::anno_placed(e, f, by);
         &scaled
     } else {
         e
@@ -459,6 +474,58 @@ fn bounds_in<'a>(d: &'a Drawing, e: &Entity, known: Option<Bounds2>, view: &mut 
 fn touch_box_in<'a>(d: &'a Drawing, e: &Entity, known: Option<Bounds2>, view: &mut ViewportBounds<'a>) -> Bounds2 {
     let b = bounds_in(d, e, known, view);
     outline_in(d, e, view, b)
+}
+
+/// The strokes and glyph outlines a top-level TEXT, ATTDEF or MTEXT draws, where the renderer
+/// places them: turned with the text, at the size it draws at the current annotation scale (none
+/// when that scale hides it), upright when it matches the layout's orientation. `None` for any
+/// other entity, for a blank MTEXT, which is selected by its frame ([`blank_mtext_box`]), and for
+/// text that draws nothing (hidden by the annotation scale, or with no finite point).
+///
+/// The document's box for text ([`entity_bounds`]) is an estimate from the number of characters
+/// (and of lines). It differs from what the fonts draw, and on the side a justified line or an
+/// attachment point leaves open it reaches past the text, so a window that held all of a text,
+/// turned or not, missed it when it tested only that box (#3731). A selection that must hold the
+/// text (a window, a window polygon) takes it when it holds the box, as before, or else when it
+/// holds these. A selection that only has to touch the text tests the box alone.
+fn drawn_text(d: &Drawing, e: &Entity) -> Option<Vec<Vec<Vec2>>> {
+    match &e.kind {
+        EntityKind::Text(_) | EntityKind::AttDef(_) => {}
+        EntityKind::MText(t) if !is_blank_mtext(t) => {}
+        _ => return None,
+    }
+    let scaled;
+    let e = match d.anno_draw(e) {
+        cadcraft_doc::AnnoDraw::Plain => e,
+        cadcraft_doc::AnnoDraw::Hidden => return None,
+        cadcraft_doc::AnnoDraw::Scaled { factor, by } => {
+            scaled = cadcraft_doc::anno_placed(e, factor, by);
+            &scaled
+        }
+    };
+    let line = |sh: cadcraft_fonts::Shaped| sh.strokes.into_iter().chain(sh.glyphs.into_iter().flatten()).collect::<Vec<_>>();
+    let strokes = match &e.kind {
+        EntityKind::Text(t) if e.common.matches_layout_orientation() => {
+            line(cadcraft_render::place_text_entity(d, &cadcraft_doc::Text { rotation: 0.0, ..t.clone() }, &t.value).0)
+        }
+        EntityKind::Text(t) => line(cadcraft_render::place_text_entity(d, t, &t.value).0),
+        EntityKind::AttDef(a) => line(cadcraft_render::place_text_entity(d, &a.text, &a.tag).0),
+        EntityKind::MText(t) => {
+            let upright;
+            let t = if e.common.matches_layout_orientation() && t.rotation != 0.0 {
+                upright = cadcraft_doc::MText { rotation: 0.0, ..t.clone() };
+                &upright
+            } else {
+                t
+            };
+            cadcraft_render::layout_mtext_entity(d, t).strokes
+        }
+        _ => return None,
+    };
+    // Points that aren't finite are left out; a text left with none draws nothing to hold.
+    let strokes: Vec<Vec<Vec2>> =
+        strokes.into_iter().map(|s| s.into_iter().filter(|p| p.is_finite()).collect::<Vec<_>>()).filter(|s| !s.is_empty()).collect();
+    (!strokes.is_empty()).then_some(strokes)
 }
 
 pub(crate) fn is_infinite(e: &Entity) -> bool {
@@ -674,7 +741,14 @@ fn in_window_in<'a>(
     if !infinite && bx.contains_box(&eb) {
         return true;
     }
-    if !crossing || (!infinite && !outline_in(d, e, view, eb).intersects(bx)) {
+    // A window also holds a text whose box it doesn't hold when it holds what the text draws
+    // ([`drawn_text`], #3731). Only a text whose box reaches into the window is shaped.
+    if !crossing {
+        return !infinite
+            && eb.intersects(bx)
+            && drawn_text(d, e).is_some_and(|strokes| bx.contains_box(&Bounds2::from_points(strokes.into_iter().flatten())));
+    }
+    if !infinite && !outline_in(d, e, view, eb).intersects(bx) {
         return false;
     }
     let polys = hit_polylines_in(d, e, view, tol, true);
@@ -778,21 +852,26 @@ pub fn select_polygon_in(d: &Drawing, space: &Space, frozen: &[String], poly: &[
             continue;
         }
         let eb = if crossing { touch_box_in(d, e, known, &mut view) } else { bounds_in(d, e, known, &mut view) };
-        if !infinite && if crossing { !eb.intersects(&pb) } else { !pb.contains_box(&eb) } {
-            continue;
-        }
-        let polys = hit_polylines_in(d, e, &mut view, tol, crossing);
-        let crosses = polys.iter().any(|pl| {
-            pl.windows(2).any(|w| {
-                w.first().zip(w.get(1)).is_some_and(|(p, q)| edges.iter().any(|f| cadcraft_geom::line_line(f, &Line::new(*p, *q)).is_some()))
-            })
-        });
-        let mut pts = polys.iter().flatten();
-        let hit = if crossing {
-            crosses || pts.any(|p| point_in_polygon(poly, *p))
-        } else {
-            !crosses && !polys.is_empty() && pts.all(|p| point_in_polygon(poly, *p))
+        let boxed = infinite || if crossing { eb.intersects(&pb) } else { pb.contains_box(&eb) };
+        let test = |polys: &[Vec<Vec2>]| {
+            let crosses = polys.iter().any(|pl| {
+                pl.windows(2).any(|w| {
+                    w.first().zip(w.get(1)).is_some_and(|(p, q)| edges.iter().any(|f| cadcraft_geom::line_line(f, &Line::new(*p, *q)).is_some()))
+                })
+            });
+            let mut pts = polys.iter().flatten();
+            if crossing {
+                crosses || pts.any(|p| point_in_polygon(poly, *p))
+            } else {
+                !crosses && !polys.is_empty() && pts.all(|p| point_in_polygon(poly, *p))
+            }
         };
+        let mut hit = boxed && test(&hit_polylines_in(d, e, &mut view, tol, crossing));
+        // A window polygon also holds a text whose box it doesn't hold when it holds what the text
+        // draws ([`drawn_text`], #3731).
+        if !hit && !crossing && eb.intersects(&pb) {
+            hit = drawn_text(d, e).is_some_and(|strokes| test(&strokes));
+        }
         if hit {
             out.push(e.handle);
         }
@@ -948,6 +1027,33 @@ mod tests {
         assert_eq!(pick(&d, &Space::Model, p, 1.0), Some(circle));
         // Only one within reach: that one, whatever the order.
         assert_eq!(pick(&d, &Space::Model, Vec2::new(41.3, 50.0), 1.0), Some(line));
+    }
+
+    /// A text whose points are all not finite (its insertion point is NaN) draws nothing a window
+    /// polygon could hold: no empty stroke list is passed on for it to hold by default.
+    #[test]
+    fn text_with_no_finite_point_draws_nothing_to_hold() {
+        let mut d = Drawing::new_metric();
+        let at = Vec3::new(f64::NAN, f64::NAN, 0.0);
+        let t = cadcraft_doc::Text {
+            insert: at,
+            align_pt: None,
+            height: 1.0,
+            value: "AB".into(),
+            rotation: 0.0,
+            width_factor: 1.0,
+            oblique: 0.0,
+            style: "Standard".into(),
+            halign: cadcraft_doc::HAlign::Left,
+            valign: cadcraft_doc::VAlign::Baseline,
+            backwards: false,
+            upside_down: false,
+        };
+        let h = d.add(&Space::Model, Common::default(), EntityKind::Text(t)).unwrap();
+        let e = d.entity(h).unwrap().as_ref().clone();
+        assert!(drawn_text(&d, &e).is_none());
+        let square = [Vec2::new(-1e6, -1e6), Vec2::new(1e6, -1e6), Vec2::new(1e6, 1e6), Vec2::new(-1e6, 1e6)];
+        assert!(select_polygon(&d, &Space::Model, &square, false).is_empty());
     }
 
     fn mtext_at(contents: &str, attach: u8, rotation: f64) -> EntityKind {

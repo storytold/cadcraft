@@ -8,6 +8,9 @@ impl Session {
     /// the next point, where the drag ends, closes it). Only while objects are being selected: no
     /// command running, or a command asking for objects. Returns whether a window was opened.
     pub fn begin_window(&mut self, corner: Vec2) -> bool {
+        // The drag comes after the value the frames are working out: that value answers its
+        // prompt first, and may be the corner of a window of its own or end the command.
+        self.lisp_settle_answer();
         let during_command = self.running.is_some();
         if !self.settings.pickdrag || !corner.is_finite() || (during_command && !self.current_prompt().is_some_and(|p| p.accept.select)) {
             return false;
@@ -28,6 +31,8 @@ impl Session {
     /// PICKADD on (the default): picks add to the selection and Shift removes. PICKADD off: each pick
     /// replaces the selection and Shift adds (Shift+pick on a selected object removes it).
     pub fn idle_click(&mut self, p: Vec2, shift: bool) -> Result<()> {
+        // A click comes after the value the frames are working out, as every input does.
+        self.lisp_settle_answer();
         let space = self.space();
         let pickadd = self.settings.pickadd;
         if let Some(pw) = self.pending_window.take() {
@@ -114,6 +119,9 @@ impl Session {
     /// Pick `h` from the selection cycling list, as a click on it alone would have: into the
     /// command at "Select objects", else into the selection (Shift as for [`Self::idle_click`]).
     pub fn pick_cycled(&mut self, h: Handle, shift: bool) -> Result<()> {
+        // Whether a command takes the pick is known once the value the frames are working out
+        // has answered its prompt: that value can end the command.
+        self.lisp_settle_answer();
         // The list may be older than an undo or an erase.
         if self.doc()?.entity(h).is_none() {
             return Ok(());
@@ -144,6 +152,9 @@ impl Session {
     /// only: a later pick at the same point finds what lies there. Other prompts take the object
     /// as a pick.
     pub fn input_object(&mut self, h: Handle, at: Option<Vec2>) -> Result<()> {
+        // What the prompt takes is read once the value the frames are working out has answered
+        // its own prompt: the object is for the prompt after it.
+        self.lisp_settle_answer();
         let one = self.current_prompt().is_some_and(|p| p.accept.point && !p.accept.select && p.picks_objects());
         let p = if one { at.or_else(|| self.doc().ok().and_then(|d| group_10(d, d.entity(h)?))) } else { None };
         let Some(p) = p.filter(|p| p.is_finite()) else { return self.input(Input::Pick(vec![h])) };

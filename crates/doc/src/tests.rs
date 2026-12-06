@@ -1076,9 +1076,13 @@ fn many_attributes_and_definitions_are_matched_without_comparing_every_pair() {
     let EntityKind::Insert(mut ins) = plain_insert("B") else { panic!("an insert") };
     ins.attribs = (0..N).map(|i| plain_attrib(&tag('A', i))).collect();
     d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
-    let t = std::time::Instant::now();
-    assert!(!d.extents(&Space::Model).is_empty());
-    assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
+    let (bounds, cross_probes) = crate::TagKey::with_cross_probes(1000, || d.extents(&Space::Model));
+    assert!(!bounds.is_empty());
+    // Layer inheritance and the constant-value filter each query the opposite set.
+    // With no matches, an unindexed scan bypasses the probe (zero) or compares every pair.
+    for probes in cross_probes {
+        assert!((N..N * N / 8).contains(&probes), "expected indexed cross-set work, got {cross_probes:?}");
+    }
 }
 
 /// Looking a layer or a block up by name does not scan the table: a file of N layers, or of N
@@ -1155,4 +1159,22 @@ fn layout_lookups_by_name_cost_about_the_same_for_any_table_size() {
     let mut d = Drawing::new_imperial();
     d.layouts = long_names("L").zip(1..).map(|(n, tab)| Layout::new(&n, tab)).collect();
     lookups_by_name_are_quick("L", |n| d.layout(n).is_some());
+}
+
+#[test]
+fn dimension_linetype_overrides_compare_effective_names() {
+    let mut d = Drawing::default();
+    for var in ["DIMLTYPE", "DIMLTEX1", "DIMLTEX2"] {
+        d.header.set_str(var, "byBLOCK");
+    }
+    assert!(d.dim_overrides().is_empty());
+
+    let style = d.dim_styles.iter_mut().find(|s| s.name.eq_ignore_ascii_case("Standard")).unwrap();
+    style.dim_linetype = "ByBlock".into();
+    style.ext_linetype1 = "DASHED".into();
+    style.ext_linetype2 = "ByLayer".into();
+    d.header.set_str("DIMLTYPE", "");
+    d.header.set_str("DIMLTEX1", "dashed");
+    d.header.set_str("DIMLTEX2", "ByBlock");
+    assert_eq!(d.dim_overrides(), serde_json::Map::from_iter([("extLinetype2".into(), serde_json::json!("ByBlock"))]));
 }
