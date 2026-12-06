@@ -633,9 +633,24 @@ fn interface_fonts_cover_every_letter_in_each_catalog() {
         crate::framework::install_headless(&ctx);
         if extra_font {
             crate::theme::install_fonts(&ctx, language.code);
+            let sample: String = language
+                .source
+                .lines()
+                .filter(|line| !line.starts_with('#'))
+                .filter_map(|line| line.split('\t').nth(2))
+                .flat_map(str::chars)
+                .filter(|c| !c.is_ascii() && c.is_alphabetic())
+                .collect();
+            for _ in 0..3 {
+                let mut output = ctx.run_ui(Default::default(), |ui| {
+                    ui.label(&sample);
+                });
+                output.textures_delta.clear();
+            }
+        } else {
+            let mut output = ctx.run_ui(Default::default(), |_| {});
+            output.textures_delta.clear();
         }
-        let mut output = ctx.run_ui(Default::default(), |_| {});
-        output.textures_delta.clear();
         let letters: BTreeSet<char> = language
             .source
             .lines()
@@ -706,8 +721,12 @@ fn korean_ui_fonts_cover_the_language_picker_in_both_families() {
     assert_eq!(with_language("en", || Preference::Korean.name()), if english { "한국어" } else { "Korean" });
     assert_eq!(with_language("ko", || Preference::Korean.name()), "한국어");
     crate::theme::install_fonts(&ctx, if english { "en" } else { "ko" });
-    let mut output = ctx.run_ui(Default::default(), |_| {});
-    output.textures_delta.clear();
+    for _ in 0..3 {
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.label("한국어");
+        });
+        output.textures_delta.clear();
+    }
     let missing = ctx.fonts_mut(|view| {
         let mut missing = Vec::new();
         for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
@@ -748,7 +767,9 @@ fn production_font_chain_covers_latin_and_shortcut_symbols() {
     let ctx = egui::Context::default();
     crate::framework::install_headless(&ctx);
     crate::theme::install_fonts(&ctx, "en");
-    let mut output = ctx.run_ui(Default::default(), |_| {});
+    let mut output = ctx.run_ui(Default::default(), |ui| {
+        ui.label("\u{2318}");
+    });
     output.textures_delta.clear();
     ctx.fonts_mut(|view| {
         for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
