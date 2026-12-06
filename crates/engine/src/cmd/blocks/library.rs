@@ -300,8 +300,10 @@ fn load_list() -> (Vec<String>, Option<String>) {
 #[cfg(not(target_arch = "wasm32"))]
 fn write_list(path: &Path, list: &[String]) -> bool {
     let Ok(bytes) = serde_json::to_vec_pretty(list) else { return false };
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+    if let Some(dir) = path.parent()
+        && let Err(e) = std::fs::create_dir_all(dir)
+    {
+        log::warn!("block library: could not create {}: {e}", dir.display());
     }
     crate::atomic_write::write_atomic(path, &bytes).is_ok()
 }
