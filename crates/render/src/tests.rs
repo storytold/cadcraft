@@ -824,6 +824,7 @@ fn a_reference_without_a_box_is_drawn_through_a_viewport() {
 }
 
 /// The viewport contents built on all cores cull block contents as on one thread.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn viewport_block_culling_on_all_cores_matches_one_thread() {
     let mut d = Drawing::new_imperial();
