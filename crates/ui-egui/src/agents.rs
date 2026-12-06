@@ -474,6 +474,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// An agent can't let itself into the window: turning on CADCraft's own consent from an agent's
+    /// request or input (agent folders in force), or later from the tab it opened, is refused and
+    /// saves nothing; the person can.
+    #[test]
+    fn agents_cannot_give_themselves_consent() {
+        let dir = temp("refuse-consent");
+        let mut agents = Agents::new(AgentLink::new(Some(dir.clone()), "CADCraft test"), AgentSwitch::fixed(false, false), Some(dir.clone()));
+        let roots = AutomationRoots::none();
+        assert!(cadcraft_engine::file_access::confine(Some(&roots), || agents.set_consent(true)).is_err());
+        cadcraft_engine::file_access::confine(Some(&roots), || agents.page_shown(1));
+        assert!(agents.set_consent(true).is_err(), "a later pass of the tab the agent opened");
+        assert!(!agents.consent() && !agents.allowed() && !agent_settings::consent(&dir), "nothing changed or saved");
+        agents.page_shown(5);
+        agents.set_consent(true).unwrap();
+        assert!(agents.allowed() && agent_settings::consent(&dir), "the person can");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Without the suite's `AI-MCP` flag, nothing listens until the person turns on Let AI agents
     /// use this window: then the window serves agents (on any free port while Control Port is 0)
     /// and publishes the connection `cadcraft-cli mcp` finds, as with the launcher's switch, and the

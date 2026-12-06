@@ -26,7 +26,8 @@ The agent works in the drawing you have open, and you watch it there.
    default), with **Allow Agent Control** on (it is on by default; off refuses agents). The window
    then serves agents on `127.0.0.1`, with a token only your account can read, and publishes the
    port in `agent-connection.json` in CADCraft's settings folder. **Control Port** is optional: 0,
-   the default, picks any free port.
+   the default, picks any free port. Only you can turn this on: an agent's request or input
+   can't change these settings.
 2. Register plain `cadcraft-cli mcp`, with no other arguments, by the binary's absolute path:
 
 ```json

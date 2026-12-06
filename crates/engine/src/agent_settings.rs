@@ -44,14 +44,22 @@ pub const CONSENT_KEY: &str = "connectAgents";
 /// CADCraft's own consent to agents in the open window, saved in the settings folder `dir`: Options
 /// › AI Agents › Let AI agents use this window. It counts only without the suite's `AI-MCP` flag
 /// (with it the ArtCraft Launcher's switch decides). Off by default and when the file can't be
-/// read, as PhotoCraft's `connectAgents`. Allow Agent Control off still refuses agents: the link and
-/// `cadcraft-cli mcp` check it too.
+/// read, as PhotoCraft's `connectAgents`; a file without the key whose Control Port names a port
+/// (1 to 65535) reads as on, as PhotoCraft migrates a saved Control Port, and an explicit value
+/// wins. Allow Agent Control off still refuses agents: the link and `cadcraft-cli mcp` check it too.
+///
+/// Only the person sets it, on the Options tab (`Agents::set_consent` in the UI crate refuses while
+/// an agent's request or input runs); no command or OPTIONS key writes [`FILE`].
 pub fn consent(dir: &Path) -> bool {
-    crate::capped_read::read_capped(&dir.join(FILE), MAX_BYTES)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .and_then(|v| v.get(CONSENT_KEY).and_then(serde_json::Value::as_bool))
-        .unwrap_or(false)
+    let Some(saved) =
+        crate::capped_read::read_capped(&dir.join(FILE), MAX_BYTES).ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    else {
+        return false;
+    };
+    match saved.get(CONSENT_KEY) {
+        Some(value) => value.as_bool().unwrap_or(false),
+        None => saved.get("controlPort").and_then(serde_json::Value::as_u64).is_some_and(|port| (1..=u64::from(u16::MAX)).contains(&port)),
+    }
 }
 
 /// Saves `settings` in the settings folder `dir` (made if missing), replacing the file whole and
@@ -111,6 +119,29 @@ mod tests {
         assert_eq!(load(&dir), settings);
         std::fs::write(dir.join(FILE), b"{not json").unwrap();
         assert_eq!(load(&dir), AgentSettings::default());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The consent is off by default; a Control Port saved without it migrates as on, as in
+    /// PhotoCraft, and an explicit value wins over the port.
+    #[test]
+    fn consent_is_off_by_default_and_a_saved_control_port_migrates() {
+        let dir = temp("consent");
+        let with = |json: &str| {
+            std::fs::write(dir.join(FILE), json).unwrap();
+            consent(&dir)
+        };
+        assert!(!consent(&dir), "no file");
+        assert!(!with("{}"));
+        assert!(!with(r#"{"controlPort":0}"#));
+        assert!(with(r#"{"controlPort":7979}"#), "a saved port from before");
+        assert!(!with(r#"{"controlPort":7979,"connectAgents":false}"#), "an explicit choice wins");
+        assert!(!with(r#"{"controlPort":70000}"#), "not a usable port");
+        save_consent(&dir, true).unwrap();
+        let mut settings = load(&dir);
+        settings.read_root = "/agents/in".into();
+        save(&dir, &settings).unwrap();
+        assert!(consent(&dir), "saving the settings keeps it");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

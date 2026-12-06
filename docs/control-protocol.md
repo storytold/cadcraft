@@ -121,7 +121,10 @@ as `connectAgents` in `agent-settings.json`, with Allow Agent Control on), the a
 server for them on `127.0.0.1` (Control Port; 0 is any free port) and publishes it in
 `agent-connection.json` in the settings folder: `{"version", "pid", "port", "tokenFile", "app"}`.
 The token is in `agent-control.token` beside it, kept across launches. Plain `cadcraft-cli mcp`
-finds it there ([mcp.md](mcp.md)). This server is the shared one of the Craft apps
+finds it there ([mcp.md](mcp.md)). Off by default; a file without `connectAgents` whose
+`controlPort` names a port (1 to 65535) reads as on, and an explicit value wins. Only the person
+sets it, on the Options tab: no method or OPTIONS key writes it, and the tab refuses to save while an
+agent's request or input runs or after an agent used it. This server is the shared one of the Craft apps
 (`craft_automation::server`), so it differs from `--control`:
 
 - A connection signs in first, within 10 s: `{"id": 0, "method": "auth.challenge", "params":
