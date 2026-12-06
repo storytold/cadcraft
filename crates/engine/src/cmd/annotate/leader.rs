@@ -313,8 +313,9 @@ fn scale(i: &Input) -> Option<f64> {
 
 impl LeaderM {
     fn finish(&mut self, s: &mut Session, ann: Annotation) -> Result<Step> {
-        let pts = std::mem::take(&mut self.pts);
-        add_leader(s, &pts, self.spline, !self.no_arrow, ann)?;
+        // The points stay until the leader is drawn: a failed insert can be answered again.
+        add_leader(s, &self.pts, self.spline, !self.no_arrow, ann)?;
+        self.pts.clear();
         Ok(Step::Done)
     }
 }

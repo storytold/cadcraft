@@ -224,3 +224,42 @@ fn enter_is_ok_and_the_first_frame_takes_no_answer() {
     assert!(app.qleader_dlg.is_some());
     assert_eq!(app.session.settings_dialog(), Some("qleader"));
 }
+
+#[test]
+fn an_arrowhead_left_as_it_was_isnt_checked_again() {
+    // A block arrowhead set in another drawing: this one lacks it, yet OK with only another
+    // setting changed goes through and keeps it (drawing falls back to the style's arrowhead).
+    let mut app = app();
+    app.session.last_used.qleader.arrowhead = Some("GONE".into());
+    app.cmdline("qleader");
+    app.cmdline("s");
+    frames(&mut app);
+    app.qleader_dlg.as_mut().unwrap().draft.prompt_width = false;
+    assert!(ok(&mut app));
+    let q = &app.session.last_used.qleader;
+    assert!(!q.prompt_width && q.arrowhead.as_deref() == Some("GONE"), "{q:?}");
+    // Chosen again in the dialog, a missing block is still refused.
+    app.cmdline("s");
+    frames(&mut app);
+    app.qleader_dlg.as_mut().unwrap().draft.arrowhead = Some("ALSO_GONE".into());
+    assert!(!ok(&mut app));
+}
+
+#[test]
+fn a_second_enter_in_the_frame_that_opens_the_dialog_doesnt_close_it() {
+    let mut app = app();
+    app.cmdline("qleader");
+    frames(&mut app);
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))),
+        events: vec![enter.clone(), enter],
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(input, |ui| app.ui(ui));
+    output.textures_delta.clear();
+    assert_eq!(app.session.settings_dialog(), Some("qleader"));
+    assert!(app.qleader_dlg.is_some());
+}

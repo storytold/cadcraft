@@ -5,7 +5,7 @@
 
 use cadcraft_engine::doc::{EntityKind, Insert, Leader, MText, Tolerance};
 use cadcraft_engine::geom::Vec2;
-use cadcraft_engine::{Input, QLeaderAnnotation, QLeaderAttach, QLeaderReuse, QLeaderSettings, Session};
+use cadcraft_engine::{Input, QLeaderAnnotation, QLeaderAttach, QLeaderReuse, QLeaderReused, QLeaderSettings, Session};
 use serde_json::{Value, json};
 
 /// A drawing with DIMTAD 1, DIMGAP 0.625, DIMASZ 2.5, DIMSCALE 1 and DIMTXT 2.5, as `qleader.rs`.
@@ -480,4 +480,99 @@ fn qleader_is_one_undo_step_and_settings_are_not_undone() {
     s.cmdline("U").unwrap();
     assert_eq!(s.doc().unwrap().model.iter().count(), 0);
     assert_eq!(s.last_used.qleader.annotation, QLeaderAnnotation::Tolerance);
+}
+
+/// A drawing with block QB (a line from its base), as the tests above make it.
+fn with_block(s: &mut Session, name: &str) {
+    s.execute("line", &json!({ "points": [[100, 0], [110, 0]] })).unwrap();
+    s.cmdline(&format!("(command \"_.-BLOCK\" \"{name}\" '(100.0 0.0) (entlast) \"\")")).unwrap();
+}
+
+#[test]
+fn a_kept_block_the_drawing_lacks_is_asked_for_again() {
+    // Settings outlive the drawing: the block kept for reuse may not be in this one (another
+    // drawing, or purged). The leader's points stay, the block is asked for, and the answer is
+    // kept in its place.
+    let mut s = session();
+    with_block(&mut s, "QB");
+    set(&mut s, json!({ "annotation": "block", "reuse": "next" }));
+    qleader(&mut s, &["0,0", "20,15", "40,15", "QB", "45,15", "", "", ""]);
+    let qb = s.doc_mut().unwrap().blocks.remove("QB").unwrap();
+    with_block(&mut s, "QC");
+    // Cancelled at the block's name: QB stays kept (another drawing may have it).
+    s.cmdline("QLEADER").unwrap();
+    typed(&mut s, &["0,50", "20,65", "40,65"]);
+    s.cancel();
+    assert!(matches!(&s.last_used.qleader.reused, Some(QLeaderReused::Block { name, .. }) if name == "QB"));
+    s.doc_mut().unwrap().blocks.insert("QB".into(), qb);
+    qleader(&mut s, &["0,150", "20,165", "40,165"]);
+    assert_eq!(inserts(&s).pop().unwrap().block, "QB");
+    s.doc_mut().unwrap().blocks.remove("QB");
+    s.cmdline("QLEADER").unwrap();
+    typed(&mut s, &["0,50", "20,65", "40,65"]);
+    assert!(s.log.iter().any(|t| t.contains("Block \"QB\" not found")), "{:?}", s.log);
+    assert_eq!(s.current_prompt().unwrap().display(), "Enter block name or [?]:");
+    typed(&mut s, &["QC", "45,65", "", "", ""]);
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    let i = inserts(&s).pop().unwrap();
+    assert!(i.block == "QC" && near(i.insert.y, 65.0), "{i:?}");
+    assert_eq!(vertices(leaders(&s).last().unwrap())[..3], [(0.0, 50.0), (20.0, 65.0), (40.0, 65.0)]);
+    // QC is now the one reused.
+    qleader(&mut s, &["0,100", "20,115", "40,115"]);
+    let i = inserts(&s).pop().unwrap();
+    assert!(i.block == "QC" && near(i.insert.y, 115.0), "{i:?}");
+}
+
+#[test]
+fn a_failed_insert_keeps_the_leader_points_for_another_try() {
+    // The block goes between its name and the rotation (a routine purging it, say): the insert
+    // fails, nothing is drawn, and the same answer draws the leader once the block is back.
+    let mut s = session();
+    with_block(&mut s, "QB");
+    set(&mut s, json!({ "annotation": "block" }));
+    s.cmdline("QLEADER").unwrap();
+    typed(&mut s, &["0,0", "20,15", "40,15", "QB", "45,15", "", ""]);
+    let kept = s.doc_mut().unwrap().blocks.remove("QB").unwrap();
+    // The failure is reported (the command line shows it) and the command waits.
+    let _ = s.cmdline("");
+    assert!(s.log.iter().any(|t| t.contains("Block \"QB\" not found")), "{:?}", s.log);
+    assert!(leaders(&s).is_empty() && inserts(&s).is_empty());
+    assert!(s.running.is_some());
+    s.doc_mut().unwrap().blocks.insert("QB".into(), kept);
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(vertices(&leaders(&s)[0]), [(0.0, 0.0), (20.0, 15.0), (40.0, 15.0)]);
+    assert_eq!(inserts(&s).len(), 1);
+}
+
+#[test]
+fn an_annotation_is_kept_only_under_the_type_it_was_asked_as() {
+    // The type changes while the text is being typed (automation runs qleader.settings then):
+    // the text is drawn but not kept as the block the settings now ask for.
+    let mut s = session();
+    set(&mut s, json!({ "reuse": "next" }));
+    s.cmdline("QLEADER").unwrap();
+    typed(&mut s, &["0,0", "20,15", "40,15", "0", "AB"]);
+    set(&mut s, json!({ "annotation": "block" }));
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none());
+    assert_eq!(mtexts(&s).len(), 1);
+    assert_eq!(s.last_used.qleader.reused, None);
+    assert_eq!(s.last_used.qleader.reuse, QLeaderReuse::Next);
+}
+
+#[test]
+fn a_constrained_point_is_the_base_of_the_next_relative_point() {
+    // The second point turned to 90°: `@10,0` is from where it went, not from where it was typed.
+    let mut s = session();
+    set(&mut s, json!({ "annotation": "none", "firstAngle": 90 }));
+    qleader(&mut s, &["0,0", "3,4", "@10,0"]);
+    assert_eq!(vertices(&leaders(&s)[0]), [(0.0, 0.0), (0.0, 5.0), (10.0, 5.0)]);
+    assert!(near(s.last_point.x, 10.0) && near(s.last_point.y, 5.0), "{:?}", s.last_point);
+    // A typed Z stays with the point the constraint moved: `@0,0` is that point, at its Z.
+    let mut s = session();
+    set(&mut s, json!({ "annotation": "none", "firstAngle": 90, "maxPoints": 2 }));
+    qleader(&mut s, &["0,0", "3,4,7"]);
+    let p = s.last_point3();
+    assert!(near(p.x, 0.0) && near(p.y, 5.0) && near(p.z, 7.0), "{p:?}");
 }

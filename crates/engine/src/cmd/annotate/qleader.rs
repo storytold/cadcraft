@@ -49,6 +49,9 @@ pub(super) struct QLeaderM {
     lines: Vec<String>,
     /// A person started the command: only then does Settings open the dialog.
     person: bool,
+    /// The block kept for reuse isn't in this drawing: the block asked for in its place replaces
+    /// it once drawn (a cancelled QLEADER keeps it, for the drawings that have it).
+    replace_kept: bool,
 }
 
 impl QLeaderM {
@@ -58,6 +61,18 @@ impl QLeaderM {
 
     /// The points are in: ask for the annotation the settings name, or reuse the one kept.
     fn annotate(&mut self, s: &mut Session) -> Result<Step> {
+        // A kept block this drawing lacks (the settings outlive the drawing, or it was purged):
+        // said and asked for again, the leader's points kept; the answer replaces it once drawn.
+        let missing = match (s.last_used.qleader.reuse, &s.last_used.qleader.reused) {
+            (QLeaderReuse::Current, Some(QLeaderReused::Block { name, .. })) if s.doc()?.block(name).is_none() => Some(name.clone()),
+            _ => None,
+        };
+        if let Some(name) = missing {
+            s.echo(format!("Block \"{name}\" not found; enter the block to reuse."));
+            self.replace_kept = true;
+            self.ask = Ask::Block(BlockAsk::default());
+            return Ok(Step::Continue);
+        }
         let q = &s.last_used.qleader;
         if let (QLeaderReuse::Current, Some(kept)) = (q.reuse, q.reused.clone()) {
             let end = self.pts.last().copied().unwrap_or_default();
@@ -84,12 +99,21 @@ impl QLeaderM {
     }
 
     /// Draw the leader and `ann`, keeping `ann` when Reuse Next (or Reuse Current with nothing kept
-    /// yet) asks for it.
+    /// yet) asks for it and it is of the type the settings ask for. The points stay until the
+    /// leader is drawn: a failed insert can be answered again.
     fn finish(&mut self, s: &mut Session, ann: Annotation) -> Result<Step> {
-        let pts = std::mem::take(&mut self.pts);
+        let pts = self.pts.clone();
         let end = pts.last().copied().unwrap_or_default();
         let q = &mut s.last_used.qleader;
-        let keep = q.reuse == QLeaderReuse::Next || (q.reuse == QLeaderReuse::Current && q.reused.is_none());
+        // The type may have changed while it was asked (automation sets the settings meanwhile).
+        let asked = matches!(
+            (&ann, q.annotation),
+            (Annotation::Quick { .. }, QLeaderAnnotation::MText)
+                | (Annotation::Copy(_), QLeaderAnnotation::Copy)
+                | (Annotation::Tolerance(_), QLeaderAnnotation::Tolerance)
+                | (Annotation::Block { .. }, QLeaderAnnotation::Block)
+        );
+        let keep = asked && (q.reuse == QLeaderReuse::Next || (q.reuse == QLeaderReuse::Current && (q.reused.is_none() || self.replace_kept)));
         let kept = match &ann {
             Annotation::Quick { lines, width, .. } => Some(QLeaderReused::MText { lines: lines.clone(), width: *width }),
             Annotation::Copy(m) => Some(QLeaderReused::Copy(m.clone())),
@@ -101,6 +125,7 @@ impl QLeaderM {
         };
         let (spline, head) = (q.spline, q.arrowhead.clone());
         add_leader_with(s, &pts, spline, head.as_deref(), ann)?;
+        self.pts.clear();
         // Kept only once drawn: a block that can't be inserted keeps nothing.
         if let (true, Some(k)) = (keep, kept) {
             let q = &mut s.last_used.qleader;
@@ -120,6 +145,17 @@ fn constrained(pts: &[Vec2], angles: [f64; 2], p: Vec2) -> Vec2 {
         return p;
     }
     Vec2::polar(prev, len, ((p - prev).angle() / inc).round() * inc)
+}
+
+/// Make `p`, the point a command took in place of the one given (an angle constraint turned it),
+/// LASTPOINT, and the segment from `base` to it the last segment.
+pub(super) fn note_point(s: &mut Session, base: Option<Vec2>, p: Vec2) {
+    s.last_point = p;
+    // With the Z it was given (a typed `x,y,z`), as LASTPOINT keeps it.
+    s.last_point_z = (p, s.point_z());
+    if let Some(b) = base.filter(|b| b.dist(p) > 1e-12) {
+        s.last_segment = Some((b, p));
+    }
 }
 
 impl Interactive for QLeaderM {
@@ -159,10 +195,12 @@ impl Interactive for QLeaderM {
             },
             Ask::Points => match i {
                 Input::Point(p) => {
-                    let q = &s.last_used.qleader;
-                    let p = constrained(&self.pts, q.angles, p);
+                    let (angles, most) = (s.last_used.qleader.angles, s.last_used.qleader.max_points);
+                    let p = constrained(&self.pts, angles, p);
+                    // LASTPOINT is where the point went, the base of a relative next one.
+                    note_point(s, self.pts.last().copied(), p);
                     self.pts.push(p);
-                    if q.max_points.is_some_and(|n| self.pts.len() >= n) {
+                    if most.is_some_and(|n| self.pts.len() >= n) {
                         return self.annotate(s);
                     }
                 }

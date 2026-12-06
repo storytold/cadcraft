@@ -94,7 +94,15 @@ pub fn params(q: &QLeaderSettings) -> Value {
 /// when the settings are refused.
 pub fn ok(app: &mut CadApp) -> bool {
     let Some(st) = app.qleader_dlg.as_ref() else { return true };
-    if let Err(e) = app.run("qleader.settings", params(&st.draft)) {
+    let mut p = params(&st.draft);
+    // An arrowhead left as it was isn't checked again: a block set in another drawing stays
+    // (drawing falls back to the style's arrowhead) while other settings change.
+    if st.draft.arrowhead == app.session.last_used.qleader.arrowhead
+        && let Some(m) = p.as_object_mut()
+    {
+        m.remove("arrowhead");
+    }
+    if let Err(e) = app.run("qleader.settings", p) {
         if let Some(st) = app.qleader_dlg.as_mut() {
             st.error = Some(e);
         }
