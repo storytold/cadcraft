@@ -81,5 +81,6 @@ Paths and conventions:
 - Fonts: storytold/craft-fonts through the optional `CRAFT_FONTS_DIR` build input, embedded by `crates/fonts/build.rs`.
 - Test corpora: `storytold/cadcraft-corpus`.
 - Progress log: `ROADMAP.md`. `plan/` is an optional gitignored notebook.
-- Run with a control channel: `cargo run --release -p cadcraft -- --sample --control PORT`. Methods are in `crates/ui-egui/src/control.rs`, the protocol in `docs/control-protocol.md`. Headless: `cadcraft-cli run --sample --script 'LINE 0,0 10,10\n' --export out.png`, `cadcraft-cli info file.dxf`, `cadcraft-cli mcp`.
+- Run with a control channel: `cargo run --release -p cadcraft -- --sample --control PORT`. Methods are in `crates/ui-egui/src/control.rs`, the protocol in `docs/control-protocol.md`. Headless: `cadcraft-cli run --sample --script 'LINE 0,0 10,10\n' --export out.png`, `cadcraft-cli info file.dxf`.
+- MCP for agents: `cargo build --release -p cadcraft-cli`, then register `cadcraft-cli mcp --headless --automation-read-root DIR --automation-write-root DIR` with the agent tool as a stdio MCP server; the agent can then read only inside the two folders and write only inside the write folder. See `docs/mcp.md`.
 - Docs: `ROADMAP.md`, `docs/gaps.md` (ranked work), `docs/target-app-parity.md`, `docs/roadmap.md`, `docs/contributors.md`.

@@ -84,7 +84,7 @@ name. Detail and gaps: [file-format-parity.md](file-format-parity.md).
 
 - **Control channel:** `cadcraft --control PORT` accepts JSON lines (`cmdline.input`,
   `engine.execute`, `ui.screenshot`, `ui.render` …); see [control-protocol.md](control-protocol.md).
-- **MCP:** `cadcraft-cli mcp` (headless) or `--connect HOST:PORT` (drive the running app); see
+- **MCP:** `cadcraft-cli mcp --headless` (an in-process session) or `--connect HOST:PORT` (an app started with `--control`); see
   [mcp.md](mcp.md).
 - **CLI:** `cadcraft-cli run --script … --export out.png` for headless batch work. A reader that
   closes stdout early (`… | head`) drops the rest of the output but keeps the work — later

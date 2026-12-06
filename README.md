@@ -238,12 +238,10 @@ The logger is `apps/cadcraft/src/logging.rs`; the web build logs to the browser 
 ## Drive it from agents, MCP and the CLI
 
 ```sh
-# MCP server on stdio, headless:
-cadcraft-cli mcp
-# …or bridged to the running app (start it with --control 7979):
+# MCP server on stdio for your agent tool, confined to a work folder (docs/mcp.md):
+cadcraft-cli mcp --headless --automation-read-root ~/work --automation-write-root ~/work/out
+# …or bridged to an app started with --control 7979 (deprecated):
 cadcraft-cli mcp --connect 127.0.0.1:7979
-# …or headless, with the agent confined to a work folder:
-cadcraft-cli mcp --automation-read-root ~/work --automation-write-root ~/work/out
 
 # One-shot headless runs:
 cadcraft-cli run --sample --script 'CIRCLE 22,3 1\n' --save out.dxf --export out.png
