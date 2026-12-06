@@ -542,9 +542,10 @@ impl Spline {
         let last = span.min(n);
         let local = self.control.get(first..=last).unwrap_or_default();
         // A control point's pull on the curve is its coordinate times its share of the weight, so a
-        // far point of tiny weight does not loosen the floor.
-        let heaviest = (first..=last).map(|i| self.weight(i)).fold(f64::MIN_POSITIVE, f64::max);
-        1e-15 * local.iter().enumerate().map(|(k, c)| c.x.abs().max(c.y.abs()) * (self.weight(first + k) / heaviest).min(1.0)).fold(0.0, f64::max)
+        // far point of tiny weight does not loosen the floor. Magnitudes, since negating every weight
+        // leaves the curve unchanged.
+        let heaviest = (first..=last).map(|i| self.weight(i).abs()).fold(f64::MIN_POSITIVE, f64::max);
+        1e-15 * local.iter().enumerate().map(|(k, c)| c.x.abs().max(c.y.abs()) * (self.weight(first + k).abs() / heaviest).min(1.0)).fold(0.0, f64::max)
     }
 
     /// Arc length between parameters `a` and `b` (adaptive Gauss–Legendre over each knot span).
