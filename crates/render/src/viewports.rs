@@ -4,8 +4,8 @@ use super::draw::entity;
 use super::pipeline::PARALLEL_CHUNK;
 use super::pipeline::{Options, style_table, top_ctx, with_point_view};
 use super::{
-    Bounds2, Builder, Ctx, Drawing, Entity, EntityKind, Fade, Handle, MAX_BLOCK_EXPANSION, MAX_DASH_ELEMENTS, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS,
-    Mat3, Pen, Space, Vec2, clip, paper, pen, plotstyle,
+    Bounds2, Builder, Ctx, Cull, Drawing, Entity, EntityKind, Fade, Handle, MAX_BLOCK_EXPANSION, MAX_DASH_ELEMENTS, MAX_DISPLAY_POINTS,
+    MAX_DISPLAY_PRIMS, Mat3, Pen, Space, Vec2, clip, paper, pen, plotstyle,
 };
 
 /// Upper bound on viewports drawn per layout (hostile files).
@@ -94,7 +94,8 @@ pub fn viewport_content(d: &Drawing, space: &Space, handle: Handle, area: Bounds
 }
 
 /// Model space seen through `vp`, in paper units, appended to `b`'s list clipped to `clip`;
-/// `area` (the clip's bounds on paper) picks the model objects to draw.
+/// `area` (the clip's bounds on paper) picks the model objects to draw, and the objects inside
+/// blocks: those that cannot reach it are not built (#1719).
 fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bounds2, clip: &Clip, unit_mm: f64) {
     if b.list.expanded >= MAX_BLOCK_EXPANSION || !vp.on {
         return;
@@ -123,17 +124,6 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
     // PSLTSCALE on: model-space dashes are scaled so they measure the same on paper as in
     // paper space, whatever the viewport scale.
     let lt_factor = if d.header.i64("PSLTSCALE", 1) != 0 { 1.0 / s } else { 1.0 };
-    let ctx = || Ctx { lt_factor, ..top_ctx(d, xf, VIEWPORT_CONTENT, &vp.frozen_layers, &vp.layer_colors) };
-    let seen = |me: &Entity| {
-        if matches!(me.kind, EntityKind::Viewport(_)) {
-            return false;
-        }
-        if matches!(me.kind, EntityKind::Ray(_) | EntityKind::XLine(_)) {
-            return true;
-        }
-        let eb = cadcraft_doc::entity_bounds(d, me, 0);
-        eb.is_empty() || eb.intersects(&win)
-    };
     // One expansion budget for the whole build: seed it with what the enclosing list has already
     // spent so a viewport's contents cannot start over with a fresh allowance and exceed the
     // documented limit (CWE-400). Both the serial sub-builder and the parallel chunks share it.
@@ -187,8 +177,10 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
                         loops,
                         fade,
                     };
-                    let c = ctx();
-                    for me in chunk.iter().filter(|me| seen(me)) {
+                    // Each thread culls to the same window with block bounds of its own.
+                    let cull = Cull::new(d, win, &xf);
+                    let c = content_ctx(d, vp, xf, lt_factor, &cull);
+                    for me in chunk.iter().filter(|me| seen(&cull, me, &win)) {
                         entity(&mut part, &c, me);
                     }
                     part.list
@@ -197,8 +189,9 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
             sub.join(parts);
         }
     } else {
-        let c = ctx();
-        for me in d.model.iter().filter(|me| seen(me)) {
+        let cull = Cull::new(d, win, &xf);
+        let c = content_ctx(d, vp, xf, lt_factor, &cull);
+        for me in d.model.iter().filter(|me| seen(&cull, me, &win)) {
             entity(&mut sub, &c, me);
         }
     }
@@ -226,6 +219,26 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
     if !append_clipped(&mut b.list, &sub.list, clip, limits) {
         b.spend();
     }
+}
+
+/// The context model space is drawn with through `vp`: transform `xf` onto the sheet, the
+/// viewport's layer overrides, linetype factor `lt_factor`, block contents culled by `cull`.
+fn content_ctx<'a>(d: &'a Drawing, vp: &'a cadcraft_doc::Viewport, xf: Mat3, lt_factor: f64, cull: &'a Cull<'a>) -> Ctx<'a> {
+    Ctx { lt_factor, cull: Some(cull), ..top_ctx(d, xf, VIEWPORT_CONTENT, &vp.frozen_layers, &vp.layer_colors) }
+}
+
+/// Whether model-space object `me` may show in model window `win` (`cull` measures it): never
+/// a viewport, always a ray or construction line, otherwise when its box reaches the window or
+/// isn't known.
+fn seen(cull: &Cull, me: &Entity, win: &Bounds2) -> bool {
+    if matches!(me.kind, EntityKind::Viewport(_)) {
+        return false;
+    }
+    if matches!(me.kind, EntityKind::Ray(_) | EntityKind::XLine(_)) {
+        return true;
+    }
+    let eb = cull.bounds(me, 0);
+    eb.is_empty() || eb.intersects(win)
 }
 
 /// The clip region of a clipped viewport: the outline of its clip boundary entity, when that

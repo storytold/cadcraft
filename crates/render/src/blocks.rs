@@ -39,6 +39,8 @@ pub(crate) fn sub_ctx<'a>(ctx: &Ctx<'a>, e: &Entity, m: Mat3) -> Ctx<'a> {
         // The reference's own linetype scale (group 48) multiplies that of the objects inside,
         // as LTSCALE does for the drawing (tests/block_ltscale.rs).
         lt_factor: ctx.lt_factor * if e.common.ltscale.is_finite() && e.common.ltscale > 0.0 { e.common.ltscale } else { 1.0 },
+        // The window carries into the block: its contents are culled through their own transform.
+        cull: ctx.cull,
         block_pstyle: ctx.block_pstyle,
         // The reference's own, set by the caller (`Builder::transparency` while it draws).
         block_transparency: ctx.block_transparency,
@@ -107,6 +109,11 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
                         if let Some(text) = constant_attribute(be, a, ins, attmode, &mut carried) {
                             entity(target, &sub, &text);
                         }
+                        continue;
+                    }
+                    // Model space seen through a viewport builds only what can reach its window,
+                    // not the whole block to clip it away afterwards (#1719).
+                    if sub.cull.is_some_and(|c| !c.reaches(be, &sub.xf, sub.depth)) {
                         continue;
                     }
                     entity(target, &sub, be);

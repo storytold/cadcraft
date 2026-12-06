@@ -102,6 +102,9 @@ struct Ctx<'a> {
     /// Extra linetype scale for model space seen through a viewport: 1 / viewport scale when
     /// `PSLTSCALE` is on (dashes keep their paper-space length at any viewport scale), else 1.
     lt_factor: f64,
+    /// The window block contents are culled to (model space seen through a layout viewport): an
+    /// object of a block that cannot reach it is not built (#1719). `None`: nothing is culled.
+    cull: Option<&'a Cull<'a>>,
     /// Named plot style (table index) of the block reference being expanded, for `ByBlock`.
     block_pstyle: Option<usize>,
     /// Transparency (percent) of the block reference being expanded, for `ByBlock`.
@@ -170,6 +173,78 @@ impl Fade {
         let r = d.refedit.as_ref()?;
         let percent = u8::try_from(d.header.i64("XFADECTL", 50).clamp(0, 90)).unwrap_or(50);
         Some(Fade { working: r.items.iter().map(|i| i.copy).collect(), percent })
+    }
+}
+
+/// The window a build culls block contents to, in the space a context's `xf` maps to (paper
+/// units for model space seen through a viewport), with the block bounds it has measured: a plain
+/// shape in a block ([`Cull::boxed`]) whose box, through the transform it is drawn with, misses the
+/// window is not built, where it used to be built whole and clipped away (#1719). Anything else in
+/// a block is drawn as before, a nested reference having its own shapes culled in turn; an object
+/// it can't measure is built.
+struct Cull<'a> {
+    d: &'a Drawing,
+    /// `None` culls nothing: a window whose corners overflow in the target space.
+    win: Option<Bounds2>,
+    /// The block bounds measured so far, for the drawing `d` (unchanged while it is built).
+    blocks: std::cell::RefCell<cadcraft_doc::BlockBoundsCache<'a>>,
+}
+
+impl<'a> Cull<'a> {
+    /// Culling drawing `d` to model window `win` drawn through `xf`. A window whose corners don't
+    /// all stay finite through `xf` culls nothing: the box of those that do covers only part of it.
+    fn new(d: &'a Drawing, win: Bounds2, xf: &Mat3) -> Self {
+        let corners = win.corners().map(|c| xf.apply(c));
+        let win = (!win.is_empty() && corners.iter().all(|c| c.is_finite())).then(|| Bounds2::from_points(corners));
+        Cull { d, win, blocks: std::cell::RefCell::new(Default::default()) }
+    }
+
+    /// The box of what `e` draws at nesting depth `depth` ([`cadcraft_doc::entity_bounds`]).
+    fn bounds(&self, e: &Entity, depth: usize) -> Bounds2 {
+        cadcraft_doc::entity_bounds_cached(self.d, e, depth, &mut self.blocks.borrow_mut())
+    }
+
+    /// Whether `e`, drawn at nesting depth `depth` through `xf`, may reach the window: false only
+    /// for a plain shape whose box is known and, mapped whole through `xf`, misses it.
+    fn reaches(&self, e: &Entity, xf: &Mat3, depth: usize) -> bool {
+        let Some(win) = self.win else { return true };
+        let eb = match &e.kind {
+            // Its control points' box, which holds the curve when every weight is positive: the
+            // spline's own box is sampled and can fall short of a bulge (#1719).
+            EntityKind::Spline(s) if s.weights.iter().all(|w| w.is_finite() && *w > 0.0) && s.control.iter().all(|c| c.is_finite()) => {
+                Bounds2::from_points(s.control.iter().copied())
+            }
+            _ if Self::boxed(e) => self.bounds(e, depth),
+            _ => return true,
+        };
+        if eb.is_empty() {
+            return true;
+        }
+        let corners = eb.corners().map(|c| xf.apply(c));
+        corners.iter().any(|c| !c.is_finite()) || Bounds2::from_points(corners).intersects(&win)
+    }
+
+    /// Whether `e` draws inside its box ([`cadcraft_doc::entity_bounds`]): a plain shape, its box
+    /// taken from its own geometry (a hatch from its boundary). Not a polyline with a width, whose
+    /// mitred corners reach past the box of its segments; not a nested reference or anything else
+    /// drawn from a block (a block's box leaves out the rays, lines without end and references
+    /// scaled past `f64::MAX` it holds); not text, whose box is estimated (wrapped MTEXT runs below
+    /// it); not a point, whose symbol is larger; not a spline, whose box is sampled (see
+    /// [`Cull::reaches`]).
+    fn boxed(e: &Entity) -> bool {
+        matches!(
+            e.kind,
+            EntityKind::Line(_)
+                | EntityKind::Circle(_)
+                | EntityKind::Arc(_)
+                | EntityKind::Ellipse(_)
+                | EntityKind::Hatch(_)
+                | EntityKind::Solid(_)
+                | EntityKind::Trace(_)
+                | EntityKind::Face3d(_)
+                | EntityKind::PolyfaceMesh(_)
+                | EntityKind::Region(_)
+        ) || matches!(&e.kind, EntityKind::LwPolyline(p) if p.const_width == 0.0 && p.vertices.iter().all(|v| v.start_width == 0.0 && v.end_width == 0.0))
     }
 }
 
