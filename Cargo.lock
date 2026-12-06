@@ -1434,7 +1434,7 @@ source = "git+https://github.com/storytold/craft-libs?rev=8fa4db64a9bb943520259e
 [[package]]
 name = "craft-conic"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=914406f8ccee25aaad6ff9cf161e270703ca4f0c#914406f8ccee25aaad6ff9cf161e270703ca4f0c"
+source = "git+https://github.com/storytold/craft-libs?rev=f1a71d2b079b5f00b0c5d0a6afac80be5d448db8#f1a71d2b079b5f00b0c5d0a6afac80be5d448db8"
 
 [[package]]
 name = "craft-csv"

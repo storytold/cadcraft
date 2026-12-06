@@ -20,7 +20,7 @@ craft-dxf = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9
 craft-dwg = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21" }
 # Exact ellipse kernel (storytold/craft-libs#5189). Pinned to that PR's head until it merges; the
 # craft-libs rev move then puts it on the same rev as the crates above.
-craft-conic = { git = "https://github.com/storytold/craft-libs", rev = "914406f8ccee25aaad6ff9cf161e270703ca4f0c" }
+craft-conic = { git = "https://github.com/storytold/craft-libs", rev = "f1a71d2b079b5f00b0c5d0a6afac80be5d448db8" }
 craft-shx = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21" }
 craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21" }
 craft-mime = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21" }
