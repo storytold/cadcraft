@@ -260,7 +260,7 @@ impl LayerRemove {
     }
 
     fn add_source(&mut self, s: &mut Session, name: &str) {
-        let Ok(d) = s.doc() else { return };
+        let Some(d) = s.try_doc() else { return };
         let Some(l) = d.layer(name.trim()) else {
             s.echo(format!("Layer \"{}\" not found.", name.trim()));
             return;
@@ -277,7 +277,7 @@ impl LayerRemove {
     }
 
     fn set_target(&mut self, s: &mut Session, name: &str) {
-        let Ok(d) = s.doc() else { return };
+        let Some(d) = s.try_doc() else { return };
         let Some(l) = d.layer(name.trim()) else {
             s.echo(format!("Layer \"{}\" not found.", name.trim()));
             return;
