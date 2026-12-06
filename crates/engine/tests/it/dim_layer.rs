@@ -34,9 +34,32 @@ fn dimensions_go_on_the_dimlayer_not_the_current_layer() {
     let aligned = s.execute("dimaligned", &json!({ "p1": [0, 0], "p2": [60, 80], "at": [-20, 40] })).unwrap();
     let circle = s.execute("circle", &json!({ "center": [200, 200], "radius": 30 })).unwrap();
     let diameter = s.execute("dimdiameter", &json!({ "handle": circle["handle"], "at": [240, 240] })).unwrap();
-    for (what, r) in [("linear", &linear), ("aligned", &aligned), ("diameter", &diameter)] {
+    let radius = s.execute("dimradius", &json!({ "handle": circle["handle"], "at": [240, 200] })).unwrap();
+    let angular = s.execute("dimangular", &json!({ "vertex": [0, 0], "p1": [50, 0], "p2": [0, 50], "at": [30, 30] })).unwrap();
+    let ordinate = s.execute("dimordinate", &json!({ "feature": [10, 10], "leader": [10, 40] })).unwrap();
+    for (what, r) in
+        [("linear", &linear), ("aligned", &aligned), ("diameter", &diameter), ("radius", &radius), ("angular", &angular), ("ordinate", &ordinate)]
+    {
         assert_eq!(layer_of(&s, r), "QUOTE", "{what} dimension");
     }
+    // A chain and a baseline continue the last linear dimension: they too go on the DIMLAYER.
+    let before = s.doc().unwrap().model.iter().count();
+    s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [10, 0], "at": [5, -10] })).unwrap();
+    s.execute("dimcontinue", &json!({ "points": [[20, 0]] })).unwrap();
+    s.execute("dimbaseline", &json!({ "points": [[30, 0]] })).unwrap();
+    let d = s.doc().unwrap();
+    let made: Vec<_> = d.model.iter().skip(before).collect();
+    assert_eq!(made.len(), 3);
+    assert!(made.iter().all(|e| e.common.layer == "QUOTE"), "linear, continue and baseline");
+
+    // Quick dimension makes its dimensions on it too.
+    s.execute("line", &json!({ "points": [[300, 0], [310, 0]] })).unwrap();
+    let line = s.doc().unwrap().model.last().unwrap().handle.hex();
+    let before = s.doc().unwrap().model.iter().count();
+    let q = s.execute("qdim", &json!({ "handles": [line], "at": [305, 20] })).unwrap();
+    let made: Vec<_> = s.doc().unwrap().model.iter().skip(before).collect();
+    assert_eq!(made.len(), q["handles"].as_array().unwrap().len());
+    assert!(!made.is_empty() && made.iter().all(|e| matches!(e.kind, EntityKind::Dimension(_)) && e.common.layer == "QUOTE"));
     // Only dimensions: the circle is on the current layer, which stays the current layer.
     assert_eq!(layer_of(&s, &circle), "CONTORNI");
     assert_eq!(s.doc().unwrap().header.str("CLAYER", "0"), "CONTORNI");
@@ -65,7 +88,7 @@ fn a_missing_dimlayer_is_made_and_an_existing_one_is_left_alone() {
 }
 
 #[test]
-fn a_dimension_made_on_the_dimlayer_can_be_undone_with_its_layer_choice() {
+fn a_dimension_made_on_the_dimlayer_can_be_undone() {
     let mut s = session_with_layers();
     set(&mut s, "DIMLAYER", json!("QUOTE"));
     let count = |s: &Session| s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::Dimension(_))).count();
