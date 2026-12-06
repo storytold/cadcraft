@@ -286,29 +286,50 @@ pub fn command(app: &mut CadApp, params: &Value) -> Result<Value, String> {
 }
 
 const RECORDING: &str = "user_keys_recording";
-/// The key whose press ended the recording, until it is released.
+/// The key whose press ended the recording, until it is released (see `settle_recording`).
 const ENDED_BY: &str = "user_keys_recording_ended_by";
 
-/// Whether a shortcut is being recorded, or the key that ended the recording is still down: every
-/// key, and the text a key types (which can come a frame after its press), is the recorder's, and
-/// every shortcut stays quiet meanwhile.
+/// Whether a shortcut is being recorded, or the key that ended the recording is still down and the
+/// user hasn't moved on (see `settle_recording`): every key, and the text a key types (which can
+/// come a frame after its press), is the recorder's, and every shortcut stays quiet meanwhile.
 pub fn recording(ctx: &egui::Context) -> bool {
     ctx.data(|m| m.get_temp::<String>(egui::Id::unique(RECORDING)).is_some() || m.get_temp::<Key>(egui::Id::unique(ENDED_BY)).is_some())
 }
 
+/// Ends a recording, and the wait for the release of the key that ended it.
 pub fn stop_recording(ctx: &egui::Context) {
-    ctx.data_mut(|m| m.remove::<String>(egui::Id::unique(RECORDING)));
+    ctx.data_mut(|m| {
+        m.remove::<String>(egui::Id::unique(RECORDING));
+        m.remove::<Key>(egui::Id::unique(ENDED_BY));
+    });
 }
 
-/// Once per frame, before anything reads keys: forgets the key that ended the recording when it is
-/// released (or no longer down).
+/// Once per frame, before anything reads keys: forgets the key that ended the recording once it is
+/// no longer down, or when the user moves on (a release and a new press of it in one frame is a
+/// fresh press). The main window can miss the release: a key typed in a floating panel's own
+/// window is forwarded to it, but not once a field in that window has the keyboard.
 pub fn settle_recording(ctx: &egui::Context) {
     let id = egui::Id::unique(ENDED_BY);
     if let Some(k) = ctx.data(|m| m.get_temp::<Key>(id))
-        && ctx.input(|i| i.key_released(k) || !i.key_down(k))
+        && ctx.input(|i| !i.key_down(k) || i.events.iter().any(moves_on))
     {
         ctx.data_mut(|m| m.remove::<Key>(id));
     }
+}
+
+/// Whether `event` shows the user has moved on from the key that ended the recording: a key goes
+/// down afresh, or a clipboard chord or input method text, which come without a key press. Repeats
+/// don't count: neither the held ending key's (egui marks a press of a key it still thinks is down as
+/// a repeat) nor those of a key that was already held when the recording ended.
+fn moves_on(event: &egui::Event) -> bool {
+    matches!(
+        event,
+        egui::Event::Key { pressed: true, repeat: false, .. }
+            | egui::Event::Copy
+            | egui::Event::Cut
+            | egui::Event::Paste(_)
+            | egui::Event::Ime(egui::ImeEvent::Preedit { .. } | egui::ImeEvent::Commit(_))
+    )
 }
 
 /// Start recording a shortcut for command `id`, as a click on its row in the dialog does.
@@ -744,5 +765,59 @@ mod tests {
         assert!(recording(&ctx), "held: still the recorder's");
         frame(vec![a(false), a(true)]);
         assert!(!recording(&ctx), "released and pressed again: the new press is the user's");
+    }
+
+    /// A release the main window never gets (the key ended the recording from a floating panel's
+    /// own window, which then gave the keyboard to one of its fields) keeps the ending key down
+    /// there. The next key, clipboard chord, input method text or closing the dialog hands the keys
+    /// back.
+    #[test]
+    fn a_lost_release_of_the_ending_key_does_not_keep_the_keys() {
+        let key = |key: Key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        let ended_by_f6 = |app: &mut CadApp| {
+            let ctx = egui::Context::default();
+            app.ui.dialog = Some(DIALOG.into());
+            ctx.data_mut(|m| m.insert_temp(egui::Id::unique(RECORDING), "circle".to_string()));
+            let mut out = ctx.run_ui(egui::RawInput { events: vec![key(Key::F6)], ..Default::default() }, |ui| {
+                crate::menus::shortcuts(app, ui.ctx());
+                let mut open = true;
+                dialog(app, ui.ctx(), &mut open);
+            });
+            out.textures_delta.clear();
+            assert_eq!(app.ui.shortcuts.get("circle").map(String::as_str), Some("F6"));
+            ctx
+        };
+        let frame = |app: &mut CadApp, ctx: &egui::Context, events: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| crate::menus::shortcuts(app, ui.ctx()));
+            out.textures_delta.clear();
+        };
+        // Another key: the user has moved on, and that key is theirs at once.
+        let mut one = app();
+        let _ = one.run("ui.shortcuts", json!({"set": {"line": "F4"}}));
+        let ctx = ended_by_f6(&mut one);
+        frame(&mut one, &ctx, vec![]);
+        assert!(recording(&ctx), "F6 still down, no release came");
+        frame(&mut one, &ctx, vec![egui::Event::Key { key: Key::F6, physical_key: None, pressed: true, repeat: true, modifiers: Modifiers::NONE }]);
+        assert!(recording(&ctx), "F6's own repeat is not moving on");
+        assert_eq!(one.session.summary()["running"], Value::Null, "and runs nothing");
+        frame(&mut one, &ctx, vec![key(Key::F4)]);
+        assert!(!recording(&ctx), "another key ends the wait for F6's release");
+        assert_eq!(one.session.summary()["running"], json!("line"), "and runs its command");
+        // A clipboard chord, which comes without a key press.
+        let mut two = app();
+        let ctx = ended_by_f6(&mut two);
+        frame(&mut two, &ctx, vec![egui::Event::Copy]);
+        assert!(!recording(&ctx), "a clipboard chord ends the wait");
+        // Typing through an input method, whose key presses the platform keeps to itself.
+        let mut four = app();
+        let ctx = ended_by_f6(&mut four);
+        frame(&mut four, &ctx, vec![egui::Event::Ime(egui::ImeEvent::Commit("中".into()))]);
+        assert!(!recording(&ctx), "input method text ends the wait");
+        // Closing the dialog.
+        let mut three = app();
+        let ctx = ended_by_f6(&mut three);
+        three.ui.dialog = None;
+        frame(&mut three, &ctx, vec![]);
+        assert!(!recording(&ctx), "closing the dialog ends the wait");
     }
 }
