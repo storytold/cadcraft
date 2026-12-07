@@ -167,26 +167,16 @@ fn system_printers() -> Vec<PlotterConfig> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let mut c = printer_cache();
-        // A listing that never ended (a driver that never answers) is given up, so another starts.
-        if c.listing.is_some_and(|at| at.elapsed() >= PRINTERS_STUCK) {
-            c.listing = None;
-        }
+        // One listing at a time: one that never ends (a spooler that never answers) is no longer
+        // waited for after PRINTERS_STUCK, but no other starts beside it, so a hung spooler
+        // holds one thread, not one more each time. The last list stays in use meanwhile.
         if c.listing.is_none() && c.at.is_none_or(|at| at.elapsed() >= PRINTERS_TTL) {
-            let started = std::time::Instant::now();
-            c.listing = Some(started);
+            c.listing = Some(std::time::Instant::now());
             let list = h.list;
             let spawned = std::thread::Builder::new().name("system-printers".into()).spawn(move || {
                 let found: Vec<PlotterConfig> = list().into_iter().filter(|p| p.system && !is_builtin(&p.name)).collect();
                 let mut c = printer_cache();
-                // A listing given up and ended late neither ends the one that replaced it nor
-                // overwrites a newer list.
-                let ours = c.listing == Some(started);
-                if ours {
-                    c.listing = None;
-                }
-                if ours || c.at.is_none() {
-                    (c.list, c.at) = (found, Some(std::time::Instant::now()));
-                }
+                (c.list, c.at, c.listing) = (found, Some(std::time::Instant::now()), None);
             });
             if spawned.is_err() {
                 c.listing = None;
@@ -204,7 +194,7 @@ fn system_printers() -> Vec<PlotterConfig> {
 #[cfg(not(target_arch = "wasm32"))]
 const PRINTERS_TTL: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// How long a listing may run before it is given up and another may start.
+/// How long a listing may run before it is no longer waited for (see [`system_printers`]).
 #[cfg(not(target_arch = "wasm32"))]
 const PRINTERS_STUCK: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -594,9 +584,11 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
         None if layout.is_none() => dev.default_paper(),
         None => None,
     };
-    // A system printer gets the plotter's PDF, on the paper by its name on that printer
-    // (EXPORTPDF still writes the PDF).
-    if dev.system && cmd == "plot" {
+    // A system printer named for this plot, with no file asked for, gets the plotter's PDF, on
+    // the paper by its name on that printer. A layout's printer alone (PUBLISH, a plot of the
+    // layout as set up), a `path`, and EXPORTPDF write the PDF: paper only when asked for.
+    let print = given.is_some() && str_param(p, "path").is_none();
+    if dev.system && cmd == "plot" && print {
         o.insert("printer".into(), json!(dev.name));
         let on = paper.or_else(|| layout.as_ref().and_then(|pg| printer_paper(&dev, pg))).map(|pp| pp.name.clone());
         let on = on.or_else(|| layout.as_ref().map(|pg| pg.paper.clone())).unwrap_or_default();

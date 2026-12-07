@@ -1105,7 +1105,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                     apply_page_change(&mut st.page, k, &v);
                 }
                 if printer {
-                    let label = ui.label("Number of copies");
+                    let label = ui.label(crate::tl!("Number of copies"));
                     ui.add(egui::DragValue::new(&mut st.copies).range(1..=999)).labelled_by(label.id);
                     ui.end_row();
                 }
@@ -1229,7 +1229,9 @@ fn run_plot(app: &mut CadApp, params: Value, target: &str, printer: Option<&str>
             // What the plot did, as the engine says: the device decides, there, between printing and a file.
             let printed = r.get("printer").and_then(Value::as_str).or(printer);
             let msg = match (printed, r.get("path").and_then(Value::as_str)) {
-                (Some(device), _) => format!("Sent {target} to {device} (job {})", r["job"].as_str().unwrap_or("?")),
+                (Some(device), _) => {
+                    crate::tf!("Sent {target} to {device} (job {job})", target = target, device = device, job = r["job"].as_str().unwrap_or("?"))
+                }
                 (None, Some(path)) => format!("Plotted {target} to {path}"),
                 (None, None) => format!("Plotted {target} ({} bytes of PDF; there is no file dialog here)", r["bytes"]),
             };

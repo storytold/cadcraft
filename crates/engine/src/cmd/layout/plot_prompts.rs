@@ -699,9 +699,9 @@ impl PlotM {
         self.device(s).is_some_and(|d| d.system)
     }
 
-    /// Plot with the answers through the `plot` command's body; returns what it did: the file
-    /// written, or the printer and job a system printer was sent.
-    fn run_plot(&self, s: &mut Session) -> Result<String> {
+    /// Plot with the answers through the `plot` command's body; returns what it did, as the
+    /// command says: the job a system printer was sent, or the file written.
+    fn run_plot(&self, s: &mut Session, tab: &str) -> Result<String> {
         let params = self.plot_params(s);
         let mut opts = plot_options(s, &params, "plot")?;
         // The plotter's scale is in the sheet's own units per drawing unit: a layout's paper
@@ -720,18 +720,17 @@ impl PlotM {
         }
         let r = super::run_plot(s, &opts, "plot")?;
         if let (Some(printer), Some(job)) = (r.get("printer").and_then(Value::as_str), r.get("job").and_then(Value::as_str)) {
-            return Ok(format!("{printer} (job {job})"));
+            return Ok(format!("Sent {tab} to {printer} (job {job})"));
         }
-        Ok(r.get("path").and_then(Value::as_str).unwrap_or_default().to_string())
+        Ok(format!("Plotted {tab} to {}", r.get("path").and_then(Value::as_str).unwrap_or_default()))
     }
 
     /// Every question is answered: plot, store, or both. A plot that fails stores nothing.
     fn finish(&self, s: &mut Session) -> Result<Step> {
         let tab = self.tab(s).unwrap_or_else(|| MODEL.into());
         if self.form == Form::Plot && self.proceed {
-            match self.run_plot(s) {
-                Ok(to) if self.printer(s) => s.echo(format!("Sent {tab} to {to}")),
-                Ok(path) => s.echo(format!("Plotted {tab} to {path}")),
+            match self.run_plot(s, &tab) {
+                Ok(done) => s.echo(done),
                 Err(e) => {
                     s.echo(told(e));
                     return Ok(Step::Done);

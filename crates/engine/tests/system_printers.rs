@@ -127,3 +127,25 @@ fn a_printed_model_plot_remembers_its_plot_style_table() {
     let model = s.doc().unwrap().model_page.as_ref().map(|m| m.plot_style_table.clone()).unwrap_or_default();
     assert_eq!(model, "monochrome.ctb", "the next Model plot starts from the table printed with");
 }
+
+#[test]
+fn only_a_printer_named_for_the_plot_prints() {
+    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut s = session();
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "device": "Office_T120" })).unwrap();
+    // The layout as set up, and PUBLISH, write the PDF rather than print.
+    let r = s.execute("plot", &json!({ "layout": "Layout1" })).unwrap();
+    assert!(r.get("job").is_none() && r.get("data").is_some(), "{r}");
+    let r = s.execute("publish", &json!({ "layouts": ["Layout1"] })).unwrap();
+    assert!(!r.to_string().contains("\"job\""), "{r}");
+    // A file asked for is written, even with the printer named.
+    let path = std::env::temp_dir().join(format!("cadcraft-printer-{}.pdf", std::process::id()));
+    let r = s.execute("plot", &json!({ "layout": "Layout1", "device": "Office_T120", "path": path })).unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert!(r.get("job").is_none() && r.get("path").is_some(), "{r}");
+    assert!(JOBS.lock().unwrap().is_empty());
+    // Several sheets in one job would share one paper: refused.
+    let r = s.execute("plot", &json!({ "layouts": ["Layout1", "Layout2"], "device": "Office_T120" }));
+    assert!(r.is_err(), "{r:?}");
+    assert!(JOBS.lock().unwrap().is_empty());
+}

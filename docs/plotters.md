@@ -62,14 +62,23 @@ spooler of craft-libs:
 - A plot to a printer is the PDF the PDF device writes for the paper, sent at its exact size
   (no fitting: the plot's scale is already applied). A landscape sheet is turned onto a portrait
   page, since printers feed portrait sheets.
-- PLOT then returns the spooler's `job` instead of a file, and takes `copies` (1–999); the Plot
-  dialog shows Number of copies, and `-PLOT` asks for no file name. EXPORTPDF on a printer
-  still writes the PDF.
+- PLOT prints when its `device` names the printer and no `path` is given: it returns the
+  spooler's `job` instead of a file, and takes `copies` (1–999). The Plot dialog shows Number
+  of copies, and `-PLOT` asks for no file name. A plot of a layout whose page setup names a
+  printer, without naming it (PUBLISH does this), a `path`, and EXPORTPDF write the PDF.
+- One job is one sheet: `layouts` with several sheets is refused for a printer, since they
+  would all be printed on one paper.
+- A layout's sheet is printed on the printer's paper of that name, else the printer's paper of
+  the same size (a bordered one before a borderless one).
 - A CUPS queue without a PPD (a driverless queue the system made on the fly) is left out. A
   paper the printer no longer offers is refused rather than printed on its default paper; on
   Windows craft-print refuses a sheet size the driver has no paper for.
 - The list is made in the background and kept for 5 seconds; dialogs never wait for it, and a
-  command naming a printer waits for a listing under way for up to 10 seconds.
+  command naming a printer waits for the first listing for up to 10 seconds. A listing that
+  runs past a minute is no longer waited for, and no other starts until it ends. On Windows a
+  driver that doesn't answer within 3 seconds is left out of that listing.
+- While the printers are being listed, the Plot dialog holds OK for a layout whose device isn't
+  listed yet.
 - PLOTTERMANAGER lists printers as `system`; they can't be edited or deleted, but `new` can
   copy one into a user device.
 
