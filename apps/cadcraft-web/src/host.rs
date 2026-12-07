@@ -68,7 +68,7 @@ impl Bridge {
     pub fn listen(&self, inbox: crate::upload::Inbox) {
         self.host.listen(move |message| {
             if let Message::Open { name, data } = message {
-                receive_open(&name, &data, &inbox);
+                receive_open(name.as_deref().unwrap_or("document"), &data, &inbox);
             }
         });
     }

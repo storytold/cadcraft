@@ -565,6 +565,7 @@ fn main() -> eframe::Result {
     }
     let Some(arguments) = prepare_launch() else { return Ok(()) };
     cadcraft_io::dwg_worker::use_own_worker();
+    cadcraft_ui_egui::dialogs::set_build_version(built_version());
     // First, so every start-up record is captured; see `logging`.
     let logger = logging::install();
     // The update helper relaunches this binary after a self-update; it runs and exits here. A
@@ -809,6 +810,13 @@ fn main() -> eframe::Result {
                 apple_events::poll(&inbox, &mut app, &cc.egui_ctx);
                 inbox
             };
+            if app.session.docs.is_empty() {
+                // From the default template when the profile names one (QNEWTEMPLATE, restored
+                // above); a template that cannot be read leaves a blank drawing and says why.
+                if let Err(e) = app.session.execute("new", &serde_json::json!({})) {
+                    app.set_status(e.to_string());
+                }
+            }
             if app.session.docs.is_empty() {
                 // In the units the profile asks for (MEASUREINIT, restored above).
                 let metric = app.session.settings.measureinit;
