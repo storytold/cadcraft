@@ -50,21 +50,30 @@ impl Foreign {
     /// when nothing else is left in it. Used when the text was edited, as a field does in the
     /// reference app.
     ///
-    /// Only objects the field owns go (a child whose owner group names another object is left,
-    /// and a hard link to a child that names no owner counts as owning it). When the field is not
-    /// found, its dictionary is not owned by the text's, or it is too large to take whole
-    /// ([`MAX_GONE`] objects, [`MAX_GONE`] * 4 links looked at), nothing changes and the field
-    /// stays: a partial removal would leave objects whose owner is gone.
+    /// The text is always detached: its `ACAD_FIELD` entry goes, and the extension dictionary
+    /// with it when nothing else is left in it. Removing the field objects is best effort: they
+    /// go (with their field list entries) only when [`Self::field_objects_under`] finds the whole
+    /// owned tree within bounds ([`MAX_GONE`] objects, [`MAX_GONE`] * 4 links looked at; a child
+    /// whose owner group names another object is not owned, a hard link to a child that names no
+    /// owner counts as owning it). Otherwise they stay in the drawing, unreferenced and
+    /// harmless, and none is removed in part.
     pub fn drop_text_field(&mut self, entity: Handle) {
         let Some(xdict) = self.entities.get(&entity).and_then(|e| e.xdict) else { return };
         let Some(at) = self.object_index.position(&self.objects, xdict) else { return };
         let Some((at_key, at_handle, fields)) = self.objects.get(at).and_then(|o| acad_entry(&o.tags, "ACAD_FIELD")) else { return };
         let hard = |code: Option<i32>| code == Some(360);
         let root_code = self.objects.get(at).and_then(|o| o.tags.get(at_handle)).map(|t| t.code);
-        let Some(mut gone) = self.field_objects_under(fields, xdict, hard(root_code)) else { return };
+        let mut gone = self.field_objects_under(fields, xdict, hard(root_code)).unwrap_or_default();
         let mut empty = false;
         if let Some(o) = self.objects.get_mut(at) {
-            o.tags.drain(at_key..=at_handle);
+            // The handle first, so the key's index stays right; both guarded, the indices come
+            // from the file.
+            if at_handle < o.tags.len() {
+                o.tags.remove(at_handle);
+            }
+            if at_key < o.tags.len() {
+                o.tags.remove(at_key);
+            }
             empty = !o.tags.iter().any(|t| t.code == 3);
         }
         if empty {

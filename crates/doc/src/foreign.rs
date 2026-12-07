@@ -134,7 +134,10 @@ pub struct Foreign {
     /// them all back, whether or not any xdata still names them.
     pub appids: Vec<String>,
     /// Where each of [`Foreign::objects`] is by handle, built on the first field lookup
-    /// ([`crate::field`]); a stale entry is checked against the object, so it never misleads.
+    /// ([`crate::field`]) and rebuilt when the list's shape (count, first and last handle)
+    /// changes; a stale entry is checked against the object, so a hit never misleads. A miss is
+    /// answered from the map without rebuilding, so a mid-list replacement at the same count
+    /// with the same first and last handles is not noticed until the shape changes.
     pub object_index: ObjectIndex,
 }
 

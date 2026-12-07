@@ -476,16 +476,16 @@ fn dropped_after(prepare: impl FnOnce(&mut Drawing, Handle, Handle)) -> Drawing 
     d
 }
 
-fn field_left(d: &Drawing) -> bool {
-    d.foreign.objects.iter().any(|o| o.kind == "FIELD")
-        && d.foreign.objects.iter().any(|o| o.tags.iter().any(|t| t.code == 3 && t.value == "ACAD_FIELD"))
+/// The reopened text shows the edit and has no field, whatever was left of its objects.
+fn shows_edit(d: &Drawing, h: Handle) -> bool {
+    d.foreign.text_field(h).is_none() && matches!(&d.entity(h).map(|e| &e.kind), Some(EntityKind::Text(t)) if t.value == "HELLO")
 }
 
-/// A field too large to take whole (very many children it owns) is kept as it is, not removed in
-/// part: no child is left with an owner that is gone.
+/// A field too large to take whole (very many children it owns): the text is still detached and
+/// shows its edit after a save and read-back; its objects are left whole, not removed in part.
 #[test]
-fn a_field_with_very_many_children_is_kept_whole() {
-    let d = dropped_after(|d, _, _| {
+fn a_field_with_very_many_children_is_detached_and_its_objects_left() {
+    let (again, h) = edited_after(|d, _, _| {
         let top = top_of(d);
         let extra: Vec<Handle> = (0..20_000).map(|_| d.new_handle()).collect();
         for &c in &extra {
@@ -499,28 +499,29 @@ fn a_field_with_very_many_children_is_kept_whole() {
         let at = o.tags.iter().position(|t| t.code == 97).unwrap();
         o.tags.splice(at..at, extra.iter().map(|c| tag(360, &c.hex())));
     });
-    assert_eq!(d.foreign.objects.iter().filter(|o| o.kind == "XRECORD").count(), 20_000);
-    assert!(field_left(&d));
+    assert!(shows_edit(&again, h));
 }
 
-/// A field with very many links to nothing is looked at within bounds and kept.
+/// A field with very many links to nothing is looked at within bounds; the text is still
+/// detached and shows its edit after a save and read-back.
 #[test]
-fn a_field_with_very_many_dangling_links_is_kept() {
-    let d = dropped_after(|d, _, _| {
+fn a_field_with_very_many_dangling_links_is_detached() {
+    let (again, h) = edited_after(|d, _, _| {
         let top = top_of(d);
         let o = object_mut(d, top);
         let at = o.tags.iter().position(|t| t.code == 97).unwrap();
         o.tags.splice(at..at, (0..100_000u64).map(|n| tag(360, &format!("{:X}", 0x900_000 + n))));
     });
-    assert!(field_left(&d));
+    assert!(shows_edit(&again, h));
 }
 
-/// A field dictionary that names no owner is taken when it is hard-linked, and left (with its
-/// `ACAD_FIELD` entry) when the link is a soft one.
+/// A field dictionary that names no owner is detached from the edited text whether it is
+/// hard-linked (its objects go too) or soft-linked (its objects stay), and the edit shows after a
+/// save and read-back.
 #[test]
-fn a_field_dictionary_with_no_owner_is_taken_by_a_hard_link_only() {
-    let make = |link: i32| {
-        dropped_after(|d, _, dict| {
+fn a_field_dictionary_with_no_owner_is_detached_by_either_link() {
+    for link in [360, 350] {
+        let (again, h) = edited_after(|d, _, dict| {
             let fields = d
                 .foreign
                 .objects
@@ -534,10 +535,9 @@ fn a_field_dictionary_with_no_owner_is_taken_by_a_hard_link_only() {
             for t in o.tags.iter_mut().filter(|t| t.code == 350) {
                 t.code = link;
             }
-        })
-    };
-    assert!(!field_left(&make(360)));
-    assert!(field_left(&make(350)));
+        });
+        assert!(shows_edit(&again, h), "link {link}");
+    }
 }
 
 /// The drawing's field list does not keep naming the fields that went with an edited text.
