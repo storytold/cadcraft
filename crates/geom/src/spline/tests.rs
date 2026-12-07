@@ -223,7 +223,7 @@ fn tessellate_spans_measures_narrow_knot_spans() {
     let control = vec![Vec2::ZERO, Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0), Vec2::ZERO];
     let s = Spline { degree: 1, knots: vec![0.0, 0.0, 1e-9, 2e-9, 1.0, 1.0], control, ..Spline::default() };
     assert!(s.is_valid());
-    assert!(crate::shoelace(&s.tessellate(1e-3)).abs() < 1e-6);
+    assert!((crate::shoelace(&s.tessellate(1e-3)).abs() - 0.5).abs() < 1e-6);
     let pts = s.tessellate_spans(1e-3);
     assert!(pts.iter().any(|p| p.near(Vec2::new(1.0, 0.0), 1e-12)), "{pts:?}");
     assert!((crate::shoelace(&pts).abs() - 0.5).abs() < 1e-12);
@@ -475,6 +475,52 @@ fn banded_solve_matches_the_dense_sweep_bit_for_bit() {
     }
 }
 
+/// A 20 × 12 rectangle as one closed cubic with triple internal knots at irrational
+/// parameters (#2055): every corner is a C0 knot no uniform parameter grid hits.
+fn rectangle(scale: f64) -> Spline {
+    let (a, b, c) = (2f64.sqrt() / 100.0, 3f64.sqrt() / 50.0, 5f64.sqrt() / 40.0);
+    let mut knots = vec![0.0; 4];
+    for k in [a, b, c] {
+        knots.extend([k; 3]);
+    }
+    knots.extend([1.0; 4]);
+    let pts = [
+        (0.0, 0.0),
+        (20.0 / 3.0, 0.0),
+        (40.0 / 3.0, 0.0),
+        (20.0, 0.0),
+        (20.0, 4.0),
+        (20.0, 8.0),
+        (20.0, 12.0),
+        (40.0 / 3.0, 12.0),
+        (20.0 / 3.0, 12.0),
+        (0.0, 12.0),
+        (0.0, 8.0),
+        (0.0, 4.0),
+        (0.0, 0.0),
+    ];
+    let control = pts.iter().map(|&(x, y)| Vec2::new(x * scale, y * scale)).collect();
+    Spline { degree: 3, knots, control, weights: vec![1.0; 13], closed: true, ..Spline::default() }
+}
+
+#[test]
+fn tessellation_keeps_repeated_knot_corners() {
+    for scale in [1.0, 1000.0] {
+        let s = rectangle(scale);
+        assert!(s.is_valid());
+        let corners = [(0.0, 0.0), (20.0, 0.0), (20.0, 12.0), (0.0, 12.0)].map(|(x, y)| Vec2::new(x * scale, y * scale));
+        for tol in [0.1, 0.01, 0.001, 1e-6] {
+            let pts = s.tessellate(tol * scale);
+            assert!(pts.len() <= MAX_SAMPLES + 1, "{} points", pts.len());
+            for c in corners {
+                let near = pts.iter().map(|p| p.dist(c)).fold(f64::INFINITY, f64::min);
+                assert!(near <= 1e-9 * scale, "corner {c:?} missing at tol {tol}, nearest vertex {near}");
+            }
+            assert!(pts.windows(2).all(|w| w[0] != w[1]), "zero-length join at tol {tol}");
+        }
+    }
+}
+
 #[test]
 fn solve_handles_negative_zeros_signed_zero_sums_and_hostile_values() {
     let mut seed = 77_u64;
@@ -604,6 +650,26 @@ fn the_cyclic_matrix_of_a_closed_fit_keeps_the_full_sweep() {
     }
 }
 
+#[test]
+fn tessellation_of_a_smooth_rational_span_stays_within_tolerance() {
+    // A quarter circle as a rational quadratic Bezier.
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let s = Spline {
+        degree: 2,
+        knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        control: vec![Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0), Vec2::new(0.0, 10.0)],
+        weights: vec![1.0, h, 1.0],
+        ..Spline::default()
+    };
+    for tol in [0.1, 0.01, 0.001] {
+        let pts = s.tessellate(tol);
+        for w in pts.windows(2) {
+            let mid = (w[0] + w[1]) * 0.5;
+            assert!(10.0 - mid.dist(Vec2::ZERO) <= tol, "chord sag over {tol}");
+        }
+    }
+}
+
 /// Control points count as copies only where they repeat: a closed spline whose knots wrap but
 /// whose last control points don't repeat the first ones keeps every control point its own.
 #[test]
@@ -635,4 +701,59 @@ fn only_repeated_control_points_are_copies() {
     assert!(first_again.is_valid() && first_again.wraps());
     assert_eq!(first_again.distinct_controls(), first_again.control.len());
     assert_eq!(first_again.control_copies(0), [0]);
+}
+
+#[test]
+fn a_short_parameter_span_keeps_its_curved_peak() {
+    let s = Spline {
+        degree: 2,
+        knots: vec![0.0, 0.0, 0.0, 0.05, 0.05, 0.08, 0.08, 1.0, 1.0, 1.0],
+        control: vec![
+            Vec2::new(0.0, 0.0),
+            Vec2::new(1.0, 0.0),
+            Vec2::new(2.0, 0.0),
+            Vec2::new(3.0, 10.0),
+            Vec2::new(4.0, 0.0),
+            Vec2::new(5.0, 0.0),
+            Vec2::new(6.0, 0.0),
+        ],
+        ..Spline::default()
+    };
+    // At this tolerance the old parameter-length allocation gives the middle span one segment.
+    let points = s.tessellate(0.2);
+    let peak = s.eval(0.065);
+    assert!(points.iter().any(|p| p.y > 0.95 * peak.y), "short curved span lost its peak: {points:?}");
+    for knot in [0.05, 0.08] {
+        assert!(points.iter().any(|p| p.near(s.eval(knot), 1e-9)), "missing repeated knot {knot}");
+    }
+    assert!(points.len() <= MAX_SAMPLES + 1);
+}
+
+#[test]
+fn a_collinear_span_that_doubles_back_is_not_flattened_to_its_endpoints() {
+    let s = Spline {
+        degree: 3,
+        knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        control: vec![Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0), Vec2::new(-10.0, 0.0), Vec2::new(0.0, 0.0)],
+        ..Spline::default()
+    };
+    let points = s.tessellate(0.1);
+    assert!(points.iter().any(|p| p.x > 2.0));
+    assert!(points.iter().any(|p| p.x < -2.0));
+    assert!(points.len() <= MAX_SAMPLES + 1);
+}
+
+#[test]
+fn tessellation_with_nonfinite_control_coordinates_does_not_underflow_the_span_budget() {
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let s = Spline {
+            degree: 2,
+            knots: vec![0.0, 0.0, 0.0, 0.05, 0.05, 1.0, 1.0, 1.0],
+            control: vec![Vec2::new(0.0, 0.0), Vec2::new(value, 1.0), Vec2::new(2.0, 0.0), Vec2::new(3.0, 1.0), Vec2::new(4.0, 0.0)],
+            ..Spline::default()
+        };
+        assert!(s.is_valid());
+        let points = s.tessellate(0.1);
+        assert!(!points.is_empty() && points.len() <= MAX_SAMPLES + 1);
+    }
 }

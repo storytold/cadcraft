@@ -302,6 +302,15 @@ impl Session {
     pub fn state_mut(&mut self) -> Result<&mut DocState> {
         self.docs.get_mut(self.active).ok_or(EngineError::NoDocument)
     }
+    pub fn try_state(&self) -> Option<&DocState> {
+        self.docs.get(self.active)
+    }
+    pub fn try_state_mut(&mut self) -> Option<&mut DocState> {
+        self.docs.get_mut(self.active)
+    }
+    pub fn try_doc(&self) -> Option<&Drawing> {
+        self.try_state().map(|st| &*st.doc)
+    }
     pub fn doc(&self) -> Result<&Drawing> {
         Ok(&self.state()?.doc)
     }

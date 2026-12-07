@@ -1336,9 +1336,15 @@ fn many_constant_definitions_are_matched_to_the_attributes_without_comparing_eve
     let EntityKind::Insert(mut ins) = insert_of("K") else { panic!("an insert") };
     ins.attribs = (0..N).map(|i| cadcraft_doc::Attrib { invisible: true, ..attrib(&tag('A', i)) }).collect();
     d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
-    let t = std::time::Instant::now();
-    build(&d, &Space::Model, &Options::default());
-    assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
+    // Count the tag comparisons between the two sets rather than timing the build: a scan compares
+    // every pair (N x N), the ordered lookup about log N per definition, and none means the
+    // matching was bypassed.
+    let (_, cross_probes) = cadcraft_doc::TagKey::with_cross_probes(1000, || build(&d, &Space::Model, &Options::default()));
+    let probes = cross_probes[0] + cross_probes[1];
+    assert!((N..N * N / 8).contains(&probes), "expected indexed cross-set work, got {cross_probes:?}");
+    // Building the index once costs about N log N comparisons within a set; rebuilding it for each
+    // item costs N times that.
+    assert!(cross_probes[2] < N * N / 8, "expected the index to be built once, got {cross_probes:?}");
 }
 
 #[test]
