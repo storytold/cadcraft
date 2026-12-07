@@ -162,5 +162,13 @@ fn the_printer_paper_follows_the_sheet_plotted() {
     s.execute("plot", &json!({ "layout": "Layout1", "device": "Office_T120", "width": 609.6, "height": 914.4 })).unwrap();
     assert_eq!(JOBS.lock().unwrap().pop().unwrap().1, "Roll 24 in");
     assert!(s.execute("plot", &json!({ "layout": "Layout1", "device": "Office_T120", "width": 123, "height": 456 })).is_err());
+    // From Model too: the size given wins over the printer's default paper, and stays the sheet.
+    s.execute("plot", &json!({ "layout": "Model", "device": "Office_T120", "width": 609.6, "height": 914.4 })).unwrap();
+    let job = JOBS.lock().unwrap().pop().unwrap();
+    assert_eq!((job.1.as_str(), &job.4["width"], &job.4["height"]), ("Roll 24 in", &json!(609.6), &json!(914.4)), "{:?}", job.4);
+    // A layout's sheet whose paper name the printer has, at another size, is refused, not
+    // printed on the paper of that name.
+    s.doc_mut().unwrap().layouts.by_name_mut("Layout1").unwrap().page.width_mm = 220.0;
+    assert!(s.execute("plot", &json!({ "layout": "Layout1", "device": "Office_T120" })).is_err());
     assert!(JOBS.lock().unwrap().is_empty());
 }

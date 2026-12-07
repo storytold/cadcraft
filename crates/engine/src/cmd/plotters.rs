@@ -575,6 +575,11 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
     let output = if cmd == "exportpdf" { PlotOutput::Pdf } else { by_path.unwrap_or(dev.output) };
     o.insert("output".into(), json!(output.as_str()));
     o.insert("resolution".into(), json!(dev.resolution));
+    // A sheet sized by `width`/`height` (mm), with no paper named for it.
+    let sized = match (p.get("width").and_then(Value::as_f64), p.get("height").and_then(Value::as_f64)) {
+        (Some(w), Some(h)) if str_param(p, "paper").is_none() => Some((w, h)),
+        _ => None,
+    };
     let paper = match str_param(p, "paper") {
         Some(name) => match device_paper(&dev, name) {
             Some(pp) => Some(pp),
@@ -583,8 +588,9 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
                 return Err(bad(cmd, format!("plotter `{}` has no paper `{name}` (papers: {})", dev.name, known.join(", "))));
             }
         },
-        // A layout keeps its page setup's paper; model space takes the device's default.
-        None if layout.is_none() => dev.default_paper(),
+        // A layout keeps its page setup's paper; model space takes the device's default, unless
+        // the plot gives its own sheet size.
+        None if layout.is_none() && sized.is_none() => dev.default_paper(),
         None => None,
     };
     // A system printer named for this plot, with no file asked for, gets the plotter's PDF, on
@@ -593,23 +599,19 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
     let print = given.is_some() && str_param(p, "path").is_none();
     if dev.system && cmd == "plot" && print {
         o.insert("printer".into(), json!(dev.name));
-        // A sheet sized by `width`/`height` (mm) is printed on the printer's paper of that size.
-        let sized = match (p.get("width").and_then(Value::as_f64), p.get("height").and_then(Value::as_f64)) {
-            (Some(w), Some(h)) if paper.is_none() => Some((w, h)),
-            _ => None,
-        };
+        // The sheet is printed on the printer's paper of its size: a paper named, else a sheet
+        // sized by `width`/`height`, else the layout's sheet (its paper's name first). A sheet
+        // the printer has no paper of that size for is refused, even when a paper of the
+        // printer has its name: the PDF page and the paper would not agree.
         let on = match (paper, sized) {
             (Some(pp), _) => Some(pp),
             (None, Some((w, h))) => printer_paper(&dev, "", w, h),
             (None, None) => layout.as_ref().and_then(|pg| printer_paper(&dev, &pg.paper, pg.width_mm, pg.height_mm)),
         };
-        let on = match (on, sized, &layout) {
-            (Some(pp), _, _) => pp.name.clone(),
-            // A layout's sheet the printer has no paper for: the printer refuses it by its name.
-            (None, None, Some(pg)) => pg.paper.clone(),
-            _ => return Err(bad(cmd, format!("printer `{}` has no paper of the size asked for", dev.name))),
+        let Some(on) = on else {
+            return Err(bad(cmd, format!("printer `{}` has no paper of the size asked for", dev.name)));
         };
-        o.insert("printerPaper".into(), json!(on));
+        o.insert("printerPaper".into(), json!(on.name));
     }
     if let Some(pp) = paper {
         o.remove("paper");

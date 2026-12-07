@@ -71,7 +71,8 @@ spooler of craft-libs:
 - The sheet plotted (`layout`, else the one sheet `layouts` names) is printed on the printer's
   paper of that name and size, else the printer's paper of the same size (a bordered one before
   a borderless one). A sheet sized with `width`/`height` takes the printer's paper of that size,
-  and is refused when the printer has none.
+  in model space too. A sheet the printer has no paper of its size for is refused, even when a
+  paper of the printer has the sheet's paper name.
 - A CUPS queue without a PPD (a driverless queue the system made on the fly) is left out. A
   paper the printer no longer offers is refused rather than printed on its default paper; on
   Windows craft-print refuses a sheet size the driver has no paper for.
@@ -150,7 +151,8 @@ In the file name, characters other than letters, digits, spaces and `-_()+,` bec
 - `plot {device?, paper?, …}` plots with `device`, or with the layout's page setup device.
   - The device sets the output and resolution.
   - `paper` (one of the device's papers) sets the size and margins for this plot.
-  - A model-space plot without `paper` uses the device's default paper and orientation.
+  - A model-space plot without `paper`, `width` and `height` uses the device's default paper and
+    orientation.
   - For Model plots, `center` defaults to `true`, preserving the existing centered output. Set
     `center: false` with `offset: [x, y]` to place the plotted bounds' lower-left corner from the
     printable area's lower-left origin; offsets are millimetres, default to `[0, 0]`, and are

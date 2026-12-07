@@ -1182,8 +1182,10 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         *open = false;
     }
     if !*open {
-        // Closed or cancelled: a Print... waiting for the printers is dropped with it.
+        // Closed or cancelled: a Print... waiting for the printers is dropped with it, also one
+        // whose printer turned up in this very frame.
         set_temp(ctx, PLOT_NOW, false);
+        ok = false;
     }
     if pick {
         // The dialog comes back with these settings and the picked window (`plot_window_resume`).
@@ -1206,14 +1208,14 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         let mut params = plot_params(&st, None);
         let target = st.target.clone();
         // The device as it is now, not as the dialog's device list (kept a while) last saw it: a
-        // printer listed since prints rather than asking for a file.
-        let printer = printer || cadcraft_engine::cmd::plotters::find_device(&st.page.device).is_some_and(|d| d.system);
+        // printer listed since prints rather than asking for a file, and one gone since (a user
+        // plotter of that name, say) asks for one.
+        let printer = cadcraft_engine::cmd::plotters::find_device(&st.page.device).is_some_and(|d| d.system);
         if printer {
             if let Some(o) = params.as_object_mut() {
                 o.insert("copies".into(), json!(st.copies.max(1)));
             }
-            let device = st.page.device.clone();
-            run_plot(app, params, &target, Some(&device));
+            run_plot(app, params, &target);
         } else if app.services.pick_save.is_some() {
             let title = app.session.state().map(|s| s.title.clone()).unwrap_or_default();
             let stem = std::path::Path::new(&title).file_stem().map(|s| s.to_string_lossy().to_string()).filter(|s| !s.is_empty());
@@ -1224,26 +1226,26 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                 if let Some(o) = params.as_object_mut() {
                     o.insert("path".into(), json!(path));
                 }
-                run_plot(app, params, &target, None);
+                run_plot(app, params, &target);
                 Ok(Value::Null)
             });
         } else {
-            run_plot(app, params, &target, None);
+            run_plot(app, params, &target);
         }
     }
     action
 }
 
 /// Plot with the Plot dialog's settings: it closes, and opens again when the plot fails.
-/// `printer` names the system printer the plot is sent to.
-fn run_plot(app: &mut CadApp, params: Value, target: &str, printer: Option<&str>) {
+fn run_plot(app: &mut CadApp, params: Value, target: &str) {
     if app.ui.dialog.as_deref() == Some("plot") {
         app.ui.dialog = None;
     }
     match app.run("plot", params) {
         Ok(r) => {
-            // What the plot did, as the engine says: the device decides, there, between printing and a file.
-            let printed = r.get("printer").and_then(Value::as_str).or(printer);
+            // What the plot did, as the engine says alone: the device decides, there, between
+            // printing and a file, so a job is reported only when the engine sent one.
+            let printed = r.get("printer").and_then(Value::as_str);
             let msg = match (printed, r.get("path").and_then(Value::as_str)) {
                 (Some(device), _) => {
                     crate::tf!("Sent {target} to {device} (job {job})", target = target, device = device, job = r["job"].as_str().unwrap_or("?"))
