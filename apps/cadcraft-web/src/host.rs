@@ -17,7 +17,8 @@
 //!   make a file the document, so `saveAs` is always `false`.
 //! - `cadcraft:dirty` whenever unsaved changes appear or go away, `cadcraft:failed` when the app
 //!   couldn't start and when a file the host sent with `cadcraft:open`, or one picked or dropped
-//!   in the app, couldn't be opened.
+//!   in the app, couldn't be opened. A LISP file is loaded rather than opened, and a load error
+//!   shows on the command line only.
 //!
 //! In both host modes the app starts on the Start tab rather than an empty Drawing1, and the
 //! host guards leaving the page.
