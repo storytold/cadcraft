@@ -280,10 +280,10 @@ impl Interactive for UndoM {
         "UNDO"
     }
     fn prompt(&self, s: &Session) -> Prompt {
-        let control = s.state().map(|st| st.undo_ctl.control).unwrap_or_default();
+        let control = s.try_state().map(|st| st.undo_ctl.control).unwrap_or_default();
         let ask = if control == Control::None && self.ask == UndoAsk::Main { UndoAsk::Control } else { self.ask };
         let yes_no = |b: bool| if b { "Yes" } else { "No" };
-        let ctl = s.state().map(|st| st.undo_ctl.clone()).unwrap_or_default();
+        let ctl = s.try_state().map(|st| st.undo_ctl.clone()).unwrap_or_default();
         match ask {
             UndoAsk::Auto => Prompt::new("Enter UNDO Auto mode", Accept::TEXT).kw(&["ON", "OFF"]).default(if ctl.auto { "ON" } else { "OFF" }),
             UndoAsk::Control => {
