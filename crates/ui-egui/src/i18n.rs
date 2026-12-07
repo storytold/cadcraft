@@ -363,7 +363,6 @@ pub static LANGUAGES: [Language; 26] = [
 /// primary-language fallback (`pt-BR`). Region matching is restricted to the language portion
 /// before any BCP 47 extension or private-use singleton (`x`, `u`, `t`, …) per RFC 5646 §2.1.
 pub fn locale_language(tag: &str) -> Option<&'static str> {
-
     resolve_locale(tag, |_| true)
 }
 
