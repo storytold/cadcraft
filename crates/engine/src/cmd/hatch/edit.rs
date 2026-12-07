@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 
 use super::assoc::{detach, same_shape};
 use super::{
-    GRADIENT_NAMES, ORIGIN_KW, OriginMode, boundary_object, closed_loop, dedup_loops, gradient_name, island_style, loops_at, loops_from_handles,
-    same_loop,
+    GRADIENT_NAMES, ORIGIN_KW, OriginMode, boundary_loops, boundary_object, closed_loop, dedup_loops, gradient_name, island_style, loops_at,
+    loops_from_handles, same_loop,
 };
 use crate::cmd::helpers::lwpoly;
 use crate::cmd::{bad, bool_or, point_param, points_param, size_param, str_param, targets};
@@ -404,6 +404,11 @@ fn boundary_changes(s: &Session, p: &Value, hs: &[Handle]) -> Result<(Vec<HatchL
             }
             handles.push(h);
         }
+        // An open curve must close a boundary with the others given, not be dropped silently.
+        let used = boundary_loops(d, &handles).1;
+        if let Some(h) = handles.iter().find(|h| !used.contains(h)) {
+            return Err(bad("hatchedit", format!("boundary object {} closes no boundary with the others given", h.hex())));
+        }
         if !handles.is_empty() {
             added.extend(loops_from_handles(s, &handles)?);
         }
@@ -615,6 +620,9 @@ pub(crate) struct HatchEditM {
     ask: Ask,
     /// Properties typed so far (pattern, scale, angle in degrees).
     props: serde_json::Map<String, Value>,
+    /// Objects picked at "add Object" that don't close a boundary yet: the LINEs of a figure,
+    /// picked one at a time, are added together once they close it.
+    added: Vec<Handle>,
 }
 
 impl HatchEditM {
@@ -623,7 +631,7 @@ impl HatchEditM {
             .doc()
             .map(|d| s.selection().into_iter().filter(|h| matches!(d.entity(*h).map(|e| &e.kind), Some(EntityKind::Hatch(_)))).collect())
             .unwrap_or_default();
-        HatchEditM { hatches, ask: Ask::Option, props: serde_json::Map::new() }
+        HatchEditM { hatches, ask: Ask::Option, props: serde_json::Map::new(), added: Vec::new() }
     }
     fn first(&self, s: &Session) -> Option<Hatch> {
         let d = s.doc().ok()?;
@@ -723,7 +731,39 @@ impl Interactive for HatchEditM {
                 Ok(Step::Continue)
             }
             (Ask::AddPoint, Input::Point(p)) => self.apply(s, json!({ "addPoints": [[p.x, p.y]] })),
-            (Ask::AddObject, Input::Pick(hs)) => self.apply(s, json!({ "addBoundary": hs.iter().map(|h| h.hex()).collect::<Vec<_>>() })),
+            (Ask::AddObject, Input::Pick(hs)) => {
+                let used = {
+                    let d = s.doc()?;
+                    for h in hs {
+                        if !self.added.contains(&h) && d.entity(h).is_some_and(|e| boundary_object(d, e)) {
+                            self.added.push(h);
+                        }
+                    }
+                    boundary_loops(d, &self.added).1
+                };
+                // Added once every object picked so far is part of a boundary.
+                if !self.added.is_empty() && self.added.iter().all(|h| used.contains(h)) {
+                    let hs: Vec<String> = std::mem::take(&mut self.added).iter().map(|h| h.hex()).collect();
+                    return self.apply(s, json!({ "addBoundary": hs }));
+                }
+                s.echo(if self.added.is_empty() {
+                    "No closed boundary objects selected.".to_string()
+                } else {
+                    format!("{} found; they close no boundary yet", self.added.len())
+                });
+                Ok(Step::Continue)
+            }
+            (Ask::AddObject, Input::Enter) if !self.added.is_empty() => {
+                // Enter adds the boundaries closed so far and leaves out the other objects.
+                let used = boundary_loops(s.doc()?, &self.added).1;
+                let hs: Vec<String> = self.added.iter().filter(|h| used.contains(h)).map(|h| h.hex()).collect();
+                if hs.is_empty() {
+                    s.echo("The selected objects close no boundary.");
+                    return Ok(Step::Done);
+                }
+                s.echo(format!("{} selected object(s) close no boundary and are left out", self.added.len() - hs.len()));
+                self.apply(s, json!({ "addBoundary": hs }))
+            }
             (Ask::AddPoint | Ask::AddObject, Input::Enter) => Ok(Step::Done),
             (Ask::AddPoint | Ask::AddObject, _) => Ok(Step::Continue),
             (Ask::Remove, _) => {

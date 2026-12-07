@@ -64,6 +64,7 @@ pub(super) fn run_hatchpick(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("hatchpick", "give internal `points` or boundary `handles`"));
     }
     let mut picks = HatchPicks::default();
+    let mut left_out = 0usize;
     if given("points") {
         let pts = points_param(p, "points").ok_or_else(|| bad("hatchpick", "`points` is an array of [x, y]"))?;
         if pts.len() > MAX_PICKS {
@@ -79,13 +80,21 @@ pub(super) fn run_hatchpick(s: &mut Session, p: &Value) -> Result<Value> {
         if hs.len() > MAX_PICKS {
             return Err(bad("hatchpick", format!("at most {MAX_PICKS} objects")));
         }
-        // A closed object, or one of the open curves (LINEs) that close a boundary together.
+        // Kept: closed objects and the open curves (LINEs) that close a boundary together; the
+        // rest is left out and counted, as the interactive picks do. None at all is an error.
         let (_, used) = boundary_loops(s.doc()?, &hs);
+        let mut seen = std::collections::HashSet::new();
         for h in hs {
-            if !used.contains(&h) {
-                return Err(bad("hatchpick", format!("{} is not a closed object or part of a closed boundary", h.hex())));
+            if used.contains(&h) {
+                if seen.insert(h) {
+                    picks.handles.push(h);
+                }
+            } else {
+                left_out += 1;
             }
-            picks.handles.push(h);
+        }
+        if picks.handles.is_empty() {
+            return Err(bad("hatchpick", "no selected object is closed or closes a boundary with the others"));
         }
         if picks.points.is_empty() {
             picks.mode = PickMode::Objects;
@@ -94,6 +103,7 @@ pub(super) fn run_hatchpick(s: &mut Session, p: &Value) -> Result<Value> {
     let out = json!({
         "points": picks.points.iter().map(|q| [q.x, q.y]).collect::<Vec<_>>(),
         "handles": picks.handles.iter().map(|h| h.hex()).collect::<Vec<_>>(),
+        "leftOut": left_out,
     });
     s.hatch_picks = Some(picks);
     Ok(out)
