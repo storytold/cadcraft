@@ -2,6 +2,36 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.3 — 2026-12-07 — третий круг ревью: DWG-потери, перенос из удалённого макета, Connecting
+
+- #3937, голова `b2f1bbfc` (было `458ecc31`): три новых треда CodeRabbit
+  22:45Z — 2 major + 1 minor; все закрыты ответом и resolve (25/25).
+- DWG-потери: `plan` считает `not_saved` на чертеже, который пишет, —
+  `not_saved_as(state().drawing(), save_version.max(R2004))` для DWG; DXF
+  остаётся на `loss_on_save` (там хостовый чертёж уже был). Правка в
+  `collab-commit`, не в `engine`: `main` переписал `cmd/file.rs`, изменение
+  там конфликтует и для пуша нужен `workflow` scope. Тест
+  `a_dwg_commit_counts_the_host_drawing_while_the_block_editor_is_open`
+  открывает Block Editor, кладёт `ACAD_PROXY_ENTITY` в host model space и
+  проверяет `not_saved` и `may_publish == false` на `plan(..., Dwg)`.
+- Перенос H из удаляемого Sheet в Model: `diff_all` шлёт `EntityDelete(H)`
+  для handle, который выживает вне удаляемого макета, до создания; каскад
+  `LayoutDelete` остаётся для остальных. Тест
+  `a_transfer_out_of_a_deleted_layout_deletes_before_it_creates` — round-trip
+  `apply` без `Duplicate`.
+- `Connecting` не гаснет от `enqueue`: `refresh` (очередь) сохраняет
+  `Connecting`, отдельный `settle` срабатывает на ответ (applied/repeated/
+  rejected) и считает `InSync`/`Pending` по outbox. Тест
+  `queueing_while_connecting_keeps_the_connecting_state`.
+- Ветка снова merge-tree rc 0 против `origin/main` `9b787dab` (после отката
+  правки `engine`); PR `MERGEABLE`/`UNSTABLE`, 25/25 тредов resolved.
+- Гейты не прогонялись: `agents` — `Permission denied` (ключ и пароль),
+  `remote-build.sh` отказ. Пункт очереди: тесты трёх крейтов,
+  `ui-egui --features collab`, `xtask ci` на `b2f1bbfc`; зелёным не считается.
+- Остаток `loss_on_save` (DWG-ветка читает активный документ) — общий баг
+  движка, виден и в интерактивном сохранении; отдельный upstream-PR после
+  `workflow` scope или синка `main`.
+
 ## 5.2 — 2026-12-07 — ревью #3937: свойства записей, переносы, layer-merge, moves
 
 - Закрыты шесть открытых находок CodeRabbit по `diff`/`apply`; четыре уже
@@ -61,16 +91,20 @@
 
 ## Next session
 
-1. Гейты на хосте `agents` на голове ветки: тесты трёх крейтов и
+1. Гейты на хосте `agents` на голове `b2f1bbfc`: тесты трёх крейтов и
    `ui-egui --features collab`, затем `cargo xtask ci`. Хост чинится
    (build-host-credentials), зелёным до прогона не считается.
-2. `impl Transport` для сокета и host-bridge — только реализация трейта,
+2. Upstream-остаток: DWG-ветка `loss_on_save` в `engine` читает активный
+   документ (блок при открытом Block Editor), как и интерактивное сохранение;
+   нужен отдельный PR от свежего `main` — ветка от `main` упирается в
+   `workflow` scope форка.
+3. `impl Transport` для сокета и host-bridge — только реализация трейта,
    драйвер и сессия не меняются.
-3. Маппинг кабинета на `craft_cloud` (`Entry::etag`/`writable`,
+4. Маппинг кабинета на `craft_cloud` (`Entry::etag`/`writable`,
    `Event::Saved`, `Fault::Conflict`), затем `Room`/`net` из
    `collab/2938-threads`.
-4. Следующий инкремент ядра по `adapters.md` §4: переменные header и активный
+5. Следующий инкремент ядра по `adapters.md` §4: переменные header и активный
    layout (сейчас вне change set), затем типы линий/стили — отдельными PR с
    conformance-тестами.
-5. impl общих session/presence трейтов — когда появится контрактный PR
+6. impl общих session/presence трейтов — когда появится контрактный PR
    RFC-0020; `Texts` — после вердикта по `craft-crdt` #345.
