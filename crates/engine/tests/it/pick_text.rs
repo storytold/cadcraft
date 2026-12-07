@@ -142,22 +142,42 @@ fn bounding_box_edges_pick_nothing() {
     assert_eq!(pick(d, &Space::Model, Vec2::new(mid_x, b.min.y), 0.01), None, "bottom edge, between the definition points");
     assert_eq!(pick(d, &Space::Model, Vec2::new(mid_x, 30.0), 0.01), Some(h), "the dimension line still is");
 
-    // A block of a diagonal line and a text, and a reference with an attribute.
+    // A block of a diagonal line, a text and an attribute definition, each value a word with a
+    // wide gap between its letters, and a reference with an attribute. The block's text was
+    // already picked on its strokes, never inside its box; a block reference never had its box
+    // edges as pick lines.
     let mut s = Session::new();
     let l = s.execute("line", &json!({"points": [[0, 0], [10, 10]]})).unwrap()["handles"][0].clone();
-    let t = s.execute("text", &json!({"at": [20, 0], "height": 2, "text": "TAG"})).unwrap()["handle"].clone();
-    let a = s.execute("attdef", &json!({"tag": "ID", "prompt": "Id", "default": "A1", "at": [20, 5], "height": 2})).unwrap()["handle"].clone();
+    let t = s.execute("text", &json!({"at": [20, 0], "height": 2, "text": "I      I"})).unwrap()["handle"].clone();
+    let a = s.execute("attdef", &json!({"tag": "ID", "prompt": "Id", "default": "I      I", "at": [20, 5], "height": 2})).unwrap()["handle"].clone();
     s.execute("block", &json!({"name": "Mark", "base": [0, 0], "handles": [l, t, a]})).unwrap();
     let r = s.execute("insert", &json!({"name": "Mark", "at": [100, 100]})).unwrap();
     let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
     let d = s.doc().unwrap();
-    let b = entity_bounds(d, d.entity(h).unwrap(), 0);
-    // On the box's bottom edge, away from the line: nothing.
-    assert_eq!(pick(d, &Space::Model, Vec2::new(108.0, b.min.y), 0.01), None);
-    // On the line, and inside the block's text and the attribute: the reference.
+    let EntityKind::Insert(ins) = &d.entity(h).unwrap().kind else { unreachable!() };
+    let attribute = turned_box(d, &ins.attribs[0].text).0;
+    let block_text = turned_box(d, &text_def(d, "Mark")).0 + Vec2::new(100.0, 100.0);
+    // In the gap between the letters, inside the boxes: the reference.
+    assert_eq!(pick(d, &Space::Model, block_text, 0.01), Some(h), "between the letters of the block's text");
+    assert_eq!(pick(d, &Space::Model, attribute, 0.01), Some(h), "between the letters of the attribute");
+    // On the line: the reference; on the box's bottom edge, away from the line: nothing.
     assert_eq!(pick(d, &Space::Model, Vec2::new(105.0, 105.0), 0.01), Some(h));
-    assert_eq!(pick(d, &Space::Model, Vec2::new(121.5, 100.8), 0.01), Some(h), "the block's text");
-    assert_eq!(pick(d, &Space::Model, Vec2::new(121.0, 105.8), 0.01), Some(h), "the attribute");
+    let b = entity_bounds(d, d.entity(h).unwrap(), 0);
+    assert_eq!(pick(d, &Space::Model, Vec2::new(108.0, b.min.y), 0.01), None);
+}
+
+/// The first TEXT of block `name`.
+fn text_def(d: &cadcraft_engine::doc::Drawing, name: &str) -> cadcraft_engine::doc::Text {
+    d.block(name).unwrap().entities.iter().find_map(|e| if let EntityKind::Text(t) = &e.kind { Some(t.clone()) } else { None }).unwrap()
+}
+
+/// The centre of the box around what `t` draws, turned with it, and that box's upright corners
+/// (the box around the turned text, whose corners hold nothing drawn when it is turned).
+fn turned_box(d: &cadcraft_engine::doc::Drawing, t: &cadcraft_engine::doc::Text) -> (Vec2, [Vec2; 4]) {
+    let (shaped, _) = render::place_text_entity(d, t, &t.value);
+    let pts: Vec<Vec2> = shaped.strokes.into_iter().flatten().chain(shaped.glyphs.into_iter().flatten().flatten()).collect();
+    let b = Bounds2::from_points(pts.iter().map(|q| q.rotate(-t.rotation)));
+    (b.center().rotate(t.rotation), Bounds2::from_points(pts.iter().copied()).corners())
 }
 
 /// A fence, a crossing window and a crossing polygon across a block reference's text select it,
@@ -283,4 +303,117 @@ fn attribute_text_picks_only_what_attdisp_shows() {
     assert_eq!(pick(d, &Space::Model, text, 0.01), Some(h));
     assert_eq!(cadcraft_engine::select::pick_in(d, &Space::Model, &frozen, text, 0.01), None);
     assert!(cadcraft_engine::select::select_window_in(d, &Space::Model, &frozen, inside_shown, true).is_empty());
+}
+
+/// Each copy of a block array (MINSERT rows and columns) is picked inside its text, as the first
+/// one is.
+#[test]
+fn every_copy_of_a_block_array_is_picked_inside_its_text() {
+    let mut s = Session::new();
+    let t = s.execute("text", &json!({"at": [0, 0], "height": 2, "text": "I      I"})).unwrap()["handle"].clone();
+    s.execute("block", &json!({"name": "Word", "base": [0, 0], "handles": [t]})).unwrap();
+    let r = s.execute("minsert", &json!({"name": "Word", "at": [100, 100], "rows": 2, "columns": 3, "rowSpacing": 20, "columnSpacing": 50})).unwrap();
+    let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    let d = s.doc().unwrap();
+    let gap = turned_box(d, &text_def(d, "Word")).0 + Vec2::new(100.0, 100.0);
+    for (col, row) in [(0.0, 0.0), (2.0, 0.0), (1.0, 1.0), (2.0, 1.0)] {
+        let p = gap + Vec2::new(50.0 * col, 20.0 * row);
+        assert_eq!(pick(d, &Space::Model, p, 0.01), Some(h), "copy in column {col}, row {row}");
+    }
+    assert_eq!(pick(d, &Space::Model, gap + Vec2::new(25.0, 10.0), 0.01), None, "between the copies");
+}
+
+/// A constant attribute definition's value, which the block draws with its geometry, picks the
+/// reference inside its text, as an attribute does.
+#[test]
+fn a_constant_attribute_value_is_picked_inside_its_text() {
+    let mut s = Session::new();
+    let l = s.execute("line", &json!({"points": [[0, 0], [10, 10]]})).unwrap()["handles"][0].clone();
+    let a = s.execute("attdef", &json!({"tag": "KIND", "default": "I      I", "at": [20, 0], "height": 2})).unwrap()["handle"].clone();
+    let ah = Handle::parse_hex(a.as_str().unwrap()).unwrap();
+    s.doc_mut().unwrap().model.modify(ah, |e| {
+        let EntityKind::AttDef(a) = &mut e.kind else { panic!("expected an attribute definition") };
+        a.constant = true;
+    });
+    s.execute("block", &json!({"name": "Fixed", "base": [0, 0], "handles": [l, a]})).unwrap();
+    let r = s.execute("insert", &json!({"name": "Fixed", "at": [100, 100]})).unwrap();
+    let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    let d = s.doc().unwrap();
+    let EntityKind::Insert(ins) = &d.entity(h).unwrap().kind else { unreachable!() };
+    assert!(ins.attribs.is_empty(), "a constant definition gives the reference no attribute");
+    let def = d
+        .block("Fixed")
+        .unwrap()
+        .entities
+        .iter()
+        .find_map(|e| if let EntityKind::AttDef(a) = &e.kind { Some(a.text.clone()) } else { None })
+        .unwrap();
+    let gap = turned_box(d, &def).0 + Vec2::new(100.0, 100.0);
+    assert_eq!(pick(d, &Space::Model, gap, 0.01), Some(h));
+    s.cmdline("attdisp off").unwrap();
+    assert_eq!(pick(s.doc().unwrap(), &Space::Model, gap, 0.01), None, "ATTDISP Off hides it");
+}
+
+/// A turned text in a block, and the attribute of a turned reference, are picked inside the box
+/// along their baseline, not in the empty corners of the upright box around them.
+#[test]
+fn turned_block_text_and_attributes_are_picked_in_their_turned_box() {
+    let mut s = Session::new();
+    let l = s.execute("line", &json!({"points": [[0, 0], [0, -10]]})).unwrap()["handles"][0].clone();
+    let t = s.execute("text", &json!({"at": [20, 0], "height": 2, "text": "IIIIIIIIIIII", "rotation": 45})).unwrap()["handle"].clone();
+    let a = s.execute("attdef", &json!({"tag": "ID", "default": "IIIIIIIIIIII", "at": [-30, 0], "height": 2})).unwrap()["handle"].clone();
+    s.execute("block", &json!({"name": "Turned", "base": [0, 0], "handles": [l, t, a]})).unwrap();
+    let r = s.execute("insert", &json!({"name": "Turned", "at": [100, 100], "rotation": 30})).unwrap();
+    let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    let d = s.doc().unwrap();
+    let EntityKind::Insert(ins) = &d.entity(h).unwrap().kind else { unreachable!() };
+    // The attribute, in drawing coordinates, turned 30 degrees with the reference.
+    let (inside, corners) = turned_box(d, &ins.attribs[0].text);
+    assert_eq!(pick(d, &Space::Model, inside, 0.01), Some(h), "inside the attribute");
+    assert_eq!(pick(d, &Space::Model, corners[1], 0.01), None, "an empty corner of the attribute's upright box");
+    // The block's text, turned 45 degrees in the block and 30 more by the reference.
+    let mut text = text_def(d, "Turned");
+    text.rotation += 30f64.to_radians();
+    // Left-justified: placed by its insertion point alone.
+    assert!(text.align_pt.is_none());
+    text.insert = (text.insert.xy().rotate(30f64.to_radians()) + Vec2::new(100.0, 100.0)).to3(0.0);
+    let (inside, corners) = turned_box(d, &text);
+    assert_eq!(pick(d, &Space::Model, inside, 0.01), Some(h), "inside the block's text");
+    assert_eq!(pick(d, &Space::Model, corners[1], 0.01), None, "an empty corner of the text's upright box");
+}
+
+/// A dimension's text background (DIMTFILL), which is drawn without an outline, is hit on its
+/// closed boundary, not on its two triangles read as one polyline (whose diagonal crosses the text).
+#[test]
+fn a_dimension_text_background_is_hit_on_its_outline() {
+    use cadcraft_engine::select::hit_polylines;
+    let mut s = Session::new();
+    s.execute("setvar", &json!({"name": "DIMTFILL", "value": 1})).unwrap();
+    s.execute("dimlinear", &json!({"p1": [0, 0], "p2": [100, 0], "at": [50, 30], "text": "16.00"})).unwrap();
+    let d = s.doc().unwrap();
+    let dim = d.model.iter().last().unwrap();
+    let list = render::build_entities_in_viewport(d, std::iter::once(&**dim), &render::Options { text: false, ..Default::default() }, &[]);
+    let mask = list.prims.iter().find(|p| p.kind == render::Kind::Mask).expect("a text background");
+    let tris = list.points(mask).to_vec();
+    let polys = hit_polylines(d, dim, 0.01);
+    assert!(!polys.contains(&tris), "not the triangle list as a polyline: {polys:?}");
+    assert!(polys.iter().any(|pl| pl.len() > 3 && pl.first() == pl.last() && tris.iter().all(|q| pl.contains(q))), "one closed outline: {polys:?}");
+}
+
+/// A crossing polygon wholly inside a wipeout in a block selects the reference, as a crossing
+/// window there does.
+#[test]
+fn a_crossing_polygon_inside_a_block_wipeout_selects_the_reference() {
+    use cadcraft_engine::select::{select_polygon, select_window};
+    let mut s = Session::new();
+    let l = s.execute("line", &json!({"points": [[0, 0], [10, 10]]})).unwrap()["handles"][0].clone();
+    let w = s.execute("wipeout", &json!({"points": [[20, 0], [30, 0], [30, 10], [20, 10]]})).unwrap()["handle"].clone();
+    s.execute("block", &json!({"name": "Masked", "base": [0, 0], "handles": [l, w]})).unwrap();
+    let r = s.execute("insert", &json!({"name": "Masked", "at": [100, 100]})).unwrap();
+    let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    let d = s.doc().unwrap();
+    let bx = Bounds2::new(Vec2::new(124.0, 104.0), Vec2::new(126.0, 106.0));
+    assert_eq!(select_window(d, &Space::Model, bx, true), [h], "a crossing window");
+    let poly = [Vec2::new(124.0, 104.0), Vec2::new(126.0, 104.0), Vec2::new(125.0, 106.0)];
+    assert_eq!(select_polygon(d, &Space::Model, &poly, true), [h], "a crossing polygon");
 }
