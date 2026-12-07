@@ -547,8 +547,12 @@ fn write_plot_settings(w: &mut W, d: &Drawing, page: &PageSetup, model: bool, na
         let current = w.t.split_off(start);
         write_plot_settings(w, d, &kept.page, model, name);
         let baseline = w.t.split_off(start);
+        // A named setup read without plot flags (group 70) gets them when it is written again, so
+        // its Model kind is kept.
+        let no_flags = name.is_some() && !kept.tags.iter().any(|tag| tag.code == 70);
         let changed = |code| {
             (code == 1 && name.is_some())
+                || (code == 70 && no_flags)
                 || (matches!(code, 142 | 143 | 147) && page.scale != kept.page.scale)
                 || (code == 72
                     && (page.paper_mm != kept.page.paper_mm
@@ -561,7 +565,15 @@ fn write_plot_settings(w: &mut W, d: &Drawing, page: &PageSetup, model: bool, na
                                 .is_some_and(|(old, now)| matches!(old.i64(), 0 | 1) && old.i64() != now.i64()))))
                 || current.iter().find(|tag| tag.code == code) != baseline.iter().find(|tag| tag.code == code)
         };
+        // That group 70 goes where the written order has it: before the first kept group that
+        // comes after it there.
+        let after_flags: HashSet<i32> = current.iter().skip_while(|tag| tag.code != 70).skip(1).map(|tag| tag.code).collect();
+        let mut flags_due = no_flags;
         for tag in &kept.tags {
+            if flags_due && after_flags.contains(&tag.code) {
+                w.t.extend(current.iter().filter(|new| new.code == 70).cloned());
+                flags_due = false;
+            }
             if changed(tag.code) || (tag.code == 73 && !(0..=3).contains(&tag.i64())) {
                 if tag.code == 70
                     && let Some((now, before)) = current.iter().find(|tag| tag.code == 70).zip(baseline.iter().find(|tag| tag.code == 70))
@@ -577,7 +589,12 @@ fn write_plot_settings(w: &mut W, d: &Drawing, page: &PageSetup, model: bool, na
                 w.t.push(tag.clone());
             }
         }
-        w.t.extend(current.iter().filter(|tag| changed(tag.code) && !kept.tags.iter().any(|old| old.code == tag.code)).cloned());
+        w.t.extend(
+            current
+                .iter()
+                .filter(|tag| changed(tag.code) && !kept.tags.iter().any(|old| old.code == tag.code) && (tag.code != 70 || flags_due))
+                .cloned(),
+        );
     }
 }
 
@@ -917,7 +934,7 @@ fn kept_page_setup_dictionary(d: &Drawing) -> Option<usize> {
 }
 
 /// The AcDbPlotSettings groups of a named page setup, as kept groups.
-fn plot_settings_groups(d: &Drawing, s: &NamedPageSetup, name: Option<&str>) -> Vec<RawTag> {
+fn plot_settings_groups(d: &Drawing, s: &NamedPageSetup, page: &PageSetup, name: Option<&str>) -> Vec<RawTag> {
     let mut w = W {
         t: Vec::new(),
         next: 0,
@@ -929,17 +946,99 @@ fn plot_settings_groups(d: &Drawing, s: &NamedPageSetup, name: Option<&str>) -> 
         reactors: HashMap::new(),
         xdicts: HashMap::new(),
     };
-    write_plot_settings(&mut w, d, &s.page, s.model, name);
+    write_plot_settings(&mut w, d, page, s.model, name);
     w.t.iter().map(|t| RawTag { code: t.code, value: t.str() }).collect()
 }
 
-/// Whether a named page setup is as its file had it (so its kept object is written back as read).
+/// Whether a named page setup is as its file had it (so its kept object is written back as read):
+/// its name, kind and page compared with those it was read with.
 fn page_setup_unchanged(s: &NamedPageSetup) -> bool {
-    s.file.as_ref().is_some_and(|x| {
-        x.name == s.name
-            && x.model == s.model
-            && s.page.file_plot_settings.as_ref().is_some_and(|k| k.page == PageSetup { file_plot_settings: None, ..s.page.clone() })
-    })
+    s.file.as_ref().is_some_and(|x| x.name == s.name && x.model == s.model && x.page == s.page)
+}
+
+/// The page a named setup is written with: its page over the groups of the object it was read
+/// from (whatever page it was given since, such as another setup's), so the groups CADCraft
+/// doesn't model stay its own.
+fn named_page(s: &NamedPageSetup) -> std::borrow::Cow<'_, PageSetup> {
+    match &s.file {
+        Some(x) if s.page.file_plot_settings != x.page.file_plot_settings => {
+            std::borrow::Cow::Owned(PageSetup { file_plot_settings: x.page.file_plot_settings.clone(), ..s.page.clone() })
+        }
+        _ => std::borrow::Cow::Borrowed(&s.page),
+    }
+}
+
+/// The CADCraft paper-unit marker (PSUNITS xdata: 0 inches, 1 millimetres, 2 follows
+/// MEASUREMENT) a named setup written with plot paper units `units` (group 72) needs, as the
+/// reader takes it (`dxf_read::objects::page_setup`): without a marker, 1 reads as millimetres
+/// and anything else as following MEASUREMENT. So explicit inches always need one, millimetres
+/// only when group 72 is not 1 (kept as the file had it), and following MEASUREMENT only when it
+/// is 1.
+fn named_unit_marker(page: &PageSetup, units: Option<i64>) -> Option<i64> {
+    match page.paper_mm {
+        Some(false) => Some(0),
+        Some(true) if units != Some(1) => Some(1),
+        None if units == Some(1) => Some(2),
+        _ => None,
+    }
+}
+
+/// The plot paper units (group 72) among written AcDbPlotSettings groups.
+fn written_units(groups: &[RawTag]) -> Option<i64> {
+    groups.iter().find(|t| t.code == 72).and_then(|t| t.value.trim().parse().ok())
+}
+
+/// `xdata` (kept groups from a 1001 on) with CADCraft's paper-unit marker set to `marker`: any
+/// marker it had is taken out, the new one goes at the end of CADCraft's xdata (a CADCraft block
+/// is added at the end when there is none), and a CADCraft block left empty is dropped. Other
+/// applications' xdata stays as it is.
+fn with_unit_marker(xdata: &[RawTag], marker: Option<i64>) -> Vec<RawTag> {
+    let ours = |t: &RawTag| t.code == 1001 && t.value.trim().eq_ignore_ascii_case(dxf_ext::APP);
+    // Blocks: each from a 1001 to the next.
+    let mut blocks: Vec<Vec<RawTag>> = Vec::new();
+    for t in xdata {
+        if t.code == 1001 || blocks.is_empty() {
+            blocks.push(Vec::new());
+        }
+        if let Some(b) = blocks.last_mut() {
+            b.push(t.clone());
+        }
+    }
+    let mut placed = false;
+    let mut out = Vec::with_capacity(xdata.len() + 6);
+    for block in blocks {
+        if !block.first().is_some_and(ours) {
+            out.extend(block);
+            continue;
+        }
+        // The block without its PSUNITS lists, as the reader finds them (text kept as it was).
+        let mut body: Vec<Tag> = block[1..].iter().map(|t| Tag::s(t.code, t.value.clone())).collect();
+        dxf_ext::remove_xdata_lists(&mut body, "PSUNITS");
+        let mut kept = vec![block[0].clone()];
+        kept.extend(body.iter().map(|t| RawTag { code: t.code, value: t.str() }));
+        if !placed && let Some(m) = marker {
+            kept.extend(unit_marker_groups(m));
+            placed = true;
+        }
+        if kept.len() > 1 {
+            out.extend(kept);
+        }
+    }
+    if !placed && let Some(m) = marker {
+        out.push(RawTag { code: 1001, value: dxf_ext::APP.into() });
+        out.extend(unit_marker_groups(m));
+    }
+    out
+}
+
+/// The PSUNITS list of CADCraft's xdata.
+fn unit_marker_groups(marker: i64) -> [RawTag; 4] {
+    [
+        RawTag { code: 1000, value: "PSUNITS".into() },
+        RawTag { code: 1002, value: "{".into() },
+        RawTag { code: 1070, value: marker.to_string() },
+        RawTag { code: 1002, value: "}".into() },
+    ]
 }
 
 /// The drawing's kept data with its named page setups put into the `ACAD_PLOTSETTINGS`
@@ -1034,9 +1133,12 @@ pub(crate) fn page_setups_foreign(d: &Drawing) -> Option<Foreign> {
                     let tags = &f.objects[i].tags;
                     let start = tags.iter().position(|t| t.code == 100 && t.value == "AcDbPlotSettings").map_or(tags.len(), |p| p + 1);
                     let end = tags.iter().position(|t| t.code == 1001).unwrap_or(tags.len()).max(start);
+                    let page = named_page(s);
+                    let groups = plot_settings_groups(d, s, &page, Some(&s.name));
+                    let marker = named_unit_marker(&page, written_units(&groups));
                     let mut new = tags[..start].to_vec();
-                    new.extend(plot_settings_groups(d, s, Some(&s.name)));
-                    new.extend_from_slice(&tags[end..]);
+                    new.extend(groups);
+                    new.extend(with_unit_marker(&tags[end..], marker));
                     out.objects[i].tags = new;
                 }
                 *h
@@ -1051,7 +1153,11 @@ pub(crate) fn page_setups_foreign(d: &Drawing) -> Option<Foreign> {
                     RawTag { code: 330, value: dict.hex() },
                     RawTag { code: 100, value: "AcDbPlotSettings".into() },
                 ];
-                tags.extend(plot_settings_groups(d, s, Some(&s.name)));
+                let page = named_page(s);
+                let groups = plot_settings_groups(d, s, &page, Some(&s.name));
+                let marker = named_unit_marker(&page, written_units(&groups));
+                tags.extend(groups);
+                tags.extend(with_unit_marker(&[], marker));
                 added.push(ForeignObject { handle: h, kind: "PLOTSETTINGS".into(), tags });
                 h
             }
@@ -1113,7 +1219,17 @@ fn write_page_setup_objects(w: &mut W, d: &Drawing, root_dict: &str, dict: &str,
         w.group("ACAD_REACTORS", 330, &[dict]);
         w.s(330, dict);
         w.s(100, "AcDbPlotSettings");
-        write_plot_settings(w, d, &s.page, s.model, Some(&s.name));
+        let page = named_page(s);
+        let start = w.t.len();
+        write_plot_settings(w, d, &page, s.model, Some(&s.name));
+        let units = w.t[start..].iter().find(|t| t.code == 72).map(Tag::i64);
+        if let Some(m) = named_unit_marker(&page, units) {
+            w.s(1001, dxf_ext::APP);
+            w.s(1000, "PSUNITS");
+            w.s(1002, "{");
+            w.i(1070, m);
+            w.s(1002, "}");
+        }
     }
 }
 

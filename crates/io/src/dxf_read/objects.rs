@@ -37,12 +37,14 @@ pub(super) struct Objects<'a> {
     pub(super) sortents: Vec<(String, HashMap<Handle, u64>)>,
     /// WIPEOUTVARIABLES: the drawing's WIPEOUTFRAME (0 = frames hidden, 1 = shown).
     wipeout_frame: Option<i64>,
-    /// PLOTSETTINGS objects: handle (upper case) → groups (the first object with that handle).
-    /// Those the `ACAD_PLOTSETTINGS` dictionary lists are the named page setups.
-    plot_settings: HashMap<String, &'a [Tag]>,
+    /// PLOTSETTINGS objects: handle → groups (the first object with that handle). Those the
+    /// `ACAD_PLOTSETTINGS` dictionary lists are the named page setups.
+    plot_settings: HashMap<Handle, &'a [Tag]>,
     /// The named object dictionary's handle (upper case): the first object of the section, when
     /// it is a dictionary.
     root: Option<String>,
+    /// DICTIONARY objects: handle -> groups (the first object with that handle).
+    dictionaries: HashMap<Handle, &'a [Tag]>,
     /// Whether an object has been read (so the next is not the first).
     started: bool,
 }
@@ -64,6 +66,11 @@ impl<'a> Objects<'a> {
             "DICTIONARY" => {
                 if first {
                     self.root = Some(h.clone());
+                }
+                if self.dictionaries.len() < MAX_OBJECTS
+                    && let Some(k) = Handle::parse_hex(&h)
+                {
+                    self.dictionaries.entry(k).or_insert(tags);
                 }
                 let mut name: Option<String> = None;
                 for t in tags {
@@ -94,7 +101,9 @@ impl<'a> Objects<'a> {
             "MLEADERSTYLE" if self.mleader_styles.len() < MAX_OBJECTS => self.mleader_styles.push((h, tags)),
             "GROUP" if self.groups.len() < MAX_OBJECTS => self.groups.push((h, tags)),
             "PLOTSETTINGS" if self.plot_settings.len() < MAX_OBJECTS => {
-                self.plot_settings.entry(h).or_insert(tags);
+                if let Some(k) = Handle::parse_hex(&h) {
+                    self.plot_settings.entry(k).or_insert(tags);
+                }
             }
             "WIPEOUTVARIABLES" => self.wipeout_frame = T(tags).i(70).filter(|v| (0..=2).contains(v)),
             "SORTENTSTABLE" if self.sortents.len() < MAX_OBJECTS => {
@@ -323,28 +332,24 @@ impl<'a> Objects<'a> {
     }
 
     /// The named page setups: the PLOTSETTINGS objects the named object dictionary's (first)
-    /// `ACAD_PLOTSETTINGS` dictionary lists and owns, in its order, each named by its dictionary
-    /// key. Every entry is one setup, also one whose name another entry has too: the object stays
-    /// in the drawing as read ([`cadcraft_doc::FileNamedPageSetup`]), and the model holds each of
-    /// them. An object without the AcDbPlotSettings subclass is not one: it stays as read.
+    /// `ACAD_PLOTSETTINGS` dictionary lists and owns, in its order, each named by its key in that
+    /// dictionary (the first, for an object listed again: the key a save writes it under). Every
+    /// entry is one setup, also one whose name another entry has too: the object stays in the
+    /// drawing as read ([`cadcraft_doc::FileNamedPageSetup`]), and the model holds each of them.
+    /// An object without the AcDbPlotSettings subclass is not one: it stays as read.
     fn apply_page_setups(&self, d: &mut Drawing) {
-        let Some(root) = &self.root else { return };
-        let Some(dict) = self
-            .entry_order
-            .iter()
-            .find(|(dict, h)| dict == root && self.names.get(h).is_some_and(|n| n.eq_ignore_ascii_case(crate::dxf_ext::PLOT_SETTINGS_KEY)))
-            .map(|(_, h)| h.as_str())
-        else {
-            return;
-        };
-        let Some(dictionary) = Handle::parse_hex(dict) else { return };
+        // Handles are compared as numbers: the writer matches them so, whatever their digits.
+        let Some(root) = self.root.as_deref().and_then(Handle::parse_hex).and_then(|h| self.dictionaries.get(&h)) else { return };
+        let key = crate::dxf_ext::PLOT_SETTINGS_KEY;
+        let Some((_, dictionary)) = dictionary_entries(root).into_iter().find(|(k, _)| k.eq_ignore_ascii_case(key)) else { return };
+        let Some(entries) = self.dictionaries.get(&dictionary) else { return };
         let mut taken = std::collections::HashSet::new();
         let mut objects = Vec::new();
-        for (owner_dict, h) in &self.entry_order {
-            if owner_dict != dict || d.page_setups.len() >= MAX_OBJECTS {
-                continue;
+        for (name, handle) in dictionary_entries(entries) {
+            if d.page_setups.len() >= MAX_OBJECTS {
+                break;
             }
-            let (Some(name), Some(tags), Some(handle)) = (self.names.get(h), self.plot_settings.get(h).copied(), Handle::parse_hex(h)) else {
+            let Some(tags) = self.plot_settings.get(&handle).copied() else {
                 continue;
             };
             // The plot settings end where the object's xdata starts: that is not a plot setting.
@@ -352,13 +357,14 @@ impl<'a> Objects<'a> {
             // As `page_setup` finds it (its plot settings start there).
             let subclass = tags[..end].iter().any(|t| t.code == 100 && t.str() == "AcDbPlotSettings");
             // An object listed twice is one setup.
-            if !subclass || owner(tags).as_deref() != Some(dict) || !taken.insert(h.as_str()) {
+            if !subclass || owner(tags).as_deref().and_then(Handle::parse_hex) != Some(dictionary) || !taken.insert(handle) {
                 continue;
             }
             let t = T(&tags[..end]);
             let model = t.i(70).is_some_and(|f| f & 1024 != 0);
-            let file = cadcraft_doc::FileNamedPageSetup { handle, name: name.clone(), model };
-            d.page_setups.push(cadcraft_doc::NamedPageSetup { name: name.clone(), model, page: page_setup(&t, tags), file: Some(file) });
+            let page = page_setup(&t, tags);
+            let file = cadcraft_doc::FileNamedPageSetup { handle, name: name.clone(), model, page: page.clone() };
+            d.page_setups.push(cadcraft_doc::NamedPageSetup { name, model, page, file: Some(file) });
             objects.push(handle);
         }
         if !objects.is_empty() {
@@ -423,6 +429,25 @@ impl<'a> Objects<'a> {
             dimassoc(d, tags);
         }
     }
+}
+
+/// A dictionary's entries in order: (key, entry handle), a key (group 3) paired with the next 350
+/// or 360 group (an entry whose handle doesn't parse is left out).
+fn dictionary_entries(tags: &[Tag]) -> Vec<(String, Handle)> {
+    let mut out = Vec::new();
+    let mut name: Option<String> = None;
+    for t in tags {
+        match t.code {
+            3 => name = Some(t.str()),
+            350 | 360 => {
+                if let (Some(n), Some(h)) = (name.take(), Handle::parse_hex(&t.str())) {
+                    out.push((n, h));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// An object's owner (its first group 330 outside a `102` group), upper case.

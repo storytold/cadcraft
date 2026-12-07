@@ -903,10 +903,14 @@ pub struct FileNamedPageSetup {
     /// The PLOTSETTINGS object's handle in the file (a kept object of [`crate::Foreign`]).
     pub handle: crate::Handle,
     /// The name (dictionary key) it was read with; for an object listed under several keys, the
-    /// last of them.
+    /// first of them.
     pub name: String,
     /// The Model kind it was read with.
     pub model: bool,
+    /// The page it was read with. A save compares the setup's page with this one, and writes a
+    /// changed page over this one's groups (so the groups CADCraft doesn't model stay), whatever
+    /// page the setup was given since.
+    pub page: PageSetup,
 }
 
 /// The named page setups a drawing read from its file ([`crate::Drawing::file_page_setups`]).

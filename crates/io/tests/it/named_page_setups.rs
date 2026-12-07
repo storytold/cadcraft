@@ -84,6 +84,19 @@ fn key_count(text: &str) -> usize {
     all_records(text).iter().flat_map(|(_, g)| g).filter(|g| g.0 == 3 && g.1 == "ACAD_PLOTSETTINGS").count()
 }
 
+/// The owner: the first group 330 outside the `102` groups.
+fn owner(groups: &[(i32, String)]) -> Option<&str> {
+    let mut inside = false;
+    for (code, value) in groups {
+        match code {
+            102 => inside = value.starts_with('{'),
+            330 if !inside => return Some(value),
+            _ => {}
+        }
+    }
+    None
+}
+
 fn group(groups: &[(i32, String)], code: i32) -> Option<&str> {
     groups.iter().find(|g| g.0 == code).map(|g| g.1.as_str())
 }
@@ -108,9 +121,16 @@ fn assert_foreign_data_kept(text: &str, context: &str) {
     let root_handle = group(root, 5).unwrap();
     assert_eq!(from(dict, 1001), [(1001, "TESTAPP".to_string()), (1000, "dict note".to_string())], "{context}: the dictionary's xdata");
     assert_eq!(&dict[1..4], [(102, "{ACAD_REACTORS".to_string()), (330, root_handle.to_string()), (102, "}".to_string())], "{context}: its reactor");
-    assert_eq!(group(dict, 330), Some(root_handle), "{context}: its owner");
+    assert_eq!(owner(dict), Some(root_handle), "{context}: its owner");
     let (_, a3) = records(text).into_iter().find(|(n, _)| n == "A3 for checking").unwrap();
-    assert_eq!(from(&a3, 1001), [(1001, "TESTAPP".to_string()), (1000, "kept text".to_string()), (1070, "7".to_string())], "{context}: xdata");
+    // The file's xdata, as it was (CADCraft may add its own after it: a paper-unit marker).
+    let xdata = from(&a3, 1001);
+    assert_eq!(
+        xdata[..3.min(xdata.len())],
+        [(1001, "TESTAPP".to_string()), (1000, "kept text".to_string()), (1070, "7".to_string())],
+        "{context}: xdata"
+    );
+    assert!(xdata[3.min(xdata.len())..].first().is_none_or(|g| *g == (1001, "CADCRAFT".to_string())), "{context}: {xdata:?}");
     let xdict = a3.windows(2).find(|w| w[0] == (102, "{ACAD_XDICTIONARY".to_string())).map(|w| w[1].1.clone()).expect("extension dictionary");
     let xd = by_handle(&recs, &xdict);
     assert_eq!(group(xd, 330), group(&a3, 5), "{context}: the extension dictionary is the setup's");
@@ -443,8 +463,14 @@ fn a_setup_whose_whole_page_is_replaced_keeps_its_name() {
     let mut d = read(source().as_bytes(), "source.dxf").unwrap();
     d.page_setups[0].page = PageSetup { device: "CADCraft PDF".into(), ..PageSetup::default() };
     let text = String::from_utf8(write(&d, "page.dxf").unwrap()).unwrap();
-    assert_eq!(group(&records(&text)[0].1, 1), Some("A3 for checking"));
+    let saved = &records(&text)[0].1;
+    assert_eq!(group(saved, 1), Some("A3 for checking"));
+    assert_eq!(group(saved, 2), Some("CADCraft PDF"));
+    // Groups CADCraft doesn't model stay as the file had them, however the page was built.
+    assert_eq!((group(saved, 6), group(saved, 46), group(saved, 47)), (Some("Named view"), Some("1.5"), Some("2.5")));
     assert_foreign_data_kept(&text, "page replaced");
+    let back = read(text.as_bytes(), "page.dxf").unwrap();
+    assert_eq!(back.page_setups[0].page.device, "CADCraft PDF");
 }
 
 #[test]
@@ -507,6 +533,7 @@ fn a_new_setup_gets_a_handle_of_its_own_next_to_the_largest_and_smallest_ones() 
 fn a_plotsettings_subclass_with_trailing_space_stays_as_read() {
     let src = source().replacen("100\nAcDbPlotSettings\n1\nA3 for checking", "100\nAcDbPlotSettings \n1\nA3 for checking", 1);
     let d = read(src.as_bytes(), "space.dxf").unwrap();
+    assert_eq!(d.page_setups.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Model draft"]);
     let text = String::from_utf8(write(&d, "space.dxf").unwrap()).unwrap();
     let want = records(&src).into_iter().find(|r| r.0 == "A3 for checking").unwrap().1;
     let got = records(&text).into_iter().find(|r| r.0 == "A3 for checking").expect("kept").1;
@@ -560,6 +587,182 @@ fn a_setup_whose_handle_an_entity_has_is_written_as_its_own_object() {
     assert_eq!(named, ["PLOTSETTINGS", "PLOTSETTINGS"], "{dict:?}");
     let back = read(text.as_bytes(), "shared.dxf").unwrap();
     assert_eq!(summary(&back), summary(&d));
+}
+
+#[test]
+fn a_setup_given_another_setups_page_is_saved_with_it() {
+    // "Model draft" has groups of its own CADCraft doesn't model (6, 46, 47).
+    let src = source();
+    let at = src.find("1\nModel draft\n2\n").unwrap();
+    let own = src[at..].replacen("6\nNamed view\n", "6\nOther view\n", 1).replacen("46\n1.5\n47\n2.5\n", "46\n3.5\n47\n4.5\n", 1);
+    let mut d = read(format!("{}{own}", &src[..at]).as_bytes(), "source.dxf").unwrap();
+    d.page_setups[0].page = d.page_setups[1].page.clone();
+    let text = String::from_utf8(write(&d, "copied.dxf").unwrap()).unwrap();
+    let back = read(text.as_bytes(), "copied.dxf").unwrap();
+    let got: Vec<(&str, &str, &str)> = back.page_setups.iter().map(|s| (s.name.as_str(), s.page.device.as_str(), s.page.paper.as_str())).collect();
+    assert_eq!(got, [("A3 for checking", "None", "ISO A4 (210.00 x 297.00 MM)"), ("Model draft", "None", "ISO A4 (210.00 x 297.00 MM)")]);
+    // Its own groups CADCraft doesn't model and its foreign data stay.
+    let saved = &records(&text)[0].1;
+    assert_eq!((group(saved, 6), group(saved, 46), group(saved, 47)), (Some("Named view"), Some("1.5"), Some("2.5")));
+    assert_foreign_data_kept(&text, "copied page");
+}
+
+#[test]
+fn a_setup_read_without_its_flags_can_be_made_a_model_one() {
+    // "A3 for checking" without group 70: a layout setup.
+    let src = source();
+    let at = src.find("1\nA3 for checking\n2\n").unwrap();
+    let src = format!("{}{}", &src[..at], src[at..].replacen("70\n688\n", "", 1));
+    let mut d = read(src.as_bytes(), "flags.dxf").unwrap();
+    assert!(!d.page_setups[0].model);
+    d.page_setups[0].model = true;
+    let text = String::from_utf8(write(&d, "flags.dxf").unwrap()).unwrap();
+    let back = read(text.as_bytes(), "flags.dxf").unwrap();
+    assert_eq!(back.page_setups.iter().map(|s| s.model).collect::<Vec<_>>(), [true, true]);
+    // Group 70 goes where the reference order has it: before group 72.
+    let (_, a3) = records(&text).into_iter().find(|(n, _)| n == "A3 for checking").unwrap();
+    let at = |code| a3.iter().position(|g| g.0 == code);
+    assert!(at(70).is_some() && at(70) < at(72), "{a3:?}");
+    assert_eq!(a3.iter().filter(|g| g.0 == 70).count(), 1, "{a3:?}");
+}
+
+#[test]
+fn a_setup_keeps_its_paper_units() {
+    // Explicit inches, explicit millimetres and inherited (a metric drawing), on a new setup in a
+    // new drawing, a new setup in the file's dictionary, and a setup the file had.
+    let units = [Some(false), Some(true), None];
+    let mut made = Drawing::new_metric();
+    for (i, u) in units.iter().enumerate() {
+        made.page_setups.push(NamedPageSetup {
+            name: format!("New {i}"),
+            model: false,
+            page: PageSetup { paper_mm: *u, ..PageSetup::default() },
+            file: None,
+        });
+    }
+    let text = String::from_utf8(write(&made, "units.dxf").unwrap()).unwrap();
+    let back = read(text.as_bytes(), "units.dxf").unwrap();
+    assert_eq!(back.page_setups.iter().map(|s| s.page.paper_mm).collect::<Vec<_>>(), units, "new drawing");
+    for u in units {
+        let mut d = read(source().as_bytes(), "source.dxf").unwrap();
+        d.page_setups[0].page.paper_mm = u;
+        d.page_setups.push(NamedPageSetup {
+            name: "Made here".into(),
+            model: false,
+            page: PageSetup { paper_mm: u, ..PageSetup::default() },
+            file: None,
+        });
+        let text = String::from_utf8(write(&d, "units.dxf").unwrap()).unwrap();
+        let back = read(text.as_bytes(), "units.dxf").unwrap();
+        assert_eq!((back.page_setups[0].page.paper_mm, back.page_setups[2].page.paper_mm), (u, u), "{u:?}");
+        // The file's xdata stays as it was, whatever CADCraft adds.
+        let (_, a3) = records(&text).into_iter().find(|(n, _)| n == "A3 for checking").unwrap();
+        assert!(
+            from(&a3, 1001).starts_with(&[(1001, "TESTAPP".to_string()), (1000, "kept text".to_string()), (1070, "7".to_string())]),
+            "{u:?}: {a3:?}"
+        );
+    }
+}
+
+#[test]
+fn an_edited_setup_replaces_a_paper_unit_marker_it_had() {
+    // A3 says millimetres twice: group 72 and a CADCraft PSUNITS marker next to other xdata.
+    let marker = "1001\nCADCRAFT\n1000\nOther\n1000\nPSUNITS\n1002\n{\n1070\n1\n1002\n}\n";
+    let src = source().replacen("1001\nTESTAPP\n1000\nkept text\n1070\n7\n", &format!("1001\nTESTAPP\n1000\nkept text\n1070\n7\n{marker}"), 1);
+    let mut d = read(src.as_bytes(), "marker.dxf").unwrap();
+    assert_eq!(d.page_setups[0].page.paper_mm, Some(true));
+    d.page_setups[0].page.paper_mm = Some(false);
+    let text = String::from_utf8(write(&d, "marker.dxf").unwrap()).unwrap();
+    let back = read(text.as_bytes(), "marker.dxf").unwrap();
+    assert_eq!(back.page_setups[0].page.paper_mm, Some(false));
+    let (_, a3) = records(&text).into_iter().find(|(n, _)| n == "A3 for checking").unwrap();
+    assert_eq!(a3.iter().filter(|g| *g == &(1000, "PSUNITS".to_string())).count(), 1, "{a3:?}");
+    // In the CADCraft xdata the object had, after what it held.
+    assert_eq!(from(&a3, 1001)[3..6], [(1001, "CADCRAFT".to_string()), (1000, "Other".to_string()), (1000, "PSUNITS".to_string())], "{a3:?}");
+    assert_eq!(a3.iter().filter(|g| g.0 == 1001).count(), 2, "{a3:?}");
+}
+
+#[test]
+fn an_edited_setup_keeps_millimetres_its_marker_gave() {
+    // A3 says inches in group 72 but millimetres in a CADCraft PSUNITS marker: the marker wins.
+    let src = source();
+    let at = src.find("1\nA3 for checking\n2\n").unwrap();
+    let src = format!("{}{}", &src[..at], src[at..].replacen("72\n1\n", "72\n0\n", 1));
+    let marker = "1001\nCADCRAFT\n1000\nPSUNITS\n1002\n{\n1070\n1\n1002\n}\n";
+    let src = src.replacen("1001\nTESTAPP\n1000\nkept text\n1070\n7\n", &format!("1001\nTESTAPP\n1000\nkept text\n1070\n7\n{marker}"), 1);
+    let mut d = read(src.as_bytes(), "mm.dxf").unwrap();
+    assert_eq!(d.page_setups[0].page.paper_mm, Some(true));
+    d.page_setups[0].page.scale = 0.02;
+    let text = String::from_utf8(write(&d, "mm.dxf").unwrap()).unwrap();
+    let back = read(text.as_bytes(), "mm.dxf").unwrap();
+    assert_eq!((back.page_setups[0].page.paper_mm, back.page_setups[0].page.scale), (Some(true), 0.02));
+}
+
+#[test]
+fn an_edited_setup_drops_a_paper_unit_marker_it_no_longer_needs() {
+    // A3 follows MEASUREMENT by its marker (2) over group 72 = 1, with or without other CADCraft
+    // xdata: that stays, and a CADCraft block left empty goes.
+    for (other, want) in [("1000\nOther\n", vec![(1001, "CADCRAFT".to_string()), (1000, "Other".to_string())]), ("", vec![])] {
+        let marker = format!("1001\nCADCRAFT\n{other}1000\nPSUNITS\n1002\n{{\n1070\n2\n1002\n}}\n");
+        let src = source().replacen("1001\nTESTAPP\n1000\nkept text\n1070\n7\n", &format!("1001\nTESTAPP\n1000\nkept text\n1070\n7\n{marker}"), 1);
+        let mut d = read(src.as_bytes(), "drop.dxf").unwrap();
+        assert_eq!(d.page_setups[0].page.paper_mm, None);
+        d.page_setups[0].page.paper_mm = Some(true);
+        let text = String::from_utf8(write(&d, "drop.dxf").unwrap()).unwrap();
+        let back = read(text.as_bytes(), "drop.dxf").unwrap();
+        assert_eq!(back.page_setups[0].page.paper_mm, Some(true));
+        let (_, a3) = records(&text).into_iter().find(|(n, _)| n == "A3 for checking").unwrap();
+        assert_eq!(from(&a3, 1001)[3..], want, "{a3:?}");
+    }
+}
+
+#[test]
+fn the_first_page_setup_dictionary_of_the_root_is_read() {
+    // The root lists a second, empty ACAD_PLOTSETTINGS dictionary after the first.
+    let src = source().replacen("3\nACAD_PLOTSETTINGS\n350\nFFF00\n", "3\nACAD_PLOTSETTINGS\n350\nFFF00\n3\nACAD_PLOTSETTINGS\n350\nFFF30\n", 1);
+    let at = src.rfind("0\nENDSEC\n0\nEOF\n").unwrap();
+    let head = "2\nOBJECTS\n0\nDICTIONARY\n5\n";
+    let root = src[src.find(head).unwrap() + head.len()..].lines().next().unwrap().to_string();
+    let src = format!("{}0\nDICTIONARY\n5\nFFF30\n330\n{root}\n100\nAcDbDictionary\n281\n1\n{}", &src[..at], &src[at..]);
+    let d = read(src.as_bytes(), "two.dxf").unwrap();
+    assert_eq!(d.page_setups.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["A3 for checking", "Model draft"]);
+}
+
+#[test]
+fn a_setup_listed_with_a_handle_written_another_way_keeps_its_name() {
+    // The page setup dictionary lists A3 as "Alias" with a leading zero first, then as itself.
+    let src = source().replacen("3\nA3 for checking\n350\nFFF01\n", "3\nAlias\n350\n0FFF01\n3\nA3 for checking\n350\nFFF01\n", 1);
+    let mut d = read(src.as_bytes(), "zero.dxf").unwrap();
+    assert_eq!(d.page_setups.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Alias", "Model draft"]);
+    // An edit of the other setup rewrites the dictionary: the name stays.
+    d.page_setups[1].page.scale = 0.02;
+    let text = String::from_utf8(write(&d, "zero.dxf").unwrap()).unwrap();
+    let back = read(text.as_bytes(), "zero.dxf").unwrap();
+    assert_eq!(back.page_setups.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Alias", "Model draft"]);
+}
+
+#[test]
+fn a_setups_name_is_its_key_in_the_page_setup_dictionary() {
+    // Another dictionary lists "A3 for checking" under an alias, after the page setup dictionary.
+    let alias = "0\nDICTIONARY\n5\nFFF20\n330\n0\n100\nAcDbDictionary\n281\n1\n3\nAlias\n350\nFFF01\n";
+    let src = source().replacen("1\nhello\n", &format!("1\nhello\n{alias}"), 1);
+    let d = read(src.as_bytes(), "alias.dxf").unwrap();
+    assert_eq!(d.page_setups.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["A3 for checking", "Model draft"]);
+}
+
+#[test]
+fn a_rename_of_an_object_listed_twice_survives_a_reopen() {
+    let objects = format!(
+        "0\nDICTIONARY\n5\nFFF00\n330\n{{root}}\n100\nAcDbDictionary\n281\n1\n3\nFirst\n350\nFFF01\n3\nLast\n350\nFFF01\n{}",
+        plot_settings("FFF01", "FFF00", "First", "DWG To PDF.pc3", "ISO_A3_(297.00_x_420.00_MM)", 688, ["", ""]),
+    );
+    let src = with_objects(&new_drawing_text(), &objects);
+    let mut d = read(src.as_bytes(), "alias.dxf").unwrap();
+    assert_eq!(d.page_setups.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["First"], "the first key names it, as the save writes it");
+    d.page_setups[0].name = "New".into();
+    let text = String::from_utf8(write(&d, "alias.dxf").unwrap()).unwrap();
+    let back = read(text.as_bytes(), "alias.dxf").unwrap();
+    assert_eq!(back.page_setups.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["New"]);
 }
 
 #[test]
