@@ -362,7 +362,8 @@ fn build_preview(state: &mut ImportPointsState) -> (Vec<Vec<String>>, usize, usi
                 continue;
             }
             if let Some((pt_id, n_sdr, e_sdr, z_sdr, code_sdr)) = parse_sdr_line(l) {
-                preview_rows.push(vec![pt_id, format!("{n_sdr:.3}"), format!("{e_sdr:.3}"), format!("{z_sdr:.3}"), code_sdr]);
+                let z_cell = z_sdr.map(|v| format!("{v:.3}")).unwrap_or_default();
+                preview_rows.push(vec![pt_id, format!("{n_sdr:.3}"), format!("{e_sdr:.3}"), z_cell, code_sdr]);
                 if preview_rows.len() >= 15 {
                     break;
                 }

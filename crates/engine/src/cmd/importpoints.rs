@@ -256,7 +256,8 @@ fn default_roles(len: usize) -> Vec<ColumnRole> {
 fn line_tokens(line: &str, is_sdr: bool, delimiter: &str) -> Option<Vec<String>> {
     if is_sdr {
         let (pt_id, north, east, z, code) = parse_sdr_line(line)?;
-        return Some(vec![pt_id, north.to_string(), east.to_string(), z.to_string(), code]);
+        let z_token = z.map(|v| v.to_string()).unwrap_or_default();
+        return Some(vec![pt_id, north.to_string(), east.to_string(), z_token, code]);
     }
     let parts = split_line(line, delimiter);
     if parts.is_empty() {
@@ -337,7 +338,7 @@ pub fn is_sdr_file(text: &str, path: &str) -> bool {
     false
 }
 
-pub fn parse_sdr_line(line: &str) -> Option<(String, f64, f64, f64, String)> {
+pub fn parse_sdr_line(line: &str) -> Option<(String, f64, f64, Option<f64>, String)> {
     let l = line.trim_matches(|c: char| c.is_whitespace() || c == '\0' || c == '\u{FEFF}');
     if l.len() < 4 {
         return None;
@@ -353,7 +354,7 @@ pub fn parse_sdr_line(line: &str) -> Option<(String, f64, f64, f64, String)> {
             let code_str = if l.len() >= 69 { l.get(68..84.min(l.len())).unwrap_or("").trim() } else { "" };
 
             if let (Some(n), Some(e)) = (parse_f64(north_str), parse_f64(east_str)) {
-                let z = parse_f64(elev_str).unwrap_or(0.0);
+                let z = parse_f64(elev_str);
                 return Some((pt_id, n, e, z, code_str.to_string()));
             }
         }
@@ -363,7 +364,7 @@ pub fn parse_sdr_line(line: &str) -> Option<(String, f64, f64, f64, String)> {
         if parts.len() >= 3 {
             let pt_id = parts[0].to_string();
             if let (Some(n), Some(e)) = (parse_f64(parts[1]), parse_f64(parts[2])) {
-                let z = parts.get(3).and_then(|s| parse_f64(s)).unwrap_or(0.0);
+                let z = parts.get(3).and_then(|s| parse_f64(s));
                 let code = parts.get(4).unwrap_or(&"").to_string();
                 return Some((pt_id, n, e, z, code));
             }
@@ -377,7 +378,7 @@ pub fn parse_sdr_line(line: &str) -> Option<(String, f64, f64, f64, String)> {
             let code_str = if l.len() >= 39 { l.get(38..54.min(l.len())).unwrap_or("").trim() } else { "" };
 
             if let (Some(n), Some(e)) = (parse_f64(north_str), parse_f64(east_str)) {
-                let z = parse_f64(elev_str).unwrap_or(0.0);
+                let z = parse_f64(elev_str);
                 return Some((pt_id, n, e, z, code_str.to_string()));
             }
         }
@@ -387,7 +388,7 @@ pub fn parse_sdr_line(line: &str) -> Option<(String, f64, f64, f64, String)> {
         if parts.len() >= 3 {
             let pt_id = parts[0].to_string();
             if let (Some(n), Some(e)) = (parse_f64(parts[1]), parse_f64(parts[2])) {
-                let z = parts.get(3).and_then(|s| parse_f64(s)).unwrap_or(0.0);
+                let z = parts.get(3).and_then(|s| parse_f64(s));
                 let code = parts.get(4).unwrap_or(&"").to_string();
                 return Some((pt_id, n, e, z, code));
             }
@@ -397,7 +398,9 @@ pub fn parse_sdr_line(line: &str) -> Option<(String, f64, f64, f64, String)> {
 }
 
 pub fn run_importpoints(s: &mut Session, p: &Value) -> Result<Value> {
-    let raw_text = if let Some(t) = str_param(p, "text").filter(|t| !t.trim().is_empty()) {
+    // A caller that passes `text` means it: the dialog sends the text it previewed even when the
+    // file is empty, and re-reading the path here could import content the preview never showed.
+    let raw_text = if let Some(t) = str_param(p, "text") {
         t.to_string()
     } else if let Some(path) = str_param(p, "path") {
         #[cfg(not(target_arch = "wasm32"))]
@@ -452,15 +455,19 @@ pub fn run_importpoints(s: &mut Session, p: &Value) -> Result<Value> {
     let z_precision = p.get("z_precision").and_then(Value::as_u64).unwrap_or(3).min(8) as usize;
 
     let doc = s.doc_mut()?;
-    doc.ensure_layer(&pt_layer);
-    if name_style.enabled {
-        doc.ensure_layer(&name_style.layer);
+    if pt_enabled {
+        doc.ensure_layer(&pt_layer);
     }
-    if elev_style.enabled {
-        doc.ensure_layer(&elev_style.layer);
-    }
-    if code_style.enabled {
-        doc.ensure_layer(&code_style.layer);
+    if def_create_lbls {
+        if name_style.enabled {
+            doc.ensure_layer(&name_style.layer);
+        }
+        if elev_style.enabled {
+            doc.ensure_layer(&elev_style.layer);
+        }
+        if code_style.enabled {
+            doc.ensure_layer(&code_style.layer);
+        }
     }
 
     let mut imported = 0;

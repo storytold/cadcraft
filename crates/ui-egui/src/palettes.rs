@@ -1268,6 +1268,11 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
     if !drawn && sel.len() == 1 {
         group(ui, "Geometry");
         match &e.kind {
+            EntityKind::Point(p) => {
+                prop_row(ui, "Position X", |ui| read_only(ui, &len(p.p.x)));
+                prop_row(ui, "Position Y", |ui| read_only(ui, &len(p.p.y)));
+                prop_row(ui, "Position Z", |ui| read_only(ui, &len(p.p.z)));
+            }
             EntityKind::Line(l) => {
                 prop_row(ui, "Start X", |ui| {
                     if let Some(f) = number(edit_field(ui, ui.scope_id().with(("sx", ids)), len(l.a.x)), &mut bad) {
@@ -1492,6 +1497,12 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
         let deg = |v: f64| real(angles.shown(v).to_degrees());
         let degx = |v: f64| exact(deg(v), angles.shown(v).to_degrees());
         match &e.kind {
+            EntityKind::Point(_) => {
+                let point = |k: &EntityKind| if let EntityKind::Point(p) = k { Some(p.p) } else { None };
+                prop_row(ui, "Position X", |ui| read_only(ui, &shared("point.px", &|k| point(k).map(|p| len(p.x)))));
+                prop_row(ui, "Position Y", |ui| read_only(ui, &shared("point.py", &|k| point(k).map(|p| len(p.y)))));
+                prop_row(ui, "Position Z", |ui| read_only(ui, &shared("point.pz", &|k| point(k).map(|p| len(p.z)))));
+            }
             EntityKind::Line(_) => {
                 let line = |k: &EntityKind| if let EntityKind::Line(l) = k { Some(l.clone()) } else { None };
                 for (label, value) in [
@@ -1733,6 +1744,21 @@ mod tests {
             Shape::Vec(shapes) => shapes.iter().for_each(|s| collect_text(s, out)),
             _ => {}
         }
+    }
+
+    #[test]
+    fn point_coordinates_are_shown_in_properties() {
+        let mut app = CadApp::new(Session::default(), Services::default());
+        let made = app.run("point", json!({"at": [1, 2]})).unwrap();
+        let hs = made["handles"].as_array().unwrap().clone();
+        let h0 = hs[0].as_str().unwrap().to_string();
+        app.run("select", json!({"handles": [h0]})).unwrap();
+        let texts = painted_texts(&mut app, properties_section);
+        for label in ["Position X", "Position Y", "Position Z"] {
+            assert!(texts.iter().any(|x| x == label), "{label} not in {texts:?}");
+        }
+        let ix = texts.iter().position(|x| x == "Position X").unwrap();
+        assert_eq!(texts[ix + 1], "1.0000", "Position X value in {texts:?}");
     }
 
     /// Everything the Properties palette paints for the current selection, one string per text.

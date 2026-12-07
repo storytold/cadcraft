@@ -91,6 +91,9 @@ fn adversarial() -> Vec<Value> {
         json!({"count": -1, "rows": -1, "columns": -1, "levels": -1, "items": -1, "sides": -1, "segments": -1, "index": -1}),
         json!({"name": long, "layer": long, "text": long, "style": long, "mode": long}),
         json!({"name": "\u{0}\u{202e}\u{1f4a5}", "text": r"%%%\P{\H0;", "gradient": {"name": 5, "color1": [1], "angle": "x", "centered": "y"}}),
+        // An SDR header makes IMPORTPOINTS parse SDR records; `abcЖ` would split a UTF-8 character
+        // at byte 4 if the prefix were a plain slice.
+        json!({"text": "00NMSDR33\nabcЖ\n", "delimiter": "space"}),
     ]
 }
 

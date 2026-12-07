@@ -193,6 +193,72 @@ fn import_points_dot_delimited() {
     }
 }
 
+/// The dialog sends the text it loaded even when the file is empty; Import must use it rather than
+/// re-reading the path and importing content the preview never showed.
+#[test]
+fn empty_loaded_text_is_used_instead_of_rereading_the_path() {
+    let dir = TempDir::new("importpoints-empty-text");
+    let file = dir.file("points.csv", "1,2,3\n");
+    let mut s = Session::new();
+
+    let r = s
+        .execute(
+            "importpoints",
+            &json!({
+                "path": file,
+                "text": "",
+                "columns": ["x", "y", "z"]
+            }),
+        )
+        .unwrap();
+
+    assert_eq!(r["imported"], 0);
+}
+
+/// An SDR record with no elevation field must not invent a `0.000` elevation label; a blank CSV Z
+/// gets no elevation label either.
+#[test]
+fn sdr_missing_elevation_has_no_elevation_label() {
+    let mut s = Session::new();
+    // Fixed-width SDR33 record `08TP`: id(16) north(16) east(16) elevation(16)=blank code.
+    let line = format!("{:<4}{:<16}{:<16}{:<16}{:<16}{}", "08TP", "101", "200.500", "100.500", "", "TREE");
+
+    let r = s.execute("importpoints", &json!({ "text": line, "delimiter": "space" })).unwrap();
+
+    assert_eq!(r["imported"], 1);
+    // Name + code labels; no elevation label for a record that supplied no elevation.
+    assert_eq!(r["labels_created"], 2);
+}
+
+/// No layer is created for point output or label output that is turned off.
+#[test]
+fn no_layers_created_when_points_and_labels_disabled() {
+    let mut s = Session::new();
+    let before: Vec<String> = s.doc().unwrap().layers.iter().map(|l| l.name.clone()).collect();
+
+    s.execute(
+        "importpoints",
+        &json!({
+            "text": "1,2,3\n",
+            "columns": ["x", "y", "z"],
+            "create_points": false,
+            "create_labels": false,
+            "layer": "POINT_LAYER",
+            "point_style": { "enabled": false, "layer": "POINT_LAYER", "color": "red" },
+            "name_style": { "enabled": true, "layer": "NAME_LAYER", "color": "red" },
+            "elev_style": { "enabled": true, "layer": "ELEV_LAYER", "color": "red" },
+            "code_style": { "enabled": true, "layer": "CODE_LAYER", "color": "red" },
+        }),
+    )
+    .unwrap();
+
+    let after: Vec<String> = s.doc().unwrap().layers.iter().map(|l| l.name.clone()).collect();
+    for name in ["POINT_LAYER", "NAME_LAYER", "ELEV_LAYER", "CODE_LAYER"] {
+        assert!(!after.contains(&name.to_string()), "{name} layer was created; before={before:?} after={after:?}");
+    }
+    assert_eq!(after, before, "no layers added");
+}
+
 /// A path read by IMPORTPOINTS is held to the automation roots; the `text` form reads no file.
 #[test]
 fn import_points_path_is_held_to_the_automation_roots() {
