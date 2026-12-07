@@ -16,11 +16,14 @@ use crate::cmd::{bad, point_value, str_param, targets};
 use crate::properties::{LINE_PITCH, is_dim_linetype, join_post, split_post};
 use crate::{Result, Session};
 
-fn set_xy(p: &mut Vec3, v: &Value) {
-    if let Some(q) = point_value(v) {
+/// Set the X and Y of `p` from `v`; `false`, with `p` as it was, when `v` is no point.
+fn set_xy(p: &mut Vec3, v: &Value) -> bool {
+    let q = point_value(v);
+    if let Some(q) = q {
         p.x = q.x;
         p.y = q.y;
     }
+    q.is_some()
 }
 
 /// Keys `properties.set` handles itself; the rest that name a dimension style variable (a field
@@ -388,46 +391,53 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         d.ensure_layer(l);
     }
     let mut used = Used::new();
+    // An object counts as changed when it took one of the keys: one that took none (a key no
+    // object of its kind has, or an unusable value) is not reported as changed (#3729).
+    let mut changed = 0;
     for h in &hs {
         let h = *h;
+        let mut taken = Used::new();
+        let took = &mut taken;
         d.modify_entity(h, |e| {
-            common(e, &c, &mut used);
+            common(e, &c, took);
             match &mut e.kind {
-                EntityKind::Line(l) => line(l, &c, &mut used),
-                EntityKind::Circle(ci) => circle(ci, &c, &mut used),
-                EntityKind::Arc(a) => arc(a, &c, &mut used),
+                EntityKind::Line(l) => line(l, &c, took),
+                EntityKind::Circle(ci) => circle(ci, &c, took),
+                EntityKind::Arc(a) => arc(a, &c, took),
                 EntityKind::Text(t) => {
-                    text(t, &c, h, &mut used);
-                    text_position(t, &c, &mut used);
+                    text(t, &c, h, took);
+                    text_position(t, &c, took);
                 }
-                EntityKind::MText(t) => mtext(t, &c, &mut used),
-                EntityKind::MLeader(m) => mleader(m, &c, &mut used),
+                EntityKind::MText(t) => mtext(t, &c, took),
+                EntityKind::MLeader(m) => mleader(m, &c, took),
                 EntityKind::LwPolyline(pl) => {
                     if let Some(x) = c.num("width").filter(|x| *x >= 0.0) {
                         pl.const_width = x;
-                        used.insert("width");
+                        took.insert("width");
                     }
                     if let Some(closed) = p.get("closed").and_then(Value::as_bool) {
                         pl.closed = closed;
-                        used.insert("closed");
+                        took.insert("closed");
                     }
                 }
-                EntityKind::Insert(i) => insert(i, &c, &mut used),
-                EntityKind::Dimension(dm) => dimension(dm, &c, h, &mut used),
-                EntityKind::Hatch(ha) => hatch(ha, &c, &mut used),
+                EntityKind::Insert(i) => insert(i, &c, took),
+                EntityKind::Dimension(dm) => dimension(dm, &c, h, took),
+                EntityKind::Hatch(ha) => hatch(ha, &c, took),
                 _ => {}
             }
             if let Some(changes) = &xd {
                 super::xdata::apply(&mut e.common.xdata, changes);
-                used.insert("xdata");
+                took.insert("xdata");
             }
         })?;
+        changed += usize::from(!taken.is_empty());
+        used.extend(taken);
     }
     let ignored: Vec<&str> = p
         .as_object()
         .map(|o| o.keys().map(String::as_str).filter(|k| !matches!(*k, "handles" | "handle") && !used.contains(k)).collect())
         .unwrap_or_default();
-    Ok(left_out.result(hs.len(), &ignored))
+    Ok(left_out.result(changed, &ignored))
 }
 
 /// A multileader's text: its contents (#1081) and height.
@@ -492,12 +502,14 @@ fn common<'c>(e: &mut Entity, c: &'c Call<'_>, used: &mut Used<'c>) {
 }
 
 fn line(l: &mut Line, c: &Call<'_>, used: &mut Used<'_>) {
-    if let Some(v) = c.p.get("start") {
-        set_xy(&mut l.a, v);
+    if let Some(v) = c.p.get("start")
+        && set_xy(&mut l.a, v)
+    {
         used.insert("start");
     }
-    if let Some(v) = c.p.get("end") {
-        set_xy(&mut l.b, v);
+    if let Some(v) = c.p.get("end")
+        && set_xy(&mut l.b, v)
+    {
         used.insert("end");
     }
     // Length / angle keep the start point and move the end point.
@@ -521,8 +533,9 @@ fn line(l: &mut Line, c: &Call<'_>, used: &mut Used<'_>) {
 }
 
 fn circle(ci: &mut Circle, c: &Call<'_>, used: &mut Used<'_>) {
-    if let Some(v) = c.p.get("center") {
-        set_xy(&mut ci.center, v);
+    if let Some(v) = c.p.get("center")
+        && set_xy(&mut ci.center, v)
+    {
         used.insert("center");
     }
     if let Some(r) = c.num("radius").filter(|r| *r > 0.0) {
@@ -544,8 +557,9 @@ fn circle(ci: &mut Circle, c: &Call<'_>, used: &mut Used<'_>) {
 }
 
 fn arc(a: &mut Arc, c: &Call<'_>, used: &mut Used<'_>) {
-    if let Some(v) = c.p.get("center") {
-        set_xy(&mut a.center, v);
+    if let Some(v) = c.p.get("center")
+        && set_xy(&mut a.center, v)
+    {
         used.insert("center");
     }
     if let Some(r) = c.num("radius").filter(|r| *r > 0.0) {

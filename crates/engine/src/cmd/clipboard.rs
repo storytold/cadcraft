@@ -39,7 +39,12 @@ pub struct ClipSource {
 /// Put copies of `ents` from the active drawing on the clipboard, with `base` as base point.
 pub(crate) fn copy(s: &mut Session, ents: Vec<Entity>, base: Vec2) -> Result<()> {
     let uid = s.state()?.uid;
-    let defs = defs_for(s.doc()?, &ents);
+    let src = s.doc()?;
+    let mut defs = defs_for(src, &ents);
+    // The read-time text records of the objects, as they are now: by the time of a paste their
+    // handles may name other objects (an undo gives handles out again).
+    let own: Vec<_> = ents.iter().map(|e| (e.handle, e.handle)).collect();
+    super::modify::keep_read_records(&mut defs, super::modify::read_records(&src.foreign, &own));
     set(s, ents, base, defs, Some(uid));
     Ok(())
 }
@@ -100,6 +105,10 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
         super::groups::replicate_groups_from(d, &c.groups, &copies);
     } else {
         super::groups::replicate_groups_for_copies(d, &copies);
+    }
+    // The records the clipboard took with the objects ([`copy`]); the system clipboard has none.
+    if let Some(c) = &defs {
+        super::modify::keep_read_records(d, super::modify::read_records(&c.foreign, &copies));
     }
     s.set_selection(out.clone());
     Ok(out)
