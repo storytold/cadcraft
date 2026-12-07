@@ -415,6 +415,11 @@ impl MLine {
                     self.vertices.get(k).map(|v| v.cuts.iter().filter(|c| c.element == e).map(|c| (c.start, c.end)).collect()).unwrap_or_default()
                 };
                 let present = |len: f64, cuts: Vec<(f64, f64)>| -> Vec<(f64, f64)> {
+                    // A side collapsed to a point (a sharp bend) is all material: its whole
+                    // fraction range. Its two ends coincide, so the quad there is a triangle.
+                    if len <= 1e-12 {
+                        return vec![(0.0, 1.0)];
+                    }
                     pieces(len, cuts.into_iter()).into_iter().map(|(s, t)| (s / len, t / len)).collect()
                 };
                 let lerp = |a: Vec2, b: Vec2, u: f64| a + (b - a) * u;
@@ -423,13 +428,17 @@ impl MLine {
                     let (ta, tb) = (at(k, off(top)), at(k + 1, off(top)));
                     let (ba, bb) = (at(k, off(bottom)), at(k + 1, off(bottom)));
                     let (lt, lb) = (ta.dist(tb), ba.dist(bb));
-                    if lt <= 1e-12 || lb <= 1e-12 {
+                    // Both sides collapsed: no band to fill. One side collapsed still fills a
+                    // triangle.
+                    if lt <= 1e-12 && lb <= 1e-12 {
                         continue;
                     }
                     for &(ts, te) in &present(lt, cuts(k, top)) {
                         for &(bs, be) in &present(lb, cuts(k, bottom)) {
+                            // The fractions are of each side's own length, so an interval this
+                            // narrow is empty only when it is reversed or zero.
                             let (u0, u1) = (ts.max(bs), te.min(be));
-                            if u1 <= u0 + 1e-12 {
+                            if u1 <= u0 {
                                 continue;
                             }
                             fill.push(vec![lerp(ta, tb, u0), lerp(ta, tb, u1), lerp(ba, bb, u1), lerp(ba, bb, u0)]);
@@ -573,5 +582,26 @@ mod tests {
         // Without the cut the same multiline is filled right across.
         m.vertices[0].cuts.clear();
         assert!(covers(&m.geometry().fill, Vec2::new(5.0, 0.0)));
+    }
+
+    #[test]
+    fn a_cut_keeps_the_fill_of_a_collapsed_side() {
+        // A sharp bend: the inner element of the first segment collapses to a point, so the band
+        // there is a triangle. A cut on the second segment must not remove it.
+        let style = MLineStyle {
+            fill: Some(Color::Index(7)),
+            elements: vec![MLineElement { offset: 1.0, ..Default::default() }, MLineElement { offset: -1.0, ..Default::default() }],
+            ..Default::default()
+        };
+        let mut m = MLine::new(&style, &[Vec2::ZERO, Vec2::new(1.0, 0.0), Vec2::new(1.0, 5.0)], false, MLineJust::Zero, 1.0);
+        // Cut both outer elements of the second segment between fractions 0.5 and 0.75 of their
+        // lengths (4 and 6): the fill goes there.
+        m.vertices[1].cuts.push(MLineCut { element: 0, start: 2.0, end: 3.0 });
+        m.vertices[1].cuts.push(MLineCut { element: 1, start: 3.0, end: 4.5 });
+        let g = m.geometry();
+        assert!(!g.fill.is_empty());
+        assert!(covers(&g.fill, Vec2::new(0.5, -0.5)), "the collapsed side's triangle is filled");
+        assert!(covers(&g.fill, Vec2::new(1.0, 1.75)), "the second segment is filled before the cut");
+        assert!(!covers(&g.fill, Vec2::new(1.0, 3.0)), "the cut leaves no fill");
     }
 }
