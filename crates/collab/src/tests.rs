@@ -300,3 +300,25 @@ fn a_change_set_leaves_foreign_file_data_alone() {
     assert!(std::sync::Arc::ptr_eq(&applied.foreign, &before.foreign), "the unmodelled file data is not rebuilt");
     assert_eq!(applied.foreign, after.foreign);
 }
+
+#[test]
+fn a_layer_with_an_empty_name_is_refused() {
+    let mut drawing = Drawing::new_metric();
+    let before = drawing.layers.len();
+    let create = Change::TableCreate {
+        kind: crate::RecordKind::Layer,
+        id: crate::RecordId(1),
+        name: "  ".into(),
+        properties: None,
+    };
+
+    assert!(matches!(apply(&mut drawing, &[create]), Err(CollabError::InvalidName(_))));
+    assert_eq!(drawing.layers.len(), before, "a change that does not fit changes nothing after it");
+}
+
+#[test]
+fn an_empty_context_names_model_space() {
+    let context: crate::OpContext = serde_json::from_str("{}").unwrap();
+    assert_eq!(context.space, Space::Model, "a client that names no space draws in model space");
+    assert_eq!(context.clay, None);
+}

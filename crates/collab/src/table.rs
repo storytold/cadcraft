@@ -123,6 +123,10 @@ impl TableRenames {
 
 /// Create a layer with the standard properties.
 pub fn create_layer(drawing: &mut Drawing, name: &str) -> Result<(), CollabError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(CollabError::InvalidName("a layer name cannot be empty".into()));
+    }
     if drawing.layers.iter().any(|l| l.name.eq_ignore_ascii_case(name)) {
         return Err(CollabError::DuplicateName(RecordKind::Layer, name.into()));
     }

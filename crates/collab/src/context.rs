@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase")]
 pub struct OpContext {
     /// The space the command acts on. Model space unless the client names a layout.
+    #[serde(default)]
     pub space: Space,
     /// The selection the command sees, when it needs one; `None` keeps the server's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
