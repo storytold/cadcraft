@@ -71,7 +71,12 @@ fn paper_name(keyword: &str, label: &str) -> String {
         None => (keyword, false),
     };
     let shown = if label.is_empty() { base } else { label.trim_end_matches(" (Borderless)").trim_end_matches(" Borderless") };
-    if borderless { format!("{shown} (borderless)") } else { shown.to_string() }
+    // Within a device's name limit as it is, so the name a device lists is the one a job finds,
+    // and a long borderless name keeps its suffix.
+    let suffix = if borderless { " (borderless)" } else { "" };
+    let budget = cadcraft_doc::MAX_PLOTTER_NAME - suffix.chars().count();
+    let shown: String = shown.trim().chars().filter(|c| !c.is_control()).take(budget).collect();
+    format!("{}{suffix}", shown.trim_end())
 }
 
 /// Parse a PPD's nickname, default page size and page sizes (with `PaperDimension` and
@@ -161,13 +166,14 @@ pub fn windows_config(name: &str, paper: (f64, f64), printable: (f64, f64, f64, 
     let same = |s: &cadcraft_render::PaperSize| (s.width_mm - short).abs() <= SAME_SIZE_MM && (s.height_mm - long).abs() <= SAME_SIZE_MM;
     let standard = cadcraft_render::PAPER_SIZES.iter().find(|s| same(s));
     let default_name = standard.map_or_else(|| format!("Printer default ({short:.0} x {long:.0} mm)"), |s| s.name.to_string());
-    let mut papers = vec![DevicePaper { name: default_name.clone(), width: short, height: long, margins }];
-    papers.extend(
-        cadcraft_render::PAPER_SIZES
-            .iter()
-            .filter(|s| !same(s))
-            .map(|s| DevicePaper { name: s.name.into(), width: s.width_mm, height: s.height_mm, margins: s.margins_mm() }),
-    );
+    // The sheet as the driver gives it: a landscape one is stored turned, with its margins.
+    let mut papers = vec![DevicePaper { name: default_name.clone(), width: w, height: h, margins }];
+    papers.extend(cadcraft_render::PAPER_SIZES.iter().filter(|s| !same(s)).map(|s| DevicePaper {
+        name: s.name.into(),
+        width: s.width_mm,
+        height: s.height_mm,
+        margins: s.margins_mm(),
+    }));
     system_device(name, "", default_name, papers)
 }
 
@@ -194,9 +200,40 @@ fn device(p: &craft_print::Printer) -> Option<PlotterConfig> {
     }
     #[cfg(windows)]
     {
-        let page = craft_print::rgb::page(&p.name, None).ok()?;
+        // A driver can take as long as it likes (a network printer asleep): it gets a while.
+        let name = p.name.clone();
+        let page = bounded(&p.name, DRIVER_WAIT, move || craft_print::rgb::page(&name, None).ok())??;
         Some(windows_config(&p.name, page.paper, page.printable))
     }
+}
+
+/// Longest a printer's driver is waited for when the printers are listed.
+#[cfg(windows)]
+const DRIVER_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// `ask()` for the printer `key`, on its own thread, given up after `wait`. A printer whose
+/// thread is still out (stuck in its driver) isn't asked again until that thread ends, so a
+/// stuck driver neither holds up the listing nor gathers threads. `None` when given up.
+#[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+fn bounded<T: Send + 'static>(key: &str, wait: std::time::Duration, ask: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    use std::sync::{Mutex, PoisonError};
+    static OUT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let out = || OUT.lock().unwrap_or_else(PoisonError::into_inner);
+    if out().iter().any(|k| k == key) {
+        return None;
+    }
+    out().push(key.to_string());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let k = key.to_string();
+    let spawned = std::thread::Builder::new().name("printer-driver".into()).spawn(move || {
+        let _ = tx.send(ask());
+        out().retain(|o| *o != k);
+    });
+    if spawned.is_err() {
+        out().retain(|o| o != key);
+        return None;
+    }
+    rx.recv_timeout(wait).ok()
 }
 
 /// The system printers as devices (none when the system has no spooler). Asks the spooler, and
@@ -243,9 +280,7 @@ pub fn print(printer: &str, paper: &str, copies: u32, title: &str, pdf: &[u8]) -
 /// file(s))`, `L'id richiesto è Office-12 (0 file/i).`). Without one, the whole reply.
 pub fn job_id(printer: &str, said: &str) -> String {
     let id = said.split_whitespace().map(|w| w.trim_end_matches(['.', ',', ';', ')'])).find(|w| {
-        w.strip_prefix(printer)
-            .and_then(|rest| rest.strip_prefix('-'))
-            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        w.strip_prefix(printer).and_then(|rest| rest.strip_prefix('-')).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
     });
     id.map_or_else(|| said.trim().to_string(), str::to_string)
 }
@@ -268,6 +303,50 @@ mod tests {
 *PaperDimension Letter.Fullbleed/US Letter (Borderless): "612 792"
 *PaperDimension Roll24/Roll 24 in: "1728 2592"
 "#;
+
+    #[test]
+    fn a_paper_with_a_long_name_is_listed_and_printed_by_the_same_name() {
+        let long = "Custom roll ".repeat(12);
+        let text = format!(
+            "*PageSize Long/{long}: \"\"\n*PageSize Long.Fullbleed/{long} (Borderless): \"\"\n\
+             *PaperDimension Long/{long}: \"612 792\"\n*PaperDimension Long.Fullbleed/{long}: \"612 792\"\n"
+        );
+        let ppd = parse_ppd(&text);
+        let dev = printer_config("Roll", "", &ppd);
+        let keywords: Vec<Option<&str>> = dev.papers.iter().map(|p| ppd_keyword(&ppd, &p.name)).collect();
+        assert_eq!(keywords, [Some("Long"), Some("Long.Fullbleed")], "{:?}", dev.papers);
+    }
+
+    #[test]
+    fn a_landscape_windows_default_keeps_its_printable_area() {
+        // A landscape sheet with a different margin on each side.
+        let (w, h) = (841.89, 595.276);
+        let (l, t, r, b) = (10.0, 20.0, 30.0, 40.0);
+        let dev = windows_config("Wide", (w, h), (l, t, w - l - r, h - t - b));
+        let p = dev.paper(&dev.default_paper).unwrap();
+        assert!(p.width < p.height, "stored portrait: {p:?}");
+        // Turned back to the sheet the driver gave, the margins are where the driver put them.
+        let [ml, mb, mr, mt] = p.margins;
+        let turned = [mt, ml, mb, mr];
+        let given = [l, b, r, t].map(|v| v / PT_PER_MM);
+        assert!(turned.iter().zip(given).all(|(a, g)| (a - g).abs() < 0.01), "{turned:?} vs {given:?}");
+    }
+
+    #[test]
+    fn a_stuck_driver_is_given_up_and_not_asked_again_while_stuck() {
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let quick = std::time::Duration::from_millis(50);
+        assert_eq!(bounded("Asleep", quick, move || wait.recv().is_ok()), None);
+        // Still stuck: not asked again (this one would answer).
+        assert_eq!(bounded("Asleep", std::time::Duration::from_secs(5), || true), None);
+        assert_eq!(bounded("Awake", std::time::Duration::from_secs(5), || 7), Some(7));
+        release.send(()).unwrap();
+        let start = std::time::Instant::now();
+        while bounded("Asleep", std::time::Duration::from_secs(5), || true).is_none() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "asked again once its driver answered");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
 
     #[test]
     fn a_ppd_gives_the_papers_with_their_printable_areas() {
@@ -318,10 +397,9 @@ mod tests {
     #[test]
     fn the_job_id_is_found_in_any_language() {
         let p = "Brother_MFC_L2750DW_series";
-        for said in [
-            "request id is Brother_MFC_L2750DW_series-18 (0 file(s))",
-            "L\u{2019}id richiesto \u{e8} Brother_MFC_L2750DW_series-18 (0 file/i).",
-        ] {
+        for said in
+            ["request id is Brother_MFC_L2750DW_series-18 (0 file(s))", "L\u{2019}id richiesto \u{e8} Brother_MFC_L2750DW_series-18 (0 file/i)."]
+        {
             assert_eq!(job_id(p, said), "Brother_MFC_L2750DW_series-18", "{said}");
         }
         // Another printer's job, or no id at all: the reply as it is.

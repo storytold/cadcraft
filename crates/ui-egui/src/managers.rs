@@ -864,9 +864,10 @@ fn page_rows(
 
 /// Apply a [`page_rows`] change to a page setup held by a dialog.
 /// Device and paper changes follow PAGESETUP's rules (`plotters::page_device`): a device brings
-/// its papers, orientation and printable areas.
+/// its papers, orientation and printable areas. The dialog offers only listed devices, so it
+/// never waits for the system printers.
 fn apply_page_change(page: &mut cadcraft_doc::PageSetup, key: &str, v: &Value) {
-    use cadcraft_engine::cmd::plotters::page_device;
+    use cadcraft_engine::cmd::plotters::page_device_listed as page_device;
     match key {
         "device" => {
             let _ = page_device("plot", &json!({ "device": v }), page);
@@ -1065,9 +1066,17 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         choices.devices.iter().find(|dev| dev.name.eq_ignore_ascii_case(&st.page.device)).is_none_or(|dev| dev.output.as_str() != "svg");
     // A system printer prints the plot; other devices write a file.
     let printer = choices.devices.iter().any(|dv| dv.system && dv.name.eq_ignore_ascii_case(&st.page.device));
-    // Print... in a preview opened from here plots with these settings.
+    // A device the page names that isn't listed while the system printers are still being
+    // listed may be a printer: neither printed nor saved to a file until that is known.
+    let device = st.page.device.trim().to_string();
+    let unresolved = !device.is_empty()
+        && !device.eq_ignore_ascii_case("None")
+        && !choices.devices.iter().any(|dv| dv.name.eq_ignore_ascii_case(&device))
+        && cadcraft_engine::cmd::plotters::system_printers_pending();
+    // Print... in a preview opened from here plots with these settings (once the device is known).
     let mut ok = temp::<bool>(ctx, PLOT_NOW) == Some(true);
-    set_temp(ctx, PLOT_NOW, false);
+    set_temp(ctx, PLOT_NOW, ok && unresolved);
+    ok &= !unresolved;
     let (mut cancel, mut action, mut pick, mut preview) = (false, None, false, false);
     let center = ctx.content_rect().center();
     egui::Window::new("Plot").open(open).collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).default_pos(center).show(ctx, |ui| {
@@ -1147,9 +1156,15 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
             preview = ui.button("Preview").on_hover_text("The sheet as these settings plot it").clicked();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 cancel = ui.button("Cancel").clicked();
-                ok |= ui.button("OK").clicked();
+                let plot = ui.add_enabled(!unresolved, egui::Button::new("OK"));
+                ok |= plot.on_disabled_hover_text(crate::tl!("Looking for the system printers")).clicked();
             });
         });
+        if unresolved {
+            let shown = ui.label(crate::tf!("Looking for the printer {device}...", device = device));
+            // Focus stays where it was, so the wait is announced.
+            ui.ctx().accesskit_node_builder(shown.id, |node| node.set_live(egui::accesskit::Live::Polite));
+        }
     });
     // The output file type follows the device.
     let ext = choices.devices.iter().find(|dv| dv.name.eq_ignore_ascii_case(&st.page.device)).map_or("pdf", |dv| dv.output.as_str());
@@ -1211,7 +1226,9 @@ fn run_plot(app: &mut CadApp, params: Value, target: &str, printer: Option<&str>
     }
     match app.run("plot", params) {
         Ok(r) => {
-            let msg = match (printer, r.get("path").and_then(Value::as_str)) {
+            // What the plot did, as the engine says: the device decides, there, between printing and a file.
+            let printed = r.get("printer").and_then(Value::as_str).or(printer);
+            let msg = match (printed, r.get("path").and_then(Value::as_str)) {
                 (Some(device), _) => format!("Sent {target} to {device} (job {})", r["job"].as_str().unwrap_or("?")),
                 (None, Some(path)) => format!("Plotted {target} to {path}"),
                 (None, None) => format!("Plotted {target} ({} bytes of PDF; there is no file dialog here)", r["bytes"]),

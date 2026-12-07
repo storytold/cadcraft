@@ -12,7 +12,9 @@ use cadcraft_doc::{Orientation, PageSetup, PlotOutput, PlotterConfig, Space};
 use cadcraft_geom::{Bounds2, Vec2};
 use serde_json::{Map, Value, json};
 
-use super::super::plotters::{device_names, device_paper, find_device, landscape_margins, named_device, path_refusal, plot_options, portrait_margins};
+use super::super::plotters::{
+    device_names, device_paper, find_device, landscape_margins, named_device, path_refusal, plot_options, portrait_margins,
+};
 use super::prompts::current_layout;
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -874,7 +876,10 @@ impl Interactive for PlotM {
                         let d = named_device(t).ok_or_else(|| refuse(format!("No output device named \"{t}\" (enter ? for a list).")))?;
                         self.a.device = Some(d.name);
                     }
-                    None => {}
+                    // The layout's device: a printer it names is waited for, as a typed one is.
+                    None => {
+                        let _ = named_device(&self.device_name(s));
+                    }
                 }
                 // A plot needs a device; a page setup may have none.
                 if self.form == Form::Plot && self.device(s).is_none() {

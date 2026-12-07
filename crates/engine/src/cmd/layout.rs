@@ -1092,18 +1092,19 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         None => space.tab_name().to_string(),
     };
     let pages = sheets.as_ref().map_or(1, Vec::len);
-    if let Some(printer) = printer {
-        let copies = p.get("copies").and_then(Value::as_u64).unwrap_or(1);
-        let title = format!("{} - {layout}", s.state()?.title);
-        let paper = str_param(p, "printerPaper").or_else(|| str_param(p, "paper")).unwrap_or_default();
-        let job = super::plotters::print_pdf(cmd, printer, paper, copies, &title, &bytes)?;
-        return Ok(
-            json!({ "printer": printer, "job": job, "copies": copies.clamp(1, super::plotters::MAX_COPIES), "bytes": bytes.len(), "layout": layout, "pages": pages }),
-        );
-    }
     let format = opts.get("output").and_then(Value::as_str).map(str::to_ascii_lowercase).unwrap_or_else(|| "pdf".into());
-    let r = match str_param(p, "path") {
-        Some(_path) => {
+    let r = match (printer, str_param(p, "path")) {
+        (Some(printer), _) => {
+            let copies = p.get("copies").and_then(Value::as_u64).unwrap_or(1);
+            let title = format!("{} - {layout}", s.state()?.title);
+            let paper = str_param(p, "printerPaper").or_else(|| str_param(p, "paper")).unwrap_or_default();
+            let job = super::plotters::print_pdf(cmd, printer, paper, copies, &title, &bytes)?;
+            let copies = copies.clamp(1, super::plotters::MAX_COPIES);
+            let mut r = json!({ "printer": printer, "job": job, "copies": copies, "bytes": bytes.len(), "layout": layout, "pages": pages });
+            super::file::report_notes(s, &mut r, notes);
+            r
+        }
+        (None, Some(_path)) => {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 let path = _path;
@@ -1125,7 +1126,7 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
                 r
             }
         }
-        None => {
+        (None, None) => {
             let mut r = json!({ "data": base64_encode(&bytes), "bytes": bytes.len(), "layout": layout, "pages": pages, "format": format });
             super::file::report_notes(s, &mut r, notes);
             r
@@ -1134,9 +1135,10 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     // A table from the user's plot style folder that a plot used travels with the drawing, as
     // one chosen in a page setup does, and Model, which has no page setup dialog of its own,
     // remembers the table it last plotted with. A preview (an image with no file) changes nothing,
-    // and so does a plot whose output was refused or failed: this runs only once it is written.
+    // and so does a plot whose output was refused or failed: this runs only once it is written
+    // or the printer has taken it.
     if let Some(table) = str_param(p, "plotStyleTable")
-        && (str_param(p, "path").is_some() || !is_image)
+        && (printer.is_some() || str_param(p, "path").is_some() || !is_image)
     {
         // Model is the sheet plotted when `layouts` names it alone, whatever tab is showing.
         let model = match sheets.as_deref() {

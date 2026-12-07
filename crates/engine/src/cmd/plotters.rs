@@ -167,13 +167,26 @@ fn system_printers() -> Vec<PlotterConfig> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let mut c = printer_cache();
+        // A listing that never ended (a driver that never answers) is given up, so another starts.
+        if c.listing.is_some_and(|at| at.elapsed() >= PRINTERS_STUCK) {
+            c.listing = None;
+        }
         if c.listing.is_none() && c.at.is_none_or(|at| at.elapsed() >= PRINTERS_TTL) {
-            c.listing = Some(std::time::Instant::now());
+            let started = std::time::Instant::now();
+            c.listing = Some(started);
             let list = h.list;
             let spawned = std::thread::Builder::new().name("system-printers".into()).spawn(move || {
                 let found: Vec<PlotterConfig> = list().into_iter().filter(|p| p.system && !is_builtin(&p.name)).collect();
                 let mut c = printer_cache();
-                (c.list, c.at, c.listing) = (found, Some(std::time::Instant::now()), None);
+                // A listing given up and ended late neither ends the one that replaced it nor
+                // overwrites a newer list.
+                let ours = c.listing == Some(started);
+                if ours {
+                    c.listing = None;
+                }
+                if ours || c.at.is_none() {
+                    (c.list, c.at) = (found, Some(std::time::Instant::now()));
+                }
             });
             if spawned.is_err() {
                 c.listing = None;
@@ -190,6 +203,10 @@ fn system_printers() -> Vec<PlotterConfig> {
 /// How long a printer list is used before the system is asked again.
 #[cfg(not(target_arch = "wasm32"))]
 const PRINTERS_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long a listing may run before it is given up and another may start.
+#[cfg(not(target_arch = "wasm32"))]
+const PRINTERS_STUCK: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The last printer list, when it was made, and when a listing under way started.
 #[cfg(not(target_arch = "wasm32"))]
@@ -210,7 +227,7 @@ fn printer_cache() -> std::sync::MutexGuard<'static, PrinterCache> {
 pub fn system_printers_pending() -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        PRINTERS.get().is_some() && printer_cache().listing.is_some()
+        PRINTERS.get().is_some() && printer_cache().listing.is_some_and(|at| at.elapsed() < PRINTERS_STUCK)
     }
     #[cfg(target_arch = "wasm32")]
     false
@@ -260,7 +277,18 @@ fn listed_devices() -> Vec<PlotterConfig> {
 /// the same name even on the first plot after the app starts. Dialogs never wait.
 pub(crate) fn named_device(name: &str) -> Option<PlotterConfig> {
     let n = name.trim();
-    if !BUILTIN.iter().any(|(b, _, _)| b.eq_ignore_ascii_case(n.strip_suffix(cadcraft_doc::PLOTTER_FILE_EXT).unwrap_or(n))) {
+    let n = n.strip_suffix(cadcraft_doc::PLOTTER_FILE_EXT).unwrap_or(n);
+    // No device, a built-in one, or printers listed once already (a later listing only refreshes
+    // them): nothing to wait for.
+    let listed = || {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            printer_cache().at.is_some()
+        }
+        #[cfg(target_arch = "wasm32")]
+        true
+    };
+    if !(n.is_empty() || n.eq_ignore_ascii_case(NO_DEVICE) || BUILTIN.iter().any(|(b, _, _)| b.eq_ignore_ascii_case(n)) || listed()) {
         wait_for_printers();
     }
     // One wait only: the printers as listed by now (a listing still under way after the wait
@@ -375,6 +403,19 @@ pub(crate) fn device_paper<'a>(dev: &'a PlotterConfig, name: &str) -> Option<&'a
     dev.paper(name).or_else(|| dev.paper(cadcraft_render::paper_size(name)?.name))
 }
 
+/// The printer paper a layout's sheet is printed on: the paper of that name, else (a sheet named
+/// as another device or a standard size names it, "ISO A4 (210.00 x 297.00 MM)" for the printer's
+/// "A4") the printer's paper of the same size, a bordered one before a borderless one. `None`
+/// when the printer has no such sheet, which the printer then refuses by the layout's name.
+fn printer_paper<'a>(dev: &'a PlotterConfig, page: &PageSetup) -> Option<&'a DevicePaper> {
+    const SAME_MM: f64 = 0.5;
+    let near = |a: f64, b: f64| (a - b).abs() <= SAME_MM;
+    let (w, h) = (page.width_mm.min(page.height_mm), page.width_mm.max(page.height_mm));
+    let same = |pp: &&DevicePaper| near(pp.width.min(pp.height), w) && near(pp.width.max(pp.height), h);
+    let bordered = |pp: &&DevicePaper| pp.margins.iter().any(|m| *m > 0.0);
+    device_paper(dev, &page.paper).or_else(|| dev.papers.iter().filter(same).find(bordered)).or_else(|| dev.papers.iter().find(same))
+}
+
 /// A paper's stored portrait margins on the landscape sheet: the sheet's axes swap, so left and
 /// right become bottom and top (#1266).
 pub(crate) fn landscape_margins([l, b, r, t]: [f64; 4]) -> [f64; 4] {
@@ -409,7 +450,19 @@ fn unknown_device(cmd: &str, name: &str) -> EngineError {
 /// paper's printable area. A device change also takes the device's default orientation unless
 /// `landscape` is given. Returns whether the paper was set here (else `paper`, if any, is a
 /// standard size for the caller to look up).
+/// A device named here that is a system printer not listed yet is waited for (see
+/// [`named_device`]); dialogs use [`page_device_listed`], which never waits.
 pub fn page_device(cmd: &str, p: &Value, page: &mut PageSetup) -> Result<bool> {
+    page_device_by(cmd, p, page, named_device)
+}
+
+/// [`page_device`] for a dialog: devices as listed now (the dialog offers only those), without
+/// waiting for the system printers.
+pub fn page_device_listed(cmd: &str, p: &Value, page: &mut PageSetup) -> Result<bool> {
+    page_device_by(cmd, p, page, find_device)
+}
+
+fn page_device_by(cmd: &str, p: &Value, page: &mut PageSetup, lookup: fn(&str) -> Option<PlotterConfig>) -> Result<bool> {
     let given = match p.get("device") {
         Some(v) => Some(v.as_str().ok_or_else(|| bad(cmd, "`device` must be a plotter name"))?.trim()),
         None => None,
@@ -419,7 +472,7 @@ pub fn page_device(cmd: &str, p: &Value, page: &mut PageSetup) -> Result<bool> {
             page.device = NO_DEVICE.into();
             return Ok(false);
         }
-        Some(n) => Some(named_device(n).ok_or_else(|| unknown_device(cmd, n))?),
+        Some(n) => Some(lookup(n).ok_or_else(|| unknown_device(cmd, n))?),
         None => find_device(&page.device),
     };
     let Some(dev) = dev else { return Ok(false) };
@@ -545,7 +598,8 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
     // (EXPORTPDF still writes the PDF).
     if dev.system && cmd == "plot" {
         o.insert("printer".into(), json!(dev.name));
-        let on = paper.map(|pp| pp.name.clone()).or_else(|| layout.as_ref().map(|pg| pg.paper.clone())).unwrap_or_default();
+        let on = paper.or_else(|| layout.as_ref().and_then(|pg| printer_paper(&dev, pg))).map(|pp| pp.name.clone());
+        let on = on.or_else(|| layout.as_ref().map(|pg| pg.paper.clone())).unwrap_or_default();
         o.insert("printerPaper".into(), json!(on));
     }
     if let Some(pp) = paper {
@@ -791,7 +845,7 @@ fn run_plottermanager(_s: &mut Session, p: &Value) -> Result<Value> {
         }
         "get" => {
             let n = device_name(cmd, p)?;
-            let c = find_device(&n).ok_or_else(|| unknown_device(cmd, &n))?;
+            let c = named_device(&n).ok_or_else(|| unknown_device(cmd, &n))?;
             let mut v = serde_json::to_value(&c).unwrap_or(Value::Null);
             if let Some(o) = v.as_object_mut() {
                 o.insert("builtin".into(), json!(is_builtin(&c.name)));
@@ -809,7 +863,7 @@ fn run_plottermanager(_s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(bad(cmd, format!("a plotter file `{file}` already exists")));
             }
             let mut c = match str_param(p, "from") {
-                Some(f) => find_device(f).ok_or_else(|| unknown_device(cmd, f))?,
+                Some(f) => named_device(f).ok_or_else(|| unknown_device(cmd, f))?,
                 None => {
                     // A copy of the built-in device for the output: the standard papers.
                     let output = match p.get("output") {
@@ -832,7 +886,7 @@ fn run_plottermanager(_s: &mut Session, p: &Value) -> Result<Value> {
             if is_builtin(&name) {
                 return Err(bad(cmd, format!("`{name}` is built in: make a copy with action new, from `{name}`")));
             }
-            let mut c = find_device(&name).ok_or_else(|| unknown_device(cmd, &name))?;
+            let mut c = named_device(&name).ok_or_else(|| unknown_device(cmd, &name))?;
             if c.system {
                 return Err(system_read_only(cmd, &c.name));
             }
@@ -849,7 +903,7 @@ fn run_plottermanager(_s: &mut Session, p: &Value) -> Result<Value> {
             if is_builtin(&name) {
                 return Err(bad(cmd, format!("`{name}` is built in and can't be deleted")));
             }
-            let c = find_device(&name).ok_or_else(|| unknown_device(cmd, &name))?;
+            let c = named_device(&name).ok_or_else(|| unknown_device(cmd, &name))?;
             if c.system {
                 return Err(system_read_only(cmd, &c.name));
             }
@@ -874,7 +928,7 @@ fn run_plottermanager(_s: &mut Session, p: &Value) -> Result<Value> {
         }
         "save" => {
             let name = device_name(cmd, p)?;
-            let text = find_device(&name).ok_or_else(|| unknown_device(cmd, &name))?.to_file_text();
+            let text = named_device(&name).ok_or_else(|| unknown_device(cmd, &name))?.to_file_text();
             match str_param(p, "path") {
                 None => Ok(json!({ "name": name, "text": text })),
                 Some(_path) => {
@@ -1002,7 +1056,7 @@ impl Interactive for PlotterManagerM {
             }
             Stage::PaperDevice => {
                 let n = need(t)?;
-                let c = find_device(&n).ok_or_else(|| EngineError::Other(format!("Plotter \"{n}\" not found.")))?;
+                let c = named_device(&n).ok_or_else(|| EngineError::Other(format!("Plotter \"{n}\" not found.")))?;
                 if is_builtin(&c.name) {
                     return Err(EngineError::Other(format!("\"{}\" is built in; create a new plotter first.", c.name)));
                 }

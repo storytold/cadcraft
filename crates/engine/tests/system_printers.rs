@@ -9,6 +9,9 @@ use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_engine::cmd::plotters::{PlotterStore, PrintJob, SystemPrinters, set_plotter_store, set_system_printers};
 use serde_json::{Value, json};
 
+/// One test at a time: they share the jobs printed.
+static SERIAL: Mutex<()> = Mutex::new(());
+
 /// The jobs printed: printer, paper, copies, title, the options the plot hook got.
 static JOBS: Mutex<Vec<(String, String, u32, String, Value)>> = Mutex::new(Vec::new());
 
@@ -24,6 +27,8 @@ fn printers() -> Vec<PlotterConfig> {
         papers: vec![
             DevicePaper { name: "Letter".into(), width: 215.9, height: 279.4, margins: [5.0; 4] },
             DevicePaper { name: "Roll 24 in".into(), width: 609.6, height: 914.4, margins: [5.0; 4] },
+            DevicePaper { name: "A4 (borderless)".into(), width: 210.0, height: 297.0, margins: [0.0; 4] },
+            DevicePaper { name: "A4".into(), width: 210.0, height: 297.0, margins: [5.0; 4] },
         ],
         system: true,
         ..PlotterConfig::default()
@@ -48,6 +53,7 @@ fn session() -> Session {
 
 #[test]
 fn system_printers_are_devices_and_plot_prints_on_them() {
+    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut s = session();
     let r = s.execute("plottermanager", &json!({})).unwrap();
     let names: Vec<&str> = r["devices"].as_array().unwrap().iter().map(|d| d["name"].as_str().unwrap()).collect();
@@ -96,4 +102,28 @@ fn system_printers_are_devices_and_plot_prints_on_them() {
     let set = s.execute("plottermanager", &json!({ "action": "set", "name": "Office_T120", "description": "x" }));
     assert!(set.unwrap_err().to_string().contains("system printer"));
     assert!(s.execute("plottermanager", &json!({ "action": "delete", "name": "Office_T120" })).is_err());
+}
+
+#[test]
+fn a_layout_sheet_prints_on_the_printers_paper_of_its_size() {
+    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut s = session();
+    // The layout's sheet named as the PDF plotter names it, not as the printer does.
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "device": "CADCraft PDF", "paper": "A4" })).unwrap();
+    let named = s.doc().unwrap().layout("Layout1").unwrap().page.paper.clone();
+    assert_ne!(named, "A4", "the test needs a sheet named otherwise than the printer's paper");
+    let r = s.execute("plot", &json!({ "layout": "Layout1", "device": "Office_T120" })).unwrap();
+    assert_eq!(r["job"], "Office_T120-7", "{r}");
+    // The printer's own A4, with its margins (not the borderless one).
+    assert_eq!(JOBS.lock().unwrap().pop().unwrap().1, "A4");
+}
+
+#[test]
+fn a_printed_model_plot_remembers_its_plot_style_table() {
+    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut s = session();
+    s.execute("plot", &json!({ "layout": "Model", "device": "Office_T120", "plotStyleTable": "monochrome.ctb" })).unwrap();
+    JOBS.lock().unwrap().pop().unwrap();
+    let model = s.doc().unwrap().model_page.as_ref().map(|m| m.plot_style_table.clone()).unwrap_or_default();
+    assert_eq!(model, "monochrome.ctb", "the next Model plot starts from the table printed with");
 }

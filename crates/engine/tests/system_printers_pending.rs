@@ -38,6 +38,9 @@ fn a_printer_still_being_listed_is_waited_for_and_wins_over_a_user_device() {
     s.cmdline("").unwrap();
     // A user plotter with the printer's name, made while the listing is under way.
     s.execute("plottermanager", &json!({ "action": "new", "name": "Office_T120" })).unwrap();
+    // Asking the manager about it waits for the listing too.
+    let r = s.execute("plottermanager", &json!({ "action": "get", "name": "Office_T120" })).unwrap();
+    assert_eq!(r["system"], true, "{r}");
     let r = s.execute("plot", &json!({ "layout": "Model", "device": "Office_T120" })).unwrap();
     assert_eq!(r["job"], "Office_T120-1", "the printer, not the user plotter: {r}");
 }
