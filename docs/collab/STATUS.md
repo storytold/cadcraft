@@ -89,11 +89,36 @@
   `cargo test` трёх крейтов, `ui-egui --features collab`, `xtask ci` — пункт
   очереди; зелёным не считается. `.github` не менялся.
 
+## 5.4 — 2026-12-07 — четвёртый круг ревью: poisoned-статус, cfg DWG, перенос с удалённого слоя
+
+- Три новых треда CodeRabbit на `f4cdd067` разобраны, исправлены и закрыты
+  (28/28 resolved): `driver.rs:225` (minor), `collab-commit/src/lib.rs:173`
+  (major), `collab/src/diff.rs:102` (minor).
+- Драйвер: `disconnected`, `reconnecting` и `update_status` держат `Error`,
+  пока реплика poisoned; опустевший outbox больше не выдаёт «synced». Тест
+  `a_poisoned_replica_stays_in_error_through_a_reconnect_and_a_refusal`:
+  неудачный `apply`, close, reconnect, `reject`, затем снапшот.
+- `collab-commit`: DWG-тест получил тот же `cfg`, что тесты `crates/io`
+  (wasm32, FreeBSD aarch64); на исключённых целях — тест на
+  `CommitError::Io { format: Dwg }` вместо `unwrap` несобранного плана.
+- `diff`: handle, ушедший из пространства и с удалённого слоя, получает
+  явный `EntityDelete` — в `diff_space` и в цикле несопоставленных макетов:
+  каскад слоя/макета отложен, иначе `apply` мог упасть `Duplicate`. Два
+  теста: перенос с удалённого слоя и перенос из удалённого макета с
+  удалённым слоем; round-trip `apply`.
+- Коммиты: код `3b21a9d6`, docs — этот раздел; голова ветки — `git log -1`.
+  Форк синхронен, PR `MERGEABLE`, 0 открытых тредов.
+- Гейты Rust не прогонялись: `agents` — `Permission denied` (ключ и пароль);
+  раны CI на голове — `action_required` (approve мейнтейнера — платформа).
+  Формат правленых файлов проверен `rustfmt --check`; зелёным не считается.
+- `.github` не менялся.
+
 ## Next session
 
-1. Гейты на хосте `agents` на голове `b2f1bbfc`: тесты трёх крейтов и
+1. Гейты на хосте `agents` на голове `3b21a9d6`: тесты трёх крейтов и
    `ui-egui --features collab`, затем `cargo xtask ci`. Хост чинится
-   (build-host-credentials), зелёным до прогона не считается.
+   (build-host-credentials), зелёным до прогона не считается; раны CI
+   `action_required` снимает только approve мейнтейнера.
 2. Upstream-остаток: DWG-ветка `loss_on_save` в `engine` читает активный
    документ (блок при открытом Block Editor), как и интерактивное сохранение;
    нужен отдельный PR от свежего `main` — ветка от `main` упирается в
@@ -108,3 +133,6 @@
    conformance-тестами.
 6. impl общих session/presence трейтов — когда появится контрактный PR
    RFC-0020; `Texts` — после вердикта по `craft-crdt` #345.
+7. После пуша CodeRabbit перезапускает ревью на новом хеде: новые треды
+   закрывать в том же порядке — проверка находки по коду, правка с тестом,
+   ответ с доказательством и `resolve`.
