@@ -203,6 +203,19 @@ fn cmd_ci() -> Result<(), String> {
             }),
         ),
         ("test", Box::new(cmd_test)),
+        // The shared-session seam is off by default, so the workspace-wide steps above never
+        // compile it. Build and test it with the feature on; the app features forward to it.
+        (
+            "collab",
+            Box::new(|| {
+                let mut c = cargo();
+                c.args(["clippy", "-p", "cadcraft-ui-egui", "--all-targets", "--features", "collab", "--", "-D", "warnings"]);
+                run(c, "cargo clippy -p cadcraft-ui-egui --all-targets --features collab -- -D warnings")?;
+                let mut c = cargo();
+                c.args(["test", "-p", "cadcraft-ui-egui", "--lib", "--features", "collab"]);
+                run(c, "cargo test -p cadcraft-ui-egui --lib --features collab")
+            }),
+        ),
         ("i18n", Box::new(cmd_i18n)),
         ("assets", Box::new(|| assets::run(&root()))),
         ("layers", Box::new(cmd_layers)),

@@ -26,6 +26,9 @@ pub mod capture;
 pub mod chrome;
 pub mod clipboard;
 pub mod closing;
+// The shared-session seam (RFC-0020); the feature is off by default.
+#[cfg(feature = "collab")]
+pub mod collab;
 pub mod cmdline;
 pub mod context_menu;
 pub mod control;

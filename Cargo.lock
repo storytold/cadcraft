@@ -713,6 +713,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cadcraft-collab-client"
+version = "0.21.0"
+dependencies = [
+ "cadcraft-collab",
+ "cadcraft-doc",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "cadcraft-collab-commit"
 version = "0.21.0"
 dependencies = [
@@ -849,6 +858,7 @@ dependencies = [
 name = "cadcraft-ui-egui"
 version = "0.21.0"
 dependencies = [
+ "cadcraft-collab-client",
  "cadcraft-color",
  "cadcraft-doc",
  "cadcraft-engine",

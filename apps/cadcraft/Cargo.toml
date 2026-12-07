@@ -8,6 +8,11 @@ rust-version = "1.95"
 publish = false
 default-run = "cadcraft"
 
+[features]
+default = []
+# The shared session (RFC-0020); off by default, the editor stays single-user without it.
+collab = ["cadcraft-ui-egui/collab"]
+
 [lints]
 workspace = true
 

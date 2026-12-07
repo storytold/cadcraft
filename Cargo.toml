@@ -21,6 +21,7 @@ craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "a
 craft-mime = { git = "https://github.com/storytold/craft-libs", rev = "0325b2d73676d736e94097dbcef01219cf25c7db" }
 cadcraft-color = { path = "crates/color" }
 cadcraft-collab = { path = "crates/collab" }
+cadcraft-collab-client = { path = "crates/collab-client" }
 cadcraft-collab-commit = { path = "crates/collab-commit" }
 cadcraft-doc = { path = "crates/doc" }
 cadcraft-constraints = { path = "crates/constraints" }
