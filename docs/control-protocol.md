@@ -47,8 +47,9 @@ queue is bounded like both transports: 64 requests (their queue or in-flight lim
 `{"ok": false, "error": "… did not run: …", "state": "not-run"}`. A request
 whose client timed out or dropped its reply is pruned without running. A later drawing command waits
 behind an earlier held one even if the routine ends meanwhile, so accepted commands keep their order.
-A change to the active drawing, layout, viewport, block or in-place reference edit returns
-`state: "not-run"` for a held request aimed at the previous editing context.
+A change to the active drawing, layout, viewport (including Model tiles), block or in-place
+reference edit returns `state: "not-run"` for a held request aimed at the previous editing context.
+Switching drawings invalidates a held request even if the original drawing is active again at dispatch.
 
 When a routine pauses in a running command (`pause`), `U`, `UNDO`, `REDO` and `MREDO` can run
 immediately. They cancel that command as Esc does, then attempt the requested history operation.

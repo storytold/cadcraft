@@ -298,8 +298,11 @@ type PickDone = Box<dyn FnOnce(&mut CadApp, String) -> Result<Value, String>>;
 #[derive(PartialEq, Eq)]
 struct DeferredTarget {
     uid: u64,
+    // A drawing can become active again before the held request is dispatched.
+    document_epoch: u64,
     space: Space,
     viewport: Option<Handle>,
+    model_tile: Option<usize>,
     block: Option<String>,
     reference: Option<(Handle, Vec<Handle>)>,
 }
@@ -309,8 +312,10 @@ impl DeferredTarget {
         let state = session.state().ok()?;
         Some(Self {
             uid: state.uid,
+            document_epoch: session.doc_epoch,
             space: state.space.clone(),
             viewport: state.mspace,
+            model_tile: (state.space == Space::Model).then_some(state.tiles.active),
             block: state.block_editor().map(str::to_owned),
             reference: state.doc.refedit.as_ref().map(|r| (r.insert, r.path.clone())),
         })
@@ -2348,6 +2353,66 @@ mod tests {
         assert!(reply["error"].as_str().is_some_and(|e| e.contains("drawing changed")), "{reply}");
         assert_eq!(reply["state"], "not-run");
         assert_eq!(app.session.doc().map(cadcraft_doc::Drawing::entity_count).unwrap_or_default(), 0);
+    }
+
+    #[test]
+    fn review_deferred_line_does_not_run_after_switching_away_and_back() {
+        use std::time::Duration;
+
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let a = app.session.new_drawing(false);
+        let b = app.session.new_drawing(false);
+        app.session.execute("document.switch", &json!({ "index": a })).unwrap();
+        let uid = app.session.state().unwrap().uid;
+        app.session.cmdline(r#"(progn (repeat 600000 (setq i 1)) (princ))"#).unwrap();
+        assert!(app.session.lisp_busy());
+
+        let ctx = egui::Context::default();
+        let (line, reply) = ControlRequest::new("engine.execute", json!({ "command": "line", "params": { "points": [[0, 30], [10, 30]] } }));
+        app.answer_control(&ctx, line, None);
+        assert_eq!(app.deferred.len(), 1);
+        for index in [b, a] {
+            let (request, switched) = ControlRequest::new("engine.execute", json!({ "command": "document.switch", "params": { "index": index } }));
+            app.answer_control(&ctx, request, None);
+            assert_eq!(switched.wait(Duration::from_secs(1))["ok"], true);
+            assert_eq!(app.session.active, index);
+        }
+
+        assert_eq!(app.session.state().unwrap().uid, uid);
+        app.session.lisp_run_until_input();
+        app.drain_deferred(&ctx);
+        let response = reply.wait(Duration::from_secs(1));
+        assert_eq!(response["state"], "not-run", "{response}");
+        assert!(app.session.doc().unwrap().model.is_empty());
+    }
+
+    #[test]
+    fn review_deferred_view_does_not_run_in_a_different_model_tile() {
+        use std::time::Duration;
+
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.new_drawing(false);
+        app.session.execute("-vports", &json!({ "option": "2" })).unwrap();
+        assert_eq!(app.session.model_tiles().len(), 2);
+        app.session.cmdline(r#"(progn (repeat 600000 (setq i 1)) (princ))"#).unwrap();
+        assert!(app.session.lisp_busy());
+
+        let ctx = egui::Context::default();
+        let (view, reply) =
+            ControlRequest::new("engine.execute", json!({ "command": "view.set", "params": { "center": [0, 0], "height": 10, "twist": 30 } }));
+        app.answer_control(&ctx, view, None);
+        assert_eq!(app.deferred.len(), 1);
+        let (tile, activated) = ControlRequest::new("engine.execute", json!({ "command": "vports.activate", "params": { "index": 2 } }));
+        app.answer_control(&ctx, tile, None);
+        assert_eq!(activated.wait(Duration::from_secs(1))["ok"], true);
+        assert!(app.session.model_tiles()[1].active);
+        let before = app.session.state().unwrap().view().twist;
+
+        app.session.lisp_run_until_input();
+        app.drain_deferred(&ctx);
+        let response = reply.wait(Duration::from_secs(1));
+        assert_eq!(response["state"], "not-run", "{response}");
+        assert!((app.session.state().unwrap().view().twist - before).abs() < 1e-9, "the active tile did not change");
     }
 
     #[test]
