@@ -368,7 +368,7 @@ struct HatchSettings {
 
 impl HatchSettings {
     fn from(s: &Session, p: &Value, gradient: bool) -> Self {
-        let hdr = s.doc().map(|d| (d.header.str("HPNAME", "ANSI31"), d.header.f64("HPSCALE", 1.0), d.header.f64("HPANG", 0.0))).unwrap_or((
+        let hdr = s.try_doc().map(|d| (d.header.str("HPNAME", "ANSI31"), d.header.f64("HPSCALE", 1.0), d.header.f64("HPANG", 0.0))).unwrap_or((
             "ANSI31".into(),
             1.0,
             0.0,
@@ -381,7 +381,7 @@ impl HatchSettings {
             angle: f64_or(p, "angle", 0.0).to_radians(),
             centered: bool_or(p, "centered", true),
         });
-        let lines = s.doc().ok().and_then(|d| drawing_lines(d, &pattern)).unwrap_or_else(|| patfile::lines_for(&pattern));
+        let lines = s.try_doc().and_then(|d| drawing_lines(d, &pattern)).unwrap_or_else(|| patfile::lines_for(&pattern));
         let scale = f64_or(p, "scale", hdr.1).max(1e-9);
         HatchSettings {
             lines,
@@ -391,21 +391,21 @@ impl HatchSettings {
             angle: p.get("angle").and_then(Value::as_f64).map(f64::to_radians).unwrap_or(hdr.2),
             double: false,
             gradient: g,
-            associative: bool_or(p, "associative", s.doc().map_or(true, |d| d.header.i64("HPASSOC", 1) != 0)),
+            associative: bool_or(p, "associative", s.try_doc().is_none_or(|d| d.header.i64("HPASSOC", 1) != 0)),
             separate: bool_or(p, "separate", s.doc().is_ok_and(|d| d.header.i64("HPSEPARATE", 0) != 0)),
             origin: point_param(p, "origin").filter(|o| o.is_finite()).unwrap_or_else(|| {
-                s.doc().ok().and_then(|d| d.header.point("HPORIGIN")).map(|o| o.xy()).filter(|o| o.is_finite()).unwrap_or(Vec2::ZERO)
+                s.try_doc().and_then(|d| d.header.point("HPORIGIN")).map(|o| o.xy()).filter(|o| o.is_finite()).unwrap_or(Vec2::ZERO)
             }),
             origin_mode: if point_param(p, "origin").is_some() {
                 OriginMode::Current
             } else {
                 str_param(p, "originMode")
                     .and_then(OriginMode::parse)
-                    .unwrap_or_else(|| OriginMode::from_index(s.doc().map_or(0, |d| d.header.i64("HPORIGINMODE", 0))))
+                    .unwrap_or_else(|| OriginMode::from_index(s.try_doc().map_or(0, |d| d.header.i64("HPORIGINMODE", 0))))
             },
             style: str_param(p, "style")
                 .and_then(island_style)
-                .unwrap_or_else(|| s.doc().map_or(0, |d| d.header.i64("HPISLANDDETECTION", 0).clamp(0, 2) as u8)),
+                .unwrap_or_else(|| s.try_doc().map_or(0, |d| d.header.i64("HPISLANDDETECTION", 0).clamp(0, 2) as u8)),
         }
     }
     fn hatch(&self, mut loops: Vec<HatchLoop>) -> EntityKind {
@@ -788,7 +788,7 @@ impl HatchM {
 
     /// The angle prompt `msg` with the current angle as its default, offered as it would be typed.
     fn angle_prompt(&self, s: &Session, msg: &str) -> Prompt {
-        let (au, ap) = s.doc().map(|d| (d.header.i64("AUNITS", 0), d.header.i64("AUPREC", 0))).unwrap_or((0, 0));
+        let (au, ap) = s.try_doc().map(|d| (d.header.i64("AUNITS", 0), d.header.i64("AUPREC", 0))).unwrap_or((0, 0));
         // Offered as it would be typed: clockwise is positive when ANGDIR is 1.
         let a = if s.angle_settings().clockwise { -self.settings.angle } else { self.settings.angle };
         Prompt::new(msg, Accept::NUMBER).default(crate::units::format_angle(a, au, ap))
