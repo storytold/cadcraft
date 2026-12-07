@@ -947,7 +947,6 @@ fn shown_part(s: &str) -> String {
     }
 }
 
-/// Properties palette: the selection's common properties, or the current defaults when nothing is selected; formats lengths per drawing units and dispatches setter commands.
 /// The Properties palette's Plot style table row for `sheet`: its menu ends in New..., and Edit...
 /// beside it opens the table. Returns the Plot Style Manager to open: the table to select, or the
 /// sheet a new table is for.
@@ -979,6 +978,7 @@ fn plot_style_table_row(
     manager
 }
 
+/// Properties palette: the selection's common properties, or the current defaults when nothing is selected; formats lengths per drawing units and dispatches setter commands.
 pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
     properties_header(app, ui);
