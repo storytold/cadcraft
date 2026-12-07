@@ -13,12 +13,15 @@
   `Repeated`, `Rejected`, `Poisoned`; приём — `(version, &[Change])`, не
   байты. Слова кабинета `synced`/`pending`/`offline`/`error`, по умолчанию
   feature выключена.
-- Инкремент 3 (коммит `f95fac86` поверх `513ac80d`): `Transport` — `send(id, payload)`,
-  `deliver(version, changes, request)`, `take`; `Loopback` — оба конца линии в
-  одном процессе (`requests`/`answer`, `close`/`reopen`); `Session` —
+- Инкремент 3 (коммит `f95fac86` поверх `513ac80d`): `Transport` —
+  `send(id, payload)`, `deliver(version, changes, request)`, `take`;
+  `Loopback` — оба конца линии в одном процессе (`requests`/`answer`,
+  `close`/`reopen`); `Session` —
   `submit`/`poll`/`refuse`/`reconnect`/`resync`, повтор outbox в порядке
   отправки, снапшот после gap и `Poisoned`. Wire-формат и сокет не входят:
   сокет встаёт как `impl Transport`.
+- Голова ветки — `d701080b`: `f95fac86` (код шва), `b5800030` (docs),
+  `d701080b` (имя крейта в доках).
 - Дрейф `origin/main` `9b787dab`: `git merge-tree --write-tree` rc 0; база PR
   остаётся `1ed59388`, потому что пуш ветки от текущего `origin/main` форк
   отклоняет без scope `workflow` (`.github/workflows/cache-prune.yml`).
