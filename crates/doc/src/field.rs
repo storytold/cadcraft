@@ -49,43 +49,23 @@ impl Foreign {
     /// text): its `ACAD_FIELD` entry, the field objects under it, and the extension dictionary
     /// when nothing else is left in it. Used when the text was edited, as a field does in the
     /// reference app.
+    ///
+    /// Only objects the field owns go (a child whose owner group names another object is left,
+    /// and a hard link to a child that names no owner counts as owning it). When the field is not
+    /// found, its dictionary is not owned by the text's, or it is too large to take whole
+    /// ([`MAX_GONE`] objects, [`MAX_GONE`] * 4 links looked at), nothing changes and the field
+    /// stays: a partial removal would leave objects whose owner is gone.
     pub fn drop_text_field(&mut self, entity: Handle) {
         let Some(xdict) = self.entities.get(&entity).and_then(|e| e.xdict) else { return };
         let Some(at) = self.object_index.position(&self.objects, xdict) else { return };
         let Some((at_key, at_handle, fields)) = self.objects.get(at).and_then(|o| acad_entry(&o.tags, "ACAD_FIELD")) else { return };
+        let hard = |code: Option<i32>| code == Some(360);
+        let root_code = self.objects.get(at).and_then(|o| o.tags.get(at_handle)).map(|t| t.code);
+        let Some(mut gone) = self.field_objects_under(fields, xdict, hard(root_code)) else { return };
         let mut empty = false;
         if let Some(o) = self.objects.get_mut(at) {
-            // The handle first: it comes after the key.
-            o.tags.remove(at_handle);
-            o.tags.remove(at_key);
+            o.tags.drain(at_key..=at_handle);
             empty = !o.tags.iter().any(|t| t.code == 3);
-        }
-        // Everything under the field dictionary: its fields and the children they name, each
-        // only when the object that names it owns it (a link to a shared object, say a group
-        // dictionary, is not followed). Bounded in the objects taken.
-        let owned = |this: &Self, child: Handle, parent: Handle| this.object(child).is_some_and(|c| owner_of(c) == Some(parent));
-        let mut gone: HashSet<Handle> = HashSet::new();
-        let mut queue = Vec::new();
-        if owned(self, fields, xdict) {
-            gone.insert(fields);
-            queue.push(fields);
-        }
-        let mut i = 0;
-        while let Some(h) = queue.get(i).copied() {
-            i += 1;
-            let Some(o) = self.object(h) else { continue };
-            for t in o.tags.iter().take_while(|t| t.code < 1000).filter(|t| matches!(t.code, 350 | 360)) {
-                if gone.len() >= MAX_GONE {
-                    break;
-                }
-                if let Some(c) = Handle::parse_hex(t.value.trim())
-                    && !gone.contains(&c)
-                    && owned(self, c, h)
-                {
-                    gone.insert(c);
-                    queue.push(c);
-                }
-            }
         }
         if empty {
             gone.insert(xdict);
@@ -110,6 +90,47 @@ impl Foreign {
                 c.value = n;
             }
         }
+    }
+
+    /// The field dictionary `fields` (linked from `xdict`, `hard` for a hard-owner link) and
+    /// everything under it that it owns; `None` when the dictionary is not owned by `xdict` or
+    /// the whole does not fit the bounds.
+    fn field_objects_under(&self, fields: Handle, xdict: Handle, hard: bool) -> Option<HashSet<Handle>> {
+        // A child of `parent` is owned when its owner group says so; with none (or a null one) a
+        // hard link is taken as the ownership.
+        let owned = |child: Handle, parent: Handle, hard: bool| {
+            self.object(child).is_some_and(|c| match owner_of(c) {
+                Some(o) if o.0 != 0 => o == parent,
+                _ => hard,
+            })
+        };
+        if !owned(fields, xdict, hard) {
+            return None;
+        }
+        let mut gone: HashSet<Handle> = HashSet::from([fields]);
+        let mut queue = vec![fields];
+        let (mut i, mut looked) = (0, 0usize);
+        while let Some(h) = queue.get(i).copied() {
+            i += 1;
+            let Some(o) = self.object(h) else { continue };
+            for t in o.tags.iter().take_while(|t| t.code < 1000).filter(|t| matches!(t.code, 350 | 360)) {
+                looked += 1;
+                if looked > 4 * MAX_GONE {
+                    return None;
+                }
+                if let Some(c) = Handle::parse_hex(t.value.trim())
+                    && !gone.contains(&c)
+                    && owned(c, h, t.code == 360)
+                {
+                    if gone.len() >= MAX_GONE {
+                        return None;
+                    }
+                    gone.insert(c);
+                    queue.push(c);
+                }
+            }
+        }
+        Some(gone)
     }
 
     /// The field of the attribute with tag `tag` of block reference `insert`, `nth` among the

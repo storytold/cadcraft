@@ -410,7 +410,7 @@ fn a_field_a_writer_left_the_cached_text_out_of_is_evaluated() {
     assert_eq!(drawn(&d, "SHEET-01"), drawn(&one_sheet("SHEET-01", "SHEET-01", false), "SHEET-01"));
 }
 
-/// The handle of the compound `_text` field of the text whose extension dictionary is `dict`.
+/// The handle of the compound `_text` field object of a drawing with one such field.
 fn top_of(d: &Drawing) -> Handle {
     d.foreign.objects.iter().find(|o| o.kind == "FIELD" && o.tags.iter().any(|t| t.code == 1 && t.value == "_text")).unwrap().handle
 }
@@ -476,9 +476,15 @@ fn dropped_after(prepare: impl FnOnce(&mut Drawing, Handle, Handle)) -> Drawing 
     d
 }
 
-/// A field with very many children takes only a bounded number of objects with it.
+fn field_left(d: &Drawing) -> bool {
+    d.foreign.objects.iter().any(|o| o.kind == "FIELD")
+        && d.foreign.objects.iter().any(|o| o.tags.iter().any(|t| t.code == 3 && t.value == "ACAD_FIELD"))
+}
+
+/// A field too large to take whole (very many children it owns) is kept as it is, not removed in
+/// part: no child is left with an owner that is gone.
 #[test]
-fn a_field_with_very_many_children_is_dropped_within_bounds() {
+fn a_field_with_very_many_children_is_kept_whole() {
     let d = dropped_after(|d, _, _| {
         let top = top_of(d);
         let extra: Vec<Handle> = (0..20_000).map(|_| d.new_handle()).collect();
@@ -493,8 +499,45 @@ fn a_field_with_very_many_children_is_dropped_within_bounds() {
         let at = o.tags.iter().position(|t| t.code == 97).unwrap();
         o.tags.splice(at..at, extra.iter().map(|c| tag(360, &c.hex())));
     });
-    let left = d.foreign.objects.iter().filter(|o| o.kind == "XRECORD").count();
-    assert!(left > 20_000 - 1000, "{left}");
+    assert_eq!(d.foreign.objects.iter().filter(|o| o.kind == "XRECORD").count(), 20_000);
+    assert!(field_left(&d));
+}
+
+/// A field with very many links to nothing is looked at within bounds and kept.
+#[test]
+fn a_field_with_very_many_dangling_links_is_kept() {
+    let d = dropped_after(|d, _, _| {
+        let top = top_of(d);
+        let o = object_mut(d, top);
+        let at = o.tags.iter().position(|t| t.code == 97).unwrap();
+        o.tags.splice(at..at, (0..100_000u64).map(|n| tag(360, &format!("{:X}", 0x900_000 + n))));
+    });
+    assert!(field_left(&d));
+}
+
+/// A field dictionary that names no owner is taken when it is hard-linked, and left (with its
+/// `ACAD_FIELD` entry) when the link is a soft one.
+#[test]
+fn a_field_dictionary_with_no_owner_is_taken_by_a_hard_link_only() {
+    let make = |link: i32| {
+        dropped_after(|d, _, dict| {
+            let fields = d
+                .foreign
+                .objects
+                .iter()
+                .find(|o| o.handle != dict && o.kind == "DICTIONARY" && o.tags.iter().any(|t| t.value == "TEXT"))
+                .unwrap()
+                .handle;
+            let fo = object_mut(d, fields);
+            fo.tags.retain(|t| t.code != 330);
+            let o = object_mut(d, dict);
+            for t in o.tags.iter_mut().filter(|t| t.code == 350) {
+                t.code = link;
+            }
+        })
+    };
+    assert!(!field_left(&make(360)));
+    assert!(field_left(&make(350)));
 }
 
 /// The drawing's field list does not keep naming the fields that went with an edited text.

@@ -138,11 +138,26 @@ pub struct Foreign {
     pub object_index: ObjectIndex,
 }
 
-/// A lazily built handle to position map of [`Foreign::objects`], with the object count it was
-/// built for. It is rebuilt once when it goes stale (a different count, or a slot that no longer
-/// holds the handle); never part of equality, and a clone starts empty.
+/// A lazily built handle to position map of [`Foreign::objects`], with what it was built for:
+/// the object count and the first and last handles. It is rebuilt when that no longer fits
+/// the objects (the count or an end changed) or a slot no longer holds its handle; never part of
+/// equality, and a clone starts empty.
 #[derive(Debug, Default)]
-pub struct ObjectIndex(std::sync::Mutex<Option<(usize, std::collections::HashMap<Handle, usize>)>>);
+pub struct ObjectIndex {
+    built: std::sync::Mutex<Option<IndexBuilt>>,
+    /// How many times the map was built (for tests).
+    builds: std::sync::atomic::AtomicUsize,
+}
+
+#[derive(Debug)]
+struct IndexBuilt {
+    shape: (usize, Option<Handle>, Option<Handle>),
+    map: std::collections::HashMap<Handle, usize>,
+}
+
+fn shape(objects: &[ForeignObject]) -> (usize, Option<Handle>, Option<Handle>) {
+    (objects.len(), objects.first().map(|o| o.handle), objects.last().map(|o| o.handle))
+}
 
 impl Clone for ObjectIndex {
     fn clone(&self) -> Self {
@@ -152,28 +167,30 @@ impl Clone for ObjectIndex {
 
 impl ObjectIndex {
     /// The position of `h` in `objects`, from the map (rebuilt when stale), or `None` when no
-    /// object has the handle.
+    /// object has the handle. A handle the map lacks is a cheap `None` while the objects still
+    /// have the shape the map was built for, so a dangling reference does not rebuild the map on
+    /// every lookup; an object replaced in the middle at an unchanged count is not noticed by a
+    /// miss, but is by a stale slot or a changed end.
     pub(crate) fn position(&self, objects: &[ForeignObject], h: Handle) -> Option<usize> {
         // A poisoned lock only means another thread panicked mid-lookup: the map is rebuilt below
         // when it does not fit the objects, so its content is safe to use.
-        let mut guard = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((_, m)) = guard.as_ref().filter(|(n, _)| *n == objects.len()) {
-            // The map fits the count. A slot that holds the handle is the answer; a handle the map
-            // lacks names no object (a dangling reference costs nothing); only a slot that
-            // moved means the objects were reordered, and the map is rebuilt below.
-            match m.get(&h) {
+        let mut guard = self.built.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = shape(objects);
+        if let Some(b) = guard.as_ref().filter(|b| b.shape == now) {
+            match b.map.get(&h) {
                 Some(&i) if objects.get(i).is_some_and(|o| o.handle == h) => return Some(i),
-                // Absent: the map is right unless the objects were reordered or replaced at the
-                // same count, which one rebuild below tells (and settles for the next lookups).
-                _ => {}
+                None => return None,
+                // A slot that moved: the objects were reordered; rebuilt below.
+                Some(_) => {}
             }
         }
-        let mut m = std::collections::HashMap::with_capacity(objects.len());
+        let mut map = std::collections::HashMap::with_capacity(objects.len());
         for (i, o) in objects.iter().enumerate() {
-            m.entry(o.handle).or_insert(i);
+            map.entry(o.handle).or_insert(i);
         }
-        let i = m.get(&h).copied();
-        *guard = Some((objects.len(), m));
+        self.builds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let i = map.get(&h).copied();
+        *guard = Some(IndexBuilt { shape: now, map });
         i
     }
 }
@@ -547,6 +564,24 @@ mod tests {
 
     fn key(k: &str, n: &str) -> ForeignKey {
         (k.to_string(), n.to_string())
+    }
+
+    #[test]
+    fn dangling_lookups_do_not_each_rebuild_the_index() {
+        let mut f = Foreign::default();
+        for n in 1..=50 {
+            f.objects.push(ForeignObject { handle: Handle(n), kind: "DICTIONARY".into(), tags: Vec::new() });
+        }
+        for n in 100..400 {
+            assert_eq!(f.object_index.position(&f.objects, Handle(n)), None);
+        }
+        assert_eq!(f.object_index.position(&f.objects, Handle(7)), Some(6));
+        assert_eq!(f.object_index.builds.load(std::sync::atomic::Ordering::Relaxed), 1);
+        // An object replaced at the same count (an end changed) is found after one rebuild.
+        f.objects.remove(0);
+        f.objects.push(ForeignObject { handle: Handle(900), kind: "DICTIONARY".into(), tags: Vec::new() });
+        assert_eq!(f.object_index.position(&f.objects, Handle(900)), Some(49));
+        assert_eq!(f.object_index.builds.load(std::sync::atomic::Ordering::Relaxed), 2);
     }
 
     #[test]
