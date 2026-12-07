@@ -60,17 +60,19 @@ pub struct Driver {
     pending: Vec<String>,
     status: Status,
     poisoned: bool,
+    /// A version was missed; only a snapshot can catch the replica up.
+    behind: bool,
 }
 
 impl Driver {
     /// A replica of `drawing` at `version`, connected and with nothing waiting.
     pub fn new(drawing: Drawing, version: u64) -> Self {
-        Driver { drawing, version, pending: Vec::new(), status: Status::InSync, poisoned: false }
+        Driver { drawing, version, pending: Vec::new(), status: Status::InSync, poisoned: false, behind: false }
     }
 
     /// A replica that still waits for its first answer (or for a snapshot).
     pub fn connecting(drawing: Drawing, version: u64) -> Self {
-        Driver { drawing, version, pending: Vec::new(), status: Status::Connecting, poisoned: false }
+        Driver { drawing, version, pending: Vec::new(), status: Status::Connecting, poisoned: false, behind: false }
     }
 
     /// The replica; equal to the server's drawing once every answer arrived.
@@ -113,7 +115,12 @@ impl Driver {
             return Ok(Event::Repeated { version });
         }
         if version != self.version.saturating_add(1) {
-            self.status = Status::Pending;
+            // The replica stays behind until a snapshot replaces it: emptying the outbox must not
+            // report a caught-up replica that never caught up.
+            self.behind = true;
+            if self.status != Status::Offline {
+                self.status = Status::Pending;
+            }
             return Err(DriverError::Gap { expected: self.version.saturating_add(1), got: version });
         }
         if let Err(error) = apply(&mut self.drawing, changes) {
@@ -124,6 +131,7 @@ impl Driver {
             return Err(DriverError::Change(error));
         }
         self.version = version;
+        self.behind = false;
         if let Some(request) = request {
             self.complete(request);
         }
@@ -152,6 +160,7 @@ impl Driver {
         self.drawing = drawing;
         self.version = version;
         self.poisoned = false;
+        self.behind = false;
         self.status = Status::InSync;
         self.refresh();
         Event::Resynced { version }
@@ -184,6 +193,6 @@ impl Driver {
         if matches!(self.status, Status::Offline | Status::Error | Status::Connecting) {
             return;
         }
-        self.status = if self.pending.is_empty() { Status::InSync } else { Status::Pending };
+        self.status = if self.pending.is_empty() && !self.behind { Status::InSync } else { Status::Pending };
     }
 }

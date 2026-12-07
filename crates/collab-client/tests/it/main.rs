@@ -243,3 +243,31 @@ fn a_refused_request_leaves_the_outbox_and_is_not_resent() {
     session.reconnect(Loopback::new()).unwrap();
     assert!(session.transport_mut().requests().is_empty(), "a refusal is final");
 }
+
+#[test]
+fn a_gap_keeps_the_replica_catching_up_until_a_snapshot() {
+    let before = Drawing::new_metric();
+    let after = with_point(1.0);
+    let mut driver = Driver::new(before.clone(), 0);
+    driver.enqueue("a1");
+
+    assert!(matches!(driver.answer(2, &changes(&before, &after), None), Err(DriverError::Gap { .. })));
+    assert_eq!(driver.status(), Status::Pending);
+
+    driver.reject("a1");
+    assert_eq!(driver.status(), Status::Pending, "an empty outbox does not catch the replica up");
+
+    driver.resync(Drawing::new_metric(), 2);
+    assert_eq!(driver.status(), Status::InSync);
+}
+
+#[test]
+fn a_late_gap_does_not_hide_an_offline_session() {
+    let before = Drawing::new_metric();
+    let after = with_point(1.0);
+    let mut driver = Driver::new(before.clone(), 0);
+    driver.disconnected();
+
+    assert!(matches!(driver.answer(2, &changes(&before, &after), None), Err(DriverError::Gap { .. })));
+    assert_eq!(driver.status(), Status::Offline, "a gap does not open a closed link");
+}
