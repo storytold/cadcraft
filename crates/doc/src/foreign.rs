@@ -101,6 +101,9 @@ pub struct Foreign {
     pub dictionary: Vec<(String, Handle)>,
     /// Extras of entities, by handle.
     pub entities: BTreeMap<Handle, ForeignExtra>,
+    /// What a text with a field of no cached text read as when the file was loaded, by entity
+    /// handle ([`crate::field::TextField::loaded`]).
+    pub text_values: BTreeMap<Handle, String>,
     /// Extras of table records (`("LAYER", "WALLS")`), tables (`("TABLE", "LAYER")`) and blocks
     /// (`("BLOCK", "DOOR")`), by [`ForeignKey`].
     pub records: BTreeMap<ForeignKey, ForeignExtra>,

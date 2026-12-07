@@ -20,6 +20,9 @@ pub struct TextField {
     pub code: String,
     /// The text the field showed when the file was saved (group 301).
     pub cached: String,
+    /// What the text read as when the file was loaded, for a field with no cached text of its
+    /// own: the field shows only while the text still has it. `None` when it is not known.
+    pub loaded: Option<String>,
 }
 
 impl Foreign {
@@ -33,18 +36,23 @@ impl Foreign {
             }
             (self.objects.len(), m)
         });
-        if *built == self.objects.len() {
-            // The map is current: a handle it lacks names no object.
-            return index.get(&h).and_then(|&i| self.objects.get(i)).filter(|o| o.handle == h);
+        if *built == self.objects.len()
+            && let Some(o) = index.get(&h).and_then(|&i| self.objects.get(i)).filter(|o| o.handle == h)
+        {
+            return Some(o);
         }
-        // Objects were added or removed since the map was built: scan (rare, and never cached).
+        // The map is stale (objects were added, removed or moved since it was built, a filter
+        // that drops and re-adds an object keeps the count) or lacks the handle: scan. Rare, and
+        // never cached.
         self.objects.iter().find(|o| o.handle == h)
     }
 
     /// The field of the text entity `entity`, if its extension dictionary holds one
     /// (`ACAD_FIELD` -> `TEXT` -> a `FIELD` object).
     pub fn text_field(&self, entity: Handle) -> Option<TextField> {
-        self.field_in(self.entities.get(&entity)?.xdict?)
+        let mut field = self.field_in(self.entities.get(&entity)?.xdict?)?;
+        field.loaded = self.text_values.get(&entity).cloned();
+        Some(field)
     }
 
     /// The field of the attribute with tag `tag` of block reference `insert`, `nth` among the
@@ -100,7 +108,7 @@ impl Foreign {
         // No text to compare with (a writer that leaves group 301 out): the field is evaluated
         // wherever its text shows.
         let cached = if own.is_empty() { shown } else { own.to_string() };
-        (!code.is_empty()).then_some(TextField { code, cached })
+        (!code.is_empty()).then_some(TextField { code, cached, loaded: None })
     }
 }
 
@@ -151,9 +159,11 @@ impl TextField {
     /// stays.
     pub fn text_on(&self, tab: &str) -> Option<String> {
         let code = self.code.trim();
+        // With cached text, a format that is not known leaves that text; without, it shows the tab.
+        let strict = !self.cached.is_empty();
         // A field that is the whole text carries no `%<` `>%` marks.
         if !code.contains("%<") {
-            return ctab(code, tab);
+            return ctab(code, tab, strict);
         }
         let mut out = String::new();
         let mut rest = self.code.as_str();
@@ -161,7 +171,7 @@ impl TextField {
             out.push_str(rest.get(..start)?);
             let after = rest.get(start + 2..)?;
             let end = after.find(">%")?;
-            out.push_str(&ctab(after.get(..end)?.trim(), tab)?);
+            out.push_str(&ctab(after.get(..end)?.trim(), tab, strict)?);
             if out.len() > MAX_CODE {
                 return None;
             }
@@ -174,8 +184,11 @@ impl TextField {
     /// The text to show for a text whose value is `value`, on `tab`: the field's, while the
     /// value is still the one the field cached. A text edited since keeps what it was edited to.
     pub fn text_for(&self, value: &str, tab: &str) -> Option<String> {
-        // A field with no cached text to compare with is evaluated wherever it shows.
-        if !self.cached.is_empty() && value != self.cached {
+        // The text the field started from: the cached text, else what the text read as when
+        // loaded. Edited since, it keeps what it was edited to. With neither known, the field is
+        // evaluated wherever it shows.
+        let start = if self.cached.is_empty() { self.loaded.as_deref() } else { Some(self.cached.as_str()) };
+        if start.is_some_and(|s| s != value) {
             return None;
         }
         self.text_on(tab)
@@ -190,7 +203,7 @@ impl TextField {
 }
 
 /// A `\AcVar ctab [\f "format"]` field expression on `tab`.
-fn ctab(expr: &str, tab: &str) -> Option<String> {
+fn ctab(expr: &str, tab: &str, strict: bool) -> Option<String> {
     let rest = expr.strip_prefix("\\AcVar")?.trim_start();
     let name_end = rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len());
     if !rest.get(..name_end)?.eq_ignore_ascii_case("ctab") {
@@ -220,6 +233,8 @@ fn ctab(expr: &str, tab: &str) -> Option<String> {
             start = c.is_whitespace();
         }
         out
+    } else if strict && !format.is_empty() {
+        return None;
     } else {
         tab.to_string()
     })
@@ -230,7 +245,7 @@ mod tests {
     use super::{TextField, expand_marks};
 
     fn field(code: &str, cached: &str) -> TextField {
-        TextField { code: code.into(), cached: cached.into() }
+        TextField { code: code.into(), cached: cached.into(), loaded: None }
     }
 
     #[test]
@@ -257,8 +272,21 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_format_shows_the_tab_as_named() {
-        assert_eq!(field("\\AcVar ctab \\f \"%xx9\"", "MODEL").text_on("Sheet-01").as_deref(), Some("Sheet-01"));
+    fn an_unknown_format_shows_the_tab_as_named_only_without_cached_text() {
+        assert_eq!(field("\\AcVar ctab \\f \"%xx9\"", "").text_on("Sheet-01").as_deref(), Some("Sheet-01"));
+        // With cached text the format is not understood: the cached text stays.
+        assert_eq!(field("\\AcVar ctab \\f \"%xx9\"", "MODEL").text_on("Sheet-01"), None);
+        assert_eq!(field("\\AcVar ctab", "MODEL").text_on("Sheet-01").as_deref(), Some("Sheet-01"));
+    }
+
+    #[test]
+    fn an_uncached_field_is_evaluated_only_while_the_text_is_as_loaded() {
+        let f = TextField { code: "\\AcVar ctab \\f \"%tc1\"".into(), cached: String::new(), loaded: Some(String::new()) };
+        assert_eq!(f.text_for("", "S1").as_deref(), Some("S1"));
+        assert_eq!(f.text_for("HELLO", "S1"), None);
+        let g = TextField { loaded: Some("old".into()), ..f };
+        assert_eq!(g.text_for("old", "S1").as_deref(), Some("S1"));
+        assert_eq!(g.text_for("HELLO", "S1"), None);
     }
 
     #[test]

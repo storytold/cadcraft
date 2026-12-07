@@ -402,14 +402,14 @@ fn stretches_of(pts: &[Vec2], closed: bool, edge: &Grid, trace: &Grid) -> Option
 /// The trim of everything crossing `edge` on `side`, worked out without changing anything.
 /// `frozen`: the layers the active layout viewport freezes, whose objects it doesn't draw and
 /// so leaves alone, as a selection through it does.
-fn plan(d: &Drawing, space: &cadcraft_doc::Space, frozen: &[String], edge: &Edge, side: Side) -> Result<Plan> {
+fn plan(d: &Drawing, space: &cadcraft_doc::Space, sight: crate::select::Sight<'_>, edge: &Edge, side: Side) -> Result<Plan> {
     let trace = edge.trace(side);
     let trace_grid = Grid::new(&trace);
     let edge_grid = Grid::new(&edge.pts);
     let tol = edge.gap / 20.0;
     let mut p = Plan::default();
     let mut stretches_total = 0;
-    for h in crate::select::select_fence_in(d, space, frozen, &trace) {
+    for h in crate::select::select_fence_in(d, space, sight, &trace) {
         if h == edge.handle {
             continue;
         }
@@ -517,7 +517,7 @@ fn trim_side(s: &mut Session, edge: &Edge, side: Side) -> Result<Value> {
         return Err(bad("extrim", "the cutting edge is not in the space being edited; pick it again there"));
     }
     let space = s.space();
-    let plan = plan(s.doc()?, &space, s.viewport_frozen(), edge, side)?;
+    let plan = plan(s.doc()?, &space, s.sight(), edge, side)?;
     let edges = Edges { only: Some(std::slice::from_ref(&edge.handle)), implied: false };
     let tol = edge.gap / 20.0;
     let mut trimmed = 0;
@@ -640,8 +640,8 @@ fn on_outline(segs: &[cadcraft_geom::Segment], p: Vec2) -> Vec2 {
 }
 
 /// The parts the trim would remove, drawn red.
-fn preview(d: &Drawing, space: &cadcraft_doc::Space, frozen: &[String], edge: &Edge, side: Side) -> Vec<Entity> {
-    let Ok(plan) = plan(d, space, frozen, edge, side) else { return Vec::new() };
+fn preview(d: &Drawing, space: &cadcraft_doc::Space, sight: crate::select::Sight<'_>, edge: &Edge, side: Side) -> Vec<Entity> {
+    let Ok(plan) = plan(d, space, sight, edge, side) else { return Vec::new() };
     let tol = edge.gap / 20.0;
     // What costs is what is drawn: an object can lose many stretches, each of several parts.
     let parts: usize =
@@ -664,8 +664,8 @@ fn preview(d: &Drawing, space: &cadcraft_doc::Space, frozen: &[String], edge: &E
 
 /// EXTRIM at the prompts: the cutting edge (or the one object selected beforehand), then the side,
 /// with the parts that will go shown red as the cursor moves.
-/// What a cached EXTRIM preview was worked out for: the space being edited and the frozen layers.
-type PreviewFor = (cadcraft_doc::Space, Vec<String>);
+/// What a cached EXTRIM preview was worked out for: the space being edited, the frozen layers and the layout tab.
+type PreviewFor = (cadcraft_doc::Space, Vec<String>, Option<String>);
 
 pub(super) struct ExtrimM {
     edge: Option<Edge>,
@@ -753,16 +753,23 @@ impl Interactive for ExtrimM {
         }
         let Some(side) = edge.side(cursor) else { return Vec::new() };
         let slot = usize::from(side == Side::Right);
-        let (space, frozen) = (s.space(), s.viewport_frozen());
-        let cached =
-            self.previews.borrow().get(slot).cloned().flatten().filter(|((sp, f), _)| *sp == space && f.as_slice() == frozen).map(|(_, v)| v);
+        let (space, sight) = (s.space(), s.sight());
+        let (frozen, tab) = (sight.frozen, sight.tab);
+        let cached = self
+            .previews
+            .borrow()
+            .get(slot)
+            .cloned()
+            .flatten()
+            .filter(|((sp, f, t), _)| *sp == space && f.as_slice() == frozen && t.as_deref() == tab)
+            .map(|(_, v)| v);
         let mut v = match cached {
             Some(v) => v,
             None => {
                 let Ok(d) = s.doc() else { return Vec::new() };
-                let v = preview(d, &space, frozen, edge, side);
+                let v = preview(d, &space, sight, edge, side);
                 if let Some(c) = self.previews.borrow_mut().get_mut(slot) {
-                    *c = Some(((space.clone(), frozen.to_vec()), v.clone()));
+                    *c = Some(((space.clone(), frozen.to_vec(), tab.map(str::to_string)), v.clone()));
                 }
                 v
             }

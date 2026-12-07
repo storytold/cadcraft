@@ -107,6 +107,19 @@ fn inside_a_viewport_picking_reads_the_text_on_the_layout_it_is_drawn_on() {
     assert_eq!(s.pick_candidates(tail), vec![h], "pick all");
     let window = Bounds2::new(b.min - Vec2::new(1.0, 1.0), b.max + Vec2::new(1.0, 1.0));
     assert_eq!(select::select_window_in(d, &Space::Model, s.sight(), window, false), vec![h], "window");
+    // A W window of the SelectMode (WINDOW, then ENTER) takes the long text the same way.
+    let mut mode = select::SelectMode::from_keyword("w").unwrap();
+    mode.push(window.min);
+    mode.push(window.max);
+    assert_eq!(mode.select_in(d, &Space::Model, s.sight()), Some(vec![h]), "W window");
+    // A W window that holds the text as the Model tab names it (narrower) but not as the viewport
+    // draws it takes nothing through the viewport.
+    let (narrow, _) = tail_on(d, h, "Model");
+    let mut small = select::SelectMode::from_keyword("w").unwrap();
+    small.push(narrow.min - Vec2::new(1.0, 1.0));
+    small.push(narrow.max + Vec2::new(1.0, 1.0));
+    assert_eq!(small.select_in(d, &Space::Model, s.sight()), Some(Vec::new()), "W window short of the drawn text");
+    assert_eq!(small.select_in(d, &Space::Model, Sight::default()), Some(vec![h]), "on the Model tab it holds the text");
     s.execute("pspace", &json!({})).unwrap();
     // Back on the sheet (not through the viewport) model space reads on its own tab.
     assert_eq!(s.pick_object(&Space::Model, tail, 0.5).unwrap(), None);

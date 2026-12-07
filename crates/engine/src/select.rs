@@ -1025,7 +1025,8 @@ impl SelectMode {
     }
     /// [`SelectMode::select`] through a layout viewport: the objects on the layers in `frozen`,
     /// the layers frozen in that viewport, are not drawn there and are not selected.
-    pub fn select_in(&self, d: &Drawing, space: &Space, frozen: &[String]) -> Option<Vec<Handle>> {
+    pub fn select_in<'a>(&self, d: &Drawing, space: &Space, view: impl Into<Sight<'a>>) -> Option<Vec<Handle>> {
+        let frozen = view.into();
         match (self.kind, self.pts.as_slice()) {
             (SelectKind::Window | SelectKind::Crossing, [a, b, ..]) => {
                 Some(select_window_in(d, space, frozen, Bounds2::new(*a, *b), self.kind == SelectKind::Crossing))

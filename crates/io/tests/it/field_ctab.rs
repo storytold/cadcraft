@@ -123,6 +123,44 @@ fn each_layout_shows_its_own_name_also_inside_a_block() {
     assert_ne!(drawn(&field, "SHEET-01"), drawn(&field, "SHEET-02"));
 }
 
+/// An object dropped and added again (a clip or filter rewrite) keeps the count but moves the
+/// objects after it: the lookups still find the fields.
+#[test]
+fn a_field_is_found_after_the_objects_were_reordered_at_the_same_count() {
+    let mut d = sheets(true);
+    let texts: Vec<Handle> =
+        d.layouts.iter().flat_map(|l| l.entities.iter()).filter(|e| matches!(e.kind, EntityKind::Text(_))).map(|e| e.handle).collect();
+    assert_eq!(texts.len(), 2);
+    // The first look builds the handle index.
+    assert!(texts.iter().all(|h| d.foreign.text_field(*h).is_some()));
+    let f = Arc::make_mut(&mut d.foreign);
+    let first = f.objects.remove(0);
+    f.objects.push(first);
+    for h in &texts {
+        let field = d.foreign.text_field(*h);
+        assert_eq!(field.map(|f| f.cached), Some("MODEL".to_string()), "{h:?}");
+    }
+}
+
+/// A field with no cached text shows the tab until its text is edited: the text as loaded is
+/// what the field replaces.
+#[test]
+fn an_uncached_field_stops_showing_once_its_text_is_edited() {
+    let mut d = Drawing::new_metric();
+    d.layouts.push(Layout::new("S1", 10));
+    let space = Space::Paper("S1".into());
+    let h = d.add(&space, Common::default(), EntityKind::Text(text("MODEL", 20.0))).unwrap();
+    let dict = field_objects(&mut d, h, CODE, "");
+    Arc::make_mut(&mut d.foreign).entities.insert(h, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
+    let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
+    let shown = |d: &Drawing, h: Handle, value: &str| d.foreign.text_field(h).and_then(|f| f.text_for(value, "S1"));
+    let text_of =
+        |d: &Drawing| d.layouts.iter().flat_map(|l| l.entities.iter()).find_map(|e| matches!(e.kind, EntityKind::Text(_)).then_some(e.handle));
+    let bh = text_of(&back).unwrap();
+    assert_eq!(shown(&back, bh, "MODEL").as_deref(), Some("S1"));
+    assert_eq!(shown(&back, bh, "HELLO"), None);
+}
+
 #[test]
 fn the_field_survives_a_dxf_round_trip() {
     let d = sheets(true);

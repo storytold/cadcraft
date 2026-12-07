@@ -500,6 +500,7 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
     }
     put_xdata(d, xdata_of);
     keep_attrib_dictionaries(&mut f, (&blocks, &entities), &kept);
+    keep_text_values(&mut f, d);
     for (kind, _, t) in tables.iter().chain(blocks.iter().filter(|(k, _, _)| *k == "BLOCK")) {
         let Some(key) = head(t).handle.and_then(|h| ids.get(&h).cloned()) else { continue };
         let x = extra(kind, t, *kind == "BLOCK", false, &kept);
@@ -631,6 +632,18 @@ fn keep_attrib_dictionaries(f: &mut Foreign, (blocks, entities): (&Recs, &Recs),
     for (t, key) in attribs.iter().zip(attrib_keys(attribs.iter().copied())) {
         if let Some(xd) = head(t).xdict.filter(|x| kept.contains(x)).and_then(|x| handle(&x)) {
             f.records.entry(("ATTRIB".into(), key)).or_insert(ForeignExtra { xdict: Some(xd), ..ForeignExtra::default() });
+        }
+    }
+}
+
+/// What each text with an extension dictionary read as at load: a field with no cached text shows
+/// only while its text still reads so ([`cadcraft_doc::field::TextField::loaded`]).
+fn keep_text_values(f: &mut Foreign, d: &Drawing) {
+    for e in all_entities(d) {
+        if let EntityKind::Text(t) = &e.kind
+            && f.entities.get(&e.handle).is_some_and(|x| x.xdict.is_some())
+        {
+            f.text_values.insert(e.handle, t.value.clone());
         }
     }
 }
