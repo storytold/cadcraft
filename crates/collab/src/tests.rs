@@ -1,8 +1,8 @@
 use cadcraft_doc::color::Color;
 use cadcraft_doc::geom::Vec3;
-use cadcraft_doc::{Common, Drawing, Entity, EntityKind, Handle, Layout, Point, Space};
+use cadcraft_doc::{Common, Drawing, Entity, EntityKind, Handle, Layer, Layout, Point, Space, Ucs};
 
-use crate::{Anchor, Change, CollabError, apply, diff};
+use crate::{Anchor, Change, CollabError, RecordId, RecordKind, TableRegistry, TableRenames, apply, diff, diff_tables};
 
 fn point(x: f64) -> EntityKind {
     EntityKind::Point(Point { p: Vec3::new(x, 0.0, 0.0), angle: 0.0 })
@@ -321,4 +321,64 @@ fn an_empty_context_names_model_space() {
     let context: crate::OpContext = serde_json::from_str("{}").unwrap();
     assert_eq!(context.space, Space::Model, "a client that names no space draws in model space");
     assert_eq!(context.clay, None);
+}
+
+#[test]
+fn created_layers_follow_the_drawing_order() {
+    let before = Drawing::new_metric();
+    let mut after = before.clone();
+    after.layers.push(Layer { name: "Zed".into(), ..Layer::default() });
+    after.layers.push(Layer { name: "Able".into(), ..Layer::default() });
+
+    let changes = diff_tables(&before, &after, &mut TableRegistry::new(), &TableRenames::default());
+    let created: Vec<&str> = changes
+        .iter()
+        .filter_map(|change| match change {
+            Change::TableCreate { kind: RecordKind::Layer, name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(created, ["Zed", "Able"], "a change list is stable between runs");
+}
+
+#[test]
+fn a_layer_deleted_on_first_sight_leaves_a_tombstone() {
+    let before = Drawing::new_metric();
+    let mut after = before.clone();
+    after.layers.retain(|layer| layer.name != "Defpoints");
+
+    let mut registry = TableRegistry::new();
+    let changes = diff_tables(&before, &after, &mut registry, &TableRenames::default());
+    assert!(changes.iter().any(|change| matches!(change, Change::TableDelete { name, .. } if name == "Defpoints")));
+    assert!(registry.tombstone(RecordKind::Layer, "Defpoints").is_some(), "a deletion the registry had not seen is remembered");
+}
+
+#[test]
+fn a_remote_layer_delete_moves_the_current_layer_to_zero() {
+    let mut drawing = Drawing::new_metric();
+    drawing.layers.push(Layer { name: "TEMP".into(), ..Layer::default() });
+    drawing.header.set_str("CLAYER", "TEMP");
+    let delete = Change::TableDelete { kind: RecordKind::Layer, id: RecordId(99), name: "TEMP".into() };
+
+    apply(&mut drawing, &[delete]).unwrap();
+    assert_eq!(drawing.header.str("CLAYER", "0"), "0");
+    assert!(drawing.layers.iter().all(|layer| !layer.name.eq_ignore_ascii_case("TEMP")));
+}
+
+#[test]
+fn a_created_layout_keeps_its_saved_ucs() {
+    let mut drawing = Drawing::new_metric();
+    let mut layout = Layout::new("Sheet", 2);
+    layout.ucs = Some(Ucs {
+        name: "UCS1".into(),
+        origin: Vec3::new(1.0, 2.0, 0.0),
+        x_axis: Vec3::new(1.0, 0.0, 0.0),
+        y_axis: Vec3::new(0.0, 1.0, 0.0),
+    });
+    let properties = serde_json::to_value(&layout).unwrap();
+    let create = Change::LayoutCreate { id: RecordId(1), name: "Sheet".into(), tab_order: 2, properties: Some(properties) };
+
+    apply(&mut drawing, &[create]).unwrap();
+    let created = drawing.layouts.iter().find(|l| l.name == "Sheet").unwrap();
+    assert_eq!(created.ucs, layout.ucs);
 }

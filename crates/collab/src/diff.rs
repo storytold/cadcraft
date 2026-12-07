@@ -42,14 +42,16 @@ pub fn diff_tables(before: &Drawing, after: &Drawing, registry: &mut TableRegist
     let renamed_to: HashSet<String> = renames.layers.iter().map(|(_, to)| to.to_ascii_lowercase()).collect();
     let old_layers: HashMap<String, &cadcraft_doc::Layer> = before.layers.iter().map(|l| (l.name.to_ascii_lowercase(), l)).collect();
     let new_layers: HashMap<String, &cadcraft_doc::Layer> = after.layers.iter().map(|l| (l.name.to_ascii_lowercase(), l)).collect();
-    for (key, layer) in &old_layers {
-        if !new_layers.contains_key(key) && !renamed_from.contains(key) {
+    for layer in &before.layers {
+        let key = layer.name.to_ascii_lowercase();
+        if !new_layers.contains_key(&key) && !renamed_from.contains(&key) {
             let id = forgotten(registry, RecordKind::Layer, &layer.name);
             changes.push(Change::TableDelete { kind: RecordKind::Layer, id, name: layer.name.clone() });
         }
     }
-    for (key, layer) in &new_layers {
-        if !old_layers.contains_key(key) && !renamed_to.contains(key) {
+    for layer in &after.layers {
+        let key = layer.name.to_ascii_lowercase();
+        if !old_layers.contains_key(&key) && !renamed_to.contains(&key) {
             let id = registry.id(RecordKind::Layer, &layer.name);
             let properties = serde_json::to_value(layer).ok();
             changes.push(Change::TableCreate { kind: RecordKind::Layer, id, name: layer.name.clone(), properties });
@@ -64,14 +66,16 @@ pub fn diff_tables(before: &Drawing, after: &Drawing, registry: &mut TableRegist
     let renamed_to: HashSet<String> = renames.layouts.iter().map(|(_, to)| to.to_ascii_lowercase()).collect();
     let old_layouts: HashMap<String, &cadcraft_doc::Layout> = before.layouts.iter().map(|l| (l.name.to_ascii_lowercase(), l)).collect();
     let new_layouts: HashMap<String, &cadcraft_doc::Layout> = after.layouts.iter().map(|l| (l.name.to_ascii_lowercase(), l)).collect();
-    for (key, layout) in &old_layouts {
-        if !new_layouts.contains_key(key) && !renamed_from.contains(key) {
+    for layout in &before.layouts {
+        let key = layout.name.to_ascii_lowercase();
+        if !new_layouts.contains_key(&key) && !renamed_from.contains(&key) {
             let id = forgotten(registry, RecordKind::Layout, &layout.name);
             changes.push(Change::LayoutDelete { id, name: layout.name.clone() });
         }
     }
-    for (key, layout) in &new_layouts {
-        if !old_layouts.contains_key(key) && !renamed_to.contains(key) {
+    for layout in &after.layouts {
+        let key = layout.name.to_ascii_lowercase();
+        if !old_layouts.contains_key(&key) && !renamed_to.contains(&key) {
             let id = registry.id(RecordKind::Layout, &layout.name);
             let properties = serde_json::to_value(layout).ok();
             changes.push(Change::LayoutCreate { id, name: layout.name.clone(), tab_order: layout.tab_order, properties });
@@ -87,15 +91,15 @@ pub fn diff_tables(before: &Drawing, after: &Drawing, registry: &mut TableRegist
     // entity change: a replica that creates a reference after this set already has the block.
     let old_blocks: HashMap<String, &Arc<cadcraft_doc::Block>> = before.blocks.iter().map(|(k, b)| (k.to_ascii_lowercase(), b)).collect();
     let new_blocks: HashMap<String, &Arc<cadcraft_doc::Block>> = after.blocks.iter().map(|(k, b)| (k.to_ascii_lowercase(), b)).collect();
-    for (key, old) in &old_blocks {
-        match new_blocks.get(key) {
+    for old in before.blocks.values() {
+        match new_blocks.get(&old.name.to_ascii_lowercase()) {
             None => changes.push(Change::BlockDelete { name: old.name.clone() }),
-            Some(new) if !Arc::ptr_eq(*old, *new) && ***old != ***new => changes.push(block_change(new)),
+            Some(new) if !Arc::ptr_eq(old, new) && **old != ***new => changes.push(block_change(new)),
             Some(_) => {}
         }
     }
-    for (key, block) in &new_blocks {
-        if !old_blocks.contains_key(key) {
+    for block in after.blocks.values() {
+        if !old_blocks.contains_key(&block.name.to_ascii_lowercase()) {
             changes.push(block_change(block));
         }
     }
@@ -112,12 +116,15 @@ fn block_change(block: &cadcraft_doc::Block) -> Change {
     }
 }
 
-/// Forget a deleted record, or give it an identifier first when the registry had not seen it.
+/// Forget a deleted record, or give it an identifier and a tombstone when the registry had not
+/// seen it: a name deleted on first sight must not hand the same identifier to a later record.
 fn forgotten(registry: &mut TableRegistry, kind: RecordKind, name: &str) -> crate::table::RecordId {
-    match registry.forget(kind, name) {
-        Some(id) => id,
-        None => registry.id(kind, name),
+    if let Some(id) = registry.forget(kind, name) {
+        return id;
     }
+    let id = registry.id(kind, name);
+    let _ = registry.forget(kind, name);
+    id
 }
 
 /// The layers that exist in `before` and not in `after` and were not renamed: their objects are

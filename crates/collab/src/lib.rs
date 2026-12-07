@@ -5,9 +5,10 @@
 //! to its own copy without recording an undo step (the server owns per-user undo, see ADR 0010).
 //!
 //! The model here is deliberately narrow: entities of one space (model space or one layout) and
-//! their draw order. Table operations (layers, styles, blocks, layouts) are a separate change set
-//! and arrive with their own types; keeping them apart lets a rename be one operation instead of
-//! a delete plus a create (see ADR 0002).
+//! their draw order. Table operations (layers, styles, blocks, layouts) are variants of the same
+//! [`Change`] rather than a separate change-set type, and [`diff_all`] places them before the
+//! entity changes in one stream; keeping a rename as one change, not a delete plus a create,
+//! follows ADR 0002.
 //!
 //! Identifiers are the drawing's own [`Handle`]s: they are unique per drawing, survive a
 //! save/load round trip and are never reused within a session. The server allocates them and a

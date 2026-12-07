@@ -71,7 +71,14 @@ pub fn apply(drawing: &mut Drawing, changes: &[Change]) -> Result<(), CollabErro
             Change::TableRename { kind: RecordKind::Block, .. } => {
                 return Err(CollabError::InvalidName("a block is not renamed through the record registry".into()));
             }
-            Change::TableDelete { kind: RecordKind::Layer, name, .. } => delete_layer(drawing, name)?,
+            Change::TableDelete { kind: RecordKind::Layer, name, .. } => {
+                // The server applied the delete, so its current layer was not this one. A replica
+                // whose local `CLAYER` still names it moves to the default layer first.
+                if drawing.header.str("CLAYER", "0").eq_ignore_ascii_case(name) {
+                    drawing.header.set_str("CLAYER", "0");
+                }
+                delete_layer(drawing, name)?;
+            }
             Change::TableDelete { kind: RecordKind::Layout, .. } => {
                 return Err(CollabError::InvalidName("a layout is deleted with `layout.delete`".into()));
             }
@@ -89,6 +96,7 @@ pub fn apply(drawing: &mut Drawing, changes: &[Change]) -> Result<(), CollabErro
                     layout.page = saved.page;
                     layout.view = saved.view;
                     layout.limits = saved.limits;
+                    layout.ucs = saved.ucs;
                 }
                 drawing.layouts.push(layout);
             }
