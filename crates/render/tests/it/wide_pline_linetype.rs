@@ -313,6 +313,47 @@ fn with_fill_off_a_narrow_band_far_from_the_origin_keeps_both_sides() {
 }
 
 #[test]
+fn with_fill_off_a_long_narrow_band_keeps_both_sides() {
+    // A 0.2-wide band 1e9 long (vertical and diagonal): its aspect ratio is 5e9, so a tolerance
+    // tied to the region's largest extent (~1) would merge its two sides and cancel its winding.
+    // Both sides stay distinct in one closed outline.
+    for (p1, expected_perim, check_sides) in [
+        ((0.0, 1e9), 2e9 + 0.4, true),
+        ((1e9, 1e9), 2.0 * (2.0f64.sqrt() * 1e9) + 0.4, false),
+    ] {
+        let mut d = Drawing::new_imperial();
+        d.header.set_i64("FILLMODE", 0);
+        let vertices: Vec<PolyVertex> = [(0.0, 0.0), p1].map(|(x, y)| PolyVertex::new(Vec2::new(x, y))).to_vec();
+        let p = LwPolyline { vertices, closed: false, const_width: 0.2, elevation: 0.0, plinegen: false };
+        d.add(&Space::Model, Common::default(), EntityKind::LwPolyline(p)).unwrap();
+        let l = build(&d, &Space::Model, &Options::default());
+        let lines: Vec<Vec<Vec2>> = l.prims.iter().filter(|p| p.kind == Kind::Polyline).map(|p| l.points(p).to_vec()).collect();
+        assert_eq!(lines.len(), 1, "{p1:?}: {lines:?}");
+        if check_sides {
+            let pts: Vec<Vec2> = lines.iter().flatten().copied().collect();
+            assert!(pts.iter().any(|q| q.x > 0.05) && pts.iter().any(|q| q.x < -0.05), "{p1:?}: both sides: {pts:?}");
+        }
+        assert!((perimeter(&lines) - expected_perim).abs() < 1e-3, "{p1:?}: {} vs {expected_perim}", perimeter(&lines));
+    }
+}
+
+#[test]
+fn with_fill_off_many_overlapping_bands_stop_within_work_budget() {
+    // 20,001 collinear vertices alternating across 1e6 produce ~80,000 edges whose non-zero union
+    // collapses to one interval per slab (few output points) while visiting hundreds of millions
+    // of active edges without an independent work cap. The cap stops the union pass and falls back.
+    let mut d = Drawing::new_imperial();
+    d.header.set_i64("FILLMODE", 0);
+    let vertices: Vec<PolyVertex> = (0..20_001)
+        .map(|k| PolyVertex::new(Vec2::new(0.0, if k % 2 == 0 { f64::from(k) } else { 1_000_000.0 + f64::from(k) })))
+        .collect();
+    let p = LwPolyline { vertices, closed: false, const_width: 1.0, elevation: 0.0, plinegen: false };
+    d.add(&Space::Model, Common::default(), EntityKind::LwPolyline(p)).unwrap();
+    let l = build(&d, &Space::Model, &Options::default());
+    assert!(l.prims.iter().any(|p| p.kind == Kind::Polyline));
+}
+
+#[test]
 fn with_fill_off_a_segment_without_width_still_draws_its_centre_line() {
     // 2 wide from (0, 0), narrowing to nothing at (10, 0); no width on to (20, 0).
     let mut d = Drawing::new_imperial();

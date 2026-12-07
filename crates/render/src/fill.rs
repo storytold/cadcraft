@@ -45,6 +45,10 @@ const MAX_FILL_EDGES: usize = 200_000;
 /// last one filled.
 const MAX_FILL_POINTS: usize = 6_000_000;
 
+/// Active-edge visits across all slabs past which triangulation stops and returns `whole = false`
+/// (hostile inputs whose overlapping edges collapse under non-zero winding without growing `out`).
+const MAX_FILL_VISITS: usize = 4_000_000;
+
 /// [`triangulate_evenodd_whole`] with the triangles stopping once they pass `max` points.
 #[cfg(test)]
 fn triangulate_evenodd_within(loops: &[Vec<Vec2>], max: usize) -> (Vec<Vec2>, bool) {
@@ -75,19 +79,7 @@ fn triangulate_within(loops: &[Vec<Vec2>], max: usize, rule: Rule) -> (Vec<Vec2>
     if edges.len() > MAX_FILL_EDGES {
         return (Vec::new(), false);
     }
-    // How near two edges' ends at a slab's bottom and top are for the non-zero rule to take them
-    // as one: a billionth of the region's extent, which doesn't change when the region is moved,
-    // plus the rounding of coordinates that far from 0 (64 units in the last place), so pieces of
-    // a region far from the origin that touch still meet.
-    let mut lo = Vec2::new(f64::INFINITY, f64::INFINITY);
-    let mut hi = Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
-    for p in edges.iter().flat_map(|(a, b)| [a, b]) {
-        lo = Vec2::new(lo.x.min(p.x), lo.y.min(p.y));
-        hi = Vec2::new(hi.x.max(p.x), hi.y.max(p.y));
-    }
-    let extent = (hi.x - lo.x).max(hi.y - lo.y);
-    let far = [lo.x, lo.y, hi.x, hi.y].iter().fold(0.0f64, |m, v| m.max(v.abs()));
-    let close = extent * 1e-9 + far * 64.0 * f64::EPSILON;
+    let close = nonzero_close(loops, &edges);
     let mut ys: Vec<f64> = edges.iter().flat_map(|(a, b)| [a.y, b.y]).collect();
     ys.sort_by(f64::total_cmp);
     ys.dedup_by(|a, b| (*a - *b).abs() < 1e-12);
@@ -99,6 +91,7 @@ fn triangulate_within(loops: &[Vec<Vec2>], max: usize, rule: Rule) -> (Vec<Vec2>
     // Slabs created by cutting at crossings, over the whole region; past this the remaining
     // crossings are left unsplit rather than letting a hostile input run away.
     let mut cuts_left = MAX_CROSSING_CUTS;
+    let mut visits = 0usize;
     let mut pending: Vec<(f64, f64)> = Vec::new();
     for w in ys.windows(2) {
         let (Some(&y0), Some(&y1)) = (w.first(), w.get(1)) else { continue };
@@ -115,6 +108,10 @@ fn triangulate_within(loops: &[Vec<Vec2>], max: usize, rule: Rule) -> (Vec<Vec2>
         pending.clear();
         pending.push((y0, y1));
         while let Some((ya, yb)) = pending.pop() {
+            visits = visits.saturating_add(active.len().max(1));
+            if visits > MAX_FILL_VISITS {
+                return (out, false);
+            }
             let ymid = (ya + yb) / 2.0;
             let mut xs: Vec<(f64, f64, f64, i32)> = active.iter().map(|(e, w)| (x_at(e, ymid), x_at(e, ya), x_at(e, yb), *w)).collect();
             xs.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -192,6 +189,35 @@ fn triangulate_within(loops: &[Vec<Vec2>], max: usize, rule: Rule) -> (Vec<Vec2>
         }
     }
     (out, true)
+}
+
+/// How near two edges' ends at a slab's bottom and top are for the non-zero rule to take them as
+/// one: a billionth of the thickest loop's local width (`4 * area / perimeter`, which stays near a
+/// band's width however long or rotated it is, unlike the region's largest extent), plus 64 ULPs
+/// of the largest coordinate magnitude so touching pieces far from the origin still meet.
+fn nonzero_close(loops: &[Vec<Vec2>], edges: &[(Vec2, Vec2)]) -> f64 {
+    let mut local = 0.0f64;
+    for l in loops {
+        let Some(&origin) = l.first().filter(|p| p.is_finite()) else { continue };
+        let n = l.len();
+        if n < 3 {
+            continue;
+        }
+        let mut area2 = 0.0f64;
+        let mut perim = 0.0f64;
+        for i in 0..n {
+            let (Some(&a), Some(&b)) = (l.get(i), l.get((i + 1) % n)) else { continue };
+            if a.is_finite() && b.is_finite() {
+                area2 += (a - origin).cross(b - origin);
+                perim += a.dist(b);
+            }
+        }
+        if perim > 0.0 {
+            local = local.max(2.0 * area2.abs() / perim);
+        }
+    }
+    let far = edges.iter().flat_map(|(a, b)| [a.x, a.y, b.x, b.y]).fold(0.0f64, |m, v| m.max(v.abs()));
+    local * 1e-9 + far * 64.0 * f64::EPSILON
 }
 
 /// How many extra slab boundaries crossings may add over one region.
@@ -353,6 +379,22 @@ pub(crate) mod tests {
         assert!((area(&triangulate_evenodd(&loops)) - 24.0).abs() < 1e-9);
         let (t, whole) = triangulate_nonzero_whole(&loops);
         assert!(whole && (area(&t) - 28.0).abs() < 1e-9, "{}", area(&t));
+    }
+
+    #[test]
+    fn nonzero_stops_past_the_visit_budget_and_says_so() {
+        // 4,000 stacked vertical rectangles on x in [-0.5, 0.5] spanning overlapping y ranges:
+        // their non-zero union emits only one trapezoid per slab (well under MAX_FILL_POINTS),
+        // but visits ~16M active edges without MAX_FILL_VISITS.
+        let loops: Vec<Vec<Vec2>> = (0..4_000)
+            .map(|k| {
+                let y0 = f64::from(k);
+                let y1 = 10_000.0 + f64::from(k);
+                vec![Vec2::new(-0.5, y0), Vec2::new(0.5, y0), Vec2::new(0.5, y1), Vec2::new(-0.5, y1)]
+            })
+            .collect();
+        let (_, whole) = triangulate_nonzero_whole(&loops);
+        assert!(!whole, "work cap stops overlapping bands and reports incomplete");
     }
 
     #[test]
