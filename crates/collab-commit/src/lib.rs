@@ -7,18 +7,18 @@
 //! (ADR-0009). [`may_publish`] makes that decision explicit so a caller cannot publish a lossy
 //! file by omission.
 //!
-//! The loss comes from the engine's own save path ([`loss_on_save`]): unknown object types in
-//! DWG, SAT text in a DXF at 2013 or later, and the other limits of the writer. The bytes come
-//! from the same reader/writer pair the application uses, so a committed file is a file CADCraft
-//! can reopen, not a second serialization.
+//! The loss comes from the engine's own save rules: unknown object types in DWG
+//! ([`not_saved_as`]), SAT text in a DXF at 2013 or later ([`loss_on_save`]), and the other
+//! limits of the writer. The bytes come from the same reader/writer pair the application uses, so
+//! a committed file is a file CADCraft can reopen, not a second serialization.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::collections::BTreeMap;
 
 use cadcraft_engine::Session;
-use cadcraft_engine::cmd::file::loss_on_save;
-use cadcraft_io::{SaveOptions, write_with};
+use cadcraft_engine::cmd::file::{loss_on_save, not_saved_as};
+use cadcraft_io::{SaveOptions, Version, save_version, write_with};
 use serde::{Deserialize, Serialize};
 
 /// The file format a commit writes.
@@ -70,11 +70,16 @@ pub enum CommitError {
 /// producing bytes; [`may_publish`] is that refusal. The session is not changed.
 pub fn plan(session: &Session, version: u64, format: CommitFormat) -> Result<CommitPlan, CommitError> {
     // The file an ordinary save writes: the host drawing while the Block Editor is open, not the
-    // block's objects being edited. `loss_on_save` counts on that same drawing, so the bytes and
-    // the `not_saved` list describe one file.
+    // block's objects being edited, so the bytes and the `not_saved` list describe one file.
     let drawing = session.state().map_err(|_| CommitError::NoDrawing)?.drawing();
     let path = format.file_name();
-    let not_saved = loss_on_save(session, path);
+    let not_saved = match format {
+        // `loss_on_save` counts on the session's active document, which is the block while the
+        // Block Editor is open. A commit writes the host drawing, so count the same drawing the
+        // bytes come from.
+        CommitFormat::Dwg => not_saved_as(drawing, save_version(drawing).max(Version::R2004)),
+        CommitFormat::Dxf => loss_on_save(session, path),
+    };
     let bytes = write_with(drawing.as_ref(), path, &SaveOptions::default())
         .map_err(|error| CommitError::Io { format, reason: error.to_string() })?;
     Ok(CommitPlan { version, bytes, not_saved })
@@ -94,7 +99,7 @@ mod tests {
     use std::sync::Arc;
 
     use cadcraft_doc::geom::Vec3;
-    use cadcraft_doc::{Block, Common, Drawing, EntityKind, Point, Space};
+    use cadcraft_doc::{Block, Common, Drawing, EntityKind, Point, Space, Unknown};
     use cadcraft_engine::DocState;
 
     fn session(drawing: Drawing) -> Session {
@@ -149,6 +154,26 @@ mod tests {
         let plan = plan(&session, 3, CommitFormat::Dxf).unwrap();
         let reopened = cadcraft_io::read(&plan.bytes, "commit.dxf").unwrap();
         assert_eq!(reopened.model, session.state().unwrap().drawing().model, "the host drawing, not the editor's");
+    }
+
+    /// The DWG loss list counts the drawing the commit writes: the host while the Block Editor is
+    /// open, not the block's drawing being edited.
+    #[test]
+    fn a_dwg_commit_counts_the_host_drawing_while_the_block_editor_is_open() {
+        let mut drawing = Drawing::new_metric();
+        drawing
+            .add(&Space::Model, Common::default(), EntityKind::Unknown(Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new() }))
+            .unwrap();
+        drawing.blocks.insert("DOOR".into(), Arc::new(Block::new("DOOR")));
+        let mut session = session(drawing);
+        session.state_mut().unwrap().open_block_editor("DOOR", true).unwrap();
+
+        // The host holds an object the DWG writer drops; the editor drawing is clean. The plan must
+        // name the host object and refuse the publication instead of dropping it silently.
+        let plan = plan(&session, 4, CommitFormat::Dwg).unwrap();
+        assert!(!plan.bytes.is_empty());
+        assert_eq!(plan.not_saved.get("ACAD_PROXY_ENTITY").copied(), Some(1), "counted from the host drawing: {:?}", plan.not_saved);
+        assert!(!may_publish(&plan), "a file that drops a host object is not published silently");
     }
 
     #[test]

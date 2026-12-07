@@ -44,6 +44,28 @@ pub fn diff_all(before: &Drawing, after: &Drawing, registry: &mut TableRegistry,
     for (old_space, new_space) in &pairs {
         entity_changes.extend(diff_space(before, after, old_space, new_space, &deleted_layers, renames)?);
     }
+    // A layout that disappears takes its objects with it, and its `LayoutDelete` cascades after
+    // every entity change. A handle that survives in another space is created there first, so its
+    // old copy must be deleted explicitly: the deferred cascade would arrive too late and `apply`
+    // would see one handle in two spaces.
+    let paired_old: HashSet<String> = pairs
+        .iter()
+        .filter_map(|(old, _)| match old {
+            Space::Paper(name) => Some(name.to_ascii_lowercase()),
+            Space::Model => None,
+        })
+        .collect();
+    for layout in &before.layouts {
+        if paired_old.contains(&layout.name.to_ascii_lowercase()) {
+            continue;
+        }
+        for entity in layout.entities.iter() {
+            let gone = deleted_layers.contains(&entity.common.layer.to_ascii_lowercase());
+            if !gone && after.entity(entity.handle).is_some() {
+                entity_changes.push(Change::EntityDelete { handle: entity.handle });
+            }
+        }
+    }
     // A layout that `before` does not have has no counterpart to compare, so its objects are sent
     // whole: an undo of a layout deletion must bring the sheet back with what was on it.
     let paired_layouts: HashSet<String> = pairs

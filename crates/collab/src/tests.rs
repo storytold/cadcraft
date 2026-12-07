@@ -514,6 +514,35 @@ fn a_cross_space_transfer_deletes_before_it_creates() {
     assert_eq!(applied.space(&sheet), after.space(&sheet));
 }
 
+/// H moves out of a layout that is deleted: the old copy must be deleted explicitly, because the
+/// layout's cascade is deferred to the end and the new copy is created before it.
+#[test]
+fn a_transfer_out_of_a_deleted_layout_deletes_before_it_creates() {
+    let sheet = Space::Paper("Sheet".into());
+    let mut before = Drawing::new_metric();
+    before.layouts.push(Layout::new("Sheet", 1));
+    let h = add(&mut before, &sheet, 1.0);
+
+    let mut after = before.clone();
+    after.layouts.retain(|l| l.name != "Sheet");
+    let entity = before.space(&sheet).unwrap().get(h).unwrap().as_ref().clone();
+    after.model.push(entity);
+
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&before);
+    let changes = crate::diff_all(&before, &after, &mut registry, &TableRenames::default()).unwrap();
+    let delete = changes.iter().position(|c| matches!(c, Change::EntityDelete { handle } if *handle == h));
+    let create = changes.iter().position(|c| matches!(c, Change::EntityCreate { handle, .. } if *handle == h));
+    assert!(delete.is_some(), "the old copy goes explicitly, not only through the cascade: {changes:?}");
+    assert!(create.is_some(), "{changes:?}");
+    assert!(delete < create, "the old copy goes before the new one: {changes:?}");
+
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.space(&Space::Model), after.space(&Space::Model));
+    assert!(applied.layouts.iter().all(|l| l.name != "Sheet"));
+}
+
 /// An undo of a layout deletion recreates the sheet and the objects that were on it.
 #[test]
 fn a_recreated_layout_carries_its_objects() {

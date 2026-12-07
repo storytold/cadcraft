@@ -111,6 +111,9 @@ impl Driver {
         if version <= self.version {
             if let Some(request) = request {
                 self.complete(request);
+            } else {
+                // The room answered, even though the version changed nothing.
+                self.settle();
             }
             return Ok(Event::Repeated { version });
         }
@@ -136,11 +139,9 @@ impl Driver {
         // up while the missed one is still absent.
         if let Some(request) = request {
             self.complete(request);
+        } else {
+            self.settle();
         }
-        if self.status == Status::Connecting {
-            self.status = Status::InSync;
-        }
-        self.refresh();
         Ok(Event::Applied { version })
     }
 
@@ -196,15 +197,29 @@ impl Driver {
         if let Some(index) = self.pending.iter().position(|id| id == request) {
             self.pending.remove(index);
         }
-        self.refresh();
+        // A request left the outbox because the room answered it (applied or refused): that is a
+        // connection event, unlike a queue change.
+        self.settle();
     }
 
+    /// Recompute the state after a queue change. Queueing is not a connection event: a session
+    /// that is still dialling stays `Connecting` until the room answers.
     fn refresh(&mut self) {
-        if matches!(self.status, Status::Offline | Status::Error) {
-            return;
+        self.update_status(false);
+    }
+
+    /// Recompute the state after the room answered, including a repeated answer: the session is no
+    /// longer merely dialling.
+    fn settle(&mut self) {
+        self.update_status(true);
+    }
+
+    fn update_status(&mut self, answered: bool) {
+        match self.status {
+            Status::Offline | Status::Error => return,
+            Status::Connecting if !answered => return,
+            _ => {}
         }
-        // A `Connecting` session settles on its first answer, including a repeated one: the
-        // server has answered, so it is no longer merely dialling.
         self.status = if self.pending.is_empty() && !self.behind { Status::InSync } else { Status::Pending };
     }
 }

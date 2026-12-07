@@ -145,6 +145,20 @@ fn a_transport_closing_does_not_lose_the_outbox() {
     assert_eq!(driver.outbox()[0], "a1");
 }
 
+/// Queueing changes the outbox, not the connection: a session that is still dialling keeps
+/// saying so until the room answers, even when a request is already waiting.
+#[test]
+fn queueing_while_connecting_keeps_the_connecting_state() {
+    let mut driver = Driver::connecting(Drawing::new_metric(), 0);
+    driver.enqueue("a1");
+    assert_eq!(driver.status(), Status::Connecting, "an enqueue is not a connection event");
+    assert_eq!(driver.outbox().len(), 1);
+
+    // An answer still settles it, including a repeated one that changes nothing.
+    assert_eq!(driver.answer(0, &[], Some("a1")).unwrap(), Event::Repeated { version: 0 });
+    assert_eq!(driver.status(), Status::InSync);
+}
+
 #[test]
 fn a_request_reaches_the_room_and_its_answer_moves_the_replica() {
     let before = Drawing::new_metric();
