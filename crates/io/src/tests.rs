@@ -860,6 +860,13 @@ fn svg_duplicate_attributes_are_not_rescanned() {
     assert!(started.elapsed() < std::time::Duration::from_secs(10), "took {:?}", started.elapsed());
 }
 
+/// A TEXT with a field whose child is the field itself (a compound field with a self reference).
+const HOSTILE_FIELD: &str = "0\nSECTION\n2\nOBJECTS\n\
+0\nDICTIONARY\n5\nD1\n3\nACAD_FIELD\n350\nD2\n\
+0\nDICTIONARY\n5\nD2\n3\nTEXT\n350\nF1\n\
+0\nFIELD\n5\nF1\n2\n%<\\_FldIdx 0>%%<\\_FldIdx 0>%%<\\_FldIdx 0>%\n90\n1\n360\nF1\n97\n0\n301\n\n\
+0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nTEXT\n5\nA1\n102\n{ACAD_XDICTIONARY\n360\nD1\n102\n}\n1\nx\n40\n1\n10\n0\n20\n0\n0\nENDSEC\n0\nEOF\n";
+
 #[test]
 fn hostile_dxf_does_not_panic() {
     for t in [
@@ -868,6 +875,8 @@ fn hostile_dxf_does_not_panic() {
         "0\nSECTION\n2\nENTITIES\n0\nINSERT\n66\n1\n2\nX\n0\nATTRIB\n0\nENDSEC\n",
         "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nA\n0\nINSERT\n2\nA\n0\nENDBLK\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nINSERT\n2\nA\n0\nENDSEC\n0\nEOF\n",
         "0\nSECTION\n2\nENTITIES\n0\nLWPOLYLINE\n42\n5\n20\n1\n0\nENDSEC\n0\nEOF\n",
+        // A text whose field names itself as its own child, and a dictionary chain that loops.
+        HOSTILE_FIELD,
     ] {
         if let Ok(d) = read(t.as_bytes(), "x.dxf") {
             let _ = cadcraft_render::build(&d, &Space::Model, &cadcraft_render::Options::default());

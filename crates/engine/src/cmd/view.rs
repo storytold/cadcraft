@@ -315,7 +315,7 @@ fn run_view_set(s: &mut Session, p: &Value) -> Result<Value> {
 /// on layers that are turned off or frozen.
 fn visible_extents(doc: &Drawing, space: &Space) -> Bounds2 {
     let mut b = Bounds2::EMPTY;
-    let mut cache = BlockBoundsCache::default();
+    let mut cache = BlockBoundsCache::on_tab(space.tab_name());
     if let Some(store) = doc.space(space) {
         for e in store.iter() {
             if doc.is_visible(e) {

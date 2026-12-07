@@ -129,6 +129,19 @@ pub struct Foreign {
     /// The file's registered applications (APPID names as read, in file order). Saving writes
     /// them all back, whether or not any xdata still names them.
     pub appids: Vec<String>,
+    /// Where each of [`Foreign::objects`] is by handle, built on the first field lookup
+    /// ([`crate::field`]); a stale entry is checked against the object, so it never misleads.
+    pub object_index: ObjectIndex,
+}
+
+/// A lazily built handle to position map of [`Foreign::objects`]; never part of equality.
+#[derive(Clone, Debug, Default)]
+pub struct ObjectIndex(pub(crate) std::sync::OnceLock<std::collections::HashMap<Handle, usize>>);
+
+impl PartialEq for ObjectIndex {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// A block reference as read: its insertion point, rotation (radians) and scale, and each of its

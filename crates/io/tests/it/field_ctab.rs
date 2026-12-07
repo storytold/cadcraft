@@ -33,10 +33,16 @@ fn tag(code: i32, value: &str) -> RawTag {
 
 /// Gives the text `handle` a CTAB field that cached `MODEL`.
 fn attach_field(d: &mut Drawing, handle: Handle) {
+    let dict = field_objects(d, handle, CODE, "MODEL");
+    Arc::make_mut(&mut d.foreign).entities.insert(handle, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
+}
+
+/// The extension dictionary objects of a compound field over `code` that cached `shown`, owned by
+/// `handle`; returns the dictionary.
+fn field_objects(d: &mut Drawing, handle: Handle, code: &str, shown: &str) -> Handle {
     let (dict, fields, field, child) = (d.new_handle(), d.new_handle(), d.new_handle(), d.new_handle());
     let object = |handle, kind: &str, tags| ForeignObject { handle, kind: kind.into(), tags };
     let f = Arc::make_mut(&mut d.foreign);
-    f.entities.insert(handle, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
     f.objects.push(object(dict, "DICTIONARY", vec![tag(5, &dict.hex()), tag(330, &handle.hex()), tag(3, "ACAD_FIELD"), tag(350, &fields.hex())]));
     f.objects.push(object(fields, "DICTIONARY", vec![tag(5, &fields.hex()), tag(330, &dict.hex()), tag(3, "TEXT"), tag(350, &field.hex())]));
     // As the reference app stores it: the text's field is a compound `_text` field whose code
@@ -52,14 +58,15 @@ fn attach_field(d: &mut Drawing, handle: Handle) {
             tag(90, "1"),
             tag(360, &child.hex()),
             tag(97, "0"),
-            tag(301, "MODEL"),
+            tag(301, ""),
         ],
     ));
     f.objects.push(object(
         child,
         "FIELD",
-        vec![tag(5, &child.hex()), tag(330, &field.hex()), tag(1, "AcVar"), tag(2, CODE), tag(90, "0"), tag(97, "0"), tag(301, "MODEL")],
+        vec![tag(5, &child.hex()), tag(330, &field.hex()), tag(1, "AcVar"), tag(2, code), tag(90, "0"), tag(97, "0"), tag(301, shown)],
     ));
+    dict
 }
 
 /// Two sheets, each with a text and a reference to a title block holding a text. With `fields`
@@ -135,4 +142,104 @@ fn the_field_survives_a_dxf_round_trip() {
             assert_eq!(drawn(d, sheet), drawn(&sheets(false), sheet), "{sheet}");
         }
     }
+}
+
+/// One sheet with a text of `value` (and a CTAB field that cached `MODEL` when `field`).
+fn one_sheet(name: &str, value: &str, field: bool) -> Drawing {
+    let mut d = Drawing::new_metric();
+    d.layouts.push(Layout::new(name, 10));
+    let h = d.add(&Space::Paper(name.into()), Common::default(), EntityKind::Text(text(value, 20.0))).unwrap();
+    if field {
+        attach_field(&mut d, h);
+    }
+    d
+}
+
+#[test]
+fn an_edited_text_keeps_what_it_was_edited_to() {
+    let edited = one_sheet("SHEET-01", "EDITED", true);
+    let plain = one_sheet("SHEET-01", "EDITED", false);
+    assert_eq!(drawn(&edited, "SHEET-01"), drawn(&plain, "SHEET-01"));
+    // The control: the same field on the text it cached shows the sheet.
+    assert_ne!(drawn(&one_sheet("SHEET-01", "MODEL", true), "SHEET-01"), drawn(&one_sheet("SHEET-01", "MODEL", false), "SHEET-01"));
+}
+
+#[test]
+fn the_extents_take_the_room_of_the_name_the_field_shows() {
+    let name = "A-LONG-SHEET-NAME-0001";
+    let space = Space::Paper(name.into());
+    let (field, cached) = (one_sheet(name, "MODEL", true), one_sheet(name, "MODEL", false));
+    assert!(field.extents(&space).width() > cached.extents(&space).width() * 1.5);
+    // The same box as the text it shows (the field is a plain text in the control).
+    assert_eq!(field.extents(&space).width(), one_sheet(name, &name.to_uppercase(), false).extents(&space).width());
+    // On Model the cached name is what shows.
+    let model = Drawing::new_metric();
+    assert!(model.extents(&Space::Model).is_empty());
+}
+
+#[test]
+fn an_attribute_field_shows_the_layout_too() {
+    let attrib_sheet = |fields: bool, value: &str| {
+        let mut d = Drawing::new_metric();
+        d.layouts.push(Layout::new("SHEET-01", 10));
+        let mut block = Block::new("TB");
+        block.entities.push(Entity { handle: d.new_handle(), common: Common::default(), kind: EntityKind::Text(text("x", 0.0)) });
+        d.blocks.insert("TB".into(), Arc::new(block));
+        let attrib = cadcraft_doc::Attrib {
+            tag: "Sheet".into(),
+            text: text(value, 0.0),
+            invisible: false,
+            constant: false,
+            prompt: String::new(),
+            props: Default::default(),
+            multiline: None,
+            modes: Default::default(),
+        };
+        let insert = Insert {
+            block: "TB".into(),
+            insert: Vec3::new(0.0, 50.0, 0.0),
+            scale: Vec3::new(1.0, 1.0, 1.0),
+            rotation: 0.0,
+            attribs: vec![attrib],
+            cols: 1,
+            rows: 1,
+            col_spacing: 0.0,
+            row_spacing: 0.0,
+            clip: None,
+        };
+        let h = d.add(&Space::Paper("SHEET-01".into()), Common::default(), EntityKind::Insert(insert)).unwrap();
+        if fields {
+            let dict = field_objects(&mut d, h, CODE, "MODEL");
+            let key = ("ATTRIB".to_string(), format!("{}/SHEET/0", h.hex()));
+            Arc::make_mut(&mut d.foreign).records.insert(key, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
+        }
+        d
+    };
+    let (field, shown) = (attrib_sheet(true, "MODEL"), attrib_sheet(false, "SHEET-01"));
+    assert_eq!(drawn(&field, "SHEET-01"), drawn(&shown, "SHEET-01"));
+    assert_ne!(drawn(&field, "SHEET-01"), drawn(&attrib_sheet(false, "MODEL"), "SHEET-01"));
+    let space = Space::Paper("SHEET-01".into());
+    assert!(field.extents(&space).width() > attrib_sheet(false, "MODEL").extents(&space).width());
+}
+
+#[test]
+fn a_hostile_field_stays_bounded() {
+    // A field code of many child marks over a long child: expanded, it would be megabytes.
+    let mut d = one_sheet("S", "MODEL", false);
+    let h = d.layouts.iter().flat_map(|l| l.entities.iter()).next().unwrap().handle;
+    let child_code = format!("\\AcVar ctab {}", " ".repeat(2000));
+    let dict = field_objects(&mut d, h, &child_code, "MODEL");
+    // Point the compound field's code at its child 3000 times.
+    let f = Arc::make_mut(&mut d.foreign);
+    for o in f.objects.iter_mut().filter(|o| o.kind == "FIELD" && o.tags.iter().any(|t| t.code == 2 && t.value.starts_with("%<"))) {
+        for t in o.tags.iter_mut().filter(|t| t.code == 2) {
+            t.value = "%<\\_FldIdx 0>%".repeat(3000);
+        }
+    }
+    f.entities.insert(h, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
+    let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
+    let kept = back.layouts.iter().flat_map(|l| l.entities.iter()).filter_map(|e| back.foreign.text_field(e.handle)).map(|f| f.code.len()).max();
+    assert!(kept.is_none_or(|n| n <= 64 * 1024), "{kept:?}");
+    let _ = drawn(&back, "S");
+    let _ = back.extents(&Space::Paper("S".into()));
 }

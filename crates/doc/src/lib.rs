@@ -509,7 +509,7 @@ impl Drawing {
         let mut b = cadcraft_geom::Bounds2::EMPTY;
         // One block-bounds cache for the whole space: every reference to a block reuses its
         // measured contents instead of measuring the definition again.
-        let mut cache = BlockBoundsCache::default();
+        let mut cache = BlockBoundsCache::on_tab(space.tab_name());
         if let Some(store) = self.space(space) {
             for e in store.iter() {
                 if self.in_extents(e) {

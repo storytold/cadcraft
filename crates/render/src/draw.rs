@@ -11,14 +11,14 @@ use super::{
     mline, point, table, tolerance, wide,
 };
 
-/// The layer `e` is drawn on, as an index in the layer table: layer 0 inside a block is the
-/// block reference's layer.
 /// The field behind a text entity, only looked up while drawing a space (`opts.tab` is set).
 fn field_of(b: &Builder, ctx: &Ctx, e: &Entity) -> Option<cadcraft_doc::field::TextField> {
     b.opts.tab.as_ref()?;
     ctx.d.foreign.text_field(e.handle)
 }
 
+/// The layer `e` is drawn on, as an index in the layer table: layer 0 inside a block is the
+/// block reference's layer.
 fn entity_layer(ctx: &Ctx, e: &Entity) -> u32 {
     let name = if e.common.layer == "0" { ctx.block_layer.as_deref().unwrap_or("0") } else { e.common.layer.as_str() };
     ctx.d.layers.iter().position(|l| l.name.eq_ignore_ascii_case(name)).and_then(|i| u32::try_from(i).ok()).unwrap_or(NO_LAYER)
@@ -166,8 +166,9 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             } else {
                 t
             };
-            // A CTAB field shows the tab being drawn, not the one the file was saved on.
-            let value = field_of(b, ctx, e).and_then(|f| f.text_on(b.opts.tab.as_deref()?));
+            // A CTAB field shows the tab being drawn, not the one the file was saved on (until the text
+            // is edited).
+            let value = field_of(b, ctx, e).and_then(|f| f.text_for(&t.value, b.opts.tab.as_deref()?));
             let value = value.as_deref().unwrap_or(&t.value);
             let (sh, _) = place_text_entity(ctx.d, t, value);
             b.shaped(ctx, rgb, lw, &sh);

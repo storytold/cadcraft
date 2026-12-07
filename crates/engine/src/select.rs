@@ -25,7 +25,7 @@ pub fn hit_polylines(d: &Drawing, e: &Entity, tol: f64) -> Vec<Vec<Vec2>> {
 /// draws, as a selection that must hold the dimension tests it.
 fn hit_polylines_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>, tol: f64, room: bool) -> Vec<Vec<Vec2>> {
     if matches!(e.kind, EntityKind::Insert(_)) {
-        let list = insert_geometry(d, e, tol, view.frozen());
+        let list = insert_geometry(d, e, tol, view.frozen(), view.tab());
         return list
             .prims
             .iter()
@@ -78,7 +78,13 @@ fn hit_polylines_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a
                 let list = cadcraft_render::build_entities_in_viewport(
                     d,
                     std::iter::once(e),
-                    &cadcraft_render::Options { tolerance: tol, text: false, linetypes: false, ..Default::default() },
+                    &cadcraft_render::Options {
+                        tolerance: tol,
+                        text: false,
+                        linetypes: false,
+                        tab: view.tab().map(str::to_string),
+                        ..Default::default()
+                    },
                     view.frozen(),
                 );
                 v = list.prims.iter().map(|p| list.points(p).to_vec()).collect();
@@ -168,11 +174,11 @@ fn outline_in(d: &Drawing, e: &Entity, view: &ViewportBounds<'_>, b: Bounds2) ->
 
 /// What the layout viewport that freezes the layers in `frozen` draws of the block reference `e`
 /// (none frozen: what the drawing shows), for hit testing at `tol`.
-fn insert_geometry(d: &Drawing, e: &Entity, tol: f64, frozen: &[String]) -> cadcraft_render::DisplayList {
+fn insert_geometry(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], tab: Option<&str>) -> cadcraft_render::DisplayList {
     cadcraft_render::build_entities_in_viewport(
         d,
         std::iter::once(e),
-        &cadcraft_render::Options { tolerance: tol, linetypes: false, ..Default::default() },
+        &cadcraft_render::Options { tolerance: tol, linetypes: false, tab: tab.map(str::to_string), ..Default::default() },
         frozen,
     )
 }
@@ -194,8 +200,8 @@ fn shown_image_tris(img: &cadcraft_render::DImage) -> Vec<Vec2> {
 
 /// Whether a fill or an image of the block reference `e` reaches into the box `bx`, of what the
 /// layout viewport that freezes the layers in `frozen` draws of it ([`insert_geometry`]).
-fn insert_fill_hits_box(d: &Drawing, e: &Entity, bx: &Bounds2, tol: f64, frozen: &[String]) -> bool {
-    let list = insert_geometry(d, e, tol, frozen);
+fn insert_fill_hits_box(d: &Drawing, e: &Entity, bx: &Bounds2, tol: f64, frozen: &[String], tab: Option<&str>) -> bool {
+    let list = insert_geometry(d, e, tol, frozen, tab);
     list.prims.iter().any(|p| {
         if let cadcraft_render::Kind::Image { index } = p.kind {
             let Some(img) = list.images.get(index as usize) else { return false };
@@ -605,7 +611,7 @@ pub(crate) fn pick_scanning(
     let probe = Bounds2::new(p, p).expand(aperture);
     let query = probe.expand(aperture);
     // One viewport's boxes serve every candidate, from whichever of the readings below asks.
-    let view = std::cell::RefCell::new(ViewportBounds::new(frozen));
+    let view = std::cell::RefCell::new(ViewportBounds::new(frozen).on_tab(space.tab_name()));
     let hit = |e: &Entity, known: Option<Bounds2>| {
         let view = &mut *view.borrow_mut();
         selectable(d, e, frozen)
@@ -657,7 +663,7 @@ pub fn pick_all_in(d: &Drawing, space: &Space, frozen: &[String], p: Vec2, apert
     let ix = spatial::index(d, space);
     let probe = Bounds2::new(p, p).expand(aperture);
     let Some(cands) = candidates(d, space, &ix, &probe.expand(aperture), true, true) else { return Vec::new() };
-    let mut view = ViewportBounds::new(frozen);
+    let mut view = ViewportBounds::new(frozen).on_tab(space.tab_name());
     cands
         .filter(|(e, known)| {
             selectable(d, e, frozen)
@@ -710,7 +716,7 @@ pub(crate) fn select_window_with(
 ) -> Vec<Handle> {
     let Some(cands) = candidates(d, space, ix, &bx, crossing, false) else { return Vec::new() };
     let tol = window_tol(&bx);
-    let mut view = ViewportBounds::new(frozen);
+    let mut view = ViewportBounds::new(frozen).on_tab(space.tab_name());
     cands.filter(|(e, known)| selectable(d, e, frozen) && in_window_in(d, e, *known, &mut view, &bx, crossing, tol)).map(|(e, _)| e.handle).collect()
 }
 
@@ -762,7 +768,7 @@ fn in_window_in<'a>(
     // A crossing box inside a text bounding rectangle selects the text.
     if hit
         || (eb.contains_box(bx) && matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_)))
-        || (matches!(e.kind, EntityKind::Insert(_)) && insert_fill_hits_box(d, e, bx, tol, view.frozen()))
+        || (matches!(e.kind, EntityKind::Insert(_)) && insert_fill_hits_box(d, e, bx, tol, view.frozen(), view.tab()))
     {
         return true;
     }
@@ -806,7 +812,7 @@ pub(crate) fn select_fence_with(
     let tol = (fb.width() + fb.height()).max(1e-9) / 2000.0;
     let probe = fb.expand(tol);
     let Some(cands) = candidates(d, space, ix, &probe, true, false) else { return Vec::new() };
-    let mut view = ViewportBounds::new(frozen);
+    let mut view = ViewportBounds::new(frozen).on_tab(space.tab_name());
     let mut out = Vec::new();
     for (e, known) in cands {
         // Infinite objects have no useful bounds; like window selection, test their geometry directly.
@@ -844,7 +850,7 @@ pub fn select_polygon_in(d: &Drawing, space: &Space, frozen: &[String], poly: &[
     let Some(cands) = candidates(d, space, &ix, &pb, crossing, false) else { return Vec::new() };
     let edges: Vec<Line> =
         poly.windows(2).filter_map(|w| Some(Line::new(*w.first()?, *w.get(1)?))).chain(poly.last().map(|l| Line::new(*l, *first))).collect();
-    let mut view = ViewportBounds::new(frozen);
+    let mut view = ViewportBounds::new(frozen).on_tab(space.tab_name());
     let mut out = Vec::new();
     for (e, known) in cands {
         let infinite = is_infinite(e);

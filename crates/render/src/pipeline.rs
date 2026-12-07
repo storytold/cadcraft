@@ -126,7 +126,7 @@ pub(crate) fn build_space_within(
     max_prims: usize,
     max_dashes: usize,
 ) -> DisplayList {
-    let opts = &with_point_view(d, space, opts);
+    let opts = &with_space_view(d, space, opts);
     let styler = style_table(d, space, opts, plotting).map(|t| plotstyle::Styler::new(d, t));
     let (points, prims, dashes) =
         (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
@@ -243,12 +243,19 @@ pub(crate) fn style_table(d: &Drawing, space: &Space, opts: &Options, plotting: 
     })
 }
 
-/// `opts` for drawing `space`: the tab CTAB fields show, and a view height for relative point
-/// sizes (the extents height when none is given and points draw as figures sized relative to the
-/// view).
+/// `opts` for drawing `space`: the tab CTAB fields show (always the space's own), and a view
+/// height for relative point sizes (the extents height when none is given and points draw as
+/// figures sized relative to the view).
+pub(crate) fn with_space_view(d: &Drawing, space: &Space, opts: &Options) -> Options {
+    let mut o = with_point_view(d, space, opts);
+    o.tab = Some(space.tab_name().to_string());
+    o
+}
+
+/// `opts` with a view height for relative point sizes (the extents height of `space` when none is
+/// given and points draw as figures sized relative to the view). The tab is the caller's.
 pub(crate) fn with_point_view(d: &Drawing, space: &Space, opts: &Options) -> Options {
     let mut o = opts.clone();
-    o.tab = Some(space.tab_name().to_string());
     let relative = d.header.f64("PDSIZE", 0.0) <= 0.0 && point::sized(d.header.i64("PDMODE", 0));
     if !(o.view_height.is_finite() && o.view_height > 0.0) && relative {
         let ext = d.extents(space);

@@ -2,7 +2,7 @@ use super::display::{DImage, DPrim, DisplayList, Kind, NO_LAYER, PlotText, VIEWP
 use super::draw::entity;
 #[cfg(not(target_arch = "wasm32"))]
 use super::pipeline::PARALLEL_CHUNK;
-use super::pipeline::{Options, style_table, top_ctx, with_point_view};
+use super::pipeline::{Options, style_table, top_ctx, with_space_view};
 use super::{
     Bounds2, Builder, Ctx, Drawing, Entity, EntityKind, Fade, Handle, MAX_BLOCK_EXPANSION, MAX_DASH_ELEMENTS, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS,
     Mat3, Pen, Space, Vec2, clip, paper, pen, plotstyle,
@@ -66,7 +66,7 @@ pub fn viewport_content(d: &Drawing, space: &Space, handle: Handle, area: Bounds
     if !viewport_shown(d, e, vp) || area.is_empty() || !(area.min.is_finite() && area.max.is_finite()) {
         return DisplayList::default();
     }
-    let opts = &with_point_view(d, space, opts);
+    let opts = &with_space_view(d, space, opts);
     let styler = style_table(d, space, opts, false).map(|t| plotstyle::Styler::new(d, t));
     let (points, prims, dashes) =
         (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));

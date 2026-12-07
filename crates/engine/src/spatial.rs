@@ -57,10 +57,10 @@ fn touches(b: &Bounds2, env: &AABB<[f64; 2]>) -> bool {
 }
 
 impl ChunkIx {
-    fn build(d: &Drawing, key: usize, items: &[Arc<Entity>]) -> ChunkIx {
+    fn build(d: &Drawing, key: usize, tab: &str, items: &[Arc<Entity>]) -> ChunkIx {
         let mut infinite = Vec::new();
         // One block-bounds cache for the chunk: references to the same block measure it once.
-        let mut cache = BlockBoundsCache::default();
+        let mut cache = BlockBoundsCache::on_tab(tab);
         let bounds = items
             .iter()
             .enumerate()
@@ -96,6 +96,8 @@ pub struct SpatialIndex {
     anno: (u64, bool),
     /// Layers turned off or frozen: block contents on them take no room in their inserts.
     hidden_layers: Vec<String>,
+    /// The tab the space is shown on: a text with a CTAB field takes the room of that name.
+    tab: String,
     /// (draw index of the chunk's first entity, chunk), in draw order.
     chunks: Vec<(u32, Arc<ChunkIx>)>,
     /// Chunk serial → draw offset.
@@ -140,13 +142,13 @@ fn patch_tree(tree: &RTree<Item>, removed: impl Iterator<Item = Item>, inserted:
 impl SpatialIndex {
     /// Build an index over a store (no caching).
     pub fn build(d: &Drawing, store: &EntityStore) -> SpatialIndex {
-        Self::build_from(d, store, None)
+        Self::build_from(d, store, "Model", None)
     }
 
     /// Build, reusing `prev` for chunks the two stores share (only when the bounds context —
     /// blocks, dimension styles, DIMSCALE, ATTMODE, hidden layers — is the same).
-    fn build_from(d: &Drawing, store: &EntityStore, prev: Option<&SpatialIndex>) -> SpatialIndex {
-        let prev = prev.filter(|p| p.same_context(d));
+    fn build_from(d: &Drawing, store: &EntityStore, tab: &str, prev: Option<&SpatialIndex>) -> SpatialIndex {
+        let prev = prev.filter(|p| p.same_context(d, tab));
         let old: std::collections::HashMap<usize, Arc<ChunkIx>> =
             prev.map(|p| p.chunks.iter().map(|(_, c)| (c.key, c.clone())).collect()).unwrap_or_default();
         let mut chunks = Vec::new();
@@ -160,7 +162,7 @@ impl SpatialIndex {
                     c.clone()
                 }
                 _ => {
-                    let c = Arc::new(ChunkIx::build(d, key, items));
+                    let c = Arc::new(ChunkIx::build(d, key, tab, items));
                     fresh.push(c.clone());
                     c
                 }
@@ -185,6 +187,7 @@ impl SpatialIndex {
             attmode: d.header.i64("ATTMODE", 1),
             anno: anno_key(d),
             hidden_layers: hidden_layers(d).map(str::to_owned).collect(),
+            tab: tab.to_string(),
             chunks,
             offsets,
             tree,
@@ -193,8 +196,9 @@ impl SpatialIndex {
         }
     }
 
-    fn same_context(&self, d: &Drawing) -> bool {
-        self.blocks.len() == d.blocks.len()
+    fn same_context(&self, d: &Drawing, tab: &str) -> bool {
+        self.tab == tab
+            && self.blocks.len() == d.blocks.len()
             && self.blocks.iter().zip(&d.blocks).all(|((ka, a), (kb, b))| ka == kb && Arc::ptr_eq(a, b))
             && self.dimscale.to_bits() == d.header.f64("DIMSCALE", 1.0).to_bits()
             && self.attmode == d.header.i64("ATTMODE", 1)
@@ -203,8 +207,8 @@ impl SpatialIndex {
             && self.hidden_layers.iter().map(String::as_str).eq(hidden_layers(d))
     }
 
-    fn matches(&self, d: &Drawing, store: &EntityStore) -> bool {
-        self.store.same_as(store) && self.same_context(d)
+    fn matches(&self, d: &Drawing, store: &EntityStore, tab: &str) -> bool {
+        self.store.same_as(store) && self.same_context(d, tab)
     }
 
     pub fn len(&self) -> usize {
@@ -357,14 +361,14 @@ pub fn index(d: &Drawing, space: &Space) -> Option<Arc<SpatialIndex>> {
     if store.len() < MIN_INDEXED {
         return None;
     }
-    Some(index_store(d, store))
+    Some(index_store(d, store, space.tab_name()))
 }
 
 /// The cached index for a store regardless of its size.
-pub fn index_store(d: &Drawing, store: &EntityStore) -> Arc<SpatialIndex> {
+pub fn index_store(d: &Drawing, store: &EntityStore, tab: &str) -> Arc<SpatialIndex> {
     {
         let mut cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(pos) = cache.iter().position(|ix| ix.matches(d, store)) {
+        if let Some(pos) = cache.iter().position(|ix| ix.matches(d, store, tab)) {
             let ix = cache.remove(pos);
             cache.push(ix.clone());
             return ix;
@@ -373,7 +377,7 @@ pub fn index_store(d: &Drawing, store: &EntityStore) -> Arc<SpatialIndex> {
     // The most recent index is the likeliest ancestor of this store (one edit ago): reuse its
     // unchanged chunks. Build outside the lock so other threads aren't blocked.
     let prev = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).last().cloned();
-    let ix = Arc::new(SpatialIndex::build_from(d, store, prev.as_deref()));
+    let ix = Arc::new(SpatialIndex::build_from(d, store, tab, prev.as_deref()));
     let mut cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     // Drop entries whose store this one supersedes cheaply: keep the most recent ones.
     while cache.len() >= CACHE_SIZE {
@@ -768,8 +772,8 @@ mod tests {
         assert!(select::select_window(&d, &Space::Model, small, false).is_empty());
 
         d.layer_mut("HID").unwrap().on = false;
-        assert!(!shown.matches(&d, &d.model));
-        let reused = SpatialIndex::build_from(&d, &d.model, Some(&shown));
+        assert!(!shown.matches(&d, &d.model, "Model"));
+        let reused = SpatialIndex::build_from(&d, &d.model, "Model", Some(&shown));
         let fresh = SpatialIndex::build(&d, &d.model);
         let last = u32::try_from(MIN_INDEXED).unwrap();
         assert_eq!(reused.bounds(last), fresh.bounds(last));
@@ -830,8 +834,8 @@ mod tests {
         let hidden = SpatialIndex::build(&d, &d.model);
 
         d.header.set_i64("ATTMODE", 1);
-        assert!(!hidden.matches(&d, &d.model));
-        let reused = SpatialIndex::build_from(&d, &d.model, Some(&hidden));
+        assert!(!hidden.matches(&d, &d.model, "Model"));
+        let reused = SpatialIndex::build_from(&d, &d.model, "Model", Some(&hidden));
         let fresh = SpatialIndex::build(&d, &d.model);
         let last = u32::try_from(MIN_INDEXED).unwrap();
         assert_eq!(reused.bounds(last), fresh.bounds(last));
@@ -877,7 +881,7 @@ mod tests {
                     d.modify_entity(h, |e| e.kind.transform(&cadcraft_geom::Mat3::translate(Vec2::new(dx, dy)))).unwrap();
                 }
             }
-            let inc = SpatialIndex::build_from(&d, &d.model, Some(&prev));
+            let inc = SpatialIndex::build_from(&d, &d.model, "Model", Some(&prev));
             let fresh = SpatialIndex::build(&d, &d.model);
             assert_eq!(inc.len(), fresh.len());
             for _ in 0..20 {
