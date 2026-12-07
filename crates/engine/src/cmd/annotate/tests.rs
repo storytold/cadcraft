@@ -112,6 +112,22 @@ fn interactive_dimlinear_select_object_is_associative() {
 }
 
 #[test]
+fn interactive_dimlinear_select_object_measures_the_picked_polyline_segment() {
+    // #3014: picking the second segment of a polyline dimensioned the first one.
+    let mut s = Session::new();
+    s.execute("pline", &json!({ "points": [[0, 0], [10, 0], [10, 20]] })).unwrap();
+    s.cmdline("dimlinear").unwrap();
+    s.cmdline("").unwrap(); // <select object>
+    s.cmdline("10,10").unwrap(); // on the second segment, (10,0)-(10,20)
+    s.cmdline("13,10").unwrap();
+    assert!(s.running.is_none());
+    let dm = dim(&s, s.last_dim.unwrap());
+    assert!(near(dm.p13.xy(), Vec2::new(10.0, 0.0)) && near(dm.p14.xy(), Vec2::new(10.0, 20.0)), "{dm:?}");
+    assert_eq!(cadcraft_render::dimension_in(s.doc().unwrap(), &dm).value, "20.0000");
+    assert_eq!(dm.assoc.len(), 2, "both origins attach to the polyline: {:?}", dm.assoc);
+}
+
+#[test]
 fn radius_and_diameter_follow_circle() {
     let mut s = Session::new();
     s.execute("circle", &json!({ "center": [0, 0], "radius": 2 })).unwrap();
@@ -478,6 +494,31 @@ fn table_create_edit_merge() {
     // It renders: grid lines plus text.
     let dl = cadcraft_render::build(s.doc().unwrap(), &cadcraft_doc::Space::Model, &cadcraft_render::Options::default());
     assert!(dl.prims.len() > 10);
+}
+
+#[test]
+fn covered_text_survives_save_and_unmerge() {
+    let text = "CoveredText".repeat(30);
+    let table = cadcraft_doc::Table {
+        col_widths: vec![2.0, 2.0],
+        row_heights: vec![0.5],
+        cells: vec![vec![
+            cadcraft_doc::TableCell { text: "Title".into(), merged: Some((1, 2)), ..Default::default() },
+            cadcraft_doc::TableCell { text: text.clone(), ..Default::default() },
+        ]],
+        ..Default::default()
+    };
+    let mut drawing = cadcraft_doc::Drawing::new_imperial();
+    drawing.add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), EntityKind::Table(table)).unwrap();
+    let bytes = cadcraft_io::write(&drawing, "table.dxf").unwrap();
+    let drawing = cadcraft_io::read(&bytes, "table.dxf").unwrap();
+    let handle = drawing.model.iter().find(|e| matches!(e.kind, EntityKind::Table(_))).unwrap().handle;
+    let mut session = Session::new();
+    session.open_drawing(drawing, "table.dxf", None);
+    session.execute("table.unmerge", &json!({ "handle": handle.hex(), "row": 0, "col": 1 })).unwrap();
+    let EntityKind::Table(table) = &session.doc().unwrap().entity(handle).unwrap().kind else { panic!("expected table") };
+    assert_eq!(table.cells[0][0].merged, None);
+    assert_eq!(table.cells[0][1].text, text);
 }
 
 #[test]

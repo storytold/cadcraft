@@ -1,7 +1,7 @@
 //! View menu: ZOOM (with Realtime and Dynamic), PAN, REGEN, REDRAW, named views (VIEW), the view
 //! twist (DVIEW TWist), layout switching.
 
-use cadcraft_doc::{Space, entity_bounds};
+use cadcraft_doc::{BlockBoundsCache, Drawing, Space, entity_bounds, entity_bounds_cached};
 use cadcraft_geom::{Bounds2, Vec2};
 use serde_json::{Value, json};
 
@@ -135,6 +135,57 @@ fn fit(s: &mut Session, b: Bounds2) -> Result<()> {
     let height = bh.max(bw / aspect.max(1e-6)).max(1e-9);
     st.set_zoom_frame(View { center, height, twist });
     Ok(())
+}
+
+/// Fit the objects whose boxes are `boxes` as ZOOM Object does when none of them is in view, and
+/// say whether the view moved. IMPORT adds objects at their own coordinates, and a drawing far
+/// from the current view landed off screen, leaving a blank canvas with no sign of what was added
+/// (#2174). A view that shows any of the boxes is left alone, and so is a layout viewport, whose
+/// view is part of the drawing.
+pub(crate) fn bring_into_view(s: &mut Session, boxes: &[Bounds2]) -> Result<bool> {
+    let (w, h) = s.viewport_px;
+    let st = s.state()?;
+    let b = boxes.iter().fold(Bounds2::EMPTY, |u, b| u.union(b));
+    if b.is_empty() || st.active_viewport().is_some() {
+        return Ok(false);
+    }
+    let v = st.view();
+    let aspect = w / h.max(1.0);
+    // A box as it sits on the screen, turned by the view's twist.
+    let screen = |center: Vec2, width: f64, height: f64| {
+        let c = center.rotate(v.twist);
+        Bounds2::new(c - Vec2::new(width, height) * 0.5, c + Vec2::new(width, height) * 0.5)
+    };
+    let shown = screen(v.center, v.height * aspect, v.height);
+    // The view as it sits in the world: its corners turned back.
+    let world = Bounds2::from_points(shown.corners().map(|p| p.rotate(-v.twist)));
+    // Each object on its own: objects on both sides of the view make a box over it, with none of
+    // them in it. Two rectangles turned to each other are apart exactly when one's sides or the
+    // other's keep them apart (separating axes), so a box is in view when it overlaps the view
+    // both along the screen's sides and along the world's. Judged on the screen alone, an object's
+    // box, turned and enclosed there, also takes in boxes beside a turned view.
+    let in_view = |b: &Bounds2| {
+        let (center, bw, bh) = View::twisted_box(*b, v.twist);
+        !b.is_empty() && shown.intersects(&screen(center, bw, bh)) && world.intersects(b)
+    };
+    if boxes.iter().any(in_view) {
+        return Ok(false);
+    }
+    if b.width() > 0.0 || b.height() > 0.0 {
+        let padded = b.expand(b.height().max(b.width()) * 0.05);
+        // Near the limits of a number the margin or the turn overflows, and the corners lost to it
+        // leave a box that is not the objects' (none at all, or part of it): the view stays.
+        if !padded.corners().iter().all(|p| p.rotate(v.twist).is_finite()) {
+            return Ok(false);
+        }
+        fit(s, padded)?;
+    } else {
+        // A lone point has no size to fit: centre it at the current zoom.
+        s.state_mut()?.set_zoom_frame(View { center: b.center(), ..v });
+    }
+    // A view too large to keep (its height overflows, as on a very narrow canvas) is refused,
+    // and the view stays where it was.
+    Ok(s.state()?.view() != v)
 }
 
 pub(crate) fn zoom(s: &mut Session, p: &Value) -> Result<Value> {
@@ -302,13 +353,28 @@ fn run_view_set(s: &mut Session, p: &Value) -> Result<Value> {
         None => 0.0,
     };
     if !s.state_mut()?.set_view(View { center: c, height: h, twist }) {
-        s.state_mut()?.doc = before.0;
+        s.state_mut()?.restore_drawing(before.0);
         return Err(bad("view.set", "the view is too large to show. Nothing was changed"));
     }
     if let Some(dview::Target::Viewport(h)) = target {
         dview::record_viewport_edit(s, before, h)?;
     }
     ok()
+}
+
+/// Bounds of the currently visible entities in `space`, excluding entities and block contents
+/// on layers that are turned off or frozen.
+fn visible_extents(doc: &Drawing, space: &Space) -> Bounds2 {
+    let mut b = Bounds2::EMPTY;
+    let mut cache = BlockBoundsCache::default();
+    if let Some(store) = doc.space(space) {
+        for e in store.iter() {
+            if doc.is_visible(e) {
+                b = b.union(&entity_bounds_cached(doc, e, 0, &mut cache));
+            }
+        }
+    }
+    b
 }
 
 fn run_layout_set(s: &mut Session, p: &Value) -> Result<Value> {
@@ -320,6 +386,7 @@ fn run_layout_set(s: &mut Session, p: &Value) -> Result<Value> {
         Space::Paper(l.name.clone())
     };
     s.pending_window = None;
+    let (vw, vh) = s.viewport_px;
     let st = s.state_mut()?;
     st.space = space.clone();
     st.mspace = None;
@@ -327,11 +394,22 @@ fn run_layout_set(s: &mut Session, p: &Value) -> Result<Value> {
     if let Space::Paper(n) = &space
         && !st.views.iter().any(|(sp, _)| sp == &space)
     {
-        // Default paper view: the sheet.
-        let page = st.doc.layout(n).map(|l| l.page.clone()).unwrap_or_default();
-        let (w, h) = if page.landscape { (page.height_mm, page.width_mm) } else { (page.width_mm, page.height_mm) };
-        let unit = if st.doc.header.i64("MEASUREMENT", 0) == 1 { 1.0 } else { 1.0 / 25.4 };
-        st.set_view_quiet(View { center: Vec2::new(w * unit / 2.0, h * unit / 2.0), height: h * unit * 1.15, twist: 0.0 });
+        // Why: fit only visible content on the automatic initial switch so far-away geometry on
+        // turned-off layers does not push the visible title block out of sight; explicit
+        // ZOOM Extents continues to use `Drawing::extents` (which includes turned-off layers).
+        let ext = visible_extents(&st.doc, &space);
+        if !ext.is_empty() && ext.width().is_finite() && ext.height().is_finite() {
+            let aspect = st.zoom_aspect(vw / vh.max(1.0));
+            let (center, bw, bh) = View::twisted_box(ext, 0.0);
+            let height = bh.max(bw / aspect.max(1e-6)).max(1e-6) * 1.15;
+            st.set_view_quiet(View { center, height, twist: 0.0 });
+        } else {
+            // Default paper view: the sheet.
+            let page = st.doc.layout(n).map(|l| l.page.clone()).unwrap_or_default();
+            let (w, h) = if page.landscape { (page.height_mm, page.width_mm) } else { (page.width_mm, page.height_mm) };
+            let unit = if st.doc.header.i64("MEASUREMENT", 0) == 1 { 1.0 } else { 1.0 / 25.4 };
+            st.set_view_quiet(View { center: Vec2::new(w * unit / 2.0, h * unit / 2.0), height: h * unit * 1.15, twist: 0.0 });
+        }
     }
     s.touch();
     ok()

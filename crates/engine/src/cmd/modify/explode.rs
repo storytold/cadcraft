@@ -143,6 +143,8 @@ fn explode_mtext(e: &Entity, m: &cadcraft_doc::MText) -> Vec<Entity> {
                     style: m.style.clone(),
                     halign: Default::default(),
                     valign: Default::default(),
+                    backwards: false,
+                    upside_down: false,
                 }),
             }
         })
@@ -215,6 +217,7 @@ fn explode_dimension(d: &cadcraft_doc::Drawing, e: &Entity, dm: &cadcraft_doc::D
                 line_spacing: 1.0,
                 line_spacing_exact: false,
                 columns: None,
+                background: None,
             }),
         });
     }
@@ -225,10 +228,11 @@ pub(crate) fn explode_kind(d: &cadcraft_doc::Drawing, e: &Entity) -> Option<Vec<
     // An annotative object explodes into plain objects as it draws at the current annotation scale.
     if cadcraft_doc::is_annotative(e) {
         let mut se = match d.anno_draw(e) {
-            cadcraft_doc::AnnoDraw::Scaled(f) => cadcraft_doc::anno_scaled(e, f),
+            cadcraft_doc::AnnoDraw::Scaled { factor, by } => cadcraft_doc::anno_placed(e, factor, by),
             _ => e.clone(),
         };
         se.common.anno_scales.clear();
+        se.common.anno_moves.clear();
         return explode_kind(d, &se);
     }
     match &e.kind {
@@ -324,7 +328,7 @@ fn explode_in(
         // pieces are copies of the block's objects and keep theirs.
         let own_pieces = !matches!(e.kind, EntityKind::Insert(_));
         let d = s.doc_mut()?;
-        d.remove_entity(*h);
+        let Some(removed) = d.remove_entity(*h) else { continue };
         for mut p in parts {
             if own_pieces {
                 p.common.xdata.clear();
@@ -334,6 +338,9 @@ fn explode_in(
             if let Some(st) = d.space_mut(space) {
                 st.push(p);
             }
+        }
+        if !own_pieces && let Some(names) = s.record_names() {
+            names.erased(&removed);
         }
     }
     s.set_selection(Vec::new());
@@ -393,6 +400,9 @@ pub(crate) fn explode_proxies(s: &mut Session, how: ProxyAs) -> Result<usize> {
 /// Layer 0 and ByBlock in the picture take the reference's layer and properties, which is what
 /// they mean in a proxy.
 fn proxies_to_blocks(s: &mut Session, space: &cadcraft_doc::Space, hs: &[Handle]) -> Result<()> {
+    // Block names in lower case, built once: a drawing with many proxies must not scan every block
+    // name again for each one.
+    let mut taken: std::collections::HashSet<String> = s.doc()?.blocks.keys().map(|k| k.to_ascii_lowercase()).collect();
     for h in hs {
         if crate::cmd::curves::is_locked(s, *h) {
             continue;
@@ -405,10 +415,11 @@ fn proxies_to_blocks(s: &mut Session, space: &cadcraft_doc::Space, hs: &[Handle]
         let d = s.doc_mut()?;
         let mut name = format!("PROXY_{}", h.hex());
         let mut n = 1;
-        while d.blocks.keys().any(|k| k.eq_ignore_ascii_case(&name)) {
+        while taken.contains(&name.to_ascii_lowercase()) {
             n += 1;
             name = format!("PROXY_{}_{n}", h.hex());
         }
+        taken.insert(name.to_ascii_lowercase());
         let mut block = cadcraft_doc::Block::new(&name);
         block.description = format!("Picture of a {} object", u.dxf_type);
         // The grip of a reference sits on its insertion point: put it (and the block's base

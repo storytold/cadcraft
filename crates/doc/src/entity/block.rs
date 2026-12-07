@@ -154,7 +154,49 @@ impl AttribProps {
 #[derive(Clone, Copy, Debug)]
 pub struct TagKey<'a>(pub &'a str);
 
+#[cfg(any(test, feature = "tag-probe"))]
+std::thread_local! {
+    static TAG_CROSS_PROBE: std::cell::Cell<Option<(usize, [usize; 3])>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(any(test, feature = "tag-probe"))]
+fn record_tag_cross_probe(left: &str, right: &str) {
+    TAG_CROSS_PROBE.with(|probe| {
+        let Some((position, mut counts)) = probe.get() else { return };
+        match (left.as_bytes().get(position), right.as_bytes().get(position)) {
+            (Some(b'A'), Some(b'D')) => counts[0] += 1,
+            (Some(b'D'), Some(b'A')) => counts[1] += 1,
+            (Some(b'A'), Some(b'A')) | (Some(b'D'), Some(b'D')) => counts[2] += 1,
+            _ => return,
+        }
+        probe.set(Some((position, counts)));
+    });
+}
+
 impl TagKey<'_> {
+    /// Count comparisons between the A and D fixture tag sets: tags whose byte at `position` is `A`
+    /// against `D` (index 0), `D` against `A` (index 1), and within one set, `A` against `A` or `D`
+    /// against `D` (index 2, the work of building an index). For tests that check a lookup does not
+    /// compare every pair, nor rebuild its index per item; the counts are per thread, so only the
+    /// calling thread's work is counted.
+    #[doc(hidden)]
+    #[cfg(any(test, feature = "tag-probe"))]
+    pub fn with_cross_probes<T>(position: usize, f: impl FnOnce() -> T) -> (T, [usize; 3]) {
+        struct Restore(Option<(usize, [usize; 3])>);
+
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                TAG_CROSS_PROBE.with(|probe| probe.set(self.0));
+            }
+        }
+
+        TAG_CROSS_PROBE.with(|probe| {
+            let _restore = Restore(probe.replace(Some((position, [0; 3]))));
+            let value = f();
+            (value, probe.get().map_or([0; 3], |(_, counts)| counts))
+        })
+    }
+
     /// The tag's bytes with ASCII letters in lower case: equal for the tags `eq_ignore_ascii_case`
     /// finds equal.
     fn folded(&self) -> impl Iterator<Item = u8> + '_ {
@@ -164,6 +206,8 @@ impl TagKey<'_> {
 
 impl PartialEq for TagKey<'_> {
     fn eq(&self, other: &Self) -> bool {
+        #[cfg(any(test, feature = "tag-probe"))]
+        record_tag_cross_probe(self.0, other.0);
         self.0.eq_ignore_ascii_case(other.0)
     }
 }
@@ -172,6 +216,8 @@ impl Eq for TagKey<'_> {}
 
 impl Ord for TagKey<'_> {
     fn cmp(&self, other: &Self) -> Ordering {
+        #[cfg(any(test, feature = "tag-probe"))]
+        record_tag_cross_probe(self.0, other.0);
         self.folded().cmp(other.folded())
     }
 }

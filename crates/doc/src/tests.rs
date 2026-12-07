@@ -222,6 +222,8 @@ fn visible_attributes_of_a_missing_block_still_count() {
             style: "Standard".into(),
             halign: HAlign::Left,
             valign: VAlign::Baseline,
+            backwards: false,
+            upside_down: false,
         },
         invisible,
         constant: false,
@@ -483,6 +485,8 @@ fn plain_attrib(tag: &str) -> Attrib {
             style: "Standard".into(),
             halign: HAlign::Left,
             valign: VAlign::Baseline,
+            backwards: false,
+            upside_down: false,
         },
         invisible: false,
         constant: false,
@@ -638,6 +642,8 @@ fn attdef_in_block_is_ignored_in_insert_extents() {
                 style: "Standard".into(),
                 halign: HAlign::Left,
                 valign: VAlign::Baseline,
+                backwards: false,
+                upside_down: false,
             },
             invisible: false,
             constant: false,
@@ -663,6 +669,8 @@ fn text_kind(value: &str) -> EntityKind {
         style: "Standard".into(),
         halign: HAlign::Left,
         valign: VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
     })
 }
 
@@ -678,6 +686,7 @@ fn mtext_kind(contents: &str) -> EntityKind {
         line_spacing: 1.0,
         line_spacing_exact: false,
         columns: None,
+        background: None,
     })
 }
 
@@ -768,6 +777,140 @@ fn space_names_its_tab() {
     assert!(p.is_paper());
     assert_eq!(p.layout(), Some("Sheet A"));
     assert_eq!(p.tab_name(), "Sheet A");
+}
+
+#[test]
+fn rotating_a_gradient_hatch_turns_its_gradient() {
+    let mut k = EntityKind::Hatch(Hatch {
+        pattern: "SOLID".into(),
+        solid: true,
+        loops: vec![],
+        scale: 1.0,
+        angle: 0.0,
+        associative: false,
+        style: 0,
+        elevation: 0.0,
+        gradient: Some(Gradient {
+            name: "LINEAR".into(),
+            color1: crate::color::Color::Index(5),
+            color2: crate::color::Color::Index(7),
+            angle: std::f64::consts::FRAC_PI_4,
+            centered: true,
+        }),
+        origin: Vec2::ZERO,
+        background: None,
+        pattern_lines: vec![],
+    });
+    k.transform(&Mat3::rotate(std::f64::consts::FRAC_PI_2));
+    let EntityKind::Hatch(h) = k else { panic!("a hatch") };
+    let g = h.gradient.expect("the gradient");
+    assert!((g.angle - 3.0 * std::f64::consts::FRAC_PI_4).abs() < 1e-9, "the gradient angle follows the rotation: {:?}", g.angle);
+    assert!((h.angle - std::f64::consts::FRAC_PI_2).abs() < 1e-9, "the pattern angle too: {:?}", h.angle);
+}
+
+#[test]
+fn mirroring_a_gradient_hatch_reflects_its_angles() {
+    // A mirror is not a rotation: a 45-degree direction reflected about the line it runs along
+    // stays 45 degrees, and about the X axis it becomes -45 degrees.
+    let hatch = |angle: f64| {
+        EntityKind::Hatch(Hatch {
+            pattern: "SOLID".into(),
+            solid: true,
+            loops: vec![],
+            scale: 1.0,
+            angle,
+            associative: false,
+            style: 0,
+            elevation: 0.0,
+            gradient: Some(Gradient {
+                name: "LINEAR".into(),
+                color1: crate::color::Color::Index(5),
+                color2: crate::color::Color::Index(7),
+                angle,
+                centered: true,
+            }),
+            origin: Vec2::ZERO,
+            background: None,
+            pattern_lines: vec![],
+        })
+    };
+    let quarter = std::f64::consts::FRAC_PI_4;
+    let mut k = hatch(quarter);
+    k.transform(&Mat3::mirror(Vec2::ZERO, Vec2::new(1.0, 1.0)));
+    let EntityKind::Hatch(h) = k else { panic!("a hatch") };
+    let g = h.gradient.expect("the gradient");
+    assert!((h.angle - quarter).abs() < 1e-9, "the pattern angle: {:?}", h.angle);
+    assert!((g.angle - quarter).abs() < 1e-9, "the gradient angle: {:?}", g.angle);
+
+    let mut k = hatch(quarter);
+    k.transform(&Mat3::mirror(Vec2::ZERO, Vec2::X));
+    let EntityKind::Hatch(h) = k else { panic!("a hatch") };
+    let g = h.gradient.expect("the gradient");
+    let down = cadcraft_geom::norm_angle(-quarter);
+    assert!((h.angle - down).abs() < 1e-9, "the pattern angle: {:?}", h.angle);
+    assert!((g.angle - down).abs() < 1e-9, "the gradient angle: {:?}", g.angle);
+}
+
+#[test]
+fn mirroring_a_file_defined_hatch_pattern_reflects_its_line_families() {
+    // A family is kept from its hatch: its angle is added to the hatch's, and its base point and
+    // offset are turned by the hatch's angle and scaled. That is how the renderer draws it.
+    let drawn = |h: &Hatch, l: &crate::library::PatternLine| {
+        let ang = l.angle.to_radians() + h.angle;
+        let base = h.origin + Vec2::new(l.origin.0, l.origin.1).rotate(h.angle) * h.scale;
+        (base, Vec2::new(1.0, 0.0).rotate(ang), Vec2::new(l.delta.0, l.delta.1).rotate(ang) * h.scale)
+    };
+    let hatch = || Hatch {
+        pattern: "ORIGINAL".into(),
+        solid: false,
+        loops: vec![],
+        scale: 2.0,
+        angle: std::f64::consts::FRAC_PI_4,
+        associative: false,
+        style: 0,
+        elevation: 0.0,
+        gradient: None,
+        origin: Vec2::new(2.0, 3.0),
+        background: None,
+        pattern_lines: vec![crate::library::PatternLine { angle: 45.0, origin: (1.0, 2.0), delta: (3.0, 4.0), dashes: vec![] }],
+    };
+
+    // Across any mirror line, through any point: the family drawn after the mirror is the mirror
+    // image of the family drawn before it, so its lines fall on the reflected boundary.
+    let family = || crate::library::PatternLine { angle: 45.0, origin: (1.0, 2.0), delta: (3.0, 4.0), dashes: vec![] };
+    let (b, d, o) = drawn(&hatch(), &family());
+    for m in [
+        Mat3::mirror(Vec2::ZERO, Vec2::X),
+        Mat3::mirror(Vec2::ZERO, Vec2::new(1.0, 1.0)),
+        Mat3::mirror(Vec2::new(5.0, 7.0), Vec2::new(3.0_f64.sqrt(), 1.0)),
+        Mat3::mirror(Vec2::new(-3.0, 2.0), Vec2::Y),
+    ] {
+        let mut k = EntityKind::Hatch(hatch());
+        k.transform(&m);
+        let EntityKind::Hatch(h) = k else { panic!("a hatch") };
+        let (b2, d2, o2) = drawn(&h, &h.pattern_lines[0]);
+        assert!(b2.near(m.apply(b), 1e-9), "{m:?}: the base point: {b2:?} against {:?}", m.apply(b));
+        assert!(d2.near(m.apply_vec(d), 1e-9), "{m:?}: the direction: {d2:?} against {:?}", m.apply_vec(d));
+        assert!(o2.near(m.apply_vec(o), 1e-9), "{m:?}: the offset: {o2:?} against {:?}", m.apply_vec(o));
+    }
+
+    // The owner's example, at scale 1: a hatch and a family both at 45 degrees draw vertical
+    // lines. Mirrored across the X axis the hatch turns to -45 degrees and the family to -45
+    // degrees of it, so the lines stay vertical; its base point and offset follow.
+    let mut k = EntityKind::Hatch(hatch());
+    if let EntityKind::Hatch(h) = &mut k {
+        h.scale = 1.0;
+    }
+    k.transform(&Mat3::mirror(Vec2::ZERO, Vec2::X));
+    let EntityKind::Hatch(h) = k else { panic!("a hatch") };
+    let l = &h.pattern_lines[0];
+    assert!(Vec2::new(1.0, 0.0).rotate(l.angle.to_radians() + h.angle).near(Vec2::new(0.0, -1.0), 1e-9), "the lines stay vertical");
+    assert!((l.angle + 45.0).abs() < 1e-9, "the family angle: {}", l.angle);
+    // Kept in [0, 360): -45 degrees is 315.
+    assert!((h.angle.to_degrees() - 315.0).abs() < 1e-9, "the hatch angle: {}", h.angle);
+    assert!(Vec2::new(l.origin.0, l.origin.1).near(Vec2::new(1.0, -2.0), 1e-9), "the family origin: {:?}", l.origin);
+    assert!(Vec2::new(l.delta.0, l.delta.1).near(Vec2::new(3.0, -4.0), 1e-9), "the family offset: {:?}", l.delta);
+    assert!(h.origin.near(Vec2::new(2.0, -3.0), 1e-9), "the hatch origin: {:?}", h.origin);
 }
 
 #[test]
@@ -932,6 +1075,68 @@ fn constant_values_count_in_extents_as_attmode_shows_them() {
 }
 
 #[test]
+fn aligned_and_fit_text_extents_span_their_two_points() {
+    // Drawn from the first point to the second whatever rotation is stored: Fit at its own height,
+    // Aligned at the height that keeps its proportions.
+    let ext = |halign: HAlign, second: Option<Vec3>| {
+        let mut t = plain_attrib("T").text;
+        t.value = "AB".into();
+        (t.halign, t.align_pt) = (halign, second);
+        let mut d = Drawing::new_imperial();
+        d.add(&Space::Model, Common::default(), EntityKind::Text(t)).unwrap();
+        extents_pair(&d)
+    };
+    let left = ext(HAlign::Left, None);
+    // Along x to a far second point: both reach it; only Aligned grows taller.
+    let far = Some(Vec3::new(20.0, 0.0, 0.0));
+    let (fit, aligned) = (ext(HAlign::Fit, far), ext(HAlign::Aligned, far));
+    assert!((fit.1.x - 20.0).abs() < 1e-9 && (aligned.1.x - 20.0).abs() < 1e-9, "{fit:?} {aligned:?}");
+    assert!(fit.1.x > left.1.x + 10.0, "wider than the same text left-justified");
+    assert_eq!(fit.1.y, left.1.y, "Fit keeps its height");
+    assert!(aligned.1.y > left.1.y * 5.0, "Aligned scales its height with its width");
+    // Straight up: the line turns to run to the second point.
+    let up = ext(HAlign::Fit, Some(Vec3::new(0.0, 20.0, 0.0)));
+    assert!((up.1.y - 20.0).abs() < 1e-9 && up.1.x < 1.0 && up.0.x < -0.5, "{up:?}");
+    // No second point, or one on the first: placed like left-justified text.
+    assert_eq!(ext(HAlign::Fit, None), left);
+    assert_eq!(ext(HAlign::Aligned, Some(Vec3::ZERO)), left);
+}
+
+#[test]
+fn aligned_text_extents_keep_the_proportions_of_a_narrow_width_factor() {
+    // The fonts shape with the width factor as stored, so a text ten times narrower fitted over
+    // the same span is drawn ten times taller: its extents grow with it.
+    let top = |width_factor: f64| {
+        let mut t = plain_attrib("T").text;
+        t.value = "AB".into();
+        (t.halign, t.align_pt, t.width_factor) = (HAlign::Aligned, Some(Vec3::new(20.0, 0.0, 0.0)), width_factor);
+        let mut d = Drawing::new_imperial();
+        d.add(&Space::Model, Common::default(), EntityKind::Text(t)).unwrap();
+        extents_pair(&d).1.y
+    };
+    assert!(top(0.001) > top(0.01) * 5.0, "{} {}", top(0.001), top(0.01));
+}
+
+#[test]
+fn aligned_and_fit_text_extents_follow_how_unusable_sizes_are_drawn() {
+    let ext = |halign: HAlign, height: f64, width_factor: f64| {
+        let mut t = plain_attrib("T").text;
+        t.value = "AB".into();
+        (t.halign, t.align_pt, t.height, t.width_factor) = (halign, Some(Vec3::new(1000.0, 0.0, 0.0)), height, width_factor);
+        let mut d = Drawing::new_imperial();
+        d.add(&Space::Model, Common::default(), EntityKind::Text(t)).unwrap();
+        extents_pair(&d)
+    };
+    // A height of 0 is drawn as a height of 1: Aligned text still spans its points and has room.
+    let flat = ext(HAlign::Aligned, 0.0, 1.0);
+    assert!((flat.1.x - 1000.0).abs() < 1e-9 && flat.1.y > flat.0.y, "{flat:?}");
+    assert_eq!(flat, ext(HAlign::Aligned, 1.0, 1.0));
+    // Fit text with a width factor of 0 is not stretched to the second point.
+    assert!(ext(HAlign::Fit, 1.0, 0.0).1.x < 100.0);
+    assert!((ext(HAlign::Fit, 1.0, 1.0).1.x - 1000.0).abs() < 1e-9);
+}
+
+#[test]
 fn an_attribute_lies_on_the_layer_of_the_first_definition_of_its_tag() {
     // Two definitions of one tag, in different case, on a frozen layer and on layer 0: an
     // attribute without a layer of its own (in a third case) lies on the first one's.
@@ -1005,9 +1210,13 @@ fn many_attributes_and_definitions_are_matched_without_comparing_every_pair() {
     let EntityKind::Insert(mut ins) = plain_insert("B") else { panic!("an insert") };
     ins.attribs = (0..N).map(|i| plain_attrib(&tag('A', i))).collect();
     d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
-    let t = std::time::Instant::now();
-    assert!(!d.extents(&Space::Model).is_empty());
-    assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
+    let (bounds, cross_probes) = crate::TagKey::with_cross_probes(1000, || d.extents(&Space::Model));
+    assert!(!bounds.is_empty());
+    // Layer inheritance and the constant-value filter each query the opposite set.
+    // With no matches, an unindexed scan bypasses the probe (zero) or compares every pair.
+    for probes in &cross_probes[..2] {
+        assert!((N..N * N / 8).contains(probes), "expected indexed cross-set work, got {cross_probes:?}");
+    }
 }
 
 /// Looking a layer or a block up by name does not scan the table: a file of N layers, or of N
@@ -1084,4 +1293,22 @@ fn layout_lookups_by_name_cost_about_the_same_for_any_table_size() {
     let mut d = Drawing::new_imperial();
     d.layouts = long_names("L").zip(1..).map(|(n, tab)| Layout::new(&n, tab)).collect();
     lookups_by_name_are_quick("L", |n| d.layout(n).is_some());
+}
+
+#[test]
+fn dimension_linetype_overrides_compare_effective_names() {
+    let mut d = Drawing::default();
+    for var in ["DIMLTYPE", "DIMLTEX1", "DIMLTEX2"] {
+        d.header.set_str(var, "byBLOCK");
+    }
+    assert!(d.dim_overrides().is_empty());
+
+    let style = d.dim_styles.iter_mut().find(|s| s.name.eq_ignore_ascii_case("Standard")).unwrap();
+    style.dim_linetype = "ByBlock".into();
+    style.ext_linetype1 = "DASHED".into();
+    style.ext_linetype2 = "ByLayer".into();
+    d.header.set_str("DIMLTYPE", "");
+    d.header.set_str("DIMLTEX1", "dashed");
+    d.header.set_str("DIMLTEX2", "ByBlock");
+    assert_eq!(d.dim_overrides(), serde_json::Map::from_iter([("extLinetype2".into(), serde_json::json!("ByBlock"))]));
 }

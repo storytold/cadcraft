@@ -11,6 +11,10 @@ workspace = true
 [dependencies]
 craft-mcp = { workspace = true }
 craft-jsonrpc = { workspace = true }
+# The live client: tool calls go to the open window while the ArtCraft Launcher's switch allows it.
+craft-control = { workspace = true, features = ["agents"] }
+# The challenge handshake of the window's agent server (`craft_automation::security`; no egui without `ui`).
+craft-automation = { workspace = true }
 cadcraft-engine = { workspace = true }
 cadcraft-render = { workspace = true }
 cadcraft-io = { workspace = true }

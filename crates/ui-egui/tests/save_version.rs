@@ -1,5 +1,5 @@
 //! The default save version (#421): File > Default Save Format > Version …, kept in the
-//! preferences, applied by the Save dialog to drawings that have no file yet.
+//! preferences, applied by the Save dialog to every drawing, an opened one too (#3213).
 
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, SaveAs, set_io, set_write_as};
@@ -28,8 +28,14 @@ fn default_save_version_applies_to_new_drawings_and_persists() {
     // The Save dialog saves an untitled drawing in the default version …
     app.run("ui.saveas", Value::Null).unwrap();
     assert_eq!(std::fs::read(picked()).unwrap(), b"2010|false");
-    // … and a drawing that has a file in its own.
+    // … and a drawing that has a file too, in the version picked since (#3213) …
+    app.run("ui.saveversion", json!({ "version": 2000 })).unwrap();
+    let said = app.session.log.last().cloned().unwrap_or_default();
+    assert!(said.starts_with("Save As and Export will write DXF and DWG files as version"), "{said}");
     app.run("ui.saveas", Value::Null).unwrap();
+    assert_eq!(std::fs::read(picked()).unwrap(), b"2000|false");
+    // … while Save keeps the file's version.
+    app.run("qsave", json!({})).unwrap();
     assert_eq!(std::fs::read(picked()).unwrap(), b"plain");
     let _ = std::fs::remove_file(picked());
 

@@ -7,7 +7,10 @@
 
 /// Commands that read or write files, each path held to the roots where the file is touched.
 pub const FILES: &[&str] = &[
+    "-hatch",
     "-linetype",
+    "-pagesetup",
+    "-plot",
     "-plottermanager",
     "-wblock",
     "-xref",
@@ -49,6 +52,8 @@ pub const FILES: &[&str] = &[
     "publish",
     "qsave",
     "recover",
+    "refclose",
+    "refedit",
     "reinit",
     "saveas",
     "script",
@@ -90,6 +95,8 @@ pub const NO_FILES: &[&str] = &[
     "close",
     "closeall",
     "document.switch",
+    "document.next",
+    "document.prev",
     "document.bytes",
     "u",
     "undo",
@@ -238,6 +245,7 @@ pub const NO_FILES: &[&str] = &[
     "gradient",
     "boundary",
     "region",
+    "hatch.capture",
     "hatchedit",
     "hatchgenerateboundary",
     "hatchpick",
@@ -265,9 +273,8 @@ pub const NO_FILES: &[&str] = &[
     "attdisp.normal",
     "attdisp.on",
     "attdisp.off",
-    "refedit",
+    "refedit.levels",
     "refset",
-    "refclose",
     "bedit",
     "bsave",
     "bsaveas",
@@ -278,6 +285,7 @@ pub const NO_FILES: &[&str] = &[
     "copy",
     "rotate",
     "scale",
+    "scaletext",
     "mirror",
     "stretch",
     "offset",
@@ -290,6 +298,7 @@ pub const NO_FILES: &[&str] = &[
     "break",
     "breakatpoint",
     "join",
+    "justifytext",
     "draworder",
     "draworder.front",
     "draworder.back",
@@ -521,9 +530,9 @@ mod tests {
     use std::collections::BTreeSet;
 
     /// Words in a command's parameter doc that usually name a file. In these commands they don't:
-    /// `array` and `arraypath` follow a path of objects, and `blocks.reference.grips` reports a
-    /// direction.
-    const NOT_FILES: &[&str] = &["array", "arraypath", "blocks.reference.grips"];
+    /// `array` and `arraypath` follow a path of objects, `refedit.levels` reports paths of nested
+    /// references, and `blocks.reference.grips` reports a direction.
+    const NOT_FILES: &[&str] = &["array", "arraypath", "refedit.levels", "blocks.reference.grips"];
 
     /// The words of a command's documentation, lower case.
     fn words(doc: &str) -> BTreeSet<String> {
