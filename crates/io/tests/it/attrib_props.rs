@@ -152,9 +152,16 @@ fn many_attributes_are_written_without_comparing_every_pair_with_the_definitions
     d.add(&Space::Model, Common::default(), EntityKind::MLeader(m)).expect("add");
     // A version with native multileaders: R2000 writes one as a leader and a block reference.
     let opts = cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2007), binary: false };
-    let t = std::time::Instant::now();
-    let dxf = String::from_utf8(cadcraft_io::write_with(&d, "x.dxf", &opts).expect("write")).expect("text");
-    assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
+    // Count the tag comparisons between the two sets rather than timing the write: a scan compares
+    // every pair (N x N), the ordered lookup about log N per attribute, and none means the
+    // matching was bypassed.
+    let (dxf, cross_probes) = cadcraft_doc::TagKey::with_cross_probes(150, || cadcraft_io::write_with(&d, "x.dxf", &opts).expect("write"));
+    let probes = cross_probes[0] + cross_probes[1];
+    assert!((N..N * N / 8).contains(&probes), "expected indexed cross-set work, got {cross_probes:?}");
+    // Building the index once costs about N log N comparisons within a set; rebuilding it for each
+    // item costs N times that.
+    assert!(cross_probes[2] < N * N / 8, "expected the index to be built once, got {cross_probes:?}");
+    let dxf = String::from_utf8(dxf).expect("text");
     assert!(dxf.contains("MULTILEADER") && dxf.contains("ATTRIB"));
 }
 
