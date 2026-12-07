@@ -696,6 +696,47 @@ fn a_page_without_one_of_its_baselines_gets_it_back() {
 }
 
 #[test]
+fn a_copied_standard_scale_sets_the_standard_scale_flag_its_setup_did_not_have() {
+    // A3 plots at a custom scale (flag 16 clear: 672); "Model draft" at a standard 1:50 (25).
+    let src = source_with_other_baselines();
+    let (a3, model) = (src.find("1\nA3 for checking\n2\n").unwrap(), src.find("1\nModel draft\n2\n").unwrap());
+    let ours = src[a3..model].replacen("70\n688\n", "70\n672\n", 1);
+    let theirs =
+        src[model..].replacen("143\n100.0\n", "143\n50.0\n", 1).replacen("75\n27\n", "75\n25\n", 1).replacen("147\n0.01\n", "147\n0.02\n", 1);
+    let mut d = read(format!("{}{ours}{theirs}", &src[..a3]).as_bytes(), "flag.dxf").unwrap();
+    assert_eq!((d.page_setups[0].page.file_standard_scale, d.page_setups[1].page.file_standard_scale), (None, Some((25, 0.02))));
+    d.page_setups[0].page = d.page_setups[1].page.clone();
+    let text = String::from_utf8(write(&d, "flag.dxf").unwrap()).unwrap();
+    let (_, saved) = records(&text).into_iter().find(|(n, _)| n == "A3 for checking").unwrap();
+    let flags: i64 = group(&saved, 70).unwrap().trim().parse().unwrap();
+    // The standard scale flag goes with the standard scale; A3's other bits stay its own.
+    assert_eq!((flags & (16 | 32 | 512 | 1024), group(&saved, 75)), (16 | 32 | 512, Some("25")), "{saved:?}");
+    let page = &read(text.as_bytes(), "flag.dxf").unwrap().page_setups[0].page;
+    assert_eq!((page.scale, page.file_standard_scale), (0.02, Some((25, 0.02))));
+}
+
+#[test]
+fn a_copied_standard_scale_replaces_a_group_75_kept_while_the_flag_was_off() {
+    // A3 has flag 16 clear, so its group 75 (26, or 0: scaled to fit) meant nothing; "Model
+    // draft" plots at a standard 1:1 (code 16), which a save makes A3's.
+    for kept in ["26", "0"] {
+        let src = source_with_other_baselines();
+        let (a3, model) = (src.find("1\nA3 for checking\n2\n").unwrap(), src.find("1\nModel draft\n2\n").unwrap());
+        let ours = src[a3..model].replacen("70\n688\n", "70\n672\n", 1).replacen("75\n26\n", &format!("75\n{kept}\n"), 1);
+        let theirs =
+            src[model..].replacen("143\n100.0\n", "143\n1.0\n", 1).replacen("75\n27\n", "75\n16\n", 1).replacen("147\n0.01\n", "147\n1.0\n", 1);
+        let mut d = read(format!("{}{ours}{theirs}", &src[..a3]).as_bytes(), "one.dxf").unwrap();
+        assert_eq!((d.page_setups[0].page.file_standard_scale, d.page_setups[1].page.file_standard_scale), (None, Some((16, 1.0))));
+        d.page_setups[0].page = d.page_setups[1].page.clone();
+        let text = String::from_utf8(write(&d, "one.dxf").unwrap()).unwrap();
+        let (_, saved) = records(&text).into_iter().find(|(n, _)| n == "A3 for checking").unwrap();
+        assert_eq!(group(&saved, 75), Some("16"), "kept {kept}: {saved:?}");
+        let page = &read(text.as_bytes(), "one.dxf").unwrap().page_setups[0].page;
+        assert_eq!((page.scale, page.scale_to_fit, page.file_standard_scale), (1.0, false, Some((16, 1.0))), "kept {kept}");
+    }
+}
+
+#[test]
 fn a_setup_made_from_another_setups_page_is_a_copy_of_it() {
     // A setup made in CADCraft has no object of its own: it is written with all of the page it
     // was given, the groups CADCraft doesn't model and the baselines of the object read with it

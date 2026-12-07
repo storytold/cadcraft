@@ -448,13 +448,15 @@ struct LayoutWriteData<'a> {
 /// had them (#3227); a page CADCraft made gets 512 (plot paper space last) and 32 (plot with plot
 /// styles), and 16 when its scale is standard. 1024 ("ModelType", DXF Reference, PLOTSETTINGS
 /// group 70) follows the layout: set for the Model layout, cleared for a paper-space layout even
-/// when the file had it, since it would mark that layout as model space.
-fn plot_layout_flags(page: &PageSetup, standard: bool, model: bool) -> i64 {
+/// when the file had it, since it would mark that layout as model space. A standard scale the
+/// page keeps (`file_standard`: group 75 written with its code) sets 16 too, so the code reads
+/// back: a named setup can keep another object's standard scale over its own flags.
+fn plot_layout_flags(page: &PageSetup, standard: bool, file_standard: bool, model: bool) -> i64 {
     const MODELED: i64 = 2 | 4 | 128;
     const STANDARD_SCALE: i64 = 16;
     const MODEL_TYPE: i64 = 1024;
     let kept = match page.file_plot_flags {
-        Some(f) if page.scale_to_fit => (f & !MODELED) | STANDARD_SCALE,
+        Some(f) if page.scale_to_fit || file_standard => (f & !MODELED) | STANDARD_SCALE,
         Some(f) if !standard => f & !MODELED & !STANDARD_SCALE,
         Some(f) => f & !MODELED,
         None => 512 | 32 | if standard { STANDARD_SCALE } else { 0 },
@@ -498,7 +500,7 @@ fn write_plot_settings(w: &mut W, d: &Drawing, page: &PageSetup, model: bool, na
     // The file's standard scale (such as 1:50) while the scale is still the one read with it.
     let file_standard = page.file_standard_scale.filter(|&kept| file_standard_fits(page, kept)).map(|(code, _)| code);
     let standard = page.scale_to_fit || scale == 1.0 || file_standard.is_some();
-    let plot_flags = plot_layout_flags(page, standard, model);
+    let plot_flags = plot_layout_flags(page, standard, file_standard.is_some(), model);
     let plot_type = match page.plot_area.as_str() {
         "display" => 0,
         "extents" => 1,
@@ -550,9 +552,14 @@ fn write_plot_settings(w: &mut W, d: &Drawing, page: &PageSetup, model: bool, na
         // A named setup read without plot flags (group 70) gets them when it is written again, so
         // its Model kind is kept.
         let no_flags = name.is_some() && !kept.tags.iter().any(|tag| tag.code == 70);
+        // A standard scale flag (16) the write turns on makes group 75 count again: it is written
+        // as generated, not as kept while the flag was off (when the reader ignores it).
+        let standard_flag = |groups: &[Tag]| groups.iter().find(|tag| tag.code == 70).is_some_and(|tag| tag.i64() & 16 != 0);
+        let standard_on = standard_flag(&current) && !standard_flag(&baseline);
         let changed = |code| {
             (code == 1 && name.is_some())
                 || (code == 70 && no_flags)
+                || (code == 75 && standard_on)
                 || (matches!(code, 142 | 143 | 147) && page.scale != kept.page.scale)
                 || (code == 72
                     && (page.paper_mm != kept.page.paper_mm
