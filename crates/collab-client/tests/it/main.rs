@@ -1,6 +1,6 @@
-use cadcraft_collab::diff;
+use cadcraft_collab::{Change, diff};
 use cadcraft_doc::geom::Vec3;
-use cadcraft_doc::{Common, Drawing, EntityKind, Point, Space};
+use cadcraft_doc::{Common, Drawing, EntityKind, Handle, Point, Space};
 
 use cadcraft_collab_client::{Driver, DriverError, Event, Loopback, Outcome, Session, Status, TransportError};
 
@@ -325,4 +325,28 @@ fn a_poisoned_replica_needs_a_snapshot_after_a_reconnect() {
     assert!(driver.needs_snapshot(), "a reconnect does not repair a poisoned replica");
     driver.resync(Drawing::new_metric(), 3);
     assert!(!driver.needs_snapshot());
+}
+
+/// A poison set by a change set that does not fit must not be hidden by the connection state: a
+/// reconnect and a refused request used to leave the indicator on "synced" while every answer
+/// still failed.
+#[test]
+fn a_poisoned_replica_stays_in_error_through_a_reconnect_and_a_refusal() {
+    let mut driver = Driver::new(Drawing::new_metric(), 0);
+    driver.enqueue("a1");
+    let bad = vec![Change::EntityDelete { handle: Handle(99) }];
+    assert!(matches!(driver.answer(1, &bad, None), Err(DriverError::Change(_))));
+    assert_eq!(driver.status(), Status::Error);
+
+    driver.disconnected();
+    assert_eq!(driver.status(), Status::Error, "a closed link does not make a poisoned replica usable");
+    driver.reconnecting();
+    assert_eq!(driver.status(), Status::Error, "dialling does not make a poisoned replica usable");
+
+    driver.reject("a1");
+    assert_eq!(driver.status(), Status::Error, "an emptied outbox does not report a synced replica");
+    assert!(driver.needs_snapshot());
+
+    driver.resync(Drawing::new_metric(), 2);
+    assert_eq!(driver.status(), Status::InSync, "a snapshot is the repair");
 }

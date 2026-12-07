@@ -158,6 +158,10 @@ mod tests {
 
     /// The DWG loss list counts the drawing the commit writes: the host while the Block Editor is
     /// open, not the block's drawing being edited.
+    ///
+    /// The DWG bridge is a native build: on wasm32 and FreeBSD aarch64 there is none, so the
+    /// writer fails before a loss list exists. Gated the way `crates/io` gates its DWG tests.
+    #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
     #[test]
     fn a_dwg_commit_counts_the_host_drawing_while_the_block_editor_is_open() {
         let mut drawing = Drawing::new_metric();
@@ -174,6 +178,19 @@ mod tests {
         assert!(!plan.bytes.is_empty());
         assert_eq!(plan.not_saved.get("ACAD_PROXY_ENTITY").copied(), Some(1), "counted from the host drawing: {:?}", plan.not_saved);
         assert!(!may_publish(&plan), "a file that drops a host object is not published silently");
+    }
+
+    /// Where the DWG bridge is unavailable, a DWG commit reports the failure rather than panicking
+    /// on a plan that was never built.
+    #[cfg(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))]
+    #[test]
+    fn a_dwg_commit_reports_the_missing_bridge() {
+        let mut drawing = Drawing::new_metric();
+        a_point(&mut drawing);
+        let session = session(drawing);
+
+        let error = plan(&session, 4, CommitFormat::Dwg).unwrap_err();
+        assert!(matches!(error, CommitError::Io { format: CommitFormat::Dwg, .. }), "{error:?}");
     }
 
     #[test]

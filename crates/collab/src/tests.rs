@@ -543,6 +543,73 @@ fn a_transfer_out_of_a_deleted_layout_deletes_before_it_creates() {
     assert!(applied.layouts.iter().all(|l| l.name != "Sheet"));
 }
 
+/// A survivor leaves its space *and* its layer disappears: the layer's cascade is deferred to the
+/// end, so the old copy must be deleted explicitly or the new copy meets its old handle in
+/// `apply`.
+#[test]
+fn a_transfer_off_a_deleted_layer_deletes_before_it_creates() {
+    let sheet = Space::Paper("Sheet".into());
+    let mut before = Drawing::new_metric();
+    before.layers.push(Layer::new("TEMP"));
+    before.layouts.push(Layout::new("Sheet", 1));
+    let h = before.add(&sheet, Common { layer: "TEMP".into(), ..Default::default() }, point(1.0)).unwrap();
+
+    let mut after = before.clone();
+    let mut entity = before.space(&sheet).unwrap().get(h).unwrap().as_ref().clone();
+    entity.common.layer = "0".into();
+    after.remove_entity(h).unwrap();
+    after.model.push(entity);
+    after.layers.retain(|l| !l.name.eq_ignore_ascii_case("TEMP"));
+
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&before);
+    let changes = crate::diff_all(&before, &after, &mut registry, &TableRenames::default()).unwrap();
+    let delete = changes.iter().position(|c| matches!(c, Change::EntityDelete { handle } if *handle == h));
+    let create = changes.iter().position(|c| matches!(c, Change::EntityCreate { handle, .. } if *handle == h));
+    assert!(delete.is_some(), "the old copy goes explicitly, not only through the layer's cascade: {changes:?}");
+    assert!(create.is_some(), "{changes:?}");
+    assert!(delete < create, "the old copy goes before the new one: {changes:?}");
+
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.entity(h).map(|e| e.common.layer.clone()), Some("0".into()));
+    assert_eq!(applied.space(&Space::Model), after.space(&Space::Model));
+    assert!(applied.layers.iter().all(|l| !l.name.eq_ignore_ascii_case("TEMP")));
+}
+
+/// The same survivor crossing a deleted layout *and* a deleted layer: the deferred cascades do
+/// not stand in for the explicit delete here either.
+#[test]
+fn a_transfer_out_of_a_deleted_layout_and_layer_deletes_before_it_creates() {
+    let sheet = Space::Paper("Sheet".into());
+    let mut before = Drawing::new_metric();
+    before.layers.push(Layer::new("TEMP"));
+    before.layouts.push(Layout::new("Sheet", 1));
+    let h = before.add(&sheet, Common { layer: "TEMP".into(), ..Default::default() }, point(1.0)).unwrap();
+
+    let mut after = before.clone();
+    after.layouts.retain(|l| l.name != "Sheet");
+    let mut entity = before.space(&sheet).unwrap().get(h).unwrap().as_ref().clone();
+    entity.common.layer = "0".into();
+    after.model.push(entity);
+    after.layers.retain(|l| !l.name.eq_ignore_ascii_case("TEMP"));
+
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&before);
+    let changes = crate::diff_all(&before, &after, &mut registry, &TableRenames::default()).unwrap();
+    let delete = changes.iter().position(|c| matches!(c, Change::EntityDelete { handle } if *handle == h));
+    let create = changes.iter().position(|c| matches!(c, Change::EntityCreate { handle, .. } if *handle == h));
+    assert!(delete.is_some(), "the old copy goes explicitly, not only through the cascades: {changes:?}");
+    assert!(create.is_some(), "{changes:?}");
+    assert!(delete < create, "the old copy goes before the new one: {changes:?}");
+
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.entity(h).map(|e| e.common.layer.clone()), Some("0".into()));
+    assert_eq!(applied.space(&Space::Model), after.space(&Space::Model));
+    assert!(applied.layouts.iter().all(|l| l.name != "Sheet"));
+}
+
 /// An undo of a layout deletion recreates the sheet and the objects that were on it.
 #[test]
 fn a_recreated_layout_carries_its_objects() {

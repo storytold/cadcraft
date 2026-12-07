@@ -60,8 +60,10 @@ pub fn diff_all(before: &Drawing, after: &Drawing, registry: &mut TableRegistry,
             continue;
         }
         for entity in layout.entities.iter() {
-            let gone = deleted_layers.contains(&entity.common.layer.to_ascii_lowercase());
-            if !gone && after.entity(entity.handle).is_some() {
+            // A handle that survives in another space is deleted explicitly even when its old
+            // layer is deleted: the layer's cascade is deferred, so the new copy would otherwise
+            // be created while the old one still exists and `apply` would reject the duplicate.
+            if after.entity(entity.handle).is_some() {
                 entity_changes.push(Change::EntityDelete { handle: entity.handle });
             }
         }
@@ -309,7 +311,11 @@ fn diff_space(
     let mut changes = Vec::new();
     let mut order = OrderSim::with_order(old_order.iter().map(|e| e.handle));
     for e in &old_order {
-        if !new_by_handle.contains_key(&e.handle) && !gone(e) {
+        // An entity that leaves this space is deleted from here even when its old layer is
+        // deleted: the layer's cascade is deferred, so a survivor that moved elsewhere would
+        // otherwise be created while its old copy still exists, and `apply` rejects the duplicate.
+        let survives = after.entity(e.handle).is_some();
+        if !new_by_handle.contains_key(&e.handle) && (!gone(e) || survives) {
             changes.push(Change::EntityDelete { handle: e.handle });
             order.remove(e.handle);
         }

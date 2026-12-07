@@ -169,14 +169,16 @@ impl Driver {
         Event::Resynced { version }
     }
 
-    /// The transport closed; requests stay queued for the reconnect.
+    /// The transport closed; requests stay queued for the reconnect. A poisoned replica keeps
+    /// reporting the error: its link state is not what makes it usable.
     pub fn disconnected(&mut self) {
-        self.status = Status::Offline;
+        self.status = if self.poisoned { Status::Error } else { Status::Offline };
     }
 
-    /// A reconnect is being dialled.
+    /// A reconnect is being dialled. As with [`Driver::disconnected`], a poisoned replica keeps
+    /// reporting `Error`.
     pub fn reconnecting(&mut self) {
-        self.status = Status::Connecting;
+        self.status = if self.poisoned { Status::Error } else { Status::Connecting };
     }
 
     /// A failure a reconnect will not fix by itself; the replica needs a snapshot.
@@ -215,6 +217,12 @@ impl Driver {
     }
 
     fn update_status(&mut self, answered: bool) {
+        // The indicator must not say "synced" for a replica every answer refuses: the outbox
+        // emptying is a connection event, not a repair.
+        if self.poisoned {
+            self.status = Status::Error;
+            return;
+        }
         match self.status {
             Status::Offline | Status::Error => return,
             Status::Connecting if !answered => return,
