@@ -1327,11 +1327,12 @@ impl<'a> Walk<'a> {
             if resolved.standard.key.is_none() {
                 resolved.standard.key = base.standard.key;
             }
-            if resolved.standard.children.is_empty() {
+            // The first base with child tiles supplies them, whether the file lists them or a
+            // standard cluster does. Tiles listed here replace them below.
+            if resolved.children.is_none() && resolved.standard.children.is_empty() {
+                resolved.children = base.children;
                 resolved.standard.children = base.standard.children;
             }
-            // A base's child tiles come along too; tiles listed here replace them below.
-            resolved.children = resolved.children.or(base.children);
         }
         if self.scan_body(&definition.body, &mut resolved.values)? {
             resolved.children = Some(&definition.body);

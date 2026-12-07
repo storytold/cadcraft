@@ -126,8 +126,9 @@ An omitted `is_default` or `is_cancel` keeps the standard OK or cancel fallback.
 `is_default = false` or `is_cancel = false` on that standard button opts it out; a file prototype
 may inherit the explicit false.
 
-A definition built on another (`name : base { }`) also takes the base's child tiles when it lists
-none of its own. It is then a cluster, so `: name { }` cannot refer to it.
+A definition built on others (`name : base { }`) that lists no tiles of its own takes the child
+tiles of the first base that has any. When the file lists those tiles, `name` is a cluster like
+that base, so `: name { }` cannot refer to it.
 
 A script cannot run while a form waits for a tile: it returns an error that a dialog is waiting
 instead of silently discarding its input. A script still answers a callback's own prompts: a

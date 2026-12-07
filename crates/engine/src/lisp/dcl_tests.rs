@@ -3243,7 +3243,9 @@ word : dialog {
              braced : dialog { : derived {} ok_only; }\n\
              circle : row { back; }\n\
              back : circle {}\n\
-             looped : dialog { back; ok_only; }\n",
+             looped : dialog { back; ok_only; }\n\
+             mixed : ok_cancel : pair {}\n\
+             both : dialog { mixed; }\n",
         );
         let has = |s: &Session, key: &str| find_control(&prepared_dialog(s).view(0).controls, key).is_some();
         assert_eq!(ok(&mut s, &format!("(new_dialog \"uses\" {id})")), "T");
@@ -3257,6 +3259,9 @@ word : dialog {
         assert_eq!(ok(&mut s, &format!("(new_dialog \"braced\" {id})")), "nil");
         // A cluster that contains itself through a base is refused, not followed.
         assert_eq!(ok(&mut s, &format!("(new_dialog \"looped\" {id})")), "nil");
+        // As with attributes, the first base that has child tiles supplies them.
+        assert_eq!(ok(&mut s, &format!("(new_dialog \"both\" {id})")), "T");
+        assert!(has(&s, "accept") && has(&s, "cancel") && !has(&s, "left"), "ok_cancel comes first");
     }
 
     /// Explicit false on a standard button opts it out of the fallback; omitted keeps it.
