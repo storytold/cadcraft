@@ -69,7 +69,7 @@ pub enum CommitError {
 /// The loss is counted before anything is written, so the caller can refuse the commit without
 /// producing bytes; [`may_publish`] is that refusal. The session is not changed.
 pub fn plan(session: &Session, version: u64, format: CommitFormat) -> Result<CommitPlan, CommitError> {
-    let drawing = session.try_doc().ok_or(CommitError::NoDrawing)?;
+    let drawing = session.doc().map_err(|_| CommitError::NoDrawing)?;
     let path = format.file_name();
     let not_saved = loss_on_save(session, path);
     let bytes = write_with(drawing, path, &SaveOptions::default())
@@ -116,7 +116,7 @@ mod tests {
         assert!(may_publish(&plan));
 
         let reopened = cadcraft_io::read(&plan.bytes, "commit.dxf").unwrap();
-        assert_eq!(reopened.model, session.try_doc().unwrap().model);
+        assert_eq!(reopened.model, session.doc().unwrap().model);
     }
 
     #[test]
