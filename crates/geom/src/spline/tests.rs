@@ -778,18 +778,16 @@ fn wavy_ring(radius: f64) -> Spline {
     s
 }
 
-/// How far the dense samples of `s` lie from the polyline `pts`.
-#[expect(clippy::cast_precision_loss, reason = "Test sample counts are small.")]
+/// How far the curve `s`, probed twenty times in each knot span (a narrow one as well), lies
+/// from the polyline `pts`.
 fn deviation(s: &Spline, pts: &[Vec2]) -> f64 {
-    let (lo, hi) = s.domain();
     let to_segment = |p: Vec2, a: Vec2, b: Vec2| {
         let d = b - a;
         let t = if d.dot(d) > 0.0 { ((p - a).dot(d) / d.dot(d)).clamp(0.0, 1.0) } else { 0.0 };
         p.dist(a + d * t)
     };
-    let dense = 20 * s.knot_spans().count().max(1);
-    (0..=dense)
-        .map(|i| s.eval(lo + (hi - lo) * i as f64 / dense as f64))
+    s.knot_spans()
+        .flat_map(|(a, b)| (0..=20_u32).map(move |i| s.eval(a + (b - a) * f64::from(i) / 20.0)))
         .map(|p| pts.windows(2).map(|w| to_segment(p, w[0], w[1])).fold(f64::INFINITY, f64::min))
         .fold(0.0, f64::max)
 }
