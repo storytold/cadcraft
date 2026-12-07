@@ -16,11 +16,14 @@ use crate::cmd::{bad, point_value, str_param, targets};
 use crate::properties::{LINE_PITCH, is_dim_linetype, join_post, split_post};
 use crate::{Result, Session};
 
-fn set_xy(p: &mut Vec3, v: &Value) {
-    if let Some(q) = point_value(v) {
+/// Set the X and Y of `p` from `v`; `false`, with `p` as it was, when `v` is no point.
+fn set_xy(p: &mut Vec3, v: &Value) -> bool {
+    let q = point_value(v);
+    if let Some(q) = q {
         p.x = q.x;
         p.y = q.y;
     }
+    q.is_some()
 }
 
 /// Keys `properties.set` handles itself; the rest that name a dimension style variable (a field
@@ -499,12 +502,14 @@ fn common<'c>(e: &mut Entity, c: &'c Call<'_>, used: &mut Used<'c>) {
 }
 
 fn line(l: &mut Line, c: &Call<'_>, used: &mut Used<'_>) {
-    if let Some(v) = c.p.get("start") {
-        set_xy(&mut l.a, v);
+    if let Some(v) = c.p.get("start")
+        && set_xy(&mut l.a, v)
+    {
         used.insert("start");
     }
-    if let Some(v) = c.p.get("end") {
-        set_xy(&mut l.b, v);
+    if let Some(v) = c.p.get("end")
+        && set_xy(&mut l.b, v)
+    {
         used.insert("end");
     }
     // Length / angle keep the start point and move the end point.
@@ -528,8 +533,9 @@ fn line(l: &mut Line, c: &Call<'_>, used: &mut Used<'_>) {
 }
 
 fn circle(ci: &mut Circle, c: &Call<'_>, used: &mut Used<'_>) {
-    if let Some(v) = c.p.get("center") {
-        set_xy(&mut ci.center, v);
+    if let Some(v) = c.p.get("center")
+        && set_xy(&mut ci.center, v)
+    {
         used.insert("center");
     }
     if let Some(r) = c.num("radius").filter(|r| *r > 0.0) {
@@ -551,8 +557,9 @@ fn circle(ci: &mut Circle, c: &Call<'_>, used: &mut Used<'_>) {
 }
 
 fn arc(a: &mut Arc, c: &Call<'_>, used: &mut Used<'_>) {
-    if let Some(v) = c.p.get("center") {
-        set_xy(&mut a.center, v);
+    if let Some(v) = c.p.get("center")
+        && set_xy(&mut a.center, v)
+    {
         used.insert("center");
     }
     if let Some(r) = c.num("radius").filter(|r| *r > 0.0) {

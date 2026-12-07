@@ -114,19 +114,20 @@ fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, edit: impl Fn(&mut 
     }
     if copy && !copies.is_empty() {
         crate::cmd::groups::replicate_groups_for_copies(d, &copies);
-        keep_read_records(d, &copies);
+        let from = std::sync::Arc::clone(&d.foreign);
+        keep_read_records(d, &from, &copies);
     }
     Ok(out)
 }
 
-/// Give each copy (`(original, copy)`, both in `d`) its original's read-time text records, so
+/// Give each copy (`(original, copy)`) in `d` its original's read-time text records, which
+/// `records` holds (the drawing's own, or those the clipboard took with the objects), so
 /// the writer takes a copied text from a file as read, and keeps its stored baseline start, until
 /// it differs from how its original was read. Without them a copy was judged by distance alone,
 /// and one whose string grew by a letter kept the stale start (#3729).
-pub(crate) fn keep_read_records(d: &mut cadcraft_doc::Drawing, copies: &[(Handle, Handle)]) {
-    let f = &d.foreign;
-    let fits: Vec<_> = copies.iter().filter_map(|(from, to)| f.text_fits.get(from).map(|r| (*to, r.clone()))).collect();
-    let tags: Vec<_> = copies.iter().filter_map(|(from, to)| f.text_fit_tags.get(from).map(|t| (*to, t.clone()))).collect();
+pub(crate) fn keep_read_records(d: &mut cadcraft_doc::Drawing, records: &cadcraft_doc::foreign::Foreign, copies: &[(Handle, Handle)]) {
+    let fits: Vec<_> = copies.iter().filter_map(|(from, to)| records.text_fits.get(from).map(|r| (*to, r.clone()))).collect();
+    let tags: Vec<_> = copies.iter().filter_map(|(from, to)| records.text_fit_tags.get(from).map(|t| (*to, t.clone()))).collect();
     if fits.is_empty() && tags.is_empty() {
         return;
     }
