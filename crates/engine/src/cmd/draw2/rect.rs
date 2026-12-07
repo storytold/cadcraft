@@ -150,7 +150,7 @@ fn rotation_text(s: &Session, rotation: f64) -> String {
 /// rectangle modes:  Chamfer=2.2518 x 3.7663  Rotation=50.50"): distances in the drawing's
 /// units, the rotation as [`rotation_text`] shows it.
 fn modes_line(s: &Session, m: &RectangModes) -> Option<String> {
-    let (u, p) = s.doc().map(|d| (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4))).unwrap_or((2, 4));
+    let (u, p) = s.try_doc().map(|d| (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4))).unwrap_or((2, 4));
     let d = |v: f64| crate::units::format_distance(v, u, p);
     let mut parts = Vec::new();
     if m.chamfer.0 > 0.0 || m.chamfer.1 > 0.0 {

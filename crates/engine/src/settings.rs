@@ -28,6 +28,9 @@ pub struct Settings {
     /// MEASUREINIT: the units of a new drawing made without a template (NEW, QNEW and the first
     /// drawing at startup): `false` (0, the default) imperial, `true` (1) metric.
     pub measureinit: bool,
+    /// QNEWTEMPLATE: the template file NEW and QNEW start from when no template is named
+    /// ("" = none, a blank drawing). A profile setting: it is kept across restarts.
+    pub qnewtemplate: String,
     /// -VIEW sEttings > Layer snapshot: named views save the layer settings with them.
     pub view_layer_snapshot: bool,
     /// -LAYER stAte Save: the properties a new layer state restores (its mask), as the last Save
@@ -110,6 +113,8 @@ pub struct Settings {
     /// SELECTIONPREVIEW bits: the object under the cursor is highlighted (1) when no command is
     /// active, (2) when a command asks for objects.
     pub selectionpreview: u8,
+    /// SELECTIONANNODISPLAY: a selected annotative object also shows faded at its other scales.
+    pub selectionannodisplay: bool,
     /// PREVIEWEFFECT: how that object is highlighted: 0 dashed, 1 thicker, 2 dashed and thicker.
     pub previeweffect: u8,
     /// PREVIEWFILTER bits: objects the cursor never highlights: 1 on locked layers, 2 xrefs,
@@ -170,6 +175,7 @@ impl Default for Settings {
             gridmajor: 5,
             zoomfactor: 60,
             measureinit: false,
+            qnewtemplate: String::new(),
             view_layer_snapshot: true,
             layer_state_mask: cadcraft_doc::LayerState::ALL,
             dynmode: true,
@@ -207,6 +213,7 @@ impl Default for Settings {
             highlight: true,
             selectioneffect: 1,
             selectionpreview: 3,
+            selectionannodisplay: true,
             previeweffect: 2,
             previewfilter: 3,
             grips: 1,

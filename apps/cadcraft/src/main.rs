@@ -428,6 +428,32 @@ fn log_version() -> String {
     format!("{} ({})", reported_version(), option_env!("CADCRAFT_BUILD_SHA").unwrap_or("dev"))
 }
 
+/// Agents in the open window: while the ArtCraft Launcher's switch (Settings › AI agents) names
+/// CADCraft, the agent link serves the control channel for `cadcraft-cli mcp` and publishes
+/// `agent-connection.json` in the settings folder (`cadcraft_ui_egui::agents`). `--control` manages
+/// its own server for the whole run instead. A Nightly build is not the app the launcher's switch
+/// names, so it takes no agents this way.
+fn agents(control_port: Option<u16>, settings_dir: Option<std::path::PathBuf>, ctx: &egui::Context) -> cadcraft_ui_egui::agents::Agents {
+    use craft_automation::agents::{AgentLink, AgentSwitch, remove_stale_connection};
+    if is_nightly() {
+        return Default::default();
+    }
+    // A file a crashed launch left behind names a port nothing serves.
+    if let Some(dir) = &settings_dir {
+        remove_stale_connection(dir);
+    }
+    let wake = ctx.clone();
+    // The launcher's app list names CADCraft by its catalog id.
+    let switch = AgentSwitch::watch(profile_root::APP_ID, move || wake.request_repaint());
+    match control_port {
+        Some(port) => cadcraft_ui_egui::agents::Agents::managed_by_launch(port, switch, settings_dir),
+        None => {
+            let link = AgentLink::new(settings_dir.clone(), format!("CADCraft {}", cadcraft_engine::build_version()));
+            cadcraft_ui_egui::agents::Agents::new(link, switch, settings_dir)
+        }
+    }
+}
+
 /// Whether this start runs the isolated Nightly flavor.
 fn is_nightly() -> bool {
     launch_profile::current().is_nightly()
@@ -539,6 +565,7 @@ fn main() -> eframe::Result {
     }
     let Some(arguments) = prepare_launch() else { return Ok(()) };
     cadcraft_io::dwg_worker::use_own_worker();
+    cadcraft_ui_egui::dialogs::set_build_version(built_version());
     // First, so every start-up record is captured; see `logging`.
     let logger = logging::install();
     // The update helper relaunches this binary after a self-update; it runs and exits here. A
@@ -653,14 +680,13 @@ fn main() -> eframe::Result {
     // Before eframe creates the wgpu instance: default Windows to DirectX 12 with FXC (see graphics.rs).
     #[cfg(target_os = "windows")]
     graphics::configure(&mut options, eframe::wgpu::Backends::from_env(), eframe::wgpu::Dx12Compiler::from_env());
-    // Command previews (COPY, MOVE...) of large selections are tessellated by egui, whose index
-    // buffer outgrew wgpu's default 256 MiB cap; the validation error is fatal. Ask for what the
-    // adapter actually supports.
+    // Ask the adapter for no limit beyond what it reports, and for its largest buffers (see
+    // renderer::device_limits).
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup {
         let base = std::sync::Arc::clone(&create.device_descriptor);
         create.device_descriptor = std::sync::Arc::new(move |adapter| {
             let mut d = base(adapter);
-            d.required_limits.max_buffer_size = d.required_limits.max_buffer_size.max(adapter.limits().max_buffer_size);
+            d.required_limits = renderer::device_limits(d.required_limits, &adapter.limits());
             d
         });
     }
@@ -768,6 +794,7 @@ fn main() -> eframe::Result {
                 let rx = control_server::start(port, cc.egui_ctx.clone());
                 app = app.with_control(rx);
             }
+            app.agents = agents(control_port, vars.config_dir.clone(), &cc.egui_ctx);
             if sample {
                 let _ = app.run("ui.sample", serde_json::json!({}));
             }
@@ -782,6 +809,13 @@ fn main() -> eframe::Result {
                 apple_events::poll(&inbox, &mut app, &cc.egui_ctx);
                 inbox
             };
+            if app.session.docs.is_empty() {
+                // From the default template when the profile names one (QNEWTEMPLATE, restored
+                // above); a template that cannot be read leaves a blank drawing and says why.
+                if let Err(e) = app.session.execute("new", &serde_json::json!({})) {
+                    app.set_status(e.to_string());
+                }
+            }
             if app.session.docs.is_empty() {
                 // In the units the profile asks for (MEASUREINIT, restored above).
                 let metric = app.session.settings.measureinit;

@@ -151,7 +151,9 @@ fn subcommand_help_requests() {
                 "mcp --help",
                 &["mcp", "--help"],
                 0,
-                Line("Run the MCP server on stdio: a headless drawing session, or a bridge to the running app"),
+                Line(
+                    "Run the MCP server on stdio: the open CADCraft window while ArtCraft Launcher › Settings › AI agents lets agents use it, otherwise a headless drawing session",
+                ),
                 Empty,
             ),
             case(
