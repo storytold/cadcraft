@@ -8,6 +8,19 @@ use serde_json::json;
 use crate::CadApp;
 use crate::theme::Tokens;
 
+static BUILD_VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Records the version the running build reports (workspace version, plus `+<label>` for a
+/// downstream build). Set once at startup; later calls are ignored.
+pub fn set_build_version(version: &str) {
+    let _ = BUILD_VERSION.set(version.to_string());
+}
+
+/// The version shown in About and on the start screen; the workspace version until the app sets it.
+pub fn build_version() -> &'static str {
+    BUILD_VERSION.get().map_or(env!("CARGO_PKG_VERSION"), String::as_str)
+}
+
 pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     crate::mtext_editor::show(app, ctx);
     crate::attentry::show(app, ctx);
@@ -360,7 +373,7 @@ fn about(ctx: &egui::Context, open: &mut bool) {
                 _ => {
                     // The channel name, so a Nightly bug report names the channel it came from.
                     ui.heading(crate::os_window::drawn_name());
-                    ui.label(crate::tf!("Version {version}", version = env!("CARGO_PKG_VERSION")));
+                    ui.label(crate::tf!("Version {version}", version = build_version()));
                     ui.label(crate::tl!("Computer-aided design and drafting: an open-source, clean-room CAD application written in pure Rust."));
                     ui.add_space(6.0);
                     ui.label(RichText::new(crate::tl!("One of the Crafting Apps by the ArtCraft team and community.")).color(t.text_dim));
