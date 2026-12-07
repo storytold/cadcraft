@@ -724,6 +724,7 @@ impl RectM {
             rotate: false,
             center: None,
             between: None,
+            edit: false,
         }
     }
 
@@ -1169,6 +1170,7 @@ impl PolarM {
             rotate: self.rotate,
             center: Some(self.center),
             between: Some(self.between()),
+            edit: false,
         }
     }
 
@@ -1184,7 +1186,7 @@ impl PolarM {
         let levels = if v.associative { v.levels } else { 1 };
         check_size(s, v.rows.saturating_mul(v.items).saturating_mul(levels), self.objs.len())?;
         // The Angle between field derives the fill; an edited Fill angle always wins.
-        let between_changed = v.between.is_some_and(|b| !b.is_finite() || (b - self.between()).abs() > 1e-9);
+        let between_changed = v.between.is_some_and(|b| !b.is_finite() || b != self.between());
         let fill_changed = (v.fill - self.fill).abs() > 1e-9;
         let fill = match v.between {
             Some(b) if between_changed && !fill_changed => fill_for_between(v.items, b)?,

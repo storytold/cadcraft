@@ -1,4 +1,4 @@
-use cadcraft_doc::Space;
+use cadcraft_doc::{ArrayKind, Space};
 use cadcraft_engine::doc::Handle;
 use cadcraft_engine::{ArrayLiveKind, Session};
 use cadcraft_geom::Vec2;
@@ -484,6 +484,28 @@ fn repeat_after_arraypolar_opens_the_window_and_starts_the_command() {
 }
 
 #[test]
+fn repeat_after_arrayedit_opens_the_edit_window_and_starts_the_command() {
+    let (mut app, r) = app_with_rect();
+    let a = app.session.execute("arrayrect", &json!({ "handles": [r.hex()], "rows": 1, "cols": 3, "colSpacing": 2 })).unwrap();
+    let a = Handle::parse_hex(a["handle"].as_str().unwrap()).unwrap();
+    app.session.set_selection(vec![a]);
+    // Empty line + Enter and whitespace-only input both repeat ARRAYEDIT and reopen the window.
+    for text in ["", "   "] {
+        app.cmdline("arrayedit");
+        assert_eq!(app.ui.dialog.as_deref(), Some("array"), "{text:?}");
+        app.session.cancel();
+        frames(&mut app);
+        assert_eq!(app.ui.dialog, None, "{text:?}");
+        app.cmdline(text);
+        assert_eq!(app.ui.dialog.as_deref(), Some("array"), "{text:?}");
+        assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("arrayedit"), "{text:?}");
+        assert!(app.session.array_live().unwrap().edit, "{text:?}");
+        app.session.cancel();
+        frames(&mut app);
+    }
+}
+
+#[test]
 fn repeat_of_line_still_starts_line() {
     let mut app = CadApp::new(Session::new(), Services::default());
     app.cmdline("line");
@@ -531,4 +553,303 @@ fn failing_repeat_returns_the_error() {
     let mut app = CadApp::new(Session::empty(), Services::default());
     app.session.last_command = Some("line".to_string());
     assert!(app.cmdline("").is_some(), "LINE with no document fails");
+}
+
+// ARRAYEDIT typed or from the menu opens the Array window in edit mode and a field change
+// applies live to the array. The edit window has no Cancel; its X ends the command.
+#[test]
+fn edit_window_opens_and_applies_a_field() {
+    for via_menu in [false, true] {
+        let (mut app, r) = app_with_rect();
+        // An existing rectangular array (3 columns) to edit.
+        let a = app.session.execute("arrayrect", &json!({ "handles": [r.hex()], "rows": 1, "cols": 3, "colSpacing": 2 })).unwrap();
+        let a = Handle::parse_hex(a["handle"].as_str().unwrap()).unwrap();
+        app.session.set_selection(vec![a]);
+        // Typed and menu both start the command and open the window on it.
+        if via_menu {
+            crate::menus::activate(&mut app, "arrayedit");
+        } else {
+            app.cmdline("arrayedit");
+        }
+        assert_eq!(app.ui.dialog.as_deref(), Some("array"), "via_menu={via_menu}");
+        assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("arrayedit"), "via_menu={via_menu}");
+        let live = app.session.array_live().unwrap();
+        assert!(live.edit, "the edit session reports edit: true");
+        assert_eq!(live.kind, ArrayLiveKind::Rectangular);
+        assert_eq!(live.cols, 3);
+        // A field change applies live to the array entity.
+        let mut v = live.clone();
+        v.cols = 2;
+        apply_live(&mut app, &v, true);
+        assert_eq!(app.session.array_live().unwrap().cols, 2, "via_menu={via_menu}");
+        assert_eq!(app.array_dlg.as_ref().unwrap().error, None);
+    }
+}
+
+// At the Main prompt the edit window shows the four action buttons; clicking `Reset` sends the
+// keyword to the running command and leaves it at Main (no replacements -> no-op).
+#[test]
+fn edit_window_shows_action_buttons_and_reset_stays_at_main() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    let (mut app, r) = app_with_rect();
+    let a = app.session.execute("arrayrect", &json!({ "handles": [r.hex()], "rows": 1, "cols": 3, "colSpacing": 2 })).unwrap();
+    let a = Handle::parse_hex(a["handle"].as_str().unwrap()).unwrap();
+    app.session.set_selection(vec![a]);
+    app.cmdline("arrayedit");
+    assert_eq!(app.ui.dialog.as_deref(), Some("array"));
+    assert!(app.session.current_prompt().is_some_and(|p| p.keywords.iter().any(|k| k == "REPlace")), "the edit window starts at Main");
+
+    let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(900.0, 700.0)).build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    assert!(h.query_by_label("OK").is_some(), "the edit window shows OK");
+    assert!(h.query_by_label("Cancel").is_none(), "the edit window has no Cancel");
+    for kw in ["Source", "Replace", "Base point", "Reset"] {
+        assert!(h.query_by_label(kw).is_some(), "the edit window shows the {kw} action button");
+    }
+    h.get_by_label("Reset").click();
+    h.run_steps(2);
+    let app = h.state();
+    assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("arrayedit"), "RESet keeps the command running");
+    assert!(app.session.current_prompt().is_some_and(|p| p.keywords.iter().any(|k| k == "REPlace")), "RESet leaves the command at Main");
+}
+
+// X in edit mode ends the command like Esc and keeps the changes; UNDO takes them back.
+#[test]
+fn edit_x_keeps_the_changes_like_esc() {
+    let (mut app, r) = app_with_rect();
+    let a = app.session.execute("arrayrect", &json!({ "handles": [r.hex()], "rows": 1, "cols": 3, "colSpacing": 2 })).unwrap();
+    let a = Handle::parse_hex(a["handle"].as_str().unwrap()).unwrap();
+    app.session.set_selection(vec![a]);
+    app.cmdline("arrayedit");
+    let undo_before = app.session.state().unwrap().undo.len();
+    let mut v = app.session.array_live().unwrap();
+    v.cols = 2;
+    apply_live(&mut app, &v, true);
+    assert_eq!(app.session.array_live().unwrap().cols, 2);
+    let ctx = frames(&mut app);
+    let mut open = true;
+    dialog(&mut app, &ctx, &mut open);
+    open = false; // the X
+    dialog(&mut app, &ctx, &mut open);
+    assert!(app.array_dlg.is_none(), "the X closes the window");
+    assert!(app.session.running.is_none(), "the X ends the edit command");
+    let stored_cols = |app: &CadApp| {
+        let st = app.session.state().unwrap();
+        let params = st.doc.array_params(st.doc.entity(a).unwrap()).unwrap();
+        match params.kind {
+            ArrayKind::Rect(rect) => rect.cols,
+            ArrayKind::Polar(_) => panic!("the edited array is rectangular"),
+        }
+    };
+    assert_eq!(stored_cols(&app), 2, "the X keeps the applied change");
+    assert_eq!(app.session.state().unwrap().undo.len(), undo_before + 1, "exactly one undo step");
+    let label = app.session.undo().unwrap();
+    assert_eq!(label.as_deref(), Some("Edit Array"));
+    assert_eq!(stored_cols(&app), 3, "one UNDO restores the array from before ARRAYEDIT");
+    assert!(!app.session.state().unwrap().redo.is_empty(), "redo is available after UNDO");
+}
+
+// X in edit mode with no change ends the command without pushing an undo step.
+#[test]
+fn edit_x_clean_pushes_no_undo() {
+    let (mut app, r) = app_with_rect();
+    let a = app.session.execute("arrayrect", &json!({ "handles": [r.hex()], "rows": 1, "cols": 3, "colSpacing": 2 })).unwrap();
+    let a = Handle::parse_hex(a["handle"].as_str().unwrap()).unwrap();
+    app.session.set_selection(vec![a]);
+    app.cmdline("arrayedit");
+    let undo_before = app.session.state().unwrap().undo.len();
+    let ctx = frames(&mut app);
+    let mut open = true;
+    dialog(&mut app, &ctx, &mut open);
+    open = false; // the X
+    dialog(&mut app, &ctx, &mut open);
+    assert!(app.array_dlg.is_none(), "a clean X closes the window");
+    assert!(app.session.running.is_none(), "a clean X ends the edit command");
+    assert_eq!(app.session.state().unwrap().undo.len(), undo_before, "a clean X pushes no undo step");
+}
+
+// With UNDO Control None, X still closes the window and ends the command cleanly: the array
+// keeps the applied change and no undo or redo step exists.
+#[test]
+fn edit_x_with_undo_control_none_closes_cleanly() {
+    let (mut app, r) = app_with_rect();
+    let a = app.session.execute("arrayrect", &json!({ "handles": [r.hex()], "rows": 1, "cols": 3, "colSpacing": 2 })).unwrap();
+    let a = Handle::parse_hex(a["handle"].as_str().unwrap()).unwrap();
+    app.session.state_mut().unwrap().set_undo_control(cadcraft_engine::undoctl::Control::None);
+    app.session.set_selection(vec![a]);
+    app.cmdline("arrayedit");
+    let mut v = app.session.array_live().unwrap();
+    v.cols = 2;
+    apply_live(&mut app, &v, true);
+    let ctx = frames(&mut app);
+    let mut open = true;
+    dialog(&mut app, &ctx, &mut open);
+    open = false; // the X
+    dialog(&mut app, &ctx, &mut open);
+    assert!(app.array_dlg.is_none(), "the X closes the window");
+    assert!(app.session.running.is_none(), "the X ends the edit command");
+    let st = app.session.state().unwrap();
+    let params = st.doc.array_params(st.doc.entity(a).unwrap()).unwrap();
+    match params.kind {
+        ArrayKind::Rect(rect) => assert_eq!(rect.cols, 2, "the array keeps the change"),
+        ArrayKind::Polar(_) => panic!("the edited array is rectangular"),
+    }
+    assert!(st.undo.is_empty(), "no undo step with Control None");
+    assert!(st.redo.is_empty(), "no redo step with Control None");
+}
+
+// A transparent 'ZOOM suspends the edit window: its state is kept and nothing is drawn. After
+// resume the same live values come back.
+#[test]
+fn edit_suspended_keeps_the_window_and_the_values() {
+    let (mut app, r) = app_with_rect();
+    let a = app.session.execute("arrayrect", &json!({ "handles": [r.hex()], "rows": 1, "cols": 3, "colSpacing": 2 })).unwrap();
+    let a = Handle::parse_hex(a["handle"].as_str().unwrap()).unwrap();
+    app.session.set_selection(vec![a]);
+    app.cmdline("arrayedit");
+    let before = app.session.array_live().unwrap();
+    let ctx = frames(&mut app);
+    assert!(ctx.memory(|m| m.area_rect(egui::Id::unique("array_dialog"))).is_some());
+    // A transparent 'ZOOM suspends the array.
+    app.session.start("'zoom").unwrap();
+    assert!(app.session.array_live().is_none());
+    let mut open = false;
+    dialog(&mut app, &ctx, &mut open);
+    assert!(!open, "the caller's open is untouched");
+    assert!(app.array_dlg.is_some(), "the state stays");
+    let ctx = frames(&mut app);
+    assert!(ctx.memory(|m| m.area_rect(egui::Id::unique("array_dialog"))).is_none(), "no window while suspended");
+    assert!(app.array_dlg.is_some());
+    // 'ZOOM Enter (realtime) then Enter (end).
+    app.session.input(cadcraft_engine::Input::Enter).unwrap();
+    app.session.input(cadcraft_engine::Input::Enter).unwrap();
+    assert!(app.session.suspended.is_none());
+    assert_eq!(app.session.array_live().unwrap(), before);
+    frames(&mut app);
+    assert!(app.array_dlg.is_some());
+    assert_eq!(app.ui.dialog.as_deref(), Some("array"));
+}
+
+// Source places the array's source objects and ends ARRAYEDIT; the window closes and ARRAYCLOSE
+// still works afterwards.
+#[test]
+fn edit_source_then_item_pick_ends_and_closes() {
+    let (mut app, r) = app_with_rect();
+    let a = app.session.execute("arrayrect", &json!({ "handles": [r.hex()], "rows": 1, "cols": 3, "colSpacing": 2 })).unwrap();
+    let a = Handle::parse_hex(a["handle"].as_str().unwrap()).unwrap();
+    app.session.set_selection(vec![a]);
+    app.cmdline("arrayedit");
+    app.session.input(cadcraft_engine::Input::Keyword("Source".into())).unwrap();
+    app.session.input(cadcraft_engine::Input::Point(Vec2::ZERO)).unwrap();
+    assert!(app.session.running.is_none(), "Source and an item pick end ARRAYEDIT");
+    frames(&mut app);
+    assert!(app.array_dlg.is_none(), "the window closes");
+    app.session.execute("arrayclose", &json!({ "save": false })).unwrap();
+}
+
+// The create window keeps OK and Cancel.
+#[test]
+fn create_window_shows_cancel() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    let (app, _) = ready(ArrayLiveKind::Polar);
+    let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(900.0, 700.0)).build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    assert!(h.query_by_label("OK").is_some(), "the create window shows OK");
+    assert!(h.query_by_label("Cancel").is_some(), "the create window shows Cancel");
+}
+
+// The edit window hides `Associative` and `Pick center` (they need a running create command);
+// the create window keeps both.
+#[test]
+fn edit_window_hides_associative_and_pick_center() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    let build = |app: CadApp| {
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(900.0, 700.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(3);
+        h
+    };
+
+    // Create (polar): both controls are shown.
+    let (app, _) = ready(ArrayLiveKind::Polar);
+    let h = build(app);
+    assert!(h.query_by_label("Associative").is_some(), "the create window shows Associative");
+    assert!(h.query_by_label("Pick center").is_some(), "the create window shows Pick center");
+
+    // Edit (polar): neither control is shown.
+    let (mut app, _) = app_with_rect();
+    let c = app.session.execute("circle", &json!({ "center": [10, 0], "radius": 1 })).unwrap();
+    let circle = Handle::parse_hex(c["handle"].as_str().unwrap()).unwrap();
+    let a = app.session.execute("arraypolar", &json!({ "handles": [circle], "center": [0, 0], "count": 4 })).unwrap();
+    let a = Handle::parse_hex(a["handle"].as_str().unwrap()).unwrap();
+    app.session.set_selection(vec![a]);
+    app.cmdline("arrayedit");
+    let h = build(app);
+    assert!(h.query_by_label("Associative").is_none(), "the edit window hides Associative");
+    assert!(h.query_by_label("Pick center").is_none(), "the edit window hides Pick center");
+}
+
+// An external MOVE while the edit window is open must survive a later non-centre field edit: the
+// window submits the centre only when the user actually edited it.
+#[test]
+fn edit_window_keeps_the_center_after_an_external_move() {
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    let (mut app, _r) = app_with_rect();
+    let c = app.session.execute("circle", &json!({ "center": [10, 0], "radius": 1 })).unwrap();
+    let circle = Handle::parse_hex(c["handle"].as_str().unwrap()).unwrap();
+    let a = app.session.execute("arraypolar", &json!({ "handles": [circle], "center": [0, 0], "count": 4 })).unwrap();
+    let a = Handle::parse_hex(a["handle"].as_str().unwrap()).unwrap();
+    app.session.set_selection(vec![a]);
+    app.cmdline("arrayedit");
+    assert_eq!(app.ui.dialog.as_deref(), Some("array"));
+
+    // Move the array from outside the window. The live centre is read from the current array,
+    // so the window sees the moved world centre at once.
+    let before = app.session.array_live().unwrap().center.unwrap();
+    let delta = [3.0, 7.0];
+    app.session.execute("move", &json!({ "handles": [a.hex()], "delta": delta })).unwrap();
+    let moved = before + Vec2::new(delta[0], delta[1]);
+    assert_eq!(app.session.array_live().unwrap().center, Some(moved));
+
+    // Edit a non-centre field (Items) through the window.
+    let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(900.0, 700.0)).build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    h.get_by_label("Items").click();
+    h.run_steps(2);
+    h.get_by_label("Items").type_text("6");
+    h.run_steps(3);
+
+    let app = h.state();
+    assert_eq!(app.session.array_live().unwrap().items, 6);
+    assert_eq!(app.session.array_live().unwrap().center, Some(moved), "the external move is kept");
 }
