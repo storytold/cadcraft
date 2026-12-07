@@ -142,6 +142,22 @@ fn anno_scales_sets_exactly_the_scales_given() {
     assert_eq!(row(&describe(&mut s, &[&t]), "Text", "annoScales")["value"], json!(["1:4", "1:2"]));
 }
 
+/// A scale `annoScales` takes away also drops the object's position at that scale, as ANNOSCALE's
+/// removal does, so adding the scale back puts it at the shared position, not where it was moved.
+#[test]
+fn anno_scales_drop_the_positions_of_the_scales_taken_away() {
+    let (mut s, t) = annotative_text();
+    s.execute("properties.set", &json!({ "handles": [t], "annoScales": ["1:1", "1:2"] })).unwrap();
+    let h = cadcraft_engine::doc::Handle::parse_hex(&t).unwrap();
+    s.doc_mut().unwrap().model.modify(h, |e| {
+        e.common.anno_moves.push(cadcraft_engine::doc::AnnoMove { scale: "1:2".into(), by: cadcraft_engine::geom::Vec2::new(5.0, 0.0) });
+    });
+    s.execute("properties.set", &json!({ "handles": [t], "annoScales": ["1:1"] })).unwrap();
+    assert!(s.doc().unwrap().entity(h).unwrap().common.anno_moves.is_empty(), "1:2's position goes with it");
+    s.execute("properties.set", &json!({ "handles": [t], "annoScales": ["1:1", "1:2"] })).unwrap();
+    assert_eq!(s.doc().unwrap().entity(h).unwrap().common.moved_at("1:2"), cadcraft_engine::geom::Vec2::ZERO);
+}
+
 #[test]
 fn anno_scales_leave_plain_objects_plain() {
     let (mut s, t) = annotative_text();

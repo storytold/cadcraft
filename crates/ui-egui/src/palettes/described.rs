@@ -247,11 +247,11 @@ fn described_row(ui: &mut egui::Ui, rows: &Rows<'_>, row: &Row, edit: &mut Optio
                 });
             }
             // The scales: shown, and changed in the Annotation Object Scale dialog ("…").
-            // The scales; a click opens the Annotation Object Scale dialog.
             Kind::AnnoScales => {
                 let w = ui.available_width();
                 let boxed = ui.allocate_ui(vec2((w - 30.0).max(40.0), 22.0), |ui| value_box(ui, &shown, false, true)).inner;
                 let dots = ui.small_button("…");
+                dots.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, crate::tl!("Add or delete annotation scales")));
                 if boxed.on_hover_text(crate::tl!("Add or delete annotation scales")).clicked() || dots.clicked() {
                     ui.data_mut(|m| m.insert_temp(egui::Id::unique(OPEN_SCALES), true));
                 }

@@ -320,7 +320,7 @@ fn all_annotative(ents: &[&Entity]) -> bool {
 /// it, else the scale it shows at (1 when hidden or not annotative).
 fn model_factor(d: &Drawing, e: &Entity) -> f64 {
     match d.anno_draw(e) {
-        cadcraft_doc::AnnoDraw::Scaled(f) if f.is_finite() && f > 0.0 => f,
+        cadcraft_doc::AnnoDraw::Scaled { factor, .. } if factor.is_finite() && factor > 0.0 => factor,
         _ => 1.0,
     }
 }

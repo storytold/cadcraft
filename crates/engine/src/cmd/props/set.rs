@@ -488,6 +488,9 @@ fn common<'c>(e: &mut Entity, c: &'c Call<'_>, used: &mut Used<'c>) {
         && cadcraft_doc::is_annotative(e)
     {
         e.common.anno_scales.clone_from(list);
+        // A scale taken away takes its position with it (as ANNOSCALE's removal does), so it
+        // doesn't come back moved when the scale is added again.
+        e.common.anno_moves.retain(|m| list.iter().any(|s| s.name.eq_ignore_ascii_case(&m.scale)));
         if let EntityKind::Dimension(dm) = &mut e.kind {
             dm.block = None;
         }
