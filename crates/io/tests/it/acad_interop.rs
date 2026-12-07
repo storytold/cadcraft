@@ -326,6 +326,31 @@ fn negative_dimlfac_follows_the_dimension_space() {
     assert!((stored_measurement(&paper) - 200.0).abs() < 1e-9, "paper space uses the absolute DIMLFAC");
 }
 
+/// The number in the text of the dimension block CADCraft's direct DXF output writes.
+fn block_text_value(d: &Drawing) -> f64 {
+    let t = tags(&write_dxf(d));
+    let mtext = t.iter().position(|(c, v)| *c == 0 && v == "MTEXT").expect("the dimension block's text");
+    let text = &t[mtext..].iter().find(|(c, _)| *c == 1).expect("its group 1").1;
+    let value = text.rsplit(';').next().unwrap_or(text);
+    value.chars().filter(|c| c.is_ascii_digit() || matches!(c, '-' | '.')).collect::<String>().parse().unwrap()
+}
+
+#[test]
+fn negative_dimlfac_text_follows_the_dimension_space() {
+    let model = with_linear_factor(linear(0.0), -2.0);
+    let raw = block_text_value(&with_linear_factor(linear(0.0), 1.0));
+    assert!(raw > 0.0);
+    let in_model = block_text_value(&model);
+    assert!((in_model - raw).abs() < 1e-9, "model space writes the measurement unscaled, not {in_model}");
+
+    let entity = model.model.iter().next().expect("the linear dimension");
+    let mut paper = Drawing::new_metric();
+    paper.dim_styles = model.dim_styles.clone();
+    paper.add(&Space::Paper("Layout1".into()), entity.common.clone(), entity.kind.clone()).unwrap();
+    let in_paper = block_text_value(&paper);
+    assert!((in_paper - 2.0 * raw).abs() < 1e-9, "paper space writes it times the absolute DIMLFAC, not {in_paper}");
+}
+
 /// Group 42 in CADCraft's direct DXF output.
 fn stored_measurement_dxf(d: &Drawing) -> f64 {
     let t = tags(&write_dxf(d));

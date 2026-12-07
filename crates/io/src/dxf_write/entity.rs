@@ -518,11 +518,7 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
         // file that left it at 0 gets it computed.
         let measurement = match dm.kind {
             DimKind::Angular | DimKind::Angular3P => g.measurement,
-            _ => {
-                let factor = style.with_overrides(&dm.overrides).linear_factor;
-                let factor = if factor < 0.0 { if paper { factor.abs() } else { 1.0 } } else { factor };
-                g.measurement * factor
-            }
+            _ => g.measurement * style.with_overrides(&dm.overrides).linear_factor_in(paper),
         };
         w.f(42, if as_read && dm.measurement != 0.0 && dm.measurement.is_finite() { dm.measurement } else { measurement });
         if !dm.text.is_empty() {

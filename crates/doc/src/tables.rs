@@ -557,6 +557,17 @@ impl DimStyle {
         [self.scale, dimscale].into_iter().find(|k| *k > 0.0 && k.is_finite()).unwrap_or(1.0)
     }
 
+    /// The DIMLFAC that scales a linear measurement of a dimension in paper space (`paper`) or
+    /// model space. A negative DIMLFAC applies only in paper space, as its absolute value; in
+    /// model space the measurement is not scaled (Autodesk's DXF Reference).
+    pub fn linear_factor_in(&self, paper: bool) -> f64 {
+        match self.linear_factor {
+            f if f < 0.0 && paper => f.abs(),
+            f if f < 0.0 => 1.0,
+            f => f,
+        }
+    }
+
     /// This style with a dimension's overrides applied.
     pub fn with_overrides(&self, o: &serde_json::Map<String, serde_json::Value>) -> DimStyle {
         let mut st = self.clone();
