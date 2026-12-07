@@ -1,6 +1,6 @@
  # File-format parity
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-10-31 · **Change:** minor (re-audit against main 7cee28580: justification, ATTDEF and CLASS rows; file-test count; previously: an entity's xdata is readable and editable through `entities`, `properties.set` and AutoLISP's `-3` group; previously: R2000 DXF CLASS records without instance counts, so AutoCAD LT 2026 opens them; previously: attribute value edits refresh exported baselines; previously: LAYOUT SAveas writes a layout as a DWT template; previously: re-audit against main 41d9b5e95: acadrust 0.6.5, ACIS data, dynamic block, SCRIPT and SHX rows, io test count; previously: DIMASSOC objects for angular, diametric and radial dimensions) · **Target:** Autodesk AutoCAD 2027
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-02 · **Change:** minor (web build row: DWG; previously: re-audit against main 7cee28580: justification, ATTDEF and CLASS rows; file-test count; previously: an entity's xdata is readable and editable through `entities`, `properties.set` and AutoLISP's `-3` group; previously: R2000 DXF CLASS records without instance counts, so AutoCAD LT 2026 opens them; previously: attribute value edits refresh exported baselines; previously: LAYOUT SAveas writes a layout as a DWT template; previously: re-audit against main 41d9b5e95: acadrust 0.6.5, ACIS data, dynamic block, SCRIPT and SHX rows, io test count; previously: DIMASSOC objects for angular, diametric and radial dimensions) · **Target:** Autodesk AutoCAD 2027
 
 Every format AutoCAD 2027 reads or writes, with CADCraft's support, fidelity and tests. Work
 items are in [gaps.md](gaps.md#file-formats); the weighted score feeds
@@ -51,7 +51,7 @@ title/header suppression.
 | 2010–2012 | AC1024 | read, write | via bridge | yes | `dwg_at_every_version_reads_back`, `ac1024_dwg_with_many_entities_opens` |
 | 2013–2017 | AC1027 | read, write | via bridge | yes | `dwg_at_every_version_reads_back` |
 | 2018–2027 | AC1032 | read, write (default) | via bridge; untested on real files | yes (default for new drawings) | `dwg_at_every_version_reads_back` (synthetic only) |
-| Web build | — | — | **no** (error: "save as DXF") | no | — |
+| Web build | as above | read, write | via the bridge in the page's own thread, with no worker process: a panic in the decoder ends the page | as above; saving a drawing opened as DWG suggests a `.dwg` name | a synthetic 2018 DWG opened in a browser by hand; no automated browser test |
 
 Everything lost in the DXF read/write paths below is also lost through DWG, plus whatever
 `acadrust`'s own DXF output omits (proxy objects and custom objects: not measured; ACIS data of solids is kept, #781). User
@@ -158,6 +158,7 @@ our output in AutoCAD black-box.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-02 | minor | Web build row: DWG opens through the bridge in the page's thread (#898). |
 | 2026-10-30 | minor | Raster images: the picture is loaded from its file when a drawing opens and drawn on screen and in PNG output (#1756, viewport part; based on #1029) |
 | 2026-10-30 | minor | An entity's xdata is exposed: `entities {xdata: true or "APP"}` and `properties` list it typed by group code, `properties.set {xdata}` replaces or removes one application's data (checked as hostile input), AutoLISP `entget` takes the application list and returns the `-3` group, `entmod`/`entmake` take it, `regapp` registers names; the APPID table is written as before |
 | 2026-10-29 | minor | R2000 DXF: CLASS records written without group 91 (instance count), which came with the 2004 format; AutoCAD LT 2026 stopped responding on every R2000 DXF CADCraft saved (checked black-box in AutoCAD LT 2026) |
