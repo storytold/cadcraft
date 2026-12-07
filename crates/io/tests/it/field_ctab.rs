@@ -504,6 +504,7 @@ fn a_field_with_very_many_children_is_detached_and_its_objects_left() {
     // The objects are left whole: all the records are still there.
     let kept = dropped_after(many);
     assert_eq!(kept.foreign.objects.iter().filter(|o| o.kind == "XRECORD").count(), 20_000);
+    assert_eq!(kept.foreign.objects.iter().filter(|o| o.kind == "FIELD").count(), 2, "both fields stay");
     let top = top_of(&kept);
     assert!(
         kept.foreign.objects.iter().any(|o| o.kind == "FIELD" && o.tags.iter().any(|t| t.code == 330 && t.value == top.hex())),
@@ -648,6 +649,24 @@ fn a_field_key_before_the_dictionary_groups_keeps_them() {
     assert!(o.tags.iter().any(|t| t.code == 330 && t.value == "1F"), "the dictionary keeps its reactor");
     assert!(o.tags.iter().any(|t| t.code == 360 && own.is_some_and(|x| t.value == x.hex())), "the dictionary keeps its own link");
     assert!(o.tags.iter().any(|t| t.code == 281), "the dictionary keeps its flags");
+    assert!(o.tags.iter().all(|t| t.value != "ACAD_FIELD"));
+}
+
+/// A group a file opens after the `ACAD_FIELD` key and never closes does not hide the field.
+#[test]
+fn an_unclosed_group_before_the_field_handle_does_not_hide_it() {
+    fn unclosed(d: &mut Drawing, _: Handle, dict: Handle) {
+        let other = d.new_handle().hex();
+        let o = object_mut(d, dict);
+        let at = o.tags.iter().position(|t| t.code == 3).unwrap();
+        o.tags.insert(at + 1, tag(102, "{ACAD_REACTORS"));
+        o.tags.extend([tag(3, "ACAD_OTHER"), tag(350, &other)]);
+    }
+    let (again, h) = edited_after(unclosed);
+    assert!(shows_edit(&again, h));
+    let d = dropped_after(unclosed);
+    assert!(d.foreign.objects.iter().all(|o| o.kind != "FIELD"), "the field went");
+    let o = d.foreign.objects.iter().find(|o| o.tags.iter().any(|t| t.value == "ACAD_OTHER")).expect("the dictionary stays");
     assert!(o.tags.iter().all(|t| t.value != "ACAD_FIELD"));
 }
 
