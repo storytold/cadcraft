@@ -107,6 +107,7 @@ mod join_on_source;
 mod json_param_validation;
 mod kept_dimension_snaps;
 mod layer_cmdline;
+mod layer_match_prompts;
 mod layer_merge_delete;
 mod layer_name_control_chars;
 mod layer_state_cmdline;
