@@ -317,10 +317,7 @@ fn with_fill_off_a_long_narrow_band_keeps_both_sides() {
     // A 0.2-wide band 1e9 long (vertical and diagonal): its aspect ratio is 5e9, so a tolerance
     // tied to the region's largest extent (~1) would merge its two sides and cancel its winding.
     // Both sides stay distinct in one closed outline.
-    for (p1, expected_perim, check_sides) in [
-        ((0.0, 1e9), 2e9 + 0.4, true),
-        ((1e9, 1e9), 2.0 * (2.0f64.sqrt() * 1e9) + 0.4, false),
-    ] {
+    for (p1, expected_perim, check_sides) in [((0.0, 1e9), 2e9 + 0.4, true), ((1e9, 1e9), 2.0 * (2.0f64.sqrt() * 1e9) + 0.4, false)] {
         let mut d = Drawing::new_imperial();
         d.header.set_i64("FILLMODE", 0);
         let vertices: Vec<PolyVertex> = [(0.0, 0.0), p1].map(|(x, y)| PolyVertex::new(Vec2::new(x, y))).to_vec();
@@ -344,9 +341,8 @@ fn with_fill_off_many_overlapping_bands_stop_within_work_budget() {
     // of active edges without an independent work cap. The cap stops the union pass and falls back.
     let mut d = Drawing::new_imperial();
     d.header.set_i64("FILLMODE", 0);
-    let vertices: Vec<PolyVertex> = (0..20_001)
-        .map(|k| PolyVertex::new(Vec2::new(0.0, if k % 2 == 0 { f64::from(k) } else { 1_000_000.0 + f64::from(k) })))
-        .collect();
+    let vertices: Vec<PolyVertex> =
+        (0..20_001).map(|k| PolyVertex::new(Vec2::new(0.0, if k % 2 == 0 { f64::from(k) } else { 1_000_000.0 + f64::from(k) }))).collect();
     let p = LwPolyline { vertices, closed: false, const_width: 1.0, elevation: 0.0, plinegen: false };
     d.add(&Space::Model, Common::default(), EntityKind::LwPolyline(p)).unwrap();
     let l = build(&d, &Space::Model, &Options::default());
