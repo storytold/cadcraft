@@ -310,9 +310,12 @@ fn read_budgeted(bytes: &[u8], mut table_cells_left: usize, curve_points: usize,
     // IMAGEFRAME is the RASTERVARIABLES object's group 70, not a HEADER variable: the mode the
     // parser selected there, from the file's own spelling, else the default (1). A `$IMAGEFRAME`
     // tag another writer put in HEADER must not decide what the drawing does.
-    let image_frame = frame::image_frame(bytes, &tags).unwrap_or(1);
+    let image_frame = frame::image_frame(bytes, &tags);
     objs.apply(&mut d, &rx);
-    d.header.set_i64("IMAGEFRAME", image_frame);
+    d.header.vars.remove("IMAGEFRAME");
+    if let Some(mode) = image_frame {
+        d.header.set_i64("IMAGEFRAME", mode);
+    }
     crate::dxf_image::resolve(&secs, &mut d, &rx.image_defs);
     crate::dxf_mline::resolve(&secs, &mut d);
     // Annotation scale contexts, after CADCraft's own record (they are newer when AutoCAD edited

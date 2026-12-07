@@ -171,6 +171,20 @@ fn the_written_dxf_holds_the_mode_in_rastervariables_and_the_dictionary_names_it
 }
 
 #[test]
+fn an_image_free_drawing_with_no_mode_omits_raster_variables() {
+    let bytes = write(&drawing(None, false), "empty.dxf").unwrap();
+    let reopened = read(&bytes, "empty.dxf").unwrap();
+    assert!(reopened.header.get("IMAGEFRAME").is_none());
+    assert_eq!(mode(&reopened), 1);
+    let resaved = write(&reopened, "empty.dxf").unwrap();
+    for file in [&bytes, &resaved] {
+        assert!(!groups(file).iter().any(|(code, text)| matches!((*code, text.as_str()), (0 | 1, "RASTERVARIABLES") | (3, "ACAD_IMAGE_VARS"))));
+    }
+    let bytes = write(&drawing(None, true), "image.dxf").unwrap();
+    assert_eq!(written(&bytes), (1, true, true));
+}
+
+#[test]
 fn an_empty_drawing_keeps_its_mode_and_needs_no_image() {
     // The empty template case: no images at all, the setting still written and read.
     let d = drawing(Some(0), false);

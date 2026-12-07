@@ -188,6 +188,12 @@ pub(super) fn set(s: &mut Session, name: &str, v: &Value) -> Option<Result<()>> 
 }
 
 fn set_header(s: &mut Session, name: &str, kind: Kind, v: &Value, bad: impl Fn(String) -> EngineError) -> Result<()> {
+    // A strict choice verifies the JSON type before using the normal choice range check and store.
+    // SETVAR's typed prompt converts its text first.
+    let kind = match kind {
+        Kind::StrictIntChoice(allowed) if v.as_i64().is_some() => Kind::Choice(allowed),
+        other => other,
+    };
     let real = || super::as_f64(v);
     match kind {
         Kind::Choice(allowed) => {
@@ -197,15 +203,8 @@ fn set_header(s: &mut Session, name: &str, kind: Kind, v: &Value, bad: impl Fn(S
             s.doc_mut()?.header.set_i64(name, i);
         }
         Kind::StrictIntChoice(allowed) => {
-            // Only an integer number: a JSON `2.0`, `"2"`, `true` or `null` is not the mode 2.
-            // SETVAR's typed value prompt converts its text first (`sysvars::typed_value`).
-            let i = match v {
-                Value::Number(n) => n.as_i64().filter(|i| allowed.contains(i)),
-                _ => None,
-            };
-            let list = || allowed.iter().map(i64::to_string).collect::<Vec<_>>().join(", ");
-            let i = i.ok_or_else(|| bad(list()))?;
-            s.doc_mut()?.header.set_i64(name, i);
+            let list = allowed.iter().map(i64::to_string).collect::<Vec<_>>().join(", ");
+            return Err(bad(list));
         }
         Kind::Int(min, max) => {
             let i = int_value(v).filter(|i| (min..=max).contains(i)).ok_or_else(|| bad(format!("{min} to {max}")))?;

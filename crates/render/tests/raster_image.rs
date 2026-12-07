@@ -565,21 +565,19 @@ fn the_picture_keeps_its_clip_fade_and_transparency() {
     }
 }
 
-/// The frame is all the mode adds or takes away: one rectangle with pixels, the rectangle and its
-/// two diagonals without. Mode 0 draws none, 2 draws it on screen but not in a plot.
+/// Mode 0 omits the border. Mode 2 shows it only on screen. A missing picture keeps its
+/// diagonals on screen in every mode and in plots that show the border.
 #[test]
-fn the_mode_changes_the_frame_strokes_only() {
+fn the_mode_controls_the_frame_and_missing_image_marker() {
     for place in Place::ALL {
-        for loaded in [true, false] {
-            let per_mode = if loaded { 1 } else { 3 };
-            for plotting in [false, true] {
-                let base = shot(place, Some(0), loaded, false, plotting, false);
+        for plotting in [false, true] {
+            let base = shot(place, Some(0), true, false, plotting, false);
+            for loaded in [true, false] {
                 for m in [0, 1, 2] {
                     let s = shot(place, Some(m), loaded, false, plotting, false);
-                    let want = match (m, plotting) {
-                        (0, _) | (2, true) => 0,
-                        _ => per_mode,
-                    };
+                    let frame = m == 1 || (m == 2 && !plotting);
+                    let marker = !loaded && (frame || !plotting);
+                    let want = usize::from(frame) + 2 * usize::from(marker);
                     assert_eq!(s.strokes, base.strokes + want, "{place:?} mode {m} plotting {plotting} loaded {loaded}");
                     if !loaded {
                         assert!(s.count == 0 && s.geometry.is_empty(), "{place:?} mode {m}: no pixels, no picture");
@@ -588,6 +586,15 @@ fn the_mode_changes_the_frame_strokes_only() {
             }
         }
     }
+}
+
+#[test]
+fn an_image_with_display_disabled_has_no_marker_when_frames_are_off() {
+    let mut d = drawing(Image { display: 6, ..image() }, true);
+    d.header.set_i64("IMAGEFRAME", 0);
+    let list = build(&d, &Space::Model, &Options::default());
+    assert!(list.images.is_empty());
+    assert!(list.prims.is_empty());
 }
 
 /// A drawing whose header holds no IMAGEFRAME shows the frame, on screen and in a plot, exactly as

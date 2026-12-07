@@ -342,15 +342,15 @@ fn draw_image(b: &mut Builder, ctx: &Ctx, i: &cadcraft_doc::Image, rgb: Ink, lw:
     let o = i.insert.xy();
     let u = i.u.xy() * i.size.x;
     let v = i.v.xy() * i.size.y;
-    // Display flag 1: show the image. Without pixels (file not found, not loaded yet, hidden)
-    // the rectangle is crossed out.
-    let raster = if i.display & 1 != 0 { ctx.d.rasters.get(&i.path) } else { None };
+    // Display flag 1: show the image.
+    let show_image = i.display & 1 != 0;
+    let raster = if show_image { ctx.d.rasters.get(&i.path) } else { None };
     if let Some(r) = raster {
         b.image(ctx, rgb, i, r);
     }
     // The frame per IMAGEFRAME, as WIPEOUTFRAME and XCLIPFRAME: 0 = none, 1 = shown and plotted,
     // 2 = shown but not plotted. The pixels, placement and clip boundary are the same in every
-    // mode; a frame without pixels is crossed out in the modes that show it.
+    // mode.
     let frame = match ctx.d.header.i64("IMAGEFRAME", 1) {
         0 => false,
         2 => !b.plotting,
@@ -358,10 +358,11 @@ fn draw_image(b: &mut Builder, ctx: &Ctx, i: &cadcraft_doc::Image, rgb: Ink, lw:
     };
     if frame {
         b.polyline(ctx, rgb, lw, &[o, o + u, o + u + v, o + v, o]);
-        if raster.is_none() {
-            b.polyline(ctx, rgb, lw, &[o, o + u + v]);
-            b.polyline(ctx, rgb, lw, &[o + u, o + v]);
-        }
+    }
+    // An image with no pixels keeps a diagonal marker on screen even when its border is hidden.
+    if raster.is_none() && (frame || (show_image && !b.plotting)) {
+        b.polyline(ctx, rgb, lw, &[o, o + u + v]);
+        b.polyline(ctx, rgb, lw, &[o + u, o + v]);
     }
 }
 

@@ -381,8 +381,9 @@ fn write_classes(w: &mut W, d: &Drawing, cx: &Ctx, every: &[&Entity], wipeout_va
         classes.push(("IMAGEDEF", "AcDbRasterImageDef", 0, false));
         classes.push(("IMAGEDEF_REACTOR", "AcDbRasterImageDefReactor", 1, false));
     }
-    // The RASTERVARIABLES object is written for every drawing: it holds IMAGEFRAME.
-    classes.push(("RASTERVARIABLES", "AcDbRasterVariables", 0, false));
+    if cx.images.vars.is_some() {
+        classes.push(("RASTERVARIABLES", "AcDbRasterVariables", 0, false));
+    }
     classes.push(("SCALE", "AcDbScale", 0, false));
     for (dxf_name, cpp) in cx.anno.classes(d) {
         classes.push((dxf_name, cpp, 1153, false));
@@ -750,9 +751,10 @@ fn write_root_group_objects(
         w.s(3, "ACAD_IMAGE_DICT");
         w.s(350, cx.images.dict.clone());
     }
-    // The raster variables entry stays without images: it names the IMAGEFRAME setting.
-    w.s(3, "ACAD_IMAGE_VARS");
-    w.s(350, cx.images.vars.clone());
+    if let Some((handle, _)) = &cx.images.vars {
+        w.s(3, "ACAD_IMAGE_VARS");
+        w.s(350, handle);
+    }
     w.s(3, "ACAD_LAYOUT");
     w.s(350, layout_dict.clone());
     w.s(3, "ACAD_MLEADERSTYLE");
@@ -1274,7 +1276,8 @@ pub(super) fn tags_kept_for(
     let mut table_defs = table_block_definitions(d, &every, &mut w, &mut cx);
     // Image definitions (IMAGEDEF objects) of raster images anywhere in the drawing, and the
     // drawing's IMAGEFRAME, which the RASTERVARIABLES object holds.
-    cx.images = crate::dxf_image::plan(every.iter().copied(), d.header.i64("IMAGEFRAME", 1), || w.h());
+    let image_frame = d.header.get("IMAGEFRAME").map(|value| value.as_i64().unwrap_or(1));
+    cx.images = crate::dxf_image::plan(every.iter().copied(), image_frame, || w.h());
     cx.mlines = crate::dxf_mline::plan(d, every.iter().copied(), || w.h());
     plan_dimension_associations(d, &all_spaces, &mut w, &mut cx);
     let default_table_style = [TableStyle::default()];

@@ -190,11 +190,9 @@ pub(crate) struct Plan {
     defs: Vec<PlannedDef>,
     /// The `ACAD_IMAGE_DICT` dictionary, written only when the drawing has images.
     pub dict: String,
-    /// The `ACAD_IMAGE_VARS` RASTERVARIABLES object, written for every drawing: it holds the
-    /// drawing's IMAGEFRAME, which no image has to exist for.
-    pub vars: String,
-    /// The drawing's IMAGEFRAME (0 = no frame, 1 = shown and plotted, 2 = shown, not plotted).
-    pub frame: i64,
+    /// The `ACAD_IMAGE_VARS` object handle and IMAGEFRAME mode, when needed by an image or an
+    /// explicit drawing setting.
+    pub vars: Option<(String, i64)>,
 }
 
 impl Plan {
@@ -214,11 +212,9 @@ fn def_name(i: &Image) -> String {
     if stem.is_empty() { "Image".to_string() } else { stem.to_string() }
 }
 
-/// Allocate the IMAGEDEF, IMAGEDEF_REACTOR, dictionary and RASTERVARIABLES handles: the last for
-/// every drawing, since IMAGEFRAME is a drawing setting rather than a property of an image.
-/// `frame` is the drawing's IMAGEFRAME; one this build does not draw is written as the default
-/// (1), so a value another reader could not use does not change what the file shows.
-pub(crate) fn plan<'a>(entities: impl Iterator<Item = &'a cadcraft_doc::Entity>, frame: i64, mut next: impl FnMut() -> String) -> Plan {
+/// Allocate the IMAGEDEF, IMAGEDEF_REACTOR and dictionary handles. The RASTERVARIABLES object
+/// is needed when there are images or when an explicit IMAGEFRAME must survive in an empty drawing.
+pub(crate) fn plan<'a>(entities: impl Iterator<Item = &'a cadcraft_doc::Entity>, frame: Option<i64>, mut next: impl FnMut() -> String) -> Plan {
     let mut p = Plan::default();
     let mut index: HashMap<(String, String), usize> = HashMap::new();
     let mut used: HashSet<String> = HashSet::new();
@@ -267,8 +263,8 @@ pub(crate) fn plan<'a>(entities: impl Iterator<Item = &'a cadcraft_doc::Entity>,
     if !p.defs.is_empty() {
         p.dict = next();
     }
-    p.vars = next();
-    p.frame = if (0..=2).contains(&frame) { frame } else { 1 };
+    let frame = frame.or_else(|| (!p.is_empty()).then_some(1));
+    p.vars = frame.map(|mode| (next(), if (0..=2).contains(&mode) { mode } else { 1 }));
     p
 }
 
@@ -323,9 +319,10 @@ pub(crate) fn objects(p: &Plan, root: &str) -> Vec<Tag> {
             }
         }
     }
-    // The image frame setting (group 70), high display quality, no insertion units. Written for
-    // every drawing, so an empty drawing and a template keep their IMAGEFRAME too.
-    t.extend([Tag::s(0, "RASTERVARIABLES"), Tag::s(5, &p.vars), Tag::s(102, "{ACAD_REACTORS"), Tag::s(330, root), Tag::s(102, "}")]);
-    t.extend([Tag::s(330, root), Tag::s(100, "AcDbRasterVariables"), Tag::i(90, 0), Tag::i(70, p.frame), Tag::i(71, 1), Tag::i(72, 0)]);
+    if let Some((handle, mode)) = &p.vars {
+        // The image frame setting (group 70), high display quality, no insertion units.
+        t.extend([Tag::s(0, "RASTERVARIABLES"), Tag::s(5, handle), Tag::s(102, "{ACAD_REACTORS"), Tag::s(330, root), Tag::s(102, "}")]);
+        t.extend([Tag::s(330, root), Tag::s(100, "AcDbRasterVariables"), Tag::i(90, 0), Tag::i(70, *mode), Tag::i(71, 1), Tag::i(72, 0)]);
+    }
     t
 }
