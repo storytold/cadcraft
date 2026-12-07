@@ -20,8 +20,8 @@
   `submit`/`poll`/`refuse`/`reconnect`/`resync`, повтор outbox в порядке
   отправки, снапшот после gap и `Poisoned`. Wire-формат и сокет не входят:
   сокет встаёт как `impl Transport`.
-- Голова ветки — `d701080b`: `f95fac86` (код шва), `b5800030` (docs),
-  `d701080b` (имя крейта в доках).
+- Коммиты инкремента 3: `f95fac86` (код шва), `b5800030` (docs),
+  `d701080b` (имя крейта); голова ветки — `git log -1`.
 - Дрейф `origin/main` `9b787dab`: `git merge-tree --write-tree` rc 0; база PR
   остаётся `1ed59388`, потому что пуш ветки от текущего `origin/main` форк
   отклоняет без scope `workflow` (`.github/workflows/cache-prune.yml`).
