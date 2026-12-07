@@ -2,10 +2,10 @@
 //! PASTEBLOCK).
 //!
 //! Like AutoCAD's, it holds the copied objects together with what they refer to in their drawing:
-//! layers, linetypes, text, dimension, multileader and table styles, and the blocks they reference
-//! (nested ones too). Pasting adds the ones the target drawing doesn't have; a name the target
-//! already has keeps the target's definition, and a generated (anonymous `*…`) block whose name is
-//! taken gets a fresh one. Pasted objects get new handles.
+//! layers, linetypes, text, dimension, multileader, table and multiline styles, and the blocks they
+//! reference (nested ones too). Pasting adds the ones the target drawing doesn't have; a name the
+//! target already has keeps the target's definition, and a generated (anonymous `*…`) block whose
+//! name is taken gets a fresh one. Pasted objects get new handles.
 //!
 //! The clipboard can also travel as DXF text ([`system_text`], [`load_system_text`]), so a front
 //! end can put it on the system clipboard and paste it into another CADCraft window.
@@ -188,6 +188,7 @@ struct Used {
     dim_styles: HashSet<String>,
     mleader_styles: HashSet<String>,
     table_styles: HashSet<String>,
+    mline_styles: HashSet<String>,
     blocks: HashSet<String>,
 }
 
@@ -233,6 +234,10 @@ impl Used {
             EntityKind::Table(t) => {
                 self.table_styles.insert(up(&t.style));
             }
+            EntityKind::MLine(m) => {
+                self.mline_styles.insert(up(&m.style));
+                self.linetypes.extend(m.def.elements.iter().map(|el| up(&el.linetype)));
+            }
             _ => {}
         }
         blocks
@@ -262,6 +267,9 @@ fn defs_for(src: &Drawing, ents: &[Entity]) -> Drawing {
     for l in src.layers.iter().filter(|l| used.layers.contains(&up(&l.name))) {
         used.linetypes.insert(up(&l.linetype));
     }
+    for ms in src.mline_styles.iter().filter(|t| used.mline_styles.contains(&up(&t.name))) {
+        used.linetypes.extend(ms.elements.iter().map(|el| up(&el.linetype)));
+    }
     for t in src.linetypes.iter().filter(|t| used.linetypes.contains(&up(&t.name))) {
         used.text_styles.extend(t.pattern.iter().filter_map(|p| p.style.as_deref()).map(up));
     }
@@ -282,6 +290,7 @@ fn defs_for(src: &Drawing, ents: &[Entity]) -> Drawing {
     d.dim_styles = pick(&src.dim_styles, &used.dim_styles, |t| &t.name).into();
     d.mleader_styles = pick(&src.mleader_styles, &used.mleader_styles, |t| &t.name);
     d.table_styles = pick(&src.table_styles, &used.table_styles, |t| &t.name).into();
+    d.mline_styles = pick(&src.mline_styles, &used.mline_styles, |t| &t.name);
     d.blocks = src.blocks.iter().filter(|(k, _)| used.blocks.contains(&up(k))).map(|(k, b)| (k.clone(), b.clone())).collect();
     let ent_handles: HashSet<Handle> = ents.iter().map(|e| e.handle).collect();
     d.groups = src.groups.iter().filter(|g| !g.members.is_empty() && g.members.iter().all(|m| ent_handles.contains(m))).cloned().collect();
@@ -299,6 +308,7 @@ fn merge(d: &mut Drawing, defs: &Drawing) -> BTreeMap<String, String> {
     add(&mut d.dim_styles, &defs.dim_styles, |t| &t.name);
     add(&mut d.mleader_styles, &defs.mleader_styles, |t| &t.name);
     add(&mut d.table_styles, &defs.table_styles, |t| &t.name);
+    add(&mut d.mline_styles, &defs.mline_styles, |t| &t.name);
     let renames = crate::cmd::merge::block_renames(d, defs, None);
     for (from, to) in &renames {
         let Some(b) = defs.blocks.get(from) else { continue };

@@ -243,7 +243,7 @@ The logger is `apps/cadcraft/src/logging.rs`; the web build logs to the browser 
 # In the open window, once Options › AI Agents › Let AI agents use this window is on
 # (with the suite's AI-MCP flag: ArtCraft Launcher › Settings › AI agents):
 cadcraft-cli mcp
-# …or without a window, confined to a work folder:
+# …or without a window, confined to work folders (each flag may repeat):
 cadcraft-cli mcp --headless --automation-read-root ~/work --automation-write-root ~/work/out
 # …or bridged to an app started with --control 7979 (deprecated):
 cadcraft-cli mcp --connect 127.0.0.1:7979
