@@ -63,3 +63,23 @@ fn commands_that_change_a_justified_text_refresh_its_saved_insertion_point() {
         }
     }
 }
+
+/// `properties.set` counts as changed only the objects that took one of its keys: `insert`, which
+/// no object takes, comes back ignored and changes no text (#3729).
+#[test]
+fn properties_set_counts_only_objects_it_changed() {
+    let (mut s, handles) = opened(&["C", "M"]);
+    let before: Vec<Text> = handles.iter().map(|h| text_of(s.doc().unwrap(), *h)).collect();
+    let all: Vec<String> = handles.iter().map(|h| h.hex()).collect();
+    let r = s.execute("properties.set", &json!({ "handles": all, "insert": [0, 0] })).unwrap();
+    assert_eq!(r["ignored"], json!(["insert"]), "{r}");
+    assert_eq!(r["changed"], 0, "{r}");
+    let after: Vec<Text> = handles.iter().map(|h| text_of(s.doc().unwrap(), *h)).collect();
+    assert_eq!(after, before);
+    // With a line among them, a key only the texts take counts the texts alone.
+    let line = s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let mut some = all.clone();
+    some.push(line["handle"].as_str().or_else(|| line["handles"][0].as_str()).unwrap().to_string());
+    let r = s.execute("properties.set", &json!({ "handles": some, "height": 6 })).unwrap();
+    assert_eq!(r["changed"].as_u64(), Some(handles.len() as u64), "{r}");
+}
