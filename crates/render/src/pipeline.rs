@@ -45,6 +45,10 @@ pub struct Options {
     /// rebuild the view no longer needs). A cancelled build returns a partial list, which the
     /// caller must discard; see [`Options::cancelled`].
     pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// The tab name CTAB fields show (`Model`, or the layout's name). Set by the builds of a
+    /// space for the space they draw, block references and viewport contents included; `None`
+    /// (loose entities) leaves a field's cached text.
+    pub tab: Option<String>,
 }
 
 impl Options {
@@ -70,6 +74,7 @@ impl Default for Options {
             transparency: false,
             on_screen: false,
             cancel: None,
+            tab: None,
         }
     }
 }
@@ -238,10 +243,12 @@ pub(crate) fn style_table(d: &Drawing, space: &Space, opts: &Options, plotting: 
     })
 }
 
-/// `opts` with a view height for relative point sizes: the extents height when none is given
-/// and points draw as figures sized relative to the view.
+/// `opts` for drawing `space`: the tab CTAB fields show, and a view height for relative point
+/// sizes (the extents height when none is given and points draw as figures sized relative to the
+/// view).
 pub(crate) fn with_point_view(d: &Drawing, space: &Space, opts: &Options) -> Options {
     let mut o = opts.clone();
+    o.tab = Some(space.tab_name().to_string());
     let relative = d.header.f64("PDSIZE", 0.0) <= 0.0 && point::sized(d.header.i64("PDMODE", 0));
     if !(o.view_height.is_finite() && o.view_height > 0.0) && relative {
         let ext = d.extents(space);

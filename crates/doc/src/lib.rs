@@ -53,6 +53,7 @@ pub const HANDLE_LIMIT: u64 = u64::MAX - 0xFFFF_FFFF;
 
 /// File data CADCraft doesn't model, kept for saving (#528).
 pub mod dynblock;
+pub mod field;
 pub mod foreign;
 
 #[derive(Debug, thiserror::Error)]
