@@ -301,8 +301,11 @@ fn files(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
             ui.end_row();
         }
     });
-    hint(ui, crate::tl!("New and the first drawing at startup use these units unless a default template is set (QNEWTEMPLATE)."));
-    if !cfg!(target_arch = "wasm32") {
+    if cfg!(target_arch = "wasm32") {
+        // No template on the web: say only what is true there.
+        hint(ui, crate::tl!("New and the first drawing at startup use these units."));
+    } else {
+        hint(ui, crate::tl!("New and the first drawing at startup use these units unless a default template is set (QNEWTEMPLATE)."));
         hint(ui, crate::tl!("Leave the default template empty to start from a blank drawing."));
     }
     hint(ui, crate::tl!("A drawing opened from a file keeps that file's format."));
