@@ -184,6 +184,8 @@ fn an_edited_named_page_setup_keeps_its_foreign_data() {
     let back = read(text.as_bytes(), "edited.dxf").unwrap();
     assert_eq!(back.page_setups[0].page.scale, 0.02);
     assert_eq!(back.page_setups[0].page.device, "CADCraft PDF");
+    // Its paper units (millimetres, group 72 = 1) too.
+    assert_eq!(back.page_setups[0].page.paper_mm, Some(true));
 }
 
 #[test]
@@ -468,6 +470,8 @@ fn a_setup_whose_whole_page_is_replaced_keeps_its_name() {
     assert_eq!(group(saved, 2), Some("CADCraft PDF"));
     // Groups CADCraft doesn't model stay as the file had them, however the page was built.
     assert_eq!((group(saved, 6), group(saved, 46), group(saved, 47)), (Some("Named view"), Some("1.5"), Some("2.5")));
+    // And so do its plot flags CADCraft doesn't model (A3 has 32 and 512).
+    assert_eq!(group(saved, 70).unwrap().trim().parse::<i64>().unwrap() & (32 | 512), 32 | 512);
     assert_foreign_data_kept(&text, "page replaced");
     let back = read(text.as_bytes(), "page.dxf").unwrap();
     assert_eq!(back.page_setups[0].page.device, "CADCraft PDF");
@@ -605,6 +609,114 @@ fn a_setup_given_another_setups_page_is_saved_with_it() {
     let saved = &records(&text)[0].1;
     assert_eq!((group(saved, 6), group(saved, 46), group(saved, 47)), (Some("Named view"), Some("1.5"), Some("2.5")));
     assert_foreign_data_kept(&text, "copied page");
+}
+
+/// `source()` with "Model draft" given baselines of its own that differ from those of "A3 for
+/// checking": the paper size the other way round with no rotation (the same sheet), standard
+/// scale 27 where A3 has 26 (both at 1:100), and its own groups 6, 46 and 47. Their plot flags
+/// already differ (688 and 1168).
+fn source_with_other_baselines() -> String {
+    let src = source();
+    let a3 = src.find("1\nA3 for checking\n2\n").unwrap();
+    let model = src.find("1\nModel draft\n2\n").unwrap();
+    let ours = src[a3..model].replacen("75\n0\n", "75\n26\n", 1);
+    let theirs = src[model..]
+        .replacen("6\nNamed view\n", "6\nOther view\n", 1)
+        .replacen("44\n297.0\n45\n420.0\n46\n1.5\n47\n2.5\n", "44\n420.0\n45\n297.0\n46\n3.5\n47\n4.5\n", 1)
+        .replacen("73\n1\n", "73\n0\n", 1)
+        .replacen("75\n0\n", "75\n27\n", 1);
+    format!("{}{ours}{theirs}", &src[..a3])
+}
+
+#[test]
+fn a_page_copied_between_setups_keeps_every_baseline_of_its_own() {
+    let mut d = read(source_with_other_baselines().as_bytes(), "baselines.dxf").unwrap();
+    let (a3, model) = (&d.page_setups[0].page, &d.page_setups[1].page);
+    assert_eq!((a3.file_plot_flags, a3.file_standard_scale, a3.file_paper), (Some(688), Some((26, 0.01)), Some((297.0, 420.0, 1))));
+    assert_eq!((model.file_plot_flags, model.file_standard_scale, model.file_paper), (Some(1168), Some((27, 0.01)), Some((420.0, 297.0, 0))));
+    assert_eq!((a3.width_mm, a3.height_mm, a3.landscape), (model.width_mm, model.height_mm, model.landscape));
+    d.page_setups[0].page = d.page_setups[1].page.clone();
+    let text = String::from_utf8(write(&d, "baselines.dxf").unwrap()).unwrap();
+    let (_, saved) = records(&text).into_iter().find(|(n, _)| n == "A3 for checking").unwrap();
+    let flags: i64 = group(&saved, 70).unwrap().trim().parse().unwrap();
+    // Bits CADCraft doesn't model (32, 512) are A3's; ModelType follows the setup (a layout one).
+    assert_eq!(flags & (32 | 512 | 1024), 32 | 512, "{saved:?}");
+    // A3's paper convention (portrait size, a quarter turn), standard scale and own groups.
+    assert_eq!([44, 45, 73, 75].map(|c| group(&saved, c)), [Some("297.0"), Some("420.0"), Some("1"), Some("26")]);
+    assert_eq!([6, 46, 47].map(|c| group(&saved, c)), [Some("Named view"), Some("1.5"), Some("2.5")]);
+    let back = read(text.as_bytes(), "baselines.dxf").unwrap();
+    let page = &back.page_setups[0].page;
+    assert_eq!(
+        (page.file_plot_flags.map(|f| f & (32 | 512)), page.file_standard_scale, page.file_paper),
+        (Some(32 | 512), Some((26, 0.01)), Some((297.0, 420.0, 1)))
+    );
+    assert_eq!((page.device.as_str(), page.paper.as_str(), page.landscape), ("None", "ISO A4 (210.00 x 297.00 MM)", true));
+}
+
+#[test]
+fn a_copied_page_brings_its_paper_convention_and_standard_scale_where_the_setups_do_not_fit() {
+    // "Model draft" is ISO A4 turned (stored 297 x 210, no rotation) at a standard 1:50; A3 keeps
+    // its own sheet and 1:100, which don't describe that page.
+    let src = source_with_other_baselines();
+    let at = src.find("1\nModel draft\n2\n").unwrap();
+    let theirs = src[at..]
+        .replacen("44\n420.0\n45\n297.0\n", "44\n297.0\n45\n210.0\n", 1)
+        .replacen("143\n100.0\n", "143\n50.0\n", 1)
+        .replacen("75\n27\n", "75\n25\n", 1)
+        .replacen("147\n0.01\n", "147\n0.02\n", 1);
+    let mut d = read(format!("{}{theirs}", &src[..at]).as_bytes(), "fit.dxf").unwrap();
+    assert_eq!((d.page_setups[1].page.file_paper, d.page_setups[1].page.file_standard_scale), (Some((297.0, 210.0, 0)), Some((25, 0.02))));
+    d.page_setups[0].page = d.page_setups[1].page.clone();
+    let text = String::from_utf8(write(&d, "fit.dxf").unwrap()).unwrap();
+    let (_, saved) = records(&text).into_iter().find(|(n, _)| n == "A3 for checking").unwrap();
+    assert_eq!([44, 45, 73, 75].map(|c| group(&saved, c)), [Some("297.0"), Some("210.0"), Some("0"), Some("25")]);
+    let flags: i64 = group(&saved, 70).unwrap().trim().parse().unwrap();
+    assert_eq!(flags & (16 | 32 | 512 | 1024), 16 | 32 | 512, "{saved:?}");
+    let page = &read(text.as_bytes(), "fit.dxf").unwrap().page_setups[0].page;
+    assert_eq!((page.file_paper, page.file_standard_scale), (Some((297.0, 210.0, 0)), Some((25, 0.02))));
+}
+
+#[test]
+fn a_page_without_one_of_its_baselines_gets_it_back() {
+    // "Model draft" with a plot flag CADCraft doesn't model (8) besides its other baselines: a page
+    // that lost one of them (as a page built anew has none) is written as read all the same.
+    let src = source_with_other_baselines();
+    let at = src.find("1\nModel draft\n2\n").unwrap();
+    let src = format!("{}{}", &src[..at], src[at..].replacen("70\n1168\n", "70\n1176\n", 1));
+    let read_model = from(&records(&src).into_iter().find(|(n, _)| n == "Model draft").unwrap().1, 100);
+    let clear: [fn(&mut PageSetup); 4] =
+        [|p| p.file_plot_settings = None, |p| p.file_paper = None, |p| p.file_plot_flags = None, |p| p.file_standard_scale = None];
+    for (i, clear) in clear.iter().enumerate() {
+        let mut d = read(src.as_bytes(), "lost.dxf").unwrap();
+        clear(&mut d.page_setups[1].page);
+        let text = String::from_utf8(write(&d, "lost.dxf").unwrap()).unwrap();
+        let (_, saved) = records(&text).into_iter().find(|(n, _)| n == "Model draft").unwrap();
+        assert_eq!(from(&saved, 100), read_model, "baseline {i}");
+    }
+}
+
+#[test]
+fn a_setup_made_from_another_setups_page_is_a_copy_of_it() {
+    // A setup made in CADCraft has no object of its own: it is written with all of the page it
+    // was given, the groups CADCraft doesn't model and the baselines of the object read with it
+    // included (as a new page setup based on an existing one starts as a copy of it).
+    let mut d = read(source_with_other_baselines().as_bytes(), "copy.dxf").unwrap();
+    let page = d.page_setups[1].page.clone();
+    d.page_setups.push(NamedPageSetup { name: "Copy".into(), model: true, page, file: None });
+    let text = String::from_utf8(write(&d, "copy.dxf").unwrap()).unwrap();
+    let (_, copy) = records(&text).into_iter().find(|(n, _)| n == "Copy").unwrap();
+    assert_eq!(group(&copy, 70), Some("1168"));
+    assert_eq!([44, 45, 73, 75].map(|c| group(&copy, c)), [Some("420.0"), Some("297.0"), Some("0"), Some("27")]);
+    assert_eq!([6, 46, 47].map(|c| group(&copy, c)), [Some("Other view"), Some("3.5"), Some("4.5")]);
+    let back = read(text.as_bytes(), "copy.dxf").unwrap();
+    assert_eq!(
+        back.page_setups.iter().map(|s| (s.name.as_str(), s.model)).collect::<Vec<_>>(),
+        [("A3 for checking", false), ("Model draft", true), ("Copy", true)]
+    );
+    // Model draft itself is written as read.
+    let (_, model) = records(&text).into_iter().find(|(n, _)| n == "Model draft").unwrap();
+    let (_, read_model) = records(&source_with_other_baselines()).into_iter().find(|(n, _)| n == "Model draft").unwrap();
+    assert_eq!(from(&model, 100), from(&read_model, 100));
 }
 
 #[test]

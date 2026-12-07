@@ -496,7 +496,7 @@ fn write_plot_settings(w: &mut W, d: &Drawing, page: &PageSetup, model: bool, na
     // per 143 drawing units).
     let scale = if page.scale.is_finite() && page.scale > 0.0 { page.scale } else { 1.0 };
     // The file's standard scale (such as 1:50) while the scale is still the one read with it.
-    let file_standard = page.file_standard_scale.filter(|&(_, s)| !page.scale_to_fit && s == scale).map(|(code, _)| code);
+    let file_standard = page.file_standard_scale.filter(|&kept| file_standard_fits(page, kept)).map(|(code, _)| code);
     let standard = page.scale_to_fit || scale == 1.0 || file_standard.is_some();
     let plot_flags = plot_layout_flags(page, standard, model);
     let plot_type = match page.plot_area.as_str() {
@@ -953,19 +953,36 @@ fn plot_settings_groups(d: &Drawing, s: &NamedPageSetup, page: &PageSetup, name:
 /// Whether a named page setup is as its file had it (so its kept object is written back as read):
 /// its name, kind and page compared with those it was read with.
 fn page_setup_unchanged(s: &NamedPageSetup) -> bool {
-    s.file.as_ref().is_some_and(|x| x.name == s.name && x.model == s.model && x.page == s.page)
+    s.file.as_ref().is_some_and(|x| x.name == s.name && x.model == s.model && x.page == *named_page(s))
 }
 
-/// The page a named setup is written with: its page over the groups of the object it was read
-/// from (whatever page it was given since, such as another setup's), so the groups CADCraft
-/// doesn't model stay its own.
+/// The page a named setup is written with: its page over the baselines of the object it was
+/// read from, whatever page it was given since (such as another setup's, or a new one), so what
+/// CADCraft doesn't model stays its own. The kept groups (`file_plot_settings`) and the plot flags
+/// it doesn't model (`file_plot_flags`) are always the object's own. The paper size convention
+/// (`file_paper`) and the standard scale (`file_standard_scale`) are the object's own while they
+/// still describe the page, else the page's (which the writer then uses only if they describe it).
+/// A setup made in CADCraft has no object of its own: it is written with its page as given (a copy
+/// of another setup's page brings that setup's baselines).
 fn named_page(s: &NamedPageSetup) -> std::borrow::Cow<'_, PageSetup> {
-    match &s.file {
-        Some(x) if s.page.file_plot_settings != x.page.file_plot_settings => {
-            std::borrow::Cow::Owned(PageSetup { file_plot_settings: x.page.file_plot_settings.clone(), ..s.page.clone() })
-        }
-        _ => std::borrow::Cow::Borrowed(&s.page),
+    let Some(x) = &s.file else { return std::borrow::Cow::Borrowed(&s.page) };
+    let (page, own) = (&s.page, &x.page);
+    let file_paper = own.file_paper.filter(|&kept| file_paper_fits(page, kept)).or(page.file_paper);
+    let file_standard_scale = own.file_standard_scale.filter(|&kept| file_standard_fits(page, kept)).or(page.file_standard_scale);
+    if page.file_plot_settings == own.file_plot_settings
+        && page.file_plot_flags == own.file_plot_flags
+        && page.file_paper == file_paper
+        && page.file_standard_scale == file_standard_scale
+    {
+        return std::borrow::Cow::Borrowed(page);
     }
+    std::borrow::Cow::Owned(PageSetup {
+        file_plot_settings: own.file_plot_settings.clone(),
+        file_plot_flags: own.file_plot_flags,
+        file_paper,
+        file_standard_scale,
+        ..page.clone()
+    })
 }
 
 /// The CADCraft paper-unit marker (PSUNITS xdata: 0 inches, 1 millimetres, 2 follows
@@ -1953,12 +1970,8 @@ fn plot_settings_compatibility(tags: &mut Vec<Tag>, target: Version) {
 /// rotation relative to it, so readers that take the media's size from its name agree with
 /// groups 44 and 45 (#1463). Other media are written as before.
 fn plot_paper(page: &PageSetup) -> (f64, f64, i64) {
-    if let Some((w, h, rotation)) = page.file_paper {
-        let same = |a: f64, b: f64| (a - b).abs() < 1e-6;
-        let landscape = matches!(rotation, 1 | 3) != (w > h);
-        if same(w.min(h), page.width_mm) && same(w.max(h), page.height_mm) && landscape == page.landscape {
-            return (w, h, rotation);
-        }
+    if let Some(kept) = page.file_paper.filter(|&kept| file_paper_fits(page, kept)) {
+        return kept;
     }
     if media_is_landscape(&page.paper) {
         let (short, long) = (page.width_mm.min(page.height_mm), page.width_mm.max(page.height_mm));
@@ -1966,6 +1979,21 @@ fn plot_paper(page: &PageSetup) -> (f64, f64, i64) {
     } else {
         (page.width_mm, page.height_mm, i64::from(page.landscape))
     }
+}
+
+/// Whether a paper size and rotation as a file stored them (`file_paper`: groups 44, 45, 73) still
+/// describe `page`'s sheet: its size and orientation.
+fn file_paper_fits(page: &PageSetup, (w, h, rotation): (f64, f64, i64)) -> bool {
+    let same = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    let landscape = matches!(rotation, 1 | 3) != (w > h);
+    same(w.min(h), page.width_mm) && same(w.max(h), page.height_mm) && landscape == page.landscape
+}
+
+/// Whether a standard scale as a file chose it (`file_standard_scale`: code, scale read with it)
+/// still stands for `page`'s scale.
+fn file_standard_fits(page: &PageSetup, (_, kept): (i64, f64)) -> bool {
+    let scale = if page.scale.is_finite() && page.scale > 0.0 { page.scale } else { 1.0 };
+    !page.scale_to_fit && kept == scale
 }
 
 /// Whether a media name ends in a size wider than tall, like `… (420.00 x 297.00 MM)`.

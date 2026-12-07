@@ -908,8 +908,9 @@ pub struct FileNamedPageSetup {
     /// The Model kind it was read with.
     pub model: bool,
     /// The page it was read with. A save compares the setup's page with this one, and writes a
-    /// changed page over this one's groups (so the groups CADCraft doesn't model stay), whatever
-    /// page the setup was given since.
+    /// changed page over this one's baselines (its kept groups, plot flags, paper convention and
+    /// standard scale, the last two while they still describe the page), so what CADCraft doesn't
+    /// model stays its own, whatever page the setup was given since.
     pub page: PageSetup,
 }
 
