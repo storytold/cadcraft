@@ -50,11 +50,10 @@ impl Foreign {
     /// when nothing else is left in it. Used when the text was edited, as a field does in the
     /// reference app.
     ///
-    /// The text is always detached: its `ACAD_FIELD` entry goes (the key, its handle and the
-    /// entry's data groups between them; the dictionary's own handle, subclass, owner and
-    /// reactor groups stay), and the extension dictionary
-    /// with it when nothing else is left in it. Removing the field objects is best effort: they
-    /// go (with their field list entries) only when [`Self::field_objects_under`] finds the whole
+    /// The text is always detached: its `ACAD_FIELD` entry (the key and its handle; any other
+    /// group a file puts between them belongs to the dictionary and stays) goes, and the
+    /// extension dictionary with it when nothing else is left in it. Removing the field objects
+    /// is best effort: they go (with their field list entries) only when [`Self::field_objects_under`] finds the whole
     /// owned tree within bounds ([`MAX_GONE`] objects, [`MAX_GONE`] * 4 links looked at; a child
     /// whose owner group names another object is not owned, a hard link to a child that names no
     /// owner counts as owning it). Otherwise they stay in the drawing, unreferenced and
@@ -68,15 +67,12 @@ impl Foreign {
         let mut gone = self.field_objects_under(fields, xdict, hard(root_code)).unwrap_or_default();
         let mut empty = false;
         if let Some(o) = self.objects.get_mut(at) {
-            // The key, the handle and the entry's data between them (`acad_entry` finds no other
-            // key in that range). The dictionary's own groups (handle, subclass, owner, reactors)
-            // stay even when a file puts the key before them.
-            let mut i = 0usize;
-            o.tags.retain(|t| {
-                let k = i;
-                i += 1;
-                !(at_key..=at_handle).contains(&k) || (k != at_key && k != at_handle && matches!(t.code, 5 | 100 | 102 | 330))
-            });
+            // Only the key and its handle: a dictionary entry has no other groups, so anything a
+            // file puts between them is the dictionary's own (flags, owner, reactors) and stays.
+            if at_key < at_handle && o.tags.get(at_handle).is_some() {
+                o.tags.remove(at_handle);
+                o.tags.remove(at_key);
+            }
             empty = !o.tags.iter().any(|t| t.code == 3);
         }
         if empty {
@@ -219,8 +215,19 @@ impl Foreign {
 fn acad_entry(tags: &[RawTag], key: &str) -> Option<(usize, usize, Handle)> {
     let at = tags.iter().position(|t| t.code == 3 && t.value.trim().eq_ignore_ascii_case(key))?;
     let rest = tags.get(at + 1..)?;
-    let k = rest.iter().take_while(|t| t.code != 3).position(|t| matches!(t.code, 350 | 360))?;
-    Some((at, at + 1 + k, Handle::parse_hex(rest.get(k)?.value.trim())?))
+    // The entry's handle is the first 350/360 after the key outside a 102 `{`..`}` group (an
+    // extension dictionary or reactor link of the dictionary itself), before the next key.
+    let mut depth = 0usize;
+    for (k, t) in rest.iter().enumerate() {
+        match t.code {
+            3 => return None,
+            102 if t.value.trim().starts_with('{') => depth += 1,
+            102 => depth = depth.saturating_sub(1),
+            350 | 360 if depth == 0 => return Some((at, at + 1 + k, Handle::parse_hex(t.value.trim())?)),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The owner of an object: its first group 330 outside the reactor groups (102 `{`..`}`).

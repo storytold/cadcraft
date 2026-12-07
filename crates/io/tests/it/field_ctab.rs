@@ -504,7 +504,11 @@ fn a_field_with_very_many_children_is_detached_and_its_objects_left() {
     // The objects are left whole: all the records are still there.
     let kept = dropped_after(many);
     assert_eq!(kept.foreign.objects.iter().filter(|o| o.kind == "XRECORD").count(), 20_000);
-    assert_eq!(kept.foreign.objects.iter().filter(|o| o.kind == "FIELD").count(), 2, "the field objects stay");
+    let top = top_of(&kept);
+    assert!(
+        kept.foreign.objects.iter().any(|o| o.kind == "FIELD" && o.tags.iter().any(|t| t.code == 330 && t.value == top.hex())),
+        "the child field stays"
+    );
     assert!(kept.foreign.objects.iter().any(|o| o.kind == "DICTIONARY" && o.tags.iter().any(|t| t.value == "TEXT")), "the field dictionary stays");
 }
 
@@ -594,12 +598,13 @@ fn a_group_between_the_field_key_and_its_handle_does_not_hide_it() {
     }
     let (again, h) = edited_after(grouped);
     assert!(kept_edit(&again, h));
-    // The group between the key and the handle went with them.
+    // The group between the key and the handle is the dictionary's own and stays.
     let d = dropped_after(grouped);
     let (h, extra) = d.foreign.entities.iter().find_map(|(h, e)| e.xdict.map(|x| (*h, x))).expect("the dictionary stays");
     assert!(d.foreign.text_field(h).is_none());
     let o = d.foreign.objects.iter().find(|o| o.handle == extra).expect("the dictionary object");
-    assert!(o.tags.iter().all(|t| t.code != 280));
+    assert!(o.tags.iter().any(|t| t.code == 280));
+    assert!(o.tags.iter().all(|t| t.value != "ACAD_FIELD"));
     assert!(o.tags.iter().any(|t| t.value == "ACAD_OTHER"));
 }
 
@@ -607,8 +612,16 @@ fn a_group_between_the_field_key_and_its_handle_does_not_hide_it() {
 /// when the field is dropped.
 #[test]
 fn a_field_key_before_the_dictionary_groups_keeps_them() {
-    fn early(d: &mut Drawing, _: Handle, dict: Handle) {
-        let other = d.new_handle().hex();
+    let mut own = None;
+    let early = |d: &mut Drawing, _: Handle, dict: Handle| {
+        let (other, x) = (d.new_handle().hex(), d.new_handle());
+        own = Some(x);
+        // The dictionary's own extension dictionary, which it owns.
+        Arc::make_mut(&mut d.foreign).objects.push(ForeignObject {
+            handle: x,
+            kind: "DICTIONARY".into(),
+            tags: vec![tag(5, &x.hex()), tag(330, &dict.hex())],
+        });
         let o = object_mut(d, dict);
         let at = o.tags.iter().position(|t| t.code == 3).unwrap();
         let key = o.tags.remove(at);
@@ -616,9 +629,15 @@ fn a_field_key_before_the_dictionary_groups_keeps_them() {
         o.tags.insert(1, tag(102, "{ACAD_REACTORS"));
         o.tags.insert(2, tag(330, "1F"));
         o.tags.insert(3, tag(102, "}"));
+        o.tags.insert(4, tag(102, "{ACAD_XDICTIONARY"));
+        o.tags.insert(5, tag(360, &x.hex()));
+        o.tags.insert(6, tag(102, "}"));
+        o.tags.insert(7, tag(281, "1"));
         o.tags.extend([tag(3, "ACAD_OTHER"), tag(350, &other)]);
-    }
+    };
     let d = dropped_after(early);
+    assert!(d.foreign.objects.iter().any(|o| Some(o.handle) == own), "the dictionary's own extension dictionary stays");
+    assert!(d.foreign.objects.iter().all(|o| o.kind != "FIELD"), "the field went");
     let (h, extra) = d.foreign.entities.iter().find_map(|(h, e)| e.xdict.map(|x| (*h, x))).expect("the dictionary stays");
     assert!(d.foreign.text_field(h).is_none());
     let o = d.foreign.objects.iter().find(|o| o.handle == extra).expect("the dictionary object");
@@ -627,6 +646,8 @@ fn a_field_key_before_the_dictionary_groups_keeps_them() {
     assert!(opened >= 1 && opened == closed, "the reactor groups stay balanced");
     assert!(o.tags.iter().any(|t| t.code == 5), "the dictionary keeps its handle");
     assert!(o.tags.iter().any(|t| t.code == 330 && t.value == "1F"), "the dictionary keeps its reactor");
+    assert!(o.tags.iter().any(|t| t.code == 360 && own.is_some_and(|x| t.value == x.hex())), "the dictionary keeps its own link");
+    assert!(o.tags.iter().any(|t| t.code == 281), "the dictionary keeps its flags");
     assert!(o.tags.iter().all(|t| t.value != "ACAD_FIELD"));
 }
 
