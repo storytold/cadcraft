@@ -1175,8 +1175,6 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
             ui.ctx().accesskit_node_builder(shown.id, |node| node.set_live(egui::accesskit::Live::Polite));
         }
     });
-    // The output file type follows the device.
-    let ext = choices.devices.iter().find(|dv| dv.name.eq_ignore_ascii_case(&st.page.device)).map_or("pdf", |dv| dv.output.as_str());
     set_temp(ctx, "plot_state", st.clone());
     if cancel {
         *open = false;
@@ -1209,8 +1207,10 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         let target = st.target.clone();
         // The device as it is now, not as the dialog's device list (kept a while) last saw it: a
         // printer listed since prints rather than asking for a file, and one gone since (a user
-        // plotter of that name, say) asks for one.
-        let printer = cadcraft_engine::cmd::plotters::find_device(&st.page.device).is_some_and(|d| d.system);
+        // plotter of that name, say) asks for one. The file type follows that device too.
+        let found = cadcraft_engine::cmd::plotters::find_device(&st.page.device);
+        let printer = found.as_ref().is_some_and(|d| d.system);
+        let ext = found.as_ref().map_or("pdf", |d| d.output.as_str());
         if printer {
             if let Some(o) = params.as_object_mut() {
                 o.insert("copies".into(), json!(st.copies.max(1)));
