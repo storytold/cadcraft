@@ -1,0 +1,110 @@
+# План адаптера CADCraft к контрактам RFC-0020
+
+App-local протокол закрыт (ADR-0021 §3): #2934–#2938 закрыты как superseded
+RFC-0020, открытых PR из форка нет. Ветка `collab/2938-threads` (`f1119912`)
+остаётся в `copoka/cadcraft` источником для адаптера. Эта страница — её
+инвентарь: что каждый модуль становится под контрактами, какие шесть
+поверхностей адаптер обязан закрыть и что уже влито первым инкрементом.
+
+## Что держит ветка
+
+| модуль | строк | роль под RFC-0020 |
+|---|---|---|
+| `crates/collab` | 4 417 | Change set (`EntityCreate/Replace/Delete/Order`, table/layout с каскадами и tombstone, block definition целиком), `apply`, `diff`/`diff_all`, `TableRegistry`, `OpContext`, `Presence`, конверт `message.rs`, wire `Op/Applied/Reject/Outcome`, парсер команд (2 503). Ядро без cmdline — около 900. |
+| `crates/collab-server` | 4 872 | `Room` — авторитетная половина session-контракта: версия, дедуп `opId`, structural на актуальной `baseVersion`, per-user undo, журнал, checkpoint и снапшот DXF вне блокировки, `cabinet.rs` (commit), `auth` (HS256), `policy` (роль, deny-list, лимиты), `presence` (TTL 30 с), `net` (WebSocket). |
+| `crates/collab-client` | 1 788 | Реплика: порядок версий, `Gap`, resync, outbox; `driver` — транспортно-независимый автомат; `ws` и web-wasm транспорты. |
+| `crates/ui-egui/src/collab.rs` | 1 267 | Feature flag, индикатор `synced`/`pending`/`offline`/`error`, окно участников, курсоры presence, гейт viewer, `save` → commit комнаты, `undo`/`redo` → серверные сообщения. |
+| `crates/ui-egui/tests/collab_cmdline.rs` | 1 767 | Сценарии с двумя/тремя клиентами — заготовка conformance-набора. |
+| `apps/cadcraft-web` | 1 273 | Host-bridge: `cadcraft:session`, `cadcraft:commit`/`cadcraft:committed`; таб `craft_web_host` запинен на голову незалитого #716. |
+| `docs/collab` | 1 339 | `rfc.md`, `study.md`, `options.md`, `deployment.md`; сценарии приёмки — `rfc.md` §11. |
+
+## Шесть поверхностей
+
+1. **Session.** Упорядоченная подача с непрозрачными scope-locks для
+   некоммутирующих команд и lock-free путь текста. Сейчас порядок один:
+   `Mutex<Room>`, все операции сериализуются; `OpKind` различает
+   `Command`/`Primitive`/`Structural`, structural принимается только на
+   актуальной `baseVersion`, повтор `opId` отвечается из окна, join идёт
+   снапшотом частями по 512 KiB. Пробел — scope: цельная блокировка строже
+   контракта. Адаптер выводит scope из команды и `context` и отдаёт таблицу
+   блокировок общему слою, когда контракт появится.
+
+2. **Presence.** Эфемерный latest-wins на участника: TTL 30 с, роль
+   подставляется сервером из JWT до пересылки, в версию/журнал/снапшот не
+   попадает. Проекция — пространство, курсор в мировых координатах, выбор,
+   активный слой, вид. Пробел: панель участников рисуется приложением, а не
+   `craft_ui::presence::PresenceBar` (влита в #160); список участников хоста —
+   #716. Неизвестную роль хоста `role_from_host` не угадывает: при подключении
+   #716 её надо свести к `viewer`, не к `editor`.
+
+3. **Texts.** Сейчас текстового пути нет: `text`/`mtext` создают сущность
+   целиком, правка — `EntityReplace`, undo хранит образы чертежа. RFC-0020
+   уводит текст на lock-free путь `Texts`; пробел — адресация `(handle, поле)`,
+   CRDT и возврат потерянного текста. План: поля `Text`/`MText`/`ATTDEF`/
+   `ATTRIB`/override размера, кадры непрозрачны, оболочка остаётся на
+   упорядоченном пути, геометрическое удаление выигрывает, текст возвращается
+   копией. В первый инкремент не входит: общего `Texts` API нет, #345 — оракул.
+
+4. **Модель DXF/DWG.** `Drawing` покрывает header, `foreign` (сырые объекты
+   файла), слои/типы линий/стили, блоки, model space и layouts, активный layout,
+   виды, VPORTS, UCS, состояния слоёв, группы, таблицы печати, constraints,
+   масштабы. Change set закрывает сущности одного пространства и порядок
+   отрисовки, записи Layer/Layout/Block и определение блока целиком; не
+   закрывает переменные header, типы линий и стили, constraints, группы,
+   активный layout, таблицы печати. Идентификаторы — файловые `Handle`:
+   уникальны, переживают round-trip, не переиспользуются. Несмоделированное:
+   DXF пишет сырые объекты обратно; запись DWG теряет неизвестные типы, DXF
+   ≥R2013 — SAT-текст, и это уходит в `not_saved`. Правило адаптера: реплики
+   меняют чертёж только change set'ом и никогда не перекодируют часть файла,
+   которую не моделируют.
+
+5. **Commit кабинета.** Комната пишет файл из авторитетного чертежа
+   (`CommitFormat::{Dxf,Dwg}`) и шлёт `{fileId, name, bytes, sha256, version,
+   expectedVersion}`; `expectedVersion` — etag прошлого коммита, `409` не
+   перезаписывает, а оставляет файл для «сохранить копию»; `not_saved` идёт в
+   предупреждение и аудит кабинета (ADR-0009); commit готовится вне блокировки
+   комнаты, повтор той же версии отвечается из памяти. Пробел — словарь:
+   локальные `CabinetConfig`/`Published` вместо влитого `craft_cloud`
+   (`Entry::etag`/`writable`, `Event::Saved`, `Fault::Conflict`). Это маппинг,
+   а не второй протокол; endpoint кабинета — вне репозитория (`deployment.md`,
+   дыра P0).
+
+6. **Роли.** JWT HS256 → `sub`; `Role::{Owner,Editor,Viewer}`; сервер
+   подставляет роль в presence и отказывает viewer'у в `policy` до движка (гейт
+   UI — вежливость, не гейт); deny-list файловых/UI/скриптовых команд; лимиты
+   1 MiB / 5 000 объектов / 8 участников. Пробелы: `may_close` есть у роли, но
+   сообщения закрытия комнаты в конверте нет; JWT с обязательным `exp`
+   проверяется на handshake, отозванный токен открытый сокет не выбивает.
+
+## Состояние контрактов (2026-12-07)
+
+- `craft-libs#160` (cloud contracts) влит 2026-11-17 (`fd7232d7`):
+  `Event::Saved`, `Fault::Conflict`, `Entry::etag`/`writable`, presence-контрол
+  в `craft-ui`. `main` CADCraft пинит `craft-libs` на `8678a116`; подключение
+  #160 — отдельный коммит-бамп, не часть адаптера.
+- Контрактного PR RFC-0020 (session/presence/Texts) нет. `#128` — ядро
+  CraftHub §2.15, не live-сессия; `#345` (`craft-crdt`) — оракул
+  дифференциального набора; `#716` (web-host) открыт, его пин в
+  `apps/cadcraft-web` — исключение ADR-0016 §3, в адаптер не переносится;
+  `#2108` — статусы хоста, индикатор остаётся в приложении до мержа.
+
+## Инкременты
+
+**Первый (сделан, PR #3937).** Ветка `feat/collab-adapter-cadcraft` от `main`,
+только сторона приложения, без изменения протокола, не более 1 500 строк:
+
+1. `crates/collab` (L2) — `change`/`apply`/`diff`/`table`/`context`/`error`/
+   `lib` с `f1119912`, сверенные с нынешним API `doc` (`entity`/`modify_entity`/
+   `remove_entity`/`space_mut`/`space_of`/`bump_handseed`, `EntityStore`,
+   `NamedList`/`NamedMap`). Без wire, сервера, клиента, cmdline и presence.
+2. `crates/collab-commit` (L5) — `CommitPlan { version, bytes, not_saved }` и
+   `may_publish`: `not_saved` считается через `engine::cmd::file::loss_on_save`
+   до записи, непустой набор не публикуется молча.
+3. Conformance-набор из `crates/collab/src/tests.rs`: реплики сходятся; rename
+   слоя переписывает ссылки везде; блок едет определением целиком; якоря
+   порядка; `foreign` не трогается; `not_saved` блокирует публикацию.
+
+**Вне инкремента.** `Texts` (ждёт общего API и вердикта по #345), scope-locks,
+бамп `craft-ui` до presence-бара, замена пина #716, маппинг кабинета на
+`craft_cloud`, `Room`/`net`, клиентский `driver`, UI-гейт. Второй инкремент —
+impl общих session/presence трейтов, когда появится контрактный PR.

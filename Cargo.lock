@@ -703,6 +703,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "cadcraft-collab"
+version = "0.21.0"
+dependencies = [
+ "cadcraft-doc",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "cadcraft-collab-commit"
+version = "0.21.0"
+dependencies = [
+ "cadcraft-doc",
+ "cadcraft-engine",
+ "cadcraft-io",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "cadcraft-constraints"
 version = "0.21.0"
 dependencies = [
