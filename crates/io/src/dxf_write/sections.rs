@@ -1070,6 +1070,7 @@ pub(crate) fn page_setups_foreign(d: &Drawing) -> Option<Foreign> {
     let gone: HashSet<Handle> = ours.keys().copied().filter(|h| !live.contains(h)).collect();
     // Replaced: the first entry of each kept object, any entry of an object left out, and the
     // entries of objects read but not kept (their setups are written as new objects).
+    // The last two are defensive: `dxf_raw::finish` also drops entries naming objects not written.
     let first: HashSet<usize> = listed.iter().map(|(i, ..)| *i).collect();
     let mut skip: HashSet<usize> = HashSet::new();
     for (k, v, _, _, h) in &all {
