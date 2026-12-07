@@ -261,3 +261,68 @@ fn attribute_is_compared_with_the_block_definition_that_is_kept() {
     assert_eq!(kept, ["0"], "the last record is the block");
     assert_eq!(attrib_layer_names(&d), [None], "follows its reference, as its definition is on layer 0");
 }
+
+/// A drawing whose table lists layer 0 only, with `blocks` as the BLOCKS section's records.
+fn blocks_dxf(blocks: &str) -> String {
+    format!(
+        "0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n1\n0\nLAYER\n2\n0\n70\n0\n62\n7\n6\nCONTINUOUS\n0\nENDTAB\n0\nENDSEC\n\
+0\nSECTION\n2\nBLOCKS\n{blocks}0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF\n"
+    )
+}
+
+const LINE_ON_ONLYHERE: &str = "0\nLINE\n8\nONLYHERE\n10\n0\n20\n0\n30\n0\n11\n5\n21\n0\n31\n0\n";
+const INSERT_WITH_ATTRIB_ON_ONLYHERE: &str = "0\nINSERT\n8\n0\n66\n1\n2\nBLK\n10\n0\n20\n0\n30\n0\n\
+0\nATTRIB\n8\nONLYHERE\n10\n0\n20\n1\n30\n0\n40\n1\n1\nv\n2\nT1\n70\n0\n0\nSEQEND\n8\n0\n";
+
+/// An ordinary block `name` holding `body`; its BLOCK and ENDBLK are on layer 0.
+fn block_with(name: &str, body: &str) -> String {
+    format!("0\nBLOCK\n8\n0\n2\n{name}\n70\n2\n10\n0\n20\n0\n30\n0\n3\n{name}\n{body}0\nENDBLK\n8\n0\n")
+}
+
+/// Entities of every block and every layout, as (layer, attribute layers).
+fn block_and_paper_layers(d: &Drawing) -> Vec<(String, Vec<Option<String>>)> {
+    let ents = d.blocks.values().flat_map(|b| b.entities.iter()).chain(d.layouts.iter().flat_map(|l| l.entities.iter()));
+    ents.map(|e| {
+        let attribs = match &e.kind {
+            EntityKind::Insert(i) => i.attribs.iter().map(|a| a.props.layer.clone()).collect(),
+            _ => Vec::new(),
+        };
+        (e.common.layer.clone(), attribs)
+    })
+    .collect()
+}
+
+fn check_layer_kept(dxf: &str, want_entity_layer: &str, want_attrib: Option<&str>) {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let d = cadcraft_io::read(dxf.as_bytes(), "t.dxf").expect("read");
+    assert!(d.layer("ONLYHERE").is_some(), "layer missing from the table after reading");
+    for name in ["t.dxf", "t.dwg"] {
+        let back = cadcraft_io::read(&cadcraft_io::write(&d, name).expect("write"), name).expect("reopen");
+        assert!(back.layer("ONLYHERE").is_some(), "{name}: layer lost");
+        let found = block_and_paper_layers(&back);
+        let hit = found.iter().any(|(l, a)| l == want_entity_layer && want_attrib.is_none_or(|w| a.iter().any(|x| x.as_deref() == Some(w))));
+        assert!(hit, "{name}: entity not on its layer: {found:?}");
+    }
+}
+
+#[test]
+fn layer_only_a_block_definition_entity_names_is_added() {
+    check_layer_kept(&blocks_dxf(&block_with("BLK", LINE_ON_ONLYHERE)), "ONLYHERE", None);
+}
+
+#[test]
+fn layer_only_an_attribute_in_a_block_definition_names_is_added() {
+    let blocks = block_with("INNER", "") + &block_with("BLK", INSERT_WITH_ATTRIB_ON_ONLYHERE.replace("BLK", "INNER").as_str());
+    check_layer_kept(&blocks_dxf(&blocks), "0", Some("ONLYHERE"));
+}
+
+#[test]
+fn layer_only_a_paper_space_block_entity_names_is_added() {
+    check_layer_kept(&blocks_dxf(&block_with("*Paper_Space", LINE_ON_ONLYHERE)), "ONLYHERE", None);
+}
+
+#[test]
+fn layer_only_an_attribute_in_a_paper_space_block_names_is_added() {
+    let blocks = block_with("BLK", "") + &block_with("*Paper_Space", INSERT_WITH_ATTRIB_ON_ONLYHERE);
+    check_layer_kept(&blocks_dxf(&blocks), "0", Some("ONLYHERE"));
+}
