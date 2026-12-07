@@ -170,7 +170,10 @@ fn copy_props(src: &Entity, dst: &mut Entity, m: &MatchProps) {
             b.overrides.clone_from(&a.overrides);
             b.block = None;
         }
-        (EntityKind::Leader(a), EntityKind::Leader(b)) if m.dimension => b.style.clone_from(&a.style),
+        (EntityKind::Leader(a), EntityKind::Leader(b)) if m.dimension => {
+            b.style.clone_from(&a.style);
+            b.overrides.clone_from(&a.overrides);
+        }
         (EntityKind::Text(a), EntityKind::Text(b)) if m.text => {
             b.style.clone_from(&a.style);
             b.height = a.height;

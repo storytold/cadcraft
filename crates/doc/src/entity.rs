@@ -50,7 +50,7 @@ mod xdata;
 
 pub use xdata::{
     MAX_XDATA_APP_NAME, MAX_XDATA_CHUNK, MAX_XDATA_GROUPS, MAX_XDATA_STRING, RESERVED_XDATA_APPS, XdataError, check_xdata_app_name,
-    check_xdata_groups, is_model_xdata_app, is_reserved_xdata_app, is_xdata_group, set_xdata_app, xdata_apps, xdata_of,
+    check_xdata_groups, is_model_xdata, is_model_xdata_app, is_reserved_xdata_app, is_xdata_group, set_xdata_app, xdata_apps, xdata_of,
 };
 
 pub use block::{Attrib, AttribModes, AttribProps, Insert, MultilineAttrib, TagKey, mtext_literal};
@@ -451,7 +451,26 @@ impl EntityKind {
                     }
                 }
                 h.scale *= s;
-                h.angle = cadcraft_geom::norm_angle(h.angle + rot);
+                // A rotation turns a direction; a mirror reflects it about the mirror line
+                // (`rot` is twice that line's angle), so a reflection maps `a` to `rot - a`.
+                let turned = |a: f64| if mirror { rot - a } else { a + rot };
+                h.angle = cadcraft_geom::norm_angle(turned(h.angle));
+                // The gradient fill's direction is its own angle: it follows the hatch.
+                if let Some(g) = &mut h.gradient {
+                    g.angle = cadcraft_geom::norm_angle(turned(g.angle));
+                }
+                // A file-defined line family turns with the hatch by itself, as its angle and
+                // offset are kept from the hatch's. A mirror reflects each family in the hatch's
+                // own frame, then: its angle is negated, and the y part of its base point and
+                // offset with it, whatever the mirror line, as the hatch's angle carries the
+                // reflection of the frame.
+                if mirror {
+                    for l in &mut h.pattern_lines {
+                        l.angle = -l.angle;
+                        l.origin.1 = -l.origin.1;
+                        l.delta.1 = -l.delta.1;
+                    }
+                }
                 h.origin = m.apply(h.origin);
             }
             EntityKind::Solid(so) | EntityKind::Trace(so) => so.corners.iter_mut().for_each(t3),

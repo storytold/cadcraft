@@ -116,7 +116,10 @@ impl SelectThen {
                 Some((f, from)) => (Mat3::scale_about(base, f), from),
                 None => return self.ref_from.map(|a| vec![line(a, c)]).unwrap_or_default(),
             },
-            Op::Mirror if !self.ask_erase => (Mat3::mirror(base, c), base),
+            Op::Mirror => match self.mirror_end(c) {
+                Some(end) => (Mat3::mirror(base, end), base),
+                None => return Vec::new(),
+            },
             _ => return Vec::new(),
         };
         let Ok(d) = s.doc() else { return Vec::new() };
@@ -135,7 +138,9 @@ impl SelectThen {
                 k
             })
             .collect();
-        out.push(line(rubber_from, c));
+        if !self.ask_erase {
+            out.push(line(rubber_from, c));
+        }
         out
     }
     /// The drag with the cursor at `c` and the base point at `base`.
@@ -148,16 +153,16 @@ impl SelectThen {
                 let (f, from) = self.scale_reference_factor(base, c)?;
                 (Mat3::scale_about(base, f), from)
             }
-            Op::Mirror if !self.ask_erase => (Mat3::mirror(base, c), base),
+            Op::Mirror => (Mat3::mirror(base, self.mirror_end(c)?), base),
             _ => return None,
         };
-        let mut extra = vec![line(rubber_from, c)];
+        let mut extra = if self.ask_erase { Vec::new() } else { vec![line(rubber_from, c)] };
         if self.op != Op::Mirror {
             return Some(crate::prompt::Drag { handles: self.objs.clone(), matrix, extra, clipboard: false });
         }
         // Readable text and unchanged hatch directions cannot be drawn by reflecting their
         // already-rendered primitives: preview those objects individually, the rest on the GPU.
-        let d = s.doc().ok()?;
+        let d = s.try_doc()?;
         let mut handles = Vec::with_capacity(self.objs.len());
         let mut individual = 0;
         for h in &self.objs {
@@ -489,6 +494,12 @@ impl SelectThen {
         s.set_selection(Vec::new());
         Ok(Step::Done)
     }
+
+    /// The second point of MIRROR's line: the cursor while it is picked, then the picked point,
+    /// so the mirrored copy stays on screen at "Erase source objects?" (#2667).
+    fn mirror_end(&self, cursor: Vec2) -> Option<Vec2> {
+        if self.ask_erase { self.pts.get(1).copied() } else { Some(cursor) }
+    }
 }
 
 /// Objects MIRROR must preview individually: readable text and hatches retaining fill direction.
@@ -573,7 +584,7 @@ impl Interactive for SelectThen {
             (Op::Rotate | Op::Scale, 0) => Prompt::new("Specify base point", Accept::POINT),
             // ROTATE and SCALE offer the angle/factor used last time.
             (Op::Rotate, _) => {
-                let (au, ap) = s.doc().map(|d| (d.header.i64("AUNITS", 0), d.header.i64("AUPREC", 0))).unwrap_or((0, 0));
+                let (au, ap) = s.try_doc().map(|d| (d.header.i64("AUNITS", 0), d.header.i64("AUPREC", 0))).unwrap_or((0, 0));
                 // Offered as it would be typed: clockwise is positive when ANGDIR is 1.
                 let a = if s.angle_settings().clockwise { -s.last_used.rotate_angle } else { s.last_used.rotate_angle };
                 Prompt::new("Specify rotation angle", Accept::POINT_OR_NUMBER)
