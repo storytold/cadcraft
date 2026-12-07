@@ -50,7 +50,9 @@ impl Foreign {
     /// when nothing else is left in it. Used when the text was edited, as a field does in the
     /// reference app.
     ///
-    /// The text is always detached: its `ACAD_FIELD` entry goes, and the extension dictionary
+    /// The text is always detached: its `ACAD_FIELD` entry goes (the key, its handle and the
+    /// entry's data groups between them; the dictionary's own handle, subclass, owner and
+    /// reactor groups stay), and the extension dictionary
     /// with it when nothing else is left in it. Removing the field objects is best effort: they
     /// go (with their field list entries) only when [`Self::field_objects_under`] finds the whole
     /// owned tree within bounds ([`MAX_GONE`] objects, [`MAX_GONE`] * 4 links looked at; a child
@@ -66,11 +68,15 @@ impl Foreign {
         let mut gone = self.field_objects_under(fields, xdict, hard(root_code)).unwrap_or_default();
         let mut empty = false;
         if let Some(o) = self.objects.get_mut(at) {
-            // The key, the handle and what lies between them (`acad_entry` finds no other key in
-            // that range).
-            if o.tags.get(at_key..=at_handle).is_some() {
-                o.tags.drain(at_key..=at_handle);
-            }
+            // The key, the handle and the entry's data between them (`acad_entry` finds no other
+            // key in that range). The dictionary's own groups (handle, subclass, owner, reactors)
+            // stay even when a file puts the key before them.
+            let mut i = 0usize;
+            o.tags.retain(|t| {
+                let k = i;
+                i += 1;
+                !(at_key..=at_handle).contains(&k) || (k != at_key && k != at_handle && matches!(t.code, 5 | 100 | 102 | 330))
+            });
             empty = !o.tags.iter().any(|t| t.code == 3);
         }
         if empty {

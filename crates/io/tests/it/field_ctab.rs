@@ -504,6 +504,8 @@ fn a_field_with_very_many_children_is_detached_and_its_objects_left() {
     // The objects are left whole: all the records are still there.
     let kept = dropped_after(many);
     assert_eq!(kept.foreign.objects.iter().filter(|o| o.kind == "XRECORD").count(), 20_000);
+    assert_eq!(kept.foreign.objects.iter().filter(|o| o.kind == "FIELD").count(), 2, "the field objects stay");
+    assert!(kept.foreign.objects.iter().any(|o| o.kind == "DICTIONARY" && o.tags.iter().any(|t| t.value == "TEXT")), "the field dictionary stays");
 }
 
 /// A field with very many links to nothing is looked at within bounds; the text is still
@@ -599,6 +601,33 @@ fn a_group_between_the_field_key_and_its_handle_does_not_hide_it() {
     let o = d.foreign.objects.iter().find(|o| o.handle == extra).expect("the dictionary object");
     assert!(o.tags.iter().all(|t| t.code != 280));
     assert!(o.tags.iter().any(|t| t.value == "ACAD_OTHER"));
+}
+
+/// A file that puts the `ACAD_FIELD` key before the dictionary's own groups keeps those groups
+/// when the field is dropped.
+#[test]
+fn a_field_key_before_the_dictionary_groups_keeps_them() {
+    fn early(d: &mut Drawing, _: Handle, dict: Handle) {
+        let other = d.new_handle().hex();
+        let o = object_mut(d, dict);
+        let at = o.tags.iter().position(|t| t.code == 3).unwrap();
+        let key = o.tags.remove(at);
+        o.tags.insert(0, key);
+        o.tags.insert(1, tag(102, "{ACAD_REACTORS"));
+        o.tags.insert(2, tag(330, "1F"));
+        o.tags.insert(3, tag(102, "}"));
+        o.tags.extend([tag(3, "ACAD_OTHER"), tag(350, &other)]);
+    }
+    let d = dropped_after(early);
+    let (h, extra) = d.foreign.entities.iter().find_map(|(h, e)| e.xdict.map(|x| (*h, x))).expect("the dictionary stays");
+    assert!(d.foreign.text_field(h).is_none());
+    let o = d.foreign.objects.iter().find(|o| o.handle == extra).expect("the dictionary object");
+    let opened = o.tags.iter().filter(|t| t.code == 102 && t.value.starts_with('{')).count();
+    let closed = o.tags.iter().filter(|t| t.code == 102 && t.value == "}").count();
+    assert!(opened >= 1 && opened == closed, "the reactor groups stay balanced");
+    assert!(o.tags.iter().any(|t| t.code == 5), "the dictionary keeps its handle");
+    assert!(o.tags.iter().any(|t| t.code == 330 && t.value == "1F"), "the dictionary keeps its reactor");
+    assert!(o.tags.iter().all(|t| t.value != "ACAD_FIELD"));
 }
 
 /// A link from a field dictionary to an object the field does not own is not followed.
