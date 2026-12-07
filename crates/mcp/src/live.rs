@@ -384,7 +384,7 @@ mod tests {
         let (in1, in2, out1, out2, outside) = (folder("in1"), folder("in2"), folder("out1"), folder("out2"), folder("outside"));
         let path = |folder: &Path, name: &str| json!({"path": folder.join(name).to_string_lossy()});
         let mut cfg = LiveConfig::new(dir.clone());
-        cfg.allowed = || false;
+        cfg.allowed = |_| false;
         cfg.default_folder = Some(dir.join("Agents"));
         cfg.read_roots = vec![in1.clone(), in2.clone()];
         cfg.write_roots = vec![out1.clone(), out2.clone()];
