@@ -20,39 +20,39 @@ pub struct TextField {
     pub code: String,
     /// The text the field showed when the file was saved (group 301).
     pub cached: String,
-    /// What the text read as when the file was loaded, for a field with no cached text of its
-    /// own: the field shows only while the text still has it. `None` when it is not known.
-    pub loaded: Option<String>,
 }
 
 impl Foreign {
-    /// The object with handle `h`: through the handle index built on the first lookup (a lookup
-    /// for each text of a drawing must not scan the objects), else by scanning for it.
+    /// The object with handle `h`: through the handle index (a lookup for each text of a drawing
+    /// must not scan the objects), which is rebuilt once when the objects changed since.
     fn object(&self, h: Handle) -> Option<&ForeignObject> {
-        let (built, index) = self.object_index.0.get_or_init(|| {
-            let mut m = std::collections::HashMap::with_capacity(self.objects.len());
-            for (i, o) in self.objects.iter().enumerate() {
-                m.entry(o.handle).or_insert(i);
-            }
-            (self.objects.len(), m)
-        });
-        if *built == self.objects.len()
-            && let Some(o) = index.get(&h).and_then(|&i| self.objects.get(i)).filter(|o| o.handle == h)
-        {
-            return Some(o);
-        }
-        // The map is stale (objects were added, removed or moved since it was built, a filter
-        // that drops and re-adds an object keeps the count) or lacks the handle: scan. Rare, and
-        // never cached.
-        self.objects.iter().find(|o| o.handle == h)
+        self.objects.get(self.object_index.position(&self.objects, h)?)
     }
 
     /// The field of the text entity `entity`, if its extension dictionary holds one
     /// (`ACAD_FIELD` -> `TEXT` -> a `FIELD` object).
     pub fn text_field(&self, entity: Handle) -> Option<TextField> {
-        let mut field = self.field_in(self.entities.get(&entity)?.xdict?)?;
-        field.loaded = self.text_values.get(&entity).cloned();
-        Some(field)
+        self.field_in(self.entities.get(&entity)?.xdict?)
+    }
+
+    /// Gives the field of the text entity `entity` that has no cached text the text it reads as
+    /// now (`value`, as loaded) for its cached text: it shows the layout's name only while the
+    /// text still reads so, and a save keeps what it was loaded with, so an edit made since
+    /// is not lost on reopening. An empty or oversized `value` leaves the field as it is.
+    pub fn pin_text(&mut self, entity: Handle, value: &str) {
+        if value.is_empty() || value.len() > MAX_CODE {
+            return;
+        }
+        let Some(xdict) = self.entities.get(&entity).and_then(|e| e.xdict) else { return };
+        if self.field_in(xdict).is_none_or(|f| !f.cached.is_empty()) {
+            return;
+        }
+        let Some(top) = self.top_field(xdict).map(|o| o.handle) else { return };
+        let Some(object) = self.objects.iter_mut().find(|o| o.handle == top) else { return };
+        match object.tags.iter_mut().find(|t| t.code == 301) {
+            Some(t) => t.value = value.to_string(),
+            None => object.tags.push(RawTag { code: 301, value: value.to_string() }),
+        }
     }
 
     /// The field of the attribute with tag `tag` of block reference `insert`, `nth` among the
@@ -63,13 +63,19 @@ impl Foreign {
         self.field_in(self.records.get(&("ATTRIB".to_string(), key))?.xdict?)
     }
 
-    fn field_in(&self, xdict: Handle) -> Option<TextField> {
+    /// The `FIELD` object the extension dictionary `xdict` holds for the text
+    /// (`ACAD_FIELD` -> `TEXT` -> `FIELD`).
+    fn top_field(&self, xdict: Handle) -> Option<&ForeignObject> {
         let entry = |tags: &[RawTag], key: &str| {
             let at = tags.iter().position(|t| t.code == 3 && t.value.trim().eq_ignore_ascii_case(key))?;
             tags.get(at + 1..)?.iter().find(|t| matches!(t.code, 350 | 360)).and_then(|t| Handle::parse_hex(t.value.trim()))
         };
         let fields = entry(&self.object(xdict)?.tags, "ACAD_FIELD")?;
-        let field = self.object(entry(&self.object(fields)?.tags, "TEXT")?).filter(|o| o.kind.eq_ignore_ascii_case("FIELD"))?;
+        self.object(entry(&self.object(fields)?.tags, "TEXT")?).filter(|o| o.kind.eq_ignore_ascii_case("FIELD"))
+    }
+
+    fn field_in(&self, xdict: Handle) -> Option<TextField> {
+        let field = self.top_field(xdict)?;
         let code = code_of(field);
         // What the text showed when it was saved: the field's own cached text, which a compound
         // field leaves empty (its children hold theirs), else its code with each child's text.
@@ -107,8 +113,17 @@ impl Foreign {
         };
         // No text to compare with (a writer that leaves group 301 out): the field is evaluated
         // wherever its text shows.
-        let cached = if own.is_empty() { shown } else { own.to_string() };
-        (!code.is_empty()).then_some(TextField { code, cached, loaded: None })
+        // Children with no text of theirs leave nothing to compare with either, whatever literal
+        // text surrounds their marks.
+        let childless = children.iter().flatten().all(|(_, shown)| shown.is_empty());
+        let cached = if !own.is_empty() {
+            own.to_string()
+        } else if childless {
+            String::new()
+        } else {
+            shown
+        };
+        (!code.is_empty()).then_some(TextField { code, cached })
     }
 }
 
@@ -184,11 +199,8 @@ impl TextField {
     /// The text to show for a text whose value is `value`, on `tab`: the field's, while the
     /// value is still the one the field cached. A text edited since keeps what it was edited to.
     pub fn text_for(&self, value: &str, tab: &str) -> Option<String> {
-        // The text the field started from: the cached text, else what the text read as when
-        // loaded. Edited since, it keeps what it was edited to. With neither known, the field is
-        // evaluated wherever it shows.
-        let start = if self.cached.is_empty() { self.loaded.as_deref() } else { Some(self.cached.as_str()) };
-        if start.is_some_and(|s| s != value) {
+        // A field with no cached text to compare with is evaluated wherever it shows.
+        if !self.cached.is_empty() && value != self.cached {
             return None;
         }
         self.text_on(tab)
@@ -245,7 +257,7 @@ mod tests {
     use super::{TextField, expand_marks};
 
     fn field(code: &str, cached: &str) -> TextField {
-        TextField { code: code.into(), cached: cached.into(), loaded: None }
+        TextField { code: code.into(), cached: cached.into() }
     }
 
     #[test]
@@ -277,16 +289,6 @@ mod tests {
         // With cached text the format is not understood: the cached text stays.
         assert_eq!(field("\\AcVar ctab \\f \"%xx9\"", "MODEL").text_on("Sheet-01"), None);
         assert_eq!(field("\\AcVar ctab", "MODEL").text_on("Sheet-01").as_deref(), Some("Sheet-01"));
-    }
-
-    #[test]
-    fn an_uncached_field_is_evaluated_only_while_the_text_is_as_loaded() {
-        let f = TextField { code: "\\AcVar ctab \\f \"%tc1\"".into(), cached: String::new(), loaded: Some(String::new()) };
-        assert_eq!(f.text_for("", "S1").as_deref(), Some("S1"));
-        assert_eq!(f.text_for("HELLO", "S1"), None);
-        let g = TextField { loaded: Some("old".into()), ..f };
-        assert_eq!(g.text_for("old", "S1").as_deref(), Some("S1"));
-        assert_eq!(g.text_for("HELLO", "S1"), None);
     }
 
     #[test]

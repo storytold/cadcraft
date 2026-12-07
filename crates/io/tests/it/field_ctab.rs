@@ -142,23 +142,76 @@ fn a_field_is_found_after_the_objects_were_reordered_at_the_same_count() {
     }
 }
 
-/// A field with no cached text shows the tab until its text is edited: the text as loaded is
-/// what the field replaces.
+/// A field with no cached text shows the tab until its text is edited, and the edit is still
+/// there after a save and a reopen: the field is saved with the text it was loaded with.
 #[test]
-fn an_uncached_field_stops_showing_once_its_text_is_edited() {
+fn an_edit_to_an_uncached_field_survives_save_and_reopen() {
     let mut d = Drawing::new_metric();
     d.layouts.push(Layout::new("S1", 10));
     let space = Space::Paper("S1".into());
     let h = d.add(&space, Common::default(), EntityKind::Text(text("MODEL", 20.0))).unwrap();
     let dict = field_objects(&mut d, h, CODE, "");
     Arc::make_mut(&mut d.foreign).entities.insert(h, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
-    let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
-    let shown = |d: &Drawing, h: Handle, value: &str| d.foreign.text_field(h).and_then(|f| f.text_for(value, "S1"));
     let text_of =
         |d: &Drawing| d.layouts.iter().flat_map(|l| l.entities.iter()).find_map(|e| matches!(e.kind, EntityKind::Text(_)).then_some(e.handle));
-    let bh = text_of(&back).unwrap();
-    assert_eq!(shown(&back, bh, "MODEL").as_deref(), Some("S1"));
-    assert_eq!(shown(&back, bh, "HELLO"), None);
+    let shown = |d: &Drawing, value: &str| d.foreign.text_field(text_of(d)?)?.text_for(value, "S1");
+    let mut loaded = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
+    assert_eq!(shown(&loaded, "MODEL").as_deref(), Some("S1"));
+    assert_eq!(shown(&loaded, "HELLO"), None);
+    // Edit the text, save, reopen: the tab name must not show over the edit.
+    let th = text_of(&loaded).unwrap();
+    loaded
+        .modify_entity(th, |e| {
+            if let EntityKind::Text(t) = &mut e.kind {
+                t.value = "HELLO".into();
+            }
+        })
+        .unwrap();
+    let again = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&loaded).as_bytes()).unwrap();
+    assert_eq!(shown(&again, "HELLO"), None, "the edit is kept");
+    assert_eq!(shown(&again, "MODEL").as_deref(), Some("S1"));
+}
+
+/// Objects added or removed after the first lookup: the index follows, and lookups still
+/// find the fields.
+#[test]
+fn a_field_is_found_after_the_object_count_changed() {
+    let mut d = sheets(true);
+    let texts: Vec<Handle> =
+        d.layouts.iter().flat_map(|l| l.entities.iter()).filter(|e| matches!(e.kind, EntityKind::Text(_))).map(|e| e.handle).collect();
+    assert!(texts.iter().all(|h| d.foreign.text_field(*h).is_some()));
+    let extra = d.new_handle();
+    let f = Arc::make_mut(&mut d.foreign);
+    f.objects.insert(0, ForeignObject { handle: extra, kind: "DICTIONARY".into(), tags: vec![tag(5, &extra.hex())] });
+    assert!(texts.iter().all(|h| d.foreign.text_field(*h).is_some()), "added");
+    let f = Arc::make_mut(&mut d.foreign);
+    f.objects.retain(|o| o.handle != extra);
+    let gone = f.entities.get(&texts[0]).and_then(|x| x.xdict);
+    f.objects.retain(|o| Some(o.handle) != gone);
+    assert_eq!(texts.iter().filter(|h| d.foreign.text_field(**h).is_some()).count(), 1, "removed: one field lost its dictionary");
+    // A clone starts with its own index and finds what is there.
+    let copy = (*d.foreign).clone();
+    assert_eq!(texts.iter().filter(|h| copy.text_field(**h).is_some()).count(), 1);
+}
+
+/// A compound field none of whose children cached text has nothing to compare with: it is
+/// evaluated, also with literal text around its marks.
+#[test]
+fn a_compound_field_whose_children_cached_nothing_is_evaluated() {
+    let mut d = Drawing::new_metric();
+    d.layouts.push(Layout::new("S1", 10));
+    let h = d.add(&Space::Paper("S1".into()), Common::default(), EntityKind::Text(text("Sheet MODEL", 20.0))).unwrap();
+    let dict = field_objects(&mut d, h, CODE, "");
+    let f = Arc::make_mut(&mut d.foreign);
+    for o in f.objects.iter_mut().filter(|o| o.kind == "FIELD" && o.tags.iter().any(|t| t.code == 2 && t.value.contains("_FldIdx"))) {
+        for t in o.tags.iter_mut().filter(|t| t.code == 2) {
+            t.value = "Sheet %<\\_FldIdx 0>%".into();
+        }
+    }
+    f.entities.insert(h, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
+    let field = d.foreign.text_field(h).unwrap();
+    assert_eq!(field.cached, "");
+    assert_eq!(field.text_for("anything", "S1").as_deref(), Some("Sheet S1"));
 }
 
 #[test]

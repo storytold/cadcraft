@@ -101,9 +101,6 @@ pub struct Foreign {
     pub dictionary: Vec<(String, Handle)>,
     /// Extras of entities, by handle.
     pub entities: BTreeMap<Handle, ForeignExtra>,
-    /// What a text with a field of no cached text read as when the file was loaded, by entity
-    /// handle ([`crate::field::TextField::loaded`]).
-    pub text_values: BTreeMap<Handle, String>,
     /// Extras of table records (`("LAYER", "WALLS")`), tables (`("TABLE", "LAYER")`) and blocks
     /// (`("BLOCK", "DOOR")`), by [`ForeignKey`].
     pub records: BTreeMap<ForeignKey, ForeignExtra>,
@@ -138,10 +135,39 @@ pub struct Foreign {
 }
 
 /// A lazily built handle to position map of [`Foreign::objects`], with the object count it was
-/// built for (a different count means the objects changed since: the map is stale); never part
-/// of equality.
-#[derive(Clone, Debug, Default)]
-pub struct ObjectIndex(pub(crate) std::sync::OnceLock<(usize, std::collections::HashMap<Handle, usize>)>);
+/// built for. It is rebuilt once when it goes stale (a different count, or a slot that no longer
+/// holds the handle); never part of equality, and a clone starts empty.
+#[derive(Debug, Default)]
+pub struct ObjectIndex(std::sync::Mutex<Option<(usize, std::collections::HashMap<Handle, usize>)>>);
+
+impl Clone for ObjectIndex {
+    fn clone(&self) -> Self {
+        ObjectIndex::default()
+    }
+}
+
+impl ObjectIndex {
+    /// The position of `h` in `objects`, from the map (rebuilt when stale), or `None` when no
+    /// object has the handle.
+    pub(crate) fn position(&self, objects: &[ForeignObject], h: Handle) -> Option<usize> {
+        // A poisoned lock only means another thread panicked mid-lookup: the map is rebuilt below
+        // when it does not fit the objects, so its content is safe to use.
+        let mut guard = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let slot = guard.as_ref().filter(|(n, _)| *n == objects.len()).and_then(|(_, m)| m.get(&h).copied());
+        if let Some(i) = slot.filter(|&i| objects.get(i).is_some_and(|o| o.handle == h)) {
+            return Some(i);
+        }
+        // Stale (another count, or objects moved) or the handle is absent: rebuild once and
+        // answer from the new map. A dangling handle costs a rebuild, as it cost a scan before.
+        let mut m = std::collections::HashMap::with_capacity(objects.len());
+        for (i, o) in objects.iter().enumerate() {
+            m.entry(o.handle).or_insert(i);
+        }
+        let i = m.get(&h).copied();
+        *guard = Some((objects.len(), m));
+        i
+    }
+}
 
 impl PartialEq for ObjectIndex {
     fn eq(&self, _: &Self) -> bool {
