@@ -47,9 +47,15 @@ pub(super) fn parse_edit(old: &Value, text: &str) -> Result<Value, String> {
             "false" | "0" | "off" | "no" => Ok(Value::Bool(false)),
             _ => Err("expected true or false".into()),
         },
-        Value::Number(n) if n.is_i64() || n.is_u64() => {
-            t.parse::<i64>().map(Value::from).or_else(|_| t.parse::<f64>().map(Value::from)).map_err(|_| "expected a number".to_string())
-        }
+        // Whole numbers keep their precision (a large u64 too); a fraction is read as a finite
+        // f64, and inf, NaN or an overflow is refused rather than sent as null.
+        Value::Number(n) if n.is_i64() || n.is_u64() => t
+            .parse::<i64>()
+            .map(Value::from)
+            .or_else(|_| t.parse::<u64>().map(Value::from))
+            .ok()
+            .or_else(|| t.parse::<f64>().ok().filter(|x| x.is_finite()).map(Value::from))
+            .ok_or_else(|| "expected a number".to_string()),
         Value::Number(_) => t.parse::<f64>().ok().filter(|x| x.is_finite()).map(Value::from).ok_or_else(|| "expected a number".to_string()),
         Value::Array(_) | Value::Object(_) => serde_json::from_str(t).map_err(|e| format!("not valid JSON: {e}")),
         Value::Null => {
@@ -347,6 +353,12 @@ mod tests {
         assert_eq!(parse_edit(&json!(7), "12"), Ok(json!(12)));
         assert_eq!(parse_edit(&json!(7), "1.5"), Ok(json!(1.5)), "the engine decides whether a whole number is needed");
         assert!(parse_edit(&json!(7), "x").is_err());
+        // Not a number at all, rather than null (review of #2166), and a whole number beyond i64
+        // keeps its precision.
+        for t in ["inf", "NaN", "-inf", "1e1000"] {
+            assert!(parse_edit(&json!(7), t).is_err(), "{t}");
+        }
+        assert_eq!(parse_edit(&json!(7), "18446744073709551615"), Ok(json!(u64::MAX)));
         assert_eq!(parse_edit(&json!(0.5), "2"), Ok(json!(2.0)));
         assert!(parse_edit(&json!(0.5), "NaN").is_err() && parse_edit(&json!(0.5), "inf").is_err());
         assert_eq!(parse_edit(&json!([1.0, 1.0]), "[2, 3]"), Ok(json!([2, 3])));
