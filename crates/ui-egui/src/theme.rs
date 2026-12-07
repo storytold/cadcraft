@@ -364,16 +364,26 @@ fn build_font_stack(language: &str) -> craft_ui::fonts::Stack {
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
-    if language == "vi"
-        && let Some(bytes) = vietnamese_font().and_then(|p| read_capped(p, MAX_UI_FONT_BYTES))
     {
-        // Keep Inter-Regular and Hack first in their families; insert the validated Vietnamese
-        // system face right after them for glyphs they lack (Latin Extended Additional).
-        let data = egui::FontData::from_owned(bytes);
-        let prop_at = stack.chain(&proportional).iter().position(|n| n == "Inter-Regular").map_or(1, |i| i + 1);
-        let mono_at = stack.chain(&monospace).iter().position(|n| n == "Hack").map_or(1, |i| i + 1);
-        stack.insert(&proportional, prop_at, "system-ui-vi", data.clone());
-        stack.insert(&monospace, mono_at, "system-ui-vi", data);
+        if language == "vi"
+            && let Some(bytes) = vietnamese_font().and_then(|p| read_capped(p, MAX_UI_FONT_BYTES))
+        {
+            // Keep Inter-Regular and Hack first in their families; insert the validated Vietnamese
+            // system face right after them for glyphs they lack (Latin Extended Additional).
+            let data = egui::FontData::from_owned(bytes);
+            let prop_at = stack.chain(&proportional).iter().position(|n| n == "Inter-Regular").map_or(1, |i| i + 1);
+            let mono_at = stack.chain(&monospace).iter().position(|n| n == "Hack").map_or(1, |i| i + 1);
+            stack.insert(&proportional, prop_at, "system-ui-vi", data.clone());
+            stack.insert(&monospace, mono_at, "system-ui-vi", data);
+        }
+        // Install the validated Hebrew face in every interface so `can_show("he")` and the
+        // language picker agree even on macOS hosts where Raanana.ttc is the only Hebrew face.
+        if let Some(face) = hebrew_font() {
+            let data = egui::FontData::from_blob(face.bytes.clone(), face.index);
+            for family in [&proportional, &monospace] {
+                stack.insert(family, usize::MAX, "system-hebrew", data.clone());
+            }
+        }
     }
     stack
 }

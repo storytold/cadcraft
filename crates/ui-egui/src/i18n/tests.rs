@@ -631,26 +631,6 @@ fn interface_fonts_cover_every_letter_in_each_catalog() {
         }
         let ctx = egui::Context::default();
         crate::framework::install_headless(&ctx);
-        if extra_font {
-            crate::theme::install_fonts(&ctx, language.code);
-            let sample: String = language
-                .source
-                .lines()
-                .filter(|line| !line.starts_with('#'))
-                .filter_map(|line| line.split('\t').nth(2))
-                .flat_map(str::chars)
-                .filter(|c| !c.is_ascii() && c.is_alphabetic())
-                .collect();
-            for _ in 0..3 {
-                let mut output = ctx.run_ui(Default::default(), |ui| {
-                    ui.label(&sample);
-                });
-                output.textures_delta.clear();
-            }
-        } else {
-            let mut output = ctx.run_ui(Default::default(), |_| {});
-            output.textures_delta.clear();
-        }
         let letters: BTreeSet<char> = language
             .source
             .lines()
@@ -659,20 +639,44 @@ fn interface_fonts_cover_every_letter_in_each_catalog() {
             .flat_map(str::chars)
             .filter(|c| !c.is_ascii() && c.is_alphabetic())
             .collect();
-        let missing = ctx.fonts_mut(|view| {
-            let mut missing = Vec::new();
-            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-                // In egui 0.36, has_glyph can report a false negative for glyphs in the same
-                // face as the replacement character. Check the family's actual character maps.
-                let chars = view.characters(&family);
-                for c in &letters {
-                    if !chars.contains_key(c) {
-                        missing.push(format!("{family:?}: {c} (U+{:04X})", u32::from(*c)));
+        let collect_missing = |ctx: &egui::Context| {
+            ctx.fonts_mut(|view| {
+                let mut missing = Vec::new();
+                for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                    // In egui 0.36, has_glyph can report a false negative for glyphs in the same
+                    // face as the replacement character. Check the family's actual character maps.
+                    let chars = view.characters(&family);
+                    for c in &letters {
+                        if !chars.contains_key(c) {
+                            missing.push(format!("{family:?}: {c} (U+{:04X})", u32::from(*c)));
+                        }
                     }
                 }
+                missing
+            })
+        };
+        let missing = if extra_font {
+            crate::theme::install_fonts(&ctx, language.code);
+            let sample: String = letters.iter().copied().collect();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let mut passes = 0;
+            loop {
+                let mut output = ctx.run_ui(Default::default(), |ui| {
+                    ui.label(&sample);
+                });
+                output.textures_delta.clear();
+                passes += 1;
+                let missing = collect_missing(&ctx);
+                if (passes >= 3 && missing.is_empty()) || std::time::Instant::now() >= deadline {
+                    break missing;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            missing
-        });
+        } else {
+            let mut output = ctx.run_ui(Default::default(), |_| {});
+            output.textures_delta.clear();
+            collect_missing(&ctx)
+        };
         assert!(missing.is_empty(), "{}: missing glyphs: {}", language.code, missing.join(", "));
     }
 }
@@ -721,24 +725,34 @@ fn korean_ui_fonts_cover_the_language_picker_in_both_families() {
     assert_eq!(with_language("en", || Preference::Korean.name()), if english { "한국어" } else { "Korean" });
     assert_eq!(with_language("ko", || Preference::Korean.name()), "한국어");
     crate::theme::install_fonts(&ctx, if english { "en" } else { "ko" });
-    for _ in 0..3 {
+    let collect_missing = |ctx: &egui::Context| {
+        ctx.fonts_mut(|view| {
+            let mut missing = Vec::new();
+            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                let chars = view.characters(&family);
+                for c in "한국어".chars() {
+                    if !chars.contains_key(&c) {
+                        missing.push(format!("{family:?}: {c}"));
+                    }
+                }
+            }
+            missing
+        })
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut passes = 0;
+    let missing = loop {
         let mut output = ctx.run_ui(Default::default(), |ui| {
             ui.label("한국어");
         });
         output.textures_delta.clear();
-    }
-    let missing = ctx.fonts_mut(|view| {
-        let mut missing = Vec::new();
-        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-            let chars = view.characters(&family);
-            for c in "한국어".chars() {
-                if !chars.contains_key(&c) {
-                    missing.push(format!("{family:?}: {c}"));
-                }
-            }
+        passes += 1;
+        let missing = collect_missing(&ctx);
+        if (passes >= 3 && missing.is_empty()) || std::time::Instant::now() >= deadline {
+            break missing;
         }
-        missing
-    });
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
     assert!(missing.is_empty(), "missing Korean picker glyphs: {}", missing.join(", "));
 }
 
