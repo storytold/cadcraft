@@ -1,4 +1,4 @@
-//! The transport-free half of a participant's shared session.
+//! The half of a participant's shared session that owns no wire.
 //!
 //! A collaboration server owns the drawing and answers each operation with the change set it
 //! caused (ADR 0001). [`Driver`] keeps the replica in step with those answers, holds the
