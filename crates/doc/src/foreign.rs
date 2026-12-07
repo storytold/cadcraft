@@ -89,7 +89,9 @@ impl ForeignExtra {
 pub struct Foreign {
     /// Original two-point text (justified, aligned or fit) and style, by entity handle and
     /// attribute position.
-    /// Kept with imported metadata so new entities never inherit another entity's fitting.
+    /// Kept with imported metadata so new entities never inherit another entity's fitting. A
+    /// copy (COPY and other copying transforms, a paste within the drawing) is given its
+    /// original's on purpose: it is as its original was read until it differs from it.
     /// The style is the one the text named when it was read: one copy for each style, shared.
     pub text_fits: BTreeMap<Handle, Vec<(crate::Text, std::sync::Arc<crate::TextStyle>)>>,
     /// The tag, as read, of each justified attribute definition with no default value. Such a

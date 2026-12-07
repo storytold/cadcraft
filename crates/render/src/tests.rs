@@ -1576,6 +1576,47 @@ fn objects_on_locked_layers_fade_on_screen() {
 }
 
 #[test]
+fn refedit_fades_objects_built_on_all_cores() {
+    // Enough objects for model space, and model space seen through a viewport, to be built in
+    // parallel chunks: while a reference is edited in place, every object but the working set's
+    // one fades by XFADECTL, in every chunk.
+    let mut d = Drawing::new_metric();
+    let mut working = None;
+    for k in 0..600 {
+        let y = f64::from(k) / 10.0;
+        let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(1.0, y, 0.0), b: Vec3::new(9.0, y, 0.0) });
+        let h = d.add(&Space::Model, Common::default(), line).unwrap();
+        if k == 300 {
+            working = Some(h);
+        }
+    }
+    let paper = Space::Paper("Layout1".into());
+    d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(50.0, 50.0), 100.0, 100.0, Vec2::new(5.0, 30.0), 100.0, 2))).unwrap();
+    let working = working.unwrap();
+    d.refedit = Some(cadcraft_doc::RefEdit {
+        block: "B".into(),
+        insert: cadcraft_doc::Handle(0xFFFF),
+        insert_was_visible: true,
+        space: Space::Model,
+        to_world: cadcraft_geom::Mat3::IDENTITY,
+        items: vec![cadcraft_doc::WorkItem { copy: working, source: None }],
+        ghosts: Vec::new(),
+        released: Vec::new(),
+        path: Vec::new(),
+        xref: None,
+    });
+    let model = build(&d, &Space::Model, &on_screen(Options::default()));
+    assert_eq!(model.prims.len(), 600);
+    for (p, want) in model.prims.iter().zip((0..600).map(|k| if k == 300 { 0 } else { 50 })) {
+        assert_eq!(p.transparency, want, "{:?}", p.handle);
+    }
+    let layout = build(&d, &paper, &on_screen(Options::default()));
+    let seen: Vec<u8> = layout.prims.iter().filter(|p| p.handle == VIEWPORT_CONTENT).map(|p| p.transparency).collect();
+    assert_eq!(seen.len(), 600);
+    assert_eq!(seen.iter().filter(|t| **t == 50).count(), 599, "{seen:?}");
+}
+
+#[test]
 fn layer_zero_in_a_block_on_a_locked_layer_fades() {
     let mut d = Drawing::new_imperial();
     d.layers.push(cadcraft_doc::Layer { name: "Locked".into(), locked: true, ..Default::default() });
@@ -2511,6 +2552,56 @@ fn primitives_built_on_all_cores_stop_at_the_primitive_budget_and_say_so() {
     assert_eq!(l.prims.len(), 300);
 }
 
+#[test]
+fn what_draws_nothing_leaves_a_list_filled_exactly_whole() {
+    // Three lines fill the list exactly, by its primitives or by its points. A text with text
+    // display off and a reference to a block holding only such a text draw nothing after them:
+    // the list is whole. A line after them is left out, and said so.
+    let text = || {
+        EntityKind::Text(cadcraft_doc::Text {
+            insert: Vec3::ZERO,
+            align_pt: None,
+            height: 1.0,
+            value: "CAD".into(),
+            rotation: 0.0,
+            width_factor: 1.0,
+            oblique: 0.0,
+            style: "Standard".into(),
+            halign: Default::default(),
+            valign: Default::default(),
+            backwards: false,
+            upside_down: false,
+        })
+    };
+    let mut d = Drawing::new_imperial();
+    for _ in 0..3 {
+        let (c, k) = line_common(Common::default());
+        d.add(&Space::Model, c, k).unwrap();
+    }
+    d.add(&Space::Model, Common::default(), text()).unwrap();
+    let mut blk = cadcraft_doc::Block::new("T");
+    blk.entities.push(block_entity(1, Common::default(), text()));
+    d.blocks.insert("T".into(), std::sync::Arc::new(blk));
+    d.add(&Space::Model, Common::default(), insert_of("T")).unwrap();
+    let opts = Options { text: false, ..Default::default() };
+    let build = |d: &Drawing, max_points, max_prims| {
+        crate::pipeline::build_space_within(d, &Space::Model, &opts, false, max_points, max_prims, MAX_DASH_ELEMENTS)
+    };
+    let full = build(&d, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS);
+    assert!(!full.truncated && full.prims.len() == 3 && points(&full) == 6, "{} {}", full.prims.len(), points(&full));
+    let exact = [(10_000, 3), (6, MAX_DISPLAY_PRIMS)];
+    for (max_points, max_prims) in exact {
+        let l = build(&d, max_points, max_prims);
+        assert!(!l.truncated && l.prims.len() == 3, "{max_points} points, {max_prims} primitives");
+    }
+    let (c, k) = line_common(Common::default());
+    d.add(&Space::Model, c, k).unwrap();
+    for (max_points, max_prims) in exact {
+        let l = build(&d, max_points, max_prims);
+        assert!(l.truncated && l.prims.len() == 3, "{max_points} points, {max_prims} primitives");
+    }
+}
+
 /// A polyline of 200 points zigzagging across y = 1 between x = 1.5 and 8.5: a clip whose edge
 /// is y = 1 cuts it into about 100 pieces of three points each.
 fn zigzag() -> EntityKind {
@@ -2707,6 +2798,74 @@ fn viewport_outlines_stop_at_the_room_the_layout_has_left() {
     assert!(l.truncated && points(&l) <= limit, "{} of {limit}", points(&l));
     assert_eq!(l.prims.len(), full.prims.len(), "every object is drawn");
     assert!(plain_lines(&l) > plain_lines(&full), "some lines in the viewport keep their plain line");
+}
+
+#[test]
+fn viewport_outlines_that_grow_when_clipped_leave_room_for_the_contents_after_them() {
+    // Butt-ended plot style lines seen through a viewport: one inside it, one across it, and a
+    // point after them. Cut at both of the viewport's edges, the outline across it doubles its
+    // points, so outlines that fit the room before clipping took the room of the point after it.
+    // An outline now replaces its line only when, clipped, it leaves room for the plain contents
+    // after it: the line across the viewport keeps its plain line, and the point is drawn.
+    let butt = cadcraft_doc::PlotStyleTable::color_dependent("butt.ctb", "", |i| {
+        (i == 1).then(|| cadcraft_doc::PlotStyle { lineweight: Some(100), end: cadcraft_doc::EndStyle::Butt, ..Default::default() })
+    });
+    let opts = Options { plot_style_table: Some(std::sync::Arc::new(butt)), lineweights: true, ..Default::default() };
+    let paper = Space::Paper("Layout1".into());
+    let red = || Common { color: Color::Index(1), ..Default::default() };
+    let line = |a: f64, b: f64, y: f64| EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(a, y, 0.0), b: Vec3::new(b, y, 0.0) });
+    let mut d = Drawing::new_metric();
+    d.add(&Space::Model, red(), line(20.0, 80.0, 30.0)).unwrap();
+    d.add(&Space::Model, red(), line(-50.0, 150.0, 60.0)).unwrap();
+    let point = EntityKind::Point(cadcraft_doc::Point { p: Vec3::new(50.0, 80.0, 0.0), angle: 0.0 });
+    d.add(&Space::Model, Common { color: Color::Index(2), ..Default::default() }, point).unwrap();
+    d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(50.0, 50.0), 100.0, 100.0, Vec2::new(50.0, 50.0), 100.0, 2))).unwrap();
+    let build = |max_points| crate::pipeline::build_space_within(&d, &paper, &opts, false, max_points, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS);
+    let kinds = |l: &DisplayList| l.prims.iter().filter(|p| p.handle == VIEWPORT_CONTENT).map(|p| p.kind).collect::<Vec<_>>();
+    let full = build(MAX_DISPLAY_POINTS);
+    assert!(!full.truncated && kinds(&full) == [Kind::Tris, Kind::Tris, Kind::Point], "{:?}", kinds(&full));
+    // Exactly the room it all takes: every outline is drawn.
+    let l = build(points(&full));
+    assert!(!l.truncated && kinds(&l) == kinds(&full), "{:?}", kinds(&l));
+    // One point less: the outline across the viewport is left out, and said so.
+    let l = build(points(&full) - 1);
+    assert!(l.truncated && kinds(&l) == [Kind::Tris, Kind::Polyline, Kind::Point], "{:?}", kinds(&l));
+    assert!(points(&l) < points(&full), "{} of {}", points(&l), points(&full));
+}
+
+/// A square clip outline, and a fill of 2,000,000 triangles: all but the last wholly inside it,
+/// the last around it (cut against each of the outline's triangles), followed by a point.
+fn fill_past_the_outline_fill_ceiling() -> (crate::clip::PolyClip, DisplayList) {
+    let c = crate::clip::PolyClip::new(&[Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0), Vec2::new(0.0, 10.0)]).unwrap();
+    let small = [Vec2::new(1.0, 1.0), Vec2::new(2.0, 1.0), Vec2::new(1.0, 2.0)];
+    let mut tris: Vec<Vec2> = small.into_iter().cycle().take(crate::clip::MAX_OUTLINE_FILL_POINTS - 3).collect();
+    tris.extend([Vec2::new(-10.0, -10.0), Vec2::new(40.0, -10.0), Vec2::new(-10.0, 40.0)]);
+    let prim = |kind, len| DPrim { handle: Handle(1), color: Rgb(255, 0, 0), aci7: false, lw: 0.0, transparency: 0, kind, start: 0, len };
+    let src = DisplayList {
+        prims: vec![prim(Kind::Tris, tris.len() as u32), prim(Kind::Point, 1)],
+        verts: vec![Vec2::new(5.0, 5.0)],
+        tris,
+        ..DisplayList::default()
+    };
+    (c, src)
+}
+
+#[test]
+fn a_fill_cut_short_by_an_outline_clip_ceiling_leaves_the_rest_drawn() {
+    // The fill clipped to the outline reaches the clip's own ceiling while the list still has room
+    // for the triangle it refused: the list says the fill is cut short, and the point after it is
+    // drawn. With no room for that triangle, the fill stops what follows, as any piece that
+    // doesn't fit.
+    use crate::viewports::{Clip, Limits, append_clipped};
+    let (c, src) = fill_past_the_outline_fill_ceiling();
+    let max = crate::clip::MAX_OUTLINE_FILL_POINTS;
+    let mut l = DisplayList::default();
+    assert!(append_clipped(&mut l, &src, &Clip::Poly(&c), Limits { points: max + 3, prims: MAX_DISPLAY_PRIMS }));
+    let kinds: Vec<Kind> = l.prims.iter().map(|p| p.kind).collect();
+    assert!(l.truncated && l.tris.len() == max && kinds == [Kind::Tris, Kind::Point], "{} {kinds:?}", l.tris.len());
+    let mut l = DisplayList::default();
+    assert!(!append_clipped(&mut l, &src, &Clip::Poly(&c), Limits { points: max + 2, prims: MAX_DISPLAY_PRIMS }));
+    assert!(l.truncated && l.tris.len() == max && l.prims.len() == 1, "{} {}", l.tris.len(), l.prims.len());
 }
 
 /// A block reference clipped (XCLIP, frame off) to a large rectangle, of block "Z" holding `kind`.
@@ -2957,9 +3116,14 @@ fn star(n: usize) -> Vec<Vec2> {
     crate::fill::tests::star(n)
 }
 
-/// A solid HATCH bounded by the star of `n` points.
-fn star_hatch(n: usize) -> Hatch {
-    let vertices = star(n).into_iter().map(PolyVertex::new).collect();
+/// An outline whose fill still passes the fill cap: 512 strips leaning each way, all crossing.
+fn past_the_cap() -> Vec<Vec2> {
+    crate::fill::tests::lattice(512)
+}
+
+/// A solid HATCH bounded by `outline`.
+fn solid_hatch(outline: Vec<Vec2>) -> Hatch {
+    let vertices = outline.into_iter().map(PolyVertex::new).collect();
     let loops = vec![HatchLoop { vertices, outer: true, boundary_flags: None, sources: Vec::new() }];
     Hatch { solid: true, pattern: "SOLID".into(), loops, ..pattern_hatch("SOLID", 1.0, (0.0, 0.0, 1.0, 1.0)) }
 }
@@ -2974,25 +3138,30 @@ fn built(d: &Drawing) -> DisplayList {
     build(d, &Space::Model, &Options::default())
 }
 
-/// A solid fill whose triangles pass the fill cap is drawn up to it, and the list says the rest is
-/// left out: the 251-point star is filled only below its middle. The 121-point star is filled
-/// whole and leaves nothing out (#3636).
+fn top(l: &DisplayList) -> f64 {
+    l.tris.iter().map(|p| p.y).fold(f64::MIN, f64::max)
+}
+
+/// The 251-point star of #3636 is filled whole: up to its top point, with nothing left out. A
+/// solid fill whose triangles still pass the fill cap is drawn up to it, and the list says the
+/// rest is left out.
 #[test]
 fn a_solid_fill_past_the_fill_cap_marks_the_list_truncated() {
-    let whole = built(&drawing_with(star_hatch(121)));
-    assert!(!whole.truncated && whole.tris.len() > 2_000_000, "{}", whole.tris.len());
-    let cut = built(&drawing_with(star_hatch(251)));
-    let top = cut.tris.iter().map(|p| p.y).fold(f64::MIN, f64::max);
-    assert!(cut.truncated && cut.tris.len() > 6_000_000 && top < 100.0, "{} points up to y = {top}", cut.tris.len());
+    let whole = built(&drawing_with(solid_hatch(star(251))));
+    let star_top = star(251).iter().map(|p| p.y).fold(f64::MIN, f64::max);
+    assert!(!whole.truncated && (top(&whole) - star_top).abs() < 1e-9, "{} points up to y = {}", whole.tris.len(), top(&whole));
+    let cut = built(&drawing_with(solid_hatch(past_the_cap())));
+    // Its strips cross below y = 512, where the pairing changes; it stops there.
+    assert!(cut.truncated && cut.tris.len() > 6_000_000 && top(&cut) < 512.0, "{} points up to y = {}", cut.tris.len(), top(&cut));
 }
 
 /// A hatch's background past the fill cap marks the list too; its pattern lines are drawn.
 #[test]
 fn hatch_backgrounds_past_the_fill_cap_mark_the_list_truncated() {
-    let hatch = |n| Hatch { solid: false, pattern: "ANSI31".into(), scale: 2000.0, background: Some(Color::Index(5)), ..star_hatch(n) };
-    let whole = built(&drawing_with(hatch(21)));
+    let hatch = |outline| Hatch { solid: false, pattern: "ANSI31".into(), scale: 2000.0, background: Some(Color::Index(5)), ..solid_hatch(outline) };
+    let whole = built(&drawing_with(hatch(star(251))));
     assert!(!whole.truncated && whole.prims.iter().any(|p| p.kind == Kind::Tris));
-    let cut = built(&drawing_with(hatch(251)));
+    let cut = built(&drawing_with(hatch(past_the_cap())));
     assert!(cut.truncated && cut.prims.iter().any(|p| p.kind == Kind::Polyline));
 }
 
@@ -3000,31 +3169,30 @@ fn hatch_backgrounds_past_the_fill_cap_mark_the_list_truncated() {
 #[test]
 fn multiline_fills_past_the_fill_cap_mark_the_list_truncated() {
     let def = cadcraft_doc::MLineStyle { fill: Some(Color::Index(3)), ..Default::default() };
-    let mline = |n| EntityKind::MLine(cadcraft_doc::MLine::new(&def, &star(n), true, cadcraft_doc::MLineJust::Zero, 1.0));
-    let whole = built(&drawing_of(mline(21)));
+    let mline = |outline: Vec<Vec2>| EntityKind::MLine(cadcraft_doc::MLine::new(&def, &outline, true, cadcraft_doc::MLineJust::Zero, 1.0));
+    let whole = built(&drawing_of(mline(star(251))));
     assert!(!whole.truncated && whole.prims.iter().any(|p| p.kind == Kind::Tris));
-    assert!(built(&drawing_of(mline(251))).truncated);
+    assert!(built(&drawing_of(mline(past_the_cap()))).truncated);
 }
 
 /// A wipeout's mask past the fill cap marks the list: it hides less than its outline.
 #[test]
 fn wipeouts_past_the_fill_cap_mark_the_list_truncated() {
-    let wipeout = |n| EntityKind::Wipeout(cadcraft_doc::Wipeout { boundary: star(n) });
-    assert!(!built(&drawing_of(wipeout(21))).truncated);
-    let cut = built(&drawing_of(wipeout(251)));
+    let wipeout = |boundary| EntityKind::Wipeout(cadcraft_doc::Wipeout { boundary });
+    assert!(!built(&drawing_of(wipeout(star(251)))).truncated);
+    let cut = built(&drawing_of(wipeout(past_the_cap())));
     assert!(cut.truncated && cut.prims.iter().any(|p| p.kind == Kind::Mask));
 }
 
-/// A block of one solid square, `(x0, y0, x1, y1)`, drawn through an XCLIP boundary shaped as the
-/// star of `n` points.
-fn clipped_square(n: usize, (x0, y0, x1, y1): (f64, f64, f64, f64)) -> Drawing {
+/// A block of one solid square, `(x0, y0, x1, y1)`, drawn through an XCLIP boundary `outline`.
+fn clipped_square(outline: Vec<Vec2>, (x0, y0, x1, y1): (f64, f64, f64, f64)) -> Drawing {
     let mut d = Drawing::new_imperial();
     let mut blk = cadcraft_doc::Block::new("B");
     let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| Vec3::new(x, y, 0.0));
     blk.entities.push(block_entity(1, Common::default(), EntityKind::Solid(cadcraft_doc::Solid { corners })));
     d.blocks.insert("B".into(), std::sync::Arc::new(blk));
     let EntityKind::Insert(mut ins) = insert_of("B") else { panic!("an insert") };
-    ins.clip = Some(cadcraft_doc::ClipBoundary::new(star(n)));
+    ins.clip = Some(cadcraft_doc::ClipBoundary::new(outline));
     d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
     d
 }
@@ -3034,16 +3202,16 @@ fn fill_area(l: &DisplayList) -> f64 {
 }
 
 /// A clip region is cut into triangles to cut fills to it, and those triangles have the fill cap
-/// too (#3636). Where they stop short, a fill the outline crosses is left out rather than drawn
-/// past the outline, and the list says so: the 251-point star's triangles stop near its middle,
-/// so a square across its outline near the top is not drawn. The 121-point star cuts it to the
-/// part inside.
+/// too (#3636). The 251-point star's are whole: a square across its outline near the top is cut
+/// to the part inside. Where a region's triangles stop short, a fill the outline crosses is left
+/// out rather than drawn past the outline, and the list says so: a square across the outline
+/// near the top of the strips, above where their triangles stop, is not drawn.
 #[test]
 fn fills_cut_to_a_clip_region_past_the_fill_cap_are_left_out_and_mark_the_list() {
-    let near_top = (-20.0, 900.0, 20.0, 940.0);
-    let whole = built(&clipped_square(121, near_top));
+    let whole = built(&clipped_square(star(251), (-20.0, 900.0, 20.0, 940.0)));
     assert!(!whole.truncated && fill_area(&whole) > 0.0 && fill_area(&whole) < 1600.0, "{}", fill_area(&whole));
-    let cut = built(&clipped_square(251, near_top));
+    // Across the left edge of the first strip leaning right, x = y.
+    let cut = built(&clipped_square(past_the_cap(), (999.9, 1000.0, 1000.1, 1000.2)));
     assert!(cut.truncated && fill_area(&cut) == 0.0, "{}", fill_area(&cut));
 }
 

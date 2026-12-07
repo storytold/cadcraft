@@ -114,8 +114,40 @@ fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, edit: impl Fn(&mut 
     }
     if copy && !copies.is_empty() {
         crate::cmd::groups::replicate_groups_for_copies(d, &copies);
+        let picked = read_records(&d.foreign, &copies);
+        keep_read_records(d, picked);
     }
     Ok(out)
+}
+
+/// Read-time text records for copies, under the copies' handles ([`read_records`]).
+pub(crate) struct ReadRecords {
+    fits: Vec<(Handle, Vec<(cadcraft_doc::Text, std::sync::Arc<cadcraft_doc::TextStyle>)>)>,
+    tags: Vec<(Handle, String)>,
+}
+
+/// The read-time text records `records` holds (a drawing's own, or those the clipboard took
+/// with the objects) for the originals of `copies` (`(original, copy)`).
+pub(crate) fn read_records(records: &cadcraft_doc::foreign::Foreign, copies: &[(Handle, Handle)]) -> ReadRecords {
+    ReadRecords {
+        fits: copies.iter().filter_map(|(from, to)| records.text_fits.get(from).map(|r| (*to, r.clone()))).collect(),
+        tags: copies.iter().filter_map(|(from, to)| records.text_fit_tags.get(from).map(|t| (*to, t.clone()))).collect(),
+    }
+}
+
+/// Give the copies in `d` their originals' read-time text records, so the writer takes a copied
+/// text from a file as read, and keeps its stored baseline start, until it differs from how its
+/// original was read. Without them a copy was judged by distance alone, and one whose string
+/// grew by a letter kept the stale start (#3729). The records are picked before this call, so
+/// nothing else holds the drawing's own while they are added: COPY with a count comes here once
+/// for each copy, and must not copy all of them each time.
+pub(crate) fn keep_read_records(d: &mut cadcraft_doc::Drawing, picked: ReadRecords) {
+    if picked.fits.is_empty() && picked.tags.is_empty() {
+        return;
+    }
+    let f = std::sync::Arc::make_mut(&mut d.foreign);
+    f.text_fits.extend(picked.fits);
+    f.text_fit_tags.extend(picked.tags);
 }
 
 pub(super) fn erase(s: &mut Session, hs: &[Handle]) -> Result<usize> {

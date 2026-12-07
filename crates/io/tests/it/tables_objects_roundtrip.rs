@@ -60,6 +60,21 @@ fn linetype_text_and_shape_elements_round_trip() {
     assert!(r.text_styles.iter().all(|s| !s.name.is_empty()));
 }
 
+/// LTYPE group 50, the rotation of an element's text or shape, is in degrees (#2253).
+#[test]
+fn linetype_element_rotations_are_degrees_in_the_file() {
+    const DXF: &str = "0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLTYPE\n0\nLTYPE\n2\nUP\n73\n2\n49\n0.5\n74\n0\n49\n-0.2\n74\n2\n46\n0.1\n50\n90\n9\nX\n0\nENDTAB\n0\nENDSEC\n0\nEOF\n";
+    let d = read_dxf(DXF.as_bytes()).expect("read");
+    let rotation = d.linetype("UP").expect("UP").pattern[1].rotation;
+    assert!((rotation - std::f64::consts::FRAC_PI_2).abs() < 1e-12, "{rotation}");
+    let written = write_dxf(&d);
+    let lines: Vec<&str> = written.lines().map(str::trim).collect();
+    let groups: Vec<(&str, &str)> = lines.chunks(2).filter_map(|p| Some((*p.first()?, *p.get(1)?))).collect();
+    let at = groups.iter().position(|g| *g == ("2", "UP")).expect("UP written");
+    let (_, degrees) = groups[at..].iter().find(|g| g.0 == "50").expect("group 50");
+    assert!(degrees.parse::<f64>().is_ok_and(|v| (v - 90.0).abs() < 1e-9), "{degrees}");
+}
+
 #[test]
 fn multileader_styles_and_current_style_round_trip() {
     let mut d = Drawing::new_imperial();
