@@ -123,8 +123,9 @@ impl TableRenames {
 
 /// Create a layer with the standard properties.
 pub fn create_layer(drawing: &mut Drawing, name: &str) -> Result<(), CollabError> {
-    let name = name.trim();
-    if name.is_empty() {
+    // The drawing's own spelling is authoritative: `layer.new` keeps leading and trailing spaces,
+    // and the change set must name the layer exactly as the drawing does.
+    if name.trim().is_empty() {
         return Err(CollabError::InvalidName("a layer name cannot be empty".into()));
     }
     if drawing.layers.iter().any(|l| l.name.eq_ignore_ascii_case(name)) {
@@ -136,8 +137,8 @@ pub fn create_layer(drawing: &mut Drawing, name: &str) -> Result<(), CollabError
 
 /// Rename a layer and every entity that names it, in model space, layouts and block definitions.
 pub fn rename_layer(drawing: &mut Drawing, from: &str, to: &str) -> Result<(), CollabError> {
-    let to = to.trim();
-    if to.is_empty() {
+    // As in `create_layer`, validate the trimmed name but keep the drawing's spelling.
+    if to.trim().is_empty() {
         return Err(CollabError::InvalidName("a layer name cannot be empty".into()));
     }
     if drawing.layers.iter().all(|l| !l.name.eq_ignore_ascii_case(from)) {

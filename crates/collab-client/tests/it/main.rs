@@ -271,3 +271,44 @@ fn a_late_gap_does_not_hide_an_offline_session() {
     assert!(matches!(driver.answer(2, &changes(&before, &after), None), Err(DriverError::Gap { .. })));
     assert_eq!(driver.status(), Status::Offline, "a gap does not open a closed link");
 }
+
+#[test]
+fn a_delayed_version_does_not_clear_a_gap() {
+    let before = Drawing::new_metric();
+    let mut driver = Driver::new(before.clone(), 0);
+    let two = changes(&before, &with_point(2.0));
+    let one = changes(&before, &with_point(1.0));
+
+    assert!(matches!(driver.answer(2, &two, None), Err(DriverError::Gap { .. })));
+    assert_eq!(driver.answer(1, &one, None).unwrap(), Event::Applied { version: 1 });
+    assert_eq!(driver.status(), Status::Pending, "version 2 was discarded; a late version 1 is not catching up");
+
+    driver.resync(with_point(2.0), 2);
+    assert_eq!(driver.status(), Status::InSync);
+}
+
+#[test]
+fn a_repeated_answer_settles_a_reconnecting_session() {
+    let mut session = Session::new(Driver::new(Drawing::new_metric(), 0), Loopback::new());
+    session.submit("a1", "one").unwrap();
+    session.transport_mut().close();
+    session.reconnect(Loopback::new()).unwrap();
+    assert_eq!(session.driver().status(), Status::Connecting);
+
+    // The room answered the resent id from its window: a repeated version is still server contact.
+    session.transport_mut().answer(0, &[], Some("a1"));
+    assert_eq!(session.poll(), vec![Outcome::Event(Event::Repeated { version: 0 })]);
+    assert_eq!(session.driver().status(), Status::InSync);
+}
+
+#[test]
+fn a_poisoned_replica_needs_a_snapshot_after_a_reconnect() {
+    let mut driver = Driver::new(Drawing::new_metric(), 0);
+    driver.failed();
+    driver.disconnected();
+    driver.reconnecting();
+
+    assert!(driver.needs_snapshot(), "a reconnect does not repair a poisoned replica");
+    driver.resync(Drawing::new_metric(), 3);
+    assert!(!driver.needs_snapshot());
+}

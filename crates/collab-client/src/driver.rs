@@ -131,7 +131,9 @@ impl Driver {
             return Err(DriverError::Change(error));
         }
         self.version = version;
-        self.behind = false;
+        // `behind` is not cleared here: a gap discards the version that skipped ahead, so only a
+        // snapshot can fill it in. A delayed lower version must not make the replica look caught
+        // up while the missed one is still absent.
         if let Some(request) = request {
             self.complete(request);
         }
@@ -182,6 +184,14 @@ impl Driver {
         self.status = Status::Error;
     }
 
+    /// Whether the replica cannot be used until [`Driver::resync`] replaces it.
+    ///
+    /// Independent of the connection state: a disconnect or reconnect changes `status` but does
+    /// not make a poisoned replica usable.
+    pub fn needs_snapshot(&self) -> bool {
+        self.poisoned || self.status == Status::Error
+    }
+
     fn complete(&mut self, request: &str) {
         if let Some(index) = self.pending.iter().position(|id| id == request) {
             self.pending.remove(index);
@@ -190,9 +200,11 @@ impl Driver {
     }
 
     fn refresh(&mut self) {
-        if matches!(self.status, Status::Offline | Status::Error | Status::Connecting) {
+        if matches!(self.status, Status::Offline | Status::Error) {
             return;
         }
+        // A `Connecting` session settles on its first answer, including a repeated one: the
+        // server has answered, so it is no longer merely dialling.
         self.status = if self.pending.is_empty() && !self.behind { Status::InSync } else { Status::Pending };
     }
 }

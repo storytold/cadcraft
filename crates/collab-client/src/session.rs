@@ -7,7 +7,7 @@
 
 use cadcraft_doc::Drawing;
 
-use crate::driver::{Driver, DriverError, Event, Status};
+use crate::driver::{Driver, DriverError, Event};
 use crate::transport::{Transport, TransportError};
 
 /// What an answer did, or why it could not be applied.
@@ -137,8 +137,11 @@ impl<T: Transport> Session<T> {
     }
 
     /// Whether the replica cannot be used until [`Session::resync`] replaces it.
+    ///
+    /// A version gap is not included: it arrives as [`Outcome::Resync`], which the caller handles
+    /// before the replica is poisoned.
     pub fn needs_snapshot(&self) -> bool {
-        self.driver.status() == Status::Error
+        self.driver.needs_snapshot()
     }
 
     fn retry(&mut self) {

@@ -577,3 +577,23 @@ fn a_created_entity_follows_its_final_anchor() {
     let order: Vec<Handle> = applied.model.iter().map(|e| e.handle).collect();
     assert_eq!(order, [one, two, zero, three]);
 }
+
+/// A layer name is the drawing's own spelling, including spaces: the change set must create it
+/// under that exact name so property lookup and later entities find it.
+#[test]
+fn a_layer_name_keeps_the_drawing_spelling() {
+    let mut drawing = Drawing::new_metric();
+    let mut layer = Layer::new(" WALLS ");
+    layer.color = Color::Index(2);
+    let properties = serde_json::to_value(&layer).unwrap();
+    let create = Change::TableCreate {
+        kind: RecordKind::Layer,
+        id: RecordId(7),
+        name: " WALLS ".into(),
+        properties: Some(properties),
+    };
+
+    apply(&mut drawing, &[create]).unwrap();
+    let stored = drawing.layers.iter().find(|l| l.name == " WALLS ").unwrap();
+    assert_eq!(stored.color, Color::Index(2), "the properties find the layer by the name it was created with");
+}

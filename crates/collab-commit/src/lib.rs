@@ -69,10 +69,13 @@ pub enum CommitError {
 /// The loss is counted before anything is written, so the caller can refuse the commit without
 /// producing bytes; [`may_publish`] is that refusal. The session is not changed.
 pub fn plan(session: &Session, version: u64, format: CommitFormat) -> Result<CommitPlan, CommitError> {
-    let drawing = session.doc().map_err(|_| CommitError::NoDrawing)?;
+    // The file an ordinary save writes: the host drawing while the Block Editor is open, not the
+    // block's objects being edited. `loss_on_save` counts on that same drawing, so the bytes and
+    // the `not_saved` list describe one file.
+    let drawing = session.state().map_err(|_| CommitError::NoDrawing)?.drawing();
     let path = format.file_name();
     let not_saved = loss_on_save(session, path);
-    let bytes = write_with(drawing, path, &SaveOptions::default())
+    let bytes = write_with(drawing.as_ref(), path, &SaveOptions::default())
         .map_err(|error| CommitError::Io { format, reason: error.to_string() })?;
     Ok(CommitPlan { version, bytes, not_saved })
 }
@@ -88,8 +91,10 @@ pub fn may_publish(plan: &CommitPlan) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+
     use cadcraft_doc::geom::Vec3;
-    use cadcraft_doc::{Common, Drawing, EntityKind, Point, Space};
+    use cadcraft_doc::{Block, Common, Drawing, EntityKind, Point, Space};
     use cadcraft_engine::DocState;
 
     fn session(drawing: Drawing) -> Session {
@@ -123,6 +128,27 @@ mod tests {
     fn an_empty_session_has_nothing_to_commit() {
         let error = plan(&Session::empty(), 1, CommitFormat::Dxf).unwrap_err();
         assert!(matches!(error, CommitError::NoDrawing));
+    }
+
+    /// While the Block Editor is open, `session.doc()` is the block's drawing; an ordinary save
+    /// writes the host. A commit must publish the same drawing the save writes.
+    #[test]
+    fn a_commit_while_the_block_editor_is_open_writes_the_host_drawing() {
+        let mut drawing = Drawing::new_metric();
+        a_point(&mut drawing);
+        drawing.blocks.insert("DOOR".into(), Arc::new(Block::new("DOOR")));
+        let mut session = session(drawing);
+        session.state_mut().unwrap().open_block_editor("DOOR", true).unwrap();
+
+        // Draw in the editor: this point belongs to the block being edited, not to the host file.
+        let editor = session.doc_mut().unwrap();
+        editor
+            .add(&Space::Model, Common::default(), EntityKind::Point(Point { p: Vec3::new(9.0, 0.0, 0.0), angle: 0.0 }))
+            .unwrap();
+
+        let plan = plan(&session, 3, CommitFormat::Dxf).unwrap();
+        let reopened = cadcraft_io::read(&plan.bytes, "commit.dxf").unwrap();
+        assert_eq!(reopened.model, session.state().unwrap().drawing().model, "the host drawing, not the editor's");
     }
 
     #[test]
