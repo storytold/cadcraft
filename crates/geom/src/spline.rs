@@ -164,6 +164,12 @@ impl Spline {
         if wsum.abs() > 1e-300 { p / wsum } else { p }
     }
 
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "Span and segment counts are capped at MAX_SAMPLES; shares are nonnegative fractions of it before conversion."
+    )]
     pub fn tessellate(&self, tol: f64) -> Vec<Vec2> {
         if !self.is_valid() {
             return self.control.clone();
@@ -179,34 +185,32 @@ impl Spline {
                     .windows(2)
                     .filter_map(|w| w.first().zip(w.get(1)).map(|(a, b)| a.dist(*b)))
                     .sum();
-                (a, b, self.segments_for(length / tol.max(1e-9)).max(1))
+                (a, b, length)
             })
             .collect();
         if spans.is_empty() || spans.len() > MAX_SAMPLES {
             return self.samples(self.sample_count(tol).max(1)).collect();
         }
-        // Each span gets the samples its own control polygon calls for when they fit. If their
-        // sum exceeds the global cap, reserve one segment for each and share the rest in
-        // proportion to the remaining per-span requests.
-        let requested: usize = spans.iter().map(|s| s.2).sum();
+        // The whole spline takes the segments its control polygon calls for (`sample_count`,
+        // scale-free and with its floor), but at least one per knot span, so each span's ends
+        // (and a corner at a repeated knot) are kept. After that one, the rest is shared in
+        // proportion to the spans' control-polygon lengths, evenly when no length is usable. A
+        // span's own floor would multiply the count by the number of spans (#3920).
         let base = spans.len();
-        let available = MAX_SAMPLES - base;
-        let requested_extra = requested - base;
-        let extra = requested_extra.min(available);
+        let extra = self.sample_count(tol).clamp(base, MAX_SAMPLES) - base;
+        let total: f64 = spans.iter().map(|s| s.2).sum();
+        let weighted = total.is_finite() && total > 0.0;
         let (lo, hi) = self.domain();
         let mut out = Vec::with_capacity(base + extra + 1);
-        let (mut acc, mut used) = (0usize, 0usize);
-        for (a, b, wanted) in spans {
-            acc += wanted - 1;
-            let upto = if requested_extra == 0 {
-                0
-            } else {
-                let numerator = u64::try_from(extra).unwrap_or(u64::MAX) * u64::try_from(acc).unwrap_or(u64::MAX);
-                let denominator = u64::try_from(requested_extra).unwrap_or(u64::MAX);
-                usize::try_from(numerator / denominator).unwrap_or(extra)
-            };
-            let seg = 1 + upto - used;
-            used = upto;
+        let (mut acc, mut used) = (0.0, 0usize);
+        for (a, b, length) in spans {
+            // Rounded on the running total, so the extra segments add up to `extra`; the
+            // fraction first, at most 1, so a huge length can't overflow.
+            acc += if weighted { length } else { 1.0 };
+            let whole = if weighted { total } else { base as f64 };
+            let upto = ((extra as f64 * (acc / whole).min(1.0)) as usize).min(extra);
+            let seg = 1 + upto.saturating_sub(used);
+            used = used.max(upto);
             let divisor = u32::try_from(seg).map(f64::from).unwrap_or(1.0);
             out.push(self.eval_valid(a, lo, hi));
             let mut previous = a;

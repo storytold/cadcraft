@@ -757,3 +757,92 @@ fn tessellation_with_nonfinite_control_coordinates_does_not_underflow_the_span_b
         assert!(!points.is_empty() && points.len() <= MAX_SAMPLES + 1);
     }
 }
+
+/// The knot spans of [`wavy_ring`].
+const RING_SPANS: usize = 120;
+
+/// A cubic of `RING_SPANS` uniform knot spans that closes on itself: a ring of `radius` with
+/// seventeen small waves (#3920's synthetic block).
+#[expect(clippy::cast_precision_loss, reason = "A few hundred control points, exact as f64.")]
+fn wavy_ring(radius: f64) -> Spline {
+    let n = RING_SPANS + 3;
+    let control = (0..n)
+        .map(|i| {
+            let a = std::f64::consts::TAU * i as f64 / (n - 1) as f64;
+            let r = radius * (1.0 + 0.03 * (17.0 * a).sin());
+            Vec2::new(r * a.cos(), r * a.sin())
+        })
+        .collect();
+    let s = Spline::from_control(control, 3);
+    assert_eq!(s.knot_spans().count(), RING_SPANS);
+    s
+}
+
+/// How far the dense samples of `s` lie from the polyline `pts`.
+#[expect(clippy::cast_precision_loss, reason = "Test sample counts are small.")]
+fn deviation(s: &Spline, pts: &[Vec2]) -> f64 {
+    let (lo, hi) = s.domain();
+    let to_segment = |p: Vec2, a: Vec2, b: Vec2| {
+        let d = b - a;
+        let t = if d.dot(d) > 0.0 { ((p - a).dot(d) / d.dot(d)).clamp(0.0, 1.0) } else { 0.0 };
+        p.dist(a + d * t)
+    };
+    let dense = 20 * s.knot_spans().count().max(1);
+    (0..=dense)
+        .map(|i| s.eval(lo + (hi - lo) * i as f64 / dense as f64))
+        .map(|p| pts.windows(2).map(|w| to_segment(p, w[0], w[1])).fold(f64::INFINITY, f64::min))
+        .fold(0.0, f64::max)
+}
+
+/// A spline with many knot spans samples by its tolerance (#3920, #3872): coarse enough, each
+/// span is one segment, rational or not, and a small copy takes fewer points than a large one.
+#[test]
+fn many_span_tessellation_follows_the_tolerance() {
+    let ring = wavy_ring(10.0);
+    let rational = Spline { weights: (0..ring.control.len()).map(|i| if i % 2 == 0 { 1.0 } else { 0.8 }).collect(), ..ring.clone() };
+    for s in [ring, rational] {
+        let coarse = s.tessellate(10.0).len();
+        assert!(coarse <= 2 * RING_SPANS + 1, "{coarse} points at a tolerance the size of the ring");
+        assert!(coarse < s.tessellate(0.01).len());
+    }
+    let (small, large) = (wavy_ring(0.1).tessellate(0.01).len(), wavy_ring(1.0).tessellate(0.01).len());
+    assert!(small < large, "radius 0.1: {small} points, radius 1: {large}");
+}
+
+/// With fewer samples per span the curve still stays within the tolerance asked for.
+#[test]
+fn span_sampling_stays_within_the_tolerance() {
+    let peak = Spline {
+        degree: 2,
+        knots: vec![0.0, 0.0, 0.0, 0.05, 0.05, 0.08, 0.08, 1.0, 1.0, 1.0],
+        control: [(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (3.0, 10.0), (4.0, 0.0), (5.0, 0.0), (6.0, 0.0)].map(|(x, y)| Vec2::new(x, y)).to_vec(),
+        ..Spline::default()
+    };
+    let loop_ = Spline::from_control([(0.0, 0.0), (4.0, 3.0), (-1.0, 3.0), (3.0, 0.0)].map(|(x, y)| Vec2::new(x, y)).to_vec(), 3);
+    let mut seed = 5_u64;
+    let quintic = Spline::from_control((0..12).map(|_| Vec2::new(noise(&mut seed), noise(&mut seed))).collect(), 5);
+    let mut all = vec![peak, loop_, quintic, wiggly(false), wavy_ring(1.0), wavy_ring(10.0), rectangle(1.0)];
+    all.extend(samples());
+    for s in all {
+        let size = Bounds2::from_points(s.control.iter().copied());
+        let size = size.min.dist(size.max);
+        for rel in [1.0, 0.1, 1e-2, 1e-3] {
+            let tol = rel * size;
+            let pts = s.tessellate(tol);
+            let off = deviation(&s, &pts);
+            assert!(off <= tol, "degree {} with {} control points at tolerance {tol}: {off} off", s.degree, s.control.len());
+        }
+    }
+}
+
+/// Callers pass absolute tolerances (1e-3 in snaps, offsets, hatch boundaries), so a spline far
+/// smaller than the tolerance keeps the scale-free floor of eight segments per degree that
+/// `sample_count` gives a whole spline, rather than one segment per span.
+#[test]
+fn a_tiny_spline_keeps_the_whole_spline_floor() {
+    let fit = Spline::from_fit_points(&[Vec2::new(0.0, 0.0), Vec2::new(1.0, 2.0), Vec2::new(3.0, 1.0), Vec2::new(4.0, 4.0), Vec2::new(6.0, 0.0)]);
+    let tiny = scaled(&fit, 1e-3);
+    assert!(tiny.knot_spans().count() < 8 * tiny.degree);
+    let pts = tiny.tessellate(1.0);
+    assert!(pts.len() > 8 * tiny.degree, "{} points", pts.len());
+}
