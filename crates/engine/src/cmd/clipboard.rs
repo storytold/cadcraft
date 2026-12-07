@@ -78,6 +78,8 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     let ents = s.clipboard.clone();
     let defs = s.clipboard_source.as_ref().map(|c| c.defs.clone());
     let space = s.space();
+    // The handles the objects had name them only in the drawing they were copied from.
+    let same_drawing = from_active(s);
     let d = s.doc_mut()?;
     let renames = defs.as_ref().map(|x| merge(d, x)).unwrap_or_default();
     let mut out = Vec::new();
@@ -100,6 +102,9 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
         super::groups::replicate_groups_from(d, &c.groups, &copies);
     } else {
         super::groups::replicate_groups_for_copies(d, &copies);
+    }
+    if same_drawing {
+        super::modify::keep_read_records(d, &copies);
     }
     s.set_selection(out.clone());
     Ok(out)

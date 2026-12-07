@@ -83,3 +83,44 @@ fn properties_set_counts_only_objects_it_changed() {
     let r = s.execute("properties.set", &json!({ "handles": some, "height": 6 })).unwrap();
     assert_eq!(r["changed"].as_u64(), Some(handles.len() as u64), "{r}");
 }
+
+/// A copy of a justified text read from a file, by COPY or through the clipboard, is saved with
+/// the baseline start of what it shows once its string changes. Its stored point lies a little
+/// off CADCraft's own, as one from a program with another font does, and a letter more moves the
+/// start by less than that may be off (#3729).
+#[test]
+fn an_edited_copy_of_a_text_from_a_file_refreshes_its_saved_insertion_point() {
+    // A centred text, saved with a baseline start a little right of CADCraft's own, and opened.
+    let (s, handles) = opened(&["C"]);
+    let mut d = s.doc().unwrap().clone();
+    d.modify_entity(handles[0], |e| {
+        if let EntityKind::Text(t) = &mut e.kind {
+            t.insert.x += 0.3;
+        }
+    })
+    .unwrap();
+    std::sync::Arc::make_mut(&mut d.foreign).text_fits.clear();
+    let read = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
+    let original = text_of(&read, handles[0]);
+    assert!(!starts_at(&read, &original, original.insert), "the stored point is not CADCraft's own");
+    let copies: [&[(&str, Value)]; 2] =
+        [&[("copy", json!({ "delta": [0, 50] }))], &[("copyclip", json!({})), ("pasteclip", json!({ "at": [0, 50] }))]];
+    for steps in copies {
+        let mut s = Session::empty();
+        s.open_drawing(read.clone(), "Opened", None);
+        let mut r = Value::Null;
+        for (cmd, params) in steps {
+            let mut p = params.clone();
+            p["handles"] = json!([handles[0].hex()]);
+            r = s.execute(cmd, &p).unwrap();
+        }
+        let copy = Handle::parse_hex(r["handles"][0].as_str().unwrap()).unwrap();
+        s.execute("textedit", &json!({ "handle": copy.hex(), "text": format!("{BEFORE}K") })).unwrap();
+        let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(s.doc().unwrap()).as_bytes()).unwrap();
+        let now = text_of(s.doc().unwrap(), copy);
+        let saved = text_of(&back, copy);
+        assert!(starts_at(s.doc().unwrap(), &now, saved.insert), "{steps:?}: group 10 {:?} is not where the baseline starts", saved.insert);
+        // The original, untouched, keeps the point it was read with.
+        assert_eq!(text_of(&back, handles[0]).insert, original.insert, "{steps:?}");
+    }
+}

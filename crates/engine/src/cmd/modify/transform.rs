@@ -114,8 +114,25 @@ fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, edit: impl Fn(&mut 
     }
     if copy && !copies.is_empty() {
         crate::cmd::groups::replicate_groups_for_copies(d, &copies);
+        keep_read_records(d, &copies);
     }
     Ok(out)
+}
+
+/// Give each copy (`(original, copy)`, both in `d`) its original's read-time text records, so
+/// the writer takes a copied text from a file as read, and keeps its stored baseline start, until
+/// it differs from how its original was read. Without them a copy was judged by distance alone,
+/// and one whose string grew by a letter kept the stale start (#3729).
+pub(crate) fn keep_read_records(d: &mut cadcraft_doc::Drawing, copies: &[(Handle, Handle)]) {
+    let f = &d.foreign;
+    let fits: Vec<_> = copies.iter().filter_map(|(from, to)| f.text_fits.get(from).map(|r| (*to, r.clone()))).collect();
+    let tags: Vec<_> = copies.iter().filter_map(|(from, to)| f.text_fit_tags.get(from).map(|t| (*to, t.clone()))).collect();
+    if fits.is_empty() && tags.is_empty() {
+        return;
+    }
+    let f = std::sync::Arc::make_mut(&mut d.foreign);
+    f.text_fits.extend(fits);
+    f.text_fit_tags.extend(tags);
 }
 
 pub(super) fn erase(s: &mut Session, hs: &[Handle]) -> Result<usize> {
