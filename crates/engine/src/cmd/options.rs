@@ -99,7 +99,7 @@ pub fn apply(s: &mut Session, values: &Value) -> Result<()> {
     // When one of the values is a drawing variable, the drawing as it is: put back whole on a
     // refusal, it is the same drawing again, so not marked as changed either.
     let touches_drawing = obj.keys().any(|k| DRAWING_VARS.iter().any(|v| v.eq_ignore_ascii_case(k.trim())));
-    let drawing = if touches_drawing { s.state().ok().map(|st| st.doc.clone()) } else { None };
+    let drawing = if touches_drawing { s.try_state().map(|st| st.doc.clone()) } else { None };
     let put_back = |s: &mut Session| {
         s.settings = before.clone();
         if let (Some(doc), Ok(st)) = (&drawing, s.state_mut()) {

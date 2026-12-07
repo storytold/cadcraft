@@ -81,7 +81,7 @@ pub(crate) fn holds_ole_frame(s: &Session, hs: &[Handle], copy: bool) -> Result<
 
 /// `p` at the current elevation (ELEVATION), the Z AutoCAD gives a point entered without one.
 pub(crate) fn at_elevation(s: &Session, p: Vec2) -> Vec3 {
-    let z = s.doc().map(|d| d.header.f64("ELEVATION", 0.0)).ok().filter(|z| z.is_finite());
+    let z = s.try_doc().map(|d| d.header.f64("ELEVATION", 0.0)).filter(|z| z.is_finite());
     Vec3::new(p.x, p.y, z.unwrap_or(0.0))
 }
 
