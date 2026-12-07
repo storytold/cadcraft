@@ -742,11 +742,11 @@ fn bounds_in<'a>(
                 if ins.cols > 1 || ins.rows > 1 {
                     // The grid's four corner copies (as many as are drawn): turned, the far corner
                     // alone misses the side ones.
-                    let (cols, rows) =
-                        (f64::from(ins.cols.clamp(1, 10_000).saturating_sub(1)), f64::from(ins.rows.clamp(1, 10_000).saturating_sub(1)));
+                    let (rows, cols) = ins.array_size();
+                    let (last_row, last_col) = (rows.saturating_sub(1), cols.saturating_sub(1));
                     let one = b;
-                    for (c, r) in [(cols, 0.0), (0.0, rows), (cols, rows)] {
-                        let off = Vec2::new(ins.col_spacing * c, ins.row_spacing * r).rotate(ins.rotation);
+                    for (r, c) in [(0, last_col), (last_row, 0), (last_row, last_col)] {
+                        let off = ins.copy_offset(r, c);
                         b = b.union(&Bounds2::from_points(one.corners().map(|p| p + off)));
                     }
                 }

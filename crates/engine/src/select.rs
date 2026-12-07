@@ -364,18 +364,12 @@ fn insert_text_outlines(d: &Drawing, e: &Entity, ins: &cadcraft_doc::Insert, vie
     if local.is_empty() {
         return out;
     }
-    let place = ins.transform(blk.base.xy());
-    let (cols, rows) = (ins.cols.clamp(1, 10_000), ins.rows.clamp(1, 10_000));
-    'copies: for r in 0..rows {
-        for c in 0..cols {
-            let off = Vec2::new(ins.col_spacing * f64::from(c), ins.row_spacing * f64::from(r)).rotate(ins.rotation);
-            let m = cadcraft_geom::Mat3::translate(off).then_before(place);
-            for o in &local {
-                if out.len() >= MAX_COPY_TEXT_OUTLINES {
-                    break 'copies;
-                }
-                out.push(o.iter().map(|q| m.apply(*q)).collect());
+    'copies: for m in ins.copy_transforms(blk.base.xy()) {
+        for o in &local {
+            if out.len() >= MAX_COPY_TEXT_OUTLINES {
+                break 'copies;
             }
+            out.push(o.iter().map(|q| m.apply(*q)).collect());
         }
     }
     out
