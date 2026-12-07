@@ -74,6 +74,15 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
         return;
     }
     if let Some(blk) = ctx.d.block(&ins.block) {
+        // An external reference whose file was not found or could not be loaded, and so has no
+        // contents, draws its stored path at the insertion point instead of nothing (its
+        // attributes, if it has any, follow as for any reference).
+        if let Some(path) = blk.xref_path.as_deref()
+            && matches!(blk.xref_status, cadcraft_doc::XrefStatus::NotFound | cadcraft_doc::XrefStatus::Unresolved)
+            && blk.entities.is_empty()
+        {
+            missing_xref(b, ctx, e, ins, path);
+        }
         // ATTMODE (ATTDISP) for the block's constant attributes, as for its other attributes.
         let attmode = ctx.d.header.i64("ATTMODE", 1);
         // The reference's attributes by tag, gathered at the first constant definition that asks
@@ -138,6 +147,45 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
             b.spend();
         }
     }
+}
+
+/// The stand-in for a missing external reference: its stored path as a line of text at the
+/// insertion point, along the reference's rotation, TEXTSIZE high at the reference's scale. The
+/// path is shown as stored: `%` and `\` are written as text codes, so a `%%d` or `\U+` in it is
+/// not read as one. Control characters (a line break, a tab, an escape) are left out. A path
+/// longer than 260 characters shows its last 257 after `...`, so the file name stays.
+fn missing_xref(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert, path: &str) {
+    const MAX: usize = 260;
+    let shown: Vec<char> = path.chars().filter(|c| !c.is_control()).collect();
+    let (dots, tail) = match shown.len().checked_sub(MAX) {
+        Some(over) if over > 0 => ("...", shown.get(over + 3..).unwrap_or_default()),
+        _ => ("", shown.as_slice()),
+    };
+    let size = ctx.d.header.f64("TEXTSIZE", 2.5);
+    let size = if size.is_finite() && size > 0.0 { size } else { 2.5 };
+    let scale = ins.scale.x.abs().max(ins.scale.y.abs());
+    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    let text = cadcraft_doc::Text {
+        insert: ins.insert,
+        align_pt: None,
+        height: size * scale,
+        value: std::iter::once(dots.to_string())
+            .chain(tail.iter().map(|&c| match c {
+                '%' => "%%%".to_string(),
+                '\\' => "%%092".to_string(),
+                c => c.to_string(),
+            }))
+            .collect(),
+        rotation: ins.rotation,
+        width_factor: 1.0,
+        oblique: 0.0,
+        style: "Standard".into(),
+        halign: cadcraft_doc::HAlign::Left,
+        valign: cadcraft_doc::VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
+    };
+    entity(b, ctx, &Entity { handle: e.handle, common: e.common.clone(), kind: EntityKind::Text(text) });
 }
 
 /// A constant attribute definition `a` (`be`) of reference `ins`'s block as the text it draws:
