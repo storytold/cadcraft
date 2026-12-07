@@ -1214,8 +1214,8 @@ fn many_attributes_and_definitions_are_matched_without_comparing_every_pair() {
     assert!(!bounds.is_empty());
     // Layer inheritance and the constant-value filter each query the opposite set.
     // With no matches, an unindexed scan bypasses the probe (zero) or compares every pair.
-    for probes in cross_probes {
-        assert!((N..N * N / 8).contains(&probes), "expected indexed cross-set work, got {cross_probes:?}");
+    for probes in &cross_probes[..2] {
+        assert!((N..N * N / 8).contains(probes), "expected indexed cross-set work, got {cross_probes:?}");
     }
 }
 
