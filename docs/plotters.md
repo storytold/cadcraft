@@ -39,7 +39,9 @@ The computer's printers come next, listed in the background (a dialog never wait
 - macOS and Linux: the CUPS destinations (`lpstat -e`), each with its PPD's papers and printable
   areas. A queue without a PPD file the user can read (a driverless IPP printer, or a PPD only
   root can read) takes its papers from `lpoptions -p NAME -l`, with the 4.23 mm margins IPP
-  printers commonly report. With a remote CUPS server (`CUPS_SERVER`, `client.conf`; `lpstat -H`
+  printers commonly report. `lpoptions` doesn't give the printer's own margins, so those are an
+  assumption: if a printer clips the plot's edges, make a copy of it (PLOTTERMANAGER `new`,
+  `from` the printer) and give its papers wider margins. With a remote CUPS server (`CUPS_SERVER`, `client.conf`; `lpstat -H`
   names it) every queue's papers come from `lpoptions`, which asks that server, never from the
   local PPD files. Queues are asked at once; one that hasn't answered in 6 s is left out of that
   listing. `lpstat -d` names the default printer. A plot is the PDF the PDF

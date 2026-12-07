@@ -5538,3 +5538,19 @@ fn window_pages_keep_the_plot_stamp_on_every_sheet() {
         );
     }
 }
+
+/// Review of #2171: a model-space window plot to PNG shows a line crossing the window only
+/// inside it, as PDF clips it, not running on to the edges of the sheet.
+#[test]
+fn png_window_plot_clips_geometry_crossing_the_window() {
+    let mut d = Drawing::new_metric();
+    let line = |a: [f64; 2], b: [f64; 2]| EntityKind::Line(Line { a: Vec3::new(a[0], a[1], 0.0), b: Vec3::new(b[0], b[1], 0.0) });
+    d.add(&Space::Model, Common::default(), line([-1000.0, 5.0], [1000.0, 5.0])).unwrap();
+    d.add(&Space::Model, Common::default(), line([0.0, 0.0], [10.0, 10.0])).unwrap();
+    let o = serde_json::json!({"output": "png", "resolution": 50, "width": 210, "height": 297, "landscape": true, "window": [[0, 0], [10, 10]]});
+    let pm = tiny_skia::Pixmap::decode_png(&plotter::plot(&d, &Space::Model, &o).unwrap()).unwrap();
+    let inked = |x: u32| (0..pm.height()).any(|y| pm.pixel(x, y).is_some_and(|c| c.red() < 200 || c.green() < 200 || c.blue() < 200));
+    let (w, edge) = (pm.width(), pm.width() / 10);
+    assert!((w / 2 - 5..w / 2 + 5).any(inked), "the window's content is drawn");
+    assert!(!(0..edge).chain(w - edge..w).any(inked), "nothing beyond the window, at either side of the sheet");
+}

@@ -44,3 +44,18 @@ fn a_printer_still_being_listed_is_waited_for_and_wins_over_a_user_device() {
     let r = s.execute("plot", &json!({ "layout": "Model", "device": "Office_T120" })).unwrap();
     assert_eq!(r["job"], "Office_T120-1", "the printer, not the user plotter: {r}");
 }
+
+/// Review of #2171: PLOTTERMANAGER set and delete of a printer still being listed wait for the
+/// listing and refuse the system printer, rather than edit or delete a user device of the same
+/// name made meanwhile.
+#[test]
+fn set_and_delete_of_a_printer_still_being_listed_are_refused() {
+    set_plotter_store(PlotterStore::memory());
+    set_system_printers(SystemPrinters { list: printers, print });
+    let mut s = Session::new();
+    s.execute("plottermanager", &json!({ "action": "new", "name": "Office_T120" })).unwrap();
+    let set = s.execute("plottermanager", &json!({ "action": "set", "name": "Office_T120", "description": "mine" }));
+    assert!(set.as_ref().is_err_and(|e| e.to_string().contains("system printer")), "{set:?}");
+    let delete = s.execute("plottermanager", &json!({ "action": "delete", "name": "Office_T120" }));
+    assert!(delete.as_ref().is_err_and(|e| e.to_string().contains("system printer")), "{delete:?}");
+}

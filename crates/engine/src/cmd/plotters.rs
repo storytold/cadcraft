@@ -1026,7 +1026,9 @@ fn run_plottermanager(_s: &mut Session, p: &Value) -> Result<Value> {
             if is_builtin(&name) {
                 return Err(bad(cmd, format!("`{name}` is built in: make a copy with action new, from `{name}`")));
             }
-            let mut c = find_device(&name).ok_or_else(|| unknown_device(cmd, &name))?;
+            // Waits for a listing under way, as get does: a system printer of that name wins over
+            // a user device file and is refused, whenever the call comes.
+            let mut c = named_device(&name).ok_or_else(|| unknown_device(cmd, &name))?;
             if c.system {
                 return Err(system_read_only(cmd, &c.name));
             }
@@ -1043,7 +1045,7 @@ fn run_plottermanager(_s: &mut Session, p: &Value) -> Result<Value> {
             if is_builtin(&name) {
                 return Err(bad(cmd, format!("`{name}` is built in and can't be deleted")));
             }
-            let c = find_device(&name).ok_or_else(|| unknown_device(cmd, &name))?;
+            let c = named_device(&name).ok_or_else(|| unknown_device(cmd, &name))?;
             if c.system {
                 return Err(system_read_only(cmd, &c.name));
             }

@@ -994,6 +994,35 @@ mod tests {
         assert_eq!(build(true), build(false), "a line in the margin is clipped away");
     }
 
+    /// Review of #2171: a line crossing a saved window's edge shows only inside the window, fitted
+    /// or plotted at a scale, as the PDF clips it: ink reaches no further sideways than for a line
+    /// that stops at the window.
+    #[test]
+    fn preview_clips_geometry_crossing_a_saved_window() {
+        let ink_span = |from: f64, to: f64, fit: bool| {
+            let mut s = Session::new();
+            s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+            s.execute("line", &json!({ "points": [[from, 30.0], [to, 30.0]] })).unwrap();
+            s.execute("pagesetup", &json!({ "layout": "Layout1", "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10] })).unwrap();
+            let page = &mut s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+            // A tall window: fitted, it leaves the sheet's sides free.
+            page.plot_area = "window".into();
+            page.plot_window = [0.0, 0.0, 60.0, 100.0];
+            page.scale_to_fit = fit;
+            page.scale = 1.0;
+            page.center = true;
+            let data = s.execute("preview", &json!({ "layout": "Layout1", "width": 600 })).unwrap()["data"].as_str().unwrap_or_default().to_string();
+            let pm = tiny_skia::Pixmap::decode_png(&base64_decode(&data).unwrap()).unwrap();
+            let inked = |x: u32| (0..pm.height()).any(|y| pm.pixel(x, y).is_some_and(|c| c.red() < 128));
+            let xs: Vec<u32> = (0..pm.width()).filter(|x| inked(*x)).collect();
+            (xs.first().copied().unwrap_or(0), xs.last().copied().unwrap_or(0))
+        };
+        for fit in [true, false] {
+            let (inside, crossing) = (ink_span(0.0, 60.0, fit), ink_span(-500.0, 500.0, fit));
+            assert!(crossing.0 + 2 >= inside.0 && crossing.1 <= inside.1 + 2, "fit {fit}: {crossing:?} reaches past {inside:?}");
+        }
+    }
+
     /// On a tall sheet the height cap makes the view scale and centre the sheet in the image; the
     /// printable clip must follow it, so ink in the margin is still blanked.
     #[test]
