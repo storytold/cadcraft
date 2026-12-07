@@ -807,6 +807,29 @@ fn many_span_tessellation_follows_the_tolerance() {
     assert!(small < large, "radius 0.1: {small} points, radius 1: {large}");
 }
 
+/// The knots of `spans` quadratic spans that meet with a double knot, each `width` wide.
+fn bezier_knots(spans: u32, width: f64) -> Vec<f64> {
+    let mut knots = vec![0.0; 3];
+    knots.extend((1..spans).flat_map(|i| [f64::from(i) * width; 2]));
+    knots.extend([f64::from(spans) * width; 3]);
+    knots
+}
+
+/// `n` control points at the origin, the second one raised to `height`.
+fn one_raised(n: usize, height: f64) -> Vec<Vec2> {
+    (0..n).map(|i| Vec2::new(0.0, if i == 1 { height } else { 0.0 })).collect()
+}
+
+/// A span is taken as flat only when each weight it uses is positive: with fewer weights than
+/// control points the rest are 1, and one that is not positive lets the span leave its hull.
+#[test]
+fn a_span_with_a_weight_that_is_not_positive_is_not_taken_as_flat() {
+    let s = Spline { degree: 2, knots: bezier_knots(17, 1.0), control: one_raised(35, 0.5), weights: vec![1.0, -0.9], ..Spline::default() };
+    let pts = s.tessellate(1.0);
+    let off = deviation(&s, &pts);
+    assert!(off <= 1.0, "{off} off at tolerance 1");
+}
+
 /// With fewer samples per span the curve still stays within the tolerance asked for.
 #[test]
 fn span_sampling_stays_within_the_tolerance() {
@@ -826,7 +849,10 @@ fn span_sampling_stays_within_the_tolerance() {
     knots.extend([120.0; 3]);
     let control = (0..=240).map(|i| Vec2::new(f64::from(i), if i == 1 { 10.0 } else { 0.0 })).collect();
     let arch = Spline { degree: 2, knots, control, ..Spline::default() };
-    let mut all = vec![peak, loop_, quintic, arch, wiggly(false), wavy_ring(1.0), wavy_ring(10.0), rectangle(1.0)];
+    // The same kind of arch over knots so large that their bare differences take a second
+    // derivative to zero.
+    let huge = Spline { degree: 2, knots: bezier_knots(17, 1e200), control: one_raised(35, 10.0), ..Spline::default() };
+    let mut all = vec![peak, loop_, quintic, arch, huge, wiggly(false), wavy_ring(1.0), wavy_ring(10.0), rectangle(1.0)];
     all.extend(samples());
     for s in all {
         let size = Bounds2::from_points(s.control.iter().copied());

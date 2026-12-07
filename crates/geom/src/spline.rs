@@ -193,8 +193,9 @@ impl Spline {
                     self.span_sag_segments(j, b - a, tol)
                 } else {
                     // With positive weights the span and its chord lie in the hull of its
-                    // control points, which is no wider than their polygon is long.
-                    let positive = self.weights.get(j..=j + self.degree).is_none_or(|w| w.iter().all(|w| *w > 0.0));
+                    // control points, which is no wider than their polygon is long. A control
+                    // point past the end of the weights has weight 1, as in `eval_valid`.
+                    let positive = (j..=j + self.degree).all(|i| self.weights.get(i).is_none_or(|w| *w > 0.0));
                     (positive && length <= tol).then_some(1)
                 };
                 (a, b, length, need.unwrap_or_else(|| self.segments_for(length / tol)).max(1))
@@ -282,7 +283,10 @@ impl Spline {
     /// the largest of the second derivative's control points (its convex hull). The first
     /// derivative's control points are `p (P[i+1] - P[i]) / (u[i+p+1] - u[i+1])`, the second's
     /// the same of those with `p - 1` and `u[i+p+1] - u[i+2]`; each knot difference contains
-    /// the span, so none is zero. At least one; `None` when the bound is not finite (huge or
+    /// the span, so none is zero. Both are taken in the span's own parameter (0 to 1): the
+    /// span's width over each knot difference is at most 1, where the bare differences of a
+    /// huge knot vector would take the second derivative to zero and those of a tiny one to
+    /// infinity. At least one; `None` when the bound is not finite (huge or
     /// non-finite coordinates or knots).
     #[expect(
         clippy::cast_possible_truncation,
@@ -293,14 +297,14 @@ impl Spline {
     fn span_sag_segments(&self, j: usize, width: f64, tol: f64) -> Option<usize> {
         let p = self.degree;
         let knot = |i: usize| self.knots.get(i).copied();
-        let first = |i: usize| Some((*self.control.get(i + 1)? - *self.control.get(i)?) * (p as f64 / (knot(i + p + 1)? - knot(i + 1)?)));
+        let first = |i: usize| Some((*self.control.get(i + 1)? - *self.control.get(i)?) * (p as f64 * (width / (knot(i + p + 1)? - knot(i + 1)?))));
         let mut most = 0.0_f64;
         for i in j..(j + p).saturating_sub(1) {
-            let second = ((first(i + 1)? - first(i)?) * ((p - 1) as f64 / (knot(i + p + 1)? - knot(i + 2)?))).len();
+            let second = ((first(i + 1)? - first(i)?) * ((p - 1) as f64 * (width / (knot(i + p + 1)? - knot(i + 2)?)))).len();
             // A NaN counts as unbounded, which `max` would drop.
             most = if second.is_nan() { f64::INFINITY } else { most.max(second) };
         }
-        let n = (width * (most / (8.0 * tol)).sqrt()).ceil();
+        let n = (most / (8.0 * tol)).sqrt().ceil();
         n.is_finite().then(|| n.clamp(1.0, MAX_SAMPLES as f64) as usize)
     }
 
