@@ -2917,4 +2917,10 @@ fn native_dialog_shortcut_keeps_the_callbacks_typed_answer() {
     crate::menus::activate(&mut app, "circle");
     assert_eq!(app.cmd.buffer, "3,4");
     assert!(app.session.dialog_active() && app.session.running.is_none());
+    // A paste held for the clipboard runs by command id, on its own path.
+    for id in ["pasteclip", "pasteblock", "pasteorig"] {
+        crate::clipboard::run_read(&mut app, id);
+        assert_eq!(app.cmd.buffer, "3,4", "{id}");
+        assert!(app.session.dialog_active() && app.session.running.is_none(), "{id}");
+    }
 }
