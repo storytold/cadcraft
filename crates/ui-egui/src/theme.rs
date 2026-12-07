@@ -324,13 +324,7 @@ pub fn mono() -> FontId {
 /// `Telu`, `Knda`, `Mlym`, `Sinh`) on demand from installed system fonts via [`SystemCandidates`].
 pub fn ui_fonts() -> craft_ui::fonts::UiFonts<'static> {
     static I18N_SCRIPTS: craft_ui::fonts::I18nScripts = craft_ui::fonts::I18nScripts;
-    let mut fonts = craft_ui::fonts::UiFonts::new(&I18N_SCRIPTS)
-        .craft_faces(craft_embedded_faces())
-        .egui_face("Hack", &[craft_ui::fonts::FontRef::proportional()])
-        .egui_face("Inter-Regular", &[craft_ui::fonts::FontRef::monospace()]);
-    if let Some(emoji) = craft_ui::fonts::emoji_icon_font() {
-        fonts = fonts.app_face("emoji-icon-font", emoji, &[craft_ui::fonts::FontRef::proportional(), craft_ui::fonts::FontRef::monospace()]);
-    }
+    let fonts = craft_ui::fonts::UiFonts::new(&I18N_SCRIPTS).craft_faces(craft_embedded_faces());
     #[cfg(not(target_arch = "wasm32"))]
     {
         fonts.on_demand(std::sync::Arc::new(craft_ui::fonts::SystemCandidates))
@@ -351,15 +345,27 @@ fn craft_embedded_faces() -> &'static [craft_ui::fonts::EmbeddedFace] {
     })
 }
 
-/// Installs the interface font stack for `language` onto `ctx`.
-///
-/// Uses [`ui_fonts`] so bundled/embedded faces lead and any script missing from them (including
-/// all Indic scripts `Deva`, `Beng`, `Guru`, `Gujr`, `Orya`, `Taml`, `Telu`, `Knda`, `Mlym`,
-/// `Sinh`) is loaded on demand from system fonts on native.
-pub fn install_fonts(ctx: &egui::Context, language: &str) {
-    crate::mtext_editor::install_diameter_glyph(ctx);
-    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+/// Builds the configured font stack for `language` with fallback faces appended after each
+/// family's primary face (`Inter-Regular` in `Proportional`, `Hack` in `Monospace`).
+fn build_font_stack(language: &str) -> craft_ui::fonts::Stack {
     let mut stack = ui_fonts().ui_language(language).stack();
+    let defaults = craft_ui::fonts::deflated_default_definitions();
+    let proportional = craft_ui::fonts::FontRef::proportional();
+    let monospace = craft_ui::fonts::FontRef::monospace();
+
+    // Keep Inter-Regular first in Proportional and Hack first in Monospace; append cross-family
+    // fallbacks at the end for shortcut symbols (⇧) and Greek (Δ).
+    if let Some(hack) = defaults.font_data.get("Hack") {
+        stack.insert(&proportional, usize::MAX, "Hack", (**hack).clone());
+    }
+    if let Some(inter) = defaults.font_data.get("Inter-Regular") {
+        stack.insert(&monospace, usize::MAX, "Inter-Regular", (**inter).clone());
+    }
+    if let Some(emoji) = craft_ui::fonts::emoji_icon_font() {
+        for family in [&proportional, &monospace] {
+            stack.insert(family, usize::MAX, "emoji-icon-font", emoji.clone());
+        }
+    }
     #[cfg(not(target_arch = "wasm32"))]
     if language == "vi"
         && let Some(bytes) = vietnamese_font().and_then(|p| read_capped(p, MAX_UI_FONT_BYTES))
@@ -367,10 +373,22 @@ pub fn install_fonts(ctx: &egui::Context, language: &str) {
         // Keep Inter-Regular and Hack first in their families; insert the validated Vietnamese
         // system face right after them for glyphs they lack (Latin Extended Additional).
         let data = egui::FontData::from_owned(bytes);
-        stack.insert(&craft_ui::fonts::FontRef::proportional(), 1, "system-ui-vi", data.clone());
-        stack.insert(&craft_ui::fonts::FontRef::monospace(), 1, "system-ui-vi", data);
+        let prop_at = stack.chain(&proportional).iter().position(|n| n == "Inter-Regular").map_or(1, |i| i + 1);
+        let mono_at = stack.chain(&monospace).iter().position(|n| n == "Hack").map_or(1, |i| i + 1);
+        stack.insert(&proportional, prop_at, "system-ui-vi", data.clone());
+        stack.insert(&monospace, mono_at, "system-ui-vi", data);
     }
-    stack.install(ctx);
+    stack
+}
+
+/// Installs the interface font stack for `language` onto `ctx`.
+///
+/// Uses [`ui_fonts`] so bundled/embedded faces lead and any script missing from them (including
+/// all Indic scripts `Deva`, `Beng`, `Guru`, `Gujr`, `Orya`, `Taml`, `Telu`, `Knda`, `Mlym`,
+/// `Sinh`) is loaded on demand from system fonts on native.
+pub fn install_fonts(ctx: &egui::Context, language: &str) {
+    crate::mtext_editor::install_diameter_glyph(ctx);
+    build_font_stack(language).install(ctx);
     #[cfg(not(target_arch = "wasm32"))]
     let candidates: std::sync::Arc<dyn craft_ui::fonts::FontCandidates> = std::sync::Arc::new(craft_ui::fonts::SystemCandidates);
     #[cfg(target_arch = "wasm32")]
@@ -1144,6 +1162,45 @@ mod tests {
         assert!(super::any_script(&[face("Noto Sans Tamil", &["Taml"])], "Taml") && !super::any_script(&faces, "Taml"));
         assert_eq!(super::can_show("ta"), super::tamil_font().is_some() || super::embedded_script("Taml"));
         assert!(super::can_show("en") && super::can_show("uk"));
+    }
+
+    /// Proportional keeps Inter-Regular first and Monospace keeps Hack first in both regular and
+    /// Vietnamese interfaces, while special glyphs (⌘ ⇧ ↩ … − Δ) and Vietnamese fallback remain
+    /// covered after the primary faces.
+    #[test]
+    fn proportional_and_monospace_ordering_and_special_glyphs() {
+        use craft_ui::fonts::FontRef;
+
+        let prop = FontRef::proportional();
+        let mono = FontRef::monospace();
+        for language in ["en", "vi"] {
+            let stack = super::build_font_stack(language);
+            let prop_chain = stack.chain(&prop);
+            let mono_chain = stack.chain(&mono);
+            assert_eq!(prop_chain.first().map(String::as_str), Some("Inter-Regular"), "{language}: {prop_chain:?}");
+            assert_eq!(mono_chain.first().map(String::as_str), Some("Hack"), "{language}: {mono_chain:?}");
+            if language == "vi" && super::vietnamese_font().is_some() {
+                let prop_vi = prop_chain.iter().position(|n| n == "system-ui-vi").expect("system-ui-vi in Proportional");
+                let mono_vi = mono_chain.iter().position(|n| n == "system-ui-vi").expect("system-ui-vi in Monospace");
+                assert!(prop_vi > 0, "Inter-Regular must precede system-ui-vi in Proportional: {prop_chain:?}");
+                assert!(mono_vi > 0, "Hack must precede system-ui-vi in Monospace: {mono_chain:?}");
+                assert!(super::can_show("vi"));
+                assert!(super::shows_vietnamese("vi"));
+            }
+        }
+
+        let ctx = egui::Context::default();
+        super::install_fonts(&ctx, "en");
+        let mut output = ctx.run_ui(Default::default(), |_| {});
+        output.textures_delta.clear();
+        ctx.fonts_mut(|view| {
+            for c in ['\u{2318}', '\u{21e7}', '\u{21a9}', '\u{2026}', '\u{2212}'] {
+                assert!(view.has_glyph(&egui::FontId::proportional(12.0), c), "U+{:04X} missing in Proportional", c as u32);
+            }
+            for c in ['\u{2318}', '\u{21e7}', '\u{0394}'] {
+                assert!(view.has_glyph(&egui::FontId::monospace(12.0), c), "U+{:04X} missing in Monospace", c as u32);
+            }
+        });
     }
 
     /// With the craft-fonts Georgian face (release and web builds), every Mkhedruli letter and the
