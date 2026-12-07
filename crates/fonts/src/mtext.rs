@@ -580,8 +580,24 @@ fn line_ends(t: &str) -> Vec<(usize, bool, bool)> {
     let mut toggles_from = None;
     // `i` in characters and `at` in bytes.
     let (mut i, mut at) = (0, 0);
+    let token_len = |i: usize| if crate::unicode_escape(&chars, i).is_some() { 7 } else { crate::percent_code_len(&chars, i).unwrap_or(1) };
+    let is_toggle = |i: usize| token_len(i) == 3 && matches!(chars.get(i + 2), Some('u' | 'U' | 'o' | 'O'));
+    // The character drawn at or after `i`, past any toggles, with a code decoded: a coded mark
+    // stays with its base as a literal one does, across a toggle too.
+    let drawn = |mut i: usize| {
+        while is_toggle(i) {
+            i += 3;
+        }
+        if !matches!(chars.get(i), Some('%' | '\\')) {
+            return chars.get(i).copied();
+        }
+        let token: String = chars.get(i..i + token_len(i)).unwrap_or_default().iter().collect();
+        crate::decode_controls(&token).first().map(|c| c.0)
+    };
     while i < chars.len() {
-        let len = if crate::unicode_escape(&chars, i).is_some() { 7 } else { crate::percent_code_len(&chars, i).unwrap_or(1) };
+        let len = token_len(i);
+        let toggle = is_toggle(i);
+        let c = if toggle { None } else { drawn(i) };
         if len == 3 {
             match chars.get(i + 2).map(char::to_ascii_lowercase) {
                 Some('u') => under = !under,
@@ -589,17 +605,16 @@ fn line_ends(t: &str) -> Vec<(usize, bool, bool)> {
                 _ => {}
             }
         }
-        let toggle = len == 3 && matches!(chars.get(i + 2), Some('u' | 'U' | 'o' | 'O'));
         toggles_from = if toggle { toggles_from.or(Some(at)) } else { None };
         at += chars.get(i..i + len).unwrap_or_default().iter().map(|c| c.len_utf8()).sum::<usize>();
         i += len;
-        match (chars.get(i - 1), chars.get(i)) {
+        match (c, chars.get(i)) {
             (_, None) => {
                 ends.pop_if(|&mut (end, ..)| Some(end) == toggles_from);
                 ends.push((t.len(), under, over));
             }
             _ if toggle => {}
-            (Some(&c), Some(&next)) if crate::linebreak::cluster_boundary(c, next) => ends.push((at, under, over)),
+            (Some(c), Some(_)) if drawn(i).is_none_or(|next| crate::linebreak::cluster_boundary(c, next)) => ends.push((at, under, over)),
             _ => {}
         }
     }
@@ -1359,6 +1374,26 @@ mod tests {
             let l = layout_mtext_with(&contents, &MTextParams { width, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) });
             assert!(l.lines.len() > 1, "{contents}: {:?}", l.lines);
             assert_eq!(l.lines.iter().map(|line| decode(line)).collect::<String>(), decode(word), "{contents}: {:?}", l.lines);
+        }
+    }
+
+    /// A combining mark or Thai leading vowel written as a code (`\U+0301`, `%%769`, `\U+0E40`)
+    /// stays in its cluster as the literal character does, across a toggle too: no line starts
+    /// with the mark or ends with the vowel, in the plain and the paragraph layout.
+    #[test]
+    fn broken_words_keep_coded_marks_with_their_base() {
+        let decode = |s: &str| crate::decode_controls(s).iter().map(|c| c.0).collect::<String>();
+        let width = crate::line_width("W", 1.0, 1.0) * 1.2;
+        for word in ["W\\U+0301".repeat(4), "W%%769".repeat(4), "W%%u%%769".repeat(4), "\\U+0E40W".repeat(4)] {
+            let escaped = word.replace('\\', "\\\\");
+            for contents in [escaped.clone(), format!("\\pxql;{escaped}")] {
+                let l = layout_mtext_with(&contents, &MTextParams { width, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) });
+                assert!(l.lines.len() > 1, "{contents}: {:?}", l.lines);
+                assert_eq!(l.lines.iter().map(|line| decode(line)).collect::<String>(), decode(&word), "{contents}: {:?}", l.lines);
+                for line in &l.lines {
+                    assert!(!decode(line).starts_with('\u{301}') && !decode(line).ends_with('\u{e40}'), "{contents}: {:?}", l.lines);
+                }
+            }
         }
     }
 
