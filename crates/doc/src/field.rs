@@ -66,13 +66,10 @@ impl Foreign {
         let mut gone = self.field_objects_under(fields, xdict, hard(root_code)).unwrap_or_default();
         let mut empty = false;
         if let Some(o) = self.objects.get_mut(at) {
-            // The handle first, so the key's index stays right; both guarded, the indices come
-            // from the file.
-            if at_handle < o.tags.len() {
-                o.tags.remove(at_handle);
-            }
-            if at_key < o.tags.len() {
-                o.tags.remove(at_key);
+            // The key, the handle and what lies between them (`acad_entry` finds no other key in
+            // that range).
+            if o.tags.get(at_key..=at_handle).is_some() {
+                o.tags.drain(at_key..=at_handle);
             }
             empty = !o.tags.iter().any(|t| t.code == 3);
         }

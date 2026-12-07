@@ -485,7 +485,7 @@ fn shows_edit(d: &Drawing, h: Handle) -> bool {
 /// shows its edit after a save and read-back; its objects are left whole, not removed in part.
 #[test]
 fn a_field_with_very_many_children_is_detached_and_its_objects_left() {
-    let (again, h) = edited_after(|d, _, _| {
+    fn many(d: &mut Drawing, _: Handle, _: Handle) {
         let top = top_of(d);
         let extra: Vec<Handle> = (0..20_000).map(|_| d.new_handle()).collect();
         for &c in &extra {
@@ -498,8 +498,12 @@ fn a_field_with_very_many_children_is_detached_and_its_objects_left() {
         let o = object_mut(d, top);
         let at = o.tags.iter().position(|t| t.code == 97).unwrap();
         o.tags.splice(at..at, extra.iter().map(|c| tag(360, &c.hex())));
-    });
+    }
+    let (again, h) = edited_after(many);
     assert!(shows_edit(&again, h));
+    // The objects are left whole: all the records are still there.
+    let kept = dropped_after(many);
+    assert_eq!(kept.foreign.objects.iter().filter(|o| o.kind == "XRECORD").count(), 20_000);
 }
 
 /// A field with very many links to nothing is looked at within bounds; the text is still
@@ -521,7 +525,7 @@ fn a_field_with_very_many_dangling_links_is_detached() {
 #[test]
 fn a_field_dictionary_with_no_owner_is_detached_by_either_link() {
     for link in [360, 350] {
-        let (again, h) = edited_after(|d, _, dict| {
+        let unowned = move |d: &mut Drawing, _: Handle, dict: Handle| {
             let fields = d
                 .foreign
                 .objects
@@ -535,8 +539,13 @@ fn a_field_dictionary_with_no_owner_is_detached_by_either_link() {
             for t in o.tags.iter_mut().filter(|t| t.code == 350) {
                 t.code = link;
             }
-        });
+        };
+        let (again, h) = edited_after(unowned);
         assert!(shows_edit(&again, h), "link {link}");
+        // The hard link takes the field objects with the dictionary; the soft link leaves them.
+        let kept = dropped_after(unowned);
+        let fields_left = kept.foreign.objects.iter().any(|o| o.kind == "FIELD");
+        assert_eq!(fields_left, link == 350, "link {link}");
     }
 }
 
@@ -573,12 +582,23 @@ fn the_field_list_loses_the_dropped_fields() {
 /// A group between the `ACAD_FIELD` key and its handle does not hide the field from the edit.
 #[test]
 fn a_group_between_the_field_key_and_its_handle_does_not_hide_it() {
-    let (again, h) = edited_after(|d, _, dict| {
+    fn grouped(d: &mut Drawing, _: Handle, dict: Handle) {
+        let other = d.new_handle().hex();
         let o = object_mut(d, dict);
         let at = o.tags.iter().position(|t| t.code == 3).unwrap();
         o.tags.insert(at + 1, tag(280, "0"));
-    });
+        // Another entry keeps the dictionary alive, so the group's fate shows.
+        o.tags.extend([tag(3, "ACAD_OTHER"), tag(350, &other)]);
+    }
+    let (again, h) = edited_after(grouped);
     assert!(kept_edit(&again, h));
+    // The group between the key and the handle went with them.
+    let d = dropped_after(grouped);
+    let (h, extra) = d.foreign.entities.iter().find_map(|(h, e)| e.xdict.map(|x| (*h, x))).expect("the dictionary stays");
+    assert!(d.foreign.text_field(h).is_none());
+    let o = d.foreign.objects.iter().find(|o| o.handle == extra).expect("the dictionary object");
+    assert!(o.tags.iter().all(|t| t.code != 280));
+    assert!(o.tags.iter().any(|t| t.value == "ACAD_OTHER"));
 }
 
 /// A link from a field dictionary to an object the field does not own is not followed.
