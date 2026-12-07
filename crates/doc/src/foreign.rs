@@ -134,9 +134,11 @@ pub struct Foreign {
     pub object_index: ObjectIndex,
 }
 
-/// A lazily built handle to position map of [`Foreign::objects`]; never part of equality.
+/// A lazily built handle to position map of [`Foreign::objects`], with the object count it was
+/// built for (a different count means the objects changed since: the map is stale); never part
+/// of equality.
 #[derive(Clone, Debug, Default)]
-pub struct ObjectIndex(pub(crate) std::sync::OnceLock<std::collections::HashMap<Handle, usize>>);
+pub struct ObjectIndex(pub(crate) std::sync::OnceLock<(usize, std::collections::HashMap<Handle, usize>)>);
 
 impl PartialEq for ObjectIndex {
     fn eq(&self, _: &Self) -> bool {

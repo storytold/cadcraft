@@ -743,15 +743,13 @@ fn bounds_in<'a>(
         // Text that matches the layout's orientation is drawn upright (#2498).
         EntityKind::Text(t) => {
             // A CTAB field takes the room of the name it shows on the tab measured.
-            let field = d.foreign.text_field(e.handle);
-            let shown = field.and_then(|f| f.text_for(&t.value, scope.tab?));
+            let shown = scope.tab.and_then(|tab| d.foreign.text_field(e.handle)?.text_for(&t.value, tab));
             let drawn = drawn_text(shown.as_deref().unwrap_or(&t.value));
             let rotation = if e.common.matches_layout_orientation() { 0.0 } else { t.rotation };
             text_box(&crate::Text { rotation, ..t.clone() }, drawn)
         }
         EntityKind::MText(t) => {
-            let field = d.foreign.text_field(e.handle);
-            let shown = field.and_then(|f| f.in_contents(&t.contents, scope.tab?));
+            let shown = scope.tab.and_then(|tab| d.foreign.text_field(e.handle)?.in_contents(&t.contents, tab));
             let rotation = if e.common.matches_layout_orientation() { 0.0 } else { t.rotation };
             let contents = shown.unwrap_or_else(|| t.contents.clone());
             mtext_box(&crate::MText { rotation, contents, ..t.clone() })

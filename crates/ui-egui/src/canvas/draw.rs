@@ -219,6 +219,7 @@ pub(super) fn draw_drag_gpu(
     p: &egui::Painter,
     xf: &Xf,
     doc: &cadcraft_doc::Drawing,
+    tab: &str,
     drag: &cadcraft_engine::Drag,
     clipboard: (&[cadcraft_doc::Entity], u64),
     bg: Rgb,
@@ -229,7 +230,7 @@ pub(super) fn draw_drag_gpu(
     let key = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (c.key, band, bg.0, bg.1, bg.2, &drag.handles, transparency, super::list::font_generation()).hash(&mut h);
+        (c.key, band, tab, bg.0, bg.1, bg.2, &drag.handles, transparency, super::list::font_generation()).hash(&mut h);
         if drag.clipboard {
             clipboard.1.hash(&mut h);
         }
@@ -237,7 +238,7 @@ pub(super) fn draw_drag_gpu(
     };
     if c.drag_key != Some(key) {
         let band_scale = 2f64.powi(band);
-        let opts = cadcraft_render::Options { transparency, ..preview_options(band_scale) };
+        let opts = cadcraft_render::Options { transparency, tab: Some(tab.to_string()), ..preview_options(band_scale) };
         let list = if drag.clipboard {
             cadcraft_render::build_entities(doc, clipboard.0.iter(), &opts)
         } else {

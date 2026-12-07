@@ -26,14 +26,19 @@ impl Foreign {
     /// The object with handle `h`: through the handle index built on the first lookup (a lookup
     /// for each text of a drawing must not scan the objects), else by scanning for it.
     fn object(&self, h: Handle) -> Option<&ForeignObject> {
-        let index = self.object_index.0.get_or_init(|| {
+        let (built, index) = self.object_index.0.get_or_init(|| {
             let mut m = std::collections::HashMap::with_capacity(self.objects.len());
             for (i, o) in self.objects.iter().enumerate() {
                 m.entry(o.handle).or_insert(i);
             }
-            m
+            (self.objects.len(), m)
         });
-        index.get(&h).and_then(|&i| self.objects.get(i)).filter(|o| o.handle == h).or_else(|| self.objects.iter().find(|o| o.handle == h))
+        if *built == self.objects.len() {
+            // The map is current: a handle it lacks names no object.
+            return index.get(&h).and_then(|&i| self.objects.get(i)).filter(|o| o.handle == h);
+        }
+        // Objects were added or removed since the map was built: scan (rare, and never cached).
+        self.objects.iter().find(|o| o.handle == h)
     }
 
     /// The field of the text entity `entity`, if its extension dictionary holds one
@@ -57,17 +62,17 @@ impl Foreign {
         };
         let fields = entry(&self.object(xdict)?.tags, "ACAD_FIELD")?;
         let field = self.object(entry(&self.object(fields)?.tags, "TEXT")?).filter(|o| o.kind.eq_ignore_ascii_case("FIELD"))?;
-        let mut code = code_of(field);
+        let code = code_of(field);
         // What the text showed when it was saved: the field's own cached text, which a compound
         // field leaves empty (its children hold theirs), else its code with each child's text.
         let own = field.tags.iter().find(|t| t.code == 301).map(|t| t.value.as_str()).unwrap_or_default();
         if own.len() > MAX_CODE {
             return None;
         }
-        let mut cached = code.clone();
         // A compound field (`%<\_FldIdx 0>%`) names its child fields by index: the 360 handles
-        // between the child count (90) and the next numeric group (97), in order.
-        let children: Vec<Handle> = field
+        // between the child count (90) and the next numeric group (97), in order. A child that
+        // is not a plain field keeps its index mark, which no evaluation matches.
+        let children: Vec<Option<(String, &str)>> = field
             .tags
             .iter()
             .skip_while(|t| t.code != 90)
@@ -76,23 +81,25 @@ impl Foreign {
             .filter(|t| t.code == 360)
             .filter_map(|t| Handle::parse_hex(t.value.trim()))
             .take(MAX_CHILDREN)
+            .map(|h| {
+                let o = self.object(h).filter(|o| o.kind.eq_ignore_ascii_case("FIELD"))?;
+                let inner = code_of(o);
+                let shown = o.tags.iter().find(|t| t.code == 301).map(|t| t.value.as_str()).unwrap_or_default();
+                (!inner.is_empty() && !inner.contains("%<")).then_some((inner, shown))
+            })
             .collect();
-        for (i, child) in children.iter().enumerate() {
-            let mark = format!("%<\\_FldIdx {i}>%");
-            if !code.contains(&mark) {
-                continue;
-            }
-            // A child that is not a plain field keeps its index mark, which no evaluation matches.
-            let Some(o) = self.object(*child).filter(|o| o.kind.eq_ignore_ascii_case("FIELD")) else { continue };
-            let inner = code_of(o);
-            let shown = o.tags.iter().find(|t| t.code == 301).map(|t| t.value.as_str()).unwrap_or_default();
-            if !inner.is_empty() && !inner.contains("%<") {
-                // A child that would grow the field past the limit leaves the text as cached.
-                code = expand(&code, &mark, &format!("%<{inner}>%"))?;
-                cached = expand(&cached, &mark, shown)?;
-            }
-        }
-        let cached = if own.is_empty() { cached } else { own.to_string() };
+        // A child that would grow the field past the limit leaves the text as cached.
+        let (code, shown) = if children.iter().any(Option::is_some) {
+            (
+                expand_marks(&code, |i| children.get(i)?.as_ref().map(|(inner, _)| format!("%<{inner}>%")))?,
+                expand_marks(&code, |i| children.get(i)?.as_ref().map(|(_, shown)| (*shown).to_string()))?,
+            )
+        } else {
+            (code, String::new())
+        };
+        // No text to compare with (a writer that leaves group 301 out): the field is evaluated
+        // wherever its text shows.
+        let cached = if own.is_empty() { shown } else { own.to_string() };
         (!code.is_empty()).then_some(TextField { code, cached })
     }
 }
@@ -108,11 +115,34 @@ fn code_of(field: &ForeignObject) -> String {
     code
 }
 
-/// `text` with every `mark` replaced by `with`; `None` when that would pass [`MAX_CODE`] (the
-/// size is worked out first, as the marks may be many and `with` long).
-fn expand(text: &str, mark: &str, with: &str) -> Option<String> {
-    let size = text.len().checked_add(text.matches(mark).count().checked_mul(with.len())?)?;
-    (size <= MAX_CODE).then(|| text.replace(mark, with))
+/// `template` with each index mark `%<\_FldIdx N>%` replaced by `pick(N)` (a mark `pick` has no
+/// text for stays), in one pass over `template`: what is put in is never searched for marks
+/// again. `None` when the result would pass [`MAX_CODE`].
+fn expand_marks(template: &str, pick: impl Fn(usize) -> Option<String>) -> Option<String> {
+    const OPEN: &str = "%<\\_FldIdx ";
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(start) = rest.find(OPEN) {
+        out.push_str(rest.get(..start)?);
+        let after = rest.get(start..)?;
+        let Some(end) = after.find(">%") else {
+            out.push_str(after);
+            rest = "";
+            break;
+        };
+        let mark = after.get(..end + 2)?;
+        let index = after.get(OPEN.len()..end)?.trim().parse::<usize>().ok();
+        match index.and_then(&pick) {
+            Some(text) => out.push_str(&text),
+            None => out.push_str(mark),
+        }
+        if out.len() > MAX_CODE {
+            return None;
+        }
+        rest = after.get(end + 2..)?;
+    }
+    out.push_str(rest);
+    (out.len() <= MAX_CODE).then_some(out)
 }
 
 impl TextField {
@@ -144,7 +174,8 @@ impl TextField {
     /// The text to show for a text whose value is `value`, on `tab`: the field's, while the
     /// value is still the one the field cached. A text edited since keeps what it was edited to.
     pub fn text_for(&self, value: &str, tab: &str) -> Option<String> {
-        if self.cached.is_empty() || value != self.cached {
+        // A field with no cached text to compare with is evaluated wherever it shows.
+        if !self.cached.is_empty() && value != self.cached {
             return None;
         }
         self.text_on(tab)
@@ -166,22 +197,37 @@ fn ctab(expr: &str, tab: &str) -> Option<String> {
         return None;
     }
     let format = rest.get(name_end..)?.trim();
-    // `%tc1`: upper case, `%tc2`: lower case (the file saved from `Model` caches `MODEL`); any
-    // other format is not known, so the field keeps its cached text.
-    if format.is_empty() {
-        Some(tab.to_string())
-    } else if format.starts_with("\\f") && format.contains("%tc1") {
-        Some(tab.to_uppercase())
-    } else if format.starts_with("\\f") && format.contains("%tc2") {
-        Some(tab.to_lowercase())
+    // `%tc1`: upper case, `%tc2`: lower case, `%tc3`: first capital, `%tc4`: title case (the file
+    // saved from `Model` caches `MODEL` or the like). A format that is not known shows the tab as
+    // it is named.
+    let code = |n: &str| format.starts_with("\\f") && format.contains(n);
+    Some(if code("%tc1") {
+        tab.to_uppercase()
+    } else if code("%tc2") {
+        tab.to_lowercase()
+    } else if code("%tc3") {
+        let mut chars = tab.chars();
+        chars.next().map(|c| c.to_uppercase().chain(chars.flat_map(char::to_lowercase)).collect()).unwrap_or_default()
+    } else if code("%tc4") {
+        let mut out = String::with_capacity(tab.len());
+        let mut start = true;
+        for c in tab.chars() {
+            if start {
+                out.extend(c.to_uppercase());
+            } else {
+                out.extend(c.to_lowercase());
+            }
+            start = c.is_whitespace();
+        }
+        out
     } else {
-        None
-    }
+        tab.to_string()
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::TextField;
+    use super::{TextField, expand_marks};
 
     fn field(code: &str, cached: &str) -> TextField {
         TextField { code: code.into(), cached: cached.into() }
@@ -204,8 +250,22 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_format_keeps_the_cached_text() {
-        assert_eq!(field("\\AcVar ctab \\f \"%xx9\"", "MODEL").text_on("A"), None);
+    fn first_capital_and_title_case_formats() {
+        assert_eq!(field("\\AcVar ctab \\f \"%tc3\"", "Model").text_on("mY sHEET 01").as_deref(), Some("My sheet 01"));
+        assert_eq!(field("\\AcVar ctab \\f \"%tc4\"", "Model").text_on("mY sHEET 01").as_deref(), Some("My Sheet 01"));
+        assert_eq!(field("\\AcVar ctab \\f \"%tc3\"", "Model").text_on("").as_deref(), Some(""));
+    }
+
+    #[test]
+    fn an_unknown_format_shows_the_tab_as_named() {
+        assert_eq!(field("\\AcVar ctab \\f \"%xx9\"", "MODEL").text_on("Sheet-01").as_deref(), Some("Sheet-01"));
+    }
+
+    #[test]
+    fn a_field_without_cached_text_is_evaluated() {
+        let f = field("\\AcVar ctab \\f \"%tc1\"", "");
+        assert_eq!(f.text_for("anything", "S1").as_deref(), Some("S1"));
+        assert_eq!(f.text_for("", "S1").as_deref(), Some("S1"));
     }
 
     #[test]
@@ -220,5 +280,17 @@ mod tests {
         let f = field("\\AcVar ctab \\f \"%tc1\"", "MODEL");
         assert_eq!(f.in_contents("{\\fArial|b1;MODEL}", "S1").as_deref(), Some("{\\fArial|b1;S1}"));
         assert_eq!(f.in_contents("{\\fArial|b1;other}", "S1"), None);
+    }
+
+    #[test]
+    fn marks_are_expanded_in_one_pass() {
+        let pick = |i: usize| match i {
+            0 => Some("a %<\\_FldIdx 1>% b".to_string()),
+            1 => Some("one".to_string()),
+            _ => None,
+        };
+        // Index 0's text names mark 1, which is not expanded again; mark 2 has no text.
+        assert_eq!(expand_marks("%<\\_FldIdx 0>%|%<\\_FldIdx 1>%|%<\\_FldIdx 2>%", pick).as_deref(), Some("a %<\\_FldIdx 1>% b|one|%<\\_FldIdx 2>%"));
+        assert_eq!(expand_marks("x %<\\_FldIdx 0", pick).as_deref(), Some("x %<\\_FldIdx 0"));
     }
 }

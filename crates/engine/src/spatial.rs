@@ -357,11 +357,17 @@ static CACHE: Mutex<Vec<Arc<SpatialIndex>>> = Mutex::new(Vec::new());
 /// The cached index for a space, building it when the space changed. `None` when the space
 /// doesn't exist or is small enough to scan directly.
 pub fn index(d: &Drawing, space: &Space) -> Option<Arc<SpatialIndex>> {
+    index_on(d, space, space.tab_name())
+}
+
+/// [`index`] with the boxes of the texts as they read on the tab named `tab`: model space
+/// seen through a layout viewport reads on that layout's tab.
+pub fn index_on(d: &Drawing, space: &Space, tab: &str) -> Option<Arc<SpatialIndex>> {
     let store = d.space(space)?;
     if store.len() < MIN_INDEXED {
         return None;
     }
-    Some(index_store(d, store, space.tab_name()))
+    Some(index_store(d, store, tab))
 }
 
 /// The cached index for a store regardless of its size.
@@ -396,6 +402,7 @@ pub fn clear_cache() {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::select::Sight;
     use crate::{select, snap};
     use cadcraft_doc::{Common, Insert, Text};
     use cadcraft_geom::{PolyVertex, Vec2, Vec3};
@@ -550,8 +557,8 @@ mod tests {
             for k in 0..400 {
                 let p = Vec2::new(r.r(-5.0, 105.0), r.r(-5.0, 105.0));
                 let ap = [0.05, 0.3, 1.5][k % 3];
-                let a = select::pick_with(&d, &Space::Model, &ix, &[], p, ap);
-                let b = select::pick_with(&d, &Space::Model, &None, &[], p, ap);
+                let a = select::pick_with(&d, &Space::Model, &ix, Sight::default(), p, ap);
+                let b = select::pick_with(&d, &Space::Model, &None, Sight::default(), p, ap);
                 assert_eq!(a, b, "seed {seed} p {p:?} ap {ap}");
                 hits += usize::from(a.is_some());
             }
@@ -607,9 +614,9 @@ mod tests {
             for k in 0..240 {
                 let p = Vec2::new(r.r(-5.0, 105.0), r.r(-5.0, 105.0));
                 let ap = [0.05, 0.3, 1.5, 30.0][k % 4];
-                let want = select::pick_with(&d, &Space::Model, &None, &[], p, ap);
+                let want = select::pick_with(&d, &Space::Model, &None, Sight::default(), p, ap);
                 for (sorted_max, budget) in [(0, 0), (0, 1), (0, 50), (0, usize::MAX), (3, 7), (1024, 4096), (usize::MAX, 0)] {
-                    let got = select::pick_scanning(&d, &Space::Model, &ix, &[], p, ap, sorted_max, budget);
+                    let got = select::pick_scanning(&d, &Space::Model, &ix, Sight::default(), p, ap, sorted_max, budget);
                     assert_eq!(got, want, "p {p:?} ap {ap} sorted_max {sorted_max} budget {budget}");
                 }
                 hits += usize::from(want.is_some());
@@ -636,11 +643,15 @@ mod tests {
         let query = Bounds2::new(p, p).expand(2.0 * ap);
         assert!(matches!(ix.as_ref().unwrap().query_at_most(&query, true, 1024), Some(None)), "test needs more than 1024 candidates");
         let frozen = ["frozen".to_string()];
-        assert_eq!(select::pick_with(&d, &Space::Model, &ix, &[], p, ap), Some(topmost));
-        assert_eq!(select::pick_with(&d, &Space::Model, &ix, &frozen, p, ap), Some(shown), "topmost-first read");
-        assert_eq!(select::pick_with(&d, &Space::Model, &None, &frozen, p, ap), Some(shown), "no index");
+        assert_eq!(select::pick_with(&d, &Space::Model, &ix, Sight::default(), p, ap), Some(topmost));
+        assert_eq!(select::pick_with(&d, &Space::Model, &ix, Sight::from(frozen.as_slice()), p, ap), Some(shown), "topmost-first read");
+        assert_eq!(select::pick_with(&d, &Space::Model, &None, Sight::from(frozen.as_slice()), p, ap), Some(shown), "no index");
         for budget in [0, 1, 3, 9] {
-            assert_eq!(select::pick_scanning(&d, &Space::Model, &ix, &frozen, p, ap, 1024, budget), Some(shown), "below the floor, budget {budget}");
+            assert_eq!(
+                select::pick_scanning(&d, &Space::Model, &ix, Sight::from(frozen.as_slice()), p, ap, 1024, budget),
+                Some(shown),
+                "below the floor, budget {budget}"
+            );
         }
     }
 
@@ -655,14 +666,14 @@ mod tests {
                 let b = a + Vec2::new(r.r(-40.0, 40.0), r.r(-40.0, 40.0));
                 let bx = Bounds2::new(a, b);
                 for crossing in [false, true] {
-                    let x = select::select_window_with(&d, &Space::Model, &ix, &[], bx, crossing);
-                    let y = select::select_window_with(&d, &Space::Model, &None, &[], bx, crossing);
+                    let x = select::select_window_with(&d, &Space::Model, &ix, Sight::default(), bx, crossing);
+                    let y = select::select_window_with(&d, &Space::Model, &None, Sight::default(), bx, crossing);
                     assert_eq!(x, y, "seed {seed} box {bx:?} crossing {crossing}");
                 }
                 let fence: Vec<Vec2> = (0..(2 + k % 3)).map(|_| Vec2::new(r.r(0.0, 100.0), r.r(0.0, 100.0))).collect();
                 assert_eq!(
-                    select::select_fence_with(&d, &Space::Model, &ix, &[], &fence),
-                    select::select_fence_with(&d, &Space::Model, &None, &[], &fence)
+                    select::select_fence_with(&d, &Space::Model, &ix, Sight::default(), &fence),
+                    select::select_fence_with(&d, &Space::Model, &None, Sight::default(), &fence)
                 );
             }
         }
@@ -698,12 +709,15 @@ mod tests {
         for (p, ap) in
             [(Vec2::new(f64::NAN, 1.0), 1.0), (Vec2::new(1.0, 1.0), f64::NAN), (Vec2::new(f64::INFINITY, 0.0), 1.0), (Vec2::new(50.0, 50.0), 1e300)]
         {
-            assert_eq!(select::pick_with(&d, &Space::Model, &ix, &[], p, ap), select::pick_with(&d, &Space::Model, &None, &[], p, ap));
+            assert_eq!(
+                select::pick_with(&d, &Space::Model, &ix, Sight::default(), p, ap),
+                select::pick_with(&d, &Space::Model, &None, Sight::default(), p, ap)
+            );
         }
         let bx = Bounds2 { min: Vec2::new(f64::NEG_INFINITY, 0.0), max: Vec2::new(f64::INFINITY, 50.0) };
         assert_eq!(
-            select::select_window_with(&d, &Space::Model, &ix, &[], bx, true),
-            select::select_window_with(&d, &Space::Model, &None, &[], bx, true)
+            select::select_window_with(&d, &Space::Model, &ix, Sight::default(), bx, true),
+            select::select_window_with(&d, &Space::Model, &None, Sight::default(), bx, true)
         );
     }
 

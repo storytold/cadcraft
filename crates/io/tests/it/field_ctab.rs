@@ -243,3 +243,13 @@ fn a_hostile_field_stays_bounded() {
     let _ = drawn(&back, "S");
     let _ = back.extents(&Space::Paper("S".into()));
 }
+
+#[test]
+fn a_field_a_writer_left_the_cached_text_out_of_is_evaluated() {
+    let mut d = one_sheet("SHEET-01", "whatever the writer put", false);
+    let h = d.layouts.iter().flat_map(|l| l.entities.iter()).next().unwrap().handle;
+    let dict = field_objects(&mut d, h, CODE, "");
+    Arc::make_mut(&mut d.foreign).entities.insert(h, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
+    assert_eq!(d.foreign.text_field(h).map(|f| f.cached), Some(String::new()));
+    assert_eq!(drawn(&d, "SHEET-01"), drawn(&one_sheet("SHEET-01", "SHEET-01", false), "SHEET-01"));
+}

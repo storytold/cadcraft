@@ -1,0 +1,113 @@
+//! #2412: a text with a CTAB field is hit and selected where it is drawn, which is as wide as
+//! the name of the tab it is shown on (a long layout name), not as the text it was saved with.
+
+use std::sync::Arc;
+
+use cadcraft_engine::Session;
+use cadcraft_engine::doc::foreign::{ForeignExtra, ForeignObject};
+use cadcraft_engine::doc::{BlockBoundsCache, Common, Drawing, EntityKind, Handle, Layout, RawTag, Space, Text, entity_bounds_cached};
+use cadcraft_engine::geom::{Bounds2, Vec2, Vec3};
+use cadcraft_engine::select::{self, Sight};
+use serde_json::json;
+
+/// Far longer than the `MODEL` the text was saved with.
+const LONG: &str = "SHEET-A-VERY-LONG-LAYOUT-NAME-0001";
+const CODE: &str = "\\AcVar ctab \\f \"%tc1\"";
+
+fn tag(code: i32, value: &str) -> RawTag {
+    RawTag { code, value: value.into() }
+}
+
+/// A drawing with the layout `LONG` and, in `space`, a text that says `MODEL` through a CTAB
+/// field. Returns it with the text's handle.
+fn drawing_with_field_text(space: &Space) -> (Drawing, Handle) {
+    let mut d = Drawing::new_metric();
+    d.layouts.push(Layout::new(LONG, 10));
+    let text = Text {
+        insert: Vec3::new(10.0, 20.0, 0.0),
+        align_pt: None,
+        height: 5.0,
+        value: "MODEL".into(),
+        rotation: 0.0,
+        width_factor: 1.0,
+        oblique: 0.0,
+        style: "Standard".into(),
+        halign: Default::default(),
+        valign: Default::default(),
+        backwards: false,
+        upside_down: false,
+    };
+    let h = d.add(space, Common::default(), EntityKind::Text(text)).unwrap();
+    let (dict, fields, field, child) = (d.new_handle(), d.new_handle(), d.new_handle(), d.new_handle());
+    let object = |handle, kind: &str, tags| ForeignObject { handle, kind: kind.into(), tags };
+    let f = Arc::make_mut(&mut d.foreign);
+    f.objects.push(object(dict, "DICTIONARY", vec![tag(5, &dict.hex()), tag(330, &h.hex()), tag(3, "ACAD_FIELD"), tag(350, &fields.hex())]));
+    f.objects.push(object(fields, "DICTIONARY", vec![tag(5, &fields.hex()), tag(330, &dict.hex()), tag(3, "TEXT"), tag(350, &field.hex())]));
+    f.objects.push(object(
+        field,
+        "FIELD",
+        vec![
+            tag(5, &field.hex()),
+            tag(330, &fields.hex()),
+            tag(1, "_text"),
+            tag(2, "%<\\_FldIdx 0>%"),
+            tag(90, "1"),
+            tag(360, &child.hex()),
+            tag(97, "0"),
+            tag(301, ""),
+        ],
+    ));
+    f.objects.push(object(
+        child,
+        "FIELD",
+        vec![tag(5, &child.hex()), tag(330, &field.hex()), tag(1, "AcVar"), tag(2, CODE), tag(90, "0"), tag(97, "0"), tag(301, "MODEL")],
+    ));
+    f.entities.insert(h, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
+    (d, h)
+}
+
+/// The text's box as it reads on `tab`, and a point just inside its right end.
+fn tail_on(d: &Drawing, h: Handle, tab: &str) -> (Bounds2, Vec2) {
+    let b = entity_bounds_cached(d, d.entity(h).unwrap(), 0, &mut BlockBoundsCache::on_tab(tab));
+    (b, Vec2::new(b.max.x - 1.0, (b.min.y + b.max.y) * 0.5))
+}
+
+#[test]
+fn a_small_drawing_picks_and_windows_the_tail_of_a_long_tab_name() {
+    let space = Space::Paper(LONG.into());
+    let (d, h) = drawing_with_field_text(&space);
+    let (b, tail) = tail_on(&d, h, LONG);
+    let model = entity_bounds_cached(&d, d.entity(h).unwrap(), 0, &mut BlockBoundsCache::default());
+    assert!(b.max.x > model.max.x + 20.0, "the long name makes the text wider than the saved one");
+    // Too few objects for a spatial index: the bounds are measured per object.
+    assert!(cadcraft_engine::spatial::index(&d, &space).is_none());
+    assert_eq!(select::pick_in(&d, &space, Sight::default(), tail, 0.5), Some(h), "pick");
+    let tail_box = Bounds2::new(tail - Vec2::new(0.5, 0.5), tail + Vec2::new(0.5, 0.5));
+    assert_eq!(select::select_window_in(&d, &space, Sight::default(), tail_box, true), vec![h], "crossing window");
+    assert!(select::select_window_in(&d, &space, Sight::default(), tail_box, false).is_empty(), "a window must contain the text");
+    assert_eq!(select::pick_all_in(&d, &space, Sight::default(), tail, 0.5), vec![h], "pick all");
+}
+
+#[test]
+fn inside_a_viewport_picking_reads_the_text_on_the_layout_it_is_drawn_on() {
+    let (d, h) = drawing_with_field_text(&Space::Model);
+    let mut s = Session::new();
+    s.open_drawing(d, "t", None);
+    s.execute("layout.set", &json!({ "name": LONG })).unwrap();
+    let vp = s.execute("mview", &json!({ "p1": [0, 0], "p2": [200, 100] })).unwrap();
+    let vh = vp["viewports"][0].as_str().unwrap().to_string();
+    s.execute("viewport.set", &json!({ "handle": vh, "scale": "1:1", "center": [100, 50] })).unwrap();
+    s.execute("mspace", &json!({ "handle": vh })).unwrap();
+    let d = s.doc().unwrap();
+    let (b, tail) = tail_on(d, h, LONG);
+    let (_, model_tail) = tail_on(d, h, "Model");
+    assert!(tail.x > model_tail.x + 20.0);
+    // The viewport draws the text with the layout's name; picking and selecting agree.
+    assert_eq!(s.pick_object(&Space::Model, tail, 0.5).unwrap(), Some(h), "pick");
+    assert_eq!(s.pick_candidates(tail), vec![h], "pick all");
+    let window = Bounds2::new(b.min - Vec2::new(1.0, 1.0), b.max + Vec2::new(1.0, 1.0));
+    assert_eq!(select::select_window_in(d, &Space::Model, s.sight(), window, false), vec![h], "window");
+    s.execute("pspace", &json!({})).unwrap();
+    // Back on the sheet (not through the viewport) model space reads on its own tab.
+    assert_eq!(s.pick_object(&Space::Model, tail, 0.5).unwrap(), None);
+}
