@@ -105,6 +105,7 @@ mod isometric;
 mod join_close;
 mod join_on_source;
 mod json_param_validation;
+mod justify_scale_text;
 mod kept_dimension_snaps;
 mod layer_cmdline;
 mod layer_match_prompts;
