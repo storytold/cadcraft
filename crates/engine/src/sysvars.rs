@@ -338,7 +338,7 @@ fn as_bool(v: &Value) -> Option<bool> {
 /// QPMODE is -1/0 (off), 1 or 2 (on) in AutoCAD; booleans work too.
 /// A DIMLAYER value as the setting keeps it: exactly "" or "." is the current layer, anything else
 /// must be a valid layer name and is kept as typed, as LAYER keeps the names it makes.
-fn dim_layer_name(text: &str) -> Option<String> {
+pub(crate) fn dim_layer_name(text: &str) -> Option<String> {
     if text.is_empty() || text == "." {
         return Some(String::new());
     }
