@@ -1,6 +1,6 @@
 //! CADCraft desktop app.
 //!
-//! Usage: `cadcraft [--control <port>] [--sample] [--new-window] [files…]` (`cadcraft --help` lists the rest; see [`launch_args`])
+//! Usage: `cadcraft [--control <port>] [--defaults <file>] [--sample] [--new-window] [files…]` (`cadcraft --help` lists the rest; see [`launch_args`])
 //!
 //! `--control <port>` (or `CADCRAFT_CONTROL_PORT`) starts a localhost JSON-lines control server:
 //! `{"id":1,"method":"cmdline.input","params":{"text":"circle 0,0 5"}}` → `{"id":1,"ok":true,…}`.
@@ -585,7 +585,7 @@ fn main() -> eframe::Result {
     // standard error and exits 2 before the window opens.
     let launch = launch_args::parse(launch_args::command(), arguments).unwrap_or_else(|e| e.exit());
     let vars = env::Env::read();
-    let (control_port, sample, files) = (launch.control, launch.sample, launch.files);
+    let (control_port, sample, files, defaults) = (launch.control, launch.sample, launch.files, launch.defaults);
     // A nightly launch accepts no control server: the inherited CADCRAFT_CONTROL_PORT and the
     // Launcher's agent link belong to the stable app, and a second unauthenticated surface over
     // the nightly profile is not part of the protocol.
@@ -759,6 +759,17 @@ fn main() -> eframe::Result {
             // The user profile (Options): drafting settings, selection sizes, drawing-area colours.
             if let Some(profile) = cc.storage.and_then(|s| s.get_string(cadcraft_ui_egui::options::PROFILE_KEY)) {
                 app.load_profile(&profile);
+            }
+            // `--defaults FILE`: the shared shortcut's settings win over the saved profile. A bad
+            // file sets nothing, says why in the status line and the log, and the app still starts.
+            if let Some(path) = &defaults {
+                match cadcraft_engine::launch_defaults::load(&mut app.session, path) {
+                    Ok(names) => log::info!("defaults {}: set {}", path.display(), names.join(", ")),
+                    Err(e) => {
+                        log::warn!("defaults {e}");
+                        app.set_status(e);
+                    }
+                }
             }
             if let Some(prefs) = cc.storage.and_then(|s| s.get_string(cadcraft_ui_egui::PREFS_KEY)) {
                 app.load_prefs(&prefs);
