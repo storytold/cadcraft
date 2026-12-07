@@ -338,10 +338,7 @@ pub fn ui_fonts() -> craft_ui::fonts::UiFonts<'static> {
 fn craft_embedded_faces() -> &'static [craft_ui::fonts::EmbeddedFace] {
     static FACES: std::sync::OnceLock<Vec<craft_ui::fonts::EmbeddedFace>> = std::sync::OnceLock::new();
     FACES.get_or_init(|| {
-        cadcraft_fonts::CRAFT_FONTS
-            .iter()
-            .map(|f| craft_ui::fonts::EmbeddedFace::new(f.family, f.style, f.scripts, f.bytes))
-            .collect()
+        cadcraft_fonts::CRAFT_FONTS.iter().map(|f| craft_ui::fonts::EmbeddedFace::new(f.family, f.style, f.scripts, f.bytes)).collect()
     })
 }
 
@@ -471,8 +468,6 @@ pub fn shows_vietnamese(language: &str) -> bool {
         false
     }
 }
-
-
 
 /// Largest interface font file read or embedded face copied (CJK collections are 15–60 MB).
 const MAX_UI_FONT_BYTES: u64 = 96 * 1024 * 1024;
@@ -757,7 +752,6 @@ pub fn shows_tamil(language: &str) -> bool {
     language == "ta" && can_show("ta")
 }
 
-
 /// The Hangul letters the Korean interface shows: its catalog and its own name.
 fn hangul_letters() -> &'static std::collections::BTreeSet<char> {
     static LETTERS: std::sync::OnceLock<std::collections::BTreeSet<char>> = std::sync::OnceLock::new();
@@ -1017,16 +1011,12 @@ mod tests {
                 assert!(!missing.is_empty(), "bare stack without craft-fonts or system fonts should miss {script}");
             }
 
-            let has_installed = SystemCandidates
-                .files(script, None)
-                .into_iter()
-                .filter_map(|p| std::fs::read(p).ok())
-                .any(|bytes| {
-                    let mut chars = sample.chars();
-                    let Some(first) = chars.next() else { return false };
-                    let Some(face_idx) = SystemCandidates.covers(&bytes, first) else { return false };
-                    chars.all(|c| SystemCandidates.covers(&bytes, c) == Some(face_idx))
-                });
+            let has_installed = SystemCandidates.files(script, None).into_iter().filter_map(|p| std::fs::read(p).ok()).any(|bytes| {
+                let mut chars = sample.chars();
+                let Some(first) = chars.next() else { return false };
+                let Some(face_idx) = SystemCandidates.covers(&bytes, first) else { return false };
+                chars.all(|c| SystemCandidates.covers(&bytes, c) == Some(face_idx))
+            });
             if has_installed {
                 let ctx = egui::Context::default();
                 crate::framework::install_headless(&ctx);
@@ -1085,8 +1075,6 @@ mod tests {
             assert!(face.is_some_and(|f| super::covers_tamil(&f)), "{}", path.display());
         }
     }
-
-
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]

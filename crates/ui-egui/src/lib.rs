@@ -1497,14 +1497,11 @@ mod tests {
         crate::framework::install_headless(&ui_ctx);
         theme::install_fonts(&ui_ctx, "en");
         assert!(craft_ui::fonts::on_demand_registered(&ui_ctx).is_empty(), "no on-demand font before drawing non-Latin text");
-        let has_hangul = craft_ui::fonts::FontCandidates::files(&craft_ui::fonts::SystemCandidates, "Hang", None)
-            .into_iter()
-            .any(|p| p.is_file());
+        let has_hangul = craft_ui::fonts::FontCandidates::files(&craft_ui::fonts::SystemCandidates, "Hang", None).into_iter().any(|p| p.is_file());
         if has_hangul {
             let mut init = ui_ctx.run_ui(egui::RawInput::default(), |_| {});
             init.textures_delta.clear();
-            let needs_on_demand =
-                ui_ctx.fonts_mut(|view| "도면레이어".chars().any(|c| !view.has_glyph(&egui::FontId::proportional(12.0), c)));
+            let needs_on_demand = ui_ctx.fonts_mut(|view| "도면레이어".chars().any(|c| !view.has_glyph(&egui::FontId::proportional(12.0), c)));
             for _ in 0..3 {
                 let mut out = ui_ctx.run_ui(egui::RawInput::default(), |ui| {
                     ui.label("도면 레이어");
