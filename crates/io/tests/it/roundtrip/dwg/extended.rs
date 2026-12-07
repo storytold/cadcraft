@@ -174,8 +174,10 @@ fn rational_splines() {
 fn fit_splines() {
     check(geometry::spline_fit(false));
 }
+// A DWG fit-point SPLINE record holds fit points, end tangents and a fit tolerance, no knots or control
+// points, and before R2013 no closed bit (ODA DWG specification 5.4.1, 20.4.40). At every version we write
+// closure as the first fit point repeated at the end; the decoder interpolates knots and controls from the fit data.
 #[test]
-#[ignore = "Confirmed DWG loss: periodic closed fit spline reopens as an open spline"]
 fn closed_fit_splines() {
     check(geometry::spline_fit(true));
 }
