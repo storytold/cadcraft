@@ -1274,7 +1274,8 @@ impl<'a> Walk<'a> {
             return None;
         }
         let text = self.record(root.values, root.standard.key, "dialog")?;
-        let children = self.expand_nodes(&definition.body, 1)?;
+        // A dialog built on another one and listing no tiles of its own shows that one's.
+        let children = self.expand_nodes(root.children.unwrap_or(&definition.body), 1)?;
         Some(LayoutNode { kind: "dialog", text, row: false, children })
     }
 
@@ -1329,6 +1330,8 @@ impl<'a> Walk<'a> {
             if resolved.standard.children.is_empty() {
                 resolved.standard.children = base.standard.children;
             }
+            // A base's child tiles come along too; tiles listed here replace them below.
+            resolved.children = resolved.children.or(base.children);
         }
         if self.scan_body(&definition.body, &mut resolved.values)? {
             resolved.children = Some(&definition.body);

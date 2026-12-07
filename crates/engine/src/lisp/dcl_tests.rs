@@ -3222,6 +3222,43 @@ word : dialog {
         assert_eq!(shown(&s, "ST"), "7", "a status set by the action wins");
     }
 
+    /// A definition built on one that has child tiles keeps them unless it lists its own, as one
+    /// built on `ok_cancel` does. That holds for a dialog built on another dialog too.
+    #[test]
+    fn dcl_prepare_keeps_the_child_tiles_of_a_base_definition() {
+        let mut s = session();
+        let dir = TempDir::new("prepare-inherited-tiles");
+        let id = load_source(
+            &mut s,
+            &dir,
+            "inherit.dcl",
+            "pair : row { : button { key = \"left\"; } : button { key = \"right\"; } }\n\
+             derived : pair { label = \"Derived\"; }\n\
+             again : derived {}\n\
+             own : pair { : button { key = \"mine\"; } }\n\
+             base_form : dialog { label = \"Base\"; : button { key = \"go\"; } ok_only; }\n\
+             next_form : base_form { label = \"Next\"; }\n\
+             uses : dialog { again; ok_only; }\n\
+             replaces : dialog { own; ok_only; }\n\
+             braced : dialog { : derived {} ok_only; }\n\
+             circle : row { back; }\n\
+             back : circle {}\n\
+             looped : dialog { back; ok_only; }\n",
+        );
+        let has = |s: &Session, key: &str| find_control(&prepared_dialog(s).view(0).controls, key).is_some();
+        assert_eq!(ok(&mut s, &format!("(new_dialog \"uses\" {id})")), "T");
+        assert!(has(&s, "left") && has(&s, "right"), "two definitions down, the pair's buttons stay");
+        assert_eq!(ok(&mut s, &format!("(new_dialog \"replaces\" {id})")), "T");
+        assert!(has(&s, "mine") && !has(&s, "left"), "its own tiles replace the base's");
+        assert_eq!(ok(&mut s, &format!("(new_dialog \"next_form\" {id})")), "T");
+        assert!(has(&s, "go") && has(&s, "accept"), "a dialog built on a dialog keeps its tiles");
+        assert_eq!(prepared_dialog(&s).view(0).title.as_ref(), "Next");
+        // With tiles of its base, `derived` is a cluster that `: name { }` cannot refer to.
+        assert_eq!(ok(&mut s, &format!("(new_dialog \"braced\" {id})")), "nil");
+        // A cluster that contains itself through a base is refused, not followed.
+        assert_eq!(ok(&mut s, &format!("(new_dialog \"looped\" {id})")), "nil");
+    }
+
     /// Explicit false on a standard button opts it out of the fallback; omitted keeps it.
     #[test]
     fn dcl_explicit_false_opts_out_of_standard_exits() {
