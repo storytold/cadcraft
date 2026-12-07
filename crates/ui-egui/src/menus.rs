@@ -409,7 +409,12 @@ fn user_qsave(app: &mut CadApp) -> Option<Result<Value, String>> {
         return Some(crate::file_provider_app::save(app, false));
     }
     if app.session.state().is_ok_and(|s| s.path.is_none()) {
-        return run_ui_command(app, "ui.saveas", &Value::Null);
+        // A drawing opened from bytes (the web) has a title but no path. Save then asks for a name,
+        // and it keeps the format the file came in, as QSAVE of an opened file does: a DWG is not
+        // quietly saved as DXF.
+        let opened_as = app.session.state().ok().and_then(|s| opened_format(&s.title));
+        let params = opened_as.map_or(Value::Null, |f| json!({ "format": f.as_str() }));
+        return run_ui_command(app, "ui.saveas", &params);
     }
     if app.hold_lossy_save() {
         return Some(Ok(Value::Null));
@@ -672,6 +677,12 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
         _ => return None,
     };
     Some(r)
+}
+
+/// The format a drawing's title says it was opened in (`plan.dwg`, `plan.DXF`); `None` for any other
+/// title, so the user's default format applies.
+fn opened_format(title: &str) -> Option<crate::SaveFormat> {
+    crate::SaveFormat::parse(std::path::Path::new(title).extension()?.to_str()?)
 }
 
 /// The format a Save dialog suggests: `format` when the call names `dxf` or `dwg`, otherwise the
@@ -1245,6 +1256,19 @@ mod tests {
         assert!(r["data"].is_string());
         assert_eq!(asked.borrow().len(), 1);
         assert!(app.ui.dialog.is_none());
+    }
+
+    #[test]
+    fn saving_a_drawing_opened_as_dwg_without_a_path_suggests_a_dwg_name() {
+        // The web opens a file from its bytes: a title, no path. DXF is the default save format.
+        let (mut app, asked) = app_with_picker(None);
+        app.session.open_drawing(cadcraft_engine::sample::default_sample(), "plan.dwg", None);
+        app.start("qsave");
+        app.session.open_drawing(cadcraft_engine::sample::default_sample(), "notes.dxf", None);
+        app.start("qsave");
+        app.session.open_drawing(cadcraft_engine::sample::default_sample(), "Bracket", None);
+        app.start("qsave");
+        assert_eq!(*asked.borrow(), vec!["plan.dwg".to_string(), "notes.dxf".to_string(), "Bracket.dxf".to_string()]);
     }
 
     #[test]

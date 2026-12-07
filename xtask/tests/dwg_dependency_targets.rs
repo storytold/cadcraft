@@ -20,7 +20,7 @@ fn dwg_test_dependency_matches_the_shared_bridge_targets() {
     let tests = dependency("cadcraft-io");
     assert_eq!(tests["kind"], "dev", "the IO crate only inspects acadrust output in tests");
     assert_eq!(
-        tests["target"], "cfg(not(any(target_arch = \"wasm32\", all(target_os = \"freebsd\", target_arch = \"aarch64\"))))",
+        tests["target"], "cfg(not(all(target_os = \"freebsd\", target_arch = \"aarch64\")))",
         "--all-targets must not add acadrust where the shared DWG bridge excludes it"
     );
     assert_eq!(
