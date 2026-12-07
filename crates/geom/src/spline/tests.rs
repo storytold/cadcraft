@@ -821,7 +821,14 @@ fn span_sampling_stays_within_the_tolerance() {
     let loop_ = Spline::from_control([(0.0, 0.0), (4.0, 3.0), (-1.0, 3.0), (3.0, 0.0)].map(|(x, y)| Vec2::new(x, y)).to_vec(), 3);
     let mut seed = 5_u64;
     let quintic = Spline::from_control((0..12).map(|_| Vec2::new(noise(&mut seed), noise(&mut seed))).collect(), 5);
-    let mut all = vec![peak, loop_, quintic, wiggly(false), wavy_ring(1.0), wavy_ring(10.0), rectangle(1.0)];
+    // More spans than the whole spline's count at a coarse tolerance, all straight but the first,
+    // which rises to half the height of its middle control point.
+    let mut knots = vec![0.0; 3];
+    knots.extend((1..120).flat_map(|i| [f64::from(i); 2]));
+    knots.extend([120.0; 3]);
+    let control = (0..=240).map(|i| Vec2::new(f64::from(i), if i == 1 { 10.0 } else { 0.0 })).collect();
+    let arch = Spline { degree: 2, knots, control, ..Spline::default() };
+    let mut all = vec![peak, loop_, quintic, arch, wiggly(false), wavy_ring(1.0), wavy_ring(10.0), rectangle(1.0)];
     all.extend(samples());
     for s in all {
         let size = Bounds2::from_points(s.control.iter().copied());
