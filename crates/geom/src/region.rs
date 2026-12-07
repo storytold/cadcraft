@@ -554,7 +554,14 @@ fn islands(g: &Graph, outer: &[usize], p: Vec2) -> Option<Vec<Island>> {
             continue;
         }
         let steps = edges.get(&c).copied().unwrap_or(0).saturating_add(4);
-        let Some((lp, edges)) = outside(&core, u, steps) else { continue };
+        let Some((lp, edges)) = outside(&core, u, steps) else {
+            // A spent trace budget ends the search with no boundary, as `outer_face` does: the
+            // islands not yet traced would otherwise be filled over.
+            if core.trace_work.get() == 0 {
+                return None;
+            }
+            continue;
+        };
         let area = shoelace(&lp);
         let ib = Bounds2::from_points(lp.iter().copied());
         if lp.len() < 3 || !area.is_finite() || area <= 0.0 || !ob.contains_box(&ib) {
