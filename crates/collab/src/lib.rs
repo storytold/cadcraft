@@ -6,9 +6,9 @@
 //!
 //! The model here is deliberately narrow: entities of one space (model space or one layout) and
 //! their draw order. Table operations (layers, styles, blocks, layouts) are variants of the same
-//! [`Change`] rather than a separate change-set type, and [`diff_all`] places them before the
-//! entity changes in one stream; keeping a rename as one change, not a delete plus a create,
-//! follows ADR 0002.
+//! [`Change`] rather than a separate change-set type, and [`diff_all`] places creations, renames
+//! and property updates before the entity changes and cascading deletions after them, in one
+//! stream; keeping a rename as one change, not a delete plus a create, follows ADR 0002.
 //!
 //! Identifiers are the drawing's own [`Handle`]s: they are unique per drawing, survive a
 //! save/load round trip and are never reused within a session. The server allocates them and a

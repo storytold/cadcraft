@@ -20,18 +20,62 @@ pub fn diff(before: &Drawing, after: &Drawing, space: &Space) -> Result<Vec<Chan
     diff_space(before, after, space, space, &HashSet::new(), &TableRenames::default())
 }
 
-/// What a client must apply to turn `before` into `after`, for the whole drawing: table records
-/// first, then the entities of every space that exists in both states.
+/// What a client must apply to turn `before` into `after`, for the whole drawing.
+///
+/// The order is what `apply` needs, not what `diff_tables` happens to produce: creations, renames
+/// and property updates first (an entity may name a new layer, or land in a new layout), then the
+/// entity changes, then the cascading table deletions. A deletion last means an entity that moved
+/// off a deleted layer is replaced before the layer's cascade removes what is left on it, and a
+/// transfer between spaces deletes its old copy before creating the new one.
 ///
 /// `registry` hands out session-scoped record identifiers (ADR 0002); `renames` lists the renames
 /// the server performed, so a rename is one change and every entity whose layer name followed it is
 /// not sent as a replacement.
 pub fn diff_all(before: &Drawing, after: &Drawing, registry: &mut TableRegistry, renames: &TableRenames) -> Result<Vec<Change>, CollabError> {
-    let mut changes = diff_tables(before, after, registry, renames);
+    // A table delete cascades: it removes the record's objects, so it must not overtake a change
+    // that keeps one of them alive on another layer or space.
+    let (destructive, mut changes): (Vec<Change>, Vec<Change>) = diff_tables(before, after, registry, renames)
+        .into_iter()
+        .partition(|change| matches!(change, Change::TableDelete { .. } | Change::LayoutDelete { .. }));
+
     let deleted_layers = deleted_layers(before, after, renames);
-    for (old_space, new_space) in paired_spaces(before, after, renames) {
-        changes.extend(diff_space(before, after, &old_space, &new_space, &deleted_layers, renames)?);
+    let pairs = paired_spaces(before, after, renames);
+    let mut entity_changes = Vec::new();
+    for (old_space, new_space) in &pairs {
+        entity_changes.extend(diff_space(before, after, old_space, new_space, &deleted_layers, renames)?);
     }
+    // A layout that `before` does not have has no counterpart to compare, so its objects are sent
+    // whole: an undo of a layout deletion must bring the sheet back with what was on it.
+    let paired_layouts: HashSet<String> = pairs
+        .iter()
+        .filter_map(|(_, new)| match new {
+            Space::Paper(name) => Some(name.to_ascii_lowercase()),
+            Space::Model => None,
+        })
+        .collect();
+    for layout in &after.layouts {
+        if paired_layouts.contains(&layout.name.to_ascii_lowercase()) {
+            continue;
+        }
+        let space = Space::Paper(layout.name.clone());
+        let mut below: Option<Handle> = None;
+        for entity in layout.entities.iter() {
+            let order = match below {
+                Some(handle) => Anchor::After { handle },
+                None => Anchor::Bottom,
+            };
+            entity_changes.push(Change::EntityCreate { space: space.clone(), handle: entity.handle, order, entity: entity.as_ref().clone() });
+            below = Some(entity.handle);
+        }
+    }
+    // A handle that moves between spaces is deleted from the old one and created in the new one
+    // with the same handle: the receiver would see a duplicate if the creation came first.
+    let (deletes, rest): (Vec<Change>, Vec<Change>) = entity_changes
+        .into_iter()
+        .partition(|change| matches!(change, Change::EntityDelete { .. }));
+    changes.extend(deletes);
+    changes.extend(rest);
+    changes.extend(destructive);
     Ok(changes)
 }
 
@@ -61,6 +105,23 @@ pub fn diff_tables(before: &Drawing, after: &Drawing, registry: &mut TableRegist
         let id = registry.renamed(RecordKind::Layer, from, to);
         changes.push(Change::TableRename { kind: RecordKind::Layer, id, from: from.clone(), to: to.clone() });
     }
+    // A record that exists in both states may still have changed a property (colour, frozen flag,
+    // page setup). It is not re-created: the replica replaces only its properties, so its objects
+    // stay where they are. A rename and a property edit of the same record are two changes, and
+    // the update names the record by its post-rename name.
+    for layer in &after.layers {
+        let Some(old) = matching_layer(before, renames, &layer.name) else { continue };
+        if same_layer_properties(old, layer) {
+            continue;
+        }
+        let id = registry.id(RecordKind::Layer, &layer.name);
+        changes.push(Change::RecordUpdate {
+            kind: RecordKind::Layer,
+            id,
+            name: layer.name.clone(),
+            properties: serde_json::to_value(layer).ok(),
+        });
+    }
 
     let renamed_from: HashSet<String> = renames.layouts.iter().map(|(from, _)| from.to_ascii_lowercase()).collect();
     let renamed_to: HashSet<String> = renames.layouts.iter().map(|(_, to)| to.to_ascii_lowercase()).collect();
@@ -84,6 +145,19 @@ pub fn diff_tables(before: &Drawing, after: &Drawing, registry: &mut TableRegist
     for (from, to) in &renames.layouts {
         let id = registry.renamed(RecordKind::Layout, from, to);
         changes.push(Change::LayoutRename { id, from: from.clone(), to: to.clone() });
+    }
+    for layout in &after.layouts {
+        let Some(old) = matching_layout(before, renames, &layout.name) else { continue };
+        if same_layout_properties(old, layout) {
+            continue;
+        }
+        let id = registry.id(RecordKind::Layout, &layout.name);
+        changes.push(Change::RecordUpdate {
+            kind: RecordKind::Layout,
+            id,
+            name: layout.name.clone(),
+            properties: serde_json::to_value(layout).ok(),
+        });
     }
 
     // Blocks carry their own objects, so an unchanged definition is skipped by its `Arc` and a
@@ -125,6 +199,41 @@ fn forgotten(registry: &mut TableRegistry, kind: RecordKind, name: &str) -> crat
     let id = registry.id(kind, name);
     let _ = registry.forget(kind, name);
     id
+}
+
+/// The record of `before` that `name` in `after` stands for, following a rename when there is one.
+fn matching_layer<'a>(before: &'a Drawing, renames: &TableRenames, name: &str) -> Option<&'a cadcraft_doc::Layer> {
+    if let Some(layer) = before.layers.iter().find(|l| l.name.eq_ignore_ascii_case(name)) {
+        return Some(layer);
+    }
+    let from = renames.layers.iter().find(|(_, to)| to.eq_ignore_ascii_case(name)).map(|(from, _)| from)?;
+    before.layers.iter().find(|l| l.name.eq_ignore_ascii_case(from))
+}
+
+/// The layout of `before` that `name` in `after` stands for, following a rename when there is one.
+fn matching_layout<'a>(before: &'a Drawing, renames: &TableRenames, name: &str) -> Option<&'a cadcraft_doc::Layout> {
+    if let Some(layout) = before.layouts.iter().find(|l| l.name.eq_ignore_ascii_case(name)) {
+        return Some(layout);
+    }
+    let from = renames.layouts.iter().find(|(_, to)| to.eq_ignore_ascii_case(name)).map(|(from, _)| from)?;
+    before.layouts.iter().find(|l| l.name.eq_ignore_ascii_case(from))
+}
+
+/// Whether `after` changed only the name of `before` (which a rename carries) or nothing at all.
+fn same_layer_properties(before: &cadcraft_doc::Layer, after: &cadcraft_doc::Layer) -> bool {
+    let mut probe = before.clone();
+    probe.name = after.name.clone();
+    probe == *after
+}
+
+/// Whether `after` changed only the name or objects of `before`: the properties are what a
+/// `RecordUpdate` carries, so they are what this compares.
+fn same_layout_properties(before: &cadcraft_doc::Layout, after: &cadcraft_doc::Layout) -> bool {
+    before.tab_order == after.tab_order
+        && before.page == after.page
+        && before.view == after.view
+        && before.ucs == after.ucs
+        && before.limits == after.limits
 }
 
 /// The layers that exist in `before` and not in `after` and were not renamed: their objects are
@@ -176,22 +285,28 @@ fn diff_space(
     let new_by_handle: HashMap<Handle, &Arc<Entity>> = new_order.iter().map(|e| (e.handle, *e)).collect();
 
     let mut changes = Vec::new();
+    let mut order = OrderSim::with_order(old_order.iter().map(|e| e.handle));
     for e in &old_order {
         if !new_by_handle.contains_key(&e.handle) && !gone(e) {
             changes.push(Change::EntityDelete { handle: e.handle });
+            order.remove(e.handle);
         }
     }
 
-    // Creations, in draw order: each is anchored to the entity drawn just below it, which is
-    // either one that already exists or one created earlier in this loop.
+    // Creations, in draw order: each is anchored to the entity drawn just below it in the new
+    // order, which is either one that already exists or one created earlier in this loop.
     let mut below: Option<Handle> = None;
     for e in &new_order {
         if !old_by_handle.contains_key(&e.handle) {
-            let order = match below {
+            let anchor = match below {
                 Some(handle) => Anchor::After { handle },
                 None => Anchor::Bottom,
             };
-            changes.push(Change::EntityCreate { space: new_space.clone(), handle: e.handle, order, entity: e.as_ref().clone() });
+            changes.push(Change::EntityCreate { space: new_space.clone(), handle: e.handle, order: anchor, entity: e.as_ref().clone() });
+            match below {
+                Some(handle) => order.insert_after(handle, e.handle),
+                None => order.insert_bottom(e.handle),
+            }
         }
         below = Some(e.handle);
     }
@@ -204,63 +319,100 @@ fn diff_space(
         changes.push(Change::EntityReplace { handle: e.handle, entity: e.as_ref().clone() });
     }
 
-    changes.extend(moves(&old_order, &new_order, &old_by_handle, &new_by_handle));
+    // Moves, from the bottom of the new order upwards: each entity is placed directly above its
+    // predecessor there unless the simulated order already has it there. Processing the new order
+    // (not a set of changed predecessors) is what carries an entity along when the one below it
+    // moves, and what puts a creation above its anchor's final position rather than its position
+    // at creation time.
+    let mut placed: Option<Handle> = None;
+    for e in &new_order {
+        let already = match placed {
+            Some(previous) => order.follows(previous, e.handle),
+            None => order.is_bottom(e.handle),
+        };
+        if !already {
+            let anchor = match placed {
+                Some(previous) => Anchor::After { handle: previous },
+                None => Anchor::Bottom,
+            };
+            changes.push(Change::EntityOrder { handle: e.handle, order: anchor });
+            order.remove(e.handle);
+            match placed {
+                Some(previous) => order.insert_after(previous, e.handle),
+                None => order.insert_bottom(e.handle),
+            }
+        }
+        placed = Some(e.handle);
+    }
     Ok(changes)
 }
 
-/// Entities present in both states that changed place, anchored at their immediate predecessor in
-/// the new order (which exists by the time moves are applied).
+/// The draw order being built, as the applied changes will leave it.
 ///
-/// A move is reported only when the entity's predecessor *among entities present in both* changed:
-/// an insertion or a deletion elsewhere must not look like every later entity moving.
-fn moves(
-    old_order: &[&Arc<Entity>],
-    new_order: &[&Arc<Entity>],
-    old_by_handle: &HashMap<Handle, &Arc<Entity>>,
-    new_by_handle: &HashMap<Handle, &Arc<Entity>>,
-) -> Vec<Change> {
-    let common: HashSet<Handle> = old_by_handle.keys().copied().filter(|h| new_by_handle.contains_key(h)).collect();
-    if common.len() < 2 {
-        return Vec::new();
-    }
-    let mut below_old: HashMap<Handle, Option<Handle>> = HashMap::with_capacity(common.len());
-    let mut previous: Option<Handle> = None;
-    for e in old_order {
-        if common.contains(&e.handle) {
-            below_old.insert(e.handle, previous);
-            previous = Some(e.handle);
-        }
-    }
-    let mut below_new: HashMap<Handle, Option<Handle>> = HashMap::with_capacity(common.len());
-    let mut previous: Option<Handle> = None;
-    for e in new_order {
-        if common.contains(&e.handle) {
-            below_new.insert(e.handle, previous);
-            previous = Some(e.handle);
-        }
-    }
-    let mut changes = Vec::new();
-    for e in new_order {
-        if !common.contains(&e.handle) || below_new.get(&e.handle) == below_old.get(&e.handle) {
-            continue;
-        }
-        let order = match below_in_order(new_order, e.handle) {
-            Some(handle) => Anchor::After { handle },
-            None => Anchor::Bottom,
-        };
-        changes.push(Change::EntityOrder { handle: e.handle, order });
-    }
-    changes
+/// A doubly linked list over the space's handles: inserting or removing a handle costs nothing
+/// beyond its neighbours, and "is `e` directly above `previous`?" is one lookup, so a diff stays
+/// linear in the number of entities instead of searching a `Vec` for every move.
+#[derive(Default)]
+struct OrderSim {
+    next: HashMap<Handle, Option<Handle>>,
+    previous: HashMap<Handle, Option<Handle>>,
+    bottom: Option<Handle>,
 }
 
-/// The entity drawn directly below `handle` in `order`.
-fn below_in_order(order: &[&Arc<Entity>], handle: Handle) -> Option<Handle> {
-    let mut below = None;
-    for e in order {
-        if e.handle == handle {
-            return below;
+impl OrderSim {
+    fn with_order(order: impl Iterator<Item = Handle>) -> Self {
+        let handles: Vec<Handle> = order.collect();
+        let mut sim = OrderSim::default();
+        for (i, handle) in handles.iter().enumerate() {
+            sim.previous.insert(*handle, i.checked_sub(1).map(|j| handles[j]));
+            sim.next.insert(*handle, handles.get(i + 1).copied());
         }
-        below = Some(e.handle);
+        sim.bottom = handles.first().copied();
+        sim
     }
-    None
+
+    fn remove(&mut self, handle: Handle) {
+        if !self.previous.contains_key(&handle) {
+            return;
+        }
+        let previous = self.previous.remove(&handle).flatten();
+        let next = self.next.remove(&handle).flatten();
+        match previous {
+            Some(previous) => {
+                self.next.insert(previous, next);
+            }
+            None => self.bottom = next,
+        }
+        if let Some(next) = next {
+            self.previous.insert(next, previous);
+        }
+    }
+
+    fn insert_after(&mut self, below: Handle, handle: Handle) {
+        let next = self.next.get(&below).copied().flatten();
+        self.previous.insert(handle, Some(below));
+        self.next.insert(handle, next);
+        self.next.insert(below, Some(handle));
+        if let Some(next) = next {
+            self.previous.insert(next, Some(handle));
+        }
+    }
+
+    fn insert_bottom(&mut self, handle: Handle) {
+        let old_bottom = self.bottom;
+        self.bottom = Some(handle);
+        self.previous.insert(handle, None);
+        self.next.insert(handle, old_bottom);
+        if let Some(old_bottom) = old_bottom {
+            self.previous.insert(old_bottom, Some(handle));
+        }
+    }
+
+    fn follows(&self, below: Handle, handle: Handle) -> bool {
+        self.next.get(&below).copied().flatten() == Some(handle)
+    }
+
+    fn is_bottom(&self, handle: Handle) -> bool {
+        self.bottom == Some(handle)
+    }
 }

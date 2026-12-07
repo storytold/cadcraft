@@ -47,6 +47,18 @@ pub enum Change {
     },
     /// A named record renamed; every reference follows, on the receiving side too.
     TableRename { kind: RecordKind, id: RecordId, from: String, to: String },
+    /// A named record whose properties changed; its objects and identifier are untouched.
+    ///
+    /// A rename carries only the two names, so a rename and a property edit of the same record are
+    /// two changes: this one names the record by its new name.
+    RecordUpdate {
+        kind: RecordKind,
+        id: RecordId,
+        name: String,
+        /// The record's properties, without its objects (a layout's entities are `skip`ped).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        properties: Option<Value>,
+    },
     /// A named record deleted; its objects go with it.
     TableDelete { kind: RecordKind, id: RecordId, name: String },
     /// A layout (paper space) created.

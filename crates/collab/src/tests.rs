@@ -382,3 +382,198 @@ fn a_created_layout_keeps_its_saved_ucs() {
     let created = drawing.layouts.iter().find(|l| l.name == "Sheet").unwrap();
     assert_eq!(created.ucs, layout.ucs);
 }
+
+/// A property edit of a layer that exists in both states travels as one update, not as a
+/// delete-and-create: the layer's objects must stay where they are.
+#[test]
+fn a_layer_property_edit_reaches_the_replica() {
+    let mut before = Drawing::new_metric();
+    before.layers.push(Layer::new("WALLS"));
+    let mut after = before.clone();
+    let layer = after.layers.iter_mut().find(|l| l.name == "WALLS").unwrap();
+    layer.color = Color::Index(3);
+    layer.frozen = true;
+
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&before);
+    let changes = crate::diff_all(&before, &after, &mut registry, &TableRenames::default()).unwrap();
+    assert!(changes.iter().any(|c| matches!(c, Change::RecordUpdate { kind: RecordKind::Layer, name, .. } if name == "WALLS")), "{changes:?}");
+    assert!(
+        !changes.iter().any(|c| matches!(c, Change::TableCreate { .. } | Change::TableDelete { .. })),
+        "a property edit is not a recreate: {changes:?}"
+    );
+
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.layers, after.layers);
+}
+
+/// A layout's page setup is part of the change set too.
+#[test]
+fn a_layout_property_edit_reaches_the_replica() {
+    let mut before = Drawing::new_metric();
+    before.layouts.push(Layout::new("Sheet", 1));
+    let mut after = before.clone();
+    let layout = after.layouts.iter_mut().find(|l| l.name == "Sheet").unwrap();
+    layout.tab_order = 4;
+    layout.limits = Some((cadcraft_doc::geom::Vec2::new(0.0, 0.0), cadcraft_doc::geom::Vec2::new(100.0, 50.0)));
+
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&before);
+    let changes = crate::diff_all(&before, &after, &mut registry, &TableRenames::default()).unwrap();
+    assert!(changes.iter().any(|c| matches!(c, Change::RecordUpdate { kind: RecordKind::Layout, name, .. } if name == "Sheet")), "{changes:?}");
+
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.layouts, after.layouts);
+}
+
+/// A rename carries only the two names, so a property edit in the same step needs its own change
+/// after the rename.
+#[test]
+fn a_renamed_layer_keeps_its_property_edit() {
+    let mut before = Drawing::new_metric();
+    before.layers.push(Layer::new("WALLS"));
+    let mut after = before.clone();
+    crate::table::rename_layer(&mut after, "WALLS", "WALLS-2").unwrap();
+    after.layers.iter_mut().find(|l| l.name == "WALLS-2").unwrap().color = Color::Index(5);
+
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&before);
+    let renames = TableRenames { layers: vec![("WALLS".into(), "WALLS-2".into())], layouts: vec![] };
+    let changes = crate::diff_all(&before, &after, &mut registry, &renames).unwrap();
+
+    let rename = changes.iter().position(|c| matches!(c, Change::TableRename { .. })).unwrap();
+    let update = changes.iter().position(|c| matches!(c, Change::RecordUpdate { .. })).unwrap();
+    assert!(rename < update, "the update names the record by its new name: {changes:?}");
+
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.layers.iter().find(|l| l.name == "WALLS-2").map(|l| l.color), Some(Color::Index(5)));
+}
+
+/// `laymrg` moves a survivor off TEMP and deletes TEMP: the survivor's replacement must land
+/// before the layer's cascade, or the replica loses it.
+#[test]
+fn a_layer_merge_keeps_the_entities_it_moved() {
+    let mut before = Drawing::new_metric();
+    before.layers.push(Layer::new("TEMP"));
+    let moved = before.add(&Space::Model, Common { layer: "TEMP".into(), ..Default::default() }, point(1.0)).unwrap();
+    let removed = before.add(&Space::Model, Common { layer: "TEMP".into(), ..Default::default() }, point(2.0)).unwrap();
+
+    let mut after = before.clone();
+    after.modify_entity(moved, |e| e.common.layer = "0".into()).unwrap();
+    after.remove_entity(removed).unwrap();
+    after.layers.retain(|l| l.name != "TEMP");
+
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&before);
+    let changes = crate::diff_all(&before, &after, &mut registry, &TableRenames::default()).unwrap();
+
+    let replace = changes.iter().position(|c| matches!(c, Change::EntityReplace { handle, .. } if *handle == moved)).unwrap();
+    let delete = changes.iter().position(|c| matches!(c, Change::TableDelete { .. })).unwrap();
+    assert!(replace < delete, "the survivor moves before the cascade: {changes:?}");
+
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.entity(moved).map(|e| e.common.layer.clone()), Some("0".into()));
+    assert!(applied.entity(removed).is_none());
+    assert!(applied.layers.iter().all(|l| !l.name.eq_ignore_ascii_case("TEMP")));
+    assert_eq!(applied.space(&Space::Model), after.space(&Space::Model));
+}
+
+/// `chspace` keeps the handle: the old-span copy must be deleted before the new span creates it,
+/// in either direction.
+#[test]
+fn a_cross_space_transfer_deletes_before_it_creates() {
+    let sheet = Space::Paper("Sheet".into());
+    let mut before = Drawing::new_metric();
+    before.layouts.push(Layout::new("Sheet", 1));
+    let to_model = add(&mut before, &sheet, 1.0);
+    let to_paper = add(&mut before, &Space::Model, 2.0);
+
+    let mut after = before.clone();
+    for (handle, from, to) in [(to_model, sheet.clone(), Space::Model), (to_paper, Space::Model, sheet.clone())] {
+        let entity = after.space(&from).unwrap().get(handle).unwrap().as_ref().clone();
+        after.remove_entity(handle).unwrap();
+        after.space_mut(&to).unwrap().push(entity);
+    }
+
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&before);
+    let changes = crate::diff_all(&before, &after, &mut registry, &TableRenames::default()).unwrap();
+    for handle in [to_model, to_paper] {
+        let delete = changes.iter().position(|c| matches!(c, Change::EntityDelete { handle: h } if *h == handle)).unwrap();
+        let create = changes.iter().position(|c| matches!(c, Change::EntityCreate { handle: h, .. } if *h == handle)).unwrap();
+        assert!(delete < create, "the old copy goes first: {changes:?}");
+    }
+
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.space(&Space::Model), after.space(&Space::Model));
+    assert_eq!(applied.space(&sheet), after.space(&sheet));
+}
+
+/// An undo of a layout deletion recreates the sheet and the objects that were on it.
+#[test]
+fn a_recreated_layout_carries_its_objects() {
+    let sheet = Space::Paper("Sheet".into());
+    let mut with_sheet = Drawing::new_metric();
+    with_sheet.layouts.push(Layout::new("Sheet", 1));
+    add(&mut with_sheet, &sheet, 1.0);
+    let mut deleted = with_sheet.clone();
+    deleted.layouts.retain(|l| l.name != "Sheet");
+
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&deleted);
+    let changes = crate::diff_all(&deleted, &with_sheet, &mut registry, &TableRenames::default()).unwrap();
+    assert!(changes.iter().any(|c| matches!(c, Change::LayoutCreate { .. })), "{changes:?}");
+    assert!(
+        changes.iter().any(|c| matches!(c, Change::EntityCreate { space, .. } if space == &sheet)),
+        "the sheet's objects travel with it: {changes:?}"
+    );
+
+    let mut applied = deleted.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.space(&sheet), with_sheet.space(&sheet));
+}
+
+/// "Bring P and U to front" over a two-entity selection: U moves because P below it moves, even
+/// though U's predecessor among common entities did not change.
+#[test]
+fn moves_carry_the_entities_above_a_moved_one() {
+    let mut before = Drawing::new_metric();
+    let p = add(&mut before, &Space::Model, 1.0);
+    let u = add(&mut before, &Space::Model, 2.0);
+    let q = add(&mut before, &Space::Model, 3.0);
+    let r = add(&mut before, &Space::Model, 4.0);
+    let mut after = before.clone();
+    for handle in [u, p, r, q] {
+        assert!(after.model.send_to_back(handle));
+    }
+
+    let changes = diff(&before, &after, &Space::Model).unwrap();
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    let order: Vec<Handle> = applied.model.iter().map(|e| e.handle).collect();
+    assert_eq!(order, [q, r, p, u]);
+}
+
+/// A creation anchored below an entity that moves later must end at the anchor's final position.
+#[test]
+fn a_created_entity_follows_its_final_anchor() {
+    let mut before = Drawing::new_metric();
+    let zero = add(&mut before, &Space::Model, 1.0);
+    let one = add(&mut before, &Space::Model, 2.0);
+    let mut after = before.clone();
+    let two = add(&mut after, &Space::Model, 3.0);
+    let three = add(&mut after, &Space::Model, 4.0);
+    assert!(after.model.send_to_back(one));
+    assert!(after.model.move_next_to(two, one, true));
+
+    let changes = diff(&before, &after, &Space::Model).unwrap();
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    let order: Vec<Handle> = applied.model.iter().map(|e| e.handle).collect();
+    assert_eq!(order, [one, two, zero, three]);
+}

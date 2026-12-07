@@ -71,6 +71,41 @@ pub fn apply(drawing: &mut Drawing, changes: &[Change]) -> Result<(), CollabErro
             Change::TableRename { kind: RecordKind::Block, .. } => {
                 return Err(CollabError::InvalidName("a block is not renamed through the record registry".into()));
             }
+            Change::RecordUpdate { kind: RecordKind::Layer, name, properties, .. } => {
+                if let Some(properties) = properties {
+                    let saved: Layer = serde_json::from_value(properties.clone())
+                        .map_err(|_| CollabError::InvalidName(format!("the properties of layer `{name}` could not be read")))?;
+                    let slot = drawing
+                        .layers
+                        .iter_mut()
+                        .find(|l| l.name.eq_ignore_ascii_case(name))
+                        .ok_or_else(|| CollabError::NoRecord(RecordKind::Layer, name.clone()))?;
+                    *slot = saved;
+                    // The change names the record after any rename in the same set.
+                    slot.name = name.clone();
+                }
+            }
+            Change::RecordUpdate { kind: RecordKind::Layout, name, properties, .. } => {
+                if let Some(properties) = properties {
+                    let saved: Layout = serde_json::from_value(properties.clone())
+                        .map_err(|_| CollabError::InvalidName(format!("the properties of layout `{name}` could not be read")))?;
+                    let slot = drawing
+                        .layouts
+                        .iter_mut()
+                        .find(|l| l.name.eq_ignore_ascii_case(name))
+                        .ok_or_else(|| CollabError::NoRecord(RecordKind::Layout, name.clone()))?;
+                    // The objects are the space's own and travel as entity changes; the layout's
+                    // UCS history is never written to a file and stays on the replica.
+                    slot.tab_order = saved.tab_order;
+                    slot.page = saved.page;
+                    slot.view = saved.view;
+                    slot.ucs = saved.ucs;
+                    slot.limits = saved.limits;
+                }
+            }
+            Change::RecordUpdate { kind: RecordKind::Block, .. } => {
+                return Err(CollabError::InvalidName("a block travels whole; its changes are not property updates".into()));
+            }
             Change::TableDelete { kind: RecordKind::Layer, name, .. } => {
                 // The server applied the delete, so its current layer was not this one. A replica
                 // whose local `CLAYER` still names it moves to the default layer first.
