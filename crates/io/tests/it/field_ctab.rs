@@ -670,6 +670,58 @@ fn an_unclosed_group_before_the_field_handle_does_not_hide_it() {
     assert!(o.tags.iter().all(|t| t.value != "ACAD_FIELD"));
 }
 
+/// A group a file leaves open after the `ACAD_FIELD` key does not make its own link pass for
+/// the field's: the field is dropped and the group's dictionary stays.
+#[test]
+fn an_unclosed_extension_group_before_the_field_handle_keeps_its_link() {
+    let mut own = None;
+    let open_group = |d: &mut Drawing, _: Handle, dict: Handle| {
+        let (other, x) = (d.new_handle().hex(), d.new_handle());
+        own = Some(x);
+        Arc::make_mut(&mut d.foreign).objects.push(ForeignObject {
+            handle: x,
+            kind: "DICTIONARY".into(),
+            tags: vec![tag(5, &x.hex()), tag(330, &dict.hex())],
+        });
+        let o = object_mut(d, dict);
+        let at = o.tags.iter().position(|t| t.code == 3).unwrap();
+        o.tags.insert(at + 1, tag(102, "{ACAD_XDICTIONARY"));
+        o.tags.insert(at + 2, tag(360, &x.hex()));
+        o.tags.extend([tag(3, "ACAD_OTHER"), tag(350, &other)]);
+    };
+    let d = dropped_after(open_group);
+    assert!(d.foreign.objects.iter().all(|o| o.kind != "FIELD"), "the field went");
+    assert!(d.foreign.objects.iter().any(|o| Some(o.handle) == own), "the group's dictionary stays");
+    let o = d.foreign.objects.iter().find(|o| o.tags.iter().any(|t| t.value == "ACAD_OTHER")).expect("the dictionary stays");
+    assert!(o.tags.iter().any(|t| t.code == 360 && own.is_some_and(|x| t.value == x.hex())), "the group's link stays");
+}
+
+/// An `ACAD_FIELD` key with no handle of its own does not take the link of a closed group after
+/// it: nothing the group names is removed.
+#[test]
+fn a_field_key_without_a_handle_does_not_take_a_group_link() {
+    let mut own = None;
+    let bare = |d: &mut Drawing, _: Handle, dict: Handle| {
+        let (other, x) = (d.new_handle().hex(), d.new_handle());
+        own = Some(x);
+        Arc::make_mut(&mut d.foreign).objects.push(ForeignObject {
+            handle: x,
+            kind: "DICTIONARY".into(),
+            tags: vec![tag(5, &x.hex()), tag(330, &dict.hex())],
+        });
+        let o = object_mut(d, dict);
+        let at = o.tags.iter().position(|t| t.code == 3).unwrap();
+        // The key's own handle goes; a closed group takes its place.
+        o.tags.remove(at + 1);
+        o.tags.splice(at + 1..at + 1, [tag(102, "{ACAD_XDICTIONARY"), tag(360, &x.hex()), tag(102, "}")]);
+        o.tags.extend([tag(3, "ACAD_OTHER"), tag(350, &other)]);
+    };
+    let d = dropped_after(bare);
+    assert!(d.foreign.objects.iter().any(|o| Some(o.handle) == own), "the group's dictionary stays");
+    let o = d.foreign.objects.iter().find(|o| o.tags.iter().any(|t| t.value == "ACAD_OTHER")).expect("the dictionary stays");
+    assert!(o.tags.iter().any(|t| t.code == 360 && own.is_some_and(|x| t.value == x.hex())), "the group's link stays");
+}
+
 /// A link from a field dictionary to an object the field does not own is not followed.
 #[test]
 fn a_link_to_a_shared_object_is_not_followed() {

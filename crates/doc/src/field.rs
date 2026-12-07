@@ -212,26 +212,30 @@ impl Foreign {
 
 /// The dictionary entry `key` of a dictionary's groups: the places of the key (group 3) and of
 /// the handle it names (the first 350/360 after it outside a 102 `{`..`}` group, before the next
-/// entry), and the handle.
+/// entry; the last one there when a group is left open), and the handle.
 fn acad_entry(tags: &[RawTag], key: &str) -> Option<(usize, usize, Handle)> {
     let at = tags.iter().position(|t| t.code == 3 && t.value.trim().eq_ignore_ascii_case(key))?;
     let rest = tags.get(at + 1..)?;
     // The entry's handle is the first 350/360 after the key outside a 102 `{`..`}` group (an
     // extension dictionary or reactor link of the dictionary itself), before the next key. A
-    // group a file never closes would hide it, so then the first 350/360 at any depth is taken.
+    // group a file never closes would hide it; the handle then follows the group's own links,
+    // so the last 350/360 before the next key is taken.
     let mut depth = 0usize;
-    let mut first = None;
+    let mut last = None;
     for (k, t) in rest.iter().enumerate() {
         match t.code {
             3 => break,
             102 if t.value.trim().starts_with('{') => depth += 1,
             102 => depth = depth.saturating_sub(1),
             350 | 360 if depth == 0 => return Some((at, at + 1 + k, Handle::parse_hex(t.value.trim())?)),
-            350 | 360 if first.is_none() => first = Some(k),
+            350 | 360 => last = Some(k),
             _ => {}
         }
     }
-    let k = first?;
+    if depth == 0 {
+        return None;
+    }
+    let k = last?;
     Some((at, at + 1 + k, Handle::parse_hex(rest.get(k)?.value.trim())?))
 }
 
