@@ -205,11 +205,14 @@ fn picks_preview(
                 }
             };
             if extending {
-                if let Ok(grown) = extend_kind(&piece, *x, &cut) {
-                    out.extend(uncovered(d, &entity(ph, &grown), std::slice::from_ref(&piece), px).into_iter().map(|k| (*h, k)));
-                    if let Some(slot) = live.get_mut(i) {
-                        slot.1 = grown;
+                match extend_kind(&piece, *x, &cut) {
+                    Ok(grown) => {
+                        out.extend(uncovered(d, &entity(ph, &grown), std::slice::from_ref(&piece), px).into_iter().map(|k| (*h, k)));
+                        if let Some(slot) = live.get_mut(i) {
+                            slot.1 = grown;
+                        }
                     }
+                    Err(e) => log::trace!("trim/extend: cannot extend {ph:?}: {e}"),
                 }
                 break;
             }
@@ -228,7 +231,8 @@ fn picks_preview(
                     out.push((*h, piece));
                     live.remove(i);
                 }
-                Ok(None) | Err(_) => {}
+                Ok(None) => {}
+                Err(e) => log::trace!("trim/extend: cannot trim {ph:?}: {e}"),
             }
         }
         overlay.insert(*h, live);
@@ -397,8 +401,8 @@ impl TrimM {
         if !cache.as_ref().is_some_and(|c| c.doc == doc && c.h == h && c.quick == quick && c.implied == implied) {
             let cut = match edge_segments(s, self.edges(quick, implied), h) {
                 Ok(cut) => cut,
-                Err(e) => {
-                    log::trace!("trim/extend: no edge segments for {h:?}: {e}");
+                Err(err) => {
+                    log::trace!("trim/extend: no edge segments for {h:?}: {err}");
                     return None;
                 }
             };
@@ -413,8 +417,8 @@ impl TrimM {
         let part = if extending {
             let kind = match extended(s, h, cursor, cut) {
                 Ok(kind) => kind,
-                Err(e) => {
-                    log::trace!("trim/extend: cannot extend {h:?}: {e}");
+                Err(err) => {
+                    log::trace!("trim/extend: cannot extend {h:?}: {err}");
                     return None;
                 }
             };
@@ -425,7 +429,10 @@ impl TrimM {
                 Ok(Some(kept)) => uncovered(d, e, &kept, tol),
                 Ok(None) => return None,
                 Err(err) if quick && misses_edges(&err) => vec![e.kind.clone()],
-                Err(_) => return None,
+                Err(err) => {
+                    log::trace!("trim/extend: cannot trim {h:?}: {err}");
+                    return None;
+                }
             }
         };
         (!part.is_empty()).then_some(part)
