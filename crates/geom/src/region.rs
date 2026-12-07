@@ -33,6 +33,9 @@ pub struct Boundary {
     pub islands: Vec<Island>,
     /// Indices into the input polylines that make up `outer`, ascending.
     pub outer_sources: Vec<usize>,
+    /// The input polyline of each edge of `outer` (`outer[i]` to the next vertex), `None` for a
+    /// gap bridged with HPGAPTOL.
+    pub outer_edges: Vec<Option<usize>>,
 }
 
 /// One island: the outside outline of a connected group of curves.
@@ -42,8 +45,14 @@ pub struct Island {
     pub outline: Vec<Vec2>,
     /// Indices into the input polylines that make up the group, ascending.
     pub sources: Vec<usize>,
+    /// The input polyline of each edge of `outline`, as [`Boundary::outer_edges`].
+    pub edges: Vec<Option<usize>>,
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "Rounded tolerance-bin coordinates intentionally use the defined saturating f64-to-i64 conversion."
+)]
 fn key(p: Vec2, origin: Vec2, q: f64) -> (i64, i64) {
     // The drawing may be georeferenced far from (0, 0). Quantizing absolute
     // coordinates saturates i64 and aliases distinct vertices into one key.
@@ -58,6 +67,8 @@ struct Graph {
     src: Vec<(usize, usize)>,
     /// The input polyline of every edge (lower vertex index first).
     edge_src: HashMap<(usize, usize), usize>,
+    /// Edges that bridge a gap between curve ends (HPGAPTOL), lower vertex index first.
+    gap: std::collections::HashSet<(usize, usize)>,
 }
 
 /// Records the crossing of segments `i` and `j`, if any, as split parameters on both.
@@ -90,6 +101,12 @@ fn pair_splits(segs: &[(Vec2, Vec2)], bb: &Bounds2) -> Option<Vec<Vec<f64>>> {
 
 /// `pair_splits` with explicit budgets: `None` once more than `max_visits` candidate pairs were visited
 /// or more than `max_pairs` distinct pairs were tested.
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "At most 60,000 segments and 512 grid cells bound the numeric conversions; cell coordinates are clamped before casting."
+)]
 fn pair_splits_limited(segs: &[(Vec2, Vec2)], bb: &Bounds2, max_visits: u64, max_pairs: usize) -> Option<Vec<Vec<f64>>> {
     let n = segs.len();
     let cells = ((n as f64).sqrt().ceil() as usize).clamp(1, 512);
@@ -200,7 +217,7 @@ fn build_with(polys: &[Vec<Vec2>], tol: f64, find_splits: impl Fn(&[(Vec2, Vec2)
     let bb = Bounds2::from_points(segs.iter().flat_map(|(a, b)| [*a, *b]));
     let n = segs.len();
     let splits = find_splits(&segs, &bb)?;
-    let mut g = Graph { pts: Vec::new(), adj: Vec::new(), src: Vec::with_capacity(n), edge_src: HashMap::new() };
+    let mut g = Graph { pts: Vec::new(), adj: Vec::new(), src: Vec::with_capacity(n), edge_src: HashMap::new(), gap: Default::default() };
     let mut index: HashMap<(i64, i64), usize> = HashMap::new();
     let mut vid = |p: Vec2, g: &mut Graph| -> usize {
         let k = key(p, bb.min, tol);
@@ -285,6 +302,7 @@ fn build_gap(polys: &[Vec<Vec2>], tol: f64, gap: f64) -> Option<Graph> {
         if let Some(k) = owner {
             g.edge_src.insert((u.min(v), u.max(v)), k);
         }
+        g.gap.insert((u.min(v), u.max(v)));
         if let Some(f) = joined.get_mut(i) {
             *f = true;
         }
@@ -332,7 +350,19 @@ fn points(g: &Graph, ids: &[usize]) -> Option<Vec<Vec2>> {
     ids.iter().map(|&i| g.pts.get(i).copied()).collect()
 }
 
+/// The input polyline of each edge of the closed loop `ids` (`None` for a bridged gap).
+fn edge_owners(g: &Graph, ids: &[usize]) -> Vec<Option<usize>> {
+    ids.iter()
+        .zip(ids.iter().cycle().skip(1))
+        .map(|(&u, &v)| {
+            let k = (u.min(v), u.max(v));
+            if g.gap.contains(&k) { None } else { g.edge_src.get(&k).copied() }
+        })
+        .collect()
+}
+
 /// The face around `p`, as vertex indices (counter-clockwise).
+#[expect(clippy::many_single_char_names, reason = "Ray/edge traversal keeps conventional graph and point notation.")]
 fn outer_face(g: &Graph, p: Vec2) -> Option<Vec<usize>> {
     // Try hits along a ray to +X from nearest outward, so nested faces resolve to the innermost.
     let mut hits: Vec<(f64, usize, usize)> = Vec::new();
@@ -409,12 +439,12 @@ fn prune(g: &Graph) -> Graph {
             }
         }
     }
-    Graph { pts: g.pts.clone(), adj, src: Vec::new(), edge_src: HashMap::new() }
+    Graph { pts: g.pts.clone(), adj, src: Vec::new(), edge_src: g.edge_src.clone(), gap: g.gap.clone() }
 }
 
 /// The outline of the outside of a group of curves on cycles, traced counter-clockwise from its
 /// leftmost (then lowest) vertex `u`, giving up after `steps` edges.
-fn outside(core: &Graph, u: usize, steps: usize) -> Option<Vec<Vec2>> {
+fn outside(core: &Graph, u: usize, steps: usize) -> Option<(Vec<Vec2>, Vec<Option<usize>>)> {
     let pu = *core.pts.get(u)?;
     // Every neighbour lies to the right of the leftmost vertex; the one turned furthest
     // counter-clockwise has the outside of the group on its left.
@@ -425,16 +455,21 @@ fn outside(core: &Graph, u: usize, steps: usize) -> Option<Vec<Vec2>> {
         })
     };
     let w = core.adj.get(u).into_iter().flatten().filter_map(|w| Some((signed(w)?, *w))).max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, w)| w)?;
-    let mut lp = trace(core, u, w, steps).and_then(|ids| points(core, &ids))?;
-    lp.reverse();
-    Some(lp)
+    let mut ids = trace(core, u, w, steps)?;
+    ids.reverse();
+    Some((points(core, &ids)?, edge_owners(core, &ids)))
 }
 
 /// Outlines of the groups of curves inside the face `outer` (vertex indices into `g`).
-fn islands(g: &Graph, outer: &[usize], p: Vec2) -> Vec<Island> {
+#[expect(
+    clippy::float_cmp,
+    clippy::many_single_char_names,
+    reason = "Exact x equality is required for the deterministic lexicographic tie-break; graph equations keep their conventional short names."
+)]
+fn islands(g: &Graph, outer: &[usize], p: Vec2) -> Option<Vec<Island>> {
     let comp = components(g);
     let outer_comp: std::collections::HashSet<usize> = outer.iter().filter_map(|&i| comp.get(i).copied()).collect();
-    let Some(outer_pts) = points(g, outer) else { return Vec::new() };
+    let outer_pts = points(g, outer)?;
     let ob = Bounds2::from_points(outer_pts.iter().copied());
     let core = prune(g);
     // Leftmost (then lowest) vertex still on a cycle, per component.
@@ -464,38 +499,56 @@ fn islands(g: &Graph, outer: &[usize], p: Vec2) -> Vec<Island> {
     let mut starts: Vec<(usize, usize)> = start.into_iter().collect();
     starts.sort_unstable();
     let mut out = Vec::new();
+    // Each containment test scans a whole polygon, accepted or not: they share one allowance of
+    // polygon edges, and the search ends when it is spent.
+    let mut edges_left: usize = 100_000_000;
     for (c, u) in starts {
         if out.len() >= MAX_ISLANDS {
             break;
         }
         let Some(&pu) = core.pts.get(u) else { continue };
-        if !ob.contains(pu) || !point_in_polygon(&outer_pts, pu) {
+        if !ob.contains(pu) {
+            continue;
+        }
+        let left = edges_left.checked_sub(outer_pts.len())?;
+        edges_left = left;
+        if !point_in_polygon(&outer_pts, pu) {
             continue;
         }
         let steps = edges.get(&c).copied().unwrap_or(0).saturating_add(4);
-        let Some(lp) = outside(&core, u, steps) else { continue };
+        let Some((lp, edges)) = outside(&core, u, steps) else { continue };
         let area = shoelace(&lp);
         let ib = Bounds2::from_points(lp.iter().copied());
-        if lp.len() < 3 || !area.is_finite() || area <= 0.0 || !ob.contains_box(&ib) || point_in_polygon(&lp, p) {
+        if lp.len() < 3 || !area.is_finite() || area <= 0.0 || !ob.contains_box(&ib) {
+            continue;
+        }
+        let left = edges_left.checked_sub(lp.len())?;
+        edges_left = left;
+        if point_in_polygon(&lp, p) {
             continue;
         }
         let mut src = sources.remove(&c).unwrap_or_default();
         src.sort_unstable();
         src.dedup();
-        out.push(Island { outline: lp, sources: src });
+        out.push(Island { outline: lp, sources: src, edges });
     }
-    out
+    Some(out)
 }
 
 /// The point of the nearest other curve within `snap` of the end `e` of curve `i`, as (curve,
 /// segment, parameter, point). `None` when the end touches a curve, or none is near. `Err` when
 /// the budget of segment checks runs out.
+#[expect(clippy::many_single_char_names, reason = "Nearest-point search keeps conventional i/j/k/a/b/t/q/d geometry notation.")]
 fn nearest_curve(polys: &[Vec<Vec2>], i: usize, e: Vec2, snap: f64, tol: f64, budget: &mut usize) -> Result<Option<(usize, usize, f64, Vec2)>, ()> {
     let mut best: Option<(f64, usize, usize, f64, Vec2)> = None;
     let mut touching = false;
     for (j, other) in polys.iter().enumerate() {
         if j == i {
             continue;
+        }
+        // A curve with no segment costs a visit too, so many of them can't multiply the searches.
+        if other.len() < 2 {
+            *budget = budget.checked_sub(1).ok_or(())?;
         }
         for (k, w) in other.windows(2).enumerate() {
             if *budget == 0 {
@@ -529,6 +582,7 @@ fn nearest_curve(polys: &[Vec<Vec2>], i: usize, e: Vec2, snap: f64, tol: f64, bu
 /// curve (which gains a vertex there), so the two meet exactly. A curve that is flattened
 /// into chords (an ellipse, a spline) lies up to the flattening tolerance off the true curve,
 /// so a line that ends on the true curve can stop just short of the chords.
+#[expect(clippy::many_single_char_names, reason = "Endpoint snapping keeps conventional polyline, segment and point notation.")]
 pub fn snap_ends(polys: &[Vec<Vec2>], snap: f64, tol: f64) -> Vec<Vec<Vec2>> {
     let mut out: Vec<Vec<Vec2>> = polys.to_vec();
     if !(snap.is_finite() && snap > tol) {
@@ -584,8 +638,14 @@ pub fn enclosing_loop(polys: &[Vec<Vec2>], p: Vec2, tol: f64) -> Option<Vec<Vec2
 
 /// [`enclosing_loop`], with gaps of up to `gap` between curve ends closed (HPGAPTOL).
 pub fn enclosing_loop_gap(polys: &[Vec<Vec2>], p: Vec2, tol: f64, gap: f64) -> Option<Vec<Vec2>> {
+    enclosing_loop_edges_gap(polys, p, tol, gap).map(|(lp, _)| lp)
+}
+
+/// [`enclosing_loop_gap`] with the input polyline of each edge, as [`Boundary::outer_edges`].
+pub fn enclosing_loop_edges_gap(polys: &[Vec<Vec2>], p: Vec2, tol: f64, gap: f64) -> Option<(Vec<Vec2>, Vec<Option<usize>>)> {
     let g = build_gap(polys, tol, gap)?;
-    points(&g, &outer_face(&g, p)?)
+    let ids = outer_face(&g, p)?;
+    Some((points(&g, &ids)?, edge_owners(&g, &ids)))
 }
 
 /// The closed loop enclosing `p` plus the islands inside it, or `None` when `p` isn't enclosed.
@@ -598,18 +658,25 @@ pub fn boundary_at_gap(polys: &[Vec<Vec2>], p: Vec2, tol: f64, gap: f64) -> Opti
     let g = build_gap(polys, tol, gap)?;
     let ids = outer_face(&g, p)?;
     let outer = points(&g, &ids)?;
-    let islands = islands(&g, &ids, p);
+    let islands = islands(&g, &ids, p)?;
     let mut outer_sources: Vec<usize> =
         ids.iter().zip(ids.iter().cycle().skip(1)).filter_map(|(&u, &v)| g.edge_src.get(&(u.min(v), u.max(v))).copied()).collect();
     outer_sources.sort_unstable();
     outer_sources.dedup();
-    Some(Boundary { outer, islands, outer_sources })
+    let outer_edges = edge_owners(&g, &ids);
+    Some(Boundary { outer, islands, outer_sources, outer_edges })
 }
 
 /// The outside outline of curves that together enclose an area (counter-clockwise, dangling
 /// ends removed), or `None` when they enclose nothing or form more than one separate group.
 /// Gaps of up to `gap` between curve ends are closed (HPGAPTOL).
 pub fn outline(polys: &[Vec<Vec2>], tol: f64, gap: f64) -> Option<Vec<Vec2>> {
+    outline_edges(polys, tol, gap).map(|(lp, _)| lp)
+}
+
+/// [`outline`] with the input polyline of each edge, as [`Boundary::outer_edges`].
+#[expect(clippy::float_cmp, reason = "Exact x equality is required for the deterministic lexicographic tie-break.")]
+pub fn outline_edges(polys: &[Vec<Vec2>], tol: f64, gap: f64) -> Option<(Vec<Vec2>, Vec<Option<usize>>)> {
     let g = build_gap(polys, tol, gap)?;
     let core = prune(&g);
     let comp = components(&core);
@@ -631,8 +698,8 @@ pub fn outline(polys: &[Vec<Vec2>], tol: f64, gap: f64) -> Option<Vec<Vec2>> {
             start = Some(u);
         }
     }
-    let lp = outside(&core, start?, edges.saturating_add(4))?;
-    (lp.len() >= 3 && shoelace(&lp) > 0.0).then_some(lp)
+    let (lp, owners) = outside(&core, start?, edges.saturating_add(4))?;
+    (lp.len() >= 3 && shoelace(&lp) > 0.0).then_some((lp, owners))
 }
 
 /// A point strictly inside a closed polygon (either orientation), for re-finding the face a
@@ -852,6 +919,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::cast_precision_loss, reason = "The test generates 17,000 segments, so every grid index is exact as f64.")]
     fn long_segment_crossing_in_unsampled_cell_is_split() {
         // A diagonal long enough to skip the grid, and a short segment crossing it in a cell the old coarse sampling missed.
         let mut polys = vec![vec![Vec2::new(0.0, 0.0), Vec2::new(1000.0, 1000.0)], vec![Vec2::new(11.0, 12.0), Vec2::new(12.0, 11.0)]];
@@ -926,7 +994,7 @@ mod tests {
     }
 
     fn lines_of(poly: &[Vec2]) -> Vec<Vec<Vec2>> {
-        poly.windows(2).map(|w| w.to_vec()).collect()
+        poly.windows(2).map(<[Vec2]>::to_vec).collect()
     }
 
     #[test]
@@ -1039,6 +1107,34 @@ mod tests {
     }
 
     #[test]
+    fn edges_name_their_input_polyline_and_bridged_gaps_none() {
+        // A square of four separate sides; the right side stops short of the top (a gap).
+        let sides = vec![
+            vec![Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0)],
+            vec![Vec2::new(10.0, 0.0), Vec2::new(10.0, 9.9)],
+            vec![Vec2::new(10.0, 10.0), Vec2::new(0.0, 10.0)],
+            vec![Vec2::new(0.0, 10.0), Vec2::new(0.0, 0.0)],
+        ];
+        let b = boundary_at_gap(&sides, Vec2::new(5.0, 5.0), 1e-9, 0.5).unwrap();
+        assert_eq!(b.outer_edges.len(), b.outer.len());
+        // Each edge names the side it lies on; the bridged gap names none.
+        for (i, e) in b.outer_edges.iter().enumerate() {
+            let (a, c) = (b.outer[i], b.outer[(i + 1) % b.outer.len()]);
+            match e {
+                Some(k) => {
+                    let s = &sides[*k];
+                    let on = |q: Vec2| crate::Line::new(s[0], s[1]).closest(q).dist(q) < 1e-9;
+                    assert!(on(a) && on(c), "edge {i} not on side {k}");
+                }
+                None => assert!(a.dist(c) < 0.5 + 1e-9, "only the gap is unnamed"),
+            }
+        }
+        assert_eq!(b.outer_edges.iter().filter(|e| e.is_none()).count(), 1);
+        let (lp, edges) = outline_edges(&sides, 1e-9, 0.5).unwrap();
+        assert_eq!(lp.len(), edges.len());
+    }
+
+    #[test]
     fn gap_tolerance_closes_small_gaps() {
         // Four lines with 0.5 gaps at two corners.
         let polys = vec![
@@ -1079,6 +1175,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::cast_precision_loss, reason = "The test is capped at MAX_SEGMENTS (60,000), so every generated coordinate is exact as f64.")]
     fn snap_ends_skips_input_over_the_segment_cap() {
         let mut polys: Vec<Vec<Vec2>> = (0..=MAX_SEGMENTS)
             .map(|i| {

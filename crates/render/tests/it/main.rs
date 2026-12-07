@@ -1,6 +1,7 @@
 mod aci7_display;
 mod annotative_orientation;
 mod annotative_viewport;
+mod dash_budget;
 mod dim_angular_centre;
 mod dim_post_tolerance;
 mod dim_text_fill;
@@ -8,6 +9,7 @@ mod dim_text_format;
 mod hatch_fill;
 mod linetype_text;
 mod lwdefault;
+mod missing_xref;
 mod plot_line_styles;
 mod plot_styles;
 mod point_style;

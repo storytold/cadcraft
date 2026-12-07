@@ -128,7 +128,7 @@ impl Interactive for XlineM2 {
                 _ => Prompt::new("Specify angle end point", Accept::POINT).base_opt(self.bis.first().copied()),
             },
             XMode::OffDist => {
-                let d = s.doc().map(|d| d.header.f64("OFFSETDIST", 1.0)).unwrap_or(1.0);
+                let d = s.try_doc().map(|d| d.header.f64("OFFSETDIST", 1.0)).unwrap_or(1.0);
                 Prompt::new("Specify offset distance", Accept::NUMBER).kw(&["Through"]).default(if d < 0.0 {
                     "Through".into()
                 } else {

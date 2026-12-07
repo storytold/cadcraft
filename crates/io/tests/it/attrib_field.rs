@@ -196,7 +196,7 @@ fn a_dwg_with_attribute_fields_reopens() {
     for version in [Version::R2010, Version::R2018] {
         let bytes = write_with(&d, "246-302-A.dwg", &SaveOptions { version: Some(version), binary: false }).unwrap();
         read(&bytes, "246-302-A.dwg").unwrap();
-        let (dxf, _) = cadcraft_dwg::dwg_to_dxf_noted(&bytes, cadcraft_dwg::Limits::DEFAULT).unwrap();
+        let (dxf, _) = craft_dwg::dwg_to_dxf_noted(&bytes, craft_dwg::Limits::DEFAULT).unwrap();
         let fields = records(&groups(&dxf), "FIELD").len();
         assert_eq!(fields, 4, "{version:?}: the definition's and the attribute's fields are in the DWG");
     }
