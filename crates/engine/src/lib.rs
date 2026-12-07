@@ -113,6 +113,8 @@ pub struct Session {
     /// Monotonic count of changes to the open drawings and the active one. A screenshot queued
     /// across a switch is rejected even when a later switch returns to the same drawing.
     pub doc_epoch: u64,
+    active_doc_uid: Option<u64>,
+    active_doc_epoch: u64,
     pub settings: Settings,
     pub running: Option<Running>,
     /// How many commands were started, nested transparent ones left out.
@@ -246,6 +248,8 @@ impl Session {
             docs: Vec::new(),
             active: 0,
             doc_epoch: 0,
+            active_doc_uid: None,
+            active_doc_epoch: 0,
             settings: Settings::default(),
             running: None,
             commands_started: 0,

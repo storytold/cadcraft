@@ -299,7 +299,7 @@ type PickDone = Box<dyn FnOnce(&mut CadApp, String) -> Result<Value, String>>;
 struct DeferredTarget {
     uid: u64,
     // A drawing can become active again before the held request is dispatched.
-    document_epoch: u64,
+    active_doc_epoch: u64,
     space: Space,
     viewport: Option<Handle>,
     model_tile: Option<usize>,
@@ -312,7 +312,7 @@ impl DeferredTarget {
         let state = session.state().ok()?;
         Some(Self {
             uid: state.uid,
-            document_epoch: session.doc_epoch,
+            active_doc_epoch: session.active_doc_epoch(),
             space: state.space.clone(),
             viewport: state.mspace,
             model_tile: (state.space == Space::Model).then_some(state.tiles.active),
@@ -2384,6 +2384,40 @@ mod tests {
         let response = reply.wait(Duration::from_secs(1));
         assert_eq!(response["state"], "not-run", "{response}");
         assert!(app.session.doc().unwrap().model.is_empty());
+    }
+
+    #[test]
+    fn review_deferred_line_runs_after_closing_an_inactive_drawing() {
+        use std::time::Duration;
+
+        for close_index in [0, 2] {
+            let mut app = CadApp::new(Session::empty(), Services::default());
+            app.session.new_drawing(false);
+            let active = app.session.new_drawing(false);
+            app.session.new_drawing(false);
+            app.session.execute("document.switch", &json!({ "index": active })).unwrap();
+            let uid = app.session.state().unwrap().uid;
+            let doc_epoch = app.session.doc_epoch;
+            app.session.cmdline(r#"(progn (repeat 600000 (setq i 1)) (princ))"#).unwrap();
+            assert!(app.session.lisp_busy());
+
+            let ctx = egui::Context::default();
+            let (line, reply) = ControlRequest::new("engine.execute", json!({ "command": "line", "params": { "points": [[0, 30], [10, 30]] } }));
+            app.answer_control(&ctx, line, None);
+            assert_eq!(app.deferred.len(), 1);
+
+            let (close, closed) = ControlRequest::new("engine.execute", json!({ "command": "close", "params": { "index": close_index } }));
+            app.answer_control(&ctx, close, None);
+            assert_eq!(closed.wait(Duration::from_secs(1))["ok"], true);
+            assert_eq!(app.session.state().unwrap().uid, uid);
+            assert_ne!(app.session.doc_epoch, doc_epoch);
+            assert!(!app.session.lisp_running());
+
+            app.drain_deferred(&ctx);
+            let response = reply.wait(Duration::from_secs(1));
+            assert_eq!(response["ok"], true, "closing tab {close_index}: {response}");
+            assert_eq!(app.session.doc().unwrap().model.len(), 1);
+        }
     }
 
     #[test]
