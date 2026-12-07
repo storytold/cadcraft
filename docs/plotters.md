@@ -68,8 +68,10 @@ spooler of craft-libs:
   printer, without naming it (PUBLISH does this), a `path`, and EXPORTPDF write the PDF.
 - One job is one sheet: `layouts` with several sheets is refused for a printer, since they
   would all be printed on one paper.
-- A layout's sheet is printed on the printer's paper of that name, else the printer's paper of
-  the same size (a bordered one before a borderless one).
+- The sheet plotted (`layout`, else the one sheet `layouts` names) is printed on the printer's
+  paper of that name and size, else the printer's paper of the same size (a bordered one before
+  a borderless one). A sheet sized with `width`/`height` takes the printer's paper of that size,
+  and is refused when the printer has none.
 - A CUPS queue without a PPD (a driverless queue the system made on the fly) is left out. A
   paper the printer no longer offers is refused rather than printed on its default paper; on
   Windows craft-print refuses a sheet size the driver has no paper for.
@@ -77,8 +79,10 @@ spooler of craft-libs:
   command naming a printer waits for the first listing for up to 10 seconds. A listing that
   runs past a minute is no longer waited for, and no other starts until it ends. On Windows a
   driver that doesn't answer within 3 seconds is left out of that listing.
-- While the printers are being listed, the Plot dialog holds OK for a layout whose device isn't
-  listed yet.
+- While the printers are being listed, the Plot dialog holds OK unless its device is built in
+  or a printer already listed (a user plotter may yet turn out to share a printer's name), and
+  OK looks the device up again, so a printer listed since prints. Print... from a preview waits
+  with it, and is dropped if the dialog is closed.
 - PLOTTERMANAGER lists printers as `system`; they can't be edited or deleted, but `new` can
   copy one into a user device.
 

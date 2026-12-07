@@ -149,3 +149,18 @@ fn only_a_printer_named_for_the_plot_prints() {
     assert!(r.is_err(), "{r:?}");
     assert!(JOBS.lock().unwrap().is_empty());
 }
+
+#[test]
+fn the_printer_paper_follows_the_sheet_plotted() {
+    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut s = session();
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "device": "CADCraft PDF", "paper": "A4" })).unwrap();
+    // The one sheet `layouts` names, whatever tab is showing (Model here), not the printer's default.
+    s.execute("plot", &json!({ "layouts": ["Layout1"], "device": "Office_T120" })).unwrap();
+    assert_eq!(JOBS.lock().unwrap().pop().unwrap().1, "A4");
+    // A sheet sized by hand is printed on the printer's paper of that size, or refused.
+    s.execute("plot", &json!({ "layout": "Layout1", "device": "Office_T120", "width": 609.6, "height": 914.4 })).unwrap();
+    assert_eq!(JOBS.lock().unwrap().pop().unwrap().1, "Roll 24 in");
+    assert!(s.execute("plot", &json!({ "layout": "Layout1", "device": "Office_T120", "width": 123, "height": 456 })).is_err());
+    assert!(JOBS.lock().unwrap().is_empty());
+}

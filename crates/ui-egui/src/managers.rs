@@ -1044,7 +1044,13 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     layouts.sort_by_key(|l| l.0);
     targets.extend(layouts.into_iter().map(|l| l.1));
     let generation = PLOT_GEN.load(Ordering::Relaxed);
-    let mut st = temp::<PlotState>(ctx, "plot_state").filter(|s| s.generation == generation && targets.contains(&s.target)).unwrap_or_else(|| {
+    let kept = temp::<PlotState>(ctx, "plot_state").filter(|s| s.generation == generation && targets.contains(&s.target));
+    // Print... from a preview belongs to the dialog it was opened from: a dialog opened afresh
+    // drops one left over.
+    if kept.is_none() {
+        set_temp(ctx, PLOT_NOW, false);
+    }
+    let mut st = kept.unwrap_or_else(|| {
         let target = app.session.layout_space().tab_name().to_string();
         let mut ext = d.extents(&cadcraft_doc::Space::Model);
         if ext.is_empty() {
@@ -1066,12 +1072,15 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         choices.devices.iter().find(|dev| dev.name.eq_ignore_ascii_case(&st.page.device)).is_none_or(|dev| dev.output.as_str() != "svg");
     // A system printer prints the plot; other devices write a file.
     let printer = choices.devices.iter().any(|dv| dv.system && dv.name.eq_ignore_ascii_case(&st.page.device));
-    // A device the page names that isn't listed while the system printers are still being
-    // listed may be a printer: neither printed nor saved to a file until that is known.
+    // While the system printers are still being listed, a device the page names may turn out a
+    // printer (one not listed yet, or a user plotter a printer of the same name wins over): it
+    // is neither printed nor saved to a file until that is known. A built-in device or a printer
+    // already listed is known.
     let device = st.page.device.trim().to_string();
     let unresolved = !device.is_empty()
         && !device.eq_ignore_ascii_case("None")
-        && !choices.devices.iter().any(|dv| dv.name.eq_ignore_ascii_case(&device))
+        && !printer
+        && !cadcraft_engine::cmd::plotters::is_builtin(&device)
         && cadcraft_engine::cmd::plotters::system_printers_pending();
     // Print... in a preview opened from here plots with these settings (once the device is known).
     let mut ok = temp::<bool>(ctx, PLOT_NOW) == Some(true);
@@ -1172,6 +1181,10 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     if cancel {
         *open = false;
     }
+    if !*open {
+        // Closed or cancelled: a Print... waiting for the printers is dropped with it.
+        set_temp(ctx, PLOT_NOW, false);
+    }
     if pick {
         // The dialog comes back with these settings and the picked window (`plot_window_resume`).
         set_temp(ctx, PICKING_WINDOW, true);
@@ -1192,6 +1205,9 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     if ok {
         let mut params = plot_params(&st, None);
         let target = st.target.clone();
+        // The device as it is now, not as the dialog's device list (kept a while) last saw it: a
+        // printer listed since prints rather than asking for a file.
+        let printer = printer || cadcraft_engine::cmd::plotters::find_device(&st.page.device).is_some_and(|d| d.system);
         if printer {
             if let Some(o) = params.as_object_mut() {
                 o.insert("copies".into(), json!(st.copies.max(1)));

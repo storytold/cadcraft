@@ -335,7 +335,8 @@ fn builtins() -> Vec<PlotterConfig> {
     BUILTIN.iter().map(|(n, o, d)| builtin(n, *o, d)).collect()
 }
 
-fn is_builtin(name: &str) -> bool {
+/// Whether `name` is one of the built-in devices (any case).
+pub fn is_builtin(name: &str) -> bool {
     BUILTIN.iter().any(|(n, _, _)| n.eq_ignore_ascii_case(name.trim()))
 }
 
@@ -393,17 +394,17 @@ pub(crate) fn device_paper<'a>(dev: &'a PlotterConfig, name: &str) -> Option<&'a
     dev.paper(name).or_else(|| dev.paper(cadcraft_render::paper_size(name)?.name))
 }
 
-/// The printer paper a layout's sheet is printed on: the paper of that name, else (a sheet named
-/// as another device or a standard size names it, "ISO A4 (210.00 x 297.00 MM)" for the printer's
-/// "A4") the printer's paper of the same size, a bordered one before a borderless one. `None`
-/// when the printer has no such sheet, which the printer then refuses by the layout's name.
-fn printer_paper<'a>(dev: &'a PlotterConfig, page: &PageSetup) -> Option<&'a DevicePaper> {
+/// The printer paper a sheet called `name`, `width_mm` × `height_mm`, is printed on: the paper of
+/// that name and size, else (a sheet named as another device or a standard size names it, "ISO
+/// A4 (210.00 x 297.00 MM)" for the printer's "A4") the printer's paper of the same size, a
+/// bordered one before a borderless one. `None` when the printer has no such sheet.
+fn printer_paper<'a>(dev: &'a PlotterConfig, name: &str, width_mm: f64, height_mm: f64) -> Option<&'a DevicePaper> {
     const SAME_MM: f64 = 0.5;
     let near = |a: f64, b: f64| (a - b).abs() <= SAME_MM;
-    let (w, h) = (page.width_mm.min(page.height_mm), page.width_mm.max(page.height_mm));
+    let (w, h) = (width_mm.min(height_mm), width_mm.max(height_mm));
     let same = |pp: &&DevicePaper| near(pp.width.min(pp.height), w) && near(pp.width.max(pp.height), h);
     let bordered = |pp: &&DevicePaper| pp.margins.iter().any(|m| *m > 0.0);
-    device_paper(dev, &page.paper).or_else(|| dev.papers.iter().filter(same).find(bordered)).or_else(|| dev.papers.iter().find(same))
+    device_paper(dev, name).filter(same).or_else(|| dev.papers.iter().filter(same).find(bordered)).or_else(|| dev.papers.iter().find(same))
 }
 
 /// A paper's stored portrait margins on the landscape sheet: the sheet's axes swap, so left and
@@ -514,7 +515,9 @@ pub(crate) fn path_refusal(dev: &PlotterConfig, path: &str) -> Option<String> {
 /// without a device are unchanged.
 pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
     let given = str_param(p, "device").map(str::trim);
-    let layout = match str_param(p, "layout") {
+    // The sheet plotted: `layout`, else the one sheet `layouts` names, else the current tab.
+    let only = p.get("layouts").and_then(Value::as_array).filter(|a| a.len() == 1).and_then(|a| a.first()?.as_str());
+    let layout = match str_param(p, "layout").or(only) {
         Some(n) if n.eq_ignore_ascii_case("model") => None,
         Some(n) => s.doc()?.layout(n).map(|l| l.page.clone()),
         None => match s.space().layout() {
@@ -590,8 +593,22 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
     let print = given.is_some() && str_param(p, "path").is_none();
     if dev.system && cmd == "plot" && print {
         o.insert("printer".into(), json!(dev.name));
-        let on = paper.or_else(|| layout.as_ref().and_then(|pg| printer_paper(&dev, pg))).map(|pp| pp.name.clone());
-        let on = on.or_else(|| layout.as_ref().map(|pg| pg.paper.clone())).unwrap_or_default();
+        // A sheet sized by `width`/`height` (mm) is printed on the printer's paper of that size.
+        let sized = match (p.get("width").and_then(Value::as_f64), p.get("height").and_then(Value::as_f64)) {
+            (Some(w), Some(h)) if paper.is_none() => Some((w, h)),
+            _ => None,
+        };
+        let on = match (paper, sized) {
+            (Some(pp), _) => Some(pp),
+            (None, Some((w, h))) => printer_paper(&dev, "", w, h),
+            (None, None) => layout.as_ref().and_then(|pg| printer_paper(&dev, &pg.paper, pg.width_mm, pg.height_mm)),
+        };
+        let on = match (on, sized, &layout) {
+            (Some(pp), _, _) => pp.name.clone(),
+            // A layout's sheet the printer has no paper for: the printer refuses it by its name.
+            (None, None, Some(pg)) => pg.paper.clone(),
+            _ => return Err(bad(cmd, format!("printer `{}` has no paper of the size asked for", dev.name))),
+        };
         o.insert("printerPaper".into(), json!(on));
     }
     if let Some(pp) = paper {
