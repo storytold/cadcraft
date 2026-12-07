@@ -640,11 +640,10 @@ fn keep_attrib_dictionaries(f: &mut Foreign, (blocks, entities): (&Recs, &Recs),
 /// shows only while its text still reads so ([`cadcraft_doc::field::TextField::loaded`]). A text
 /// longer than the field code limit is not recorded.
 fn keep_text_values(f: &mut Foreign, d: &Drawing) {
-    const MAX_TEXT: usize = 64 * 1024;
     let mut values = Vec::new();
     for e in all_entities(d) {
         if let EntityKind::Text(t) = &e.kind
-            && t.value.len() <= MAX_TEXT
+            && t.value.len() <= cadcraft_doc::field::MAX_CODE
             && f.text_field(e.handle).is_some_and(|x| x.cached.is_empty())
         {
             values.push((e.handle, t.value.clone()));

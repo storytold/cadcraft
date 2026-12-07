@@ -5,10 +5,14 @@
 //! Everything else keeps showing its cached text.
 
 use crate::foreign::{Foreign, ForeignObject};
+use std::collections::HashSet;
+
 use crate::{Handle, RawTag};
 
 /// The longest field code read (a field's code is one string of a few hundred characters).
-const MAX_CODE: usize = 64 * 1024;
+pub const MAX_CODE: usize = 64 * 1024;
+/// The most objects taken out with one field ([`Foreign::drop_text_field`]).
+const MAX_GONE: usize = 4 * MAX_CHILDREN;
 /// The most child fields of one field read.
 const MAX_CHILDREN: usize = 64;
 
@@ -47,35 +51,44 @@ impl Foreign {
     /// reference app.
     pub fn drop_text_field(&mut self, entity: Handle) {
         let Some(xdict) = self.entities.get(&entity).and_then(|e| e.xdict) else { return };
-        let entry = |o: &ForeignObject, key: &str| {
-            let at = o.tags.iter().position(|t| t.code == 3 && t.value.trim().eq_ignore_ascii_case(key))?;
-            Some((at, o.tags.get(at + 1).filter(|t| matches!(t.code, 350 | 360)).and_then(|t| Handle::parse_hex(t.value.trim()))?))
-        };
         let Some(at) = self.object_index.position(&self.objects, xdict) else { return };
-        let Some((at_entry, fields)) = self.objects.get(at).and_then(|o| entry(o, "ACAD_FIELD")) else { return };
-        let mut gone = vec![fields];
+        let Some((at_key, at_handle, fields)) = self.objects.get(at).and_then(|o| acad_entry(&o.tags, "ACAD_FIELD")) else { return };
         let mut empty = false;
         if let Some(o) = self.objects.get_mut(at) {
-            o.tags.drain(at_entry..(at_entry + 2).min(o.tags.len()));
+            // The handle first: it comes after the key.
+            o.tags.remove(at_handle);
+            o.tags.remove(at_key);
             empty = !o.tags.iter().any(|t| t.code == 3);
         }
-        // Everything under the field dictionary: its fields, and the children they name.
+        // Everything under the field dictionary: its fields and the children they name, each
+        // only when the object that names it owns it (a link to a shared object, say a group
+        // dictionary, is not followed). Bounded in the objects taken.
+        let owned = |this: &Self, child: Handle, parent: Handle| this.object(child).is_some_and(|c| owner_of(c) == Some(parent));
+        let mut gone: HashSet<Handle> = HashSet::new();
+        let mut queue = Vec::new();
+        if owned(self, fields, xdict) {
+            gone.insert(fields);
+            queue.push(fields);
+        }
         let mut i = 0;
-        while let Some(h) = gone.get(i).copied() {
-            if let Some(o) = self.object(h) {
-                for t in o.tags.iter().take_while(|t| t.code < 1000).filter(|t| matches!(t.code, 350 | 360)) {
-                    if let Some(c) = Handle::parse_hex(t.value.trim()).filter(|c| !gone.contains(c)) {
-                        gone.push(c);
-                    }
-                }
-            }
+        while let Some(h) = queue.get(i).copied() {
             i += 1;
-            if i > 4 * MAX_CHILDREN {
-                break;
+            let Some(o) = self.object(h) else { continue };
+            for t in o.tags.iter().take_while(|t| t.code < 1000).filter(|t| matches!(t.code, 350 | 360)) {
+                if gone.len() >= MAX_GONE {
+                    break;
+                }
+                if let Some(c) = Handle::parse_hex(t.value.trim())
+                    && !gone.contains(&c)
+                    && owned(self, c, h)
+                {
+                    gone.insert(c);
+                    queue.push(c);
+                }
             }
         }
         if empty {
-            gone.push(xdict);
+            gone.insert(xdict);
             if let Some(x) = self.entities.get_mut(&entity) {
                 x.xdict = None;
             }
@@ -84,6 +97,19 @@ impl Foreign {
             }
         }
         self.objects.retain(|o| !gone.contains(&o.handle));
+        // The field list of the drawing names fields too: drop the entries that are gone and
+        // fix its count.
+        for o in self.objects.iter_mut().filter(|o| o.kind.to_ascii_uppercase().contains("FIELDLIST")) {
+            let Some(count) = o.tags.iter().position(|t| t.code == 90) else { continue };
+            let end = o.tags.iter().skip(count + 1).position(|t| t.code != 330).map_or(o.tags.len(), |k| count + 1 + k);
+            let listed: Vec<RawTag> = o.tags.get(count + 1..end).unwrap_or_default().to_vec();
+            let kept: Vec<RawTag> = listed.into_iter().filter(|t| !Handle::parse_hex(t.value.trim()).is_some_and(|h| gone.contains(&h))).collect();
+            let n = kept.len().to_string();
+            o.tags.splice(count + 1..end, kept);
+            if let Some(c) = o.tags.get_mut(count) {
+                c.value = n;
+            }
+        }
     }
 
     /// The field of the attribute with tag `tag` of block reference `insert`, `nth` among the
@@ -97,12 +123,9 @@ impl Foreign {
     /// The `FIELD` object the extension dictionary `xdict` holds for the text
     /// (`ACAD_FIELD` -> `TEXT` -> `FIELD`).
     fn top_field(&self, xdict: Handle) -> Option<&ForeignObject> {
-        let entry = |tags: &[RawTag], key: &str| {
-            let at = tags.iter().position(|t| t.code == 3 && t.value.trim().eq_ignore_ascii_case(key))?;
-            tags.get(at + 1..)?.iter().find(|t| matches!(t.code, 350 | 360)).and_then(|t| Handle::parse_hex(t.value.trim()))
-        };
-        let fields = entry(&self.object(xdict)?.tags, "ACAD_FIELD")?;
-        self.object(entry(&self.object(fields)?.tags, "TEXT")?).filter(|o| o.kind.eq_ignore_ascii_case("FIELD"))
+        let (_, _, fields) = acad_entry(&self.object(xdict)?.tags, "ACAD_FIELD")?;
+        let (_, _, text) = acad_entry(&self.object(fields)?.tags, "TEXT")?;
+        self.object(text).filter(|o| o.kind.eq_ignore_ascii_case("FIELD"))
     }
 
     fn field_in(&self, xdict: Handle) -> Option<TextField> {
@@ -156,6 +179,29 @@ impl Foreign {
         };
         (!code.is_empty()).then_some(TextField { code, cached, loaded: None })
     }
+}
+
+/// The dictionary entry `key` of a dictionary's groups: the places of the key (group 3) and of
+/// the handle it names (the first 350/360 after it, before the next entry), and the handle.
+fn acad_entry(tags: &[RawTag], key: &str) -> Option<(usize, usize, Handle)> {
+    let at = tags.iter().position(|t| t.code == 3 && t.value.trim().eq_ignore_ascii_case(key))?;
+    let rest = tags.get(at + 1..)?;
+    let k = rest.iter().take_while(|t| t.code != 3).position(|t| matches!(t.code, 350 | 360))?;
+    Some((at, at + 1 + k, Handle::parse_hex(rest.get(k)?.value.trim())?))
+}
+
+/// The owner of an object: its first group 330 outside the reactor groups (102 `{`..`}`).
+fn owner_of(o: &ForeignObject) -> Option<Handle> {
+    let mut depth = 0usize;
+    for t in o.tags.iter().take_while(|t| t.code < 1000) {
+        match t.code {
+            102 if t.value.trim().starts_with('{') => depth += 1,
+            102 => depth = depth.saturating_sub(1),
+            330 if depth == 0 => return Handle::parse_hex(t.value.trim()),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// A field object's code: its groups 2 and 3 before the child count (90), at most [`MAX_CODE`].

@@ -409,3 +409,153 @@ fn a_field_a_writer_left_the_cached_text_out_of_is_evaluated() {
     assert_eq!(d.foreign.text_field(h).map(|f| f.cached), Some(String::new()));
     assert_eq!(drawn(&d, "SHEET-01"), drawn(&one_sheet("SHEET-01", "SHEET-01", false), "SHEET-01"));
 }
+
+/// The handle of the compound `_text` field of the text whose extension dictionary is `dict`.
+fn top_of(d: &Drawing) -> Handle {
+    d.foreign.objects.iter().find(|o| o.kind == "FIELD" && o.tags.iter().any(|t| t.code == 1 && t.value == "_text")).unwrap().handle
+}
+
+fn object_mut(d: &mut Drawing, h: Handle) -> &mut ForeignObject {
+    Arc::make_mut(&mut d.foreign).objects.iter_mut().find(|o| o.handle == h).unwrap()
+}
+
+/// A text with an uncached field, written and read back after `prepare` changed the objects; the
+/// text is then edited, and the drawing saved and read again. Returns that drawing and the text.
+fn edited_after(prepare: impl FnOnce(&mut Drawing, Handle, Handle)) -> (Drawing, Handle) {
+    let mut d = Drawing::new_metric();
+    d.layouts.push(Layout::new("S1", 10));
+    let h = d.add(&Space::Paper("S1".into()), Common::default(), EntityKind::Text(text("MODEL", 20.0))).unwrap();
+    let dict = field_objects(&mut d, h, CODE, "");
+    Arc::make_mut(&mut d.foreign).entities.insert(h, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
+    prepare(&mut d, h, dict);
+    let mut back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
+    let th = back.layouts.iter().flat_map(|l| l.entities.iter()).find_map(|e| matches!(e.kind, EntityKind::Text(_)).then_some(e.handle)).unwrap();
+    edit(&mut back, th, "HELLO");
+    let again = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&back).as_bytes()).unwrap();
+    let ah = again.layouts.iter().flat_map(|l| l.entities.iter()).find_map(|e| matches!(e.kind, EntityKind::Text(_)).then_some(e.handle)).unwrap();
+    (again, ah)
+}
+
+fn kept_edit(d: &Drawing, h: Handle) -> bool {
+    d.foreign.text_field(h).is_none()
+        && d.foreign.objects.iter().all(|o| o.kind != "FIELD")
+        && matches!(&d.entity(h).map(|e| &e.kind), Some(EntityKind::Text(t)) if t.value == "HELLO")
+}
+
+/// A miss in the handle index at an unchanged count (an object replaced by one with another
+/// handle) is looked up again after a rebuild.
+#[test]
+fn an_object_replaced_at_the_same_count_is_found() {
+    let mut d = sheets(true);
+    let h = d.layouts.iter().flat_map(|l| l.entities.iter()).find(|e| matches!(e.kind, EntityKind::Text(_))).unwrap().handle;
+    assert!(d.foreign.text_field(h).is_some());
+    let xdict = d.foreign.entities.get(&h).and_then(|e| e.xdict).unwrap();
+    let fresh = d.new_handle();
+    let f = Arc::make_mut(&mut d.foreign);
+    let at = f.objects.iter().position(|o| o.handle == xdict).unwrap();
+    let mut o = f.objects.remove(at);
+    o.handle = fresh;
+    o.tags.retain(|t| t.code != 5);
+    f.objects.push(o);
+    f.entities.get_mut(&h).unwrap().xdict = Some(fresh);
+    assert!(d.foreign.text_field(h).is_some());
+}
+
+/// A text with an uncached field and the objects `prepare` added, as read from a file: the field
+/// is dropped from it through the API, as saving an edited text does.
+fn dropped_after(prepare: impl FnOnce(&mut Drawing, Handle, Handle)) -> Drawing {
+    let mut d = Drawing::new_metric();
+    d.layouts.push(Layout::new("S1", 10));
+    let h = d.add(&Space::Paper("S1".into()), Common::default(), EntityKind::Text(text("MODEL", 20.0))).unwrap();
+    let dict = field_objects(&mut d, h, CODE, "");
+    Arc::make_mut(&mut d.foreign).entities.insert(h, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
+    prepare(&mut d, h, dict);
+    Arc::make_mut(&mut d.foreign).drop_text_field(h);
+    // Saving what is left completes.
+    let _ = cadcraft_io::write_dxf(&d);
+    d
+}
+
+/// A field with very many children takes only a bounded number of objects with it.
+#[test]
+fn a_field_with_very_many_children_is_dropped_within_bounds() {
+    let d = dropped_after(|d, _, _| {
+        let top = top_of(d);
+        let extra: Vec<Handle> = (0..20_000).map(|_| d.new_handle()).collect();
+        for &c in &extra {
+            Arc::make_mut(&mut d.foreign).objects.push(ForeignObject {
+                handle: c,
+                kind: "XRECORD".into(),
+                tags: vec![tag(5, &c.hex()), tag(330, &top.hex())],
+            });
+        }
+        let o = object_mut(d, top);
+        let at = o.tags.iter().position(|t| t.code == 97).unwrap();
+        o.tags.splice(at..at, extra.iter().map(|c| tag(360, &c.hex())));
+    });
+    let left = d.foreign.objects.iter().filter(|o| o.kind == "XRECORD").count();
+    assert!(left > 20_000 - 1000, "{left}");
+}
+
+/// The drawing's field list does not keep naming the fields that went with an edited text.
+#[test]
+fn the_field_list_loses_the_dropped_fields() {
+    let d = dropped_after(|d, _, _| {
+        let (top, other) = (top_of(d), d.new_handle());
+        let child = d.foreign.objects.iter().find(|o| o.kind == "FIELD" && o.handle != top).unwrap().handle;
+        let (list, nod) = (d.new_handle(), d.new_handle());
+        let tags = vec![
+            tag(5, &list.hex()),
+            tag(102, "{ACAD_REACTORS"),
+            tag(330, &nod.hex()),
+            tag(102, "}"),
+            tag(330, &nod.hex()),
+            tag(100, "AcDbIdSet"),
+            tag(90, "3"),
+            tag(330, &top.hex()),
+            tag(330, &other.hex()),
+            tag(330, &child.hex()),
+            tag(100, "AcDbFieldList"),
+            tag(3, "0"),
+        ];
+        Arc::make_mut(&mut d.foreign).objects.push(ForeignObject { handle: list, kind: "FIELDLIST".into(), tags });
+    });
+    let list = d.foreign.objects.iter().find(|o| o.kind == "FIELDLIST").unwrap();
+    let after = list.tags.iter().skip_while(|t| t.code != 90).collect::<Vec<_>>();
+    assert_eq!(after.iter().filter(|t| t.code == 330).count(), 1, "{after:?}");
+    assert_eq!(after.first().map(|t| t.value.as_str()), Some("1"));
+    assert!(after.iter().any(|t| t.code == 100 && t.value == "AcDbFieldList"), "the rest of the list stays");
+}
+
+/// A group between the `ACAD_FIELD` key and its handle does not hide the field from the edit.
+#[test]
+fn a_group_between_the_field_key_and_its_handle_does_not_hide_it() {
+    let (again, h) = edited_after(|d, _, dict| {
+        let o = object_mut(d, dict);
+        let at = o.tags.iter().position(|t| t.code == 3).unwrap();
+        o.tags.insert(at + 1, tag(280, "0"));
+    });
+    assert!(kept_edit(&again, h));
+}
+
+/// A link from a field dictionary to an object the field does not own is not followed.
+#[test]
+fn a_link_to_a_shared_object_is_not_followed() {
+    let mut shared = None;
+    let d = dropped_after(|d, _, dict| {
+        let (s, nod) = (d.new_handle(), d.new_handle());
+        shared = Some(s);
+        Arc::make_mut(&mut d.foreign).objects.push(ForeignObject {
+            handle: s,
+            kind: "DICTIONARY".into(),
+            tags: vec![tag(5, &s.hex()), tag(330, &nod.hex()), tag(3, "ACAD_GROUP"), tag(350, &nod.hex())],
+        });
+        let fields =
+            d.foreign.objects.iter().find(|o| o.handle != dict && o.kind == "DICTIONARY" && o.tags.iter().any(|t| t.value == "TEXT")).unwrap().handle;
+        let o = object_mut(d, fields);
+        o.tags.push(tag(3, "SHARED"));
+        o.tags.push(tag(350, &s.hex()));
+    });
+    assert!(d.foreign.objects.iter().any(|o| Some(o.handle) == shared), "the shared dictionary went");
+    assert!(d.foreign.objects.iter().all(|o| o.kind != "FIELD"), "the fields went");
+}

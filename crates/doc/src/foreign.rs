@@ -162,9 +162,10 @@ impl ObjectIndex {
             // lacks names no object (a dangling reference costs nothing); only a slot that
             // moved means the objects were reordered, and the map is rebuilt below.
             match m.get(&h) {
-                None => return None,
                 Some(&i) if objects.get(i).is_some_and(|o| o.handle == h) => return Some(i),
-                Some(_) => {}
+                // Absent: the map is right unless the objects were reordered or replaced at the
+                // same count, which one rebuild below tells (and settles for the next lookups).
+                _ => {}
             }
         }
         let mut m = std::collections::HashMap::with_capacity(objects.len());
