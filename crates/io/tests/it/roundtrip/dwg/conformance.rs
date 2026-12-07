@@ -36,12 +36,11 @@ fn writer_populates_native_geometry_without_our_reader() {
 }
 
 #[test]
-#[ignore = "Confirmed native DWG mismatch: a pi/2 linetype rotation is stored as pi/2 degrees; DXF unit interpretation needs investigation"]
 fn complex_linetype_rotation_is_correct_in_native_objects() {
     cadcraft_io::dwg_worker::allow_in_process();
     // Both document APIs specify radians. Do not infer correctness from a DXF round trip:
     // reader and writer can share a unit error. Public DXF references disagree about LTYPE
-    // group 50, so this asserts the end-to-end native angle, not a guessed DXF encoding.
+    // group 50 (degrees here, #2253), so this asserts the end-to-end native angle.
     for shape in [false, true] {
         for case in cases::properties::complex_linetypes(shape) {
             for version in Version::ALL {
