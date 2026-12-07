@@ -4,7 +4,12 @@
 //! caused (ADR 0001). [`Driver`] keeps the replica in step with those answers, holds the
 //! requests that have not been answered yet and reports the state a sync indicator shows. It
 //! speaks in versions and [`Change`] values, never in bytes: a socket, a browser event queue or
-//! a test can all drive it, and the adapter's transport is added on top instead of here.
+//! a test can all drive it.
+//!
+//! [`Transport`] is the seam under a [`Session`]: it takes a request by id and payload and hands
+//! back answers by version and change set, without naming a frame or a socket. [`Loopback`] is
+//! both ends of a link inside one process, so the session's resend, reconnect and gap paths are
+//! exercised without a server. The wire format and the socket are added behind the trait later.
 //!
 //! The driver does not execute commands locally. The authoritative result is the server's, and a
 //! replica that applied the same command itself could diverge from it (a global solver, derived
@@ -35,6 +40,10 @@
 #![forbid(unsafe_code)]
 
 mod driver;
+mod session;
+mod transport;
 
 pub use driver::{Driver, DriverError, Event, Status};
+pub use session::{Outcome, Session};
+pub use transport::{Incoming, Loopback, Outgoing, Transport, TransportError};
 pub use cadcraft_collab::{Change, CollabError};

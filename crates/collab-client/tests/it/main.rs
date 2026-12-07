@@ -2,7 +2,7 @@ use cadcraft_collab::diff;
 use cadcraft_doc::geom::Vec3;
 use cadcraft_doc::{Common, Drawing, EntityKind, Point, Space};
 
-use cadcraft_collab_client::{Driver, DriverError, Event, Status};
+use cadcraft_collab_client::{Driver, DriverError, Event, Loopback, Outcome, Session, Status, TransportError};
 
 fn point(x: f64) -> EntityKind {
     EntityKind::Point(Point { p: Vec3::new(x, 0.0, 0.0), angle: 0.0 })
@@ -143,4 +143,103 @@ fn a_transport_closing_does_not_lose_the_outbox() {
     assert_eq!(driver.status(), Status::Connecting);
     assert_eq!(driver.outbox().len(), 1);
     assert_eq!(driver.outbox()[0], "a1");
+}
+
+#[test]
+fn a_request_reaches_the_room_and_its_answer_moves_the_replica() {
+    let before = Drawing::new_metric();
+    let after = with_point(1.0);
+    let mut session = Session::new(Driver::new(before.clone(), 0), Loopback::new());
+
+    session.submit("a1", "LINE 0,0 10,10").unwrap();
+    assert_eq!(session.driver().status(), Status::Pending);
+    let sent = session.transport_mut().requests();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].id, "a1");
+    assert_eq!(sent[0].payload, "LINE 0,0 10,10", "the transport carries the payload untouched");
+
+    session.transport_mut().answer(1, &changes(&before, &after), Some("a1"));
+
+    assert_eq!(session.poll(), vec![Outcome::Event(Event::Applied { version: 1 })]);
+    assert_eq!(session.driver().version(), 1);
+    assert!(session.driver().outbox().is_empty());
+    assert_eq!(session.driver().status(), Status::InSync);
+    assert_eq!(session.driver().drawing().space(&Space::Model), after.space(&Space::Model));
+}
+
+#[test]
+fn a_closed_link_keeps_the_outbox_and_a_reconnect_resends_it_in_order() {
+    let mut session = Session::new(Driver::new(Drawing::new_metric(), 0), Loopback::new());
+    session.submit("a1", "one").unwrap();
+    assert_eq!(session.transport_mut().requests().len(), 1);
+
+    session.transport_mut().close();
+    assert_eq!(session.submit("a2", "two"), Err(TransportError::Closed));
+    assert_eq!(session.driver().status(), Status::Offline);
+    let outbox = session.driver().outbox();
+    assert_eq!(outbox.len(), 2);
+    assert_eq!(outbox[0], "a1");
+    assert_eq!(outbox[1], "a2");
+
+    session.reconnect(Loopback::new()).unwrap();
+    let resent = session.transport_mut().requests();
+    assert_eq!(resent.iter().map(|request| request.id.as_str()).collect::<Vec<_>>(), ["a1", "a2"]);
+    assert_eq!(session.driver().status(), Status::Connecting, "pending until the room answers");
+}
+
+#[test]
+fn an_answer_beyond_the_next_version_asks_for_a_snapshot() {
+    let before = Drawing::new_metric();
+    let after = with_point(1.0);
+    let mut session = Session::new(Driver::new(before.clone(), 0), Loopback::new());
+
+    session.transport_mut().answer(5, &changes(&before, &after), None);
+
+    assert_eq!(session.poll(), vec![Outcome::Resync { expected: 1, got: 5 }]);
+    assert_eq!(session.driver().version(), 0);
+    assert_eq!(session.driver().status(), Status::Pending, "a gap leaves the replica where it was");
+}
+
+#[test]
+fn a_snapshot_puts_the_replica_back_in_step_and_resends_the_outbox() {
+    let mut session = Session::new(Driver::new(Drawing::new_metric(), 0), Loopback::new());
+    session.submit("a1", "one").unwrap();
+    session.transport_mut().close();
+    assert_eq!(session.submit("a2", "two"), Err(TransportError::Closed));
+
+    let snapshot = with_point(1.0);
+    session.reconnect(Loopback::new()).unwrap();
+    let _ = session.transport_mut().requests();
+
+    session.resync(snapshot.clone(), 9).unwrap();
+    let resent = session.transport_mut().requests();
+    assert_eq!(resent.iter().map(|request| request.id.as_str()).collect::<Vec<_>>(), ["a1", "a2"]);
+    assert_eq!(session.driver().version(), 9);
+    assert_eq!(session.driver().drawing().space(&Space::Model), snapshot.space(&Space::Model));
+    assert_eq!(session.driver().status(), Status::Pending, "two requests still wait");
+
+    // The room answers the repeated ids from its window; the replica does not move again.
+    session.transport_mut().answer(9, &[], Some("a1"));
+    session.transport_mut().answer(9, &[], None);
+    assert_eq!(
+        session.poll(),
+        vec![Outcome::Event(Event::Repeated { version: 9 }), Outcome::Event(Event::Repeated { version: 9 })]
+    );
+    let outbox = session.driver().outbox();
+    assert_eq!(outbox.len(), 1);
+    assert_eq!(outbox[0], "a2");
+}
+
+#[test]
+fn a_refused_request_leaves_the_outbox_and_is_not_resent() {
+    let mut session = Session::new(Driver::new(Drawing::new_metric(), 0), Loopback::new());
+    session.submit("a1", "one").unwrap();
+
+    assert_eq!(session.refuse("a1"), Event::Rejected);
+    assert!(session.driver().outbox().is_empty());
+    assert_eq!(session.driver().status(), Status::InSync);
+
+    let _ = session.transport_mut().requests();
+    session.reconnect(Loopback::new()).unwrap();
+    assert!(session.transport_mut().requests().is_empty(), "a refusal is final");
 }
