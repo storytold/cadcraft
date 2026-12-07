@@ -20,6 +20,10 @@ pub struct TextField {
     pub code: String,
     /// The text the field showed when the file was saved (group 301).
     pub cached: String,
+    /// What the text read as when the file was loaded, for a field with no cached text of its
+    /// own: the field shows only while the text still has it (an empty text counts). `None` when
+    /// it is not known.
+    pub loaded: Option<String>,
 }
 
 impl Foreign {
@@ -32,27 +36,54 @@ impl Foreign {
     /// The field of the text entity `entity`, if its extension dictionary holds one
     /// (`ACAD_FIELD` -> `TEXT` -> a `FIELD` object).
     pub fn text_field(&self, entity: Handle) -> Option<TextField> {
-        self.field_in(self.entities.get(&entity)?.xdict?)
+        let mut field = self.field_in(self.entities.get(&entity)?.xdict?)?;
+        field.loaded = self.text_values.get(&entity).cloned();
+        Some(field)
     }
 
-    /// Gives the field of the text entity `entity` that has no cached text the text it reads as
-    /// now (`value`, as loaded) for its cached text: it shows the layout's name only while the
-    /// text still reads so, and a save keeps what it was loaded with, so an edit made since
-    /// is not lost on reopening. An empty or oversized `value` leaves the field as it is.
-    pub fn pin_text(&mut self, entity: Handle, value: &str) {
-        if value.is_empty() || value.len() > MAX_CODE {
-            return;
-        }
+    /// Takes the field out of the text entity `entity` (the text keeps what it shows as plain
+    /// text): its `ACAD_FIELD` entry, the field objects under it, and the extension dictionary
+    /// when nothing else is left in it. Used when the text was edited, as a field does in the
+    /// reference app.
+    pub fn drop_text_field(&mut self, entity: Handle) {
         let Some(xdict) = self.entities.get(&entity).and_then(|e| e.xdict) else { return };
-        if self.field_in(xdict).is_none_or(|f| !f.cached.is_empty()) {
-            return;
+        let entry = |o: &ForeignObject, key: &str| {
+            let at = o.tags.iter().position(|t| t.code == 3 && t.value.trim().eq_ignore_ascii_case(key))?;
+            Some((at, o.tags.get(at + 1).filter(|t| matches!(t.code, 350 | 360)).and_then(|t| Handle::parse_hex(t.value.trim()))?))
+        };
+        let Some(at) = self.object_index.position(&self.objects, xdict) else { return };
+        let Some((at_entry, fields)) = self.objects.get(at).and_then(|o| entry(o, "ACAD_FIELD")) else { return };
+        let mut gone = vec![fields];
+        let mut empty = false;
+        if let Some(o) = self.objects.get_mut(at) {
+            o.tags.drain(at_entry..(at_entry + 2).min(o.tags.len()));
+            empty = !o.tags.iter().any(|t| t.code == 3);
         }
-        let Some(top) = self.top_field(xdict).map(|o| o.handle) else { return };
-        let Some(object) = self.objects.iter_mut().find(|o| o.handle == top) else { return };
-        match object.tags.iter_mut().find(|t| t.code == 301) {
-            Some(t) => t.value = value.to_string(),
-            None => object.tags.push(RawTag { code: 301, value: value.to_string() }),
+        // Everything under the field dictionary: its fields, and the children they name.
+        let mut i = 0;
+        while let Some(h) = gone.get(i).copied() {
+            if let Some(o) = self.object(h) {
+                for t in o.tags.iter().take_while(|t| t.code < 1000).filter(|t| matches!(t.code, 350 | 360)) {
+                    if let Some(c) = Handle::parse_hex(t.value.trim()).filter(|c| !gone.contains(c)) {
+                        gone.push(c);
+                    }
+                }
+            }
+            i += 1;
+            if i > 4 * MAX_CHILDREN {
+                break;
+            }
         }
+        if empty {
+            gone.push(xdict);
+            if let Some(x) = self.entities.get_mut(&entity) {
+                x.xdict = None;
+            }
+            if self.entities.get(&entity).is_some_and(|x| x.is_empty()) {
+                self.entities.remove(&entity);
+            }
+        }
+        self.objects.retain(|o| !gone.contains(&o.handle));
     }
 
     /// The field of the attribute with tag `tag` of block reference `insert`, `nth` among the
@@ -123,7 +154,7 @@ impl Foreign {
         } else {
             shown
         };
-        (!code.is_empty()).then_some(TextField { code, cached })
+        (!code.is_empty()).then_some(TextField { code, cached, loaded: None })
     }
 }
 
@@ -199,8 +230,11 @@ impl TextField {
     /// The text to show for a text whose value is `value`, on `tab`: the field's, while the
     /// value is still the one the field cached. A text edited since keeps what it was edited to.
     pub fn text_for(&self, value: &str, tab: &str) -> Option<String> {
-        // A field with no cached text to compare with is evaluated wherever it shows.
-        if !self.cached.is_empty() && value != self.cached {
+        // The text the field started from: the cached text, else what the text read as when
+        // loaded. Edited since, it keeps what it was edited to. With neither known, the field is
+        // evaluated wherever it shows.
+        let start = if self.cached.is_empty() { self.loaded.as_deref() } else { Some(self.cached.as_str()) };
+        if start.is_some_and(|s| s != value) {
             return None;
         }
         self.text_on(tab)
@@ -257,7 +291,7 @@ mod tests {
     use super::{TextField, expand_marks};
 
     fn field(code: &str, cached: &str) -> TextField {
-        TextField { code: code.into(), cached: cached.into() }
+        TextField { code: code.into(), cached: cached.into(), loaded: None }
     }
 
     #[test]
@@ -281,6 +315,16 @@ mod tests {
         assert_eq!(field("\\AcVar ctab \\f \"%tc3\"", "Model").text_on("mY sHEET 01").as_deref(), Some("My sheet 01"));
         assert_eq!(field("\\AcVar ctab \\f \"%tc4\"", "Model").text_on("mY sHEET 01").as_deref(), Some("My Sheet 01"));
         assert_eq!(field("\\AcVar ctab \\f \"%tc3\"", "Model").text_on("").as_deref(), Some(""));
+    }
+
+    #[test]
+    fn an_uncached_field_is_evaluated_only_while_the_text_is_as_loaded() {
+        let f = TextField { code: "\\AcVar ctab \\f \"%tc1\"".into(), cached: String::new(), loaded: Some(String::new()) };
+        assert_eq!(f.text_for("", "S1").as_deref(), Some("S1"));
+        assert_eq!(f.text_for("HELLO", "S1"), None);
+        let g = TextField { loaded: Some("old".into()), ..f };
+        assert_eq!(g.text_for("old", "S1").as_deref(), Some("S1"));
+        assert_eq!(g.text_for("HELLO", "S1"), None);
     }
 
     #[test]

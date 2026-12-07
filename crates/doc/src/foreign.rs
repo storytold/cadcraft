@@ -101,6 +101,10 @@ pub struct Foreign {
     pub dictionary: Vec<(String, Handle)>,
     /// Extras of entities, by handle.
     pub entities: BTreeMap<Handle, ForeignExtra>,
+    /// What a text whose field has no cached text read as when the file was loaded (the empty text
+    /// too), by entity handle ([`crate::field::TextField::loaded`]). Session data: not saved, and
+    /// not part of [`Foreign::is_empty`].
+    pub text_values: BTreeMap<Handle, String>,
     /// Extras of table records (`("LAYER", "WALLS")`), tables (`("TABLE", "LAYER")`) and blocks
     /// (`("BLOCK", "DOOR")`), by [`ForeignKey`].
     pub records: BTreeMap<ForeignKey, ForeignExtra>,
@@ -153,12 +157,16 @@ impl ObjectIndex {
         // A poisoned lock only means another thread panicked mid-lookup: the map is rebuilt below
         // when it does not fit the objects, so its content is safe to use.
         let mut guard = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let slot = guard.as_ref().filter(|(n, _)| *n == objects.len()).and_then(|(_, m)| m.get(&h).copied());
-        if let Some(i) = slot.filter(|&i| objects.get(i).is_some_and(|o| o.handle == h)) {
-            return Some(i);
+        if let Some((_, m)) = guard.as_ref().filter(|(n, _)| *n == objects.len()) {
+            // The map fits the count. A slot that holds the handle is the answer; a handle the map
+            // lacks names no object (a dangling reference costs nothing); only a slot that
+            // moved means the objects were reordered, and the map is rebuilt below.
+            match m.get(&h) {
+                None => return None,
+                Some(&i) if objects.get(i).is_some_and(|o| o.handle == h) => return Some(i),
+                Some(_) => {}
+            }
         }
-        // Stale (another count, or objects moved) or the handle is absent: rebuild once and
-        // answer from the new map. A dangling handle costs a rebuild, as it cost a scan before.
         let mut m = std::collections::HashMap::with_capacity(objects.len());
         for (i, o) in objects.iter().enumerate() {
             m.entry(o.handle).or_insert(i);

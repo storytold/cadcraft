@@ -169,7 +169,72 @@ fn an_edit_to_an_uncached_field_survives_save_and_reopen() {
         .unwrap();
     let again = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&loaded).as_bytes()).unwrap();
     assert_eq!(shown(&again, "HELLO"), None, "the edit is kept");
-    assert_eq!(shown(&again, "MODEL").as_deref(), Some("S1"));
+    let ah = text_of(&again).unwrap();
+    assert!(again.foreign.text_field(ah).is_none(), "an edited field is saved as plain text");
+    assert!(again.foreign.objects.iter().all(|o| o.kind != "FIELD"), "its field objects are gone");
+    assert!(matches!(&again.entity(ah).map(|e| &e.kind), Some(EntityKind::Text(t)) if t.value == "HELLO"));
+}
+
+/// The field of a text read from a file, with `shown` cached in its child field and `value` as
+/// the text: returns the drawing as read and the text's handle.
+fn loaded_text(code: &str, value: &str) -> (Drawing, Handle) {
+    let mut d = Drawing::new_metric();
+    d.layouts.push(Layout::new("S1", 10));
+    let h = d.add(&Space::Paper("S1".into()), Common::default(), EntityKind::Text(text(value, 20.0))).unwrap();
+    let dict = field_objects(&mut d, h, code, "");
+    Arc::make_mut(&mut d.foreign).entities.insert(h, ForeignExtra { xdict: Some(dict), ..ForeignExtra::default() });
+    let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
+    let th = back.layouts.iter().flat_map(|l| l.entities.iter()).find_map(|e| matches!(e.kind, EntityKind::Text(_)).then_some(e.handle)).unwrap();
+    (back, th)
+}
+
+fn edit(d: &mut Drawing, h: Handle, value: &str) {
+    d.modify_entity(h, |e| {
+        if let EntityKind::Text(t) = &mut e.kind {
+            t.value = value.into();
+        }
+    })
+    .unwrap();
+}
+
+/// An empty text with a field of no cached text shows the tab; once it is edited the edit shows,
+/// in the session and after a save and reopen.
+#[test]
+fn an_edit_of_an_empty_uncached_field_text_stays() {
+    let (mut d, h) = loaded_text(CODE, "");
+    let shown = |d: &Drawing, h: Handle, v: &str| d.foreign.text_field(h).and_then(|f| f.text_for(v, "S1"));
+    assert_eq!(shown(&d, h, "").as_deref(), Some("S1"));
+    edit(&mut d, h, "HELLO");
+    assert_eq!(shown(&d, h, "HELLO"), None, "in the session");
+    let again = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
+    let ah = again.layouts.iter().flat_map(|l| l.entities.iter()).find_map(|e| matches!(e.kind, EntityKind::Text(_)).then_some(e.handle)).unwrap();
+    assert_eq!(shown(&again, ah, "HELLO"), None, "after reopening");
+    assert!(matches!(&again.entity(ah).map(|e| &e.kind), Some(EntityKind::Text(t)) if t.value == "HELLO"));
+}
+
+/// An unknown format with no cached text shows the tab, also after a file is read.
+#[test]
+fn an_unknown_format_without_cached_text_shows_the_tab_after_reading() {
+    let (d, h) = loaded_text("\\AcVar ctab \\f \"%tc5\"", "X");
+    assert_eq!(d.foreign.text_field(h).and_then(|f| f.text_for("X", "S1")).as_deref(), Some("S1"));
+}
+
+/// Saving a file with no edits leaves its FIELD objects as they were (group order included).
+#[test]
+fn an_unedited_field_is_written_unchanged() {
+    let (d, _) = loaded_text(CODE, "MODEL");
+    let fields = |d: &Drawing| -> Vec<Vec<(i32, String)>> {
+        d.foreign
+            .objects
+            .iter()
+            .filter(|o| o.kind == "FIELD")
+            .map(|o| o.tags.iter().filter(|t| !matches!(t.code, 5 | 330 | 360)).map(|t| (t.code, t.value.clone())).collect())
+            .collect()
+    };
+    let before = fields(&d);
+    assert_eq!(before.len(), 2);
+    let again = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
+    assert_eq!(fields(&again), before);
 }
 
 /// Objects added or removed after the first lookup: the index follows, and lookups still

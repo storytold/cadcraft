@@ -500,7 +500,7 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
     }
     put_xdata(d, xdata_of);
     keep_attrib_dictionaries(&mut f, (&blocks, &entities), &kept);
-    pin_field_texts(&mut f, d);
+    keep_text_values(&mut f, d);
     for (kind, _, t) in tables.iter().chain(blocks.iter().filter(|(k, _, _)| *k == "BLOCK")) {
         let Some(key) = head(t).handle.and_then(|h| ids.get(&h).cloned()) else { continue };
         let x = extra(kind, t, *kind == "BLOCK", false, &kept);
@@ -636,14 +636,45 @@ fn keep_attrib_dictionaries(f: &mut Foreign, (blocks, entities): (&Recs, &Recs),
     }
 }
 
-/// Gives each field with no cached text the text it reads as at load ([`Foreign::pin_text`]),
-/// so the field is kept with what it replaced: an edit made later still shows after a save.
-fn pin_field_texts(f: &mut Foreign, d: &Drawing) {
+/// What each text whose field has no cached text read as at load, the empty text too: the field
+/// shows only while its text still reads so ([`cadcraft_doc::field::TextField::loaded`]). A text
+/// longer than the field code limit is not recorded.
+fn keep_text_values(f: &mut Foreign, d: &Drawing) {
+    const MAX_TEXT: usize = 64 * 1024;
+    let mut values = Vec::new();
     for e in all_entities(d) {
-        if let EntityKind::Text(t) = &e.kind {
-            f.pin_text(e.handle, &t.value);
+        if let EntityKind::Text(t) = &e.kind
+            && t.value.len() <= MAX_TEXT
+            && f.text_field(e.handle).is_some_and(|x| x.cached.is_empty())
+        {
+            values.push((e.handle, t.value.clone()));
         }
     }
+    f.text_values.extend(values);
+}
+
+/// The foreign data without the fields of the texts edited since load that have no cached text:
+/// such a text is written as plain text, which is what an edited field becomes. `None` when there
+/// is nothing to take out (the usual case), so nothing is copied.
+fn without_edited_fields(d: &Drawing) -> Option<Foreign> {
+    let f = d.foreign.as_ref();
+    if f.text_values.is_empty() {
+        return None;
+    }
+    let edited: Vec<Handle> = all_entities(d)
+        .filter_map(|e| match &e.kind {
+            EntityKind::Text(t) if f.text_values.get(&e.handle).is_some_and(|v| *v != t.value) => Some(e.handle),
+            _ => None,
+        })
+        .collect();
+    if edited.is_empty() {
+        return None;
+    }
+    let mut owned = f.clone();
+    for h in edited {
+        owned.drop_text_field(h);
+    }
+    Some(owned)
 }
 
 /// Block references whose extension dictionaries are kept (their annotation scale contexts), as
@@ -1911,7 +1942,8 @@ pub(crate) fn finish(
     strings: bool,
     bridge: bool,
 ) -> HashSet<Handle> {
-    let f = d.foreign.as_ref();
+    let edited = without_edited_fields(d);
+    let f = edited.as_ref().unwrap_or(d.foreign.as_ref());
     let unknown = unknown_handles(d);
     let xd = own_data(d);
     if f.is_empty() && unknown.is_empty() && xd.is_empty() {
