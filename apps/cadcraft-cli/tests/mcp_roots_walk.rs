@@ -467,13 +467,13 @@ fn walk(tag: &str, roots: bool) -> Walk {
     let (to_in, to_out) = (s(&f.base.join("out/copy.txt")), s(&o.join("moved.txt")));
     let files: Vec<(&str, String)> = vec![
         ("lisp:vl-file-delete", format!("(vl-file-delete {:?})", canary("txt"))),
-        ("lisp:vl-file-rename", format!("(vl-file-rename {:?} {to_out:?})", canary("txt"))),
-        ("lisp:vl-file-rename", format!("(vl-file-rename {:?} {to_out:?})", s(&write_in))),
-        ("lisp:vl-file-copy", format!("(vl-file-copy {:?} {to_out:?})", s(&read_in))),
-        ("lisp:vl-file-copy", format!("(vl-file-copy {:?} {to_in:?})", canary("txt"))),
+        ("lisp:vl-file-rename:from-outside", format!("(vl-file-rename {:?} {to_in:?})", canary("txt"))),
+        ("lisp:vl-file-rename:to-outside", format!("(vl-file-rename {:?} {to_out:?})", s(&write_in))),
+        ("lisp:vl-file-copy:to-outside", format!("(vl-file-copy {:?} {to_out:?})", s(&read_in))),
+        ("lisp:vl-file-copy:from-outside", format!("(vl-file-copy {:?} {to_in:?})", canary("txt"))),
         ("lisp:vl-mkdir", format!("(vl-mkdir {:?})", s(&o.join("made")))),
         ("lisp:vl-directory-files", format!("(vl-directory-files {:?})", s(&o))),
-        ("lisp:vl-directory-files", format!("(vl-directory-files {:?} \"*\" 1)", s(&o.join("config/plotters")))),
+        ("lisp:vl-directory-files:filtered", format!("(vl-directory-files {:?} \"*\" 1)", s(&o.join("config/plotters")))),
     ];
     for (label, code) in files {
         std::fs::write(&read_in, "in").unwrap();
@@ -559,8 +559,9 @@ fn the_walk_finds_escapes_without_roots() {
         "tool:render",
         "lisp:code",
         "lisp:vl-file-delete",
-        "lisp:vl-file-rename",
-        "lisp:vl-file-copy",
+        "lisp:vl-file-rename:from-outside",
+        "lisp:vl-file-rename:to-outside",
+        "lisp:vl-file-copy:to-outside",
         "lisp:vl-mkdir",
     ];
     // What a command touched is kept with its kind (`wrote`, `created`, `removed`, `read`): a writer
@@ -591,7 +592,9 @@ fn the_walk_finds_escapes_without_roots() {
             "tool:open",
             "setvar:QNEWTEMPLATE",
             "setvar:SAVEFILEPATH",
+            "lisp:vl-file-copy:from-outside",
             "lisp:vl-directory-files",
+            "lisp:vl-directory-files:filtered",
         ] {
             assert!(kinds(id, &["read "]), "the walk no longer finds `{id}` reading outside: {found:?}");
         }
