@@ -50,6 +50,7 @@ fn snapshot(ui: &UiState) -> Result<Value, String> {
         "propertiesAll": ui.properties_all,
         "inWindowMenu": ui.in_window_menu,
         "historyLines": ui.history_lines,
+        "systemTitleBar": ui.system_title_bar,
     }))
 }
 
@@ -213,21 +214,21 @@ mod tests {
         let path = directory.join("workspace.json");
         let (mut first, restored, error) = Workspace::at(Some(path.clone()));
         assert!(restored.is_none() && error.is_none());
-        let ui = UiState {
-            show_palettes: false,
-            show_command_line: false,
-            toolset_tab: "Modeling".into(),
-            collapsed_groups: vec!["Solid".into()],
-            history_lines: 5,
-            dialog: Some("layers".into()),
-            start_tab: true,
-            ..Default::default()
-        };
+        let mut ui = UiState::default();
+        ui.show_palettes = false;
+        ui.show_command_line = false;
+        ui.toolset_tab = "Modeling".into();
+        ui.collapsed_groups = vec!["Solid".into()];
+        ui.history_lines = 5;
+        ui.system_title_bar = true;
+        ui.dialog = Some("layers".into());
+        ui.start_tab = true;
         first.save_if_changed(&ui, Instant::now()).unwrap();
         let bytes = fs::read(&path).unwrap();
         let value: Value = serde_json::from_slice(&bytes).unwrap();
         assert!(value["workspace"].get("dialog").is_none());
         assert!(value["workspace"].get("startTab").is_none());
+        assert_eq!(value["workspace"]["systemTitleBar"], true, "read before the window opens");
         let (_, restored, error) = Workspace::at(Some(path.clone()));
         assert!(error.is_none());
         let restored = restored.unwrap();
@@ -313,7 +314,9 @@ mod tests {
             let (mut store, ui, error) = Workspace::at(Some(path.clone()));
             assert!(ui.is_none());
             assert!(error.as_deref().is_some_and(|error| error.contains("left unchanged")));
-            store.save_if_changed(&UiState { show_palettes: false, ..Default::default() }, Instant::now()).unwrap();
+            let mut ui = UiState::default();
+            ui.show_palettes = false;
+            store.save_if_changed(&ui, Instant::now()).unwrap();
             assert_eq!(fs::read(&path).unwrap(), bytes);
         }
         fs::remove_dir_all(directory).unwrap();
@@ -340,6 +343,7 @@ mod tests {
             assert_eq!(restored.toolset_tab, "Modeling");
             assert_eq!(restored.collapsed_groups, ["Draw"]);
             assert_eq!(restored.history_lines, 7);
+            assert!(!restored.system_title_bar, "older files keep the app's window buttons");
             assert_eq!(serde_json::to_value(restored.docking).unwrap(), serde_json::to_value(UiState::default().docking).unwrap());
         }
         fs::remove_dir_all(directory).unwrap();
@@ -351,7 +355,8 @@ mod tests {
         let path = directory.join("workspace.json");
         let (mut store, _, _) = Workspace::at(Some(path.clone()));
         let start = Instant::now();
-        let mut ui = UiState { history_lines: 1, ..Default::default() };
+        let mut ui = UiState::default();
+        ui.history_lines = 1;
         assert_eq!(store.save_if_changed(&ui, start).unwrap(), None);
         // A drag: a new state every frame, none of them written until the interval ends.
         for (frame, lines) in (2..=5).enumerate() {
@@ -375,7 +380,8 @@ mod tests {
         let directory = temp_dir();
         let path = directory.join("workspace.json");
         let (mut store, _, _) = Workspace::at(Some(path.clone()));
-        let mut ui = UiState { show_palettes: false, ..Default::default() };
+        let mut ui = UiState::default();
+        ui.show_palettes = false;
         store.save_if_changed(&ui, Instant::now()).unwrap();
         let good = fs::read(&path).unwrap();
         ui.collapsed_groups = vec!["x".repeat(257)];
@@ -391,7 +397,8 @@ mod tests {
         let (mut store, _, _) = Workspace::at(Some(path.clone()));
         // Simulate a destination becoming unavailable after startup.
         fs::create_dir(&path).unwrap();
-        let ui = UiState { show_palettes: false, ..Default::default() };
+        let mut ui = UiState::default();
+        ui.show_palettes = false;
         let first_error = store.save_if_changed(&ui, Instant::now()).unwrap_err();
         fs::remove_dir(&path).unwrap();
         assert_eq!(store.save_if_changed(&ui, Instant::now()).unwrap_err(), first_error);

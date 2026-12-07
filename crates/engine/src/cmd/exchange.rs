@@ -659,7 +659,7 @@ fn run_pdfbook(s: &mut Session, p: &Value) -> Result<Value> {
     if books.is_empty() {
         return Err(bad("pdfbook", format!("no closed polylines {frame_height} mm high (sheet frames) in model space")));
     }
-    let target = str_param(p, "path").map(str::to_string).or_else(|| s.state().ok().and_then(|st| st.path.clone()));
+    let target = str_param(p, "path").map(str::to_string).or_else(|| s.try_state().and_then(|st| st.path.clone()));
     let pb = target.as_deref().map(std::path::Path::new);
     let dir = pb.and_then(std::path::Path::parent).map(std::path::Path::to_path_buf).unwrap_or_default();
     let stem = pb
@@ -876,7 +876,7 @@ mod tests {
         };
         assert_eq!((radius("PART"), radius("NEW"), radius("*U1"), radius("*U2")), (5.0, 2.0, 6.0, 3.0));
         assert_eq!(s.selection().len(), 4);
-        s.execute("undo", &json!({})).ok();
+        s.execute("undo", &json!({})).unwrap();
 
         // The JSON form checks its parameters before reading anything.
         our_hooks();

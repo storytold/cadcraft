@@ -1,4 +1,4 @@
-//! Options ▸ Files: the default template (QNEWTEMPLATE) and the font substitutes (FONTALT,
+//! Options ▸ Files and Open and Save: the default template (QNEWTEMPLATE) and the font substitutes (FONTALT,
 //! FONTFALLBACK) through the JSON form, the tab, the profile and Reset to Defaults.
 //! (Its own test binary: these settings are process-wide, so everything runs in one test.)
 
@@ -73,10 +73,15 @@ fn the_files_settings_are_reported_set_kept_and_reset() {
     }
     assert_eq!(var(&mut a, "QNEWTEMPLATE"), json!("/tmp/cc-office.dwt"));
 
-    // The Files tab shows them.
+    // The Files tab shows the fonts; the template is on Open and Save.
     a.ui.dialog = Some("options:locations".into());
     let text = render(&mut a);
-    for want in ["Files", "Default template for new drawings", "/tmp/cc-office.dwt", "Alternate font", "DejaVu Sans", "Fallback fonts"] {
+    for want in ["Files", "Alternate font", "DejaVu Sans", "Fallback fonts"] {
+        assert!(text.contains(want), "{want}: {text}");
+    }
+    a.ui.dialog = Some("options:files".into());
+    let text = render(&mut a);
+    for want in ["Default template", "/tmp/cc-office.dwt"] {
         assert!(text.contains(want), "{want}: {text}");
     }
 
@@ -94,4 +99,9 @@ fn the_files_settings_are_reported_set_kept_and_reset() {
     assert_eq!(var(&mut b, "QNEWTEMPLATE"), json!("/tmp/cc-office.dwt"));
     assert_eq!(var(&mut b, "FONTALT"), json!("DejaVu Sans"));
     b.run("options", json!({ "reset": true })).unwrap();
+    // A profile from before the template was an engine setting keeps it at the top level.
+    let mut c = app();
+    c.load_profile(r#"{"version":1,"QNEWTEMPLATE":"/tmp/cc-old.dwt"}"#);
+    assert_eq!(var(&mut c, "QNEWTEMPLATE"), json!("/tmp/cc-old.dwt"));
+    c.run("options", json!({ "reset": true })).unwrap();
 }

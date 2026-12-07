@@ -390,3 +390,266 @@ fn an_insertion_point_from_autocad_is_kept() {
     let x: f64 = t[i..].iter().find(|(c, _)| *c == 10).unwrap().1.parse().unwrap();
     assert!((x - (ours + 2.5)).abs() < 1e-9, "kept: {x}");
 }
+
+/// A justified text read from a file and then changed is written with the baseline start of what
+/// it now shows, however small the change; one left untouched keeps the group 10 it was read
+/// with, even where that differs a little from CADCraft's own (#3729). A string one letter longer
+/// moves the start by less than the tolerance that keeps another program's group 10.
+#[test]
+fn an_edited_justified_text_writes_its_new_baseline_start() {
+    use HAlign::{Center, Right};
+    use VAlign::Baseline;
+    let just = [(Center, Baseline), (HAlign::Middle, Baseline), (Right, Baseline), (Center, VAlign::Middle)];
+    let mut d = Drawing::new_metric();
+    for (i, &(h, v)) in just.iter().enumerate() {
+        d.add(&Space::Model, Common::default(), text("ABCDEFGHIJ", Vec3::new(100.0, 20.0 * i as f64, 0.0), h, v)).unwrap();
+    }
+    // Another program's font: its baseline starts a little off CADCraft's.
+    let ours = text_starts(&write_dxf(&d));
+    let handles: Vec<_> = d.model.iter().map(|e| e.handle).collect();
+    for (h, (_, p)) in handles.iter().zip(&ours) {
+        d.modify_entity(*h, |e| {
+            if let EntityKind::Text(t) = &mut e.kind {
+                t.insert = Vec3::new(p.x + 0.3, p.y - 0.1, 0.0)
+            }
+        })
+        .unwrap();
+    }
+    for back in [read(write_dxf(&d).as_bytes(), "t.dxf").unwrap(), dwg_roundtrip(&d)] {
+        let read_starts = text_starts(&write_dxf(&back));
+        let mut edited = back.clone();
+        let handles: Vec<_> = edited.model.iter().map(|e| e.handle).collect();
+        for h in &handles {
+            edited
+                .modify_entity(*h, |e| {
+                    if let EntityKind::Text(t) = &mut e.kind {
+                        t.value = "ABCDEFGHIJK".into()
+                    }
+                })
+                .unwrap();
+        }
+        let texts: Vec<Text> = edited.model.iter().filter_map(|e| if let EntityKind::Text(t) = &e.kind { Some(t.clone()) } else { None }).collect();
+        let written = write_dxf(&edited);
+        let starts = text_starts(&written);
+        let near = |a: cadcraft_geom::Vec2, b: cadcraft_geom::Vec2| (a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() < 1e-6;
+        assert_eq!(starts.len(), texts.len());
+        for ((t, (_, p)), (_, stale)) in texts.iter().zip(&starts).zip(&read_starts) {
+            let (_, want) = cadcraft_render::place_text_entity(&edited, t, &t.value);
+            let start = Text { insert: Vec3::new(p.x, p.y, 0.0), align_pt: None, halign: HAlign::Left, valign: Baseline, ..t.clone() };
+            let (_, got) = cadcraft_render::place_text_entity(&edited, &start, &start.value);
+            assert!(near(got.min, want.min) && near(got.max, want.max), "{:?}: drawn {want:?}, from group 10 {got:?}", t.halign);
+            assert!(!near(*p, *stale), "{:?}: group 10 still {stale:?}", t.halign);
+        }
+        // Group 11 is the text's own alignment point, unchanged by the edit.
+        let seconds = |s: &str| tags(s).into_iter().filter(|(c, _)| *c == 11).collect::<Vec<_>>();
+        assert_eq!(seconds(&written), seconds(&write_dxf(&back)));
+        // Untouched, the text keeps the group 10 it was read with.
+        let starts_before: Vec<_> =
+            d.model.iter().filter_map(|e| if let EntityKind::Text(t) = &e.kind { Some(t.insert.xy()) } else { None }).collect();
+        for ((_, p), q) in read_starts.iter().zip(&starts_before) {
+            assert!(near(*p, *q), "untouched: {p:?}, read {q:?}");
+        }
+        // Moved and turned as a whole, it keeps that group 10, moved and turned with it.
+        let turn = |q: Vec3| {
+            let r = q.xy().rotate(0.5) + cadcraft_geom::Vec2::new(30.0, -40.0);
+            Vec3::new(r.x, r.y, q.z)
+        };
+        let mut moved = back.clone();
+        for h in &handles {
+            moved
+                .modify_entity(*h, |e| {
+                    if let EntityKind::Text(t) = &mut e.kind {
+                        t.insert = turn(t.insert);
+                        t.align_pt = t.align_pt.map(turn);
+                        t.rotation += 0.5;
+                    }
+                })
+                .unwrap();
+        }
+        for ((_, p), q) in text_starts(&write_dxf(&moved)).iter().zip(&starts_before) {
+            let q = turn(Vec3::new(q.x, q.y, 0.0)).xy();
+            assert!(near(*p, q), "moved: {p:?}, read and moved {q:?}");
+        }
+    }
+}
+
+/// `dxf` with the group 10 of every TEXT moved by `dx`.
+fn shift_text_starts(dxf: &str, dx: f64) -> String {
+    let lines: Vec<&str> = dxf.lines().collect();
+    let mut out = String::new();
+    let mut in_text = false;
+    for pair in lines.chunks(2) {
+        let (code, value) = (pair[0].trim(), pair.get(1).copied().unwrap_or(""));
+        if code == "0" {
+            in_text = value.trim() == "TEXT";
+        }
+        let moved = if in_text && code == "10" { value.trim().parse::<f64>().ok().map(|x| (x + dx).to_string()) } else { None };
+        out.push_str(pair[0]);
+        out.push('\n');
+        out.push_str(moved.as_deref().unwrap_or(value));
+        out.push('\n');
+    }
+    out
+}
+
+/// A text nobody touched keeps the group 10 its file gave it, however far that is from where
+/// CADCraft's font would start the baseline: another program's font can be much narrower or
+/// wider, and an empty attribute has no width here at all. Only a text that has changed, or one
+/// nothing is known about, is judged by that distance.
+#[test]
+fn an_untouched_justified_text_keeps_a_far_insertion_point() {
+    let just = [(HAlign::Center, VAlign::Baseline), (HAlign::Right, VAlign::Baseline), (HAlign::Middle, VAlign::Baseline)];
+    let mut d = Drawing::new_metric();
+    for (i, &(h, v)) in just.iter().enumerate() {
+        d.add(&Space::Model, Common::default(), text("ABCDEFGHIJ", Vec3::new(100.0, 20.0 * i as f64, 0.0), h, v)).unwrap();
+    }
+    // The file as another program might have written it: every baseline starts three text
+    // heights further along than CADCraft's font puts it.
+    let own = write_dxf(&d);
+    let ours = text_starts(&own);
+    let far = read(shift_text_starts(&own, 15.0).as_bytes(), "far.dxf").unwrap();
+    for (name, back) in [("dxf", far.clone()), ("dwg", dwg_roundtrip(&far))] {
+        let kept = text_starts(&write_dxf(&back));
+        assert_eq!(kept.len(), ours.len());
+        for ((_, p), (_, q)) in kept.iter().zip(&ours) {
+            assert!((p.x - (q.x + 15.0)).abs() < 1e-6 && (p.y - q.y).abs() < 1e-6, "{name}: written {p:?}, the file's own {:?}", (q.x + 15.0, q.y));
+        }
+    }
+}
+
+/// A justified text whose file stores its alignment point as its insertion point too (group 10
+/// equal to group 11) is written with its baseline start, untouched or not: that point is no
+/// program's baseline start, and a program that draws from group 10 would draw the text from the
+/// wrong end (#1050).
+#[test]
+fn an_untouched_text_stored_at_its_alignment_point_is_given_its_baseline_start() {
+    let dxf = "0\nSECTION\n2\nENTITIES\n0\nTEXT\n8\n0\n10\n100.0\n20\n5.0\n40\n2.5\n1\nABCDEFGH\n72\n1\n11\n100.0\n21\n5.0\n0\nENDSEC\n0\nEOF\n";
+    let d = read(dxf.as_bytes(), "t.dxf").unwrap();
+    let starts = text_starts(&write_dxf(&d));
+    assert_eq!(starts.len(), 1);
+    let half = cadcraft_fonts::line_width("ABCDEFGH", 2.5, 1.0) / 2.0;
+    assert!(starts[0].1.x < 100.0 - half / 2.0, "centred on x = 100, the baseline starts well left of it: {:?}", starts[0].1);
+}
+
+/// A stored point that all but coincides with the alignment point cannot show that the text's
+/// height changed, since the two lie together at any height: such a text is given its baseline
+/// start for the height it has now. So is one a little further off whose height changed a little.
+#[test]
+fn a_new_height_is_seen_on_a_text_stored_almost_at_its_alignment_point() {
+    for (stored_x, new_height) in [(100.0000001, 10.0), (100.0001, 5.25)] {
+        let dxf = format!(
+            "0\nSECTION\n2\nENTITIES\n0\nTEXT\n8\n0\n10\n{stored_x}\n20\n50.0\n40\n5.0\n1\nABCDEFGH\n72\n1\n11\n100.0\n21\n50.0\n0\nENDSEC\n0\nEOF\n"
+        );
+        let mut d = read(dxf.as_bytes(), "t.dxf").unwrap();
+        let h = d.model.iter().find(|e| matches!(e.kind, EntityKind::Text(_))).expect("a TEXT").handle;
+        d.modify_entity(h, |e| {
+            if let EntityKind::Text(t) = &mut e.kind {
+                t.height = new_height
+            }
+        })
+        .unwrap();
+        let starts = text_starts(&write_dxf(&d));
+        let half = cadcraft_fonts::line_width("ABCDEFGH", new_height, 1.0) / 2.0;
+        assert!(starts[0].1.x < 100.0 - half / 2.0, "stored at {stored_x}, height now {new_height}: written {:?}", starts[0].1);
+    }
+}
+
+/// Scaled as a whole (both points and the height), a text keeps the group 10 it was read with,
+/// scaled with it: that is no change of the text.
+#[test]
+fn a_text_scaled_as_a_whole_keeps_its_stored_point() {
+    let mut d = Drawing::new_metric();
+    d.add(&Space::Model, Common::default(), text("ABCDEFGHIJ", Vec3::new(100.0, 20.0, 0.0), HAlign::Center, VAlign::Baseline)).unwrap();
+    let own = write_dxf(&d);
+    let (_, ours) = text_starts(&own)[0].clone();
+    let mut far = read(shift_text_starts(&own, 15.0).as_bytes(), "far.dxf").unwrap();
+    let h = far.model.iter().find(|e| matches!(e.kind, EntityKind::Text(_))).expect("a TEXT").handle;
+    far.modify_entity(h, |e| {
+        if let EntityKind::Text(t) = &mut e.kind {
+            let twice = |p: Vec3| Vec3::new(p.x * 2.0, p.y * 2.0, p.z);
+            (t.insert, t.align_pt, t.height) = (twice(t.insert), t.align_pt.map(twice), t.height * 2.0);
+        }
+    })
+    .unwrap();
+    let (_, written) = text_starts(&write_dxf(&far))[0].clone();
+    assert!((written.x - 2.0 * (ours.x + 15.0)).abs() < 1e-6 && (written.y - 2.0 * ours.y).abs() < 1e-6, "written {written:?}");
+}
+
+/// The read-time record of an attribute follows the attribute, not its position in the INSERT:
+/// with the attribute before it removed, an untouched one still keeps its far stored point.
+#[test]
+fn an_untouched_attribute_keeps_its_stored_point_when_one_before_it_is_removed() {
+    let attrib = |x: f64, y: f64, value: &str, tag: &str| {
+        format!("0\nATTRIB\n8\n0\n10\n{x}\n20\n{y}\n30\n0\n40\n2.5\n1\n{value}\n2\n{tag}\n70\n0\n72\n1\n11\n100.0\n21\n{y}\n31\n0\n")
+    };
+    let dxf = format!(
+        "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nBLK\n70\n2\n10\n0\n20\n0\n30\n0\n3\nBLK\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n0\nINSERT\n8\n0\n66\n1\n2\nBLK\n10\n0\n20\n0\n30\n0\n{}{}0\nSEQEND\n8\n0\n0\nENDSEC\n0\nEOF\n",
+        attrib(60.0, 5.0, "FIRST", "T1"),
+        attrib(70.0, 15.0, "SECOND VALUE", "T2"),
+    );
+    let attrib_starts = |d: &Drawing| -> Vec<f64> {
+        d.model
+            .iter()
+            .filter_map(
+                |e| if let EntityKind::Insert(i) = &e.kind { Some(i.attribs.iter().map(|a| a.text.insert.x).collect::<Vec<_>>()) } else { None },
+            )
+            .flatten()
+            .collect()
+    };
+    let mut d = read(dxf.as_bytes(), "t.dxf").unwrap();
+    assert_eq!(attrib_starts(&d), [60.0, 70.0], "both centred on x = 100, each stored far from where this font starts it");
+    let insert = d.model.iter().find(|e| matches!(e.kind, EntityKind::Insert(_))).expect("an INSERT").handle;
+    d.modify_entity(insert, |e| {
+        if let EntityKind::Insert(i) = &mut e.kind {
+            i.attribs.remove(0);
+        }
+    })
+    .unwrap();
+    let back = attrib_starts(&read(write_dxf(&d).as_bytes(), "t.dxf").unwrap());
+    assert!(back.len() == 1 && (back[0] - 70.0).abs() < 1e-6, "the attribute left is untouched and keeps its point: {back:?}");
+}
+
+/// An attribute with no value draws nothing, so nothing is drawn from the wrong end when its
+/// stored point is its alignment point (group 10 equal to group 11). Untouched, it keeps that
+/// point like other untouched text, whatever its justification.
+#[test]
+fn an_untouched_empty_attribute_stored_at_its_alignment_point_keeps_it() {
+    // Centre, Right and Middle on the baseline; then Centre with Bottom, Middle and Top.
+    let just = [(1, 0), (2, 0), (4, 0), (1, 1), (1, 2), (1, 3)];
+    let attribs: String = just
+        .iter()
+        .enumerate()
+        .map(|(i, (h, v))| {
+            let y = 10.0 * i as f64;
+            format!("0\nATTRIB\n8\n0\n10\n100.0\n20\n{y}\n30\n0\n40\n2.5\n1\n\n2\nT{i}\n70\n0\n72\n{h}\n74\n{v}\n11\n100.0\n21\n{y}\n31\n0\n")
+        })
+        .collect();
+    let dxf = format!(
+        "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nBLK\n70\n2\n10\n0\n20\n0\n30\n0\n3\nBLK\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n0\nINSERT\n8\n0\n66\n1\n2\nBLK\n10\n0\n20\n0\n30\n0\n{attribs}0\nSEQEND\n8\n0\n0\nENDSEC\n0\nEOF\n"
+    );
+    let starts = |d: &Drawing| -> Vec<(f64, f64)> {
+        let attribs = d.model.iter().filter_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(&i.attribs) } else { None }).flatten();
+        attribs.map(|a| (a.text.insert.x, a.text.insert.y)).collect()
+    };
+    let d = read(dxf.as_bytes(), "t.dxf").unwrap();
+    let stored = starts(&d);
+    assert_eq!(stored.len(), just.len());
+    let back = starts(&read(write_dxf(&d).as_bytes(), "t.dxf").unwrap());
+    for (i, (p, q)) in stored.iter().zip(&back).enumerate() {
+        assert!((p.0 - q.0).abs() < 1e-9 && (p.1 - q.1).abs() < 1e-9, "justification {:?}: stored {p:?}, written {q:?}", just[i]);
+    }
+}
+
+/// Texts that name one style share its read-time copy: a sheet with thousands of attributes in
+/// one style holds that style once.
+#[test]
+fn read_time_records_share_one_copy_of_a_style() {
+    let text = |y: f64| format!("0\nTEXT\n8\n0\n10\n90.0\n20\n{y}\n40\n2.5\n1\nABC\n72\n1\n11\n100.0\n21\n{y}\n");
+    let dxf = format!("0\nSECTION\n2\nENTITIES\n{}{}0\nENDSEC\n0\nEOF\n", text(0.0), text(10.0));
+    let d = read(dxf.as_bytes(), "t.dxf").unwrap();
+    let styles: Vec<_> = d.foreign.text_fits.values().flatten().map(|(_, style)| style).collect();
+    assert_eq!(styles.len(), 2, "a record for each centred text");
+    assert!(std::sync::Arc::ptr_eq(styles[0], styles[1]));
+}

@@ -10,7 +10,7 @@
 //! |---|---|
 //! | `theme` | `"system"`, `"light"` or `"dark"` |
 //! | `animations` | `"system"`, `"on"` or `"off"`: dialog and menu fades and smoothed scrolling |
-//! | `interfaceLanguage` | `"auto"`, `"en"`, `"uk"`, `"pt-BR"`, `"de"`, `"es"`, `"cs"`, `"ru"`, `"fr"`, `"zh"`, `"it"`, `"ko"`, `"sv"`, `"ar"`, `"hu"`, `"tr"`, `"bs"`, `"vi"`, `"el"`, `"ka"` or `"ta"` |
+//! | `interfaceLanguage` | `"auto"`, `"en"`, `"uk"`, `"pt-BR"`, `"de"`, `"es"`, `"cs"`, `"ru"`, `"fr"`, `"zh"`, `"it"`, `"ko"`, `"sv"`, `"ar"`, `"he"`, `"hu"`, `"tr"`, `"bs"`, `"vi"`, `"el"`, `"ka"`, `"ta"`, `"nl"`, `"pt-PT"` or `"fi"` |
 //! | `saveFormat` | `"dxf"` or `"dwg"`: the format Save As suggests for new drawings |
 //! | `saveVersion` | `"2000"` … `"2018"`: the version drawings with no file yet are saved in |
 //! | `SAVETIME` | minutes between automatic saves, 0–600 (0: off) |
@@ -21,6 +21,7 @@
 //! | `rightClickDefault`, `rightClickEdit` | with the time-sensitive right-click off, a right-click with no command running and nothing (`Default`) or something (`Edit`) selected: `"menu"` (the shortcut menu, default) or `"repeat"` (the last command) |
 //! | `rightClickCommand` | a right-click while a command runs, with the time-sensitive right-click off: `"menu"` (default), `"enter"`, or `"menuWithOptions"` (the menu when the prompt has options, else Enter) |
 //! | `systemCursor` | keep the system cursor visible over the drawing area |
+//! | `systemTitleBar` | where the desktop leaves the window frame to the app (GNOME on Wayland), keep the desktop's frame instead of the framework's title bar with the window buttons |
 //! | `historyLines` | command-line history lines, 0–12 |
 //! | `modelBackground`, `paperBackground` | `"#rrggbb"`, or `null` for the default |
 //! | `selectionColor` | the colour selected objects are highlighted in: `"#rrggbb"`, or `null` for the theme's |
@@ -269,6 +270,7 @@ struct UiChanges {
     language: Option<crate::i18n::Preference>,
     save_format: Option<crate::SaveFormat>,
     system_cursor: Option<bool>,
+    system_title_bar: Option<bool>,
     history_lines: Option<usize>,
     model_background: Option<Option<Color32>>,
     paper_background: Option<Option<Color32>>,
@@ -286,7 +288,6 @@ struct UiChanges {
     interface_scale: Option<f32>,
     dim_style: Option<Map<String, Value>>,
     dim_defaults: Option<Map<String, Value>>,
-    qnew_template: Option<String>,
     font_alt: Option<String>,
     font_fallback: Option<String>,
     check_updates_at_start: Option<bool>,
@@ -315,6 +316,7 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
         }
         "saveFormat" => c.save_format = Some(crate::SaveFormat::parse(text()?).ok_or("saveFormat must be dxf or dwg")?),
         "systemCursor" => c.system_cursor = Some(v.as_bool().ok_or("systemCursor must be true or false")?),
+        "systemTitleBar" => c.system_title_bar = Some(v.as_bool().ok_or("systemTitleBar must be true or false")?),
         "historyLines" => {
             let n = v.as_u64().filter(|n| *n <= crate::cmdline::MAX_LINES as u64).ok_or("historyLines must be a whole number from 0 to 12")?;
             c.history_lines = Some(n as usize);
@@ -357,7 +359,12 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
                 .ok_or_else(|| format!("SAVETIME must be from 0 to {max} minutes"))?;
             c.savetime = Some(n.round() as u32);
         }
-        k if k.eq_ignore_ascii_case("QNEWTEMPLATE") => c.qnew_template = Some(setting_text(key, v)?),
+        // The engine's own setting (OPTIONS keeps it in the profile); checked here as the other
+        // file settings are, then passed on.
+        k if k.eq_ignore_ascii_case("QNEWTEMPLATE") => {
+            setting_text(key, v)?;
+            return Ok(false);
+        }
         k if k.eq_ignore_ascii_case("FONTALT") => c.font_alt = Some(setting_text(key, v)?),
         k if k.eq_ignore_ascii_case("FONTFALLBACK") => c.font_fallback = Some(setting_text(key, v)?),
         k if k.eq_ignore_ascii_case("SAVEFILEPATH") => {
@@ -391,6 +398,7 @@ fn ui_json(app: &CadApp) -> Map<String, Value> {
     m.insert("interfaceLanguage".into(), json!(app.ui.interface_language.code()));
     m.insert("saveFormat".into(), json!(app.ui.save_format.as_str()));
     m.insert("systemCursor".into(), json!(app.ui.system_cursor));
+    m.insert("systemTitleBar".into(), json!(app.ui.system_title_bar));
     m.insert("historyLines".into(), json!(app.ui.history_lines));
     m.insert("modelBackground".into(), color_json(o.model_background));
     m.insert("paperBackground".into(), color_json(o.paper_background));
@@ -404,7 +412,6 @@ fn ui_json(app: &CadApp) -> Map<String, Value> {
     m.insert("timeSensitiveRightClick".into(), json!(o.time_sensitive_right_click));
     m.insert("dimStyle".into(), Value::Object(current_dim_style(app)));
     m.insert("dimDefaults".into(), Value::Object(app.session.dim_defaults.clone()));
-    m.insert("QNEWTEMPLATE".into(), json!(cadcraft_engine::cmd::file::qnew_template()));
     m.insert("FONTALT".into(), json!(cadcraft_fonts::ttf::font_alt()));
     m.insert("FONTFALLBACK".into(), json!(cadcraft_fonts::ttf::fallback_fonts()));
     m.insert("rightClickDuration".into(), json!(o.right_click_hold_ms));
@@ -473,6 +480,9 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
     }
     if let Some(b) = ui.system_cursor {
         app.ui.system_cursor = b;
+    }
+    if let Some(b) = ui.system_title_bar {
+        app.ui.system_title_bar = b;
     }
     if let Some(n) = ui.history_lines {
         app.ui.history_lines = n;
@@ -589,10 +599,10 @@ fn reset_ui(app: &mut CadApp) {
     // leave it in place (#1240).
     app.ui.in_window_menu = !app.native_menus;
     // The Dimensions and Files tabs' settings go back to theirs: no saved dimension defaults
-    // for new drawings, no template, alternate or fallback font.
+    // for new drawings, no alternate or fallback font (the engine's reset clears the template).
     app.session.set_dim_defaults(Map::new());
     let none = || Some(String::new());
-    app.apply_file_settings(&UiChanges { qnew_template: none(), font_alt: none(), font_fallback: none(), ..UiChanges::default() });
+    app.apply_file_settings(&UiChanges { font_alt: none(), font_fallback: none(), ..UiChanges::default() });
     app.ui.system_cursor = app.system_cursor_default;
     app.options = UiOptions::default();
 }
@@ -619,7 +629,6 @@ impl CadApp {
             "rightClickCommand": self.options.right_click_command.as_str(),
             "interfaceScale": self.options.interface_scale,
             "dimDefaults": self.session.dim_defaults,
-            "QNEWTEMPLATE": cadcraft_engine::cmd::file::qnew_template(),
             "FONTALT": cadcraft_fonts::ttf::font_alt(),
             "FONTFALLBACK": cadcraft_fonts::ttf::fallback_fonts(),
             "checkUpdatesAtStart": self.options.check_updates_at_start,
@@ -636,6 +645,11 @@ impl CadApp {
         let Ok(v) = serde_json::from_str::<Value>(json) else { return };
         if let Some(vars) = v.get("sysvars") {
             cadcraft_engine::cmd::options::restore(&mut self.session, vars);
+        }
+        // A profile from before QNEWTEMPLATE was an engine setting kept it at the top level.
+        let in_sysvars = v.get("sysvars").and_then(Value::as_object).is_some_and(|m| m.keys().any(|k| k.eq_ignore_ascii_case("QNEWTEMPLATE")));
+        if !in_sysvars && let Some(t) = v.get("QNEWTEMPLATE").and_then(|t| setting_text("QNEWTEMPLATE", t).ok()) {
+            cadcraft_engine::cmd::options::restore(&mut self.session, &json!({ "QNEWTEMPLATE": t }));
         }
         // The user's aliases (ALIASEDIT) are settings, not drawing data; a malformed section is
         // skipped by the engine without touching the aliases already in use.
@@ -656,7 +670,6 @@ impl CadApp {
             "rightClickCommand",
             "interfaceScale",
             "dimDefaults",
-            "QNEWTEMPLATE",
             "FONTALT",
             "FONTFALLBACK",
             "checkUpdatesAtStart",
@@ -700,9 +713,6 @@ impl CadApp {
     /// The Files tab's settings (process-wide): the default template and the font substitutes. A
     /// font change redraws the text.
     fn apply_file_settings(&mut self, c: &UiChanges) {
-        if let Some(p) = &c.qnew_template {
-            cadcraft_engine::cmd::file::set_qnew_template(p);
-        }
         if let Some(name) = &c.font_alt {
             cadcraft_fonts::ttf::set_font_alt(name);
         }
