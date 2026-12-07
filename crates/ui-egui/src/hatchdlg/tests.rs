@@ -295,6 +295,38 @@ fn ok_makes_the_hatch_and_closes() {
     assert!(app.session.doc().unwrap().model.iter().any(|e| matches!(e.kind, cadcraft_doc::EntityKind::Hatch(_))));
 }
 
+/// A figure drawn as four LINEs and selected before HATCH: the dialog opens with it as the
+/// boundary, and OK hatches it with nothing picked again. A stray selected text is left out.
+#[test]
+fn a_selection_made_first_is_the_boundary_and_ok_hatches_it() {
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]] })).unwrap();
+    s.execute("text", &json!({ "at": [20, 20], "height": 2, "text": "A" })).unwrap();
+    let all = s.doc().unwrap().model.handles();
+    s.set_selection(all.clone());
+    let mut app = CadApp::new(s, Services::default());
+    open_create(&mut app, false);
+    assert_eq!(app.hatch_dlg.as_ref().map(|st| st.handles.clone()), Some(all[..4].to_vec()));
+    assert!(ok(&mut app));
+    assert!(app.session.doc().unwrap().model.iter().any(|e| matches!(e.kind, cadcraft_doc::EntityKind::Hatch(_))));
+}
+
+/// "Pick points" on a figure's four vertices: the dialog gets their boundary and OK hatches it.
+#[test]
+fn picking_a_figures_vertices_gives_the_dialog_its_boundary() {
+    let (mut app, _) = app_with_rect();
+    open_create(&mut app, false);
+    start_pick(&mut app, PickMode::Points);
+    for c in [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]] {
+        app.session.input(cadcraft_engine::Input::Point(Vec2::new(c[0], c[1]))).unwrap();
+    }
+    app.session.input(cadcraft_engine::Input::Enter).unwrap();
+    resume(&mut app);
+    assert_eq!(app.hatch_dlg.as_ref().map(|st| st.corners.len()), Some(1));
+    assert!(ok(&mut app));
+    assert!(app.session.doc().unwrap().model.iter().any(|e| matches!(e.kind, cadcraft_doc::EntityKind::Hatch(_))));
+}
+
 #[test]
 fn a_failed_ok_keeps_the_dialog_open_with_the_error() {
     let (mut app, r) = app_with_rect();

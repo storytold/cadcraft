@@ -702,6 +702,42 @@ pub fn outline_edges(polys: &[Vec<Vec2>], tol: f64, gap: f64) -> Option<(Vec<Vec
     (lp.len() >= 3 && shoelace(&lp) > 0.0).then_some((lp, owners))
 }
 
+/// Upper bound on the separate groups [`outlines_edges`] reports.
+pub const MAX_OUTLINES: usize = 4096;
+
+/// [`outline_edges`] for every separate group of curves that encloses an area (a rectangle
+/// drawn as four lines and a triangle drawn as three): one counter-clockwise outline each, with
+/// the input polyline of each edge. Curves that enclose nothing are left out.
+#[expect(clippy::float_cmp, reason = "Exact x equality is required for the deterministic lexicographic tie-break.")]
+pub fn outlines_edges(polys: &[Vec<Vec2>], tol: f64, gap: f64) -> Vec<(Vec<Vec2>, Vec<Option<usize>>)> {
+    let Some(g) = build_gap(polys, tol, gap) else { return Vec::new() };
+    let core = prune(&g);
+    let comp = components(&core);
+    // Per group: its leftmost (then lowest) vertex and its edge count (each edge counted twice).
+    let mut groups: Vec<(usize, usize)> = Vec::new();
+    let mut slot: HashMap<usize, usize> = HashMap::new();
+    for (u, ns) in core.adj.iter().enumerate() {
+        let (Some(&c), Some(q)) = (comp.get(u), core.pts.get(u)) else { continue };
+        if ns.is_empty() {
+            continue;
+        }
+        if let Some((start, edges)) = slot.get(&c).copied().and_then(|i| groups.get_mut(i)) {
+            *edges = edges.saturating_add(ns.len());
+            if core.pts.get(*start).is_none_or(|b| q.x < b.x || (q.x == b.x && q.y < b.y)) {
+                *start = u;
+            }
+        } else if groups.len() < MAX_OUTLINES {
+            slot.insert(c, groups.len());
+            groups.push((u, ns.len()));
+        }
+    }
+    groups
+        .into_iter()
+        .filter_map(|(start, edges)| outside(&core, start, edges.saturating_add(4)))
+        .filter(|(lp, _)| lp.len() >= 3 && shoelace(lp) > 0.0)
+        .collect()
+}
+
 /// A point strictly inside a closed polygon (either orientation), for re-finding the face a
 /// loop encloses: the middle of the widest span of a horizontal line through it.
 pub fn interior_point(poly: &[Vec2]) -> Option<Vec2> {
@@ -1132,6 +1168,26 @@ mod tests {
         assert_eq!(b.outer_edges.iter().filter(|e| e.is_none()).count(), 1);
         let (lp, edges) = outline_edges(&sides, 1e-9, 0.5).unwrap();
         assert_eq!(lp.len(), edges.len());
+    }
+
+    #[test]
+    fn outlines_trace_each_separate_group_of_curves() {
+        // A square drawn as four lines, a triangle drawn as three, and a lone line.
+        let sides = |q: Vec<Vec2>| q.windows(2).map(<[Vec2]>::to_vec).collect::<Vec<_>>();
+        let mut polys = sides(square(0.0, 0.0, 10.0));
+        polys.extend(sides(vec![Vec2::new(20.0, 0.0), Vec2::new(30.0, 0.0), Vec2::new(25.0, 5.0), Vec2::new(20.0, 0.0)]));
+        polys.push(vec![Vec2::new(40.0, 0.0), Vec2::new(50.0, 5.0)]);
+        let found = outlines_edges(&polys, 1e-9, 0.0);
+        assert_eq!(found.len(), 2, "the lone line encloses nothing");
+        let mut areas: Vec<f64> = found.iter().map(|(lp, _)| shoelace(lp)).collect();
+        areas.sort_by(f64::total_cmp);
+        assert!((areas[0] - 25.0).abs() < 1e-9 && (areas[1] - 100.0).abs() < 1e-9, "{areas:?}");
+        for (lp, edges) in &found {
+            assert_eq!(lp.len(), edges.len());
+            assert!(edges.iter().all(|e| e.is_some_and(|k| k < 7)), "only the closed groups' lines");
+        }
+        // One side missing: the square no longer closes.
+        assert_eq!(outlines_edges(&polys[1..], 1e-9, 0.0).len(), 1);
     }
 
     #[test]

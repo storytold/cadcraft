@@ -8,7 +8,10 @@ use cadcraft_geom::{Bounds2, Polyline, Vec2, point_in_polygon};
 use serde_json::{Value, json};
 
 use super::assoc::{detach, same_shape};
-use super::{GRADIENT_NAMES, ORIGIN_KW, OriginMode, closed_loop, dedup_loops, gradient_name, island_style, loops_at, loops_from_handles, same_loop};
+use super::{
+    GRADIENT_NAMES, ORIGIN_KW, OriginMode, boundary_object, closed_loop, dedup_loops, gradient_name, island_style, loops_at, loops_from_handles,
+    same_loop,
+};
 use crate::cmd::helpers::lwpoly;
 use crate::cmd::{bad, bool_or, point_param, points_param, size_param, str_param, targets};
 use crate::{Accept, Input, Interactive, Picker, Prompt, Result, Session, Step};
@@ -345,7 +348,7 @@ fn check_numbers(p: &Value) -> Result<()> {
 /// partially changed drawing. Loop numbers refer to the hatch before this request.
 fn boundary_changes(s: &Session, p: &Value, hs: &[Handle]) -> Result<(Vec<HatchLoop>, Vec<usize>)> {
     let given = |key: &str| p.get(key).is_some_and(|v| !v.is_null());
-    if !["addPoints", "addBoundary", "removeLoops"].into_iter().any(given) {
+    if !["addPoints", "addCorners", "addBoundary", "removeLoops"].into_iter().any(given) {
         return Ok((Vec::new(), Vec::new()));
     }
     if hs.len() != 1 {
@@ -370,6 +373,17 @@ fn boundary_changes(s: &Session, p: &Value, hs: &[Handle]) -> Result<(Vec<HatchL
             }
         }
     }
+    if given("addCorners") {
+        if s.doc()?.space_of(hs[0]) != Some(s.space()) {
+            return Err(bad("hatchedit", "open the hatch's space before adding corners"));
+        }
+        for c in super::corners_param("hatchedit", p, "addCorners")? {
+            added.extend(super::corner_loops(s, &c)?);
+            if added.len() > MAX_LOOPS {
+                return Err(bad("hatchedit", format!("at most {MAX_LOOPS} added loops")));
+            }
+        }
+    }
     if given("addBoundary") {
         let raw =
             p.get("addBoundary").and_then(Value::as_array).ok_or_else(|| bad("hatchedit", "`addBoundary` is an array of closed object handles"))?;
@@ -382,8 +396,11 @@ fn boundary_changes(s: &Session, p: &Value, hs: &[Handle]) -> Result<(Vec<HatchL
         for value in raw {
             let h = value.as_str().and_then(Handle::parse_hex).ok_or_else(|| bad("hatchedit", "invalid `addBoundary` handle"))?;
             let e = d.entity(h).ok_or_else(|| bad("hatchedit", format!("boundary object {} not found", h.hex())))?;
-            if d.space_of(h) != space || closed_loop(d, e).is_none() {
-                return Err(bad("hatchedit", format!("boundary object {} must be closed and in the hatch's space", h.hex())));
+            if d.space_of(h) != space || !boundary_object(d, e) {
+                return Err(bad(
+                    "hatchedit",
+                    format!("boundary object {} must be closed, or a curve of a closed boundary, and in the hatch's space", h.hex()),
+                ));
             }
             handles.push(h);
         }

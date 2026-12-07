@@ -58,6 +58,8 @@ pub struct HatchDlgState {
     /// Internal points and boundary objects picked so far (create mode).
     pub points: Vec<[f64; 2]>,
     pub handles: Vec<Handle>,
+    /// Boundaries picked corner by corner (a figure's vertices), one polygon per pick session.
+    pub corners: Vec<Vec<[f64; 2]>>,
     /// The loops of the first edited hatch; geometry edits require exactly one hatch.
     pub loop_outer: Vec<bool>,
     /// Zero-based loop numbers to remove on OK.
@@ -179,6 +181,7 @@ pub fn create_state(d: &Drawing, uid: u64, gradient: bool) -> HatchDlgState {
         edit: Vec::new(),
         separate: h.i64("HPSEPARATE", 0) != 0,
         points: Vec::new(),
+        corners: Vec::new(),
         handles: Vec::new(),
         loop_outer: Vec::new(),
         remove_loops: Vec::new(),
@@ -253,11 +256,14 @@ pub fn ok_call(st: &HatchDlgState) -> Option<(&'static str, Value)> {
     let f = &st.fill;
     let mut p = serde_json::Map::new();
     if st.edit.is_empty() {
-        if st.points.is_empty() && st.handles.is_empty() {
+        if st.points.is_empty() && st.handles.is_empty() && st.corners.is_empty() {
             return None;
         }
         if !st.points.is_empty() {
             p.insert("points".into(), json!(st.points));
+        }
+        if !st.corners.is_empty() {
+            p.insert("corners".into(), json!(st.corners));
         }
         if !st.handles.is_empty() {
             p.insert("handles".into(), hexes(&st.handles));
@@ -295,6 +301,9 @@ pub fn ok_call(st: &HatchDlgState) -> Option<(&'static str, Value)> {
     let o = &st.opened;
     if !st.points.is_empty() {
         p.insert("addPoints".into(), json!(st.points));
+    }
+    if !st.corners.is_empty() {
+        p.insert("addCorners".into(), json!(st.corners));
     }
     if !st.handles.is_empty() {
         p.insert("addBoundary".into(), hexes(&st.handles));
@@ -351,6 +360,9 @@ pub fn merge_picks(st: &mut HatchDlgState, picks: HatchPicks) {
     match picks.mode {
         PickMode::Points | PickMode::TileRect | PickMode::Objects => {
             st.points.extend(picks.points.iter().map(|q| [q.x, q.y]));
+            if picks.corners.len() >= 3 {
+                st.corners.push(picks.corners.iter().map(|q| [q.x, q.y]).collect());
+            }
             for h in picks.handles {
                 if !st.handles.contains(&h) {
                     st.handles.push(h);
@@ -378,6 +390,11 @@ pub fn open_create(app: &mut CadApp, gradient: bool) {
     let Ok(st) = app.session.state() else { return };
     let mut dlg = create_state(&st.doc, st.uid, gradient);
     dlg.space = st.edit_space();
+    // Objects selected first (PICKFIRST) are the boundary: a figure drawn as LINEs included, so
+    // OK hatches it without picking it again.
+    if app.session.settings.pickfirst {
+        dlg.handles = cadcraft_engine::hatch_boundary_objects(&st.doc, &st.shown_selection());
+    }
     app.hatch_dlg = Some(dlg);
     app.ui.dialog = Some("hatch".into());
 }
@@ -603,7 +620,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         ui.separator();
         ui.horizontal(|ui| {
             let valid = st.fill.gradient || st.custom.as_ref().is_none_or(|draft| draft.encode().is_some());
-            let ready = valid && (!st.edit.is_empty() || !(st.points.is_empty() && st.handles.is_empty()));
+            let ready = valid && (!st.edit.is_empty() || !(st.points.is_empty() && st.handles.is_empty() && st.corners.is_empty()));
             if ui.add_enabled(ready, egui::Button::new(crate::tl!("OK"))).clicked() {
                 action = Action::Ok;
             }
@@ -772,10 +789,11 @@ fn options_ui(ui: &mut egui::Ui, st: &mut HatchDlgState, action: &mut Action) {
             *action = Action::Pick(PickMode::Objects);
         }
         ui.horizontal(|ui| {
-            ui.label(crate::tf!("Boundaries picked: {n}", n = st.points.len() + st.handles.len()));
-            let any = !(st.points.is_empty() && st.handles.is_empty());
+            ui.label(crate::tf!("Boundaries picked: {n}", n = st.points.len() + st.handles.len() + st.corners.len()));
+            let any = !(st.points.is_empty() && st.handles.is_empty() && st.corners.is_empty());
             if ui.add_enabled(any, egui::Button::new(crate::tl!("Clear"))).clicked() {
                 st.points.clear();
+                st.corners.clear();
                 st.handles.clear();
             }
         });
