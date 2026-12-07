@@ -192,6 +192,7 @@ fn a_block_without_a_field_is_unchanged() {
 /// A DWG made from a drawing with fields on its attributes holds the fields of the definition and of the attribute.
 #[test]
 fn a_dwg_with_attribute_fields_reopens() {
+    cadcraft_io::dwg_worker::allow_in_process();
     let d = read(&drawing(true, "246-302-A"), "t.dxf").unwrap();
     for version in [Version::R2010, Version::R2018] {
         let bytes = write_with(&d, "246-302-A.dwg", &SaveOptions { version: Some(version), binary: false }).unwrap();

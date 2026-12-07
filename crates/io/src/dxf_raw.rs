@@ -2750,7 +2750,10 @@ fn inherit_fields(tags: &[Tag], d: &Drawing, saved_as: Option<&str>) -> Option<(
     let mut definitions: HashMap<(String, String), Option<DefinitionField>> = HashMap::new();
     let mut block = None;
     let mut block_name = String::new();
-    for (kind, _, body) in split(tags) {
+    // A written attribute's kept data goes under its identity across saves, not its handle.
+    let records = split(tags);
+    let mut keys = attrib_keys(records.iter().filter(|(k, _, _)| *k == "ATTRIB").map(|(_, _, t)| *t)).into_iter();
+    for (kind, _, body) in records {
         if kind == "INSERT" {
             block_name = val(body, 2).unwrap_or_default();
             block = d.block(&block_name);
@@ -2758,7 +2761,14 @@ fn inherit_fields(tags: &[Tag], d: &Drawing, saved_as: Option<&str>) -> Option<(
         if kind != "ATTRIB" {
             continue;
         }
+        let Some(key_across_saves) = keys.next() else { continue };
         let (Some(h), Some(tag)) = (head(body).handle.and_then(|h| handle(&h)), val(body, 2)) else { continue };
+        // An attribute that keeps an extension dictionary of its own (its scale contexts, or a
+        // field it was read with) keeps that one.
+        let record = ("ATTRIB".to_string(), key_across_saves);
+        if f.records.get(&record).is_some_and(|x| x.xdict.is_some()) {
+            continue;
+        }
         let key = (block_name.clone(), tag.to_ascii_uppercase());
         if !definitions.contains_key(&key) {
             let def = block.and_then(|b| b.entities.iter().find(|e| matches!(&e.kind, EntityKind::AttDef(a) if a.tag.eq_ignore_ascii_case(&tag))));
@@ -2791,7 +2801,7 @@ fn inherit_fields(tags: &[Tag], d: &Drawing, saved_as: Option<&str>) -> Option<(
                 retarget_variable_field(o, &text);
             }
         }
-        target.entities.entry(h).or_default().xdict = fresh.first().copied();
+        target.records.entry(record).or_default().xdict = fresh.first().copied();
         attribs.insert(h.hex());
     }
     out.map(|o| (o, attribs))
