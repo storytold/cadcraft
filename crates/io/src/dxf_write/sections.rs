@@ -552,14 +552,28 @@ fn write_plot_settings(w: &mut W, d: &Drawing, page: &PageSetup, model: bool, na
         // A named setup read without plot flags (group 70) gets them when it is written again, so
         // its Model kind is kept.
         let no_flags = name.is_some() && !kept.tags.iter().any(|tag| tag.code == 70);
-        // A standard scale flag (16) the write turns on makes group 75 count again: it is written
-        // as generated, not as kept while the flag was off (when the reader ignores it).
-        let standard_flag = |groups: &[Tag]| groups.iter().find(|tag| tag.code == 70).is_some_and(|tag| tag.i64() & 16 != 0);
-        let standard_on = standard_flag(&current) && !standard_flag(&baseline);
+        // Group 75 means something only next to the standard scale flag (16) of the group 70
+        // written with it: 0 scaled to fit, 1-32 a standard scale (as `dxf_read::objects`
+        // takes them). The kept 75 is written back only while it reads, next to that flag, as the
+        // page has it; otherwise (a flag the file had off or lacked, a code the reader doesn't
+        // take) the generated one is.
+        let flag = |groups: &[Tag]| groups.iter().find(|tag| tag.code == 70).map(|tag| tag.i64() & 16 != 0);
+        let (now, before) = (flag(&current).unwrap_or(false), flag(&baseline).unwrap_or(false));
+        // Bit 16 of the written 70: the generated one where it changed, else the file's (see
+        // the group 70 mask below). Without a kept 70, a 70 is written only for a named setup or
+        // where the generated one changed; with none written, readers see no flag.
+        let generated = |groups: &[Tag]| groups.iter().find(|tag| tag.code == 70).map(Tag::i64);
+        let written = match flag(&kept.tags) {
+            Some(file) if now == before => file,
+            Some(_) => now,
+            None => now && (no_flags || generated(&current) != generated(&baseline)),
+        };
+        let kept_75 = kept.tags.iter().find(|tag| tag.code == 75).map(Tag::i64).filter(|_| written);
+        let stale_75 = (kept_75 == Some(0), kept_75.filter(|c| (1..=32).contains(c))) != (page.scale_to_fit, file_standard);
         let changed = |code| {
             (code == 1 && name.is_some())
                 || (code == 70 && no_flags)
-                || (code == 75 && standard_on)
+                || (code == 75 && stale_75)
                 || (matches!(code, 142 | 143 | 147) && page.scale != kept.page.scale)
                 || (code == 72
                     && (page.paper_mm != kept.page.paper_mm
@@ -572,10 +586,10 @@ fn write_plot_settings(w: &mut W, d: &Drawing, page: &PageSetup, model: bool, na
                                 .is_some_and(|(old, now)| matches!(old.i64(), 0 | 1) && old.i64() != now.i64()))))
                 || current.iter().find(|tag| tag.code == code) != baseline.iter().find(|tag| tag.code == code)
         };
-        // That group 70 goes where the written order has it: before the first kept group that
-        // comes after it there.
+        // A group 70 written without a kept one (a named setup's, or any changed one) goes where
+        // the written order has it: before the first kept group that comes after it there.
         let after_flags: HashSet<i32> = current.iter().skip_while(|tag| tag.code != 70).skip(1).map(|tag| tag.code).collect();
-        let mut flags_due = no_flags;
+        let mut flags_due = !kept.tags.iter().any(|tag| tag.code == 70) && changed(70);
         for tag in &kept.tags {
             if flags_due && after_flags.contains(&tag.code) {
                 w.t.extend(current.iter().filter(|new| new.code == 70).cloned());

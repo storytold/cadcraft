@@ -695,45 +695,75 @@ fn a_page_without_one_of_its_baselines_gets_it_back() {
     }
 }
 
-#[test]
-fn a_copied_standard_scale_sets_the_standard_scale_flag_its_setup_did_not_have() {
-    // A3 plots at a custom scale (flag 16 clear: 672); "Model draft" at a standard 1:50 (25).
+/// `source_with_other_baselines()` with A3's group 70 (688) replaced by `flags` (none: no group
+/// 70), its group 75 by `code` and, when `one_to_one`, its scale by 1:1; "Model draft" plotting at
+/// a standard scale given as (group 143, group 75, group 147).
+fn standard_scale_source(flags: Option<&str>, code: &str, one_to_one: bool, (per, standard, factor): (&str, &str, &str)) -> String {
     let src = source_with_other_baselines();
     let (a3, model) = (src.find("1\nA3 for checking\n2\n").unwrap(), src.find("1\nModel draft\n2\n").unwrap());
-    let ours = src[a3..model].replacen("70\n688\n", "70\n672\n", 1);
-    let theirs =
-        src[model..].replacen("143\n100.0\n", "143\n50.0\n", 1).replacen("75\n27\n", "75\n25\n", 1).replacen("147\n0.01\n", "147\n0.02\n", 1);
-    let mut d = read(format!("{}{ours}{theirs}", &src[..a3]).as_bytes(), "flag.dxf").unwrap();
-    assert_eq!((d.page_setups[0].page.file_standard_scale, d.page_setups[1].page.file_standard_scale), (None, Some((25, 0.02))));
-    d.page_setups[0].page = d.page_setups[1].page.clone();
-    let text = String::from_utf8(write(&d, "flag.dxf").unwrap()).unwrap();
-    let (_, saved) = records(&text).into_iter().find(|(n, _)| n == "A3 for checking").unwrap();
-    let flags: i64 = group(&saved, 70).unwrap().trim().parse().unwrap();
-    // The standard scale flag goes with the standard scale; A3's other bits stay its own.
-    assert_eq!((flags & (16 | 32 | 512 | 1024), group(&saved, 75)), (16 | 32 | 512, Some("25")), "{saved:?}");
-    let page = &read(text.as_bytes(), "flag.dxf").unwrap().page_setups[0].page;
-    assert_eq!((page.scale, page.file_standard_scale), (0.02, Some((25, 0.02))));
+    let mut ours = src[a3..model].replacen("70\n688\n", &flags.map_or(String::new(), |f| format!("70\n{f}\n")), 1).replacen(
+        "75\n26\n",
+        &format!("75\n{code}\n"),
+        1,
+    );
+    if one_to_one {
+        ours = ours.replacen("143\n100.0\n", "143\n1.0\n", 1).replacen("147\n0.01\n", "147\n1.0\n", 1);
+    }
+    let theirs = src[model..].replacen("143\n100.0\n", &format!("143\n{per}\n"), 1).replacen("75\n27\n", &format!("75\n{standard}\n"), 1).replacen(
+        "147\n0.01\n",
+        &format!("147\n{factor}\n"),
+        1,
+    );
+    format!("{}{ours}{theirs}", &src[..a3])
+}
+
+#[test]
+fn a_copied_standard_scale_sets_the_standard_scale_flag_its_setup_did_not_have() {
+    // A3 plots at a custom scale, its flag 16 clear (672) or with no group 70 at all; "Model
+    // draft" at a standard 1:50 (25).
+    for flags in [Some("672"), None] {
+        let src = standard_scale_source(flags, "26", false, ("50.0", "25", "0.02"));
+        let mut d = read(src.as_bytes(), "flag.dxf").unwrap();
+        assert_eq!((d.page_setups[0].page.file_standard_scale, d.page_setups[1].page.file_standard_scale), (None, Some((25, 0.02))));
+        d.page_setups[0].page = d.page_setups[1].page.clone();
+        let text = String::from_utf8(write(&d, "flag.dxf").unwrap()).unwrap();
+        let (_, saved) = records(&text).into_iter().find(|(n, _)| n == "A3 for checking").unwrap();
+        let written: i64 = group(&saved, 70).unwrap().trim().parse().unwrap();
+        // The standard scale flag goes with the standard scale; A3's other bits stay its own.
+        assert_eq!((written & (16 | 32 | 512 | 1024), group(&saved, 75)), (16 | 32 | 512, Some("25")), "{flags:?}: {saved:?}");
+        let page = &read(text.as_bytes(), "flag.dxf").unwrap().page_setups[0].page;
+        assert_eq!((page.scale, page.file_standard_scale), (0.02, Some((25, 0.02))), "{flags:?}");
+    }
 }
 
 #[test]
 fn a_copied_standard_scale_replaces_a_group_75_kept_while_the_flag_was_off() {
-    // A3 has flag 16 clear, so its group 75 (26, or 0: scaled to fit) meant nothing; "Model
-    // draft" plots at a standard 1:1 (code 16), which a save makes A3's.
-    for kept in ["26", "0"] {
-        let src = source_with_other_baselines();
-        let (a3, model) = (src.find("1\nA3 for checking\n2\n").unwrap(), src.find("1\nModel draft\n2\n").unwrap());
-        let ours = src[a3..model].replacen("70\n688\n", "70\n672\n", 1).replacen("75\n26\n", &format!("75\n{kept}\n"), 1);
-        let theirs =
-            src[model..].replacen("143\n100.0\n", "143\n1.0\n", 1).replacen("75\n27\n", "75\n16\n", 1).replacen("147\n0.01\n", "147\n1.0\n", 1);
-        let mut d = read(format!("{}{ours}{theirs}", &src[..a3]).as_bytes(), "one.dxf").unwrap();
+    // A3 plots at 1:1 with a group 75 a reader doesn't take as a standard scale: its flag 16 clear
+    // (672) or no group 70 (26, or 0: scaled to fit once the flag is on), or the flag on with a
+    // code outside 1-32 (40). "Model draft" plots at a standard 1:1 (code 16), which a save makes
+    // A3's.
+    for (flags, code) in [(Some("672"), "26"), (Some("672"), "0"), (None, "26"), (None, "0"), (Some("688"), "40")] {
+        let mut d = read(standard_scale_source(flags, code, true, ("1.0", "16", "1.0")).as_bytes(), "one.dxf").unwrap();
         assert_eq!((d.page_setups[0].page.file_standard_scale, d.page_setups[1].page.file_standard_scale), (None, Some((16, 1.0))));
         d.page_setups[0].page = d.page_setups[1].page.clone();
         let text = String::from_utf8(write(&d, "one.dxf").unwrap()).unwrap();
         let (_, saved) = records(&text).into_iter().find(|(n, _)| n == "A3 for checking").unwrap();
-        assert_eq!(group(&saved, 75), Some("16"), "kept {kept}: {saved:?}");
+        assert_eq!(group(&saved, 75), Some("16"), "{flags:?} {code}: {saved:?}");
         let page = &read(text.as_bytes(), "one.dxf").unwrap().page_setups[0].page;
-        assert_eq!((page.scale, page.scale_to_fit, page.file_standard_scale), (1.0, false, Some((16, 1.0))), "kept {kept}");
+        assert_eq!((page.scale, page.scale_to_fit, page.file_standard_scale), (1.0, false, Some((16, 1.0))), "{flags:?} {code}");
     }
+}
+
+#[test]
+fn a_kept_group_75_the_flag_already_read_as_nothing_stays_as_read() {
+    // A3 has flag 16 on and a group 75 outside 1-32 at 1:1: no standard scale. An edit that
+    // doesn't touch its scale keeps that pair as the file had it.
+    let mut d = read(standard_scale_source(Some("688"), "40", true, ("100.0", "27", "0.01")).as_bytes(), "kept.dxf").unwrap();
+    assert_eq!((d.page_setups[0].page.scale, d.page_setups[0].page.file_standard_scale), (1.0, None));
+    d.page_setups[0].page.device = "CADCraft PDF".into();
+    let text = String::from_utf8(write(&d, "kept.dxf").unwrap()).unwrap();
+    let (_, saved) = records(&text).into_iter().find(|(n, _)| n == "A3 for checking").unwrap();
+    assert_eq!((group(&saved, 70), group(&saved, 75)), (Some("688"), Some("40")), "{saved:?}");
 }
 
 #[test]
