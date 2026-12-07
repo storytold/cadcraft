@@ -530,6 +530,24 @@ fn layout_viewport_frozen_layer_and_id1() {
     assert!(!build(&d, &Space::Model, &Options::default()).prims.is_empty());
 }
 
+#[test]
+fn a_layouts_main_viewport_freezes_its_paper_space_layers() {
+    let mut d = sample();
+    let paper = Space::Paper("Layout1".into());
+    d.ensure_layer("PS_HIDDEN");
+    d.ensure_layer("VISIBLE");
+    let line = |y: f64| EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(10.0, y, 0.0) });
+    let hidden = d.add(&paper, Common { layer: "PS_HIDDEN".into(), ..Default::default() }, line(1.0)).unwrap();
+    let visible = d.add(&paper, Common { layer: "VISIBLE".into(), ..Default::default() }, line(2.0)).unwrap();
+    let mut main = vp(Vec2::new(5.0, 4.0), 20.0, 20.0, Vec2::new(5.0, 5.0), 20.0, 1);
+    main.frozen_layers = vec!["PS_HIDDEN".into()];
+    d.add(&paper, Common::default(), EntityKind::Viewport(main)).unwrap();
+    let l = build(&d, &paper, &Options::default());
+    let drawn = |h| l.prims.iter().any(|p| p.handle == h);
+    assert!(drawn(visible), "a layer the id-1 viewport does not freeze still draws");
+    assert!(!drawn(hidden), "a layer frozen in the layout's paper-space viewport is left out");
+}
+
 /// The points of each primitive drawn through a viewport.
 fn viewport_points(l: &DisplayList) -> Vec<Vec<Vec2>> {
     l.prims.iter().filter(|p| p.handle == VIEWPORT_CONTENT).map(|p| l.points(p).to_vec()).collect()
