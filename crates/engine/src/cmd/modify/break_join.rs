@@ -139,20 +139,27 @@ fn break_spline(sp: &cadcraft_geom::Spline, p1: Vec2, p2: Vec2) -> Option<Vec<ca
     let frame = cadcraft_geom::Bounds2::from_points(sp.control.iter().copied());
     let reach = frame.corners().iter().fold(0.0_f64, |m, c| m.max(c.x.abs()).max(c.y.abs()));
     let same_place = 1e-9 * frame.width().max(frame.height()) + 8.0 * f64::EPSILON * reach;
+    // A piece is told from nothing by its size on the drawing too, since one that is short in
+    // parameter can be long there: nothing is a piece whose control points are all in one place.
+    let is_point = |piece: &cadcraft_geom::Spline| {
+        let frame = cadcraft_geom::Bounds2::from_points(piece.control.iter().copied());
+        frame.width().max(frame.height()) <= same_place
+    };
     if t2 - t1 <= tol && sp.eval(t1).dist(sp.eval(t2)) <= same_place {
-        let t = (t1 + t2) / 2.0;
-        if !(t > lo + tol && t < hi - tol) {
-            return None;
-        }
-        let (a, b) = sp.split_at(t)?;
-        return Some(vec![a, b]);
+        // At an end of the curve there is nothing to split off.
+        let (a, b) = sp.split_at((t1 + t2) / 2.0)?;
+        return (!is_point(&a) && !is_point(&b)).then(|| vec![a, b]);
     }
+    // What is left before the first point and after the second. Where the spline can't be cut
+    // that close to its end, nothing is left on that side.
     let mut v = Vec::new();
-    if t1 > lo + tol {
-        v.push(crate::cmd::curves::sub_spline(sp, lo, t1)?);
-    }
-    if t2 < hi - tol {
-        v.push(crate::cmd::curves::sub_spline(sp, t2, hi)?);
+    for (from, to) in [(lo, t1), (t2, hi)] {
+        match crate::cmd::curves::sub_spline(sp, from, to) {
+            Some(piece) if !is_point(&piece) => v.push(piece),
+            Some(_) => {}
+            None if to - from <= tol => {}
+            None => return None,
+        }
     }
     Some(v)
 }

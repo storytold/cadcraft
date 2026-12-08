@@ -172,3 +172,25 @@ fn break_between_two_points_on_a_short_knot_span_removes_what_lies_between() {
         }
     }
 }
+
+/// The part of the curve before the first point can be very short in parameter too, and long on
+/// the drawing. It is a piece like any other: a break keeps it, and a split there is no split at
+/// the end of the curve.
+#[test]
+fn a_break_keeps_the_piece_before_it_that_is_short_in_parameter() {
+    let sp = linear_spline([(0.0, 0.0), (50.0, 50.0), (100.0, 50.0), (100.0, 0.0)], [5e-10, 0.5]);
+    let (corner, next) = (Vec2::new(50.0, 50.0), Vec2::new(100.0, 50.0));
+
+    let mut s = Session::new();
+    let h = s.add_entity(EntityKind::Spline(sp.clone())).unwrap();
+    s.execute("break", &json!({ "handle": h.hex(), "p1": [corner.x, corner.y], "p2": [next.x, next.y] })).unwrap();
+    let pieces = splines(&s);
+    let [a, b] = pieces.as_slice() else { panic!("expected two splines, got {}", pieces.len()) };
+    assert!(ends(a).0.near(ends(&sp).0, 1e-6) && ends(a).1.near(corner, 1e-4), "the piece before the break: {:?}", ends(a));
+    assert!(ends(b).0.near(next, 1e-4) && ends(b).1.near(ends(&sp).1, 1e-6), "the piece after the break: {:?}", ends(b));
+
+    let mut s = Session::new();
+    let h = s.add_entity(EntityKind::Spline(sp.clone())).unwrap();
+    s.execute("breakatpoint", &json!({ "handle": h.hex(), "at": [corner.x, corner.y] })).unwrap();
+    assert_split_keeps_the_curve(&sp, &splines(&s), corner);
+}
