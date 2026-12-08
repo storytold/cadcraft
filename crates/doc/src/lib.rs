@@ -347,6 +347,29 @@ impl Drawing {
     pub fn text_style(&self, name: &str) -> Option<&TextStyle> {
         self.text_styles.by_name(name)
     }
+    /// The height a TEXT, ATTRIB or ATTDEF is drawn and measured at: its own, unless its file
+    /// stored none (0, which the DXF reader keeps as 1e-9); then the height a new text gets, its
+    /// style's fixed height, else TEXTSIZE (2.5 when neither is positive). The stored value is
+    /// left as read, so saving writes it back unchanged.
+    pub fn text_height(&self, t: &Text) -> f64 {
+        self.usable_text_height(t.height, &t.style)
+    }
+    /// The height an MTEXT is laid out and measured at, by the rule of [`Self::text_height`].
+    pub fn mtext_height(&self, t: &MText) -> f64 {
+        self.usable_text_height(t.height, &t.style)
+    }
+    fn usable_text_height(&self, own: f64, style: &str) -> f64 {
+        let usable = |h: f64| h.is_finite() && h > 1e-9;
+        if usable(own) {
+            return own;
+        }
+        let fixed = self.text_style(style).map_or(0.0, |s| s.height);
+        if usable(fixed) {
+            return fixed;
+        }
+        let size = self.header.f64("TEXTSIZE", 2.5);
+        if usable(size) { size } else { 2.5 }
+    }
     /// The first dimension style named `name`, without case.
     pub fn dim_style(&self, name: &str) -> Option<&DimStyle> {
         self.dim_styles.by_name(name)
@@ -503,7 +526,14 @@ impl Drawing {
         e.common.visible && self.layer(&e.common.layer).is_none_or(|l| !l.frozen) && !self.is_hidden_object(e.handle)
     }
 
-    /// Bounds of the entities in a space that count in its extents ([`Drawing::in_extents`]).
+    /// Whether `e` is a layout's own viewport ([`Viewport::is_sheet`]) in paper space `space`: it
+    /// is left out of that space's extents.
+    pub fn is_sheet_viewport(space: &Space, e: &Entity) -> bool {
+        matches!(space, Space::Paper(_)) && matches!(&e.kind, EntityKind::Viewport(v) if v.is_sheet())
+    }
+
+    /// Bounds of the entities in a space that count in its extents ([`Drawing::in_extents`]); a
+    /// layout's own viewport (id 1) is not one of them.
     pub fn extents(&self, space: &Space) -> cadcraft_geom::Bounds2 {
         let mut b = cadcraft_geom::Bounds2::EMPTY;
         // One block-bounds cache for the whole space: every reference to a block reuses its
@@ -511,7 +541,7 @@ impl Drawing {
         let mut cache = BlockBoundsCache::default();
         if let Some(store) = self.space(space) {
             for e in store.iter() {
-                if self.in_extents(e) {
+                if self.in_extents(e) && !Self::is_sheet_viewport(space, e) {
                     b = b.union(&extent_bounds_cached(self, e, &mut cache));
                 }
             }

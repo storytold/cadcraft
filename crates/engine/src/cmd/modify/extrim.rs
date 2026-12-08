@@ -702,7 +702,7 @@ impl Interactive for ExtrimM {
         // One object selected beforehand is the cutting edge.
         if s.settings.pickfirst
             && let [h] = s.selection().as_slice()
-            && s.doc().ok().and_then(|d| d.entity(*h)).is_some_and(|e| edge_kind(&e.kind))
+            && s.try_doc().and_then(|d| d.entity(*h)).is_some_and(|e| edge_kind(&e.kind))
         {
             let h = *h;
             self.set_edge(s, h);

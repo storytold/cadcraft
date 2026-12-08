@@ -550,6 +550,11 @@ impl Machine {
                     self.state = State::Ret(v);
                 }
                 BuiltinKind::Ctx(func) => {
+                    // A Ctx built-in takes its arguments by value, so one that hands back an argument
+                    // (`princ`, `setvar`...) would return a string nothing else holds, already charged
+                    // when it was made. Holding the arguments until the result is charged keeps such
+                    // a string shared, so it is not charged a second time.
+                    let _held = args.clone();
                     let flow = func(ctx, args)?;
                     if let Flow::Value(v) = &flow {
                         super::value::charge_result(v)?;

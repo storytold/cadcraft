@@ -594,6 +594,7 @@ pub use table::{
 };
 
 mod blocks;
+pub use blocks::attribute_shown;
 mod dim_block;
 mod dim_draw;
 mod display;

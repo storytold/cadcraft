@@ -84,7 +84,7 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
         match mode {
             cadcraft_doc::AnnoDraw::Hidden => return,
             cadcraft_doc::AnnoDraw::Scaled { factor, by } => {
-                let mut scaled = cadcraft_doc::anno_placed(e, factor, by);
+                let mut scaled = ctx.d.anno_placed(e, factor, by);
                 scaled.common.anno_scales.clear();
                 return entity_parts(b, ctx, &scaled);
             }
@@ -221,8 +221,16 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
                         }
                     }
                 }
+            } else if b.opts.fill
+                && let Some(thin) = wide_outline(b, ctx, p, (lt.as_ref().filter(|_| b.opts.linetypes), ltscale), tol, rgb, lw)
+            {
+                // Its segments without width have no band: their centre line.
+                for run in &thin {
+                    centre_line(b, run);
+                }
             } else {
-                // Fill off: the centre line, dashed as a polyline without width is.
+                // Built without fills (picking), or a band with no outline: the centre line,
+                // dashed as a polyline without width is.
                 centre_line(b, p);
             }
         }
@@ -264,35 +272,42 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             }
         }
         EntityKind::Unknown(u) if !u.graphics.is_empty() || u.is_ole_frame() => draw_unknown(b, ctx, e, u, rgb, lw, own),
-        kind => {
-            for prim in kind.prims() {
-                match prim {
-                    Prim::Seg(s) if b.straight => straight_segment(b, ctx, rgb, lw, s),
-                    Prim::Seg(s) => {
-                        let mut pts = Vec::new();
-                        s.tessellate(tol, &mut pts);
-                        stroke(b, &pts);
-                    }
-                    // Closed runs from angle 0 (or the ellipse's start parameter).
-                    Prim::Circle(_) | Prim::Ellipse(_) | Prim::Spline(_) if b.straight => {}
-                    Prim::Circle(c) => {
-                        let mut pts = Vec::new();
-                        c.tessellate(tol, &mut pts);
-                        stroke_as(b, &pts, Layout::Closed { anchor: 0.0 });
-                    }
-                    Prim::Ellipse(el) => {
-                        let mut pts = Vec::new();
-                        el.tessellate(tol, &mut pts);
-                        stroke_as(b, &pts, if el.is_full() { Layout::Closed { anchor: 0.0 } } else { Layout::Open });
-                    }
-                    Prim::Spline(s) => stroke(b, &s.tessellate(tol)),
-                    Prim::Point(p) => b.point(ctx, rgb, p),
-                    Prim::Infinite { base, dir, ray } => b.infinite(ctx, rgb, base, dir, ray),
-                    Prim::Fill(pts) => {
-                        let tris = b.region_tris(&[pts]);
-                        b.tris(ctx, rgb, &tris);
-                    }
-                }
+        kind => draw_prims(b, ctx, kind, rgb, lw, tol, &mut |b: &mut Builder, pts: &[Vec2], how: Layout| stroke_as(b, pts, how)),
+    }
+}
+
+/// The primitives a simple entity draws. A selection-only build keeps only its drawn straight
+/// pieces: a line as drawn, and a curve's chord left out.
+fn draw_prims(b: &mut Builder, ctx: &Ctx, kind: &EntityKind, rgb: Ink, lw: f32, tol: f64, stroke_as: &mut dyn FnMut(&mut Builder, &[Vec2], Layout)) {
+    for prim in kind.prims() {
+        match prim {
+            Prim::Seg(s) if b.straight => straight_segment(b, ctx, rgb, lw, s),
+            Prim::Seg(s) => {
+                let mut pts = Vec::new();
+                s.tessellate(tol, &mut pts);
+                stroke_as(b, &pts, Layout::Open);
+            }
+            // Closed runs from angle 0 (or the ellipse's start parameter).
+            Prim::Circle(_) | Prim::Ellipse(_) | Prim::Spline(_) if b.straight => {}
+            Prim::Circle(c) => {
+                let mut pts = Vec::new();
+                c.tessellate(tol, &mut pts);
+                stroke_as(b, &pts, Layout::Closed { anchor: 0.0 });
+            }
+            Prim::Ellipse(el) => {
+                let mut pts = Vec::new();
+                el.tessellate(tol, &mut pts);
+                stroke_as(b, &pts, if el.is_full() { Layout::Closed { anchor: 0.0 } } else { Layout::Open });
+            }
+            Prim::Spline(s) => {
+                let pts = s.tessellate(tol);
+                stroke_as(b, &pts, Layout::Open);
+            }
+            Prim::Point(p) => b.point(ctx, rgb, p),
+            Prim::Infinite { base, dir, ray } => b.infinite(ctx, rgb, base, dir, ray),
+            Prim::Fill(pts) => {
+                let tris = b.region_tris(&[pts]);
+                b.tris(ctx, rgb, &tris);
             }
         }
     }
@@ -329,6 +344,73 @@ fn draw_leader_arrow(b: &mut Builder, ctx: &Ctx, leader: &cadcraft_doc::Leader, 
         }
     }
     b.tris(ctx, rgb, &arrow.tris);
+}
+
+/// Fill off (FILLMODE 0): a wide polyline as the outline of its band, not its centre line. With
+/// a linetype, the outline of each dash of the band (laid out as with fill on) and its dots. The
+/// outline is the boundary of the band as filled: where segments meet at a corner, or the band
+/// crosses itself, no edges are drawn inside it ([`crate::outline::union_outlines`]).
+/// `None` when nothing was drawn (a band of no area has no outline); otherwise the runs of
+/// segments without width, which have no band, for the caller to draw as centre lines.
+/// `stroke`: the linetype (none without linetypes) and its scale.
+fn wide_outline(
+    b: &mut Builder,
+    ctx: &Ctx,
+    p: &cadcraft_doc::LwPolyline,
+    stroke: (Option<&cadcraft_doc::Linetype>, f64),
+    tol: f64,
+    rgb: Ink,
+    lw: f32,
+) -> Option<Vec<cadcraft_doc::LwPolyline>> {
+    let (lt, ltscale) = stroke;
+    let (tris, ticks) = match lt {
+        Some(lt) => {
+            let min = b.opts.min_dash / ctx.xf.scale_factor().max(1e-12);
+            let (tris, ticks, _) = wide::dashed(p, tol, lt, ltscale, min, b);
+            (tris, ticks)
+        }
+        None => (fill::wide_polyline(p, tol), Vec::new()),
+    };
+    let outlines = crate::outline::union_outlines(&tris);
+    if outlines.is_empty() && ticks.is_empty() {
+        return None;
+    }
+    for o in &outlines {
+        b.polyline(ctx, rgb, lw, o);
+    }
+    for t in &ticks {
+        match t.as_slice() {
+            [q] => b.point(ctx, rgb, *q),
+            _ => b.polyline(ctx, rgb, lw, t),
+        }
+    }
+    Some(thin_runs(p))
+}
+
+/// The runs of consecutive segments of `p` with no width at either end, each as an open polyline
+/// without width (a closed polyline's run through its last vertex is split there).
+fn thin_runs(p: &cadcraft_doc::LwPolyline) -> Vec<cadcraft_doc::LwPolyline> {
+    let n = p.vertices.len();
+    if p.const_width > 0.0 || n < 2 {
+        return Vec::new();
+    }
+    let segments = if p.closed { n } else { n - 1 };
+    let thin = |i: usize| p.vertices.get(i).is_some_and(|v| v.start_width <= 0.0 && v.end_width <= 0.0);
+    let mut runs = Vec::new();
+    let mut i = 0;
+    while i < segments {
+        if !thin(i) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < segments && thin(i) {
+            i += 1;
+        }
+        let vertices: Vec<_> = (start..=i).filter_map(|k| p.vertices.get(k % n).copied()).collect();
+        runs.push(cadcraft_doc::LwPolyline { vertices, closed: false, const_width: 0.0, elevation: p.elevation, plinegen: p.plinegen });
+    }
+    runs
 }
 
 /// `own`: the leader's transparency without its locked-layer fade, for its block content.
