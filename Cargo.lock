@@ -832,6 +832,7 @@ dependencies = [
  "cadcraft-geom",
  "cadcraft-io",
  "cadcraft-render",
+ "chrono",
  "craft-control",
  "craft-csv",
  "craft-docpath",

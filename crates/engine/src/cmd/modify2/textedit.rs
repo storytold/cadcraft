@@ -64,7 +64,7 @@ fn drawn(d: &cadcraft_doc::Drawing, t: &cadcraft_doc::Text, value: &str) -> Opti
 /// text, a TEXT or attribute definition as one line, a dimension's text with `<>` for its value.
 pub(crate) fn editor_for(s: &Session, h: Handle) -> Option<crate::TextEditor> {
     use crate::{EditorKind, TextEditor};
-    let d = s.doc().ok()?;
+    let d = s.try_doc()?;
     let key = h.hex();
     let e: &cadcraft_doc::Entity = d.entity(h)?;
     // Annotative text and dimensions are drawn scaled to the current annotation scale: the box

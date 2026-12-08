@@ -9,12 +9,14 @@
 pub type BlockSlots = HashMap<Handle, (Arc<cadcraft_doc::Entity>, Option<Handle>)>;
 
 pub mod builtins;
+mod curve;
 mod drawing;
 pub mod eval;
 pub mod input;
 mod objects;
 pub mod read;
 mod startup;
+mod system;
 pub mod value;
 
 use std::collections::HashMap;
@@ -584,6 +586,7 @@ impl Session {
                 input::Answer::Value(v) => return (req, Some(v)),
                 input::Answer::Again(msg) => self.echo(msg),
                 input::Answer::Second(p) => req = input::with_first(&req, p),
+                input::Answer::Ask(next) => req = *next,
             }
         }
         (req, None)
@@ -633,8 +636,16 @@ impl Session {
             && let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.uid)
             && !Arc::ptr_eq(&doc, &st.doc)
         {
-            st.push_undo(crate::Snapshot { label: run.label.clone(), doc, selection: sel });
-            st.revision += 1;
+            // Restoring drawing settings can change the Arc without leaving an edit to undo.
+            if sel == st.selection && doc.model.content_token() == st.doc.model.content_token() && doc == st.doc {
+                // Keep the saved Arc if the routine saved this drawing after restoring its settings.
+                if !Arc::ptr_eq(&st.doc, &st.saved) {
+                    st.doc = doc;
+                }
+            } else {
+                st.push_undo(crate::Snapshot { label: run.label.clone(), doc, selection: sel });
+                st.revision += 1;
+            }
         }
         self.lisp_last = Some(result);
         // The call that started an answer the frames carried on has returned: nothing reads how
@@ -769,6 +780,12 @@ impl Session {
             input::Answer::Second(p) => {
                 if let Some(r) = self.lisp.run.as_mut() {
                     r.waiting = Some(Need::Get(input::with_first(&req, p)));
+                }
+            }
+            // The prompt goes on as another request (`getfiled`: replace the file, or a name again).
+            input::Answer::Ask(next) => {
+                if let Some(r) = self.lisp.run.as_mut() {
+                    r.waiting = Some(Need::Get(*next));
                 }
             }
         }
@@ -933,6 +950,10 @@ fn file_key(name: &str) -> String {
     base.strip_suffix(".lsp").map(str::to_string).unwrap_or(base)
 }
 
+#[cfg(test)]
+mod curve_props;
+#[cfg(test)]
+mod curve_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
