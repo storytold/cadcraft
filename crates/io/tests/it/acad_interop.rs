@@ -701,10 +701,10 @@ fn a_moved_aligned_attribute_scales_its_own_record_not_a_neighbours_at_that_dist
     let as_read = aligned_heights(&d);
     let insert = d.model.iter().find(|e| matches!(e.kind, EntityKind::Insert(_))).expect("an INSERT").handle;
     d.modify_entity(insert, |e| {
-        if let EntityKind::Insert(i) = &mut e.kind {
-            if let Some(second) = &mut i.attribs[0].text.align_pt {
-                second.x = 110.0;
-            }
+        if let EntityKind::Insert(i) = &mut e.kind
+            && let Some(second) = &mut i.attribs[0].text.align_pt
+        {
+            second.x = 110.0;
         }
     })
     .unwrap();
