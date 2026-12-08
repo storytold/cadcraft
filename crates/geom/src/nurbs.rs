@@ -19,12 +19,9 @@ const MAX_EDIT_CONTROL: usize = 50_000;
 const MAX_SPLIT_INSERTS: usize = 64;
 /// Samples [`Spline::nearest_param`] spreads over the whole range (and the most in one knot span).
 const NEAREST_SAMPLES: usize = 400;
-/// Up to this many knot spans each get four samples of their own, and those nearest the point a
-/// search of their own; a longer spline gets one sample a span.
+/// Up to this many knot spans each get four samples of their own, and each that can come nearer
+/// than the point found a search of its own; a longer spline gets one sample a span.
 const NEAREST_FINE_SPANS: usize = 4096;
-/// Most knot spans [`Spline::nearest_param`] searches by themselves: those whose control points
-/// lie nearest the point.
-const NEAREST_SEARCHED_SPANS: usize = 64;
 /// Most control points a Bézier decomposition (and so a degree elevation or join) produces.
 const MAX_DECOMPOSED: usize = 10_000;
 
@@ -417,7 +414,7 @@ impl Spline {
                 })
                 .collect();
             near.sort_by(|x, y| x.0.total_cmp(&y.0));
-            for (off, a, b) in near.into_iter().take(NEAREST_SEARCHED_SPANS) {
+            for (off, a, b) in near {
                 if off >= found.0 {
                     break;
                 }
@@ -1031,6 +1028,23 @@ mod tests {
             let found = s.eval(s.nearest_param(on_curve));
             assert!(found.dist(on_curve) < 1e-6, "{found:?} for {on_curve:?}, {past} past the corner");
         }
+    }
+
+    /// A zigzag of many knot spans that each pass a few units from a point, then a last span
+    /// that runs through it between two samples. The control points of every span lie around
+    /// the point, so none can be left out for the number of spans before it.
+    #[test]
+    fn nearest_param_searches_every_span_that_can_hold_the_point() {
+        let zigzag = (0..66).map(|i| if i % 2 == 0 { Vec2::new(-100.0, 100.0) } else { Vec2::new(100.0, -90.0) });
+        let s = Spline {
+            degree: 1,
+            knots: [0.0].into_iter().chain((0..=66).map(f64::from)).chain([66.0]).collect(),
+            control: zigzag.chain([Vec2::new(-900.0, 810.0)]).collect(),
+            ..Spline::default()
+        };
+        let on_curve = Vec2::new(0.0, 0.0);
+        let found = s.eval(s.nearest_param(on_curve));
+        assert!(found.dist(on_curve) < 1e-6, "{found:?} for {on_curve:?}");
     }
 
     #[test]

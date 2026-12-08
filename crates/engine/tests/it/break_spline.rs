@@ -211,7 +211,8 @@ struct KnotCase {
 /// A break leaves exactly what lies before its first point and after its second, however the
 /// knots lie: a whole parameter range shorter than the smallest step a cut is usually made at
 /// (broken from end to end, and inside), a first span that short, two knots that close together
-/// with a stretch before them that leaves its start and comes back to it.
+/// with a stretch before them that leaves its start and comes back to it, and a range so short
+/// that no single f64 factor makes it long.
 #[test]
 fn a_break_leaves_what_is_outside_its_two_points_whatever_the_knots() {
     let line: &[(f64, f64)] = &[(0.0, 0.0), (100.0, 0.0)];
@@ -240,6 +241,14 @@ fn a_break_leaves_what_is_outside_its_two_points_whatever_the_knots() {
             left: &[[(0.0, 0.0), (1e-8, 0.0)], [(50.0, -10.0), (100.0, -10.0)]],
             kept: Some((50.0, 50.0)),
             gone: (0.0, -10.0),
+        },
+        KnotCase {
+            knots: &[1e-292, 1e-292, 2e-292, 2e-292],
+            control: line,
+            points: [(25.0, 0.0), (75.0, 0.0)],
+            left: &[[(0.0, 0.0), (25.0, 0.0)], [(75.0, 0.0), (100.0, 0.0)]],
+            kept: Some((10.0, 0.0)),
+            gone: (50.0, 0.0),
         },
     ];
     let at = |p: (f64, f64)| Vec2::new(p.0, p.1);

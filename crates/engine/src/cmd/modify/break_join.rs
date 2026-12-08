@@ -174,22 +174,28 @@ fn cut_between(sp: &cadcraft_geom::Spline, from: f64, to: f64) -> Option<cadcraf
     if !(hi > lo && largest.is_finite()) {
         return None;
     }
-    // The range gets 2^60 long, as far as the knots stay well inside f64 (under 2^900).
+    // The range gets 2^60 long, as far as the knots stay well inside f64 (under 2^900). A very
+    // short range needs a factor past what one f64 holds (2^1030 for a range of 2^-970), so the
+    // doublings are counted and applied as two factors, each well inside f64.
     let (long_enough, too_large) = (2.0_f64.powi(60), 2.0_f64.powi(900));
-    let mut scale = 1.0_f64;
-    while (hi - lo) * scale < long_enough && largest * scale < too_large {
-        scale *= 2.0;
+    let (mut range, mut top, mut doublings) = (hi - lo, largest, 0_i32);
+    while range < long_enough && top < too_large {
+        range *= 2.0;
+        top *= 2.0;
+        doublings += 1;
     }
+    let (first, second) = (2.0_f64.powi(doublings / 2), 2.0_f64.powi(doublings - doublings / 2));
+    let (up, down) = (|k: f64| k * first * second, |k: f64| k / first / second);
     let mut scaled = sp.clone();
     for k in &mut scaled.knots {
-        *k *= scale;
+        *k = up(*k);
     }
-    let mut piece = scaled.sub_between(from * scale, to * scale)?;
-    if piece.domain() != (from * scale, to * scale) {
+    let mut piece = scaled.sub_between(up(from), up(to))?;
+    if piece.domain() != (up(from), up(to)) {
         return None;
     }
     for k in &mut piece.knots {
-        *k /= scale;
+        *k = down(*k);
     }
     Some(piece)
 }
