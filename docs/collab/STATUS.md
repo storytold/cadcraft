@@ -238,13 +238,34 @@
   (8/8 + `Lockfile unchanged`); первый прогон 48080020896 падал только на
   `clippy` (два `unnecessary_mut_passed`, два `unused_mut`), исправлено.
 
+## 5.9 — 2026-12-08 — constraints и таблицы печати в change set
+
+- Инкремент 9 (ядро, `5aaabdf0`; голова `94b7b009`): `RecordKind::PlotStyle`
+  (`plotStyle`) — таблицы печати едут теми же
+  `TableCreate`/`RecordUpdate`/`TableDelete` с `properties` (целиком
+  `PlotStyleTable`) и диффятся первыми, до page setup макета; rename
+  отвергается (`load` под новым именем создаёт таблицу). Constraints —
+  записи со своим `id`: `ConstraintCreate`/`ConstraintUpdate`/
+  `ConstraintDelete` и `diff_constraints` тем же циклом, что `diff_records`;
+  удаления идут первыми (номер может достаться созданию в том же наборе),
+  создания и правки — после сущностей. Солвер на реплике не бежит, геометрия
+  едет `EntityReplace`; параметры — `Change::ParametricSet` до constraints.
+  +5 тестов (58 в `crates/collab`).
+- `docs/collab/adapters.md`: девятый инкремент и обновлённый список вне
+  инкремента (группы, виды, VPORTS, UCS, состояния слоёв).
+- Гейт форка: прогон 48121697045 на кодовой голове `94b7b009` — `success`
+  (Gate 8/8). Коммит после него — только документация.
+- Дрейф `main`: `git merge-tree --write-tree origin/main HEAD` против
+  `e6290db6` — 0 конфликтов; PR #3937 `MERGEABLE`, 0 unresolved из 28
+  тредов, голова `94b7b009`.
+
 ## Next session
 
 1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
    в ветке.
-2. Следующий инкремент ядра по `adapters.md` §4: constraints и таблицы
-   печати — отдельными шагами с conformance-тестами; расширение каскада
-   `RENAME` в `engine` — отдельным upstream-PR.
+2. Следующий инкремент ядра по `adapters.md` §4: группы, виды, VPORTS, UCS
+   и состояния слоёв тем же `diff_records`; расширение каскада `RENAME`
+   в `engine` — отдельным upstream-PR.
 3. Реализация линии по ту сторону `Transport`: wire-формат и сокет в
    host-bridge/потоке; драйвер, сессия и presence не меняются.
 4. Остаток: `loss_on_save` в `engine` — отдельный upstream-PR от свежего
