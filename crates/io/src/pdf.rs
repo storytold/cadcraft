@@ -952,13 +952,15 @@ struct Mark {
 
 /// Stroke a polyline or infinite line, clipped to the plot area, into the open batch.
 fn polyline(s: &mut Surface<'_>, batch: &mut Option<(StrokeStyle, PathBuilder)>, p: &SheetPage, prim: &DPrim, raw: &[Vec2], m: Mark) {
-    let Some(pts) = polyline_points(prim, raw, &p.map, &p.clip_pt) else { return };
+    // Centre lines are cut to the plot area widened by the stroke, so a wide stroke just outside
+    // it still shows its edge; the page clip then cuts the stroke exactly.
+    let reach = p.clip_pt.expand(m.w + 1.0);
+    let Some(pts) = polyline_points(prim, raw, &p.map, &reach) else { return };
     if pts.len() < 2 {
         return;
     }
-    // With a vertex out of range, keep the pieces inside the plot area, widened so
-    // a wide stroke just outside it still shows its edge.
-    let runs = if pts.iter().all(|q| coord(*q).is_some()) { vec![pts] } else { clip::clip_polyline(&pts, &p.clip_pt.expand(m.w + 1.0)) };
+    // With a vertex out of range, keep the pieces inside that widened area.
+    let runs = if pts.iter().all(|q| coord(*q).is_some()) { vec![pts] } else { clip::clip_polyline(&pts, &reach) };
     let style = StrokeStyle { rgb: m.rgb, width: m.w as f32, transparency: m.t };
     if m.t > 0 || batch.as_ref().is_some_and(|(b, _)| *b != style) {
         flush(s, batch);
@@ -968,15 +970,15 @@ fn polyline(s: &mut Surface<'_>, batch: &mut Option<(StrokeStyle, PathBuilder)>,
     }
 }
 
-/// The page points of a polyline, or of an infinite line clipped to the plot area; `None` when
-/// there is nothing to draw.
-fn polyline_points(prim: &DPrim, raw: &[Vec2], map: &Map, clip_pt: &Bounds2) -> Option<Vec<Vec2>> {
+/// The page points of a polyline, or of an infinite line cut to `reach` (the plot area with room
+/// for the stroke's width); `None` when there is nothing to draw.
+fn polyline_points(prim: &DPrim, raw: &[Vec2], map: &Map, reach: &Bounds2) -> Option<Vec<Vec2>> {
     match prim.kind {
         Kind::Infinite { ray } => {
             let (Some(base), Some(dir)) = (raw.first(), raw.get(1)) else { return None };
             let a = map.pt(*base);
             let dir_pt = map.pt(*base + *dir) - a;
-            let (x, y) = clip::clip_infinite(a, dir_pt, ray, clip_pt)?;
+            let (x, y) = clip::clip_infinite(a, dir_pt, ray, reach)?;
             Some(vec![x, y])
         }
         _ => Some(raw.iter().map(|q| map.pt(*q)).collect()),
