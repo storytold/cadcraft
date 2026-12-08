@@ -622,13 +622,13 @@ pub fn stretch_shown(d: &Drawing, e: &Entity, index: usize, to: Vec2, view: Opti
 }
 
 /// Heights the stretch left as they were take their stored value back when the object goes to
-/// paper size. A text stored at 0 is drawn at its resolved height ([`Drawing::text_height`]); that
-/// height is scaled back to paper, which would store a real height the user never set. Only a
-/// height the edit changed (`edited` differs from `shown`) is written back from the resolved one.
+/// paper size. A multileader's text or a block attribute stored at 0 is drawn at its resolved
+/// height ([`Drawing::text_height`], [`Drawing::mtext_height`]); that height scaled back to paper
+/// would store a real height the user never set. Only a height the edit changed (`edited` differs
+/// from `shown`) is written back from the resolved one. A TEXT or MTEXT has no height grip, so its
+/// stretch never reaches this helper (`cadcraft_doc::is_position_grip`).
 fn keep_unedited_heights(back: &mut EntityKind, stored: &EntityKind, shown: &EntityKind, edited: &EntityKind) {
     match (back, stored, shown, edited) {
-        (EntityKind::Text(b), EntityKind::Text(s), EntityKind::Text(sh), EntityKind::Text(k)) if k.height == sh.height => b.height = s.height,
-        (EntityKind::MText(b), EntityKind::MText(s), EntityKind::MText(sh), EntityKind::MText(k)) if k.height == sh.height => b.height = s.height,
         (EntityKind::MLeader(b), EntityKind::MLeader(s), EntityKind::MLeader(sh), EntityKind::MLeader(k)) => {
             if let (Some(bt), Some(st), Some(sht), Some(kt)) = (b.text.as_mut(), s.text.as_ref(), sh.text.as_ref(), k.text.as_ref())
                 && kt.height == sht.height
