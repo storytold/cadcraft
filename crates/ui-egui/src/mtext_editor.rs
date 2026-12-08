@@ -462,17 +462,17 @@ fn insert(st: &mut State, s: &str) {
     }
 }
 
-/// The ruler: `px` points per text height (`base_h` drawing units); a paragraph's indents and tab
-/// stops are in its own units — drawing units, or text heights when its `\p` code has the `x` flag.
+/// The ruler: `px` points per text height (`base_h` drawing units); markers are drawn in drawing
+/// units via `scaled(base_h)` and edits convert into each touched paragraph's own units.
 fn ruler(ui: &mut egui::Ui, st: &mut State, px: f32, width: f32, base_h: f64) {
     let t = Tokens::get();
     let range = st.sel.0.min(st.sel.1)..st.sel.0.max(st.sel.1);
-    let p = st.fmt.para(st.fmt.paragraph_of(range.start));
+    let p = st.fmt.para(st.fmt.paragraph_of(range.start)).scaled(base_h);
     let (rect, bg) = ui.allocate_exact_size(vec2(width, 20.0), Sense::click());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, t.control);
     let tick = |u: f64| rect.left() + (u as f32) * px;
-    let x_of = |v: f64| if p.relative { tick(v) } else { tick(v / base_h) };
+    let x_of = |v: f64| tick(v / base_h);
     let units = (f64::from(width) / f64::from(px)).floor() as i32;
     for u in 0..=units.clamp(0, 400) {
         let x = tick(f64::from(u));
@@ -482,10 +482,7 @@ fn ruler(ui: &mut egui::Ui, st: &mut State, px: f32, width: f32, base_h: f64) {
             painter.text(pos2(x + 2.0, rect.top() + 1.0), Align2::LEFT_TOP, u.to_string(), FontId::proportional(8.0), t.text_faint);
         }
     }
-    let to_units = |x: f32| {
-        let ruler = ((f64::from(x - rect.left()) / f64::from(px) / SNAP).round() * SNAP).clamp(0.0, 400.0);
-        if p.relative { ruler } else { ruler * base_h }
-    };
+    let to_units = |x: f32| ((f64::from(x - rect.left()) / f64::from(px) / SNAP).round() * SNAP).clamp(0.0, 400.0) * base_h;
     // Tab stops: an L at the stop; a right-click removes one.
     for (pos, _kind) in &p.tabs {
         let x = x_of(*pos);
@@ -514,18 +511,18 @@ fn ruler(ui: &mut egui::Ui, st: &mut State, px: f32, width: f32, base_h: f64) {
     }
     if let Some((k, u)) = drag {
         if k == 0 {
-            st.fmt.set_indents(range.clone(), u - p.left, p.left);
+            st.fmt.set_indents_for_height(range.clone(), u - p.left, p.left, base_h);
         } else {
-            st.fmt.set_indents(range.clone(), p.first, u);
+            st.fmt.set_indents_for_height(range.clone(), p.first, u, base_h);
         }
     } else if bg.clicked()
         && let Some(m) = hover
     {
-        st.fmt.add_tab(range.clone(), to_units(m.x), TabKind::Left);
+        st.fmt.add_tab_for_height(range.clone(), to_units(m.x), TabKind::Left, base_h);
     } else if bg.secondary_clicked()
         && let Some(m) = hover
     {
-        st.fmt.remove_tab(range, to_units(m.x), if p.relative { 0.6 } else { 0.6 * base_h });
+        st.fmt.remove_tab_for_height(range, to_units(m.x), 0.6 * base_h, base_h);
     }
     bg.on_hover_text(crate::tl!("Click the ruler to add a tab stop, right-click to remove one"));
 }
