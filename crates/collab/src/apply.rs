@@ -5,9 +5,9 @@ use cadcraft_doc::{Drawing, EntityStore, Handle, Layer, Layout};
 use crate::CollabError;
 use crate::change::{Anchor, Change};
 use crate::table::{
-    RecordKind, create_dim_style, create_layer, create_linetype, create_mleader_style, create_table_style, create_text_style, delete_dim_style,
-    delete_layer, delete_linetype, delete_mleader_style, delete_table_style, delete_text_style, rename_dim_style, rename_layer, rename_linetype,
-    rename_mleader_style, rename_table_style, rename_text_style,
+    RecordKind, create_dim_style, create_layer, create_linetype, create_mleader_style, create_plot_style, create_table_style, create_text_style,
+    delete_dim_style, delete_layer, delete_linetype, delete_mleader_style, delete_plot_style, delete_table_style, delete_text_style,
+    rename_dim_style, rename_layer, rename_linetype, rename_mleader_style, rename_table_style, rename_text_style,
 };
 
 /// Apply a change set to `drawing`, in the order the changes are given.
@@ -112,6 +112,10 @@ pub fn apply(drawing: &mut Drawing, changes: &[Change]) -> Result<(), CollabErro
                     slot.name = name.clone();
                 }
             }
+            Change::TableCreate { kind: RecordKind::PlotStyle, name, properties, .. } => {
+                create_plot_style(drawing, name)?;
+                fill_plot_style(drawing, name, properties.as_ref())?;
+            }
             Change::TableCreate { kind: RecordKind::Layout, .. } => {
                 return Err(CollabError::InvalidName("a layout is created with `layout.create`".into()));
             }
@@ -124,6 +128,9 @@ pub fn apply(drawing: &mut Drawing, changes: &[Change]) -> Result<(), CollabErro
             Change::TableRename { kind: RecordKind::DimStyle, from, to, .. } => rename_dim_style(drawing, from, to)?,
             Change::TableRename { kind: RecordKind::MLeaderStyle, from, to, .. } => rename_mleader_style(drawing, from, to)?,
             Change::TableRename { kind: RecordKind::TableStyle, from, to, .. } => rename_table_style(drawing, from, to)?,
+            Change::TableRename { kind: RecordKind::PlotStyle, .. } => {
+                return Err(CollabError::InvalidName("a plot style table is not renamed; loading it under another name creates a new table".into()));
+            }
             Change::TableRename { kind: RecordKind::Layout, .. } => {
                 return Err(CollabError::InvalidName("a layout is renamed with `layout.rename`".into()));
             }
@@ -209,6 +216,12 @@ pub fn apply(drawing: &mut Drawing, changes: &[Change]) -> Result<(), CollabErro
                     slot.name = name.clone();
                 }
             }
+            Change::RecordUpdate { kind: RecordKind::PlotStyle, name, properties, .. } => {
+                if !drawing.plot_style_tables.iter().any(|t| t.name.eq_ignore_ascii_case(name)) {
+                    return Err(CollabError::NoRecord(RecordKind::PlotStyle, name.clone()));
+                }
+                fill_plot_style(drawing, name, properties.as_ref())?;
+            }
             Change::RecordUpdate { kind: RecordKind::Layout, name, properties, .. } => {
                 if let Some(properties) = properties {
                     let saved: Layout = serde_json::from_value(properties.clone())
@@ -243,6 +256,7 @@ pub fn apply(drawing: &mut Drawing, changes: &[Change]) -> Result<(), CollabErro
             Change::TableDelete { kind: RecordKind::DimStyle, name, .. } => delete_dim_style(drawing, name)?,
             Change::TableDelete { kind: RecordKind::MLeaderStyle, name, .. } => delete_mleader_style(drawing, name)?,
             Change::TableDelete { kind: RecordKind::TableStyle, name, .. } => delete_table_style(drawing, name)?,
+            Change::TableDelete { kind: RecordKind::PlotStyle, name, .. } => delete_plot_style(drawing, name)?,
             Change::TableDelete { kind: RecordKind::Layout, .. } => {
                 return Err(CollabError::InvalidName("a layout is deleted with `layout.delete`".into()));
             }
@@ -336,7 +350,46 @@ pub fn apply(drawing: &mut Drawing, changes: &[Change]) -> Result<(), CollabErro
                 let key = key.ok_or_else(|| CollabError::NoRecord(RecordKind::Block, name.clone()))?;
                 drawing.blocks.remove(&key);
             }
+            Change::ConstraintCreate { constraint } => {
+                // The server's solver chose the identifier and checked that the objects exist; the
+                // replica only records the result. Solving here would move the geometry a second
+                // time, away from the authoritative drawing.
+                if drawing.constraints.iter().any(|c| c.id == constraint.id) {
+                    return Err(CollabError::DuplicateConstraint(constraint.id));
+                }
+                drawing.constraints.push(constraint.clone());
+            }
+            Change::ConstraintUpdate { id, constraint } => {
+                if constraint.id != *id {
+                    return Err(CollabError::ConstraintMismatch { change: *id, constraint: constraint.id });
+                }
+                let slot = drawing.constraints.iter_mut().find(|c| c.id == *id).ok_or(CollabError::NoConstraint(*id))?;
+                *slot = constraint.clone();
+            }
+            Change::ConstraintDelete { id } => {
+                let before = drawing.constraints.len();
+                drawing.constraints.retain(|c| c.id != *id);
+                if drawing.constraints.len() == before {
+                    return Err(CollabError::NoConstraint(*id));
+                }
+            }
+            Change::ParametricSet { parametric } => drawing.parametric = parametric.clone(),
         }
+    }
+    Ok(())
+}
+
+/// Fill the plot style table `name` from the properties a change carries.
+///
+/// The properties are the whole table; a change that carries none leaves the record as it is.
+/// An unreadable table is a protocol error, like the other records' properties.
+fn fill_plot_style(drawing: &mut Drawing, name: &str, properties: Option<&serde_json::Value>) -> Result<(), CollabError> {
+    let Some(properties) = properties else { return Ok(()) };
+    let saved: cadcraft_doc::PlotStyleTable = serde_json::from_value(properties.clone())
+        .map_err(|_| CollabError::InvalidName(format!("the properties of plot style table `{name}` could not be read")))?;
+    if let Some(slot) = drawing.plot_style_tables.iter_mut().find(|t| t.name.eq_ignore_ascii_case(name)) {
+        *slot = saved;
+        slot.name = name.to_string();
     }
     Ok(())
 }

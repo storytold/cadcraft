@@ -40,6 +40,10 @@ pub enum RecordKind {
     /// A table style; tables and the current-style header variable name it.
     #[serde(rename = "tableStyle")]
     TableStyle,
+    /// A plot style table the drawing keeps (`.ctb`/`.stb`); a layout's page setup names it, and
+    /// it shadows a built-in table of the same name.
+    #[serde(rename = "plotStyle")]
+    PlotStyle,
 }
 
 /// A record identifier, unique for the session and never reused (ADR 0002).
@@ -103,6 +107,9 @@ impl TableRegistry {
         }
         for style in &drawing.table_styles {
             self.id(RecordKind::TableStyle, &style.name);
+        }
+        for table in &drawing.plot_style_tables {
+            self.id(RecordKind::PlotStyle, &table.name);
         }
     }
 
@@ -377,6 +384,15 @@ impl NamedRecord for cadcraft_doc::MLeaderStyle {
 }
 
 impl NamedRecord for cadcraft_doc::TableStyle {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn set_name(&mut self, name: String) {
+        self.name = name;
+    }
+}
+
+impl NamedRecord for cadcraft_doc::PlotStyleTable {
     fn name(&self) -> &str {
         &self.name
     }
@@ -790,6 +806,34 @@ pub fn delete_table_style(drawing: &mut Drawing, name: &str) -> Result<(), Colla
     drawing.table_styles.retain(|s| !s.name.eq_ignore_ascii_case(name));
     if drawing.table_styles.len() == before {
         return Err(CollabError::NoRecord(RecordKind::TableStyle, name.into()));
+    }
+    Ok(())
+}
+
+/// Create a plot style table with the default properties; a change set carrying properties fills
+/// them in, as `STYLESMANAGER new` does.
+pub fn create_plot_style(drawing: &mut Drawing, name: &str) -> Result<(), CollabError> {
+    if name.trim().is_empty() {
+        return Err(CollabError::InvalidName("a plot style table name cannot be empty".into()));
+    }
+    if drawing.plot_style_tables.iter().any(|t| t.name.eq_ignore_ascii_case(name)) {
+        return Err(CollabError::DuplicateName(RecordKind::PlotStyle, name.into()));
+    }
+    drawing.plot_style_tables.push(cadcraft_doc::PlotStyleTable { name: name.into(), ..Default::default() });
+    Ok(())
+}
+
+/// Delete a plot style table the drawing keeps.
+///
+/// A built-in table of the same name is not a record of the drawing (`STYLESMANAGER` cannot delete
+/// it either), so only a stored table is removed and the built-in shows through again. Layouts
+/// keep the name in their page setup, as they do after the engine's own delete: the next plot
+/// falls back to the built-in table or to the object's properties.
+pub fn delete_plot_style(drawing: &mut Drawing, name: &str) -> Result<(), CollabError> {
+    let before = drawing.plot_style_tables.len();
+    drawing.plot_style_tables.retain(|t| !t.name.eq_ignore_ascii_case(name));
+    if drawing.plot_style_tables.len() == before {
+        return Err(CollabError::NoRecord(RecordKind::PlotStyle, name.into()));
     }
     Ok(())
 }

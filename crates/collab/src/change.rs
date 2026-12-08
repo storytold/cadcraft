@@ -1,6 +1,6 @@
 //! One change to a drawing, and where in the draw order it belongs.
 
-use cadcraft_doc::{Entity, HVal, Handle, Space};
+use cadcraft_doc::{Constraint, Entity, HVal, Handle, Parametric, Space};
 use serde::{Deserialize, Serialize};
 
 use serde_json::Value;
@@ -108,6 +108,22 @@ pub enum Change {
     /// Without this change an undo of a block creation would leave the definition on every
     /// replica, and a later insert of the same name would differ from the authoritative drawing.
     BlockDelete { name: String },
+    /// A parametric constraint added, with the identifier the server gave it.
+    ///
+    /// Constraints name objects by handle, so this change arrives after the ones that created
+    /// them. A dimensional constraint's `expr` is the parameter's expression and does not change
+    /// when the solver moves the geometry: the moved objects arrive as entity replacements.
+    ConstraintCreate { constraint: Constraint },
+    /// A constraint whose parameter, expression or references changed; its identifier is kept.
+    ConstraintUpdate { id: u32, constraint: Constraint },
+    /// A constraint removed: deleted on purpose, or because an object it referenced is gone.
+    ConstraintDelete { id: u32 },
+    /// The drawing's user parameters and parametric settings (`PARAMETERS`,
+    /// `CONSTRAINTSETTINGS`), sent whole.
+    ///
+    /// Parameters are drawing data (saved in the file's parametric record) and constraint
+    /// expressions name them, so they travel before the constraint changes of the same set.
+    ParametricSet { parametric: Parametric },
 }
 
 /// The header's spelling of a variable name: no `$`, uppercase.

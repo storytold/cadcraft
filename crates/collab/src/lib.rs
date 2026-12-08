@@ -5,13 +5,15 @@
 //! to its own copy without recording an undo step (the server owns per-user undo, see ADR 0010).
 //!
 //! The model here is deliberately narrow: entities of one space (model space or one layout) and
-//! their draw order. Table operations (layers, styles, blocks, layouts) are variants of the same
-//! [`Change`] rather than a separate change-set type, and [`diff_all`] places creations, renames
-//! and property updates before the entity changes and cascading deletions after them, in one
-//! stream; keeping a rename as one change, not a delete plus a create, follows ADR 0002. Drawing
-//! header variables and the active layout travel the same way, except the values that belong to a
-//! participant (the saved view, the current layer and object settings) or to the server (the
-//! handle seed) and the extents derived from the geometry.
+//! their draw order. Table operations (layers, styles, blocks, layouts, plot style tables) are
+//! variants of the same [`Change`] rather than a separate change-set type, and [`diff_all`] places
+//! creations, renames and property updates before the entity changes and cascading deletions after
+//! them, in one stream; keeping a rename as one change, not a delete plus a create, follows
+//! ADR 0002. Drawing header variables and the active layout travel the same way, except the values
+//! that belong to a participant (the saved view, the current layer and object settings) or to the
+//! server (the handle seed) and the extents derived from the geometry. Parametric constraints are
+//! records keyed by their own identifier: a deletion leaves before the entity changes, a creation
+//! arrives after them, and the parameters their expressions name travel with them.
 //!
 //! Identifiers are the drawing's own [`Handle`]s: they are unique per drawing, survive a
 //! save/load round trip and are never reused within a session. The server allocates them and a

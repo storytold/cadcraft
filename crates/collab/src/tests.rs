@@ -1,6 +1,9 @@
 use cadcraft_doc::color::Color;
 use cadcraft_doc::geom::Vec3;
-use cadcraft_doc::{Common, Drawing, Entity, EntityKind, HVal, Handle, Layer, Layout, Linetype, Point, Space, Text, TextStyle, Ucs};
+use cadcraft_doc::{
+    Common, Constraint, ConstraintKind, DistAxis, Drawing, Entity, EntityKind, GeomRef, HVal, Handle, Layer, Layout, Linetype, Parameter, Parametric,
+    PlotStyle, PlotStyleTable, Point, Space, Sub, Text, TextStyle, Ucs,
+};
 
 use crate::{Anchor, Change, CollabError, RecordId, RecordKind, TableRegistry, TableRenames, apply, diff, diff_tables};
 
@@ -1398,4 +1401,186 @@ fn a_text_style_rename_updates_the_styles_that_name_it() {
     apply(&mut applied, &changes).unwrap();
     assert_eq!(applied.dim_styles, renamed.dim_styles);
     assert_eq!(applied.mleader_styles, renamed.mleader_styles);
+}
+
+/// A named plot style table with one style, so two tables differ by one field.
+fn named_table(name: &str, screening: u8) -> PlotStyleTable {
+    PlotStyleTable::named(name, "A test table", vec![PlotStyle { name: "Screened".into(), screening, ..PlotStyle::default() }])
+}
+
+/// A plot style table stored in the drawing is a record like any other: it is created before the
+/// layout whose page setup names it, and its edits and deletion are one change each.
+#[test]
+fn a_plot_style_table_travels_before_the_layout_that_names_it() {
+    let before = Drawing::new_metric();
+    let mut after = before.clone();
+    after.plot_style_tables.push(named_table("test.stb", 50));
+    after.layouts[0].page.plot_style_table = "test.stb".into();
+    after.layouts[0].page.show_plot_styles = true;
+
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&before);
+    let changes = crate::diff_all(&before, &after, &mut registry, &TableRenames::default()).unwrap();
+    let created = changes.iter().position(|c| matches!(c, Change::TableCreate { kind: RecordKind::PlotStyle, name, .. } if name == "test.stb"));
+    let page = changes.iter().position(|c| matches!(c, Change::RecordUpdate { kind: RecordKind::Layout, .. }));
+    assert!(matches!((created, page), (Some(created), Some(page)) if created < page), "the table precedes the page setup: {changes:?}");
+
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.plot_style_tables, after.plot_style_tables);
+    assert_eq!(applied.layouts, after.layouts);
+}
+
+/// Editing a stored table is a property update, and deleting it removes the record: a layout that
+/// still names it falls back to the built-in table, as `STYLESMANAGER delete` leaves it.
+#[test]
+fn a_plot_style_table_edit_and_delete_reach_the_replica() {
+    let mut before = Drawing::new_metric();
+    before.plot_style_tables.push(named_table("test.stb", 50));
+    before.layouts[0].page.plot_style_table = "test.stb".into();
+    let mut edited = before.clone();
+    edited.plot_style_tables = vec![named_table("test.stb", 80)];
+
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&before);
+    let changes = crate::diff_all(&before, &edited, &mut registry, &TableRenames::default()).unwrap();
+    assert_eq!(changes.len(), 1, "one update, not a delete and a create: {changes:?}");
+    assert!(matches!(&changes[0], Change::RecordUpdate { kind: RecordKind::PlotStyle, name, .. } if name == "test.stb"), "{changes:?}");
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.plot_style_tables, edited.plot_style_tables);
+
+    // The drawing drops the table but keeps the layout's page setup naming it: one record change,
+    // and the name stays, as `STYLESMANAGER delete` leaves it (the built-in table shows through).
+    let mut removed = edited.clone();
+    removed.plot_style_tables.clear();
+    let changes = crate::diff_all(&edited, &removed, &mut registry, &TableRenames::default()).unwrap();
+    assert!(
+        changes.iter().any(|c| matches!(c, Change::TableDelete { kind: RecordKind::PlotStyle, name, .. } if name == "test.stb")),
+        "the deletion is one record change: {changes:?}"
+    );
+    assert!(!changes.iter().any(|c| matches!(c, Change::EntityDelete { .. } | Change::RecordUpdate { .. })), "nothing else moves: {changes:?}");
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.plot_style_tables, removed.plot_style_tables);
+    assert_eq!(applied.layouts, removed.layouts, "the page setup keeps the table's name");
+
+    let mut drawing = Drawing::new_metric();
+    let rename = Change::TableRename { kind: RecordKind::PlotStyle, id: RecordId(9), from: "a.stb".into(), to: "b.stb".into() };
+    assert!(matches!(apply(&mut drawing, &[rename]), Err(CollabError::InvalidName(_))), "no command renames a table");
+}
+
+/// A constraint names its objects by handle, so it arrives after the entity changes and leaves
+/// before them.
+#[test]
+fn a_new_constraint_travels_after_the_objects_it_names() {
+    let mut before = Drawing::new_metric();
+    let a = add(&mut before, &Space::Model, 1.0);
+    let b = add(&mut before, &Space::Model, 2.0);
+    let mut after = before.clone();
+    let made = add(&mut after, &Space::Model, 3.0);
+    after.constraints.push(Constraint {
+        id: 1,
+        kind: ConstraintKind::Coincident,
+        refs: vec![GeomRef::new(made, Sub::Whole), GeomRef::new(a, Sub::End)],
+        name: String::new(),
+        expr: String::new(),
+    });
+    after.constraints.push(Constraint {
+        id: 2,
+        kind: ConstraintKind::Parallel,
+        refs: vec![GeomRef::new(made, Sub::Whole), GeomRef::new(b, Sub::Whole)],
+        name: String::new(),
+        expr: String::new(),
+    });
+
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&before);
+    let changes = crate::diff_all(&before, &after, &mut registry, &TableRenames::default()).unwrap();
+    let entity = changes.iter().position(|c| matches!(c, Change::EntityCreate { .. }));
+    let constraint = changes.iter().position(|c| matches!(c, Change::ConstraintCreate { .. }));
+    assert!(matches!((entity, constraint), (Some(entity), Some(constraint)) if entity < constraint), "the objects come first: {changes:?}");
+
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.constraints, after.constraints);
+
+    // An undo of the creation removes the constraints first and the objects after them.
+    let changes = crate::diff_all(&applied, &before, &mut registry, &TableRenames::default()).unwrap();
+    let delete = changes.iter().position(|c| matches!(c, Change::ConstraintDelete { id } if *id == 1));
+    let entity = changes.iter().position(|change| matches!(change, Change::EntityDelete { handle } if *handle == made));
+    assert!(matches!((delete, entity), (Some(delete), Some(entity)) if delete < entity), "the constraints leave first: {changes:?}");
+    apply(&mut applied, &changes).unwrap();
+    assert!(applied.constraints.is_empty());
+}
+
+/// An expression edit is an update of the same identifier, not a delete and a create; the solver
+/// ran on the server, so the moved geometry is a separate entity change on the replica.
+#[test]
+fn a_parameter_expression_edit_is_an_update() {
+    let mut before = Drawing::new_metric();
+    let a = add(&mut before, &Space::Model, 1.0);
+    let b = add(&mut before, &Space::Model, 2.0);
+    before.constraints.push(Constraint {
+        id: 4,
+        kind: ConstraintKind::Distance(DistAxis::Aligned),
+        refs: vec![GeomRef::new(a, Sub::Whole), GeomRef::new(b, Sub::Whole)],
+        name: "width".into(),
+        expr: "10".into(),
+    });
+    let mut after = before.clone();
+    after.constraints[0].expr = "width_max".into();
+    after.parametric.parameters.push(Parameter { name: "width_max".into(), expr: "12".into(), description: "widest".into() });
+
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&before);
+    let changes = crate::diff_all(&before, &after, &mut registry, &TableRenames::default()).unwrap();
+    assert_eq!(changes.len(), 2, "the parameter and the constraint, nothing else: {changes:?}");
+    let parametric = changes.iter().position(|c| matches!(c, Change::ParametricSet { .. }));
+    let update = changes.iter().position(|c| matches!(c, Change::ConstraintUpdate { id, .. } if *id == 4));
+    assert!(matches!((parametric, update), (Some(parametric), Some(update)) if parametric < update), "the parameter comes first: {changes:?}");
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.constraints, after.constraints);
+    assert_eq!(applied.parametric, after.parametric);
+
+    let missing = Change::ConstraintUpdate {
+        id: 99,
+        constraint: Constraint { id: 99, kind: ConstraintKind::Fix, refs: Vec::new(), name: String::new(), expr: String::new() },
+    };
+    assert!(matches!(apply(&mut applied, &[missing]), Err(CollabError::NoConstraint(99))));
+}
+
+/// The constraint and parametric changes are part of the wire format: they round-trip through
+/// JSON, and an identifier that does not fit is a protocol error.
+#[test]
+fn the_constraint_changes_round_trip_through_json() {
+    let constraint = Constraint {
+        id: 7,
+        kind: ConstraintKind::Radius,
+        refs: vec![GeomRef::new(Handle(0x120), Sub::Center)],
+        name: "rad1".into(),
+        expr: "r".into(),
+    };
+    let changes = vec![
+        Change::ConstraintCreate { constraint: constraint.clone() },
+        Change::ConstraintUpdate { id: 7, constraint },
+        Change::ConstraintDelete { id: 7 },
+        Change::ParametricSet { parametric: Parametric::default() },
+        Change::TableDelete { kind: RecordKind::PlotStyle, id: RecordId(8), name: "test.stb".into() },
+    ];
+    let text = serde_json::to_string(&changes).unwrap();
+    let back: Vec<Change> = serde_json::from_str(&text).unwrap();
+    assert_eq!(back, changes);
+    for tag in ["\"constraintCreate\"", "\"constraintUpdate\"", "\"constraintDelete\"", "\"parametricSet\"", "\"plotStyle\""] {
+        assert!(text.contains(tag), "the {tag} tag is on the wire: {text}");
+    }
+
+    let mut drawing = Drawing::new_metric();
+    let create = Change::ConstraintCreate {
+        constraint: Constraint { id: 3, kind: ConstraintKind::Fix, refs: Vec::new(), name: String::new(), expr: String::new() },
+    };
+    apply(&mut drawing, std::slice::from_ref(&create)).unwrap();
+    assert!(matches!(apply(&mut drawing, &[create]), Err(CollabError::DuplicateConstraint(3))));
+    let mismatched = Change::ConstraintUpdate { id: 4, constraint: drawing.constraints[0].clone() };
+    assert!(matches!(apply(&mut drawing, &[mismatched]), Err(CollabError::ConstraintMismatch { change: 4, constraint: 3 })));
 }

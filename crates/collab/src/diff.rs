@@ -28,7 +28,8 @@ pub fn diff(before: &Drawing, after: &Drawing, space: &Space) -> Result<Vec<Chan
 /// header and active-layout changes, then the entity changes, then the cascading table deletions.
 /// A deletion last means an entity that moved off a deleted layer is replaced before the layer's
 /// cascade removes what is left on it, and a transfer between spaces deletes its old copy before
-/// creating the new one.
+/// creating the new one. Constraints leave before the entity changes (they name objects by handle)
+/// and arrive after them, with the parameters their expressions use.
 ///
 /// `registry` hands out session-scoped record identifiers (ADR 0002); `renames` lists the renames
 /// the server performed, so a rename is one change and every entity whose layer name followed it is
@@ -36,9 +37,14 @@ pub fn diff(before: &Drawing, after: &Drawing, space: &Space) -> Result<Vec<Chan
 pub fn diff_all(before: &Drawing, after: &Drawing, registry: &mut TableRegistry, renames: &TableRenames) -> Result<Vec<Change>, CollabError> {
     // A table delete cascades: it removes the record's objects, so it must not overtake a change
     // that keeps one of them alive on another layer or space.
-    let (destructive, mut changes): (Vec<Change>, Vec<Change>) = diff_tables(before, after, registry, renames)
+    let (destructive, table_changes): (Vec<Change>, Vec<Change>) = diff_tables(before, after, registry, renames)
         .into_iter()
         .partition(|change| matches!(change, Change::TableDelete { .. } | Change::LayoutDelete { .. }));
+    // A constraint that disappears — deleted, or dropped because an object it named is gone —
+    // names objects by handle; it leaves before the entity changes do.
+    let (constraint_deletes, constraint_writes) = diff_constraints(before, after);
+    let mut changes = constraint_deletes;
+    changes.extend(table_changes);
     changes.extend(diff_header(before, after));
 
     let deleted_layers = deleted_layers(before, after, renames);
@@ -100,8 +106,50 @@ pub fn diff_all(before: &Drawing, after: &Drawing, registry: &mut TableRegistry,
     let (deletes, rest): (Vec<Change>, Vec<Change>) = entity_changes.into_iter().partition(|change| matches!(change, Change::EntityDelete { .. }));
     changes.extend(deletes);
     changes.extend(rest);
+    // Constraints and the parameters their expressions name arrive once the objects they refer to
+    // exist; the solver itself never runs on a replica, so the moved geometry is already here as
+    // entity replacements.
+    changes.extend(diff_parametric(before, after));
+    changes.extend(constraint_writes);
     changes.extend(destructive);
     Ok(changes)
+}
+
+/// The constraint changes between the two states, split by where `diff_all` puts them.
+///
+/// A constraint is identified by its own `id`, as in the file and in the drawing's commands; the
+/// identifier is never reused within a session, but a deletion and a creation in one set may carry
+/// the same one (the next id is the highest plus one), so the deletions come first. `Constraint`
+/// compares whole: a parameter edit is an update, and a constraint whose objects went away is a
+/// deletion, as the engine's own purge leaves it.
+fn diff_constraints(before: &Drawing, after: &Drawing) -> (Vec<Change>, Vec<Change>) {
+    let old: HashMap<u32, &cadcraft_doc::Constraint> = before.constraints.iter().map(|c| (c.id, c)).collect();
+    let new: HashMap<u32, &cadcraft_doc::Constraint> = after.constraints.iter().map(|c| (c.id, c)).collect();
+    let mut removed = Vec::new();
+    let mut written = Vec::new();
+    for constraint in &before.constraints {
+        if !new.contains_key(&constraint.id) {
+            removed.push(Change::ConstraintDelete { id: constraint.id });
+        }
+    }
+    for constraint in &after.constraints {
+        match old.get(&constraint.id) {
+            None => written.push(Change::ConstraintCreate { constraint: constraint.clone() }),
+            Some(previous) if *previous != constraint => written.push(Change::ConstraintUpdate { id: constraint.id, constraint: constraint.clone() }),
+            Some(_) => {}
+        }
+    }
+    (removed, written)
+}
+
+/// The user parameters and parametric settings, when they differ: one change carrying both.
+///
+/// They are the drawing's own data, saved with the file, so nothing here stays with a participant.
+fn diff_parametric(before: &Drawing, after: &Drawing) -> Option<Change> {
+    if before.parametric == after.parametric {
+        return None;
+    }
+    Some(Change::ParametricSet { parametric: after.parametric.clone() })
 }
 
 /// Header variables and the active layout that changed between the two states.
@@ -140,10 +188,14 @@ pub fn diff_header(before: &Drawing, after: &Drawing) -> Vec<Change> {
 
 /// Named records created or deleted between the two states, plus the renames the server declared.
 pub fn diff_tables(before: &Drawing, after: &Drawing, registry: &mut TableRegistry, renames: &TableRenames) -> Vec<Change> {
-    // Linetypes and text styles come first: a layer, a style, an entity or a block definition
+    // Plot style tables come first: a layout's page setup names one, and the layout changes
+    // follow. No command renames a table — `STYLESMANAGER load` under a new name creates one —
+    // so there is no rename list to follow.
+    let mut changes = diff_records(RecordKind::PlotStyle, &before.plot_style_tables, &after.plot_style_tables, &[], registry);
+    // Linetypes and text styles come next: a layer, a style, an entity or a block definition
     // created or edited in the same set may name one of them. The dimension, multileader and
     // table styles follow the text styles they reference and still precede every entity change.
-    let mut changes = diff_records(RecordKind::Linetype, &before.linetypes, &after.linetypes, &renames.linetypes, registry);
+    changes.extend(diff_records(RecordKind::Linetype, &before.linetypes, &after.linetypes, &renames.linetypes, registry));
     changes.extend(diff_records(RecordKind::TextStyle, &before.text_styles, &after.text_styles, &renames.text_styles, registry));
     changes.extend(diff_records(RecordKind::DimStyle, &before.dim_styles, &after.dim_styles, &renames.dim_styles, registry));
     changes.extend(diff_records(RecordKind::MLeaderStyle, &before.mleader_styles, &after.mleader_styles, &renames.mleader_styles, registry));
@@ -238,9 +290,9 @@ pub fn diff_tables(before: &Drawing, after: &Drawing, registry: &mut TableRegist
 
 /// The changes to a plain named table: creations, renames, property updates and deletions.
 ///
-/// None of these records (a linetype, a text style, a dimension/multileader/table style) has
-/// objects of its own, so its deletion has no cascade to sequence: `diff_all` still puts it among
-/// the table deletions at the end, where nothing in the set can still name it.
+/// None of these records (a plot style table, a linetype, a text style, a dimension, multileader
+/// or table style) has objects of its own, so its deletion has no cascade to sequence: `diff_all`
+/// still puts it among the table deletions at the end, where nothing in the set can still name it.
 fn diff_records<T: NamedRecord + Serialize>(
     kind: RecordKind,
     before: &[T],

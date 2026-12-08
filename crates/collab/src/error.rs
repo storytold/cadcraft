@@ -26,6 +26,12 @@ pub enum CollabError {
     NoRecord(RecordKind, String),
     #[error("a {0:?} named `{1}` already exists")]
     DuplicateName(RecordKind, String),
+    #[error("no such constraint {}", .0)]
+    NoConstraint(u32),
+    #[error("constraint {} already exists", .0)]
+    DuplicateConstraint(u32),
+    #[error("the change names constraint {} but carries {}", .change, .constraint)]
+    ConstraintMismatch { change: u32, constraint: u32 },
     #[error("{0}")]
     InvalidName(String),
 }
