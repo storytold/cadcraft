@@ -342,16 +342,15 @@ fn craft_embedded_faces() -> &'static [craft_ui::fonts::EmbeddedFace] {
     })
 }
 
-/// Builds the configured font stack for `language` with fallback faces appended after each
-/// family's primary face (`Inter-Regular` in `Proportional`, `Hack` in `Monospace`).
+/// Builds the font stack with the system UI face first in Proportional when available.
+/// Monospace keeps Hack first, followed by the same system face.
 fn build_font_stack(language: &str) -> craft_ui::fonts::Stack {
     let mut stack = ui_fonts().ui_language(language).stack();
     let defaults = craft_ui::fonts::deflated_default_definitions();
     let proportional = craft_ui::fonts::FontRef::proportional();
     let monospace = craft_ui::fonts::FontRef::monospace();
 
-    // Keep Inter-Regular first in Proportional and Hack first in Monospace; append cross-family
-    // fallbacks at the end for shortcut symbols (⇧) and Greek (Δ).
+    // Append cross-family fallbacks for shortcut symbols (⇧) and Greek (Δ).
     if let Some(hack) = defaults.font_data.get("Hack") {
         stack.insert(&proportional, usize::MAX, "Hack", (**hack).clone());
     }
@@ -365,16 +364,19 @@ fn build_font_stack(language: &str) -> craft_ui::fonts::Stack {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if language == "vi"
-            && let Some(bytes) = vietnamese_font().and_then(|p| read_capped(p, MAX_UI_FONT_BYTES))
+        if let Some(data) = system_ui_font(language) {
+            let mono_at = stack.chain(&monospace).iter().position(|n| n == "Hack").map_or(0, |i| i + 1);
+            stack.insert(&proportional, 0, "system-ui", data.clone());
+            stack.insert(&monospace, mono_at, "system-ui", data);
+        }
+        // Use the same Arabic face as the language picker, including faces SystemCandidates misses.
+        if language == "ar"
+            && let Some(bytes) = arabic_font().and_then(|p| read_capped(p, MAX_UI_FONT_BYTES))
         {
-            // Keep Inter-Regular and Hack first in their families; insert the validated Vietnamese
-            // system face right after them for glyphs they lack (Latin Extended Additional).
             let data = egui::FontData::from_owned(bytes);
-            let prop_at = stack.chain(&proportional).iter().position(|n| n == "Inter-Regular").map_or(1, |i| i + 1);
-            let mono_at = stack.chain(&monospace).iter().position(|n| n == "Hack").map_or(1, |i| i + 1);
-            stack.insert(&proportional, prop_at, "system-ui-vi", data.clone());
-            stack.insert(&monospace, mono_at, "system-ui-vi", data);
+            for family in [&proportional, &monospace] {
+                stack.insert(family, usize::MAX, "system-arabic", data.clone());
+            }
         }
         // Install the validated Tamil face for `"ta"` so `can_show("ta")` and `install_fonts`
         // agree even when the only installed Tamil font (e.g. Samyak-Tamil) is not in
@@ -401,9 +403,9 @@ fn build_font_stack(language: &str) -> craft_ui::fonts::Stack {
 
 /// Installs the interface font stack for `language` onto `ctx`.
 ///
-/// Uses [`ui_fonts`] so bundled/embedded faces lead and any script missing from them (including
-/// all Indic scripts `Deva`, `Beng`, `Guru`, `Gujr`, `Orya`, `Taml`, `Telu`, `Knda`, `Mlym`,
-/// `Sinh`) is loaded on demand from system fonts on native.
+/// Uses [`ui_fonts`] for bundled and embedded fallbacks. Scripts missing from the installed stack,
+/// including the Indic scripts `Deva`, `Beng`, `Guru`, `Gujr`, `Orya`, `Taml`, `Telu`, `Knda`,
+/// `Mlym` and `Sinh`, load on demand from system fonts on native.
 pub fn install_fonts(ctx: &egui::Context, language: &str) {
     crate::mtext_editor::install_diameter_glyph(ctx);
     build_font_stack(language).install(ctx);
@@ -412,6 +414,16 @@ pub fn install_fonts(ctx: &egui::Context, language: &str) {
     #[cfg(target_arch = "wasm32")]
     let candidates: std::sync::Arc<dyn craft_ui::fonts::FontCandidates> = std::sync::Arc::new(craft_ui::fonts::NoCandidates);
     craft_ui::fonts::OnDemandFonts::new(candidates, craft_ui::fonts::han_for_locale(language, None)).install(ctx);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn system_ui_font(language: &str) -> Option<egui::FontData> {
+    let bytes = if language == "vi" {
+        vietnamese_font().and_then(|path| read_capped(path, MAX_UI_FONT_BYTES))
+    } else {
+        installed(system_ui_candidates()).find_map(|path| read_capped(&path, MAX_UI_FONT_BYTES))
+    };
+    bytes.map(egui::FontData::from_owned)
 }
 
 /// The system interface fonts [`install_fonts`] looks for, in order; it loads the first installed
@@ -1173,28 +1185,35 @@ mod tests {
         assert!(super::can_show("en") && super::can_show("uk"));
     }
 
-    /// Proportional keeps Inter-Regular first and Monospace keeps Hack first in both regular and
-    /// Vietnamese interfaces, while special glyphs (⌘ ⇧ ↩ … − Δ) and Vietnamese fallback remain
-    /// covered after the primary faces.
+    /// Every interface keeps the system UI face first in Proportional when available and
+    /// immediately after Hack in Monospace, with special glyphs still covered.
     #[test]
     fn proportional_and_monospace_ordering_and_special_glyphs() {
         use craft_ui::fonts::FontRef;
 
         let prop = FontRef::proportional();
         let mono = FontRef::monospace();
-        for language in ["en", "vi"] {
+        for language in crate::i18n::LANGUAGES.iter().map(|entry| entry.code) {
             let stack = super::build_font_stack(language);
             let prop_chain = stack.chain(&prop);
             let mono_chain = stack.chain(&mono);
-            assert_eq!(prop_chain.first().map(String::as_str), Some("Inter-Regular"), "{language}: {prop_chain:?}");
+            #[cfg(not(target_arch = "wasm32"))]
+            let has_system_face = super::system_ui_font(language).is_some();
+            #[cfg(target_arch = "wasm32")]
+            let has_system_face = false;
+            let primary_prop = if has_system_face { "system-ui" } else { "Inter-Regular" };
+            assert_eq!(prop_chain.first().map(String::as_str), Some(primary_prop), "{language}: {prop_chain:?}");
             assert_eq!(mono_chain.first().map(String::as_str), Some("Hack"), "{language}: {mono_chain:?}");
-            if language == "vi" && super::vietnamese_font().is_some() {
-                let prop_vi = prop_chain.iter().position(|n| n == "system-ui-vi").expect("system-ui-vi in Proportional");
-                let mono_vi = mono_chain.iter().position(|n| n == "system-ui-vi").expect("system-ui-vi in Monospace");
-                assert!(prop_vi > 0, "Inter-Regular must precede system-ui-vi in Proportional: {prop_chain:?}");
-                assert!(mono_vi > 0, "Hack must precede system-ui-vi in Monospace: {mono_chain:?}");
+            assert_eq!(mono_chain.iter().position(|name| name == "system-ui"), has_system_face.then_some(1), "{language}: {mono_chain:?}");
+            if language == "vi" && has_system_face {
                 assert!(super::can_show("vi"));
                 assert!(super::shows_vietnamese("vi"));
+            }
+            if language == "ar" && super::arabic_font().is_some() {
+                assert!(super::can_show("ar"));
+                for chain in [prop_chain, mono_chain] {
+                    assert!(chain.iter().skip(1).any(|name| name == "system-arabic"), "{language}: {chain:?}");
+                }
             }
         }
 
