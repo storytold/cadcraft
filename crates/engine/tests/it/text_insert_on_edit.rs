@@ -174,3 +174,54 @@ fn a_pasted_copy_is_judged_by_the_records_it_was_copied_with() {
     let now = text_of(s.doc().unwrap(), pasted);
     assert!(starts_at(s.doc().unwrap(), &now, text_of(&back, pasted).insert), "an edited paste into another drawing");
 }
+
+/// The only text of block `name`.
+fn block_text(d: &Drawing, name: &str) -> Text {
+    let texts: Vec<_> = d.blocks.get(name).unwrap().entities.iter().filter_map(|e| if let EntityKind::Text(t) = &e.kind { Some(t.clone()) } else { None }).collect();
+    assert_eq!(texts.len(), 1, "one text in {name}");
+    texts[0].clone()
+}
+
+/// Change the only text of block `name`.
+fn edit_block_text(d: &mut Drawing, name: &str, f: impl FnOnce(&mut Text)) {
+    let b = std::sync::Arc::make_mut(d.blocks.get_mut(name).unwrap());
+    let h = b.entities.iter().find(|e| matches!(e.kind, EntityKind::Text(_))).unwrap().handle;
+    b.entities.modify(h, |e| {
+        if let EntityKind::Text(t) = &mut e.kind {
+            f(t);
+        }
+    });
+}
+
+/// A block that a paste brings into another drawing keeps the read-time records of its texts:
+/// one of them that is changed there is saved with the start of what it now shows.
+#[test]
+fn a_text_in_a_block_pasted_into_another_drawing_is_judged_by_its_record() {
+    // A block with a centred text and a reference to it, read with the text's baseline start a
+    // little right of CADCraft's own.
+    let (mut s, handles) = opened(&["C"]);
+    s.execute("block", &json!({ "name": "TB", "base": [0, 0], "handles": [handles[0].hex()], "keep": "delete" })).unwrap();
+    s.execute("insert", &json!({ "name": "TB", "at": [0, 0] })).unwrap();
+    let mut d = s.doc().unwrap().clone();
+    edit_block_text(&mut d, "TB", |t| t.insert.x += 0.3);
+    std::sync::Arc::make_mut(&mut d.foreign).text_fits.clear();
+    let read = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
+    let original = block_text(&read, "TB");
+    assert!(!starts_at(&read, &original, original.insert), "the stored point is not CADCraft's own");
+    let reference = read.model.iter().next().unwrap().handle;
+    let mut s = Session::empty();
+    s.open_drawing(read, "Opened", None);
+    s.execute("copyclip", &json!({ "handles": [reference.hex()] })).unwrap();
+    s.open_drawing(Drawing::new_metric(), "Other", None);
+    s.execute("pasteclip", &json!({ "at": [0, 0] })).unwrap();
+    // Untouched, the text of the pasted block keeps the start it was read with.
+    let pasted = s.doc().unwrap().clone();
+    let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&pasted).as_bytes()).unwrap();
+    assert!(block_text(&back, "TB").insert.xy().dist(original.insert.xy()) < 1e-9, "an untouched block text");
+    // With another letter it gets the start of what it now shows.
+    let mut edited = pasted;
+    edit_block_text(&mut edited, "TB", |t| t.value = format!("{BEFORE}K"));
+    let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&edited).as_bytes()).unwrap();
+    let now = block_text(&edited, "TB");
+    assert!(starts_at(&edited, &now, block_text(&back, "TB").insert), "an edited block text");
+}

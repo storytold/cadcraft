@@ -42,8 +42,10 @@ pub(crate) fn copy(s: &mut Session, ents: Vec<Entity>, base: Vec2) -> Result<()>
     let src = s.doc()?;
     let mut defs = defs_for(src, &ents);
     // The read-time text records of the objects, as they are now: by the time of a paste their
-    // handles may name other objects (an undo gives handles out again).
-    let own: Vec<_> = ents.iter().map(|e| (e.handle, e.handle)).collect();
+    // handles may name other objects (an undo gives handles out again). Those of the texts in
+    // the blocks they use go along, for a drawing that gets these blocks with the paste.
+    let in_blocks = defs.blocks.values().flat_map(|b| b.entities.iter());
+    let own: Vec<_> = ents.iter().chain(in_blocks.map(|e| &**e)).map(|e| (e.handle, e.handle)).collect();
     super::modify::keep_read_records(&mut defs, super::modify::read_records(&src.foreign, &own));
     set(s, ents, base, defs, Some(uid));
     Ok(())
@@ -319,18 +321,23 @@ fn merge(d: &mut Drawing, defs: &Drawing) -> BTreeMap<String, String> {
     add(&mut d.table_styles, &defs.table_styles, |t| &t.name);
     add(&mut d.mline_styles, &defs.mline_styles, |t| &t.name);
     let renames = crate::cmd::merge::block_renames(d, defs, None);
+    let mut copies = Vec::new();
     for (from, to) in &renames {
         let Some(b) = defs.blocks.get(from) else { continue };
         let mut nb = (**b).clone();
         nb.name = to.clone();
         nb.entities = Default::default();
         for e in b.entities.iter() {
+            let old_h = e.handle;
             let e = adopt(d, e, &renames);
+            copies.push((old_h, e.handle));
             d.ensure_layer(&e.common.layer);
             nb.entities.push(e);
         }
         d.blocks.insert(to.clone(), Arc::new(nb));
     }
+    // The texts in the copied blocks keep the records the clipboard took for them ([`copy`]).
+    super::modify::keep_read_records(d, super::modify::read_records(&defs.foreign, &copies));
     renames
 }
 
