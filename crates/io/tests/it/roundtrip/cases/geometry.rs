@@ -133,6 +133,7 @@ pub(crate) fn mtext() -> MText {
         line_spacing: 1.0,
         line_spacing_exact: false,
         columns: None,
+        background: None,
     }
 }
 
@@ -210,6 +211,7 @@ pub(crate) fn leaders(elevated: bool) -> Vec<Case> {
                         arrow,
                         spline,
                         style: "ISO-25".into(),
+                        overrides: Default::default(),
                     }),
                 )
             })
@@ -226,7 +228,7 @@ pub(crate) fn hatches() -> Vec<Case> {
                 EntityKind::Hatch(Hatch {
                     pattern: "SOLID".into(),
                     solid: true,
-                    loops: vec![HatchLoop { vertices: vertices.clone(), outer: true, sources: Vec::new() }],
+                    loops: vec![HatchLoop { vertices: vertices.clone(), outer: true, boundary_flags: Some(3), sources: Vec::new() }],
                     scale: 1.0,
                     angle: 0.0,
                     associative: false,

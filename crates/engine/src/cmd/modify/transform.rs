@@ -1,3 +1,4 @@
+use cadcraft_doc::EntityKind;
 use cadcraft_geom::Vec3;
 
 use super::{Entity, Handle, Mat3, Result, Session, Value, Vec2, bad, bool_or, erase_kept, f64_req, json, point_param, point_req, targets};
@@ -6,7 +7,35 @@ use super::{Entity, Handle, Mat3, Result, Session, Value, Vec2, bad, bool_or, er
 
 pub(crate) fn transform_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
     refuse_ole_frames(s, hs, m, copy)?;
-    edit_entities(s, hs, copy, |e| e.kind.transform(m))
+    edit_entities(s, hs, copy, |e| {
+        e.kind.transform(m);
+        e.common.transform_moves(m);
+    })
+}
+
+/// MIRROR's default hatch policy retains the fill direction while reflecting its boundary.
+/// Keep this in the command layer: a reflection of an entire inserted block still transforms
+/// all of its contents, rather than applying the policy for individually selected hatches.
+pub(super) fn mirror_kind(k: &mut EntityKind, m: &Mat3) {
+    // The file-defined line families are part of the hatch's fill direction too, so keep them.
+    let retained = match k {
+        EntityKind::Hatch(h) => Some((h.angle, h.gradient.as_ref().map(|g| g.angle), std::mem::take(&mut h.pattern_lines))),
+        _ => None,
+    };
+    k.transform(m);
+    if let (EntityKind::Hatch(h), Some((angle, gradient_angle, pattern_lines))) = (k, retained) {
+        h.angle = angle;
+        h.pattern_lines = pattern_lines;
+        if let (Some(g), Some(angle)) = (&mut h.gradient, gradient_angle) {
+            g.angle = angle;
+        }
+    }
+}
+
+/// Reflect selected entities with the command policy that retains individual hatch fill directions.
+pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
+    refuse_ole_frames(s, hs, m, copy)?;
+    edit_entities(s, hs, copy, |e| mirror_kind(&mut e.kind, m))
 }
 
 /// Scale `hs` by `f` about `base` in 3D, as AutoCAD 2024's SCALE does: about the base point's XY,
@@ -16,6 +45,7 @@ pub(crate) fn scale_entities(s: &mut Session, hs: &[Handle], base: Vec3, f: f64,
     refuse_ole_frames(s, hs, &m, copy)?;
     edit_entities(s, hs, copy, |e| {
         e.kind.transform(&m);
+        e.common.transform_moves(&m);
         e.kind.scale_heights(base.z, f);
         e.common.thickness *= f;
     })
@@ -51,7 +81,7 @@ pub(crate) fn holds_ole_frame(s: &Session, hs: &[Handle], copy: bool) -> Result<
 
 /// `p` at the current elevation (ELEVATION), the Z AutoCAD gives a point entered without one.
 pub(crate) fn at_elevation(s: &Session, p: Vec2) -> Vec3 {
-    let z = s.doc().map(|d| d.header.f64("ELEVATION", 0.0)).ok().filter(|z| z.is_finite());
+    let z = s.try_doc().map(|d| d.header.f64("ELEVATION", 0.0)).filter(|z| z.is_finite());
     Vec3::new(p.x, p.y, z.unwrap_or(0.0))
 }
 
@@ -60,6 +90,7 @@ pub(crate) fn at_elevation(s: &Session, p: Vec2) -> Vec3 {
 fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, edit: impl Fn(&mut Entity)) -> Result<Vec<Handle>> {
     let d = s.doc_mut()?;
     let mut out = Vec::new();
+    let mut copies = Vec::new();
     for h in hs {
         let Some(sp) = d.space_of(*h) else { continue };
         if copy {
@@ -70,6 +101,7 @@ fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, edit: impl Fn(&mut 
             if let Some(st) = d.space_mut(&sp) {
                 st.push(ne);
                 out.push(nh);
+                copies.push((*h, nh));
             }
         } else {
             let locked = d.entity(*h).and_then(|e| d.layer(&e.common.layer)).is_some_and(|l| l.locked);
@@ -79,6 +111,9 @@ fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, edit: impl Fn(&mut 
             d.modify_entity(*h, &edit)?;
             out.push(*h);
         }
+    }
+    if copy && !copies.is_empty() {
+        crate::cmd::groups::replicate_groups_for_copies(d, &copies);
     }
     Ok(out)
 }
@@ -151,6 +186,7 @@ pub(super) fn run_scale(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "handles": r.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
 }
 
+/// Validate MIRROR parameters and apply the reflection, optionally replacing the source entities.
 pub(super) fn run_mirror(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
     let a = point_req("mirror", p, "p1")?;
@@ -159,6 +195,6 @@ pub(super) fn run_mirror(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("mirror", "mirror line points coincide"));
     }
     let erase_src = bool_or(p, "erase", false);
-    let r = transform_entities(s, &hs, &Mat3::mirror(a, b), !erase_src)?;
+    let r = mirror_entities(s, &hs, &Mat3::mirror(a, b), !erase_src)?;
     Ok(json!({ "handles": r.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
 }
