@@ -146,6 +146,15 @@ fn space_viewports(d: &cadcraft_doc::Drawing, sp: &Space) -> Vec<(Handle, Viewpo
         .unwrap_or_default()
 }
 
+impl Session {
+    /// The layout viewport MSPACE would enter for a click at the paper point `at` (on, with an
+    /// area and a view; inside its clip outline when clipped), if any: what a double-click on a
+    /// sheet tests before it enters one.
+    pub fn layout_viewport_at(&self, at: Vec2) -> Option<Handle> {
+        viewports::viewport_at(self, at)
+    }
+}
+
 fn run_mspace(s: &mut Session, p: &Value) -> Result<Value> {
     let vps = layout_viewports(s)?;
     let at = p.get("at").and_then(|v| Some(Vec2::new(v.get(0)?.as_f64()?, v.get(1)?.as_f64()?)));

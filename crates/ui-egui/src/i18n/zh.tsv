@@ -514,6 +514,7 @@
 	Override	替代
 	PAPER	图纸
 	Percent	百分比
+	Plan View	平面视图
 	Polar (distance < angle)	极轴 (距离 < 角度)
 	PRs	PR
 	Page Setup Manager	页面设置管理器
@@ -548,6 +549,7 @@
 	New STB	新 STB
 	New style	新样式
 	Reset Panel Layout	重置面板布局
+	Roll View	滚转视图
 	Use for this layout	用于此布局
 	Display plot styles	显示打印样式
 	No plot style tables.	没有打印样式表。

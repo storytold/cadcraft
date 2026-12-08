@@ -63,9 +63,9 @@ pub(crate) fn after_open(s: &mut Session, i: usize) {
     let ext = st.doc.extents(&cadcraft_doc::Space::Model);
     if !ext.is_empty() && crate::view::saved_view(&st.doc).is_none() {
         // Fit in the frame of the saved twist, which open_drawing has restored.
-        let twist = st.view().twist;
-        let (center, w, h) = crate::View::twisted_box(ext, twist);
-        st.set_view_quiet(crate::View { center, height: (h.max(w * px.1 / px.0.max(1.0)) * 1.1).max(1e-6), twist });
+        let v0 = st.view();
+        let (center, w, h) = crate::View::framed_box(ext, &v0);
+        st.set_view_quiet(crate::View { center, height: (h.max(w * px.1 / px.0.max(1.0)) * 1.1).max(1e-6), ..v0 });
     }
     echo_all(s, &out);
 }

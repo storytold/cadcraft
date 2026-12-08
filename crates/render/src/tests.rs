@@ -484,6 +484,7 @@ fn vp(center: Vec2, w: f64, h: f64, view_center: Vec2, view_height: f64, id: u32
         ucs_per_viewport: false,
         extra: Vec::new(),
         twist: 0.0,
+        view_dir: cadcraft_geom::PLAN_DIR,
     }
 }
 

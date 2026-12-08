@@ -29,6 +29,7 @@ fn drawing(psltscale: i64) -> Drawing {
         ucs_per_viewport: false,
         extra: Vec::new(),
         twist: 0.0,
+        view_dir: cadcraft_geom::PLAN_DIR,
     };
     d.add(&Space::Paper("Layout1".into()), Common::default(), EntityKind::Viewport(vp)).unwrap();
     d

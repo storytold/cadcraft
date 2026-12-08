@@ -34,6 +34,7 @@ fn harness(paper: bool, render: bool) -> Harness<'static, CadApp> {
             ucs_per_viewport: false,
             extra: Vec::new(),
             twist: 0.0,
+            view_dir: cadcraft_geom::PLAN_DIR,
         }),
     )
     .unwrap();

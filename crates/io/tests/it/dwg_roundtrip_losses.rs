@@ -32,6 +32,7 @@ fn viewport(id: u32) -> EntityKind {
         ucs_per_viewport: false,
         extra: Vec::new(),
         twist: 0.0,
+        view_dir: cadcraft_geom::PLAN_DIR,
     })
 }
 

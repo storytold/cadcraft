@@ -490,7 +490,7 @@ pub(super) fn entity_with_table_budget(
                 width: t.fd(40, 1.0),
                 height: t.fd(41, 1.0),
                 // 12/22 is in display coordinates, whose origin is the view target 17/27/37.
-                view_center: t.view_center(12, 17, twist),
+                view_center: t.view_center_dir(12, 17, twist, 16),
                 view_height: t.fd(45, 1.0),
                 // ZWCAD writes -1 (unknown): 0 here, numbered in order by the reader (#1463).
                 // Group 69 is 16-bit: other out-of-range values are unknown too, never truncated.
@@ -502,6 +502,7 @@ pub(super) fn entity_with_table_budget(
                 clip: t.s(340).and_then(|h| Handle::parse_hex(&h)).filter(|h| h.0 != 0 && t.i(90).unwrap_or(0) & 65536 != 0),
                 on: t.i(90).unwrap_or(0) & 131072 == 0,
                 twist,
+                view_dir: crate::dxf_ext::view_dir(t.p(16)),
                 ucs: viewport_ucs(tags),
                 ucs_per_viewport: t.i(71) == Some(1),
                 extra: viewport_extra(tags, from_dwg),

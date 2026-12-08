@@ -41,7 +41,7 @@ use pick::{edit_text_at, hatch_at, wheel_zoom_points};
 #[cfg(test)]
 use viewport::viewport_highlight_tolerance;
 use viewport::{HoverPart, VpContent, VpHighlight, draw_vp_content, ensure_vp_content};
-use widgets::{draw_tiles, draw_ucs_icon, draw_viewcube, tile_rects, tile_xf, viewport_label};
+use widgets::{draw_tiles, draw_ucs_icon, draw_viewcube, tile_rects, tile_xf, viewport_label_menu};
 
 /// World ↔ screen transform for the canvas rect.
 #[derive(Clone, Copy, Debug)]
@@ -53,12 +53,33 @@ pub struct Xf {
     /// The view twist (radians counterclockwise, `cadcraft_engine::View::twist`): the drawing
     /// appears turned by it about `center`. 0 for paper space.
     pub twist: f64,
+    /// The camera of a 3D view (a view direction other than the plan view; it includes the
+    /// twist), `None` for the plan view: the XY plane is then seen at an angle.
+    pub cam: Option<cadcraft_geom::Camera3D>,
 }
 
+/// Past this tilt (|Z| of the view direction below it) the visible part of the XY plane is far
+/// larger than the screen: [`Xf::world_bounds`] keeps to a box around the centre instead.
+const SHALLOW_VIEW_Z: f64 = 0.15;
+
 impl Xf {
-    /// A world offset from `center` in the screen's frame (y up): turned by the twist.
+    /// The transform showing `view` in `rect`.
+    pub fn of_view(rect: Rect, view: &cadcraft_engine::View) -> Xf {
+        let scale = f64::from(rect.height()) / view.height.max(1e-12);
+        let cam = (!view.is_plan()).then(|| view.camera());
+        Xf { rect, center: view.center, scale, twist: view.twist, cam }
+    }
+    /// A world offset from `center` in the screen's frame (y up): turned by the twist, or
+    /// projected by the 3D camera.
     fn turn(&self, v: Vec2) -> Vec2 {
+        if let Some(cam) = &self.cam {
+            return cam.project_xy(v, Vec2::ZERO);
+        }
         if self.twist == 0.0 { v } else { v.rotate(self.twist) }
+    }
+    /// True when the view looks at the XY plane edge-on (a screen point has no point on it).
+    pub fn is_edge_on(&self) -> bool {
+        self.cam.is_some_and(|c| c.is_edge_on_xy())
     }
     pub fn to_screen(&self, p: Vec2) -> Pos2 {
         let c = self.rect.center();
@@ -72,13 +93,28 @@ impl Xf {
     /// The world offset a screen offset `d` (points, y down) covers: a pan moves the view by it.
     pub fn screen_delta_to_world(&self, d: egui::Vec2) -> Vec2 {
         let q = Vec2::new(f64::from(d.x) / self.scale, -f64::from(d.y) / self.scale);
+        if let Some(cam) = &self.cam {
+            return cam.xy_unprojection().apply_vec(q);
+        }
         if self.twist == 0.0 { q } else { q.rotate(-self.twist) }
     }
     /// The world box holding everything on screen (in a twisted view, the box of the rect's
-    /// four corners).
+    /// four corners; in a steep 3D view the box of the corners on the XY plane, kept within a few
+    /// screen diagonals of the centre, where the plane runs off toward the horizon).
     pub fn world_bounds(&self) -> Bounds2 {
         let r = self.rect;
-        Bounds2::from_points([r.left_bottom(), r.right_top(), r.left_top(), r.right_bottom()].map(|p| self.to_world(p)))
+        let corners = [r.left_bottom(), r.right_top(), r.left_top(), r.right_bottom()];
+        let Some(cam) = &self.cam else {
+            return Bounds2::from_points(corners.map(|p| self.to_world(p)));
+        };
+        let diag = f64::from(r.width().hypot(r.height())) / self.scale.max(1e-12);
+        let cap = Bounds2::new(self.center - Vec2::new(diag, diag) * 3.0, self.center + Vec2::new(diag, diag) * 3.0);
+        if cam.z.z.abs() <= SHALLOW_VIEW_Z {
+            return cap;
+        }
+        let b = Bounds2::from_points(corners.map(|p| self.to_world(p)));
+        let clamp = |p: Vec2| Vec2::new(p.x.clamp(cap.min.x, cap.max.x), p.y.clamp(cap.min.y, cap.max.y));
+        Bounds2::new(clamp(b.min), clamp(b.max))
     }
     /// The GPU transform ([`crate::gpu::CanvasCallback::xform`]) that draws vertex data built at
     /// `origin`, moved by `m` (a drag; [`Mat3::IDENTITY`] for the drawing), in this view: the
@@ -163,6 +199,13 @@ pub struct CanvasState {
     /// The polar or object snap tracking path(s) the cursor is on.
     pub track: Option<snap::tracking::Track>,
     pan_last: Option<Pos2>,
+    /// Where a Shift + middle-button orbit started, and the view's camera then.
+    orbit_start: Option<(Pos2, cadcraft_geom::Camera3D)>,
+    /// Where a left-button drag in realtime 3DORBIT started, and the view's camera then.
+    realtime_orbit_start: Option<(Pos2, cadcraft_geom::Camera3D)>,
+    /// Where a drag on the navigation cube started, the camera then, and whether it started on
+    /// the compass ring.
+    pub(crate) viewcube_drag: Option<(Pos2, cadcraft_geom::Camera3D, bool)>,
     /// True when the latest scroll came from a trackpad (or other precise-scrolling device):
     /// scrolling then pans and pinch zooms. A notched mouse wheel clears it so the wheel zooms.
     scroll_pans: bool,
@@ -320,6 +363,10 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) ->
     let p = nav.pointer;
     let inside = p.hover_pos.is_some_and(|at| nav.rect.contains(at) && ui.ctx().layer_id_at(at) == Some(ui.layer_id()) && nav.response.hovered());
     let on_menu = p.hover_pos.is_some_and(|at| over_canvas_menu(app, at));
+    // Zoom, pan and orbit only need the pointer over the drawing area's own layer: the UCS icon,
+    // the navigation cube and the view label drawn on it take clicks, but the wheel and the middle
+    // button pass through them to the view. A menu or panel on top (another layer) still keeps them.
+    let nav_inside = p.hover_pos.is_some_and(|at| nav.rect.contains(at) && ui.ctx().layer_id_at(at) == Some(ui.layer_id()));
     if p.mods.shift != app.session.shift_down || p.mods.ctrl != app.session.ctrl_down {
         ui.ctx().request_repaint();
     }
@@ -332,8 +379,8 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) ->
             }
         }
     });
-    handle_scroll_zoom(app, ui, nav, inside);
-    handle_button_navigation(app, nav, inside);
+    handle_scroll_zoom(app, ui, nav, nav_inside);
+    handle_button_navigation(app, nav, nav_inside);
     if nav.response.dragged_by(egui::PointerButton::Primary) && app.session.realtime_zoom_active() {
         let _ = app.session.realtime_zoom(f64::from(nav.response.drag_delta().y));
     }
@@ -344,6 +391,20 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) ->
     if pressed_here && nav.response.dragged_by(egui::PointerButton::Primary) && app.session.realtime_pan_active() {
         let d = nav.response.drag_delta();
         let _ = app.session.realtime_pan(f64::from(d.x), f64::from(d.y));
+    }
+    // 3DORBIT (realtime): a left-button drag turns the view, from the camera the drag started with.
+    if app.session.realtime_orbit_active() && !p.middle_down {
+        if pressed_here
+            && nav.response.dragged_by(egui::PointerButton::Primary)
+            && let Some(at) = p.hover_pos
+        {
+            let cam = nav.xf.cam.unwrap_or_else(|| cadcraft_geom::Camera3D::from_view(cadcraft_geom::PLAN_DIR, nav.xf.twist));
+            let (start, cam0) = *app.canvas.realtime_orbit_start.get_or_insert((at, cam));
+            let total = at - start;
+            orbit_view(app, &cam0.orbit(f64::from(total.x) * ORBIT_DEG_PER_POINT, -f64::from(total.y) * ORBIT_DEG_PER_POINT, true));
+        } else {
+            app.canvas.realtime_orbit_start = None;
+        }
     }
     if p.pressed_primary
         && let Some(at) = p.hover_pos
@@ -367,14 +428,23 @@ fn handle_scroll_zoom(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>,
         && let Ok(st) = app.session.state_mut()
     {
         let view = st.view();
-        st.set_view_quiet(cadcraft_engine::View {
-            center: view.center - nav.xf.screen_delta_to_world(p.scroll),
-            height: view.height,
-            twist: view.twist,
-        });
+        st.set_view_quiet(cadcraft_engine::View { center: view.center - nav.xf.screen_delta_to_world(p.scroll), ..view });
     }
     let opts = ui.ctx().options(|o| o.input_options);
     let wheel = ui.input(|i| wheel_zoom_points(&i.raw.events, &opts, nav.rect.height()));
+    let pinch = ui.input(|i| crate::animation::zoom_delta(i, &opts, app.shows_animations()));
+    // Inside a locked layout viewport the wheel and a pinch zoom nothing: not the viewport (it is
+    // locked) and not the sheet around it either. The command line says why, once per gesture.
+    let locked = app.session.state().ok().and_then(|st| st.active_viewport()).is_some_and(|(_, v)| v.locked);
+    if locked {
+        if inside && (wheel != 0.0 || (pinch - 1.0).abs() > 1e-4) {
+            let told = crate::tl!("The viewport is locked.");
+            if app.session.log.last().map(String::as_str) != Some(told) {
+                app.session.echo(told.to_string());
+            }
+        }
+        return;
+    }
     if inside
         && !app.canvas.scroll_pans
         && wheel != 0.0
@@ -384,7 +454,6 @@ fn handle_scroll_zoom(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>,
         let about = nav.xf.to_world(at);
         let _ = app.session.zoom_about(factor, about);
     }
-    let pinch = ui.input(|i| crate::animation::zoom_delta(i, &opts, app.shows_animations()));
     if inside
         && (pinch - 1.0).abs() > 1e-4
         && let Some(at) = p.hover_pos
@@ -402,24 +471,65 @@ fn handle_button_navigation(app: &mut CadApp, nav: &Navigation<'_>, inside: bool
         && (app.canvas.pan_last.is_some() || (middle_pressed && inside))
         && let Some(at) = p.hover_pos
     {
-        if let Some(last) = app.canvas.pan_last {
-            let delta = at - last;
-            if let Ok(st) = app.session.state_mut() {
-                let view = st.view();
-                st.set_view_quiet(cadcraft_engine::View {
-                    center: view.center - nav.xf.screen_delta_to_world(delta),
-                    height: view.height,
-                    twist: view.twist,
-                });
+        if p.mods.shift && !app.session.state().is_ok_and(|st| st.space != cadcraft_doc::Space::Model && st.mspace.is_none()) {
+            // Shift + middle button orbits, from the camera the drag started with (the turn
+            // follows the whole stroke, so the horizon never drifts).
+            let cam = nav.xf.cam.unwrap_or_else(|| cadcraft_geom::Camera3D::from_view(cadcraft_geom::PLAN_DIR, nav.xf.twist));
+            let (start, cam0) = *app.canvas.orbit_start.get_or_insert((at, cam));
+            let total = at - start;
+            orbit_view(app, &cam0.orbit(f64::from(total.x) * ORBIT_DEG_PER_POINT, -f64::from(total.y) * ORBIT_DEG_PER_POINT, true));
+        } else {
+            app.canvas.orbit_start = None;
+            if let Some(last) = app.canvas.pan_last {
+                let delta = at - last;
+                if let Ok(st) = app.session.state_mut() {
+                    let view = st.view();
+                    st.set_view_quiet(cadcraft_engine::View { center: view.center - nav.xf.screen_delta_to_world(delta), ..view });
+                }
             }
         }
         app.canvas.pan_last = Some(at);
     } else {
         app.canvas.pan_last = None;
+        app.canvas.orbit_start = None;
     }
     if p.dbl_middle && inside {
         let _ = app.session.zoom_extents();
     }
+}
+
+/// Whether a drag is moving the view: a middle-button pan or orbit, a drag on the navigation cube,
+/// or a left-button drag in realtime 3DORBIT. Picking and display list rebuilds wait for its end.
+pub(super) fn navigating(app: &CadApp) -> bool {
+    let c = &app.canvas;
+    c.pan_last.is_some() || c.orbit_start.is_some() || c.viewcube_drag.is_some() || c.realtime_orbit_start.is_some()
+}
+
+/// Degrees of orbit per point of a Shift + middle-button drag.
+const ORBIT_DEG_PER_POINT: f64 = 0.45;
+
+/// Show the current view from `cam` (its direction and twist), keeping centre and zoom, without
+/// a view history entry: one frame of an orbit drag, as a realtime pan moves the view.
+pub(crate) fn orbit_view(app: &mut CadApp, cam: &cadcraft_geom::Camera3D) {
+    if let Ok(st) = app.session.state_mut() {
+        let v = st.view();
+        st.set_view_quiet(v.with_camera(cam));
+    }
+}
+
+/// Whether a click at a point prompt must be refused: the view sees the XY plane edge-on and no
+/// object snap gives the point. Tells the user.
+fn refuse_edge_on_point(app: &mut CadApp, xf: &Xf) -> bool {
+    let refuse = xf.is_edge_on() && app.canvas.snap.is_none();
+    if refuse {
+        app.session.echo(
+            crate::tl!(
+                "This view looks at the XY plane edge-on, so a click has no point on it: snap to an object, type the coordinates, or turn the view."
+            )
+            .to_string(),
+        );
+    }
+    refuse
 }
 
 struct CanvasPaint<'a> {
@@ -622,19 +732,41 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
     }
     draw_tiles(app, ui, tiles);
     // UCS icon, ViewCube and viewport label.
-    if app.session.ucsicon_bits() & 1 != 0 {
-        let place = crate::viewcube::IconPlace::of(app, rect, xf.twist, |p| xf.to_screen(p));
-        draw_ucs_icon(painter, &place);
+    // The view area the cube and the icon belong to: the drawing area (or current tile), or on a
+    // layout the active viewport as the sheet shows it; a bare layout sheet has no cube.
+    let view_area = match (&sheet, &frame.active_vp) {
+        (None, _) => Some(rect),
+        (Some(_), Some(vp)) => {
+            let xp = frame.xf_paper;
+            let (c, hw, hh) = (vp.center.xy(), vp.width / 2.0, vp.height / 2.0);
+            let r = Rect::from_two_pos(xp.to_screen(c - cadcraft_geom::Vec2::new(hw, hh)), xp.to_screen(c + cadcraft_geom::Vec2::new(hw, hh)))
+                .intersect(rect);
+            (r.width() >= 1.0 && r.height() >= 1.0).then_some(r)
+        }
+        (Some(_), None) => None,
+    };
+    let icon_area = view_area.unwrap_or(rect);
+    // What the cube and the label sit on: a layout's paper, or the model background.
+    let area_bg = if sheet.is_some() { t.paper } else { t.canvas };
+    // A bare layout sheet shows no UCS icon; a layout viewport double-clicked into shows its own.
+    if app.session.ucsicon_bits() & 1 != 0 && view_area.is_some() {
+        let place = crate::viewcube::IconPlace::of(app, icon_area, xf.twist, xf.cam.as_ref(), |p| xf.to_screen(p));
+        draw_ucs_icon(painter, &place, area_bg);
         // Clickable only at the Command prompt: while a command runs, a pick or a snap at the UCS
         // origin (where the icon may sit) reaches the drawing.
         if app.session.running.is_none() && app.session.pending_window.is_none() {
-            crate::viewcube::ucs_icon(app, ui, rect, &place);
+            crate::viewcube::ucs_icon(app, ui, icon_area, &place);
         }
     }
-    if app.ui.show_viewcube && sheet.is_none() {
-        draw_viewcube(app, ui, rect);
+    if app.ui.show_viewcube
+        && let Some(area) = view_area
+    {
+        let cam = xf.cam.unwrap_or_else(|| cadcraft_geom::Camera3D::from_view(cadcraft_geom::PLAN_DIR, xf.twist));
+        draw_viewcube(app, ui, area, cam, area_bg);
     }
-    viewport_label(painter, rect);
+    // The label (with its view menu) sits in the same view area as the cube: on a layout, in the
+    // corner of the active viewport; on a bare sheet, in the drawing area's corner.
+    viewport_label_menu(app, ui, view_area.unwrap_or(rect), view_name(&xf), area_bg);
     // Typing and Escape reach the command line even when its overlay is hidden, unless the
     // inline constraint editor already handled this frame's keys (Enter would otherwise repeat
     // `last_command`, e.g. immediately undoing the edit after Cmd+Z).
@@ -678,6 +810,7 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
     // spin the CPU with the low-latency present mode (`gpu::surface_config`).
 }
 struct DoubleClickContext<'a> {
+    ui_ctx: &'a egui::Context,
     inside: bool,
     double: bool,
     hover: Option<Pos2>,
@@ -689,7 +822,7 @@ struct DoubleClickContext<'a> {
 }
 
 fn handle_double_click(app: &mut CadApp, ctx: DoubleClickContext<'_>) -> Option<bool> {
-    let DoubleClickContext { inside, double, hover, xf, xf_paper, scale, active_viewport, active_clip } = ctx;
+    let DoubleClickContext { ui_ctx, inside, double, hover, xf, xf_paper, scale, active_viewport, active_clip } = ctx;
     if inside
         && double
         && !app.session.prompting()
@@ -703,12 +836,23 @@ fn handle_double_click(app: &mut CadApp, ctx: DoubleClickContext<'_>) -> Option<
             app.canvas.hot_grips.clear();
             app.session.pending_window = None;
             app.canvas.press = None;
-            if app.run("mspace", serde_json::json!({"at": [pp.x, pp.y]})).is_err() && active_viewport.is_some() {
-                let _ = app.run("pspace", serde_json::json!({}));
+            // Into the viewport under the pointer; off every viewport (the sheet's margin, the grey
+            // around it), out of the active one, or nothing at all: no MSPACE that can only fail.
+            match app.session.layout_viewport_at(pp) {
+                Some(h) => {
+                    let _ = app.run("mspace", serde_json::json!({"handle": h.hex()}));
+                }
+                None if active_viewport.is_some() => {
+                    let _ = app.run("pspace", serde_json::json!({}));
+                }
+                None => {}
             }
             app.session.pending_window = None;
             app.canvas.press = None;
             app.canvas.list = None;
+            // This pass stops before the drawing is painted: lay the frame out again instead of
+            // showing it, so entering or leaving a viewport never shows an empty (black) frame.
+            ui_ctx.request_discard("entered or left a layout viewport");
             return None;
         }
     }
@@ -766,7 +910,9 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
         }
         _ => false,
     };
-    if inside && selecting && app.session.pending_window.is_none() {
+    // No rollover picking while the view is dragged: the pointer moves, but nothing is picked
+    // until it ends (then the pointer's object is found again).
+    if inside && selecting && app.session.pending_window.is_none() && !navigating(app) {
         if (hover_pos != app.canvas.hover_at || refrozen)
             && let (Some(w), Ok(st)) = (raw_world, app.session.state())
         {
@@ -846,7 +992,7 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                 if press_takes(app, &xf, pos) {
                     let opened = press_at(app, &xf, ui.ctx(), pos, m);
                     app.canvas.press = Some(press::Press::new(pos, opened));
-                } else if !app.session.realtime_zoom_active() && !app.session.realtime_pan_active() {
+                } else if !app.session.realtime_zoom_active() && !app.session.realtime_pan_active() && !app.session.realtime_orbit_active() {
                     // A grip with no command running: clicked when the button comes up. egui
                     // calls a press held longer than 0.8 s a drag, and a slow drawing's frames
                     // can make an ordinary click that long (#2813).
@@ -957,8 +1103,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     }
     let Ok(st) = app.session.state() else { return };
     let view = st.view();
-    let scale = f64::from(rect.height()) / view.height.max(1e-12);
-    let xf = Xf { rect, center: view.center, scale, twist: view.twist };
+    let xf = Xf::of_view(rect, &view);
     app.canvas.xf = Some(xf);
 
     // ---------- input ----------
@@ -977,15 +1122,15 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let PointerInput { hover_pos, mods, middle_down, pressed_primary, pressed_secondary, dbl_primary, .. } = pointer;
     // Re-read the view after navigation.
     let view = app.session.state().map(|s| s.view()).unwrap_or(view);
-    let scale = f64::from(rect.height()) / view.height.max(1e-12);
-    let xf = Xf { rect, center: view.center, scale, twist: view.twist };
+    let xf = Xf::of_view(rect, &view);
+    let scale = xf.scale;
     app.canvas.xf = Some(xf);
     // The paper (display) transform; equal to `xf` except inside an MSPACE viewport.
     let (xf_paper, active_vp) = match app.session.state() {
         Ok(st) => {
             let pv = st.paper_view();
             // Paper space is never twisted.
-            let xp = Xf { rect, center: pv.center, scale: f64::from(rect.height()) / pv.height.max(1e-12), twist: 0.0 };
+            let xp = Xf { rect, center: pv.center, scale: f64::from(rect.height()) / pv.height.max(1e-12), twist: 0.0, cam: None };
             (if st.mspace.is_some() { xp } else { xf }, st.active_viewport().map(|(_, v)| v))
         }
         Err(_) => (xf, None),
@@ -995,6 +1140,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let Some(hatch_dialog) = handle_double_click(
         app,
         DoubleClickContext {
+            ui_ctx: ui.ctx(),
             inside,
             double: dbl_primary,
             hover: hover_pos,
@@ -1068,8 +1214,10 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                 app.cmd.clear_entry();
             }
             // Preserve a snap's viewport origin for DIST, and its deferred curve where needed.
+            let refused = refuse_edge_on_point(app, &xf);
             let result = match app.canvas.snap {
                 Some(hit) => app.session.input_snapped(hit),
+                None if refused => Ok(()),
                 None => app.session.input(Input::Point(p)),
             };
             if let Err(e) = result {
@@ -1199,7 +1347,7 @@ fn settle_before_click(app: &mut CadApp, ui: &egui::Ui, full: Rect) {
 /// and on the drawing with no command running. Grips (with no command running), ZOOM Realtime and
 /// PAN keep their clicks.
 fn press_takes(app: &mut CadApp, xf: &Xf, pos: Pos2) -> bool {
-    if app.session.realtime_zoom_active() || app.session.realtime_pan_active() {
+    if app.session.realtime_zoom_active() || app.session.realtime_pan_active() || app.session.realtime_orbit_active() {
         return false;
     }
     if app.session.prompting() {
@@ -1229,8 +1377,10 @@ fn press_at(app: &mut CadApp, xf: &Xf, ctx: &egui::Context, pos: Pos2, mods: egu
             app.cmd.clear_entry();
         }
         // Preserve a snap's viewport origin for DIST, and its deferred curve where needed.
+        let refused = refuse_edge_on_point(app, xf);
         let result = match app.canvas.snap {
             Some(hit) => app.session.input_snapped(hit),
+            None if refused => Ok(()),
             None => app.session.input(Input::Point(p)),
         };
         if let Err(e) = result {
@@ -1460,3 +1610,8 @@ mod images;
 mod rebuild;
 /// The Edit Reference bar while a reference is edited in place (REFEDIT).
 mod refedit;
+
+/// The name of the view `xf` shows, for the viewport label: Top for a plan view (any twist).
+fn view_name(xf: &Xf) -> &'static str {
+    xf.cam.map_or("Top", |c| c.view_name())
+}

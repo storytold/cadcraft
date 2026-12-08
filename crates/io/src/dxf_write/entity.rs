@@ -833,7 +833,14 @@ fn write_viewport_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper:
         // Within one turn, so a hostile twist (from JSON or MCP) writes a sane angle.
         let twist = cadcraft_geom::norm_angle(v.view_twist());
         // The view centre in display coordinates (turned by the twist).
-        w.p2(12, dxf_ext::model_center_to_dcs(v.view_center, twist));
+        if v.is_plan() {
+            w.p2(12, dxf_ext::model_center_to_dcs(v.view_center, twist));
+        } else {
+            // A 3D view: the target is the view centre on the XY plane, the display centre 0,0.
+            w.p2(12, Vec2::ZERO);
+            w.p(16, v.view_dir.normalized());
+            w.p(17, v.view_center.to3(0.0));
+        }
         w.f(45, v.view_height);
         // View twist (degrees), when the viewport has one.
         if twist != 0.0 {

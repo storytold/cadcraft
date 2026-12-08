@@ -933,7 +933,7 @@ impl Layout {
 }
 
 /// A named view (VIEW table): the centre and size of the area shown, in model space or a layout.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NamedView {
     pub name: String,
@@ -950,11 +950,26 @@ pub struct NamedView {
     /// paper space view whose layout is not known).
     #[serde(default)]
     pub layout: Option<String>,
+    /// View direction, from the view's centre toward the viewer (DXF VIEW group 11); `+Z` (or
+    /// zero) is the plan view.
+    #[serde(default = "plan_dir")]
+    pub dir: Vec3,
+}
+
+impl Default for NamedView {
+    fn default() -> Self {
+        Self { name: String::new(), center: Vec2::ZERO, height: 0.0, width: 0.0, layer_state: None, twist: 0.0, layout: None, dir: plan_dir() }
+    }
+}
+
+/// The plan view direction, `+Z`: the default of a stored view direction.
+fn plan_dir() -> Vec3 {
+    cadcraft_geom::PLAN_DIR
 }
 
 /// One tiled model space viewport of a [`VportConfig`] (a VPORT table record): its corners as
 /// fractions of the drawing area (0,0 lower left to 1,1 upper right) and its view.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VportTile {
     pub min: Vec2,
@@ -967,6 +982,16 @@ pub struct VportTile {
     /// The tile's view twist (radians, counterclockwise; DXF VPORT group 51 in degrees).
     #[serde(default)]
     pub twist: f64,
+    /// The tile's view direction, from its centre toward the viewer (DXF VPORT group 16); `+Z`
+    /// (or zero) is the plan view.
+    #[serde(default = "plan_dir")]
+    pub dir: Vec3,
+}
+
+impl Default for VportTile {
+    fn default() -> Self {
+        Self { min: Vec2::ZERO, max: Vec2::ZERO, center: Vec2::ZERO, height: 0.0, aspect: 0.0, twist: 0.0, dir: plan_dir() }
+    }
 }
 
 /// A model space viewport configuration (VPORTS): `*Active` is the one shown, other names are

@@ -246,6 +246,16 @@ pub fn stretch_grip(kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityK
                 return None;
             }
             let c = to.mid(opposite);
+            // The frame moves over the sheet; what it shows stays where it was on the paper, at the
+            // same scale: the new centre shows the model point the old view had under it, and the
+            // view height keeps paper units per model unit.
+            let k = v.view_height / v.height.max(EPS);
+            let view_center = v.paper_to_model(c);
+            let view_height = h * k;
+            if view_center.is_finite() && view_height.is_finite() && view_height > 0.0 {
+                v.view_center = view_center;
+                v.view_height = view_height;
+            }
             set_xy(&mut v.center, c);
             v.width = w;
             v.height = h;
