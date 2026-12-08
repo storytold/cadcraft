@@ -696,13 +696,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cadcraft-color"
-version = "0.21.0"
-dependencies = [
- "serde",
-]
-
-[[package]]
 name = "cadcraft-collab"
 version = "0.21.0"
 dependencies = [
@@ -730,6 +723,13 @@ dependencies = [
  "cadcraft-io",
  "serde",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "cadcraft-color"
+version = "0.21.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
