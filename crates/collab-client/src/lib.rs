@@ -11,6 +11,10 @@
 //! both ends of a link inside one process, so the session's resend, reconnect and gap paths are
 //! exercised without a server. The wire format and the socket are added behind the trait later.
 //!
+//! [`Presence`] keeps who else is in the session and where they are. It is ephemeral and latest
+//! wins per window: it never enters a version, the journal or a snapshot, and an answer that
+//! stopped coming disappears after the time to live without a leave message.
+//!
 //! The driver does not execute commands locally. The authoritative result is the server's, and a
 //! replica that applied the same command itself could diverge from it (a global solver, derived
 //! geometry). Optimistic execution belongs on top of this layer, with a rollback to the
@@ -40,10 +44,12 @@
 #![forbid(unsafe_code)]
 
 mod driver;
+mod presence;
 mod session;
 mod transport;
 
+pub use cadcraft_collab::{Change, CollabError};
 pub use driver::{Driver, DriverError, Event, Status};
+pub use presence::{Participant, Presence, Role};
 pub use session::{Outcome, Session};
 pub use transport::{Incoming, Loopback, Outgoing, Transport, TransportError};
-pub use cadcraft_collab::{Change, CollabError};

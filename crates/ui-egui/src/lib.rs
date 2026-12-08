@@ -27,9 +27,9 @@ pub mod chrome;
 pub mod clipboard;
 pub mod closing;
 // The shared-session seam (RFC-0020); the feature is off by default.
+pub mod cmdline;
 #[cfg(feature = "collab")]
 pub mod collab;
-pub mod cmdline;
 pub mod context_menu;
 pub mod control;
 pub mod credits;
@@ -293,6 +293,10 @@ pub struct CadApp {
     pub options: options::UiOptions,
     pub services: Services,
     pub canvas: canvas::CanvasState,
+    /// The shared session (RFC-0020): off until the host starts it, and compiled out without the
+    /// `collab` feature.
+    #[cfg(feature = "collab")]
+    pub collab: collab::Collab,
     /// Desktop HID status and navigation preferences; the web host supplies no HID backend.
     pub spacemouse: spacemouse::State,
     /// Calculator data shared by its floating and docked views; durable fields live in prefs.
@@ -391,6 +395,8 @@ impl CadApp {
             options: options::UiOptions::default(),
             services,
             canvas: canvas::CanvasState::default(),
+            #[cfg(feature = "collab")]
+            collab: collab::Collab::disabled(),
             spacemouse: spacemouse::State::default(),
             quickcalc: palettes::quickcalc::State::default(),
             cmd: cmdline::CmdLine::default(),
@@ -1125,6 +1131,8 @@ impl CadApp {
         control::begin_frame(ui.ctx());
         let t = theme::Tokens::get();
         chrome::title_and_toolbar(self, ui);
+        #[cfg(feature = "collab")]
+        self.collab.show(ui.ctx());
         if self.ui.in_window_menu {
             menus::menu_bar(self, ui);
         }

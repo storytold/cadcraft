@@ -1,13 +1,15 @@
-//! The shared session behind the `collab` feature: the flag, the driver and the sync words.
+//! The shared session behind the `collab` feature: the flag, the driver, the participants and
+//! the sync words.
 //!
 //! The feature is off by default, so a build without it has no session code and stays the
 //! single-user editor it was. When the app enables it, [`Collab`] owns the transport-free
-//! [`Driver`] and reports the state the cabinet's `session-state.status` carries. The socket,
-//! the host bridge and the participant list are added on top; this module only fixes the seam
-//! and the words, so the front end never invents its own sync vocabulary.
+//! [`Driver`] and the participants the host publishes, and reports the state the cabinet's
+//! `session-state.status` carries. The socket and the host bridge are added on top; this module
+//! only fixes the seam and the words, so the front end never invents its own sync vocabulary.
 
-use cadcraft_collab_client::{Driver, Event, Status};
+use cadcraft_collab_client::{Driver, Event, Participant, Presence, Role, Status};
 use cadcraft_doc::Drawing;
+use egui::{Color32, Sense, pos2, vec2};
 
 /// The word a build with the session seam enabled shows for a state, in the cabinet contract's
 /// vocabulary: `synced`, `pending`, `offline` or `error`.
@@ -45,21 +47,60 @@ impl SyncStatus {
     }
 }
 
+/// A stable colour per actor, so the same person keeps it for the whole session. The host's own
+/// colour wins when it names a `#rrggbb`; anything else falls back to the palette rather than
+/// guessing a colour format.
+fn colour_for(actor: &str) -> Color32 {
+    const PALETTE: [Color32; 8] = [
+        Color32::from_rgb(0x1E, 0x88, 0xE5),
+        Color32::from_rgb(0xE5, 0x39, 0x35),
+        Color32::from_rgb(0x43, 0xA0, 0x47),
+        Color32::from_rgb(0xFB, 0x8C, 0x00),
+        Color32::from_rgb(0x8E, 0x24, 0xAA),
+        Color32::from_rgb(0x00, 0xAC, 0xC1),
+        Color32::from_rgb(0xD8, 0x1B, 0x60),
+        Color32::from_rgb(0x6D, 0x4C, 0x41),
+    ];
+    let mut hash = 0u32;
+    for byte in actor.as_bytes() {
+        hash = hash.wrapping_mul(31).wrapping_add(u32::from(*byte));
+    }
+    PALETTE[(hash as usize) % PALETTE.len()]
+}
+
+fn participant_colour(participant: &Participant) -> Color32 {
+    participant.colour.as_deref().and_then(hex_colour).unwrap_or_else(|| colour_for(&participant.actor))
+}
+
+fn hex_colour(colour: &str) -> Option<Color32> {
+    let hex = colour.strip_prefix('#')?;
+    if hex.len() != 6 {
+        return None;
+    }
+    let value = u32::from_str_radix(hex, 16).ok()?;
+    Some(Color32::from_rgb((value >> 16) as u8, (value >> 8) as u8, value as u8))
+}
+
 /// The shared session as the front end holds it: off until the app enables it.
 #[derive(Debug)]
 pub struct Collab {
     driver: Option<Driver>,
+    /// Who else is in the session, as the host last reported them.
+    presence: Presence,
+    /// Whether the participants window is open.
+    open: bool,
 }
 
 impl Collab {
-    /// The feature is off: no driver, no requests, no session words beyond `offline`.
+    /// The feature is off: no driver, no requests, no participants beyond the local one, and no
+    /// session words beyond `offline`.
     pub fn disabled() -> Self {
-        Collab { driver: None }
+        Collab { driver: None, presence: Presence::default(), open: false }
     }
 
     /// The session is on: a replica of `drawing` at `version`, waiting for its first answer.
     pub fn start(drawing: Drawing, version: u64) -> Self {
-        Collab { driver: Some(Driver::connecting(drawing, version)) }
+        Collab { driver: Some(Driver::connecting(drawing, version)), presence: Presence::default(), open: false }
     }
 
     /// Whether the app turned the session on.
@@ -82,14 +123,87 @@ impl Collab {
         SyncStatus::of(self.driver.as_ref().map(Driver::status))
     }
 
+    /// Whether the participants window is open.
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// Open or close the participants window; `on` is the command's `on` parameter, if any.
+    pub fn toggle(&mut self, on: Option<bool>) -> bool {
+        self.open = on.unwrap_or(!self.open);
+        self.open
+    }
+
+    /// Take the host's latest answer about one participant's window, replacing the one before it.
+    pub fn publish(&mut self, participant: Participant, now_ms: u64) -> Option<Participant> {
+        self.presence.publish(participant, now_ms)
+    }
+
+    /// Who else is in the session now, expired answers dropped.
+    pub fn participants(&self, now_ms: u64) -> Vec<&Participant> {
+        self.presence.visible(now_ms).collect()
+    }
+
     /// Apply a change set the host delivered; no-op when the feature is off.
     pub fn apply(&mut self, version: u64, changes: &[cadcraft_collab_client::Change]) -> Option<Result<Event, cadcraft_collab_client::DriverError>> {
         self.driver.as_mut().map(|driver| driver.broadcast(version, changes))
     }
 
-    /// Turn the session off again; a queued request is dropped with the session.
+    /// Turn the session off again; a queued request and the participants are dropped with it.
     pub fn stop(&mut self) {
         self.driver = None;
+        self.presence.clear();
+    }
+
+    /// Draw the participants window when it is open, and drop the answers that stopped coming.
+    pub fn show(&mut self, ctx: &egui::Context) {
+        let now = crate::now_ms().max(0.0) as u64;
+        self.presence.expire(now);
+        if !self.open {
+            return;
+        }
+        let mut open = self.open;
+        let status = self.status();
+        let participants = self.participants(now);
+        egui::Window::new(crate::i18n::t("Participants"))
+            .id(egui::Id::new("cc_collab_presence"))
+            .open(&mut open)
+            .default_width(260.0)
+            .resizable(true)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(crate::i18n::t("Shared session:"));
+                    ui.label(egui::RichText::new(status.word()).strong());
+                });
+                if !self.is_enabled() {
+                    ui.weak(crate::i18n::t("No shared session is connected."));
+                }
+                ui.separator();
+                if participants.is_empty() {
+                    ui.weak(crate::i18n::t("No one else is in this drawing."));
+                    return;
+                }
+                for participant in &participants {
+                    ui.horizontal(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover());
+                        ui.painter().circle_filled(pos2(rect.center().x, rect.center().y), 4.0, participant_colour(participant));
+                        ui.label(egui::RichText::new(&participant.name).strong());
+                        ui.weak(crate::i18n::t(match participant.role {
+                            Role::Editor => "Editor",
+                            Role::Viewer => "Viewer",
+                        }));
+                    });
+                    let mut where_they_are = format!("{} · {}", participant.space, participant.layer);
+                    if let Some([x, y]) = participant.cursor {
+                        where_they_are.push_str(&format!(" · {x:.2}, {y:.2}"));
+                    }
+                    ui.indent(("cc_collab_participant", &participant.actor, &participant.window), |ui| {
+                        ui.weak(where_they_are);
+                    });
+                    ui.add_space(4.0);
+                }
+            });
+        self.open = open;
     }
 }
 
@@ -103,6 +217,7 @@ mod tests {
         assert!(!collab.is_enabled());
         assert!(collab.driver().is_none());
         assert_eq!(collab.status().word(), "offline");
+        assert!(collab.participants(0).is_empty());
     }
 
     #[test]
@@ -132,5 +247,49 @@ mod tests {
         collab.stop();
         assert!(!collab.is_enabled());
         assert_eq!(collab.status().word(), "offline");
+    }
+
+    #[test]
+    fn the_participants_window_opens_and_closes_with_the_command() {
+        let mut collab = Collab::disabled();
+        assert!(!collab.is_open());
+        assert!(collab.toggle(None), "no parameter flips the window");
+        assert!(!collab.toggle(None));
+        assert!(collab.toggle(Some(true)), "an explicit on opens it");
+        assert!(!collab.toggle(Some(false)), "and an explicit off closes it");
+    }
+
+    #[test]
+    fn participants_are_the_latest_answer_per_window() {
+        let mut collab = Collab::disabled();
+        collab.publish(Participant::new("ann", "w1"), 1_000);
+        let mut moved = Participant::new("ann", "w1");
+        moved.space = "Sheet".into();
+        collab.publish(moved, 1_500);
+        collab.publish(Participant::new("bob", "w1"), 1_600);
+
+        let participants = collab.participants(1_700);
+        assert_eq!(participants.len(), 2, "two actors, one window each");
+        assert_eq!(participants[0].actor, "ann");
+        assert_eq!(participants[0].space, "Sheet", "the later answer replaced the earlier one");
+        assert_eq!(participants[1].actor, "bob");
+    }
+
+    #[test]
+    fn a_participant_that_stopped_talking_disappears() {
+        let mut collab = Collab::disabled();
+        collab.publish(Participant::new("ann", "w1"), 0);
+        assert_eq!(collab.participants(1_000).len(), 1);
+        assert!(collab.participants(60_000).is_empty(), "presence expires without a leave message");
+    }
+
+    #[test]
+    fn a_host_colour_wins_and_an_unknown_form_falls_back_to_the_palette() {
+        let mut participant = Participant::new("ann", "w1");
+        assert_eq!(participant_colour(&participant), colour_for("ann"));
+        participant.colour = Some("#112233".into());
+        assert_eq!(participant_colour(&participant), Color32::from_rgb(0x11, 0x22, 0x33));
+        participant.colour = Some("rebeccapurple".into());
+        assert_eq!(participant_colour(&participant), colour_for("ann"));
     }
 }

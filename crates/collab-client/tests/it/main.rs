@@ -235,10 +235,7 @@ fn a_snapshot_puts_the_replica_back_in_step_and_resends_the_outbox() {
     // The room answers the repeated ids from its window; the replica does not move again.
     session.transport_mut().answer(9, &[], Some("a1"));
     session.transport_mut().answer(9, &[], None);
-    assert_eq!(
-        session.poll(),
-        vec![Outcome::Event(Event::Repeated { version: 9 }), Outcome::Event(Event::Repeated { version: 9 })]
-    );
+    assert_eq!(session.poll(), vec![Outcome::Event(Event::Repeated { version: 9 }), Outcome::Event(Event::Repeated { version: 9 })]);
     let outbox = session.driver().outbox();
     assert_eq!(outbox.len(), 1);
     assert_eq!(outbox[0], "a2");
@@ -349,4 +346,79 @@ fn a_poisoned_replica_stays_in_error_through_a_reconnect_and_a_refusal() {
 
     driver.resync(Drawing::new_metric(), 2);
     assert_eq!(driver.status(), Status::InSync, "a snapshot is the repair");
+}
+
+/// Presence is latest-wins per window: a second answer from the same window replaces the first
+/// instead of adding a second row.
+#[test]
+fn the_latest_presence_answer_per_window_wins() {
+    use cadcraft_collab_client::{Participant, Presence, Role};
+    use std::time::Duration;
+
+    let mut presence = Presence::new(Duration::from_secs(30));
+    let mut ann = Participant::new("ann", "w1");
+    ann.space = "Model".into();
+    assert_eq!(presence.publish(ann, 1_000), None, "the first answer is a join");
+
+    let mut moved = Participant::new("ann", "w1");
+    moved.space = "Sheet".into();
+    moved.role = Role::Viewer;
+    let replaced = presence.publish(moved, 1_200).expect("the earlier answer");
+    assert_eq!(replaced.space, "Model");
+    assert_eq!(presence.len(), 1);
+
+    let visible: Vec<_> = presence.visible(1_300).collect();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].space, "Sheet");
+    assert_eq!(visible[0].role, Role::Viewer);
+}
+
+/// One person with two windows is two participants: closing one leaves the other in the list.
+#[test]
+fn one_persons_windows_are_separate_participants() {
+    use cadcraft_collab_client::{Participant, Presence};
+    use std::time::Duration;
+
+    let mut presence = Presence::new(Duration::from_secs(30));
+    presence.publish(Participant::new("ann", "w1"), 0);
+    presence.publish(Participant::new("ann", "w2"), 0);
+    presence.publish(Participant::new("bob", "w1"), 0);
+    assert_eq!(presence.visible(0).count(), 3);
+
+    assert_eq!(presence.remove("ann", "w1").map(|p| p.window), Some("w1".to_string()));
+    let left: Vec<_> = presence.visible(0).map(|p| (p.actor.as_str(), p.window.as_str())).collect();
+    assert_eq!(left, [("ann", "w2"), ("bob", "w1")]);
+}
+
+/// A window that stopped sending answers disappears after the time to live, without a leave.
+#[test]
+fn presence_expires_without_a_leave_message() {
+    use cadcraft_collab_client::{Participant, Presence};
+    use std::time::Duration;
+
+    let mut presence = Presence::new(Duration::from_secs(30));
+    presence.publish(Participant::new("ann", "w1"), 1_000);
+    assert_eq!(presence.len(), 1);
+    assert_eq!(presence.visible(30_999).count(), 1, "younger than the time to live");
+    assert_eq!(presence.visible(31_000).count(), 0, "the answer is too old to show");
+    assert_eq!(presence.expire(31_000), 1, "and the store drops it");
+    assert!(presence.is_empty());
+    assert_eq!(presence.expire(31_000), 0, "expiring twice drops nothing more");
+}
+
+/// A participant starts as an editor in model space on layer 0, so a window that joins before
+/// naming its view is still drawable and safe to show.
+#[test]
+fn a_new_participant_has_a_usable_default_view() {
+    use cadcraft_collab_client::{Participant, Role};
+
+    let participant = Participant::new("ann", "w1");
+    assert_eq!(participant.actor, "ann");
+    assert_eq!(participant.name, "ann");
+    assert_eq!(participant.role, Role::Editor);
+    assert_eq!(participant.role.word(), "editor");
+    assert_eq!(participant.space, "Model");
+    assert_eq!(participant.layer, "0");
+    assert_eq!(participant.cursor, None);
+    assert_eq!(Role::Viewer.word(), "viewer");
 }
