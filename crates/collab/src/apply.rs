@@ -120,6 +120,31 @@ pub fn apply(drawing: &mut Drawing, changes: &[Change]) -> Result<(), CollabErro
             Change::TableDelete { kind: RecordKind::Block, .. } => {
                 return Err(CollabError::InvalidName("a block travels whole; it is not deleted through the record registry".into()));
             }
+            Change::HeaderSet { name, value } => {
+                let key = crate::change::canonical_header(name);
+                if !crate::change::is_shared_header(&key) {
+                    return Err(CollabError::InvalidName(format!("header variable `{name}` is not shared")));
+                }
+                match value {
+                    Some(value) => drawing.header.set(&key, value.clone()),
+                    None => {
+                        let _ = drawing.header.vars.remove(&key);
+                    }
+                }
+            }
+            Change::ActiveLayout { name } => {
+                drawing.active_layout = match name {
+                    None => None,
+                    Some(name) => {
+                        let layout = drawing
+                            .layouts
+                            .iter()
+                            .find(|layout| layout.name.eq_ignore_ascii_case(name))
+                            .ok_or_else(|| CollabError::NoRecord(RecordKind::Layout, name.clone()))?;
+                        Some(layout.name.clone())
+                    }
+                };
+            }
             Change::LayoutCreate { name, tab_order, properties, .. } => {
                 if drawing.layouts.iter().any(|l| l.name.eq_ignore_ascii_case(name)) {
                     return Err(CollabError::DuplicateName(RecordKind::Layout, name.clone()));

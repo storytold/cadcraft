@@ -1,6 +1,6 @@
 use cadcraft_doc::color::Color;
 use cadcraft_doc::geom::Vec3;
-use cadcraft_doc::{Common, Drawing, Entity, EntityKind, Handle, Layer, Layout, Point, Space, Ucs};
+use cadcraft_doc::{Common, Drawing, Entity, EntityKind, HVal, Handle, Layer, Layout, Point, Space, Ucs};
 
 use crate::{Anchor, Change, CollabError, RecordId, RecordKind, TableRegistry, TableRenames, apply, diff, diff_tables};
 
@@ -674,4 +674,91 @@ fn a_layer_name_keeps_the_drawing_spelling() {
     apply(&mut drawing, &[create]).unwrap();
     let stored = drawing.layers.iter().find(|l| l.name == " WALLS ").unwrap();
     assert_eq!(stored.color, Color::Index(2), "the properties find the layer by the name it was created with");
+}
+
+/// A header setting travels as one change, a new variable arrives, and an undo removes it again.
+#[test]
+fn header_settings_travel_and_an_undo_removes_them() {
+    let mut before = Drawing::new_metric();
+    before.header.set_f64("LTSCALE", 1.0);
+    let mut after = before.clone();
+    after.header.set_f64("LTSCALE", 2.0);
+    after.header.set_str("CUSTOMVAR", "on");
+
+    let mut registry = TableRegistry::new();
+    let changes = crate::diff_all(&before, &after, &mut registry, &TableRenames::default()).unwrap();
+    assert!(
+        changes.iter().any(|c| matches!(c, Change::HeaderSet { name, value: Some(HVal::Real(v)) } if name == "LTSCALE" && *v == 2.0)),
+        "{changes:?}"
+    );
+    assert!(
+        changes.iter().any(|c| matches!(c, Change::HeaderSet { name, value: Some(HVal::Str(v)) } if name == "CUSTOMVAR" && v == "on")),
+        "{changes:?}"
+    );
+
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.header, after.header);
+
+    // The undo removes the variable that did not exist before, rather than leaving it behind.
+    let changes = crate::diff_all(&applied, &before, &mut registry, &TableRenames::default()).unwrap();
+    assert!(changes.iter().any(|c| matches!(c, Change::HeaderSet { name, value: None } if name == "CUSTOMVAR")), "{changes:?}");
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.header, before.header);
+}
+
+/// The saved view, the derived extents, the handle seed and the participant's current settings
+/// stay local: syncing them would move another participant's camera, reuse handles or change the
+/// layer and colour they draw with.
+#[test]
+fn the_view_extents_handles_and_current_settings_do_not_travel() {
+    let before = Drawing::new_metric();
+    let mut after = before.clone();
+    after.header.set_saved_view(cadcraft_doc::geom::Vec2::new(5.0, 5.0), 10.0);
+    after.header.set("EXTMIN", HVal::Point(cadcraft_doc::geom::Vec3::new(1.0, 2.0, 0.0)));
+    after.header.set_str("CLAYER", "Walls");
+    after.header.set_str("CECOLOR", "1");
+    after.handseed += 100;
+
+    let changes = crate::diff_all(&before, &after, &mut TableRegistry::new(), &TableRenames::default()).unwrap();
+    assert!(!changes.iter().any(|c| matches!(c, Change::HeaderSet { .. })), "{changes:?}");
+    assert!(!changes.iter().any(|c| matches!(c, Change::ActiveLayout { .. })), "{changes:?}");
+}
+
+/// The active layout is part of the file, so a replica follows it; a switch back to model space
+/// travels as `None`.
+#[test]
+fn the_active_layout_travels_with_the_file() {
+    let mut before = Drawing::new_metric();
+    before.layouts.push(Layout::new("Sheet", 1));
+    before.layouts.push(Layout::new("Plan", 2));
+    let mut after = before.clone();
+    after.active_layout = Some("SHEET".into());
+
+    let mut registry = TableRegistry::new();
+    let changes = crate::diff_all(&before, &after, &mut registry, &TableRenames::default()).unwrap();
+    assert!(changes.iter().any(|c| matches!(c, Change::ActiveLayout { name: Some(name) } if name == "SHEET")), "{changes:?}");
+
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.active_layout.as_deref(), Some("Sheet"), "the drawing's spelling wins");
+
+    applied.active_layout = None;
+    let changes = crate::diff_all(&after, &applied, &mut registry, &TableRenames::default()).unwrap();
+    assert_eq!(changes.as_slice(), [Change::ActiveLayout { name: None }]);
+    let mut back = before.clone();
+    apply(&mut back, &changes).unwrap();
+    assert_eq!(back.active_layout, None);
+}
+
+/// A change that names a local variable or a missing layout is a protocol error: applying it
+/// would desynchronise the replica, so the caller resynchronises instead.
+#[test]
+fn a_local_header_variable_and_a_missing_layout_are_refused() {
+    let mut drawing = Drawing::new_metric();
+    let local = Change::HeaderSet { name: "HANDSEED".into(), value: Some(HVal::Int(5)) };
+    assert!(matches!(apply(&mut drawing, &[local]), Err(CollabError::InvalidName(_))));
+
+    let missing = Change::ActiveLayout { name: Some("NoSuchLayout".into()) };
+    assert!(matches!(apply(&mut drawing, &[missing]), Err(CollabError::NoRecord(RecordKind::Layout, _))));
 }

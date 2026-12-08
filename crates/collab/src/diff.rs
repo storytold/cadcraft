@@ -1,12 +1,12 @@
 //! The change set between two states of a drawing.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use cadcraft_doc::{Drawing, Entity, Handle, Space};
+use cadcraft_doc::{Drawing, Entity, HVal, Handle, Space};
 
 use crate::CollabError;
-use crate::change::{Anchor, Change};
+use crate::change::{Anchor, Change, canonical_header, is_shared_header};
 use crate::table::{RecordKind, TableRegistry, TableRenames, explained_by_rename};
 
 /// What a client must apply to turn `before` into `after`, in `space`.
@@ -24,9 +24,10 @@ pub fn diff(before: &Drawing, after: &Drawing, space: &Space) -> Result<Vec<Chan
 ///
 /// The order is what `apply` needs, not what `diff_tables` happens to produce: creations, renames
 /// and property updates first (an entity may name a new layer, or land in a new layout), then the
-/// entity changes, then the cascading table deletions. A deletion last means an entity that moved
-/// off a deleted layer is replaced before the layer's cascade removes what is left on it, and a
-/// transfer between spaces deletes its old copy before creating the new one.
+/// header and active-layout changes, then the entity changes, then the cascading table deletions.
+/// A deletion last means an entity that moved off a deleted layer is replaced before the layer's
+/// cascade removes what is left on it, and a transfer between spaces deletes its old copy before
+/// creating the new one.
 ///
 /// `registry` hands out session-scoped record identifiers (ADR 0002); `renames` lists the renames
 /// the server performed, so a rename is one change and every entity whose layer name followed it is
@@ -37,6 +38,7 @@ pub fn diff_all(before: &Drawing, after: &Drawing, registry: &mut TableRegistry,
     let (destructive, mut changes): (Vec<Change>, Vec<Change>) = diff_tables(before, after, registry, renames)
         .into_iter()
         .partition(|change| matches!(change, Change::TableDelete { .. } | Change::LayoutDelete { .. }));
+    changes.extend(diff_header(before, after));
 
     let deleted_layers = deleted_layers(before, after, renames);
     let pairs = paired_spaces(before, after, renames);
@@ -99,6 +101,40 @@ pub fn diff_all(before: &Drawing, after: &Drawing, registry: &mut TableRegistry,
     changes.extend(rest);
     changes.extend(destructive);
     Ok(changes)
+}
+
+/// Header variables and the active layout that changed between the two states.
+///
+/// Only the drawing's settings are compared: see `is_shared_header` for what stays with the
+/// participant. A variable that disappeared is removed, so an undo of a `setvar` converges. The
+/// active layout is part of the file, so a file round-trip keeps it and a replica follows it; a
+/// participant's own tab is presence, not this field.
+pub fn diff_header(before: &Drawing, after: &Drawing) -> Vec<Change> {
+    let mut changes = Vec::new();
+    let old: BTreeMap<String, &HVal> = before.header.vars.iter().map(|(name, value)| (canonical_header(name), value)).collect();
+    let new: BTreeMap<String, &HVal> = after.header.vars.iter().map(|(name, value)| (canonical_header(name), value)).collect();
+    for (name, value) in &new {
+        if !is_shared_header(name) {
+            continue;
+        }
+        if old.get(name).copied() != Some(*value) {
+            changes.push(Change::HeaderSet { name: name.clone(), value: Some((**value).clone()) });
+        }
+    }
+    for name in old.keys() {
+        if is_shared_header(name) && !new.contains_key(name) {
+            changes.push(Change::HeaderSet { name: name.clone(), value: None });
+        }
+    }
+    let same_active = match (before.active_layout.as_deref(), after.active_layout.as_deref()) {
+        (None, None) => true,
+        (Some(old), Some(new)) => old.eq_ignore_ascii_case(new),
+        _ => false,
+    };
+    if !same_active {
+        changes.push(Change::ActiveLayout { name: after.active_layout.clone() });
+    }
+    changes
 }
 
 /// Named records created or deleted between the two states, plus the renames the server declared.

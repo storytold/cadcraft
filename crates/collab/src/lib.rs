@@ -8,7 +8,10 @@
 //! their draw order. Table operations (layers, styles, blocks, layouts) are variants of the same
 //! [`Change`] rather than a separate change-set type, and [`diff_all`] places creations, renames
 //! and property updates before the entity changes and cascading deletions after them, in one
-//! stream; keeping a rename as one change, not a delete plus a create, follows ADR 0002.
+//! stream; keeping a rename as one change, not a delete plus a create, follows ADR 0002. Drawing
+//! header variables and the active layout travel the same way, except the values that belong to a
+//! participant (the saved view, the current layer and object settings) or to the server (the
+//! handle seed) and the extents derived from the geometry.
 //!
 //! Identifiers are the drawing's own [`Handle`]s: they are unique per drawing, survive a
 //! save/load round trip and are never reused within a session. The server allocates them and a
@@ -47,6 +50,6 @@ mod tests;
 pub use apply::apply;
 pub use change::{Anchor, Change};
 pub use context::OpContext;
-pub use diff::{diff, diff_all, diff_tables};
+pub use diff::{diff, diff_all, diff_header, diff_tables};
 pub use error::CollabError;
 pub use table::{RecordId, RecordKind, TableRegistry, TableRenames};

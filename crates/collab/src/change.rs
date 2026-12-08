@@ -1,6 +1,6 @@
 //! One change to a drawing, and where in the draw order it belongs.
 
-use cadcraft_doc::{Entity, Handle, Space};
+use cadcraft_doc::{Entity, HVal, Handle, Space};
 use serde::{Deserialize, Serialize};
 
 use serde_json::Value;
@@ -61,6 +61,21 @@ pub enum Change {
     },
     /// A named record deleted; its objects go with it.
     TableDelete { kind: RecordKind, id: RecordId, name: String },
+    /// A drawing-scoped header variable set, or removed when `value` is `None`.
+    ///
+    /// Only the drawing's own settings travel: the saved view, the derived extents, the handle
+    /// seed and the participant's current layer and object settings stay local. `name` is without
+    /// the `$` and is stored uppercase, as the header stores it.
+    HeaderSet {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<HVal>,
+    },
+    /// The layout a file marks active; `None` is model space.
+    ActiveLayout {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
     /// A layout (paper space) created.
     LayoutCreate {
         id: RecordId,
@@ -93,4 +108,36 @@ pub enum Change {
     /// Without this change an undo of a block creation would leave the definition on every
     /// replica, and a later insert of the same name would differ from the authoritative drawing.
     BlockDelete { name: String },
+}
+
+/// The header's spelling of a variable name: no `$`, uppercase.
+pub(crate) fn canonical_header(name: &str) -> String {
+    name.trim().trim_start_matches('$').to_ascii_uppercase()
+}
+
+/// Whether a header variable is the drawing's, not a participant's or a derived value.
+///
+/// The saved view is where this participant looks (presence carries that), the extents are
+/// derived from the geometry, the handle seed belongs to the server that allocates handles, and
+/// the current layer and object settings are personal: presence already reports the layer, and a
+/// remote participant's colour or linetype must not move the local one.
+pub(crate) fn is_shared_header(name: &str) -> bool {
+    const LOCAL: [&str; 14] = [
+        "HANDSEED",
+        "EXTMIN",
+        "EXTMAX",
+        "VIEWCTR",
+        "VIEWSIZE",
+        "VIEWTWIST",
+        "VIEWDIR",
+        "TARGET",
+        "VPOINT",
+        "CLAYER",
+        "CECOLOR",
+        "CELTYPE",
+        "CELWEIGHT",
+        "CELTSCALE",
+    ];
+    let key = canonical_header(name);
+    !key.is_empty() && !LOCAL.contains(&key.as_str())
 }
