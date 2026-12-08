@@ -639,7 +639,7 @@ fn value_box(ui: &mut egui::Ui, text: &str, combo: bool, enabled: bool) -> egui:
 fn edit_field(ui: &mut egui::Ui, id: egui::Id, value: String) -> Option<String> {
     let mut buf = crate::control::field_buffer(ui, id, &value);
     let w = ui.available_width() - 10.0;
-    let te = id.with("te");
+    let te = crate::control::field_editor_id(ui.ctx(), id);
     let resp = ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut buf).id(te).font(crate::theme::body()));
     crate::control::field_result(ui, &resp, id, &buf, &value)
 }
@@ -2165,7 +2165,8 @@ mod tests {
         let value = "old";
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0));
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
-            ui.memory_mut(|memory| memory.request_focus(id.with("te")));
+            let te = crate::control::field_editor_id(ui.ctx(), id);
+            ui.memory_mut(|memory| memory.request_focus(te));
             let _ = edit_field(ui, id, value.to_string());
         });
         out.textures_delta.clear();
@@ -2189,7 +2190,7 @@ mod tests {
             assert_eq!(edit_field(ui, id, value.to_string()), None, "still waiting for the user");
         });
         out.textures_delta.clear();
-        assert_eq!(ctx.memory(|memory| memory.focused()), Some(id.with("te")), "the kept field gets focus again");
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(crate::control::field_editor_id(&ctx, id)), "the kept field gets focus again");
         let enter =
             |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events: vec![enter(true), enter(false)], ..Default::default() }, |ui| {
@@ -2251,7 +2252,8 @@ mod tests {
         let value = "old";
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0));
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
-            ui.memory_mut(|memory| memory.request_focus(id.with("te")));
+            let te = crate::control::field_editor_id(ui.ctx(), id);
+            ui.memory_mut(|memory| memory.request_focus(te));
             let _ = edit_field(ui, id, value.to_string());
         });
         out.textures_delta.clear();
@@ -2280,7 +2282,8 @@ mod tests {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0));
         crate::control::note_field_drawing(&ctx, 1);
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
-            ui.memory_mut(|memory| memory.request_focus(id.with("te")));
+            let te = crate::control::field_editor_id(ui.ctx(), id);
+            ui.memory_mut(|memory| memory.request_focus(te));
             let _ = edit_field(ui, id, "mine".to_string());
         });
         out.textures_delta.clear();
@@ -2301,7 +2304,7 @@ mod tests {
         out.textures_delta.clear();
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
             assert_eq!(edit_field(ui, id, "other".to_string()), None, "another drawing writes nothing");
-            assert_ne!(ui.memory(|memory| memory.focused()), Some(id.with("te")), "no focus from the kept draft");
+            assert_ne!(ui.memory(|memory| memory.focused()), Some(crate::control::field_editor_id(ui.ctx(), id)), "no focus from the kept draft");
         });
         out.textures_delta.clear();
         assert_eq!(crate::control::field_draft(&ctx, id), None);
@@ -2311,6 +2314,53 @@ mod tests {
             assert_eq!(edit_field(ui, id, "other".to_string()), None, "Enter writes nothing from the first drawing")
         });
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn a_property_editor_does_not_take_text_queued_for_the_previous_drawing() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("drawing-property-edit");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0));
+        crate::control::note_field_drawing(&ctx, 1);
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            let te = crate::control::field_editor_id(ui.ctx(), id);
+            ui.memory_mut(|memory| memory.request_focus(te));
+            let _ = edit_field(ui, id, "mine".to_string());
+        });
+        out.textures_delta.clear();
+        let mut out =
+            ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events: vec![egui::Event::Text(" typed".into())], ..Default::default() }, |ui| {
+                let _ = edit_field(ui, id, "mine".to_string());
+            });
+        out.textures_delta.clear();
+        assert_eq!(crate::control::field_draft(&ctx, id).as_deref(), Some("mine typed"));
+        // The drawing changes before the palette draws, while the field still has focus from the
+        // previous drawing. Text queued in this pass must not reach the new drawing's field.
+        crate::control::note_field_drawing(&ctx, 2);
+        let enter =
+            |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        let mut committed = None;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::Text(" leaked".into()), enter(true), enter(false)],
+                ..Default::default()
+            },
+            |ui| {
+                committed = edit_field(ui, id, "other".to_string());
+            },
+        );
+        out.textures_delta.clear();
+        assert_eq!(committed, None, "text queued before the switch is not committed to the new drawing");
+        let other = crate::control::field_editor_id(&ctx, id);
+        assert_ne!(ctx.memory(|memory| memory.focused()), Some(other), "the new drawing's field does not inherit the old focus");
+        assert_eq!(crate::control::field_draft(&ctx, id), None, "the new drawing keeps no draft from the old one");
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            assert_eq!(edit_field(ui, id, "other".to_string()), None, "and no later pass writes it");
+        });
+        out.textures_delta.clear();
+        crate::control::note_field_drawing(&ctx, 1);
+        assert_eq!(crate::control::field_draft(&ctx, id).as_deref(), Some("mine typed"), "the first drawing keeps its edit");
     }
 
     #[test]

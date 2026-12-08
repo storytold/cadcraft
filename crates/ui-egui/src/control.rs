@@ -153,6 +153,12 @@ fn field_key(ctx: &egui::Context, id: egui::Id) -> egui::Id {
     id.with(drawing)
 }
 
+/// The editor id for a field, keyed by the drawing its draft belongs to: focus and queued input
+/// stay with the drawing the field shows.
+pub(crate) fn field_editor_id(ctx: &egui::Context, id: egui::Id) -> egui::Id {
+    field_key(ctx, id).with("te")
+}
+
 /// The text a field shows: its kept draft, or the value it was given.
 pub(crate) fn field_buffer(ui: &egui::Ui, id: egui::Id, value: &str) -> String {
     let key = field_key(ui.ctx(), id);
