@@ -380,7 +380,10 @@ impl Spline {
                 a = m1;
             }
         }
-        (a + b) / 2.0
+        // The distance need not have one minimum between the two neighbours, and the search can
+        // then leave the best sample behind: the result is never further off than that sample.
+        let t = (a + b) / 2.0;
+        if dist(t) <= best.0 { t } else { best.1 }
     }
 
     /// The open piece between parameters `a < b`.
@@ -935,6 +938,23 @@ mod tests {
         }
         // Clamped end: the derivative points along the last control leg.
         assert!(s.unit_tangent(hi).near((Vec2::new(12.0, 2.0) - Vec2::new(9.0, 0.0)).normalized(), 1e-9));
+    }
+
+    /// Past a knot where the curve turns back, the distance to a point on that knot has two dips
+    /// before the next sample. The refinement between the samples must not end in the far one.
+    #[test]
+    fn nearest_param_is_no_further_off_than_the_sample_on_the_point() {
+        let x = [-0.5, -0.250_000_5, -0.000_001, -0.000_000_5, 0.0, -1500.0, 997_000.0];
+        let y = [0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 1.0];
+        let s = Spline {
+            degree: 2,
+            knots: vec![0.0, 0.0, 0.0, 0.499_999, 0.499_999, 0.5, 0.5, 1.0, 1.0, 1.0],
+            control: x.iter().zip(y).map(|(x, y)| Vec2::new(*x, y)).collect(),
+            ..Spline::default()
+        };
+        let on_knot = s.eval(0.5);
+        let found = s.eval(s.nearest_param(on_knot));
+        assert!(found.dist(on_knot) < 1e-9, "{found:?} for {on_knot:?}");
     }
 
     #[test]

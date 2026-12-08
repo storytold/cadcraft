@@ -133,9 +133,13 @@ fn break_spline(sp: &cadcraft_geom::Spline, p1: Vec2, p2: Vec2) -> Option<Vec<ca
         std::mem::swap(&mut t1, &mut t2);
     }
     // One point when the two picks land on the same place of the curve: close in parameter and
-    // on the drawing, since a knot span can be short in parameter and long on the drawing.
-    let reach = sp.control.iter().fold(0.0_f64, |m, c| m.max(c.x.abs()).max(c.y.abs()));
-    if t2 - t1 <= tol && sp.eval(t1).dist(sp.eval(t2)) <= 1e-9 * (1.0 + reach) {
+    // on the drawing, since a knot span can be short in parameter and long on the drawing. Close
+    // on the drawing is measured by the size of the curve, wherever it lies, with room for the
+    // rounding of coordinates that far from the origin.
+    let frame = cadcraft_geom::Bounds2::from_points(sp.control.iter().copied());
+    let reach = frame.corners().iter().fold(0.0_f64, |m, c| m.max(c.x.abs()).max(c.y.abs()));
+    let same_place = 1e-9 * frame.width().max(frame.height()) + 8.0 * f64::EPSILON * reach;
+    if t2 - t1 <= tol && sp.eval(t1).dist(sp.eval(t2)) <= same_place {
         let t = (t1 + t2) / 2.0;
         if !(t > lo + tol && t < hi - tol) {
             return None;

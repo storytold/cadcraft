@@ -152,18 +152,23 @@ fn breakatpoint_finds_the_point_on_a_knot_span_that_is_short_in_parameter() {
 }
 
 /// Two picks at the ends of such a span are close in parameter and far apart on the drawing:
-/// BREAK removes what lies between them, it does not take them for one point.
+/// BREAK removes what lies between them, it does not take them for one point. Nor far from the
+/// origin, where the coordinates are large and the curve is as small.
 #[test]
 fn break_between_two_points_on_a_short_knot_span_removes_what_lies_between() {
-    let mut s = Session::new();
-    let sp = linear_spline([(0.0, 0.0), (0.0, 10.0), (100.0, 10.0), (100.0, 0.0)], [0.5, 0.500_000_000_5]);
-    let h = s.add_entity(EntityKind::Spline(sp)).unwrap();
-    s.execute("break", &json!({ "handle": h.hex(), "p1": [0, 10], "p2": [100, 10] })).unwrap();
-    let pieces = splines(&s);
-    let [a, b] = pieces.as_slice() else { panic!("expected two splines, got {}", pieces.len()) };
-    let (gap_from, gap_to) = (Vec2::new(0.0, 10.0), Vec2::new(100.0, 10.0));
-    assert!(ends(a).1.near(gap_from, 1e-4) && ends(b).0.near(gap_to, 1e-4), "{:?} {:?}", ends(a), ends(b));
-    for p in [a, b] {
-        assert!(dist_to(p, Vec2::new(50.0, 10.0)) > 1.0, "the stretch between the two points is still there");
+    for up in [0.0, 1e12] {
+        let mut s = Session::new();
+        let sp = linear_spline([(0.0, up), (0.0, up + 10.0), (100.0, up + 10.0), (100.0, up)], [0.5, 0.500_000_000_5]);
+        let h = s.add_entity(EntityKind::Spline(sp)).unwrap();
+        let (gap_from, gap_to) = (Vec2::new(0.0, up + 10.0), Vec2::new(100.0, up + 10.0));
+        s.execute("break", &json!({ "handle": h.hex(), "p1": [gap_from.x, gap_from.y], "p2": [gap_to.x, gap_to.y] })).unwrap();
+        let pieces = splines(&s);
+        let [a, b] = pieces.as_slice() else { panic!("expected two splines, got {} ({up} up)", pieces.len()) };
+        // Coordinates that large are themselves only that exact.
+        let exact = 1e-4_f64.max(up * 1e-14);
+        assert!(ends(a).1.near(gap_from, exact) && ends(b).0.near(gap_to, exact), "{:?} {:?} ({up} up)", ends(a), ends(b));
+        for p in [a, b] {
+            assert!(dist_to(p, Vec2::new(50.0, up + 10.0)) > 1.0, "the stretch between the two points is still there ({up} up)");
+        }
     }
 }
