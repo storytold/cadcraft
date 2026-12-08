@@ -149,6 +149,13 @@ fn logical(name: &str) -> bool {
     name.trim().eq_ignore_ascii_case("bylayer") || name.trim().eq_ignore_ascii_case("byblock")
 }
 
+/// A new material or plot style name: one the other types take, not `ByLayer` or `ByBlock`, and
+/// without control characters. Saving to DXF writes a line break in a name as a space, so a name
+/// holding one would be saved as another, which may be a name the drawing already has.
+fn valid_style_name(name: &str) -> bool {
+    valid_name(name) && !logical(name) && !name.chars().any(char::is_control)
+}
+
 /// The drawing's materials (kept from its file: CADCraft doesn't model them), by name.
 fn material_names(d: &Drawing) -> Vec<String> {
     d.foreign.materials().into_iter().map(|(n, _)| n.trim().to_string()).collect()
@@ -158,7 +165,7 @@ fn material_names(d: &Drawing) -> Vec<String> {
 /// and layers name a material by handle, so nothing else changes.
 pub(super) fn material(s: &mut Session, from: &str, to: &str) -> Result<()> {
     let to = to.trim().to_string();
-    if !valid_name(&to) || logical(&to) {
+    if !valid_style_name(&to) {
         return Err(bad("rename", "invalid material name"));
     }
     if STANDARD_MATERIALS.iter().any(|n| from.trim().eq_ignore_ascii_case(n)) {
@@ -231,7 +238,7 @@ fn plot_styles_named<const N: usize>(d: &Drawing, names: [&str; N]) -> [Option<S
 /// names the style by the dictionary entry's role, which follows the new name.
 pub(super) fn plotstyle(s: &mut Session, from: &str, to: &str) -> Result<()> {
     let to = to.trim().to_string();
-    if !valid_name(&to) || logical(&to) {
+    if !valid_style_name(&to) {
         return Err(bad("rename", "invalid plot style name"));
     }
     // Checked on the drawing as it is: a refused rename records no undo step.
@@ -441,8 +448,10 @@ impl Interactive for RenameM {
                     return Ok(Step::Continue);
                 };
                 // AutoCAD 2024's messages, each ending the command (measured; for materials and
-                // plot styles, which also refuse ByLayer and ByBlock, not measured).
-                if !valid_name(&name) || (matches!(*table, "material" | "plotstyle") && logical(&name)) {
+                // plot styles, which also refuse ByLayer, ByBlock and control characters, not
+                // measured).
+                let valid = if matches!(*table, "material" | "plotstyle") { valid_style_name(&name) } else { valid_name(&name) };
+                if !valid {
                     s.echo(format!("Invalid {} name.", title(noun)));
                     return Ok(Step::Done);
                 }

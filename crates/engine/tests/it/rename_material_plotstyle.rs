@@ -470,3 +470,26 @@ fn a_drawing_of_many_by_layer_objects_refuses_a_taken_name_and_renames_to_a_free
     let styles: Vec<&str> = d.model.iter().map(|e| e.common.plot_style.as_str()).filter(|p| *p != "ByLayer").collect();
     assert_eq!(styles, ["Ink", "", "Free"]);
 }
+
+#[test]
+fn a_new_name_holding_a_line_break_or_other_control_character_is_refused() {
+    // Saving to DXF writes a line break in a name as a space, so the saved name would not be the
+    // one given.
+    let mut s = with_materials();
+    let undo = s.state().unwrap().undo.len();
+    for to in ["Gl\nass", "Iron\r\nCast", "Iron\tCast"] {
+        let err = s.execute("rename", &json!({ "table": "material", "from": "Steel", "to": to })).unwrap_err().to_string();
+        assert!(err.contains("invalid material name"), "{to:?}: {err}");
+    }
+    assert_eq!(material_names(s.doc().unwrap()), ["ByBlock", "ByLayer", "Global", "Steel", "Glass"]);
+    assert_eq!(s.state().unwrap().undo.len(), undo, "a refused rename records no step");
+    let mut p = with_plot_styles();
+    let before = plot_styles(p.doc().unwrap());
+    let undo = p.state().unwrap().undo.len();
+    for to in ["Pen\n2", "Pen\r\nTwo", "Pen\tTwo"] {
+        let err = p.execute("rename", &json!({ "table": "plotstyle", "from": "Pen1", "to": to })).unwrap_err().to_string();
+        assert!(err.contains("invalid plot style name"), "{to:?}: {err}");
+    }
+    assert_eq!(plot_styles(p.doc().unwrap()), before);
+    assert_eq!(p.state().unwrap().undo.len(), undo, "a refused rename records no step");
+}
