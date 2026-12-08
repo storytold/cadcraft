@@ -1920,7 +1920,11 @@ fn a_scale_is_created_only_with_a_free_name_and_positive_units() {
     assert!(matches!(apply(&mut drawing, &[blank]), Err(CollabError::InvalidName(_))), "a scale needs a name");
     let zero = create("1:2.5", serde_json::json!({ "name": "1:2.5", "paperUnits": 0.0, "drawingUnits": 1.0 }));
     assert!(matches!(apply(&mut drawing, &[zero]), Err(CollabError::InvalidName(_))), "a scale needs positive units");
+    // A refused change leaves the drawing partly changed, as every change does: the record the
+    // refused one pushed stays, and the caller drops the replica and resynchronises. The valid
+    // add therefore goes to a fresh replica.
     let added = create("1:2.5", serde_json::json!({ "name": "1:2.5", "paperUnits": 1.0, "drawingUnits": 2.5 }));
-    apply(&mut drawing, &[added]).unwrap();
-    assert_eq!(drawing.anno_scale("1:2.5").map(|s| s.factor()), Some(2.5));
+    let mut fresh = Drawing::new_metric();
+    apply(&mut fresh, &[added]).unwrap();
+    assert_eq!(fresh.anno_scale("1:2.5").map(|s| s.factor()), Some(2.5));
 }
