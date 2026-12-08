@@ -445,6 +445,38 @@ fn a_model_setup_made_a_layout_one_loses_model_type() {
 }
 
 #[test]
+fn a_model_kind_change_survives_a_reopen_for_a_setup_read_with_group_70() {
+    // Both setups carry a group 70; flip each one's Model kind, alone and together with an edit
+    // that changes other flag bits (the kept 70 rewritten through the merge mask).
+    let src = source();
+    let read_back = read(src.as_bytes(), "source.dxf").unwrap();
+    for (index, setup) in read_back.page_setups.iter().enumerate() {
+        let (name, own) = &records(&src)[index];
+        assert_eq!(name, &setup.name);
+        assert!(group(own, 70).is_some(), "{name}");
+        for edited in [false, true] {
+            let mut d = read_back.clone();
+            d.page_setups[index].model = !setup.model;
+            if edited {
+                let page = &mut d.page_setups[index].page;
+                page.lineweights = !page.lineweights;
+                page.center = !page.center;
+            }
+            let text = String::from_utf8(write(&d, "kind.dxf").unwrap()).unwrap();
+            let back = read(text.as_bytes(), "kind.dxf").unwrap();
+            let again = &back.page_setups[index];
+            assert_ne!(again.model, setup.model, "{} edited {edited}", setup.name);
+            assert_eq!(
+                (again.page.lineweights, again.page.center),
+                (d.page_setups[index].page.lineweights, d.page_setups[index].page.center),
+                "{} edited {edited}",
+                setup.name
+            );
+        }
+    }
+}
+
+#[test]
 fn a_kept_plotsettings_class_is_written_once() {
     let class = "0\nCLASS\n1\nPLOTSETTINGS\n2\nAcDbPlotSettings\n3\nObjectDBX Classes\n90\n1025\n280\n0\n281\n0\n";
     let src = source().replacen("2\nCLASSES\n", &format!("2\nCLASSES\n{class}"), 1);
