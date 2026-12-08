@@ -30,7 +30,7 @@ use super::Env;
 use super::LispError;
 use super::drawing::{arity, entget, entmod};
 use super::eval::{Ctx, Flow};
-use super::value::{Sym, Value, charge_bytes, equal, to_text};
+use super::value::{Sym, Value, charge_bytes, drain_for_drop, equal, keep_for_drop, to_text};
 
 /// VARIANT type codes (the ones these functions use).
 const VT_I2: i32 = 2;
@@ -43,6 +43,10 @@ const VT_ARRAY: i32 = 0x2000;
 
 /// Most elements one safearray may hold, so a routine can't make a huge array by accident.
 const MAX_ELEMENTS: usize = 1 << 20;
+
+/// Most nodes and elements one check that a safearray doesn't hold itself may visit. A structure
+/// this large is refused rather than walked, so a long chain of puts stays bounded.
+const HOLD_NODES: usize = 1 << 20;
 
 /// The elements of a safearray. Shared, so `vlax-safearray-fill` fills the array a routine holds.
 pub type Elements = Arc<Mutex<Vec<Value>>>;
@@ -73,7 +77,34 @@ pub enum Vla {
     SafeArray { vt: i32, bounds: Vec<(i32, i32)>, data: Elements },
 }
 
+impl Drop for Vla {
+    /// Frees what the object holds one level at a time (see `drain_for_drop`), so a chain of
+    /// variants or safearrays any length long is dropped without recursion.
+    fn drop(&mut self) {
+        let mut work = Vec::new();
+        self.take_children(&mut work);
+        drain_for_drop(work);
+    }
+}
+
 impl Vla {
+    /// Move the values this object holds onto `work`, leaving it holding nothing. A safearray's
+    /// elements are taken only when nothing else shares its storage.
+    pub(super) fn take_children(&mut self, work: &mut Vec<Value>) {
+        match self {
+            Vla::Variant { value, .. } => keep_for_drop(work, std::mem::replace(value, Value::Nil)),
+            Vla::SafeArray { data, .. } => {
+                let shared = std::mem::replace(data, Arc::new(Mutex::new(Vec::new())));
+                if let Ok(cell) = Arc::try_unwrap(shared) {
+                    for v in cell.into_inner().unwrap_or_else(|e| e.into_inner()) {
+                        keep_for_drop(work, v);
+                    }
+                }
+            }
+            Vla::Entity(_) | Vla::Collection(_) | Vla::Application | Vla::Document => {}
+        }
+    }
+
     /// What `type` answers for it.
     pub fn type_name(&self) -> &'static str {
         match self {
@@ -102,22 +133,49 @@ fn elements_of(data: &Elements) -> Option<Vec<Value>> {
     data.lock().ok().map(|d| d.clone())
 }
 
-/// Does the value hold the array `target`, directly or inside a variant or another array? A
-/// safearray put into itself would make a cycle that nothing frees, so the writes refuse it.
-/// Called before the target's lock is taken. A poisoned lock counts as holding it.
-fn holds_array(v: &Value, target: &Elements) -> bool {
-    let Value::Vla(o) = v else { return false };
-    match &**o {
-        Vla::Variant { value, .. } => holds_array(value, target),
-        Vla::SafeArray { data, .. } => {
-            Arc::ptr_eq(data, target)
-                || match data.lock() {
-                    Ok(items) => items.iter().any(|x| holds_array(x, target)),
-                    Err(_) => true,
+/// Does the value hold the array `target`, directly or inside a variant, a list or another array?
+/// A safearray put into itself would make a cycle that nothing frees, so the writes refuse it.
+/// Walks the value without recursing, visiting each object once (a shared part is walked once,
+/// however many paths reach it), and refuses when the walk exceeds `HOLD_NODES`. A poisoned lock
+/// counts as holding it. Called before the target's lock is taken.
+fn holds_array(v: &Value, target: &Elements) -> Result<bool, LispError> {
+    let too_large = || LispError::new("a safearray is too large to check for a cycle");
+    let mut work = vec![v.clone()];
+    let mut seen: HashSet<usize> = HashSet::new();
+    let mut budget = HOLD_NODES;
+    while let Some(x) = work.pop() {
+        match &x {
+            Value::Cons(c) => {
+                budget = budget.checked_sub(1).ok_or_else(too_large)?;
+                if seen.insert(Arc::as_ptr(c) as usize) {
+                    work.push(c.car.clone());
+                    work.push(c.cdr.clone());
                 }
+            }
+            Value::Vla(o) => {
+                budget = budget.checked_sub(1).ok_or_else(too_large)?;
+                if !seen.insert(Arc::as_ptr(o) as usize) {
+                    continue;
+                }
+                match &**o {
+                    Vla::Variant { value, .. } => work.push(value.clone()),
+                    Vla::SafeArray { data, .. } => {
+                        if Arc::ptr_eq(data, target) {
+                            return Ok(true);
+                        }
+                        if seen.insert(Arc::as_ptr(data) as usize) {
+                            let Ok(items) = data.lock() else { return Ok(true) };
+                            budget = budget.checked_sub(items.len()).ok_or_else(too_large)?;
+                            work.extend(items.iter().cloned());
+                        }
+                    }
+                    Vla::Entity(_) | Vla::Collection(_) | Vla::Application | Vla::Document => {}
+                }
+            }
+            _ => {}
         }
-        _ => false,
     }
+    Ok(false)
 }
 
 /// Two VLA values are the same object: objects compare by what they stand for. Variants and
@@ -821,8 +879,10 @@ pub fn safearray_fill(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispErr
     arity(&a, 2, 2)?;
     let (_, data) = safearray(&a[0])?;
     let values = a[1].to_vec();
-    if values.iter().any(|v| holds_array(v, &data)) {
-        return Err(LispError::new("a safearray cannot hold itself"));
+    for v in &values {
+        if holds_array(v, &data)? {
+            return Err(LispError::new("a safearray cannot hold itself"));
+        }
     }
     let mut elems = data.lock().map_err(|_| LispError::new("the safearray is unavailable"))?;
     if values.len() != elems.len() {
@@ -893,7 +953,7 @@ pub fn safearray_put_element(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, 
     arity(&a, 3, 3)?;
     let (bounds, data) = safearray(&a[0])?;
     let i = element_index(&bounds, &a[1])?;
-    if holds_array(&a[2], &data) {
+    if holds_array(&a[2], &data)? {
         return Err(LispError::new("a safearray cannot hold itself"));
     }
     let mut elems = data.lock().map_err(|_| LispError::new("the safearray is unavailable"))?;
@@ -943,5 +1003,65 @@ pub fn install_constants(env: &mut Env) {
         ("VLAX-VBVARIANT", VT_VARIANT),
     ] {
         env.globals.insert(Sym::new(name), Value::Int(code));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::{Elements, HOLD_NODES, Value, Vla, holds_array};
+
+    /// An array of one element, which holds `inner`.
+    fn wrap(inner: Value) -> Value {
+        Value::Vla(Arc::new(Vla::SafeArray { vt: 12, bounds: vec![(0, 0)], data: Arc::new(Mutex::new(vec![inner])) }))
+    }
+
+    fn fresh() -> Elements {
+        Arc::new(Mutex::new(vec![Value::Nil]))
+    }
+
+    /// The chain of arrays a put-element loop makes, `levels` long.
+    fn chain(levels: usize) -> Value {
+        let mut v = Value::Int(1);
+        for _ in 0..levels {
+            v = wrap(v);
+        }
+        v
+    }
+
+    #[test]
+    fn a_long_chain_is_checked_within_the_budget() {
+        let target = fresh();
+        assert_eq!(holds_array(&chain(1_000), &target).ok(), Some(false));
+    }
+
+    #[test]
+    fn a_chain_longer_than_the_budget_is_refused_not_walked() {
+        // Each level costs two visits (the array and its element), so this needs more than HOLD_NODES.
+        let target = fresh();
+        let too_long = HOLD_NODES / 2 + 1;
+        let e = holds_array(&chain(too_long), &target).unwrap_err();
+        assert!(e.msg.contains("too large to check"), "{}", e.msg);
+    }
+
+    #[test]
+    fn a_shared_dag_is_checked_once_per_array() {
+        // Each level holds the one below twice: 2^60 paths, but 120 arrays.
+        let mut v = Value::Int(1);
+        for _ in 0..60 {
+            let data = Arc::new(Mutex::new(vec![v.clone(), v]));
+            v = Value::Vla(Arc::new(Vla::SafeArray { vt: 12, bounds: vec![(0, 1)], data }));
+        }
+        let target = fresh();
+        assert_eq!(holds_array(&v, &target).ok(), Some(false));
+        // And the array it reaches is found, though it is shared.
+        let bottom = Arc::new(Mutex::new(vec![Value::Int(7)]));
+        let mut w = Value::Vla(Arc::new(Vla::SafeArray { vt: 12, bounds: vec![(0, 0)], data: bottom.clone() }));
+        for _ in 0..60 {
+            let data = Arc::new(Mutex::new(vec![w.clone(), w]));
+            w = Value::Vla(Arc::new(Vla::SafeArray { vt: 12, bounds: vec![(0, 1)], data }));
+        }
+        assert_eq!(holds_array(&w, &bottom).ok(), Some(true));
     }
 }

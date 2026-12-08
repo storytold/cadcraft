@@ -1582,6 +1582,65 @@ fn deeply_nested_lists_drop_without_overflowing_the_stack() {
     assert_eq!(ok(&mut s, "(setq x nil) (repeat 100000 (setq x (list x))) (setq x nil) 1"), "1");
 }
 
+/// A million variants, each holding the one before: printing stops at the depth limit instead of
+/// recursing, and dropping frees the chain one level at a time. Runs on the test thread's own stack.
+#[test]
+fn a_million_deep_variant_chain_prints_and_drops_without_overflowing_the_stack() {
+    use super::vla::Vla;
+    let _heavy = super::value::HEAVY_CELLS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut v = Value::Int(1);
+    for _ in 0..1_000_000 {
+        v = Value::Vla(std::sync::Arc::new(Vla::Variant { vt: 3, value: v }));
+    }
+    let text = to_text(&v, true);
+    assert!(text.starts_with("#<VARIANT 3 #<VARIANT 3 "), "{}", text.chars().take(40).collect::<String>());
+    assert!(text.contains("..."), "the printing was not cut at the depth limit");
+    assert!(text.len() < 200_000, "{}", text.len());
+    drop(v);
+}
+
+/// A million safearrays, each holding the one before (as a chain of puts would make them): dropping
+/// the chain frees it one level at a time.
+#[test]
+fn a_million_deep_safearray_chain_drops_without_overflowing_the_stack() {
+    use super::vla::Vla;
+    let mut v = Value::Int(1);
+    for _ in 0..1_000_000 {
+        let data = std::sync::Arc::new(std::sync::Mutex::new(vec![v]));
+        v = Value::Vla(std::sync::Arc::new(Vla::SafeArray { vt: 12, bounds: vec![(0, 0)], data }));
+    }
+    drop(v);
+}
+
+/// Lists and variants alternating a million levels deep are freed without recursion either way.
+#[test]
+fn alternating_lists_and_variants_drop_without_overflowing_the_stack() {
+    use super::vla::Vla;
+    let _heavy = super::value::HEAVY_CELLS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut v = Value::Int(1);
+    for i in 0..1_000_000 {
+        v = if i % 2 == 0 { Value::list(vec![v]) } else { Value::Vla(std::sync::Arc::new(Vla::Variant { vt: 3, value: v })) };
+    }
+    drop(v);
+}
+
+/// A safearray shared many times over (each of 60 levels holds the one below it twice) is checked
+/// by visiting each array once: a put that makes no cycle completes, and one that would is refused.
+#[test]
+fn a_shared_safearray_dag_is_checked_once_per_array() {
+    let mut s = session();
+    ok(&mut s, "(setq a (vlax-make-safearray 5 '(0 . 1))) (setq bottom a)");
+    ok(
+        &mut s,
+        "(repeat 60 (setq n (vlax-make-safearray 5 '(0 . 1))) (vlax-safearray-put-element n 0 a) (vlax-safearray-put-element n 1 a) (setq a n))",
+    );
+    // No cycle: a fresh array may hold the whole shared structure.
+    ok(&mut s, "(setq z (vlax-make-safearray 5 '(0 . 0))) (vlax-safearray-put-element z 0 a)");
+    // A cycle: the bottom array may not hold the top, which holds it.
+    let e = eval(&mut s, "(vlax-safearray-put-element bottom 0 a)").unwrap_err();
+    assert!(e.contains("cannot hold itself"), "{e}");
+}
+
 #[test]
 fn too_many_list_cells_stop_the_routine() {
     let _heavy = super::value::HEAVY_CELLS.lock().unwrap_or_else(|e| e.into_inner());

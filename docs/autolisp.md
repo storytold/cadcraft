@@ -258,7 +258,10 @@ and [`vlax-safearray-fill`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD
   safearray's elements count against the run's memory budget, as the text a routine makes does:
   a loop of large safearrays stops with "out of memory". A safearray cannot hold itself (directly,
   or through a variant or another safearray): `vlax-safearray-put-element` and
-  `vlax-safearray-fill` refuse it, so no cycle is made.
+  `vlax-safearray-fill` refuse it, so no cycle is made. The check visits each object once and
+  refuses a structure of more than about a million nodes ("too large to check for a cycle").
+  Printing and freeing a chain of variants or safearrays any length long neither recurses nor
+  overflows the stack.
 - **ObjectIDs are local to the session.** AutoCAD's ObjectIDs are its own numbers; CADCraft counts
   from 1 as each object is first asked for, and never reuses a number. `vla-ObjectIDToObject`
   takes such a number back to the object.
