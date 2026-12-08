@@ -29,7 +29,7 @@ pub(super) fn run_align(s: &mut Session, p: &Value) -> Result<Value> {
     let pair2 = point_param(p, "s2").zip(point_param(p, "d2"));
     let m = align_matrix(s1, d1, pair2, bool_or(p, "scale", false));
     let r = crate::cmd::modify::transform_entities(s, &hs, &m, false)?;
-    Ok(json!({ "handles": r.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
+    Ok(json!({ "handles": r.iter().map(|h| h.hex()).collect::<Vec<_>>(), "skipped": crate::cmd::modify::skipped_json(s, &hs) }))
 }
 
 #[derive(Default)]

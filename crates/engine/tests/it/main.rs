@@ -239,6 +239,7 @@ mod text_generation_flags;
 mod text_insert_on_edit;
 mod text_left_justify;
 mod tolerance;
+mod transform_skipped;
 mod transparent;
 mod trim_closed_polyline;
 mod trim_cut_at_the_pick;
