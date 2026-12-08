@@ -150,14 +150,25 @@ fn break_spline(sp: &cadcraft_geom::Spline, p1: Vec2, p2: Vec2) -> Option<Vec<ca
         let (a, b) = sp.split_at((t1 + t2) / 2.0)?;
         return (!is_point(&a) && !is_point(&b)).then(|| vec![a, b]);
     }
-    // What is left before the first point and after the second. Where the spline can't be cut
-    // that close to its end, nothing is left on that side.
+    // What is left before the first point and after the second: nothing where the point is the
+    // end of the curve.
     let mut v = Vec::new();
     for (from, to) in [(lo, t1), (t2, hi)] {
-        match crate::cmd::curves::sub_spline(sp, from, to) {
+        if to <= from {
+            continue;
+        }
+        // The piece must be the stretch asked for. A cut too close to an end in parameter is not
+        // made, and the piece is then more of the curve than that, or the whole of it.
+        let piece = crate::cmd::curves::sub_spline(sp, from, to).filter(|piece| {
+            let (a, b) = piece.domain();
+            (a - from).abs() <= tol && (b - to).abs() <= tol
+        });
+        match piece {
             Some(piece) if !is_point(&piece) => v.push(piece),
             Some(_) => {}
-            None if to - from <= tol => {}
+            // No piece could be cut. That loses nothing where the stretch is one place on the
+            // drawing; a stretch of some length is not dropped, the break is refused.
+            None if sp.eval(from).dist(sp.eval(to)) <= same_place => {}
             None => return None,
         }
     }

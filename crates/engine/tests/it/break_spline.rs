@@ -194,3 +194,27 @@ fn a_break_keeps_the_piece_before_it_that_is_short_in_parameter() {
     s.execute("breakatpoint", &json!({ "handle": h.hex(), "at": [corner.x, corner.y] })).unwrap();
     assert_split_keeps_the_curve(&sp, &splines(&s), corner);
 }
+
+/// A spline whose whole parameter range is too short to be cut in. A break from end to end
+/// leaves nothing, as on any curve. One inside it is refused and the spline stays as it was:
+/// the break never leaves more of the curve than there was.
+#[test]
+fn a_spline_too_short_in_parameter_to_cut_is_removed_whole_or_left_alone() {
+    let sp =
+        Spline { degree: 1, knots: vec![0.0, 0.0, 5e-13, 5e-13], control: vec![Vec2::new(0.0, 0.0), Vec2::new(100.0, 0.0)], ..Spline::default() };
+
+    let mut s = Session::new();
+    let h = s.add_entity(EntityKind::Spline(sp.clone())).unwrap();
+    s.execute("break", &json!({ "handle": h.hex(), "p1": [0, 0], "p2": [100, 0] })).unwrap();
+    assert!(splines(&s).is_empty(), "{} splines left of one broken from end to end", splines(&s).len());
+
+    let mut s = Session::new();
+    let h = s.add_entity(EntityKind::Spline(sp.clone())).unwrap();
+    let broken = s.execute("break", &json!({ "handle": h.hex(), "p1": [25, 0], "p2": [75, 0] }));
+    let left = splines(&s);
+    if broken.is_ok() {
+        assert!(left.iter().all(|piece| dist_to(piece, Vec2::new(50.0, 0.0)) > 1.0), "the stretch between the two points is still there");
+    } else {
+        assert!(left == [sp], "a refused break changed the spline");
+    }
+}
