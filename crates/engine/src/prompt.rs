@@ -123,7 +123,8 @@ pub struct Prompt {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub factor_size: Option<[f64; 2]>,
     /// With [`Prompt::factor`]: the distance from the base that gives a factor of 1 when a point
-    /// is dragged or picked, which the UI marks with a circle about the base.
+    /// is dragged, picked or typed (SCALE's reLative option), which the UI marks with a circle
+    /// about the base. Without it, a point's factor is its distance from the base.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub factor_unit: Option<f64>,
     /// The prompt takes a block's name as well as its keywords: a Greek word that is an existing

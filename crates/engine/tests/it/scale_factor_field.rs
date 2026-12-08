@@ -1,6 +1,6 @@
 //! SCALE's factor prompt asks for a factor, not a point (#3788): Dynamic Input shows one number
-//! box holding the live factor and the selection's size at that factor. Typed factors, Copy and
-//! Reference scale as before (how a point gives a factor: `scale_drag_relative`).
+//! box holding the live factor and the selection's size at that factor. Typed factors, picked
+//! points, Copy and Reference scale as before.
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::EntityKind;
@@ -80,11 +80,9 @@ fn the_live_factor_is_the_factor_the_preview_is_drawn_at() {
     s.cmdline("").unwrap();
     assert_eq!(s.live_factor(Vec2::new(3.0, 4.0)), None, "at the base point prompt");
     s.cmdline("0,0").unwrap();
-    // The frame's farthest corner from the base point gives 1.
-    let unit = Vec2::new(2000.0, 1000.0).dist(Vec2::ZERO);
     for c in [Vec2::new(3.0, 4.0), Vec2::new(-0.3, 0.4), Vec2::new(1500.0, 2000.0)] {
         let f = s.live_factor(c).unwrap();
-        assert!(near(f, c.dist(Vec2::ZERO) / unit), "{c:?}: {f}");
+        assert!(near(f, c.dist(Vec2::ZERO)), "{c:?}: {f}");
         let (drag, _) = s.drag(c).unwrap();
         assert!(near(drag.matrix.scale_factor(), f), "{c:?}: drag at {} vs {f}", drag.matrix.scale_factor());
         assert!(drag.matrix.apply(Vec2::ZERO).dist(Vec2::ZERO) < 1e-9, "scaled about the base point");
@@ -119,7 +117,7 @@ fn reference_and_other_commands_show_no_live_factor() {
 }
 
 #[test]
-fn typed_factors_scale_as_before() {
+fn typed_and_picked_factors_scale_as_before() {
     // A typed factor.
     let mut s = frame();
     at_factor(&mut s, "0,0");
@@ -130,6 +128,11 @@ fn typed_factors_scale_as_before() {
     at_factor(&mut s, "0,0");
     s.cmdline("").unwrap();
     assert_eq!(lengths(&s), vec![4500.0, 2250.0]);
+    // A picked point: its distance from the base point.
+    let mut s = frame();
+    at_factor(&mut s, "0,0");
+    s.cmdline("0,2").unwrap();
+    assert_eq!(lengths(&s), vec![4000.0, 2000.0]);
 }
 
 #[test]

@@ -61,6 +61,9 @@ pub(super) struct SelectThen {
     /// SCALE: the selection's extents, measured once when the selection is done, for the size
     /// Dynamic Input shows beside the factor.
     extents: Option<cadcraft_geom::Bounds2>,
+    /// SCALE reLative, for this run only: a point's factor is measured against the selection
+    /// ([`Self::point_unit`]) instead of being its distance from the base point.
+    relative: bool,
 }
 
 impl SelectThen {
@@ -83,6 +86,7 @@ impl SelectThen {
             join_source: None,
             ask_circle: false,
             extents: None,
+            relative: false,
         }
     }
     fn apply(&mut self, s: &mut Session) -> Result<Step> {
@@ -187,13 +191,19 @@ impl SelectThen {
         Some(crate::prompt::Drag { handles, matrix, extra, clipboard: false })
     }
 
-    /// SCALE: the factor a point `c` gives with the base point at `base`, while dragging and when
-    /// picked: its distance from the base over the unit radius ([`Self::unit_radius`]), so the
-    /// selection's farthest corner gives 1 whatever the drawing's units and size; with no unit
-    /// radius, its distance from the base.
+    /// SCALE: the factor a point `c` gives with the base point at `base`, dragged, picked or typed:
+    /// its distance from the base, or after reLative that distance over [`Self::point_unit`].
     fn drag_factor(&self, base: Vec2, c: Vec2) -> f64 {
         let d = base.dist(c);
-        self.unit_radius(base).map_or(d, |r| d / r)
+        self.point_unit(base).map_or(d, |r| d / r)
+    }
+
+    /// SCALE: the distance from `base` that gives a point a factor of 1. After reLative it is the
+    /// unit radius ([`Self::unit_radius`]), so the selection's farthest corner gives 1 whatever
+    /// the drawing's units and size. Otherwise, or with no unit radius, there is none, and a
+    /// point's factor is its distance from the base.
+    fn point_unit(&self, base: Vec2) -> Option<f64> {
+        if self.relative { self.unit_radius(base) } else { None }
     }
 
     /// SCALE: the factor the preview and the drag are drawn at with the cursor at `c`: the factor
@@ -207,11 +217,11 @@ impl SelectThen {
         positive_length(Some(self.drag_factor(base, c))).unwrap_or(REFUSED_PICK_PREVIEW_FACTOR)
     }
 
-    /// SCALE: the distance from `base` that gives a factor of 1: to the farthest corner of the
-    /// selection's extents, unless it is not finite or no more than rounding (the selection is a
-    /// point at the base point, or a rounding error away from it). The extents run along the world
-    /// axes (and text boxes are estimated), so for a selection turned off those axes that corner
-    /// can lie outside the objects.
+    /// SCALE reLative ([`Self::point_unit`]): the distance from `base` that gives a factor of 1: to
+    /// the farthest corner of the selection's extents, unless it is not finite or no more than
+    /// rounding (the selection is a point at the base point, or a rounding error away from it). The
+    /// extents run along the world axes (and text boxes are estimated), so for a selection turned
+    /// off those axes that corner can lie outside the objects.
     fn unit_radius(&self, base: Vec2) -> Option<f64> {
         let r = self.extents?.corners().iter().map(|c| base.dist(*c)).fold(0.0, f64::max);
         let rounding = UNIT_RADIUS_ROUNDING_EPSILONS * f64::EPSILON * base.x.abs().max(base.y.abs()).max(1.0);
@@ -665,11 +675,11 @@ impl Interactive for SelectThen {
                     .base_opt(base)
             }
             (Op::Scale, _) => Prompt::new("Specify scale factor", Accept::POINT_OR_NUMBER)
-                .kw(&["Copy", "Reference"])
+                .kw(&["Copy", "Reference", "reLative"])
                 .default(format!("{:.4}", s.last_used.scale_factor))
                 .base_opt(base)
                 .factor(self.extents_size())
-                .factor_unit(base.and_then(|b| self.unit_radius(b))),
+                .factor_unit(base.and_then(|b| self.point_unit(b))),
             (Op::Mirror, 0) => Prompt::new("Specify first point of mirror line", Accept::POINT),
             (Op::Mirror, _) => Prompt::new("Specify second point of mirror line", Accept::POINT).base_opt(base),
             _ => Prompt::new("", Accept::POINT),
@@ -720,6 +730,15 @@ impl Interactive for SelectThen {
             }
             (Op::Scale | Op::Rotate, 1, Input::Keyword(kw)) if kw == "Reference" => {
                 self.reference = true;
+                Ok(Step::Continue)
+            }
+            (Op::Scale, 1, Input::Keyword(kw)) if kw == "reLative" => {
+                self.relative = true;
+                if self.point_unit(self.pts[0]).is_some() {
+                    s.echo("A point's factor is now measured against the selection: the farthest corner of its extents gives 1.");
+                } else {
+                    s.echo("The selection has no size to measure against: a point's factor stays its distance from the base point.");
+                }
                 Ok(Step::Continue)
             }
             (_, 0, Input::Point(p)) => {

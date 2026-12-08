@@ -667,13 +667,12 @@ fn scale_reference_preview_and_drag() {
     let mut s = Session::new();
     s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
 
-    // Plain SCALE preview and drag: twice the 10-long line's length from the base point is a
-    // factor of 2 (#3788).
+    // Plain SCALE preview and drag.
     for t in ["scale", "all", "", "0,0"] {
         s.cmdline(t).unwrap();
     }
-    assert_eq!(s.preview(Vec2::new(20.0, 0.0)).len(), 2);
-    let (d, extra) = s.drag(Vec2::new(20.0, 0.0)).unwrap();
+    assert_eq!(s.preview(Vec2::new(2.0, 0.0)).len(), 2);
+    let (d, extra) = s.drag(Vec2::new(2.0, 0.0)).unwrap();
     assert!(d.matrix.apply(Vec2::new(10.0, 0.0)).near(Vec2::new(20.0, 0.0), 1e-9));
     assert_eq!(extra.len(), 1);
 

@@ -1,12 +1,13 @@
-//! SCALE's factor from a dragged or picked point is measured against the selection (#3788): the
-//! point's distance from the base point over the distance from the base point to the farthest
-//! corner of the selection's extents, so that corner gives 1 in any units and at any size. The
-//! preview and the scaled result agree; typed factors, Copy, Reference and the factor offered
-//! next time work as before.
+//! SCALE's reLative option (#3788): for that run, a dragged, picked or typed point's factor is
+//! measured against the selection: the point's distance from the base point over the distance from
+//! the base point to the farthest corner of the selection's extents, so that corner gives 1 in any
+//! units and at any size. The preview and the scaled result agree; typed factors, Copy, Reference
+//! and the factor offered next time work as before. Without the option a point's factor is its
+//! distance from the base point, as before.
 
-use cadcraft_engine::Session;
 use cadcraft_engine::doc::EntityKind;
 use cadcraft_engine::geom::Vec2;
+use cadcraft_engine::{Input, Session};
 
 /// A session with an open `w` x `h` frame of two lines, (0,0)-(w,0) and (w,0)-(w,h).
 fn frame(w: f64, h: f64) -> Session {
@@ -16,11 +17,17 @@ fn frame(w: f64, h: f64) -> Session {
     s
 }
 
-/// SCALE of everything, at "Specify scale factor" with the base point at `base`.
-fn at_factor(s: &mut Session, base: &str) {
+/// SCALE of everything, at "Specify scale factor" with the base point at `base`, without reLative.
+fn at_plain_factor(s: &mut Session, base: &str) {
     for line in ["SCALE", "ALL", "", base] {
         s.cmdline(line).unwrap();
     }
+}
+
+/// As [`at_plain_factor`], with reLative chosen (its shortcut, `L`).
+fn at_factor(s: &mut Session, base: &str) {
+    at_plain_factor(s, base);
+    s.cmdline("L").unwrap();
 }
 
 /// The lines' lengths, in drawing order.
@@ -35,6 +42,57 @@ fn near(a: f64, b: f64) -> bool {
 /// The scale the preview is drawn at with the cursor at `c`.
 fn drag_scale(s: &Session, c: Vec2) -> f64 {
     s.drag(c).unwrap().0.matrix.scale_factor()
+}
+
+#[test]
+fn without_the_option_a_picked_or_typed_point_gives_its_distance_from_the_base_point() {
+    // A pick and the same point typed at the factor prompt: both scale by the point's distance
+    // from the base point, as before #3788, and no circle is offered.
+    let mut s = frame(2000.0, 1000.0);
+    at_plain_factor(&mut s, "0,0");
+    assert_eq!(s.current_prompt().unwrap().factor_unit, None);
+    assert!(near(s.live_factor(Vec2::new(0.0, 2.0)).unwrap(), 2.0));
+    assert!(near(drag_scale(&s, Vec2::new(0.0, 2.0)), 2.0));
+    s.input(Input::Point(Vec2::new(0.0, 2.0))).unwrap();
+    assert!(s.running.is_none(), "{:?}", s.log);
+    let picked = lengths(&s);
+    let mut s = frame(2000.0, 1000.0);
+    at_plain_factor(&mut s, "0,0");
+    s.cmdline("0,2").unwrap();
+    assert!(s.running.is_none(), "{:?}", s.log);
+    assert_eq!(lengths(&s), picked);
+    assert!(near(picked[0], 2.0 * 2000.0) && near(picked[1], 2.0 * 1000.0), "{picked:?}");
+}
+
+#[test]
+fn with_the_option_a_picked_or_typed_point_is_measured_against_the_selection() {
+    // Twice the farthest corner's distance, picked or typed: a factor of 2, not the 4472 its
+    // distance from the base point would give.
+    let corner = Vec2::new(2000.0, 1000.0);
+    for typed in [false, true] {
+        let mut s = frame(2000.0, 1000.0);
+        at_factor(&mut s, "0,0");
+        if typed {
+            s.cmdline("4000,2000").unwrap();
+        } else {
+            s.input(Input::Point(corner * 2.0)).unwrap();
+        }
+        assert!(s.running.is_none(), "typed {typed}: {:?}", s.log);
+        let got = lengths(&s);
+        assert!(near(got[0], 2.0 * 2000.0) && near(got[1], 2.0 * 1000.0), "typed {typed}: {got:?}");
+    }
+}
+
+#[test]
+fn the_option_lasts_for_one_run() {
+    let mut s = frame(2000.0, 1000.0);
+    at_factor(&mut s, "0,0");
+    assert!(s.current_prompt().unwrap().factor_unit.is_some());
+    s.cmdline("4000,2000").unwrap();
+    // The next SCALE measures a point from the base point again, and offers no circle.
+    at_plain_factor(&mut s, "0,0");
+    assert_eq!(s.current_prompt().unwrap().factor_unit, None);
+    assert!(near(s.live_factor(Vec2::new(3.0, 4.0)).unwrap(), 5.0));
 }
 
 #[test]

@@ -1470,21 +1470,26 @@ mod dyn_tab_tests {
     #[test]
     fn a_point_typed_at_the_scale_factor_prompt_is_measured_from_the_base_point() {
         // As the pointer boxes read it: `4<90` is 4 from the base point (here at 100,0), not the
-        // absolute point 4<90; against the 10-long line, that is a factor of 0.4 (#3788).
-        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
-        app.session.settings.dynmode = true;
-        app.cmdline("line 100,0 110,0");
-        app.cmdline("");
-        app.cmdline("scale");
-        app.cmdline("all");
-        app.cmdline("");
-        app.cmdline("100,0");
-        assert!(factor_box(&app));
-        app.cmd.buffer = "4<90".into();
-        submit(&mut app);
-        assert!(app.session.running.is_none(), "{:?}", app.session.log);
-        let len = line_length(&app).unwrap();
-        assert!((len - 4.0).abs() < 1e-9, "{len}");
+        // absolute point 4<90. So the factor is 4, or with reLative 4 over the 10-long line, 0.4.
+        for (relative, factor) in [(false, 4.0), (true, 0.4)] {
+            let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+            app.session.settings.dynmode = true;
+            app.cmdline("line 100,0 110,0");
+            app.cmdline("");
+            app.cmdline("scale");
+            app.cmdline("all");
+            app.cmdline("");
+            app.cmdline("100,0");
+            if relative {
+                app.cmdline("L");
+            }
+            assert!(factor_box(&app));
+            app.cmd.buffer = "4<90".into();
+            submit(&mut app);
+            assert!(app.session.running.is_none(), "{:?}", app.session.log);
+            let len = line_length(&app).unwrap();
+            assert!((len - 10.0 * factor).abs() < 1e-9, "relative {relative}: {len}");
+        }
     }
 
     #[test]
