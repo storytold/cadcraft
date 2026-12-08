@@ -1750,8 +1750,9 @@ fn a_named_ucs_travels_and_deleting_it_clears_the_local_history() {
     let changes = crate::diff_all(&after, &before, &mut registry, &TableRenames::default()).unwrap();
     apply(&mut applied, &changes).unwrap();
     assert_eq!(applied.ucss, before.ucss);
-    assert_eq!(applied.layouts, before.layouts);
+    assert_eq!(applied.layouts[0].ucs, before.layouts[0].ucs, "the current frame travels with the layout");
     assert!(applied.ucs_previous[0].name.is_empty(), "the local history is not carried by a change");
+    assert!(applied.layouts[0].ucs_previous[0].name.is_empty(), "nor is the layout's own history");
 }
 
 /// `LAYERSTATE rename` refuses a name any state already holds, its own case included; the replica
