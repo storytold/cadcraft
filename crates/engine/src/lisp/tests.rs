@@ -1621,6 +1621,24 @@ fn strings_are_capped() {
     assert_eq!(ok(&mut s, "(strcat \"a\" \"b\")"), "\"ab\"");
 }
 
+/// A safearray's elements are Values in memory, so they count against the run's budget like text:
+/// a loop of large safearrays stops with the out-of-memory error, while a small one still works.
+#[test]
+fn safearrays_count_against_the_memory_budget() {
+    let mut s = session();
+    let per = u64::try_from(std::mem::size_of::<super::value::Value>()).unwrap_or(u64::MAX);
+    // Room for about forty arrays of 100000 elements.
+    s.lisp.limits.string_bytes = 40 * 100_000 * per;
+    assert_eq!(ok(&mut s, "(vlax-safearray-get-u-bound (vlax-make-safearray 5 '(0 . 9)) 1)"), "9");
+    let e = eval(&mut s, "(setq l nil) (repeat 1000 (setq l (cons (vlax-make-safearray 5 '(0 . 99999)) l)))").unwrap_err();
+    assert!(e.contains("out of memory"), "{e}");
+    // Some arrays were made before the budget ran out, but not all of them.
+    let made: usize = ok(&mut s, "(length l)").parse().unwrap();
+    assert!((1..1000).contains(&made), "{made}");
+    // The budget is per run: the next one starts afresh, and a small array works.
+    assert_eq!(ok(&mut s, "(vlax-safearray-get-u-bound (vlax-make-safearray 5 '(0 . 9)) 1)"), "9");
+}
+
 #[test]
 fn a_panic_inside_a_routine_ends_it_with_an_error() {
     let mut s = session();

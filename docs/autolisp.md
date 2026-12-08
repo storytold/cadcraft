@@ -214,13 +214,14 @@ only until the drawing changes, after which the old name finds nothing. These li
 
 The everyday part of the object model (#2997), so routines that read and change drawings through
 the object functions run here. It follows Autodesk's public AutoLISP/ActiveX reference: the
-[property-handling functions](https://help.autodesk.com/cloudhelp/2024/ENU/AutoCAD-AutoLISP-Reference/files/GUID-656BFB33-0F62-42BF-A211-20C481C946A9.htm),
-[method invocation](https://help.autodesk.com/cloudhelp/2026/CHS/AutoCAD-AutoLISP-Reference/files/GUID-BE140F3B-7FA8-47A5-B90E-A97CBFDF7502.htm),
-[object handling](https://help.autodesk.com/cloudhelp/2015/ENU/AutoCAD-AutoLISP/files/GUID-6FB61071-0F0D-40EF-A873-7C3561F03C29.htm),
-[`vlax-for`](https://help.autodesk.com/cloudhelp/2016/ENU/AutoCAD-AutoLISP/files/GUID-9CB1C7DD-7E25-4F8C-8858-D79FEC043BEC.htm),
-[safearrays](https://help.autodesk.com/cloudhelp/2015/ENU/AutoCAD-AutoLISP/files/GUID-FF4F04CC-9DEF-41C7-8C8A-20635DE22A41.htm),
-[`vlax-3D-point`](https://help.autodesk.com/cloudhelp/2015/ENU/AutoCAD-AutoLISP/files/GUID-4C3B6017-BA57-451D-8CF8-C8539E9517F6.htm)
-and [`vlax-safearray-fill`](https://help.autodesk.com/cloudhelp/2016/ENU/AutoCAD-AutoLISP/files/GUID-7C2331B4-1A4D-40FF-B59A-D35F7942936B.htm).
+[property-handling functions](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD-AutoLISP-Reference/files/GUID-656BFB33-0F62-42BF-A211-20C481C946A9.htm),
+[method invocation](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD-AutoLISP-Reference/files/GUID-BE140F3B-7FA8-47A5-B90E-A97CBFDF7502.htm),
+[object handling](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD-AutoLISP-Reference/files/GUID-1197B695-C73C-4B4D-AD5D-8F8EB64FB253.htm),
+[`vlax-ename->vla-object`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD-AutoLISP-Reference/files/GUID-BD451263-76D5-4A93-B50A-3C27E89A0AD4.htm),
+[`vlax-for`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD-AutoLISP-Reference/files/GUID-9CB1C7DD-7E25-4F8C-8858-D79FEC043BEC.htm),
+[safearrays](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD-AutoLISP/files/GUID-FF4F04CC-9DEF-41C7-8C8A-20635DE22A41.htm),
+[`vlax-3D-point`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD-AutoLISP-Reference/files/GUID-4C3B6017-BA57-451D-8CF8-C8539E9517F6.htm)
+and [`vlax-safearray-fill`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD-AutoLISP-Reference/files/GUID-7C2331B4-1A4D-40FF-B59A-D35F7942936B.htm).
 (Autodesk documents ActiveX as Windows-only; CADCraft runs these functions on every platform.)
 
 - **Objects:** `vlax-get-acad-object`, `vla-get-ActiveDocument`, `vlax-ename->vla-object`,
@@ -230,8 +231,9 @@ and [`vlax-safearray-fill`](https://help.autodesk.com/cloudhelp/2016/ENU/AutoCAD
 - **Generic access:** `vlax-get-property`, `vlax-put-property`, `vlax-invoke-method`,
   `vlax-property-available-p`, `vlax-method-applicable-p`, `vlax-dump-object`. Any `vla-get-X`,
   `vla-put-X` and `vla-X` name this subset has works directly, also through `mapcar`, `apply`,
-  `function` and callbacks; an unknown `vla-` name is unbound (`fboundp` is nil, calling it is
-  "no function definition").
+  `function` and callbacks. An unknown `vla-` name is not a function here: calling it is "no
+  function definition". `boundp` is nil for every `vla-` name, because it asks only about
+  variables (the vla names are functions, not variables). This subset has no `fboundp`.
 - **Properties:** `Handle`, `ObjectID`, `OwnerID`, `Layer`, `Linetype`, `Color`, `Center`,
   `InsertionPoint`, `StartPoint`, `EndPoint`, `Normal`, `Radius`, `Height`, `Rotation`,
   `Thickness`, `TextString`. Point properties are WCS (as `entget` gives them) and return a
@@ -252,10 +254,19 @@ and [`vlax-safearray-fill`](https://help.autodesk.com/cloudhelp/2016/ENU/AutoCAD
   `vlax-safearray->list`, `vlax-safearray-get-element`, `vlax-safearray-put-element`,
   `vlax-safearray-get-u-bound`, `vlax-safearray-get-l-bound`, `vlax-make-variant`,
   `vlax-variant-value`, `vlax-3d-point`, and the `vlax-vbInteger`, `vlax-vbDouble`, `vlax-vbString`,
-  `vlax-vbObject` and `vlax-vbVariant` type constants. One-dimensional safearrays only.
+  `vlax-vbObject` and `vlax-vbVariant` type constants. One-dimensional safearrays only. A
+  safearray's elements count against the run's memory budget, as the text a routine makes does:
+  a loop of large safearrays stops with "out of memory". A safearray cannot hold itself (directly,
+  or through a variant or another safearray): `vlax-safearray-put-element` and
+  `vlax-safearray-fill` refuse it, so no cycle is made.
 - **ObjectIDs are local to the session.** AutoCAD's ObjectIDs are its own numbers; CADCraft counts
   from 1 as each object is first asked for, and never reuses a number. `vla-ObjectIDToObject`
   takes such a number back to the object.
+- **PaperSpace is the current layout's paper space, not every layout's.** This is CADCraft's
+  choice: `vla-get-PaperSpace` lists the entities of the layout the session is on (`layout.set`),
+  and its `Count` and an entity's `OwnerID` follow that. On Model, it is the first layout in tab
+  order. An entity on another layout has no owner collection here, so `vla-get-OwnerID` raises
+  "the object is on a layout that is not the current one". The reference does not state this rule.
 - **Not here:** COM to other programs (`vla-GetInterfaceObject`, `vlax-get-or-create-object`)
   and the list-returning `vlax-get`/`vlax-put`/`vlax-invoke`. Text styles, blocks and attributes
   (`vla-GetAttributes`, `vla-Delete`, `vla-Move`, `vla-CopyObjects`, `vla-get-TextStyles`) follow

@@ -341,7 +341,6 @@ static BUILTINS: &[Builtin] = &[
     ctx!("VLAX-SAFEARRAY-GET-U-BOUND", vla::safearray_u_bound),
     ctx!("VLAX-SAFEARRAY-GET-L-BOUND", vla::safearray_l_bound),
     ctx!("VLA-COLLECTION->LIST", vla::collection_to_list),
-    ctx!("FBOUNDP", vla::fboundp),
     special!("VLAX-FOR", Special::VlaxFor),
 ];
 

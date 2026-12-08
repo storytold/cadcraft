@@ -68,9 +68,7 @@ fn a_vla_name_works_through_mapcar_and_apply() {
 #[test]
 fn an_unknown_vla_name_is_unbound() {
     let mut s = session();
-    assert!(is_t(&mut s, "(fboundp 'vla-get-Layer)"));
-    assert!(!is_t(&mut s, "(fboundp 'vla-get-NoSuchThing)"));
-    // A vla- name is a function, not a variable.
+    // A vla- name is a function, not a variable: boundp (which asks about variables) is nil for it.
     assert!(!is_t(&mut s, "(boundp 'vla-get-Layer)"));
     assert!(lisp(&mut s, "(vla-get-NoSuchThing nil)").unwrap_err().contains("no function definition"));
 }
@@ -221,4 +219,44 @@ fn a_linetype_written_through_vla_is_read_back_by_vla_and_entget() {
     lisp(&mut s, "(vla-put-Linetype (vlax-ename->vla-object e) \"DASHED\")").unwrap();
     assert!(is_t(&mut s, "(equal (vla-get-Linetype (vlax-ename->vla-object e)) \"DASHED\")"));
     assert!(is_t(&mut s, "(equal (cdr (assoc 6 (entget e))) \"DASHED\")"));
+}
+
+#[test]
+fn paper_space_is_the_active_layouts_entities() {
+    let mut s = session();
+    s.execute("layout.new", &json!({ "name": "Sheet1", "viewport": false })).unwrap();
+    s.execute("layout.set", &json!({ "name": "Sheet1" })).unwrap();
+    s.execute("line", &json!({ "points": [[0, 0], [5, 0]] })).unwrap();
+    s.execute("layout.new", &json!({ "name": "Sheet2", "viewport": false })).unwrap();
+    s.execute("layout.set", &json!({ "name": "Sheet2" })).unwrap();
+    s.execute("line", &json!({ "points": [[0, 0], [5, 0]] })).unwrap();
+    s.execute("line", &json!({ "points": [[0, 5], [5, 5]] })).unwrap();
+    lisp(&mut s, "(setq doc (vla-get-ActiveDocument (vlax-get-acad-object))) (setq e2 (entlast))").unwrap();
+    // Sheet2 is active: its two lines are PaperSpace, and the model's two lines are not.
+    assert!(is_t(&mut s, "(= (vla-get-Count (vla-get-PaperSpace doc)) 2)"));
+    assert!(is_t(&mut s, "(= (vla-get-Count (vla-get-ModelSpace doc)) 2)"));
+    assert!(is_t(&mut s, "(= (vla-get-OwnerID (vlax-ename->vla-object e2)) (vla-get-ObjectID (vla-get-PaperSpace doc)))"));
+    // Model entities are owned by ModelSpace, not PaperSpace.
+    assert!(is_t(&mut s, "(= (vla-get-OwnerID (vla-item (vla-get-ModelSpace doc) 0)) (vla-get-ObjectID (vla-get-ModelSpace doc)))"));
+    // Switch to Sheet1: PaperSpace is now Sheet1's one line, and Sheet2's line has no owner here.
+    s.execute("layout.set", &json!({ "name": "Sheet1" })).unwrap();
+    assert!(is_t(&mut s, "(= (vla-get-Count (vla-get-PaperSpace doc)) 1)"));
+    let err = lisp(&mut s, "(vla-get-OwnerID (vlax-ename->vla-object e2))").unwrap_err();
+    assert!(err.contains("not the current one"), "{err}");
+}
+
+#[test]
+fn a_safearray_cannot_hold_itself() {
+    let mut s = session();
+    lisp(&mut s, "(setq sa (vlax-make-safearray 5 '(0 . 2))) (setq sb (vlax-make-safearray 5 '(0 . 2)))").unwrap();
+    // Directly, through a variant, through a fill, and through a second array: each would make a cycle.
+    assert!(lisp(&mut s, "(vlax-safearray-put-element sa 0 sa)").unwrap_err().contains("cannot hold itself"));
+    assert!(lisp(&mut s, "(vlax-safearray-put-element sa 0 (vlax-make-variant sa))").unwrap_err().contains("cannot hold itself"));
+    assert!(lisp(&mut s, "(vlax-safearray-fill sa (list 1 sa 3))").unwrap_err().contains("cannot hold itself"));
+    lisp(&mut s, "(vlax-safearray-put-element sa 0 sb)").unwrap();
+    assert!(lisp(&mut s, "(vlax-safearray-put-element sb 0 sa)").unwrap_err().contains("cannot hold itself"));
+    // The arrays are unchanged by the refused writes and still work.
+    lisp(&mut s, "(vlax-safearray-put-element sa 1 7)").unwrap();
+    assert!(is_t(&mut s, "(= (vlax-safearray-get-element sa 1) 7)"));
+    assert!(is_t(&mut s, "(equal (vlax-safearray-get-element sb 0) 0.0)"));
 }

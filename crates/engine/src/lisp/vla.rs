@@ -8,8 +8,9 @@
 //! Names are resolved generically ([`resolve`]): `vla-get-X` reads property X, `vla-put-X` writes
 //! it, and `vla-X` calls method X. The name is looked up where a function name is resolved (see
 //! [`function_value`]), so `(mapcar 'vla-get-Name …)`, `(apply …)`, `(function …)` and callbacks
-//! all reach the same code. An unknown `vla-` name stays unbound: `fboundp` is nil and calling it
-//! is "no function definition", as for any other undefined name.
+//! all reach the same code. An unknown `vla-` name is not a function here: calling it is "no
+//! function definition", as for any other undefined name. `boundp` is nil for every `vla-` name,
+//! since `boundp` asks only about variables.
 //!
 //! Writes go through the entity path that `entmod` uses (the entity's DXF list is changed and
 //! handed to `entmod`), so they share its validation, its change to the drawing and its undo.
@@ -29,7 +30,7 @@ use super::Env;
 use super::LispError;
 use super::drawing::{arity, entget, entmod};
 use super::eval::{Ctx, Flow};
-use super::value::{Sym, Value, equal, to_text};
+use super::value::{Sym, Value, charge_bytes, equal, to_text};
 
 /// VARIANT type codes (the ones these functions use).
 const VT_I2: i32 = 2;
@@ -51,7 +52,7 @@ pub type Elements = Arc<Mutex<Vec<Value>>>;
 pub enum Coll {
     /// `vla-get-ModelSpace`.
     Model,
-    /// `vla-get-PaperSpace`: the entities of every layout (CADCraft has no active layout here).
+    /// `vla-get-PaperSpace`: the entities of the layout the session is on (`layout.set`).
     Paper,
 }
 
@@ -99,6 +100,24 @@ impl Vla {
 /// The elements of a safearray, copied out. `None` only if the lock was poisoned by a panic.
 fn elements_of(data: &Elements) -> Option<Vec<Value>> {
     data.lock().ok().map(|d| d.clone())
+}
+
+/// Does the value hold the array `target`, directly or inside a variant or another array? A
+/// safearray put into itself would make a cycle that nothing frees, so the writes refuse it.
+/// Called before the target's lock is taken. A poisoned lock counts as holding it.
+fn holds_array(v: &Value, target: &Elements) -> bool {
+    let Value::Vla(o) = v else { return false };
+    match &**o {
+        Vla::Variant { value, .. } => holds_array(value, target),
+        Vla::SafeArray { data, .. } => {
+            Arc::ptr_eq(data, target)
+                || match data.lock() {
+                    Ok(items) => items.iter().any(|x| holds_array(x, target)),
+                    Err(_) => true,
+                }
+        }
+        _ => false,
+    }
 }
 
 /// Two VLA values are the same object: objects compare by what they stand for. Variants and
@@ -207,14 +226,6 @@ pub fn function_value(name: &str) -> Value {
     resolve(name).map_or(Value::Nil, |d| Value::VlaFn(Arc::new(d)))
 }
 
-/// `fboundp`: is the symbol a function here (a defined function, or a `vla-` name this subset has)?
-pub fn fboundp(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
-    arity(&a, 1, 1)?;
-    let Value::Sym(s) = &a[0] else { return Err(LispError::bad_arg("symbolp", &a[0])) };
-    let defined = matches!(ctx.env.globals.get(s), Some(Value::Subr(_) | Value::Func(_))) || !function_value(s.name()).is_nil();
-    Ok(Flow::Value(Value::bool(defined)))
-}
-
 // ---------------- object identity ----------------
 
 /// What an ObjectID stands for: a drawing entity, or a collection (the owner of an entity).
@@ -282,14 +293,31 @@ fn coll_handles(ctx: &Ctx<'_>, c: Coll) -> Vec<Handle> {
     let Ok(d) = ctx.s.doc() else { return Vec::new() };
     match c {
         Coll::Model => d.model.iter().map(|e| e.handle).collect(),
-        Coll::Paper => d.layouts.iter().flat_map(|l| l.entities.iter().map(|e| e.handle)).collect(),
+        Coll::Paper => current_layout(ctx).and_then(|n| d.layout(&n)).map_or_else(Vec::new, |l| l.entities.iter().map(|e| e.handle).collect()),
     }
 }
 
-fn space_coll(ctx: &Ctx<'_>, h: Handle) -> Coll {
-    match ctx.s.doc().ok().and_then(|d| d.space_of(h)) {
-        Some(cadcraft_doc::Space::Paper(_)) => Coll::Paper,
-        _ => Coll::Model,
+/// The layout PaperSpace is: the one the session is on. On Model, the first layout in tab order.
+fn current_layout(ctx: &Ctx<'_>) -> Option<String> {
+    match ctx.s.space() {
+        cadcraft_doc::Space::Paper(n) => Some(n),
+        cadcraft_doc::Space::Model => ctx.s.doc().ok()?.paper_space_layouts().first().map(|l| l.name.clone()),
+    }
+}
+
+/// The collection that owns an entity. A paper space entity on a layout other than the current one
+/// has no collection here (PaperSpace is the current layout's), so its owner is an error.
+fn space_coll(ctx: &Ctx<'_>, h: Handle) -> Result<Coll, LispError> {
+    let Ok(d) = ctx.s.doc() else { return Ok(Coll::Model) };
+    match d.space_of(h) {
+        Some(cadcraft_doc::Space::Paper(name)) => {
+            if current_layout(ctx).is_some_and(|n| n == name) {
+                Ok(Coll::Paper)
+            } else {
+                Err(LispError::new("the object is on a layout that is not the current one"))
+            }
+        }
+        _ => Ok(Coll::Model),
     }
 }
 
@@ -398,6 +426,7 @@ fn get(ctx: &mut Ctx<'_>, o: &Vla, prop: &str) -> Result<Value, LispError> {
         },
         Vla::Collection(c) => match prop {
             "COUNT" => Ok(Value::Int(i32::try_from(coll_handles(ctx, *c).len()).unwrap_or(i32::MAX))),
+            "OBJECTID" => Ok(Value::Int(ctx.s.lisp.vla.id(Key::Space(*c)))),
             _ => Err(invalid(prop)),
         },
         Vla::Entity(h) => {
@@ -407,7 +436,7 @@ fn get(ctx: &mut Ctx<'_>, o: &Vla, prop: &str) -> Result<Value, LispError> {
                 "HANDLE" => Ok(Value::str(&format!("{:X}", h.0))),
                 "OBJECTID" => Ok(Value::Int(ctx.s.lisp.vla.id(Key::Entity(h)))),
                 "OWNERID" => {
-                    let c = space_coll(ctx, h);
+                    let c = space_coll(ctx, h)?;
                     Ok(Value::Int(ctx.s.lisp.vla.id(Key::Space(c))))
                 }
                 _ => {
@@ -506,7 +535,7 @@ fn available(ctx: &mut Ctx<'_>, o: &Vla, prop: &str) -> bool {
     match o {
         Vla::Application => prop == "ACTIVEDOCUMENT",
         Vla::Document => matches!(prop, "MODELSPACE" | "PAPERSPACE"),
-        Vla::Collection(_) => prop == "COUNT",
+        Vla::Collection(_) => matches!(prop, "COUNT" | "OBJECTID"),
         Vla::Entity(h) => {
             if ctx.s.lisp.vla.released.contains(h) || !exists(ctx, *h) {
                 return false;
@@ -772,6 +801,10 @@ pub fn make_safearray(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispErr
     if count > MAX_ELEMENTS {
         return Err(LispError::new("out of memory: safearray too large"));
     }
+    // The elements are Values held in memory, so they count against the run's memory budget like
+    // the text a routine makes (charged before the allocation, so a refused array is never made).
+    let bytes = count.checked_mul(std::mem::size_of::<Value>()).ok_or_else(|| LispError::new("out of memory: safearray too large"))?;
+    charge_bytes(bytes)?;
     let fill = match vt {
         VT_I4 => Value::Int(0),
         VT_R8 => Value::Real(0.0),
@@ -788,6 +821,9 @@ pub fn safearray_fill(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispErr
     arity(&a, 2, 2)?;
     let (_, data) = safearray(&a[0])?;
     let values = a[1].to_vec();
+    if values.iter().any(|v| holds_array(v, &data)) {
+        return Err(LispError::new("a safearray cannot hold itself"));
+    }
     let mut elems = data.lock().map_err(|_| LispError::new("the safearray is unavailable"))?;
     if values.len() != elems.len() {
         return Err(LispError::new(format!("safearray has {} elements, the list has {}", elems.len(), values.len())));
@@ -857,6 +893,9 @@ pub fn safearray_put_element(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, 
     arity(&a, 3, 3)?;
     let (bounds, data) = safearray(&a[0])?;
     let i = element_index(&bounds, &a[1])?;
+    if holds_array(&a[2], &data) {
+        return Err(LispError::new("a safearray cannot hold itself"));
+    }
     let mut elems = data.lock().map_err(|_| LispError::new("the safearray is unavailable"))?;
     let slot = elems.get_mut(i).ok_or_else(|| LispError::new("index out of range"))?;
     *slot = a[2].clone();
