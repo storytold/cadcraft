@@ -284,19 +284,48 @@
   (с этим docs-коммитом — новый прогон).
 - `docs/collab/adapters.md` — десятый инкремент; `Next session` ниже.
 
+## 5.11 — 2026-12-08 — аннотативные масштабы (`SCALELISTEDIT`)
+
+- Инкремент 11 (ядро): `RecordKind::Scale` (`scale` на проводе); `AnnoScale`
+  — `NamedRecord`, `TableRegistry::reconcile` знает список чертежа. Масштабы
+  едут теми же `TableCreate`/`RecordUpdate`/`TableDelete` с `properties`
+  (целиком запись) и диффятся первыми в `diff_tables`.
+- Rename нет: `RENAME` для масштаба в движке не существует, а аннотативный
+  объект хранит копию масштаба, а не ссылку на запись. Поэтому `TableRename`
+  с `kind: scale` — протокольная ошибка, а смена имени в чертеже едет как
+  `TableCreate` + `TableDelete`, копия объекта — `EntityReplace`.
+- Добавление повторяет `SCALELISTEDIT add`: имя 1–255 символов, свободное
+  без учёта регистра, положительные конечные единицы, предел `MAX_SCALES`;
+  `fill_scale` отказывает отношению, которого движок создать не мог.
+  Правка отношения — `RecordUpdate` (reset списка меняет вектор целиком).
+- Удаление без каскада: движок отказывает текущему и используемым масштабам,
+  поэтому авторитетный чертёж удаляет только свободный; реплика не
+  отказывает, а `CANNOSCALE`, ещё называющий снятую запись, падает на 1:1.
+- +5 тестов (70 в `crates/collab`) и шестой `kind` в JSON-round-trip.
+  `.github` не менялся. Гейт форка: прогон 48162856216 на `e1a930ab` —
+  `success`: `CI summary: all 8 steps passed (fmt, clippy, test, collab,
+  i18n, assets, layers, wasm)`. До него прогон 48156440878 на `5b2a6357`
+  падал только на `clippy` (`cloned_ref_to_slice_refs`), прогон 48157705297
+  на `fd1a87a1` — на самом тесте (переиспользовал реплику после отказа);
+  оба исправлены.
+- Дрейф `main` (`6619368a`): `git merge-tree --write-tree origin/main HEAD` —
+  0 конфликтов; PR #3937 `MERGEABLE`, 0 unresolved из 28 тредов.
+- Пуш в форк — по deploy key `id_craft_fork_cadcraft` (ssh), `workflow` scope
+  больше не нужен.
+- `docs/collab/adapters.md` — одиннадцатый инкремент; `Next session` ниже.
+
 ## Next session
 
 1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
    в ветке.
-2. Следующий инкремент ядра по `adapters.md` §4: масштабы (`SCALELISTEDIT`)
-   тем же `diff_records`; расширение каскада `RENAME` в `engine` — отдельным
-   upstream-PR.
-3. Реализация линии по ту сторону `Transport`: wire-формат и сокет в
+2. Реализация линии по ту сторону `Transport`: wire-формат и сокет в
    host-bridge/потоке; драйвер, сессия и presence не меняются.
-4. Остаток: `loss_on_save` в `engine` — отдельный upstream-PR от свежего
-   `main`; маппинг кабинета на `craft_cloud`; `Room`/`net`; `Texts` — после
+3. Остаток: `loss_on_save` в `engine` — отдельный upstream-PR от свежего
+   `main`; расширение каскада `RENAME` в `engine` — отдельным upstream-PR;
+   маппинг кабинета на `craft_cloud`; `Room`/`net`; `Texts` — после
    вердикта по `craft-crdt` #345.
-5. Дрейф `main`: rebase по-прежнему требует `workflow` scope; вставки держим
-   в свободных швах, `MERGEABLE` проверяется после каждого пуша.
-6. CodeRabbit: новые треды закрывать проверкой по коду, правкой с тестом,
+4. Дрейф `main`: полный rebase на свежий `main` возможен (deploy key), но не
+   обязателен, пока `merge-tree` даёт 0 конфликтов; `MERGEABLE` проверяется
+   после каждого пуша.
+5. CodeRabbit: новые треды закрывать проверкой по коду, правкой с тестом,
    ответом и `resolve`.
