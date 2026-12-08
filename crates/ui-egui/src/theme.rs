@@ -321,7 +321,8 @@ pub fn mono() -> FontId {
 /// Builds the interface font configuration using [`craft_ui::fonts::UiFonts`]: embeds any faces
 /// from `cadcraft_fonts::CRAFT_FONTS` and, on native, resolves any remaining script (CJK, Arabic,
 /// Hebrew, Thai, Hangul, and all Indic scripts: `Deva`, `Beng`, `Guru`, `Gujr`, `Orya`, `Taml`,
-/// `Telu`, `Knda`, `Mlym`, `Sinh`) on demand from installed system fonts via [`SystemCandidates`].
+/// `Telu`, `Knda`, `Mlym`, `Sinh`) on demand from installed system fonts via
+/// [`SystemCandidates`](craft_ui::fonts::SystemCandidates).
 pub fn ui_fonts() -> craft_ui::fonts::UiFonts<'static> {
     static I18N_SCRIPTS: craft_ui::fonts::I18nScripts = craft_ui::fonts::I18nScripts;
     let fonts = craft_ui::fonts::UiFonts::new(&I18N_SCRIPTS).craft_faces(craft_embedded_faces());
@@ -357,9 +358,13 @@ fn build_font_stack(language: &str) -> craft_ui::fonts::Stack {
     if let Some(inter) = defaults.font_data.get("Inter-Regular") {
         stack.insert(&monospace, usize::MAX, "Inter-Regular", (**inter).clone());
     }
-    if let Some(emoji) = craft_ui::fonts::emoji_icon_font() {
-        for family in [&proportional, &monospace] {
-            stack.insert(family, usize::MAX, "emoji-icon-font", emoji.clone());
+    // Noto Emoji carries the pictographs `icons.rs` draws as text (✳, ❄) that the interface faces
+    // lack; emoji-icon-font adds the few it doesn't have.
+    for (name, emoji) in [("NotoEmoji-Regular", craft_ui::fonts::noto_emoji()), ("emoji-icon-font", craft_ui::fonts::emoji_icon_font())] {
+        if let Some(emoji) = emoji {
+            for family in [&proportional, &monospace] {
+                stack.insert(family, usize::MAX, name, emoji.clone());
+            }
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -1217,18 +1222,25 @@ mod tests {
             }
         }
 
-        let ctx = egui::Context::default();
-        super::install_fonts(&ctx, "en");
-        let mut output = ctx.run_ui(Default::default(), |_| {});
-        output.textures_delta.clear();
-        ctx.fonts_mut(|view| {
-            for c in ['\u{2318}', '\u{21e7}', '\u{21a9}', '\u{2026}', '\u{2212}'] {
-                assert!(view.has_glyph(&egui::FontId::proportional(12.0), c), "U+{:04X} missing in Proportional", c as u32);
-            }
-            for c in ['\u{2318}', '\u{21e7}', '\u{0394}'] {
-                assert!(view.has_glyph(&egui::FontId::monospace(12.0), c), "U+{:04X} missing in Monospace", c as u32);
-            }
-        });
+        // Shortcut symbols, plus the glyphs `icons.rs` paints as Proportional text (− RemoveLeader,
+        // ✳ BlockCreate, ❄ LayerFreeze). A missing one panics every kittest harness that draws
+        // the toolbar, whatever the interface language.
+        let proportional = ['\u{2318}', '\u{21e7}', '\u{21a9}', '\u{2026}', '\u{2212}', '\u{2733}', '\u{2744}'];
+        let monospace = ['\u{2318}', '\u{21e7}', '\u{0394}'];
+        for language in crate::i18n::LANGUAGES.iter().map(|entry| entry.code) {
+            let ctx = egui::Context::default();
+            super::install_fonts(&ctx, language);
+            let mut output = ctx.run_ui(Default::default(), |_| {});
+            output.textures_delta.clear();
+            ctx.fonts_mut(|view| {
+                for c in proportional {
+                    assert!(view.has_glyph(&egui::FontId::proportional(12.0), c), "{language}: {c} (U+{:04X}) missing in Proportional", c as u32);
+                }
+                for c in monospace {
+                    assert!(view.has_glyph(&egui::FontId::monospace(12.0), c), "{language}: {c} (U+{:04X}) missing in Monospace", c as u32);
+                }
+            });
+        }
     }
 
     /// With the craft-fonts Georgian face (release and web builds), every Mkhedruli letter and the
