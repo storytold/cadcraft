@@ -382,6 +382,12 @@ pub fn delete_linetype(drawing: &mut Drawing, name: &str) -> Result<(), CollabEr
     if ["ByBlock", "ByLayer", "Continuous"].iter().any(|n| name.eq_ignore_ascii_case(n)) {
         return Err(CollabError::InvalidName(format!("linetype `{name}` cannot be deleted")));
     }
+    // The current linetype is local, so the server's `PURGE` cannot know it named the record:
+    // a replica whose `CELTYPE` still points at it falls back to the layer's, as `LAYDEL` does
+    // with `CLAYER`.
+    if drawing.header.str("CELTYPE", "ByLayer").eq_ignore_ascii_case(name) {
+        drawing.header.set_str("CELTYPE", "ByLayer");
+    }
     let before = drawing.linetypes.len();
     drawing.linetypes.retain(|l| !l.name.eq_ignore_ascii_case(name));
     if drawing.linetypes.len() == before {

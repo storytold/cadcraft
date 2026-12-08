@@ -947,6 +947,7 @@ fn deleting_a_linetype_or_a_text_style_is_one_change() {
     let mut before = Drawing::new_metric();
     before.linetypes.push(Linetype::simple("DASHED", "Dashed", &[0.5, -0.25]));
     before.text_styles.push(TextStyle { name: "Notes".into(), ..Default::default() });
+    before.header.set_str("CELTYPE", "DASHED");
     let mut after = before.clone();
     crate::table::delete_linetype(&mut after, "DASHED").unwrap();
     crate::table::delete_text_style(&mut after, "Notes").unwrap();
@@ -962,6 +963,7 @@ fn deleting_a_linetype_or_a_text_style_is_one_change() {
     apply(&mut applied, &changes).unwrap();
     assert_eq!(applied.linetypes, after.linetypes);
     assert_eq!(applied.text_styles, after.text_styles);
+    assert_eq!(applied.header.str("CELTYPE", ""), "ByLayer", "a local current linetype does not outlive its record");
 
     let mut drawing = Drawing::new_metric();
     assert!(matches!(crate::table::delete_linetype(&mut drawing, "Continuous"), Err(CollabError::InvalidName(_))));
