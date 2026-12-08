@@ -34,6 +34,10 @@ fn a_bad_line_is_named_and_sets_nothing() {
         ("DIMLAYER=QUOTE\nOSMODE=0\n", "line 2: OSMODE is not a setting this file can hold"),
         ("DIMLAYER=QUOTE\nDIMLAYER=OTHER\n", "line 2: DIMLAYER is set twice"),
         ("QNEWTEMPLATE=a.dwt\nDIMLAYER=a|b\n", "line 2: \"a|b\" is not a valid layer name"),
+        // A quote opens or closes a value, never half of one: the rest of the file does not apply either.
+        ("DIMLAYER=NEW\nQNEWTEMPLATE=\"office.dwt\n", "line 2: QNEWTEMPLATE has an unmatched quote"),
+        ("DIMLAYER=NEW\nQNEWTEMPLATE=office.dwt\"\n", "line 2: QNEWTEMPLATE has an unmatched quote"),
+        ("QNEWTEMPLATE=\"\n", "line 1: QNEWTEMPLATE has an unmatched quote"),
     ] {
         let err = launch_defaults::apply(&mut s, text).unwrap_err();
         assert!(err.contains(wants), "{text:?}: {err}");

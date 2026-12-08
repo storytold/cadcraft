@@ -48,7 +48,12 @@ pub fn parse(text: &str) -> Result<Vec<Entry>, String> {
             return Err(format!("line {line}: {name} is set twice"));
         }
         let value = value.trim();
-        let value = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value);
+        // Quotes are delimiters: both or none, a lone one is a mistake worth naming.
+        let value = match (value.strip_prefix('"'), value.ends_with('"')) {
+            (Some(rest), true) if !rest.is_empty() => &rest[..rest.len() - 1],
+            (None, false) => value,
+            _ => return Err(format!("line {line}: {key} has an unmatched quote")),
+        };
         if name == "DIMLAYER" && crate::sysvars::dim_layer_name(value).is_none() {
             return Err(format!("line {line}: {value:?} is not a valid layer name"));
         }

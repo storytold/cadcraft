@@ -762,12 +762,15 @@ fn main() -> eframe::Result {
             }
             // `--defaults FILE`: the shared shortcut's settings win over the saved profile. A bad
             // file sets nothing, says why in the status line and the log, and the app still starts.
+            // The status line holds one message, so the first drawing's own problem must not hide this.
+            let mut defaults_error = None;
             if let Some(path) = &defaults {
                 match cadcraft_engine::launch_defaults::load(&mut app.session, path) {
                     Ok(names) => log::info!("defaults {}: set {}", path.display(), names.join(", ")),
                     Err(e) => {
                         log::warn!("defaults {e}");
-                        app.set_status(e);
+                        app.set_status(e.clone());
+                        defaults_error = Some(e);
                     }
                 }
             }
@@ -824,7 +827,10 @@ fn main() -> eframe::Result {
                 // From the default template when the profile names one (QNEWTEMPLATE, restored
                 // above); a template that cannot be read leaves a blank drawing and says why.
                 if let Err(e) = app.session.execute("new", &serde_json::json!({})) {
-                    app.set_status(e.to_string());
+                    app.set_status(match defaults_error.take() {
+                        Some(first) => format!("{first}; {e}"),
+                        None => e.to_string(),
+                    });
                 }
             }
             if app.session.docs.is_empty() {
