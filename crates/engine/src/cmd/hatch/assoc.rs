@@ -226,6 +226,18 @@ fn follow(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, checked:
 /// After a change: fill every associative hatch whose boundary objects changed again, and
 /// unlink hatches that no longer follow their boundary. Returns the messages to show.
 pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> Vec<String> {
+    update_hatches(after, before, |_, _| true)
+}
+
+/// A LISP routine may use `entdel` without starting a command. At the end of the routine, refresh
+/// only hatches that still have an erased source. A source brought back by `entdel` or Undo is live.
+pub fn refill_erased_boundaries(after: &mut Arc<Drawing>, before: &Drawing, erased: impl Fn(Handle) -> bool) -> Vec<String> {
+    update_hatches(after, before, |drawing, hatch| {
+        hatch.loops.iter().flat_map(|loop_| &loop_.sources).copied().any(|source| erased(source) && !exists(drawing, source))
+    })
+}
+
+fn update_hatches(after: &mut Arc<Drawing>, before: &Drawing, needs_update: impl Fn(&Drawing, &Hatch) -> bool) -> Vec<String> {
     let mut changes: Vec<(Handle, Hatch)> = Vec::new();
     let mut notes = Vec::new();
     {
@@ -234,7 +246,7 @@ pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> Vec<String> {
         for store in std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)) {
             for e in store.iter() {
                 let EntityKind::Hatch(h) = &e.kind else { continue };
-                if !h.associative || h.loops.iter().all(|l| l.sources.is_empty()) {
+                if !h.associative || h.loops.iter().all(|l| l.sources.is_empty()) || !needs_update(d, h) {
                     continue;
                 }
                 if let Some((nh, note)) = follow(before, d, e.handle, h, &mut checked) {
