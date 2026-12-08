@@ -262,7 +262,8 @@ fn attributes(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert
             }
         }
         for a in &ins.attribs {
-            if !attribute_shown(a.invisible, attmode) {
+            // Hidden by a visibility state: hidden whatever ATTDISP says, as its definition is.
+            if !attribute_shown(a.invisible, attmode) || a.modes.hidden {
                 continue;
             }
             // A multiline attribute is drawn as its multiline text.
