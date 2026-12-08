@@ -3,7 +3,6 @@
 //! while DXF reads degrees, so the circle came out as an arc of 6.28 degrees.
 
 // The DWG bridge is unavailable on wasm and FreeBSD ARM64 (#2526); DXF still works.
-#![cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 
 use acadrust::entities::{BoundaryEdge, BoundaryPath, BoundaryPathFlags, EllipticArcEdge, EntityType, Hatch, LineEdge};
 use acadrust::types::Vector2;

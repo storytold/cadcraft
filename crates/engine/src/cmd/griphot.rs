@@ -183,7 +183,7 @@ impl GripEdit {
     fn actions(&self, s: &Session) -> Vec<GripAction> {
         match self.hot.as_slice() {
             [(h, i)] if self.mode == GripMode::Stretch => {
-                s.doc().ok().and_then(|d| d.entity(*h)).map(|e| grip_actions(&e.kind, *i)).unwrap_or_default()
+                s.try_doc().and_then(|d| d.entity(*h)).map(|e| grip_actions(&e.kind, *i)).unwrap_or_default()
             }
             _ => Vec::new(),
         }
@@ -192,7 +192,7 @@ impl GripEdit {
     /// The object after the multifunctional `action` with the point `to` or value `value`.
     fn acted(&self, s: &Session, action: GripAction, to: Option<Vec2>, value: Option<f64>) -> Option<(Handle, EntityKind)> {
         let &(h, i) = self.hot.first()?;
-        let e = s.doc().ok()?.entity(h)?;
+        let e = s.try_doc()?.entity(h)?;
         grip_action(&e.kind, i, action, to, value).map(|k| (h, k))
     }
 

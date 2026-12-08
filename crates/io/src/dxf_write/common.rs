@@ -345,10 +345,22 @@ fn attrib_flags(a: &Attrib) -> i64 {
 /// across it within a fifth of its height: Left Middle and Left Bottom text made here, whose
 /// alignment point is only half or a third of a height from the baseline start, must not pass
 /// for AutoCAD's.
-fn text_insert(d: &Drawing, t: &Text) -> Vec3 {
+///
+/// That distance is a guess at whether the text changed, for a text nothing else is known about.
+/// For a text read from a file, `since_read` says it ([`changed_since_read`]): one that has
+/// changed in anything that places it gets the computed point whatever the distance, as a string
+/// a letter longer moves the baseline start by less than the tolerance (#3729); one that has not
+/// keeps its stored point whatever the distance, as an empty attribute, or a text in a font
+/// CADCraft lacks, is measured far from where its own program put it.
+fn text_insert(d: &Drawing, t: &Text, since_read: Option<bool>) -> Vec3 {
     let computed = computed_text_insert(d, t);
-    if t.align_pt.is_some_and(|a| a.xy() == t.insert.xy()) {
+    // At the alignment point no text that draws something starts its baseline, and so close a
+    // point says nothing of a change of height either.
+    if since_read == Some(true) || at_alignment(t) {
         return computed;
+    }
+    if since_read == Some(false) && t.insert.x.is_finite() && t.insert.y.is_finite() {
+        return t.insert;
     }
     let h = t.height.abs();
     let off = (t.insert.xy() - computed.xy()).rotate(-t.rotation);
@@ -362,6 +374,11 @@ fn text_insert(d: &Drawing, t: &Text) -> Vec3 {
         off.x.abs() <= 0.1 * width + 0.5 * h && off.y.abs() <= 0.2 * h
     };
     if close { t.insert } else { computed }
+}
+
+/// Whether `t` is stored at its alignment point, to within a millionth of its height.
+fn at_alignment(t: &Text) -> bool {
+    t.align_pt.is_some_and(|a| a.xy().dist(t.insert.xy()) <= 1e-6 * t.height.abs().max(0.0))
 }
 
 fn computed_text_insert(d: &Drawing, t: &Text) -> Vec3 {
@@ -385,6 +402,55 @@ fn computed_text_insert(d: &Drawing, t: &Text) -> Vec3 {
     let q = cadcraft_fonts::baseline_start(&cadcraft_fonts::TextFont::resolve(&ts.font), &t.value, &p);
     // Justification recalculates the baseline in XY; group 10 keeps its own elevation.
     if q.is_finite() { Vec3::new(q.x, q.y, t.insert.z) } else { t.insert }
+}
+
+/// Whether justified text `t` (attribute `source.1` of entity `source.0`, or its only text) was
+/// read from a file and has changed since in what places its baseline start relative to its
+/// alignment point: its string, style, justification, size, width factor, obliquing or flags.
+/// Moving, rotating or scaling it as a whole moves the stored point with it and is no change.
+/// `None` for a text of an entity with no read-time record (made here, or copied): nothing is
+/// known of it.
+///
+/// The records of an INSERT are in the order its attributes were read in, and removing an
+/// attribute moves the later ones up. So an attribute is looked for at its own position first and
+/// then at those around it, nearest first: it is unchanged when it is as one of them was read.
+/// That is sound whichever record it is: a record that agrees in all of this describes a text
+/// whose stored start is right for this one.
+fn changed_since_read(d: &Drawing, t: &Text, source: (cadcraft_doc::Handle, usize)) -> Option<bool> {
+    let texts = d.foreign.text_fits.get(&source.0)?;
+    let around = (1..=MAX_MOVED_ATTRIBS).flat_map(|k| [source.1.checked_sub(k), source.1.checked_add(k)]).flatten();
+    let unchanged = std::iter::once(source.1).chain(around).filter_map(|i| texts.get(i)).any(|(original, style)| as_read(d, t, original, style));
+    Some(!unchanged)
+}
+
+/// How far from its position an attribute's read-time record is looked for: the attributes
+/// removed before it, or added. Further off it counts as changed, and its start is computed.
+const MAX_MOVED_ATTRIBS: usize = 64;
+
+/// Whether `t` is as `original` was read, with the text style `style` it had then, in what
+/// places its baseline start relative to its alignment point ([`changed_since_read`]).
+fn as_read(d: &Drawing, t: &Text, original: &Text, style: &cadcraft_doc::TextStyle) -> bool {
+    // The stored start relative to the alignment point, along and across the baseline, in heights.
+    let local = |t: &Text| {
+        let a = t.align_pt?;
+        let h = t.height.abs();
+        let off = (t.insert.xy() - a.xy()).rotate(-t.rotation) / h;
+        (h > 0.0 && off.x.is_finite() && off.y.is_finite()).then_some(off)
+    };
+    let same_offset = match (local(original), local(t)) {
+        (Some(a), Some(b)) => (a - b).len() <= 1e-6 * a.len().max(b.len()),
+        _ => false,
+    };
+    same_offset
+        && original.value == t.value
+        && original.style == t.style
+        && d.text_style(&t.style).map_or_else(|| *style == cadcraft_doc::TextStyle::default(), |now| now == style)
+        && original.halign == t.halign
+        && original.valign == t.valign
+        && relative_match(original.width_factor, t.width_factor)
+        && original.oblique == t.oblique
+        && original.backwards == t.backwards
+        && original.upside_down == t.upside_down
 }
 
 fn relative_match(a: f64, b: f64) -> bool {
@@ -426,7 +492,7 @@ pub(super) fn text_tags(
             && original.value == t.value
             && let Some(scale) = imported_fit_scale(original, t)
             && original.style == t.style
-            && *style == d.text_style(&t.style).cloned().unwrap_or_default()
+            && **style == d.text_style(&t.style).cloned().unwrap_or_default()
             && original.halign == t.halign
             && original.valign == t.valign
             && original.oblique == t.oblique
@@ -455,9 +521,33 @@ pub(super) fn text_tags(
     // baseline start AutoCAD stored is judged against the tag's width too. A stored point that is
     // close to the empty text's own start is kept as it is, so the font's width of the tag never
     // moves it.
-    let own = text_insert(d, t);
+    // Its tag is then part of what was read: a new tag is a change, like a new string.
+    let drawn_tag = attrib.filter(|_| attdef && t.value.is_empty()).map(|(a, _)| a.tag.as_str());
+    let new_tag = drawn_tag.is_some() && drawn_tag != d.foreign.text_fit_tags.get(&source.0).map(String::as_str);
+    // Stored at its alignment point, it is no further from it at another height or angle, so the
+    // two are compared themselves: there a new one is a change as well. Turning or scaling the
+    // whole definition can't be told from that at this point, and the tag's start is right for both.
+    let reshaped = drawn_tag.is_some()
+        && at_alignment(t)
+        && d.foreign
+            .text_fits
+            .get(&source.0)
+            .and_then(|texts| texts.get(source.1))
+            .is_some_and(|(original, _)| !relative_match(original.height, t.height) || !relative_match(original.rotation, t.rotation));
+    let since_read = changed_since_read(d, t, source).map(|changed| changed || new_tag || reshaped);
+    // An attribute or text with no string draws nothing, so nothing of it is drawn from the wrong
+    // end: untouched, it keeps its stored point even where that is its alignment point.
+    let draws_nothing = t.value.is_empty() && !attdef;
+    let own = if draws_nothing && since_read == Some(false) && t.insert.x.is_finite() && t.insert.y.is_finite() {
+        t.insert
+    } else {
+        text_insert(d, t, since_read)
+    };
+    // A definition that changed gets the start of its tag wherever its point was stored: also at
+    // the empty text's own start, which for centred or right-justified text is the alignment point.
+    let stale = own != t.insert || since_read == Some(true);
     let insert = match attrib {
-        Some((a, _)) if attdef && t.value.is_empty() && own != t.insert => text_insert(d, &Text { value: a.tag.clone(), ..t.clone() }),
+        Some((a, _)) if attdef && t.value.is_empty() && stale => text_insert(d, &Text { value: a.tag.clone(), ..t.clone() }, since_read),
         _ => own,
     };
     w.p(10, insert);

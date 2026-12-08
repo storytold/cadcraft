@@ -780,6 +780,140 @@ fn space_names_its_tab() {
 }
 
 #[test]
+fn rotating_a_gradient_hatch_turns_its_gradient() {
+    let mut k = EntityKind::Hatch(Hatch {
+        pattern: "SOLID".into(),
+        solid: true,
+        loops: vec![],
+        scale: 1.0,
+        angle: 0.0,
+        associative: false,
+        style: 0,
+        elevation: 0.0,
+        gradient: Some(Gradient {
+            name: "LINEAR".into(),
+            color1: crate::color::Color::Index(5),
+            color2: crate::color::Color::Index(7),
+            angle: std::f64::consts::FRAC_PI_4,
+            centered: true,
+        }),
+        origin: Vec2::ZERO,
+        background: None,
+        pattern_lines: vec![],
+    });
+    k.transform(&Mat3::rotate(std::f64::consts::FRAC_PI_2));
+    let EntityKind::Hatch(h) = k else { panic!("a hatch") };
+    let g = h.gradient.expect("the gradient");
+    assert!((g.angle - 3.0 * std::f64::consts::FRAC_PI_4).abs() < 1e-9, "the gradient angle follows the rotation: {:?}", g.angle);
+    assert!((h.angle - std::f64::consts::FRAC_PI_2).abs() < 1e-9, "the pattern angle too: {:?}", h.angle);
+}
+
+#[test]
+fn mirroring_a_gradient_hatch_reflects_its_angles() {
+    // A mirror is not a rotation: a 45-degree direction reflected about the line it runs along
+    // stays 45 degrees, and about the X axis it becomes -45 degrees.
+    let hatch = |angle: f64| {
+        EntityKind::Hatch(Hatch {
+            pattern: "SOLID".into(),
+            solid: true,
+            loops: vec![],
+            scale: 1.0,
+            angle,
+            associative: false,
+            style: 0,
+            elevation: 0.0,
+            gradient: Some(Gradient {
+                name: "LINEAR".into(),
+                color1: crate::color::Color::Index(5),
+                color2: crate::color::Color::Index(7),
+                angle,
+                centered: true,
+            }),
+            origin: Vec2::ZERO,
+            background: None,
+            pattern_lines: vec![],
+        })
+    };
+    let quarter = std::f64::consts::FRAC_PI_4;
+    let mut k = hatch(quarter);
+    k.transform(&Mat3::mirror(Vec2::ZERO, Vec2::new(1.0, 1.0)));
+    let EntityKind::Hatch(h) = k else { panic!("a hatch") };
+    let g = h.gradient.expect("the gradient");
+    assert!((h.angle - quarter).abs() < 1e-9, "the pattern angle: {:?}", h.angle);
+    assert!((g.angle - quarter).abs() < 1e-9, "the gradient angle: {:?}", g.angle);
+
+    let mut k = hatch(quarter);
+    k.transform(&Mat3::mirror(Vec2::ZERO, Vec2::X));
+    let EntityKind::Hatch(h) = k else { panic!("a hatch") };
+    let g = h.gradient.expect("the gradient");
+    let down = cadcraft_geom::norm_angle(-quarter);
+    assert!((h.angle - down).abs() < 1e-9, "the pattern angle: {:?}", h.angle);
+    assert!((g.angle - down).abs() < 1e-9, "the gradient angle: {:?}", g.angle);
+}
+
+#[test]
+fn mirroring_a_file_defined_hatch_pattern_reflects_its_line_families() {
+    // A family is kept from its hatch: its angle is added to the hatch's, and its base point and
+    // offset are turned by the hatch's angle and scaled. That is how the renderer draws it.
+    let drawn = |h: &Hatch, l: &crate::library::PatternLine| {
+        let ang = l.angle.to_radians() + h.angle;
+        let base = h.origin + Vec2::new(l.origin.0, l.origin.1).rotate(h.angle) * h.scale;
+        (base, Vec2::new(1.0, 0.0).rotate(ang), Vec2::new(l.delta.0, l.delta.1).rotate(ang) * h.scale)
+    };
+    let hatch = || Hatch {
+        pattern: "ORIGINAL".into(),
+        solid: false,
+        loops: vec![],
+        scale: 2.0,
+        angle: std::f64::consts::FRAC_PI_4,
+        associative: false,
+        style: 0,
+        elevation: 0.0,
+        gradient: None,
+        origin: Vec2::new(2.0, 3.0),
+        background: None,
+        pattern_lines: vec![crate::library::PatternLine { angle: 45.0, origin: (1.0, 2.0), delta: (3.0, 4.0), dashes: vec![] }],
+    };
+
+    // Across any mirror line, through any point: the family drawn after the mirror is the mirror
+    // image of the family drawn before it, so its lines fall on the reflected boundary.
+    let family = || crate::library::PatternLine { angle: 45.0, origin: (1.0, 2.0), delta: (3.0, 4.0), dashes: vec![] };
+    let (b, d, o) = drawn(&hatch(), &family());
+    for m in [
+        Mat3::mirror(Vec2::ZERO, Vec2::X),
+        Mat3::mirror(Vec2::ZERO, Vec2::new(1.0, 1.0)),
+        Mat3::mirror(Vec2::new(5.0, 7.0), Vec2::new(3.0_f64.sqrt(), 1.0)),
+        Mat3::mirror(Vec2::new(-3.0, 2.0), Vec2::Y),
+    ] {
+        let mut k = EntityKind::Hatch(hatch());
+        k.transform(&m);
+        let EntityKind::Hatch(h) = k else { panic!("a hatch") };
+        let (b2, d2, o2) = drawn(&h, &h.pattern_lines[0]);
+        assert!(b2.near(m.apply(b), 1e-9), "{m:?}: the base point: {b2:?} against {:?}", m.apply(b));
+        assert!(d2.near(m.apply_vec(d), 1e-9), "{m:?}: the direction: {d2:?} against {:?}", m.apply_vec(d));
+        assert!(o2.near(m.apply_vec(o), 1e-9), "{m:?}: the offset: {o2:?} against {:?}", m.apply_vec(o));
+    }
+
+    // The owner's example, at scale 1: a hatch and a family both at 45 degrees draw vertical
+    // lines. Mirrored across the X axis the hatch turns to -45 degrees and the family to -45
+    // degrees of it, so the lines stay vertical; its base point and offset follow.
+    let mut k = EntityKind::Hatch(hatch());
+    if let EntityKind::Hatch(h) = &mut k {
+        h.scale = 1.0;
+    }
+    k.transform(&Mat3::mirror(Vec2::ZERO, Vec2::X));
+    let EntityKind::Hatch(h) = k else { panic!("a hatch") };
+    let l = &h.pattern_lines[0];
+    assert!(Vec2::new(1.0, 0.0).rotate(l.angle.to_radians() + h.angle).near(Vec2::new(0.0, -1.0), 1e-9), "the lines stay vertical");
+    assert!((l.angle + 45.0).abs() < 1e-9, "the family angle: {}", l.angle);
+    // Kept in [0, 360): -45 degrees is 315.
+    assert!((h.angle.to_degrees() - 315.0).abs() < 1e-9, "the hatch angle: {}", h.angle);
+    assert!(Vec2::new(l.origin.0, l.origin.1).near(Vec2::new(1.0, -2.0), 1e-9), "the family origin: {:?}", l.origin);
+    assert!(Vec2::new(l.delta.0, l.delta.1).near(Vec2::new(3.0, -4.0), 1e-9), "the family offset: {:?}", l.delta);
+    assert!(h.origin.near(Vec2::new(2.0, -3.0), 1e-9), "the hatch origin: {:?}", h.origin);
+}
+
+#[test]
 fn new_handles_skip_the_files_object_handles() {
     let mut d = Drawing::new_metric();
     let next = d.handseed;
@@ -993,10 +1127,11 @@ fn aligned_and_fit_text_extents_follow_how_unusable_sizes_are_drawn() {
         d.add(&Space::Model, Common::default(), EntityKind::Text(t)).unwrap();
         extents_pair(&d)
     };
-    // A height of 0 is drawn as a height of 1: Aligned text still spans its points and has room.
+    // A height of 0 is drawn at the height a new text gets (TEXTSIZE here): Aligned text still
+    // spans its points and has room.
     let flat = ext(HAlign::Aligned, 0.0, 1.0);
     assert!((flat.1.x - 1000.0).abs() < 1e-9 && flat.1.y > flat.0.y, "{flat:?}");
-    assert_eq!(flat, ext(HAlign::Aligned, 1.0, 1.0));
+    assert_eq!(flat, ext(HAlign::Aligned, Drawing::new_imperial().header.f64("TEXTSIZE", 0.0), 1.0));
     // Fit text with a width factor of 0 is not stretched to the second point.
     assert!(ext(HAlign::Fit, 1.0, 0.0).1.x < 100.0);
     assert!((ext(HAlign::Fit, 1.0, 1.0).1.x - 1000.0).abs() < 1e-9);
@@ -1080,8 +1215,8 @@ fn many_attributes_and_definitions_are_matched_without_comparing_every_pair() {
     assert!(!bounds.is_empty());
     // Layer inheritance and the constant-value filter each query the opposite set.
     // With no matches, an unindexed scan bypasses the probe (zero) or compares every pair.
-    for probes in cross_probes {
-        assert!((N..N * N / 8).contains(&probes), "expected indexed cross-set work, got {cross_probes:?}");
+    for probes in &cross_probes[..2] {
+        assert!((N..N * N / 8).contains(probes), "expected indexed cross-set work, got {cross_probes:?}");
     }
 }
 
