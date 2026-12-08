@@ -209,10 +209,9 @@ impl SelectThen {
     /// SCALE: the factor the preview and the drag are drawn at with the cursor at `c`: the factor
     /// a pick there applies, unchanged (any [`Self::drag_factor`] that [`positive_length`]
     /// accepts), or [`REFUSED_PICK_PREVIEW_FACTOR`] where a pick would be refused (the cursor on the
-    /// base point, a factor at or below [`positive_length`]'s 1e-12, or not finite), so that the
+    /// base point, a factor too small for [`positive_length`], or one not finite), so that the
     /// preview is still drawn. That fallback is larger than the smallest factors a pick accepts, so
-    /// the preview grows as the cursor enters the refused zone (closer to the base point than 1e-12
-    /// times the unit radius).
+    /// the preview jumps up in size as the cursor enters the refused zone around the base point.
     fn preview_factor(&self, base: Vec2, c: Vec2) -> f64 {
         positive_length(Some(self.drag_factor(base, c))).unwrap_or(REFUSED_PICK_PREVIEW_FACTOR)
     }

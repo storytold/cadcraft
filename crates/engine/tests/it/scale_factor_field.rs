@@ -166,3 +166,33 @@ fn a_typed_factor_scales_only_when_scale_applies_it() {
         }
     }
 }
+
+#[test]
+fn a_small_accepted_factor_is_shown_drawn_and_applied_alike() {
+    // A factor between the 1e-12 a pick needs and 1e-9. The factor box shows the live factor and
+    // the selection's size at it; the drag, the preview and the pick use that same factor.
+    let mut s = frame();
+    at_factor(&mut s, "0,0");
+    let c = Vec2::new(1e-10, 0.0);
+    let f = s.live_factor(c).unwrap();
+    let same = |a: f64, b: f64| (a / b - 1.0).abs() < 1e-9;
+    assert!(same(f, 1e-10), "{f}");
+    let [w, h] = s.current_prompt().unwrap().factor_size.unwrap();
+    let shown = [w * f, h * f];
+    let drag = s.drag(c).unwrap().0.matrix.scale_factor();
+    assert!(same(drag, f), "drag drawn at {drag} for {f}");
+    // The frame's lines run along its width and its height, and come first in the preview, before
+    // the rubber band.
+    let line_lengths = |es: &[cadcraft_engine::doc::Entity]| -> Vec<f64> {
+        es.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some(l.a.xy().dist(l.b.xy())) } else { None }).collect()
+    };
+    let drawn = line_lengths(&s.preview(c));
+    assert!(drawn.len() >= 2 && same(drawn[0], shown[0]) && same(drawn[1], shown[1]), "{drawn:?} for {shown:?}");
+    // On the base point a pick is refused, and the preview is still drawn, shrunk almost to it.
+    assert_eq!(s.live_factor(Vec2::ZERO), None);
+    let k = s.drag(Vec2::ZERO).unwrap().0.matrix.scale_factor();
+    assert!(k.is_finite() && k > 0.0 && k < 1e-6, "{k}");
+    s.cmdline("0.0000000001,0").unwrap();
+    let l = lengths(&s);
+    assert!(same(l[0], shown[0]) && same(l[1], shown[1]), "{l:?} for {shown:?}");
+}
