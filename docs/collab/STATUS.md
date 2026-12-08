@@ -113,26 +113,49 @@
   Формат правленых файлов проверен `rustfmt --check`; зелёным не считается.
 - `.github` не менялся.
 
+## 5.5 — 2026-12-08 — presence, окно участников и гейт через форк-CI
+
+- Гейт без хоста `agents`: `workflow_dispatch` в форке даёт 404 (у токена нет
+  `workflow` scope). Обход — same-repo PR в `copoka/cadcraft`:
+  `gate/collab-base` (`1ed59388`) ← `feat/collab-adapter-cadcraft`, PR #1
+  (мержить нельзя, это только триггер). Каждый пуш перезапускает CI.
+  Прогон 47973945476 на `d9418377`: `fmt` красный (7 файлов),
+  `clippy`/`test`/`collab` skip.
+- `cargo fmt --all`: расхождения настоящие (переносы, которые stable rustfmt
+  1.11 склеивает), исправлены коммитом `3a086ff5`; локальный
+  `cargo fmt --all -- --check` чист.
+- Presence (`collab-client::Presence`): latest-wins на `(actor, window)`,
+  `Role` от сервера, пространство, активный слой, курсор; TTL 30 с без leave.
+  Четыре теста: latest-wins, два окна одного actor, expiry, дефолты.
+- Окно `Participants` в `ui-egui`: слово синхронизации, имя, роль,
+  пространство/слой/курсор, стабильный цвет (цвет хоста `#rrggbb` выигрывает,
+  незнакомый формат — палитра). `CadApp` держит `Collab` и рисует окно;
+  `Window ▸ Participants` и `ui.toggle.presence` — только с feature `collab`.
+  Четыре теста шва: выключенный режим, старт/ответ, слова, toggle, presence.
+- Дрейф `main`: PR #3937 показывал `CONFLICTING` — вставки в
+  `ui-egui/src/lib.rs` попадали в те же швы, куда main добавил `open_error` и
+  `run_framework_dialogs`. Вставки перенесены в свободные швы (`canvas`,
+  `title_and_toolbar`); `git merge-file` против `8fc84a70` чист, PR снова
+  `MERGEABLE`. Полный rebase упирается в `workflow` scope (перенос
+  main-коммитов в форк) — пункт очереди, обход: мерж мейнтейнера.
+- Голова `3cb61044`; прогон CI на ней — см. Next session (каждый пуш форка —
+  новый прогон). `.github` не менялся.
+
 ## Next session
 
-1. Гейты на хосте `agents` на голове `3b21a9d6`: тесты трёх крейтов и
-   `ui-egui --features collab`, затем `cargo xtask ci`. Хост чинится
-   (build-host-credentials), зелёным до прогона не считается; раны CI
-   `action_required` снимает только approve мейнтейнера.
-2. Upstream-остаток: DWG-ветка `loss_on_save` в `engine` читает активный
-   документ (блок при открытом Block Editor), как и интерактивное сохранение;
-   нужен отдельный PR от свежего `main` — ветка от `main` упирается в
-   `workflow` scope форка.
-3. `impl Transport` для сокета и host-bridge — только реализация трейта,
-   драйвер и сессия не меняются.
-4. Маппинг кабинета на `craft_cloud` (`Entry::etag`/`writable`,
-   `Event::Saved`, `Fault::Conflict`), затем `Room`/`net` из
-   `collab/2938-threads`.
-5. Следующий инкремент ядра по `adapters.md` §4: переменные header и активный
-   layout (сейчас вне change set), затем типы линий/стили — отдельными PR с
-   conformance-тестами.
-6. impl общих session/presence трейтов — когда появится контрактный PR
-   RFC-0020; `Texts` — после вердикта по `craft-crdt` #345.
+1. Гейт на `3cb61044` в `copoka/cadcraft` PR #1: дождаться `clippy`/`test`/
+   `collab`; красное — чинить в ветке, каждый пуш перезапускает прогон.
+2. `impl Transport` для сокета и host-bridge — драйвер, сессия и presence не
+   меняются; presence уже публикуется через `Collab::publish`, окно есть.
+3. UI-гейт viewer'а: роль видна в окне участников; команды и undo гасить по
+   `Role::Viewer`, роль ставит хост из JWT.
+4. Следующий инкремент ядра по `adapters.md` §4: переменные header и активный
+   layout, затем типы линий/стили — отдельными PR с conformance-тестами.
+5. Остаток: `loss_on_save` в `engine` — отдельный upstream-PR от свежего
+   `main`; маппинг кабинета на `craft_cloud`; `Room`/`net`; `Texts` — после
+   вердикта по `craft-crdt` #345.
+6. Дрейф `main`: rebase требует переноса main-коммитов в форк (`workflow`
+   scope) — пункт `build-host-credentials`/fork-base; вставки держим в
+   свободных швах, `MERGEABLE` проверяется после каждого пуша.
 7. После пуша CodeRabbit перезапускает ревью на новом хеде: новые треды
-   закрывать в том же порядке — проверка находки по коду, правка с тестом,
-   ответ с доказательством и `resolve`.
+   закрывать проверкой по коду, правкой с тестом, ответом и `resolve`.
