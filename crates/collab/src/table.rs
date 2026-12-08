@@ -44,6 +44,10 @@ pub enum RecordKind {
     /// it shadows a built-in table of the same name.
     #[serde(rename = "plotStyle")]
     PlotStyle,
+    /// An annotation scale (SCALELISTEDIT). The `CANNOSCALE` header variable names the current
+    /// one, and an annotative object keeps a copy of every scale it supports rather than naming
+    /// the record, so no reference follows a rename.
+    Scale,
     /// A named view (the VIEW table); it may name a saved layer state to restore with it.
     View,
     /// A model space viewport configuration (VPORTS); `*Active` is the one shown and, unlike a
@@ -121,6 +125,9 @@ impl TableRegistry {
         }
         for table in &drawing.plot_style_tables {
             self.id(RecordKind::PlotStyle, &table.name);
+        }
+        for scale in &drawing.scales {
+            self.id(RecordKind::Scale, &scale.name);
         }
         for view in &drawing.views {
             self.id(RecordKind::View, &view.name);
@@ -434,6 +441,15 @@ impl NamedRecord for cadcraft_doc::TableStyle {
 }
 
 impl NamedRecord for cadcraft_doc::PlotStyleTable {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn set_name(&mut self, name: String) {
+        self.name = name;
+    }
+}
+
+impl NamedRecord for cadcraft_doc::AnnoScale {
     fn name(&self) -> &str {
         &self.name
     }
@@ -920,6 +936,45 @@ pub fn delete_plot_style(drawing: &mut Drawing, name: &str) -> Result<(), Collab
     drawing.plot_style_tables.retain(|t| !t.name.eq_ignore_ascii_case(name));
     if drawing.plot_style_tables.len() == before {
         return Err(CollabError::NoRecord(RecordKind::PlotStyle, name.into()));
+    }
+    Ok(())
+}
+
+/// Create an annotation scale; a change set carrying properties fills in its ratio.
+///
+/// `SCALELISTEDIT add` accepts a trimmed name of 1 to 255 characters and positive units, refuses a
+/// name the list already holds in any case, and stops at [`cadcraft_doc::MAX_SCALES`].
+pub fn create_scale(drawing: &mut Drawing, name: &str) -> Result<(), CollabError> {
+    if name.trim().is_empty() || name.chars().count() > 255 {
+        return Err(CollabError::InvalidName("a scale name has 1 to 255 characters".into()));
+    }
+    if drawing.scales.iter().any(|s| s.name.eq_ignore_ascii_case(name)) {
+        return Err(CollabError::DuplicateName(RecordKind::Scale, name.into()));
+    }
+    if drawing.scales.len() >= cadcraft_doc::MAX_SCALES {
+        return Err(CollabError::InvalidName("the scale list is full".into()));
+    }
+    drawing.scales.push(cadcraft_doc::AnnoScale::new(name, 1.0, 1.0));
+    Ok(())
+}
+
+/// Delete an annotation scale.
+///
+/// `SCALELISTEDIT delete` refuses the current scale and any scale an annotative object supports,
+/// so the authoritative drawing deletes only a spare one; refusing here would turn a valid change
+/// into a poisoned replica. The header that names the current scale travels as a `HeaderSet`
+/// before the deletions of the same set, so this fallback fires only when a replica was behind: it
+/// drops back to 1:1 rather than leaving `CANNOSCALE` naming a scale the list no longer has. An
+/// object that still carries a copy of the scale keeps it until its own replacement arrives.
+pub fn delete_scale(drawing: &mut Drawing, name: &str) -> Result<(), CollabError> {
+    if drawing.header.str("CANNOSCALE", "1:1").eq_ignore_ascii_case(name) {
+        let unit = cadcraft_doc::AnnoScale::unit();
+        drawing.header.set_str("CANNOSCALE", &unit.name);
+    }
+    let before = drawing.scales.len();
+    drawing.scales.retain(|s| !s.name.eq_ignore_ascii_case(name));
+    if drawing.scales.len() == before {
+        return Err(CollabError::NoRecord(RecordKind::Scale, name.into()));
     }
     Ok(())
 }

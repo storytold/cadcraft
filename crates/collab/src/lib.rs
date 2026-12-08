@@ -5,8 +5,8 @@
 //! to its own copy without recording an undo step (the server owns per-user undo, see ADR 0010).
 //!
 //! The model here is deliberately narrow: entities of one space (model space or one layout) and
-//! their draw order. Table operations (layers, styles, blocks, layouts, plot style tables) are
-//! variants of the same [`Change`] rather than a separate change-set type, and [`diff_all`] places
+//! their draw order. Table operations (layers, styles, blocks, layouts, plot style tables,
+//! annotation scales) are variants of the same [`Change`] rather than a separate change-set type, and [`diff_all`] places
 //! creations, renames and property updates before the entity changes and cascading deletions after
 //! them, in one stream; keeping a rename as one change, not a delete plus a create, follows
 //! ADR 0002. Drawing header variables and the active layout travel the same way, except the values

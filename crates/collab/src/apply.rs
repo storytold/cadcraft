@@ -6,10 +6,10 @@ use crate::CollabError;
 use crate::change::{Anchor, Change};
 use crate::table::{
     RecordKind, create_dim_style, create_group, create_layer, create_layer_state, create_linetype, create_mleader_style, create_plot_style,
-    create_table_style, create_text_style, create_ucs, create_view, create_vport, delete_dim_style, delete_group, delete_layer, delete_layer_state,
-    delete_linetype, delete_mleader_style, delete_plot_style, delete_table_style, delete_text_style, delete_ucs, delete_view, delete_vport,
-    rename_dim_style, rename_group, rename_layer, rename_layer_state, rename_linetype, rename_mleader_style, rename_table_style, rename_text_style,
-    rename_ucs, rename_view, rename_vport,
+    create_scale, create_table_style, create_text_style, create_ucs, create_view, create_vport, delete_dim_style, delete_group, delete_layer,
+    delete_layer_state, delete_linetype, delete_mleader_style, delete_plot_style, delete_scale, delete_table_style, delete_text_style, delete_ucs,
+    delete_view, delete_vport, rename_dim_style, rename_group, rename_layer, rename_layer_state, rename_linetype, rename_mleader_style,
+    rename_table_style, rename_text_style, rename_ucs, rename_view, rename_vport,
 };
 
 /// Apply a change set to `drawing`, in the order the changes are given.
@@ -114,6 +114,10 @@ pub fn apply(drawing: &mut Drawing, changes: &[Change]) -> Result<(), CollabErro
                     slot.name = name.clone();
                 }
             }
+            Change::TableCreate { kind: RecordKind::Scale, name, properties, .. } => {
+                create_scale(drawing, name)?;
+                fill_scale(drawing, name, properties.as_ref())?;
+            }
             Change::TableCreate { kind: RecordKind::PlotStyle, name, properties, .. } => {
                 create_plot_style(drawing, name)?;
                 fill_plot_style(drawing, name, properties.as_ref())?;
@@ -185,6 +189,9 @@ pub fn apply(drawing: &mut Drawing, changes: &[Change]) -> Result<(), CollabErro
             Change::TableRename { kind: RecordKind::Ucs, from, to, .. } => rename_ucs(drawing, from, to)?,
             Change::TableRename { kind: RecordKind::LayerState, from, to, .. } => rename_layer_state(drawing, from, to)?,
             Change::TableRename { kind: RecordKind::Group, from, to, .. } => rename_group(drawing, from, to)?,
+            Change::TableRename { kind: RecordKind::Scale, .. } => {
+                return Err(CollabError::InvalidName("a scale is not renamed; SCALELISTEDIT adds a new one and deletes the old".into()));
+            }
             Change::TableRename { kind: RecordKind::PlotStyle, .. } => {
                 return Err(CollabError::InvalidName("a plot style table is not renamed; loading it under another name creates a new table".into()));
             }
@@ -272,6 +279,12 @@ pub fn apply(drawing: &mut Drawing, changes: &[Change]) -> Result<(), CollabErro
                     *slot = saved;
                     slot.name = name.clone();
                 }
+            }
+            Change::RecordUpdate { kind: RecordKind::Scale, name, properties, .. } => {
+                if !drawing.scales.iter().any(|s| s.name.eq_ignore_ascii_case(name)) {
+                    return Err(CollabError::NoRecord(RecordKind::Scale, name.clone()));
+                }
+                fill_scale(drawing, name, properties.as_ref())?;
             }
             Change::RecordUpdate { kind: RecordKind::PlotStyle, name, properties, .. } => {
                 if !drawing.plot_style_tables.iter().any(|t| t.name.eq_ignore_ascii_case(name)) {
@@ -378,6 +391,7 @@ pub fn apply(drawing: &mut Drawing, changes: &[Change]) -> Result<(), CollabErro
             Change::TableDelete { kind: RecordKind::DimStyle, name, .. } => delete_dim_style(drawing, name)?,
             Change::TableDelete { kind: RecordKind::MLeaderStyle, name, .. } => delete_mleader_style(drawing, name)?,
             Change::TableDelete { kind: RecordKind::TableStyle, name, .. } => delete_table_style(drawing, name)?,
+            Change::TableDelete { kind: RecordKind::Scale, name, .. } => delete_scale(drawing, name)?,
             Change::TableDelete { kind: RecordKind::PlotStyle, name, .. } => delete_plot_style(drawing, name)?,
             Change::TableDelete { kind: RecordKind::View, name, .. } => delete_view(drawing, name)?,
             Change::TableDelete { kind: RecordKind::Vport, name, .. } => delete_vport(drawing, name)?,
@@ -515,6 +529,25 @@ fn fill_plot_style(drawing: &mut Drawing, name: &str, properties: Option<&serde_
     let saved: cadcraft_doc::PlotStyleTable = serde_json::from_value(properties.clone())
         .map_err(|_| CollabError::InvalidName(format!("the properties of plot style table `{name}` could not be read")))?;
     if let Some(slot) = drawing.plot_style_tables.iter_mut().find(|t| t.name.eq_ignore_ascii_case(name)) {
+        *slot = saved;
+        slot.name = name.to_string();
+    }
+    Ok(())
+}
+
+/// Fill the annotation scale `name` from the properties a change carries.
+///
+/// The properties are the whole record (its two units); a change that carries none leaves the
+/// record as it is. `SCALELISTEDIT` accepts only positive, finite units, so a ratio the engine
+/// could not have produced is a protocol error rather than a silently read scale.
+fn fill_scale(drawing: &mut Drawing, name: &str, properties: Option<&serde_json::Value>) -> Result<(), CollabError> {
+    let Some(properties) = properties else { return Ok(()) };
+    let saved: cadcraft_doc::AnnoScale = serde_json::from_value(properties.clone())
+        .map_err(|_| CollabError::InvalidName(format!("the properties of scale `{name}` could not be read")))?;
+    if !saved.is_valid() {
+        return Err(CollabError::InvalidName(format!("the units of scale `{name}` must be positive")));
+    }
+    if let Some(slot) = drawing.scales.iter_mut().find(|s| s.name.eq_ignore_ascii_case(name)) {
         *slot = saved;
         slot.name = name.to_string();
     }

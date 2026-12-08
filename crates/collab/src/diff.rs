@@ -188,10 +188,14 @@ pub fn diff_header(before: &Drawing, after: &Drawing) -> Vec<Change> {
 
 /// Named records created or deleted between the two states, plus the renames the server declared.
 pub fn diff_tables(before: &Drawing, after: &Drawing, registry: &mut TableRegistry, renames: &TableRenames) -> Vec<Change> {
-    // Plot style tables come first: a layout's page setup names one, and the layout changes
+    // The annotation scales come first: a scale list reset brings records back and drops others,
+    // and the current scale travels as a `HeaderSet` that follows every table change. No command
+    // renames a scale (`SCALELISTEDIT` adds and deletes), so there is no rename list to follow.
+    let mut changes = diff_records(RecordKind::Scale, &before.scales, &after.scales, &[], registry);
+    // Plot style tables come next: a layout's page setup names one, and the layout changes
     // follow. No command renames a table — `STYLESMANAGER load` under a new name creates one —
     // so there is no rename list to follow.
-    let mut changes = diff_records(RecordKind::PlotStyle, &before.plot_style_tables, &after.plot_style_tables, &[], registry);
+    changes.extend(diff_records(RecordKind::PlotStyle, &before.plot_style_tables, &after.plot_style_tables, &[], registry));
     // Linetypes and text styles come next: a layer, a style, an entity or a block definition
     // created or edited in the same set may name one of them. The dimension, multileader and
     // table styles follow the text styles they reference and still precede every entity change.
@@ -298,9 +302,10 @@ pub fn diff_tables(before: &Drawing, after: &Drawing, registry: &mut TableRegist
 
 /// The changes to a plain named table: creations, renames, property updates and deletions.
 ///
-/// None of these records (a plot style table, a linetype, a text style, a dimension, multileader
-/// or table style) has objects of its own, so its deletion has no cascade to sequence: `diff_all`
-/// still puts it among the table deletions at the end, where nothing in the set can still name it.
+/// None of these records (an annotation scale, a plot style table, a linetype, a text style, a
+/// dimension, multileader or table style) has objects of its own, so its deletion has no cascade
+/// to sequence: `diff_all` still puts it among the table deletions at the end, where nothing in
+/// the set can still name it.
 fn diff_records<T: NamedRecord + Serialize>(
     kind: RecordKind,
     before: &[T],

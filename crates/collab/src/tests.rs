@@ -1778,6 +1778,7 @@ fn a_layer_state_rename_refuses_a_name_any_state_holds() {
 #[test]
 fn the_new_record_kinds_round_trip_through_json() {
     for (kind, wire) in [
+        (RecordKind::Scale, "scale"),
         (RecordKind::View, "view"),
         (RecordKind::Vport, "vport"),
         (RecordKind::Ucs, "ucs"),
@@ -1790,4 +1791,133 @@ fn the_new_record_kinds_round_trip_through_json() {
         let back: Change = serde_json::from_value(json).unwrap();
         assert_eq!(back, change);
     }
+}
+
+/// `SCALELISTEDIT add` and a `CANNOSCALE` that names the new scale: the record precedes the
+/// header, so a replica never shows a current scale its list does not hold.
+#[test]
+fn a_new_scale_travels_before_the_header_that_names_it() {
+    let before = Drawing::new_metric();
+    let mut after = before.clone();
+    after.scales.push(cadcraft_doc::AnnoScale::new("1:250", 1.0, 250.0));
+    after.header.set_str("CANNOSCALE", "1:250");
+
+    let mut registry = TableRegistry::new();
+    let changes = crate::diff_all(&before, &after, &mut registry, &TableRenames::default()).unwrap();
+    let create = changes.iter().position(|c| matches!(c, Change::TableCreate { kind: RecordKind::Scale, name, .. } if name == "1:250"));
+    let header = changes.iter().position(|c| matches!(c, Change::HeaderSet { name, .. } if name == "CANNOSCALE"));
+    assert!(matches!((create, header), (Some(create), Some(header)) if create < header), "the scale precedes its header: {changes:?}");
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.scales, after.scales);
+    assert_eq!(applied.header.str("CANNOSCALE", "1:1"), "1:250");
+}
+
+/// A scale list reset: the records the new list lacks are deleted, the ones it brings back are
+/// created, and a deletion still comes after every entity change of the set.
+#[test]
+fn a_scale_list_reset_creates_and_drops_records() {
+    let mut before = Drawing::new_metric();
+    before.scales.push(cadcraft_doc::AnnoScale::new("1:250", 1.0, 250.0));
+    let mut after = before.clone();
+    after.scales = cadcraft_doc::metric_scales();
+    after.scales.push(cadcraft_doc::AnnoScale::new("1:2000", 1.0, 2000.0));
+    let point = add(&mut after, &Space::Model, 1.0);
+
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&before);
+    let changes = crate::diff_all(&before, &after, &mut registry, &TableRenames::default()).unwrap();
+    assert_eq!(changes.iter().filter(|c| matches!(c, Change::TableCreate { kind: RecordKind::Scale, .. })).count(), 1, "{changes:?}");
+    let created = changes.iter().position(|c| matches!(c, Change::EntityCreate { handle, .. } if *handle == point));
+    let deleted = changes.iter().position(|c| matches!(c, Change::TableDelete { kind: RecordKind::Scale, name, .. } if name == "1:250"));
+    assert!(matches!((created, deleted), (Some(created), Some(deleted)) if created < deleted), "the deletion is last: {changes:?}");
+
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.scales, after.scales);
+    assert_eq!(applied.space(&Space::Model), after.space(&Space::Model));
+}
+
+/// No command renames a scale: `SCALELISTEDIT` adds a new record and deletes the old, and an
+/// annotative object carries its own copy. A `TableRename` for the kind is a protocol error.
+#[test]
+fn a_renamed_scale_travels_as_a_delete_and_a_create() {
+    let scale = cadcraft_doc::AnnoScale::new("1:250", 1.0, 250.0);
+    let mut before = Drawing::new_metric();
+    before.scales.push(scale.clone());
+    let mut common = Common::default();
+    common.anno_scales.push(scale);
+    let text = EntityKind::Text(Text {
+        insert: Vec3::ZERO,
+        align_pt: None,
+        height: 2.5,
+        value: "note".into(),
+        rotation: 0.0,
+        width_factor: 1.0,
+        oblique: 0.0,
+        style: "Standard".into(),
+        halign: Default::default(),
+        valign: Default::default(),
+    });
+    let handle = before.add(&Space::Model, common, text).unwrap();
+
+    let renamed = cadcraft_doc::AnnoScale::new("1:250 (plot)", 1.0, 250.0);
+    let mut after = before.clone();
+    after.scales.retain(|s| !s.name.eq_ignore_ascii_case("1:250"));
+    after.scales.push(renamed.clone());
+    after.modify_entity(handle, |e| e.common.anno_scales = vec![renamed.clone()]).unwrap();
+
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&before);
+    let changes = crate::diff_all(&before, &after, &mut registry, &TableRenames::default()).unwrap();
+    assert!(changes.iter().any(|c| matches!(c, Change::TableCreate { kind: RecordKind::Scale, name, .. } if name == "1:250 (plot)")), "{changes:?}");
+    assert!(changes.iter().any(|c| matches!(c, Change::EntityReplace { handle: h, .. } if *h == handle)), "the copy follows: {changes:?}");
+    let delete = changes.iter().position(|c| matches!(c, Change::TableDelete { kind: RecordKind::Scale, name, .. } if name == "1:250"));
+    let replace = changes.iter().position(|c| matches!(c, Change::EntityReplace { handle: h, .. } if *h == handle));
+    assert!(matches!((replace, delete), (Some(replace), Some(delete)) if replace < delete), "the object stops naming it first: {changes:?}");
+
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.scales, after.scales);
+    assert_eq!(applied.space(&Space::Model), after.space(&Space::Model));
+
+    let rename = Change::TableRename { kind: RecordKind::Scale, id: RecordId(9), from: "1:250 (plot)".into(), to: "1:250".into() };
+    assert!(matches!(apply(&mut applied, &[rename]), Err(CollabError::InvalidName(_))), "a scale is never renamed on the wire");
+}
+
+/// `SCALELISTEDIT delete` refuses the current scale, so this fires only when a replica's header
+/// was behind: it drops back to 1:1 instead of naming a record the list no longer holds. A missing
+/// record stays a protocol error.
+#[test]
+fn deleting_the_current_scale_falls_back_to_one_to_one() {
+    let mut drawing = Drawing::new_metric();
+    drawing.scales.push(cadcraft_doc::AnnoScale::new("1:250", 1.0, 250.0));
+    drawing.header.set_str("CANNOSCALE", "1:250");
+    let change = Change::TableDelete { kind: RecordKind::Scale, id: RecordId(1), name: "1:250".into() };
+    apply(&mut drawing, &[change.clone()]).unwrap();
+    assert!(drawing.scales.iter().all(|s| !s.name.eq_ignore_ascii_case("1:250")));
+    assert_eq!(drawing.header.str("CANNOSCALE", "1:1"), "1:1");
+    assert!(matches!(apply(&mut drawing, &[change]), Err(CollabError::NoRecord(RecordKind::Scale, _))), "a missing record is a protocol error");
+}
+
+/// The name and the ratio `SCALELISTEDIT add` refuses are refused here too: a replica must not
+/// hold a scale the authoritative drawing cannot.
+#[test]
+fn a_scale_is_created_only_with_a_free_name_and_positive_units() {
+    let mut drawing = Drawing::new_metric();
+    let create = |name: &str, properties: serde_json::Value| Change::TableCreate {
+        kind: RecordKind::Scale,
+        id: RecordId(3),
+        name: name.into(),
+        properties: Some(properties),
+    };
+    let duplicate = create("1:50", serde_json::json!({ "name": "1:50", "paperUnits": 1.0, "drawingUnits": 50.0 }));
+    assert!(matches!(apply(&mut drawing, &[duplicate]), Err(CollabError::DuplicateName(RecordKind::Scale, _))), "the list keeps one name per case");
+    let blank = create(" ", serde_json::json!({ "name": " ", "paperUnits": 1.0, "drawingUnits": 50.0 }));
+    assert!(matches!(apply(&mut drawing, &[blank]), Err(CollabError::InvalidName(_))), "a scale needs a name");
+    let zero = create("1:2.5", serde_json::json!({ "name": "1:2.5", "paperUnits": 0.0, "drawingUnits": 1.0 }));
+    assert!(matches!(apply(&mut drawing, &[zero]), Err(CollabError::InvalidName(_))), "a scale needs positive units");
+    let added = create("1:2.5", serde_json::json!({ "name": "1:2.5", "paperUnits": 1.0, "drawingUnits": 2.5 }));
+    apply(&mut drawing, &[added]).unwrap();
+    assert_eq!(drawing.anno_scale("1:2.5").map(|s| s.factor()), Some(2.5));
 }
