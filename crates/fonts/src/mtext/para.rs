@@ -453,24 +453,34 @@ impl Paragraphs {
         use craft_dxf::mtext_tokens::{StackMode, Token, Tokens};
         let mut out = Paragraphs { states: vec![ParaProps::default()], ..Default::default() };
         let mut cur = 0usize;
-        let brk = |out: &mut Paragraphs, cur: usize, column: bool| {
+        // True once `cur` is a fresh state cloned for the current paragraph and not yet pushed into
+        // `out.para`, so consecutive `\p` codes in the same paragraph (such as mixed-unit `\p…;\px…;`)
+        // update it in place without consuming extra `MAX_STATES` slots.
+        let mut dirty = false;
+        let brk = |out: &mut Paragraphs, cur: usize, column: bool, dirty: &mut bool| {
             out.para.push(cur);
             out.column_break.push(column);
+            *dirty = false;
         };
         for token in Tokens::new(&contents, StackMode::Structured) {
             match token {
                 // An unknown code is text, as typed (as the layout reads it), so a line feed after a
                 // lone backslash still breaks the paragraph.
-                Token::Control('P') | Token::Char('\n') | Token::Unknown('\n') => brk(&mut out, cur, false),
-                Token::Control('N') => brk(&mut out, cur, true),
+                Token::Control('P') | Token::Char('\n') | Token::Unknown('\n') => brk(&mut out, cur, false, &mut dirty),
+                Token::Control('N') => brk(&mut out, cur, true, &mut dirty),
                 Token::Argument('p', a) => {
-                    if out.states.len() < MAX_STATES
+                    if dirty {
+                        if let Some(st) = out.states.get_mut(cur) {
+                            st.apply(a);
+                        }
+                    } else if out.states.len() < MAX_STATES
                         && let Some(st) = out.states.get(cur)
                     {
                         let mut st = st.clone();
                         st.apply(a);
                         out.states.push(st);
                         cur = out.states.len() - 1;
+                        dirty = true;
                     }
                 }
                 _ => {}
@@ -478,8 +488,15 @@ impl Paragraphs {
         }
         // A `\p` anywhere in a paragraph applies to all of it: the break pushed the state at
         // the paragraph's end, so the last paragraph gets the final state.
-        brk(&mut out, cur, false);
+        brk(&mut out, cur, false, &mut dirty);
         out
+    }
+
+    /// Scale every stored paragraph state to drawing units for an entity `height` high.
+    fn scale_all(&mut self, height: f64) {
+        for st in &mut self.states {
+            *st = st.scaled(height);
+        }
     }
 
     /// Properties of paragraph `k`.
@@ -589,7 +606,7 @@ struct LineBuilder<'a> {
 
 impl<'a> LineBuilder<'a> {
     fn new(paragraphs: &'a Paragraphs, formats: &'a [Fmt], base: &'a Fmt, width: f64, height: f64) -> Self {
-        let first = paragraphs.props(0).scaled(height);
+        let first = paragraphs.props(0);
         Self {
             paragraphs,
             formats,
@@ -608,10 +625,8 @@ impl<'a> LineBuilder<'a> {
         self.formats.get(index).unwrap_or(self.base)
     }
 
-    /// The paragraph's properties in drawing units: a `\px` code's indents and tab stops are text
-    /// heights, so [`ParaProps::scaled`] turns them into units for this entity's height.
-    fn props(&self, paragraph: usize) -> ParaProps {
-        self.paragraphs.props(paragraph).scaled(self.height)
+    fn props(&self, paragraph: usize) -> &ParaProps {
+        self.paragraphs.props(paragraph)
     }
 
     fn build(mut self, atoms: &[Atom]) -> Vec<PLine> {
@@ -670,9 +685,9 @@ impl<'a> LineBuilder<'a> {
         self.pending_space = None;
         let (available, left) = {
             let props = self.props(self.paragraph);
-            (self.available_width(&props), props.left.max(0.0))
+            (self.available_width(props), props.left.max(0.0))
         };
-        let (stop, kind) = next_tab(self.line.width, &self.props(self.paragraph), self.height);
+        let (stop, kind) = next_tab(self.line.width, self.props(self.paragraph), self.height);
         let next_width: f64 = match parts.get(index + 1) {
             Some(Part::Text(segments)) => segments.iter().map(|(segment, format)| seg_width(segment, self.format(*format))).sum(),
             _ => 0.0,
@@ -698,7 +713,7 @@ impl<'a> LineBuilder<'a> {
         let room = {
             let props = self.props(self.paragraph);
             let start = if self.line.items.is_empty() { self.line.width } else { props.left.max(0.0) };
-            self.available_width(&props) - start
+            self.available_width(props) - start
         };
         if self.width > 0.0 && self.word_width(segments) > room + 1e-9 {
             for (k, piece) in split_thai(segments.to_vec()).iter().enumerate() {
@@ -725,7 +740,7 @@ impl<'a> LineBuilder<'a> {
         };
         let (available, left) = {
             let props = self.props(self.paragraph);
-            (self.available_width(&props), props.left.max(0.0))
+            (self.available_width(props), props.left.max(0.0))
         };
         if self.width > 0.0 && !self.line.items.is_empty() && self.line.width + space_width + word_width > available + 1e-9 {
             self.finish(false, left);
@@ -782,7 +797,8 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextL
     let height = base.height;
     let width = if params.width.is_finite() && params.width > 0.0 { params.width } else { 0.0 };
     let rotation = if params.rotation.is_finite() { params.rotation } else { 0.0 };
-    let paragraphs = Paragraphs::scan(contents);
+    let mut paragraphs = Paragraphs::scan(contents);
+    paragraphs.scale_all(height);
     let (atoms, fmts) = parse(contents, base.clone());
     let fmt = |index: usize| fmts.get(index).unwrap_or(base);
     let lines = LineBuilder::new(&paragraphs, &fmts, base, width, height).build(&atoms);
@@ -805,7 +821,7 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextL
     let mut col_bottom = vec![0.0f64];
     let mut prev_para: Option<usize> = None;
     for line in &lines {
-        let pp = paragraphs.props(line.para).scaled(height);
+        let pp = paragraphs.props(line.para);
         let line_height = if line.max_h > 0.0 { line.max_h } else { height };
         let new_para = prev_para != Some(line.para);
         let before = if new_para && prev_para.is_some() { pp.before * height } else { 0.0 };
@@ -846,8 +862,7 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextL
         Some(_) => (0..n_cols).map(col_height).fold(content_h, f64::max),
         None => content_h,
     };
-    let col_w =
-        if width > 0.0 { width } else { lines.iter().map(|line| line.width + paragraphs.props(line.para).scaled(height).right).fold(0.0, f64::max) };
+    let col_w = if width > 0.0 { width } else { lines.iter().map(|line| line.width + paragraphs.props(line.para).right).fold(0.0, f64::max) };
     let gutter = cols.map(|spec| spec.gutter).filter(|g| g.is_finite() && *g >= 0.0).unwrap_or(0.0);
     let total_w = col_w * n_cols as f64 + gutter * n_cols.saturating_sub(1) as f64;
     let attach = params.attach.clamp(1, 9) - 1;
@@ -868,7 +883,7 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextL
     let mut out = MTextLayout { lines: lines.iter().map(|line| line.text.clone()).collect(), ..Default::default() };
     let mut allowance = super::Allowance::new();
     for (line, (column, base_y)) in lines.iter().zip(placed) {
-        let pp = paragraphs.props(line.para).scaled(height);
+        let pp = paragraphs.props(line.para);
         let slot = if reversed { n_cols.saturating_sub(1).saturating_sub(column) } else { column };
         let col_x = box_x0 + slot as f64 * (col_w + gutter);
         let right_edge = col_w - pp.right;
@@ -1033,6 +1048,20 @@ mod tests {
         assert_eq!(scaled.tabs, vec![(40.0, TabKind::Left)]);
         let round = Paragraphs::scan(&p1.code());
         assert_eq!(round.props(0), p1, "mixed code: {}", p1.code());
+
+        // Consecutive `\p` codes in one paragraph (such as serialized mixed-unit `\p…;\px…;`)
+        // update the current paragraph's state in place, so >5,000 alternating mixed-unit
+        // paragraphs still fit inside `MAX_STATES`.
+        let mut big = String::from("\\pxl1;p0");
+        for k in 1..=5_000 {
+            let i = if k % 2 == 1 { 1 } else { 2 };
+            big.push_str(&format!("\\P\\pi{i};\\pxl1;p{k}"));
+        }
+        let scanned = Paragraphs::scan(&big);
+        assert_eq!(scanned.props(5_000).first, 2.0);
+        assert!(!scanned.props(5_000).first_relative);
+        assert_eq!(scanned.props(5_000).left, 1.0);
+        assert!(scanned.props(5_000).left_relative);
     }
 
     #[test]

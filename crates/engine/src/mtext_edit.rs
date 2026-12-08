@@ -397,7 +397,7 @@ impl Formatted {
             return;
         }
         self.edit_paras(range, |p| {
-            let rel = if p.tabs.is_empty() { p.prefers_relative() } else { p.tabs_relative };
+            let rel = if p.tabs.iter().any(|(t, _)| *t > 0.0) { p.tabs_relative } else { p.prefers_relative() };
             let val = if rel { pos / height } else { pos };
             if !val.is_finite() || !(0.0..=MAX_INDENT).contains(&val) {
                 return;
@@ -714,6 +714,14 @@ mod tests {
         rel.remove_tab_for_height(0..len, 52.0, 6.0, 10.0);
         assert_eq!(rel.para(0).tabs, vec![(8.0, TabKind::Left)]);
         assert_eq!(rel.para(1).tabs, vec![(8.0, TabKind::Left)]);
+
+        // A paragraph with relative indents and only a zero tab stop (`t0`) still stores a newly
+        // added tab stop in text heights so it scales with the indents.
+        let mut zero_tab = Formatted::from_contents("\\pxi-3,l3,t0;one");
+        zero_tab.add_tab_for_height(0..3, 30.0, TabKind::Left, 10.0);
+        assert_eq!(zero_tab.para(0).tabs, vec![(0.0, TabKind::Left), (3.0, TabKind::Left)]);
+        assert!(zero_tab.para(0).tabs_relative);
+        assert_eq!(zero_tab.to_contents(), "\\pxi-3,l3,t0,3;one");
     }
 
     #[test]
