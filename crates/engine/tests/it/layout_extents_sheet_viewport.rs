@@ -63,3 +63,29 @@ fn extmin_and_zoom_extents_on_a_layout_fit_its_content() {
     assert!(v.height >= 280.0 && v.height < 280.0 * 1.2, "{v:?}");
     assert!(v.center.x > 150.0 && v.center.y > 100.0, "{v:?}");
 }
+
+/// The layout of [`session`] with a point drawn as a figure sized by the view (PDMODE 3,
+/// PDSIZE 0) and a circle on the sheet, and the sheet's own viewport at `c`, `w` x `h`.
+fn plotted_layout(c: (f64, f64), w: f64, h: f64) -> Vec<u8> {
+    let mut dxf = String::from("0\nSECTION\n2\nHEADER\n9\n$PDMODE\n70\n3\n9\n$PDSIZE\n40\n0\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n");
+    dxf += &viewport(1, c, w, h);
+    dxf += &viewport(2, (300.0, 140.0), 300.0, 100.0);
+    for (a, b) in [((0.0, 0.0), (400.0, 0.0)), ((400.0, 0.0), (400.0, 280.0)), ((400.0, 280.0), (0.0, 280.0)), ((0.0, 280.0), (0.0, 0.0))] {
+        dxf += &line(a, b);
+    }
+    dxf += "0\nPOINT\n67\n1\n8\n0\n10\n100\n20\n200\n30\n0\n0\nCIRCLE\n67\n1\n8\n0\n10\n100\n20\n100\n30\n0\n40\n60\n";
+    dxf += "0\nENDSEC\n0\nEOF\n";
+    let d = cadcraft_io::read_dxf(dxf.as_bytes()).unwrap();
+    let name = d.layouts.first().expect("a layout").name.clone();
+    cadcraft_io::plotter::plot(&d, &Space::Paper(name), &json!({"output": "png", "fit": true})).unwrap()
+}
+
+#[test]
+fn a_fitted_plot_of_a_layout_does_not_depend_on_the_sheets_own_viewport() {
+    // The plot is fitted to what is drawn, and the sheet's own viewport draws nothing. The point
+    // figure is sized by the layout's extents, though: with the frame far off the sheet it must
+    // come out as with the frame on the sheet.
+    let stray = plotted_layout((0.0, 0.0), 639.0, 282.0);
+    let on_sheet = plotted_layout((200.0, 140.0), 400.0, 280.0);
+    assert!(stray == on_sheet, "the two plots differ");
+}
