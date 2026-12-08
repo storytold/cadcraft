@@ -19,6 +19,7 @@ use crate::{Accept, AttribAsk, AttribEntry, EngineError, Input, Interactive, Ori
 
 mod attdef;
 pub(crate) mod attedit;
+mod attin;
 mod burst;
 mod description;
 mod dyngrip;
@@ -94,6 +95,8 @@ pub fn specs() -> Vec<CommandSpec> {
         blockreplace::blockreplace_spec(),
         extract::dataextraction_spec(),
         extract::eattext_spec(),
+        extract::attout_spec(),
+        attin::attin_spec(),
         description::description_spec(),
     ]
     .into_iter()

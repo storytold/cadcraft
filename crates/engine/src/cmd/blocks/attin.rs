@@ -1,0 +1,277 @@
+//! ATTIN: attribute values read back from a tab-separated file that ATTOUT wrote (and a
+//! spreadsheet may have edited), matched to block references by handle, in one undo step.
+//!
+//! The file is ATTOUT's format: a header row, then one row per reference; fields are separated by
+//! tabs, a field holding a tab, a quote or a line break is quoted with its quotes doubled, and rows
+//! end with a line break. The header's `Handle` column names the reference; `Name`, `Layer`,
+//! `Position X`, `Position Y`, `Rotation` and `Count` (spelled as ATTOUT writes them) are not
+//! attributes; every other column is an attribute tag (any case).
+
+use std::collections::HashSet;
+
+use cadcraft_doc::{EntityKind, Handle};
+use serde_json::{Value, json};
+
+use crate::cmd::{CommandSpec, bad, str_param};
+use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
+
+/// Largest file read (bytes).
+const MAX_BYTES: usize = 8 << 20;
+/// Most rows (the header included) and columns, and most fields in all.
+const MAX_ROWS: usize = 100_000;
+const MAX_COLS: usize = 256;
+const MAX_FIELDS: usize = 1_000_000;
+/// Longest attribute value (bytes), as ATTEDIT allows.
+const MAX_VALUE: usize = 65_536;
+/// Handles listed per kind of problem at the command line.
+const SHOWN: usize = 10;
+
+/// Columns ATTOUT writes that are not attribute tags.
+const NOT_TAGS: &[&str] = &["Count", "Name", "Handle", "Layer", "Position X", "Position Y", "Rotation"];
+
+const PARAMS: &str = "{file: path of a tab-separated file as ATTOUT writes it | text: its contents} → {changed (attributes), references (changed), notFound?: [handle], notBlockReferences?: [handle], unknownTags?: [{handle, tags}], locked?: [handle], constantTags?: [{handle, tags}]}";
+
+pub(super) fn attin_spec() -> CommandSpec {
+    CommandSpec::new("attin", "Import Attribute Values...", run).params(PARAMS).interactive(|_| Ok(Box::new(AttinM)))
+}
+
+/// The rows of tab-separated `text` (read by the shared delimited-text reader), quoted fields
+/// unquoted and blank lines left out. Refuses unbalanced quotes, which would make the reader run
+/// a field on to the end of the file, and anything past the limits.
+fn parse(text: &str) -> Result<Vec<Vec<String>>> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    // ATTOUT quotes every field holding a quote, so its files hold quotes in pairs.
+    if text.matches('"').count() % 2 != 0 {
+        return Err(bad("attin", "a quote is not closed (quotes in a value must be doubled inside a quoted field)"));
+    }
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut fields = 0usize;
+    let mut err = None;
+    craft_csv::parse_records(text, '\t', '"', MAX_COLS + 1, |row| {
+        let row_no = rows.len() + 1;
+        fields = fields.saturating_add(row.len());
+        err = if row.len() > MAX_COLS || fields > MAX_FIELDS {
+            Some(format!("row {row_no}: more than {MAX_COLS} columns or {MAX_FIELDS} fields in all"))
+        } else if row.iter().any(|f| f.len() > MAX_VALUE) {
+            Some(format!("row {row_no}: a value is longer than {MAX_VALUE} bytes"))
+        } else if rows.len() >= MAX_ROWS {
+            Some(format!("more than {MAX_ROWS} rows"))
+        } else {
+            None
+        };
+        if err.is_none() && !(row.len() == 1 && row.first().is_some_and(String::is_empty)) {
+            rows.push(row);
+        }
+        err.is_none()
+    });
+    match err {
+        Some(e) => Err(bad("attin", e)),
+        None => Ok(rows),
+    }
+}
+
+/// The file's text: `text` as given, or the file at `file` (held to the automation roots, at most
+/// [`MAX_BYTES`], UTF-8).
+fn source(p: &Value) -> Result<String> {
+    if let Some(text) = str_param(p, "text") {
+        if text.len() > MAX_BYTES {
+            return Err(bad("attin", format!("`text` is larger than {} MB", MAX_BYTES >> 20)));
+        }
+        return Ok(text.to_string());
+    }
+    let path = str_param(p, "file").filter(|f| !f.trim().is_empty()).ok_or_else(|| bad("attin", "`file` or `text` is required"))?;
+    read_file(path)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_file(path: &str) -> Result<String> {
+    crate::file_access::check_read(path).map_err(|e| bad("attin", e))?;
+    let bytes = crate::capped_read::read_capped(std::path::Path::new(path), MAX_BYTES).map_err(|e| bad("attin", format!("{path}: {e}")))?;
+    craft_csv::decode_utf8(&bytes).map_err(|_| bad("attin", format!("{path}: not UTF-8 text")))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read_file(_path: &str) -> Result<String> {
+    Err(bad("attin", "paths are not available on the web; pass the file's contents as `text`"))
+}
+
+/// What one row changes: the reference and, per attribute index, the new value.
+struct Change {
+    handle: Handle,
+    values: Vec<(usize, String)>,
+}
+
+fn run(s: &mut Session, p: &Value) -> Result<Value> {
+    let rows = parse(&source(p)?)?;
+    let Some((header, rows)) = rows.split_first() else { return Err(bad("attin", "the file is empty")) };
+    let handle_col = header
+        .iter()
+        .position(|h| h == "Handle")
+        .ok_or_else(|| bad("attin", "the header has no Handle column: export with ATTOUT (one row per block reference)"))?;
+    let mut tags: Vec<(usize, &str)> = Vec::new();
+    for (i, h) in header.iter().enumerate().filter(|(_, h)| !NOT_TAGS.contains(&h.as_str())) {
+        if h.trim().is_empty() {
+            return Err(bad("attin", format!("column {} has no tag in the header", i + 1)));
+        }
+        if tags.iter().any(|(_, t)| t.eq_ignore_ascii_case(h)) {
+            return Err(bad("attin", format!("the tag {h} heads more than one column")));
+        }
+        tags.push((i, h.as_str()));
+    }
+    let mut seen: HashSet<Handle> = HashSet::new();
+    let (mut not_found, mut not_refs, mut locked) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut unknown, mut constant) = (Vec::new(), Vec::new());
+    let mut changes: Vec<Change> = Vec::new();
+    let d = s.doc()?;
+    for (r, row) in rows.iter().enumerate() {
+        if row.len() != header.len() {
+            return Err(bad("attin", format!("row {} has {} fields; the header has {}", r + 2, row.len(), header.len())));
+        }
+        let text = row.get(handle_col).map_or("", String::as_str);
+        if let Some(h) = Handle::parse_hex(text)
+            && !seen.insert(h)
+        {
+            return Err(bad("attin", format!("row {}: handle {text} is in more than one row", r + 2)));
+        }
+        let Some((h, e)) = Handle::parse_hex(text).and_then(|h| Some((h, d.entity(h)?))) else {
+            not_found.push(text.to_string());
+            continue;
+        };
+        let EntityKind::Insert(ins) = &e.kind else {
+            not_refs.push(h.hex());
+            continue;
+        };
+        let defs = d.block(&ins.block);
+        let (mut values, mut lacks, mut fixed) = (Vec::new(), Vec::new(), Vec::new());
+        for (col, tag) in &tags {
+            let value = row.get(*col).map_or("", String::as_str);
+            // The attribute ATTOUT shows for the tag: the reference's first with it.
+            match ins.attribs.iter().enumerate().find(|(_, a)| a.tag.eq_ignore_ascii_case(tag)) {
+                Some((_, a)) if a.text.value == value => {}
+                Some((_, a)) if a.constant => fixed.push(a.tag.clone()),
+                Some((k, _)) => values.push((k, value.to_string())),
+                None => {
+                    let def = defs.and_then(|b| {
+                        b.entities.iter().find_map(|e| match &e.kind {
+                            EntityKind::AttDef(a) if a.constant && a.tag.eq_ignore_ascii_case(tag) => Some(a.text.value.as_str()),
+                            _ => None,
+                        })
+                    });
+                    match def {
+                        Some(v) if v != value => fixed.push(tag.to_ascii_uppercase()),
+                        Some(_) => {}
+                        // ATTOUT leaves the cell empty for a tag the reference doesn't have.
+                        None if !value.is_empty() => lacks.push(tag.to_string()),
+                        None => {}
+                    }
+                }
+            }
+        }
+        if !lacks.is_empty() {
+            unknown.push(json!({"handle": h.hex(), "tags": lacks}));
+        }
+        if !fixed.is_empty() {
+            constant.push(json!({"handle": h.hex(), "tags": fixed}));
+        }
+        if values.is_empty() {
+            continue;
+        }
+        if crate::cmd::curves::is_locked(s, h) {
+            locked.push(h.hex());
+            continue;
+        }
+        changes.push(Change { handle: h, values });
+    }
+    let mut changed = 0usize;
+    for c in &changes {
+        s.doc_mut()?.modify_entity(c.handle, |e| {
+            if let EntityKind::Insert(ins) = &mut e.kind {
+                for (k, v) in &c.values {
+                    if let Some(a) = ins.attribs.get_mut(*k) {
+                        super::attedit::set_value(&mut a.text, v.clone());
+                        changed += 1;
+                    }
+                }
+            }
+        })?;
+    }
+    let mut out = json!({"changed": changed, "references": changes.len()});
+    for (key, list) in [("notFound", not_found), ("notBlockReferences", not_refs), ("locked", locked)] {
+        if !list.is_empty() {
+            out[key] = json!(list);
+        }
+    }
+    for (key, list) in [("unknownTags", unknown), ("constantTags", constant)] {
+        if !list.is_empty() {
+            out[key] = json!(list);
+        }
+    }
+    Ok(out)
+}
+
+/// The report at the command line: what changed, then each kind of row left alone.
+fn echo_report(s: &mut Session, r: &Value) {
+    let n = |k: &str| r[k].as_u64().unwrap_or(0);
+    s.echo(format!("{} attribute values changed in {} block references.", n("changed"), n("references")));
+    let list = |k: &str| -> Vec<String> {
+        r[k].as_array().map(|a| a.iter().map(|v| v["handle"].as_str().or(v.as_str()).unwrap_or("").to_string()).collect()).unwrap_or_default()
+    };
+    for (key, what) in [
+        ("notFound", "Handles not found"),
+        ("notBlockReferences", "Not block references"),
+        ("locked", "On locked layers, left unchanged"),
+        ("unknownTags", "Values for tags the reference does not have, ignored"),
+        ("constantTags", "Constant attributes, left unchanged"),
+    ] {
+        let hs = list(key);
+        if hs.is_empty() {
+            continue;
+        }
+        let more = if hs.len() > SHOWN { format!(" (and {} more)", hs.len() - SHOWN) } else { String::new() };
+        s.echo(format!("{what}: {}{more}", hs.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ")));
+    }
+}
+
+/// ATTIN at the command line: asks for the file, then reports.
+struct AttinM;
+
+impl AttinM {
+    /// The default file name: the drawing's, with a .txt extension.
+    fn default_file(s: &Session) -> String {
+        let Ok(st) = s.state() else { return "attributes.txt".into() };
+        let base = st.path.clone().unwrap_or_else(|| st.title.clone());
+        std::path::Path::new(&base).with_extension("txt").to_string_lossy().into_owned()
+    }
+}
+
+impl Interactive for AttinM {
+    fn name(&self) -> &'static str {
+        "ATTIN"
+    }
+    fn prompt(&self, s: &Session) -> Prompt {
+        Prompt::new("Enter file name to import", Accept::TEXT).default(Self::default_file(s))
+    }
+    fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        let file = match &i {
+            Input::Text(t) if !t.trim().is_empty() => t.trim().to_string(),
+            Input::Text(_) | Input::Enter => Self::default_file(s),
+            _ => return Ok(Step::Continue),
+        };
+        let r = run(s, &json!({ "file": file }))?;
+        echo_report(s, &r);
+        Ok(Step::Done)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quoted_fields_keep_tabs_quotes_and_line_breaks() {
+        let rows = parse("A\tB\r\n\"x\ty\"\t\"say \"\"hi\"\"\r\nnext\"\r\n").unwrap_or_default();
+        assert_eq!(rows, vec![vec!["A".to_string(), "B".into()], vec!["x\ty".into(), "say \"hi\"\r\nnext".into()]]);
+        assert!(parse("A\t\"open").is_err());
+        assert!(parse("6\" pipe\tx").is_err());
+    }
+}
