@@ -1606,13 +1606,9 @@ fn a_group_travels_with_its_members_and_renames_in_one_change() {
 
     let mut renamed = after.clone();
     renamed.groups[0].name = "WALLS".into();
-    let changes = crate::diff_all(
-        &after,
-        &renamed,
-        &mut registry,
-        &TableRenames { groups: vec![("*A1".into(), "WALLS".into())], ..Default::default() },
-    )
-    .unwrap();
+    let changes =
+        crate::diff_all(&after, &renamed, &mut registry, &TableRenames { groups: vec![("*A1".into(), "WALLS".into())], ..Default::default() })
+            .unwrap();
     assert_eq!(changes.len(), 1, "one rename, not a delete and a create: {changes:?}");
     assert!(matches!(&changes[0], Change::TableRename { kind: RecordKind::Group, from, to, .. } if from == "*A1" && to == "WALLS"));
     apply(&mut applied, &changes).unwrap();
@@ -1690,14 +1686,7 @@ fn a_view_rename_is_one_change_and_a_bad_name_is_refused() {
 #[test]
 fn saved_viewport_configurations_travel_and_the_shown_one_is_not_renamed() {
     let before = Drawing::new_metric();
-    let tile = cadcraft_doc::VportTile {
-        min: Vec2::ZERO,
-        max: Vec2::new(1.0, 1.0),
-        center: Vec2::ZERO,
-        height: 5.0,
-        aspect: 1.5,
-        twist: 0.0,
-    };
+    let tile = cadcraft_doc::VportTile { min: Vec2::ZERO, max: Vec2::new(1.0, 1.0), center: Vec2::ZERO, height: 5.0, aspect: 1.5, twist: 0.0 };
     let mut after = before.clone();
     after.vports.push(cadcraft_doc::VportConfig { name: cadcraft_doc::VportConfig::ACTIVE.into(), tiles: vec![tile] });
     after.vports.push(cadcraft_doc::VportConfig { name: "QUAD".into(), tiles: vec![tile; 4] });
@@ -1730,12 +1719,7 @@ fn saved_viewport_configurations_travel_and_the_shown_one_is_not_renamed() {
 /// because no change carries it.
 #[test]
 fn a_named_ucs_travels_and_deleting_it_clears_the_local_history() {
-    let north = Ucs {
-        name: "NORTH".into(),
-        origin: Vec3::new(1.0, 0.0, 0.0),
-        x_axis: Vec3::new(1.0, 0.0, 0.0),
-        y_axis: Vec3::new(0.0, 1.0, 0.0),
-    };
+    let north = Ucs { name: "NORTH".into(), origin: Vec3::new(1.0, 0.0, 0.0), x_axis: Vec3::new(1.0, 0.0, 0.0), y_axis: Vec3::new(0.0, 1.0, 0.0) };
     let mut before = Drawing::new_metric();
     before.header.set_str("UCSNAME", "NORTH");
     before.ucss.push(north.clone());

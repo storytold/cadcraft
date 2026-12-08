@@ -946,10 +946,7 @@ fn valid_vport_name(name: &str) -> bool {
 /// A group name `GROUPEDIT rename` accepts: as `RENAME`, and no control character.
 fn valid_group_name(name: &str) -> bool {
     let name = name.trim();
-    !(name.is_empty()
-        || name.len() > 255
-        || name.starts_with('*')
-        || name.chars().any(|c| c.is_control() || "<>/\\\":;?*|,=`".contains(c)))
+    !(name.is_empty() || name.len() > 255 || name.starts_with('*') || name.chars().any(|c| c.is_control() || "<>/\\\":;?*|,=`".contains(c)))
 }
 
 /// A layer state name: as `LAYERSTATE`, which allows a leading `*` (a view's snapshot is one).
@@ -979,7 +976,8 @@ pub fn rename_view(drawing: &mut Drawing, from: &str, to: &str) -> Result<(), Co
     if drawing.views.iter().any(|v| v.name.eq_ignore_ascii_case(to) && !to.eq_ignore_ascii_case(from)) {
         return Err(CollabError::DuplicateName(RecordKind::View, to.into()));
     }
-    let view = drawing.views.iter_mut().find(|v| v.name.eq_ignore_ascii_case(from)).ok_or_else(|| CollabError::NoRecord(RecordKind::View, from.into()))?;
+    let view =
+        drawing.views.iter_mut().find(|v| v.name.eq_ignore_ascii_case(from)).ok_or_else(|| CollabError::NoRecord(RecordKind::View, from.into()))?;
     view.name = to.into();
     Ok(())
 }
@@ -1065,7 +1063,8 @@ pub fn rename_ucs(drawing: &mut Drawing, from: &str, to: &str) -> Result<(), Col
     if drawing.ucss.iter().any(|u| u.name.eq_ignore_ascii_case(to) && !to.eq_ignore_ascii_case(from)) {
         return Err(CollabError::DuplicateName(RecordKind::Ucs, to.into()));
     }
-    let ucs = drawing.ucss.iter_mut().find(|u| u.name.eq_ignore_ascii_case(from)).ok_or_else(|| CollabError::NoRecord(RecordKind::Ucs, from.into()))?;
+    let ucs =
+        drawing.ucss.iter_mut().find(|u| u.name.eq_ignore_ascii_case(from)).ok_or_else(|| CollabError::NoRecord(RecordKind::Ucs, from.into()))?;
     ucs.name = to.into();
     Ok(())
 }
@@ -1082,9 +1081,17 @@ pub fn delete_ucs(drawing: &mut Drawing, name: &str) -> Result<(), CollabError> 
         return Err(CollabError::NoRecord(RecordKind::Ucs, name.into()));
     }
     let stale = |u: &cadcraft_doc::Ucs| u.name.eq_ignore_ascii_case(name);
-    drawing.ucs_previous.iter_mut().for_each(|u| if stale(u) { u.name.clear() });
+    drawing.ucs_previous.iter_mut().for_each(|u| {
+        if stale(u) {
+            u.name.clear()
+        }
+    });
     for layout in &mut drawing.layouts {
-        layout.ucs_previous.iter_mut().for_each(|u| if stale(u) { u.name.clear() });
+        layout.ucs_previous.iter_mut().for_each(|u| {
+            if stale(u) {
+                u.name.clear()
+            }
+        });
     }
     Ok(())
 }
@@ -1153,7 +1160,8 @@ pub fn rename_group(drawing: &mut Drawing, from: &str, to: &str) -> Result<(), C
     if drawing.groups.iter().any(|g| g.name.eq_ignore_ascii_case(to) && !to.eq_ignore_ascii_case(from)) {
         return Err(CollabError::DuplicateName(RecordKind::Group, to.into()));
     }
-    let group = drawing.groups.iter_mut().find(|g| g.name.eq_ignore_ascii_case(from)).ok_or_else(|| CollabError::NoRecord(RecordKind::Group, from.into()))?;
+    let group =
+        drawing.groups.iter_mut().find(|g| g.name.eq_ignore_ascii_case(from)).ok_or_else(|| CollabError::NoRecord(RecordKind::Group, from.into()))?;
     group.name = to.into();
     Ok(())
 }
