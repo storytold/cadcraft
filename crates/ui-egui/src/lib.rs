@@ -649,10 +649,33 @@ impl CadApp {
         self.cmdline_or(text, None)
     }
 
+    /// Whether a typed line is a drawing change a viewer may not run. The gate sits at the top of
+    /// the command line, before the interactive prompt: a line typed into a running command is
+    /// that command's input, not a new command.
+    #[cfg(feature = "collab")]
+    fn collab_cmdline_refusal(&self, text: &str) -> Option<String> {
+        if self.session.prompting() || !self.collab.is_enabled() {
+            return None;
+        }
+        let first = text.split_whitespace().next().unwrap_or("");
+        if first.is_empty() {
+            return None;
+        }
+        let name = cadcraft_engine::keyboard::latin_keys(first)
+            .filter(|_| !self.session.greek_word_is_a_command(first))
+            .unwrap_or_else(|| first.to_ascii_lowercase());
+        if self.collab.allows(&name) { None } else { Some(crate::i18n::t("A viewer cannot change the shared drawing.").to_owned()) }
+    }
+
     /// [`CadApp::cmdline`], but a command name nothing knows (no command, alias, UI command, LISP
     /// command or system variable) runs `fallback` instead: Enter on a partly typed name accepts
     /// the highlighted AutoComplete suggestion.
     pub fn cmdline_or(&mut self, text: &str, fallback: Option<&str>) -> Option<String> {
+        #[cfg(feature = "collab")]
+        if let Some(message) = self.collab_cmdline_refusal(text) {
+            self.session.echo(message.clone());
+            return Some(message);
+        }
         self.sync_bars();
         if !self.session.prompting() {
             let first = text.split_whitespace().next().unwrap_or("");
@@ -664,14 +687,6 @@ impl CadApp {
             let name = cadcraft_engine::keyboard::latin_keys(first)
                 .filter(|_| !self.session.greek_word_is_a_command(first))
                 .unwrap_or_else(|| first.to_ascii_lowercase());
-            #[cfg(feature = "collab")]
-            {
-                if !self.collab.allows(&name) {
-                    let message = crate::i18n::t("A viewer cannot change the shared drawing.").to_owned();
-                    self.session.echo(message.clone());
-                    return Some(message);
-                }
-            }
             if !first.is_empty() && !json_form && menus::run_ui_command(self, &name, &Value::Null).is_some() {
                 return None;
             }
