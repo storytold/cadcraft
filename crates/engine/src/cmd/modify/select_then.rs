@@ -162,7 +162,7 @@ impl SelectThen {
         }
         // Readable text and unchanged hatch directions cannot be drawn by reflecting their
         // already-rendered primitives: preview those objects individually, the rest on the GPU.
-        let d = s.doc().ok()?;
+        let d = s.try_doc()?;
         let mut handles = Vec::with_capacity(self.objs.len());
         let mut individual = 0;
         for h in &self.objs {
@@ -584,7 +584,7 @@ impl Interactive for SelectThen {
             (Op::Rotate | Op::Scale, 0) => Prompt::new("Specify base point", Accept::POINT),
             // ROTATE and SCALE offer the angle/factor used last time.
             (Op::Rotate, _) => {
-                let (au, ap) = s.doc().map(|d| (d.header.i64("AUNITS", 0), d.header.i64("AUPREC", 0))).unwrap_or((0, 0));
+                let (au, ap) = s.try_doc().map(|d| (d.header.i64("AUNITS", 0), d.header.i64("AUPREC", 0))).unwrap_or((0, 0));
                 // Offered as it would be typed: clockwise is positive when ANGDIR is 1.
                 let a = if s.angle_settings().clockwise { -s.last_used.rotate_angle } else { s.last_used.rotate_angle };
                 Prompt::new("Specify rotation angle", Accept::POINT_OR_NUMBER)

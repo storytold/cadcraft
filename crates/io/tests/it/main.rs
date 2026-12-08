@@ -14,23 +14,41 @@ mod attrib_props;
 mod block_expansion;
 mod closed_spline;
 mod codepages;
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+mod constraint_group_dwg;
 mod dash_controls;
 mod dim_block_resave_roundtrip;
 mod dim_block_text;
 mod dim_marks_roundtrip;
 mod dim_text_below;
 mod dim_text_frame;
+mod dimassoc_angular_radial;
+mod dimassoc_header;
 mod dimstyle_vars_roundtrip;
 mod dimtfill_roundtrip;
 mod drafting_spacing;
+mod dwg_active_layout;
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+mod dwg_hatch_ellipse;
 #[cfg(not(target_arch = "wasm32"))]
 mod dwg_header_vars;
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+mod dwg_kept_object_versions;
 mod dwg_layout_owner;
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+mod dwg_polyline_vertex_order;
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+mod dwg_required_dictionaries;
 #[cfg(not(target_arch = "wasm32"))]
 mod dwg_roundtrip_losses;
+#[cfg(not(target_arch = "wasm32"))]
+mod dwg_table_cell_height;
+#[cfg(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))]
+mod dwg_unavailable;
 mod dwt_template;
 mod dxf_versions;
 mod dynblock_array;
+mod dynblock_hidden_attribs;
 mod dynblock_params;
 mod dynblock_read;
 mod dynblock_rotate_flip;
@@ -40,6 +58,9 @@ mod entity_props_roundtrip;
 mod exhausted_handseed;
 mod followups_626;
 mod groups_roundtrip;
+#[cfg(not(target_arch = "wasm32"))]
+mod handle_exhaustion;
+mod hard_owned_objects_kept;
 mod hatch_assoc_roundtrip;
 mod hatch_edge_chain;
 mod hatch_elliptic_edge_dedup;
@@ -88,6 +109,7 @@ mod pdf_import;
 mod pdf_layers;
 #[path = "../support/pdf_read.rs"]
 mod pdf_read;
+mod pdf_text;
 mod plot_layout_scale;
 mod plot_model_metric_units;
 mod plot_model_png_scale;
@@ -96,11 +118,17 @@ mod polyface_roundtrip;
 mod portable_fonts;
 mod proxy_graphics;
 mod proxy_layers;
+mod raster_decode;
+mod raster_foreign_files;
 mod region_roundtrip;
+mod registered_applications_kept;
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+mod registered_proxy;
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 mod render_settings_version;
 mod roundtrip;
 mod roundtrip_audit;
+mod shx_text;
 mod skipped_records;
 mod sortents;
 mod spline_fit_data;
@@ -114,7 +142,9 @@ mod tables_objects_roundtrip;
 mod text_carets_roundtrip;
 mod text_left_justify;
 mod tolerance_roundtrip;
+mod ucs_roundtrip;
 mod user_lin_pat_roundtrip;
+mod view_centre_twist;
 mod view_tables_roundtrip;
 mod view_target;
 mod viewport_clip_roundtrip;
@@ -122,5 +152,6 @@ mod viewport_ucs_roundtrip;
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 mod visualstyle_dwg;
 mod vport_circle_sides;
+mod wipeout_frame;
 mod xclip_roundtrip;
 mod xref_roundtrip;
