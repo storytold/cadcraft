@@ -101,9 +101,53 @@ pub(crate) fn break_entity(s: &mut Session, h: Handle, p1: Vec2, p2: Vec2) -> Re
                 v
             }
         }
+        // An open spline is cut by knot insertion, so each piece follows the original exactly; the
+        // pieces are control-point splines, without fit data (as TRIM leaves them). A closed
+        // spline, or one that is invalid or has weights that aren't positive, is left alone.
+        EntityKind::Spline(sp) if !sp.closed && sp.is_valid() && weights_positive(sp) => match break_spline(sp, p1, p2) {
+            Some(v) => v.into_iter().map(EntityKind::Spline).collect(),
+            None => return Err(EngineError::Other("Cannot break that object.".into())),
+        },
         _ => return Err(EngineError::Other("Cannot break that object.".into())),
     };
     replace_with_pieces(s, h, pieces)
+}
+
+/// Weights all finite and positive (or none: a plain B-spline).
+fn weights_positive(sp: &cadcraft_geom::Spline) -> bool {
+    sp.weights.is_empty() || (sp.weights.len() == sp.control.len() && sp.weights.iter().all(|w| w.is_finite() && *w > 0.0))
+}
+
+/// The pieces of an open spline left by a break from `p1` to `p2` (one point when they project
+/// to the same parameter). `None` when the break can't be made: one point at or beyond an end,
+/// or a cut the spline can't take.
+fn break_spline(sp: &cadcraft_geom::Spline, p1: Vec2, p2: Vec2) -> Option<Vec<cadcraft_geom::Spline>> {
+    let (lo, hi) = sp.domain();
+    let span = hi - lo;
+    if !(span.is_finite() && span > 0.0) {
+        return None;
+    }
+    let tol = 1e-9 * span;
+    let (mut t1, mut t2) = (crate::cmd::curves::spline_param_of(sp, p1), crate::cmd::curves::spline_param_of(sp, p2));
+    if t1 > t2 {
+        std::mem::swap(&mut t1, &mut t2);
+    }
+    if t2 - t1 <= tol {
+        let t = (t1 + t2) / 2.0;
+        if !(t > lo + tol && t < hi - tol) {
+            return None;
+        }
+        let (a, b) = sp.split_at(t)?;
+        return Some(vec![a, b]);
+    }
+    let mut v = Vec::new();
+    if t1 > lo + tol {
+        v.push(crate::cmd::curves::sub_spline(sp, lo, t1)?);
+    }
+    if t2 < hi - tol {
+        v.push(crate::cmd::curves::sub_spline(sp, t2, hi)?);
+    }
+    Some(v)
 }
 
 pub(super) fn run_break(s: &mut Session, p: &Value) -> Result<Value> {
