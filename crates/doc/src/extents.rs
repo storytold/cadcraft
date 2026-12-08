@@ -299,9 +299,18 @@ fn drawn_text(value: &str) -> Drawn {
 
 /// Bounds of a single-line TEXT / ATTDEF / ATTRIB that draws `drawn`, following its
 /// justification the same way the renderer places it (the stroke font is about 0.88 of the height
-/// per character), its underline and overline included. Empty when nothing is drawn.
-fn text_box(t: &crate::Text, drawn: Drawn) -> Bounds2 {
+/// per character), its underline and overline included, at the height it is drawn at
+/// ([`Drawing::text_height`]). Empty when nothing is drawn.
+fn text_box(d: &Drawing, t: &crate::Text, drawn: Drawn) -> Bounds2 {
     use crate::{HAlign, VAlign};
+    let sized;
+    let t = match d.text_height(t) {
+        h if h == t.height => t,
+        h => {
+            sized = crate::Text { height: h, ..t.clone() };
+            &sized
+        }
+    };
     let len = drawn.chars;
     if len == 0 {
         return Bounds2::EMPTY;
@@ -477,7 +486,7 @@ fn contents<'a, 'm>(
                         && be.common.visible
                         && layer_counts(d, &be.common.layer, off_counts, frozen) =>
                 {
-                    c.constants.push((a.tag.as_str(), constant_box(a, be.common.matches_layout_orientation())));
+                    c.constants.push((a.tag.as_str(), constant_box(d, a, be.common.matches_layout_orientation())));
                 }
                 _ if in_block_visible(d, be, off_counts, frozen) => {
                     c.geometry = c.geometry.union(&bounds_in(d, be, depth + 1, blocks, in_drawing, off_counts, frozen));
@@ -506,11 +515,11 @@ fn drawing_contents<'a, 'm>(
 
 /// The box of a constant attribute definition's value, as a block reference draws it: upright
 /// when the definition matches the layout's orientation, like other text (#2498).
-fn constant_box(a: &crate::Attrib, upright: bool) -> Bounds2 {
+fn constant_box(d: &Drawing, a: &crate::Attrib, upright: bool) -> Bounds2 {
     let turn = |r: f64| if upright { 0.0 } else { r };
     match a.multiline_text() {
-        Some(m) if !blank(&m.contents) => mtext_box(&crate::MText { rotation: turn(m.rotation), ..m }),
-        None if !blank(&a.text.value) => text_box(&crate::Text { rotation: turn(a.text.rotation), ..a.text.clone() }, drawn_text(&a.text.value)),
+        Some(m) if !blank(&m.contents) => mtext_box(d, &crate::MText { rotation: turn(m.rotation), ..m }),
+        None if !blank(&a.text.value) => text_box(d, &crate::Text { rotation: turn(a.text.rotation), ..a.text.clone() }, drawn_text(&a.text.value)),
         _ => Bounds2::EMPTY,
     }
 }
@@ -520,8 +529,17 @@ fn blank(s: &str) -> bool {
     s.replace("\\~", " ").chars().all(char::is_whitespace)
 }
 
-/// Approximate box of an MTEXT, from its attachment point, width and line count.
-fn mtext_box(t: &crate::MText) -> Bounds2 {
+/// Approximate box of an MTEXT, from its attachment point, width and line count, at the height
+/// it is laid out at ([`Drawing::mtext_height`]).
+fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
+    let sized;
+    let t = match d.mtext_height(t) {
+        h if h == t.height => t,
+        h => {
+            sized = crate::MText { height: h, ..t.clone() };
+            &sized
+        }
+    };
     let lines = t.contents.split("\\P").count().max(1);
     let longest = t.contents.split("\\P").map(|l| l.chars().count()).max().unwrap_or(1);
     let estimate = t.height * 0.8 * longest as f64;
@@ -646,7 +664,7 @@ fn bounds_of<'a>(
             crate::AnnoDraw::Plain => {}
             crate::AnnoDraw::Hidden => return Bounds2::EMPTY,
             crate::AnnoDraw::Scaled { factor, by } => {
-                return bounds_in(d, &crate::anno_placed(e, factor, by), 0, blocks, in_drawing, off_counts, frozen);
+                return bounds_in(d, &d.anno_placed(e, factor, by), 0, blocks, in_drawing, off_counts, frozen);
             }
         }
     }
@@ -703,11 +721,13 @@ fn bounds_in<'a>(
         EntityKind::Text(t) if blank(&t.value) => Bounds2::EMPTY,
         EntityKind::MText(t) if blank(&t.contents) => Bounds2::EMPTY,
         // Text that matches the layout's orientation is drawn upright (#2498).
-        EntityKind::Text(t) if e.common.matches_layout_orientation() => text_box(&crate::Text { rotation: 0.0, ..t.clone() }, drawn_text(&t.value)),
-        EntityKind::MText(t) if e.common.matches_layout_orientation() => mtext_box(&crate::MText { rotation: 0.0, ..t.clone() }),
-        EntityKind::Text(t) => text_box(t, drawn_text(&t.value)),
-        EntityKind::AttDef(a) => text_box(&a.text, drawn_text(&a.tag)),
-        EntityKind::MText(t) => mtext_box(t),
+        EntityKind::Text(t) if e.common.matches_layout_orientation() => {
+            text_box(d, &crate::Text { rotation: 0.0, ..t.clone() }, drawn_text(&t.value))
+        }
+        EntityKind::MText(t) if e.common.matches_layout_orientation() => mtext_box(d, &crate::MText { rotation: 0.0, ..t.clone() }),
+        EntityKind::Text(t) => text_box(d, t, drawn_text(&t.value)),
+        EntityKind::AttDef(a) => text_box(d, &a.text, drawn_text(&a.tag)),
+        EntityKind::MText(t) => mtext_box(d, t),
         EntityKind::Insert(ins) => {
             if depth >= MAX_BLOCK_DEPTH {
                 return Bounds2::EMPTY;
@@ -754,8 +774,8 @@ fn bounds_in<'a>(
             for a in &ins.attribs {
                 if !a.invisible && layer_counts(d, attrib_layer(defs, a), off_counts, frozen) {
                     b = b.union(&match a.multiline_text() {
-                        Some(m) => mtext_box(&m),
-                        None => text_box(&a.text, drawn_text(&a.text.value)),
+                        Some(m) => mtext_box(d, &m),
+                        None => text_box(d, &a.text, drawn_text(&a.text.value)),
                     });
                 }
             }
@@ -803,7 +823,7 @@ fn bounds_in<'a>(
             if let Some(t) = &m.text {
                 b.add(t.insert.xy());
                 if !blank(&t.contents) {
-                    b = b.union(&mtext_box(t));
+                    b = b.union(&mtext_box(d, t));
                 }
             }
             if let Some(ins) = &m.block {

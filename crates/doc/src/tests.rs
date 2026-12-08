@@ -1127,10 +1127,11 @@ fn aligned_and_fit_text_extents_follow_how_unusable_sizes_are_drawn() {
         d.add(&Space::Model, Common::default(), EntityKind::Text(t)).unwrap();
         extents_pair(&d)
     };
-    // A height of 0 is drawn as a height of 1: Aligned text still spans its points and has room.
+    // A height of 0 is drawn at the height a new text gets (TEXTSIZE here): Aligned text still
+    // spans its points and has room.
     let flat = ext(HAlign::Aligned, 0.0, 1.0);
     assert!((flat.1.x - 1000.0).abs() < 1e-9 && flat.1.y > flat.0.y, "{flat:?}");
-    assert_eq!(flat, ext(HAlign::Aligned, 1.0, 1.0));
+    assert_eq!(flat, ext(HAlign::Aligned, Drawing::new_imperial().header.f64("TEXTSIZE", 0.0), 1.0));
     // Fit text with a width factor of 0 is not stretched to the second point.
     assert!(ext(HAlign::Fit, 1.0, 0.0).1.x < 100.0);
     assert!((ext(HAlign::Fit, 1.0, 1.0).1.x - 1000.0).abs() < 1e-9);

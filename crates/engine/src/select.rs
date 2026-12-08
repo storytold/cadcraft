@@ -526,7 +526,7 @@ fn blank_mtext_frame(d: &Drawing, e: &Entity) -> Option<(Vec2, f64, [f64; 4])> {
     };
     let scaled;
     let e = if f != 1.0 || by != Vec2::ZERO {
-        scaled = cadcraft_doc::anno_placed(e, f, by);
+        scaled = d.anno_placed(e, f, by);
         &scaled
     } else {
         e
@@ -655,7 +655,7 @@ fn drawn_text(d: &Drawing, e: &Entity) -> Option<Vec<Vec<Vec2>>> {
         cadcraft_doc::AnnoDraw::Plain => e,
         cadcraft_doc::AnnoDraw::Hidden => return None,
         cadcraft_doc::AnnoDraw::Scaled { factor, by } => {
-            scaled = cadcraft_doc::anno_placed(e, factor, by);
+            scaled = d.anno_placed(e, factor, by);
             &scaled
         }
     };
