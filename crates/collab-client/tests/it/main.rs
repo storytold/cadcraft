@@ -1,3 +1,5 @@
+mod transport;
+
 use cadcraft_collab::{Change, diff};
 use cadcraft_doc::geom::Vec3;
 use cadcraft_doc::{Common, Drawing, EntityKind, Handle, Point, Space};

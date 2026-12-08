@@ -13,6 +13,10 @@
 //! the pair of queues a socket reader and writer use; the frame format and the socket stay on
 //! the host's side of the seam.
 //!
+//! [`ClientMsg`] and [`ServerMsg`] are the frame format a socket speaks, and [`Socket`] is that
+//! format over a [`Link`]: the native link dials RFC 6455, and a browser host builds one over
+//! its own link. Both feed the same [`Inbox`], so the driver and the session stay unchanged.
+//!
 //! [`Presence`] keeps who else is in the session and where they are. It is ephemeral and latest
 //! wins per window: it never enters a version, the journal or a snapshot, and an answer that
 //! stopped coming disappears after the time to live without a leave message.
@@ -54,4 +58,7 @@ pub use cadcraft_collab::{Change, CollabError};
 pub use driver::{Driver, DriverError, Event, Status};
 pub use presence::{Participant, Presence, Role};
 pub use session::{Outcome, Session};
-pub use transport::{Channel, HostBridge, HostLink, Inbox, Incoming, Loopback, Outgoing, Transport, TransportError};
+pub use transport::{
+    APP, Auth, AuthError, Authenticator, Channel, Claims, ClientMsg, Events, HostBridge, HostLink, Inbox, Incoming, Link, LinkError, LinkEvent,
+    Loopback, Outgoing, ServerMsg, Socket, SocketEvent, Token, Transport, TransportError, WireError,
+};

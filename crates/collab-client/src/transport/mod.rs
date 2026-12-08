@@ -10,15 +10,32 @@
 //! is the socket-thread shape: a writer drains requests, a reader pushes answers. Both are
 //! `impl Transport`, so the driver and the session stay unchanged.
 //!
+//! [`ClientMsg`] and [`ServerMsg`] are the frame format a socket speaks: the same request id and opaque payload out, the
+//! same version, change set and request id back, in one JSON envelope named after the suite
+//! server. [`Socket`] is that envelope over a [`Link`]: native [`Socket::connect`] dials RFC 6455,
+//! and the browser host builds [`Socket::over`] over its own link. Events that are not answers
+//! (the resolved identity, a refusal, a close) go to [`Events`], so the session still sees only
+//! requests and answers.
+//!
 //! A request is an opaque payload with an id: the room deduplicates requests by that id
 //! (ADR 0003), and the driver, not the transport, decides when to resend one after a reconnect.
 //! An answer is the version it produced, the change set and, when it answers a request, that
 //! request's id.
 
+mod link;
+mod socket;
+mod wire;
+#[cfg(not(target_arch = "wasm32"))]
+mod ws;
+
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, mpsc};
 
 use cadcraft_collab::Change;
+
+pub use link::{Link, LinkError, LinkEvent};
+pub use socket::{Auth, Events, Socket, SocketEvent};
+pub use wire::{APP, AuthError, Authenticator, Claims, ClientMsg, ServerMsg, Token, WireError};
 
 /// Why a request could not be handed to the link.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
