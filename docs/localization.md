@@ -1,7 +1,7 @@
 # Interface languages
 
 Choose **Edit → Interface Language** and select **Auto (system language)**, **English**,
-**Українська**, **Português (Brasil)**, **Deutsch**, **Español**, **Čeština** (Czech), **Русский**, **Français**, **简体中文**, **Italiano**, **한국어** (Korean), **Svenska** (Swedish), **العربية** (Arabic), **עברית** (Hebrew), **Magyar** (Hungarian), **Türkçe** (Turkish), **Ελληνικά** (Greek), **Bosanski** (Bosnian), **ქართული** (Georgian), **Tiếng Việt** (Vietnamese), **தமிழ்** (Tamil), **Nederlands** (Dutch), **Português (Portugal)** (European Portuguese), or **Suomi** (Finnish).
+**Українська**, **Português (Brasil)**, **Deutsch**, **Español**, **Čeština** (Czech), **Русский**, **Français**, **简体中文**, **Italiano**, **한국어** (Korean), **日本語** (Japanese), **Svenska** (Swedish), **العربية** (Arabic), **עברית** (Hebrew), **Magyar** (Hungarian), **Türkçe** (Turkish), **Ελληνικά** (Greek), **Bosanski** (Bosnian), **ქართული** (Georgian), **Tiếng Việt** (Vietnamese), **தமிழ்** (Tamil), **Nederlands** (Dutch), **Português (Portugal)** (European Portuguese), or **Suomi** (Finnish).
 The interface updates without restarting, including the native macOS menus.
 The choice is saved with the other interface preferences (`cadcraft.prefs`, beside the theme):
 eframe storage on the desktop, browser local storage on the web. Installations without a saved
@@ -10,7 +10,7 @@ choice use Auto.
 Auto uses the first supported language in the operating system's preferred locales, or the
 browser's `navigator.languages` on the web. BCP 47 and POSIX tags match an exact `<language>-<region>` catalog first (e.g. `pt-PT`) and otherwise select their primary language:
 `uk-UA` → `uk`, `de_AT.UTF-8` → `de`, `es-MX` → `es`, `pt_BR.UTF-8` → `pt-BR`,
-`cs-CZ` and `cs_CZ.UTF-8` → `cs`, `it-IT` and `it_CH.UTF-8` → `it`, `ko-KR` and `ko_KR.UTF-8` → `ko`,
+`cs-CZ` and `cs_CZ.UTF-8` → `cs`, `it-IT` and `it_CH.UTF-8` → `it`, `ko-KR` and `ko_KR.UTF-8` → `ko`, `ja-JP` and `ja_JP.UTF-8` → `ja`,
 `sv-SE`, `sv-FI` and `sv_SE.UTF-8` → `sv`, `he-IL` and `iw-IL` → `he`, `hu-HU` and `hu_HU.UTF-8` → `hu`, `tr-TR` and `tr_TR.UTF-8` → `tr`, `ka-GE` and `ka_GE.UTF-8` → `ka`, `ta-IN`, `ta-LK` and `ta_IN.UTF-8` → `ta`, `fi-FI` and `fi_FI.UTF-8` → `fi`, `nl-NL`, `nl-BE` and `nl_NL.UTF-8` → `nl`, `pt-PT`, `pt_PT.UTF-8` and `pt-Latn-PT` → `pt-PT` (extension/private-use tags like `pt-x-pt` fall back to `pt-BR`). Until CADCraft embeds the `nl` and `pt-PT` catalogs from `storytold/craft-i18n`, `Auto` skips empty catalogs so existing translated fallbacks stay intact (`nl-NL, de-DE` → `de`; `pt-PT` → `pt-BR`), while explicitly selecting `nl` or `pt-PT` saves the preference and displays English.
 Set `CADCRAFT_LOCALE=cs-CZ` to override the desktop's locale for a launch.
 An explicit saved language choice takes precedence over that override.
@@ -22,7 +22,7 @@ Automation can select the language through the existing control channel:
 ```
 
 The `ui.set` method also accepts `{"interfaceLanguage":"cs"}`. Supported values are `auto`,
-`en`, `uk`, `pt-BR`, `de`, `es`, `cs`, `ru`, `fr`, `zh`, `it`, `ko`, `sv`, `ar`, `he`, `hu`, `tr`, `bs`, `el`, `ka`, `vi`, `ta`, `nl`, `pt-PT`, and `fi`; invalid values are rejected without changing the current
+`en`, `uk`, `pt-BR`, `de`, `es`, `cs`, `ru`, `fr`, `zh`, `it`, `ko`, `ja`, `sv`, `ar`, `he`, `hu`, `tr`, `bs`, `el`, `ka`, `vi`, `ta`, `nl`, `pt-PT`, and `fi`; invalid values are rejected without changing the current
 selection. Resetting palettes keeps the language choice.
 
 ## Translation coverage
@@ -40,6 +40,19 @@ labels: **Zobrazení / Pohled**, **Kreslení / Kreslit**, **Kótování / Kóta*
 The translation is AI-assisted work by @Losminek, reviewed against Czech desktop and CAD UI
 conventions and an independent review pass; it has not yet been proofread by a native speaker.
 
+Japanese has **1,895 rows**: 1,893 ordinary labels and the two single-form count templates. It
+covers the union of the existing catalogs (1,503 rows: menus, command labels, tools, object snaps,
+marked UI strings, Options, dialogs, tooltips and the drafting prompts the other catalogs carry)
+and 392 further strings no other catalog has yet, mostly engine command prompts found by scanning
+`Prompt::new` literals ("Enter layer name", "Select a table"). Prompts read "…を指定" for Specify,
+"…を入力" for Enter and "…を選択" for Select, and clickable keywords (`Top`, `Zero`, `Bottom`,
+`_tan to`, `nX`/`nXP`, bracketed option lists inside a prompt) keep the spelling the engine accepts.
+Engine diagnostics and uncatalogued text remain English.
+Terminology follows general Japanese desktop-CAD vocabulary rather than any product's wording:
+レイヤ (layer), 寸法 (dimension), 拘束 (constraint), スナップ (snap), ハッチ (hatch), 線種
+(linetype), 尺度 (scale) and 印刷 (plot). The translation is original, AI-assisted work written
+from the English strings; independent native proofreading and platform IME testing remain
+follow-up work.
 Russian has 2,274 catalog rows (counted 2026-11-28). The original catalog was contributed by
 @pechnikov2026-star; this update adds the remaining rows, Linux desktop, AppStream and MIME
 strings, and 15 later UI labels (the Array dialog, and the update and right-click option hints).
@@ -113,6 +126,16 @@ chosen, desktop builds look for a `Hang`/`Kore` face from the optional `CRAFT_FO
 then installed fonts: Malgun Gothic/Gulim on Windows, Apple SD Gothic Neo/AppleGothic on macOS,
 and Nanum Gothic or Noto CJK on Linux/FreeBSD. Collection faces are checked individually, and
 file reads/face scans are bounded. No system fonts or new font assets are redistributed.
+
+Japanese needs a font that covers **every kana, kanji and Japanese punctuation mark in its
+catalog** and the picker label. A Japanese interface first tries the installed Japanese faces it
+already uses for drawing names (`japanese_fonts`: Hiragino on macOS, Yu Gothic/Meiryo/MS Gothic on
+Windows, IPA Gothic on Linux/FreeBSD), then the CJK face loaded in every language; when either
+covers the catalog the interface switches, otherwise it stays English, the saved `ja` preference
+is kept, and the language command says a font is needed. An English interface uses the readable
+label **Japanese** wherever kana can't be shown. Web builds cannot read installed fonts: without a
+`CRAFT_FONTS_DIR` face carrying `Jpan`, the web interface stays English. No font assets are
+redistributed, and platform IME behaviour is not changed here.
 
 Web builds cannot read installed fonts and embed no Korean face (to stay within hosting size
 limits), so the web interface stays English when Korean is chosen. Without a font covering the
@@ -211,7 +234,7 @@ The implementation follows the display-time catalog pattern used by
 - `@plural` entries hold the language's forms for integer counts: Ukrainian `one|few|many`,
   German and Spanish `one|other`, Brazilian Portuguese `one|other` (0 and 1 are `one`),
   Czech `one|few|other` (1; 2–4; everything else, including 0, 11, 21 and 22).
-  Korean and Hungarian have one form (`other`) for all integer counts.
+  Korean, Hungarian, Turkish and Japanese have one form (`other`) for all integer counts.
   The API takes `u64`, so fractional counts are not accepted.
 - Register a new catalog in `i18n::LANGUAGES`, add its preference variant and code/name,
   and set its integer plural rule and form count on the `Language` row.
