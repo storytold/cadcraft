@@ -114,6 +114,7 @@ mod layer_merge_delete;
 mod layer_name_control_chars;
 mod layer_state_cmdline;
 mod layoff_repeat;
+mod layout_extents_sheet_viewport;
 mod layout_prompts;
 mod leader_command;
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]

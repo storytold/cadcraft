@@ -369,7 +369,7 @@ fn visible_extents(doc: &Drawing, space: &Space) -> Bounds2 {
     let mut cache = BlockBoundsCache::default();
     if let Some(store) = doc.space(space) {
         for e in store.iter() {
-            if doc.is_visible(e) {
+            if doc.is_visible(e) && !Drawing::is_sheet_viewport(space, e) {
                 b = b.union(&entity_bounds_cached(doc, e, 0, &mut cache));
             }
         }
