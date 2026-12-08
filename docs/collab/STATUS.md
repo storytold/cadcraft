@@ -149,22 +149,41 @@
 - Голова — docs/lockfile-коммит после `dd0ce664`; финальный прогон — см.
   Next session (каждый пуш форка — новый прогон). `.github` не менялся.
 
+## 5.6 — 2026-12-08 — host-bridge, гейт viewer'а, header и активный layout
+
+- Инкремент 5: `collab-client` получил `Inbox`, `HostLink`, `HostBridge`
+  (хост отдаёт запрос, ответы приходят в очередь) и `Channel::pair`
+  (писатель и читатель сокета); оба — `impl Transport`, драйвер и сессия не
+  менялись. Закрытый канал — `Closed`, запрос остаётся в outbox (`2dd70caf`).
+- UI-гейт viewer'а: `Collab` держит роль от хоста, `allows` пускает zoom,
+  pan, выбор, inquiry и интерфейсные команды, но отклоняет undoable-команды,
+  undo/redo и удаляющие примитивы в `run`/`start`/`cmdline`; сервер остаётся
+  авторитетом. Тесты: мост и inbox, reconnect закрытого моста, каналы
+  сокета, допуск viewer/editor, возврат прав после `stop`.
+- Инкремент 6 (ядро): `Change::HeaderSet` (снятие — `value: None`) и
+  `Change::ActiveLayout`; `diff_header`, место в `diff_all` — после таблиц и
+  до сущностей. Не едут `HANDSEED`, `EXTMIN`/`EXTMAX`, вид
+  (`VIEW*`/`TARGET`/`VPOINT`) и текущие настройки (`CLAYER`, `CE*`); `apply`
+  отказывает такому `HeaderSet`. Четыре теста: установка, появление и
+  снятие переменной, локальные значения не едут, активный layout в обе
+  стороны с написанием чертежа, отказ `HANDSEED` и отсутствующего layout
+  (`12e54904`).
+- Гейт форка: прогон 48009376303 на `12e54904` — `success`, все восемь
+  шагов (fmt, clippy, test, collab, i18n, assets, layers, wasm).
+  `.github` не менялся; PR #3937 держится `MERGEABLE`.
+
 ## Next session
 
-1. Гейт в `copoka/cadcraft` PR #1 закрыт: 47988785723 на `79ffdf14` —
-   `success` (восемь шагов и `Lockfile unchanged`). Каждый следующий пуш
-   запускает новый прогон; красное — чинить в ветке.
-2. `impl Transport` для сокета и host-bridge — драйвер, сессия и presence не
-   меняются; presence уже публикуется через `Collab::publish`, окно есть.
-3. UI-гейт viewer'а: роль видна в окне участников; команды и undo гасить по
-   `Role::Viewer`, роль ставит хост из JWT.
-4. Следующий инкремент ядра по `adapters.md` §4: переменные header и активный
-   layout, затем типы линий/стили — отдельными PR с conformance-тестами.
-5. Остаток: `loss_on_save` в `engine` — отдельный upstream-PR от свежего
+1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
+   в ветке.
+2. Следующий инкремент ядра по `adapters.md` §4: типы линий и стили, затем
+   constraints и таблицы печати — отдельными шагами с conformance-тестами.
+3. Реализация линии по ту сторону `Transport`: wire-формат и сокет в
+   host-bridge/потоке; драйвер, сессия и presence не меняются.
+4. Остаток: `loss_on_save` в `engine` — отдельный upstream-PR от свежего
    `main`; маппинг кабинета на `craft_cloud`; `Room`/`net`; `Texts` — после
    вердикта по `craft-crdt` #345.
-6. Дрейф `main`: rebase требует переноса main-коммитов в форк (`workflow`
-   scope) — пункт `build-host-credentials`/fork-base; вставки держим в
-   свободных швах, `MERGEABLE` проверяется после каждого пуша.
-7. После пуша CodeRabbit перезапускает ревью на новом хеде: новые треды
-   закрывать проверкой по коду, правкой с тестом, ответом и `resolve`.
+5. Дрейф `main`: rebase по-прежнему требует `workflow` scope; вставки держим
+   в свободных швах, `MERGEABLE` проверяется после каждого пуша.
+6. CodeRabbit: новые треды закрывать проверкой по коду, правкой с тестом,
+   ответом и `resolve`.
