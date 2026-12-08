@@ -580,6 +580,7 @@ fn page_setup(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
         picked = vec![sel.clone()];
     }
     let mut action = None;
+    let mut menu = None;
     let choices = PageChoices::new(ctx, d);
     egui::Window::new("Page Setup Manager").open(open).default_size(vec2(560.0, 300.0)).resizable(true).show(ctx, |ui| {
         if layouts.is_empty() {
@@ -626,7 +627,11 @@ fn page_setup(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
             };
             egui::Grid::new("pagesetup_grid").num_columns(2).spacing(vec2(10.0, 6.0)).show(right, |ui| {
                 if let Some((k, v)) = page_rows(ui, egui::Id::unique(("pagesetup", name)), page, &rows, &choices, None, picked.len() > 1) {
-                    action = Some(("pagesetup", pagesetup_change(&picked, name, k, v)));
+                    if k == NEW_TABLE || k == EDIT_TABLE {
+                        menu = Some(((k, v), name.clone()));
+                    } else {
+                        action = Some(("pagesetup", pagesetup_change(&picked, name, k, v)));
+                    }
                 }
             });
             let (w, h) = if page.landscape { (page.height_mm, page.width_mm) } else { (page.width_mm, page.height_mm) };
@@ -635,6 +640,9 @@ fn page_setup(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
     });
     set_temp(ctx, "pagesetup_sel", sel);
     set_temp(ctx, "pagesetup_picked", picked);
+    if let Some((change, layout)) = menu {
+        plot_style_menu(app, ctx, &change, crate::plotstyles::Assign::Page(layout), "pagesetup");
+    }
     action
 }
 
@@ -671,6 +679,46 @@ fn click_layout(picked: &mut Vec<String>, sel: &mut String, order: &[&str], name
 /// picked, for all of them in one step.
 fn pagesetup_change(picked: &[String], shown: &str, key: &str, value: Value) -> Value {
     if picked.len() > 1 { json!({ "layouts": picked, key: value }) } else { json!({ "layout": shown, key: value }) }
+}
+
+/// [`page_rows`] asks for the Plot Style Manager: its New window, the new table then used here
+/// ("New..." in the plot style table menu).
+const NEW_TABLE: &str = "plotStyleTable.new";
+/// [`page_rows`] asks for the Plot Style Manager on the chosen table (its Edit... button).
+const EDIT_TABLE: &str = "plotStyleTable.edit";
+
+/// Open the Plot Style Manager for a [`page_rows`] change that asks for it ([`NEW_TABLE`],
+/// [`EDIT_TABLE`]); `assign` is where a new table is used and `back` the dialog to come back to.
+/// Returns whether `change` was one of them.
+fn plot_style_menu(app: &mut CadApp, ctx: &egui::Context, change: &(&str, Value), assign: crate::plotstyles::Assign, back: &str) -> bool {
+    match change.0 {
+        NEW_TABLE => crate::plotstyles::open_from(app, ctx, None, Some(assign), Some(back)),
+        EDIT_TABLE => crate::plotstyles::open_from(app, ctx, change.1.as_str(), None, Some(back)),
+        _ => return false,
+    }
+    true
+}
+
+/// Use `name` as the open Plot dialog's plot style table (a table New... in its menu made).
+pub(crate) fn set_plot_style_table(ctx: &egui::Context, name: &str) {
+    if let Some(mut st) = temp::<PlotState>(ctx, "plot_state") {
+        st.page.plot_style_table = name.to_string();
+        set_temp(ctx, "plot_state", st);
+    }
+}
+
+/// The plot style table an open Plot dialog has chosen.
+pub(crate) fn plot_dialog_table(ctx: &egui::Context) -> Option<String> {
+    temp::<PlotState>(ctx, "plot_state").map(|st| st.page.plot_style_table)
+}
+
+/// The table `from` was renamed `to`: an open Plot dialog that chose it follows.
+pub(crate) fn rename_plot_style_table(ctx: &egui::Context, from: &str, to: &str) {
+    if let Some(st) = temp::<PlotState>(ctx, "plot_state").filter(|st| st.page.plot_style_table.trim().eq_ignore_ascii_case(from.trim())) {
+        let mut st = st;
+        st.page.plot_style_table = to.to_string();
+        set_temp(ctx, "plot_state", st);
+    }
 }
 
 /// Which page-setup rows a dialog shows.
@@ -981,10 +1029,7 @@ fn page_rows(
         ui.end_row();
     }
     if rows.plot_style_table {
-        let caption = ui.label(match rows.labels {
-            PageRowLabels::PageSetup => crate::tl!("Plot style table"),
-            PageRowLabels::PlotDialog => crate::tl!("Table"),
-        });
+        let caption = ui.label(crate::tl!("Plot style table"));
         ui.horizontal(|ui| {
             let combo =
                 egui::ComboBox::from_id_salt(salt.with("styles")).selected_text(shown_label(style_label(page))).width(190.0).show_ui(ui, |ui| {
@@ -997,8 +1042,22 @@ fn page_rows(
                             change = Some(("plotStyleTable", json!(name)));
                         }
                     }
+                    ui.separator();
+                    if ui
+                        .selectable_label(false, crate::tl!("New..."))
+                        .on_hover_text(crate::tl!("Create a plot style table and use it here"))
+                        .clicked()
+                    {
+                        change = Some((NEW_TABLE, Value::Null));
+                    }
                 });
             combo.response.labelled_by(caption.id);
+            let edit = ui
+                .add_enabled(style_label(page) != "None", egui::Button::new(crate::tl!("Edit...")))
+                .on_hover_text(crate::tl!("Edit this plot style table in the Plot Style Manager"));
+            if edit.clicked() {
+                change = Some((EDIT_TABLE, json!(page.plot_style_table)));
+            }
         });
         ui.end_row();
     }
@@ -1171,7 +1230,9 @@ fn plot_page(d: &cadcraft_doc::Drawing, target: &str) -> cadcraft_doc::PageSetup
         page.plot_area = "layout".into();
         return page;
     }
-    let mut page = cadcraft_doc::PageSetup { plot_area: "extents".into(), scale_to_fit: true, ..Default::default() };
+    // Model remembers only its plot style table.
+    let plot_style_table = d.model_page.as_ref().map(|m| m.plot_style_table.clone()).unwrap_or_default();
+    let mut page = cadcraft_doc::PageSetup { plot_area: "extents".into(), scale_to_fit: true, plot_style_table, ..Default::default() };
     if cadcraft_render::paper::metric_length_unit(d)
         && let Some(a4) = cadcraft_render::paper_size("A4")
     {
@@ -1283,11 +1344,12 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
             }
         }
         // Always sent, "None" included: left out, the layout's own table would apply to a plot
-        // the dialog shows without one.
-        o.insert(
-            "plotStyleTable".into(),
-            json!(if !st.with_styles || style_label(page) == "None" { "None" } else { page.plot_style_table.as_str() }),
-        );
+        // the dialog shows without one, and Model would plot with the one it remembers.
+        o.insert("plotStyleTable".into(), json!(style_label(page)));
+        // "Plot with plot styles" off plots without the table, and Model keeps the one it remembers.
+        if !st.with_styles {
+            o.insert("plotWithStyles".into(), json!(false));
+        }
         // SVG plots draw no stamp, so neither does their preview.
         if st.stamp && output != "svg" {
             o.insert("stamp".into(), json!(stamp_template(Some(page))));
@@ -1312,9 +1374,13 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
     p
 }
 
-/// The page setup values exposed by Plot for the selected layout.
+/// The page setup values exposed by Plot for the selected layout; Model keeps only its plot style
+/// table.
 fn apply_to_layout_params(st: &PlotState) -> Value {
     let page = &st.page;
+    if st.target == "Model" {
+        return json!({ "layout": "Model", "plotStyleTable": style_label(page) });
+    }
     let mut params = json!({
         "layout": st.target,
         "landscape": page.landscape,
@@ -1432,7 +1498,8 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     // A system printer prints the plot; other devices write a file.
     let printer = device.as_ref().is_some_and(|dv| dv.system);
     let searching = cadcraft_engine::cmd::plotters::system_printers_pending();
-    let (mut cancel, mut action, mut pick, mut preview, mut refresh, mut edit_styles) = (false, None, false, false, false, false);
+    let (mut cancel, mut action, mut pick, mut preview, mut refresh) = (false, None, false, false, false);
+    let mut menu = None;
     let viewport = ctx.content_rect();
     let default_size = vec2(900.0, 640.0).min(viewport.size());
     let min_size = vec2(760.0, 520.0).min(default_size);
@@ -1659,26 +1726,16 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                     ui.allocate_ui_with_layout(vec2(right_width, available.y), egui::Layout::top_down(egui::Align::Min), |right| {
                         right.set_width(right_width);
                         let several = st.sheets.len() > 1;
-                        if !several {
-                            plot_section(right, crate::tl!("Plot style table"), |ui| {
-                                egui::Grid::new("plot_style_grid").num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
-                                    let rows = PageRows { plot_style_table: true, ..NO_ROWS };
-                                    if let Some((k, v)) = page_rows(ui, id, &st.page, &rows, &choices, None, false) {
-                                        apply_page_change(&mut st.page, k, &v);
-                                    }
-                                });
-                                edit_styles = ui
-                                    .button(crate::tl!("Edit…"))
-                                    .on_hover_text(crate::tl!("Open the Plot Style Manager; Plot comes back when it closes"))
-                                    .clicked();
-                            });
-                        }
                         plot_section(right, crate::tl!("Plot options"), |ui| {
                             egui::Grid::new("plot_options_grid").num_columns(2).spacing(vec2(10.0, 4.0)).show(ui, |ui| {
                                 if !several {
-                                    let rows = PageRows { lineweights: true, plot_transparency: true, ..NO_ROWS };
+                                    let rows = PageRows { plot_style_table: true, lineweights: true, plot_transparency: true, ..NO_ROWS };
                                     if let Some((k, v)) = page_rows(ui, id, &st.page, &rows, &choices, None, false) {
-                                        apply_page_change(&mut st.page, k, &v);
+                                        if k == NEW_TABLE || k == EDIT_TABLE {
+                                            menu = Some((k, v));
+                                        } else {
+                                            apply_page_change(&mut st.page, k, &v);
+                                        }
                                     }
                                     ui.label("");
                                     ui.add_enabled_ui(style_label(&st.page) != "None", |ui| {
@@ -1727,9 +1784,12 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
             ui.separator();
             ui.horizontal(|ui| {
                 preview = ui.button(crate::tl!("Preview")).on_hover_text(crate::tl!("The sheet as these settings plot it")).clicked();
-                let apply = ui
-                    .add_enabled(!model && st.sheets.len() < 2, egui::Button::new(crate::tl!("Apply to Layout")))
-                    .on_hover_text(crate::tl!("Save these settings in the layout's page setup"));
+                // Model has no page setup of its own: it remembers only its plot style table.
+                let apply = ui.add_enabled(st.sheets.len() < 2, egui::Button::new(crate::tl!("Apply to Layout"))).on_hover_text(if model {
+                    crate::tl!("Remember this plot style table for Model")
+                } else {
+                    crate::tl!("Save these settings in the layout's page setup")
+                });
                 if apply.clicked() {
                     action = Some(("pagesetup", apply_to_layout_params(&st)));
                 }
@@ -1742,6 +1802,12 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     // The output file type follows the device; a printer's file is its PDF.
     let ext = device.as_ref().filter(|dv| !dv.system).map_or("pdf", |dv| dv.output.as_str());
     set_temp(ctx, "plot_state", st.clone());
+    // The manager takes the dialog's place and brings it back, with these settings, when it closes.
+    if let Some(change) = menu
+        && plot_style_menu(app, ctx, &change, crate::plotstyles::Assign::PlotDialog, "plot")
+    {
+        return action;
+    }
     if cancel {
         *open = false;
     }
@@ -1750,16 +1816,6 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         let _ = app.run("plottermanager", json!({ "action": "refresh" }));
         ctx.data_mut(|m| m.remove::<(f64, std::sync::Arc<Vec<cadcraft_doc::PlotterConfig>>)>(egui::Id::unique("plot_devices")));
         ctx.request_repaint();
-        return action;
-    }
-    if edit_styles {
-        // The Plot Style Manager opens on this table and gives the dialog back when it closes.
-        if style_label(&st.page) != "None" {
-            ctx.data_mut(|m| m.insert_temp(egui::Id::unique("pstyle_sel"), st.page.plot_style_table.clone()));
-        }
-        set_temp(ctx, RETURN_TO_PLOT, true);
-        *open = false;
-        app.ui.dialog = Some("stylesmanager".into());
         return action;
     }
     if pick {
@@ -1854,17 +1910,6 @@ fn run_plot(app: &mut CadApp, params: Value, job: PlotRun) {
         }
         // `run` already echoed the error; keep the dialog open to fix the settings.
         Err(_) => app.ui.dialog = Some("plot".into()),
-    }
-}
-
-/// Set while the Plot Style Manager opened from Plot is open: closing it opens Plot again.
-pub(crate) const RETURN_TO_PLOT: &str = "plot_return_from_styles";
-
-/// After the Plot Style Manager closes: Plot again, when Plot opened it ([`RETURN_TO_PLOT`]).
-pub(crate) fn return_to_plot(app: &mut CadApp, ctx: &egui::Context) {
-    if temp::<bool>(ctx, RETURN_TO_PLOT) == Some(true) {
-        set_temp(ctx, RETURN_TO_PLOT, false);
-        app.ui.dialog = Some("plot".into());
     }
 }
 
@@ -2149,17 +2194,18 @@ mod plot_dialog_tests {
         assert_eq!(plot_params(&st, None)["plotStyleTable"], json!("None"));
     }
 
-    /// "Plot with plot styles" off plots without the table (kept in the dialog); "Plot stamp
+    /// "Plot with plot styles" off plots without the table (kept in the dialog and by Model); "Plot stamp
     /// on" sends a stamp naming the drawing, sheet, date, device, paper and scale.
     #[test]
     fn plot_styles_switch_and_stamp_reach_the_plot() {
         let mut st = state("Model");
         apply_page_change(&mut st.page, "plotStyleTable", &json!("monochrome.ctb"));
         st.with_styles = false;
-        assert_eq!(plot_params(&st, None)["plotStyleTable"], json!("None"));
-        assert_eq!(plot_params(&st, Some(150.0))["plotStyleTable"], json!("None"), "the preview agrees");
+        assert_eq!(plot_params(&st, None)["plotWithStyles"], json!(false));
+        assert_eq!(plot_params(&st, Some(150.0))["plotWithStyles"], json!(false), "the preview agrees");
         assert_eq!(st.page.plot_style_table, "monochrome.ctb", "the table is kept");
         st.with_styles = true;
+        assert!(plot_params(&st, None).get("plotWithStyles").is_none());
         assert_eq!(plot_params(&st, None)["plotStyleTable"], json!("monochrome.ctb"));
         assert!(plot_params(&st, None).get("stamp").is_none());
         st.stamp = true;
@@ -2181,21 +2227,6 @@ mod plot_dialog_tests {
         let png = cadcraft_engine::cmd::plotters::find_device("CADCraft PNG").unwrap();
         assert_eq!(device_where(Some(&png)), "File (PNG)");
         assert_eq!(device_where(None), "File (PDF)");
-    }
-
-    /// "Edit…" next to the plot style table opens the Plot Style Manager; closing it brings Plot
-    /// back with its settings.
-    #[test]
-    fn the_plot_style_manager_gives_plot_back() {
-        let ctx = egui::Context::default();
-        let mut app = CadApp::new(Session::new(), crate::Services::default());
-        app.ui.dialog = Some("stylesmanager".into());
-        return_to_plot(&mut app, &ctx);
-        assert_eq!(app.ui.dialog.as_deref(), Some("stylesmanager"), "not opened from Plot: nothing changes");
-        set_temp(&ctx, RETURN_TO_PLOT, true);
-        return_to_plot(&mut app, &ctx);
-        assert_eq!(app.ui.dialog.as_deref(), Some("plot"));
-        assert_eq!(temp::<bool>(&ctx, RETURN_TO_PLOT), Some(false), "once");
     }
 
     /// Apply to Layout sends the chosen device, plot style table and paper to the layout's page setup.

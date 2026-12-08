@@ -1486,7 +1486,6 @@ menu	Modify	Edita
 	Plot offset	Scostamento di stampa
 	Origin: printable area	Origine: area stampabile
 	Plot scale	Scala di stampa
-	Open the Plot Style Manager; Plot comes back when it closes	Apre il Gestore stili di stampa; la finestra Stampa torna quando si chiude
 	Plot options	Opzioni di stampa
 	Plot with plot styles	Stampa con gli stili di stampa
 	Off: plot the objects' own colours and lineweights, keeping the table chosen above	Disattivato: stampa i colori e gli spessori propri degli oggetti, mantenendo la tabella scelta sopra
@@ -1499,6 +1498,7 @@ menu	Modify	Edita
 	The sheet as these settings plot it	Il foglio come lo stampano queste impostazioni
 	Apply to Layout	Applica al layout
 	Save these settings in the layout's page setup	Salva queste impostazioni nell'impostazione pagina del layout
+	Remember this plot style table for Model	Ricorda questa tabella stili di stampa per il Modello
 	Sent {what} to {printer} (job {job}) and saved it to {path}	{what} inviato a {printer} (lavoro {job}) e salvato in {path}
 	Sent {what} to {printer} (job {job})	{what} inviato a {printer} (lavoro {job})
 	Plotted {what} to {path}	{what} stampato in {path}
@@ -1506,6 +1506,8 @@ menu	Modify	Edita
 	landscape	orizzontale
 	portrait	verticale
 	Sheet {w} × {h} mm, unprintable margins left {l}, bottom {b}, right {r}, top {t} mm	Foglio {w} × {h} mm, margini non stampabili sinistro {l}, inferiore {b}, destro {r}, superiore {t} mm
+	Use system title bar	Usa la barra del titolo di sistema
+	Show a basic title bar for the window buttons above CADCraft's own. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme.	Mostra una semplice barra del titolo con i pulsanti della finestra sopra quella di CADCraft. GNOME non disegna barre del titolo per le app, quindi questa non segue il suo tema.
 	Check for updates when CADCraft starts	Controlla gli aggiornamenti all'avvio di CADCraft
 	Turned off, CADCraft never offers an update on its own; Help ▸ Check for Updates… still looks.	Se disattivato, CADCraft non propone mai un aggiornamento da solo; Aiuto ▸ Verifica aggiornamenti… continua a controllare.
 

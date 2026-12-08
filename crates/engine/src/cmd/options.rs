@@ -35,6 +35,7 @@ pub const PROFILE_VARS: &[&str] = &[
     "QPMODE",
     "SELECTIONEFFECT",
     "SELECTIONPREVIEW",
+    "SELECTIONANNODISPLAY",
     "PREVIEWEFFECT",
     "PREVIEWFILTER",
     "GRIPS",
@@ -54,6 +55,7 @@ pub const PROFILE_VARS: &[&str] = &[
     "PICKDRAG",
     "MAXARRAY",
     "MEASUREINIT",
+    "QNEWTEMPLATE",
 ];
 
 /// The most profile entries [`restore`] reads (a saved profile is untrusted input).
@@ -97,7 +99,7 @@ pub fn apply(s: &mut Session, values: &Value) -> Result<()> {
     // When one of the values is a drawing variable, the drawing as it is: put back whole on a
     // refusal, it is the same drawing again, so not marked as changed either.
     let touches_drawing = obj.keys().any(|k| DRAWING_VARS.iter().any(|v| v.eq_ignore_ascii_case(k.trim())));
-    let drawing = if touches_drawing { s.state().ok().map(|st| st.doc.clone()) } else { None };
+    let drawing = if touches_drawing { s.try_state().map(|st| st.doc.clone()) } else { None };
     let put_back = |s: &mut Session| {
         s.settings = before.clone();
         if let (Some(doc), Ok(st)) = (&drawing, s.state_mut()) {
@@ -168,6 +170,7 @@ pub fn reset(s: &mut Session) {
     st.selectionpreview = d.selectionpreview;
     st.previeweffect = d.previeweffect;
     st.previewfilter = d.previewfilter;
+    st.selectionannodisplay = d.selectionannodisplay;
     st.grips = d.grips;
     st.gripobjlimit = d.gripobjlimit;
     st.selectionarea = d.selectionarea;
@@ -176,6 +179,7 @@ pub fn reset(s: &mut Session) {
     st.selectionareaopacity = d.selectionareaopacity;
     st.pickstyle = d.pickstyle;
     st.measureinit = d.measureinit;
+    st.qnewtemplate = d.qnewtemplate;
 }
 
 fn run_options(s: &mut Session, p: &Value) -> Result<Value> {

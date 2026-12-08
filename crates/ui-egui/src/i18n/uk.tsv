@@ -1517,7 +1517,6 @@
 	Plot offset	Зміщення друку
 	Origin: printable area	Початок: область друку
 	Plot scale	Масштаб друку
-	Open the Plot Style Manager; Plot comes back when it closes	Відкрити диспетчер стилів друку; після його закриття повернеться вікно друку
 	Plot options	Параметри друку
 	Plot with plot styles	Друкувати зі стилями друку
 	Off: plot the objects' own colours and lineweights, keeping the table chosen above	Вимкнено: друкувати власні кольори й ваги ліній об'єктів, зберігши вибрану вище таблицю
@@ -1530,6 +1529,7 @@
 	The sheet as these settings plot it	Аркуш так, як його надрукують ці налаштування
 	Apply to Layout	Застосувати до аркуша
 	Save these settings in the layout's page setup	Зберегти ці налаштування в параметрах аркуша
+	Remember this plot style table for Model	Запам'ятати цю таблицю стилів друку для «Моделі»
 	{n} sheets	{n} аркушів
 	{n} layouts selected: a change applies to all of them	Вибрано аркушів: {n}; зміна застосується до всіх
 	Sent {what} to {printer} (job {job}) and saved it to {path}	{what} надіслано на {printer} (завдання {job}) і збережено в {path}
@@ -1538,6 +1538,8 @@
 	Plotted {what} ({bytes} bytes; there is no file dialog here)	{what} надруковано ({bytes} байт; тут немає вікна вибору файлу)
 	landscape	альбомна
 	portrait	книжкова
+	Use system title bar	Використовувати системний заголовок вікна
+	Show a basic title bar for the window buttons above CADCraft's own. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme.	Показує простий заголовок вікна з кнопками над заголовком CADCraft. GNOME не малює заголовки для застосунків, тому цей не відповідає його темі.
 	Check for updates when CADCraft starts	Перевіряти оновлення під час запуску CADCraft
 	Turned off, CADCraft never offers an update on its own; Help ▸ Check for Updates… still looks.	Якщо вимкнено, CADCraft ніколи сам не пропонує оновлення; Довідка ▸ Перевірити оновлення… усе одно перевіряє.
 

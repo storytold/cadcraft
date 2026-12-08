@@ -1,5 +1,6 @@
 //! Layouts, paper-space viewports, page setup and plotting: LAYOUT (new/delete/rename/copy/saveas),
-//! MVIEW / VPORTS, viewport scale/lock/layer settings, PAGESETUP, PLOT and EXPORTPDF.
+//! MVIEW / VPORTS, viewport scale/lock/layer settings, PAGESETUP / -PAGESETUP, PLOT / -PLOT and
+//! EXPORTPDF.
 //!
 //! Plotting goes through the host's [`super::file::IoHooks::plot`] hook so the engine stays
 //! I/O-agnostic.
@@ -14,7 +15,9 @@ use super::{CommandSpec, bad, bool_or, find_command, point_param, point_value, s
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 use viewports::MviewM;
 
+mod plot_prompts;
 mod plotstyle;
+pub(crate) use plotstyle::keep_used_folder_copies;
 mod prompts;
 mod viewports;
 
@@ -83,18 +86,24 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("pagesetup", "Page Setup Manager...", run_pagesetup)
             .menu(&["File", "Page Setup Manager..."])
             .params(
-                "{layout?: current | layouts?: [names] | \"all\" (the same changes to each, in one step), device?: plotter name (PLOTTERMANAGER) | \"None\", paper?: the device's paper | \"A4\"|\"A3\"|\"Letter\"|\"ANSI B\"|\"B4 (JIS)\"|\"Japanese Postcard\"|…, width?, height? (mm), landscape?, paperUnits?: \"mm\"|\"inches\" (one paper-space unit on the layout), margins?: [l,b,r,t] mm, lineweights?, plotArea?, scale?, scaleToFit?, center?, plotStyleTable?: \"monochrome.ctb\"|\"grayscale.ctb\"|\"default.ctb\"|\"None\"|…, displayPlotStyles?: bool, plotTransparency?: bool}",
+                "{layout?: current | layouts?: [names] | \"all\" (the same changes to each, in one step), device?: plotter name (PLOTTERMANAGER) | \"None\", paper?: the device's paper | \"A4\"|\"A3\"|\"Letter\"|\"ANSI B\"|\"B4 (JIS)\"|\"Japanese Postcard\"|…, width?, height? (mm), landscape?, paperUnits?: \"mm\"|\"inches\" (one paper-space unit on the layout), margins?: [l,b,r,t] mm, lineweights?, plotArea?, scale?, scaleToFit?, center?, plotStyleTable?: \"monochrome.ctb\"|\"grayscale.ctb\"|\"default.ctb\"|\"None\"|…, displayPlotStyles?: bool, plotTransparency?: bool}; layout \"Model\" keeps only plotStyleTable",
             ),
+        // PLOT and EXPORTPDF are undoable for what a plot keeps in the drawing (a folder table's
+        // copy, Model's table); a plot that changes nothing leaves no undo step.
         CommandSpec::new("plot", "Print...", |s, p| run_plot(s, &super::plotters::plot_options(s, p, "plot")?, "plot"))
             .menu(&["File", "Print..."])
             .key("Cmd+P")
             .alias(&["print"])
-            .params("{path? (else returns base64 `data`), layout?: current|\"Model\", device?: \"CADCraft PDF\"|\"CADCraft PNG\"|\"CADCraft SVG\" | a plotter from PLOTTERMANAGER | a system printer (then printed: `copies`?: 1..999, and the reply is the `job`; with `path` the PDF is also written there first: plot to file) | \"None\" (default: a layout's page setup device; Model, or \"None\": no device, PDF; a device sets the output format and the papers), paper?: the device's paper (default: a layout keeps its page setup's; Model takes the device's default), landscape?, fit?: bool, scale?: number | \"1:50\", center?: bool (Model, default true), offset?: [x,y] mm (Model, when center is false; each within ±100000), lineweights?: bool, plotTransparency?: bool (default: the page setup's; PLOTTRANSPARENCYOVERRIDE 0/2 overrides it), plotArea?: extents|display|limits|window (Model) | layout, window?: [[x1,y1],[x2,y2]], stamp?: true | text (a plot stamp at the printable area's lower-left corner; `{drawing}`, `{layout}`, `{device}`, `{paper}` and `{scale}` are filled in; true: \"{drawing}, {layout}, {device}, {paper}, {scale}\")} (typed or from the menu: the Plot dialog)")
-            .noundo(),
+            .params("{path? (else returns base64 `data`), layout?: current|\"Model\", device?: \"CADCraft PDF\"|\"CADCraft PNG\"|\"CADCraft SVG\" | a plotter from PLOTTERMANAGER | a system printer (then printed: `copies`?: 1..999, and the reply is the `job`; with `path` the PDF is also written there first: plot to file) | \"None\" (default: a layout's page setup device; Model, or \"None\": no device, PDF; a device sets the output format and the papers), paper?: the device's paper (default: a layout keeps its page setup's; Model takes the device's default), landscape?, fit?: bool, scale?: number | \"1:50\", center?: bool (Model, default true), offset?: [x,y] mm (Model, when center is false; each within ±100000), lineweights?: bool, plotTransparency?: bool (default: the page setup's; PLOTTRANSPARENCYOVERRIDE 0/2 overrides it), plotStyleTable?, plotWithStyles?: bool (default true; false plots without a table and leaves the table Model remembers), plotArea?: extents|display|limits|window (Model) | layout, window?: [[x1,y1],[x2,y2]], stamp?: true | text (a plot stamp at the printable area's lower-left corner; `{drawing}`, `{layout}`, `{device}`, `{paper}` and `{scale}` are filled in; true: \"{drawing}, {layout}, {device}, {paper}, {scale}\")} (typed or from the menu: the Plot dialog)"),
+        CommandSpec::new("-pagesetup", "Page Setup Manager...", run_pagesetup)
+            .params("as PAGESETUP (typed: asks the layout, then each page setup option in turn, and stores the answers)")
+            .interactive(|_| Ok(Box::new(plot_prompts::PlotM::page_setup()))),
+        CommandSpec::new("-plot", "Print...", |s, p| run_plot(s, &super::plotters::plot_options(s, p, "plot")?, "plot"))
+            .params("as PLOT (typed: asks for a detailed configuration or not, the plot options, the output file, whether to save them to the page setup, then plots)")
+            .interactive(|_| Ok(Box::new(plot_prompts::PlotM::plot()))),
         CommandSpec::new("exportpdf", "Export to PDF...", |s, p| run_plot(s, &super::plotters::plot_options(s, p, "exportpdf")?, "exportpdf"))
             .menu(&["File", "Export to PDF..."])
-            .params("{path? (else returns base64 `data`), layout?, device? (its papers; the output stays PDF), paper?, landscape?, fit?, scale?, center?: bool (Model, default true), offset?: [x,y] mm (Model, when center is false; each within ±100000), lineweights?, plotTransparency?, plotArea?, window?} (as PLOT)")
-            .noundo(),
+            .params("{path? (else returns base64 `data`), layout?, device? (its papers; the output stays PDF), paper?, landscape?, fit?, scale?, center?: bool (Model, default true), offset?: [x,y] mm (Model, when center is false; each within ±100000), lineweights?, plotTransparency?, plotArea?, window?} (as PLOT)"),
         CommandSpec::new("mspace", "Model Space (in viewport)", run_mspace)
             .alias(&["ms"])
             .params("{handle?: viewport, at?: [x,y] paper point inside a viewport} (default: the last active or first viewport)")
@@ -114,8 +123,19 @@ fn layout_viewports(s: &Session) -> Result<Vec<(Handle, Viewport)>> {
     if sp == Space::Model {
         return Err(bad("mspace", "** Command not allowed in Model Tab **"));
     }
-    let d = s.doc()?;
-    Ok(d.space(&sp)
+    Ok(space_viewports(s.doc()?, &sp))
+}
+
+fn try_layout_viewports(s: &Session) -> Option<Vec<(Handle, Viewport)>> {
+    let sp = s.layout_space();
+    if sp == Space::Model {
+        return None;
+    }
+    Some(space_viewports(s.try_doc()?, &sp))
+}
+
+fn space_viewports(d: &cadcraft_doc::Drawing, sp: &Space) -> Vec<(Handle, Viewport)> {
+    d.space(sp)
         .map(|st| {
             st.iter()
                 .filter_map(|e| match &e.kind {
@@ -124,7 +144,7 @@ fn layout_viewports(s: &Session) -> Result<Vec<(Handle, Viewport)>> {
                 })
                 .collect()
         })
-        .unwrap_or_default())
+        .unwrap_or_default()
 }
 
 fn run_mspace(s: &mut Session, p: &Value) -> Result<Value> {
@@ -215,7 +235,7 @@ impl Interactive for NewLayoutM {
         "LAYOUT"
     }
     fn prompt(&self, s: &Session) -> Prompt {
-        let next = s.doc().map(next_layout_name).unwrap_or_else(|_| "Layout1".into());
+        let next = s.try_doc().map(next_layout_name).unwrap_or_else(|| "Layout1".into());
         Prompt::new("Enter name of new layout", Accept::TEXT).default(next)
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
@@ -260,7 +280,7 @@ impl Interactive for NewLayoutAreaM {
     fn prompt(&self, s: &Session) -> Prompt {
         match (&self.name, self.first) {
             (None, _) => {
-                let next = s.doc().map(next_layout_name).unwrap_or_else(|_| "Layout1".into());
+                let next = s.try_doc().map(next_layout_name).unwrap_or_else(|| "Layout1".into());
                 Prompt::new("Enter name of new layout", Accept::TEXT).default(next)
             }
             (Some(_), None) => {
@@ -871,13 +891,27 @@ fn pagesetup_one(s: &mut Session, p: &Value) -> Result<Value> {
         "plotTransparency",
     ];
     let changes = keys.iter().any(|k| p.get(k).is_some());
+    // Model keeps only its plot style table (the rest of its plot settings are chosen per plot).
+    if str_param(p, "layout").is_some_and(|n| n.eq_ignore_ascii_case("model")) {
+        if let Some(k) = keys.iter().find(|k| **k != "plotStyleTable" && p.get(**k).is_some()) {
+            return Err(bad(cmd, format!("Model keeps only `plotStyleTable`; `{k}` is chosen for each plot")));
+        }
+        if let Some(v) = str_param(p, "plotStyleTable")
+            && plotstyle::table_choice_changes(s.doc()?, v, true)
+            && plotstyle::set_model_table(s.doc_mut()?, v)
+        {
+            s.touch();
+        }
+        let table = s.doc()?.model_page.as_ref().map(|m| m.plot_style_table.clone()).unwrap_or_default();
+        return Ok(json!({ "layout": "Model", "page": { "plotStyleTable": table } }));
+    }
     let name = match str_param(p, "layout") {
         Some(n) => Some(layout_name(cmd, s.doc()?, n)?),
         None => s.space().layout().map(str::to_string),
     };
     let Some(name) = name else {
         if changes {
-            return Err(bad(cmd, "pass `layout` (model-space page setups are not stored yet)"));
+            return Err(bad(cmd, "pass `layout` (Model keeps only its `plotStyleTable`, with `layout: \"Model\"`)"));
         }
         // Report every layout's page setup.
         let d = s.doc()?;
@@ -986,6 +1020,8 @@ fn pagesetup_one(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if let Some(v) = str_param(p, "plotStyleTable") {
         page.plot_style_table = v.chars().take(260).collect();
+        // A table from the user's plot style folder travels with the drawing.
+        plotstyle::keep_folder_copy(s.doc_mut()?, &page.plot_style_table);
     }
     if let Some(v) = p.get("displayPlotStyles").and_then(Value::as_bool) {
         page.show_plot_styles = v;
@@ -1075,6 +1111,11 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         },
     };
     let mut opts = if p.is_object() { p.clone() } else { json!({}) };
+    // Without plot styles the plot uses no table, and nothing is remembered from it below.
+    let with_styles = p.get("plotWithStyles").and_then(Value::as_bool) != Some(false);
+    if !with_styles && let Some(o) = opts.as_object_mut() {
+        o.insert("plotStyleTable".into(), json!("None"));
+    }
     if let Some(raw) = p.get("offset") {
         let values = raw
             .as_array()
@@ -1171,7 +1212,7 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         return Ok(r);
     }
     let format = opts.get("output").and_then(Value::as_str).map(str::to_ascii_lowercase).unwrap_or_else(|| "pdf".into());
-    match str_param(p, "path") {
+    let r = match str_param(p, "path") {
         Some(_path) => {
             #[cfg(not(target_arch = "wasm32"))]
             {
@@ -1184,22 +1225,49 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
                 let mut r = json!({ "path": path, "bytes": bytes.len(), "layout": layout, "pages": pages, "format": format });
                 super::file::report_new_folder(s, &mut r, folder);
                 super::file::report_notes(s, &mut r, notes);
-                Ok(r)
+                r
             }
             #[cfg(target_arch = "wasm32")]
             {
                 super::exchange::deliver_file(cmd, _path, &bytes, super::file::deliver())?;
                 let mut r = json!({ "path": _path, "bytes": bytes.len(), "layout": layout, "pages": pages, "format": format });
                 super::file::report_notes(s, &mut r, notes);
-                Ok(r)
+                r
             }
         }
         None => {
             let mut r = json!({ "data": base64_encode(&bytes), "bytes": bytes.len(), "layout": layout, "pages": pages, "format": format });
             super::file::report_notes(s, &mut r, notes);
-            Ok(r)
+            r
+        }
+    };
+    // Only once the output is written: a preview (an image with no file) changes nothing, and
+    // neither does a plot whose output was refused or failed.
+    if with_styles && (str_param(p, "path").is_some() || !is_image) {
+        keep_plotted_table(s, p, sheets.as_deref(), &space)?;
+    }
+    Ok(r)
+}
+
+/// A table from the user's plot style folder that a plot used travels with the drawing, as one
+/// chosen in a page setup does, and Model, which has no page setup dialog of its own, remembers
+/// the table it last plotted with.
+fn keep_plotted_table(s: &mut Session, p: &Value, sheets: Option<&[String]>, space: &Space) -> Result<()> {
+    let Some(table) = str_param(p, "plotStyleTable") else { return Ok(()) };
+    // Model is the sheet plotted when `layouts` names it alone, whatever tab is showing.
+    let model = match sheets {
+        Some(names) => matches!(names, [only] if only.eq_ignore_ascii_case("model")),
+        None => matches!(space, Space::Model),
+    };
+    // Checked first: `doc_mut` copies the drawing, which records an undo step even for no change.
+    if plotstyle::table_choice_changes(s.doc()?, table, model) {
+        let d = s.doc_mut()?;
+        let changed = if model { plotstyle::set_model_table(d, table) } else { plotstyle::keep_folder_copy(d, table) };
+        if changed {
+            s.touch();
         }
     }
+    Ok(())
 }
 
 /// The model-space rectangle a plot of `plotArea` covers: `extents` (default) plots everything,
