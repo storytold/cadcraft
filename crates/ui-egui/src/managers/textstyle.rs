@@ -4,6 +4,7 @@
 //! effects. Edits wait for Apply, and leaving a style with edits not applied asks first, as
 //! AutoCAD does.
 
+use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -15,7 +16,7 @@ use serde_json::{Value, json};
 
 use crate::CadApp;
 use crate::icons::{self, Icon};
-use crate::parametric::expr_field;
+use crate::parametric::expr_commit;
 use crate::theme::Tokens;
 
 const STATE: &str = "textstyle_dialog";
@@ -24,7 +25,8 @@ const STATE: &str = "textstyle_dialog";
 #[derive(Clone, PartialEq)]
 enum After {
     Select(String),
-    SetCurrent,
+    /// Make this style current (the chosen one, or the row whose menu was used).
+    SetCurrent(String),
     New,
     Close,
 }
@@ -79,6 +81,19 @@ struct State {
     popup_closed: u64,
     /// The rename field takes the focus when it first shows.
     rename_focus: bool,
+    /// Edits sent this pass (Apply, or Yes to the question), kept until the style command takes
+    /// them: a refusal puts them back.
+    sent: Option<Sent>,
+}
+
+/// Edits on their way to the style command: the action's place in the pass's list, the style,
+/// and the draft with the style it started from.
+#[derive(Clone)]
+struct Sent {
+    at: usize,
+    selected: String,
+    edit: TextStyle,
+    base: TextStyle,
 }
 
 /// The page the dialog shows.
@@ -153,6 +168,42 @@ fn changed_params(name: &str, base: &TextStyle, edit: &TextStyle) -> Value {
     Value::Object(all)
 }
 
+/// `into` with the fields `from` changed from `unless`: a draft over the style as it is now, so a
+/// field the draft did not touch shows a change made to it by another route.
+fn over(into: &TextStyle, from: &TextStyle, unless: &TextStyle) -> TextStyle {
+    let mut out = into.clone();
+    macro_rules! take {
+        ($($field:ident),*) => {$(
+            if from.$field != unless.$field {
+                out.$field = from.$field.clone();
+            }
+        )*};
+    }
+    take!(font, big_font, height, width_factor, oblique, backwards, upside_down, vertical, annotative);
+    out
+}
+
+/// Sends the draft `e` of the chosen style (`saved`) to the style command, remembering it in
+/// case the command refuses it.
+fn send(st: &mut State, saved: &TextStyle, e: TextStyle, actions: &mut Vec<(&'static str, Value)>) {
+    actions.push(("style", changed_params(&saved.name, &st.base, &e)));
+    st.sent = Some(Sent { at: actions.len() - 1, selected: st.selected.clone(), edit: e, base: st.base.clone() });
+}
+
+/// The style command refused the edits sent: they wait again on their style, the dialog stays
+/// open (a Close that asked first included), and it says why.
+fn keep_draft(ctx: &egui::Context, sent: Sent, why: &str, open: &mut bool) {
+    let mut st: State = super::temp(ctx, STATE).unwrap_or_default();
+    st.selected = sent.selected;
+    st.edit = Some(sent.edit);
+    st.base = sent.base;
+    st.confirm = None;
+    st.new_name = None;
+    st.bad_input = Some(crate::tf!("The changes were not applied: {reason}", reason = why));
+    *open = true;
+    super::set_temp(ctx, STATE, st);
+}
+
 /// "style1", "style2", … : the first name not taken, as AutoCAD offers.
 fn new_name(d: &Drawing) -> String {
     (1..10_000).map(|i| format!("style{i}")).find(|n| d.text_style(n).is_none()).unwrap_or_else(|| "style".into())
@@ -164,33 +215,44 @@ fn bad_name(name: &str) -> bool {
 }
 
 /// Whether style `name` can be deleted: not Standard, the current style or a style in use.
-fn deletable(name: &str, current: &str, used: &[String]) -> bool {
-    !name.eq_ignore_ascii_case("Standard") && !name.eq_ignore_ascii_case(current) && !used.iter().any(|n| n.eq_ignore_ascii_case(name))
+fn deletable(name: &str, current: &str, used: &Used) -> bool {
+    !name.eq_ignore_ascii_case("Standard") && !name.eq_ignore_ascii_case(current) && !is_used(used, name)
+}
+
+/// The text styles in use, by lower-case name.
+type Used = HashSet<String>;
+
+fn is_used(used: &Used, name: &str) -> bool {
+    used.contains(&name.to_lowercase())
 }
 
 /// The text styles in use, worked out again only when the drawing changes.
-fn in_use(ctx: &egui::Context, app: &CadApp) -> Arc<Vec<String>> {
+fn in_use(ctx: &egui::Context, app: &CadApp) -> Arc<Used> {
     let Ok(st) = app.session.state() else { return Arc::default() };
     let key = (st.uid, st.revision);
     let id = egui::Id::unique("textstyle_in_use");
-    if let Some((k, v)) = ctx.data(|m| m.get_temp::<((u64, u64), Arc<Vec<String>>)>(id))
+    if let Some((k, v)) = ctx.data(|m| m.get_temp::<((u64, u64), Arc<Used>)>(id))
         && k == key
     {
         return v;
     }
-    let v = Arc::new(cadcraft_engine::cmd::text_styles_in_use(&st.doc));
+    let v: Arc<Used> = Arc::new(cadcraft_engine::cmd::text_styles_in_use(&st.doc).iter().map(|n| n.to_lowercase()).collect());
     ctx.data_mut(|m| m.insert_temp(id, (key, v.clone())));
     v
 }
 
-/// The installed fonts, listed once.
+/// The installed fonts, listed again only when the font set changes (a font folder added or
+/// removed, a rescan).
 fn fonts(ctx: &egui::Context) -> Arc<Vec<FontEntry>> {
     let id = egui::Id::unique("textstyle_fonts");
-    if let Some(v) = ctx.data(|m| m.get_temp::<Arc<Vec<FontEntry>>>(id)) {
+    let generation = cadcraft_fonts::ttf::generation();
+    if let Some((g, v)) = ctx.data(|m| m.get_temp::<(u64, Arc<Vec<FontEntry>>)>(id))
+        && g == generation
+    {
         return v;
     }
     let v = Arc::new(cadcraft_fonts::ttf::installed_fonts());
-    ctx.data_mut(|m| m.insert_temp(id, v.clone()));
+    ctx.data_mut(|m| m.insert_temp(id, (generation, v.clone())));
     v
 }
 
@@ -235,6 +297,7 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
     if opening {
         st.focus_before = ctx.memory(|memory| memory.focused());
         st.has_keys = true;
+        st.bad_input = None;
     }
     // The focus a closed list or menu owes back: only to a control that is still there and
     // enabled (the choice may have turned a button off, hidden a row or deleted a style); else the
@@ -243,7 +306,11 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
         && pass >= since.saturating_add(2)
     {
         st.restore_to = None;
-        if st.has_keys {
+        // Not when the person has moved the focus to another control of the dialog meanwhile.
+        let moved = ctx
+            .memory(|memory| memory.focused())
+            .is_some_and(|now| now != id && ctx.read_response(now).is_some_and(|widget| Some(widget.layer_id) == st.layer));
+        if st.has_keys && !moved {
             if !st.take_focus && ctx.read_response(id).is_some_and(|widget| widget.enabled()) {
                 ctx.memory_mut(|memory| memory.request_focus(id));
             } else {
@@ -351,10 +418,15 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
     {
         st.last_focus = Some(id);
     }
+    let sent = st.sent.take();
     super::set_temp(ctx, STATE, st);
-    // Errors are echoed on the command line by `run`; a failed step stops the rest.
-    for (cmd, p) in actions {
-        if app.run(cmd, p).is_err() {
+    // Errors are echoed on the command line by `run`; a failed step stops the rest, and edits it
+    // refused are kept.
+    for (i, (cmd, p)) in actions.into_iter().enumerate() {
+        if let Err(e) = app.run(cmd, p) {
+            if let Some(sent) = sent.filter(|sent| sent.at == i) {
+                keep_draft(ctx, sent, &e.to_string(), open);
+            }
             break;
         }
     }
@@ -378,8 +450,8 @@ fn perform(d: &Drawing, st: &mut State, after: After, actions: &mut Vec<(&'stati
             st.bad_input = None;
             st.big_font_on = false;
         }
-        After::SetCurrent => {
-            actions.push(("style.current", json!({ "name": st.selected })));
+        After::SetCurrent(name) => {
+            actions.push(("style.current", json!({ "name": name })));
             // The button disables itself: the focus goes to the styles, not nowhere.
             st.take_focus = true;
         }
@@ -389,6 +461,8 @@ fn perform(d: &Drawing, st: &mut State, after: After, actions: &mut Vec<(&'stati
             // or a rename left open.
             st.new_name = None;
             st.renaming = None;
+            // Nor on a refusal from before: the fields show the saved values again.
+            st.bad_input = None;
             *open = false;
         }
     }
@@ -413,7 +487,7 @@ fn confirm_page(
         }
         if yes.clicked() {
             if let Some(e) = st.edit.take() {
-                actions.push(("style", changed_params(&saved.name, &st.base, &e)));
+                send(st, saved, e, actions);
             }
             st.bad_input = None;
             st.confirm = None;
@@ -474,7 +548,7 @@ fn main_page(
     st: &mut State,
     saved: &TextStyle,
     current: &str,
-    used: &[String],
+    used: &Used,
     fonts: &[FontEntry],
     actions: &mut Vec<(&'static str, Value)>,
     open: &mut bool,
@@ -482,7 +556,9 @@ fn main_page(
     let t = Tokens::get();
     ui.label(RichText::new(crate::tf!("Current text style: {style}", style = current)).color(t.text_dim));
     ui.add_space(4.0);
-    let mut v = st.edit.clone().unwrap_or_else(|| saved.clone());
+    // The draft's changes over the style as it is now: a field it did not touch shows its current value.
+    let shown = st.edit.as_ref().map_or_else(|| saved.clone(), |e| over(saved, e, &st.base));
+    let mut v = shown.clone();
     let before = st.selected.clone();
     let mut deleted = false;
     let mut pending = None;
@@ -534,7 +610,7 @@ fn main_page(
         ui.vertical(|ui| {
             let w = vec2(110.0, 22.0);
             if ui.add_enabled(!st.selected.eq_ignore_ascii_case(current), egui::Button::new(crate::tl!("Set Current")).min_size(w)).clicked() {
-                pending = Some(After::SetCurrent);
+                pending = Some(After::SetCurrent(st.selected.clone()));
             }
             if ui.add(egui::Button::new(crate::tl!("New...")).min_size(w)).clicked() {
                 pending = Some(After::New);
@@ -555,17 +631,13 @@ fn main_page(
     if deleted {
         st.edit = None;
         st.take_focus = true;
-    } else if st.selected == before && st.confirm.is_none() && st.new_name.is_none() {
-        // Measured from the style as the first edit found it, so that Apply sends what changed.
-        let unchanged = if st.edit.is_some() { v == st.base } else { v == *saved };
-        if unchanged {
-            st.edit = None;
-        } else {
-            if st.edit.is_none() {
-                st.base = saved.clone();
-            }
-            st.edit = Some(v);
-        }
+    } else if st.selected == before && st.confirm.is_none() && st.new_name.is_none() && v != shown {
+        // What changed this pass goes over the draft, which is measured from the style as the
+        // first edit found it, so that Apply sends what changed; a draft put back is no edit.
+        let (base, edit) = st.edit.take().map_or_else(|| (saved.clone(), saved.clone()), |e| (st.base.clone(), e));
+        let edit = over(&edit, &v, &shown);
+        st.base = base;
+        st.edit = (edit != st.base).then_some(edit);
     }
     if let Some(after) = pending {
         request(d, st, after, actions, open);
@@ -575,7 +647,7 @@ fn main_page(
         if ui.add_enabled(st.edit.is_some(), egui::Button::new(crate::tl!("Apply"))).clicked()
             && let Some(e) = st.edit.take()
         {
-            actions.push(("style", changed_params(&saved.name, &st.base, &e)));
+            send(st, saved, e, actions);
             st.bad_input = None;
             // Apply disables itself: the focus goes to the styles, not nowhere.
             st.take_focus = true;
@@ -591,7 +663,7 @@ fn style_list(
     d: &Drawing,
     st: &mut State,
     current: &str,
-    used: &[String],
+    used: &Used,
     actions: &mut Vec<(&'static str, Value)>,
     pending: &mut Option<After>,
 ) -> Option<egui::Response> {
@@ -601,7 +673,7 @@ fn style_list(
         egui::ScrollArea::vertical().id_salt("textstyle_list").max_height(170.0).auto_shrink([false, true]).show(ui, |ui| {
             for s in &d.text_styles {
                 let is_current = s.name.eq_ignore_ascii_case(current);
-                if st.in_use_only && !is_current && !used.iter().any(|n| n.eq_ignore_ascii_case(&s.name)) {
+                if st.in_use_only && !is_current && !is_used(used, &s.name) {
                     continue;
                 }
                 ui.horizontal(|ui| {
@@ -626,11 +698,13 @@ fn style_list(
                     }
                     resp.context_menu(|ui| {
                         if ui.add_enabled(!is_current, egui::Button::new(crate::tl!("Set Current"))).clicked() {
-                            actions.push(("style.current", json!({ "name": s.name })));
+                            // As the button beside the list: edits not applied are asked about first.
+                            *pending = Some(After::SetCurrent(s.name.clone()));
                             ui.close();
                         }
                         if ui.add_enabled(!s.name.eq_ignore_ascii_case("Standard"), egui::Button::new(crate::tl!("Rename"))).clicked() {
                             st.renaming = Some((s.name.clone(), s.name.clone()));
+                            st.rename_focus = true;
                             ui.close();
                         }
                         if ui.add_enabled(deletable(&s.name, current, used), egui::Button::new(crate::tl!("Delete"))).clicked() {
@@ -701,6 +775,8 @@ fn font_group(ui: &mut egui::Ui, st: &mut State, v: &mut TextStyle, fonts: &[Fon
         let shown = match &face {
             Some(f) => f.family.clone(),
             None if is_builtin(&v.font) => BUILTIN_FONT.to_string(),
+            // An SHX font (or another the renderer finds outside the catalog) is drawn as named.
+            None if cadcraft_fonts::ttf::available(&v.font) => v.font.clone(),
             None => crate::tf!("{font} (not installed)", font = v.font),
         };
         let font_name = egui::ComboBox::from_id_salt("textstyle_font_name")
@@ -786,7 +862,8 @@ fn checked_field<T>(
     accept: impl FnOnce(&str) -> Option<T>,
     refused: impl FnOnce() -> String,
 ) -> Option<T> {
-    let entered = expr_field(ui, id, shown, Some(label))?;
+    // An emptied field is an entry too: refused with the reason, not silently put back.
+    let entered = expr_commit(ui, id, shown, Some(label))?;
     let value = accept(&entered);
     *note = if value.is_some() { None } else { Some(refused()) };
     value

@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 
 use cadcraft_fonts::ttf;
 
+#[path = "support/names.rs"]
+mod names;
+
 /// A TrueType file from the system's fonts to copy, if there is one (a bounded walk).
 fn a_system_ttf() -> Option<PathBuf> {
     let mut stack: Vec<PathBuf> =
@@ -35,8 +38,25 @@ fn copy_into(src: &Path, dir: &Path) -> bool {
     std::fs::create_dir_all(dir).is_ok() && std::fs::copy(src, dir.join("CadcraftTestFace.ttf")).is_ok()
 }
 
+/// Whether the font picker's list has a face of `family`.
+fn picker_lists(family: &str) -> bool {
+    ttf::installed_fonts().iter().any(|f| f.family == family)
+}
+
 #[test]
 fn a_font_in_a_user_folder_is_found_listed_and_dropped_with_the_folder() {
+    // The font picker's list follows a font-folder change too, not only the first listing.
+    let picked = std::env::temp_dir().join(format!("cadcraft-pickdir-{}", std::process::id()));
+    if std::fs::create_dir_all(&picked).is_ok()
+        && std::fs::write(picked.join("cadcraft-picker-face.ttf"), names::font_with_names("CADCraft Picker Face", "Regular")).is_ok()
+    {
+        assert!(!picker_lists("CADCraft Picker Face"));
+        ttf::set_font_dirs(&[picked.to_string_lossy().to_string()]);
+        assert!(picker_lists("CADCraft Picker Face"), "listed after the folder is added");
+        ttf::set_font_dirs::<&str>(&[]);
+        assert!(!picker_lists("CADCraft Picker Face"), "gone with the folder");
+        let _ = std::fs::remove_dir_all(&picked);
+    }
     let Some(src) = a_system_ttf() else { return };
     let dir = std::env::temp_dir().join(format!("cadcraft-fontdir-{}", std::process::id()));
     if !copy_into(&src, &dir) {

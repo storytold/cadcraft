@@ -163,6 +163,38 @@ fn enter_at_the_start_point_does_not_continue_with_an_unusable_height() {
 }
 
 #[test]
+fn continuing_below_a_huge_text_never_places_text_at_infinity() {
+    let mut s = Session::new();
+    s.execute("text", &json!({ "at": [0, 0], "text": "Huge", "height": 1e308 })).unwrap();
+    // One line spacing below still fits a float; the line after it would not, and is refused.
+    lines(&mut s, &["TEXT", "", "Below"]);
+    let _ = s.cmdline("Beyond");
+    assert!(s.log.iter().any(|l| l.contains("beyond the drawing's limits")), "{:?}", s.log);
+    s.cancel();
+    let t = texts(&s);
+    assert_eq!(t.len(), 2, "the line that fits is placed");
+    assert!(t.iter().all(|x| x.insert.x.is_finite() && x.insert.y.is_finite()), "{t:?}");
+}
+
+#[test]
+fn a_bad_style_field_from_a_file_keeps_the_good_one() {
+    let mut s = Session::new();
+    s.execute("style", &json!({ "name": "Loaded", "widthFactor": 0.7, "oblique": 20 })).unwrap();
+    s.doc_mut().unwrap().text_styles.by_name_mut("Loaded").unwrap().oblique = f64::NAN;
+    s.execute("text", &json!({ "at": [0, 0], "text": "a" })).unwrap();
+    {
+        let st = s.doc_mut().unwrap().text_styles.by_name_mut("Loaded").unwrap();
+        st.oblique = 20f64.to_radians();
+        st.width_factor = f64::INFINITY;
+    }
+    s.execute("text", &json!({ "at": [0, 5], "text": "b" })).unwrap();
+    let t = texts(&s);
+    assert_eq!((t[0].width_factor, t[0].oblique), (0.7, 0.0), "the width factor is kept");
+    assert_eq!(t[1].width_factor, 1.0);
+    assert!(close(t[1].oblique.to_degrees(), 20.0), "the oblique angle is kept");
+}
+
+#[test]
 fn mtext_starts_with_a_fixed_style_height() {
     let mut s = Session::new();
     s.execute("style", &json!({ "name": "Fixed", "height": 3 })).unwrap();

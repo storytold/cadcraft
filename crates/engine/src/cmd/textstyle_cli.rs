@@ -39,11 +39,14 @@ fn is_shx(font: &str) -> bool {
     cadcraft_fonts::is_shx_name(font)
 }
 
-fn yes(text: Option<&str>, default: bool) -> bool {
+/// A Yes/No answer: Enter takes `default`; anything but yes, y, no or n is refused, so the
+/// prompt asks again instead of silently keeping or changing the setting.
+fn yes(text: Option<&str>, default: bool) -> Result<bool> {
     match text.map(str::to_ascii_lowercase).as_deref() {
-        Some("yes" | "y") => true,
-        Some("no" | "n") => false,
-        _ => default,
+        None => Ok(default),
+        Some("yes" | "y") => Ok(true),
+        Some("no" | "n") => Ok(false),
+        Some(_) => Err(other("Requires Yes or No.")),
     }
 }
 
@@ -268,12 +271,17 @@ impl Interactive for DashStyle {
                 None => self.ask = Ask::Width,
             },
             Ask::Annotative => {
-                self.style.annotative = yes(t, true);
+                self.ask = Ask::Annotative;
+                self.style.annotative = yes(t, true)?;
                 // No asks for the height again, as it measures in the drawing.
                 self.ask = if self.style.annotative { Ask::Orientation } else { Ask::Height };
             }
             // CADCraft doesn't model the layout orientation; the answer is taken and not kept.
-            Ask::Orientation => self.ask = Ask::PaperHeight,
+            Ask::Orientation => {
+                self.ask = Ask::Orientation;
+                yes(t, false)?;
+                self.ask = Ask::PaperHeight;
+            }
             Ask::PaperHeight => match t.map(number) {
                 Some(Some(h)) if h >= 0.0 => {
                     self.style.height = h;
@@ -318,11 +326,13 @@ impl Interactive for DashStyle {
                 }
             }
             Ask::Backwards => {
-                self.style.backwards = yes(t, self.style.backwards);
+                self.ask = Ask::Backwards;
+                self.style.backwards = yes(t, self.style.backwards)?;
                 self.ask = Ask::UpsideDown;
             }
             Ask::UpsideDown => {
-                self.style.upside_down = yes(t, self.style.upside_down);
+                self.ask = Ask::UpsideDown;
+                self.style.upside_down = yes(t, self.style.upside_down)?;
                 if !is_shx(&self.style.font) {
                     self.style.vertical = false;
                     return self.finish(s);
@@ -330,7 +340,8 @@ impl Interactive for DashStyle {
                 self.ask = Ask::Vertical;
             }
             Ask::Vertical => {
-                self.style.vertical = yes(t, self.style.vertical);
+                self.ask = Ask::Vertical;
+                self.style.vertical = yes(t, self.style.vertical)?;
                 return self.finish(s);
             }
         }

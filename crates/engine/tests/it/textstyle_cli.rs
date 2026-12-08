@@ -5,6 +5,10 @@ use cadcraft_engine::Session;
 use cadcraft_engine::doc::TextStyle;
 use serde_json::json;
 
+#[path = "../../../fonts/tests/support/names.rs"]
+mod names;
+use names::font_with_names;
+
 fn style(s: &Session, name: &str) -> TextStyle {
     s.doc().unwrap().text_style(name).cloned().unwrap()
 }
@@ -17,37 +21,6 @@ fn lines(s: &mut Session, input: &[&str]) {
     for l in input {
         s.cmdline(l).unwrap_or_else(|e| panic!("{l:?}: {e:?}"));
     }
-}
-
-/// A font file with only a naming table (Windows English names), built here: no font file is
-/// committed.
-fn font_with_names(family: &str, style: &str) -> Vec<u8> {
-    let mut strings = Vec::new();
-    let mut recs = Vec::new();
-    for (id, s) in [(1u16, family), (2, style)] {
-        let bytes: Vec<u8> = s.encode_utf16().flat_map(u16::to_be_bytes).collect();
-        for v in [3u16, 1, 0x0409, id, bytes.len() as u16, strings.len() as u16] {
-            recs.extend_from_slice(&v.to_be_bytes());
-        }
-        strings.extend(bytes);
-    }
-    let mut name = Vec::new();
-    for v in [0u16, 2, (6 + recs.len()) as u16] {
-        name.extend_from_slice(&v.to_be_bytes());
-    }
-    name.extend(recs);
-    name.extend(strings);
-    let mut out = Vec::new();
-    out.extend_from_slice(&0x0001_0000u32.to_be_bytes());
-    for v in [1u16, 16, 0, 0] {
-        out.extend_from_slice(&v.to_be_bytes());
-    }
-    out.extend_from_slice(b"name");
-    out.extend_from_slice(&0u32.to_be_bytes());
-    out.extend_from_slice(&28u32.to_be_bytes());
-    out.extend_from_slice(&(name.len() as u32).to_be_bytes());
-    out.extend(name);
-    out
 }
 
 #[test]
@@ -180,11 +153,27 @@ fn bad_answers_ask_again() {
     still(&mut s, "0", "Specify width factor");
     still(&mut s, "2", "Specify obliquing angle");
     still(&mut s, "86", "Specify obliquing angle");
-    lines(&mut s, &["-20", "", ""]);
+    lines(&mut s, &["-20"]);
+    // A Yes/No typo is refused and asked again, not taken as the default.
+    still(&mut s, "maybe", "Display text backwards?");
+    s.cmdline("y").unwrap();
+    still(&mut s, "yess", "Display text upside-down?");
+    s.cmdline("").unwrap();
     assert!(s.running.is_none());
     let st = style(&s, "Wide");
     assert_eq!(st.width_factor, 2.0);
+    assert!(st.backwards && !st.upside_down);
     assert!((st.oblique.to_degrees() + 20.0).abs() < 1e-9);
+    // The annotative, orientation and vertical questions refuse a typo too.
+    lines(&mut s, &["-STYLE", "Anno", "romans.shx", "A"]);
+    still(&mut s, "sure", "Create annotative text style?");
+    s.cmdline("Y").unwrap();
+    still(&mut s, "sideways", "Match text orientation to layout?");
+    lines(&mut s, &["N", "", "", "", "", ""]);
+    still(&mut s, "up", "Vertical?");
+    s.cmdline("N").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert!(style(&s, "Anno").annotative);
 }
 
 #[test]
@@ -223,11 +212,14 @@ fn hostile_input_never_panics() {
         vec!["-STYLE", "Shx", "x.shx", "", "", "", "", "", "Yes"],
     ] {
         for l in script {
-            let _ = s.cmdline(l);
+            let r = s.cmdline(l);
+            // The session catches a panic and reports it as an internal error.
+            assert!(!matches!(r, Err(cadcraft_engine::EngineError::Internal(..))), "{l:?}: {r:?}");
         }
         s.cancel();
     }
     for p in [json!({ "name": 5 }), json!({ "name": "n", "height": -1, "widthFactor": 1e300, "oblique": f64::MAX }), json!({ "name": long })] {
-        let _ = s.execute("-style", &p);
+        let r = s.execute("-style", &p);
+        assert!(!matches!(r, Err(cadcraft_engine::EngineError::Internal(..))), "{p}: {:?}", r.as_ref().err());
     }
 }

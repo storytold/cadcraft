@@ -11,6 +11,10 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable, by};
 use serde_json::json;
 
+#[path = "../../../fonts/tests/support/names.rs"]
+mod names;
+use names::font_with_names;
+
 #[test]
 fn style_typed_or_from_the_menu_opens_the_dialog() {
     let mut app = CadApp::new(Session::new(), Services::default());
@@ -64,9 +68,12 @@ fn click(h: &mut Harness<'static, CadApp>, label: &str) {
 }
 
 /// Clicks the entry `label` of the context menu that is open. The dialog has a button of the same
-/// name (Rename), and the menu's entry comes after it.
+/// name (Rename), and the menu's entry comes after it: with only one match the menu is not open,
+/// and that button is not clicked in its place.
 fn click_menu_item(h: &mut Harness<'static, CadApp>, label: &str) {
-    h.get_all(by().label(label).role(Role::Button)).last().expect("the menu has the entry").click();
+    let found: Vec<_> = h.get_all(by().label(label).role(Role::Button)).collect();
+    assert!(found.len() >= 2, "the context menu is open and has {label}");
+    found.last().expect("the menu's entry").click();
     h.run_steps(3);
 }
 
@@ -175,6 +182,77 @@ fn a_refused_width_factor_says_why_and_an_accepted_one_clears_it() {
     type_into(&mut h, "1", "0.8");
     assert!(h.query_by_label(WHY).is_none(), "an accepted entry clears the note");
     assert!(enabled(&h, "Apply"));
+}
+
+#[test]
+fn an_emptied_field_says_why_and_closing_forgets_the_note() {
+    const WHY: &str = "The width factor must be above 0 and at most 100.";
+    let mut h = dialog(|_| {});
+    field(&h, "1").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.key_press(Key::Backspace);
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(h.query_by_label(WHY).is_some(), "an emptied field is refused with the reason, not put back silently");
+    assert_eq!(style(&h, "Standard").width_factor, 1.0);
+    // Closed and opened again, the dialog shows the saved values and no old refusal.
+    click(&mut h, "Close");
+    assert!(h.state().ui.dialog.is_none());
+    h.state_mut().ui.dialog = Some("textstyle".into());
+    h.run_steps(4);
+    assert!(h.query_by_label(WHY).is_none(), "the note went with the dialog");
+}
+
+#[test]
+fn fields_the_draft_did_not_touch_show_changes_made_elsewhere() {
+    let mut h = dialog(|_| {});
+    type_into(&mut h, "1", "0.8");
+    change_elsewhere(&mut h, json!({ "name": "Standard", "upsideDown": true, "current": false }));
+    let upside = h.get(by().label("Upside down").role(Role::CheckBox)).accesskit_node().toggled();
+    assert_eq!(upside, Some(egui::accesskit::Toggled::True), "the untouched field shows its current value");
+    assert!(enabled(&h, "Apply"), "the draft's own edit still waits");
+    click(&mut h, "Apply");
+    let st = style(&h, "Standard");
+    assert!(st.upside_down && st.width_factor == 0.8);
+}
+
+#[test]
+fn set_current_from_the_context_menu_asks_about_edits_first() {
+    let mut h = dialog(|app| {
+        app.run("style", json!({ "name": "Notes", "current": false })).unwrap();
+    });
+    type_into(&mut h, "1", "0.8");
+    // The menu of another row than the chosen one.
+    h.get(by().label("Notes").role(Role::Button)).click_secondary();
+    h.run_steps(3);
+    click_menu_item(&mut h, "Set Current");
+    assert!(h.query_by_label_contains("has been modified").is_some(), "asked before the style changes");
+    assert_eq!(h.state().session.doc().unwrap().header.str("TEXTSTYLE", ""), "Standard");
+    click(&mut h, "Yes");
+    assert_eq!(style(&h, "Standard").width_factor, 0.8, "the edits were applied");
+    assert_eq!(h.state().session.doc().unwrap().header.str("TEXTSTYLE", ""), "Notes", "the row's style, not the chosen one");
+}
+
+#[test]
+fn rename_from_the_context_menu_takes_the_focus() {
+    let mut h = dialog(|app| {
+        app.run("style", json!({ "name": "Spare", "current": false })).unwrap();
+    });
+    h.get(by().label("Spare").role(Role::Button)).click_secondary();
+    h.run_steps(3);
+    click_menu_item(&mut h, "Rename");
+    assert!(field(&h, "Spare").is_focused(), "the rename field has the focus");
+}
+
+#[test]
+fn an_shx_style_font_is_not_shown_as_missing() {
+    let h = dialog(|app| {
+        app.run("style", json!({ "name": "Standard", "font": "txt.shx", "current": false })).unwrap();
+    });
+    assert!(h.query_by_label_contains("not installed").is_none());
+    assert!(h.query(by().role(Role::ComboBox).value("txt.shx")).is_some(), "the SHX font is shown by its name");
 }
 
 #[test]
@@ -371,36 +449,6 @@ fn set_current_rename_and_delete() {
     click(&mut h, "Styles in use");
     assert!(h.query(by().label("Unused").role(Role::Button)).is_none());
     h.get(by().label("Used").role(Role::Button));
-}
-
-/// A font file with only a naming table, built here: no font file is committed.
-fn font_with_names(family: &str, style: &str) -> Vec<u8> {
-    let mut strings = Vec::new();
-    let mut recs = Vec::new();
-    for (id, s) in [(1u16, family), (2, style)] {
-        let bytes: Vec<u8> = s.encode_utf16().flat_map(u16::to_be_bytes).collect();
-        for v in [3u16, 1, 0x0409, id, bytes.len() as u16, strings.len() as u16] {
-            recs.extend_from_slice(&v.to_be_bytes());
-        }
-        strings.extend(bytes);
-    }
-    let mut name = Vec::new();
-    for v in [0u16, 2, (6 + recs.len()) as u16] {
-        name.extend_from_slice(&v.to_be_bytes());
-    }
-    name.extend(recs);
-    name.extend(strings);
-    let mut out = Vec::new();
-    out.extend_from_slice(&0x0001_0000u32.to_be_bytes());
-    for v in [1u16, 16, 0, 0] {
-        out.extend_from_slice(&v.to_be_bytes());
-    }
-    out.extend_from_slice(b"name");
-    out.extend_from_slice(&0u32.to_be_bytes());
-    out.extend_from_slice(&28u32.to_be_bytes());
-    out.extend_from_slice(&(name.len() as u32).to_be_bytes());
-    out.extend(name);
-    out
 }
 
 #[test]

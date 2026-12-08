@@ -35,27 +35,6 @@ pub(crate) fn justify_prompt(two_points: bool) -> Prompt {
     Prompt::new("Enter an option", Accept::TEXT).kw(&options)
 }
 
-/// Justification → the name TEXT's status line gives it.
-fn justify_name(j: (HAlign, VAlign)) -> &'static str {
-    match j {
-        (HAlign::Left, VAlign::Baseline) => "Left",
-        (HAlign::Center, VAlign::Baseline) => "Center",
-        (HAlign::Right, VAlign::Baseline) => "Right",
-        (HAlign::Aligned, _) => "Align",
-        (HAlign::Middle, _) => "Middle",
-        (HAlign::Fit, _) => "Fit",
-        (HAlign::Left, VAlign::Top) => "TL",
-        (HAlign::Center, VAlign::Top) => "TC",
-        (HAlign::Right, VAlign::Top) => "TR",
-        (HAlign::Left, VAlign::Middle) => "ML",
-        (HAlign::Center, VAlign::Middle) => "MC",
-        (HAlign::Right, VAlign::Middle) => "MR",
-        (HAlign::Left, VAlign::Bottom) => "BL",
-        (HAlign::Center, VAlign::Bottom) => "BC",
-        (HAlign::Right, VAlign::Bottom) => "BR",
-    }
-}
-
 /// The height text style `style` fixes for its text (`None`: asked when text is placed).
 pub(crate) fn fixed_height(d: &cadcraft_doc::Drawing, style: &str) -> Option<f64> {
     d.text_style(style).map(|t| t.height).filter(|h| h.is_finite() && *h > 0.0)
@@ -65,14 +44,11 @@ pub(crate) fn fixed_height(d: &cadcraft_doc::Drawing, style: &str) -> Option<f64
 /// takes them from its style (later style changes don't change them). Backwards and upside down
 /// come from the same style, as AutoCAD's do.
 pub(crate) fn make_text(s: &Session, style: &str, at: Vec2, value: &str, height: f64, rotation: f64, j: (HAlign, VAlign)) -> EntityKind {
-    let (width_factor, oblique) = s
-        .doc()
-        .ok()
-        .and_then(|d| d.text_style(style))
-        .map(|t| (t.width_factor, t.oblique))
-        .filter(|(w, o)| w.is_finite() && *w > 0.0 && o.is_finite())
-        .unwrap_or((1.0, 0.0));
-    let (backwards, upside_down) = s.doc().ok().and_then(|d| d.text_style(style)).map_or((false, false), |t| (t.backwards, t.upside_down));
+    let st = s.try_doc().and_then(|d| d.text_style(style));
+    // Each field is checked on its own, so a bad value read from a file doesn't drop a good one.
+    let width_factor = st.map(|t| t.width_factor).filter(|w| w.is_finite() && *w > 0.0).unwrap_or(1.0);
+    let oblique = st.map(|t| t.oblique).filter(|o| o.is_finite()).unwrap_or(0.0);
+    let (backwards, upside_down) = st.map_or((false, false), |t| (t.backwards, t.upside_down));
     let (h, v) = j;
     let left = h == HAlign::Left && v == VAlign::Baseline;
     EntityKind::Text(Text {
@@ -191,7 +167,10 @@ impl TextM {
         let d = s.doc()?;
         let anno = if d.text_style(&style).is_some_and(|st| st.annotative) { "Yes" } else { "No" };
         let height = fixed_height(d, &style).unwrap_or_else(|| d.header.f64("TEXTSIZE", 0.2));
-        s.echo(format!("Current text style:  \"{style}\"  Text height:  {height:.4}  Annotative:  {anno}  Justify:  {}", justify_name(self.justify)));
+        s.echo(format!(
+            "Current text style:  \"{style}\"  Text height:  {height:.4}  Annotative:  {anno}  Justify:  {}",
+            crate::properties::justify_code(self.justify.0, self.justify.1)
+        ));
         Ok(())
     }
 
@@ -218,7 +197,12 @@ impl TextM {
             HAlign::Aligned | HAlign::Fit => ((HAlign::Left, VAlign::Baseline), t.insert.xy()),
             _ => ((t.halign, t.valign), t.justify_point()),
         };
-        self.at = Some(from + Vec2::from_angle(r - std::f64::consts::FRAC_PI_2) * (h * 5.0 / 3.0));
+        // `h * (5 / 3)`, not `h * 5 / 3`: a finite height near the largest float must not overflow.
+        let at = from + Vec2::from_angle(r - std::f64::consts::FRAC_PI_2) * (h * (5.0 / 3.0));
+        if !at.is_finite() {
+            return false;
+        }
+        self.at = Some(at);
         self.height = Some(h);
         self.rotation = Some(r);
         self.justify = j;
@@ -332,7 +316,10 @@ impl Interactive for TextM {
                 self.rotation = Some(s.angle_settings().direction(&t).ok_or_else(|| crate::EngineError::Other("Requires an angle.".into()))?)
             }
             (Some(a), Some(h), Some(r), Input::Text(t)) => {
-                let at = a + Vec2::from_angle(r - std::f64::consts::FRAC_PI_2) * (h * 5.0 / 3.0 * self.line as f64);
+                let at = a + Vec2::from_angle(r - std::f64::consts::FRAC_PI_2) * (h * (5.0 / 3.0) * self.line as f64);
+                if !at.is_finite() {
+                    return Err(crate::EngineError::Other("The next line would be placed beyond the drawing's limits.".into()));
+                }
                 let k = make_text(s, &self.style(s), at, &t, h, r, self.justify);
                 s.add_entity(k)?;
                 self.line += 1;

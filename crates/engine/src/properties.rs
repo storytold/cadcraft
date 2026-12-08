@@ -317,7 +317,12 @@ fn options(list: &[(&str, &str)]) -> Vec<Choice> {
 
 /// The justification code of a TEXT (one of [`TEXT_JUSTIFY`]).
 pub fn text_justify(t: &Text) -> &'static str {
-    match (t.halign, t.valign) {
+    justify_code(t.halign, t.valign)
+}
+
+/// The justification code of a horizontal and vertical alignment (one of [`TEXT_JUSTIFY`]).
+pub(crate) fn justify_code(halign: HAlign, valign: VAlign) -> &'static str {
+    match (halign, valign) {
         (HAlign::Aligned, _) => "Align",
         (HAlign::Fit, _) => "Fit",
         (HAlign::Middle, _) => "Middle",

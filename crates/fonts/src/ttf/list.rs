@@ -1,9 +1,10 @@
 //! The installed and registered fonts by family and style, as a font picker lists them. Only
 //! each file's table directory and naming table are read, so listing every installed font is
-//! cheap; the installed fonts are listed once per process.
+//! cheap; the installed fonts are listed once per font set (again after a font-folder change or
+//! rescan, see [`super::generation`]).
 
 use std::io::{Read, Seek, SeekFrom};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use skrifa::FontRef;
 use skrifa::raw::tables::name::{Name, NameId};
@@ -34,14 +35,17 @@ const MAX_NAME_TABLE: usize = 1 << 20;
 /// style (Regular, Italic, Bold, Bold Italic, then the rest by name). Fonts without a usable
 /// naming table are left out.
 pub fn installed_fonts() -> Vec<FontEntry> {
-    static INSTALLED: OnceLock<Vec<FontEntry>> = OnceLock::new();
+    /// The installed files' faces, with the font set's change count they were listed at.
+    static INSTALLED: Mutex<Option<(u64, Arc<Vec<FontEntry>>)>> = Mutex::new(None);
     // Registered fonts (web builds, tests) have no file; installed files loaded so far are
     // listed from their paths.
     let registered: Vec<(String, Arc<Vec<u8>>)> = {
         let g = lock();
         g.files.iter().filter(|(k, _)| !g.paths.contains_key(*k)).map(|(k, b)| (k.clone(), b.clone())).collect()
     };
-    let installed = INSTALLED.get_or_init(|| {
+    let generation = super::generation();
+    let cached = INSTALLED.lock().unwrap_or_else(PoisonError::into_inner).as_ref().filter(|(g, _)| *g == generation).map(|(_, v)| v.clone());
+    let installed = cached.unwrap_or_else(|| {
         let paths: Vec<(String, Source)> = lock().paths.iter().map(|(k, s)| (k.clone(), s.clone())).collect();
         let mut out = Vec::new();
         for (stem, source) in paths {
@@ -57,9 +61,11 @@ pub fn installed_fonts() -> Vec<FontEntry> {
                 break;
             }
         }
+        let out = Arc::new(out);
+        *INSTALLED.lock().unwrap_or_else(PoisonError::into_inner) = Some((generation, out.clone()));
         out
     });
-    let mut all = installed.clone();
+    let mut all = (*installed).clone();
     for (stem, bytes) in registered {
         if let Some((family, style)) = memory_names(&bytes) {
             all.push(FontEntry { family, style, file: format!("{stem}.ttf") });
