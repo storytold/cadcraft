@@ -775,3 +775,123 @@ fn tessellation_with_nonfinite_control_coordinates_does_not_underflow_the_span_b
         assert!(!points.is_empty() && points.len() <= MAX_SAMPLES + 1);
     }
 }
+
+/// The knot spans of [`wavy_ring`].
+const RING_SPANS: usize = 120;
+
+/// A cubic of `RING_SPANS` uniform knot spans that closes on itself: a ring of `radius` with
+/// seventeen small waves (#3920's synthetic block).
+#[expect(clippy::cast_precision_loss, reason = "A few hundred control points, exact as f64.")]
+fn wavy_ring(radius: f64) -> Spline {
+    let n = RING_SPANS + 3;
+    let control = (0..n)
+        .map(|i| {
+            let a = std::f64::consts::TAU * i as f64 / (n - 1) as f64;
+            let r = radius * (1.0 + 0.03 * (17.0 * a).sin());
+            Vec2::new(r * a.cos(), r * a.sin())
+        })
+        .collect();
+    let s = Spline::from_control(control, 3);
+    assert_eq!(s.knot_spans().count(), RING_SPANS);
+    s
+}
+
+/// How far the curve `s`, probed twenty times in each knot span (a narrow one as well), lies
+/// from the polyline `pts`.
+fn deviation(s: &Spline, pts: &[Vec2]) -> f64 {
+    let to_segment = |p: Vec2, a: Vec2, b: Vec2| {
+        let d = b - a;
+        let t = if d.dot(d) > 0.0 { ((p - a).dot(d) / d.dot(d)).clamp(0.0, 1.0) } else { 0.0 };
+        p.dist(a + d * t)
+    };
+    s.knot_spans()
+        .flat_map(|(a, b)| (0..=20_u32).map(move |i| s.eval(a + (b - a) * f64::from(i) / 20.0)))
+        .map(|p| pts.windows(2).map(|w| to_segment(p, w[0], w[1])).fold(f64::INFINITY, f64::min))
+        .fold(0.0, f64::max)
+}
+
+/// A spline with many knot spans samples by its tolerance (#3920, #3872): coarse enough, each
+/// span is one segment, rational or not, and a small copy takes fewer points than a large one.
+#[test]
+fn many_span_tessellation_follows_the_tolerance() {
+    let ring = wavy_ring(10.0);
+    let rational = Spline { weights: (0..ring.control.len()).map(|i| if i % 2 == 0 { 1.0 } else { 0.8 }).collect(), ..ring.clone() };
+    for s in [ring, rational] {
+        let coarse = s.tessellate(10.0).len();
+        assert!(coarse <= 2 * RING_SPANS + 1, "{coarse} points at a tolerance the size of the ring");
+        assert!(coarse < s.tessellate(0.01).len());
+    }
+    let (small, large) = (wavy_ring(0.1).tessellate(0.01).len(), wavy_ring(1.0).tessellate(0.01).len());
+    assert!(small < large, "radius 0.1: {small} points, radius 1: {large}");
+}
+
+/// The knots of `spans` quadratic spans that meet with a double knot, each `width` wide.
+fn bezier_knots(spans: u32, width: f64) -> Vec<f64> {
+    let mut knots = vec![0.0; 3];
+    knots.extend((1..spans).flat_map(|i| [f64::from(i) * width; 2]));
+    knots.extend([f64::from(spans) * width; 3]);
+    knots
+}
+
+/// `n` control points at the origin, the second one raised to `height`.
+fn one_raised(n: usize, height: f64) -> Vec<Vec2> {
+    (0..n).map(|i| Vec2::new(0.0, if i == 1 { height } else { 0.0 })).collect()
+}
+
+/// A span is taken as flat only when each weight it uses is positive: with fewer weights than
+/// control points the rest are 1, and one that is not positive lets the span leave its hull.
+#[test]
+fn a_span_with_a_weight_that_is_not_positive_is_not_taken_as_flat() {
+    let s = Spline { degree: 2, knots: bezier_knots(17, 1.0), control: one_raised(35, 0.5), weights: vec![1.0, -0.9], ..Spline::default() };
+    let pts = s.tessellate(1.0);
+    let off = deviation(&s, &pts);
+    assert!(off <= 1.0, "{off} off at tolerance 1");
+}
+
+/// With fewer samples per span the curve still stays within the tolerance asked for.
+#[test]
+fn span_sampling_stays_within_the_tolerance() {
+    let peak = Spline {
+        degree: 2,
+        knots: vec![0.0, 0.0, 0.0, 0.05, 0.05, 0.08, 0.08, 1.0, 1.0, 1.0],
+        control: [(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (3.0, 10.0), (4.0, 0.0), (5.0, 0.0), (6.0, 0.0)].map(|(x, y)| Vec2::new(x, y)).to_vec(),
+        ..Spline::default()
+    };
+    let loop_ = Spline::from_control([(0.0, 0.0), (4.0, 3.0), (-1.0, 3.0), (3.0, 0.0)].map(|(x, y)| Vec2::new(x, y)).to_vec(), 3);
+    let mut seed = 5_u64;
+    let quintic = Spline::from_control((0..12).map(|_| Vec2::new(noise(&mut seed), noise(&mut seed))).collect(), 5);
+    // More spans than the whole spline's count at a coarse tolerance, all straight but the first,
+    // which rises to half the height of its middle control point.
+    let mut knots = vec![0.0; 3];
+    knots.extend((1..120).flat_map(|i| [f64::from(i); 2]));
+    knots.extend([120.0; 3]);
+    let control = (0..=240).map(|i| Vec2::new(f64::from(i), if i == 1 { 10.0 } else { 0.0 })).collect();
+    let arch = Spline { degree: 2, knots, control, ..Spline::default() };
+    // The same kind of arch over knots so large that their bare differences take a second
+    // derivative to zero.
+    let huge = Spline { degree: 2, knots: bezier_knots(17, 1e200), control: one_raised(35, 10.0), ..Spline::default() };
+    let mut all = vec![peak, loop_, quintic, arch, huge, wiggly(false), wavy_ring(1.0), wavy_ring(10.0), rectangle(1.0)];
+    all.extend(samples());
+    for s in all {
+        let size = Bounds2::from_points(s.control.iter().copied());
+        let size = size.min.dist(size.max);
+        for rel in [1.0, 0.1, 1e-2, 1e-3] {
+            let tol = rel * size;
+            let pts = s.tessellate(tol);
+            let off = deviation(&s, &pts);
+            assert!(off <= tol, "degree {} with {} control points at tolerance {tol}: {off} off", s.degree, s.control.len());
+        }
+    }
+}
+
+/// Callers pass absolute tolerances (1e-3 in snaps, offsets, hatch boundaries), so a spline far
+/// smaller than the tolerance keeps the scale-free floor of eight segments per degree that
+/// `sample_count` gives a whole spline, rather than one segment per span.
+#[test]
+fn a_tiny_spline_keeps_the_whole_spline_floor() {
+    let fit = Spline::from_fit_points(&[Vec2::new(0.0, 0.0), Vec2::new(1.0, 2.0), Vec2::new(3.0, 1.0), Vec2::new(4.0, 4.0), Vec2::new(6.0, 0.0)]);
+    let tiny = scaled(&fit, 1e-3);
+    assert!(tiny.knot_spans().count() < 8 * tiny.degree);
+    let pts = tiny.tessellate(1.0);
+    assert!(pts.len() > 8 * tiny.degree, "{} points", pts.len());
+}

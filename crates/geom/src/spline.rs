@@ -164,10 +164,20 @@ impl Spline {
         if wsum.abs() > 1e-300 { p / wsum } else { p }
     }
 
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "Span and segment counts are capped at MAX_SAMPLES; shares are nonnegative fractions of it before conversion."
+    )]
     pub fn tessellate(&self, tol: f64) -> Vec<Vec2> {
         if !self.is_valid() {
             return self.control.clone();
         }
+        let tol = tol.max(1e-9);
+        // With every weight 1 (or none) the curve is the non-rational one.
+        let polynomial = self.weights.iter().all(|w| *w == 1.0);
+        // Each span with its control-polygon length and the segments it needs by itself.
         let spans: Vec<_> = self
             .indexed_knot_spans()
             .take(MAX_SAMPLES + 1)
@@ -179,34 +189,59 @@ impl Spline {
                     .windows(2)
                     .filter_map(|w| w.first().zip(w.get(1)).map(|(a, b)| a.dist(*b)))
                     .sum();
-                (a, b, self.segments_for(length / tol.max(1e-9)).max(1))
+                let need = if polynomial {
+                    self.span_sag_segments(j, b - a, tol)
+                } else {
+                    // With positive weights the span and its chord lie in the hull of its
+                    // control points, which is no wider than their polygon is long. A control
+                    // point past the end of the weights has weight 1, as in `eval_valid`.
+                    let positive = (j..=j + self.degree).all(|i| self.weights.get(i).is_none_or(|w| *w > 0.0));
+                    (positive && length <= tol).then_some(1)
+                };
+                (a, b, length, need.unwrap_or_else(|| self.segments_for(length / tol)).max(1))
             })
             .collect();
         if spans.is_empty() || spans.len() > MAX_SAMPLES {
             return self.samples(self.sample_count(tol).max(1)).collect();
         }
-        // Each span gets the samples its own control polygon calls for when they fit. If their
-        // sum exceeds the global cap, reserve one segment for each and share the rest in
-        // proportion to the remaining per-span requests.
-        let requested: usize = spans.iter().map(|s| s.2).sum();
+        // The whole spline takes the segments its control polygon calls for (`sample_count`,
+        // scale-free and with its floor), as it did before the spans were sampled one by one:
+        // a floor for each span multiplies the count by the number of spans (#3920). Each span
+        // gets what it needs first, so a short span that bends is not left to one chord, and
+        // what is over is shared in proportion to the spans' control-polygon lengths (evenly
+        // when no length is usable). When the needs alone pass the cap, each span keeps one
+        // segment, for its ends and a corner at a repeated knot, and the rest of the cap is
+        // shared in proportion to what the spans need beyond that one.
         let base = spans.len();
-        let available = MAX_SAMPLES - base;
-        let requested_extra = requested - base;
-        let extra = requested_extra.min(available);
+        let needed: usize = spans.iter().map(|s| s.3).sum();
+        let total = self.sample_count(tol).max(needed).min(MAX_SAMPLES);
+        let fits = needed <= total;
+        let pool = total - if fits { needed } else { base };
+        let lengths: f64 = spans.iter().map(|s| s.2).sum();
+        let by_length = lengths.is_finite() && lengths > 0.0;
+        let whole = if !fits {
+            (needed - base) as f64
+        } else if by_length {
+            lengths
+        } else {
+            base as f64
+        };
         let (lo, hi) = self.domain();
-        let mut out = Vec::with_capacity(base + extra + 1);
-        let (mut acc, mut used) = (0usize, 0usize);
-        for (a, b, wanted) in spans {
-            acc += wanted - 1;
-            let upto = if requested_extra == 0 {
-                0
+        let mut out = Vec::with_capacity(total + 1);
+        let (mut acc, mut used) = (0.0, 0usize);
+        for (a, b, length, need) in spans {
+            // Rounded on the running total, so the shares add up to `pool`; the fraction first,
+            // at most 1, so a huge length can't overflow.
+            acc += if !fits {
+                (need - 1) as f64
+            } else if by_length {
+                length
             } else {
-                let numerator = u64::try_from(extra).unwrap_or(u64::MAX) * u64::try_from(acc).unwrap_or(u64::MAX);
-                let denominator = u64::try_from(requested_extra).unwrap_or(u64::MAX);
-                usize::try_from(numerator / denominator).unwrap_or(extra)
+                1.0
             };
-            let seg = 1 + upto - used;
-            used = upto;
+            let upto = ((pool as f64 * (acc / whole).min(1.0)) as usize).min(pool);
+            let seg = if fits { need } else { 1 } + upto.saturating_sub(used);
+            used = used.max(upto);
             let divisor = u32::try_from(seg).map(f64::from).unwrap_or(1.0);
             out.push(self.eval_valid(a, lo, hi));
             let mut previous = a;
@@ -239,6 +274,38 @@ impl Spline {
     fn segments_for(&self, ratio: f64) -> usize {
         let n = (ratio.sqrt() * 2.0).clamp(8.0, 2000.0) as usize * self.degree.max(1);
         n.min(MAX_SAMPLES)
+    }
+
+    /// The fewest equal parameter steps that keep knot span `j` (as
+    /// [`Spline::indexed_knot_spans`] numbers it, `width` wide in parameter) within `tol` of its
+    /// chords, for a non-rational spline. A chord over a step `h` strays from the curve by at
+    /// most `h² / 8` times the largest second derivative there, and on the span that is at most
+    /// the largest of the second derivative's control points (its convex hull). The first
+    /// derivative's control points are `p (P[i+1] - P[i]) / (u[i+p+1] - u[i+1])`, the second's
+    /// the same of those with `p - 1` and `u[i+p+1] - u[i+2]`; each knot difference contains
+    /// the span, so none is zero. Both are taken in the span's own parameter (0 to 1): the
+    /// span's width over each knot difference is at most 1, where the bare differences of a
+    /// huge knot vector would take the second derivative to zero and those of a tiny one to
+    /// infinity. At least one; `None` when the bound is not finite (huge or
+    /// non-finite coordinates or knots).
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
+        reason = "The degree is at most MAX_DEGREE, and the finite count is clamped to 1..=MAX_SAMPLES before its truncating conversion."
+    )]
+    fn span_sag_segments(&self, j: usize, width: f64, tol: f64) -> Option<usize> {
+        let p = self.degree;
+        let knot = |i: usize| self.knots.get(i).copied();
+        let first = |i: usize| Some((*self.control.get(i + 1)? - *self.control.get(i)?) * (p as f64 * (width / (knot(i + p + 1)? - knot(i + 1)?))));
+        let mut most = 0.0_f64;
+        for i in j..(j + p).saturating_sub(1) {
+            let second = ((first(i + 1)? - first(i)?) * ((p - 1) as f64 * (width / (knot(i + p + 1)? - knot(i + 2)?)))).len();
+            // A NaN counts as unbounded, which `max` would drop.
+            most = if second.is_nan() { f64::INFINITY } else { most.max(second) };
+        }
+        let n = (most / (8.0 * tol)).sqrt().ceil();
+        n.is_finite().then(|| n.clamp(1.0, MAX_SAMPLES as f64) as usize)
     }
 
     fn polygon_length(&self) -> f64 {
