@@ -57,7 +57,7 @@ impl Default for MTextOpts {
 impl MTextOpts {
     pub(super) fn new(s: &Session) -> Self {
         let (height, style) = s
-            .doc()
+            .try_doc()
             .map(|d| {
                 let style = d.header.str("TEXTSTYLE", "Standard");
                 // A fixed-height style sets the height new text starts with.

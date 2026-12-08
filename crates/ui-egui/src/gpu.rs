@@ -1100,6 +1100,34 @@ mod tests {
         }
     }
 
+    /// The patched wgpu-hal (vendor/wgpu-hal, #1631) compiles with the newest Metal language the
+    /// Mac's compiler accepts, which can be as old as macOS 11's (2.3, LSMinimumSystemVersion in
+    /// packaging/macos/Info.plist.in), so the canvas shader must still translate at that version.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn shader_translates_for_the_oldest_metal_the_app_supports() {
+        let module = naga::front::wgsl::parse_str(SHADER).unwrap();
+        let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty()).validate(&module).unwrap();
+        for (stage, entry) in
+            [(naga::ShaderStage::Vertex, "vs_line"), (naga::ShaderStage::Vertex, "vs_quad"), (naga::ShaderStage::Fragment, "fs_main")]
+        {
+            let options = naga::back::msl::Options { lang_version: (2, 3), ..Default::default() };
+            let pipeline = naga::back::msl::PipelineOptions { entry_point: Some((stage, entry.into())), ..Default::default() };
+            let (out, _) = naga::back::msl::write_string(&module, &info, &options, &pipeline).unwrap();
+            assert!(out.contains(entry), "{entry}");
+        }
+    }
+
+    /// A wgpu bump leaves the `[patch.crates-io]` copy of wgpu-hal unused (Cargo only warns) and
+    /// brings #1631 back: older Macs would ask the Metal compiler for a version it rejects again.
+    /// See vendor/wgpu-hal/CADCRAFT.md.
+    #[test]
+    fn wgpu_hal_is_the_patched_copy() {
+        let lock = include_str!("../../../Cargo.lock").replace("\r\n", "\n");
+        let hal: Vec<&str> = lock.split("[[package]]").filter(|p| p.contains("\nname = \"wgpu-hal\"\n")).collect();
+        assert!(!hal.is_empty() && hal.iter().all(|p| !p.contains("\nsource = ")), "wgpu-hal comes from a registry, not vendor/wgpu-hal");
+    }
+
     /// `prims` polylines of `points` points each (all over the same vertices).
     fn polylines(prims: usize, points: usize) -> DisplayList {
         let mut l = list();

@@ -576,6 +576,22 @@ impl Session {
         {
             self.echo(e.to_string());
         }
+        // Esc puts the selection back as it was when the command started (#2889). A "Select
+        // objects" prompt highlights its picks through the selection, so without this they would
+        // stay selected, and the next command would take them as a pickfirst selection without
+        // asking. A pickfirst selection the command started with is kept. A cancel keeps what the
+        // command already changed, so objects it removed are left out. A layout switch or
+        // MSPACE/PSPACE run during the command (a program can run one) cleared the selection and
+        // changed the space, so only objects in the space the drawing is in now come back; the
+        // next command would otherwise take objects from another space as its selection.
+        if cancelled {
+            let space = self.space();
+            if let Ok(st) = self.state_mut() {
+                let mut kept = run.selection_before.clone();
+                kept.retain(|h| st.doc.space_of(*h).as_ref() == Some(&space));
+                st.selection = kept;
+            }
+        }
         // A command outside undo that changed the drawing (UNDO, which swapped it for an earlier
         // one) records no undo step, as in `execute`.
         if find_command(&run.id).is_some_and(|c| !c.undoable) && self.state().is_ok_and(|st| !Arc::ptr_eq(&run.before, &st.doc)) {
@@ -585,7 +601,6 @@ impl Session {
         self.pending_window = None;
         self.select_mode = None;
         let label = find_command(&run.id).map(|c| c.label).unwrap_or("Command");
-        let _ = cancelled;
         if let Some(m) = cmd::blocks::refedit::after_command(self, &run.before, &run.id) {
             self.echo(m);
         }
@@ -718,6 +733,41 @@ impl Session {
     pub fn previews_selection(&self) -> bool {
         let bit = if self.current_prompt().is_some() { 2 } else { 1 };
         self.picking_objects() && self.settings.selectionpreview & bit != 0
+    }
+
+    /// The selected annotative objects at their other scales, drawn faded while they are selected
+    /// (SELECTIONANNODISPLAY): each at that scale's size and position, as
+    /// [`cadcraft_doc::anno_others`] gives them. In model space the current scale is CANNOSCALE;
+    /// inside an active viewport it is the viewport's scale. Empty with SELECTIONANNODISPLAY 0. At
+    /// most [`MAX_ANNO_OTHERS`] selected objects are looked at, and at most [`MAX_ANNO_FADED`]
+    /// representations made for all of them together.
+    pub fn selection_anno_others(&self) -> Vec<Entity> {
+        let Ok(st) = self.state() else { return Vec::new() };
+        if !self.settings.selectionannodisplay {
+            return Vec::new();
+        }
+        let d = &st.doc;
+        let vp_scale = st.anno_view();
+        let mut out = Vec::new();
+        let mut budget = crate::MAX_ANNO_FADED;
+        for h in st.selection.iter().take(crate::MAX_ANNO_OTHERS) {
+            if budget == 0 {
+                break;
+            }
+            match vp_scale {
+                Some(f) => {
+                    if let Some(e) = d.model.get(*h) {
+                        out.extend(cadcraft_doc::anno_others(e, f, d.anno_all_visible(), &mut budget));
+                    }
+                }
+                None => {
+                    if let Some(e) = d.entity(*h) {
+                        out.extend(d.anno_others(e, &mut budget));
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Whether selected objects show grips while `selected` objects are selected (GRIPS,

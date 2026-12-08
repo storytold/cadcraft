@@ -451,8 +451,9 @@ pub(super) fn attrib_record(w: &mut W, d: &Drawing, e: &Entity, index: usize, a:
     w.s(100, "AcDbEntity");
     let (c, base) = attrib_common(e, a, base);
     layer_and_props(w, &c, Some(&base));
-    // Hidden with its definition (a dynamic block's visibility state hides it).
-    if !base.visible {
+    // Hidden with its definition (a dynamic block's visibility state hides it), or by its own
+    // hidden mode (group 60).
+    if !base.visible || a.modes.hidden {
         w.i(60, 1);
     }
     w.s(100, "AcDbText");
@@ -678,6 +679,7 @@ fn write_annotations_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, pap
             let mut tags = cx.mleader_tags(d, m);
             if let Some(o) = cx.anno.objs.get(&e.handle) {
                 crate::dxf_anno::mleader_at(&mut tags, crate::dxf_anno::default_factor(o));
+                crate::dxf_anno::mleader_annotative(&mut tags);
             }
             w.t.extend(tags);
             cx.anno_xdata(w, e);

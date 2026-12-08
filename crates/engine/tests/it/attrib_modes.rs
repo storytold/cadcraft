@@ -25,7 +25,7 @@ fn references_take_lock_position_from_the_definition() {
         backwards: false,
         upside_down: false,
     };
-    let modes = AttribModes { verify: true, preset: true, lock_position: true };
+    let modes = AttribModes { verify: true, preset: true, lock_position: true, hidden: false };
     let def = Attrib {
         tag: "MARK".into(),
         text,
@@ -45,7 +45,7 @@ fn references_take_lock_position_from_the_definition() {
     let r = s.execute("insert", &json!({ "name": "TAG", "at": [10, 5] })).unwrap();
     let h = cadcraft_engine::doc::Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
     let Some(EntityKind::Insert(i)) = s.doc().unwrap().entity(h).map(|e| e.kind.clone()) else { panic!("no reference") };
-    assert_eq!(i.attribs[0].modes, AttribModes { verify: false, preset: false, lock_position: true });
+    assert_eq!(i.attribs[0].modes, AttribModes { verify: false, preset: false, lock_position: true, hidden: false });
 }
 
 /// A definition at `x` with `modes`, invisible or not, multiline or not.
@@ -112,4 +112,39 @@ fn only_shown_unlocked_attributes_have_grips_and_a_multiline_one_moves_its_text(
     assert_eq!((note.text.insert.y, note.multiline.as_ref().unwrap().mtext.insert.y), (5.0, 5.0));
     let free = i.attribs.iter().find(|a| a.tag == "FREE").unwrap();
     assert_eq!(free.text.insert.y, 0.0, "the others stay");
+}
+
+/// An attribute a dynamic block's visibility state hides with its definition (`modes.hidden`) is
+/// left out wherever it would show: it gives no insertion snap, no row in the text listing, and
+/// its text picks nothing, while the attribute beside it keeps all three.
+#[test]
+fn an_attribute_a_visibility_state_hides_gives_no_snap_listing_or_pick() {
+    use cadcraft_engine::doc::Space;
+    use cadcraft_engine::geom::Vec2;
+    use cadcraft_engine::select::pick;
+    use cadcraft_engine::snap::{self, mode};
+    let mut d = cadcraft_engine::doc::Drawing::new_imperial();
+    let mut b = Block::new("STATES");
+    for a in [definition("SHOWN", 0.0, AttribModes::default(), false, false), definition("STATE", 20.0, AttribModes::default(), false, false)] {
+        let h = d.new_handle();
+        b.entities.push(Entity::new(h, EntityKind::AttDef(a)));
+    }
+    d.blocks.insert("STATES".into(), Arc::new(b));
+    let mut s = Session::empty();
+    s.open_drawing(d, "states", None);
+    let r = s.execute("insert", &json!({ "name": "STATES", "at": [100, 0] })).unwrap();
+    let h = cadcraft_engine::doc::Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    // Hidden as a visibility state that leaves STATE's definition out hides it.
+    s.doc_mut().unwrap().model.modify(h, |e| {
+        let EntityKind::Insert(i) = &mut e.kind else { panic!("expected a block reference") };
+        i.attribs.iter_mut().filter(|a| a.tag == "STATE").for_each(|a| a.modes.hidden = true);
+    });
+    let d = s.doc().unwrap();
+    let ins_snap = |p: Vec2| snap::osnap(d, &Space::Model, p + Vec2::new(0.02, -0.01), 0.1, mode::INS, None, false).map(|h| h.point);
+    assert_eq!(ins_snap(Vec2::new(100.0, 0.0)), Some(Vec2::new(100.0, 0.0)), "SHOWN (and the reference) snap");
+    assert_eq!(ins_snap(Vec2::new(120.0, 0.0)), None, "STATE gives no insertion snap");
+    assert_eq!(pick(d, &Space::Model, Vec2::new(101.0, 1.0), 0.01), Some(h), "inside SHOWN's text");
+    assert_eq!(pick(d, &Space::Model, Vec2::new(121.0, 1.0), 0.01), None, "inside STATE's text");
+    let listed = s.execute("texts", &json!({})).unwrap().to_string();
+    assert!(listed.contains("\"SHOWN\"") && !listed.contains("\"STATE\""), "{listed}");
 }
