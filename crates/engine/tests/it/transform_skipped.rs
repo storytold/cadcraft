@@ -58,3 +58,13 @@ fn a_move_of_only_transformable_objects_skips_nothing() {
     let r = s.execute("move", &json!({ "handles": [line], "delta": [5, 0] })).unwrap();
     assert!(skipped(&r).is_empty(), "{r}");
 }
+
+#[test]
+fn an_array_says_once_that_it_left_the_object_out() {
+    let (mut s, line, solid) = session();
+    let mark = s.log_mark();
+    s.execute("arrayrect", &json!({ "handles": [line, solid], "rows": 2, "cols": 3, "associative": false })).unwrap();
+    let notes = s.log_since(mark).iter().filter(|l| l.contains("left out")).count();
+    assert_eq!(notes, 1, "{:?}", s.log_since(mark));
+    assert_eq!(unknown_count(&s), 1, "no copy of the object that cannot be transformed");
+}

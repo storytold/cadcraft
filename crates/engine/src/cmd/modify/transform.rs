@@ -6,12 +6,13 @@ use super::{Entity, Handle, Mat3, Result, Session, Value, Vec2, bad, bool_or, er
 // ---------------- core operations ----------------
 
 pub(crate) fn transform_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
+    let done = transform_entities_quiet(s, hs, m, copy)?;
     say_skipped(s, hs);
-    transform_entities_quiet(s, hs, m, copy)
+    Ok(done)
 }
 
 /// [`transform_entities`] without the command line note about the objects left out, for a caller
-/// that transforms the same objects again and says it once.
+/// that makes several copies of the same objects and says it once ([`say_skipped`]).
 pub(crate) fn transform_entities_quiet(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
     refuse_ole_frames(s, hs, m, copy)?;
     edit_entities(s, hs, copy, |e| {
@@ -41,8 +42,8 @@ pub(super) fn mirror_kind(k: &mut EntityKind, m: &Mat3) {
 
 /// Reflect selected entities with the command policy that retains individual hatch fill directions.
 pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
-    say_skipped(s, hs);
     refuse_ole_frames(s, hs, m, copy)?;
+    say_skipped(s, hs);
     edit_entities(s, hs, copy, |e| mirror_kind(&mut e.kind, m))
 }
 
@@ -50,8 +51,8 @@ pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bo
 /// and every height of the objects about its Z, their thickness too.
 pub(crate) fn scale_entities(s: &mut Session, hs: &[Handle], base: Vec3, f: f64, copy: bool) -> Result<Vec<Handle>> {
     let m = Mat3::scale_about(base.xy(), f);
-    say_skipped(s, hs);
     refuse_ole_frames(s, hs, &m, copy)?;
+    say_skipped(s, hs);
     edit_entities(s, hs, copy, |e| {
         e.kind.transform(&m);
         e.common.transform_moves(&m);
@@ -73,12 +74,12 @@ pub(crate) fn skipped_json(s: &Session, hs: &[Handle]) -> Value {
     json!(skipped(s, hs).iter().map(|h| h.hex()).collect::<Vec<_>>())
 }
 
-/// Tell on the command line how many of `hs` a transform cannot move.
+/// Tell on the command line how many of `hs` a transform leaves out ([`skipped`]).
 pub(crate) fn say_skipped(s: &mut Session, hs: &[Handle]) {
     match skipped(s, hs).len() {
         0 => {}
-        1 => s.echo("1 object cannot be moved by this command and was left out."),
-        n => s.echo(format!("{n} objects cannot be moved by this command and were left out.")),
+        1 => s.echo("1 object this command cannot work on was left out."),
+        n => s.echo(format!("{n} objects this command cannot work on were left out.")),
     }
 }
 
