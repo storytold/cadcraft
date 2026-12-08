@@ -21,7 +21,7 @@ use crate::{Accept, EngineError, Input, Interactive, Picker, Prompt, Result, Ses
 
 mod arcs;
 mod assoc;
-pub(crate) use assoc::detach;
+pub(crate) use assoc::{detach, refill_erased_boundaries};
 mod edit;
 mod pick;
 use super::has_doc;
