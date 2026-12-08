@@ -307,7 +307,8 @@
   i18n, assets, layers, wasm)`. До него прогон 48156440878 на `5b2a6357`
   падал только на `clippy` (`cloned_ref_to_slice_refs`), прогон 48157705297
   на `fd1a87a1` — на самом тесте (переиспользовал реплику после отказа);
-  оба исправлены.
+  оба исправлены. Docs-прогон 48168616683 на `daab0ae1` — `success`
+  (8/8).
 - Дрейф `main` (`6619368a`): `git merge-tree --write-tree origin/main HEAD` —
   0 конфликтов; PR #3937 `MERGEABLE`, 0 unresolved из 28 тредов.
 - Пуш в форк — по deploy key `id_craft_fork_cadcraft` (ssh), `workflow` scope
