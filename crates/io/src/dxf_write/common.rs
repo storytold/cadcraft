@@ -513,13 +513,15 @@ pub(super) fn text_tags(
         let mut resolved = t.clone();
         // Imported dimensions use the originating font's measurements. A substituted font
         // must not replace them while the fitting inputs still match the read-time snapshot.
-        // The record is looked for like a justified text's ([`records_near`]). One read with its
-        // two points as far apart as this text's are now is taken first: that is this text's own
-        // record, or one that says the same. Only without one does a record read at another
-        // distance give the height, scaled, as for a text whose points were moved.
-        let height_by = |same_distance: bool| {
+        // The record is looked for like a justified text's ([`records_near`]). One this text is
+        // exactly as, with its two points as far apart and at the same height, is taken first:
+        // whichever attribute it was read for, it gives the height this text has. Only without
+        // one has the text been changed since, and the first record that fits it at another
+        // distance gives the height, scaled: its own position's before those around it.
+        let height_by = |unchanged: bool| {
             records_near(d, source)?.find_map(|(original, style)| {
-                let fits = !same_distance || imported_fit_scale(original, t).is_some_and(|scale| relative_match(scale, 1.0));
+                let fits = !unchanged
+                    || (relative_match(original.height, t.height) && imported_fit_scale(original, t).is_some_and(|scale| relative_match(scale, 1.0)));
                 fits.then(|| imported_fit_height(d, t, original, style)).flatten()
             })
         };
