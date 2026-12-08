@@ -9,7 +9,7 @@
 use std::f64::consts::FRAC_PI_2;
 
 use crate::spline::{MAX_STACK_DEGREE, basis, find_span};
-use crate::{EPS, Ellipse, Spline, TAU, Vec2};
+use crate::{Bounds2, EPS, Ellipse, Spline, TAU, Vec2};
 
 /// Highest degree the editing operations work with.
 pub const MAX_EDIT_DEGREE: usize = 25;
@@ -19,8 +19,12 @@ const MAX_EDIT_CONTROL: usize = 50_000;
 const MAX_SPLIT_INSERTS: usize = 64;
 /// Samples [`Spline::nearest_param`] spreads over the whole range (and the most in one knot span).
 const NEAREST_SAMPLES: usize = 400;
-/// Up to this many knot spans each get four samples of their own; a longer spline gets one a span.
+/// Up to this many knot spans each get four samples of their own, and those nearest the point a
+/// search of their own; a longer spline gets one sample a span.
 const NEAREST_FINE_SPANS: usize = 4096;
+/// Most knot spans [`Spline::nearest_param`] searches by themselves: those whose control points
+/// lie nearest the point.
+const NEAREST_SEARCHED_SPANS: usize = 64;
 /// Most control points a Bézier decomposition (and so a degree elevation or join) produces.
 const MAX_DECOMPOSED: usize = 10_000;
 
@@ -331,8 +335,8 @@ impl Spline {
 
     /// Parameter of the point of the curve nearest `p`. The curve is sampled over its whole
     /// range and inside every knot span, so a span that is short in parameter but long on the
-    /// drawing is not stepped over; the best sample is then refined between its two neighbours.
-    /// An invalid spline gives the start of its range.
+    /// drawing is not stepped over; the best sample is then refined towards each of its two
+    /// neighbours. An invalid spline gives the start of its range.
     #[expect(
         clippy::cast_precision_loss,
         clippy::cast_possible_truncation,
@@ -371,19 +375,70 @@ impl Spline {
                 prev = t;
             }
         }
-        let (mut a, mut b) = (best.2, best.3);
-        for _ in 0..60 {
-            let (m1, m2) = (a + (b - a) / 3.0, b - (b - a) / 3.0);
-            if dist(m1) < dist(m2) {
-                b = m2;
-            } else {
-                a = m1;
+        // The two sides of the best sample are refined apart. Each lies within one knot span, and
+        // the spans can differ in length by many orders: one search across both would spend its
+        // steps on the longer side, and the distance can dip on each side of the sample. The
+        // result is never further off than the sample itself.
+        let refine = |mut a: f64, mut b: f64| {
+            for _ in 0..60 {
+                let (m1, m2) = (a + (b - a) / 3.0, b - (b - a) / 3.0);
+                if dist(m1) < dist(m2) {
+                    b = m2;
+                } else {
+                    a = m1;
+                }
+            }
+            (a + b) / 2.0
+        };
+        let mut found = (best.0, best.1);
+        for t in [refine(best.2, best.1), refine(best.1, best.3)] {
+            let d = dist(t);
+            if d < found.0 {
+                found = (d, t);
             }
         }
-        // The distance need not have one minimum between the two neighbours, and the search can
-        // then leave the best sample behind: the result is never further off than that sample.
-        let t = (a + b) / 2.0;
-        if dist(t) <= best.0 { t } else { best.1 }
+        // A span that is short in parameter gets few of the samples above, and a dip of the
+        // distance on it is then missed for a shallower one on the span beside it. So each span
+        // that can come nearer than the point found is searched by itself, the nearest first.
+        // The curve over a span lies within the box of the control points that shape it (the
+        // weights being positive), so a span whose box is further off than the point found is
+        // left out.
+        let in_hull = self.weights.is_empty() || self.weights.iter().all(|w| w.is_finite() && *w > 0.0);
+        if in_hull && spans.len() <= NEAREST_FINE_SPANS {
+            let mut near: Vec<(f64, f64, f64)> = spans
+                .windows(2)
+                .enumerate()
+                .filter_map(|(j, w)| {
+                    let &[a, b] = w else { return None };
+                    let frame = Bounds2::from_points(self.control.get(j..=j + self.degree)?.iter().copied());
+                    let off =
+                        Vec2::new((frame.min.x - p.x).max(p.x - frame.max.x).max(0.0), (frame.min.y - p.y).max(p.y - frame.max.y).max(0.0)).len();
+                    (b > a && off < found.0).then_some((off, a, b))
+                })
+                .collect();
+            near.sort_by(|x, y| x.0.total_cmp(&y.0));
+            for (off, a, b) in near.into_iter().take(NEAREST_SEARCHED_SPANS) {
+                if off >= found.0 {
+                    break;
+                }
+                let step = (b - a) / 8.0;
+                let mut at = (dist(a), a);
+                for i in 1..=8_u8 {
+                    let t = (a + step * f64::from(i)).min(b);
+                    let d = dist(t);
+                    if d < at.0 {
+                        at = (d, t);
+                    }
+                }
+                for t in [at.1, refine((at.1 - step).max(a), at.1), refine(at.1, (at.1 + step).min(b))] {
+                    let d = dist(t);
+                    if d < found.0 {
+                        found = (d, t);
+                    }
+                }
+            }
+        }
+        found.1
     }
 
     /// The open piece between parameters `a < b`.
@@ -955,6 +1010,27 @@ mod tests {
         let on_knot = s.eval(0.5);
         let found = s.eval(s.nearest_param(on_knot));
         assert!(found.dist(on_knot) < 1e-9, "{found:?} for {on_knot:?}");
+    }
+
+    /// A point a little past a corner, on a knot span much shorter in parameter than the one
+    /// before it. The span before the corner also comes nearer to the point than the corner
+    /// does, and the search must not end there: the point is on the curve.
+    #[test]
+    fn nearest_param_finds_a_point_just_past_a_corner_on_a_much_shorter_span() {
+        let (corner, next) = (Vec2::new(20.0, 0.0), Vec2::new(60.0, 25.0));
+        let s = Spline {
+            degree: 1,
+            knots: vec![0.0, 0.0, 0.5, 0.500_001, 1.0, 1.0],
+            control: vec![Vec2::new(0.0, 40.0), corner, next, Vec2::new(100.0, 25.0)],
+            ..Spline::default()
+        };
+        // Near the corner, where the corner is the best sample, and further on, where a sample
+        // of the span before it is.
+        for past in [0.6, 3.0] {
+            let on_curve = corner + (next - corner).normalized() * past;
+            let found = s.eval(s.nearest_param(on_curve));
+            assert!(found.dist(on_curve) < 1e-6, "{found:?} for {on_curve:?}, {past} past the corner");
+        }
     }
 
     #[test]
