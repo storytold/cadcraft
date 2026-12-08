@@ -234,8 +234,9 @@ pub fn diff_tables(before: &Drawing, after: &Drawing, registry: &mut TableRegist
 
 /// The changes to a plain named table: creations, renames, property updates and deletions.
 ///
-/// Neither a linetype nor a text style has objects of its own, so its deletion is not deferred:
-/// nothing can keep one of them alive.
+/// Neither a linetype nor a text style has objects of its own, so its deletion has no cascade to
+/// sequence: `diff_all` still puts it among the table deletions at the end, where nothing in the
+/// set can still name it.
 fn diff_records<T: NamedRecord + Serialize>(
     kind: RecordKind,
     before: &[T],
