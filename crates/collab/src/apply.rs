@@ -5,8 +5,9 @@ use cadcraft_doc::{Drawing, EntityStore, Handle, Layer, Layout};
 use crate::CollabError;
 use crate::change::{Anchor, Change};
 use crate::table::{
-    RecordKind, create_layer, create_linetype, create_text_style, delete_layer, delete_linetype, delete_text_style, rename_layer, rename_linetype,
-    rename_text_style,
+    RecordKind, create_dim_style, create_layer, create_linetype, create_mleader_style, create_table_style, create_text_style, delete_dim_style,
+    delete_layer, delete_linetype, delete_mleader_style, delete_table_style, delete_text_style, rename_dim_style, rename_layer, rename_linetype,
+    rename_mleader_style, rename_table_style, rename_text_style,
 };
 
 /// Apply a change set to `drawing`, in the order the changes are given.
@@ -81,6 +82,36 @@ pub fn apply(drawing: &mut Drawing, changes: &[Change]) -> Result<(), CollabErro
                     slot.name = name.clone();
                 }
             }
+            Change::TableCreate { kind: RecordKind::DimStyle, name, properties, .. } => {
+                create_dim_style(drawing, name)?;
+                if let Some(properties) = properties
+                    && let Ok(style) = serde_json::from_value::<cadcraft_doc::DimStyle>(properties.clone())
+                    && let Some(slot) = drawing.dim_styles.iter_mut().find(|s| s.name.eq_ignore_ascii_case(name))
+                {
+                    *slot = style;
+                    slot.name = name.clone();
+                }
+            }
+            Change::TableCreate { kind: RecordKind::MLeaderStyle, name, properties, .. } => {
+                create_mleader_style(drawing, name)?;
+                if let Some(properties) = properties
+                    && let Ok(style) = serde_json::from_value::<cadcraft_doc::MLeaderStyle>(properties.clone())
+                    && let Some(slot) = drawing.mleader_styles.iter_mut().find(|s| s.name.eq_ignore_ascii_case(name))
+                {
+                    *slot = style;
+                    slot.name = name.clone();
+                }
+            }
+            Change::TableCreate { kind: RecordKind::TableStyle, name, properties, .. } => {
+                create_table_style(drawing, name)?;
+                if let Some(properties) = properties
+                    && let Ok(style) = serde_json::from_value::<cadcraft_doc::TableStyle>(properties.clone())
+                    && let Some(slot) = drawing.table_styles.iter_mut().find(|s| s.name.eq_ignore_ascii_case(name))
+                {
+                    *slot = style;
+                    slot.name = name.clone();
+                }
+            }
             Change::TableCreate { kind: RecordKind::Layout, .. } => {
                 return Err(CollabError::InvalidName("a layout is created with `layout.create`".into()));
             }
@@ -90,6 +121,9 @@ pub fn apply(drawing: &mut Drawing, changes: &[Change]) -> Result<(), CollabErro
             Change::TableRename { kind: RecordKind::Layer, from, to, .. } => rename_layer(drawing, from, to)?,
             Change::TableRename { kind: RecordKind::Linetype, from, to, .. } => rename_linetype(drawing, from, to)?,
             Change::TableRename { kind: RecordKind::TextStyle, from, to, .. } => rename_text_style(drawing, from, to)?,
+            Change::TableRename { kind: RecordKind::DimStyle, from, to, .. } => rename_dim_style(drawing, from, to)?,
+            Change::TableRename { kind: RecordKind::MLeaderStyle, from, to, .. } => rename_mleader_style(drawing, from, to)?,
+            Change::TableRename { kind: RecordKind::TableStyle, from, to, .. } => rename_table_style(drawing, from, to)?,
             Change::TableRename { kind: RecordKind::Layout, .. } => {
                 return Err(CollabError::InvalidName("a layout is renamed with `layout.rename`".into()));
             }
@@ -136,6 +170,45 @@ pub fn apply(drawing: &mut Drawing, changes: &[Change]) -> Result<(), CollabErro
                     slot.name = name.clone();
                 }
             }
+            Change::RecordUpdate { kind: RecordKind::DimStyle, name, properties, .. } => {
+                if let Some(properties) = properties {
+                    let saved: cadcraft_doc::DimStyle = serde_json::from_value(properties.clone())
+                        .map_err(|_| CollabError::InvalidName(format!("the properties of dimension style `{name}` could not be read")))?;
+                    let slot = drawing
+                        .dim_styles
+                        .iter_mut()
+                        .find(|s| s.name.eq_ignore_ascii_case(name))
+                        .ok_or_else(|| CollabError::NoRecord(RecordKind::DimStyle, name.clone()))?;
+                    *slot = saved;
+                    slot.name = name.clone();
+                }
+            }
+            Change::RecordUpdate { kind: RecordKind::MLeaderStyle, name, properties, .. } => {
+                if let Some(properties) = properties {
+                    let saved: cadcraft_doc::MLeaderStyle = serde_json::from_value(properties.clone())
+                        .map_err(|_| CollabError::InvalidName(format!("the properties of multileader style `{name}` could not be read")))?;
+                    let slot = drawing
+                        .mleader_styles
+                        .iter_mut()
+                        .find(|s| s.name.eq_ignore_ascii_case(name))
+                        .ok_or_else(|| CollabError::NoRecord(RecordKind::MLeaderStyle, name.clone()))?;
+                    *slot = saved;
+                    slot.name = name.clone();
+                }
+            }
+            Change::RecordUpdate { kind: RecordKind::TableStyle, name, properties, .. } => {
+                if let Some(properties) = properties {
+                    let saved: cadcraft_doc::TableStyle = serde_json::from_value(properties.clone())
+                        .map_err(|_| CollabError::InvalidName(format!("the properties of table style `{name}` could not be read")))?;
+                    let slot = drawing
+                        .table_styles
+                        .iter_mut()
+                        .find(|s| s.name.eq_ignore_ascii_case(name))
+                        .ok_or_else(|| CollabError::NoRecord(RecordKind::TableStyle, name.clone()))?;
+                    *slot = saved;
+                    slot.name = name.clone();
+                }
+            }
             Change::RecordUpdate { kind: RecordKind::Layout, name, properties, .. } => {
                 if let Some(properties) = properties {
                     let saved: Layout = serde_json::from_value(properties.clone())
@@ -167,6 +240,9 @@ pub fn apply(drawing: &mut Drawing, changes: &[Change]) -> Result<(), CollabErro
             }
             Change::TableDelete { kind: RecordKind::Linetype, name, .. } => delete_linetype(drawing, name)?,
             Change::TableDelete { kind: RecordKind::TextStyle, name, .. } => delete_text_style(drawing, name)?,
+            Change::TableDelete { kind: RecordKind::DimStyle, name, .. } => delete_dim_style(drawing, name)?,
+            Change::TableDelete { kind: RecordKind::MLeaderStyle, name, .. } => delete_mleader_style(drawing, name)?,
+            Change::TableDelete { kind: RecordKind::TableStyle, name, .. } => delete_table_style(drawing, name)?,
             Change::TableDelete { kind: RecordKind::Layout, .. } => {
                 return Err(CollabError::InvalidName("a layout is deleted with `layout.delete`".into()));
             }

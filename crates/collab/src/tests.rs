@@ -1004,3 +1004,398 @@ fn a_linetype_change_round_trips_through_json() {
     assert!(text.contains("\"linetype\""), "the kind keeps its wire spelling: {text}");
     assert!(text.contains("\"textStyle\""), "the kind keeps its wire spelling: {text}");
 }
+
+/// A dimension naming `style`, with the fields a collision test does not care about at rest.
+fn dimension_using(style: &str) -> EntityKind {
+    EntityKind::Dimension(cadcraft_doc::Dimension {
+        kind: cadcraft_doc::DimKind::Aligned,
+        defpt: Vec3::new(0.0, 0.0, 0.0),
+        text_mid: Vec3::new(1.0, 0.0, 0.0),
+        p13: Vec3::default(),
+        p14: Vec3::default(),
+        p15: Vec3::default(),
+        p16: Vec3::default(),
+        text: String::new(),
+        style: style.into(),
+        measurement: 1.0,
+        text_rotation: 0.0,
+        user_text_pos: false,
+        block: None,
+        insertion_point: Vec3::default(),
+        overrides: Default::default(),
+        assoc: Vec::new(),
+        marks: Default::default(),
+    })
+}
+
+fn leader_using(style: &str) -> EntityKind {
+    EntityKind::Leader(cadcraft_doc::Leader {
+        vertices: vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)],
+        arrow: true,
+        spline: false,
+        style: style.into(),
+    })
+}
+
+fn tolerance_using(style: &str) -> EntityKind {
+    EntityKind::Tolerance(cadcraft_doc::Tolerance {
+        insert: Vec3::default(),
+        dir: Vec3::new(1.0, 0.0, 0.0),
+        style: style.into(),
+        text: "%%v0.1".into(),
+    })
+}
+
+fn mleader_using(style: &str) -> EntityKind {
+    EntityKind::MLeader(cadcraft_doc::MLeader {
+        leaders: vec![vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)]],
+        landing: Vec3::new(2.0, 0.0, 0.0),
+        dogleg: 0.5,
+        text: None,
+        style: style.into(),
+        arrow_size: 1.0,
+        spline: false,
+        block: None,
+    })
+}
+
+fn table_using(style: &str) -> EntityKind {
+    EntityKind::Table(cadcraft_doc::Table {
+        insert: Vec3::default(),
+        col_widths: vec![10.0],
+        row_heights: vec![2.0],
+        cells: Vec::new(),
+        style: style.into(),
+        text_height: 0.18,
+        title: false,
+        header: false,
+        row_styles: Vec::new(),
+        breaks: None,
+        data_link: None,
+    })
+}
+
+/// A new dimension style reaches the replica before the dimension that names it.
+#[test]
+fn a_new_dimension_style_travels_before_the_dimension_that_names_it() {
+    let mut before = Drawing::new_metric();
+    let mut after = before.clone();
+    crate::table::create_dim_style(&mut after, "TIGHT").unwrap();
+    after.add(&Space::Model, Common::default(), dimension_using("TIGHT")).unwrap();
+
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&before);
+    let changes = crate::diff_all(&before, &after, &mut registry, &TableRenames::default()).unwrap();
+    let create = changes.iter().position(|c| matches!(c, Change::TableCreate { kind: RecordKind::DimStyle, name, .. } if name == "TIGHT"));
+    let entity = changes.iter().position(|c| matches!(c, Change::EntityCreate { .. }));
+    assert!(create.is_some(), "the style is created: {changes:?}");
+    assert!(create < entity, "the style precedes the dimension that names it: {changes:?}");
+
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.dim_styles, after.dim_styles);
+    assert_eq!(applied.space(&Space::Model), after.space(&Space::Model));
+}
+
+/// Renaming a dimension style is one record change; dimensions, leaders, tolerances and the
+/// current-style header variable follow it.
+#[test]
+fn renaming_a_dimension_style_is_one_change_and_the_references_follow() {
+    let mut before = Drawing::new_metric();
+    crate::table::create_dim_style(&mut before, "TIGHT").unwrap();
+    before.header.set_str("DIMSTYLE", "TIGHT");
+    for kind in [dimension_using("TIGHT"), leader_using("TIGHT"), tolerance_using("TIGHT")] {
+        before.add(&Space::Model, Common::default(), kind).unwrap();
+    }
+    let mut renamed = before.clone();
+    crate::table::rename_dim_style(&mut renamed, "TIGHT", "SNUG").unwrap();
+
+    let renames = TableRenames { dim_styles: vec![("TIGHT".into(), "SNUG".into())], ..Default::default() };
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&before);
+    let changes = crate::diff_all(&before, &renamed, &mut registry, &renames).unwrap();
+    assert_eq!(changes.iter().filter(|c| matches!(c, Change::TableRename { kind: RecordKind::DimStyle, .. })).count(), 1, "{changes:?}");
+    assert!(
+        !changes
+            .iter()
+            .any(|c| matches!(c, Change::TableCreate { kind: RecordKind::DimStyle, .. } | Change::TableDelete { kind: RecordKind::DimStyle, .. })),
+        "a rename is not a recreate: {changes:?}"
+    );
+
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.dim_styles, renamed.dim_styles);
+    assert_eq!(applied.header.str("DIMSTYLE", ""), "SNUG");
+    for entity in applied.space(&Space::Model).unwrap().iter() {
+        let style = match &entity.kind {
+            EntityKind::Dimension(dimension) => &dimension.style,
+            EntityKind::Leader(leader) => &leader.style,
+            EntityKind::Tolerance(tolerance) => &tolerance.style,
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!(style, "SNUG", "every reference follows the rename");
+    }
+    assert_eq!(applied.space(&Space::Model), renamed.space(&Space::Model));
+}
+
+/// Inside a block the engine's `dimstyle.rename` repoints dimensions and leaders but not
+/// tolerances; the replica lands on the same drawing rather than a tidier one.
+#[test]
+fn a_dimension_style_rename_in_a_block_follows_the_engine_exactly() {
+    let mut before = Drawing::new_metric();
+    crate::table::create_dim_style(&mut before, "TIGHT").unwrap();
+    let mut block = cadcraft_doc::Block::new("FRAME");
+    block.entities.push(Entity::new(Handle(901), dimension_using("TIGHT")));
+    block.entities.push(Entity::new(Handle(902), leader_using("TIGHT")));
+    block.entities.push(Entity::new(Handle(903), tolerance_using("TIGHT")));
+    before.blocks.insert("FRAME".into(), std::sync::Arc::new(block));
+    let mut renamed = before.clone();
+    crate::table::rename_dim_style(&mut renamed, "TIGHT", "SNUG").unwrap();
+
+    let renames = TableRenames { dim_styles: vec![("TIGHT".into(), "SNUG".into())], ..Default::default() };
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&before);
+    let changes = crate::diff_all(&before, &renamed, &mut registry, &renames).unwrap();
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    let styles = |drawing: &Drawing| -> Vec<String> {
+        let block = match drawing.blocks.get("FRAME") {
+            Some(block) => block,
+            None => panic!("the block is still there"),
+        };
+        block
+            .entities
+            .iter()
+            .map(|e| match &e.kind {
+                EntityKind::Dimension(dimension) => dimension.style.clone(),
+                EntityKind::Leader(leader) => leader.style.clone(),
+                EntityKind::Tolerance(tolerance) => tolerance.style.clone(),
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect()
+    };
+    assert_eq!(styles(&applied), styles(&renamed));
+    assert_eq!(styles(&applied), vec!["SNUG".to_string(), "SNUG".to_string(), "TIGHT".to_string()], "the engine leaves a block tolerance alone");
+}
+
+/// New multileader and table styles are created before the entities that name them.
+#[test]
+fn new_multileader_and_table_styles_precede_their_entities() {
+    let mut before = Drawing::new_metric();
+    let mut after = before.clone();
+    crate::table::create_mleader_style(&mut after, "NOTE").unwrap();
+    crate::table::create_table_style(&mut after, "SCHEDULE").unwrap();
+    after.add(&Space::Model, Common::default(), mleader_using("NOTE")).unwrap();
+    after.add(&Space::Model, Common::default(), table_using("SCHEDULE")).unwrap();
+
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&before);
+    let changes = crate::diff_all(&before, &after, &mut registry, &TableRenames::default()).unwrap();
+    for kind in [RecordKind::MLeaderStyle, RecordKind::TableStyle] {
+        let create = changes.iter().position(|c| matches!(c, Change::TableCreate { kind: k, .. } if *k == kind));
+        let entity = changes.iter().position(|c| matches!(c, Change::EntityCreate { .. }));
+        assert!(create.is_some(), "the {kind:?} is created: {changes:?}");
+        assert!(create < entity, "the {kind:?} precedes the entity that names it: {changes:?}");
+    }
+
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.mleader_styles, after.mleader_styles);
+    assert_eq!(applied.table_styles, after.table_styles);
+    assert_eq!(applied.space(&Space::Model), after.space(&Space::Model));
+}
+
+/// Renaming a multileader or table style is one record change; references in model space, the
+/// layouts, block definitions and the current-style header variable follow it.
+#[test]
+fn renaming_multileader_and_table_styles_carries_every_reference() {
+    let mut before = Drawing::new_metric();
+    crate::table::create_mleader_style(&mut before, "NOTE").unwrap();
+    crate::table::create_table_style(&mut before, "SCHEDULE").unwrap();
+    before.header.set_str("CMLEADERSTYLE", "NOTE");
+    before.header.set_str("CTABLESTYLE", "SCHEDULE");
+    before.add(&Space::Model, Common::default(), mleader_using("NOTE")).unwrap();
+    before.add(&Space::Model, Common::default(), table_using("SCHEDULE")).unwrap();
+    let sheet = Space::Paper(before.layouts[0].name.clone());
+    before.add(&sheet, Common::default(), mleader_using("NOTE")).unwrap();
+    let mut block = cadcraft_doc::Block::new("SCHED");
+    block.entities.push(Entity::new(Handle(904), table_using("SCHEDULE")));
+    before.blocks.insert("SCHED".into(), std::sync::Arc::new(block));
+
+    let mut renamed = before.clone();
+    crate::table::rename_mleader_style(&mut renamed, "NOTE", "CALLOUT").unwrap();
+    crate::table::rename_table_style(&mut renamed, "SCHEDULE", "BOM").unwrap();
+    let renames = TableRenames {
+        mleader_styles: vec![("NOTE".into(), "CALLOUT".into())],
+        table_styles: vec![("SCHEDULE".into(), "BOM".into())],
+        ..Default::default()
+    };
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&before);
+    let changes = crate::diff_all(&before, &renamed, &mut registry, &renames).unwrap();
+    for kind in [RecordKind::MLeaderStyle, RecordKind::TableStyle] {
+        assert_eq!(changes.iter().filter(|c| matches!(c, Change::TableRename { kind: k, .. } if *k == kind)).count(), 1, "{changes:?}");
+        assert!(
+            !changes.iter().any(|c| matches!(c, Change::TableCreate { kind: k, .. } | Change::TableDelete { kind: k, .. } if *k == kind)),
+            "a rename is not a recreate: {changes:?}"
+        );
+    }
+
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.mleader_styles, renamed.mleader_styles);
+    assert_eq!(applied.table_styles, renamed.table_styles);
+    assert_eq!(applied.header.str("CMLEADERSTYLE", ""), "CALLOUT");
+    assert_eq!(applied.header.str("CTABLESTYLE", ""), "BOM");
+    let style_of = |drawing: &Drawing| -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for store in std::iter::once(&drawing.model).chain(drawing.layouts.iter().map(|l| &l.entities)) {
+            for entity in store.iter() {
+                match &entity.kind {
+                    EntityKind::MLeader(mleader) => out.push(("mleader".into(), mleader.style.clone())),
+                    EntityKind::Table(table) => out.push(("table".into(), table.style.clone())),
+                    _ => {}
+                }
+            }
+        }
+        for block in drawing.blocks.values() {
+            for entity in block.entities.iter() {
+                if let EntityKind::Table(table) = &entity.kind {
+                    out.push(("block".into(), table.style.clone()));
+                }
+            }
+        }
+        out
+    };
+    assert_eq!(style_of(&applied), style_of(&renamed));
+    assert!(style_of(&applied).iter().all(|(_, style)| style == "CALLOUT" || style == "BOM"), "every reference follows: {:?}", style_of(&applied));
+}
+
+/// A property edit of a dimension, multileader or table style is an update, not a recreate.
+#[test]
+fn dimension_multileader_and_table_style_property_edits_reach_the_replica() {
+    let mut before = Drawing::new_metric();
+    crate::table::create_dim_style(&mut before, "TIGHT").unwrap();
+    crate::table::create_mleader_style(&mut before, "NOTE").unwrap();
+    crate::table::create_table_style(&mut before, "SCHEDULE").unwrap();
+    let mut after = before.clone();
+    after.dim_styles.iter_mut().find(|s| s.name == "TIGHT").unwrap().text_height = 4.0;
+    after.mleader_styles.iter_mut().find(|s| s.name == "NOTE").unwrap().dogleg = 1.5;
+    after.table_styles.iter_mut().find(|s| s.name == "SCHEDULE").unwrap().text_height = 3.0;
+
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&before);
+    let changes = crate::diff_all(&before, &after, &mut registry, &TableRenames::default()).unwrap();
+    for kind in [RecordKind::DimStyle, RecordKind::MLeaderStyle, RecordKind::TableStyle] {
+        assert!(
+            changes.iter().any(|c| matches!(c, Change::RecordUpdate { kind: k, .. } if *k == kind)),
+            "the {kind:?} edit travels as an update: {changes:?}"
+        );
+        assert!(
+            !changes.iter().any(|c| matches!(c, Change::TableCreate { kind: k, .. } | Change::TableDelete { kind: k, .. } if *k == kind)),
+            "a property edit is not a recreate: {changes:?}"
+        );
+    }
+
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.dim_styles, after.dim_styles);
+    assert_eq!(applied.mleader_styles, after.mleader_styles);
+    assert_eq!(applied.table_styles, after.table_styles);
+}
+
+/// Deleting a dimension, multileader or table style is one record change; the built-in ones are
+/// refused, and a deleted style comes back with its properties when an undo recreates it.
+#[test]
+fn deleting_a_dimension_multileader_or_table_style_is_one_change() {
+    let mut before = Drawing::new_metric();
+    crate::table::create_dim_style(&mut before, "TIGHT").unwrap();
+    crate::table::create_mleader_style(&mut before, "NOTE").unwrap();
+    crate::table::create_table_style(&mut before, "SCHEDULE").unwrap();
+    let mut after = before.clone();
+    crate::table::delete_dim_style(&mut after, "TIGHT").unwrap();
+    crate::table::delete_mleader_style(&mut after, "NOTE").unwrap();
+    crate::table::delete_table_style(&mut after, "SCHEDULE").unwrap();
+
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&before);
+    let changes = crate::diff_all(&before, &after, &mut registry, &TableRenames::default()).unwrap();
+    for kind in [RecordKind::DimStyle, RecordKind::MLeaderStyle, RecordKind::TableStyle] {
+        assert!(changes.iter().any(|c| matches!(c, Change::TableDelete { kind: k, .. } if *k == kind)), "the {kind:?} delete travels: {changes:?}");
+    }
+    assert!(!changes.iter().any(|c| matches!(c, Change::EntityDelete { .. })), "none of these records has objects: {changes:?}");
+
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.dim_styles, after.dim_styles);
+    assert_eq!(applied.mleader_styles, after.mleader_styles);
+    assert_eq!(applied.table_styles, after.table_styles);
+
+    // The undo direction: a deleted style comes back as a creation carrying its properties.
+    let mut recreated = after.clone();
+    crate::table::create_dim_style(&mut recreated, "TIGHT").unwrap();
+    recreated.dim_styles.iter_mut().find(|s| s.name == "TIGHT").unwrap().arrow_size = 3.5;
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&after);
+    let undo = crate::diff_all(&after, &recreated, &mut registry, &TableRenames::default()).unwrap();
+    let mut applied = after.clone();
+    apply(&mut applied, &undo).unwrap();
+    assert_eq!(applied.dim_style("TIGHT").map(|s| s.arrow_size), Some(3.5), "the creation carries the properties");
+
+    let mut drawing = Drawing::new_metric();
+    let deletes: [fn(&mut Drawing, &str) -> Result<(), CollabError>; 3] =
+        [crate::table::delete_dim_style, crate::table::delete_mleader_style, crate::table::delete_table_style];
+    for delete in deletes {
+        assert!(matches!(delete(&mut drawing, "Standard"), Err(CollabError::InvalidName(_))), "the built-in style stays");
+    }
+    assert!(matches!(crate::table::rename_dim_style(&mut drawing, "Standard", "X"), Err(CollabError::InvalidName(_))));
+    assert!(matches!(crate::table::rename_mleader_style(&mut drawing, "Standard", "X"), Err(CollabError::InvalidName(_))));
+    assert!(matches!(crate::table::rename_table_style(&mut drawing, "Standard", "X"), Err(CollabError::InvalidName(_))));
+}
+
+/// The new record changes are part of the wire format: they round-trip through JSON with their
+/// kind.
+#[test]
+fn the_dimension_multileader_and_table_style_changes_round_trip_through_json() {
+    let changes = vec![
+        Change::TableRename { kind: RecordKind::DimStyle, id: RecordId(5), from: "TIGHT".into(), to: "SNUG".into() },
+        Change::TableDelete { kind: RecordKind::MLeaderStyle, id: RecordId(6), name: "NOTE".into() },
+        Change::TableCreate { kind: RecordKind::TableStyle, id: RecordId(7), name: "SCHEDULE".into(), properties: None },
+    ];
+    let text = serde_json::to_string(&changes).unwrap();
+    let back: Vec<Change> = serde_json::from_str(&text).unwrap();
+    assert_eq!(back, changes);
+    for kind in ["\"dimStyle\"", "\"mleaderStyle\"", "\"tableStyle\""] {
+        assert!(text.contains(kind), "the {kind} spelling is on the wire: {text}");
+    }
+}
+
+/// A text-style rename repoints the dimension and multileader styles that name it; those edits
+/// now travel as property updates, so a replica's styles follow too.
+#[test]
+fn a_text_style_rename_updates_the_styles_that_name_it() {
+    let mut before = Drawing::new_metric();
+    before.text_styles.push(TextStyle { name: "Notes".into(), ..Default::default() });
+    crate::table::create_dim_style(&mut before, "TEXTED").unwrap();
+    before.dim_styles.iter_mut().find(|s| s.name == "TEXTED").unwrap().text_style = "Notes".into();
+    crate::table::create_mleader_style(&mut before, "CALLOUT").unwrap();
+    before.mleader_styles.iter_mut().find(|s| s.name == "CALLOUT").unwrap().text_style = "Notes".into();
+
+    let mut renamed = before.clone();
+    crate::table::rename_text_style(&mut renamed, "Notes", "Annotations").unwrap();
+    let renames = TableRenames { text_styles: vec![("Notes".into(), "Annotations".into())], ..Default::default() };
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&before);
+    let changes = crate::diff_all(&before, &renamed, &mut registry, &renames).unwrap();
+    for kind in [RecordKind::DimStyle, RecordKind::MLeaderStyle] {
+        assert!(
+            changes.iter().any(|c| matches!(c, Change::RecordUpdate { kind: k, .. } if *k == kind)),
+            "the {kind:?} text style follows as an update: {changes:?}"
+        );
+    }
+
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.dim_styles, renamed.dim_styles);
+    assert_eq!(applied.mleader_styles, renamed.mleader_styles);
+}

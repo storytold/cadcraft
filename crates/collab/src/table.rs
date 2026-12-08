@@ -30,6 +30,16 @@ pub enum RecordKind {
     /// A text style; text, dimensions, multileaders, table cell styles and complex linetypes
     /// name it.
     TextStyle,
+    /// A dimension style; dimensions, leaders, tolerances and the current-style header variable
+    /// name it.
+    #[serde(rename = "dimStyle")]
+    DimStyle,
+    /// A multileader style; multileaders and the current-style header variable name it.
+    #[serde(rename = "mleaderStyle")]
+    MLeaderStyle,
+    /// A table style; tables and the current-style header variable name it.
+    #[serde(rename = "tableStyle")]
+    TableStyle,
 }
 
 /// A record identifier, unique for the session and never reused (ADR 0002).
@@ -85,6 +95,15 @@ impl TableRegistry {
         for style in &drawing.text_styles {
             self.id(RecordKind::TextStyle, &style.name);
         }
+        for style in &drawing.dim_styles {
+            self.id(RecordKind::DimStyle, &style.name);
+        }
+        for style in &drawing.mleader_styles {
+            self.id(RecordKind::MLeaderStyle, &style.name);
+        }
+        for style in &drawing.table_styles {
+            self.id(RecordKind::TableStyle, &style.name);
+        }
     }
 
     /// Forget `name` and keep a tombstone for it.
@@ -122,12 +141,24 @@ pub struct TableRenames {
     pub linetypes: Vec<(String, String)>,
     /// `(from, to)` for text styles.
     pub text_styles: Vec<(String, String)>,
+    /// `(from, to)` for dimension styles.
+    pub dim_styles: Vec<(String, String)>,
+    /// `(from, to)` for multileader styles.
+    pub mleader_styles: Vec<(String, String)>,
+    /// `(from, to)` for table styles.
+    pub table_styles: Vec<(String, String)>,
 }
 
 impl TableRenames {
     /// Whether nothing was renamed.
     pub fn is_empty(&self) -> bool {
-        self.layers.is_empty() && self.layouts.is_empty() && self.linetypes.is_empty() && self.text_styles.is_empty()
+        self.layers.is_empty()
+            && self.layouts.is_empty()
+            && self.linetypes.is_empty()
+            && self.text_styles.is_empty()
+            && self.dim_styles.is_empty()
+            && self.mleader_styles.is_empty()
+            && self.table_styles.is_empty()
     }
 
     /// The new layer name for `from`, case-insensitively.
@@ -143,6 +174,21 @@ impl TableRenames {
     /// The new text style name for `from`, case-insensitively.
     pub fn text_style(&self, from: &str) -> Option<&str> {
         self.text_styles.iter().find(|(old, _)| old.eq_ignore_ascii_case(from)).map(|(_, new)| new.as_str())
+    }
+
+    /// The new dimension style name for `from`, case-insensitively.
+    pub fn dim_style(&self, from: &str) -> Option<&str> {
+        self.dim_styles.iter().find(|(old, _)| old.eq_ignore_ascii_case(from)).map(|(_, new)| new.as_str())
+    }
+
+    /// The new multileader style name for `from`, case-insensitively.
+    pub fn mleader_style(&self, from: &str) -> Option<&str> {
+        self.mleader_styles.iter().find(|(old, _)| old.eq_ignore_ascii_case(from)).map(|(_, new)| new.as_str())
+    }
+
+    /// The new table style name for `from`, case-insensitively.
+    pub fn table_style(&self, from: &str) -> Option<&str> {
+        self.table_styles.iter().find(|(old, _)| old.eq_ignore_ascii_case(from)).map(|(_, new)| new.as_str())
     }
 }
 
@@ -286,8 +332,9 @@ fn remove_from_viewports(drawing: &mut Drawing, name: &str) {
 
 /// A table record whose properties are the whole value and whose identity is its name.
 ///
-/// Layers and layouts keep bespoke change logic (their objects live in a space); linetypes and
-/// text styles are plain records, so one diff loop serves both.
+/// Layers and layouts keep bespoke change logic (their objects live in a space); linetypes, text
+/// styles and the dimension, multileader and table styles are plain records, so one diff loop
+/// serves them all.
 pub(crate) trait NamedRecord: Clone + PartialEq {
     fn name(&self) -> &str;
     fn set_name(&mut self, name: String);
@@ -303,6 +350,33 @@ impl NamedRecord for cadcraft_doc::Linetype {
 }
 
 impl NamedRecord for cadcraft_doc::TextStyle {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn set_name(&mut self, name: String) {
+        self.name = name;
+    }
+}
+
+impl NamedRecord for cadcraft_doc::DimStyle {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn set_name(&mut self, name: String) {
+        self.name = name;
+    }
+}
+
+impl NamedRecord for cadcraft_doc::MLeaderStyle {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn set_name(&mut self, name: String) {
+        self.name = name;
+    }
+}
+
+impl NamedRecord for cadcraft_doc::TableStyle {
     fn name(&self) -> &str {
         &self.name
     }
@@ -525,4 +599,285 @@ fn repoint_text_style(kind: &mut EntityKind, from: &str, to: &str) {
 /// Whether a dimension override sets the text style to `style`.
 fn is_text_style_override(key: &str, value: &serde_json::Value, style: &str) -> bool {
     cadcraft_doc::DimStyle::field_name(key) == Some("textStyle") && value.as_str().is_some_and(|name| name.eq_ignore_ascii_case(style))
+}
+
+/// A name `-DIMSTYLE` accepts for a dimension style: trimmed, not empty, at most 255 characters,
+/// no `<>/\":;?*|,=~`. Mirrors `engine::cmd::dimstyle_cli::usable_dim_style_name`.
+fn valid_dim_style_name(name: &str) -> bool {
+    let name = name.trim();
+    !(name.is_empty() || name.len() > 255 || name.contains(['<', '>', '/', '\\', '"', ':', ';', '?', '*', '|', ',', '=', '`', '~']))
+}
+
+/// A name `RENAME` accepts for a multileader or table style: trimmed, not empty, at most 255
+/// characters, no leading `*`, no `<>/\":;?*|,=`. Mirrors `engine::cmd::props::rename::valid_name`.
+fn valid_named_style(name: &str) -> bool {
+    let name = name.trim();
+    !(name.is_empty()
+        || name.len() > 255
+        || name.starts_with('*')
+        || name.contains(['<', '>', '/', '\\', '"', ':', ';', '?', '*', '|', ',', '=', '`']))
+}
+
+/// Create a dimension style with the default properties; a change set carrying properties fills
+/// them in, as `dimstyle.saveas` does against the current style.
+pub fn create_dim_style(drawing: &mut Drawing, name: &str) -> Result<(), CollabError> {
+    if name.trim().is_empty() {
+        return Err(CollabError::InvalidName("a dimension style name cannot be empty".into()));
+    }
+    if drawing.dim_styles.iter().any(|s| s.name.eq_ignore_ascii_case(name)) {
+        return Err(CollabError::DuplicateName(RecordKind::DimStyle, name.into()));
+    }
+    drawing.dim_styles.push(cadcraft_doc::DimStyle { name: name.into(), ..Default::default() });
+    Ok(())
+}
+
+/// Rename a dimension style and every reference the drawing's `dimstyle.rename` rewrites.
+///
+/// That command repoints dimensions, leaders and tolerances in model space and the layouts, and
+/// dimensions and leaders — but not tolerances — inside block definitions; the replica mirrors
+/// that exactly, so it lands on the authoritative drawing rather than a tidier one. Widening the
+/// cascade starts in the engine, as in `rename_text_style`.
+pub fn rename_dim_style(drawing: &mut Drawing, from: &str, to: &str) -> Result<(), CollabError> {
+    if from.eq_ignore_ascii_case("Standard") {
+        return Err(CollabError::InvalidName("the Standard dimension style cannot be renamed".into()));
+    }
+    if !valid_dim_style_name(to) {
+        return Err(CollabError::InvalidName(format!("`{}` is not a valid dimension style name", to.trim())));
+    }
+    let to = to.trim();
+    if drawing.dim_styles.iter().any(|s| s.name.eq_ignore_ascii_case(to) && !to.eq_ignore_ascii_case(from)) {
+        return Err(CollabError::DuplicateName(RecordKind::DimStyle, to.into()));
+    }
+    let record = drawing
+        .dim_styles
+        .iter_mut()
+        .find(|s| s.name.eq_ignore_ascii_case(from))
+        .ok_or_else(|| CollabError::NoRecord(RecordKind::DimStyle, from.into()))?;
+    record.name = to.into();
+
+    if drawing.header.str("DIMSTYLE", "Standard").eq_ignore_ascii_case(from) {
+        drawing.header.set_str("DIMSTYLE", to);
+    }
+    for store in std::iter::once(&mut drawing.model).chain(drawing.layouts.iter_mut().map(|l| &mut l.entities)) {
+        let handles: Vec<Handle> = store.iter().filter(|e| uses_dim_style(&e.kind, from)).map(|e| e.handle).collect();
+        for handle in handles {
+            store.modify(handle, |e| repoint_dim_style(&mut e.kind, from, to));
+        }
+    }
+    for block in drawing.blocks.values_mut() {
+        let block = Arc::make_mut(block);
+        let handles: Vec<Handle> = block.entities.iter().filter(|e| uses_dim_style_in_block(&e.kind, from)).map(|e| e.handle).collect();
+        for handle in handles {
+            block.entities.modify(handle, |e| repoint_dim_style_in_block(&mut e.kind, from, to));
+        }
+    }
+    Ok(())
+}
+
+/// Delete a dimension style. `Standard` stays, as in `PURGE`; the in-use check belongs to the
+/// authoritative command that produced the change, not to the replica.
+pub fn delete_dim_style(drawing: &mut Drawing, name: &str) -> Result<(), CollabError> {
+    if name.eq_ignore_ascii_case("Standard") {
+        return Err(CollabError::InvalidName("the Standard dimension style cannot be deleted".into()));
+    }
+    let before = drawing.dim_styles.len();
+    drawing.dim_styles.retain(|s| !s.name.eq_ignore_ascii_case(name));
+    if drawing.dim_styles.len() == before {
+        return Err(CollabError::NoRecord(RecordKind::DimStyle, name.into()));
+    }
+    Ok(())
+}
+
+/// Create a multileader style with the default properties; a change set carrying properties
+/// fills them in.
+pub fn create_mleader_style(drawing: &mut Drawing, name: &str) -> Result<(), CollabError> {
+    if name.trim().is_empty() {
+        return Err(CollabError::InvalidName("a multileader style name cannot be empty".into()));
+    }
+    if drawing.mleader_styles.iter().any(|s| s.name.eq_ignore_ascii_case(name)) {
+        return Err(CollabError::DuplicateName(RecordKind::MLeaderStyle, name.into()));
+    }
+    drawing.mleader_styles.push(cadcraft_doc::MLeaderStyle { name: name.into(), ..Default::default() });
+    Ok(())
+}
+
+/// Rename a multileader style: the current-style header variable and every multileader, in model
+/// space, the layouts and block definitions, as `RENAME` does.
+pub fn rename_mleader_style(drawing: &mut Drawing, from: &str, to: &str) -> Result<(), CollabError> {
+    if from.eq_ignore_ascii_case("Standard") {
+        return Err(CollabError::InvalidName("the Standard multileader style cannot be renamed".into()));
+    }
+    if !valid_named_style(to) {
+        return Err(CollabError::InvalidName(format!("`{}` is not a valid multileader style name", to.trim())));
+    }
+    let to = to.trim();
+    if drawing.mleader_styles.iter().any(|s| s.name.eq_ignore_ascii_case(to) && !to.eq_ignore_ascii_case(from)) {
+        return Err(CollabError::DuplicateName(RecordKind::MLeaderStyle, to.into()));
+    }
+    let record = drawing
+        .mleader_styles
+        .iter_mut()
+        .find(|s| s.name.eq_ignore_ascii_case(from))
+        .ok_or_else(|| CollabError::NoRecord(RecordKind::MLeaderStyle, from.into()))?;
+    record.name = to.into();
+
+    if drawing.header.str("CMLEADERSTYLE", "Standard").eq_ignore_ascii_case(from) {
+        drawing.header.set_str("CMLEADERSTYLE", to);
+    }
+    repoint_entities(drawing, &|kind| uses_mleader_style(kind, from), &mut |kind| repoint_mleader_style(kind, from, to));
+    Ok(())
+}
+
+/// Delete a multileader style. `Standard` stays; the in-use check belongs to `PURGE`.
+pub fn delete_mleader_style(drawing: &mut Drawing, name: &str) -> Result<(), CollabError> {
+    if name.eq_ignore_ascii_case("Standard") {
+        return Err(CollabError::InvalidName("the Standard multileader style cannot be deleted".into()));
+    }
+    let before = drawing.mleader_styles.len();
+    drawing.mleader_styles.retain(|s| !s.name.eq_ignore_ascii_case(name));
+    if drawing.mleader_styles.len() == before {
+        return Err(CollabError::NoRecord(RecordKind::MLeaderStyle, name.into()));
+    }
+    Ok(())
+}
+
+/// Create a table style with the default properties; a change set carrying properties fills them
+/// in.
+pub fn create_table_style(drawing: &mut Drawing, name: &str) -> Result<(), CollabError> {
+    if name.trim().is_empty() {
+        return Err(CollabError::InvalidName("a table style name cannot be empty".into()));
+    }
+    if drawing.table_styles.iter().any(|s| s.name.eq_ignore_ascii_case(name)) {
+        return Err(CollabError::DuplicateName(RecordKind::TableStyle, name.into()));
+    }
+    drawing.table_styles.push(cadcraft_doc::TableStyle { name: name.into(), ..Default::default() });
+    Ok(())
+}
+
+/// Rename a table style: the current-style header variable and every table, in model space, the
+/// layouts and block definitions, as `RENAME` does.
+pub fn rename_table_style(drawing: &mut Drawing, from: &str, to: &str) -> Result<(), CollabError> {
+    if from.eq_ignore_ascii_case("Standard") {
+        return Err(CollabError::InvalidName("the Standard table style cannot be renamed".into()));
+    }
+    if !valid_named_style(to) {
+        return Err(CollabError::InvalidName(format!("`{}` is not a valid table style name", to.trim())));
+    }
+    let to = to.trim();
+    if drawing.table_styles.iter().any(|s| s.name.eq_ignore_ascii_case(to) && !to.eq_ignore_ascii_case(from)) {
+        return Err(CollabError::DuplicateName(RecordKind::TableStyle, to.into()));
+    }
+    let record = drawing
+        .table_styles
+        .iter_mut()
+        .find(|s| s.name.eq_ignore_ascii_case(from))
+        .ok_or_else(|| CollabError::NoRecord(RecordKind::TableStyle, from.into()))?;
+    record.name = to.into();
+
+    if drawing.header.str("CTABLESTYLE", "Standard").eq_ignore_ascii_case(from) {
+        drawing.header.set_str("CTABLESTYLE", to);
+    }
+    repoint_entities(drawing, &|kind| uses_table_style(kind, from), &mut |kind| repoint_table_style(kind, from, to));
+    Ok(())
+}
+
+/// Delete a table style. `Standard` stays; the in-use check belongs to `PURGE`.
+pub fn delete_table_style(drawing: &mut Drawing, name: &str) -> Result<(), CollabError> {
+    if name.eq_ignore_ascii_case("Standard") {
+        return Err(CollabError::InvalidName("the Standard table style cannot be deleted".into()));
+    }
+    let before = drawing.table_styles.len();
+    drawing.table_styles.retain(|s| !s.name.eq_ignore_ascii_case(name));
+    if drawing.table_styles.len() == before {
+        return Err(CollabError::NoRecord(RecordKind::TableStyle, name.into()));
+    }
+    Ok(())
+}
+
+/// Repoint every entity the predicate selects, in model space, the layouts and block definitions.
+fn repoint_entities(drawing: &mut Drawing, uses: &dyn Fn(&EntityKind) -> bool, fix: &dyn Fn(&mut EntityKind)) {
+    for store in std::iter::once(&mut drawing.model).chain(drawing.layouts.iter_mut().map(|l| &mut l.entities)) {
+        let handles: Vec<Handle> = store.iter().filter(|e| uses(&e.kind)).map(|e| e.handle).collect();
+        for handle in handles {
+            store.modify(handle, |e| fix(&mut e.kind));
+        }
+    }
+    for block in drawing.blocks.values_mut() {
+        let block = Arc::make_mut(block);
+        let selected: Vec<Handle> = block.entities.iter().filter(|e| uses(&e.kind)).map(|e| e.handle).collect();
+        for handle in selected {
+            block.entities.modify(handle, |e| fix(&mut e.kind));
+        }
+    }
+}
+
+/// Whether a dimension, leader or tolerance names `style`.
+fn uses_dim_style(kind: &EntityKind, style: &str) -> bool {
+    let uses = |name: &str| name.eq_ignore_ascii_case(style);
+    match kind {
+        EntityKind::Dimension(dimension) => uses(&dimension.style),
+        EntityKind::Leader(leader) => uses(&leader.style),
+        EntityKind::Tolerance(tolerance) => uses(&tolerance.style),
+        _ => false,
+    }
+}
+
+/// Whether a block entity names `style` as `dimstyle.rename` sees it: dimensions and leaders, not
+/// tolerances.
+fn uses_dim_style_in_block(kind: &EntityKind, style: &str) -> bool {
+    match kind {
+        EntityKind::Dimension(_) | EntityKind::Leader(_) => uses_dim_style(kind, style),
+        _ => false,
+    }
+}
+
+/// Point a dimension, leader or tolerance's dimension-style reference at `to`.
+fn repoint_dim_style(kind: &mut EntityKind, from: &str, to: &str) {
+    let fix = |name: &mut String| {
+        if name.eq_ignore_ascii_case(from) {
+            *name = to.into();
+        }
+    };
+    match kind {
+        EntityKind::Dimension(dimension) => fix(&mut dimension.style),
+        EntityKind::Leader(leader) => fix(&mut leader.style),
+        EntityKind::Tolerance(tolerance) => fix(&mut tolerance.style),
+        _ => {}
+    }
+}
+
+/// Point a block dimension or leader at `to`, leaving a tolerance as the engine leaves it.
+fn repoint_dim_style_in_block(kind: &mut EntityKind, from: &str, to: &str) {
+    match kind {
+        EntityKind::Dimension(_) | EntityKind::Leader(_) => repoint_dim_style(kind, from, to),
+        _ => {}
+    }
+}
+
+/// Whether a multileader names `style`.
+fn uses_mleader_style(kind: &EntityKind, style: &str) -> bool {
+    matches!(kind, EntityKind::MLeader(mleader) if mleader.style.eq_ignore_ascii_case(style))
+}
+
+/// Point a multileader's style reference at `to`.
+fn repoint_mleader_style(kind: &mut EntityKind, from: &str, to: &str) {
+    if let EntityKind::MLeader(mleader) = kind
+        && mleader.style.eq_ignore_ascii_case(from)
+    {
+        mleader.style = to.into();
+    }
+}
+
+/// Whether a table names `style`.
+fn uses_table_style(kind: &EntityKind, style: &str) -> bool {
+    matches!(kind, EntityKind::Table(table) if table.style.eq_ignore_ascii_case(style))
+}
+
+/// Point a table's style reference at `to`.
+fn repoint_table_style(kind: &mut EntityKind, from: &str, to: &str) {
+    if let EntityKind::Table(table) = kind
+        && table.style.eq_ignore_ascii_case(from)
+    {
+        table.style = to.into();
+    }
 }

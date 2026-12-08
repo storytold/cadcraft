@@ -140,10 +140,14 @@ pub fn diff_header(before: &Drawing, after: &Drawing) -> Vec<Change> {
 
 /// Named records created or deleted between the two states, plus the renames the server declared.
 pub fn diff_tables(before: &Drawing, after: &Drawing, registry: &mut TableRegistry, renames: &TableRenames) -> Vec<Change> {
-    // Linetypes and text styles come first: a layer, an entity or a block definition created or
-    // edited in the same set may name one of them.
+    // Linetypes and text styles come first: a layer, a style, an entity or a block definition
+    // created or edited in the same set may name one of them. The dimension, multileader and
+    // table styles follow the text styles they reference and still precede every entity change.
     let mut changes = diff_records(RecordKind::Linetype, &before.linetypes, &after.linetypes, &renames.linetypes, registry);
     changes.extend(diff_records(RecordKind::TextStyle, &before.text_styles, &after.text_styles, &renames.text_styles, registry));
+    changes.extend(diff_records(RecordKind::DimStyle, &before.dim_styles, &after.dim_styles, &renames.dim_styles, registry));
+    changes.extend(diff_records(RecordKind::MLeaderStyle, &before.mleader_styles, &after.mleader_styles, &renames.mleader_styles, registry));
+    changes.extend(diff_records(RecordKind::TableStyle, &before.table_styles, &after.table_styles, &renames.table_styles, registry));
     let renamed_from: HashSet<String> = renames.layers.iter().map(|(from, _)| from.to_ascii_lowercase()).collect();
     let renamed_to: HashSet<String> = renames.layers.iter().map(|(_, to)| to.to_ascii_lowercase()).collect();
     let old_layers: HashMap<String, &cadcraft_doc::Layer> = before.layers.iter().map(|l| (l.name.to_ascii_lowercase(), l)).collect();
@@ -234,9 +238,9 @@ pub fn diff_tables(before: &Drawing, after: &Drawing, registry: &mut TableRegist
 
 /// The changes to a plain named table: creations, renames, property updates and deletions.
 ///
-/// Neither a linetype nor a text style has objects of its own, so its deletion has no cascade to
-/// sequence: `diff_all` still puts it among the table deletions at the end, where nothing in the
-/// set can still name it.
+/// None of these records (a linetype, a text style, a dimension/multileader/table style) has
+/// objects of its own, so its deletion has no cascade to sequence: `diff_all` still puts it among
+/// the table deletions at the end, where nothing in the set can still name it.
 fn diff_records<T: NamedRecord + Serialize>(
     kind: RecordKind,
     before: &[T],
