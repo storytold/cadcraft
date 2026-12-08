@@ -90,7 +90,7 @@ pub fn profile(s: &Session) -> Value {
 }
 
 /// The profile variables the drawing keeps in its header rather than in the session's settings.
-const DRAWING_VARS: &[&str] = &["SNAPUNIT", "GRIDUNIT"];
+pub const DRAWING_VARS: &[&str] = &["SNAPUNIT", "GRIDUNIT"];
 
 /// Set the profile variables named in `values` (an object; other keys are refused). All or
 /// nothing: one bad name or value leaves every setting, and the drawing, as they were.
@@ -190,6 +190,7 @@ fn run_options(s: &mut Session, p: &Value) -> Result<Value> {
         let mut v = profile(s);
         if let Some(m) = v.as_object_mut() {
             m.insert("message".into(), json!("Options: change profile settings with SETVAR, or OPTIONS {\"NAME\": value}"));
+            m.insert("defaults_file".into(), json!(crate::launch_defaults::template(s)));
         }
         return Ok(v);
     }

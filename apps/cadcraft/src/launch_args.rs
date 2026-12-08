@@ -21,8 +21,8 @@ pub(crate) struct LaunchArgs {
     // allow_negative_numbers makes `--control -1` a bad value rather than a missing one.
     #[arg(long, value_name = "PORT", env = "CADCRAFT_CONTROL_PORT", value_parser = control_port, allow_negative_numbers = true)]
     pub(crate) control: Option<u16>,
-    /// Set QNEWTEMPLATE and DIMLAYER at start from the NAME=value lines of this text file, over the
-    /// saved profile. A name left out of the file is not touched
+    /// Set profile variables at start (QNEWTEMPLATE, DIMLAYER, OSMODE… as OPTIONS lists them) from the
+    /// NAME=value lines of this text file, over the saved profile. A name left out is not touched
     #[arg(long, value_name = "FILE")]
     pub(crate) defaults: Option<PathBuf>,
     /// Open with the sample drawing
