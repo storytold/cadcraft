@@ -1437,6 +1437,36 @@ fn review_block_editor_discard_does_not_take_the_workspace_from_a_held_line() {
 }
 
 #[test]
+fn review_block_editor_discard_does_not_take_the_workspace_from_a_line_answered_by_lisp() {
+    use cadcraft_engine::EngineError;
+    let mut s = Session::new();
+    s.lisp_by_frames(true);
+    s.execute("line", &json!({"points": [[0, 1], [10, 1]]})).unwrap();
+    let handle = handles(&s)[0];
+    s.execute("block", &json!({"name":"K","base":[0,0],"handles":[handle.hex()],"keep":"delete"})).unwrap();
+    s.execute("line", &json!({"points": [[0, 4], [10, 4]]})).unwrap();
+    let host = s.state().unwrap().doc.clone();
+    s.execute("bedit", &json!({"name":"K"})).unwrap();
+    let editor = s.state().unwrap().doc.clone();
+    s.start("line").unwrap();
+    s.cmdline(r#"(progn (setq i 0) (while (< i 600000) (setq i (1+ i))) '(0 7))"#).unwrap();
+    assert!(s.lisp_answers_prompt(), "the routine's value answers LINE's point prompt");
+    let line_prompt = s.prompt_text();
+    let history = host_undo_len(&s);
+    assert!(matches!(s.execute("bclose", &json!({"save":false})), Err(EngineError::Busy(_))));
+    assert!(std::sync::Arc::ptr_eq(&editor, &s.state().unwrap().doc), "the editor workspace is still active");
+    assert_eq!(s.prompt_text(), line_prompt);
+    assert_eq!(host_undo_len(&s), history, "the refused discard pushed no history");
+    assert!(s.lisp_answers_prompt(), "the answer still answers LINE");
+    // The answer and LINE finish: an ordinary discard then returns to the host drawing.
+    s.lisp_settle_answer();
+    s.cancel();
+    assert!(s.running.is_none() && !s.lisp_running());
+    s.execute("bclose", &json!({"save":false})).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&host, &s.state().unwrap().doc), "discard restores the host drawing");
+}
+
+#[test]
 fn review_paused_line_takes_its_underscore_undo_keyword() {
     let mut s = Session::new();
     s.cmdline(r#"(progn (command "_.LINE" "0,0" "10,0" pause) (princ))"#).unwrap();

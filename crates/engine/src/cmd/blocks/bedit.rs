@@ -267,9 +267,10 @@ fn run_bsaveas(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn close(s: &mut Session, save: bool) -> Result<Value> {
-    // A command holding the routine's prompt still owns an editor snapshot. Do not swap the
-    // workspace out from under it, even for a discard that does not save a block.
-    if s.lisp_holds_prompt() {
+    // A running command that holds the routine's prompt, or that the routine's answer is
+    // answering, owns an editor snapshot. Do not swap the workspace out from under it, even for
+    // a discard that does not save a block.
+    if s.lisp_holds_prompt() || s.lisp_held_by_command() {
         return Err(crate::EngineError::Busy("bclose".into()));
     }
     let st = s.state()?;

@@ -1473,12 +1473,13 @@ impl CadApp {
             // step, and the routine's prompt is put back after it. A request already held keeps
             // its place, so nothing overtakes it.
             //
-            // A routine paused in the command is ended by the undo routes themselves, as
-            // `engine.execute` does: they cancel the command before performing the requested
-            // Undo or Redo. A yielding routine is still held, and one at
-            // a prompt of its own is told the request did not run.
+            // A routine that the command holds, paused in it or answering its prompt, is ended
+            // by the undo routes themselves, as `engine.execute` does: they settle the answer or
+            // cancel the command before performing the requested Undo or Redo. A routine yielding
+            // on its own is still held, and one at a prompt of its own is told the request did not
+            // run.
             let behind = !self.deferred.is_empty();
-            let ends = spec.ends_running_command && self.session.lisp_paused_in_command();
+            let ends = spec.ends_running_command && self.session.lisp_held_by_command();
             let waits = self.session.lisp_busy() && !ends;
             let blocked = self.session.lisp_running() && !ends && !own_step;
             if roots.is_none() && (waits || !blocked) && (behind || (waits && !own_step)) {
@@ -2204,6 +2205,36 @@ mod tests {
         assert_eq!(reply["result"]["undone"], json!(["LISP"]), "{reply}");
         assert_eq!(lines(&app), 1, "the routine's step is taken back");
         assert!(app.session.running.is_none() && !app.session.lisp_running(), "the command and its routine ended");
+    }
+
+    /// A control U requested ahead of later input in the same batch is not deferred when a
+    /// yielding LISP expression answers LINE's prompt: it ends that command first, in order.
+    #[test]
+    fn review_control_undo_ends_a_line_answered_by_lisp_before_later_input() {
+        use std::time::Duration;
+
+        use crate::control::ControlRequest;
+
+        let lines = |a: &CadApp| a.session.doc().map(cadcraft_doc::Drawing::entity_count).unwrap_or_default();
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.new_drawing(false);
+        app.session.execute("line", &json!({ "points": [[0.0, 0.0], [10.0, 0.0]] })).unwrap();
+        app.session.start("line").unwrap();
+        app.session.cmdline("(progn (setq i 0) (while (< i 600000) (setq i (1+ i))) '(10.0 10.0))").unwrap();
+        assert!(app.session.lisp_answers_prompt(), "the expression's value answers LINE's point prompt");
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let (undo, undo_reply) = ControlRequest::new("engine.execute", json!({ "command": "u" }));
+        app.answer_control(&ctx, undo, None);
+        assert!(app.deferred.is_empty(), "U ends the command it is asked to undo, in order");
+        let reply = undo_reply.wait(Duration::from_secs(1));
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(app.session.running.is_none() && !app.session.lisp_running(), "U ended LINE and its answer");
+        let before = lines(&app);
+        let (input, input_reply) = ControlRequest::new("cmdline.input", json!({ "text": "0,0" }));
+        app.answer_control(&ctx, input, None);
+        let input_reply = input_reply.wait(Duration::from_secs(1));
+        assert_eq!(lines(&app), before, "the later input did not answer the ended command: {input_reply}");
     }
 
     /// While the routine waits for its own point, a viewport write is told it did not run instead
