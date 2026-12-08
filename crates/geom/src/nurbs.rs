@@ -17,6 +17,10 @@ pub const MAX_EDIT_DEGREE: usize = 25;
 const MAX_EDIT_CONTROL: usize = 50_000;
 /// Most knot insertions one split makes (the degree of any spline drawn in practice).
 const MAX_SPLIT_INSERTS: usize = 64;
+/// Samples [`Spline::nearest_param`] spreads over the whole range (and the most in one knot span).
+const NEAREST_SAMPLES: usize = 400;
+/// Up to this many knot spans each get four samples of their own; a longer spline gets one a span.
+const NEAREST_FINE_SPANS: usize = 4096;
 /// Most control points a Bézier decomposition (and so a degree elevation or join) produces.
 const MAX_DECOMPOSED: usize = 10_000;
 
@@ -323,6 +327,60 @@ impl Spline {
         }
         let (l, r) = self.split_raw(t)?;
         (l.is_valid() && r.is_valid()).then_some((l, r))
+    }
+
+    /// Parameter of the point of the curve nearest `p`. The curve is sampled over its whole
+    /// range and inside every knot span, so a span that is short in parameter but long on the
+    /// drawing is not stepped over; the best sample is then refined between its two neighbours.
+    /// An invalid spline gives the start of its range.
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "Sample counts are clamped to NEAREST_SAMPLES, so they are exact as f64 and fit a usize."
+    )]
+    pub fn nearest_param(&self, p: Vec2) -> f64 {
+        let (lo, hi) = self.domain();
+        if !self.is_valid() || hi <= lo {
+            return lo;
+        }
+        let dist = |t: f64| self.eval_valid(t, lo, hi).dist(p);
+        let spans = self.knots.get(self.degree..=self.control.len()).unwrap_or(&[]);
+        let per_span = if spans.len() <= NEAREST_FINE_SPANS { 4 } else { 1 };
+        // The best sample so far: its distance and parameter, and the samples before and after it.
+        let mut best = (dist(lo), lo, lo, lo);
+        let (mut prev, mut wants_next) = (lo, true);
+        for w in spans.windows(2) {
+            let &[a, b] = w else { continue };
+            if b <= a {
+                continue;
+            }
+            let share = NEAREST_SAMPLES as f64 * (b - a) / (hi - lo);
+            let n = (share.ceil() as usize).clamp(per_span, NEAREST_SAMPLES);
+            for i in 1..=n {
+                let t = a + (b - a) * (i as f64 / n as f64);
+                if wants_next {
+                    best.3 = t;
+                    wants_next = false;
+                }
+                let d = dist(t);
+                if d < best.0 {
+                    best = (d, t, prev, t);
+                    wants_next = true;
+                }
+                prev = t;
+            }
+        }
+        let (mut a, mut b) = (best.2, best.3);
+        for _ in 0..60 {
+            let (m1, m2) = (a + (b - a) / 3.0, b - (b - a) / 3.0);
+            if dist(m1) < dist(m2) {
+                b = m2;
+            } else {
+                a = m1;
+            }
+        }
+        (a + b) / 2.0
     }
 
     /// The open piece between parameters `a < b`.
