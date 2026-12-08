@@ -127,7 +127,8 @@
   шагов (`fmt`, `clippy`, `test`, `collab`, `i18n`, `assets`, `layers`,
   `wasm`) прошли; job красный только на `git diff --exit-code -- Cargo.lock`:
   cargo пересортировал `cadcraft-color` (alphabetical member order), порядок
-  применён отдельным коммитом.
+  применён отдельным коммитом (`abc0c356`). 47988785723 на `79ffdf14` —
+  `success`: все восемь шагов и `Lockfile unchanged`; гейт на голове закрыт.
 - `cargo fmt --all`: расхождения настоящие (переносы, которые stable rustfmt
   1.11 склеивает), исправлены коммитом `3a086ff5`; локальный
   `cargo fmt --all -- --check` чист.
@@ -150,9 +151,9 @@
 
 ## Next session
 
-1. Гейт в `copoka/cadcraft` PR #1: все восемь шагов зелёные на `dd0ce664`
-   (47984852030); последний пуш — Cargo.lock-порядок и docs, дождаться его
-   прогона. Красное — чинить в ветке, каждый пуш перезапускает прогон.
+1. Гейт в `copoka/cadcraft` PR #1 закрыт: 47988785723 на `79ffdf14` —
+   `success` (восемь шагов и `Lockfile unchanged`). Каждый следующий пуш
+   запускает новый прогон; красное — чинить в ветке.
 2. `impl Transport` для сокета и host-bridge — драйвер, сессия и presence не
    меняются; presence уже публикуется через `Collab::publish`, окно есть.
 3. UI-гейт viewer'а: роль видна в окне участников; команды и undo гасить по
