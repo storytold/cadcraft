@@ -400,6 +400,7 @@ pub(crate) fn outline(lines: &[&str]) -> Option<Vec<HatchLoop>> {
         return None;
     }
     let mut loops: Vec<Vec<[f64; 3]>> = Vec::new();
+    let mut total_points = 0usize;
     let mut next = Some(link(fd.get(1))??);
     while let Some(li) = next {
         if loops.len() >= MAX_REGION_LOOPS {
@@ -410,7 +411,12 @@ pub(crate) fn outline(lines: &[&str]) -> Option<Vec<HatchLoop>> {
             return None;
         }
         let first = link(ld.get(1))??;
-        loops.push(tidy(loop_points(&sat, first, li)?)?);
+        let pts = loop_points(&sat, first, li)?;
+        total_points += pts.len();
+        if total_points > MAX_POINTS {
+            return None;
+        }
+        loops.push(tidy(pts)?);
         next = link(ld.first())?;
     }
     if loops.is_empty() || loops.iter().map(Vec::len).sum::<usize>() > MAX_POINTS {
