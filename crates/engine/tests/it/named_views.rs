@@ -273,3 +273,20 @@ fn zoomfactor_scales_the_wheel() {
     assert!(close(s.wheel_zoom_factor(-50.0), 1.0 / at3));
     assert_eq!(s.wheel_zoom_factor(f64::INFINITY), 1.0);
 }
+
+#[test]
+fn zoomwheel_reverses_the_wheel_direction_only() {
+    let mut s = session();
+    assert_eq!(s.execute("getvar", &json!({ "name": "ZOOMWHEEL" })).unwrap()["value"], json!(0));
+    let (fwd, back) = (s.wheel_zoom_factor(50.0), s.wheel_zoom_factor(-50.0));
+    assert!(fwd > 1.0 && back < 1.0);
+    for bad in [json!(2), json!(-1), json!("x")] {
+        assert!(s.execute("setvar", &json!({ "name": "ZOOMWHEEL", "value": bad })).is_err());
+    }
+    s.execute("setvar", &json!({ "name": "ZOOMWHEEL", "value": 1 })).unwrap();
+    assert_eq!(s.execute("getvar", &json!({ "name": "ZOOMWHEEL" })).unwrap()["value"], json!(1));
+    // Reversed: the same step in the other direction, and the size of a step is unchanged.
+    assert!(close(s.wheel_zoom_factor(50.0), back) && close(s.wheel_zoom_factor(-50.0), fwd));
+    // The setting travels with the session's settings.
+    assert_eq!(s.summary()["settings"]["zoomwheel"], json!(true));
+}

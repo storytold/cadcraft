@@ -704,14 +704,17 @@ impl Session {
         st.set_view_quiet(View { center: v.center - Vec2::new(dx / scale, -dy / scale).rotate(-v.twist), ..v });
         Ok(())
     }
-    /// The zoom of a mouse wheel scroll by `delta` points (up zooms in): ZOOMFACTOR scales it
+    /// The zoom of a mouse wheel scroll by `delta` points (up zooms in, unless ZOOMWHEEL is 1, which
+    /// reverses it): ZOOMFACTOR scales it. Only the mouse wheel calls this; pinch and the 3D mouse
+    /// zoom by other routes.
     /// (60, the default, zooms about 18% per wheel step).
     pub fn wheel_zoom_factor(&self, delta: f64) -> f64 {
         if !delta.is_finite() {
             return 1.0;
         }
         let k = f64::from(self.settings.zoomfactor.clamp(3, 100)) / 60.0;
-        (delta / 300.0 * k).clamp(-40.0, 40.0).exp()
+        let sign = if self.settings.zoomwheel { -1.0 } else { 1.0 };
+        (sign * delta / 300.0 * k).clamp(-40.0, 40.0).exp()
     }
 }
 
