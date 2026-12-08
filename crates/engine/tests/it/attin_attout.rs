@@ -157,7 +157,7 @@ fn malformed_or_oversized_files_change_nothing() {
         format!("Name\tHandle\tPART\tQTY\r\n{good}\r\nVALVE\t\"open\t1\t2\r\n"),
         format!("Name\tHandle\tPART\tQTY\r\n{good}\r\nVALVE\t{}\tshort\r\n", valves[1].hex()),
         format!("Name\tHandle\tPART\tQTY\r\n{good}\r\n{good}\r\n"),
-        format!("Name\tPART\tQTY\r\nVALVE\tCHANGED\t9\r\n"),
+        "Name\tPART\tQTY\r\nVALVE\tCHANGED\t9\r\n".to_string(),
         format!("Name\tHandle\tPART\tpart\r\n{good}\r\n"),
         format!("Name\tHandle\tPART\tQTY\r\n{good}\r\nVALVE\t{}\t6\" pipe\t1\r\n", valves[1].hex()),
         format!("Name\tHandle\tPART\tQTY\r\nVALVE\t{h}\t{}\t9\r\n", "x".repeat(70_000)),

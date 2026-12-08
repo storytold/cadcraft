@@ -41,7 +41,7 @@ pub(super) fn attin_spec() -> CommandSpec {
 fn parse(text: &str) -> Result<Vec<Vec<String>>> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     // ATTOUT quotes every field holding a quote, so its files hold quotes in pairs.
-    if text.matches('"').count() % 2 != 0 {
+    if !text.matches('"').count().is_multiple_of(2) {
         return Err(bad("attin", "a quote is not closed (quotes in a value must be doubled inside a quoted field)"));
     }
     let mut rows: Vec<Vec<String>> = Vec::new();
