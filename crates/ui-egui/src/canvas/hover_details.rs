@@ -246,7 +246,9 @@ pub(super) fn describe(app: &CadApp, h: Handle, at: Option<Vec2>) -> Option<(Str
 /// cursor on screen, `at` the same point in the drawing.
 pub(super) fn update(app: &mut CadApp, now: f64, screen: Pos2, at: Option<Vec2>) {
     // Only between commands: while a command asks for objects, the card would cover what is picked.
-    let idle = app.session.running.is_none();
+    // And only where the hover highlight shows (SELECTIONPREVIEW): selection cycling can set
+    // the hovered object even with the preview off.
+    let idle = app.session.running.is_none() && app.session.previews_selection();
     let hover = app.canvas.hover.filter(|_| app.options.hover_details && idle && app.canvas.cycle.is_none());
     let (Some(h), Ok(st)) = (hover, app.session.state()) else {
         clear(app);
