@@ -96,11 +96,14 @@ pub(crate) fn read_table_style(name: &str, tags: &[Tag]) -> TableStyle {
         i = next;
     }
     let data_h = blocks.first().and_then(|b| first(140, b)).filter(|h| *h > 0.0);
+    // A group 280 before the description (3) is the class version. Title suppression
+    // uses another 280 after it. Older writers sometimes omit the description.
+    let properties = head.iter().position(|t| t.code == 3).map_or(head, |i| &head[i + 1..]);
     let mut st = TableStyle {
         name: name.to_string(),
         text_height: data_h.unwrap_or(def.text_height),
         margin: first(40, head).filter(|m| *m >= 0.0).unwrap_or(def.margin),
-        title: head.iter().find(|t| t.code == 280).map(Tag::i64).unwrap_or(0) == 0,
+        title: properties.iter().find(|t| t.code == 280).map(Tag::i64).unwrap_or(0) == 0,
         header: head.iter().find(|t| t.code == 281).map(Tag::i64).unwrap_or(0) == 0,
         cell_styles: Vec::new(),
     };

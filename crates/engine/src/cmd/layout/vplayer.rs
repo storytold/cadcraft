@@ -107,7 +107,7 @@ fn parse_color(t: &str) -> Result<Color> {
 /// The viewport under a picked point: the point is on the sheet in paper space, and in the
 /// active viewport's model space inside it (mapped back to the sheet).
 fn viewport_at(s: &Session, p: Vec2) -> Option<Handle> {
-    let st = s.state().ok()?;
+    let st = s.try_state()?;
     let at = match st.active_viewport() {
         Some((_, vp)) => vp.model_to_paper(p),
         None => p,
@@ -116,7 +116,7 @@ fn viewport_at(s: &Session, p: Vec2) -> Option<Handle> {
 }
 
 fn active(s: &Session) -> Option<Handle> {
-    s.state().ok()?.active_viewport().map(|(h, _)| h)
+    s.try_state()?.active_viewport().map(|(h, _)| h)
 }
 
 impl VplayerM {
@@ -141,7 +141,7 @@ impl VplayerM {
     }
 
     fn list(s: &mut Session, h: Handle) {
-        let Some(v) = super::layout_viewports(s).ok().and_then(|vs| vs.into_iter().find(|(x, _)| *x == h)).map(|(_, v)| v) else { return };
+        let Some(v) = super::try_layout_viewports(s).and_then(|vs| vs.into_iter().find(|(x, _)| *x == h)).map(|(_, v)| v) else { return };
         s.echo(format!("Layers currently frozen in viewport {}:", v.id));
         if v.frozen_layers.is_empty() {
             s.echo("  (none)");
@@ -162,7 +162,7 @@ impl VplayerM {
             Change::Freeze => calls.push(json!({ "handles": handles, "freeze": layers })),
             Change::Thaw => calls.push(json!({ "handles": handles, "thaw": layers })),
             Change::Reset => {
-                let Ok(d) = s.doc() else { return };
+                let Some(d) = s.try_doc() else { return };
                 let (frz, thaw): (Vec<String>, Vec<String>) = layers.iter().cloned().partition(|n| d.layer(n).is_some_and(|l| l.vp_freeze_new));
                 calls.push(json!({ "handles": handles, "freeze": frz, "thaw": thaw }));
             }
@@ -238,7 +238,7 @@ impl VplayerM {
                         return Err(retry("Invalid option keyword."));
                     }
                 };
-                let all: Vec<Handle> = super::layout_viewports(s).map(|v| v.into_iter().map(|(h, _)| h).collect()).unwrap_or_default();
+                let all: Vec<Handle> = super::try_layout_viewports(s).map(|v| v.into_iter().map(|(h, _)| h).collect()).unwrap_or_default();
                 match k {
                     "Select" => Stage::Select(change, layers, Vec::new()),
                     "All" => {

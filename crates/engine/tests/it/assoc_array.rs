@@ -297,6 +297,41 @@ fn arrayedit_base_replace_and_reset() {
 }
 
 #[test]
+fn a_new_base_point_keeps_replaced_items_in_place() {
+    let mut s = Session::new();
+    let a = rect_array(&mut s);
+    // Item 1 (at 2,0) becomes a circle one unit to its right.
+    let c = circle(&mut s, 3.0, 10.0);
+    s.execute("arrayedit", &json!({"handle": a, "replace": {"handles": [c], "base": [2, 10], "items": [[1, 0, 0]]}})).unwrap();
+    assert_eq!(centres(&s, &a), vec![(0, 0), (3000, 0), (4000, 0)]);
+    // Neither a new base point nor a key point moves the replacement (or the other items).
+    s.execute("arrayedit", &json!({"handle": a, "base": [7, 7]})).unwrap();
+    assert_eq!(centres(&s, &a), vec![(0, 0), (3000, 0), (4000, 0)]);
+    s.execute("arrayedit", &json!({"handle": a, "keyPoint": [4, 0.9]})).unwrap();
+    assert_eq!(centres(&s, &a), vec![(0, 0), (3000, 0), (4000, 0)]);
+    // The replacement still counts from its item.
+    s.execute("arrayedit", &json!({"handle": a, "colSpacing": 4})).unwrap();
+    assert_eq!(centres(&s, &a), vec![(0, 0), (5000, 0), (8000, 0)]);
+}
+
+#[test]
+fn a_bad_key_point_refuses_arrayedit_before_reset_or_replace() {
+    let mut s = Session::new();
+    let a = rect_array(&mut s);
+    let l = s.execute("line", &json!({"points": [[0, 20], [1, 20]]})).unwrap()["handles"][0].clone();
+    s.execute("arrayedit", &json!({"handle": a, "replace": {"handles": [l], "base": [0, 20], "items": [[1, 0, 0]]}})).unwrap();
+    let c = s.execute("line", &json!({"points": [[50, 50], [51, 50]]})).unwrap()["handles"][0].clone();
+    for bad in [
+        json!({"handle": a, "reset": true, "keyPoint": "bad"}),
+        json!({"handle": a, "reset": true, "replace": {"handles": [c], "keyPoint": [1], "items": [[0, 0, 0]]}}),
+        json!({"handle": a, "replace": {"handles": [c], "items": [[2, 0, 0]]}, "keyPoint": {"x": 1}}),
+    ] {
+        assert!(s.execute("arrayedit", &bad).is_err(), "{bad}");
+        assert_eq!((centres(&s, &a), lines_in(&s, &a)), (vec![(0, 0), (4000, 0)], 1), "{bad}");
+    }
+}
+
+#[test]
 fn arrayedit_source_then_arrayclose() {
     let mut s = Session::new();
     let a = rect_array(&mut s);
@@ -376,4 +411,26 @@ fn json_arrays_follow_arrayassociativity() {
     assert_eq!(model(&s).iter().filter(|e| matches!(e.kind, EntityKind::Circle(_))).count(), 3);
     let r = s.execute("arraypolar", &json!({"handles": [h], "center": [10, 0], "count": 4, "associative": true})).unwrap();
     assert_eq!(r["associative"], true);
+}
+
+#[test]
+fn rejected_arrayedit_request_leaves_the_drawing_unchanged() {
+    let mut s = Session::new();
+    let a = rect_array(&mut s);
+    let c = circle(&mut s, 0.0, 5.0);
+    s.execute("arrayedit", &json!({"handle": a, "replace": {"handles": [c], "items": [[1, 0, 0]]}})).unwrap();
+    let state = |s: &Session| {
+        let d = s.doc().unwrap();
+        let e = d.model.iter().find(|e| json!(e.handle.hex()) == a).unwrap();
+        let blocks: Vec<String> = d.blocks.keys().cloned().collect();
+        (d.array_params(e).unwrap().replaced.len(), blocks, d.model.len())
+    };
+    let before = state(&s);
+    assert_eq!(before.0, 1);
+    // Reset runs first in the request, but the invalid level count must undo it.
+    assert!(s.execute("arrayedit", &json!({"handle": a, "reset": true, "levels": 0})).is_err());
+    assert_eq!(state(&s), before);
+    // Invalid replace.items must not leave the replacement block behind.
+    assert!(s.execute("arrayedit", &json!({"handle": a, "replace": {"handles": [c], "items": 5}})).is_err());
+    assert_eq!(state(&s), before);
 }
