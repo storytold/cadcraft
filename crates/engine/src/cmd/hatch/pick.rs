@@ -2,11 +2,13 @@
 //! origin, or the hatches to edit), kept in the session for the dialog to take. It never changes
 //! the drawing.
 
+use std::collections::HashSet;
+
 use cadcraft_doc::{EntityKind, Handle, HatchLoop};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
-use super::{HatchSettings, boundary_loops, boundary_object, corner_at, corner_loops, loops_at};
+use super::{HatchSettings, boundary_loops, boundary_object, loops_at};
 use crate::cmd::{bad, points_param, targets};
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -41,9 +43,6 @@ pub struct HatchPicks {
     pub handles: Vec<Handle>,
     /// The pattern origin (Origin).
     pub origin: Option<Vec2>,
-    /// Corners picked at "Pick internal point" (a figure's vertices, three or more), in pick
-    /// order: one boundary through them (HATCH's `corners`).
-    pub corners: Vec<Vec2>,
 }
 
 fn mode_named(t: &str) -> Option<PickMode> {
@@ -82,7 +81,7 @@ pub(super) fn run_hatchpick(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // Kept: closed objects and the open curves (LINEs) that close a boundary together; the
         // rest is left out and counted, as the interactive picks do. None at all is an error.
-        let (_, used) = boundary_loops(s.doc()?, &hs);
+        let (_, used) = boundary_loops(s.doc()?, &hs)?;
         let mut seen = std::collections::HashSet::new();
         for h in hs {
             if used.contains(&h) {
@@ -93,7 +92,9 @@ pub(super) fn run_hatchpick(s: &mut Session, p: &Value) -> Result<Value> {
                 left_out += 1;
             }
         }
-        if picks.handles.is_empty() {
+        // Refused only when nothing bounds a hatch: internal points given with an empty
+        // `handles` are kept, as they were before open curves were taken.
+        if picks.handles.is_empty() && picks.points.is_empty() {
             return Err(bad("hatchpick", "no selected object is closed or closes a boundary with the others"));
         }
         if picks.points.is_empty() {
@@ -113,8 +114,6 @@ pub(super) fn run_hatchpick(s: &mut Session, p: &Value) -> Result<Value> {
 enum Pick {
     Point(Vec2, Vec<HatchLoop>),
     Objects(Vec<Handle>),
-    /// A figure's vertex, picked at "Pick internal point".
-    Corner(Vec2),
 }
 
 #[derive(Default)]
@@ -123,8 +122,6 @@ pub(super) struct HatchPickM {
     picks: Vec<Pick>,
     /// The loops of every object picked so far: separate LINEs close a boundary only together.
     object_loops: Vec<HatchLoop>,
-    /// The boundary through the corners picked so far, once there are three.
-    corner_loops: Vec<HatchLoop>,
 }
 
 impl HatchPickM {
@@ -132,7 +129,7 @@ impl HatchPickM {
         self.picks
             .iter()
             .map(|p| match p {
-                Pick::Point(..) | Pick::Corner(_) => 1,
+                Pick::Point(..) => 1,
                 Pick::Objects(hs) => hs.len(),
             })
             .sum()
@@ -142,17 +139,11 @@ impl HatchPickM {
         for p in &self.picks {
             match p {
                 Pick::Point(q, _) => out.points.push(*q),
-                Pick::Corner(q) => out.corners.push(*q),
                 Pick::Objects(hs) => out.handles.extend(hs.iter().copied()),
             }
         }
-        // Fewer than three corners outline nothing.
-        if out.corners.len() < 3 {
-            out.corners.clear();
-        }
         // Kept: closed objects and the curves that close a boundary together, not a stray line.
-        if let Ok(d) = s.doc() {
-            let used = boundary_loops(d, &out.handles).1;
+        if let Ok((_, used)) = s.doc().and_then(|d| boundary_loops(d, &out.handles)) {
             let picked = out.handles.len();
             out.handles.retain(|h| used.contains(h));
             if out.handles.len() < picked {
@@ -165,20 +156,15 @@ impl HatchPickM {
         self.picks
             .iter()
             .flat_map(|p| match p {
-                Pick::Point(..) | Pick::Corner(_) => &[][..],
+                Pick::Point(..) => &[][..],
                 Pick::Objects(hs) => hs.as_slice(),
             })
             .copied()
             .collect()
     }
-    fn corners(&self) -> Vec<Vec2> {
-        self.picks.iter().filter_map(|p| if let Pick::Corner(q) = p { Some(*q) } else { None }).collect()
-    }
-    /// Trace the picked objects' and corners' loops again (after a pick or an Undo).
+    /// Trace the picked objects' loops again (after a pick or an Undo).
     fn retrace(&mut self, s: &Session) -> Result<()> {
-        self.object_loops = boundary_loops(s.doc()?, &self.objects()).0;
-        let corners = self.corners();
-        self.corner_loops = if corners.len() >= 3 { corner_loops(s, &corners).unwrap_or_default() } else { Vec::new() };
+        self.object_loops = boundary_loops(s.doc()?, &self.objects())?.0;
         Ok(())
     }
 }
@@ -223,23 +209,12 @@ impl Interactive for HatchPickM {
                 if mode == PickMode::Objects && !self.picks.is_empty() && self.object_loops.is_empty() {
                     s.echo("The selected objects close no boundary.");
                 }
-                if (1..3).contains(&self.corners().len()) {
-                    s.echo("Pick at least three corners.");
-                }
                 self.keep(s, mode);
                 Ok(Step::Done)
             }
             (PickMode::Points, Input::Point(q)) => {
                 if self.count() >= MAX_PICKS {
                     s.echo(format!("At most {MAX_PICKS} picks."));
-                    return Ok(Step::Continue);
-                }
-                // A pick on a figure's vertex is a corner: three or more outline the boundary.
-                if let Some(c) = corner_at(s, q) {
-                    self.picks.push(Pick::Corner(c));
-                    self.retrace(s)?;
-                    let n = self.corners().len();
-                    s.echo(if n < 3 { format!("Corner {n} picked") } else { format!("Corner {n} picked: Enter takes the area they outline") });
                     return Ok(Step::Continue);
                 }
                 match loops_at(s, q) {
@@ -264,13 +239,14 @@ impl Interactive for HatchPickM {
             }
             (PickMode::Objects, Input::Pick(hs)) => {
                 let room = MAX_PICKS.saturating_sub(self.count());
-                let picked = self.objects();
+                let picked: HashSet<Handle> = self.objects().into_iter().collect();
                 // Closed objects, and open curves that may close a boundary with other picks.
                 let taken: Vec<Handle> = {
                     let d = s.doc()?;
                     hs.iter().copied().filter(|h| !picked.contains(h) && d.entity(*h).is_some_and(|e| boundary_object(d, e))).take(room).collect()
                 };
-                let others = hs.iter().filter(|h| !taken.contains(h) && !picked.contains(h)).count();
+                let kept: HashSet<Handle> = taken.iter().copied().collect();
+                let others = hs.iter().filter(|h| !kept.contains(h) && !picked.contains(h)).count();
                 if !taken.is_empty() {
                     self.picks.push(Pick::Objects(taken.clone()));
                     self.retrace(s)?;
@@ -309,10 +285,9 @@ impl Interactive for HatchPickM {
             .iter()
             .flat_map(|p| match p {
                 Pick::Point(_, l) => l.as_slice(),
-                Pick::Objects(_) | Pick::Corner(_) => &[][..],
+                Pick::Objects(_) => &[][..],
             })
             .chain(&self.object_loops)
-            .chain(&self.corner_loops)
             .cloned()
             .collect();
         if loops.is_empty() {

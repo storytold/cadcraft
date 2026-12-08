@@ -2,6 +2,8 @@
 //! associativity (unlink, or link to boundary objects), separate hatches and recreated
 //! boundaries of existing hatches.
 
+use std::collections::HashSet;
+
 use cadcraft_color::Color;
 use cadcraft_doc::{Drawing, EntityKind, Gradient, Handle, Hatch, HatchLoop, entity_bounds};
 use cadcraft_geom::{Bounds2, Polyline, Vec2, point_in_polygon};
@@ -10,7 +12,7 @@ use serde_json::{Value, json};
 use super::assoc::{detach, same_shape};
 use super::{
     GRADIENT_NAMES, ORIGIN_KW, OriginMode, boundary_loops, boundary_object, closed_loop, dedup_loops, gradient_name, island_style, loops_at,
-    loops_from_handles, same_loop,
+    same_loop,
 };
 use crate::cmd::helpers::lwpoly;
 use crate::cmd::{bad, bool_or, point_param, points_param, size_param, str_param, targets};
@@ -21,6 +23,8 @@ const MAX_EDITED: usize = 10_000;
 /// Upper bound on loops looked up when linking hatches to boundary objects in one call (each
 /// lookup scans the hatch's space), and on the loops of a hatch split into separate hatches.
 const MAX_LOOPS: usize = 2000;
+/// Most objects interactive add Object collects before they close a boundary.
+const MAX_ADDED_OBJECTS: usize = super::pick::MAX_PICKS;
 
 fn hatches(s: &Session, p: &Value) -> Result<Vec<Handle>> {
     let hs = targets(s, p)?;
@@ -348,7 +352,7 @@ fn check_numbers(p: &Value) -> Result<()> {
 /// partially changed drawing. Loop numbers refer to the hatch before this request.
 fn boundary_changes(s: &Session, p: &Value, hs: &[Handle]) -> Result<(Vec<HatchLoop>, Vec<usize>)> {
     let given = |key: &str| p.get(key).is_some_and(|v| !v.is_null());
-    if !["addPoints", "addCorners", "addBoundary", "removeLoops"].into_iter().any(given) {
+    if !["addPoints", "addBoundary", "removeLoops"].into_iter().any(given) {
         return Ok((Vec::new(), Vec::new()));
     }
     if hs.len() != 1 {
@@ -368,17 +372,6 @@ fn boundary_changes(s: &Session, p: &Value, hs: &[Handle]) -> Result<(Vec<HatchL
                 return Err(bad("hatchedit", "`addPoints` must contain finite points"));
             }
             added.extend(loops_at(s, q)?);
-            if added.len() > MAX_LOOPS {
-                return Err(bad("hatchedit", format!("at most {MAX_LOOPS} added loops")));
-            }
-        }
-    }
-    if given("addCorners") {
-        if s.doc()?.space_of(hs[0]) != Some(s.space()) {
-            return Err(bad("hatchedit", "open the hatch's space before adding corners"));
-        }
-        for c in super::corners_param("hatchedit", p, "addCorners")? {
-            added.extend(super::corner_loops(s, &c)?);
             if added.len() > MAX_LOOPS {
                 return Err(bad("hatchedit", format!("at most {MAX_LOOPS} added loops")));
             }
@@ -405,13 +398,11 @@ fn boundary_changes(s: &Session, p: &Value, hs: &[Handle]) -> Result<(Vec<HatchL
             handles.push(h);
         }
         // An open curve must close a boundary with the others given, not be dropped silently.
-        let used = boundary_loops(d, &handles).1;
+        let (loops, used) = boundary_loops(d, &handles)?;
         if let Some(h) = handles.iter().find(|h| !used.contains(h)) {
             return Err(bad("hatchedit", format!("boundary object {} closes no boundary with the others given", h.hex())));
         }
-        if !handles.is_empty() {
-            added.extend(loops_from_handles(s, &handles)?);
-        }
+        added.extend(loops);
     }
     let mut removed = Vec::new();
     if given("removeLoops") {
@@ -732,15 +723,25 @@ impl Interactive for HatchEditM {
             }
             (Ask::AddPoint, Input::Point(p)) => self.apply(s, json!({ "addPoints": [[p.x, p.y]] })),
             (Ask::AddObject, Input::Pick(hs)) => {
-                let used = {
+                let (used, full) = {
                     let d = s.doc()?;
+                    let mut have: HashSet<Handle> = self.added.iter().copied().collect();
+                    let mut full = false;
                     for h in hs {
-                        if !self.added.contains(&h) && d.entity(h).is_some_and(|e| boundary_object(d, e)) {
-                            self.added.push(h);
+                        if !have.contains(&h) && d.entity(h).is_some_and(|e| boundary_object(d, e)) {
+                            if self.added.len() < MAX_ADDED_OBJECTS {
+                                have.insert(h);
+                                self.added.push(h);
+                            } else {
+                                full = true;
+                            }
                         }
                     }
-                    boundary_loops(d, &self.added).1
+                    (boundary_loops(d, &self.added)?.1, full)
                 };
+                if full {
+                    s.echo(format!("At most {MAX_ADDED_OBJECTS} boundary objects; the others are left out."));
+                }
                 // Added once every object picked so far is part of a boundary.
                 if !self.added.is_empty() && self.added.iter().all(|h| used.contains(h)) {
                     let hs: Vec<String> = std::mem::take(&mut self.added).iter().map(|h| h.hex()).collect();
@@ -755,7 +756,7 @@ impl Interactive for HatchEditM {
             }
             (Ask::AddObject, Input::Enter) if !self.added.is_empty() => {
                 // Enter adds the boundaries closed so far and leaves out the other objects.
-                let used = boundary_loops(s.doc()?, &self.added).1;
+                let used = boundary_loops(s.doc()?, &self.added)?.1;
                 let hs: Vec<String> = self.added.iter().filter(|h| used.contains(h)).map(|h| h.hex()).collect();
                 if hs.is_empty() {
                     s.echo("The selected objects close no boundary.");

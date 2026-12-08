@@ -708,7 +708,6 @@ pub const MAX_OUTLINES: usize = 4096;
 /// [`outline_edges`] for every separate group of curves that encloses an area (a rectangle
 /// drawn as four lines and a triangle drawn as three): one counter-clockwise outline each, with
 /// the input polyline of each edge. Curves that enclose nothing are left out.
-#[expect(clippy::float_cmp, reason = "Exact x equality is required for the deterministic lexicographic tie-break.")]
 pub fn outlines_edges(polys: &[Vec<Vec2>], tol: f64, gap: f64) -> Vec<(Vec<Vec2>, Vec<Option<usize>>)> {
     let Some(g) = build_gap(polys, tol, gap) else { return Vec::new() };
     let core = prune(&g);
@@ -723,7 +722,7 @@ pub fn outlines_edges(polys: &[Vec<Vec2>], tol: f64, gap: f64) -> Vec<(Vec<Vec2>
         }
         if let Some((start, edges)) = slot.get(&c).copied().and_then(|i| groups.get_mut(i)) {
             *edges = edges.saturating_add(ns.len());
-            if core.pts.get(*start).is_none_or(|b| q.x < b.x || (q.x == b.x && q.y < b.y)) {
+            if core.pts.get(*start).is_none_or(|b| q.x.total_cmp(&b.x).then(q.y.total_cmp(&b.y)).is_lt()) {
                 *start = u;
             }
         } else if groups.len() < MAX_OUTLINES {
