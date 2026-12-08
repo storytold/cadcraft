@@ -354,6 +354,25 @@ mod tests {
         assert!(!inked(&png, 69.0, 76.0, 105.0), "the line outside the window is clipped away");
     }
 
+    /// At a fixed scale, with fit to paper off, a window plot also shows only the window (#3858):
+    /// the window (0,0)-(100,20) at 1:1 is 100 x 20 mm in the middle of the sheet (98.5 to
+    /// 198.5 mm across), with printable paper on every side of it.
+    #[test]
+    fn png_clips_a_window_plot_at_a_fixed_scale_to_the_window() {
+        let mut d = Drawing::new_metric();
+        // One line through the window and beyond it on both sides, one 30 units above it.
+        for y in [10.0, 40.0] {
+            d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(-100.0, y, 0.0), b: Vec3::new(200.0, y, 0.0) })).unwrap();
+        }
+        let o = json!({"output": "png", "resolution": 100, "width": 210, "height": 297, "landscape": true, "margins": [5, 5, 5, 5],
+            "window": [[0, 0], [100, 20]], "fit": false, "scale": 1.0});
+        let png = plot(&d, &Space::Model, &o).unwrap();
+        assert!(inked(&png, 120.0, 180.0, 105.0), "the line across the window is drawn");
+        assert!(!inked(&png, 20.0, 90.0, 105.0), "its part left of the window is clipped away");
+        assert!(!inked(&png, 205.0, 280.0, 105.0), "its part right of the window is clipped away");
+        assert!(!inked(&png, 120.0, 180.0, 135.0), "the line above the window is clipped away");
+    }
+
     /// A layout with `window`/`scale` saved (any values, hostile ones included).
     fn saved_drawing(window: [f64; 4], scale: f64, fit: bool) -> Drawing {
         let mut d = layout_drawing(fit);
