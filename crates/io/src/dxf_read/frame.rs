@@ -65,6 +65,10 @@ fn index_of(tags: &[Tag], tag: &Tag) -> Option<usize> {
 /// The mode the group at `index` spells in an ASCII file, or `None` when its text is no plain
 /// integer 0, 1 or 2. Only the groups up to it are read, and a file that is UTF-8 (nearly all of
 /// them) is not copied.
+///
+/// This raw scan ends once https://github.com/storytold/craft-libs/issues/7017 exposes a group's
+/// text or a strict integer read: the library could then reject a malformed mode and this
+/// function could go.
 fn spelled_mode(bytes: &[u8], index: usize) -> Option<i64> {
     let utf8 = std::str::from_utf8(bytes).is_ok();
     let prefix = text_probe_prefix(bytes);
