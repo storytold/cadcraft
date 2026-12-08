@@ -1894,10 +1894,13 @@ fn deleting_the_current_scale_falls_back_to_one_to_one() {
     drawing.scales.push(cadcraft_doc::AnnoScale::new("1:250", 1.0, 250.0));
     drawing.header.set_str("CANNOSCALE", "1:250");
     let change = Change::TableDelete { kind: RecordKind::Scale, id: RecordId(1), name: "1:250".into() };
-    apply(&mut drawing, &[change.clone()]).unwrap();
+    apply(&mut drawing, std::slice::from_ref(&change)).unwrap();
     assert!(drawing.scales.iter().all(|s| !s.name.eq_ignore_ascii_case("1:250")));
     assert_eq!(drawing.header.str("CANNOSCALE", "1:1"), "1:1");
-    assert!(matches!(apply(&mut drawing, &[change]), Err(CollabError::NoRecord(RecordKind::Scale, _))), "a missing record is a protocol error");
+    assert!(
+        matches!(apply(&mut drawing, std::slice::from_ref(&change)), Err(CollabError::NoRecord(RecordKind::Scale, _))),
+        "a missing record is a protocol error"
+    );
 }
 
 /// The name and the ratio `SCALELISTEDIT add` refuses are refused here too: a replica must not
