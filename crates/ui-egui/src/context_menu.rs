@@ -219,13 +219,14 @@ fn dimension_entries(app: &CadApp) -> Vec<Entry> {
         .collect();
     styles.extend(item(app, "dimstyle.saveas", None));
     out.extend(sub("Dimension Style", styles));
-    let precision = (0..=8usize)
-        .map(|n| Entry::Item {
-            label: if n == 0 { "0".into() } else { format!("0.{}", "0".repeat(n)) },
-            id: format!("{DIM_PRECISION}{n}"),
-            shortcut: None,
-            enabled: true,
-        })
+    // The precisions as samples in the selected dimensions' unit format when they share one:
+    // linear ones in DIMLUNIT, an angular dimension's in DIMAUNIT (#3691); else plain decimals.
+    let labels = crate::palettes::selected_precision_labels(d, &dims)
+        .unwrap_or_else(|| (0..=8usize).map(|n| if n == 0 { "0".to_string() } else { format!("0.{}", "0".repeat(n)) }).collect());
+    let precision = labels
+        .into_iter()
+        .enumerate()
+        .map(|(n, label)| Entry::Item { label, id: format!("{DIM_PRECISION}{n}"), shortcut: None, enabled: true })
         .collect();
     out.extend(sub("Precision", precision));
     // Available while some selected dimension overrides its style.

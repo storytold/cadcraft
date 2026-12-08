@@ -759,6 +759,24 @@ fn pick_menu(ui: &mut egui::Ui, current: &str, items: impl IntoIterator<Item = S
     out
 }
 
+/// Like [`pick_menu`], but returns the picked item's position. Two items can carry the same
+/// label — the Deg/Min/Sec precision samples do — so the label alone does not say which of
+/// them was picked (#3691).
+fn pick_menu_index(ui: &mut egui::Ui, current: &str, items: impl IntoIterator<Item = String>) -> Option<usize> {
+    let mut out = None;
+    ui.menu_button(current.to_string(), |ui| {
+        egui::ScrollArea::vertical().max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
+            for (n, it) in items.into_iter().enumerate() {
+                if ui.button(it).clicked() {
+                    out = Some(n);
+                    ui.close();
+                }
+            }
+        });
+    });
+    out
+}
+
 /// A greyed value with no command behind it yet: visibly inert, never a silent dead button.
 fn unavailable(ui: &mut egui::Ui, text: &str) {
     value_box(ui, crate::i18n::t(text), false, false).on_hover_text(crate::tl!("Not available yet"));
@@ -968,6 +986,29 @@ fn shown_part(s: &str) -> String {
         Some((shown, tag)) if tag.parse::<f64>().is_ok() => shown.to_string(),
         _ => s.to_string(),
     }
+}
+
+/// Compare the precision values before formatting: different DMS precisions can have the same sample.
+fn shared_precision_sample(d: &cadcraft_doc::Drawing, dims: &[&cadcraft_doc::Dimension], angular: bool, labels: &[String]) -> String {
+    let mut precisions = dims.iter().map(|dm| {
+        let st = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
+        usize::from(if angular { st.angular_decimals } else { st.decimals })
+    });
+    let Some(n) = precisions.next().filter(|n| precisions.all(|value| value == *n)) else { return VARIES.into() };
+    labels.get(n).cloned().unwrap_or_else(|| n.to_string())
+}
+
+/// The precision labels of several selected dimensions when every one of them shows its
+/// measurement in the same unit format — DIMLUNIT, or DIMAUNIT for an angular dimension — as
+/// samples in that format (#3691); `None` when their units differ, so callers keep plain numbers.
+pub(crate) fn selected_precision_labels(d: &cadcraft_doc::Drawing, dims: &[&cadcraft_doc::Dimension]) -> Option<Vec<String>> {
+    let mut units = dims.iter().map(|dm| {
+        let st = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
+        let angular = matches!(dm.kind, cadcraft_doc::DimKind::Angular | cadcraft_doc::DimKind::Angular3P);
+        (if angular { st.angular_unit } else { st.linear_unit }, angular)
+    });
+    let (unit, angular) = units.next()?;
+    units.all(|u| u == (unit, angular)).then(|| cadcraft_engine::properties::precision_labels(i64::from(unit), angular))
 }
 
 /// Properties palette: the selection's common properties, or the current defaults when nothing is selected; formats lengths per drawing units and dispatches setter commands.
@@ -1492,10 +1533,17 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
                 }
             });
         }
-        let precision = shared("dim.precision", &|_, st| st.decimals.to_string());
+        // The precisions as samples in the selected dimensions' unit format (#3691). An angular
+        // dimension's text is written with DIMADEC, so its row reads and writes that precision;
+        // a selection that mixes angular and linear dimensions keeps the plain decimal labels.
+        let angular = dims.iter().all(|dm| matches!(dm.kind, cadcraft_doc::DimKind::Angular | cadcraft_doc::DimKind::Angular3P));
+        let labels = selected_precision_labels(d, &dims).unwrap_or_else(|| (0..=8u8).map(|n| n.to_string()).collect());
+        let precision = memo.get("dim.precision", || shared_precision_sample(d, &dims, angular, &labels));
         prop_row(ui, "Precision", |ui| {
-            if let Some(n) = pick_menu(ui, &precision, (0..=8).map(|n: u8| n.to_string())).and_then(|n| n.parse::<u8>().ok()) {
-                set = Some(json!({ "handles": ids, "precision": n }));
+            // The picked position, not the first label that matches it: samples repeat.
+            if let Some(n) = pick_menu_index(ui, &precision, labels.iter().cloned()) {
+                let key = if angular { "angularDecimals" } else { "precision" };
+                set = Some(json!({ "handles": ids, key: n }));
             }
         });
     } else if !drawn && sel.iter().filter_map(|h| d.entity(*h)).all(|x| std::mem::discriminant(&x.kind) == std::mem::discriminant(&e.kind)) {
@@ -1821,6 +1869,28 @@ mod tests {
         app.run("properties.set", json!({ "handles": [first, second], "textHeight": 7 })).unwrap();
         let texts = painted_texts(&mut app, properties_section);
         assert!(texts.iter().any(|t| t == "7.0000" || t == "7"), "the common text height is shown; painted: {texts:?}");
+    }
+
+    #[test]
+    fn different_dms_precisions_vary_even_when_the_samples_match() {
+        let mut app = CadApp::new(Session::default(), Services::default());
+        app.run("dimstyle", json!({ "name": "Standard", "DIMAUNIT": 1, "DIMADEC": 3 })).unwrap();
+        let handles =
+            [10, 20].map(|x| app.run("dimangular", json!({ "vertex": [0, 0], "p1": [x, 0], "p2": [0, x], "at": [5, 5] })).unwrap()["handle"].clone());
+        let sample = |app: &CadApp| {
+            let d = app.session.doc().unwrap();
+            let dims: Vec<_> = d.model.iter().filter_map(|e| if let EntityKind::Dimension(dm) = &e.kind { Some(dm) } else { None }).collect();
+            assert_eq!(dims.len(), 2);
+            let labels = selected_precision_labels(d, &dims).unwrap();
+            assert_eq!(labels[3], labels[4], "DMS precisions 3 and 4 share a sample");
+            (shared_precision_sample(d, &dims, true, &labels), labels[3].clone())
+        };
+        let (shown, label) = sample(&app);
+        assert_eq!(shown, label, "two dimensions at precision 3 show their common sample");
+
+        app.run("properties.set", json!({ "handles": [&handles[1]], "angularDecimals": 4 })).unwrap();
+        let (shown, _) = sample(&app);
+        assert_eq!(shown, VARIES, "precisions 3 and 4 differ despite the identical samples");
     }
 
     /// Values the display rounds alike still count as different: two dimensions whose text heights

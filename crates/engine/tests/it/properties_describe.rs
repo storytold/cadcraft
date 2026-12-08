@@ -226,3 +226,66 @@ fn float_noise_does_not_vary_but_a_real_difference_does() {
     let both = describe(&mut s, json!({ "handles": [a, b] }));
     assert_eq!(row(&both, "Text", "height")["varies"], true);
 }
+
+#[test]
+fn dimension_precision_options_follow_unit_format() {
+    let mut s = Session::new();
+    s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [10, 0], "at": [5, 3] })).unwrap();
+    let dm = last(&s);
+    let labels = |r: &Value| r["options"].as_array().unwrap().iter().map(|o| o["label"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+
+    // Architectural primary units: feet-inch fractions for both Precision and Tolerance precision.
+    s.execute("properties.set", &json!({ "handles": [dm.clone()], "linearUnit": 4 })).unwrap();
+    let d = describe(&mut s, json!({ "handles": [dm.clone()] }));
+    let dec = row(&d, "Primary Units", "decimals");
+    assert_eq!(dec["display"], "0'-0 1/16\"");
+    assert_eq!(
+        labels(dec),
+        ["0'-0\"", "0'-0 1/2\"", "0'-0 1/4\"", "0'-0 1/8\"", "0'-0 1/16\"", "0'-0 1/32\"", "0'-0 1/64\"", "0'-0 1/128\"", "0'-0 1/256\""]
+    );
+    let tol = row(&d, "Tolerances", "tolDecimals");
+    assert_eq!(tol["display"], "0'-0 1/16\"");
+    assert_eq!(labels(tol)[1], "0'-0 1/2\"");
+
+    // Fractional, Engineering, and Scientific primary units.
+    s.execute("properties.set", &json!({ "handles": [dm.clone()], "linearUnit": 5, "decimals": 3 })).unwrap();
+    let d = describe(&mut s, json!({ "handles": [dm.clone()] }));
+    let dec = row(&d, "Primary Units", "decimals");
+    assert_eq!(dec["display"], "0 1/8");
+    assert_eq!(labels(dec)[0], "0");
+    assert_eq!(labels(dec)[8], "0 1/256");
+
+    s.execute("properties.set", &json!({ "handles": [dm.clone()], "linearUnit": 3, "decimals": 2 })).unwrap();
+    let d = describe(&mut s, json!({ "handles": [dm.clone()] }));
+    assert_eq!(row(&d, "Primary Units", "decimals")["display"], "0'-0.00\"");
+
+    s.execute("properties.set", &json!({ "handles": [dm.clone()], "linearUnit": 1, "decimals": 2 })).unwrap();
+    let d = describe(&mut s, json!({ "handles": [dm.clone()] }));
+    assert_eq!(row(&d, "Primary Units", "decimals")["display"], "0.00E+00");
+
+    // Alternate units (stacked and unstacked Architectural / Fractional).
+    s.execute("properties.set", &json!({ "handles": [dm.clone()], "altUnit": 6, "altDecimals": 4 })).unwrap();
+    let d = describe(&mut s, json!({ "handles": [dm.clone()] }));
+    assert_eq!(row(&d, "Alternate Units", "altDecimals")["display"], "0'-0 1/16\"");
+    s.execute("properties.set", &json!({ "handles": [dm.clone()], "altUnit": 7, "altDecimals": 2 })).unwrap();
+    let d = describe(&mut s, json!({ "handles": [dm.clone()] }));
+    assert_eq!(row(&d, "Alternate Units", "altDecimals")["display"], "0 1/4");
+
+    // Angular precision follows angularUnit (DMS, Gradians, Radians), as the dimension renders it.
+    s.execute("properties.set", &json!({ "handles": [dm.clone()], "angularUnit": 1, "angularDecimals": 3 })).unwrap();
+    let d = describe(&mut s, json!({ "handles": [dm.clone()] }));
+    assert_eq!(row(&d, "Primary Units", "angularDecimals")["display"], "0°0'0\"");
+    s.execute("properties.set", &json!({ "handles": [dm.clone()], "angularUnit": 2, "angularDecimals": 2 })).unwrap();
+    let d = describe(&mut s, json!({ "handles": [dm.clone()] }));
+    assert_eq!(row(&d, "Primary Units", "angularDecimals")["display"], "0.00g");
+    s.execute("properties.set", &json!({ "handles": [dm.clone()], "angularUnit": 3, "angularDecimals": 2 })).unwrap();
+    let d = describe(&mut s, json!({ "handles": [dm.clone()] }));
+    assert_eq!(row(&d, "Primary Units", "angularDecimals")["display"], "0.00r");
+
+    // Mixed linear units across selected dimensions fall back to generic decimal labels.
+    s.execute("dimlinear", &json!({ "p1": [0, 20], "p2": [10, 20], "at": [5, 23] })).unwrap();
+    let other = last(&s);
+    s.execute("properties.set", &json!({ "handles": [dm.clone()], "linearUnit": 4, "decimals": 4 })).unwrap();
+    let both = describe(&mut s, json!({ "handles": [dm, other] }));
+    assert_eq!(row(&both, "Primary Units", "decimals")["display"], "0.0000");
+}
