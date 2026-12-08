@@ -80,8 +80,7 @@ pub fn plan(session: &Session, version: u64, format: CommitFormat) -> Result<Com
         CommitFormat::Dwg => not_saved_as(drawing, save_version(drawing).max(Version::R2004)),
         CommitFormat::Dxf => loss_on_save(session, path),
     };
-    let bytes = write_with(drawing.as_ref(), path, &SaveOptions::default())
-        .map_err(|error| CommitError::Io { format, reason: error.to_string() })?;
+    let bytes = write_with(drawing.as_ref(), path, &SaveOptions::default()).map_err(|error| CommitError::Io { format, reason: error.to_string() })?;
     Ok(CommitPlan { version, bytes, not_saved })
 }
 
@@ -147,9 +146,7 @@ mod tests {
 
         // Draw in the editor: this point belongs to the block being edited, not to the host file.
         let editor = session.doc_mut().unwrap();
-        editor
-            .add(&Space::Model, Common::default(), EntityKind::Point(Point { p: Vec3::new(9.0, 0.0, 0.0), angle: 0.0 }))
-            .unwrap();
+        editor.add(&Space::Model, Common::default(), EntityKind::Point(Point { p: Vec3::new(9.0, 0.0, 0.0), angle: 0.0 })).unwrap();
 
         let plan = plan(&session, 3, CommitFormat::Dxf).unwrap();
         let reopened = cadcraft_io::read(&plan.bytes, "commit.dxf").unwrap();
@@ -195,11 +192,7 @@ mod tests {
 
     #[test]
     fn a_lossy_plan_is_not_published() {
-        let plan = CommitPlan {
-            version: 1,
-            bytes: vec![0],
-            not_saved: [("ACAD_PROXY_ENTITY".to_string(), 1)].into(),
-        };
+        let plan = CommitPlan { version: 1, bytes: vec![0], not_saved: [("ACAD_PROXY_ENTITY".to_string(), 1)].into() };
         assert!(!may_publish(&plan), "a file that leaves an object out is not a silent publication");
         let clean = CommitPlan { not_saved: BTreeMap::new(), ..plan };
         assert!(may_publish(&clean));

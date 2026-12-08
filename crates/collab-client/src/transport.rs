@@ -119,11 +119,7 @@ impl Transport for Loopback {
     }
 
     fn deliver(&mut self, version: u64, changes: &[Change], request: Option<&str>) {
-        self.answers.push(Incoming {
-            version,
-            changes: changes.to_vec(),
-            request: request.map(str::to_owned),
-        });
+        self.answers.push(Incoming { version, changes: changes.to_vec(), request: request.map(str::to_owned) });
     }
 
     fn take(&mut self) -> Vec<Incoming> {

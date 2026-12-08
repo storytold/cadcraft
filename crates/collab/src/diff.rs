@@ -94,9 +94,7 @@ pub fn diff_all(before: &Drawing, after: &Drawing, registry: &mut TableRegistry,
     }
     // A handle that moves between spaces is deleted from the old one and created in the new one
     // with the same handle: the receiver would see a duplicate if the creation came first.
-    let (deletes, rest): (Vec<Change>, Vec<Change>) = entity_changes
-        .into_iter()
-        .partition(|change| matches!(change, Change::EntityDelete { .. }));
+    let (deletes, rest): (Vec<Change>, Vec<Change>) = entity_changes.into_iter().partition(|change| matches!(change, Change::EntityDelete { .. }));
     changes.extend(deletes);
     changes.extend(rest);
     changes.extend(destructive);
@@ -139,12 +137,7 @@ pub fn diff_tables(before: &Drawing, after: &Drawing, registry: &mut TableRegist
             continue;
         }
         let id = registry.id(RecordKind::Layer, &layer.name);
-        changes.push(Change::RecordUpdate {
-            kind: RecordKind::Layer,
-            id,
-            name: layer.name.clone(),
-            properties: serde_json::to_value(layer).ok(),
-        });
+        changes.push(Change::RecordUpdate { kind: RecordKind::Layer, id, name: layer.name.clone(), properties: serde_json::to_value(layer).ok() });
     }
 
     let renamed_from: HashSet<String> = renames.layouts.iter().map(|(from, _)| from.to_ascii_lowercase()).collect();
@@ -176,12 +169,7 @@ pub fn diff_tables(before: &Drawing, after: &Drawing, registry: &mut TableRegist
             continue;
         }
         let id = registry.id(RecordKind::Layout, &layout.name);
-        changes.push(Change::RecordUpdate {
-            kind: RecordKind::Layout,
-            id,
-            name: layout.name.clone(),
-            properties: serde_json::to_value(layout).ok(),
-        });
+        changes.push(Change::RecordUpdate { kind: RecordKind::Layout, id, name: layout.name.clone(), properties: serde_json::to_value(layout).ok() });
     }
 
     // Blocks carry their own objects, so an unchanged definition is skipped by its `Arc` and a

@@ -284,11 +284,7 @@ fn deleting_a_layout_removes_its_space_and_its_objects() {
 fn a_change_set_leaves_foreign_file_data_alone() {
     let mut before = Drawing::new_metric();
     let mut foreign = cadcraft_doc::foreign::Foreign::default();
-    foreign.objects.push(cadcraft_doc::foreign::ForeignObject {
-        handle: Handle(0x7FFF),
-        kind: "XRECORD".into(),
-        tags: Vec::new(),
-    });
+    foreign.objects.push(cadcraft_doc::foreign::ForeignObject { handle: Handle(0x7FFF), kind: "XRECORD".into(), tags: Vec::new() });
     before.foreign = std::sync::Arc::new(foreign);
     let a = add(&mut before, &Space::Model, 1.0);
     let mut after = before.clone();
@@ -305,12 +301,7 @@ fn a_change_set_leaves_foreign_file_data_alone() {
 fn a_layer_with_an_empty_name_is_refused() {
     let mut drawing = Drawing::new_metric();
     let before = drawing.layers.len();
-    let create = Change::TableCreate {
-        kind: crate::RecordKind::Layer,
-        id: crate::RecordId(1),
-        name: "  ".into(),
-        properties: None,
-    };
+    let create = Change::TableCreate { kind: crate::RecordKind::Layer, id: crate::RecordId(1), name: "  ".into(), properties: None };
 
     assert!(matches!(apply(&mut drawing, &[create]), Err(CollabError::InvalidName(_))));
     assert_eq!(drawing.layers.len(), before, "a change that does not fit changes nothing after it");
@@ -369,12 +360,8 @@ fn a_remote_layer_delete_moves_the_current_layer_to_zero() {
 fn a_created_layout_keeps_its_saved_ucs() {
     let mut drawing = Drawing::new_metric();
     let mut layout = Layout::new("Sheet", 2);
-    layout.ucs = Some(Ucs {
-        name: "UCS1".into(),
-        origin: Vec3::new(1.0, 2.0, 0.0),
-        x_axis: Vec3::new(1.0, 0.0, 0.0),
-        y_axis: Vec3::new(0.0, 1.0, 0.0),
-    });
+    layout.ucs =
+        Some(Ucs { name: "UCS1".into(), origin: Vec3::new(1.0, 2.0, 0.0), x_axis: Vec3::new(1.0, 0.0, 0.0), y_axis: Vec3::new(0.0, 1.0, 0.0) });
     let properties = serde_json::to_value(&layout).unwrap();
     let create = Change::LayoutCreate { id: RecordId(1), name: "Sheet".into(), tab_order: 2, properties: Some(properties) };
 
@@ -682,12 +669,7 @@ fn a_layer_name_keeps_the_drawing_spelling() {
     let mut layer = Layer::new(" WALLS ");
     layer.color = Color::Index(2);
     let properties = serde_json::to_value(&layer).unwrap();
-    let create = Change::TableCreate {
-        kind: RecordKind::Layer,
-        id: RecordId(7),
-        name: " WALLS ".into(),
-        properties: Some(properties),
-    };
+    let create = Change::TableCreate { kind: RecordKind::Layer, id: RecordId(7), name: " WALLS ".into(), properties: Some(properties) };
 
     apply(&mut drawing, &[create]).unwrap();
     let stored = drawing.layers.iter().find(|l| l.name == " WALLS ").unwrap();
