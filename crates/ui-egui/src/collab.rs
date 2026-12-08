@@ -166,7 +166,7 @@ impl Collab {
         let status = self.status();
         let participants = self.participants(now);
         egui::Window::new(crate::i18n::t("Participants"))
-            .id(egui::Id::new("cc_collab_presence"))
+            .id(egui::Id::unique("cc_collab_presence"))
             .open(&mut open)
             .default_width(260.0)
             .resizable(true)
