@@ -1,5 +1,5 @@
 use super::assoc::std_assoc_refs;
-use super::blocks::{arrow_block_entities, dim_block_entities, dim_block_plan, reuse_handles, table_block_entities};
+use super::blocks::{arrow_block_entities, dim_block_plan, reuse_handles, table_block_entities};
 use super::common::annotative_xdata;
 use super::ctx::{AssocObj, Ctx};
 use super::entity::{entity, hatch_reactors};
@@ -11,6 +11,7 @@ use super::{
     Space, TableStyle, Tag, Ucs, Vec2, Vec3, Version, W, dxf_ext,
 };
 use super::{entity_handles, structural_start};
+use cadcraft_render::dim_block_entities;
 
 struct TableWritePlan<'a> {
     d: &'a Drawing,
@@ -1106,12 +1107,16 @@ fn arrow_block_definitions(
         arrow_names.extend([s.arrow_block.clone(), s.arrow_block1.clone(), s.arrow_block2.clone(), s.leader_arrow_block.clone()]);
     }
     for e in every {
-        if let EntityKind::Dimension(dm) = &e.kind {
-            for (k, v) in &dm.overrides {
-                let Some(f) = DimStyle::field_name(k).filter(|f| f.starts_with("arrowBlock") || *f == "leaderArrowBlock") else { continue };
-                if let Some(s) = dxf_ext::canonical(f, v).as_ref().and_then(|v| v.as_str()) {
-                    arrow_names.push(s.to_string());
-                }
+        // The arrowheads a dimension's or a leader's own overrides name.
+        let overrides = match &e.kind {
+            EntityKind::Dimension(dm) => &dm.overrides,
+            EntityKind::Leader(l) => &l.overrides,
+            _ => continue,
+        };
+        for (k, v) in overrides {
+            let Some(f) = DimStyle::field_name(k).filter(|f| f.starts_with("arrowBlock") || *f == "leaderArrowBlock") else { continue };
+            if let Some(s) = dxf_ext::canonical(f, v).as_ref().and_then(|v| v.as_str()) {
+                arrow_names.push(s.to_string());
             }
         }
     }

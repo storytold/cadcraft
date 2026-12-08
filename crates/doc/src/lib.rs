@@ -347,6 +347,29 @@ impl Drawing {
     pub fn text_style(&self, name: &str) -> Option<&TextStyle> {
         self.text_styles.by_name(name)
     }
+    /// The height a TEXT, ATTRIB or ATTDEF is drawn and measured at: its own, unless its file
+    /// stored none (0, which the DXF reader keeps as 1e-9); then the height a new text gets, its
+    /// style's fixed height, else TEXTSIZE (2.5 when neither is positive). The stored value is
+    /// left as read, so saving writes it back unchanged.
+    pub fn text_height(&self, t: &Text) -> f64 {
+        self.usable_text_height(t.height, &t.style)
+    }
+    /// The height an MTEXT is laid out and measured at, by the rule of [`Self::text_height`].
+    pub fn mtext_height(&self, t: &MText) -> f64 {
+        self.usable_text_height(t.height, &t.style)
+    }
+    fn usable_text_height(&self, own: f64, style: &str) -> f64 {
+        let usable = |h: f64| h.is_finite() && h > 1e-9;
+        if usable(own) {
+            return own;
+        }
+        let fixed = self.text_style(style).map_or(0.0, |s| s.height);
+        if usable(fixed) {
+            return fixed;
+        }
+        let size = self.header.f64("TEXTSIZE", 2.5);
+        if usable(size) { size } else { 2.5 }
+    }
     /// The first dimension style named `name`, without case.
     pub fn dim_style(&self, name: &str) -> Option<&DimStyle> {
         self.dim_styles.by_name(name)
@@ -367,19 +390,16 @@ impl Drawing {
             }
             let Some(cv) = serde_json::to_value(&cand).ok().and_then(|c| c.get(*field).cloned()) else { continue };
             let same = match (base.get(*field), &cv) {
-                // Text style and arrow block names compare without case.
+                // An empty dimension linetype names ByBlock. DWG can spell that builtin explicitly.
                 (Some(serde_json::Value::String(a)), serde_json::Value::String(b))
-                    if matches!(
-                        *field,
-                        "textStyle"
-                            | "arrowBlock"
-                            | "arrowBlock1"
-                            | "arrowBlock2"
-                            | "leaderArrowBlock"
-                            | "dimLinetype"
-                            | "extLinetype1"
-                            | "extLinetype2"
-                    ) =>
+                    if matches!(*field, "dimLinetype" | "extLinetype1" | "extLinetype2") =>
+                {
+                    let a = if a.is_empty() { "ByBlock" } else { a };
+                    let b = if b.is_empty() { "ByBlock" } else { b };
+                    a.eq_ignore_ascii_case(b)
+                }
+                (Some(serde_json::Value::String(a)), serde_json::Value::String(b))
+                    if matches!(*field, "textStyle" | "arrowBlock" | "arrowBlock1" | "arrowBlock2" | "leaderArrowBlock") =>
                 {
                     a.eq_ignore_ascii_case(b)
                 }

@@ -286,7 +286,7 @@ fn convert_angles(kind: &str, tags: &mut [Tag], f: fn(f64) -> f64) {
 
 fn tag_value(t: &Tag) -> Value {
     match &t.value {
-        craft_dxf::Value::Str(s) | craft_dxf::Value::Hex(s) => Value::str(s),
+        craft_dxf::Value::Str(s) | craft_dxf::Value::Hex(s) | craft_dxf::Value::Invalid(s) => Value::str(s),
         craft_dxf::Value::Real(r) => Value::Real(*r),
         craft_dxf::Value::Int(i) => Value::Int(i32::try_from(*i).unwrap_or(if *i < 0 { i32::MIN } else { i32::MAX })),
         craft_dxf::Value::Bool(b) => Value::Int(i32::from(*b)),
@@ -836,6 +836,73 @@ pub fn regapp(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     Ok(Flow::Value(Value::str(name.trim())))
 }
 
+/// `(textbox elist)`: the smallest box around a TEXT that `elist` describes (an `entget` list, or
+/// a partial one with at least the string, group 1), as its lower-left and upper-right corners
+/// relative to the insertion point, the text unrotated and left-justified. Groups the list
+/// leaves out take the current text style (TEXTSTYLE) and that style's height (TEXTSIZE when
+/// the style's is 0), width factor and obliquing. The text is shaped as it is drawn, so the box
+/// is that of the drawn glyphs (control codes such as `%%u` as drawn): its first corner is the
+/// insertion point unless letters reach below the baseline or lean left of it. A string that
+/// draws nothing (spaces) gives the line's advance by the text height. nil for a list that is
+/// not a TEXT.
+pub fn textbox(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    arity(&a, 1, 1)?;
+    let list = &a[0];
+    let nil = || Ok(Flow::Value(Value::Nil));
+    if !matches!(list, Value::Cons(_)) {
+        return nil();
+    }
+    let group = |code: i32| list.iter().find(|p| matches!(p.car(), Value::Int(c) if c == code)).map(|p| p.cdr());
+    if group(1).is_none() || group(0).is_some_and(|k| !matches!(&k, Value::Str(s) if s.eq_ignore_ascii_case("TEXT"))) {
+        return nil();
+    }
+    let Ok(d) = ctx.s.doc() else { return nil() };
+    let style = match group(7) {
+        Some(Value::Str(s)) => s.to_string(),
+        _ => d.header.str("TEXTSTYLE", "Standard"),
+    };
+    let ts = d.text_style(&style).cloned().unwrap_or_default();
+    let pair = |c: i32, v: Value| Value::cons(Value::Int(c), v);
+    let mut items = vec![pair(0, Value::str("TEXT"))];
+    if group(7).is_none() {
+        items.push(pair(7, Value::str(&style)));
+    }
+    if group(40).is_none() {
+        let h = if ts.height.is_finite() && ts.height > 0.0 { ts.height } else { d.header.f64("TEXTSIZE", 0.2) };
+        items.push(pair(40, Value::Real(h)));
+    }
+    if group(41).is_none() {
+        items.push(pair(41, Value::Real(ts.width_factor)));
+    }
+    if group(51).is_none() {
+        items.push(pair(51, Value::Real(ts.oblique)));
+    }
+    items.extend(list.iter().filter(|p| !matches!(p.car(), Value::Int(0))));
+    let Ok((_, _, cadcraft_doc::EntityKind::Text(t), _)) = entity_from_list(ctx, &Value::list(items)) else { return nil() };
+    let t = cadcraft_doc::Text {
+        insert: Default::default(),
+        align_pt: None,
+        rotation: 0.0,
+        halign: cadcraft_doc::HAlign::Left,
+        valign: cadcraft_doc::VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
+        ..t
+    };
+    let Ok(d) = ctx.s.doc() else { return nil() };
+    // The line's box runs from the font's descent to the text height over the advance; the
+    // drawn points give the smallest box. With nothing drawn, the advance from the baseline up.
+    let (sh, line) = cadcraft_render::place_text_entity(d, &t, &t.value);
+    let mut b = cadcraft_geom::Bounds2::from_points(sh.strokes.iter().flatten().chain(sh.glyphs.iter().flatten().flatten()).copied());
+    if b.is_empty() {
+        b = cadcraft_geom::Bounds2::from_points([cadcraft_geom::Vec2::new(0.0, 0.0), line.max]);
+    }
+    if b.is_empty() || ![b.min.x, b.min.y, b.max.x, b.max.y].iter().all(|v| v.is_finite()) {
+        return nil();
+    }
+    Ok(Flow::Value(Value::list([Value::point(&[b.min.x, b.min.y, 0.0]), Value::point(&[b.max.x, b.max.y, 0.0])])))
+}
+
 /// The upper-case names of every application registered in the drawing or carrying xdata on an object.
 fn xdata_app_names(d: &cadcraft_doc::Drawing) -> std::collections::BTreeSet<String> {
     std::iter::once(&d.model)
@@ -864,8 +931,9 @@ fn entity_from_list(ctx: &Ctx<'_>, list: &Value) -> Result<ListedEntity, LispErr
         Some((mut common, k)) => {
             if let Some(apps) = &xdata {
                 for (app, groups) in apps {
-                    // `ACAD` on a dimension holds its overrides (DSTYLE), written from the model.
-                    if cadcraft_doc::is_model_xdata_app(app, &k) {
+                    // `ACAD` on a dimension holds its overrides (DSTYLE), written from the model; on
+                    // a leader its DSTYLE list does, and the rest of the run is kept.
+                    if cadcraft_doc::is_model_xdata(app, groups, &k) {
                         return Err(LispError::new(format!("bad DXF group: xdata application {app} of a {kind} is written from its own properties")));
                     }
                     cadcraft_doc::set_xdata_app(&mut common.xdata, app, Some(groups));
@@ -1023,6 +1091,12 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         && new.attribs.is_empty()
     {
         new.attribs = was.attribs.clone();
+    }
+    // A leader's style overrides are read from its `ACAD` DSTYLE xdata with the file's handle
+    // tables, which a list has not: they are kept from the leader, and a list that gives a
+    // DSTYLE list as raw xdata was refused above (`entity_from_list`).
+    if let (cadcraft_doc::EntityKind::Leader(new), cadcraft_doc::EntityKind::Leader(was)) = (&mut kind, &old.kind) {
+        new.overrides.clone_from(&was.overrides);
     }
     let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
     d.ensure_layer(&common.layer);
@@ -1891,7 +1965,7 @@ pub fn load_source(s: &Session, name: &str) -> Option<String> {
     // startup files) a relative name is read as given.
     let dir = match s.lisp_support_dir() {
         Some(d) if !std::path::Path::new(name).is_absolute() => d,
-        _ => return candidates.iter().find_map(super::builtins::read_text_file),
+        _ => return read_module(candidates.iter().map(std::path::PathBuf::from)),
     };
     // A relative name stays inside the support folder: plain folder and file names only. `..` would
     // climb out of it, and on Windows a rooted name (`\tools`) or a drive-relative one (`C:tools`,
@@ -1900,7 +1974,98 @@ pub fn load_source(s: &Session, name: &str) -> Option<String> {
     if !std::path::Path::new(name).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) {
         return None;
     }
-    candidates.iter().find_map(|c| super::builtins::read_text_file(dir.join(c)))
+    read_module(candidates.iter().map(|c| dir.join(c)))
+}
+
+/// Read the first candidate that exists, trying each exact name first. A module written on Windows
+/// names its include in one case and ships the file in another: Windows resolved that for free and
+/// a case-sensitive file system does not, so when no candidate matched, retry with the case of the
+/// name ignored. The folders in a candidate are used exactly as given.
+fn read_module(paths: impl Iterator<Item = std::path::PathBuf>) -> Option<String> {
+    let paths: Vec<std::path::PathBuf> = paths.collect();
+    if let Some(text) = paths.iter().find_map(super::builtins::read_text_file) {
+        return Some(text);
+    }
+    paths.iter().find_map(|path| resolve_name_ignoring_case(path).and_then(|found| super::builtins::read_text_file(&found)))
+}
+
+/// Find `path` when only the case of its last component differs from what is on disk.
+///
+/// Where a folder holds more than one spelling that matches, the smallest name wins, so the answer
+/// does not depend on directory order.
+#[cfg(not(target_arch = "wasm32"))]
+fn resolve_name_ignoring_case(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let wanted = path.file_name()?.to_str()?.to_lowercase();
+    let dir = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => std::path::Path::new("."),
+    };
+    // Listing a folder opens it, and for a network path contacts its host: ask first.
+    crate::file_access::check_read(dir).ok()?;
+    let mut best: Option<std::path::PathBuf> = None;
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let name = entry.file_name();
+        let Some(candidate) = name.to_str() else { continue };
+        if candidate.to_lowercase() != wanted {
+            continue;
+        }
+        let full = dir.join(candidate);
+        // A link counts as the file it leads to. Following it opens its target, so ask first.
+        if crate::file_access::check_read(&full).is_err() || !std::fs::metadata(&full).is_ok_and(|meta| meta.is_file()) {
+            continue;
+        }
+        if best.as_ref().is_none_or(|prev| full < *prev) {
+            best = Some(full);
+        }
+    }
+    best
+}
+
+/// The web has no file system for path lookup.
+#[cfg(target_arch = "wasm32")]
+fn resolve_name_ignoring_case(_path: &std::path::Path) -> Option<std::path::PathBuf> {
+    None
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod case_lookup_tests {
+    use super::resolve_name_ignoring_case;
+    use crate::file_access::{AutomationRoots, confine};
+
+    /// Under automation roots the case fallback lists only a folder the roots let it read, and a
+    /// link that leaves them is not a match.
+    #[test]
+    fn the_case_fallback_stays_inside_the_automation_roots() {
+        let base = std::env::temp_dir().join(format!("cadcraft-case-roots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (inside, outside) = (base.join("in"), base.join("outside"));
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(inside.join("Tool.lsp"), "").unwrap();
+        std::fs::write(outside.join("Tool.lsp"), "").unwrap();
+        let roots = AutomationRoots::new(Some(&inside), None).unwrap();
+        let find = |path: std::path::PathBuf| confine(roots.as_ref(), || resolve_name_ignoring_case(&path));
+
+        assert!(find(inside.join("tool.lsp")).is_some(), "found inside the read root");
+        assert!(find(outside.join("tool.lsp")).is_none(), "nothing is found outside the roots");
+        #[cfg(unix)]
+        {
+            // A link's target is read from the link's own folder, so these hold even where the
+            // temporary folder's path is relative.
+            std::os::unix::fs::symlink("../outside/Tool.lsp", inside.join("Away.lsp")).unwrap();
+            assert!(inside.join("Away.lsp").is_file(), "the link has a target");
+            assert!(find(inside.join("away.lsp")).is_none(), "a link that leaves the roots");
+            // This link may be read, since it leads back inside: only the check on the folder
+            // itself keeps the fallback from listing that folder and finding it.
+            std::os::unix::fs::symlink("../in/Tool.lsp", outside.join("Back.lsp")).unwrap();
+            let back = confine(roots.as_ref(), || crate::file_access::check_read(outside.join("Back.lsp")));
+            assert_eq!(back, Ok(()));
+            assert!(find(outside.join("back.lsp")).is_none(), "a folder outside the roots is not listed");
+        }
+        // Without roots nothing is confined.
+        assert!(resolve_name_ignoring_case(&outside.join("tool.lsp")).is_some());
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
 
 #[cfg(test)]

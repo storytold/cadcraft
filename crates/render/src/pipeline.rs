@@ -109,11 +109,24 @@ pub(crate) fn top_ctx<'a>(d: &'a Drawing, xf: Mat3, top: Handle, frozen: &'a [St
         block_pstyle: None,
         block_transparency: 0,
         block: None,
+        dim_block: false,
     }
 }
 
 fn build_space(d: &Drawing, space: &Space, opts: &Options, plotting: bool) -> DisplayList {
     build_space_within(d, space, opts, plotting, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS)
+}
+
+/// The layers frozen in a layout's paper-space viewport (id 1), which hide the layout's own
+/// objects; empty when the layout has no such viewport.
+fn main_viewport_frozen(store: &cadcraft_doc::EntityStore) -> Vec<String> {
+    store
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Viewport(vp) if vp.id == 1 => Some(vp.frozen_layers.clone()),
+            _ => None,
+        })
+        .unwrap_or_default()
 }
 
 /// [`build_space`] holding at most `max_points` points and `max_prims` primitives, and laying out
@@ -162,6 +175,9 @@ fn build_space_turned(d: &Drawing, space: &Space, opts: &Options, plotting: bool
     }
     if let Some(store) = d.space(space) {
         let paper = matches!(space, Space::Paper(_));
+        // A layout's paper-space viewport (id 1) freezes layers for the layout's own objects, as
+        // a floating viewport freezes them for the model it shows.
+        let paper_frozen = if paper { main_viewport_frozen(store) } else { Vec::new() };
         #[cfg(not(target_arch = "wasm32"))]
         if !paper && !plotting && b.styles.is_none() && store.len() >= 2 * PARALLEL_CHUNK {
             // Never a plot, so never turned: the parallel build draws model space untransformed.
@@ -180,7 +196,7 @@ fn build_space_turned(d: &Drawing, space: &Space, opts: &Options, plotting: bool
                 }
                 continue;
             }
-            entity(&mut b, &top_ctx(d, if paper { Mat3::IDENTITY } else { model_xf }, e.handle, &[], &[]), e);
+            entity(&mut b, &top_ctx(d, if paper { Mat3::IDENTITY } else { model_xf }, e.handle, &paper_frozen, &[]), e);
         }
     }
     // A layout is drawn in paper units, so its pens become geometry now.

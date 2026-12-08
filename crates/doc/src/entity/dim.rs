@@ -197,6 +197,11 @@ pub struct Leader {
     pub spline: bool,
     #[serde(default = "standard")]
     pub style: String,
+    /// Per-leader style overrides (the `ACAD` DSTYLE xdata of a LEADER): DimStyle field names
+    /// (camelCase) → values, merged over the named style as a dimension's are. A leader draws
+    /// with its arrow size, overall scale, leader arrowhead and dimension line colour.
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub overrides: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
