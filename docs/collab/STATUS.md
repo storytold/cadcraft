@@ -274,8 +274,14 @@
   `RecordUpdate`; группа `*A1` воссоздаётся с ведущим `*`.
 - Порядок: UCS, VPORTS, состояния слоёв, вид, группа — до слоёв, макетов и
   сущностей; члены группы — handle'ы как данные.
-- +7 тестов (65 в `crates/collab`). `.github` не менялся. Гейт форка —
-  первым прогоном после пуша; дрейф `main` проверить `git merge-tree`.
+- +7 тестов (65 в `crates/collab`). `.github` не менялся. Гейт форка:
+  прогон 48141669134 на `8a61a80e` — `success`: `CI summary: all 8 steps
+  passed (fmt, clippy, test, collab, i18n, assets, layers, wasm)` +
+  `Lockfile unchanged`. Первый прогон 48137731290 падал только на тесте
+  UCS-истории (сравнивал макет целиком), исправлено `8a61a80e`.
+- Дрейф `main` (`e6290db6`): `git merge-tree --write-tree origin/main HEAD` —
+  0 конфликтов; PR #3937 `MERGEABLE`, 0 unresolved из 28. Голова — `8a61a80e`
+  (с этим docs-коммитом — новый прогон).
 - `docs/collab/adapters.md` — десятый инкремент; `Next session` ниже.
 
 ## Next session
