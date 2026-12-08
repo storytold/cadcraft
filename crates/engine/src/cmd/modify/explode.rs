@@ -397,8 +397,8 @@ pub(crate) fn explode_proxies(s: &mut Session, how: ProxyAs) -> Result<usize> {
 }
 
 /// Replace each proxy of `hs` (off locked layers) by a reference to a new block of its picture.
-/// Layer 0 and ByBlock in the picture take the reference's layer and properties, which is what
-/// they mean in a proxy.
+/// Layer 0 and ByBlock in the picture take the reference's layer and properties: this is how this
+/// implementation makes the block behave like the proxy it replaces.
 fn proxies_to_blocks(s: &mut Session, space: &cadcraft_doc::Space, hs: &[Handle]) -> Result<()> {
     // Block names in lower case, built once: a drawing with many proxies must not scan every block
     // name again for each one.

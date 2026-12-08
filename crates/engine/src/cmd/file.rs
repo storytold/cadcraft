@@ -1854,6 +1854,30 @@ mod proxy_objects_import_on_open_tests {
             assert_eq!(piece.common.lineweight, Lineweight::ByBlock);
         }
     }
+
+    #[test]
+    fn a_block_with_the_name_and_description_of_a_converted_proxy_is_taken_for_one() {
+        use cadcraft_doc::{Block, Insert, Lineweight};
+        // The marker is a convention, not provenance: a user block that carries both is treated as
+        // a converted proxy, and this pins that.
+        let name = "PROXY_BOX";
+        let mut d = Drawing::new_metric();
+        let mut line = Entity::new(Handle(1), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(10.0, 0.0, 0.0) }));
+        line.common.linetype = "ByBlock".into();
+        line.common.lineweight = Lineweight::ByBlock;
+        let mut block = Block::new(name);
+        block.description = "Picture of a TEST object".into();
+        block.entities.push(line);
+        d.blocks.insert(name.into(), std::sync::Arc::new(block));
+        let common = Common { linetype: "DASHED".into(), lineweight: Lineweight::Mm100(50), ..Common::default() };
+        let reference = d.add(&Space::Model, common, EntityKind::Insert(Insert { block: name.into(), ..Default::default() })).unwrap();
+        let mut s = Session::new();
+        add_read(&mut s, d, false, "a.dxf", None, None);
+        s.execute("explode", &json!({"handles": [reference.hex()]})).unwrap();
+        let piece = s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::Line(_))).cloned().expect("the block's line");
+        assert_eq!(piece.common.linetype, "DASHED");
+        assert_eq!(piece.common.lineweight, Lineweight::Mm100(50));
+    }
     #[test]
     fn proxies_can_become_blocks_that_explode_back_into_their_picture() {
         use super::super::modify::{ProxyAs, explode_proxies};
