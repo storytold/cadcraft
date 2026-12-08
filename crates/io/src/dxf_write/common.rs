@@ -513,19 +513,19 @@ pub(super) fn text_tags(
         let mut resolved = t.clone();
         // Imported dimensions use the originating font's measurements. A substituted font
         // must not replace them while the fitting inputs still match the read-time snapshot.
-        // The record is looked for like a justified text's ([`records_near`]). One this text is
-        // exactly as, with its two points as far apart and at the same height, is taken first:
-        // whichever attribute it was read for, it gives the height this text has. Only without
-        // one has the text been changed since, and the first record that fits it at another
-        // distance gives the height, scaled: its own position's before those around it.
-        let height_by = |unchanged: bool| {
-            records_near(d, source)?.find_map(|(original, style)| {
-                let fits = !unchanged
-                    || (relative_match(original.height, t.height) && imported_fit_scale(original, t).is_some_and(|scale| relative_match(scale, 1.0)));
-                fits.then(|| imported_fit_height(d, t, original, style)).flatten()
-            })
+        // The record at the text's own position is its own while no attribute before it was
+        // removed or added, so one that fits it gives the height, scaled where the two points
+        // were moved. Only when that record is another text's are those around it looked at
+        // ([`records_near`]): first for one this text is exactly as, with its two points as far
+        // apart and at the same height, then for one that fits it at another distance.
+        type Record = (Text, std::sync::Arc<cadcraft_doc::TextStyle>);
+        let height_from = |(original, style): &Record| imported_fit_height(d, t, original, style);
+        let as_now = |(original, _): &&Record| {
+            relative_match(original.height, t.height) && imported_fit_scale(original, t).is_some_and(|scale| relative_match(scale, 1.0))
         };
-        let read_height = height_by(true).or_else(|| height_by(false));
+        let own = d.foreign.text_fits.get(&source.0).and_then(|texts| texts.get(source.1)).and_then(height_from);
+        let around = |unchanged: bool| records_near(d, source)?.filter(|record| !unchanged || as_now(record)).find_map(height_from);
+        let read_height = own.or_else(|| around(true)).or_else(|| around(false));
         if let Some(height) = read_height {
             if t.halign == HAlign::Aligned && !t.value.is_empty() {
                 resolved.height = height;

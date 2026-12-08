@@ -694,25 +694,28 @@ fn an_aligned_attribute_takes_its_own_record_before_a_neighbours_scaled_one() {
 
 /// An Aligned attribute whose second point was moved has the height of its own record, scaled
 /// with the distance. Not that of the attribute after it, which has the same string and was read
-/// with its points as far apart as the first's are now, at a height of its own.
+/// with its points as far apart as the first's are now: at a height of its own, or at the
+/// height the first has, which makes the first look like the second untouched.
 #[test]
 fn a_moved_aligned_attribute_scales_its_own_record_not_a_neighbours_at_that_distance() {
-    let mut d = read(two_aligned_attributes(105.0, 7.0, false).as_bytes(), "t.dxf").unwrap();
-    let as_read = aligned_heights(&d);
-    let insert = d.model.iter().find(|e| matches!(e.kind, EntityKind::Insert(_))).expect("an INSERT").handle;
-    d.modify_entity(insert, |e| {
-        if let EntityKind::Insert(i) = &mut e.kind
-            && let Some(second) = &mut i.attribs[0].text.align_pt
-        {
-            second.x = 110.0;
-        }
-    })
-    .unwrap();
-    let back = aligned_heights(&read(write_dxf(&d).as_bytes(), "t.dxf").unwrap());
-    assert_eq!((as_read.len(), back.len()), (2, 2));
-    let (read_height, written) = (as_read[0].1, back[0].1);
-    assert!((written - 2.0 * read_height).abs() < 1e-9, "twice as far apart, twice the height read ({read_height}): {written}");
-    assert!((back[1].1 - as_read[1].1).abs() < 1e-9, "the second is untouched: {} then {}", as_read[1].1, back[1].1);
+    for second_height in [7.0, 2.0] {
+        let mut d = read(two_aligned_attributes(105.0, second_height, false).as_bytes(), "t.dxf").unwrap();
+        let as_read = aligned_heights(&d);
+        let insert = d.model.iter().find(|e| matches!(e.kind, EntityKind::Insert(_))).expect("an INSERT").handle;
+        d.modify_entity(insert, |e| {
+            if let EntityKind::Insert(i) = &mut e.kind
+                && let Some(second) = &mut i.attribs[0].text.align_pt
+            {
+                second.x = 110.0;
+            }
+        })
+        .unwrap();
+        let back = aligned_heights(&read(write_dxf(&d).as_bytes(), "t.dxf").unwrap());
+        assert_eq!((as_read.len(), back.len()), (2, 2));
+        let (read_height, written) = (as_read[0].1, back[0].1);
+        assert!((written - 2.0 * read_height).abs() < 1e-9, "twice as far apart, twice the height read ({read_height}): {written}");
+        assert!((back[1].1 - as_read[1].1).abs() < 1e-9, "the second is untouched: {} then {}", as_read[1].1, back[1].1);
+    }
 }
 
 /// An INSERT with two Aligned attributes of one string, A and B, both from x = 100: A to
