@@ -376,6 +376,17 @@ fn build_font_stack(language: &str) -> craft_ui::fonts::Stack {
             stack.insert(&proportional, prop_at, "system-ui-vi", data.clone());
             stack.insert(&monospace, mono_at, "system-ui-vi", data);
         }
+        // Install the validated Tamil face for `"ta"` so `can_show("ta")` and `install_fonts`
+        // agree even when the only installed Tamil font (e.g. Samyak-Tamil) is not in
+        // `SystemCandidates`.
+        if language == "ta"
+            && let Some(bytes) = tamil_font().and_then(|p| read_capped(p, MAX_UI_FONT_BYTES))
+        {
+            let data = egui::FontData::from_owned(bytes);
+            for family in [&proportional, &monospace] {
+                stack.insert(family, usize::MAX, "system-tamil", data.clone());
+            }
+        }
         // Install the validated Hebrew face in every interface so `can_show("he")` and the
         // language picker agree even on macOS hosts where Raanana.ttc is the only Hebrew face.
         if let Some(face) = hebrew_font() {
