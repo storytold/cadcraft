@@ -14,14 +14,18 @@
 //!   `reversed` senses, and the interval tokens `I` (infinite) and `F` (finite bound).
 //! - ezdxf's documentation of its ACIS support (MIT): the topology body, lump, shell, face, loop,
 //!   coedge, edge and vertex, and the plane, straight and ellipse curves.
-//! - The record layouts for ACIS version 20800 were worked out from the region records reported
-//!   with #2174 (not in the repository) and checked against them: every edge's end vertices lie on
-//!   its curve at the edge's parameters, and each loop's coedges join end to end. Each record is:
-//!   identifier, attribute pointer, ID (-1), history pointer, then its data. The tests use
-//!   synthetic text only.
+//! - The record layouts for ACIS version 20800 were worked out from the `a4jp - 3d screw - test.dwg`
+//!   file attached to #2174 (not in the repository) and checked on two of its ten regions: every
+//!   edge's end vertices lie on its curve at the edge's parameters, and each loop's coedges join
+//!   end to end.
+//!   Each record is: identifier, attribute pointer, ID (-1), history pointer, then its data. The
+//!   tests use synthetic text only.
 //!
 //! Pre-2013 DXF and DWG store SAT text in group 1 lines, each character `c` but a space as
-//! `159 - c`. The ACIS data of 2013 and later is binary (SAB) in the data store: not read here.
+//! `159 - c`. Checked on the `a4jp - 3d screw - test.dwg` file attached to #2174: decoding its
+//! group 1 text gives the version 20800 header and the records. The file has no group 3, so the
+//! joining of group 3 is not checked. The ACIS data of 2013 and later is binary (SAB) in the data
+//! store: not read here.
 
 use cadcraft_doc::{HatchLoop, MAX_REGION_LOOPS};
 use cadcraft_geom::{PolyVertex, Vec2};
