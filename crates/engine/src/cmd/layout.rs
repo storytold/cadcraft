@@ -899,8 +899,15 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         }
         if let Some(names) = sheets.as_deref() {
             apply_multi_sheet_plot_area(s, p, cmd, names, o)?;
-        } else if let Some(w) = plot_window(s, p, cmd, &space)? {
-            o.insert("window".into(), json!([[w.min.x, w.min.y], [w.max.x, w.max.y]]));
+        } else {
+            match plot_window(s, p, cmd, &space)? {
+                Some(w) => {
+                    o.insert("window".into(), json!([[w.min.x, w.min.y], [w.max.x, w.max.y]]));
+                }
+                None => {
+                    o.remove("window");
+                }
+            }
         }
         // Without one, the plotter uses each sheet's page setup.
         match super::plotters::plot_transparency(s, p) {

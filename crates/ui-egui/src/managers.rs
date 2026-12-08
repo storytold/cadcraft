@@ -1051,6 +1051,7 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
 /// Parameters sent to `pagesetup` when the user clicks "Apply to Layout" in the Plot dialog.
 fn apply_to_layout_params(st: &PlotState) -> Value {
     let page = &st.page;
+    let plot_style_table = if cadcraft_doc::no_plot_style_table(&page.plot_style_table) { "" } else { page.plot_style_table.as_str() };
     let mut params = json!({
         "layout": st.target,
         "device": device_label(page),
@@ -1062,7 +1063,7 @@ fn apply_to_layout_params(st: &PlotState) -> Value {
         "center": page.center,
         "lineweights": page.lineweights,
         "plotTransparency": page.plot_transparency,
-        "plotStyleTable": style_label(page),
+        "plotStyleTable": plot_style_table,
     });
     if page.plot_area == "window"
         && let Some(o) = params.as_object_mut()
@@ -1452,6 +1453,29 @@ mod plot_dialog_tests {
         assert_eq!(applied["device"], json!(svg.name));
         assert_eq!(applied["plotStyleTable"], json!("monochrome.ctb"));
         assert_eq!(applied["scaleToFit"], json!(false));
+    }
+
+    #[test]
+    fn apply_to_layout_does_not_write_none_plot_style_table() {
+        let mut session = Session::new();
+        let mut st = state("Layout1");
+        assert!(st.page.plot_style_table.is_empty());
+
+        let applied = apply_to_layout_params(&st);
+        assert_eq!(applied["plotStyleTable"], json!(""));
+        session.execute("pagesetup", &applied).unwrap();
+        assert_eq!(session.doc().unwrap().layout("Layout1").unwrap().page.plot_style_table, "");
+
+        // Saving a real plot style table persists it; switching back to "None" clears it to "" rather than "None".
+        apply_page_change(&mut st.page, "plotStyleTable", &json!("monochrome.ctb"));
+        session.execute("pagesetup", &apply_to_layout_params(&st)).unwrap();
+        assert_eq!(session.doc().unwrap().layout("Layout1").unwrap().page.plot_style_table, "monochrome.ctb");
+
+        apply_page_change(&mut st.page, "plotStyleTable", &json!("None"));
+        let cleared = apply_to_layout_params(&st);
+        assert_eq!(cleared["plotStyleTable"], json!(""));
+        session.execute("pagesetup", &cleared).unwrap();
+        assert_eq!(session.doc().unwrap().layout("Layout1").unwrap().page.plot_style_table, "");
     }
 
     #[test]

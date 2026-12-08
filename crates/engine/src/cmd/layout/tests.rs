@@ -589,3 +589,35 @@ fn plot_rejects_invalid_explicit_window_even_when_saved_plot_window_exists() {
     assert!(s.execute("plot", &json!({"layout": "Layout1", "plotArea": "window", "window": null})).is_ok());
     assert!(s.execute("plot", &json!({"layouts": ["Layout1", "Layout2"], "plotArea": "window", "window": null})).is_ok());
 }
+
+#[test]
+fn plot_extents_and_layout_strip_caller_window() {
+    super::super::file::set_io(super::super::file::IoHooks {
+        read: |_, _| Err("no reader in tests".into()),
+        write: |_, _| Err("no writer in tests".into()),
+        plot: Some(fake_plot),
+    });
+    if io().and_then(|h| h.plot).is_none() {
+        return; // another test installed hooks without a plotter first
+    }
+    let mut s = session_with_model();
+    let opts = |r: Value| String::from_utf8(super::super::file::base64_decode(r["data"].as_str().unwrap()).unwrap()).unwrap();
+
+    for p in [
+        json!({"layout": "Model", "plotArea": "extents", "window": [[15, 25], [85, 75]]}),
+        json!({"layout": "Layout1", "plotArea": "layout", "window": [[15, 25], [85, 75]]}),
+        json!({"layout": "Layout1", "plotArea": "extents", "window": [[15, 25], [85, 75]]}),
+    ] {
+        let text = opts(s.execute("plot", &p).unwrap());
+        assert!(!text.contains(r#""window":"#), "explicit extents/layout must strip caller window for {p}: {text}");
+    }
+
+    // Omitting `plotArea` or passing `plotArea: "window"` still forwards the caller window.
+    for p in [
+        json!({"layout": "Model", "window": [[15, 25], [85, 75]]}),
+        json!({"layout": "Layout1", "plotArea": "window", "window": [[15, 25], [85, 75]]}),
+    ] {
+        let text = opts(s.execute("plot", &p).unwrap());
+        assert!(text.contains(r#""window":[[15.0,25.0],[85.0,75.0]]"#), "window should be forwarded for {p}: {text}");
+    }
+}
