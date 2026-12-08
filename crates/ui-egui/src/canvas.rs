@@ -193,9 +193,10 @@ pub struct CanvasState {
     /// The layers frozen in the active viewport when the object and the cycling badge under the
     /// cursor were last worked out ([`cadcraft_engine::DocState::viewport_frozen`]).
     hover_frozen: Vec<String>,
-    /// The drawing (`DocState::uid`) `hover` was picked in: another drawing made active while the
-    /// pointer rests (a keyboard switch) repicks, so `hover` never names another drawing's object.
-    hover_doc: u64,
+    /// The drawing (`DocState::uid`) and its revision `hover` was picked in: another drawing made
+    /// active (a keyboard switch) or an edit (undo, a typed MOVE) while the pointer rests repicks,
+    /// so `hover` never names another drawing's object or one that is no longer under it.
+    hover_doc: (u64, u64),
     /// Constraint glyphs for the parametric overlay (cached per drawing revision).
     pub param: crate::parametric::Cache,
     /// The primary-button press being held, when it was acted on (see [`press`]).
@@ -788,10 +789,10 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
         }
         _ => false,
     };
-    // So does which drawing is active, which can change while the pointer rests too.
+    // So do which drawing is active and what is in it, which can change while the pointer rests too.
     let switched = match app.session.state() {
-        Ok(st) if st.uid != app.canvas.hover_doc => {
-            app.canvas.hover_doc = st.uid;
+        Ok(st) if (st.uid, st.revision) != app.canvas.hover_doc => {
+            app.canvas.hover_doc = (st.uid, st.revision);
             true
         }
         _ => false,
