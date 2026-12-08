@@ -171,6 +171,11 @@
 - Гейт форка: прогон 48009376303 на `12e54904` — `success`, все восемь
   шагов (fmt, clippy, test, collab, i18n, assets, layers, wasm).
   `.github` не менялся; PR #3937 держится `MERGEABLE`.
+- Дрейф: после новых правок `ui-egui/src/lib.rs` PR стал `CONFLICTING` на
+  `cmdline_or` (main добавил блок пользовательских алиасов); гейт вынесен в
+  `collab_cmdline_refusal` и вызывается сверху функции (`5845cd99`),
+  `git merge-file` против `8fc84a70` чист, PR снова `MERGEABLE`. Прогон
+  48018286897 на `5845cd99` — `success` (8/8).
 
 ## Next session
 
