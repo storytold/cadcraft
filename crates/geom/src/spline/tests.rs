@@ -292,6 +292,24 @@ fn span_bend_bounds_the_area_off_the_chord() {
     assert!((s.span_bend(0) - 9.0).abs() < 1e-12, "{}", s.span_bend(0));
 }
 
+/// A control point past the end of the weights has weight 1, so a weight list that stops early
+/// describes the same curve as the full one, and is measured with the same points.
+#[test]
+fn tessellate_spans_takes_a_short_weight_list_as_the_full_one() {
+    // Six quadratic spans that meet with double knots; the first has a negative weight.
+    let mut knots = vec![0.0; 3];
+    knots.extend((1..6).flat_map(|i| [f64::from(i); 2]));
+    knots.extend([6.0; 3]);
+    let height = |i: i32| if i % 2 == 0 { 0.0 } else { 1.0 };
+    let control: Vec<Vec2> = (0..13).map(|i| Vec2::new(f64::from(i), height(i))).collect();
+    let short = Spline { degree: 2, knots, control, weights: vec![1.0, -0.9], ..Spline::default() };
+    let mut weights = vec![1.0; short.control.len()];
+    weights[1] = -0.9;
+    let full = Spline { weights, ..short.clone() };
+    assert_eq!(short.eval(0.5), full.eval(0.5), "the same curve");
+    assert_eq!(short.tessellate_spans(1e-3), full.tessellate_spans(1e-3));
+}
+
 fn scaled(s: &Spline, k: f64) -> Spline {
     Spline { control: s.control.iter().map(|c| *c * k).collect(), fit: s.fit.iter().map(|c| *c * k).collect(), ..s.clone() }
 }

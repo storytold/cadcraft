@@ -365,7 +365,9 @@ impl Spline {
     fn span_bend(&self, j: usize) -> f64 {
         let Some(pts) = self.control.get(j..=j + self.degree) else { return 0.0 };
         let Some(&a) = pts.first() else { return 0.0 };
-        if !self.weights.get(j..=j + self.degree).is_none_or(|w| w.iter().all(|w| *w > 0.0)) {
+        // A control point past the end of the weights has weight 1, as in `eval_valid`: the
+        // span's weights are looked up one by one, since a range past the end finds none of them.
+        if !(j..=j + self.degree).all(|i| self.weights.get(i).is_none_or(|w| *w > 0.0)) {
             let len: f64 = pts.windows(2).filter_map(|w| w.first().zip(w.get(1)).map(|(p, q)| p.dist(*q))).sum();
             return len * len;
         }
