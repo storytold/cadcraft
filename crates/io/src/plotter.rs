@@ -104,7 +104,7 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
         tolerance,
         lineweights,
         plot_style_table: table,
-        // Fitted to the extents, the scale is only known once the list is built: pens stay 1:1.
+        // Fitted to the extents, the scale is only known once the list is built: see `fitted_pens`.
         plot_scale: if fit && window.is_none() { 1.0 } else { est },
         transparency,
         ..cadcraft_render::Options::default()
@@ -113,6 +113,9 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     let half = Vec2::new(f64::from(width), f64::from(height)) / (2.0 * k);
     let b = window.unwrap_or(list.bounds);
     let s = if fit { fit_scale(&b, &sheet, &o) } else { est };
+    if fit && window.is_none() {
+        list = pdf::fitted_pens(d, space, &ropts, list, s);
+    }
     // Plot style ends, joins and fill patterns at the plot scale, as PDF draws them (a layout's
     // are already drawn).
     cadcraft_render::pen::apply(&mut list, s * sheet.unit_mm);
@@ -380,6 +383,59 @@ mod tests {
         let (one, two) = (thickness_px(1.0), thickness_px(2.0));
         assert!(one.0 > 0 && one.1 > 0, "both lines are plotted: {one:?}");
         assert!(one.0.abs_diff(two.0) <= 2 && one.1.abs_diff(two.1) <= 2, "{one:?} px at 1:1, {two:?} px at 2:1");
+    }
+
+    /// A layout fitted to its extents has no scale until it is built, and its pens still keep
+    /// their width on paper: a square-ended 1 mm line on the layout and one through a viewport are
+    /// as thick when the fit enlarges the layout twice as much.
+    #[test]
+    fn a_fitted_layouts_pens_keep_their_paper_width() {
+        use cadcraft_doc::{EndStyle, PlotStyle, PlotStyleTable, Viewport};
+        // Everything `size` times as large fits at 1/`size` of the scale.
+        let thickness_px = |size: f64| {
+            let mut d = Drawing::new_metric();
+            let mut l = cadcraft_doc::Layout::new("L1", 3);
+            l.page = cadcraft_doc::PageSetup {
+                width_mm: 297.0,
+                height_mm: 210.0,
+                landscape: true,
+                margins_mm: [10.0; 4],
+                plot_area: "extents".into(),
+                scale_to_fit: true,
+                plot_style_table: "pens.ctb".into(),
+                lineweights: true,
+                ..cadcraft_doc::PageSetup::default()
+            };
+            d.layouts.push(l);
+            let pens = |i| (i == 1).then(|| PlotStyle { lineweight: Some(100), end: EndStyle::Square, ..PlotStyle::default() });
+            d.plot_style_tables.push(PlotStyleTable::color_dependent("pens.ctb", "", pens));
+            let sp = Space::Paper("L1".into());
+            let red = || Common { color: cadcraft_color::Color::Index(1), ..Default::default() };
+            let line = |y: f64| EntityKind::Line(Line { a: Vec3::new(2.0 * size, y * size, 0.0), b: Vec3::new(6.0 * size, y * size, 0.0) });
+            d.add(&sp, red(), line(1.0)).unwrap();
+            d.add(&Space::Model, red(), line(5.0)).unwrap();
+            // The frame is the layout's extents, 8 by 7 units, and shows the model 1:1: both lines are well inside it.
+            let vp = Viewport {
+                center: Vec3::new(4.0 * size, 3.5 * size, 0.0),
+                width: 8.0 * size,
+                height: 7.0 * size,
+                view_center: Vec2::new(4.0 * size, 3.5 * size),
+                view_height: 7.0 * size,
+                id: 2,
+                ..Viewport::default()
+            };
+            d.add(&sp, Common::default(), EntityKind::Viewport(vp)).unwrap();
+            let png = plot(&d, &sp, &json!({"output": "png", "resolution": 300})).unwrap();
+            let pm = tiny_skia::Pixmap::decode_png(&png).unwrap();
+            let is_red = |c, r| pm.pixel(c, r).is_some_and(|p| p.red() > 200 && p.green() < 80);
+            let rows: Vec<u32> = (0..pm.height()).filter(|&r| (0..pm.width()).any(|c| is_red(c, r))).collect();
+            // Two bands of red rows: the viewport's line above, the layout's below.
+            let split = rows.windows(2).position(|w| w[1] > w[0] + 1).map_or(rows.len(), |i| i + 1);
+            (split, rows.len() - split)
+        };
+        let (large, small) = (thickness_px(1.0), thickness_px(2.0));
+        assert!(large.0 > 0 && large.1 > 0, "both lines are plotted: {large:?}");
+        assert!(large.0.abs_diff(small.0) <= 2 && large.1.abs_diff(small.1) <= 2, "{large:?} px against {small:?} px at half the scale");
     }
 
     /// A layout with `window`/`scale` saved (any values, hostile ones included).
