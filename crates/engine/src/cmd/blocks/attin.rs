@@ -36,13 +36,16 @@ pub(super) fn attin_spec() -> CommandSpec {
 }
 
 /// The rows of tab-separated `text` (read by the shared delimited-text reader), quoted fields
-/// unquoted and blank lines left out. Refuses unbalanced quotes, which would make the reader run
-/// a field on to the end of the file, and anything past the limits.
+/// unquoted and blank lines left out. Refuses quotes that are not ATTOUT's ([`quotes_as_written`]):
+/// the reader takes a stray quote as text and lets an open field run to the end of the file.
+/// Refuses anything past the limits.
 fn parse(text: &str) -> Result<Vec<Vec<String>>> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    // ATTOUT quotes every field holding a quote, so its files hold quotes in pairs.
-    if !text.matches('"').count().is_multiple_of(2) {
-        return Err(bad("attin", "a quote is not closed (quotes in a value must be doubled inside a quoted field)"));
+    if !quotes_as_written(text) {
+        return Err(bad(
+            "attin",
+            "a quote is not closed, or stands in a value that is not quoted (a value with a quote in it must be quoted, with its quotes doubled)",
+        ));
     }
     let mut rows: Vec<Vec<String>> = Vec::new();
     let mut fields = 0usize;
@@ -68,6 +71,38 @@ fn parse(text: &str) -> Result<Vec<Vec<String>>> {
         Some(e) => Err(bad("attin", e)),
         None => Ok(rows),
     }
+}
+
+/// Whether every quote in `text` is one ATTOUT writes: a field with a quote in it starts with a
+/// quote, doubles the quotes of its value, and ends with a quote right before the next tab, line
+/// break or the end of the text.
+fn quotes_as_written(text: &str) -> bool {
+    let mut chars = text.chars().peekable();
+    let mut field_start = true;
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if field_start => {
+                loop {
+                    match chars.next() {
+                        None => return false,
+                        Some('"') if chars.peek() == Some(&'"') => {
+                            chars.next();
+                        }
+                        Some('"') => break,
+                        Some(_) => {}
+                    }
+                }
+                if !matches!(chars.peek(), None | Some('\t' | '\r' | '\n')) {
+                    return false;
+                }
+                field_start = false;
+            }
+            '"' => return false,
+            '\t' | '\r' | '\n' => field_start = true,
+            _ => field_start = false,
+        }
+    }
+    true
 }
 
 /// The file's text: `text` as given, or the file at `file` (held to the automation roots, at most
@@ -213,9 +248,12 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
 fn echo_report(s: &mut Session, r: &Value) {
     let n = |k: &str| r[k].as_u64().unwrap_or(0);
     s.echo(format!("{} attribute values changed in {} block references.", n("changed"), n("references")));
-    let list = |k: &str| -> Vec<String> {
-        r[k].as_array().map(|a| a.iter().map(|v| v["handle"].as_str().or(v.as_str()).unwrap_or("").to_string()).collect()).unwrap_or_default()
+    // A handle, with the tags it is listed for: "1A (PART, QTY)".
+    let entry = |v: &Value| match (v["handle"].as_str(), v["tags"].as_array()) {
+        (Some(h), Some(tags)) => format!("{h} ({})", tags.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")),
+        _ => v.as_str().unwrap_or("").to_string(),
     };
+    let list = |k: &str| -> Vec<String> { r[k].as_array().map(|a| a.iter().map(entry).collect()).unwrap_or_default() };
     for (key, what) in [
         ("notFound", "Handles not found"),
         ("notBlockReferences", "Not block references"),
@@ -228,7 +266,8 @@ fn echo_report(s: &mut Session, r: &Value) {
             continue;
         }
         let more = if hs.len() > SHOWN { format!(" (and {} more)", hs.len() - SHOWN) } else { String::new() };
-        s.echo(format!("{what}: {}{more}", hs.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ")));
+        let between = if key.ends_with("Tags") { "; " } else { ", " };
+        s.echo(format!("{what}: {}{more}", hs.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(between)));
     }
 }
 
@@ -273,5 +312,8 @@ mod tests {
         assert_eq!(rows, vec![vec!["A".to_string(), "B".into()], vec!["x\ty".into(), "say \"hi\"\r\nnext".into()]]);
         assert!(parse("A\t\"open").is_err());
         assert!(parse("6\" pipe\tx").is_err());
+        // An even number of quotes is not enough: a stray one and an open field make two.
+        assert!(parse("A\tB\r\n6\" pipe\t\"open").is_err());
+        assert!(parse("A\tB\r\n\"x\"y\tz\r\n").is_err(), "text after a closing quote");
     }
 }

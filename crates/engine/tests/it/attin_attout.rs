@@ -143,6 +143,19 @@ fn attin_reports_rows_it_leaves_alone() {
     assert_eq!(value(&s, locked, "PART"), "V-3", "a reference on a locked layer is left alone");
     assert_eq!(r["unknownTags"], json!([{"handle": pump.hex(), "tags": ["QTY"]}]), "{r}");
     assert_eq!(r["constantTags"], json!([{"handle": pump.hex(), "tags": ["PART"]}]), "{r}");
+
+    // At the command line the report names the tags too, not only the references.
+    let dir = temp_dir("report");
+    let file = dir.join("attributes.txt");
+    std::fs::write(&file, &text).unwrap();
+    let mark = s.log_mark();
+    s.cmdline("attin").unwrap();
+    s.cmdline(file.to_str().unwrap()).unwrap();
+    let said = s.log_since(mark).join("\n");
+    for tag in ["QTY", "PART"] {
+        assert!(said.lines().any(|l| l.contains(&pump.hex()) && l.contains(tag)), "{tag} of {} is not named in:\n{said}", pump.hex());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -160,6 +173,8 @@ fn malformed_or_oversized_files_change_nothing() {
         "Name\tPART\tQTY\r\nVALVE\tCHANGED\t9\r\n".to_string(),
         format!("Name\tHandle\tPART\tpart\r\n{good}\r\n"),
         format!("Name\tHandle\tPART\tQTY\r\n{good}\r\nVALVE\t{}\t6\" pipe\t1\r\n", valves[1].hex()),
+        // Two quotes, neither as ATTOUT writes them: a bare one, and a field left open at the end.
+        format!("Name\tHandle\tPART\tQTY\r\nVALVE\t{h}\t6\" pipe\t9\r\nVALVE\t{}\tX\t\"open", valves[1].hex()),
         format!("Name\tHandle\tPART\tQTY\r\nVALVE\t{h}\t{}\t9\r\n", "x".repeat(70_000)),
         format!("Name\tHandle\tPART\tQTY\r\n{good}\r\n{}", "\t".repeat(9 << 20)),
         String::new(),
