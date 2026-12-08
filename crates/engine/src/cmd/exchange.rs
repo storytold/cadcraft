@@ -1161,6 +1161,30 @@ mod tests {
         assert_eq!(build(true), build(false), "a line beside the window is clipped away");
     }
 
+    /// With fit to paper off the preview of a saved window is cut to the window too (#3858): the
+    /// window (0,0)-(100,20) at 1:2 is 50 x 10 mm in the middle of the sheet, and a line 40 units
+    /// left of it and one 30 units above it would both land on printable paper.
+    #[test]
+    fn preview_clips_a_saved_window_at_a_fixed_scale() {
+        let build = |outside_lines: bool| {
+            let mut s = Session::new();
+            s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+            s.execute("line", &json!({ "points": [[0.0, 10.0], [100.0, 10.0]] })).unwrap();
+            if outside_lines {
+                s.execute("line", &json!({ "points": [[-40.0, 0.0], [-40.0, 60.0]] })).unwrap();
+                s.execute("line", &json!({ "points": [[0.0, 50.0], [100.0, 50.0]] })).unwrap();
+            }
+            s.execute("pagesetup", &json!({ "layout": "Layout1", "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10] })).unwrap();
+            let page = &mut s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+            page.plot_area = "window".into();
+            page.plot_window = [0.0, 0.0, 100.0, 20.0];
+            page.center = true;
+            let call = json!({ "layout": "Layout1", "width": 600, "fit": false, "scale": 0.5 });
+            s.execute("preview", &call).unwrap()["data"].as_str().unwrap_or_default().to_string()
+        };
+        assert_eq!(build(true), build(false), "lines beside and above the window are clipped away");
+    }
+
     /// On a tall sheet the height cap makes the view scale and centre the sheet in the image; the
     /// printable clip must follow it, so ink in the margin is still blanked.
     #[test]
