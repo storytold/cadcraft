@@ -112,6 +112,22 @@ fn interactive_dimlinear_select_object_is_associative() {
 }
 
 #[test]
+fn interactive_dimlinear_select_object_measures_the_picked_polyline_segment() {
+    // #3014: picking the second segment of a polyline dimensioned the first one.
+    let mut s = Session::new();
+    s.execute("pline", &json!({ "points": [[0, 0], [10, 0], [10, 20]] })).unwrap();
+    s.cmdline("dimlinear").unwrap();
+    s.cmdline("").unwrap(); // <select object>
+    s.cmdline("10,10").unwrap(); // on the second segment, (10,0)-(10,20)
+    s.cmdline("13,10").unwrap();
+    assert!(s.running.is_none());
+    let dm = dim(&s, s.last_dim.unwrap());
+    assert!(near(dm.p13.xy(), Vec2::new(10.0, 0.0)) && near(dm.p14.xy(), Vec2::new(10.0, 20.0)), "{dm:?}");
+    assert_eq!(cadcraft_render::dimension_in(s.doc().unwrap(), &dm).value, "20.0000");
+    assert_eq!(dm.assoc.len(), 2, "both origins attach to the polyline: {:?}", dm.assoc);
+}
+
+#[test]
 fn radius_and_diameter_follow_circle() {
     let mut s = Session::new();
     s.execute("circle", &json!({ "center": [0, 0], "radius": 2 })).unwrap();
@@ -319,6 +335,86 @@ fn dimtedit_and_dimspace() {
 }
 
 #[test]
+fn dimspace_auto_uses_the_base_dimension_text_height_and_scale() {
+    let mut s = Session::new();
+    let text_height = 3.0;
+    let scale = 1.5;
+    s.execute("dimstyle", &json!({ "name": "Base", "DIMTXT": 2, "DIMDLI": 7, "DIMSCALE": scale })).unwrap();
+    let base = h(&s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [10, 0], "at": [5, 4] })).unwrap());
+    s.execute("dimoverride", &json!({ "handles": [base.hex()], "DIMTXT": text_height })).unwrap();
+    s.execute("dimstyle.current", &json!({ "name": "Standard" })).unwrap();
+    let first = h(&s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [20, 0], "at": [10, 20] })).unwrap());
+    let second = h(&s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [30, 0], "at": [15, 36] })).unwrap());
+
+    s.execute("dimspace", &json!({ "base": base.hex(), "handles": [first.hex(), second.hex()] })).unwrap();
+
+    let positions = [base, first, second].map(|handle| dim(&s, handle).defpt.y);
+    let expected_spacing = 2.0 * text_height * scale;
+    assert!((positions[0] - 4.0).abs() < 1e-9, "positions: {positions:?}");
+    assert!(positions.windows(2).all(|pair| (pair[1] - pair[0] - expected_spacing).abs() < 1e-9), "positions: {positions:?}");
+}
+
+#[test]
+fn dimspace_auto_uses_the_base_dimension_fixed_text_style_height() {
+    let mut s = Session::new();
+    let fixed_height = 2.5;
+    s.execute("style", &json!({ "name": "Fixed", "height": fixed_height })).unwrap();
+    s.execute("dimstyle", &json!({ "name": "Base", "DIMTXSTY": "Fixed", "DIMTXT": 3, "DIMDLI": 7, "DIMSCALE": 2 })).unwrap();
+    let base = h(&s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [10, 0], "at": [5, 4] })).unwrap());
+    s.execute("dimstyle.current", &json!({ "name": "Standard" })).unwrap();
+    let target = h(&s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [20, 0], "at": [10, 20] })).unwrap());
+
+    s.start("dimspace").unwrap();
+    s.input(Input::Pick(vec![base])).unwrap();
+    s.input(Input::Pick(vec![target])).unwrap();
+    s.input(Input::Enter).unwrap();
+    s.input(Input::Text("Auto".into())).unwrap();
+
+    let spacing = dim(&s, target).defpt.y - dim(&s, base).defpt.y;
+    assert!((spacing - 2.0 * fixed_height).abs() < 1e-9, "spacing: {spacing}");
+}
+
+#[test]
+fn dimspace_counts_only_parallel_dimension_lines() {
+    let mut s = Session::new();
+    let base = h(&s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [12, 0], "at": [6, 4] })).unwrap());
+    let angled = h(&s.execute("dimaligned", &json!({ "p1": [20, 0], "p2": [30, 10], "at": [20, 10] })).unwrap());
+    let reversed = h(&s.execute("dimaligned", &json!({ "p1": [20, 0], "p2": [0, 0], "at": [10, 12] })).unwrap());
+    let rotated = h(&s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [30, 5], "at": [15, 16], "rotation": 180 })).unwrap());
+    let original = dim(&s, angled);
+    let spacing = 2.0;
+    let result =
+        s.execute("dimspace", &json!({ "base": base.hex(), "handles": [rotated.hex(), angled.hex(), reversed.hex()], "spacing": spacing })).unwrap();
+
+    assert_eq!(dim(&s, angled), original);
+    assert_eq!(result["spaced"], json!(2));
+    let base_y = dim(&s, base).defpt.y;
+    assert_eq!(dim(&s, reversed).defpt.y - base_y, spacing);
+    assert_eq!(dim(&s, rotated).defpt.y - base_y, 2.0 * spacing);
+}
+
+#[test]
+fn typed_dimspace_with_only_nonparallel_targets_preserves_redo() {
+    let mut s = Session::new();
+    let base = h(&s.execute("dimaligned", &json!({ "p1": [0, 0], "p2": [12, 12], "at": [3, 6] })).unwrap());
+    let target = h(&s.execute("dimlinear", &json!({ "p1": [20, 0], "p2": [30, 10], "at": [20, 10], "rotation": 0 })).unwrap());
+    let original = dim(&s, target);
+    let line = line(&mut s, [30.0, 2.0], [40.0, 2.0]);
+    s.execute("undo", &json!({})).unwrap();
+    assert!(s.doc().unwrap().entity(line).is_none());
+
+    s.start("dimspace").unwrap();
+    s.input(Input::Pick(vec![base])).unwrap();
+    s.input(Input::Pick(vec![target])).unwrap();
+    s.input(Input::Enter).unwrap();
+    s.input(Input::Text("2".into())).unwrap();
+
+    assert_eq!(dim(&s, target), original);
+    s.execute("redo", &json!({})).unwrap();
+    assert!(s.doc().unwrap().entity(line).is_some());
+}
+
+#[test]
 fn text_style_rename_follows_block_definition_text() {
     let mut s = Session::new();
     s.execute("style", &json!({ "name": "SRC", "height": 1, "backwards": true })).unwrap();
@@ -438,6 +534,31 @@ fn table_create_edit_merge() {
     // It renders: grid lines plus text.
     let dl = cadcraft_render::build(s.doc().unwrap(), &cadcraft_doc::Space::Model, &cadcraft_render::Options::default());
     assert!(dl.prims.len() > 10);
+}
+
+#[test]
+fn covered_text_survives_save_and_unmerge() {
+    let text = "CoveredText".repeat(30);
+    let table = cadcraft_doc::Table {
+        col_widths: vec![2.0, 2.0],
+        row_heights: vec![0.5],
+        cells: vec![vec![
+            cadcraft_doc::TableCell { text: "Title".into(), merged: Some((1, 2)), ..Default::default() },
+            cadcraft_doc::TableCell { text: text.clone(), ..Default::default() },
+        ]],
+        ..Default::default()
+    };
+    let mut drawing = cadcraft_doc::Drawing::new_imperial();
+    drawing.add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), EntityKind::Table(table)).unwrap();
+    let bytes = cadcraft_io::write(&drawing, "table.dxf").unwrap();
+    let drawing = cadcraft_io::read(&bytes, "table.dxf").unwrap();
+    let handle = drawing.model.iter().find(|e| matches!(e.kind, EntityKind::Table(_))).unwrap().handle;
+    let mut session = Session::new();
+    session.open_drawing(drawing, "table.dxf", None);
+    session.execute("table.unmerge", &json!({ "handle": handle.hex(), "row": 0, "col": 1 })).unwrap();
+    let EntityKind::Table(table) = &session.doc().unwrap().entity(handle).unwrap().kind else { panic!("expected table") };
+    assert_eq!(table.cells[0][0].merged, None);
+    assert_eq!(table.cells[0][1].text, text);
 }
 
 #[test]

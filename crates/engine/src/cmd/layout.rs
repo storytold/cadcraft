@@ -1,5 +1,6 @@
 //! Layouts, paper-space viewports, page setup and plotting: LAYOUT (new/delete/rename/copy/saveas),
-//! MVIEW / VPORTS, viewport scale/lock/layer settings, PAGESETUP, PLOT and EXPORTPDF.
+//! MVIEW / VPORTS, viewport scale/lock/layer settings, PAGESETUP / -PAGESETUP, PLOT / -PLOT and
+//! EXPORTPDF.
 //!
 //! Plotting goes through the host's [`super::file::IoHooks::plot`] hook so the engine stays
 //! I/O-agnostic.
@@ -14,7 +15,9 @@ use super::{CommandSpec, bad, bool_or, find_command, point_param, point_value, s
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 use viewports::MviewM;
 
+mod plot_prompts;
 mod plotstyle;
+pub(crate) use plotstyle::keep_used_folder_copies;
 mod prompts;
 mod viewports;
 
@@ -26,14 +29,18 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(prompts::LayoutM::default()))),
         CommandSpec::new("layout.new", "New Layout", run_new)
             .menu(&["Insert", "Layout", "New Layout"])
-            .params("{name?, viewport?: bool (default true)} → {name, viewport}")
+            .params("{name?, viewport?: bool (default true), window?: [[x1,y1],[x2,y2]] (the model area the viewport shows; default the model extents)} → {name, viewport} (typed: asks the name only; LAYOUT.NEWAREA also asks the area)")
             .interactive(|_| Ok(Box::new(NewLayoutM))),
+        CommandSpec::new("layout.newarea", "New Layout from Area...", run_new)
+            .menu(&["Insert", "Layout", "New Layout from Area..."])
+            .params("{name?, viewport?: bool (default true), window?: [[x1,y1],[x2,y2]] (the model area the viewport shows; default the model extents)} → {name, viewport} (typed: asks the name, then the area)")
+            .interactive(|_| Ok(Box::new(NewLayoutAreaM::default()))),
         CommandSpec::new("layout.delete", "Delete Layout", run_delete).params("{name}"),
         CommandSpec::new("layout.rename", "Rename Layout", run_rename).params("{from?: current layout, to}"),
         CommandSpec::new("layout.copy", "Copy Layout", run_copy).params("{from, to?}"),
         CommandSpec::new("layout.list", "List Layouts", run_list).params("→ [{name, tabOrder, page, viewports}]").noundo(),
         CommandSpec::new("layout.saveas", "Save Layout as Template", saveas::run_saveas)
-            .params("{name?: layout (default: the current layout, else the first tab), path: .dwt (or .dwg, .dxf; no extension adds .dwt)} → {name, path, bytes, notSaved?}")
+            .params("{name?: layout (default: the current layout, else the first tab), path: .dwt (or .dwg, .dxf; no extension adds .dwt)} → {name, path, bytes, notSaved?, warnings?}")
             .noundo(),
         CommandSpec::new("mview", "Viewports", run_mview)
             .alias(&["mv"])
@@ -78,18 +85,24 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("pagesetup", "Page Setup Manager...", run_pagesetup)
             .menu(&["File", "Page Setup Manager..."])
             .params(
-                "{layout?: current, device?: plotter name (PLOTTERMANAGER) | \"None\", paper?: the device's paper | \"A4\"|\"A3\"|\"Letter\"|\"ANSI B\"|…, width?, height? (mm), landscape?, margins?: [l,b,r,t] mm, lineweights?, plotArea?, scale?, scaleToFit?, center?, plotStyleTable?: \"monochrome.ctb\"|\"grayscale.ctb\"|\"default.ctb\"|\"None\"|…, displayPlotStyles?: bool, plotTransparency?: bool}",
+                "{layout?: current, device?: plotter name (PLOTTERMANAGER) | \"None\", paper?: the device's paper | \"A4\"|\"A3\"|\"Letter\"|\"ANSI B\"|\"B4 (JIS)\"|\"Japanese Postcard\"|…, width?, height? (mm), landscape?, paperUnits?: \"mm\"|\"inches\" (one paper-space unit on the layout), margins?: [l,b,r,t] mm, lineweights?, plotArea?, scale?, scaleToFit?, center?, plotStyleTable?: \"monochrome.ctb\"|\"grayscale.ctb\"|\"default.ctb\"|\"None\"|…, displayPlotStyles?: bool, plotTransparency?: bool}; layout \"Model\" keeps only plotStyleTable",
             ),
+        // PLOT and EXPORTPDF are undoable for what a plot keeps in the drawing (a folder table's
+        // copy, Model's table); a plot that changes nothing leaves no undo step.
         CommandSpec::new("plot", "Print...", |s, p| run_plot(s, &super::plotters::plot_options(s, p, "plot")?, "plot"))
             .menu(&["File", "Print..."])
             .key("Cmd+P")
             .alias(&["print"])
-            .params("{path? (else returns base64 `data`), layout?: current|\"Model\", device?: \"CADCraft PDF\"|\"CADCraft PNG\"|\"CADCraft SVG\" | a plotter from PLOTTERMANAGER | \"None\" (default: a layout's page setup device; Model, or \"None\": no device, PDF; a device sets the output format and the papers), paper?: the device's paper (default: a layout keeps its page setup's; Model takes the device's default), landscape?, fit?: bool, scale?: number | \"1:50\", center?: bool (Model, default true), offset?: [x,y] mm (Model, when center is false; each within ±100000), lineweights?: bool, plotTransparency?: bool (default: the page setup's; PLOTTRANSPARENCYOVERRIDE 0/2 overrides it), plotArea?: extents|display|limits|window (Model) | layout, window?: [[x1,y1],[x2,y2]]} (typed or from the menu: the Plot dialog)")
-            .noundo(),
+            .params("{path? (else returns base64 `data`), layout?: current|\"Model\", device?: \"CADCraft PDF\"|\"CADCraft PNG\"|\"CADCraft SVG\" | a plotter from PLOTTERMANAGER | \"None\" (default: a layout's page setup device; Model, or \"None\": no device, PDF; a device sets the output format and the papers), paper?: the device's paper (default: a layout keeps its page setup's; Model takes the device's default), landscape?, fit?: bool, scale?: number | \"1:50\", center?: bool (Model, default true), offset?: [x,y] mm (Model, when center is false; each within ±100000), lineweights?: bool, plotTransparency?: bool (default: the page setup's; PLOTTRANSPARENCYOVERRIDE 0/2 overrides it), plotArea?: extents|display|limits|window (Model) | layout, window?: [[x1,y1],[x2,y2]]} (typed or from the menu: the Plot dialog)"),
+        CommandSpec::new("-pagesetup", "Page Setup Manager...", run_pagesetup)
+            .params("as PAGESETUP (typed: asks the layout, then each page setup option in turn, and stores the answers)")
+            .interactive(|_| Ok(Box::new(plot_prompts::PlotM::page_setup()))),
+        CommandSpec::new("-plot", "Print...", |s, p| run_plot(s, &super::plotters::plot_options(s, p, "plot")?, "plot"))
+            .params("as PLOT (typed: asks for a detailed configuration or not, the plot options, the output file, whether to save them to the page setup, then plots)")
+            .interactive(|_| Ok(Box::new(plot_prompts::PlotM::plot()))),
         CommandSpec::new("exportpdf", "Export to PDF...", |s, p| run_plot(s, &super::plotters::plot_options(s, p, "exportpdf")?, "exportpdf"))
             .menu(&["File", "Export to PDF..."])
-            .params("{path? (else returns base64 `data`), layout?, device? (its papers; the output stays PDF), paper?, landscape?, fit?, scale?, center?: bool (Model, default true), offset?: [x,y] mm (Model, when center is false; each within ±100000), lineweights?, plotTransparency?, plotArea?, window?} (as PLOT)")
-            .noundo(),
+            .params("{path? (else returns base64 `data`), layout?, device? (its papers; the output stays PDF), paper?, landscape?, fit?, scale?, center?: bool (Model, default true), offset?: [x,y] mm (Model, when center is false; each within ±100000), lineweights?, plotTransparency?, plotArea?, window?} (as PLOT)"),
         CommandSpec::new("mspace", "Model Space (in viewport)", run_mspace)
             .alias(&["ms"])
             .params("{handle?: viewport, at?: [x,y] paper point inside a viewport} (default: the last active or first viewport)")
@@ -109,8 +122,19 @@ fn layout_viewports(s: &Session) -> Result<Vec<(Handle, Viewport)>> {
     if sp == Space::Model {
         return Err(bad("mspace", "** Command not allowed in Model Tab **"));
     }
-    let d = s.doc()?;
-    Ok(d.space(&sp)
+    Ok(space_viewports(s.doc()?, &sp))
+}
+
+fn try_layout_viewports(s: &Session) -> Option<Vec<(Handle, Viewport)>> {
+    let sp = s.layout_space();
+    if sp == Space::Model {
+        return None;
+    }
+    Some(space_viewports(s.try_doc()?, &sp))
+}
+
+fn space_viewports(d: &cadcraft_doc::Drawing, sp: &Space) -> Vec<(Handle, Viewport)> {
+    d.space(sp)
         .map(|st| {
             st.iter()
                 .filter_map(|e| match &e.kind {
@@ -119,7 +143,7 @@ fn layout_viewports(s: &Session) -> Result<Vec<(Handle, Viewport)>> {
                 })
                 .collect()
         })
-        .unwrap_or_default())
+        .unwrap_or_default()
 }
 
 fn run_mspace(s: &mut Session, p: &Value) -> Result<Value> {
@@ -210,7 +234,7 @@ impl Interactive for NewLayoutM {
         "LAYOUT"
     }
     fn prompt(&self, s: &Session) -> Prompt {
-        let next = s.doc().map(next_layout_name).unwrap_or_else(|_| "Layout1".into());
+        let next = s.try_doc().map(next_layout_name).unwrap_or_else(|| "Layout1".into());
         Prompt::new("Enter name of new layout", Accept::TEXT).default(next)
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
@@ -225,7 +249,133 @@ impl Interactive for NewLayoutM {
     }
 }
 
+/// LAYOUT.NEWAREA from the menu or command line: asks for the name (Enter takes the next free one),
+/// then for the part of the model the new layout shows. The Model tab is shown for that, so it
+/// can be zoomed and panned first; two corners pick the area (Enter takes the whole drawing). The
+/// new layout is then shown, zoomed to that area.
+#[derive(Default)]
+struct NewLayoutAreaM {
+    /// The checked name, once it has been asked.
+    name: Option<String>,
+    /// The first corner of the model area.
+    first: Option<Vec2>,
+    /// The tab the command started in, put back when it is cancelled.
+    from: Option<Space>,
+}
+
+impl NewLayoutAreaM {
+    /// Show tab `space` (`layout.set`).
+    fn show(s: &mut Session, space: &Space) -> Result<()> {
+        let set = find_command("layout.set").ok_or_else(|| crate::EngineError::UnknownCommand("layout.set".into()))?;
+        (set.run)(s, &json!({ "name": space.tab_name() }))?;
+        Ok(())
+    }
+}
+
+impl Interactive for NewLayoutAreaM {
+    fn name(&self) -> &'static str {
+        "LAYOUT"
+    }
+    fn prompt(&self, s: &Session) -> Prompt {
+        match (&self.name, self.first) {
+            (None, _) => {
+                let next = s.try_doc().map(next_layout_name).unwrap_or_else(|| "Layout1".into());
+                Prompt::new("Enter name of new layout", Accept::TEXT).default(next)
+            }
+            (Some(_), None) => {
+                Prompt::new("Specify first corner of the model area to show in the layout, or press ENTER for the whole drawing", Accept::POINT)
+            }
+            // A window's first corner: with ortho on, the opposite corner is not bent onto it.
+            (Some(_), Some(a)) => Prompt::new("Specify opposite corner", Accept::POINT).corner(a),
+        }
+    }
+    fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        let Some(name) = self.name.clone() else {
+            let name = match i {
+                Input::Text(t) if !t.trim().is_empty() => t.trim().to_string(),
+                Input::Text(_) | Input::Enter => next_layout_name(s.doc()?),
+                _ => return Ok(Step::Continue),
+            };
+            // A taken or invalid name is an error: the session reports it and asks again.
+            let name = check_name("layout.newarea", s.doc()?, &name, None)?;
+            // The area is picked in the Model tab, where the drawing can be zoomed and panned.
+            self.from = Some(s.layout_space());
+            Self::show(s, &Space::Model)?;
+            self.name = Some(name);
+            return Ok(Step::Continue);
+        };
+        // The corners are model points. If another tab was shown meanwhile (a tab click, `layout.set`),
+        // a point would be read in that space, so the command ends and leaves that choice alone.
+        if s.layout_space() != Space::Model {
+            self.from = None;
+            return Ok(Step::Cancel);
+        }
+        let window = match (i, self.first) {
+            (Input::Point(p), None) => {
+                self.first = Some(p);
+                return Ok(Step::Continue);
+            }
+            (Input::Point(p), Some(a)) => Some([a, p]),
+            (Input::Enter, None) => None,
+            _ => return Ok(Step::Continue),
+        };
+        let mut p = json!({ "name": name });
+        if let (Some([a, b]), Some(o)) = (window, p.as_object_mut()) {
+            o.insert("window".into(), json!([[a.x, a.y], [b.x, b.y]]));
+        }
+        // A window without width or height is an error, reported before any layout is added:
+        // the session asks for the first corner again.
+        self.first = None;
+        run_new(s, &p)?;
+        Self::show(s, &Space::Paper(name))?;
+        Ok(Step::Done)
+    }
+    /// Puts back the tab the command started in.
+    fn cancelled(&mut self, s: &mut Session) {
+        // Only if the Model tab is still shown: a tab the user chose since is left alone.
+        if let Some(from) = self.from.take()
+            && s.layout_space() == Space::Model
+            && let Err(e) = Self::show(s, &from)
+        {
+            s.echo(e.to_string());
+        }
+    }
+    /// The rectangle following the cursor while the second corner is picked.
+    fn preview(&self, _s: &Session, c: Vec2) -> Vec<EntityKind> {
+        let Some(a) = self.first else { return Vec::new() };
+        let corners = [a, Vec2::new(c.x, a.y), c, Vec2::new(a.x, c.y), a];
+        corners
+            .windows(2)
+            .filter_map(|w| match w {
+                [p, q] => Some(super::helpers::line(*p, *q)),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// The model-space window of a `layout.new`, when it has one: `window: [[x1, y1], [x2, y2]]`.
+fn window_param(p: &Value) -> Result<Option<Bounds2>> {
+    let Some(raw) = p.get("window").filter(|w| !w.is_null()) else { return Ok(None) };
+    let corners = raw.as_array();
+    let a = corners.and_then(|c| c.first()).and_then(point_value);
+    let b = corners.and_then(|c| c.get(1)).and_then(point_value);
+    let (Some(a), Some(b)) = (a, b) else {
+        return Err(bad("layout.new", "`window` needs two corners: [[x1, y1], [x2, y2]]"));
+    };
+    let w = Bounds2::new(a, b);
+    if w.min.is_finite() && w.max.is_finite() && w.width() > 1e-9 && w.height() > 1e-9 && w.width() < 1e12 && w.height() < 1e12 {
+        Ok(Some(w))
+    } else {
+        Err(bad("layout.new", "the window needs a width and a height"))
+    }
+}
+
+/// LAYOUT.NEW from JSON: add a layout (with a viewport unless `viewport` is false), zoomed to
+/// `window` when it has one and to the model extents otherwise.
 fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
+    // Checked before anything is added, so a bad window leaves no layout behind.
+    let window = window_param(p)?;
     let d = s.doc()?;
     let name = match str_param(p, "name") {
         Some(n) => check_name("layout.new", d, n, None)?,
@@ -236,14 +386,28 @@ fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
     s.doc_mut()?.layouts.push(Layout { page, ..Layout::new(&name, order) });
     let mut vp = Value::Null;
     if bool_or(p, "viewport", true) {
-        // AutoCAD behaviour: one viewport over the printable area, zoomed to the model extents.
+        // AutoCAD behaviour: one viewport over the printable area, zoomed to the model extents,
+        // or to the `window` when it has one.
         let space = Space::Paper(name.clone());
         let rect = printable(s, &name)?;
         if let Some(h) = add_viewports(s, &space, rect, 1, "")?.first() {
+            if let Some(w) = window {
+                show_window(s, *h, w)?;
+            }
             vp = json!(h.hex());
         }
     }
     Ok(json!({ "name": name, "viewport": vp }))
+}
+
+/// Zoom viewport `h` to the model area `w`.
+fn show_window(s: &mut Session, h: Handle, w: Bounds2) -> Result<()> {
+    s.doc_mut()?.modify_entity(h, |e| {
+        if let EntityKind::Viewport(v) = &mut e.kind {
+            (v.view_center, v.view_height) = fit_bounds(w, v.width, v.height);
+        }
+    })?;
+    Ok(())
 }
 
 fn run_delete(s: &mut Session, p: &Value) -> Result<Value> {
@@ -313,7 +477,17 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
         let h = d.new_handle();
         store.push(Entity { handle: h, ..Entity::clone(e) });
     }
-    d.layouts.push(Layout { name: to.clone(), tab_order: order, page: src.page, entities: store, view: src.view, limits: src.limits });
+    d.layouts.push(Layout {
+        name: to.clone(),
+        tab_order: order,
+        page: src.page,
+        entities: store,
+        view: src.view,
+        ucs: src.ucs,
+        ucs_previous: Vec::new(),
+        limits: src.limits,
+        flags: src.flags,
+    });
     Ok(json!({ "name": to }))
 }
 
@@ -428,6 +602,11 @@ fn fit_view(d: &Drawing, w: f64, h: f64) -> (Vec2, f64) {
         let hi = d.header.point("LIMMAX").map(|p| p.xy()).unwrap_or(Vec2::new(12.0, 9.0));
         ext = Bounds2::new(lo, hi);
     }
+    fit_bounds(ext, w, h)
+}
+
+/// The view centre and height that show the model area `ext` in a viewport of size `w` × `h`.
+fn fit_bounds(ext: Bounds2, w: f64, h: f64) -> (Vec2, f64) {
     let aspect = (w / h.max(1e-12)).max(1e-12);
     let vh = (ext.height().max(ext.width() / aspect) * 1.02).max(1e-9);
     let c = ext.center();
@@ -641,6 +820,7 @@ fn run_pagesetup(s: &mut Session, p: &Value) -> Result<Value> {
         "width",
         "height",
         "landscape",
+        "paperUnits",
         "margins",
         "lineweights",
         "plotArea",
@@ -652,13 +832,27 @@ fn run_pagesetup(s: &mut Session, p: &Value) -> Result<Value> {
         "plotTransparency",
     ];
     let changes = keys.iter().any(|k| p.get(k).is_some());
+    // Model keeps only its plot style table (the rest of its plot settings are chosen per plot).
+    if str_param(p, "layout").is_some_and(|n| n.eq_ignore_ascii_case("model")) {
+        if let Some(k) = keys.iter().find(|k| **k != "plotStyleTable" && p.get(**k).is_some()) {
+            return Err(bad(cmd, format!("Model keeps only `plotStyleTable`; `{k}` is chosen for each plot")));
+        }
+        if let Some(v) = str_param(p, "plotStyleTable")
+            && plotstyle::table_choice_changes(s.doc()?, v, true)
+            && plotstyle::set_model_table(s.doc_mut()?, v)
+        {
+            s.touch();
+        }
+        let table = s.doc()?.model_page.as_ref().map(|m| m.plot_style_table.clone()).unwrap_or_default();
+        return Ok(json!({ "layout": "Model", "page": { "plotStyleTable": table } }));
+    }
     let name = match str_param(p, "layout") {
         Some(n) => Some(layout_name(cmd, s.doc()?, n)?),
         None => s.space().layout().map(str::to_string),
     };
     let Some(name) = name else {
         if changes {
-            return Err(bad(cmd, "pass `layout` (model-space page setups are not stored yet)"));
+            return Err(bad(cmd, "pass `layout` (Model keeps only its `plotStyleTable`, with `layout: \"Model\"`)"));
         }
         // Report every layout's page setup.
         let d = s.doc()?;
@@ -670,8 +864,24 @@ fn run_pagesetup(s: &mut Session, p: &Value) -> Result<Value> {
         }));
     };
     let mut page = s.doc()?.layout(&name).map(|l| l.page.clone()).unwrap_or_default();
+    // The standard size the layout had before this call, so that resubmitting it (the Plot
+    // dialog's Apply to Layout always sends `paper`) keeps the layout's paper units.
+    let old_paper = cadcraft_render::paper_size(&page.paper).map(|ps| ps.name);
+    let turned = p.get("landscape").and_then(Value::as_bool).filter(|l| *l != page.landscape);
+    // The orientation first: a paper taken from a device turns its margins to the sheet the page
+    // names when `page_device` copies them.
+    if let Some(l) = turned {
+        page.landscape = l;
+    }
     // A plotter's own papers (with their printable areas) come first.
     let device_paper = super::plotters::page_device(cmd, p, &mut page)?;
+    // A page that keeps its paper keeps its margins, and the margins are measured against the
+    // sheet's axes: turning the orientation turns them too (#1266). Explicit margins are already
+    // on the new sheet's axes.
+    if turned.is_some() && !device_paper && p.get("margins").is_none() {
+        page.margins_mm =
+            if page.landscape { super::plotters::landscape_margins(page.margins_mm) } else { super::plotters::portrait_margins(page.margins_mm) };
+    }
     if let Some(paper) = p.get("paper").filter(|_| !device_paper) {
         let n = paper.as_str().ok_or_else(|| bad(cmd, "`paper` must be a paper name"))?;
         let ps = cadcraft_render::paper_size(n).ok_or_else(|| {
@@ -681,6 +891,24 @@ fn run_pagesetup(s: &mut Session, p: &Value) -> Result<Value> {
         page.paper = ps.name.into();
         page.width_mm = ps.width_mm;
         page.height_mm = ps.height_mm;
+    }
+    // The picked paper's own units become the layout's paper units: millimetres for a metric
+    // paper, else the drawing's MEASUREMENT. Otherwise ISO A0 in a new (imperial) drawing's
+    // layout is 33.11 x 46.81 units (#2836). This holds for a standard size from the page's
+    // device's list too (the built-in devices list every standard size), and a device's own
+    // paper that is not a standard size keeps the layout's units. Only a saved page setup changes
+    // units; a one-off plot's `paper` keeps the layout's, so its objects stay the size they were
+    // drawn. A custom `width` and `height` in the same call replace this paper below, and a
+    // custom size keeps the layout's units, with `paper` or without it. The same paper the layout
+    // already has keeps its units too, so an explicit choice survives it. An explicit
+    // `paperUnits` in the same call wins (below).
+    if p.get("paper").is_some()
+        && p.get("width").is_none()
+        && p.get("height").is_none()
+        && let Some(ps) = cadcraft_render::paper_size(&page.paper)
+        && old_paper != Some(ps.name)
+    {
+        page.paper_mm = (!ps.imperial).then_some(true);
     }
     let mm = |k: &str| p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0 && *v <= 5080.0);
     match (mm("width"), mm("height")) {
@@ -692,8 +920,14 @@ fn run_pagesetup(s: &mut Session, p: &Value) -> Result<Value> {
         (None, None) if p.get("width").is_none() && p.get("height").is_none() => {}
         _ => return Err(bad(cmd, "`width` and `height` (mm, 0-5080) are both required for a custom size")),
     }
-    if let Some(l) = p.get("landscape").and_then(Value::as_bool) {
-        page.landscape = l;
+    // Paper units: what one paper-space unit is on this layout, whatever the paper's own family
+    // (an ARCH D sheet can be drawn in millimetres, #3249).
+    if let Some(v) = p.get("paperUnits") {
+        page.paper_mm = Some(match v.as_str().map(str::to_ascii_lowercase).as_deref() {
+            Some("mm" | "millimeters" | "millimetres") => true,
+            Some("in" | "inch" | "inches") => false,
+            _ => return Err(bad(cmd, "`paperUnits` must be \"mm\" or \"inches\"")),
+        });
     }
     if let Some(m) = p.get("margins") {
         let a: Vec<f64> = m.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
@@ -727,6 +961,8 @@ fn run_pagesetup(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if let Some(v) = str_param(p, "plotStyleTable") {
         page.plot_style_table = v.chars().take(260).collect();
+        // A table from the user's plot style folder travels with the drawing.
+        plotstyle::keep_folder_copy(s.doc_mut()?, &page.plot_style_table);
     }
     if let Some(v) = p.get("displayPlotStyles").and_then(Value::as_bool) {
         page.show_plot_styles = v;
@@ -850,34 +1086,64 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     if is_image && sheets.as_ref().is_some_and(|names| names.len() > 1) {
         return Err(bad(cmd, "`layouts` with several sheets needs PDF output; PNG and SVG hold one sheet, so plot each layout separately"));
     }
-    let bytes = hook(s.doc()?, &space, &opts).map_err(|e| bad(cmd, e))?;
+    let (bytes, notes) = super::file::plot_noted(hook, s.doc()?, &space, &opts).map_err(|e| bad(cmd, e))?;
     let layout = match &sheets {
         Some(names) => names.first().cloned().unwrap_or_default(),
         None => space.tab_name().to_string(),
     };
     let pages = sheets.as_ref().map_or(1, Vec::len);
     let format = opts.get("output").and_then(Value::as_str).map(str::to_ascii_lowercase).unwrap_or_else(|| "pdf".into());
-    match str_param(p, "path") {
+    let r = match str_param(p, "path") {
         Some(_path) => {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 let path = _path;
                 // Exclusively create a fresh temporary file and rename it into place so a planted
                 // `<path>.cadcraft-tmp` symlink cannot redirect the plot write (CWE-59).
+                crate::file_access::check_write(path).map_err(|e| bad(cmd, e))?;
                 let folder = super::file::new_folder(path);
                 crate::atomic_write::write_atomic_making_folders(std::path::Path::new(path), &bytes).map_err(|e| bad(cmd, format!("{path}: {e}")))?;
                 let mut r = json!({ "path": path, "bytes": bytes.len(), "layout": layout, "pages": pages, "format": format });
                 super::file::report_new_folder(s, &mut r, folder);
-                Ok(r)
+                super::file::report_notes(s, &mut r, notes);
+                r
             }
             #[cfg(target_arch = "wasm32")]
             {
                 super::exchange::deliver_file(cmd, _path, &bytes, super::file::deliver())?;
-                Ok(json!({ "path": _path, "bytes": bytes.len(), "layout": layout, "pages": pages, "format": format }))
+                let mut r = json!({ "path": _path, "bytes": bytes.len(), "layout": layout, "pages": pages, "format": format });
+                super::file::report_notes(s, &mut r, notes);
+                r
             }
         }
-        None => Ok(json!({ "data": base64_encode(&bytes), "bytes": bytes.len(), "layout": layout, "pages": pages, "format": format })),
+        None => {
+            let mut r = json!({ "data": base64_encode(&bytes), "bytes": bytes.len(), "layout": layout, "pages": pages, "format": format });
+            super::file::report_notes(s, &mut r, notes);
+            r
+        }
+    };
+    // A table from the user's plot style folder that a plot used travels with the drawing, as
+    // one chosen in a page setup does, and Model, which has no page setup dialog of its own,
+    // remembers the table it last plotted with. A preview (an image with no file) changes nothing,
+    // and so does a plot whose output was refused or failed: this runs only once it is written.
+    if let Some(table) = str_param(p, "plotStyleTable")
+        && (str_param(p, "path").is_some() || !is_image)
+    {
+        // Model is the sheet plotted when `layouts` names it alone, whatever tab is showing.
+        let model = match sheets.as_deref() {
+            Some(names) => matches!(names, [only] if only.eq_ignore_ascii_case("model")),
+            None => matches!(space, Space::Model),
+        };
+        // Checked first: `doc_mut` copies the drawing, which records an undo step even for no change.
+        if plotstyle::table_choice_changes(s.doc()?, table, model) {
+            let d = s.doc_mut()?;
+            let changed = if model { plotstyle::set_model_table(d, table) } else { plotstyle::keep_folder_copy(d, table) };
+            if changed {
+                s.touch();
+            }
+        }
     }
+    Ok(r)
 }
 
 /// The model-space rectangle a plot of `plotArea` covers: `extents` (default) plots everything,
