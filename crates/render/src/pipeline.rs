@@ -29,6 +29,9 @@ pub struct Options {
     /// Plot style table to draw with. When `None`, [`build`] of a layout whose page setup has
     /// "Display plot styles" on uses the layout's table; [`build_plot`] uses none.
     pub plot_style_table: Option<std::sync::Arc<cadcraft_doc::PlotStyleTable>>,
+    /// Paper units per drawing unit when a layout is plotted at a scale (1 = full size, as on
+    /// screen). The layout's pens are drawn for it, so they keep their width on paper.
+    pub plot_scale: f64,
     /// The area being looked at (world units of the space being built), for on-screen builds:
     /// hatch patterns are only generated inside it. `None` = everywhere (plots, exports, picks).
     pub view: Option<Bounds2>,
@@ -65,6 +68,7 @@ impl Default for Options {
             lineweights: false,
             view_height: 0.0,
             plot_style_table: None,
+            plot_scale: 1.0,
             view: None,
             skip_viewport: None,
             transparency: false,
@@ -186,7 +190,7 @@ pub(crate) fn build_space_within(
     }
     // A layout is drawn in paper units, so its pens become geometry now.
     if let Some(sheet) = b.list.sheet {
-        pen::apply_within(&mut b.list, sheet.unit_mm, b.max_points);
+        pen::apply_within(&mut b.list, sheet.unit_mm * opts.plot_scale, b.max_points);
     }
     b.list
 }
