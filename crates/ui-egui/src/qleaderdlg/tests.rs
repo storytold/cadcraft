@@ -263,3 +263,57 @@ fn a_second_enter_in_the_frame_that_opens_the_dialog_doesnt_close_it() {
     assert_eq!(app.session.settings_dialog(), Some("qleader"));
     assert!(app.qleader_dlg.is_some());
 }
+
+#[test]
+fn keys_go_to_the_save_prompt_over_the_dialog() {
+    // A drawing with changes, QLEADER waiting on its Leader Settings, then the window is closed:
+    // "Save changes?" is up over the dialog.
+    let mut app = app();
+    app.session.execute("circle", &json!({ "center": [0, 0], "radius": 1 })).unwrap();
+    app.cmdline("qleader");
+    app.cmdline("s");
+    frames(&mut app);
+    app.qleader_dlg.as_mut().unwrap().draft.underline = true;
+    assert!(app.request_quit());
+    assert!(app.close_prompt().is_some());
+    // Enter is not the dialog's OK while the prompt is up.
+    key(&mut app, egui::Key::Enter);
+    assert!(app.qleader_dlg.as_ref().is_some_and(|st| st.draft.underline));
+    assert!(!app.session.last_used.qleader.underline);
+    // Escape cancels the prompt only: the dialog keeps its draft and QLEADER still waits on it.
+    key(&mut app, egui::Key::Escape);
+    assert!(app.close_prompt().is_none());
+    assert!(app.qleader_dlg.as_ref().is_some_and(|st| st.draft.underline));
+    assert_eq!(app.session.settings_dialog(), Some("qleader"));
+    // With the prompt gone, Escape is the dialog's again.
+    key(&mut app, egui::Key::Escape);
+    assert!(app.qleader_dlg.is_none());
+    assert!(!app.session.last_used.qleader.underline);
+}
+
+#[test]
+fn keys_go_to_a_framework_dialog_over_the_dialog() {
+    // One of the framework's modal dialogs (an alert) over Leader Settings takes Enter and Escape
+    // too, from the frame it opens in (egui's modal layer is last frame's). One key each: the alert
+    // may close on it, and then the next key is the dialog's again.
+    for k in [egui::Key::Enter, egui::Key::Escape] {
+        let mut app = opened();
+        app.qleader_dlg.as_mut().unwrap().draft.underline = true;
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let screen = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0)));
+        let mut output = ctx.run_ui(egui::RawInput { screen_rect: screen, ..Default::default() }, |ui| app.ui(ui));
+        output.textures_delta.clear();
+        app.framework_dialogs.open(craft_ui::dialog::HostedAlert::new(craft_ui::dialog::Alert::new("Alert", "Over the dialog")));
+        let input = egui::RawInput {
+            screen_rect: screen,
+            events: vec![egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.ui(ui));
+        output.textures_delta.clear();
+        assert!(app.qleader_dlg.as_ref().is_some_and(|st| st.draft.underline), "{k:?}");
+        assert_eq!(app.session.settings_dialog(), Some("qleader"), "{k:?}");
+        assert!(!app.session.last_used.qleader.underline, "{k:?}");
+    }
+}

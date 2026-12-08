@@ -136,9 +136,12 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     if !sync(app, now) {
         return;
     }
+    // A modal over the dialog ("Save changes?" on closing the window, the app's other modal prompts, an
+    // egui modal or one of the framework's dialogs) takes Enter and Escape: they answer it, not the dialog.
+    let modal = crate::docking::native_input_blocked(app, ctx) || app.framework_dialogs.shows_modal();
     // Enter with no field of ours being edited is OK, the dialog's default button (the command line
     // leaves Enter to the dialog while it is up).
-    let enter = ctx.input(|i| i.key_pressed(egui::Key::Enter)) && !crate::framework::widget_has_keyboard(ctx);
+    let enter = !modal && ctx.input(|i| i.key_pressed(egui::Key::Enter)) && !crate::framework::widget_has_keyboard(ctx);
     let blocks: Vec<String> = app
         .session
         .doc()
@@ -183,7 +186,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
                 }
             });
         });
-    if crate::framework::escape_pressed(ctx) {
+    if !modal && crate::framework::escape_pressed(ctx) {
         done = Done::Cancel;
     } else if enter && matches!(done, Done::No) {
         done = Done::Ok;
