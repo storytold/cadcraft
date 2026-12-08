@@ -18,6 +18,7 @@ pub mod read;
 mod startup;
 mod system;
 pub mod value;
+pub mod vla;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -151,6 +152,8 @@ pub struct LispState {
     /// Interpreter steps all synchronous callbacks have run, nested ones included. A callback's
     /// allowance counts what ran since it started, so the callbacks it calls spend its steps.
     pub(crate) callback_used: u64,
+    /// Visual LISP ActiveX's ObjectIDs and released objects (#2997).
+    pub(crate) vla: vla::Ids,
     /// Work synchronous callbacks did inside the running step, already counted in `callback_used`:
     /// the step is charged it without charging the enclosing callback a second time.
     pub(crate) callback_work: u64,

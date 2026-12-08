@@ -7,10 +7,14 @@ use super::{Arc, Ctx, Flow, LispError, Sym, Value, read, to_text};
 fn callable(ctx: &Ctx<'_>, f: &Value) -> Result<Value, LispError> {
     match f {
         Value::Sym(s) => {
-            let v = crate::lisp::eval::lookup(ctx.env, s);
-            if matches!(v, Value::Subr(_) | Value::Func(_)) { Ok(v) } else { Err(LispError::new(format!("no function definition: {}", s.name()))) }
+            let v = crate::lisp::eval::lookup_function(ctx.env, s);
+            if matches!(v, Value::Subr(_) | Value::Func(_) | Value::VlaFn(_)) {
+                Ok(v)
+            } else {
+                Err(LispError::new(format!("no function definition: {}", s.name())))
+            }
         }
-        Value::Subr(_) | Value::Func(_) => Ok(f.clone()),
+        Value::Subr(_) | Value::Func(_) | Value::VlaFn(_) => Ok(f.clone()),
         // A quoted lambda expression: '(lambda (x) …).
         Value::Cons(c) if c.car.as_sym().is_some_and(|s| s.name() == "LAMBDA") => {
             let def = c.cdr.clone();

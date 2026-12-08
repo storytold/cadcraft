@@ -1,0 +1,908 @@
+//! Visual LISP ActiveX (`vla-` and `vlax-`): the everyday subset that AutoLISP routines use (#2997).
+//!
+//! A drawing's objects are VLA-OBJECTs ([`Vla`]): the application, the active document, a
+//! drawing entity (the same handle its entity name has), a model or paper space collection, and
+//! the variants and safearrays the `vlax-` functions build. Two objects of the same handle are
+//! `eq` and `equal`, so routines can compare them and use them as association keys.
+//!
+//! Names are resolved generically ([`resolve`]): `vla-get-X` reads property X, `vla-put-X` writes
+//! it, and `vla-X` calls method X. The name is looked up where a function name is resolved (see
+//! [`function_value`]), so `(mapcar 'vla-get-Name …)`, `(apply …)`, `(function …)` and callbacks
+//! all reach the same code. An unknown `vla-` name stays unbound: `fboundp` is nil and calling it
+//! is "no function definition", as for any other undefined name.
+//!
+//! Writes go through the entity path that `entmod` uses (the entity's DXF list is changed and
+//! handed to `entmod`), so they share its validation, its change to the drawing and its undo.
+//! A write to an entity on a locked layer is refused with an error, which `entmod` itself does not
+//! do; `vla-put` raises rather than returning nil, so a refused write is never mistaken for success.
+//!
+//! The behaviour follows Autodesk's public AutoLISP/ActiveX reference (see docs/autolisp.md).
+//! Where that reference says nothing (the wording of errors, `vlax-dump-object`'s output, the
+//! ObjectID numbers, which are session-local here), the choice is CADCraft's and documented there.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+
+use cadcraft_doc::Handle;
+
+use super::Env;
+use super::LispError;
+use super::drawing::{arity, entget, entmod};
+use super::eval::{Ctx, Flow};
+use super::value::{Sym, Value, equal, to_text};
+
+/// VARIANT type codes (the ones these functions use).
+const VT_I2: i32 = 2;
+const VT_I4: i32 = 3;
+const VT_R8: i32 = 5;
+const VT_BSTR: i32 = 8;
+const VT_DISPATCH: i32 = 9;
+const VT_VARIANT: i32 = 12;
+const VT_ARRAY: i32 = 0x2000;
+
+/// Most elements one safearray may hold, so a routine can't make a huge array by accident.
+const MAX_ELEMENTS: usize = 1 << 20;
+
+/// The elements of a safearray. Shared, so `vlax-safearray-fill` fills the array a routine holds.
+pub type Elements = Arc<Mutex<Vec<Value>>>;
+
+/// A collection of the drawing's objects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Coll {
+    /// `vla-get-ModelSpace`.
+    Model,
+    /// `vla-get-PaperSpace`: the entities of every layout (CADCraft has no active layout here).
+    Paper,
+}
+
+/// A VLA-OBJECT or a value the `vlax-` functions make.
+#[derive(Debug, Clone)]
+pub enum Vla {
+    /// The AutoCAD application (`vlax-get-acad-object`).
+    Application,
+    /// The active drawing (`vla-get-ActiveDocument`).
+    Document,
+    /// A drawing entity, by handle.
+    Entity(Handle),
+    /// A collection of the drawing's entities.
+    Collection(Coll),
+    /// A VARIANT: a type code and the value it holds.
+    Variant { vt: i32, value: Value },
+    /// A safearray with `(lower . upper)` bounds per dimension. Its elements are row-major.
+    SafeArray { vt: i32, bounds: Vec<(i32, i32)>, data: Elements },
+}
+
+impl Vla {
+    /// What `type` answers for it.
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Vla::Application | Vla::Document | Vla::Entity(_) | Vla::Collection(_) => "VLA-OBJECT",
+            Vla::Variant { .. } => "VARIANT",
+            Vla::SafeArray { .. } => "SAFEARRAY",
+        }
+    }
+
+    /// How it prints.
+    pub fn print(&self) -> String {
+        match self {
+            Vla::Application => "#<VLA-OBJECT IAcadApplication>".into(),
+            Vla::Document => "#<VLA-OBJECT IAcadDocument>".into(),
+            Vla::Entity(h) => format!("#<VLA-OBJECT {:X}>", h.0),
+            Vla::Collection(Coll::Model) => "#<VLA-OBJECT IAcadModelSpace>".into(),
+            Vla::Collection(Coll::Paper) => "#<VLA-OBJECT IAcadPaperSpace>".into(),
+            Vla::Variant { vt, value } => format!("#<VARIANT {vt} {}>", to_text(value, true)),
+            Vla::SafeArray { vt, data, .. } => format!("#<SAFEARRAY {vt} {} elements>", elements_of(data).map_or(0, |d| d.len())),
+        }
+    }
+}
+
+/// The elements of a safearray, copied out. `None` only if the lock was poisoned by a panic.
+fn elements_of(data: &Elements) -> Option<Vec<Value>> {
+    data.lock().ok().map(|d| d.clone())
+}
+
+/// Two VLA values are the same object: objects compare by what they stand for. Variants and
+/// safearrays are the same only when they are the same value (the caller checks `Arc::ptr_eq`).
+pub fn same(a: &Vla, b: &Vla) -> bool {
+    match (a, b) {
+        (Vla::Application, Vla::Application) | (Vla::Document, Vla::Document) => true,
+        (Vla::Entity(x), Vla::Entity(y)) => x == y,
+        (Vla::Collection(x), Vla::Collection(y)) => x == y,
+        _ => false,
+    }
+}
+
+/// What a resolved name does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Op {
+    Get,
+    Put,
+    Method,
+}
+
+/// A `vla-` function name resolved to a property or method.
+#[derive(Debug, Clone)]
+pub struct Dispatch {
+    /// The name as written, upper case (what `to_text` prints).
+    pub name: String,
+    pub op: Op,
+    /// The property or method's name, upper case.
+    pub member: String,
+}
+
+/// The properties this subset has, by name (upper case).
+const PROPS: &[&str] = &[
+    "ACTIVEDOCUMENT",
+    "MODELSPACE",
+    "PAPERSPACE",
+    "COUNT",
+    "HANDLE",
+    "OBJECTID",
+    "OWNERID",
+    "LAYER",
+    "LINETYPE",
+    "COLOR",
+    "CENTER",
+    "INSERTIONPOINT",
+    "STARTPOINT",
+    "ENDPOINT",
+    "NORMAL",
+    "RADIUS",
+    "HEIGHT",
+    "ROTATION",
+    "THICKNESS",
+    "TEXTSTRING",
+];
+
+/// The properties a `vla-put-` may write.
+const WRITABLE: &[&str] = &[
+    "LAYER",
+    "LINETYPE",
+    "COLOR",
+    "CENTER",
+    "INSERTIONPOINT",
+    "STARTPOINT",
+    "ENDPOINT",
+    "NORMAL",
+    "RADIUS",
+    "HEIGHT",
+    "ROTATION",
+    "THICKNESS",
+    "TEXTSTRING",
+];
+
+/// The methods this subset has (upper case).
+const METHODS: &[&str] = &["REGEN", "OBJECTIDTOOBJECT", "ITEM"];
+
+/// The function a `vla-` name stands for, if this subset has it: `GET-`/`PUT-` prefixed
+/// properties, methods, and a bare property name (read).
+pub fn resolve(name: &str) -> Option<Dispatch> {
+    let up = name.to_ascii_uppercase();
+    let rest = up.strip_prefix("VLA-")?;
+    let mk = |op, member: &str| Some(Dispatch { name: up.clone(), op, member: member.to_string() });
+    if let Some(p) = rest.strip_prefix("GET-")
+        && PROPS.contains(&p)
+    {
+        return mk(Op::Get, p);
+    }
+    if let Some(p) = rest.strip_prefix("PUT-")
+        && WRITABLE.contains(&p)
+    {
+        return mk(Op::Put, p);
+    }
+    if METHODS.contains(&rest) {
+        return mk(Op::Method, rest);
+    }
+    if PROPS.contains(&rest) {
+        return mk(Op::Get, rest);
+    }
+    None
+}
+
+/// The value of a `vla-` symbol that is not a variable: its function, or nil when it isn't one.
+pub fn function_value(name: &str) -> Value {
+    if !name.starts_with("VLA-") {
+        return Value::Nil;
+    }
+    resolve(name).map_or(Value::Nil, |d| Value::VlaFn(Arc::new(d)))
+}
+
+/// `fboundp`: is the symbol a function here (a defined function, or a `vla-` name this subset has)?
+pub fn fboundp(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    arity(&a, 1, 1)?;
+    let Value::Sym(s) = &a[0] else { return Err(LispError::bad_arg("symbolp", &a[0])) };
+    let defined = matches!(ctx.env.globals.get(s), Some(Value::Subr(_) | Value::Func(_))) || !function_value(s.name()).is_nil();
+    Ok(Flow::Value(Value::bool(defined)))
+}
+
+// ---------------- object identity ----------------
+
+/// What an ObjectID stands for: a drawing entity, or a collection (the owner of an entity).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Key {
+    Entity(Handle),
+    Space(Coll),
+}
+
+/// The session's ObjectIDs and the objects released with `vlax-release-object`. IDs are local to
+/// the session: they are counted from 1 as objects are first asked for, and never reused.
+#[derive(Debug)]
+pub struct Ids {
+    by_key: HashMap<Key, i32>,
+    by_id: HashMap<i32, Key>,
+    next: i32,
+    released: HashSet<Handle>,
+}
+
+impl Default for Ids {
+    fn default() -> Ids {
+        Ids { by_key: HashMap::new(), by_id: HashMap::new(), next: 1, released: HashSet::new() }
+    }
+}
+
+impl Ids {
+    fn id(&mut self, k: Key) -> i32 {
+        if let Some(i) = self.by_key.get(&k) {
+            return *i;
+        }
+        let i = self.next;
+        self.next = self.next.saturating_add(1);
+        self.by_key.insert(k, i);
+        self.by_id.insert(i, k);
+        i
+    }
+}
+
+// ---------------- helpers ----------------
+
+fn object(v: &Value) -> Result<Arc<Vla>, LispError> {
+    match v {
+        Value::Vla(o) => Ok(o.clone()),
+        _ => Err(LispError::bad_arg("vla-object-p", v)),
+    }
+}
+
+/// Is the entity in the drawing (in model space or on a layout)?
+fn exists(ctx: &Ctx<'_>, h: Handle) -> bool {
+    ctx.s.doc().is_ok_and(|d| d.entity(h).is_some())
+}
+
+/// The object is usable: an entity that is in the drawing and not released.
+fn live(ctx: &Ctx<'_>, h: Handle) -> Result<(), LispError> {
+    if ctx.s.lisp.vla.released.contains(&h) {
+        return Err(LispError::new("the object has been released (vlax-release-object)"));
+    }
+    if !exists(ctx, h) {
+        return Err(LispError::new("the object has been erased"));
+    }
+    Ok(())
+}
+
+fn coll_handles(ctx: &Ctx<'_>, c: Coll) -> Vec<Handle> {
+    let Ok(d) = ctx.s.doc() else { return Vec::new() };
+    match c {
+        Coll::Model => d.model.iter().map(|e| e.handle).collect(),
+        Coll::Paper => d.layouts.iter().flat_map(|l| l.entities.iter().map(|e| e.handle)).collect(),
+    }
+}
+
+fn space_coll(ctx: &Ctx<'_>, h: Handle) -> Coll {
+    match ctx.s.doc().ok().and_then(|d| d.space_of(h)) {
+        Some(cadcraft_doc::Space::Paper(_)) => Coll::Paper,
+        _ => Coll::Model,
+    }
+}
+
+/// A point from a list of two or three numbers, or a variant or safearray of them.
+fn point_of(v: &Value) -> Option<Vec<f64>> {
+    let items: Vec<Value> = match v {
+        Value::Vla(o) => match &**o {
+            Vla::Variant { value, .. } => return point_of(value),
+            Vla::SafeArray { data, .. } => elements_of(data)?,
+            _ => return None,
+        },
+        Value::Cons(_) => v.to_vec(),
+        _ => return None,
+    };
+    let nums: Vec<f64> = items.iter().map(Value::as_number).collect::<Option<_>>()?;
+    if nums.len() != 2 && nums.len() != 3 {
+        return None;
+    }
+    let mut p = nums;
+    p.resize(3, 0.0);
+    Some(p)
+}
+
+fn doubles(p: &[f64]) -> Elements {
+    Arc::new(Mutex::new(p.iter().map(|x| Value::Real(*x)).collect()))
+}
+
+/// A 3D point as AutoCAD hands it out: a variant holding a three-element double safearray.
+fn point_variant(p: &[f64]) -> Value {
+    Value::Vla(Arc::new(Vla::Variant {
+        vt: VT_ARRAY | VT_R8,
+        value: Value::Vla(Arc::new(Vla::SafeArray { vt: VT_R8, bounds: vec![(0, 2)], data: doubles(p) })),
+    }))
+}
+
+/// A DXF group an entity property reads and writes, and what kind of value it holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Str,
+    Int,
+    Real,
+    Point,
+}
+
+/// The DXF entity name of a list (its group 0), or empty for a list without one.
+fn kind_of(list: &Value) -> String {
+    list.iter()
+        .find(|p| p.car().as_number() == Some(0.0))
+        .and_then(|p| if let Value::Str(s) = p.cdr() { Some(s.to_string()) } else { None })
+        .unwrap_or_default()
+}
+
+/// Does an entity of this DXF kind have the property? A group number alone does not say: a LINE's
+/// group 10 is its start point, a CIRCLE's is its centre, and a TEXT's group 40 is its height,
+/// where a CIRCLE's is its radius. Properties with no kind test are the ones every entity has.
+fn has_property(prop: &str, kind: &str) -> bool {
+    match prop {
+        "CENTER" => matches!(kind, "CIRCLE" | "ARC" | "ELLIPSE"),
+        "STARTPOINT" | "ENDPOINT" => kind == "LINE",
+        "INSERTIONPOINT" => matches!(kind, "TEXT" | "MTEXT" | "INSERT" | "ATTRIB" | "ATTDEF"),
+        "RADIUS" => matches!(kind, "CIRCLE" | "ARC"),
+        "HEIGHT" => matches!(kind, "TEXT" | "MTEXT" | "ATTRIB" | "ATTDEF"),
+        "ROTATION" => matches!(kind, "TEXT" | "MTEXT" | "INSERT" | "ATTRIB" | "ATTDEF"),
+        "TEXTSTRING" => matches!(kind, "TEXT" | "MTEXT" | "ATTRIB" | "ATTDEF"),
+        _ => true,
+    }
+}
+
+fn group_of(prop: &str) -> Option<(i32, Kind)> {
+    Some(match prop {
+        "LAYER" => (8, Kind::Str),
+        "LINETYPE" => (6, Kind::Str),
+        "COLOR" => (62, Kind::Int),
+        "CENTER" | "INSERTIONPOINT" | "STARTPOINT" => (10, Kind::Point),
+        "ENDPOINT" => (11, Kind::Point),
+        "NORMAL" => (210, Kind::Point),
+        "RADIUS" | "HEIGHT" => (40, Kind::Real),
+        "ROTATION" => (50, Kind::Real),
+        "THICKNESS" => (39, Kind::Real),
+        "TEXTSTRING" => (1, Kind::Str),
+        _ => return None,
+    })
+}
+
+/// The entity's DXF list (from `entget`), or an error when it has none.
+fn dxf_list(ctx: &mut Ctx<'_>, h: Handle) -> Result<Value, LispError> {
+    match entget(ctx, vec![Value::Ename(h)])? {
+        Flow::Value(v) if !v.is_nil() => Ok(v),
+        _ => Err(LispError::new("the object has been erased")),
+    }
+}
+
+// ---------------- properties ----------------
+
+/// `vla-get-X` on an object.
+fn get(ctx: &mut Ctx<'_>, o: &Vla, prop: &str) -> Result<Value, LispError> {
+    match o {
+        Vla::Application => match prop {
+            "ACTIVEDOCUMENT" => Ok(Value::Vla(Arc::new(Vla::Document))),
+            _ => Err(invalid(prop)),
+        },
+        Vla::Document => match prop {
+            "MODELSPACE" => Ok(Value::Vla(Arc::new(Vla::Collection(Coll::Model)))),
+            "PAPERSPACE" => Ok(Value::Vla(Arc::new(Vla::Collection(Coll::Paper)))),
+            _ => Err(invalid(prop)),
+        },
+        Vla::Collection(c) => match prop {
+            "COUNT" => Ok(Value::Int(i32::try_from(coll_handles(ctx, *c).len()).unwrap_or(i32::MAX))),
+            _ => Err(invalid(prop)),
+        },
+        Vla::Entity(h) => {
+            let h = *h;
+            live(ctx, h)?;
+            match prop {
+                "HANDLE" => Ok(Value::str(&format!("{:X}", h.0))),
+                "OBJECTID" => Ok(Value::Int(ctx.s.lisp.vla.id(Key::Entity(h)))),
+                "OWNERID" => {
+                    let c = space_coll(ctx, h);
+                    Ok(Value::Int(ctx.s.lisp.vla.id(Key::Space(c))))
+                }
+                _ => {
+                    let Some((code, kind)) = group_of(prop) else { return Err(invalid(prop)) };
+                    let list = dxf_list(ctx, h)?;
+                    if !has_property(prop, &kind_of(&list)) {
+                        return Err(LispError::new(format!("property {prop} is not available for this object")));
+                    }
+                    let found = list.iter().find(|p| p.car().as_number() == Some(f64::from(code))).map(|p| p.cdr());
+                    match (found, kind) {
+                        (Some(v), Kind::Point) => {
+                            let p = point_of(&v).ok_or_else(|| LispError::new(format!("{prop} has no point value")))?;
+                            Ok(point_variant(&p))
+                        }
+                        (Some(v), _) => Ok(v),
+                        (None, _) if prop == "LINETYPE" => Ok(Value::str("BYLAYER")),
+                        (None, _) if prop == "COLOR" => Ok(Value::Int(256)),
+                        (None, _) => Err(LispError::new(format!("property {prop} is not available for this object"))),
+                    }
+                }
+            }
+        }
+        Vla::Variant { .. } | Vla::SafeArray { .. } => Err(LispError::new("a variant has no properties")),
+    }
+}
+
+/// `vla-put-X` on an object: refused on a read-only property, a locked layer or an erased entity.
+/// The change goes through `entmod`, so it is validated, changes the drawing and is undone as
+/// `entmod`'s is.
+fn put(ctx: &mut Ctx<'_>, o: &Vla, prop: &str, v: &Value) -> Result<(), LispError> {
+    let Vla::Entity(h) = o else {
+        return Err(LispError::new(format!("property {prop} is read-only for this object")));
+    };
+    let h = *h;
+    live(ctx, h)?;
+    if crate::cmd::curves::is_locked(ctx.s, h) {
+        return Err(LispError::new("the object is on a locked layer"));
+    }
+    let Some((code, kind)) = group_of(prop) else { return Err(LispError::new(format!("property {prop} is read-only for this object"))) };
+    let new = match kind {
+        Kind::Point => Value::point(&point_of(v).ok_or_else(|| LispError::bad_arg("point", v))?),
+        Kind::Str if matches!(v, Value::Str(_)) => v.clone(),
+        Kind::Str => return Err(LispError::bad_arg("stringp", v)),
+        Kind::Int if matches!(v, Value::Int(_)) => v.clone(),
+        Kind::Int => return Err(LispError::bad_arg("fixp", v)),
+        Kind::Real => Value::Real(v.as_number().ok_or_else(|| LispError::bad_arg("numberp", v))?),
+    };
+    let list = dxf_list(ctx, h)?;
+    if !has_property(prop, &kind_of(&list)) {
+        return Err(LispError::new(format!("property {prop} is not available for this object")));
+    }
+    // Replace the group in place. A colour or linetype the entity does not carry yet is inserted
+    // right after its layer group, which sits in the AcDbEntity part of the list. The group is
+    // placed here, not appended, because a group after the subclass marker is not read back
+    // (storytold/cadcraft#3964).
+    let mut done = false;
+    let mut items: Vec<Value> = list
+        .iter()
+        .map(|p| {
+            if !done && p.car().as_number() == Some(f64::from(code)) {
+                done = true;
+                Value::cons(Value::Int(code), new.clone())
+            } else {
+                p
+            }
+        })
+        .collect();
+    if !done && matches!(prop, "COLOR" | "LINETYPE") {
+        let layer = items.iter().position(|p| p.car().as_number() == Some(8.0));
+        let at = layer.map_or(0, |i| i + 1);
+        items.insert(at, Value::cons(Value::Int(code), new.clone()));
+        done = true;
+    }
+    if !done {
+        return Err(LispError::new(format!("property {prop} is not available for this object")));
+    }
+    let refused = || LispError::new(format!("the object's {prop} could not be changed"));
+    match entmod(ctx, vec![Value::list(items)])? {
+        Flow::Value(v) if !v.is_nil() => {}
+        _ => return Err(refused()),
+    }
+    // Read it back: a write the drawing did not keep is an error, not a success.
+    let back = get(ctx, &Vla::Entity(h), prop)?;
+    let kept = match kind {
+        Kind::Point => point_of(&new).zip(point_of(&back)).is_some_and(|(a, b)| a.iter().zip(&b).all(|(x, y)| (x - y).abs() <= 1e-9)),
+        _ => equal(&new, &back, 1e-9),
+    };
+    if kept { Ok(()) } else { Err(refused()) }
+}
+
+/// Does the object have the property (`vlax-property-available-p`)?
+fn available(ctx: &mut Ctx<'_>, o: &Vla, prop: &str) -> bool {
+    if !PROPS.contains(&prop) {
+        return false;
+    }
+    match o {
+        Vla::Application => prop == "ACTIVEDOCUMENT",
+        Vla::Document => matches!(prop, "MODELSPACE" | "PAPERSPACE"),
+        Vla::Collection(_) => prop == "COUNT",
+        Vla::Entity(h) => {
+            if ctx.s.lisp.vla.released.contains(h) || !exists(ctx, *h) {
+                return false;
+            }
+            match prop {
+                "HANDLE" | "OBJECTID" | "OWNERID" => true,
+                // Layer is on every entity, and the others only where the entity's list has them.
+                _ if prop == "LAYER" => true,
+                _ if matches!(prop, "COLOR" | "LINETYPE") => true,
+                _ => group_of(prop).is_some_and(|(code, _)| {
+                    dxf_list(ctx, *h)
+                        .is_ok_and(|l| has_property(prop, &kind_of(&l)) && l.iter().any(|p| p.car().as_number() == Some(f64::from(code))))
+                }),
+            }
+        }
+        Vla::Variant { .. } | Vla::SafeArray { .. } => false,
+    }
+}
+
+fn invalid(prop: &str) -> LispError {
+    LispError::new(format!("invalid property name: {prop}"))
+}
+
+// ---------------- methods ----------------
+
+/// `vla-X` on an object: `Regen` (the drawing's), `ObjectIDToObject` (the document's), `Item` (a
+/// collection's, 0-based).
+fn invoke(ctx: &mut Ctx<'_>, o: &Vla, method: &str, args: &[Value]) -> Result<Value, LispError> {
+    match (o, method) {
+        (Vla::Document, "REGEN") => {
+            ctx.s.touch();
+            Ok(Value::Nil)
+        }
+        (Vla::Document, "OBJECTIDTOOBJECT") => {
+            arity(args, 1, 1)?;
+            let Value::Int(id) = args[0] else { return Err(LispError::bad_arg("fixp", &args[0])) };
+            match ctx.s.lisp.vla.by_id.get(&id).copied() {
+                Some(Key::Entity(h)) if exists(ctx, h) => Ok(Value::Vla(Arc::new(Vla::Entity(h)))),
+                Some(Key::Space(c)) => Ok(Value::Vla(Arc::new(Vla::Collection(c)))),
+                _ => Err(LispError::new(format!("no object has ObjectID {id}"))),
+            }
+        }
+        (Vla::Collection(c), "ITEM") => {
+            arity(args, 1, 1)?;
+            let Value::Int(i) = args[0] else { return Err(LispError::bad_arg("fixp", &args[0])) };
+            let items = coll_handles(ctx, *c);
+            let h =
+                usize::try_from(i).ok().and_then(|i| items.get(i).copied()).ok_or_else(|| LispError::new(format!("index {i} is out of range")))?;
+            Ok(Value::Vla(Arc::new(Vla::Entity(h))))
+        }
+        _ => Err(LispError::new(format!("invalid method name: {method}"))),
+    }
+}
+
+// ---------------- the dispatch for `vla-` names ----------------
+
+/// Call a resolved `vla-` function.
+pub fn call(ctx: &mut Ctx<'_>, d: &Dispatch, args: Vec<Value>) -> Result<Flow, LispError> {
+    match d.op {
+        Op::Get => {
+            arity(&args, 1, 1)?;
+            let o = object(&args[0])?;
+            Ok(Flow::Value(get(ctx, &o, &d.member)?))
+        }
+        Op::Put => {
+            arity(&args, 2, 2)?;
+            let o = object(&args[0])?;
+            put(ctx, &o, &d.member, &args[1])?;
+            Ok(Flow::Value(Value::Nil))
+        }
+        Op::Method => {
+            let Some(first) = args.first() else { return Err(LispError::new("too few arguments")) };
+            let o = object(first)?;
+            Ok(Flow::Value(invoke(ctx, &o, &d.member, &args[1..])?))
+        }
+    }
+}
+
+/// The `vlax-` property or method named by a symbol or string, for the generic forms.
+fn member_name(v: &Value) -> Result<String, LispError> {
+    match v {
+        Value::Sym(s) => Ok(s.name().to_string()),
+        Value::Str(s) => Ok(s.to_ascii_uppercase()),
+        _ => Err(LispError::bad_arg("stringp", v)),
+    }
+}
+
+// ---------------- the vlax- functions ----------------
+
+pub fn get_acad_object(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    arity(&a, 0, 0)?;
+    Ok(Flow::Value(Value::Vla(Arc::new(Vla::Application))))
+}
+
+pub fn ename_to_vla_object(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    arity(&a, 1, 1)?;
+    let Value::Ename(h) = a[0] else { return Err(LispError::bad_arg("enamep", &a[0])) };
+    Ok(Flow::Value(if exists(ctx, h) { Value::Vla(Arc::new(Vla::Entity(h))) } else { Value::Nil }))
+}
+
+pub fn vla_object_to_ename(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    arity(&a, 1, 1)?;
+    let o = object(&a[0])?;
+    Ok(Flow::Value(match &*o {
+        Vla::Entity(h) => Value::Ename(*h),
+        _ => Value::Nil,
+    }))
+}
+
+pub fn release_object(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    arity(&a, 1, 1)?;
+    let o = object(&a[0])?;
+    if let Vla::Entity(h) = &*o {
+        ctx.s.lisp.vla.released.insert(*h);
+    }
+    Ok(Flow::Value(Value::Nil))
+}
+
+pub fn object_released_p(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    arity(&a, 1, 1)?;
+    let o = object(&a[0])?;
+    Ok(Flow::Value(Value::bool(matches!(&*o, Vla::Entity(h) if ctx.s.lisp.vla.released.contains(h)))))
+}
+
+/// `vlax-erased-p`: T for an entity that is no longer in the drawing (given as an object or as a name).
+pub fn erased_p(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    arity(&a, 1, 1)?;
+    let h = match &a[0] {
+        Value::Ename(h) => *h,
+        Value::Vla(o) => match &**o {
+            Vla::Entity(h) => *h,
+            _ => return Ok(Flow::Value(Value::Nil)),
+        },
+        v => return Err(LispError::bad_arg("vla-object-p", v)),
+    };
+    Ok(Flow::Value(Value::bool(!exists(ctx, h))))
+}
+
+/// `vlax-typeinfo-available-p`: T for the objects this subset models (they have type information,
+/// as AutoCAD's do); nil for variants and safearrays.
+pub fn typeinfo_available_p(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    arity(&a, 1, 1)?;
+    let o = object(&a[0])?;
+    Ok(Flow::Value(Value::bool(matches!(&*o, Vla::Application | Vla::Document | Vla::Entity(_) | Vla::Collection(_)))))
+}
+
+pub fn get_property(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    arity(&a, 2, 2)?;
+    let o = object(&a[0])?;
+    let prop = member_name(&a[1])?;
+    Ok(Flow::Value(get(ctx, &o, &prop)?))
+}
+
+pub fn put_property(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    arity(&a, 3, 3)?;
+    let o = object(&a[0])?;
+    let prop = member_name(&a[1])?;
+    put(ctx, &o, &prop, &a[2])?;
+    Ok(Flow::Value(Value::Nil))
+}
+
+pub fn invoke_method(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    arity(&a, 2, usize::MAX)?;
+    let o = object(&a[0])?;
+    let m = member_name(&a[1])?;
+    Ok(Flow::Value(invoke(ctx, &o, &m, &a[2..])?))
+}
+
+pub fn property_available_p(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    arity(&a, 2, 3)?;
+    let o = object(&a[0])?;
+    let prop = member_name(&a[1])?;
+    Ok(Flow::Value(Value::bool(available(ctx, &o, &prop))))
+}
+
+pub fn method_applicable_p(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    arity(&a, 2, 2)?;
+    let o = object(&a[0])?;
+    let m = member_name(&a[1])?;
+    let ok = match &*o {
+        Vla::Document => m == "REGEN" || m == "OBJECTIDTOOBJECT",
+        Vla::Collection(_) => m == "ITEM",
+        _ => false,
+    };
+    Ok(Flow::Value(Value::bool(ok)))
+}
+
+/// `vlax-dump-object`: the object and each of its properties, printed. Returns nil.
+pub fn dump_object(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    arity(&a, 1, 2)?;
+    let o = object(&a[0])?;
+    let mut text = format!("object: {}\n", o.print());
+    for p in PROPS {
+        if available(ctx, &o, p)
+            && let Ok(v) = get(ctx, &o, p)
+        {
+            text.push_str(&format!("  {p}: {}\n", to_text(&v, true)));
+        }
+    }
+    super::builtins::emit(ctx, &text, None)?;
+    Ok(Flow::Value(Value::Nil))
+}
+
+/// `(vlax-3d-point x y [z])` or `(vlax-3d-point '(x y [z]))`: a variant of a three-double array.
+pub fn point_3d(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    let p = match a.as_slice() {
+        [v] => point_of(v).ok_or_else(|| LispError::bad_arg("listp", v))?,
+        [_, _] | [_, _, _] => {
+            let mut p = Vec::with_capacity(3);
+            for v in &a {
+                p.push(v.as_number().ok_or_else(|| LispError::bad_arg("numberp", v))?);
+            }
+            p.resize(3, 0.0);
+            p
+        }
+        _ => return Err(LispError::new("bad number of arguments")),
+    };
+    Ok(Flow::Value(point_variant(&p)))
+}
+
+/// The parts of the safearray a `vlax-` function takes: a safearray, or a variant holding one.
+fn safearray(v: &Value) -> Result<(Vec<(i32, i32)>, Elements), LispError> {
+    if let Value::Vla(o) = v {
+        match &**o {
+            Vla::SafeArray { bounds, data, .. } => return Ok((bounds.clone(), data.clone())),
+            Vla::Variant { value, .. } => return safearray(value),
+            _ => {}
+        }
+    }
+    Err(LispError::bad_arg("safearrayp", v))
+}
+
+/// Bounds from `(lower . upper)`, or from a list of such pairs (one per dimension).
+fn bounds_of(v: &Value) -> Result<Vec<(i32, i32)>, LispError> {
+    let pairs: Vec<Value> = match (v.car(), v.cdr()) {
+        (Value::Int(_), Value::Int(_)) => vec![v.clone()],
+        _ => v.to_vec(),
+    };
+    let mut bounds = Vec::with_capacity(pairs.len());
+    for b in &pairs {
+        let (Value::Int(lo), Value::Int(hi)) = (b.car(), b.cdr()) else { return Err(LispError::bad_arg("(lower . upper)", b)) };
+        if hi < lo {
+            return Err(LispError::new("safearray upper bound is below its lower bound"));
+        }
+        bounds.push((lo, hi));
+    }
+    if bounds.is_empty() {
+        return Err(LispError::new("safearray needs bounds"));
+    }
+    Ok(bounds)
+}
+
+/// `(vlax-make-safearray type bounds)`: bounds are `(lower . upper)` or a list of them.
+pub fn make_safearray(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    arity(&a, 2, 2)?;
+    let Value::Int(vt) = a[0] else { return Err(LispError::bad_arg("fixp", &a[0])) };
+    let bounds = bounds_of(&a[1])?;
+    let mut count: usize = 1;
+    for (lo, hi) in &bounds {
+        let n = usize::try_from(i64::from(*hi) - i64::from(*lo) + 1).unwrap_or(usize::MAX);
+        count = count.saturating_mul(n);
+    }
+    if count > MAX_ELEMENTS {
+        return Err(LispError::new("out of memory: safearray too large"));
+    }
+    let fill = match vt {
+        VT_I4 => Value::Int(0),
+        VT_R8 => Value::Real(0.0),
+        VT_BSTR => Value::str(""),
+        _ => Value::Nil,
+    };
+    let data = Arc::new(Mutex::new(vec![fill; count]));
+    Ok(Flow::Value(Value::Vla(Arc::new(Vla::SafeArray { vt, bounds, data }))))
+}
+
+/// `(vlax-safearray-fill sa list)`: the list must hold one value per element. The array is
+/// filled in place and returned.
+pub fn safearray_fill(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    arity(&a, 2, 2)?;
+    let (_, data) = safearray(&a[0])?;
+    let values = a[1].to_vec();
+    let mut elems = data.lock().map_err(|_| LispError::new("the safearray is unavailable"))?;
+    if values.len() != elems.len() {
+        return Err(LispError::new(format!("safearray has {} elements, the list has {}", elems.len(), values.len())));
+    }
+    *elems = values;
+    drop(elems);
+    Ok(Flow::Value(a[0].clone()))
+}
+
+/// `(vlax-safearray->list sa)`: the elements, in order.
+pub fn safearray_to_list(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    arity(&a, 1, 1)?;
+    let (_, data) = safearray(&a[0])?;
+    let elems = elements_of(&data).ok_or_else(|| LispError::new("the safearray is unavailable"))?;
+    Ok(Flow::Value(Value::list(elems)))
+}
+
+/// `(vlax-make-variant value [type])`: a variant holding the value; the type is worked out from the value when not given.
+pub fn make_variant(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    arity(&a, 1, 2)?;
+    let vt = match a.get(1) {
+        Some(Value::Int(t)) => *t,
+        Some(v) => return Err(LispError::bad_arg("fixp", v)),
+        None => match &a[0] {
+            Value::Int(_) => VT_I4,
+            Value::Real(_) => VT_R8,
+            Value::Str(_) => VT_BSTR,
+            _ => VT_VARIANT,
+        },
+    };
+    Ok(Flow::Value(Value::Vla(Arc::new(Vla::Variant { vt, value: a[0].clone() }))))
+}
+
+/// `(vlax-variant-value v)`: what the variant holds.
+pub fn variant_value(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    arity(&a, 1, 1)?;
+    match &a[0] {
+        Value::Vla(o) => match &**o {
+            Vla::Variant { value, .. } => Ok(Flow::Value(value.clone())),
+            Vla::SafeArray { .. } => Ok(Flow::Value(a[0].clone())),
+            _ => Err(LispError::bad_arg("variantp", &a[0])),
+        },
+        v => Err(LispError::bad_arg("variantp", v)),
+    }
+}
+
+/// `(vla-collection->list coll)`: the objects of a collection, as the `vlax-for` loop walks them.
+pub fn collection_to_list(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    arity(&a, 1, 1)?;
+    let o = object(&a[0])?;
+    let Vla::Collection(c) = &*o else { return Err(LispError::bad_arg("vla-collection-p", &a[0])) };
+    let items: Vec<Value> = coll_handles(ctx, *c).into_iter().map(|h| Value::Vla(Arc::new(Vla::Entity(h)))).collect();
+    Ok(Flow::Value(Value::list(items)))
+}
+
+/// `vlax-safearray-get-element sa index`: a one-dimensional element by index (its bounds count).
+pub fn safearray_get_element(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    arity(&a, 2, 2)?;
+    let (bounds, data) = safearray(&a[0])?;
+    let i = element_index(&bounds, &a[1])?;
+    let elems = elements_of(&data).ok_or_else(|| LispError::new("the safearray is unavailable"))?;
+    Ok(Flow::Value(elems.get(i).cloned().unwrap_or_default()))
+}
+
+/// `vlax-safearray-put-element sa index value`.
+pub fn safearray_put_element(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    arity(&a, 3, 3)?;
+    let (bounds, data) = safearray(&a[0])?;
+    let i = element_index(&bounds, &a[1])?;
+    let mut elems = data.lock().map_err(|_| LispError::new("the safearray is unavailable"))?;
+    let slot = elems.get_mut(i).ok_or_else(|| LispError::new("index out of range"))?;
+    *slot = a[2].clone();
+    Ok(Flow::Value(a[2].clone()))
+}
+
+/// The zero-based element for an index into a one-dimensional safearray.
+fn element_index(bounds: &[(i32, i32)], idx: &Value) -> Result<usize, LispError> {
+    let Value::Int(i) = idx else { return Err(LispError::bad_arg("fixp", idx)) };
+    let [(lo, hi)] = bounds else { return Err(LispError::new("only one-dimensional safearrays are supported here")) };
+    if *i < *lo || *i > *hi {
+        return Err(LispError::new(format!("index {i} is out of range")));
+    }
+    usize::try_from(i64::from(*i) - i64::from(*lo)).map_err(|_| LispError::new("index out of range"))
+}
+
+/// The upper or lower bound of a dimension (dimensions count from 1).
+fn bound(a: &[Value], upper: bool) -> Result<Flow, LispError> {
+    arity(a, 2, 2)?;
+    let (bounds, _) = safearray(&a[0])?;
+    let Value::Int(d) = a[1] else { return Err(LispError::bad_arg("fixp", &a[1])) };
+    let (lo, hi) = usize::try_from(d)
+        .ok()
+        .and_then(|d| d.checked_sub(1))
+        .and_then(|d| bounds.get(d).copied())
+        .ok_or_else(|| LispError::new(format!("dimension {d} is out of range")))?;
+    Ok(Flow::Value(Value::Int(if upper { hi } else { lo })))
+}
+
+pub fn safearray_u_bound(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    bound(&a, true)
+}
+
+pub fn safearray_l_bound(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    bound(&a, false)
+}
+
+/// The `vlax-vb…` type constants (the VARIANT codes the safearray functions take).
+pub fn install_constants(env: &mut Env) {
+    for (name, code) in [
+        ("VLAX-VBINTEGER", VT_I2),
+        ("VLAX-VBDOUBLE", VT_R8),
+        ("VLAX-VBSTRING", VT_BSTR),
+        ("VLAX-VBOBJECT", VT_DISPATCH),
+        ("VLAX-VBVARIANT", VT_VARIANT),
+    ] {
+        env.globals.insert(Sym::new(name), Value::Int(code));
+    }
+}

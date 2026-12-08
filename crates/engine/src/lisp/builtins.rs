@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use super::eval::{Ctx, Flow, Special};
 use super::value::{Builtin, BuiltinKind, Sym, Value, charge_bytes, check_string_len, eq, equal, real_text, to_text};
-use super::{Env, LispError, curve, drawing, input, objects, read, system};
+use super::{Env, LispError, curve, drawing, input, objects, read, system, vla};
 
 macro_rules! cxrs {
     ($($name:ident $path:literal),*) => {
@@ -317,6 +317,32 @@ static BUILTINS: &[Builtin] = &[
     ctx!("VLAX-CURVE-ISCLOSED", curve::is_closed),
     ctx!("VLAX-CURVE-ISPERIODIC", curve::is_periodic),
     ctx!("VLAX-CURVE-ISPLANAR", curve::is_planar),
+    ctx!("VLAX-GET-ACAD-OBJECT", vla::get_acad_object),
+    ctx!("VLAX-ENAME->VLA-OBJECT", vla::ename_to_vla_object),
+    ctx!("VLAX-VLA-OBJECT->ENAME", vla::vla_object_to_ename),
+    ctx!("VLAX-RELEASE-OBJECT", vla::release_object),
+    ctx!("VLAX-OBJECT-RELEASED-P", vla::object_released_p),
+    ctx!("VLAX-ERASED-P", vla::erased_p),
+    ctx!("VLAX-TYPEINFO-AVAILABLE-P", vla::typeinfo_available_p),
+    ctx!("VLAX-GET-PROPERTY", vla::get_property),
+    ctx!("VLAX-PUT-PROPERTY", vla::put_property),
+    ctx!("VLAX-INVOKE-METHOD", vla::invoke_method),
+    ctx!("VLAX-PROPERTY-AVAILABLE-P", vla::property_available_p),
+    ctx!("VLAX-METHOD-APPLICABLE-P", vla::method_applicable_p),
+    ctx!("VLAX-DUMP-OBJECT", vla::dump_object),
+    ctx!("VLAX-3D-POINT", vla::point_3d),
+    ctx!("VLAX-MAKE-SAFEARRAY", vla::make_safearray),
+    ctx!("VLAX-SAFEARRAY-FILL", vla::safearray_fill),
+    ctx!("VLAX-SAFEARRAY->LIST", vla::safearray_to_list),
+    ctx!("VLAX-MAKE-VARIANT", vla::make_variant),
+    ctx!("VLAX-VARIANT-VALUE", vla::variant_value),
+    ctx!("VLAX-SAFEARRAY-GET-ELEMENT", vla::safearray_get_element),
+    ctx!("VLAX-SAFEARRAY-PUT-ELEMENT", vla::safearray_put_element),
+    ctx!("VLAX-SAFEARRAY-GET-U-BOUND", vla::safearray_u_bound),
+    ctx!("VLAX-SAFEARRAY-GET-L-BOUND", vla::safearray_l_bound),
+    ctx!("VLA-COLLECTION->LIST", vla::collection_to_list),
+    ctx!("FBOUNDP", vla::fboundp),
+    special!("VLAX-FOR", Special::VlaxFor),
 ];
 
 /// Bind the builtins and constants in a new environment.
@@ -327,6 +353,7 @@ pub fn install(env: &mut Env) {
     env.globals.insert(Sym::new("T"), Value::t());
     env.globals.insert(Sym::new("PI"), Value::Real(std::f64::consts::PI));
     env.globals.insert(Sym::new("PAUSE"), Value::str("\\"));
+    vla::install_constants(env);
     #[cfg(test)]
     env.globals.insert(Sym::new(TEST_PANIC.name), Value::Subr(&TEST_PANIC));
 }

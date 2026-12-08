@@ -210,6 +210,59 @@ object dictionary and its dictionaries' entries stay the same while the drawing 
 when it changes; an object deeper down (an entry of a dictionary inside those) keeps its name
 only until the drawing changes, after which the old name finds nothing. These lists are read-only for now: `entmod` and `entmake` don't take them.
 
+## AutoLISP object model (`vla-`, `vlax-` functions)
+
+The everyday part of the object model (#2997), so routines that read and change drawings through
+the object functions run here. It follows Autodesk's public AutoLISP/ActiveX reference: the
+[property-handling functions](https://help.autodesk.com/cloudhelp/2024/ENU/AutoCAD-AutoLISP-Reference/files/GUID-656BFB33-0F62-42BF-A211-20C481C946A9.htm),
+[method invocation](https://help.autodesk.com/cloudhelp/2026/CHS/AutoCAD-AutoLISP-Reference/files/GUID-BE140F3B-7FA8-47A5-B90E-A97CBFDF7502.htm),
+[object handling](https://help.autodesk.com/cloudhelp/2015/ENU/AutoCAD-AutoLISP/files/GUID-6FB61071-0F0D-40EF-A873-7C3561F03C29.htm),
+[`vlax-for`](https://help.autodesk.com/cloudhelp/2016/ENU/AutoCAD-AutoLISP/files/GUID-9CB1C7DD-7E25-4F8C-8858-D79FEC043BEC.htm),
+[safearrays](https://help.autodesk.com/cloudhelp/2015/ENU/AutoCAD-AutoLISP/files/GUID-FF4F04CC-9DEF-41C7-8C8A-20635DE22A41.htm),
+[`vlax-3D-point`](https://help.autodesk.com/cloudhelp/2015/ENU/AutoCAD-AutoLISP/files/GUID-4C3B6017-BA57-451D-8CF8-C8539E9517F6.htm)
+and [`vlax-safearray-fill`](https://help.autodesk.com/cloudhelp/2016/ENU/AutoCAD-AutoLISP/files/GUID-7C2331B4-1A4D-40FF-B59A-D35F7942936B.htm).
+(Autodesk documents ActiveX as Windows-only; CADCraft runs these functions on every platform.)
+
+- **Objects:** `vlax-get-acad-object`, `vla-get-ActiveDocument`, `vlax-ename->vla-object`,
+  `vlax-vla-object->ename`, `vlax-release-object`, `vlax-object-released-p`, `vlax-erased-p`,
+  `vla-ObjectIDToObject`, `vla-get-ObjectID`, `vla-get-OwnerID`, `vla-get-ModelSpace`,
+  `vla-get-PaperSpace`, `vla-get-Count`, `vla-Item` (0-based), `vlax-typeinfo-available-p`.
+- **Generic access:** `vlax-get-property`, `vlax-put-property`, `vlax-invoke-method`,
+  `vlax-property-available-p`, `vlax-method-applicable-p`, `vlax-dump-object`. Any `vla-get-X`,
+  `vla-put-X` and `vla-X` name this subset has works directly, also through `mapcar`, `apply`,
+  `function` and callbacks; an unknown `vla-` name is unbound (`fboundp` is nil, calling it is
+  "no function definition").
+- **Properties:** `Handle`, `ObjectID`, `OwnerID`, `Layer`, `Linetype`, `Color`, `Center`,
+  `InsertionPoint`, `StartPoint`, `EndPoint`, `Normal`, `Radius`, `Height`, `Rotation`,
+  `Thickness`, `TextString`. Point properties are WCS (as `entget` gives them) and return a
+  variant of a three-double safearray; a put takes that variant or a list of two or three numbers.
+  `Color` is 256 (ByLayer) and `Linetype` is "BYLAYER" when the entity's list gives neither.
+  `Color` and `Linetype` can be written. A colour or linetype the entity's list does not carry yet
+  is inserted right after its layer group, inside the entity's common part, because a group placed
+  after the subclass marker is not read back (storytold/cadcraft#3964).
+- **Writes:** a put changes the entity through the same path as `entmod` (validation, the drawing
+  change, and the undo of the routine or command it runs in). A put on an entity on a locked layer
+  raises "the object is on a locked layer"; `entmod` itself does not refuse locked layers, so
+  this check is specific to `vla-put`.
+- **Errors:** an erased entity raises "the object has been erased" (for a read or a put); a
+  released object raises "the object has been released". The Autodesk reference does not state
+  these wordings, so the text is CADCraft's.
+- **Vlax-for:** `(vlax-for item collection expr...)` runs `foreach` over a collection's objects.
+- **Safearrays and variants:** `vlax-make-safearray`, `vlax-safearray-fill` (fills in place),
+  `vlax-safearray->list`, `vlax-safearray-get-element`, `vlax-safearray-put-element`,
+  `vlax-safearray-get-u-bound`, `vlax-safearray-get-l-bound`, `vlax-make-variant`,
+  `vlax-variant-value`, `vlax-3d-point`, and the `vlax-vbInteger`, `vlax-vbDouble`, `vlax-vbString`,
+  `vlax-vbObject` and `vlax-vbVariant` type constants. One-dimensional safearrays only.
+- **ObjectIDs are local to the session.** AutoCAD's ObjectIDs are its own numbers; CADCraft counts
+  from 1 as each object is first asked for, and never reuses a number. `vla-ObjectIDToObject`
+  takes such a number back to the object.
+- **Not here:** COM to other programs (`vla-GetInterfaceObject`, `vlax-get-or-create-object`)
+  and the list-returning `vlax-get`/`vlax-put`/`vlax-invoke`. Text styles, blocks and attributes
+  (`vla-GetAttributes`, `vla-Delete`, `vla-Move`, `vla-CopyObjects`, `vla-get-TextStyles`) follow
+  in a second change.
+- **Regen:** `vla-Regen` on the document refreshes the drawing; CADCraft redraws as it changes,
+  so it changes nothing else.
+
 ## Testing against the corpus
 
 The AutoLISP conformance corpus (#648) lives in its own repository. Point `CADCRAFT_LISP_CORPUS`

@@ -99,6 +99,8 @@ pub enum Frame {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Special {
     Quote,
+    /// `vlax-for`: a `foreach` over a collection's objects (#2997).
+    VlaxFor,
     Function,
     Setq,
     If,
@@ -275,7 +277,7 @@ impl Machine {
                 let (head, args) = (c.car.clone(), c.cdr.clone());
                 let f = match &head {
                     Value::Sym(s) => {
-                        let f = lookup(ctx.env, s);
+                        let f = lookup_function(ctx.env, s);
                         if f.is_nil() {
                             return Err(LispError::new(format!("no function definition: {}", s.name())));
                         }
@@ -302,7 +304,7 @@ impl Machine {
         {
             return self.special(ctx, sp, args);
         }
-        if !matches!(f, Value::Subr(_) | Value::Func(_)) {
+        if !matches!(f, Value::Subr(_) | Value::Func(_) | Value::VlaFn(_)) {
             return Err(LispError::new(format!("bad function: {}", to_text(&f, true))));
         }
         match args {
@@ -521,6 +523,12 @@ impl Machine {
                 self.stack.push(Frame::RepeatCount { body: args.cdr() });
                 self.state = State::Eval(args.car());
             }
+            Special::VlaxFor => {
+                // (vlax-for var collection expr...) is (foreach var (vla-collection->list collection) expr...).
+                let items = Value::list([Value::sym("VLA-COLLECTION->LIST"), args.cdr().car()]);
+                let form = Value::cons(Value::sym("FOREACH"), Value::cons(args.car(), Value::cons(items, args.cdr().cdr())));
+                self.state = State::Eval(form);
+            }
             Special::Foreach => {
                 let Value::Sym(var) = args.car() else { return Err(LispError::bad_arg("symbolp", &args.car())) };
                 self.stack.push(Frame::ForeachList { var, body: args.cdr().cdr() });
@@ -563,6 +571,10 @@ impl Machine {
                 }
                 BuiltinKind::Special(_) => return Err(LispError::new(format!("bad function: {}", b.name))),
             },
+            Value::VlaFn(d) => {
+                let flow = super::vla::call(ctx, d, args)?;
+                self.flow(flow);
+            }
             Value::Func(func) => {
                 if args.len() < func.params.len() {
                     return Err(LispError::new("too few arguments"));
@@ -626,6 +638,12 @@ impl Machine {
 /// A variable's value (nil when unbound).
 pub fn lookup(env: &Env, s: &Sym) -> Value {
     env.globals.get(s).cloned().unwrap_or(Value::Nil)
+}
+
+/// The function a name stands for in function position: a defined function, or a `vla-` name
+/// this subset has (#2997). Variable reads use [`lookup`], so an unbound `vla-` symbol is still nil.
+pub fn lookup_function(env: &Env, s: &Sym) -> Value {
+    env.globals.get(s).cloned().unwrap_or_else(|| super::vla::function_value(s.name()))
 }
 
 fn restore(env: &mut Env, saved: Vec<(Sym, Option<Value>)>) {

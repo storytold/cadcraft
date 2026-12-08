@@ -1,0 +1,224 @@
+//! Visual LISP ActiveX (`vla-`, `vlax-`) for the object model of #2997: identity, names resolved
+//! through mapcar and apply, writes through the entmod path (undo, locked layers), erased and
+//! released objects, safearrays and variants, and `vlax-for`.
+
+use cadcraft_engine::Session;
+use cadcraft_engine::cmd::file::{EntityCodec, set_entity_codec};
+use cadcraft_engine::doc::Linetype;
+use serde_json::json;
+
+fn session() -> Session {
+    set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    s.execute("line", &json!({ "points": [[0, 10], [10, 10]] })).unwrap();
+    s
+}
+
+/// The value of `code` as LISP prints it, or the error text.
+fn lisp(s: &mut Session, code: &str) -> Result<String, String> {
+    let r = s.execute("lisp", &json!({ "code": code })).map_err(|e| format!("{e}"))?;
+    match r["error"].as_str() {
+        Some(e) => Err(e.to_string()),
+        None => Ok(r["value"].as_str().unwrap_or_default().to_string()),
+    }
+}
+
+/// `code` is true in LISP (`(T)` or `T`).
+fn is_t(s: &mut Session, code: &str) -> bool {
+    lisp(s, &format!("(if {code} T nil)")).is_ok_and(|v| v == "T")
+}
+
+/// The first line's entity name, bound to `e`, and the active document bound to `doc`.
+const PRELUDE: &str = "(setq e (entlast)) (setq doc (vla-get-ActiveDocument (vlax-get-acad-object)))";
+
+#[test]
+fn the_same_entity_is_the_same_object() {
+    let mut s = session();
+    let code = format!("{PRELUDE} (setq a (vlax-ename->vla-object e)) (setq b (vlax-ename->vla-object e))");
+    lisp(&mut s, &code).unwrap();
+    assert!(is_t(&mut s, "(eq a b)"));
+    assert!(is_t(&mut s, "(equal a b)"));
+    // A different entity is a different object.
+    lisp(&mut s, "(setq c (vlax-ename->vla-object (entnext nil)))").unwrap();
+    assert!(!is_t(&mut s, "(equal a c)"));
+}
+
+#[test]
+fn objects_work_as_association_keys() {
+    let mut s = session();
+    let code = format!("{PRELUDE} (setq a (vlax-ename->vla-object e)) (setq tbl (list (cons a \"found\")))");
+    lisp(&mut s, &code).unwrap();
+    assert!(is_t(&mut s, "(equal (cdr (assoc (vlax-ename->vla-object e) tbl)) \"found\")"));
+}
+
+#[test]
+fn a_vla_name_works_through_mapcar_and_apply() {
+    let mut s = session();
+    let code = format!("{PRELUDE} (setq a (vlax-ename->vla-object e))");
+    lisp(&mut s, &code).unwrap();
+    // mapcar with the name quoted, and the same name through `function`.
+    assert!(is_t(&mut s, "(equal (mapcar 'vla-get-Layer (list a)) '(\"0\"))"));
+    assert!(is_t(&mut s, "(equal (mapcar (function vla-get-Layer) (list a)) '(\"0\"))"));
+    // apply with a put, then the read back through the same routes.
+    lisp(&mut s, "(apply 'vla-put-Layer (list a \"WALLS\"))").unwrap();
+    assert!(is_t(&mut s, "(equal (apply 'vla-get-Layer (list a)) \"WALLS\")"));
+}
+
+#[test]
+fn an_unknown_vla_name_is_unbound() {
+    let mut s = session();
+    assert!(is_t(&mut s, "(fboundp 'vla-get-Layer)"));
+    assert!(!is_t(&mut s, "(fboundp 'vla-get-NoSuchThing)"));
+    // A vla- name is a function, not a variable.
+    assert!(!is_t(&mut s, "(boundp 'vla-get-Layer)"));
+    assert!(lisp(&mut s, "(vla-get-NoSuchThing nil)").unwrap_err().contains("no function definition"));
+}
+
+#[test]
+fn a_put_is_one_undo_step_as_entmod_is() {
+    let mut s = session();
+    let code = format!("{PRELUDE} (setq a (vlax-ename->vla-object e)) (vla-put-Layer a \"WALLS\")");
+    lisp(&mut s, &code).unwrap();
+    assert!(is_t(&mut s, "(equal (vla-get-Layer (vlax-ename->vla-object (entlast))) \"WALLS\")"));
+    s.execute("undo", &json!({})).unwrap();
+    assert!(is_t(&mut s, "(equal (vla-get-Layer (vlax-ename->vla-object (entlast))) \"0\")"));
+}
+
+#[test]
+fn a_locked_layer_refuses_the_write_with_an_error() {
+    let mut s = session();
+    lisp(&mut s, "(setq e (entlast))").unwrap();
+    s.execute("layer.set", &json!({ "name": "0", "locked": true })).unwrap();
+    let err = lisp(&mut s, "(vla-put-Color (vlax-ename->vla-object (entlast)) 1)").unwrap_err();
+    assert!(err.contains("locked"), "{err}");
+    // The drawing is unchanged: the colour is still ByLayer (256).
+    assert!(is_t(&mut s, "(equal (vla-get-Color (vlax-ename->vla-object (entlast))) 256)"));
+}
+
+#[test]
+fn an_erased_entity_reports_erased_and_refuses_a_read() {
+    let mut s = session();
+    lisp(&mut s, "(setq o (vlax-ename->vla-object (entlast))) (entdel (entlast))").unwrap();
+    assert!(is_t(&mut s, "(vlax-erased-p o)"));
+    let err = lisp(&mut s, "(vla-get-Layer o)").unwrap_err();
+    assert!(err.contains("erased"), "{err}");
+    let err = lisp(&mut s, "(vla-put-Layer o \"WALLS\")").unwrap_err();
+    assert!(err.contains("erased"), "{err}");
+}
+
+#[test]
+fn a_released_object_refuses_access() {
+    let mut s = session();
+    lisp(&mut s, "(setq o (vlax-ename->vla-object (entlast))) (vlax-release-object o)").unwrap();
+    assert!(is_t(&mut s, "(vlax-object-released-p o)"));
+    assert!(lisp(&mut s, "(vla-get-Layer o)").unwrap_err().contains("released"));
+}
+
+#[test]
+fn the_document_object_id_round_trips() {
+    let mut s = session();
+    let code = format!("{PRELUDE} (setq a (vlax-ename->vla-object e))");
+    lisp(&mut s, &code).unwrap();
+    assert!(is_t(&mut s, "(eq (vla-ObjectIDToObject doc (vla-get-ObjectID a)) a)"));
+    assert!(is_t(&mut s, "(equal (vla-ObjectIDToObject doc (vla-get-ObjectID a)) a)"));
+}
+
+#[test]
+fn a_point_property_is_a_variant_of_three_doubles() {
+    let mut s = session();
+    let code = format!("{PRELUDE} (setq a (vlax-ename->vla-object e))");
+    lisp(&mut s, &code).unwrap();
+    // The entity is the second line, from (0,10) to (10,10).
+    assert!(is_t(&mut s, "(equal (vlax-safearray->list (vlax-variant-value (vla-get-StartPoint a))) '(0.0 10.0 0.0) 1e-9)"));
+    assert!(is_t(&mut s, "(equal (car (vlax-safearray->list (vlax-variant-value (vla-get-EndPoint a)))) 10.0 1e-9)"));
+    // A put takes the same variant back, and changes the entity.
+    lisp(&mut s, "(vla-put-EndPoint a (vlax-3d-point 20 0 0))").unwrap();
+    assert!(is_t(&mut s, "(equal (car (vlax-safearray->list (vlax-variant-value (vla-get-EndPoint a)))) 20.0 1e-9)"));
+}
+
+#[test]
+fn safearrays_fill_and_read_back_in_order() {
+    let mut s = session();
+    let sa = "(setq sa (vlax-make-safearray vlax-vbDouble '(0 . 2)))";
+    lisp(&mut s, sa).unwrap();
+    lisp(&mut s, "(vlax-safearray-fill sa '(1.5 2.5 3.5))").unwrap();
+    assert!(is_t(&mut s, "(equal (vlax-safearray->list sa) '(1.5 2.5 3.5) 1e-9)"));
+    assert!(is_t(&mut s, "(equal (vlax-safearray-get-u-bound sa 1) 2)"));
+    assert!(is_t(&mut s, "(equal (vlax-safearray-get-l-bound sa 1) 0)"));
+    // A list of the wrong length is refused, and the array is unchanged.
+    assert!(lisp(&mut s, "(vlax-safearray-fill sa '(1.0 2.0))").is_err());
+    assert!(is_t(&mut s, "(equal (vlax-safearray->list sa) '(1.5 2.5 3.5) 1e-9)"));
+}
+
+#[test]
+fn a_variant_wraps_a_value() {
+    let mut s = session();
+    assert!(is_t(&mut s, "(equal (vlax-variant-value (vlax-make-variant 42)) 42)"));
+}
+
+#[test]
+fn vlax_for_visits_every_entity_of_model_space() {
+    let mut s = session();
+    let code = "(setq ms (vla-get-ModelSpace (vla-get-ActiveDocument (vlax-get-acad-object)))) \
+                (setq n 0) (vlax-for x ms (setq n (1+ n))) (= n (vla-get-Count ms))";
+    assert_eq!(lisp(&mut s, code).unwrap(), "T");
+    assert!(is_t(&mut s, "(> (vla-get-Count ms) 1)"));
+}
+
+#[test]
+fn an_item_of_a_collection_is_an_object_of_the_drawing() {
+    let mut s = session();
+    let code = "(setq ms (vla-get-ModelSpace (vla-get-ActiveDocument (vlax-get-acad-object)))) (vla-item ms 0)";
+    let first = lisp(&mut s, code).unwrap();
+    assert!(first.starts_with("#<VLA-OBJECT"), "{first}");
+    assert!(is_t(&mut s, "(equal (vlax-vla-object->ename (vla-item ms 0)) (entnext nil))"));
+}
+
+#[test]
+fn regen_is_a_document_method() {
+    let mut s = session();
+    assert!(lisp(&mut s, "(vla-regen (vla-get-ActiveDocument (vlax-get-acad-object)) 1)").is_ok());
+    assert!(is_t(&mut s, "(vlax-method-applicable-p (vla-get-ActiveDocument (vlax-get-acad-object)) 'Regen)"));
+}
+
+#[test]
+fn a_property_of_another_kind_is_not_available() {
+    // A LINE's group 10 is its start point, not a centre: Center is not a property of a line.
+    let mut s = session();
+    lisp(&mut s, "(setq a (vlax-ename->vla-object (entlast)))").unwrap();
+    let err = lisp(&mut s, "(vla-get-Center a)").unwrap_err();
+    assert!(err.contains("not available"), "{err}");
+    assert!(!is_t(&mut s, "(vlax-property-available-p a 'Center)"));
+    assert!(is_t(&mut s, "(vlax-property-available-p a 'StartPoint)"));
+    // A put of a property the line lacks is refused and the line keeps its start point.
+    assert!(lisp(&mut s, "(vla-put-Center a (vlax-3d-point 5 5 0))").is_err());
+    assert!(is_t(&mut s, "(equal (vlax-safearray->list (vlax-variant-value (vla-get-StartPoint a))) '(0.0 10.0 0.0) 1e-9)"));
+}
+
+#[test]
+fn a_colour_written_through_vla_is_read_back_by_vla_and_entget() {
+    // The line is ByLayer at first: no (62 . n) group in its list.
+    let mut s = session();
+    lisp(&mut s, "(setq e (entlast))").unwrap();
+    assert!(is_t(&mut s, "(equal (vla-get-Color (vlax-ename->vla-object e)) 256)"));
+    assert!(is_t(&mut s, "(null (assoc 62 (entget e)))"));
+    lisp(&mut s, "(vla-put-Color (vlax-ename->vla-object e) 1)").unwrap();
+    assert!(is_t(&mut s, "(equal (vla-get-Color (vlax-ename->vla-object e)) 1)"));
+    assert!(is_t(&mut s, "(equal (cdr (assoc 62 (entget e))) 1)"));
+    // A second write replaces the group in place: exactly one (62 . n) remains.
+    lisp(&mut s, "(vla-put-Color (vlax-ename->vla-object e) 3)").unwrap();
+    assert!(is_t(&mut s, "(equal (cdr (assoc 62 (entget e))) 3)"));
+    assert!(is_t(&mut s, "(= 1 (length (vl-remove-if-not (function (lambda (p) (= (car p) 62))) (entget e))))"));
+}
+
+#[test]
+fn a_linetype_written_through_vla_is_read_back_by_vla_and_entget() {
+    let mut s = session();
+    s.doc_mut().unwrap().linetypes.push(Linetype::simple("DASHED", "", &[0.5, -0.25]));
+    lisp(&mut s, "(setq e (entlast))").unwrap();
+    assert!(is_t(&mut s, "(equal (vla-get-Linetype (vlax-ename->vla-object e)) \"BYLAYER\")"));
+    lisp(&mut s, "(vla-put-Linetype (vlax-ename->vla-object e) \"DASHED\")").unwrap();
+    assert!(is_t(&mut s, "(equal (vla-get-Linetype (vlax-ename->vla-object e)) \"DASHED\")"));
+    assert!(is_t(&mut s, "(equal (cdr (assoc 6 (entget e))) \"DASHED\")"));
+}
