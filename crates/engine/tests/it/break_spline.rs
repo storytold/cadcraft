@@ -195,26 +195,67 @@ fn a_break_keeps_the_piece_before_it_that_is_short_in_parameter() {
     assert_split_keeps_the_curve(&sp, &splines(&s), corner);
 }
 
-/// A spline whose whole parameter range is too short to be cut in. A break from end to end
-/// leaves nothing, as on any curve. One inside it is refused and the spline stays as it was:
-/// the break never leaves more of the curve than there was.
+/// One knot layout for [`a_break_leaves_what_is_outside_its_two_points_whatever_the_knots`]: a
+/// degree 1 spline (it runs through its control points), the two points of the break, the ends
+/// of the pieces that must be left, a point of the curve that must still be on one of them and
+/// one that must be gone.
+struct KnotCase {
+    knots: &'static [f64],
+    control: &'static [(f64, f64)],
+    points: [(f64, f64); 2],
+    left: &'static [[(f64, f64); 2]],
+    kept: Option<(f64, f64)>,
+    gone: (f64, f64),
+}
+
+/// A break leaves exactly what lies before its first point and after its second, however the
+/// knots lie: a whole parameter range shorter than the smallest step a cut is usually made at
+/// (broken from end to end, and inside), a first span that short, two knots that close together
+/// with a stretch before them that leaves its start and comes back to it.
 #[test]
-fn a_spline_too_short_in_parameter_to_cut_is_removed_whole_or_left_alone() {
-    let sp =
-        Spline { degree: 1, knots: vec![0.0, 0.0, 5e-13, 5e-13], control: vec![Vec2::new(0.0, 0.0), Vec2::new(100.0, 0.0)], ..Spline::default() };
-
-    let mut s = Session::new();
-    let h = s.add_entity(EntityKind::Spline(sp.clone())).unwrap();
-    s.execute("break", &json!({ "handle": h.hex(), "p1": [0, 0], "p2": [100, 0] })).unwrap();
-    assert!(splines(&s).is_empty(), "{} splines left of one broken from end to end", splines(&s).len());
-
-    let mut s = Session::new();
-    let h = s.add_entity(EntityKind::Spline(sp.clone())).unwrap();
-    let broken = s.execute("break", &json!({ "handle": h.hex(), "p1": [25, 0], "p2": [75, 0] }));
-    let left = splines(&s);
-    if broken.is_ok() {
-        assert!(left.iter().all(|piece| dist_to(piece, Vec2::new(50.0, 0.0)) > 1.0), "the stretch between the two points is still there");
-    } else {
-        assert!(left == [sp], "a refused break changed the spline");
+fn a_break_leaves_what_is_outside_its_two_points_whatever_the_knots() {
+    let line: &[(f64, f64)] = &[(0.0, 0.0), (100.0, 0.0)];
+    let cases = [
+        KnotCase { knots: &[0.0, 0.0, 5e-13, 5e-13], control: line, points: [(0.0, 0.0), (100.0, 0.0)], left: &[], kept: None, gone: (50.0, 0.0) },
+        KnotCase {
+            knots: &[0.0, 0.0, 5e-13, 5e-13],
+            control: line,
+            points: [(25.0, 0.0), (75.0, 0.0)],
+            left: &[[(0.0, 0.0), (25.0, 0.0)], [(75.0, 0.0), (100.0, 0.0)]],
+            kept: Some((10.0, 0.0)),
+            gone: (50.0, 0.0),
+        },
+        KnotCase {
+            knots: &[0.0, 0.0, 5e-13, 0.5, 1.0, 1.0],
+            control: &[(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (200.0, 100.0)],
+            points: [(0.0, 0.0), (100.0, 0.0)],
+            left: &[[(100.0, 0.0), (200.0, 100.0)]],
+            kept: Some((100.0, 100.0)),
+            gone: (50.0, 0.0),
+        },
+        KnotCase {
+            knots: &[0.0, 0.0, 0.1, 0.25, 0.250_000_000_000_5, 1.0, 1.0],
+            control: &[(0.0, 0.0), (50.0, 50.0), (1e-8, 0.0), (0.0, -10.0), (100.0, -10.0)],
+            points: [(1e-8, 0.0), (50.0, -10.0)],
+            left: &[[(0.0, 0.0), (1e-8, 0.0)], [(50.0, -10.0), (100.0, -10.0)]],
+            kept: Some((50.0, 50.0)),
+            gone: (0.0, -10.0),
+        },
+    ];
+    let at = |p: (f64, f64)| Vec2::new(p.0, p.1);
+    for KnotCase { knots, control, points: [p1, p2], left, kept, gone } in cases {
+        let sp = Spline { degree: 1, knots: knots.to_vec(), control: control.iter().map(|p| at(*p)).collect(), ..Spline::default() };
+        let mut s = Session::new();
+        let h = s.add_entity(EntityKind::Spline(sp.clone())).unwrap();
+        s.execute("break", &json!({ "handle": h.hex(), "p1": [p1.0, p1.1], "p2": [p2.0, p2.1] })).unwrap();
+        let pieces = splines(&s);
+        assert_eq!(pieces.len(), left.len(), "pieces left of {knots:?} broken from {p1:?} to {p2:?}");
+        for (piece, [from, to]) in pieces.iter().zip(left) {
+            assert!(ends(piece).0.near(at(*from), 1e-6) && ends(piece).1.near(at(*to), 1e-6), "{:?} for {from:?} to {to:?} ({knots:?})", ends(piece));
+            assert!(samples(piece).into_iter().all(|p| dist_to(&sp, p) < 1e-5), "a piece is off the original ({knots:?})");
+        }
+        let on_a_piece = |p: (f64, f64)| pieces.iter().any(|piece| dist_to(piece, at(p)) < 1e-5);
+        assert!(kept.is_none_or(on_a_piece), "{kept:?} outside the two points is gone ({knots:?})");
+        assert!(!on_a_piece(gone), "{gone:?} between the two points is still there ({knots:?})");
     }
 }

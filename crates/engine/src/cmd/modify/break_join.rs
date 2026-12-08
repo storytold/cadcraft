@@ -118,61 +118,80 @@ fn weights_positive(sp: &cadcraft_geom::Spline) -> bool {
     sp.weights.is_empty() || (sp.weights.len() == sp.control.len() && sp.weights.iter().all(|w| w.is_finite() && *w > 0.0))
 }
 
-/// The pieces of an open spline left by a break from `p1` to `p2` (one point when they project
-/// to the same parameter). `None` when the break can't be made: one point at or beyond an end,
-/// or a cut the spline can't take.
+/// The pieces of an open spline left by a break from `p1` to `p2`: what lies before the first
+/// point and after the second, each cut exactly where the point is ([`cut_between`]). The two
+/// may be one point, which splits the spline there. `None` when the break can't be made: a cut
+/// the spline can't take, or one point at or beyond an end, where nothing is split off.
+///
+/// Nothing is decided by how far apart two parameters are: a knot span can be as short as
+/// wanted in parameter and long on the drawing. A piece is left out only when it is one place
+/// on the drawing, with all its control points there.
 fn break_spline(sp: &cadcraft_geom::Spline, p1: Vec2, p2: Vec2) -> Option<Vec<cadcraft_geom::Spline>> {
     let (lo, hi) = sp.domain();
-    let span = hi - lo;
-    if !(span.is_finite() && span > 0.0) {
+    if !(lo.is_finite() && hi.is_finite() && hi > lo) {
         return None;
     }
-    let tol = 1e-9 * span;
     let (mut t1, mut t2) = (crate::cmd::curves::spline_param_of(sp, p1), crate::cmd::curves::spline_param_of(sp, p2));
     if t1 > t2 {
         std::mem::swap(&mut t1, &mut t2);
     }
-    // One point when the two picks land on the same place of the curve: close in parameter and
-    // on the drawing, since a knot span can be short in parameter and long on the drawing. Close
-    // on the drawing is measured by the size of the curve, wherever it lies, with room for the
-    // rounding of coordinates that far from the origin.
+    // One place on the drawing is measured by the size of the curve, wherever it lies, with
+    // room for the rounding of coordinates that far from the origin.
     let frame = cadcraft_geom::Bounds2::from_points(sp.control.iter().copied());
     let reach = frame.corners().iter().fold(0.0_f64, |m, c| m.max(c.x.abs()).max(c.y.abs()));
     let same_place = 1e-9 * frame.width().max(frame.height()) + 8.0 * f64::EPSILON * reach;
-    // A piece is told from nothing by its size on the drawing too, since one that is short in
-    // parameter can be long there: nothing is a piece whose control points are all in one place.
+    // The curve lies within its control points (the weights are positive).
     let is_point = |piece: &cadcraft_geom::Spline| {
         let frame = cadcraft_geom::Bounds2::from_points(piece.control.iter().copied());
         frame.width().max(frame.height()) <= same_place
     };
-    if t2 - t1 <= tol && sp.eval(t1).dist(sp.eval(t2)) <= same_place {
-        // At an end of the curve there is nothing to split off.
-        let (a, b) = sp.split_at((t1 + t2) / 2.0)?;
-        return (!is_point(&a) && !is_point(&b)).then(|| vec![a, b]);
-    }
-    // What is left before the first point and after the second: nothing where the point is the
-    // end of the curve.
     let mut v = Vec::new();
     for (from, to) in [(lo, t1), (t2, hi)] {
         if to <= from {
             continue;
         }
-        // The piece must be the stretch asked for. A cut too close to an end in parameter is not
-        // made, and the piece is then more of the curve than that, or the whole of it.
-        let piece = crate::cmd::curves::sub_spline(sp, from, to).filter(|piece| {
-            let (a, b) = piece.domain();
-            (a - from).abs() <= tol && (b - to).abs() <= tol
-        });
-        match piece {
-            Some(piece) if !is_point(&piece) => v.push(piece),
-            Some(_) => {}
-            // No piece could be cut. That loses nothing where the stretch is one place on the
-            // drawing; a stretch of some length is not dropped, the break is refused.
-            None if sp.eval(from).dist(sp.eval(to)) <= same_place => {}
-            None => return None,
+        let piece = cut_between(sp, from, to)?;
+        if !is_point(&piece) {
+            v.push(piece);
         }
     }
-    Some(v)
+    // With nothing taken away between the two points and nothing split off, the point is an end
+    // of the curve.
+    let takes_away = || t2 > t1 && !cut_between(sp, t1, t2).is_some_and(|between| is_point(&between));
+    (v.len() == 2 || takes_away()).then_some(v)
+}
+
+/// The stretch of `sp` from parameter `from` to `to`, cut exactly there; `None` when it can't be.
+///
+/// [`cadcraft_geom::Spline::sub_between`] takes parameters closer than 1e-12 for one, and then
+/// leaves a cut out or can't make it. So the knots are scaled up for the cut by a power of two,
+/// which is exact and leaves the curve as it is, until that only meets parameters next to each
+/// other in f64, and the piece gets its knots scaled back. A piece that still does not start
+/// and end where asked is not taken.
+fn cut_between(sp: &cadcraft_geom::Spline, from: f64, to: f64) -> Option<cadcraft_geom::Spline> {
+    let (lo, hi) = sp.domain();
+    let largest = sp.knots.iter().fold(0.0_f64, |m, k| m.max(k.abs()));
+    if !(hi > lo && largest.is_finite()) {
+        return None;
+    }
+    // The range gets 2^60 long, as far as the knots stay well inside f64 (under 2^900).
+    let (long_enough, too_large) = (2.0_f64.powi(60), 2.0_f64.powi(900));
+    let mut scale = 1.0_f64;
+    while (hi - lo) * scale < long_enough && largest * scale < too_large {
+        scale *= 2.0;
+    }
+    let mut scaled = sp.clone();
+    for k in &mut scaled.knots {
+        *k *= scale;
+    }
+    let mut piece = scaled.sub_between(from * scale, to * scale)?;
+    if piece.domain() != (from * scale, to * scale) {
+        return None;
+    }
+    for k in &mut piece.knots {
+        *k /= scale;
+    }
+    Some(piece)
 }
 
 pub(super) fn run_break(s: &mut Session, p: &Value) -> Result<Value> {
