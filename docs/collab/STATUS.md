@@ -205,8 +205,9 @@
   `Continuous`/`Standard`; воссоздание с properties; round-trip JSON с
   `kind`. Всего в `crates/collab` 44 теста (36 + 8).
 - `.github` не менялся; дрейф `main` проверен `git merge-tree` против
-  `86992cd8` — 0 конфликтов. Гейт — прогон форк-CI на этой голове (см.
-  Next session).
+  `86992cd8` — 0 конфликтов. Гейт форка: прогон 48043483446 на кодовой
+  голове `8ca60104` — `success` (Gate 8/8 + `Lockfile unchanged`); коммит
+  после него — только этот раздел.
 
 ## Next session
 
