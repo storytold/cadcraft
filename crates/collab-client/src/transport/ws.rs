@@ -341,7 +341,7 @@ mod tests {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use super::{WsLink, accept_key, base64, sha1};
+    use super::{WsLink, accept_key, sha1};
     use crate::transport::{Link, LinkEvent};
 
     #[test]
@@ -382,7 +382,7 @@ mod tests {
         let mut link = WsLink::connect(&format!("ws://{address}/ws")).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         let opened = wait(&mut link, &deadline, |event| matches!(event, LinkEvent::Open));
-        assert!(opened, "the handshake completed");
+        assert!(opened.is_some(), "the handshake completed");
 
         link.send(b"hello".to_vec()).unwrap();
         let answer = wait(&mut link, &deadline, |event| matches!(event, LinkEvent::Bytes(_)));

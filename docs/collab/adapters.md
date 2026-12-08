@@ -366,11 +366,46 @@ RFC-0020; открыт один PR из форка — #3937 (`feat/collab-adapt
    отвергаются, а свободное имя с отношением 1:2.5 добавляется. Плюс
    JSON-round-trip шестого `kind`. Всего в `crates/collab` 70 тестов (65 + 5).
 
+**Двенадцатый (2026-12-08, в том же PR #3937).** Линия по ту сторону
+`Transport`: wire-формат и сокет, без правок драйвера, сессии и presence:
+
+1. `crates/collab-client` — `transport/wire.rs`: один JSON-конверт на кадр.
+   `ClientMsg::Auth` (прозрачный `Token`, `client_id`, `app`, `doc`,
+   `last_version`), `Request { id, payload }` (payload команды не трогается),
+   `Ping`, `Leave`; `ServerMsg::Welcome` (actor, session_id, роль от сервера,
+   версия, expires_at), `Answer { version, changes: [Change], request }`,
+   `Pong`, `Error`, `Close { reason, retryable }`. Имена конверта — как у
+   suite-сервера (`auth`/`welcome`/`ping`/`error`/`close`), данные — те же,
+   что у шва: id и payload туда, версия и change set обратно. `Token` не
+   попадает ни в `Debug`, ни в ошибку; `Authenticator` остаётся у хоста.
+   Роль пересекает провод словами контракта (`editor`/`viewer`) — это derive
+   на `presence::Role`, поведение presence не меняется.
+2. `transport/link.rs` — `Link::{send,poll,close}` и `LinkEvent`
+   (`Open`/`Bytes`/`Closed`). `transport/ws.rs` — нативный клиент RFC 6455 на
+   `std::net`: маскирует записи, отвечает `ping`, закрывается на `close`,
+   handshake проверяет `Sec-WebSocket-Accept`; SHA-1 и base64 свои, список
+   зависимостей не меняется. `transport/socket.rs` — `Socket` как
+   `impl Transport`: поток шлёт `Auth` первым кадром, затем запросы сессии в
+   порядке отправки, ответы кладёт в тот же `Inbox`, а `Welcome`/`Error`/
+   `Closed` — в `Events` для строки состояния и роли. Сама линия ничего не
+   повторяет: outbox сессии решает, что и когда переслать; закрытый сокет даёт
+   `TransportError::Closed`. На wasm сокет не диалает: браузерный хост строит
+   `Socket::over` над своим `Link`, как и раньше через `HostBridge`.
+3. Тесты (8, `tests/it/transport.rs` + unit-тесты `ws.rs`): auth первым
+   кадром и payload нетронутым; `Welcome` с ролью и версией; запрос и ответ
+   двигают реплику сессии через сокет; закрытая линия держит outbox, новый
+   сокет повторяет `a1`, `a2` по порядку; `Error` комнаты — событие и не
+   трогает outbox; нечитаемый кадр закрывает сокет; `Close` доносит
+   `retryable`; JSON-round-trip change set и редукция токена. Плюс реальный
+   TCP-тест handshake: 101 и accept-ключ, маскированный кадр клиента,
+   ответный кадр доходит до `LinkEvent::Bytes`; SHA-1 на известных векторах.
+4. Инкремент не меняет `driver`, `session`, `presence` и `.github`.
+
 **Вне инкремента.** `Texts` (ждёт общего API и вердикта по #345), scope-locks,
 бамп `craft-ui` до presence-бара, замена пина #716, маппинг кабинета на
-`craft_cloud`, `Room`/`net`, wire-формат и сокет (реализация линии — в хосте
-или в потоке сокета).
+`craft_cloud`, `Room`/`net` (авторитетная половина сессии за этим же
+конвертом), TLS-терминация (`wss://`) — у хоста.
 
 **Дальше.** impl общих session/presence трейтов — когда появится контрактный
-PR RFC-0020; маппинг кабинета на `craft_cloud`; `Room`/`net`;
-wire-формат и сокет; `Texts` — после вердикта по `craft-crdt` #345.
+PR RFC-0020; маппинг кабинета на `craft_cloud`; `Room`/`net`; `Texts` — после
+вердикта по `craft-crdt` #345.
