@@ -137,6 +137,57 @@ fn fit(s: &mut Session, b: Bounds2) -> Result<()> {
     Ok(())
 }
 
+/// Fit the objects whose boxes are `boxes` as ZOOM Object does when none of them is in view, and
+/// say whether the view moved. IMPORT adds objects at their own coordinates, and a drawing far
+/// from the current view landed off screen, leaving a blank canvas with no sign of what was added
+/// (#2174). A view that shows any of the boxes is left alone, and so is a layout viewport, whose
+/// view is part of the drawing.
+pub(crate) fn bring_into_view(s: &mut Session, boxes: &[Bounds2]) -> Result<bool> {
+    let (w, h) = s.viewport_px;
+    let st = s.state()?;
+    let b = boxes.iter().fold(Bounds2::EMPTY, |u, b| u.union(b));
+    if b.is_empty() || st.active_viewport().is_some() {
+        return Ok(false);
+    }
+    let v = st.view();
+    let aspect = w / h.max(1.0);
+    // A box as it sits on the screen, turned by the view's twist.
+    let screen = |center: Vec2, width: f64, height: f64| {
+        let c = center.rotate(v.twist);
+        Bounds2::new(c - Vec2::new(width, height) * 0.5, c + Vec2::new(width, height) * 0.5)
+    };
+    let shown = screen(v.center, v.height * aspect, v.height);
+    // The view as it sits in the world: its corners turned back.
+    let world = Bounds2::from_points(shown.corners().map(|p| p.rotate(-v.twist)));
+    // Each object on its own: objects on both sides of the view make a box over it, with none of
+    // them in it. Two rectangles turned to each other are apart exactly when one's sides or the
+    // other's keep them apart (separating axes), so a box is in view when it overlaps the view
+    // both along the screen's sides and along the world's. Judged on the screen alone, an object's
+    // box, turned and enclosed there, also takes in boxes beside a turned view.
+    let in_view = |b: &Bounds2| {
+        let (center, bw, bh) = View::twisted_box(*b, v.twist);
+        !b.is_empty() && shown.intersects(&screen(center, bw, bh)) && world.intersects(b)
+    };
+    if boxes.iter().any(in_view) {
+        return Ok(false);
+    }
+    if b.width() > 0.0 || b.height() > 0.0 {
+        let padded = b.expand(b.height().max(b.width()) * 0.05);
+        // Near the limits of a number the margin or the turn overflows, and the corners lost to it
+        // leave a box that is not the objects' (none at all, or part of it): the view stays.
+        if !padded.corners().iter().all(|p| p.rotate(v.twist).is_finite()) {
+            return Ok(false);
+        }
+        fit(s, padded)?;
+    } else {
+        // A lone point has no size to fit: centre it at the current zoom.
+        s.state_mut()?.set_zoom_frame(View { center: b.center(), ..v });
+    }
+    // A view too large to keep (its height overflows, as on a very narrow canvas) is refused,
+    // and the view stays where it was.
+    Ok(s.state()?.view() != v)
+}
+
 pub(crate) fn zoom(s: &mut Session, p: &Value) -> Result<Value> {
     let mode = str_param(p, "mode").unwrap_or("extents").to_ascii_lowercase();
     match mode.as_str() {

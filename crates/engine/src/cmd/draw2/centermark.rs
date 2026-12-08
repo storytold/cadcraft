@@ -20,7 +20,7 @@ fn add_center_line(s: &mut Session, a: Vec2, b: Vec2) -> Result<Handle> {
 }
 
 fn center_ext(s: &Session) -> f64 {
-    let d = s.doc().ok();
+    let d = s.try_doc();
     let metric = d.is_some_and(|d| d.header.i64("MEASUREMENT", 0) == 1);
     d.map(|d| d.header.f64("CENTEREXE", if metric { 3.5 } else { 0.12 })).unwrap_or(0.12)
 }

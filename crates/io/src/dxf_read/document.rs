@@ -344,17 +344,17 @@ impl LayerSet {
         Self(d.layers.iter().map(|l| l.name.to_ascii_lowercase()).collect())
     }
     /// [`Drawing::ensure_layer`] through the set.
-    fn ensure(&mut self, d: &mut Drawing, name: &str) {
+    fn ensure(&mut self, layers: &mut Vec<cadcraft_doc::Layer>, name: &str) {
         if self.0.insert(name.to_ascii_lowercase()) {
-            d.layers.push(cadcraft_doc::Layer::new(name));
+            layers.push(cadcraft_doc::Layer::new(name));
         }
     }
     /// The layer `e` names, and those its block reference's attributes name for themselves.
-    fn ensure_entity(&mut self, d: &mut Drawing, e: &cadcraft_doc::Entity) {
-        self.ensure(d, &e.common.layer);
+    fn ensure_entity(&mut self, layers: &mut Vec<cadcraft_doc::Layer>, e: &cadcraft_doc::Entity) {
+        self.ensure(layers, &e.common.layer);
         if let cadcraft_doc::EntityKind::Insert(ins) = &e.kind {
             for l in ins.attribs.iter().filter_map(|a| a.props.layer.as_deref()) {
-                self.ensure(d, l);
+                self.ensure(layers, l);
             }
         }
     }
@@ -388,7 +388,7 @@ pub(super) fn place_blocks(
         if up == "*MODEL_SPACE" {
             room_to_place(ents.len(), rx.entities_refused_past)?;
             for (_, _, e) in ents {
-                layers.ensure_entity(d, &e);
+                layers.ensure_entity(&mut d.layers, &e);
                 d.model.push(e);
             }
             continue;
@@ -398,6 +398,7 @@ pub(super) fn place_blocks(
             if let Some(l) = layout_at.get(lname).and_then(|&i| d.layouts.get_mut(i)) {
                 room_to_place(ents.len(), rx.entities_refused_past)?;
                 for (_, _, e) in ents {
+                    layers.ensure_entity(&mut d.layers, &e);
                     l.entities.push(e);
                 }
             }
@@ -425,6 +426,7 @@ pub(super) fn place_blocks(
         } else {
             room_to_place(ents.len(), rx.entities_refused_past)?;
             for (_, _, e) in ents {
+                layers.ensure_entity(&mut d.layers, &e);
                 b.entities.push(e);
             }
         }
@@ -459,7 +461,7 @@ pub(super) fn place_entities(
     let mut layers = LayerSet::new(d);
     let layout_at = layout_positions(d);
     for (owner, paper, e) in entities {
-        layers.ensure_entity(d, &e);
+        layers.ensure_entity(&mut d.layers, &e);
         match paper_layout(owner, paper, rx, paper_block_for, first_layout) {
             Some(lname) => {
                 if let Some(l) = layout_at.get(&lname).and_then(|&i| d.layouts.get_mut(i)) {
