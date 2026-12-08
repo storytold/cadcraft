@@ -9,7 +9,9 @@
 //! [`Transport`] is the seam under a [`Session`]: it takes a request by id and payload and hands
 //! back answers by version and change set, without naming a frame or a socket. [`Loopback`] is
 //! both ends of a link inside one process, so the session's resend, reconnect and gap paths are
-//! exercised without a server. The wire format and the socket are added behind the trait later.
+//! exercised without a server. [`HostBridge`] is the host's link and answer inbox, [`Channel`]
+//! the pair of queues a socket reader and writer use; the frame format and the socket stay on
+//! the host's side of the seam.
 //!
 //! [`Presence`] keeps who else is in the session and where they are. It is ephemeral and latest
 //! wins per window: it never enters a version, the journal or a snapshot, and an answer that
@@ -52,4 +54,4 @@ pub use cadcraft_collab::{Change, CollabError};
 pub use driver::{Driver, DriverError, Event, Status};
 pub use presence::{Participant, Presence, Role};
 pub use session::{Outcome, Session};
-pub use transport::{Incoming, Loopback, Outgoing, Transport, TransportError};
+pub use transport::{Channel, HostBridge, HostLink, Inbox, Incoming, Loopback, Outgoing, Transport, TransportError};

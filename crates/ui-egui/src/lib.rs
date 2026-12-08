@@ -599,6 +599,14 @@ impl CadApp {
         if let Some(r) = menus::run_ui_command(self, id, &params) {
             return r;
         }
+        #[cfg(feature = "collab")]
+        {
+            if !self.collab.allows(id) {
+                let message = crate::i18n::t("A viewer cannot change the shared drawing.").to_owned();
+                self.session.echo(message.clone());
+                return Err(message);
+            }
+        }
         // The bars as the interface shows them now (a `ui.set` may have just changed one), and any
         // MENUBAR or TOOLBAR request applied at once.
         self.sync_bars();
@@ -621,6 +629,13 @@ impl CadApp {
     pub fn start(&mut self, name: &str) {
         if menus::run_ui_command(self, name, &Value::Null).is_some() {
             return;
+        }
+        #[cfg(feature = "collab")]
+        {
+            if !self.collab.allows(name) {
+                self.session.echo(crate::i18n::t("A viewer cannot change the shared drawing.").to_owned());
+                return;
+            }
         }
         self.sync_bars();
         if let Err(e) = self.session.start(name) {
@@ -649,6 +664,14 @@ impl CadApp {
             let name = cadcraft_engine::keyboard::latin_keys(first)
                 .filter(|_| !self.session.greek_word_is_a_command(first))
                 .unwrap_or_else(|| first.to_ascii_lowercase());
+            #[cfg(feature = "collab")]
+            {
+                if !self.collab.allows(&name) {
+                    let message = crate::i18n::t("A viewer cannot change the shared drawing.").to_owned();
+                    self.session.echo(message.clone());
+                    return Some(message);
+                }
+            }
             if !first.is_empty() && !json_form && menus::run_ui_command(self, &name, &Value::Null).is_some() {
                 return None;
             }

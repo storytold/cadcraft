@@ -72,6 +72,35 @@ fn participant_colour(participant: &Participant) -> Color32 {
     participant.colour.as_deref().and_then(hex_colour).unwrap_or_else(|| colour_for(&participant.actor))
 }
 
+/// Whether a command changes the drawing (or its undo history).
+///
+/// The registry's `undoable` flag is exactly "this changes what a file round-trip would carry":
+/// drawing, layers, layouts, block definitions, properties. Undo and redo are not undoable
+/// themselves, so a viewer naming them is refused separately. An unknown name is not refused
+/// here: it may be an interface command, and the server rejects a write either way.
+fn mutates(command: &str) -> bool {
+    let name = command.trim().to_ascii_lowercase();
+    if matches!(
+        name.as_str(),
+        "u" | "undo"
+            | "redo"
+            | "mredo"
+            | "erase.selection"
+            | "layerstate.restore"
+            | "layout.rename"
+            | "layout.copy"
+            | "layout.saveas"
+            | "constraints.dof"
+            | "dimstyle.dimension"
+    ) {
+        return true;
+    }
+    cadcraft_engine::command_specs()
+        .iter()
+        .find(|spec| spec.id == name.as_str() || spec.aliases.contains(&name.as_str()))
+        .is_some_and(|spec| spec.undoable)
+}
+
 fn hex_colour(colour: &str) -> Option<Color32> {
     let hex = colour.strip_prefix('#')?;
     if hex.len() != 6 {
@@ -87,6 +116,8 @@ pub struct Collab {
     driver: Option<Driver>,
     /// Who else is in the session, as the host last reported them.
     presence: Presence,
+    /// What the local participant may do, as the server stamps it from the credential.
+    role: Role,
     /// Whether the participants window is open.
     open: bool,
 }
@@ -95,17 +126,41 @@ impl Collab {
     /// The feature is off: no driver, no requests, no participants beyond the local one, and no
     /// session words beyond `offline`.
     pub fn disabled() -> Self {
-        Collab { driver: None, presence: Presence::default(), open: false }
+        Collab { driver: None, presence: Presence::default(), role: Role::Editor, open: false }
     }
 
     /// The session is on: a replica of `drawing` at `version`, waiting for its first answer.
     pub fn start(drawing: Drawing, version: u64) -> Self {
-        Collab { driver: Some(Driver::connecting(drawing, version)), presence: Presence::default(), open: false }
+        Collab { driver: Some(Driver::connecting(drawing, version)), presence: Presence::default(), role: Role::Editor, open: false }
     }
 
     /// Whether the app turned the session on.
     pub fn is_enabled(&self) -> bool {
         self.driver.is_some()
+    }
+
+    /// What this participant may do. The host sets it from the session credential; the engine
+    /// and the server still refuse a viewer's writes, so this only keeps the UI honest.
+    pub fn role(&self) -> Role {
+        self.role
+    }
+
+    /// Take the role the host stamped for this participant.
+    pub fn set_role(&mut self, role: Role) {
+        self.role = role;
+    }
+
+    /// Whether this participant may change the drawing. A build without a shared session keeps
+    /// the single-user editor's rights.
+    pub fn can_edit(&self) -> bool {
+        !self.is_enabled() || self.role == Role::Editor
+    }
+
+    /// Whether `command` may run in this session. An editor runs everything; a viewer runs only
+    /// commands that do not change the drawing (zoom, selection, inquiry, interface). The server
+    /// is still the authority: this is the polite gate, not the security boundary.
+    pub fn allows(&self, command: &str) -> bool {
+        self.can_edit() || !mutates(command)
     }
 
     /// The driver, when the feature is on.
@@ -291,5 +346,46 @@ mod tests {
         assert_eq!(participant_colour(&participant), Color32::from_rgb(0x11, 0x22, 0x33));
         participant.colour = Some("rebeccapurple".into());
         assert_eq!(participant_colour(&participant), colour_for("ann"));
+    }
+}
+
+#[cfg(test)]
+mod viewer_tests {
+    use super::*;
+
+    #[test]
+    fn a_viewer_may_not_change_the_drawing() {
+        let mut collab = Collab::start(Drawing::new_metric(), 0);
+        collab.set_role(Role::Viewer);
+        assert!(!collab.can_edit());
+        assert!(!collab.allows("line"), "a drawing command is refused");
+        assert!(!collab.allows("l"), "and so is its alias");
+        assert!(!collab.allows("u"), "undo changes the drawing");
+        assert!(!collab.allows("redo"));
+        assert!(!collab.allows("erase.selection"), "a primitive that deletes is refused too");
+        assert!(collab.allows("zoom"), "viewing stays available");
+        assert!(collab.allows("dist"), "an inquiry stays available");
+        assert!(collab.allows("ui.toggle.presence"), "interface commands stay available");
+        assert_eq!(collab.role().word(), "viewer");
+    }
+
+    #[test]
+    fn an_editor_may_change_the_drawing() {
+        let mut collab = Collab::start(Drawing::new_metric(), 0);
+        collab.set_role(Role::Editor);
+        assert!(collab.can_edit());
+        assert!(collab.allows("line"));
+        assert!(collab.allows("undo"));
+    }
+
+    #[test]
+    fn ending_the_shared_session_returns_the_editing_rights() {
+        let mut collab = Collab::start(Drawing::new_metric(), 0);
+        collab.set_role(Role::Viewer);
+        assert!(!collab.allows("line"));
+
+        collab.stop();
+        assert!(collab.can_edit(), "a single-user editor is not a viewer");
+        assert!(collab.allows("line"));
     }
 }

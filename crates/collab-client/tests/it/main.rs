@@ -2,7 +2,9 @@ use cadcraft_collab::{Change, diff};
 use cadcraft_doc::geom::Vec3;
 use cadcraft_doc::{Common, Drawing, EntityKind, Handle, Point, Space};
 
-use cadcraft_collab_client::{Driver, DriverError, Event, Loopback, Outcome, Session, Status, TransportError};
+use cadcraft_collab_client::{
+    Channel, Driver, DriverError, Event, HostBridge, HostLink, Inbox, Incoming, Loopback, Outcome, Outgoing, Session, Status, TransportError,
+};
 
 fn point(x: f64) -> EntityKind {
     EntityKind::Point(Point { p: Vec3::new(x, 0.0, 0.0), angle: 0.0 })
@@ -421,4 +423,109 @@ fn a_new_participant_has_a_usable_default_view() {
     assert_eq!(participant.layer, "0");
     assert_eq!(participant.cursor, None);
     assert_eq!(Role::Viewer.word(), "viewer");
+}
+
+/// A host link that records what a front end would post, shared with the test. It can be closed
+/// and reopened without changing the session's transport type, as a reconnecting host does.
+#[derive(Clone)]
+struct Recording {
+    sent: std::sync::Arc<std::sync::Mutex<Vec<Outgoing>>>,
+    open: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Default for Recording {
+    fn default() -> Self {
+        Recording { sent: std::sync::Arc::default(), open: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)) }
+    }
+}
+
+impl Recording {
+    fn closed() -> Self {
+        let link = Recording::default();
+        link.open.store(false, std::sync::atomic::Ordering::Relaxed);
+        link
+    }
+
+    fn reopen(&self) {
+        self.open.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn sent(&self) -> Vec<Outgoing> {
+        self.sent.lock().unwrap().clone()
+    }
+}
+
+impl HostLink for Recording {
+    fn post(&mut self, id: &str, payload: &str) -> Result<(), TransportError> {
+        if !self.open.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(TransportError::Closed);
+        }
+        self.sent.lock().unwrap().push(Outgoing { id: id.to_owned(), payload: payload.to_owned() });
+        Ok(())
+    }
+}
+
+#[test]
+fn a_host_bridge_posts_the_request_and_takes_answers_from_its_inbox() {
+    let before = Drawing::new_metric();
+    let after = with_point(1.0);
+    let link = Recording::default();
+    let bridge = HostBridge::new(link.clone());
+    let inbox: Inbox = bridge.inbox();
+    let mut session = Session::new(Driver::new(before.clone(), 0), bridge);
+
+    session.submit("a1", "LINE 0,0 10,10").unwrap();
+    let sent = link.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].id, "a1");
+    assert_eq!(sent[0].payload, "LINE 0,0 10,10", "the host sees the payload untouched");
+
+    inbox.push(Incoming { version: 1, changes: changes(&before, &after), request: Some("a1".into()) });
+    assert_eq!(session.poll(), vec![Outcome::Event(Event::Applied { version: 1 })]);
+    assert!(session.driver().outbox().is_empty());
+    assert_eq!(session.driver().status(), Status::InSync);
+    assert_eq!(session.driver().drawing().space(&Space::Model), after.space(&Space::Model));
+}
+
+#[test]
+fn a_closed_host_link_keeps_the_outbox_and_a_reconnect_resends_it_in_order() {
+    let link = Recording::closed();
+    let mut session = Session::new(Driver::new(Drawing::new_metric(), 0), HostBridge::new(link.clone()));
+    assert_eq!(session.submit("a1", "one"), Err(TransportError::Closed));
+    assert_eq!(session.submit("a2", "two"), Err(TransportError::Closed));
+    assert_eq!(session.driver().status(), Status::Offline);
+
+    let outbox = session.driver().outbox();
+    assert_eq!(outbox.len(), 2);
+    assert_eq!(outbox[0], "a1");
+    assert_eq!(outbox[1], "a2");
+
+    link.reopen();
+    session.reconnect(HostBridge::new(link.clone())).unwrap();
+    let resent = link.sent();
+    assert_eq!(resent.iter().map(|request| request.id.as_str()).collect::<Vec<_>>(), ["a1", "a2"]);
+    assert_eq!(resent.iter().map(|request| request.payload.as_str()).collect::<Vec<_>>(), ["one", "two"]);
+    assert_eq!(session.driver().status(), Status::Connecting, "pending until the host answers");
+}
+
+#[test]
+fn a_socket_thread_link_carries_requests_and_answers_across_channels() {
+    let before = Drawing::new_metric();
+    let after = with_point(1.0);
+    let (channel, requests, inbox) = Channel::pair();
+    let mut session = Session::new(Driver::new(before.clone(), 0), channel);
+
+    session.submit("a1", "one").unwrap();
+    let sent = requests.try_recv().expect("the writer thread receives the request");
+    assert_eq!(sent.id, "a1");
+    assert_eq!(sent.payload, "one");
+
+    inbox.push(Incoming { version: 1, changes: changes(&before, &after), request: Some("a1".into()) });
+    assert_eq!(session.poll(), vec![Outcome::Event(Event::Applied { version: 1 })]);
+
+    drop(requests);
+    assert_eq!(session.submit("a2", "two"), Err(TransportError::Closed), "a dropped writer is a closed link");
+    assert_eq!(session.driver().status(), Status::Offline);
+    assert_eq!(session.driver().outbox().len(), 1);
+    assert_eq!(session.driver().outbox()[0], "a2", "the request waits for a reconnect");
 }
