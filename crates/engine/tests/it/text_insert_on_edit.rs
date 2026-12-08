@@ -177,7 +177,8 @@ fn a_pasted_copy_is_judged_by_the_records_it_was_copied_with() {
 
 /// The only text of block `name`.
 fn block_text(d: &Drawing, name: &str) -> Text {
-    let texts: Vec<_> = d.blocks.get(name).unwrap().entities.iter().filter_map(|e| if let EntityKind::Text(t) = &e.kind { Some(t.clone()) } else { None }).collect();
+    let texts: Vec<_> =
+        d.blocks.get(name).unwrap().entities.iter().filter_map(|e| if let EntityKind::Text(t) = &e.kind { Some(t.clone()) } else { None }).collect();
     assert_eq!(texts.len(), 1, "one text in {name}");
     texts[0].clone()
 }
