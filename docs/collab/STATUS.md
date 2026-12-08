@@ -259,13 +259,32 @@
   `e6290db6` — 0 конфликтов; PR #3937 `MERGEABLE`, 0 unresolved из 28
   тредов, голова `94b7b009`.
 
+## 5.10 — 2026-12-08 — группы, виды, VPORTS, UCS и состояния слоёв
+
+- Инкремент 10 (ядро): `RecordKind::View`/`Vport`/`Ucs`/`LayerState`/`Group`
+  (`view`/`vport`/`ucs`/`layerState`/`group` на проводе) едут теми же
+  `TableCreate`/`TableRename`/`RecordUpdate`/`TableDelete` с `properties`;
+  `TableRegistry` и `TableRenames` знают пять таблиц.
+- Переименования — одна запись, ровно как у движка: `RENAME view`/`ucs`/
+  `vport` (сохранённая конфигурация, не `*Active`), `LAYERSTATE rename`
+  (отказ и на собственный регистр), `GROUPEDIT rename`; каскада нет.
+- Удаления каскада не имеют: вид не удаляет свой снимок слоёв (`*VIEW <view>`
+  приходит своим `TableDelete`); `UCS delete` очищает только сессионные
+  истории `UCS Previous`, а `UCSNAME` и кадр макета едут `HeaderSet` и
+  `RecordUpdate`; группа `*A1` воссоздаётся с ведущим `*`.
+- Порядок: UCS, VPORTS, состояния слоёв, вид, группа — до слоёв, макетов и
+  сущностей; члены группы — handle'ы как данные.
+- +7 тестов (65 в `crates/collab`). `.github` не менялся. Гейт форка —
+  первым прогоном после пуша; дрейф `main` проверить `git merge-tree`.
+- `docs/collab/adapters.md` — десятый инкремент; `Next session` ниже.
+
 ## Next session
 
 1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
    в ветке.
-2. Следующий инкремент ядра по `adapters.md` §4: группы, виды, VPORTS, UCS
-   и состояния слоёв тем же `diff_records`; расширение каскада `RENAME`
-   в `engine` — отдельным upstream-PR.
+2. Следующий инкремент ядра по `adapters.md` §4: масштабы (`SCALELISTEDIT`)
+   тем же `diff_records`; расширение каскада `RENAME` в `engine` — отдельным
+   upstream-PR.
 3. Реализация линии по ту сторону `Transport`: wire-формат и сокет в
    host-bridge/потоке; драйвер, сессия и presence не меняются.
 4. Остаток: `loss_on_save` в `engine` — отдельный upstream-PR от свежего
