@@ -12,6 +12,7 @@
 
 use std::collections::VecDeque;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -140,6 +141,7 @@ pub struct Socket {
     outgoing: Option<mpsc::Sender<ClientMsg>>,
     inbox: Inbox,
     events: Events,
+    closed: Arc<AtomicBool>,
 }
 
 impl fmt::Debug for Socket {
@@ -155,12 +157,13 @@ impl Socket {
         let (outgoing, requests) = mpsc::channel();
         let inbox = Inbox::new();
         let events = Events::new();
-        let worker = Worker { link, auth, inbox: inbox.clone(), events: events.clone() };
+        let closed = Arc::new(AtomicBool::new(false));
+        let worker = Worker { link, auth, inbox: inbox.clone(), events: events.clone(), closed: closed.clone() };
         // A failed spawn leaves the receiver dropped, so every send reports a closed link and the
         // session keeps the outbox: the failure is visible, not silent.
         let spawned = thread::Builder::new().name("cadcraft-collab-socket".into()).spawn(move || worker.run(requests));
         std::mem::drop(spawned);
-        Socket { outgoing: Some(outgoing), inbox, events }
+        Socket { outgoing: Some(outgoing), inbox, events, closed }
     }
 
     /// Dial `ws://host[:port]/path` and start the socket thread. On wasm32 the browser host owns
@@ -178,6 +181,9 @@ impl Socket {
 
 impl Transport for Socket {
     fn send(&mut self, id: &str, payload: &str) -> Result<(), TransportError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(TransportError::Closed);
+        }
         let Some(outgoing) = &self.outgoing else { return Err(TransportError::Closed) };
         outgoing.send(ClientMsg::Request { id: id.to_owned(), payload: payload.to_owned() }).map_err(|_| TransportError::Closed)
     }
@@ -197,6 +203,9 @@ struct Worker<L: Link> {
     auth: Auth,
     inbox: Inbox,
     events: Events,
+    /// Set before the close event is queued, so a send observes the close even if the thread has
+    /// not returned yet: no request is queued behind a link the session already knows is gone.
+    closed: Arc<AtomicBool>,
 }
 
 impl<L: Link> Worker<L> {
@@ -250,6 +259,7 @@ impl<L: Link> Worker<L> {
                 }
                 Err(TryRecvError::Empty) => return true,
                 Err(TryRecvError::Disconnected) => {
+                    self.closed.store(true, Ordering::SeqCst);
                     self.link.close();
                     return false;
                 }
@@ -290,6 +300,7 @@ impl<L: Link> Worker<L> {
     }
 
     fn stopped(&self, reason: String, retryable: bool) {
+        self.closed.store(true, Ordering::SeqCst);
         self.events.push(SocketEvent::Closed { reason, retryable });
     }
 }

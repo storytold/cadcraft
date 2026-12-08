@@ -147,7 +147,7 @@ fn the_socket_authenticates_first_and_carries_a_request_untouched() {
     assert!(!format!("{token:?}").contains("token-1"), "the token never reaches a log");
 
     socket.send("a1", "LINE 0,0 10,10").unwrap();
-    assert_eq!(room.request(), ("a1".into(), "LINE 0,0 10,10".into()), "the payload is carried untouched");
+    assert_eq!(room.request(), ("a1".to_string(), "LINE 0,0 10,10".to_string()), "the payload is carried untouched");
 
     room.push(&ServerMsg::Answer { version: 1, changes: Vec::new(), request: Some("a1".into()) });
     let answers = answers_at_least(&mut socket, 1);
@@ -176,7 +176,7 @@ fn the_room_resolves_the_identity_and_the_role_for_the_panel() {
     });
     let events = events_at_least(&events, 1);
     assert_eq!(events[0], SocketEvent::Welcome { actor: "alice".into(), session_id: "sid-1".into(), role: Role::Viewer, version: 9, expires_at: 42 });
-    assert!(events.len() == 1, "an answer-less frame is not a change set");
+    assert_eq!(events.len(), 1, "an answer-less frame is not a change set");
 }
 
 #[test]
@@ -190,7 +190,7 @@ fn a_request_and_its_answer_travel_through_the_socket() {
 
     session.submit("a1", "POINT 1,0").expect("the request is handed to the socket");
     assert_eq!(session.driver().status(), Status::Pending);
-    assert_eq!(room.request(), ("a1".into(), "POINT 1,0".into()));
+    assert_eq!(room.request(), ("a1".to_string(), "POINT 1,0".to_string()));
 
     room.push(&ServerMsg::Answer { version: 1, changes: changes(&before, &after), request: Some("a1".into()) });
     assert_eq!(poll_at_least(&mut session, 1), vec![Outcome::Event(Event::Applied { version: 1 })]);
@@ -208,7 +208,7 @@ fn a_closed_socket_keeps_the_outbox_for_the_next_one() {
     room.open();
     assert!(matches!(room.recv(), ClientMsg::Auth { .. }));
     session.submit("a1", "one").unwrap();
-    assert_eq!(room.request(), ("a1".into(), "one".into()));
+    assert_eq!(room.request(), ("a1".to_string(), "one".to_string()));
 
     room.close("the room went away");
     let closed = events_at_least(&events, 1);
@@ -239,7 +239,7 @@ fn a_room_error_is_an_event_and_leaves_the_outbox_alone() {
     room.open();
     assert!(matches!(room.recv(), ClientMsg::Auth { .. }));
     session.submit("a1", "one").unwrap();
-    assert_eq!(room.request(), ("a1".into(), "one".into()));
+    assert_eq!(room.request(), ("a1".to_string(), "one".to_string()));
 
     room.push(&ServerMsg::Error { code: "limit".into(), message: "too many objects".into(), retryable: true });
     let events = events_at_least(&events, 1);
