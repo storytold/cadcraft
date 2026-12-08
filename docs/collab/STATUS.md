@@ -119,8 +119,15 @@
   `workflow` scope). Обход — same-repo PR в `copoka/cadcraft`:
   `gate/collab-base` (`1ed59388`) ← `feat/collab-adapter-cadcraft`, PR #1
   (мержить нельзя, это только триггер). Каждый пуш перезапускает CI.
-  Прогон 47973945476 на `d9418377`: `fmt` красный (7 файлов),
-  `clippy`/`test`/`collab` skip.
+  Прогоны: 47973945476 на `d9418377` — `fmt` красный (7 файлов);
+  47977421330 на `3cb61044` — `fmt`/`clippy`/`test` ok, `collab` красный на
+  `egui::Id::new` (deprecated, `ab5aeeb1`); 47980461859 на `5a1424d8` —
+  `fmt`/`clippy`/`test` ok, `collab` красный на китайском каталоге
+  (`Participants`, `dd0ce664`). 47984852030 на `dd0ce664` — все восемь
+  шагов (`fmt`, `clippy`, `test`, `collab`, `i18n`, `assets`, `layers`,
+  `wasm`) прошли; job красный только на `git diff --exit-code -- Cargo.lock`:
+  cargo пересортировал `cadcraft-color` (alphabetical member order), порядок
+  применён отдельным коммитом.
 - `cargo fmt --all`: расхождения настоящие (переносы, которые stable rustfmt
   1.11 склеивает), исправлены коммитом `3a086ff5`; локальный
   `cargo fmt --all -- --check` чист.
@@ -138,13 +145,14 @@
   `title_and_toolbar`); `git merge-file` против `8fc84a70` чист, PR снова
   `MERGEABLE`. Полный rebase упирается в `workflow` scope (перенос
   main-коммитов в форк) — пункт очереди, обход: мерж мейнтейнера.
-- Голова `3cb61044`; прогон CI на ней — см. Next session (каждый пуш форка —
-  новый прогон). `.github` не менялся.
+- Голова — docs/lockfile-коммит после `dd0ce664`; финальный прогон — см.
+  Next session (каждый пуш форка — новый прогон). `.github` не менялся.
 
 ## Next session
 
-1. Гейт на `3cb61044` в `copoka/cadcraft` PR #1: дождаться `clippy`/`test`/
-   `collab`; красное — чинить в ветке, каждый пуш перезапускает прогон.
+1. Гейт в `copoka/cadcraft` PR #1: все восемь шагов зелёные на `dd0ce664`
+   (47984852030); последний пуш — Cargo.lock-порядок и docs, дождаться его
+   прогона. Красное — чинить в ветке, каждый пуш перезапускает прогон.
 2. `impl Transport` для сокета и host-bridge — драйвер, сессия и presence не
    меняются; presence уже публикуется через `Collab::publish`, окно есть.
 3. UI-гейт viewer'а: роль видна в окне участников; команды и undo гасить по
