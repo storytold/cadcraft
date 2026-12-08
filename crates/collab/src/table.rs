@@ -724,7 +724,7 @@ pub fn rename_mleader_style(drawing: &mut Drawing, from: &str, to: &str) -> Resu
     if drawing.header.str("CMLEADERSTYLE", "Standard").eq_ignore_ascii_case(from) {
         drawing.header.set_str("CMLEADERSTYLE", to);
     }
-    repoint_entities(drawing, &|kind| uses_mleader_style(kind, from), &mut |kind| repoint_mleader_style(kind, from, to));
+    repoint_entities(drawing, &|kind| uses_mleader_style(kind, from), &|kind| repoint_mleader_style(kind, from, to));
     Ok(())
 }
 
@@ -777,7 +777,7 @@ pub fn rename_table_style(drawing: &mut Drawing, from: &str, to: &str) -> Result
     if drawing.header.str("CTABLESTYLE", "Standard").eq_ignore_ascii_case(from) {
         drawing.header.set_str("CTABLESTYLE", to);
     }
-    repoint_entities(drawing, &|kind| uses_table_style(kind, from), &mut |kind| repoint_table_style(kind, from, to));
+    repoint_entities(drawing, &|kind| uses_table_style(kind, from), &|kind| repoint_table_style(kind, from, to));
     Ok(())
 }
 

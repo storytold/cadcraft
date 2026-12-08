@@ -1078,7 +1078,7 @@ fn table_using(style: &str) -> EntityKind {
 /// A new dimension style reaches the replica before the dimension that names it.
 #[test]
 fn a_new_dimension_style_travels_before_the_dimension_that_names_it() {
-    let mut before = Drawing::new_metric();
+    let before = Drawing::new_metric();
     let mut after = before.clone();
     crate::table::create_dim_style(&mut after, "TIGHT").unwrap();
     after.add(&Space::Model, Common::default(), dimension_using("TIGHT")).unwrap();
@@ -1181,7 +1181,7 @@ fn a_dimension_style_rename_in_a_block_follows_the_engine_exactly() {
 /// New multileader and table styles are created before the entities that name them.
 #[test]
 fn new_multileader_and_table_styles_precede_their_entities() {
-    let mut before = Drawing::new_metric();
+    let before = Drawing::new_metric();
     let mut after = before.clone();
     crate::table::create_mleader_style(&mut after, "NOTE").unwrap();
     crate::table::create_table_style(&mut after, "SCHEDULE").unwrap();
