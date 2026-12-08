@@ -118,6 +118,79 @@ fn keep_file_order<T>(items: &mut [T], name: impl Fn(&T) -> &str, order: &[Strin
     });
 }
 
+/// The SAT lines of a foreign REGION's groups, read as `cadcraft_doc::foreign::has_sat_text`
+/// reads them: groups 1 and 3 inside its `AcDbModelerGeometry` subclass. A group 3 continues the
+/// group 1 before it (a line longer than one group holds), so it joins that line with no newline.
+fn sat_lines(tags: &[RawTag]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let marked = tags.iter().take_while(|t| t.code < 1000).any(|t| t.code == 100);
+    let mut in_modeler = !marked;
+    let mut continuing = false;
+    for t in tags.iter().take_while(|t| t.code < 1000) {
+        if t.code == 100 {
+            in_modeler = t.value.trim().eq_ignore_ascii_case("AcDbModelerGeometry");
+            continuing = false;
+        } else if in_modeler && t.code == 1 {
+            out.push(t.value.clone());
+            continuing = true;
+        } else if in_modeler && t.code == 3 {
+            match out.last_mut() {
+                Some(last) if continuing => last.push_str(&t.value),
+                _ => out.push(t.value.clone()),
+            }
+            continuing = true;
+        } else {
+            continuing = false;
+        }
+    }
+    out
+}
+
+/// A REGION kept as read (`Unknown`) draws its outline, read from its ACIS data
+/// ([`crate::acis_outline`]), as a proxy's graphics do: display only, its groups are saved as
+/// they were read. A region whose outline cannot be read exactly stays undrawn.
+fn draw_foreign_regions(d: &mut Drawing) {
+    let outlines = |store: &cadcraft_doc::EntityStore| -> Vec<(Handle, Entity)> {
+        store
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntityKind::Unknown(u) if u.dxf_type.eq_ignore_ascii_case("REGION") && u.graphics.is_empty() => {
+                    let lines = sat_lines(&u.tags);
+                    let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+                    let loops = crate::acis_outline::outline(&refs)?;
+                    let kind = EntityKind::Region(cadcraft_doc::Region { loops });
+                    Some((e.handle, Entity { handle: e.handle, common: e.common.clone(), kind }))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let apply = |store: &mut cadcraft_doc::EntityStore, found: Vec<(Handle, Entity)>| {
+        for (h, outline) in found {
+            store.modify(h, |e| {
+                if let EntityKind::Unknown(u) = &mut e.kind {
+                    u.graphics = vec![outline];
+                }
+            });
+        }
+    };
+    let found = outlines(&d.model);
+    apply(&mut d.model, found);
+    for i in 0..d.layouts.len() {
+        let found = outlines(&d.layouts[i].entities);
+        apply(&mut d.layouts[i].entities, found);
+    }
+    let names: Vec<String> = d.blocks.keys().cloned().collect();
+    for name in names {
+        let found = d.blocks.get(&name).map(|b| outlines(&b.entities)).unwrap_or_default();
+        if !found.is_empty()
+            && let Some(b) = d.blocks.get_mut(&name)
+        {
+            apply(&mut std::sync::Arc::make_mut(b).entities, found);
+        }
+    }
+}
+
 /// A dimension kept as read (LARGE_RADIAL_DIMENSION, ARC_DIMENSION) draws its `*D` block, as
 /// AutoCAD does, in place of the proxy graphics it may carry: those can differ from what AutoCAD
 /// shows (an exporter's picture without the arrowheads; #3438). Its graphics become one reference
@@ -320,6 +393,7 @@ fn read_budgeted(
     place_blocks(&mut d, blocks, &mut rx, &paper_block_for, &first_layout)?;
     place_entities(&mut d, entities, &rx, &paper_block_for, &first_layout)?;
     draw_kept_dimensions_from_their_blocks(&mut d);
+    draw_foreign_regions(&mut d);
     number_unknown_viewport_ids(&mut d, &dropped_paper_views(&rx, &paper_block_for, &first_layout));
     apply_sortents(&mut d, &objs.sortents, &rx.brs, &paper_block_for, &first_layout);
     objs.apply(&mut d, &rx);
