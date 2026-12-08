@@ -44,6 +44,17 @@ pub enum RecordKind {
     /// it shadows a built-in table of the same name.
     #[serde(rename = "plotStyle")]
     PlotStyle,
+    /// A named view (the VIEW table); it may name a saved layer state to restore with it.
+    View,
+    /// A model space viewport configuration (VPORTS); `*Active` is the one shown and, unlike a
+    /// saved configuration, `RENAME` never names it.
+    Vport,
+    /// A named UCS; the current UCS of a space keeps its axes when its record is deleted.
+    Ucs,
+    /// A saved layer state (LAYERSTATE); a named view may restore one.
+    LayerState,
+    /// A named group of objects; its members are handles, applied as data rather than validated.
+    Group,
 }
 
 /// A record identifier, unique for the session and never reused (ADR 0002).
@@ -111,6 +122,21 @@ impl TableRegistry {
         for table in &drawing.plot_style_tables {
             self.id(RecordKind::PlotStyle, &table.name);
         }
+        for view in &drawing.views {
+            self.id(RecordKind::View, &view.name);
+        }
+        for config in &drawing.vports {
+            self.id(RecordKind::Vport, &config.name);
+        }
+        for ucs in &drawing.ucss {
+            self.id(RecordKind::Ucs, &ucs.name);
+        }
+        for state in &drawing.layer_states {
+            self.id(RecordKind::LayerState, &state.name);
+        }
+        for group in &drawing.groups {
+            self.id(RecordKind::Group, &group.name);
+        }
     }
 
     /// Forget `name` and keep a tombstone for it.
@@ -154,6 +180,16 @@ pub struct TableRenames {
     pub mleader_styles: Vec<(String, String)>,
     /// `(from, to)` for table styles.
     pub table_styles: Vec<(String, String)>,
+    /// `(from, to)` for named views.
+    pub views: Vec<(String, String)>,
+    /// `(from, to)` for saved viewport configurations.
+    pub vports: Vec<(String, String)>,
+    /// `(from, to)` for named UCSs.
+    pub ucss: Vec<(String, String)>,
+    /// `(from, to)` for layer states.
+    pub layer_states: Vec<(String, String)>,
+    /// `(from, to)` for groups.
+    pub groups: Vec<(String, String)>,
 }
 
 impl TableRenames {
@@ -166,6 +202,11 @@ impl TableRenames {
             && self.dim_styles.is_empty()
             && self.mleader_styles.is_empty()
             && self.table_styles.is_empty()
+            && self.views.is_empty()
+            && self.vports.is_empty()
+            && self.ucss.is_empty()
+            && self.layer_states.is_empty()
+            && self.groups.is_empty()
     }
 
     /// The new layer name for `from`, case-insensitively.
@@ -393,6 +434,51 @@ impl NamedRecord for cadcraft_doc::TableStyle {
 }
 
 impl NamedRecord for cadcraft_doc::PlotStyleTable {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn set_name(&mut self, name: String) {
+        self.name = name;
+    }
+}
+
+impl NamedRecord for cadcraft_doc::NamedView {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn set_name(&mut self, name: String) {
+        self.name = name;
+    }
+}
+
+impl NamedRecord for cadcraft_doc::VportConfig {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn set_name(&mut self, name: String) {
+        self.name = name;
+    }
+}
+
+impl NamedRecord for cadcraft_doc::Ucs {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn set_name(&mut self, name: String) {
+        self.name = name;
+    }
+}
+
+impl NamedRecord for cadcraft_doc::LayerState {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn set_name(&mut self, name: String) {
+        self.name = name;
+    }
+}
+
+impl NamedRecord for cadcraft_doc::Group {
     fn name(&self) -> &str {
         &self.name
     }
@@ -834,6 +920,250 @@ pub fn delete_plot_style(drawing: &mut Drawing, name: &str) -> Result<(), Collab
     drawing.plot_style_tables.retain(|t| !t.name.eq_ignore_ascii_case(name));
     if drawing.plot_style_tables.len() == before {
         return Err(CollabError::NoRecord(RecordKind::PlotStyle, name.into()));
+    }
+    Ok(())
+}
+
+/// A name `RENAME` accepts for a view or a UCS: trimmed, not empty, at most 255 bytes, no leading
+/// `*`, no `<>/\":;?*|,=``. Mirrors `engine::cmd::props::rename::valid_name`.
+fn valid_rename_name(name: &str) -> bool {
+    let name = name.trim();
+    !(name.is_empty()
+        || name.len() > 255
+        || name.starts_with('*')
+        || name.contains(['<', '>', '/', '\\', '"', ':', ';', '?', '*', '|', ',', '=', '`']))
+}
+
+/// A viewport configuration name: as `RENAME`, counted in characters as `-VPORTS` does.
+fn valid_vport_name(name: &str) -> bool {
+    let name = name.trim();
+    !(name.is_empty()
+        || name.chars().count() > 255
+        || name.starts_with('*')
+        || name.contains(['<', '>', '/', '\\', '"', ':', ';', '?', '*', '|', ',', '=', '`']))
+}
+
+/// A group name `GROUPEDIT rename` accepts: as `RENAME`, and no control character.
+fn valid_group_name(name: &str) -> bool {
+    let name = name.trim();
+    !(name.is_empty()
+        || name.len() > 255
+        || name.starts_with('*')
+        || name.chars().any(|c| c.is_control() || "<>/\\\":;?*|,=`".contains(c)))
+}
+
+/// A layer state name: as `LAYERSTATE`, which allows a leading `*` (a view's snapshot is one).
+fn valid_layer_state_name(name: &str) -> bool {
+    let name = name.trim();
+    !(name.is_empty() || name.len() > 255 || name.chars().any(|c| c.is_control() || "<>/\\\":;?*|,=`".contains(c)))
+}
+
+/// Create a named view with the default area; a change set carrying properties fills it in.
+pub fn create_view(drawing: &mut Drawing, name: &str) -> Result<(), CollabError> {
+    if name.trim().is_empty() {
+        return Err(CollabError::InvalidName("a view name cannot be empty".into()));
+    }
+    if drawing.views.iter().any(|v| v.name.eq_ignore_ascii_case(name)) {
+        return Err(CollabError::DuplicateName(RecordKind::View, name.into()));
+    }
+    drawing.views.push(cadcraft_doc::NamedView { name: name.into(), ..Default::default() });
+    Ok(())
+}
+
+/// Rename a named view; `RENAME` changes the name alone, so the replica does too.
+pub fn rename_view(drawing: &mut Drawing, from: &str, to: &str) -> Result<(), CollabError> {
+    let to = to.trim();
+    if !valid_rename_name(to) {
+        return Err(CollabError::InvalidName(format!("`{to}` is not a valid view name")));
+    }
+    if drawing.views.iter().any(|v| v.name.eq_ignore_ascii_case(to) && !to.eq_ignore_ascii_case(from)) {
+        return Err(CollabError::DuplicateName(RecordKind::View, to.into()));
+    }
+    let view = drawing.views.iter_mut().find(|v| v.name.eq_ignore_ascii_case(from)).ok_or_else(|| CollabError::NoRecord(RecordKind::View, from.into()))?;
+    view.name = to.into();
+    Ok(())
+}
+
+/// Delete a named view. Its snapshots are layer states and their deletion is its own change.
+pub fn delete_view(drawing: &mut Drawing, name: &str) -> Result<(), CollabError> {
+    let before = drawing.views.len();
+    drawing.views.retain(|v| !v.name.eq_ignore_ascii_case(name));
+    if drawing.views.len() == before {
+        return Err(CollabError::NoRecord(RecordKind::View, name.into()));
+    }
+    Ok(())
+}
+
+/// Create a saved viewport configuration; a change set carrying properties fills its tiles in.
+pub fn create_vport(drawing: &mut Drawing, name: &str) -> Result<(), CollabError> {
+    if name.trim().is_empty() {
+        return Err(CollabError::InvalidName("a viewport configuration name cannot be empty".into()));
+    }
+    if drawing.vports.iter().any(|c| c.name.eq_ignore_ascii_case(name)) {
+        return Err(CollabError::DuplicateName(RecordKind::Vport, name.into()));
+    }
+    // `*Active` is a record too: splitting a viewport creates it with no command behind it.
+    drawing.vports.push(cadcraft_doc::VportConfig { name: name.into(), ..Default::default() });
+    Ok(())
+}
+
+/// Rename a saved viewport configuration; the one shown (`*Active`) is not a saved name.
+pub fn rename_vport(drawing: &mut Drawing, from: &str, to: &str) -> Result<(), CollabError> {
+    if from.eq_ignore_ascii_case(cadcraft_doc::VportConfig::ACTIVE) {
+        return Err(CollabError::InvalidName("the shown viewport configuration is not renamed".into()));
+    }
+    let to = to.trim();
+    if !valid_vport_name(to) {
+        return Err(CollabError::InvalidName(format!("`{to}` is not a valid viewport configuration name")));
+    }
+    if drawing.vports.iter().any(|c| !c.is_active() && c.name.eq_ignore_ascii_case(to) && !to.eq_ignore_ascii_case(from)) {
+        return Err(CollabError::DuplicateName(RecordKind::Vport, to.into()));
+    }
+    let config = drawing
+        .vports
+        .iter_mut()
+        .find(|c| !c.is_active() && c.name.eq_ignore_ascii_case(from))
+        .ok_or_else(|| CollabError::NoRecord(RecordKind::Vport, from.into()))?;
+    config.name = to.into();
+    Ok(())
+}
+
+/// Delete a viewport configuration. `*Active` is removed when the drawing no longer holds it,
+/// which the diff decides; `-VPORTS delete` only ever removes a saved one.
+pub fn delete_vport(drawing: &mut Drawing, name: &str) -> Result<(), CollabError> {
+    let before = drawing.vports.len();
+    drawing.vports.retain(|c| !c.name.eq_ignore_ascii_case(name));
+    if drawing.vports.len() == before {
+        return Err(CollabError::NoRecord(RecordKind::Vport, name.into()));
+    }
+    Ok(())
+}
+
+/// Create a named UCS with the world axes; a change set carrying properties fills them in.
+pub fn create_ucs(drawing: &mut Drawing, name: &str) -> Result<(), CollabError> {
+    if name.trim().is_empty() {
+        return Err(CollabError::InvalidName("a UCS name cannot be empty".into()));
+    }
+    if drawing.ucss.iter().any(|u| u.name.eq_ignore_ascii_case(name)) {
+        return Err(CollabError::DuplicateName(RecordKind::Ucs, name.into()));
+    }
+    drawing.ucss.push(cadcraft_doc::Ucs {
+        name: name.into(),
+        origin: cadcraft_doc::geom::Vec3::ZERO,
+        x_axis: cadcraft_doc::geom::Vec3::new(1.0, 0.0, 0.0),
+        y_axis: cadcraft_doc::geom::Vec3::new(0.0, 1.0, 0.0),
+    });
+    Ok(())
+}
+
+/// Rename a named UCS; `RENAME` changes the name alone, so the replica does too.
+pub fn rename_ucs(drawing: &mut Drawing, from: &str, to: &str) -> Result<(), CollabError> {
+    let to = to.trim();
+    if !valid_rename_name(to) {
+        return Err(CollabError::InvalidName(format!("`{to}` is not a valid UCS name")));
+    }
+    if drawing.ucss.iter().any(|u| u.name.eq_ignore_ascii_case(to) && !to.eq_ignore_ascii_case(from)) {
+        return Err(CollabError::DuplicateName(RecordKind::Ucs, to.into()));
+    }
+    let ucs = drawing.ucss.iter_mut().find(|u| u.name.eq_ignore_ascii_case(from)).ok_or_else(|| CollabError::NoRecord(RecordKind::Ucs, from.into()))?;
+    ucs.name = to.into();
+    Ok(())
+}
+
+/// Delete a named UCS.
+///
+/// The current frame keeps its axes and loses the name in the engine; here the header and the
+/// layout's own frame travel as their own changes, while the UCS Previous histories are never
+/// written to a file and have no change of their own, so their stale names are cleared here.
+pub fn delete_ucs(drawing: &mut Drawing, name: &str) -> Result<(), CollabError> {
+    let before = drawing.ucss.len();
+    drawing.ucss.retain(|u| !u.name.eq_ignore_ascii_case(name));
+    if drawing.ucss.len() == before {
+        return Err(CollabError::NoRecord(RecordKind::Ucs, name.into()));
+    }
+    let stale = |u: &cadcraft_doc::Ucs| u.name.eq_ignore_ascii_case(name);
+    drawing.ucs_previous.iter_mut().for_each(|u| if stale(u) { u.name.clear() });
+    for layout in &mut drawing.layouts {
+        layout.ucs_previous.iter_mut().for_each(|u| if stale(u) { u.name.clear() });
+    }
+    Ok(())
+}
+
+/// Create a saved layer state with no layers; a change set carrying properties fills the snapshot.
+pub fn create_layer_state(drawing: &mut Drawing, name: &str) -> Result<(), CollabError> {
+    if name.trim().is_empty() {
+        return Err(CollabError::InvalidName("a layer state name cannot be empty".into()));
+    }
+    if drawing.layer_states.iter().any(|s| s.name.eq_ignore_ascii_case(name)) {
+        return Err(CollabError::DuplicateName(RecordKind::LayerState, name.into()));
+    }
+    drawing.layer_states.push(cadcraft_doc::LayerState { name: name.into(), ..Default::default() });
+    Ok(())
+}
+
+/// Rename a saved layer state; `LAYERSTATE` refuses a name any state already holds, its own case
+/// included, and a rename carries only the name.
+pub fn rename_layer_state(drawing: &mut Drawing, from: &str, to: &str) -> Result<(), CollabError> {
+    let to = to.trim();
+    if !valid_layer_state_name(to) {
+        return Err(CollabError::InvalidName(format!("`{to}` is not a valid layer state name")));
+    }
+    if drawing.layer_states.iter().any(|s| s.name.eq_ignore_ascii_case(to)) {
+        return Err(CollabError::DuplicateName(RecordKind::LayerState, to.into()));
+    }
+    let state = drawing
+        .layer_states
+        .iter_mut()
+        .find(|s| s.name.eq_ignore_ascii_case(from))
+        .ok_or_else(|| CollabError::NoRecord(RecordKind::LayerState, from.into()))?;
+    state.name = to.into();
+    Ok(())
+}
+
+/// Delete a saved layer state; a view that still names it shows its snapshot missing.
+pub fn delete_layer_state(drawing: &mut Drawing, name: &str) -> Result<(), CollabError> {
+    let before = drawing.layer_states.len();
+    drawing.layer_states.retain(|s| !s.name.eq_ignore_ascii_case(name));
+    if drawing.layer_states.len() == before {
+        return Err(CollabError::NoRecord(RecordKind::LayerState, name.into()));
+    }
+    Ok(())
+}
+
+/// Create a group with no objects; a change set carrying properties fills its members in.
+pub fn create_group(drawing: &mut Drawing, name: &str) -> Result<(), CollabError> {
+    if name.trim().is_empty() {
+        return Err(CollabError::InvalidName("a group name cannot be empty".into()));
+    }
+    if drawing.groups.iter().any(|g| g.name.eq_ignore_ascii_case(name)) {
+        return Err(CollabError::DuplicateName(RecordKind::Group, name.into()));
+    }
+    // An unnamed group is called `*A1` and up; `GROUPEDIT rename` only refuses a leading `*` for
+    // a new name, not for recreating a whole record.
+    drawing.groups.push(cadcraft_doc::Group { name: name.into(), description: String::new(), selectable: true, members: Vec::new() });
+    Ok(())
+}
+
+/// Rename a group; its objects stay, as in `GROUPEDIT rename`.
+pub fn rename_group(drawing: &mut Drawing, from: &str, to: &str) -> Result<(), CollabError> {
+    let to = to.trim();
+    if !valid_group_name(to) {
+        return Err(CollabError::InvalidName(format!("`{to}` is not a valid group name")));
+    }
+    if drawing.groups.iter().any(|g| g.name.eq_ignore_ascii_case(to) && !to.eq_ignore_ascii_case(from)) {
+        return Err(CollabError::DuplicateName(RecordKind::Group, to.into()));
+    }
+    let group = drawing.groups.iter_mut().find(|g| g.name.eq_ignore_ascii_case(from)).ok_or_else(|| CollabError::NoRecord(RecordKind::Group, from.into()))?;
+    group.name = to.into();
+    Ok(())
+}
+
+/// Delete a group; its objects stay.
+pub fn delete_group(drawing: &mut Drawing, name: &str) -> Result<(), CollabError> {
+    let before = drawing.groups.len();
+    drawing.groups.retain(|g| !g.name.eq_ignore_ascii_case(name));
+    if drawing.groups.len() == before {
+        return Err(CollabError::NoRecord(RecordKind::Group, name.into()));
     }
     Ok(())
 }

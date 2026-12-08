@@ -5,9 +5,11 @@ use cadcraft_doc::{Drawing, EntityStore, Handle, Layer, Layout};
 use crate::CollabError;
 use crate::change::{Anchor, Change};
 use crate::table::{
-    RecordKind, create_dim_style, create_layer, create_linetype, create_mleader_style, create_plot_style, create_table_style, create_text_style,
-    delete_dim_style, delete_layer, delete_linetype, delete_mleader_style, delete_plot_style, delete_table_style, delete_text_style,
-    rename_dim_style, rename_layer, rename_linetype, rename_mleader_style, rename_table_style, rename_text_style,
+    RecordKind, create_dim_style, create_group, create_layer, create_layer_state, create_linetype, create_mleader_style, create_plot_style,
+    create_table_style, create_text_style, create_ucs, create_view, create_vport, delete_dim_style, delete_group, delete_layer, delete_layer_state,
+    delete_linetype, delete_mleader_style, delete_plot_style, delete_table_style, delete_text_style, delete_ucs, delete_view, delete_vport,
+    rename_dim_style, rename_group, rename_layer, rename_layer_state, rename_linetype, rename_mleader_style, rename_table_style, rename_text_style,
+    rename_ucs, rename_view, rename_vport,
 };
 
 /// Apply a change set to `drawing`, in the order the changes are given.
@@ -116,6 +118,56 @@ pub fn apply(drawing: &mut Drawing, changes: &[Change]) -> Result<(), CollabErro
                 create_plot_style(drawing, name)?;
                 fill_plot_style(drawing, name, properties.as_ref())?;
             }
+            Change::TableCreate { kind: RecordKind::View, name, properties, .. } => {
+                create_view(drawing, name)?;
+                if let Some(properties) = properties
+                    && let Ok(view) = serde_json::from_value::<cadcraft_doc::NamedView>(properties.clone())
+                    && let Some(slot) = drawing.views.iter_mut().find(|v| v.name.eq_ignore_ascii_case(name))
+                {
+                    *slot = view;
+                    slot.name = name.clone();
+                }
+            }
+            Change::TableCreate { kind: RecordKind::Vport, name, properties, .. } => {
+                create_vport(drawing, name)?;
+                if let Some(properties) = properties
+                    && let Ok(config) = serde_json::from_value::<cadcraft_doc::VportConfig>(properties.clone())
+                    && let Some(slot) = drawing.vports.iter_mut().find(|c| c.name.eq_ignore_ascii_case(name))
+                {
+                    *slot = config;
+                    slot.name = name.clone();
+                }
+            }
+            Change::TableCreate { kind: RecordKind::Ucs, name, properties, .. } => {
+                create_ucs(drawing, name)?;
+                if let Some(properties) = properties
+                    && let Ok(ucs) = serde_json::from_value::<cadcraft_doc::Ucs>(properties.clone())
+                    && let Some(slot) = drawing.ucss.iter_mut().find(|u| u.name.eq_ignore_ascii_case(name))
+                {
+                    *slot = ucs;
+                    slot.name = name.clone();
+                }
+            }
+            Change::TableCreate { kind: RecordKind::LayerState, name, properties, .. } => {
+                create_layer_state(drawing, name)?;
+                if let Some(properties) = properties
+                    && let Ok(state) = serde_json::from_value::<cadcraft_doc::LayerState>(properties.clone())
+                    && let Some(slot) = drawing.layer_states.iter_mut().find(|s| s.name.eq_ignore_ascii_case(name))
+                {
+                    *slot = state;
+                    slot.name = name.clone();
+                }
+            }
+            Change::TableCreate { kind: RecordKind::Group, name, properties, .. } => {
+                create_group(drawing, name)?;
+                if let Some(properties) = properties
+                    && let Ok(group) = serde_json::from_value::<cadcraft_doc::Group>(properties.clone())
+                    && let Some(slot) = drawing.groups.iter_mut().find(|g| g.name.eq_ignore_ascii_case(name))
+                {
+                    *slot = group;
+                    slot.name = name.clone();
+                }
+            }
             Change::TableCreate { kind: RecordKind::Layout, .. } => {
                 return Err(CollabError::InvalidName("a layout is created with `layout.create`".into()));
             }
@@ -128,6 +180,11 @@ pub fn apply(drawing: &mut Drawing, changes: &[Change]) -> Result<(), CollabErro
             Change::TableRename { kind: RecordKind::DimStyle, from, to, .. } => rename_dim_style(drawing, from, to)?,
             Change::TableRename { kind: RecordKind::MLeaderStyle, from, to, .. } => rename_mleader_style(drawing, from, to)?,
             Change::TableRename { kind: RecordKind::TableStyle, from, to, .. } => rename_table_style(drawing, from, to)?,
+            Change::TableRename { kind: RecordKind::View, from, to, .. } => rename_view(drawing, from, to)?,
+            Change::TableRename { kind: RecordKind::Vport, from, to, .. } => rename_vport(drawing, from, to)?,
+            Change::TableRename { kind: RecordKind::Ucs, from, to, .. } => rename_ucs(drawing, from, to)?,
+            Change::TableRename { kind: RecordKind::LayerState, from, to, .. } => rename_layer_state(drawing, from, to)?,
+            Change::TableRename { kind: RecordKind::Group, from, to, .. } => rename_group(drawing, from, to)?,
             Change::TableRename { kind: RecordKind::PlotStyle, .. } => {
                 return Err(CollabError::InvalidName("a plot style table is not renamed; loading it under another name creates a new table".into()));
             }
@@ -222,6 +279,71 @@ pub fn apply(drawing: &mut Drawing, changes: &[Change]) -> Result<(), CollabErro
                 }
                 fill_plot_style(drawing, name, properties.as_ref())?;
             }
+            Change::RecordUpdate { kind: RecordKind::View, name, properties, .. } => {
+                if let Some(properties) = properties {
+                    let saved: cadcraft_doc::NamedView = serde_json::from_value(properties.clone())
+                        .map_err(|_| CollabError::InvalidName(format!("the properties of view `{name}` could not be read")))?;
+                    let slot = drawing
+                        .views
+                        .iter_mut()
+                        .find(|v| v.name.eq_ignore_ascii_case(name))
+                        .ok_or_else(|| CollabError::NoRecord(RecordKind::View, name.clone()))?;
+                    *slot = saved;
+                    slot.name = name.clone();
+                }
+            }
+            Change::RecordUpdate { kind: RecordKind::Vport, name, properties, .. } => {
+                if let Some(properties) = properties {
+                    let saved: cadcraft_doc::VportConfig = serde_json::from_value(properties.clone())
+                        .map_err(|_| CollabError::InvalidName(format!("the properties of viewport configuration `{name}` could not be read")))?;
+                    let slot = drawing
+                        .vports
+                        .iter_mut()
+                        .find(|c| c.name.eq_ignore_ascii_case(name))
+                        .ok_or_else(|| CollabError::NoRecord(RecordKind::Vport, name.clone()))?;
+                    *slot = saved;
+                    slot.name = name.clone();
+                }
+            }
+            Change::RecordUpdate { kind: RecordKind::Ucs, name, properties, .. } => {
+                if let Some(properties) = properties {
+                    let saved: cadcraft_doc::Ucs = serde_json::from_value(properties.clone())
+                        .map_err(|_| CollabError::InvalidName(format!("the properties of UCS `{name}` could not be read")))?;
+                    let slot = drawing
+                        .ucss
+                        .iter_mut()
+                        .find(|u| u.name.eq_ignore_ascii_case(name))
+                        .ok_or_else(|| CollabError::NoRecord(RecordKind::Ucs, name.clone()))?;
+                    *slot = saved;
+                    slot.name = name.clone();
+                }
+            }
+            Change::RecordUpdate { kind: RecordKind::LayerState, name, properties, .. } => {
+                if let Some(properties) = properties {
+                    let saved: cadcraft_doc::LayerState = serde_json::from_value(properties.clone())
+                        .map_err(|_| CollabError::InvalidName(format!("the properties of layer state `{name}` could not be read")))?;
+                    let slot = drawing
+                        .layer_states
+                        .iter_mut()
+                        .find(|s| s.name.eq_ignore_ascii_case(name))
+                        .ok_or_else(|| CollabError::NoRecord(RecordKind::LayerState, name.clone()))?;
+                    *slot = saved;
+                    slot.name = name.clone();
+                }
+            }
+            Change::RecordUpdate { kind: RecordKind::Group, name, properties, .. } => {
+                if let Some(properties) = properties {
+                    let saved: cadcraft_doc::Group = serde_json::from_value(properties.clone())
+                        .map_err(|_| CollabError::InvalidName(format!("the properties of group `{name}` could not be read")))?;
+                    let slot = drawing
+                        .groups
+                        .iter_mut()
+                        .find(|g| g.name.eq_ignore_ascii_case(name))
+                        .ok_or_else(|| CollabError::NoRecord(RecordKind::Group, name.clone()))?;
+                    *slot = saved;
+                    slot.name = name.clone();
+                }
+            }
             Change::RecordUpdate { kind: RecordKind::Layout, name, properties, .. } => {
                 if let Some(properties) = properties {
                     let saved: Layout = serde_json::from_value(properties.clone())
@@ -257,6 +379,11 @@ pub fn apply(drawing: &mut Drawing, changes: &[Change]) -> Result<(), CollabErro
             Change::TableDelete { kind: RecordKind::MLeaderStyle, name, .. } => delete_mleader_style(drawing, name)?,
             Change::TableDelete { kind: RecordKind::TableStyle, name, .. } => delete_table_style(drawing, name)?,
             Change::TableDelete { kind: RecordKind::PlotStyle, name, .. } => delete_plot_style(drawing, name)?,
+            Change::TableDelete { kind: RecordKind::View, name, .. } => delete_view(drawing, name)?,
+            Change::TableDelete { kind: RecordKind::Vport, name, .. } => delete_vport(drawing, name)?,
+            Change::TableDelete { kind: RecordKind::Ucs, name, .. } => delete_ucs(drawing, name)?,
+            Change::TableDelete { kind: RecordKind::LayerState, name, .. } => delete_layer_state(drawing, name)?,
+            Change::TableDelete { kind: RecordKind::Group, name, .. } => delete_group(drawing, name)?,
             Change::TableDelete { kind: RecordKind::Layout, .. } => {
                 return Err(CollabError::InvalidName("a layout is deleted with `layout.delete`".into()));
             }

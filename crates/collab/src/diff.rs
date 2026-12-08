@@ -200,6 +200,14 @@ pub fn diff_tables(before: &Drawing, after: &Drawing, registry: &mut TableRegist
     changes.extend(diff_records(RecordKind::DimStyle, &before.dim_styles, &after.dim_styles, &renames.dim_styles, registry));
     changes.extend(diff_records(RecordKind::MLeaderStyle, &before.mleader_styles, &after.mleader_styles, &renames.mleader_styles, registry));
     changes.extend(diff_records(RecordKind::TableStyle, &before.table_styles, &after.table_styles, &renames.table_styles, registry));
+    // The remaining named tables travel the same way. A layer state comes before the view that
+    // may restore it; a group's members are handles, carried as data and applied before the
+    // entity changes that may create them (nothing in the record names an object for validation).
+    changes.extend(diff_records(RecordKind::Ucs, &before.ucss, &after.ucss, &renames.ucss, registry));
+    changes.extend(diff_records(RecordKind::Vport, &before.vports, &after.vports, &renames.vports, registry));
+    changes.extend(diff_records(RecordKind::LayerState, &before.layer_states, &after.layer_states, &renames.layer_states, registry));
+    changes.extend(diff_records(RecordKind::View, &before.views, &after.views, &renames.views, registry));
+    changes.extend(diff_records(RecordKind::Group, &before.groups, &after.groups, &renames.groups, registry));
     let renamed_from: HashSet<String> = renames.layers.iter().map(|(from, _)| from.to_ascii_lowercase()).collect();
     let renamed_to: HashSet<String> = renames.layers.iter().map(|(_, to)| to.to_ascii_lowercase()).collect();
     let old_layers: HashMap<String, &cadcraft_doc::Layer> = before.layers.iter().map(|l| (l.name.to_ascii_lowercase(), l)).collect();

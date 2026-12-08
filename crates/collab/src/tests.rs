@@ -1,5 +1,5 @@
 use cadcraft_doc::color::Color;
-use cadcraft_doc::geom::Vec3;
+use cadcraft_doc::geom::{Vec2, Vec3};
 use cadcraft_doc::{
     Common, Constraint, ConstraintKind, DistAxis, Drawing, Entity, EntityKind, GeomRef, HVal, Handle, Layer, Layout, Linetype, Parameter, Parametric,
     PlotStyle, PlotStyleTable, Point, Space, Sub, Text, TextStyle, Ucs,
@@ -1583,4 +1583,226 @@ fn the_constraint_changes_round_trip_through_json() {
     assert!(matches!(apply(&mut drawing, &[create]), Err(CollabError::DuplicateConstraint(3))));
     let mismatched = Change::ConstraintUpdate { id: 4, constraint: drawing.constraints[0].clone() };
     assert!(matches!(apply(&mut drawing, &[mismatched]), Err(CollabError::ConstraintMismatch { change: 4, constraint: 3 })));
+}
+
+/// A group is a named record like the others: it travels with its members as handles, an
+/// unnamed group (`*A1`) is recreated whole, and a rename is one change, not a delete and a
+/// create.
+#[test]
+fn a_group_travels_with_its_members_and_renames_in_one_change() {
+    let mut before = Drawing::new_metric();
+    let a = add(&mut before, &Space::Model, 1.0);
+    let b = add(&mut before, &Space::Model, 2.0);
+    let mut after = before.clone();
+    after.groups.push(cadcraft_doc::Group { name: "*A1".into(), description: "walls".into(), selectable: false, members: vec![a, b] });
+
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&before);
+    let changes = crate::diff_all(&before, &after, &mut registry, &TableRenames::default()).unwrap();
+    assert!(matches!(&changes[..], [Change::TableCreate { kind: RecordKind::Group, name, .. }] if name == "*A1"), "{changes:?}");
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.groups, after.groups, "the members are handles carried as data");
+
+    let mut renamed = after.clone();
+    renamed.groups[0].name = "WALLS".into();
+    let changes = crate::diff_all(
+        &after,
+        &renamed,
+        &mut registry,
+        &TableRenames { groups: vec![("*A1".into(), "WALLS".into())], ..Default::default() },
+    )
+    .unwrap();
+    assert_eq!(changes.len(), 1, "one rename, not a delete and a create: {changes:?}");
+    assert!(matches!(&changes[0], Change::TableRename { kind: RecordKind::Group, from, to, .. } if from == "*A1" && to == "WALLS"));
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.groups, renamed.groups);
+
+    let mut removed = renamed.clone();
+    removed.groups.clear();
+    let changes = crate::diff_all(&renamed, &removed, &mut registry, &TableRenames::default()).unwrap();
+    assert!(matches!(&changes[..], [Change::TableDelete { kind: RecordKind::Group, .. }]), "{changes:?}");
+    apply(&mut applied, &changes).unwrap();
+    assert!(applied.groups.is_empty());
+}
+
+/// A layer state travels before the view that restores it, and a deleted view does not take the
+/// snapshot with it: `VIEW delete` removes `*VIEW <name>` as its own layer-state record.
+#[test]
+fn a_named_view_and_its_layer_state_travel_in_order() {
+    let before = Drawing::new_metric();
+    let mut after = before.clone();
+    after.layer_states.push(cadcraft_doc::LayerState::new("WALLS ON", after.layers.clone(), "0"));
+    after.views.push(cadcraft_doc::NamedView {
+        name: "TOP".into(),
+        center: Vec2::new(1.0, 2.0),
+        height: 10.0,
+        width: 20.0,
+        layer_state: Some("WALLS ON".into()),
+        twist: 0.0,
+        layout: Some("Layout1".into()),
+    });
+
+    let mut registry = TableRegistry::new();
+    let changes = crate::diff_all(&before, &after, &mut registry, &TableRenames::default()).unwrap();
+    let state = changes.iter().position(|c| matches!(c, Change::TableCreate { kind: RecordKind::LayerState, name, .. } if name == "WALLS ON"));
+    let view = changes.iter().position(|c| matches!(c, Change::TableCreate { kind: RecordKind::View, name, .. } if name == "TOP"));
+    assert!(matches!((state, view), (Some(state), Some(view)) if state < view), "the snapshot precedes its view: {changes:?}");
+
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.layer_states, after.layer_states);
+    assert_eq!(applied.views, after.views);
+
+    let mut gone = after.clone();
+    gone.views.clear();
+    let changes = crate::diff_all(&after, &gone, &mut registry, &TableRenames::default()).unwrap();
+    assert!(matches!(&changes[..], [Change::TableDelete { kind: RecordKind::View, .. }]), "{changes:?}");
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.layer_states, gone.layer_states);
+}
+
+/// A named view rename is one change, and a name `RENAME` would refuse is a protocol error rather
+/// than a silently renamed record.
+#[test]
+fn a_view_rename_is_one_change_and_a_bad_name_is_refused() {
+    let mut before = Drawing::new_metric();
+    before.views.push(cadcraft_doc::NamedView { name: "TOP".into(), ..Default::default() });
+    let mut after = before.clone();
+    after.views[0].name = "PLAN".into();
+
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&before);
+    let renames = TableRenames { views: vec![("TOP".into(), "PLAN".into())], ..Default::default() };
+    let changes = crate::diff_all(&before, &after, &mut registry, &renames).unwrap();
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    assert!(matches!(&changes[0], Change::TableRename { kind: RecordKind::View, from, to, .. } if from == "TOP" && to == "PLAN"));
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.views, after.views);
+
+    let bad = Change::TableRename { kind: RecordKind::View, id: RecordId(1), from: "PLAN".into(), to: "*BAD".into() };
+    assert!(matches!(apply(&mut applied, &[bad]), Err(CollabError::InvalidName(_))), "a name the engine refuses must not poison silently");
+}
+
+/// Saved viewport configurations are records; the shown one (`*Active`) is created and deleted
+/// like any other, but `RENAME` never renames it.
+#[test]
+fn saved_viewport_configurations_travel_and_the_shown_one_is_not_renamed() {
+    let before = Drawing::new_metric();
+    let tile = cadcraft_doc::VportTile {
+        min: Vec2::ZERO,
+        max: Vec2::new(1.0, 1.0),
+        center: Vec2::ZERO,
+        height: 5.0,
+        aspect: 1.5,
+        twist: 0.0,
+    };
+    let mut after = before.clone();
+    after.vports.push(cadcraft_doc::VportConfig { name: cadcraft_doc::VportConfig::ACTIVE.into(), tiles: vec![tile] });
+    after.vports.push(cadcraft_doc::VportConfig { name: "QUAD".into(), tiles: vec![tile; 4] });
+
+    let mut registry = TableRegistry::new();
+    let changes = crate::diff_all(&before, &after, &mut registry, &TableRenames::default()).unwrap();
+    assert_eq!(changes.iter().filter(|c| matches!(c, Change::TableCreate { kind: RecordKind::Vport, .. })).count(), 2, "{changes:?}");
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.vports, after.vports);
+
+    let mut edited = after.clone();
+    edited.vports[1].tiles.truncate(2);
+    let changes = crate::diff_all(&after, &edited, &mut registry, &TableRenames::default()).unwrap();
+    assert_eq!(changes.len(), 1, "a tile layout edit is one property update: {changes:?}");
+    assert!(matches!(&changes[0], Change::RecordUpdate { kind: RecordKind::Vport, name, .. } if name == "QUAD"));
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.vports, edited.vports);
+
+    let renamed = Change::TableRename { kind: RecordKind::Vport, id: RecordId(3), from: "QUAD".into(), to: "TWO".into() };
+    apply(&mut applied, &[renamed]).unwrap();
+    assert_eq!(applied.vports[1].name, "TWO");
+
+    let active = Change::TableRename { kind: RecordKind::Vport, id: RecordId(2), from: "*Active".into(), to: "SHOWN".into() };
+    assert!(matches!(apply(&mut applied, &[active]), Err(CollabError::InvalidName(_))), "`RENAME` never renames the shown configuration");
+}
+
+/// A named UCS is a record; deleting it removes the name while the current frames travel as the
+/// header and layout changes of the same set, and the local UCS Previous history is cleaned here
+/// because no change carries it.
+#[test]
+fn a_named_ucs_travels_and_deleting_it_clears_the_local_history() {
+    let north = Ucs {
+        name: "NORTH".into(),
+        origin: Vec3::new(1.0, 0.0, 0.0),
+        x_axis: Vec3::new(1.0, 0.0, 0.0),
+        y_axis: Vec3::new(0.0, 1.0, 0.0),
+    };
+    let mut before = Drawing::new_metric();
+    before.header.set_str("UCSNAME", "NORTH");
+    before.ucss.push(north.clone());
+    before.ucs_previous.push(north.clone());
+    before.layouts[0].ucs = Some(north.clone());
+    before.layouts[0].ucs_previous.push(north.clone());
+
+    let mut after = before.clone();
+    after.ucss.clear();
+    after.header.set_str("UCSNAME", "");
+    after.layouts[0].ucs = Some(Ucs { name: String::new(), ..north.clone() });
+    after.ucs_previous[0].name.clear();
+    after.layouts[0].ucs_previous[0].name.clear();
+
+    let mut registry = TableRegistry::new();
+    let changes = crate::diff_all(&before, &after, &mut registry, &TableRenames::default()).unwrap();
+    assert!(changes.iter().any(|c| matches!(c, Change::TableDelete { kind: RecordKind::Ucs, name, .. } if name == "NORTH")), "{changes:?}");
+    assert!(changes.iter().any(|c| matches!(c, Change::HeaderSet { name, .. } if name == "UCSNAME")), "{changes:?}");
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.ucss, after.ucss);
+    assert_eq!(applied.ucs_previous, after.ucs_previous);
+    assert_eq!(applied.layouts, after.layouts);
+    assert_eq!(applied.header.str("UCSNAME", ""), "");
+
+    // Undo recreates the record with its axes, before the layout that names it is updated back.
+    // The UCS Previous history is session-local and has no change of its own, so it stays unnamed.
+    let changes = crate::diff_all(&after, &before, &mut registry, &TableRenames::default()).unwrap();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.ucss, before.ucss);
+    assert_eq!(applied.layouts, before.layouts);
+    assert!(applied.ucs_previous[0].name.is_empty(), "the local history is not carried by a change");
+}
+
+/// `LAYERSTATE rename` refuses a name any state already holds, its own case included; the replica
+/// mirrors that so a rejected rename cannot land half-applied.
+#[test]
+fn a_layer_state_rename_refuses_a_name_any_state_holds() {
+    let mut drawing = Drawing::new_metric();
+    let layers = drawing.layers.clone();
+    drawing.layer_states.push(cadcraft_doc::LayerState::new("S1", layers, "0"));
+
+    let same_case = Change::TableRename { kind: RecordKind::LayerState, id: RecordId(1), from: "S1".into(), to: "s1".into() };
+    assert!(
+        matches!(apply(&mut drawing, &[same_case]), Err(CollabError::DuplicateName(RecordKind::LayerState, _))),
+        "LAYERSTATE refuses its own case"
+    );
+    let rename = Change::TableRename { kind: RecordKind::LayerState, id: RecordId(1), from: "S1".into(), to: "S2".into() };
+    apply(&mut drawing, &[rename]).unwrap();
+    assert_eq!(drawing.layer_states[0].name, "S2");
+}
+
+/// The five new record kinds reach the wire as their own `kind` values and survive a JSON round
+/// trip, as the earlier tables do.
+#[test]
+fn the_new_record_kinds_round_trip_through_json() {
+    for (kind, wire) in [
+        (RecordKind::View, "view"),
+        (RecordKind::Vport, "vport"),
+        (RecordKind::Ucs, "ucs"),
+        (RecordKind::LayerState, "layerState"),
+        (RecordKind::Group, "group"),
+    ] {
+        let change = Change::TableCreate { kind, id: RecordId(5), name: "*A1".into(), properties: None };
+        let json = serde_json::to_value(&change).unwrap();
+        assert_eq!(json["kind"], wire);
+        let back: Change = serde_json::from_value(json).unwrap();
+        assert_eq!(back, change);
+    }
 }
