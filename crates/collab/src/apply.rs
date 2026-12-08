@@ -4,7 +4,10 @@ use cadcraft_doc::{Drawing, EntityStore, Handle, Layer, Layout};
 
 use crate::CollabError;
 use crate::change::{Anchor, Change};
-use crate::table::{RecordKind, create_layer, delete_layer, rename_layer};
+use crate::table::{
+    RecordKind, create_layer, create_linetype, create_text_style, delete_layer, delete_linetype, delete_text_style, rename_layer, rename_linetype,
+    rename_text_style,
+};
 
 /// Apply a change set to `drawing`, in the order the changes are given.
 ///
@@ -58,6 +61,26 @@ pub fn apply(drawing: &mut Drawing, changes: &[Change]) -> Result<(), CollabErro
                     slot.name = name.clone();
                 }
             }
+            Change::TableCreate { kind: RecordKind::Linetype, name, properties, .. } => {
+                create_linetype(drawing, name)?;
+                if let Some(properties) = properties
+                    && let Ok(linetype) = serde_json::from_value::<cadcraft_doc::Linetype>(properties.clone())
+                    && let Some(slot) = drawing.linetypes.iter_mut().find(|l| l.name.eq_ignore_ascii_case(name))
+                {
+                    *slot = linetype;
+                    slot.name = name.clone();
+                }
+            }
+            Change::TableCreate { kind: RecordKind::TextStyle, name, properties, .. } => {
+                create_text_style(drawing, name)?;
+                if let Some(properties) = properties
+                    && let Ok(style) = serde_json::from_value::<cadcraft_doc::TextStyle>(properties.clone())
+                    && let Some(slot) = drawing.text_styles.iter_mut().find(|s| s.name.eq_ignore_ascii_case(name))
+                {
+                    *slot = style;
+                    slot.name = name.clone();
+                }
+            }
             Change::TableCreate { kind: RecordKind::Layout, .. } => {
                 return Err(CollabError::InvalidName("a layout is created with `layout.create`".into()));
             }
@@ -65,6 +88,8 @@ pub fn apply(drawing: &mut Drawing, changes: &[Change]) -> Result<(), CollabErro
                 return Err(CollabError::InvalidName("a block is created with `block`".into()));
             }
             Change::TableRename { kind: RecordKind::Layer, from, to, .. } => rename_layer(drawing, from, to)?,
+            Change::TableRename { kind: RecordKind::Linetype, from, to, .. } => rename_linetype(drawing, from, to)?,
+            Change::TableRename { kind: RecordKind::TextStyle, from, to, .. } => rename_text_style(drawing, from, to)?,
             Change::TableRename { kind: RecordKind::Layout, .. } => {
                 return Err(CollabError::InvalidName("a layout is renamed with `layout.rename`".into()));
             }
@@ -82,6 +107,32 @@ pub fn apply(drawing: &mut Drawing, changes: &[Change]) -> Result<(), CollabErro
                         .ok_or_else(|| CollabError::NoRecord(RecordKind::Layer, name.clone()))?;
                     *slot = saved;
                     // The change names the record after any rename in the same set.
+                    slot.name = name.clone();
+                }
+            }
+            Change::RecordUpdate { kind: RecordKind::Linetype, name, properties, .. } => {
+                if let Some(properties) = properties {
+                    let saved: cadcraft_doc::Linetype = serde_json::from_value(properties.clone())
+                        .map_err(|_| CollabError::InvalidName(format!("the properties of linetype `{name}` could not be read")))?;
+                    let slot = drawing
+                        .linetypes
+                        .iter_mut()
+                        .find(|l| l.name.eq_ignore_ascii_case(name))
+                        .ok_or_else(|| CollabError::NoRecord(RecordKind::Linetype, name.clone()))?;
+                    *slot = saved;
+                    slot.name = name.clone();
+                }
+            }
+            Change::RecordUpdate { kind: RecordKind::TextStyle, name, properties, .. } => {
+                if let Some(properties) = properties {
+                    let saved: cadcraft_doc::TextStyle = serde_json::from_value(properties.clone())
+                        .map_err(|_| CollabError::InvalidName(format!("the properties of text style `{name}` could not be read")))?;
+                    let slot = drawing
+                        .text_styles
+                        .iter_mut()
+                        .find(|s| s.name.eq_ignore_ascii_case(name))
+                        .ok_or_else(|| CollabError::NoRecord(RecordKind::TextStyle, name.clone()))?;
+                    *slot = saved;
                     slot.name = name.clone();
                 }
             }
@@ -114,6 +165,8 @@ pub fn apply(drawing: &mut Drawing, changes: &[Change]) -> Result<(), CollabErro
                 }
                 delete_layer(drawing, name)?;
             }
+            Change::TableDelete { kind: RecordKind::Linetype, name, .. } => delete_linetype(drawing, name)?,
+            Change::TableDelete { kind: RecordKind::TextStyle, name, .. } => delete_text_style(drawing, name)?,
             Change::TableDelete { kind: RecordKind::Layout, .. } => {
                 return Err(CollabError::InvalidName("a layout is deleted with `layout.delete`".into()));
             }

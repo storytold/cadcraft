@@ -4,10 +4,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use cadcraft_doc::{Drawing, Entity, HVal, Handle, Space};
+use serde::Serialize;
 
 use crate::CollabError;
 use crate::change::{Anchor, Change, canonical_header, is_shared_header};
-use crate::table::{RecordKind, TableRegistry, TableRenames, explained_by_rename};
+use crate::table::{NamedRecord, RecordKind, TableRegistry, TableRenames, explained_by_rename};
 
 /// What a client must apply to turn `before` into `after`, in `space`.
 ///
@@ -139,7 +140,10 @@ pub fn diff_header(before: &Drawing, after: &Drawing) -> Vec<Change> {
 
 /// Named records created or deleted between the two states, plus the renames the server declared.
 pub fn diff_tables(before: &Drawing, after: &Drawing, registry: &mut TableRegistry, renames: &TableRenames) -> Vec<Change> {
-    let mut changes = Vec::new();
+    // Linetypes and text styles come first: a layer, an entity or a block definition created or
+    // edited in the same set may name one of them.
+    let mut changes = diff_records(RecordKind::Linetype, &before.linetypes, &after.linetypes, &renames.linetypes, registry);
+    changes.extend(diff_records(RecordKind::TextStyle, &before.text_styles, &after.text_styles, &renames.text_styles, registry));
     let renamed_from: HashSet<String> = renames.layers.iter().map(|(from, _)| from.to_ascii_lowercase()).collect();
     let renamed_to: HashSet<String> = renames.layers.iter().map(|(_, to)| to.to_ascii_lowercase()).collect();
     let old_layers: HashMap<String, &cadcraft_doc::Layer> = before.layers.iter().map(|l| (l.name.to_ascii_lowercase(), l)).collect();
@@ -226,6 +230,64 @@ pub fn diff_tables(before: &Drawing, after: &Drawing, registry: &mut TableRegist
         }
     }
     changes
+}
+
+/// The changes to a plain named table: creations, renames, property updates and deletions.
+///
+/// Neither a linetype nor a text style has objects of its own, so its deletion is not deferred:
+/// nothing can keep one of them alive.
+fn diff_records<T: NamedRecord + Serialize>(
+    kind: RecordKind,
+    before: &[T],
+    after: &[T],
+    renames: &[(String, String)],
+    registry: &mut TableRegistry,
+) -> Vec<Change> {
+    let mut changes = Vec::new();
+    let renamed_from: HashSet<String> = renames.iter().map(|(from, _)| from.to_ascii_lowercase()).collect();
+    let renamed_to: HashSet<String> = renames.iter().map(|(_, to)| to.to_ascii_lowercase()).collect();
+    let old: HashMap<String, &T> = before.iter().map(|record| (record.name().to_ascii_lowercase(), record)).collect();
+    let new: HashMap<String, &T> = after.iter().map(|record| (record.name().to_ascii_lowercase(), record)).collect();
+    for record in before {
+        let key = record.name().to_ascii_lowercase();
+        if !new.contains_key(&key) && !renamed_from.contains(&key) {
+            let id = forgotten(registry, kind, record.name());
+            changes.push(Change::TableDelete { kind, id, name: record.name().into() });
+        }
+    }
+    for record in after {
+        let key = record.name().to_ascii_lowercase();
+        if !old.contains_key(&key) && !renamed_to.contains(&key) {
+            let id = registry.id(kind, record.name());
+            changes.push(Change::TableCreate { kind, id, name: record.name().into(), properties: serde_json::to_value(record).ok() });
+        }
+    }
+    for (from, to) in renames {
+        let id = registry.renamed(kind, from, to);
+        changes.push(Change::TableRename { kind, id, from: from.clone(), to: to.clone() });
+    }
+    // A rename carries the two names only; a property edit in the same step is its own change,
+    // named by the post-rename name, as for layers.
+    for record in after {
+        let Some(previous) = matching_record(before, renames, record.name()) else { continue };
+        let mut probe = previous.clone();
+        probe.set_name(record.name().into());
+        if probe == *record {
+            continue;
+        }
+        let id = registry.id(kind, record.name());
+        changes.push(Change::RecordUpdate { kind, id, name: record.name().into(), properties: serde_json::to_value(record).ok() });
+    }
+    changes
+}
+
+/// The record of `before` that `name` in `after` stands for, following a rename when there is one.
+fn matching_record<'a, T: NamedRecord>(before: &'a [T], renames: &[(String, String)], name: &str) -> Option<&'a T> {
+    if let Some(record) = before.iter().find(|record| record.name().eq_ignore_ascii_case(name)) {
+        return Some(record);
+    }
+    let from = renames.iter().find(|(_, to)| to.eq_ignore_ascii_case(name)).map(|(from, _)| from)?;
+    before.iter().find(|record| record.name().eq_ignore_ascii_case(from))
 }
 
 /// The change that carries `block` whole: its properties (`Block` serializes without its

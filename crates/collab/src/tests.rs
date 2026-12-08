@@ -1,6 +1,6 @@
 use cadcraft_doc::color::Color;
 use cadcraft_doc::geom::Vec3;
-use cadcraft_doc::{Common, Drawing, Entity, EntityKind, HVal, Handle, Layer, Layout, Point, Space, Ucs};
+use cadcraft_doc::{Common, Drawing, Entity, EntityKind, HVal, Handle, Layer, Layout, Linetype, Point, Space, Text, TextStyle, Ucs};
 
 use crate::{Anchor, Change, CollabError, RecordId, RecordKind, TableRegistry, TableRenames, apply, diff, diff_tables};
 
@@ -158,7 +158,7 @@ fn renaming_a_layer_is_one_change_without_replacing_its_objects() {
 
     let mut registry = crate::TableRegistry::new();
     registry.reconcile(&before);
-    let renames = crate::TableRenames { layers: vec![("WALLS".into(), "WALLS-2".into())], layouts: vec![] };
+    let renames = crate::TableRenames { layers: vec![("WALLS".into(), "WALLS-2".into())], ..Default::default() };
     let changes = crate::diff_all(&before, &renamed, &mut registry, &renames).unwrap();
 
     assert_eq!(changes.len(), 1, "a rename is one change, not five replacements: {changes:?}");
@@ -224,7 +224,7 @@ fn renaming_a_layout_keeps_its_entities() {
 
     let mut registry = crate::TableRegistry::new();
     registry.reconcile(&before);
-    let renames = crate::TableRenames { layers: vec![], layouts: vec![("Plan".into(), "Sheet".into())] };
+    let renames = crate::TableRenames { layouts: vec![("Plan".into(), "Sheet".into())], ..Default::default() };
     let changes = crate::diff_all(&before, &after, &mut registry, &renames).unwrap();
     assert!(changes.iter().any(|c| matches!(c, Change::LayoutRename { from, to, .. } if from == "Plan" && to == "Sheet")));
     assert!(!changes.iter().any(|c| matches!(c, Change::EntityDelete { .. })), "a layout rename keeps its objects: {changes:?}");
@@ -247,7 +247,7 @@ fn a_case_only_layout_rename_is_one_rename() {
 
     let mut registry = crate::TableRegistry::new();
     registry.reconcile(&before);
-    let renames = crate::TableRenames { layers: vec![], layouts: vec![("Plan".into(), "PLAN".into())] };
+    let renames = crate::TableRenames { layouts: vec![("Plan".into(), "PLAN".into())], ..Default::default() };
     let changes = crate::diff_all(&before, &after, &mut registry, &renames).unwrap();
     assert!(changes.iter().any(|c| matches!(c, Change::LayoutRename { from, to, .. } if from == "Plan" && to == "PLAN")), "{changes:?}");
 
@@ -427,7 +427,7 @@ fn a_renamed_layer_keeps_its_property_edit() {
 
     let mut registry = TableRegistry::new();
     registry.reconcile(&before);
-    let renames = TableRenames { layers: vec![("WALLS".into(), "WALLS-2".into())], layouts: vec![] };
+    let renames = TableRenames { layers: vec![("WALLS".into(), "WALLS-2".into())], ..Default::default() };
     let changes = crate::diff_all(&before, &after, &mut registry, &renames).unwrap();
 
     let rename = changes.iter().position(|c| matches!(c, Change::TableRename { .. })).unwrap();
@@ -761,4 +761,244 @@ fn a_local_header_variable_and_a_missing_layout_are_refused() {
 
     let missing = Change::ActiveLayout { name: Some("NoSuchLayout".into()) };
     assert!(matches!(apply(&mut drawing, &[missing]), Err(CollabError::NoRecord(RecordKind::Layout, _))));
+}
+
+/// A linetype loaded in the same step as the layer that names it: the creation must come before
+/// the property edit that refers to it, and both must land on the replica.
+#[test]
+fn a_new_linetype_travels_before_the_layer_that_names_it() {
+    let mut before = Drawing::new_metric();
+    before.layers.push(Layer::new("WALLS"));
+    let mut after = before.clone();
+    after.linetypes.push(Linetype::simple("DASHED", "Dashed __ __ __", &[0.5, -0.25]));
+    after.layers.iter_mut().find(|l| l.name == "WALLS").unwrap().linetype = "DASHED".into();
+
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&before);
+    let changes = crate::diff_all(&before, &after, &mut registry, &TableRenames::default()).unwrap();
+    let created = changes.iter().position(|c| matches!(c, Change::TableCreate { kind: RecordKind::Linetype, name, .. } if name == "DASHED"));
+    let edited = changes.iter().position(|c| matches!(c, Change::RecordUpdate { kind: RecordKind::Layer, name, .. } if name == "WALLS"));
+    assert!(matches!((created, edited), (Some(created), Some(edited)) if created < edited), "the record comes first: {changes:?}");
+
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.linetypes, after.linetypes);
+    assert_eq!(applied.layers, after.layers);
+}
+
+/// A linetype rename is one change; every layer and entity that named it follows, on the replica
+/// as it did on the authoritative drawing.
+#[test]
+fn renaming_a_linetype_is_one_change_and_the_references_follow() {
+    let mut before = Drawing::new_metric();
+    before.linetypes.push(Linetype::simple("DASHED", "Dashed", &[0.5, -0.25]));
+    before.layers.push(Layer { linetype: "DASHED".into(), ..Layer::new("WALLS") });
+    let handle = before.add(&Space::Model, Common { layer: "WALLS".into(), linetype: "DASHED".into(), ..Default::default() }, point(1.0)).unwrap();
+    before.header.set_str("CELTYPE", "DASHED");
+    let mut renamed = before.clone();
+    crate::table::rename_linetype(&mut renamed, "DASHED", "DASH").unwrap();
+
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&before);
+    let renames = TableRenames { linetypes: vec![("DASHED".into(), "DASH".into())], ..Default::default() };
+    let changes = crate::diff_all(&before, &renamed, &mut registry, &renames).unwrap();
+    assert!(
+        changes.iter().any(|c| matches!(c, Change::TableRename { kind: RecordKind::Linetype, from, to, .. } if from == "DASHED" && to == "DASH")),
+        "{changes:?}"
+    );
+    assert!(
+        !changes
+            .iter()
+            .any(|c| matches!(c, Change::TableCreate { kind: RecordKind::Linetype, .. } | Change::TableDelete { kind: RecordKind::Linetype, .. })),
+        "a rename is not a recreate: {changes:?}"
+    );
+
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.linetypes, renamed.linetypes);
+    assert_eq!(applied.layers, renamed.layers);
+    assert_eq!(applied.entity(handle).map(|e| e.common.linetype.as_str()), renamed.entity(handle).map(|e| e.common.linetype.as_str()));
+    assert_eq!(applied.header.str("CELTYPE", "ByLayer"), "DASH", "the participant's current linetype follows the rename");
+}
+
+/// A text style rename reaches the text, the dimension style that names it and the local current
+/// style, as the engine's `RENAME` does.
+#[test]
+fn renaming_a_text_style_carries_every_reference() {
+    let mut before = Drawing::new_metric();
+    before.text_styles.push(TextStyle { name: "Notes".into(), ..Default::default() });
+    before.dim_styles[0].text_style = "Notes".into();
+    before.header.set_str("TEXTSTYLE", "Notes");
+    let text = EntityKind::Text(Text {
+        insert: Vec3::new(0.0, 0.0, 0.0),
+        align_pt: None,
+        height: 2.5,
+        value: "note".into(),
+        rotation: 0.0,
+        width_factor: 1.0,
+        oblique: 0.0,
+        style: "Notes".into(),
+        halign: Default::default(),
+        valign: Default::default(),
+    });
+    let handle = before.add(&Space::Model, Common::default(), text).unwrap();
+    let mut renamed = before.clone();
+    crate::table::rename_text_style(&mut renamed, "Notes", "Comments").unwrap();
+
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&before);
+    let renames = TableRenames { text_styles: vec![("Notes".into(), "Comments".into())], ..Default::default() };
+    let changes = crate::diff_all(&before, &renamed, &mut registry, &renames).unwrap();
+    assert!(
+        changes.iter().any(|c| matches!(c, Change::TableRename { kind: RecordKind::TextStyle, from, to, .. } if from == "Notes" && to == "Comments")),
+        "{changes:?}"
+    );
+    assert!(
+        !changes
+            .iter()
+            .any(|c| matches!(c, Change::TableCreate { kind: RecordKind::TextStyle, .. } | Change::TableDelete { kind: RecordKind::TextStyle, .. })),
+        "a rename is not a recreate: {changes:?}"
+    );
+
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.text_styles, renamed.text_styles);
+    assert_eq!(applied.dim_styles, renamed.dim_styles, "the dimension style that named the text style follows");
+    match applied.entity(handle).map(|e| &e.kind) {
+        Some(EntityKind::Text(text)) => assert_eq!(text.style, "Comments"),
+        other => panic!("the text must still be there: {other:?}"),
+    }
+    assert_eq!(applied.header.str("TEXTSTYLE", ""), "Comments", "the current text style follows the rename");
+}
+
+/// A rename inside a block definition follows too: the definition's text keeps resolving to the
+/// style the drawing now has.
+#[test]
+fn a_text_style_rename_in_a_block_definition_follows() {
+    let mut before = Drawing::new_metric();
+    before.text_styles.push(TextStyle { name: "Label".into(), ..Default::default() });
+    let text = EntityKind::Text(Text {
+        insert: Vec3::new(0.0, 0.0, 0.0),
+        align_pt: None,
+        height: 1.0,
+        value: "label".into(),
+        rotation: 0.0,
+        width_factor: 1.0,
+        oblique: 0.0,
+        style: "Label".into(),
+        halign: Default::default(),
+        valign: Default::default(),
+    });
+    let mut block = cadcraft_doc::Block::new("TAG");
+    block.entities.push(Entity::new(Handle(900), text));
+    before.blocks.insert("TAG".into(), std::sync::Arc::new(block));
+    let mut renamed = before.clone();
+    crate::table::rename_text_style(&mut renamed, "Label", "Caption").unwrap();
+
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&before);
+    let renames = TableRenames { text_styles: vec![("Label".into(), "Caption".into())], ..Default::default() };
+    let changes = crate::diff_all(&before, &renamed, &mut registry, &renames).unwrap();
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    let style = |drawing: &Drawing| match drawing.blocks.get("TAG").map(|b| b.entities.iter().next().map(|e| e.kind.clone())) {
+        Some(Some(EntityKind::Text(text))) => Some(text.style),
+        _ => None,
+    };
+    assert_eq!(style(&applied), style(&renamed));
+    assert_eq!(style(&applied).as_deref(), Some("Caption"));
+}
+
+/// A property edit of a linetype or a text style is an update, not a recreate, and reaches the
+/// replica.
+#[test]
+fn a_style_property_edit_reaches_the_replica() {
+    let mut before = Drawing::new_metric();
+    before.linetypes.push(Linetype::simple("DASHED", "Dashed", &[0.5, -0.25]));
+    before.text_styles.push(TextStyle { name: "Notes".into(), ..Default::default() });
+    let mut after = before.clone();
+    after.linetypes.iter_mut().find(|l| l.name == "DASHED").unwrap().pattern =
+        vec![cadcraft_doc::DashElement::dash(0.75), cadcraft_doc::DashElement::dash(-0.125)];
+    after.text_styles.iter_mut().find(|s| s.name == "Notes").unwrap().width_factor = 0.8;
+
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&before);
+    let changes = crate::diff_all(&before, &after, &mut registry, &TableRenames::default()).unwrap();
+    for kind in [RecordKind::Linetype, RecordKind::TextStyle] {
+        assert!(
+            changes.iter().any(|c| matches!(c, Change::RecordUpdate { kind: k, .. } if *k == kind)),
+            "the {kind:?} edit travels as an update: {changes:?}"
+        );
+        assert!(
+            !changes.iter().any(|c| matches!(c, Change::TableCreate { kind: k, .. } | Change::TableDelete { kind: k, .. } if *k == kind)),
+            "a property edit is not a recreate: {changes:?}"
+        );
+    }
+
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.linetypes, after.linetypes);
+    assert_eq!(applied.text_styles, after.text_styles);
+}
+
+/// Deleting a linetype or a text style is one record change; the built-in ones are refused.
+#[test]
+fn deleting_a_linetype_or_a_text_style_is_one_change() {
+    let mut before = Drawing::new_metric();
+    before.linetypes.push(Linetype::simple("DASHED", "Dashed", &[0.5, -0.25]));
+    before.text_styles.push(TextStyle { name: "Notes".into(), ..Default::default() });
+    let mut after = before.clone();
+    crate::table::delete_linetype(&mut after, "DASHED").unwrap();
+    crate::table::delete_text_style(&mut after, "Notes").unwrap();
+
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&before);
+    let changes = crate::diff_all(&before, &after, &mut registry, &TableRenames::default()).unwrap();
+    assert!(changes.iter().any(|c| matches!(c, Change::TableDelete { kind: RecordKind::Linetype, name, .. } if name == "DASHED")), "{changes:?}");
+    assert!(changes.iter().any(|c| matches!(c, Change::TableDelete { kind: RecordKind::TextStyle, name, .. } if name == "Notes")), "{changes:?}");
+    assert!(!changes.iter().any(|c| matches!(c, Change::EntityDelete { .. })), "neither record has objects: {changes:?}");
+
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.linetypes, after.linetypes);
+    assert_eq!(applied.text_styles, after.text_styles);
+
+    let mut drawing = Drawing::new_metric();
+    assert!(matches!(crate::table::delete_linetype(&mut drawing, "Continuous"), Err(CollabError::InvalidName(_))));
+    assert!(matches!(crate::table::delete_text_style(&mut drawing, "Standard"), Err(CollabError::InvalidName(_))));
+}
+
+/// A deleted record comes back with its properties when an undo recreates it: the change carries
+/// the pattern of a linetype and the font of a text style.
+#[test]
+fn a_recreated_style_keeps_its_properties() {
+    let mut before = Drawing::new_metric();
+    let dashed = Linetype::simple("DASHED", "Dashed", &[0.5, -0.25]);
+    before.linetypes.retain(|l| !l.name.eq_ignore_ascii_case("DASHED"));
+    let mut after = before.clone();
+    after.linetypes.push(dashed.clone());
+    after.text_styles.push(TextStyle { name: "Notes".into(), font: "DejaVu Sans".into(), height: 2.0, ..Default::default() });
+
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&before);
+    let changes = crate::diff_all(&before, &after, &mut registry, &TableRenames::default()).unwrap();
+    let mut applied = before.clone();
+    apply(&mut applied, &changes).unwrap();
+    assert_eq!(applied.linetype("DASHED").map(|l| l.pattern.clone()), Some(dashed.pattern.clone()));
+    assert_eq!(applied.text_style("Notes").map(|s| (s.font.as_str(), s.height)), Some(("DejaVu Sans", 2.0)));
+}
+
+/// The new record changes are part of the wire format: they round-trip through JSON with their
+/// kind.
+#[test]
+fn a_linetype_change_round_trips_through_json() {
+    let changes = vec![
+        Change::TableRename { kind: RecordKind::Linetype, id: RecordId(3), from: "DASHED".into(), to: "DASH".into() },
+        Change::TableDelete { kind: RecordKind::TextStyle, id: RecordId(4), name: "Notes".into() },
+    ];
+    let text = serde_json::to_string(&changes).unwrap();
+    let back: Vec<Change> = serde_json::from_str(&text).unwrap();
+    assert_eq!(back, changes);
+    assert!(text.contains("\"linetype\""), "the kind keeps its wire spelling: {text}");
+    assert!(text.contains("\"textStyle\""), "the kind keeps its wire spelling: {text}");
 }
