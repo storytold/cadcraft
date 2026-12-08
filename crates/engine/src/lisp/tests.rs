@@ -542,9 +542,32 @@ fn command_evaluates_each_argument_after_the_previous_one_ran() {
     assert!(s.running.is_none(), "CHPROP finished");
     // An argument may also see a variable an earlier command changed.
     assert_eq!(ok(&mut s, "(command \"_.-layer\" \"_m\" \"L2\" \"\" (setq c (getvar \"CLAYER\"))) c"), "\"L2\"");
-    // `vl-cmdf` evaluates every argument before any runs.
-    let code = "(vl-cmdf \"_.line\" '(0 0) '(0 10) \"\" (setq e (entlast))) (cdr (assoc 11 (entget e)))";
-    assert_eq!(ok(&mut s, code), "(10.0 0.0 0.0)");
+    // `vl-cmdf` evaluates every argument before any runs: its `(entlast)` is the entity that was
+    // last before the call, not the line the call makes.
+    let code = "(setq before (entlast)) (vl-cmdf \"_.line\" '(0 0) '(0 10) \"\" (setq e (entlast))) \
+                (list (eq e before) (eq e (entlast)))";
+    assert_eq!(ok(&mut s, code), "(T nil)");
+}
+
+/// After a `pause` in `command`, the arguments still to come are evaluated once the user answered,
+/// so an `(entlast)` among them is the line the answer finished. The routine resumes with nil,
+/// which `command` drops: the answered point goes in once, from the user, and LINE makes one line.
+#[test]
+fn command_evaluates_the_arguments_after_a_pause_once_it_is_answered() {
+    let mut s = session();
+    let lines = |s: &Session| s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Line(_))).count();
+    ok(&mut s, "(command \"_.-layer\" \"_m\" \"L1\" \"\") (setvar \"CLAYER\" \"0\")");
+    s.cmdline("(command \"_.line\" \"0,0\" pause \"\" \"_.chprop\" (setq e (entlast)) \"\" \"_la\" \"L1\" \"\")").unwrap();
+    assert!(s.lisp_running());
+    assert_eq!(lines(&s), 0);
+    assert!(s.lisp_var("E").is_nil(), "nothing after the pause ran yet");
+    s.input(crate::Input::Point(cadcraft_geom::Vec2::new(7.0, 3.0))).unwrap();
+    assert!(!s.lisp_running(), "{:?}", s.log);
+    assert!(s.running.is_none(), "CHPROP finished");
+    assert_eq!(lines(&s), 1, "{:?}", s.log);
+    assert_eq!(ok(&mut s, "(eq e (entlast))"), "T");
+    assert_eq!(ok(&mut s, "(cdr (assoc 11 (entget e)))"), "(7.0 3.0 0.0)");
+    assert_eq!(ok(&mut s, "(cdr (assoc 8 (entget e)))"), "\"L1\"");
 }
 
 /// entlast, entnext and (ssget "L") see what the routine itself just made, changed or deleted:
