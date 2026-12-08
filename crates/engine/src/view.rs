@@ -56,8 +56,10 @@ impl View {
         if frame.is_plan() {
             return Self::twisted_box(b, frame.twist);
         }
+        // A linear projection keeps the box's centre at the centre of the box it makes on screen,
+        // even when the view sees the XY plane edge-on (and the projection can't be inverted).
         let screen = Bounds2::from_points(b.corners().map(|p| frame.world_to_screen(p)));
-        (frame.screen_to_world(screen.center()), screen.width(), screen.height())
+        (b.center(), screen.width(), screen.height())
     }
     /// This view seen from `cam` (its direction and twist), keeping centre and height.
     pub fn with_camera(self, cam: &cadcraft_geom::Camera3D) -> Self {

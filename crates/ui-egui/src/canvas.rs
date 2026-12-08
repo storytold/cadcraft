@@ -405,6 +405,9 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) ->
         } else {
             app.canvas.realtime_orbit_start = None;
         }
+    } else {
+        // The mode ended (Escape, Enter) with the button still down: no drag is left to anchor.
+        app.canvas.realtime_orbit_start = None;
     }
     if p.pressed_primary
         && let Some(at) = p.hover_pos

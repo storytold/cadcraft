@@ -277,12 +277,23 @@ impl Camera3D {
         let del = rad(del_deg);
 
         let x_rot = rotate_vec_around_axis(self.x, world_up, daz);
-        let mut x_yaw = Vec3::new(x_rot.x, x_rot.y, 0.0).normalized();
-        if x_yaw == Vec3::ZERO {
-            x_yaw = Vec3::new(1.0, 0.0, 0.0);
-        }
         let y_yaw = rotate_vec_around_axis(self.y, world_up, daz).normalized();
         let z_yaw = rotate_vec_around_axis(self.z, world_up, daz).normalized();
+        // The level right axis: horizontal and square to the (turned) viewing direction, on the
+        // side the camera's right was, so levelling a rolled camera keeps where it looks. Looking
+        // straight up or down, the turned right axis flattened (the plan view keeps its twist).
+        let mut x_yaw = z_yaw.cross(world_up);
+        if x_yaw.len() > 1e-6 {
+            x_yaw = x_yaw.normalized();
+            if x_yaw.dot(x_rot) < 0.0 {
+                x_yaw = -x_yaw;
+            }
+        } else {
+            x_yaw = Vec3::new(x_rot.x, x_rot.y, 0.0).normalized();
+            if x_yaw == Vec3::ZERO {
+                x_yaw = Vec3::new(1.0, 0.0, 0.0);
+            }
+        }
 
         let mut y_pitch = rotate_vec_around_axis(y_yaw, x_yaw, del).normalized();
         let mut z_pitch = rotate_vec_around_axis(z_yaw, x_yaw, del).normalized();
@@ -409,6 +420,16 @@ impl Camera3D {
 mod tests {
     use super::*;
     use crate::EPS;
+
+    /// Orbiting a rolled camera levels its horizon but keeps where it looks: a zero orbit (the
+    /// first frame of a drag) must not swing the view direction.
+    #[test]
+    fn orbiting_a_rolled_camera_keeps_its_direction() {
+        let rolled = Camera3D::from_view(Vec3::new(1.0, 1.0, 1.0), std::f64::consts::FRAC_PI_2);
+        let levelled = rolled.orbit(0.0, 0.0, true);
+        assert!(near3(levelled.z, rolled.z, 1e-9), "{:?} vs {:?}", levelled.z, rolled.z);
+        assert!(levelled.x.z.abs() < 1e-9, "the horizon is level: {:?}", levelled.x);
+    }
 
     fn near3(a: Vec3, b: Vec3, tol: f64) -> bool {
         (a - b).len() < tol
