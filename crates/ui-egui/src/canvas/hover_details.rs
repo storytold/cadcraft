@@ -112,6 +112,15 @@ fn polyline_segment(app: &CadApp, h: Handle, at: Option<Vec2>) -> Option<Option<
     }
 }
 
+/// The length along `points` in 3D, back to the first when `closed`.
+fn path_len(points: &[cadcraft_geom::Vec3], closed: bool) -> f64 {
+    let open: f64 = points.windows(2).map(|w| (w[1] - w[0]).len()).sum();
+    match (closed, points.first(), points.last()) {
+        (true, Some(a), Some(b)) => open + (*a - *b).len(),
+        _ => open,
+    }
+}
+
 /// The card's title and rows for object `h`, with the polyline segment under `at` (world).
 pub(super) fn describe(app: &CadApp, h: Handle, at: Option<Vec2>) -> Option<(String, Vec<(String, String)>, Option<usize>)> {
     let doc = app.session.doc().ok()?;
@@ -166,7 +175,23 @@ pub(super) fn describe(app: &CadApp, h: Handle, at: Option<Vec2>) -> Option<(Str
                 segment = Some(i);
             }
         }
-        EntityKind::Polyline3d(_) | EntityKind::Spline(_) | EntityKind::Helix(_) => rows.push(row(crate::tl!("Length"), f.len(curve_len()?))),
+        EntityKind::Spline(_) => rows.push(row(crate::tl!("Length"), f.len(curve_len()?))),
+        // These two leave the XY plane, and `Chain` measures in plan: measure along them in 3D.
+        EntityKind::Polyline3d(p) => rows.push(row(crate::tl!("Length"), f.len(path_len(&p.points, p.closed)))),
+        EntityKind::Helix(hx) => {
+            // Its fit points are a few per turn, too coarse for a length: sample it finely.
+            let n = (hx.turns.abs() * 360.0).ceil().clamp(64.0, 200_000.0) as usize;
+            let points: Vec<_> = (0..=n).map(|i| hx.point_at(i as f64 / n as f64)).collect();
+            rows.push(row(crate::tl!("Length"), f.len(path_len(&points, false))));
+            if hx.top_radius == hx.base_radius {
+                rows.push(row(crate::tl!("Radius"), f.len(hx.base_radius)));
+            } else {
+                rows.push(row(crate::tl!("Base radius"), f.len(hx.base_radius)));
+                rows.push(row(crate::tl!("Top radius"), f.len(hx.top_radius)));
+            }
+            rows.push(row(crate::tl!("Height"), f.len(hx.height)));
+            rows.push(row(crate::tl!("Turns"), f.num(hx.turns)));
+        }
         EntityKind::Point(pt) => {
             rows.push(row(crate::tl!("X"), f.len(pt.p.x)));
             rows.push(row(crate::tl!("Y"), f.len(pt.p.y)));
@@ -373,6 +398,33 @@ mod tests {
         let (_, rows) = card(s, None);
         assert!(close(number(&rows, "Length"), 10.0), "{rows:?}");
         assert!(rows.iter().all(|(l, _)| l != "Angle"), "{rows:?}");
+    }
+
+    /// A helix gets a card, and its length is the length along the coil: a turn of radius r
+    /// rising p is sqrt((2πr)² + p²) long, a little more than its circle.
+    #[test]
+    fn a_helix_shows_its_length_along_the_coil() {
+        let mut s = Session::new();
+        s.execute("helix", &json!({ "center": [0, 0], "baseRadius": 5, "topRadius": 5, "height": 12, "turns": 2 })).unwrap();
+        let (title, rows) = card(s, None);
+        assert_eq!(title, "Helix");
+        let (r, h, turns) = (number(&rows, "Radius"), number(&rows, "Height"), number(&rows, "Turns"));
+        let coil = turns * (std::f64::consts::TAU * r).hypot(h / turns);
+        let length = number(&rows, "Length");
+        assert!((length - coil).abs() < 0.01 * coil, "length {length}, coil {coil}");
+        assert!(length > turns * std::f64::consts::TAU * r, "longer than its circles");
+    }
+
+    /// A 3D polyline's length is measured along it, not in plan: a closed path up one side of a
+    /// box and back is longer than its plan, by the rises it makes.
+    #[test]
+    fn a_3d_polylines_length_includes_its_rises() {
+        let mut s = Session::new();
+        let v = |x, y, z| cadcraft_geom::Vec3::new(x, y, z);
+        let p = cadcraft_doc::Polyline3d { points: vec![v(0.0, 0.0, 0.0), v(30.0, 0.0, 0.0), v(30.0, 0.0, 40.0)], closed: true };
+        s.add_entity(EntityKind::Polyline3d(p)).unwrap();
+        let (_, rows) = card(s, None);
+        assert!(close(number(&rows, "Length"), 30.0 + 40.0 + 50.0), "{rows:?}");
     }
 
     #[test]

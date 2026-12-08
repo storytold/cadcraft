@@ -190,6 +190,9 @@ pub struct CanvasState {
     /// The layers frozen in the active viewport when the object and the cycling badge under the
     /// cursor were last worked out ([`cadcraft_engine::DocState::viewport_frozen`]).
     hover_frozen: Vec<String>,
+    /// The drawing (`DocState::uid`) `hover` was picked in: another drawing made active while the
+    /// pointer rests (a keyboard switch) repicks, so `hover` never names another drawing's object.
+    hover_doc: u64,
     /// Constraint glyphs for the parametric overlay (cached per drawing revision).
     pub param: crate::parametric::Cache,
     /// The primary-button press being held, when it was acted on (see [`press`]).
@@ -234,12 +237,12 @@ impl CanvasState {
         self.vp.key.and(self.vp.paper_bounds()).map(|b| (b, self.vp.builds))
     }
 
-    /// The rows of the open selection cycling list (screen rectangle, object), top to bottom.
     /// The details card for the object under the cursor: its title and (label, value) rows.
     pub fn hover_details(&self) -> Option<(&str, &[(String, String)])> {
         self.hover_details.as_ref().map(|t| (t.title.as_str(), t.rows.as_slice()))
     }
 
+    /// The rows of the open selection cycling list (screen rectangle, object), top to bottom.
     pub fn cycle_rows(&self) -> Vec<(Rect, Handle)> {
         self.cycle.as_ref().map(|c| c.rows.iter().copied().zip(c.items.iter().map(|(h, _, _)| *h)).collect()).unwrap_or_default()
     }
@@ -782,8 +785,16 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
         }
         _ => false,
     };
+    // So does which drawing is active, which can change while the pointer rests too.
+    let switched = match app.session.state() {
+        Ok(st) if st.uid != app.canvas.hover_doc => {
+            app.canvas.hover_doc = st.uid;
+            true
+        }
+        _ => false,
+    };
     if inside && selecting && app.session.pending_window.is_none() {
-        if (hover_pos != app.canvas.hover_at || refrozen)
+        if (hover_pos != app.canvas.hover_at || refrozen || switched)
             && let (Some(w), Ok(st)) = (raw_world, app.session.state())
         {
             let filter = app.session.settings.previewfilter;
