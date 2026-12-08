@@ -740,9 +740,10 @@ impl CadApp {
             // A name typed with the Greek keyboard layout active (ΨΛΟΣΕ for CLOSE) is the Latin name's
             // keys, unless it is a command of its own, as it is when the engine starts it: the
             // interface's own commands answer to it too (CLOSE asks about unsaved changes).
-            let name = cadcraft_engine::keyboard::latin_keys(first)
-                .filter(|_| !self.session.greek_word_is_a_command(first))
-                .unwrap_or_else(|| first.to_ascii_lowercase());
+            let command = first.trim_start_matches('_');
+            let name = cadcraft_engine::keyboard::latin_keys(command)
+                .filter(|_| !self.session.greek_word_is_a_command(command))
+                .unwrap_or_else(|| command.to_ascii_lowercase());
             // A typed command drops a paste still waiting for the clipboard (a typed paste is held anew below).
             if !first.is_empty() && !self.paste.running {
                 self.paste.cancel();

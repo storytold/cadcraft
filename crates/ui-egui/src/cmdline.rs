@@ -129,9 +129,13 @@ fn suggestions_in(session: &cadcraft_engine::Session, prefix: &str) -> Vec<Sugge
 /// Matching command names/aliases for AutoComplete. `is_own_command` tells whether a Greek-layout
 /// word is a command of its own rather than the Latin name its keys type.
 fn suggestions(prefix: &str, is_own_command: &dyn Fn(&str) -> bool) -> Vec<Suggestion> {
+    let global = prefix.starts_with('_');
+    let prefix = prefix.trim_start_matches('_');
     if prefix.is_empty() || prefix.contains(' ') {
         return Vec::new();
     }
+    // A dashed alias such as -LAYER must complete to its command-line spelling.
+    let completion = |id: &str, spelling: &str| (if global && spelling.starts_with('-') { spelling } else { id }).to_ascii_uppercase();
     // Typed with the Greek keyboard layout (ΛΙΝ), it completes as the Latin name (LINE), unless the word
     // as typed already names a command, alias or LISP command: that is what Enter runs.
     let typed = prefix.to_ascii_lowercase();
@@ -151,7 +155,7 @@ fn suggestions(prefix: &str, is_own_command: &dyn Fn(&str) -> bool) -> Vec<Sugge
     {
         let display =
             if spec.id == p { spec.id.to_ascii_uppercase() } else { format!("{} ({})", p.to_ascii_uppercase(), spec.id.to_ascii_uppercase()) };
-        out.push(Suggestion { id: spec.id.to_ascii_uppercase(), display, label: spec.label });
+        out.push(Suggestion { id: completion(spec.id, &p), display, label: spec.label });
         seen_ids.insert(spec.id);
     }
 
@@ -179,7 +183,7 @@ fn suggestions(prefix: &str, is_own_command: &dyn Fn(&str) -> bool) -> Vec<Sugge
     for (alias, c) in alias_matches {
         if seen_ids.insert(c.id) {
             out.push(Suggestion {
-                id: c.id.to_ascii_uppercase(),
+                id: completion(c.id, alias),
                 display: format!("{} ({})", alias.to_ascii_uppercase(), c.id.to_ascii_uppercase()),
                 label: c.label,
             });
@@ -1119,6 +1123,59 @@ mod autocomplete_tests {
         crate::framework::install_headless(&ctx);
         frame(app, &ctx, Vec::new());
         ctx
+    }
+
+    #[test]
+    fn prefixed_english_commands_submit_with_enter_and_space() {
+        use egui::Modifiers as M;
+        let commands = [("_LINE", "line"), ("_COPY", "copy"), ("_Rotate", "rotate"), ("_CIRCLE", "circle"), ("_MOVE", "move"), ("_-LAYER", "layer")];
+        for (name, id) in commands {
+            for accept in [vec![key(Key::Enter, M::NONE)], vec![key(Key::Space, M::NONE), egui::Event::Text(" ".into())]] {
+                let mut app = app();
+                app.ui.interface_language = crate::i18n::Preference::French;
+                let ctx = keyboard_context(&mut app);
+                app.cmd.buffer = name.into();
+                frame(&mut app, &ctx, accept);
+                assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some(id), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn prefixed_suggestions_can_be_submitted_or_completed_with_tab() {
+        use egui::Modifiers as M;
+        let mut app = app();
+        app.cmd.buffer = "_lin".into();
+        submit(&mut app);
+        assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("line"));
+        app.session.cancel();
+
+        app.cmd.buffer = "_cop".into();
+        assert_eq!(suggestions_in(&app.session, "_cop").first().map(|s| s.id.as_str()), Some("COPY"));
+        app.cmd.suggestion = Some(("_cop".into(), 0));
+        submit(&mut app);
+        assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("copy"));
+        app.session.cancel();
+
+        let ctx = keyboard_context(&mut app);
+        app.cmd.buffer = "_-lay".into();
+        frame(&mut app, &ctx, vec![key(Key::Tab, M::NONE)]);
+        assert_eq!(app.cmd.buffer, "-LAYER");
+        frame(&mut app, &ctx, vec![key(Key::Enter, M::NONE)]);
+        assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("layer"));
+        assert_eq!(app.cmdline("New"), None);
+        assert_eq!(app.cmdline("_field_notes"), None);
+        assert!(app.session.doc().unwrap().layer("_field_notes").is_some());
+    }
+
+    #[test]
+    fn prefixed_layer_alias_opens_the_layers_dialog() {
+        for name in ["LAYER", "la", "_lA"] {
+            let mut app = app();
+            app.cmd.buffer = name.into();
+            submit(&mut app);
+            assert_eq!(app.ui.dialog.as_deref(), Some("layers"));
+        }
     }
 
     #[test]
