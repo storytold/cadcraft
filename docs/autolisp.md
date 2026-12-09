@@ -241,15 +241,21 @@ and [`vlax-safearray-fill`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD
   variant of a three-double safearray; a put takes that variant or a list of two or three numbers.
   The drawing leaves out a group that holds its default, so a property the entity's list does not
   carry reads as its default: `Color` 256 (ByLayer), `Linetype` "BYLAYER", `Thickness` and
-  `Rotation` 0.0, `Normal` (0 0 1); `vlax-property-available-p` is T for them on an entity that
-  has the property. A `Rotation` is read from the first group 50, before the column groups an MTEXT
+  `Rotation` 0.0; `vlax-property-available-p` is T for them on an entity that has the property.
+  `Thickness` is a property of a LINE, POINT, CIRCLE, ARC or TEXT (the kinds the drawing keeps one
+  for). `Normal` is read only, and only on an entity whose list carries it: the drawing does not
+  keep an extrusion for most kinds, so there is no default to give. A `Rotation` is read from the first group 50, before the column groups an MTEXT
   may carry. An MTEXT's `TextString` is its whole text (its 250-character chunks joined), and a put
-  replaces all of it. Putting a `Color` index replaces a true colour the entity had. Layer and
+  replaces all of it; the drawing's caret encoding of an MTEXT (`^ `, `^I`, `^J`) is undone, so the
+  property is the text itself. Putting a `Color` index replaces a true colour the entity had. Layer and
   linetype names compare without regard to case. A colour or linetype the entity's list does not
   carry yet is inserted right after its layer group, inside the entity's common part, because a
   group placed after the subclass marker is not read back (storytold/cadcraft#3964); a thickness,
-  rotation or normal goes at the end of the list, and the read-back checks that the drawing kept
-  it. `vlax-property-available-p` takes the optional third argument: with it true, the property
+  thickness goes at the end of the list and a rotation before an MTEXT's column groups, and the
+  read-back checks that the drawing kept it. A value the drawing would turn into another one is
+  refused before the entity is touched: a number that is not finite, a `Radius` or `Height` of zero
+  or less, a `Color` outside 0 to 256. `vla-put-Layer` with a layer the drawing does not have makes
+  the layer, as `entmod` does (AutoCAD raises an error); the new layer is undone with the put. `vlax-property-available-p` takes the optional third argument: with it true, the property
   must also be one that can be changed.
 - **Writes:** a put changes the entity through the same path as `entmod` (validation, the drawing
   change, and the undo of the routine or command it runs in). A put on an entity on a locked layer
@@ -269,13 +275,15 @@ and [`vlax-safearray-fill`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD
   keeps the number of each released reference, so a release counts against the run's memory
   budget like text does: a loop that makes and releases references stops with "out of memory".
 - **Vlax-for:** `(vlax-for item collection expr...)` runs `foreach` over a collection's objects
-  (through CADCraft's own helper `cadcraft-vla-collection->list`, which is not a `vla-` name).
+  (through CADCraft's own helper `cadcraft-vla-collection->list`, which is not a `vla-` name). The
+  form calls the global `foreach` and that helper by name, so a routine that redefines either with
+  `defun` breaks `vlax-for`.
 - **Safearrays and variants:** `vlax-make-safearray`, `vlax-safearray-fill` (fills in place),
   `vlax-safearray->list`, `vlax-safearray-get-element`, `vlax-safearray-put-element`,
   `vlax-safearray-get-u-bound`, `vlax-safearray-get-l-bound`, `vlax-make-variant`,
   `vlax-variant-value`, `vlax-3d-point`, and the `vlax-vbInteger`, `vlax-vbDouble`, `vlax-vbString`,
   `vlax-vbLong`, `vlax-vbObject` and `vlax-vbVariant` type constants. A new array is filled with zero for the
-  numeric types (`vlax-vbInteger`, `vlax-vbDouble`), with "" for `vlax-vbString`, and with nil for
+  numeric types (`vlax-vbInteger`, `vlax-vbLong`, `vlax-vbDouble`), with "" for `vlax-vbString`, and with nil for
   objects and variants; any other type code is refused ("invalid safearray type"). The elements
   are not checked against the array's type. One-dimensional safearrays only: a second dimension
   is refused ("only one-dimensional safearrays are supported here"). A safearray's elements, and

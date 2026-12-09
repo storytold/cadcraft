@@ -455,7 +455,11 @@ fn a_property_at_its_default_is_read_and_written() {
     assert!(is_t(&mut s, "(vlax-property-available-p l 'Thickness)"));
     assert!(is_t(&mut s, "(= (vla-get-Thickness l) 0.0)"));
     assert!(is_t(&mut s, "(= (vla-get-Rotation tx) 0.0)"));
-    assert!(is_t(&mut s, "(equal (vlax-safearray->list (vlax-variant-value (vla-get-Normal c))) '(0.0 0.0 1.0))"));
+    // A normal has no default: the drawing keeps it for few kinds, so it is read only where the list has it.
+    assert!(!is_t(&mut s, "(vlax-property-available-p c 'Normal)"));
+    assert!(lisp(&mut s, "(vla-get-Normal c)").is_err());
+    assert!(lisp(&mut s, "(vla-put-Normal c '(0 0 -1))").unwrap_err().contains("no function definition"));
+    assert!(lisp(&mut s, "(vlax-put-property c 'Normal '(0 0 -1))").unwrap_err().contains("read-only"));
     // Writing it stores it, and the drawing keeps it.
     lisp(&mut s, "(vla-put-Thickness l 3.0) (vla-put-Rotation tx 0.5)").unwrap();
     assert!(is_t(&mut s, "(= (vla-get-Thickness l) 3.0)"));
@@ -509,4 +513,44 @@ fn paper_space_stays_on_the_displayed_layout_inside_a_viewport() {
     // Working in a viewport edits model space, but the tab shown is still Sheet2.
     s.execute("mspace", &json!({})).unwrap();
     assert_eq!(lisp(&mut s, "(vla-get-Count (vla-get-PaperSpace doc))").unwrap(), before);
+}
+
+#[test]
+fn a_value_the_drawing_would_change_is_refused_before_the_entity_is_touched() {
+    let mut s = session();
+    lisp(&mut s, "(entmake '((0 . \"CIRCLE\") (10 5 0 0) (40 . 2.0))) (setq c (vlax-ename->vla-object (entlast))) (setq o (vlax-ename->vla-object (entnext nil)))").unwrap();
+    // A negative or zero radius, an out-of-range colour: refused, and the circle and line are as they were.
+    assert!(lisp(&mut s, "(vla-put-Radius c -5)").unwrap_err().contains("above zero"));
+    assert!(lisp(&mut s, "(vla-put-Radius c 0)").unwrap_err().contains("above zero"));
+    assert!(is_t(&mut s, "(= (vla-get-Radius c) 2.0)"));
+    assert!(lisp(&mut s, "(vla-put-Color o 65537)").unwrap_err().contains("0 to 256"));
+    assert!(lisp(&mut s, "(vla-put-Color o -1)").unwrap_err().contains("0 to 256"));
+    assert!(is_t(&mut s, "(= (vla-get-Color o) 256)"));
+    assert!(lisp(&mut s, "(vla-put-Radius c (/ 1.0e200 1.0e-200))").is_err());
+    assert!(is_t(&mut s, "(= (vla-get-Radius c) 2.0)"));
+}
+
+#[test]
+fn an_mtext_with_a_caret_reads_back_as_written() {
+    let mut s = session();
+    lisp(&mut s, "(entmake '((0 . \"MTEXT\") (10 0 0 0) (40 . 2.5) (1 . \"x\"))) (setq m (vlax-ename->vla-object (entlast)))").unwrap();
+    lisp(&mut s, "(vla-put-TextString m \"1^2\ttab\")").unwrap();
+    assert!(is_t(&mut s, "(equal (vla-get-TextString m) \"1^2\ttab\")"));
+}
+
+#[test]
+fn a_thickness_is_a_property_only_of_the_kinds_that_keep_one() {
+    let mut s = session();
+    lisp(&mut s, "(entmake '((0 . \"MTEXT\") (10 0 0 0) (40 . 2.5) (1 . \"x\"))) (setq m (vlax-ename->vla-object (entlast)))").unwrap();
+    assert!(!is_t(&mut s, "(vlax-property-available-p m 'Thickness)"));
+    assert!(lisp(&mut s, "(vla-put-Thickness m 5.0)").unwrap_err().contains("not available"));
+}
+
+#[test]
+fn a_point_that_is_not_finite_is_refused_before_the_entity_is_touched() {
+    let mut s = session();
+    lisp(&mut s, "(setq o (vlax-ename->vla-object (entnext nil)))").unwrap();
+    let err = lisp(&mut s, "(vla-put-EndPoint o (list 1.0 (/ 1.0e200 1.0e-200) 0.0))").unwrap_err();
+    assert!(err.contains("finite"), "{err}");
+    assert!(is_t(&mut s, "(equal (vlax-safearray->list (vlax-variant-value (vla-get-EndPoint o))) '(10.0 0.0 0.0))"));
 }

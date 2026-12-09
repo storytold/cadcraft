@@ -251,21 +251,8 @@ const PROPS: &[&str] = &[
 ];
 
 /// The properties a `vla-put-` may write.
-const WRITABLE: &[&str] = &[
-    "LAYER",
-    "LINETYPE",
-    "COLOR",
-    "CENTER",
-    "INSERTIONPOINT",
-    "STARTPOINT",
-    "ENDPOINT",
-    "NORMAL",
-    "RADIUS",
-    "HEIGHT",
-    "ROTATION",
-    "THICKNESS",
-    "TEXTSTRING",
-];
+const WRITABLE: &[&str] =
+    &["LAYER", "LINETYPE", "COLOR", "CENTER", "INSERTIONPOINT", "STARTPOINT", "ENDPOINT", "RADIUS", "HEIGHT", "ROTATION", "THICKNESS", "TEXTSTRING"];
 
 /// The methods this subset has (upper case).
 const METHODS: &[&str] = &["REGEN", "OBJECTIDTOOBJECT", "ITEM"];
@@ -482,7 +469,7 @@ fn point_variant(p: &[f64]) -> Result<Value, LispError> {
 /// The properties an entity answers with a default when its list has no group for them (the writer
 /// leaves out a group that holds its default).
 fn has_default(prop: &str) -> bool {
-    matches!(prop, "COLOR" | "LINETYPE" | "THICKNESS" | "ROTATION" | "NORMAL")
+    matches!(prop, "COLOR" | "LINETYPE" | "THICKNESS" | "ROTATION")
 }
 
 /// The index of the group `code` of the property in the entity's list. A text's rotation is the
@@ -500,7 +487,29 @@ fn mtext_text(items: &[Value]) -> String {
             .filter(move |p| p.car().as_number() == Some(c))
             .filter_map(|p| if let Value::Str(t) = p.cdr() { Some(t.to_string()) } else { None })
     };
-    part(3.0).chain(part(1.0)).collect()
+    let raw: String = part(3.0).chain(part(1.0)).collect();
+    // The drawing stores an MTEXT's text with `^ ` for a caret, `^I` for a tab and `^J` for a line
+    // break; the property gives the text itself.
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, chars.peek().copied()) {
+            ('^', Some(' ')) => {
+                chars.next();
+                out.push('^');
+            }
+            ('^', Some('I')) => {
+                chars.next();
+                out.push('\t');
+            }
+            ('^', Some('J')) => {
+                chars.next();
+                out.push('\n');
+            }
+            (c, _) => out.push(c),
+        }
+    }
+    out
 }
 
 /// A DXF group an entity property reads and writes, and what kind of value it holds.
@@ -530,6 +539,10 @@ fn has_property(prop: &str, kind: &str) -> bool {
         "INSERTIONPOINT" => matches!(kind, "TEXT" | "MTEXT" | "INSERT" | "ATTRIB" | "ATTDEF"),
         "RADIUS" => matches!(kind, "CIRCLE" | "ARC"),
         "HEIGHT" => matches!(kind, "TEXT" | "MTEXT" | "ATTRIB" | "ATTDEF"),
+        // The kinds the drawing writes a thickness (group 39) for.
+        "THICKNESS" => matches!(kind, "LINE" | "POINT" | "CIRCLE" | "ARC" | "TEXT"),
+        // A normal is read only where the entity's list carries it (the drawing keeps it for few kinds).
+        "NORMAL" => !kind.is_empty(),
         "ROTATION" => matches!(kind, "TEXT" | "MTEXT" | "INSERT" | "ATTRIB" | "ATTDEF"),
         "TEXTSTRING" => matches!(kind, "TEXT" | "MTEXT" | "ATTRIB" | "ATTDEF"),
         _ => true,
@@ -607,7 +620,6 @@ fn get(ctx: &mut Ctx<'_>, o: &Vla, prop: &str) -> Result<Value, LispError> {
                         (None, _) if prop == "LINETYPE" => Ok(Value::str("BYLAYER")),
                         (None, _) if prop == "COLOR" => Ok(Value::Int(256)),
                         (None, _) if matches!(prop, "THICKNESS" | "ROTATION") => Ok(Value::Real(0.0)),
-                        (None, _) if prop == "NORMAL" => point_variant(&[0.0, 0.0, 1.0]),
                         (None, _) => Err(LispError::new(format!("property {prop} is not available for this object"))),
                     }
                 }
@@ -629,15 +641,33 @@ fn put(ctx: &mut Ctx<'_>, o: &Vla, prop: &str, v: &Value) -> Result<(), LispErro
     if crate::cmd::curves::is_locked(ctx.s, h) {
         return Err(LispError::new("the object is on a locked layer"));
     }
-    let Some((code, kind)) = group_of(prop) else { return Err(LispError::new(format!("property {prop} is read-only for this object"))) };
+    let Some((code, kind)) = group_of(prop).filter(|_| WRITABLE.contains(&prop)) else {
+        return Err(LispError::new(format!("property {prop} is read-only for this object")));
+    };
     let new = match kind {
-        Kind::Point => Value::point(&point_of(v).ok_or_else(|| LispError::bad_arg("point", v))?),
+        Kind::Point => {
+            let p = point_of(v).ok_or_else(|| LispError::bad_arg("point", v))?;
+            if !p.iter().all(|x| x.is_finite()) {
+                return Err(LispError::new(format!("{prop} needs finite numbers")));
+            }
+            Value::point(&p)
+        }
         Kind::Str if matches!(v, Value::Str(_)) => v.clone(),
         Kind::Str => return Err(LispError::bad_arg("stringp", v)),
         Kind::Int if matches!(v, Value::Int(_)) => v.clone(),
         Kind::Int => return Err(LispError::bad_arg("fixp", v)),
         Kind::Real => Value::Real(v.as_number().ok_or_else(|| LispError::bad_arg("numberp", v))?),
     };
+    // A value the drawing would change into another one (it takes the size of a radius, keeps the
+    // low 16 bits of a colour) is refused here, before the entity is touched.
+    match &new {
+        Value::Real(x) if !x.is_finite() => return Err(LispError::new(format!("{prop} needs a finite number"))),
+        Value::Real(x) if matches!(prop, "RADIUS" | "HEIGHT") && *x <= 0.0 => {
+            return Err(LispError::new(format!("{prop} must be above zero")));
+        }
+        Value::Int(c) if prop == "COLOR" && !(0..=256).contains(c) => return Err(LispError::new("a colour is an index from 0 to 256")),
+        _ => {}
+    }
     let list = dxf_list(ctx, h)?;
     if !has_property(prop, &kind_of(&list)) {
         return Err(LispError::new(format!("property {prop} is not available for this object")));
@@ -667,7 +697,10 @@ fn put(ctx: &mut Ctx<'_>, o: &Vla, prop: &str, v: &Value) -> Result<(), LispErro
                 let layer = items.iter().position(|p| p.car().as_number() == Some(8.0));
                 Some(layer.map_or(0, |i| i + 1))
             }
-            "THICKNESS" | "ROTATION" | "NORMAL" => Some(items.len()),
+            // A rotation goes before an MTEXT's column groups (the reader takes a 50 after its 75 as a
+            // column height), the others at the end of the list.
+            "ROTATION" => Some(items.iter().position(|p| p.car().as_number() == Some(75.0)).unwrap_or(items.len())),
+            "THICKNESS" => Some(items.len()),
             _ => None,
         };
         if let Some(at) = at {
