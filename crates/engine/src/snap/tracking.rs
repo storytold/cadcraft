@@ -18,7 +18,7 @@ use cadcraft_doc::{Drawing, Prim, Space};
 use cadcraft_geom::{Ellipse, Line, PI, Segment, TAU, Vec2, angle_in_sweep, intersect_ext, norm_angle};
 use serde::Serialize;
 
-use super::{SnapHit, mode};
+use super::{Neighborhood, SnapHit, mode};
 
 /// The most points kept acquired (as AutoCAD: seven).
 pub const MAX_ACQUIRED: usize = 7;
@@ -238,7 +238,7 @@ fn same_shape(a: &PathShape, b: &PathShape) -> bool {
 pub struct TrackConfig {
     /// OTRACK (F11): acquired points send alignment paths.
     pub otrack: bool,
-    /// Running object snaps (OSMODE, with the F3 off bit).
+    /// Running object snaps with the F3 off bit and the effective object snap filters.
     pub osmode: u32,
     /// Directions (radians) polar tracking follows from the base point; empty when polar is off
     /// or ortho is on.
@@ -269,7 +269,7 @@ impl TrackConfig {
         let track_angles = if s.polar_flags & polarmode::TRACK_POLAR != 0 { absolute } else { orthogonal(ucs) };
         TrackConfig {
             otrack: s.otrack,
-            osmode: s.osmode,
+            osmode: s.object_snap_modes(s.osmode),
             polar_angles: if s.polarmode && !s.orthomode { polar } else { Vec::new() },
             track_angles,
             shift_acquire: s.polar_flags & polarmode::SHIFT_ACQUIRE != 0,
@@ -563,8 +563,8 @@ impl Tracker {
         // 2. A path crossing an object.
         if cfg.running(mode::INT | mode::APP) {
             let ix = crate::spatial::index(d, space);
-            let prims = super::gather_in(d, space, &ix, cursor, aperture, mode::NEA, frozen, None).map(|(_, p, _)| p).unwrap_or_default();
-            for prim in prims.iter().take(200) {
+            let near_geometry = super::gather_in(d, space, &ix, cursor, aperture, mode::NEA, frozen, None).map(|(_, p, _)| p).unwrap_or_default();
+            for prim in near_geometry.prims.iter().take(200) {
                 let extend = cfg.running(mode::APP) && super::extendable(prim);
                 for seg in super::prim_segments(prim) {
                     let seg = super::fix_circle(&seg);
@@ -632,8 +632,9 @@ pub(crate) fn candidate_with_frozen(
         return None;
     }
     let ix = crate::spatial::index(d, space);
-    let prims = super::gather_in(d, space, &ix, cursor, aperture, mode::NEA, frozen, None).map(|(_, p, _)| p).unwrap_or_default();
-    candidate_from_prims(cursor, hit, aperture, cfg, base, &prims)
+    let modes = mode::NEA | (cfg.osmode & (mode::EXT | mode::IGNORE_DIM_ENDS));
+    let near_geometry = super::gather_in(d, space, &ix, cursor, aperture, modes, frozen, None).map(|(_, p, _)| p).unwrap_or_default();
+    candidate_from_prims(cursor, hit, aperture, cfg, base, &near_geometry)
 }
 
 pub(crate) fn candidate_with_prims(
@@ -642,12 +643,12 @@ pub(crate) fn candidate_with_prims(
     aperture: f64,
     cfg: &TrackConfig,
     base: Option<Vec2>,
-    prims: &[Prim],
+    near: &Neighborhood,
 ) -> Option<Acquired> {
     if !can_acquire(cursor, aperture, cfg) {
         return None;
     }
-    candidate_from_prims(cursor, hit, aperture, cfg, base, prims)
+    candidate_from_prims(cursor, hit, aperture, cfg, base, near)
 }
 
 fn can_acquire(cursor: Vec2, aperture: f64, cfg: &TrackConfig) -> bool {
@@ -660,10 +661,10 @@ fn candidate_from_prims(
     aperture: f64,
     cfg: &TrackConfig,
     base: Option<Vec2>,
-    prims: &[Prim],
+    near: &Neighborhood,
 ) -> Option<Acquired> {
     let hit = hit.filter(|h| h.deferred.is_none() && h.mode != mode::NEA && h.point.is_finite());
-    let ext_end = if cfg.running(mode::EXT) { extension_near(prims, hit.map_or(cursor, |h| h.point), aperture) } else { None };
+    let ext_end = if cfg.running(mode::EXT) { extension_near(near, hit.map_or(cursor, |h| h.point), aperture) } else { None };
     if let Some((at, ext)) = ext_end
         && hit.is_none_or(|h| h.point.dist(at) <= cadcraft_geom::EPS * (1.0 + at.len()))
     {
@@ -672,7 +673,8 @@ fn candidate_from_prims(
     if let Some(h) = hit {
         return cfg.otrack.then_some(Acquired::Point { at: h.point, name: h.name, ext: None });
     }
-    let (prim, at) = prims
+    let (prim, at) = near
+        .prims
         .iter()
         .filter(|p| super::extendable(p))
         .filter_map(|p| {
@@ -752,9 +754,9 @@ fn extension_ends(prim: &Prim) -> Vec<(Vec2, PathShape)> {
 }
 
 /// The open end nearest `p` within `aperture` and the extension path from it.
-fn extension_near(prims: &[Prim], p: Vec2, aperture: f64) -> Option<(Vec2, PathShape)> {
+fn extension_near(near: &Neighborhood, p: Vec2, aperture: f64) -> Option<(Vec2, PathShape)> {
     let mut best: Option<(f64, Vec2, PathShape)> = None;
-    for (end, shape) in prims.iter().flat_map(extension_ends) {
+    for (end, shape) in near.with_endpoints().flat_map(extension_ends) {
         let dd = end.dist(p);
         if !dd.is_finite() || dd > aperture || best.as_ref().is_some_and(|(bd, ..)| *bd <= dd) {
             continue;
@@ -835,10 +837,10 @@ impl crate::Session {
         // Polar angles relative to the last segment when the base point is where it ends.
         let last = self.last_segment.filter(|(_, b)| q.base.is_some_and(|base| base.near(*b, 1e-9 * (1.0 + b.len())))).map(|(a, b)| a.angle_to(b));
         let cfg = TrackConfig::relative_to(&s, angbase, last);
-        let osmode = s.object_snap_modes(s.osmode);
+        let osmode = cfg.osmode;
         let ix = crate::spatial::index(&doc, &space);
         let (hit, near_prims) = super::osnap_with_neighborhood(&doc, &space, &ix, raw, q.aperture, osmode, q.base, q.deferred, &frozen);
-        let cand = match (osmode & mode::HATCH, near_prims.as_deref()) {
+        let cand = match (osmode & mode::HATCH, near_prims.as_ref()) {
             (0, Some(prims)) => candidate_with_prims(raw, hit.as_ref(), q.aperture, &cfg, q.base, prims),
             _ => candidate_with_frozen(&doc, &space, raw, hit.as_ref(), q.aperture, &cfg, q.base, &frozen),
         };

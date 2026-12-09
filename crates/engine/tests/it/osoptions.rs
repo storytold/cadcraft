@@ -114,6 +114,29 @@ fn only_extension_endpoints_are_filtered_and_cycling_obeys_the_filter() {
     assert!(pick(&mut s, p, mode::END).unwrap().point.near(p, 1e-9));
 }
 
+#[test]
+fn extension_tracking_respects_dimension_endpoint_filter() {
+    // Toggle the hatch bit as well to exercise both the reused and separately gathered geometry.
+    for bits in [7, 6, 3, 2] {
+        let (mut s, _, points) = fixture();
+        set(&mut s, "OSOPTIONS", json!(bits));
+        s.settings.osmode = mode::END | mode::EXT;
+        let tip = points[1];
+        let ordinary = Vec2::new(20.0, 3.0);
+        s.execute("line", &json!({"points": [[ordinary.x,ordinary.y], [25,3]]})).unwrap();
+        let mut q = CursorQuery { base: None, deferred: false, corner: false, aperture: 0.05, tol: 0.01, now: 0.0, shift: false };
+        for (point, eligible) in [(tip, bits & 4 == 0), (ordinary, true)] {
+            s.tracking.clear();
+            s.snap_cursor(point, &q);
+            q.now += snap::tracking::DWELL + 0.1;
+            s.snap_cursor(point, &q);
+            let acquired =
+                s.tracking.acquired.iter().any(|a| matches!(a, snap::tracking::Acquired::Point { at, ext: Some(_), .. } if at.near(point, 1e-9)));
+            assert_eq!(acquired, eligible, "extension path at {point:?} with OSOPTIONS={bits}");
+        }
+    }
+}
+
 /// An excluded override keeps the point prompt open until a valid snap can be picked.
 #[test]
 fn typed_endpoint_override_uses_the_same_filter() {
@@ -136,10 +159,15 @@ fn typed_endpoint_override_uses_the_same_filter() {
 /// Compares imported block lines with the geometry derived from the dimension definition.
 #[test]
 fn imported_dimension_blocks_filter_extension_lines_but_keep_dimension_lines() {
-    let (mut s, h, points) = fixture();
+    let (mut s, h, _) = fixture();
     let d = s.doc_mut().unwrap();
     let EntityKind::Dimension(dm) = &d.entity(h).unwrap().kind else { panic!("dimension fixture") };
-    let g = cadcraft_render::dimension_in(d, dm);
+    let mut g = cadcraft_render::dimension_in(d, dm);
+    let extension = &mut g.lines[g.extension_lines[0]];
+    let direction = (extension[1] - extension[0]).normalized();
+    extension[1] += direction;
+    let end = extension[1];
+    let points: Vec<_> = g.extension_lines.iter().flat_map(|&i| [g.lines[i][0], g.lines[i][1]]).collect();
     let mut block = Block::new("DIMGEOM");
     for line in &g.lines {
         for pair in line.windows(2) {
@@ -153,9 +181,6 @@ fn imported_dimension_blocks_filter_extension_lines_but_keep_dimension_lines() {
     }
     // A separate segment in the same dimension block lies on the extension's infinite axis,
     // but beyond its actual endpoints; it remains a normal Endpoint target.
-    let extension = &g.lines[g.extension_lines[0]];
-    let end = *extension.last().unwrap();
-    let direction = (end - extension[0]).normalized();
     let separate = end + direction * 2.0;
     let other = end + direction * 3.0;
     block.entities.push(Entity {
@@ -177,6 +202,15 @@ fn imported_dimension_blocks_filter_extension_lines_but_keep_dimension_lines() {
     }
     assert_eq!(pick(&mut s, Vec2::new(10.0, 3.0), mode::END).unwrap().point, Vec2::new(10.0, 3.0));
     assert!(pick(&mut s, separate, mode::END).is_some_and(|hit| hit.point.near(separate, 1e-9)), "a disjoint collinear segment stays snappable");
+    let modes = s.settings.object_snap_modes(mode::END);
+    assert!(snap::osnap_all(s.doc().unwrap(), &Space::Model, end, 0.05, modes, None, false).is_empty());
+    s.cmdline("line").unwrap();
+    s.cmdline("end").unwrap();
+    s.cmdline(&format!("{},{}", end.x, end.y)).unwrap();
+    assert!(s.prompt_text().ends_with("Endpoint of:"));
+    set(&mut s, "OSOPTIONS", json!(3));
+    s.cmdline(&format!("{},{}", end.x, end.y)).unwrap();
+    assert_eq!(s.current_prompt().unwrap().base, Some(end));
 }
 
 #[test]

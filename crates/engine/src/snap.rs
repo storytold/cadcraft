@@ -322,17 +322,17 @@ pub(crate) fn osnap_with_neighborhood(
     base: Option<Vec2>,
     deferred: bool,
     frozen: &[String],
-) -> (Option<SnapHit>, Option<Vec<Prim>>) {
+) -> (Option<SnapHit>, Option<Neighborhood>) {
     if !has_snap_modes(osmode) || !cursor.is_finite() || !(aperture.is_finite() && aperture > 0.0) {
         return (None, None);
     }
-    let (mut best, near_prims) = match osnap_in_with_prims(d, space, ix, cursor, aperture, osmode, base, deferred, frozen, None) {
+    let (mut best, near) = match osnap_in_with_prims(d, space, ix, cursor, aperture, osmode, base, deferred, frozen, None) {
         Some((hit, prims)) => (hit, Some(prims)),
         None => (None, None),
     };
     let views = viewport::near(d, space, cursor, aperture);
     if views.is_empty() {
-        return (best.map(|(h, _)| h), near_prims);
+        return (best.map(|(h, _)| h), near);
     }
     let model = Space::Model;
     let model_ix = crate::spatial::index(d, &model);
@@ -343,19 +343,19 @@ pub(crate) fn osnap_with_neighborhood(
         if !model_cursor.is_finite() || !(model_aperture.is_finite() && model_aperture > 0.0) || model_base.is_some_and(|p| !p.is_finite()) {
             continue;
         }
-        let Some((cands, prims, src)) = collect_in(d, &model, &model_ix, model_cursor, model_aperture, osmode, &view.viewport.frozen_layers) else {
+        let Some((cands, near, src)) = collect_in(d, &model, &model_ix, model_cursor, model_aperture, osmode, &view.viewport.frozen_layers) else {
             continue;
         };
         let clip = Some(view.model_clip);
         // The rank was found in model units: paper units are model units times the scale.
         let project = |(h, r): (SnapHit, Rank)| Some((view.hit(h)?, Rank { score: r.score * view.scale, ..r }));
-        let first = finish(cands.clone(), &prims, &src, model_cursor, model_aperture, osmode, model_base, deferred, clip);
+        let first = finish(cands.clone(), &near.prims, &src, model_cursor, model_aperture, osmode, model_base, deferred, clip);
         // The model clip is the box round the viewport as the model sees it, larger than the
         // viewport when it is twisted: a snap inside it can still fall off the viewport. Then the
         // best of the others that is on it, as Tab ranks them.
         let hit = first.and_then(|f| {
             project(f).or_else(|| {
-                finish_all(cands, &prims, &src, model_cursor, model_aperture, osmode, model_base, deferred, clip).into_iter().find_map(project)
+                finish_all(cands, &near.prims, &src, model_cursor, model_aperture, osmode, model_base, deferred, clip).into_iter().find_map(project)
             })
         });
         if let Some((hit, rank)) = hit
@@ -364,7 +364,7 @@ pub(crate) fn osnap_with_neighborhood(
             best = Some((hit, rank));
         }
     }
-    (best.map(|(h, _)| h), near_prims)
+    (best.map(|(h, _)| h), near)
 }
 
 /// How a hit ranks against the hits of another space (paper space, another viewport) and, for
@@ -399,10 +399,10 @@ fn osnap_in_with_prims(
     deferred: bool,
     frozen: &[String],
     clip: Option<Bounds2>,
-) -> Option<(Option<(SnapHit, Rank)>, Vec<Prim>)> {
-    let (cands, near_prims, src) = collect_in(d, space, ix, cursor, aperture, osmode, frozen)?;
-    let hit = finish(cands, &near_prims, &src, cursor, aperture, osmode, base, deferred, clip);
-    Some((hit, near_prims))
+) -> Option<(Option<(SnapHit, Rank)>, Neighborhood)> {
+    let (cands, near, src) = collect_in(d, space, ix, cursor, aperture, osmode, frozen)?;
+    let hit = finish(cands, &near.prims, &src, cursor, aperture, osmode, base, deferred, clip);
+    Some((hit, near))
 }
 
 /// Every snap of `osmode` under the aperture round `cursor`, best first: Tab cycles through
@@ -431,8 +431,8 @@ pub fn osnap_all_with_frozen(
     }
     let ix = crate::spatial::index(d, space);
     let mut out: Vec<(SnapHit, Rank)> = Vec::new();
-    if let Some((cands, prims, src)) = collect_in(d, space, &ix, cursor, aperture, osmode, frozen) {
-        out = finish_all(cands, &prims, &src, cursor, aperture, osmode, base, deferred, None);
+    if let Some((cands, near, src)) = collect_in(d, space, &ix, cursor, aperture, osmode, frozen) {
+        out = finish_all(cands, &near.prims, &src, cursor, aperture, osmode, base, deferred, None);
     }
     let model = Space::Model;
     let views = viewport::near(d, space, cursor, aperture);
@@ -443,10 +443,10 @@ pub fn osnap_all_with_frozen(
             if !mc.is_finite() || !(ma.is_finite() && ma > 0.0) || mb.is_some_and(|p| !p.is_finite()) {
                 continue;
             }
-            let Some((cands, prims, src)) = collect_in(d, &model, &model_ix, mc, ma, osmode, &view.viewport.frozen_layers) else { continue };
+            let Some((cands, near, src)) = collect_in(d, &model, &model_ix, mc, ma, osmode, &view.viewport.frozen_layers) else { continue };
             // The rank was found in model units: paper units are model units times the scale.
             out.extend(
-                finish_all(cands, &prims, &src, mc, ma, osmode, mb, deferred, Some(view.model_clip))
+                finish_all(cands, &near.prims, &src, mc, ma, osmode, mb, deferred, Some(view.model_clip))
                     .into_iter()
                     .filter_map(|(h, r)| Some((view.hit(h)?, Rank { score: r.score * view.scale, ..r }))),
             );
@@ -479,16 +479,16 @@ fn collect_in(
     aperture: f64,
     osmode: u32,
     frozen: &[String],
-) -> Option<(Vec<(u32, Vec2)>, Vec<Prim>, Sources)> {
-    let (mut cands, near_prims, mut src) = gather_in(d, space, ix, cursor, aperture, osmode, frozen, None)?;
+) -> Option<(Vec<(u32, Vec2)>, Neighborhood, Sources)> {
+    let (mut cands, near, mut src) = gather_in(d, space, ix, cursor, aperture, osmode, frozen, None)?;
     // Intersections between nearby primitives; Apparent Intersection also where their extensions
     // meet (lines extended, arcs as full circles: in 2D, the "apparent" crossing of objects
     // that don't reach each other).
     if osmode & (mode::INT | mode::APP) != 0 {
-        let mut segs: Vec<Vec<Segment>> = near_prims.iter().take(200).map(prim_segments).collect();
+        let mut segs: Vec<Vec<Segment>> = near.prims.iter().take(200).map(prim_segments).collect();
         let probe = finite_intersection_probe(cursor, aperture);
         for (i, segments) in segs.iter_mut().enumerate() {
-            let preserves_app = osmode & mode::APP != 0 && near_prims.get(i).is_some_and(extendable);
+            let preserves_app = osmode & mode::APP != 0 && near.prims.get(i).is_some_and(extendable);
             if !preserves_app {
                 segments.retain(|segment| segment_may_intersect_probe(segment, probe.as_ref()));
             }
@@ -497,7 +497,7 @@ fn collect_in(
         for i in 0..segs.len() {
             for j in i + 1..segs.len() {
                 // Extending a tessellated ellipse or spline chord means nothing.
-                let extend = osmode & mode::APP != 0 && [i, j].iter().all(|k| near_prims.get(*k).is_some_and(extendable));
+                let extend = osmode & mode::APP != 0 && [i, j].iter().all(|k| near.prims.get(*k).is_some_and(extendable));
                 for a in segs.get(i).into_iter().flatten() {
                     for b in segs.get(j).into_iter().flatten() {
                         for x in intersect_ext(&fix_circle(a), &fix_circle(b), false) {
@@ -519,7 +519,7 @@ fn collect_in(
             }
         }
     }
-    Some((cands, near_prims, src))
+    Some((cands, near, src))
 }
 
 fn finite_intersection_probe(cursor: Vec2, aperture: f64) -> Option<Bounds2> {
@@ -595,7 +595,7 @@ pub(crate) fn nearest_with_direction(
     skip: Handle,
 ) -> Option<(Vec2, Vec2)> {
     let ix = crate::spatial::index(d, space);
-    let (_, prims, _) = gather_in(d, space, &ix, cursor, aperture, 0, frozen, Some(skip))?;
+    let (_, near, _) = gather_in(d, space, &ix, cursor, aperture, 0, frozen, Some(skip))?;
     let mut best: Option<(f64, Vec2, Vec2)> = None;
     let mut consider = |at: Vec2, dir: Vec2| {
         let dd = at.dist(cursor);
@@ -603,7 +603,7 @@ pub(crate) fn nearest_with_direction(
             best = Some((dd, at, dir * (1.0 / dir.len())));
         }
     };
-    for p in prims.iter().take(2000) {
+    for p in near.prims.iter().take(2000) {
         if let Prim::Circle(c) = p {
             let at = c.closest(cursor);
             consider(at, (at - c.center).perp());
@@ -643,10 +643,10 @@ pub(crate) fn gather_in(
     osmode: u32,
     frozen: &[String],
     skip: Option<Handle>,
-) -> Option<(Vec<(u32, Vec2)>, Vec<Prim>, Sources)> {
+) -> Option<(Vec<(u32, Vec2)>, Neighborhood, Sources)> {
     let probe = Bounds2::new(cursor, cursor).expand(aperture);
     let mut cands: Vec<(u32, Vec2)> = Vec::new();
-    let mut near_prims: Vec<Prim> = Vec::new();
+    let mut near = Neighborhood::default();
     let mut src = Sources::default();
     let mut count = 0usize;
     let mut budget = MAX_BLOCK_LEAVES;
@@ -688,7 +688,7 @@ pub(crate) fn gather_in(
             }
         }
         let own = Some(SnapSource { handle: e.handle, leaf: None });
-        let mut sink = Sink { osmode, aperture, probe, cands: &mut cands, near: &mut near_prims };
+        let mut sink = Sink { osmode, aperture, probe, cands: &mut cands, near: &mut near };
         // A record kept as read snaps to its graphics one by one, below.
         if !matches!(e.kind, EntityKind::Unknown(_)) {
             sink.object(&e.kind, None);
@@ -711,9 +711,9 @@ pub(crate) fn gather_in(
             });
         }
         src.cands.resize(cands.len(), own);
-        src.prims.resize(near_prims.len(), own);
+        src.prims.resize(near.prims.len(), own);
     }
-    Some((cands, near_prims, src))
+    Some((cands, near, src))
 }
 
 /// The snaps on the objects inside the block reference `ins` of the drawing's object `handle`
@@ -747,14 +747,14 @@ fn leaf_with_source(
     src: &mut Sources,
 ) {
     let own = Some(SnapSource { handle, leaf: None });
-    let (c0, p0) = (sink.cands.len(), sink.near.len());
+    let (c0, p0) = (sink.cands.len(), sink.near.prims.len());
     sink.object(&be.kind, Some(BlockPlacement { world: *m, dimension: scope }));
     let leaf = z.zip(m.inverse()).map(|((z0, zs), to_block)| BlockLeaf { handle: be.handle, to_block, z0, zs });
     let from = Some(SnapSource { handle, leaf });
     src.cands.resize(c0, own);
     src.cands.resize(sink.cands.len(), from);
     src.prims.resize(p0, own);
-    src.prims.resize(sink.near.len(), from);
+    src.prims.resize(sink.near.prims.len(), from);
 }
 
 /// Picks the best of the gathered candidates, adding the base-dependent and deferred snaps, with
@@ -1053,13 +1053,34 @@ struct BlockPlacement<'a> {
     dimension: Option<(&'a cadcraft_render::DimGeometry, Mat3)>,
 }
 
+/// Nearby geometry for snapping and tracking. A dimension extension line still supplies
+/// a nearest point even when neither endpoint may be acquired for an extension path.
+#[derive(Default)]
+pub(crate) struct Neighborhood {
+    prims: Vec<Prim>,
+    filtered_ends: Vec<usize>,
+}
+
+impl Neighborhood {
+    fn push(&mut self, prim: Prim, filter_ends: bool) {
+        if filter_ends {
+            self.filtered_ends.push(self.prims.len());
+        }
+        self.prims.push(prim);
+    }
+
+    fn with_endpoints(&self) -> impl Iterator<Item = &Prim> {
+        self.prims.iter().enumerate().filter(|(i, _)| self.filtered_ends.binary_search(i).is_err()).map(|(_, p)| p)
+    }
+}
+
 /// Collects snap candidates and the primitives near the cursor.
 struct Sink<'a> {
     osmode: u32,
     aperture: f64,
     probe: Bounds2,
     cands: &'a mut Vec<(u32, Vec2)>,
-    near: &'a mut Vec<Prim>,
+    near: &'a mut Neighborhood,
 }
 
 impl Sink<'_> {
@@ -1180,7 +1201,7 @@ impl Sink<'_> {
             }
             Prim::Fill(_) => {}
         }
-        self.near.push(p);
+        self.near.push(p, extension);
     }
 
     fn closed_centroid(&mut self, kind: &EntityKind, at: &impl Fn(Vec2) -> Vec2) {
@@ -1200,7 +1221,7 @@ impl Sink<'_> {
 
 impl Sink<'_> {
     fn filter_dimension_ends(&self) -> bool {
-        self.osmode & (mode::END | mode::IGNORE_DIM_ENDS) == (mode::END | mode::IGNORE_DIM_ENDS)
+        self.osmode & mode::IGNORE_DIM_ENDS != 0 && self.osmode & (mode::END | mode::EXT) != 0
     }
 
     /// A dimension snaps to what it draws, as in AutoCAD (into its block): the objects of its
@@ -1213,7 +1234,8 @@ impl Sink<'_> {
             let g = cadcraft_render::dimension_in(d, dm);
             for (i, line) in g.lines.iter().enumerate() {
                 let (Some(a), Some(b)) = (line.first(), line.last()) else { continue };
-                if endpoint && !(filter_endpoints && g.extension_lines.contains(&i)) {
+                let filtered = filter_endpoints && g.extension_lines.contains(&i);
+                if endpoint && !filtered {
                     self.cands.extend([(mode::END, *a), (mode::END, *b)]);
                 }
                 if self.osmode & mode::MID != 0 && line.len() == 2 {
@@ -1223,7 +1245,7 @@ impl Sink<'_> {
                     if let [p, q] = w {
                         let s = Prim::Seg(Segment::Line(cadcraft_geom::Line::new(*p, *q)));
                         if prim_near(&s, &self.probe, self.aperture) {
-                            self.near.push(s);
+                            self.near.push(s, filtered);
                         }
                     }
                 }
@@ -1279,12 +1301,16 @@ fn dimension_extension(primitive: &Prim, g: &cadcraft_render::DimGeometry, local
         let length = a.dist(*b);
         let u = (*b - *a).normalized();
         let tolerance = EPS * (1.0 + length);
-        let within = |point: Vec2| {
-            let delta = point - *a;
-            let along = u.dot(delta);
-            u.cross(delta).abs() <= tolerance && along >= -tolerance && along <= length + tolerance
-        };
-        length.is_finite() && u.is_finite() && u != Vec2::ZERO && within(p) && within(q)
+        let p = p - *a;
+        let q = q - *a;
+        if !length.is_finite() || u == Vec2::ZERO || u.cross(p).abs() > tolerance || u.cross(q).abs() > tolerance {
+            return false;
+        }
+        // The displayed segment may extend beyond the regenerated tip. Require overlap
+        // with the finite extension so an unrelated line farther along its axis stays eligible.
+        let (p, q) = (u.dot(p), u.dot(q));
+        let (lo, hi) = (p.min(q), p.max(q));
+        p.is_finite() && q.is_finite() && ((lo >= -tolerance && hi <= length + tolerance) || lo.max(0.0) < hi.min(length))
     })
 }
 
