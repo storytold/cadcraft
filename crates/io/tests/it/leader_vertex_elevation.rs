@@ -18,7 +18,7 @@ fn drawing() -> TestResult<Drawing> {
     ] {
         for arrow in [false, true] {
             for spline in [false, true] {
-                let leader = Leader { vertices: vertices.clone(), arrow, spline, style: "Elevation".into() };
+                let leader = Leader { vertices: vertices.clone(), arrow, spline, style: "Elevation".into(), overrides: Default::default() };
                 d.add(&Space::Model, common.clone(), EntityKind::Leader(leader))?;
             }
         }
@@ -59,6 +59,7 @@ fn dxf_preserves_leader_vertex_elevations() -> TestResult {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn dwg_preserves_leader_vertex_elevations() -> TestResult {
+    cadcraft_io::dwg_worker::allow_in_process();
     check_round_trips("leader.dwg", false)
 }
 

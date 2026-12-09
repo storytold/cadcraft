@@ -11,11 +11,17 @@ workspace = true
 
 [dependencies]
 craft-ui = { workspace = true }
+craft-behavior = { workspace = true }
+craft-host = { workspace = true }
+craft-keymap = { workspace = true, features = ["egui"] }
+craft-theme = { workspace = true }
 cadcraft-geom = { workspace = true }
 cadcraft-color = { workspace = true }
 cadcraft-doc = { workspace = true }
 cadcraft-render = { workspace = true }
 cadcraft-engine = { workspace = true }
+cadcraft-io = { workspace = true }
+craft-image-codecs = { workspace = true }
 cadcraft-fonts = { workspace = true }
 craft-window = { workspace = true }
 egui = { workspace = true }
@@ -31,15 +37,18 @@ web-time = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 craft-update = { workspace = true }
+# Agents in the open window: the agent link host and the Agents page of Options.
+craft-automation = { workspace = true, features = ["ui", "agents"] }
+craft-control = { workspace = true, features = ["agents"] }
 
 [dev-dependencies]
-# Tests build the dock area as the desktop app does (headless contexts keep floats in-window).
-craft-ui = { workspace = true, features = ["native-windows"] }
+# `Updater::ready_for_tests`.
+craft-update = { workspace = true, features = ["screen-testing"] }
 # The workspace `egui` dependency enables `default_fonts` and `monochrome_emoji_fonts` in
 # production too; the tests exercise the same installed chain as the app.
 egui_kittest = { workspace = true, features = ["wgpu", "snapshot"] }
-# Validates the canvas WGSL and its GLSL ES 3.0 (WebGL2) translation in tests (same naga wgpu uses).
-naga = { version = "30", features = ["wgsl-in", "glsl-out"] }
+# Validates the canvas WGSL and its GLSL ES 3.0 (WebGL2) and Metal translations in tests (same naga wgpu uses).
+naga = { version = "30", features = ["wgsl-in", "glsl-out", "msl-out"] }
 
 [build-dependencies]
 serde_json = { workspace = true }

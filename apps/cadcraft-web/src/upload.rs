@@ -18,7 +18,7 @@ use web_sys::js_sys;
 /// The hidden file input (one at a time; a cancelled pick leaves it until the next one).
 const INPUT_ID: &str = "cadcraft_open_input";
 /// What the picker offers: the formats OPEN reads, and the SHX fonts drawings name.
-const ACCEPT: &str = ".dxf,.dwg,.shx";
+const ACCEPT: &str = ".dxf,.dwg,.pdf,.shx";
 
 /// Most files taken from one pick.
 const MAX_PICKED: u32 = 64;
@@ -148,8 +148,9 @@ impl Inbox {
     }
 
     /// Open what arrived since the last frame (or report why it couldn't be read). Fonts are
-    /// registered first, so drawings opened with them draw with them.
-    pub fn drain(&self, app: &mut CadApp) {
+    /// registered first, so drawings opened with them draw with them. `each` runs after every
+    /// file, so a failure can be reported before the next file opens and clears it.
+    pub fn drain(&self, app: &mut CadApp, mut each: impl FnMut(&mut CadApp)) {
         let (fonts, files): (Vec<Upload>, Vec<Upload>) = self.files.take().into_iter().partition(|u| u.as_ref().is_ok_and(|(n, _)| is_shx(n)));
         let mut registered = false;
         for (name, bytes) in fonts.into_iter().flatten() {
@@ -157,6 +158,7 @@ impl Inbox {
                 Ok(()) => registered = true,
                 Err(e) => app.open_failed(format!("{name}: {e}")),
             }
+            each(app);
         }
         if registered {
             let _ = app.run("regenall", serde_json::json!({}));
@@ -166,6 +168,7 @@ impl Inbox {
                 Ok((name, bytes)) => app.open_bytes(&name, &bytes),
                 Err(e) => app.open_failed(e),
             }
+            each(app);
         }
     }
 }

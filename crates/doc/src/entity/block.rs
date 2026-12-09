@@ -1,3 +1,6 @@
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+
 use super::common::{Common, Lineweight};
 use super::text::{MText, Text};
 use super::{Color, Deserialize, EntityKind, Mat3, Serialize, Vec2, Vec3};
@@ -39,6 +42,11 @@ pub struct AttribModes {
     /// 280 after the flags). A reference's attributes take it from their definitions.
     #[serde(default)]
     pub lock_position: bool,
+    /// Hidden with its definition: a dynamic block's visibility state that leaves the
+    /// definition out hides the reference's attribute too (the attribute's own visibility, DXF
+    /// group 60). Not a mode a definition has; Invisible is another thing (ATTDISP shows those).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 impl AttribModes {
@@ -74,6 +82,12 @@ impl MultilineAttrib {
 }
 
 impl Attrib {
+    /// Whether a reference's attribute is shown: not Invisible, nor hidden with its definition
+    /// by a visibility state.
+    pub fn shown(&self) -> bool {
+        !self.invisible && !self.modes.hidden
+    }
+
     /// Move a multiline attribute's text by `m` along with the attribute (nothing for others).
     pub fn transform_multiline(&mut self, m: &Mat3) {
         if let Some(ml) = &mut self.multiline {
@@ -142,6 +156,89 @@ impl AttribProps {
     }
 }
 
+/// An attribute tag as attributes are matched to their definitions and to each other: ASCII
+/// letters in either case are the same tag, other characters must be equal. As an ordered map key
+/// it finds the match in a logarithmic number of comparisons, where comparing each attribute with
+/// each definition costs their product on a block with many of both (#1923). It orders, rather
+/// than hashes, so the cost doesn't depend on hash keys a crafted file could predict (the web
+/// build's `RandomState`), as in the layer and block name index.
+#[derive(Clone, Copy, Debug)]
+pub struct TagKey<'a>(pub &'a str);
+
+#[cfg(any(test, feature = "tag-probe"))]
+std::thread_local! {
+    static TAG_CROSS_PROBE: std::cell::Cell<Option<(usize, [usize; 3])>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(any(test, feature = "tag-probe"))]
+fn record_tag_cross_probe(left: &str, right: &str) {
+    TAG_CROSS_PROBE.with(|probe| {
+        let Some((position, mut counts)) = probe.get() else { return };
+        match (left.as_bytes().get(position), right.as_bytes().get(position)) {
+            (Some(b'A'), Some(b'D')) => counts[0] += 1,
+            (Some(b'D'), Some(b'A')) => counts[1] += 1,
+            (Some(b'A'), Some(b'A')) | (Some(b'D'), Some(b'D')) => counts[2] += 1,
+            _ => return,
+        }
+        probe.set(Some((position, counts)));
+    });
+}
+
+impl TagKey<'_> {
+    /// Count comparisons between the A and D fixture tag sets: tags whose byte at `position` is `A`
+    /// against `D` (index 0), `D` against `A` (index 1), and within one set, `A` against `A` or `D`
+    /// against `D` (index 2, the work of building an index). For tests that check a lookup does not
+    /// compare every pair, nor rebuild its index per item; the counts are per thread, so only the
+    /// calling thread's work is counted.
+    #[doc(hidden)]
+    #[cfg(any(test, feature = "tag-probe"))]
+    pub fn with_cross_probes<T>(position: usize, f: impl FnOnce() -> T) -> (T, [usize; 3]) {
+        struct Restore(Option<(usize, [usize; 3])>);
+
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                TAG_CROSS_PROBE.with(|probe| probe.set(self.0));
+            }
+        }
+
+        TAG_CROSS_PROBE.with(|probe| {
+            let _restore = Restore(probe.replace(Some((position, [0; 3]))));
+            let value = f();
+            (value, probe.get().map_or([0; 3], |(_, counts)| counts))
+        })
+    }
+
+    /// The tag's bytes with ASCII letters in lower case: equal for the tags `eq_ignore_ascii_case`
+    /// finds equal.
+    fn folded(&self) -> impl Iterator<Item = u8> + '_ {
+        self.0.bytes().map(|b| b.to_ascii_lowercase())
+    }
+}
+
+impl PartialEq for TagKey<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        #[cfg(any(test, feature = "tag-probe"))]
+        record_tag_cross_probe(self.0, other.0);
+        self.0.eq_ignore_ascii_case(other.0)
+    }
+}
+
+impl Eq for TagKey<'_> {}
+
+impl Ord for TagKey<'_> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        #[cfg(any(test, feature = "tag-probe"))]
+        record_tag_cross_probe(self.0, other.0);
+        self.folded().cmp(other.folded())
+    }
+}
+
+impl PartialOrd for TagKey<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Insert {
@@ -191,11 +288,44 @@ fn one_u() -> u32 {
 }
 
 impl Insert {
+    /// The attributes that have a grip of their own (grips 1, 2… after the insertion point), with
+    /// their index in `attribs`: those shown and not locked in position, as AutoCAD offers them.
+    pub fn grip_attribs(&self) -> impl Iterator<Item = (usize, &Attrib)> {
+        self.attribs.iter().enumerate().filter(|(_, a)| a.shown() && !a.modes.lock_position)
+    }
+
     /// Block-to-world transform (2D part).
     pub fn transform(&self, base: Vec2) -> Mat3 {
         Mat3::translate(self.insert.xy())
             .then_before(Mat3::rotate(self.rotation))
             .then_before(Mat3::scale(self.scale.x, self.scale.y))
             .then_before(Mat3::translate(-base))
+    }
+
+    /// The reference's attributes by tag: of several with one tag (in any ASCII case), the first.
+    /// Built once, it tells whether the reference carries a definition's tag, and its value, in
+    /// one lookup instead of a pass over the attributes per definition (#1923).
+    pub fn attribs_by_tag(&self) -> BTreeMap<TagKey<'_>, &Attrib> {
+        let mut by_tag = BTreeMap::new();
+        for a in &self.attribs {
+            by_tag.entry(TagKey(a.tag.as_str())).or_insert(a);
+        }
+        by_tag
+    }
+}
+
+impl crate::Block {
+    /// The block's attribute definitions by tag: of several with one tag (in any ASCII case), the
+    /// first in the block's order, the one an attribute of that tag takes its properties from.
+    /// Built once for all of a reference's attributes, it matches each in one lookup instead of a
+    /// pass over the block per attribute (#1923).
+    pub fn attdefs_by_tag(&self) -> BTreeMap<TagKey<'_>, &crate::Entity> {
+        let mut by_tag = BTreeMap::new();
+        for e in self.entities.iter() {
+            if let EntityKind::AttDef(a) = &e.kind {
+                by_tag.entry(TagKey(a.tag.as_str())).or_insert(e.as_ref());
+            }
+        }
+        by_tag
     }
 }

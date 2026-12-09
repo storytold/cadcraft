@@ -13,11 +13,14 @@
 //! The patterns are CADCraft's own definitions, measured in millimetres on paper and anchored to
 //! the paper origin. Layouts apply them while building (paper units are known); a model-space
 //! plot applies them once its plot scale is known.
+//!
+//! This geometry is made after the build, outside its budgets, so the list stops at the build's
+//! point limit, [`MAX_DISPLAY_POINTS`] (see [`apply`]).
 
 use cadcraft_doc::{EndStyle, FillStyle, JoinStyle};
 use cadcraft_geom::Vec2;
 
-use crate::{DisplayList, Kind};
+use crate::{DisplayList, Kind, MAX_DISPLAY_POINTS};
 
 /// End, join and fill style a primitive prints with (all "use object" when no plot style table
 /// is applied).
@@ -59,7 +62,7 @@ pub const PATTERN_MM: f64 = 1.0;
 pub const MAX_PATTERN_CELLS: usize = 2_000_000;
 
 /// Miters longer than this many half widths are drawn bevelled (as PDF's default miter limit).
-const MITER_LIMIT: f64 = 10.0;
+pub(crate) const MITER_LIMIT: f64 = 10.0;
 
 /// Segments of a half circle (round ends and joins).
 const ROUND_STEPS: usize = 12;
@@ -68,7 +71,19 @@ const ROUND_STEPS: usize = 12;
 /// millimetres on paper. Lines with end or join styles become filled outlines and patterned
 /// fills become the pattern's pieces. Each primitive stays one primitive (same order, handle and
 /// colour) and the pens are used up, so applying twice changes nothing.
+///
+/// The build's budgets don't count this geometry, and a 2-point line with round ends becomes 78
+/// triangle corners, so the list holds at most [`MAX_DISPLAY_POINTS`] points: from the first
+/// primitive whose geometry doesn't fit, the primitives left keep their plain line or solid fill
+/// and the list is marked truncated. Without the limit a wide-line plot style on a list near the
+/// budget made more points than the web build can allocate (#1603).
 pub fn apply(list: &mut DisplayList, mm_per_unit: f64) {
+    apply_within(list, mm_per_unit, MAX_DISPLAY_POINTS);
+}
+
+/// [`apply`] with the list holding at most `max_points` points (polyline vertices and triangle
+/// corners): the build's own limit, less in tests.
+pub(crate) fn apply_within(list: &mut DisplayList, mm_per_unit: f64, max_points: usize) {
     let pens = std::mem::take(&mut list.pens);
     if !(mm_per_unit.is_finite() && mm_per_unit > 0.0) {
         return;
@@ -76,15 +91,23 @@ pub fn apply(list: &mut DisplayList, mm_per_unit: f64) {
     let mut budget = MAX_PATTERN_CELLS;
     for (i, pen) in pens.iter().enumerate() {
         let Some(p) = list.prims.get(i).copied() else { break };
+        let room = max_points.saturating_sub(list.verts.len().saturating_add(list.tris.len()));
         let out = match p.kind {
             Kind::Polyline if pen.shapes_lines() && p.lw > WIDE_MM => {
                 let hw = f64::from(p.lw) / 2.0 / mm_per_unit;
-                Some(stroke(list.points(&p), hw, pen.end, pen.join))
+                stroke_within(list.points(&p), hw, pen.end, pen.join, room)
             }
-            Kind::Tris if pen.patterned() => pattern(list.points(&p), pen.fill, PATTERN_MM / mm_per_unit, &mut budget),
-            _ => None,
+            Kind::Tris if pen.patterned() => {
+                let Some(out) = pattern_within(list.points(&p), pen.fill, PATTERN_MM / mm_per_unit, &mut budget, room) else { continue };
+                out
+            }
+            _ => continue,
         };
-        let Some(tris) = out else { continue };
+        if out.full {
+            list.truncated = true;
+            break;
+        }
+        let tris = out.pts;
         let (Ok(start), Ok(len)) = (u32::try_from(list.tris.len()), u32::try_from(tris.len())) else { continue };
         if start.checked_add(len).is_none() {
             continue;
@@ -98,22 +121,38 @@ pub fn apply(list: &mut DisplayList, mm_per_unit: f64) {
     }
 }
 
+/// Triangle corners being made, at most `max` of them: a triangle past it is left out and `full`
+/// set, and the caller keeps the primitive as it was.
+struct Out {
+    pts: Vec<Vec2>,
+    max: usize,
+    full: bool,
+}
+
+impl Out {
+    fn within(max: usize) -> Out {
+        Out { pts: Vec::new(), max, full: false }
+    }
+}
+
 /// Push triangle `a b c` counter-clockwise (so overlapping pieces fill as a union under the
 /// non-zero rule); degenerate ones are dropped.
-fn tri(out: &mut Vec<Vec2>, a: Vec2, b: Vec2, c: Vec2) {
+fn tri(out: &mut Out, a: Vec2, b: Vec2, c: Vec2) {
     let area = (b - a).cross(c - a);
     if !area.is_finite() || area.abs() <= 1e-300 {
         return;
     }
-    if area > 0.0 {
-        out.extend_from_slice(&[a, b, c]);
+    if out.pts.len().saturating_add(3) > out.max {
+        out.full = true;
+    } else if area > 0.0 {
+        out.pts.extend_from_slice(&[a, b, c]);
     } else {
-        out.extend_from_slice(&[a, c, b]);
+        out.pts.extend_from_slice(&[a, c, b]);
     }
 }
 
 /// Fan of the arc around `c` from `from` to `to` (radius `r`), turning the short way.
-fn round_fan(out: &mut Vec<Vec2>, c: Vec2, r: f64, from: Vec2, to: Vec2) {
+fn round_fan(out: &mut Out, c: Vec2, r: f64, from: Vec2, to: Vec2) {
     let a0 = from.y.atan2(from.x);
     let mut sweep = to.y.atan2(to.x) - a0;
     while sweep > std::f64::consts::PI {
@@ -135,7 +174,12 @@ fn round_fan(out: &mut Vec<Vec2>, c: Vec2, r: f64, from: Vec2, to: Vec2) {
 /// corners ("use object" = round). A polyline whose last point is its first is closed: joins all
 /// round, no ends.
 pub fn stroke(pts: &[Vec2], hw: f64, end: EndStyle, join: JoinStyle) -> Vec<Vec2> {
-    let mut out = Vec::new();
+    stroke_within(pts, hw, end, join, usize::MAX).pts
+}
+
+/// [`stroke`], making at most `max` triangle corners (see [`Out`]).
+fn stroke_within(pts: &[Vec2], hw: f64, end: EndStyle, join: JoinStyle, max: usize) -> Out {
+    let mut out = Out::within(max);
     if !(hw.is_finite() && hw > 0.0) {
         return out;
     }
@@ -180,7 +224,7 @@ pub fn stroke(pts: &[Vec2], hw: f64, end: EndStyle, join: JoinStyle) -> Vec<Vec2
 }
 
 /// The cap at end point `p` of a line leaving it in unit direction `out_dir`.
-fn cap(out: &mut Vec<Vec2>, p: Vec2, out_dir: Vec2, hw: f64, end: EndStyle) {
+fn cap(out: &mut Out, p: Vec2, out_dir: Vec2, hw: f64, end: EndStyle) {
     let n = out_dir.perp() * hw;
     match end {
         EndStyle::Butt => {}
@@ -195,7 +239,7 @@ fn cap(out: &mut Vec<Vec2>, p: Vec2, out_dir: Vec2, hw: f64, end: EndStyle) {
 }
 
 /// The corner at `c` between a segment arriving in direction `d0` and one leaving in `d1`.
-fn corner(out: &mut Vec<Vec2>, c: Vec2, d0: Vec2, d1: Vec2, hw: f64, join: JoinStyle) {
+fn corner(out: &mut Out, c: Vec2, d0: Vec2, d1: Vec2, hw: f64, join: JoinStyle) {
     let turn = d0.cross(d1);
     if turn.abs() <= 1e-12 && d0.dot(d1) > 0.0 {
         return; // straight on
@@ -284,11 +328,17 @@ fn band_range(t: &[Vec2; 3], axis: Vec2, pitch: f64) -> Option<(f64, f64)> {
 /// The pieces of the triangles `tris` covered by `fill`'s pattern at repeat distance `pitch`, or
 /// `None` (draw solid) when the pattern would take more than the remaining `budget` of cells.
 pub fn pattern(tris: &[Vec2], fill: FillStyle, pitch: f64, budget: &mut usize) -> Option<Vec<Vec2>> {
+    pattern_within(tris, fill, pitch, budget, usize::MAX).map(|out| out.pts)
+}
+
+/// [`pattern`], making at most `max` triangle corners (see [`Out`]). Once a triangle doesn't fit,
+/// it stops with `full` set, before a later triangle can run out of cells and return `None`.
+fn pattern_within(tris: &[Vec2], fill: FillStyle, pitch: f64, budget: &mut usize, max: usize) -> Option<Out> {
     if !(pitch.is_finite() && pitch > 0.0) {
         return None;
     }
     let families = grids(fill, pitch);
-    let mut out = Vec::new();
+    let mut out = Out::within(max);
     for t in tris.as_chunks::<3>().0 {
         if t.iter().any(|p| !p.is_finite()) {
             continue;
@@ -296,6 +346,11 @@ pub fn pattern(tris: &[Vec2], fill: FillStyle, pitch: f64, budget: &mut usize) -
         let [a, b, c] = *t;
         let base: Vec<Vec2> = if (b - a).cross(c - a) >= 0.0 { vec![a, b, c] } else { vec![a, c, b] };
         for g in &families {
+            // Past the point limit: say so now. Running out of cells later would keep the fill
+            // solid without marking the list, and applying would go on.
+            if out.full {
+                return Some(out);
+            }
             let (i0, i1) = band_range(t, g.a, g.pitch)?;
             let (j0, j1) = match g.b {
                 Some(axis) => band_range(t, axis, g.pitch)?,
@@ -333,7 +388,7 @@ pub fn pattern(tris: &[Vec2], fill: FillStyle, pitch: f64, budget: &mut usize) -
 }
 
 /// Triangle fan of a convex polygon.
-fn fan(out: &mut Vec<Vec2>, poly: &[Vec2]) {
+fn fan(out: &mut Out, poly: &[Vec2]) {
     let Some(first) = poly.first().copied() else { return };
     for w in poly.get(1..).unwrap_or(&[]).windows(2) {
         if let [b, c] = w {
@@ -371,5 +426,97 @@ mod tests {
         let mut budget = MAX_PATTERN_CELLS;
         assert!(pattern(&big, FillStyle::Checkerboard, f64::NAN, &mut budget).is_none());
         assert!(stroke(&[Vec2::new(f64::NAN, 0.0)], 1.0, EndStyle::Round, JoinStyle::Round).is_empty());
+    }
+
+    /// Three 10-unit lines and a filled triangle 0.5 mm wide at 1 mm per unit, printed with `pens`.
+    fn styled(pens: [Pen; 4]) -> DisplayList {
+        let prim = |kind, start, len| crate::DPrim {
+            handle: cadcraft_doc::Handle(1),
+            color: cadcraft_color::Rgb(255, 0, 0),
+            aci7: false,
+            lw: 0.5,
+            transparency: 0,
+            kind,
+            start,
+            len,
+        };
+        DisplayList {
+            verts: (0..3).flat_map(|k| [Vec2::new(0.0, 5.0 * f64::from(k)), Vec2::new(10.0, 5.0 * f64::from(k))]).collect(),
+            tris: vec![Vec2::new(0.0, 20.0), Vec2::new(10.0, 20.0), Vec2::new(0.0, 30.0)],
+            prims: vec![prim(Kind::Polyline, 0, 2), prim(Kind::Polyline, 2, 2), prim(Kind::Polyline, 4, 2), prim(Kind::Tris, 0, 3)],
+            pens: pens.to_vec(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn styled_geometry_stops_at_the_lists_point_limit_and_says_so() {
+        // Made after the build, outside its budgets: a 2-point line with round ends becomes 78
+        // triangle corners, so a list near the point budget passed it (#1603).
+        let points = |l: &DisplayList| l.verts.len() + l.tris.len();
+        let round = Pen { end: EndStyle::Round, ..Pen::default() };
+        let butt = Pen { end: EndStyle::Butt, ..Pen::default() };
+        let built = styled([round, round, butt, Pen::default()]);
+        let mut all = built.clone();
+        apply_within(&mut all, 1.0, usize::MAX);
+        assert!(all.prims.iter().all(|p| p.kind == Kind::Tris) && all.prims[..3] != built.prims[..3] && !all.truncated);
+        let first = all.points(&all.prims[0]).len();
+        let last = all.points(&all.prims[2]).len();
+        assert!(last < first, "the butt-ended line is the smaller outline");
+        // Room for the first round-ended outline, and then none, or enough for the butt-ended third
+        // line's outline only: the second doesn't fit, so it and every primitive after it, the
+        // third included, keep their plain line.
+        for extra in [0, last] {
+            let max = points(&built) + first + extra;
+            let mut cut = built.clone();
+            apply_within(&mut cut, 1.0, max);
+            assert!(cut.truncated && points(&cut) <= max, "{extra}: {} points", points(&cut));
+            assert_eq!(cut.prims[0], all.prims[0], "{extra}: the outline that fits is drawn");
+            assert_eq!(cut.prims[1..], built.prims[1..], "{extra}");
+            assert!(cut.pens.is_empty(), "{extra}: the pens are used up");
+        }
+        // A fill pattern without room stays a solid fill.
+        let checker = Pen { fill: FillStyle::Checkerboard, ..Pen::default() };
+        let built = styled([Pen::default(), Pen::default(), Pen::default(), checker]);
+        let mut all = built.clone();
+        apply_within(&mut all, 1.0, usize::MAX);
+        assert!(points(&all) > points(&built) + 3 && all.prims[3] != built.prims[3] && !all.truncated);
+        let mut cut = built.clone();
+        apply_within(&mut cut, 1.0, points(&built) + 3);
+        assert!(cut.truncated && cut.prims == built.prims && points(&cut) == points(&built));
+    }
+
+    #[test]
+    fn a_fill_past_the_point_limit_says_so_though_a_later_triangle_runs_out_of_cells() {
+        // A fill whose pattern passes the point limit on one triangle is refused for that: the
+        // list is marked and applying stops, even when a later triangle would take more pattern
+        // cells than are left. So the butt-ended line after it keeps its plain line, though its
+        // outline would fit.
+        let points = |l: &DisplayList| l.verts.len() + l.tris.len();
+        let butt = Pen { end: EndStyle::Butt, ..Pen::default() };
+        let checker = Pen { fill: FillStyle::Checkerboard, ..Pen::default() };
+        let mut lines = styled([Pen::default(), Pen::default(), butt, Pen::default()]);
+        apply_within(&mut lines, 1.0, usize::MAX);
+        let outline = lines.points(&lines.prims[2]).len();
+        // The fill moved before the third line, with a second triangle far too large to pattern.
+        let mut built = styled([Pen::default(), Pen::default(), checker, butt]);
+        built.prims.swap(2, 3);
+        built.tris.extend([Vec2::new(0.0, 0.0), Vec2::new(1e9, 0.0), Vec2::new(0.0, 1e9)]);
+        built.prims[2].len = 6;
+        let mut cells = MAX_PATTERN_CELLS;
+        assert!(pattern(&built.tris[..3], FillStyle::Checkerboard, PATTERN_MM, &mut cells).is_some_and(|p| p.len() > outline));
+        assert!(pattern(&built.tris[3..], FillStyle::Checkerboard, PATTERN_MM, &mut cells).is_none());
+        let max = points(&built) + outline;
+        let mut cut = built.clone();
+        apply_within(&mut cut, 1.0, max);
+        assert!(cut.truncated, "the fill past the limit marks the list");
+        assert_eq!(cut.prims, built.prims, "the fill stays solid and the line after it plain");
+        assert!(points(&cut) == points(&built) && cut.pens.is_empty());
+        // The cells running out first keeps the fill solid without marking the list, as before,
+        // and the line after it is drawn with its ends.
+        let mut first = built.clone();
+        first.tris.rotate_left(3);
+        apply_within(&mut first, 1.0, max);
+        assert!(!first.truncated && first.prims[2] == built.prims[2] && first.prims[3].kind == Kind::Tris);
     }
 }

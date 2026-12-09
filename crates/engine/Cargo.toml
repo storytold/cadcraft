@@ -10,22 +10,31 @@ workspace = true
 
 [dependencies]
 cadcraft-geom = { workspace = true }
+chrono = { workspace = true }
 cadcraft-color = { workspace = true }
 cadcraft-doc = { workspace = true }
+craft-mime = { workspace = true }
 craft-dxf = { workspace = true }
+craft-csv = { workspace = true }
 cadcraft-constraints = { workspace = true }
 cadcraft-fonts = { workspace = true }
 cadcraft-render = { workspace = true }
 craft-docpath = { workspace = true }
+# The agent settings (Options › AI Agents) the app and `cadcraft-cli mcp` share.
+craft-control = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 log = { workspace = true }
 # R-tree spatial index for picking, window selection and object snaps (MIT OR Apache-2.0).
-rstar = { version = "0.13", default-features = false }
+rstar = { version = "0.14", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# The computer's time zone for vl-file-systime; the web build has no file times, so no clock there.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+chrono = { workspace = true, features = ["clock"] }
 
 [dev-dependencies]
 # Real DXF files for the external reference tests (io is a lower layer).
