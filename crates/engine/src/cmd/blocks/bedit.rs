@@ -147,10 +147,13 @@ fn open_closed(s: &mut Session, name: &str, create: bool) -> Result<Value> {
     let new = create && !name.eq_ignore_ascii_case(crate::blockedit::CURRENT_DRAWING) && s.doc()?.block(name).is_none();
     s.state_mut()?.open_block_editor(name, create)?;
     let name = s.state()?.block_editor().unwrap_or(name).to_string();
-    // The block's objects with room around them (and the editor's bar above them).
-    s.zoom_extents()?;
-    let c = s.state()?.view().center;
-    s.zoom_about(0.75, c)?;
+    // The block's objects with room around them (and the editor's bar above them). Objects too
+    // large for a view keep the editor's start view (no fit was made, as the command line
+    // says), with no room to add (#3812).
+    if s.zoom_extents()?.is_none() {
+        let c = s.state()?.view().center;
+        s.zoom_about(0.75, c)?;
+    }
     s.echo(if new {
         format!("Block Editor: new block \"{name}\". BSAVE creates it in the drawing; BCLOSE closes the editor.")
     } else {

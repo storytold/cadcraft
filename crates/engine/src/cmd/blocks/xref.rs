@@ -51,6 +51,8 @@ pub(super) fn specs() -> Vec<CommandSpec> {
 
 /// Load the xrefs of drawing `i`, just opened (OPEN): the opened state counts as saved, and the
 /// view frames the drawing with them, unless the drawing opened on the view it was saved at.
+/// When the drawing with its xrefs is too large for a view, the view stays as OPEN left it and
+/// the command line says so, once: not again when OPEN already said it of the drawing alone.
 pub(crate) fn after_open(s: &mut Session, i: usize) {
     let px = s.viewport_px;
     let Some(st) = s.docs.get_mut(i) else { return };
@@ -69,8 +71,14 @@ pub(crate) fn after_open(s: &mut Session, i: usize) {
     if refit && !ext.is_empty() {
         // Extents too large for a view keep the view open_drawing chose.
         match crate::view::open_fit(ext, twist, px) {
-            Some(v) => st.set_view_quiet(v),
-            None => too_large = !host_too_large,
+            Some(v) => {
+                st.set_view_quiet(v);
+                st.open_fit_refused = false;
+            }
+            None => {
+                too_large = !host_too_large;
+                st.open_fit_refused = true;
+            }
         }
     }
     echo_all(s, &out);

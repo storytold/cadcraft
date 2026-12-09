@@ -18,7 +18,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(Audit))),
         CommandSpec::new("recover", "Recover...", run_recover)
             .menu(&["File", "Drawing Utilities", "Recover..."])
-            .params("{path, copy?: bool (an unsaved copy without a file name), title?} | {data: base64, name} → {index, uid, errors, fixed, issues, message}")
+            .params("{path, copy?: bool (an unsaved copy without a file name), title?} | {data: base64, name} → {index, uid, errors, fixed, issues, message, view_refused: too large to fit in a view}")
             .enabled(always)
             .noundo()
             .interactive(|_| Ok(Box::new(Recover))),
@@ -113,9 +113,24 @@ fn run_recover(s: &mut Session, p: &Value) -> Result<Value> {
         None => std::path::Path::new(&name).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| name.clone()),
     };
     let copy = bool_or(p, "copy", false);
-    let i = s.open_drawing(d, &title, if copy { None } else { path });
+    let i = s.open_drawing_unsaid(d, &title, if copy { None } else { path });
+    let px = s.viewport_px;
     let st = s.state_mut()?;
     let report = crate::audit::fix(Arc::make_mut(&mut st.doc));
+    // OPEN fitted the drawing as read, junk included (a zero-length line far away keeps its
+    // point in the extents). Too large then, but not after the repair: fit it again (#3812).
+    if st.open_fit_refused && !report.issues.is_empty() {
+        let ext = st.doc.extents(&cadcraft_doc::Space::Model);
+        let twist = st.view().twist;
+        match crate::view::open_fit(ext, twist, px) {
+            Some(v) => {
+                st.set_view_quiet(v);
+                st.open_fit_refused = false;
+            }
+            // Nothing left to fit (the junk was all there was) is not too large.
+            None => st.open_fit_refused = !ext.is_empty(),
+        }
+    }
     if report.issues.is_empty() {
         // Nothing to fix: the drawing opens unchanged, like OPEN. `fix` may already
         // have copied it, so put the saved one back; no record name exists yet.
@@ -126,13 +141,17 @@ fn run_recover(s: &mut Session, p: &Value) -> Result<Value> {
         // An unsaved copy (Drawing Recovery): closing it asks to save it under a name.
         st.saved = Arc::new((*st.doc).clone());
     }
-    let uid = st.uid;
+    let (uid, view_refused) = (st.uid, st.open_fit_refused);
+    if view_refused {
+        s.echo(crate::view::OPEN_TOO_LARGE);
+    }
     if s.settings.auditctl {
         write_audit_log(s, &report);
     }
     let mut r = report.to_json();
     r["index"] = json!(i);
     r["uid"] = json!(uid);
+    r["view_refused"] = json!(view_refused);
     Ok(r)
 }
 

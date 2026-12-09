@@ -605,7 +605,9 @@ fn an_xref_too_large_for_the_view_keeps_the_view_and_says_so() {
 
     let mut s = Session::new();
     s.viewport_px = (1500.0, 1000.0);
-    open(&mut s, &path);
+    let r = s.execute("open", &json!({ "path": path.to_string_lossy() })).unwrap();
+    // The reply says so too, and a viewer does not fit the drawing again.
+    assert_eq!(r["view_refused"], true, "{r}");
     assert_eq!((status(&s, "far"), objects(&s, "far")), (Some(XrefStatus::Loaded), 1));
     // The host's line, framed in the turned view.
     let v = s.state().unwrap().view();
@@ -634,7 +636,8 @@ fn a_large_xref_that_fits_frames_the_drawing_and_says_nothing() {
 
     let mut s = Session::new();
     s.viewport_px = (1500.0, 1000.0);
-    open(&mut s, &path);
+    let r = s.execute("open", &json!({ "path": path.to_string_lossy() })).unwrap();
+    assert_eq!(r["view_refused"], false, "{r}");
     assert_eq!((status(&s, "site"), objects(&s, "site")), (Some(XrefStatus::Loaded), 1000));
     // The whole site in view: the view is at least as tall as the site and, at the canvas's
     // 3:2, at least as wide, centred on it.
