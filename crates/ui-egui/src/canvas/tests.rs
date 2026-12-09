@@ -18,6 +18,25 @@ fn tooltip_angles_are_measured_from_the_ucs_x_axis() {
     assert!((0..360).contains(&tooltip_angle(o, o, f64::NAN)));
 }
 
+/// The circle marking a factor of 1 at SCALE's factor prompt (after reLative) lies at the unit
+/// radius about the base point on screen, and is left out when it would be too small to see or too
+/// large to draw.
+#[test]
+fn the_unit_circle_is_drawn_at_the_unit_radius() {
+    let rect = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
+    let xf = Xf { rect, center: Vec2::new(5.0, 0.0), scale: 10.0, twist: 0.3 };
+    let base = Vec2::new(2.0, 1.0);
+    let pts = unit_circle(&xf, base, 7.0).expect("a circle 70 points across");
+    let c = xf.to_screen(base);
+    assert!(pts.iter().all(|p| (p.distance(c) - 70.0).abs() < 0.01), "{pts:?}");
+    // Each chord stays close to the circle at a large radius too: its midpoint within a point.
+    let big = unit_circle(&xf, base, 50_000.0).expect("a circle 500 000 points across");
+    let mid = big[0].lerp(big[1], 0.5);
+    assert!((mid.distance(c) - 500_000.0).abs() < 1.0, "{}", mid.distance(c));
+    assert_eq!(unit_circle(&xf, base, 0.1), None, "1 point across");
+    assert_eq!(unit_circle(&xf, base, 1.0e6), None, "10 million points across");
+}
+
 fn list(handles: &[u64]) -> DisplayList {
     let prim =
         |h| DPrim { handle: Handle(h), color: Rgb(255, 255, 255), aci7: true, lw: 0.0, transparency: 0, kind: Kind::Polyline, start: 0, len: 0 };
