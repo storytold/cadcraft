@@ -23,4 +23,5 @@ log = { workspace = true }
 rayon = { workspace = true }
 
 [dev-dependencies]
+cadcraft-doc = { workspace = true, features = ["tag-probe"] }
 serde_json = { workspace = true }

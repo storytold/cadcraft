@@ -19,12 +19,14 @@ fn attrib(tag: &str, modes: AttribModes) -> Attrib {
         style: "Standard".into(),
         halign: HAlign::Left,
         valign: VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
     };
     Attrib { tag: tag.into(), text, invisible: false, constant: false, prompt: String::new(), props: Default::default(), multiline: None, modes }
 }
 
-const ALL: AttribModes = AttribModes { verify: true, preset: true, lock_position: true };
-const LOCKED: AttribModes = AttribModes { verify: false, preset: false, lock_position: true };
+const ALL: AttribModes = AttribModes { verify: true, preset: true, lock_position: true, hidden: false };
+const LOCKED: AttribModes = AttribModes { verify: false, preset: false, lock_position: true, hidden: false };
 
 /// Block TAG with definitions A (every mode) and B (none), and a reference whose A is locked.
 fn drawing() -> Drawing {

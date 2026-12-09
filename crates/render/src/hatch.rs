@@ -8,9 +8,9 @@
 //! line (as linetypes already are), and nothing is generated outside the view. Plots, exports and
 //! picks pass `min_dash = 0` and `view = None` and get every line.
 
-use super::{Builder, Ctx, Ink, fill, ink, max_scale};
+use super::{Builder, Ctx, Ink, ink, max_scale};
 use cadcraft_color::{Color, Rgb};
-use cadcraft_doc::library::{PatternLine, pattern_for};
+use cadcraft_doc::library::{PatternLine, effective_hatch_pattern_scale, pattern_for};
 use cadcraft_doc::{Drawing, Entity, Gradient, Hatch};
 use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Vec2, point_in_polygon};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,7 +33,7 @@ pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, h: &Hatch, rgb: Ink, 
     let dense = b.opts.fill && reads_solid(ctx.d, h, px);
     if h.solid || h.pattern.eq_ignore_ascii_case("SOLID") || h.gradient.is_some() || dense {
         if b.opts.fill {
-            let tris = fill::triangulate_evenodd(&loops);
+            let tris = b.region_tris(&loops);
             match &h.gradient {
                 Some(g) => gradient(b, ctx, g, layer_color, &tris),
                 None => b.tris(ctx, rgb, &tris),
@@ -44,7 +44,8 @@ pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, h: &Hatch, rgb: Ink, 
     if let Some(bg) = h.background
         && b.opts.fill
     {
-        b.tris(ctx, ink(bg, layer_color, ctx.block_color), &fill::triangulate_evenodd(&loops));
+        let tris = b.region_tris(&loops);
+        b.tris(ctx, ink(bg, layer_color, ctx.block_color), &tris);
     }
     // The area being looked at, in the hatch's units.
     let view = b.opts.view.and_then(|v| {
@@ -81,43 +82,97 @@ fn same_polygon(a: &[Vec2], b: &[Vec2]) -> bool {
 
 /// Remove degenerate and duplicate boundary loops within a shared comparison budget.
 /// Retain remaining loops without further comparisons once the budget is exhausted.
+#[cfg(test)]
 fn dedup_polygons(loops: &mut Vec<Vec<Vec2>>) {
+    let roled: Vec<(usize, bool, Vec<Vec2>)> = loops.drain(..).enumerate().map(|(i, l)| (i, true, l)).collect();
+    *loops = dedup_roles(roled).into_iter().map(|(_, _, l)| l).collect();
+}
+
+/// [`dedup_polygons`] with each loop's role (outer, or island) and index: a loop the same as one
+/// kept in the same role is a duplicate and goes (a file can repeat a loop); one the same as a
+/// kept loop in the other role cancels it, both going, as they do under the odd-parity fill (one
+/// pick's outer loop that is another's island: a pick inside a circle and one around it fill the
+/// circle too).
+fn dedup_roles(loops: Vec<(usize, bool, Vec<Vec2>)>) -> Vec<(usize, bool, Vec<Vec2>)> {
     // `same_polygon` is O(n²) in a polygon's vertex count (every cyclic alignment, both windings),
-    // and each loop is compared against every unique one kept so far, so adversarial boundary
-    // geometry could force quadratic-on-quadratic work. Charge every vertex comparison against a
-    // shared budget; once it is spent, stop deduplicating and keep the remaining loops as-is
-    // (CWE-407).
+    // and each loop is compared with the loops kept so far, so adversarial boundary geometry could
+    // force quadratic-on-quadratic work. Only loops that could match are looked at (same role, or
+    // the other one, and the same vertex count, found by key), every vertex comparison is charged
+    // against a shared budget, and once it is spent no more loops are looked at: the rest are kept
+    // as they are (CWE-407).
     let mut budget: u64 = MAX_DEDUP_COMPARISONS;
-    let mut unique: Vec<Vec<Vec2>> = Vec::with_capacity(loops.len());
-    for l in loops.drain(..) {
+    // First a repeat within its role goes: the first of each boundary per role is kept.
+    let mut unique: Vec<(usize, bool, Vec<Vec2>)> = Vec::with_capacity(loops.len());
+    let mut by_shape: std::collections::HashMap<(bool, usize), Vec<usize>> = std::collections::HashMap::new();
+    for (i, outer, l) in loops {
         if l.len() < 3 {
             continue;
         }
-        let mut dup = false;
-        for u in &unique {
-            if u.len() != l.len() {
-                continue;
-            }
-            // Each `same_polygon` call costs about 2·len² comparisons; stop if that would overrun.
-            let cost = 2u64.saturating_mul((u.len() as u64).saturating_mul(l.len() as u64));
-            match budget.checked_sub(cost) {
-                Some(left) => budget = left,
-                None => {
-                    // Out of budget: keep `l` without further comparison.
-                    budget = 0;
-                    break;
-                }
+        let key = (outer, l.len());
+        let mut repeat = false;
+        for &k in by_shape.get(&key).map_or(&[][..], Vec::as_slice) {
+            let Some((_, _, u)) = unique.get(k) else { continue };
+            if !charge(&mut budget, u.len(), l.len()) {
+                break;
             }
             if same_polygon(u, &l) {
-                dup = true;
+                repeat = true;
                 break;
             }
         }
-        if !dup {
-            unique.push(l);
+        if !repeat {
+            by_shape.entry(key).or_default().push(unique.len());
+            unique.push((i, outer, l));
         }
     }
-    *loops = unique;
+    // Then an outer loop and an island that are the same boundary cancel, whatever their order.
+    let mut slots: Vec<Option<(usize, bool, Vec<Vec2>)>> = Vec::with_capacity(unique.len());
+    let mut open: std::collections::HashMap<(bool, usize), Vec<usize>> = std::collections::HashMap::new();
+    for (i, outer, l) in unique {
+        let twin_key = (!outer, l.len());
+        let mut twin = None;
+        for (at, &k) in open.get(&twin_key).map_or(&[][..], Vec::as_slice).iter().enumerate() {
+            let Some(Some((_, _, u))) = slots.get(k) else { continue };
+            if !charge(&mut budget, u.len(), l.len()) {
+                break;
+            }
+            if same_polygon(u, &l) {
+                twin = Some((at, k));
+                break;
+            }
+        }
+        match twin {
+            Some((at, k)) => {
+                if let Some(slot) = slots.get_mut(k) {
+                    *slot = None;
+                }
+                if let Some(ks) = open.get_mut(&twin_key) {
+                    ks.remove(at);
+                }
+            }
+            None => {
+                open.entry((outer, l.len())).or_default().push(slots.len());
+                slots.push(Some((i, outer, l)));
+            }
+        }
+    }
+    slots.into_iter().flatten().collect()
+}
+
+/// Charge a `same_polygon` call between loops of `a` and `b` vertices (about 2·a·b comparisons)
+/// against `budget`: false, with the budget spent, when it would overrun.
+fn charge(budget: &mut u64, a: usize, b: usize) -> bool {
+    let cost = 2u64.saturating_mul((a as u64).saturating_mul(b as u64));
+    match budget.checked_sub(cost) {
+        Some(left) if *budget > 0 => {
+            *budget = left;
+            true
+        }
+        _ => {
+            *budget = 0;
+            false
+        }
+    }
 }
 
 /// Vertex comparisons `dedup_polygons` may perform before it stops deduplicating.
@@ -128,32 +183,45 @@ const MAX_DEDUP_COMPARISONS: u64 = 50_000_000;
 /// within islands alternate), 1 outer keeps the outermost loops and their first islands, 2
 /// ignore keeps only the outermost loops. Nesting depth = how many other loops enclose a loop.
 pub fn fill_loops(h: &Hatch, tol: f64) -> Vec<Vec<Vec2>> {
+    fill_loop_indices(h, tol).into_iter().map(|(_, l)| l).collect()
+}
+
+/// [`fill_loops`] with the index in `h.loops` of each loop kept (AREA measures those exactly).
+pub fn fill_loop_indices(h: &Hatch, tol: f64) -> Vec<(usize, Vec<Vec2>)> {
     // One point budget for all the loops: many short arcs across loops must not add up unbounded.
     let mut budget = cadcraft_geom::MAX_TESSELLATED_POINTS;
-    // Source loops that are the same boundary up to start vertex and winding are tessellated once, so a
-    // duplicate cannot be sampled coarser than its twin by the shared budget and then escape `dedup_polygons`.
-    let mut seen = std::collections::HashSet::new();
-    let mut loops: Vec<Vec<Vec2>> = h
+    // Source loops that are the same boundary up to start vertex and winding are tessellated once and
+    // share that tessellation, so a duplicate cannot be sampled coarser than its twin by the shared
+    // budget and then escape `dedup_roles`. Each keeps its own role: a repeat in the same role still
+    // collapses there, and an outer loop still cancels against the same boundary as an island.
+    let mut tessellated: std::collections::HashMap<Vec<[u64; 3]>, Vec<Vec2>> = std::collections::HashMap::new();
+    let roled: Vec<(usize, bool, Vec<Vec2>)> = h
         .loops
         .iter()
-        .filter(|l| seen.insert(canonical_key(&l.vertices)))
-        .map(|l| Polyline { vertices: l.vertices.clone(), closed: true }.tessellate_within(tol, &mut budget))
+        .enumerate()
+        .map(|(i, l)| {
+            let pts = tessellated
+                .entry(canonical_key(&l.vertices))
+                .or_insert_with(|| Polyline { vertices: l.vertices.clone(), closed: true }.tessellate_within(tol, &mut budget))
+                .clone();
+            (i, l.outer, pts)
+        })
         .collect();
-    dedup_polygons(&mut loops);
+    let loops: Vec<(usize, Vec<Vec2>)> = dedup_roles(roled).into_iter().map(|(i, _, l)| (i, l)).collect();
     let max_depth = match h.style {
         1 => 1,
         2 => 0,
         _ => return loops,
     };
-    let verts: usize = loops.iter().map(Vec::len).sum();
+    let verts: usize = loops.iter().map(|(_, l)| l.len()).sum();
     if loops.len().saturating_mul(verts) > MAX_ISLAND_WORK {
         return loops;
     }
     let depth = |i: usize, l: &[Vec2]| {
         let Some(p) = probe(l) else { return 0 };
-        loops.iter().enumerate().filter(|(j, o)| *j != i && point_in_polygon(o, p)).count()
+        loops.iter().enumerate().filter(|(j, (_, o))| *j != i && point_in_polygon(o, p)).count()
     };
-    loops.iter().enumerate().filter(|(i, l)| depth(*i, l) <= max_depth).map(|(_, l)| l.clone()).collect()
+    loops.iter().enumerate().filter(|(i, (_, l))| depth(*i, l) <= max_depth).map(|(_, x)| x.clone()).collect()
 }
 
 /// Start index of the least rotation of `s` (two-pointer scan, O(n)).
@@ -202,7 +270,7 @@ fn canonical_key(v: &[PolyVertex]) -> Vec<[u64; 3]> {
 
 /// A point of a loop to test its nesting with: the middle of its first non-degenerate edge
 /// (vertices may touch an enclosing loop; edge midpoints rarely do).
-fn probe(l: &[Vec2]) -> Option<Vec2> {
+pub fn probe(l: &[Vec2]) -> Option<Vec2> {
     let n = l.len();
     (0..n).find_map(|i| {
         let (a, b) = (*l.get(i)?, *l.get((i + 1) % n)?);
@@ -372,11 +440,6 @@ fn lines_of(d: &Drawing, h: &Hatch) -> Vec<PatternLine> {
     }
 }
 
-/// The hatch's pattern scale (1 when unusable).
-fn scale_of(h: &Hatch) -> f64 {
-    if h.scale.is_finite() && h.scale > 1e-9 { h.scale } else { 1.0 }
-}
-
 /// True when, at `px` hatch units per pixel, the pattern covers its area on screen, so drawing
 /// it line by line would fill (nearly) every pixel anyway. Each line, dash or dot is drawn at
 /// least a pixel wide, so that is the case when
@@ -390,7 +453,7 @@ pub fn reads_solid(d: &Drawing, h: &Hatch, px: f64) -> bool {
     if !(px.is_finite() && px > 0.0) {
         return false;
     }
-    let scale = scale_of(h);
+    let scale = effective_hatch_pattern_scale(h.scale);
     let mut coverage = 0.0;
     for f in lines_of(d, h) {
         let spacing = (f.delta.1 * scale).abs();
@@ -452,7 +515,7 @@ fn pattern_lines_within(
     work_limit: u64,
 ) -> Vec<Vec<Vec2>> {
     let lines = lines_of(d, h);
-    let scale = scale_of(h);
+    let scale = effective_hatch_pattern_scale(h.scale);
     let px = if px.is_finite() && px > 0.0 { px } else { 0.0 };
     let mut out = Vec::new();
     // Shared work budget across all families and spans, counting dash-processing steps even when
@@ -490,15 +553,29 @@ const MAX_SWATCH_WORK: u64 = 2_000_000;
 
 /// A preview of a pattern for a pattern picker: the runs of its line families `lines` inside the
 /// `side` × `side` square with a corner at the origin, at a scale that shows a few repeats of the
-/// pattern (each family's line spacing or dash repeat, whichever is longer). Empty for a pattern
+/// pattern. For sparse, staggered tile edges the area per mark sets the preview scale. Empty for a pattern
 /// with no lines (SOLID).
 pub fn pattern_swatch(lines: &[PatternLine], side: f64) -> Vec<Vec<Vec2>> {
-    let repeat =
-        lines.iter().map(|l| l.delta.1.abs().max(l.dashes.iter().map(|d| d.abs()).sum::<f64>())).filter(|r| r.is_finite()).fold(0.0, f64::max);
+    let estimate = |sparse: bool| {
+        lines
+            .iter()
+            .map(|l| {
+                let spacing = l.delta.1.abs();
+                let period = l.dashes.iter().map(|d| d.abs()).sum::<f64>();
+                if sparse && l.delta.0 != 0. && matches!(l.dashes.as_slice(), [ink, gap] if *ink > 0. && -*gap > 32. * spacing) {
+                    (period * spacing).sqrt()
+                } else {
+                    spacing.max(period)
+                }
+            })
+            .filter(|r| r.is_finite())
+            .fold(0.0, f64::max)
+    };
+    let repeat = estimate(true);
     if !side.is_finite() || side <= 0.0 || repeat < 1e-9 {
         return Vec::new();
     }
-    let h = Hatch {
+    let mut h = Hatch {
         pattern: String::new(),
         solid: false,
         loops: Vec::new(),
@@ -515,7 +592,16 @@ pub fn pattern_swatch(lines: &[PatternLine], side: f64) -> Vec<Vec<Vec2>> {
     let square = vec![Vec2::new(0.0, 0.0), Vec2::new(side, 0.0), Vec2::new(side, side), Vec2::new(0.0, side)];
     // The generator stops at the swatch's own limits, so a compact pattern is never made in full
     // (about a million runs) to keep a few thousand.
-    let mut runs = pattern_lines_within(&Drawing::default(), &h, &[square], 0.0, None, None, MAX_SWATCH_RUNS, MAX_SWATCH_WORK);
+    let loops = [square];
+    let render = |h: &Hatch| pattern_lines_within(&Drawing::default(), h, &loops, 0.0, None, None, MAX_SWATCH_RUNS, MAX_SWATCH_WORK);
+    let mut runs = render(&h);
+    if runs.is_empty() {
+        let full = estimate(false);
+        if full > repeat {
+            h.scale = side / (SWATCH_REPEATS * full);
+            runs = render(&h);
+        }
+    }
     runs.truncate(MAX_SWATCH_RUNS);
     runs.shrink_to_fit();
     runs
@@ -581,14 +667,18 @@ impl Family<'_> {
         let k0 = (lo.y / self.spacing).floor() as i64;
         let k1 = (hi.y / self.spacing).ceil() as i64;
         let max_lines = if view.is_some() { MAX_VIEW_FAMILY_LINES } else { MAX_FAMILY_LINES };
-        if k1.saturating_sub(k0) > max_lines {
-            return;
-        }
+        let many_rows = k1.saturating_sub(k0) > max_lines;
         let pat_len: f64 = self.dashes.iter().map(|d| d.abs()).sum();
         // Level of detail: a whole repeat under two pixels reads as a continuous line (when the
         // family draws anything at all).
         let draws = self.dashes.iter().any(|d| *d >= 0.0);
         let solid_line = self.dashes.is_empty() || pat_len < 1e-12 || (px > 0.0 && pat_len < 2.0 * px && draws);
+        // Captured tile edges can have many tightly spaced rows, each with a long empty gap.
+        // Reject empty rows by dash phase before walking or sorting any boundary edges.
+        let sparse = matches!(self.dashes, [ink, gap] if *ink >= 0. && -*gap > hi.x - lo.x) && !solid_line;
+        if many_rows && (!sparse || k1.abs_diff(k0) >= *work) {
+            return;
+        }
         // Each scanline visits every boundary edge and sorts the intersections. Charge both the
         // traversal and an n*ceil(log2(n)) upper bound for sorting, scaled to one unit per eight
         // operations, whether or not any dash is made.
@@ -599,10 +689,20 @@ impl Family<'_> {
             if out.len() >= self.max_runs || crossings_charge > *work || is_set(cancel) {
                 return;
             }
+            let offset = shift_per_line * k as f64;
+            if many_rows {
+                *work -= 1;
+                let phase = (lo.x - offset).rem_euclid(pat_len);
+                if phase > self.dashes[0] && pat_len - phase > hi.x - lo.x {
+                    continue;
+                }
+                if crossings_charge > *work {
+                    return;
+                }
+            }
             *work -= crossings_charge;
             let y = k as f64 * self.spacing;
             let xs = crossings(&local, y);
-            let offset = shift_per_line * k as f64;
             for span in xs.chunks(2) {
                 let [x0, x1] = span else { continue };
                 let (x0, x1) = match span_cut {
@@ -704,9 +804,72 @@ mod tests {
         };
         let loops = fill_loops(&hatch, 1e-4);
         assert_eq!(loops.len(), 1, "fill_loops must deduplicate duplicate loops");
-        let tris = fill::triangulate_evenodd(&loops);
+        let tris = crate::fill::triangulate_evenodd(&loops);
         let area: f64 = tris.chunks(3).map(|t| ((t[1] - t[0]).cross(t[2] - t[0]) / 2.0).abs()).sum();
         assert!((area - 100.0).abs() < 1e-6, "triangulated area must be 100.0, not zero");
+    }
+}
+
+#[cfg(test)]
+mod role_dedup_tests {
+    use super::*;
+    use cadcraft_doc::{Hatch, HatchLoop};
+    use cadcraft_geom::PolyVertex;
+
+    fn square(x0: f64, x1: f64, outer: bool) -> HatchLoop {
+        HatchLoop {
+            vertices: [(x0, x0), (x1, x0), (x1, x1), (x0, x1)].iter().map(|&(x, y)| PolyVertex::new(Vec2::new(x, y))).collect(),
+            outer,
+            boundary_flags: None,
+            sources: vec![],
+        }
+    }
+
+    /// The same boundary as outer and island loops: repeats within a role collapse first, then an
+    /// outer loop and an island cancel, so the fill doesn't depend on the loops' order.
+    #[test]
+    fn coincident_loops_give_the_same_fill_in_any_order() {
+        let hatch = |loops: Vec<HatchLoop>| Hatch {
+            origin: Vec2::ZERO,
+            pattern: "SOLID".into(),
+            solid: true,
+            loops,
+            scale: 1.0,
+            angle: 0.0,
+            associative: false,
+            style: 0,
+            elevation: 0.0,
+            gradient: None,
+            background: None,
+            pattern_lines: vec![],
+        };
+        let inner = |o: bool| square(40.0, 60.0, o);
+        for order in [vec![true, false, true], vec![true, true, false], vec![false, true, true]] {
+            let mut loops = vec![square(0.0, 100.0, true)];
+            loops.extend(order.iter().map(|&o| inner(o)));
+            let kept = fill_loops(&hatch(loops), 1e-4);
+            assert_eq!(kept.len(), 1, "{order:?}: only the enclosing square is left");
+        }
+    }
+}
+
+#[cfg(test)]
+mod role_dedup_scale_tests {
+    use super::*;
+
+    /// Many distinct loops (as an adversarial file may hold) are sorted out quickly: only loops
+    /// that could match are looked at, and once the budget is spent none are.
+    #[test]
+    fn many_distinct_loops_are_handled_quickly() {
+        let tri = |k: usize| {
+            let x = k as f64;
+            vec![Vec2::new(x, 0.0), Vec2::new(x + 0.5, 0.0), Vec2::new(x, 0.5)]
+        };
+        let loops: Vec<(usize, bool, Vec<Vec2>)> = (0..40_000).map(|k| (k, k % 2 == 0, tri(k))).collect();
+        let start = std::time::Instant::now();
+        let kept = dedup_roles(loops);
+        assert_eq!(kept.len(), 40_000);
+        assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
     }
 }
 

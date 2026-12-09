@@ -121,6 +121,103 @@ fn erased_island_is_filled_erased_boundary_ends_the_link() {
 }
 
 #[test]
+fn a_boundary_erased_from_the_command_line_by_lisp_detaches_its_hatch() {
+    let mut session = Session::new();
+    let boundary = handle(&session.execute("rectang", &json!({ "p1": [0, 0], "p2": [4, 2] })).unwrap());
+    let hatch_handle = handle(&session.execute("hatch", &json!({ "handles": [&boundary], "associative": true })).unwrap());
+    let before = hatch(&session, &hatch_handle);
+    assert!(before.associative);
+    assert_eq!(before.loops[0].sources.len(), 1);
+
+    session.cmdline(&format!(r#"(entdel (handent "{boundary}"))"#)).unwrap();
+
+    assert!(session.doc().unwrap().entity(Handle::parse_hex(&boundary).unwrap()).is_none());
+    let after = hatch(&session, &hatch_handle);
+    assert!(!after.associative);
+    assert!(after.loops.iter().all(|loop_| loop_.sources.is_empty()));
+    assert!(close(area(&after), area(&before)));
+
+    session.execute("u", &json!({})).unwrap();
+    assert!(session.doc().unwrap().entity(Handle::parse_hex(&boundary).unwrap()).is_some());
+    assert_eq!(hatch(&session, &hatch_handle), before);
+}
+
+#[test]
+fn restoring_the_boundary_in_the_same_lisp_expression_keeps_the_hatch_link() {
+    let mut session = Session::new();
+    let boundary = handle(&session.execute("rectang", &json!({ "p1": [0, 0], "p2": [4, 2] })).unwrap());
+    let hatch_handle = handle(&session.execute("hatch", &json!({ "handles": [&boundary], "associative": true })).unwrap());
+    let before = hatch(&session, &hatch_handle);
+
+    session.cmdline(&format!(r#"(progn (setq boundary (handent "{boundary}")) (entdel boundary) (entdel boundary))"#)).unwrap();
+
+    assert_eq!(hatch(&session, &hatch_handle), before);
+}
+
+#[test]
+fn a_new_hatch_loses_the_link_to_a_boundary_erased_in_the_same_expression() {
+    let mut session = Session::new();
+    session
+        .cmdline(
+            r#"(progn
+        (setvar "HPASSOC" 1)
+        (command "_.PLINE" '(0 0) '(4 0) '(4 2) '(0 2) "_Close")
+        (setq boundary (entlast))
+        (command "_.HATCH" "_u" "45" 1 "_n" boundary "")
+        (entdel boundary))"#,
+        )
+        .unwrap();
+    let drawing = session.doc().unwrap();
+    assert_eq!(drawing.model.len(), 1);
+    let EntityKind::Hatch(created) = &drawing.model.iter().next().unwrap().kind else { panic!("expected the hatch") };
+    assert!(!created.associative);
+    assert!(created.loops.iter().all(|loop_| loop_.sources.is_empty()));
+    assert!(close(area(created), 8.0));
+}
+
+#[test]
+fn a_new_hatch_fills_an_island_erased_in_the_same_lisp_expression() {
+    let create = r#"
+        (setvar "HPASSOC" 1)
+        (command "_.PLINE" '(0 0) '(6 0) '(6 6) '(0 6) "_Close")
+        (setq outer (entlast))
+        (command "_.PLINE" '(2 2) '(4 2) '(4 4) '(2 4) "_Close")
+        (setq island (entlast))
+        (command "_.HATCH" "_u" "45" 1 "_n" (ssadd island (ssadd outer)) "")"#;
+    let mut intact = Session::new();
+    intact.cmdline(&format!("(progn {create})")).unwrap();
+    let drawing = intact.doc().unwrap();
+    let intact_hatch = drawing
+        .model
+        .iter()
+        .find_map(|entity| match &entity.kind {
+            EntityKind::Hatch(hatch) => Some(hatch),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(intact_hatch.loops.len(), 2, "the nested boundary is an island");
+    assert!(intact_hatch.associative);
+
+    let mut session = Session::new();
+    session.cmdline(&format!("(progn {create} (entdel island))")).unwrap();
+    let drawing = session.doc().unwrap();
+    assert_eq!(drawing.model.len(), 2, "the outer boundary and the hatch remain");
+    let outer = drawing.model.iter().find(|entity| !matches!(entity.kind, EntityKind::Hatch(_))).unwrap();
+    let filled = drawing
+        .model
+        .iter()
+        .find_map(|entity| match &entity.kind {
+            EntityKind::Hatch(hatch) => Some(hatch),
+            _ => None,
+        })
+        .unwrap();
+    assert!(filled.associative, "the outer boundary keeps its association");
+    assert_eq!(filled.loops.len(), 1, "the erased island now fills");
+    assert_eq!(filled.loops[0].sources, [outer.handle]);
+    assert!(close(area(filled), 36.0));
+}
+
+#[test]
 fn opening_the_boundary_ends_the_link() {
     let mut s = Session::new();
     let (ls, h) = square_of_lines(&mut s);

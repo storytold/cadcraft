@@ -38,6 +38,16 @@ pub(crate) const MLEADER_STYLE_KEY: &str = "CADCRAFT_MLEADERSTYLE";
 /// Named-object-dictionary key of the XRECORD holding model space's current UCS name ($UCSNAME,
 /// which the DWG bridge drops).
 pub(crate) const UCS_NAME_KEY: &str = "CADCRAFT_UCSNAME";
+/// Header-value key of the `*Active` VPORT records' group 72 ("Circle sides" in the DXF
+/// Reference, VPORT), kept as the file has it so that a save writes it back. CADCraft gives it no
+/// meaning of its own, and a drawing that stores none is written without it.
+pub(crate) const VPORT_CIRCLE_SIDES_KEY: &str = "CADCRAFT_VPORT_CIRCLE_SIDES";
+
+/// `v` when a VPORT group 72 can hold it: a 16-bit integer, the type of groups 60-79 (DXF
+/// Reference, Group Code Value Types).
+pub(crate) fn circle_sides(v: i64) -> Option<i64> {
+    i16::try_from(v).ok().map(i64::from)
+}
 
 /// Whether the UCS at `origin` with axes `x`, `y` is exactly the named UCS `u` (to rounding):
 /// only then is the current UCS still that named one, read or written. The origin may differ by
@@ -64,6 +74,75 @@ pub(crate) fn named_ucs<'a>(
         return None;
     }
     ucss.iter().find(|u| u.name.eq_ignore_ascii_case(name) && is_named_frame(u, origin, x, y))
+}
+
+/// The drawing's UCSs by name with its ASCII letters lower-cased, each name with its positions in
+/// table order, so the named UCS of each of many layouts is found without scanning every UCS: a
+/// file of N layouts each naming one of N UCSs cost N² name comparisons (#1924).
+pub(crate) struct UcsNames<'a> {
+    ucss: &'a [cadcraft_doc::Ucs],
+    at: std::collections::BTreeMap<String, Vec<usize>>,
+}
+
+impl<'a> UcsNames<'a> {
+    pub(crate) fn new(ucss: &'a [cadcraft_doc::Ucs]) -> Self {
+        let mut at: std::collections::BTreeMap<String, Vec<usize>> = std::collections::BTreeMap::new();
+        for (i, u) in ucss.iter().enumerate() {
+            at.entry(u.name.to_ascii_lowercase()).or_default().push(i);
+        }
+        UcsNames { ucss, at }
+    }
+
+    /// What [`named_ucs`] finds: the first UCS named `name` (without case) whose frame is
+    /// `origin`, `x`, `y`.
+    pub(crate) fn named(
+        &self,
+        name: &str,
+        origin: cadcraft_geom::Vec3,
+        x: cadcraft_geom::Vec3,
+        y: cadcraft_geom::Vec3,
+    ) -> Option<&'a cadcraft_doc::Ucs> {
+        let name = name.trim();
+        if name.is_empty() {
+            return None;
+        }
+        let ucss = self.ucss;
+        self.at.get(&name.to_ascii_lowercase())?.iter().filter_map(|&i| ucss.get(i)).find(|u| is_named_frame(u, origin, x, y))
+    }
+}
+
+/// The entries of a list (a table's records, a drawing's styles), by name with its ASCII letters
+/// lower-cased, each name at the position of its first entry. A later record of a name replaces
+/// the first, which keeps its place and takes the later record's name. Each record or lookup is
+/// then a map lookup, not a scan of the list: a file of N records, or of N objects each naming one
+/// of N styles, cost N² name comparisons (#1924). Ordered by name rather than hashed, so its cost
+/// does not depend on hash keys.
+#[derive(Default)]
+pub(crate) struct ByName(std::collections::BTreeMap<String, usize>);
+
+impl ByName {
+    /// The entries the list starts with; the first of a name is the one kept.
+    pub(crate) fn new<T>(list: &[T], name: impl Fn(&T) -> &str) -> Self {
+        ByName(list.iter().enumerate().rev().map(|(i, t)| (name(t).to_ascii_lowercase(), i)).collect())
+    }
+
+    /// Put `item`, named `name`, in place of the first entry of that name, else at the end.
+    pub(crate) fn put<T>(&mut self, list: &mut Vec<T>, name: &str, item: T) {
+        let key = name.to_ascii_lowercase();
+        match self.0.get(&key).and_then(|&i| list.get_mut(i)) {
+            Some(x) => *x = item,
+            None => {
+                self.0.insert(key, list.len());
+                list.push(item);
+            }
+        }
+    }
+
+    /// The position of the first entry named `name` (ignoring ASCII case), while the list has
+    /// changed only through [`ByName::put`] since [`ByName::new`].
+    pub(crate) fn position(&self, name: &str) -> Option<usize> {
+        self.0.get(&name.to_ascii_lowercase()).copied()
+    }
 }
 
 /// Whether `x` and `y` can be a UCS's axes: finite, not zero and not along each other (relative
@@ -381,24 +460,101 @@ pub(crate) fn xdata<'a>(tags: &'a [Tag], app: &str) -> &'a [Tag] {
     rest.get(..end).unwrap_or(&[])
 }
 
-/// The groups inside `1000 <name>` `1002 {` … `1002 }` of an xdata run (nested braces kept).
-pub(crate) fn xdata_list<'a>(x: &'a [Tag], name: &str) -> &'a [Tag] {
-    let Some(at) = x.iter().position(|t| t.code == 1000 && t.str().trim().eq_ignore_ascii_case(name)) else { return &[] };
-    let Some(open) = x.get(at + 1).filter(|t| t.code == 1002 && t.str().trim() == "{") else { return &[] };
-    let _ = open;
-    let body = x.get(at + 2..).unwrap_or(&[]);
+/// Whether xdata group `t` is the string `name` (any case): what names a list when a `1002 {`
+/// follows it.
+fn is_list_name(t: &Tag, name: &str) -> bool {
+    t.code == 1000 && t.str().trim().eq_ignore_ascii_case(name)
+}
+
+/// Whether xdata group `t` is the control string `brace` (`{` or `}`).
+fn is_brace(t: &Tag, brace: &str) -> bool {
+    t.code == 1002 && t.str().trim() == brace
+}
+
+/// How many groups the body of a list takes at the start of `body` (the groups after its
+/// `1002 {`), and whether a `1002 }` closes it there; a list left open runs to the end of the
+/// run. Nested braces belong to the body.
+fn xdata_list_body(body: &[Tag]) -> (usize, bool) {
     let mut depth = 0usize;
     for (i, t) in body.iter().enumerate() {
-        if t.code == 1002 {
-            match t.str().trim() {
-                "{" => depth += 1,
-                "}" if depth == 0 => return body.get(..i).unwrap_or(&[]),
-                "}" => depth -= 1,
-                _ => {}
+        if is_brace(t, "{") {
+            depth += 1;
+        } else if is_brace(t, "}") {
+            if depth == 0 {
+                return (i, true);
             }
+            depth -= 1;
         }
     }
-    body
+    (body.len(), false)
+}
+
+/// The groups inside the first list `1000 <name>` `1002 {` … `1002 }` of an xdata run (nested
+/// braces kept). The name and the opening brace are looked for together: a string that only
+/// reads `<name>`, with no brace after it, starts no list and does not hide a list after it.
+pub(crate) fn xdata_list<'a>(x: &'a [Tag], name: &str) -> &'a [Tag] {
+    let Some(at) = x.windows(2).position(|w| matches!(w, [n, open] if is_list_name(n, name) && is_brace(open, "{"))) else { return &[] };
+    let body = x.get(at + 2..).unwrap_or(&[]);
+    body.get(..xdata_list_body(body).0).unwrap_or(&[])
+}
+
+/// Move the name strings held at brace depth `depth` or deeper from `held` to the end of `kept`,
+/// in the order they had. `held` is in order of depth, so those are its last ones: only they are
+/// looked at, and a call that releases nothing costs one comparison.
+fn release_held(held: &mut Vec<(usize, Tag)>, depth: usize, kept: &mut Vec<Tag>) {
+    let from = held.len() - held.iter().rev().take_while(|(d, _)| *d >= depth).count();
+    kept.extend(held.drain(from..).map(|(_, t)| t));
+}
+
+/// Remove every list `1000 <name>` `1002 {` … `1002 }` from an xdata run, each with its name
+/// group and braces: the lists [`xdata_list`] reads, so what is modelled from one is not kept
+/// raw beside it. Which groups make a list is read from the run as given: a name group with the
+/// opening brace right after it. Every other group stays, a string that only reads `<name>` too.
+///
+/// What is left holds no such list. Where a removed list stood between a name string and an
+/// opening brace, the two would read as a list once written next to each other; the string then
+/// goes behind that group and the groups in braces right after it, to the first place where no
+/// opening brace follows it. It stays inside the braces it stood in, so every group keeps its
+/// nesting, and the groups in the braces stay where they are. One pass over the run.
+pub(crate) fn remove_xdata_lists(x: &mut Vec<Tag>, name: &str) {
+    let mut kept: Vec<Tag> = Vec::with_capacity(x.len());
+    // Name strings that a removal left in front of an opening brace, each with the brace depth
+    // it stood at, until a group that is no opening brace comes at that depth.
+    let mut held: Vec<(usize, Tag)> = Vec::new();
+    // How many braces are open around the next group.
+    let mut depth = 0usize;
+    // Whether a list was removed right after the last group kept.
+    let mut joined = false;
+    let mut rest = x.as_slice();
+    while let Some((t, after)) = rest.split_first() {
+        rest = after;
+        let open = is_brace(t, "{");
+        if open && kept.last().is_some_and(|n| is_list_name(n, name)) {
+            if !joined {
+                kept.pop();
+                let (len, closed) = xdata_list_body(rest);
+                rest = rest.get(len + usize::from(closed)..).unwrap_or(&[]);
+                joined = true;
+                continue;
+            }
+            // The names were no list's in the run as given: keep them, away from the brace.
+            let names = kept.iter().rev().take_while(|n| is_list_name(n, name)).count();
+            held.extend(kept.drain(kept.len() - names..).map(|n| (depth, n)));
+        }
+        if open {
+            depth += 1;
+        } else {
+            // Before the brace that closes their group, or before any other group there.
+            release_held(&mut held, depth, &mut kept);
+            if is_brace(t, "}") {
+                depth = depth.saturating_sub(1);
+            }
+        }
+        kept.push(t.clone());
+        joined = false;
+    }
+    release_held(&mut held, 0, &mut kept);
+    *x = kept;
 }
 
 /// Owner handle of a record: the first 330 outside `102 {…}` groups.
@@ -415,14 +571,18 @@ pub(crate) fn owner(tags: &[Tag]) -> Option<String> {
     None
 }
 
-/// Per-dimension overrides from the `ACAD` "DSTYLE" xdata: `1070 <code>` followed by the value.
+/// The name of the list in a dimension's or leader's `ACAD` xdata that holds its overrides.
+pub(crate) const DSTYLE_LIST: &str = "DSTYLE";
+
+/// Per-dimension (and per-leader) overrides from the `ACAD` "DSTYLE" xdata: `1070 <code>`
+/// followed by the value.
 pub(crate) fn read_dstyle(
     tags: &[Tag],
     styles: &HashMap<String, String>,
     blocks: &HashMap<String, String>,
     ltypes: &HashMap<String, String>,
 ) -> serde_json::Map<String, Value> {
-    read_dimvar_list(xdata_list(xdata(tags, "ACAD"), "DSTYLE"), styles, blocks, ltypes)
+    read_dimvar_list(xdata_list(xdata(tags, "ACAD"), DSTYLE_LIST), styles, blocks, ltypes)
 }
 
 /// A style's [`NEWER_CODES`] variables from its `CADCRAFT` "DIMVARS" xdata.
@@ -620,6 +780,41 @@ pub(crate) fn read_layer_colors(tags: &[Tag]) -> Vec<(String, Color)> {
     let list = xdata_list(xdata(tags, APP), "VPCOLORS");
     let names: Vec<String> = list.iter().take(MAX_XDATA_ITEMS * 2).filter(|t| t.code == 1000).map(Tag::str).collect();
     names.as_chunks::<2>().0.iter().filter_map(|[name, color]| Some((name.clone(), Color::parse(color)?))).collect()
+}
+
+/// A viewport's named and base UCS as CADCraft xdata: `1000 VPUCS`, `1002 {`, `1000 named`,
+/// `1000 base` (empty for none), `1002 }`. Groups 345 and 346 say the same, but the DWG bridge
+/// drops them.
+pub(crate) fn ucs_xdata(named: Option<&str>, base: Option<&str>) -> Vec<Tag> {
+    vec![Tag::s(1000, "VPUCS"), Tag::s(1002, "{"), Tag::s(1000, named.unwrap_or_default()), Tag::s(1000, base.unwrap_or_default()), Tag::s(1002, "}")]
+}
+
+/// The named and base UCS written by [`ucs_xdata`]; `(None, None)` for files from other writers.
+pub(crate) fn read_ucs_names(tags: &[Tag]) -> (Option<String>, Option<String>) {
+    let list = xdata_list(xdata(tags, APP), "VPUCS");
+    let mut names = list.iter().filter(|t| t.code == 1000).map(Tag::str).map(|s| Some(s).filter(|s| !s.trim().is_empty()));
+    (names.next().flatten(), names.next().flatten())
+}
+
+/// A copy of a viewport's unmodelled groups ([`cadcraft_doc::Viewport::extra`]) that aren't
+/// references, as CADCraft xdata: `1000 VPEXTRA`, `1002 {`, then per group `1000 code` and
+/// `1000 value`, `1002 }`. The groups themselves are in the record; the DWG bridge drops some
+/// of them (the plot style sheet, shade plot and lighting), and this copy brings them back.
+pub(crate) fn extra_xdata(extra: &[cadcraft_doc::RawTag]) -> Vec<Tag> {
+    let mut v = vec![Tag::s(1000, "VPEXTRA"), Tag::s(1002, "{")];
+    for t in extra.iter().filter(|t| !crate::dxf_raw::is_pointer(t.code)) {
+        v.push(Tag::s(1000, t.code.to_string()));
+        v.push(Tag::s(1000, t.value.clone()));
+    }
+    v.push(Tag::s(1002, "}"));
+    v
+}
+
+/// The groups written by [`extra_xdata`]; empty for files from other writers, bad pairs skipped.
+pub(crate) fn read_extra(tags: &[Tag]) -> Vec<(i32, String)> {
+    let list = xdata_list(xdata(tags, APP), "VPEXTRA");
+    let items: Vec<String> = list.iter().take(MAX_XDATA_ITEMS * 2).filter(|t| t.code == 1000).map(Tag::str).collect();
+    items.as_chunks::<2>().0.iter().filter_map(|[code, value]| Some((code.trim().parse::<i32>().ok()?, value.clone()))).collect()
 }
 
 const POINT_NAMES: [&str; 5] = ["defpt", "p13", "p14", "p15", "p16"];
@@ -829,14 +1024,20 @@ pub(crate) struct AnnoPayload {
 struct AnnoObject {
     handle: String,
     scales: Vec<cadcraft_doc::AnnoScale>,
+    /// Where the object sits at a scale when it was moved there alone (see `Common::anno_moves`):
+    /// a format without annotation scale contexts (or a DWG, whose bridge doesn't convert them
+    /// yet) keeps them here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    moves: Vec<cadcraft_doc::AnnoMove>,
 }
 
 /// Most annotative objects read from one file.
 const MAX_ANNO_OBJECTS: usize = 1_000_000;
 
 /// JSON chunks for the annotative scaling XRECORD, or `None` when nothing differs from a new
-/// drawing (1:1, ANNOALLVISIBLE 1, no annotative objects or blocks).
-pub(crate) fn anno_chunks(d: &cadcraft_doc::Drawing) -> Option<Vec<String>> {
+/// drawing (1:1, ANNOALLVISIBLE 1, no annotative objects or blocks). With `contexts` the objects
+/// written with AutoCAD's annotation scale contexts (`dxf_anno`) are left to them.
+pub(crate) fn anno_chunks(d: &cadcraft_doc::Drawing, contexts: bool) -> Option<Vec<String>> {
     let cannoscale = d.header.str("CANNOSCALE", "1:1");
     let annoallvisible = d.header.i64("ANNOALLVISIBLE", 1);
     let blocks: Vec<String> = d.blocks.values().filter(|b| b.annotative).map(|b| b.name.clone()).collect();
@@ -844,8 +1045,8 @@ pub(crate) fn anno_chunks(d: &cadcraft_doc::Drawing) -> Option<Vec<String>> {
         .model
         .iter()
         .chain(d.layouts.iter().flat_map(|l| l.entities.iter()))
-        .filter(|e| cadcraft_doc::is_annotative(e))
-        .map(|e| AnnoObject { handle: e.handle.hex(), scales: e.common.anno_scales.clone() })
+        .filter(|e| cadcraft_doc::is_annotative(e) && !(contexts && crate::dxf_anno::has_contexts(e)))
+        .map(|e| AnnoObject { handle: e.handle.hex(), scales: e.common.anno_scales.clone(), moves: e.common.anno_moves.clone() })
         .collect();
     if cannoscale == "1:1" && annoallvisible == 1 && blocks.is_empty() && objects.is_empty() {
         return None;
@@ -906,9 +1107,18 @@ pub(crate) fn apply_anno(d: &mut cadcraft_doc::Drawing, p: AnnoPayload) {
                 scales.push(s);
             }
         }
+        // Each move once, for a scale the object keeps, by a finite offset.
+        let mut moves: Vec<cadcraft_doc::AnnoMove> = Vec::new();
+        for m in o.moves.into_iter().take(cadcraft_doc::MAX_SCALES) {
+            let known = scales.iter().any(|s| s.name.eq_ignore_ascii_case(&m.scale));
+            if known && m.by.is_finite() && !moves.iter().any(|x| x.scale.eq_ignore_ascii_case(&m.scale)) {
+                moves.push(m);
+            }
+        }
         store.modify(h, |e| {
             if cadcraft_doc::can_be_annotative(&e.kind) {
                 e.common.anno_scales = scales;
+                e.common.anno_moves = moves;
             }
         });
     }
@@ -984,5 +1194,145 @@ mod tests {
         let unit = ucs(Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
         assert!(is_named_frame(&unit, Vec3::ZERO, Vec3::new(1.0, 1e-12, 0.0), Vec3::new(-1e-12, 1.0, 0.0)));
         assert!(!is_named_frame(&unit, Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0), Vec3::new(-1.0, 0.0, 0.0)));
+    }
+
+    /// An xdata run from (code, value) pairs.
+    fn run(list: &[(i32, &str)]) -> Vec<Tag> {
+        list.iter().map(|(code, value)| Tag::s(*code, *value)).collect()
+    }
+
+    /// `x` without its DSTYLE lists.
+    fn without_dstyle(mut x: Vec<Tag>) -> Vec<Tag> {
+        remove_xdata_lists(&mut x, DSTYLE_LIST);
+        x
+    }
+
+    /// Whether a run still holds a list [`xdata_list`] would read: a DSTYLE name group followed
+    /// by an opening brace.
+    fn has_dstyle_list(x: &[Tag]) -> bool {
+        x.windows(2).any(|w| matches!(w, [a, b] if a.code == 1000 && a.str() == DSTYLE_LIST && b.code == 1002 && b.str() == "{"))
+    }
+
+    /// A string that only has a list's name starts no list: the list after it is still read,
+    /// and removing the lists takes that list and leaves the string.
+    #[test]
+    fn a_loose_name_string_does_not_hide_the_list_after_it() {
+        let list = [(1000, "DSTYLE"), (1002, "{"), (1070, "41"), (1040, "1.5"), (1002, "}")];
+        for before in [vec![(1000, "DSTYLE"), (1070, "7")], vec![(1000, "DSTYLE")]] {
+            let mut x = run(&before);
+            x.extend(run(&list));
+            x.push(Tag::s(1000, "TAIL"));
+            assert_eq!(xdata_list(&x, DSTYLE_LIST), run(&[(1070, "41"), (1040, "1.5")]), "{before:?}");
+            let mut want = run(&before);
+            want.push(Tag::s(1000, "TAIL"));
+            assert_eq!(without_dstyle(x), want, "{before:?}");
+        }
+        // A name string with no list anywhere is no list and stays.
+        let loose = run(&[(1000, "DSTYLE"), (1070, "7")]);
+        assert!(xdata_list(&loose, DSTYLE_LIST).is_empty());
+        assert_eq!(without_dstyle(loose.clone()), loose);
+    }
+
+    /// Removing takes each list whole: its nested braces with it, and a list left open to the
+    /// end of the run.
+    #[test]
+    fn removing_lists_takes_nested_braces_and_an_unclosed_list() {
+        let nested = [(1000, "DSTYLE"), (1002, "{"), (1002, "{"), (1070, "1"), (1002, "}"), (1070, "2")];
+        let mut closed = run(&[(1000, "A")]);
+        closed.extend(run(&nested));
+        closed.extend(run(&[(1002, "}"), (1000, "B")]));
+        assert_eq!(xdata_list(&closed, DSTYLE_LIST), run(&nested[2..]));
+        assert_eq!(without_dstyle(closed), run(&[(1000, "A"), (1000, "B")]));
+        let mut open = run(&[(1000, "A")]);
+        open.extend(run(&nested));
+        assert_eq!(xdata_list(&open, DSTYLE_LIST), run(&nested[2..]));
+        assert_eq!(without_dstyle(open), run(&[(1000, "A")]));
+    }
+
+    /// The groups of `x`, each with how many braces are open around it, in a fixed order: for
+    /// comparing what two runs hold and how deep, whatever their order.
+    fn sorted(x: &[Tag]) -> Vec<(i32, String, usize)> {
+        let mut depth = 0usize;
+        let mut out = Vec::with_capacity(x.len());
+        for t in x {
+            if t.code == 1002 && t.str() == "}" {
+                depth = depth.saturating_sub(1);
+            }
+            out.push((t.code, t.str(), depth));
+            if t.code == 1002 && t.str() == "{" {
+                depth += 1;
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// Removing takes the lists of the run as given and nothing else. Where a removed list stood
+    /// between a name string and an opening brace, the groups in those braces are no list's and
+    /// stay; every group kept is as deep in braces as it was; what is left still holds no list,
+    /// and removing again changes nothing (a file written from it reads the same).
+    #[test]
+    fn removing_lists_keeps_the_groups_that_become_adjacent() {
+        let list = [(1000, "DSTYLE"), (1002, "{"), (1070, "41"), (1040, "1.5"), (1002, "}")];
+        let group = [(1002, "{"), (1000, "KEEP"), (1002, "}")];
+        let loose = (1000, "DSTYLE");
+        let (open, close) = ((1002, "{"), (1002, "}"));
+        // Each case: the run, and how many groups its lists take.
+        let cases: Vec<(Vec<(i32, &str)>, usize)> = vec![
+            // One loose name string before the list, an unnamed group after it.
+            ([&[loose][..], &list, &group, &[(1000, "B")]].concat(), list.len()),
+            // Two loose strings, in lower case too (names are read in any case).
+            ([&[(1000, "dstyle"), loose][..], &list, &group].concat(), list.len()),
+            // Two lists, one after the other, between the string and the group.
+            ([&[(1000, "A"), loose][..], &list, &list, &group, &group].concat(), 2 * list.len()),
+            // A list after the group as well: the string must not land in front of it.
+            ([&[loose][..], &list, &group, &list, &group].concat(), 2 * list.len()),
+            // The string right before a group in the run as given is that list's name.
+            ([&[(1000, "A")][..], &[loose], &group, &list, &group].concat(), 1 + group.len() + list.len()),
+            // All of it inside an outer group: the string must stay inside that group.
+            ([&[open, loose][..], &list, &group, &[close, (1000, "B")]].concat(), list.len()),
+            // Two deep, with a second group after the first and one more string outside.
+            ([&[open, open, loose][..], &list, &group, &group, &[close, close, loose]].concat(), list.len()),
+            // Strings held at three depths at once, each released inside its own group.
+            ([&[loose, loose, open, close, open].repeat(3)[..], &group, &[(1000, "B"), close, close, close]].concat(), 9),
+            // An outer group that is never closed.
+            ([&[open, (1000, "A"), loose][..], &list, &list, &group].concat(), 2 * list.len()),
+        ];
+        for (case, removed) in cases {
+            let x = run(&case);
+            let left = without_dstyle(x.clone());
+            assert!(!has_dstyle_list(&left) && xdata_list(&left, DSTYLE_LIST).is_empty(), "{case:?}: {left:?}");
+            assert_eq!(left.len(), x.len() - removed, "{case:?}: only the lists' groups went: {left:?}");
+            assert!(left.windows(3).any(|w| w == run(&group)), "{case:?}: the unnamed group is whole: {left:?}");
+            let mut before = sorted(&x);
+            for g in sorted(&left) {
+                let at = before.iter().position(|b| *b == g);
+                assert!(at.is_some(), "{case:?}: {g:?} is new, or not as deep in braces as it was: {left:?}");
+                before.remove(at.unwrap_or_default());
+            }
+            assert_eq!(without_dstyle(left.clone()), left, "{case:?}: removing again changes nothing");
+        }
+        // The first case, group by group: the loose string is behind the braces it stood before.
+        let left = without_dstyle(run(&[&[loose][..], &list, &group, &[(1000, "B")]].concat()));
+        assert_eq!(left, run(&[(1002, "{"), (1000, "KEEP"), (1002, "}"), (1000, "DSTYLE"), (1000, "B")]));
+        // Inside an outer group it stays inside it, before the brace that closes that group.
+        let left = without_dstyle(run(&[&[open, loose][..], &list, &group, &[close, (1000, "B")]].concat()));
+        assert_eq!(left, run(&[open, open, (1000, "KEEP"), close, loose, close, (1000, "B")]));
+    }
+
+    /// Many lists one after another are all removed and the groups around and between them stay
+    /// in order (one pass over the run: the count here is far past what one object may hold).
+    #[test]
+    fn many_consecutive_lists_are_removed() {
+        const LISTS: usize = 60_000;
+        let mut x = run(&[(1000, "HEAD")]);
+        for i in 0..LISTS {
+            x.extend(run(&[(1000, "DSTYLE"), (1002, "{"), (1070, "41"), (1002, "}")]));
+            if i % 20_000 == 0 {
+                x.push(Tag::s(1070, i.to_string()));
+            }
+        }
+        x.push(Tag::s(1000, "TAIL"));
+        assert_eq!(without_dstyle(x), run(&[(1000, "HEAD"), (1070, "0"), (1070, "20000"), (1070, "40000"), (1000, "TAIL")]));
     }
 }

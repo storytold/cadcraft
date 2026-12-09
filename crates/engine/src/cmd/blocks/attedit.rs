@@ -3,7 +3,7 @@
 //! time or by replacing a string in all of them. Attribute tags match in any case, as in AutoCAD.
 
 use cadcraft_doc::color::Color;
-use cadcraft_doc::{AttribProps, Common, EntityKind, HAlign, Handle, Text, VAlign};
+use cadcraft_doc::{Attrib, AttribProps, Common, Drawing, EntityKind, HAlign, Handle, Text, VAlign};
 use cadcraft_geom::Vec3;
 use serde_json::{Map, Value, json};
 
@@ -20,7 +20,7 @@ pub(super) fn attedit_spec() -> CommandSpec {
     CommandSpec::new("attedit", "Single...", run)
         .menu(&["Modify", "Object", "Attribute", "Single..."])
         .alias(&["ate", "eattedit"])
-        .params("{handle, values: {TAG: value} (tags in any case)} → {changed, unknownTags?}")
+        .params("{handle, values?: {TAG: value} (tags in any case; every attribute with the tag), at?: {index: value} (one attribute, by its place in the reference, for repeated tags); constant attributes are left alone} → {changed, unknownTags?, constantTags?}")
         .interactive(|_| Ok(Box::new(AtteditM::default())))
 }
 
@@ -28,14 +28,18 @@ pub(super) fn dash_attedit_spec() -> CommandSpec {
     CommandSpec::new("-attedit", "Global", run_global)
         .menu(&["Modify", "Object", "Attribute", "Global"])
         .alias(&["-ate", "atte"])
-        .params("{find, replace?, block?, tag?, value? (wildcard specifications, default *), handles? (default: every block reference in the current space)} → {changed}")
+        .params("{find, replace?, block?, tag?, value? (wildcard specifications, default *), handles? (default: every block reference in the current space); references on locked layers (`locked`) and, during REFEDIT, outside the working set (`outside`) are left out} → {changed, locked, outside}")
         .interactive(|_| Ok(Box::new(DashAtteditM::default())))
 }
 
 /// The value `values` gives for `tag`, matching the tag in any case. Numbers and booleans count
 /// as their text.
 pub(super) fn value_for(values: &Map<String, Value>, tag: &str) -> Option<String> {
-    let v = values.get(tag).or_else(|| values.iter().find(|(k, _)| k.eq_ignore_ascii_case(tag)).map(|(_, v)| v))?;
+    text_of(values.get(tag).or_else(|| values.iter().find(|(k, _)| k.eq_ignore_ascii_case(tag)).map(|(_, v)| v))?)
+}
+
+/// A value given for an attribute as its text (numbers and booleans count as their text).
+fn text_of(v: &Value) -> Option<String> {
     match v {
         Value::String(t) => Some(t.clone()),
         Value::Number(n) => Some(n.to_string()),
@@ -63,18 +67,103 @@ pub(super) fn with_unknown_tags(s: &Session, h: Handle, values: &Map<String, Val
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let h = targets(s, p)?.first().copied().ok_or_else(|| bad("attedit", "`handle` is required"))?;
     let vals = p.get("values").and_then(Value::as_object).cloned().unwrap_or_default();
+    let Some(EntityKind::Insert(ins)) = s.doc()?.entity(h).map(|e| &e.kind) else {
+        return Err(bad("attedit", format!("{} is not a block reference", h.hex())));
+    };
+    if super::super::curves::is_locked(s, h) {
+        return Err(bad("attedit", "the reference is on a locked layer"));
+    }
+    // Values by place (`at`): one attribute each, where a tag repeats (a DXF reference may carry
+    // two attributes with one tag; `values` changes both).
+    let mut at: Vec<(usize, String)> = Vec::new();
+    if let Some(m) = p.get("at").filter(|v| !v.is_null()) {
+        let m = m.as_object().ok_or_else(|| bad("attedit", "`at` must be an object of {index: value}"))?;
+        for (k, v) in m {
+            let i = k
+                .trim()
+                .parse::<usize>()
+                .ok()
+                .filter(|i| *i < ins.attribs.len())
+                .ok_or_else(|| bad("attedit", format!("`at`: {k} is not the index of one of the reference's attributes")))?;
+            at.push((i, text_of(v).ok_or_else(|| bad("attedit", format!("`at`: the value for {k} must be text")))?));
+        }
+    }
+    let given = |i: usize, tag: &str| at.iter().find(|(j, _)| *j == i).map(|(_, v)| v.clone()).or_else(|| value_for(&vals, tag));
+    // Constant attributes keep their definition's value.
+    let constant: Vec<String> =
+        ins.attribs.iter().enumerate().filter(|(i, a)| a.constant && given(*i, &a.tag).is_some()).map(|(_, a)| a.tag.clone()).collect();
+    if let Some((_, a)) = ins.attribs.iter().enumerate().find(|(i, a)| given(*i, &a.tag).is_some_and(|v| v.len() > MAX_VALUE)) {
+        return Err(bad("attedit", format!("the value for {} is longer than {MAX_VALUE} bytes", a.tag)));
+    }
     let mut n = 0;
     s.doc_mut()?.modify_entity(h, |e| {
         if let EntityKind::Insert(i) = &mut e.kind {
-            for a in &mut i.attribs {
-                if let Some(v) = value_for(&vals, &a.tag) {
+            for (j, a) in i.attribs.iter_mut().enumerate().filter(|(_, a)| !a.constant) {
+                if let Some(v) = given(j, &a.tag) {
                     set_value(&mut a.text, v);
                     n += 1;
                 }
             }
         }
     })?;
-    Ok(with_unknown_tags(s, h, &vals, json!({ "changed": n })))
+    let mut r = with_unknown_tags(s, h, &vals, json!({ "changed": n }));
+    if !constant.is_empty()
+        && let Some(o) = r.as_object_mut()
+    {
+        o.insert("constantTags".into(), json!(constant));
+    }
+    Ok(r)
+}
+
+/// One attribute of a block reference, as the Properties palette and the Edit Attributes dialog
+/// list it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttributeRow {
+    pub tag: String,
+    /// The definition's prompt (the tag when it has none).
+    pub prompt: String,
+    pub value: String,
+    /// Where the attribute's text is inserted: two attributes can share a tag and a value, and a
+    /// reorder of the block's definitions moves them.
+    pub at: Vec3,
+    /// Not constant: the value can be changed.
+    pub editable: bool,
+    pub invisible: bool,
+    /// A multiline attribute: its value may hold line breaks.
+    pub multiline: bool,
+    /// The whole stored attribute this row was made from. The fields above are what a list shows;
+    /// this is what a pending edit is bound to, so a row is stale when any stored property differs
+    /// (text height, rotation, alignment point, justification, style, its own layer/colour/
+    /// linetype/lineweight overrides, its modes, …) and not only when the shown ones do.
+    pub record: Attrib,
+}
+
+/// The attributes of block reference `h`, in order (empty for other objects). The prompt comes
+/// from the attribute, else from its definition in the reference's block.
+pub fn attributes(d: &cadcraft_doc::Drawing, h: Handle) -> Vec<AttributeRow> {
+    let Some(EntityKind::Insert(ins)) = d.entity(h).map(|e| &e.kind) else { return Vec::new() };
+    let block = d.block(&ins.block);
+    let def_prompt = |tag: &str| {
+        block.and_then(|b| {
+            b.entities.iter().find_map(|e| match &e.kind {
+                EntityKind::AttDef(ad) if ad.tag.eq_ignore_ascii_case(tag) && !ad.prompt.is_empty() => Some(ad.prompt.clone()),
+                _ => None,
+            })
+        })
+    };
+    ins.attribs
+        .iter()
+        .map(|a| AttributeRow {
+            tag: a.tag.clone(),
+            prompt: if a.prompt.is_empty() { def_prompt(&a.tag).unwrap_or_else(|| a.tag.clone()) } else { a.prompt.clone() },
+            value: a.text.value.clone(),
+            at: a.text.insert,
+            editable: !a.constant,
+            invisible: a.invisible,
+            multiline: a.multiline.is_some(),
+            record: a.clone(),
+        })
+        .collect()
 }
 
 /// A block name, tag or value specification: comma-separated wildcard patterns, any case. For
@@ -97,24 +186,82 @@ impl Default for Specs {
     }
 }
 
+/// Why a block reference can't be changed, as `properties.set` leaves objects out: while a
+/// reference is edited in place (REFEDIT), it is not in the working set; else its layer is locked.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Barred {
+    Outside,
+    Locked,
+}
+
+fn barred(d: &Drawing, h: Handle) -> Option<Barred> {
+    if super::refedit::locked(d, h) {
+        Some(Barred::Outside)
+    } else if d.entity(h).and_then(|e| d.layer(&e.common.layer)).is_some_and(|l| l.locked) {
+        Some(Barred::Locked)
+    } else {
+        None
+    }
+}
+
+/// How many references with a matching attribute were left out, for each reason.
+#[derive(Debug, Default, PartialEq)]
+struct LeftOut {
+    locked: usize,
+    outside: usize,
+}
+
+impl LeftOut {
+    /// What the command line says about the references left out, in the words `properties.set`
+    /// uses.
+    fn notes(&self) -> impl Iterator<Item = String> {
+        let say = |n: usize, why: &str| match n {
+            0 => None,
+            1 => Some(format!("1 object was {why}.")),
+            n => Some(format!("{n} objects were {why}.")),
+        };
+        [say(self.locked, "on a locked layer"), say(self.outside, "not in the working set")].into_iter().flatten()
+    }
+}
+
 /// The attributes of block references `hs` that match `specs`, as (block reference, attribute
-/// index). Invisible attributes count only with `invisible` (or while ATTMODE shows them).
-fn matching(s: &Session, hs: &[Handle], specs: &Specs, invisible: bool) -> Result<Vec<(Handle, usize)>> {
+/// index), and how many references with a matching attribute were left out. A reference given more
+/// than once is taken once. Invisible attributes count only with `invisible` (or while ATTMODE
+/// shows them).
+fn matching(s: &Session, hs: &[Handle], specs: &Specs, invisible: bool) -> Result<(Vec<(Handle, usize)>, LeftOut)> {
     let d = s.doc()?;
     let invisible = invisible || d.header.i64("ATTMODE", 1) == 2;
     let mut out = Vec::new();
-    for h in hs {
+    let mut left = LeftOut::default();
+    let mut seen = std::collections::HashSet::new();
+    for h in hs.iter().filter(|h| seen.insert(**h)) {
         let Some(EntityKind::Insert(ins)) = d.entity(*h).map(|e| &e.kind) else { continue };
         if !spec_matches(&specs.block, &ins.block) {
             continue;
         }
-        for (k, a) in ins.attribs.iter().enumerate() {
-            if !a.constant && (invisible || !a.invisible) && spec_matches(&specs.tag, &a.tag) && spec_matches(&specs.value, &a.text.value) {
-                out.push((*h, k));
-            }
+        let found = ins.attribs.iter().enumerate().filter(|(_, a)| {
+            !a.constant && (invisible || !a.invisible) && spec_matches(&specs.tag, &a.tag) && spec_matches(&specs.value, &a.text.value)
+        });
+        match barred(d, *h) {
+            Some(Barred::Outside) => left.outside += usize::from(found.count() > 0),
+            Some(Barred::Locked) => left.locked += usize::from(found.count() > 0),
+            None => out.extend(found.map(|(k, _)| (*h, k))),
         }
     }
-    Ok(out)
+    Ok((out, left))
+}
+
+/// Refuse to change block reference `h` when it can no longer be changed: it was erased, or, since
+/// it was chosen, its layer was locked or a reference edit in place left it out of the working set.
+fn editable(s: &Session, h: Handle) -> Result<()> {
+    let d = s.doc()?;
+    let why = match (d.entity(h), barred(d, h)) {
+        (None, _) => "the reference was erased",
+        (Some(_), Some(Barred::Outside)) => "the reference is not in the working set",
+        (Some(_), Some(Barred::Locked)) => "the reference is on a locked layer",
+        (Some(_), None) => return Ok(()),
+    };
+    Err(EngineError::Other(why.into()))
 }
 
 /// Every object in the current space.
@@ -197,6 +344,7 @@ fn turn_text(text: &mut Text, ang: f64) {
 
 /// Change the properties set on attribute `k` of block reference `h`.
 fn set_props(s: &mut Session, (h, k): (Handle, usize), f: impl FnOnce(&mut AttribProps)) -> Result<()> {
+    editable(s, h)?;
     s.doc_mut()?.modify_entity(h, |e| {
         if let EntityKind::Insert(ins) = &mut e.kind
             && let Some(a) = ins.attribs.get_mut(k)
@@ -209,6 +357,7 @@ fn set_props(s: &mut Session, (h, k): (Handle, usize), f: impl FnOnce(&mut Attri
 
 /// Modify the attribute `k` of block reference `h`.
 fn modify_attrib(s: &mut Session, (h, k): (Handle, usize), f: impl FnOnce(&mut cadcraft_doc::Attrib)) -> Result<()> {
+    editable(s, h)?;
     s.doc_mut()?.modify_entity(h, |e| {
         if let EntityKind::Insert(ins) = &mut e.kind
             && let Some(a) = ins.attribs.get_mut(k)
@@ -220,7 +369,7 @@ fn modify_attrib(s: &mut Session, (h, k): (Handle, usize), f: impl FnOnce(&mut c
 }
 
 /// The layer and colour attribute `k` of block reference `h` is drawn with: its own, else its
-/// definition's (layer 0 is the reference's layer).
+/// definition's (layer 0 from the definition is the reference's layer).
 fn current_props(s: &Session, (h, k): (Handle, usize)) -> Option<(String, Color)> {
     let d = s.doc().ok()?;
     let e = d.entity(h)?;
@@ -230,7 +379,7 @@ fn current_props(s: &Session, (h, k): (Handle, usize)) -> Option<(String, Color)
         .block(&ins.block)
         .and_then(|b| b.entities.iter().find(|be| matches!(&be.kind, EntityKind::AttDef(ad) if ad.tag.eq_ignore_ascii_case(&a.tag))));
     let c = a.props.over(&def.map(|de| de.common.clone()).unwrap_or_else(Common::default));
-    let layer = if c.layer == "0" { e.common.layer.clone() } else { c.layer };
+    let layer = if a.props.layer.is_none() && c.layer == "0" { e.common.layer.clone() } else { c.layer };
     Some((layer, c.color))
 }
 
@@ -270,8 +419,13 @@ fn replaced(value: &str, find: &str, with: &str) -> Option<String> {
     (len <= MAX_VALUE).then(|| value.replace(find, with))
 }
 
-/// Replace `find` with `with` in the given attributes; returns how many changed.
+/// Replace `find` with `with` in the given attributes; returns how many changed. Every reference is
+/// checked before the first write, so a refused replacement changes nothing and can be retried
+/// without applying it twice: once each reference exists, a write can't fail.
 fn replace_all(s: &mut Session, items: &[(Handle, usize)], find: &str, with: &str) -> Result<usize> {
+    for (h, _) in items {
+        editable(s, *h)?;
+    }
     let mut n = 0;
     for it in items {
         if edit(s, *it, |v| replaced(v, find, with))? {
@@ -287,9 +441,9 @@ fn run_global(s: &mut Session, p: &Value) -> Result<Value> {
     let spec = |k| str_param(p, k).unwrap_or("*").to_string();
     let specs = Specs { block: spec("block"), tag: spec("tag"), value: spec("value") };
     let hs = if p.get("handles").is_some() || p.get("handle").is_some() { targets(s, p)? } else { all_in_space(s)? };
-    let items = matching(s, &hs, &specs, true)?;
+    let (items, left) = matching(s, &hs, &specs, true)?;
     let (find, with) = (find.to_string(), with.to_string());
-    Ok(json!({ "changed": replace_all(s, &items, &find, &with)? }))
+    Ok(json!({ "changed": replace_all(s, &items, &find, &with)?, "locked": left.locked, "outside": left.outside }))
 }
 
 // ---------------- ATTEDIT / EATTEDIT ----------------
@@ -326,6 +480,14 @@ impl AtteditM {
 impl Interactive for AtteditM {
     fn name(&self) -> &'static str {
         "ATTEDIT"
+    }
+    /// A selected block reference is taken at once (Edit Attributes from the shortcut menu).
+    fn begin(&mut self, s: &mut Session) -> Result<Step> {
+        let pre = s.selection();
+        if s.settings.pickfirst && !pre.is_empty() && self.pick(s, &pre).is_ok() {
+            s.set_selection(Vec::new());
+        }
+        Ok(Step::Continue)
     }
     fn prompt(&self, _s: &Session) -> Prompt {
         match self.attribs.get(self.values.len()) {
@@ -415,8 +577,12 @@ impl DashAtteditM {
     }
     /// The attributes are chosen: start editing them.
     fn chosen(&mut self, s: &mut Session, hs: &[Handle]) -> Result<Step> {
-        self.items = matching(s, hs, &self.specs, !self.visible_only && !self.one_at_a_time)?;
+        let (items, left) = matching(s, hs, &self.specs, !self.visible_only && !self.one_at_a_time)?;
+        self.items = items;
         s.set_selection(Vec::new());
+        for note in left.notes() {
+            s.echo(note);
+        }
         let n = self.items.len();
         s.echo(format!("{n} attribute{} selected.", if n == 1 { "" } else { "s" }));
         if n == 0 {
@@ -686,6 +852,7 @@ impl Interactive for DashAtteditM {
             Stage::NewValue => {
                 let Some(v) = text else { return Ok(Step::Continue) };
                 if let Some(it) = self.items.get(self.cur).copied() {
+                    editable(s, it.0)?;
                     edit(s, it, |_| Some(v))?;
                 }
                 self.show_current(s);
@@ -735,7 +902,9 @@ impl Interactive for DashAtteditM {
             },
             Stage::Replace => {
                 let Some(with) = text else { return Ok(Step::Continue) };
-                let find = std::mem::take(&mut self.find);
+                // Kept until the replacement is made: a refused one (a reference locked or erased since it
+                // was chosen) changes nothing and can be retried.
+                let find = self.find.clone();
                 if self.one_at_a_time {
                     let items: Vec<(Handle, usize)> = self.items.get(self.cur).copied().into_iter().collect();
                     replace_all(s, &items, &find, &with)?;
