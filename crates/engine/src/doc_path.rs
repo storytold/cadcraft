@@ -29,23 +29,41 @@ pub fn resolve(stored: &str, document: Option<&Path>) -> Result<PathBuf, Refused
     craft_docpath::resolve_absolute(stored, document.as_deref())
 }
 
-/// The document path to resolve `stored` against: `document`, or where it `real`ly is when only
-/// that lets a network path on the document's own share through. A drawing opened through a
-/// mapped drive (`P:\jobs\plan.dwg`) is on a share (`\\?\UNC\server\jobs\plan.dwg`), and an xref
-/// saved as `\\server\jobs\site.dwg` beside it is followed. Other computers stay refused.
+/// The document path to resolve `stored` against: `document`, or the same path on the network
+/// share its drive letter is mapped to, when only that lets a network path on the document's own
+/// share through. A drawing opened through a mapped drive (`P:\plans\plan.dwg`, `P:` mapped to
+/// `\\server\jobs`) is on that share, and an xref saved as `\\server\jobs\site.dwg` beside it is
+/// followed. Only the drive's root goes through `real`, so a link in a folder of a local drive
+/// doesn't lead to a share. Other computers and shares stay refused.
 fn document_for(stored: &str, document: Option<PathBuf>, real: &dyn Fn(&Path) -> Option<PathBuf>) -> Option<PathBuf> {
     let doc = document.as_deref()?;
     if craft_docpath::resolve(stored, Some(doc)) != Err(Refused::Network) {
         return document;
     }
-    match real(doc) {
+    match on_mapped_share(doc, real) {
         Some(r) if craft_docpath::resolve(stored, Some(&r)).is_ok() => Some(r),
         _ => document,
     }
 }
 
-/// The path `p` really names, through links and mapped drives (Windows gives a network drive's
-/// files as `\\?\UNC\server\share\…`).
+/// `doc`, a drive-letter path, on the share its drive is mapped to (`\\?\UNC\server\share\…`).
+/// `None` for any other path, and when the drive isn't mapped to a share.
+fn on_mapped_share(doc: &Path, real: &dyn Fn(&Path) -> Option<PathBuf>) -> Option<PathBuf> {
+    let doc = doc.to_str()?;
+    let b = doc.as_bytes();
+    if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || !matches!(b[2], b'\\' | b'/') {
+        return None;
+    }
+    let share = real(Path::new(&doc[..3]))?;
+    let share = share.to_str()?.trim_end_matches(['\\', '/']);
+    if !share.get(..8).is_some_and(|p| p.eq_ignore_ascii_case(r"\\?\UNC\")) {
+        return None;
+    }
+    Some(PathBuf::from(format!(r"{share}\{}", doc[3..].trim_start_matches(['\\', '/']))))
+}
+
+/// The path `p` really names, through links and mapped drives (Windows gives a mapped network
+/// drive's root as `\\?\UNC\server\share\`).
 #[cfg(not(target_arch = "wasm32"))]
 fn real_path(p: &Path) -> Option<PathBuf> {
     std::fs::canonicalize(p).ok()
@@ -80,9 +98,15 @@ mod tests {
 
     #[test]
     fn a_drawing_on_a_mapped_drive_follows_paths_on_its_own_share() {
-        let mapped = PathBuf::from(r"P:\jobs\plan.dwg");
-        let unc = PathBuf::from(r"\\?\UNC\server\jobs\plan.dwg");
-        let real = |p: &Path| (p == mapped).then(|| unc.clone());
+        let mapped = PathBuf::from(r"P:\plans\plan.dwg");
+        let unc = PathBuf::from(r"\\?\UNC\server\jobs\plans\plan.dwg");
+        // `P:` is mapped to `\\server\jobs`; `C:\linked` is a local link into that share.
+        let real = |p: &Path| match p.to_str() {
+            Some(r"P:\") => Some(PathBuf::from(r"\\?\UNC\server\jobs\")),
+            Some(r"C:\") => Some(PathBuf::from(r"\\?\C:\")),
+            Some(r"C:\linked\plan.dwg") => Some(PathBuf::from(r"\\?\UNC\server\jobs\plan.dwg")),
+            _ => None,
+        };
         let doc = |stored: &str| document_for(stored, Some(mapped.clone()), &real);
         assert_eq!(doc(r"\\server\jobs\site.dwg"), Some(unc.clone()));
         assert_eq!(doc(r"\\SERVER\Jobs\xrefs\site.dwg"), Some(unc.clone()));
@@ -93,6 +117,9 @@ mod tests {
         assert_eq!(doc(r"xrefs\site.dwg"), Some(mapped.clone()));
         assert_eq!(document_for(r"\\server\jobs\site.dwg", Some(mapped.clone()), &|_| None), Some(mapped.clone()));
         assert_eq!(document_for(r"\\server\jobs\site.dwg", None, &real), None);
+        // A link on a local drive doesn't make the drawing's folder a share.
+        let linked = PathBuf::from(r"C:\linked\plan.dwg");
+        assert_eq!(document_for(r"\\server\jobs\site.dwg", Some(linked.clone()), &real), Some(linked));
         if !cfg!(windows) {
             // Elsewhere a UNC path names no file: refused, never a panic.
             let local = std::env::temp_dir().join("plans").join("host.dxf");
