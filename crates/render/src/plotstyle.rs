@@ -45,6 +45,11 @@ impl Styler {
         Styler { table, linetypes }
     }
 
+    /// Whether a style of the table sets an end or join style, which draws wide lines as outlines.
+    pub(crate) fn shapes_lines(&self) -> bool {
+        self.table.styles.iter().any(|s| Pen::of(s).shapes_lines())
+    }
+
     /// Whether styles are picked by name.
     pub(crate) fn is_named(&self) -> bool {
         !self.table.is_color_dependent()
