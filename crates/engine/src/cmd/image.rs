@@ -11,6 +11,8 @@ use cadcraft_doc::{Drawing, EntityKind, Image, Raster};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
+mod paste;
+
 use super::file::base64_decode;
 use super::{CommandSpec, bad, point_value, str_param};
 use crate::{Result, Session};
@@ -43,6 +45,7 @@ pub fn specs() -> Vec<CommandSpec> {
              wide), width?: width in drawing units (instead of `scale`), rotation? (degrees), name? (default: the file name)} → {name, handle, \
              path, pixels: [w, h], size: [w, h]}",
         ),
+        paste::spec(),
         CommandSpec::new("image", "Raster Images", run_image)
             .alias(&["im"])
             .params("{} → {images: [{name, path, foundAt, status: Loaded|Not Found|Not loaded, references, pixels?: [w, h]}]}")

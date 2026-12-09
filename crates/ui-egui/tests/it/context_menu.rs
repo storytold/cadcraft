@@ -97,6 +97,33 @@ fn clipboard_events_run_the_clipboard_commands() {
     assert!(app.session.prompt_text().contains("insertion point"));
 }
 
+/// Ctrl+V with a picture on the clipboard (a screenshot) is no `Paste` text event: it asks for an
+/// insertion point when the drawing is saved, and says why not when it is not.
+#[test]
+fn a_clipboard_picture_asks_for_a_point_in_a_saved_drawing_and_says_why_not_in_a_new_one() {
+    // The app sets this at start; the tests of this crate don't start it.
+    cadcraft_engine::cmd::file::set_image_decoder(|b| cadcraft_io::raster::decode(b).map_err(|e| e.to_string()));
+    let ctx = egui::Context::default();
+    let picture = || egui::Event::PasteImage(std::sync::Arc::new(egui::ColorImage::filled([4, 2], egui::Color32::RED)));
+    let frame = |app: &mut CadApp| {
+        ctx.begin_pass(egui::RawInput { events: vec![picture()], ..Default::default() });
+        cadcraft_ui_egui::menus::shortcuts(app, &ctx);
+        ctx.end_pass().textures_delta.clear();
+    };
+
+    let mut unsaved = CadApp::new(Session::new(), Services::default());
+    let mark = unsaved.session.log_mark();
+    frame(&mut unsaved);
+    assert!(unsaved.session.running.is_none());
+    assert!(unsaved.session.log_since(mark).iter().any(|m| m.contains("save the drawing first")), "{:?}", unsaved.session.log_since(mark));
+
+    let mut saved = CadApp::new(Session::new(), Services::default());
+    saved.session.state_mut().unwrap().path = Some(std::env::temp_dir().join("cadcraft-paste-picture.dwg").to_string_lossy().into_owned());
+    frame(&mut saved);
+    assert_eq!(saved.session.running.as_ref().map(|r| r.id.as_str()), Some("pasteimage"));
+    assert!(saved.session.prompt_text().contains("insertion point"));
+}
+
 /// (label, id, enabled) of the object snap menu's items (#393).
 fn snap_items(app: &CadApp) -> Vec<(String, String, bool)> {
     let mut out = Vec::new();

@@ -45,6 +45,8 @@ pub fn mirror(app: &CadApp, ctx: &egui::Context) {
 pub enum ShortcutAction {
     Command(&'static str),
     PasteTable(String),
+    /// A picture on the system clipboard (a screenshot), as PNG file contents.
+    PasteImage(Vec<u8>),
 }
 
 /// The actions the Cut/Copy/Paste events of this frame ask for. Pasted DXF text that isn't our
@@ -56,7 +58,7 @@ pub enum ShortcutAction {
 pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::Event>) -> Vec<ShortcutAction> {
     // Each event with its Shift: the fired chords have none, whatever is held by the time this window reads them.
     let events: Vec<(egui::Event, bool)> = ctx.input(|i| {
-        let own = i.events.iter().filter(|e| matches!(e, egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_)));
+        let own = i.events.iter().filter(|e| matches!(e, egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) | egui::Event::PasteImage(_)));
         fired.into_iter().map(|e| (e, false)).chain(own.map(|e| (e.clone(), i.modifiers.shift))).collect()
     });
     let mut out = Vec::new();
@@ -104,10 +106,29 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                     None => out.push(ShortcutAction::Command(paste_cmd())),
                 }
             }
+            egui::Event::PasteImage(image) => {
+                // Ctrl+V with a picture on the clipboard: not text, so no `Paste` comes with it.
+                match png_of(&image) {
+                    Some(png) => out.push(ShortcutAction::PasteImage(png)),
+                    None => app.session.echo("The picture on the clipboard can't be pasted.".to_string()),
+                }
+            }
             _ => {}
         }
     }
     out
+}
+
+/// The PNG file contents of a clipboard picture, or `None` when it has no pixels or is too large to encode.
+fn png_of(image: &egui::ColorImage) -> Option<Vec<u8>> {
+    use image::ImageEncoder;
+    let [w, h] = image.size;
+    let rgba: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(&rgba, u32::try_from(w).ok()?, u32::try_from(h).ok()?, image::ExtendedColorType::Rgba8)
+        .ok()?;
+    Some(png)
 }
 
 /// How long a menu, context menu or typed paste waits for the window to deliver the system
