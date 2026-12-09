@@ -1808,6 +1808,28 @@ fn typed_limits_enter_sets_the_last_point_and_ortho_does_not_flatten_the_corner(
 }
 
 #[test]
+fn typed_limits_keeping_both_corners_keeps_a_pending_redo() {
+    // A missing or non-finite stored corner is still written when Enter keeps it.
+    let mut s = Session::new();
+    s.doc_mut().unwrap().header.set("LIMMAX", cadcraft_doc::HVal::Point(cadcraft_geom::Vec3::new(f64::NAN, 9.0, 0.0)));
+    s.cmdline("limits").unwrap();
+    s.cmdline("").unwrap();
+    s.cmdline("").unwrap();
+    let max = s.doc().unwrap().header.point("LIMMAX").unwrap();
+    assert!(max.x.is_finite() && max.y.is_finite(), "the invalid corner was not repaired: {max:?}");
+    // Keeping both valid corners changes nothing, so it does not clear the Redo of an undone line.
+    s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+    s.execute("undo", &json!({})).unwrap();
+    assert!(kinds(&s).is_empty());
+    s.cmdline("limits").unwrap();
+    s.cmdline("").unwrap();
+    s.cmdline("").unwrap();
+    assert!(s.current_prompt().is_none());
+    s.execute("redo", &json!({})).unwrap();
+    assert_eq!(kinds(&s), vec!["Line"], "LIMITS with both corners kept cleared the pending Redo");
+}
+
+#[test]
 fn a_non_finite_point_never_becomes_the_last_point() {
     // Every point used to be stored as the last point before the running command judged it, so a
     // point the command refused still answered a later `@` with itself, for the rest of the session.

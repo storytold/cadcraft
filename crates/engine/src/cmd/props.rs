@@ -428,9 +428,16 @@ fn run_units(s: &mut Session, p: &Value) -> Result<Value> {
 fn run_limits(s: &mut Session, p: &Value) -> Result<Value> {
     let a = point_req("limits", p, "min")?;
     let b = point_req("limits", p, "max")?;
+    let (a, b) = (a.to3(0.0), b.to3(0.0));
+    // Keeping both corners (Enter twice) changes nothing, so it records no undo step and keeps
+    // a pending Redo. A missing or non-finite stored corner never compares equal and is rewritten.
+    let h = &s.doc()?.header;
+    if h.point("LIMMIN") == Some(a) && h.point("LIMMAX") == Some(b) {
+        return ok();
+    }
     let d = s.doc_mut()?;
-    d.header.set("LIMMIN", cadcraft_doc::HVal::Point(a.to3(0.0)));
-    d.header.set("LIMMAX", cadcraft_doc::HVal::Point(b.to3(0.0)));
+    d.header.set("LIMMIN", cadcraft_doc::HVal::Point(a));
+    d.header.set("LIMMAX", cadcraft_doc::HVal::Point(b));
     ok()
 }
 
