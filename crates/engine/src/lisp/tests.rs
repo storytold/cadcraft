@@ -406,6 +406,44 @@ fn error_handler_runs_in_the_stopped_calls_scope_then_they_give_back_their_bindi
     assert_eq!(ok(&mut s, "gx"), "100");
 }
 
+/// The usual way to restore a setting on Esc: a function-local `*error*` and the saved value. Esc
+/// at `getpoint` runs the handler, which puts the setting back (a guard: main ran it too), and the
+/// handler and its local are gone afterwards.
+#[test]
+fn a_local_error_handler_restores_a_setting_on_esc_at_getpoint() {
+    let mut s = session();
+    ok(&mut s, "(setvar \"OSMODE\" 33)");
+    let code = "(defun f (/ *error* oldos) (setq oldos (getvar \"OSMODE\")) (defun *error* (m) (setvar \"OSMODE\" oldos)) (setvar \"OSMODE\" 0) (setq mid (getvar \"OSMODE\")) (getpoint \"pick: \"))";
+    ok(&mut s, code);
+    s.lisp_eval("(f)", false, false, Vec::new()).unwrap();
+    assert!(s.lisp_running() && !s.lisp_busy());
+    assert_eq!(to_text(&s.lisp_var("MID"), true), "0", "the routine changed the setting");
+    s.cancel();
+    assert!(!s.lisp_running());
+    assert_eq!(ok(&mut s, "(getvar \"OSMODE\")"), "33", "the handler put the setting back");
+    assert!(s.lisp_var("*ERROR*").is_nil() && s.lisp_var("OLDOS").is_nil(), "the handler and its local went with the call");
+}
+
+/// A handler that fails, or no handler at all: the stopped calls still give their bindings back
+/// and the next command sees the value from before. Esc inside a callback that hides GX.
+#[test]
+fn a_failing_or_absent_error_handler_still_gives_back_the_bindings() {
+    let spin = "(repeat 1000000 (setq i (1+ i)))";
+    let stop = |setup: &str| {
+        let mut s = session();
+        ok(&mut s, &format!("(setq gx 100 i 0) {setup}"));
+        s.lisp_eval(&format!("(defun outer (gx) (vl-remove-if '(lambda (gx) {spin} nil) '(7))) (outer 50)"), false, false, Vec::new()).unwrap();
+        assert!(s.lisp_busy() && to_text(&s.lisp_var("GX"), true) != "100", "{setup}: inside the callback");
+        s.cancel();
+        assert!(!s.lisp_running(), "{setup}: the run ended");
+        (to_text(&s.lisp_var("GX"), true), ok(&mut s, "gx"))
+    };
+    for setup in ["(defun *error* (gx) (car 5))", "(defun *error* (gx) (exit))", ""] {
+        let (after, next) = stop(setup);
+        assert_eq!((after.as_str(), next.as_str()), ("100", "100"), "{setup:?}");
+    }
+}
+
 /// A `*error*` a function made local (`/ *error* oldos`), the usual way to restore settings on Esc,
 /// runs on Esc at an input with its locals in place, and is gone with them afterwards.
 #[test]
@@ -418,7 +456,8 @@ fn a_local_error_handler_runs_on_esc_then_goes_with_its_locals() {
     s.cancel();
     assert_eq!(to_text(&s.lisp_var("SEEN"), true), "(\"Function cancelled\" 7)", "the handler saw its function's local");
     assert!(s.lisp_var("*ERROR*").is_nil() && s.lisp_var("OLDOS").is_nil(), "the locals went with the call");
-    // An error raised in the machine unwinds its calls first, as on main: the local handler is gone
+    // An error raised in the machine unwinds its calls first, as on main (current behaviour, not a
+    // goal; a follow-up may change it): the local handler is gone
     // when `lisp_error` looks for it and is not run.
     ok(&mut s, "(setq seen nil)");
     assert!(eval(&mut s, "(defun g (/ *error* oldos) (setq oldos 7) (defun *error* (m) (setq seen 1)) (car 5)) (g)").is_err());

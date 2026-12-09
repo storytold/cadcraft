@@ -217,7 +217,7 @@ struct Run {
     steps: u64,
     /// The `*error*` handler is the one running.
     handler: bool,
-    /// The machine the handler replaced, stopped (Esc, a step cap) with its calls' bindings in
+    /// The machine the handler replaced, stopped (Esc, a step cap, a panic) with its calls' bindings in
     /// place: `*error*` runs in their scope, and they are given back when the run ends
     /// ([`Session::lisp_end`]). An error raised inside the machine has none left to give back:
     /// the machine unwound them before `lisp_error` ran.
@@ -606,7 +606,7 @@ impl Session {
         self.lisp.active = false;
         let steps = std::mem::take(&mut self.lisp.steps);
         let mut env = self.lisp.envs.remove(&run.uid).unwrap_or_default();
-        // A routine stopped from outside (Esc, a step cap) leaves its calls on the machine's
+        // A routine stopped from outside (Esc, a step cap, a panic) leaves its calls on the machine's
         // stack: they give back the values they hid, the handler's calls first, and the stopped
         // routine's after. A routine that finished, or failed inside the machine, has none left.
         run.machine.unbind_all(&mut env);
