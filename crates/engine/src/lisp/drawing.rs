@@ -1026,6 +1026,10 @@ fn make_style(ctx: &mut Ctx<'_>, list: &Value, tags: &[Tag]) -> Value {
     else {
         return Value::Nil;
     };
+    // A shape-file record (70 bit 1) can't be made this way; STYLE's oblique limit is ±85°.
+    if flags & 1 != 0 || oblique.abs() > 85f64.to_radians() {
+        return Value::Nil;
+    }
     let style = cadcraft_doc::TextStyle {
         font: font.unwrap_or_else(|| cadcraft_doc::TextStyle::default().font),
         big_font: group(4).map(|t| t.str().trim().to_string()).unwrap_or_default(),

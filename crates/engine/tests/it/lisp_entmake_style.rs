@@ -37,3 +37,19 @@ fn entmake_style_creates_the_text_style() {
     assert_eq!(s.doc().unwrap().text_style("ZeroHeight").map(|st| st.height), Some(0.0));
     assert_eq!(s.doc().unwrap().text_style("NoHeight").map(|st| st.height), Some(0.0));
 }
+
+#[test]
+fn entmake_style_refuses_what_style_cannot_make() {
+    let mut s = session();
+    let before = s.doc().unwrap().text_styles.len();
+    // A shape-file record (70 bit 1) isn't a text style; an oblique angle past ±85° is out of STYLE's range.
+    s.cmdline("(setq r8 (entmake '((0 . \"STYLE\") (2 . \"Shapes\") (70 . 1) (3 . \"shapes.shx\"))))").unwrap();
+    s.cmdline("(setq r9 (entmake '((0 . \"STYLE\") (2 . \"Steep\") (70 . 0) (50 . 1.5))))").unwrap();
+    s.cmdline("(setq r10 (entmake '((0 . \"STYLE\") (2 . \"SteepBack\") (70 . 0) (50 . -1.5))))").unwrap();
+    assert!(s.lisp_var("R8").is_nil() && s.lisp_var("R9").is_nil() && s.lisp_var("R10").is_nil());
+    assert_eq!(s.doc().unwrap().text_styles.len(), before);
+    // Just inside the limit still makes the style.
+    s.cmdline("(setq r11 (entmake '((0 . \"STYLE\") (2 . \"Leaning\") (70 . 0) (50 . 1.48))))").unwrap();
+    assert!(!s.lisp_var("R11").is_nil());
+    assert!(s.doc().unwrap().text_style("Leaning").is_some());
+}
