@@ -43,9 +43,11 @@ const MAX_CHARS: usize = 8 << 20;
 const MAX_RECORDS: usize = 200_000;
 /// Most points in one region's loops.
 const MAX_POINTS: usize = 200_000;
-/// Most segments one elliptical edge is flattened into.
+/// A bound on the segments one elliptical edge is flattened into. An edge sweeps at most one turn
+/// (about 33 segments at eight a quarter turn), so this is a guard that is not reached.
 const MAX_SEGMENTS: usize = 1024;
-/// Most values in one record: a loop, coedge, edge or vertex has a few, so more is not SAT data.
+/// Most values in one record: a loop, coedge, edge or vertex has a few, so a longer record is not one
+/// this module reads (spline data can be longer; a region with such a record stays undrawn).
 const MAX_TOKENS: usize = 4096;
 /// Most faces in a region: one planar sheet.
 const MAX_FACES: usize = 1;
