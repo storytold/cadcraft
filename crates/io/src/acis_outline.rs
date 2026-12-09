@@ -4,8 +4,8 @@
 //! saving writes them back unchanged. This module only reads those groups: it finds the planar
 //! face of a region whose edges are lines and elliptical arcs (circles included), and returns its
 //! loops, flattened to polylines in plan view (the XY plane). A region it cannot read exactly
-//! (another surface, a spline or other edge, a vertical face, another ACIS version, bad or
-//! oversized data) gives `None`, and it stays undrawn as before.
+//! (another surface, a spline or other edge, an edge reversed against its curve, a vertical
+//! face, another ACIS version, bad or oversized data) gives `None`, and it stays undrawn as before.
 //!
 //! The face is in the coordinates of its body, which the body's transform places in the drawing.
 //! This module does not read a transform: a body with one (its last field, after the lump and the
@@ -319,6 +319,12 @@ fn coedge_points(sat: &Sat, cd: &[Tok]) -> Option<Vec<[f64; 3]>> {
     let ev = link(ed.get(2))??;
     let ep = num(ed.get(3))?;
     let curve_idx = link(ed.get(5))??;
+    // The edge's own sense, against its curve: only `forward` is read. How a reversed edge stores
+    // its parameters is not checked on any file (all 47 edges in the ten regions of the attached
+    // file are forward), and reading it wrong would draw an arc on the wrong side of its chord.
+    if !matches!(ed.get(6)?, Tok::Word("forward")) {
+        return None;
+    }
     let curve = Curve::parse(sat.recs.get(curve_idx)?)?;
     let a = sat.vertex_point(sv)?;
     let b = sat.vertex_point(ev)?;
@@ -436,7 +442,13 @@ pub(crate) fn outline(lines: &[&str]) -> Option<Vec<HatchLoop>> {
     if loops.is_empty() || loops.iter().map(Vec::len).sum::<usize>() > MAX_POINTS {
         return None;
     }
-    let outer = (0..loops.len()).max_by(|&a, &b| area(&loops[a]).abs().total_cmp(&area(&loops[b]).abs()))?;
+    // The products of a loop's coordinates can overflow between finite points: an area that is not
+    // a number would rank above every real one and mark the wrong loop as the outer one.
+    let areas: Vec<f64> = loops.iter().map(|l| area(l).abs()).collect();
+    if !areas.iter().all(|a| a.is_finite()) {
+        return None;
+    }
+    let outer = (0..loops.len()).max_by(|&a, &b| areas[a].total_cmp(&areas[b]))?;
     Some(
         loops
             .iter()

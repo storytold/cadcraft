@@ -210,31 +210,42 @@ fn square_in_translated_body() -> Vec<String> {
 /// The REGION read with properties of its own, none of them the default: layer WALLS, linetype
 /// DASHED, linetype scale `ltscale` (group 48), colour 1, lineweight 0.5 mm and 50 % transparency.
 fn read_region_with_properties(sat: &[String], ltscale: f64) -> Drawing {
-    let own = format!(
-        "8
-WALLS
-6
-DASHED
-48
-{ltscale}
-62
-1
-370
-50
-440
-33554482
-100
-AcDbModelerGeometry"
-    );
-    let dxf = dxf_with_region(sat).replacen(
-        "8
-0
-100
-AcDbModelerGeometry",
-        &own,
-        1,
-    );
+    let own = format!("8\nWALLS\n6\nDASHED\n48\n{ltscale}\n62\n1\n370\n50\n440\n33554482\n100\nAcDbModelerGeometry");
+    let dxf = dxf_with_region(sat).replacen("8\n0\n100\nAcDbModelerGeometry", &own, 1);
     cadcraft_io::read_dxf(dxf.as_bytes()).unwrap()
+}
+
+#[test]
+fn an_edge_reversed_against_its_curve_stays_undrawn() {
+    let mut sat = square(false);
+    let i = sat.iter().position(|l| l.starts_with("edge $-1 -1 $-1 $15 0 $16 10 $7 $25 forward")).unwrap();
+    sat[i] = sat[i].replace("$25 forward", "$25 reversed");
+    assert_eq!(region_entity(&read(&square(false))).graphics.len(), 1, "the forward square is drawn");
+    assert!(region_entity(&read(&sat)).graphics.is_empty(), "an edge whose sense is not read is not drawn");
+}
+
+#[test]
+fn a_loop_whose_area_overflows_between_finite_points_stays_undrawn() {
+    // The square scaled to 1e200 a side: every point is finite, the products of two of them are not.
+    let mut sat = square(false);
+    let scaled = [
+        ("point $-1 -1 $-1 10 0 0 #", "point $-1 -1 $-1 1e200 0 0 #"),
+        ("point $-1 -1 $-1 10 6 0 #", "point $-1 -1 $-1 1e200 1e200 0 #"),
+        ("point $-1 -1 $-1 0 6 0 #", "point $-1 -1 $-1 0 1e200 0 #"),
+        ("$15 0 $16 10 $7", "$15 0 $16 1e200 $7"),
+        ("$16 0 $17 6 $8", "$16 0 $17 1e200 $8"),
+        ("$17 0 $18 10 $9", "$17 0 $18 1e200 $9"),
+        ("$18 0 $15 6 $10", "$18 0 $15 1e200 $10"),
+        ("straight-curve $-1 -1 $-1 10 0 0 0 1 0", "straight-curve $-1 -1 $-1 1e200 0 0 0 1 0"),
+        ("straight-curve $-1 -1 $-1 10 6 0 -1 0 0", "straight-curve $-1 -1 $-1 1e200 1e200 0 -1 0 0"),
+        ("straight-curve $-1 -1 $-1 0 6 0 0 -1 0", "straight-curve $-1 -1 $-1 0 1e200 0 0 -1 0"),
+    ];
+    for (old, new) in scaled {
+        let i = sat.iter().position(|l| l.contains(old)).unwrap_or_else(|| panic!("{old} is in the fixture"));
+        sat[i] = sat[i].replace(old, new);
+    }
+    assert_eq!(region_entity(&read(&square(false))).graphics.len(), 1, "the square at ordinary size is drawn");
+    assert!(region_entity(&read(&sat)).graphics.is_empty(), "a loop whose area is not a number is not drawn");
 }
 
 #[test]
