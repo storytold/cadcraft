@@ -117,6 +117,12 @@ pub(super) fn run_mocoro(s: &mut Session, p: &Value) -> Result<Value> {
             _ => {}
         }
     }
+    // Each Copy clones every selected object: the copies together stay within MAXARRAY, as an array's do.
+    // Erased handles are skipped by `apply`, so only live objects count (none: nothing is copied).
+    let live = counts(s, &objs)?.0;
+    if live > 0 {
+        crate::cmd::array::check_size(s, ops.iter().filter(|o| matches!(o, Op::Copy(_))).count() as u64, live)?;
+    }
     let mut copies = Vec::new();
     for op in ops {
         copies.extend(apply(s, &objs, &mut base, op)?);
@@ -150,6 +156,12 @@ pub(super) struct MocoroM {
 
 impl MocoroM {
     fn run(&mut self, s: &mut Session, op: Op) -> Result<Step> {
+        if matches!(op, Op::Copy(_)) {
+            let live = counts(s, &self.objs)?.0;
+            if live > 0 {
+                crate::cmd::array::check_size(s, 1, live)?;
+            }
+        }
         let before = s.state()?.doc.clone();
         let base = self.base;
         apply(s, &self.objs, &mut self.base, op)?;
@@ -166,9 +178,10 @@ impl MocoroM {
     fn undo(&mut self, s: &mut Session) -> Result<Step> {
         match self.history.pop() {
             Some((doc, base)) => {
-                // Settings changed meanwhile (a transparent command) stay.
+                // Settings changed meanwhile (a transparent command) stay. The drawing put
+                // back is an earlier one: names of INSERT records end with it.
                 let header = s.doc()?.header.clone();
-                s.state_mut()?.doc = doc;
+                s.state_mut()?.restore_drawing(doc);
                 if s.doc()?.header != header {
                     s.doc_mut()?.header = header;
                 }

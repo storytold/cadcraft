@@ -1,9 +1,10 @@
-#[cfg(not(target_arch = "wasm32"))]
-use super::display::append;
 use super::display::{DisplayList, Kind, NO_LAYER, PlotText, VIEWPORT_CONTENT};
 use super::draw::entity;
 use super::viewports::{MAX_VIEWPORTS, viewport};
-use super::{Bounds2, Builder, Color, Ctx, Drawing, Entity, EntityKind, Handle, Lineweight, Mat3, Space, Vec2, paper, pen, plotstyle, point};
+use super::{
+    Bounds2, Builder, Color, Ctx, Drawing, Entity, EntityKind, Fade, Handle, Lineweight, MAX_DASH_ELEMENTS, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS,
+    Mat3, Space, Vec2, paper, pen, plotstyle, point,
+};
 
 /// Build options.
 #[derive(Clone, Debug)]
@@ -34,6 +35,9 @@ pub struct Options {
     /// Draw objects with their transparency ([`DPrim::transparency`]). Off by default: the screen
     /// follows TRANSPARENCYDISPLAY, plots the page setup's "Plot transparency".
     pub transparency: bool,
+    /// A build for the interactive canvas: objects on locked layers fade by LAYLOCKFADECTL,
+    /// whatever [`Options::transparency`] says. Off by default, so plots and exports never fade.
+    pub on_screen: bool,
     /// A layout viewport whose model-space contents are left out (its border is still drawn):
     /// the canvas draws the active viewport's contents itself, see [`viewport_content`].
     pub skip_viewport: Option<Handle>,
@@ -64,6 +68,7 @@ impl Default for Options {
             view: None,
             skip_viewport: None,
             transparency: false,
+            on_screen: false,
             cancel: None,
         }
     }
@@ -91,17 +96,54 @@ pub(crate) fn top_ctx<'a>(d: &'a Drawing, xf: Mat3, top: Handle, frozen: &'a [St
         depth: 0,
         top,
         frozen,
+        selecting: false,
         vp_colors,
         lt_factor: 1.0,
         block_pstyle: None,
         block_transparency: 0,
+        block: None,
+        dim_block: false,
     }
 }
 
 fn build_space(d: &Drawing, space: &Space, opts: &Options, plotting: bool) -> DisplayList {
+    build_space_within(d, space, opts, plotting, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS)
+}
+
+/// [`build_space`] holding at most `max_points` points and `max_prims` primitives, and laying out
+/// at most `max_dashes` dash pattern elements.
+pub(crate) fn build_space_within(
+    d: &Drawing,
+    space: &Space,
+    opts: &Options,
+    plotting: bool,
+    max_points: usize,
+    max_prims: usize,
+    max_dashes: usize,
+) -> DisplayList {
     let opts = &with_point_view(d, space, opts);
     let styler = style_table(d, space, opts, plotting).map(|t| plotstyle::Styler::new(d, t));
-    let mut b = Builder { list: DisplayList::default(), opts, plotting, styles: styler.as_ref(), named: None, shared_budget: None, transparency: 0 };
+    let (points, prims, dashes) =
+        (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+    let loops = std::sync::OnceLock::new();
+    let fade = Fade::of(d);
+    let mut b = Builder {
+        list: DisplayList::default(),
+        opts,
+        plotting,
+        styles: styler.as_ref(),
+        named: None,
+        shared_budget: None,
+        transparency: 0,
+        points: &points,
+        max_points,
+        prims: &prims,
+        max_prims,
+        dashes: &dashes,
+        max_dashes,
+        loops: &loops,
+        fade: fade.as_ref(),
+    };
     if let Space::Paper(name) = space {
         b.list.sheet = paper::sheet(d, name);
     }
@@ -129,7 +171,7 @@ fn build_space(d: &Drawing, space: &Space, opts: &Options, plotting: bool) -> Di
     }
     // A layout is drawn in paper units, so its pens become geometry now.
     if let Some(sheet) = b.list.sheet {
-        pen::apply(&mut b.list, sheet.unit_mm);
+        pen::apply_within(&mut b.list, sheet.unit_mm, b.max_points);
     }
     b.list
 }
@@ -148,25 +190,39 @@ fn build_parallel(b: &mut Builder, d: &Drawing, store: &cadcraft_doc::EntityStor
     use rayon::prelude::*;
     let ents: Vec<&std::sync::Arc<Entity>> = store.iter().collect();
     let budget = std::sync::atomic::AtomicUsize::new(0);
-    let (opts, plotting) = (b.opts, b.plotting);
+    let (opts, plotting, points, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
+        (b.opts, b.plotting, b.points, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
     let parts: Vec<DisplayList> = ents
         .par_chunks(PARALLEL_CHUNK)
         .map(|chunk| {
-            let mut part =
-                Builder { list: DisplayList::default(), opts, plotting, styles: None, named: None, shared_budget: Some(&budget), transparency: 0 };
+            let mut part = Builder {
+                list: DisplayList::default(),
+                opts,
+                plotting,
+                styles: None,
+                named: None,
+                shared_budget: Some(&budget),
+                transparency: 0,
+                points,
+                max_points,
+                prims,
+                max_prims,
+                dashes,
+                max_dashes,
+                loops,
+                fade,
+            };
             for e in chunk {
                 entity(&mut part, &top_ctx(d, Mat3::IDENTITY, e.handle, &[], &[]), e);
             }
             part.list
         })
         .collect();
-    // One allocation per array for the joined list.
-    b.list.prims.reserve(parts.iter().map(|p| p.prims.len()).sum());
-    b.list.verts.reserve(parts.iter().map(|p| p.verts.len()).sum());
-    b.list.tris.reserve(parts.iter().map(|p| p.tris.len()).sum());
-    for part in parts {
-        append(&mut b.list, part);
-    }
+    // One allocation per array for the joined list, within what it may hold.
+    b.list.prims.reserve(parts.iter().map(|p| p.prims.len()).sum::<usize>().min(b.max_prims));
+    b.list.verts.reserve(parts.iter().map(|p| p.verts.len()).sum::<usize>().min(b.max_points));
+    b.list.tris.reserve(parts.iter().map(|p| p.tris.len()).sum::<usize>().min(b.max_points));
+    b.join(parts);
 }
 
 /// The plot style table a build draws with: the one in `opts`, else (on screen) the layout's
@@ -196,6 +252,17 @@ pub(crate) fn with_point_view(d: &Drawing, space: &Space, opts: &Options) -> Opt
 
 /// Build the display list for a set of loose entities (previews, rubber bands).
 pub fn build_entities<'a, I: IntoIterator<Item = &'a Entity>>(d: &Drawing, ents: I, opts: &Options) -> DisplayList {
+    build_entities_in_viewport(d, ents, opts, &[])
+}
+
+/// [`build_entities`] as a selection through a layout viewport that freezes the layers in
+/// `frozen` sees them: what is on one of those layers is left out, as the viewport does not draw
+/// it, the parts of a block reference too. Only a point on the layer Defpoints that is a part of
+/// a block is kept, as the definition points of a dimension are in its block: a selection counts
+/// it whatever the viewport freezes ([`cadcraft_doc::point_on_defpoints`]). Picking through the
+/// viewport tests objects against this, so a part the viewport does not draw is not hit, and the
+/// highlight of an object seen through the viewport is built from it.
+pub fn build_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity>>(d: &Drawing, ents: I, opts: &Options, frozen: &[String]) -> DisplayList {
     let ents: Vec<&Entity> = ents.into_iter().collect();
     // Only previews holding points need the model extents for relative point sizes.
     let with_view;
@@ -205,9 +272,29 @@ pub fn build_entities<'a, I: IntoIterator<Item = &'a Entity>>(d: &Drawing, ents:
     } else {
         opts
     };
-    let mut b = Builder { list: DisplayList::default(), opts, plotting: false, styles: None, named: None, shared_budget: None, transparency: 0 };
+    let (points, prims, dashes) =
+        (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+    let loops = std::sync::OnceLock::new();
+    let fade = Fade::of(d);
+    let mut b = Builder {
+        list: DisplayList::default(),
+        opts,
+        plotting: false,
+        styles: None,
+        named: None,
+        shared_budget: None,
+        transparency: 0,
+        points: &points,
+        max_points: MAX_DISPLAY_POINTS,
+        prims: &prims,
+        max_prims: MAX_DISPLAY_PRIMS,
+        dashes: &dashes,
+        max_dashes: MAX_DASH_ELEMENTS,
+        loops: &loops,
+        fade: fade.as_ref(),
+    };
     for e in ents {
-        entity(&mut b, &top_ctx(d, Mat3::IDENTITY, e.handle, &[], &[]), e);
+        entity(&mut b, &Ctx { selecting: true, ..top_ctx(d, Mat3::IDENTITY, e.handle, frozen, &[]) }, e);
     }
     b.list
 }

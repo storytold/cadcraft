@@ -1,7 +1,7 @@
 //! `grip.*` commands: the undoable, scriptable form of grip editing (see `crate::grips`).
 
 use cadcraft_doc::{Entity, EntityKind, Handle};
-use cadcraft_geom::{Mat3, Vec2};
+use cadcraft_geom::{Mat3, Vec2, Vec3};
 use serde_json::{Value, json};
 
 use super::curves;
@@ -78,6 +78,70 @@ fn stretch(s: &mut Session, cmd: &str, p: &Value) -> Result<Value> {
     Ok(json!({ "handle": h.hex(), "handles": edits.iter().map(|(o, _)| o.hex()).collect::<Vec<_>>() }))
 }
 
+/// Z coordinate of grip `index` on `kind` (matching `EntityKind::grips()` order), when the
+/// entity stores a 3D position for that grip.
+pub(super) fn grip_z(kind: &EntityKind, index: usize) -> Option<f64> {
+    let text_z = |t: &cadcraft_doc::Text| match (t.halign, t.valign) {
+        (cadcraft_doc::HAlign::Left, cadcraft_doc::VAlign::Baseline) | (cadcraft_doc::HAlign::Aligned | cadcraft_doc::HAlign::Fit, _) => t.insert.z,
+        _ => t.align_pt.unwrap_or(t.insert).z,
+    };
+    let z = match kind {
+        EntityKind::Line(l) => match index {
+            0 => Some(l.a.z),
+            1 => Some((l.a.z + l.b.z) * 0.5),
+            2 => Some(l.b.z),
+            _ => None,
+        },
+        EntityKind::Point(p) => (index == 0).then_some(p.p.z),
+        EntityKind::Circle(c) => (index < 5).then_some(c.center.z),
+        EntityKind::Arc(a) => (index < 4).then_some(a.center.z),
+        EntityKind::Ellipse(e) => (index < 5).then_some(e.center.z),
+        EntityKind::LwPolyline(p) => (index < kind.grips().len()).then_some(p.elevation),
+        EntityKind::Polyline3d(p) => p.points.get(index).map(|q| q.z),
+        EntityKind::Helix(h) => match index {
+            0 => Some(h.center.z),
+            1 => Some(h.start_point().z),
+            2 => Some(h.end_point().z),
+            _ => None,
+        },
+        EntityKind::Ray(r) | EntityKind::XLine(r) => match index {
+            0 => Some(r.base.z),
+            1 => Some(r.base.z + r.dir.z),
+            _ => None,
+        },
+        EntityKind::Text(t) => (index == 0).then(|| text_z(t)),
+        EntityKind::MText(t) => (index == 0).then_some(t.insert.z),
+        EntityKind::AttDef(a) => (index == 0).then(|| text_z(&a.text)),
+        EntityKind::Insert(i) => {
+            if index == 0 {
+                Some(i.insert.z)
+            } else {
+                i.grip_attribs().nth(index - 1).map(|(_, a)| text_z(&a.text))
+            }
+        }
+        EntityKind::Dimension(d) => match index {
+            0 => Some(d.p13.z),
+            1 => Some(d.p14.z),
+            2 => Some(d.defpt.z),
+            3 => Some(d.text_mid.z),
+            _ => None,
+        },
+        EntityKind::MLine(m) => m.vertices.get(index).map(|v| v.p.z),
+        EntityKind::Leader(l) => l.vertices.get(index).map(|v| v.z),
+        EntityKind::MLeader(m) => m.leaders.iter().flatten().map(|v| v.z).chain(std::iter::once(m.landing.z)).nth(index),
+        EntityKind::Hatch(h) => (index == 0).then_some(h.elevation),
+        EntityKind::Solid(s) | EntityKind::Trace(s) => s.corners.get(index).map(|c| c.z),
+        EntityKind::Face3d(f) => f.corners.get(index).map(|c| c.z),
+        EntityKind::PolyfaceMesh(m) => m.vertices.get(index).map(|v| v.z),
+        EntityKind::Viewport(v) => (index < 4).then_some(v.center.z),
+        EntityKind::Image(i) => (index == 0).then_some(i.insert.z),
+        EntityKind::Table(t) => (index < kind.grips().len()).then_some(t.insert.z),
+        EntityKind::Tolerance(t) => (index == 0).then_some(t.insert.z),
+        EntityKind::Spline(_) | EntityKind::Region(_) | EntityKind::Wipeout(_) | EntityKind::Unknown(_) => None,
+    };
+    z.filter(|v| v.is_finite())
+}
+
 /// Base point: `base`, or grip `index` of `baseHandle` (default: the first target).
 fn base_point(s: &Session, cmd: &str, p: &Value, hs: &[Handle]) -> Result<Vec2> {
     if let Some(b) = point_param(p, "base") {
@@ -89,6 +153,27 @@ fn base_point(s: &Session, cmd: &str, p: &Value, hs: &[Handle]) -> Result<Vec2> 
     let i = index_param(cmd, p)?;
     let g = curves::entity(s, h)?.kind.grips();
     g.get(i).copied().ok_or_else(|| bad(cmd, "no such grip"))
+}
+
+/// 3D base point for SCALE: explicit `base` (with optional Z or ELEVATION), or the selected grip's
+/// full 3D position so the grip stays stationary in all three coordinates.
+fn base_point_3d(s: &Session, cmd: &str, p: &Value, hs: &[Handle]) -> Result<Vec3> {
+    if let Some(b) = point_param(p, "base") {
+        return match p.get("base").and_then(|v| v.get(2)) {
+            Some(z) => z.as_f64().filter(|v| v.is_finite()).map(|z| Vec3::new(b.x, b.y, z)).ok_or_else(|| bad(cmd, "`base` Z must be a number")),
+            None => Ok(super::modify::at_elevation(s, b)),
+        };
+    }
+    let h = curves::handle_param(p, "baseHandle")
+        .or_else(|| hs.first().copied())
+        .ok_or_else(|| bad(cmd, "`base` or `baseHandle` + `index` is required"))?;
+    let i = index_param(cmd, p)?;
+    let e = curves::entity(s, h)?;
+    let g = e.kind.grips().get(i).copied().ok_or_else(|| bad(cmd, "no such grip"))?;
+    Ok(match grip_z(&e.kind, i) {
+        Some(z) => Vec3::new(g.x, g.y, z),
+        None => super::modify::at_elevation(s, g),
+    })
 }
 
 fn apply(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Value> {
@@ -252,15 +337,18 @@ fn run_grip_rotate(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn run_grip_scale(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
-    let base = base_point(s, "grip.scale", p, &hs)?;
-    let m = match p.get("factor").and_then(Value::as_f64).filter(|a| a.is_finite()) {
-        Some(f) if f > 0.0 => Mat3::scale_about(base, f),
+    // Why: Selected grip is the SCALE base point and must remain stationary in all three coordinates.
+    let base = base_point_3d(s, "grip.scale", p, &hs)?;
+    let f = match p.get("factor").and_then(Value::as_f64).filter(|a| a.is_finite()) {
+        Some(f) if f > 1e-12 => f,
         Some(_) => return Err(bad("grip.scale", "factor must be positive")),
         None => {
-            mode_matrix(GripMode::Scale, base, point_req("grip.scale", p, "to")?).ok_or_else(|| bad("grip.scale", "scale factor would be zero"))?
+            let f = base.xy().dist(point_req("grip.scale", p, "to")?);
+            if f.is_finite() && f > 1e-12 { f } else { return Err(bad("grip.scale", "scale factor would be zero")) }
         }
     };
-    apply(s, &hs, &m, bool_or(p, "copy", false))
+    let r = super::modify::scale_entities(s, &hs, base, f, bool_or(p, "copy", false))?;
+    Ok(json!({ "handles": r.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
 }
 
 fn run_grip_mirror(s: &mut Session, p: &Value) -> Result<Value> {
