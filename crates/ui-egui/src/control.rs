@@ -55,6 +55,12 @@ impl ControlRequest {
         (Self { method: method.into(), params, reply: tx, state: state.clone() }, PendingReply { rx, state })
     }
 
+    /// A request from another transport that waits for `reply` itself (the agent link's server,
+    /// [`crate::agents`]), which has already claimed it to run.
+    pub fn with_reply(method: impl Into<String>, params: Value, reply: Sender<ControlResponse>) -> Self {
+        Self { method: method.into(), params, reply, state: Arc::new(AtomicU8::new(QUEUED)) }
+    }
+
     /// Mark the request as started. False when the transport already gave up on it
     /// ([`PendingReply::wait`] timed out): the app must then skip it, since the client was told it
     /// did not run and may send it again.
@@ -291,8 +297,21 @@ pub fn inspect(app: &CadApp, ctx: &egui::Context) -> Value {
         "snap": app.canvas.snap.map(|s| json!({"point": [s.point.x, s.point.y], "mode": s.name})),
         "session": app.session.summary(),
         "closePrompt": app.close_prompt(),
+        "agents": agents_json(app),
         "perf": {"frameMs": app.frame_ms, "buildMs": app.canvas.build_ms, "drawMs": app.canvas.draw_ms, "meshMs": app.canvas.mesh_ms, "building": app.canvas.building(), "renderer": if app.canvas.gpu.is_some() { "gpu" } else { "cpu" }, "prims": app.canvas.list.as_ref().map(|l| l.prims.len()), "truncated": app.canvas.list.as_ref().map(|l| l.truncated), "uiFrames": app.ui_frames, "passIndex": ctx.current_pass_index()},
     })
+}
+
+/// The agent link's state for `ui.inspect` (`port`, `launchFlags`, `error`, `mcpFlag`, `allowed`).
+#[cfg(not(target_arch = "wasm32"))]
+fn agents_json(app: &CadApp) -> Value {
+    app.agents.inspect()
+}
+
+/// The browser build takes no agents this way.
+#[cfg(target_arch = "wasm32")]
+fn agents_json(_: &CadApp) -> Value {
+    Value::Null
 }
 
 fn key_from(name: &str) -> Option<egui::Key> {
@@ -405,6 +424,8 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
                 }
                 return ok(json!({"world": [wp.x, wp.y]}));
             }
+            // The click comes after a value the frames are still working out for a prompt.
+            app.session.lisp_settle_answer();
             let r = match s("button").unwrap_or("left") {
                 "right" => app.session.input(Input::Enter),
                 _ if app.session.prompting() => app.session.input(Input::Point(wp)),
@@ -501,7 +522,14 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w as f32, h as f32)));
             ok(Value::Null)
         }
-        "ui.screenshot" => Outcome::Screenshot { path: s("path").map(str::to_string) },
+        "ui.screenshot" => {
+            // Agents in the window write only in their folders (`file_access`; nothing is checked
+            // for `--control`).
+            if let Some(Err(e)) = s("path").map(cadcraft_engine::file_access::check_write) {
+                return err(e);
+            }
+            Outcome::Screenshot { path: s("path").map(str::to_string) }
+        }
         "ui.render" => {
             let w = f("width").unwrap_or(1600.0).clamp(16.0, 8192.0) as u32;
             let h = f("height").unwrap_or(1000.0).clamp(16.0, 8192.0) as u32;
@@ -532,6 +560,9 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             };
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(path) = s("path") {
+                if let Err(e) = cadcraft_engine::file_access::check_write(path) {
+                    return err(e);
+                }
                 let file = std::path::Path::new(&path);
                 let folder = cadcraft_engine::atomic_write::missing_folder(file);
                 if let Err(e) = cadcraft_engine::atomic_write::write_atomic_making_folders(file, &png) {
