@@ -188,13 +188,24 @@ fn explode_dimension(d: &cadcraft_doc::Drawing, e: &Entity, dm: &cadcraft_doc::D
 
 /// A multileader as drawn: each leader line (a LINE, or a polyline through a spline leader's
 /// curve), its closed arrowhead as a SOLID, the landing line, then the MTEXT or block reference.
-fn explode_mleader(e: &Entity, m: &cadcraft_doc::MLeader) -> Vec<Entity> {
+/// The pieces sit at the landing's elevation. `None` (left whole) when a leader point is off that
+/// plane, as the pieces are drawn flat.
+fn explode_mleader(e: &Entity, m: &cadcraft_doc::MLeader) -> Option<Vec<Entity>> {
+    if !mleader_is_flat(m) {
+        return None;
+    }
+    let z = m.landing.z;
     let piece = |kind| Entity { handle: Handle(0), common: e.common.clone(), kind };
+    let line_at = |a: Vec2, b: Vec2| EntityKind::Line(cadcraft_doc::Line { a: a.to3(z), b: b.to3(z) });
     let mut v = Vec::new();
     for pts in m.leader_paths() {
         match pts.as_slice() {
-            [a, b] => v.push(piece(line(*a, *b))),
-            [_, _, _, ..] => v.push(piece(lwpoly(pts.iter().map(|p| PolyVertex::new(*p)).collect(), false))),
+            [a, b] => v.push(piece(line_at(*a, *b))),
+            [_, _, _, ..] => {
+                let vertices = pts.iter().map(|p| PolyVertex::new(*p)).collect();
+                let pl = cadcraft_doc::LwPolyline { vertices, closed: false, const_width: 0.0, elevation: z, plinegen: false };
+                v.push(piece(EntityKind::LwPolyline(pl)));
+            }
             _ => {}
         }
         if let (Some(a), Some(n)) = (pts.first(), pts.get(1))
@@ -202,7 +213,7 @@ fn explode_mleader(e: &Entity, m: &cadcraft_doc::MLeader) -> Vec<Entity> {
             && !a.near(*n, 1e-12)
             && let [p0, p1, p2] = cadcraft_render::arrow(*a, (*a - *n).normalized(), m.arrow_size).as_slice()
         {
-            v.push(piece(EntityKind::Solid(cadcraft_doc::Solid { corners: [v3(*p0), v3(*p1), v3(*p2), v3(*p2)] })));
+            v.push(piece(EntityKind::Solid(cadcraft_doc::Solid { corners: [p0.to3(z), p1.to3(z), p2.to3(z), p2.to3(z)] })));
         }
     }
     let content_x = m.text.as_ref().map(|t| t.insert.x).or(m.block.as_ref().map(|b| b.insert.x));
@@ -212,7 +223,7 @@ fn explode_mleader(e: &Entity, m: &cadcraft_doc::MLeader) -> Vec<Entity> {
     {
         let land = m.landing.xy();
         let dir = if cx >= land.x { 1.0 } else { -1.0 };
-        v.push(piece(line(land, land + Vec2::new(m.dogleg * dir, 0.0))));
+        v.push(piece(line_at(land, land + Vec2::new(m.dogleg * dir, 0.0))));
     }
     if let Some(t) = &m.text {
         v.push(piece(EntityKind::MText(t.clone())));
@@ -220,7 +231,13 @@ fn explode_mleader(e: &Entity, m: &cadcraft_doc::MLeader) -> Vec<Entity> {
     if let Some(b) = &m.block {
         v.push(piece(EntityKind::Insert(b.clone())));
     }
-    v
+    Some(v)
+}
+
+/// Every leader point lies at the landing's elevation.
+fn mleader_is_flat(m: &cadcraft_doc::MLeader) -> bool {
+    let z = m.landing.z;
+    m.leaders.iter().flatten().all(|p| (p.z - z).abs() <= 1e-9 * (1.0 + z.abs()))
 }
 
 pub(crate) fn explode_kind(d: &cadcraft_doc::Drawing, e: &Entity) -> Option<Vec<Entity>> {
@@ -262,7 +279,7 @@ pub(crate) fn explode_kind(d: &cadcraft_doc::Drawing, e: &Entity) -> Option<Vec<
         // A region explodes into its boundary's lines and arcs.
         EntityKind::Region(r) => Some(segment_entities(e, r.segments())),
         EntityKind::Dimension(dm) => Some(explode_dimension(d, e, dm)),
-        EntityKind::MLeader(m) => Some(explode_mleader(e, m)),
+        EntityKind::MLeader(m) => explode_mleader(e, m),
         EntityKind::Tolerance(t) => Some(crate::cmd::tolerance::explode(d, e, t)),
         _ => None,
     }
@@ -276,8 +293,18 @@ pub(super) fn explode(s: &mut Session, hs: &[Handle]) -> Result<Vec<Handle>> {
         .iter()
         .filter(|h| !crate::cmd::curves::is_locked(s, **h) && d.entity(**h).is_some_and(|e| matches!(&e.kind, EntityKind::Insert(i) if minserted(i))))
         .count();
+    // A multileader whose leader leaves its landing's plane is left whole, and said so.
+    let spatial = hs
+        .iter()
+        .filter(|h| {
+            !crate::cmd::curves::is_locked(s, **h) && d.entity(**h).is_some_and(|e| matches!(&e.kind, EntityKind::MLeader(m) if !mleader_is_flat(m)))
+        })
+        .count();
     for _ in 0..grids {
         s.echo("The object is minserted.");
+    }
+    for _ in 0..spatial {
+        s.echo("A multileader with leader points off its landing's plane can't be exploded.");
     }
     explode_with(s, hs, explode_kind)
 }

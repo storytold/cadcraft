@@ -65,3 +65,49 @@ fn explode_turns_a_multileader_into_mtext_lines_and_a_solid() {
     let solid = kinds.iter().find_map(|k| if let EntityKind::Solid(so) = k { Some(so) } else { None }).expect("SOLID");
     assert!(solid.corners[0].xy().near(m.leaders[0][0].xy(), 1e-9));
 }
+
+/// Raise the multileader `h` by `z`, then lift its first leader point by `lift` more.
+fn raise(s: &mut Session, h: Handle, z: f64, lift: f64) {
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            let EntityKind::MLeader(m) = &mut e.kind else { panic!("multileader") };
+            m.leaders.iter_mut().flatten().for_each(|p| p.z += z);
+            m.landing.z += z;
+            m.text.iter_mut().for_each(|t| t.insert.z += z);
+            m.leaders[0][0].z += lift;
+        })
+        .unwrap();
+}
+
+#[test]
+fn explode_keeps_a_raised_multileader_at_its_elevation() {
+    let mut s = Session::new();
+    let h = mleader(&mut s);
+    raise(&mut s, h, 5.0, 0.0);
+    let r = s.execute("explode", &json!({"handles": [format!("{:X}", h.0)]})).unwrap();
+    let d = s.doc().unwrap();
+    let zs: Vec<f64> = d
+        .model
+        .iter()
+        .flat_map(|e| match &e.kind {
+            EntityKind::Line(l) => vec![l.a.z, l.b.z],
+            EntityKind::Solid(so) => so.corners.iter().map(|c| c.z).collect(),
+            EntityKind::MText(t) => vec![t.insert.z],
+            other => panic!("unexpected piece {other:?}"),
+        })
+        .collect();
+    assert!(r["handles"].as_array().unwrap().len() > 1, "{r}");
+    assert!(zs.iter().all(|z| (z - 5.0).abs() < 1e-9), "{zs:?}");
+}
+
+#[test]
+fn explode_leaves_a_multileader_with_a_spatial_leader_whole() {
+    let mut s = Session::new();
+    let h = mleader(&mut s);
+    raise(&mut s, h, 5.0, 3.0);
+    let before = get(&s, h);
+    let r = s.execute("explode", &json!({"handles": [format!("{:X}", h.0)]})).unwrap();
+    assert_eq!(r["handles"], json!([]));
+    assert_eq!(get(&s, h), before, "not flattened");
+}
