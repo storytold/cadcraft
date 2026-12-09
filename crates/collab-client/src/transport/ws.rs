@@ -392,13 +392,13 @@ mod tests {
 
     fn wait(link: &mut WsLink, deadline: &Instant, wanted: impl Fn(&LinkEvent) -> bool) -> Option<Vec<u8>> {
         while Instant::now() < *deadline {
-            if let Some(event) = link.poll() {
-                if wanted(&event) {
-                    return match event {
-                        LinkEvent::Bytes(bytes) => Some(bytes),
-                        _ => Some(Vec::new()),
-                    };
-                }
+            if let Some(event) = link.poll()
+                && wanted(&event)
+            {
+                return match event {
+                    LinkEvent::Bytes(bytes) => Some(bytes),
+                    _ => Some(Vec::new()),
+                };
             }
             thread::sleep(Duration::from_millis(5));
         }
