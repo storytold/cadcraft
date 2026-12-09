@@ -36,3 +36,80 @@ fn open_bytes_opens_the_named_drawing_and_reports_failures() {
     assert_eq!(app.session.log.last().map(String::as_str), Some("Open: huge.dwg is 512.0 MB, larger than the 256 MB CADCraft opens in the browser"));
     assert_eq!(app.session.docs.len(), 1);
 }
+
+/// A shell driven from outside -- the web build in a page that sent the drawing -- reports a
+/// failed open to whoever sent it (#1603); the status bar and command line are no use to them.
+/// The error is readable once, so one failed open is reported once.
+#[test]
+fn a_failed_open_is_reported_once() {
+    set_io(IoHooks {
+        read: |b, _| if b.starts_with(b"0\nSECTION\n") { Ok(Drawing::new_imperial()) } else { Err("not a drawing".into()) },
+        write: |_, _| Ok(Vec::new()),
+        plot: None,
+    });
+    let mut app = CadApp::new(Session::empty(), Services::default());
+    assert_eq!(app.take_open_error(), None, "nothing has been opened yet");
+
+    app.open_bytes("junk.dxf", b"junk");
+    assert!(app.take_open_error().is_some_and(|e| e.contains("not a drawing")));
+    assert_eq!(app.take_open_error(), None, "reported once, not on every frame after");
+
+    // Refused before anything is read: also reported.
+    app.open_failed("Open: huge.dwg is too large");
+    assert_eq!(app.take_open_error().as_deref(), Some("Open: huge.dwg is too large"));
+
+    // A drawing that opens leaves nothing to report.
+    app.open_bytes("Bracket.dxf", b"0\nSECTION\n2\nHEADER\n");
+    assert_eq!(app.session.docs.len(), 1);
+    assert_eq!(app.take_open_error(), None);
+}
+
+/// eliets2's case on #1627: a failure nobody read yet, then a drawing that opens. The later open
+/// is the result: the shell must not report the earlier failure as if this open had failed. (The
+/// web shell reads the error after every file, so it posts the failure before the next file
+/// opens; see `report_open_error` in apps/cadcraft-web.)
+#[test]
+fn a_drawing_that_opens_clears_an_unread_failure() {
+    set_io(IoHooks {
+        read: |b, _| if b.starts_with(b"0\nSECTION\n") { Ok(Drawing::new_imperial()) } else { Err("not a drawing".into()) },
+        write: |_, _| Ok(Vec::new()),
+        plot: None,
+    });
+    let mut app = CadApp::new(Session::empty(), Services::default());
+
+    app.open_bytes("junk.dxf", b"junk");
+    app.open_bytes("Bracket.dxf", b"0\nSECTION\n2\nHEADER\n");
+    assert_eq!(app.session.docs.len(), 1);
+    assert_eq!(app.take_open_error(), None, "the latest open succeeded");
+
+    // Refused before it was read, then a drawing that opens: cleared too.
+    app.open_failed("Open: huge.dwg is too large");
+    app.open_bytes("Plate.dxf", b"0\nSECTION\n2\nHEADER\n");
+    assert_eq!(app.take_open_error(), None);
+
+    // And a failure after a success is still reported, once.
+    app.open_bytes("junk2.dxf", b"junk");
+    assert!(app.take_open_error().is_some_and(|e| e.contains("not a drawing")));
+    assert_eq!(app.take_open_error(), None);
+}
+
+/// The desktop build reads a drawing on a worker thread (`opening`) and finishes the open on a
+/// later frame: a read that fails there is recorded like a failed open from bytes, once.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_background_open_that_fails_is_recorded_once() {
+    let mut app = CadApp::new(Session::empty(), Services::default());
+    let missing = std::env::temp_dir().join(format!("cadcraft-open-error-{}-missing.dxf", std::process::id()));
+    assert!(!missing.exists());
+
+    app.open_path(&missing);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while app.opening.busy() {
+        app.finish_opening();
+        assert!(std::time::Instant::now() < deadline, "background OPEN did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(app.session.docs.is_empty());
+    assert!(app.take_open_error().is_some(), "the failed read is recorded");
+    assert_eq!(app.take_open_error(), None, "and read once");
+}

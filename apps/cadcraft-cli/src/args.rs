@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use cadcraft_engine::geom::{Bounds2, Vec2};
 use cadcraft_io::Format;
 use cadcraft_mcp::args::{blank_env_is_unset, name_env_vars};
+use cadcraft_mcp::live::WhenAppClosed;
 use clap::builder::{OsStringValueParser, PathBufValueParser, TypedValueParser};
 use clap::error::ErrorKind;
 use clap::parser::ValueSource;
@@ -26,12 +27,12 @@ fn with_formats(cell: &'static std::sync::OnceLock<String>, before: &str, list: 
 /// The drawing an input argument names.
 fn read_help() -> &'static str {
     static C: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    with_formats(&C, "The drawing to read ", Format::READ, "")
+    with_formats(&C, "The drawing to read ", Format::READ, ", or a PDF whose first page opens as editable vector content")
 }
 
 fn open_help() -> &'static str {
     static C: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    with_formats(&C, "Drawings to open ", Format::READ, "")
+    with_formats(&C, "Drawings to open ", Format::READ, ", or PDFs (their first page)")
 }
 
 fn write_help() -> &'static str {
@@ -66,7 +67,7 @@ fn convert_long_about() -> &'static str {
 
 /// cadcraft-cli: headless CADCraft
 #[derive(Parser)]
-#[command(name = "cadcraft-cli", version = cadcraft_engine::build_version(), arg_required_else_help = true)]
+#[command(name = "cadcraft-cli", version = cadcraft_engine::build_version(), propagate_version = true, arg_required_else_help = true)]
 pub(crate) struct Cli {
     #[command(subcommand)]
     pub(crate) command: Command,
@@ -262,12 +263,23 @@ pub(crate) struct CommandsArgs {
     pub(crate) compact: bool,
 }
 
-/// Run the MCP server on stdio: a headless drawing session, or a bridge to the running app
+/// Run the MCP server on stdio: the open CADCraft window while ArtCraft Launcher › Settings › AI
+/// agents lets agents use it, otherwise a headless drawing session
 #[derive(Args)]
 pub(crate) struct McpArgs {
-    /// Bridge to the app's control channel (its --control port, e.g. 127.0.0.1:7979)
+    /// Deprecated: plain `mcp` finds the open window by itself while the ArtCraft Launcher lets
+    /// agents use CADCraft. Bridges to the app's --control port (e.g. 127.0.0.1:7979); goes in a
+    /// later release
     #[arg(long, value_name = "HOST:PORT", value_parser = connect_addr)]
     pub(crate) connect: Option<String>,
+    /// Never the open window: a headless drawing session, also while the ArtCraft Launcher lets
+    /// agents use CADCraft
+    #[arg(long, conflicts_with = "connect")]
+    pub(crate) headless: bool,
+    /// While agents may use CADCraft but it is closed: `launch` (open it and wait), `headless`
+    /// (work without a window) or `error`. Default: Options › AI Agents › When CADCraft is closed
+    #[arg(long, value_name = "CHOICE", value_parser = when_closed, conflicts_with_all = ["connect", "headless"])]
+    pub(crate) when_closed: Option<WhenAppClosed>,
     /// Reach the app at the first call instead of at startup, so the server can start before the
     /// app is open
     #[arg(long, requires = "connect")]
@@ -276,6 +288,13 @@ pub(crate) struct McpArgs {
     /// port first (macOS)
     #[arg(long, requires = "connect")]
     pub(crate) launch: bool,
+    /// A folder the agent's commands may read from; repeat the flag for more; reads are also allowed under the write
+    /// roots (headless only)
+    #[arg(long, value_name = "DIR")]
+    pub(crate) automation_read_root: Vec<String>,
+    /// A folder the agent's commands may write to, never the folder itself; repeat the flag for more (headless only)
+    #[arg(long, value_name = "DIR")]
+    pub(crate) automation_write_root: Vec<String>,
     #[command(flatten)]
     pub(crate) settings: Settings,
 }
@@ -397,6 +416,8 @@ pub(crate) enum ValueError {
     CmdJson(#[from] serde_json::Error),
     #[error("expected a number of 0 or more, got `{0}`")]
     Tolerance(String),
+    #[error("expected one of launch, headless, error, got `{0}`")]
+    WhenClosed(String),
 }
 
 /// Why `parse` refuses flags clap accepted: clap prints it as a usage error (exit 2).
@@ -408,12 +429,18 @@ enum UsageError {
     /// The output is one of the input files, so writing it would replace the original.
     #[error("{} is an input file, so the result would replace the original: choose another output, or pass --in-place to overwrite it", .0.display())]
     OutIsInput(PathBuf),
+    /// The automation roots confine the headless server; a running app enforces its own access.
+    #[error(
+        "--automation-read-root and --automation-write-root confine the headless MCP server; a running app enforces its own file access (not yet available: see issue #1585)"
+    )]
+    AutomationRootsNeedHeadless,
 }
 
 impl UsageError {
+    /// This error in clap's form, so it prints with the usual usage text.
     fn into_clap(self, cmd: &mut clap::Command) -> clap::Error {
         let kind = match self {
-            Self::FramingNeedsImage { .. } | Self::OutIsInput(_) => ErrorKind::ArgumentConflict,
+            Self::FramingNeedsImage { .. } | Self::OutIsInput(_) | Self::AutomationRootsNeedHeadless => ErrorKind::ArgumentConflict,
         };
         cmd.error(kind, self)
     }
@@ -485,6 +512,13 @@ fn framing_error(cli: &Cli) -> Option<UsageError> {
     (!cadcraft_io::is_image(out)).then(|| UsageError::FramingNeedsImage { flag, out: out.to_path_buf() })
 }
 
+/// The automation roots confine the headless server only, as the other Craft apps' do.
+fn roots_need_headless(cli: &Cli) -> Option<UsageError> {
+    let Command::Mcp(m) = &cli.command else { return None };
+    (m.connect.is_some() && (!m.automation_read_root.is_empty() || !m.automation_write_root.is_empty()))
+        .then_some(UsageError::AutomationRootsNeedHeadless)
+}
+
 /// An output that is the same file as an input, without `--in-place`. An output that doesn't exist
 /// can't be an input, and an I/O error in the comparison is left to the open or write that follows.
 fn out_is_input(cli: &Cli) -> Option<UsageError> {
@@ -503,19 +537,26 @@ fn out_is_input(cli: &Cli) -> Option<UsageError> {
 /// The backend `cadcraft-cli mcp` serves from.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum McpTarget {
-    /// An in-process drawing session (no `--connect`).
-    Headless,
+    /// An in-process drawing session (`--headless`), optionally confined to the folders given.
+    Headless { read_roots: Vec<String>, write_roots: Vec<String> },
+    /// Plain `mcp`: the open window while the ArtCraft Launcher's switch lets agents use CADCraft,
+    /// otherwise a headless session with the folders given (`cadcraft_mcp::Live`); headless
+    /// without the suite's `AI-MCP` flag, as before.
+    Live { read_roots: Vec<String>, write_roots: Vec<String>, when_closed: Option<WhenAppClosed> },
     /// The running app's control channel at `HOST:PORT`; `lazy`: reached at the first call;
     /// `launch`: opened then if it isn't running.
     Connect { addr: String, lazy: bool, launch: bool },
 }
 
 impl McpArgs {
+    /// What these arguments ask the server to talk to.
     pub(crate) fn target(&self) -> McpTarget {
+        let (read_roots, write_roots) = (self.automation_read_root.clone(), self.automation_write_root.clone());
         match &self.connect {
             // `--launch` connects at the first call too (the app opens then).
             Some(addr) => McpTarget::Connect { addr: addr.clone(), lazy: self.lazy || self.launch, launch: self.launch },
-            None => McpTarget::Headless,
+            None if self.headless => McpTarget::Headless { read_roots, write_roots },
+            None => McpTarget::Live { read_roots, write_roots, when_closed: self.when_closed },
         }
     }
 }
@@ -530,6 +571,11 @@ fn connect_addr(s: &str) -> Result<String, ValueError> {
             !host.is_empty() && port.parse::<u16>().is_ok()
         });
     if valid { Ok(s.to_string()) } else { Err(ValueError::Connect) }
+}
+
+/// `mcp --when-closed`: one of [`WhenAppClosed::NAMES`].
+fn when_closed(s: &str) -> Result<WhenAppClosed, ValueError> {
+    WhenAppClosed::parse(s.trim()).ok_or_else(|| ValueError::WhenClosed(s.to_string()))
 }
 
 /// The values of `id` with their command-line indices.
@@ -588,7 +634,7 @@ fn parse_with(mut cmd: clap::Command, args: &[OsString]) -> Result<Cli, clap::Er
     if let (Command::Run(r), Some((_, m))) = (&mut cli.command, matches.subcommand()) {
         (r.drawings, r.steps) = run_order(m);
     }
-    if let Some(e) = framing_error(&cli).or_else(|| out_is_input(&cli)) {
+    if let Some(e) = framing_error(&cli).or_else(|| out_is_input(&cli)).or_else(|| roots_need_headless(&cli)) {
         if let Some(sub) = matches.subcommand_name().and_then(|n| cmd.find_subcommand_mut(n)) {
             return Err(e.into_clap(sub));
         }
@@ -644,9 +690,49 @@ mod tests {
         }
     }
 
+    /// Plain `mcp` looks for the open window (headless while the launcher doesn't let agents in);
+    /// `--headless` never does. Neither confines anything unless asked.
     #[test]
-    fn mcp_without_connect_is_headless() {
-        assert_eq!(mcp(&[]).unwrap(), McpTarget::Headless);
+    fn plain_mcp_looks_for_the_window_and_headless_never_does() {
+        assert_eq!(mcp(&[]).unwrap(), McpTarget::Live { read_roots: vec![], write_roots: vec![], when_closed: None });
+        assert_eq!(mcp(&["--headless"]).unwrap(), McpTarget::Headless { read_roots: vec![], write_roots: vec![] });
+        assert_eq!(
+            mcp(&["--when-closed", "headless"]).unwrap(),
+            McpTarget::Live { read_roots: vec![], write_roots: vec![], when_closed: Some(WhenAppClosed::Headless) }
+        );
+        assert!(mcp(&["--when-closed", "later"]).unwrap_err().to_string().contains("launch, headless, error"));
+        // A closed-app choice means nothing without the window, and --connect names its own app.
+        for conflict in [&["--headless", "--when-closed", "error"][..], &["--headless", "--connect", "127.0.0.1:7979"]] {
+            assert_eq!(mcp(conflict).unwrap_err().kind(), clap::error::ErrorKind::ArgumentConflict, "{conflict:?}");
+        }
+    }
+
+    /// The automation roots confine a headless server; `--connect` is refused with the reason
+    /// (the running app's control channel is not confined yet, #1585).
+    #[test]
+    fn mcp_automation_roots_confine_a_headless_server_only() {
+        assert_eq!(
+            mcp(&["--headless", "--automation-read-root", "/work", "--automation-write-root=/work/out"]).unwrap(),
+            McpTarget::Headless { read_roots: vec!["/work".into()], write_roots: vec!["/work/out".into()] }
+        );
+        assert_eq!(
+            mcp(&["--automation-read-root", "/work"]).unwrap(),
+            McpTarget::Live { read_roots: vec!["/work".into()], write_roots: vec![], when_closed: None }
+        );
+        let e = mcp(&["--connect", "127.0.0.1:7979", "--automation-read-root", "/work"]).unwrap_err().to_string();
+        assert!(e.contains("headless MCP server") && e.contains("#1585"), "{e}");
+        let e = mcp(&["--automation-write-root=/work", "--connect", "127.0.0.1:7979"]).unwrap_err().to_string();
+        assert!(e.contains("headless MCP server"), "{e}");
+    }
+
+    /// Each root flag may be given more than once, for the window lookup and for `--headless`.
+    #[test]
+    fn mcp_root_flags_repeat_in_the_order_given() {
+        let roots = ["--automation-read-root", "/a", "--automation-read-root=/b", "--automation-write-root", "/o", "--automation-write-root", "/p"];
+        let (read_roots, write_roots): (Vec<String>, Vec<String>) = (vec!["/a".into(), "/b".into()], vec!["/o".into(), "/p".into()]);
+        assert_eq!(mcp(&roots).unwrap(), McpTarget::Live { read_roots: read_roots.clone(), write_roots: write_roots.clone(), when_closed: None });
+        let headless: Vec<&str> = std::iter::once("--headless").chain(roots).collect();
+        assert_eq!(mcp(&headless).unwrap(), McpTarget::Headless { read_roots, write_roots });
     }
 
     #[test]

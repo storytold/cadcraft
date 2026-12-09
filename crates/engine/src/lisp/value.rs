@@ -12,7 +12,7 @@
 //! ([`charge_bytes`]).
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cadcraft_doc::Handle;
@@ -64,6 +64,8 @@ thread_local! {
     static STRING_BYTES: Cell<(u64, u64)> = const { Cell::new((0, STRING_BUDGET)) };
     /// The running slice's cap on live cons cells.
     static CELL_LIMIT: Cell<usize> = const { Cell::new(MAX_CELLS) };
+    /// Work done inside the current machine step: list cells walked, steps of synchronous callbacks.
+    static WORK: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Start a slice of a run on this thread: it fails when more than `limit` cells are alive.
@@ -74,6 +76,22 @@ pub fn set_cell_limit(limit: usize) {
 /// Too many cons cells are alive: the error that stops the run.
 pub fn check_cells() -> Result<(), LispError> {
     if live_cells() > CELL_LIMIT.with(Cell::get) { Err(LispError::quit("out of memory: too many list cells")) } else { Ok(()) }
+}
+
+/// Count `n` units of work done inside one machine step ([`super::eval::Machine::run`] charges them as steps).
+pub fn charge_work(n: u64) {
+    WORK.with(|c| c.set(c.get().saturating_add(n)));
+}
+
+/// The work counted since the last call.
+pub fn take_work() -> u64 {
+    WORK.with(|c| c.replace(0))
+}
+
+/// `n` more cons cells would exceed the cap: checked before a built-in allocates a result many
+/// times the size of its arguments (`append` over the same long list, #1930).
+pub fn check_new_cells(n: usize) -> Result<(), LispError> {
+    if live_cells().saturating_add(n) > CELL_LIMIT.with(Cell::get) { Err(LispError::quit("out of memory: too many list cells")) } else { Ok(()) }
 }
 
 /// Start a slice of a run on this thread: it has made `used` bytes of its `budget`.
@@ -189,6 +207,26 @@ pub enum BuiltinKind {
     Special(super::eval::Special),
 }
 
+/// The name AutoLISP gives an INSERT's ATTRIB or SEQEND (#1660). Those records have no handle of
+/// their own in the drawing, so their names are not handles: `id` comes from one count for the
+/// whole process and is never given again, so no object of any drawing, and no other record,
+/// ever has it. `owner` is the reference's handle, for printing. What a name stands for is kept
+/// by the session; a name that no longer holds names nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecordName {
+    pub(crate) owner: Handle,
+    pub(crate) id: u64,
+}
+
+impl RecordName {
+    /// A name never given before, for a record of `owner`; `None` once the count runs out.
+    pub(crate) fn fresh(owner: Handle) -> Option<RecordName> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1)).ok()?;
+        Some(RecordName { owner, id })
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub enum Value {
     #[default]
@@ -199,6 +237,8 @@ pub enum Value {
     Sym(Sym),
     Cons(Arc<Cons>),
     Ename(Handle),
+    /// An INSERT's ATTRIB or SEQEND (#1660): an entity name that is no handle.
+    Record(RecordName),
     PickSet(PickSet),
     File(u32),
     Subr(&'static Builtin),
@@ -262,7 +302,10 @@ impl Value {
         loop {
             match v {
                 Value::Nil => return true,
-                Value::Cons(c) => v = c.cdr.clone(),
+                Value::Cons(c) => {
+                    charge_work(1);
+                    v = c.cdr.clone();
+                }
                 _ => return false,
             }
         }
@@ -289,7 +332,7 @@ impl Value {
             Value::Str(_) => "STR",
             Value::Sym(_) => "SYM",
             Value::Cons(_) => "LIST",
-            Value::Ename(_) => "ENAME",
+            Value::Ename(_) | Value::Record(_) => "ENAME",
             Value::PickSet(_) => "PICKSET",
             Value::File(_) => "FILE",
             Value::Subr(_) => "SUBR",
@@ -318,6 +361,7 @@ impl Iterator for ListIter {
     fn next(&mut self) -> Option<Value> {
         match std::mem::take(&mut self.next) {
             Value::Cons(c) => {
+                charge_work(1);
                 self.next = c.cdr.clone();
                 Some(c.car.clone())
             }
@@ -401,6 +445,7 @@ fn atom_equal(a: &Value, b: &Value, fuzz: f64) -> bool {
         (Value::Str(x), Value::Str(y)) => x == y,
         (Value::Sym(x), Value::Sym(y)) => x == y,
         (Value::Ename(x), Value::Ename(y)) => x == y,
+        (Value::Record(x), Value::Record(y)) => x == y,
         (Value::File(x), Value::File(y)) => x == y,
         (Value::PickSet(x), Value::PickSet(y)) => x.id == y.id,
         (Value::Subr(x), Value::Subr(y)) => std::ptr::eq(*x, *y),
@@ -545,6 +590,8 @@ fn write_value(out: &mut String, v: &Value, escape: bool, depth: usize) {
             out.push(')');
         }
         Value::Ename(h) => out.push_str(&format!("<Entity name: {:x}>", h.0)),
+        // The reference's handle, a dot and the record's number: never a handle's text.
+        Value::Record(r) => out.push_str(&format!("<Entity name: {:x}.{:x}>", r.owner.0, r.id)),
         Value::PickSet(p) => out.push_str(&format!("<Selection set: {:x}>", p.id)),
         Value::File(f) => out.push_str(&format!("#<FILE {f:x}>")),
         Value::Subr(b) => out.push_str(&format!("#<SUBR @{} {}>", "0", b.name)),

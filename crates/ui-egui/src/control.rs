@@ -55,6 +55,12 @@ impl ControlRequest {
         (Self { method: method.into(), params, reply: tx, state: state.clone() }, PendingReply { rx, state })
     }
 
+    /// A request from another transport that waits for `reply` itself (the agent link's server,
+    /// [`crate::agents`]), which has already claimed it to run.
+    pub fn with_reply(method: impl Into<String>, params: Value, reply: Sender<ControlResponse>) -> Self {
+        Self { method: method.into(), params, reply, state: Arc::new(AtomicU8::new(QUEUED)) }
+    }
+
     /// Mark the request as started. False when the transport already gave up on it
     /// ([`PendingReply::wait`] timed out): the app must then skip it, since the client was told it
     /// did not run and may send it again.
@@ -177,7 +183,7 @@ fn focus_json(ctx: &egui::Context) -> Value {
         "id": focused.map(|id| format!("{:016x}", id.value())),
         "label": widget.map(|widget| &widget.label),
         "role": widget.map(|widget| widget.role),
-        "keyboardInput": ctx.egui_wants_keyboard_input(),
+        "keyboardInput": crate::framework::widget_has_keyboard(ctx),
     })
 }
 
@@ -291,8 +297,21 @@ pub fn inspect(app: &CadApp, ctx: &egui::Context) -> Value {
         "snap": app.canvas.snap.map(|s| json!({"point": [s.point.x, s.point.y], "mode": s.name})),
         "session": app.session.summary(),
         "closePrompt": app.close_prompt(),
+        "agents": agents_json(app),
         "perf": {"frameMs": app.frame_ms, "buildMs": app.canvas.build_ms, "drawMs": app.canvas.draw_ms, "meshMs": app.canvas.mesh_ms, "building": app.canvas.building(), "renderer": if app.canvas.gpu.is_some() { "gpu" } else { "cpu" }, "prims": app.canvas.list.as_ref().map(|l| l.prims.len()), "truncated": app.canvas.list.as_ref().map(|l| l.truncated), "uiFrames": app.ui_frames, "passIndex": ctx.current_pass_index()},
     })
+}
+
+/// The agent link's state for `ui.inspect` (`port`, `launchFlags`, `error`, `mcpFlag`, `allowed`).
+#[cfg(not(target_arch = "wasm32"))]
+fn agents_json(app: &CadApp) -> Value {
+    app.agents.inspect()
+}
+
+/// The browser build takes no agents this way.
+#[cfg(target_arch = "wasm32")]
+fn agents_json(_: &CadApp) -> Value {
+    Value::Null
 }
 
 fn key_from(name: &str) -> Option<egui::Key> {
@@ -308,6 +327,14 @@ fn key_from(name: &str) -> Option<egui::Key> {
 }
 
 pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Outcome {
+    let out = handle_request(app, ctx, req);
+    // A command the request ran may have asked for a bar (MENUBAR, TOOLBAR): apply it before
+    // the next request, so a later query or `ui.set` sees the bars as they are now.
+    app.sync_bars();
+    out
+}
+
+fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Outcome {
     let p = &req.params;
     let s = |k: &str| p.get(k).and_then(Value::as_str);
     let f = |k: &str| p.get(k).and_then(Value::as_f64);
@@ -325,9 +352,9 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
         }
         "cmdline.input" => {
             let text = s("text").unwrap_or("");
-            let before = app.session.log.len();
+            let before = app.session.log_mark();
             let error = app.cmdline(text);
-            let out: Vec<String> = app.session.log.iter().skip(before).cloned().collect();
+            let out: Vec<String> = app.session.log_since(before).to_vec();
             let mut st = cmdline_state(app);
             if let Some(o) = st.as_object_mut() {
                 o.insert("output".into(), json!(out));
@@ -338,18 +365,19 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
             ok(st)
         }
         "cmdline.script" => {
-            let before = app.session.log.len();
+            let before = app.session.log_mark();
             let r = app.session.script(s("text").unwrap_or("")).map_err(|e| e.to_string());
-            let out: Vec<String> = app.session.log.iter().skip(before).cloned().collect();
+            let out: Vec<String> = app.session.log_since(before).to_vec();
             match r {
                 Ok(()) => ok(json!({"output": out, "state": cmdline_state(app)})),
                 Err(e) => err(e),
             }
         }
         "cmdline.key" => {
-            let before = app.session.log.len();
+            let before = app.session.log_mark();
             let error = match s("key").unwrap_or("enter").to_ascii_lowercase().as_str() {
                 "escape" | "esc" => {
+                    app.paste.cancel();
                     app.session.cancel();
                     None
                 }
@@ -359,7 +387,7 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
             if let Some(e) = &error {
                 app.session.echo(e.clone());
             }
-            let out: Vec<String> = app.session.log.iter().skip(before).cloned().collect();
+            let out: Vec<String> = app.session.log_since(before).to_vec();
             let mut st = cmdline_state(app);
             if let Some(o) = st.as_object_mut() {
                 o.insert("output".into(), json!(out));
@@ -396,6 +424,8 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
                 }
                 return ok(json!({"world": [wp.x, wp.y]}));
             }
+            // The click comes after a value the frames are still working out for a prompt.
+            app.session.lisp_settle_answer();
             let r = match s("button").unwrap_or("left") {
                 "right" => app.session.input(Input::Enter),
                 _ if app.session.prompting() => app.session.input(Input::Point(wp)),
@@ -492,7 +522,14 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w as f32, h as f32)));
             ok(Value::Null)
         }
-        "ui.screenshot" => Outcome::Screenshot { path: s("path").map(str::to_string) },
+        "ui.screenshot" => {
+            // Agents in the window write only in their folders (`file_access`; nothing is checked
+            // for `--control`).
+            if let Some(Err(e)) = s("path").map(cadcraft_engine::file_access::check_write) {
+                return err(e);
+            }
+            Outcome::Screenshot { path: s("path").map(str::to_string) }
+        }
         "ui.render" => {
             let w = f("width").unwrap_or(1600.0).clamp(16.0, 8192.0) as u32;
             let h = f("height").unwrap_or(1000.0).clamp(16.0, 8192.0) as u32;
@@ -523,6 +560,9 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
             };
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(path) = s("path") {
+                if let Err(e) = cadcraft_engine::file_access::check_write(path) {
+                    return err(e);
+                }
                 let file = std::path::Path::new(&path);
                 let folder = cadcraft_engine::atomic_write::missing_folder(file);
                 if let Err(e) = cadcraft_engine::atomic_write::write_atomic_making_folders(file, &png) {
@@ -578,7 +618,8 @@ fn render_view(bounds: &cadcraft_geom::Bounds2, center: Vec2, height: f64, fit: 
 }
 
 /// The `ui.render` reply, matching the headless backend (`pngBase64`, `width`, `height`), plus
-/// `bytes`, `path` and `truncated` (the build left block contents out, see #1070).
+/// `bytes`, `path` and `truncated` (the build left contents out, see #1070, or drew dashed runs
+/// continuous past a dash limit, #1069).
 fn render_reply(png: &[u8], w: u32, h: u32, path: Option<&str>, truncated: bool) -> Value {
     let mut v =
         json!({"pngBase64": cadcraft_engine::cmd::file::base64_encode(png), "width": w, "height": h, "bytes": png.len(), "truncated": truncated});
@@ -691,6 +732,29 @@ impl Drop for PathlessShots {
     }
 }
 
+fn write_screenshot_png(img: &image::RgbaImage, output: impl std::io::Write) -> std::io::Result<()> {
+    cadcraft_render::raster::write_rgba_png(output, img.width(), img.height(), img.as_raw())
+        .ok_or_else(|| std::io::Error::other("PNG encoding failed"))
+}
+
+fn save_explicit_screenshot(img: &image::RgbaImage, path: &str) -> std::io::Result<()> {
+    use craft_image_codecs::{ChannelLayout, EncodeOptions, Format, Image};
+    let format = match image::ImageFormat::from_path(path).map_err(std::io::Error::other)? {
+        image::ImageFormat::Png => Format::Png,
+        image::ImageFormat::Jpeg => Format::Jpeg,
+        image::ImageFormat::Bmp => Format::Bmp,
+        image::ImageFormat::Tiff => Format::Tiff,
+        _ => return Err(std::io::Error::other("unsupported screenshot format")),
+    };
+    if format == Format::Png {
+        return write_screenshot_png(img, std::fs::File::create(path)?);
+    }
+    let pixels = Image::from_u8(img.width(), img.height(), ChannelLayout::Rgba, img.as_raw().clone()).map_err(std::io::Error::other)?;
+    let opts = EncodeOptions { jpeg_quality: 75, jpeg_chroma_subsampling: false, ..EncodeOptions::default() };
+    let bytes = craft_image_codecs::encode(&pixels, format, &opts).map_err(std::io::Error::other)?;
+    std::fs::write(path, bytes)
+}
+
 /// Save a pathless screenshot into the private per-process directory: re-validate or recreate it as an owner-only real directory (0700 on Unix; plain create elsewhere), then create up to 64 exclusive files (0600 on Unix) and write a PNG.
 fn save_pathless_screenshot(img: &image::RgbaImage, token: u64) -> std::io::Result<std::path::PathBuf> {
     use std::io::Write as _;
@@ -713,7 +777,7 @@ fn save_pathless_screenshot(img: &image::RgbaImage, token: u64) -> std::io::Resu
         let path = dir.join(format!("cadcraft-shot-{token}-{}.png", next_pathless_nonce()));
         match create_private_file(&path) {
             Ok(mut file) => {
-                let written = img.write_to(&mut file, image::ImageFormat::Png).map_err(std::io::Error::other).and_then(|()| file.flush());
+                let written = write_screenshot_png(img, &mut file).and_then(|()| file.flush());
                 if let Err(e) = written {
                     // The reply carries no path on failure, so nobody else could remove the partial file.
                     drop(file);
@@ -752,7 +816,7 @@ pub fn save_screenshot(image: &egui::ColorImage, path: Option<&str>, token: u64)
         return inline_screenshot(&img, token);
     }
     let saved = match path {
-        Some(path) => img.save(path).map(|()| path.to_string()).map_err(std::io::Error::other),
+        Some(path) => save_explicit_screenshot(&img, path).map(|()| path.to_string()),
         None => save_pathless_screenshot(&img, token).map(|path| path.to_string_lossy().into_owned()),
     };
     match saved {
@@ -766,7 +830,7 @@ pub fn save_screenshot(image: &egui::ColorImage, path: Option<&str>, token: u64)
 fn inline_screenshot(img: &image::RgbaImage, token: u64) -> Value {
     let (w, h) = img.dimensions();
     let mut png = Vec::new();
-    if let Err(e) = img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png) {
+    if let Err(e) = write_screenshot_png(img, &mut png) {
         return json!({"ok": false, "error": e.to_string(), "request": token});
     }
     json!({"ok": true, "request": token, "result": {"pngBase64": cadcraft_engine::cmd::file::base64_encode(&png), "width": w, "height": h, "bytes": png.len()}})
@@ -775,6 +839,25 @@ fn inline_screenshot(img: &image::RgbaImage, token: u64) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_screenshot_retains_supported_file_formats() {
+        let img = image::RgbaImage::from_pixel(3, 2, image::Rgba([10, 20, 30, 128]));
+        for ext in ["png", "bmp", "tiff", "jpg"] {
+            let path = std::env::temp_dir().join(format!("cadcraft-format-{}-{}.{}", std::process::id(), next_pathless_nonce(), ext));
+            let name = path.to_string_lossy().to_string();
+            save_explicit_screenshot(&img, &name).unwrap();
+            let decoded = image::open(&path).unwrap().to_rgba8();
+            assert_eq!(decoded.dimensions(), img.dimensions(), "{ext}");
+            if ext != "jpg" {
+                let mut original = std::io::Cursor::new(Vec::new());
+                img.write_to(&mut original, image::ImageFormat::from_path(&path).unwrap()).unwrap();
+                let original = image::load_from_memory(&original.into_inner()).unwrap().to_rgba8();
+                assert_eq!(decoded.as_raw(), original.as_raw(), "{ext}");
+            }
+            std::fs::remove_file(path).unwrap();
+        }
+    }
 
     #[test]
     fn an_inline_screenshot_carries_the_png_and_its_size() {
@@ -921,6 +1004,48 @@ mod tests {
         assert_eq!(r["truncated"], false);
         assert!(render_reply(b"abc", 7, 5, None, true).get("path").is_none());
         assert_eq!(render_reply(b"abc", 7, 5, None, true)["truncated"], true);
+    }
+
+    /// #3643: the command-line methods report the lines a request printed, also when the command
+    /// history is trimmed from the front meanwhile.
+    #[test]
+    fn cmdline_output_survives_the_history_trim() {
+        // Echo lines until the next one trims the history: grow it to its first trim, then back
+        // up to the length it had just before it.
+        fn fill(app: &mut CadApp) {
+            let mut top = 0;
+            loop {
+                let len = app.session.log.len();
+                app.session.echo("filler");
+                if app.session.log.len() < len {
+                    break;
+                }
+                top = app.session.log.len();
+            }
+            while app.session.log.len() < top {
+                app.session.echo("filler");
+            }
+        }
+        // The `y` lines a request reports; it reports nothing from before it.
+        fn ys(app: &mut CadApp, method: &str, params: Value) -> usize {
+            let (req, _rx) = ControlRequest::new(method, params);
+            let Outcome::Done(r) = handle(app, &egui::Context::default(), &req) else { panic!("{method} took a screenshot") };
+            let out = r["result"]["output"].as_array().cloned().unwrap_or_default();
+            assert!(!out.contains(&json!("filler")), "{method}: {r}");
+            out.iter().filter(|l| *l == "y").count()
+        }
+        let mut app = CadApp::new(cadcraft_engine::Session::empty(), crate::Services::default());
+        app.session.new_drawing(false);
+        let lines = "(repeat 20 (princ \"y\") (terpri))";
+        fill(&mut app);
+        assert_eq!(ys(&mut app, "cmdline.script", json!({"text": format!("{lines}\n")})), 20);
+        fill(&mut app);
+        assert_eq!(ys(&mut app, "cmdline.input", json!({"text": lines})), 20);
+        // Enter repeats a LISP command that prints them.
+        ys(&mut app, "cmdline.input", json!({"text": format!("(defun c:ys () {lines} (princ))")}));
+        ys(&mut app, "cmdline.input", json!({"text": "ys"}));
+        fill(&mut app);
+        assert_eq!(ys(&mut app, "cmdline.key", json!({"key": "enter"})), 20);
     }
 
     /// The reply to a `ui.render` request in an app showing one line along y = 0: colour 7, or
