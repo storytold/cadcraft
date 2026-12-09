@@ -166,6 +166,12 @@ impl Interactive for DashStyle {
                 }
                 match self.ask {
                     Ask::Backwards => self.ask = Ask::UpsideDown,
+                    // Only a stroke (SHX) font is asked about vertical text; an outline font
+                    // cannot be vertical, so its sequence ends here.
+                    Ask::UpsideDown if is_outline_font(&self.v.font) => {
+                        self.v.flags[2] = false;
+                        return self.finish(s);
+                    }
                     Ask::UpsideDown => self.ask = Ask::Vertical,
                     _ => return self.finish(s),
                 }
@@ -194,6 +200,13 @@ impl DashStyle {
             }
         }
     }
+}
+
+/// A TrueType or OpenType font file, judged by its name so a script's answers do not depend on
+/// which fonts are installed.
+fn is_outline_font(font: &str) -> bool {
+    let f = font.trim().to_ascii_lowercase();
+    [".ttf", ".ttc", ".otf"].iter().any(|ext| f.ends_with(ext))
 }
 
 fn yes_no(msg: &str, cur: bool) -> Prompt {
