@@ -3,7 +3,8 @@
 //! hole, written with the record layouts of the SAT format (public description: Spatial's ACIS 7.0
 //! SAT chapter), encoded as pre-2013 DXF stores it. No attachment or AutoCAD file is used.
 
-use cadcraft_doc::{Drawing, EntityKind, Unknown};
+use cadcraft_color::Color;
+use cadcraft_doc::{Common, Drawing, EntityKind, Unknown};
 use craft_dxf::{records, sections};
 
 /// The SAT lines of a 10 by 6 rectangle with a unit circle hole centred at (5, 3), on z = 0.
@@ -193,6 +194,84 @@ fn square(gap: bool) -> Vec<String> {
     .iter()
     .map(|s| s.to_string())
     .collect()
+}
+
+/// The square with its body placed by a transform: the body's third data pointer names a transform
+/// record, the last record of the file. The transform moves the square 100 along x.
+fn square_in_translated_body() -> Vec<String> {
+    let mut sat = square(false);
+    let records = sat.iter().skip(3).take_while(|l| *l != "End-of-ACIS-data").count();
+    let body = sat.iter().position(|l| l.starts_with("body ")).unwrap();
+    sat[body] = format!("body $-1 -1 $-1 $2 $-1 ${records} #");
+    sat.insert(sat.len() - 1, "transform $-1 -1 $-1 1 0 0 0 1 0 0 0 1 100 0 0 1 no_rotate no_reflect no_shear #".to_string());
+    sat
+}
+
+/// The REGION read with properties of its own, none of them the default: layer WALLS, linetype
+/// DASHED, linetype scale `ltscale` (group 48), colour 1, lineweight 0.5 mm and 50 % transparency.
+fn read_region_with_properties(sat: &[String], ltscale: f64) -> Drawing {
+    let own = format!(
+        "8
+WALLS
+6
+DASHED
+48
+{ltscale}
+62
+1
+370
+50
+440
+33554482
+100
+AcDbModelerGeometry"
+    );
+    let dxf = dxf_with_region(sat).replacen(
+        "8
+0
+100
+AcDbModelerGeometry",
+        &own,
+        1,
+    );
+    cadcraft_io::read_dxf(dxf.as_bytes()).unwrap()
+}
+
+#[test]
+fn a_region_whose_body_has_a_transform_stays_undrawn() {
+    // The same square with an identity body is drawn, so only the transform keeps this one back.
+    assert_eq!(region_entity(&read(&square(false))).graphics.len(), 1, "the untransformed square is drawn");
+    assert!(region_entity(&read(&square_in_translated_body())).graphics.is_empty(), "a body with a transform is not drawn");
+}
+
+#[test]
+fn a_region_whose_body_transform_is_not_a_pointer_stays_undrawn() {
+    let mut sat = square_in_translated_body();
+    let body = sat.iter().position(|l| l.starts_with("body ")).unwrap();
+    sat[body] = "body $-1 -1 $-1 $2 $-1 5 #".to_string();
+    assert!(region_entity(&read(&sat)).graphics.is_empty(), "a transform field that is not a pointer is not read as none");
+}
+
+#[test]
+fn the_drawn_outline_leaves_every_property_to_its_parent_region() {
+    let d = read_region_with_properties(&square(false), 2.0);
+    let parent = d.model.iter().find(|e| matches!(&e.kind, EntityKind::Unknown(u) if u.dxf_type == "REGION")).unwrap();
+    assert_eq!(parent.common.layer, "WALLS", "the REGION itself keeps the layer it was read with");
+    assert_ne!(parent.common.ltscale, Common::default().ltscale, "and a linetype scale of its own");
+    let EntityKind::Unknown(u) = &parent.kind else { unreachable!() };
+    let [outline] = u.graphics.as_slice() else { panic!("the region draws one outline") };
+    // Layer 0 and everything ByBlock: the proxy context supplies the REGION's own, once, and a
+    // later edit of the REGION's properties reaches the outline.
+    let by_block = Common {
+        layer: "0".into(),
+        color: Color::ByBlock,
+        linetype: "ByBlock".into(),
+        lineweight: cadcraft_doc::Lineweight::ByBlock,
+        transparency: cadcraft_doc::Transparency::ByBlock,
+        plot_style: "ByBlock".into(),
+        ..Common::default()
+    };
+    assert_eq!(outline.common, by_block, "the outline copies none of its REGION's properties");
 }
 
 #[test]

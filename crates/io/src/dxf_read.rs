@@ -159,7 +159,18 @@ fn draw_foreign_regions(d: &mut Drawing) {
                     let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
                     let loops = crate::acis_outline::outline(&refs)?;
                     let kind = EntityKind::Region(cadcraft_doc::Region { loops });
-                    Some((e.handle, Entity { handle: e.handle, common: e.common.clone(), kind }))
+                    // Layer 0 and ByBlock, as the dimension's graphic is: the proxy's own properties
+                    // (its ltscale too) apply through the block context, once and as edited.
+                    let common = Common {
+                        layer: "0".into(),
+                        color: Color::ByBlock,
+                        linetype: "ByBlock".into(),
+                        lineweight: Lineweight::ByBlock,
+                        transparency: Transparency::ByBlock,
+                        plot_style: "ByBlock".into(),
+                        ..Common::default()
+                    };
+                    Some((e.handle, Entity { handle: e.handle, common, kind }))
                 }
                 _ => None,
             })

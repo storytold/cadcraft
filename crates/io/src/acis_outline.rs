@@ -7,6 +7,11 @@
 //! (another surface, a spline or other edge, a vertical face, another ACIS version, bad or
 //! oversized data) gives `None`, and it stays undrawn as before.
 //!
+//! The face is in the coordinates of its body, which the body's transform places in the drawing.
+//! This module does not read a transform: a body with one (its last field, after the lump and the
+//! wire, is a pointer and not `$-1`) is left undrawn, so a placed region is never drawn where it
+//! is not. The last field of the body in all ten regions of the file named below is `$-1`.
+//!
 //! Sources, all public:
 //! - Spatial's ACIS 7.0 SAT save file format (chapter 2 of the SAT format document, published at
 //!   paulbourke.net/dataformats/sat/): a three-line header, records of an identifier and data
@@ -397,6 +402,15 @@ pub(crate) fn outline(lines: &[&str]) -> Option<Vec<HatchLoop>> {
     let surface = sat.target(fd.get(4), "plane-surface")?;
     let sd = surface.data()?;
     if vertical(vec3(sd, 3)?) {
+        return None;
+    }
+    // The owning body places the face by its transform, which is its last field. A null pointer is
+    // no transform, so the face is in drawing coordinates. Any other transform is not read: the
+    // region stays undrawn, and so does one whose shell, lump or body cannot be reached.
+    let shell = sat.target(fd.get(2), "shell")?;
+    let lump = sat.target(shell.data()?.get(4), "lump")?;
+    let body = sat.target(lump.data()?.get(2), "body")?;
+    if link(body.data()?.get(2))?.is_some() {
         return None;
     }
     let mut loops: Vec<Vec<[f64; 3]>> = Vec::new();
