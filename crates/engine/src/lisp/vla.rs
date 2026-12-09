@@ -137,7 +137,10 @@ impl Vla {
 
 /// The elements of a safearray, copied out. `None` only if the lock was poisoned by a panic.
 fn elements_of(data: &Elements) -> Option<Vec<Value>> {
-    data.lock().ok().map(|d| d.clone())
+    let copy = data.lock().ok().map(|d| d.clone())?;
+    // Copying the array is work in proportion to its length, which the interpreter's step limit sees.
+    charge_work(u64::try_from(copy.len()).unwrap_or(u64::MAX));
+    Some(copy)
 }
 
 /// Does the value hold the array `target`, directly or inside a variant, a list, a function body
@@ -309,20 +312,28 @@ pub struct Ids {
     next: i32,
     next_ref: u64,
     released: HashSet<u64>,
+    /// Most ObjectIDs, and most released references, the session keeps.
+    cap: usize,
 }
 
 impl Default for Ids {
     fn default() -> Ids {
-        Ids { by_key: HashMap::new(), by_id: HashMap::new(), next: 1, next_ref: 1, released: HashSet::new() }
+        Ids { by_key: HashMap::new(), by_id: HashMap::new(), next: 1, next_ref: 1, released: HashSet::new(), cap: MAX_SESSION_IDS }
     }
 }
 
 impl Ids {
+    /// Lower the cap, so a test reaches it without making a million objects.
+    #[cfg(test)]
+    pub(crate) fn set_cap(&mut self, n: usize) {
+        self.cap = n;
+    }
+
     fn id(&mut self, uid: u64, k: Key) -> Result<i32, LispError> {
         if let Some(i) = self.by_key.get(&(uid, k)) {
             return Ok(*i);
         }
-        if self.next == i32::MAX || self.by_key.len() >= MAX_SESSION_IDS {
+        if self.next == i32::MAX || self.by_key.len() >= self.cap {
             return Err(LispError::new("no more ObjectIDs are available in this session"));
         }
         // The session keeps each ObjectID it gives out, so a new one counts against the run's memory
@@ -829,7 +840,7 @@ pub fn release_object(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispErro
         // The session keeps each released reference's number, so a release counts against the
         // run's memory budget (charged before it is kept): a loop that makes and releases
         // references stops with "out of memory" instead of growing the set without limit.
-        if ctx.s.lisp.vla.released.len() >= MAX_SESSION_IDS {
+        if ctx.s.lisp.vla.released.len() >= ctx.s.lisp.vla.cap {
             return Err(LispError::new("too many objects have been released in this session"));
         }
         charge_bytes(2 * std::mem::size_of::<u64>())?;

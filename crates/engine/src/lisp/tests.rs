@@ -2997,3 +2997,51 @@ fn a_vla_get_result_counts_against_the_memory_budget() {
     // The budget is per run: a few reads in the next run are fine.
     assert_eq!(ok(&mut s, "(strlen (vla-get-TextString tx))"), "4000");
 }
+
+/// Reading one element of a large safearray does not copy the array: a copy is work in proportion to
+/// the array's length, which the step limit counts. A loop of reads over 100000 elements stays within a
+/// 20000-step slice, while one `vlax-safearray->list` (a real copy) goes past it.
+#[test]
+fn reading_one_element_does_not_copy_the_array() {
+    use super::eval::{Ctx, Machine, Need, Outcome};
+    // The copy makes 100000 list cells; the count is shared by the process.
+    let _heavy = super::value::HEAVY_CELLS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = session();
+    let mut env = super::Env::default();
+    let mut ctx = Ctx { s: &mut s, env: &mut env, depth: 0 };
+    let mut build = Machine::forms(super::read::read_all("(setq sa (vlax-make-safearray vlax-vbdouble '(0 . 99999)))").unwrap());
+    assert!(matches!(build.run(&mut ctx, u64::MAX), Outcome::Done(_)));
+    let _ = super::value::take_work();
+    let mut reads = Machine::forms(super::read::read_all("(repeat 1500 (vlax-safearray-get-element sa 7))").unwrap());
+    assert!(matches!(reads.run(&mut ctx, 20_000), Outcome::Done(_)), "reading one element was charged for a copy");
+    assert!(reads.used < 20_000, "{}", reads.used);
+    let mut copy = Machine::forms(super::read::read_all("(vlax-safearray->list sa)").unwrap());
+    assert!(matches!(copy.run(&mut ctx, 20_000), Outcome::Wait(Need::Yield)), "a copy of the array was not charged");
+    assert!(copy.used >= 100_000, "{}", copy.used);
+}
+
+/// The session keeps a bounded number of ObjectIDs and released references: past the cap a new one is
+/// refused, and what was issued before still works.
+#[test]
+fn the_session_caps_object_ids_and_released_references() {
+    let mut s = session();
+    s.lisp.vla.set_cap(2);
+    eval(
+        &mut s,
+        "(entmake '((0 . \"POINT\") (10 0 0 0))) (setq a (vlax-ename->vla-object (entlast)))
+         (entmake '((0 . \"POINT\") (10 1 0 0))) (setq b (vlax-ename->vla-object (entlast)))
+         (entmake '((0 . \"POINT\") (10 2 0 0))) (setq c (vlax-ename->vla-object (entlast)))",
+    )
+    .unwrap();
+    ok(&mut s, "(vla-get-ObjectID a) (vla-get-ObjectID b) T");
+    let e = eval(&mut s, "(vla-get-ObjectID c)").unwrap_err();
+    assert!(e.contains("no more ObjectIDs"), "{e}");
+    // An object that has its ID keeps it.
+    assert_eq!(ok(&mut s, "(= (vla-get-ObjectID a) (vla-get-ObjectID a))"), "T");
+    ok(&mut s, "(vlax-release-object a) (vlax-release-object b) T");
+    let e = eval(&mut s, "(vlax-release-object c)").unwrap_err();
+    assert!(e.contains("too many objects have been released"), "{e}");
+    // Releasing one already released is not a new entry, and the third object is still usable.
+    ok(&mut s, "(vlax-release-object a) T");
+    assert_eq!(ok(&mut s, "(vlax-object-released-p c)"), "nil");
+}

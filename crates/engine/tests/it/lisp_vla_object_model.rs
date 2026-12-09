@@ -577,18 +577,6 @@ fn an_entity_in_a_block_definition_is_in_the_drawing() {
     assert!(is_t(&mut s, "(equal (vla-get-Layer bo) \"0\")"));
 }
 
-/// Reading one element of a large safearray does not copy the array (a loop of reads over it would
-/// cost the array's length each time).
-#[test]
-fn reading_one_element_does_not_copy_the_array() {
-    let mut s = session();
-    lisp(&mut s, "(setq sa (vlax-make-safearray vlax-vbdouble '(0 . 1048575)))").unwrap();
-    let start = std::time::Instant::now();
-    lisp(&mut s, "(setq i 0) (repeat 1500 (vlax-safearray-get-element sa 7) (setq i (1+ i)))").unwrap();
-    // Copying a million elements 1500 times takes many seconds; reading one takes microseconds.
-    assert!(start.elapsed() < std::time::Duration::from_secs(2), "{:?}", start.elapsed());
-}
-
 #[test]
 fn a_linetype_the_drawing_lacks_and_an_empty_layer_name_are_refused() {
     let mut s = session();
