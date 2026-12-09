@@ -85,21 +85,25 @@ pub(super) fn dynamic_input(app: &mut CadApp, p: &egui::Painter, hover: Pos2, fi
 }
 
 /// What the scale factor box shows with the cursor at `c` and `typed` on the command line: the
-/// typed text, or else the command's live factor (with the four decimals the prompt's default
-/// has); and beside it the size of the selection at that factor, when the factor and the size
-/// are known and the result is finite.
+/// typed text, or else the command's live factor ([`factor_text`]); and beside it the size of the
+/// selection at that factor, when the factor and the size are known and the result is finite.
 fn factor_box_texts(session: &cadcraft_engine::Session, prompt: &cadcraft_engine::Prompt, typed: &str, c: Vec2) -> (String, Option<String>) {
     let live = session.live_factor(c);
-    let (value, factor) = if typed.is_empty() {
-        (live.map(|f| format!("{f:.4}")).unwrap_or_default(), live)
-    } else {
-        (typed.to_owned(), crate::cmdline::typed_factor(typed))
-    };
+    let (value, factor) =
+        if typed.is_empty() { (live.map(factor_text).unwrap_or_default(), live) } else { (typed.to_owned(), crate::cmdline::typed_factor(typed)) };
     let note = factor.zip(prompt.factor_size).and_then(|(f, [w, h])| {
         let (w, h) = (w * f, h * f);
         (w.is_finite() && h.is_finite()).then(|| format!("{} × {}", distance_text(session, w), distance_text(session, h)))
     });
     (value, note)
+}
+
+/// A live scale factor as the factor box shows it: with the four decimals the prompt's default
+/// has, or, for a factor above zero that would show as 0.0000 that way, with as many decimals as
+/// four significant digits need.
+fn factor_text(f: f64) -> String {
+    let decimals = if f > 0.0 && f < 0.00005 { (3.0 - f.log10().floor()).clamp(4.0, 20.0) as usize } else { 4 };
+    format!("{f:.decimals$}")
 }
 
 /// The drawing's length units: (LUNITS, LUPREC).
@@ -323,11 +327,21 @@ mod tests {
         let s = at_factor();
         let prompt = s.current_prompt().unwrap();
         let d = |v: f64| distance_text(&s, v);
-        for c in [Vec2::new(1000.0, 500.0), Vec2::new(2200.0, 1100.0), Vec2::new(6000.0, 3000.0)] {
+        for c in [Vec2::new(0.3, 0.4), Vec2::new(1.1, 0.0), Vec2::new(30.0, 40.0)] {
             let f = s.live_factor(c).unwrap();
             let (value, note) = factor_box_texts(&s, &prompt, "", c);
             // The engine's factor, not a point: no `@`, no angle.
             assert_eq!(value.parse::<f64>().ok().map(|v| (v - f).abs() < 1e-4), Some(true), "{value} for {f}");
+            assert_eq!(note, Some(format!("{} × {}", d(2000.0 * f), d(1000.0 * f))));
+        }
+        // A factor above zero too small for four decimals still shows, to four significant digits.
+        let one = s.live_factor(Vec2::new(3.0, 4.0)).unwrap();
+        for want in [0.00001, 0.00001234, 0.0000499, 2.345e-12] {
+            let c = Vec2::new(3.0, 4.0) * (want / one);
+            let f = s.live_factor(c).unwrap();
+            let (value, note) = factor_box_texts(&s, &prompt, "", c);
+            let v = value.parse::<f64>().unwrap();
+            assert!((v - f).abs() <= f * 1e-3, "{value} for {f}");
             assert_eq!(note, Some(format!("{} × {}", d(2000.0 * f), d(1000.0 * f))));
         }
     }
@@ -339,10 +353,13 @@ mod tests {
         let d = |v: f64| distance_text(&s, v);
         let c = Vec2::new(30.0, 40.0);
         assert_eq!(factor_box_texts(&s, &prompt, "0.5", c), ("0.5".to_owned(), Some(format!("{} × {}", d(1000.0), d(500.0)))));
-        // Not a factor (a keyword, a point, nothing above zero), or a size too large to show: no size.
-        for typed in ["R", "3,4", "-2", "0", "1e306"] {
+        // Not a factor SCALE applies (a keyword, a point, nothing above 1e-12), or a size too large
+        // to show: no size.
+        for typed in ["R", "3,4", "-2", "0", "1e-12", "1e-13", "1e306"] {
             assert_eq!(factor_box_texts(&s, &prompt, typed, c), (typed.to_owned(), None), "{typed}");
         }
+        // Just above 1e-12 SCALE applies the factor, so its size shows.
+        assert_eq!(factor_box_texts(&s, &prompt, "2e-12", c).1, Some(format!("{} × {}", d(2000.0 * 2e-12), d(1000.0 * 2e-12))));
         // No size known (nothing but construction lines): the factor alone.
         let no_size = cadcraft_engine::Prompt { factor_size: None, ..prompt };
         assert_eq!(factor_box_texts(&s, &no_size, "", c).1, None);

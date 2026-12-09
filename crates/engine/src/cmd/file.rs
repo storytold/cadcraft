@@ -18,7 +18,7 @@ use crate::{Accept, Input, Prompt, Result, Session, Step};
 /// The rules the Command Aliases dialog checks before it sends an alias to ALIASEDIT.
 pub use pgp::{MAX_ALIAS_PROFILE_BYTES, MAX_ALIASES, alias_name, alias_profile, command_id, restore_aliases, user_alias_command};
 pub(crate) use pgp::{greek_alias, specs as alias_specs, user_alias};
-pub use template::{qnew_template, set_qnew_template};
+pub use template::clean_template;
 
 /// Largest drawing accepted from a local path, matching the per-file xref limit. A path naming an
 /// endless device must be rejected before it exhausts memory (CWE-400), so native opens read
@@ -400,14 +400,15 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("script", "Run Script...", run_script)
             .menu(&["Tools", "Run Script..."])
             .alias(&["scr"])
-            .params("{path: script (.scr) file} | {data: base64} → {lines}")
+            .params("{path: script (.scr) file} | {text: the lines to run} | {data: base64} → {lines}")
             .noundo()
             .interactive(|_| Ok(Box::new(ScriptM))),
     ]
 }
 
-/// SCRIPT: run the lines of a `.scr` file through [`Session::script`] — the same execution the
-/// CLI, MCP and the control channel already use, now reachable from the command line and menus.
+/// SCRIPT: run the lines of a `.scr` file, or the lines given as `text`, through
+/// [`Session::script`] — the same execution the CLI, MCP and the control channel already use, now
+/// reachable from the command line and menus.
 fn run_script(s: &mut Session, p: &Value) -> Result<Value> {
     let text = if let Some(_path) = str_param(p, "path") {
         #[cfg(not(target_arch = "wasm32"))]
@@ -420,11 +421,14 @@ fn run_script(s: &mut Session, p: &Value) -> Result<Value> {
             String::from_utf8_lossy(&bytes).into_owned()
         }
         #[cfg(target_arch = "wasm32")]
-        return Err(bad("script", "paths are not available on the web; pass `data`"));
-    } else {
-        let data = str_param(p, "data").ok_or_else(|| bad("script", "`path` or `data` (base64) is required"))?;
+        return Err(bad("script", "paths are not available on the web; pass `text` or `data`"));
+    } else if let Some(data) = str_param(p, "data") {
         let bytes = base64_decode(data).ok_or_else(|| bad("script", "invalid base64"))?;
         String::from_utf8_lossy(&bytes).into_owned()
+    } else if let Some(text) = str_param(p, "text") {
+        text.to_string()
+    } else {
+        return Err(bad("script", "`path`, `text` or `data` (base64) is required"));
     };
     let lines = text.lines().count();
     s.script(&text)?;
@@ -543,7 +547,7 @@ fn read_bytes(bytes: &[u8], name: &str, path: Option<String>) -> Result<ReadFile
             // The folder holds no record of the roots, and a font's name there can be a link leading
             // out of them: the search asks the roots about each file before it opens one.
             Some(roots) => {
-                let owner = format!("{:?}|{:?}", roots.read_root(), roots.write_root());
+                let owner = format!("{:?}|{:?}", roots.read_roots(), roots.write_roots());
                 let guard = std::sync::Arc::new(move |font: &std::path::Path| roots.check(font, crate::file_access::Access::Read).is_ok());
                 cadcraft_fonts::shx::add_drawing_dir_guarded(&dir, &owner, guard);
             }
@@ -1099,7 +1103,7 @@ fn run_saveas(s: &mut Session, p: &Value) -> Result<Value> {
 /// The version a drawing is saved in at `path` when none is asked for: its `$ACADVER` (2018 by
 /// default), and for DWG at least 2004 (the io layer's rule: R2000 DWG has no true colours).
 pub fn drawing_version(s: &Session, path: &str) -> Version {
-    let v = s.state().ok().and_then(|st| acadver(st.drawing())).unwrap_or_default();
+    let v = s.try_state().and_then(|st| acadver(st.drawing())).unwrap_or_default();
     if is_dxf(path) { v } else { v.max(Version::R2004) }
 }
 
@@ -1152,7 +1156,7 @@ fn run_bytes(s: &mut Session, p: &Value) -> Result<Value> {
     report_notes(s, &mut r, notes);
     if drops_unknown(format!("drawing.{fmt}")) {
         report_not_saved(s, &mut r, &lost);
-        let notes = s.state().map(|st| dwg_notes(st.drawing())).unwrap_or_default();
+        let notes = s.try_state().map(|st| dwg_notes(st.drawing())).unwrap_or_default();
         report_dwg_notes(s, &mut r, notes);
     } else if is_dxf_file(format!("drawing.{fmt}")) {
         let lost = host_dxf_lost(s, version);
@@ -1250,13 +1254,13 @@ pub fn loss_on_save(s: &Session, path: &str) -> std::collections::BTreeMap<Strin
     if !drops_unknown(path) {
         return Default::default();
     }
-    s.doc().map(|d| not_saved_as(d, version)).unwrap_or_default()
+    s.try_doc().map(|d| not_saved_as(d, version)).unwrap_or_default()
 }
 
 /// What a DXF of `version` leaves out of the drawing a save writes: the host while the Block
 /// Editor is open ([`dxf_lost`]).
 fn host_dxf_lost(s: &Session, version: Version) -> std::collections::BTreeMap<String, usize> {
-    s.state().map(|st| dxf_lost(st.drawing(), version)).unwrap_or_default()
+    s.try_state().map(|st| dxf_lost(st.drawing(), version)).unwrap_or_default()
 }
 
 /// What a DXF of `version` leaves out of `d`: solid modeler entities whose ACIS geometry that
@@ -1283,7 +1287,7 @@ pub(crate) fn lost_writing(d: &Drawing, path: &str, version: Version) -> std::co
 /// Report what the file `path`, just written from the active document (what EXPORT writes: the
 /// block while the Block Editor is open) at version `asked` (else its own), left out.
 pub(super) fn report_loss(s: &mut Session, r: &mut Value, path: &str, asked: Option<Version>) {
-    let Ok(d) = s.doc() else { return };
+    let Some(d) = s.try_doc() else { return };
     let version = asked.unwrap_or_else(|| own_version(d, path));
     let lost = lost_writing(d, path, version);
     let notes = if drops_unknown(path) { dwg_notes(d) } else { Vec::new() };
@@ -1387,15 +1391,15 @@ pub(super) fn report_not_saved(s: &mut Session, r: &mut Value, lost: &std::colle
 fn save_reporting(s: &mut Session, p: &Value, run: fn(&mut Session, &Value) -> Result<Value>, asked: Option<Version>) -> Result<Value> {
     // What the file will hold depends on the version it is saved as (the data store from 2013).
     // QSAVE takes no `version` and keeps the drawing's own; SAVEAS writes the one asked for.
-    let path = str_param(p, "path").map(str::to_string).or_else(|| s.state().ok().and_then(|st| st.path.clone())).unwrap_or_default();
+    let path = str_param(p, "path").map(str::to_string).or_else(|| s.try_state().and_then(|st| st.path.clone())).unwrap_or_default();
     let version = asked.unwrap_or_else(|| drawing_version(s, &path));
-    let lost = s.doc().map(|d| not_saved_as(d, version)).unwrap_or_default();
+    let lost = s.try_doc().map(|d| not_saved_as(d, version)).unwrap_or_default();
     let folder = new_folder(&path);
     let mut r = run(s, p)?;
     report_new_folder(s, &mut r, folder);
     if r.get("path").and_then(Value::as_str).is_some_and(drops_unknown) {
         report_not_saved(s, &mut r, &lost);
-        let notes = s.state().map(|st| dwg_notes(st.drawing())).unwrap_or_default();
+        let notes = s.try_state().map(|st| dwg_notes(st.drawing())).unwrap_or_default();
         report_dwg_notes(s, &mut r, notes);
     } else if r.get("path").and_then(Value::as_str).is_some_and(is_dxf_file) {
         let lost = host_dxf_lost(s, version);
@@ -1413,7 +1417,7 @@ fn save_reporting(s: &mut Session, p: &Value, run: fn(&mut Session, &Value) -> R
 fn report_fonts(s: &mut Session, r: &mut Value) {
     use cadcraft_fonts::windows::{missing_on_windows, windows_font, written_font};
     let portable = r.get("portableFonts").and_then(Value::as_bool).unwrap_or(false);
-    let Ok(d) = s.state().map(|st| st.drawing()) else { return };
+    let Some(d) = s.try_state().map(|st| st.drawing()) else { return };
     let fonts: Vec<(String, String)> = d
         .text_styles
         .iter()
@@ -1421,7 +1425,7 @@ fn report_fonts(s: &mut Session, r: &mut Value) {
         .map(|t| (t.name.clone(), t.font.clone()))
         .collect();
     let list = fonts.iter().map(|(style, font)| format!("{style} ({font})")).collect::<Vec<_>>().join(", ");
-    let changed = s.state_mut().map(|st| std::mem::replace(&mut st.fonts_noted, list.clone()) != list).unwrap_or(true);
+    let changed = s.try_state_mut().map(|st| std::mem::replace(&mut st.fonts_noted, list.clone()) != list).unwrap_or(true);
     if fonts.is_empty() {
         return;
     }
@@ -1552,6 +1556,14 @@ mod tests {
         let r = s.execute("script", &json!({ "path": path })).unwrap();
         assert_eq!(r["lines"], 3);
         assert_eq!(s.state().unwrap().doc.model.len(), 2, "the comment is skipped, circle and rectang draw");
+    }
+
+    #[test]
+    fn script_command_runs_inline_text() {
+        let mut s = Session::new();
+        let r = s.execute("script", &json!({ "text": "circle 50,25 20\nrectang 0,0 100,60\n" })).unwrap();
+        assert_eq!(r["lines"], 2);
+        assert_eq!(s.state().unwrap().doc.model.len(), 2, "both lines draw");
     }
 
     #[test]

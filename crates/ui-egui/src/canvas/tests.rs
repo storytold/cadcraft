@@ -18,8 +18,9 @@ fn tooltip_angles_are_measured_from_the_ucs_x_axis() {
     assert!((0..360).contains(&tooltip_angle(o, o, f64::NAN)));
 }
 
-/// The circle marking a factor of 1 at SCALE's factor prompt lies at the unit radius about the
-/// base point on screen, and is left out when it would be too small to see or too large to draw.
+/// The circle marking a factor of 1 at SCALE's factor prompt (after reLative) lies at the unit
+/// radius about the base point on screen, and is left out when it would be too small to see or too
+/// large to draw.
 #[test]
 fn the_unit_circle_is_drawn_at_the_unit_radius() {
     let rect = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));

@@ -48,6 +48,28 @@ pub fn fill_outlines(tris: &[Vec2]) -> Vec<Vec<Vec2>> {
     chain(segs)
 }
 
+/// Closed polylines around the union of the region `tris` covers, where the triangles may overlap
+/// (a wide polyline's segment bands and corner wedges, or a band that crosses itself): the
+/// triangles are filled again by the non-zero rule ([`crate::fill::triangulate_nonzero_whole`]),
+/// so where pieces overlap no edge of one is left inside another. [`fill_outlines`] of `tris`
+/// itself when that fill would be left part-done (very large or hostile inputs).
+pub fn union_outlines(tris: &[Vec2]) -> Vec<Vec<Vec2>> {
+    // Every triangle as a counter-clockwise loop: the non-zero rule fills what any of them covers.
+    let loops: Vec<Vec<Vec2>> = tris
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter_map(|&[a, b, c]| {
+            let turn = (b - a).cross(c - a);
+            (turn.is_finite() && turn != 0.0).then(|| if turn > 0.0 { vec![a, b, c] } else { vec![a, c, b] })
+        })
+        .collect();
+    match crate::fill::triangulate_nonzero_whole(&loops) {
+        (union, true) => fill_outlines(&union),
+        _ => fill_outlines(tris),
+    }
+}
+
 type Key = (u64, u64);
 
 /// -0.0 and 0.0 must meet.

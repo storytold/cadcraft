@@ -2,7 +2,6 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs};
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -624,9 +623,9 @@ impl Backend for Headless {
     /// The automation roots it runs in, if any.
     fn agent_folders(&mut self) -> Result<Value, String> {
         let mut folders = craft_control::agents::AgentFolders::default();
-        folders.read = self.roots.as_ref().and_then(|r| r.read_root().map(Path::to_path_buf));
-        folders.write = self.roots.as_ref().and_then(|r| r.write_root().map(Path::to_path_buf));
-        Ok(crate::live::folders_reply(&folders, self.roots.is_some()))
+        folders.read = self.roots.as_ref().and_then(|r| r.read_roots().first().cloned());
+        folders.write = self.roots.as_ref().and_then(|r| r.write_roots().first().cloned());
+        Ok(crate::live::roots_reply(&folders, self.roots.as_deref(), self.roots.is_some()))
     }
 }
 

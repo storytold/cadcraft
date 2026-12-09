@@ -1422,7 +1422,8 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
             draw_list(painter, &xf, &list, bg, false);
         }
     }
-    // A scale factor prompt marks the distance from the base point that gives a factor of 1.
+    // After SCALE's reLative option, the factor prompt marks the distance from the base point
+    // that gives a factor of 1.
     if let Some(circle) = app.session.current_prompt().and_then(|p| unit_circle(&xf, p.base?, p.factor_unit?)) {
         painter.extend(dashed_polygon(painter.clip_rect(), &circle, Stroke::new(1.0, t.text_faint), 5.0, 3.0));
     }
