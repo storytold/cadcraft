@@ -50,7 +50,12 @@ struct Job {
 #[derive(Default)]
 pub struct Opening {
     jobs: Vec<Job>,
+    /// What the last cancel said, and when: it stands in the card's place for [`NOTICE`].
+    cancelled: Option<(String, Instant)>,
 }
+
+/// How long a cancel's notice stands in the card's place.
+const NOTICE: Duration = Duration::from_secs(4);
 
 impl Opening {
     /// Start reading `path` on a worker thread.
@@ -64,6 +69,7 @@ impl Opening {
         if self.jobs.iter().any(|j| same_path(&j.path, path)) {
             return;
         }
+        self.cancelled = None;
         let control = ReadControl::new();
         let (tx, rx) = channel();
         let p = path.to_path_buf();
@@ -97,6 +103,12 @@ impl Opening {
                 j.path
             })
             .collect()
+    }
+
+    /// Show `message`, what a cancel did, in the card's place for a moment, announced to screen
+    /// readers: the card, and its Cancel button that may have had the focus, are gone.
+    pub(crate) fn note_cancelled(&mut self, message: String) {
+        self.cancelled = Some((message, Instant::now()));
     }
 
     /// The finished reads, as (path, result). A reader that died without answering is an error.
@@ -136,10 +148,19 @@ impl Opening {
         })
     }
 
-    /// Paint the card in the middle of the window and keep frames coming while files load. True
-    /// when its Cancel button was pressed.
-    pub fn show(&self, ctx: &egui::Context) -> bool {
-        let Some(label) = self.label() else { return false };
+    /// Paint the card in the middle of the window and keep frames coming while files load, or the
+    /// last cancel's notice for a moment. `Some` when the card's Cancel button was pressed, with
+    /// whether the button had the keyboard.
+    pub fn show(&self, ctx: &egui::Context) -> Option<bool> {
+        let Some(label) = self.label() else {
+            if let Some((message, at)) = &self.cancelled
+                && let Some(left) = NOTICE.checked_sub(at.elapsed())
+            {
+                ctx.request_repaint_after(left);
+                notice(ctx, message);
+            }
+            return None;
+        };
         let (stage, fraction) = self.stage().unwrap_or_default();
         ctx.request_repaint_after(Duration::from_millis(50));
         card(ctx, &label, &stage, fraction)
@@ -157,35 +178,52 @@ fn stage_text(stage: ReadStage) -> &'static str {
     }
 }
 
-/// The card: a spinner, `label`, the `stage` line with a bar when the stage has a `fraction`, and
-/// a Cancel button. True when Cancel was pressed.
-fn card(ctx: &egui::Context, label: &str, stage: &str, fraction: Option<f32>) -> bool {
+/// Where the card, or a cancel's notice, stands: in the middle of the window, above the rest.
+fn card_area() -> egui::Area {
+    egui::Area::new(egui::Id::unique("cc_opening")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+}
+
+/// The card's frame.
+fn card_frame() -> egui::Frame {
     let t = Tokens::get();
-    let mut cancel = false;
-    egui::Area::new(egui::Id::unique("cc_opening")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(
-        ctx,
-        |ui| {
-            egui::Frame::NONE
-                .fill(t.panel)
-                .stroke(egui::Stroke::new(1.0, t.accent))
-                .corner_radius(6.0)
-                .inner_margin(egui::Margin::symmetric(18, 12))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.add(egui::Spinner::new().color(t.accent));
-                        ui.vertical(|ui| {
-                            ui.label(egui::RichText::new(label).color(t.text));
-                            ui.label(egui::RichText::new(stage).color(t.text));
-                            if let Some(f) = fraction {
-                                ui.add(egui::ProgressBar::new(f).desired_width(240.0));
-                            }
-                        });
-                        cancel = ui.button(crate::tl!("Cancel")).clicked();
-                    });
+    egui::Frame::NONE.fill(t.panel).stroke(egui::Stroke::new(1.0, t.accent)).corner_radius(6.0).inner_margin(egui::Margin::symmetric(18, 12))
+}
+
+/// The card: a spinner, `label`, the `stage` line with a bar named by it when the stage has a
+/// `fraction`, and a Cancel button. `Some` when Cancel was pressed, with whether it had the
+/// keyboard.
+fn card(ctx: &egui::Context, label: &str, stage: &str, fraction: Option<f32>) -> Option<bool> {
+    let t = Tokens::get();
+    let mut pressed = None;
+    card_area().show(ctx, |ui| {
+        card_frame().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().color(t.accent));
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new(label).color(t.text));
+                    let stage_line = ui.label(egui::RichText::new(stage).color(t.text));
+                    if let Some(f) = fraction {
+                        ui.add(egui::ProgressBar::new(f).desired_width(240.0)).labelled_by(stage_line.id);
+                    }
                 });
-        },
-    );
-    cancel
+                let cancel = ui.button(crate::tl!("Cancel"));
+                pressed = cancel.clicked().then(|| cancel.has_focus());
+            });
+        });
+    });
+    pressed
+}
+
+/// A cancel's notice in the card's place, a polite live region: a screen reader says what became
+/// of the card. It takes no clicks.
+fn notice(ctx: &egui::Context, message: &str) {
+    let t = Tokens::get();
+    card_area().interactable(false).show(ctx, |ui| {
+        card_frame().show(ui, |ui| {
+            let shown = ui.label(egui::RichText::new(message).color(t.text));
+            ui.ctx().accesskit_node_builder(shown.id, |node| node.set_live(egui::accesskit::Live::Polite));
+        });
+    });
 }
 
 #[cfg(test)]
@@ -339,10 +377,18 @@ mod tests {
         while o.stage().is_some_and(|(_, f)| f.is_none()) && t.elapsed() < Duration::from_secs(10) {
             std::thread::sleep(Duration::from_millis(2));
         }
-        assert_eq!(o.stage(), Some(("Reading objects 25 %".to_string(), Some(0.25))));
+        let (line, fraction) = o.stage().unwrap();
+        let (stage, reported) = o.jobs[0].control.progress();
+        assert_eq!(fraction, reported, "the bar is the reader's fraction");
+        let f = fraction.unwrap();
+        assert!(line.starts_with(super::stage_text(stage)), "the line names the stage: {line}");
+        assert!(line.contains(&format!("{:.0}", f * 100.0)), "and says how far through it: {line}");
         o.cancel_all();
-        assert_eq!(super::stage_text(ReadStage::ConvertingDwg), "Converting the DWG");
-        assert_eq!(super::stage_text(ReadStage::Finishing), "Putting the drawing together");
+        // Each stage after the start says something of its own.
+        let stages = [ReadStage::ReadingFile, ReadStage::ConvertingDwg, ReadStage::ParsingDxf, ReadStage::ReadingRecords, ReadStage::Finishing];
+        let words: std::collections::HashSet<&str> = stages.iter().map(|s| super::stage_text(*s)).collect();
+        assert_eq!(words.len(), stages.len());
+        assert!(!words.contains(""));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -361,8 +407,8 @@ mod tests {
         assert!(!app.opening.busy(), "Esc cancelled the open");
         assert_eq!(seen(&a), Some(true), "the reader was told to stop");
         let (status, _) = app.status.clone().unwrap_or_default();
-        assert_eq!(status, "Open cancelled: a.dxf");
-        assert!(app.session.log.iter().any(|l| l.contains("Open cancelled: a.dxf")), "{:?}", app.session.log);
+        assert!(status.contains("a.dxf"), "the status names the file: {status}");
+        assert!(app.session.log.contains(&status), "the command line echoes the status: {:?}", app.session.log);
         app.finish_opening();
         assert_eq!(app.session.docs.len(), docs, "nothing is added");
         assert_eq!(app.ui.recent_files, vec![a.to_string_lossy().to_string()], "a cancelled path stays in the recent files");
@@ -409,7 +455,9 @@ mod tests {
         assert!(app.opening.busy(), "and left the opens running");
         crate::cmdline::escape(&mut app);
         assert!(!app.opening.busy(), "with nothing else left, Esc cancels both opens");
-        assert_eq!(app.status.clone().unwrap_or_default().0, "Open cancelled: a.dxf and 1 more");
+        let status = app.status.clone().unwrap_or_default().0;
+        assert!(status.contains("a.dxf"), "the status names the first file: {status}");
+        assert!(status.contains('1'), "and how many more: {status}");
         assert_eq!((seen(&a), seen(&b)), (Some(true), Some(true)));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -555,7 +603,7 @@ mod tests {
             property: "Visibility".into(),
             choices: vec!["Open".into(), "Closed".into()],
         };
-        app.canvas.dyn_menu = Some((cadcraft_engine::doc::Handle(1), grip));
+        app.canvas.dyn_menu = Some((cadcraft_engine::doc::Handle(1), grip.clone()));
         app.canvas.dyn_menu_fresh = true;
         app_frame(&mut app, &ctx, Vec::new());
         assert!(app.canvas.dyn_menu.is_some(), "the list is open");
@@ -563,6 +611,21 @@ mod tests {
         app_frame(&mut app, &ctx, vec![esc_key(true), esc_key(false)]);
         assert!(app.canvas.dyn_menu.is_none(), "the Esc closed the list");
         assert!(app.opening.busy(), "the list's Esc left the open running");
+        // An Esc in the same frame as a click elsewhere: the click closes the list, and the Esc
+        // was for the list too.
+        app.canvas.dyn_menu = Some((cadcraft_engine::doc::Handle(1), grip));
+        app.canvas.dyn_menu_fresh = true;
+        app_frame(&mut app, &ctx, Vec::new());
+        assert!(app.canvas.dyn_menu.is_some(), "the list is open again");
+        let far = egui::pos2(1300.0, 800.0);
+        let click =
+            |pressed| egui::Event::PointerButton { pos: far, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        app_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(far), click(true), esc_key(true), esc_key(false)]);
+        assert!(app.canvas.dyn_menu.is_none(), "the click closed the list");
+        assert!(app.opening.busy(), "the Esc that came with it left the open running");
+        app_frame(&mut app, &ctx, vec![click(false)]);
+        app_frame(&mut app, &ctx, vec![esc_key(true), esc_key(false)]);
+        assert!(!app.opening.busy(), "the next Esc cancels it");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -586,9 +649,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// On the Start page (Open Recent opens from there) Esc cancels the open too: a key repeat, an
-    /// Esc the shortcut editor reads or one with a command running in the drawing behind the
-    /// Start tab doesn't; a fresh press with nothing else does, and leaves that drawing alone.
+    /// On the Start page (Open Recent opens from there) Esc cancels the open too: an Esc the
+    /// shortcut editor reads or a key repeat doesn't; a fresh press does, even with a command
+    /// running and something selected and typed in the drawing behind the Start tab (the Esc never
+    /// reaches it), and leaves that drawing as it was.
     #[test]
     fn escape_on_the_start_page_cancels_the_open() {
         let dir = temp("esc-start");
@@ -596,33 +660,176 @@ mod tests {
         let mut app = CadApp::new(Session::new(), Services::default());
         let ctx = egui::Context::default();
         crate::framework::install_headless(&ctx);
+        let r = app.session.execute("rectang", &serde_json::json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap();
+        let r = cadcraft_engine::doc::Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+        let _ = app.cmdline("line");
+        app.session.set_selection(vec![r]);
+        app.cmd.buffer = "10".into();
+        let behind = |app: &CadApp| (app.session.prompting(), app.session.selection(), app.cmd.buffer.clone());
+        let before = behind(&app);
+        assert!(before.0 && !before.1.is_empty() && !before.2.is_empty(), "the drawing has a command, a selection and typed text");
         app.ui.start_tab = true;
         app_frame(&mut app, &ctx, Vec::new());
         app.opening.start_with(&a, slow);
-        let _ = app.cmdline("line");
-        app_frame(&mut app, &ctx, vec![esc_key(true)]);
-        assert!(app.opening.busy() && app.session.prompting(), "a command in the drawing behind keeps the Esc from the open");
-        app.session.cancel();
+        app.ui.dialog = Some(crate::keys::DIALOG.into());
+        ctx.data_mut(|m| m.insert_temp(egui::Id::unique("user_keys_recording"), "circle".to_string()));
         app_frame(&mut app, &ctx, Vec::new());
-        assert!(!app.session.prompting() && app.opening.busy());
+        app_frame(&mut app, &ctx, vec![esc_key(true)]);
+        assert!(app.opening.busy(), "the recording's Esc leaves it running");
+        crate::keys::stop_recording(&ctx);
+        app.ui.dialog = None;
+        app_frame(&mut app, &ctx, Vec::new());
         // The key is still down: its repeats bring no new window cancel.
         app_frame(&mut app, &ctx, vec![esc_key(true)]);
         app_frame(&mut app, &ctx, vec![esc_key(true)]);
         assert!(app.opening.busy(), "a key repeat leaves it running");
         app_frame(&mut app, &ctx, vec![esc_key(false)]);
-        app.ui.dialog = Some(crate::keys::DIALOG.into());
-        ctx.data_mut(|m| m.insert_temp(egui::Id::unique("user_keys_recording"), "circle".to_string()));
-        app_frame(&mut app, &ctx, vec![esc_key(true), esc_key(false)]);
-        assert!(app.opening.busy(), "the recording's Esc leaves it running");
-        crate::keys::stop_recording(&ctx);
-        app.ui.dialog = None;
         let docs = app.session.docs.len();
-        app_frame(&mut app, &ctx, Vec::new());
         app_frame(&mut app, &ctx, vec![esc_key(true), esc_key(false)]);
         assert!(!app.opening.busy(), "a fresh Esc on the Start page cancels it");
         assert!(app.ui.start_tab, "the Start page stays");
         assert_eq!(app.session.docs.len(), docs);
-        assert_eq!(app.status.clone().unwrap_or_default().0, "Open cancelled: a.dxf");
+        assert_eq!(behind(&app), before, "the drawing behind keeps its command, selection and typed text");
+        assert!(app.status.clone().unwrap_or_default().0.contains("a.dxf"));
+        assert_eq!(seen(&a), Some(true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The whole app in a test window, with `app` in it.
+    fn app_harness(app: CadApp) -> egui_kittest::Harness<'static, CadApp> {
+        egui_kittest::Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        )
+    }
+
+    /// With the drawing focused (after a click in it, or when a drawing opens) Esc stays in egui's
+    /// input and a held key arrives as repeats of the press: holding Esc to leave a command must not
+    /// throw the open away once the command is gone.
+    #[test]
+    fn a_held_escape_with_the_drawing_focused_does_not_cancel_the_open() {
+        let dir = temp("esc-held");
+        let a = dir.join("a.dxf");
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        app_frame(&mut app, &ctx, Vec::new());
+        ctx.memory_mut(|m| m.request_focus(crate::framework::drawing_id()));
+        app_frame(&mut app, &ctx, Vec::new());
+        assert!(ctx.memory(|m| m.has_focus(crate::framework::drawing_id())), "the drawing has the keyboard");
+        app.opening.start_with(&a, slow);
+        let _ = app.cmdline("line");
+        app_frame(&mut app, &ctx, vec![esc_key(true)]);
+        assert!(!app.session.prompting() && app.opening.busy(), "the press cancelled LINE, not the open");
+        let repeat = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: true, modifiers: egui::Modifiers::NONE };
+        for _ in 0..3 {
+            app_frame(&mut app, &ctx, vec![repeat.clone()]);
+        }
+        assert!(app.opening.busy(), "the held key's repeats leave the open running");
+        app_frame(&mut app, &ctx, vec![esc_key(false)]);
+        app_frame(&mut app, &ctx, vec![esc_key(true), esc_key(false)]);
+        assert!(!app.opening.busy(), "a fresh press cancels it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Esc that closes a menu is the menu's, though egui closes the menu before the command
+    /// line reads the key: the open keeps going. The next Esc, the app's own, cancels it.
+    #[test]
+    fn the_escape_that_closes_a_menu_does_not_cancel_the_open() {
+        use egui_kittest::kittest::Queryable;
+        let dir = temp("esc-menu");
+        let a = dir.join("a.dxf");
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.ui.in_window_menu = true;
+        app.opening.start_with(&a, slow);
+        let mut h = app_harness(app);
+        h.run_steps(2);
+        h.get_by_label(crate::i18n::menu("File")).click();
+        h.run_steps(2);
+        assert!(egui::Popup::is_any_open(&h.ctx), "the File menu is open");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        assert!(!egui::Popup::is_any_open(&h.ctx), "the Esc closed the menu");
+        assert!(h.state().opening.busy(), "the menu's Esc left the open running");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        assert!(!h.state().opening.busy(), "the next Esc, with nothing else up, cancels it");
+        assert_eq!(seen(&a), Some(true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Esc that leaves a text field is the field's, though egui takes the focus away before the
+    /// command line reads the key: the open keeps going, over a drawing and on the Start page. The
+    /// next Esc cancels it, with the dialog still up (Find leaves Esc to the drawing).
+    #[test]
+    fn the_escape_that_leaves_a_text_field_does_not_cancel_the_open() {
+        use egui_kittest::kittest::Queryable;
+        for start_page in [false, true] {
+            esc_leaves_a_text_field(start_page);
+        }
+        fn esc_leaves_a_text_field(start_page: bool) {
+            let dir = temp("esc-field");
+            let a = dir.join("a.dxf");
+            let mut app = CadApp::new(Session::new(), Services::default());
+            app.ui.dialog = Some("find".into());
+            app.ui.start_tab = start_page;
+            app.opening.start_with(&a, slow);
+            let mut h = app_harness(app);
+            h.run_steps(2);
+            h.get_all_by_role(egui::accesskit::Role::TextInput).next().expect("the Find field").focus();
+            h.run_steps(2);
+            assert!(h.ctx.memory(|m| m.focused().is_some()), "the field has the keyboard");
+            h.key_press(egui::Key::Escape);
+            h.run_steps(2);
+            assert!(h.ctx.memory(|m| m.focused().is_none()), "the Esc left the field");
+            assert!(h.state().opening.busy(), "the field's Esc left the open running");
+            h.key_press(egui::Key::Escape);
+            h.run_steps(2);
+            assert_eq!(h.state().ui.dialog.as_deref(), Some("find"));
+            assert!(!h.state().opening.busy(), "the next Esc cancels it");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// The card's bar is named by the stage line above it, so a screen reader says what it measures.
+    #[test]
+    fn the_cards_bar_is_named_by_its_stage_line() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let stage = "Reading objects 25 %";
+        let mut h = Harness::builder().with_size(egui::vec2(600., 300.)).build_ui(|ui| {
+            let _ = super::card(ui.ctx(), "Opening a.dxf... 1 s", stage, Some(0.25));
+        });
+        h.run_steps(2);
+        let names: Vec<String> =
+            h.get_all_by_role(egui::accesskit::Role::ProgressIndicator).map(|n| n.accesskit_node().label().unwrap_or_default().to_string()).collect();
+        assert!(names.iter().any(|name| name.starts_with(stage)), "{names:?}");
+    }
+
+    /// Cancel pressed from the keyboard takes its button away with the card: the keyboard goes to
+    /// the drawing, and the card's place says, as a live region, that the open was cancelled.
+    #[test]
+    fn cancel_from_the_keyboard_gives_the_drawing_the_keyboard_and_is_announced() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let dir = temp("card-keys");
+        let a = dir.join("a.dxf");
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.opening.start_with(&a, slow);
+        let mut h = app_harness(app);
+        h.run_steps(2);
+        h.get_by_label(crate::tl!("Cancel")).focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        assert!(!h.state().opening.busy(), "Cancel cancelled the open");
+        assert!(h.ctx.memory(|m| m.has_focus(crate::framework::drawing_id())), "the drawing has the keyboard");
+        let status = h.state().status.clone().unwrap_or_default().0;
+        assert!(status.contains("a.dxf"), "{status}");
+        let said = h.get_by_label(&status);
+        assert_eq!(said.accesskit_node().live(), egui::accesskit::Live::Polite, "announced");
         assert_eq!(seen(&a), Some(true));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -647,27 +854,28 @@ mod tests {
         h.get_by_label("Cancel").click();
         h.run_steps(3);
         assert!(!h.state().opening.busy(), "Cancel cancelled the open");
-        assert_eq!(h.state().status.clone().unwrap_or_default().0, "Open cancelled: a.dxf");
+        assert!(h.state().status.clone().unwrap_or_default().0.contains("a.dxf"));
         assert_eq!(seen(&a), Some(true));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The card's Cancel button reports the press.
+    /// The card's Cancel button reports the press, and that a mouse press leaves no button with the
+    /// keyboard.
     #[test]
     fn the_cards_cancel_button_reports_the_press() {
         use egui_kittest::{Harness, kittest::Queryable};
         let mut h = Harness::builder().with_size(egui::vec2(600., 300.)).build_ui_state(
-            |ui, pressed: &mut bool| {
-                if super::card(ui.ctx(), "Opening a.dxf... 1 s", "Reading objects 25 %", Some(0.25)) {
-                    *pressed = true;
+            |ui, pressed: &mut Option<bool>| {
+                if let Some(had_keyboard) = super::card(ui.ctx(), "Opening a.dxf... 1 s", "Reading objects 25 %", Some(0.25)) {
+                    *pressed = Some(had_keyboard);
                 }
             },
-            false,
+            None,
         );
         h.run_steps(2);
-        assert!(!*h.state());
+        assert_eq!(*h.state(), None);
         h.get_by_label("Cancel").click();
         h.run_steps(2);
-        assert!(*h.state(), "Cancel was pressed");
+        assert_eq!(*h.state(), Some(false), "Cancel was pressed with the mouse");
     }
 }

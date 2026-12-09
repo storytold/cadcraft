@@ -205,15 +205,17 @@ pub(crate) fn menu(app: &mut CadApp, ctx: &egui::Context, xf: &Xf) {
     // The click that opened the list isn't a click elsewhere.
     let fresh = std::mem::take(&mut app.canvas.dyn_menu_fresh);
     let clicked_elsewhere = !fresh && ctx.input(|i| i.pointer.any_pressed()) && !area.response.contains_pointer();
+    let escape = crate::framework::escape_pressed(ctx);
     if let Some(value) = chosen {
         app.canvas.dyn_menu = None;
         if let Err(e) = app.run("blocks.reference.set", json!({ "handle": h.hex(), "name": g.property, "value": value })) {
             app.session.echo(e);
         }
-    } else if clicked_elsewhere {
+    } else if clicked_elsewhere || escape {
         app.canvas.dyn_menu = None;
-    } else if crate::framework::escape_pressed(ctx) {
-        app.canvas.dyn_menu = None;
+    }
+    // The list took the Esc, whether it closed by it or by a click elsewhere in the same frame.
+    if escape {
         app.canvas.esc_used = true;
     }
 }

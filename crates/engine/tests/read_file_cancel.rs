@@ -91,6 +91,8 @@ fn the_controlled_reader_gets_the_control_and_the_read_ends_finishing() {
     let f = read_file_with(&p, &control);
     assert!(f.is_ok(), "{:?}", f.err());
     assert_eq!(control.progress(), (ReadStage::Finishing, None), "file, records, then finishing");
+    // Finishing is set whichever reader ran: the controlled one is the reader that read it.
+    assert_eq!((read_by(&CONTROLLED_NAMES, "plan.dxf"), read_by(&PLAIN_NAMES, "plan.dxf")), (1, 0));
 }
 
 #[test]

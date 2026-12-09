@@ -523,14 +523,23 @@ pub fn escape(app: &mut CadApp) {
 /// `framework::escape_pressed`. The others (Find, Layers, ...) leave Esc to the drawing.
 const DIALOGS_TAKING_ESC: [&str; 5] = ["hatch", "wblock", "preview", "pdfimport", "stylesmanager"];
 
-/// Whether an Esc may reach the drawings being opened in the background (#3830): not one that a
-/// modal, menu, popup, a dialog that closes on Esc, the shortcut editor while it records a key, the
-/// selection cycling list or a list grip's choices also reads. Those are theirs.
+/// Whether something other than the command line reads an Esc as things are now: a modal, menu
+/// or popup, a widget other than the drawing that has the keyboard, the shortcut editor while it
+/// records a key, or a dialog that closes on Esc.
+pub(crate) fn esc_owned(app: &CadApp, ctx: &egui::Context) -> bool {
+    crate::framework::overlay_open(app, ctx)
+        || crate::framework::widget_has_keyboard(ctx)
+        || crate::keys::recording(ctx)
+        || app.ui.dialog.as_deref().is_some_and(|d| DIALOGS_TAKING_ESC.contains(&d))
+}
+
+/// Whether an Esc may reach the drawings being opened in the background (#3830): not one that
+/// something else reads. That is decided from what was up before the frame's menus, popups and
+/// focused widgets took this Esc and closed ([`CadApp::esc_owned`]), and from what is up now (a
+/// dialog an Enter earlier in this pass opened); the selection cycling list and a list grip's
+/// choices mark the Esc they close on as used.
 fn esc_reaches_open(app: &CadApp, ctx: &egui::Context) -> bool {
-    !crate::framework::overlay_open(app, ctx)
-        && !crate::keys::recording(ctx)
-        && !app.ui.dialog.as_deref().is_some_and(|d| DIALOGS_TAKING_ESC.contains(&d))
-        && !app.canvas.esc_used
+    !app.esc_owned && !esc_owned(app, ctx) && !app.canvas.esc_used
 }
 
 /// Whether nothing but the opens would take an Esc: no command, LISP routine or held paste,
@@ -545,15 +554,12 @@ fn nothing_else(app: &CadApp) -> bool {
         && !app.session.state().is_ok_and(|s| !s.selection.is_empty())
 }
 
-/// The Start page has no drawing area, so [`keyboard`] doesn't run there: an Esc that nothing else
-/// takes cancels the drawings being opened, as it does over a drawing. With nothing focused, Esc
-/// is the window's cancel, given once per press (never for key repeats). Only the opens: a
-/// drawing behind the Start tab keeps what it has.
+/// The Start page has no drawing area, so [`keyboard`] doesn't run there and an Esc never reaches
+/// the drawing behind the Start tab: one that nothing else reads cancels the drawings being
+/// opened, whatever that drawing has running, selected or typed, and leaves it as it is. With
+/// nothing focused, Esc is the window's cancel, given once per press (never for key repeats).
 pub(crate) fn start_page_escape(app: &mut CadApp, ctx: &egui::Context) {
-    if crate::framework::widget_has_keyboard(ctx) {
-        return;
-    }
-    if crate::framework::window_cancel_pending(ctx) && esc_reaches_open(app, ctx) && nothing_else(app) {
+    if crate::framework::window_cancel_pending(ctx) && esc_reaches_open(app, ctx) {
         app.cancel_opening();
     }
 }

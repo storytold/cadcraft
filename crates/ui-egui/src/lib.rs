@@ -355,6 +355,13 @@ pub struct CadApp {
     /// modifiers held there, for the main window's next input ([`Self::forward_native_input`]).
     forwarded: Vec<egui::Event>,
     forwarded_modifiers: Option<egui::Modifiers>,
+    /// Whether something other than the command line owns this frame's Esc ([`cmdline::esc_owned`]),
+    /// as things stood before the frame's menus, popups and focused widgets took the key and closed
+    /// (#3830). Set at the top of each frame's first pass.
+    pub(crate) esc_owned: bool,
+    /// Whether a widget other than the drawing had the keyboard as the last pass ended: egui takes
+    /// the focus away at the start of the pass an Esc arrives in.
+    had_keyboard: bool,
     /// The Copy, Cut and Paste a floating panel's window fired as framework commands, as the clipboard events the
     /// shortcuts read ([`Self::queue_fired_edits`]).
     fired_edits: Vec<egui::Event>,
@@ -472,6 +479,8 @@ impl CadApp {
             paste: clipboard::Paste::default(),
             forwarded: Vec::new(),
             forwarded_modifiers: None,
+            esc_owned: false,
+            had_keyboard: false,
             fired_edits: Vec::new(),
             restore_modifiers: None,
             dock: docking::LiveDock::default(),
@@ -992,6 +1001,7 @@ impl CadApp {
             1 => crate::tf!("Open cancelled: {file}", file = name(first)),
             n => crate::tf!("Open cancelled: {file} and {count} more", file = name(first), count = n - 1),
         };
+        self.opening.note_cancelled(status.clone());
         self.set_status(status);
         true
     }
@@ -1340,6 +1350,9 @@ impl CadApp {
     /// Draw one UI pass: title/toolbar, optional menu/status bar/file tabs, the standalone tool-set strip when a drawing is shown but Tool Sets is not docked, docking or the start page, and the floating overlays; record `frame_ms`. Runs on every pass, including one egui later discards.
     fn draw(&mut self, ui: &mut egui::Ui) {
         let t0 = now_ms();
+        if ui.ctx().current_pass_index() == 0 {
+            self.esc_owned = self.had_keyboard || cmdline::esc_owned(self, ui.ctx());
+        }
         self.sync_bars();
         control::begin_frame(ui.ctx());
         let t = theme::Tokens::get();
@@ -1370,8 +1383,12 @@ impl CadApp {
         if !has_doc {
             cmdline::start_page_escape(self, ui.ctx());
         }
-        if self.opening.show(ui.ctx()) {
+        if let Some(had_keyboard) = self.opening.show(ui.ctx()) {
             self.cancel_opening();
+            // The Cancel button goes with the card: the keyboard goes back to the drawing.
+            if had_keyboard && has_doc {
+                ui.ctx().memory_mut(|m| m.request_focus(framework::drawing_id()));
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         updates_ui::show(self, ui.ctx());
@@ -1386,6 +1403,7 @@ impl CadApp {
         self.run_framework_dialogs(ui);
         // Last, so the edges' resize cursors win over the drawing area's.
         window_edges::show(ui.ctx());
+        self.had_keyboard = framework::widget_has_keyboard(ui.ctx());
         self.frame_ms = now_ms() - t0;
     }
 

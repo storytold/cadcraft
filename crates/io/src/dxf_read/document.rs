@@ -288,9 +288,15 @@ pub(super) fn read_blocks(
     Ok(blocks)
 }
 
-/// Read the OBJECTS section into `objs`, and each LAYOUT into `layout_objs`.
-pub(super) fn read_objects<'a>(tags: &'a [Tag], objs: &mut Objects<'a>, layout_objs: &mut Vec<LayoutDef>) {
-    for (k, tg) in record_slices(tags) {
+/// Read the OBJECTS section into `objs`, and each LAYOUT into `layout_objs`, stopping if the read
+/// is cancelled.
+pub(super) fn read_objects<'a>(tags: &'a [Tag], objs: &mut Objects<'a>, layout_objs: &mut Vec<LayoutDef>, rx: &mut Rx) -> Result<()> {
+    let recs = record_slices(tags);
+    let count = recs.len();
+    for (i, (k, tg)) in recs.into_iter().enumerate() {
+        if i % Rx::RECORDS_PER_CHECK == 0 {
+            rx.check_record(i)?;
+        }
         objs.add(&k, tg);
         if k == "LAYOUT" {
             // Fields after the AcDbLayout marker (AcDbPlotSettings also has a code 1).
@@ -312,6 +318,8 @@ pub(super) fn read_objects<'a>(tags: &'a [Tag], objs: &mut Objects<'a>, layout_o
             ));
         }
     }
+    rx.records_done = rx.records_done.saturating_add(count);
+    Ok(())
 }
 
 /// A LAYOUT's limits (groups 10/20 and 11/21 after the AcDbLayout marker), when both corners

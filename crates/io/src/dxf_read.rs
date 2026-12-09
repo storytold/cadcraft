@@ -100,8 +100,9 @@ struct Rx {
     entities_refused_past: Option<usize>,
     /// The read's cancel flag and progress (#3830); a default one when nobody watches.
     control: ReadControl,
-    /// Block and entity records read in the lists already finished, and in the whole file, for
-    /// the progress shown (BLOCK and ENDBLK records count, in the total and as they are read).
+    /// Table, block, entity and object records read in the lists already finished, and in the
+    /// whole file, for the progress shown (BLOCK and ENDBLK records count, in the total and as
+    /// they are read).
     records_done: usize,
     records_total: usize,
 }
@@ -118,7 +119,8 @@ thread_local! {
 }
 
 impl Rx {
-    /// How many records [`Rx::check_record`] lets pass between two looks at the control.
+    /// How many records the readers let pass between two calls to [`Rx::check_record`] (each
+    /// call looks at the control).
     const RECORDS_PER_CHECK: usize = 256;
 
     /// Report record `i` of the list being read and stop if the read was cancelled.
@@ -236,6 +238,10 @@ type BlockDef = (String, Vec3, String, Vec<(Option<String>, bool, Entity)>, i64)
 /// its own flags (group 70 after the AcDbLayout marker).
 type LayoutDef = (String, u32, String, PageSetup, Option<(Vec2, Vec2)>, Option<i64>);
 
+/// The sections whose records are read one by one, counted for the progress shown and checked
+/// for a cancel as they are read (#3830).
+const RECORD_SECTIONS: [&str; 4] = ["TABLES", "BLOCKS", "ENTITIES", "OBJECTS"];
+
 /// Import DXF sections while sharing one materialized-table-cell budget and one hatch curve-point
 /// budget across blocks and entity sections. `entities_refused_past` is for tests (see `Rx`).
 fn read_budgeted(
@@ -272,11 +278,7 @@ fn read_budgeted(
         entities_refused_past,
         from_dwg,
         control: control.clone(),
-        records_total: secs
-            .iter()
-            .filter(|s| s.name == "BLOCKS" || s.name == "ENTITIES")
-            .map(|s| s.tags.iter().filter(|t| t.code == 0).count())
-            .sum(),
+        records_total: secs.iter().filter(|s| RECORD_SECTIONS.contains(&s.name)).map(|s| s.tags.iter().filter(|t| t.code == 0).count()).sum(),
         ..Rx::default()
     };
     control.report(ReadStage::ReadingRecords, 0, rx.records_total as u64);
@@ -338,7 +340,7 @@ fn read_budgeted(
         rx.check()?;
         match s.name {
             "HEADER" => header(s.tags, &mut d),
-            "TABLES" => tables(s.tags, &mut d, &mut rx),
+            "TABLES" => tables(s.tags, &mut d, &mut rx)?,
             "BLOCKS" => append(
                 &mut blocks,
                 read_blocks(s.tags, &mut d, &mut rx, &mut table_cells_left, &mut skipped, &mut seen_handles, &reserved_entity_handles)?,
@@ -358,7 +360,7 @@ fn read_budgeted(
                 append(&mut entities, list, "entities")?;
                 count_skipped(&mut skipped, "ENTITIES", n);
             }
-            "OBJECTS" => read_objects(s.tags, &mut objs, &mut layout_objs),
+            "OBJECTS" => read_objects(s.tags, &mut objs, &mut layout_objs, &mut rx)?,
             _ => {}
         }
     }
@@ -603,6 +605,54 @@ mod cancel_tests {
             assert_eq!(stage, ReadStage::ReadingRecords, "{why}");
             let fraction = fraction.unwrap();
             assert!(fraction > 0.0 && fraction < 0.8, "{why}: stopped at {fraction}");
+        }
+    }
+
+    /// The sections of a DXF with `n` layers in TABLES, `n` lines in ENTITIES and `n` dictionaries
+    /// in OBJECTS, in that order, each with its SECTION and ENDSEC.
+    fn tables_lines_objects_sections(n: usize) -> [String; 3] {
+        let layers: String = (0..n).map(|i| format!("0\nLAYER\n2\nL{i}\n70\n0\n62\n7\n6\nCONTINUOUS\n")).collect();
+        let lines: String = (0..n).map(|i| format!("0\nLINE\n8\n0\n10\n{i}\n20\n0\n30\n0\n11\n{i}\n21\n1\n31\n0\n")).collect();
+        let objects: String = (0..n).map(|i| format!("0\nDICTIONARY\n5\n{:X}\n", 0x1000 + i)).collect();
+        [
+            format!("0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n{n}\n{layers}0\nENDTAB\n0\nENDSEC\n"),
+            format!("0\nSECTION\n2\nENTITIES\n{lines}0\nENDSEC\n"),
+            format!("0\nSECTION\n2\nOBJECTS\n{objects}0\nENDSEC\n"),
+        ]
+    }
+
+    /// Those sections, in `order` (indices into [`tables_lines_objects_sections`]).
+    fn tables_lines_objects(n: usize, order: [usize; 3]) -> String {
+        let parts = tables_lines_objects_sections(n);
+        format!("{}0\nEOF\n", order.iter().map(|i| parts[*i].as_str()).collect::<String>())
+    }
+
+    /// The table and object records count and are checked as the block and entity records are:
+    /// a cancel among them stops the read there, and the fraction shown moves through them. The
+    /// sections can come in any order in a damaged file, and each counts as read when it is done.
+    #[test]
+    fn a_read_cancelled_among_table_or_object_records_stops_there() {
+        let n = 1000;
+        let normal = tables_lines_objects(n, [0, 1, 2]);
+        let d = read_cancelled_at(normal.as_bytes(), "plan.dxf", None, &ReadControl::new()).unwrap();
+        assert!(d.layers.len() > n && d.model.len() == n, "uncancelled, it reads every layer and line");
+        // Records `n` each: the layers (TABLES), then the lines, then the dictionaries; `at` counts
+        // from the first record of the first section read.
+        let cases = [
+            ([0, 1, 2], n / 2, (0.0, 1.0 / 3.0), "among the layers"),
+            ([0, 1, 2], 2 * n + n / 2, (2.0 / 3.0, 1.0), "among the objects, read last"),
+            // OBJECTS before ENTITIES: the dictionaries read so far count as done in the lines.
+            ([0, 2, 1], 2 * n + n / 2, (2.0 / 3.0, 1.0), "among the lines, after the objects"),
+        ];
+        for (order, at, (lo, hi), why) in cases {
+            let dxf = tables_lines_objects(n, order);
+            let control = ReadControl::new();
+            let r = read_cancelled_at(dxf.as_bytes(), "plan.dxf", Some(at), &control);
+            assert!(matches!(r, Err(IoError::Cancelled)), "{why}: {:?}", r.err());
+            let (stage, fraction) = control.progress();
+            assert_eq!(stage, ReadStage::ReadingRecords, "{why}");
+            let f = fraction.unwrap();
+            assert!(f > lo && f < hi, "{why}: stopped at {f}");
         }
     }
 

@@ -509,8 +509,9 @@ pub fn read_file(path: &std::path::Path) -> std::result::Result<ReadFile, String
 }
 
 /// [`read_file`], reporting its stages to `control` and stopping with an error ending in
-/// [`OPEN_CANCELLED`] once `control` is cancelled. A cancelled read leaves nothing behind: the
-/// folder searched for the drawing's fonts is added only after the last check.
+/// [`OPEN_CANCELLED`] once `control` is cancelled. A read cancelled before its last check leaves
+/// nothing behind: the folder searched for the drawing's fonts is added only after that check, so a
+/// Cancel that comes later lets the read finish with the folder already added.
 pub fn read_file_with(path: &std::path::Path, control: &ReadControl) -> std::result::Result<ReadFile, String> {
     read_file_in(path, Some(control))
 }
