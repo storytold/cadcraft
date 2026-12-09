@@ -13,7 +13,7 @@ use super::super::{bad, find_command, str_param};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 /// Layers whose names carry `|` belong to an attached xref and are managed by it.
-fn xref_layer(name: &str) -> bool {
+pub(super) fn xref_layer(name: &str) -> bool {
     name.contains('|')
 }
 
@@ -175,6 +175,10 @@ pub(super) fn run_laymrg(s: &mut Session, p: &Value) -> Result<Value> {
         hs.len()
     });
     forget_in_viewports(d, &set);
+    // Proxy graphics drawn on a merged layer move to the target, as its objects do.
+    for source in &sources {
+        d.rename_proxy_layer(source, &target);
+    }
     d.layers.retain(|l| !set.contains(&l.name.to_ascii_lowercase()));
     let mut msg = format!("Merged {} into \"{target}\": {} moved.", quoted(&sources), plural(moved, "object"));
     if set.contains(&d.header.str("CLAYER", "0").to_ascii_lowercase()) {
@@ -202,6 +206,11 @@ pub(super) fn run_laydel(s: &mut Session, p: &Value) -> Result<Value> {
         hs.len()
     });
     forget_in_viewports(d, &set);
+    // A proxy isn't deleted for drawing on a deleted layer (its parts can't be); they fall back
+    // to layer 0, the proxy's own layer.
+    for source in &sources {
+        d.rename_proxy_layer(source, "0");
+    }
     d.layers.retain(|l| !set.contains(&l.name.to_ascii_lowercase()));
     s.set_selection(Vec::new());
     let msg = format!("Deleted {} and {}.", quoted(&sources), plural(erased, "object"));
@@ -251,7 +260,7 @@ impl LayerRemove {
     }
 
     fn add_source(&mut self, s: &mut Session, name: &str) {
-        let Ok(d) = s.doc() else { return };
+        let Some(d) = s.try_doc() else { return };
         let Some(l) = d.layer(name.trim()) else {
             s.echo(format!("Layer \"{}\" not found.", name.trim()));
             return;
@@ -268,7 +277,7 @@ impl LayerRemove {
     }
 
     fn set_target(&mut self, s: &mut Session, name: &str) {
-        let Ok(d) = s.doc() else { return };
+        let Some(d) = s.try_doc() else { return };
         let Some(l) = d.layer(name.trim()) else {
             s.echo(format!("Layer \"{}\" not found.", name.trim()));
             return;
