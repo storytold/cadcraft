@@ -83,6 +83,9 @@ pub fn stretch_grip(kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityK
     let grips = kind.grips();
     let from = *grips.get(index)?;
     let delta = to - from;
+    if kind.is_picture() {
+        return stretch_picture(kind, &grips, index, to);
+    }
     let mut k = kind.clone();
     // The further parts of a broken table move on their own.
     if index > 0
@@ -104,7 +107,7 @@ pub fn stretch_grip(kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityK
             1 => return Some(translated(kind, delta)),
             _ => set_xy(&mut l.b, to),
         },
-        EntityKind::Point(_) | EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_) | EntityKind::Image(_) | EntityKind::Table(_) => {
+        EntityKind::Point(_) | EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_) | EntityKind::Table(_) => {
             return Some(translated(kind, delta));
         }
         EntityKind::Hatch(_) | EntityKind::Tolerance(_) => return Some(translated(kind, delta)),
@@ -251,8 +254,32 @@ pub fn stretch_grip(kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityK
             v.height = h;
         }
         EntityKind::Wipeout(w) => w.set_vertex(index, to)?,
-        EntityKind::Unknown(_) => return None,
+        // Pictures were handled above.
+        EntityKind::Image(_) | EntityKind::Unknown(_) => return None,
     }
+    Some(k)
+}
+
+/// A picture's corner grip resizes it in proportion, the opposite corner staying where it is; its centre
+/// grip moves it. `None` when the corner is dragged to or past the opposite one.
+fn stretch_picture(kind: &EntityKind, grips: &[Vec2], index: usize, to: Vec2) -> Option<EntityKind> {
+    let from = *grips.get(index)?;
+    if index == 4 {
+        return Some(translated(kind, to - from));
+    }
+    let opposite = *grips.get((index + 2) % 4)?;
+    let diagonal = from - opposite;
+    let long = diagonal.dot(diagonal);
+    if long <= EPS * EPS {
+        return None;
+    }
+    // How far along the diagonal the grip is dragged, as a multiple of the diagonal.
+    let s = (to - opposite).dot(diagonal) / long;
+    if !s.is_finite() || s <= 1e-6 {
+        return None;
+    }
+    let mut k = kind.clone();
+    k.transform(&Mat3::scale_about(opposite, s));
     Some(k)
 }
 

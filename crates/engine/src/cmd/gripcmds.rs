@@ -140,7 +140,7 @@ fn grip_z(kind: &EntityKind, index: usize) -> Option<f64> {
         EntityKind::Face3d(f) => f.corners.get(index).map(|c| c.z),
         EntityKind::PolyfaceMesh(m) => m.vertices.get(index).map(|v| v.z),
         EntityKind::Viewport(v) => (index < 4).then_some(v.center.z),
-        EntityKind::Image(i) => (index == 0).then_some(i.insert.z),
+        EntityKind::Image(i) => (index < 5).then_some(i.insert.z),
         EntityKind::Table(t) => (index < kind.grips().len()).then_some(t.insert.z),
         EntityKind::Tolerance(t) => (index == 0).then_some(t.insert.z),
         EntityKind::Spline(_) | EntityKind::Region(_) | EntityKind::Wipeout(_) | EntityKind::Unknown(_) => None,

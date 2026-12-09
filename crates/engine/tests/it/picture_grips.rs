@@ -1,0 +1,101 @@
+//! A picture (an IMAGE or an OLE2FRAME) shows four corner grips and a centre grip: a corner
+//! resizes it in proportion about the opposite corner, the centre moves it.
+
+use cadcraft_engine::Session;
+use cadcraft_engine::doc::{Common, Drawing, EntityKind, Image, RawTag, Space, Unknown};
+use cadcraft_engine::geom::{Vec2, Vec3};
+use cadcraft_engine::grips::stretch_grip;
+use serde_json::json;
+
+/// An image 8 wide and 4 high with its lower left corner at (10, 20): 4 x 2 pixels of 2 units.
+fn image() -> EntityKind {
+    EntityKind::Image(Image {
+        insert: Vec3::new(10.0, 20.0, 0.0),
+        u: Vec3::new(2.0, 0.0, 0.0),
+        v: Vec3::new(0.0, 2.0, 0.0),
+        size: Vec2::new(4.0, 2.0),
+        path: "a.png".into(),
+        ..Default::default()
+    })
+}
+
+/// A frame from (10, 24) upper left to (18, 20) lower right: the same 8 x 4 rectangle.
+fn ole() -> EntityKind {
+    let tag = |code: i32, v: &str| RawTag { code, value: v.into() };
+    EntityKind::Unknown(Unknown {
+        dxf_type: "OLE2FRAME".into(),
+        tags: vec![tag(10, "10"), tag(20, "24"), tag(11, "18"), tag(21, "20")],
+        graphics: Vec::new(),
+    })
+}
+
+fn corners(k: &EntityKind) -> Vec<Vec2> {
+    k.grips()
+}
+
+#[test]
+fn a_picture_has_four_corner_grips_and_one_in_the_centre() {
+    for k in [image(), ole()] {
+        let g = corners(&k);
+        assert_eq!(g.len(), 5);
+        assert_eq!(g[0], Vec2::new(10.0, 20.0), "lower left");
+        assert_eq!(g[1], Vec2::new(18.0, 20.0), "lower right");
+        assert_eq!(g[2], Vec2::new(18.0, 24.0), "upper right");
+        assert_eq!(g[3], Vec2::new(10.0, 24.0), "upper left");
+        assert_eq!(g[4], Vec2::new(14.0, 22.0), "centre");
+    }
+}
+
+#[test]
+fn a_corner_resizes_in_proportion_about_the_opposite_corner() {
+    for k in [image(), ole()] {
+        // The upper right corner dragged to (26, 28): twice as far from the lower left corner.
+        let big = stretch_grip(&k, 2, Vec2::new(26.0, 28.0)).unwrap();
+        let g = corners(&big);
+        assert_eq!(g[0], Vec2::new(10.0, 20.0), "the opposite corner stays");
+        assert_eq!(g[2], Vec2::new(26.0, 28.0));
+        // A drag that leaves the diagonal still keeps the shape: the pull along it counts.
+        let off = stretch_grip(&k, 2, Vec2::new(26.0, 20.0)).unwrap();
+        let (w, h) = (corners(&off)[1].x - corners(&off)[0].x, corners(&off)[3].y - corners(&off)[0].y);
+        assert!((w / h - 2.0).abs() < 1e-9, "still twice as wide as high: {w} x {h}");
+        // The lower left corner dragged: the upper right one is the one that stays.
+        let small = stretch_grip(&k, 0, Vec2::new(14.0, 22.0)).unwrap();
+        assert_eq!(corners(&small)[2], Vec2::new(18.0, 24.0));
+        assert!((corners(&small)[1].x - corners(&small)[0].x - 4.0).abs() < 1e-9, "half as wide");
+    }
+}
+
+#[test]
+fn the_centre_moves_the_picture_and_a_corner_dragged_past_the_opposite_one_is_refused() {
+    for k in [image(), ole()] {
+        let moved = stretch_grip(&k, 4, Vec2::new(20.0, 30.0)).unwrap();
+        assert_eq!(corners(&moved)[0], Vec2::new(16.0, 28.0));
+        assert_eq!(corners(&moved)[2], Vec2::new(24.0, 32.0));
+        assert!(stretch_grip(&k, 2, Vec2::new(10.0, 20.0)).is_none(), "onto the opposite corner");
+        assert!(stretch_grip(&k, 2, Vec2::new(0.0, 10.0)).is_none(), "past it");
+    }
+}
+
+#[test]
+fn the_pixels_of_a_resized_image_stay_the_same_and_an_ole_object_keeps_its_data() {
+    let EntityKind::Image(i) = stretch_grip(&image(), 2, Vec2::new(26.0, 28.0)).unwrap() else { panic!("an image") };
+    assert_eq!(i.size, Vec2::new(4.0, 2.0), "same pixels");
+    assert_eq!(i.u.x, 4.0, "each pixel twice as wide");
+    let tag = |code: i32, v: &str| RawTag { code, value: v.into() };
+    let mut u = Unknown { dxf_type: "OLE2FRAME".into(), tags: vec![tag(10, "10"), tag(20, "24"), tag(11, "18"), tag(21, "20")], graphics: vec![] };
+    u.tags.push(tag(310, "80550102"));
+    let EntityKind::Unknown(r) = stretch_grip(&EntityKind::Unknown(u), 2, Vec2::new(26.0, 28.0)).unwrap() else { panic!("an OLE object") };
+    assert_eq!(r.tags.last().map(|t| t.value.as_str()), Some("80550102"), "data not touched");
+}
+
+#[test]
+fn the_grip_command_resizes_a_picture_in_a_drawing() {
+    let mut d = Drawing::new_imperial();
+    let h = d.add(&Space::Model, Common::default(), ole()).unwrap();
+    let mut s = Session::empty();
+    s.open_drawing(d, "p.dxf", None);
+    s.execute("grip.stretch", &json!({ "handle": h.hex(), "index": 2, "to": [26, 28] })).unwrap();
+    let k = s.doc().unwrap().model.iter().next().unwrap().kind.clone();
+    assert_eq!(corners(&k)[2], Vec2::new(26.0, 28.0));
+    assert_eq!(corners(&k)[0], Vec2::new(10.0, 20.0));
+}
