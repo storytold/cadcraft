@@ -48,6 +48,9 @@ pub struct DocState {
     /// The Block Editor (BEDIT), when it is open: `doc` is then the editor's drawing, and the
     /// drawing itself waits in it ([`DocState::drawing`]).
     pub block_edit: Option<blockedit::BlockEdit>,
+    /// What the drawing's file held when it was read or last saved here: a save over it checks
+    /// that nobody else wrote it in between ([`crate::disk_stamp`]).
+    pub disk: Option<crate::disk_stamp::DiskStamp>,
     /// The user was told that the current UCS is tilted ([`Session::note_tilted_ucs`]).
     pub ucs_tilted_noted: bool,
     /// What the last erase removed, for OOPS.
@@ -87,6 +90,7 @@ impl DocState {
             uid: NEXT_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             binary_dxf: false,
             block_edit: None,
+            disk: None,
             ucs_tilted_noted: false,
             erased: Default::default(),
             fonts_noted: String::new(),
@@ -170,6 +174,12 @@ impl DocState {
             cadcraft_doc::EntityKind::Viewport(v) if v.height > 1e-12 && v.view_height > 1e-12 => Some((h, v)),
             _ => None,
         }
+    }
+    /// The annotation scale model space is edited at in the active MSPACE viewport: the
+    /// viewport's scale (drawing units per paper unit, as the renderer draws it there); `None`
+    /// outside one (the current annotation scale applies).
+    pub fn anno_view(&self) -> Option<f64> {
+        self.active_viewport().map(|(_, v)| v.view_height / v.height).filter(|f| f.is_finite() && *f > 0.0)
     }
     /// The layers frozen in the active MSPACE viewport (VPLAYER, "VP Freeze"): that viewport does
     /// not draw their objects, so picks, selections and grips made through it leave them out.
