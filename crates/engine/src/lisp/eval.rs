@@ -250,6 +250,21 @@ impl Machine {
         }
     }
 
+    /// Give back the bindings the calls on the stack hid, innermost first, and drop the stack: a
+    /// routine stopped from outside (Esc, a step cap) leaves the calls it was in the middle of as
+    /// they stand, and nothing else would restore what they hid. A variable no call hid keeps what
+    /// the routine wrote. A machine an error ended (`unwind` popped every frame) has nothing left
+    /// to give back.
+    pub(crate) fn unbind_all(&mut self, env: &mut Env) {
+        while let Some(frame) = self.stack.pop() {
+            match frame {
+                Frame::Unbind { saved } => restore(env, saved),
+                Frame::Foreach { var, saved, .. } => restore(env, vec![(var, saved)]),
+                _ => {}
+            }
+        }
+    }
+
     /// An error: pop frames back to a `vl-catch-all-apply` (its value becomes the error), or out
     /// of the run. Bindings are restored on the way.
     fn unwind(&mut self, ctx: &mut Ctx<'_>, e: LispError) -> Option<Outcome> {

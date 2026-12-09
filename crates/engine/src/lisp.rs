@@ -217,6 +217,11 @@ struct Run {
     steps: u64,
     /// The `*error*` handler is the one running.
     handler: bool,
+    /// The machine the handler replaced, stopped (Esc, a step cap) with its calls' bindings in
+    /// place: `*error*` runs in their scope, and they are given back when the run ends
+    /// ([`Session::lisp_end`]). An error raised inside the machine has none left to give back:
+    /// the machine unwound them before `lisp_error` ran.
+    stopped: Option<Machine>,
     /// Bytes of strings and printed text the run has made ([`value::charge_bytes`]).
     string_bytes: u64,
     /// Cons cells alive when the run started: cells the drawing's variables already hold don't
@@ -349,6 +354,7 @@ impl Session {
             deferred: false,
             steps: 0,
             handler: false,
+            stopped: None,
             string_bytes: 0,
             cells_at_start: value::live_cells(),
         }));
@@ -595,11 +601,18 @@ impl Session {
 
     /// The routine finished: print its value (command-line expressions), record its undo step.
     fn lisp_end(&mut self, result: std::result::Result<Value, String>) {
-        let Some(run) = self.lisp.run.take() else { return };
+        let Some(mut run) = self.lisp.run.take() else { return };
         let (deferred, handler) = (run.deferred, run.handler);
         self.lisp.active = false;
         let steps = std::mem::take(&mut self.lisp.steps);
         let mut env = self.lisp.envs.remove(&run.uid).unwrap_or_default();
+        // A routine stopped from outside (Esc, a step cap) leaves its calls on the machine's
+        // stack: they give back the values they hid, the handler's calls first, and the stopped
+        // routine's after. A routine that finished, or failed inside the machine, has none left.
+        run.machine.unbind_all(&mut env);
+        if let Some(mut stopped) = run.stopped.take() {
+            stopped.unbind_all(&mut env);
+        }
         self.lisp_flush(&mut env, true);
         self.lisp_env_put(run.uid, env);
         if let (Ok(v), true) = (&result, run.print) {
@@ -646,7 +659,7 @@ impl Session {
             run.handler = true;
             run.waiting = None;
             run.print = false;
-            run.machine = Machine::calling(handler, vec![Value::str(&e.msg)]);
+            run.stopped = Some(std::mem::replace(&mut run.machine, Machine::calling(handler, vec![Value::str(&e.msg)])));
             self.lisp.run = Some(run);
             self.lisp_drive();
             // The routine failed whatever its handler returned.

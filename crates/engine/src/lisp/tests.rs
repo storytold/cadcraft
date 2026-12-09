@@ -278,6 +278,153 @@ fn a_callback_runs_a_slice_at_a_time_and_esc_stops_it() {
     }
 }
 
+/// A call's arguments and locals hide the variable's value for as long as the call lasts. A
+/// routine stopped in the middle of such a call (Esc, a step cap) gives the values back,
+/// innermost call first, once `*error*` has run; a variable the stopped routine wrote that no call
+/// hid stays written. The first frame of each case is inside the call.
+fn failing(cases: &[impl AsRef<str>], check: impl Fn(&str) -> Result<(), String>) -> Vec<String> {
+    cases.iter().filter_map(|c| check(c.as_ref()).err().map(|e| format!("{}: {e}", c.as_ref()))).collect()
+}
+
+fn shadow_state(s: &Session) -> (String, i64, String) {
+    let n = |name: &str| to_text(&s.lisp_var(name), true);
+    (n("GX"), n("I").parse().unwrap_or(-1), n("FRESH"))
+}
+
+#[test]
+fn esc_in_a_suspended_call_gives_back_the_bindings_it_hid() {
+    let spin = "(repeat 1000000 (setq i (1+ i)))";
+    let cases = [
+        format!("(vl-sort '(1 2) '(lambda (gx b) (setq fresh 9) {spin} (< gx b)))"),
+        format!("(vl-remove-if '(lambda (gx) (setq fresh 9) {spin} nil) '(1))"),
+        format!("(vl-remove-if-not '(lambda (gx) (setq fresh 9) {spin} t) '(1))"),
+        format!("(vl-member-if '(lambda (gx) (setq fresh 9) {spin} nil) '(1))"),
+        format!("(vl-every '(lambda (gx) (setq fresh 9) {spin} t) '(1))"),
+        format!("(vl-some '(lambda (gx) (setq fresh 9) {spin} nil) '(1))"),
+        // A local, not an argument.
+        format!("(vl-remove-if '(lambda (x / gx) (setq gx 55 fresh 9) {spin} nil) '(1))"),
+        // A callback inside a function that hides the same name.
+        format!("(defun outer (gx) (vl-remove-if '(lambda (gx) (setq fresh 9) {spin} nil) '(7))) (outer 50)"),
+        // Calls that are not callbacks of these six: a user function, `mapcar`, `foreach`.
+        format!("(defun f (gx) (setq fresh 9) {spin}) (f 5)"),
+        format!("(mapcar '(lambda (gx) (setq fresh 9) {spin}) '(1))"),
+        format!("(foreach gx '(1 2) (setq fresh 9) {spin})"),
+    ];
+    let bad = failing(&cases, |code| {
+        let mut s = session();
+        ok(&mut s, "(setq gx 100 i 0)");
+        let r = s.lisp_eval(code, false, false, Vec::new()).unwrap();
+        if !(r.is_none() && s.lisp_busy()) {
+            return Err("the routine did not give the interface a frame".into());
+        }
+        let inside = shadow_state(&s);
+        if !(inside.0 != "100" && inside.1 > 0 && inside.1 < 1_000_000) {
+            return Err(format!("the first frame is not inside the call {inside:?}"));
+        }
+        s.cancel();
+        if s.lisp_running() {
+            return Err("Esc did not end the routine".into());
+        }
+        let (gx, i, fresh) = shadow_state(&s);
+        if gx != "100" || ok(&mut s, "gx") != "100" {
+            return Err(format!("the next command sees GX = {gx}, not the value from before the call"));
+        }
+        if i <= 0 || fresh != "9" {
+            return Err(format!("what no call hid is not still written ({i}, {fresh})"));
+        }
+        Ok(())
+    });
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// A routine stopped at an input (`getint`, a command's `pause`) inside a call is stopped by Esc
+/// in the same way.
+#[test]
+fn esc_at_an_input_inside_a_call_gives_back_the_bindings_it_hid() {
+    let cases = [
+        "(defun f (gx) (getint \"n: \")) (f 5)",
+        "(vl-remove-if '(lambda (gx) (getint \"n: \")) '(1))",
+        "(defun f (gx) (command \"_.CIRCLE\" \"0,0\" pause) (setq fresh 9)) (f 5)",
+    ];
+    let bad = failing(&cases, |code| {
+        let mut s = session();
+        ok(&mut s, "(setq gx 100)");
+        let r = s.lisp_eval(code, false, false, Vec::new()).unwrap();
+        if !(r.is_none() && s.lisp_running() && !s.lisp_busy()) {
+            return Err("the routine does not wait for input".into());
+        }
+        if to_text(&s.lisp_var("GX"), true) == "100" {
+            return Err("the call's value is not in place while it waits".into());
+        }
+        s.cancel();
+        if s.lisp_running() || s.running.is_some() {
+            return Err("Esc did not end the routine and the command".into());
+        }
+        match ok(&mut s, "gx").as_str() {
+            "100" => Ok(()),
+            other => Err(format!("the next command sees GX = {other}")),
+        }
+    });
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// `*error*` runs in the scope of the calls the routine was stopped in (Esc, a step cap), and the
+/// calls give their bindings back once it has run: the handler sees
+/// what the stopped call had (the callback's own value), the next command the value from before.
+/// Esc and the script step cap give the same.
+#[test]
+fn error_handler_runs_in_the_stopped_calls_scope_then_they_give_back_their_bindings() {
+    let spin = "(repeat 1000000 (setq i (1+ i)))";
+    let handler = "(defun *error* (m) (setq seen (list m gx)))";
+    let seen = |s: &Session| to_text(&s.lisp_var("SEEN"), true);
+    let gx = |s: &Session| to_text(&s.lisp_var("GX"), true);
+    // Esc inside a comparator that hides GX, in a function that hides it too.
+    let mut s = session();
+    ok(&mut s, &format!("(setq gx 100 i 0) {handler} (defun outer (gx) (vl-sort '(1 2) '(lambda (gx b) {spin} (< gx b))))"));
+    s.lisp_eval("(outer 50)", false, false, Vec::new()).unwrap();
+    assert!(s.lisp_busy() && gx(&s) != "100");
+    let inside = gx(&s);
+    s.cancel();
+    assert_eq!(seen(&s), format!("(\"Function cancelled\" {inside})"), "the handler ran in the callback's scope");
+    assert_eq!(ok(&mut s, "gx"), "100", "the next command sees the value from before the calls");
+    // The same after the script's step cap, inside a comparator.
+    let mut s = session();
+    s.lisp.limits.frameless_steps = 4 * super::SLICE;
+    let script = format!("(setq gx 100 i 0)\n{handler}\n(vl-sort '(1 2) '(lambda (gx b) (while T (setq i (1+ i)))))\n(setq after gx)\n");
+    s.script(&script).unwrap();
+    assert!(!s.lisp_running(), "{:?}", s.log);
+    assert!(seen(&s).starts_with("(\"routine stopped after") && !seen(&s).ends_with(" 100)"), "{}", seen(&s));
+    assert_eq!(ok(&mut s, "(list gx after)"), "(100 100)", "the line after the stopped routine runs");
+    // A handler that fails or waits is stopped the same way: both stacks give back.
+    let mut s = session();
+    ok(&mut s, "(setq gx 100) (defun *error* (gx) (getint \"again: \"))");
+    s.lisp_eval("(defun f (gx) (getint \"n: \")) (f 5)", false, false, Vec::new()).unwrap();
+    s.cancel();
+    assert!(s.lisp_running(), "the handler waits for input");
+    s.cancel();
+    assert!(!s.lisp_running());
+    assert_eq!(ok(&mut s, "gx"), "100");
+}
+
+/// A `*error*` a function made local (`/ *error* oldos`), the usual way to restore settings on Esc,
+/// runs on Esc at an input with its locals in place, and is gone with them afterwards.
+#[test]
+fn a_local_error_handler_runs_on_esc_then_goes_with_its_locals() {
+    let mut s = session();
+    let code = "(defun f (/ *error* oldos) (setq oldos 7) (defun *error* (m) (setq seen (list m oldos))) (getint \"n: \"))";
+    ok(&mut s, code);
+    s.lisp_eval("(f)", false, false, Vec::new()).unwrap();
+    assert!(s.lisp_running() && !s.lisp_busy());
+    s.cancel();
+    assert_eq!(to_text(&s.lisp_var("SEEN"), true), "(\"Function cancelled\" 7)", "the handler saw its function's local");
+    assert!(s.lisp_var("*ERROR*").is_nil() && s.lisp_var("OLDOS").is_nil(), "the locals went with the call");
+    // An error raised in the machine unwinds its calls first, as on main: the local handler is gone
+    // when `lisp_error` looks for it and is not run.
+    ok(&mut s, "(setq seen nil)");
+    assert!(eval(&mut s, "(defun g (/ *error* oldos) (setq oldos 7) (defun *error* (m) (setq seen 1)) (car 5)) (g)").is_err());
+    assert!(s.lisp_var("*ERROR*").is_nil() && s.lisp_var("SEEN").is_nil(), "the local handler did not run");
+}
+
 /// Carried on over frames, these functions give what they give run in one go, with the same
 /// calls: `vl-sort` keeps its merge (equal items keep their order), the others their place in
 /// their lists. Each call takes about a slice.
