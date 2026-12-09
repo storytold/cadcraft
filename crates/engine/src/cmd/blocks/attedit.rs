@@ -3,7 +3,7 @@
 //! time or by replacing a string in all of them. Attribute tags match in any case, as in AutoCAD.
 
 use cadcraft_doc::color::Color;
-use cadcraft_doc::{Attrib, AttribProps, Common, EntityKind, HAlign, Handle, Text, VAlign};
+use cadcraft_doc::{Attrib, AttribProps, Common, Drawing, EntityKind, HAlign, Handle, Text, VAlign};
 use cadcraft_geom::Vec3;
 use serde_json::{Map, Value, json};
 
@@ -28,7 +28,7 @@ pub(super) fn dash_attedit_spec() -> CommandSpec {
     CommandSpec::new("-attedit", "Global", run_global)
         .menu(&["Modify", "Object", "Attribute", "Global"])
         .alias(&["-ate", "atte"])
-        .params("{find, replace?, block?, tag?, value? (wildcard specifications, default *), handles? (default: every block reference in the current space); references on locked layers are left out} → {changed, locked}")
+        .params("{find, replace?, block?, tag?, value? (wildcard specifications, default *), handles? (default: every block reference in the current space); references on locked layers (`locked`) and, during REFEDIT, outside the working set (`outside`) are left out} → {changed, locked, outside}")
         .interactive(|_| Ok(Box::new(DashAtteditM::default())))
 }
 
@@ -186,15 +186,53 @@ impl Default for Specs {
     }
 }
 
+/// Why a block reference can't be changed, as `properties.set` leaves objects out: while a
+/// reference is edited in place (REFEDIT), it is not in the working set; else its layer is locked.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Barred {
+    Outside,
+    Locked,
+}
+
+fn barred(d: &Drawing, h: Handle) -> Option<Barred> {
+    if super::refedit::locked(d, h) {
+        Some(Barred::Outside)
+    } else if d.entity(h).and_then(|e| d.layer(&e.common.layer)).is_some_and(|l| l.locked) {
+        Some(Barred::Locked)
+    } else {
+        None
+    }
+}
+
+/// How many references with a matching attribute were left out, for each reason.
+#[derive(Debug, Default, PartialEq)]
+struct LeftOut {
+    locked: usize,
+    outside: usize,
+}
+
+impl LeftOut {
+    /// What the command line says about the references left out, in the words `properties.set`
+    /// uses.
+    fn notes(&self) -> impl Iterator<Item = String> {
+        let say = |n: usize, why: &str| match n {
+            0 => None,
+            1 => Some(format!("1 object was {why}.")),
+            n => Some(format!("{n} objects were {why}.")),
+        };
+        [say(self.locked, "on a locked layer"), say(self.outside, "not in the working set")].into_iter().flatten()
+    }
+}
+
 /// The attributes of block references `hs` that match `specs`, as (block reference, attribute
-/// index), and how many references with a matching attribute were left out for being on a locked
-/// layer. A reference given more than once is taken once. Invisible attributes count only with
-/// `invisible` (or while ATTMODE shows them).
-fn matching(s: &Session, hs: &[Handle], specs: &Specs, invisible: bool) -> Result<(Vec<(Handle, usize)>, usize)> {
+/// index), and how many references with a matching attribute were left out. A reference given more
+/// than once is taken once. Invisible attributes count only with `invisible` (or while ATTMODE
+/// shows them).
+fn matching(s: &Session, hs: &[Handle], specs: &Specs, invisible: bool) -> Result<(Vec<(Handle, usize)>, LeftOut)> {
     let d = s.doc()?;
     let invisible = invisible || d.header.i64("ATTMODE", 1) == 2;
     let mut out = Vec::new();
-    let mut locked = 0;
+    let mut left = LeftOut::default();
     let mut seen = std::collections::HashSet::new();
     for h in hs.iter().filter(|h| seen.insert(**h)) {
         let Some(EntityKind::Insert(ins)) = d.entity(*h).map(|e| &e.kind) else { continue };
@@ -204,28 +242,26 @@ fn matching(s: &Session, hs: &[Handle], specs: &Specs, invisible: bool) -> Resul
         let found = ins.attribs.iter().enumerate().filter(|(_, a)| {
             !a.constant && (invisible || !a.invisible) && spec_matches(&specs.tag, &a.tag) && spec_matches(&specs.value, &a.text.value)
         });
-        if super::super::curves::is_locked(s, *h) {
-            locked += usize::from(found.count() > 0);
-        } else {
-            out.extend(found.map(|(k, _)| (*h, k)));
+        match barred(d, *h) {
+            Some(Barred::Outside) => left.outside += usize::from(found.count() > 0),
+            Some(Barred::Locked) => left.locked += usize::from(found.count() > 0),
+            None => out.extend(found.map(|(k, _)| (*h, k))),
         }
     }
-    Ok((out, locked))
+    Ok((out, left))
 }
 
-/// Refuse to change block reference `h` when it is on a locked layer (it may have been locked
-/// after it was chosen), with the message `attedit` gives.
-fn unlocked(s: &Session, h: Handle) -> Result<()> {
-    if super::super::curves::is_locked(s, h) { Err(EngineError::Other("the reference is on a locked layer".into())) } else { Ok(()) }
-}
-
-/// What the command line says about `n` objects left out for being on a locked layer.
-fn locked_note(n: usize) -> Option<String> {
-    match n {
-        0 => None,
-        1 => Some("1 object was on a locked layer.".into()),
-        n => Some(format!("{n} objects were on a locked layer.")),
-    }
+/// Refuse to change block reference `h` when it can no longer be changed: it was erased, or, since
+/// it was chosen, its layer was locked or a reference edit in place left it out of the working set.
+fn editable(s: &Session, h: Handle) -> Result<()> {
+    let d = s.doc()?;
+    let why = match (d.entity(h), barred(d, h)) {
+        (None, _) => "the reference was erased",
+        (Some(_), Some(Barred::Outside)) => "the reference is not in the working set",
+        (Some(_), Some(Barred::Locked)) => "the reference is on a locked layer",
+        (Some(_), None) => return Ok(()),
+    };
+    Err(EngineError::Other(why.into()))
 }
 
 /// Every object in the current space.
@@ -308,7 +344,7 @@ fn turn_text(text: &mut Text, ang: f64) {
 
 /// Change the properties set on attribute `k` of block reference `h`.
 fn set_props(s: &mut Session, (h, k): (Handle, usize), f: impl FnOnce(&mut AttribProps)) -> Result<()> {
-    unlocked(s, h)?;
+    editable(s, h)?;
     s.doc_mut()?.modify_entity(h, |e| {
         if let EntityKind::Insert(ins) = &mut e.kind
             && let Some(a) = ins.attribs.get_mut(k)
@@ -321,7 +357,7 @@ fn set_props(s: &mut Session, (h, k): (Handle, usize), f: impl FnOnce(&mut Attri
 
 /// Modify the attribute `k` of block reference `h`.
 fn modify_attrib(s: &mut Session, (h, k): (Handle, usize), f: impl FnOnce(&mut cadcraft_doc::Attrib)) -> Result<()> {
-    unlocked(s, h)?;
+    editable(s, h)?;
     s.doc_mut()?.modify_entity(h, |e| {
         if let EntityKind::Insert(ins) = &mut e.kind
             && let Some(a) = ins.attribs.get_mut(k)
@@ -383,11 +419,12 @@ fn replaced(value: &str, find: &str, with: &str) -> Option<String> {
     (len <= MAX_VALUE).then(|| value.replace(find, with))
 }
 
-/// Replace `find` with `with` in the given attributes; returns how many changed. Nothing changes
-/// when one of their references is on a locked layer.
+/// Replace `find` with `with` in the given attributes; returns how many changed. Every reference is
+/// checked before the first write, so a refused replacement changes nothing and can be retried
+/// without applying it twice: once each reference exists, a write can't fail.
 fn replace_all(s: &mut Session, items: &[(Handle, usize)], find: &str, with: &str) -> Result<usize> {
     for (h, _) in items {
-        unlocked(s, *h)?;
+        editable(s, *h)?;
     }
     let mut n = 0;
     for it in items {
@@ -404,9 +441,9 @@ fn run_global(s: &mut Session, p: &Value) -> Result<Value> {
     let spec = |k| str_param(p, k).unwrap_or("*").to_string();
     let specs = Specs { block: spec("block"), tag: spec("tag"), value: spec("value") };
     let hs = if p.get("handles").is_some() || p.get("handle").is_some() { targets(s, p)? } else { all_in_space(s)? };
-    let (items, locked) = matching(s, &hs, &specs, true)?;
+    let (items, left) = matching(s, &hs, &specs, true)?;
     let (find, with) = (find.to_string(), with.to_string());
-    Ok(json!({ "changed": replace_all(s, &items, &find, &with)?, "locked": locked }))
+    Ok(json!({ "changed": replace_all(s, &items, &find, &with)?, "locked": left.locked, "outside": left.outside }))
 }
 
 // ---------------- ATTEDIT / EATTEDIT ----------------
@@ -540,10 +577,10 @@ impl DashAtteditM {
     }
     /// The attributes are chosen: start editing them.
     fn chosen(&mut self, s: &mut Session, hs: &[Handle]) -> Result<Step> {
-        let (items, locked) = matching(s, hs, &self.specs, !self.visible_only && !self.one_at_a_time)?;
+        let (items, left) = matching(s, hs, &self.specs, !self.visible_only && !self.one_at_a_time)?;
         self.items = items;
         s.set_selection(Vec::new());
-        if let Some(note) = locked_note(locked) {
+        for note in left.notes() {
             s.echo(note);
         }
         let n = self.items.len();
@@ -815,7 +852,7 @@ impl Interactive for DashAtteditM {
             Stage::NewValue => {
                 let Some(v) = text else { return Ok(Step::Continue) };
                 if let Some(it) = self.items.get(self.cur).copied() {
-                    unlocked(s, it.0)?;
+                    editable(s, it.0)?;
                     edit(s, it, |_| Some(v))?;
                 }
                 self.show_current(s);
@@ -865,7 +902,8 @@ impl Interactive for DashAtteditM {
             },
             Stage::Replace => {
                 let Some(with) = text else { return Ok(Step::Continue) };
-                // Kept until the replacement is made: a refused one (a locked layer) can be retried.
+                // Kept until the replacement is made: a refused one (a reference locked or erased since it
+                // was chosen) changes nothing and can be retried.
                 let find = self.find.clone();
                 if self.one_at_a_time {
                     let items: Vec<(Handle, usize)> = self.items.get(self.cur).copied().into_iter().collect();

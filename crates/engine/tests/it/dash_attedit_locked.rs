@@ -1,5 +1,6 @@
-//! -ATTEDIT leaves block references on locked layers alone, as `attedit` with parameters does:
-//! the global replacement (parameters and command line) and the one-at-a-time edits.
+//! -ATTEDIT leaves block references on locked layers alone, as `attedit` with parameters does,
+//! and, while a reference is edited in place (REFEDIT), those outside the working set: the global
+//! replacement (parameters and command line) and the one-at-a-time edits.
 
 use cadcraft_doc::{EntityKind, Handle};
 use cadcraft_engine::{Input, Session};
@@ -40,8 +41,9 @@ fn values(s: &Session, h: Handle) -> (String, String) {
     (v("T"), v("U"))
 }
 
+/// Whether the command line showed `text` as a whole line.
 fn said(s: &Session, text: &str) -> bool {
-    s.log.iter().any(|l| l.contains(text))
+    s.log.iter().any(|l| l == text)
 }
 
 fn type_lines(s: &mut Session, lines: &[&str]) {
@@ -204,4 +206,68 @@ fn dash_attedit_refuses_a_reference_locked_after_it_was_chosen() {
     s.execute("layer.set", &json!({"name": "0", "locked": false})).unwrap();
     s.input(Input::Text("X".into())).unwrap();
     assert_eq!(values(&s, free).0, "aXc");
+}
+
+/// A chosen reference is erased before the new string: the replacement is refused before anything
+/// changes, so once the reference is back the same answer makes each change once (the new string
+/// contains the old one, so a second pass would show).
+#[test]
+fn dash_attedit_global_replacement_refused_for_an_erased_reference_changes_nothing() {
+    let Drawing { mut s, locked, free } = drawing();
+    s.execute("layer.set", &json!({"name": "L", "locked": false})).unwrap();
+    type_lines(&mut s, &["-attedit", "n", "y", "", "", ""]);
+    // `free` comes first: it would be written before `locked` is found missing.
+    s.input(Input::Pick(vec![free, locked])).unwrap();
+    s.input(Input::Enter).unwrap();
+    s.cmdline("b").unwrap();
+    s.execute("erase", &json!({"handles": [locked.hex()]})).unwrap();
+    s.log.clear();
+    let _ = s.input(Input::Text("bb".into()));
+    assert_eq!(values(&s, free), unchanged());
+    assert!(said(&s, "the reference was erased"), "{:?}", s.log);
+    assert!(s.running.is_some(), "the new string is asked for again");
+
+    s.execute("oops", &json!({})).unwrap();
+    s.input(Input::Text("bb".into())).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    let once = |(t, u): (String, String)| (t.replace('b', "bb"), u.replace('b', "bb"));
+    assert_eq!((values(&s, free), values(&s, locked)), (once(unchanged()), once(unchanged())));
+}
+
+/// While another reference is edited in place, references outside the working set are left out
+/// as such, not as on a locked layer, whichever layer they are on.
+#[test]
+fn dash_attedit_counts_references_outside_the_refedit_working_set_apart() {
+    let Drawing { mut s, locked, free } = drawing();
+    let r = s.execute("insert", &json!({"name": "B", "at": [200, 0]})).unwrap();
+    s.execute("refedit", &json!({"handle": r["handle"]})).unwrap();
+    let given = [locked.hex(), free.hex()];
+    let r = s.execute("-attedit", &json!({"find": "b", "replace": "X", "handles": given})).unwrap();
+    assert_eq!((r["changed"].as_u64(), r["locked"].as_u64(), r["outside"].as_u64()), (Some(0), Some(0), Some(given.len() as u64)), "{r}");
+    assert_eq!((values(&s, locked), values(&s, free)), (unchanged(), unchanged()));
+
+    s.log.clear();
+    type_lines(&mut s, &["-attedit", "n", "y", "", "", ""]);
+    s.input(Input::Pick(vec![locked, free])).unwrap();
+    s.input(Input::Enter).unwrap();
+    assert!(said(&s, "2 objects were not in the working set."), "{:?}", s.log);
+    assert!(!s.log.iter().any(|l| l.contains("locked layer")), "{:?}", s.log);
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!((values(&s, locked), values(&s, free)), (unchanged(), unchanged()));
+}
+
+/// A reference chosen before another one is edited in place is refused as outside the working set.
+#[test]
+fn dash_attedit_refuses_a_reference_outside_the_working_set_after_it_was_chosen() {
+    let Drawing { mut s, free, .. } = drawing();
+    let r = s.execute("insert", &json!({"name": "B", "at": [200, 0]})).unwrap();
+    type_lines(&mut s, &["-attedit", "y", "", "", ""]);
+    s.input(Input::Pick(vec![free])).unwrap();
+    s.input(Input::Enter).unwrap();
+    s.execute("refedit", &json!({"handle": r["handle"]})).unwrap();
+    type_lines(&mut s, &["v", "r"]);
+    s.log.clear();
+    let _ = s.input(Input::Text("NEW".into()));
+    assert!(said(&s, "the reference is not in the working set"), "{:?}", s.log);
+    assert_eq!(values(&s, free), unchanged());
 }
