@@ -588,3 +588,17 @@ fn reading_one_element_does_not_copy_the_array() {
     // Copying a million elements 1500 times takes many seconds; reading one takes microseconds.
     assert!(start.elapsed() < std::time::Duration::from_secs(2), "{:?}", start.elapsed());
 }
+
+#[test]
+fn a_linetype_the_drawing_lacks_and_an_empty_layer_name_are_refused() {
+    let mut s = session();
+    lisp(&mut s, "(setq o (vlax-ename->vla-object (entlast)))").unwrap();
+    let err = lisp(&mut s, "(vla-put-Linetype o \"NOSUCH\")").unwrap_err();
+    assert!(err.contains("not loaded"), "{err}");
+    assert!(lisp(&mut s, "(vla-put-Layer o \"\")").unwrap_err().contains("needs a name"));
+    // The built-in names still work, and the entity is as it was.
+    lisp(&mut s, "(vla-put-Linetype o \"ByBlock\")").unwrap();
+    lisp(&mut s, "(vla-put-Linetype o \"BYLAYER\")").unwrap();
+    assert!(is_t(&mut s, "(equal (vla-get-Layer o) \"0\")"));
+    assert!(is_t(&mut s, "(equal (vla-get-Linetype o) \"BYLAYER\")"));
+}

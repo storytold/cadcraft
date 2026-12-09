@@ -44,6 +44,9 @@ const VT_ARRAY: i32 = 0x2000;
 
 /// Most elements one safearray may hold, so a routine can't make a huge array by accident.
 const MAX_ELEMENTS: usize = 1 << 20;
+/// How many ObjectIDs, and how many released references, a session keeps. The run's memory budget
+/// starts afresh with each run, so it does not bound what the session accumulates.
+const MAX_SESSION_IDS: usize = 1 << 20;
 
 /// Most nodes and elements one check that a safearray doesn't hold itself may visit. A structure
 /// this large is refused rather than walked, so a long chain of puts stays bounded.
@@ -319,7 +322,7 @@ impl Ids {
         if let Some(i) = self.by_key.get(&(uid, k)) {
             return Ok(*i);
         }
-        if self.next == i32::MAX {
+        if self.next == i32::MAX || self.by_key.len() >= MAX_SESSION_IDS {
             return Err(LispError::new("no more ObjectIDs are available in this session"));
         }
         // The session keeps each ObjectID it gives out, so a new one counts against the run's memory
@@ -474,6 +477,11 @@ fn point_variant(p: &[f64]) -> Result<Value, LispError> {
 /// leaves out a group that holds its default).
 fn has_default(prop: &str) -> bool {
     matches!(prop, "COLOR" | "LINETYPE")
+}
+
+/// Is the name a linetype the drawing can use: one of the three built-in names, or one it has loaded?
+fn linetype_known(ctx: &Ctx<'_>, name: &str) -> bool {
+    ["BYLAYER", "BYBLOCK", "CONTINUOUS"].iter().any(|n| n.eq_ignore_ascii_case(name)) || ctx.s.doc().is_ok_and(|d| d.linetype(name).is_some())
 }
 
 /// The index of the group `code` in the entity's list.
@@ -632,6 +640,10 @@ fn put(ctx: &mut Ctx<'_>, o: &Vla, prop: &str, v: &Value) -> Result<(), LispErro
         }
         // The reader keeps a height of at least 1e-9, so a smaller one would be read back as another value.
         Value::Real(x) if prop == "HEIGHT" && *x < 1e-9 => return Err(LispError::new("Height must be at least 1e-9")),
+        Value::Str(n) if prop == "LAYER" && n.trim().is_empty() => return Err(LispError::new("a layer needs a name")),
+        Value::Str(n) if prop == "LINETYPE" && !linetype_known(ctx, n.as_ref()) => {
+            return Err(LispError::new(format!("linetype {n} is not loaded in the drawing")));
+        }
         Value::Int(c) if prop == "COLOR" && !(0..=256).contains(c) => return Err(LispError::new("a colour is an index from 0 to 256")),
         _ => {}
     }
@@ -817,6 +829,9 @@ pub fn release_object(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispErro
         // The session keeps each released reference's number, so a release counts against the
         // run's memory budget (charged before it is kept): a loop that makes and releases
         // references stops with "out of memory" instead of growing the set without limit.
+        if ctx.s.lisp.vla.released.len() >= MAX_SESSION_IDS {
+            return Err(LispError::new("too many objects have been released in this session"));
+        }
         charge_bytes(2 * std::mem::size_of::<u64>())?;
         ctx.s.lisp.vla.released.insert(*r);
     }

@@ -573,6 +573,10 @@ impl Machine {
             },
             Value::VlaFn(d) => {
                 let flow = super::vla::call(ctx, d, args)?;
+                // Its result is charged as a builtin's is (a long string counts against the run).
+                if let Flow::Value(v) = &flow {
+                    super::value::charge_result(v)?;
+                }
                 self.flow(flow);
             }
             Value::Func(func) => {

@@ -244,7 +244,8 @@ and [`vlax-safearray-fill`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD
   properties here (a follow-up): a get, a put or `vlax-property-available-p` of one is the same
   error or nil as for any name that is no property, and the entity is not touched. Putting a
   `Color` index replaces a true colour the entity had. Layer and linetype names compare without
-  regard to case. A colour or linetype the entity's list does not carry yet is inserted right after
+  regard to case. A linetype the drawing has not loaded (the built-in BYLAYER, BYBLOCK and
+  CONTINUOUS aside) and an empty layer name are refused before the entity is touched. A colour or linetype the entity's list does not carry yet is inserted right after
   its layer group, inside the entity's common part, because a group placed after the subclass
   marker is not read back (storytold/cadcraft#3964); the read-back after a put checks that the
   drawing kept the value. A value the drawing would turn into another one is refused before the
@@ -272,7 +273,7 @@ and [`vlax-safearray-fill`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD
   `vla-ObjectIDToObject`, is usable, and `vlax-object-released-p` is nil for it. Two references
   obtained separately stay independent, and both are the same object for `equal`. The session
   keeps the number of each released reference, so a release counts against the run's memory
-  budget like text does: a loop that makes and releases references stops with "out of memory".
+  budget like text does: a loop that makes and releases references stops with "out of memory". The session keeps at most about a million ObjectIDs and as many released references, and then refuses more. The text a `vla-get-` function returns counts like any function's result.
 - **Vlax-for:** `(vlax-for item collection expr...)` runs `foreach` over a collection's objects
   (through CADCraft's own helper `cadcraft-vla-collection->list`, which is not a `vla-` name). The
   form calls the global `foreach` and that helper by name, so a routine that redefines either with

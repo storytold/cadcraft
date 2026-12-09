@@ -2982,3 +2982,18 @@ fn points_and_object_ids_count_against_the_memory_budget() {
         .unwrap_err();
     assert!(e.contains("out of memory"), "{e}");
 }
+
+/// The text a `vla-get-` function returns is charged to the run like a builtin's result: a loop of
+/// them over a long text stops with the out-of-memory error.
+#[test]
+fn a_vla_get_result_counts_against_the_memory_budget() {
+    let mut s = session();
+    let long = "x".repeat(4_000);
+    eval(&mut s, &format!("(entmake '((0 . \"TEXT\") (10 0 0 0) (40 . 2.5) (1 . \"{long}\"))) (setq tx (vlax-ename->vla-object (entlast)))"))
+        .unwrap();
+    s.lisp.limits.string_bytes = 10_000;
+    let e = eval(&mut s, "(repeat 100 (vla-get-TextString tx))").unwrap_err();
+    assert!(e.contains("out of memory"), "{e}");
+    // The budget is per run: a few reads in the next run are fine.
+    assert_eq!(ok(&mut s, "(strlen (vla-get-TextString tx))"), "4000");
+}
