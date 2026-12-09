@@ -823,6 +823,245 @@ fn a_reference_without_a_box_is_drawn_through_a_viewport() {
     assert!(!viewport_points(&plot_within(&d, &paper, MAX_DISPLAY_POINTS)).is_empty());
 }
 
+/// A linetype whose text, "GAS" five units high, stands above the line it decorates.
+fn gas_text_linetype() -> cadcraft_doc::Linetype {
+    use cadcraft_doc::DashElement;
+    let text = DashElement { text: Some("GAS".into()), style: Some("Standard".into()), scale: 5.0, ..DashElement::dash(-12.0) };
+    cadcraft_doc::Linetype { name: "GAS".into(), description: String::new(), pattern: vec![DashElement::dash(5.0), text, DashElement::dash(-2.0)] }
+}
+
+/// A linetype whose shape element, a 2 x 2 box scaled to 10 units, stands above the line it decorates.
+fn fence_shape_linetype() -> cadcraft_doc::Linetype {
+    use cadcraft_doc::DashElement;
+    static REGISTERED: std::sync::Once = std::sync::Once::new();
+    REGISTERED.call_once(|| {
+        let src = "*130,7,BOX
+1,020,024,028,02C,2,020,0
+";
+        cadcraft_fonts::shx::register("cadcraft-render-cull.shx", &cadcraft_fonts::shx::compile(src).unwrap()).unwrap();
+    });
+    let shape = DashElement { shape: Some(130), style: Some("cadcraft-render-cull.shx".into()), scale: 5.0, ..DashElement::dash(-12.0) };
+    cadcraft_doc::Linetype { name: "FENCE".into(), description: String::new(), pattern: vec![DashElement::dash(5.0), shape, DashElement::dash(-2.0)] }
+}
+
+/// Points drawn through the one viewport of `paper`.
+fn viewport_point_count(d: &Drawing, paper: &Space, opts: &Options, plotting: bool) -> usize {
+    let l = crate::pipeline::build_space_within(d, paper, opts, plotting, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS);
+    viewport_points(&l).iter().map(Vec::len).sum()
+}
+
+/// A drawing whose model space holds one reference to block OUTER: a line inside the viewport's
+/// window, and a reference (with properties `inner`) to block INNER, which holds `subject`. Paper
+/// space "Layout1" shows model y 2..12 and x around 10 as `width` wide (5..15 for 10) at scale 1.
+fn nested_subject(subject: Option<(Common, EntityKind)>, inner: Common, width: f64, prepare: impl Fn(&mut Drawing)) -> (Drawing, Space) {
+    let mut d = Drawing::new_metric();
+    d.header.set_i64("PSLTSCALE", 0);
+    prepare(&mut d);
+    let mut inner_blk = cadcraft_doc::Block::new("INNER");
+    if let Some((c, k)) = subject {
+        inner_blk.entities.push(block_entity(1, c, k));
+    }
+    d.blocks.insert("INNER".into(), std::sync::Arc::new(inner_blk));
+    let mut outer = cadcraft_doc::Block::new("OUTER");
+    outer.entities.push(block_line(2, Vec2::new(10.0, 10.0), Vec2::new(11.0, 10.0)));
+    outer.entities.push(block_entity(3, inner, insert_of("INNER")));
+    d.blocks.insert("OUTER".into(), std::sync::Arc::new(outer));
+    d.add(&Space::Model, Common::default(), insert_of("OUTER")).unwrap();
+    let paper = Space::Paper("Layout1".into());
+    d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(50.0, 50.0), width, 10.0, Vec2::new(10.0, 7.0), 10.0, 2))).unwrap();
+    (d, paper)
+}
+
+/// A line in a nested block whose effective linetype has text is built even when only its text
+/// reaches the viewport (#3898): the line, y = 0 across x 0..20, lies below the window (y 2..12),
+/// its text above it does not. The linetype is the line's own, its layer's, that of the layer of
+/// the reference it is on layer 0 in, the reference's (ByBlock), or a plot style's in place of
+/// the line's (by colour or by name). The same line drawn continuous is still culled.
+#[test]
+fn a_decorated_linetype_in_a_nested_block_draws_where_only_its_text_shows() {
+    let line = || EntityKind::Line(cadcraft_doc::Line { a: Vec3::ZERO, b: Vec3::new(20.0, 0.0, 0.0) });
+    let gas_layers = |d: &mut Drawing| {
+        d.linetypes.push(gas_text_linetype());
+        d.linetypes.push(fence_shape_linetype());
+        d.layers.push(cadcraft_doc::Layer { name: "PIPES".into(), linetype: "GAS".into(), ..Default::default() });
+    };
+    let lt = |name: &str| Common { linetype: name.into(), ..Default::default() };
+    let gas_style = cadcraft_doc::PlotStyleTable::color_dependent("gas.ctb", "", |i| {
+        (i == 1).then(|| cadcraft_doc::PlotStyle { linetype: Some("GAS".into()), ..Default::default() })
+    });
+    let styled = Options { plot_style_table: Some(std::sync::Arc::new(gas_style)), ..Default::default() };
+    let gas_named = cadcraft_doc::PlotStyleTable::named(
+        "gas.stb",
+        "",
+        vec![cadcraft_doc::PlotStyle { linetype: Some("GAS".into()), ..cadcraft_doc::PlotStyle::object("Gas") }],
+    );
+    let named = Options { plot_style_table: Some(std::sync::Arc::new(gas_named)), ..Default::default() };
+    let plain = Options::default();
+    let cases: [(&str, Common, Common, &Options); 7] = [
+        ("own", lt("GAS"), Common::default(), &plain),
+        ("shape", lt("FENCE"), Common::default(), &plain),
+        ("layer", Common { layer: "PIPES".into(), ..Default::default() }, Common::default(), &plain),
+        ("reference's layer", Common::default(), Common { layer: "PIPES".into(), ..Default::default() }, &plain),
+        ("ByBlock", lt("ByBlock"), lt("GAS"), &plain),
+        ("plot style", Common { color: Color::Index(1), ..lt("Continuous") }, Common::default(), &styled),
+        ("named plot style", Common { plot_style: "Gas".into(), ..lt("Continuous") }, Common::default(), &named),
+    ];
+    for (name, own, inner, opts) in cases {
+        for plotting in [false, true] {
+            let points = |subject: Option<Common>| {
+                let (d, paper) = nested_subject(subject.map(|c| (c, line())), inner.clone(), 10.0, gas_layers);
+                viewport_point_count(&d, &paper, opts, plotting)
+            };
+            let without = points(None);
+            assert!(points(Some(own.clone())) > without, "{name}, plotting {plotting}: the linetype text is left out");
+            if !name.ends_with("plot style") {
+                assert_eq!(points(Some(lt("Continuous"))), without, "{name}, plotting {plotting}: a continuous line below the window draws");
+            }
+        }
+    }
+}
+
+/// A plot style whose linetype is a standard one with text that the drawing does not hold (FENCELINE1,
+/// a circle between dashes) keeps a block line whose text alone reaches the viewport (#3898): the
+/// drawing has no decorated linetype of its own, so only the style can tell.
+#[test]
+fn a_plot_style_linetype_from_the_library_keeps_its_text_inside_a_viewport() {
+    let fence = cadcraft_doc::PlotStyleTable::color_dependent("fence.ctb", "", |i| {
+        (i == 1).then(|| cadcraft_doc::PlotStyle { linetype: Some("FENCELINE1".into()), ..Default::default() })
+    });
+    let opts = Options { plot_style_table: Some(std::sync::Arc::new(fence)), ..Default::default() };
+    // The window is x 5..15, y 2..12 and the build culls to it with a margin of 5% of its size, 0.5,
+    // so the box test culls the line at y = 1.2 (it keeps y >= 1.5). LTSCALE 2 makes the "o" of
+    // FENCELINE1 reach 1.6 above the line, to 2.8: past the window's edge at 2 (at LTSCALE 1 it
+    // reaches 0.8, short of it, and the line would have nothing to keep), so the text alone is in
+    // the window. The pattern repeats every 48 and the line starts at x = -4 so that a circle falls
+    // between x 5 and 15 (found by scanning the start; a start that puts every circle outside the
+    // window draws nothing). A window much larger than this one would keep the line in its margin.
+    let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(-4.0, 1.2, 0.0), b: Vec3::new(196.0, 1.2, 0.0) });
+    for plotting in [false, true] {
+        let points = |subject: Option<Common>| {
+            let (d, paper) = nested_subject(subject.map(|c| (c, line.clone())), Common::default(), 10.0, |d| d.header.set_f64("LTSCALE", 2.0));
+            viewport_point_count(&d, &paper, &opts, plotting)
+        };
+        let without = points(None);
+        assert!(
+            points(Some(Common { color: Color::Index(1), ..Default::default() })) > without,
+            "plotting {plotting}: the style's linetype text is left out"
+        );
+        assert_eq!(
+            points(Some(Common { color: Color::Index(2), ..Default::default() })),
+            without,
+            "plotting {plotting}: a line the style leaves alone draws"
+        );
+    }
+}
+
+/// Linetype text that the build does not draw (text or linetypes off in the options) keeps nothing
+/// in a block: 10,000 GAS lines below the window are culled, and a build with room for 500 points
+/// draws the viewport whole.
+#[test]
+fn decorated_block_lines_are_culled_when_the_build_draws_no_linetype_text() {
+    let mut site = cadcraft_doc::Block::new("SITE");
+    for i in 0..10_000u64 {
+        let x = i as f64 * 10.0 + 20.0;
+        let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(x, 0.0, 0.0), b: Vec3::new(x, 1.0, 0.0) });
+        site.entities.push(block_entity(i + 1, Common { linetype: "GAS".into(), ..Default::default() }, line));
+    }
+    site.entities.push(block_line(20_000, Vec2::new(10.0, 10.0), Vec2::new(11.0, 10.0)));
+    let mut d = Drawing::new_metric();
+    d.linetypes.push(gas_text_linetype());
+    d.blocks.insert("SITE".into(), std::sync::Arc::new(site));
+    d.add(&Space::Model, Common::default(), insert_of("SITE")).unwrap();
+    let paper = Space::Paper("Layout1".into());
+    d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(50.0, 50.0), 10.0, 10.0, Vec2::new(10.0, 7.0), 10.0, 2))).unwrap();
+    for (name, opts) in
+        [("no text", Options { text: false, ..Default::default() }), ("no linetypes", Options { linetypes: false, ..Default::default() })]
+    {
+        for plotting in [false, true] {
+            let l = crate::pipeline::build_space_within(&d, &paper, &opts, plotting, 500, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS);
+            assert!(!l.truncated && !viewport_points(&l).is_empty(), "{name}, plotting {plotting}: lines outside the window spent the build");
+        }
+    }
+}
+
+/// A plot style's square ends widen a line before the viewport clips it: a 2.11 mm line in a block
+/// just outside the window still shows its strip inside the viewport (#3898). Lines with square
+/// ends no wider than [`crate::pen::WIDE_MM`], and wide lines without line ends, are still culled.
+/// A wide line with square ends is built wherever it lies, and the clip leaves nothing of one far
+/// from the window.
+#[test]
+fn a_wide_plot_style_line_in_a_block_shows_its_strip_inside_a_viewport() {
+    let table = cadcraft_doc::PlotStyleTable::color_dependent("sq.ctb", "", |i| {
+        // Colour 1: a 2.11 mm line with square ends; 3: as wide, no line ends; 5: square ends on
+        // the object's own width; 7: square ends on a 0.25 mm line.
+        let (width, end) = match i {
+            1 => (Some(211), cadcraft_doc::EndStyle::Square),
+            3 => (Some(211), cadcraft_doc::EndStyle::Object),
+            5 => (None, cadcraft_doc::EndStyle::Square),
+            7 => (Some(25), cadcraft_doc::EndStyle::Square),
+            _ => return None,
+        };
+        Some(cadcraft_doc::PlotStyle { lineweight: width, end, ..Default::default() })
+    });
+    let opts = Options { plot_style_table: Some(std::sync::Arc::new(table)), lineweights: true, ..Default::default() };
+    // The window x 0.6..10.6, y 30..40 (with its slack, from x 0.1): a line at x = 0 is outside it,
+    // its half width 1.055 reaches into it.
+    let wide = |x: f64| {
+        (
+            Common { color: Color::Index(1), ..Default::default() },
+            EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(x, 0.0, 0.0), b: Vec3::new(x, 100.0, 0.0) }),
+        )
+    };
+    // A wide line whose style sets no line ends is drawn as it is, without an outline: still culled.
+    let object_ends = |x: f64| (Common { color: Color::Index(3), ..Default::default() }, wide(x).1);
+    // The object's own 2.11 mm width, with square ends from its style: the strip shows.
+    let own_width = |x: f64| (Common { color: Color::Index(5), lineweight: cadcraft_doc::Lineweight::Mm100(211), ..Default::default() }, wide(x).1);
+    let points = |subject: Option<(Common, EntityKind)>, plotting: bool| {
+        let mut d = Drawing::new_metric();
+        let mut blk = cadcraft_doc::Block::new("B");
+        blk.entities.push(block_line(1, Vec2::new(5.0, 35.0), Vec2::new(6.0, 35.0)));
+        if let Some((c, k)) = subject {
+            blk.entities.push(block_entity(2, c, k));
+        }
+        d.blocks.insert("B".into(), std::sync::Arc::new(blk));
+        d.add(&Space::Model, Common::default(), insert_of("B")).unwrap();
+        let paper = Space::Paper("Layout1".into());
+        d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(50.0, 50.0), 10.0, 10.0, Vec2::new(5.6, 35.0), 10.0, 2))).unwrap();
+        viewport_point_count(&d, &paper, &opts, plotting)
+    };
+    for plotting in [false, true] {
+        let without = points(None, plotting);
+        assert!(points(Some(wide(0.0)), plotting) > without, "plotting {plotting}: the strip is left out");
+        assert!(points(Some(own_width(0.0)), plotting) > without, "plotting {plotting}: the strip of the object's own width is left out");
+        assert_eq!(points(Some(wide(-30.0)), plotting), without, "plotting {plotting}: a wide line far from the window leaves something in it");
+        assert_eq!(points(Some(object_ends(0.0)), plotting), without, "plotting {plotting}: a wide line without line ends draws");
+    }
+    // 10,000 lines outside the window and one inside, as thin lines with square ends (colour 7) and
+    // as wide lines without line ends (colour 3): both are culled, and a build with room for 500
+    // points draws the viewport whole.
+    for colour in [7, 3] {
+        let mut site = cadcraft_doc::Block::new("SITE");
+        for i in 0..10_000u64 {
+            let x = i as f64 * 10.0 + 20.0;
+            let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(x, 0.0, 0.0), b: Vec3::new(x, 1.0, 0.0) });
+            site.entities.push(block_entity(i + 1, Common { color: Color::Index(colour), ..Default::default() }, line));
+        }
+        site.entities.push(block_line(20_000, Vec2::new(5.0, 35.0), Vec2::new(6.0, 35.0)));
+        let mut d = Drawing::new_metric();
+        d.blocks.insert("SITE".into(), std::sync::Arc::new(site));
+        d.add(&Space::Model, Common::default(), insert_of("SITE")).unwrap();
+        let paper = Space::Paper("Layout1".into());
+        d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(50.0, 50.0), 10.0, 10.0, Vec2::new(5.6, 35.0), 10.0, 2))).unwrap();
+        for plotting in [false, true] {
+            let l = crate::pipeline::build_space_within(&d, &paper, &opts, plotting, 500, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS);
+            assert!(
+                !l.truncated && !viewport_points(&l).is_empty(),
+                "colour {colour}, plotting {plotting}: lines outside the window spent the build"
+            );
+        }
+    }
+}
+
 /// The viewport contents built on all cores cull block contents as on one thread.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]

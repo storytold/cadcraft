@@ -5,7 +5,7 @@ use cadcraft_doc::TagKey;
 use super::draw::entity;
 use super::props::{resolve, resolve_common, transparency};
 use super::text_entity::{mtext, place_text_entity};
-use super::{Builder, Clip, Color, Ctx, Entity, EntityKind, Ink, Lineweight, Mat3, Vec2, append_clipped_keep, clip};
+use super::{Builder, Clip, Color, Ctx, Entity, EntityKind, Ink, Lineweight, Mat3, Vec2, append_clipped_keep, clip, pen};
 
 pub(crate) fn sub_ctx<'a>(ctx: &Ctx<'a>, e: &Entity, m: Mat3) -> Ctx<'a> {
     let layer = if e.common.layer == "0" { ctx.block_layer.clone() } else { Some(e.common.layer.clone()) };
@@ -69,6 +69,32 @@ pub(crate) fn proxy(b: &mut Builder, ctx: &Ctx, e: &Entity, u: &cadcraft_doc::Un
     }
 }
 
+/// Whether `e`, drawn in `ctx`, can draw past its box before the viewport clips it, so culling it
+/// by its box would lose what shows: text or shapes of its effective linetype (its own, its
+/// layer's, the block reference's, or a plot style's in its place), or a plot style's line ends
+/// and joins on a line wider than [`pen::WIDE_MM`] (#3898).
+fn draws_past_box(b: &Builder, ctx: &Ctx, e: &Entity) -> bool {
+    // Nothing to resolve (the common case, and the one the cull is for) when no linetype of the
+    // drawing is decorated and no plot style can widen a line or bring its own decorated linetype.
+    if !ctx.cull.is_some_and(|c| c.decorated_linetypes) && !b.styles.is_some_and(|s| s.may_draw_past_box()) {
+        return false;
+    }
+    let (rgb, lw, lt, ..) = resolve(ctx, e, b.plotting);
+    let named = b.styles.and_then(|s| s.named_index(ctx, &e.common));
+    let lt = match b.styles.and_then(|s| s.linetype(rgb, named)) {
+        Some(over) => over,
+        None => lt,
+    };
+    // The draw lays out linetypes and builds their texts and shapes only when the options ask.
+    if lt.as_ref().is_some_and(crate::decorated) && b.opts.linetypes && b.opts.text {
+        return true;
+    }
+    b.styles.is_some_and(|s| {
+        let lw = if b.opts.lineweights { lw } else { 0.0 };
+        s.pen(rgb, named).shapes_lines() && s.apply(rgb, named, lw, b.opts.lineweights).1 > pen::WIDE_MM
+    })
+}
+
 /// `own` is the reference's resolved transparency without its locked-layer fade: what ByBlock
 /// children inherit (a child fades only for its own layer).
 pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert, rgb: Ink, own: u8) {
@@ -112,8 +138,10 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
                         continue;
                     }
                     // Model space seen through a viewport builds only what can reach its window,
-                    // not the whole block to clip it away afterwards (#1719).
-                    if sub.cull.is_some_and(|c| !c.reaches(be, &sub.xf, sub.depth)) {
+                    // not the whole block to clip it away afterwards (#1719). An object that draws
+                    // past its box before the clip (a decorated linetype, a plot style's wide ends)
+                    // is built and clipped as before.
+                    if sub.cull.is_some_and(|c| !c.reaches(be, &sub.xf, sub.depth)) && !draws_past_box(target, &sub, be) {
                         continue;
                     }
                     entity(target, &sub, be);

@@ -179,15 +179,25 @@ impl Fade {
 /// The window a build culls block contents to, in the space a context's `xf` maps to (paper
 /// units for model space seen through a viewport), with the block bounds it has measured: a plain
 /// shape in a block ([`Cull::boxed`]) whose box, through the transform it is drawn with, misses the
-/// window is not built, where it used to be built whole and clipped away (#1719). Anything else in
-/// a block is drawn as before, a nested reference having its own shapes culled in turn; an object
-/// it can't measure is built.
+/// window is not built, where it used to be built whole and clipped away (#1719), unless it draws
+/// past its box (text or shapes of its linetype, wide ends from a plot style: `draws_past_box` in
+/// `blocks.rs`). A spline is culled by the box of its control points. Anything else in a block is
+/// drawn as before, a nested reference having its own shapes culled in turn; an object it can't
+/// measure is built.
 struct Cull<'a> {
     d: &'a Drawing,
-    /// `None` culls nothing: a window whose corners overflow in the target space.
+    /// `None` culls nothing: an empty window, or one whose corners overflow in the target space.
     win: Option<Bounds2>,
     /// The block bounds measured so far, for the drawing `d` (unchanged while it is built).
     blocks: std::cell::RefCell<cadcraft_doc::BlockBoundsCache<'a>>,
+    /// Whether some linetype of `d` has text or shapes: without one (and without a plot style
+    /// that may draw past a box) no object needs a check for its decorations.
+    decorated_linetypes: bool,
+}
+
+/// Whether linetype `lt` has text or shape elements, drawn outside the line they decorate.
+pub(crate) fn decorated(lt: &cadcraft_doc::Linetype) -> bool {
+    lt.pattern.iter().any(|el| el.text.is_some() || el.shape.is_some())
 }
 
 impl<'a> Cull<'a> {
@@ -196,7 +206,7 @@ impl<'a> Cull<'a> {
     fn new(d: &'a Drawing, win: Bounds2, xf: &Mat3) -> Self {
         let corners = win.corners().map(|c| xf.apply(c));
         let win = (!win.is_empty() && corners.iter().all(|c| c.is_finite())).then(|| Bounds2::from_points(corners));
-        Cull { d, win, blocks: std::cell::RefCell::new(Default::default()) }
+        Cull { d, win, blocks: std::cell::RefCell::new(Default::default()), decorated_linetypes: d.linetypes.iter().any(decorated) }
     }
 
     /// The box of what `e` draws at nesting depth `depth` ([`cadcraft_doc::entity_bounds`]).
@@ -205,7 +215,8 @@ impl<'a> Cull<'a> {
     }
 
     /// Whether `e`, drawn at nesting depth `depth` through `xf`, may reach the window: false only
-    /// for a plain shape whose box is known and, mapped whole through `xf`, misses it.
+    /// for a plain shape (or a spline, by its control points) whose box is known and, mapped whole
+    /// through `xf`, misses it.
     fn reaches(&self, e: &Entity, xf: &Mat3, depth: usize) -> bool {
         let Some(win) = self.win else { return true };
         let eb = match &e.kind {
