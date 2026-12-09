@@ -2966,3 +2966,19 @@ fn a_string_a_ctx_built_in_hands_back_is_charged_once() {
     assert_eq!(least_budget(&mut s, "(strlen (rtos 1.5 2 2))"), n);
     ok(&mut s, "(setq b nil c nil)");
 }
+
+/// A point variant, an ObjectID and a collection listing are memory or work the routine causes, so
+/// loops of them stop at the memory budget or the step limit.
+#[test]
+fn points_and_object_ids_count_against_the_memory_budget() {
+    let mut s = session();
+    s.lisp.limits.string_bytes = 5_000;
+    let e = eval(&mut s, "(repeat 100000 (vlax-3d-point 1 2 3))").unwrap_err();
+    assert!(e.contains("out of memory"), "{e}");
+    // The budget is per run: the next one starts afresh.
+    assert_eq!(ok(&mut s, "(vlax-safearray->list (vlax-variant-value (vlax-3d-point 1 2 3)))"), "(1.0 2.0 3.0)");
+    s.lisp.limits.string_bytes = 5_000;
+    let e = eval(&mut s, "(repeat 100000 (entmake '((0 . \"LINE\") (10 0 0 0) (11 5 0 0))) (vla-get-ObjectID (vlax-ename->vla-object (entlast))))")
+        .unwrap_err();
+    assert!(e.contains("out of memory"), "{e}");
+}

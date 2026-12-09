@@ -239,10 +239,18 @@ and [`vlax-safearray-fill`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD
   `InsertionPoint`, `StartPoint`, `EndPoint`, `Normal`, `Radius`, `Height`, `Rotation`,
   `Thickness`, `TextString`. Point properties are WCS (as `entget` gives them) and return a
   variant of a three-double safearray; a put takes that variant or a list of two or three numbers.
-  `Color` is 256 (ByLayer) and `Linetype` is "BYLAYER" when the entity's list gives neither.
-  `Color` and `Linetype` can be written. A colour or linetype the entity's list does not carry yet
-  is inserted right after its layer group, inside the entity's common part, because a group placed
-  after the subclass marker is not read back (storytold/cadcraft#3964).
+  The drawing leaves out a group that holds its default, so a property the entity's list does not
+  carry reads as its default: `Color` 256 (ByLayer), `Linetype` "BYLAYER", `Thickness` and
+  `Rotation` 0.0, `Normal` (0 0 1); `vlax-property-available-p` is T for them on an entity that
+  has the property. A `Rotation` is read from the first group 50, before the column groups an MTEXT
+  may carry. An MTEXT's `TextString` is its whole text (its 250-character chunks joined), and a put
+  replaces all of it. Putting a `Color` index replaces a true colour the entity had. Layer and
+  linetype names compare without regard to case. A colour or linetype the entity's list does not
+  carry yet is inserted right after its layer group, inside the entity's common part, because a
+  group placed after the subclass marker is not read back (storytold/cadcraft#3964); a thickness,
+  rotation or normal goes at the end of the list, and the read-back checks that the drawing kept
+  it. `vlax-property-available-p` takes the optional third argument: with it true, the property
+  must also be one that can be changed.
 - **Writes:** a put changes the entity through the same path as `entmod` (validation, the drawing
   change, and the undo of the routine or command it runs in). A put on an entity on a locked layer
   raises "the object is on a locked layer"; `entmod` itself does not refuse locked layers, so
@@ -266,13 +274,16 @@ and [`vlax-safearray-fill`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD
   `vlax-safearray->list`, `vlax-safearray-get-element`, `vlax-safearray-put-element`,
   `vlax-safearray-get-u-bound`, `vlax-safearray-get-l-bound`, `vlax-make-variant`,
   `vlax-variant-value`, `vlax-3d-point`, and the `vlax-vbInteger`, `vlax-vbDouble`, `vlax-vbString`,
-  `vlax-vbObject` and `vlax-vbVariant` type constants. A new array is filled with zero for the
+  `vlax-vbLong`, `vlax-vbObject` and `vlax-vbVariant` type constants. A new array is filled with zero for the
   numeric types (`vlax-vbInteger`, `vlax-vbDouble`), with "" for `vlax-vbString`, and with nil for
   objects and variants; any other type code is refused ("invalid safearray type"). The elements
   are not checked against the array's type. One-dimensional safearrays only: a second dimension
   is refused ("only one-dimensional safearrays are supported here"). A safearray's elements, and
-  each variant, count against the run's memory budget, as the text a routine makes does: a loop of
-  large safearrays or of variants stops with "out of memory". A safearray cannot hold itself
+  each variant (`vlax-make-variant`, and the point variants `vlax-3d-point` and the point
+  properties return), and each ObjectID given out, count against the run's memory budget, as the
+  text a routine makes does: a loop of large safearrays, of variants or of new ObjectIDs stops with
+  "out of memory". Listing a collection (`vla-Item`, `vla-get-Count`, `vlax-for`) counts its
+  entities as work for the step limit. A safearray cannot hold itself
   (directly, or through a variant, a list, a function body or another safearray):
   `vlax-safearray-put-element` and `vlax-safearray-fill` refuse it, so no cycle is made. The check
   visits each object once (the list given to `vlax-safearray-fill` is checked as one value),
@@ -287,8 +298,8 @@ and [`vlax-safearray-fill`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD
   object has ObjectID".
 - **PaperSpace is the current layout's paper space, not every layout's.** This is CADCraft's
   choice: `vla-get-PaperSpace` lists the entities of the layout the session is on (`layout.set`),
-  and its `Count` and an entity's `OwnerID` follow that. On Model, it is the first layout in tab
-  order. An entity on another layout has no owner collection here, so `vla-get-OwnerID` raises
+  and its `Count` and an entity's `OwnerID` follow that (the tab being displayed, also while a
+  viewport is active). On the Model tab, it is the drawing's active layout. An entity on another layout has no owner collection here, so `vla-get-OwnerID` raises
   "the object is on a layout that is not the current one". The reference does not state this rule.
 - **Not here:** COM to other programs (`vla-GetInterfaceObject`, `vlax-get-or-create-object`)
   and the list-returning `vlax-get`/`vlax-put`/`vlax-invoke`. Text styles, blocks and attributes

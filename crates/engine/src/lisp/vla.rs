@@ -33,6 +33,7 @@ use super::eval::{Ctx, Flow};
 use super::value::{Sym, Value, charge_bytes, charge_work, drain_for_drop, equal, keep_for_drop, to_text};
 
 /// VARIANT type codes (the ones these functions use).
+const VT_EMPTY: i32 = 0;
 const VT_I2: i32 = 2;
 const VT_I4: i32 = 3;
 const VT_R8: i32 = 5;
@@ -338,6 +339,9 @@ impl Ids {
         if self.next == i32::MAX {
             return Err(LispError::new("no more ObjectIDs are available in this session"));
         }
+        // The session keeps each ObjectID it gives out, so a new one counts against the run's memory
+        // budget (charged before it is kept), as a release does.
+        charge_bytes(2 * (std::mem::size_of::<(u64, Key)>() + std::mem::size_of::<i32>()))?;
         let i = self.next;
         self.next += 1;
         self.by_key.insert((uid, k), i);
@@ -394,7 +398,15 @@ fn live(ctx: &Ctx<'_>, h: Handle, r: u64) -> Result<(), LispError> {
     Ok(())
 }
 
+/// The handles of a collection, in order. Listing them is work proportional to their number, which
+/// counts against the step limit (a loop of `vla-Item` over a large space is not one step each).
 fn coll_handles(ctx: &Ctx<'_>, c: Coll) -> Vec<Handle> {
+    let v = space_handles(ctx, c);
+    charge_work(u64::try_from(v.len()).unwrap_or(u64::MAX));
+    v
+}
+
+fn space_handles(ctx: &Ctx<'_>, c: Coll) -> Vec<Handle> {
     let Ok(d) = ctx.s.doc() else { return Vec::new() };
     match c {
         Coll::Model => d.model.iter().map(|e| e.handle).collect(),
@@ -402,9 +414,11 @@ fn coll_handles(ctx: &Ctx<'_>, c: Coll) -> Vec<Handle> {
     }
 }
 
-/// The layout PaperSpace is: the one the session is on. On Model, the first layout in tab order.
+/// The layout PaperSpace is: the tab being displayed (also while a viewport is active, when the
+/// session edits model space). On the Model tab, the drawing's active layout, which the document
+/// lists first.
 fn current_layout(ctx: &Ctx<'_>) -> Option<String> {
-    match ctx.s.space() {
+    match ctx.s.layout_space() {
         cadcraft_doc::Space::Paper(n) => Some(n),
         cadcraft_doc::Space::Model => ctx.s.doc().ok()?.paper_space_layouts().first().map(|l| l.name.clone()),
     }
@@ -456,11 +470,37 @@ fn doubles(p: &[f64]) -> Elements {
 }
 
 /// A 3D point as AutoCAD hands it out: a variant holding a three-element double safearray.
-fn point_variant(p: &[f64]) -> Value {
-    Value::Vla(Arc::new(Vla::Variant {
+fn point_variant(p: &[f64]) -> Result<Value, LispError> {
+    // A variant and its three-element array are memory the routine holds: they count against the budget.
+    charge_bytes(2 * std::mem::size_of::<Vla>() + 3 * std::mem::size_of::<Value>())?;
+    Ok(Value::Vla(Arc::new(Vla::Variant {
         vt: VT_ARRAY | VT_R8,
         value: Value::Vla(Arc::new(Vla::SafeArray { vt: VT_R8, bounds: vec![(0, 2)], data: doubles(p) })),
-    }))
+    })))
+}
+
+/// The properties an entity answers with a default when its list has no group for them (the writer
+/// leaves out a group that holds its default).
+fn has_default(prop: &str) -> bool {
+    matches!(prop, "COLOR" | "LINETYPE" | "THICKNESS" | "ROTATION" | "NORMAL")
+}
+
+/// The index of the group `code` of the property in the entity's list. A text's rotation is the
+/// first group 50, before the column groups an MTEXT may carry after its group 75.
+fn locate(items: &[Value], code: i32, prop: &str) -> Option<usize> {
+    let end = if prop == "ROTATION" { items.iter().position(|p| p.car().as_number() == Some(75.0)).unwrap_or(items.len()) } else { items.len() };
+    items[..end].iter().position(|p| p.car().as_number() == Some(f64::from(code)))
+}
+
+/// The full text of an MTEXT: its group 3 chunks, then the closing group 1.
+fn mtext_text(items: &[Value]) -> String {
+    let part = |c: f64| {
+        items
+            .iter()
+            .filter(move |p| p.car().as_number() == Some(c))
+            .filter_map(|p| if let Value::Str(t) = p.cdr() { Some(t.to_string()) } else { None })
+    };
+    part(3.0).chain(part(1.0)).collect()
 }
 
 /// A DXF group an entity property reads and writes, and what kind of value it holds.
@@ -555,15 +595,19 @@ fn get(ctx: &mut Ctx<'_>, o: &Vla, prop: &str) -> Result<Value, LispError> {
                     if !has_property(prop, &kind_of(&list)) {
                         return Err(LispError::new(format!("property {prop} is not available for this object")));
                     }
-                    let found = list.iter().find(|p| p.car().as_number() == Some(f64::from(code))).map(|p| p.cdr());
+                    let items: Vec<Value> = list.iter().collect();
+                    let found = locate(&items, code, prop).map(|i| items[i].cdr());
                     match (found, kind) {
                         (Some(v), Kind::Point) => {
                             let p = point_of(&v).ok_or_else(|| LispError::new(format!("{prop} has no point value")))?;
-                            Ok(point_variant(&p))
+                            point_variant(&p)
                         }
+                        (Some(_), _) if prop == "TEXTSTRING" && kind_of(&list) == "MTEXT" => Ok(Value::str(&mtext_text(&items))),
                         (Some(v), _) => Ok(v),
                         (None, _) if prop == "LINETYPE" => Ok(Value::str("BYLAYER")),
                         (None, _) if prop == "COLOR" => Ok(Value::Int(256)),
+                        (None, _) if matches!(prop, "THICKNESS" | "ROTATION") => Ok(Value::Real(0.0)),
+                        (None, _) if prop == "NORMAL" => point_variant(&[0.0, 0.0, 1.0]),
                         (None, _) => Err(LispError::new(format!("property {prop} is not available for this object"))),
                     }
                 }
@@ -598,27 +642,38 @@ fn put(ctx: &mut Ctx<'_>, o: &Vla, prop: &str, v: &Value) -> Result<(), LispErro
     if !has_property(prop, &kind_of(&list)) {
         return Err(LispError::new(format!("property {prop} is not available for this object")));
     }
-    // Replace the group in place. A colour or linetype the entity does not carry yet is inserted
-    // right after its layer group, which sits in the AcDbEntity part of the list. The group is
-    // placed here, not appended, because a group after the subclass marker is not read back
-    // (storytold/cadcraft#3964).
+    // Replace the group in place. A group the entity does not carry yet (its default) is inserted
+    // where the reader finds it: a colour or linetype right after the layer group, which sits in the
+    // AcDbEntity part of the list (not appended, because a group after the subclass marker is not
+    // read back, storytold/cadcraft#3964), the others at the end, and the read-back below checks
+    // that the drawing kept them.
+    let mut items: Vec<Value> = list.iter().collect();
+    if prop == "COLOR" {
+        // A true colour (group 420) wins over the colour index when read, so a new index drops it.
+        items.retain(|p| !matches!(p.car().as_number(), Some(c) if c == 420.0 || c == 430.0));
+    }
+    if prop == "TEXTSTRING" && kind_of(&list) == "MTEXT" {
+        // An MTEXT's text longer than 250 characters is stored in group 3 chunks: the new text replaces all of them.
+        items.retain(|p| p.car().as_number() != Some(3.0));
+    }
     let mut done = false;
-    let mut items: Vec<Value> = list
-        .iter()
-        .map(|p| {
-            if !done && p.car().as_number() == Some(f64::from(code)) {
-                done = true;
-                Value::cons(Value::Int(code), new.clone())
-            } else {
-                p
-            }
-        })
-        .collect();
-    if !done && matches!(prop, "COLOR" | "LINETYPE") {
-        let layer = items.iter().position(|p| p.car().as_number() == Some(8.0));
-        let at = layer.map_or(0, |i| i + 1);
-        items.insert(at, Value::cons(Value::Int(code), new.clone()));
+    if let Some(i) = locate(&items, code, prop) {
+        items[i] = Value::cons(Value::Int(code), new.clone());
         done = true;
+    }
+    if !done {
+        let at = match prop {
+            "COLOR" | "LINETYPE" => {
+                let layer = items.iter().position(|p| p.car().as_number() == Some(8.0));
+                Some(layer.map_or(0, |i| i + 1))
+            }
+            "THICKNESS" | "ROTATION" | "NORMAL" => Some(items.len()),
+            _ => None,
+        };
+        if let Some(at) = at {
+            items.insert(at, Value::cons(Value::Int(code), new.clone()));
+            done = true;
+        }
     }
     if !done {
         return Err(LispError::new(format!("property {prop} is not available for this object")));
@@ -632,6 +687,10 @@ fn put(ctx: &mut Ctx<'_>, o: &Vla, prop: &str, v: &Value) -> Result<(), LispErro
     let back = get(ctx, &Vla::Entity { h, r }, prop)?;
     let kept = match kind {
         Kind::Point => point_of(&new).zip(point_of(&back)).is_some_and(|(a, b)| a.iter().zip(&b).all(|(x, y)| (x - y).abs() <= 1e-9)),
+        // Layer and linetype names are not case-sensitive, and a ByLayer linetype is read back as BYLAYER.
+        Kind::Str if matches!(prop, "LAYER" | "LINETYPE") => {
+            matches!((&new, &back), (Value::Str(a), Value::Str(b)) if a.eq_ignore_ascii_case(b))
+        }
         _ => equal(&new, &back, 1e-9),
     };
     if kept { Ok(()) } else { Err(refused()) }
@@ -656,8 +715,10 @@ fn available(ctx: &mut Ctx<'_>, o: &Vla, prop: &str) -> bool {
                 _ if prop == "LAYER" => true,
                 _ if matches!(prop, "COLOR" | "LINETYPE") => true,
                 _ => group_of(prop).is_some_and(|(code, _)| {
-                    dxf_list(ctx, *h)
-                        .is_ok_and(|l| has_property(prop, &kind_of(&l)) && l.iter().any(|p| p.car().as_number() == Some(f64::from(code))))
+                    dxf_list(ctx, *h).is_ok_and(|l| {
+                        let items: Vec<Value> = l.iter().collect();
+                        has_property(prop, &kind_of(&l)) && (has_default(prop) || locate(&items, code, prop).is_some())
+                    })
                 }),
             }
         }
@@ -826,7 +887,10 @@ pub fn property_available_p(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, Li
     arity(&a, 2, 3)?;
     let o = object(&a[0])?;
     let prop = member_name(&a[1])?;
-    Ok(Flow::Value(Value::bool(available(ctx, &o, &prop))))
+    // The optional third argument asks for a property that can also be changed (`vla-put-` has it).
+    let writable = a.get(2).is_some_and(|v| !v.is_nil());
+    let can_change = !writable || (matches!(&*o, Vla::Entity { .. }) && WRITABLE.contains(&prop.as_str()));
+    Ok(Flow::Value(Value::bool(can_change && available(ctx, &o, &prop))))
 }
 
 pub fn method_applicable_p(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
@@ -871,7 +935,7 @@ pub fn point_3d(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         }
         _ => return Err(LispError::new("bad number of arguments")),
     };
-    Ok(Flow::Value(point_variant(&p)))
+    Ok(Flow::Value(point_variant(&p)?))
 }
 
 /// The parts of the safearray a `vlax-` function takes: a safearray, or a variant holding one.
@@ -981,6 +1045,8 @@ pub fn make_variant(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError
             Value::Int(_) => VT_I4,
             Value::Real(_) => VT_R8,
             Value::Str(_) => VT_BSTR,
+            Value::Nil => VT_EMPTY,
+            Value::Vla(o) if !matches!(&**o, Vla::Variant { .. } | Vla::SafeArray { .. }) => VT_DISPATCH,
             _ => VT_VARIANT,
         },
     };
@@ -1067,6 +1133,7 @@ pub fn safearray_l_bound(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, Lisp
 pub fn install_constants(env: &mut Env) {
     for (name, code) in [
         ("VLAX-VBINTEGER", VT_I2),
+        ("VLAX-VBLONG", VT_I4),
         ("VLAX-VBDOUBLE", VT_R8),
         ("VLAX-VBSTRING", VT_BSTR),
         ("VLAX-VBOBJECT", VT_DISPATCH),

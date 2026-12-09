@@ -444,3 +444,69 @@ fn model_space_and_paper_space_are_different_objects() {
     assert!(is_t(&mut s, "(equal (vla-get-ModelSpace doc) (vla-get-ModelSpace doc))"));
     assert!(!is_t(&mut s, "(equal (vla-get-ModelSpace doc) (vla-get-PaperSpace doc))"));
 }
+
+#[test]
+fn a_property_at_its_default_is_read_and_written() {
+    let mut s = session();
+    // The drawing leaves out a group that holds its default: the property is still there.
+    lisp(&mut s, "(entmake '((0 . \"TEXT\") (10 0 0 0) (40 . 2.5) (1 . \"hi\"))) (setq tx (vlax-ename->vla-object (entlast)))").unwrap();
+    lisp(&mut s, "(entmake '((0 . \"CIRCLE\") (10 5 5 0) (40 . 2.0))) (setq c (vlax-ename->vla-object (entlast)))").unwrap();
+    lisp(&mut s, "(setq l (vlax-ename->vla-object (entnext nil)))").unwrap();
+    assert!(is_t(&mut s, "(vlax-property-available-p l 'Thickness)"));
+    assert!(is_t(&mut s, "(= (vla-get-Thickness l) 0.0)"));
+    assert!(is_t(&mut s, "(= (vla-get-Rotation tx) 0.0)"));
+    assert!(is_t(&mut s, "(equal (vlax-safearray->list (vlax-variant-value (vla-get-Normal c))) '(0.0 0.0 1.0))"));
+    // Writing it stores it, and the drawing keeps it.
+    lisp(&mut s, "(vla-put-Thickness l 3.0) (vla-put-Rotation tx 0.5)").unwrap();
+    assert!(is_t(&mut s, "(= (vla-get-Thickness l) 3.0)"));
+    assert!(is_t(&mut s, "(= (vla-get-Rotation tx) 0.5)"));
+    assert!(is_t(&mut s, "(= (cdr (assoc 50 (entget (vlax-vla-object->ename tx)))) 0.5)"));
+}
+
+#[test]
+fn a_long_mtext_reads_and_writes_its_whole_text() {
+    let mut s = session();
+    let long = "x".repeat(300);
+    lisp(&mut s, &format!("(entmake '((0 . \"MTEXT\") (10 0 0 0) (40 . 2.5) (1 . \"{long}\"))) (setq m (vlax-ename->vla-object (entlast)))"))
+        .unwrap();
+    assert!(is_t(&mut s, "(= (strlen (vla-get-TextString m)) 300)"));
+    // A new text replaces the whole old one, not only its last chunk.
+    lisp(&mut s, "(vla-put-TextString m \"hi\")").unwrap();
+    assert!(is_t(&mut s, "(equal (vla-get-TextString m) \"hi\")"));
+}
+
+#[test]
+fn layer_and_linetype_names_ignore_case_and_a_new_colour_replaces_a_true_colour() {
+    let mut s = session();
+    lisp(&mut s, "(setq o (vlax-ename->vla-object (entlast)))").unwrap();
+    lisp(&mut s, "(vla-put-Linetype o \"ByLayer\")").unwrap();
+    assert!(is_t(&mut s, "(equal (vla-get-Linetype o) \"BYLAYER\")"));
+    lisp(&mut s, "(entmake '((0 . \"LINE\") (10 0 0 0) (11 5 5 0) (420 . 16711680))) (setq t1 (vlax-ename->vla-object (entlast)))").unwrap();
+    lisp(&mut s, "(vla-put-Color t1 3)").unwrap();
+    assert!(is_t(&mut s, "(= (vla-get-Color t1) 3)"));
+    assert!(!is_t(&mut s, "(assoc 420 (entget (vlax-vla-object->ename t1)))"));
+}
+
+#[test]
+fn availability_for_change_needs_a_writable_property() {
+    let mut s = session();
+    lisp(&mut s, "(setq o (vlax-ename->vla-object (entlast)))").unwrap();
+    assert!(is_t(&mut s, "(vlax-property-available-p o 'Handle)"));
+    assert!(!is_t(&mut s, "(vlax-property-available-p o 'Handle T)"));
+    assert!(is_t(&mut s, "(vlax-property-available-p o 'Layer T)"));
+}
+
+#[test]
+fn paper_space_stays_on_the_displayed_layout_inside_a_viewport() {
+    let mut s = session();
+    s.execute("layout.new", &json!({ "name": "Sheet1", "viewport": true })).unwrap();
+    s.execute("layout.new", &json!({ "name": "Sheet2", "viewport": true })).unwrap();
+    s.execute("layout.set", &json!({ "name": "Sheet2" })).unwrap();
+    s.execute("line", &json!({ "points": [[0, 0], [5, 0]] })).unwrap();
+    s.execute("line", &json!({ "points": [[0, 5], [5, 5]] })).unwrap();
+    lisp(&mut s, "(setq doc (vla-get-ActiveDocument (vlax-get-acad-object)))").unwrap();
+    let before = lisp(&mut s, "(vla-get-Count (vla-get-PaperSpace doc))").unwrap();
+    // Working in a viewport edits model space, but the tab shown is still Sheet2.
+    s.execute("mspace", &json!({})).unwrap();
+    assert_eq!(lisp(&mut s, "(vla-get-Count (vla-get-PaperSpace doc))").unwrap(), before);
+}
