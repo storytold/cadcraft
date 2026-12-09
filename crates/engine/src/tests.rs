@@ -752,10 +752,7 @@ fn hot_grip_scale_and_reference_point_picks() {
     }
     s.cmdline("0,0").unwrap();
     assert!(s.running.is_some());
-    // A picked point's factor is measured against the selection (#3788): twice the distance to its
-    // farthest corner is a factor of 2.
-    let unit = s.current_prompt().unwrap().factor_unit.expect("a unit radius");
-    s.cmdline(&format!("{},0", 2.0 * unit)).unwrap();
+    s.cmdline("2,0").unwrap();
     assert!(s.running.is_none());
     let EntityKind::Line(ln) = &s.doc().unwrap().entity(l).unwrap().kind else { panic!("expected line") };
     assert!(ln.b.xy().near(Vec2::new(20.0, 0.0), 1e-9));

@@ -77,16 +77,16 @@ fn scale_by_factor_or_point_and_refuses_a_zero_factor() {
     let l = line(&mut s, [0.0, 0.0], [10.0, 0.0]);
     s.script("MOCORO ALL  0,0 S 2\n").unwrap();
     assert!(near(ends(&s, &l), ((0.0, 0.0), (20.0, 0.0))), "{:?} {:?}", ends(&s, &l), s.log);
-    // A factor given by a point is its distance from the base point over the distance to the
-    // objects' farthest corner, here the 20-long line's end (#3788): 30,40 is 50 away, so 2.5.
-    s.script("S 30,40\n").unwrap();
-    assert!(near(ends(&s, &l), ((0.0, 0.0), (50.0, 0.0))), "{:?}", ends(&s, &l));
+    // A factor given by a point is its distance from the base point (3,4 is 5 away), as it was
+    // before reLative was added (#3788).
+    s.script("S 3,4\n").unwrap();
+    assert!(near(ends(&s, &l), ((0.0, 0.0), (100.0, 0.0))), "{:?}", ends(&s, &l));
     // Zero is refused and the factor is asked again; Enter goes back to the option prompt.
     s.script("S 0\n").unwrap();
     assert!(s.prompt_text().contains("scale factor"), "{}", s.prompt_text());
     s.cmdline("").unwrap();
     assert!(s.prompt_text().contains("Rotate"), "{}", s.prompt_text());
-    assert!(near(ends(&s, &l), ((0.0, 0.0), (50.0, 0.0))));
+    assert!(near(ends(&s, &l), ((0.0, 0.0), (100.0, 0.0))));
     s.cmdline("").unwrap();
     assert!(s.running.is_none(), "Enter at the option prompt is eXit");
 }
@@ -249,61 +249,124 @@ fn json_form_copies_stay_within_maxarray() {
     assert_eq!(lines(&s).len(), 30, "nothing was copied");
 }
 
-/// Scale measures a dragged or picked factor against the objects, as SCALE does (#3788): the
-/// point's distance from the base point over the distance to the farthest corner of the objects'
-/// extents, measured each time the option is chosen. The preview, Dynamic Input's live factor and
-/// the result agree.
+/// Scale's reLative option (#3788), as SCALE's: for that Scale only, a dragged, picked or typed
+/// point's factor is measured against the objects (the point's distance from the base point over the
+/// distance to the farthest corner of their extents). Without it a point's factor is its distance
+/// from the base point, as before.
 #[test]
-fn a_point_gives_a_factor_measured_against_the_objects() {
+fn without_the_option_a_picked_or_typed_point_gives_its_distance_from_the_base_point() {
+    // The same point typed (a script) and picked (Input::Point): both scale by the distance.
+    for typed in [true, false] {
+        let mut s = Session::new();
+        let l = line(&mut s, [0.0, 0.0], [2000.0, 1000.0]);
+        s.script("MOCORO ALL  0,0 S\n").unwrap();
+        let p = s.current_prompt().unwrap();
+        assert!(p.factor && p.keywords.iter().any(|k| k == "reLative"), "{p:?}");
+        assert_eq!(p.factor_size, Some([2000.0, 1000.0]));
+        assert_eq!(p.factor_unit, None, "no circle without the option");
+        let c = Vec2::new(0.0, 2.0);
+        assert!((s.live_factor(c).unwrap() - 2.0).abs() < 1e-9);
+        let (drag, _) = s.drag(c).unwrap();
+        assert!(drag.matrix.apply(Vec2::new(2000.0, 1000.0)).near(Vec2::new(4000.0, 2000.0), 1e-6), "the preview is drawn at the live factor");
+        if typed {
+            s.script("0,2\n").unwrap();
+        } else {
+            s.input(Input::Point(c)).unwrap();
+        }
+        assert!(near(ends(&s, &l), ((0.0, 0.0), (4000.0, 2000.0))), "typed {typed}: {:?} {:?}", ends(&s, &l), s.log);
+    }
+}
+
+#[test]
+fn with_the_option_a_picked_or_typed_point_is_measured_against_the_objects() {
+    for typed in [true, false] {
+        let mut s = Session::new();
+        let l = line(&mut s, [0.0, 0.0], [2000.0, 1000.0]);
+        s.script("MOCORO ALL  0,0 S L\n").unwrap();
+        let p = s.current_prompt().unwrap();
+        assert!(p.factor, "Dynamic Input shows one factor box");
+        assert_eq!(p.factor_size, Some([2000.0, 1000.0]));
+        let unit = Vec2::new(2000.0, 1000.0).len();
+        assert!((p.factor_unit.unwrap() - unit).abs() < 1e-9, "{:?}", p.factor_unit);
+        let c = Vec2::new(2200.0, 1100.0);
+        assert!((s.live_factor(c).unwrap() - 1.1).abs() < 1e-9);
+        let (drag, _) = s.drag(c).unwrap();
+        assert!(drag.matrix.apply(Vec2::new(2000.0, 1000.0)).near(c, 1e-6), "the preview is drawn at the live factor");
+        if typed {
+            s.script("4000,2000\n").unwrap();
+        } else {
+            s.input(Input::Point(Vec2::new(4000.0, 2000.0))).unwrap();
+        }
+        assert!(near(ends(&s, &l), ((0.0, 0.0), (4000.0, 2000.0))), "typed {typed}: {:?} {:?}", ends(&s, &l), s.log);
+    }
+}
+
+#[test]
+fn the_option_lasts_for_one_scale() {
     let mut s = Session::new();
     let l = line(&mut s, [0.0, 0.0], [2000.0, 1000.0]);
-    s.script("MOCORO ALL  0,0 S\n").unwrap();
-    let p = s.current_prompt().unwrap();
-    assert!(p.factor, "Dynamic Input shows one factor box");
-    assert_eq!(p.factor_size, Some([2000.0, 1000.0]));
-    let unit = Vec2::new(2000.0, 1000.0).len();
-    assert!((p.factor_unit.unwrap() - unit).abs() < 1e-9, "{:?}", p.factor_unit);
-    let c = Vec2::new(2200.0, 1100.0);
-    assert!((s.live_factor(c).unwrap() - 1.1).abs() < 1e-9);
-    let (drag, _) = s.drag(c).unwrap();
-    assert!(drag.matrix.apply(Vec2::new(2000.0, 1000.0)).near(c, 1e-6), "the preview is drawn at the live factor");
-    s.script("4000,2000\n").unwrap();
+    s.script("MOCORO ALL  0,0 S L 4000,2000\n").unwrap();
     assert!(near(ends(&s, &l), ((0.0, 0.0), (4000.0, 2000.0))), "{:?} {:?}", ends(&s, &l), s.log);
-    // Chosen again, Scale measures the objects as they are now: their far corner gives 1.
+    // Chosen again, Scale is back to the distance rule, with no circle; the other options' prompts
+    // are as they were.
     s.script("S\n").unwrap();
-    assert!((s.current_prompt().unwrap().factor_unit.unwrap() - 2.0 * unit).abs() < 1e-6);
-    s.script("4000,2000\n").unwrap();
-    assert!(near(ends(&s, &l), ((0.0, 0.0), (4000.0, 2000.0))), "{:?}", ends(&s, &l));
-    // The other options keep their prompts as they were.
+    assert_eq!(s.current_prompt().unwrap().factor_unit, None);
+    assert!((s.live_factor(Vec2::new(3.0, 4.0)).unwrap() - 5.0).abs() < 1e-9);
+    s.cmdline("").unwrap();
     s.script("R\n").unwrap();
     let p = s.current_prompt().unwrap();
-    assert!(!p.factor && p.factor_unit.is_none(), "{p:?}");
-    assert_eq!(s.live_factor(c), None);
+    assert!(!p.factor && p.factor_unit.is_none() && !p.keywords.iter().any(|k| k == "reLative"), "{p:?}");
+    assert_eq!(s.live_factor(Vec2::new(3.0, 4.0)), None);
 }
 
 /// A point on the base point gives no factor: it is refused, and the preview is still drawn,
 /// shrunk to the base point.
 #[test]
 fn a_point_on_the_base_point_is_refused_but_still_previewed() {
-    let mut s = Session::new();
-    let l = line(&mut s, [0.0, 0.0], [10.0, 0.0]);
-    s.script("MOCORO ALL  0,0 S\n").unwrap();
-    assert_eq!(s.live_factor(Vec2::ZERO), None);
-    assert!(s.drag(Vec2::ZERO).is_some(), "the preview is drawn");
-    let _ = s.cmdline("0,0");
-    assert!(s.prompt_text().contains("scale factor"), "{}", s.prompt_text());
-    assert!(near(ends(&s, &l), ((0.0, 0.0), (10.0, 0.0))));
+    for relative in [false, true] {
+        let mut s = Session::new();
+        let l = line(&mut s, [0.0, 0.0], [10.0, 0.0]);
+        s.script(if relative { "MOCORO ALL  0,0 S L\n" } else { "MOCORO ALL  0,0 S\n" }).unwrap();
+        assert_eq!(s.live_factor(Vec2::ZERO), None, "relative {relative}");
+        // The preview is drawn, collapsed to almost nothing: a tiny positive factor, not the objects
+        // at their size or at none.
+        let drag = s.drag(Vec2::ZERO).unwrap_or_else(|| panic!("relative {relative}: the preview is drawn"));
+        let end = drag.0.matrix.apply(Vec2::new(10.0, 0.0)).len();
+        assert!(end > 0.0 && end < 1e-3, "relative {relative}: the far end previews {end} from the base point");
+        let _ = s.cmdline("0,0");
+        assert!(s.prompt_text().contains("scale factor"), "{}", s.prompt_text());
+        assert!(near(ends(&s, &l), ((0.0, 0.0), (10.0, 0.0))));
+    }
 }
 
-/// After a Move the objects and the base point have moved: Scale measures them where they are.
+/// After a Move the objects and the base point have moved: the unit is measured where they are.
 #[test]
-fn scale_after_a_move_measures_the_moved_objects() {
+fn the_option_measures_the_objects_as_they_are_after_a_move() {
     let mut s = Session::new();
     let l = line(&mut s, [0.0, 0.0], [10.0, 0.0]);
     // Scale chosen and left once, so its extents were measured where the line first was.
-    s.script("MOCORO ALL  0,0 S\n\nM 100,0 S\n").unwrap();
+    s.script("MOCORO ALL  0,0 S\n\nM 100,0 S L\n").unwrap();
     let unit = s.current_prompt().unwrap().factor_unit.unwrap();
     assert!((unit - 10.0).abs() < 1e-9, "{unit}");
     s.script("120,0\n").unwrap();
     assert!(near(ends(&s, &l), ((100.0, 0.0), (120.0, 0.0))), "{:?} {:?}", ends(&s, &l), s.log);
+}
+
+/// Scale leaves an object on a locked layer alone, so it is left out of the size shown and of the
+/// unit.
+#[test]
+fn an_object_on_a_locked_layer_is_left_out_of_the_unit_and_the_size() {
+    let mut s = Session::new();
+    line(&mut s, [0.0, 0.0], [2000.0, 1000.0]);
+    s.execute("layer.new", &json!({"name": "L"})).unwrap();
+    s.execute("layer.current", &json!({"name": "L"})).unwrap();
+    let held = line(&mut s, [0.0, 0.0], [20000.0, 0.0]);
+    s.execute("layer.current", &json!({"name": "0"})).unwrap();
+    s.execute("layer.set", &json!({"name": "L", "locked": true})).unwrap();
+    s.script("MOCORO ALL  0,0 S L\n").unwrap();
+    let p = s.current_prompt().unwrap();
+    assert_eq!(p.factor_size, Some([2000.0, 1000.0]), "{p:?}");
+    assert!((p.factor_unit.unwrap() - Vec2::new(2000.0, 1000.0).len()).abs() < 1e-9, "{:?}", p.factor_unit);
+    s.script("4000,2000\n").unwrap();
+    assert!(near(ends(&s, &held), ((0.0, 0.0), (20000.0, 0.0))), "the locked line stays: {:?}", ends(&s, &held));
 }
