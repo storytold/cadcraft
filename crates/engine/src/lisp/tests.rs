@@ -1284,6 +1284,15 @@ fn wipeout_polyline_takes_a_selection_set_or_a_name() {
         assert_eq!(ok(&mut s, "(cdr (assoc 0 (entget (entlast))))"), "\"WIPEOUT\"", "{arg}");
         assert_eq!(kinds(&s), left, "{arg}");
     }
+    // A set saved in model space gives nothing on a layout: the prompt waits, the polyline stays.
+    let mut s = session();
+    ok(&mut s, pline);
+    ok(&mut s, "(setq ss (ssget \"_L\"))");
+    s.state_mut().unwrap().space = cadcraft_doc::Space::Paper("Layout1".into());
+    let _ = eval(&mut s, "(command \"_.wipeout\" \"_P\" ss)");
+    assert!(s.prompt_text().contains("Select a closed polyline"), "{}", s.prompt_text());
+    assert_eq!(kinds(&s), ["LWPOLYLINE"]);
+    s.cancel();
 }
 
 #[test]

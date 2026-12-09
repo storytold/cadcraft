@@ -73,11 +73,14 @@ impl Interactive for WipeoutM {
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         match (self.phase, i) {
             // A point picks the polyline under it; a selection set (`(ssget)` given to LISP's
-            // `command`) gives its first object.
+            // `command`) gives its first object in the current space.
             (1, i @ (Input::Point(_) | Input::Pick(_))) => {
                 let h = match i {
                     Input::Point(p) => curves::pick_at(s, p),
-                    Input::Pick(hs) => hs.first().copied(),
+                    Input::Pick(hs) => {
+                        let (d, space) = (s.doc()?, s.space());
+                        hs.into_iter().find(|&h| d.space_of(h).as_ref() == Some(&space))
+                    }
                     _ => None,
                 };
                 let h = h.ok_or_else(|| other("*Invalid selection*"))?;
