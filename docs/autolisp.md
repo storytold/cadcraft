@@ -260,7 +260,8 @@ and [`vlax-safearray-fill`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD
   obtained separately stay independent, and both are the same object for `equal`. The session
   keeps the number of each released reference, so a release counts against the run's memory
   budget like text does: a loop that makes and releases references stops with "out of memory".
-- **Vlax-for:** `(vlax-for item collection expr...)` runs `foreach` over a collection's objects.
+- **Vlax-for:** `(vlax-for item collection expr...)` runs `foreach` over a collection's objects
+  (through CADCraft's own helper `cadcraft-vla-collection->list`, which is not a `vla-` name).
 - **Safearrays and variants:** `vlax-make-safearray`, `vlax-safearray-fill` (fills in place),
   `vlax-safearray->list`, `vlax-safearray-get-element`, `vlax-safearray-put-element`,
   `vlax-safearray-get-u-bound`, `vlax-safearray-get-l-bound`, `vlax-make-variant`,
@@ -268,17 +269,22 @@ and [`vlax-safearray-fill`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD
   `vlax-vbObject` and `vlax-vbVariant` type constants. A new array is filled with zero for the
   numeric types (`vlax-vbInteger`, `vlax-vbDouble`), with "" for `vlax-vbString`, and with nil for
   objects and variants; any other type code is refused ("invalid safearray type"). The elements
-  are not checked against the array's type. One-dimensional safearrays only. A
-  safearray's elements count against the run's memory budget, as the text a routine makes does:
-  a loop of large safearrays stops with "out of memory". A safearray cannot hold itself (directly,
-  or through a variant or another safearray): `vlax-safearray-put-element` and
-  `vlax-safearray-fill` refuse it, so no cycle is made. The check visits each object once and
-  refuses a structure of more than about a million nodes ("too large to check for a cycle").
-  Printing and freeing a chain of variants or safearrays any length long neither recurses nor
-  overflows the stack.
-- **ObjectIDs are local to the session.** AutoCAD's ObjectIDs are its own numbers; CADCraft counts
-  from 1 as each object is first asked for, and never reuses a number. `vla-ObjectIDToObject`
-  takes such a number back to the object.
+  are not checked against the array's type. One-dimensional safearrays only: a second dimension
+  is refused ("only one-dimensional safearrays are supported here"). A safearray's elements, and
+  each variant, count against the run's memory budget, as the text a routine makes does: a loop of
+  large safearrays or of variants stops with "out of memory". A safearray cannot hold itself
+  (directly, or through a variant, a list, a function body or another safearray):
+  `vlax-safearray-put-element` and `vlax-safearray-fill` refuse it, so no cycle is made. The check
+  visits each object once (the list given to `vlax-safearray-fill` is checked as one value),
+  counts the nodes it visits as work for the interpreter's step limit, and refuses a structure of
+  more than about a million nodes ("too large to check for a cycle"). Freeing a chain of
+  variants, safearrays or lists any length long, and looking through a chain of variants for a
+  safearray or a point, are done without recursion; printing cuts a deep value at a fixed depth.
+- **ObjectIDs are local to the session and the drawing.** AutoCAD's ObjectIDs are its own
+  numbers; CADCraft counts from 1 as each object is first asked for, and never reuses a number
+  (after 2^31 - 2 of them the next ask is refused). `vla-ObjectIDToObject` takes such a number
+  back to the object, in the drawing the number was given for; in another drawing it raises "no
+  object has ObjectID".
 - **PaperSpace is the current layout's paper space, not every layout's.** This is CADCraft's
   choice: `vla-get-PaperSpace` lists the entities of the layout the session is on (`layout.set`),
   and its `Count` and an entity's `OwnerID` follow that. On Model, it is the first layout in tab

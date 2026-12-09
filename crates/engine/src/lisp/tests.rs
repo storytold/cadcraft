@@ -1716,6 +1716,23 @@ fn released_references_count_against_the_memory_budget() {
     assert_eq!(ok(&mut s, "(vlax-release-object (vlax-ename->vla-object e)) 2"), "2");
 }
 
+/// A variant is memory the routine holds, so a loop that wraps a value in variant after variant
+/// stops with the out-of-memory error instead of growing until the process does.
+#[test]
+fn variants_count_against_the_memory_budget() {
+    let mut s = session();
+    let per = u64::try_from(std::mem::size_of::<super::vla::Vla>()).unwrap_or(u64::MAX);
+    // Room for about two thousand variants.
+    s.lisp.limits.string_bytes = 2_000 * per;
+    assert_eq!(ok(&mut s, "(vlax-variant-value (vlax-make-variant 3))"), "3");
+    let e = eval(&mut s, "(setq n 0 v 1) (repeat 100000 (setq v (vlax-make-variant v) n (1+ n)))").unwrap_err();
+    assert!(e.contains("out of memory"), "{e}");
+    let made: usize = ok(&mut s, "n").parse().unwrap();
+    assert!((1..100_000).contains(&made), "{made}");
+    // The budget is per run: the next one starts afresh.
+    assert_eq!(ok(&mut s, "(vlax-variant-value (vlax-make-variant 4))"), "4");
+}
+
 #[test]
 fn a_panic_inside_a_routine_ends_it_with_an_error() {
     let mut s = session();

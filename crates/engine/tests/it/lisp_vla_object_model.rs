@@ -70,6 +70,8 @@ fn an_unknown_vla_name_is_unbound() {
     let mut s = session();
     // A vla- name is a function, not a variable: boundp (which asks about variables) is nil for it.
     assert!(!is_t(&mut s, "(boundp 'vla-get-Layer)"));
+    // No global with a vla- name exists at all: vlax-for uses a helper that is not one.
+    assert!(!is_t(&mut s, "(boundp 'vla-collection->list)"));
     assert!(lisp(&mut s, "(vla-get-NoSuchThing nil)").unwrap_err().contains("no function definition"));
 }
 
@@ -167,6 +169,53 @@ fn numeric_safearrays_fill_with_zero_for_every_numeric_type() {
     assert!(is_t(&mut s, "(equal (vlax-safearray->list (vlax-make-safearray vlax-vbstring '(0 . 1))) '(\"\" \"\"))"));
     assert!(is_t(&mut s, "(equal (vlax-safearray->list (vlax-make-safearray vlax-vbobject '(0 . 1))) '(nil nil))"));
     assert!(is_t(&mut s, "(equal (vlax-safearray->list (vlax-make-safearray vlax-vbvariant '(0 . 1))) '(nil nil))"));
+}
+
+#[test]
+fn a_second_dimension_is_refused() {
+    let mut s = session();
+    // Only one-dimensional safearrays are supported, as the docs say: refused, not half-made.
+    let err = lisp(&mut s, "(vlax-make-safearray vlax-vbdouble '((0 . 1) (0 . 1)))").unwrap_err();
+    assert!(err.contains("one-dimensional"), "{err}");
+    assert!(is_t(&mut s, "(equal (vlax-safearray->list (vlax-make-safearray vlax-vbdouble '(0 . 1))) '(0.0 0.0))"));
+}
+
+#[test]
+fn a_safearray_cannot_hold_a_function_that_holds_it() {
+    let mut s = session();
+    lisp(&mut s, "(setq sa (vlax-make-safearray vlax-vbvariant '(0 . 0)))").unwrap();
+    // A function whose body holds the array would make a cycle that nothing frees.
+    let err = lisp(&mut s, "(vlax-safearray-put-element sa 0 (eval (list 'function (list 'lambda nil (list 'quote sa)))))").unwrap_err();
+    assert!(err.contains("cannot hold itself"), "{err}");
+    // The same function over something else is fine.
+    lisp(&mut s, "(vlax-safearray-put-element sa 0 (eval (list 'function (list 'lambda nil (list 'quote 5)))))").unwrap();
+}
+
+#[test]
+fn a_fill_is_checked_as_one_value_within_one_budget() {
+    let mut s = session();
+    // Three distinct arrays of 400,000 elements (1.2 million nodes together) are more than one check
+    // may walk; two (800,000) are not. Checking each element on its own would let all three through.
+    let code = "(setq a (vlax-make-safearray vlax-vbdouble '(0 . 399999)) b (vlax-make-safearray vlax-vbdouble '(0 . 399999)) c (vlax-make-safearray vlax-vbdouble '(0 . 399999)))";
+    lisp(&mut s, code).unwrap();
+    lisp(&mut s, "(setq t2 (vlax-make-safearray vlax-vbvariant '(0 . 1)) t3 (vlax-make-safearray vlax-vbvariant '(0 . 2)))").unwrap();
+    lisp(&mut s, "(vlax-safearray-fill t2 (list a b))").unwrap();
+    let err = lisp(&mut s, "(vlax-safearray-fill t3 (list a b c))").unwrap_err();
+    assert!(err.contains("too large to check"), "{err}");
+}
+
+#[test]
+fn an_object_id_belongs_to_the_drawing_it_was_given_for() {
+    let mut s = session();
+    let handle = lisp(&mut s, "(vla-get-Handle (vlax-ename->vla-object (entlast)))").unwrap();
+    let id = lisp(&mut s, "(vla-get-ObjectID (vlax-ename->vla-object (entlast)))").unwrap();
+    // A second drawing whose last entity has the same handle.
+    s.execute("new", &json!({})).unwrap();
+    s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    s.execute("line", &json!({ "points": [[0, 10], [10, 10]] })).unwrap();
+    assert_eq!(lisp(&mut s, "(vla-get-Handle (vlax-ename->vla-object (entlast)))").unwrap(), handle, "the two entities share a handle");
+    let err = lisp(&mut s, &format!("(vla-ObjectIDToObject (vla-get-ActiveDocument (vlax-get-acad-object)) {id})")).unwrap_err();
+    assert!(err.contains("no object has ObjectID"), "{err}");
 }
 
 #[test]
@@ -323,4 +372,75 @@ fn a_safearray_cannot_hold_itself() {
     lisp(&mut s, "(vlax-safearray-put-element sa 1 7)").unwrap();
     assert!(is_t(&mut s, "(= (vlax-safearray-get-element sa 1) 7)"));
     assert!(is_t(&mut s, "(equal (vlax-safearray-get-element sb 0) 0.0)"));
+}
+
+#[test]
+fn availability_follows_erased_and_released_objects() {
+    let mut s = session();
+    lisp(&mut s, "(setq o (vlax-ename->vla-object (entlast))) (setq p (vlax-ename->vla-object (entnext nil)))").unwrap();
+    assert!(is_t(&mut s, "(vlax-property-available-p o 'Layer)"));
+    lisp(&mut s, "(vlax-release-object p)").unwrap();
+    assert!(!is_t(&mut s, "(vlax-property-available-p p 'Layer)"));
+    lisp(&mut s, "(entdel (entlast))").unwrap();
+    assert!(!is_t(&mut s, "(vlax-property-available-p o 'Layer)"));
+}
+
+#[test]
+fn an_erased_entitys_object_id_no_longer_resolves() {
+    let mut s = session();
+    let code = format!("{PRELUDE} (setq a (vlax-ename->vla-object e)) (setq id (vla-get-ObjectID a)) (entdel e)");
+    lisp(&mut s, &code).unwrap();
+    let err = lisp(&mut s, "(vla-ObjectIDToObject doc id)").unwrap_err();
+    assert!(err.contains("no object has ObjectID"), "{err}");
+}
+
+#[test]
+fn a_collection_lists_its_entities_in_drawing_order() {
+    let mut s = session();
+    let code = "(setq ms (vla-get-ModelSpace (vla-get-ActiveDocument (vlax-get-acad-object)))) (setq names nil) \
+                (vlax-for x ms (setq names (cons (vlax-vla-object->ename x) names))) \
+                (equal (reverse names) (list (entnext nil) (entlast)))";
+    assert_eq!(lisp(&mut s, code).unwrap(), "T");
+}
+
+#[test]
+fn type_information_and_applicable_methods_are_reported_by_kind() {
+    let mut s = session();
+    let code = format!("{PRELUDE} (setq ms (vla-get-ModelSpace doc)) (setq o (vlax-ename->vla-object e))");
+    lisp(&mut s, &code).unwrap();
+    assert!(is_t(&mut s, "(vlax-typeinfo-available-p o)"));
+    assert!(!is_t(&mut s, "(vlax-typeinfo-available-p (vlax-make-variant 1))"));
+    assert!(is_t(&mut s, "(vlax-method-applicable-p ms 'Item)"));
+    assert!(!is_t(&mut s, "(vlax-method-applicable-p o 'Item)"));
+}
+
+#[test]
+fn safearray_bounds_are_enforced() {
+    let mut s = session();
+    lisp(&mut s, "(setq sa (vlax-make-safearray vlax-vbdouble '(2 . 4)))").unwrap();
+    assert!(lisp(&mut s, "(vlax-safearray-get-element sa 1)").unwrap_err().contains("index 1 is out of range"));
+    assert!(lisp(&mut s, "(vlax-safearray-get-element sa 5)").unwrap_err().contains("out of range"));
+    assert!(is_t(&mut s, "(= (vlax-safearray-get-element sa 2) 0.0)"));
+    assert!(lisp(&mut s, "(vlax-make-safearray vlax-vbdouble '(5 . 2))").unwrap_err().contains("below its lower bound"));
+    assert!(lisp(&mut s, "(vlax-safearray-fill sa '(1.0 2.0))").unwrap_err().contains("3 elements"));
+}
+
+#[test]
+fn only_writable_properties_can_be_put() {
+    let mut s = session();
+    lisp(&mut s, "(setq o (vlax-ename->vla-object (entlast))) (setq ms (vla-get-ModelSpace (vla-get-ActiveDocument (vlax-get-acad-object))))")
+        .unwrap();
+    assert!(lisp(&mut s, "(vla-put-Handle o \"1\")").unwrap_err().contains("no function definition"));
+    assert!(lisp(&mut s, "(vla-put-Count ms 3)").unwrap_err().contains("no function definition"));
+    // A value of the wrong kind is refused with the kind's error, before the drawing is touched.
+    assert!(lisp(&mut s, "(vla-put-Layer o 5)").unwrap_err().contains("stringp"));
+    assert!(lisp(&mut s, "(vla-put-Color o \"red\")").unwrap_err().contains("fixp"));
+}
+
+#[test]
+fn model_space_and_paper_space_are_different_objects() {
+    let mut s = session();
+    lisp(&mut s, "(setq doc (vla-get-ActiveDocument (vlax-get-acad-object)))").unwrap();
+    assert!(is_t(&mut s, "(equal (vla-get-ModelSpace doc) (vla-get-ModelSpace doc))"));
+    assert!(!is_t(&mut s, "(equal (vla-get-ModelSpace doc) (vla-get-PaperSpace doc))"));
 }

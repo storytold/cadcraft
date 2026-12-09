@@ -7,7 +7,7 @@
 //!
 //! Names are resolved generically ([`resolve`]): `vla-get-X` reads property X, `vla-put-X` writes
 //! it, and `vla-X` calls method X. The name is looked up where a function name is resolved (see
-//! [`function_value`]), so `(mapcar 'vla-get-Name …)`, `(apply …)`, `(function …)` and callbacks
+//! [`function_value`]), so `(mapcar 'vla-get-Layer …)`, `(apply …)`, `(function …)` and callbacks
 //! all reach the same code. An unknown `vla-` name is not a function here: calling it is "no
 //! function definition", as for any other undefined name. `boundp` is nil for every `vla-` name,
 //! since `boundp` asks only about variables.
@@ -30,7 +30,7 @@ use super::Env;
 use super::LispError;
 use super::drawing::{arity, entget, entmod};
 use super::eval::{Ctx, Flow};
-use super::value::{Sym, Value, charge_bytes, drain_for_drop, equal, keep_for_drop, to_text};
+use super::value::{Sym, Value, charge_bytes, charge_work, drain_for_drop, equal, keep_for_drop, to_text};
 
 /// VARIANT type codes (the ones these functions use).
 const VT_I2: i32 = 2;
@@ -125,7 +125,8 @@ impl Vla {
             Vla::Collection(Coll::Model) => "#<VLA-OBJECT IAcadModelSpace>".into(),
             Vla::Collection(Coll::Paper) => "#<VLA-OBJECT IAcadPaperSpace>".into(),
             Vla::Variant { vt, value } => format!("#<VARIANT {vt} {}>", to_text(value, true)),
-            Vla::SafeArray { vt, data, .. } => format!("#<SAFEARRAY {vt} {} elements>", elements_of(data).map_or(0, |d| d.len())),
+            // The count is read under the lock: copying the elements out would cost a whole array per print.
+            Vla::SafeArray { vt, data, .. } => format!("#<SAFEARRAY {vt} {} elements>", data.lock().map_or(0, |d| d.len())),
         }
     }
 }
@@ -135,27 +136,42 @@ fn elements_of(data: &Elements) -> Option<Vec<Value>> {
     data.lock().ok().map(|d| d.clone())
 }
 
-/// Does the value hold the array `target`, directly or inside a variant, a list or another array?
-/// A safearray put into itself would make a cycle that nothing frees, so the writes refuse it.
-/// Walks the value without recursing, visiting each object once (a shared part is walked once,
-/// however many paths reach it), and refuses when the walk exceeds `HOLD_NODES`. A poisoned lock
-/// counts as holding it. Called before the target's lock is taken.
+/// Does the value hold the array `target`, directly or inside a variant, a list, a function body
+/// or another array? A safearray put into itself would make a cycle that nothing frees, so the
+/// writes refuse it. Pass a list of values as one value, so a part shared by several of them is
+/// walked once. Walks without recursing, visiting each object once (a shared part is walked once,
+/// however many paths reach it), and refuses when the walk exceeds `HOLD_NODES`. The nodes
+/// visited count as work done in the running step, so the interpreter's step limit sees them. A
+/// poisoned lock counts as holding it. Called before the target's lock is taken.
 fn holds_array(v: &Value, target: &Elements) -> Result<bool, LispError> {
+    let mut budget = HOLD_NODES;
+    let found = hold_walk(v, target, &mut budget);
+    charge_work(u64::try_from(HOLD_NODES - budget).unwrap_or(u64::MAX));
+    found
+}
+
+fn hold_walk(v: &Value, target: &Elements, budget: &mut usize) -> Result<bool, LispError> {
     let too_large = || LispError::new("a safearray is too large to check for a cycle");
     let mut work = vec![v.clone()];
     let mut seen: HashSet<usize> = HashSet::new();
-    let mut budget = HOLD_NODES;
     while let Some(x) = work.pop() {
         match &x {
             Value::Cons(c) => {
-                budget = budget.checked_sub(1).ok_or_else(too_large)?;
+                *budget = budget.checked_sub(1).ok_or_else(too_large)?;
                 if seen.insert(Arc::as_ptr(c) as usize) {
                     work.push(c.car.clone());
                     work.push(c.cdr.clone());
                 }
             }
+            // A function's body can hold a safearray, so it is walked like a list.
+            Value::Func(f) => {
+                *budget = budget.checked_sub(1).ok_or_else(too_large)?;
+                if seen.insert(Arc::as_ptr(f) as usize) {
+                    work.push(f.body.clone());
+                }
+            }
             Value::Vla(o) => {
-                budget = budget.checked_sub(1).ok_or_else(too_large)?;
+                *budget = budget.checked_sub(1).ok_or_else(too_large)?;
                 if !seen.insert(Arc::as_ptr(o) as usize) {
                     continue;
                 }
@@ -167,7 +183,7 @@ fn holds_array(v: &Value, target: &Elements) -> Result<bool, LispError> {
                         }
                         if seen.insert(Arc::as_ptr(data) as usize) {
                             let Ok(items) = data.lock() else { return Ok(true) };
-                            budget = budget.checked_sub(items.len()).ok_or_else(too_large)?;
+                            *budget = budget.checked_sub(items.len()).ok_or_else(too_large)?;
                             work.extend(items.iter().cloned());
                         }
                     }
@@ -295,12 +311,14 @@ pub enum Key {
 
 /// The session's ObjectIDs, and the object references released with `vlax-release-object`. IDs
 /// are local to the session: they are counted from 1 as objects are first asked for, and never
-/// reused. A reference is numbered from `next_ref` when it is made; a release keys on that number,
-/// so releasing one reference leaves the others to the same entity usable.
+/// reused (the session is out of them after 2^31 - 2, which is refused, not repeated). An ID
+/// belongs to the drawing (by its `uid`) whose object was asked for: in another drawing it is
+/// not an object. A reference is numbered from `next_ref` when it is made; a release keys on that
+/// number, so releasing one reference leaves the others to the same entity usable.
 #[derive(Debug)]
 pub struct Ids {
-    by_key: HashMap<Key, i32>,
-    by_id: HashMap<i32, Key>,
+    by_key: HashMap<(u64, Key), i32>,
+    by_id: HashMap<i32, (u64, Key)>,
     next: i32,
     next_ref: u64,
     released: HashSet<u64>,
@@ -313,15 +331,18 @@ impl Default for Ids {
 }
 
 impl Ids {
-    fn id(&mut self, k: Key) -> i32 {
-        if let Some(i) = self.by_key.get(&k) {
-            return *i;
+    fn id(&mut self, uid: u64, k: Key) -> Result<i32, LispError> {
+        if let Some(i) = self.by_key.get(&(uid, k)) {
+            return Ok(*i);
+        }
+        if self.next == i32::MAX {
+            return Err(LispError::new("no more ObjectIDs are available in this session"));
         }
         let i = self.next;
-        self.next = self.next.saturating_add(1);
-        self.by_key.insert(k, i);
-        self.by_id.insert(i, k);
-        i
+        self.next += 1;
+        self.by_key.insert((uid, k), i);
+        self.by_id.insert(i, (uid, k));
+        Ok(i)
     }
 
     fn new_ref(&mut self) -> u64 {
@@ -329,6 +350,17 @@ impl Ids {
         self.next_ref = self.next_ref.saturating_add(1);
         r
     }
+}
+
+/// The unique id of the drawing the routine is working in (an ObjectID belongs to it).
+fn drawing_uid(ctx: &Ctx<'_>) -> Result<u64, LispError> {
+    ctx.s.state().map(|s| s.uid).map_err(|_| LispError::new("no drawing is open"))
+}
+
+/// The ObjectID of an entity or collection of the current drawing.
+fn object_id(ctx: &mut Ctx<'_>, k: Key) -> Result<i32, LispError> {
+    let uid = drawing_uid(ctx)?;
+    ctx.s.lisp.vla.id(uid, k)
 }
 
 /// A new reference to the entity `h`, numbered for release (see `Ids`).
@@ -396,9 +428,14 @@ fn space_coll(ctx: &Ctx<'_>, h: Handle) -> Result<Coll, LispError> {
 
 /// A point from a list of two or three numbers, or a variant or safearray of them.
 fn point_of(v: &Value) -> Option<Vec<f64>> {
+    // Variants inside variants are unwrapped in a loop, so a chain of any depth is not recursed.
+    let mut v = v;
+    while let Value::Vla(o) = v {
+        let Vla::Variant { value, .. } = &**o else { break };
+        v = value;
+    }
     let items: Vec<Value> = match v {
         Value::Vla(o) => match &**o {
-            Vla::Variant { value, .. } => return point_of(value),
             Vla::SafeArray { data, .. } => elements_of(data)?,
             _ => return None,
         },
@@ -499,7 +536,7 @@ fn get(ctx: &mut Ctx<'_>, o: &Vla, prop: &str) -> Result<Value, LispError> {
         },
         Vla::Collection(c) => match prop {
             "COUNT" => Ok(Value::Int(i32::try_from(coll_handles(ctx, *c).len()).unwrap_or(i32::MAX))),
-            "OBJECTID" => Ok(Value::Int(ctx.s.lisp.vla.id(Key::Space(*c)))),
+            "OBJECTID" => Ok(Value::Int(object_id(ctx, Key::Space(*c))?)),
             _ => Err(invalid(prop)),
         },
         Vla::Entity { h, r } => {
@@ -507,10 +544,10 @@ fn get(ctx: &mut Ctx<'_>, o: &Vla, prop: &str) -> Result<Value, LispError> {
             live(ctx, h, r)?;
             match prop {
                 "HANDLE" => Ok(Value::str(&format!("{:X}", h.0))),
-                "OBJECTID" => Ok(Value::Int(ctx.s.lisp.vla.id(Key::Entity(h)))),
+                "OBJECTID" => Ok(Value::Int(object_id(ctx, Key::Entity(h))?)),
                 "OWNERID" => {
                     let c = space_coll(ctx, h)?;
-                    Ok(Value::Int(ctx.s.lisp.vla.id(Key::Space(c))))
+                    Ok(Value::Int(object_id(ctx, Key::Space(c))?))
                 }
                 _ => {
                     let Some((code, kind)) = group_of(prop) else { return Err(invalid(prop)) };
@@ -645,9 +682,11 @@ fn invoke(ctx: &mut Ctx<'_>, o: &Vla, method: &str, args: &[Value]) -> Result<Va
         (Vla::Document, "OBJECTIDTOOBJECT") => {
             arity(args, 1, 1)?;
             let Value::Int(id) = args[0] else { return Err(LispError::bad_arg("fixp", &args[0])) };
+            let uid = drawing_uid(ctx)?;
+            // An ID counts only in the drawing whose object it was given for.
             match ctx.s.lisp.vla.by_id.get(&id).copied() {
-                Some(Key::Entity(h)) if exists(ctx, h) => Ok(entity_object(ctx, h)),
-                Some(Key::Space(c)) => Ok(Value::Vla(Arc::new(Vla::Collection(c)))),
+                Some((u, Key::Entity(h))) if u == uid && exists(ctx, h) => Ok(entity_object(ctx, h)),
+                Some((u, Key::Space(c))) if u == uid => Ok(Value::Vla(Arc::new(Vla::Collection(c)))),
                 _ => Err(LispError::new(format!("no object has ObjectID {id}"))),
             }
         }
@@ -837,11 +876,13 @@ pub fn point_3d(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
 
 /// The parts of the safearray a `vlax-` function takes: a safearray, or a variant holding one.
 fn safearray(v: &Value) -> Result<(Vec<(i32, i32)>, Elements), LispError> {
-    if let Value::Vla(o) = v {
+    // Variants inside variants are unwrapped in a loop, so a chain of any depth is not recursed.
+    let mut cur = v;
+    while let Value::Vla(o) = cur {
         match &**o {
             Vla::SafeArray { bounds, data, .. } => return Ok((bounds.clone(), data.clone())),
-            Vla::Variant { value, .. } => return safearray(value),
-            _ => {}
+            Vla::Variant { value, .. } => cur = value,
+            _ => break,
         }
     }
     Err(LispError::bad_arg("safearrayp", v))
@@ -882,6 +923,9 @@ pub fn make_safearray(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispErr
         _ => return Err(LispError::new(format!("invalid safearray type: {vt}"))),
     };
     let bounds = bounds_of(&a[1])?;
+    if bounds.len() != 1 {
+        return Err(LispError::new("only one-dimensional safearrays are supported here"));
+    }
     let mut count: usize = 1;
     for (lo, hi) in &bounds {
         let n = usize::try_from(i64::from(*hi) - i64::from(*lo) + 1).unwrap_or(usize::MAX);
@@ -904,10 +948,9 @@ pub fn safearray_fill(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispErr
     arity(&a, 2, 2)?;
     let (_, data) = safearray(&a[0])?;
     let values = a[1].to_vec();
-    for v in &values {
-        if holds_array(v, &data)? {
-            return Err(LispError::new("a safearray cannot hold itself"));
-        }
+    // The whole list is checked as one value: a part shared by many of its elements is walked once.
+    if holds_array(&a[1], &data)? {
+        return Err(LispError::new("a safearray cannot hold itself"));
     }
     let mut elems = data.lock().map_err(|_| LispError::new("the safearray is unavailable"))?;
     if values.len() != elems.len() {
@@ -929,6 +972,8 @@ pub fn safearray_to_list(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, Lisp
 /// `(vlax-make-variant value [type])`: a variant holding the value; the type is worked out from the value when not given.
 pub fn make_variant(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     arity(&a, 1, 2)?;
+    // A variant is memory the routine holds: it counts against the run's budget like text does.
+    charge_bytes(std::mem::size_of::<Vla>())?;
     let vt = match a.get(1) {
         Some(Value::Int(t)) => *t,
         Some(v) => return Err(LispError::bad_arg("fixp", v)),
@@ -955,7 +1000,7 @@ pub fn variant_value(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispErro
     }
 }
 
-/// `(vla-collection->list coll)`: the objects of a collection, as the `vlax-for` loop walks them.
+/// `(cadcraft-vla-collection->list coll)` (CADCraft's own name, not a `vla-` one): the objects of a collection, as the `vlax-for` loop walks them.
 pub fn collection_to_list(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     arity(&a, 1, 1)?;
     let o = object(&a[0])?;
@@ -1035,7 +1080,8 @@ pub fn install_constants(env: &mut Env) {
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use super::{Elements, HOLD_NODES, Value, Vla, holds_array};
+    use super::{Coll, Elements, HOLD_NODES, Ids, Key, Value, Vla, doubles, holds_array, point_of, safearray};
+    use crate::lisp::value::take_work;
 
     /// An array of one element, which holds `inner`.
     fn wrap(inner: Value) -> Value {
@@ -1088,5 +1134,71 @@ mod tests {
             w = Value::Vla(Arc::new(Vla::SafeArray { vt: 12, bounds: vec![(0, 1)], data }));
         }
         assert_eq!(holds_array(&w, &bottom).ok(), Some(true));
+    }
+
+    #[test]
+    fn the_walk_counts_its_nodes_as_work_and_a_shared_part_once() {
+        let target = fresh();
+        let big = chain(2_000);
+        take_work();
+        assert_eq!(holds_array(&big, &target).ok(), Some(false));
+        let single = take_work();
+        // The walk is work the interpreter's step limit sees.
+        assert!(single >= 2_000, "{single}");
+        // A hundred elements that all share the one structure cost about one walk, not a hundred.
+        let many = Value::list(vec![big; 100]);
+        assert_eq!(holds_array(&many, &target).ok(), Some(false));
+        let all = take_work();
+        assert!(all < 2 * single, "{all} vs {single}");
+    }
+
+    #[test]
+    fn a_function_body_that_holds_the_array_is_found() {
+        use crate::lisp::value::Func;
+        let bottom = Arc::new(Mutex::new(vec![Value::Int(7)]));
+        let arr = Value::Vla(Arc::new(Vla::SafeArray { vt: 12, bounds: vec![(0, 0)], data: bottom.clone() }));
+        let f = Value::Func(Arc::new(Func { name: None, params: Vec::new(), locals: Vec::new(), body: Value::list(vec![arr]) }));
+        assert_eq!(holds_array(&f, &bottom).ok(), Some(true));
+        assert_eq!(holds_array(&f, &fresh()).ok(), Some(false));
+    }
+
+    /// A chain of `levels` variants around a three-double safearray.
+    fn variant_chain(levels: usize) -> Value {
+        let mut v = Value::Vla(Arc::new(Vla::SafeArray { vt: 5, bounds: vec![(0, 2)], data: doubles(&[1.0, 2.0, 3.0]) }));
+        for _ in 0..levels {
+            v = Value::Vla(Arc::new(Vla::Variant { vt: 12, value: v }));
+        }
+        v
+    }
+
+    #[test]
+    fn a_million_deep_variant_chain_is_looked_through_without_recursion() {
+        // Run on the test thread's own stack: a recursive unwrap would overflow it.
+        let v = variant_chain(1_000_000);
+        assert_eq!(point_of(&v), Some(vec![1.0, 2.0, 3.0]));
+        let (bounds, data) = safearray(&v).unwrap();
+        assert_eq!(bounds, vec![(0, 2)]);
+        assert_eq!(data.lock().unwrap().len(), 3);
+        drop(v);
+        // A chain with no safearray at its end is refused, not recursed either.
+        let mut hollow = Value::Int(1);
+        for _ in 0..1_000_000 {
+            hollow = Value::Vla(Arc::new(Vla::Variant { vt: 12, value: hollow }));
+        }
+        assert!(safearray(&hollow).is_err());
+        assert_eq!(point_of(&hollow), None);
+    }
+
+    #[test]
+    fn the_session_runs_out_of_object_ids_instead_of_repeating_one() {
+        let mut ids = Ids::default();
+        let first = ids.id(1, Key::Space(Coll::Model)).unwrap();
+        assert_eq!(ids.id(1, Key::Space(Coll::Model)).unwrap(), first, "the same object keeps its number");
+        ids.next = i32::MAX;
+        assert!(ids.id(1, Key::Space(Coll::Paper)).is_err(), "a new object gets no repeated number");
+        assert_eq!(ids.id(1, Key::Space(Coll::Model)).unwrap(), first, "numbers already given stay valid");
+        // The same object in another drawing is another object with its own number.
+        let mut ids = Ids::default();
+        assert_ne!(ids.id(1, Key::Space(Coll::Model)).unwrap(), ids.id(2, Key::Space(Coll::Model)).unwrap());
     }
 }

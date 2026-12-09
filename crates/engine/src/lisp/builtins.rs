@@ -340,7 +340,7 @@ static BUILTINS: &[Builtin] = &[
     ctx!("VLAX-SAFEARRAY-PUT-ELEMENT", vla::safearray_put_element),
     ctx!("VLAX-SAFEARRAY-GET-U-BOUND", vla::safearray_u_bound),
     ctx!("VLAX-SAFEARRAY-GET-L-BOUND", vla::safearray_l_bound),
-    ctx!("VLA-COLLECTION->LIST", vla::collection_to_list),
+    ctx!("CADCRAFT-VLA-COLLECTION->LIST", vla::collection_to_list),
     special!("VLAX-FOR", Special::VlaxFor),
 ];
 

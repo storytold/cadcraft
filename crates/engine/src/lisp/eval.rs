@@ -524,8 +524,8 @@ impl Machine {
                 self.state = State::Eval(args.car());
             }
             Special::VlaxFor => {
-                // (vlax-for var collection expr...) is (foreach var (vla-collection->list collection) expr...).
-                let items = Value::list([Value::sym("VLA-COLLECTION->LIST"), args.cdr().car()]);
+                // (vlax-for var collection expr...) is (foreach var (cadcraft-vla-collection->list collection) expr...).
+                let items = Value::list([Value::sym("CADCRAFT-VLA-COLLECTION->LIST"), args.cdr().car()]);
                 let form = Value::cons(Value::sym("FOREACH"), Value::cons(args.car(), Value::cons(items, args.cdr().cdr())));
                 self.state = State::Eval(form);
             }
