@@ -956,6 +956,203 @@ fn a_plot_style_linetype_from_the_library_keeps_its_text_inside_a_viewport() {
     }
 }
 
+/// A viewport far from the origin loses the size of its model window to rounding (both x edges
+/// of a 1 x 1 area at 1e16 are 1e16): the window mapped back to paper is a point, which a line the
+/// clip keeps does not meet. A block object the viewport shows is drawn all the same (#3898).
+#[test]
+fn a_viewport_window_that_rounds_to_nothing_culls_nothing() {
+    let points = |with_line: bool| {
+        let mut d = Drawing::new_metric();
+        let mut blk = cadcraft_doc::Block::new("B");
+        if with_line {
+            blk.entities.push(block_line(1, Vec2::new(0.25, 0.0), Vec2::new(0.5, 0.0)));
+        }
+        d.blocks.insert("B".into(), std::sync::Arc::new(blk));
+        let EntityKind::Insert(mut ins) = insert_of("B") else { panic!("an insert") };
+        ins.insert = Vec3::new(1e16, 0.0, 0.0);
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+        let paper = Space::Paper("Layout1".into());
+        d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(50.0, 50.0), 1.0, 1.0, Vec2::new(1e16, 0.0), 1.0, 2))).unwrap();
+        viewport_point_count(&d, &paper, &Options::default(), false)
+    };
+    assert!(points(true) > points(false), "the line the clip keeps is culled");
+}
+
+/// A spline whose weights are so small that the evaluator returns its unnormalised sum draws
+/// where its control box is not: it is not culled by that box (#3898). A block line puts the
+/// reference through the top-level filter.
+#[test]
+fn a_spline_with_tiny_weights_is_not_culled_by_its_control_box() {
+    let points = |tiny: bool| {
+        let mut d = Drawing::new_metric();
+        let mut blk = cadcraft_doc::Block::new("B");
+        blk.entities.push(block_line(1, Vec2::new(1.0, 0.0), Vec2::new(1.1, 0.0)));
+        if tiny {
+            let mut s = cadcraft_geom::Spline::from_control(vec![Vec2::new(1e301, 0.0), Vec2::new(2e301, 0.0)], 1);
+            s.weights = vec![1e-301, 1e-301];
+            blk.entities.push(block_entity(2, Common::default(), EntityKind::Spline(s)));
+        }
+        d.blocks.insert("B".into(), std::sync::Arc::new(blk));
+        d.add(&Space::Model, Common::default(), insert_of("B")).unwrap();
+        let paper = small_viewport(&mut d, Vec2::new(1.5, 0.0));
+        viewport_point_count(&d, &paper, &Options::default(), false)
+    };
+    assert!(points(true) > points(false), "the spline's run inside the window is culled");
+}
+
+/// A first knot span just over 1e-300 wide: the evaluator's denominators are rounded differences
+/// and can come out at or under 1e-300 at some samples, which are the origin. The span must have
+/// a margin over 1e-300 to be culled by the control box (#3898).
+#[test]
+fn a_spline_with_a_knot_span_just_over_the_evaluators_limit_is_not_culled_by_its_control_box() {
+    let (a, b) = (-5.635893413755334e-301, 4.364106586244667e-301);
+    let points = |with_spline: bool| {
+        let mut d = Drawing::new_metric();
+        let mut blk = cadcraft_doc::Block::new("B");
+        // A line near the origin puts the reference through the top-level filter, which measures
+        // the spline by sampling.
+        blk.entities.push(block_line(2, Vec2::new(1.0, 0.0), Vec2::new(1.1, 0.0)));
+        if with_spline {
+            let s = cadcraft_geom::Spline {
+                degree: 1,
+                knots: vec![a, a, b, b],
+                control: vec![Vec2::new(1000.0, 0.0), Vec2::new(2000.0, 0.0)],
+                ..Default::default()
+            };
+            assert!(s.is_valid(), "the spline is accepted");
+            blk.entities.push(block_entity(1, Common::default(), EntityKind::Spline(s)));
+        }
+        d.blocks.insert("B".into(), std::sync::Arc::new(blk));
+        d.add(&Space::Model, Common::default(), insert_of("B")).unwrap();
+        // The window around the origin, not around the control points.
+        let paper = small_viewport(&mut d, Vec2::ZERO);
+        viewport_point_count(&d, &paper, &Options::default(), false)
+    };
+    assert!(points(true) > points(false), "the spline's stroke to the origin is culled");
+}
+
+/// A spline whose weights overflow the weighted sum of the evaluator (all `f64::MAX`) evaluates to
+/// the block origin at some samples, with control points inside the unit box: the strokes to the
+/// origin are drawn, so the control box does not hold what the spline draws. A spline with
+/// weights is not culled by it (#3898).
+#[test]
+fn a_spline_with_huge_weights_is_not_culled_by_its_control_box() {
+    let points = |with_spline: bool| {
+        let mut d = Drawing::new_metric();
+        let mut blk = cadcraft_doc::Block::new("B");
+        if with_spline {
+            let control = vec![Vec2::new(0.1, 0.1), Vec2::new(0.3, 0.5), Vec2::new(0.5, 0.1)];
+            let s = cadcraft_geom::Spline {
+                degree: 2,
+                knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                control,
+                weights: vec![f64::MAX; 3],
+                ..Default::default()
+            };
+            assert!(s.is_valid(), "the spline is accepted");
+            blk.entities.push(block_entity(1, Common::default(), EntityKind::Spline(s)));
+        }
+        d.blocks.insert("B".into(), std::sync::Arc::new(blk));
+        let EntityKind::Insert(mut ins) = insert_of("B") else { panic!("an insert") };
+        ins.scale = Vec3::new(100.0, 100.0, 100.0);
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+        // The window x, y -5..5 (the control box, scaled, is 10..50).
+        let paper = Space::Paper("Layout1".into());
+        d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(50.0, 50.0), 10.0, 10.0, Vec2::ZERO, 10.0, 2))).unwrap();
+        viewport_point_count(&d, &paper, &Options::default(), false)
+    };
+    assert!(points(true) > points(false), "the spline's strokes to the origin are culled");
+}
+
+/// A spline whose last knot span is empty evaluates to the block origin at the end of its domain,
+/// the basis functions being all zero there: the stroke to the origin is drawn, so the control box
+/// does not hold what the spline draws and it is not culled by it (#3898).
+#[test]
+fn a_spline_with_an_empty_last_knot_span_is_not_culled_by_its_control_box() {
+    let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    assert!(spline_stroke_points(true, &knots) > spline_stroke_points(false, &knots), "the spline's stroke across the window is culled");
+}
+
+/// The same for a first knot span narrower than the evaluator's 1e-300 (its start is the origin).
+#[test]
+fn a_spline_with_a_tiny_first_knot_span_is_not_culled_by_its_control_box() {
+    let knots = [0.0, 0.0, 0.0, 1e-301, 1.0, 1.0, 1.0];
+    assert!(spline_stroke_points(true, &knots) > spline_stroke_points(false, &knots), "the spline's stroke across the window is culled");
+}
+
+/// The same for knots whose differences overflow: the basis denominators are infinite, so the
+/// first sample is the origin.
+#[test]
+fn a_spline_with_overflowing_knot_differences_is_not_culled_by_its_control_box() {
+    let knots = [-1e308, -1e308, 0.0, 1e308, 1e308, 1e308];
+    assert!(spline_stroke_points(true, &knots) > spline_stroke_points(false, &knots), "the spline's stroke across the window is culled");
+}
+
+/// The points a block holding (or not) the spline of degree 2, `knots` and the first control
+/// points of (100, 100), (101, 101), (102, 100), (103, 100) draws in a viewport around (50, 50).
+fn spline_stroke_points(with_spline: bool, knots: &[f64]) -> usize {
+    let mut d = Drawing::new_metric();
+    let mut blk = cadcraft_doc::Block::new("B");
+    if with_spline {
+        let controls = [(100.0, 100.0), (101.0, 101.0), (102.0, 100.0), (103.0, 100.0)].map(|(x, y)| Vec2::new(x, y));
+        let s = cadcraft_geom::Spline { degree: 2, knots: knots.to_vec(), control: controls[..knots.len() - 3].to_vec(), ..Default::default() };
+        assert!(s.is_valid(), "the knot vector is accepted");
+        blk.entities.push(block_entity(1, Common::default(), EntityKind::Spline(s)));
+    }
+    d.blocks.insert("B".into(), std::sync::Arc::new(blk));
+    d.add(&Space::Model, Common::default(), insert_of("B")).unwrap();
+    let paper = small_viewport(&mut d, Vec2::new(50.0, 50.0));
+    viewport_point_count(&d, &paper, &Options::default(), false)
+}
+
+/// Once the build is cancelled, a block's remaining copies and objects are not visited: each
+/// would read its geometry for the cull (a spline's control points) for a list the caller
+/// discards. Calls `insert` directly, since `entity` stops a cancelled build before it.
+#[test]
+fn a_cancelled_build_stops_visiting_a_block_before_it_culls() {
+    let mut d = Drawing::new_imperial();
+    let mut blk = cadcraft_doc::Block::new("B");
+    for i in 0..10u64 {
+        blk.entities.push(block_line(i + 1, Vec2::new(100.0 + i as f64, 100.0), Vec2::new(101.0 + i as f64, 100.0)));
+    }
+    d.blocks.insert("B".into(), std::sync::Arc::new(blk));
+    let EntityKind::Insert(mut ins) = insert_of("B") else { panic!("an insert") };
+    (ins.cols, ins.col_spacing) = (50, 1.0);
+    let e = block_entity(99, Common::default(), EntityKind::Insert(ins.clone()));
+    let visits = |opts: &Options| {
+        let (points, prims, dashes) =
+            (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+        let loops = std::sync::OnceLock::new();
+        let mut b = Builder {
+            list: DisplayList::default(),
+            opts,
+            plotting: false,
+            styles: None,
+            named: None,
+            shared_budget: None,
+            transparency: 0,
+            points: &points,
+            max_points: MAX_DISPLAY_POINTS,
+            prims: &prims,
+            max_prims: MAX_DISPLAY_PRIMS,
+            dashes: &dashes,
+            max_dashes: MAX_DASH_ELEMENTS,
+            loops: &loops,
+            fade: None,
+        };
+        let window = Bounds2::from_points([Vec2::new(0.0, 0.0), Vec2::new(10.0, 10.0)]);
+        let cull = Cull::new(&d, window, &Mat3::IDENTITY);
+        let ctx = Ctx { cull: Some(&cull), ..crate::pipeline::top_ctx(&d, Mat3::IDENTITY, cadcraft_doc::Handle(99), &[], &[]) };
+        let ink = Ink { rgb: cadcraft_color::Rgb(255, 255, 255), aci7: true, aci: 7 };
+        crate::blocks::insert(&mut b, &ctx, &e, &ins, ink, 0);
+        b.list.expanded
+    };
+    let whole = visits(&Options::default());
+    assert_eq!(whole, 50 * 11, "every copy and object is visited when the build goes on");
+    let cancelled = Options { cancel: Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true))), ..Default::default() };
+    assert!(visits(&cancelled) < whole, "a cancelled build goes on visiting the block");
+}
+
 /// Linetype text that the build does not draw (text or linetypes off in the options) keeps nothing
 /// in a block: 10,000 GAS lines below the window are culled, and a build with room for 500 points
 /// draws the viewport whole.
@@ -1012,7 +1209,8 @@ fn a_wide_plot_style_line_in_a_block_shows_its_strip_inside_a_viewport() {
             EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(x, 0.0, 0.0), b: Vec3::new(x, 100.0, 0.0) }),
         )
     };
-    // A wide line whose style sets no line ends is drawn as it is, without an outline: still culled.
+    // A wide line whose style sets no line ends is drawn as it is, without an outline. Its centreline
+    // is outside the clip area either way, so only the many lines of the loop below show the cull.
     let object_ends = |x: f64| (Common { color: Color::Index(3), ..Default::default() }, wide(x).1);
     // The object's own 2.11 mm width, with square ends from its style: the strip shows.
     let own_width = |x: f64| (Common { color: Color::Index(5), lineweight: cadcraft_doc::Lineweight::Mm100(211), ..Default::default() }, wide(x).1);
@@ -1080,6 +1278,29 @@ fn viewport_block_culling_on_all_cores_matches_one_thread() {
     assert!(!screen.truncated, "the build was spent by block contents outside the viewport");
     assert_eq!(viewport_points(&screen), viewport_points(&plot_within(&d, &paper, 500)));
     assert_eq!(viewport_points(&screen).len(), 1);
+}
+
+/// The viewport contents built on all cores keep a block line whose linetype text alone reaches
+/// the window, as on one thread (#3898): every chunk culls with the drawing's decorated linetypes.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn viewport_decorated_linetypes_on_all_cores_match_one_thread() {
+    let points = |subject: bool, plotting: bool| {
+        let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::ZERO, b: Vec3::new(20.0, 0.0, 0.0) });
+        let own = Common { linetype: "GAS".into(), ..Default::default() };
+        let (mut d, paper) =
+            nested_subject(subject.then_some((own, line)), Common::default(), 10.0, |d: &mut Drawing| d.linetypes.push(gas_text_linetype()));
+        // Enough model objects for the parallel path (screen builds), all outside the window.
+        for i in 0..(2 * crate::pipeline::PARALLEL_CHUNK) {
+            let x = 1000.0 + i as f64;
+            d.add(&Space::Model, Common::default(), EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(x, 0.0, 0.0), b: Vec3::new(x, 1.0, 0.0) }))
+                .unwrap();
+        }
+        viewport_point_count(&d, &paper, &Options::default(), plotting)
+    };
+    // Plots are built on one thread, screen builds on all cores.
+    assert!(points(true, true) > points(false, true), "one thread leaves the linetype text out");
+    assert_eq!(points(true, false), points(true, true), "all cores and one thread differ");
 }
 
 fn text_doc(style_font: &str, value: &str) -> Drawing {

@@ -121,6 +121,13 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
     // approximate (text, dimensions).
     let mbox = Bounds2::from_points(area.corners().map(|p| vp.paper_to_model(p)));
     let win = mbox.expand(mbox.width().max(mbox.height()) * 0.05);
+    // Block contents are culled to the same window, on paper: the model box of a viewport far from
+    // the origin can lose its size to rounding (both x edges of a 1 x 1 area at 1e16 are 1e16), and
+    // the window mapped back then misses what the clip would keep. A window that does not cover
+    // the area when mapped back culls nothing.
+    let cull_win = if Bounds2::from_points(win.corners().map(|c| xf.apply(c))).contains_box(&area) { win } else { Bounds2::EMPTY };
+    // Whether any linetype of the drawing is decorated: the same for every chunk of the build.
+    let decorated = d.linetypes.iter().any(crate::decorated);
     // PSLTSCALE on: model-space dashes are scaled so they measure the same on paper as in
     // paper space, whatever the viewport scale.
     let lt_factor = if d.header.i64("PSLTSCALE", 1) != 0 { 1.0 / s } else { 1.0 };
@@ -178,7 +185,7 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
                         fade,
                     };
                     // Each thread culls to the same window with block bounds of its own.
-                    let cull = Cull::new(d, win, &xf);
+                    let cull = Cull::with(d, cull_win, &xf, decorated);
                     let c = content_ctx(d, vp, xf, lt_factor, &cull);
                     for me in chunk.iter().filter(|me| seen(&cull, me, &win)) {
                         entity(&mut part, &c, me);
@@ -189,7 +196,7 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
             sub.join(parts);
         }
     } else {
-        let cull = Cull::new(d, win, &xf);
+        let cull = Cull::with(d, cull_win, &xf, decorated);
         let c = content_ctx(d, vp, xf, lt_factor, &cull);
         for me in d.model.iter().filter(|me| seen(&cull, me, &win)) {
             entity(&mut sub, &c, me);

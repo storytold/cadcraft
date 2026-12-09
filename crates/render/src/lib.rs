@@ -181,7 +181,7 @@ impl Fade {
 /// shape in a block ([`Cull::boxed`]) whose box, through the transform it is drawn with, misses the
 /// window is not built, where it used to be built whole and clipped away (#1719), unless it draws
 /// past its box (text or shapes of its linetype, wide ends from a plot style: `draws_past_box` in
-/// `blocks.rs`). A spline is culled by the box of its control points. Anything else in a block is
+/// `blocks.rs`). A spline without weights whose knots are well formed ([`knots_normalise`]) is culled by the box of its control points. Anything else in a block is
 /// drawn as before, a nested reference having its own shapes culled in turn; an object it can't
 /// measure is built.
 struct Cull<'a> {
@@ -200,13 +200,47 @@ pub(crate) fn decorated(lt: &cadcraft_doc::Linetype) -> bool {
     lt.pattern.iter().any(|el| el.text.is_some() || el.shape.is_some())
 }
 
+/// Whether the basis functions of the valid spline `s` add up to 1 wherever it is evaluated, so
+/// that each sample is a convex combination of its control points. The evaluator divides by sums
+/// of knot differences, each about the width of the span being evaluated, and by the sum of the
+/// basis functions, and takes a sum of at most 1e-300 as zero, or one that overflows to infinity,
+/// as the differences of a knot vector spanning more than `f64::MAX` do: a sample is then the
+/// unnormalised sum, a point such as the origin that the control box does not hold. So the span
+/// at the end of the domain and each span of the domain of positive width must be wider than `MIN_SPAN`, well
+/// above 1e-300 because the evaluator's differences are rounded and can come out a few ulps under
+/// the span's width, and the knots' range finite with room to spare. A spline that is not valid is
+/// drawn as its control polygon, which the box holds. Only a spline without weights is culled by
+/// its box (weights can overflow or underflow the weighted sum the same way); see
+/// [`Cull::reaches`].
+fn knots_normalise(s: &cadcraft_geom::Spline) -> bool {
+    const MIN_SPAN: f64 = 1e-200;
+    if !s.is_valid() {
+        return true;
+    }
+    let range = s.knots.last().copied().unwrap_or(0.0) - s.knots.first().copied().unwrap_or(0.0);
+    if !(range.is_finite() && range <= f64::MAX / 2.0) {
+        return false;
+    }
+    let Some(domain) = s.knots.get(s.degree..=s.control.len()) else { return false };
+    let wide = |w: &[f64]| matches!(w, [a, b] if b - a > MIN_SPAN);
+    let positive = |w: &[f64]| matches!(w, [a, b] if b - a > 0.0);
+    domain.windows(2).last().is_some_and(wide) && domain.windows(2).filter(|w| positive(w)).all(wide)
+}
+
 impl<'a> Cull<'a> {
     /// Culling drawing `d` to model window `win` drawn through `xf`. A window whose corners don't
     /// all stay finite through `xf` culls nothing: the box of those that do covers only part of it.
+    #[cfg(test)]
     fn new(d: &'a Drawing, win: Bounds2, xf: &Mat3) -> Self {
+        Self::with(d, win, xf, d.linetypes.iter().any(decorated))
+    }
+
+    /// [`Cull::new`] with `decorated_linetypes` (whether some linetype of `d` is decorated) worked
+    /// out once by the caller, which makes many of them for one drawing.
+    fn with(d: &'a Drawing, win: Bounds2, xf: &Mat3, decorated_linetypes: bool) -> Self {
         let corners = win.corners().map(|c| xf.apply(c));
         let win = (!win.is_empty() && corners.iter().all(|c| c.is_finite())).then(|| Bounds2::from_points(corners));
-        Cull { d, win, blocks: std::cell::RefCell::new(Default::default()), decorated_linetypes: d.linetypes.iter().any(decorated) }
+        Cull { d, win, blocks: std::cell::RefCell::new(Default::default()), decorated_linetypes }
     }
 
     /// The box of what `e` draws at nesting depth `depth` ([`cadcraft_doc::entity_bounds`]).
@@ -220,9 +254,10 @@ impl<'a> Cull<'a> {
     fn reaches(&self, e: &Entity, xf: &Mat3, depth: usize) -> bool {
         let Some(win) = self.win else { return true };
         let eb = match &e.kind {
-            // Its control points' box, which holds the curve when every weight is positive: the
-            // spline's own box is sampled and can fall short of a bulge (#1719).
-            EntityKind::Spline(s) if s.weights.iter().all(|w| w.is_finite() && *w > 0.0) && s.control.iter().all(|c| c.is_finite()) => {
+            // Its control points' box, which holds the curve of a spline without weights whose knots
+            // are well formed ([`knots_normalise`]): the spline's own box is sampled and can fall
+            // short of a bulge (#1719). A spline with weights is built and clipped.
+            EntityKind::Spline(s) if s.weights.is_empty() && s.control.iter().all(|c| c.is_finite()) && knots_normalise(s) => {
                 Bounds2::from_points(s.control.iter().copied())
             }
             _ if Self::boxed(e) => self.bounds(e, depth),

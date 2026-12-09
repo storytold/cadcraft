@@ -129,6 +129,12 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
                         stop = true;
                         break;
                     }
+                    // A cancelled build draws nothing more: stop before the cull reads geometry
+                    // (a spline's control points) for each of the copies and objects left.
+                    if target.opts.cancelled() {
+                        stop = true;
+                        break;
+                    }
                     // Attribute definitions inside blocks are not drawn (the reference's attributes
                     // are), except a constant one: its value draws with the block's geometry.
                     if let EntityKind::AttDef(a) = &be.kind {
