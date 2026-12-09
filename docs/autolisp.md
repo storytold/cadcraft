@@ -236,27 +236,26 @@ and [`vlax-safearray-fill`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD
   name is not a function here: calling it is "no function definition". `boundp` is nil for every `vla-` name, because it asks only about
   variables (the vla names are functions, not variables). This subset has no `fboundp`.
 - **Properties:** `Handle`, `ObjectID`, `OwnerID`, `Layer`, `Linetype`, `Color`, `Center`,
-  `InsertionPoint`, `StartPoint`, `EndPoint`, `Normal`, `Radius`, `Height`, `Rotation`,
-  `Thickness`, `TextString`. Point properties are WCS (as `entget` gives them) and return a
-  variant of a three-double safearray; a put takes that variant or a list of two or three numbers.
-  The drawing leaves out a group that holds its default, so a property the entity's list does not
-  carry reads as its default: `Color` 256 (ByLayer), `Linetype` "BYLAYER", `Thickness` and
-  `Rotation` 0.0; `vlax-property-available-p` is T for them on an entity that has the property.
-  `Thickness` is a property of a LINE, POINT, CIRCLE, ARC or TEXT (the kinds the drawing keeps one
-  for). `Normal` is read only, and only on an entity whose list carries it: the drawing does not
-  keep an extrusion for most kinds, so there is no default to give. A `Rotation` is read from the first group 50, before the column groups an MTEXT
-  may carry. An MTEXT's `TextString` is its whole text (its 250-character chunks joined), and a put
-  replaces all of it; the drawing's caret encoding of an MTEXT (`^ `, `^I`, `^J`) is undone, so the
-  property is the text itself. Putting a `Color` index replaces a true colour the entity had. Layer and
-  linetype names compare without regard to case. A colour or linetype the entity's list does not
-  carry yet is inserted right after its layer group, inside the entity's common part, because a
-  group placed after the subclass marker is not read back (storytold/cadcraft#3964); a thickness,
-  thickness goes at the end of the list and a rotation before an MTEXT's column groups, and the
-  read-back checks that the drawing kept it. A value the drawing would turn into another one is
-  refused before the entity is touched: a number that is not finite, a `Radius` or `Height` of zero
-  or less, a `Color` outside 0 to 256. `vla-put-Layer` with a layer the drawing does not have makes
-  the layer, as `entmod` does (AutoCAD raises an error); the new layer is undone with the put. `vlax-property-available-p` takes the optional third argument: with it true, the property
-  must also be one that can be changed.
+  `InsertionPoint`, `StartPoint`, `EndPoint`, `Radius`, `Height` and `TextString` (of a TEXT).
+  Point properties are WCS (as `entget` gives them) and return a variant of a three-double
+  safearray; a put takes that variant or a list of two or three numbers. The drawing leaves out a
+  group that holds its default, so `Color` reads 256 (ByLayer) and `Linetype` "BYLAYER" when the
+  entity's list gives neither. `Rotation`, `Thickness`, `Normal` and the text of an MTEXT are not
+  properties here (a follow-up): a get, a put or `vlax-property-available-p` of one is the same
+  error or nil as for any name that is no property, and the entity is not touched. Putting a
+  `Color` index replaces a true colour the entity had. Layer and linetype names compare without
+  regard to case. A colour or linetype the entity's list does not carry yet is inserted right after
+  its layer group, inside the entity's common part, because a group placed after the subclass
+  marker is not read back (storytold/cadcraft#3964); the read-back after a put checks that the
+  drawing kept the value. A value the drawing would turn into another one is refused before the
+  entity is touched: a number that is not finite, a `Radius` or `Height` of zero or less, a
+  `Height` below 1e-9 (the smallest the reader keeps), a `Color` outside 0 to 256. `vla-put-Layer`
+  with a layer the drawing does not have makes the layer, as `entmod` does (AutoCAD raises an
+  error); the new layer is undone with the put. `vlax-property-available-p` takes the optional
+  third argument: with it true, the property must also be one that can be changed. An entity in a
+  block definition is in the drawing (it is not erased, and its properties read); it has no owner
+  collection here, so `vla-get-OwnerID` raises "the object is in a block definition", and a put raises
+  an error that names the block definition (the entity is not changed: `entmod` reaches model space and layouts only).
 - **Writes:** a put changes the entity through the same path as `entmod` (validation, the drawing
   change, and the undo of the routine or command it runs in). A put on an entity on a locked layer
   raises "the object is on a locked layer"; `entmod` itself does not refuse locked layers, so

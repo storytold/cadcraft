@@ -446,40 +446,6 @@ fn model_space_and_paper_space_are_different_objects() {
 }
 
 #[test]
-fn a_property_at_its_default_is_read_and_written() {
-    let mut s = session();
-    // The drawing leaves out a group that holds its default: the property is still there.
-    lisp(&mut s, "(entmake '((0 . \"TEXT\") (10 0 0 0) (40 . 2.5) (1 . \"hi\"))) (setq tx (vlax-ename->vla-object (entlast)))").unwrap();
-    lisp(&mut s, "(entmake '((0 . \"CIRCLE\") (10 5 5 0) (40 . 2.0))) (setq c (vlax-ename->vla-object (entlast)))").unwrap();
-    lisp(&mut s, "(setq l (vlax-ename->vla-object (entnext nil)))").unwrap();
-    assert!(is_t(&mut s, "(vlax-property-available-p l 'Thickness)"));
-    assert!(is_t(&mut s, "(= (vla-get-Thickness l) 0.0)"));
-    assert!(is_t(&mut s, "(= (vla-get-Rotation tx) 0.0)"));
-    // A normal has no default: the drawing keeps it for few kinds, so it is read only where the list has it.
-    assert!(!is_t(&mut s, "(vlax-property-available-p c 'Normal)"));
-    assert!(lisp(&mut s, "(vla-get-Normal c)").is_err());
-    assert!(lisp(&mut s, "(vla-put-Normal c '(0 0 -1))").unwrap_err().contains("no function definition"));
-    assert!(lisp(&mut s, "(vlax-put-property c 'Normal '(0 0 -1))").unwrap_err().contains("read-only"));
-    // Writing it stores it, and the drawing keeps it.
-    lisp(&mut s, "(vla-put-Thickness l 3.0) (vla-put-Rotation tx 0.5)").unwrap();
-    assert!(is_t(&mut s, "(= (vla-get-Thickness l) 3.0)"));
-    assert!(is_t(&mut s, "(= (vla-get-Rotation tx) 0.5)"));
-    assert!(is_t(&mut s, "(= (cdr (assoc 50 (entget (vlax-vla-object->ename tx)))) 0.5)"));
-}
-
-#[test]
-fn a_long_mtext_reads_and_writes_its_whole_text() {
-    let mut s = session();
-    let long = "x".repeat(300);
-    lisp(&mut s, &format!("(entmake '((0 . \"MTEXT\") (10 0 0 0) (40 . 2.5) (1 . \"{long}\"))) (setq m (vlax-ename->vla-object (entlast)))"))
-        .unwrap();
-    assert!(is_t(&mut s, "(= (strlen (vla-get-TextString m)) 300)"));
-    // A new text replaces the whole old one, not only its last chunk.
-    lisp(&mut s, "(vla-put-TextString m \"hi\")").unwrap();
-    assert!(is_t(&mut s, "(equal (vla-get-TextString m) \"hi\")"));
-}
-
-#[test]
 fn layer_and_linetype_names_ignore_case_and_a_new_colour_replaces_a_true_colour() {
     let mut s = session();
     lisp(&mut s, "(setq o (vlax-ename->vla-object (entlast)))").unwrap();
@@ -531,26 +497,94 @@ fn a_value_the_drawing_would_change_is_refused_before_the_entity_is_touched() {
 }
 
 #[test]
-fn an_mtext_with_a_caret_reads_back_as_written() {
-    let mut s = session();
-    lisp(&mut s, "(entmake '((0 . \"MTEXT\") (10 0 0 0) (40 . 2.5) (1 . \"x\"))) (setq m (vlax-ename->vla-object (entlast)))").unwrap();
-    lisp(&mut s, "(vla-put-TextString m \"1^2\ttab\")").unwrap();
-    assert!(is_t(&mut s, "(equal (vla-get-TextString m) \"1^2\ttab\")"));
-}
-
-#[test]
-fn a_thickness_is_a_property_only_of_the_kinds_that_keep_one() {
-    let mut s = session();
-    lisp(&mut s, "(entmake '((0 . \"MTEXT\") (10 0 0 0) (40 . 2.5) (1 . \"x\"))) (setq m (vlax-ename->vla-object (entlast)))").unwrap();
-    assert!(!is_t(&mut s, "(vlax-property-available-p m 'Thickness)"));
-    assert!(lisp(&mut s, "(vla-put-Thickness m 5.0)").unwrap_err().contains("not available"));
-}
-
-#[test]
 fn a_point_that_is_not_finite_is_refused_before_the_entity_is_touched() {
     let mut s = session();
     lisp(&mut s, "(setq o (vlax-ename->vla-object (entnext nil)))").unwrap();
     let err = lisp(&mut s, "(vla-put-EndPoint o (list 1.0 (/ 1.0e200 1.0e-200) 0.0))").unwrap_err();
     assert!(err.contains("finite"), "{err}");
     assert!(is_t(&mut s, "(equal (vlax-safearray->list (vlax-variant-value (vla-get-EndPoint o))) '(10.0 0.0 0.0))"));
+}
+
+#[test]
+fn a_dropped_property_is_an_unknown_one() {
+    let mut s = session();
+    lisp(&mut s, "(entmake '((0 . \"TEXT\") (10 0 0 0) (40 . 2.5) (1 . \"hi\"))) (setq tx (vlax-ename->vla-object (entlast)))").unwrap();
+    lisp(&mut s, "(entmake '((0 . \"CIRCLE\") (10 5 5 0) (40 . 2.0))) (setq c (vlax-ename->vla-object (entlast)))").unwrap();
+    let before = lisp(&mut s, "(entget (vlax-vla-object->ename tx))").unwrap();
+    for name in ["Rotation", "Thickness", "Normal"] {
+        // As a function name, as a generic get, as a generic put and as an availability question: the
+        // same answer as for a name that is no property, and the entity is untouched.
+        let bogus = "Bogus";
+        let get = lisp(&mut s, &format!("(vlax-get-property tx '{name})")).unwrap_err();
+        let get_bogus = lisp(&mut s, &format!("(vlax-get-property tx '{bogus})")).unwrap_err();
+        assert_eq!(get.to_uppercase().replace(&name.to_uppercase(), "X"), get_bogus.to_uppercase().replace(&bogus.to_uppercase(), "X"));
+        let put = lisp(&mut s, &format!("(vlax-put-property tx '{name} 1.0)")).unwrap_err();
+        let put_bogus = lisp(&mut s, &format!("(vlax-put-property tx '{bogus} 1.0)")).unwrap_err();
+        assert_eq!(put.to_uppercase().replace(&name.to_uppercase(), "X"), put_bogus.to_uppercase().replace(&bogus.to_uppercase(), "X"));
+        assert!(lisp(&mut s, &format!("(vla-get-{name} tx)")).unwrap_err().contains("no function definition"));
+        assert!(lisp(&mut s, &format!("(vla-put-{name} tx 1.0)")).unwrap_err().contains("no function definition"));
+        assert!(!is_t(&mut s, &format!("(vlax-property-available-p tx '{name})")));
+        assert!(!is_t(&mut s, &format!("(vlax-property-available-p c '{name})")));
+    }
+    assert_eq!(lisp(&mut s, "(entget (vlax-vla-object->ename tx))").unwrap(), before);
+}
+
+#[test]
+fn a_texts_string_is_a_property_and_an_mtexts_is_not() {
+    let mut s = session();
+    lisp(&mut s, "(entmake '((0 . \"TEXT\") (10 0 0 0) (40 . 2.5) (1 . \"hi\"))) (setq tx (vlax-ename->vla-object (entlast)))").unwrap();
+    lisp(&mut s, "(entmake '((0 . \"MTEXT\") (10 0 0 0) (40 . 2.5) (1 . \"x\"))) (setq m (vlax-ename->vla-object (entlast)))").unwrap();
+    assert!(is_t(&mut s, "(equal (vla-get-TextString tx) \"hi\")"));
+    lisp(&mut s, "(vla-put-TextString tx \"a^b\")").unwrap();
+    assert!(is_t(&mut s, "(equal (vla-get-TextString tx) \"a^b\")"));
+    assert!(!is_t(&mut s, "(vlax-property-available-p m 'TextString)"));
+    let before = lisp(&mut s, "(entget (vlax-vla-object->ename m))").unwrap();
+    assert!(lisp(&mut s, "(vla-get-TextString m)").unwrap_err().contains("not available"));
+    assert!(lisp(&mut s, "(vla-put-TextString m \"y\")").unwrap_err().contains("not available"));
+    assert_eq!(lisp(&mut s, "(entget (vlax-vla-object->ename m))").unwrap(), before);
+}
+
+#[test]
+fn a_height_the_reader_would_change_is_refused() {
+    let mut s = session();
+    lisp(&mut s, "(entmake '((0 . \"TEXT\") (10 0 0 0) (40 . 2.5) (1 . \"hi\"))) (setq tx (vlax-ename->vla-object (entlast)))").unwrap();
+    let err = lisp(&mut s, "(vla-put-Height tx 1.0e-12)").unwrap_err();
+    assert!(err.contains("at least"), "{err}");
+    assert!(is_t(&mut s, "(= (vla-get-Height tx) 2.5)"));
+    lisp(&mut s, "(vla-put-Height tx 1.0e-6)").unwrap();
+    assert!(is_t(&mut s, "(= (vla-get-Height tx) 1.0e-6)"));
+}
+
+#[test]
+fn an_entity_in_a_block_definition_is_in_the_drawing() {
+    let mut s = session();
+    lisp(
+        &mut s,
+        "(entmake '((0 . \"BLOCK\") (2 . \"B\") (70 . 0) (10 0.0 0.0 0.0))) (entmake '((0 . \"LINE\") (10 0.0 0.0 0.0) (11 1.0 0.0 0.0))) (entmake '((0 . \"ENDBLK\"))) \
+         (setq be (cdr (assoc -2 (tblsearch \"BLOCK\" \"B\"))))",
+    )
+    .unwrap();
+    assert!(!is_t(&mut s, "(vlax-erased-p be)"));
+    lisp(&mut s, "(setq bo (vlax-ename->vla-object be))").unwrap();
+    assert!(is_t(&mut s, "(vlax-property-available-p bo 'Layer)"));
+    assert!(is_t(&mut s, "(equal (vla-get-Layer bo) \"0\")"));
+    // It is owned by a block definition, which this subset has no collection for.
+    let err = lisp(&mut s, "(vla-get-OwnerID bo)").unwrap_err();
+    assert!(err.contains("block definition"), "{err}");
+    // A put cannot change it (entmod reaches model space and layouts only), and says why.
+    let err = lisp(&mut s, "(vla-put-Layer bo \"X\")").unwrap_err();
+    assert!(err.contains("block definition"), "{err}");
+    assert!(is_t(&mut s, "(equal (vla-get-Layer bo) \"0\")"));
+}
+
+/// Reading one element of a large safearray does not copy the array (a loop of reads over it would
+/// cost the array's length each time).
+#[test]
+fn reading_one_element_does_not_copy_the_array() {
+    let mut s = session();
+    lisp(&mut s, "(setq sa (vlax-make-safearray vlax-vbdouble '(0 . 1048575)))").unwrap();
+    let start = std::time::Instant::now();
+    lisp(&mut s, "(setq i 0) (repeat 1500 (vlax-safearray-get-element sa 7) (setq i (1+ i)))").unwrap();
+    // Copying a million elements 1500 times takes many seconds; reading one takes microseconds.
+    assert!(start.elapsed() < std::time::Duration::from_secs(2), "{:?}", start.elapsed());
 }

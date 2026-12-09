@@ -242,17 +242,13 @@ const PROPS: &[&str] = &[
     "INSERTIONPOINT",
     "STARTPOINT",
     "ENDPOINT",
-    "NORMAL",
     "RADIUS",
     "HEIGHT",
-    "ROTATION",
-    "THICKNESS",
     "TEXTSTRING",
 ];
 
 /// The properties a `vla-put-` may write.
-const WRITABLE: &[&str] =
-    &["LAYER", "LINETYPE", "COLOR", "CENTER", "INSERTIONPOINT", "STARTPOINT", "ENDPOINT", "RADIUS", "HEIGHT", "ROTATION", "THICKNESS", "TEXTSTRING"];
+const WRITABLE: &[&str] = &["LAYER", "LINETYPE", "COLOR", "CENTER", "INSERTIONPOINT", "STARTPOINT", "ENDPOINT", "RADIUS", "HEIGHT", "TEXTSTRING"];
 
 /// The methods this subset has (upper case).
 const METHODS: &[&str] = &["REGEN", "OBJECTIDTOOBJECT", "ITEM"];
@@ -369,9 +365,9 @@ fn object(v: &Value) -> Result<Arc<Vla>, LispError> {
     }
 }
 
-/// Is the entity in the drawing (in model space or on a layout)?
+/// Is the entity in the drawing (in model space, on a layout or in a block definition)?
 fn exists(ctx: &Ctx<'_>, h: Handle) -> bool {
-    ctx.s.doc().is_ok_and(|d| d.entity(h).is_some())
+    ctx.s.doc().is_ok_and(|d| d.entity(h).is_some() || d.blocks.values().any(|b| b.entities.contains(h)))
 }
 
 /// The object is usable: an entity that is in the drawing and this reference is not released.
@@ -423,7 +419,8 @@ fn space_coll(ctx: &Ctx<'_>, h: Handle) -> Result<Coll, LispError> {
                 Err(LispError::new("the object is on a layout that is not the current one"))
             }
         }
-        _ => Ok(Coll::Model),
+        Some(cadcraft_doc::Space::Model) => Ok(Coll::Model),
+        None => Err(LispError::new("the object is in a block definition")),
     }
 }
 
@@ -437,7 +434,14 @@ fn point_of(v: &Value) -> Option<Vec<f64>> {
     }
     let items: Vec<Value> = match v {
         Value::Vla(o) => match &**o {
-            Vla::SafeArray { data, .. } => elements_of(data)?,
+            Vla::SafeArray { data, .. } => {
+                // The length is checked before the elements are copied.
+                let d = data.lock().ok()?;
+                if !(2..=3).contains(&d.len()) {
+                    return None;
+                }
+                d.clone()
+            }
             _ => return None,
         },
         Value::Cons(_) => v.to_vec(),
@@ -469,47 +473,12 @@ fn point_variant(p: &[f64]) -> Result<Value, LispError> {
 /// The properties an entity answers with a default when its list has no group for them (the writer
 /// leaves out a group that holds its default).
 fn has_default(prop: &str) -> bool {
-    matches!(prop, "COLOR" | "LINETYPE" | "THICKNESS" | "ROTATION")
+    matches!(prop, "COLOR" | "LINETYPE")
 }
 
-/// The index of the group `code` of the property in the entity's list. A text's rotation is the
-/// first group 50, before the column groups an MTEXT may carry after its group 75.
-fn locate(items: &[Value], code: i32, prop: &str) -> Option<usize> {
-    let end = if prop == "ROTATION" { items.iter().position(|p| p.car().as_number() == Some(75.0)).unwrap_or(items.len()) } else { items.len() };
-    items[..end].iter().position(|p| p.car().as_number() == Some(f64::from(code)))
-}
-
-/// The full text of an MTEXT: its group 3 chunks, then the closing group 1.
-fn mtext_text(items: &[Value]) -> String {
-    let part = |c: f64| {
-        items
-            .iter()
-            .filter(move |p| p.car().as_number() == Some(c))
-            .filter_map(|p| if let Value::Str(t) = p.cdr() { Some(t.to_string()) } else { None })
-    };
-    let raw: String = part(3.0).chain(part(1.0)).collect();
-    // The drawing stores an MTEXT's text with `^ ` for a caret, `^I` for a tab and `^J` for a line
-    // break; the property gives the text itself.
-    let mut out = String::with_capacity(raw.len());
-    let mut chars = raw.chars().peekable();
-    while let Some(c) = chars.next() {
-        match (c, chars.peek().copied()) {
-            ('^', Some(' ')) => {
-                chars.next();
-                out.push('^');
-            }
-            ('^', Some('I')) => {
-                chars.next();
-                out.push('\t');
-            }
-            ('^', Some('J')) => {
-                chars.next();
-                out.push('\n');
-            }
-            (c, _) => out.push(c),
-        }
-    }
-    out
+/// The index of the group `code` in the entity's list.
+fn locate(items: &[Value], code: i32) -> Option<usize> {
+    items.iter().position(|p| p.car().as_number() == Some(f64::from(code)))
 }
 
 /// A DXF group an entity property reads and writes, and what kind of value it holds.
@@ -539,12 +508,9 @@ fn has_property(prop: &str, kind: &str) -> bool {
         "INSERTIONPOINT" => matches!(kind, "TEXT" | "MTEXT" | "INSERT" | "ATTRIB" | "ATTDEF"),
         "RADIUS" => matches!(kind, "CIRCLE" | "ARC"),
         "HEIGHT" => matches!(kind, "TEXT" | "MTEXT" | "ATTRIB" | "ATTDEF"),
-        // The kinds the drawing writes a thickness (group 39) for.
-        "THICKNESS" => matches!(kind, "LINE" | "POINT" | "CIRCLE" | "ARC" | "TEXT"),
-        // A normal is read only where the entity's list carries it (the drawing keeps it for few kinds).
-        "NORMAL" => !kind.is_empty(),
-        "ROTATION" => matches!(kind, "TEXT" | "MTEXT" | "INSERT" | "ATTRIB" | "ATTDEF"),
-        "TEXTSTRING" => matches!(kind, "TEXT" | "MTEXT" | "ATTRIB" | "ATTDEF"),
+        // A TEXT's string is its group 1. An MTEXT keeps its text in chunks and a caret encoding, so it
+        // is not a property here.
+        "TEXTSTRING" => kind == "TEXT",
         _ => true,
     }
 }
@@ -556,10 +522,7 @@ fn group_of(prop: &str) -> Option<(i32, Kind)> {
         "COLOR" => (62, Kind::Int),
         "CENTER" | "INSERTIONPOINT" | "STARTPOINT" => (10, Kind::Point),
         "ENDPOINT" => (11, Kind::Point),
-        "NORMAL" => (210, Kind::Point),
         "RADIUS" | "HEIGHT" => (40, Kind::Real),
-        "ROTATION" => (50, Kind::Real),
-        "THICKNESS" => (39, Kind::Real),
         "TEXTSTRING" => (1, Kind::Str),
         _ => return None,
     })
@@ -609,17 +572,15 @@ fn get(ctx: &mut Ctx<'_>, o: &Vla, prop: &str) -> Result<Value, LispError> {
                         return Err(LispError::new(format!("property {prop} is not available for this object")));
                     }
                     let items: Vec<Value> = list.iter().collect();
-                    let found = locate(&items, code, prop).map(|i| items[i].cdr());
+                    let found = locate(&items, code).map(|i| items[i].cdr());
                     match (found, kind) {
                         (Some(v), Kind::Point) => {
                             let p = point_of(&v).ok_or_else(|| LispError::new(format!("{prop} has no point value")))?;
                             point_variant(&p)
                         }
-                        (Some(_), _) if prop == "TEXTSTRING" && kind_of(&list) == "MTEXT" => Ok(Value::str(&mtext_text(&items))),
                         (Some(v), _) => Ok(v),
                         (None, _) if prop == "LINETYPE" => Ok(Value::str("BYLAYER")),
                         (None, _) if prop == "COLOR" => Ok(Value::Int(256)),
-                        (None, _) if matches!(prop, "THICKNESS" | "ROTATION") => Ok(Value::Real(0.0)),
                         (None, _) => Err(LispError::new(format!("property {prop} is not available for this object"))),
                     }
                 }
@@ -638,6 +599,10 @@ fn put(ctx: &mut Ctx<'_>, o: &Vla, prop: &str, v: &Value) -> Result<(), LispErro
     };
     let (h, r) = (*h, *r);
     live(ctx, h, r)?;
+    // An entity of a block definition reads, but `entmod` (and so a put) has no way to change it.
+    if ctx.s.doc().is_ok_and(|d| d.entity(h).is_none()) {
+        return Err(LispError::new("the object is in a block definition and cannot be changed here"));
+    }
     if crate::cmd::curves::is_locked(ctx.s, h) {
         return Err(LispError::new("the object is on a locked layer"));
     }
@@ -665,6 +630,8 @@ fn put(ctx: &mut Ctx<'_>, o: &Vla, prop: &str, v: &Value) -> Result<(), LispErro
         Value::Real(x) if matches!(prop, "RADIUS" | "HEIGHT") && *x <= 0.0 => {
             return Err(LispError::new(format!("{prop} must be above zero")));
         }
+        // The reader keeps a height of at least 1e-9, so a smaller one would be read back as another value.
+        Value::Real(x) if prop == "HEIGHT" && *x < 1e-9 => return Err(LispError::new("Height must be at least 1e-9")),
         Value::Int(c) if prop == "COLOR" && !(0..=256).contains(c) => return Err(LispError::new("a colour is an index from 0 to 256")),
         _ => {}
     }
@@ -672,22 +639,16 @@ fn put(ctx: &mut Ctx<'_>, o: &Vla, prop: &str, v: &Value) -> Result<(), LispErro
     if !has_property(prop, &kind_of(&list)) {
         return Err(LispError::new(format!("property {prop} is not available for this object")));
     }
-    // Replace the group in place. A group the entity does not carry yet (its default) is inserted
-    // where the reader finds it: a colour or linetype right after the layer group, which sits in the
-    // AcDbEntity part of the list (not appended, because a group after the subclass marker is not
-    // read back, storytold/cadcraft#3964), the others at the end, and the read-back below checks
-    // that the drawing kept them.
+    // Replace the group in place. A colour or linetype the entity does not carry yet (its default) is
+    // inserted right after its layer group, inside the entity's common part, because a group placed
+    // after the subclass marker is not read back (storytold/cadcraft#3964).
     let mut items: Vec<Value> = list.iter().collect();
     if prop == "COLOR" {
         // A true colour (group 420) wins over the colour index when read, so a new index drops it.
         items.retain(|p| !matches!(p.car().as_number(), Some(c) if c == 420.0 || c == 430.0));
     }
-    if prop == "TEXTSTRING" && kind_of(&list) == "MTEXT" {
-        // An MTEXT's text longer than 250 characters is stored in group 3 chunks: the new text replaces all of them.
-        items.retain(|p| p.car().as_number() != Some(3.0));
-    }
     let mut done = false;
-    if let Some(i) = locate(&items, code, prop) {
+    if let Some(i) = locate(&items, code) {
         items[i] = Value::cons(Value::Int(code), new.clone());
         done = true;
     }
@@ -697,10 +658,6 @@ fn put(ctx: &mut Ctx<'_>, o: &Vla, prop: &str, v: &Value) -> Result<(), LispErro
                 let layer = items.iter().position(|p| p.car().as_number() == Some(8.0));
                 Some(layer.map_or(0, |i| i + 1))
             }
-            // A rotation goes before an MTEXT's column groups (the reader takes a 50 after its 75 as a
-            // column height), the others at the end of the list.
-            "ROTATION" => Some(items.iter().position(|p| p.car().as_number() == Some(75.0)).unwrap_or(items.len())),
-            "THICKNESS" => Some(items.len()),
             _ => None,
         };
         if let Some(at) = at {
@@ -750,7 +707,7 @@ fn available(ctx: &mut Ctx<'_>, o: &Vla, prop: &str) -> bool {
                 _ => group_of(prop).is_some_and(|(code, _)| {
                     dxf_list(ctx, *h).is_ok_and(|l| {
                         let items: Vec<Value> = l.iter().collect();
-                        has_property(prop, &kind_of(&l)) && (has_default(prop) || locate(&items, code, prop).is_some())
+                        has_property(prop, &kind_of(&l)) && (has_default(prop) || locate(&items, code).is_some())
                     })
                 }),
             }
@@ -1113,7 +1070,8 @@ pub fn safearray_get_element(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, 
     arity(&a, 2, 2)?;
     let (bounds, data) = safearray(&a[0])?;
     let i = element_index(&bounds, &a[1])?;
-    let elems = elements_of(&data).ok_or_else(|| LispError::new("the safearray is unavailable"))?;
+    // One element is read under the lock: the array is not copied for it.
+    let elems = data.lock().map_err(|_| LispError::new("the safearray is unavailable"))?;
     Ok(Flow::Value(elems.get(i).cloned().unwrap_or_default()))
 }
 
