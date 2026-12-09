@@ -1,4 +1,4 @@
-//! The navigation overlays on the drawing area: the navigation cube ([`cube`]: faces, edges and
+//! The navigation overlays on the drawing area: the navigation cube ([`crate::cube3d`]: faces, edges and
 //! corners, compass ring, roll arrows, Home and the UCS menu) and the UCS icon.
 //!
 //! Every overlay registers a widget that senses clicks *and* drags, so egui hands the pointer to
@@ -8,9 +8,7 @@
 //! `ucs`); a drag on the cube turns the view as it goes, as a realtime pan moves it. The UCS menu
 //! lists World and the drawing's named UCSs.
 
-mod cube;
-
-pub use cube::{Layout, Palette, Part, cube_scale, is_light, show};
+pub use crate::cube3d::{Layout, Palette, Part, cube_scale, is_light, show};
 use egui::{CursorIcon, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use serde_json::json;
 
@@ -175,7 +173,7 @@ const MENU_VIEWS: &[(&str, &str)] =
 
 /// The coordinate-system menu: World, the named UCSs, and hiding the icon. Opened from the cube's
 /// pill (`views`), it also turns the view to a standard one and hides the cube.
-fn ucs_menu(app: &mut CadApp, popup: egui::Popup<'_>, views: bool) {
+pub(crate) fn ucs_menu(app: &mut CadApp, popup: egui::Popup<'_>, views: bool) {
     let (u, current) = app.session.ucs_named();
     let names: Vec<String> = app.session.doc().map(|d| d.ucss.iter().map(|u| u.name.clone()).collect()).unwrap_or_default();
     let mut action: Option<(&str, serde_json::Value)> = None;

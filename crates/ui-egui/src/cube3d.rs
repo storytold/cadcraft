@@ -571,7 +571,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, l: &Layout, cam: Camera3D, pal:
     // The WCS pill (painted by the canvas) opens the coordinate-system menu.
     let pill = ui.interact(l.pill, ui.scope_id().with("viewcube_wcs"), Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
     let pill = pill.on_hover_text("Coordinate system");
-    super::ucs_menu(app, egui::Popup::menu(&pill), true);
+    crate::viewcube::ucs_menu(app, egui::Popup::menu(&pill), true);
 }
 
 /// Whether the view is a locked layout viewport's (its view can't change).
