@@ -229,10 +229,11 @@ and [`vlax-safearray-fill`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD
   `vla-ObjectIDToObject`, `vla-get-ObjectID`, `vla-get-OwnerID`, `vla-get-ModelSpace`,
   `vla-get-PaperSpace`, `vla-get-Count`, `vla-Item` (0-based), `vlax-typeinfo-available-p`.
 - **Generic access:** `vlax-get-property`, `vlax-put-property`, `vlax-invoke-method`,
-  `vlax-property-available-p`, `vlax-method-applicable-p`, `vlax-dump-object`. Any `vla-get-X`,
-  `vla-put-X` and `vla-X` name this subset has works directly, also through `mapcar`, `apply`,
-  `function` and callbacks. An unknown `vla-` name is not a function here: calling it is "no
-  function definition". `boundp` is nil for every `vla-` name, because it asks only about
+  `vlax-property-available-p`, `vlax-method-applicable-p`, `vlax-dump-object`. Any `vla-get-X` and
+  `vla-put-X` name this subset has works directly, also through `mapcar`, `apply`, `function` and
+  callbacks. The methods are `vla-Regen`, `vla-ObjectIDToObject` and `vla-Item`; a bare property
+  name such as `vla-Layer` is not a function (read it with `vla-get-Layer`). An unknown `vla-`
+  name is not a function here: calling it is "no function definition". `boundp` is nil for every `vla-` name, because it asks only about
   variables (the vla names are functions, not variables). This subset has no `fboundp`.
 - **Properties:** `Handle`, `ObjectID`, `OwnerID`, `Layer`, `Linetype`, `Color`, `Center`,
   `InsertionPoint`, `StartPoint`, `EndPoint`, `Normal`, `Radius`, `Height`, `Rotation`,
@@ -246,15 +247,28 @@ and [`vlax-safearray-fill`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD
   change, and the undo of the routine or command it runs in). A put on an entity on a locked layer
   raises "the object is on a locked layer"; `entmod` itself does not refuse locked layers, so
   this check is specific to `vla-put`.
+- **Read-back:** after the change, a put reads the property back. If the drawing does not keep
+  the value, the put raises "the object's X could not be changed". That is an error, not a
+  success, but the `entmod` change has already been made: it is in the undo history like any
+  `entmod` change, so undo (of the routine or command) takes it back.
 - **Errors:** an erased entity raises "the object has been erased" (for a read or a put); a
   released object raises "the object has been released". The Autodesk reference does not state
   these wordings, so the text is CADCraft's.
+- **Release:** `vlax-release-object` releases the object reference it is given, not the entity.
+  Another reference to the same entity, obtained later with `vlax-ename->vla-object` or
+  `vla-ObjectIDToObject`, is usable, and `vlax-object-released-p` is nil for it. Two references
+  obtained separately stay independent, and both are the same object for `equal`. The session
+  keeps the number of each released reference, so a release counts against the run's memory
+  budget like text does: a loop that makes and releases references stops with "out of memory".
 - **Vlax-for:** `(vlax-for item collection expr...)` runs `foreach` over a collection's objects.
 - **Safearrays and variants:** `vlax-make-safearray`, `vlax-safearray-fill` (fills in place),
   `vlax-safearray->list`, `vlax-safearray-get-element`, `vlax-safearray-put-element`,
   `vlax-safearray-get-u-bound`, `vlax-safearray-get-l-bound`, `vlax-make-variant`,
   `vlax-variant-value`, `vlax-3d-point`, and the `vlax-vbInteger`, `vlax-vbDouble`, `vlax-vbString`,
-  `vlax-vbObject` and `vlax-vbVariant` type constants. One-dimensional safearrays only. A
+  `vlax-vbObject` and `vlax-vbVariant` type constants. A new array is filled with zero for the
+  numeric types (`vlax-vbInteger`, `vlax-vbDouble`), with "" for `vlax-vbString`, and with nil for
+  objects and variants; any other type code is refused ("invalid safearray type"). The elements
+  are not checked against the array's type. One-dimensional safearrays only. A
   safearray's elements count against the run's memory budget, as the text a routine makes does:
   a loop of large safearrays stops with "out of memory". A safearray cannot hold itself (directly,
   or through a variant or another safearray): `vlax-safearray-put-element` and

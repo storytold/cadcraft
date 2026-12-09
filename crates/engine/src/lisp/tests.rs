@@ -1698,6 +1698,24 @@ fn safearrays_count_against_the_memory_budget() {
     assert_eq!(ok(&mut s, "(vlax-safearray-get-u-bound (vlax-make-safearray 5 '(0 . 9)) 1)"), "9");
 }
 
+/// The session keeps the number of each released object reference, so releases count against the
+/// run's budget like text: a loop that makes and releases references stops with out-of-memory.
+#[test]
+fn released_references_count_against_the_memory_budget() {
+    let mut s = session();
+    eval(&mut s, "(entmake '((0 . \"LINE\") (10 0 0 0) (11 5 0 0))) (setq e (entlast))").unwrap();
+    // Room for about two thousand releases.
+    s.lisp.limits.string_bytes = 2_000 * 2 * 8;
+    assert_eq!(ok(&mut s, "(vlax-release-object (vlax-ename->vla-object e)) 1"), "1");
+    let e = eval(&mut s, "(setq n 0) (repeat 100000 (vlax-release-object (vlax-ename->vla-object e)) (setq n (1+ n)))").unwrap_err();
+    assert!(e.contains("out of memory"), "{e}");
+    // Some releases were made before the budget ran out, but not all of them.
+    let made: usize = ok(&mut s, "n").parse().unwrap();
+    assert!((1..100_000).contains(&made), "{made}");
+    // The budget is per run: the next one starts afresh.
+    assert_eq!(ok(&mut s, "(vlax-release-object (vlax-ename->vla-object e)) 2"), "2");
+}
+
 #[test]
 fn a_panic_inside_a_routine_ends_it_with_an_error() {
     let mut s = session();

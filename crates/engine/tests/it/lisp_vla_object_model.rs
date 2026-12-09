@@ -114,6 +114,70 @@ fn a_released_object_refuses_access() {
 }
 
 #[test]
+fn a_released_reference_leaves_other_references_to_the_entity_usable() {
+    let mut s = session();
+    // The case the review found: release one reference, then ask for the entity again.
+    lisp(&mut s, "(setq e (entlast) o (vlax-ename->vla-object e)) (vlax-release-object o)").unwrap();
+    lisp(&mut s, "(setq o2 (vlax-ename->vla-object e))").unwrap();
+    assert!(is_t(&mut s, "(vlax-object-released-p o)"));
+    assert!(is_t(&mut s, "(null (vlax-object-released-p o2))"));
+    assert!(is_t(&mut s, "(equal (vla-get-Layer o2) \"0\")"));
+    // The released reference still refuses; the new one is not affected by it.
+    assert!(lisp(&mut s, "(vla-get-Layer o)").unwrap_err().contains("released"));
+    // The two references are the same object for `equal`, and a third one is independent too.
+    assert!(is_t(&mut s, "(equal o2 (vlax-ename->vla-object e))"));
+    lisp(&mut s, "(setq o3 (vlax-ename->vla-object e)) (vlax-release-object o2)").unwrap();
+    assert!(is_t(&mut s, "(null (vlax-object-released-p o3))"));
+    assert!(is_t(&mut s, "(equal (vla-get-Layer o3) \"0\")"));
+    // Every way to get an object makes a fresh reference: through the ObjectID and through a
+    // collection too (the document's ModelSpace item and a vlax-for pass).
+    lisp(&mut s, "(setq doc (vla-get-ActiveDocument (vlax-get-acad-object)) id (vla-get-ObjectID o3)) (vlax-release-object o3)").unwrap();
+    lisp(&mut s, "(setq o4 (vla-ObjectIDToObject doc id))").unwrap();
+    assert!(is_t(&mut s, "(null (vlax-object-released-p o4))"));
+    assert!(is_t(&mut s, "(equal (vla-get-Layer o4) \"0\")"));
+    lisp(&mut s, "(vlax-release-object o4) (setq ms (vla-get-ModelSpace doc) n 0)").unwrap();
+    lisp(&mut s, "(vlax-for item ms (vlax-release-object item))").unwrap();
+    lisp(&mut s, "(setq o5 (vla-Item ms 0))").unwrap();
+    assert!(is_t(&mut s, "(null (vlax-object-released-p o5))"));
+    assert!(is_t(&mut s, "(equal (vla-get-Layer o5) \"0\")"));
+}
+
+#[test]
+fn a_bare_property_name_is_not_a_function() {
+    let mut s = session();
+    lisp(&mut s, "(setq a (vlax-ename->vla-object (entlast)))").unwrap();
+    // A property is read with vla-get-X; a bare vla-X name is only a method name.
+    assert!(lisp(&mut s, "(vla-layer a)").unwrap_err().contains("no function definition"));
+    assert!(is_t(&mut s, "(equal (vla-get-Layer a) \"0\")"));
+}
+
+#[test]
+fn numeric_safearrays_fill_with_zero_for_every_numeric_type() {
+    let mut s = session();
+    // Each numeric VARIANT type (vlax-vbInteger, vlax-vbDouble) fills with zero, of its own kind.
+    assert!(is_t(
+        &mut s,
+        "(equal (mapcar '(lambda (x) (and (= (type x) 'INT) (= x 0))) (vlax-safearray->list (vlax-make-safearray vlax-vbinteger '(0 . 2)))) '(T T T))"
+    ));
+    assert!(is_t(
+        &mut s,
+        "(equal (mapcar '(lambda (x) (and (= (type x) 'REAL) (= x 0.0))) (vlax-safearray->list (vlax-make-safearray vlax-vbdouble '(0 . 2)))) '(T T T))"
+    ));
+    // The other installed types: a string array is empty strings, objects and variants are nil.
+    assert!(is_t(&mut s, "(equal (vlax-safearray->list (vlax-make-safearray vlax-vbstring '(0 . 1))) '(\"\" \"\"))"));
+    assert!(is_t(&mut s, "(equal (vlax-safearray->list (vlax-make-safearray vlax-vbobject '(0 . 1))) '(nil nil))"));
+    assert!(is_t(&mut s, "(equal (vlax-safearray->list (vlax-make-safearray vlax-vbvariant '(0 . 1))) '(nil nil))"));
+}
+
+#[test]
+fn an_unknown_safearray_type_is_refused() {
+    let mut s = session();
+    // A type code the subset does not have is an error, not an array of nil.
+    let err = lisp(&mut s, "(vlax-make-safearray 99 '(0 . 1))").unwrap_err();
+    assert!(err.contains("invalid safearray type"), "{err}");
+}
+
+#[test]
 fn the_document_object_id_round_trips() {
     let mut s = session();
     let code = format!("{PRELUDE} (setq a (vlax-ename->vla-object e))");
