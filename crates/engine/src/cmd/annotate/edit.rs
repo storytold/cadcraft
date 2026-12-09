@@ -142,7 +142,7 @@ pub(super) fn run_dimtedit(s: &mut Session, p: &Value) -> Result<Value> {
                     dm.user_text_pos = false;
                     dm.text_rotation = 0.0;
                     dm.overrides.remove("textJust");
-                    dm.overrides.remove("textInside");
+                    home_text_inside(dm);
                 }
                 "angle" => dm.text_rotation = angle.unwrap_or(0.0),
                 "left" | "center" | "right" => {
@@ -157,7 +157,7 @@ pub(super) fn run_dimtedit(s: &mut Session, p: &Value) -> Result<Value> {
                     // that does not fit goes outside, so Left/Center/Right also keep it inside
                     // (DIMTIX) or nothing moves (#3114).
                     if matches!(dm.kind, DimKind::Linear { .. } | DimKind::Aligned) {
-                        dm.overrides.insert("textInside".into(), json!(true));
+                        keep_text_inside(dm);
                     }
                 }
                 _ => {}
@@ -165,6 +165,39 @@ pub(super) fn run_dimtedit(s: &mut Session, p: &Value) -> Result<Value> {
         })?;
     }
     Ok(json!({ "changed": hs.len() }))
+}
+
+/// Where DIMTEDIT Left/Center/Right keep the DIMTIX override the dimension had before they set
+/// it (`null` for none), so Home puts that back rather than drop a user's or a file's own.
+const TEXT_INSIDE_BEFORE: &str = "textInsideBeforeJust";
+
+/// The dimension's own DIMTIX override, under any spelling, taken out.
+fn take_text_inside(dm: &mut Dimension) -> Option<Value> {
+    let keys: Vec<String> = dm.overrides.keys().filter(|k| cadcraft_doc::DimStyle::field_name(k) == Some("textInside")).cloned().collect();
+    keys.into_iter().filter_map(|k| dm.overrides.remove(&k)).last()
+}
+
+/// DIMTIX on for DIMTEDIT Left/Center/Right, remembering the override it replaces the first time.
+fn keep_text_inside(dm: &mut Dimension) {
+    let before = take_text_inside(dm);
+    if !dm.overrides.contains_key(TEXT_INSIDE_BEFORE) {
+        dm.overrides.insert(TEXT_INSIDE_BEFORE.into(), before.unwrap_or(Value::Null));
+    }
+    dm.overrides.insert("textInside".into(), json!(true));
+}
+
+/// Home: undo [`keep_text_inside`]. A DIMTIX override it did not set, or one changed since, stays.
+pub(super) fn home_text_inside(dm: &mut Dimension) {
+    let Some(before) = dm.overrides.remove(TEXT_INSIDE_BEFORE) else { return };
+    match take_text_inside(dm) {
+        Some(now) if now != json!(true) => {
+            dm.overrides.insert("textInside".into(), now);
+        }
+        _ if !before.is_null() => {
+            dm.overrides.insert("textInside".into(), before);
+        }
+        _ => {}
+    }
 }
 
 /// The direction of a linear or aligned dimension line, independent of its extension lines.

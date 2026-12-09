@@ -74,6 +74,23 @@ fn center_brings_text_that_does_not_fit_back_between_the_extension_lines() {
 }
 
 #[test]
+fn home_keeps_a_text_inside_override_the_dimension_already_had() {
+    let mut s = Session::new();
+    s.script("dimlinear 0,0 1,0 0.5,1\n").unwrap();
+    // The dimension's own DIMTIX, as the Properties panel or a DXF file sets it.
+    let h = s.doc().unwrap().model.last().unwrap().handle.hex();
+    s.execute("dimoverride", &serde_json::json!({ "handles": [h], "textInside": true })).unwrap();
+    let inside = |s: &Session| (0.0..1.0).contains(&text_pos(s).x);
+    assert!(inside(&s), "{:?}", text_pos(&s));
+    s.script("dimtedit 0.5,1 r\n").unwrap();
+    s.script("dimtedit 0.5,1 h\n").unwrap();
+    assert!(inside(&s), "DIMTEDIT Home keeps it: {:?}", text_pos(&s));
+    s.script("dimtedit 0.5,1 l\n").unwrap();
+    s.script("dimedit h 0.5,1\n\n").unwrap();
+    assert!(inside(&s), "DIMEDIT Home keeps it: {:?}", text_pos(&s));
+}
+
+#[test]
 fn align_text_angle_menu_entry_asks_for_the_angle() {
     let mut s = Session::new();
     s.script("dimlinear 0,0 10,0 5,3\n").unwrap();

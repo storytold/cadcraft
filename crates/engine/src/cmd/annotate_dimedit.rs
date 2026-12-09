@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::super::helpers::v3;
 use super::super::machines::{SelOutcome, SelectPhase};
 use super::super::{CommandSpec, bad, bool_or, point_param, point_req, size_param, str_param, targets};
-use super::{DimText, add_dim, circle_at, circle_of, dim, dims_of};
+use super::{DimText, add_dim, circle_at, circle_of, dim, dims_of, home_text_inside};
 
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -107,7 +107,7 @@ fn run_dimedit(s: &mut Session, p: &Value) -> Result<Value> {
             dm.user_text_pos = false;
             dm.text_rotation = 0.0;
             dm.overrides.remove("textJust");
-            dm.overrides.remove("textInside");
+            home_text_inside(dm);
             true
         })?,
         "new" => {
