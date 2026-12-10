@@ -1,7 +1,9 @@
 //! Pick attribute text between its strokes for the Attribute Editor.
 //!
-//! The ordinary pick already tests drawn strokes. This extra test uses conservative text extents
-//! to find candidates, then the renderer's layout and visibility rules. It checks candidates in
+//! The ordinary pick tests a reference's drawn strokes, and the box around its attribute text
+//! unless an XCLIP boundary is active; it measures text as the document does. This extra test
+//! uses conservative text extents to find candidates, then the renderer's layout and visibility
+//! rules. It checks candidates in
 //! draw order from the top and gives the ordinary hit priority over anything below it.
 
 use std::collections::{BTreeMap, HashMap};
@@ -80,10 +82,10 @@ struct TargetChunk {
 }
 
 impl TargetChunk {
-    fn extend(&mut self, items: &[Arc<Entity>], remaining: &mut usize) {
+    fn extend(&mut self, d: &Drawing, items: &[Arc<Entity>], remaining: &mut usize) {
         let end = self.built.saturating_add(*remaining).min(items.len());
         for (local, e) in items.iter().enumerate().take(end).skip(self.built) {
-            let Some(reach) = target_reach(e) else { continue };
+            let Some(reach) = target_reach(d, e) else { continue };
             match reach {
                 Reach::Within(b) => self.extent = self.extent.union(&b),
                 Reach::Anywhere => self.anywhere = true,
@@ -105,7 +107,7 @@ pub struct AttribTargets {
 }
 
 impl AttribTargets {
-    fn refresh(&mut self, store: &EntityStore, mut remaining: usize) -> bool {
+    fn refresh(&mut self, d: &Drawing, store: &EntityStore, mut remaining: usize) -> bool {
         if self.complete && self.store.same_as(store) {
             return true;
         }
@@ -122,7 +124,7 @@ impl AttribTargets {
                 refs: Vec::new(),
             });
             chunk.offset = offset;
-            chunk.extend(items, &mut remaining);
+            chunk.extend(d, items, &mut remaining);
             self.chunks.push(chunk);
             offset += items.len();
         }
@@ -163,7 +165,7 @@ fn editable(e: &Entity) -> bool {
 pub fn attribute_reference_at(d: &Drawing, store: &EntityStore, click: AttribClick<'_>, targets: &mut AttribTargets) -> Option<Handle> {
     let fallback = click.picked.filter(|h| store.get(*h).is_some_and(|e| editable(e)));
     let attmode = d.header.i64("ATTMODE", 1);
-    if attmode == 0 || !targets.refresh(store, MAX_ENTITIES_PER_CLICK) {
+    if attmode == 0 || !targets.refresh(d, store, MAX_ENTITIES_PER_CLICK) {
         return fallback;
     }
     let above = match click.picked {
@@ -219,7 +221,8 @@ impl<'a> TextSearch<'a> {
         let at = at - by;
         let mut in_clip = None;
         for a in &ins.attribs {
-            if a.invisible && self.attmode != 2 || !attrib_reach(ins, a, (f, f)).is_some_and(|b| b.contains(at, aperture)) {
+            // A visibility state hides an attribute whatever ATTMODE says, as the renderer does.
+            if a.invisible && self.attmode != 2 || a.modes.hidden || !attrib_reach(d, ins, a, (f, f)).is_some_and(|b| b.contains(at, aperture)) {
                 continue;
             }
             let info = self
@@ -244,7 +247,9 @@ fn layer_shown(d: &Drawing, layer: &str, frozen: &[String]) -> bool {
     d.layer(layer).is_none_or(|l| l.visible()) && !frozen.iter().any(|f| f.eq_ignore_ascii_case(layer))
 }
 
-/// Use the attribute's own layer, then the definition's layer, with layer 0 inheriting the reference's.
+/// Use the attribute's own layer, then the definition's layer. Layer 0 from the definition takes
+/// the reference's layer; an attribute set on layer 0 itself stays on layer 0, as the renderer
+/// and ordinary selection resolve it.
 fn attribute_shown(d: &Drawing, e: &Entity, a: &Attrib, def: Option<&Entity>, frozen: &[String]) -> bool {
     if def.is_none() && a.props.is_empty() {
         return true;
@@ -252,8 +257,8 @@ fn attribute_shown(d: &Drawing, e: &Entity, a: &Attrib, def: Option<&Entity>, fr
     if def.is_some_and(|def| !def.common.visible) {
         return false;
     }
-    let layer = a.props.layer.as_deref().unwrap_or_else(|| def.map_or("0", |def| def.common.layer.as_str()));
-    layer_shown(d, if layer == "0" { &e.common.layer } else { layer }, frozen)
+    let from_definition = || def.map(|def| def.common.layer.as_str()).filter(|layer| *layer != "0");
+    layer_shown(d, a.props.layer.as_deref().or_else(from_definition).unwrap_or(&e.common.layer), frozen)
 }
 
 fn clip_keeps(ins: &Insert, info: Option<&BlockInfo<'_>>, f: f64, p: Vec2) -> bool {
@@ -272,7 +277,7 @@ fn text_box(d: &Drawing, ins: &Insert, a: &Attrib, f: f64) -> Bounds2 {
     let a = if f == 1.0 {
         a
     } else {
-        scaled = scaled_text_copy(a, ins, f);
+        scaled = scaled_text_copy(d, a, ins, f);
         &scaled
     };
     if let Some(ml) = &a.multiline {
@@ -290,7 +295,7 @@ fn has_ink(shaped: &cadcraft_fonts::Shaped) -> bool {
 }
 
 /// A reference's text extents over its annotation scales and their position offsets.
-fn target_reach(e: &Entity) -> Option<Reach> {
+fn target_reach(d: &Drawing, e: &Entity) -> Option<Reach> {
     let EntityKind::Insert(ins) = &e.kind else { return None };
     if !editable(e) {
         return None;
@@ -298,7 +303,7 @@ fn target_reach(e: &Entity) -> Option<Reach> {
     let scales = draw_scales(e);
     let mut bounds = Bounds2::EMPTY;
     for a in &ins.attribs {
-        match attrib_reach(ins, a, scales) {
+        match attrib_reach(d, ins, a, scales) {
             Some(Reach::Anywhere) => return Some(Reach::Anywhere),
             Some(Reach::Within(b)) => bounds = bounds.union(&b),
             None => {}
@@ -335,19 +340,20 @@ fn draw_scales(e: &Entity) -> (f64, f64) {
 ///
 /// Single-line text reaches its insertion and alignment points (scaled about the reference's
 /// insertion point, as an annotative reference draws them), widened by [`REACH_HEIGHTS_PER_BYTE`]
-/// heights per byte of its value and as many more. The height is the layout's (one where it is
-/// not positive and finite). Fit text spans its two points at its own height, and a backwards
-/// style mirrors that span about the insertion point, so both sides of it are anchors too.
-/// Multiline text (inline codes change heights, widths and fonts, and lines wrap) and aligned
-/// text (its height follows its width) have no such bound and are candidates anywhere.
+/// heights per byte of its value and as many more. Fit text spans its two points at its own
+/// height, and a backwards style mirrors that span about the insertion point, so both sides of it
+/// are anchors too. Multiline text (inline codes change heights, widths and fonts, and lines wrap)
+/// and aligned text (its height follows its width) have no such bound and are candidates
+/// anywhere. So is text stored without a height of its own: it draws at its style's height or
+/// TEXTSIZE ([`Drawing::text_height`]), which the list does not keep.
 /// A finite anchor that is not finite once scaled reaches anywhere too: the box of the scales
 /// that stay finite would miss text drawn at a scale in between.
-fn attrib_reach(ins: &Insert, a: &Attrib, (lo, hi): (f64, f64)) -> Option<Reach> {
-    if a.multiline.is_some() || a.text.halign == HAlign::Aligned {
+fn attrib_reach(d: &Drawing, ins: &Insert, a: &Attrib, (lo, hi): (f64, f64)) -> Option<Reach> {
+    if a.multiline.is_some() || a.text.halign == HAlign::Aligned || d.text_height(&a.text) != a.text.height {
         return Some(Reach::Anywhere);
     }
     let t = &a.text;
-    let height = [lo, hi].iter().map(|f| repaired_height(t.height * f)).fold(0.0, f64::max);
+    let height = [lo, hi].iter().map(|f| t.height * f).fold(0.0, f64::max);
     let wf = t.width_factor.abs();
     let wf = if wf.is_finite() { wf.max(1.0) } else { 1.0 };
     let bytes = t.value.len() as f64;
@@ -379,12 +385,6 @@ fn attrib_reach(ins: &Insert, a: &Attrib, (lo, hi): (f64, f64)) -> Option<Reach>
     (!b.is_empty()).then_some(Reach::Within(b.expand(r)))
 }
 
-/// The height the layout draws text of height `h` at: `h`, or 1 where it is not positive and
-/// finite (`cadcraft_fonts::place`).
-fn repaired_height(h: f64) -> f64 {
-    if h > 0.0 && h.is_finite() { h } else { 1.0 }
-}
-
 /// `q` scaled by `f` about `o`, as an annotative reference draws its attributes; `q` itself at 1.
 fn scaled(o: Vec2, q: Vec2, f: f64) -> Vec2 {
     if f == 1.0 { q } else { o + (q - o) * f }
@@ -392,8 +392,9 @@ fn scaled(o: Vec2, q: Vec2, f: f64) -> Vec2 {
 
 /// Attribute `a` of `ins` scaled by `f` as the renderer draws an annotative reference's attributes
 /// (`scale_annotative_attrib`), copying only its text and multiline text: the tag, prompt,
-/// properties, and the multiline value it was read as stay behind.
-fn scaled_text_copy(a: &Attrib, ins: &Insert, f: f64) -> Attrib {
+/// properties, and the multiline value it was read as stay behind. A text stored without a height
+/// of its own is scaled from the height it is drawn at, as [`Drawing::anno_scaled`] scales it.
+fn scaled_text_copy(d: &Drawing, a: &Attrib, ins: &Insert, f: f64) -> Attrib {
     let mut s = Attrib {
         tag: String::new(),
         text: a.text.clone(),
@@ -404,6 +405,10 @@ fn scaled_text_copy(a: &Attrib, ins: &Insert, f: f64) -> Attrib {
         multiline: a.multiline.as_ref().map(|ml| cadcraft_doc::MultilineAttrib { mtext: ml.mtext.clone(), read_as: String::new() }),
         modes: a.modes,
     };
+    s.text.height = d.text_height(&a.text);
+    if let Some(ml) = &mut s.multiline {
+        ml.mtext.height = d.mtext_height(&ml.mtext);
+    }
     cadcraft_doc::scale_annotative_attrib(&mut s, ins.insert, f);
     s
 }
@@ -423,9 +428,10 @@ mod tests {
         list.prims.iter().any(|p| list.points(p).iter().any(|q| b.contains(*q)))
     }
 
-    /// One visibility case: ATTMODE, the attribute's invisible flag and own layer, its
-    /// definition's layer and visibility, the reference's layer, and its clip boundary.
-    type Case = (i64, bool, Option<&'static str>, (Option<&'static str>, bool), &'static str, Option<cadcraft_doc::ClipBoundary>);
+    /// One visibility case: ATTMODE, the attribute's invisible flag, whether a visibility state
+    /// hides it, its own layer, its definition's layer and visibility, the reference's layer,
+    /// whether layer 0 is on, and the reference's clip boundary.
+    type Case = (i64, bool, bool, Option<&'static str>, (Option<&'static str>, bool), &'static str, bool, Option<cadcraft_doc::ClipBoundary>);
 
     /// Every combination of the visibility settings the renderer draws attributes by.
     fn visibility_cases() -> Vec<Case> {
@@ -439,10 +445,14 @@ mod tests {
         let mut out = Vec::new();
         for attmode in [0, 1, 2] {
             for invisible in [false, true] {
-                for own in [None, Some("ON"), Some("OFF"), Some("FRZ"), Some("0")] {
-                    for def in [(None, true), (Some("0"), true), (Some("OFF"), true), (Some("ON"), false)] {
-                        for reference in ["0", "ON", "OFF"] {
-                            out.extend(clips.iter().map(|c| (attmode, invisible, own, def, reference, c.clone())));
+                for hidden in [false, true] {
+                    for own in [None, Some("ON"), Some("OFF"), Some("FRZ"), Some("0")] {
+                        for def in [(None, true), (Some("0"), true), (Some("OFF"), true), (Some("ON"), false)] {
+                            for reference in ["0", "ON", "OFF"] {
+                                for zero_on in [true, false] {
+                                    out.extend(clips.iter().map(|c| (attmode, invisible, hidden, own, def, reference, zero_on, c.clone())));
+                                }
+                            }
                         }
                     }
                 }
@@ -469,10 +479,11 @@ mod tests {
     }
 
     /// The pick takes attribute text exactly where the renderer draws it: ATTMODE, the invisible
-    /// flag, the attribute's own layer or its definition's (layer 0 being the reference's), the
-    /// definition's visibility, layers off and frozen, the reference's own visibility and layer,
-    /// and its XCLIP boundary, normal and inverted (1,800 cases). Each case is drawn, and picked at
-    /// the middle of the attribute's box.
+    /// flag, a visibility state that hides the attribute, the attribute's own layer or its
+    /// definition's (layer 0 from the definition being the reference's, layer 0 set on the
+    /// attribute staying layer 0), the definition's visibility, layers off and frozen, layer 0 on
+    /// or off, the reference's own visibility and layer, and its XCLIP boundary, normal and
+    /// inverted (7,200 cases). Each case is drawn, and picked at the middle of the attribute's box.
     #[test]
     fn the_pick_takes_attribute_text_exactly_where_the_renderer_draws_it() {
         let mut d = Drawing::default();
@@ -488,11 +499,14 @@ mod tests {
         let cases = visibility_cases();
         let case_count = cases.len();
         let mut drawn_cases = 0;
-        for (attmode, invisible, own, def, reference, clip) in cases {
+        for (attmode, invisible, hidden, own, def, reference, zero_on, clip) in cases {
             d.header.set("ATTMODE", cadcraft_doc::HVal::Int(attmode));
             d.blocks.insert("B".into(), std::sync::Arc::new(block_with_definition(def)));
+            d.ensure_layer("0");
+            d.layer_mut("0").unwrap().on = zero_on;
             let mut a = value.clone();
             a.invisible = invisible;
+            a.modes.hidden = hidden;
             a.props.layer = own.map(Into::into);
             let ins = Insert { block: "B".into(), insert: Vec3::ZERO, attribs: vec![a], clip, ..Insert::default() };
             let mut e = cadcraft_doc::Entity::new(cadcraft_doc::Handle(1000), EntityKind::Insert(ins));
@@ -503,7 +517,7 @@ mod tests {
             assert_eq!(
                 picked,
                 Some(drawn),
-                "ATTMODE {attmode}, invisible {invisible}, own layer {own:?}, definition {def:?}, reference on {reference}, {e:?}"
+                "ATTMODE {attmode}, invisible {invisible}, hidden {hidden}, own layer {own:?}, definition {def:?}, reference on {reference}, layer 0 on {zero_on}, {e:?}"
             );
             drawn_cases += usize::from(drawn);
         }
@@ -586,8 +600,9 @@ mod tests {
     }
 
     /// The reach holds the box the renderer lays single-line attribute text out in, across the
-    /// justifications, turns, width factors, heights (repaired ones too), text lengths, Fit spans
-    /// and the style flags that mirror or turn the text: 19,200 combinations.
+    /// justifications, turns, width factors, heights, text lengths, Fit spans and the style flags
+    /// that mirror or turn the text: 19,200 combinations. A height the text is not drawn at (0 or
+    /// below: it takes TEXTSIZE) reaches anywhere instead.
     #[test]
     fn the_reach_holds_every_box_the_renderer_lays_single_line_text_out_in() {
         let styles: [(&str, bool, bool, bool); 4] =
@@ -609,8 +624,11 @@ mod tests {
         for t in v {
             let a = attrib(t);
             let drawn = crate::place_text_entity(&d, &a.text, &a.text.value).1;
-            let Some(Reach::Within(reach)) = attrib_reach(&ins, &a, (1.0, 1.0)) else { panic!("single-line text has a bounded reach") };
-            assert!(drawn.is_empty() || reach.contains_box(&drawn), "{drawn:?} outside {reach:?} for {:?}", a.text);
+            match attrib_reach(&d, &ins, &a, (1.0, 1.0)) {
+                Some(Reach::Within(reach)) => assert!(drawn.is_empty() || reach.contains_box(&drawn), "{drawn:?} outside {reach:?} for {:?}", a.text),
+                Some(Reach::Anywhere) => assert!(a.text.height <= 0.0, "only a text without its own height reaches anywhere: {:?}", a.text),
+                None => panic!("single-line text with an anchor has a reach: {:?}", a.text),
+            }
         }
     }
 
@@ -651,7 +669,7 @@ mod tests {
         let d = Drawing::default();
         let ins = Insert { block: "B".into(), insert: Vec3::new(100.0, 100.0, 0.0), ..Insert::default() };
         let a = attrib(text(Vec3::new(104.0, 101.0, 0.0), "TAG-01", 2.5));
-        let Some(Reach::Within(reach)) = attrib_reach(&ins, &a, (0.5, 4.0)) else { panic!("bounded") };
+        let Some(Reach::Within(reach)) = attrib_reach(&d, &ins, &a, (0.5, 4.0)) else { panic!("bounded") };
         for f in [0.5, 1.0, 2.0, 4.0] {
             let mut e = cadcraft_doc::Entity::new(cadcraft_doc::Handle(1), EntityKind::Insert(Insert { attribs: vec![a.clone()], ..ins.clone() }));
             e.common = Common::default();
@@ -663,22 +681,76 @@ mod tests {
         }
     }
 
+    /// A text stored without a height of its own (0, or the 1e-9 a file reader keeps for 0) draws
+    /// at its style's fixed height, else at TEXTSIZE, and an annotative reference scales that drawn
+    /// height. The pick finds such text where the renderer draws it, also far beyond what the
+    /// stored height would reach, at 1:1 and at a scale that doubles it.
+    #[test]
+    fn text_without_a_height_of_its_own_is_found_where_the_renderer_draws_it() {
+        for (stored, fixed) in [(0.0, 0.0), (1e-9, 0.0), (0.0, 60.0), (1e-9, 60.0)] {
+            for (name, paper, drawing) in [("1:1", 1.0, 1.0), ("1:2", 1.0, 2.0)] {
+                let mut d = Drawing::default();
+                d.header.set("TEXTSIZE", cadcraft_doc::HVal::Real(40.0));
+                match d.text_styles.iter_mut().find(|s| s.name.eq_ignore_ascii_case("Standard")) {
+                    Some(st) => st.height = fixed,
+                    None => d.text_styles.push(TextStyle { height: fixed, ..TextStyle::default() }),
+                }
+                let scale = cadcraft_doc::AnnoScale::new(name, paper, drawing);
+                if d.anno_scale(name).is_none() {
+                    d.scales.push(scale.clone());
+                }
+                d.header.set("CANNOSCALE", cadcraft_doc::HVal::Str(name.into()));
+                d.blocks.insert("B".into(), std::sync::Arc::new(block_with_definition((None, true))));
+                let a = attrib(text(Vec3::new(5.0, 5.0, 0.0), "WWW", stored));
+                let mut e = cadcraft_doc::Entity::new(
+                    cadcraft_doc::Handle(1000),
+                    EntityKind::Insert(Insert { block: "B".into(), insert: Vec3::ZERO, attribs: vec![a], ..Insert::default() }),
+                );
+                e.common.anno_scales = vec![scale];
+                // The text as the renderer draws it: everything it draws except the block's line.
+                let list = crate::build_entities(&d, std::iter::once(&e), &crate::Options::default());
+                let mut drawn = cadcraft_geom::Bounds2::EMPTY;
+                for q in list.prims.iter().flat_map(|p| list.points(p).iter().copied()).filter(|q| q.x > -40.0) {
+                    drawn.add(q);
+                }
+                assert!(
+                    drawn.width() > 50.0 * drawing,
+                    "{name}, height {stored}, style height {fixed}: drawn at the fallback height, scaled: {drawn:?}"
+                );
+                let far = Vec2::new(drawn.min.x + drawn.width() * 0.9, drawn.center().y);
+                let near = |at: Vec2| AttribClick { at, aperture: 0.0, picked: None, frozen: &[], anno: AnnoView::Model };
+                assert_eq!(
+                    TextSearch::new(&d, near(far), 1).hits(&e),
+                    Some(true),
+                    "{name}, height {stored}, style height {fixed}: at {far:?} in {drawn:?}"
+                );
+                let beyond = Vec2::new(drawn.max.x + drawn.width(), drawn.center().y);
+                assert_eq!(
+                    TextSearch::new(&d, near(beyond), 1).hits(&e),
+                    Some(false),
+                    "{name}, height {stored}, style height {fixed}: beyond the text"
+                );
+            }
+        }
+    }
+
     /// Multiline and aligned text have no bound from their own data: candidates anywhere. Text
     /// with no finite anchor is nowhere.
     #[test]
     fn multiline_and_aligned_text_reach_anywhere_and_text_without_an_anchor_nowhere() {
+        let d = Drawing::default();
         let ins = Insert::default();
         let mut aligned = attrib(text(Vec3::ZERO, "A", 1.0));
         aligned.text.halign = HAlign::Aligned;
-        assert_eq!(attrib_reach(&ins, &aligned, (1.0, 1.0)), Some(Reach::Anywhere));
+        assert_eq!(attrib_reach(&d, &ins, &aligned, (1.0, 1.0)), Some(Reach::Anywhere));
         let mut multi = attrib(text(Vec3::ZERO, "A", 1.0));
         let mtext = mtext_at(Vec3::ZERO, 1.0, 0.0, "A");
         multi.multiline = Some(cadcraft_doc::MultilineAttrib { mtext, read_as: "A".into() });
-        assert_eq!(attrib_reach(&ins, &multi, (1.0, 1.0)), Some(Reach::Anywhere));
+        assert_eq!(attrib_reach(&d, &ins, &multi, (1.0, 1.0)), Some(Reach::Anywhere));
         let nowhere = attrib(text(Vec3::new(f64::NAN, 0.0, 0.0), "A", 1.0));
-        assert_eq!(attrib_reach(&ins, &nowhere, (1.0, 1.0)), None);
+        assert_eq!(attrib_reach(&d, &ins, &nowhere, (1.0, 1.0)), None);
         let huge = attrib(text(Vec3::ZERO, "A", f64::MAX));
-        assert_eq!(attrib_reach(&ins, &huge, (1.0, 1.0)), Some(Reach::Anywhere), "a reach too large to box is anywhere");
+        assert_eq!(attrib_reach(&d, &ins, &huge, (1.0, 1.0)), Some(Reach::Anywhere), "a reach too large to box is anywhere");
     }
 
     /// An annotative reference's multiline columns keep the gutter and column height the renderer
@@ -751,7 +823,7 @@ mod tests {
         let mtext = mtext_at(Vec3::new(10.0, 0.0, 0.0), 1.0, 4.0, "A");
         a.multiline = Some(cadcraft_doc::MultilineAttrib { mtext, read_as: big });
         let ins = Insert { block: "B".into(), insert: Vec3::new(2.0, 0.0, 0.0), attribs: vec![], ..Insert::default() };
-        let copy = super::scaled_text_copy(&a, &ins, 0.5);
+        let copy = super::scaled_text_copy(&Drawing::default(), &a, &ins, 0.5);
         assert!(copy.tag.is_empty() && copy.prompt.is_empty() && copy.props.layer.is_none(), "metadata is not copied");
         let ml = copy.multiline.as_ref().expect("multiline text kept");
         assert!(ml.read_as.is_empty(), "the read-as value is not copied");
@@ -777,8 +849,8 @@ mod tests {
         let (h, at) = last.unwrap();
         let batch = d.model.len() / 2;
         let mut targets = super::AttribTargets::default();
-        assert!(!targets.refresh(&d.model, batch));
-        assert!(targets.refresh(&d.model, batch));
+        assert!(!targets.refresh(&d, &d.model, batch));
+        assert!(targets.refresh(&d, &d.model, batch));
         let click = AttribClick { at, aperture: 0.0, picked: None, frozen: &[], anno: AnnoView::Model };
         assert_eq!(super::attribute_reference_at(&d, &d.model, click, &mut targets), Some(h));
     }
@@ -800,6 +872,6 @@ mod tests {
         assert!(!upper.is_finite(), "the cached upper endpoint overflows: {upper}");
         let radius = hi * (super::REACH_HEIGHTS_PER_BYTE * 2.0 * 1.0 + super::REACH_HEIGHTS_PER_BYTE);
         assert!((at.x - finite.x).abs() > radius, "the finite endpoint plus its radius cannot contain scale 1.5");
-        assert_eq!(attrib_reach(&ins, &a, (lo, hi)), Some(Reach::Anywhere));
+        assert_eq!(attrib_reach(&Drawing::default(), &ins, &a, (lo, hi)), Some(Reach::Anywhere));
     }
 }

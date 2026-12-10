@@ -55,8 +55,10 @@ pub(super) fn edit_text_at(app: &mut CadApp, p: Vec2) -> bool {
 /// when there is none or the reference has only constant attributes.
 ///
 /// Geometry uses the ordinary pick, including its CANNOSCALE behavior in MSPACE. The extra text
-/// hit uses the scale at which the view draws the text. It only applies to double-clicks, so the
-/// EATTEDIT selection prompt can miss clicks between attribute strokes.
+/// hit uses the scale at which the view draws the text. It only applies to double-clicks. The
+/// EATTEDIT selection prompt uses the ordinary pick alone, which takes a reference in the box
+/// around its attribute text's strokes, or only on the strokes while an XCLIP boundary is active,
+/// so that prompt can miss clicks that a double-click takes.
 pub(super) fn editable_block_at(app: &mut CadApp, p: Vec2) -> Option<Handle> {
     use cadcraft_engine::doc::Space;
     let aperture = cadcraft_engine::cmd::curves::pick_aperture(&app.session);

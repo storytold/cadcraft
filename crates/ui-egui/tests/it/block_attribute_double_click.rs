@@ -397,10 +397,11 @@ fn drawn_box(app: &CadApp, r: Handle, tag: &str) -> cadcraft_geom::Bounds2 {
 }
 
 /// A point in the box drawn for attribute `tag` of reference `r` where what the ordinary pick takes
-/// (`None` for no object) is what `wanted` accepts. A pick hits a block reference by what it draws,
-/// text included, so the middle of an attribute's box is usually on a glyph stroke and the
-/// reference itself is taken there. The tests about the double-click's own text hit click between
-/// the strokes instead. Corners come first: strokes sit nearer the middle of a box.
+/// (`None` for no object) is what `wanted` accepts. The ordinary pick takes a reference anywhere in
+/// the box around its attribute text's strokes (#990), or only on the strokes while an XCLIP
+/// boundary is active. The tests about the double-click's own text hit need a point it does not
+/// give to the reference: between the strokes of a clipped reference, or in the drawn layout box
+/// outside the strokes' box. Corners come first: strokes sit nearer the middle of a box.
 fn between_strokes(app: &CadApp, r: Handle, tag: &str, wanted: impl Fn(Option<&EntityKind>) -> bool) -> Vec2 {
     let b = drawn_box(app, r, tag);
     let spots = [0.9, 0.1, 0.5, 0.7, 0.3];
@@ -826,8 +827,8 @@ fn double_clicking_multiline_text_with_wide_line_spacing_opens_the_editor() {
 #[test]
 fn double_clicking_multiline_text_with_a_repaired_height_opens_the_editor() {
     let (mut app, reference) = app_with_reference();
-    // A non-positive height: the layout repairs it to 1, as the renderer draws it. The old
-    // region rejected it outright.
+    // A non-positive height: the text is drawn at the style's height, else TEXTSIZE, and the
+    // pick lays it out at that height too. The old region rejected it outright.
     let m = mtext_at(Vec3::new(100.0, 0.0, 0.0), 0.0, 0.0, "A");
     with_attrib(&mut app, reference, "NO", |a| {
         a.text.value = "A".into();
