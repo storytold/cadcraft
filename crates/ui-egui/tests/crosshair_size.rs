@@ -23,6 +23,7 @@ fn crosshair(percent: f64, at: Pos2) -> (Vec<(Pos2, Pos2)>, Rect) {
     let mut app = CadApp::new(Session::new(), Services::default());
     app.session.settings.cursorsize = percent;
     let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
     let mut found = Vec::new();
     for _ in 0..4 {
         let raw = egui::RawInput { screen_rect: Some(screen()), events: vec![egui::Event::PointerMoved(at)], ..Default::default() };
