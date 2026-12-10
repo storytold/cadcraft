@@ -7,7 +7,10 @@
 
 /// Commands that read or write files, each path held to the roots where the file is touched.
 pub const FILES: &[&str] = &[
+    "-hatch",
     "-linetype",
+    "-pagesetup",
+    "-plot",
     "-plottermanager",
     "-wblock",
     "-xref",
@@ -41,6 +44,7 @@ pub const FILES: &[&str] = &[
     "options",
     "pagesetup",
     "pdfbook",
+    "pdfimport",
     "plot",
     "plotstyle",
     "plottermanager",
@@ -48,6 +52,8 @@ pub const FILES: &[&str] = &[
     "publish",
     "qsave",
     "recover",
+    "refclose",
+    "refedit",
     "reinit",
     "saveas",
     "script",
@@ -56,6 +62,7 @@ pub const FILES: &[&str] = &[
     "stylesmanager",
     "tableexport",
     "wblock",
+    "whohas",
     "xattach",
     "xbind",
     "xopen",
@@ -88,6 +95,8 @@ pub const NO_FILES: &[&str] = &[
     "close",
     "closeall",
     "document.switch",
+    "document.next",
+    "document.prev",
     "document.bytes",
     "u",
     "undo",
@@ -100,6 +109,7 @@ pub const NO_FILES: &[&str] = &[
     "pasteclip",
     "pasteblock",
     "pasteorig",
+    "pastetable",
     "erase.selection",
     "selectall",
     "ai_deselect",
@@ -123,6 +133,7 @@ pub const NO_FILES: &[&str] = &[
     "zoom.extents",
     "zoom.object",
     "pan",
+    "-pan",
     "pan.left",
     "pan.right",
     "pan.up",
@@ -199,6 +210,7 @@ pub const NO_FILES: &[&str] = &[
     "dim",
     "mleader",
     "leader",
+    "qleader",
     "dimstyle.update",
     "dimoverride",
     "dimreassociate",
@@ -233,8 +245,11 @@ pub const NO_FILES: &[&str] = &[
     "gradient",
     "boundary",
     "region",
+    "hatch.capture",
     "hatchedit",
+    "hatchgenerateboundary",
     "hatchpick",
+    "wblockpick",
     "overkill",
     "block",
     "-block",
@@ -258,9 +273,8 @@ pub const NO_FILES: &[&str] = &[
     "attdisp.normal",
     "attdisp.on",
     "attdisp.off",
-    "refedit",
+    "refedit.levels",
     "refset",
-    "refclose",
     "bedit",
     "bsave",
     "bsaveas",
@@ -271,10 +285,12 @@ pub const NO_FILES: &[&str] = &[
     "copy",
     "rotate",
     "scale",
+    "scaletext",
     "mirror",
     "stretch",
     "offset",
     "trim",
+    "extrim",
     "extend",
     "fillet",
     "chamfer",
@@ -282,6 +298,7 @@ pub const NO_FILES: &[&str] = &[
     "break",
     "breakatpoint",
     "join",
+    "justifytext",
     "draworder",
     "draworder.front",
     "draworder.back",
@@ -352,6 +369,7 @@ pub const NO_FILES: &[&str] = &[
     "laymrg",
     "laydel",
     "layout.new",
+    "layout.newarea",
     "layout.delete",
     "layout.rename",
     "layout.copy",
@@ -512,9 +530,9 @@ mod tests {
     use std::collections::BTreeSet;
 
     /// Words in a command's parameter doc that usually name a file. In these commands they don't:
-    /// `array` and `arraypath` follow a path of objects, and `blocks.reference.grips` reports a
-    /// direction.
-    const NOT_FILES: &[&str] = &["array", "arraypath", "blocks.reference.grips"];
+    /// `array` and `arraypath` follow a path of objects, `refedit.levels` reports paths of nested
+    /// references, and `blocks.reference.grips` reports a direction.
+    const NOT_FILES: &[&str] = &["array", "arraypath", "refedit.levels", "blocks.reference.grips"];
 
     /// The words of a command's documentation, lower case.
     fn words(doc: &str) -> BTreeSet<String> {

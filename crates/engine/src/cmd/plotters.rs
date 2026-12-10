@@ -211,15 +211,29 @@ pub fn find_device(name: &str) -> Option<PlotterConfig> {
 }
 
 /// The paper of `dev` called `name`, also by a standard size's short name (`A3`, `Letter`…).
-fn device_paper<'a>(dev: &'a PlotterConfig, name: &str) -> Option<&'a DevicePaper> {
+pub(crate) fn device_paper<'a>(dev: &'a PlotterConfig, name: &str) -> Option<&'a DevicePaper> {
     dev.paper(name).or_else(|| dev.paper(cadcraft_render::paper_size(name)?.name))
+}
+
+/// A paper's stored portrait margins on the landscape sheet: the sheet's axes swap, so left and
+/// right become bottom and top (#1266).
+pub(crate) fn landscape_margins([l, b, r, t]: [f64; 4]) -> [f64; 4] {
+    [t, l, b, r]
+}
+
+/// The inverse: a landscape page's margins on the stored portrait sheet, for a page that keeps
+/// its paper when its orientation turns (#1266).
+pub(crate) fn portrait_margins([l, b, r, t]: [f64; 4]) -> [f64; 4] {
+    [b, r, t, l]
 }
 
 fn set_paper(page: &mut PageSetup, p: &DevicePaper) {
     page.paper = p.name.clone();
     page.width_mm = p.width;
     page.height_mm = p.height;
-    page.margins_mm = p.margins;
+    // The paper keeps its margins for its stored portrait sheet; the page measures them against
+    // the sheet in the orientation it names, so they turn with it (#1266).
+    page.margins_mm = if page.landscape { landscape_margins(p.margins) } else { p.margins };
 }
 
 fn unknown_device(cmd: &str, name: &str) -> EngineError {
@@ -279,6 +293,14 @@ fn path_output(path: &str) -> Option<PlotOutput> {
     PlotOutput::parse(&std::path::Path::new(path).extension()?.to_string_lossy())
 }
 
+/// Why `dev` cannot write the file `path`: the path's extension asks for another format than the
+/// device writes. `None` for a path the device can write (its own format, or an extension that
+/// names none).
+pub(crate) fn path_refusal(dev: &PlotterConfig, path: &str) -> Option<String> {
+    let want = path_output(path)?;
+    (dev.output != want).then(|| format!("plotter `{}` writes {}, but the path asks for {}", dev.name, dev.output.as_str(), want.as_str()))
+}
+
 /// The options PLOT / EXPORTPDF hand the plotter with `device` and the device's papers
 /// resolved: `device` (else the layout's page setup device) picks the output (`output`: pdf,
 /// png or svg; EXPORTPDF always writes PDF) and `resolution`; a paper of the device becomes
@@ -316,10 +338,10 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
             format!("can't tell the format of `{path}`: give a path ending in .png, .svg or .pdf, or set `output` to png, svg or pdf"),
         ));
     }
-    if let (Some(want), Some(dev), true) = (by_path, &dev, given.is_some_and(|n| !n.is_empty()))
-        && dev.output != want
+    if let (Some(_), Some(dev), true) = (by_path, &dev, given.is_some_and(|n| !n.is_empty()))
+        && let Some(why) = str_param(p, "path").and_then(|path| path_refusal(dev, path))
     {
-        return Err(bad(cmd, format!("plotter `{}` writes {}, but the path asks for {}", dev.name, dev.output.as_str(), want.as_str())));
+        return Err(bad(cmd, why));
     }
     // An `output` that says another format than the path's extension is refused too, as a device
     // that does is: either way the file would not hold what its name says.
@@ -354,9 +376,16 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
         o.remove("paper");
         o.insert("width".into(), json!(pp.width));
         o.insert("height".into(), json!(pp.height));
-        o.insert("margins".into(), json!(pp.margins));
+        // The paper's margins belong to its stored portrait sheet; the plot draws on the sheet in
+        // the orientation it names, so they turn to it (#1266).
+        let landscape = p.get("landscape").and_then(Value::as_bool).unwrap_or_else(|| match &layout {
+            Some(pg) => pg.landscape,
+            None => dev.orientation == Orientation::Landscape,
+        });
+        let [l, b, r, t] = pp.margins;
+        o.insert("margins".into(), json!(if landscape { [t, l, b, r] } else { [l, b, r, t] }));
         if p.get("landscape").is_none() && layout.is_none() {
-            o.insert("landscape".into(), json!(dev.orientation == Orientation::Landscape));
+            o.insert("landscape".into(), json!(landscape));
         }
     }
     Ok(out)
@@ -527,13 +556,22 @@ fn edit_device(cmd: &str, c: &mut PlotterConfig, p: &Value) -> Result<()> {
             _ => return Err(bad(cmd, "`paper.width` and `paper.height` (mm) are both required")),
         };
         let margins = match pv.get("margins") {
-            None => existing.as_ref().map(|e| e.margins).unwrap_or([0.0; 4]),
+            None => match existing.as_ref() {
+                // Stored margins belong to the stored portrait sheet; naming the same sheet
+                // landscape turns them back, so re-saving a paper does not refuse its own
+                // margins.
+                // Naming the sheet landscape turns the stored portrait margins to it, whatever
+                // its new sides: sanitization turns them back for the stored (portrait) sheet.
+                Some(e) if w > h => {
+                    let [l, b, r, t] = e.margins;
+                    [t, l, b, r]
+                }
+                _ => existing.as_ref().map(|e| e.margins).unwrap_or([0.0; 4]),
+            },
             Some(m) => {
                 let a: Vec<f64> = m.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
                 match a[..] {
-                    [l, b, r, t] if a.iter().all(|v| v.is_finite() && (0.0..=1000.0).contains(v)) && l + r < w.min(h) && b + t < w.max(h) => {
-                        [l, b, r, t]
-                    }
+                    [l, b, r, t] if a.iter().all(|v| v.is_finite() && (0.0..=1000.0).contains(v)) && l + r < w && b + t < h => [l, b, r, t],
                     _ => return Err(bad(cmd, "`paper.margins` must be [left, bottom, right, top] in mm, leaving a printable area")),
                 }
             }
