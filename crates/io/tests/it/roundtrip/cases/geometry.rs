@@ -211,6 +211,7 @@ pub(crate) fn leaders(elevated: bool) -> Vec<Case> {
                         arrow,
                         spline,
                         style: "ISO-25".into(),
+                        overrides: Default::default(),
                     }),
                 )
             })

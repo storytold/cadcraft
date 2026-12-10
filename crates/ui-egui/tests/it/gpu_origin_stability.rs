@@ -15,6 +15,8 @@ use egui_kittest::Harness;
 use egui_wgpu::{ScreenDescriptor, wgpu};
 use serde_json::json;
 
+use crate::software_gpu::{self, SoftwareGpu};
+
 const WIDTH: u32 = 1024;
 const HEIGHT: u32 = 768;
 
@@ -32,8 +34,8 @@ struct FrameRender {
     hl: PixelStats,
 }
 
-fn create_render_state() -> egui_wgpu::RenderState {
-    let rs = egui_kittest::wgpu::create_render_state(egui_kittest::wgpu::default_wgpu_setup(), Default::default());
+fn create_render_state() -> SoftwareGpu {
+    let rs = software_gpu::render_state();
     let info = rs.adapter.get_info();
     println!("gpu_origin_stability adapter: {} ({:?}, {:?})", info.name, info.backend, info.device_type);
     rs

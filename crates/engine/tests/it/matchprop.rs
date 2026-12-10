@@ -136,3 +136,35 @@ fn matchprop_skips_locked_layers() {
     assert_eq!(r["changed"], 0);
     assert_eq!(props(&s, a).0, "L");
 }
+
+/// MATCHPROP between leaders copies the source's dimension style and its own style overrides
+/// (the leader's DSTYLE data), as it does between dimensions (#3721).
+#[test]
+fn matchprop_copies_a_leaders_style_overrides() {
+    use cadcraft_engine::doc::{Common, Leader, Space};
+    use cadcraft_engine::geom::Vec3;
+    let leader = |y: f64, overrides: serde_json::Value| {
+        EntityKind::Leader(Leader {
+            vertices: vec![Vec3::new(0.0, y, 0.0), Vec3::new(10.0, y, 0.0)],
+            arrow: true,
+            spline: false,
+            style: "Standard".into(),
+            overrides: overrides.as_object().cloned().unwrap_or_default(),
+        })
+    };
+    let overrides_of = |s: &Session, h: Handle| match &s.doc().unwrap().entity(h).unwrap().kind {
+        EntityKind::Leader(l) => l.overrides.clone(),
+        _ => panic!("a leader"),
+    };
+    let mut s = Session::new();
+    let d = s.doc_mut().unwrap();
+    d.add(&Space::Model, Common::default(), leader(0.0, json!({ "arrowSize": 1.5, "leaderArrowBlock": "_ArchTick" }))).unwrap();
+    d.add(&Space::Model, Common::default(), leader(5.0, json!({}))).unwrap();
+    let handles: Vec<Handle> = s.doc().unwrap().model.iter().map(|e| e.handle).collect();
+    let (src, dst) = (handles[0], handles[1]);
+    assert_ne!(overrides_of(&s, dst), overrides_of(&s, src));
+    let r = s.execute("matchprop", &json!({ "source": src.hex(), "targets": [dst.hex()] })).unwrap();
+    assert_eq!(r["changed"], 1);
+    assert_eq!(overrides_of(&s, dst), overrides_of(&s, src));
+    assert!(!overrides_of(&s, dst).is_empty());
+}

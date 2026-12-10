@@ -345,6 +345,20 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                     ),
                 ));
             }
+            // On a leader that holds for the DSTYLE list of its `ACAD` run (its overrides); the
+            // rest of the run is kept raw and may be set.
+            if let Some((app, _)) =
+                changes.iter().find(|(app, groups)| cadcraft_doc::is_model_xdata(app, groups.as_deref().unwrap_or_default(), &e.kind))
+            {
+                return Err(bad(
+                    "properties.set",
+                    format!(
+                        "{}: the DSTYLE list in xdata application {app} of a {} holds its dimension-style overrides, written from its own properties, and can't be set as raw data",
+                        h.hex(),
+                        e.kind.dxf_name()
+                    ),
+                ));
+            }
             let mut after = e.common.xdata.clone();
             super::xdata::apply(&mut after, changes);
             if after.len() > cadcraft_doc::MAX_XDATA_GROUPS {
@@ -819,5 +833,43 @@ fn hatch(ha: &mut Hatch, c: &Call<'_>, used: &mut Used<'_>) {
     if let Some(x) = c.num("angle") {
         ha.angle = x.to_radians();
         used.insert("angle");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The hatch of a drawing, by handle.
+    fn hatch_of(s: &Session, h: Handle) -> Hatch {
+        match &s.doc().unwrap().entity(h).unwrap().kind {
+            EntityKind::Hatch(ha) => ha.clone(),
+            other => panic!("{h:?} is a {}", other.type_name()),
+        }
+    }
+
+    #[test]
+    fn setting_the_same_pattern_keeps_the_lines_the_hatch_carries() {
+        // The loaded patterns are session-wide: HATCH.PATTERNS can clear them, and a drawing
+        // reopened without its .pat file leaves the hatch's own families as the only copy.
+        // Setting the name the hatch already carries must keep them (#1232).
+        let mut s = Session::new();
+        let kind = EntityKind::Hatch(
+            serde_json::from_value(json!({
+                "pattern": "MYGRID",
+                "solid": false,
+                "loops": [],
+                "patternLines": [{"angle": 0.0, "origin": [0.0, 0.0], "delta": [0.0, 0.5], "dashes": []}],
+            }))
+            .unwrap(),
+        );
+        let h = s.add_entity(kind).unwrap();
+        s.execute("properties.set", &json!({ "handles": [h.hex()], "pattern": "mygrid" })).unwrap();
+        let ha = hatch_of(&s, h);
+        assert_eq!(ha.pattern, "MYGRID");
+        assert_eq!(ha.pattern_lines.len(), 1, "the definition the hatch carries was dropped");
+        // A library pattern is drawn from the library: it has no lines of its own.
+        s.execute("properties.set", &json!({ "handles": [h.hex()], "pattern": "ANSI31" })).unwrap();
+        assert!(hatch_of(&s, h).pattern_lines.is_empty());
     }
 }
