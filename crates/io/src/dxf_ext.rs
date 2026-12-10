@@ -749,6 +749,48 @@ pub(crate) fn read_arclen(tags: &[Tag]) -> Option<cadcraft_geom::Vec3> {
     Some(cadcraft_geom::Vec3::new(g(1010)?, g(1020)?, g(1030).unwrap_or(0.0)))
 }
 
+const TEXT_INSIDE_BEFORE_LIST: &str = "TIXBEFORE";
+
+/// The saved `DIMTIX` state from `DIMTEDIT` Left/Center/Right (`none`, `false`, or `true`) as
+/// CADCraft xdata (`1000 TIXBEFORE`, `1002 {`, `1000 <state>`, `1002 }`), written only while
+/// `textInside` is effectively overridden to `true`.
+pub(crate) fn text_inside_before_xdata(overrides: &serde_json::Map<String, Value>) -> Vec<Tag> {
+    let Some(before) = overrides.get(cadcraft_doc::Dimension::TEXT_INSIDE_BEFORE) else {
+        return Vec::new();
+    };
+    let is_inside = overrides.iter().rfind(|(k, _)| DimStyle::field_name(k) == Some("textInside")).and_then(|(_, v)| canonical("textInside", v))
+        == Some(Value::Bool(true));
+    if !is_inside {
+        return Vec::new();
+    }
+    let state = if before.is_null() {
+        "none"
+    } else {
+        match canonical("textInside", before).and_then(|v| v.as_bool()) {
+            Some(false) => "false",
+            Some(true) => "true",
+            None => return Vec::new(),
+        }
+    };
+    vec![Tag::s(1000, TEXT_INSIDE_BEFORE_LIST), Tag::s(1002, "{"), Tag::s(1000, state), Tag::s(1002, "}")]
+}
+
+/// The saved `DIMTIX` state written by [`text_inside_before_xdata`]; `None` when absent or
+/// damaged.
+pub(crate) fn read_text_inside_before(tags: &[Tag]) -> Option<Value> {
+    let list = xdata_list(xdata(tags, APP), TEXT_INSIDE_BEFORE_LIST);
+    let [t] = list else { return None };
+    if t.code != 1000 {
+        return None;
+    }
+    match t.str().as_str() {
+        "none" => Some(Value::Null),
+        "false" => Some(Value::Bool(false)),
+        "true" => Some(Value::Bool(true)),
+        _ => None,
+    }
+}
+
 /// A viewport's frozen layer names as CADCraft xdata: `1000 VPFROZEN`, `1002 {`, one `1000` per layer, `1002 }`.
 pub(crate) fn frozen_xdata(layers: &[String]) -> Vec<Tag> {
     let mut v = vec![Tag::s(1000, "VPFROZEN"), Tag::s(1002, "{")];

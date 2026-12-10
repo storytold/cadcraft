@@ -69,6 +69,13 @@ pub struct Dimension {
     pub marks: DimMarks,
 }
 
+impl Dimension {
+    /// Key in [`Dimension::overrides`] where `DIMTEDIT` Left/Center/Right saves the dimension's
+    /// previous `textInside` (`DIMTIX`) override (`null` for none) so `Home` can restore it.
+    /// Not a DXF dimension variable: saved in `CADCRAFT` xdata rather than `ACAD` `DSTYLE`.
+    pub const TEXT_INSIDE_BEFORE: &str = "textInsideBeforeJust";
+}
+
 /// What dimension edits add to a dimension's drawing: DIMEDIT Oblique, DIMJOGLINE, DIMJOGGED,
 /// DIMBREAK and DIMINSPECT.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

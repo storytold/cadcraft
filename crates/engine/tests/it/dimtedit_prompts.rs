@@ -136,6 +136,72 @@ fn home_keeps_explicit_text_inside_edits_after_justify() {
 }
 
 #[test]
+fn home_restores_text_inside_across_dxf_roundtrip() {
+    use serde_json::json;
+
+    let reopen_dxf = |s: &Session| {
+        let dxf = cadcraft_io::write_dxf(s.doc().unwrap());
+        let mut reopened = Session::new();
+        reopened.open_drawing(cadcraft_io::read_dxf(dxf.as_bytes()).unwrap(), "roundtrip.dxf", None);
+        (dxf, reopened)
+    };
+    let inside = |s: &Session| (0.0..1.0).contains(&text_pos(s).x);
+
+    // 1. textInside=false -> Left -> save/reopen -> DIMTEDIT Home restores false.
+    let mut s = Session::new();
+    s.script("dimlinear 0,0 1,0 0.5,1\n").unwrap();
+    let h = s.doc().unwrap().model.last().unwrap().handle.hex();
+    s.execute("dimoverride", &json!({ "handles": [&h], "textInside": false })).unwrap();
+    s.script("dimtedit 0.5,1 l\n").unwrap();
+    let (dxf, mut reopened) = reopen_dxf(&s);
+    assert!(dxf.contains("TIXBEFORE") && !dxf.contains(Dimension::TEXT_INSIDE_BEFORE));
+    assert!(inside(&reopened));
+    reopened.script("dimtedit 0.5,1 h\n").unwrap();
+    let dm = the_dim(&reopened);
+    assert!(!inside(&reopened) && dm.overrides.get("textInside") == Some(&json!(false)), "{:?}", dm.overrides);
+    assert!(!dm.overrides.contains_key(Dimension::TEXT_INSIDE_BEFORE), "{:?}", dm.overrides);
+
+    // 2. No textInside override -> Center -> save/reopen -> DIMEDIT Home removes temporary textInside=true.
+    let mut s = Session::new();
+    s.script("dimlinear 0,0 1,0 0.5,1\n").unwrap();
+    s.script("dimtedit 0.5,1 c\n").unwrap();
+    let (dxf, mut reopened) = reopen_dxf(&s);
+    assert!(dxf.contains("TIXBEFORE") && !dxf.contains(Dimension::TEXT_INSIDE_BEFORE));
+    assert!(inside(&reopened));
+    reopened.script("dimedit h 0.5,1\n\n").unwrap();
+    let dm = the_dim(&reopened);
+    assert!(!inside(&reopened) && dm.overrides.is_empty(), "{:?}", dm.overrides);
+
+    // 3. textInside=true -> Right -> save/reopen -> DIMTEDIT Home keeps true.
+    let mut s = Session::new();
+    s.script("dimlinear 0,0 1,0 0.5,1\n").unwrap();
+    let h = s.doc().unwrap().model.last().unwrap().handle.hex();
+    s.execute("dimoverride", &json!({ "handles": [&h], "textInside": true })).unwrap();
+    s.script("dimtedit 0.5,1 r\n").unwrap();
+    let (dxf, mut reopened) = reopen_dxf(&s);
+    assert!(dxf.contains("TIXBEFORE") && !dxf.contains(Dimension::TEXT_INSIDE_BEFORE));
+    reopened.script("dimtedit 0.5,1 h\n").unwrap();
+    let dm = the_dim(&reopened);
+    assert!(inside(&reopened) && dm.overrides.get("textInside") == Some(&json!(true)), "{:?}", dm.overrides);
+    assert!(!dm.overrides.contains_key(Dimension::TEXT_INSIDE_BEFORE), "{:?}", dm.overrides);
+
+    // 4. External DXF edit changing DIMTIX to 0 makes saved TIXBEFORE stale on reopen.
+    let mut s = Session::new();
+    s.script("dimlinear 0,0 1,0 0.5,1\n").unwrap();
+    let h = s.doc().unwrap().model.last().unwrap().handle.hex();
+    s.execute("dimoverride", &json!({ "handles": [&h], "textInside": true })).unwrap();
+    s.script("dimtedit 0.5,1 l\n").unwrap();
+    let dxf = cadcraft_io::write_dxf(s.doc().unwrap());
+    let edited = dxf.replacen("1070\r\n174\r\n1070\r\n1\r\n", "1070\r\n174\r\n1070\r\n0\r\n", 1);
+    assert_ne!(edited, dxf);
+    let mut reopened = Session::new();
+    reopened.open_drawing(cadcraft_io::read_dxf(edited.as_bytes()).unwrap(), "edited.dxf", None);
+    reopened.script("dimtedit 0.5,1 h\n").unwrap();
+    let dm = the_dim(&reopened);
+    assert!(!inside(&reopened) && dm.overrides.get("textInside") == Some(&json!(false)), "{:?}", dm.overrides);
+}
+
+#[test]
 fn align_text_angle_menu_entry_asks_for_the_angle() {
     let mut s = Session::new();
     s.script("dimlinear 0,0 10,0 5,3\n").unwrap();

@@ -2008,6 +2008,57 @@ fn dimension_overrides_roundtrip_as_dstyle_xdata() {
     assert_eq!(again.overrides, got.overrides);
 }
 
+#[test]
+fn dimension_text_inside_before_roundtrips_as_cadcraft_xdata() {
+    use serde_json::json;
+
+    let roundtrip_with = |overrides: serde_json::Value| {
+        let mut d = Drawing::new_imperial();
+        let mut dm = dim(DimKind::Linear { rotation: 0.0 }, Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0));
+        dm.overrides = overrides.as_object().unwrap().clone();
+        d.add(&Space::Model, Common::default(), EntityKind::Dimension(dm)).unwrap();
+        let text = write_dxf(&d);
+        let back = read_dxf(text.as_bytes()).unwrap();
+        let got = first(&back, |k| if let EntityKind::Dimension(x) = k { Some(x.clone()) } else { None });
+        (text, back, got)
+    };
+
+    for (raw, want) in [
+        (json!({ "textJust": 1, "textInside": true, Dimension::TEXT_INSIDE_BEFORE: null }), json!(null)),
+        (json!({ "textJust": 1, "textInside": true, Dimension::TEXT_INSIDE_BEFORE: false }), json!(false)),
+        (json!({ "textJust": 1, "textInside": true, Dimension::TEXT_INSIDE_BEFORE: true }), json!(true)),
+        (json!({ "textJust": 1, "textInside": true, Dimension::TEXT_INSIDE_BEFORE: 0 }), json!(false)),
+    ] {
+        let (text, back, got) = roundtrip_with(raw);
+        assert!(text.contains("TIXBEFORE"), "saved under CADCRAFT xdata");
+        assert!(!text.contains(Dimension::TEXT_INSIDE_BEFORE), "must not be written as a DXF dimension variable");
+        assert_eq!(got.overrides.get("textInside"), Some(&json!(true)));
+        assert_eq!(got.overrides.get(Dimension::TEXT_INSIDE_BEFORE), Some(&want));
+        let again = first(&roundtrip(&back), |k| if let EntityKind::Dimension(x) = k { Some(x.clone()) } else { None });
+        assert_eq!(again.overrides, got.overrides);
+    }
+
+    // Stale saved state when textInside is false or absent is neither written nor restored.
+    for raw in [
+        json!({ "textJust": 1, "textInside": false, Dimension::TEXT_INSIDE_BEFORE: false }),
+        json!({ "textJust": 1, Dimension::TEXT_INSIDE_BEFORE: false }),
+    ] {
+        let (text, _, got) = roundtrip_with(raw);
+        assert!(!text.contains("TIXBEFORE"), "{text}");
+        assert!(!got.overrides.contains_key(Dimension::TEXT_INSIDE_BEFORE), "{:?}", got.overrides);
+    }
+
+    // Damaged TIXBEFORE xdata is ignored on read.
+    let (text, _, _) = roundtrip_with(json!({ "textJust": 1, "textInside": true, Dimension::TEXT_INSIDE_BEFORE: false }));
+    for bad in [text.replacen("1000\r\nfalse\r\n", "1000\r\nbogus\r\n", 1), text.replacen("1000\r\nfalse\r\n", "1070\r\n0\r\n", 1)] {
+        assert_ne!(bad, text);
+        let back = read_dxf(bad.as_bytes()).unwrap();
+        let got = first(&back, |k| if let EntityKind::Dimension(x) = k { Some(x.clone()) } else { None });
+        assert_eq!(got.overrides.get("textInside"), Some(&json!(true)));
+        assert!(!got.overrides.contains_key(Dimension::TEXT_INSIDE_BEFORE), "{:?}", got.overrides);
+    }
+}
+
 /// A drawing with `n` lines, circles and polylines on a grid (issue #57's tests).
 fn many_entities(n: usize) -> Drawing {
     let mut d = Drawing::new_imperial();
