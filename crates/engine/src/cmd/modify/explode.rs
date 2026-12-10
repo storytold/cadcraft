@@ -196,15 +196,19 @@ fn explode_mleader(e: &Entity, m: &cadcraft_doc::MLeader) -> Option<Vec<Entity>>
     }
     let z = m.landing.z;
     let piece = |kind| Entity { handle: Handle(0), common: e.common.clone(), kind };
+    // `draw_mleader` draws leader and landing paths continuously regardless of entity or layer
+    // linetype; attached block content keeps the multileader's own properties.
+    let path_common = cadcraft_doc::Common { linetype: "Continuous".into(), ..e.common.clone() };
+    let path_piece = |kind| Entity { handle: Handle(0), common: path_common.clone(), kind };
     let line_at = |a: Vec2, b: Vec2| EntityKind::Line(cadcraft_doc::Line { a: a.to3(z), b: b.to3(z) });
     let mut v = Vec::new();
     for pts in m.leader_paths() {
         match pts.as_slice() {
-            [a, b] => v.push(piece(line_at(*a, *b))),
+            [a, b] => v.push(path_piece(line_at(*a, *b))),
             [_, _, _, ..] => {
                 let vertices = pts.iter().map(|p| PolyVertex::new(*p)).collect();
                 let pl = cadcraft_doc::LwPolyline { vertices, closed: false, const_width: 0.0, elevation: z, plinegen: false };
-                v.push(piece(EntityKind::LwPolyline(pl)));
+                v.push(path_piece(EntityKind::LwPolyline(pl)));
             }
             _ => {}
         }
@@ -223,7 +227,7 @@ fn explode_mleader(e: &Entity, m: &cadcraft_doc::MLeader) -> Option<Vec<Entity>>
     {
         let land = m.landing.xy();
         let dir = if cx >= land.x { 1.0 } else { -1.0 };
-        v.push(piece(line_at(land, land + Vec2::new(m.dogleg * dir, 0.0))));
+        v.push(path_piece(line_at(land, land + Vec2::new(m.dogleg * dir, 0.0))));
     }
     if let Some(t) = &m.text {
         v.push(piece(EntityKind::MText(t.clone())));

@@ -436,10 +436,43 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(left_out.result(hs.len(), &ignored))
 }
 
+/// Side the multileader's landing runs toward (`+1.0` or `-1.0`), matching `draw_mleader` when
+/// content sits off the landing and falling back to the leader direction when it sits on it.
+fn dogleg_dir(m: &cadcraft_doc::MLeader, content_x: f64) -> f64 {
+    let dx = content_x - m.landing.x;
+    let left = dx < -1e-12 || (dx <= 1e-12 && m.leaders.first().and_then(|l| l.first()).is_some_and(|a| a.x > m.landing.x));
+    if left { -1.0 } else { 1.0 }
+}
+
 /// A multileader's landing (dogleg) length and arrowhead size (#3134), zero for none, and its
 /// text: its contents (#1081) and height.
 fn mleader<'c>(m: &mut cadcraft_doc::MLeader, c: &'c Call<'_>, used: &mut Used<'c>) {
     if let Some(x) = c.num("dogleg").filter(|x| *x >= 0.0) {
+        let delta = x - m.dogleg;
+        if delta.is_finite() && delta != 0.0 {
+            if let Some(tx) = m.text.as_ref().map(|t| t.insert.x) {
+                let next = tx + delta * dogleg_dir(m, tx);
+                if next.is_finite()
+                    && let Some(t) = &mut m.text
+                {
+                    t.insert.x = next;
+                }
+            }
+            if !m.leaders.is_empty()
+                && let Some(bx) = m.block.as_ref().map(|b| b.insert.x)
+            {
+                let shift = delta * dogleg_dir(m, bx);
+                if (bx + shift).is_finite()
+                    && let Some(b) = &mut m.block
+                {
+                    let mut k = EntityKind::Insert(b.clone());
+                    k.transform(&cadcraft_geom::Mat3::translate(Vec2::new(shift, 0.0)));
+                    if let EntityKind::Insert(nb) = k {
+                        *b = nb;
+                    }
+                }
+            }
+        }
         m.dogleg = x;
         used.insert("dogleg");
     }
