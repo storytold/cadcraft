@@ -53,3 +53,12 @@ fn entmake_style_refuses_what_style_cannot_make() {
     assert!(!s.lisp_var("R11").is_nil());
     assert!(s.doc().unwrap().text_style("Leaning").is_some());
 }
+
+#[test]
+fn entmake_style_duplicate_leaves_clean_drawing_unmodified() {
+    let mut s = session();
+    s.cmdline(r#"(progn (setq r (entmake '((0 . "STYLE") (2 . "Standard") (70 . 0)))) (setq m (getvar "DBMOD")))"#).unwrap();
+    assert!(s.lisp_var("R").is_nil());
+    assert_eq!(s.lisp_var("M").as_number(), Some(0.0));
+    assert!(!s.state().unwrap().is_dirty());
+}

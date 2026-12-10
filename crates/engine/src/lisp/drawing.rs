@@ -1045,10 +1045,11 @@ fn make_style(ctx: &mut Ctx<'_>, list: &Value, tags: &[Tag]) -> Value {
     if !(style.height.is_finite() && style.height >= 0.0 && style.width_factor.is_finite() && style.width_factor > 0.0 && style.oblique.is_finite()) {
         return Value::Nil;
     }
-    let Ok(d) = ctx.s.doc_mut() else { return Value::Nil };
+    let Ok(d) = ctx.s.doc() else { return Value::Nil };
     if d.text_style(&style.name).is_some() || d.text_styles.len() >= MAX_TEXT_STYLES {
         return Value::Nil;
     }
+    let Ok(d) = ctx.s.doc_mut() else { return Value::Nil };
     d.text_styles.push(style);
     ctx.s.touch();
     list.clone()
