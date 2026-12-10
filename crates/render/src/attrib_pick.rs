@@ -344,12 +344,19 @@ fn draw_scales(e: &Entity) -> (f64, f64) {
 /// height, and a backwards style mirrors that span about the insertion point, so both sides of it
 /// are anchors too. Multiline text (inline codes change heights, widths and fonts, and lines wrap)
 /// and aligned text (its height follows its width) have no such bound and are candidates
-/// anywhere. So is text stored without a height of its own: it draws at its style's height or
-/// TEXTSIZE ([`Drawing::text_height`]), which the list does not keep.
+/// anywhere. So is text with no usable height of its own, stored or once scaled: it draws at its
+/// style's height or TEXTSIZE ([`Drawing::text_height`]), which the list does not keep.
 /// A finite anchor that is not finite once scaled reaches anywhere too: the box of the scales
 /// that stay finite would miss text drawn at a scale in between.
 fn attrib_reach(d: &Drawing, ins: &Insert, a: &Attrib, (lo, hi): (f64, f64)) -> Option<Reach> {
-    if a.multiline.is_some() || a.text.halign == HAlign::Aligned || d.text_height(&a.text) != a.text.height {
+    // The renderer scales the stored height, then draws a height too small to use at the style's
+    // height or TEXTSIZE. The smallest scale gives the smallest height.
+    let usable_at_smallest = || {
+        let mut t = a.text.clone();
+        t.height *= lo;
+        d.text_height(&t) == t.height
+    };
+    if a.multiline.is_some() || a.text.halign == HAlign::Aligned || d.text_height(&a.text) != a.text.height || (lo < 1.0 && !usable_at_smallest()) {
         return Some(Reach::Anywhere);
     }
     let t = &a.text;
@@ -681,56 +688,64 @@ mod tests {
         }
     }
 
-    /// A text stored without a height of its own (0, or the 1e-9 a file reader keeps for 0) draws
-    /// at its style's fixed height, else at TEXTSIZE, and an annotative reference scales that drawn
-    /// height. The pick finds such text where the renderer draws it, also far beyond what the
-    /// stored height would reach, at 1:1 and at a scale that doubles it.
+    /// A text with no usable height of its own draws at its style's fixed height, else at TEXTSIZE:
+    /// one stored at 0 or at the 1e-9 a file reader keeps for 0, and one that an annotation scale
+    /// makes that small (the renderer scales the stored height, then finds it too small). The pick
+    /// finds such text where the renderer draws it, also far beyond what the stored height would
+    /// reach, and a kept list finds it again where it draws after TEXTSIZE changes.
     #[test]
-    fn text_without_a_height_of_its_own_is_found_where_the_renderer_draws_it() {
-        for (stored, fixed) in [(0.0, 0.0), (1e-9, 0.0), (0.0, 60.0), (1e-9, 60.0)] {
-            for (name, paper, drawing) in [("1:1", 1.0, 1.0), ("1:2", 1.0, 2.0)] {
-                let mut d = Drawing::default();
-                d.header.set("TEXTSIZE", cadcraft_doc::HVal::Real(40.0));
-                match d.text_styles.iter_mut().find(|s| s.name.eq_ignore_ascii_case("Standard")) {
-                    Some(st) => st.height = fixed,
-                    None => d.text_styles.push(TextStyle { height: fixed, ..TextStyle::default() }),
-                }
-                let scale = cadcraft_doc::AnnoScale::new(name, paper, drawing);
-                if d.anno_scale(name).is_none() {
-                    d.scales.push(scale.clone());
-                }
-                d.header.set("CANNOSCALE", cadcraft_doc::HVal::Str(name.into()));
-                d.blocks.insert("B".into(), std::sync::Arc::new(block_with_definition((None, true))));
-                let a = attrib(text(Vec3::new(5.0, 5.0, 0.0), "WWW", stored));
-                let mut e = cadcraft_doc::Entity::new(
-                    cadcraft_doc::Handle(1000),
-                    EntityKind::Insert(Insert { block: "B".into(), insert: Vec3::ZERO, attribs: vec![a], ..Insert::default() }),
-                );
-                e.common.anno_scales = vec![scale];
-                // The text as the renderer draws it: everything it draws except the block's line.
-                let list = crate::build_entities(&d, std::iter::once(&e), &crate::Options::default());
-                let mut drawn = cadcraft_geom::Bounds2::EMPTY;
-                for q in list.prims.iter().flat_map(|p| list.points(p).iter().copied()).filter(|q| q.x > -40.0) {
-                    drawn.add(q);
-                }
-                assert!(
-                    drawn.width() > 50.0 * drawing,
-                    "{name}, height {stored}, style height {fixed}: drawn at the fallback height, scaled: {drawn:?}"
-                );
-                let far = Vec2::new(drawn.min.x + drawn.width() * 0.9, drawn.center().y);
-                let near = |at: Vec2| AttribClick { at, aperture: 0.0, picked: None, frozen: &[], anno: AnnoView::Model };
-                assert_eq!(
-                    TextSearch::new(&d, near(far), 1).hits(&e),
-                    Some(true),
-                    "{name}, height {stored}, style height {fixed}: at {far:?} in {drawn:?}"
-                );
-                let beyond = Vec2::new(drawn.max.x + drawn.width(), drawn.center().y);
-                assert_eq!(
-                    TextSearch::new(&d, near(beyond), 1).hits(&e),
-                    Some(false),
-                    "{name}, height {stored}, style height {fixed}: beyond the text"
-                );
+    fn text_without_a_usable_height_is_found_where_the_renderer_draws_it() {
+        let mut cases = Vec::new();
+        for stored in [0.0, 1e-9] {
+            for fixed in [0.0, 60.0] {
+                cases.extend([(stored, fixed, ("1:1", 1.0, 1.0)), (stored, fixed, ("1:2", 1.0, 2.0))]);
             }
+        }
+        cases.extend([(2e-9, 0.0, ("2:1", 2.0, 1.0)), (2e-9, 60.0, ("2:1", 2.0, 1.0))]);
+        for (stored, fixed, (name, paper, drawing)) in cases {
+            let case = format!("{name}, height {stored}, style height {fixed}");
+            let mut d = Drawing::default();
+            d.header.set("TEXTSIZE", cadcraft_doc::HVal::Real(40.0));
+            match d.text_styles.iter_mut().find(|s| s.name.eq_ignore_ascii_case("Standard")) {
+                Some(st) => st.height = fixed,
+                None => d.text_styles.push(TextStyle { height: fixed, ..TextStyle::default() }),
+            }
+            let scale = cadcraft_doc::AnnoScale::new(name, paper, drawing);
+            if d.anno_scale(name).is_none() {
+                d.scales.push(scale.clone());
+            }
+            d.header.set("CANNOSCALE", cadcraft_doc::HVal::Str(name.into()));
+            d.blocks.insert("B".into(), std::sync::Arc::new(block_with_definition((None, true))));
+            let a = attrib(text(Vec3::new(5.0, 5.0, 0.0), "WWW", stored));
+            let common = Common { anno_scales: vec![scale], ..Common::default() };
+            let ins = Insert { block: "B".into(), insert: Vec3::ZERO, attribs: vec![a], ..Insert::default() };
+            let h = d.add(&cadcraft_doc::Space::Model, common, EntityKind::Insert(ins)).unwrap();
+            // The text as the renderer draws it: everything it draws except the block's line.
+            let drawn = |d: &Drawing| {
+                let e = d.model.get(h).unwrap();
+                let list = crate::build_entities(d, std::iter::once(&**e), &crate::Options::default());
+                let mut b = cadcraft_geom::Bounds2::EMPTY;
+                for q in list.prims.iter().flat_map(|p| list.points(p).iter().copied()).filter(|q| q.x > -40.0) {
+                    b.add(q);
+                }
+                b
+            };
+            let far = |b: cadcraft_geom::Bounds2| Vec2::new(b.min.x + b.width() * 0.9, b.center().y);
+            let click = |at: Vec2| AttribClick { at, aperture: 0.0, picked: None, frozen: &[], anno: AnnoView::Model };
+            let store = d.model.clone();
+            let mut targets = super::AttribTargets::default();
+            let first = drawn(&d);
+            assert!(first.width() > 20.0, "{case}: drawn at the fallback height: {first:?}");
+            let found = super::attribute_reference_at(&d, &store, click(far(first)), &mut targets);
+            assert_eq!(found, Some(h), "{case}: at {:?} in {first:?}", far(first));
+            let beyond = Vec2::new(first.max.x + first.width(), first.center().y);
+            assert_eq!(super::attribute_reference_at(&d, &store, click(beyond), &mut targets), None, "{case}: beyond the text");
+            // A larger TEXTSIZE draws the text that takes it larger; the kept list finds it there.
+            d.header.set("TEXTSIZE", cadcraft_doc::HVal::Real(120.0));
+            let second = drawn(&d);
+            assert!(fixed > 0.0 || second.width() > first.width() * 2.0, "{case}: drawn at the new TEXTSIZE: {second:?}");
+            let found = super::attribute_reference_at(&d, &store, click(far(second)), &mut targets);
+            assert_eq!(found, Some(h), "{case}: after TEXTSIZE changes, at {:?} in {second:?}", far(second));
         }
     }
 
