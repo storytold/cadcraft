@@ -470,7 +470,7 @@ impl PlotM {
 
     /// Whether this plots a layout to SVG, which still exports the whole sheet.
     fn svg_plot(&self, s: &Session) -> bool {
-        self.on_layout(s) && self.device(s).is_some_and(|d| d.output == PlotOutput::Svg)
+        self.form == Form::Plot && self.on_layout(s) && self.device(s).is_some_and(|d| d.output == PlotOutput::Svg)
     }
 
     /// The area the area prompt shows as its default: -PLOT shows what the plot covers;

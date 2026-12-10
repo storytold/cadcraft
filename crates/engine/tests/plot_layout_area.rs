@@ -33,6 +33,17 @@ fn plot(s: &mut Session, dir: &TempDir, params: Value) -> Value {
     r
 }
 
+/// The bytes of one plot, for comparing two ways of asking for the same output.
+fn plot_bytes(s: &mut Session, dir: &TempDir, tag: &str, params: Value) -> Vec<u8> {
+    let path = dir.join(format!("{tag}.pdf"));
+    let mut p = params;
+    p["path"] = json!(path.to_string_lossy());
+    s.execute("plot", &p).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    bytes
+}
+
 #[test]
 fn a_layout_plots_a_window_extents_or_its_sheet() {
     let mut s = session();
@@ -91,4 +102,48 @@ fn a_layout_never_takes_the_model_limits_area() {
     assert!(e.contains("layout") && e.contains("window"), "{e}");
     let e = s.execute("plot", &json!({"layout": "Sheet", "plotArea": "limits"})).unwrap_err().to_string();
     assert!(e.contains("limits"), "{e}");
+}
+
+/// PLOT with fit off and no scale kept its old meaning: the plain 1:1 sheet, not the saved
+/// window and scale of the layout.
+#[test]
+fn a_plain_fit_false_plot_keeps_the_one_to_one_sheet() {
+    let mut s = session();
+    let dir = TempDir::new("plot-layout-plain");
+    s.execute("pagesetup", &json!({"layout": "Sheet", "plotArea": "window", "window": [[0, 0], [100, 50]], "scaleToFit": false, "scale": 0.5}))
+        .unwrap();
+    let plain = plot_bytes(&mut s, &dir, "plain", json!({"layout": "Sheet", "fit": false}));
+    let sheet = plot_bytes(&mut s, &dir, "sheet", json!({"layout": "Sheet", "fit": false, "plotArea": "layout", "scale": 1.0}));
+    let window = plot_bytes(&mut s, &dir, "window", json!({"layout": "Sheet", "plotArea": "window"}));
+    assert_eq!(plain, sheet, "fit off with no scale is the plain sheet");
+    assert_ne!(plain, window, "not the saved window at its scale");
+}
+
+/// From Model, a Window plot of several sheets defers to each sheet's saved window instead of
+/// failing on Model's (zero) one.
+#[test]
+fn a_per_sheet_window_plot_from_model_reaches_the_sheets() {
+    let mut s = session();
+    let dir = TempDir::new("plot-layout-sheet-window");
+    s.execute("pagesetup", &json!({"layout": "Sheet", "plotArea": "window", "window": [[0, 0], [100, 50]]})).unwrap();
+    let r = plot(&mut s, &dir, json!({"layouts": ["Sheet"], "plotArea": "window"}));
+    assert_eq!(r["pages"], json!(1), "{r}");
+}
+
+/// A `layouts` list of just the current sheet resolves its live Display view, as the single
+/// `layout` form does; without the fix it plotted the sheet.
+#[test]
+fn a_single_sheet_layouts_plot_resolves_the_display_view() {
+    use cadcraft_engine::View;
+    use cadcraft_engine::doc::Space;
+    use cadcraft_engine::geom::Vec2;
+
+    let mut s = session();
+    let dir = TempDir::new("plot-layout-display");
+    s.execute("layout.set", &json!({"name": "Sheet"})).unwrap();
+    s.execute("pagesetup", &json!({"layout": "Sheet", "plotArea": "display"})).unwrap();
+    s.state_mut().unwrap().views.push((Space::Paper("Sheet".into()), View { center: Vec2::new(50.0, 25.0), height: 20.0, twist: 0.0 }));
+    let listed = plot_bytes(&mut s, &dir, "listed", json!({"layouts": ["Sheet"]}));
+    let direct = plot_bytes(&mut s, &dir, "direct", json!({"layout": "Sheet", "plotArea": "display"}));
+    assert_eq!(listed, direct, "the same sheet and live view");
 }

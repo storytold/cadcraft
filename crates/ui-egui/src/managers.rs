@@ -614,7 +614,7 @@ fn page_setup(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
                             for (j, name) in axis_names.into_iter().enumerate() {
                                 let axis_label = ui.label(name);
                                 let k = i + j;
-                                if let Some(v) = num_field(ui, ("pagesetup_window", k), win[k], Some(axis_label.id)) {
+                                if let Some(v) = num_field(ui, ("pagesetup_window", name, k), win[k], Some(axis_label.id)) {
                                     win[k] = v;
                                     changed = true;
                                 }
@@ -1254,7 +1254,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                                 let axis_label = ui.label(name);
                                 let k = i + j;
                                 if let Some(slot) = st.window.get_mut(k)
-                                    && let Some(v) = num_field(ui, ("plot_window", k), *slot, Some(axis_label.id))
+                                    && let Some(v) = num_field(ui, ("plot_window", st.target.as_str(), k), *slot, Some(axis_label.id))
                                 {
                                     *slot = v;
                                 }

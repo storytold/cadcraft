@@ -1080,12 +1080,16 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         // its own page setup, and a live view only applies to the sheet that is showing.
         let per_sheet = sheets.is_some();
         let explicit = p.get("plotArea").is_some() || p.get("window").is_some();
+        // Why: PLOT with fit off and no scale asked for the plain 1:1 sheet before a layout could
+        // plot an area. An inferred area or window would turn that legacy request into a window
+        // plot of the saved setup; explicit area and window options still win.
+        let legacy_plain = space.is_paper() && p.get("fit").and_then(Value::as_bool) == Some(false) && p.get("scale").is_none() && !explicit;
         let live_display = match sheets.as_deref() {
             None => true,
             Some([only]) => only.eq_ignore_ascii_case(space.tab_name()),
             Some(_) => false,
         };
-        if !per_sheet || explicit {
+        if !legacy_plain && (!per_sheet || explicit || live_display) {
             let (area, window) = plot_area(s, p, cmd, &space, live_display, per_sheet)?;
             o.insert("plotArea".into(), json!(area));
             match window {
@@ -1207,13 +1211,17 @@ fn plot_area(s: &Session, p: &Value, cmd: &str, space: &Space, live_display: boo
         None if model => PlotArea::Extents,
         None => PlotArea::parse(&page.plot_area).unwrap_or(PlotArea::Layout),
     };
+    // Why: several sheets share the options, and a saved window belongs to each sheet's page
+    // setup: resolving it against the tab that happens to be current would fail on its zero
+    // window. The renderer validates each selected sheet's saved window.
+    if per_sheet && area == PlotArea::Window && window.is_none() {
+        return Ok(("window".to_string(), None));
+    }
     let display = (area == PlotArea::Display && live_display).then(|| current_view(s, space)).flatten();
     let frame = cadcraft_render::paper::resolve_plot_frame(d, space, &page, Some(area), window, display).map_err(|e| bad(cmd, e))?;
     let (area, window) = match area {
         PlotArea::Layout => ("layout".to_string(), None),
         PlotArea::Extents => ("extents".to_string(), None),
-        // A shared window would be the current tab's; each sheet keeps its own saved one.
-        PlotArea::Window if per_sheet && window.is_none() => ("window".to_string(), None),
         PlotArea::Window => ("window".to_string(), frame.window),
         // A display with no live view is forwarded so the renderer falls back to the extents.
         PlotArea::Display if frame.window.is_none() => ("display".to_string(), None),

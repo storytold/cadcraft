@@ -117,8 +117,9 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     // Chord tolerance: a fifth of a pixel.
     let tolerance = (0.2 / (k * est)).max(1e-9);
     let transparency = o.plot_transparency.unwrap_or(page.plot_transparency);
-    // Relative point symbols follow the plotted window, else the drawing extents (as PDF).
-    let view_height = window.map(|w| w.height()).unwrap_or_else(|| d.extents(space).height());
+    // Relative point symbols follow the plotted window; with none, 0.0 keeps the renderer's
+    // own fallback for their size (as PDF plots them).
+    let view_height = window.map(|w| w.height()).unwrap_or(0.0);
     let ropts = cadcraft_render::Options {
         tolerance,
         lineweights,
