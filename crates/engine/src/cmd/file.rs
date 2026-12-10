@@ -400,14 +400,15 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("script", "Run Script...", run_script)
             .menu(&["Tools", "Run Script..."])
             .alias(&["scr"])
-            .params("{path: script (.scr) file} | {data: base64} → {lines}")
+            .params("{path: script (.scr) file} | {text: the lines to run} | {data: base64} → {lines}")
             .noundo()
             .interactive(|_| Ok(Box::new(ScriptM))),
     ]
 }
 
-/// SCRIPT: run the lines of a `.scr` file through [`Session::script`] — the same execution the
-/// CLI, MCP and the control channel already use, now reachable from the command line and menus.
+/// SCRIPT: run the lines of a `.scr` file, or the lines given as `text`, through
+/// [`Session::script`] — the same execution the CLI, MCP and the control channel already use, now
+/// reachable from the command line and menus.
 fn run_script(s: &mut Session, p: &Value) -> Result<Value> {
     let text = if let Some(_path) = str_param(p, "path") {
         #[cfg(not(target_arch = "wasm32"))]
@@ -420,11 +421,14 @@ fn run_script(s: &mut Session, p: &Value) -> Result<Value> {
             String::from_utf8_lossy(&bytes).into_owned()
         }
         #[cfg(target_arch = "wasm32")]
-        return Err(bad("script", "paths are not available on the web; pass `data`"));
-    } else {
-        let data = str_param(p, "data").ok_or_else(|| bad("script", "`path` or `data` (base64) is required"))?;
+        return Err(bad("script", "paths are not available on the web; pass `text` or `data`"));
+    } else if let Some(data) = str_param(p, "data") {
         let bytes = base64_decode(data).ok_or_else(|| bad("script", "invalid base64"))?;
         String::from_utf8_lossy(&bytes).into_owned()
+    } else if let Some(text) = str_param(p, "text") {
+        text.to_string()
+    } else {
+        return Err(bad("script", "`path`, `text` or `data` (base64) is required"));
     };
     let lines = text.lines().count();
     s.script(&text)?;
@@ -1552,6 +1556,14 @@ mod tests {
         let r = s.execute("script", &json!({ "path": path })).unwrap();
         assert_eq!(r["lines"], 3);
         assert_eq!(s.state().unwrap().doc.model.len(), 2, "the comment is skipped, circle and rectang draw");
+    }
+
+    #[test]
+    fn script_command_runs_inline_text() {
+        let mut s = Session::new();
+        let r = s.execute("script", &json!({ "text": "circle 50,25 20\nrectang 0,0 100,60\n" })).unwrap();
+        assert_eq!(r["lines"], 2);
+        assert_eq!(s.state().unwrap().doc.model.len(), 2, "both lines draw");
     }
 
     #[test]

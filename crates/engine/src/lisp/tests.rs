@@ -530,6 +530,46 @@ fn entity_lists_round_trip() {
     assert_eq!(ok(&mut s, "(handent \"ZZZZZZ\")"), "nil");
 }
 
+/// `command` passes each argument to the command line before it evaluates the next, so an
+/// `(entlast)` after LINE's closing "" is the new line (#2983). `vl-cmdf` evaluates them all first.
+#[test]
+fn command_evaluates_each_argument_after_the_previous_one_ran() {
+    let mut s = session();
+    let code = "(command \"_.-layer\" \"_m\" \"L1\" \"\") (setvar \"CLAYER\" \"0\") \
+                (command \"_.line\" '(0 0) '(10 0) \"\" \"_.chprop\" (entlast) \"\" \"_la\" \"L1\" \"\") \
+                (cdr (assoc 8 (entget (entlast))))";
+    assert_eq!(ok(&mut s, code), "\"L1\"");
+    assert!(s.running.is_none(), "CHPROP finished");
+    // An argument may also see a variable an earlier command changed.
+    assert_eq!(ok(&mut s, "(command \"_.-layer\" \"_m\" \"L2\" \"\" (setq c (getvar \"CLAYER\"))) c"), "\"L2\"");
+    // `vl-cmdf` evaluates every argument before any runs: its `(entlast)` is the entity that was
+    // last before the call, not the line the call makes.
+    let code = "(setq before (entlast)) (vl-cmdf \"_.line\" '(0 0) '(0 10) \"\" (setq e (entlast))) \
+                (list (eq e before) (eq e (entlast)))";
+    assert_eq!(ok(&mut s, code), "(T nil)");
+}
+
+/// After a `pause` in `command`, the arguments still to come are evaluated once the user answered,
+/// so an `(entlast)` among them is the line the answer finished. The routine resumes with nil,
+/// which `command` drops: the answered point goes in once, from the user, and LINE makes one line.
+#[test]
+fn command_evaluates_the_arguments_after_a_pause_once_it_is_answered() {
+    let mut s = session();
+    let lines = |s: &Session| s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Line(_))).count();
+    ok(&mut s, "(command \"_.-layer\" \"_m\" \"L1\" \"\") (setvar \"CLAYER\" \"0\")");
+    s.cmdline("(command \"_.line\" \"0,0\" pause \"\" \"_.chprop\" (setq e (entlast)) \"\" \"_la\" \"L1\" \"\")").unwrap();
+    assert!(s.lisp_running());
+    assert_eq!(lines(&s), 0);
+    assert!(s.lisp_var("E").is_nil(), "nothing after the pause ran yet");
+    s.input(crate::Input::Point(cadcraft_geom::Vec2::new(7.0, 3.0))).unwrap();
+    assert!(!s.lisp_running(), "{:?}", s.log);
+    assert!(s.running.is_none(), "CHPROP finished");
+    assert_eq!(lines(&s), 1, "{:?}", s.log);
+    assert_eq!(ok(&mut s, "(eq e (entlast))"), "T");
+    assert_eq!(ok(&mut s, "(cdr (assoc 11 (entget e)))"), "(7.0 3.0 0.0)");
+    assert_eq!(ok(&mut s, "(cdr (assoc 8 (entget e)))"), "\"L1\"");
+}
+
 /// entlast, entnext and (ssget "L") see what the routine itself just made, changed or deleted:
 /// the order they share isn't kept past an edit, even one that leaves the drawing where it was.
 #[test]
@@ -2801,4 +2841,56 @@ fn grip_copy_undo_does_not_let_an_old_record_name_reach_the_next_copy() {
         ),
         "(T T \"A1\")"
     );
+}
+
+/// The least text budget `expr` runs under (it must fit 64 KiB).
+fn least_budget(s: &mut Session, expr: &str) -> u64 {
+    let (mut lo, mut hi) = (0, 1 << 16);
+    s.lisp.limits.string_bytes = hi;
+    assert!(eval(s, expr).is_ok(), "{expr}: {:?}", eval(s, expr));
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2;
+        s.lisp.limits.string_bytes = mid;
+        match eval(s, expr) {
+            Ok(_) => hi = mid,
+            Err(e) if e.contains("too much text") => lo = mid,
+            Err(e) => panic!("{expr} at {mid}: {e}"),
+        }
+    }
+    hi
+}
+
+/// A Ctx built-in that hands back its argument (`princ` and the other printers, `write-line`,
+/// `setvar`, `load`'s failure value) returns a string the routine already paid for when it made
+/// it: only the text it prints is new. Handing it a string just made costs what handing it the
+/// same string kept in a variable costs, not that plus the string once more.
+#[test]
+fn a_string_a_ctx_built_in_hands_back_is_charged_once() {
+    let _heavy = super::value::HEAVY_CELLS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = session();
+    let setup = "(setq a \"0123456789\") (repeat 3 (setq a (strcat a a a a))) (strlen a)";
+    assert_eq!(ok(&mut s, setup), "640");
+    // Each expression, and the same work with the string kept in variable `c` (charged once).
+    let cases = [
+        ("(strlen (princ (strcat a)))", "(setq c (strcat a)) (strlen (princ c))"),
+        ("(strlen (prin1 (strcat a)))", "(setq c (strcat a)) (strlen (prin1 c))"),
+        ("(strlen (print (strcat a)))", "(setq c (strcat a)) (strlen (print c))"),
+        ("(strlen (write-line (strcat a)))", "(setq c (strcat a)) (strlen (write-line c))"),
+        ("(strlen (load \"cadcraft-no-such-file\" (strcat a)))", "(setq c (strcat a)) (strlen (load \"cadcraft-no-such-file\" c))"),
+        ("(strlen (set 'b (strcat a)))", "(setq c (strcat a)) (strlen c)"),
+        ("(setvar \"OSMODE\" (itoa 33))", "(setq c (itoa 33)) (setvar \"OSMODE\" c)"),
+    ];
+    let mut wrong = Vec::new();
+    for (expr, kept) in cases {
+        let (got, want) = (least_budget(&mut s, expr), least_budget(&mut s, kept));
+        if got != want {
+            wrong.push(format!("{expr} needs {got} bytes, {want} with the string kept"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // A string a Ctx built-in makes itself is still charged: its length, and no less.
+    s.lisp.limits.string_bytes = 1 << 16;
+    let n: u64 = ok(&mut s, "(strlen (rtos 1.5 2 2))").parse().unwrap();
+    assert_eq!(least_budget(&mut s, "(strlen (rtos 1.5 2 2))"), n);
+    ok(&mut s, "(setq b nil c nil)");
 }

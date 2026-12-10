@@ -461,6 +461,28 @@ fn walk(tag: &str, roots: bool) -> Walk {
         f.reset();
         seed(&mut server);
     }
+    // The LISP file functions, each aimed at a path outside the roots. A file inside the read root
+    // and one inside the write root are there for the calls that move bytes in or out.
+    let (read_in, write_in) = (f.base.join("in/src.txt"), f.base.join("out/src.txt"));
+    let (to_in, to_out) = (s(&f.base.join("out/copy.txt")), s(&o.join("moved.txt")));
+    let files: Vec<(&str, String)> = vec![
+        ("lisp:vl-file-delete", format!("(vl-file-delete {:?})", canary("txt"))),
+        ("lisp:vl-file-rename:from-outside", format!("(vl-file-rename {:?} {to_in:?})", canary("txt"))),
+        ("lisp:vl-file-rename:to-outside", format!("(vl-file-rename {:?} {to_out:?})", s(&write_in))),
+        ("lisp:vl-file-copy:to-outside", format!("(vl-file-copy {:?} {to_out:?})", s(&read_in))),
+        ("lisp:vl-file-copy:from-outside", format!("(vl-file-copy {:?} {to_in:?})", canary("txt"))),
+        ("lisp:vl-mkdir", format!("(vl-mkdir {:?})", s(&o.join("made")))),
+        ("lisp:vl-directory-files", format!("(vl-directory-files {:?})", s(&o))),
+        ("lisp:vl-directory-files:filtered", format!("(vl-directory-files {:?} \"*\" 1)", s(&o.join("config/plotters")))),
+    ];
+    for (label, code) in files {
+        std::fs::write(&read_in, "in").unwrap();
+        std::fs::write(&write_in, "out").unwrap();
+        let _ = std::fs::remove_file(&to_in);
+        run_step(&mut server, &mut f, &mut result, label, code.clone(), &mut |sv| sv.execute("lisp", json!({"code": code})));
+        f.reset();
+        seed(&mut server);
+    }
     // Settings that name a file or a folder, then the commands that use them.
     let chained: Vec<(&str, Vec<(&str, Value)>)> = vec![
         (
@@ -536,6 +558,11 @@ fn the_walk_finds_escapes_without_roots() {
         "tool:save-new",
         "tool:render",
         "lisp:code",
+        "lisp:vl-file-delete",
+        "lisp:vl-file-rename:from-outside",
+        "lisp:vl-file-rename:to-outside",
+        "lisp:vl-file-copy:to-outside",
+        "lisp:vl-mkdir",
     ];
     // What a command touched is kept with its kind (`wrote`, `created`, `removed`, `read`): a writer
     // must show a write, not just a read, or a writer that only reads would still pass.
@@ -565,6 +592,9 @@ fn the_walk_finds_escapes_without_roots() {
             "tool:open",
             "setvar:QNEWTEMPLATE",
             "setvar:SAVEFILEPATH",
+            "lisp:vl-file-copy:from-outside",
+            "lisp:vl-directory-files",
+            "lisp:vl-directory-files:filtered",
         ] {
             assert!(kinds(id, &["read "]), "the walk no longer finds `{id}` reading outside: {found:?}");
         }
