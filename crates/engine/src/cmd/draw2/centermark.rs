@@ -1,6 +1,8 @@
 use super::{
-    Accept, EntityKind, Handle, Input, Interactive, Prompt, Result, Session, Step, Value, Vec2, added, bad, curves, json, line, other, targets,
+    Accept, Chain, EntityKind, Handle, Input, Interactive, Line, Prompt, Result, Session, Step, Value, Vec2, added, bad, curves, json, line, other,
+    point_req, targets,
 };
+use cadcraft_geom::{EPS, Segment};
 
 // =====================================================================================
 // CENTERMARK / CENTERLINE
@@ -38,15 +40,30 @@ fn center_mark(s: &mut Session, h: Handle) -> Result<Vec<String>> {
     Ok(vec![h1.hex(), h2.hex()])
 }
 
-fn center_line(s: &mut Session, h1: Handle, h2: Handle) -> Result<Handle> {
-    let l = |h: Handle| -> Result<(Vec2, Vec2)> {
-        match curves::entity(s, h)?.kind {
-            EntityKind::Line(l) => Ok((l.a.xy(), l.b.xy())),
-            _ => Err(other("Select a line.")),
+fn center_line_source(s: &Session, handle: Handle, pick: Option<Vec2>) -> Result<Line> {
+    let kind = &s.doc()?.entity(handle).ok_or_else(|| other("no such object"))?.kind;
+    let invalid = || other("Select a line or a straight polyline segment.");
+    match kind {
+        EntityKind::Line(l) => Ok(Line::new(l.a.xy(), l.b.xy())),
+        EntityKind::LwPolyline(_) => {
+            let chain = Chain::of(kind).ok_or_else(invalid)?;
+            let segment = match (pick, chain.segs.as_slice()) {
+                (Some(point), segs) => curves::nearest_segment(segs, point),
+                (None, [segment]) => Some(*segment),
+                (None, _) => return Err(other("Specify a pick point for the polyline segment.")),
+            };
+            match segment {
+                Some(Segment::Line(l)) if l.len() > EPS => Ok(l),
+                _ => Err(invalid()),
+            }
         }
-    };
-    let (a1, b1) = l(h1)?;
-    let (mut a2, mut b2) = l(h2)?;
+        _ => Err(invalid()),
+    }
+}
+
+fn center_line(s: &mut Session, first: Line, second: Line) -> Result<Handle> {
+    let Line { a: a1, b: b1 } = first;
+    let Line { a: mut a2, b: mut b2 } = second;
     if (b1 - a1).dot(b2 - a2) < 0.0 {
         std::mem::swap(&mut a2, &mut b2);
     }
@@ -74,11 +91,15 @@ pub(super) fn run_centermark(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn run_centerline(s: &mut Session, p: &Value) -> Result<Value> {
     let h1 = curves::handle_param(p, "h1").ok_or_else(|| bad("centerline", "`h1` is required"))?;
     let h2 = curves::handle_param(p, "h2").ok_or_else(|| bad("centerline", "`h2` is required"))?;
-    added(center_line(s, h1, h2)?)
+    let p1 = p.get("p1").map(|_| point_req("centerline", p, "p1")).transpose()?;
+    let p2 = p.get("p2").map(|_| point_req("centerline", p, "p2")).transpose()?;
+    let first = center_line_source(s, h1, p1)?;
+    let second = center_line_source(s, h2, p2)?;
+    added(center_line(s, first, second)?)
 }
 
 pub(super) struct CenterM {
-    pub(super) first: Option<Handle>,
+    pub(super) first: Option<(Handle, Vec2)>,
     pub(super) mark: bool,
 }
 
@@ -107,14 +128,14 @@ impl Interactive for CenterM {
                 }
                 match self.first {
                     None => {
-                        if !matches!(curves::entity(s, h)?.kind, EntityKind::Line(_)) {
-                            return Err(other("Select a line."));
-                        }
-                        self.first = Some(h);
+                        center_line_source(s, h, Some(p))?;
+                        self.first = Some((h, p));
                         Ok(Step::Continue)
                     }
-                    Some(h1) => {
-                        center_line(s, h1, h)?;
+                    Some((h1, p1)) => {
+                        let first = center_line_source(s, h1, Some(p1))?;
+                        let second = center_line_source(s, h, Some(p))?;
+                        center_line(s, first, second)?;
                         Ok(Step::Done)
                     }
                 }

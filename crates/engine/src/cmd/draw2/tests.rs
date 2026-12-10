@@ -1714,6 +1714,60 @@ fn centermark_and_centerline() {
 }
 
 #[test]
+fn centerline_accepts_straight_two_vertex_polylines_by_handle() {
+    let mut s = Session::new();
+    let h1 = h(&s.execute("pline", &json!({"points": [[0, 0], [10, 0]]})).unwrap());
+    let h2 = h(&s.execute("pline", &json!({"points": [[10, 4], [0, 4]]})).unwrap());
+    s.execute("centerline", &json!({"h1": h1, "h2": h2})).unwrap();
+    let e = s.doc().unwrap().model.last().unwrap();
+    assert_eq!(e.common.linetype, "CENTER");
+    assert!(matches!(&e.kind, EntityKind::Line(l) if (l.a.y - 2.0).abs() < 1e-9 && (l.b.y - 2.0).abs() < 1e-9 && l.a.x < 0.0 && l.b.x > 10.0));
+}
+
+#[test]
+fn centerline_uses_the_picked_edges_instead_of_the_first_polyline_edges() {
+    let mut s = Session::new();
+    let h1 = h(&s.execute("pline", &json!({"points": [[-10, -8], [0, 0], [10, 0], [11, -8]]})).unwrap());
+    let h2 = h(&s.execute("pline", &json!({"points": [[0, 4], [0, 9], [10, 9], [10, 4]], "closed": true})).unwrap());
+    assert!(s.execute("centerline", &json!({"h1": h1, "h2": h2})).is_err(), "multi-edge sources need picks");
+    assert!(s.execute("centerline", &json!({"h1": h1, "p1": "invalid", "h2": h2, "p2": [5, 4]})).is_err());
+    s.execute("centerline", &json!({"h1": h1, "p1": [5, 0], "h2": h2, "p2": [5, 4]})).unwrap();
+    let expected = last(&s);
+    assert!(matches!(&expected, EntityKind::Line(l) if (l.a.y - 2.0).abs() < 1e-9 && (l.b.y - 2.0).abs() < 1e-9 && l.a.x < 0.0 && l.b.x > 10.0));
+
+    s.execute("undo", &json!({})).unwrap();
+    s.cmdline("centerline 5,0 5,4").unwrap();
+    assert!(s.running.is_none());
+    assert_eq!(last(&s), expected);
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!(kinds(&s), vec!["Polyline", "Polyline"]);
+    s.execute("redo", &json!({})).unwrap();
+    assert_eq!(last(&s), expected);
+}
+
+#[test]
+fn centerline_rejects_a_picked_bulge_without_changing_the_selected_straight_edge() {
+    let mut s = Session::new();
+    let mixed = h(&s.execute("pline", &json!({"vertices": [{"p": [0, 0], "bulge": 1}, [10, 0], [20, 0]]})).unwrap());
+    let line = s.execute("line", &json!({"points": [[10, 4], [20, 4]]})).unwrap()["handles"][0].as_str().unwrap().to_string();
+    assert!(s.execute("centerline", &json!({"h1": mixed, "p1": [5, -5], "h2": line})).is_err());
+
+    s.start("centerline").unwrap();
+    s.input(Input::Point(Vec2::new(5.0, -5.0))).unwrap();
+    assert!(s.log.last().is_some_and(|message| message.starts_with("Select a line")), "the curved segment was picked and rejected");
+    assert!(s.prompt_text().contains("first"));
+    s.input(Input::Point(Vec2::new(15.0, 0.0))).unwrap();
+    assert!(s.prompt_text().contains("second"));
+    s.input(Input::Point(Vec2::new(5.0, -5.0))).unwrap();
+    assert!(s.log.last().is_some_and(|message| message.starts_with("Select a line")));
+    assert!(s.prompt_text().contains("second"));
+    assert_eq!(s.doc().unwrap().model.len(), 2, "the rejected picks make no geometry");
+    s.input(Input::Point(Vec2::new(15.0, 4.0))).unwrap();
+    assert!(s.running.is_none());
+    assert!(matches!(last(&s), EntityKind::Line(l) if (l.a.y - 2.0).abs() < 1e-9 && (l.b.y - 2.0).abs() < 1e-9 && l.a.x > 9.0 && l.b.x > 20.0));
+}
+
+#[test]
 fn new_draw_commands_survive_garbage_input() {
     let ids = [
         "arc.sce",
