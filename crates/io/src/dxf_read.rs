@@ -7,7 +7,8 @@ use cadcraft_doc::{
     Arc, AssocSnap, Attrib, AttribModes, AttribProps, Block, Circle, Common, DashElement, DimAssoc, DimKind, DimStyle, Dimension, Drawing, Ellipse,
     Entity, EntityKind, Face3d, Gradient, Group, HAlign, HVal, Handle, Hatch, HatchLoop, Helix, HelixConstrain, Insert, Layer, Layout, Leader, Line,
     Linetype, Lineweight, LwPolyline, MAX_FRAME_CHARS, MLeaderStyle, MText, MultilineAttrib, NamedView, PageSetup, Point, Polyline3d, RawTag,
-    RayLine, Solid, Table, TableCell, Text, TextStyle, Tolerance, Transparency, Ucs, Unknown, VAlign, Viewport, VportConfig, VportTile, Wipeout,
+    RayLine, Solid, Table, TableCell, Text, TextStyle, Tolerance, Transparency, Ucs, Unknown, VAlign, Viewport, ViewportUcs, VportConfig, VportTile,
+    Wipeout,
 };
 use cadcraft_geom::{PolyVertex, Spline, Vec2, Vec3};
 use craft_dxf::{Tag, record_slices, section_slices};
@@ -24,8 +25,8 @@ mod tables;
 mod text;
 
 use document::{
-    HandlePolicy, append, apply_sortents, count_skipped, dropped_paper_views, out_of_memory, outside_sections, parse_entities, place_blocks,
-    place_entities, read_blocks, read_objects, setup_layouts,
+    HandlePolicy, append, apply_sortents, count_skipped, drop_followed_attrib_layers, dropped_paper_views, out_of_memory, outside_sections,
+    parse_entities, place_blocks, place_entities, read_blocks, read_objects, setup_layouts,
 };
 #[cfg(test)]
 use entities::acad_table;
@@ -35,17 +36,28 @@ use tables::{header, tables};
 
 pub(crate) mod mtext_dxf;
 
+/// A block record's properties (see [`Rx::block_props`]).
+#[derive(Clone, Copy, Default)]
+struct BlockProps {
+    units: u8,
+    explodable: bool,
+    scale_uniformly: bool,
+    annotative: bool,
+}
+
 /// Handle maps and references gathered while reading.
 #[derive(Default)]
 struct Rx {
+    from_dwg: bool,
     /// STYLE record handle (upper case) → text style name.
     styles: HashMap<String, String>,
     /// BLOCK_RECORD handle (upper case) → block name.
     brs: HashMap<String, String>,
     /// LTYPE record handle (upper case) → linetype name (DIMLTYPE, DIMLTEX1, DIMLTEX2).
     ltypes: HashMap<String, String>,
-    /// Upper-case block name → (insertion units, explodable) from its BLOCK_RECORD.
-    block_props: HashMap<String, (u8, bool)>,
+    /// Upper-case block name → its BLOCK_RECORD's properties: units (70), explodable (280),
+    /// scale uniformly (281) and annotative (`AcadAnnotative` xdata).
+    block_props: HashMap<String, BlockProps>,
     /// Upper-case names of anonymous `*T` blocks drawn by ACAD_TABLE entities.
     table_blocks: std::collections::HashSet<String>,
     /// Upper-case block names used by INSERTs.
@@ -65,8 +77,10 @@ struct Rx {
     /// Layer, linetype and text style names in the order of the file's tables, which proxy
     /// graphics refer to by index (the drawing's own tables are ordered differently).
     proxy_tables: cadcraft_doc::ProxyTables,
-    /// UCS record handle (upper case) → UCS name (a layout's named UCS, group 345).
+    /// UCS record handle (upper case) → UCS name (VIEWPORT groups 345 and 346).
     ucss: HashMap<String, String>,
+    /// Upper-case UCS name → UCS name, for a viewport that names its UCS in CADCraft's xdata.
+    ucs_names: HashMap<String, String>,
     /// Owner handle, paper flag and enclosing block (upper case) of each generated sheet viewport
     /// (PAPERVIEW) the reader dropped.
     paper_views_dropped: Vec<(Option<String>, bool, Option<String>)>,
@@ -164,7 +178,12 @@ fn draw_kept_dimensions_from_their_blocks(d: &mut Drawing) {
 
 /// Read a DXF file into a drawing.
 pub fn read(bytes: &[u8]) -> Result<Drawing> {
-    read_budgeted(bytes, 4_000_000, hatch::MAX_READ_CURVE_POINTS, None)
+    read_with_origin(bytes, false)
+}
+
+/// The DWG bridge emits explicit viewport defaults that are absent from its source.
+pub(super) fn read_with_origin(bytes: &[u8], from_dwg: bool) -> Result<Drawing> {
+    read_budgeted(bytes, 4_000_000, hatch::MAX_READ_CURVE_POINTS, None, from_dwg)
 }
 
 /// A block definition read from BLOCKS: name, base point, description, entities (owner, paper
@@ -178,7 +197,13 @@ type LayoutDef = (String, u32, String, PageSetup, Option<(Vec2, Vec2)>, Option<i
 
 /// Import DXF sections while sharing one materialized-table-cell budget and one hatch curve-point
 /// budget across blocks and entity sections. `entities_refused_past` is for tests (see `Rx`).
-fn read_budgeted(bytes: &[u8], mut table_cells_left: usize, curve_points: usize, entities_refused_past: Option<usize>) -> Result<Drawing> {
+fn read_budgeted(
+    bytes: &[u8],
+    mut table_cells_left: usize,
+    curve_points: usize,
+    entities_refused_past: Option<usize>,
+    from_dwg: bool,
+) -> Result<Drawing> {
     let tags = craft_dxf::parse(bytes).map_err(|e| IoError::Format(e.to_string()))?;
     let secs = section_slices(&tags);
     if secs.is_empty() {
@@ -188,8 +213,13 @@ fn read_budgeted(bytes: &[u8], mut table_cells_left: usize, curve_points: usize,
     d.layouts.clear();
     // A file without $INSUNITS declares no units (#1209); only new drawings take the template's.
     d.header.set_i64("INSUNITS", 0);
-    let mut rx =
-        Rx { pstyles: plot_style_names(&secs), curves: hatch::CurvePoints { left: curve_points, cut: 0 }, entities_refused_past, ..Rx::default() };
+    let mut rx = Rx {
+        pstyles: plot_style_names(&secs),
+        curves: hatch::CurvePoints { left: curve_points, cut: 0 },
+        entities_refused_past,
+        from_dwg,
+        ..Rx::default()
+    };
     let mut blocks: Vec<BlockDef> = Vec::new();
     let mut layout_objs: Vec<LayoutDef> = Vec::new();
     let mut entities = Vec::new();
@@ -286,6 +316,7 @@ fn read_budgeted(bytes: &[u8], mut table_cells_left: usize, curve_points: usize,
     // are numbered above it and rebuilt on save, so following $HANDSEED would drift every save.
     let own_seed = objs.xrecord_text(crate::dxf_ext::HANDSEED_KEY).and_then(|t| Handle::parse_hex(t.trim()));
     let (paper_block_for, first_layout) = setup_layouts(&mut d, &mut layout_objs, &rx);
+    drop_followed_attrib_layers(&mut blocks, &mut entities);
     place_blocks(&mut d, blocks, &mut rx, &paper_block_for, &first_layout)?;
     place_entities(&mut d, entities, &rx, &paper_block_for, &first_layout)?;
     draw_kept_dimensions_from_their_blocks(&mut d);
@@ -294,6 +325,9 @@ fn read_budgeted(bytes: &[u8], mut table_cells_left: usize, curve_points: usize,
     objs.apply(&mut d, &rx);
     crate::dxf_image::resolve(&secs, &mut d, &rx.image_defs);
     crate::dxf_mline::resolve(&secs, &mut d);
+    // Annotation scale contexts, after CADCraft's own record (they are newer when AutoCAD edited
+    // the file since).
+    crate::dxf_anno::resolve(&secs, &mut d);
     // Keep handles unique against the header's seed.
     let seed = d.header.str("HANDSEED", "");
     if let Some(h) = own_seed.or_else(|| Handle::parse_hex(&seed)) {
@@ -360,6 +394,8 @@ fn number_unknown_viewport_ids(d: &mut Drawing, sheet_dropped: &std::collections
 /// Capture after all tables and entity fixups, including files whose tables follow entities.
 fn remember_text_fits(d: &mut Drawing) {
     let mut fits = std::collections::BTreeMap::new();
+    let mut tags = std::collections::BTreeMap::new();
+    let mut styles = std::collections::BTreeMap::<String, std::sync::Arc<cadcraft_doc::TextStyle>>::new();
     for e in d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())).chain(d.blocks.values().flat_map(|b| b.entities.iter())) {
         let texts: Vec<&Text> = match &e.kind {
             EntityKind::Text(t) => vec![t],
@@ -367,11 +403,26 @@ fn remember_text_fits(d: &mut Drawing) {
             EntityKind::Insert(i) => i.attribs.iter().map(|a| &a.text).collect(),
             _ => continue,
         };
-        if texts.iter().any(|t| matches!(t.halign, HAlign::Aligned | HAlign::Fit)) {
-            fits.insert(e.handle, texts.into_iter().map(|t| (t.clone(), d.text_style(&t.style).cloned().unwrap_or_default())).collect());
+        // Aligned and fit text for their measured size; other justified text for its baseline
+        // start (group 10), which the writer keeps only while the text is as it was read.
+        if texts.iter().any(|t| !matches!((t.halign, t.valign), (HAlign::Left, VAlign::Baseline))) {
+            // A definition with no default value draws its tag.
+            if let EntityKind::AttDef(a) = &e.kind
+                && a.text.value.is_empty()
+            {
+                tags.insert(e.handle, a.tag.clone());
+            }
+            // One copy of each style, shared by every text that names it.
+            let mut style = |name: &str| {
+                let copy = styles.entry(name.to_owned()).or_insert_with(|| std::sync::Arc::new(d.text_style(name).cloned().unwrap_or_default()));
+                std::sync::Arc::clone(copy)
+            };
+            fits.insert(e.handle, texts.into_iter().map(|t| (t.clone(), style(&t.style))).collect());
         }
     }
-    std::sync::Arc::make_mut(&mut d.foreign).text_fits = fits;
+    let foreign = std::sync::Arc::make_mut(&mut d.foreign);
+    foreign.text_fits = fits;
+    foreign.text_fit_tags = tags;
 }
 
 /// An entity from the groups of a DXF record of type `kind` (without its `0` group), as the
@@ -409,7 +460,7 @@ mod table_budget_tests {
         let dxf = format!(
             "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nTEST\n10\n0\n20\n0\n{table}0\nENDBLK\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n{table}0\nENDSEC\n0\nSECTION\n2\nENTITIES\n{table}0\nENDSEC\n0\nEOF\n"
         );
-        let d = read_budgeted(dxf.as_bytes(), 2, hatch::MAX_READ_CURVE_POINTS, None).unwrap();
+        let d = read_budgeted(dxf.as_bytes(), 2, hatch::MAX_READ_CURVE_POINTS, None, false).unwrap();
         let block = d.block("TEST").unwrap();
         let count = |e: &Entity| match &e.kind {
             EntityKind::Table(t) => t.cells.iter().map(Vec::len).sum::<usize>(),
@@ -453,10 +504,10 @@ mod hatch_budget_tests {
     #[test]
     fn hatch_curves_stop_at_the_read_budget_and_say_so() {
         let dxf = format!("0\nSECTION\n2\nENTITIES\n{}{}0\nENDSEC\n0\nEOF\n", spline_hatch(10), spline_hatch(10));
-        let full = read_budgeted(dxf.as_bytes(), 4_000_000, hatch::MAX_READ_CURVE_POINTS, None).unwrap();
+        let full = read_budgeted(dxf.as_bytes(), 4_000_000, hatch::MAX_READ_CURVE_POINTS, None, false).unwrap();
         assert!(full.read_notes.is_empty(), "{:?}", full.read_notes);
         assert!(hatch_points(&full) > 20_000, "{}", hatch_points(&full));
-        let d = read_budgeted(dxf.as_bytes(), 4_000_000, 1000, None).unwrap();
+        let d = read_budgeted(dxf.as_bytes(), 4_000_000, 1000, None, false).unwrap();
         // The budget is checked before each edge: the last one sampled may pass it by its own
         // points (at most about 4,000); every edge after it is its four control points.
         assert!(hatch_points(&d) <= 1000 + 4001 + 20 * 4, "{}", hatch_points(&d));
@@ -587,7 +638,7 @@ mod entity_list_tests {
         let block = |name: &str| format!("0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\n{name}\n10\n0\n20\n0\n{lines}0\nENDBLK\n0\nENDSEC\n0\nEOF\n");
         let files = [format!("0\nSECTION\n2\nENTITIES\n{lines}0\nENDSEC\n0\nEOF\n"), block("*Model_Space"), block("*Paper_Space"), block("B")];
         for dxf in &files {
-            let open = |refused_past| read_budgeted(dxf.as_bytes(), 4_000_000, hatch::MAX_READ_CURVE_POINTS, refused_past);
+            let open = |refused_past| read_budgeted(dxf.as_bytes(), 4_000_000, hatch::MAX_READ_CURVE_POINTS, refused_past, false);
             let d = open(Some(3)).unwrap();
             let in_layouts: usize = d.layouts.iter().map(|l| l.entities.len()).sum();
             assert_eq!(d.model.len() + in_layouts + d.block("B").map_or(0, |b| b.entities.len()), 3, "{dxf}");

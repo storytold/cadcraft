@@ -104,14 +104,16 @@ impl GripEdit {
         if self.hot.contains(&(h, i)) || self.hot.len() >= MAX_HOT {
             return Ok(());
         }
-        let p = s.grips_of(h)?.get(i).copied().ok_or_else(|| other("no such grip"))?;
+        let d = s.doc()?;
+        let e = d.entity(h).ok_or_else(|| other("no such object"))?;
+        let (p, z) = super::gripcmds::shown_grip_location(d, e, i, s.anno_view()).ok_or_else(|| other("no such grip"))?;
         // After the lookup: a missing object or grip stays the error it was.
         if !shown(s, h) {
             return Ok(());
         }
         if self.hot.is_empty() {
             self.base = p;
-            self.base_z = s.doc().ok().and_then(|d| d.entity(h)).and_then(|e| super::gripcmds::grip_z(&e.kind, i));
+            self.base_z = z;
             self.targets.push(h);
             self.targets.extend(s.selection().into_iter().filter(|x| *x != h && shown(s, *x)));
         } else if !self.targets.contains(&h) {
@@ -131,7 +133,7 @@ impl GripEdit {
                 continue;
             }
             let Some(e) = st.doc.entity(h).filter(|e| st.shows(e)) else { continue };
-            let gs = e.kind.grips();
+            let gs = crate::grips::shown_grips(&st.doc, e, s.anno_view());
             // The nearest grip of this object within the tolerance.
             let best = gs
                 .iter()
@@ -181,7 +183,7 @@ impl GripEdit {
     fn actions(&self, s: &Session) -> Vec<GripAction> {
         match self.hot.as_slice() {
             [(h, i)] if self.mode == GripMode::Stretch => {
-                s.doc().ok().and_then(|d| d.entity(*h)).map(|e| grip_actions(&e.kind, *i)).unwrap_or_default()
+                s.try_doc().and_then(|d| d.entity(*h)).map(|e| grip_actions(&e.kind, *i)).unwrap_or_default()
             }
             _ => Vec::new(),
         }
@@ -190,7 +192,7 @@ impl GripEdit {
     /// The object after the multifunctional `action` with the point `to` or value `value`.
     fn acted(&self, s: &Session, action: GripAction, to: Option<Vec2>, value: Option<f64>) -> Option<(Handle, EntityKind)> {
         let &(h, i) = self.hot.first()?;
-        let e = s.doc().ok()?.entity(h)?;
+        let e = s.try_doc()?.entity(h)?;
         grip_action(&e.kind, i, action, to, value).map(|k| (h, k))
     }
 
@@ -276,9 +278,10 @@ impl GripEdit {
                 }
                 "Undo" => match self.undo.pop() {
                     Some(doc) => {
-                        // Settings changed meanwhile stay.
+                        // Settings changed meanwhile stay. The drawing put back is an earlier
+                        // one: names of INSERT records end with it.
                         let header = s.doc()?.header.clone();
-                        s.state_mut()?.doc = doc;
+                        s.state_mut()?.restore_drawing(doc);
                         s.doc_mut()?.header = header;
                         Ok(Step::Continue)
                     }
@@ -490,7 +493,11 @@ impl Interactive for GripEdit {
         };
         let Ok(d) = s.doc() else { return Vec::new() };
         let mut out: Vec<EntityKind> = if self.mode == GripMode::Stretch {
-            super::gripcmds::stretched(s, &self.hot, &self.targets, c - base).into_iter().take(500).map(|(_, k)| k).collect()
+            super::gripcmds::stretched(s, &self.hot, &self.targets, c - base)
+                .into_iter()
+                .take(500)
+                .map(|(_, e)| d.anno_shown_in(&e, s.anno_view()))
+                .collect()
         } else {
             match self.matrix(c) {
                 Some(m) => self
@@ -519,6 +526,9 @@ impl Session {
     /// view being edited does not show are left out (the first grip left is the base grip), and it
     /// is an error when none is left.
     pub fn start_grip_edit(&mut self, hot: &[(Handle, usize)]) -> Result<()> {
+        // The value of an expression the frames are working out answers its prompt before the
+        // command it was typed in is cancelled for the grips.
+        self.lisp_settle_answer();
         if self.running.is_some() {
             self.cancel();
         }
