@@ -1330,6 +1330,47 @@ impl Local {
     }
 }
 
+/// Most faces whose hint-reliance is remembered; the memory is emptied when it would pass this.
+const MAX_TRICKY_FACES: usize = 64;
+
+/// A face's hinting instance, when its outlines are only right hinted, remembered by face.
+type TrickyEntry = (std::sync::Weak<Vec<u8>>, u32, Option<Arc<skrifa::outline::HintingInstance>>);
+
+/// The hinting instance for `face` at [`UPEM`] when the face is hint-reliant (FreeType calls
+/// these "tricky": DFKai-SB, MingLiU and other older CJK fonts build characters from parts that
+/// only their hinting program puts in place), run through the TrueType interpreter as the font
+/// expects. `None` for every other face, which is drawn unhinted as before. Finding out reads the
+/// name table and may checksum tables, so the answer is kept per face.
+fn tricky_hinting(face: &Face, outlines: &skrifa::outline::OutlineGlyphCollection) -> Option<Arc<skrifa::outline::HintingInstance>> {
+    use skrifa::outline::{Engine, HintingInstance, HintingOptions, Target};
+    static SEEN: OnceLock<Mutex<Vec<TrickyEntry>>> = OnceLock::new();
+    let seen = SEEN.get_or_init(Mutex::default);
+    let same = |(bytes, index, _): &TrickyEntry| *index == face.index && bytes.upgrade().is_some_and(|b| Arc::ptr_eq(&b, &face.bytes));
+    if let Some((_, _, h)) = seen.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|e| same(e)) {
+        return h.clone();
+    }
+    let hinting = outlines
+        .require_interpreter()
+        .then(|| {
+            HintingInstance::new(
+                outlines,
+                Size::new(UPEM),
+                LocationRef::default(),
+                HintingOptions { engine: Engine::Interpreter, target: Target::Mono },
+            )
+            .ok()
+        })
+        .flatten()
+        .map(Arc::new);
+    let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+    seen.retain(|(bytes, _, _)| bytes.strong_count() > 0);
+    if seen.len() >= MAX_TRICKY_FACES {
+        seen.clear();
+    }
+    seen.push((Arc::downgrade(&face.bytes), face.index, hinting.clone()));
+    hinting
+}
+
 /// [`outline`] through the shared cache.
 fn outline_shared(face: &Face, key: GlyphCacheKey) -> Arc<GlyphOutline> {
     let k = key.3;
@@ -1343,8 +1384,15 @@ fn outline_shared(face: &Face, key: GlyphCacheKey) -> Arc<GlyphOutline> {
     };
     let gid = mapped.unwrap_or_default();
     let mut pen = Pen::default();
-    if let Some(g) = f.outline_glyphs().get(gid) {
-        let _ = g.draw(DrawSettings::unhinted(Size::new(UPEM), LocationRef::default()), &mut pen);
+    let outlines = f.outline_glyphs();
+    if let Some(g) = outlines.get(gid) {
+        // Hint-reliant ("tricky") faces such as DFKai-SB and MingLiU place a glyph's strokes with
+        // their hinting program: drawn unhinted, the parts of a character land in the wrong place.
+        let drawn = tricky_hinting(face, &outlines).is_some_and(|h| g.draw(DrawSettings::hinted(&h, false), &mut pen).is_ok());
+        if !drawn {
+            pen = Pen::default();
+            let _ = g.draw(DrawSettings::unhinted(Size::new(UPEM), LocationRef::default()), &mut pen);
+        }
         pen.flush();
     }
     let advance = f64::from(f.glyph_metrics(Size::new(UPEM), LocationRef::default()).advance_width(gid).unwrap_or(UPEM * 0.5));
@@ -1954,5 +2002,37 @@ mod scan_tests {
         let found = scan_dirs(&[other.clone(), looped.clone()], false);
         std::fs::remove_dir_all(&root).unwrap();
         assert!(found.contains_key("a") && found.contains_key("b"), "{found:?}");
+    }
+}
+
+#[cfg(test)]
+mod tricky_tests {
+    use super::*;
+
+    /// A hint-reliant face (DFKai-SB, installed as `kaiu` on Windows) builds its characters from
+    /// parts that only its hinting program puts in place: drawn unhinted they huddle in a corner
+    /// of the character cell. Our outlines spread over the cell and stay inside it. Skips when the
+    /// font is not installed.
+    #[test]
+    fn hint_reliant_cjk_glyphs_fill_their_cell() {
+        let Some(face) = find("kaiu") else { return };
+        let Some(f) = face.font() else { return };
+        let outlines = f.outline_glyphs();
+        if !outlines.require_interpreter() {
+            return;
+        }
+        for c in "大中方戶地".chars() {
+            let Some(gid) = f.charmap().map(c) else { continue };
+            let mut pen = Pen::default();
+            if let Some(g) = outlines.get(gid) {
+                let _ = g.draw(DrawSettings::unhinted(Size::new(UPEM), LocationRef::default()), &mut pen);
+            }
+            pen.flush();
+            let unhinted = Bounds2::from_points(pen.contours.iter().flatten().copied());
+            let g = glyph(&face, c);
+            let area = |b: &Bounds2| b.width() * b.height();
+            assert!(area(&g.bounds) > area(&unhinted) * 1.4, "{c}: hinted {:?}, unhinted {unhinted:?}", g.bounds);
+            assert!(g.bounds.min.x > -0.05 * g.advance && g.bounds.max.x < 1.05 * g.advance, "{c}: {:?} out of a cell {} wide", g.bounds, g.advance);
+        }
     }
 }
