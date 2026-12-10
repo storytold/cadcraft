@@ -462,7 +462,7 @@ fn printing_many_lines_is_linear() {
 #[test]
 fn command_block_runs_the_command_line_form_and_erases_the_selection() {
     // #2990: `command` runs -BLOCK, which erases the selected objects once the block is defined.
-    for name in ["_.block", "BLOCK", "b", "-block"] {
+    for name in ["_.block", "BLOCK", "'BLOCK", "'_.block", "b", "-block"] {
         let mut s = session();
         let code =
             format!("(command \"_.line\" (list 0 0) (list 10 0) \"\") (command \"{name}\" \"B1\" (list 0 0) (ssget \"_L\") \"\") (ssget \"_X\")");
