@@ -257,6 +257,11 @@ impl QDimM {
             ask: Ask::Position,
         }
     }
+    /// The datum point: the picked one, or in Ordinate mode the current UCS origin, as
+    /// DIMORDINATE measures. Placement and preview share it, so the preview shows the values placed.
+    fn effective_datum(&self, s: &Session) -> Option<Vec2> {
+        self.datum.or_else(|| (self.mode == Mode::Ordinate).then(|| s.input_ucs().origin.xy()))
+    }
     fn params(&self, s: &Session, at: Vec2) -> Value {
         let pts = |v: &[Vec2]| v.iter().map(|q| json!([q.x, q.y])).collect::<Vec<_>>();
         let mut p = json!({
@@ -267,9 +272,7 @@ impl QDimM {
             "remove": pts(&self.remove),
             "tolerance": self.tol,
         });
-        // Ordinates are measured from the current UCS origin unless a datum point was picked.
-        let datum = self.datum.or_else(|| (self.mode == Mode::Ordinate).then(|| s.input_ucs().origin.xy()));
-        if let (Some(dp), Some(o)) = (datum, p.as_object_mut()) {
+        if let (Some(dp), Some(o)) = (self.effective_datum(s), p.as_object_mut()) {
             o.insert("datum".into(), json!([dp.x, dp.y]));
         }
         p
@@ -362,6 +365,6 @@ impl Interactive for QDimM {
                 pts.swap_remove(i);
             }
         }
-        plan(s, &pts, &circles, self.mode, c, None, self.datum).unwrap_or_default()
+        plan(s, &pts, &circles, self.mode, c, None, self.effective_datum(s)).unwrap_or_default()
     }
 }

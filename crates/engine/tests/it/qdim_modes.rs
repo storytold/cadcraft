@@ -154,3 +154,24 @@ fn qdim_ordinate_measures_from_the_ucs_origin() {
     assert!(!new.is_empty());
     assert!(new.iter().all(|dm| dm.defpt.xy().dist(Vec2::new(10.0, 0.0)) < 1e-9), "datum at the UCS origin: {new:?}");
 }
+
+/// The QDIM preview in Ordinate mode measures from the same datum as the placed dimensions: the
+/// current UCS origin when no datum point was picked.
+#[test]
+fn qdim_ordinate_preview_uses_the_placement_datum() {
+    let (mut s, _) = session();
+    s.execute("ucs", &json!({ "option": "origin", "origin": [10, 0] })).unwrap();
+    s.cmdline("qdim").unwrap();
+    s.script("-5,0\n10,0\n35,0\n\no\n").unwrap();
+    assert!(s.running.is_some(), "{}", s.prompt_text());
+    let shown: Vec<Dimension> = s
+        .preview(Vec2::new(10.0, 5.0))
+        .into_iter()
+        .filter_map(|e| match e.kind {
+            EntityKind::Dimension(dm) if matches!(dm.kind, DimKind::Ordinate { .. }) => Some(dm),
+            _ => None,
+        })
+        .collect();
+    assert!(!shown.is_empty());
+    assert!(shown.iter().all(|dm| dm.defpt.xy().dist(Vec2::new(10.0, 0.0)) < 1e-9), "preview datum at the UCS origin: {shown:?}");
+}
