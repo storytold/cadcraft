@@ -243,16 +243,20 @@ fn properties_set_dogleg_moves_attached_content() {
     let b1 = get(&s, hb_left).block.unwrap();
     assert!((b1.insert.x - 9.5).abs() < 1e-9 && (b1.attribs[0].text.insert.x - 9.75).abs() < 1e-9);
 
-    // Right-side block multileader with center attachment preserves existing offset from landing end.
+    // Right-side block multileader with center attachment preserves existing offset from landing end,
+    // even after shrinking dogleg to 0 puts insert.x left of landing.x.
     let hb_right = Handle::parse_hex(
         s.execute("mleader", &json!({"points": [[0, 0], [10, 10]], "block": "TAG", "blockAttach": "center"})).unwrap()["handle"].as_str().unwrap(),
     )
     .unwrap();
     let br0 = get(&s, hb_right);
     let offset = br0.block.as_ref().unwrap().insert.x - (br0.landing.x + br0.dogleg);
-    s.execute("properties.set", &json!({"handles": [hb_right.hex()], "dogleg": 1.5})).unwrap();
-    let br1 = get(&s, hb_right);
-    assert!((br1.block.as_ref().unwrap().insert.x - (br1.landing.x + 1.5 + offset)).abs() < 1e-9);
+    assert!(offset < 0.0);
+    for d in [0.0, 1.5] {
+        s.execute("properties.set", &json!({"handles": [hb_right.hex()], "dogleg": d})).unwrap();
+        let br = get(&s, hb_right);
+        assert!((br.block.as_ref().unwrap().insert.x - (br.landing.x + d + offset)).abs() < 1e-9, "dogleg={d}");
+    }
 
     // Leaderless block multileader: dogleg does not shift the block.
     let hb_none = Handle::parse_hex(
