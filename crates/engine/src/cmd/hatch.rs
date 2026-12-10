@@ -277,11 +277,15 @@ pub(crate) fn loops_at(s: &Session, p: Vec2) -> Result<Vec<HatchLoop>> {
     loops_at_in(s, p, None, true)
 }
 
+/// How close points must be to meet when a boundary is traced, in a space with extents `ext`.
+fn trace_tol(ext: Bounds2) -> f64 {
+    ((ext.width() + ext.height()) * 1e-9).max(1e-9)
+}
+
 fn loops_at_in(s: &Session, p: Vec2, only: Option<&[Handle]>, islands: bool) -> Result<Vec<HatchLoop>> {
     let d = s.doc()?;
     let space = s.space();
-    let ext = d.extents(&space);
-    let tol = ((ext.width() + ext.height()) * 1e-9).max(1e-9);
+    let tol = trace_tol(d.extents(&space));
     let (polys, owners, pieces, ftol) = outlines(d, &space, None, only);
     // A line that ends on a flattened curve (an ellipse) can stop short of its chords.
     let polys = cadcraft_geom::region::snap_ends(&polys, ftol, tol);
@@ -507,6 +511,11 @@ fn make(s: &mut Session, p: &Value, gradient: bool, loaded: &[String]) -> Result
 
 /// True when two loops have the same vertex sequence (ignoring cyclic shift and winding order).
 fn same_loop(a: &HatchLoop, b: &HatchLoop) -> bool {
+    same_loop_within(a, b, 1e-6)
+}
+
+/// [`same_loop`] with vertices matching within `eps`.
+fn same_loop_within(a: &HatchLoop, b: &HatchLoop, eps: f64) -> bool {
     if a.vertices.len() != b.vertices.len() {
         return false;
     }
@@ -514,13 +523,13 @@ fn same_loop(a: &HatchLoop, b: &HatchLoop) -> bool {
     if n == 0 {
         return true;
     }
-    let near = |v1: &PolyVertex, v2: &PolyVertex| v1.p.near(v2.p, 1e-6) && (v1.bulge - v2.bulge).abs() < 1e-6;
+    let near = |v1: &PolyVertex, v2: &PolyVertex| v1.p.near(v2.p, eps) && (v1.bulge - v2.bulge).abs() < 1e-6;
     (0..n).any(|k| (0..n).all(|i| near(&a.vertices[i], &b.vertices[(i + k) % n])))
         || (0..n).any(|k| {
             (0..n).all(|i| {
                 let j = (k + n - (i % n)) % n;
                 let prev_j = (j + n - 1) % n;
-                a.vertices[i].p.near(b.vertices[j].p, 1e-6) && (a.vertices[i].bulge + b.vertices[prev_j].bulge).abs() < 1e-6
+                a.vertices[i].p.near(b.vertices[j].p, eps) && (a.vertices[i].bulge + b.vertices[prev_j].bulge).abs() < 1e-6
             })
         })
 }
@@ -529,9 +538,14 @@ fn same_loop(a: &HatchLoop, b: &HatchLoop) -> bool {
 /// one pick's outer loop and another's island (a pick inside a circle and one around it) stays
 /// twice: merged, the island would be gone and the even-odd fill would leave the circle empty.
 fn dedup_loops(loops: &mut Vec<HatchLoop>) {
+    dedup_loops_within(loops, 1e-6);
+}
+
+/// [`dedup_loops`] with vertices matching within `eps`.
+fn dedup_loops_within(loops: &mut Vec<HatchLoop>, eps: f64) {
     let mut unique: Vec<HatchLoop> = Vec::with_capacity(loops.len());
     for l in loops.drain(..) {
-        if let Some(existing) = unique.iter_mut().find(|u| u.outer == l.outer && same_loop(u, &l)) {
+        if let Some(existing) = unique.iter_mut().find(|u| u.outer == l.outer && same_loop_within(u, &l, eps)) {
             for s in l.sources {
                 if !existing.sources.contains(&s) {
                     existing.sources.push(s);
@@ -599,8 +613,10 @@ fn boundary_at(s: &mut Session, q: Vec2) -> Result<Vec<Handle>> {
 fn boundary_at_with(s: &mut Session, q: Vec2, only: Option<&[Handle]>, islands: bool, region: bool) -> Result<Vec<Handle>> {
     let mut loops = loops_at_in(s, q, only, islands)?;
     // A region and the objects it was made from can supply the same loop (its hole), so the
-    // candidate pass collects it twice: make one boundary, and one hole in a region.
-    dedup_loops(&mut loops);
+    // candidate pass collects it twice: make one boundary, and one hole in a region. Loops that
+    // tracing keeps apart are different boundaries, so they match only within its tolerance.
+    let tol = trace_tol(s.doc()?.extents(&s.space()));
+    dedup_loops_within(&mut loops, tol);
     if region {
         // The island pass only knows the depth of the loop it traced: a loop inside an island
         // (a square in a square in a square) is an outer loop again. Nest by depth, and make no
@@ -1756,6 +1772,25 @@ mod tests {
         let r = d.model.iter().filter_map(|e| if let EntityKind::Region(r) = &e.kind { Some(r) } else { None }).last().unwrap();
         assert_eq!(r.loops.len(), 2, "the outer loop and one hole");
         assert!((r.area() - 384.0).abs() < 1e-9, "area {}", r.area());
+    }
+
+    #[test]
+    fn boundary_keeps_nearly_coincident_but_distinct_loops() {
+        // Two inner squares 5e-7 apart: tracing keeps them apart, so they are two boundaries.
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+        s.execute("rectang", &json!({ "p1": [4, 4], "p2": [16, 16] })).unwrap();
+        s.execute("rectang", &json!({ "p1": [4.0000005, 4.0000005], "p2": [15.9999995, 15.9999995] })).unwrap();
+        let before = s.doc().unwrap().model.len();
+        s.cmdline("(command \"_.-boundary\" (list 2 2) \"\")").unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        assert_eq!(s.doc().unwrap().model.len(), before + 3, "the outer loop and both inner squares");
+        // As a region, the inner square is filled again: the area is nearly the whole square.
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 2 2) \"\")").unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        let d = s.doc().unwrap();
+        let r = d.model.iter().filter_map(|e| if let EntityKind::Region(r) = &e.kind { Some(r) } else { None }).last().unwrap();
+        assert!(r.area() > 399.0, "area {}", r.area());
     }
 
     #[test]
