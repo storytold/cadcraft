@@ -630,7 +630,9 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
     Ok(())
 }
 
-fn set_header_if_changed(s: &mut Session, name: &str, value: HVal) -> Result<()> {
+/// Store `value` as drawing variable `name` unless it already holds it. The property commands
+/// that assign drawing variables (COLOR, LTSCALE, UNITS, ...) use it too.
+pub(crate) fn set_header_if_changed(s: &mut Session, name: &str, value: HVal) -> Result<()> {
     // Taking mutable access already counts as a drawing change for Undo.
     if s.doc()?.header.get(name) != Some(&value) {
         s.doc_mut()?.header.set(name, value);

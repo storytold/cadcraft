@@ -215,7 +215,10 @@ fn parse_transparency(v: &Value) -> Option<Transparency> {
 
 fn run_color(s: &mut Session, p: &Value) -> Result<Value> {
     let c = p.get("color").and_then(parse_color).ok_or_else(|| bad("color", "`color` is required"))?;
-    set_current_color(s.doc_mut()?, c);
+    // Taking the drawing to change it adds an Undo step, so an unchanged colour is left alone.
+    if !stores_current_color(s.doc()?, c) {
+        set_current_color(s.doc_mut()?, c);
+    }
     ok()
 }
 
@@ -328,7 +331,7 @@ fn run_lweight(s: &mut Session, p: &Value) -> Result<Value> {
         Some("default") => -3,
         _ => (v.as_f64().ok_or_else(|| bad("lweight", "bad lineweight"))? * 100.0).round().clamp(0.0, 211.0) as i64,
     };
-    s.doc_mut()?.header.set_i64("CELWEIGHT", code);
+    crate::sysvars::set_header_if_changed(s, "CELWEIGHT", cadcraft_doc::HVal::Int(code))?;
     ok()
 }
 
@@ -337,7 +340,7 @@ fn run_ltscale(s: &mut Session, p: &Value) -> Result<Value> {
     if v <= 0.0 {
         return Err(bad("ltscale", "scale must be positive"));
     }
-    s.doc_mut()?.header.set_f64("LTSCALE", v);
+    crate::sysvars::set_header_if_changed(s, "LTSCALE", cadcraft_doc::HVal::Real(v))?;
     Ok(json!({ "message": "Regenerating model." }))
 }
 
@@ -386,7 +389,7 @@ fn run_thickness(s: &mut Session, p: &Value) -> Result<Value> {
     if !thickness_in_range(t) {
         return Err(bad("thickness", "thickness is out of range (-1e12 to 1e12)"));
     }
-    s.doc_mut()?.header.set_f64("THICKNESS", t);
+    crate::sysvars::set_header_if_changed(s, "THICKNESS", cadcraft_doc::HVal::Real(t))?;
     Ok(json!({ "thickness": t }))
 }
 
@@ -428,13 +431,12 @@ impl Interactive for ThicknessM {
 pub(crate) const UNIT_RANGES: [(&str, i64, i64); 5] = [("lunits", 1, 5), ("luprec", 0, 8), ("aunits", 0, 4), ("auprec", 0, 8), ("insunits", 0, 24)];
 
 fn run_units(s: &mut Session, p: &Value) -> Result<Value> {
-    let d = s.doc_mut()?;
     for (k, lo, hi) in UNIT_RANGES {
         if let Some(v) = p.get(k).and_then(Value::as_i64) {
-            d.header.set_i64(&k.to_ascii_uppercase(), v.clamp(lo, hi));
+            crate::sysvars::set_header_if_changed(s, &k.to_ascii_uppercase(), cadcraft_doc::HVal::Int(v.clamp(lo, hi)))?;
         }
     }
-    let h = &d.header;
+    let h = &s.doc()?.header;
     Ok(
         json!({ "lunits": h.i64("LUNITS", 2), "luprec": h.i64("LUPREC", 4), "aunits": h.i64("AUNITS", 0), "auprec": h.i64("AUPREC", 0), "insunits": h.i64("INSUNITS", 1) }),
     )
@@ -443,9 +445,8 @@ fn run_units(s: &mut Session, p: &Value) -> Result<Value> {
 fn run_limits(s: &mut Session, p: &Value) -> Result<Value> {
     let a = point_req("limits", p, "min")?;
     let b = point_req("limits", p, "max")?;
-    let d = s.doc_mut()?;
-    d.header.set("LIMMIN", cadcraft_doc::HVal::Point(a.to3(0.0)));
-    d.header.set("LIMMAX", cadcraft_doc::HVal::Point(b.to3(0.0)));
+    crate::sysvars::set_header_if_changed(s, "LIMMIN", cadcraft_doc::HVal::Point(a.to3(0.0)))?;
+    crate::sysvars::set_header_if_changed(s, "LIMMAX", cadcraft_doc::HVal::Point(b.to3(0.0)))?;
     ok()
 }
 

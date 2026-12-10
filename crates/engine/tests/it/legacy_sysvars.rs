@@ -202,6 +202,28 @@ fn writing_the_current_header_value_keeps_the_previous_undo() {
     }
 }
 
+/// The property commands that assign drawing variables leave an unchanged value alone too, so U
+/// still takes back the edit before them.
+#[test]
+fn a_property_command_given_the_current_value_keeps_the_previous_undo() {
+    let commands = [
+        ("color", json!({ "color": 1 })),
+        ("lweight", json!({ "lineweight": 0.25 })),
+        ("ltscale", json!({ "scale": 2 })),
+        ("thickness", json!({ "thickness": 3 })),
+        ("units", json!({ "luprec": 2, "aunits": 1 })),
+        ("limits", json!({ "min": [1, 2], "max": [30, 40] })),
+    ];
+    for (command, params) in commands {
+        let mut s = Session::new();
+        s.execute(command, &params).unwrap();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.execute(command, &params).unwrap();
+        s.execute("u", &json!({})).unwrap();
+        assert!(s.doc().unwrap().model.is_empty(), "Undo should remove the line after repeating {command}");
+    }
+}
+
 #[test]
 fn changing_a_header_value_still_adds_an_undo() {
     let mut s = Session::new();
