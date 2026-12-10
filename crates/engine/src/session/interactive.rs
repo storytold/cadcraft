@@ -72,24 +72,29 @@ impl Session {
     /// [`Session::resolve_command_name`], so a Greek command spelling, a Greek alias or a
     /// prefixed form is the command [`Session::start`] would run.
     pub(crate) fn names_a_drawing_command(&self, name: &str) -> bool {
-        match self.resolve_command_name(name) {
-            Some((CommandName::Command(id), quoted)) => find_command(&id).is_some_and(|spec| {
-                // A quoted non-transparent command replaces a paused command through start_from.
-                // Its arguments go to the replacement after the cancellation checks.
-                let replaces_paused = quoted && !spec.transparent && self.lisp_paused_in_command();
-                self.lisp_owns_typed_command(spec) && !replaces_paused
-            }),
-            _ => false,
-        }
+        self.typed_command_spec(name).is_some_and(|(spec, quoted)| {
+            // A quoted non-transparent command replaces a paused command through start_from.
+            // Its arguments go to the replacement after the cancellation checks.
+            let replaces_paused = quoted && !spec.transparent && self.lisp_paused_in_command();
+            self.lisp_owns_typed_command(spec) && !replaces_paused
+        })
     }
 
     /// Whether `name` is a registered command that may start at a clean keyword wait as the
     /// person's own step ([`Session::lisp_takes_its_own_step`]): the command line starts it with
     /// the rest of the line as its input instead of answering the routine's prompt.
     pub(crate) fn names_a_keyword_wait_command(&self, name: &str) -> bool {
-        match self.resolve_command_name(name) {
-            Some((CommandName::Command(id), _)) => find_command(&id).is_some_and(|c| self.lisp_takes_its_own_step(c)),
-            _ => false,
+        self.typed_command_spec(name).is_some_and(|(spec, _)| self.lisp_takes_its_own_step(spec))
+    }
+
+    /// The registered command a name typed at the command line starts, and whether it was quoted
+    /// for a transparent run: a bare system variable name starts SETVAR on it, as
+    /// [`Session::start`] runs it. A LISP command is none.
+    fn typed_command_spec(&self, name: &str) -> Option<(&'static cmd::CommandSpec, bool)> {
+        match self.resolve_command_name(name)? {
+            (CommandName::Command(id), quoted) => find_command(&id).map(|spec| (spec, quoted)),
+            (CommandName::Sysvar(_), quoted) => find_command("setvar").map(|spec| (spec, quoted)),
+            (CommandName::Lisp(_), _) => None,
         }
     }
 

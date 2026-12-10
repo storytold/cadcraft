@@ -156,6 +156,21 @@ fn a_coordinate_shaped_alias_does_not_answer_an_integer_prompt() {
     assert!(s.log.iter().any(|l| l.contains("14")), "the routine read 7 as its integer: {:?}", s.log);
 }
 
+/// A bare system variable name starts SETVAR on it: at a command a routine paused in,
+/// `FILLETRAD 2` is refused as `SETVAR FILLETRAD 2` is, not typed into the command's point prompt.
+#[test]
+fn a_system_variable_line_does_not_answer_a_paused_command() {
+    let mut s = Session::new();
+    s.cmdline(r#"(progn (command "_.LINE" pause) (princ))"#).unwrap();
+    assert!(s.lisp_paused_in_command(), "{}", s.prompt_text());
+    let (prompt, inputs) = (s.prompt_text(), s.inputs);
+    for line in ["SETVAR FILLETRAD 2", "FILLETRAD 2"] {
+        assert!(matches!(s.cmdline(line), Err(cadcraft_engine::EngineError::Busy(_))), "{line}: {:?}", s.log);
+        assert_eq!((s.prompt_text(), s.inputs), (prompt.clone(), inputs), "{line}: the paused LINE took nothing");
+    }
+    assert!(s.doc().unwrap().model.is_empty(), "nothing was drawn");
+}
+
 #[test]
 fn review_prompt_plain_selection_undo_takes_one_word() {
     let mut s = Session::new();
