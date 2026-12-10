@@ -463,11 +463,21 @@ impl Interactive for LimitsM {
         "LIMITS"
     }
     fn prompt(&self, s: &Session) -> Prompt {
-        let cur = self.current(s);
+        // Shown in the UCS typed points are read in, so typing the default gives the same corner.
+        let cur = s.ucs_point(self.current(s));
         let default = format!("{:.4},{:.4}", cur.x, cur.y);
         match self.lower {
             None => Prompt::new("Specify lower left corner", Accept::POINT).default(default),
             Some(lo) => Prompt::new("Specify upper right corner", Accept::POINT).default(default).corner(lo),
+        }
+    }
+    /// The limits rectangle from the lower left corner to the cursor, once that corner is given.
+    fn preview(&self, _s: &Session, cursor: cadcraft_geom::Vec2) -> Vec<EntityKind> {
+        match self.lower {
+            Some(lo) if cursor.is_finite() => {
+                vec![super::helpers::lwpoly(super::helpers::rect_vertices(lo, cursor), true)]
+            }
+            _ => Vec::new(),
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
@@ -477,8 +487,8 @@ impl Interactive for LimitsM {
             Input::Enter => {
                 let p = self.current(s);
                 // Enter accepts the corner, so relative input next resolves from it (as a typed
-                // point already does).
-                s.last_point = p;
+                // point already does), with Z 0.
+                s.set_last_point(p);
                 p
             }
             Input::Text(_) | Input::Keyword(_) => {

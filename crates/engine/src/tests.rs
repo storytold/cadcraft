@@ -1808,6 +1808,34 @@ fn typed_limits_enter_sets_the_last_point_and_ortho_does_not_flatten_the_corner(
 }
 
 #[test]
+fn typed_limits_default_is_shown_in_the_ucs_and_enter_resets_the_last_z() {
+    let mut s = Session::new();
+    s.execute("limits", &json!({"min": [0, 0], "max": [420, 297]})).unwrap();
+    // A typed Z on an earlier point is not carried onto a corner Enter accepts.
+    s.cmdline("limits").unwrap();
+    s.cmdline("0,0,7").unwrap();
+    s.cmdline("").unwrap();
+    assert!(s.current_prompt().is_none());
+    s.cmdline("limits").unwrap();
+    s.cmdline("").unwrap();
+    assert_eq!(s.last_point3().z, 0.0, "Enter kept the Z of an earlier typed point");
+    // The rubber band runs from the lower left corner to the cursor.
+    let band = s.preview(Vec2::new(30.0, 40.0));
+    assert!(!band.is_empty(), "no rubber band from the lower left corner");
+    s.cmdline("").unwrap();
+    assert!(s.preview(Vec2::new(30.0, 40.0)).is_empty());
+    // In a moved UCS, typing the shown default gives the stored corner back.
+    s.execute("ucs", &json!({"option": "origin", "origin": [100, 50]})).unwrap();
+    s.cmdline("limits").unwrap();
+    let text = s.prompt_text();
+    let shown = text.split('<').nth(1).and_then(|t| t.split('>').next()).unwrap().to_string();
+    s.cmdline(&shown).unwrap();
+    s.cmdline("").unwrap();
+    let min = s.doc().unwrap().header.point("LIMMIN").unwrap();
+    assert!(min.x.abs() < 1e-9 && min.y.abs() < 1e-9, "retyping the default {shown} moved the corner to {min:?}");
+}
+
+#[test]
 fn typed_limits_keeping_both_corners_keeps_a_pending_redo() {
     // A missing or non-finite stored corner is still written when Enter keeps it.
     let mut s = Session::new();
