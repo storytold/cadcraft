@@ -439,7 +439,7 @@ fn nearest(pts: &[Vec2], p: Vec2) -> Option<usize> {
 
 impl SplineditM {
     fn spline(&self, s: &Session) -> Option<Spline> {
-        match &s.doc().ok()?.entity(self.h?)?.kind {
+        match &s.try_doc()?.entity(self.h?)?.kind {
             EntityKind::Spline(sp) => Some(sp.clone()),
             _ => None,
         }

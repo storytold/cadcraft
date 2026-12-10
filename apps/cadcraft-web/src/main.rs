@@ -42,13 +42,15 @@ mod web {
         /// Runs one frame: takes in files dropped on or picked for the page, drains the background
         /// uploads, follows the browser's reduced-motion setting, runs the app, writes the browser
         /// document title when it changed (so the tab and an embedding page name the open
-        /// drawing), and reports unsaved changes to that page.
+        /// drawing), and reports unsaved changes and failed opens to that page.
         fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
             // Background reads are consume-based and run on hidden ticks too. Dropped files are
             // input and are read from `ui` only.
-            self.1.drain(&mut self.0);
+            let bridge = self.2.as_ref();
+            self.1.drain(&mut self.0, |app| report_open_error(app, bridge));
             self.0.system_animations = self.3.as_ref().map(|reduced| !reduced.matches());
             self.0.logic(ctx);
+            report_open_error(&mut self.0, self.2.as_ref());
             crate::file_providers::publish(&self.0.file_providers);
             let drawing = self.0.session.state().ok();
             crate::push_title(&mut self.4, drawing.map(|d| d.title.as_str()), drawing.is_some_and(|d| d.is_dirty()), set_page_title);
@@ -85,7 +87,19 @@ mod web {
                 self.1.take_dropped(ui.ctx());
             }
             self.0.ui(ui);
+            report_open_error(&mut self.0, self.2.as_ref());
             crate::file_providers::publish(&self.0.file_providers);
+        }
+    }
+
+    /// A drawing that could not be opened: the host page hears why, instead of having to read the
+    /// console or guess from a Start tab that never went away (#1603). Called after each file the
+    /// inbox opens and after the app's logic and UI, so a failure is posted in the step it happens
+    /// in -- not a frame later, and not after a later drawing opened. Without a host the error is
+    /// only dropped: the command line and status bar show it already.
+    fn report_open_error(app: &mut CadApp, bridge: Option<&crate::host::Bridge>) {
+        if let (Some(error), Some(bridge)) = (app.take_open_error(), bridge) {
+            bridge.post_failed(&error);
         }
     }
 

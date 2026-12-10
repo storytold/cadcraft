@@ -1,5 +1,4 @@
 //! TABLE heights inherit from the table style unless the file records a cell override.
-#![cfg(not(target_arch = "wasm32"))]
 
 // FreeBSD ARM64 has no native DWG bridge (#2526), but the DXF regression still applies.
 
