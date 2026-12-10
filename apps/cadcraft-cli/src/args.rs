@@ -901,7 +901,7 @@ mod tests {
         let Command::Convert(c) = parse_args(&["convert", "a.dxf", "b.png", "--config-dir", "/p"]).unwrap().command else { panic!("not convert") };
         assert_eq!(c.settings.settings_dir(), Some(PathBuf::from("/p")));
         assert!(parse_args(&["sample", "bracket", "b.dxf", "--fontalt", "x"]).is_ok());
-        assert!(parse_args(&["mcp", "--config-dir", "/p"]).is_ok());
+        assert!(parse_args(&["mcp", "--config-dir", "/p", "--automation-read-root", "/in", "--automation-write-root", "/out"]).is_ok());
         assert!(parse_args(&["info", "a.dxf", "--config-dir", "/p"]).is_err());
     }
 
