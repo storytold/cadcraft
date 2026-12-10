@@ -222,6 +222,33 @@ fn dimlinear_horizontal_and_vertical_follow_the_ucs() {
     assert!(ang_eq(last_dim_rotation(&s), 90.0 * DEG));
 }
 
+/// The value of the last ordinate dimension, as drawn.
+fn last_ordinate_value(s: &Session) -> String {
+    let d = s.doc().unwrap();
+    match d.model.iter().filter_map(|e| if let EntityKind::Dimension(dm) = &e.kind { Some(dm) } else { None }).last() {
+        Some(dm) if matches!(dm.kind, DimKind::Ordinate { .. }) => cadcraft_engine::render::dimension_in(d, dm).value,
+        other => panic!("not an ordinate dimension: {other:?}"),
+    }
+}
+
+/// DIMORDINATE measures from the current UCS origin (#3848): after the origin moves, the
+/// datum moves with it and the ordinates are the feature's UCS coordinates.
+#[test]
+fn dimordinate_measures_from_the_ucs_origin() {
+    let mut s = session();
+    s.cmdline("dimordinate 30,20 30,40").unwrap();
+    let world = last_ordinate_value(&s);
+    s.execute("ucs", &json!({"option": "origin", "origin": [100, 50]})).unwrap();
+    // Typed points are UCS coordinates: the same typed feature is at (130, 70) in the world.
+    s.cmdline("dimordinate 30,20 30,40").unwrap();
+    assert_eq!(last_ordinate_value(&s), world, "X datum: the feature's UCS X");
+    s.cmdline("dimordinate 30,20 50,20").unwrap();
+    let y = last_ordinate_value(&s);
+    s.execute("ucs", &json!({"option": "world"})).unwrap();
+    s.cmdline("dimordinate 30,20 50,20").unwrap();
+    assert_eq!(y, last_ordinate_value(&s), "Y datum: the feature's UCS Y");
+}
+
 /// DIMLINEAR on a selected circle measures its diameter along the dimension line, also when the
 /// UCS is turned and Horizontal runs along world Y.
 #[test]

@@ -129,3 +129,28 @@ fn qdim_prompts() {
         .collect();
     assert_eq!(new.iter().map(span).collect::<Vec<_>>(), vec![(30.0, 60.0), (0.0, 60.0)]);
 }
+
+/// QDIM's Ordinate mode, without a picked datum point, measures from the current UCS origin
+/// (#3848), as DIMORDINATE does.
+#[test]
+fn qdim_ordinate_measures_from_the_ucs_origin() {
+    let (mut s, _) = session();
+    s.execute("ucs", &json!({ "option": "origin", "origin": [10, 0] })).unwrap();
+    let before = s.doc().unwrap().model.iter().count();
+    // Typed points are UCS coordinates: these pick the three lines at world x = 5, 20 and 45.
+    s.cmdline("qdim").unwrap();
+    s.script("-5,0\n10,0\n35,0\n\no\n0,5\n").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    let d = s.doc().unwrap();
+    let new: Vec<Dimension> = d
+        .model
+        .iter()
+        .skip(before)
+        .filter_map(|e| match &e.kind {
+            EntityKind::Dimension(dm) if matches!(dm.kind, DimKind::Ordinate { .. }) => Some(dm.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(!new.is_empty());
+    assert!(new.iter().all(|dm| dm.defpt.xy().dist(Vec2::new(10.0, 0.0)) < 1e-9), "datum at the UCS origin: {new:?}");
+}
