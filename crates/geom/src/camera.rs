@@ -355,10 +355,15 @@ impl Camera3D {
         if d_angle.abs() < 1e-3 {
             d_angle = if d_roll_deg < 0.0 { -step } else { step };
         }
-        // `orbit` turns the other way for a camera below the XY plane (so a drag feels the same
-        // from below): undo that here, so the bearing changes by `d_angle` either way.
-        let below = self.z.z > 1e-6;
-        self.orbit(if below { -d_angle } else { d_angle }, 0.0, true)
+        // The whole frame turns about world Z (clockwise by `d_angle`, so the compass bearing grows
+        // by it): the view keeps its tilt and twist, from above the XY plane and from below. (An
+        // orbit would also level the horizon, which moves the bearing it measures.)
+        let turn = rad(-d_angle);
+        Camera3D {
+            x: rotate_vec_around_axis(self.x, Vec3::Z, turn),
+            y: rotate_vec_around_axis(self.y, Vec3::Z, turn),
+            z: rotate_vec_around_axis(self.z, Vec3::Z, turn),
+        }
     }
 
     /// The compass north of the view in world XY, without a singularity at the poles: screen up
@@ -435,7 +440,8 @@ mod tests {
     }
 
     /// Rolling about world Z lands on the next compass direction the way it was asked, from a
-    /// camera above the XY plane and from one below it (whose orbit turns the other way).
+    /// camera above the XY plane and from one below it (whose orbit turns the other way), level
+    /// or twisted.
     #[test]
     fn rolling_about_world_z_lands_on_the_next_compass_point_above_and_below() {
         let bearing = |c: &Camera3D| {
@@ -445,16 +451,18 @@ mod tests {
         let gap = |a: f64, b: f64| (b - a).rem_euclid(360.0);
         for elevation in [30.0, -30.0] {
             for start in [0.0, 20.0] {
-                let c = Camera3D::from_dir_up(
+                let level = Camera3D::from_dir_up(
                     -Vec3::new(rad(start).sin() * rad(elevation).cos(), -rad(start).cos() * rad(elevation).cos(), rad(elevation).sin()),
                     Vec3::Z,
                 );
+                for c in [level, level.roll_in_plane(60.0)] {
                 let b0 = bearing(&c);
                 for (step, sign) in [(90.0, 1.0), (-90.0, -1.0)] {
                     let b1 = bearing(&c.roll_world_z(step));
                     assert!((b1 / 90.0 - (b1 / 90.0).round()).abs() < 1e-6, "elev {elevation}, start {start}, {step}: {b0} -> {b1}");
                     let moved = if sign > 0.0 { gap(b0, b1) } else { gap(b1, b0) };
                     assert!(moved > 1e-6 && moved <= 90.0 + 1e-6, "elev {elevation}, start {start}, {step}: {b0} -> {b1}");
+                }
                 }
             }
         }

@@ -364,8 +364,11 @@ fn dir_param(cmd: &str, p: &Value, key: &str) -> Result<Option<cadcraft_geom::Ve
     let Some(v) = p.get(key).filter(|v| !v.is_null()) else { return Ok(None) };
     let nums: Option<Vec<f64>> = v.as_array().and_then(|a| a.iter().map(Value::as_f64).collect());
     match nums.as_deref() {
-        Some(&[x, y, z]) if x.is_finite() && y.is_finite() && z.is_finite() && cadcraft_geom::Vec3::new(x, y, z).len() > 1e-12 => {
-            Ok(Some(cadcraft_geom::Vec3::new(x, y, z)))
+        Some(&[x, y, z]) if x.is_finite() && y.is_finite() && z.is_finite() && x.abs().max(y.abs()).max(z.abs()) > 0.0 => {
+            // Scaled by its largest component first, so a tiny direction keeps its way when it is
+            // made unit length (proportional directions are the same view).
+            let m = x.abs().max(y.abs()).max(z.abs());
+            Ok(Some(cadcraft_geom::Vec3::new(x / m, y / m, z / m).normalized()))
         }
         _ => Err(bad(cmd, format!("`{key}` must be three finite numbers [x,y,z], not all zero"))),
     }

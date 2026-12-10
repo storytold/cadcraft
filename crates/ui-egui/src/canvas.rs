@@ -58,9 +58,9 @@ pub struct Xf {
     pub cam: Option<cadcraft_geom::Camera3D>,
 }
 
-/// Past this tilt (|Z| of the view direction below it) the visible part of the XY plane is far
-/// larger than the screen: [`Xf::world_bounds`] keeps to a box around the centre instead.
-const SHALLOW_VIEW_Z: f64 = 0.15;
+/// How far from the view centre an edge-on view's world box reaches each way: far enough to cull
+/// nothing a drawing holds.
+const EDGE_ON_REACH: f64 = 1e12;
 
 impl Xf {
     /// The transform showing `view` in `rect`.
@@ -98,23 +98,18 @@ impl Xf {
         }
         if self.twist == 0.0 { q } else { q.rotate(-self.twist) }
     }
-    /// The world box holding everything on screen (in a twisted view, the box of the rect's
-    /// four corners; in a steep 3D view the box of the corners on the XY plane, kept within a few
-    /// screen diagonals of the centre, where the plane runs off toward the horizon).
+    /// The world box holding everything on screen: the box of the rect's four corners on the XY
+    /// plane (a parallel projection maps that plane affinely, so the corners bound exactly what
+    /// shows, however far a shallow 3D view reaches toward the horizon). A view that sees the plane
+    /// edge-on shows a whole strip of it running away from the viewer: nothing is culled then.
     pub fn world_bounds(&self) -> Bounds2 {
         let r = self.rect;
         let corners = [r.left_bottom(), r.right_top(), r.left_top(), r.right_bottom()];
-        let Some(cam) = &self.cam else {
-            return Bounds2::from_points(corners.map(|p| self.to_world(p)));
-        };
-        let diag = f64::from(r.width().hypot(r.height())) / self.scale.max(1e-12);
-        let cap = Bounds2::new(self.center - Vec2::new(diag, diag) * 3.0, self.center + Vec2::new(diag, diag) * 3.0);
-        if cam.z.z.abs() <= SHALLOW_VIEW_Z {
-            return cap;
+        if self.is_edge_on() {
+            let far = Vec2::new(EDGE_ON_REACH, EDGE_ON_REACH);
+            return Bounds2::new(self.center - far, self.center + far);
         }
-        let b = Bounds2::from_points(corners.map(|p| self.to_world(p)));
-        let clamp = |p: Vec2| Vec2::new(p.x.clamp(cap.min.x, cap.max.x), p.y.clamp(cap.min.y, cap.max.y));
-        Bounds2::new(clamp(b.min), clamp(b.max))
+        Bounds2::from_points(corners.map(|p| self.to_world(p)))
     }
     /// The GPU transform ([`crate::gpu::CanvasCallback::xform`]) that draws vertex data built at
     /// `origin`, moved by `m` (a drag; [`Mat3::IDENTITY`] for the drawing), in this view: the
@@ -1230,14 +1225,18 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
             if mods.ctrl && app.session.running.as_ref().is_some_and(|r| r.id == "grip") {
                 let _ = app.session.input(Input::Keyword("Copy".into()));
             }
-            // Clicking places the point; a value typed into the Dynamic Input boxes is used up.
-            if let Some(f) = dyn_frame
-                && crate::dyninput::parse(&app.cmd.buffer, &f).is_some()
-            {
+            // A point typed in full into the Dynamic Input boxes (both values locked) is a point even
+            // where a click has none (an edge-on view).
+            let entry = dyn_frame.and_then(|f| crate::dyninput::parse(&app.cmd.buffer, &f));
+            let typed = entry.as_ref().is_some_and(|e| e.first_locked().is_some() && app.cmd.second_locked() && e.second_value().is_some());
+            let had_entry = entry.is_some();
+            // Preserve a snap's viewport origin for DIST, and its deferred curve where needed.
+            let refused = !typed && refuse_edge_on_point(app, &xf);
+            // Clicking places the point; a value typed into the Dynamic Input boxes is used up (and kept
+            // when the click is refused).
+            if had_entry && !refused {
                 app.cmd.clear_entry();
             }
-            // Preserve a snap's viewport origin for DIST, and its deferred curve where needed.
-            let refused = refuse_edge_on_point(app, &xf);
             let result = match app.canvas.snap {
                 Some(hit) => app.session.input_snapped(hit),
                 None if refused => Ok(()),
@@ -1395,14 +1394,18 @@ fn press_at(app: &mut CadApp, xf: &Xf, ctx: &egui::Context, pos: Pos2, mods: egu
         if mods.ctrl && app.session.running.as_ref().is_some_and(|r| r.id == "grip") {
             let _ = app.session.input(Input::Keyword("Copy".into()));
         }
-        // Clicking places the point; a value typed into the Dynamic Input boxes is used up.
-        if let Some(f) = dyn_frame
-            && crate::dyninput::parse(&app.cmd.buffer, &f).is_some()
-        {
+        // A point typed in full into the Dynamic Input boxes (both values locked) is a point even
+        // where a click has none (an edge-on view).
+        let entry = dyn_frame.and_then(|f| crate::dyninput::parse(&app.cmd.buffer, &f));
+        let typed = entry.as_ref().is_some_and(|e| e.first_locked().is_some() && app.cmd.second_locked() && e.second_value().is_some());
+        let had_entry = entry.is_some();
+        // Preserve a snap's viewport origin for DIST, and its deferred curve where needed.
+        let refused = !typed && refuse_edge_on_point(app, xf);
+        // Clicking places the point; a value typed into the Dynamic Input boxes is used up (and kept
+        // when the click is refused).
+        if had_entry && !refused {
             app.cmd.clear_entry();
         }
-        // Preserve a snap's viewport origin for DIST, and its deferred curve where needed.
-        let refused = refuse_edge_on_point(app, xf);
         let result = match app.canvas.snap {
             Some(hit) => app.session.input_snapped(hit),
             None if refused => Ok(()),
