@@ -550,6 +550,13 @@ impl Session {
         self.lisp_paused_in_command() || self.lisp_answers_prompt()
     }
 
+    /// [`Session::lisp_held_by_command`] for the command taking an input now, which is out of
+    /// `running` while it does: the routine paused for that input, or works out the value that
+    /// answers it.
+    pub(crate) fn lisp_held_by_fed_command(&self) -> bool {
+        self.lisp.run.as_ref().is_some_and(|r| matches!(r.waiting, Some(Need::Pause)) || (r.deferred && matches!(r.waiting, Some(Need::Yield))))
+    }
+
     /// Whether the prompt waiting now takes `text` as one input, as the command line reads one
     /// there: the routine's own `get…` prompt by its kind ([`input::GetRequest::takes`]), else the
     /// command it paused in by the keywords, points, distances and numbers that prompt accepts, or

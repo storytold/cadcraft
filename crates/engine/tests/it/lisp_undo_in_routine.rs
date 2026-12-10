@@ -1455,6 +1455,27 @@ fn bedit_started_while_a_routine_yields_cannot_save_the_block_it_leaves() {
     finish(&mut s);
 }
 
+/// The routine's own BEDIT, paused at "Save changes?", still saves the block it leaves when the
+/// person answers Yes: that save is part of the routine's step.
+#[test]
+fn a_routines_own_bedit_paused_for_the_answer_saves_the_block_it_leaves() {
+    let mut s = Session::new();
+    for name in ["K", "J"] {
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        let h = *handles(&s).last().unwrap();
+        s.execute("block", &json!({ "name": name, "base": [0, 0], "handles": [h.hex()], "keep": "delete" })).unwrap();
+    }
+    s.execute("bedit", &json!({ "name": "K" })).unwrap();
+    s.execute("line", &json!({ "points": [[0, 3], [3, 3]] })).unwrap();
+    let saved_before = block_entities(&s, "K");
+    s.cmdline(r#"(progn (command "_.BEDIT" "J" pause) (princ))"#).unwrap();
+    assert!(s.prompt_text().contains("Save changes"), "{}", s.prompt_text());
+    s.cmdline("Yes").unwrap();
+    finish(&mut s);
+    assert_eq!(s.state().unwrap().block_editor(), Some("J"), "the routine's BEDIT switched: {:?}", s.log);
+    assert!(block_entities(&s, "K") > saved_before, "the block it left was saved: {:?}", s.log);
+}
+
 fn review_session_at_held_move() -> (Session, Handle, String) {
     let mut s = Session::new();
     s.execute("line", &json!({"points": [[0, 1], [10, 1]]})).unwrap();
