@@ -35,8 +35,10 @@ use crate::theme::Tokens;
 /// The folder, under the support folder, the tool set files are read from.
 pub const FOLDER: &str = "toolsets";
 /// Most tool set files read.
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_FILES: usize = 16;
 /// Largest tool set file read (bytes).
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_FILE_BYTES: u64 = 256 * 1024;
 /// Most groups in a tool set, and tools in a group.
 const MAX_GROUPS: usize = 32;
@@ -281,14 +283,17 @@ pub fn report_errors(app: &mut CadApp) {
     }
 }
 
-/// Submit a tool's input: cancel what is running, then each line as typed.
+/// Submit a tool's input: cancel what is running, then each line as typed. A refused line is
+/// echoed and stops the tool, so the lines after it never answer a prompt they were not written for.
 pub fn run_tool(app: &mut CadApp, input: &str) {
     app.cmd.buffer.clear();
     if app.session.prompting() {
         app.session.cancel();
     }
     for line in input.lines().take(MAX_LINES) {
-        let _ = app.cmdline(line);
+        if app.cmdline(line).is_some() {
+            break;
+        }
     }
 }
 
@@ -360,7 +365,7 @@ pub fn body(app: &mut CadApp, ui: &mut egui::Ui, set_name: &str) -> Option<Strin
     let mut clicked = None;
     let mut toggle = None;
     for (gi, g) in set.groups.iter().enumerate() {
-        let key = format!("{set_name}/{}", g.name);
+        let key = group_key(set_name, &g.name);
         let collapsed = app.ui.collapsed_groups.contains(&key);
         let (hr, hresp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
         let pp = ui.painter();
@@ -412,11 +417,30 @@ pub fn body(app: &mut CadApp, ui: &mut egui::Ui, set_name: &str) -> Option<Strin
 /// more), built-in and user groups together.
 pub const MAX_COLLAPSED: usize = 64;
 
+/// Longest collapsed-group key the workspace keeps (bytes; `apps/cadcraft/src/workspace.rs`
+/// refuses to save a longer one).
+pub const MAX_COLLAPSED_KEY_BYTES: usize = 256;
+
+/// The collapsed-group key of a user group, `set/group`, cut at a character boundary to
+/// [`MAX_COLLAPSED_KEY_BYTES`]: names are capped in characters, and 40 four-byte characters in
+/// each would make a longer key.
+fn group_key(set: &str, group: &str) -> String {
+    let mut key = format!("{set}/{group}");
+    if key.len() > MAX_COLLAPSED_KEY_BYTES {
+        let mut end = MAX_COLLAPSED_KEY_BYTES;
+        while !key.is_char_boundary(end) {
+            end -= 1;
+        }
+        key.truncate(end);
+    }
+    key
+}
+
 /// Before a user group is collapsed: forget collapsed user groups whose tool set or group is gone,
 /// then, if the list is still full, the oldest user group. Built-in groups are never dropped.
 fn make_room_for_collapsed(app: &mut CadApp) {
     let sets = &app.user_toolsets.sets;
-    let alive = |key: &str| sets.iter().any(|s| s.groups.iter().any(|g| key == format!("{}/{}", s.name, g.name)));
+    let alive = |key: &str| sets.iter().any(|s| s.groups.iter().any(|g| key == group_key(&s.name, &g.name)));
     app.ui.collapsed_groups.retain(|k| !k.contains('/') || alive(k));
     if app.ui.collapsed_groups.len() >= MAX_COLLAPSED
         && let Some(i) = app.ui.collapsed_groups.iter().position(|k| k.contains('/'))
@@ -570,6 +594,23 @@ mod tests {
         let circles = st.doc.model.iter().filter(|e| matches!(e.kind, EntityKind::Circle(_))).count();
         assert_eq!(circles, 2);
         assert!(!app.session.prompting());
+    }
+
+    #[test]
+    fn a_tool_stops_at_the_first_refused_line() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        run_tool(&mut app, "circle 0,0 5\nnot-a-command-anywhere\ncircle 10,0 2");
+        let st = app.session.state().unwrap();
+        let circles = st.doc.model.iter().filter(|e| matches!(e.kind, EntityKind::Circle(_))).count();
+        assert_eq!(circles, 1, "the line after the refused one does not run");
+    }
+
+    #[test]
+    fn a_group_key_of_four_byte_names_fits_the_workspace() {
+        let name = "\u{1F527}".repeat(MAX_NAME);
+        let key = group_key(&name, &name);
+        assert!(key.len() <= MAX_COLLAPSED_KEY_BYTES && key.starts_with(&name));
+        assert_eq!(group_key("P&ID", "Valves"), "P&ID/Valves");
     }
 
     #[test]
