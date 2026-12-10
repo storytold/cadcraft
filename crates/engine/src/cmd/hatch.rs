@@ -12,6 +12,7 @@ use cadcraft_doc::library::{MIN_HATCH_PATTERN_SCALE, is_supported_hatch_pattern_
 use cadcraft_doc::{Drawing, Entity, EntityKind, Gradient, Handle, Hatch, HatchLoop, Space, entity_bounds};
 use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Vec2, point_in_polygon};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 
 use super::helpers::lwpoly;
 use super::machines::{SelOutcome, SelectPhase, SelectRun};
@@ -84,9 +85,9 @@ fn outlines(
     d: &Drawing,
     space: &Space,
     near: Option<Bounds2>,
-    only: Option<&[Handle]>,
+    only: Option<&HashSet<Handle>>,
 ) -> (Vec<Vec<Vec2>>, Vec<Handle>, Vec<Option<arcs::Piece>>, f64) {
-    let ext = d.extents(space);
+    let ext = candidate_extents(d, space, only);
     let tol = outline_tol(ext);
     let Some(store) = d.space(space) else { return (Vec::new(), Vec::new(), Vec::new(), tol) };
     let mut out = Vec::new();
@@ -111,6 +112,14 @@ fn outlines(
         out.extend(polys);
     }
     (out, owners, pieces, tol)
+}
+
+/// The extents of the boundary candidates: the space, or the objects in `only`, so objects
+/// left out of a boundary set don't coarsen the tolerances its loops are traced with.
+fn candidate_extents(d: &Drawing, space: &Space, only: Option<&HashSet<Handle>>) -> Bounds2 {
+    let Some(hs) = only else { return d.extents(space) };
+    let Some(store) = d.space(space) else { return Bounds2::EMPTY };
+    store.iter().filter(|e| hs.contains(&e.handle) && d.is_visible(e)).fold(Bounds2::EMPTY, |b, e| b.union(&entity_bounds(d, e, 0)))
 }
 
 /// An object's outline as polylines (tolerance `tol`), infinite lines clipped to a generous
@@ -277,15 +286,26 @@ pub(crate) fn loops_at(s: &Session, p: Vec2) -> Result<Vec<HatchLoop>> {
     loops_at_in(s, p, None, true)
 }
 
+/// True when `q` is within `eps` of an edge of the closed outline `poly`.
+fn on_outline(poly: &[Vec2], q: Vec2, eps: f64) -> bool {
+    let n = poly.len();
+    (0..n).any(|i| {
+        let (a, b) = (poly[i], poly[(i + 1) % n]);
+        let ab = b - a;
+        let t = if ab.len2() > 0.0 { ((q - a).dot(ab) / ab.len2()).clamp(0.0, 1.0) } else { 0.0 };
+        q.dist(a + ab * t) <= eps
+    })
+}
+
 /// How close points must be to meet when a boundary is traced, in a space with extents `ext`.
 fn trace_tol(ext: Bounds2) -> f64 {
     ((ext.width() + ext.height()) * 1e-9).max(1e-9)
 }
 
-fn loops_at_in(s: &Session, p: Vec2, only: Option<&[Handle]>, islands: bool) -> Result<Vec<HatchLoop>> {
+fn loops_at_in(s: &Session, p: Vec2, only: Option<&HashSet<Handle>>, islands: bool) -> Result<Vec<HatchLoop>> {
     let d = s.doc()?;
     let space = s.space();
-    let tol = trace_tol(d.extents(&space));
+    let tol = trace_tol(candidate_extents(d, &space, only));
     let (polys, owners, pieces, ftol) = outlines(d, &space, None, only);
     // A line that ends on a flattened curve (an ellipse) can stop short of its chords.
     let polys = cadcraft_geom::region::snap_ends(&polys, ftol, tol);
@@ -327,7 +347,12 @@ fn loops_at_in(s: &Session, p: Vec2, only: Option<&[Handle]>, islands: bool) -> 
                 }
                 let pts = Polyline { vertices: vs.clone(), closed: true }.tessellate(tol.max(lb.width() * 1e-3));
                 let inside = pts.iter().all(|q| point_in_polygon(&outer, *q) || outer.iter().any(|o| o.near(*q, tol * 10.0)));
-                let same_as_outer = (cadcraft_geom::shoelace(&pts).abs() - cadcraft_geom::shoelace(&outer).abs()).abs() < tol.max(1e-6) * 1000.0;
+                // A copy of the outer loop lies on it: a loop just inside it (a thin strip
+                // between them) has nearly the same area but is still an island. Straight edges
+                // compare at tracing precision; curves also within the flattening of the outer.
+                let eps = if vs.iter().any(|v| v.bulge != 0.0) { (tol * 10.0).max(ftol * 2.0) } else { tol * 10.0 };
+                let same_as_outer = (cadcraft_geom::shoelace(&pts).abs() - cadcraft_geom::shoelace(&outer).abs()).abs() < tol.max(1e-6) * 1000.0
+                    && pts.iter().all(|q| on_outline(&outer, *q, eps));
                 if inside && !same_as_outer && !point_in_polygon(&pts, p) {
                     loops.push(HatchLoop { vertices: vs, outer: false, boundary_flags: None, sources: vec![e.handle] });
                 }
@@ -538,14 +563,42 @@ fn same_loop_within(a: &HatchLoop, b: &HatchLoop, eps: f64) -> bool {
 /// one pick's outer loop and another's island (a pick inside a circle and one around it) stays
 /// twice: merged, the island would be gone and the even-odd fill would leave the circle empty.
 fn dedup_loops(loops: &mut Vec<HatchLoop>) {
-    dedup_loops_within(loops, 1e-6);
+    dedup_loops_by(loops, same_loop);
 }
 
-/// [`dedup_loops`] with vertices matching within `eps`.
+/// [`dedup_loops`] with vertices matching within `eps`, after straight edges split into
+/// collinear pieces are joined again (one source can have a midpoint the other lacks).
 fn dedup_loops_within(loops: &mut Vec<HatchLoop>, eps: f64) {
+    dedup_loops_by(loops, |a, b| {
+        let joined = |l: &HatchLoop| HatchLoop { vertices: join_collinear(&l.vertices, eps), ..l.clone() };
+        same_loop_within(&joined(a), &joined(b), eps)
+    });
+}
+
+/// The closed loop `vs` without vertices that only split a straight edge (within `eps` of
+/// the line between their neighbours, and between them).
+fn join_collinear(vs: &[PolyVertex], eps: f64) -> Vec<PolyVertex> {
+    let mut out = vs.to_vec();
+    let mut i = 0;
+    while out.len() > 3 && i < out.len() {
+        let n = out.len();
+        let (prev, cur, next) = (out[(i + n - 1) % n], out[i], out[(i + 1) % n]);
+        let ab = next.p - prev.p;
+        let t = if ab.len2() > 0.0 { (cur.p - prev.p).dot(ab) / ab.len2() } else { -1.0 };
+        if prev.bulge == 0.0 && cur.bulge == 0.0 && (0.0..=1.0).contains(&t) && cur.p.dist(prev.p + ab * t) <= eps {
+            out.remove(i);
+            i = i.saturating_sub(1);
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn dedup_loops_by(loops: &mut Vec<HatchLoop>, same: impl Fn(&HatchLoop, &HatchLoop) -> bool) {
     let mut unique: Vec<HatchLoop> = Vec::with_capacity(loops.len());
     for l in loops.drain(..) {
-        if let Some(existing) = unique.iter_mut().find(|u| u.outer == l.outer && same_loop_within(u, &l, eps)) {
+        if let Some(existing) = unique.iter_mut().find(|u| u.outer == l.outer && same(u, &l)) {
             for s in l.sources {
                 if !existing.sources.contains(&s) {
                     existing.sources.push(s);
@@ -610,12 +663,12 @@ fn boundary_at(s: &mut Session, q: Vec2) -> Result<Vec<Handle>> {
     boundary_at_with(s, q, None, true, false)
 }
 
-fn boundary_at_with(s: &mut Session, q: Vec2, only: Option<&[Handle]>, islands: bool, region: bool) -> Result<Vec<Handle>> {
+fn boundary_at_with(s: &mut Session, q: Vec2, only: Option<&HashSet<Handle>>, islands: bool, region: bool) -> Result<Vec<Handle>> {
     let mut loops = loops_at_in(s, q, only, islands)?;
     // A region and the objects it was made from can supply the same loop (its hole), so the
     // candidate pass collects it twice: make one boundary, and one hole in a region. Loops that
     // tracing keeps apart are different boundaries, so they match only within its tolerance.
-    let tol = trace_tol(s.doc()?.extents(&s.space()));
+    let tol = trace_tol(candidate_extents(s.doc()?, &s.space(), only));
     dedup_loops_within(&mut loops, tol);
     if region {
         // The island pass only knows the depth of the loop it traced: a loop inside an island
@@ -1049,7 +1102,7 @@ enum BoundaryAsk {
 struct BoundaryM {
     region: bool,
     islands: bool,
-    boundary_set: Option<Vec<Handle>>,
+    boundary_set: Option<HashSet<Handle>>,
     asking: Option<BoundaryAsk>,
     sel: SelectPhase,
 }
@@ -1085,7 +1138,7 @@ impl Interactive for BoundaryM {
         match self.asking {
             None => match i {
                 Input::Point(p) => {
-                    match boundary_at_with(s, p, self.boundary_set.as_deref(), self.islands, self.region) {
+                    match boundary_at_with(s, p, self.boundary_set.as_ref(), self.islands, self.region) {
                         Ok(hs) => {
                             let what = if self.region { "region" } else { "polyline" };
                             s.echo(format!("BOUNDARY created {} {what}(s)", hs.len()));
@@ -1137,7 +1190,7 @@ impl Interactive for BoundaryM {
             Some(BoundaryAsk::SelectSet) => match self.sel.feed(s, &i)? {
                 SelOutcome::More => Ok(Step::Continue),
                 SelOutcome::Done(hs) => {
-                    self.boundary_set = Some(hs);
+                    self.boundary_set = Some(hs.into_iter().collect());
                     s.set_selection(Vec::new());
                     self.asking = Some(BoundaryAsk::Advanced);
                     Ok(Step::Continue)
@@ -1810,5 +1863,48 @@ mod tests {
         let r = d.model.iter().filter_map(|e| if let EntityKind::Region(r) = &e.kind { Some(r) } else { None }).last().unwrap();
         assert_eq!(r.loops.len(), 2, "the traced outer loop and the innermost square as its island");
         assert!((r.area() - 128.0).abs() < 1e-9, "area {}", r.area());
+    }
+
+    #[test]
+    fn boundary_set_ignores_distant_objects_left_out_of_it() {
+        // A unit square in the boundary set, and a rectangle far away that is not: the far one
+        // must not make the square's edges shorter than the tracing tolerance.
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [1e9, 0], "p2": [1e9 + 1.0, 1] })).unwrap();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [1, 1] })).unwrap();
+        let before = s.doc().unwrap().model.len();
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_B\" \"_N\" (ssget \"_L\") \"\" \"\" (list 0.5 0.5) \"\")").unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        assert_eq!(s.doc().unwrap().model.len(), before + 1, "the unit square is traced");
+    }
+
+    #[test]
+    fn boundary_keeps_a_loop_just_inside_the_outer_one() {
+        // A square inset by 2^-17: picked in the thin strip, it is an island even though its
+        // area is within the outer loop's area tolerance.
+        let e = 2f64.powi(-17);
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+        s.execute("rectang", &json!({ "p1": [e, e], "p2": [20.0 - e, 20.0 - e] })).unwrap();
+        let before = s.doc().unwrap().model.len();
+        s.execute("boundary", &json!({ "points": [[e / 2.0, 10]] })).unwrap();
+        assert_eq!(s.doc().unwrap().model.len(), before + 2, "the outer loop and the inset hole");
+    }
+
+    #[test]
+    fn boundary_merges_a_hole_whose_edge_has_an_extra_vertex() {
+        // The region's hole has four corners; the polyline now in its place has a midpoint on
+        // one side too. Both are the same hole, so it is made once.
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+        let b = s.execute("rectang", &json!({ "p1": [8, 8], "p2": [12, 12] })).unwrap();
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 2 2) \"\")").unwrap();
+        s.execute("erase", &json!({ "handles": [b["handle"]] })).unwrap();
+        s.cmdline("(command \"_.pline\" (list 8 8) (list 10 8) (list 12 8) (list 12 12) (list 8 12) \"_C\")").unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        let before = s.doc().unwrap().model.len();
+        s.cmdline("(command \"_.-boundary\" (list 2 2) \"\")").unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        assert_eq!(s.doc().unwrap().model.len(), before + 2, "one outer polyline and one hole polyline");
     }
 }

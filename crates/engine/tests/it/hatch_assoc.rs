@@ -359,3 +359,23 @@ fn hatch_over_a_region_alone_follows_it() {
     assert!(close(area(&hh), area0), "the hole moved along: area {} was {area0}", area(&hh));
     assert!(bounds(&hh).min.x > b0.max.x, "the hatch moved with the region");
 }
+
+#[test]
+fn hatch_over_a_rotated_region_keeps_its_hole() {
+    // A hole off-centre: a half turn puts it where the outer loop was closest by bounds.
+    let mut s = Session::new();
+    let a = handle(&s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap());
+    let b = handle(&s.execute("rectang", &json!({ "p1": [1, 1], "p2": [3, 3] })).unwrap());
+    s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 10 10) \"\")").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    let r = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Region(_))).unwrap().handle.hex();
+    s.execute("erase", &json!({ "handles": [a, b] })).unwrap();
+    let h = handle(&s.execute("hatch", &json!({ "points": [[10, 10]] })).unwrap());
+    let area0 = area(&hatch(&s, &h));
+    s.execute("rotate", &json!({ "handles": [r], "base": [10, 10], "angle": 180 })).unwrap();
+    let hh = hatch(&s, &h);
+    assert!(hh.associative);
+    assert!(close(area(&hh), area0), "the hole turned with the region: area {} was {area0}", area(&hh));
+    let hole = hh.loops.iter().find(|l| !l.outer).expect("the hole stays");
+    assert!(Bounds2::from_points(outline(hole)).min.x > 10.0, "the hole is where the region's hole went");
+}

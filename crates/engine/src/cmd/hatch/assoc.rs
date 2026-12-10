@@ -129,6 +129,22 @@ fn refill(before: &Drawing, after: &Drawing, l: &HatchLoop) -> Refill {
 /// The loop of the regions `hs` in `after` closest to where `l` sat in `before`, carried along
 /// with the regions (a move or a scale of a region moves its holes the same way).
 fn region_loop(before: &Drawing, after: &Drawing, hs: &[Handle], l: &HatchLoop) -> Refill {
+    // A transform keeps a region's loops in order: the loop that was `l` is the same loop now,
+    // wherever it went (a half turn swaps where the outer loop and a hole sit by bounds).
+    fn region<'a>(d: &'a Drawing, h: &Handle) -> Option<&'a cadcraft_doc::Region> {
+        match d.entity(*h).map(|e| &e.kind) {
+            Some(EntityKind::Region(r)) => Some(r),
+            _ => None,
+        }
+    }
+    for h in hs {
+        if let (Some(r0), Some(r1)) = (region(before, h), region(after, h))
+            && r0.loops.len() == r1.loops.len()
+            && let Some(i) = r0.loops.iter().position(|rl| same_shape(&rl.vertices, &l.vertices))
+        {
+            return Refill::Loop(r1.loops[i].vertices.clone());
+        }
+    }
     let nb = bounds_of(after, hs);
     let ob = bounds_of(before, hs);
     let ob = if ob.is_empty() { nb } else { ob };
