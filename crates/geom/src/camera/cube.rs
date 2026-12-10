@@ -103,8 +103,8 @@ fn name_from_grid(i: usize, j: usize, face: &'static str) -> &'static str {
         return match face {
             "top" => "right_top",
             "bottom" => "right_bottom",
-            "front" | "right" => "front_right",
-            "back" => "back_right",
+            "front" => "front_right",
+            "back" | "right" => "back_right",
             "left" => "back_left",
             _ => face,
         };
@@ -130,6 +130,17 @@ mod tests {
         assert_eq!(quads.iter().filter(|q| q.is_main_face).count(), 6);
         for q in &quads {
             assert!(Camera3D::preset(q.part).is_some(), "missing view for {}", q.part);
+        }
+    }
+
+    /// Every part is named for where it sits on the cube: the view its name turns to looks at it
+    /// from outside (a click on a bevel turns to the view of that bevel, not of another).
+    #[test]
+    fn every_cube_part_turns_to_the_view_it_sits_in() {
+        for q in build_beveled_cube(1.0, 0.22) {
+            let centre = q.verts.iter().fold(Vec3::ZERO, |a, v| a + *v) * 0.25;
+            let toward_viewer = -Camera3D::preset(q.part).unwrap().z;
+            assert!(centre.normalized().dot(toward_viewer) > 0.7, "{} at {:?}", q.part, centre);
         }
     }
 }

@@ -355,7 +355,10 @@ impl Camera3D {
         if d_angle.abs() < 1e-3 {
             d_angle = if d_roll_deg < 0.0 { -step } else { step };
         }
-        self.orbit(d_angle, 0.0, true)
+        // `orbit` turns the other way for a camera below the XY plane (so a drag feels the same
+        // from below): undo that here, so the bearing changes by `d_angle` either way.
+        let below = self.z.z > 1e-6;
+        self.orbit(if below { -d_angle } else { d_angle }, 0.0, true)
     }
 
     /// The compass north of the view in world XY, without a singularity at the poles: screen up
@@ -429,6 +432,32 @@ mod tests {
         let levelled = rolled.orbit(0.0, 0.0, true);
         assert!(near3(levelled.z, rolled.z, 1e-9), "{:?} vs {:?}", levelled.z, rolled.z);
         assert!(levelled.x.z.abs() < 1e-9, "the horizon is level: {:?}", levelled.x);
+    }
+
+    /// Rolling about world Z lands on the next compass direction the way it was asked, from a
+    /// camera above the XY plane and from one below it (whose orbit turns the other way).
+    #[test]
+    fn rolling_about_world_z_lands_on_the_next_compass_point_above_and_below() {
+        let bearing = |c: &Camera3D| {
+            let d = c.compass_dir_xy();
+            d.x.atan2(d.y).to_degrees().rem_euclid(360.0)
+        };
+        let gap = |a: f64, b: f64| (b - a).rem_euclid(360.0);
+        for elevation in [30.0, -30.0] {
+            for start in [0.0, 20.0] {
+                let c = Camera3D::from_dir_up(
+                    -Vec3::new(rad(start).sin() * rad(elevation).cos(), -rad(start).cos() * rad(elevation).cos(), rad(elevation).sin()),
+                    Vec3::Z,
+                );
+                let b0 = bearing(&c);
+                for (step, sign) in [(90.0, 1.0), (-90.0, -1.0)] {
+                    let b1 = bearing(&c.roll_world_z(step));
+                    assert!((b1 / 90.0 - (b1 / 90.0).round()).abs() < 1e-6, "elev {elevation}, start {start}, {step}: {b0} -> {b1}");
+                    let moved = if sign > 0.0 { gap(b0, b1) } else { gap(b1, b0) };
+                    assert!(moved > 1e-6 && moved <= 90.0 + 1e-6, "elev {elevation}, start {start}, {step}: {b0} -> {b1}");
+                }
+            }
+        }
     }
 
     fn near3(a: Vec3, b: Vec3, tol: f64) -> bool {
