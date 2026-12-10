@@ -91,6 +91,51 @@ fn home_keeps_a_text_inside_override_the_dimension_already_had() {
 }
 
 #[test]
+fn home_keeps_explicit_text_inside_edits_after_justify() {
+    use serde_json::json;
+
+    let mut s = Session::new();
+    s.script("dimlinear 0,0 1,0 0.5,1\n").unwrap();
+    let h = s.doc().unwrap().model.last().unwrap().handle.hex();
+    let inside = |s: &Session| (0.0..1.0).contains(&text_pos(s).x);
+
+    // 1. textInside=false -> Center -> dimoverride sets textInside=true -> DIMTEDIT Home keeps true.
+    s.execute("dimoverride", &json!({ "handles": [&h], "textInside": false })).unwrap();
+    s.script("dimtedit 0.5,1 c\n").unwrap();
+    s.execute("dimoverride", &json!({ "handles": [&h], "textInside": true })).unwrap();
+    s.script("dimtedit 0.5,1 h\n").unwrap();
+    assert!(inside(&s) && the_dim(&s).overrides.get("textInside") == Some(&json!(true)), "{:?}", the_dim(&s).overrides);
+
+    // 2. textInside=false -> Center -> properties.set sets textInside=true -> DIMEDIT Home keeps true.
+    s.execute("dimoverride", &json!({ "handles": [&h], "textInside": false })).unwrap();
+    s.script("dimtedit 0.5,1 c\n").unwrap();
+    s.execute("properties.set", &json!({ "handles": [&h], "textInside": true })).unwrap();
+    s.script("dimedit h 0.5,1\n\n").unwrap();
+    assert!(inside(&s) && the_dim(&s).overrides.get("textInside") == Some(&json!(true)), "{:?}", the_dim(&s).overrides);
+
+    // 3. textInside=false -> Center -> properties.set clears textInside -> DIMTEDIT Home does not recreate it.
+    s.execute("dimoverride", &json!({ "handles": [&h], "textInside": false })).unwrap();
+    s.script("dimtedit 0.5,1 c\n").unwrap();
+    s.execute("properties.set", &json!({ "handles": [&h], "clear": ["textInside"] })).unwrap();
+    s.script("dimtedit 0.5,1 h\n").unwrap();
+    assert!(!inside(&s) && the_dim(&s).overrides.get("textInside").is_none(), "{:?}", the_dim(&s).overrides);
+
+    // 4. textInside=true -> Center -> properties.set clears DIMTIX -> DIMEDIT Home leaves it cleared.
+    s.execute("dimoverride", &json!({ "handles": [&h], "textInside": true })).unwrap();
+    s.script("dimtedit 0.5,1 c\n").unwrap();
+    s.execute("properties.set", &json!({ "handles": [&h], "clear": ["DIMTIX"] })).unwrap();
+    s.script("dimedit h 0.5,1\n\n").unwrap();
+    assert!(!inside(&s) && the_dim(&s).overrides.get("textInside").is_none(), "{:?}", the_dim(&s).overrides);
+
+    // 5. textInside=false -> Center -> unrelated dimoverride -> DIMTEDIT Home still restores false.
+    s.execute("dimoverride", &json!({ "handles": [&h], "textInside": false })).unwrap();
+    s.script("dimtedit 0.5,1 c\n").unwrap();
+    s.execute("dimoverride", &json!({ "handles": [&h], "textHeight": 0.25 })).unwrap();
+    s.script("dimtedit 0.5,1 h\n").unwrap();
+    assert!(!inside(&s) && the_dim(&s).overrides.get("textInside") == Some(&json!(false)), "{:?}", the_dim(&s).overrides);
+}
+
+#[test]
 fn align_text_angle_menu_entry_asks_for_the_angle() {
     let mut s = Session::new();
     s.script("dimlinear 0,0 10,0 5,3\n").unwrap();

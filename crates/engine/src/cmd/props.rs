@@ -901,6 +901,9 @@ pub(super) fn dim_override(s: &mut Session, p: &Value) -> Result<Value> {
                 for (k, v) in &good {
                     dm.overrides.insert(k.clone(), v.clone());
                 }
+                if good.contains_key("textInside") {
+                    crate::cmd::annotate::forget_text_inside(dm);
+                }
                 dm.block = None;
                 n += 1;
             }

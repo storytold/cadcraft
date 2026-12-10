@@ -186,6 +186,12 @@ fn keep_text_inside(dm: &mut Dimension) {
     dm.overrides.insert("textInside".into(), json!(true));
 }
 
+/// Forget the DIMTIX override [`keep_text_inside`] saved once an explicit edit changes or clears
+/// DIMTIX, so Home leaves the newer setting alone.
+pub(in crate::cmd) fn forget_text_inside(dm: &mut Dimension) {
+    dm.overrides.remove(TEXT_INSIDE_BEFORE);
+}
+
 /// Home: undo [`keep_text_inside`]. A DIMTIX override it did not set, or one changed since, stays.
 pub(super) fn home_text_inside(dm: &mut Dimension) {
     let Some(before) = dm.overrides.remove(TEXT_INSIDE_BEFORE) else { return };
