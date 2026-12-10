@@ -49,6 +49,9 @@ fn stretch(s: &mut Session, cmd: &str, p: &Value) -> Result<Value> {
     let view = s.anno_view();
     let doc = s.doc()?;
     let ne = stretch_shown(doc, &e, i, to, view).ok_or_else(|| bad(cmd, "no such grip, or the result would be degenerate"))?;
+    // A picture resizes in proportion: its corner lands where the proportion puts it, and that is where the connected
+    // objects go, so they stay on it.
+    let to = if e.kind.is_picture() { shown_grips(doc, &ne, view).get(i).copied().unwrap_or(to) } else { to };
     let mut edits = vec![(h, ne)];
     // The other `handles` with a grip on the same point stretch with it (connected objects stay
     // connected); locked ones and edits that would be degenerate are left alone.
@@ -140,7 +143,15 @@ fn grip_z(kind: &EntityKind, index: usize) -> Option<f64> {
         EntityKind::Face3d(f) => f.corners.get(index).map(|c| c.z),
         EntityKind::PolyfaceMesh(m) => m.vertices.get(index).map(|v| v.z),
         EntityKind::Viewport(v) => (index < 4).then_some(v.center.z),
-        EntityKind::Image(i) => (index < 5).then_some(i.insert.z),
+        // The corners and the centre, from the picture's own axes (they can slope in Z).
+        EntityKind::Image(i) => {
+            let (fx, fy) = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.5, 0.5)].get(index).copied()?;
+            Some(i.insert.z + i.u.z * i.size.x * fx + i.v.z * i.size.y * fy)
+        }
+        // An OLE frame is flat: its corner groups 30 and 31 hold its Z.
+        EntityKind::Unknown(u) if kind.is_picture() => {
+            (index < 5).then(|| u.tags.iter().find(|t| t.code == 30).and_then(|t| t.value.trim().parse::<f64>().ok()).unwrap_or(0.0))
+        }
         EntityKind::Table(t) => (index < kind.grips().len()).then_some(t.insert.z),
         EntityKind::Tolerance(t) => (index == 0).then_some(t.insert.z),
         EntityKind::Spline(_) | EntityKind::Region(_) | EntityKind::Wipeout(_) | EntityKind::Unknown(_) => None,

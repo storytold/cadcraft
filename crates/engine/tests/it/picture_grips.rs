@@ -99,3 +99,58 @@ fn the_grip_command_resizes_a_picture_in_a_drawing() {
     assert_eq!(corners(&k)[2], Vec2::new(26.0, 28.0));
     assert_eq!(corners(&k)[0], Vec2::new(10.0, 20.0));
 }
+
+#[test]
+fn a_connected_object_follows_where_the_picture_corner_lands() {
+    let mut d = Drawing::new_imperial();
+    let pic = d.add(&Space::Model, Common::default(), ole()).unwrap();
+    // A line ending on the upper right corner of the frame.
+    let line = d
+        .add(
+            &Space::Model,
+            Common::default(),
+            EntityKind::Line(cadcraft_engine::doc::Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(18.0, 24.0, 0.0) }),
+        )
+        .unwrap();
+    let mut s = Session::empty();
+    s.open_drawing(d, "p.dxf", None);
+    // Dragged off the diagonal: the picture keeps its shape, so its corner is not where the pointer is.
+    s.execute("grip.stretch", &json!({ "handle": pic.hex(), "handles": [pic.hex(), line.hex()], "index": 2, "to": [26, 20] })).unwrap();
+    let doc = s.doc().unwrap();
+    let corner = corners(&doc.entity(pic).unwrap().kind)[2];
+    let EntityKind::Line(l) = &doc.entity(line).unwrap().kind else { panic!("a line") };
+    assert!((l.b.xy() - corner).len() < 1e-9, "the line still ends on the corner: {:?} / {corner:?}", l.b);
+}
+
+#[test]
+fn the_z_of_a_picture_grip_follows_the_picture_not_the_insertion_point_alone() {
+    let mut d = Drawing::new_imperial();
+    // 4 x 2 pixels, one unit each, the x axis rising by one unit of Z per unit.
+    let pic = d
+        .add(
+            &Space::Model,
+            Common::default(),
+            EntityKind::Image(Image {
+                insert: Vec3::new(0.0, 0.0, 0.0),
+                u: Vec3::new(1.0, 0.0, 1.0),
+                v: Vec3::new(0.0, 1.0, 0.0),
+                size: Vec2::new(4.0, 2.0),
+                path: "a.png".into(),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let line = d
+        .add(
+            &Space::Model,
+            Common::default(),
+            EntityKind::Line(cadcraft_engine::doc::Line { a: Vec3::new(5.0, 0.0, 4.0), b: Vec3::new(6.0, 1.0, 4.0) }),
+        )
+        .unwrap();
+    let mut s = Session::empty();
+    s.open_drawing(d, "p.dxf", None);
+    // The lower right corner is at Z 4: scaling the line about it leaves the line at Z 4.
+    s.execute("grip.scale", &json!({ "handles": [line.hex()], "baseHandle": pic.hex(), "index": 1, "factor": 2 })).unwrap();
+    let EntityKind::Line(l) = &s.doc().unwrap().entity(line).unwrap().kind else { panic!("a line") };
+    assert_eq!((l.a.z, l.b.z), (4.0, 4.0));
+}
