@@ -268,3 +268,31 @@ fn a_break_leaves_what_is_outside_its_two_points_whatever_the_knots() {
         assert!(!on_a_piece(gone), "{gone:?} between the two points is still there ({knots:?})");
     }
 }
+
+/// Two knots can lie much closer to each other than to the ends of the range, and far apart on
+/// the drawing. A split at one of them is made at that one: the other is not taken for it, which
+/// would put the ends of the pieces off the curve. The pieces keep the parameters of the curve,
+/// so each is compared with it parameter by parameter.
+#[test]
+fn breakatpoint_at_a_knot_does_not_take_a_knot_close_by_for_it() {
+    let (knot, close_by) = (1e-29, 1.04e-29);
+    let sp = Spline {
+        degree: 2,
+        knots: vec![0.0, 0.0, 0.0, knot, close_by, 1.0, 1.0, 1.0],
+        control: [(0.0, 0.0), (0.0, 100.0), (100.0, 100.0), (200.0, 0.0), (300.0, 0.0)].iter().map(|(x, y)| Vec2::new(*x, *y)).collect(),
+        ..Spline::default()
+    };
+    let at = sp.eval(knot);
+    let mut s = Session::new();
+    let h = s.add_entity(EntityKind::Spline(sp.clone())).unwrap();
+    s.execute("breakatpoint", &json!({ "handle": h.hex(), "at": [at.x, at.y] })).unwrap();
+    let pieces = splines(&s);
+    let [a, b] = pieces.as_slice() else { panic!("expected two splines, got {}", pieces.len()) };
+    assert!(ends(a).1.near(at, 1e-6) && ends(b).0.near(at, 1e-6), "the pieces end at {:?} and start at {:?}, not at {at:?}", ends(a).1, ends(b).0);
+    for piece in [a, b] {
+        let (lo, hi) = piece.domain();
+        for t in (0..=40).map(|i| lo + (hi - lo) * f64::from(i) / 40.0) {
+            assert!(piece.eval(t).near(sp.eval(t), 1e-6), "at {t:e} a piece is at {:?}, the curve at {:?}", piece.eval(t), sp.eval(t));
+        }
+    }
+}

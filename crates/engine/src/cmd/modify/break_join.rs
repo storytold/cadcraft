@@ -163,26 +163,34 @@ fn break_spline(sp: &cadcraft_geom::Spline, p1: Vec2, p2: Vec2) -> Option<Vec<ca
 
 /// The stretch of `sp` from parameter `from` to `to`, cut exactly there; `None` when it can't be.
 ///
-/// [`cadcraft_geom::Spline::sub_between`] takes parameters closer than 1e-12 for one, and then
-/// leaves a cut out or can't make it. So the knots are scaled up for the cut by a power of two,
-/// which is exact and leaves the curve as it is, until that only meets parameters next to each
-/// other in f64, and the piece gets its knots scaled back. A piece that still does not start
-/// and end where asked is not taken.
+/// [`cadcraft_geom::Spline::sub_between`] takes parameters closer than 1e-12 for one: it then
+/// leaves a cut out, can't make it, or takes a knot close by for the cut and leaves the curve.
+/// So the knots are scaled up for the cut by a power of two, which is exact and leaves the curve
+/// as it is, until each cut is well clear of the other and of every knot it is not on, and the
+/// piece gets its knots scaled back. A cut that can't be brought clear is refused, and so is a
+/// piece that still does not start and end where asked.
 fn cut_between(sp: &cadcraft_geom::Spline, from: f64, to: f64) -> Option<cadcraft_geom::Spline> {
     let (lo, hi) = sp.domain();
     let largest = sp.knots.iter().fold(0.0_f64, |m, k| m.max(k.abs()));
     if !(hi > lo && largest.is_finite()) {
         return None;
     }
-    // The range gets 2^60 long, as far as the knots stay well inside f64 (under 2^900). A very
-    // short range needs a factor past what one f64 holds (2^1030 for a range of 2^-970), so the
-    // doublings are counted and applied as two factors, each well inside f64.
-    let (long_enough, too_large) = (2.0_f64.powi(60), 2.0_f64.powi(900));
-    let (mut range, mut top, mut doublings) = (hi - lo, largest, 0_i32);
-    while range < long_enough && top < too_large {
-        range *= 2.0;
+    // How near a cut comes to the other cut or to a knot it is not on. Near zero that can be far
+    // less than the 1e-12 above while the whole range is long.
+    let cuts = [from, to];
+    let nearest = sp.knots.iter().chain(&cuts).flat_map(|k| cuts.map(|c| (k - c).abs())).filter(|d| *d > 0.0).fold(f64::INFINITY, f64::min);
+    // That gets at least 1 long, as far as the knots stay well inside f64 (under 2^900). It can
+    // need a factor past what one f64 holds (2^1030 for a range of 2^-970), so the doublings are
+    // counted and applied as two factors, each well inside f64.
+    let (clear, too_large) = (1.0, 2.0_f64.powi(900));
+    let (mut nearest, mut top, mut doublings) = (nearest, largest, 0_i32);
+    while nearest < clear && top < too_large {
+        nearest *= 2.0;
         top *= 2.0;
         doublings += 1;
+    }
+    if nearest < clear {
+        return None;
     }
     let (first, second) = (2.0_f64.powi(doublings / 2), 2.0_f64.powi(doublings - doublings / 2));
     let (up, down) = (|k: f64| k * first * second, |k: f64| k / first / second);
