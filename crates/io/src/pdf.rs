@@ -554,7 +554,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     let page = page_for(d, space, o)?;
     // Why: an explicit `fit: false` with no scale asks for the plain 1:1 sheet of a layout, as the
     // Plot dialog's unchecked "Fit to paper" always did; it is not a 1:1 of the saved window.
-    let plain = space.is_paper() && o.fit == Some(false) && o.scale.is_none();
+    let plain = space.is_paper() && o.fit == Some(false) && o.scale.is_none() && o.plot_area.is_none() && o.window.is_none();
     let asked = if plain { Some(paper::PlotArea::Layout) } else { o.plot_area };
     let explicit = if plain { None } else { o.window };
     let frame = paper::resolve_plot_frame(d, space, &page, asked, explicit, None).map_err(IoError::Format)?;
@@ -564,7 +564,14 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
         (None, Some(_)) => false,
         (None, None) => frame.fit,
     };
-    let scale = if fit { None } else { o.scale.or(frame.scale) };
+    // Why: the legacy plain-sheet shortcut keeps its 1:1, not the sheet's saved scale.
+    let scale = if fit {
+        None
+    } else if plain {
+        o.scale
+    } else {
+        o.scale.or(frame.scale)
+    };
     let center = o.center.unwrap_or(frame.center);
     let window = frame.window;
     let unit_mm = paper::page_unit_mm(d, &page);
@@ -598,8 +605,10 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     let b = window.unwrap_or(list.bounds);
     let s = plot_scale(&b, &sheet, fit, scale);
     // A layout plotted over a window is placed like model space: the window on the printable area.
-    let framed = matches!(space, Space::Model) || window.is_some();
-    let placed = fit || window.is_some() || matches!(space, Space::Model);
+    // Extents (and Display with no live view) are placed by the drawn bounds too; only a whole
+    // layout sheet keeps its sheet origin.
+    let framed = matches!(space, Space::Model) || window.is_some() || matches!(frame.area, paper::PlotArea::Extents | paper::PlotArea::Display);
+    let placed = fit || framed;
     let map = if placed {
         let mut placed_o = o.clone();
         placed_o.center = Some(center);
@@ -612,7 +621,19 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     let mut list = list;
     cadcraft_render::pen::apply(&mut list, map.s * unit_mm);
     let media = sheet.size * k;
-    let clip_pt = if placed { Bounds2::new(sheet.printable.min * k, sheet.printable.max * k) } else { Bounds2::new(Vec2::ZERO, media) };
+    let printable_pt = Bounds2::new(sheet.printable.min * k, sheet.printable.max * k);
+    // A window is clipped to its mapped rectangle intersected with the printable area: at 1:1 it
+    // can reach past the margins, and nothing outside it belongs on the sheet. No intersection
+    // is a blank sheet, not an unclipped one.
+    let clip_pt = match window {
+        Some(w) => {
+            let mapped = Bounds2::new(map.pt(w.min), map.pt(w.max));
+            let hit = Bounds2 { min: mapped.min.max(printable_pt.min), max: mapped.max.min(printable_pt.max) };
+            if hit.width() > 0.0 && hit.height() > 0.0 { hit } else { Bounds2::EMPTY }
+        }
+        None if placed => printable_pt,
+        None => Bounds2::new(Vec2::ZERO, media),
+    };
     // The layers drawn on, in order of first use.
     let mut layers: Vec<u32> = Vec::new();
     if o.layers {
@@ -786,9 +807,11 @@ fn write_page(doc: &mut kr::Document, p: &SheetPage, groups: &Groups, fonts: &mu
     let mut surface = page.surface();
     // The surface's y axis points down; flip it so we draw in PDF points (y up).
     surface.push_transform(&Transform::from_row(1.0, 0.0, 0.0, -1.0, 0.0, h));
-    // Clip to the plot area.
+    // Clip to the plot area; an empty plot area draws no marks at all.
     let mut drawn = Ok(());
-    if let Some(clip) = rect_path(p.clip_pt.min, p.clip_pt.max) {
+    if !p.clip_pt.is_empty()
+        && let Some(clip) = rect_path(p.clip_pt.min, p.clip_pt.max)
+    {
         surface.push_clip_path(&clip, &FillRule::NonZero);
         drawn = marks(&mut surface, p, groups, fonts);
         surface.pop();

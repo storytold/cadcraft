@@ -39,3 +39,5 @@ chrono = { workspace = true, features = ["clock"] }
 [dev-dependencies]
 # Real DXF files for the external reference tests (io is a lower layer).
 cadcraft-io = { workspace = true }
+# Reads the plotted PDFs back in the -PLOT tests, as the io crate's tests do.
+craft-pdf = { workspace = true, features = ["read"] }

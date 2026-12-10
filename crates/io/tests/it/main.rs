@@ -110,6 +110,7 @@ mod pdf_layers;
 #[path = "../support/pdf_read.rs"]
 mod pdf_read;
 mod pdf_text;
+mod plot_layout_area;
 mod plot_layout_scale;
 mod plot_model_metric_units;
 mod plot_model_png_scale;

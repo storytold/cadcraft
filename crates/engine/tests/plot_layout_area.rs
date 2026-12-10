@@ -6,6 +6,11 @@ use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use serde_json::{Value, json};
 
+#[path = "support/temp_dir.rs"]
+mod temp_dir;
+
+use temp_dir::TempDir;
+
 fn session() -> Session {
     set_io(IoHooks {
         read: |_, _| Err("no reader in this test".into()),
@@ -18,9 +23,7 @@ fn session() -> Session {
     s
 }
 
-fn plot(s: &mut Session, params: Value) -> Value {
-    let dir = std::env::temp_dir().join(format!("cadcraft-layout-area-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+fn plot(s: &mut Session, dir: &TempDir, params: Value) -> Value {
     let path = dir.join(format!("{}.pdf", params["plotArea"].as_str().unwrap_or("plot")));
     let mut p = params;
     p["path"] = json!(path.to_string_lossy());
@@ -33,15 +36,17 @@ fn plot(s: &mut Session, params: Value) -> Value {
 #[test]
 fn a_layout_plots_a_window_extents_or_its_sheet() {
     let mut s = session();
-    plot(&mut s, json!({"layout": "Sheet", "plotArea": "window", "window": [[0, 0], [100, 50]]}));
-    plot(&mut s, json!({"layout": "Sheet", "plotArea": "extents"}));
-    plot(&mut s, json!({"layout": "Sheet", "plotArea": "layout"}));
-    plot(&mut s, json!({"layout": "Sheet"}));
+    let dir = TempDir::new("plot-layout-area");
+    plot(&mut s, &dir, json!({"layout": "Sheet", "plotArea": "window", "window": [[0, 0], [100, 50]]}));
+    plot(&mut s, &dir, json!({"layout": "Sheet", "plotArea": "extents"}));
+    plot(&mut s, &dir, json!({"layout": "Sheet", "plotArea": "layout"}));
+    plot(&mut s, &dir, json!({"layout": "Sheet"}));
 }
 
 #[test]
 fn pagesetup_stores_an_ordered_window_and_refuses_a_degenerate_one() {
     let mut s = session();
+    let dir = TempDir::new("plot-layout-window");
     // Picked from bottom-right to top-left: the stored corners are ordered.
     s.execute("pagesetup", &json!({"layout": "Sheet", "plotArea": "window", "window": [[100, 50], [0, 0]], "scaleToFit": true})).unwrap();
     let r = s.execute("layout.list", &json!({})).unwrap();
@@ -54,7 +59,29 @@ fn pagesetup_stores_an_ordered_window_and_refuses_a_degenerate_one() {
     assert!(e.contains("window"), "{e}");
 
     // The page setup's stored window is used by a plot that does not repeat it.
-    plot(&mut s, json!({"layout": "Sheet", "plotArea": "window"}));
+    plot(&mut s, &dir, json!({"layout": "Sheet", "plotArea": "window"}));
+}
+
+/// The Page Setup Manager sends only `layout` and `window` when a corner is edited: that alone
+/// must still be written to the drawing.
+#[test]
+fn pagesetup_stores_a_window_only_change() {
+    let mut s = session();
+    s.execute("pagesetup", &json!({"layout": "Sheet", "window": [[10, 20], [60, 45]]})).unwrap();
+    let r = s.execute("layout.list", &json!({})).unwrap();
+    let page = r.as_array().unwrap().iter().find(|l| l["name"] == "Sheet").unwrap()["page"].clone();
+    assert_eq!(page["plotWindow"], json!([10.0, 20.0, 60.0, 45.0]));
+}
+
+/// Several sheets share the options, so the current tab's area must not be written into them:
+/// from a layout whose stored area is Layout, a Model + Layout plot used to fail.
+#[test]
+fn a_multi_sheet_plot_resolves_each_sheets_area() {
+    let mut s = session();
+    let dir = TempDir::new("plot-layout-sheets");
+    s.execute("layout.set", &json!({"name": "Sheet"})).unwrap();
+    let r = plot(&mut s, &dir, json!({"layouts": ["Model", "Sheet"]}));
+    assert_eq!(r["pages"], json!(2), "{r}");
 }
 
 #[test]

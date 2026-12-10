@@ -6,11 +6,15 @@
 //! are process-wide and set once (`set_io` keeps the first value), so in `tests/it` they would
 //! change what the other tests' saves and plots do, by test order.
 
+use cadcraft_doc::{Common, EntityKind, Line, Space};
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_engine::cmd::plotters::{PlotterStore, set_plotter_store};
 use cadcraft_engine::{Input, Session};
+use cadcraft_geom::Vec3;
 use serde_json::{Value, json};
 
+#[path = "../../io/tests/support/pdf_read.rs"]
+mod pdf_read;
 #[path = "support/temp_dir.rs"]
 mod temp_dir;
 
@@ -579,6 +583,73 @@ fn a_layout_is_offered_the_plot_area_it_really_plots() {
     s.script("1=1 0,0 Y\n.\nY N N N\n").unwrap();
     assert!(s.current_prompt().is_none(), "the command ended: {:?}", s.current_prompt());
     assert_eq!(page(&mut s, "Layout1")["plotArea"], "extents");
+}
+
+/// A typed Window answer is a request for new corners, even when the layout already stores one.
+#[test]
+fn an_explicit_window_answer_picks_new_corners() {
+    let mut s = session();
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "device": "CADCraft PDF", "paper": "A4", "landscape": false })).unwrap();
+    store_plot_area(&mut s, "Layout1", "window", [0.0, 0.0, 100.0, 50.0]);
+    s.script("-PLOT Y\nLayout1\n\n\nM P N\n").unwrap();
+    assert!(asked(&s).contains("<Window>"), "{}", asked(&s));
+    s.cmdline("W").unwrap();
+    let question = asked(&s);
+    assert!(question.to_lowercase().contains("lower left corner"), "typed Window asks for the corners: {question}");
+    s.input(Input::Cancel).unwrap();
+}
+
+/// CADCraft SVG still exports a layout's whole sheet, so -PLOT offers only Layout there and
+/// refuses another area instead of saving an SVG the preview would not match.
+#[test]
+fn a_layout_svg_plot_offers_only_its_sheet() {
+    let mut s = session();
+    store_plot_area(&mut s, "Layout1", "window", [0.0, 0.0, 100.0, 50.0]);
+    s.script("-PLOT Y\nLayout1\nCADCraft SVG\nA4\nM P N\n").unwrap();
+    let question = asked(&s);
+    assert!(question.contains("<Layout>"), "{question}");
+    s.cmdline("W").unwrap();
+    assert_eq!(asked(&s), question, "Window is refused, the question is asked again");
+    s.input(Input::Cancel).unwrap();
+}
+
+/// Enter at the area question keeps the `<Window>` it shows: the saved window is plotted, so a
+/// mark inside it stays and one outside it does not.
+#[test]
+fn enter_keeps_the_shown_window_and_plots_only_it() {
+    let mut s = session();
+    let dir = TempDir::new("dash-plot-enter-window");
+    let pdf = out(&dir, "window.pdf");
+    let sp = Space::Paper("Layout1".into());
+    {
+        let d = s.doc_mut().unwrap();
+        d.add(&sp, Common::default(), EntityKind::Line(Line { a: Vec3::new(10.0, 10.0, 0.0), b: Vec3::new(40.0, 40.0, 0.0) })).unwrap();
+        d.add(&sp, Common::default(), EntityKind::Line(Line { a: Vec3::new(60.0, 60.0, 0.0), b: Vec3::new(90.0, 90.0, 0.0) })).unwrap();
+        let page = &mut d.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+        (page.plot_area, page.plot_window) = ("window".into(), [0.0, 0.0, 50.0, 50.0]);
+        (page.scale_to_fit, page.scale, page.center) = (false, 1.0, true);
+    }
+    // Enter at the area question (the blank line after the orientation answers).
+    s.script(&format!("-PLOT Y\nLayout1\nCADCraft PDF\nA4\nM P N\n\n1=1\n0,0\nY\n.\nY N N N\n{pdf}\nN Y\n")).unwrap();
+    assert!(s.current_prompt().is_none(), "the command ended: {:?}", s.current_prompt());
+    let doc = pdf_read::read(&std::fs::read(&pdf).unwrap());
+    let clip = pdf_read::clip_rect(doc.content()).expect("a plot area clip");
+    let inside = |p: (f64, f64)| p.0 >= clip[0] && p.0 <= clip[2] && p.1 >= clip[1] && p.1 <= clip[3];
+    let mut segments = Vec::new();
+    let mut start = None;
+    for o in pdf_read::drawn(doc.content()) {
+        match o.op.as_str() {
+            "m" if o.nums.len() >= 2 => start = Some((o.nums[0], o.nums[1])),
+            "l" if o.nums.len() >= 2 => {
+                if let Some(a) = start.replace((o.nums[0], o.nums[1])) {
+                    segments.push((a, (o.nums[0], o.nums[1])));
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(segments.iter().any(|(a, b)| inside(*a) && inside(*b)), "the mark inside the window is kept: {segments:?} clip {clip:?}");
+    assert!(segments.iter().any(|(a, b)| !inside(*a) && !inside(*b)), "the mark outside the window is clipped: {segments:?} clip {clip:?}");
 }
 
 /// A file name whose type is not what the device writes is refused at the file question, which

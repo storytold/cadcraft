@@ -518,6 +518,11 @@ pub fn window_from_corners(a: Vec2, b: Vec2) -> Result<Bounds2, String> {
     }
     let min = Vec2::new(a.x.min(b.x), a.y.min(b.y));
     let max = Vec2::new(a.x.max(b.x), a.y.max(b.y));
+    // Why: finite corners can still span past f64::MAX to infinity; a saturating width would then
+    // fit a smaller window than the one asked for.
+    if !(max.x - min.x).is_finite() || !(max.y - min.y).is_finite() {
+        return Err("the plot window is too large: its width and height must be finite".into());
+    }
     if max.x - min.x <= 1e-9 || max.y - min.y <= 1e-9 {
         return Err("the plot window needs a width and a height greater than 1e-9".into());
     }
@@ -669,6 +674,9 @@ mod plot_frame_tests {
         page.plot_window = [0.0, 0.0, f64::NAN, 1.0];
         assert!(resolve_plot_frame(&d, &paper(&d), &page, None, None, None).is_err());
         assert!(window_from_corners(Vec2::ZERO, Vec2::new(1e-10, 1.0)).is_err());
+        // Finite corners whose span overflows to infinity are refused, not fitted as a narrower box.
+        assert!(window_from_corners(Vec2::new(-1e308, 0.0), Vec2::new(1e308, 10.0)).is_err());
+        assert!(window_from_corners(Vec2::new(-8e307, 0.0), Vec2::new(8e307, 10.0)).is_ok(), "a finite span is still a window");
     }
 
     #[test]

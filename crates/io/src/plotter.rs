@@ -73,7 +73,7 @@ fn fit_scale(b: &Bounds2, sheet: &Sheet, o: &PdfOptions) -> f64 {
 fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     let o = PdfOptions::from_json(opts);
     let (sheet, page) = sheet(d, space, &o)?;
-    let plain = space.is_paper() && o.fit == Some(false) && o.scale.is_none();
+    let plain = space.is_paper() && o.fit == Some(false) && o.scale.is_none() && o.plot_area.is_none() && o.window.is_none();
     let asked = if plain { Some(paper::PlotArea::Layout) } else { o.plot_area };
     let explicit = if plain { None } else { o.window };
     let frame = paper::resolve_plot_frame(d, space, &page, asked, explicit, None).map_err(IoError::Format)?;
@@ -82,7 +82,14 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
         (None, Some(_)) => false,
         (None, None) => frame.fit,
     };
-    let scale = if fit { None } else { o.scale.or(frame.scale) };
+    // Why: the legacy plain-sheet shortcut keeps its 1:1, not the sheet's saved scale.
+    let scale = if fit {
+        None
+    } else if plain {
+        o.scale
+    } else {
+        o.scale.or(frame.scale)
+    };
     let center = o.center.unwrap_or(frame.center);
     let window = frame.window;
     let dpi = opts.get("resolution").and_then(Value::as_f64).filter(|r| r.is_finite()).unwrap_or(300.0).clamp(50.0, 2400.0);
@@ -100,7 +107,8 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     let table = cadcraft_doc::plot_style_table(d, &page.plot_style_table).map(Arc::new);
     // Paper units per drawing unit: the fitted scale for model space or a fitted layout, else the
     // `scale` option or the page setup's, as PDF plots it.
-    let placed = fit || window.is_some() || matches!(space, Space::Model);
+    let framed = matches!(space, Space::Model) || window.is_some() || matches!(frame.area, paper::PlotArea::Extents | paper::PlotArea::Display);
+    let placed = fit || framed;
     let est = if fit || window.is_some() {
         pdf::plot_scale(&window.unwrap_or_else(|| d.extents(space)), &sheet, fit, scale)
     } else {
@@ -109,7 +117,16 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     // Chord tolerance: a fifth of a pixel.
     let tolerance = (0.2 / (k * est)).max(1e-9);
     let transparency = o.plot_transparency.unwrap_or(page.plot_transparency);
-    let ropts = cadcraft_render::Options { tolerance, lineweights, plot_style_table: table, transparency, ..cadcraft_render::Options::default() };
+    // Relative point symbols follow the plotted window, else the drawing extents (as PDF).
+    let view_height = window.map(|w| w.height()).unwrap_or_else(|| d.extents(space).height());
+    let ropts = cadcraft_render::Options {
+        tolerance,
+        lineweights,
+        plot_style_table: table,
+        transparency,
+        view_height,
+        ..cadcraft_render::Options::default()
+    };
     let mut list = cadcraft_render::build_plot(d, space, &ropts);
     let half = Vec2::new(f64::from(width), f64::from(height)) / (2.0 * k);
     let b = window.unwrap_or(list.bounds);
@@ -117,7 +134,6 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     // Plot style ends, joins and fill patterns at the plot scale, as PDF draws them (a layout's
     // are already drawn).
     cadcraft_render::pen::apply(&mut list, s * sheet.unit_mm);
-    let framed = matches!(space, Space::Model) || window.is_some();
     let mut placed_o = o.clone();
     placed_o.center = Some(center);
     let (from, to) = if placed { pdf::placement(framed, &b, fit, &sheet, &placed_o) } else { (Vec2::ZERO, Vec2::ZERO) };
@@ -128,10 +144,12 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     let ro = raster::RasterOptions { background: Rgb(255, 255, 255), hairline: 1.0, px_per_mm, antialias: true };
     let mut pm = raster::render(&list, &view, &ro).ok_or_else(|| IoError::Format("render failed".into()))?;
     if let Some(w) = window {
-        // A window prints only its own part of the sheet, never a neighbouring title block.
+        // A window prints only its own part of the sheet, never a neighbouring title block, and
+        // never the paper margins a 1:1 window reaches into: the intersection of both.
         let (x0, y0) = view.to_screen(w.min);
         let (x1, y1) = view.to_screen(w.max);
         raster::blank_outside_pixels(&mut pm, (x0.min(x1).into(), y0.min(y1).into()), (x0.max(x1).into(), y0.max(y1).into()));
+        raster::blank_outside_printable(&mut pm, &sheet.printable, k);
     } else if placed {
         // PDF clips a placed plot to the printable area: blank the rest of the sheet.
         raster::blank_outside_printable(&mut pm, &sheet.printable, k);
