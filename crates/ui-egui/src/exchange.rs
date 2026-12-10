@@ -129,7 +129,7 @@ pub fn pdf_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             });
         },
     );
-    if crate::framework::escape_pressed(ctx) {
+    if crate::framework::dialog_escape(app, ctx) {
         cancel = true;
     }
     if import {
@@ -256,7 +256,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             close = ui.button("Close").clicked();
         });
     });
-    if crate::framework::escape_pressed(ctx) {
+    if crate::framework::dialog_escape(app, ctx) {
         close = true;
     }
     if close || print {

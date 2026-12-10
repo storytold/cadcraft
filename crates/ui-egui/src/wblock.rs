@@ -277,7 +277,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             });
         });
 
-    if crate::framework::escape_pressed(ctx) {
+    if crate::framework::dialog_escape(app, ctx) {
         cancel = true;
     }
 

@@ -159,7 +159,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
             });
         });
     });
-    if crate::framework::escape_pressed(ctx) {
+    if crate::framework::dialog_escape(app, ctx) {
         done = Done::Cancel;
     } else if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter)) {
         done = Done::Ok;
