@@ -1425,12 +1425,8 @@ fn the_guard_keeps_the_answers_the_prompt_takes() {
     assert_eq!(cadcraft_engine::lisp::value::to_text(&s.lisp_var("NAME"), true), "\"LINE.lsp\"", "the file name is the routine's value");
 }
 
-/// BEDIT started while a routine yields learns at its "Save changes?" prompt that the switch
-/// would save the block it leaves: that writes the drawing with no undo step of its own, so the
-/// answer is refused as BEDIT `{"save": true}` is, and the edit stays in the editor.
-#[test]
-fn bedit_started_while_a_routine_yields_cannot_save_the_block_it_leaves() {
-    // Blocks K and J, and the Block Editor on K with an edit not saved yet.
+/// Blocks K and J, and the Block Editor on K with an edit not saved yet; K's saved object count.
+fn editing_k_beside_j() -> (Session, usize) {
     let mut s = Session::new();
     for name in ["K", "J"] {
         s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
@@ -1439,7 +1435,16 @@ fn bedit_started_while_a_routine_yields_cannot_save_the_block_it_leaves() {
     }
     s.execute("bedit", &json!({ "name": "K" })).unwrap();
     s.execute("line", &json!({ "points": [[0, 3], [3, 3]] })).unwrap();
-    let saved_before = block_entities(&s, "K");
+    let saved = block_entities(&s, "K");
+    (s, saved)
+}
+
+/// BEDIT started while a routine yields learns at its "Save changes?" prompt that the switch
+/// would save the block it leaves: that writes the drawing with no undo step of its own, so the
+/// answer is refused as BEDIT `{"save": true}` is, and the edit stays in the editor.
+#[test]
+fn bedit_started_while_a_routine_yields_cannot_save_the_block_it_leaves() {
+    let (mut s, saved_before) = editing_k_beside_j();
     s.cmdline(YIELDING).unwrap();
     assert!(s.lisp_busy(), "the routine gave the interface a frame");
     s.start("bedit").unwrap();
@@ -1459,21 +1464,39 @@ fn bedit_started_while_a_routine_yields_cannot_save_the_block_it_leaves() {
 /// person answers Yes: that save is part of the routine's step.
 #[test]
 fn a_routines_own_bedit_paused_for_the_answer_saves_the_block_it_leaves() {
-    let mut s = Session::new();
-    for name in ["K", "J"] {
-        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
-        let h = *handles(&s).last().unwrap();
-        s.execute("block", &json!({ "name": name, "base": [0, 0], "handles": [h.hex()], "keep": "delete" })).unwrap();
-    }
-    s.execute("bedit", &json!({ "name": "K" })).unwrap();
-    s.execute("line", &json!({ "points": [[0, 3], [3, 3]] })).unwrap();
-    let saved_before = block_entities(&s, "K");
+    let (mut s, saved_before) = editing_k_beside_j();
     s.cmdline(r#"(progn (command "_.BEDIT" "J" pause) (princ))"#).unwrap();
     assert!(s.prompt_text().contains("Save changes"), "{}", s.prompt_text());
     s.cmdline("Yes").unwrap();
     finish(&mut s);
     assert_eq!(s.state().unwrap().block_editor(), Some("J"), "the routine's BEDIT switched: {:?}", s.log);
     assert!(block_entities(&s, "K") > saved_before, "the block it left was saved: {:?}", s.log);
+}
+
+/// A BEDIT a person started while a routine yields stays theirs when the routine's `pause` later
+/// waits on it: the routine's LINE words reach BEDIT's question and are refused, and the person's
+/// Yes is still refused, as a save that would join the routine's step.
+#[test]
+fn a_routines_pause_on_a_persons_bedit_does_not_let_it_save() {
+    let (mut s, saved_before) = editing_k_beside_j();
+    s.cmdline(r#"(progn (setq i 0) (while (< i 600000) (setq i (1+ i))) (command "_.LINE" "0,7" pause) (princ))"#).unwrap();
+    assert!(s.lisp_busy(), "the routine gave the interface a frame");
+    s.start("bedit").unwrap();
+    s.cmdline("J").unwrap();
+    assert!(s.prompt_text().contains("Save changes"), "{}", s.prompt_text());
+    for _ in 0..100 {
+        if !s.lisp_busy() {
+            break;
+        }
+        s.lisp_tick();
+    }
+    assert!(s.lisp_paused_in_command(), "the routine's pause waits on BEDIT: {:?}", s.log);
+    s.cmdline("Yes").unwrap();
+    assert!(s.log.last().is_some_and(|l| l.contains("busy")), "the answer was refused: {:?}", s.log);
+    assert_eq!(s.state().unwrap().block_editor(), Some("K"), "the editor stayed on its block");
+    assert_eq!(block_entities(&s, "K"), saved_before, "the block it would leave was not written");
+    s.cancel();
+    finish(&mut s);
 }
 
 fn review_session_at_held_move() -> (Session, Handle, String) {

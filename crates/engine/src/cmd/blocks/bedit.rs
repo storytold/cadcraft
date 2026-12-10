@@ -167,8 +167,11 @@ fn open(s: &mut Session, name: &str, create: bool, save: Option<bool>) -> Result
         // Saving writes the edit into the drawing with no undo step of its own. The JSON form is
         // refused before it runs ([`bedit_no_step`]), but the prompts learn the answer only now: a
         // BEDIT started while a routine yields asks "Save changes?" after its start was allowed.
-        // The routine's own BEDIT, paused for this answer, saves into the routine's step.
-        if save && s.lisp_owns_drawing() && !s.lisp_held_by_fed_command() {
+        // The routine's own BEDIT (one it started), paused for this answer, saves into the
+        // routine's step. A BEDIT a person started stays theirs even when the routine's `pause`
+        // later waits on it.
+        let routines_own = s.command_origin() == crate::Origin::Program && s.lisp_held_by_fed_command();
+        if save && s.lisp_owns_drawing() && !routines_own {
             return Err(EngineError::Busy("bedit".into()));
         }
         saved = close(s, save)?.get("saved").cloned();
