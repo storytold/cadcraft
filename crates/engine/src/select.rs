@@ -334,7 +334,10 @@ fn insert_text_outlines(d: &Drawing, e: &Entity, ins: &cadcraft_doc::Insert, vie
                 .as_deref()
                 .or_else(|| definition.map(|common| common.layer.as_str()).filter(|layer| *layer != "0"))
                 .unwrap_or(&e.common.layer);
+            // As the renderer draws it: an attribute a dynamic block's visibility state hides with
+            // its definition is not drawn, so it is not picked either.
             cadcraft_render::attribute_shown(a.invisible, attmode)
+                && !a.modes.hidden
                 && definition.is_none_or(|common| common.visible)
                 && d.layer(layer).is_none_or(cadcraft_doc::Layer::visible)
                 && !view.frozen().iter().any(|name| name.eq_ignore_ascii_case(layer))
@@ -526,7 +529,7 @@ fn blank_mtext_frame(d: &Drawing, e: &Entity) -> Option<(Vec2, f64, [f64; 4])> {
     };
     let scaled;
     let e = if f != 1.0 || by != Vec2::ZERO {
-        scaled = cadcraft_doc::anno_placed(e, f, by);
+        scaled = d.anno_placed(e, f, by);
         &scaled
     } else {
         e
@@ -655,7 +658,7 @@ fn drawn_text(d: &Drawing, e: &Entity) -> Option<Vec<Vec<Vec2>>> {
         cadcraft_doc::AnnoDraw::Plain => e,
         cadcraft_doc::AnnoDraw::Hidden => return None,
         cadcraft_doc::AnnoDraw::Scaled { factor, by } => {
-            scaled = cadcraft_doc::anno_placed(e, factor, by);
+            scaled = d.anno_placed(e, factor, by);
             &scaled
         }
     };
