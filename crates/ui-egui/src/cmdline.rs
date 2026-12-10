@@ -129,7 +129,9 @@ fn suggest(app: &CadApp, prefix: &str) -> Vec<Suggestion> {
     if prefix.is_empty() || prefix.contains(' ') {
         return Vec::new();
     }
-    suggestions(prefix, &crate::context_menu::lisp_commands(app), &|word| app.session.greek_word_is_a_command(word))
+    // While a LISP routine runs, its commands would not start.
+    let lisp = if app.session.lisp_running() { Vec::new() } else { crate::context_menu::lisp_commands(app) };
+    suggestions(prefix, &lisp, &|word| app.session.greek_word_is_a_command(word))
 }
 
 /// Matching command names/aliases for AutoComplete. `lisp` are the names of the commands LISP
@@ -181,6 +183,14 @@ fn suggestions(prefix: &str, lisp: &[String], is_own_command: &dyn Fn(&str) -> b
         let id = n.to_ascii_uppercase();
         let at = if n == p { 0 } else { out.len() };
         out.insert(at, Suggestion { display: id.clone(), id, label: LISP_LABEL });
+    }
+    // A Greek name in another case or accent (λινε for c:ΛΙΝΕ) is that command, as START finds it:
+    // the ASCII-only folding above does not match it.
+    if let Some(same) = cadcraft_engine::keyboard::same_greek_word_as(prefix)
+        && let Some(n) = lisp.iter().find(|n| same(n))
+        && !out.iter().any(|s| s.id == *n)
+    {
+        out.insert(0, Suggestion { display: n.clone(), id: n.clone(), label: LISP_LABEL });
     }
 
     // 4. Command alias prefix matches (for commands not yet added).
@@ -1146,6 +1156,35 @@ mod autocomplete_tests {
         let lin = suggestions("lin", &["LIN".to_string()], &|_| false);
         assert_eq!((lin[0].id.as_str(), lin[0].label), ("LIN", LISP_LABEL));
         assert_eq!(lin[1].id, "LINE");
+        // After the registered commands whose name matches, before those only an alias matches.
+        let ex = suggestions("ex", &["EXQQ".to_string()], &|_| false);
+        let at = ex.iter().position(|s| s.id == "EXQQ").unwrap();
+        assert!(ex[1..at].iter().all(|s| s.id.starts_with("EX") && s.display == s.id), "{ex:?}");
+        assert!(ex.len() > at + 1 && ex[at + 1..].iter().all(|s| s.display != s.id), "{ex:?}");
+    }
+
+    /// A Greek LISP command typed in another case or accent is suggested as defined, first.
+    #[test]
+    fn a_greek_lisp_command_is_suggested_in_any_case_or_accent() {
+        for typed in ["ΛΙΝΕ", "λινε", "λίνε"] {
+            let s = suggestions(typed, &["ΛΙΝΕ".to_string()], &|_| true);
+            assert_eq!(s.first().map(|s| (s.id.as_str(), s.label)), Some(("ΛΙΝΕ", LISP_LABEL)), "{typed}");
+        }
+    }
+
+    /// Through the drawing: the commands its LISP defines, nothing for a line with a space.
+    #[test]
+    fn autocomplete_offers_the_drawings_lisp_commands() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.cmdline("(defun c:pidinst () (princ))");
+        assert!(suggest(&app, "pidi").iter().any(|s| s.id == "PIDINST" && s.label == LISP_LABEL));
+        assert!(suggest(&app, "pidi x").is_empty());
+        assert!(suggest(&app, "zzzq").is_empty());
+        // While a routine waits for input, START would not run them.
+        app.cmdline("(defun c:ask () (getstring \"Name: \") (princ))");
+        app.cmdline("ask");
+        assert!(app.session.lisp_running());
+        assert!(suggest(&app, "pidi").is_empty());
     }
 
     #[test]

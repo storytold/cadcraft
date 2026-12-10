@@ -140,6 +140,9 @@ pub fn properties_entries(app: &CadApp) -> Vec<Vec<Entry>> {
 
 /// Run a chosen item. `ctx` is for the items that copy text to the system clipboard.
 pub fn choose(app: &mut CadApp, ctx: &egui::Context, id: &str) {
+    if crate::context_menu::start_command_item(app, id) {
+        return;
+    }
     if let Some(rest) = id.strip_prefix("run:") {
         let Some((command, params)) = rest.split_once(':') else { return };
         let params = serde_json::from_str(params).unwrap_or(Value::Null);
