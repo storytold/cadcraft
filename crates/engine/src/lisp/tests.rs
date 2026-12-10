@@ -570,6 +570,36 @@ fn command_evaluates_the_arguments_after_a_pause_once_it_is_answered() {
     assert_eq!(ok(&mut s, "(cdr (assoc 8 (entget e)))"), "\"L1\"");
 }
 
+/// A routine that gives the interface a frame in the middle of `command` (a slow argument) has
+/// LINE running already, but the routine is the one that feeds it: a click made meanwhile is not
+/// an input of that command. Esc still stops the routine and the command.
+#[test]
+fn a_click_while_a_command_argument_is_still_evaluating_does_not_reach_the_command() {
+    let mut s = session();
+    let lines = |s: &Session| s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Line(_))).count();
+    let slow = "(command \"_.LINE\" '(0 0) (progn (repeat 500000 (setq x 1)) '(10 0)) \"\")";
+    assert!(s.lisp_eval(slow, false, false, Vec::new()).unwrap().is_none(), "the slow argument gave the interface a frame");
+    assert!(s.lisp_busy());
+    assert!(s.running.is_some(), "LINE already started");
+    s.input(crate::Input::Point(cadcraft_geom::Vec2::new(5.0, 5.0))).unwrap();
+    for _ in 0..100 {
+        if !s.lisp_busy() {
+            break;
+        }
+        s.lisp_tick();
+    }
+    assert!(!s.lisp_running(), "{:?}", s.log);
+    assert!(s.running.is_none(), "the routine's own empty string ended LINE: {:?}", s.log);
+    assert_eq!(lines(&s), 1, "only the scripted segment, not one for the click: {:?}", s.log);
+    // Esc during the yield still stops the routine and the command.
+    let mut s = session();
+    assert!(s.lisp_eval(slow, false, false, Vec::new()).unwrap().is_none());
+    s.cancel();
+    assert!(!s.lisp_running());
+    assert!(s.running.is_none());
+    assert_eq!(lines(&s), 0);
+}
+
 /// entlast, entnext and (ssget "L") see what the routine itself just made, changed or deleted:
 /// the order they share isn't kept past an edit, even one that leaves the drawing where it was.
 #[test]
