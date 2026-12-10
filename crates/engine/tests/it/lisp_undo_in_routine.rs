@@ -1583,6 +1583,28 @@ fn review_block_editor_discard_does_not_take_the_workspace_from_a_line_answered_
     assert!(std::sync::Arc::ptr_eq(&host, &s.state().unwrap().doc), "discard restores the host drawing");
 }
 
+/// Opening the Block Editor swaps the workspace as BCLOSE does: under a LINE the routine paused
+/// in, which holds a snapshot of the host drawing, BEDIT is refused and LINE keeps its prompt.
+#[test]
+fn opening_the_block_editor_does_not_take_the_workspace_from_a_paused_line() {
+    use cadcraft_engine::EngineError;
+    let mut s = Session::new();
+    s.execute("line", &json!({"points": [[0, 1], [10, 1]]})).unwrap();
+    let handle = handles(&s)[0];
+    s.execute("block", &json!({"name":"K","base":[0,0],"handles":[handle.hex()],"keep":"delete"})).unwrap();
+    s.cmdline(r#"(progn (command "_.LINE" "0,7" pause) (princ))"#).unwrap();
+    assert!(s.lisp_paused_in_command(), "{}", s.prompt_text());
+    let line_prompt = s.prompt_text();
+    assert!(matches!(s.execute("bedit", &json!({"name":"K"})), Err(EngineError::Busy(_))));
+    assert_eq!(s.state().unwrap().block_editor(), None, "the Block Editor did not open");
+    assert_eq!(s.prompt_text(), line_prompt, "LINE keeps its prompt");
+    // With LINE and the routine ended, BEDIT opens as usual.
+    s.cancel();
+    assert!(s.running.is_none() && !s.lisp_running());
+    s.execute("bedit", &json!({"name":"K"})).unwrap();
+    assert_eq!(s.state().unwrap().block_editor(), Some("K"));
+}
+
 #[test]
 fn review_paused_line_takes_its_underscore_undo_keyword() {
     let mut s = Session::new();

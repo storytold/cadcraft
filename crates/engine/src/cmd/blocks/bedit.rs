@@ -182,7 +182,10 @@ fn open(s: &mut Session, name: &str, create: bool, save: Option<bool>) -> Result
 
 /// [`open`] with the Block Editor closed.
 fn open_closed(s: &mut Session, name: &str, create: bool) -> Result<Value> {
-    if s.lisp_holds_prompt() {
+    // As in [`close`]: a running command that holds the routine's prompt, or that the routine
+    // paused in or answers, owns a snapshot of the host drawing. Do not swap the workspace in
+    // under it.
+    if s.lisp_holds_prompt() || s.lisp_held_by_command() {
         return Err(crate::EngineError::Busy("bedit".into()));
     }
     let new = create && !name.eq_ignore_ascii_case(crate::blockedit::CURRENT_DRAWING) && s.doc()?.block(name).is_none();
