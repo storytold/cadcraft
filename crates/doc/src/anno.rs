@@ -233,6 +233,39 @@ pub fn anno_draw(e: &Entity, view: f64, all_visible: bool) -> AnnoDraw {
     }
 }
 
+/// `e` at each of its scales other than the one it shows at in a view of scale `view` (see
+/// [`anno_draw`]): at that scale's size and position, no longer annotative (so it draws as it
+/// is). AutoCAD shows these faded while the object is selected (SELECTIONANNODISPLAY). Empty when
+/// `e` isn't annotative, supports one scale or doesn't show in that view; scales of the same
+/// ratio come once. At most `budget` are made, and `budget` goes down by each one: a selection
+/// shares one budget, taken before any geometry is copied.
+pub fn anno_others(e: &Entity, view: f64, all_visible: bool, budget: &mut usize) -> Vec<Entity> {
+    if *budget == 0 {
+        return Vec::new();
+    }
+    let AnnoDraw::Scaled { factor, .. } = anno_draw(e, view, all_visible) else {
+        return Vec::new();
+    };
+    let mut seen = vec![factor];
+    let mut out = Vec::new();
+    for s in e.common.anno_scales.iter().take(MAX_SCALES).filter(|s| s.is_valid()) {
+        if *budget == 0 {
+            break;
+        }
+        let f = s.factor();
+        if seen.iter().any(|g| same_factor(*g, f)) {
+            continue;
+        }
+        seen.push(f);
+        *budget -= 1;
+        let mut other = anno_placed(e, f, e.common.moved_at(&s.name));
+        other.common.anno_scales.clear();
+        other.common.anno_moves.clear();
+        out.push(other);
+    }
+    out
+}
+
 /// `e` as it draws at annotation scale `f` with its position moved `by` there: [`anno_scaled`],
 /// then [`shift_position`].
 pub fn anno_placed(e: &Entity, f: f64, by: Vec2) -> Entity {
@@ -312,6 +345,62 @@ pub fn anno_scaled(e: &Entity, f: f64) -> Entity {
 }
 
 impl Drawing {
+    /// [`anno_scaled`] for drawing and measuring: a text stored without a height first takes the
+    /// height it is drawn at ([`Drawing::text_height`], [`Drawing::mtext_height`]), the paper
+    /// height a new text gets, and that is scaled by `f`. Scaling the stored height instead would
+    /// leave 0 at paper size, or turn the reader's 1e-9 into a usable but invisible height.
+    pub fn anno_scaled(&self, e: &Entity, f: f64) -> Entity {
+        let mut resolved;
+        let e = match &e.kind {
+            EntityKind::Text(t) if self.text_height(t) != t.height => {
+                resolved = e.clone();
+                if let EntityKind::Text(r) = &mut resolved.kind {
+                    r.height = self.text_height(t);
+                }
+                &resolved
+            }
+            EntityKind::MText(t) if self.mtext_height(t) != t.height => {
+                resolved = e.clone();
+                if let EntityKind::MText(r) = &mut resolved.kind {
+                    r.height = self.mtext_height(t);
+                }
+                &resolved
+            }
+            EntityKind::Insert(ins)
+                if ins.attribs.iter().any(|a| {
+                    self.text_height(&a.text) != a.text.height || a.multiline.as_ref().is_some_and(|m| self.mtext_height(&m.mtext) != m.mtext.height)
+                }) =>
+            {
+                resolved = e.clone();
+                if let EntityKind::Insert(r) = &mut resolved.kind {
+                    for a in &mut r.attribs {
+                        a.text.height = self.text_height(&a.text);
+                        if let Some(m) = &mut a.multiline {
+                            m.mtext.height = self.mtext_height(&m.mtext);
+                        }
+                    }
+                }
+                &resolved
+            }
+            EntityKind::MLeader(m) if m.text.as_ref().is_some_and(|t| self.mtext_height(t) != t.height) => {
+                resolved = e.clone();
+                if let EntityKind::MLeader(r) = &mut resolved.kind
+                    && let Some(t) = &mut r.text
+                {
+                    t.height = self.mtext_height(t);
+                }
+                &resolved
+            }
+            _ => e,
+        };
+        anno_scaled(e, f)
+    }
+    /// [`anno_placed`] for drawing and measuring: [`Drawing::anno_scaled`], then [`shift_position`].
+    pub fn anno_placed(&self, e: &Entity, f: f64, by: Vec2) -> Entity {
+        let mut out = self.anno_scaled(e, f);
+        shift_position(&mut out.kind, by);
+        out
+    }
     /// The scale named `name` in the drawing's scale list (case-insensitive).
     pub fn anno_scale(&self, name: &str) -> Option<&AnnoScale> {
         let n = name.trim();
@@ -356,6 +445,14 @@ impl Drawing {
             AnnoDraw::Scaled { factor, .. } => e.common.anno_scales.iter().find(|s| s.has_factor(factor)).cloned(),
             _ => None,
         }
+    }
+    /// `e` at its other scales outside a viewport (see [`anno_others`], which takes from
+    /// `budget`); none in a layout's paper space, which shows annotative objects at 1:1 only.
+    pub fn anno_others(&self, e: &Entity, budget: &mut usize) -> Vec<Entity> {
+        if !is_annotative(e) || (!self.model.contains(e.handle) && self.layouts.iter().any(|l| l.entities.contains(e.handle))) {
+            return Vec::new();
+        }
+        anno_others(e, self.current_anno_scale().factor(), self.anno_all_visible(), budget)
     }
     /// `e` as it draws outside a viewport: an annotative object at its scale and position there,
     /// anything else (and a hidden annotative object) as stored.

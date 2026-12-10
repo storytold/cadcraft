@@ -86,10 +86,12 @@ fn autosave_save_version_and_right_click_in_options() {
     // The tabs show the settings.
     let ctx = egui::Context::default();
     cadcraft_ui_egui::framework::install_headless(&ctx);
+    a.run("options", json!({"QNEWTEMPLATE": "Forgiarini.dwt"})).unwrap();
     a.ui.dialog = Some("options:files".into());
     frame(&mut a, &ctx, Vec::new(), 0.0);
     let text = frame(&mut a, &ctx, Vec::new(), 0.1);
-    for l in ["Default save version", "2010", "Automatic save every", "\n25\n", "Automatic save file location"] {
+    for l in ["Default save version", "2010", "Automatic save every", "\n25\n", "Automatic save file location", "Default template", "Forgiarini.dwt"]
+    {
         assert!(text.contains(l), "{l} missing:\n{text}");
     }
     a.ui.dialog = Some("options:preferences".into());

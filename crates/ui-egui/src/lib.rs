@@ -73,6 +73,7 @@ pub mod palettes;
 pub mod parametric;
 pub mod plotstyles;
 pub mod quick;
+pub mod save_changed;
 pub mod save_loss;
 pub mod shortcut_menus;
 pub mod theme;
@@ -329,6 +330,9 @@ pub struct CadApp {
     pub(crate) quickcalc: palettes::quickcalc::State,
     pub cmd: cmdline::CmdLine,
     pub status: Option<(String, f64)>,
+    /// Why the last drawing could not be opened, until [`CadApp::take_open_error`] reads it or a
+    /// later drawing opens.
+    open_error: Option<String>,
     /// Drawings being read on worker threads ([`opening`]).
     pub opening: opening::Opening,
     pub integrated_titlebar: bool,
@@ -403,6 +407,8 @@ pub struct CadApp {
     pub save_loss: Option<save_loss::Pending>,
     /// The loss the user last agreed to, so saving again doesn't ask again ([`save_loss`]).
     pub save_loss_accepted: Option<save_loss::Accepted>,
+    /// A save waiting for an answer about a file another program changed ([`save_changed`]).
+    pub save_changed: Option<save_changed::Pending>,
     /// Autosave (desktop; `None` until [`Self::enable_autosave`]).
     pub autosave: Option<cadcraft_engine::autosave::Autosaver>,
     /// Drawing Recovery: autosave files a crashed app left behind.
@@ -455,6 +461,7 @@ impl CadApp {
             quickcalc: palettes::quickcalc::State::default(),
             cmd: cmdline::CmdLine::default(),
             status: None,
+            open_error: None,
             opening: opening::Opening::default(),
             integrated_titlebar: false,
             title_bar: None,
@@ -492,6 +499,7 @@ impl CadApp {
             closing: None,
             save_loss: None,
             save_loss_accepted: None,
+            save_changed: None,
             autosave: None,
             recovery: autosave::Recovery::default(),
             gpu_faults: std::sync::Arc::default(),
@@ -725,6 +733,17 @@ impl CadApp {
     /// the highlighted AutoComplete suggestion.
     pub fn cmdline_or(&mut self, text: &str, fallback: Option<&str>) -> Option<String> {
         self.sync_bars();
+        // Repeating the last command (empty line + Enter, or Space, which trims to empty) opens the
+        // window of a command that has one (ARRAYRECT, ARRAYPOLAR); every other empty submit keeps
+        // the engine's Enter repeat, so the Paste Table payload restore is untouched.
+        if text.trim().is_empty()
+            && !self.session.prompting()
+            && let Some(name) = self.session.last_command.clone()
+            && arraydlg::owns_repeat(&name)
+        {
+            self.start(&name);
+            return None;
+        }
         if !self.session.prompting() {
             let first = text.split_whitespace().next().unwrap_or("");
             // `cmd {json}` is a programmatic call: the engine runs it with those parameters.
@@ -1033,14 +1052,29 @@ impl CadApp {
     /// OPEN is reported: on the command line and in the status bar.
     pub fn open_failed(&mut self, e: impl Into<String>) {
         let e = e.into();
+        self.open_error = Some(e.clone());
         self.session.echo(e.clone());
         self.set_status(e);
     }
 
+    /// Why the last drawing could not be opened, once. A shell that is driven from outside -- the
+    /// web build in a page that sent the drawing (#1603) -- reports it to whoever sent it; the
+    /// status bar and command line are no use to them. A drawing that opens afterwards clears it,
+    /// so a shell that reads it only after a later open succeeds isn't told that open failed; a
+    /// shell that wants every failure reads it after each open.
+    pub fn take_open_error(&mut self) -> Option<String> {
+        self.open_error.take()
+    }
+
     fn opened(&mut self, r: Result<Value, String>) {
         match r {
-            Err(e) => self.set_status(e),
+            Err(e) => {
+                self.open_error = Some(e.clone());
+                self.set_status(e);
+            }
             Ok(v) => {
+                // The latest open succeeded: an earlier failure nobody read yet is not its result.
+                self.open_error = None;
                 self.ui.start_tab = false;
                 // A drawing that opened on the view it was saved at keeps it (#1626).
                 self.canvas.zoom_pending = !v.get("saved_view").and_then(Value::as_bool).unwrap_or(false);
@@ -1165,11 +1199,11 @@ impl CadApp {
         ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
 
-    /// Whether a modal dialog is up: the "Save changes?" prompt, the lossy-save warning or Drawing Recovery. The
+    /// Whether a modal dialog is up: the "Save changes?" prompt, the lossy-save warning, the changed-file question or Drawing Recovery. The
     /// floating panels' own OS windows take no input meanwhile (egui's `Modal` blocks only the
     /// main window). The app's other dialogs are ordinary windows that leave the drawing usable.
     pub fn shows_modal(&self) -> bool {
-        self.close_prompt().is_some() || self.save_loss.is_some() || !self.recovery.items.is_empty()
+        self.close_prompt().is_some() || self.save_loss.is_some() || self.save_changed.is_some() || !self.recovery.items.is_empty()
     }
 
     /// Input hook: refresh the raw surface snapshot, put in keys forwarded from floating panels'
@@ -1352,6 +1386,7 @@ impl CadApp {
         palettes::patterns::prompt_picker(self, ui.ctx());
         closing::prompt(self, ui.ctx());
         save_loss::prompt(self, ui.ctx());
+        save_changed::prompt(self, ui.ctx());
         autosave::show(self, ui.ctx());
         autosave::gpu_notice(self, ui.ctx());
         autosave::failure_notice(self, ui.ctx());
