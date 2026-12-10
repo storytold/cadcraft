@@ -114,13 +114,15 @@ fn save(s: &mut Session, name: &str, window: Option<Bounds2>, snapshot: bool) ->
     let frame = if in_viewport { st.zoom_frame() } else { st.view() };
     // The view twist goes with the view (paper space has none).
     let twist = if layout.is_some() { 0.0 } else { frame.twist };
+    // So does its direction (a layout sheet is seen from above).
+    let dir = if layout.is_some() { cadcraft_geom::PLAN_DIR } else { frame.dir };
     let (center, height, width) = match window {
         Some(b) => {
             if !(b.width() > 1e-12 && b.height() > 1e-12 && b.min.is_finite() && b.max.is_finite()) {
                 return Err(EngineError::Other("The window has no area.".into()));
             }
-            // In a twisted view the window's box on screen is larger than its world box.
-            let (center, width, height) = crate::View::twisted_box(b, twist);
+            // In a twisted or 3D view the window's box on screen differs from its world box.
+            let (center, width, height) = crate::View::framed_box(b, &crate::View { twist, dir, ..frame });
             // Turning corners near the number limit can overflow: save no view that can't be restored.
             if !(center.is_finite() && width.is_finite() && height.is_finite() && width > 1e-12 && height > 1e-12) {
                 return Err(EngineError::Other("The window is too large for a twisted view.".into()));
@@ -149,7 +151,7 @@ fn save(s: &mut Session, name: &str, window: Option<Bounds2>, snapshot: bool) ->
         }
         d.views.retain(|v| !v.name.eq_ignore_ascii_case(old));
     }
-    d.views.push(NamedView { name: name.to_string(), center, height, width, layer_state, twist, layout });
+    d.views.push(NamedView { name: name.to_string(), center, height, width, layer_state, twist, layout, dir });
     let msg = if replaced.is_some() { format!("View \"{name}\" replaced.") } else { format!("View \"{name}\" saved.") };
     Ok(json!({ "name": name, "center": [center.x, center.y], "height": height, "width": width, "message": msg }))
 }
@@ -178,7 +180,7 @@ fn restore(s: &mut Session, name: &str) -> Result<Value> {
             let st = s.state_mut()?;
             st.mspace = None;
             let height = v.height.max(v.width / (w / h.max(1.0)).max(1e-9));
-            st.set_view(View { center: v.center, height, twist: 0.0 });
+            st.set_view(View::plan(v.center, height, 0.0));
         }
         None => {
             // A model space view: into the active MSPACE viewport, else on the Model tab.
@@ -191,7 +193,7 @@ fn restore(s: &mut Session, name: &str) -> Result<Value> {
             // viewport, recorded as the command's undo step).
             let aspect = st.zoom_aspect(w / h.max(1.0)).max(1e-9);
             let twist = cadcraft_geom::norm_angle(v.twist);
-            st.set_zoom_frame(View { center: v.center, height: v.height.max(v.width / aspect), twist });
+            st.set_zoom_frame(View { center: v.center, height: v.height.max(v.width / aspect), twist, dir: plan_or(v.dir) });
         }
     }
     let mut msg = format!("View \"{}\" restored.", v.name);
@@ -388,4 +390,9 @@ impl Interactive for ViewM {
             _ => Vec::new(),
         }
     }
+}
+
+/// A stored view direction, the plan view when it is missing or unusable.
+fn plan_or(d: cadcraft_geom::Vec3) -> cadcraft_geom::Vec3 {
+    if d.is_finite() && d.len() > 1e-12 { d } else { cadcraft_geom::PLAN_DIR }
 }

@@ -244,7 +244,20 @@ pub(super) fn draw_crosshair(app: &CadApp, p: &egui::Painter, rect: Rect, at: Po
     // lines are drawn.
     if !picking_in_cmd {
         // Along the isometric plane's axes in isometric drafting.
-        if app.session.settings.isodraft {
+        let cam = app.canvas.xf.and_then(|xf| xf.cam).filter(|c| !c.is_plan());
+        if let Some(cam) = cam {
+            // In a 3D view, along the world X, Y and Z axes as the view shows them (an axis seen
+            // end-on is left out).
+            for axis in [cadcraft_geom::Vec3::new(1.0, 0.0, 0.0), cadcraft_geom::Vec3::new(0.0, 1.0, 0.0), cadcraft_geom::Vec3::Z] {
+                let d = vec2(axis.dot(cam.x) as f32, -(axis.dot(cam.y) as f32));
+                if d.length() < 0.05 {
+                    continue;
+                }
+                let dir = d.normalized();
+                p.line_segment([at - dir * len, at - dir * gap], st);
+                p.line_segment([at + dir * gap, at + dir * len], st);
+            }
+        } else if app.session.settings.isodraft {
             for a in cadcraft_engine::snap::iso::cursor_axes(&app.session.settings) {
                 let dir = vec2(a.cos() as f32, -(a.sin() as f32));
                 p.line_segment([at - dir * len, at - dir * gap], st);

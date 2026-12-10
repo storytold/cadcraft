@@ -1157,6 +1157,30 @@ pub(crate) fn dcs_center_to_model(c: cadcraft_geom::Vec2, twist: f64, target: ca
 
 /// The display-coordinate view centre a file stores for the drawing point `m` at the middle of
 /// a view with `twist`, its target at the origin (the inverse of [`dcs_center_to_model`]).
+/// As [`dcs_center_to_model`] for a view direction `dir` (toward the viewer): the drawing point on
+/// the XY plane at the middle of the view whose display-coordinate centre is `c` about `target`.
+pub(crate) fn dcs_center_to_model_dir(
+    c: cadcraft_geom::Vec2,
+    twist: f64,
+    target: cadcraft_geom::Vec3,
+    dir: cadcraft_geom::Vec3,
+) -> cadcraft_geom::Vec2 {
+    use cadcraft_geom::{Camera3D, Vec3};
+    if cadcraft_geom::is_plan_dir(dir) || !dir.is_finite() {
+        return dcs_center_to_model(c, twist, target.xy());
+    }
+    let cam = Camera3D::from_view(dir, twist);
+    let target = if target.is_finite() { target } else { Vec3::ZERO };
+    let p = target + cam.x * c.x + cam.y * c.y;
+    let on_plane = cadcraft_geom::camera::intersect_ray_plane(p, cam.z, Vec3::ZERO, Vec3::Z).map(Vec3::xy);
+    on_plane.filter(|m| m.is_finite()).unwrap_or(p.xy())
+}
+
+/// A view direction as a file stores it: missing, zero or unusable is the plan view.
+pub(crate) fn view_dir(d: cadcraft_geom::Vec3) -> cadcraft_geom::Vec3 {
+    if d.is_finite() && d.len() > 1e-12 { d.normalized() } else { cadcraft_geom::PLAN_DIR }
+}
+
 pub(crate) fn model_center_to_dcs(m: cadcraft_geom::Vec2, twist: f64) -> cadcraft_geom::Vec2 {
     let c = m.rotate(twist);
     if c.is_finite() { c } else { m }

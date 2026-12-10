@@ -237,7 +237,7 @@ pub(super) fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) {
                 }
                 let twist = t.f(50).map_or(0.0, |a| cadcraft_geom::norm_angle(a.to_radians()));
                 // The view centre 10/20 is in display coordinates, whose origin is the target 12/22/32.
-                let center = t.view_center(10, 12, twist);
+                let center = t.view_center_dir(10, 12, twist, 11);
                 if !(center.x.is_finite() && center.y.is_finite()) {
                     continue;
                 }
@@ -247,7 +247,16 @@ pub(super) fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) {
                 };
                 // 70 bit 1: a paper space view; its layout is CADCraft xdata.
                 let layout = (t.i(70).unwrap_or(0) & 1 != 0).then(|| field("LAYOUT").unwrap_or_default());
-                let v = NamedView { name: name.clone(), center, height: h, width: w, layer_state: field("LAYERSTATE"), twist, layout };
+                let v = NamedView {
+                    name: name.clone(),
+                    center,
+                    height: h,
+                    width: w,
+                    layer_state: field("LAYERSTATE"),
+                    twist,
+                    layout,
+                    dir: crate::dxf_ext::view_dir(t.p(11)),
+                };
                 view_names.put(&mut d.views, &name, v);
             }
             "UCS" => {
@@ -291,7 +300,9 @@ pub(super) fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) {
     // One *Active viewport is no tiling: its single tile is not a configuration to switch to. Its
     // view was kept in the HEADER pair as it was read (see `vport_record`), and the record stays
     // only for its view twist (see `cadcraft_engine::DocState`).
-    d.vports.retain(|c| c.tiles.len() > usize::from(c.is_active()) || c.tiles.first().is_some_and(|t| t.twist != 0.0));
+    d.vports.retain(|c| {
+        c.tiles.len() > usize::from(c.is_active()) || c.tiles.first().is_some_and(|t| t.twist != 0.0 || !cadcraft_geom::is_plan_dir(t.dir))
+    });
 }
 
 fn index_table_handles(recs: &[(String, &[Tag])], rx: &mut Rx) {
@@ -375,7 +386,7 @@ fn vport_record(d: &mut Drawing, names: &mut ByName, t: &T, first_active: bool) 
     // View twist (group 51, degrees).
     let twist = t.f(51).map_or(0.0, |a| cadcraft_geom::norm_angle(a.to_radians()));
     // The view centre 12/22 is in display coordinates, whose origin is the view target 17/27/37.
-    let (min, max, center) = (t.p(10).xy(), t.p(11).xy(), t.view_center(12, 17, twist));
+    let (min, max, center) = (t.p(10).xy(), t.p(11).xy(), t.view_center_dir(12, 17, twist, 16));
     // A modern file keeps the view it was saved at in the first `*ACTIVE` record (12/22 centre,
     // 40 height) as well as in the HEADER pair, and as with the snap and grid spacing the record
     // is the newer of the two and wins (#1602). A record that leaves the centre out has no view
@@ -404,7 +415,7 @@ fn vport_record(d: &mut Drawing, names: &mut ByName, t: &T, first_active: bool) 
     }
     let aspect = t.f(41).filter(|a| a.is_finite() && *a > 0.0).unwrap_or(0.0);
     let clamp = |p: Vec2| Vec2::new(p.x.clamp(0.0, 1.0), p.y.clamp(0.0, 1.0));
-    let tile = VportTile { min: clamp(min), max: clamp(max), center, height, aspect, twist };
+    let tile = VportTile { min: clamp(min), max: clamp(max), center, height, aspect, twist, dir: crate::dxf_ext::view_dir(t.p(16)) };
     let name = if name.eq_ignore_ascii_case(VportConfig::ACTIVE) { VportConfig::ACTIVE.to_string() } else { name };
     let room = d.vports.len() < MAX_OBJECTS;
     match names.position(&name).and_then(|i| d.vports.get_mut(i)) {

@@ -123,12 +123,13 @@ fn navigate(app: &mut CadApp, params: &Value) -> Result<Value, String> {
     let aspect = width / height.max(1.0);
     let state = app.session.state_mut().map_err(|e| e.to_string())?;
     let view = state.view();
-    let center = view.center - Vec2::new(x * view.height * aspect, y * view.height);
+    // A screen offset, as the view (twisted or 3D) shows it on the XY plane.
+    let center = view.center - view.screen_to_world(Vec2::new(x * view.height * aspect, y * view.height));
     let height = (view.height / zoom).clamp(1e-9, 1e12);
     if !center.is_finite() || !height.is_finite() {
         return Err("3D mouse navigation would produce an invalid view".into());
     }
-    state.set_view_quiet(View { center, height, twist: view.twist });
+    state.set_view_quiet(View { center, height, ..view });
     Ok(json!({"center": [center.x, center.y], "height": height}))
 }
 

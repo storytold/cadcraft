@@ -80,13 +80,16 @@ fn a_viewport_looks_at_its_target_plus_its_centre() {
     assert_eq!(view_center(&with_viewport(["10", "5"], ["0", "0", "0"])), Vec2::new(10.0, 5.0));
 }
 
-/// CADCraft draws every viewport as a plan view (the view direction, 16/26/36, isn't applied). A
-/// viewport looking along another direction is centred on what it looks at, its target, as
-/// AutoCAD's view of it is; its centre is in that view's own axes, so only the target is exact.
+/// A viewport looking along another direction (16/26/36) is centred on what it looks at, its
+/// target: the view centre kept on the XY plane is the point the target is seen in front of, so
+/// the target lies on the line of sight through it.
 #[test]
 fn a_viewport_looking_along_another_direction_centres_on_its_target() {
     let c = view_center(&looking_along(["0", "0"], ["500", "-200", "30"], ["1", "1", "1"]));
-    assert_eq!(c, Vec2::new(500.0, -200.0));
+    // From the centre (on z = 0) toward the target (at z = 30) is along the view direction.
+    let along = cadcraft_doc::geom::Vec3::new(500.0 - c.x, -200.0 - c.y, 30.0);
+    let dir = cadcraft_doc::geom::Vec3::new(1.0, 1.0, 1.0).normalized();
+    assert!(along.cross(dir).len() < 1e-6, "{c:?} is not in line with the target");
 }
 
 /// Saved and reopened, the viewport still looks at the same place: CADCraft writes the whole

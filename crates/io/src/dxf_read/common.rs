@@ -22,9 +22,10 @@ impl T<'_> {
     /// A view's centre in the drawing. The DXF stores it in display coordinates (`center`), whose
     /// origin is the view target (`target`), so the point in the middle of a plan view is their
     /// sum: a file whose view centre is 0,0 keeps the location in the target (#2492). A sum that
-    /// overflows leaves the stored centre.
-    pub(super) fn view_center(&self, center: i32, target: i32, twist: f64) -> Vec2 {
-        crate::dxf_ext::dcs_center_to_model(self.p(center).xy(), twist, self.p(target).xy())
+    /// overflows leaves the stored centre. A 3D view (direction group `dir`; missing is the plan
+    /// view) has the point of the XY plane in its middle.
+    pub(super) fn view_center_dir(&self, center: i32, target: i32, twist: f64, dir: i32) -> Vec2 {
+        crate::dxf_ext::dcs_center_to_model_dir(self.p(center).xy(), twist, self.p(target), crate::dxf_ext::view_dir(self.p(dir)))
     }
     pub(super) fn all_f(&self, code: i32) -> Vec<f64> {
         self.0.iter().filter(|t| t.code == code).map(Tag::f64).collect()

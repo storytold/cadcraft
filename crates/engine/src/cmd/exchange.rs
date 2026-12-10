@@ -69,10 +69,6 @@ pub fn specs() -> Vec<CommandSpec> {
         })
         .params("not available yet")
         .noundo(),
-        CommandSpec::new("3dorbit", "Orbit", |_, _| Err(EngineError::Other("3DORBIT is not available yet: CADCraft draws in 2D (plan view) only".into())))
-            .alias(&["3do", "orbit"])
-            .params("not available yet")
-            .noundo(),
     ]
 }
 
@@ -909,7 +905,7 @@ mod tests {
         let start = |twist: f64| {
             let mut s = session();
             s.viewport_px = (1500.0, 1000.0);
-            s.state_mut().unwrap().set_view_quiet(crate::View { center: Vec2::new(50.0, 25.0), height: 60.0, twist });
+            s.state_mut().unwrap().set_view_quiet(crate::View { center: Vec2::new(50.0, 25.0), height: 60.0, twist, dir: cadcraft_geom::PLAN_DIR });
             s
         };
         // Whether the view shows all of box `b`: both as they sit on the screen, turned by the
@@ -1028,7 +1024,7 @@ mod tests {
         let import = |a: (f64, f64), b: (f64, f64)| {
             let mut s = session();
             s.viewport_px = (1000.0, 1000.0);
-            let v = crate::View { center: Vec2::new(10.0, 5.0), height: 2.0, twist: std::f64::consts::FRAC_PI_4 };
+            let v = crate::View { center: Vec2::new(10.0, 5.0), height: 2.0, twist: std::f64::consts::FRAC_PI_4, dir: cadcraft_geom::PLAN_DIR };
             s.state_mut().unwrap().set_view_quiet(v);
             let mut src = Drawing::new_imperial();
             src.add(&Space::Model, Common::default(), line((a.0 + 10.0, a.1 + 5.0), (b.0 + 10.0, b.1 + 5.0))).unwrap();
@@ -1282,11 +1278,41 @@ mod tests {
     }
 
     #[test]
-    fn attach_share_and_orbit_say_they_are_not_available_yet() {
+    fn attach_and_share_say_they_are_not_available_yet() {
         let mut s = session();
-        for c in ["attach", "share", "3dorbit", "orbit"] {
+        for c in ["attach", "share"] {
             let e = s.execute(&resolve_alias(c), &Value::Null).unwrap_err().to_string();
             assert!(e.contains("not available yet"), "{c}: {e}");
         }
+    }
+
+    #[test]
+    fn orbit_without_an_angle_says_how_to_orbit_and_keeps_the_view() {
+        let mut s = session();
+        let before = s.state().unwrap().view();
+        for c in ["3dorbit", "orbit"] {
+            let e = s.execute(&resolve_alias(c), &Value::Null).unwrap_err().to_string();
+            assert!(e.contains("daz"), "{c}: {e}");
+        }
+        assert_eq!(s.state().unwrap().view(), before);
+    }
+
+    /// Typed, 3DORBIT is realtime: it waits for drags until Enter, and the view it started with
+    /// is one Zoom Previous away. On a layout sheet it is refused as it starts.
+    #[test]
+    fn typed_orbit_is_realtime_until_enter_and_refused_on_a_sheet() {
+        let mut s = session();
+        let history = s.state().unwrap().view_history.len();
+        for c in ["3dorbit", "3do", "orbit"] {
+            s.cmdline(c).unwrap();
+            assert!(s.realtime_orbit_active(), "{c}");
+            s.cmdline("").unwrap();
+            assert!(!s.realtime_orbit_active() && s.running.is_none(), "{c}: Enter ends it");
+        }
+        assert!(s.state().unwrap().view_history.len() > history);
+        let layout = s.doc().unwrap().layouts.first().map(|l| l.name.clone()).unwrap();
+        s.execute("layout.set", &serde_json::json!({ "name": layout })).unwrap();
+        assert!(s.cmdline("3dorbit").is_err());
+        assert!(!s.realtime_orbit_active() && s.current_prompt().is_none());
     }
 }

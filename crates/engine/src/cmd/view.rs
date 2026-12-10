@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::machines::{SelectRun, number};
 use super::{CommandSpec, bad, bool_or, f64_or, f64_req, ok, point_param, point_req, str_param, targets};
 
-use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step, View};
+use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step, View};
 
 mod dview;
 mod named_views;
@@ -103,13 +103,44 @@ pub fn specs() -> Vec<CommandSpec> {
         .transparent(),
         dview::spec(),
         CommandSpec::new("view.set", "Set View", run_view_set)
-            .params("{center: [x,y], height, twist?: degrees (default: keep the current twist; in a layout viewport it is the viewport's twist, an undoable edit; not in Paper space)}")
+            .params(VIEW_SET_PARAMS)
             .noundo(),
+        // Returns center [x,y] and height (drawing units), twist (degrees), viewportPx, viewdir (the
+        // view direction [x,y,z], from the centre toward the viewer; [0,0,1] is the plan view),
+        // viewName (Top, Front, SW Isometric…, or 3D), and right/up (the screen's right and up
+        // directions in the world).
         CommandSpec::new("view.get", "Get View", |s, _| {
             let v = s.state()?.view();
-            Ok(json!({"center": [v.center.x, v.center.y], "height": v.height, "twist": v.twist.to_degrees(), "viewportPx": [s.viewport_px.0, s.viewport_px.1]}))
+            let cam = v.camera();
+            Ok(json!({
+                "center": [v.center.x, v.center.y],
+                "height": v.height,
+                "twist": v.twist.to_degrees(),
+                "viewportPx": [s.viewport_px.0, s.viewport_px.1],
+                "viewdir": [v.dir.x, v.dir.y, v.dir.z],
+                "viewName": cam.view_name(),
+                "right": [cam.x.x, cam.x.y, cam.x.z],
+                "up": [cam.y.x, cam.y.y, cam.y.z],
+            }))
         })
         .noundo(),
+        CommandSpec::new("3dorbit", "Orbit", run_3dorbit)
+            .alias(&["3do", "orbit"])
+            .params("{daz: degrees (about world Z), del: degrees (about the screen's horizontal axis), clamp?: bool (default true: within 2° of a world axis the view snaps onto it)} or {preset: name (as view.set)}; one of the two forms is required (typed, it is realtime: drag to orbit)")
+            .noundo()
+            .transparent()
+            .interactive(|s| {
+                orbit_allowed(s)?;
+                Ok(Box::new(OrbitM))
+            }),
+        CommandSpec::new("view.roll", "Roll View", run_view_roll)
+            .params("{angle?: degrees (default 90; positive counterclockwise), inPlane?: bool (default false)}: inPlane turns the view about its viewing direction by exactly `angle`; otherwise the view turns about world Z to the next compass direction that is a multiple of max(90°, |angle|)")
+            .noundo()
+            .transparent(),
+        CommandSpec::new("plan", "Plan View", run_plan)
+            .params("{}: look straight down onto the XY plane, untwisted, keeping the centre and zoom")
+            .noundo()
+            .transparent(),
         CommandSpec::new("layout.set", "Switch Layout", run_layout_set).params("{name: \"Model\" | layout name}").noundo(),
     ];
     v.extend(named_views::specs());
@@ -130,10 +161,10 @@ fn fit(s: &mut Session, b: Bounds2) -> Result<()> {
     let st = s.state_mut()?;
     let aspect = st.zoom_aspect(w / h.max(1.0));
     // A twisted view fits the box the bounds make on screen.
-    let twist = st.zoom_frame().twist;
-    let (center, bw, bh) = View::twisted_box(b, twist);
+    let frame = st.zoom_frame();
+    let (center, bw, bh) = View::framed_box(b, &frame);
     let height = bh.max(bw / aspect.max(1e-6)).max(1e-9);
-    st.set_zoom_frame(View { center, height, twist });
+    st.set_zoom_frame(View { center, height, ..frame });
     Ok(())
 }
 
@@ -306,7 +337,7 @@ fn pan_frac(s: &mut Session, f: Vec2) -> Result<Value> {
     let v = st.view();
     let ww = v.height * w / h.max(1.0);
     // Screen directions: in a twisted view the drawing is turned by the twist.
-    st.set_view(View { center: v.center + Vec2::new(f.x * ww, f.y * v.height).rotate(-v.twist), ..v });
+    st.set_view(View { center: v.center + v.screen_to_world(Vec2::new(f.x * ww, f.y * v.height)), ..v });
     ok()
 }
 
@@ -326,39 +357,169 @@ fn run_pan(s: &mut Session, p: &Value) -> Result<Value> {
     ok()
 }
 
-fn run_view_set(s: &mut Session, p: &Value) -> Result<Value> {
-    let c = point_req("view.set", p, "center")?;
-    let h = f64_req("view.set", p, "height")?;
-    if h <= 0.0 {
-        return Err(bad("view.set", "height must be positive"));
+const VIEW_SET_PARAMS: &str = "{center?: [x,y] and height?: number > 0 (both or neither), twist?: degrees, and at most one of preset?: name (top, bottom, front, back, left, right, sw_isometric, se_isometric, ne_isometric, nw_isometric, home (the top view), or a navigation cube part such as front_top or top_front_right), viewdir?: [x,y,z] (the view direction, from the centre toward the viewer, not zero; [0,0,1] is the plan view), neighbor?: up|down|left|right (the view a quarter turn that way on screen)}. Unset parts keep the current view; twist defaults to the camera's own (0 for viewdir). In a layout viewport the twist and direction are an undoable edit of the viewport; a layout sheet is always seen from above, untwisted";
+
+/// A view direction parameter: exactly three finite numbers, not all zero.
+fn dir_param(cmd: &str, p: &Value, key: &str) -> Result<Option<cadcraft_geom::Vec3>> {
+    let Some(v) = p.get(key).filter(|v| !v.is_null()) else { return Ok(None) };
+    let nums: Option<Vec<f64>> = v.as_array().and_then(|a| a.iter().map(Value::as_f64).collect());
+    match nums.as_deref() {
+        Some(&[x, y, z]) if x.is_finite() && y.is_finite() && z.is_finite() && x.abs().max(y.abs()).max(z.abs()) > 0.0 => {
+            // Scaled by its largest component first, so a tiny direction keeps its way when it is
+            // made unit length (proportional directions are the same view).
+            let m = x.abs().max(y.abs()).max(z.abs());
+            Ok(Some(cadcraft_geom::Vec3::new(x / m, y / m, z / m).normalized()))
+        }
+        _ => Err(bad(cmd, format!("`{key}` must be three finite numbers [x,y,z], not all zero"))),
     }
-    let twist = match p.get("twist") {
-        Some(t) => t.as_f64().filter(|t| t.is_finite()).ok_or_else(|| bad("view.set", "twist must be a number of degrees"))?.to_radians(),
-        None => s.state()?.view().twist,
-    };
-    // As DVIEW TWist: the Model tab's view or the active layout viewport turns; a layout sheet
-    // (paper space) is never twisted.
+}
+
+/// An optional angle in degrees, as radians: a finite number or an error.
+fn degrees_param(cmd: &str, p: &Value, key: &str) -> Result<Option<f64>> {
+    match p.get(key).filter(|v| !v.is_null()) {
+        None => Ok(None),
+        Some(v) => {
+            v.as_f64().filter(|t| t.is_finite()).map(|t| Some(t.to_radians())).ok_or_else(|| bad(cmd, format!("`{key}` must be a number of degrees")))
+        }
+    }
+}
+
+/// The camera of a preset name, or an error naming the parameter.
+fn preset_camera(cmd: &str, name: &str) -> Result<cadcraft_geom::Camera3D> {
+    cadcraft_geom::Camera3D::preset(name).ok_or_else(|| bad(cmd, format!("unknown view \"{name}\" (see view.set for the names)")))
+}
+
+/// Show view `v` on the Model tab or in the active layout viewport (where its twist and
+/// direction are an undoable edit of the viewport). A layout sheet only takes a plan view
+/// without twist. Nothing changes when the view can't be shown.
+fn apply_view(s: &mut Session, cmd: &str, v: View) -> Result<()> {
+    let turned = v.twist != 0.0 || !v.is_plan();
     let target = match dview::target(s) {
         Ok(t) => Some(t),
-        Err(_) if twist == 0.0 => None,
+        Err(_) if !turned => None,
+        // A layout sheet is always seen from above, untwisted.
         Err(e) => return Err(e),
     };
-    let before = (s.state()?.doc.clone(), s.state()?.selection.clone());
-    let twist = match target {
-        Some(t @ dview::Target::Viewport(_)) => {
-            dview::set_twist(s, t, twist)?;
-            s.state()?.view().twist
+    let v = View { twist: cadcraft_geom::norm_angle(v.twist), ..v };
+    // A locked viewport keeps its view direction and twist (zoom and pan included, as the
+    // drawing area shows it).
+    if let Some(dview::Target::Viewport(h)) = target
+        && let Some((_, vp)) = s.state()?.active_viewport().filter(|(vh, vp)| *vh == h && vp.locked)
+    {
+        let same_dir = (v.dir.normalized() - vp.camera().to_view().0).len() < 1e-9 || (v.is_plan() && vp.is_plan());
+        if !same_dir || (v.twist - cadcraft_geom::norm_angle(vp.view_twist())).abs() > 1e-9 {
+            return Err(EngineError::Other("The viewport is locked.".into()));
         }
-        Some(dview::Target::Model) => cadcraft_geom::norm_angle(twist),
-        None => 0.0,
-    };
-    if !s.state_mut()?.set_view(View { center: c, height: h, twist }) {
+    }
+    let before = (s.state()?.doc.clone(), s.state()?.selection.clone());
+    if !s.state_mut()?.set_view(v) {
         s.state_mut()?.restore_drawing(before.0);
-        return Err(bad("view.set", "the view is too large to show. Nothing was changed"));
+        return Err(bad(cmd, "the view is too large to show. Nothing was changed"));
     }
     if let Some(dview::Target::Viewport(h)) = target {
         dview::record_viewport_edit(s, before, h)?;
     }
+    Ok(())
+}
+
+fn run_view_set(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "view.set";
+    let has = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
+    if has("center") != has("height") {
+        return Err(bad(CMD, "`center` and `height` go together"));
+    }
+    let center_height = if has("center") {
+        let c = point_req(CMD, p, "center")?;
+        let h = f64_req(CMD, p, "height")?;
+        if h <= 0.0 {
+            return Err(bad(CMD, "height must be positive"));
+        }
+        Some((c, h))
+    } else {
+        None
+    };
+    let twist = degrees_param(CMD, p, "twist")?;
+    let dir = dir_param(CMD, p, "viewdir")?;
+    let preset = match p.get("preset").filter(|v| !v.is_null()) {
+        Some(v) => Some(preset_camera(CMD, v.as_str().ok_or_else(|| bad(CMD, "`preset` must be a view name"))?)?),
+        None => None,
+    };
+    let neighbor = match p.get("neighbor").filter(|v| !v.is_null()) {
+        Some(v) => Some(
+            v.as_str().and_then(|n| n.parse::<cadcraft_geom::NavDir>().ok()).ok_or_else(|| bad(CMD, "`neighbor` must be up, down, left or right"))?,
+        ),
+        None => None,
+    };
+    if [dir.is_some(), preset.is_some(), neighbor.is_some()].into_iter().filter(|b| *b).count() > 1 {
+        return Err(bad(CMD, "give at most one of `preset`, `viewdir` and `neighbor`"));
+    }
+    if center_height.is_none() && twist.is_none() && dir.is_none() && preset.is_none() && neighbor.is_none() {
+        return Err(bad(CMD, "nothing to set: give center and height, twist, preset, viewdir or neighbor"));
+    }
+    let cur = s.state()?.view();
+    let mut v = cur;
+    if let Some((c, h)) = center_height {
+        (v.center, v.height) = (c, h);
+    }
+    if let Some(cam) = preset {
+        v = v.with_camera(&cam);
+    }
+    if let Some(n) = neighbor {
+        v = v.with_camera(&cur.camera().orthogonal_neighbor(n));
+    }
+    if let Some(d) = dir {
+        (v.dir, v.twist) = (d.normalized(), 0.0);
+    }
+    if let Some(t) = twist {
+        v.twist = t;
+    }
+    apply_view(s, CMD, v)?;
+    ok()
+}
+
+/// `3DORBIT`: orbit the view by `daz`/`del` degrees, or turn it to a preset.
+fn run_3dorbit(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "3dorbit";
+    let has = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
+    let v = s.state()?.view();
+    let next = if has("preset") {
+        if has("daz") || has("del") {
+            return Err(bad(CMD, "give either `preset` or `daz`/`del`, not both"));
+        }
+        let name = str_param(p, "preset").ok_or_else(|| bad(CMD, "`preset` must be a view name"))?;
+        v.with_camera(&preset_camera(CMD, name)?)
+    } else if has("daz") || has("del") {
+        let angle = |k: &str| match p.get(k).filter(|x| !x.is_null()) {
+            None => Ok(0.0),
+            Some(x) => x.as_f64().filter(|a| a.is_finite()).ok_or_else(|| bad(CMD, format!("`{k}` must be a number of degrees"))),
+        };
+        let clamp = bool_or(p, "clamp", true);
+        v.with_camera(&v.camera().orbit(angle("daz")?, angle("del")?, clamp))
+    } else {
+        return Err(bad(
+            CMD,
+            "orbit needs `daz`/`del` (degrees) or a `preset`; in the drawing area, drag with Shift and the middle button or use the navigation cube",
+        ));
+    };
+    apply_view(s, CMD, next)?;
+    ok()
+}
+
+/// `view.roll`: turn the view about its viewing direction, or about world Z by compass steps.
+fn run_view_roll(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "view.roll";
+    let angle = degrees_param(CMD, p, "angle")?.map_or(90.0, f64::to_degrees);
+    let v = s.state()?.view();
+    let cam = v.camera();
+    let cam = if bool_or(p, "inPlane", false) { cam.roll_in_plane(angle) } else { cam.roll_world_z(angle) };
+    apply_view(s, CMD, v.with_camera(&cam))?;
+    ok()
+}
+
+/// `PLAN`: the plan view, untwisted, about the current centre and zoom.
+fn run_plan(s: &mut Session, _: &Value) -> Result<Value> {
+    let v = s.state()?.view();
+    apply_view(s, "plan", View::plan(v.center, v.height, 0.0))?;
     ok()
 }
 
@@ -402,10 +563,10 @@ fn run_layout_set(s: &mut Session, p: &Value) -> Result<Value> {
             let aspect = st.zoom_aspect(vw / vh.max(1.0));
             let (center, bw, bh) = View::twisted_box(ext, 0.0);
             let height = bh.max(bw / aspect.max(1e-6)).max(1e-6) * 1.15;
-            st.set_view_quiet(View { center, height, twist: 0.0 });
+            st.set_view_quiet(View::plan(center, height, 0.0));
         } else if let Some(sh) = cadcraft_render::paper::sheet(&st.doc, n) {
             // Default paper view: the layout's sheet in its own paper units.
-            st.set_view_quiet(View { center: sh.bounds().center(), height: sh.size.y * 1.15, twist: 0.0 });
+            st.set_view_quiet(View::plan(sh.bounds().center(), sh.size.y * 1.15, 0.0));
         }
     }
     s.touch();
@@ -553,7 +714,7 @@ impl Interactive for ZoomM {
                 if st.view_history.last() == Some(&b.screen) {
                     st.view_history.pop();
                 }
-                st.set_zoom_frame(View { center: b.center, height: b.height, twist: b.frame.twist });
+                st.set_zoom_frame(View { center: b.center, height: b.height, ..b.frame });
                 return Ok(Step::Done);
             }
             (ZoomStage::Dynamic(mut b), Input::Point(p)) => {
@@ -681,6 +842,10 @@ impl Session {
         self.touch();
         Ok(())
     }
+    /// 3DORBIT is in its realtime mode: the UI turns left-button drags into orbits of the view.
+    pub fn realtime_orbit_active(&self) -> bool {
+        self.running.as_ref().is_some_and(|r| r.id == "3dorbit") && self.current_prompt().is_some_and(|p| p.message == REALTIME_ORBIT_PROMPT)
+    }
     /// PAN is in its realtime mode: the UI turns left-button drags into [`Session::realtime_pan`].
     pub fn realtime_pan_active(&self) -> bool {
         self.running.as_ref().is_some_and(|r| r.id == "pan") && self.current_prompt().is_some_and(|p| p.message == REALTIME_PAN_PROMPT)
@@ -698,7 +863,7 @@ impl Session {
         // A twisted view (DVIEW TWist) turns the screen drag into the drawing's axes.
         // Only the view moves, as with a middle-button drag: no new revision, so the canvas keeps
         // its display list and does not rebuild the drawing's geometry on every frame.
-        st.set_view_quiet(View { center: v.center - Vec2::new(dx / scale, -dy / scale).rotate(-v.twist), ..v });
+        st.set_view_quiet(View { center: v.center - v.screen_to_world(Vec2::new(dx / scale, -dy / scale)), ..v });
         Ok(())
     }
     /// The zoom of a mouse wheel scroll by `delta` points (up zooms in): ZOOMFACTOR scales it
@@ -709,6 +874,48 @@ impl Session {
         }
         let k = f64::from(self.settings.zoomfactor.clamp(3, 100)) / 60.0;
         (delta / 300.0 * k).clamp(-40.0, 40.0).exp()
+    }
+}
+
+/// The prompt of realtime 3DORBIT; [`Session::realtime_orbit_active`] recognises the mode by it.
+const REALTIME_ORBIT_PROMPT: &str = "Drag to orbit; press Esc or Enter to exit";
+
+/// Whether the view can orbit: not a layout sheet (always seen from above) nor a locked viewport.
+fn orbit_allowed(s: &Session) -> Result<()> {
+    if let dview::Target::Viewport(h) = dview::target(s)?
+        && s.state()?.active_viewport().is_some_and(|(vh, vp)| vh == h && vp.locked)
+    {
+        return Err(EngineError::Other("The viewport is locked.".into()));
+    }
+    Ok(())
+}
+
+/// 3DORBIT typed: realtime. Dragging with the left button turns the view until Esc or Enter; the
+/// whole session is one Zoom Previous entry. A layout sheet (always seen from above) and a locked
+/// viewport refuse it as it starts.
+struct OrbitM;
+
+impl Interactive for OrbitM {
+    fn name(&self) -> &'static str {
+        "3DORBIT"
+    }
+    fn begin(&mut self, s: &mut Session) -> Result<Step> {
+        let st = s.state_mut()?;
+        let v = st.view();
+        st.view_history.push(v);
+        if st.view_history.len() > 50 {
+            st.view_history.remove(0);
+        }
+        Ok(Step::Continue)
+    }
+    fn prompt(&self, _s: &Session) -> Prompt {
+        Prompt::new(REALTIME_ORBIT_PROMPT, Accept { enter: true, ..Accept::default() })
+    }
+    fn input(&mut self, _s: &mut Session, i: Input) -> Result<Step> {
+        match i {
+            Input::Enter => Ok(Step::Done),
+            _ => Ok(Step::Continue),
+        }
     }
 }
 

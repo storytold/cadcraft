@@ -58,6 +58,7 @@ mod properties_units;
 mod quickcalc_toggle;
 mod rapid_clicks;
 mod realtime_nav_release;
+mod realtime_orbit;
 mod save_changed_on_disk;
 mod selection_cycling;
 mod shared_controls;

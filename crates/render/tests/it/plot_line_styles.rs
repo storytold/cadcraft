@@ -171,6 +171,7 @@ fn viewport_contents_get_their_pens() {
         ucs_per_viewport: false,
         extra: Vec::new(),
         twist: 0.0,
+        view_dir: cadcraft_geom::PLAN_DIR,
     };
     let space = Space::Paper("Layout1".into());
     d.add(&space, Common::default(), EntityKind::Viewport(vp)).unwrap();

@@ -94,7 +94,15 @@ fn a_twisted_layout_viewport_far_from_the_origin_looks_at_its_site() {
 #[test]
 fn twisted_model_views_and_named_views_store_display_centres() {
     let mut d = Drawing::new_metric();
-    let tile = |center: Vec2, twist: f64| VportTile { min: Vec2::ZERO, max: Vec2::new(1.0, 1.0), center, height: 50.0, aspect: 1.5, twist };
+    let tile = |center: Vec2, twist: f64| VportTile {
+        min: Vec2::ZERO,
+        max: Vec2::new(1.0, 1.0),
+        center,
+        height: 50.0,
+        aspect: 1.5,
+        twist,
+        dir: cadcraft_geom::PLAN_DIR,
+    };
     // A saved configuration of two tiles, one twisted.
     d.vports = vec![VportConfig { name: "Site".into(), tiles: vec![tile(SITE, twist()), tile(Vec2::new(5.0, 5.0), 0.0)] }];
     d.views.push(NamedView { name: "Site".into(), center: SITE, height: 50.0, width: 75.0, twist: twist(), ..Default::default() });
@@ -156,7 +164,15 @@ fn display_centres_are_measured_from_the_view_target() {
     assert!(close(v.view_center, SITE), "{:?}", v.view_center);
     // A model view tile and a named view.
     let mut d = Drawing::new_metric();
-    let tile = VportTile { min: Vec2::ZERO, max: Vec2::new(1.0, 1.0), center: SITE, height: 50.0, aspect: 1.5, twist: twist() };
+    let tile = VportTile {
+        min: Vec2::ZERO,
+        max: Vec2::new(1.0, 1.0),
+        center: SITE,
+        height: 50.0,
+        aspect: 1.5,
+        twist: twist(),
+        dir: cadcraft_geom::PLAN_DIR,
+    };
     d.vports = vec![VportConfig { name: "Site".into(), tiles: vec![tile, VportTile { center: Vec2::new(5.0, 5.0), twist: 0.0, ..tile }] }];
     d.views.push(NamedView { name: "Site".into(), center: SITE, height: 50.0, width: 75.0, twist: twist(), ..Default::default() });
     let dxf = with_target(&cadcraft_io::write_dxf(&d), "VPORT", 12, 17, 51, target);

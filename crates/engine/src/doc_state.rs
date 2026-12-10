@@ -239,8 +239,8 @@ impl DocState {
         match self.active_viewport() {
             Some((_, vp)) => {
                 let k = vp.view_height / vp.height;
-                // The viewport's twist turns the model view inside it.
-                View { center: vp.paper_to_model(pv.center), height: pv.height * k, twist: vp.view_twist() }
+                // The viewport's twist and view direction turn the model view inside it.
+                View { center: vp.paper_to_model(pv.center), height: pv.height * k, twist: vp.view_twist(), dir: viewport_dir(&vp) }
             }
             None => pv,
         }
@@ -256,7 +256,7 @@ impl DocState {
                 // A locked viewport keeps its scale: pan/zoom the sheet instead.
                 let k0 = vp.view_height / vp.height;
                 let pc = vp.model_to_paper(v.center);
-                let paper = View { center: pc, height: v.height / k0, twist: pv.twist };
+                let paper = View::plan(pc, v.height / k0, pv.twist);
                 if !usable_view(&paper) {
                     return false;
                 }
@@ -264,9 +264,11 @@ impl DocState {
             } else {
                 // `v`'s twist is the one the viewport shows (a non-finite one keeps its own).
                 let twist = if v.twist.is_finite() { v.twist } else { vp.view_twist() };
-                let center = v.center - ((pv.center - vp.center.xy()) * k).rotate(-twist);
+                let dir = if v.dir.is_finite() && v.dir.len() > 1e-12 { v.dir } else { viewport_dir(&vp) };
+                let turned = View { twist, dir, ..v };
+                let center = v.center - turned.screen_to_world((pv.center - vp.center.xy()) * k);
                 let height = vp.height * k;
-                if !usable_view(&View { center, height, twist }) {
+                if !usable_view(&View { center, height, ..turned }) {
                     return false;
                 }
                 let doc = Arc::make_mut(&mut self.doc);
@@ -276,6 +278,7 @@ impl DocState {
                             x.view_center = center;
                             x.view_height = height;
                             x.twist = twist;
+                            x.view_dir = if cadcraft_geom::is_plan_dir(dir) { cadcraft_geom::PLAN_DIR } else { dir.normalized() };
                         }
                     });
                 }
@@ -286,6 +289,8 @@ impl DocState {
         true
     }
     fn put_paper_view(&mut self, v: View) {
+        // A layout sheet is always seen from above.
+        let v = if self.space == Space::Model { v } else { View { dir: cadcraft_geom::PLAN_DIR, ..v } };
         match self.views.iter_mut().find(|(s, _)| *s == self.space) {
             Some((_, slot)) => *slot = v,
             None => self.views.push((self.space.clone(), v)),
@@ -307,17 +312,22 @@ impl DocState {
     fn keep_untiled_twist(&mut self, v: View) {
         use cadcraft_doc::{VportConfig, VportTile};
         let twist = cadcraft_geom::norm_angle(v.twist);
+        // The view direction too (a 3D view), kept the same way; the plan view keeps none.
+        let dir = if cadcraft_geom::is_plan_dir(v.dir) || !v.dir.is_finite() { cadcraft_geom::PLAN_DIR } else { v.dir.normalized() };
         let active = self.doc.vports.iter().find(|c| c.is_active());
         if active.is_some_and(|c| c.tiles.len() > 1) {
             return;
         }
-        if active.and_then(|c| c.tiles.first()).map_or(0.0, |t| t.twist) == twist {
+        let kept = active
+            .and_then(|c| c.tiles.first())
+            .map_or((0.0, cadcraft_geom::PLAN_DIR), |t| (t.twist, if cadcraft_geom::is_plan_dir(t.dir) { cadcraft_geom::PLAN_DIR } else { t.dir }));
+        if kept == (twist, dir) {
             return;
         }
         let d = Arc::make_mut(&mut self.doc);
         d.vports.retain(|c| !c.is_active());
-        if twist != 0.0 {
-            let tile = VportTile { min: Vec2::ZERO, max: Vec2::new(1.0, 1.0), center: v.center, height: v.height, aspect: 1.0, twist };
+        if twist != 0.0 || dir != cadcraft_geom::PLAN_DIR {
+            let tile = VportTile { min: Vec2::ZERO, max: Vec2::new(1.0, 1.0), center: v.center, height: v.height, aspect: 1.0, twist, dir };
             d.vports.insert(0, VportConfig { name: VportConfig::ACTIVE.into(), tiles: vec![tile] });
         }
     }
@@ -348,7 +358,7 @@ impl DocState {
     /// The view ZOOM starts from: the model view of the active unlocked viewport, else [`Self::view`].
     pub fn zoom_frame(&self) -> View {
         match self.zoom_viewport() {
-            Some(v) => View { center: v.view_center, height: v.view_height, twist: v.view_twist() },
+            Some(v) => View { center: v.view_center, height: v.view_height, twist: v.view_twist(), dir: viewport_dir(&v) },
             None => self.view(),
         }
     }
@@ -365,7 +375,8 @@ impl DocState {
                 let k = f.height / vp.height;
                 // The frame's twist turns the viewport (a non-finite one keeps the viewport's).
                 let twist = if f.twist.is_finite() { f.twist } else { vp.view_twist() };
-                View { center: f.center + ((pv.center - vp.center.xy()) * k).rotate(-twist), height: pv.height * k, twist }
+                let turned = View { twist, ..f };
+                View { center: f.center + turned.screen_to_world((pv.center - vp.center.xy()) * k), height: pv.height * k, ..turned }
             }
             None => f,
         };
@@ -378,4 +389,9 @@ impl DocState {
         }
         self.store_view(v);
     }
+}
+
+/// A layout viewport's view direction, the plan view when it has none usable.
+fn viewport_dir(vp: &cadcraft_doc::Viewport) -> cadcraft_geom::Vec3 {
+    if vp.view_dir.is_finite() && !cadcraft_geom::is_plan_dir(vp.view_dir) { vp.view_dir.normalized() } else { cadcraft_geom::PLAN_DIR }
 }

@@ -80,6 +80,7 @@ pub mod theme;
 pub mod title_bar;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod updates_ui;
+mod cube3d;
 pub mod viewcube;
 pub mod vpscale;
 pub mod wblock;

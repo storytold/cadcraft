@@ -44,9 +44,16 @@ pub struct Viewport {
     /// the model view seen through the viewport is turned on the sheet by it. 0 is untwisted.
     #[serde(default, skip_serializing_if = "is_zero_twist")]
     pub twist: f64,
+    /// The view direction (DXF groups 16/26/36): from the view centre toward the viewer. Zero or
+    /// `+Z` is the plan view.
+    #[serde(default, skip_serializing_if = "is_plan")]
+    pub view_dir: Vec3,
 }
 fn is_zero_twist(v: &f64) -> bool {
     *v == 0.0
+}
+fn is_plan(v: &Vec3) -> bool {
+    cadcraft_geom::is_plan_dir(*v)
 }
 impl Viewport {
     /// Whether this is a layout's own paper-space viewport (DXF group 69 = 1), the one that stands
@@ -63,21 +70,34 @@ impl Viewport {
     pub fn scale(&self) -> f64 {
         self.height / self.view_height
     }
-    /// Where model point `m` is on the sheet: `center + scale · R(twist)(m − view_center)`.
+    /// True when the viewport looks straight down onto the XY plane.
+    pub fn is_plan(&self) -> bool {
+        is_plan(&self.view_dir)
+    }
+    /// The camera of the viewport's view direction and twist.
+    pub fn camera(&self) -> cadcraft_geom::Camera3D {
+        cadcraft_geom::Camera3D::from_view(self.view_dir, self.view_twist())
+    }
+    /// Where model point `m` (on the XY plane) is on the sheet:
+    /// `center + scale · P(m − view_center)`, `P` the twist (plan view) or the projection.
     pub fn model_to_paper(&self, m: Vec2) -> Vec2 {
-        self.center.xy() + (m - self.view_center).rotate(self.view_twist()) * self.scale()
+        if self.is_plan() {
+            return self.center.xy() + (m - self.view_center).rotate(self.view_twist()) * self.scale();
+        }
+        self.center.xy() + self.camera().xy_projection().apply_vec(m - self.view_center) * self.scale()
     }
     /// The model point at sheet point `p` (the inverse of [`Viewport::model_to_paper`]).
     pub fn paper_to_model(&self, p: Vec2) -> Vec2 {
-        self.view_center + ((p - self.center.xy()) / self.scale()).rotate(-self.view_twist())
+        if self.is_plan() {
+            return self.view_center + ((p - self.center.xy()) / self.scale()).rotate(-self.view_twist());
+        }
+        self.view_center + self.camera().xy_unprojection().apply_vec((p - self.center.xy()) / self.scale())
     }
     /// [`Viewport::model_to_paper`] as a matrix.
     pub fn model_to_paper_matrix(&self) -> Mat3 {
         let s = self.scale();
-        Mat3::translate(self.center.xy())
-            .then_before(Mat3::scale(s, s))
-            .then_before(Mat3::rotate(self.view_twist()))
-            .then_before(Mat3::translate(-self.view_center))
+        let turn = if self.is_plan() { Mat3::rotate(self.view_twist()) } else { self.camera().xy_projection() };
+        Mat3::translate(self.center.xy()).then_before(Mat3::scale(s, s)).then_before(turn).then_before(Mat3::translate(-self.view_center))
     }
 }
 
@@ -120,6 +140,7 @@ impl Default for Viewport {
             ucs_per_viewport: false,
             extra: Vec::new(),
             twist: 0.0,
+            view_dir: cadcraft_geom::PLAN_DIR,
         }
     }
 }
