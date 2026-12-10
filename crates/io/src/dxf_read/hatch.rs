@@ -215,12 +215,22 @@ fn circular_edge(tags: &[Tag], index: &mut usize, vertices: &mut Vec<PolyVertex>
 /// as the edge has groups.
 const COARSE_ELLIPSE_POINTS: u32 = 8;
 
+/// HATCH groups 50/51 are circular ray angles; an ellipse uses eccentric parameters.
+/// Keep the same revolution so full turns and negative angles retain their sweep.
+fn ellipse_parameter(angle: f64, ratio: f64) -> f64 {
+    if ratio == 1.0 || !(ratio > 0.0 && ratio.is_finite() && angle.is_finite()) {
+        return angle;
+    }
+    let param = angle.sin().atan2(ratio * angle.cos());
+    param + ((angle - param) / std::f64::consts::TAU).round() * std::f64::consts::TAU
+}
+
 fn elliptic_edge(tags: &[Tag], index: &mut usize, vertices: &mut Vec<PolyVertex>, budget: &mut EdgeBudget) {
     let center = Vec2::new(edge_value(tags, *index), edge_value(tags, *index + 1));
     let major = Vec2::new(edge_value(tags, *index + 2), edge_value(tags, *index + 3));
     let ratio = edge_value(tags, *index + 4);
-    let start_angle = edge_value(tags, *index + 5).to_radians();
-    let end_angle = edge_value(tags, *index + 6).to_radians();
+    let start_angle = ellipse_parameter(edge_value(tags, *index + 5).to_radians(), ratio);
+    let end_angle = ellipse_parameter(edge_value(tags, *index + 6).to_radians(), ratio);
     let ccw = tags.get(*index + 7).filter(|tag| tag.code == 73).map(Tag::i64).unwrap_or(1) != 0;
     *index += 8;
     let (start, end) = if ccw { (start_angle, end_angle) } else { (-end_angle, -start_angle) };

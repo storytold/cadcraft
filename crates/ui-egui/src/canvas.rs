@@ -34,7 +34,7 @@ use dyn_boxes::dynamic_input;
 pub(crate) use dyn_boxes::length_units;
 use grid::draw_grid;
 use grips::{click_grip, draw_selection_grips, grip_at, grip_menu, grip_options};
-use list::{OnlyList, PrimIndex, ensure_list, rebuilt_preview};
+use list::{AnnoOthers, OnlyList, PrimIndex, draw_anno_others, ensure_list, rebuilt_preview};
 #[cfg(test)]
 use list::{preview_options, prims_of};
 use pick::{edit_text_at, hatch_at, wheel_zoom_points};
@@ -141,6 +141,8 @@ pub struct CanvasState {
     /// The selection and hover highlights inside the active MSPACE viewport (see [`VpHighlight`]).
     vp_sel: VpHighlight,
     vp_hover: VpHighlight,
+    /// Selected annotative objects at their other scales (see [`AnnoOthers`]).
+    anno_others: AnnoOthers,
     /// The part of the hovered object a running command highlights instead of all of it (see
     /// [`HoverPart`]).
     hover_part: HoverPart,
@@ -532,6 +534,7 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
             if let Some(look) = selection_look
                 && !sel.is_empty()
             {
+                draw_anno_others(&mut c.anno_others, &app.session, &clipped, &xf, sel, look);
                 c.vp_sel.update(st, sel, scale);
                 let list = &c.vp_sel.list;
                 let all = || (0..list.prims.len()).collect::<Vec<_>>();
@@ -548,8 +551,20 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
                 }
             }
         }
-    } else if let CanvasState { list: Some(list), list_gen, prim_index, hover, hover_part, gpu, hl_key, hl_slot, hl_origin, hl_infinite, .. } =
-        &mut app.canvas
+    } else if let CanvasState {
+        list: Some(list),
+        list_gen,
+        prim_index,
+        hover,
+        hover_part,
+        gpu,
+        hl_key,
+        hl_slot,
+        hl_origin,
+        hl_infinite,
+        anno_others,
+        ..
+    } = &mut app.canvas
     {
         if let Some(part) = &hover_part.list {
             draw_hover_part(painter, &xf, part, t.hover, preview_look);
@@ -559,6 +574,9 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
             draw_highlight(painter, &xf, list, &prim_index.prims(*list_gen, list, &[h]), t.hover, preview_look);
         }
         if let Some(look) = selection_look {
+            if !sel.is_empty() {
+                draw_anno_others(anno_others, &app.session, painter, &xf, sel, look);
+            }
             if gpu.is_some() && !sel.is_empty() {
                 let list_id = *list_gen;
                 let hl = (hl_key, &*hl_slot, hl_origin, &mut *hl_infinite);
@@ -659,6 +677,24 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
     // frame kept a vsync swapchain's queue full (every frame waited behind queued ones) and would
     // spin the CPU with the low-latency present mode (`gpu::surface_config`).
 }
+/// The screen points of the circle of radius `r` about `base` that a scale factor prompt marks a
+/// factor of 1 with, or `None` when it would be too small to see or too large to draw.
+fn unit_circle(xf: &Xf, base: Vec2, r: f64) -> Option<Vec<Pos2>> {
+    let rp = r * xf.scale;
+    if !(UNIT_CIRCLE_MIN_PX..=UNIT_CIRCLE_MAX_PX).contains(&rp) {
+        return None;
+    }
+    // Enough chords that each stays within half a point of the circle (n = pi * sqrt(radius)).
+    let segments = (std::f64::consts::PI * rp.sqrt()).ceil().clamp(64.0, 4096.0) as u32;
+    Some((0..segments).map(|i| xf.to_screen(Vec2::polar(base, r, std::f64::consts::TAU * f64::from(i) / f64::from(segments)))).collect())
+}
+
+/// The unit circle is drawn from this radius on screen (points)…
+const UNIT_CIRCLE_MIN_PX: f64 = 2.0;
+/// …up to this one: a larger circle lies far outside the canvas, and its points would lose
+/// precision as screen coordinates.
+const UNIT_CIRCLE_MAX_PX: f64 = 1.0e6;
+
 struct DoubleClickContext<'a> {
     inside: bool,
     double: bool,
@@ -729,7 +765,9 @@ fn update_canvas_cursor(
     hover: Option<Pos2>,
 ) -> (Option<Vec2>, Option<crate::dyninput::Frame>) {
     let raw_world = hover.filter(|_| inside).map(|p| xf.to_world(p));
-    let dyn_frame = crate::cmdline::dyn_frame(app);
+    // A point typed into the Dynamic Input boxes holds the cursor, and a click uses it up; at a
+    // scale factor prompt too, which shows one box but reads a typed point the same way.
+    let dyn_frame = crate::cmdline::entry_frame(app);
     track_cursor(app, raw_world, xf, ui.ctx(), dyn_frame);
 
     (raw_world, dyn_frame)
@@ -929,6 +967,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let rect = tiles.iter().find(|(_, tile)| tile.active).map_or(full, |(r, _)| *r);
     let resp = ui.interact(full, crate::framework::drawing_id(), Sense::click_and_drag());
     focus_on_press(&resp);
+    settle_before_click(app, ui, full);
     let painter = ui.painter_at(rect);
     app.canvas.rect = Some(rect);
     app.session.viewport_px = (f64::from(rect.width()).max(1.0), f64::from(rect.height()).max(1.0));
@@ -1160,6 +1199,22 @@ fn track_cursor(app: &mut CadApp, raw: Option<Vec2>, xf: &Xf, ctx: &egui::Contex
     }
 }
 
+/// A left or right button going down or coming up on the drawing area `full` comes after the
+/// value of an expression typed at a prompt that the frames are still working out: the value
+/// answers its prompt first, so the click goes where it would go had the value been there (to
+/// the command's next prompt, or to the drawing when the value ended the command). The wheel and
+/// the middle button only move the view and leave the expression running.
+fn settle_before_click(app: &mut CadApp, ui: &egui::Ui, full: Rect) {
+    let clicks = ui.input(|i| {
+        i.events.iter().any(|e| {
+            matches!(e, egui::Event::PointerButton { pos, button: egui::PointerButton::Primary | egui::PointerButton::Secondary, .. } if full.contains(*pos))
+        })
+    });
+    if clicks {
+        app.session.lisp_settle_answer();
+    }
+}
+
 /// Whether the press at `pos` is acted on when the button goes down ([`press_at`]): at any prompt
 /// and on the drawing with no command running. Grips (with no command running), ZOOM Realtime and
 /// PAN keep their clicks.
@@ -1179,7 +1234,9 @@ fn press_takes(app: &mut CadApp, xf: &Xf, pos: Pos2) -> bool {
 fn press_at(app: &mut CadApp, xf: &Xf, ctx: &egui::Context, pos: Pos2, mods: egui::Modifiers) -> bool {
     let had_window = app.session.pending_window.is_some();
     let raw = xf.to_world(pos);
-    let dyn_frame = crate::cmdline::dyn_frame(app);
+    // A point typed into the Dynamic Input boxes holds the cursor, and a click uses it up; at a
+    // scale factor prompt too, which shows one box but reads a typed point the same way.
+    let dyn_frame = crate::cmdline::entry_frame(app);
     track_cursor(app, Some(raw), xf, ctx, dyn_frame);
     let Some(p) = app.canvas.cursor else { return false };
     if app.session.prompting() {
@@ -1205,6 +1262,27 @@ fn press_at(app: &mut CadApp, xf: &Xf, ctx: &egui::Context, pos: Pos2, mods: egu
         app.session.echo(e.to_string());
     }
     !had_window && app.session.pending_window.is_some()
+}
+
+/// The selection rectangle to draw from its first corner to the cursor at `c`: that corner, and
+/// whether it is a crossing area. An implied window (a click on empty space) crosses when the
+/// cursor went leftwards on screen. A `W` or `C` typed at "Select objects" is a window or a
+/// crossing whichever way the cursor goes, and `BOX` crosses when the cursor is left of the first
+/// corner, as [`cadcraft_engine::select::SelectMode::select_in`] selects. `None` while no
+/// rectangle has its first corner.
+fn selection_band(session: &cadcraft_engine::Session, c: Vec2) -> Option<(Vec2, bool)> {
+    use cadcraft_engine::select::SelectKind;
+    if let Some(pw) = session.pending_window {
+        return Some((pw.corner, session.window_is_crossing(pw.corner, c)));
+    }
+    let mode = session.select_mode.as_ref()?;
+    let corner = mode.pts.first().copied()?;
+    match mode.kind {
+        SelectKind::Window => Some((corner, false)),
+        SelectKind::Crossing => Some((corner, true)),
+        SelectKind::Box => Some((corner, c.x < corner.x)),
+        SelectKind::Fence | SelectKind::WPolygon | SelectKind::CPolygon | SelectKind::Group => None,
+    }
 }
 
 fn paint_canvas(frame: CanvasPaint<'_>) {
@@ -1344,11 +1422,20 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
             draw_list(painter, &xf, &list, bg, false);
         }
     }
-    // Pending selection window.
-    if let (Some(pw), Some(c)) = (app.session.pending_window, raw_world) {
+    // After SCALE's reLative option, the factor prompt marks the distance from the base point
+    // that gives a factor of 1.
+    if let Some(circle) = app.session.current_prompt().and_then(|p| unit_circle(&xf, p.base?, p.factor_unit?)) {
+        painter.extend(dashed_polygon(painter.clip_rect(), &circle, Stroke::new(1.0, t.text_faint), 5.0, 3.0));
+    }
+    // Pending selection window: an implied one, or a typed W, C or BOX after its first corner.
+    // Each is drawn to the point its closing click selects with: an implied window to the pointer
+    // itself, a typed one to the cursor as snaps and the other drawing aids hold it.
+    let band_to = if app.session.pending_window.is_some() { raw_world } else { app.canvas.cursor };
+    if let Some(c) = band_to
+        && let Some((corner, crossing)) = selection_band(&app.session, c)
+    {
         // The world box it selects (turned in a twisted view).
-        let corners = [pw.corner, Vec2::new(c.x, pw.corner.y), c, Vec2::new(pw.corner.x, c.y)].map(|q| xf.to_screen(q));
-        let crossing = app.session.window_is_crossing(pw.corner, c);
+        let corners = [corner, Vec2::new(c.x, corner.y), c, Vec2::new(corner.x, c.y)].map(|q| xf.to_screen(q));
         if let Some(fill) = selection_area_fill(&app.session.settings, crossing) {
             painter.add(Shape::convex_polygon(corners.to_vec(), fill, Stroke::NONE));
         }

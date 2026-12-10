@@ -530,6 +530,46 @@ fn entity_lists_round_trip() {
     assert_eq!(ok(&mut s, "(handent \"ZZZZZZ\")"), "nil");
 }
 
+/// `command` passes each argument to the command line before it evaluates the next, so an
+/// `(entlast)` after LINE's closing "" is the new line (#2983). `vl-cmdf` evaluates them all first.
+#[test]
+fn command_evaluates_each_argument_after_the_previous_one_ran() {
+    let mut s = session();
+    let code = "(command \"_.-layer\" \"_m\" \"L1\" \"\") (setvar \"CLAYER\" \"0\") \
+                (command \"_.line\" '(0 0) '(10 0) \"\" \"_.chprop\" (entlast) \"\" \"_la\" \"L1\" \"\") \
+                (cdr (assoc 8 (entget (entlast))))";
+    assert_eq!(ok(&mut s, code), "\"L1\"");
+    assert!(s.running.is_none(), "CHPROP finished");
+    // An argument may also see a variable an earlier command changed.
+    assert_eq!(ok(&mut s, "(command \"_.-layer\" \"_m\" \"L2\" \"\" (setq c (getvar \"CLAYER\"))) c"), "\"L2\"");
+    // `vl-cmdf` evaluates every argument before any runs: its `(entlast)` is the entity that was
+    // last before the call, not the line the call makes.
+    let code = "(setq before (entlast)) (vl-cmdf \"_.line\" '(0 0) '(0 10) \"\" (setq e (entlast))) \
+                (list (eq e before) (eq e (entlast)))";
+    assert_eq!(ok(&mut s, code), "(T nil)");
+}
+
+/// After a `pause` in `command`, the arguments still to come are evaluated once the user answered,
+/// so an `(entlast)` among them is the line the answer finished. The routine resumes with nil,
+/// which `command` drops: the answered point goes in once, from the user, and LINE makes one line.
+#[test]
+fn command_evaluates_the_arguments_after_a_pause_once_it_is_answered() {
+    let mut s = session();
+    let lines = |s: &Session| s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Line(_))).count();
+    ok(&mut s, "(command \"_.-layer\" \"_m\" \"L1\" \"\") (setvar \"CLAYER\" \"0\")");
+    s.cmdline("(command \"_.line\" \"0,0\" pause \"\" \"_.chprop\" (setq e (entlast)) \"\" \"_la\" \"L1\" \"\")").unwrap();
+    assert!(s.lisp_running());
+    assert_eq!(lines(&s), 0);
+    assert!(s.lisp_var("E").is_nil(), "nothing after the pause ran yet");
+    s.input(crate::Input::Point(cadcraft_geom::Vec2::new(7.0, 3.0))).unwrap();
+    assert!(!s.lisp_running(), "{:?}", s.log);
+    assert!(s.running.is_none(), "CHPROP finished");
+    assert_eq!(lines(&s), 1, "{:?}", s.log);
+    assert_eq!(ok(&mut s, "(eq e (entlast))"), "T");
+    assert_eq!(ok(&mut s, "(cdr (assoc 11 (entget e)))"), "(7.0 3.0 0.0)");
+    assert_eq!(ok(&mut s, "(cdr (assoc 8 (entget e)))"), "\"L1\"");
+}
+
 /// entlast, entnext and (ssget "L") see what the routine itself just made, changed or deleted:
 /// the order they share isn't kept past an edit, even one that leaves the drawing where it was.
 #[test]
@@ -617,6 +657,91 @@ fn entmod_of_a_block_reference_keeps_its_attributes() {
         .unwrap();
     assert!((rotation - std::f64::consts::FRAC_PI_2).abs() < 1e-9, "the entmod took: {rotation}");
     assert_eq!(insert(&s).1, want);
+}
+
+/// entmod of a leader keeps its own dimension style overrides: they come from its DSTYLE xdata,
+/// read with the file's handle tables, and a list rebuilds the leader without them (#3721).
+#[test]
+fn entmod_of_a_leader_keeps_its_style_overrides() {
+    let mut s = session();
+    let overrides = serde_json::json!({ "arrowSize": 1.5, "leaderArrowBlock": "_ArchTick" });
+    let overrides = overrides.as_object().cloned().unwrap();
+    let leader = cadcraft_doc::Leader {
+        vertices: vec![cadcraft_geom::Vec3::ZERO, cadcraft_geom::Vec3::new(10.0, 0.0, 0.0)],
+        arrow: true,
+        spline: false,
+        style: "Standard".into(),
+        overrides: overrides.clone(),
+    };
+    s.doc_mut().unwrap().add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), cadcraft_doc::EntityKind::Leader(leader)).unwrap();
+    let leader = |s: &Session| {
+        s.doc()
+            .unwrap()
+            .model
+            .iter()
+            .find_map(|e| match &e.kind {
+                cadcraft_doc::EntityKind::Leader(l) => Some((e.common.layer.clone(), l.overrides.clone())),
+                _ => None,
+            })
+            .unwrap()
+    };
+    ok(&mut s, "(setq d (entget (entlast))) (entmod (subst (cons 8 \"UGO\") (assoc 8 d) d))");
+    assert_eq!(leader(&s), ("UGO".to_string(), overrides));
+}
+
+/// A session with one leader that has `overrides`.
+fn session_with_leader(overrides: serde_json::Value) -> Session {
+    let mut s = session();
+    let leader = cadcraft_doc::Leader {
+        vertices: vec![cadcraft_geom::Vec3::ZERO, cadcraft_geom::Vec3::new(10.0, 0.0, 0.0)],
+        arrow: true,
+        spline: false,
+        style: "Standard".into(),
+        overrides: overrides.as_object().cloned().unwrap(),
+    };
+    s.doc_mut().unwrap().add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), cadcraft_doc::EntityKind::Leader(leader)).unwrap();
+    s
+}
+
+/// The overrides of the one leader of a drawing.
+fn leader_overrides(d: &cadcraft_doc::Drawing) -> serde_json::Map<String, serde_json::Value> {
+    d.model
+        .iter()
+        .find_map(|e| match &e.kind {
+            cadcraft_doc::EntityKind::Leader(l) => Some(l.overrides.clone()),
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// A leader's DSTYLE list is its style overrides, written from the model: `ACAD` xdata that
+/// holds one is refused by entmod and entmake (nil, nothing changes), with or without overrides
+/// on the leader. Other `ACAD` data on a leader is taken and survives a save beside them.
+#[test]
+fn a_dstyle_list_in_a_leaders_acad_xdata_is_refused_and_other_acad_data_kept() {
+    const DSTYLE: &str = "(-3 (\"ACAD\" (1000 . \"DSTYLE\") (1002 . \"{\") (1070 . 41) (1040 . 9.0) (1002 . \"}\")))";
+    for overrides in [serde_json::json!({}), serde_json::json!({ "arrowSize": 1.5 })] {
+        let mut s = session_with_leader(overrides.clone());
+        let want = overrides.as_object().cloned().unwrap();
+        let count = s.doc().unwrap().model.len();
+        assert_eq!(ok(&mut s, &format!("(entmod (append (entget (entlast)) '({DSTYLE})))")), "nil", "{overrides}");
+        assert_eq!(ok(&mut s, "(assoc -3 (entget (entlast) '(\"*\")))"), "nil", "{overrides}");
+        assert_eq!(leader_overrides(s.doc().unwrap()), want);
+        // The same list after other groups of the run, and a new leader made with it.
+        let later = DSTYLE.replace("(\"ACAD\" ", "(\"ACAD\" (1000 . \"MINE\") ");
+        assert_eq!(ok(&mut s, &format!("(entmod (append (entget (entlast)) '({later})))")), "nil", "{overrides}");
+        assert_eq!(ok(&mut s, &format!("(entmake (append (entget (entlast)) '({DSTYLE})))")), "nil", "{overrides}");
+        assert_eq!(s.doc().unwrap().model.len(), count, "nothing was made");
+        // Other ACAD data, also a string that only reads DSTYLE, is foreign data and stays.
+        let other = "(\"ACAD\" (1000 . \"DSTYLE\") (1000 . \"MINE\") (1070 . 42))";
+        assert!(ok(&mut s, &format!("(entmod (append (entget (entlast)) '((-3 {other}))))")).contains("LEADER"));
+        assert_eq!(ok(&mut s, "(cdr (assoc -3 (entget (entlast) '(\"ACAD\"))))"), format!("({other})"));
+        assert_eq!(leader_overrides(s.doc().unwrap()), want);
+        let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(s.doc().unwrap()).as_bytes()).unwrap();
+        assert_eq!(leader_overrides(&back), want, "the overrides after a save and reopen");
+        s.open_drawing(back, "back", None);
+        assert_eq!(ok(&mut s, "(cdr (assoc -3 (entget (entlast) '(\"ACAD\"))))"), format!("({other})"), "{overrides}");
+    }
 }
 
 /// An edit that leaves every handle where it was (a layer change) keeps entlast's cached order;
@@ -1374,6 +1499,51 @@ fn a_leading_newline_ends_the_command_line_instead_of_adding_an_empty_one() {
     let from = s.log.len();
     s.cmdline("(progn (princ \"\nHello\") (princ \"\n\nAfter a blank\") (princ))").unwrap();
     assert_eq!(&s.log[from..], ["Hello", "", "After a blank"]);
+}
+
+/// A module written on Windows names its include in one case and ships the file in another.
+/// Windows resolved that for free; a case-sensitive file system does not.
+#[test]
+fn load_finds_a_support_file_named_in_another_case() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-lisp-case-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("UpperCase.lsp"), "(setq case-test-loaded 1)").unwrap();
+
+    let mut s = session();
+    s.set_lisp_support_dir(Some(dir.clone()));
+    let _ = ok(&mut s, "(load \"uppercase\")");
+    assert_eq!(to_text(&s.lisp_var("CASE-TEST-LOADED"), true), "1", "(load \"uppercase\") reads UpperCase.lsp");
+
+    // An exact name still wins when the folder also holds a spelling that differs only by case.
+    // Where the folder ignores case (Windows and macOS by default) the two names are one file, so
+    // there is nothing to choose between.
+    std::fs::write(dir.join("case-probe"), "").unwrap();
+    if !dir.join("CASE-PROBE").exists() {
+        std::fs::write(dir.join("variant.lsp"), "(setq picked 1)").unwrap();
+        std::fs::write(dir.join("Variant.lsp"), "(setq picked 2)").unwrap();
+        let _ = ok(&mut s, "(load \"variant\")");
+        assert_eq!(to_text(&s.lisp_var("PICKED"), true), "1", "the exact name wins");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A support file may be a link: it counts as the file it leads to.
+#[cfg(unix)]
+#[test]
+fn load_finds_a_linked_support_file_named_in_another_case() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-lisp-case-link-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("kept")).unwrap();
+    std::fs::write(dir.join("kept/real.lsp"), "(setq linked-loaded 1)").unwrap();
+    // The target is read from the link's own folder, so it holds even where `dir` is relative.
+    std::os::unix::fs::symlink("kept/real.lsp", dir.join("Linked.lsp")).unwrap();
+
+    let mut s = session();
+    s.set_lisp_support_dir(Some(dir.clone()));
+    let _ = ok(&mut s, "(load \"linked\")");
+    assert_eq!(to_text(&s.lisp_var("LINKED-LOADED"), true), "1", "(load \"linked\") reads through Linked.lsp");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -2671,4 +2841,56 @@ fn grip_copy_undo_does_not_let_an_old_record_name_reach_the_next_copy() {
         ),
         "(T T \"A1\")"
     );
+}
+
+/// The least text budget `expr` runs under (it must fit 64 KiB).
+fn least_budget(s: &mut Session, expr: &str) -> u64 {
+    let (mut lo, mut hi) = (0, 1 << 16);
+    s.lisp.limits.string_bytes = hi;
+    assert!(eval(s, expr).is_ok(), "{expr}: {:?}", eval(s, expr));
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2;
+        s.lisp.limits.string_bytes = mid;
+        match eval(s, expr) {
+            Ok(_) => hi = mid,
+            Err(e) if e.contains("too much text") => lo = mid,
+            Err(e) => panic!("{expr} at {mid}: {e}"),
+        }
+    }
+    hi
+}
+
+/// A Ctx built-in that hands back its argument (`princ` and the other printers, `write-line`,
+/// `setvar`, `load`'s failure value) returns a string the routine already paid for when it made
+/// it: only the text it prints is new. Handing it a string just made costs what handing it the
+/// same string kept in a variable costs, not that plus the string once more.
+#[test]
+fn a_string_a_ctx_built_in_hands_back_is_charged_once() {
+    let _heavy = super::value::HEAVY_CELLS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = session();
+    let setup = "(setq a \"0123456789\") (repeat 3 (setq a (strcat a a a a))) (strlen a)";
+    assert_eq!(ok(&mut s, setup), "640");
+    // Each expression, and the same work with the string kept in variable `c` (charged once).
+    let cases = [
+        ("(strlen (princ (strcat a)))", "(setq c (strcat a)) (strlen (princ c))"),
+        ("(strlen (prin1 (strcat a)))", "(setq c (strcat a)) (strlen (prin1 c))"),
+        ("(strlen (print (strcat a)))", "(setq c (strcat a)) (strlen (print c))"),
+        ("(strlen (write-line (strcat a)))", "(setq c (strcat a)) (strlen (write-line c))"),
+        ("(strlen (load \"cadcraft-no-such-file\" (strcat a)))", "(setq c (strcat a)) (strlen (load \"cadcraft-no-such-file\" c))"),
+        ("(strlen (set 'b (strcat a)))", "(setq c (strcat a)) (strlen c)"),
+        ("(setvar \"OSMODE\" (itoa 33))", "(setq c (itoa 33)) (setvar \"OSMODE\" c)"),
+    ];
+    let mut wrong = Vec::new();
+    for (expr, kept) in cases {
+        let (got, want) = (least_budget(&mut s, expr), least_budget(&mut s, kept));
+        if got != want {
+            wrong.push(format!("{expr} needs {got} bytes, {want} with the string kept"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // A string a Ctx built-in makes itself is still charged: its length, and no less.
+    s.lisp.limits.string_bytes = 1 << 16;
+    let n: u64 = ok(&mut s, "(strlen (rtos 1.5 2 2))").parse().unwrap();
+    assert_eq!(least_budget(&mut s, "(strlen (rtos 1.5 2 2))"), n);
+    ok(&mut s, "(setq b nil c nil)");
 }
