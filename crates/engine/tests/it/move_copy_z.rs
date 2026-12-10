@@ -190,7 +190,7 @@ fn move_carries_z_to_text_and_insert_attributes() {
 }
 
 /// A polyline's and a hatch's elevation is their world Z, so MOVE carries the delta there; a
-/// mirrored plan polyline stores its elevation in the opposite OCS direction.
+/// mirrored plan object stores its elevation in the opposite OCS direction.
 #[test]
 fn move_carries_z_to_planar_elevations() {
     let mut s = Session::new();
@@ -203,12 +203,8 @@ fn move_carries_z_to_planar_elevations() {
             plinegen: false,
         })
     };
-    let (a, b, c) = {
-        let d = s.doc_mut().unwrap();
-        let a = d.add(&Space::Model, Common::default(), pline(2.0)).unwrap();
-        let mirrored = Common { extrusion: Vec3::new(0.0, 0.0, -1.0), ..Common::default() };
-        let b = d.add(&Space::Model, mirrored, pline(2.0)).unwrap();
-        let hatch = EntityKind::Hatch(Hatch {
+    let hatch = |elevation: f64| {
+        EntityKind::Hatch(Hatch {
             pattern: "SOLID".into(),
             solid: true,
             loops: vec![HatchLoop {
@@ -221,16 +217,23 @@ fn move_carries_z_to_planar_elevations() {
             angle: 0.0,
             associative: false,
             style: 0,
-            elevation: 2.0,
+            elevation,
             gradient: None,
             origin: Vec2::new(0.0, 0.0),
             background: None,
             pattern_lines: Vec::new(),
-        });
-        let c = d.add(&Space::Model, Common::default(), hatch).unwrap();
-        (a, b, c)
+        })
     };
-    s.execute("move", &json!({"handles": [a.hex(), b.hex(), c.hex()], "delta": [0, 0, 3]})).unwrap();
+    let (a, b, c, e) = {
+        let d = s.doc_mut().unwrap();
+        let a = d.add(&Space::Model, Common::default(), pline(2.0)).unwrap();
+        let mirrored = Common { extrusion: Vec3::new(0.0, 0.0, -1.0), ..Common::default() };
+        let b = d.add(&Space::Model, mirrored.clone(), pline(2.0)).unwrap();
+        let c = d.add(&Space::Model, Common::default(), hatch(2.0)).unwrap();
+        let e = d.add(&Space::Model, mirrored, hatch(2.0)).unwrap();
+        (a, b, c, e)
+    };
+    s.execute("move", &json!({"handles": [a.hex(), b.hex(), c.hex(), e.hex()], "delta": [0, 0, 3]})).unwrap();
     let d = s.doc().unwrap();
     let elevation = |h: Handle| match &d.entity(h).unwrap().kind {
         EntityKind::LwPolyline(p) => p.elevation,
@@ -240,6 +243,7 @@ fn move_carries_z_to_planar_elevations() {
     assert_eq!(elevation(a), 5.0, "a polyline's elevation is its world Z");
     assert_eq!(elevation(b), -1.0, "a mirrored plan polyline still rises in world Z: -(-1) = 2 + 3");
     assert_eq!(elevation(c), 5.0, "a hatch's elevation is its world Z");
+    assert_eq!(elevation(e), -1.0, "a mirrored plan hatch rises in world Z too: -(-1) = 2 + 3");
 }
 
 /// An attribute's multiline text and a multileader's block content move by `dz` with the rest.

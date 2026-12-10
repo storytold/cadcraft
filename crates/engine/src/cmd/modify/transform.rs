@@ -6,28 +6,26 @@ use super::{Entity, Handle, Mat3, Result, Session, Value, Vec2, bad, bool_or, er
 // ---------------- core operations ----------------
 
 pub(crate) fn transform_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
-    refuse_ole_frames(s, hs, m, copy)?;
-    edit_entities(s, hs, copy, |e| {
-        e.kind.transform(m);
-        e.common.transform_moves(m);
-    })
+    transform_entities_dz(s, hs, m, 0.0, copy)
 }
 
 /// [`transform_entities`] with an additional translation along Z (MOVE/COPY with a Z delta).
 /// Every other caller passes 0 and leaves Z untouched.
 pub(crate) fn transform_entities_dz(s: &mut Session, hs: &[Handle], m: &Mat3, dz: f64, copy: bool) -> Result<Vec<Handle>> {
+    refuse_ole_frames(s, hs, m, copy)?;
     edit_entities(s, hs, copy, |e| {
         let kdz = entity_dz(e, dz);
         e.kind.transform_dz(m, kdz);
+        e.common.transform_moves(m);
     })
 }
 
-/// The Z delta for `e`: an `LwPolyline`'s elevation is stored in its OCS, so a mirrored plan
-/// polyline (extrusion pointing down) moves the other way in world Z.
+/// The Z delta for `e`: an `LwPolyline`'s or a `Hatch`'s elevation is stored in its OCS, so a
+/// mirrored plan object (extrusion pointing down) moves the other way in world Z.
 fn entity_dz(e: &Entity, dz: f64) -> f64 {
     let n = e.common.extrusion;
     let mirrored_plan = n.x.abs() < 1e-9 && n.y.abs() < 1e-9 && n.z < 0.0;
-    if mirrored_plan && matches!(e.kind, cadcraft_doc::EntityKind::LwPolyline(_)) { -dz } else { dz }
+    if mirrored_plan && matches!(e.kind, EntityKind::LwPolyline(_) | EntityKind::Hatch(_)) { -dz } else { dz }
 }
 
 /// MIRROR's default hatch policy retains the fill direction while reflecting its boundary.
