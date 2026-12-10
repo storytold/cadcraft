@@ -81,9 +81,12 @@ pub struct PdfOptions {
     /// Flate-compress the content stream.
     pub compress: bool,
     pub title: String,
-    /// Model space only: plot this rectangle (drawing units), fitted to the printable area,
-    /// instead of the extents. Ignored for layouts.
+    /// A plot rectangle (drawing units): in model space the area to plot instead of the extents;
+    /// in a layout a window plot's corners, which override the page setup's saved window.
     pub window: Option<Bounds2>,
+    /// The plot area asked for this plot; `None` uses the page setup's. Model space defaults to
+    /// the extents.
+    pub plot_area: Option<paper::PlotArea>,
     /// Drawing layers become PDF layers (optional content groups). Default on.
     pub layers: bool,
     /// With `layers`: objects on layers that are off are plotted on PDF layers that start
@@ -122,6 +125,7 @@ impl Default for PdfOptions {
             compress: false,
             title: String::new(),
             window: None,
+            plot_area: None,
             layers: true,
             include_off_layers: false,
             links: Vec::new(),
@@ -135,8 +139,9 @@ impl Default for PdfOptions {
 
 impl PdfOptions {
     /// Parse `{paper?, width?, height?, landscape?, fit?, scale?, center?, offset?: [x,y] mm,
-    /// lineweights?, compress?, title?, window?: [[x1, y1], [x2, y2]], margins?: [l, b, r, t] (mm),
-    /// hyperlinks?: bool, plotTransparency?: bool}`.
+    /// plotArea?: layout|extents|window|display|limits, window?: [[x1, y1], [x2, y2]],
+    /// lineweights?, compress?, title?, margins?: [l, b, r, t] (mm), hyperlinks?: bool,
+    /// plotTransparency?: bool}`.
     pub fn from_json(v: &Value) -> PdfOptions {
         let num = |k: &str| v.get(k).and_then(Value::as_f64).filter(|x| x.is_finite());
         let paper_mm = match (num("width"), num("height")) {
@@ -162,6 +167,7 @@ impl PdfOptions {
             compress: v.get("compress").and_then(Value::as_bool).unwrap_or(true),
             title: v.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
             window: window(v.get("window")),
+            plot_area: v.get("plotArea").and_then(Value::as_str).and_then(paper::PlotArea::parse),
             margins: margins(v.get("margins")),
             hyperlinks: v.get("hyperlinks").and_then(Value::as_bool).unwrap_or(true),
             plot_transparency: v.get("plotTransparency").and_then(Value::as_bool),
@@ -543,38 +549,24 @@ struct SheetPage {
     label: String,
 }
 
-/// `o` with a layout's saved page setup filled in where the options don't say: its plot window,
-/// scale to fit or saved scale, and centring (#2493). Explicit options win; model space has no
-/// saved setup.
-pub(crate) fn with_saved_setup(d: &Drawing, space: &Space, o: &PdfOptions) -> PdfOptions {
-    let mut o = o.clone();
-    let Some(page) = space.layout().and_then(|n| d.layout(n)).map(|l| &l.page) else { return o };
-    // An explicit `fit: false` without a `scale` asks for the plain 1:1 plot of the sheet.
-    if o.fit == Some(false) && o.scale.is_none() {
-        o.window = None;
-        return o;
-    }
-    let saved = paper::saved_plot(page);
-    // A layout is plotted over its own sheet: only its saved window applies, not one in the options.
-    o.window = saved.window;
-    // An explicit scale beats a saved scale to fit (the scale is ignored while fitting).
-    if o.fit.is_none() && o.scale.is_none() && saved.fit {
-        o.fit = Some(true);
-    }
-    if o.scale.is_none() {
-        o.scale = saved.scale;
-    }
-    if o.center.is_none() && saved.window.is_some() {
-        o.center = Some(saved.center);
-    }
-    o
-}
-
 /// Plot one space.
 fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String)]) -> Result<SheetPage> {
-    let saved = with_saved_setup(d, space, o);
-    let o = &saved;
     let page = page_for(d, space, o)?;
+    // Why: an explicit `fit: false` with no scale asks for the plain 1:1 sheet of a layout, as the
+    // Plot dialog's unchecked "Fit to paper" always did; it is not a 1:1 of the saved window.
+    let plain = space.is_paper() && o.fit == Some(false) && o.scale.is_none();
+    let asked = if plain { Some(paper::PlotArea::Layout) } else { o.plot_area };
+    let explicit = if plain { None } else { o.window };
+    let frame = paper::resolve_plot_frame(d, space, &page, asked, explicit, None).map_err(IoError::Format)?;
+    let fit = match (o.fit, o.scale) {
+        (Some(fit), _) => fit,
+        // Why: a scale option overrides a saved "scale to fit" (the two cannot both apply).
+        (None, Some(_)) => false,
+        (None, None) => frame.fit,
+    };
+    let scale = if fit { None } else { o.scale.or(frame.scale) };
+    let center = o.center.unwrap_or(frame.center);
+    let window = frame.window;
     let unit_mm = paper::page_unit_mm(d, &page);
     let sheet = Sheet::from_page(&page, unit_mm);
     let lineweights = o.lineweights.unwrap_or(if space.is_paper() { page.lineweights } else { true });
@@ -595,22 +587,23 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
         cancel: None,
     };
     let k = unit_mm * PT_PER_MM;
-    let window = o.window.filter(|w| !w.is_empty());
-    let fit = o.fit.unwrap_or(matches!(space, Space::Model));
+    let fit_scale = plot_scale(&window.unwrap_or_else(|| d.extents(space)), &sheet, fit, scale);
     // Chord tolerance: about 0.05 mm on paper.
-    let est = plot_scale(&window.unwrap_or_else(|| d.extents(space)), &sheet, fit, o.scale);
+    let est = fit_scale;
     let tol = 0.05 / unit_mm / est.max(1e-300);
     let tolerance = if tol.is_finite() && tol > 0.0 { tol } else { ropts.tolerance };
     // Relative point sizes follow the plotted window (else the extents).
     let view_height = window.map(|w| w.height()).unwrap_or(0.0);
     let list = cadcraft_render::build_plot(d, space, &cadcraft_render::Options { tolerance, view_height, ..ropts });
     let b = window.unwrap_or(list.bounds);
-    let s = plot_scale(&b, &sheet, fit, o.scale);
+    let s = plot_scale(&b, &sheet, fit, scale);
     // A layout plotted over a window is placed like model space: the window on the printable area.
+    let framed = matches!(space, Space::Model) || window.is_some();
     let placed = fit || window.is_some() || matches!(space, Space::Model);
     let map = if placed {
-        let by = if window.is_some() { &Space::Model } else { space };
-        let (from, to) = placement(by, &b, fit, &sheet, o);
+        let mut placed_o = o.clone();
+        placed_o.center = Some(center);
+        let (from, to) = placement(framed, &b, fit, &sheet, &placed_o);
         Map { from, s, to, k }
     } else {
         Map { from: Vec2::ZERO, s, to: Vec2::ZERO, k }
@@ -634,9 +627,10 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     Ok(SheetPage { media, list, map, clip_pt, layers, links, label: sheet_name(space) })
 }
 
-/// Source and destination origins for the shared model-space PDF/PNG placement behavior.
-pub(crate) fn placement(space: &Space, bounds: &Bounds2, fit: bool, sheet: &Sheet, o: &PdfOptions) -> (Vec2, Vec2) {
-    if matches!(space, Space::Model) {
+/// Source and destination origins for the shared PDF/PNG placement of model space or a framed
+/// part of a layout (`framed`); a whole layout sheet is centred when fitted, else 1:1.
+pub(crate) fn placement(framed: bool, bounds: &Bounds2, fit: bool, sheet: &Sheet, o: &PdfOptions) -> (Vec2, Vec2) {
+    if framed {
         let from = if bounds.is_empty() {
             Vec2::ZERO
         } else if o.center.unwrap_or(true) {

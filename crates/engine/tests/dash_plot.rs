@@ -550,37 +550,25 @@ fn store_plot_area(s: &mut Session, layout: &str, area: &str, window: [f64; 4]) 
 #[test]
 fn a_layout_is_offered_the_plot_area_it_really_plots() {
     let mut s = session();
-    let dir = TempDir::new("dash-plot-layout-area");
     s.execute("pagesetup", &json!({ "layout": "Layout1", "device": "CADCraft PDF", "paper": "A4", "landscape": false })).unwrap();
-    let sheet = out(&dir, "sheet.pdf");
-    s.execute("plot", &json!({ "layout": "Layout1", "fit": false, "scale": 1, "path": sheet })).unwrap();
 
-    // A stored area that changes nothing in a plot (and a window with no size) is the sheet.
-    for (area, window) in [("extents", [0.0; 4]), ("display", [0.0; 4]), ("limits", [0.0; 4]), ("window", [0.0; 4])] {
+    // A stored area that a layout now plots is what -PLOT offers; limits is not a layout area, so
+    // the sheet is offered instead.
+    for (area, window, shown) in
+        [("extents", [0.0; 4], "Extents"), ("display", [0.0; 4], "Display"), ("limits", [0.0; 4], "Layout"), ("window", [0.0; 4], "Window")]
+    {
         store_plot_area(&mut s, "Layout1", area, window);
         s.script("-PLOT Y\nLayout1\n\n\nM P N\n").unwrap();
         let question = asked(&s);
-        assert!(question.to_lowercase().contains("plot area") && question.contains("<Layout>"), "stored {area}: {question}");
-        for other in ["E", "D", "W", "V"] {
-            let said = s.log.len();
-            s.cmdline(other).unwrap();
-            assert_eq!(asked(&s), question, "stored {area}: `{other}` is not what a layout plots");
-            assert!(s.log.len() > said, "`{other}` is told why it is refused");
-        }
-        let pdf = out(&dir, &format!("{area}.pdf"));
-        s.script(&format!("L 1=1 0,0 Y\n.\nY N N N\n{pdf}\nN Y\n")).unwrap();
-        assert!(s.current_prompt().is_none(), "stored {area}: the command ended: {:?}", s.current_prompt());
-        assert!(std::fs::read(&pdf).unwrap() == std::fs::read(&sheet).unwrap(), "stored {area}: the sheet is what is plotted");
-        assert_eq!(page(&mut s, "Layout1")["plotArea"], area, "saving answered No: the stored area stays");
+        assert!(question.to_lowercase().contains("plot area") && question.contains(&format!("<{shown}>")), "stored {area}: {question}");
+        s.input(Input::Cancel).unwrap();
     }
 
-    // A real stored window is what the plot covers: it is shown, and the sheet is refused.
+    // A real stored window is what the plot covers: it is shown as the default.
     store_plot_area(&mut s, "Layout1", "window", [0.0, 0.0, 100.0, 50.0]);
     s.script("-PLOT Y\nLayout1\n\n\nM P N\n").unwrap();
     let question = asked(&s);
     assert!(question.contains("<Window>"), "{question}");
-    s.cmdline("L").unwrap();
-    assert_eq!(asked(&s), question, "the stored window is plotted, not the sheet");
     s.input(Input::Cancel).unwrap();
 
     // -PAGESETUP shows what the file stored and keeps it unless Layout is answered.

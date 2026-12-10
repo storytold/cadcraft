@@ -71,8 +71,20 @@ fn fit_scale(b: &Bounds2, sheet: &Sheet, o: &PdfOptions) -> f64 {
 
 /// The PNG plot and the dashed runs it drew continuous because of a dash limit.
 fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
-    let o = pdf::with_saved_setup(d, space, &PdfOptions::from_json(opts));
+    let o = PdfOptions::from_json(opts);
     let (sheet, page) = sheet(d, space, &o)?;
+    let plain = space.is_paper() && o.fit == Some(false) && o.scale.is_none();
+    let asked = if plain { Some(paper::PlotArea::Layout) } else { o.plot_area };
+    let explicit = if plain { None } else { o.window };
+    let frame = paper::resolve_plot_frame(d, space, &page, asked, explicit, None).map_err(IoError::Format)?;
+    let fit = match (o.fit, o.scale) {
+        (Some(fit), _) => fit,
+        (None, Some(_)) => false,
+        (None, None) => frame.fit,
+    };
+    let scale = if fit { None } else { o.scale.or(frame.scale) };
+    let center = o.center.unwrap_or(frame.center);
+    let window = frame.window;
     let dpi = opts.get("resolution").and_then(Value::as_f64).filter(|r| r.is_finite()).unwrap_or(300.0).clamp(50.0, 2400.0);
     // Pixels per paper unit, lowered so the image stays within the caps.
     let mut k = sheet.unit_mm / 25.4 * dpi;
@@ -87,15 +99,12 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     let lineweights = o.lineweights.unwrap_or(if space.is_paper() { page.lineweights } else { true });
     let table = cadcraft_doc::plot_style_table(d, &page.plot_style_table).map(Arc::new);
     // Paper units per drawing unit: the fitted scale for model space or a fitted layout, else the
-    // `scale` option or 1:1, as PDF plots it.
-    let fit = matches!(space, Space::Model) || o.fit == Some(true);
-    let window = o.window.filter(|w| !w.is_empty());
-    // A layout over a saved window is placed like model space, the window on the printable area.
-    let placed = fit || window.is_some();
-    let est = if fit {
-        fit_scale(&window.unwrap_or_else(|| d.extents(space)), &sheet, &o)
+    // `scale` option or the page setup's, as PDF plots it.
+    let placed = fit || window.is_some() || matches!(space, Space::Model);
+    let est = if fit || window.is_some() {
+        pdf::plot_scale(&window.unwrap_or_else(|| d.extents(space)), &sheet, fit, scale)
     } else {
-        pdf::plot_scale(&Bounds2::EMPTY, &sheet, false, o.scale)
+        pdf::plot_scale(&Bounds2::EMPTY, &sheet, false, scale)
     };
     // Chord tolerance: a fifth of a pixel.
     let tolerance = (0.2 / (k * est)).max(1e-9);
@@ -104,23 +113,26 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     let mut list = cadcraft_render::build_plot(d, space, &ropts);
     let half = Vec2::new(f64::from(width), f64::from(height)) / (2.0 * k);
     let b = window.unwrap_or(list.bounds);
-    let s = if fit { fit_scale(&b, &sheet, &o) } else { est };
+    let s = pdf::plot_scale(&b, &sheet, fit, scale);
     // Plot style ends, joins and fill patterns at the plot scale, as PDF draws them (a layout's
     // are already drawn).
     cadcraft_render::pen::apply(&mut list, s * sheet.unit_mm);
-    let (from, to) = if placed {
-        // A window is placed like model space, whatever the space (as in PDF).
-        pdf::placement(if window.is_some() { &Space::Model } else { space }, &b, fit, &sheet, &o)
-    } else {
-        (Vec2::ZERO, Vec2::ZERO)
-    };
+    let framed = matches!(space, Space::Model) || window.is_some();
+    let mut placed_o = o.clone();
+    placed_o.center = Some(center);
+    let (from, to) = if placed { pdf::placement(framed, &b, fit, &sheet, &placed_o) } else { (Vec2::ZERO, Vec2::ZERO) };
     // The world point at the image centre, mapped through the same paper origin as PDF.
     let center = from + (half - to) / s;
     let view = raster::View { center, scale: k * s, width, height };
     let px_per_mm = if lineweights { (k / sheet.unit_mm) as f32 } else { 0.0 };
     let ro = raster::RasterOptions { background: Rgb(255, 255, 255), hairline: 1.0, px_per_mm, antialias: true };
     let mut pm = raster::render(&list, &view, &ro).ok_or_else(|| IoError::Format("render failed".into()))?;
-    if placed {
+    if let Some(w) = window {
+        // A window prints only its own part of the sheet, never a neighbouring title block.
+        let (x0, y0) = view.to_screen(w.min);
+        let (x1, y1) = view.to_screen(w.max);
+        raster::blank_outside_pixels(&mut pm, (x0.min(x1).into(), y0.min(y1).into()), (x0.max(x1).into(), y0.max(y1).into()));
+    } else if placed {
         // PDF clips a placed plot to the printable area: blank the rest of the sheet.
         raster::blank_outside_printable(&mut pm, &sheet.printable, k);
     }
@@ -199,23 +211,23 @@ mod tests {
         let metric = drawing();
         let metric_sheet = Sheet::from_page(&pdf::page_for(&metric, &model, &PdfOptions::default()).unwrap(), 1.0);
         let centered = PdfOptions::from_json(&json!({"center": true}));
-        assert_eq!(pdf::placement(&model, &bounds, true, &metric_sheet, &PdfOptions::default()), (bounds.center(), metric_sheet.printable.center()));
-        assert_eq!(pdf::placement(&model, &bounds, true, &metric_sheet, &centered), (bounds.center(), metric_sheet.printable.center()));
+        assert_eq!(pdf::placement(true, &bounds, true, &metric_sheet, &PdfOptions::default()), (bounds.center(), metric_sheet.printable.center()));
+        assert_eq!(pdf::placement(true, &bounds, true, &metric_sheet, &centered), (bounds.center(), metric_sheet.printable.center()));
         let moved = PdfOptions::from_json(&json!({"center": false, "offset": [10.0, 20.0]}));
-        assert_eq!(pdf::placement(&model, &bounds, true, &metric_sheet, &moved), (bounds.min, metric_sheet.printable.min + Vec2::new(10.0, 20.0)));
+        assert_eq!(pdf::placement(true, &bounds, true, &metric_sheet, &moved), (bounds.min, metric_sheet.printable.min + Vec2::new(10.0, 20.0)));
         let origin = PdfOptions::from_json(&json!({"center": false}));
-        assert_eq!(pdf::placement(&model, &bounds, true, &metric_sheet, &origin), (bounds.min, metric_sheet.printable.min));
+        assert_eq!(pdf::placement(true, &bounds, true, &metric_sheet, &origin), (bounds.min, metric_sheet.printable.min));
         let negative = PdfOptions::from_json(&json!({"center": false, "offset": [-10.0, -20.0]}));
-        assert_eq!(pdf::placement(&model, &bounds, true, &metric_sheet, &negative), (bounds.min, metric_sheet.printable.min - Vec2::new(10.0, 20.0)));
+        assert_eq!(pdf::placement(true, &bounds, true, &metric_sheet, &negative), (bounds.min, metric_sheet.printable.min - Vec2::new(10.0, 20.0)));
 
         let imperial = Drawing::new_imperial();
         let imperial_sheet = Sheet::from_page(&pdf::page_for(&imperial, &model, &PdfOptions::default()).unwrap(), 25.4);
         assert_eq!(
-            pdf::placement(&model, &bounds, true, &imperial_sheet, &moved),
+            pdf::placement(true, &bounds, true, &imperial_sheet, &moved),
             (bounds.min, imperial_sheet.printable.min + Vec2::new(10.0 / 25.4, 20.0 / 25.4))
         );
         assert_eq!(
-            pdf::placement(&model, &bounds, true, &imperial_sheet, &negative),
+            pdf::placement(true, &bounds, true, &imperial_sheet, &negative),
             (bounds.min, imperial_sheet.printable.min - Vec2::new(10.0 / 25.4, 20.0 / 25.4))
         );
     }
@@ -342,24 +354,21 @@ mod tests {
         d
     }
 
-    /// Degenerate windows, a window off the drawing, and a saved scale of 0 or not finite fall back
-    /// to the plain plot: the setup resolves to no window or scale, and PDF and PNG still plot.
+    /// Degenerate windows are a clear error, never a blank page; a saved scale of 0 or not finite
+    /// is ignored, and PDF and PNG still plot.
     #[test]
-    fn hostile_saved_setups_fall_back_and_never_panic() {
+    fn degenerate_saved_windows_are_an_error_and_bad_scales_fall_back() {
         let sp = Space::Paper("L1".into());
         let nan = f64::NAN;
         let inf = f64::INFINITY;
         for window in [[5.0, 5.0, 5.0, 40.0], [5.0, 5.0, 40.0, 5.0], [nan, 0.0, 10.0, 10.0], [0.0, 0.0, inf, 10.0]] {
             let d = saved_drawing(window, 1.0, true);
-            let o = pdf::with_saved_setup(&d, &sp, &PdfOptions::from_json(&json!({})));
-            assert!(o.window.is_none(), "{window:?}: a degenerate window is dropped, got {:?}", o.window);
-            assert!(plot(&d, &sp, &json!({})).unwrap().starts_with(b"%PDF"), "{window:?}");
-            assert!(plot(&d, &sp, &serde_json::from_str(LAYOUT_PNG).unwrap()).is_ok(), "{window:?}");
+            let e = plot(&d, &sp, &json!({})).expect_err("a degenerate window").to_string();
+            assert!(e.contains("window"), "{window:?}: {e}");
+            assert!(plot(&d, &sp, &serde_json::from_str(LAYOUT_PNG).unwrap()).is_err(), "{window:?}");
         }
         for scale in [0.0, -2.0, nan, inf] {
             let d = saved_drawing([0.0, 0.0, 100.0, 60.0], scale, false);
-            let o = pdf::with_saved_setup(&d, &sp, &PdfOptions::from_json(&json!({})));
-            assert!(o.scale.is_none(), "{scale}: an unusable saved scale is ignored");
             assert!(plot(&d, &sp, &json!({})).unwrap().starts_with(b"%PDF"), "{scale}");
             assert!(plot(&d, &sp, &serde_json::from_str(LAYOUT_PNG).unwrap()).is_ok(), "{scale}");
         }
@@ -369,17 +378,15 @@ mod tests {
         assert!(plot(&d, &sp, &serde_json::from_str(LAYOUT_PNG).unwrap()).is_ok());
     }
 
-    /// A layout with no saved setup (`PageSetup::default()`) plots as the options say: nothing is
-    /// filled in from it.
+    /// A layout with no saved setup (`PageSetup::default()`) resolves to its whole sheet, with no
+    /// window, fit or scale of its own.
     #[test]
     fn a_layout_without_saved_setup_changes_nothing() {
         let mut d = Drawing::new_metric();
         d.layouts.push(cadcraft_doc::Layout::new("L1", 3));
         let sp = Space::Paper("L1".into());
-        let given = PdfOptions::from_json(&json!({"scale": 0.5}));
-        let o = pdf::with_saved_setup(&d, &sp, &given);
-        assert_eq!((o.window, o.fit, o.scale, o.center), (None, None, Some(0.5), None));
-        let o = pdf::with_saved_setup(&d, &sp, &PdfOptions::from_json(&json!({})));
-        assert_eq!((o.window, o.fit, o.scale, o.center), (None, None, None, None));
+        let page = d.layout("L1").unwrap().page.clone();
+        let frame = paper::resolve_plot_frame(&d, &sp, &page, None, None, None).unwrap();
+        assert_eq!((frame.window, frame.fit, frame.scale, frame.center), (None, false, None, false));
     }
 }
