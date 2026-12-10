@@ -1,7 +1,6 @@
 //! The user's command alias file (#552): ALIASEDIT loads a `.pgp`-style file (`ALIAS, *COMMAND`)
 //! whose aliases add to or override the built-in ones; REINIT reads it again. The aliases are
-//! process-wide, so these tests hold the binary's one alias lock (see `alias_lock`), which the
-//! other modules that change or read them hold too.
+//! process-wide, so these tests run one at a time (the binary's one lock, `main.rs`).
 
 use std::time::{Duration, Instant};
 
@@ -10,7 +9,7 @@ use cadcraft_engine::cmd::file::MAX_ALIASES;
 use cadcraft_engine::cmd::resolve_alias;
 use serde_json::json;
 
-use crate::alias_lock::alias_lock;
+use crate::ONE_AT_A_TIME;
 use crate::temp_dir;
 
 use temp_dir::TempDir;
@@ -32,7 +31,7 @@ fn alias_prefix(count: usize) -> String {
 
 #[test]
 fn an_alias_file_adds_and_overrides_aliases() {
-    let _one = alias_lock();
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let mut s = Session::new();
     assert_eq!(resolve_alias("l"), "line");
     let r = s.execute("aliasedit", &json!({ "text": PGP })).unwrap();
@@ -63,7 +62,7 @@ fn an_alias_file_adds_and_overrides_aliases() {
 
 #[test]
 fn reinit_reads_the_alias_file_again() {
-    let _one = alias_lock();
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let dir = TempDir::new("aliases");
     let file = dir.file("mine.pgp", "ZZR, *LINE\nzzr, *RECTANG\n");
     let mut s = Session::new();
@@ -95,7 +94,7 @@ fn reinit_reads_the_alias_file_again() {
 
 #[test]
 fn valid_redefinitions_win_and_the_listing_stays_sorted() {
-    let _one = alias_lock();
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let mut s = Session::new();
     s.execute("aliasedit", &json!({ "clear": true })).unwrap();
     let text = "ZZZ,*LINE\nZza,*LINE\nzzz,*CIRCLE\nZZA,*NO_SUCH_1933\nLINE,*CIRCLE\n";
@@ -124,7 +123,7 @@ fn valid_redefinitions_win_and_the_listing_stays_sorted() {
 
 #[test]
 fn duplicates_below_the_limit_leave_room_for_another_alias() {
-    let _one = alias_lock();
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let mut s = Session::new();
     s.execute("aliasedit", &json!({ "clear": true })).unwrap();
     let mut text = alias_prefix(MAX_ALIASES - 1);
@@ -157,7 +156,7 @@ fn duplicates_below_the_limit_leave_room_for_another_alias() {
 
 #[test]
 fn a_full_file_validates_lines_before_stopping_at_the_next_valid_definition() {
-    let _one = alias_lock();
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let mut s = Session::new();
     s.execute("aliasedit", &json!({ "clear": true })).unwrap();
     let mut text = alias_prefix(MAX_ALIASES);
@@ -194,7 +193,7 @@ fn a_full_file_validates_lines_before_stopping_at_the_next_valid_definition() {
 
 #[test]
 fn the_warning_limit_does_not_stop_a_later_valid_redefinition() {
-    let _one = alias_lock();
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let mut s = Session::new();
     s.execute("aliasedit", &json!({ "clear": true })).unwrap();
     let mut text = String::from("ZZW,*LINE\n");
@@ -212,7 +211,7 @@ fn the_warning_limit_does_not_stop_a_later_valid_redefinition() {
 
 #[test]
 fn a_saved_alias_profile_restores_without_overriding_commands() {
-    let _one = alias_lock();
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let mut s = Session::new();
     s.execute("aliasedit", &json!({ "clear": true })).unwrap();
     s.execute("aliasedit", &json!({ "set": { "zzp": "qsave", "zzcmd": "line" } })).unwrap();
@@ -263,7 +262,7 @@ fn a_saved_alias_profile_restores_without_overriding_commands() {
 
 #[test]
 fn hostile_alias_files_never_panic() {
-    let _one = alias_lock();
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let mut s = Session::new();
     let long = format!("{},*LINE\n", "A".repeat(5000));
     let many: String = (0..12_000).map(|i| format!("ZZ{i},*LINE\n")).collect();

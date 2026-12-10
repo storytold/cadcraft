@@ -66,6 +66,7 @@ mod shortcut_menus;
 mod shortcuts_checked;
 mod slow_clicks;
 mod snap_tab_cycling;
+mod software_gpu;
 mod space_at_options;
 mod status_bar_toggles;
 mod style_dialogs;

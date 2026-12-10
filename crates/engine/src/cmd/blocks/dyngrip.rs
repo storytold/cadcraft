@@ -113,7 +113,7 @@ fn drawn(d: &Drawing, h: Handle) -> Vec<Entity> {
     let by_block = Common { layer: "0".into(), color: Color::ByBlock, linetype: "ByBlock".into(), lineweight: Lineweight::ByBlock, ..r.clone() };
     // The block's definitions by tag, gathered once for all the attributes (#1923).
     let defs = b.attdefs_by_tag();
-    out.extend(ins.attribs.iter().filter(|a| !a.invisible).map(|a| {
+    out.extend(ins.attribs.iter().filter(|a| a.shown()).map(|a| {
         let def = defs.get(&TagKey(&a.tag)).map(|e| &e.common);
         let own = a.props.over(def.unwrap_or(&by_block));
         let mut common = under(&own, r);
