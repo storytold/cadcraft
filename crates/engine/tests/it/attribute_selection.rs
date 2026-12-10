@@ -117,7 +117,9 @@ fn the_index_and_the_scan_select_references_alike_whatever_their_attributes() {
         let s = select::select_fence(&small, &Space::Model, &fence).contains(&r_small);
         let l = select::select_fence(&large, &Space::Model, &fence).contains(&r_large);
         assert_eq!(s, l, "{name}: fence through the attribute text");
-        assert!(!s, "{name}: the text-only fence misses the reference");
+        // A fence takes a reference across the box of the attribute text it draws (#990), and
+        // only text that is drawn: not an invisible attribute or one on a layer turned off.
+        assert_eq!(s, name == "formatted multiline", "{name}: the fence selects the reference only through drawn text");
         for (p, expected) in [(Vec2::new(100.3, 1.4), false), (Vec2::new(100.3, -300.0), false), (Vec2::new(0.5, 0.0), true)] {
             let s = select::pick(&small, &Space::Model, p, 0.05) == Some(r_small);
             let l = select::pick(&large, &Space::Model, p, 0.05) == Some(r_large);

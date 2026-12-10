@@ -442,6 +442,18 @@ fn a_reference_drawn_over_a_text_keeps_the_attribute_editor() {
     app.canvas.zoom_pending = false;
     // A taller text leaves room between its strokes, inside the box of the TEXT under it.
     with_attrib(&mut app, reference, "NO", |a| a.text.height = 1.0);
+    // A clip boundary around the whole block hides nothing, but the ordinary pick then takes the
+    // reference's text only on its strokes, not anywhere in its box (#990). Between the strokes it
+    // takes the TEXT under the reference, which leaves the order to the double-click's text hit.
+    app.session
+        .doc_mut()
+        .unwrap()
+        .modify_entity(reference, |e| {
+            if let EntityKind::Insert(i) = &mut e.kind {
+                i.clip = Some(ClipBoundary::new(vec![Vec2::new(-5.0, -5.0), Vec2::new(15.0, 10.0)]));
+            }
+        })
+        .unwrap();
     let mut h = harness(app);
     let at = between_strokes(h.state(), reference, "NO", |picked| matches!(picked, Some(EntityKind::Text(_))));
     assert!(matches!(picked_kind(h.state(), at), Some(EntityKind::Text(_))), "the TEXT is still the object a pick takes");
