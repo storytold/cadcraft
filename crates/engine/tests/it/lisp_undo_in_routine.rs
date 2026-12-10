@@ -1425,6 +1425,36 @@ fn the_guard_keeps_the_answers_the_prompt_takes() {
     assert_eq!(cadcraft_engine::lisp::value::to_text(&s.lisp_var("NAME"), true), "\"LINE.lsp\"", "the file name is the routine's value");
 }
 
+/// BEDIT started while a routine yields learns at its "Save changes?" prompt that the switch
+/// would save the block it leaves: that writes the drawing with no undo step of its own, so the
+/// answer is refused as BEDIT `{"save": true}` is, and the edit stays in the editor.
+#[test]
+fn bedit_started_while_a_routine_yields_cannot_save_the_block_it_leaves() {
+    // Blocks K and J, and the Block Editor on K with an edit not saved yet.
+    let mut s = Session::new();
+    for name in ["K", "J"] {
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        let h = *handles(&s).last().unwrap();
+        s.execute("block", &json!({ "name": name, "base": [0, 0], "handles": [h.hex()], "keep": "delete" })).unwrap();
+    }
+    s.execute("bedit", &json!({ "name": "K" })).unwrap();
+    s.execute("line", &json!({ "points": [[0, 3], [3, 3]] })).unwrap();
+    let saved_before = block_entities(&s, "K");
+    s.cmdline(YIELDING).unwrap();
+    assert!(s.lisp_busy(), "the routine gave the interface a frame");
+    s.start("bedit").unwrap();
+    s.cmdline("J").unwrap();
+    assert!(s.prompt_text().contains("Save changes"), "{}", s.prompt_text());
+    s.cmdline("Yes").unwrap();
+    assert!(s.log.last().is_some_and(|l| l.contains("busy")), "the answer was refused: {:?}", s.log);
+    assert!(s.prompt_text().contains("Save changes"), "BEDIT still asks: {}", s.prompt_text());
+    s.cancel();
+    assert_eq!(s.state().unwrap().block_editor(), Some("K"), "the editor stayed on its block");
+    assert!(s.state().unwrap().block_unsaved(), "the edit is still not saved");
+    assert_eq!(block_entities(&s, "K"), saved_before, "the block it would leave was not written");
+    finish(&mut s);
+}
+
 fn review_session_at_held_move() -> (Session, Handle, String) {
     let mut s = Session::new();
     s.execute("line", &json!({"points": [[0, 1], [10, 1]]})).unwrap();
