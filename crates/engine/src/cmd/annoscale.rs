@@ -91,25 +91,36 @@ pub(crate) fn parse_ratio(t: &str) -> Option<(f64, f64)> {
 /// Make `name` the current annotation scale (CANNOSCALE). With ANNOAUTOSCALE on, the annotative
 /// objects of model space on layers that are on, thawed and unlocked get the scale too.
 pub(crate) fn set_current(s: &mut Session, name: &str) -> Result<()> {
-    let sc = find_scale(s.doc()?, "setvar", name)?;
-    let auto = s.settings.annoautoscale;
+    let d = s.doc()?;
+    let sc = find_scale(d, "setvar", name)?;
+    let hs: Vec<Handle> = if s.settings.annoautoscale {
+        let usable = |e: &cadcraft_doc::Entity| d.layer(&e.common.layer).is_none_or(|l| l.visible() && !l.locked);
+        d.model.iter().filter(|e| gains_scale(e, &sc) && usable(e)).map(|e| e.handle).collect()
+    } else {
+        Vec::new()
+    };
+    // Taking the drawing to change it adds an Undo step, so a scale already current is left alone.
+    if hs.is_empty() && d.header.get("CANNOSCALE").and_then(|v| v.as_str()) == Some(sc.name.as_str()) {
+        return Ok(());
+    }
     let d = s.doc_mut()?;
     d.header.set_str("CANNOSCALE", &sc.name);
-    if auto {
-        let usable = |e: &cadcraft_doc::Entity| d.layer(&e.common.layer).is_none_or(|l| l.visible() && !l.locked);
-        let hs: Vec<Handle> = d.model.iter().filter(|e| is_annotative(e) && usable(e)).map(|e| e.handle).collect();
-        for h in hs {
-            add_scale(d, h, &sc);
-        }
+    for h in hs {
+        add_scale(d, h, &sc);
     }
     Ok(())
+}
+
+/// Whether adding `sc` to `e` changes it: an annotative object without that scale and with room for it.
+fn gains_scale(e: &cadcraft_doc::Entity, sc: &AnnoScale) -> bool {
+    is_annotative(e) && !e.common.supports_scale(&sc.name) && e.common.anno_scales.len() < MAX_SCALES
 }
 
 /// Add `sc` to annotative object `h`; whether it changed.
 fn add_scale(d: &mut Drawing, h: Handle, sc: &AnnoScale) -> bool {
     let mut changed = false;
     let _ = d.modify_entity(h, |e| {
-        if is_annotative(e) && !e.common.supports_scale(&sc.name) && e.common.anno_scales.len() < MAX_SCALES {
+        if gains_scale(e, sc) {
             e.common.anno_scales.push(sc.clone());
             changed = true;
         }

@@ -568,7 +568,12 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
                 .ok_or_else(bad)?;
             set_header_if_changed(s, &n, HVal::Int(i))?;
         }
-        "CONSTRAINTINFER" => s.doc_mut()?.parametric.settings.infer = as_bool(v).ok_or_else(bad)?,
+        "CONSTRAINTINFER" => {
+            let infer = as_bool(v).ok_or_else(bad)?;
+            if s.doc()?.parametric.settings.infer != infer {
+                s.doc_mut()?.parametric.settings.infer = infer;
+            }
+        }
         _ => {
             if let Some(r) = table::set(s, &n, v) {
                 return r;

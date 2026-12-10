@@ -231,6 +231,10 @@ pub(crate) fn set_current_color_value(s: &mut Session, v: &Value) -> Option<()> 
         Value::Number(n) => n.as_i64().and_then(|i| Color::parse(&i.to_string())),
         _ => None,
     }?;
+    // Taking the drawing to change it adds an Undo step, so an unchanged colour is left alone.
+    if s.doc().is_ok_and(|d| stores_current_color(d, c)) {
+        return Some(());
+    }
     let d = match s.doc_mut() {
         Ok(d) => d,
         Err(e) => {
@@ -259,16 +263,30 @@ pub(crate) fn current_color_value(d: &cadcraft_doc::Drawing) -> String {
 /// A true colour keeps its RGB in CECOLOR_RGB (which wins for new objects); any other colour must
 /// clear a stale one.
 fn set_current_color(d: &mut cadcraft_doc::Drawing, c: Color) {
-    match c {
-        Color::True(rgb) => {
-            d.header.set_i64("CECOLOR", i64::from(cadcraft_color::nearest_aci(rgb)));
-            d.header.set_i64("CECOLOR_RGB", i64::from(rgb.to_u32()));
-        }
-        other => {
-            d.header.set_i64("CECOLOR", i64::from(other.to_aci()));
+    let (aci, rgb) = color_header(c);
+    d.header.set_i64("CECOLOR", aci);
+    match rgb {
+        Some(rgb) => d.header.set_i64("CECOLOR_RGB", rgb),
+        None => {
             d.header.vars.remove("CECOLOR_RGB");
         }
     }
+}
+
+/// The CECOLOR index and CECOLOR_RGB value colour `c` is stored as (no CECOLOR_RGB for an index,
+/// ByLayer or ByBlock).
+fn color_header(c: Color) -> (i64, Option<i64>) {
+    match c {
+        Color::True(rgb) => (i64::from(cadcraft_color::nearest_aci(rgb)), Some(i64::from(rgb.to_u32()))),
+        other => (i64::from(other.to_aci()), None),
+    }
+}
+
+/// Whether the drawing already stores `c` as the current colour.
+fn stores_current_color(d: &cadcraft_doc::Drawing, c: Color) -> bool {
+    use cadcraft_doc::HVal;
+    let (aci, rgb) = color_header(c);
+    d.header.get("CECOLOR") == Some(&HVal::Int(aci)) && d.header.get("CECOLOR_RGB") == rgb.map(HVal::Int).as_ref()
 }
 
 mod linfile;

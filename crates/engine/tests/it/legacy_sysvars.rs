@@ -165,22 +165,35 @@ fn typed_setvar_still_takes_digits() {
 
 #[test]
 fn writing_the_current_header_value_keeps_the_previous_undo() {
-    for (name, value) in [("DIMASSOC", 2), ("PLINEWID", 0), ("DIMLFAC", 2), ("LUPREC", 4)] {
-        let typed_value = value.to_string();
+    let values = [
+        ("DIMASSOC", json!(2)),
+        ("PLINEWID", json!(0)),
+        ("DIMLFAC", json!(2)),
+        ("LUPREC", json!(4)),
+        ("CONSTRAINTINFER", json!(1)),
+        ("CECOLOR", json!("1")),
+        ("CANNOSCALE", json!("1:1")),
+    ];
+    for (name, value) in values {
+        // LISP takes text in quotes; the prompt takes it as typed.
+        let (lisp_value, typed_value) = match &value {
+            Value::String(t) => (format!("\"{t}\""), t.clone()),
+            v => (v.to_string(), v.to_string()),
+        };
         for route in ["Lisp", "prompt", "JSON"] {
             let mut s = Session::new();
-            assert!(setvar(&mut s, name, json!(value)));
+            assert!(setvar(&mut s, name, value.clone()));
             let before = getvar(&mut s, name);
             s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
 
             match route {
-                "Lisp" => assert!(lisp_setvar(&mut s, name, &typed_value)),
+                "Lisp" => assert!(lisp_setvar(&mut s, name, &lisp_value)),
                 "prompt" => {
                     for token in ["SETVAR", name, &typed_value] {
                         s.cmdline(token).unwrap();
                     }
                 }
-                _ => assert!(setvar(&mut s, name, json!(value))),
+                _ => assert!(setvar(&mut s, name, value.clone())),
             }
             assert_eq!(getvar(&mut s, name), before, "{name} via {route}");
             s.execute("u", &json!({})).unwrap();
