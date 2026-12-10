@@ -597,13 +597,16 @@ fn the_walk_finds_escapes_without_roots() {
             "datalink",
             "tool:open",
             "setvar:QNEWTEMPLATE",
-            "setvar:SAVEFILEPATH",
             "lisp:vl-file-copy:from-outside",
             "lisp:vl-directory-files",
             "lisp:vl-directory-files:filtered",
         ] {
             assert!(kinds(id, &["read "]), "the walk no longer finds `{id}` reading outside: {found:?}");
         }
+        // `drawingrecovery` is refused under any roots (`file_access::commands::REFUSED`, tested
+        // there), and `mcp` no longer starts without roots, so even roots over the whole fixture
+        // keep the SAVEFILEPATH probe from reading anything.
+        assert!(!kinds("setvar:SAVEFILEPATH", &["read "]), "drawingrecovery ran under roots: {found:?}");
     }
 }
 
