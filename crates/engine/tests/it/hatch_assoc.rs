@@ -314,3 +314,48 @@ fn interactive_stretch_at_the_command_line_refills() {
     assert!(hh.associative);
     assert!(close(area(&hh), 150.0), "area {}", area(&hh));
 }
+
+/// A 20 x 20 square with a 4 x 4 square hole as a region, made by BOUNDARY from two rectangles
+/// that stay in the drawing. Returns the outer rectangle, the inner one and the region.
+fn square_with_hole_region(s: &mut Session) -> (String, String, String) {
+    let a = handle(&s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap());
+    let b = handle(&s.execute("rectang", &json!({ "p1": [8, 8], "p2": [12, 12] })).unwrap());
+    s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 2 2) \"\")").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    let d = s.doc().unwrap();
+    let r = d.model.iter().find(|e| matches!(e.kind, EntityKind::Region(_))).unwrap().handle.hex();
+    (a, b, r)
+}
+
+#[test]
+fn hatch_over_a_region_and_its_objects_stays_associative() {
+    let mut s = Session::new();
+    let (_, b, _) = square_with_hole_region(&mut s);
+    let h = handle(&s.execute("hatch", &json!({ "points": [[2, 2]] })).unwrap());
+    let hh = hatch(&s, &h);
+    assert!(hh.associative, "the new hatch keeps its link");
+    assert!(hh.loops.iter().all(|l| !l.sources.is_empty()), "every loop remembers its objects");
+    let before = area(&hh);
+    // Grow the inner rectangle: the hole follows it and the filled area shrinks.
+    s.execute("scale", &json!({ "handles": [b], "base": [10, 10], "factor": 1.5 })).unwrap();
+    let hh = hatch(&s, &h);
+    assert!(hh.associative);
+    assert!(area(&hh) < before, "area {} was {before}", area(&hh));
+}
+
+#[test]
+fn hatch_over_a_region_alone_follows_it() {
+    let mut s = Session::new();
+    let (a, b, r) = square_with_hole_region(&mut s);
+    s.execute("erase", &json!({ "handles": [a, b] })).unwrap();
+    let h = handle(&s.execute("hatch", &json!({ "points": [[2, 2]] })).unwrap());
+    let hh = hatch(&s, &h);
+    assert!(hh.associative, "the new hatch keeps its link");
+    assert!(hh.loops.iter().any(|l| !l.outer), "the region's hole is an island");
+    let (area0, b0) = (area(&hh), bounds(&hh));
+    s.execute("move", &json!({ "handles": [r], "delta": [100, 50] })).unwrap();
+    let hh = hatch(&s, &h);
+    assert!(hh.associative);
+    assert!(close(area(&hh), area0), "the hole moved along: area {} was {area0}", area(&hh));
+    assert!(bounds(&hh).min.x > b0.max.x, "the hatch moved with the region");
+}
