@@ -599,10 +599,20 @@ fn data_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
     });
 }
 
+/// A painted value: with `combo`, a drop-down header the caller opens on click; otherwise a
+/// read-only value, exposed to assistive technology as a read-only text field holding `text`
+/// and named by its row's label (`data_row`).
 fn value_box(ui: &mut egui::Ui, text: &str, combo: bool, enabled: bool) -> egui::Response {
     let t = Tokens::get();
     let w = ui.available_width() - 10.0;
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 20.0), if combo { Sense::click() } else { Sense::hover() });
+    if !combo {
+        ui.ctx().accesskit_node_builder(resp.id, |node| {
+            node.set_role(egui::accesskit::Role::TextInput);
+            node.set_value(text);
+            node.set_read_only();
+        });
+    }
     ui.painter().rect_filled(rect, 2.0, if enabled { t.control } else { t.panel });
     if !enabled {
         ui.painter().rect_stroke(rect, 2.0, Stroke::new(1.0, t.control), egui::StrokeKind::Inside);
@@ -618,6 +628,17 @@ fn value_box(ui: &mut egui::Ui, text: &str, combo: bool, enabled: bool) -> egui:
         icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.right() - 10.0, rect.center().y), vec2(11.0, 11.0)), Icon::ChevronDown, false);
     }
     resp
+}
+
+/// A read-only [`value_box`] with `tip` as its tooltip and accessible description. Its name
+/// stays its row's label: a tooltip set with `on_hover_text` would name it first.
+fn read_only_box(ui: &mut egui::Ui, text: &str, tip: &str) {
+    let r = value_box(ui, text, false, false);
+    ui.ctx().accesskit_node_builder(r.id, |node| node.set_description(tip));
+    r.on_hover_ui(|ui| {
+        ui.set_max_width(ui.spacing().tooltip_width);
+        ui.label(tip);
+    });
 }
 
 /// An editable numeric/text field that commits on Enter or focus loss.
@@ -761,7 +782,7 @@ fn pick_menu(ui: &mut egui::Ui, current: &str, items: impl IntoIterator<Item = S
 
 /// A greyed value with no command behind it yet: visibly inert, never a silent dead button.
 fn unavailable(ui: &mut egui::Ui, text: &str) {
-    value_box(ui, crate::i18n::t(text), false, false).on_hover_text(crate::tl!("Not available yet"));
+    read_only_box(ui, crate::i18n::t(text), crate::tl!("Not available yet"));
 }
 
 type Custom = Option<(String, Vec<cadcraft_engine::doc::dynblock::CustomProperty>)>;
@@ -781,7 +802,7 @@ fn custom_properties(ui: &egui::Ui, app: &CadApp, h: cadcraft_engine::doc::Handl
 
 /// A greyed value computed from the geometry.
 fn read_only(ui: &mut egui::Ui, text: &str) {
-    value_box(ui, crate::i18n::t(text), false, false).on_hover_text(crate::tl!("Read-only"));
+    read_only_box(ui, crate::i18n::t(text), crate::tl!("Read-only"));
 }
 
 /// The All and My halves of the Properties header's segmented control, which ends at `right`:
@@ -1003,7 +1024,6 @@ fn plot_style_table_row(
 
 /// Properties palette: the selection's common properties, or the current defaults when nothing is selected; formats lengths per drawing units and dispatches setter commands.
 pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
-    let t = Tokens::get();
     properties_header(app, ui);
     let sel = app.session.selection();
     let uid = app.session.state().ok().map(|st| st.uid);
@@ -1033,7 +1053,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
         });
         if let Some((name, description)) = edited {
             prop_row(ui, "Name", |ui| {
-                value_box(ui, &name, false, false).on_hover_text(crate::tl!("Read-only"));
+                read_only_box(ui, &name, crate::tl!("Read-only"));
             });
             prop_row(ui, "Description", |ui| {
                 if let Some(text) = edit_field(ui, ui.scope_id().with("block_description"), description) {
@@ -1205,11 +1225,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
     let mut att_set: Option<Value> = None;
     // A Properties attribute field whose pending text was discarded after a change or removal.
     let mut att_stale = false;
-    let group = |ui: &mut egui::Ui, title: &str| {
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
-        ui.painter().rect_filled(r.shrink2(vec2(6.0, 1.0)), 2.0, t.chrome_dark);
-        ui.painter().text(pos2(r.left() + 12.0, r.center().y), egui::Align2::LEFT_CENTER, crate::i18n::t(title), crate::theme::small(), t.text_dim);
-    };
+    let group = |ui: &mut egui::Ui, title: &str| group_band(ui, crate::i18n::t(title));
     group(ui, "General");
     prop_row(ui, "Color", |ui| {
         let width = (ui.available_width() - 10.0).max(0.0);
@@ -1454,12 +1470,8 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
                                 // gained a line break), but text typed while it could still waits
                                 // under this place: drop and report it, as `attr_field` does.
                                 take_stale_pending(ui, field_id(i), Some(a), &mut att_stale);
-                                let r = value_box(ui, &a.value.replace('\n', " "), false, false);
-                                r.on_hover_text(if a.editable {
-                                    crate::tl!("Multiline: edit it with Edit Attributes")
-                                } else {
-                                    crate::tl!("Constant")
-                                });
+                                let tip = if a.editable { crate::tl!("Multiline: edit it with Edit Attributes") } else { crate::tl!("Constant") };
+                                read_only_box(ui, &a.value.replace('\n', " "), tip);
                             } else if let Some(v) = attr_field(ui, field_id(i), a, &mut att_stale) {
                                 // By place: another attribute may share the tag.
                                 att_set = Some(json!({ "handle": e.handle.hex(), "at": { i.to_string(): v } }));
@@ -1697,6 +1709,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
             _ => {}
         }
     }
+    extended_data_groups(ui, sel.len(), &e.common.xdata);
     if let Some(mut p) = set {
         // A rotation is typed as shown (from ANGBASE, in the ANGDIR sense); properties.set takes it
         // from +X counterclockwise.
@@ -1722,6 +1735,57 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
     if let Some(p) = att_set {
         let _ = app.run("attedit", p);
     }
+}
+
+/// A Properties group band (General, Geometry, Custom, Attributes…), a heading named `title`
+/// and showing it as given: the caller translates what is interface text and leaves the
+/// drawing's own names as they are.
+fn group_band(ui: &mut egui::Ui, title: &str) {
+    let t = Tokens::get();
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Heading, true, title));
+    ui.painter().rect_filled(r.shrink2(vec2(6.0, 1.0)), 2.0, t.chrome_dark);
+    ui.painter().text(pos2(r.left() + 12.0, r.center().y), egui::Align2::LEFT_CENTER, title, crate::theme::small(), t.text_dim);
+}
+
+/// The selected object's extended data (xdata), read-only: one group per application, its band
+/// titled `Extended data · <application>`, and a row per group [`xdata_rows`] keeps. Shown only
+/// when `selected` is one object (several objects' xdata can't be merged into one list), and
+/// nothing is drawn for an object without xdata. Names and values are the drawing's text and
+/// are never translated.
+fn extended_data_groups(ui: &mut egui::Ui, selected: usize, xdata: &[cadcraft_engine::doc::RawTag]) {
+    if selected != 1 {
+        return;
+    }
+    for (app_name, groups) in cadcraft_engine::doc::xdata_apps(xdata) {
+        let rows = xdata_rows(groups);
+        if rows.is_empty() {
+            continue;
+        }
+        group_band(ui, &format!("{} · {app_name}", crate::i18n::t("Extended data")));
+        for (label, value) in &rows {
+            data_row(ui, label, |ui| {
+                read_only_box(ui, value, crate::tl!("Read-only"));
+            });
+        }
+    }
+}
+
+/// The rows of one application's xdata groups (its `1001` left out), as `(label, value)`:
+/// - a string (group 1000) of the form `NAME=value`, with a name that is not blank, is labelled
+///   by its name; name and value are trimmed and only the first `=` splits them;
+/// - every other group, a 1000 string without a name included, is labelled by its DXF group code
+///   and keeps its value as written, `=` and all;
+/// - list delimiters (group 1002, `{` and `}`) are left out: they hold no value of their own.
+fn xdata_rows(groups: &[cadcraft_engine::doc::RawTag]) -> Vec<(String, String)> {
+    groups
+        .iter()
+        .filter(|t| t.code != 1002)
+        .map(|t| match t.value.split_once('=') {
+            Some((k, v)) if t.code == 1000 && !k.trim().is_empty() => (k.trim().to_string(), v.trim().to_string()),
+            _ => (t.code.to_string(), t.value.clone()),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1801,6 +1865,119 @@ mod tests {
             output.textures_delta.clear();
         }
         texts
+    }
+
+    fn xtag(code: i32, value: &str) -> cadcraft_engine::doc::RawTag {
+        cadcraft_engine::doc::RawTag { code, value: value.into() }
+    }
+
+    /// A selected line carrying `xdata`, as a file from another application would bring it.
+    fn selected_line_with_xdata(xdata: Vec<cadcraft_engine::doc::RawTag>) -> CadApp {
+        let mut app = CadApp::new(Session::default(), Services::default());
+        let r = app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        let h = cadcraft_engine::doc::Handle::parse_hex(r["handles"][0].as_str().unwrap()).unwrap();
+        // Set here: commands check xdata, and a file can hold any of it.
+        app.session.doc_mut().unwrap().modify_entity(h, |e| e.common.xdata = xdata).unwrap();
+        app.run("select", json!({ "handles": [r["handles"][0].clone()] })).unwrap();
+        app
+    }
+
+    #[test]
+    fn xdata_rows_label_name_value_strings_and_codes() {
+        let rows = xdata_rows(&[
+            xtag(1000, " Line number = 6\"-P-1001 "),
+            xtag(1000, "Note=a=b"),
+            xtag(1002, "{"),
+            xtag(1000, "plain text"),
+            xtag(1000, "=no name"),
+            xtag(1000, "  =blank name"),
+            xtag(1040, "1.5"),
+            xtag(1003, "LAYER=0"),
+            xtag(1002, "}"),
+        ]);
+        let want = [
+            ("Line number", "6\"-P-1001"),
+            ("Note", "a=b"),
+            ("1000", "plain text"),
+            ("1000", "=no name"),
+            ("1000", "  =blank name"),
+            ("1040", "1.5"),
+            ("1003", "LAYER=0"),
+        ];
+        assert_eq!(rows, want.map(|(k, v)| (k.to_string(), v.to_string())));
+        assert!(xdata_rows(&[xtag(1002, "{"), xtag(1002, "}")]).is_empty());
+    }
+
+    #[test]
+    fn properties_show_a_titled_extended_data_group_per_application() {
+        let mut app = selected_line_with_xdata(vec![
+            // Groups before the first 1001 belong to no application and are not shown.
+            xtag(1000, "Orphan=lost"),
+            xtag(1001, "SMARTPID"),
+            xtag(1000, "Line number=6\"-P-1001"),
+            xtag(1000, "From=T-101"),
+            xtag(1070, "3"),
+            xtag(1001, "PLANT"),
+            xtag(1000, "Spec=A1A"),
+            // An application holding only list delimiters has nothing to show.
+            xtag(1001, "EMPTY"),
+            xtag(1002, "{"),
+            xtag(1002, "}"),
+        ]);
+        let texts = painted_texts(&mut app, properties_section);
+        for want in ["Extended data · SMARTPID", "Line number", "6\"-P-1001", "From", "T-101", "1070", "3", "Extended data · PLANT", "Spec", "A1A"]
+        {
+            assert!(texts.iter().any(|t| t == want), "`{want}` missing; painted: {texts:?}");
+        }
+        for unwanted in ["Orphan", "lost", "Extended data · EMPTY"] {
+            assert!(!texts.iter().any(|t| t == unwanted), "`{unwanted}` shown; painted: {texts:?}");
+        }
+    }
+
+    #[test]
+    fn properties_show_no_extended_data_group_without_xdata() {
+        let mut app = selected_line_with_xdata(Vec::new());
+        let texts = painted_texts(&mut app, properties_section);
+        assert!(texts.iter().any(|t| t == "General"), "painted: {texts:?}");
+        assert!(!texts.iter().any(|t| t.starts_with("Extended data")), "painted: {texts:?}");
+    }
+
+    /// Two selected objects show no xdata: their lists can't be merged into one.
+    #[test]
+    fn several_selected_objects_show_no_extended_data() {
+        let mut app = selected_line_with_xdata(vec![xtag(1001, "SMARTPID"), xtag(1000, "From=T-101")]);
+        let r = app.run("line", json!({ "points": [[0, 5], [10, 5]] })).unwrap();
+        let mut both: Vec<Value> = app.session.selection().iter().map(|h| json!(h.hex())).collect();
+        both.push(r["handles"][0].clone());
+        app.run("select", json!({ "handles": both })).unwrap();
+        assert_eq!(app.session.selection().len(), 2);
+        let texts = painted_texts(&mut app, properties_section);
+        assert!(!texts.iter().any(|t| t.starts_with("Extended data") || t == "T-101"), "painted: {texts:?}");
+    }
+
+    /// Xdata is shown, not edited: no text field holds a value, while the line's own fields do.
+    #[test]
+    fn extended_data_rows_are_read_only() {
+        use egui_kittest::kittest::NodeT;
+        let app = selected_line_with_xdata(vec![xtag(1001, "SMARTPID"), xtag(1000, "From=T-101")]);
+        let h = palette(app);
+        let value = h.get_by_value("T-101");
+        assert!(value.accesskit_node().is_read_only(), "an xdata value is editable");
+        assert_eq!(value.accesskit_node().label().as_deref(), Some("From"), "the value is named by its row's label");
+        assert_eq!(value.accesskit_node().description().as_deref(), Some("Read-only"));
+        assert!(h.query_by_role_and_label(egui::accesskit::Role::Heading, "Extended data · SMARTPID").is_some(), "the band is a heading");
+        let end_x = h.query_all_by_value("10.0000").find(|n| !n.accesskit_node().is_read_only());
+        assert!(end_x.is_some(), "the line's own fields stay editable");
+    }
+
+    /// Xdata names and application names are the drawing's text: in Spanish `To` is still `To`,
+    /// not `A`.
+    #[test]
+    fn xdata_names_are_not_translated() {
+        let mut app = selected_line_with_xdata(vec![xtag(1001, "SMARTPID"), xtag(1000, "To=P-101")]);
+        let texts = crate::i18n::with_language("es", || painted_texts(&mut app, properties_section));
+        assert!(texts.iter().any(|t| t.ends_with(" · SMARTPID")), "painted: {texts:?}");
+        assert!(texts.iter().any(|t| t == "To"), "the xdata name stays as written; painted: {texts:?}");
     }
 
     /// An attribute tag is the drawing's text: in Spanish `To` is still `To`, not `A`, while the
