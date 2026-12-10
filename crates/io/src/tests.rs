@@ -2050,7 +2050,11 @@ fn dimension_text_inside_before_roundtrips_as_cadcraft_xdata() {
 
     // Damaged TIXBEFORE xdata is ignored on read.
     let (text, _, _) = roundtrip_with(json!({ "textJust": 1, "textInside": true, Dimension::TEXT_INSIDE_BEFORE: false }));
-    for bad in [text.replacen("1000\r\nfalse\r\n", "1000\r\nbogus\r\n", 1), text.replacen("1000\r\nfalse\r\n", "1070\r\n0\r\n", 1)] {
+    for bad in [
+        text.replacen("1000\r\nfalse\r\n", "1000\r\nbogus\r\n", 1),
+        text.replacen("1000\r\nfalse\r\n", "1070\r\n0\r\n", 1),
+        text.replacen("1000\r\nTIXBEFORE\r\n1002\r\n{\r\n1000\r\nfalse\r\n1002\r\n}\r\n", "1000\r\nTIXBEFORE\r\n1002\r\n{\r\n1000\r\nnone\r\n", 1),
+    ] {
         assert_ne!(bad, text);
         let back = read_dxf(bad.as_bytes()).unwrap();
         let got = first(&back, |k| if let EntityKind::Dimension(x) = k { Some(x.clone()) } else { None });

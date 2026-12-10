@@ -489,13 +489,21 @@ fn xdata_list_body(body: &[Tag]) -> (usize, bool) {
     (body.len(), false)
 }
 
+/// The body of the first list `1000 <name>` `1002 {` … `1002 }` of an xdata run and whether a
+/// closing `1002 }` ended it. The name and opening brace are looked for together: a loose string
+/// that only reads `<name>` starts no list and does not hide a list after it.
+fn find_xdata_list<'a>(x: &'a [Tag], name: &str) -> Option<(&'a [Tag], bool)> {
+    let at = x.windows(2).position(|w| matches!(w, [n, open] if is_list_name(n, name) && is_brace(open, "{")))?;
+    let body = x.get(at + 2..)?;
+    let (len, closed) = xdata_list_body(body);
+    Some((body.get(..len)?, closed))
+}
+
 /// The groups inside the first list `1000 <name>` `1002 {` … `1002 }` of an xdata run (nested
 /// braces kept). The name and the opening brace are looked for together: a string that only
 /// reads `<name>`, with no brace after it, starts no list and does not hide a list after it.
 pub(crate) fn xdata_list<'a>(x: &'a [Tag], name: &str) -> &'a [Tag] {
-    let Some(at) = x.windows(2).position(|w| matches!(w, [n, open] if is_list_name(n, name) && is_brace(open, "{"))) else { return &[] };
-    let body = x.get(at + 2..).unwrap_or(&[]);
-    body.get(..xdata_list_body(body).0).unwrap_or(&[])
+    find_xdata_list(x, name).map_or(&[], |(body, _)| body)
 }
 
 /// Move the name strings held at brace depth `depth` or deeper from `held` to the end of `kept`,
@@ -778,7 +786,7 @@ pub(crate) fn text_inside_before_xdata(overrides: &serde_json::Map<String, Value
 /// The saved `DIMTIX` state written by [`text_inside_before_xdata`]; `None` when absent or
 /// damaged.
 pub(crate) fn read_text_inside_before(tags: &[Tag]) -> Option<Value> {
-    let list = xdata_list(xdata(tags, APP), TEXT_INSIDE_BEFORE_LIST);
+    let (list, true) = find_xdata_list(xdata(tags, APP), TEXT_INSIDE_BEFORE_LIST)? else { return None };
     let [t] = list else { return None };
     if t.code != 1000 {
         return None;
