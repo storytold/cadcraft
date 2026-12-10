@@ -168,11 +168,6 @@ pub fn bulge_from_tangent(a: Vec2, b: Vec2, tangent: Vec2) -> f64 {
 
 // ---------------- tangent circles ----------------
 
-/// The segment closest to a pick, using the actual line or arc rather than its chord.
-pub(crate) fn nearest_segment(segs: &[Segment], pick: Vec2) -> Option<Segment> {
-    segs.iter().copied().min_by(|a, b| a.closest(pick).dist(pick).total_cmp(&b.closest(pick).dist(pick)))
-}
-
 /// A tangency target: an infinite line or a full circle.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TanObj {
@@ -193,9 +188,9 @@ impl TanObj {
             EntityKind::Ray(r) | EntityKind::XLine(r) => Some(TanObj::Line(Line::new(r.base.xy(), r.base.xy() + r.dir.xy()))),
             EntityKind::LwPolyline(p) => {
                 let segs = Polyline { vertices: p.vertices.clone(), closed: p.closed }.segments();
-                let sg = nearest_segment(&segs, pick)?;
+                let sg = segs.iter().min_by(|a, b| a.closest(pick).dist(pick).total_cmp(&b.closest(pick).dist(pick)))?;
                 Some(match sg {
-                    Segment::Line(l) => TanObj::Line(l),
+                    Segment::Line(l) => TanObj::Line(*l),
                     Segment::Arc { arc, .. } => TanObj::Circle(Circle::new(arc.center, arc.radius)),
                 })
             }

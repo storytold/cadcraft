@@ -1768,6 +1768,32 @@ fn centerline_rejects_a_picked_bulge_without_changing_the_selected_straight_edge
 }
 
 #[test]
+fn centerline_rejects_a_shallow_two_vertex_arc_by_handle() {
+    let length = 1e10;
+    for bulge in [1e-10, -1e-10] {
+        let mut s = Session::new();
+        let arc = h(&s.execute("pline", &json!({"vertices": [{"p": [0, 0], "bulge": bulge}, [length, 0]]})).unwrap());
+        let straight = h(&s.execute("pline", &json!({"points": [[0, 4], [length, 4]]})).unwrap());
+        assert!(s.execute("centerline", &json!({"h1": straight, "h2": arc})).is_err(), "a half-unit sagitta is curved");
+        assert_eq!(s.doc().unwrap().model.len(), 2);
+    }
+}
+
+#[test]
+fn centerline_checks_the_bulge_of_the_picked_edge_only() {
+    let mut s = Session::new();
+    let length = 1e10;
+    let outline =
+        h(&s.execute("pline", &json!({"vertices": [[0, 0], [0, 4], [length, 4], {"p": [length, 0], "bulge": 1e-10}], "closed": true})).unwrap());
+    let straight = h(&s.execute("pline", &json!({"points": [[0, 8], [length, 8]]})).unwrap());
+    let mid = length / 2.0;
+    assert!(s.execute("centerline", &json!({"h1": outline, "p1": [mid, 0.5], "h2": straight})).is_err(), "the shallow closing arc is curved");
+    assert_eq!(s.doc().unwrap().model.len(), 2);
+    s.execute("centerline", &json!({"h1": outline, "p1": [mid, 4], "h2": straight})).unwrap();
+    assert!(matches!(last(&s), EntityKind::Line(l) if (l.a.y - 6.0).abs() < 1e-9 && (l.b.y - 6.0).abs() < 1e-9));
+}
+
+#[test]
 fn new_draw_commands_survive_garbage_input() {
     let ids = [
         "arc.sce",

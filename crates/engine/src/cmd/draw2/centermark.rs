@@ -1,8 +1,9 @@
 use super::{
-    Accept, Chain, EntityKind, Handle, Input, Interactive, Line, Prompt, Result, Session, Step, Value, Vec2, added, bad, curves, json, line, other,
+    Accept, EntityKind, Handle, Input, Interactive, Line, Prompt, Result, Session, Step, Value, Vec2, added, bad, curves, json, line, other,
     point_req, targets,
 };
-use cadcraft_geom::{EPS, Segment};
+use cadcraft_doc::LwPolyline;
+use cadcraft_geom::{EPS, bulge_to_arc};
 
 // =====================================================================================
 // CENTERMARK / CENTERLINE
@@ -40,22 +41,42 @@ fn center_mark(s: &mut Session, h: Handle) -> Result<Vec<String>> {
     Ok(vec![h1.hex(), h2.hex()])
 }
 
+/// Keep each span's source bulge alongside its chord, including the closing span.
+fn polyline_edges(polyline: &LwPolyline) -> impl Iterator<Item = (Line, f64)> + '_ {
+    let vertices = &polyline.vertices;
+    let count = if polyline.closed { vertices.len() } else { vertices.len().saturating_sub(1) };
+    vertices
+        .iter()
+        .zip(vertices.iter().cycle().skip(1))
+        .take(count)
+        .filter(|(start, end)| !(start.p.near(end.p, EPS) && start.bulge.abs() < 1e-12))
+        .map(|(start, end)| (Line::new(start.p, end.p), start.bulge))
+}
+
 fn center_line_source(s: &Session, handle: Handle, pick: Option<Vec2>) -> Result<Line> {
     let kind = &s.doc()?.entity(handle).ok_or_else(|| other("no such object"))?.kind;
     let invalid = || other("Select a line or a straight polyline segment.");
     match kind {
         EntityKind::Line(l) => Ok(Line::new(l.a.xy(), l.b.xy())),
-        EntityKind::LwPolyline(_) => {
-            let chain = Chain::of(kind).ok_or_else(invalid)?;
-            let segment = match (pick, chain.segs.as_slice()) {
-                (Some(point), segs) => curves::nearest_segment(segs, point),
-                (None, [segment]) => Some(*segment),
-                (None, _) => return Err(other("Specify a pick point for the polyline segment.")),
+        EntityKind::LwPolyline(polyline) => {
+            let mut edges = polyline_edges(polyline);
+            let edge = match pick {
+                Some(point) => edges
+                    .map(|(line, bulge)| {
+                        let closest = bulge_to_arc(line.a, line.b, bulge).map_or_else(|| line.closest(point), |(arc, _)| arc.closest(point));
+                        ((line, bulge), closest.dist(point))
+                    })
+                    .min_by(|(_, a), (_, b)| a.total_cmp(b))
+                    .map(|(edge, _)| edge),
+                None => {
+                    let edge = edges.next();
+                    if edges.next().is_some() {
+                        return Err(other("Specify a pick point for the polyline segment."));
+                    }
+                    edge
+                }
             };
-            match segment {
-                Some(Segment::Line(l)) if l.len() > EPS => Ok(l),
-                _ => Err(invalid()),
-            }
+            edge.filter(|(line, bulge)| *bulge == 0.0 && line.len() > EPS).map(|(line, _)| line).ok_or_else(invalid)
         }
         _ => Err(invalid()),
     }
