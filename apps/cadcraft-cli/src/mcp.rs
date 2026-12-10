@@ -3,23 +3,25 @@ use std::path::{Path, PathBuf};
 use super::args::{McpArgs, McpTarget};
 use super::error::{CliError, Result};
 
-/// Serve MCP on stdin and stdout: plain `mcp` against the open window while the person lets agents
-/// use CADCraft (the ArtCraft Launcher's switch with the suite's `AI-MCP` flag, Options › AI Agents ›
-/// Let AI agents use this window without it), otherwise (and with `--headless`) a headless session held to any
-/// roots given; `--connect` against an app's `--control` port.
+/// Serve MCP on stdin and stdout. Plain `mcp` (parsing made sure it has both roots) works in the
+/// open window while the person lets agents use CADCraft (the ArtCraft Launcher's switch with the
+/// suite's `AI-MCP` flag, Options › AI Agents › Let AI agents use this window without it) and the
+/// window's agent folders lie inside the roots, otherwise (and with `--headless`) in a headless
+/// session held to the roots. `--connect` works in the window that takes agents on its port,
+/// inside the agent folders the window keeps it to, and refuses to start without such a window.
 pub(crate) fn mcp(a: &McpArgs) -> Result {
     let backend: Box<dyn cadcraft_mcp::Backend> = match a.target() {
         McpTarget::Connect { addr, lazy, launch } => {
-            let remote = if lazy {
-                cadcraft_mcp::Remote::lazy(&addr, launch)
+            let refused = |why: String| CliError::McpWindow { addr: addr.clone(), why };
+            let port = addr.rsplit(':').next().and_then(|p| p.parse::<u16>().ok()).ok_or_else(|| refused("no port".into()))?;
+            let dir = config_dir(a.settings.config_dir.as_deref())
+                .ok_or_else(|| refused("there is no settings folder to find the CADCraft window in (--config-dir)".into()))?;
+            if lazy {
+                let launch = if launch { std::env::current_exe().ok().and_then(|cli| cadcraft_mcp::live::launcher(&cli)) } else { None };
+                Box::new(cadcraft_mcp::live::WindowOnPort::new(dir, port, launch))
             } else {
-                cadcraft_mcp::Remote::connect(&addr).map_err(|source| CliError::McpConnect { addr, source })?
-            };
-            // Once the bridge serves: a failed start says only why it failed.
-            eprintln!(
-                "cadcraft-cli: `mcp --connect` is deprecated and goes in a later release; plain `cadcraft-cli mcp` finds the open CADCraft window while agents may use it (Options › AI Agents)"
-            );
-            Box::new(remote)
+                Box::new(cadcraft_mcp::live::connect_window(&dir, port).map_err(refused)?)
+            }
         }
         McpTarget::Live { read_roots, write_roots, when_closed } => {
             match config_dir(a.settings.config_dir.as_deref()) {
@@ -45,7 +47,7 @@ pub(crate) fn mcp(a: &McpArgs) -> Result {
     Ok(())
 }
 
-/// A headless session held to the roots given, if any.
+/// A headless session held to the roots given.
 fn headless(read_roots: &[String], write_roots: &[String]) -> Result<Box<dyn cadcraft_mcp::Backend>> {
     let roots = cadcraft_engine::file_access::AutomationRoots::with_roots(read_roots, write_roots).map_err(CliError::AutomationRoots)?;
     Ok(Box::new(cadcraft_mcp::Headless::default().with_automation_roots(roots)))

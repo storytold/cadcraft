@@ -16,9 +16,12 @@ of `target/release/cadcraft-cli` (`cadcraft-cli.exe` on Windows); the client doe
 build folder.
 
 You don't run the server in a terminal: register it with your agent tool as a stdio MCP server, and
-the client starts it. There are two setups.
+the client starts it. `cadcraft-cli mcp` refuses to start without both `--automation-read-root DIR`
+and `--automation-write-root DIR`, the folders the agent may read from and write to, whatever the
+window's agent settings say. The one exception is `--connect PORT`, which works inside the agent
+folders of the open window that takes agents on that port. There are three setups.
 
-### In the open CADCraft window
+### In the open CADCraft window, inside your folders
 
 The agent works in the drawing you have open, and you watch it there.
 
@@ -32,14 +35,18 @@ The agent works in the drawing you have open, and you watch it there.
    can't change these settings, and an agent can't write `agent-settings.json`, the file they are
    saved in, even inside its write folder. Turning it off in one CADCraft window stops the other
    open windows too, within a few seconds.
-2. Register plain `cadcraft-cli mcp`, with no other arguments, by the binary's absolute path:
+2. Register `cadcraft-cli mcp` with both roots, by the binary's absolute path:
 
 ```json
 {
   "mcpServers": {
     "cadcraft": {
       "command": "/path/to/cadcraft-cli",
-      "args": ["mcp"]
+      "args": [
+        "mcp",
+        "--automation-read-root", "/work/project",
+        "--automation-write-root", "/work/project/out"
+      ]
     }
   }
 }
@@ -47,15 +54,34 @@ The agent works in the drawing you have open, and you watch it there.
 
 The CLI reads `agent-connection.json` before every tool call, so the configuration holds no port
 and no token and keeps working when CADCraft restarts. Agent requests in the window may open and save
-files only inside the agent folders, by default `Documents/ArtCraft/Agents/CADCraft`; the
-`agent_folders` tool names them. While CADCraft is closed, Options › AI Agents › When CADCraft is
-closed decides (`--when-closed launch|headless|error` overrides it): open CADCraft and wait for it,
-work without a window, or answer with an error that asks to open it. While agents are not allowed,
-plain `mcp` works without a window, as it always did.
+files only inside the window's agent folders (Options › AI Agents, by default
+`Documents/ArtCraft/Agents/CADCraft`), and the server uses the window only while those folders lie
+inside the roots: the read folder inside a read root or a write root, the write folder inside a
+write root. Otherwise it works without a window, inside the roots, for the rest of the MCP session.
+The `agent_folders` tool names the folders the session has. While CADCraft is closed, Options › AI
+Agents › When CADCraft is closed decides (`--when-closed launch|headless|error` overrides it): open
+CADCraft and wait for it, work without a window inside the roots, or answer with an error that asks
+to open it. While agents are not allowed, plain `mcp` works without a window, inside the roots.
 
 A session that has gone without a window stays that way for the rest of the MCP session, so the
 drawing doesn't change under the agent: letting agents in or opening CADCraft afterwards doesn't move
 it to the window. Restart the MCP client (or reconnect the server in it) to reach the window.
+
+### In the open CADCraft window, inside its agent folders (`--connect`)
+
+```sh
+cadcraft-cli mcp --connect 127.0.0.1:7979
+```
+
+`--connect HOST:PORT` needs no roots, and takes none: it works in the CADCraft window that takes
+agents on PORT, and the window holds every request to its agent folders (Options › AI Agents). Set a
+fixed **Control Port** there so the configuration can name it. The server refuses to start, and says
+why, when no window takes agents on that port: when CADCraft is closed, when agents aren't let in,
+when the window serves agents on another port, and when the app on that port was started with
+`cadcraft --control PORT`, whose control channel keeps agents inside no folders. `--lazy` reaches
+the window at the first tool call instead of at startup, and `--launch` also opens CADCraft at a call
+that finds no window and waits for it to take agents on PORT. Without an address
+`cadcraft-cli mcp --connect` exits with an error instead of falling back to a headless session.
 
 ### Without a window (`--headless`)
 
@@ -89,15 +115,6 @@ tells the agent which folders it has (`read_folder`, `write_folder`; with severa
 `read_folders` or `write_folders` lists them all) and whether files outside them are refused
 (`confined`).
 
-### `--connect` (deprecated)
-
-`cadcraft-cli mcp --connect HOST:PORT` still bridges to an app started with `--control PORT` for
-one more release, and prints a deprecation line on stderr. `--lazy` reaches
-the app at the first tool call instead of at startup, and `--launch` also opens CADCraft (macOS)
-with that control port at a call that finds nothing. Without an address `cadcraft-cli mcp --connect`
-exits with an error instead of falling back to a headless session. The `--control` server is held
-to no folders (#1585).
-
 ## Confining file access
 
 ```sh
@@ -118,9 +135,9 @@ configuration works across the suite) keep the agent to the folders you give it:
   plotter settings folder, and `render {path}`. The write root itself is refused: a save's
   temporary file would sit beside it, outside the root. A file named `agent-settings.json` (in any
   case) is refused too: it holds the consent to agents and the agent folders.
-- Give the same folder twice for both. A root left out grants none of its *own* access: a read
-  root allows no writes, while a write root still allows reads inside it (files the agent wrote it
-  can read back). Without either flag nothing changes.
+- Give the same folder twice for both. Both flags are required (without `--connect`); each grants
+  its *own* access: a read root allows no writes, while a write root also allows reads inside it
+  (files the agent wrote it can read back).
 - A path is made absolute against the server's working directory, then its links are followed: a
   file or folder link that leads out of a root is outside it. For a file that doesn't exist yet,
   its nearest existing folder's links are followed and the rest must be plain names, so `..` below
@@ -162,9 +179,10 @@ configuration works across the suite) keep the agent to the folders you give it:
 - The roots must be existing folders; a missing one stops the server with an error. Each flag
   takes one folder (`--flag <dir>` or `--flag=<dir>`) and may be given again for another.
 
-The flags confine the headless server. `--connect` with them is an error, since the server would
-otherwise talk to an app that isn't confined; the app's `--control` channel does not take them yet
-(#1585). Headless, the server writes the files itself, so every check happens here.
+The flags confine every session the server works in without a window, and the window is used only
+while its agent folders lie inside them. `--connect` with them is an error: it works inside the
+window's agent folders, which the window enforces. Headless, the server writes the files itself, so
+every check happens here.
 
 A path is checked, then opened: another program on the computer that swaps in a link between the two
 can still win that race, and a hard link can't be told from a file. Use the operating system's

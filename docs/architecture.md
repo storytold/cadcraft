@@ -84,9 +84,12 @@ name. Detail and gaps: [file-format-parity.md](file-format-parity.md).
 
 - **Control channel:** `cadcraft --control PORT` accepts JSON lines (`cmdline.input`,
   `engine.execute`, `ui.screenshot`, `ui.render` …); see [control-protocol.md](control-protocol.md).
-- **MCP:** plain `cadcraft-cli mcp` (the open window, once Options › AI Agents or, with the suite's
-  `AI-MCP` flag, the ArtCraft Launcher lets agents in),
-  `--headless` (an in-process session) or `--connect HOST:PORT` (an app started with `--control`); see
+- **MCP:** `cadcraft-cli mcp` with both `--automation-read-root` and `--automation-write-root` (the
+  open window, once Options › AI Agents or, with the suite's `AI-MCP` flag, the ArtCraft Launcher
+  lets agents in and its agent folders lie inside the roots; else a session inside the roots),
+  `--headless` with both roots (an in-process session), or `--connect HOST:PORT` without roots (the
+  window that takes agents on PORT, inside its agent folders; refused for an app started with
+  `--control`); see
   [mcp.md](mcp.md).
 - **CLI:** `cadcraft-cli run --script … --export out.png` for headless batch work. A reader that
   closes stdout early (`… | head`) drops the rest of the output but keeps the work — later

@@ -15,7 +15,8 @@ control server starts, and refuses (`unauthorized`) any request without a matchi
 is `cadcraft-control-<port>.token` in the per-user runtime directory (`$XDG_RUNTIME_DIR`, else
 `~/.cache`; `%LOCALAPPDATA%` on Windows); its path is logged at startup. A client reads the token
 from that file — which requires the desktop user's own filesystem access — and includes it on each
-line. The MCP bridge (`cadcraft-cli mcp --connect`) does this automatically.
+line. This server keeps clients inside no folders, so `cadcraft-cli mcp --connect` refuses it and
+takes only [the agent server](#the-agent-server), which keeps agents to the window's agent folders.
 
 The server checks the token only once it has read the whole line, so until a request on a
 connection has carried the right token, a line may be at most 64 KiB; a longer one gets an error
@@ -172,8 +173,9 @@ be set and is kept beside the overrides. `ACAD` data on any other object is kept
 one undo step, like any other property edit. In AutoLISP the same data is the `-3` group of `entget`, `entmod` and `entmake`
 (see [autolisp.md](autolisp.md)).
 
-The MCP server (`cadcraft-cli mcp --connect 127.0.0.1:PORT`) wraps this protocol; headless
-(`cadcraft-cli mcp --headless`) it serves a subset of them from an in-process session:
+The MCP server (`cadcraft-cli mcp`, in the open window, and `cadcraft-cli mcp --connect
+127.0.0.1:PORT`) speaks this protocol to the agent server; headless
+(`cadcraft-cli mcp --headless` with both roots) it serves a subset of them from an in-process session:
 `control.methods` lists which, and UI-only methods are refused (`ui.screenshot` answers "no UI in
 headless mode; use render"), so an agent that needs an image uses `ui.render`.
 MCP tool names are another interface: `execute` maps to `engine.execute`, `list_commands` to

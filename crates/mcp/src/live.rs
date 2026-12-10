@@ -4,7 +4,11 @@
 //! `AI-MCP` flag the ArtCraft Launcher's switch lets agents in; without it Options › AI Agents › Let
 //! AI agents use this window ([`agent_settings::consent`]). The file is read again on every tool call, so
 //! the app may start, quit or move to another port while the MCP client stays connected; the
-//! client's configuration holds no port and no token.
+//! client's configuration holds no port and no token. The CLI starts plain `mcp` only with both
+//! automation roots (AGENTS.md rule 18), and the window is used only while its agent folders lie
+//! inside them ([`window_inside`]); otherwise the session works without a window inside the roots.
+//! `mcp --connect PORT` takes no roots: it works in the window that takes agents on PORT, inside
+//! the agent folders the window keeps it to ([`connect_window`]).
 //!
 //! While agents may use the app but it is closed, Options › AI Agents › When CADCraft is closed (or
 //! `--when-closed`) decides: start the app and wait for it, work without a window, or an error that
@@ -20,7 +24,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use cadcraft_engine::agent_settings;
-use cadcraft_engine::file_access::AutomationRoots;
+use cadcraft_engine::file_access::{Access, AutomationRoots};
 use craft_control::agents::{self, AgentFolders, Consent, HeadlessFolders, Route, Window};
 use serde_json::{Value, json};
 
@@ -81,6 +85,103 @@ pub fn roots_reply(folders: &AgentFolders, roots: Option<&AutomationRoots>, conf
     answer
 }
 
+/// `None` when the window's agent folders (Options › AI Agents, saved in `dir`; `default` for an
+/// empty setting) lie inside `roots`: the window reads from its read folder and reads and writes in
+/// its write folder, so the roots must allow the same. Otherwise why not.
+pub fn window_inside(roots: &AutomationRoots, dir: &Path, default: Option<&Path>) -> Option<String> {
+    let folders = window_folders(&agent_settings::load(dir), default);
+    // A file in the write folder: the folder itself is never written.
+    let write = folders.write.iter().flat_map(|f| [(f.clone(), f.clone(), Access::Read), (f.clone(), f.join("drawing.dwg"), Access::Write)]);
+    let checks = folders.read.iter().map(|f| (f.clone(), f.clone(), Access::Read)).chain(write);
+    for (folder, path, access) in checks {
+        if let Err(e) = roots.check(&path, access) {
+            return Some(format!("the {APP_NAME} window's agent folder {} isn't inside the automation roots ({e})", folder.display()));
+        }
+    }
+    None
+}
+
+/// `cadcraft-cli mcp --connect PORT`: the open window that takes agents on `port`, with its
+/// settings in `dir`, signed in with its token. The window holds every call to its agent folders,
+/// as it holds plain `mcp`'s. `Err` says why not when no window takes agents on `port`: an app
+/// started with `cadcraft --control PORT` publishes no agent connection, since it keeps agents
+/// inside no folders, so it is never one.
+pub fn connect_window(dir: &Path, port: u16) -> Result<Remote, String> {
+    let no_folders = format!(
+        "an app started with `{APP_EXE} --control {port}` keeps agents inside no folders, so --connect takes only the port the {APP_NAME} window serves agents on while agents may use it (Options › AI Agents)"
+    );
+    let window = match agents::find_window(dir, APP_NAME)? {
+        Some(w) if w.port == port => w,
+        Some(w) => return Err(format!("the {APP_NAME} window takes agents on port {}, not {port}; {no_folders}", w.port)),
+        None => return Err(format!("no {APP_NAME} window takes agents now; {no_folders}")),
+    };
+    Remote::signed_in(&window.addr(), window.token).map_err(|e| e.to_string())
+}
+
+/// `mcp --connect PORT --lazy` (or `--launch`): [`connect_window`] at the first call instead of at
+/// startup, opening the app first with `launch` when no window takes agents on the port yet.
+pub struct WindowOnPort {
+    dir: PathBuf,
+    port: u16,
+    launch: Option<LaunchFn>,
+    launch_timeout: Duration,
+    default_folder: Option<PathBuf>,
+    remote: Option<Remote>,
+}
+
+impl WindowOnPort {
+    /// The window with its settings in `dir` that takes agents on `port`, reached at the first call.
+    pub fn new(dir: PathBuf, port: u16, launch: Option<LaunchFn>) -> Self {
+        WindowOnPort { dir, port, launch, launch_timeout: LAUNCH_TIMEOUT, default_folder: default_folder(), remote: None }
+    }
+
+    /// The window, reached (and opened, with `launch`) now if it wasn't yet.
+    fn reach(&mut self) -> Result<&mut Remote, String> {
+        let remote = match self.remote.take() {
+            Some(remote) => remote,
+            None => match (connect_window(&self.dir, self.port), &self.launch) {
+                (Ok(remote), _) => remote,
+                (Err(_), Some(launch)) => {
+                    launch().map_err(|e| format!("couldn't start {APP_NAME}: {e}"))?;
+                    let started = std::time::Instant::now();
+                    let deadline = started.checked_add(self.launch_timeout).unwrap_or(started);
+                    loop {
+                        std::thread::sleep(agents::LAUNCH_POLL);
+                        match connect_window(&self.dir, self.port) {
+                            Ok(remote) => break remote,
+                            Err(e) if std::time::Instant::now() >= deadline => {
+                                return Err(format!("{APP_NAME} was started but didn't take agents on port {} in time: {e}", self.port));
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                }
+                (Err(e), None) => return Err(e),
+            },
+        };
+        Ok(self.remote.insert(remote))
+    }
+}
+
+impl Backend for WindowOnPort {
+    fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.reach()?.call(method, params)
+    }
+    fn has_ui(&self) -> bool {
+        true
+    }
+    fn describe(&self) -> String {
+        match &self.remote {
+            Some(remote) => remote.describe(),
+            None => format!("the {APP_NAME} window that takes agents on port {}, reached at the first call", self.port),
+        }
+    }
+    fn agent_folders(&mut self) -> Result<Value, String> {
+        self.reach()?;
+        Ok(folders_reply(&window_folders(&agent_settings::load(&self.dir), self.default_folder.as_deref()), true))
+    }
+}
+
 /// What [`Live`] needs from the CLI.
 pub struct LiveConfig {
     /// The app's settings folder: its connection file, token file and agent settings.
@@ -134,12 +235,24 @@ pub struct Live {
     config_dir: PathBuf,
     default_folder: Option<PathBuf>,
     allowed: fn(&Path) -> bool,
+    /// The command's roots, which the window's agent folders must lie inside ([`window_inside`]).
+    roots: Result<Option<Arc<AutomationRoots>>, String>,
+    /// The session inside the command's roots, made when the window's folders weren't: it stays,
+    /// so the drawing doesn't move under the agent.
+    kept: Mutex<Option<Arc<Mutex<HeadlessSession>>>>,
+}
+
+/// Where one call goes: the window, or a session without one.
+enum Target {
+    Window(Arc<Mutex<Remote>>),
+    Headless(Arc<Mutex<HeadlessSession>>),
 }
 
 impl Live {
     /// The lookup with `cfg`; nothing is looked up until the first call.
     pub fn new(cfg: LiveConfig) -> Self {
         let LiveConfig { config_dir, when_closed, read_roots, write_roots, launch, launch_timeout, allowed, default_folder } = cfg;
+        let roots = AutomationRoots::with_roots(&read_roots, &write_roots);
         let consent = move |dir: &Path| Consent::new(allowed(dir), agent_settings::load(dir));
         let connect = |w: &Window| Remote::signed_in(&w.addr(), w.token.clone()).map(|r| Arc::new(Mutex::new(r))).map_err(|e| e.to_string());
         // The framework's lookup takes every read root and one write root. The first write root
@@ -159,8 +272,38 @@ impl Live {
         shared.launch = launch;
         shared.launch_timeout = launch_timeout;
         shared.default_folder = default_folder.clone();
-        Live { shared: agents::Live::new(shared), config_dir, default_folder, allowed }
+        Live { shared: agents::Live::new(shared), config_dir, default_folder, allowed, roots, kept: Mutex::new(None) }
     }
+
+    /// Where this call goes: where the lookup says, except a window whose agent folders aren't
+    /// inside the command's roots, for which the session works without a window inside the roots
+    /// from then on.
+    fn route(&self) -> Result<Target, String> {
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(session) = kept.as_ref() {
+            return Ok(Target::Headless(Arc::clone(session)));
+        }
+        match self.shared.resolve()? {
+            Route::Window(window) => {
+                let roots = self.roots.clone()?;
+                if roots.as_deref().and_then(|r| window_inside(r, &self.config_dir, self.default_folder.as_deref())).is_none() {
+                    return Ok(Target::Window(window));
+                }
+                let session = Arc::new(Mutex::new(roots_session(roots)));
+                *kept = Some(Arc::clone(&session));
+                Ok(Target::Headless(session))
+            }
+            Route::Headless(session) => Ok(Target::Headless(session)),
+        }
+    }
+}
+
+/// A session without a window held to the command's `roots`.
+fn roots_session(roots: Option<Arc<AutomationRoots>>) -> HeadlessSession {
+    let mut shown = AgentFolders::default();
+    shown.read = roots.as_ref().and_then(|r| r.read_roots().first().cloned());
+    shown.write = roots.as_ref().and_then(|r| r.write_roots().first().cloned());
+    HeadlessSession { confined: roots.is_some(), backend: Headless::default().with_automation_roots(roots.clone()), folders: shown, roots }
 }
 
 /// The headless session for `folders`. Without folders it is held to none, as `mcp` always was,
@@ -194,13 +337,16 @@ fn headless_session(
 
 impl Backend for Live {
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
-        match self.shared.resolve()? {
-            Route::Window(window) => window.lock().unwrap_or_else(PoisonError::into_inner).call(method, params),
-            Route::Headless(session) => session.lock().unwrap_or_else(PoisonError::into_inner).backend.call(method, params),
+        match self.route()? {
+            Target::Window(window) => window.lock().unwrap_or_else(PoisonError::into_inner).call(method, params),
+            Target::Headless(session) => session.lock().unwrap_or_else(PoisonError::into_inner).backend.call(method, params),
         }
     }
     /// A window may answer while agents are allowed and the session hasn't gone headless.
     fn has_ui(&self) -> bool {
+        if self.kept.lock().unwrap_or_else(PoisonError::into_inner).is_some() {
+            return false;
+        }
         match self.shared.current() {
             Some(Route::Window(_)) => true,
             Some(Route::Headless(_)) => false,
@@ -208,6 +354,9 @@ impl Backend for Live {
         }
     }
     fn describe(&self) -> String {
+        if let Some(session) = self.kept.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+            return session.lock().unwrap_or_else(PoisonError::into_inner).backend.describe();
+        }
         match self.shared.current() {
             Some(Route::Window(window)) => window.lock().unwrap_or_else(PoisonError::into_inner).describe(),
             Some(Route::Headless(session)) => session.lock().unwrap_or_else(PoisonError::into_inner).backend.describe(),
@@ -215,12 +364,12 @@ impl Backend for Live {
         }
     }
     fn agent_folders(&mut self) -> Result<Value, String> {
-        match self.shared.resolve()? {
-            Route::Window(_) => {
+        match self.route()? {
+            Target::Window(_) => {
                 let settings = agent_settings::load(&self.config_dir);
                 Ok(folders_reply(&window_folders(&settings, self.default_folder.as_deref()), true))
             }
-            Route::Headless(session) => {
+            Target::Headless(session) => {
                 let session = session.lock().unwrap_or_else(PoisonError::into_inner);
                 Ok(roots_reply(&session.folders, session.roots.as_deref(), session.confined))
             }
@@ -433,6 +582,68 @@ mod tests {
         };
         assert_eq!(chosen(&first).write_roots().len(), 2, "the command's first write root brings the second");
         assert_eq!(chosen(&own).write_roots().len(), 1, "another folder does not");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `--connect PORT` works in the window that takes agents on that port, which holds the calls
+    /// to its agent folders. Another port, or an app that publishes no agent connection (one
+    /// started with `--control`, which keeps agents inside no folders), is refused.
+    #[test]
+    fn connect_works_only_in_the_window_that_takes_agents_on_the_port() {
+        let dir = temp("connect");
+        let err = connect_window(&dir, 1).err().unwrap();
+        assert!(err.contains("no CADCraft window takes agents") && err.contains("--control 1"), "{err}");
+
+        let (port, seen) = agent_server(TOKEN);
+        publish(&dir, port, TOKEN);
+        let mut window = connect_window(&dir, port).unwrap();
+        assert_eq!(window.call("drawing.inspect", json!({})), Ok(json!({"window": true})));
+        assert!(seen.lock().unwrap().iter().any(|req| req["method"] == "drawing.inspect"));
+
+        let other = port.wrapping_add(1).max(1);
+        let err = connect_window(&dir, other).err().unwrap();
+        assert!(err.contains(&format!("takes agents on port {port}, not {other}")), "{err}");
+
+        // At the first call, the same window; its folders are the agent folders.
+        let mut lazy = WindowOnPort::new(dir.clone(), port, None);
+        lazy.default_folder = Some(dir.join("Agents"));
+        assert_eq!(lazy.call("ping", json!({})), Ok(json!({"window": true})));
+        let folders = lazy.agent_folders().unwrap();
+        assert_eq!((folders["confined"].clone(), folders["write_folder"].clone()), (json!(true), json!(dir.join("Agents").to_string_lossy())));
+        let err = WindowOnPort::new(dir.clone(), other, None).call("ping", json!({})).unwrap_err();
+        assert!(err.contains("not"), "{err}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Plain `mcp` works in the window only while its agent folders lie inside the command's
+    /// roots; otherwise it works without a window inside the roots, and stays there.
+    #[test]
+    fn the_window_is_used_only_inside_the_commands_roots() {
+        let with_roots = |dir: &Path, root: &Path| {
+            let mut cfg = LiveConfig::new(dir.to_path_buf());
+            cfg.allowed = |_| true;
+            cfg.default_folder = Some(dir.join("Agents"));
+            cfg.read_roots = vec![root.to_path_buf()];
+            cfg.write_roots = vec![root.to_path_buf()];
+            Live::new(cfg)
+        };
+        let dir = temp("roots-window");
+        let (port, _) = agent_server(TOKEN);
+        publish(&dir, port, TOKEN);
+        let mut inside = with_roots(&dir, &dir);
+        assert_eq!(inside.call("ping", json!({})), Ok(json!({"window": true})), "the agent folder lies inside the roots");
+        assert!(inside.has_ui());
+
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let mut outside = with_roots(&dir, &elsewhere);
+        assert_eq!(outside.call("ping", json!({})), Ok(json!("pong")), "the agent folder lies outside them");
+        assert!(!outside.has_ui());
+        let folders = outside.agent_folders().unwrap();
+        assert_eq!(folders["write_folder"], json!(std::fs::canonicalize(&elsewhere).unwrap().to_string_lossy()));
+        let err = outside.call("ui.render", json!({"path": dir.join("Agents").join("plan.png").to_string_lossy()})).unwrap_err();
+        assert!(err.contains("outside the write root"), "the window's folder is refused: {err}");
+        assert_eq!(outside.call("ping", json!({})), Ok(json!("pong")), "and the session stays without the window");
         let _ = std::fs::remove_dir_all(dir);
     }
 
