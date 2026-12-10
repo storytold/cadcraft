@@ -21,7 +21,7 @@ use crate::{Accept, EngineError, Input, Interactive, Picker, Prompt, Result, Ses
 
 mod arcs;
 mod assoc;
-pub(crate) use assoc::detach;
+pub(crate) use assoc::{detach, refill_erased_boundaries};
 mod edit;
 mod pick;
 use super::has_doc;
@@ -44,7 +44,10 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|s| Ok(Box::new(HatchM::new(s, false, s.lisp_program_input())))),
         // -HATCH: the command-line form, a script's too. Its own id, so a dashed start takes its
         // prompts and never the HATCH sequence above.
-        CommandSpec::new("-hatch", "Hatch", run_hatch).params(HATCH_PARAMS).interactive(|s| Ok(Box::new(HatchM::new(s, false, false)))),
+        CommandSpec::new("-hatch", "Hatch", run_hatch)
+            .alias(&["-h", "-bh"])
+            .params(HATCH_PARAMS)
+            .interactive(|s| Ok(Box::new(HatchM::new(s, false, false)))),
         CommandSpec::new("gradient", "Gradient...", run_gradient).menu(&["Draw", "Gradient..."]).alias(&["gd"]).params("{points? and/or handles?, name?: \"LINEAR\"|\"CYLINDER\"|\"CURVED\"|\"SPHERICAL\"|\"HEMISPHERICAL\" or INV… (colours swapped), color1?, color2?, angle? (degrees), centered? (default true)}").interactive(|s| Ok(Box::new(HatchM::new(s, true, false)))),
         CommandSpec::new("boundary", "Boundary...", run_boundary).menu(&["Draw", "Boundary..."]).alias(&["bo", "bpoly"]).params("{points: [[x,y]]}").interactive(|_| Ok(Box::new(BoundaryM { region: false }))),
         CommandSpec::new("region", "Region", run_region)
@@ -365,7 +368,7 @@ struct HatchSettings {
 
 impl HatchSettings {
     fn from(s: &Session, p: &Value, gradient: bool) -> Self {
-        let hdr = s.doc().map(|d| (d.header.str("HPNAME", "ANSI31"), d.header.f64("HPSCALE", 1.0), d.header.f64("HPANG", 0.0))).unwrap_or((
+        let hdr = s.try_doc().map(|d| (d.header.str("HPNAME", "ANSI31"), d.header.f64("HPSCALE", 1.0), d.header.f64("HPANG", 0.0))).unwrap_or((
             "ANSI31".into(),
             1.0,
             0.0,
@@ -378,7 +381,7 @@ impl HatchSettings {
             angle: f64_or(p, "angle", 0.0).to_radians(),
             centered: bool_or(p, "centered", true),
         });
-        let lines = s.doc().ok().and_then(|d| drawing_lines(d, &pattern)).unwrap_or_else(|| patfile::lines_for(&pattern));
+        let lines = s.try_doc().and_then(|d| drawing_lines(d, &pattern)).unwrap_or_else(|| patfile::lines_for(&pattern));
         let scale = f64_or(p, "scale", hdr.1).max(1e-9);
         HatchSettings {
             lines,
@@ -388,21 +391,21 @@ impl HatchSettings {
             angle: p.get("angle").and_then(Value::as_f64).map(f64::to_radians).unwrap_or(hdr.2),
             double: false,
             gradient: g,
-            associative: bool_or(p, "associative", s.doc().map_or(true, |d| d.header.i64("HPASSOC", 1) != 0)),
+            associative: bool_or(p, "associative", s.try_doc().is_none_or(|d| d.header.i64("HPASSOC", 1) != 0)),
             separate: bool_or(p, "separate", s.doc().is_ok_and(|d| d.header.i64("HPSEPARATE", 0) != 0)),
             origin: point_param(p, "origin").filter(|o| o.is_finite()).unwrap_or_else(|| {
-                s.doc().ok().and_then(|d| d.header.point("HPORIGIN")).map(|o| o.xy()).filter(|o| o.is_finite()).unwrap_or(Vec2::ZERO)
+                s.try_doc().and_then(|d| d.header.point("HPORIGIN")).map(|o| o.xy()).filter(|o| o.is_finite()).unwrap_or(Vec2::ZERO)
             }),
             origin_mode: if point_param(p, "origin").is_some() {
                 OriginMode::Current
             } else {
                 str_param(p, "originMode")
                     .and_then(OriginMode::parse)
-                    .unwrap_or_else(|| OriginMode::from_index(s.doc().map_or(0, |d| d.header.i64("HPORIGINMODE", 0))))
+                    .unwrap_or_else(|| OriginMode::from_index(s.try_doc().map_or(0, |d| d.header.i64("HPORIGINMODE", 0))))
             },
             style: str_param(p, "style")
                 .and_then(island_style)
-                .unwrap_or_else(|| s.doc().map_or(0, |d| d.header.i64("HPISLANDDETECTION", 0).clamp(0, 2) as u8)),
+                .unwrap_or_else(|| s.try_doc().map_or(0, |d| d.header.i64("HPISLANDDETECTION", 0).clamp(0, 2) as u8)),
         }
     }
     fn hatch(&self, mut loops: Vec<HatchLoop>) -> EntityKind {
@@ -785,7 +788,7 @@ impl HatchM {
 
     /// The angle prompt `msg` with the current angle as its default, offered as it would be typed.
     fn angle_prompt(&self, s: &Session, msg: &str) -> Prompt {
-        let (au, ap) = s.doc().map(|d| (d.header.i64("AUNITS", 0), d.header.i64("AUPREC", 0))).unwrap_or((0, 0));
+        let (au, ap) = s.try_doc().map(|d| (d.header.i64("AUNITS", 0), d.header.i64("AUPREC", 0))).unwrap_or((0, 0));
         // Offered as it would be typed: clockwise is positive when ANGDIR is 1.
         let a = if s.angle_settings().clockwise { -self.settings.angle } else { self.settings.angle };
         Prompt::new(msg, Accept::NUMBER).default(crate::units::format_angle(a, au, ap))
@@ -1372,9 +1375,11 @@ mod tests {
     fn dash_hatch_keeps_its_pick_boundary_prompts() {
         let mut s = Session::new();
         s.execute("rectang", &json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap();
-        s.cmdline("(command \"_.-hatch\")").unwrap();
-        assert!(s.prompt_text().contains("Pick internal point"), "{}", s.prompt_text());
-        s.cancel();
+        for name in ["-hatch", "-h", "-bh"] {
+            s.cmdline(&format!("(command \"_.{name}\")")).unwrap();
+            assert!(s.prompt_text().starts_with("-HATCH Pick internal point"), "{name}: {}", s.prompt_text());
+            s.cancel();
+        }
         // Typed by a person (the interface's dialog off) it is the same command line.
         s.start("hatch").unwrap();
         assert!(s.prompt_text().contains("Pick internal point"), "{}", s.prompt_text());

@@ -114,6 +114,26 @@ The existing response is unchanged: `count` is all matches, `returned` is the pa
 `entities` contains handles, layers and geometry. This query does not change selection, drawing
 contents or undo history. `entities` is a command, not a top-level protocol method.
 
+## The agent server
+
+While the ArtCraft Launcher's switch lets agents use CADCraft, the app runs a second server for them
+on `127.0.0.1` (Options › AI Agents › Control Port; 0 is any free port) and publishes it in
+`agent-connection.json` in the settings folder: `{"version", "pid", "port", "tokenFile", "app"}`.
+The token is in `agent-control.token` beside it, kept across launches. This server is the shared one
+of the Craft apps (`craft_automation::server`), so it differs from `--control`:
+
+- A connection signs in first, within 10 s: `{"id": 0, "method": "auth.challenge", "params":
+  {"clientNonce": "<hex>"}}` answers with `serverNonce` and `serverProof`, the app's proof that it
+  holds the token; the client checks it and sends `{"id": 0, "method": "auth", "params": {"proof":
+  "<hex>"}}`. Requests after that carry no `token`.
+- A request line is at most 1 MiB; a timeout reply says in its `error` whether the request can still
+  have run (`timeout: not run` is safe to send again).
+- Every request runs inside the agent folders (`docs/mcp.md`): `app.open`, `app.save`, commands that
+  read or write files, and the `path` of `ui.render` and `ui.screenshot` are refused outside them.
+
+The methods and replies are the same as below. `ui.inspect` reports the agent link under `agents`:
+`port`, `launchFlags` (`--control` manages the connection), `error`, `mcpFlag` and `allowed`.
+
 ## Extended data (xdata)
 
 Other applications' extended data travels with an entity (it is read from the file, kept on
@@ -138,7 +158,10 @@ bytes per string) are checked and a bad `xdata` changes nothing. The application
 writes from its own model (`CADCRAFT`, `AcadAnnotative`, the layer transparency and
 description applications) can't be set this way, nor can `ACAD` on a dimension, whose `ACAD`
 run holds its dimension-style overrides (set those through `textHeight`, `arrowSize` and the
-other dimension properties); `ACAD` data on any other object is kept as it is. The change is
+other dimension properties). On a leader the `DSTYLE` list of its `ACAD` run (a `1000 DSTYLE`
+group followed by `1002 {`) holds its dimension-style overrides in the same way: `ACAD` data
+with such a list is refused and nothing changes, while the rest of a leader's `ACAD` data can
+be set and is kept beside the overrides. `ACAD` data on any other object is kept as it is. The change is
 one undo step, like any other property edit. In AutoLISP the same data is the `-3` group of `entget`, `entmod` and `entmake`
 (see [autolisp.md](autolisp.md)).
 
@@ -229,7 +252,7 @@ Select a language with `engine.execute` and the UI command `ui.language`:
 {"id":1,"method":"engine.execute","params":{"command":"ui.language","params":{"lang":"uk"}}}
 ```
 
-Supported values are `auto`, `en`, `uk`, `pt-BR`, `de`, `es`, `cs`, `ru`, `fr`, `zh`, `it`, `ko`, `sv`, `ar`, `hu`, `tr`, `bs`, `el`, `ka` and `ta`.
+Supported values are `auto`, `en`, `uk`, `pt-BR`, `de`, `es`, `cs`, `ru`, `fr`, `zh`, `it`, `ko`, `sv`, `ar`, `hu`, `tr`, `bs`, `el`, `ka`, `ta`, `nl` and `pt-PT`.
 Chinese needs an installed CJK font, Arabic an installed Arabic font, Tamil an installed Tamil font
 or the `Taml` face from craft-fonts; Korean needs a font covering the Korean interface from the
 optional craft-fonts input or the operating system; Georgian needs the `Geor` face from craft-fonts (an installed font
