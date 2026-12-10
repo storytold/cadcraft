@@ -708,6 +708,7 @@ mod tests {
             folder: false,
             error: String::new(),
             focused: true,
+            assign: None,
         };
         set_temp(&ctx, POP, Pop::New(form));
         let shown = |app: &mut CadApp, ctx: &egui::Context| {
