@@ -344,6 +344,12 @@ See [ROADMAP.md](ROADMAP.md) for the stage, measured parity and the estimate of 
 > Get-FileHash .\cadcraft-<ver>-windows-x64.msi        # Windows PowerShell
 > ```
 
+**With [Homebrew](https://brew.sh)** on macOS or Linux, which keeps it current with `brew upgrade`:
+
+```sh
+brew install --cask cadcraft
+```
+
 ### Windows
 
 | Build | Installer | Portable |
