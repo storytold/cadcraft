@@ -211,12 +211,20 @@ impl EntityStore {
     /// per handle, nothing is looked up, and only the chunks that hold a changed entity are copied.
     /// Returns how many entities were changed.
     pub fn modify_each<T>(&mut self, mut take: impl FnMut(&Entity) -> Option<T>, mut put: impl FnMut(&mut Entity, T)) -> usize {
-        let mut n = 0;
-        for c in &mut self.chunks {
+        let (mut n, mut edited) = (0, false);
+        for at in 0..self.chunks.len() {
+            let Some(c) = self.chunks.get(at) else { break };
             let changes: Vec<(usize, T)> = c.items.iter().enumerate().filter_map(|(i, e)| Some((i, take(e)?))).collect();
             if changes.is_empty() {
                 continue;
             }
+            // Marked edited before the first change, as `modify` does: should `put` panic part
+            // way, the store still differs from a copy taken before.
+            if !edited {
+                self.edited();
+                edited = true;
+            }
+            let Some(c) = self.chunks.get_mut(at) else { break };
             let chunk = Arc::make_mut(c);
             for (i, v) in changes {
                 if let Some(slot) = chunk.items.get_mut(i) {
@@ -224,9 +232,6 @@ impl EntityStore {
                     n += 1;
                 }
             }
-        }
-        if n > 0 {
-            self.edited();
         }
         n
     }
