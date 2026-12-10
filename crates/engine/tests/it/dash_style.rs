@@ -52,3 +52,17 @@ fn dash_style_truetype_font_is_not_asked_vertical() {
     assert_eq!(d.text_style("Z4").expect("style created").font, "arial.ttf");
     assert_eq!(d.header.str("TEXTSTYLE", ""), "Z4");
 }
+
+#[test]
+fn dash_style_reasks_on_an_invalid_name() {
+    let mut s = Session::new();
+    let long = "a".repeat(256);
+    run(&mut s, &["-STYLE", &long]);
+    assert!(s.current_prompt().unwrap().message.contains("name of text style"), "{:?}", s.current_prompt());
+    // Entering a valid name next finishes without restarting the command.
+    run(&mut s, &["Z5", "arial.ttf", "2.5", "1", "0", "N", "N"]);
+    assert!(s.running.is_none(), "{:?}", s.current_prompt());
+    let d = s.doc().unwrap();
+    assert_eq!(d.text_style("Z5").expect("style created").font, "arial.ttf");
+    assert_eq!(d.header.str("TEXTSTYLE", ""), "Z5");
+}

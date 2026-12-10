@@ -117,9 +117,13 @@ impl Interactive for DashStyle {
                 }
             }
             Ask::Name => {
-                let name = if t.is_empty() { s.doc()?.header.str("TEXTSTYLE", "Standard") } else { t };
-                self.pick(s, &name);
-                self.ask = Ask::Font;
+                let name = if t.is_empty() { s.doc()?.header.str("TEXTSTYLE", "Standard").trim().to_string() } else { t };
+                if name.is_empty() || name.len() > 255 {
+                    s.echo("Invalid style name.");
+                } else {
+                    self.pick(s, &name);
+                    self.ask = Ask::Font;
+                }
             }
             Ask::Font => {
                 if !t.is_empty() {
