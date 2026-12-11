@@ -110,8 +110,8 @@ pub(crate) fn set_text(s: &mut Session, h: Handle, text: &str) -> Result<()> {
     }
     let mut k = curves::entity(s, h)?.kind;
     match &mut k {
-        EntityKind::Text(t) => t.value = text.to_string(),
-        EntityKind::AttDef(a) => a.text.value = text.to_string(),
+        EntityKind::Text(t) => crate::cmd::blocks::attedit::set_value(t, text.to_string()),
+        EntityKind::AttDef(a) => crate::cmd::blocks::attedit::set_value(&mut a.text, text.to_string()),
         EntityKind::MText(t) => t.contents = text.replace('\n', "\\P"),
         EntityKind::MLeader(m) if m.text.is_some() => {
             if let Some(t) = &mut m.text {

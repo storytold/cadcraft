@@ -74,11 +74,16 @@ pub(super) fn mtext_from(tags: &[Tag], c: &Common) -> MText {
     }
     let background = own.i(90).filter(|&m| (m & 0x03) != 0).map(|m| {
         let mask = (m & 0x03) as u8;
-        let color = if let Some(tc) = own.i(421) {
-            Some(cadcraft_color::Color::True(cadcraft_color::Rgb::from_u32(tc as u32)))
-        } else {
-            own.i(63).map(|aci| cadcraft_color::Color::from_aci(aci as i16))
-        };
+        // A colour under a window-fill mask (bit 2) is not written back (strict readers
+        // refuse the colour groups there), so it is dropped here instead of flipping to
+        // none on the first save.
+        let color = (mask & 0x03 == 1).then(|| {
+            if let Some(tc) = own.i(421) {
+                Some(cadcraft_color::Color::True(cadcraft_color::Rgb::from_u32(tc as u32)))
+            } else {
+                own.i(63).map(|aci| cadcraft_color::Color::from_aci(aci as i16))
+            }
+        }).flatten();
         let scale = own.fd(45, 1.5).clamp(1.0, 5.0);
         cadcraft_doc::MTextBackground { mask, color, scale }
     });
@@ -111,7 +116,10 @@ pub(super) fn text_from(t: &T) -> Text {
         5 => HAlign::Fit,
         _ => HAlign::Left,
     };
-    let v = match t.i(73).or_else(|| t.i(74)).unwrap_or(0) {
+    // Vertical alignment: TEXT carries it in group 73, ATTRIB/ATTDEF in group 74 (their
+    // 73 is the field length, written by DWG renditions ahead of the 74). Preferring 74
+    // is safe for TEXT, which has no group 74.
+    let v = match t.i(74).or_else(|| t.i(73)).unwrap_or(0) {
         1 => VAlign::Bottom,
         2 => VAlign::Middle,
         3 => VAlign::Top,
@@ -213,6 +221,15 @@ pub(super) fn attdef(tags: &[Tag], c: &mut Common) -> Attrib {
     let mut text = text_from(&own);
     if flatten_tilted(&mut text, &own) {
         c.extrusion = Vec3::Z;
+    } else {
+        // Facing down: `text_from` already mirrored the points into plan coordinates, so an
+        // axis-aligned normal is spent the same way (the writer writes neither normal nor
+        // thickness for an ATTDEF, and keeping (0,0,-1) flipped it to +Z on the first save).
+        let n = Vec3::new(own.fd(210, 0.0), own.fd(220, 0.0), own.fd(230, 1.0));
+        if n.z < 0.0 && n.x.hypot(n.y) <= 1e-3 * n.z.abs() {
+            c.thickness = -c.thickness;
+            c.extrusion = Vec3::Z;
+        }
     }
     if let Some(m) = &multiline {
         text.value.clone_from(&m.read_as);

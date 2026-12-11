@@ -69,6 +69,25 @@ pub(crate) fn map_text_groups(kind: &str, tags: &mut [Tag], f: fn(&str) -> Strin
     }
 }
 
+/// The encoded contents split into 250-character chunks for the `3` groups, never
+/// separating a caret from its letter: readers decode `^I`/`^J`/`^M`/`^ ` per string
+/// value, so a chunk ending in a lone `^` would lose the escape (the next chunk's
+/// letter reads as plain text after an escaped caret, gaining a space).
+pub(crate) fn contents_chunks(encoded: &str) -> Vec<String> {
+    let chars: Vec<char> = encoded.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let mut end = (i + 250).min(chars.len());
+        if end < chars.len() && chars[end - 1] == '^' {
+            end -= 1;
+        }
+        out.push(chars[i..end].iter().collect());
+        i = end;
+    }
+    out
+}
+
 /// Encode the contents for a DXF string: a tab as `^I`, a line feed as `^J`, a caret as `^ `;
 /// other control characters (which draw nothing) are dropped.
 pub(crate) fn encode_contents(s: &str) -> String {

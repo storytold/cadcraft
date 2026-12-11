@@ -25,6 +25,45 @@ fn read_spline(bytes: &[u8]) -> Spline {
     r
 }
 
+/// A closed fit spline read without end-tangent groups (as a DWG rendition carries it)
+/// holds the curve's own tangents where it closes, as the writer synthesizes for it on
+/// save — instead of flipping from none to some on the first save.
+#[test]
+fn closed_spline_without_tangent_groups_reads_the_curves_own() {
+    let fit = [Vec2::new(0.0, 0.0), Vec2::new(4.0, 0.0), Vec2::new(4.0, 3.0), Vec2::new(0.0, 3.0)];
+    let sp = Spline::from_fit_points_closed(&fit);
+    let mut d = Drawing::new_metric();
+    d.add(&Space::Model, Common::default(), EntityKind::Spline(sp)).unwrap();
+    let text = String::from_utf8(cadcraft_io::write(&d, "a.dxf").unwrap()).unwrap();
+    // Strip the end-tangent groups (12/22/32 and 13/23/33), as a rendition without them.
+    let lines: Vec<&str> = text.lines().collect();
+    let mut kept: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i + 1 < lines.len() {
+        let code = lines[i].trim();
+        if !matches!(code, "12" | "22" | "32" | "13" | "23" | "33") {
+            kept.push(lines[i].to_string());
+            kept.push(lines[i + 1].to_string());
+        }
+        i += 2;
+    }
+    let stripped = kept.join("\n") + "\n";
+    let r = read_spline(stripped.as_bytes());
+    assert!(r.closed && !r.wraps(), "closed fit spline as read");
+    let (lo, hi) = r.domain();
+    let want = r.unit_tangent(lo);
+    let got = r.fit_opts.start_tangent.expect("synthesized start tangent");
+    assert!(got.near(want, 1e-12), "{got:?} vs {want:?}");
+    let got_end = r.fit_opts.end_tangent.expect("synthesized end tangent");
+    assert!(got_end.near(r.unit_tangent(hi), 1e-12), "{got_end:?}");
+    // And a save writes those same tangents back.
+    let mut d2 = Drawing::new_metric();
+    d2.add(&Space::Model, Common::default(), EntityKind::Spline(r.clone())).unwrap();
+    let back = read_spline(&cadcraft_io::write(&d2, "b.dxf").unwrap());
+    assert_eq!(back.fit_opts.start_tangent, r.fit_opts.start_tangent);
+    assert_eq!(back.fit_opts.end_tangent, r.fit_opts.end_tangent);
+}
+
 #[test]
 fn closed_fit_spline_roundtrips_as_periodic() {
     let fit = [Vec2::new(0.0, 0.0), Vec2::new(4.0, 0.0), Vec2::new(4.0, 3.0), Vec2::new(0.0, 3.0)];

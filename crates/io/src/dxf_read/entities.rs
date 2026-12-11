@@ -239,7 +239,14 @@ fn lwpolyline(tags: &[Tag], c: &mut Common, t: &T) -> Option<EntityKind> {
             v.p.x = -v.p.x;
             v.bulge = -v.bulge;
         }
+        // Spent like the tilted branch: elevation and thickness are world-signed now.
+        elevation = -elevation;
+        thickness_along_z(c);
+        c.extrusion = Vec3::Z;
     }
+    // A near-axis-but-not-exact normal is kept as read: dynamic-block
+    // evaluation treats any non-Z extrusion as a tilted plane and keeps the
+    // stored vertex list, so spending it here would change evaluated shapes.
     let pl = LwPolyline { vertices: verts, closed: flags & 1 != 0, const_width: t.fd(43, 0.0), elevation, plinegen: flags & 128 != 0 };
     // A region CADCraft wrote as polylines (`dxf_region`).
     crate::dxf_region::from_polyline(tags, pl)
@@ -279,6 +286,19 @@ fn spline(t: &T) -> Spline {
     if sp.closed && !keeps_closing_tangent(&sp) {
         sp.fit_opts.start_tangent = None;
         sp.fit_opts.end_tangent = None;
+    } else if sp.closed {
+        // A closed fit spline read without tangent groups (a DWG rendition carries none)
+        // holds its curve's own tangents where it closes, as the writer synthesizes for
+        // it on save — instead of flipping from none to some on the first save.
+        let (lo, hi) = sp.domain();
+        let seam_lo = Some(sp.unit_tangent(lo)).filter(|d| *d != Vec2::ZERO);
+        let seam_hi = Some(sp.unit_tangent(hi)).filter(|d| *d != Vec2::ZERO);
+        if sp.fit_opts.start_tangent.is_none() {
+            sp.fit_opts.start_tangent = seam_lo;
+        }
+        if sp.fit_opts.end_tangent.is_none() {
+            sp.fit_opts.end_tangent = seam_hi;
+        }
     }
     sp
 }
@@ -306,10 +326,26 @@ pub(super) fn entity_with_table_budget(
     let mut c = common(&t);
     let k = match kind {
         "LINE" => EntityKind::Line(Line { a: t.p(10), b: t.p(11) }),
-        "POINT" => EntityKind::Point(Point { p: t.p(10), angle: t.fd(50, 0.0).to_radians() }),
-        "CIRCLE" => EntityKind::Circle(Circle { center: ocs(&c, t.p(10)), radius: t.fd(40, 1.0).abs() }),
-        "ARC" => EntityKind::Arc(arc(&c, &t)),
-        "ELLIPSE" => EntityKind::Ellipse(ellipse(&c, &t)),
+        "POINT" => {
+            let k = EntityKind::Point(Point { p: t.p(10), angle: t.fd(50, 0.0).to_radians() });
+            spend_extrusion(&mut c, true);
+            k
+        }
+        "CIRCLE" => {
+            let k = EntityKind::Circle(Circle { center: ocs(&c, t.p(10)), radius: t.fd(40, 1.0).abs() });
+            spend_extrusion(&mut c, true);
+            k
+        }
+        "ARC" => {
+            let k = EntityKind::Arc(arc(&c, &t));
+            spend_extrusion(&mut c, true);
+            k
+        }
+        "ELLIPSE" => {
+            let k = EntityKind::Ellipse(ellipse(&c, &t));
+            spend_extrusion(&mut c, false);
+            k
+        }
         "LWPOLYLINE" => lwpolyline(tags, &mut c, &t)?,
         "SPLINE" => EntityKind::Spline(spline(&t)),
         "HELIX" => EntityKind::Helix(helix(tags)),
@@ -338,10 +374,21 @@ pub(super) fn entity_with_table_budget(
                 tx.rotation = angle;
                 // Its points are plan coordinates now, so the plane it was drawn in is spent.
                 c.extrusion = Vec3::Z;
+            } else if n.z < 0.0 && n.x.hypot(n.y) <= 1e-3 * n.z.abs() {
+                // Mirrored by `text_from` into plan coordinates: spent the same way, with the
+                // thickness the writer would have signed for the down-facing normal.
+                thickness_along_z(&mut c);
+                c.extrusion = Vec3::Z;
+            } else {
+                spend_extrusion(&mut c, true);
             }
             EntityKind::Text(tx)
         }
-        "MTEXT" => EntityKind::MText(mtext_from(tags, &c)),
+        "MTEXT" => {
+            let k = EntityKind::MText(mtext_from(tags, &c));
+            spend_extrusion(&mut c, false);
+            k
+        }
         "ATTDEF" => EntityKind::AttDef(attdef(tags, &mut c)),
         "INSERT" => {
             // A mirrored block reference comes with extrusion (0,0,-1): its insertion point, scale,
@@ -362,6 +409,11 @@ pub(super) fn entity_with_table_budget(
                 scale.x = -scale.x;
                 rotation = -rotation;
                 col_spacing = -col_spacing;
+                // The reference is spent into its WCS form (negative x scale, no normal), as
+                // the writer writes it: keeping (0,0,-1) would flip to +Z on the first save.
+                c.extrusion = Vec3::Z;
+            } else {
+                spend_extrusion(&mut c, true);
             }
             EntityKind::Insert(Insert {
                 block: t.s(2).unwrap_or_default(),
@@ -400,7 +452,12 @@ pub(super) fn entity_with_table_budget(
                 p16: t.p(16),
                 text: mtext_dxf::decode_line(&t.s(1).unwrap_or_default()),
                 style: t.s(3).unwrap_or_else(|| "Standard".into()),
-                measurement: t.fd(42, 0.0),
+                // An absent or zero measurement is the unset sentinel (-1): the writer
+                // writes it back as-is instead of computing a value the file never had.
+                measurement: match t.f(42) {
+                    Some(v) if v != 0.0 => v,
+                    _ => -1.0,
+                },
                 text_rotation: t.fd(53, 0.0).to_radians(),
                 user_text_pos: t.i(70).unwrap_or(0) & 128 != 0,
                 block: t.s(2).filter(|s| !s.is_empty()),
@@ -410,29 +467,34 @@ pub(super) fn entity_with_table_budget(
                 marks: Default::default(),
             })
         }
-        "LEADER" => EntityKind::Leader(Leader {
-            // Each group 10 starts a vertex. Scope Y/Z to it so an omitted Z cannot
-            // shift a later vertex's elevation onto this one.
-            vertices: t
-                .all_f(10)
-                .into_iter()
-                .zip(tags.split(|tag| tag.code == 10).skip(1))
-                .map(|(x, vertex)| {
-                    let v = T(vertex);
-                    Vec3::new(x, v.fd(20, 0.0), v.fd(30, 0.0))
-                })
-                .collect(),
-            arrow: t.i(71).unwrap_or(1) != 0,
-            spline: t.i(72).unwrap_or(0) != 0,
-            style: t.s(3).unwrap_or_else(|| "Standard".into()),
-            // Its DSTYLE overrides need the file's handle maps: they follow in `entity_extras`.
-            overrides: Default::default(),
-        }),
+        "LEADER" => {
+            let k = EntityKind::Leader(Leader {
+                // Each group 10 starts a vertex. Scope Y/Z to it so an omitted Z cannot
+                // shift a later vertex's elevation onto this one.
+                vertices: t
+                    .all_f(10)
+                    .into_iter()
+                    .zip(tags.split(|tag| tag.code == 10).skip(1))
+                    .map(|(x, vertex)| {
+                        let v = T(vertex);
+                        Vec3::new(x, v.fd(20, 0.0), v.fd(30, 0.0))
+                    })
+                    .collect(),
+                arrow: t.i(71).unwrap_or(1) != 0,
+                spline: t.i(72).unwrap_or(0) != 0,
+                style: t.s(3).unwrap_or_else(|| "Standard".into()),
+                // Its DSTYLE overrides need the file's handle maps: they follow in `entity_extras`.
+                overrides: Default::default(),
+            });
+            spend_extrusion(&mut c, false);
+            k
+        }
         // Names behind handles follow in `entity_extras` and `Objects::apply`.
         "MULTILEADER" | "MLEADER" => EntityKind::MLeader(crate::dxf_mleader::read(tags)),
         "SOLID" | "TRACE" => {
             let corners = [t.p(10), t.p(11), t.p(12), if t.f(13).is_some() { t.p(13) } else { t.p(12) }];
             let corners = corners.map(|p| ocs(&c, p));
+            spend_extrusion(&mut c, true);
             if kind == "SOLID" { EntityKind::Solid(Solid { corners }) } else { EntityKind::Trace(Solid { corners }) }
         }
         "MLINE" => EntityKind::MLine(crate::dxf_mline::read_entity(tags)),
@@ -478,6 +540,17 @@ pub(super) fn entity_with_table_budget(
                 let ocs_angle = h.angle;
                 h.angle = cadcraft_geom::norm_angle(std::f64::consts::PI - h.angle);
                 super::hatch::mirror_pattern_lines(&mut h.pattern_lines, h.origin, h.scale, ocs_angle, h.angle);
+                // Spent like a tilted hatch: the elevation is the world height now, the normal gone.
+                h.elevation = -h.elevation;
+                c.extrusion = Vec3::Z;
+            }
+            // A solid fill's angle and scale are not written, and the mirroring above
+            // recomputes the angle (π − 0): hold the defaults the writer emits.
+            if let EntityKind::Hatch(h) = &mut k
+                && h.solid
+            {
+                h.angle = 0.0;
+                h.scale = 1.0;
             }
             k
         }
@@ -840,6 +913,10 @@ pub(super) fn polyline_entity(recs: &[(String, &[Tag])], i: &mut usize, t: &T) -
                 v.p.x = -v.p.x;
                 v.bulge = -v.bulge;
             }
+            // Spent like the tilted branch: elevation and thickness are world-signed now.
+            elevation = -elevation;
+            thickness_along_z(&mut c);
+            c.extrusion = Vec3::Z;
         }
         EntityKind::LwPolyline(LwPolyline {
             vertices,
@@ -976,6 +1053,28 @@ fn helix(tags: &[Tag]) -> Helix {
         constrain: HelixConstrain::from_dxf(t.i(280).unwrap_or(2)),
     }
     .sanitized()
+}
+
+/// Spend an axis-aligned extrusion the writer never writes (every kind but LINE): the
+/// entity's points are already world coordinates, so its normal is gone (+Z). A down-facing
+/// normal (`z < 0`) signed the thickness the writer writes, so it is kept on that side
+/// (`signed_thickness`); kinds the writer gives no thickness to keep theirs as read.
+/// Without this the normal flipped to +Z on the first save while the geometry stayed
+/// (round-trip report: ~290k `extrusion.z: -1 → 1`). "Axis-aligned" allows the noise a
+/// DWG normal carries (the mirrored-reference tolerance, 1e-3): the geometry-spending
+/// readers trigger on any `z < 0`, so a normal that close to the axis was spent with them.
+/// A tilted normal beyond that is kept: it is the entity's plane for a dynamic block's
+/// stretch and for AutoLISP `trans`, and the writer dropping it there is a separate,
+/// rarer loss (a few thousand in the corpus).
+fn spend_extrusion(c: &mut Common, signed_thickness: bool) {
+    let n = c.extrusion;
+    if n == Vec3::Z || n.x.hypot(n.y) > 1e-3 * n.z.abs() {
+        return;
+    }
+    if signed_thickness {
+        thickness_along_z(c);
+    }
+    c.extrusion = Vec3::Z;
 }
 
 /// A polyline drawn as seen from above gets the normal +Z: its thickness keeps the side of Z it

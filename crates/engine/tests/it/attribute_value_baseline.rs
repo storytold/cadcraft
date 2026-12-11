@@ -119,6 +119,64 @@ fn all_attribute_value_paths_refresh_small_justified_export_changes() {
     }
 }
 
+/// An attribute filled at INSERT time (or carried through ATTSYNC) with a value other than
+/// its definition's does not keep the definition's baseline start: the writer treats
+/// `insert == align_pt` as "compute on export", so the clone sites mark it that way, as
+/// ATTEDIT's value edit already does. The definition's own value keeps its imported start.
+#[test]
+fn filled_and_synced_attributes_mark_their_baseline_for_recompute() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let text = "0\nSECTION\n2\nBLOCKS\n\
+        0\nBLOCK\n2\nB\n10\n0\n20\n0\n\
+        0\nATTDEF\n8\n0\n10\n7\n20\n0\n40\n2.5\n1\nAB\n7\nSTANDARD\n72\n1\n11\n10\n21\n0\n2\nT1\n70\n8\n\
+        0\nENDBLK\n10\n0\n20\n0\n0\nENDSEC\n0\nENDSEC\n0\nEOF\n";
+    let mut s = Session::empty();
+    s.open_drawing(cadcraft_io::read_dxf(text.as_bytes()).unwrap(), "t.dxf", None);
+    let insert = |s: &mut Session, at: f64, value: &str| -> Handle {
+        let r = s.execute("insert", &json!({"name":"B","at":[at,0],"attribs":{"T1":value}})).unwrap();
+        Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap()
+    };
+    // Filled with a new value: baseline marked for recompute (insert at the alignment point).
+    let filled = insert(&mut s, 100.0, "LONGERVALUE");
+    let t = &attributes(s.doc().unwrap(), filled)[0].text;
+    assert_eq!(t.value, "LONGERVALUE");
+    assert_eq!(t.align_pt.map(|p| p.xy()), Some(cadcraft_geom::Vec2::new(110.0, 0.0)), "alignment moved with the reference");
+    assert_eq!(t.insert.xy(), t.align_pt.unwrap().xy(), "filled value must not keep the definition's baseline");
+    // Filled with the definition's own value: its imported baseline start is kept.
+    let plain = insert(&mut s, 200.0, "AB");
+    let t = &attributes(s.doc().unwrap(), plain)[0].text;
+    assert_eq!((t.insert.x, t.align_pt.unwrap().x), (207.0, 210.0), "definition value keeps its start");
+    // ATTSYNC: a carried value that differs from the definition's is marked the same way.
+    let synced = insert(&mut s, 300.0, "AB");
+    s.execute("attedit", &json!({"handle":synced.hex(),"values":{"T1":"LONGERVALUE"}})).unwrap();
+    s.execute("attsync", &json!({"handle":synced.hex()})).unwrap();
+    let t = &attributes(s.doc().unwrap(), synced)[0].text;
+    assert_eq!(t.value, "LONGERVALUE");
+    assert_eq!(t.insert.xy(), t.align_pt.unwrap().xy(), "synced value must not keep the definition's baseline");
+}
+
+/// TEXTEDIT on a justified TEXT marks its baseline for recompute the same way ATTEDIT
+/// marks an attribute's: after the edit the insertion point sits at the alignment point,
+/// so the writer computes the new value's baseline start instead of keeping the file's.
+#[test]
+fn textedit_marks_a_justified_text_baseline_for_recompute() {
+    let text = "0\nSECTION\n2\nENTITIES\n0\nTEXT\n5\n10\n8\n0\n10\n7\n20\n0\n40\n2.5\n1\nAB\n7\nSTANDARD\n72\n1\n11\n10\n21\n0\n0\nENDSEC\n0\nEOF\n";
+    let mut s = Session::empty();
+    s.open_drawing(cadcraft_io::read_dxf(text.as_bytes()).unwrap(), "t.dxf", None);
+    s.cmdline("TEXTEDIT").unwrap();
+    s.cmdline("8,0").unwrap();
+    s.cmdline("LONGERVALUE").unwrap();
+    let t = s
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .find_map(|e| if let EntityKind::Text(t) = &e.kind { Some(t) } else { None })
+        .expect("the TEXT");
+    assert_eq!(t.value, "LONGERVALUE");
+    assert_eq!(t.insert.xy(), t.align_pt.expect("alignment point").xy(), "edited text marks its baseline");
+}
+
 #[test]
 fn equal_attribute_values_preserve_an_imported_font_baseline() {
     let (mut s, a, _) = fixture();

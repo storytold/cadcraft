@@ -307,8 +307,7 @@ pub(super) fn multiline_tags(w: &mut W, a: &Attrib, attdef: bool) {
     w.f(46, 0.0);
     w.i(71, i64::from(m.attach));
     w.i(72, 5);
-    let chars: Vec<char> = crate::dxf_read::mtext_dxf::encode_contents(&m.contents).chars().collect();
-    let chunks: Vec<String> = chars.chunks(250).map(|c| c.iter().collect()).collect();
+    let chunks = crate::dxf_read::mtext_dxf::contents_chunks(&crate::dxf_read::mtext_dxf::encode_contents(&m.contents));
     let n = chunks.len();
     for (i, c) in chunks.iter().enumerate() {
         w.s(if i + 1 == n { 1 } else { 3 }, c.clone());
@@ -365,9 +364,15 @@ fn text_insert(d: &Drawing, t: &Text) -> Vec3 {
 }
 
 fn computed_text_insert(d: &Drawing, t: &Text) -> Vec3 {
+    let ts = d.text_style(&t.style).cloned().unwrap_or_default();
+    computed_insert_with_style(&ts, t)
+}
+
+/// The baseline start `t` (in `ts`'s font) is placed by, for justified text held at its
+/// alignment point. Shared with the reader, which spends it into the model on read.
+pub(crate) fn computed_insert_with_style(ts: &cadcraft_doc::TextStyle, t: &Text) -> Vec3 {
     let justified = !matches!((t.halign, t.valign), (HAlign::Left, VAlign::Baseline) | (HAlign::Aligned | HAlign::Fit, _));
     let Some(a) = t.align_pt.filter(|_| justified) else { return t.insert };
-    let ts = d.text_style(&t.style).cloned().unwrap_or_default();
     let (h, v) = cadcraft_render::text_align(t.halign, t.valign);
     let p = cadcraft_fonts::TextParams {
         insert: t.insert.xy(),
@@ -451,12 +456,53 @@ pub(super) fn text_tags(
         t
     };
     let attdef = attdef_prompt.is_some();
+    // An attribute whose stored insertion point differs from its alignment point carries the
+    // file's own baseline start (AutoCAD's font width): it is kept exactly, not re-fitted to
+    // CADCraft's font, whose widths differ by more than the closeness tolerance on short or
+    // wide-factor text (measured: ~57k ATTRIB/ATTDEF inserts moved in the round-trip report).
+    // Text made here has its insertion at its alignment point and takes the computed start
+    // below. An empty ATTRIB keeps its stored point too: it displays nothing, and the
+    // computed start of an empty string (the alignment point shifted by half the height) is
+    // not the file's point. A multiline attribute is no exception: its own groups' baseline
+    // start is the file's, and the embedded MTEXT places the lines, not this point — refitting
+    // it to CADCraft's widths only moves group 10 (measured on save of a multiline ATTRIB
+    // whose computed start drifted past tolerance when a glyph advance was corrected).
+    // A justified text whose read-time snapshot still matches (value, style and fitting
+    // inputs unchanged) carries the file's own insertion point even when it stands at its
+    // alignment point (group 10 = group 11, as some producers write centered text):
+    // re-fitting it to CADCraft's font widths moves it sideways. Text made here has no
+    // snapshot and computes; an edited text's snapshot no longer matches and computes.
+    let snap_kept = d
+        .foreign
+        .text_fits
+        .get(&source.0)
+        .and_then(|texts| texts.get(source.1))
+        .is_some_and(|(original, style)| {
+            original.value == t.value
+                && original.style == t.style
+                && original.halign == t.halign
+                && original.valign == t.valign
+                && original.oblique == t.oblique
+                && original.width_factor == t.width_factor
+                && *style == d.text_style(&t.style).cloned().unwrap_or_default()
+        });
+    let stored = snap_kept
+        || match attrib {
+        Some((_a, _)) => (!attdef && t.value.is_empty() && t.align_pt.is_some()) || t.align_pt.is_some_and(|p| p.xy() != t.insert.xy()),
+        // Plain TEXT with a stored baseline start distinct from its alignment point: the
+        // file's own, kept as an attribute's is. Text made here sits at its alignment
+        // point, and an edited text is marked the same way (`set_value`), so both compute.
+        // An empty justified TEXT keeps its stored point too, as an empty ATTRIB does:
+        // its computed start sits half a height from the alignment point the file holds.
+        None => (t.value.is_empty() && t.align_pt.is_some()) || t.align_pt.is_some_and(|p| p.xy() != t.insert.xy()),
+    };
     // An attribute definition with no default value is drawn as its tag, whatever its prompt: the
     // baseline start AutoCAD stored is judged against the tag's width too. A stored point that is
     // close to the empty text's own start is kept as it is, so the font's width of the tag never
     // moves it.
     let own = text_insert(d, t);
     let insert = match attrib {
+        _ if stored => t.insert,
         Some((a, _)) if attdef && t.value.is_empty() && own != t.insert => text_insert(d, &Text { value: a.tag.clone(), ..t.clone() }),
         _ => own,
     };

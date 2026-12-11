@@ -124,9 +124,11 @@ fn a_crossing_window_still_selects_a_text_it_touches() {
             }
             // One clear of the text's box selects nothing.
             let b = entity_bounds(s.doc().unwrap(), &e, 0);
-            // Unturned, its box reaches right of the strokes; a crossing window there, touching
-            // the box and no stroke, still selects it, as before.
-            if rotation == 0.0 {
+            // Unturned and left-justified, its box reaches right of the strokes (the estimate
+            // counts 0.9 of the height a character); a crossing window there, touching the
+            // box and no stroke, still selects it, as before. For the other justifications
+            // the box ends at or inside the strokes' edge, so no such window exists.
+            if rotation == 0.0 && justify == "L" {
                 assert!(b.max.x > ink.max.x + 0.02, "{justify}: the box reaches right of the strokes");
                 let mid = (ink.min.y + ink.max.y) / 2.0;
                 let past = Bounds2::new(Vec2::new(ink.max.x + 0.01, mid), Vec2::new(b.max.x + 0.01, mid + 0.01));

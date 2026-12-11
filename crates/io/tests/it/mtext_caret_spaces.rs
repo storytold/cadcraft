@@ -29,6 +29,11 @@ fn drawing() -> Result<(Drawing, Vec<(Handle, String)>), Box<dyn std::error::Err
     // Exercise multiple group-3 chunks and a caret at the output chunk boundary.
     cases.push(format!("{}^ C", "A".repeat(124)));
     cases.push(format!("{}^ C B", "A".repeat(260)));
+    // A tab/line-feed escape straddling the 250-char chunk boundary: splitting
+    // `^I` between chunks loses the escape when a reader decodes per value
+    // (corpus gbgh MTEXT gained a space after the tab).
+    cases.push(format!("{}\tSTANDARD BEAM", "A".repeat(249)));
+    cases.push(format!("{}\nNEXT LINE", "A".repeat(249)));
     for contents in cases {
         let kind = EntityKind::MText(MText {
             insert: Vec3::new(1.0, 2.0, 0.0),

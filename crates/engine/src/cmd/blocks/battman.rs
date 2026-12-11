@@ -122,7 +122,7 @@ fn edit(s: &mut Session, name: &str, tag: &str, c: &Change) -> Result<String> {
                     a.prompt = p.clone();
                 }
                 if let Some(v) = &c.default {
-                    a.text.value = v.clone();
+                    super::attedit::set_value(&mut a.text, v.clone());
                 }
                 if let Some(v) = c.invisible {
                     a.invisible = v;

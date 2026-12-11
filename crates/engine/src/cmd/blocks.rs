@@ -325,7 +325,9 @@ fn insert_scaled(
             if let EntityKind::Text(tt) = k {
                 t = tt;
             }
-            t.value = attedit::value_for(values, &ad.tag).unwrap_or_else(|| ad.text.value.clone());
+            // A value other than the definition's own marks its baseline for recompute on
+            // export (`set_value`): the definition's stored start belongs to its own text.
+            attedit::set_value(&mut t, attedit::value_for(values, &ad.tag).unwrap_or_else(|| ad.text.value.clone()));
             ins.attribs.push(Attrib {
                 tag: ad.tag.clone(),
                 text: t,

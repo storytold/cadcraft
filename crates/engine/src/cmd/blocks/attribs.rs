@@ -114,7 +114,9 @@ pub(super) fn synced(blk: &Block, defs: &[&Attrib], ins: &Insert) -> Vec<Attrib>
             let key = TagKey(&ad.tag);
             #[cfg(test)]
             let key = tests::MeasuredTag(key);
-            t.value = carried.get(&key).map_or_else(|| ad.text.value.clone(), |a| a.text.value.clone());
+            // As at INSERT: a carried value other than the definition's own marks its
+            // baseline for recompute on export (`set_value`).
+            super::attedit::set_value(&mut t, carried.get(&key).map_or_else(|| ad.text.value.clone(), |a| a.text.value.clone()));
             Attrib {
                 tag: ad.tag.clone(),
                 text: t,
