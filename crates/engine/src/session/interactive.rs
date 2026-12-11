@@ -812,6 +812,12 @@ impl Session {
         self.running.as_ref()?.machine.live_value(self, cursor)
     }
 
+    /// The scale factor the cursor would give at the active command's prompt (see
+    /// [`Interactive::live_factor`]).
+    pub fn live_factor(&self, cursor: Vec2) -> Option<f64> {
+        self.running.as_ref()?.machine.live_factor(self, cursor)
+    }
+
     /// What the rollover highlight shows of the object `h` under the cursor, with its properties,
     /// when the running command highlights only a part of it ([`Interactive::highlight`]: TRIM
     /// the piece a click there removes, EXTEND what it adds). `None`: the whole object.
