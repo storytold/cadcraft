@@ -71,8 +71,11 @@ pub(super) fn shift_space_cycle(app: &mut CadApp, ui: &egui::Ui, hover: Option<P
     if app.canvas.hover_cycle.as_ref().is_some_and(|(a, _, _)| a.distance(hp) > pick_px) {
         app.canvas.hover_cycle = None;
     }
-    let pressed = ui
-        .input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Space, pressed: true, modifiers, .. } if modifiers.shift)));
+    // Shift+Space while a shortcut is being recorded is the recorder's.
+    let pressed = !crate::keys::recording(ui.ctx())
+        && ui.input(|i| {
+            i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Space, pressed: true, modifiers, .. } if modifiers.shift))
+        });
     if pressed {
         // With the list open Shift+Space does nothing, and isn't Enter either.
         let next = match app.canvas.hover_cycle.take() {
