@@ -7,7 +7,7 @@ use cadcraft_color::Color;
 use cadcraft_geom::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::{EntityStore, Lineweight};
+use crate::{Drawing, EntityStore, Lineweight};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -914,6 +914,11 @@ pub struct Layout {
     /// had them; `None` for a layout CADCraft made, saved with the drawing's PSLTSCALE.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flags: Option<i64>,
+    /// The layout's block record name as the file had it (`*Paper_Space` for the active
+    /// layout, numbered `*PAPER_SPACE229` style for the others); `None` for a layout
+    /// CADCraft made, written under its layout-order name instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_name: Option<String>,
 }
 
 impl Layout {
@@ -928,6 +933,18 @@ impl Layout {
             ucs_previous: Vec::new(),
             limits: None,
             flags: None,
+            block_name: None,
+        }
+    }
+
+    /// The name this layout's block record is written under: the file's own name when read
+    /// (numbered paper-space names survive a save), else the layout-order name for its
+    /// index in [`crate::Drawing::paper_space_layouts`] (0 is the active `*Paper_Space`).
+    pub fn block_record_name(&self, index: usize) -> String {
+        match &self.block_name {
+            Some(name) if !name.is_empty() => name.clone(),
+            _ if index == 0 => "*Paper_Space".to_string(),
+            _ => format!("*Paper_Space{}", index - 1),
         }
     }
 }

@@ -96,7 +96,21 @@ pub(super) fn vport_table(w: &mut W, d: &Drawing, ext: Bounds2) {
             (r.center().rotate(-twist), if height.is_finite() { height.max(1e-6) } else { 9.0 })
         }
     };
-    let single = VportTile { min: Vec2::ZERO, max: Vec2::new(1.0, 1.0), center, height, aspect: ASPECT, twist };
+    let stored_single = d
+        .vports
+        .iter()
+        .find(|c| c.is_active() && c.tiles.len() == 1)
+        .and_then(|c| c.tiles.first());
+    let single = VportTile {
+        min: Vec2::ZERO,
+        max: Vec2::new(1.0, 1.0),
+        center,
+        height,
+        // The stored single tile's own aspect (group 41) is the saved view's
+        // display aspect; only a drawing that never stored one falls back.
+        aspect: stored_single.and_then(|t| (t.aspect.is_finite() && t.aspect > 0.0).then_some(t.aspect)).unwrap_or(ASPECT),
+        twist,
+    };
     let tiled = d.vports.iter().find(|c| c.is_active() && c.tiles.len() > 1);
     // The first `*ACTIVE` record is the one a reader takes the view from, so it carries the saved
     // view while keeping its own place on the screen and the tiles after it unchanged. Writing
