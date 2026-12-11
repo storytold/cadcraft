@@ -12,13 +12,14 @@ use crate::animation::AnimationPref;
 use crate::theme::{ThemePref, Tokens};
 
 /// The tabs: (id in the dialog name, label).
-pub(super) const TABS: [(&str, &str); 6] = [
+pub(super) const TABS: [(&str, &str); 7] = [
     ("display", "Display"),
     ("files", "Open and Save"),
     ("drafting", "Drafting"),
     ("selection", "Selection"),
     ("preferences", "User Preferences"),
     ("profiles", "Profiles"),
+    ("agents", "AI Agents"),
 ];
 
 const WIDTH: f32 = 580.0;
@@ -57,6 +58,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
                 "selection" => selection(app, ui, &mut changes),
                 "preferences" => preferences(app, ui, &mut changes),
                 "profiles" => profiles(app, ui, &mut changes),
+                "agents" => agents(app, ui),
                 _ => display(app, ui, &mut changes),
             }
             // The same height on every tab, so switching tabs doesn't move the buttons.
@@ -84,6 +86,54 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
         app.start(id);
     }
 }
+
+/// AI Agents tab: the shared Agents page (`craft_automation::ui::agents`) over the agent settings.
+/// Unlike the other tabs it doesn't go through OPTIONS: no command may change these settings, or an
+/// agent in the window could widen its own folders. They are saved at once for `cadcraft-cli mcp`
+/// too ([`crate::agents::Agents::set_settings`]).
+#[cfg(not(target_arch = "wasm32"))]
+fn agents(app: &mut CadApp, ui: &mut egui::Ui) {
+    use craft_ui::patterns::preferences::SettingsDraft;
+    if !app.agents.mcp_flag() {
+        // CADCraft had no agent consent of its own before the launcher's switch, so without the
+        // flag there is nothing to set here.
+        hint(
+            ui,
+            crate::tl!(
+                "AI apps reach the open CADCraft window once ArtCraft Launcher › Settings › AI agents is available on this computer. Until then they work with CADCraft without a window."
+            ),
+        );
+        return;
+    }
+    app.agents.page_shown(ui.ctx().cumulative_frame_nr());
+    let mut draft = SettingsDraft::default();
+    if let Err(e) = draft.replace(&json!({ AGENTS_PAGE: app.agents.settings() })) {
+        hint(ui, &e.to_string());
+        return;
+    }
+    let status = app.agents.status();
+    let out = craft_automation::ui::agents::AgentsPage::new(AGENTS_PAGE, &mut draft, &status).mcp_flag(true).show(ui);
+    if !out.changed {
+        return;
+    }
+    let settings = draft.to::<Value>().and_then(|v| serde_json::from_value(v[AGENTS_PAGE].clone()).ok());
+    if let Some(settings) = settings
+        && let Err(e) = app.agents.set_settings(settings)
+    {
+        log::warn!("{e}");
+        app.session.echo(e);
+    }
+}
+
+/// The browser build has no connection for agents.
+#[cfg(target_arch = "wasm32")]
+fn agents(_: &mut CadApp, ui: &mut egui::Ui) {
+    hint(ui, crate::tl!("AI apps work with the desktop app; the web version has no connection for them."));
+}
+
+/// The section of the Agents page's draft that holds the agent settings.
+#[cfg(not(target_arch = "wasm32"))]
+const AGENTS_PAGE: &str = "agents";
 
 fn grid(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
     egui::Grid::new(id).num_columns(2).spacing(vec2(14.0, 8.0)).show(ui, add);
@@ -212,6 +262,21 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
         changes.insert("systemCursor".into(), json!(system_cursor));
     }
     hint(ui, crate::tl!("Screen magnifiers, screen readers and recorders follow the system cursor."));
+    // Only where the framework's title bar carries the window buttons (GNOME on Wayland); elsewhere
+    // the desktop draws the frame. `CADCRAFT_TITLEBAR` overrides the setting, so it isn't offered then.
+    if app.system_title_bar_applies() {
+        ui.add_space(6.0);
+        let mut system = app.ui.system_title_bar;
+        if ui.checkbox(&mut system, crate::tl!("Use system title bar")).changed() {
+            changes.insert("systemTitleBar".into(), json!(system));
+        }
+        hint(
+            ui,
+            crate::tl!(
+                "Show a basic title bar for the window buttons above CADCraft's own. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme."
+            ),
+        );
+    }
 }
 
 /// Files tab: save format and default version, new-drawing units, autosave interval and autosave file location; edits accumulate in `changes`.
@@ -229,8 +294,20 @@ fn files(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
         ui.end_row();
         savefile_row(ui, changes);
         ui.end_row();
+        // The web build cannot read a template path, so a bare NEW ignores the setting there: the
+        // row is only offered where it has an effect. A value in an imported profile is left as is.
+        if !cfg!(target_arch = "wasm32") {
+            template_row(app, ui, changes);
+            ui.end_row();
+        }
     });
-    hint(ui, crate::tl!("New and the first drawing at startup use these units unless a default template is set (QNEWTEMPLATE)."));
+    if cfg!(target_arch = "wasm32") {
+        // No template on the web: say only what is true there.
+        hint(ui, crate::tl!("New and the first drawing at startup use these units."));
+    } else {
+        hint(ui, crate::tl!("New and the first drawing at startup use these units unless a default template is set (QNEWTEMPLATE)."));
+        hint(ui, crate::tl!("Leave the default template empty to start from a blank drawing."));
+    }
     hint(ui, crate::tl!("A drawing opened from a file keeps that file's format."));
     hint(ui, crate::tl!("Drawings with no file yet are saved in the default version. 0 minutes turns automatic save off."));
 }
@@ -293,6 +370,25 @@ fn backup_row(ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
     let mut bak = cadcraft_engine::autosave::isavebak();
     if ui.checkbox(&mut bak, crate::tl!("Create backup copy with each save")).changed() {
         changes.insert("ISAVEBAK".into(), json!(i32::from(bak)));
+    }
+}
+
+/// QNEWTEMPLATE: the drawing template New and the first drawing at startup start from.
+fn template_row(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
+    let label = ui.label(crate::tl!("Default template"));
+    // Edited as text; the setting changes when the field loses focus, like the autosave folder.
+    let id = egui::Id::unique("cc_options_qnewtemplate");
+    let current = app.session.settings.qnewtemplate.clone();
+    let mut path = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| current.clone());
+    let r = ui.add(egui::TextEdit::singleline(&mut path).desired_width(330.0)).labelled_by(label.id);
+    if r.changed() {
+        ui.data_mut(|d| d.insert_temp(id, path.clone()));
+    }
+    if r.lost_focus() {
+        ui.data_mut(|d| d.remove::<String>(id));
+        if path.trim() != current {
+            changes.insert("QNEWTEMPLATE".into(), json!(path.trim()));
+        }
     }
 }
 
@@ -459,8 +555,11 @@ fn heading(ui: &mut egui::Ui, text: &str) -> egui::Response {
     ui.label(RichText::new(text).strong())
 }
 
-/// Visual Effect Settings: the selection area (window and crossing fills) and the objects the
-/// cursor never highlights (PREVIEWFILTER). Changes apply at once, as on the Options tabs.
+/// Visual Effect Settings: how the object under the cursor is highlighted (PREVIEWEFFECT: Dash,
+/// Thicken or Both, as AutoCAD offers it) and how selected objects are (SELECTIONEFFECT: dashed
+/// or redrawn in the selection colour), the selection area (window and crossing fills) and the
+/// objects the cursor never highlights (PREVIEWFILTER). Changes apply at once, as on the Options
+/// tabs.
 fn visual_effects(ctx: &egui::Context, st: &cadcraft_engine::Settings, open: &mut bool, changes: &mut Map<String, Value>) {
     let mut close = false;
     egui::Window::new(crate::tl!("Visual Effect Settings"))
@@ -473,6 +572,23 @@ fn visual_effects(ctx: &egui::Context, st: &cadcraft_engine::Settings, open: &mu
         .show(ctx, |ui| {
             ui.columns(2, |cols| {
                 let [left, right] = cols else { return };
+                heading(left, crate::tl!("Selection Preview Effect"));
+                left.horizontal(|ui| {
+                    for (v, label) in [(0u8, crate::tl!("Dash")), (1, crate::tl!("Thicken")), (2, crate::tl!("Both"))] {
+                        if ui.radio(st.previeweffect == v, label).clicked() {
+                            changes.insert("PREVIEWEFFECT".into(), json!(v));
+                        }
+                    }
+                });
+                heading(left, crate::tl!("Selected Objects Effect"));
+                left.horizontal(|ui| {
+                    for (v, label) in [(0u8, crate::tl!("Dashed")), (1, crate::tl!("Selection color"))] {
+                        if ui.radio(st.selectioneffect == v, label).clicked() {
+                            changes.insert("SELECTIONEFFECT".into(), json!(v));
+                        }
+                    }
+                });
+                left.add_space(6.0);
                 heading(left, crate::tl!("Selection Area Effect"));
                 let mut area = st.selectionarea;
                 if left.checkbox(&mut area, crate::tl!("Indicate selection area")).changed() {

@@ -135,7 +135,13 @@ pub(super) fn parse_entities(
     let records = recs.iter().filter(|(kind, _)| !matches!(kind.as_str(), "VERTEX" | "ATTRIB" | "SEQEND")).count();
     let mut out = entity_list(records, MAX_RESERVED_ENTITIES)?;
     let mut i = 0;
+    let mut next_check = 0;
     while let Some((kind, tags)) = recs.get(i) {
+        // A record can take the ones after it (a polyline's vertices), so `i` can jump.
+        if i >= next_check {
+            rx.check_record(i)?;
+            next_check = i + Rx::RECORDS_PER_CHECK;
+        }
         let t = T(tags);
         let owner = crate::dxf_ext::owner(tags);
         let paper = t.i(67) == Some(1);
@@ -143,7 +149,7 @@ pub(super) fn parse_entities(
         if kind == "VIEWPORT" && crate::dxf_ext::is_paper_view(tags) {
             rx.paper_views_dropped.push((owner.clone(), paper, rx.block.clone()));
         }
-        let mut kindent = entity_with_table_budget(kind, tags, table_cells_left, &mut rx.curves);
+        let mut kindent = entity_with_table_budget(kind, tags, table_cells_left, &mut rx.curves, rx.from_dwg);
         if let Some((c, _)) = kindent.as_mut()
             && let Some(n) = entity_plot_style(tags, rx)
         {
@@ -154,7 +160,7 @@ pub(super) fn parse_entities(
         i += 1;
         match kind.as_str() {
             "POLYLINE" => {
-                let Some((c, k, more)) = polyline_entity(recs, &mut i, &t) else {
+                let Some((c, k, more)) = polyline_entity(recs, &mut i, &t, &|j| rx.check_record(j).is_ok()) else {
                     *skipped = skipped.saturating_add(1);
                     continue;
                 };
@@ -162,9 +168,8 @@ pub(super) fn parse_entities(
                 kindent = Some((c, k));
             }
             "INSERT" if t.i(66) == Some(1) => {
-                let ins_layer = kindent.as_ref().map(|(c, _)| c.layer.clone()).unwrap_or_default();
                 let left_tilted = kindent.as_ref().is_some_and(|(c, _)| reference_left_tilted(c.extrusion));
-                let attribs = insert_attribs(recs, &mut i, &ins_layer, left_tilted);
+                let attribs = insert_attribs(recs, &mut i, left_tilted, &|j| rx.check_record(j).is_ok());
                 if let Some((_, EntityKind::Insert(ins))) = kindent.as_mut() {
                     ins.attribs = attribs;
                 }
@@ -211,6 +216,7 @@ pub(super) fn parse_entities(
             *skipped = skipped.saturating_add(1);
         }
     }
+    rx.records_done = rx.records_done.saturating_add(recs.len());
     Ok(out)
 }
 
@@ -234,7 +240,16 @@ pub(super) fn read_blocks(
     let mut blocks = Vec::new();
     let mut n = 0;
     let mut i = 0;
+    // Blocks with no records in them never reach the checks in `parse_entities`: the blocks are
+    // checked here too, as often as records are (#3830).
+    let mut next_check = 0;
     while let Some((k, tg)) = recs.get(i) {
+        if i >= next_check {
+            rx.check_record(0)?;
+            next_check = i + Rx::RECORDS_PER_CHECK;
+        }
+        // The BLOCK and ENDBLK records count as read, as the records between them do.
+        rx.records_done = rx.records_done.saturating_add(1);
         if k == "BLOCK" {
             let t = T(tg);
             let name = t.s(2).unwrap_or_default();
@@ -259,6 +274,7 @@ pub(super) fn read_blocks(
             rx.block = None;
             blocks.try_reserve(1).map_err(|_| out_of_memory(blocks.len().saturating_add(1), "block definitions"))?;
             blocks.push((name, base, description, ents, xref));
+            rx.records_done = rx.records_done.saturating_add(usize::from(j < recs.len()));
             i = j + 1;
         } else {
             // A record outside any BLOCK ... ENDBLK pair.
@@ -272,9 +288,15 @@ pub(super) fn read_blocks(
     Ok(blocks)
 }
 
-/// Read the OBJECTS section into `objs`, and each LAYOUT into `layout_objs`.
-pub(super) fn read_objects<'a>(tags: &'a [Tag], objs: &mut Objects<'a>, layout_objs: &mut Vec<LayoutDef>) {
-    for (k, tg) in record_slices(tags) {
+/// Read the OBJECTS section into `objs`, and each LAYOUT into `layout_objs`, stopping if the read
+/// is cancelled.
+pub(super) fn read_objects<'a>(tags: &'a [Tag], objs: &mut Objects<'a>, layout_objs: &mut Vec<LayoutDef>, rx: &mut Rx) -> Result<()> {
+    let recs = record_slices(tags);
+    let count = recs.len();
+    for (i, (k, tg)) in recs.into_iter().enumerate() {
+        if i % Rx::RECORDS_PER_CHECK == 0 {
+            rx.check_record(i)?;
+        }
         objs.add(&k, tg);
         if k == "LAYOUT" {
             // Fields after the AcDbLayout marker (AcDbPlotSettings also has a code 1).
@@ -296,6 +318,8 @@ pub(super) fn read_objects<'a>(tags: &'a [Tag], objs: &mut Objects<'a>, layout_o
             ));
         }
     }
+    rx.records_done = rx.records_done.saturating_add(count);
+    Ok(())
 }
 
 /// A LAYOUT's limits (groups 10/20 and 11/21 after the AcDbLayout marker), when both corners
@@ -345,9 +369,18 @@ impl LayerSet {
         Self(d.layers.iter().map(|l| l.name.to_ascii_lowercase()).collect())
     }
     /// [`Drawing::ensure_layer`] through the set.
-    fn ensure(&mut self, d: &mut Drawing, name: &str) {
+    fn ensure(&mut self, layers: &mut Vec<cadcraft_doc::Layer>, name: &str) {
         if self.0.insert(name.to_ascii_lowercase()) {
-            d.layers.push(cadcraft_doc::Layer::new(name));
+            layers.push(cadcraft_doc::Layer::new(name));
+        }
+    }
+    /// The layer `e` names, and those its block reference's attributes name for themselves.
+    fn ensure_entity(&mut self, layers: &mut Vec<cadcraft_doc::Layer>, e: &cadcraft_doc::Entity) {
+        self.ensure(layers, &e.common.layer);
+        if let cadcraft_doc::EntityKind::Insert(ins) = &e.kind {
+            for l in ins.attribs.iter().filter_map(|a| a.props.layer.as_deref()) {
+                self.ensure(layers, l);
+            }
         }
     }
 }
@@ -380,7 +413,7 @@ pub(super) fn place_blocks(
         if up == "*MODEL_SPACE" {
             room_to_place(ents.len(), rx.entities_refused_past)?;
             for (_, _, e) in ents {
-                layers.ensure(d, &e.common.layer);
+                layers.ensure_entity(&mut d.layers, &e);
                 d.model.push(e);
             }
             continue;
@@ -390,6 +423,7 @@ pub(super) fn place_blocks(
             if let Some(l) = layout_at.get(lname).and_then(|&i| d.layouts.get_mut(i)) {
                 room_to_place(ents.len(), rx.entities_refused_past)?;
                 for (_, _, e) in ents {
+                    layers.ensure_entity(&mut d.layers, &e);
                     l.entities.push(e);
                 }
             }
@@ -408,8 +442,8 @@ pub(super) fn place_blocks(
         let mut b = Block::new(&name);
         b.base = base;
         b.description = description;
-        if let Some(&(units, explodable)) = rx.block_props.get(&up) {
-            (b.units, b.explodable) = (units, explodable);
+        if let Some(p) = rx.block_props.get(&up) {
+            (b.units, b.explodable, b.scale_uniformly, b.annotative) = (p.units, p.explodable, p.scale_uniformly, p.annotative);
         }
         if xref & 4 != 0 {
             b.xref_path = Some(String::new());
@@ -417,6 +451,7 @@ pub(super) fn place_blocks(
         } else {
             room_to_place(ents.len(), rx.entities_refused_past)?;
             for (_, _, e) in ents {
+                layers.ensure_entity(&mut d.layers, &e);
                 b.entities.push(e);
             }
         }
@@ -451,7 +486,7 @@ pub(super) fn place_entities(
     let mut layers = LayerSet::new(d);
     let layout_at = layout_positions(d);
     for (owner, paper, e) in entities {
-        layers.ensure(d, &e.common.layer);
+        layers.ensure_entity(&mut d.layers, &e);
         match paper_layout(owner, paper, rx, paper_block_for, first_layout) {
             Some(lname) => {
                 if let Some(l) = layout_at.get(&lname).and_then(|&i| d.layouts.get_mut(i)) {
@@ -567,4 +602,38 @@ pub(super) fn apply_sortents(
             std::sync::Arc::make_mut(b).entities.sort_by_key(key);
         }
     }
+}
+
+/// An attribute on its reference's layer follows its definition's layer only where that is the
+/// same layer (layer 0 being the reference's own): there it needs no layer of its own, and keeps
+/// following the reference if that moves. Where the definition is on another layer, the layer the
+/// attribute names stays its own. The blocks and entities are as read, before they are placed.
+pub(super) fn drop_followed_attrib_layers(blocks: &mut [BlockDef], entities: &mut [(Option<String>, bool, Entity)]) {
+    // The first definition of each tag, by lower-cased block name. Of several BLOCK records of
+    // one name the last is the block that is kept ([`place_blocks`]), so it is the one that counts.
+    let mut defs: HashMap<String, HashMap<String, String>> = HashMap::new();
+    for (name, _, _, ents, _) in blocks.iter() {
+        let mut by_tag: HashMap<String, String> = HashMap::new();
+        for (_, _, e) in ents {
+            if let EntityKind::AttDef(a) = &e.kind {
+                by_tag.entry(a.tag.to_ascii_lowercase()).or_insert_with(|| e.common.layer.clone());
+            }
+        }
+        defs.insert(name.to_ascii_lowercase(), by_tag);
+    }
+    let drop_in = |e: &mut Entity| {
+        let EntityKind::Insert(ins) = &mut e.kind else { return };
+        let of_block = defs.get(&ins.block.to_ascii_lowercase());
+        for a in &mut ins.attribs {
+            let def = of_block.and_then(|m| m.get(&a.tag.to_ascii_lowercase())).map_or("0", String::as_str);
+            let follows = |l: &str| l.eq_ignore_ascii_case(&e.common.layer) && (def == "0" || def.eq_ignore_ascii_case(l));
+            if a.props.layer.as_deref().is_some_and(follows) {
+                a.props.layer = None;
+            }
+        }
+    };
+    for (_, _, _, ents, _) in blocks.iter_mut() {
+        ents.iter_mut().for_each(|(_, _, e)| drop_in(e));
+    }
+    entities.iter_mut().for_each(|(_, _, e)| drop_in(e));
 }

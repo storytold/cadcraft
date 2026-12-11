@@ -232,6 +232,6 @@ fn chord_default(tangent: Vec2, a: f64) -> f64 {
 fn shown_direction(s: &Session, dir: f64) -> String {
     let au = s.angle_settings();
     let a = (dir - au.angbase) * if au.clockwise { -1.0 } else { 1.0 };
-    let prec = s.doc().map(|d| d.header.i64("AUPREC", 0)).unwrap_or(0);
+    let prec = s.try_doc().map(|d| d.header.i64("AUPREC", 0)).unwrap_or(0);
     crate::units::format_angle(a, au.aunits, prec)
 }

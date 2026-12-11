@@ -42,20 +42,60 @@ pub struct ForeignExtra {
     pub color_book: Option<(String, String)>,
     /// Other unmodelled property groups (material 347, shadow mode 284).
     pub props: Vec<RawTag>,
+    /// Unmodelled groups of the record's own last subclass, written just before its xdata. Filled
+    /// on save from the entity itself ([`crate::Viewport::extra`]), so that copies keep them.
+    pub tail: Vec<RawTag>,
+    /// A lightweight polyline's vertex identifiers (group 91, DXF 2010 and later) as read: one per
+    /// vertex in the polyline's order; empty when the file gave none. Geometric constraints name the
+    /// polyline's segments by them, so they are written back while the polyline's vertices are
+    /// where they were read ([`vertex_ids_for`]).
+    pub vertex_ids: Vec<VertexId>,
+}
+
+/// A vertex of a lightweight polyline as it was read: its identifier and its point as the
+/// polyline has it once read (a polyline whose normal points down is read mirrored in x).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct VertexId {
+    /// The identifier (group 91); 0 for a vertex without one.
+    pub id: i32,
+    pub x: f64,
+    pub y: f64,
+}
+
+/// The identifiers `kept` gives the vertices at `points`, in their order, while every vertex is
+/// where it was read. `None` once a vertex was added, removed, moved or the order changed: the
+/// identifiers no longer say which vertex is which.
+pub fn vertex_ids_for(kept: &[VertexId], points: impl ExactSizeIterator<Item = (f64, f64)> + Clone) -> Option<Vec<i32>> {
+    if kept.is_empty() || kept.len() != points.len() {
+        return None;
+    }
+    kept.iter().zip(points).all(|(k, (x, y))| k.x == x && k.y == y).then(|| kept.iter().map(|k| k.id).collect())
 }
 
 impl ForeignExtra {
     pub fn is_empty(&self) -> bool {
-        self.xdict.is_none() && self.reactors.is_empty() && self.xdata.is_empty() && self.color_book.is_none() && self.props.is_empty()
+        self.xdict.is_none()
+            && self.reactors.is_empty()
+            && self.xdata.is_empty()
+            && self.color_book.is_none()
+            && self.props.is_empty()
+            && self.tail.is_empty()
+            && self.vertex_ids.is_empty()
     }
 }
 
 /// Everything of a file CADCraft keeps without modelling it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Foreign {
-    /// Original two-point text and style, by entity handle and attribute position.
+    /// Original two-point text (justified, aligned or fit) and style, by entity handle and
+    /// attribute position.
     /// Kept with imported metadata so new entities never inherit another entity's fitting.
-    pub text_fits: BTreeMap<Handle, Vec<(crate::Text, crate::TextStyle)>>,
+    /// The style is the one the text named when it was read: one copy for each style, shared.
+    pub text_fits: BTreeMap<Handle, Vec<(crate::Text, std::sync::Arc<crate::TextStyle>)>>,
+    /// The tag, as read, of each justified attribute definition with no default value. Such a
+    /// definition draws its tag, so the tag is part of what places its baseline start, and the
+    /// copy in [`Foreign::text_fits`] does not hold it. By entity handle.
+    pub text_fit_tags: BTreeMap<Handle, String>,
 
     /// CLASS records (groups after `0 CLASS`) of the kept objects' and entities' types.
     pub classes: Vec<Vec<RawTag>>,
@@ -89,9 +129,34 @@ pub struct Foreign {
     /// The drawing's own `$ACADVER` is the version it is saved as, which SAVEAS changes, so a
     /// later save must not take it for this one (#2471).
     pub version: Option<String>,
+    /// Block references with kept annotation scale contexts, as they were read: what a context
+    /// is brought up to date from (see [`KeptPlacement`]), by handle.
+    pub placements: BTreeMap<Handle, KeptPlacement>,
     /// The file's registered applications (APPID names as read, in file order). Saving writes
     /// them all back, whether or not any xdata still names them.
     pub appids: Vec<String>,
+}
+
+/// A block reference as read: its insertion point, rotation (radians) and scale, and each of its
+/// attributes as read, in order. Its kept contexts were written for it then; what it did since
+/// moves them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KeptPlacement {
+    pub insert: crate::geom::Vec3,
+    pub rotation: f64,
+    pub scale: crate::geom::Vec3,
+    pub attribs: Vec<KeptAttrib>,
+}
+
+/// An attribute of a block reference as read: its tag, insertion and alignment points and
+/// rotation (radians). Found again by tag and place among the reference's attributes with that
+/// tag, since the attributes can be reordered or replaced (ATTSYNC) after the file is read.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KeptAttrib {
+    pub tag: String,
+    pub insert: crate::geom::Vec3,
+    pub align: crate::geom::Vec3,
+    pub rotation: f64,
 }
 
 impl Foreign {
@@ -110,6 +175,7 @@ impl Foreign {
             && self.targets.is_empty()
             && self.class_order.is_empty()
             && self.data_store.is_empty()
+            && self.placements.is_empty()
             && self.appids.is_empty()
     }
 
