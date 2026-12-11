@@ -33,7 +33,11 @@ fn a_long_routine_runs_across_frames() {
     }
     assert!(!app.session.lisp_running());
     assert!(frames > 1, "it took more than one frame");
-    assert_eq!(app.session.log.last().map(String::as_str), Some("done"));
+    // The file is loaded when its last form has run: "done" first, then the success line.
+    let log = &app.session.log;
+    assert_eq!(log.last().map(String::as_str), Some("loop.lsp successfully loaded."), "{log:?}");
+    assert_eq!(log.iter().filter(|l| l.as_str() == "loop.lsp successfully loaded.").count(), 1, "{log:?}");
+    assert!(log.iter().any(|l| l == "done"), "{log:?}");
 }
 
 /// A click on the canvas answers a routine's `getpoint`. No command runs while a routine waits,
