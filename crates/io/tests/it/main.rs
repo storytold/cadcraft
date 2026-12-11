@@ -154,5 +154,6 @@ mod viewport_ucs_roundtrip;
 mod visualstyle_dwg;
 mod vport_circle_sides;
 mod wipeout_frame;
+mod wipeout_rectangle;
 mod xclip_roundtrip;
 mod xref_roundtrip;
