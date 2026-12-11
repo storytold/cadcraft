@@ -716,3 +716,58 @@ fn a_layer_name_the_drawing_refuses_is_refused() {
     assert!(is_t(&mut s, "(equal (vla-get-Layer o) \"0\")"));
     lisp(&mut s, "(vla-put-Layer o \"Walls_1\")").unwrap();
 }
+
+/// An associative hatch keeps its links to its boundary when a put is made on it (or the put is
+/// refused): the list of a hatch does not carry them.
+#[test]
+fn a_put_on_an_associative_hatch_keeps_its_boundary_links() {
+    let mut s = session();
+    for pts in [[[20, 0], [30, 0]], [[30, 0], [30, 10]], [[30, 10], [20, 10]], [[20, 10], [20, 0]]] {
+        s.execute("line", &json!({ "points": pts })).unwrap();
+    }
+    let h = s.execute("hatch", &json!({ "points": [[25, 5]] })).unwrap()["handle"].as_str().unwrap().to_string();
+    let links = |s: &Session| match &s.doc().unwrap().entity(cadcraft_engine::doc::Handle::parse_hex(&h).unwrap()).unwrap().kind {
+        cadcraft_engine::doc::EntityKind::Hatch(x) => (x.associative, x.loops.iter().map(|l| l.sources.len()).sum::<usize>()),
+        k => panic!("{k:?}"),
+    };
+    let before = links(&s);
+    assert!(before.0 && before.1 >= 4, "{before:?}");
+    lisp(&mut s, &format!("(setq ho (vlax-ename->vla-object (handent \"{h}\")))")).unwrap();
+    let r = lisp(&mut s, "(vla-put-Layer ho \"Fill\")");
+    assert_eq!(links(&s), before, "a put on a hatch dropped its boundary links: {r:?}");
+    // The change flag says what a put would do: not for an entity a put refuses.
+    assert_eq!(is_t(&mut s, "(vlax-property-available-p ho 'Layer T)"), r.is_ok());
+}
+
+/// The availability of a change follows the put: nil where the put would be refused for the data
+/// the entity's list cannot carry, t for an everyday entity.
+#[test]
+fn availability_of_a_change_follows_the_lossless_check() {
+    let mut s = session();
+    s.script("dimlinear 0,0 10,0 5,-3\n").unwrap();
+    let d = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, cadcraft_engine::doc::EntityKind::Dimension(_))).unwrap().handle;
+    s.execute("properties.set", &json!({ "handles": [d.hex()], "textHeight": 5.0 })).unwrap();
+    lisp(&mut s, &format!("(setq d (vlax-ename->vla-object (handent \"{}\"))) (setq l (vlax-ename->vla-object (entnext nil)))", d.hex())).unwrap();
+    assert!(lisp(&mut s, "(vla-put-Layer d \"X\")").is_err());
+    assert!(is_t(&mut s, "(vlax-property-available-p d 'Layer)"));
+    assert!(!is_t(&mut s, "(vlax-property-available-p d 'Layer T)"));
+    assert!(is_t(&mut s, "(vlax-property-available-p l 'Layer T)"));
+}
+
+/// The everyday kinds are not refused: a put reaches them all.
+#[test]
+fn a_put_reaches_the_everyday_kinds() {
+    let mut s = session();
+    lisp(
+        &mut s,
+        "(entmake '((0 . \"ARC\") (10 1.0 2.0 0.0) (40 . 3.0) (50 . 0.3) (51 . 2.1)))
+         (entmake '((0 . \"TEXT\") (10 0.0 0.0 0.0) (40 . 2.5) (1 . \"hi\") (50 . 0.7)))
+         (entmake '((0 . \"LWPOLYLINE\") (100 . \"AcDbEntity\") (100 . \"AcDbPolyline\") (90 . 3) (70 . 0) (10 0.0 0.0) (10 5.0 0.0) (10 5.0 4.0)))
+         (entmake '((0 . \"POINT\") (10 3.0 3.0 0.0)))
+         (entmake '((0 . \"ELLIPSE\") (10 0.0 0.0 0.0) (11 4.0 0.0 0.0) (40 . 0.5) (41 . 0.0) (42 . 6.283185307179586)))
+         (setq n 0 e (entnext nil))
+         (while e (vla-put-Layer (vlax-ename->vla-object e) \"Z\") (setq n (1+ n) e (entnext e)))",
+    )
+    .unwrap();
+    assert!(is_t(&mut s, "(>= n 7)"));
+}

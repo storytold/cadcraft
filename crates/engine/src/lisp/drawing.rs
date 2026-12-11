@@ -1082,6 +1082,20 @@ fn keep_from_old(common: &mut cadcraft_doc::Common, kind: &mut cadcraft_doc::Ent
     common.anno_moves.clone_from(&old.common.anno_moves);
 }
 
+/// Two JSON values are equal, numbers to a part in 1e9 (angles go through degrees and back).
+fn json_close(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    use serde_json::Value as J;
+    match (a, b) {
+        (J::Number(x), J::Number(y)) => match (x.as_f64(), y.as_f64()) {
+            (Some(x), Some(y)) => (x - y).abs() <= 1e-9 * (1.0 + y.abs()),
+            _ => x == y,
+        },
+        (J::Array(x), J::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| json_close(p, q)),
+        (J::Object(x), J::Object(y)) => x.len() == y.len() && x.iter().all(|(k, p)| y.get(k).is_some_and(|q| json_close(p, q))),
+        _ => a == b,
+    }
+}
+
 /// Would an entmod of the entity's own list give back the same entity? It does not for one that
 /// holds data the list cannot (a dimension's overrides, an image's file, a named plot style): a
 /// change made by entmod to it would lose that data.
@@ -1090,7 +1104,12 @@ pub(crate) fn entmod_keeps_all(ctx: &mut Ctx<'_>, h: cadcraft_doc::Handle) -> bo
     let Ok(Flow::Value(list)) = entget(ctx, vec![Value::Ename(h)]) else { return false };
     let Ok((_, mut common, mut kind, _)) = entity_from_list(ctx, &list) else { return false };
     keep_from_old(&mut common, &mut kind, &old);
-    let list_holds_it = !matches!(old.kind, cadcraft_doc::EntityKind::Dimension(_) | cadcraft_doc::EntityKind::Image(_)) || kind == old.kind;
+    // The kind as the list rebuilds it is the kind it has (to rounding): data the list lacks (a
+    // dimension's overrides, an image's file, a hatch's links to its boundary) would be lost.
+    let list_holds_it = match (serde_json::to_value(&kind), serde_json::to_value(&old.kind)) {
+        (Ok(a), Ok(b)) => json_close(&a, &b),
+        _ => false,
+    };
     // A plot style the entity was given (anything but what a new entity has) is not in its list.
     let style_kept = common.plot_style == old.common.plot_style || old.common.plot_style == cadcraft_doc::Common::default().plot_style;
     style_kept && list_holds_it

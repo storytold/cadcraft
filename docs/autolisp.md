@@ -254,7 +254,7 @@ and [`vlax-safearray-fill`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD
   drawing would refuse (`layer.new` does: empty, over 255 characters, control or reserved characters). `vla-put-Layer`
   with a layer the drawing does not have makes the layer, as `entmod` does (AutoCAD raises an
   error); the new layer is undone with the put. `vlax-property-available-p` takes the optional
-  third argument: with it true, the property must also be one that can be changed. An entity in a
+  third argument: with it true, the property must also be one that can be changed, and the entity one a put does not refuse. An entity in a
   block definition is in the drawing (it is not erased, and its properties read); it has no owner
   collection here, so `vla-get-OwnerID` raises "the object is in a block definition", and a put raises
   an error that names the block definition (the entity is not changed: `entmod` reaches model space and layouts only).
@@ -268,8 +268,9 @@ and [`vlax-safearray-fill`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD
   text keeps its own insertion point in group 11: the drawing moves that one, so a put of its
   `InsertionPoint` that the drawing would not keep is refused).
 - **What a put cannot carry:** the put goes through the entity's list, so an entity that holds
-  what a list cannot say is refused before it is changed: a dimension with overrides and an image
-  (and an entity with a named plot style) raise "the object holds data an entity list cannot carry".
+  what a list cannot say is refused before it is changed: a dimension with overrides, an image,
+  a hatch with links to its boundary (any kind whose rebuilt list differs from the entity) and an entity with
+  a named plot style raise "the object holds data an entity list cannot carry".
   `entmod` keeps an annotative object's scales and the positions kept for them, a block reference's
   attributes and a leader's style overrides. Attributes stay where they are when a block reference's
   `InsertionPoint` is put, as for `entmod`; this subset does not move them with the reference.
