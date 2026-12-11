@@ -85,18 +85,35 @@ pub(super) fn vport_table(w: &mut W, d: &Drawing, ext: Bounds2) {
         .find(|c| c.is_active() && c.tiles.len() == 1)
         .and_then(|c| c.tiles.first())
         .map_or(0.0, |t| cadcraft_geom::norm_angle(t.twist));
+    let stored_single = d
+        .vports
+        .iter()
+        .find(|c| c.is_active() && c.tiles.len() == 1)
+        .and_then(|c| c.tiles.first());
+    // The stored single tile's own aspect (group 41) is the saved view's
+    // display aspect; only a drawing that never stored one falls back.
+    let aspect = stored_single
+        .and_then(|t| (t.aspect.is_finite() && t.aspect > 0.0).then_some(t.aspect))
+        .unwrap_or(ASPECT);
     let (center, height) = match d.header.saved_view() {
         Some(v) => v,
         None if ext.is_empty() => (Vec2::new(6.0, 4.5), 9.0),
-        None if twist == 0.0 => (ext.center(), (ext.height().max(ext.width() / ASPECT) * 1.1).max(1e-6)),
+        None if twist == 0.0 => (ext.center(), (ext.height().max(ext.width() / aspect) * 1.1).max(1e-6)),
         // The extents fitted as the turned view sees them.
         None => {
             let r = Bounds2::from_points(ext.corners().map(|p| p.rotate(twist)));
-            let height = r.height().max(r.width() / ASPECT) * 1.1;
+            let height = r.height().max(r.width() / aspect) * 1.1;
             (r.center().rotate(-twist), if height.is_finite() { height.max(1e-6) } else { 9.0 })
         }
     };
-    let single = VportTile { min: Vec2::ZERO, max: Vec2::new(1.0, 1.0), center, height, aspect: ASPECT, twist };
+    let single = VportTile {
+        min: Vec2::ZERO,
+        max: Vec2::new(1.0, 1.0),
+        center,
+        height,
+        aspect,
+        twist,
+    };
     let tiled = d.vports.iter().find(|c| c.is_active() && c.tiles.len() > 1);
     // The first `*ACTIVE` record is the one a reader takes the view from, so it carries the saved
     // view while keeping its own place on the screen and the tiles after it unchanged. Writing
