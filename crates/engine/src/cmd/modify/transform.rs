@@ -7,7 +7,18 @@ use super::{Entity, Handle, Mat3, Result, Session, Value, Vec2, bad, bool_or, er
 
 pub(crate) fn transform_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
     refuse_ole_frames(s, hs, m, copy)?;
-    edit_entities(s, hs, copy, |e| {
+    edit_entities(s, hs, copy, true, |e| {
+        e.kind.transform(m);
+        e.common.transform_moves(m);
+    })
+}
+
+/// Like [`transform_entities`] but without viewport/boundary coupling: stretch
+/// moves whole objects through here, and a stretch that moves a clipping
+/// boundary whole must not drag its unselected viewport along.
+pub(crate) fn transform_entities_uncoupled(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
+    refuse_ole_frames(s, hs, m, copy)?;
+    edit_entities(s, hs, copy, false, |e| {
         e.kind.transform(m);
         e.common.transform_moves(m);
     })
@@ -33,7 +44,7 @@ pub(super) fn mirror_kind(k: &mut EntityKind, m: &Mat3) {
 /// Reflect selected entities with the command policy that retains individual hatch fill directions.
 pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
     refuse_ole_frames(s, hs, m, copy)?;
-    edit_entities(s, hs, copy, |e| mirror_kind(&mut e.kind, m))
+    edit_entities(s, hs, copy, true, |e| mirror_kind(&mut e.kind, m))
 }
 
 /// Scale `hs` by `f` about `base` in 3D, as AutoCAD 2024's SCALE does: about the base point's XY,
@@ -41,7 +52,7 @@ pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bo
 pub(crate) fn scale_entities(s: &mut Session, hs: &[Handle], base: Vec3, f: f64, copy: bool) -> Result<Vec<Handle>> {
     let m = Mat3::scale_about(base.xy(), f);
     refuse_ole_frames(s, hs, &m, copy)?;
-    edit_entities(s, hs, copy, |e| {
+    edit_entities(s, hs, copy, true, |e| {
         e.kind.transform(&m);
         e.common.transform_moves(&m);
         e.kind.scale_heights(base.z, f);
@@ -85,13 +96,16 @@ pub(crate) fn at_elevation(s: &Session, p: Vec2) -> Vec3 {
 
 /// Apply `edit` to each of `hs` still in the drawing, or to a copy of each when `copy`; an object
 /// on a locked layer is left alone unless it is copied. The handles edited or made.
-fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, edit: impl Fn(&mut Entity)) -> Result<Vec<Handle>> {
+fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, couple: bool, edit: impl Fn(&mut Entity)) -> Result<Vec<Handle>> {
     // A clipped viewport and its boundary transform together (F15): transforming either
     // carries the other. Partners are gathered before any edit; on a copy, the copied
-    // viewport is repointed at the copied boundary below.
+    // viewport is repointed at the copied boundary below. Stretch/grip paths pass
+    // `couple: false` and keep their unselected partners where they are.
     let pairs: Vec<(Handle, Handle)> = {
         let mut pairs = Vec::new();
-        if let Ok(d) = s.doc() {
+        if couple
+            && let Ok(d) = s.doc()
+        {
             for e in d
                 .model
                 .iter()
@@ -110,6 +124,16 @@ fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, edit: impl Fn(&mut 
     };
     let mut expanded: Vec<Handle> = hs.to_vec();
     {
+        // A partner on a locked layer is not added: an explicit edit of the
+        // unlocked side must not drag a locked partner along.
+        let partner_locked = |p: Handle| -> bool {
+            !copy
+                && s.doc()
+                    .ok()
+                    .and_then(|d| d.entity(p))
+                    .and_then(|e| d.layer(&e.common.layer))
+                    .is_some_and(|l| l.locked)
+        };
         let mut seen: std::collections::HashSet<Handle> = expanded.iter().copied().collect();
         for h in hs {
             for (vp, clip) in &pairs {
@@ -121,6 +145,7 @@ fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, edit: impl Fn(&mut 
                     None
                 };
                 if let Some(p) = partner
+                    && !partner_locked(p)
                     && seen.insert(p)
                 {
                     expanded.push(p);

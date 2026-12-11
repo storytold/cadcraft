@@ -1,4 +1,4 @@
-use super::transform::{delta_of, transform_entities};
+use super::transform::{delta_of, transform_entities_uncoupled};
 use super::{
     Accept, Entity, EntityKind, Handle, Input, Interactive, Mat3, Prompt, Result, SelectKind, SelectMode, Session, Step, Value, Vec2, bad, json,
     line, points_param,
@@ -149,7 +149,7 @@ pub(super) fn run_stretch(s: &mut Session, p: &Value) -> Result<Value> {
     // A fence marks no area: the objects it crosses move whole.
     if let Some(fence) = listed("fence", 2)? {
         let hs = crate::select::select_fence_in(s.doc()?, &space, s.viewport_frozen(), &fence);
-        let moved = transform_entities(s, &hs, &Mat3::translate(d), false)?;
+        let moved = transform_entities_uncoupled(s, &hs, &Mat3::translate(d), false)?;
         return Ok(json!({ "stretched": moved.len() }));
     }
     let (mut hs, area) = if let Some(poly) = listed("polygon", 3)? {
@@ -353,7 +353,7 @@ impl StretchM {
 
     fn apply(&self, s: &mut Session, d: Vec2) -> Result<Step> {
         let whole: Vec<Handle> = self.objs.iter().filter(|h| self.whole.contains(h)).copied().collect();
-        transform_entities(s, &whole, &Mat3::translate(d), false)?;
+        transform_entities_uncoupled(s, &whole, &Mat3::translate(d), false)?;
         let doc = s.doc_mut()?;
         for h in self.objs.iter().filter(|h| !self.whole.contains(h)) {
             let locked = doc.entity(*h).and_then(|e| doc.layer(&e.common.layer)).is_some_and(|l| l.locked);
