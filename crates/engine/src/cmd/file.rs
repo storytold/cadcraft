@@ -1182,9 +1182,9 @@ const DWG_WRITES: [&str; 1] = ["OLE2FRAME"];
 
 /// [`not_saved`] for a file saved as `version`. From 2013 on, a 3D solid, region or body the data
 /// store has a record for keeps its geometry and is not counted; neither are [`DWG_WRITES`], nor
-/// another program's proxy entity whose class the file names: the DWG writes it with that class
-/// at any version. When its group 91 names no class of the file, the DWG leaves the proxy out
-/// and it is counted.
+/// another program's proxy entity whose class the file names, from 2013 on: the DWG writes it
+/// with that class. Before 2013 the pinned bridge leaves it out, so it is counted then; when
+/// its group 91 names no class of the file, the DWG leaves the proxy out at every version.
 pub fn not_saved_as(d: &Drawing, version: Version) -> std::collections::BTreeMap<String, usize> {
     let mut out: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     let stored = if version >= Version::R2013 { d.foreign.data_store_entities() } else { Default::default() };
