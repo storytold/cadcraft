@@ -559,7 +559,9 @@ pub fn resolve_plot_frame(
         // --window, write_framed), as it was before areas were resolved here.
         None if window.is_some() => PlotArea::Window,
         None if model => PlotArea::Extents,
-        None => PlotArea::parse(&page.plot_area).unwrap_or(PlotArea::Layout),
+        // Why: a legacy or cloned paper setup may store "limits"; it plots the whole sheet as
+        // it always did, while an explicit limits request on paper space is still refused below.
+        None => PlotArea::parse(&page.plot_area).map(|a| if a == PlotArea::Limits { PlotArea::Layout } else { a }).unwrap_or(PlotArea::Layout),
     };
     let framed = matches!(area, PlotArea::Extents | PlotArea::Window | PlotArea::Display);
     // Why: model space has no stored page setup; its placement is the caller's (fit on, centred),
@@ -689,6 +691,17 @@ mod plot_frame_tests {
         assert_eq!(frame.window, Some(view));
         // A headless caller with no view falls back to the drawn extents, not a guess.
         assert_eq!(resolve_plot_frame(&d, &paper(&d), &page, None, None, None).unwrap().window, None);
+    }
+
+    #[test]
+    fn a_stored_limits_area_on_a_layout_falls_back_to_its_sheet() {
+        let d = Drawing::new_metric();
+        let mut page = d.layouts[0].page.clone();
+        page.plot_area = "limits".into();
+        let frame = resolve_plot_frame(&d, &paper(&d), &page, None, None, None).unwrap();
+        assert_eq!((frame.area, frame.window), (PlotArea::Layout, None), "a legacy area prints the sheet");
+        // An explicit limits request on paper space is still refused.
+        assert!(resolve_plot_frame(&d, &paper(&d), &page, Some(PlotArea::Limits), None, None).is_err());
     }
 
     #[test]

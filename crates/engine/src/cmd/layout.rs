@@ -1223,11 +1223,19 @@ fn plot_area(s: &Session, p: &Value, cmd: &str, space: &Space, live_display: boo
         None if model => PlotArea::Extents,
         None => PlotArea::parse(&page.plot_area).unwrap_or(PlotArea::Layout),
     };
-    // Why: several sheets share the options, and a saved window belongs to each sheet's page
-    // setup: resolving it against the tab that happens to be current would fail on its zero
-    // window. The renderer validates each selected sheet's saved window.
-    if per_sheet && area == PlotArea::Window && window.is_none() {
-        return Ok(("window".to_string(), None));
+    // Why: a sheet list is resolved per sheet by the renderer, so the tab that happens to be
+    // showing must not decide its area (a Model tab has no layout sheet). Limits stays
+    // model-only: a list of sheets refuses it rather than lending Model's limits to a sheet.
+    if per_sheet && (p.get("plotArea").is_some() || p.get("window").is_some()) {
+        match area {
+            PlotArea::Limits => return Err(bad(cmd, "`plotArea` limits is only available in Model space")),
+            PlotArea::Layout => return Ok(("layout".to_string(), None)),
+            PlotArea::Extents => return Ok(("extents".to_string(), None)),
+            PlotArea::Window => return Ok(("window".to_string(), window)),
+            // A single current sheet's display keeps its live view below; other sheets fall back.
+            PlotArea::Display if !live_display => return Ok(("display".to_string(), None)),
+            PlotArea::Display => {}
+        }
     }
     let display = (area == PlotArea::Display && live_display).then(|| current_view(s, space)).flatten();
     let frame = cadcraft_render::paper::resolve_plot_frame(d, space, &page, Some(area), window, display).map_err(|e| bad(cmd, e))?;

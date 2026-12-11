@@ -110,6 +110,18 @@ fn an_explicit_window_needs_exactly_two_corners() {
     plot(&mut s, &dir, json!({"layout": "Sheet", "plotArea": "window", "window": [0, 0, 100, 50]}));
 }
 
+/// A sheet list is resolved per sheet, not against the tab that is showing: from Model, a
+/// layout-area plot of one sheet is the sheet, and limits is refused for it.
+#[test]
+fn a_sheet_list_resolves_against_its_sheets_not_the_current_tab() {
+    let mut s = session();
+    let dir = TempDir::new("plot-layout-list-from-model");
+    let r = plot(&mut s, &dir, json!({"layouts": ["Sheet"], "plotArea": "layout"}));
+    assert_eq!(r["pages"], json!(1), "{r}");
+    let e = s.execute("plot", &json!({"layouts": ["Sheet"], "plotArea": "limits"})).unwrap_err().to_string();
+    assert!(e.contains("limits"), "{e}");
+}
+
 /// A layout SVG plot supports only the whole sheet (its window is #3931's): an explicit area
 /// the SVG writer cannot honour is refused, not reported as a success with the sheet exported.
 #[test]
