@@ -121,6 +121,7 @@ fn idle_menu_lists_recent_commands_and_selection_commands() {
     }
     // Items for commands that don't exist are left out, not stubbed.
     for id in ids.iter().filter(|i| !i.contains(':')) {
+        let id = id.strip_prefix(context_menu::COMMAND).unwrap_or(id);
         assert!(cadcraft_engine::find_command(id).is_some() || cadcraft_ui_egui::menus::is_ui_command(id), "{id} isn't a command");
     }
     // A line and a circle: no object-specific commands for a mixed selection.
@@ -279,4 +280,97 @@ fn time_sensitive_right_click() {
     painted(&mut app, &ctx, vec![quick(false)], 7.05);
     painted(&mut app, &ctx, Vec::new(), 7.1);
     assert!(app.session.prompt_text().contains("radius"), "the typed center is entered: {}", app.session.prompt_text());
+}
+
+#[test]
+fn idle_menu_lists_and_repeats_lisp_commands() {
+    let mut app = app();
+    assert!(!labels(&context_menu::entries(&app)).iter().any(|x| x.starts_with("LISP Commands/")), "no LISP loaded");
+    app.cmdline("(defun c:pidinst () (setq *ran* (1+ (if *ran* *ran* 0))) (princ))");
+    app.cmdline("(defun c:pidlinea () (princ))");
+    app.cmdline("PIDINST");
+    let g = context_menu::entries(&app);
+    let l = labels(&g);
+    assert_eq!(l.first().map(String::as_str), Some("Repeat PIDINST"));
+    assert!(l.iter().any(|x| x == "Recent Commands/PIDINST"), "{l:?}");
+    let lisp: Vec<_> = l.iter().filter(|x| x.starts_with("LISP Commands/")).collect();
+    assert_eq!(lisp, ["LISP Commands/PIDINST", "LISP Commands/PIDLINEA"]);
+    // The command line's menu lists it under Recent Commands too.
+    assert!(labels(&cadcraft_ui_egui::shortcut_menus::command_line_entries(&app)).iter().any(|x| x == "Recent Commands/PIDINST"));
+    // Choosing an item runs the LISP command.
+    context_menu::choose(&mut app, "pidinst");
+    assert_eq!(app.cmdline("(princ *ran*)"), None);
+    assert!(app.session.log.iter().any(|x| x.trim() == "2"), "{:?}", app.session.log.iter().rev().take(4).collect::<Vec<_>>());
+}
+
+/// Choosing `C` starts CIRCLE, and a UI command's name opens that, so a `c:` function with such a
+/// name is not offered: the menu would run something else.
+#[test]
+fn a_lisp_command_another_command_takes_over_is_not_listed() {
+    let mut app = app();
+    app.cmdline("(defun c:c () (princ))");
+    app.cmdline(&format!("(defun c:{} () (princ))", cadcraft_ui_egui::menus::UI_COMMANDS[0].0));
+    // The interface takes every `ui.` name, listed in UI_COMMANDS or not.
+    app.cmdline("(defun c:ui.dialog.close () (princ))");
+    app.cmdline("(defun c:pidinst () (princ))");
+    let lisp: Vec<_> = labels(&context_menu::entries(&app)).into_iter().filter(|x| x.starts_with("LISP Commands/")).collect();
+    assert_eq!(lisp, ["LISP Commands/PIDINST"]);
+    assert_eq!(context_menu::lisp_commands(&app), ["PIDINST"]);
+}
+
+/// More commands than the old limit of 40 are all listed.
+#[test]
+fn every_lisp_command_of_a_large_library_is_listed() {
+    let mut app = app();
+    for k in 0..60 {
+        app.cmdline(&format!("(defun c:pidz{k:02} () (princ))"));
+    }
+    let n = labels(&context_menu::entries(&app)).iter().filter(|x| x.starts_with("LISP Commands/")).count();
+    assert_eq!(n, 60);
+}
+
+/// An item of the LISP Commands submenu: (id, enabled).
+fn lisp_item(app: &CadApp, name: &str) -> Option<(String, bool)> {
+    let label = format!("LISP Commands/{name}");
+    flatten(&context_menu::entries(app)).into_iter().find(|(l, _, _)| *l == label).map(|(_, id, enabled)| (id, enabled))
+}
+
+/// A command named like one of the menus' own actions (`type:line` is the menus' "type LINE";
+/// `cmdline:copy` the command line menu's Copy History) still runs as the command it is.
+#[test]
+fn a_lisp_command_named_like_a_menu_action_runs_as_itself() {
+    let mut app = app();
+    app.cmdline("(defun c:type:line () (setq *ran* \"type\") (princ))");
+    app.cmdline("(defun c:cmdline:copy () (setq *ran* \"copy\") (princ))");
+    let ran = |app: &mut CadApp| {
+        app.cmdline("(princ *ran*)");
+        app.session.log.last().cloned().unwrap_or_default()
+    };
+    let (id, _) = lisp_item(&app, "TYPE:LINE").expect("listed");
+    context_menu::choose(&mut app, &id);
+    assert!(app.session.running.is_none(), "LINE did not start");
+    assert!(ran(&mut app).contains("type"));
+    let (id, _) = lisp_item(&app, "CMDLINE:COPY").expect("listed");
+    let ctx = egui::Context::default();
+    cadcraft_ui_egui::shortcut_menus::choose(&mut app, &ctx, &id);
+    assert!(ran(&mut app).contains("copy"));
+    // The command line menu's Recent Commands too.
+    let recent: Vec<_> = flatten(&[cadcraft_ui_egui::context_menu::recent_entries(&app)]).into_iter().map(|(_, id, _)| id).collect();
+    assert!(recent.iter().all(|id| id.starts_with(context_menu::COMMAND)), "{recent:?}");
+}
+
+/// While a LISP routine waits for input, START does not run another LISP command: its items are
+/// listed but disabled (AutoComplete leaves them out: `cmdline`'s tests).
+#[test]
+fn lisp_commands_wait_while_a_routine_runs() {
+    let mut app = app();
+    app.cmdline("(defun c:pidinst () (princ))");
+    app.cmdline("(defun c:ask () (getstring \"Name: \") (princ))");
+    app.cmdline("pidinst");
+    assert_eq!(lisp_item(&app, "PIDINST").map(|(_, e)| e), Some(true));
+    app.cmdline("ask");
+    assert!(app.session.lisp_running(), "ASK waits in getstring");
+    assert_eq!(lisp_item(&app, "PIDINST").map(|(_, e)| e), Some(false));
+    let recent = flatten(&[context_menu::recent_entries(&app)]);
+    assert!(recent.iter().any(|(l, _, enabled)| l == "PIDINST" && !enabled), "{recent:?}");
 }
