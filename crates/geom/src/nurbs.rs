@@ -347,7 +347,9 @@ impl Spline {
         }
         let dist = |t: f64| self.eval_valid(t, lo, hi).dist(p);
         let spans = self.knots.get(self.degree..=self.control.len()).unwrap_or(&[]);
-        let per_span = if spans.len() <= NEAREST_FINE_SPANS { 4 } else { 1 };
+        // One span lies between each two of these knots.
+        let fine = spans.len() <= NEAREST_FINE_SPANS + 1;
+        let per_span = if fine { 4 } else { 1 };
         // The best sample so far: its distance and parameter, and the samples before and after it.
         let mut best = (dist(lo), lo, lo, lo);
         let (mut prev, mut wants_next) = (lo, true);
@@ -401,7 +403,7 @@ impl Spline {
         // weights being positive), so a span whose box is further off than the point found is
         // left out.
         let in_hull = self.weights.is_empty() || self.weights.iter().all(|w| w.is_finite() && *w > 0.0);
-        if in_hull && spans.len() <= NEAREST_FINE_SPANS {
+        if in_hull && fine {
             let mut near: Vec<(f64, f64, f64)> = spans
                 .windows(2)
                 .enumerate()
@@ -419,18 +421,25 @@ impl Spline {
                     break;
                 }
                 let step = (b - a) / 8.0;
-                let mut at = (dist(a), a);
-                for i in 1..=8_u8 {
+                let mut samples = [(0.0, a); 9];
+                for (i, sample) in (0..=8_u8).zip(&mut samples) {
                     let t = (a + step * f64::from(i)).min(b);
-                    let d = dist(t);
-                    if d < at.0 {
-                        at = (d, t);
-                    }
+                    *sample = (dist(t), t);
                 }
-                for t in [at.1, refine((at.1 - step).max(a), at.1), refine(at.1, (at.1 + step).min(b))] {
-                    let d = dist(t);
-                    if d < found.0 {
-                        found = (d, t);
+                // The span can come near the point more than once, and the nearest sample can
+                // sit in the shallower dip. So the search goes on beside every sample that is no
+                // further off than its neighbours, not only beside the nearest.
+                for (i, &(d, t)) in samples.iter().enumerate() {
+                    let (before, after) = (i.checked_sub(1).and_then(|j| samples.get(j)), samples.get(i + 1));
+                    if before.is_some_and(|s| s.0 < d) || after.is_some_and(|s| s.0 < d) {
+                        continue;
+                    }
+                    let beside = [before.map(|s| refine(s.1, t)), after.map(|s| refine(t, s.1))];
+                    for t in std::iter::once(t).chain(beside.into_iter().flatten()) {
+                        let d = dist(t);
+                        if d < found.0 {
+                            found = (d, t);
+                        }
                     }
                 }
             }
@@ -1043,6 +1052,24 @@ mod tests {
             ..Spline::default()
         };
         let on_curve = Vec2::new(0.0, 0.0);
+        let found = s.eval(s.nearest_param(on_curve));
+        assert!(found.dist(on_curve) < 1e-6, "{found:?} for {on_curve:?}");
+    }
+
+    /// A weighted span that comes near the point twice: it runs through the point early on,
+    /// fast, between its first two samples, and passes 23 units from it later, slowly, where
+    /// the nearest sample falls. The point it runs through is found.
+    #[test]
+    fn nearest_param_finds_the_nearer_of_two_dips_on_one_span() {
+        let control = [(-88.8, -70.4), (-78.1, -29.6), (-58.1, 65.9), (-26.5, -82.1), (-13.5, 50.0), (-0.5, -54.2), (23.4, -15.6)];
+        let s = Spline {
+            degree: 3,
+            knots: vec![0.0, 0.0, 0.0, 0.0, 5.9e-13, 1.177e-6, 2.354e-6, 1.0, 1.0, 1.0, 1.0],
+            weights: vec![0.88, 0.30, 2.80, 2.49, 1.82, 0.52, 2.47],
+            control: control.iter().map(|(x, y)| Vec2::new(*x, *y)).collect(),
+            ..Spline::default()
+        };
+        let on_curve = s.eval(2.8e-8);
         let found = s.eval(s.nearest_param(on_curve));
         assert!(found.dist(on_curve) < 1e-6, "{found:?} for {on_curve:?}");
     }
