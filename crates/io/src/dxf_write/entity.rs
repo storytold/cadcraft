@@ -319,7 +319,7 @@ fn write_text_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
             w.s(0, "TEXT");
             common(w, e, owner, paper, "AcDbText");
             thickness(w, e);
-            text_tags(w, d, t, None, None, (e.handle, 0));
+            text_tags(w, d, t, None, None, (e.handle, 0), e.common.matches_layout_orientation());
             cx.anno_xdata(w, e);
         }
         // Closed polylines, one per loop (`dxf_region`): REGION's own data is ACIS.
@@ -340,7 +340,7 @@ fn write_text_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
         EntityKind::AttDef(a) => {
             w.s(0, "ATTDEF");
             common(w, e, owner, paper, "AcDbText");
-            text_tags(w, d, &a.text, Some((a, cx.target)), Some(&a.prompt), (e.handle, 0));
+            text_tags(w, d, &a.text, Some((a, cx.target)), Some(&a.prompt), (e.handle, 0), false);
             if cx.target >= Version::R2007 {
                 multiline_tags(w, a, true);
             }
@@ -457,7 +457,7 @@ pub(super) fn attrib_record(w: &mut W, d: &Drawing, e: &Entity, index: usize, a:
         w.i(60, 1);
     }
     w.s(100, "AcDbText");
-    text_tags(w, d, &a.text, Some((a, cx.target)), None, (e.handle, index));
+    text_tags(w, d, &a.text, Some((a, cx.target)), None, (e.handle, index), false);
     if cx.target >= Version::R2007 {
         multiline_tags(w, a, false);
     }

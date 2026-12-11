@@ -228,6 +228,59 @@ fn ucs_object_follows_each_kind_of_object() {
     s.execute("ucs", &json!({"option": "object", "handle": th.hex()})).unwrap();
     let u = s.ucs();
     assert!(near3(u.origin, Vec3::new(2.0, 3.0, 0.0)) && ang_eq(u.rotation(), 0.5), "{u:?}");
+    // A centred text whose value was edited (its insertion point spent to the alignment
+    // point, the writer's recompute signal) puts the origin at the baseline start
+    // recomputed for the new, wider value: left of the alignment point.
+    s.execute("ucs", &json!({"option": "world"})).unwrap();
+    let centered = cadcraft_engine::doc::Text {
+        insert: Vec3::new(-0.3, 3.0, 0.0),
+        align_pt: Some(Vec3::new(0.0, 3.0, 0.0)),
+        height: 1.0,
+        value: "A".into(),
+        rotation: 0.0,
+        width_factor: 1.0,
+        oblique: 0.0,
+        style: "Standard".into(),
+        halign: cadcraft_engine::doc::HAlign::Center,
+        valign: cadcraft_engine::doc::VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
+    };
+    let ch = s.add_entity(EntityKind::Text(centered)).unwrap();
+    s.execute("properties.set", &json!({"handles": [ch.hex()], "text": "AA"})).unwrap();
+    s.execute("ucs", &json!({"option": "object", "handle": ch.hex()})).unwrap();
+    let u = s.ucs();
+    assert!(u.origin.x < -0.5 && u.origin.x > -2.0 && (u.origin.y - 3.0).abs() < 1e-9, "edited centred text: {u:?}");
+    // A centred ATTDEF displays its tag: a spent definition (insert at its alignment
+    // point) origins at the tag's baseline start, not its one-letter default value's.
+    let attdef = cadcraft_engine::doc::Attrib {
+        tag: "LONGTAG".into(),
+        text: cadcraft_engine::doc::Text {
+            insert: Vec3::new(0.0, 3.0, 0.0),
+            align_pt: Some(Vec3::new(0.0, 3.0, 0.0)),
+            height: 1.0,
+            value: "A".into(),
+            rotation: 0.0,
+            width_factor: 1.0,
+            oblique: 0.0,
+            style: "Standard".into(),
+            halign: cadcraft_engine::doc::HAlign::Center,
+            valign: cadcraft_engine::doc::VAlign::Baseline,
+            backwards: false,
+            upside_down: false,
+        },
+        invisible: false,
+        constant: false,
+        prompt: String::new(),
+        props: cadcraft_engine::doc::AttribProps::default(),
+        multiline: None,
+        modes: cadcraft_engine::doc::AttribModes::default(),
+    };
+    let ah = s.add_entity(EntityKind::AttDef(attdef)).unwrap();
+    s.execute("ucs", &json!({"option": "world"})).unwrap();
+    s.execute("ucs", &json!({"option": "object", "handle": ah.hex()})).unwrap();
+    let u = s.ucs();
+    assert!(u.origin.x < -1.0 && (u.origin.y - 3.0).abs() < 1e-9, "centred ATTDEF origins at its tag's baseline: {u:?}");
     // A point: there, the X axis kept.
     let u = at(&mut s, EntityKind::Point(Point { p: Vec3::new(4.0, 4.0, 0.0), angle: 0.0 }), [0.0, 0.0]).unwrap();
     assert!(near3(u.origin, Vec3::new(4.0, 4.0, 0.0)) && near3(u.x, Vec3::new(1.0, 0.0, 0.0)));
