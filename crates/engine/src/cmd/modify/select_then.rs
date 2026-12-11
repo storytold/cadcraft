@@ -1,6 +1,6 @@
 use super::break_join::{join, join_makes_circle};
 use super::explode::explode;
-use super::transform::{at_elevation, erase, scale_entities, transform_entities};
+use super::transform::{at_elevation, erase, say_skipped, scale_entities, transform_entities, transform_entities_quiet};
 use super::{
     Accept, EngineError, EntityKind, Handle, Input, Interactive, Mat3, Prompt, Result, SelOutcome, SelectPhase, Session, Step, Vec2, line,
     mirror_entities, mirror_kind, number,
@@ -274,9 +274,10 @@ impl SelectThen {
                 let p = if let Input::Point(p) = i { p } else { base };
                 let step = if fit { (p - base) * (1.0 / f64::from(n - 1)) } else { p - base };
                 self.copy_array = CopyArray::Off;
+                say_skipped(s, &self.objs);
                 let mut made = Vec::new();
                 for k in 1..n {
-                    match transform_entities(s, &self.objs, &Mat3::translate(step * f64::from(k)), true) {
+                    match transform_entities_quiet(s, &self.objs, &Mat3::translate(step * f64::from(k)), true) {
                         Ok(hs) => made.extend(hs),
                         Err(e) => {
                             // The items made so far are a placement Undo takes back.
