@@ -315,16 +315,44 @@
   больше не нужен.
 - `docs/collab/adapters.md` — одиннадцатый инкремент; `Next session` ниже.
 
+## 5.12 — 2026-12-08 — линия по ту сторону `Transport`: wire и сокет
+
+- Инкремент 12 (`757064f1`): `transport/wire.rs` — один JSON-конверт кадра,
+  имена как у suite-сервера: `ClientMsg::{Auth, Request, Ping, Leave}` и
+  `ServerMsg::{Welcome, Answer, Pong, Error, Close}`. Данные те же, что у
+  шва (id + payload туда, версия + `[Change]` + id обратно); `Token`
+  прозрачен и не попадает ни в `Debug`, ни в ошибку, `Authenticator` у
+  хоста, роль — слова контракта `editor`/`viewer` (derive на `presence::Role`).
+- `transport/ws.rs` — нативный RFC 6455 на `std::net`: маскировка, `ping`,
+  `close`, проверка `Sec-WebSocket-Accept`; SHA-1 и base64 свои, список
+  зависимостей тот же. `transport/socket.rs` — `Socket: impl Transport`:
+  `Auth` первым кадром, ответы в `Inbox`, `Welcome`/`Error`/`Closed` в
+  `Events`; закрытый сокет — `TransportError::Closed`, запрос остаётся в
+  outbox, повторы решает сессия. На wasm хост строит `Socket::over` над `Link`.
+- 8 тестов в `tests/it/transport.rs` плюс unit-тесты `ws.rs`: auth/payload,
+  `Welcome` с ролью, ответ двигает реплику, закрытая линия держит outbox и
+  новый сокет повторяет `a1`/`a2`, `Error` не трогает outbox, битый кадр
+  закрывает сокет, `Close` несёт `retryable`, JSON-round-trip и токен; плюс
+  реальный TCP-handshake и SHA-1 на известных векторах. Драйвер, сессия,
+  presence и `.github` не менялись.
+- Дрейф `main` (`6619368a`): `git merge-tree --write-tree origin/main HEAD` —
+  0 конфликтов; PR #3937 `MERGEABLE`, 0 unresolved из 28.
+- Гейт (2026-12-11): хост `agents`, `cargo xtask ci` на `757064f1` — `all 8
+  steps passed` (fmt, clippy, test, collab, i18n, assets, layers, wasm);
+  первый прогон упал только на переполненном диске хоста. Форк-CI
+  48192087763 висит `queued` с 2026-12-09 (Actions форков,
+  `fork-ci-dispatch-disabled`); Nix/SonarCloud — `success`.
+  `docs/collab/adapters.md` — двенадцатый инкремент; `Next session` ниже.
+
 ## Next session
 
 1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
    в ветке.
-2. Реализация линии по ту сторону `Transport`: wire-формат и сокет в
-   host-bridge/потоке; драйвер, сессия и presence не меняются.
+2. `Room`/`net` за тем же конвертом (авторитетная половина сессии), затем
+   маппинг кабинета на `craft_cloud`; TLS (`wss://`) — у хоста.
 3. Остаток: `loss_on_save` в `engine` — отдельный upstream-PR от свежего
    `main`; расширение каскада `RENAME` в `engine` — отдельным upstream-PR;
-   маппинг кабинета на `craft_cloud`; `Room`/`net`; `Texts` — после
-   вердикта по `craft-crdt` #345.
+   `Texts` — после вердикта по `craft-crdt` #345.
 4. Дрейф `main`: полный rebase на свежий `main` возможен (deploy key), но не
    обязателен, пока `merge-tree` даёт 0 конфликтов; `MERGEABLE` проверяется
    после каждого пуша.
