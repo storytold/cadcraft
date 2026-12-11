@@ -401,11 +401,42 @@ RFC-0020; открыт один PR из форка — #3937 (`feat/collab-adapt
    ответный кадр доходит до `LinkEvent::Bytes`; SHA-1 на известных векторах.
 4. Инкремент не меняет `driver`, `session`, `presence` и `.github`.
 
+**Тринадцатый (2026-12-11, в том же PR #3937).** Авторитетная половина
+сессии: `Room` и `net` за тем же `Transport`:
+
+1. `crates/collab-server` (L4, `cadcraft-collab-server`) — `Room`:
+   авторитетный `Drawing`, один монотонный `version`, `RetryWindow`
+   (`DEFAULT_RETRY_WINDOW = 10 000`, ADR 0003). Повтор `(actor, id)` отвечается
+   сохранённым change set и команда не бежит снова; ответ, вытесненный из
+   окна, считается новым запросом. `Peer` — actor/window/роль, разрешённые
+   хостом; viewer отказывается до исполнителя. `Executor` запускает payload и
+   возвращает `[Change]` (в проде — движок, в тестах — парсер); ошибка
+   исполнителя не двигает ни версию, ни чертёж. `Snapshot { version, drawing }`
+   и `Room::{join, snapshot, from_snapshot}` дают догон; `announce`/`visible`/
+   `expire` — latest-wins на окно, actor, window и роль подставляет комната.
+2. `net.rs` — `Net` и `Endpoint`: endpoint — `impl Transport`. `send` идёт в
+   комнату; автор получает ответ с `request: Some(id)`, остальные — broadcast
+   без id; повтор из окна — только автору. Presence-канал — отдельная очередь:
+   `announce` фан-аутит штампованный ответ другим окнам, `leave` шлёт `Left`;
+   `presence()` и `refused()` дренируют очереди. Ушедший endpoint —
+   `TransportError::Closed`, запрос остаётся в outbox. `Session<Endpoint>` не
+   менялся: `snapshot()` + `Session::resync` закрывают `Outcome::Resync`.
+3. Wire, сокет, TLS и JWT не входят: хост строит `Peer` из `Authenticator` и
+   говорит своим `Socket`; этот слой — то, что стоит за конвертом.
+4. Тесты: 13 интеграционных и 2 unit-теста окна. Один запрос — одна версия,
+   повтор из окна не исполняется; viewer не доходит до исполнителя; отказ
+   команды не двигает версию; вытесненный id исполняется снова; снапшот несёт
+   версию и чертёж, `from_snapshot` стартует с пустым окном; неизвестный peer
+   не пишет и не публикует presence; роль/actor/window штампует хост; TTL и
+   leave; две сессии сходятся через одну комнату; reconnect повторяет
+   непрочитанный ответ без второй версии; gap лечится снапшотом; presence
+   фан-аут и `Left`; ушедшая линия — `Closed` с outbox. `.github` не менялся.
+
 **Вне инкремента.** `Texts` (ждёт общего API и вердикта по #345), scope-locks,
 бамп `craft-ui` до presence-бара, замена пина #716, маппинг кабинета на
-`craft_cloud`, `Room`/`net` (авторитетная половина сессии за этим же
-конвертом), TLS-терминация (`wss://`) — у хоста.
+`craft_cloud`, журнал/checkpoint комнаты и DXF-снапшот вне блокировки (host),
+TLS-терминация (`wss://`) — у хоста.
 
 **Дальше.** impl общих session/presence трейтов — когда появится контрактный
-PR RFC-0020; маппинг кабинета на `craft_cloud`; `Room`/`net`; `Texts` — после
-вердикта по `craft-crdt` #345.
+PR RFC-0020; маппинг кабинета на `craft_cloud`; `Texts` — после вердикта по
+`craft-crdt` #345; журнал и checkpoint комнаты — следующим шагом.

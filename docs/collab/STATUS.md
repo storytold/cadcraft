@@ -344,12 +344,37 @@
   `fork-ci-dispatch-disabled`); Nix/SonarCloud — `success`.
   `docs/collab/adapters.md` — двенадцатый инкремент; `Next session` ниже.
 
+## 5.13 — 2026-12-11 — авторитетная половина сессии: `Room` и `net`
+
+- Инкремент 13 (`29892112`): новый `crates/collab-server` (L4,
+  `cadcraft-collab-server`) — `Room` владеет авторитетным `Drawing` и одним
+  монотонным `version`; `RetryWindow` на 10 000 ответов (ADR 0003) отвечает
+  повтор `(actor, id)` сохранённым change set, не исполняя команду; ответ вне
+  окна — новый запрос. `Peer` — actor/window/роль от хоста; viewer
+  отказывается до исполнителя; `Executor` отдаёт `[Change]`, его ошибка не
+  двигает ни версию, ни чертёж. `Snapshot { version, drawing }` и
+  `join`/`snapshot`/`from_snapshot` дают догон; presence — latest-wins, actor,
+  window и роль штампует комната.
+- `net.rs` — `Net`/`Endpoint`: endpoint — `impl Transport`; `send` идёт в
+  комнату, автор получает ответ с `request: Some(id)`, остальные — broadcast
+  без id, повтор из окна — только автору. Presence-канал (`announce`/`leave`/
+  `presence`) и `refused()` — отдельные очереди; ушедший endpoint —
+  `TransportError::Closed`, запрос остаётся в outbox. `Session` и драйвер не
+  менялись: `snapshot()` + `resync` закрывают `Outcome::Resync`.
+- Wire, сокет, TLS и JWT не входят — это сторона хоста; `Role::may_write`
+  добавлен в `collab-client` как общий гейт роли.
+- 13 интеграционных и 2 unit-теста окна. `.github` не менялся. Гейт на хосте
+  `agents`: `cargo xtask ci` на `29892112` — `all 8 steps passed` (fmt,
+  clippy, test, collab, i18n, assets, layers, wasm). Дрейф `main`
+  (`629fd104`): `git merge-tree --write-tree origin/main HEAD` — 0 конфликтов.
+  `docs/collab/adapters.md` — тринадцатый инкремент.
+
 ## Next session
 
 1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
    в ветке.
-2. `Room`/`net` за тем же конвертом (авторитетная половина сессии), затем
-   маппинг кабинета на `craft_cloud`; TLS (`wss://`) — у хоста.
+2. Журнал и checkpoint комнаты, DXF-снапшот вне блокировки; затем маппинг
+   кабинета на `craft_cloud`; TLS (`wss://`) — у хоста.
 3. Остаток: `loss_on_save` в `engine` — отдельный upstream-PR от свежего
    `main`; расширение каскада `RENAME` в `engine` — отдельным upstream-PR;
    `Texts` — после вердикта по `craft-crdt` #345.
