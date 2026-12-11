@@ -51,6 +51,34 @@ pub use xclip::{ClipBoundary, MAX_CLIP_VERTICES};
 /// growth. A file's handles keep their identity, however high they are (#913, #939).
 pub const HANDLE_LIMIT: u64 = u64::MAX - 0xFFFF_FFFF;
 
+/// The highest handle seed a drawing and its copies have reached ([`Drawing::handle_floor`]).
+/// Cloning shares it: the copies an undo keeps are the same drawing at other times.
+#[derive(Clone, Debug, Default)]
+pub struct HandleFloor(std::sync::Arc<std::sync::atomic::AtomicU64>);
+
+impl HandleFloor {
+    fn starting_at(seed: u64) -> Self {
+        HandleFloor(std::sync::Arc::new(std::sync::atomic::AtomicU64::new(seed)))
+    }
+    /// The highest seed reached.
+    pub fn get(&self) -> u64 {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    /// Raises the floor to `seed`, but never into the reserved band above [`HANDLE_LIMIT`]: a
+    /// seed there wraps back to the band's start, and a floor left above it would hold it there.
+    fn raise(&self, seed: u64) {
+        self.0.fetch_max(seed.min(HANDLE_LIMIT), std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Always equal: the floor is the session's history of a drawing, not its content, so two
+/// drawings with the same objects and seed compare equal whatever was undone in either.
+impl PartialEq for HandleFloor {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 /// File data CADCraft doesn't model, kept for saving (#528).
 pub mod dynblock;
 pub mod foreign;
@@ -148,6 +176,14 @@ pub struct Drawing {
     pub scales: Vec<AnnoScale>,
     /// Next free handle.
     pub handseed: u64,
+    /// The highest seed this drawing and its copies (the undo steps) have reached: an undo
+    /// brings an older `handseed` back, and new handles still start above every handle given
+    /// out meanwhile, so an old name of an undone object never reaches a new one (#4010).
+    pub handle_floor: HandleFloor,
+    /// The handles below `handseed` this drawing passed over to stay above `handle_floor`: a
+    /// copy of it that was later undone gave them out, this drawing did not
+    /// ([`Drawing::gave_out`]).
+    pub passed_over: Vec<std::ops::Range<u64>>,
     /// Handles a file's records hold in the reserved band, recorded while reading before the
     /// record is placed: [`Drawing::new_handle`] skips them meanwhile. [`Drawing::bump_handseed`]
     /// does not follow them (#913). Emptied once the file is read; never written to a file.
@@ -240,6 +276,8 @@ impl Drawing {
             parametric: Parametric::default(),
             scales: imperial_scales(),
             handseed: 0x100,
+            handle_floor: HandleFloor::default(),
+            passed_over: Vec::new(),
             reserved_handles: BTreeSet::new(),
             hidden_objects: BTreeSet::new(),
             ucs_previous: Vec::new(),
@@ -256,12 +294,29 @@ impl Drawing {
     /// Allocate a fresh handle: [`Drawing::next_handle`], with the seed moved past it. Past the
     /// top of the range the drawing goes on growing in the reserved band (#913).
     pub fn new_handle(&mut self) -> Handle {
+        let floor = self.handle_floor.get();
+        if floor > self.handseed {
+            self.passed_over.push(self.handseed..floor);
+        }
         let h = self.next_handle();
         self.handseed = h.0.checked_add(1).unwrap_or(HANDLE_LIMIT);
+        self.handle_floor.raise(self.handseed);
         h
     }
+    /// Whether this drawing gave `h` out: it is below the seed and not one the drawing passed over
+    /// because an undone copy of it had given it out.
+    pub fn gave_out(&self, h: Handle) -> bool {
+        h.0 < self.handseed && !self.passed_over.iter().any(|r| r.contains(&h.0))
+    }
+    /// Give this drawing a floor of its own, at the value it has now: for a copy that becomes a
+    /// separate drawing (another document, a file written from it), so new handles in one do not
+    /// move the other's.
+    pub fn detach_floor(&mut self) {
+        self.handle_floor = HandleFloor::starting_at(self.handle_floor.get());
+    }
     /// The handle [`Drawing::new_handle`] gives out next (AutoCAD's `HANDSEED`), without taking it:
-    /// the first one at or above the seed that nothing holds. It skips
+    /// the first one at or above the seed and the floor ([`Drawing::handle_floor`]) that nothing
+    /// holds. It skips
     /// - the handles the drawing's file gave the objects CADCraft writes itself
     ///   ([`foreign::Foreign::handles`]): AutoLISP names those objects by them, and a file
     ///   CADCraft wrote numbers them above its `$HANDSEED` (#495);
@@ -285,7 +340,7 @@ impl Drawing {
                 || self.foreign.handles.contains_key(&Handle(h))
                 || (h >= HANDLE_LIMIT && (self.reserved_handles.contains(&h) || self.handle_in_use(Handle(h))))
         };
-        let mut h = self.handseed;
+        let mut h = self.handseed.max(self.handle_floor.get());
         // Counted only once a handle is skipped, so the usual first-try answer costs nothing.
         let mut steps_left: Option<usize> = None;
         while held(h) {
@@ -330,6 +385,7 @@ impl Drawing {
     pub fn bump_handseed(&mut self, h: Handle) {
         if h.0 >= self.handseed && h.0 < HANDLE_LIMIT {
             self.handseed = h.0 + 1;
+            self.handle_floor.raise(self.handseed);
         }
     }
 

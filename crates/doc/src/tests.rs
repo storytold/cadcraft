@@ -950,9 +950,56 @@ fn new_handles_in_the_reserved_band_skip_every_held_handle_and_wrap() {
     assert_eq!(d.next_handle(), Handle(HANDLE_LIMIT + 1), "a held handle was offered");
     assert_eq!(d.new_handle(), Handle(HANDLE_LIMIT + 1));
     assert_eq!(d.handseed, HANDLE_LIMIT + 2);
-    // Handle 0 means "no handle" in a file; a seed there moves on.
+    // The wrap leaves the handle floor behind it: the next handle follows the seed, and it counts
+    // as given out.
+    let next = d.new_handle();
+    assert_eq!(next, Handle(HANDLE_LIMIT + 2));
+    assert!(d.passed_over.is_empty() && d.gave_out(next), "{:?}", d.passed_over);
+    // Handle 0 means "no handle" in a file; a seed there moves on. (A fresh drawing: this one's
+    // handle floor already stands at the top of the band.)
+    let mut d = Drawing::new_metric();
     d.handseed = 0;
     assert_eq!(d.new_handle(), Handle(1));
+}
+
+/// An older copy of a drawing (an undo step) gives out no handle a later copy gave out, and knows
+/// it did not give those out itself (#4010).
+#[test]
+fn an_older_copy_gives_out_no_handle_a_later_one_did() {
+    let mut d = Drawing::new_imperial();
+    let before = d.clone();
+    let taken = d.new_handle();
+    assert!(d.gave_out(taken));
+    let mut older = before.clone();
+    let next = older.new_handle();
+    assert!(next > taken);
+    assert!(!older.gave_out(taken), "the older copy never had {taken:?}");
+    assert!(older.gave_out(next));
+    // The floor is history, not content: a copy that went on still equals one that did not.
+    let (mut a, b) = (before.clone(), before.clone());
+    a.new_handle();
+    a.handseed = b.handseed;
+    a.passed_over.clone_from(&b.passed_over);
+    assert_eq!(a, b);
+}
+
+/// A detached copy is a drawing of its own: handles given out in either leave the other's next
+/// handle as it was.
+#[test]
+fn a_detached_copy_keeps_its_own_floor() {
+    let mut d = Drawing::new_imperial();
+    d.new_handle();
+    let mut copy = d.clone();
+    copy.detach_floor();
+    let next = copy.next_handle();
+    for _ in 0..3 {
+        d.new_handle();
+    }
+    assert_eq!(copy.next_handle(), next);
+    copy.new_handle();
+    let mine = d.next_handle();
+    copy.new_handle();
+    assert_eq!(d.next_handle(), mine);
 }
 
 /// Several spellings of one DIM field apply once, the last in the map's order, and none is rejected.

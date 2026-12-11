@@ -68,7 +68,10 @@ pub struct DocState {
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl DocState {
-    pub fn new(doc: Drawing, title: &str, path: Option<String>) -> Self {
+    pub fn new(mut doc: Drawing, title: &str, path: Option<String>) -> Self {
+        // A document opened from a copy of another (a comparison, a recovered copy) is a drawing
+        // of its own: new handles in one don't move the other's.
+        doc.detach_floor();
         let doc = Arc::new(doc);
         DocState {
             saved: doc.clone(),
@@ -119,9 +122,11 @@ impl DocState {
     pub(crate) fn expire_names(&mut self) {
         self.names_epoch = self.names_epoch.wrapping_add(1);
     }
-    /// Show `doc` again. It is a drawing this document already showed, so its handle seed can
-    /// give the next object a handle a removed one had. Names of INSERT records end, as they do
-    /// for Undo. The same drawing already on show is left as it is: nothing was given out again.
+    /// Show `doc` again. It is a drawing this document already showed; its handle seed may be an
+    /// older one, but new handles still start above the drawing's floor
+    /// ([`cadcraft_doc::Drawing::handle_floor`]), so no removed object's handle is given out
+    /// again. Names of INSERT records end, as they do for Undo. The same drawing already on show
+    /// is left as it is.
     pub(crate) fn restore_drawing(&mut self, doc: Arc<Drawing>) {
         if Arc::ptr_eq(&self.doc, &doc) {
             return;

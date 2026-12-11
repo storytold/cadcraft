@@ -207,7 +207,9 @@ impl Interactive for DynGripEdit {
         if self.shape != GripShape::Rotation {
             return None;
         }
+        // A scratch copy: the handles the drag takes must not raise the drawing's floor.
         let mut d = s.doc().ok()?.clone();
+        d.detach_floor();
         dynblock::drag_grip(&mut d, self.handle, self.node, self.part, c).ok()?;
         let (_, props) = dynblock::custom_properties(&d, self.handle)?;
         props.into_iter().find(|p| p.name.eq_ignore_ascii_case(&self.property)).map(|p| format!("{}°", p.value))
@@ -218,6 +220,7 @@ impl Interactive for DynGripEdit {
     fn preview_objects(&self, s: &Session, c: Vec2) -> Vec<Entity> {
         let Ok(d) = s.doc() else { return Vec::new() };
         let mut d = d.clone();
+        d.detach_floor();
         match drag_in(s, &mut d, self.handle, self.node, self.part, c) {
             Ok(()) => drawn(&d, self.handle),
             Err(_) => Vec::new(),
