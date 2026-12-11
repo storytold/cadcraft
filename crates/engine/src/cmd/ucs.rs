@@ -206,7 +206,7 @@ fn set_by_object(s: &mut Session, h: cadcraft_doc::Handle, at: Option<Vec2>) -> 
     if ext.is_finite() && (ext.x.abs() > 1e-9 || ext.y.abs() > 1e-9 || ext.z < 0.0) {
         return Err(EngineError::Other("That object lies in a tilted plane; a UCS out of the XY plane is not available yet.".into()));
     }
-    let f = object_frame(&s.ucs(), &e.kind, at)?;
+    let f = object_frame(&d, &e.common, &s.ucs(), &e.kind, at)?;
     s.set_ucs(f, "")
 }
 
@@ -216,8 +216,36 @@ fn along(o: Vec3, dir: Vec2) -> Result<UcsFrame> {
         .ok_or_else(|| EngineError::Other("That object has no direction to line the UCS up with.".into()))
 }
 
+/// The insertion point a TEXT or ATTDEF puts the UCS origin at: its stored baseline start,
+/// or — when a value edit spent it to the alignment point (the writer's signal to recompute
+/// the baseline on save) — the baseline start recomputed for the text as it now stands.
+pub(crate) fn text_origin(d: &Drawing, t: &cadcraft_doc::Text, rotation: f64) -> Vec3 {
+    use cadcraft_doc::{HAlign, VAlign};
+    let justified = !matches!((t.halign, t.valign), (HAlign::Left, VAlign::Baseline) | (HAlign::Aligned | HAlign::Fit, _));
+    let Some(a) = t.align_pt.filter(|_| justified) else { return t.insert };
+    if t.insert.xy() != a.xy() {
+        return t.insert;
+    }
+    let ts = d.text_style(&t.style).cloned().unwrap_or_default();
+    let (h, v) = cadcraft_render::text_align(t.halign, t.valign);
+    let p = cadcraft_fonts::TextParams {
+        insert: t.insert.xy(),
+        align_pt: Some(a.xy()),
+        height: d.text_height(t),
+        rotation,
+        width_factor: t.width_factor,
+        oblique: t.oblique,
+        h,
+        v,
+        backwards: t.backwards,
+        upside_down: t.upside_down,
+    };
+    let q = cadcraft_fonts::baseline_start(&cadcraft_render::style_font(&ts), &t.value, &p);
+    if q.is_finite() { Vec3::new(q.x, q.y, t.insert.z) } else { t.insert }
+}
+
 /// The UCS OBject rules: where each kind of object puts the origin and the X axis.
-fn object_frame(cur: &UcsFrame, kind: &EntityKind, at: Option<Vec2>) -> Result<UcsFrame> {
+fn object_frame(d: &Drawing, common: &cadcraft_doc::Common, cur: &UcsFrame, kind: &EntityKind, at: Option<Vec2>) -> Result<UcsFrame> {
     let near = |a: Vec2, b: Vec2| at.is_none_or(|p| p.dist(a) <= p.dist(b));
     match kind {
         // The endpoint nearer the pick; X along the line.
@@ -244,9 +272,20 @@ fn object_frame(cur: &UcsFrame, kind: &EntityKind, at: Option<Vec2>) -> Result<U
         }
         // The point; the X axis stays as it is.
         EntityKind::Point(p) => along(p.p, cur.x.xy()),
-        // The insertion point; X along the object's rotation.
-        EntityKind::Text(t) => along(t.insert, Vec2::from_angle(t.rotation)),
-        EntityKind::AttDef(a) => along(a.text.insert, Vec2::from_angle(a.text.rotation)),
+        // The insertion point; X along the object's rotation. Text the layout
+        //orientation turns (AcadAnnoPO) is drawn unrotated, so both the baseline
+        // and the X axis follow the effective rotation.
+        EntityKind::Text(t) => {
+            let rotation = if common.matches_layout_orientation() { 0.0 } else { t.rotation };
+            along(text_origin(d, t, rotation), Vec2::from_angle(rotation))
+        }
+        // An ATTDEF displays its tag, so a spent centred definition's baseline is
+        // measured from the tag the renderer draws, not its default value.
+        EntityKind::AttDef(a) => {
+            let mut t = a.text.clone();
+            t.value = a.tag.clone();
+            along(text_origin(d, &t, a.text.rotation), Vec2::from_angle(a.text.rotation))
+        }
         EntityKind::Insert(i) => along(i.insert, Vec2::from_angle(i.rotation)),
         // The first corner; X toward the second.
         EntityKind::Solid(so) | EntityKind::Trace(so) => {

@@ -675,7 +675,7 @@ fn entmod_attrib(ctx: &mut Ctx<'_>, list: &Value, name: RecordName) -> Value {
                     if let cadcraft_doc::EntityKind::Insert(i) = &mut e.kind
                         && let Some(a) = i.attribs.get_mut(slot)
                     {
-                        a.text.value = value.clone();
+                        crate::cmd::blocks::attedit::set_value(&mut a.text, value.clone());
                     }
                 })
                 .is_ok()
@@ -683,7 +683,16 @@ fn entmod_attrib(ctx: &mut Ctx<'_>, list: &Value, name: RecordName) -> Value {
             if ok {
                 ctx.s.touch();
             }
-            if ok { list.clone() } else { Value::Nil }
+            if ok {
+                // Return the record as it now stands (its group 10 may have moved
+                // with the baseline recompute), not the submitted list.
+                match ctx.s.doc().ok().and_then(|d| record_list(d, name, owner, slot)) {
+                    Some((fresh, _)) => fresh,
+                    None => Value::Nil,
+                }
+            } else {
+                Value::Nil
+            }
         }
     }
 }
