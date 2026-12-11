@@ -1352,6 +1352,74 @@ fn a_named_object_holds_for_its_own_input_in_its_own_space() {
     s.cancel();
 }
 
+fn var_text(s: &Session, name: &str) -> String {
+    to_text(&s.lisp_var(name), true)
+}
+
+/// A script line that answers `(getstring T)` is the whole line, spaces included, as at a CAD
+/// prompt for free text and as the command line takes it (#4011): at the top level of a routine, in
+/// a `mapcar` lambda, in a function, after an earlier input on the same line, and with the rest of the
+/// script going on after it.
+#[test]
+fn a_script_line_answers_getstring_t_whole() {
+    let cases = [
+        ("(setq r (getstring T \"Name: \"))", "hello big world", "\"hello big world\""),
+        ("(mapcar '(lambda (x) (setq r (getstring T))) '(1))", "hello big world", "\"hello big world\""),
+        ("(defun f () (setq r (getstring T))) (f)", "two  spaces here", "\"two  spaces here\""),
+        ("(progn (setq n (getint)) (setq r (getstring T)))", "7 hello big world", "\"hello big world\""),
+    ];
+    let mut bad = Vec::new();
+    for (code, line, want) in cases {
+        let mut s = session();
+        if let Err(e) = s.script(&format!("{code}\n{line}\n(setq after 1)\n")) {
+            bad.push(format!("{code}: {e}"));
+            continue;
+        }
+        let (r, a, n) = (var_text(&s, "R"), var_text(&s, "AFTER"), var_text(&s, "N"));
+        if r != want || a != "1" || (code.contains("getint") && n != "7") {
+            bad.push(format!("{code}: R = {r}, AFTER = {a}, N = {n}, wanted R = {want}"));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// A file name with spaces typed by a script is one name (`getfiled`, new-file mode).
+#[test]
+fn a_script_line_answers_getfiled_whole() {
+    let path = std::env::temp_dir().join("cadcraft 4011 no such file.txt").to_string_lossy().replace('\\', "/");
+    let mut s = session();
+    s.script(&format!("(setq f (getfiled \"Save\" \"\" \"txt\" 33))\n{path}\n")).unwrap();
+    assert_eq!(var_text(&s, "F"), format!("\"{path}\""));
+}
+
+/// What must not change: `getstring` without T stops at the first space (the rest of the script
+/// line is not its text), a prompt with keywords reads one word, numbers are read one a token, and
+/// the typed command line and a programmatic run's `inputs` still give the whole text.
+#[test]
+fn other_lisp_input_is_read_as_before() {
+    // `getstring` without T: a word is an answer, so two words are two answers.
+    let mut s = session();
+    s.script("(setq r (list (getstring) (getstring)))\nhello big\n").unwrap();
+    assert_eq!(var_text(&s, "R"), "(\"hello\" \"big\")");
+    // A keyword prompt takes the first word of the line, which is the keyword.
+    let mut s = session();
+    let _ = s.script("(initget 1 \"Yes No\")\n(setq r (getstring T))\nyes more words\n");
+    assert_eq!(var_text(&s, "R"), "\"Yes\"");
+    // Two integers on one line are two answers.
+    let mut s = session();
+    s.script("(setq r (list (getint) (getint)))\n5 6\n").unwrap();
+    assert_eq!(var_text(&s, "R"), "(5 6)");
+    // The command line takes the whole line at `(getstring T)`.
+    let mut s = session();
+    s.cmdline("(setq r (getstring T))").unwrap();
+    s.cmdline("hello big world").unwrap();
+    assert_eq!(var_text(&s, "R"), "\"hello big world\"");
+    // A programmatic run gets its `inputs` as they are.
+    let mut s = session();
+    let r = s.lisp_eval("(getstring T)", false, true, vec![Value::str("hello big world")]).unwrap();
+    assert!(matches!(&r, Some(Ok(v)) if to_text(v, true) == "\"hello big world\""), "{r:?}");
+}
+
 #[test]
 fn appload_reads_a_lsp_path_and_reports_its_commands() {
     let dir = std::env::temp_dir().join(format!("cadcraft-appload-lisp-{}", std::process::id()));
