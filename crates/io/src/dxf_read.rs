@@ -188,7 +188,7 @@ pub(super) fn read_with_origin(bytes: &[u8], from_dwg: bool) -> Result<Drawing> 
 
 /// A block definition read from BLOCKS: name, base point, description, entities (owner, paper
 /// flag, entity) and block flags.
-type BlockDef = (String, Vec3, String, Vec<(Option<String>, bool, Entity)>, i64);
+type BlockDef = (String, Vec3, String, Vec<(Option<String>, bool, Entity)>, i64, String);
 
 /// A layout read from OBJECTS: name, tab order, paper block handle and page setup.
 /// A LAYOUT object: name, tab order, block record, page setup, its limits (groups 10/11) and

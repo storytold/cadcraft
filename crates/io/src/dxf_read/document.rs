@@ -221,8 +221,14 @@ fn resolved_block_name(t: &T, brs: &HashMap<String, String>) -> String {
     if !name.is_empty() {
         return name;
     }
-    let owner = crate::dxf_ext::owner(t.0).unwrap_or_default().trim().to_ascii_uppercase();
+    let owner = block_owner(t);
     brs.get(&owner).cloned().filter(|n| !n.is_empty()).unwrap_or_else(|| format!("$TD_AUDIT_GENERATED_({owner})"))
+}
+
+/// A BLOCK marker's owner handle (its BLOCK_RECORD), normalized for lookup: the first
+/// 330 outside reactor groups.
+fn block_owner(t: &T) -> String {
+    crate::dxf_ext::owner(t.0).unwrap_or_default().trim().to_ascii_uppercase()
 }
 
 /// Read the BLOCKS section: the xref paths of external blocks, then each block's entities.
@@ -270,7 +276,7 @@ pub(super) fn read_blocks(
             )?;
             rx.block = None;
             blocks.try_reserve(1).map_err(|_| out_of_memory(blocks.len().saturating_add(1), "block definitions"))?;
-            blocks.push((name, base, description, ents, xref));
+            blocks.push((name, base, description, ents, xref, block_owner(&t)));
             i = j + 1;
         } else {
             // A record outside any BLOCK ... ENDBLK pair.
@@ -398,7 +404,7 @@ pub(super) fn place_blocks(
 ) -> Result<()> {
     let mut layers = LayerSet::new(d);
     let layout_at = layout_positions(d);
-    for (name, base, description, ents, xref) in blocks {
+    for (name, base, description, ents, xref, owner) in blocks {
         let up = name.to_ascii_uppercase();
         if up == "*MODEL_SPACE" {
             room_to_place(ents.len(), rx.entities_refused_past)?;
@@ -409,10 +415,13 @@ pub(super) fn place_blocks(
             continue;
         }
         // A layout's own block record routes to that layout whatever its name
-        // (a blank record's generated name included); ordinary unnamed blocks
-        // keep their generated names in the block table.
-        if up.starts_with("*PAPER_SPACE") || paper_block_for.contains_key(&up) {
-            let lname = paper_block_for.get(&up).map_or(first_layout, String::as_str);
+        // (a blank record's generated name included, and a marker spelled
+        // differently from its record): select it by owner handle first, then
+        // by name. Ordinary unnamed blocks keep their generated names in the
+        // block table under their marker name.
+        let owner_layout = rx.brs.get(&owner).and_then(|n| paper_block_for.get(&n.to_ascii_uppercase())).cloned();
+        if up.starts_with("*PAPER_SPACE") || paper_block_for.contains_key(&up) || owner_layout.is_some() {
+            let lname = owner_layout.as_deref().or_else(|| paper_block_for.get(&up).map(String::as_str)).unwrap_or(first_layout);
             if let Some(l) = layout_at.get(lname).and_then(|&i| d.layouts.get_mut(i)) {
                 room_to_place(ents.len(), rx.entities_refused_past)?;
                 for (_, _, e) in ents {
@@ -461,7 +470,8 @@ pub(super) fn place_blocks(
 /// `*PAPER_SPACE` block, else `None` for model space.
 fn paper_layout(owner: Option<String>, paper: bool, rx: &Rx, paper_block_for: &HashMap<String, String>, first_layout: &str) -> Option<String> {
     let owner_name = owner.and_then(|o| rx.brs.get(&o.trim().to_ascii_uppercase()).cloned()).map(|n| n.to_ascii_uppercase());
-    let to_paper = paper || owner_name.as_deref().is_some_and(|n| n.starts_with("*PAPER_SPACE"));
+    let to_paper = paper
+        || owner_name.as_deref().is_some_and(|n| n.starts_with("*PAPER_SPACE") || paper_block_for.contains_key(n));
     to_paper.then(|| owner_name.and_then(|n| paper_block_for.get(&n).cloned()).unwrap_or_else(|| first_layout.to_string()))
 }
 
@@ -497,9 +507,16 @@ pub(super) fn dropped_paper_views(rx: &Rx, paper_block_for: &HashMap<String, Str
         .iter()
         .filter_map(|(owner, paper, block)| match block {
             // In a paper-space block the sheet is that block's layout, where `place_blocks` puts
-            // the block's other entities, whatever its owner group says.
-            Some(b) if b.starts_with("*PAPER_SPACE") => Some(paper_block_for.get(b).cloned().unwrap_or_else(|| first_layout.to_string())),
-            Some(_) => None,
+            // the block's other entities, whatever its owner group says. A generated-name
+            // layout's block is identified by its layout association (by name, or by the
+            // owner record when the marker spells it differently).
+            Some(b) if b.starts_with("*PAPER_SPACE") || paper_block_for.contains_key(b) => {
+                Some(paper_block_for.get(b).cloned().unwrap_or_else(|| first_layout.to_string()))
+            }
+            Some(_) => owner
+                .as_ref()
+                .and_then(|o| rx.brs.get(&o.trim().to_ascii_uppercase()))
+                .and_then(|n| paper_block_for.get(&n.to_ascii_uppercase()).cloned()),
             None => paper_layout(owner.clone(), *paper, rx, paper_block_for, first_layout),
         })
         .collect()
@@ -567,7 +584,11 @@ pub(super) fn apply_sortents(
     // last of them (which decided its order anyway); repeated tables made import quadratic.
     let target = |owner: &String| {
         let up = brs.get(owner)?.to_ascii_uppercase();
-        Some(if up.starts_with("*PAPER_SPACE") { paper_for.get(&up).cloned().unwrap_or_else(|| first_layout.to_string()) + "\0paper" } else { up })
+        Some(if up.starts_with("*PAPER_SPACE") || paper_for.contains_key(&up) {
+            paper_for.get(&up).cloned().unwrap_or_else(|| first_layout.to_string()) + "\0paper"
+        } else {
+            up
+        })
     };
     let last: HashMap<String, usize> = tables.iter().enumerate().filter_map(|(i, (owner, _))| Some((target(owner)?, i))).collect();
     let layout_at = layout_positions(d);
@@ -584,7 +605,7 @@ pub(super) fn apply_sortents(
         };
         if up == "*MODEL_SPACE" {
             d.model.sort_by_key(key);
-        } else if up.starts_with("*PAPER_SPACE") {
+        } else if up.starts_with("*PAPER_SPACE") || paper_for.contains_key(&up) {
             let lname = paper_for.get(&up).map(String::as_str).unwrap_or(first_layout);
             if let Some(l) = layout_at.get(lname).and_then(|&i| d.layouts.get_mut(i)) {
                 l.entities.sort_by_key(key);
@@ -603,7 +624,7 @@ pub(super) fn drop_followed_attrib_layers(blocks: &mut [BlockDef], entities: &mu
     // The first definition of each tag, by lower-cased block name. Of several BLOCK records of
     // one name the last is the block that is kept ([`place_blocks`]), so it is the one that counts.
     let mut defs: HashMap<String, HashMap<String, String>> = HashMap::new();
-    for (name, _, _, ents, _) in blocks.iter() {
+    for (name, _, _, ents, _, _) in blocks.iter() {
         let mut by_tag: HashMap<String, String> = HashMap::new();
         for (_, _, e) in ents {
             if let EntityKind::AttDef(a) = &e.kind {
@@ -623,7 +644,7 @@ pub(super) fn drop_followed_attrib_layers(blocks: &mut [BlockDef], entities: &mu
             }
         }
     };
-    for (_, _, _, ents, _) in blocks.iter_mut() {
+    for (_, _, _, ents, _, _) in blocks.iter_mut() {
         ents.iter_mut().for_each(|(_, _, e)| drop_in(e));
     }
     entities.iter_mut().for_each(|(_, _, e)| drop_in(e));

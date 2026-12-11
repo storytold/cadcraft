@@ -240,6 +240,15 @@ fn generated_layout_name_keeps_its_block_in_the_layout() {
     assert_eq!(layout.block_name.as_deref(), Some("$TD_AUDIT_GENERATED_(5EED)"));
     assert_eq!(layout.entities.iter().count(), 1, "its block's entities stayed in the layout");
     assert!(r.block("$TD_AUDIT_GENERATED_(5EED)").is_none(), "no duplicate user block under the generated name");
+    // With the BLOCK marker spelled differently from its owner record, the
+    // owner handle still routes the block into the layout.
+    let blocks_at = text.find("\nBLOCKS").expect("BLOCKS section");
+    let marker_at = blocks_at + text[blocks_at..].find("$TD_AUDIT_GENERATED_(5EED)").expect("the generated marker");
+    let renamed = format!("{}CUSTOM{}", &text[..marker_at], &text[marker_at + "$TD_AUDIT_GENERATED_(5EED)".len()..]);
+    let r = read_dxf(renamed.as_bytes()).expect("reopen renamed");
+    let layout = r.layouts.iter().find(|l| l.name == "Second").expect("the second layout");
+    assert_eq!(layout.entities.iter().count(), 1, "owner-routed entities stayed in the layout");
+    assert!(r.block("CUSTOM").is_none(), "the differently named marker made no user block");
 }
 
 /// A numbered paper-space layout keeps its record name when the BLOCK marker spells it
