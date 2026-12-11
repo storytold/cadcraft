@@ -113,6 +113,20 @@ pub struct Prompt {
     /// angle box, with the command's live value ([`Interactive::live_value`]).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub angle: bool,
+    /// The value asked for is a scale factor about the base (SCALE): Dynamic Input shows one
+    /// number box holding the command's live factor ([`Interactive::live_factor`]) instead of the
+    /// pointer boxes, which would offer a distance and an angle the factor has no use for (#3788).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub factor: bool,
+    /// With [`Prompt::factor`]: the width and height of what is being scaled (the selection's
+    /// extents along the world axes), which Dynamic Input shows multiplied by the factor.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub factor_size: Option<[f64; 2]>,
+    /// With [`Prompt::factor`]: the distance from the base that gives a factor of 1 when a point
+    /// is dragged, picked or typed (the reLative option of SCALE, grip SCALE and MOCORO's Scale), which the UI marks with a circle
+    /// about the base. Without it, a point's factor is its distance from the base.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub factor_unit: Option<f64>,
     /// The prompt takes a block's name as well as its keywords: a Greek word that is an existing
     /// block's name is that block, not a keyword read from its Latin keys.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -167,6 +181,18 @@ impl Prompt {
     /// An angle about the base is asked for (the `angle` field).
     pub fn angle(mut self) -> Self {
         self.angle = true;
+        self
+    }
+    /// A scale factor about the base is asked for (the `factor` field), for objects whose extents
+    /// are `size` (width, height) when known (the `factor_size` field).
+    pub fn factor(mut self, size: Option<[f64; 2]>) -> Self {
+        self.factor = true;
+        self.factor_size = size;
+        self
+    }
+    /// The distance from the base that gives a factor of 1 (the `factor_unit` field).
+    pub fn factor_unit(mut self, r: Option<f64>) -> Self {
+        self.factor_unit = r;
         self
     }
     /// The visual chooser the UI can show (the `picker` field).
@@ -349,6 +375,14 @@ pub trait Interactive: Send {
     /// The value the cursor would give, as the prompt asks for it (an angle as the drawing
     /// shows angles): what Dynamic Input shows in its box before anything is typed.
     fn live_value(&self, _s: &Session, _cursor: Vec2) -> Option<String> {
+        None
+    }
+    /// The scale factor a pick at the cursor would apply at a prompt asking for one
+    /// ([`Prompt::factor`]): what Dynamic Input shows in its box before anything is typed, and the
+    /// factor the preview is drawn at wherever there is one. Where a pick would be refused (the
+    /// cursor on the base point, a factor too small or not finite) there is none, and the preview
+    /// is still drawn, at a fallback factor.
+    fn live_factor(&self, _s: &Session, _cursor: Vec2) -> Option<f64> {
         None
     }
     /// What the rollover highlight shows of the object `h` under the cursor, when it is not the

@@ -13,6 +13,8 @@ use cadcraft_doc::{
 use cadcraft_geom::{PolyVertex, Spline, Vec2, Vec3};
 use craft_dxf::{Tag, record_slices, section_slices};
 
+use cadcraft_doc::read_control::{ReadControl, ReadStage};
+
 use crate::{IoError, Result};
 
 mod common;
@@ -96,6 +98,46 @@ struct Rx {
     /// into the drawing, as an allocator out of memory refuses, so the error paths run without
     /// exhausting memory. `None` when reading.
     entities_refused_past: Option<usize>,
+    /// The read's cancel flag and progress (#3830); a default one when nobody watches.
+    control: ReadControl,
+    /// Table, block, entity and object records read in the lists already finished, and in the
+    /// whole file, for the progress shown (BLOCK and ENDBLK records count, in the total and as
+    /// they are read).
+    records_done: usize,
+    records_total: usize,
+}
+
+// Tests: cancel the read once this many records have been read, as a person pressing Cancel
+// partway through would, so the stop is tested at a known place rather than by racing a thread.
+#[cfg(test)]
+thread_local! {
+    static CANCEL_AT_RECORD: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// Cancel the read while its text is split into groups, which has no check inside.
+    static CANCEL_IN_PARSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Cancel the read after its last check, as a cancel that comes during the final pass would.
+    static CANCEL_AFTER_LAST_CHECK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+impl Rx {
+    /// How many records the readers let pass between two calls to [`Rx::check_record`] (each
+    /// call looks at the control).
+    const RECORDS_PER_CHECK: usize = 256;
+
+    /// Report record `i` of the list being read and stop if the read was cancelled.
+    fn check_record(&self, i: usize) -> Result<()> {
+        #[cfg(test)]
+        if CANCEL_AT_RECORD.with(std::cell::Cell::get).is_some_and(|at| self.records_done + i >= at) {
+            self.control.cancel();
+        }
+        self.check()?;
+        self.control.report(ReadStage::ReadingRecords, (self.records_done + i) as u64, self.records_total as u64);
+        Ok(())
+    }
+
+    /// Stop if the read was cancelled.
+    fn check(&self) -> Result<()> {
+        if self.control.cancelled() { Err(IoError::Cancelled) } else { Ok(()) }
+    }
 }
 
 /// Order `items` as the file's table lists them (`order`, names in any case), after the `pinned`
@@ -178,12 +220,13 @@ fn draw_kept_dimensions_from_their_blocks(d: &mut Drawing) {
 
 /// Read a DXF file into a drawing.
 pub fn read(bytes: &[u8]) -> Result<Drawing> {
-    read_with_origin(bytes, false)
+    read_with_origin(bytes, false, &ReadControl::default())
 }
 
-/// The DWG bridge emits explicit viewport defaults that are absent from its source.
-pub(super) fn read_with_origin(bytes: &[u8], from_dwg: bool) -> Result<Drawing> {
-    read_budgeted(bytes, 4_000_000, hatch::MAX_READ_CURVE_POINTS, None, from_dwg)
+/// The DWG bridge emits explicit viewport defaults that are absent from its source. `control`
+/// gets the stages and can stop the read ([`crate::read_controlled`]).
+pub(super) fn read_with_origin(bytes: &[u8], from_dwg: bool, control: &ReadControl) -> Result<Drawing> {
+    read_budgeted(bytes, 4_000_000, hatch::MAX_READ_CURVE_POINTS, None, from_dwg, control)
 }
 
 /// A block definition read from BLOCKS: name, base point, description, entities (owner, paper
@@ -195,6 +238,10 @@ type BlockDef = (String, Vec3, String, Vec<(Option<String>, bool, Entity)>, i64)
 /// its own flags (group 70 after the AcDbLayout marker).
 type LayoutDef = (String, u32, String, PageSetup, Option<(Vec2, Vec2)>, Option<i64>);
 
+/// The sections whose records are read one by one, counted for the progress shown and checked
+/// for a cancel as they are read (#3830).
+const RECORD_SECTIONS: [&str; 4] = ["TABLES", "BLOCKS", "ENTITIES", "OBJECTS"];
+
 /// Import DXF sections while sharing one materialized-table-cell budget and one hatch curve-point
 /// budget across blocks and entity sections. `entities_refused_past` is for tests (see `Rx`).
 fn read_budgeted(
@@ -203,8 +250,20 @@ fn read_budgeted(
     curve_points: usize,
     entities_refused_past: Option<usize>,
     from_dwg: bool,
+    control: &ReadControl,
 ) -> Result<Drawing> {
-    let tags = craft_dxf::parse(bytes).map_err(|e| IoError::Format(e.to_string()))?;
+    // Splitting the text into groups (craft-dxf) has no check inside; it is checked around.
+    control.stage(ReadStage::ParsingDxf);
+    let parsed = craft_dxf::parse(bytes);
+    #[cfg(test)]
+    if CANCEL_IN_PARSE.with(std::cell::Cell::get) {
+        control.cancel();
+    }
+    // A cancel that came while the text was split wins over the split's own failure.
+    if control.cancelled() {
+        return Err(IoError::Cancelled);
+    }
+    let tags = parsed.map_err(|e| IoError::Format(e.to_string()))?;
     let secs = section_slices(&tags);
     if secs.is_empty() {
         return Err(IoError::Format("no sections found".into()));
@@ -218,8 +277,11 @@ fn read_budgeted(
         curves: hatch::CurvePoints { left: curve_points, cut: 0 },
         entities_refused_past,
         from_dwg,
+        control: control.clone(),
+        records_total: secs.iter().filter(|s| RECORD_SECTIONS.contains(&s.name)).map(|s| s.tags.iter().filter(|t| t.code == 0).count()).sum(),
         ..Rx::default()
     };
+    control.report(ReadStage::ReadingRecords, 0, rx.records_total as u64);
     let mut blocks: Vec<BlockDef> = Vec::new();
     let mut layout_objs: Vec<LayoutDef> = Vec::new();
     let mut entities = Vec::new();
@@ -275,9 +337,10 @@ fn read_budgeted(
     let mut skipped = std::collections::BTreeMap::new();
     count_skipped(&mut skipped, "(no section)", outside_sections(&tags));
     for s in &secs {
+        rx.check()?;
         match s.name {
             "HEADER" => header(s.tags, &mut d),
-            "TABLES" => tables(s.tags, &mut d, &mut rx),
+            "TABLES" => tables(s.tags, &mut d, &mut rx)?,
             "BLOCKS" => append(
                 &mut blocks,
                 read_blocks(s.tags, &mut d, &mut rx, &mut table_cells_left, &mut skipped, &mut seen_handles, &reserved_entity_handles)?,
@@ -297,7 +360,7 @@ fn read_budgeted(
                 append(&mut entities, list, "entities")?;
                 count_skipped(&mut skipped, "ENTITIES", n);
             }
-            "OBJECTS" => read_objects(s.tags, &mut objs, &mut layout_objs),
+            "OBJECTS" => read_objects(s.tags, &mut objs, &mut layout_objs, &mut rx)?,
             _ => {}
         }
     }
@@ -315,14 +378,19 @@ fn read_budgeted(
     // A file CADCraft wrote names its own next handle (#495): its table records and objects
     // are numbered above it and rebuilt on save, so following $HANDSEED would drift every save.
     let own_seed = objs.xrecord_text(crate::dxf_ext::HANDSEED_KEY).and_then(|t| Handle::parse_hex(t.trim()));
+    rx.check()?;
+    control.stage(ReadStage::Finishing);
     let (paper_block_for, first_layout) = setup_layouts(&mut d, &mut layout_objs, &rx);
     drop_followed_attrib_layers(&mut blocks, &mut entities);
     place_blocks(&mut d, blocks, &mut rx, &paper_block_for, &first_layout)?;
+    rx.check()?;
     place_entities(&mut d, entities, &rx, &paper_block_for, &first_layout)?;
+    rx.check()?;
     draw_kept_dimensions_from_their_blocks(&mut d);
     number_unknown_viewport_ids(&mut d, &dropped_paper_views(&rx, &paper_block_for, &first_layout));
     apply_sortents(&mut d, &objs.sortents, &rx.brs, &paper_block_for, &first_layout);
     objs.apply(&mut d, &rx);
+    rx.check()?;
     crate::dxf_image::resolve(&secs, &mut d, &rx.image_defs);
     crate::dxf_mline::resolve(&secs, &mut d);
     // Annotation scale contexts, after CADCraft's own record (they are newer when AutoCAD edited
@@ -336,8 +404,14 @@ fn read_budgeted(
     if d.layer("0").is_none() {
         d.layers.insert(0, Layer::default());
     }
+    rx.check()?;
     crate::dxf_raw::read(&secs, &mut d);
+    rx.check()?;
     crate::dxf_clip::read(&mut d);
+    #[cfg(test)]
+    if CANCEL_AFTER_LAST_CHECK.with(std::cell::Cell::get) {
+        control.cancel();
+    }
     if rx.linetypes_cut > 0 {
         let (n, max) = (rx.linetypes_cut, craft_dxf::lin_pat::MAX_LINETYPE_ELEMENTS);
         d.read_notes.push(if n == 1 {
@@ -436,6 +510,257 @@ pub fn entity_from_groups(kind: &str, tags: &[Tag]) -> Option<(Common, EntityKin
 }
 
 #[cfg(test)]
+mod cancel_tests {
+    use super::{CANCEL_AFTER_LAST_CHECK, CANCEL_AT_RECORD, CANCEL_IN_PARSE, ReadControl, ReadStage, read_with_origin};
+    use crate::IoError;
+
+    /// A DXF with `n` lines in ENTITIES and one block holding `n` lines.
+    fn lines(n: usize) -> String {
+        let line = |i: usize| format!("0\nLINE\n8\n0\n10\n{i}\n20\n0\n30\n0\n11\n{i}\n21\n1\n31\n0\n");
+        let body: String = (0..n).map(line).collect();
+        format!(
+            "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nB\n70\n0\n10\n0\n20\n0\n30\n0\n{body}0\nENDBLK\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n{body}0\nENDSEC\n0\nEOF\n"
+        )
+    }
+
+    /// Read `bytes` as `name` with the read cancelled at record `at` (`None`: not cancelled).
+    fn read_cancelled_at(bytes: &[u8], name: &str, at: Option<usize>, control: &ReadControl) -> crate::Result<cadcraft_doc::Drawing> {
+        CANCEL_AT_RECORD.with(|c| c.set(at));
+        let r = crate::read_controlled(bytes, name, control);
+        CANCEL_AT_RECORD.with(|c| c.set(None));
+        r
+    }
+
+    #[test]
+    fn an_uncancelled_controlled_read_is_the_same_read_and_ends_finishing() {
+        let dxf = lines(600);
+        let control = ReadControl::new();
+        let d = read_cancelled_at(dxf.as_bytes(), "plan.dxf", None, &control).unwrap();
+        let plain = crate::read(dxf.as_bytes(), "plan.dxf").unwrap();
+        assert_eq!(d.model.len(), 600);
+        assert_eq!(d.model.len(), plain.model.len());
+        assert_eq!(d.block("B").map(|b| b.entities.len()), Some(600));
+        assert_eq!(control.progress(), (ReadStage::Finishing, None));
+    }
+
+    #[test]
+    fn a_read_cancelled_before_it_starts_reads_nothing() {
+        let control = ReadControl::new();
+        control.cancel();
+        assert!(matches!(read_cancelled_at(lines(10).as_bytes(), "plan.dxf", None, &control), Err(IoError::Cancelled)));
+        assert_eq!(control.progress(), (ReadStage::Starting, None));
+    }
+
+    /// A cancel that comes while the text is split into groups is reported as a cancel, even when
+    /// the text then turns out not to be a drawing.
+    #[test]
+    fn a_cancel_while_splitting_the_text_is_a_cancel_not_a_format_error() {
+        let not_a_drawing = b"0\nEOF\n";
+        let r = read_with_origin(not_a_drawing, false, &ReadControl::new());
+        assert!(matches!(r, Err(IoError::Format(_))), "not cancelled, it is no drawing: {:?}", r.err());
+        let control = ReadControl::new();
+        control.cancel();
+        let r = read_with_origin(not_a_drawing, false, &control);
+        assert!(matches!(r, Err(IoError::Cancelled)), "{:?}", r.err());
+        assert_eq!(control.progress().0, ReadStage::ParsingDxf);
+    }
+
+    /// A cancel that comes while the text is split into groups is a cancel even when the split
+    /// then fails.
+    #[test]
+    fn a_cancel_during_a_failing_split_is_a_cancel() {
+        let not_groups = b"abc\nx\n";
+        let r = read_with_origin(not_groups, false, &ReadControl::new());
+        assert!(matches!(r, Err(IoError::Format(_))), "not cancelled, the split fails: {:?}", r.err());
+        let control = ReadControl::new();
+        CANCEL_IN_PARSE.with(|c| c.set(true));
+        let r = read_with_origin(not_groups, false, &control);
+        CANCEL_IN_PARSE.with(|c| c.set(false));
+        assert!(matches!(r, Err(IoError::Cancelled)), "{:?}", r.err());
+        assert_eq!(control.progress().0, ReadStage::ParsingDxf);
+    }
+
+    /// A cancel that comes after the reader's last check (during its final pass) is a cancel, for
+    /// a DWG as for a DXF: the read is checked once more after the reader returns.
+    #[test]
+    fn a_cancel_after_the_readers_last_check_is_a_cancel_for_a_dwg_too() {
+        crate::dwg_worker::allow_in_process();
+        let dxf = lines(10);
+        let dwg = crate::write(&crate::read(dxf.as_bytes(), "plan.dxf").unwrap(), "plan.dwg").unwrap();
+        for (bytes, name) in [(dxf.as_bytes(), "plan.dxf"), (dwg.as_slice(), "plan.dwg")] {
+            assert!(crate::read_controlled(bytes, name, &ReadControl::new()).is_ok(), "{name}: uncancelled, it reads");
+            CANCEL_AFTER_LAST_CHECK.with(|c| c.set(true));
+            let r = crate::read_controlled(bytes, name, &ReadControl::new());
+            CANCEL_AFTER_LAST_CHECK.with(|c| c.set(false));
+            assert!(matches!(r, Err(IoError::Cancelled)), "{name}: {:?}", r.err());
+        }
+    }
+
+    /// A DWG whose conversion fails stops at the conversion stage: that is where the card says
+    /// the read was.
+    #[test]
+    fn a_dwg_read_names_its_conversion_stage() {
+        crate::dwg_worker::allow_in_process();
+        let mut bad = b"AC1032".to_vec();
+        bad.resize(4096, 0);
+        let control = ReadControl::new();
+        let r = read_cancelled_at(&bad, "bad.dwg", None, &control);
+        assert!(r.is_err() && !matches!(r, Err(IoError::Cancelled)), "{:?}", r.err());
+        assert_eq!(control.progress(), (ReadStage::ConvertingDwg, None));
+    }
+
+    /// Cancelled partway through the records, the read stops there: it reports the records read
+    /// before the cancel and never reaches the passes that put the drawing together.
+    #[test]
+    fn a_read_cancelled_partway_stops_among_the_records() {
+        let dxf = lines(1000);
+        for (at, why) in [(300, "in the block's records"), (1300, "in the entities after the block")] {
+            let control = ReadControl::new();
+            let r = read_cancelled_at(dxf.as_bytes(), "plan.dxf", Some(at), &control);
+            assert!(matches!(r, Err(IoError::Cancelled)), "{why}: {:?}", r.err());
+            let (stage, fraction) = control.progress();
+            assert_eq!(stage, ReadStage::ReadingRecords, "{why}");
+            let fraction = fraction.unwrap();
+            assert!(fraction > 0.0 && fraction < 0.8, "{why}: stopped at {fraction}");
+        }
+    }
+
+    /// The sections of a DXF with `n` layers in TABLES, `n` lines in ENTITIES and `n` dictionaries
+    /// in OBJECTS, in that order, each with its SECTION and ENDSEC.
+    fn tables_lines_objects_sections(n: usize) -> [String; 3] {
+        let layers: String = (0..n).map(|i| format!("0\nLAYER\n2\nL{i}\n70\n0\n62\n7\n6\nCONTINUOUS\n")).collect();
+        let lines: String = (0..n).map(|i| format!("0\nLINE\n8\n0\n10\n{i}\n20\n0\n30\n0\n11\n{i}\n21\n1\n31\n0\n")).collect();
+        let objects: String = (0..n).map(|i| format!("0\nDICTIONARY\n5\n{:X}\n", 0x1000 + i)).collect();
+        [
+            format!("0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n{n}\n{layers}0\nENDTAB\n0\nENDSEC\n"),
+            format!("0\nSECTION\n2\nENTITIES\n{lines}0\nENDSEC\n"),
+            format!("0\nSECTION\n2\nOBJECTS\n{objects}0\nENDSEC\n"),
+        ]
+    }
+
+    /// Those sections, in `order` (indices into [`tables_lines_objects_sections`]).
+    fn tables_lines_objects(n: usize, order: [usize; 3]) -> String {
+        let parts = tables_lines_objects_sections(n);
+        format!("{}0\nEOF\n", order.iter().map(|i| parts[*i].as_str()).collect::<String>())
+    }
+
+    /// The table and object records count and are checked as the block and entity records are:
+    /// a cancel among them stops the read there, and the fraction shown moves through them. The
+    /// sections can come in any order in a damaged file, and each counts as read when it is done.
+    #[test]
+    fn a_read_cancelled_among_table_or_object_records_stops_there() {
+        let n = 1000;
+        let normal = tables_lines_objects(n, [0, 1, 2]);
+        let d = read_cancelled_at(normal.as_bytes(), "plan.dxf", None, &ReadControl::new()).unwrap();
+        assert!(d.layers.len() > n && d.model.len() == n, "uncancelled, it reads every layer and line");
+        // Records `n` each: the layers (TABLES), then the lines, then the dictionaries; `at` counts
+        // from the first record of the first section read.
+        let cases = [
+            ([0, 1, 2], n / 2, (0.0, 1.0 / 3.0), "among the layers"),
+            ([0, 1, 2], 2 * n + n / 2, (2.0 / 3.0, 1.0), "among the objects, read last"),
+            // OBJECTS before ENTITIES: the dictionaries read so far count as done in the lines.
+            ([0, 2, 1], 2 * n + n / 2, (2.0 / 3.0, 1.0), "among the lines, after the objects"),
+        ];
+        for (order, at, (lo, hi), why) in cases {
+            let dxf = tables_lines_objects(n, order);
+            let control = ReadControl::new();
+            let r = read_cancelled_at(dxf.as_bytes(), "plan.dxf", Some(at), &control);
+            assert!(matches!(r, Err(IoError::Cancelled)), "{why}: {:?}", r.err());
+            let (stage, fraction) = control.progress();
+            assert_eq!(stage, ReadStage::ReadingRecords, "{why}");
+            let f = fraction.unwrap();
+            assert!(f > lo && f < hi, "{why}: stopped at {f}");
+        }
+    }
+
+    /// A cancel keeps its own error through the paths that otherwise replace a reader's error: a
+    /// DXF under another extension (otherwise "unsupported file type").
+    #[test]
+    fn a_cancel_is_not_reported_as_another_error() {
+        let dxf = lines(1000);
+        let r = read_cancelled_at(dxf.as_bytes(), "plan.bin", Some(300), &ReadControl::new());
+        assert!(matches!(r, Err(IoError::Cancelled)), "{:?}", r.err());
+        assert!(read_cancelled_at(dxf.as_bytes(), "plan.bin", None, &ReadControl::new()).is_ok(), "uncancelled, it still opens");
+    }
+
+    /// A DWG: the conversion runs to its end, then the DXF it produced is read with the same
+    /// checks, and a cancel there is a cancel, not "(in the DXF converted from this DWG)".
+    #[test]
+    fn a_dwg_cancelled_while_its_records_are_read_is_cancelled() {
+        crate::dwg_worker::allow_in_process();
+        let d = crate::read(lines(1000).as_bytes(), "plan.dxf").unwrap();
+        let dwg = crate::write(&d, "plan.dwg").unwrap();
+        let control = ReadControl::new();
+        let r = read_cancelled_at(&dwg, "plan.dwg", Some(300), &control);
+        assert!(matches!(r, Err(IoError::Cancelled)), "{:?}", r.err());
+        assert_eq!(control.progress().0, ReadStage::ReadingRecords, "past the conversion, among the records");
+        let control = ReadControl::new();
+        let read = read_cancelled_at(&dwg, "plan.dwg", None, &control).unwrap();
+        assert_eq!(read.model.len(), 1000);
+        assert_eq!(control.progress(), (ReadStage::Finishing, None));
+    }
+
+    /// A file of empty blocks: no records between BLOCK and ENDBLK, so only the checks among the
+    /// blocks themselves can see a cancel there.
+    #[test]
+    fn a_read_cancelled_among_empty_blocks_stops_there() {
+        let blocks: String = (0..2000).map(|i| format!("0\nBLOCK\n2\nB{i}\n70\n0\n10\n0\n20\n0\n30\n0\n0\nENDBLK\n")).collect();
+        let dxf =
+            format!("0\nSECTION\n2\nBLOCKS\n{blocks}0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nPOINT\n8\n0\n10\n0\n20\n0\n30\n0\n0\nENDSEC\n0\nEOF\n");
+        // BLOCK and ENDBLK count as records: 4000 of them, then the point. The progress shown is
+        // the last check's before the one that saw the cancel (256 records earlier).
+        for (at, low, high) in [(1000, 0.15, 0.3), (4000, 0.9, 1.0)] {
+            let control = ReadControl::new();
+            let r = read_cancelled_at(dxf.as_bytes(), "plan.dxf", Some(at), &control);
+            assert!(matches!(r, Err(IoError::Cancelled)), "at {at}: {:?}", r.err());
+            let (stage, fraction) = control.progress();
+            assert_eq!(stage, ReadStage::ReadingRecords);
+            let fraction = fraction.unwrap();
+            assert!(fraction > low && fraction <= high, "at {at}: stopped at {fraction}");
+        }
+        let all = read_cancelled_at(dxf.as_bytes(), "plan.dxf", None, &ReadControl::new()).unwrap();
+        assert_eq!((all.block("B1999").is_some(), all.model.len()), (true, 1));
+    }
+
+    /// The last entity's VERTEX or ATTRIB records are read in one run: a cancel there stops the
+    /// run, not only the record after it.
+    #[test]
+    fn a_read_cancelled_in_a_long_run_of_vertices_or_attributes_stops_there() {
+        let vertices: String = (0..2000).map(|i| format!("0\nVERTEX\n8\n0\n10\n{i}\n20\n0\n30\n0\n")).collect();
+        let attribs: String = (0..2000).map(|i| format!("0\nATTRIB\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nv\n2\nT{i}\n70\n0\n")).collect();
+        let block = "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nB\n70\n0\n10\n0\n20\n0\n30\n0\n0\nENDBLK\n0\nENDSEC\n";
+        for (last, why) in [
+            (format!("0\nPOLYLINE\n8\n0\n66\n1\n70\n0\n{vertices}0\nSEQEND\n"), "vertices"),
+            (format!("0\nINSERT\n8\n0\n2\nB\n66\n1\n10\n0\n20\n0\n30\n0\n{attribs}0\nSEQEND\n"), "attributes"),
+        ] {
+            let dxf = format!("{block}0\nSECTION\n2\nENTITIES\n{last}0\nENDSEC\n0\nEOF\n");
+            let control = ReadControl::new();
+            let r = read_cancelled_at(dxf.as_bytes(), "plan.dxf", Some(1000), &control);
+            assert!(matches!(r, Err(IoError::Cancelled)), "{why}: {:?}", r.err());
+            let fraction = control.progress().1.unwrap();
+            assert!(fraction > 0.3 && fraction < 0.7, "{why}: stopped at {fraction}");
+            let all = read_cancelled_at(dxf.as_bytes(), "plan.dxf", None, &ReadControl::new()).unwrap();
+            assert_eq!(all.model.len(), 1, "{why}: uncancelled, the one entity");
+        }
+    }
+
+    /// A cancel that comes while a DWG is converted is a cancel even when the conversion then
+    /// fails.
+    #[test]
+    fn a_cancel_during_a_failing_dwg_conversion_is_a_cancel() {
+        crate::dwg_worker::allow_in_process();
+        let mut bad = b"AC1032".to_vec();
+        bad.resize(4096, 0);
+        let control = ReadControl::new();
+        crate::CANCEL_IN_DECODE.with(|c| c.set(true));
+        let r = crate::read_controlled(&bad, "bad.dwg", &control);
+        crate::CANCEL_IN_DECODE.with(|c| c.set(false));
+        assert!(matches!(r, Err(IoError::Cancelled)), "{:?}", r.err());
+        assert_eq!(control.progress(), (ReadStage::ConvertingDwg, None));
+    }
+}
+
+#[cfg(test)]
 mod table_budget_tests {
     use super::*;
     /// Build synthetic table tags with a requested row and column count for allocation-budget checks.
@@ -460,7 +785,7 @@ mod table_budget_tests {
         let dxf = format!(
             "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nTEST\n10\n0\n20\n0\n{table}0\nENDBLK\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n{table}0\nENDSEC\n0\nSECTION\n2\nENTITIES\n{table}0\nENDSEC\n0\nEOF\n"
         );
-        let d = read_budgeted(dxf.as_bytes(), 2, hatch::MAX_READ_CURVE_POINTS, None, false).unwrap();
+        let d = read_budgeted(dxf.as_bytes(), 2, hatch::MAX_READ_CURVE_POINTS, None, false, &ReadControl::default()).unwrap();
         let block = d.block("TEST").unwrap();
         let count = |e: &Entity| match &e.kind {
             EntityKind::Table(t) => t.cells.iter().map(Vec::len).sum::<usize>(),
@@ -504,10 +829,10 @@ mod hatch_budget_tests {
     #[test]
     fn hatch_curves_stop_at_the_read_budget_and_say_so() {
         let dxf = format!("0\nSECTION\n2\nENTITIES\n{}{}0\nENDSEC\n0\nEOF\n", spline_hatch(10), spline_hatch(10));
-        let full = read_budgeted(dxf.as_bytes(), 4_000_000, hatch::MAX_READ_CURVE_POINTS, None, false).unwrap();
+        let full = read_budgeted(dxf.as_bytes(), 4_000_000, hatch::MAX_READ_CURVE_POINTS, None, false, &ReadControl::default()).unwrap();
         assert!(full.read_notes.is_empty(), "{:?}", full.read_notes);
         assert!(hatch_points(&full) > 20_000, "{}", hatch_points(&full));
-        let d = read_budgeted(dxf.as_bytes(), 4_000_000, 1000, None, false).unwrap();
+        let d = read_budgeted(dxf.as_bytes(), 4_000_000, 1000, None, false, &ReadControl::default()).unwrap();
         // The budget is checked before each edge: the last one sampled may pass it by its own
         // points (at most about 4,000); every edge after it is its four control points.
         assert!(hatch_points(&d) <= 1000 + 4001 + 20 * 4, "{}", hatch_points(&d));
@@ -638,7 +963,8 @@ mod entity_list_tests {
         let block = |name: &str| format!("0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\n{name}\n10\n0\n20\n0\n{lines}0\nENDBLK\n0\nENDSEC\n0\nEOF\n");
         let files = [format!("0\nSECTION\n2\nENTITIES\n{lines}0\nENDSEC\n0\nEOF\n"), block("*Model_Space"), block("*Paper_Space"), block("B")];
         for dxf in &files {
-            let open = |refused_past| read_budgeted(dxf.as_bytes(), 4_000_000, hatch::MAX_READ_CURVE_POINTS, refused_past, false);
+            let open =
+                |refused_past| read_budgeted(dxf.as_bytes(), 4_000_000, hatch::MAX_READ_CURVE_POINTS, refused_past, false, &ReadControl::default());
             let d = open(Some(3)).unwrap();
             let in_layouts: usize = d.layouts.iter().map(|l| l.entities.len()).sum();
             assert_eq!(d.model.len() + in_layouts + d.block("B").map_or(0, |b| b.entities.len()), 3, "{dxf}");

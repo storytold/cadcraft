@@ -625,17 +625,22 @@ impl Session {
         let steps = std::mem::take(&mut self.lisp.steps);
         let mut env = self.lisp.envs.remove(&run.uid).unwrap_or_default();
         self.lisp_flush(&mut env, true);
-        self.lisp_env_put(run.uid, env);
         if let (Ok(v), true) = (&result, run.print) {
             let text = value::to_text(v, true);
             if !builtins::is_null_symbol(v) {
                 self.echo(text);
             }
         }
+        let mut hatch_messages = Vec::new();
         if let Some((doc, sel)) = steps.base.or(run.before)
             && let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.uid)
             && !Arc::ptr_eq(&doc, &st.doc)
         {
+            // Direct erasures do not run the command's association pass. Keep their hatch edits
+            // together with the routine's other changes in the same Undo step.
+            if !env.deleted.is_empty() {
+                hatch_messages = crate::cmd::hatch::refill_erased_boundaries(&mut st.doc, &doc, |handle| env.deleted.contains_key(&handle));
+            }
             // Restoring drawing settings can change the Arc without leaving an edit to undo.
             if sel == st.selection && doc.model.content_token() == st.doc.model.content_token() && doc == st.doc {
                 // Keep the saved Arc if the routine saved this drawing after restoring its settings.
@@ -646,6 +651,10 @@ impl Session {
                 st.push_undo(crate::Snapshot { label: run.label.clone(), doc, selection: sel });
                 st.revision += 1;
             }
+        }
+        self.lisp_env_put(run.uid, env);
+        for message in hatch_messages {
+            self.echo(message);
         }
         self.lisp_last = Some(result);
         // The call that started an answer the frames carried on has returned: nothing reads how
