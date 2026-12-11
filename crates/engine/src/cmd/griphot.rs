@@ -14,7 +14,9 @@ use cadcraft_geom::{Mat3, Vec2, Vec3};
 use super::gripcmds::stretch_grips;
 use super::helpers::line;
 use super::machines::number;
-use super::modify::{at_elevation, scale_entities, transform_entities};
+use super::modify::{
+    at_elevation, extents_size, scale_drag_factor, scale_entities, scale_point_unit, scale_preview_factor, selection_extents, transform_entities,
+};
 use crate::grips::{GripAction, GripMode, grip_action, grip_actions, mode_matrix};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Running, Session, Step};
 
@@ -53,6 +55,12 @@ pub(crate) struct GripEdit {
     ask: Ask,
     /// The drawing before each edit made in Copy mode (Undo).
     undo: Vec<Arc<Drawing>>,
+    /// SCALE: the extents of what the scale changes ([`Self::measure`]), measured when the mode
+    /// becomes SCALE and again when Copy is chosen there.
+    extents: Option<cadcraft_geom::Bounds2>,
+    /// SCALE reLative, for this edit only: a point's factor is measured against `extents`
+    /// ([`scale_point_unit`]) instead of being its distance from the base point.
+    relative: bool,
 }
 
 /// The `GRIP` command's machine: select grips, then edit them.
@@ -90,6 +98,8 @@ impl GripEdit {
             copy: false,
             ask: Ask::Mode,
             undo: Vec::new(),
+            extents: None,
+            relative: false,
         };
         for h in hot {
             g.add_hot(s, h)?;
@@ -157,7 +167,7 @@ impl GripEdit {
         }
     }
 
-    fn next_mode(&mut self) {
+    fn next_mode(&mut self, s: &Session) {
         self.mode = match self.mode {
             GripMode::Stretch => GripMode::Move,
             GripMode::Move => GripMode::Rotate,
@@ -165,6 +175,27 @@ impl GripEdit {
             GripMode::Scale => GripMode::Mirror,
             GripMode::Mirror => GripMode::Stretch,
         };
+        if self.mode == GripMode::Scale {
+            self.measure(s);
+        }
+    }
+
+    /// SCALE: measure the extents of what the scale changes ([`selection_extents`]): the targets
+    /// not on a locked layer, or all of them once Copy makes copies.
+    fn measure(&mut self, s: &Session) {
+        self.extents = s.try_doc().and_then(|d| selection_extents(d, &self.targets, self.copy));
+    }
+
+    /// SCALE: the distance from the base point that gives a point a factor of 1, after reLative
+    /// only ([`scale_point_unit`]).
+    fn point_unit(&self, base: Vec2) -> Option<f64> {
+        scale_point_unit(self.relative, self.extents, base)
+    }
+
+    /// SCALE: the factor a point `c` gives at the mode prompt, dragged, picked or typed: its
+    /// distance from the base point, or after reLative measured against the targets.
+    fn drag_factor(&self, c: Vec2) -> f64 {
+        scale_drag_factor(self.point_unit(self.base), self.base, c)
     }
 
     /// The transform of the current mode for the point `to` (not STRETCH).
@@ -174,6 +205,9 @@ impl GripEdit {
             Ask::RefNew(r) if self.mode == GripMode::Scale => {
                 let f = self.base.dist(to) / r;
                 (f.is_finite() && f > 1e-12).then(|| Mat3::scale_about(self.base, f))
+            }
+            Ask::Mode if self.mode == GripMode::Scale => {
+                Some(Mat3::scale_about(self.base, scale_preview_factor(self.point_unit(self.base), self.base, to)))
             }
             _ => mode_matrix(self.mode, self.base, to),
         }
@@ -274,6 +308,18 @@ impl GripEdit {
                 }
                 "Copy" => {
                     self.copy = true;
+                    if self.mode == GripMode::Scale {
+                        self.measure(s);
+                    }
+                    Ok(Step::Continue)
+                }
+                "reLative" if self.mode == GripMode::Scale => {
+                    self.relative = true;
+                    if self.point_unit(self.base).is_some() {
+                        s.echo("A point's factor is now measured against the selection: the farthest corner of its extents gives 1.");
+                    } else {
+                        s.echo("The selection has no size to measure against: a point's factor stays its distance from the base point.");
+                    }
                     Ok(Step::Continue)
                 }
                 "Undo" => match self.undo.pop() {
@@ -307,13 +353,13 @@ impl GripEdit {
                 if !self.undo.is_empty() {
                     return Ok(Step::Done);
                 }
-                self.next_mode();
+                self.next_mode(s);
                 s.echo(self.label());
                 Ok(Step::Continue)
             }
             Input::Point(p) | Input::Deferred(crate::snap::Deferred { at: p, .. }) => {
                 if self.mode == GripMode::Scale {
-                    self.edit_scale(s, self.base.dist(p))
+                    self.edit_scale(s, self.drag_factor(p))
                 } else {
                     let m = self.matrix(p);
                     self.edit(s, p, m)
@@ -415,12 +461,17 @@ impl Interactive for GripEdit {
                     GripMode::Rotate => {
                         ("** ROTATE ** Specify rotation angle", Accept::POINT_OR_NUMBER, &["Base point", "Copy", "Undo", "Reference", "eXit"])
                     }
-                    GripMode::Scale => {
-                        ("** SCALE ** Specify scale factor", Accept::POINT_OR_NUMBER, &["Base point", "Copy", "Undo", "Reference", "eXit"])
-                    }
+                    GripMode::Scale => (
+                        "** SCALE ** Specify scale factor",
+                        Accept::POINT_OR_NUMBER,
+                        &["Base point", "Copy", "Undo", "Reference", "reLative", "eXit"],
+                    ),
                     GripMode::Mirror => ("** MIRROR ** Specify second point", Accept::POINT, &["Base point", "Copy", "Undo", "eXit"]),
                 };
                 let mut p = Prompt::new(msg, accept).kw(kw).base(base);
+                if self.mode == GripMode::Scale {
+                    p = p.factor(extents_size(self.extents)).factor_unit(self.point_unit(base));
+                }
                 // A single hot grip's multifunctional options (Add vertex, Lengthen…) before eXit.
                 let at = p.keywords.len().saturating_sub(1);
                 for (n, a) in self.actions(s).into_iter().enumerate() {
@@ -516,6 +567,16 @@ impl Interactive for GripEdit {
         };
         out.push(line(base, c));
         out
+    }
+
+    /// `** SCALE **` at its mode prompt: the factor a pick at the cursor would apply, which is the
+    /// factor the preview is drawn at. Where a pick would be refused there is none, and the preview
+    /// is drawn at [`scale_preview_factor`]'s fallback.
+    fn live_factor(&self, _s: &Session, c: Vec2) -> Option<f64> {
+        if self.picking || self.mode != GripMode::Scale || self.ask != Ask::Mode {
+            return None;
+        }
+        positive(Some(self.drag_factor(c))).ok()
     }
 }
 
