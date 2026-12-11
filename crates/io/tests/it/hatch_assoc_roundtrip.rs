@@ -95,12 +95,17 @@ fn sources_after_spline_fit_data_and_hostile_counts() {
     };
     let src = format!("97\n1\n330\n{}\n", outer.hex());
     // An edge boundary: one spline edge with two fit points.
-    let spline = "92\n1\n93\n1\n72\n4\n94\n3\n73\n0\n74\n0\n95\n8\n40\n0\n40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n40\n1\n40\n1\n96\n4\n10\n0\n20\n0\n10\n20\n20\n0\n10\n20\n20\n20\n10\n0\n20\n20\n97\n2\n11\n0\n21\n0\n11\n0\n21\n20\n";
+    let spline = "92\n1\n93\n1\n72\n4\n94\n3\n73\n0\n74\n0\n95\n8\n96\n4\n40\n0\n40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n40\n1\n40\n1\n10\n0\n20\n0\n10\n20\n20\n0\n10\n20\n20\n20\n10\n0\n20\n20\n97\n2\n11\n0\n21\n0\n11\n0\n21\n20\n";
     assert_eq!(hatches(&with(spline, &src))[0].loops[0].sources, vec![outer]);
     // No fit data: the 97 after the control points is the source count, not a fit
     // count (pre-2010 files carry no fit block). Reading it as one loses the sources.
-    let spline_no_fit = "92\n1\n93\n1\n72\n4\n94\n3\n73\n0\n74\n0\n95\n8\n40\n0\n40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n40\n1\n40\n1\n96\n4\n10\n0\n20\n0\n10\n20\n20\n0\n10\n20\n20\n20\n10\n0\n20\n20\n";
+    let spline_no_fit = "92\n1\n93\n1\n72\n4\n94\n3\n73\n0\n74\n0\n95\n8\n96\n4\n40\n0\n40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n40\n1\n40\n1\n10\n0\n20\n0\n10\n20\n20\n0\n10\n20\n20\n20\n10\n0\n20\n20\n";
     assert_eq!(hatches(&with(spline_no_fit, &src))[0].loops[0].sources, vec![outer]);
+    // An explicit zero fit count on a non-final spline edge, followed by the next
+    // edge, is consumed as the fit count — not read as a zero source count that
+    // truncates the loop.
+    let spline_zero_fit = format!("{}97\n0\n72\n1\n10\n0\n20\n0\n11\n1\n21\n1\n", spline_no_fit.replacen("93\n1\n", "93\n2\n", 1));
+    assert_eq!(hatches(&with(&spline_zero_fit, &src))[0].loops[0].sources, vec![outer]);
     let poly_loop = join(&p[at..end]);
     // Hostile: a huge count, unparsable and zero handles; a negative count.
     let back = with(&poly_loop, "97\n999999999999\n330\nZZZ\n330\n0\n330\n1F\n");
