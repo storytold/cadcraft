@@ -1265,50 +1265,46 @@ pub(crate) fn block_leaves(
         return;
     }
     let z = z.map(|(z0, zs)| (z0 - zs * blk.base.z, zs));
-    let (cols, rows) = (ins.cols.clamp(1, 10_000), ins.rows.clamp(1, 10_000));
-    for r in 0..rows {
-        for c in 0..cols {
-            // Each array cell spends budget too, so a huge array of tiny blocks stays bounded.
+    for copy in ins.copy_transforms(blk.base.xy()) {
+        // Each array cell spends budget too, so a huge array of tiny blocks stays bounded.
+        if *budget == 0 {
+            return;
+        }
+        *budget -= 1;
+        let mm = m.then_before(copy);
+        for be in blk.entities.iter() {
             if *budget == 0 {
                 return;
             }
             *budget -= 1;
-            let off = Vec2::new(ins.col_spacing * f64::from(c), ins.row_spacing * f64::from(r)).rotate(ins.rotation);
-            let mm = m.then_before(Mat3::translate(off).then_before(ins.transform(blk.base.xy())));
-            for be in blk.entities.iter() {
-                if *budget == 0 {
-                    return;
+            if !drawn_inside(d, be, inside.frozen) {
+                continue;
+            }
+            match &be.kind {
+                EntityKind::AttDef(_) => {}
+                EntityKind::Insert(inner) => {
+                    let zz = z.and_then(|z| plan_z(&be.common, inner, z));
+                    block_leaves(d, inner, &mm, zz, depth + 1, budget, inside, f);
                 }
-                *budget -= 1;
-                if !drawn_inside(d, be, inside.frozen) {
-                    continue;
+                // A dimension draws its block, as at the top level.
+                EntityKind::Dimension(dm) if let Some(blk) = dm.block.as_ref().filter(|_| inside.expand).and_then(|n| d.block(n)) => {
+                    let r = dimension_reference(blk, dm);
+                    let zz = z.and_then(|z| plan_z(&be.common, &r, z));
+                    block_leaves(d, &r, &mm, zz, depth + 1, budget, inside, f);
                 }
-                match &be.kind {
-                    EntityKind::AttDef(_) => {}
-                    EntityKind::Insert(inner) => {
-                        let zz = z.and_then(|z| plan_z(&be.common, inner, z));
-                        block_leaves(d, inner, &mm, zz, depth + 1, budget, inside, f);
+                EntityKind::Unknown(u) if inside.expand => graphics_leaves(d, u, &mm, z, depth + 1, budget, inside.frozen, f),
+                // A record kept as read that comes as it is spends one count for each graphic
+                // it holds as well, drawn or not: whoever takes it goes through them all to
+                // find the drawn ones, in every reference.
+                EntityKind::Unknown(u) => {
+                    if u.graphics.len() > *budget {
+                        *budget = 0;
+                        return;
                     }
-                    // A dimension draws its block, as at the top level.
-                    EntityKind::Dimension(dm) if let Some(blk) = dm.block.as_ref().filter(|_| inside.expand).and_then(|n| d.block(n)) => {
-                        let r = dimension_reference(blk, dm);
-                        let zz = z.and_then(|z| plan_z(&be.common, &r, z));
-                        block_leaves(d, &r, &mm, zz, depth + 1, budget, inside, f);
-                    }
-                    EntityKind::Unknown(u) if inside.expand => graphics_leaves(d, u, &mm, z, depth + 1, budget, inside.frozen, f),
-                    // A record kept as read that comes as it is spends one count for each graphic
-                    // it holds as well, drawn or not: whoever takes it goes through them all to
-                    // find the drawn ones, in every reference.
-                    EntityKind::Unknown(u) => {
-                        if u.graphics.len() > *budget {
-                            *budget = 0;
-                            return;
-                        }
-                        *budget -= u.graphics.len();
-                        f(be, &mm, z);
-                    }
-                    _ => f(be, &mm, z),
+                    *budget -= u.graphics.len();
+                    f(be, &mm, z);
                 }
+                _ => f(be, &mm, z),
             }
         }
     }

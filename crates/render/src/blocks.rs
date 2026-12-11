@@ -88,51 +88,45 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
         // The reference's attributes by tag, gathered at the first constant definition that asks
         // and kept for the others and every copy.
         let mut carried = None;
-        let cols = ins.cols.clamp(1, 10_000);
-        let rows = ins.rows.clamp(1, 10_000);
-        'copies: for r in 0..rows {
-            for c in 0..cols {
-                if !b.expand() {
-                    break 'copies;
+        'copies: for m in ins.copy_transforms(blk.base.xy()) {
+            if !b.expand() {
+                break 'copies;
+            }
+            let sub = Ctx { block: Some(blk), block_pstyle: b.named, block_transparency: own, ..sub_ctx(ctx, e, m) };
+            // XCLIP: the copy is drawn on its own, then cut to the boundary.
+            let clip = xclip_region(ins, &sub.xf);
+            let mut part = clip.as_ref().map(|_| b.part());
+            let target = part.as_mut().unwrap_or(&mut *b);
+            let mut stop = false;
+            for be in blk.entities.iter() {
+                // Every visit is charged, drawn or not, so a block of definitions can't make
+                // the copies loop free.
+                if !target.expand() {
+                    stop = true;
+                    break;
                 }
-                let off = Vec2::new(ins.col_spacing * f64::from(c), ins.row_spacing * f64::from(r)).rotate(ins.rotation);
-                let m = Mat3::translate(off).then_before(ins.transform(blk.base.xy()));
-                let sub = Ctx { block: Some(blk), block_pstyle: b.named, block_transparency: own, ..sub_ctx(ctx, e, m) };
-                // XCLIP: the copy is drawn on its own, then cut to the boundary.
-                let clip = xclip_region(ins, &sub.xf);
-                let mut part = clip.as_ref().map(|_| b.part());
-                let target = part.as_mut().unwrap_or(&mut *b);
-                let mut stop = false;
-                for be in blk.entities.iter() {
-                    // Every visit is charged, drawn or not, so a block of definitions can't make
-                    // the copies loop free.
-                    if !target.expand() {
-                        stop = true;
-                        break;
+                // Attribute definitions inside blocks are not drawn (the reference's attributes
+                // are), except a constant one: its value draws with the block's geometry.
+                if let EntityKind::AttDef(a) = &be.kind {
+                    if let Some(text) = constant_attribute(be, a, ins, attmode, &mut carried) {
+                        entity(target, &sub, &text);
                     }
-                    // Attribute definitions inside blocks are not drawn (the reference's attributes
-                    // are), except a constant one: its value draws with the block's geometry.
-                    if let EntityKind::AttDef(a) = &be.kind {
-                        if let Some(text) = constant_attribute(be, a, ins, attmode, &mut carried) {
-                            entity(target, &sub, &text);
-                        }
-                        continue;
-                    }
-                    entity(target, &sub, be);
+                    continue;
                 }
-                if let (Some(part), Some((region, inverted))) = (part, &clip) {
-                    b.list.expanded = part.list.expanded;
-                    b.list.truncated |= part.list.truncated;
-                    b.list.undashed = b.list.undashed.saturating_add(part.list.undashed);
-                    let limits = b.limits();
-                    if !append_clipped_keep(&mut b.list, &part.list, &if *inverted { Clip::Outside(region) } else { Clip::Poly(region) }, limits) {
-                        b.spend();
-                    }
-                    xclip_frame(b, ctx, region, rgb);
+                entity(target, &sub, be);
+            }
+            if let (Some(part), Some((region, inverted))) = (part, &clip) {
+                b.list.expanded = part.list.expanded;
+                b.list.truncated |= part.list.truncated;
+                b.list.undashed = b.list.undashed.saturating_add(part.list.undashed);
+                let limits = b.limits();
+                if !append_clipped_keep(&mut b.list, &part.list, &if *inverted { Clip::Outside(region) } else { Clip::Poly(region) }, limits) {
+                    b.spend();
                 }
-                if stop {
-                    break 'copies;
-                }
+                xclip_frame(b, ctx, region, rgb);
+            }
+            if stop {
+                break 'copies;
             }
         }
     }
