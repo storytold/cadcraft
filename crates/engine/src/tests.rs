@@ -1948,8 +1948,9 @@ fn additional_tools_keeps_compatible_command_ids() {
 /// corners of the box being fitted; the corners lost to it used to be dropped, and the view went
 /// to the origin at height 1e-9 (none left) or to a fragment of the box (some left). Finite
 /// corners further apart than a number holds made a span capped at f64::MAX, and the view framed
-/// part of the box. Now such a fit keeps the view and says so; fits that a number holds are
-/// unchanged.
+/// part of the box. Now such a fit keeps the view and says so. Fits whose boxes and heights a
+/// number holds are unchanged; OPEN's now divides before multiplying, and OPEN and ZOOM Extents
+/// drop a margin that alone would overflow the height.
 mod zoom_fit_overflow {
     use super::*;
     use serde_json::Value;
@@ -2221,6 +2222,40 @@ mod zoom_fit_overflow {
         assert!(s.log[echoed..].iter().any(|m| m == ZOOM_REFUSED), "{:?}", s.log);
         // The editor starts from the default view (it clears the drawing's views).
         assert_eq!(s.state().unwrap().view(), View::default());
+    }
+
+    /// A block whose fit is taller than `zoom_about` keeps: the fit stays, as the fit made it,
+    /// instead of being cut down to that height. A block whose fit is under it gets its room, up
+    /// to that height (never less than the fit); an ordinary block gets all of it.
+    #[test]
+    fn bedit_keeps_a_fit_that_the_room_around_it_would_cut_down() {
+        let view_after_bedit = |len: f64| {
+            let mut s = session();
+            let (mut d, _) = drawing([(0.0, 0.0), (1.0, 0.0)], 0.0, false);
+            let mut b = cadcraft_doc::Block::new("B");
+            let line = cadcraft_doc::Line { a: cadcraft_geom::Vec3::new(0.0, 0.0, 0.0), b: cadcraft_geom::Vec3::new(0.0, len, 0.0) };
+            b.entities.push(cadcraft_doc::Entity::new(d.new_handle(), EntityKind::Line(line)));
+            d.blocks.insert("B".into(), std::sync::Arc::new(b));
+            s.open_drawing(d, "bedit.dxf", None);
+            let echoed = s.log.len();
+            s.execute("bedit", &json!({ "name": "B" })).unwrap();
+            assert!(!s.log[echoed..].iter().any(|m| m == ZOOM_REFUSED), "{:?}", s.log);
+            let after = s.state().unwrap().view();
+            // The fit alone, in the same editor.
+            s.zoom_extents().unwrap();
+            (after, s.state().unwrap().view())
+        };
+        // Large: fitted, and not cut down to the cap.
+        let (after, fit) = view_after_bedit(1e13);
+        assert!(after.height >= 1e13 && after == fit, "{after:?} {fit:?}");
+        // The fit is under the cap, the fit with all its room is over it: room up to the cap.
+        let (after, fit) = view_after_bedit(8.5e11);
+        assert!(after.height > fit.height && after.height <= 1e12, "{after:?} {fit:?}");
+        // Ordinary: the fit, and room around it (a third more).
+        let (after, fit) = view_after_bedit(100.0);
+        assert!(after.height > fit.height * 1.3 && after.height < fit.height * 1.4, "{after:?} {fit:?}");
+        // About the view's centre: the block stays where the fit put it.
+        assert!(after.center.near(fit.center, 1e-6), "{after:?} {fit:?}");
     }
 
     /// VIEW Window in a turned view: a window whose corner overflows once turned is refused, as

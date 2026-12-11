@@ -18,7 +18,7 @@ impl Session {
     }
 
     /// Fit the view to the extents of the space being edited (its limits when it is empty), 5%
-    /// to spare. A refused fit keeps the view, says why on the command line and returns that
+    /// to spare (none when that alone would overflow the height). A refused fit keeps the view, says why on the command line and returns that
     /// message.
     pub fn zoom_extents(&mut self) -> Result<Option<&'static str>> {
         let space = self.space();
@@ -43,6 +43,10 @@ impl Session {
         Ok(said)
     }
 
+    /// The tallest view `zoom_about` keeps: it clamps to this, so a fit taller than this is cut
+    /// down by it.
+    pub(crate) const MAX_ZOOM_HEIGHT: f64 = 1e12;
+
     /// Zoom by `factor` (> 1 zooms in) keeping `about` fixed on screen.
     pub fn zoom_about(&mut self, factor: f64, about: Vec2) -> Result<()> {
         if !(factor.is_finite() && factor > 0.0) {
@@ -50,7 +54,7 @@ impl Session {
         }
         let st = self.state_mut()?;
         let v = st.view();
-        let h = (v.height / factor).clamp(1e-9, 1e12);
+        let h = (v.height / factor).clamp(1e-9, Self::MAX_ZOOM_HEIGHT);
         let k = h / v.height;
         let c = about + (v.center - about) * k;
         st.set_view_quiet(View { center: c, height: h, twist: v.twist });

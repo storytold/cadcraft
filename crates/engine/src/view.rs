@@ -86,9 +86,10 @@ impl Refused {
 
 /// `fit` with `margin` to spare (1.1 is 10%), or without it when the margin alone would take the
 /// height past what a number holds: a box a view can hold is fitted, at the limit with no room
-/// to spare, rather than refused for its margin. Their margins then never decide which boxes
-/// are refused; what they fit (the model's extents, or the current space's) and the canvas they
-/// divide by (the session's size, or the viewport's aspect) still differ.
+/// to spare, rather than refused for its margin. The margins of OPEN and ZOOM Extents then don't
+/// decide which boxes are refused. What they fit (the model's extents, or the current space's),
+/// the canvas they divide by (the session's size, or the viewport's aspect) and a viewport's
+/// scale, applied after, still differ.
 pub(crate) fn with_margin(fit: f64, margin: f64) -> f64 {
     let h = fit * margin;
     if h.is_finite() { h } else { fit }
