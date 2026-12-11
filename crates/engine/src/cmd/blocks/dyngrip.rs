@@ -113,7 +113,7 @@ fn drawn(d: &Drawing, h: Handle) -> Vec<Entity> {
     let by_block = Common { layer: "0".into(), color: Color::ByBlock, linetype: "ByBlock".into(), lineweight: Lineweight::ByBlock, ..r.clone() };
     // The block's definitions by tag, gathered once for all the attributes (#1923).
     let defs = b.attdefs_by_tag();
-    out.extend(ins.attribs.iter().filter(|a| !a.invisible).map(|a| {
+    out.extend(ins.attribs.iter().filter(|a| a.shown()).map(|a| {
         let def = defs.get(&TagKey(&a.tag)).map(|e| &e.common);
         let own = a.props.over(def.unwrap_or(&by_block));
         let mut common = under(&own, r);
@@ -230,6 +230,9 @@ impl Session {
     /// UI's click on a dynamic grip). A list grip (visibility, lookup) or a flip grip has no
     /// drag: the UI offers the choices, or flips, with `blocks.reference.set`.
     pub fn start_dyn_grip(&mut self, handle: Handle, node: i32, part: GripPart) -> Result<()> {
+        // The value of an expression the frames are working out answers its prompt before the
+        // command it was typed in is cancelled for the grip.
+        self.lisp_settle_answer();
         if self.running.is_some() {
             self.cancel();
         }

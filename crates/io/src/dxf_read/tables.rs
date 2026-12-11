@@ -1,8 +1,8 @@
 use super::common::T;
 use super::objects::MAX_OBJECTS;
 use super::{
-    Color, DashElement, DimStyle, Drawing, HVal, HashMap, Layer, Linetype, Lineweight, NamedView, Rgb, Rx, Tag, TextStyle, Ucs, Vec2, Vec3,
-    VportConfig, VportTile, record_slices,
+    BlockProps, Color, DashElement, DimStyle, Drawing, HVal, HashMap, Layer, Linetype, Lineweight, NamedView, Rgb, Rx, Tag, TextStyle, Ucs, Vec2,
+    Vec3, VportConfig, VportTile, record_slices,
 };
 use crate::dxf_ext::ByName;
 use cadcraft_fonts::windows::windows_font;
@@ -93,8 +93,9 @@ fn style_font(tags: &[Tag], file: String) -> String {
 }
 
 /// Load symbol tables and resolve handle references, indexing layer names for case-insensitive updates.
-pub(super) fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) {
+pub(super) fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) -> crate::Result<()> {
     let recs = record_slices(tags);
+    let count = recs.len();
     // STYLE handle → name, or the shape file of an unnamed shape style (linetype elements).
     let ltype_styles: HashMap<String, String> = recs
         .iter()
@@ -121,7 +122,10 @@ pub(super) fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) {
     let mut view_names = ByName::new(&d.views, |v| &v.name);
     let mut ucs_names = ByName::new(&d.ucss, |u| &u.name);
     let mut vport_names = ByName::new(&d.vports, |c| &c.name);
-    for (kind, tg) in recs {
+    for (i, (kind, tg)) in recs.into_iter().enumerate() {
+        if i % Rx::RECORDS_PER_CHECK == 0 {
+            rx.check_record(i)?;
+        }
         let t = T(tg);
         match kind.as_str() {
             "LAYER" => {
@@ -292,6 +296,8 @@ pub(super) fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) {
     // view was kept in the HEADER pair as it was read (see `vport_record`), and the record stays
     // only for its view twist (see `cadcraft_engine::DocState`).
     d.vports.retain(|c| c.tiles.len() > usize::from(c.is_active()) || c.tiles.first().is_some_and(|t| t.twist != 0.0));
+    rx.records_done = rx.records_done.saturating_add(count);
+    Ok(())
 }
 
 fn index_table_handles(recs: &[(String, &[Tag])], rx: &mut Rx) {
@@ -317,7 +323,13 @@ fn index_table_handles(recs: &[(String, &[Tag])], rx: &mut Rx) {
             }
             "BLOCK_RECORD" => {
                 let units = table.i(70).and_then(|units| u8::try_from(units).ok()).unwrap_or(0);
-                rx.block_props.insert(name.to_ascii_uppercase(), (units, table.i(280).unwrap_or(1) != 0));
+                let props = BlockProps {
+                    units,
+                    explodable: table.i(280).unwrap_or(1) != 0,
+                    scale_uniformly: table.i(281).unwrap_or(0) != 0,
+                    annotative: annotative(tags),
+                };
+                rx.block_props.insert(name.to_ascii_uppercase(), props);
                 if let Some(array) = crate::dxf_ext::read_array(tags) {
                     rx.block_arrays.insert(name.to_ascii_uppercase(), array);
                 }
@@ -334,6 +346,7 @@ fn index_table_handles(recs: &[(String, &[Tag])], rx: &mut Rx) {
                 rx.layers.insert(handle.trim().to_ascii_uppercase(), name);
             }
             "UCS" => {
+                rx.ucs_names.entry(name.to_ascii_uppercase()).or_insert_with(|| name.clone());
                 rx.ucss.insert(handle.trim().to_ascii_uppercase(), name);
             }
             _ => {}

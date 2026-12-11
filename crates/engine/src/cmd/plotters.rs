@@ -211,7 +211,7 @@ pub fn find_device(name: &str) -> Option<PlotterConfig> {
 }
 
 /// The paper of `dev` called `name`, also by a standard size's short name (`A3`, `Letter`…).
-fn device_paper<'a>(dev: &'a PlotterConfig, name: &str) -> Option<&'a DevicePaper> {
+pub(crate) fn device_paper<'a>(dev: &'a PlotterConfig, name: &str) -> Option<&'a DevicePaper> {
     dev.paper(name).or_else(|| dev.paper(cadcraft_render::paper_size(name)?.name))
 }
 
@@ -293,6 +293,14 @@ fn path_output(path: &str) -> Option<PlotOutput> {
     PlotOutput::parse(&std::path::Path::new(path).extension()?.to_string_lossy())
 }
 
+/// Why `dev` cannot write the file `path`: the path's extension asks for another format than the
+/// device writes. `None` for a path the device can write (its own format, or an extension that
+/// names none).
+pub(crate) fn path_refusal(dev: &PlotterConfig, path: &str) -> Option<String> {
+    let want = path_output(path)?;
+    (dev.output != want).then(|| format!("plotter `{}` writes {}, but the path asks for {}", dev.name, dev.output.as_str(), want.as_str()))
+}
+
 /// The options PLOT / EXPORTPDF hand the plotter with `device` and the device's papers
 /// resolved: `device` (else the layout's page setup device) picks the output (`output`: pdf,
 /// png or svg; EXPORTPDF always writes PDF) and `resolution`; a paper of the device becomes
@@ -330,10 +338,10 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
             format!("can't tell the format of `{path}`: give a path ending in .png, .svg or .pdf, or set `output` to png, svg or pdf"),
         ));
     }
-    if let (Some(want), Some(dev), true) = (by_path, &dev, given.is_some_and(|n| !n.is_empty()))
-        && dev.output != want
+    if let (Some(_), Some(dev), true) = (by_path, &dev, given.is_some_and(|n| !n.is_empty()))
+        && let Some(why) = str_param(p, "path").and_then(|path| path_refusal(dev, path))
     {
-        return Err(bad(cmd, format!("plotter `{}` writes {}, but the path asks for {}", dev.name, dev.output.as_str(), want.as_str())));
+        return Err(bad(cmd, why));
     }
     // An `output` that says another format than the path's extension is refused too, as a device
     // that does is: either way the file would not hold what its name says.

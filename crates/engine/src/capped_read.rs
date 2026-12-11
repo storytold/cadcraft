@@ -12,11 +12,22 @@ use std::fs::OpenOptions;
 use std::io::{self, Read};
 use std::path::Path;
 
+use cadcraft_doc::read_control::{ReadControl, ReadStage};
+
 /// Read at most `max` bytes from the regular file at `path`.
 ///
 /// Returns an error if the path is not a regular file, cannot be opened, or holds more than `max`
 /// bytes. At most `max + 1` bytes are ever buffered, so an endless device cannot exhaust memory.
 pub fn read_capped(path: &Path, max: usize) -> io::Result<Vec<u8>> {
+    read_capped_with(path, max, &ReadControl::default())
+}
+
+/// How much [`read_capped_with`] reads between two looks at its [`ReadControl`].
+const CHUNK: usize = 8 << 20;
+
+/// [`read_capped`] in chunks, reporting the bytes read of the file's length to `control` and
+/// stopping with [`io::ErrorKind::Interrupted`] once it is cancelled.
+pub fn read_capped_with(path: &Path, max: usize, control: &ReadControl) -> io::Result<Vec<u8>> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -33,8 +44,22 @@ pub fn read_capped(path: &Path, max: usize) -> io::Result<Vec<u8>> {
     // the metadata length (which a device may misreport).
     let mut buf = Vec::new();
     let cap = (max as u64).saturating_add(1);
-    let read = file.take(cap).read_to_end(&mut buf)?;
-    if read as u64 > max as u64 {
+    // The length is only for the progress shown; the limit is checked on the bytes read.
+    let length = meta.len();
+    let mut reader = file.take(cap);
+    let mut read = 0u64;
+    loop {
+        if control.cancelled() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "the read was cancelled"));
+        }
+        control.report(ReadStage::ReadingFile, read, length);
+        let n = (&mut reader).take(CHUNK as u64).read_to_end(&mut buf)? as u64;
+        if n == 0 {
+            break;
+        }
+        read += n;
+    }
+    if read > max as u64 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, format!("file is larger than the {max}-byte limit")));
     }
     Ok(buf)
@@ -55,6 +80,26 @@ mod tests {
         assert_eq!(read_capped(&p, 200).unwrap().len(), 100);
         assert!(read_capped(&p, 99).is_err());
         assert_eq!(read_capped(&p, usize::MAX).unwrap().len(), 100);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A read in several chunks returns the same bytes, keeps the limit, and reports the whole file
+    /// read; a cancelled read stops before it reads anything (#3830).
+    #[test]
+    fn chunked_read_reports_progress_and_stops_when_cancelled() {
+        let dir = std::env::temp_dir().join(format!("cadcraft-cr-chunks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("f.bin");
+        let bytes: Vec<u8> = (0..2 * CHUNK + 5).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&p, &bytes).unwrap();
+        let control = ReadControl::new();
+        assert!(read_capped_with(&p, bytes.len(), &control).unwrap() == bytes, "the same bytes, in order");
+        assert_eq!(control.progress(), (ReadStage::ReadingFile, Some(1.0)));
+        assert!(read_capped_with(&p, bytes.len() - 1, &ReadControl::new()).is_err(), "one byte over the limit, past a chunk boundary");
+        let cancelled = ReadControl::new();
+        cancelled.cancel();
+        assert_eq!(read_capped_with(&p, bytes.len(), &cancelled).unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert_eq!(cancelled.progress(), (ReadStage::Starting, None), "nothing was read");
         std::fs::remove_dir_all(&dir).ok();
     }
 

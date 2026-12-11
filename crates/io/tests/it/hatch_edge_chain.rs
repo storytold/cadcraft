@@ -83,6 +83,25 @@ fn vertices(edges: &[Edge]) -> Vec<PolyVertex> {
     loops.into_iter().next().map(|l| l.vertices).unwrap_or_default()
 }
 
+/// HATCH ellipse endpoints are circular ray angles, not the ellipse's eccentric parameters.
+#[test]
+fn a_non_circular_ellipse_edge_uses_ray_angles_in_both_directions() {
+    let expected = 10.0 / 5.0_f64.sqrt(); // x = y at 45 degrees on x²/100 + y²/25 = 1
+    let bounds = |l: &HatchLoop| l.vertices.iter().fold((f64::NEG_INFINITY, f64::INFINITY), |(max_x, min_y), v| (max_x.max(v.p.x), min_y.min(v.p.y)));
+    for (start, end, ccw) in [(45.0, 90.0, true), (270.0, 315.0, false), (405.0, 450.0, true)] {
+        let edge = Edge::Ellipse([0.0, 0.0], [10.0, 0.0], 0.5, start, end, ccw);
+        let drawing = cadcraft_io::read(dxf(&[vec![edge]]).as_bytes(), "ellipse.dxf").unwrap();
+        let loops = loops_of(&drawing);
+        let (max_x, min_y) = bounds(&loops[0]);
+        assert!((max_x - expected).abs() < 1e-8 && (min_y - expected).abs() < 1e-8, "{start} {end} {ccw}: {max_x} {min_y}");
+        // CADCraft writes the sampled contour as a polyline; the geometry survives a DXF save.
+        let saved = cadcraft_io::write_dxf(&drawing);
+        let reopened = cadcraft_io::read(saved.as_bytes(), "ellipse.dxf").unwrap();
+        let (x2, y2) = bounds(&loops_of(&reopened)[0]);
+        assert!((x2 - max_x).abs() < 1e-6 && (y2 - min_y).abs() < 1e-6);
+    }
+}
+
 /// The same vertices, up to the rounding of points and bulges computed from other stored values.
 fn assert_same(got: &[PolyVertex], expected: &[PolyVertex]) {
     let same = got.len() == expected.len() && got.iter().zip(expected).all(|(a, b)| a.p.near(b.p, 1e-9) && (a.bulge - b.bulge).abs() < 1e-12);

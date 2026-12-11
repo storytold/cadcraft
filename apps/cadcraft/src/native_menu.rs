@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::str::FromStr;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
 use cadcraft_ui_egui::menus::{self, Entry};
 use cadcraft_ui_egui::{CadApp, i18n};
@@ -44,10 +44,10 @@ impl NativeMenu {
         // wake the app for it: the handler does, and the choice runs in the next frame.
         let (sender, events) = mpsc::channel();
         let wake = ctx.clone();
-        MenuEvent::set_event_handler(Some(move |event| {
+        MenuEvent::set_event_handler(Some(Arc::new(move |event| {
             let _ = sender.send(event);
             wake.request_repaint();
-        }));
+        })));
         let menu = Menu::new();
         let mut items = HashMap::new();
         let language = app.language();

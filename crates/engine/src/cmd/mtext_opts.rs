@@ -57,7 +57,7 @@ impl Default for MTextOpts {
 impl MTextOpts {
     pub(super) fn new(s: &Session) -> Self {
         let (height, style) =
-            s.doc().map(|d| (d.header.f64("TEXTSIZE", 0.2), d.header.str("TEXTSTYLE", "Standard"))).unwrap_or((0.2, "Standard".into()));
+            s.try_doc().map(|d| (d.header.f64("TEXTSIZE", 0.2), d.header.str("TEXTSTYLE", "Standard"))).unwrap_or((0.2, "Standard".into()));
         MTextOpts { height, style, ..MTextOpts::default() }
     }
 
@@ -89,6 +89,7 @@ impl MTextOpts {
             line_spacing: self.spacing,
             line_spacing_exact: self.exact,
             columns: self.columns.clone().filter(|_| width > 0.0),
+            background: None,
         }
     }
 }

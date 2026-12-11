@@ -112,6 +112,22 @@ fn interactive_dimlinear_select_object_is_associative() {
 }
 
 #[test]
+fn interactive_dimlinear_select_object_measures_the_picked_polyline_segment() {
+    // #3014: picking the second segment of a polyline dimensioned the first one.
+    let mut s = Session::new();
+    s.execute("pline", &json!({ "points": [[0, 0], [10, 0], [10, 20]] })).unwrap();
+    s.cmdline("dimlinear").unwrap();
+    s.cmdline("").unwrap(); // <select object>
+    s.cmdline("10,10").unwrap(); // on the second segment, (10,0)-(10,20)
+    s.cmdline("13,10").unwrap();
+    assert!(s.running.is_none());
+    let dm = dim(&s, s.last_dim.unwrap());
+    assert!(near(dm.p13.xy(), Vec2::new(10.0, 0.0)) && near(dm.p14.xy(), Vec2::new(10.0, 20.0)), "{dm:?}");
+    assert_eq!(cadcraft_render::dimension_in(s.doc().unwrap(), &dm).value, "20.0000");
+    assert_eq!(dm.assoc.len(), 2, "both origins attach to the polyline: {:?}", dm.assoc);
+}
+
+#[test]
 fn radius_and_diameter_follow_circle() {
     let mut s = Session::new();
     s.execute("circle", &json!({ "center": [0, 0], "radius": 2 })).unwrap();
@@ -356,6 +372,46 @@ fn dimspace_auto_uses_the_base_dimension_fixed_text_style_height() {
 
     let spacing = dim(&s, target).defpt.y - dim(&s, base).defpt.y;
     assert!((spacing - 2.0 * fixed_height).abs() < 1e-9, "spacing: {spacing}");
+}
+
+#[test]
+fn dimspace_counts_only_parallel_dimension_lines() {
+    let mut s = Session::new();
+    let base = h(&s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [12, 0], "at": [6, 4] })).unwrap());
+    let angled = h(&s.execute("dimaligned", &json!({ "p1": [20, 0], "p2": [30, 10], "at": [20, 10] })).unwrap());
+    let reversed = h(&s.execute("dimaligned", &json!({ "p1": [20, 0], "p2": [0, 0], "at": [10, 12] })).unwrap());
+    let rotated = h(&s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [30, 5], "at": [15, 16], "rotation": 180 })).unwrap());
+    let original = dim(&s, angled);
+    let spacing = 2.0;
+    let result =
+        s.execute("dimspace", &json!({ "base": base.hex(), "handles": [rotated.hex(), angled.hex(), reversed.hex()], "spacing": spacing })).unwrap();
+
+    assert_eq!(dim(&s, angled), original);
+    assert_eq!(result["spaced"], json!(2));
+    let base_y = dim(&s, base).defpt.y;
+    assert_eq!(dim(&s, reversed).defpt.y - base_y, spacing);
+    assert_eq!(dim(&s, rotated).defpt.y - base_y, 2.0 * spacing);
+}
+
+#[test]
+fn typed_dimspace_with_only_nonparallel_targets_preserves_redo() {
+    let mut s = Session::new();
+    let base = h(&s.execute("dimaligned", &json!({ "p1": [0, 0], "p2": [12, 12], "at": [3, 6] })).unwrap());
+    let target = h(&s.execute("dimlinear", &json!({ "p1": [20, 0], "p2": [30, 10], "at": [20, 10], "rotation": 0 })).unwrap());
+    let original = dim(&s, target);
+    let line = line(&mut s, [30.0, 2.0], [40.0, 2.0]);
+    s.execute("undo", &json!({})).unwrap();
+    assert!(s.doc().unwrap().entity(line).is_none());
+
+    s.start("dimspace").unwrap();
+    s.input(Input::Pick(vec![base])).unwrap();
+    s.input(Input::Pick(vec![target])).unwrap();
+    s.input(Input::Enter).unwrap();
+    s.input(Input::Text("2".into())).unwrap();
+
+    assert_eq!(dim(&s, target), original);
+    s.execute("redo", &json!({})).unwrap();
+    assert!(s.doc().unwrap().entity(line).is_some());
 }
 
 #[test]

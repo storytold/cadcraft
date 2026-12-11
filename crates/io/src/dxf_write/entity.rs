@@ -1,9 +1,10 @@
 use super::blocks::table_size;
-use super::common::{attrib_common, common, common_x, dim_xdata, layer_and_props, multiline_tags, oblique_52, text_tags};
+use super::common::{attrib_common, common, common_x, dim_xdata, dstyle_xdata, layer_and_props, multiline_tags, oblique_52, text_tags};
 use super::ctx::Ctx;
 use super::layout::paper_view;
 use super::{
-    Bounds2, Color, DimKind, Drawing, Entity, EntityKind, Gradient, Handle, HashMap, Hatch, Leader, MLeader, Point, Vec2, Vec3, Version, W, dxf_ext,
+    Attrib, Bounds2, Color, Common, DimKind, Drawing, Entity, EntityKind, Gradient, Handle, HashMap, Hatch, Leader, MLeader, Point, Vec2, Vec3,
+    Version, W, dxf_ext,
 };
 
 /// The persistent reactors of boundary objects: each source object of an associative hatch in
@@ -168,7 +169,11 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
                 w.f(38, elevation);
             }
             thickness(w, e);
-            for v in &p.vertices {
+            // The vertex identifiers the file gave the polyline (DXF 2010 and later), while its
+            // vertices are where they were read: geometric constraints name its segments by them.
+            let kept = d.foreign.entities.get(&e.handle).map(|x| x.vertex_ids.as_slice()).filter(|_| cx.target >= Version::R2010);
+            let ids = kept.and_then(|kept| cadcraft_doc::foreign::vertex_ids_for(kept, p.vertices.iter().map(|v| (v.p.x, v.p.y))));
+            for (i, v) in p.vertices.iter().enumerate() {
                 w.p2(10, v.p);
                 if v.start_width != 0.0 || v.end_width != 0.0 {
                     w.f(40, v.start_width);
@@ -176,6 +181,9 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
                 }
                 if v.bulge != 0.0 {
                     w.f(42, v.bulge);
+                }
+                if let Some(id) = ids.as_ref().and_then(|ids| ids.get(i)).filter(|id| **id != 0) {
+                    w.i(91, i64::from(*id));
                 }
             }
         }
@@ -303,10 +311,16 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
 fn write_text_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx) {
     match &e.kind {
         EntityKind::Text(t) => {
+            let scaled = cx.at_default(e);
+            let t = match scaled.as_ref().map(|s| &s.kind) {
+                Some(EntityKind::Text(s)) => s,
+                _ => t,
+            };
             w.s(0, "TEXT");
             common(w, e, owner, paper, "AcDbText");
             thickness(w, e);
             text_tags(w, d, t, None, None, (e.handle, 0));
+            cx.anno_xdata(w, e);
         }
         // Closed polylines, one per loop (`dxf_region`): REGION's own data is ACIS.
         EntityKind::Region(r) => {
@@ -332,6 +346,11 @@ fn write_text_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
             }
         }
         EntityKind::MText(t) => {
+            let scaled = cx.at_default(e);
+            let t = match scaled.as_ref().map(|s| &s.kind) {
+                Some(EntityKind::MText(s)) => s,
+                _ => t,
+            };
             w.s(0, "MTEXT");
             common(w, e, owner, paper, "AcDbMText");
             w.p(10, t.insert);
@@ -357,7 +376,32 @@ fn write_text_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
             // Line spacing style: 1 = at least, 2 = exactly.
             w.i(73, if t.line_spacing_exact { 2 } else { 1 });
             w.f(44, t.line_spacing);
+            // Why: Strict DXF parsers (e.g. AutoCAD 2027) reject conditional MTEXT background tags
+            // (63/421/45) when group 90 disables the mask or color bit; emit only tags active for
+            // the current bitmask, and keep them before column tags (75/101) where the reader stops.
+            if let Some(bg) = &t.background {
+                let mask = bg.mask & 0x03;
+                if mask != 0 {
+                    w.i(90, i64::from(mask));
+                    let uses_window_bg = (mask & 2) != 0;
+                    if !uses_window_bg
+                        && (mask & 1) != 0
+                        && let Some(c) = bg.color
+                    {
+                        match c {
+                            Color::True(rgb) => {
+                                w.i(63, i64::from(cadcraft_color::nearest_aci(rgb)));
+                                w.i(421, i64::from(rgb.to_u32()));
+                            }
+                            c => w.i(63, i64::from(c.to_aci())),
+                        }
+                    }
+                    let scale = if bg.scale.is_finite() { bg.scale.clamp(1.0, 5.0) } else { 1.5 };
+                    w.f(45, scale);
+                }
+            }
             w.t.extend(crate::dxf_read::mtext_dxf::column_tags(t, cx.target >= Version::R2018 && !cx.legacy_columns));
+            cx.anno_xdata(w, e);
         }
         _ => {}
     }
@@ -389,31 +433,44 @@ fn write_insert_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: b
             // The block's definitions by tag, gathered once for all the attributes (#1923).
             let defs = d.block(&i.block).map(|b| b.attdefs_by_tag()).unwrap_or_default();
             for (index, a) in i.attribs.iter().enumerate() {
-                let ah = w.h();
-                w.s(0, "ATTRIB");
-                w.s(5, ah);
-                w.s(330, e.handle.hex());
-                w.s(100, "AcDbEntity");
-                let (c, base) = attrib_common(e, &defs, a);
-                layer_and_props(w, &c, Some(&base));
-                // Hidden with its definition (a dynamic block's visibility state hides it).
-                if !base.visible {
-                    w.i(60, 1);
-                }
-                w.s(100, "AcDbText");
-                text_tags(w, d, &a.text, Some((a, cx.target)), None, (e.handle, index));
-                if cx.target >= Version::R2007 {
-                    multiline_tags(w, a, false);
-                }
+                let base = defs.get(&cadcraft_doc::TagKey(&a.tag)).map(|de| &de.common);
+                attrib_record(w, d, e, index, a, base, cx);
             }
-            let sh = w.h();
-            w.s(0, "SEQEND");
-            w.s(5, sh);
-            w.s(330, e.handle.hex());
-            w.s(100, "AcDbEntity");
-            w.s(8, &e.common.layer);
+            seqend_record(w, e);
         }
     }
+}
+
+/// One ATTRIB record of the block reference `e`, for its attribute `a` (as written after its
+/// INSERT): its handle is a new one, its owner the reference's.
+pub(super) fn attrib_record(w: &mut W, d: &Drawing, e: &Entity, index: usize, a: &Attrib, base: Option<&Common>, cx: &Ctx) {
+    let ah = w.h();
+    w.s(0, "ATTRIB");
+    w.s(5, ah);
+    w.s(330, e.handle.hex());
+    w.s(100, "AcDbEntity");
+    let (c, base) = attrib_common(e, a, base);
+    layer_and_props(w, &c, Some(&base));
+    // Hidden with its definition (a dynamic block's visibility state hides it), or by its own
+    // hidden mode (group 60).
+    if !base.visible || a.modes.hidden {
+        w.i(60, 1);
+    }
+    w.s(100, "AcDbText");
+    text_tags(w, d, &a.text, Some((a, cx.target)), None, (e.handle, index));
+    if cx.target >= Version::R2007 {
+        multiline_tags(w, a, false);
+    }
+}
+
+/// The SEQEND record that ends a block reference's attributes (written after its last ATTRIB).
+pub(super) fn seqend_record(w: &mut W, e: &Entity) {
+    let sh = w.h();
+    w.s(0, "SEQEND");
+    w.s(5, sh);
+    w.s(330, e.handle.hex());
+    w.s(100, "AcDbEntity");
+    w.s(8, &e.common.layer);
 }
 
 fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx) {
@@ -424,7 +481,13 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
         w.s(2, bname);
         w.p(10, dm.defpt);
         let style = d.dim_style(&dm.style).cloned().unwrap_or_default();
-        let g = cadcraft_render::dimension_geometry(dm, &style, d.header.f64("DIMSCALE", 1.0));
+        // An annotative dimension's text is where its default scale puts it.
+        let scaled = cx.at_default(e);
+        let at = match scaled.as_ref().map(|s| &s.kind) {
+            Some(EntityKind::Dimension(s)) => s,
+            _ => dm,
+        };
+        let g = cadcraft_render::dimension_geometry(at, &style, d.header.f64("DIMSCALE", 1.0));
         w.p(11, if dm.user_text_pos { dm.text_mid } else { g.text_pos.to3(0.0) });
         // Group 12: a block read from a file keeps the dimension's moved-by offset (AutoCAD
         // draws the block translated by it); regenerated geometry already sits where the
@@ -510,6 +573,7 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
             }
         }
         dim_xdata(w, dm, cx);
+        cx.anno_xdata(w, e);
     }
 }
 
@@ -605,15 +669,20 @@ fn write_annotations_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, pap
     match &e.kind {
         EntityKind::MLeader(m) if !cx.native_mleader() => mleader_fallback(w, d, e, m, owner, paper, cx),
         EntityKind::MLeader(m) => {
+            let scaled = cx.at_default(e);
+            let m = match scaled.as_ref().map(|s| &s.kind) {
+                Some(EntityKind::MLeader(s)) => s,
+                _ => m,
+            };
             w.s(0, "MULTILEADER");
             common(w, e, owner, paper, "AcDbMLeader");
-            let refs = crate::dxf_mleader::Refs {
-                style: cx.mleader_style(&m.style),
-                style_def: cx.mleader_style_def(d, &m.style),
-                text_style: m.text.as_ref().and_then(|t| cx.style(&t.style)),
-                block: m.block.as_ref().and_then(|b| cx.block_records.get(&b.block.to_ascii_uppercase()).cloned()),
-            };
-            w.t.extend(crate::dxf_mleader::entity_tags(d, m, &refs));
+            let mut tags = cx.mleader_tags(d, m);
+            if let Some(o) = cx.anno.objs.get(&e.handle) {
+                crate::dxf_anno::mleader_at(&mut tags, crate::dxf_anno::default_factor(o));
+                crate::dxf_anno::mleader_annotative(&mut tags);
+            }
+            w.t.extend(tags);
+            cx.anno_xdata(w, e);
         }
         EntityKind::Leader(l) => {
             w.s(0, "LEADER");
@@ -625,6 +694,9 @@ fn write_annotations_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, pap
             for v in &l.vertices {
                 w.p(10, *v);
             }
+            // Its overrides, as a dimension's. Other `ACAD` data kept for the leader joins this
+            // run when the file is finished (`dxf_raw`).
+            dstyle_xdata(w, &l.overrides, cx);
         }
         EntityKind::Image(i) => {
             // Every image has its IMAGEDEF (planned in `write`); the fallback never happens.
@@ -671,12 +743,15 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         w.i(70, i64::from(h.solid));
         w.i(71, i64::from(h.associative));
         w.i(91, h.loops.len() as i64);
+        // Derived (4) is written only with the pixel size the file gave this hatch. AutoCAD
+        // refuses the bit with no group 47, and a stand-in size draws a pattern fill solid
+        // (#3664). A size that was read is written back with the bit (#3972).
+        let pixel_size = h.pixel_size.filter(|size| size.is_finite() && *size > 0.0);
+        let keep_derived = pixel_size.is_some() && h.loops.iter().any(|l| l.boundary_flags.unwrap_or(0) & 4 != 0);
         for l in &h.loops {
             // Polyline (2), External (1) from `outer`, and Textbox (8) and Outermost (16) as read.
-            // Not Derived (4): a derived path needs the hatch's pixel size (group 47) before its
-            // seed points, and a hatch does not keep one. As reported in #3664, AutoCAD refuses a
-            // file with the bit and no size, and draws pattern fills solid with a stand-in size.
-            w.i(92, 2 | i64::from(l.outer) | (l.boundary_flags.unwrap_or(0) & (8 | 16)));
+            let derived = if keep_derived { l.boundary_flags.unwrap_or(0) & 4 } else { 0 };
+            w.i(92, 2 | i64::from(l.outer) | (l.boundary_flags.unwrap_or(0) & (8 | 16)) | derived);
             let has_bulge = l.vertices.iter().any(|v| v.bulge != 0.0);
             w.i(72, i64::from(has_bulge));
             w.i(73, 1);
@@ -739,6 +814,11 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
                 }
             }
         }
+        // Group 47 immediately before the seed-point count. Only when a derived path is written:
+        // a size with no derived path is not part of this hatch's boundary.
+        if let Some(size) = pixel_size.filter(|_| keep_derived) {
+            w.f(47, size);
+        }
         w.i(98, 0);
         if let Some(g) = &h.gradient {
             gradient(w, g);
@@ -784,14 +864,42 @@ fn write_viewport_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper:
         if let Some(h) = clip {
             w.s(340, h.hex());
         }
-        // One CADCraft xdata group holds both lists: readers stop at the first group of an app.
-        if !unrecorded.is_empty() || !v.layer_colors.is_empty() {
+        // The viewport's own UCS. Its other unmodelled groups (`extra`) go in after this, just
+        // before the xdata (dxf_raw::finish).
+        if v.ucs.is_some() || v.ucs_per_viewport {
+            w.i(71, i64::from(v.ucs_per_viewport));
+        }
+        // The named and base UCS that are still in the UCS table.
+        let mut ucs_names = (None, None);
+        if let Some(u) = &v.ucs {
+            w.p(110, u.origin);
+            w.p(111, u.x_axis);
+            w.p(112, u.y_axis);
+            w.i(79, i64::from(u.ortho));
+            w.f(146, u.elevation);
+            ucs_names = (live_ucs(&w.ucss, &u.named), live_ucs(&w.ucss, &u.base));
+            for (code, name) in [(345, &ucs_names.0), (346, &ucs_names.1)] {
+                if let Some((_, h)) = name {
+                    w.s(code, h.clone());
+                }
+            }
+        }
+        let has_ucs_names = ucs_names.0.is_some() || ucs_names.1.is_some();
+        let has_extra = v.extra.iter().any(|t| !crate::dxf_raw::is_pointer(t.code));
+        // One CADCraft xdata group holds all the lists: readers stop at the first group of an app.
+        if !unrecorded.is_empty() || !v.layer_colors.is_empty() || has_ucs_names || has_extra {
             w.s(1001, dxf_ext::APP);
             if !unrecorded.is_empty() {
                 w.xdata(dxf_ext::frozen_xdata(&unrecorded));
             }
             if !v.layer_colors.is_empty() {
                 w.xdata(dxf_ext::layer_colors_xdata(&v.layer_colors));
+            }
+            if has_ucs_names {
+                w.xdata(dxf_ext::ucs_xdata(ucs_names.0.map(|(n, _)| n), ucs_names.1.map(|(n, _)| n)));
+            }
+            if has_extra {
+                w.xdata(dxf_ext::extra_xdata(&v.extra));
             }
         }
     }
@@ -852,7 +960,7 @@ fn mleader_fallback(w: &mut W, d: &Drawing, e: &Entity, m: &MLeader, owner: &str
     for arm in m.leaders.iter().take(64) {
         let mut vertices = arm.clone();
         vertices.push(m.landing);
-        let le = part(w, EntityKind::Leader(Leader { vertices, arrow: true, spline: m.spline, style: style.clone() }));
+        let le = part(w, EntityKind::Leader(Leader { vertices, arrow: true, spline: m.spline, style: style.clone(), overrides: Default::default() }));
         entity(w, d, &le, owner, paper, cx);
     }
     if let Some(t) = &m.text {
@@ -944,4 +1052,10 @@ fn hatch_xdata(w: &mut W, h: &Hatch) {
     w.s(1000, "HATCH");
     w.p(1011, h.origin.to3(0.0));
     w.s(1000, h.background.map(Color::name).unwrap_or_default());
+}
+
+/// A viewport's named or base UCS with its record handle, if the UCS table still has it.
+fn live_ucs<'a>(ucss: &HashMap<String, String>, name: &'a Option<String>) -> Option<(&'a str, String)> {
+    let n = name.as_deref()?;
+    Some((n, ucss.get(&n.to_ascii_uppercase())?.clone()))
 }

@@ -146,10 +146,12 @@ pub fn model_unit_mm(page: &PageSetup) -> f64 {
 }
 
 /// The page a model-space plot starts from: ISO A4 in a drawing whose length unit is metric,
-/// ANSI A otherwise. Model space has no stored page setup, so the plot takes its sheet (and its
-/// units) from here unless the caller picks another paper.
+/// ANSI A otherwise, with the plot style table Model remembers. Model space keeps no other page
+/// settings, so the plot takes its sheet (and its units) from here unless the caller picks
+/// another paper.
 pub fn model_page(d: &Drawing) -> PageSetup {
-    let mut page = PageSetup::default();
+    let mut page =
+        PageSetup { plot_style_table: d.model_page.as_ref().map(|m| m.plot_style_table.clone()).unwrap_or_default(), ..PageSetup::default() };
     if let Some(p) = paper_size(if metric_length_unit(d) { "A4" } else { "ANSI A" }) {
         page.paper = p.name.into();
         page.width_mm = p.width_mm;
