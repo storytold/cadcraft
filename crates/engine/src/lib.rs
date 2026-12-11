@@ -146,6 +146,8 @@ pub struct Session {
     /// Last TSV payload and optional text height passed to [`Session::start_paste_table`], so
     /// pressing Enter to repeat `pastetable` restarts interactive placement.
     pub(crate) last_paste_table: Option<(String, Option<f64>)>,
+    /// The last picture passed to [`Session::start_paste_image`] (PNG file contents), so that Enter repeats `pasteimage`.
+    pub(crate) last_paste_image: Option<Vec<u8>>,
     /// LASTPOINT.
     pub last_point: Vec2,
     /// LASTPOINT's Z, as `(last_point, z)`: it holds only while `last_point` is still that point
@@ -259,6 +261,7 @@ impl Session {
             echoed: 0,
             last_command: None,
             last_paste_table: None,
+            last_paste_image: None,
             last_point: Vec2::ZERO,
             last_point_z: (Vec2::ZERO, 0.0),
             point_z: 0.0,

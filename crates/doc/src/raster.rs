@@ -85,6 +85,12 @@ impl Rasters {
             Arc::make_mut(&mut self.files).remove(path);
         }
     }
+    /// Keep only the OLE pictures whose key `keep` accepts.
+    pub fn retain_ole(&mut self, keep: impl Fn(OleKey) -> bool) {
+        if self.ole.keys().any(|k| !keep(*k)) {
+            Arc::make_mut(&mut self.ole).retain(|k, _| keep(*k));
+        }
+    }
     /// The picture of the OLE object with `key`.
     pub fn get_ole(&self, key: OleKey) -> Option<&Arc<Raster>> {
         self.ole.get(&key)

@@ -616,6 +616,7 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
     if let (Some(x), Some(_)) = (&r.xref, &written) {
         let host = s.state().ok().and_then(|st| st.path.clone());
         notes = load::load(&mut nd, &x.xref, host.as_deref(), false);
+        crate::cmd::image::load_pictures_of(&mut nd);
     }
     *s.doc_mut()? = nd;
     // The objects the edit managed were its own: OOPS doesn't bring them back after it.

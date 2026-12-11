@@ -11,6 +11,8 @@ use cadcraft_doc::{Drawing, EntityKind, Image, Raster};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
+mod paste;
+
 use super::file::base64_decode;
 use super::{CommandSpec, bad, point_value, str_param};
 use crate::{Result, Session};
@@ -43,6 +45,7 @@ pub fn specs() -> Vec<CommandSpec> {
              wide), width?: width in drawing units (instead of `scale`), rotation? (degrees), name? (default: the file name)} → {name, handle, \
              path, pixels: [w, h], size: [w, h]}",
         ),
+        paste::spec(),
         CommandSpec::new("image", "Raster Images", run_image)
             .alias(&["im"])
             .params("{} → {images: [{name, path, foundAt, status: Loaded|Not Found|Not loaded, references, pixels?: [w, h]}]}")
@@ -156,6 +159,14 @@ pub(crate) fn after_open(s: &mut Session, i: usize) {
     }
 }
 
+/// The bytes of pixels a BMP file will decode to, from its header (width and height at bytes 18 and 22); 0 when it has
+/// none, which leaves the decision to the decoder.
+fn bmp_bytes(file: &[u8]) -> u64 {
+    let field =
+        |at: usize| file.get(at..at + 4).and_then(|b| b.try_into().ok()).map_or(0, |b: [u8; 4]| u64::from(i32::from_le_bytes(b).unsigned_abs()));
+    field(18).saturating_mul(field(22)).saturating_mul(4)
+}
+
 /// Decode the picture of each OLE object of `d` that holds a bitmap into `rasters`, under
 /// [`cadcraft_doc::ole_key`]. The object itself is not changed. Whether any was added, and how many bytes of
 /// pixels were kept, and one message for the pictures left out for the memory limit.
@@ -189,9 +200,15 @@ fn load_ole_pictures(d: &Drawing, rasters: &mut cadcraft_doc::Rasters) -> (bool,
         // decoded. The metafile is tried first, but one that does not play is not the end: a bitmap can look like
         // one (its width and a later pixel can spell the signature), so the bitmap decoder gets its turn. It goes
         // through `decode`, which holds a decoder that panics on a damaged bitmap to this one picture.
-        let picture = cadcraft_doc::ole_emf_bytes(&data)
-            .and_then(|emf| cadcraft_render::emf::rasterize(&emf))
-            .or_else(|| cadcraft_doc::ole_bitmap_file(&data).and_then(|file| decode(&file).ok()));
+        let picture = cadcraft_doc::ole_emf_bytes(&data).and_then(|emf| cadcraft_render::emf::rasterize(&emf)).or_else(|| {
+            let file = cadcraft_doc::ole_bitmap_file(&data)?;
+            // The size the bitmap will have is in its header: one that cannot fit is not decoded to find that out.
+            if kept_bytes.saturating_add(bmp_bytes(&file)) > MAX_LOADED_BYTES {
+                left_out += 1;
+                return None;
+            }
+            decode(&file).ok()
+        });
         let Some(r) = picture else { continue };
         // One that does not fit is left out, and counts for nothing; a smaller one after it may still fit.
         let bytes = bytes_of(&r);
@@ -212,6 +229,29 @@ fn load_ole_pictures(d: &Drawing, rasters: &mut cadcraft_doc::Rasters) -> (bool,
         )]
     };
     (added, kept_bytes, notes)
+}
+
+/// Drop the pictures of OLE objects that `d` no longer holds (an xref was detached).
+pub(crate) fn prune_pictures(d: &mut Drawing) {
+    let model = std::iter::once(&d.model);
+    let layouts = d.layouts.iter().map(|l| &l.entities);
+    let blocks = d.blocks.values().map(|b| &b.entities);
+    let used: std::collections::HashSet<cadcraft_doc::OleKey> = model
+        .chain(layouts)
+        .chain(blocks)
+        .flat_map(|store| store.iter())
+        .filter_map(|e| if let EntityKind::Unknown(u) = &e.kind { cadcraft_doc::ole_key(&u.tags) } else { None })
+        .collect();
+    d.rasters.retain_ole(|k| used.contains(&k));
+}
+
+/// Decode the pictures of the OLE objects that `d` holds now, after objects came in from another drawing (an xref loaded,
+/// reloaded or saved back): the entities are copied but their pixels are not.
+pub(crate) fn load_pictures_of(d: &mut Drawing) {
+    let mut rasters = d.rasters.clone();
+    if load_ole_pictures(d, &mut rasters).0 {
+        d.rasters = rasters;
+    }
 }
 
 /// Read and decode into `rasters` the files of `paths` that are not in it yet, for a drawing at
@@ -579,6 +619,15 @@ mod tests {
         let results = decode_files(&paths, None, 0);
         assert_eq!(results.len(), paths.len());
         assert!(results.iter().all(std::result::Result::is_err), "none of these files exists");
+    }
+
+    #[test]
+    fn a_bitmaps_pixel_bytes_come_from_its_header() {
+        let mut file = vec![0u8; 54];
+        file[18..22].copy_from_slice(&1000i32.to_le_bytes());
+        file[22..26].copy_from_slice(&(-2000i32).to_le_bytes());
+        assert_eq!(bmp_bytes(&file), 1000 * 2000 * 4, "a top-down bitmap has a negative height");
+        assert_eq!(bmp_bytes(&[0u8; 10]), 0);
     }
 
     /// The pictures of OLE objects count against the limit the image files share: with it already used up, no file is

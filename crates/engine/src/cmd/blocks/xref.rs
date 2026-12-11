@@ -161,6 +161,7 @@ fn attach(s: &mut Session, name: &str, path: &str, overlay: bool) -> Result<Stri
         Some(o) => return Err(bad("xattach", format!("{path} can't be attached: {}", o.detail))),
         None => return Err(bad("xattach", format!("{path} can't be attached"))),
     }
+    crate::cmd::image::load_pictures_of(&mut d);
     *s.doc_mut()? = d;
     echo_all(s, &out);
     Ok(name.to_string())
@@ -290,6 +291,7 @@ fn run_dash_xref(s: &mut Session, p: &Value) -> Result<Value> {
         "reload" | "r" => {
             let names = named(s, "-xref", p)?;
             let out = load::load_each(s.doc_mut()?, &names, host.as_deref(), false);
+            crate::cmd::image::load_pictures_of(s.doc_mut()?);
             echo_all(s, &out);
             Ok(
                 json!({ "xrefs": out.iter().filter(|o| !o.name.is_empty()).map(|o| json!({"name": o.name, "status": o.status.label(), "detail": o.detail})).collect::<Vec<_>>() }),
@@ -311,6 +313,7 @@ fn run_dash_xref(s: &mut Session, p: &Value) -> Result<Value> {
                 erased += load::detach(s.doc_mut()?, n);
                 s.echo(format!("Xref \"{n}\" detached."));
             }
+            crate::cmd::image::prune_pictures(s.doc_mut()?);
             s.set_selection(Vec::new());
             Ok(json!({ "detached": names, "erased": erased }))
         }
