@@ -19,6 +19,7 @@ mod draw;
 mod dyn_boxes;
 mod grid;
 mod grips;
+mod hover_details;
 mod list;
 mod pick;
 mod press;
@@ -186,9 +187,17 @@ pub struct CanvasState {
     pub build_ms: f64,
     pub draw_ms: f64,
     hover_at: Option<Pos2>,
+    /// The drawing point under the cursor and the view scale when `hover` was picked: a pan under
+    /// a resting pointer (trackpad scroll) moves the point, and a zoom about the pointer keeps the
+    /// point but changes the pick aperture; either repicks.
+    hover_world: Option<(Vec2, f64)>,
     /// The layers frozen in the active viewport when the object and the cycling badge under the
     /// cursor were last worked out ([`cadcraft_engine::DocState::viewport_frozen`]).
     hover_frozen: Vec<String>,
+    /// The drawing (`DocState::uid`) and its revision `hover` was picked in: another drawing made
+    /// active (a keyboard switch) or an edit (undo, a typed MOVE) while the pointer rests repicks,
+    /// so `hover` never names another drawing's object or one that is no longer under it.
+    hover_doc: (u64, u64),
     /// Constraint glyphs for the parametric overlay (cached per drawing revision).
     pub param: crate::parametric::Cache,
     /// The primary-button press being held, when it was acted on (see [`press`]).
@@ -208,6 +217,8 @@ pub struct CanvasState {
     /// Selection cycling's badge shows beside the cursor, and where it was last worked out.
     cycle_badge: bool,
     cycle_badge_at: Option<Pos2>,
+    /// The details card for the object under the cursor (see `hover_details`).
+    hover_details: Option<hover_details::HoverTip>,
     /// Shift+Space stepping the highlight through the objects under the cursor (selection
     /// cycling's temporary override): where it started, the objects, which one is highlighted.
     hover_cycle: Option<(Pos2, Vec<Handle>, usize)>,
@@ -229,6 +240,11 @@ impl CanvasState {
     /// times they have been built.
     pub fn viewport_content(&self) -> Option<(Bounds2, u64)> {
         self.vp.key.and(self.vp.paper_bounds()).map(|b| (b, self.vp.builds))
+    }
+
+    /// The details card for the object under the cursor: its title and (label, value) rows.
+    pub fn hover_details(&self) -> Option<(&str, &[(String, String)])> {
+        self.hover_details.as_ref().map(|t| (t.title.as_str(), t.rows.as_slice()))
     }
 
     /// The rows of the open selection cycling list (screen rectangle, object), top to bottom.
@@ -658,7 +674,15 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
             if app.canvas.cycle_badge && app.canvas.cycle.is_none() {
                 cycle_badge(painter, hp);
             }
+            let now = ui.input(|i| i.time);
+            let world = app.canvas.xf.map(|xf| xf.to_world(hp));
+            hover_details::update(app, now, hp, world);
+            hover_details::draw(app, ui, painter, hp, now);
+        } else {
+            hover_details::clear(app);
         }
+    } else {
+        hover_details::clear(app);
     }
     if inside
         && app.session.settings.dynmode
@@ -786,8 +810,17 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
         }
         _ => false,
     };
+    // So do which drawing is active and what is in it, which can change while the pointer rests too.
+    let switched = match app.session.state() {
+        Ok(st) if (st.uid, st.revision) != app.canvas.hover_doc => {
+            app.canvas.hover_doc = (st.uid, st.revision);
+            true
+        }
+        _ => false,
+    };
     if inside && selecting && app.session.pending_window.is_none() {
-        if (hover_pos != app.canvas.hover_at || refrozen)
+        let view = raw_world.map(|w| (w, scale));
+        if (hover_pos != app.canvas.hover_at || view != app.canvas.hover_world || refrozen || switched)
             && let (Some(w), Ok(st)) = (raw_world, app.session.state())
         {
             let filter = app.session.settings.previewfilter;
@@ -795,10 +828,12 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
             app.canvas.hover = cadcraft_engine::select::pick_in(&st.doc, &st.edit_space(), st.viewport_frozen(), w, ap)
                 .filter(|h| st.doc.entity(*h).is_none_or(|e| !cadcraft_engine::select::preview_filtered(&st.doc, e, filter)));
             app.canvas.hover_at = hover_pos;
+            app.canvas.hover_world = view;
         }
     } else {
         app.canvas.hover = None;
         app.canvas.hover_at = None;
+        app.canvas.hover_world = None;
     }
     // The open selection cycling list highlights the object of the row under the pointer.
     if app.canvas.cycle.is_some() && crate::framework::escape_pressed(ui.ctx()) {
@@ -807,6 +842,7 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
     if let Some(c) = &app.canvas.cycle {
         app.canvas.hover = hover_pos.and_then(|hp| c.row_at(hp));
         app.canvas.hover_at = None;
+        app.canvas.hover_world = None;
     }
     shift_space_cycle(app, ui, hover_pos.filter(|_| inside), raw_world);
     if inside && (hover_pos != app.canvas.cycle_badge_at || refrozen) {
