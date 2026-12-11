@@ -1352,6 +1352,96 @@ fn a_named_object_holds_for_its_own_input_in_its_own_space() {
     s.cancel();
 }
 
+/// How many times `shown successfully loaded.` is in the log.
+fn loaded_lines(s: &Session, shown: &str) -> usize {
+    s.log.iter().filter(|l| **l == format!("{shown} successfully loaded.")).count()
+}
+
+/// A file that waits for input is not loaded yet: the line comes when its last form has run, and
+/// not at all when the run ends in an error, in Esc or under an `*error*` handler (#4009).
+#[test]
+fn a_loaded_file_that_waits_reports_success_when_it_finishes() {
+    let mut s = session();
+    let r = s.lisp_load("wait.lsp", "(setq a (getint)) (setq b (* a 2))", false).unwrap();
+    assert!(r.is_none() && s.lisp_running(), "the file does not wait");
+    assert_eq!(loaded_lines(&s, "wait.lsp"), 0, "success reported while the file waits: {:?}", s.log);
+    s.cmdline("7").unwrap();
+    assert!(!s.lisp_running());
+    assert_eq!(to_text(&s.lisp_var("B"), true), "14");
+    assert_eq!(loaded_lines(&s, "wait.lsp"), 1, "{:?}", s.log);
+    // A wait inside a function the file calls, and a second wait after the first.
+    let r = s.lisp_load("two.lsp", "(defun f () (getint)) (setq c (+ (f) (getint)))", false).unwrap();
+    assert!(r.is_none());
+    s.cmdline("1").unwrap();
+    assert_eq!(loaded_lines(&s, "two.lsp"), 0, "reported after the first of two waits: {:?}", s.log);
+    s.cmdline("2").unwrap();
+    assert_eq!(to_text(&s.lisp_var("C"), true), "3");
+    assert_eq!(loaded_lines(&s, "two.lsp"), 1, "{:?}", s.log);
+}
+
+#[test]
+fn a_loaded_file_that_waits_and_then_fails_is_not_reported_loaded() {
+    // The error itself, then the same with an `*error*` handler that returns normally.
+    for (name, text) in [("bad.lsp", "(getint) (/ 1 0)"), ("handled.lsp", "(defun *error* (m) (princ)) (getint) (/ 1 0)")] {
+        let mut s = session();
+        let r = s.lisp_load(name, text, false).unwrap();
+        assert!(r.is_none() && s.lisp_running(), "{name} does not wait");
+        s.cmdline("7").unwrap();
+        assert!(!s.lisp_running(), "{name} still running");
+        assert_eq!(loaded_lines(&s, name), 0, "{name} reported loaded after it failed: {:?}", s.log);
+        if name == "bad.lsp" {
+            assert!(s.log.iter().any(|l| l.contains("divide by zero")), "{:?}", s.log);
+        }
+    }
+}
+
+#[test]
+fn a_loaded_file_that_waits_and_is_stopped_with_esc_is_not_reported_loaded() {
+    let mut s = session();
+    let r = s.lisp_load("esc.lsp", "(getint) (setq done 1)", false).unwrap();
+    assert!(r.is_none());
+    s.cancel();
+    assert!(!s.lisp_running());
+    assert_eq!(loaded_lines(&s, "esc.lsp"), 0, "{:?}", s.log);
+    assert!(s.lisp_var("DONE").is_nil());
+}
+
+/// A file that finishes during the call keeps the line it has always had (once), and one that
+/// fails during the call has none; a blocking load never waits.
+#[test]
+fn a_loaded_file_that_does_not_wait_is_reported_at_once() {
+    let mut s = session();
+    let r = s.lisp_load("now.lsp", "(setq a 1)", false).unwrap();
+    assert!(matches!(r, Some(Ok(_))));
+    assert_eq!(loaded_lines(&s, "now.lsp"), 1, "{:?}", s.log);
+    let r = s.lisp_load("boom.lsp", "(/ 1 0)", false).unwrap();
+    assert!(matches!(r, Some(Err(_))));
+    assert_eq!(loaded_lines(&s, "boom.lsp"), 0, "{:?}", s.log);
+    // Blocking: the wait is answered with nil, so the file ends and says so.
+    let r = s.lisp_load("block.lsp", "(setq b (getint)) (setq c 1)", true).unwrap();
+    assert!(matches!(r, Some(Ok(_))), "{r:?}");
+    assert_eq!(loaded_lines(&s, "block.lsp"), 1, "{:?}", s.log);
+}
+
+/// The typed command, which reaches `lisp_load` through the command's own prompt.
+#[test]
+fn appload_typed_reports_a_waiting_file_when_it_finishes() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-appload-wait-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Wait.lsp");
+    std::fs::write(&path, "(setq z (getint))").unwrap();
+    let mut s = session();
+    s.cmdline("APPLOAD").unwrap();
+    s.cmdline(&path.to_string_lossy()).unwrap();
+    assert!(s.lisp_running(), "the file does not wait");
+    assert_eq!(loaded_lines(&s, "Wait.lsp"), 0, "{:?}", s.log);
+    s.cmdline("5").unwrap();
+    assert_eq!(to_text(&s.lisp_var("Z"), true), "5");
+    assert_eq!(loaded_lines(&s, "Wait.lsp"), 1, "{:?}", s.log);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn appload_reads_a_lsp_path_and_reports_its_commands() {
     let dir = std::env::temp_dir().join(format!("cadcraft-appload-lisp-{}", std::process::id()));
