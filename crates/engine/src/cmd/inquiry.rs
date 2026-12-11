@@ -409,7 +409,8 @@ fn list_text(s: &Session, h: Handle) -> String {
             // The baseline start: for a justified text edited since, the stored insertion
             // point is spent to the alignment point (the writer's recompute signal), so
             // the start is the recomputed baseline, as UCS Object reports it.
-            let start = crate::cmd::ucs::text_origin(&d, tx);
+            let rotation = if e.common.matches_layout_orientation() { 0.0 } else { tx.rotation };
+            let start = crate::cmd::ucs::text_origin(&d, tx, rotation);
             t.push_str(&format!(
                 "\n            Style = \"{}\"\n       start point, X={}  Y={}  Z={}\n          height {}\n           text {}\n        rotation angle {}",
                 tx.style,
@@ -752,7 +753,10 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
             found.push(v);
         };
         match &e.kind {
-            EntityKind::Text(t) => push("Text", t.value.clone(), crate::cmd::ucs::text_origin(&st.doc, t), t.height, t.rotation, &t.style, None),
+            EntityKind::Text(t) => {
+                let rotation = if e.common.matches_layout_orientation() { 0.0 } else { t.rotation };
+                push("Text", t.value.clone(), crate::cmd::ucs::text_origin(&st.doc, t, rotation), t.height, t.rotation, &t.style, None)
+            }
             EntityKind::MText(t) => push("MText", cadcraft_fonts::plain_mtext(&t.contents), t.insert, t.height, t.rotation, &t.style, None),
             EntityKind::Insert(i) => {
                 for a in i.attribs.iter().filter(|a| a.shown()) {
@@ -760,7 +764,10 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
                     // single-line one by its baseline (recomputed when spent).
                     let at = match a.multiline_text() {
                         Some(m) => m.insert,
-                        None => crate::cmd::ucs::text_origin(&st.doc, &a.text),
+                        None => {
+                            let rotation = if e.common.matches_layout_orientation() { 0.0 } else { a.text.rotation };
+                            crate::cmd::ucs::text_origin(&st.doc, &a.text, rotation)
+                        }
                     };
                     push("Attribute", a.text.value.clone(), at, a.text.height, a.text.rotation, &a.text.style, Some(&a.tag));
                 }

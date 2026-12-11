@@ -45,8 +45,16 @@ fn legacy_visualstyles_are_reported_and_left_out_of_2007_dwg_only() {
                 .objects
                 .iter()
                 .any(|object| object.kind == "VISUALSTYLE" && object.tags.iter().any(|tag| tag.code == 2 && tag.value.starts_with("Synthetic")));
-            assert!(!report.contains_key("VISUALSTYLE"));
-            assert!(retained);
+            if version == Version::R2007 {
+                // The pinned encoder omits the fixed-layout styles and counts them;
+                // the compat count for hosts agrees.
+                assert_eq!(report.get("VISUALSTYLE"), Some(&2), "R2007 omissions reported");
+                assert_eq!(cadcraft_io::dwg_compat_lost(&drawing, version).get("VISUALSTYLE"), Some(&2));
+                assert!(!retained, "fixed-layout styles are left out of an R2007 DWG");
+            } else {
+                assert!(!report.contains_key("VISUALSTYLE"));
+                assert!(retained);
+            }
             let (dxf, report) = cadcraft_io::write_noted(&drawing, "styles.dxf", &options).unwrap();
             assert!(report.is_empty());
             let back = cadcraft_io::read_dxf(&dxf).unwrap();
@@ -57,7 +65,7 @@ fn legacy_visualstyles_are_reported_and_left_out_of_2007_dwg_only() {
 }
 
 #[test]
-fn orphaned_legacy_visualstyles_are_not_reported_as_compatibility_omissions() {
+fn orphaned_legacy_visualstyles_are_reported_and_omitted_like_kept_ones() {
     cadcraft_io::dwg_worker::allow_in_process();
     let mut drawing = cadcraft_io::read_dxf(source("AC1021").as_bytes()).unwrap();
     let foreign = std::sync::Arc::make_mut(&mut drawing.foreign);
@@ -67,7 +75,10 @@ fn orphaned_legacy_visualstyles_are_not_reported_as_compatibility_omissions() {
     let (bytes, report) = cadcraft_io::write_noted(&drawing, "styles.dwg", &options).unwrap();
     let back = cadcraft_io::read(&bytes, "styles.dwg").unwrap();
     assert!(back.model.iter().any(|entity| matches!(entity.kind, EntityKind::Line(_))));
-    assert!(!report.contains_key("VISUALSTYLE"));
+    // The orphan is written to the bridge DXF as a foreign object, so the encoder
+    // omits and counts it like a kept legacy style, and the compat count agrees.
+    assert_eq!(cadcraft_io::dwg_compat_lost(&drawing, Version::R2007).get("VISUALSTYLE"), Some(&1));
+    assert_eq!(report.get("VISUALSTYLE"), Some(&1));
 }
 
 #[test]

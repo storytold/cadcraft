@@ -389,7 +389,7 @@ fn computed_text_insert(d: &Drawing, t: &Text) -> Vec3 {
     let p = cadcraft_fonts::TextParams {
         insert: t.insert.xy(),
         align_pt: Some(a.xy()),
-        height: t.height,
+        height: d.text_height(t),
         rotation: t.rotation,
         width_factor: t.width_factor,
         oblique: t.oblique,
