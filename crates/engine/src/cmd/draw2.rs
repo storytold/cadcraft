@@ -157,7 +157,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(CenterM { first: None, mark: true }))),
         CommandSpec::new("centerline", "Center Line", run_centerline)
             .menu(&["Draw", "Center Line"])
-            .params("{h1, h2} (two lines)")
+            .params("{h1, h2, p1?, p2?} (lines or straight polyline segments; pick points for multi-segment polylines)")
             .interactive(|_| Ok(Box::new(CenterM { first: None, mark: false }))),
     ];
     v.extend(mline::specs());
