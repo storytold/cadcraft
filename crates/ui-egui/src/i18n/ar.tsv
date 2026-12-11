@@ -406,7 +406,7 @@
 	Grip Option	خيار المقبض
 	Grip Rotate	تدوير بالمقبض
 	Grip Scale	تحجيم بالمقبض
-	Grip Stretch	تمديد بالمقبض
+	Grip Stretch	تمطيط بالمقبض
 	Grip size	حجم المقبض
 	Group	تجميع
 	Group Edit	تحرير المجموعة
@@ -703,7 +703,7 @@
 	Plotter Manager	مدير الطابعات
 	Plotter Manager...	مدير الطابعات...
 	Plus/minus	زائد/ناقص
-	Point	تأشير
+	Point	نقطة
 	Point Filters	مرشحات النقطة
 	Point Style...	نمط النقطة...
 	Polar (distance < angle)	قطبي (المسافة < الزاوية)
@@ -872,15 +872,15 @@
 	Select object	حدد كائناً
 	Select object to dimension	حدد كائناً لتأشيره
 	Select object to divide	حدد كائناً لتقسيمه
-	Select object to extend or shift-select to trim	حدد كائناً لتمديده أو حدد مع Shift للقص
+	Select object to extend or shift-select to trim	حدد كائناً لتمديده أو حدد مع Shift للتشذيب
 	Select object to measure	حدد كائناً لقياسه
 	Select object to offset	حدد كائناً لإزاحته
-	Select object to trim or shift-select to extend	حدد كائناً لقصه أو حدد مع Shift للتمديد
+	Select object to trim or shift-select to extend	حدد كائناً لتشذيبه أو حدد مع Shift للتمديد
 	Select objects	حدد كائنات
 	Select objects (crossing window first corner)	حدد كائنات (الزاوية الأولى لنافذة التقاطع)
 	Select objects first, then choose a command	حدد الكائنات أولاً ثم اختر أمراً
 	Select objects to array.	حدد كائنات لتكوين مصفوفة.
-	Select objects to stretch by crossing-window or crossing-polygon...	حدد كائنات لتمديدها بنافذة التقاطع أو مضلع التقاطع...
+	Select objects to stretch by crossing-window or crossing-polygon...	حدد كائنات لتمطيطها بنافذة التقاطع أو مضلع التقاطع...
 	Select objects:	حدد كائنات:
 	Select one polyline (Multiple is available through the JSON form).	حدد متعدد خطوط واحداً (يتوفر الوضع المتعدد عبر نموذج JSON).
 	Select path curve	حدد منحنى المسار
@@ -906,6 +906,7 @@
 	Set Current Viewport	تعيين إطار العرض الحالي
 	Set Layer Properties	تعيين خصائص الطبقة
 	Set Properties	تعيين الخصائص
+	Describe Properties	وصف الخصائص
 	Set Table Cell	تعيين خلية الجدول
 	Set Table Cell Style	تعيين نمط خلية الجدول
 	Set Variable	تعيين متغير
@@ -1083,8 +1084,8 @@
 	Start, End, Radius	بداية، نهاية، نصف قطر
 	Status	الحالة
 	Status Bar	شريط الحالة
-	Stretch	تمديد
-	Stretch Vertex	تمديد رأس
+	Stretch	تمطيط
+	Stretch Vertex	تمطيط رأس
 	Style: Standard	النمط: Standard
 	Subtract	طرح
 	Sweep	كنس
@@ -1133,7 +1134,7 @@
 	Track orthogonally only	تعقب متعامد فقط
 	Track using all polar angle settings	تعقب باستخدام كل إعدادات الزوايا القطبية
 	Transparency	شفافية
-	Trim	حدود التشذيب
+	Trim	تشذيب
 	True Color	لون حقيقي
 	Turn All Layers On	تشغيل كل الطبقات
 	Turn Off Layer	إيقاف طبقة
@@ -1332,7 +1333,7 @@ menu	View	عرض
 	Save Layout as Template	حفظ التخطيط كقالب
 	Save Reference Edits	حفظ تعديلات المرجع
 	Save alias	حفظ الاختصار
-	Save changes to block "{name}"?	حفظ التغييرات على الكتلة "{name}"؟
+	Save changes to block "{name}"?	هل تريد حفظ التغييرات على الكتلة "{name}"؟
 	Select boundaries to remove	حدد الحدود المراد إزالتها
 	Select using two clicks only	التحديد بنقرتين فقط
 	Selection Area Effect	تأثير منطقة التحديد
@@ -1368,18 +1369,143 @@ menu	View	عرض
 	overrides built-in	يتجاوز المدمج
 	{alias} is already defined; select it and use Edit.	{alias} معرَّف مسبقاً؛ حدده واستخدم «تحرير».
 	{command} is an unknown command.	{command} أمر غير معروف.
-	Find All	Find All
-	Find what:	Find what:
-	Match case	Match case
-	Replace	Replace
-	Replace All	Replace All
-	Replace with:	Replace with:
-	Replacement text	Replacement text
-	Results	Results
-	Searches the current space.	Searches the current space.
-	Text to find	Text to find
-	Whole words	Whole words
-	Nothing found	Nothing found
-	Ctrl+Enter to apply	Ctrl+Enter to apply
-	Edit Text	Edit Text
+	Find All	بحث عن الكل
+	Find what:	البحث عن:
+	Match case	مطابقة حالة الأحرف
+	Replace	استبدال
+	Replace All	استبدال الكل
+	Replace with:	استبدال بـ:
+	Replacement text	النص البديل
+	Results	النتائج
+	Searches the current space.	يبحث في الفراغ الحالي.
+	Text to find	النص المراد البحث عنه
+	Whole words	كلمات كاملة
+	Nothing found	لم يُعثر على شيء
+	Angstroms	أنغستروم
+	Apply to Layout	تطبيق على التخطيط
+	Architectural	معماري
+	Arrow size	حجم السهم
+	Astronomical Units	وحدات فلكية
+	Backup copies are off, so the current file will be replaced.	النسخ الاحتياطية متوقفة، لذا سيُستبدل الملف الحالي.
+	CADCraft	CADCraft
+	Center the plot	توسيط الطباعة
+	Centimeters	سنتيمترات
+	Change	تغيير
+	Clear Recent Files	مسح قائمة الملفات الأخيرة
+	Custom	مخصص
+	DView	عرض ديناميكي
+	DXF 2010 and earlier keep them. Use Save As to keep them in the drawing.	يحتفظ بها تنسيق DXF 2010 وما قبله. استخدم «حفظ باسم» لإبقائها في الرسم.
+	DXF keeps them. Use Save As to keep them in the drawing.	يحتفظ بها تنسيق DXF. استخدم «حفظ باسم» لإبقائها في الرسم.
+	Decameters	ديكامترات
+	Decimal	عشري
+	Decimal Degrees	درجات عشرية
+	Decimeters	ديسيمترات
+	Deg/Min/Sec	درجة/دقيقة/ثانية
+	Dim scale overall	مقياس التأشير الكلي
+	Don't Save	عدم الحفظ
+	Drawing Units	وحدات الرسم
+	E	ق
+	Engineering	هندسي
+	Enter block names to extract	أدخل أسماء الكتل المراد استخراجها
+	Enter geometric characteristic	أدخل الخاصية الهندسية
+	Enter name of LISP file to load	أدخل اسم ملف LISP المراد تحميله
+	Feet	أقدام
+	First corner	الزاوية الأولى
+	Fit to paper	ملاءمة للورقة
+	Fractional	كسري
+	Gigameters	غيغامترات
+	Grads	غراد
+	Hectometers	هكتومترات
+	Inches	بوصات
+	Insertion scale	مقياس الإدراج
+	Kilometers	كيلومترات
+	Landscape	أفقي
+	Layouts	التخطيطات
+	Light Years	سنوات ضوئية
+	Limits	حدود الرسم
+	Meters	أمتار
+	Microinches	ميكروبوصات
+	Microns	ميكرونات
+	Miles	أميال
+	Millimeters	مليمترات
+	Mils	مِل (جزء من ألف من البوصة)
+	Multiple Insert	إدراج متعدد
+	N	ش
+	Nanometers	نانومترات
+	Open Recent	فتح من الملفات الأخيرة
+	Opposite corner	الزاوية المقابلة
+	Orientation	الاتجاه
+	Paper size	حجم الورقة
+	Parsecs	فراسخ فلكية
+	Plot area	منطقة الطباعة
+	Plot object lineweights	طباعة سماكات خطوط الكائنات
+	Plot offset	إزاحة الطباعة
+	Plot transparency	طباعة الشفافية
+	Portrait	عمودي
+	Precision	الدقة
+	Printer/plotter	الطابعة/الراسمة
+	Radians	راديان
+	Raster Image Reference...	مرجع صورة نقطية...
+	Raster Images	الصور النقطية
+	S	ج
+	Sample output	مثال على المُخرَج
+	Save Anyway	حفظ على أي حال
+	Save cancelled: {path} was not changed.	أُلغي الحفظ: لم يتغير {path}.
+	Save changes to {name}?	هل تريد حفظ التغييرات في {name}؟
+	Saving {name} will remove content	حفظ {name} سيُزيل بعض المحتوى
+	Scientific	علمي
+	Surveyor's Units	وحدات المساحين
+	The current file doesn't look whole, so {name} stays as it is and the current file will be replaced.	يبدو الملف الحالي غير سليم، لذا يبقى {name} كما هو وسيُستبدل الملف الحالي.
+	The current file is kept as {name} until the next save.	يُحتفظ بالملف الحالي باسم {name} حتى الحفظ التالي.
+	This drawing	هذا الرسم
+	This format can't keep these objects yet: {objects}.	لا يستطيع هذا التنسيق الاحتفاظ بهذه الكائنات بعد: {objects}.
+	US Survey Feet	أقدام مسحية أمريكية
+	US Survey Inch	بوصة مسحية أمريكية
+	US Survey Mile	ميل مسحي أمريكي
+	US Survey Yard	ياردة مسحية أمريكية
+	Unitless	بلا وحدات
+	Units	الوحدات
+	Units to scale inserted content	وحدات تحجيم المحتوى المُدرَج
+	W	غ
+	Window <	نافذة <
+	X offset (mm)	إزاحة X (مم)
+	Y offset (mm)	إزاحة Y (مم)
+	Yards	ياردات
+	Your changes will be lost if you don't save them.	ستضيع تغييراتك إن لم تحفظها.
+	contains authoring elements. Open in Block Editor?	يحتوي على عناصر تحرير. هل تريد فتحه في محرر الكتل؟
+	{count} more types	أنواع أخرى: {count}
+	Ctrl+Enter to apply	Ctrl+Enter للتطبيق
+	Edit Text	تحرير النص
+	Add a drawing file as a block library	إضافة ملف رسم كمكتبة كتل
+	Add a folder of drawings or a drawing file to use its blocks.	أضف مجلدًا يحتوي على رسومات أو ملف رسم لاستخدام كتله.
+	Block Libraries	مكتبات الكتل
+	Block Library	مكتبة الكتل
+	Blocks Palette	لوحة الكتل
+	Click a block, then pick its insertion point.	انقر على كتلة ثم حدّد نقطة إدراجها.
+	Current Drawing	الرسم الحالي
+	Details	التفاصيل
+	Extra Large Icons	أيقونات كبيرة جدًا
+	Folder or file	مجلد أو ملف
+	Import Library Block	استيراد كتلة من المكتبة
+	Insert and Explode	إدراج وتفجير
+	Large Icons	أيقونات كبيرة
+	Libraries	المكتبات
+	Medium Icons	أيقونات متوسطة
+	No block matches the filter.	لا توجد كتلة تطابق عامل التصفية.
+	This block is already in the drawing, so its definition is used.	هذه الكتلة موجودة بالفعل في الرسم، لذلك يتم استخدام تعريفها.
+	Open Library...	فتح مكتبة...
+	Read the library again	إعادة قراءة المكتبة
+	Reading the library...	جارٍ قراءة المكتبة...
+	Refresh	تحديث
+	Remove from the list	إزالة من القائمة
+	Repeat Placement	تكرار الوضع
+	Small Icons	أيقونات صغيرة
+	This drawing has no blocks.	لا يحتوي هذا الرسم على كتل.
+	This library has no drawings or blocks.	لا تحتوي هذه المكتبة على رسومات أو كتل.
+	Only the first {n} are shown.	يتم عرض أول {n} فقط.
 	The drawing changed. Close the window and open it again.	تغيّر الرسم. أغلق النافذة وافتحها مرة أخرى.
+	Use system title bar	استخدام شريط عنوان النظام
+	Show a basic title bar for the window buttons above CADCraft's own. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme.	يعرض شريط عنوان بسيطاً لأزرار النافذة فوق شريط CADCraft نفسه. لا يرسم GNOME أشرطة العناوين للتطبيقات، لذا لا يتبع هذا الشريط سمته.
+
+# ArtCraft feature naming
+	Additional Tools	أدوات إضافية

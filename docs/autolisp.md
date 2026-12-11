@@ -17,13 +17,22 @@ CADCraft runs AutoLISP routines (`.lsp` files). What is here and what is not yet
 - **`(defun c:NAME …)`** defines a command: type `NAME` at the command line. Built-in commands
   keep their names.
 - **At the command line**, `(expression)` evaluates and shows the value, and `!variable` shows a
-  variable. Typed at a command's prompt (not a free-text one), an expression's value answers it:
-  `CIRCLE 0,0 (* 2 r)`.
+  variable. Space types a space while a `(...)` expression is open, and Space or Enter after its
+  closing parenthesis evaluates it. Typed at a command's prompt (not a free-text one), an
+  expression's value answers it: `CIRCLE 0,0 (* 2 r)`. The prompt waits for that value: one that
+  takes more than 20 million steps (its callbacks included) stops with an error, so run long
+  routines at `Command:` instead. In the window the expression runs a slice per frame, and Esc
+  stops it together with the command it was typed in; anything else typed or clicked meanwhile
+  comes after its value. Without a window (scripts, MCP, the CLI) it runs to its end first.
 - **Programmatically** (scripts, the control channel, MCP, the CLI): `lisp {code, inputs?}` and
   `appload {path} | {name, text | data}` run to the end and return `{value, output, error?}`.
   `appload` also returns `commands`, the `c:` commands the file defined, and a JSON call never
   opens a file dialog. `inputs` answer `get…` calls in order (numbers, strings, `[x, y]` points);
-  a call with none left gets nil.
+  a call with none left gets nil. `getangle` and `getorient` read an input as the same answer at
+  their prompt and return radians: `45` is 45 typed (in AUNITS), `"0.5r"` and `"50g"` carry their
+  unit, a point is a point picked, `null` is Enter. A string is that text typed: `""` is Enter,
+  and coordinates (`"1,1"`, `"@1,1"`, `"1<45"`) are a point in the current UCS. An input they
+  refuse is reported in `output` and the next one is taken.
 
 ### At startup
 
@@ -46,11 +55,20 @@ it runs. A routine that waits for input (`getpoint`, `pause`) lets the window wo
 Esc stops it with "Function cancelled", which `*error*` receives. A long loop runs a slice per
 frame, so the window stays live and Esc stops it too.
 
+A script (SCRIPT, `cadcraft-cli run --script`, the control channel's and MCP's `script`) lets a
+routine it starts or answers run on to its end, or to the input it waits for, before it gives its
+next input, since that input answers the routine or comes after it. The headless MCP server
+(`cadcraft-cli mcp`), which has no frames, runs a routine typed at its command line on the same
+way. Nothing can stop such a routine by hand, so one that takes more than 500 million steps stops
+with an error, as a programmatic call does. In the window, a script holds the window until it
+ends, its routines included.
+
 ## The language
 
-Integers are 32-bit and wrap as AutoLISP's do; any real makes arithmetic real. Variables are
-dynamically scoped: a function's arguments and its locals (after `/`) are bound while it runs.
-Symbols are case-insensitive. Reals print with six significant digits.
+Integers are 32-bit and wrap as AutoLISP's do; any real makes arithmetic real. A whole number
+past that range read from text (source, `read`, `atoi`) or JSON, or made by `fix` or `gcd`, is a
+real instead. Variables are dynamically scoped: a function's arguments and its locals (after `/`)
+are bound while it runs. Symbols are case-insensitive. Reals print with six significant digits.
 
 Nothing a routine does can crash the program: deep recursion is the error "internal stack limit
 reached", malformed source is a reader error, and every built-in checks its arguments.
@@ -69,27 +87,85 @@ reached", malformed source is a reader error, and every built-in checks its argu
   `vl-string-search vl-string-subst vl-string-trim vl-string-left-trim vl-string-right-trim
   vl-string-translate vl-string->list vl-list->string vl-prin1-to-string vl-princ-to-string
   vl-symbol-name vl-symbol-value vl-filename-base vl-filename-extension vl-filename-directory`
-- **Geometry:** `polar distance angle inters trans` (`trans` returns the point: no UCS yet)
+- **Strings, more:** `vl-string-position vl-string-elt vl-string-mismatch`
+- **Numbers, more:** `boole`
+- **Geometry:** `polar distance angle inters trans` (`trans` between the WCS (0), the current UCS (1), display coordinates (2, 3: the WCS in a plan view) and an object's OCS (an entity name or an extrusion direction); `getpoint` and friends answer in the current UCS and `command` takes UCS points, while entity lists stay in world coordinates)
+- **Curves:** `vlax-curve-getStartParam vlax-curve-getEndParam vlax-curve-getStartPoint
+  vlax-curve-getEndPoint vlax-curve-getDistAtParam vlax-curve-getParamAtDist
+  vlax-curve-getPointAtParam vlax-curve-getPointAtDist vlax-curve-getParamAtPoint
+  vlax-curve-getDistAtPoint vlax-curve-getClosestPointTo vlax-curve-getClosestPointToProjection
+  vlax-curve-getFirstDeriv vlax-curve-getSecondDeriv vlax-curve-getArea vlax-curve-isClosed
+  vlax-curve-isPeriodic vlax-curve-isPlanar`, on lines, arcs, circles, polylines (2D and 3D),
+  ellipses and splines, given by entity name. Parameters are AutoLISP's: a line's is the
+  distance along it, an arc's or a circle's the angle, a polyline's the vertex index (plus the
+  fraction of the segment after it), an ellipse's or a spline's its own. Ellipses and splines
+  are exact too: lengths and areas are integrated along the curve itself, the same lengths
+  LENGTHEN measures.
 - **Output and files:** `princ prin1 print prompt terpri alert open close read-line write-line
-  findfile`
+  read-char write-char findfile`
+- **Files and folders:** `vl-file-copy` (never over an existing file; appends with its third
+  argument) `vl-file-delete vl-file-rename vl-file-size vl-file-systime` (local time: 7 elements on Windows,
+  8 with milliseconds elsewhere) `vl-file-directory-p vl-directory-files` (sorted) `vl-mkdir`. On the web, where there is no
+  file system, they answer nil.
+- **Environment:** `getenv setenv`. What `setenv` sets lasts while CADCraft runs; `getenv` falls
+  back to the operating system's variables.
+- **Object snaps:** `osnap` (`"_end,_mid"`, the same names as at a prompt), within the aperture.
+- **Names:** `getcname` (`"line"` gives `"_LINE"`, `"_line"` gives `"LINE"`), `snvalid`,
+  `atoms-family`
 - **Errors:** `*error*`, `vl-catch-all-apply vl-catch-all-error-p vl-catch-all-error-message`
 - **Drawing:** `command` (also `command-s`, `vl-cmdf`) with `pause`, entity names and `entsel`
   lists at prompts picking one object (a bare name picks at its DXF group 10 point, as in AutoCAD),
   a command left open for the next call, and `(command)` to cancel; `getvar setvar`; `entget entmake entmod entdel entlast
-  entnext entupd handent`; `ssget` (modes X, L, P, I, W, C, F, WP, CP, a point, or the user
+  entnext entupd handent regapp`; `ssget` (modes X, L, P, I, W, C, F, WP, CP, a point, or the user
   selecting; filters with wildcards and `-4` operators) `ssadd ssdel sslength ssname ssmemb
-  sssetfirst ssgetfirst`; `tblsearch tblnext` (LAYER, LTYPE, STYLE, BLOCK, DIMSTYLE, APPID)
+  sssetfirst ssgetfirst`; `tblsearch tblnext` (LAYER, LTYPE, STYLE, BLOCK, DIMSTYLE, APPID);
+  `namedobjdict dictsearch dictnext tblobjname`, with `entget` and `handent` of the non-graphic
+  objects they reach (table records, dictionaries, layouts and their plot settings); `textbox`
 - **Input:** `initget getpoint getcorner getdist getangle getorient getreal getint getstring
-  getkword entsel nentsel`
+  getkword entsel nentsel getfiled`. `getfiled` asks for the name at the command line, as with
+  FILEDIA 0 (no dialog opens from LISP): a bare name gets the extension, Enter takes the default
+  (nil without one), and unless flag 1 asks for a new file the file must exist. A new-file request
+  asks “Replace it? [Yes/No]” before accepting an existing file unless flag 32 is set.
 - **Units:** `rtos angtos distof angtof`
 - **Angle variables:** `getvar` and `setvar` give and take ANGBASE, SNAPANG, POLARANG, HPANG,
   CHAMFERD and DIMJOGANG in radians, as in AutoCAD; the SETVAR command shows them in degrees.
-- **No-ops:** `vl-load-com gc redraw`; `ver`
+- **No-ops:** `vl-load-com gc redraw textscr graphscr textpage acad-push-dbmod acad-pop-dbmod`;
+  `ver`
 
 Entity lists use the DXF group codes of CADCraft's DXF files: what `entget` returns is what a
 DXF file holds for the object, plus `-1` (its name) and `410` (its layout). Angles (groups 50–58)
 are in radians, as in AutoCAD, where the file holds degrees; `entmake`, `entmod` and `ssget`
-filters take radians too.
+filters take radians too. A block reference's list doesn't hold its attributes, and `entmod` of
+it keeps them and their values. `entlast` and `entnext` see every change a routine makes, its
+own `entmake`, `entmod` and `entdel` included. `(getvar "HANDSEED")` is the next handle the
+drawing gives out, in hex.
+
+Extended data (xdata) is the `-3` group, as in AutoCAD. `(entget ename '("APP" "PE_*"))` adds
+`(-3 ("APP" (1000 . "text") (1070 . 3) (1040 . 2.5) (1010 x y z) (1005 . "2A") …) …)` for the
+applications whose names match (any case, `wcmatch` wildcards; `'("*")` lists every
+application); without the second argument the list holds no xdata. `entmake` puts a list's `-3`
+group on the new entity. `entmod` keeps an entity's xdata unless the list has a `-3` group,
+which replaces the data of the applications it names and removes one listed with no groups
+(`(-3 ("APP"))`); other applications stay. Group codes, values and brace nesting are checked as
+in a file (`entmod` and `entmake` answer nil to a bad `-3`). Data the drawing writes from its
+own model is refused the same way: `ACAD` on a dimension, and on a leader an `ACAD` run with a
+`DSTYLE` list (`(1000 . "DSTYLE") (1002 . "{") …`), which holds the dimension-style overrides;
+the rest of a leader's `ACAD` data can be set and is kept. `(regapp "APP")` returns the name
+when it is new and nil when the drawing already has that application's xdata (or `regapp`
+registered it); saving writes an APPID record for every application with xdata anyway, and
+`tblsearch "APPID"` lists them.
+
+`(textbox elist)` gives the smallest box around a TEXT described by an entity list (from `entget`,
+or partial with at least group 1): its lower-left and upper-right corners relative to the
+insertion point, unrotated and measured as left-justified, around the text as it is drawn
+(control codes such as `%%u` included). Groups left out take the current text style and its
+height (TEXTSIZE when the style's is 0), width factor and obliquing; a list that is not a TEXT
+gives nil.
+
+Block definitions can be read: `(tblsearch "BLOCK" name)` gives the block's first entity in group
+-2, `entnext` goes from one entity of a definition to the next (nil after the last) and `entget`
+lists them (without a layout, group 410). So a routine can read what a block stores, such as the
+text of a dimension's `*D` block. `entmod` and `entdel` don't change a definition's entities.
 
 `entmake` defines blocks: a BLOCK list (2 name, 70 flags, 10 base point, 4 description) begins a
 definition, the entities made after it go into the block instead of the drawing, and an ENDBLK
@@ -98,6 +174,41 @@ name makes an anonymous block, named when it ends. A BLOCK while a definition is
 xref (flag 4), an invalid name, a block that inserts itself and a block being edited in place
 (REFEDIT) return nil. A definition stays open across routines until ENDBLK, but a routine that
 fails drops the one it began.
+
+An INSERT in the drawing (not one inside a block definition) has its attributes as records
+after it, and `entnext` reaches them: from the block reference to its first ATTRIB, from an
+ATTRIB to the next, and from the last one to the SEQEND (group `-2`, its reference's name), then
+on to the next main entity or nil. `entget` of an ATTRIB lists its groups with `-2` (its
+reference) beside its name (group `-1`). CADCraft keeps no handle of its own for these records (a
+DXF file's are the writer's), so their names are not handles: such a name is an entity name
+(`type` gives `ENAME`) that no object of any drawing can ever have, printed as the reference's
+handle, a dot and a number (`<Entity name: 2a.5>`). `handent` never returns one, and its list has
+no group 5. `entmod` of an ATTRIB takes its value (group 1) only, as one undo step, and leaves its
+tag, place, flags and properties as they are; any other edit, including one of the layout, owner,
+handle or other groups the entity can't set, a `SEQEND` list, `entdel` and `entmake` of one
+return nil and change nothing. `entupd` of one returns its name while it holds. A selection set
+holds objects of the drawing only: `ssadd`, `ssdel` and `ssmemb` of such a name return nil, and
+`command` given one picks nothing. `trans` does not take a record name: the coordinate system
+has to be a number, an entity name or an extrusion direction, and a record name is an argument
+error. `eq` and `equal` are true only for the same record name, the one a later walk returns
+while that record holds, and they are false for another record and for an entity name. A fuzz
+distance does not change that result. A name holds while its reference keeps that record in its
+place with that tag: erasing the reference (also when OOPS or `entdel` brings it back), ATTSYNC,
+-BLOCKREPLACE, opening and closing the Block Editor, Undo, Redo, a change taken back (a
+refused or failed command) and a command that puts an earlier drawing back (MOCORO's Undo, a
+grip copy's Undo, and the other restores of a saved drawing) end it (erasing another object
+does not), and a name that ended names nothing (nil), never another record. A drawing holds at
+most 65,536 such names at once; at the limit `entnext` gives no new one (nil) until names end
+and make room.
+
+Non-graphic objects (the named object dictionary and its dictionaries, layouts, table records)
+are listed as a DXF file of the drawing holds them, pointers as entity names and group 5 (105 for a DIMSTYLE) as the
+object's own name. An object read from a file keeps that file's handle as its name, so
+`(handent "112C")` with a layer's handle from the file finds it; one the file didn't have gets a
+name of its own (from `7F00000000000000` up). The names of table records, blocks, the named
+object dictionary and its dictionaries' entries stay the same while the drawing is open, also
+when it changes; an object deeper down (an entry of a dictionary inside those) keeps its name
+only until the drawing changes, after which the old name finds nothing. These lists are read-only for now: `entmod` and `entmake` don't take them.
 
 ## Testing against the corpus
 

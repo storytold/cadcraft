@@ -27,7 +27,7 @@ pub mod windows;
 
 use cadcraft_geom::{Bounds2, Vec2};
 
-pub use mtext::para::{DEFAULT_TAB, ListStyle, MTextColumnSpec, ParaAlign, ParaProps, Paragraphs, TabKind, list_contents};
+pub use mtext::para::{DEFAULT_TAB, ListStyle, MTextColumnSpec, ParaAlign, ParaLineSpacing, ParaProps, Paragraphs, TabKind, list_contents};
 pub use mtext::{MTextColor, MTextLayout, MTextParams, MTextPiece, layout_mtext, layout_mtext_with, plain_mtext};
 
 mod craft_fonts;
@@ -46,24 +46,24 @@ pub struct Run {
 /// Replace `%%` control codes: `%%d` degree, `%%p` plus/minus, `%%c` diameter, `%%%` percent,
 /// `%%nnn` character code, and `\U+XXXX` Unicode escapes. Underline/overline toggles (`%%u`,
 /// `%%o`) are returned as flags per character.
-pub fn decode_controls(s: &str) -> Vec<(char, bool, bool)> {
-    let mut out = Vec::with_capacity(s.len());
+pub fn decode_controls(text: &str) -> Vec<(char, bool, bool)> {
+    let mut out = Vec::with_capacity(text.len());
     let mut under = false;
     let mut over = false;
-    let chars: Vec<char> = s.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars.get(i).copied().unwrap_or(' ');
+    let chars: Vec<char> = text.chars().collect();
+    let mut index = 0;
+    while index < chars.len() {
+        let character = chars.get(index).copied().unwrap_or(' ');
         // `\U+XXXX`: a Unicode character by its code.
-        if c == '\\'
-            && let Some(u) = unicode_escape(&chars, i)
+        if character == '\\'
+            && let Some(u) = unicode_escape(&chars, index)
         {
             out.push((u, under, over));
-            i += 7;
+            index += 7;
             continue;
         }
-        if c == '%' && chars.get(i + 1) == Some(&'%') {
-            let code = chars.get(i + 2).copied().unwrap_or(' ');
+        if character == '%' && chars.get(index + 1) == Some(&'%') {
+            let code = chars.get(index + 2).copied().unwrap_or(' ');
             match code.to_ascii_lowercase() {
                 'd' => out.push(('°', under, over)),
                 'p' => out.push(('±', under, over)),
@@ -71,26 +71,38 @@ pub fn decode_controls(s: &str) -> Vec<(char, bool, bool)> {
                 '%' => out.push(('%', under, over)),
                 'u' => under = !under,
                 'o' => over = !over,
-                d if d.is_ascii_digit() => {
-                    let digits: String = chars.iter().skip(i + 2).take(3).take_while(|c| c.is_ascii_digit()).collect();
-                    let n: u32 = digits.parse().unwrap_or(32);
-                    out.push((char::from_u32(n).unwrap_or('?'), under, over));
-                    i += 2 + digits.len();
+                digit if digit.is_ascii_digit() => {
+                    let digits: String = chars.iter().skip(index + 2).take(3).take_while(|character| character.is_ascii_digit()).collect();
+                    let codepoint: u32 = digits.parse().unwrap_or(32);
+                    out.push((char::from_u32(codepoint).unwrap_or('?'), under, over));
+                    index += 2 + digits.len();
                     continue;
                 }
                 _ => {
                     out.push(('%', under, over));
-                    i += 1;
+                    index += 1;
                     continue;
                 }
             }
-            i += 3;
+            index += 3;
             continue;
         }
-        out.push((c, under, over));
-        i += 1;
+        out.push((character, under, over));
+        index += 1;
     }
     out
+}
+
+/// Characters a font may show in place of `c` when it lacks it, best first: the diameter sign
+/// (`%%c`, U+2300), which many TrueType fonts lack, as the empty set (U+2205, what some files
+/// store it as) or Ø (U+00D8, in every Latin font). All three read as the diameter sign in
+/// drawing text, and any of them beats the font's missing-glyph box (#1608).
+pub fn substitutes(c: char) -> &'static [char] {
+    match c {
+        '⌀' => &['∅', 'Ø'],
+        '∅' => &['⌀', 'Ø'],
+        _ => &[],
+    }
 }
 
 /// The character of a `\U+XXXX` escape (four hex digits) starting at `chars[i]`.
@@ -174,79 +186,91 @@ pub fn shape_stroke(s: &str, height: f64, width_factor: f64, oblique: f64) -> Sh
 
 /// [`shape_stroke`] in the direction `base_rtl` (`None`: that of the line's first strong
 /// character).
-pub fn shape_stroke_dir(s: &str, height: f64, width_factor: f64, oblique: f64, base_rtl: Option<bool>) -> Shaped {
-    let h = if height.is_finite() && height > 0.0 { height } else { 1.0 };
-    let wf = if width_factor.is_finite() && width_factor.abs() > 1e-6 { width_factor } else { 1.0 };
-    let sc = h / stroke::CAP;
+pub fn shape_stroke_dir(text: &str, height: f64, width_factor: f64, oblique: f64, base_rtl: Option<bool>) -> Shaped {
+    let normalized_height = if height.is_finite() && height > 0.0 { height } else { 1.0 };
+    let scale_x = if width_factor.is_finite() && width_factor.abs() > 1e-6 { width_factor } else { 1.0 };
+    let stroke_scale = normalized_height / stroke::CAP;
     let shear = oblique.tan().clamp(-10.0, 10.0);
     let mut out = Shaped::default();
-    let mut x = 0.0;
+    let mut pen_x = 0.0;
     let mut under_start: Option<f64> = None;
     let mut over_start: Option<f64> = None;
-    let mut gap = stroke::GAP * sc * wf;
+    let mut gap = stroke::GAP * stroke_scale * scale_x;
+    // Retained fallback-outline points over the line, as the TrueType path caps them: a short string
+    // repeating one detailed glyph would otherwise copy its outline per occurrence.
+    let mut points_left = ttf::MAX_SHAPED_POINTS;
     // The simple path lays a line out left to right: one asked to run right to left goes through
     // the bidi path even without right-to-left letters.
-    if (complex::needed(s) || base_rtl == Some(true))
-        && let Some(sh) = complex::shape(None, s, h, wf, oblique, base_rtl)
+    if (complex::needed(text) || base_rtl == Some(true))
+        && let Some(sh) = complex::shape(None, text, normalized_height, scale_x, oblique, base_rtl)
     {
         return sh;
     }
-    for (c, under, over) in decode_controls(s) {
-        if bidi::is_format_control(c) {
+    for (character, under, over) in decode_controls(text) {
+        if bidi::is_format_control(character) {
             continue;
         }
-        let mut adv = char_advance(c) * h * wf;
-        gap = stroke::GAP * sc * wf;
-        match stroke::glyph(c) {
-            Some((_, spec)) => draw_stroke_glyph(&mut out, spec, x, sc, wf, shear),
-            None if !c.is_whitespace() => match ttf::fallback_glyph(c) {
-                Some(g) => {
-                    let (y, scale) = stroke_fallback_metrics(&g, c, h);
-                    let contours = ttf::place_glyph_at(&g, Vec2::new(x, y), scale, wf, shear);
+        let mut adv = char_advance(character) * normalized_height * scale_x;
+        gap = stroke::GAP * stroke_scale * scale_x;
+        match stroke::glyph(character) {
+            Some((_, spec)) => draw_stroke_glyph(&mut out, spec, pen_x, stroke_scale, scale_x, shear),
+            None if !character.is_whitespace() => match ttf::fallback_glyph(character) {
+                Some(glyph) => {
+                    let (origin_y, scale) = stroke_fallback_metrics(&glyph, character, normalized_height);
+                    let contours = match points_left.checked_sub(glyph.points) {
+                        Some(rest) => {
+                            points_left = rest;
+                            ttf::place_glyph_at(&glyph, Vec2::new(pen_x, origin_y), scale, scale_x, shear)
+                        }
+                        None => Vec::new(),
+                    };
                     if !contours.is_empty() {
-                        out.push_glyph(contours, ttf::text_glyph_at(&g, c, Vec2::new(x + y * shear, y), scale, wf, shear));
+                        out.push_glyph(
+                            contours,
+                            ttf::text_glyph_at(&glyph, character, Vec2::new(pen_x + origin_y * shear, origin_y), scale, scale_x, shear),
+                        );
                     }
-                    adv = g.advance * scale * wf;
+                    adv = glyph.advance * scale * scale_x;
                     gap = 0.0;
                 }
-                None => missing_glyph_box(&mut out, x, h, sc * wf),
+                None => missing_glyph_box(&mut out, pen_x, normalized_height, stroke_scale * scale_x),
             },
             None => {}
         }
         // Decorations.
         match (under, under_start) {
-            (true, None) => under_start = Some(x),
+            (true, None) => under_start = Some(pen_x),
             (false, Some(sx)) => {
-                out.strokes.push(vec![Vec2::new(sx, -h * 0.2), Vec2::new(x, -h * 0.2)]);
+                out.strokes.push(vec![Vec2::new(sx, -normalized_height * 0.2), Vec2::new(pen_x, -normalized_height * 0.2)]);
                 under_start = None;
             }
             _ => {}
         }
         match (over, over_start) {
-            (true, None) => over_start = Some(x),
+            (true, None) => over_start = Some(pen_x),
             (false, Some(sx)) => {
-                out.strokes.push(vec![Vec2::new(sx, h * 1.2), Vec2::new(x, h * 1.2)]);
+                out.strokes.push(vec![Vec2::new(sx, normalized_height * 1.2), Vec2::new(pen_x, normalized_height * 1.2)]);
                 over_start = None;
             }
             _ => {}
         }
-        x += adv;
+        pen_x += adv;
     }
     // The stroke font's gap after the last character isn't part of the line; a fallback glyph
     // has none.
-    let end = (x - gap).max(0.0);
+    let end = (pen_x - gap).max(0.0);
     if let Some(sx) = under_start {
-        out.strokes.push(vec![Vec2::new(sx, -h * 0.2), Vec2::new(end, -h * 0.2)]);
+        out.strokes.push(vec![Vec2::new(sx, -normalized_height * 0.2), Vec2::new(end, -normalized_height * 0.2)]);
     }
     if let Some(sx) = over_start {
-        out.strokes.push(vec![Vec2::new(sx, h * 1.2), Vec2::new(end, h * 1.2)]);
+        out.strokes.push(vec![Vec2::new(sx, normalized_height * 1.2), Vec2::new(end, normalized_height * 1.2)]);
     }
     out.width = end;
     out
 }
 
 /// Draw stroke-font glyph `spec` with its left edge at `x` (`sc` = text height / cap height).
-fn draw_stroke_glyph(out: &mut Shaped, spec: &str, x: f64, sc: f64, wf: f64, shear: f64) {
+pub(crate) fn draw_stroke_glyph(out: &mut Shaped, spec: &str, x: f64, sc: f64, wf: f64, shear: f64) {
     for st in stroke::strokes(spec) {
         let pts: Vec<Vec2> = st.iter().map(|(gx, gy)| Vec2::new(x + (gx * sc * wf) + gy * sc * shear, gy * sc)).collect();
         if pts.len() == 1 {
@@ -351,7 +375,7 @@ impl TextFont {
         if builtin {
             return TextFont::Stroke;
         }
-        ttf::find(alt_main).map(TextFont::Outline).unwrap_or(TextFont::Stroke)
+        ttf::find(alt_main).map_or(TextFont::Stroke, TextFont::Outline)
     }
     pub fn is_outline(&self) -> bool {
         matches!(self, TextFont::Outline(_))
@@ -396,14 +420,14 @@ pub struct TextGlyph {
 }
 
 impl Shaped {
-    /// Add a glyph outline and, when it is a font glyph, its [`TextGlyph`].
-    /// An empty outline is retained only when text metadata needs its slot.
-    pub(crate) fn push_glyph(&mut self, contours: Vec<Vec<Vec2>>, text: Option<TextGlyph>) {
-        if contours.is_empty() && text.is_none() {
+    /// Add a glyph outline and, when it is a font glyph, its [`TextGlyph`] (one per character it
+    /// shows: a ligature shows several). An empty outline is retained only when text metadata
+    /// needs its slot.
+    pub(crate) fn push_glyph(&mut self, contours: Vec<Vec<Vec2>>, text: impl IntoIterator<Item = TextGlyph>) {
+        let (outline, before) = (self.glyphs.len(), self.text.len());
+        self.text.extend(text.into_iter().map(|t| TextGlyph { outline, ..t }));
+        if contours.is_empty() && self.text.len() == before {
             return;
-        }
-        if let Some(t) = text {
-            self.text.push(TextGlyph { outline: self.glyphs.len(), ..t });
         }
         self.glyphs.push(contours);
     }
@@ -494,7 +518,7 @@ pub fn shape_line_dir(font: &TextFont, s: &str, height: f64, width_factor: f64, 
     shape_stroke_dir(s, height, width_factor, oblique, base_rtl)
 }
 
-/// Single-line TEXT (and attributes) runs left to right, as AutoCAD lays it out: neutral
+/// Single-line TEXT (and attributes) runs left to right, as `AutoCAD` lays it out: neutral
 /// characters before a right-to-left word ("- " in "- פרוייקט") stay on its left (#2500).
 const TEXT_BASE_RTL: Option<bool> = Some(false);
 
@@ -582,7 +606,7 @@ pub fn baseline_start(font: &TextFont, s: &str, p: &TextParams) -> Vec2 {
 }
 
 /// How far below the baseline a bottom-justified text's alignment point lies: a third of the
-/// height for the stroke font (as AutoCAD places it with SHX fonts), the face's descent for an
+/// height for the stroke font (as `AutoCAD` places it with SHX fonts), the face's descent for an
 /// outline font (#2229).
 fn bottom_depth(font: &TextFont, height: f64) -> f64 {
     match font {
@@ -593,12 +617,12 @@ fn bottom_depth(font: &TextFont, height: f64) -> f64 {
 }
 
 /// The vertical middle of shaped text's ink (its strokes and outlines), above the baseline;
-/// `None` when it draws nothing. A Middle (M) text is centred there: AutoCAD centres it on the
+/// `None` when it draws nothing. A Middle (M) text is centred there: `AutoCAD` centres it on the
 /// string's own extents, descenders included, not at half the height (#2229).
 fn ink_middle(sh: &Shaped) -> Option<f64> {
     let ys = sh.strokes.iter().flatten().chain(sh.glyphs.iter().flatten().flatten()).map(|q| q.y).filter(|y| y.is_finite());
     let (lo, hi) = ys.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), y| (lo.min(y), hi.max(y)));
-    (lo <= hi).then_some((lo + hi) / 2.0)
+    (lo <= hi).then_some(f64::midpoint(lo, hi))
 }
 
 /// The offset of a line's baseline start from its alignment point, for justification `h`/`v`.
@@ -637,31 +661,41 @@ fn frame(font: &TextFont, s: &str, p: &TextParams) -> (Vec2, Vec2, f64, Vec2) {
     (origin, justify_offset(font, &sh, height, p.h, p.v), rot, mirror)
 }
 
+/// Resolve Aligned/Fit dimensions with the same shaping direction as [`place`].
+/// Missing, coincident or nonfinite points leave the parameters unchanged.
+pub fn fit_params(font: &TextFont, s: &str, p: &TextParams) -> TextParams {
+    let mut fitted = *p;
+    if !matches!(p.h, Align::Aligned | Align::Fit) {
+        return fitted;
+    }
+    let Some(second) = p.align_pt else { return fitted };
+    let distance = p.insert.dist(second);
+    if !distance.is_finite() || distance <= 1e-12 {
+        return fitted;
+    }
+    fitted.rotation = p.insert.angle_to(second);
+    let height = if p.height > 0.0 && p.height.is_finite() { p.height } else { 1.0 };
+    let width = shape_line_dir(font, s, height, p.width_factor, p.oblique, TEXT_BASE_RTL).width;
+    if width.is_finite() && width > 1e-12 {
+        let scale = distance / width;
+        if p.h == Align::Aligned {
+            fitted.height = height * scale;
+        } else {
+            fitted.width_factor *= scale;
+        }
+    }
+    fitted
+}
+
 /// Place a single-line TEXT in world coordinates with any font. Returns the shaped text and its
 /// bounding box.
 pub fn place(font: &TextFont, s: &str, p: &TextParams) -> (Shaped, Bounds2) {
-    let mut height = if p.height > 0.0 && p.height.is_finite() { p.height } else { 1.0 };
-    let mut wf = p.width_factor;
-    let mut rot = if p.rotation.is_finite() { p.rotation } else { 0.0 };
+    let fitted = fit_params(font, s, p);
+    let p = &fitted;
+    let height = if p.height > 0.0 && p.height.is_finite() { p.height } else { 1.0 };
+    let rot = if p.rotation.is_finite() { p.rotation } else { 0.0 };
     let insert = p.insert;
-    if matches!(p.h, Align::Aligned | Align::Fit)
-        && let Some(p2) = p.align_pt
-    {
-        let len = insert.dist(p2);
-        rot = insert.angle_to(p2);
-        // Measured as it is placed, left to right: the stroke font's trailing gap follows the
-        // glyph that ends the line.
-        let w = shape_line_dir(font, s, height, wf, p.oblique, TEXT_BASE_RTL).width;
-        if w > 1e-12 && len > 1e-12 {
-            let k = len / w;
-            if p.h == Align::Aligned {
-                height *= k;
-            } else {
-                wf *= k;
-            }
-        }
-    }
-    let mut sh = shape_line_dir(font, s, height, wf, p.oblique, TEXT_BASE_RTL);
+    let mut sh = shape_line_dir(font, s, height, p.width_factor, p.oblique, TEXT_BASE_RTL);
     let width = sh.width;
     // Every justification but baseline-left (and aligned/fit, which span both points) is placed by
     // its alignment point (DXF group 11); the insertion point (group 10) is then a computed point.
@@ -705,7 +739,7 @@ mod tests {
     use super::*;
 
     /// A TEXT that starts with neutral characters before a Hebrew word ("- פרוייקט") keeps them
-    /// on the left, as AutoCAD draws it; the line's own direction (first strong character) would
+    /// on the left, as `AutoCAD` draws it; the line's own direction (first strong character) would
     /// put the dash on the right (#2500).
     #[test]
     fn text_runs_left_to_right_whatever_its_first_strong_character() {
@@ -726,6 +760,15 @@ mod tests {
         let fit = TextParams { h: Align::Fit, align_pt: Some(Vec2::new(10.0, 0.0)), ..TextParams::new(Vec2::ZERO, 1.0) };
         let (text, _) = place(&TextFont::Stroke, s, &fit);
         assert!((text.width - 10.0).abs() < 1e-9, "{}", text.width);
+    }
+
+    #[test]
+    fn two_point_middle_vertical_spans_points() {
+        for h in [Align::Aligned, Align::Fit] {
+            let p = TextParams { h, v: VAlign::Middle, align_pt: Some(Vec2::new(12.0, 5.0)), ..TextParams::new(Vec2::ZERO, 2.0) };
+            let (shaped, _) = place(&TextFont::Stroke, "SYNTHETIC", &p);
+            assert!((shaped.width - p.insert.dist(p.align_pt.unwrap())).abs() < 1e-9);
+        }
     }
 
     #[test]
@@ -756,6 +799,32 @@ mod tests {
         assert!(u[0].1 && u[1].1 && !u[2].1);
         assert_eq!(decode_controls("%%065")[0].0, 'A');
         assert_eq!(decode_controls("%%").len(), 2);
+    }
+
+    /// #1608: the diameter sign a font lacks is shown as its empty set or Ø, in that order; no
+    /// other character has substitutes.
+    #[test]
+    fn diameter_sign_substitutes_in_order() {
+        assert_eq!(substitutes('⌀'), &['∅', 'Ø']);
+        assert_eq!(substitutes('∅'), &['⌀', 'Ø']);
+        for c in ['Ø', 'ø', 'A', '°', '\u{E000}'] {
+            assert!(substitutes(c).is_empty(), "{c:?}");
+        }
+        let has = |c: char| c == 'Ø';
+        assert_eq!(substitutes('⌀').iter().copied().find(|&s| has(s)), Some('Ø'));
+        let has = |c: char| c == '∅' || c == 'Ø';
+        assert_eq!(substitutes('⌀').iter().copied().find(|&s| has(s)), Some('∅'));
+    }
+
+    /// The stroke font draws U+2205 (what some files store `%%c` as) as its diameter sign, not
+    /// as a missing-glyph box or a fallback font's glyph.
+    #[test]
+    fn empty_set_is_the_stroke_diameter_sign() {
+        let a = shape_stroke("\u{2205}50", 1.0, 1.0, 0.0);
+        assert_eq!(a, shape_stroke("\u{2300}50", 1.0, 1.0, 0.0));
+        assert_eq!(a, shape_stroke("%%c50", 1.0, 1.0, 0.0));
+        assert!(a.glyphs.is_empty(), "no fallback glyphs");
+        assert!((line_width("\u{2205}50", 1.0, 1.0) - a.width).abs() < 1e-9);
     }
 
     #[test]
@@ -816,6 +885,47 @@ mod ttf_tests {
         assert!((maxy - 1.0).abs() < 0.1, "cap height ~ text height, got {maxy}");
     }
 
+    /// #1608: `%%c` in a text style whose TrueType font has neither U+2300 nor U+2205 (Arial,
+    /// Liberation Sans, Times...) is that font's Ø, not its missing-glyph box; so is U+2205,
+    /// which some files store the symbol as. Skips cleanly when no such font is installed.
+    #[test]
+    fn diameter_sign_in_a_font_without_it_is_its_o_slash() {
+        let fonts = ["LiberationSans-Regular", "Arial", "Helvetica", "Verdana", "Times New Roman", "LiberationSerif-Regular"];
+        let Some(face) =
+            fonts.iter().filter_map(|n| crate::ttf::find(n)).find(|f| !f.has_glyph('\u{2300}') && !f.has_glyph('\u{2205}') && f.has_glyph('Ø'))
+        else {
+            return;
+        };
+        let o_slash = crate::ttf::shape(&face, "Ø50", 1.0, 1.0, 0.0).unwrap();
+        for s in ["%%c50", "\u{2300}50", "\u{2205}50"] {
+            let sh = crate::ttf::shape(&face, s, 1.0, 1.0, 0.0).unwrap();
+            assert_eq!(sh.glyphs, o_slash.glyphs, "{s}");
+            assert_eq!(sh.text.first().map(|t| (t.gid, t.ch)), o_slash.text.first().map(|t| (t.gid, t.ch)), "{s}: the PDF glyph");
+            assert!((crate::ttf::width(&face, s, 1.0, 1.0).unwrap() - o_slash.width).abs() < 1e-9, "{s}");
+        }
+        // The same on a line with right-to-left text (the shaped path): the face's Ø, not the
+        // stroke font's last resort, at the same width. The line keeps the order its own text
+        // gives it: "⌀50 א" reads right to left (⌀ is bidi-neutral, Ø left-to-right), so the Ø
+        // is its rightmost glyph, where a font with ⌀ puts the sign; "Ø50 א" reads left to right.
+        let rtl = crate::complex::shape(Some(&face), "\u{2300}50 \u{5D0}", 1.0, 1.0, 0.0, None).unwrap();
+        let o_rtl = crate::complex::shape(Some(&face), "Ø50 \u{5D0}", 1.0, 1.0, 0.0, None).unwrap();
+        let x0 = |g: &[Vec<cadcraft_geom::Vec2>]| g.iter().flatten().map(|p| p.x).fold(f64::MAX, f64::min);
+        let same_shape = |a: &[Vec<cadcraft_geom::Vec2>], b: &[Vec<cadcraft_geom::Vec2>]| {
+            let (ax, bx) = (x0(a), x0(b));
+            a.len() == b.len()
+                && a.iter().zip(b).all(|(c, d)| {
+                    c.len() == d.len() && c.iter().zip(d).all(|(p, q)| (p.x - ax - (q.x - bx)).abs() < 1e-9 && (p.y - q.y).abs() < 1e-9)
+                })
+        };
+        // Empty glyphs (the space) keep a slot for text export but have no position to compare.
+        let rightmost = rtl.glyphs.iter().filter(|g| !g.is_empty()).max_by(|a, b| x0(a).total_cmp(&x0(b))).unwrap();
+        assert!(same_shape(rightmost, o_slash.glyphs.first().unwrap()), "the face's Ø at the right end");
+        assert!(same_shape(o_rtl.glyphs.first().unwrap(), o_slash.glyphs.first().unwrap()), "Ø at the left end of a left-to-right line");
+        assert_eq!(rtl.glyphs.len(), o_rtl.glyphs.len());
+        assert!((rtl.width - o_rtl.width).abs() < 1e-9);
+        assert!(rtl.strokes.is_empty(), "no stroke-font glyphs");
+    }
+
     #[test]
     fn stroke_names_are_not_ttf() {
         assert!(crate::ttf::find("txt.shx").is_none());
@@ -827,13 +937,14 @@ mod ttf_tests {
     #[test]
     fn fallback_ranking_prefers_wide_coverage_regular_fonts() {
         let stems: Vec<String> =
-            ["zapfino", "dejavusans", "notosanscjk-bold", "notosanscjk-regular", "wqy-zenhei", "notosansarabic-regular", "arial"]
+            ["zapfino", "dejavusans", "notosanscjk-bold", "notosanscjk-regular", "wqy-zenhei", "notosansarabic-regular", "arial", "unifont"]
                 .map(String::from)
                 .to_vec();
         let r = crate::ttf::rank_fallback(&stems);
         assert_eq!(r.first().map(String::as_str), Some("notosanscjk-regular"));
         assert_eq!(r.get(1).map(String::as_str), Some("notosanscjk-bold"));
         assert_eq!(r.get(2).map(String::as_str), Some("wqy-zenhei"));
+        assert_eq!(r.get(r.len().wrapping_sub(2)).map(String::as_str), Some("unifont"), "a last resort, but ahead of unknown fonts");
         assert_eq!(r.last().map(String::as_str), Some("zapfino"));
         assert_eq!(r.len(), stems.len());
     }
@@ -933,7 +1044,7 @@ mod justify_tests {
         ys.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), y| (lo.min(y), hi.max(y)))
     }
 
-    /// A Middle (M) text is centred on its own ink, descenders included, as AutoCAD centres it,
+    /// A Middle (M) text is centred on its own ink, descenders included, as `AutoCAD` centres it,
     /// not at half the height: lowercase and descenders move the baseline (#2229).
     #[test]
     fn a_middle_text_is_centred_on_its_ink() {
@@ -942,11 +1053,11 @@ mod justify_tests {
         for s in ["ABC 123", "gjpqy", "Tg 1234 ABC", "ace"] {
             let (sh, start) = placed(&font, s, Align::Middle, VAlign::Baseline);
             let (lo, hi) = ink_y(&sh);
-            assert!(((lo + hi) / 2.0).abs() < 1e-9, "{s}: ink {lo}..{hi} is centred on the alignment point");
+            assert!((f64::midpoint(lo, hi)).abs() < 1e-9, "{s}: ink {lo}..{hi} is centred on the alignment point");
             // The insertion point a DWG keeps (group 10) is the baseline start, below the ink's
             // middle by as much as the unplaced text's ink middle is above its baseline.
             let (lo0, hi0) = ink_y(&shape_line(&font, s, H, 1.0, 0.0));
-            assert!((start.y + (lo0 + hi0) / 2.0).abs() < 1e-9, "{s}: baseline start {start:?}");
+            assert!((start.y + f64::midpoint(lo0, hi0)).abs() < 1e-9, "{s}: baseline start {start:?}");
             baselines.push((s, start.y));
         }
         // Capitals and digits span the height, so they stay at half of it.
@@ -966,7 +1077,7 @@ mod justify_tests {
         assert!((start.y + H / 2.0).abs() < 1e-9, "{start:?}");
     }
 
-    /// With the stroke font (as with AutoCAD's SHX fonts), a bottom-justified text's baseline is
+    /// With the stroke font (as with `AutoCAD`'s SHX fonts), a bottom-justified text's baseline is
     /// a third of the height above its alignment point, and Middle Center still uses half.
     #[test]
     fn stroke_font_bottom_and_middle_center_are_unchanged() {
@@ -980,7 +1091,7 @@ mod justify_tests {
     }
 
     /// With a TrueType font, a bottom-justified text's alignment point is at the face's descent,
-    /// where its descenders end, as AutoCAD places it (#2229: Arial's is 0.296 of the height).
+    /// where its descenders end, as `AutoCAD` places it (#2229: Arial's is 0.296 of the height).
     /// Uses the first of these common fonts that is installed (Windows, macOS and Linux each have
     /// one); skips without any.
     #[test]
@@ -1000,6 +1111,6 @@ mod justify_tests {
         // And Middle centres the ink, as with the stroke font.
         let (sh, _) = placed(&font, "Tg 1234 ABC", Align::Middle, VAlign::Baseline);
         let (lo, hi) = ink_y(&sh);
-        assert!(((lo + hi) / 2.0).abs() < 1e-9, "{name}: {lo}..{hi}");
+        assert!((f64::midpoint(lo, hi)).abs() < 1e-9, "{name}: {lo}..{hi}");
     }
 }

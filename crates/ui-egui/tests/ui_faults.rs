@@ -58,12 +58,15 @@ fn a_panic_saves_the_work_and_reports_and_repeated_ones_close_safely() {
     let root = std::env::temp_dir().join(format!("cadcraft-ui-faults-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let (auto, reports) = (root.join("autosave"), root.join("crash-reports"));
+    // A downstream build says so in the report people attach to a bug.
+    cadcraft_ui_egui::dialogs::set_build_version("0.21.0+custom.7");
     cadcraft_ui_egui::fault::install_report_hook(reports.clone());
 
     let mut app = CadApp::new(Session::new(), Services::default());
     app.enable_autosave(&auto);
     app.run("circle", serde_json::json!({"center": [0, 0], "radius": 1})).unwrap();
     let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
 
     // One panic: the drawing has a whole recovery copy by the time the frame goes on.
     panic_in_a_nested_ui(&mut app, &ctx, "a bug in a panel");
@@ -76,7 +79,7 @@ fn a_panic_saves_the_work_and_reports_and_repeated_ones_close_safely() {
     let report = std::fs::read_dir(&reports).unwrap().flatten().next().expect("a report").path();
     let report = std::fs::read_to_string(report).unwrap();
     assert!(report.contains("Message: a bug in a panel") && report.contains("ui_faults.rs"), "{report}");
-    assert!(report.starts_with("CADCraft "), "{report}");
+    assert!(report.starts_with("CADCraft 0.21.0+custom.7 on "), "{report}");
 
     // The app still works after it.
     app.run("circle", serde_json::json!({"center": [5, 0], "radius": 1})).unwrap();

@@ -98,7 +98,7 @@ page over `postMessage`, with plain window messages that carry a `type`:
 | `cadcraft:open` | page → app | `name`, `bytes` (an `ArrayBuffer` or `Uint8Array`): open like File › Open |
 | `cadcraft:save` | app → page | `name`, `bytes` (a transferred `ArrayBuffer`): every file the app would otherwise download (SAVE, SAVEAS, exports). The page stores it and reports failures itself. |
 | `cadcraft:dirty` | app → page | `dirty`: unsaved changes appeared or went away |
-| `cadcraft:failed` | app → page | `error`: the app couldn't start |
+| `cadcraft:failed` | app → page | `error`: the app couldn't start, or a file couldn't be opened that the page sent with `cadcraft:open` or that was picked or dropped in the app: a drawing (DXF, DWG or SVG), a PDF, an SHX font, or a file of any other type. One message per failure, except that the files past the picker's 64-file limit share one. Not posted, with the error on the command line only: a LISP file (`.lsp`) that fails to load, because it is loaded rather than opened (one too large or that couldn't be read is still posted), and `OPEN` in JSON form (`open {...}`). Typing `OPEN` shows the picker and ignores a file name typed after it |
 
 In host mode the app starts on the Start tab instead of an empty Drawing1, so the page should
 guard leaving it while changes are unsaved (that is what `cadcraft:dirty` reports).
@@ -158,6 +158,18 @@ The messages and both transports are the shared contract of [`craft-web-host`](h
 - **Who is trusted.** In page host mode the page and CADCraft share one document, so any script on the page can drive the app: open files in it and receive what it saves. Use this mode only for a page you control. The iframe mode (`?host=parent`) answers only the parent window, on the page's own origin.
 - **Files from the host are untrusted input.** An opened file goes through the same reading as one picked with File ▸ Open or dropped on the window, with the same format limits; before it is copied into the app's memory, its size is checked against the app's open size limit and a larger drawing is refused, and a name is cut to 255 characters.
 - **The event and message names are the interface.** `cadcraft:ready`, `cadcraft:open`, `cadcraft:save`, `cadcraft:dirty` and `cadcraft:failed`, and the fields they carry (the same as the `?host=parent` messages), stay stable; changing one is a breaking change.
+
+### Driving it from the page (`window.cadcraft`)
+
+Every CADCraft web build puts `window.cadcraft` on the page, from [`craft-web-api`](https://github.com/storytold/craft-libs/tree/main/crates/web-api) (storytold/craft-libs#413), the same shape in every Craft app. `cadcraft.request(method, params)` calls any method of the control channel the desktop app serves (`docs/control-protocol.md`), and `execute(command, params)`, `commands()`, `docInspect(params)`, `uiInspect(params)` and `screenshot(params)` are shortcuts for the common ones. Each returns a Promise that resolves with the method's result and rejects with an `Error`; a call the app does not answer within 30 seconds rejects, and the app drops it unrun if it had not started it.
+
+```js
+const drawing = await cadcraft.docInspect();             // counts, extents, layers, styles, selection
+await cadcraft.execute("ui.theme", { theme: "dark" });
+const { data } = await cadcraft.screenshot();            // the canvas as PNG (base64)
+```
+
+The API is there in every mode, with or without a host. Opening a drawing, handing a saved or exported file to the page, the file name and the unsaved flag stay with the host messages above.
 
 ## Renderer selection and fallback flags
 
