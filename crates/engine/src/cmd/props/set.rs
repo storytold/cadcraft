@@ -566,7 +566,7 @@ fn arc(a: &mut Arc, c: &Call<'_>, used: &mut Used<'_>) {
 fn text(t: &mut Text, c: &Call<'_>, h: Handle, used: &mut Used<'_>) {
     let p = c.p;
     if let Some(v) = str_param(p, "text") {
-        t.value = v.to_string();
+        crate::cmd::blocks::attedit::set_value(t, v.to_string());
         used.insert("text");
     }
     if let Some(st) = &c.text_style {

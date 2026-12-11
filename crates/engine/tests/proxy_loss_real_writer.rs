@@ -89,9 +89,11 @@ fn not_saved(r: &Value) -> Value {
     r.get("notSaved").cloned().unwrap_or(Value::Null)
 }
 
+/// A legacy-layout VISUALSTYLE is kept in every DWG version (the bridge writes it as read
+/// and acadrust writes and re-reads it there), so no save warns about it.
 #[test]
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
-fn legacy_visualstyles_warn_only_for_2007_dwg() {
+fn visualstyles_are_kept_in_every_dwg_version() {
     install();
     cadcraft_io::dwg_worker::allow_in_process();
     let source = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1021\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
@@ -104,17 +106,12 @@ fn legacy_visualstyles_warn_only_for_2007_dwg() {
     let drawing = cadcraft_io::read_dxf(source.as_bytes()).unwrap();
     let mut session = Session::empty();
     session.open_drawing(drawing, "styles.dxf", None);
-    assert_eq!(cadcraft_engine::cmd::file::loss_on_save(&session, "styles.dwg").get("VISUALSTYLE"), Some(&1));
+    assert!(!cadcraft_engine::cmd::file::loss_on_save(&session, "styles.dwg").contains_key("VISUALSTYLE"));
     for (format, version) in [("dwg", 2007), ("dwg", 2013), ("dxf", 2007)] {
         let start = session.log.len();
         let result = session.execute("document.bytes", &json!({"format": format, "version": version})).unwrap();
-        if format == "dwg" && version == 2007 {
-            assert_eq!(not_saved(&result), json!({"VISUALSTYLE": 1}));
-            assert!(session.log[start..].iter().any(|message| message.contains("VISUALSTYLE")));
-        } else {
-            assert_eq!(not_saved(&result), Value::Null);
-            assert!(!session.log[start..].iter().any(|message| message.contains("VISUALSTYLE")));
-        }
+        assert_eq!(not_saved(&result), Value::Null, "{format} {version}");
+        assert!(!session.log[start..].iter().any(|message| message.contains("VISUALSTYLE")), "{format} {version}");
     }
 }
 

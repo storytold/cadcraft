@@ -661,7 +661,7 @@ fn entmod_attrib(ctx: &mut Ctx<'_>, list: &Value, name: RecordName) -> Value {
                     if let cadcraft_doc::EntityKind::Insert(i) = &mut e.kind
                         && let Some(a) = i.attribs.get_mut(slot)
                     {
-                        a.text.value = value.clone();
+                        crate::cmd::blocks::attedit::set_value(&mut a.text, value.clone());
                     }
                 })
                 .is_ok()
