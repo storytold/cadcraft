@@ -300,6 +300,23 @@ fn arraypath_counts_the_coupled_partner_against_maxarray() {
     s.execute("arraypath", &json!({"handles": [vh], "path": path.hex(), "count": 50})).unwrap();
 }
 
+/// An erased seed handle discovers no partner: moving by the erased boundary's handle
+/// leaves its live viewport where it is, while the live viewport itself still moves
+/// (its clip now dangles).
+#[test]
+fn erased_boundary_handle_does_not_drag_its_viewport() {
+    let mut s = session();
+    let r = s.execute("mview", &json!({"option": "polygonal", "points": L})).unwrap();
+    let vh = r["viewport"].as_str().unwrap().to_string();
+    let bh = r["boundary"].as_str().unwrap().to_string();
+    s.execute("erase", &json!({"handles": [bh]})).unwrap();
+    let c0 = viewport(&s, &vh).center.xy();
+    s.execute("move", &json!({"handles": [bh], "delta": [10, 0]})).unwrap();
+    assert!(viewport(&s, &vh).center.xy().near(c0, 1e-9), "erased seed moved nothing");
+    s.execute("move", &json!({"handles": [vh], "delta": [10, 0]})).unwrap();
+    assert!(viewport(&s, &vh).center.xy().near(c0 + Vec2::new(10.0, 0.0), 1e-9), "live viewport still moves");
+}
+
 #[test]
 fn polygonal_viewport_menu_item_asks_for_points() {
     let mut s = session();

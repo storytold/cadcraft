@@ -173,6 +173,11 @@ fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, couple: bool, edit:
         if couple
             && let Ok(d) = s.doc()
         {
+            // Only seeds still in the drawing discover partners (as `coupled_count`
+            // counts): an erased boundary's handle must not drag its live viewport
+            // into an edit. A live viewport seed keeps its pair even when the
+            // boundary it names is missing.
+            let seeds: std::collections::HashSet<Handle> = hs.iter().copied().filter(|h| d.entity(*h).is_some()).collect();
             for e in d
                 .model
                 .iter()
@@ -181,7 +186,7 @@ fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, couple: bool, edit:
             {
                 if let EntityKind::Viewport(v) = &e.kind
                     && let Some(clip) = v.clip
-                    && (hs.contains(&e.handle) || hs.contains(&clip))
+                    && (seeds.contains(&e.handle) || seeds.contains(&clip))
                 {
                     pairs.push((e.handle, clip));
                 }
