@@ -139,3 +139,20 @@ fn numbers_in_dimension_overrides_name_what_they_use() {
     assert!(d.block("45").is_some(), "{r}");
     assert_eq!((r["purged"]["textstyles"].clone(), r["purged"]["linetypes"].clone()), (json!(["Spare"]), json!(["Spare"])), "{r}");
 }
+
+/// A multiline that names its style with surrounding spaces (as some files do) still uses it:
+/// PURGE and MLSTYLE keep it, so its description is not lost when the drawing is saved.
+#[test]
+fn a_padded_style_reference_keeps_the_style() {
+    let mut s = session();
+    let d = s.doc_mut().unwrap();
+    let spare = d.mline_styles.iter().find(|t| t.name == "Spare").cloned().unwrap();
+    let mut kind = mline(&spare);
+    if let EntityKind::MLine(m) = &mut kind {
+        m.style = " Spare ".into();
+    }
+    d.add(&Space::Model, Common::default(), kind).unwrap();
+    assert!(s.execute("mlstyle", &json!({ "delete": "Spare" })).is_err());
+    let r = s.execute("purge", &json!({ "type": "mlinestyles" })).unwrap();
+    assert!(styles(&s).iter().any(|n| n == "Spare"), "{r}");
+}
