@@ -185,8 +185,10 @@ fn suggestions(prefix: &str, lisp: &[String], is_own_command: &dyn Fn(&str) -> b
         out.insert(at, Suggestion { display: id.clone(), id, label: LISP_LABEL });
     }
     // A Greek name in another case or accent (λινε for c:ΛΙΝΕ) is that command, as START finds it:
-    // the ASCII-only folding above does not match it.
+    // the ASCII-only folding above does not match it. A command spelt as typed is the one START
+    // runs (LISP folds only Latin letters, so c:λινε and c:ΛΙΝΕ are two), and is first already.
     if let Some(same) = cadcraft_engine::keyboard::same_greek_word_as(prefix)
+        && !lisp.iter().any(|n| n == prefix)
         && let Some(n) = lisp.iter().find(|n| same(n))
         && !out.iter().any(|s| s.id == *n)
     {
@@ -1169,6 +1171,11 @@ mod autocomplete_tests {
         for typed in ["ΛΙΝΕ", "λινε", "λίνε"] {
             let s = suggestions(typed, &["ΛΙΝΕ".to_string()], &|_| true);
             assert_eq!(s.first().map(|s| (s.id.as_str(), s.label)), Some(("ΛΙΝΕ", LISP_LABEL)), "{typed}");
+        }
+        // Two commands that differ only in case: the one spelt as typed comes first.
+        let both = ["ΛΙΝΕ".to_string(), "λινε".to_string()];
+        for typed in ["λινε", "ΛΙΝΕ"] {
+            assert_eq!(suggestions(typed, &both, &|_| true).first().map(|s| s.id.as_str()), Some(typed));
         }
     }
 

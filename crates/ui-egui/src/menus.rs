@@ -812,7 +812,8 @@ pub(crate) fn entry_ui(ui: &mut egui::Ui, e: &Entry, clicked: &mut Option<String
         Entry::Item { label, id, shortcut, enabled } => {
             // An item named after its command (Recent Commands, LISP Commands) shows that name:
             // only the interface's own text is translated.
-            let mut b = egui::Button::new(if *label == id.to_ascii_uppercase() { label.as_str() } else { crate::i18n::t(label) });
+            let name = id.strip_prefix(crate::context_menu::COMMAND).unwrap_or(id);
+            let mut b = egui::Button::new(if *label == name.to_ascii_uppercase() { label.as_str() } else { crate::i18n::t(label) });
             if let Some(s) = shortcut {
                 b = b.shortcut_text(shortcut_label(s, ui.ctx().os().is_mac()));
             }
@@ -1396,6 +1397,12 @@ mod entry_ui_tests {
     #[test]
     fn an_item_named_after_its_command_is_not_translated() {
         let h = harness(item("TOP", "top"));
+        assert!(h.query_all_by_label("TOP").next().is_some());
+        // An item a menu really makes for a command, whose id carries the command prefix.
+        let mut app = crate::CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.cmdline("(defun c:top () (princ))");
+        let top = crate::context_menu::command_entry(&app, "top").expect("TOP is offered");
+        let h = harness(top);
         assert!(h.query_all_by_label("TOP").next().is_some());
         let h = harness(item("TOP", "view.top"));
         assert!(h.query_all_by_label("SUP.").next().is_some());
