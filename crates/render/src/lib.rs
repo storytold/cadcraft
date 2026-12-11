@@ -155,6 +155,9 @@ struct Builder<'a> {
     loops: &'a std::sync::OnceLock<loops::BlockLoops>,
     /// While a reference is edited in place: what is drawn faded ([`Fade::of`]).
     fade: Option<&'a Fade>,
+    /// The picture key of each OLE object met so far by this builder, by the address of its tags: a key hashes the whole
+    /// object, and the entities of a block are the same ones in every copy of it.
+    ole_keys: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<usize, Option<cadcraft_doc::OleKey>>>>,
 }
 
 /// While a reference is edited in place (REFEDIT), everything outside the working set is drawn
@@ -470,6 +473,7 @@ impl<'a> Builder<'a> {
             max_dashes: self.max_dashes,
             loops: self.loops,
             fade: self.fade,
+            ole_keys: self.ole_keys.clone(),
         }
     }
     /// Whether block `to` leads back to block `from` in `d`, the drawing being built (see
