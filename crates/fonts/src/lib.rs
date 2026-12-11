@@ -779,6 +779,31 @@ mod tests {
     }
 
     #[test]
+    fn every_latin_1_printable_has_a_glyph() {
+        // What AutoCAD's standard SHX fonts cover (the Western code page), the stroke font draws
+        // itself, so such text keeps one font instead of taking a fallback font's for a character
+        // (#3752). The soft hyphen is a format control, not a printable.
+        for c in ('\u{00A1}'..='\u{00FF}').filter(|c| *c != '\u{00AD}') {
+            let Some((w, spec)) = stroke::glyph(c) else { panic!("missing glyph {c:?}") };
+            for st in stroke::strokes(spec) {
+                for (x, y) in st {
+                    assert!(x >= 0.0 && x <= w, "{c:?} x={x} w={w}");
+                    assert!((-2.0..=9.0).contains(&y), "{c:?} y={y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn german_text_stays_in_the_stroke_font() {
+        if ttf::fallback_glyph('ß').is_none() {
+            return; // No installed font has ß: none could be drawn from a fallback.
+        }
+        let shaped = shape_stroke("Straße", 1.0, 1.0, 0.0);
+        assert!(shaped.text.is_empty(), "a letter of Straße drawn from a fallback font");
+    }
+
+    #[test]
     fn glyph_points_stay_in_grid() {
         for c in ' '..='~' {
             let (w, spec) = stroke::glyph(c).unwrap();
