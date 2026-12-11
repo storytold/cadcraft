@@ -271,6 +271,7 @@
 	Export to PDF...	导出为 PDF...
 	Expression	表达式
 	Extend	延伸
+	Extended Trim	扩展修剪
 	Extension	延伸线
 	Extents	范围
 	Extrude	拉伸
@@ -296,6 +297,7 @@
 	Freeze/Thaw in the current viewport	在当前视口中冻结/解冻
 	From	自
 	General	常规
+	Generate Boundary	生成边界
 	Geometric Center	几何中心
 	Geometric Constraint	几何约束
 	Geometric Constraints	几何约束
@@ -467,6 +469,7 @@
 	New Drawing...	新建图形...
 	New Layer	新图层
 	New Layout	新布局
+	New Layout from Area...	从区域新建布局...
 	New VP Freeze	新视口冻结
 	New Viewports...	新视口...
 	New layout	新布局
@@ -496,6 +499,7 @@
 	One of the Crafting Apps by the ArtCraft team and community.	由 ArtCraft 团队和社区打造的 Crafting 系列应用之一。
 	Oops	恢复已擦除对象
 	Open (⌘O)	打开 (⌘O)
+	Open Provider File	打开提供方文件
 	Open Sample Drawing	打开示例图形
 	Open sample drawing	打开示例图形
 	Open...	打开...
@@ -525,6 +529,7 @@
 	Parametric	参数化
 	Participants	参与者
 	Paste	粘贴
+	Paste Table	粘贴表格
 	Paste as Block	粘贴为块
 	Paste to Original Coordinates	粘贴到原坐标
 	Path Array	路径阵列
@@ -590,6 +595,7 @@
 	Query Entities	查询实体
 	Quick	快速
 	Quick Dimension	快速标注
+	Quick Leader	快速引线
 	Quick Properties	快速特性
 	Quick Select	快速选择
 	Quick Select Properties	快速选择特性
@@ -683,6 +689,7 @@
 	Select an object to measure	Select an object to measure
 	Add to Working Set	添加到工作集
 	Edit Reference In-Place	就地编辑参照
+	Reference Nesting Levels	参照嵌套级别
 	Save Reference Edits	保存参照编辑
 	Working Set	工作集
 	Xref and Block In-place Editing	外部参照和块的就地编辑
@@ -981,7 +988,9 @@
 	Window	窗口
 	Wipeout	区域覆盖
 	Workspace Switching	工作空间切换
+	Who Has	谁打开了图纸
 	Write Block	写块
+	Write Block Pick	写块选取
 	Xline	构造线
 	Yellow	黄色
 	Yes	是
@@ -1034,6 +1043,7 @@
 	Not a number or distance: {text}	不是数字或距离：{text}
 	Plotter Manager...	绘图仪管理器...
 	Import...	导入...
+	Import PDF...	导入 PDF...
 	Export...	导出...
 	Batch Publish...	批量发布...
 	New from Template...	根据样板新建...
@@ -1173,6 +1183,7 @@
 	Analyze Shapes	分析形状
 	Over-constrained	过度约束
 	Previous Change	上一个更改
+	Previous Drawing	上一个图形
 	Close Comparison	关闭比较
 	Export Comparison	导出比较
 	Plotter Manager	打印机管理
@@ -1277,6 +1288,7 @@
 	Insert tab	插入选项卡
 	Polyline Edit	多段线编辑
 	Next Change	下一个更改
+	Next Drawing	下一个图形
 	Table Breaks	表格断开
 	Hatch Patterns	填充图案
 	Table Cell Style	表格单元格样式
@@ -1397,6 +1409,8 @@
 	Collect	合并
 	Collect Multileaders	合并多重引线
 	Convert Text to Mtext	将文字转换为多行文字
+	Justify Text	文字对正
+	Scale Text	文字缩放
 	Customize	自定义
 	Drag Dynamic Grip	拖动动态夹点
 	Dynamic Block Data	动态块数据
@@ -1439,6 +1453,7 @@
 	B	B
 	Backup copy	备份副本
 	Block to create or edit	要创建或编辑的块
+	Capture hatch tile	捕获图案填充单元
 	Choose the command the alias starts.	选择别名要启动的命令。
 	Click the ruler to add a tab stop, right-click to remove one	单击标尺可添加制表位，右键单击可将其删除
 	Command	命令
@@ -1518,6 +1533,8 @@ menu	View	视图
 	Ctrl+Enter to apply	Ctrl+Enter 应用
 	Edit Text	编辑文字
 	The drawing changed. Close the window and open it again.	图纸已切换。请关闭窗口后重新打开。
+	Use system title bar	使用系统标题栏
+	Show a basic title bar for the window buttons above CADCraft's own. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme.	在 CADCraft 自己的标题栏上方显示带窗口按钮的基本标题栏。GNOME 不为应用绘制标题栏，因此此标题栏不跟随其主题。
 
 # ArtCraft feature naming
 	Additional Tools	其他工具

@@ -1,7 +1,8 @@
+use cadcraft_doc::Drawing;
 use cadcraft_geom::Bounds2;
 
 use super::{
-    Arc, EngineError, Entity, EntityKind, Handle, Line, PolyVertex, Polyline, Prim, Result, Segment, Session, TAU, Vec2, angle_in_sweep, arc,
+    Arc, EngineError, Entity, EntityKind, Handle, Line, Mat3, PolyVertex, Polyline, Prim, Result, Segment, Session, TAU, Vec2, angle_in_sweep, arc,
     ccw_sweep, intersect_ext, line, lwpoly, norm_angle,
 };
 
@@ -18,42 +19,124 @@ pub(crate) struct Edges<'a> {
 }
 
 /// All primitives of the cutting edges (excluding `exclude`).
-fn edge_segments(s: &Session, edges: Edges, exclude: Handle) -> Result<Vec<Segment>> {
+pub(crate) fn edge_segments(s: &Session, edges: Edges, exclude: Handle) -> Result<Vec<Segment>> {
+    edge_segments_over(s, edges, exclude, &Overlay::new())
+}
+
+/// Objects as a run of trims would have left them, without changing the drawing: for each object
+/// of the drawing it names, the pieces in its place, each with its handle (the first keeps the
+/// object's, as [`replace_with_pieces`] does; none: the object is gone). TRIM's Fence and
+/// Crossing preview works a whole run out this way.
+pub(crate) type Overlay = std::collections::HashMap<Handle, Vec<(Handle, EntityKind)>>;
+
+/// [`edge_segments`] with the objects `overlay` names in their pieces' place.
+pub(crate) fn edge_segments_over(s: &Session, edges: Edges, exclude: Handle, overlay: &Overlay) -> Result<Vec<Segment>> {
     let d = s.doc()?;
     let space = s.space();
     let store = d.space(&space).ok_or(EngineError::NoDocument)?;
     let mut out = Vec::new();
-    for e in store.iter() {
-        if e.handle == exclude || !d.is_visible(e) {
-            continue;
+    // One bound for the objects visited inside all the references together: Quick mode looks at
+    // every reference of the space on every preview, so a bound for each reference alone would
+    // leave the whole look unbounded. References past the bound give no edges inside them.
+    let mut budget = crate::snap::MAX_BLOCK_LEAVES;
+    let mut add = |kind: &EntityKind| {
+        push_edge(&mut out, d, kind, edges.implied, None);
+        // A block reference is an edge by what it draws: the objects inside it that are drawn,
+        // nested references expanded, each placed by the reference and giving the edges the same
+        // object gives outside a block. The reference's own attributes are not among them.
+        if let EntityKind::Insert(ins) = kind {
+            crate::snap::reference_leaves(d, ins, &mut budget, &mut |part, place| push_edge(&mut out, d, part, edges.implied, Some(place)));
         }
-        if let Some(es) = edges.only
-            && !es.contains(&e.handle)
-        {
-            continue;
+    };
+    // An object is an edge when it is one of `edges.only` (all of them: `None`). A trim leaves
+    // its first piece under the object's handle and the others under new ones, so only the first
+    // stays one of the picked edges, as in a run of trims on the drawing itself.
+    let is_edge = |h: &Handle| edges.only.is_none_or(|es| es.contains(h));
+    let mut visit = |e: &Entity| {
+        if !d.is_visible(e) {
+            return;
         }
-        if edges.implied
-            && let Some(segs) = implied_edge(&e.kind)
-        {
-            out.extend(segs);
-            continue;
+        match overlay.get(&e.handle) {
+            Some(pieces) => {
+                for (h, k) in pieces {
+                    if *h != exclude && is_edge(h) {
+                        add(k);
+                    }
+                }
+            }
+            None if e.handle != exclude && is_edge(&e.handle) => add(&e.kind),
+            None => {}
         }
-        for p in e.kind.prims() {
-            out.extend(prim_to_segments(&p));
+    };
+    match edges.only {
+        // Only the given edges: look them up rather than scan the whole space for them. A piece
+        // of one is keyed by its handle in the overlay, and the other pieces are never edges.
+        Some(es) => {
+            let mut seen = std::collections::HashSet::new();
+            for e in es.iter().filter(|h| seen.insert(**h) && store.contains(**h)).filter_map(|h| d.entity(*h)) {
+                visit(e);
+            }
+        }
+        // Every object is an edge (Quick mode, run on every preview): walk the space as it is.
+        None => {
+            for e in store.iter() {
+                visit(e);
+            }
         }
     }
     Ok(out)
 }
 
-/// `k` as an implied edge (EDGEMODE 1), for lines, arcs and open polylines.
-fn implied_edge(k: &EntityKind) -> Option<Vec<Segment>> {
+/// Adds to `out` the segments `kind` gives as a cutting or boundary edge (`implied`: EDGEMODE 1,
+/// [`implied_edge`]). `place`: the transform of the block reference that draws `kind`, for an
+/// object inside one; a circle or an arc under a non-uniform scale is then the ellipse it is
+/// drawn as. A proxy gives the graphics drawing `d` draws of it ([`drawn_prims`]).
+fn push_edge(out: &mut Vec<Segment>, d: &Drawing, kind: &EntityKind, implied: bool, place: Option<&Mat3>) {
+    let prims = match implied.then(|| implied_edge(kind, place)).flatten() {
+        Some(prims) => prims,
+        None => drawn_prims(d, kind).iter().map(|p| placed(p, place)).collect(),
+    };
+    for p in &prims {
+        out.extend(prim_to_segments(p));
+    }
+}
+
+/// The primitives `kind` gives as an edge. A proxy (a record kept as read) gives those of the
+/// graphics it draws in drawing `d`: a graphic that is hidden or on a layer that is off or frozen
+/// is not drawn and is no edge, in a block reference and in the drawing itself.
+fn drawn_prims(d: &Drawing, kind: &EntityKind) -> Vec<Prim> {
+    match kind {
+        EntityKind::Unknown(u) => crate::snap::drawn_graphics(d, u, &[]).flat_map(|g| g.kind.prims()).collect(),
+        k => k.prims(),
+    }
+}
+
+/// `p` where the block reference with transform `place` draws it (`None`: as it is).
+fn placed(p: &Prim, place: Option<&Mat3>) -> Prim {
+    match place {
+        Some(m) => crate::snap::xform_prim(p, m),
+        None => p.clone(),
+    }
+}
+
+/// `k` as an implied edge (EDGEMODE 1), for lines, arcs and open polylines. `place`: the transform
+/// of the block reference that draws `k`, for an object inside one. A line is placed first and
+/// run on after, so it runs on as far in drawing units as outside a block whatever the scale of
+/// the references above it; an arc is made whole and then placed.
+fn implied_edge(k: &EntityKind, place: Option<&Mat3>) -> Option<Vec<Prim>> {
     const FAR: f64 = 1e8;
-    let whole = |a: &Arc| Segment::Arc { arc: Arc { start: 0.0, end: TAU - 1e-12, ..*a }, ccw: true };
+    let whole = |a: &Arc| placed(&Prim::Seg(Segment::Arc { arc: Arc { start: 0.0, end: TAU - 1e-12, ..*a }, ccw: true }), place);
     // Run a segment on past its start and/or its end.
     let run_on = |sg: Segment, back: bool, fwd: bool| match sg {
         Segment::Line(l) => {
-            let d = (l.b - l.a).normalized();
-            Segment::Line(Line::new(if back { l.a - d * FAR } else { l.a }, if fwd { l.b + d * FAR } else { l.b }))
+            let (a, b, d) = match place {
+                // The direction is taken once the line is placed, and only a line with no length
+                // at all has none: a line very short in its block or drawn very short by a small
+                // scale still runs on along itself.
+                Some(m) => (m.apply(l.a), m.apply(l.b), crate::snap::placed_dir(l.b - l.a, m)),
+                None => (l.a, l.b, (l.b - l.a).normalized()),
+            };
+            Prim::Seg(Segment::Line(Line::new(if back { a - d * FAR } else { a }, if fwd { b + d * FAR } else { b })))
         }
         Segment::Arc { arc, .. } => whole(&arc),
     };
@@ -61,14 +144,14 @@ fn implied_edge(k: &EntityKind) -> Option<Vec<Segment>> {
         EntityKind::Line(l) => Some(vec![run_on(Segment::Line(Line::new(l.a.xy(), l.b.xy())), true, true)]),
         EntityKind::Arc(a) => Some(vec![whole(&Arc::new(a.center.xy(), a.radius, a.start, a.end))]),
         EntityKind::LwPolyline(p) if !p.closed => {
-            let mut segs = Polyline { vertices: p.vertices.clone(), closed: false }.segments();
+            let segs = Polyline { vertices: p.vertices.clone(), closed: false }.segments();
             let last = segs.len().checked_sub(1)?;
-            for (i, sg) in segs.iter_mut().enumerate() {
-                if i == 0 || i == last {
-                    *sg = run_on(*sg, i == 0, i == last);
-                }
-            }
-            Some(segs)
+            Some(
+                segs.iter()
+                    .enumerate()
+                    .map(|(i, sg)| if i == 0 || i == last { run_on(*sg, i == 0, i == last) } else { placed(&Prim::Seg(*sg), place) })
+                    .collect(),
+            )
         }
         _ => None,
     }
@@ -78,7 +161,10 @@ fn prim_to_segments(p: &Prim) -> Vec<Segment> {
     match p {
         Prim::Seg(s) => vec![*s],
         Prim::Circle(c) => vec![Segment::Arc { arc: Arc { center: c.center, radius: c.radius, start: 0.0, end: TAU - 1e-12 }, ccw: true }],
-        Prim::Infinite { base, dir, .. } => vec![Segment::Line(Line::new(*base - *dir * 1e8, *base + *dir * 1e8))],
+        Prim::Infinite { base, dir, ray } => {
+            let start = if *ray { *base } else { *base - *dir * 1e8 };
+            vec![Segment::Line(Line::new(start, *base + *dir * 1e8))]
+        }
         Prim::Ellipse(e) => {
             let mut pts = Vec::new();
             e.tessellate(e.major.len() * 1e-4, &mut pts);
@@ -137,19 +223,36 @@ pub(crate) fn json_pick_error(s: &Session, h: Handle, pick: Vec2, edges: Edges, 
     EngineError::Other(message.into())
 }
 
-/// Trim `h` at the piece containing `pick`. Returns the handles that replace it.
 /// Trim `h` at the piece containing `pick`. Returns what it became: its pieces, `h` first
 /// ([`replace_with_pieces`]).
 pub(crate) fn trim(s: &mut Session, h: Handle, pick: Vec2, edges: Edges) -> Result<Vec<Handle>> {
+    let cut = edge_segments(s, edges, h)?;
+    match trimmed(s, h, pick, edges, &cut)? {
+        Some(pieces) => replace_with_pieces(s, h, pieces),
+        None => Ok(vec![h]),
+    }
+}
+
+/// What a trim of `h` at `pick` against `cut` (its cutting edges, [`edge_segments`]) leaves of
+/// it, without changing the drawing: the pieces that stay, in [`replace_with_pieces`]'s order
+/// (none: the object goes). `None`: the pick is on one of a polyline's own cuts, which trims
+/// nothing. TRIM's preview and the trim itself both come from here, so they can't disagree.
+pub(crate) fn trimmed(s: &Session, h: Handle, pick: Vec2, edges: Edges, cut: &[Segment]) -> Result<Option<Vec<EntityKind>>> {
     if crate::cmd::curves::is_locked(s, h) {
         return Err(EngineError::Other("The object is on a locked layer.".into()));
     }
-    let e = s.doc()?.entity(h).map(|e| (**e).clone()).ok_or_else(|| EngineError::Other("no such object".into()))?;
-    let cut = edge_segments(s, edges, h)?;
+    let d = s.doc()?;
+    let e = d.entity(h).ok_or_else(|| EngineError::Other("no such object".into()))?;
     // A polyline that is one of the edges (picked, or with every object in either mode) cuts
     // itself too.
     let itself = edges.only.is_none_or(|o| o.contains(&h));
-    let pieces: Vec<EntityKind> = match &e.kind {
+    trim_kind(&e.kind, pick, itself, cut)
+}
+
+/// [`trimmed`] for an object of shape `kind` (not on a locked layer); `itself`: it is one of the
+/// cutting edges, so a polyline cuts itself too.
+pub(crate) fn trim_kind(kind: &EntityKind, pick: Vec2, itself: bool, cut: &[Segment]) -> Result<Option<Vec<EntityKind>>> {
+    let pieces: Vec<EntityKind> = match kind {
         EntityKind::Line(l) => {
             let ln = Line::new(l.a.xy(), l.b.xy());
             let mut ts: Vec<f64> = cut
@@ -229,13 +332,13 @@ pub(crate) fn trim(s: &mut Session, h: Handle, pick: Vec2, edges: Edges) -> Resu
             }
             keep.into_iter().collect()
         }
-        EntityKind::LwPolyline(p) => match trim_polyline(p, &cut, pick, itself)? {
+        EntityKind::LwPolyline(p) => match trim_polyline(p, cut, pick, itself)? {
             Some(pieces) => pieces,
-            None => return Ok(vec![h]),
+            None => return Ok(None),
         },
-        k => crate::cmd::modify2::trim_other(k, &cut, pick)?,
+        k => crate::cmd::modify2::trim_other(k, cut, pick)?,
     };
-    replace_with_pieces(s, h, pieces)
+    Ok(Some(pieces))
 }
 
 /// Put `pieces` in place of object `h` as AutoCAD 2024's BREAK and TRIM leave them: the first
@@ -352,7 +455,7 @@ const MAX_SELF_CROSSINGS: usize = 1 << 16;
 /// across it, on lines, arcs and circles too. On open polylines from 1e-3 to 1e9 long it was within
 /// 5e-7, and 5.1e-7 away trimmed at the cut (around a closed rectangle it reached a little further,
 /// to 1e-6; on a line, further still, to 5e-4 on one 10 long).
-const ON_CUT: f64 = 5e-7;
+pub(crate) const ON_CUT: f64 = 5e-7;
 
 /// The refusal when every cut was passed over ([`ON_CUT`]): the object meets an edge, at the pick,
 /// so Quick mode leaves it in place rather than erasing it as one no edge crosses.
@@ -564,12 +667,26 @@ fn extend_arc_segment(ga: &Arc, end: Vec2, sweep: f64, cut: &[Segment]) -> Optio
 
 /// Extend the end of `h` nearest `pick` to the nearest boundary edge.
 pub(crate) fn extend(s: &mut Session, h: Handle, pick: Vec2, edges: Edges) -> Result<()> {
+    let cut = edge_segments(s, edges, h)?;
+    let new_kind = extended(s, h, pick, &cut)?;
+    s.doc_mut()?.modify_entity(h, |e| e.kind = new_kind)?;
+    Ok(())
+}
+
+/// The object `h` as an extend at `pick` to `cut` (its boundary edges, [`edge_segments`]) leaves
+/// it, without changing the drawing. EXTEND's preview and the extend itself both come from here.
+pub(crate) fn extended(s: &Session, h: Handle, pick: Vec2, cut: &[Segment]) -> Result<EntityKind> {
     if crate::cmd::curves::is_locked(s, h) {
         return Err(EngineError::Other("The object is on a locked layer.".into()));
     }
-    let e = s.doc()?.entity(h).map(|e| (**e).clone()).ok_or_else(|| EngineError::Other("no such object".into()))?;
-    let cut = edge_segments(s, edges, h)?;
-    let new_kind = match &e.kind {
+    let d = s.doc()?;
+    let e = d.entity(h).ok_or_else(|| EngineError::Other("no such object".into()))?;
+    extend_kind(&e.kind, pick, cut)
+}
+
+/// [`extended`] for an object of shape `kind` (not on a locked layer).
+pub(crate) fn extend_kind(kind: &EntityKind, pick: Vec2, cut: &[Segment]) -> Result<EntityKind> {
+    let new_kind = match kind {
         EntityKind::Line(l) => {
             let (a, b) = (l.a.xy(), l.b.xy());
             let from_b = pick.dist(b) < pick.dist(a);
@@ -617,7 +734,7 @@ pub(crate) fn extend(s: &mut Session, h: Handle, pick: Vec2, edges: Edges) -> Re
             let none = || EngineError::Other("Object does not intersect an edge.".into());
             if let Some((ga, _)) = cadcraft_geom::bulge_to_arc(prev, end, bulge) {
                 // An arc end segment runs on round its circle, as an arc does.
-                let (np, b) = extend_arc_segment(&ga, end, 4.0 * bulge.atan(), &cut).ok_or_else(none)?;
+                let (np, b) = extend_arc_segment(&ga, end, 4.0 * bulge.atan(), cut).ok_or_else(none)?;
                 if let Some(v) = vs.get_mut(i_end) {
                     v.p = np;
                 }
@@ -640,8 +757,7 @@ pub(crate) fn extend(s: &mut Session, h: Handle, pick: Vec2, edges: Edges) -> Re
             // Width, elevation and linetype generation stay as they were.
             EntityKind::LwPolyline(cadcraft_doc::LwPolyline { vertices: vs, ..p.clone() })
         }
-        k => crate::cmd::modify2::extend_other(k, &cut, pick)?,
+        k => crate::cmd::modify2::extend_other(k, cut, pick)?,
     };
-    s.doc_mut()?.modify_entity(h, |e| e.kind = new_kind)?;
-    Ok(())
+    Ok(new_kind)
 }
