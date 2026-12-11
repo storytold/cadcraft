@@ -155,7 +155,15 @@ fn options_menu(app: &mut CadApp, p: &egui::Painter, r: Rect, hover: Pos2) {
         menu.reveal();
     }
     let bar = if menu.scrolls() { SCROLL_BAR_W } else { 0.0 };
-    let w = rows.iter().map(|g| g.size().x).fold(60.0, f32::max) + 28.0 + bar;
+    // No wider than the drawing area: a keyword too long for it (an `initget` string has no
+    // length limit) is cut with "…", so the scroll bar and the right edge stay on show.
+    let label_room = area.width() - MENU_ROW_PAD - bar;
+    let rows = if rows.iter().any(|g| g.size().x > label_room) {
+        menu.keywords.iter().map(|k| crate::chrome::elided(p, k, font.clone(), t.text, label_room).0).collect()
+    } else {
+        rows
+    };
+    let w = (rows.iter().map(|g| g.size().x).fold(60.0, f32::max) + MENU_ROW_PAD + bar).min(area.width());
     let h = row_h * menu.fit as f32 + 4.0;
     let top = if up { r.top() - 2.0 - h } else { r.bottom() + 2.0 };
     // A drawing area too short even for one row: keep the menu's bottom on show.
@@ -210,6 +218,8 @@ fn options_menu(app: &mut CadApp, p: &egui::Painter, r: Rect, hover: Pos2) {
 
 /// Room for the options menu's scroll bar.
 const SCROLL_BAR_W: f32 = 8.0;
+/// Room in an options menu row beside its label: the highlight mark and the margins.
+const MENU_ROW_PAD: f32 = 28.0;
 /// Room the options menu leaves between itself and the edge of the drawing area.
 const MENU_MARGIN: f32 = 8.0;
 

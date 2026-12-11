@@ -328,10 +328,13 @@ impl OptionsMenu {
             self.first = self.index + 1 - self.fit;
         }
     }
-    /// Scroll the window by `rows` (negative: up), without moving past either end.
+    /// Scroll the window by `rows` (negative: up), without moving past either end. The highlight
+    /// moves with the window when it would leave it, onto the nearest row on show, so Enter never
+    /// sends a keyword that is out of sight.
     pub fn scroll(&mut self, rows: isize) {
         let last = self.keywords.len().saturating_sub(self.fit);
         self.first = self.first.saturating_add_signed(rows).min(last);
+        self.index = self.index.clamp(self.first, (self.first + self.fit).saturating_sub(1).max(self.first));
     }
     /// Whether the list is longer than the window.
     pub fn scrolls(&self) -> bool {
@@ -571,11 +574,15 @@ mod tests {
         m.set_fit(10);
         m.step(-1);
         assert_eq!((m.index, m.first), (29, 20));
-        // The wheel scrolls the window but stops at both ends.
+        // The wheel scrolls the window but stops at both ends, and the highlight stays on show:
+        // it moves onto the nearest row when the window leaves it, and holds when it is still in.
         m.scroll(-50);
-        assert_eq!(m.first, 0);
+        assert_eq!((m.first, m.index), (0, 9));
+        m.scroll(3);
+        assert_eq!((m.first, m.index), (3, 9), "still in the window: the highlight holds");
         m.scroll(50);
-        assert_eq!(m.first, 20);
+        assert_eq!((m.first, m.index), (20, 20));
+        assert!(m.index >= m.first && m.index < m.first + m.fit);
         // A short list does not scroll.
         let mut m = OptionsMenu::open(&kws[..4]).unwrap();
         m.set_fit(10);
@@ -685,11 +692,17 @@ mod tests {
     /// A long menu opened with the pointer at `at(drawing area)` stays inside the drawing area, the highlighted row on show wherever the arrows take it, and a
     /// click on its scroll bar keeps it open and places no point.
     fn long_menu_stays_in_the_drawing_area(at: impl Fn(egui::Rect) -> egui::Pos2) {
+        long_menu_with_keywords_stays_in_the_drawing_area(at, (0..40).map(|i| format!("K{i:02}")).collect());
+    }
+
+    /// [`long_menu_stays_in_the_drawing_area`] with these 40 keywords, the last of them `K39`.
+    fn long_menu_with_keywords_stays_in_the_drawing_area(at: impl Fn(egui::Rect) -> egui::Pos2, kws: Vec<String>) {
+        assert_eq!(kws.last().map(String::as_str), Some("K39"));
         let mut app = crate::CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         run_frame(&mut app, &ctx, Vec::new());
         let area = app.canvas.rect.expect("the canvas is laid out");
-        let kws: Vec<String> = (0..40).map(|i| format!("K{i:02}")).collect();
         app.cmdline(&format!("(defun c:many () (initget \"{}\") (getkword \"Pick [{}]: \"))", kws.join(" "), kws.join("/")));
         app.cmdline("many");
         let pointer = at(area);
@@ -734,6 +747,7 @@ mod tests {
     fn arrows_keep_their_highlight_while_the_pointer_rests_on_the_menu() {
         let mut app = crate::CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         run_frame(&mut app, &ctx, Vec::new());
         let area = app.canvas.rect.expect("the canvas is laid out");
         app.cmdline("(defun c:few () (initget \"K00 K01 K02 K03\") (setq *picked* (getkword \"Pick [K00/K01/K02/K03]: \")) (princ))");
@@ -767,11 +781,12 @@ mod tests {
     }
 
     /// One wheel notch with `keywords` in the options menu and the pointer on its first row: the
-    /// view height before over after, once the zoom has played out, and the menu's first row then.
-    fn wheel_on_menu(keywords: usize) -> (f64, usize) {
+    /// view height before over after, once the zoom has played out, and the menu then.
+    fn wheel_on_menu(keywords: usize) -> (f64, OptionsMenu) {
         let mut app = crate::CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
         app.system_animations = Some(false);
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         run_frame(&mut app, &ctx, Vec::new());
         let area = app.canvas.rect.expect("the canvas is laid out");
         let kws: Vec<String> = (0..keywords).map(|i| format!("K{i:02}")).collect();
@@ -799,19 +814,22 @@ mod tests {
             run_frame(&mut app, &ctx, Vec::new());
         }
         assert!(app.cmd.options.is_some(), "the menu stays open");
-        (before / height(&app), app.cmd.options.as_ref().unwrap().first)
+        (before / height(&app), app.cmd.options.clone().unwrap())
     }
 
     /// The wheel over a short options menu, which has nothing to scroll, zooms the drawing as it did
     /// before menus scrolled; over a long one it scrolls the menu and leaves the view alone.
     #[test]
     fn the_wheel_zooms_over_a_short_menu_and_scrolls_a_long_one() {
-        let (zoom, first) = wheel_on_menu(3);
+        let (zoom, m) = wheel_on_menu(3);
         assert!((zoom - 1.0).abs() > 1e-6, "a short menu: the drawing zooms ({zoom})");
-        assert_eq!(first, 0);
-        let (zoom, first) = wheel_on_menu(40);
+        assert_eq!(m.first, 0);
+        let (zoom, m) = wheel_on_menu(40);
         assert!((zoom - 1.0).abs() < 1e-9, "a long menu: the view stays ({zoom})");
-        assert!(first > 0, "a long menu scrolls");
+        assert!(m.first > 0, "a long menu scrolls");
+        // The highlight was on the first row, which scrolled out: it moved onto a row on show, so
+        // Enter cannot send a keyword out of sight.
+        assert!((m.first..m.first + m.fit).contains(&m.index), "index {} outside rows {}..{}", m.index, m.first, m.first + m.fit);
     }
 
     /// Near the bottom, left of the floating command line (which takes the pointer at the bottom
@@ -825,6 +843,15 @@ mod tests {
     #[test]
     fn a_long_menu_opened_near_the_bottom_right_stays_in_the_drawing_area() {
         long_menu_stays_in_the_drawing_area(|a| egui::pos2(a.right() - 10.0, a.bottom() - 30.0));
+    }
+
+    /// A keyword wider than the drawing area: the menu is cut to the area's width, its label ends
+    /// in "…", and the scroll bar stays reachable.
+    #[test]
+    fn a_menu_with_a_very_long_keyword_stays_in_the_drawing_area() {
+        let mut kws: Vec<String> = (0..40).map(|i| format!("K{i:02}")).collect();
+        kws[0] = format!("K{}", "W".repeat(400));
+        long_menu_with_keywords_stays_in_the_drawing_area(|a| egui::pos2(a.left() + a.width() * 0.15, a.bottom() - 30.0), kws);
     }
 
     #[test]
