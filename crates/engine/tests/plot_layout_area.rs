@@ -110,6 +110,28 @@ fn an_explicit_window_needs_exactly_two_corners() {
     plot(&mut s, &dir, json!({"layout": "Sheet", "plotArea": "window", "window": [0, 0, 100, 50]}));
 }
 
+/// A layout SVG plot supports only the whole sheet (its window is #3931's): an explicit area
+/// the SVG writer cannot honour is refused, not reported as a success with the sheet exported.
+#[test]
+fn a_layout_svg_plot_refuses_an_area_it_cannot_honour() {
+    let mut s = session();
+    let dir = TempDir::new("plot-layout-svg");
+    let out = dir.join("w.svg");
+    let e = s
+        .execute(
+            "plot",
+            &json!({"layout": "Sheet", "output": "svg", "plotArea": "window", "window": [[0, 0], [100, 50]], "path": out.to_string_lossy()}),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("SVG") && e.contains("layout"), "{e}");
+    assert!(!out.exists(), "nothing is written");
+    // The whole sheet still exports.
+    let r = s.execute("plot", &json!({"layout": "Sheet", "output": "svg", "plotArea": "layout", "path": out.to_string_lossy()})).unwrap();
+    assert_eq!(r["format"], json!("svg"));
+    assert!(std::fs::read(&out).unwrap().starts_with(b"<svg"));
+}
+
 #[test]
 fn a_layout_never_takes_the_model_limits_area() {
     let mut s = session();

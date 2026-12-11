@@ -1091,6 +1091,11 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         };
         if !legacy_plain && (!per_sheet || explicit || live_display) {
             let (area, window) = plot_area(s, p, cmd, &space, live_display, per_sheet)?;
+            // Why: rule 15: a layout SVG plot exports the whole sheet (its window is #3931's), so
+            // an area it cannot honour is refused instead of reported as a success.
+            if space.is_paper() && o.get("output").and_then(Value::as_str).is_some_and(|v| v.eq_ignore_ascii_case("svg")) && area != "layout" {
+                return Err(bad(cmd, "SVG export for layouts currently supports only the 'layout' area"));
+            }
             o.insert("plotArea".into(), json!(area));
             match window {
                 Some(w) => {
