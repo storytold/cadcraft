@@ -80,6 +80,7 @@ pub mod theme;
 pub mod title_bar;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod updates_ui;
+pub mod user_toolsets;
 pub mod viewcube;
 pub mod vpscale;
 pub mod wblock;
@@ -442,6 +443,8 @@ pub struct CadApp {
     pub wblock: wblock::State,
     /// A file dialog shown with [`Services::start_pick`]: its answer, and what to do with it.
     pending_pick: Option<PendingPick>,
+    /// Tool Sets tabs read from the support folder ([`user_toolsets`]).
+    pub user_toolsets: user_toolsets::Store,
     /// The startup update check and its prompt (desktop; [`updates_ui`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub updates_rt: updates_ui::Runtime,
@@ -521,6 +524,7 @@ impl CadApp {
             attedit: attedit::State::default(),
             bedit: bedit::State::default(),
             wblock: wblock::State::default(),
+            user_toolsets: user_toolsets::Store::default(),
             #[cfg(not(target_arch = "wasm32"))]
             updates_rt: updates_ui::Runtime::default(),
             pending_pick: None,
@@ -778,8 +782,17 @@ impl CadApp {
             } else {
                 name
             };
-            if !first.is_empty() && !json_form && menus::run_ui_command(self, &name, &Value::Null).is_some() {
-                return None;
+            // A UI command that refuses (a missing parameter) is echoed and reported like an engine
+            // error, so a caller that stops at a refusal (a Tool Sets tool) stops here too.
+            if !first.is_empty() && !json_form {
+                match menus::run_ui_command(self, &name, &Value::Null) {
+                    Some(Ok(_)) => return None,
+                    Some(Err(e)) => {
+                        self.session.echo(e.clone());
+                        return Some(e);
+                    }
+                    None => {}
+                }
             }
             // A bare PASTECLIP, PASTEBLOCK or PASTEORIG reads the system clipboard first.
             if text.trim() == first && clipboard::defer(self, &cadcraft_engine::cmd::resolve_alias(&name), Some(text)) {

@@ -25,8 +25,15 @@ pub struct Workspace {
 
 fn snapshot(ui: &UiState) -> Result<Value, String> {
     cadcraft_ui_egui::docking::validate(&ui.docking)?;
-    if !matches!(ui.toolset_tab.as_str(), "Drafting" | "Modeling") {
-        return Err("toolsetTab must be Drafting or Modeling".into());
+    // A tab read from the support folder (`user_toolsets`) is kept by name; if its file is gone
+    // next session the Tool Sets open on Drafting (`palettes::toolsets`). The name is bounded like
+    // a tool set name, so a hand-edited file cannot grow the workspace or put controls in it.
+    let toolset_tab = ui.toolset_tab.as_str();
+    if toolset_tab.trim().is_empty()
+        || toolset_tab.chars().count() > cadcraft_ui_egui::user_toolsets::MAX_NAME
+        || toolset_tab.chars().any(char::is_control)
+    {
+        return Err("toolsetTab must be a tool set name of 1 to 40 characters".into());
     }
     if ui.collapsed_groups.len() > 64 || ui.collapsed_groups.iter().any(|name| name.len() > 256) {
         return Err("collapsedGroups exceeds the workspace size limit".into());
@@ -45,7 +52,7 @@ fn snapshot(ui: &UiState) -> Result<Value, String> {
         "showCommandLine": ui.show_command_line,
         "showViewcube": ui.show_viewcube,
         "showLayerList": ui.show_layer_list,
-        "toolsetTab": ui.toolset_tab,
+        "toolsetTab": toolset_tab,
         "collapsedGroups": ui.collapsed_groups,
         "propertiesAll": ui.properties_all,
         "inWindowMenu": ui.in_window_menu,
@@ -209,6 +216,20 @@ mod tests {
     }
 
     #[test]
+    fn a_user_tool_set_tab_is_kept_by_name() {
+        let directory = temp_dir();
+        let path = directory.join("workspace.json");
+        let (mut store, _, _) = Workspace::at(Some(path.clone()));
+        let mut ui = UiState::default();
+        ui.toolset_tab = "P&ID".into();
+        store.save_if_changed(&ui, Instant::now()).unwrap();
+        let (_, restored, error) = Workspace::at(Some(path.clone()));
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(restored.unwrap().toolset_tab, "P&ID");
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn workspace_survives_new_store_without_transient_or_document_state() {
         let directory = temp_dir();
         let path = directory.join("workspace.json");
@@ -307,7 +328,9 @@ mod tests {
             b"{invalid".to_vec(),
             vec![b' '; MAX_BYTES as usize + 1],
             br#"{"version":2,"workspace":{}}"#.to_vec(),
-            br#"{"version":1,"workspace":{"toolsetTab":"unknown"}}"#.to_vec(),
+            br#"{"version":1,"workspace":{"toolsetTab":""}}"#.to_vec(),
+            br#"{"version":1,"workspace":{"toolsetTab":"tab\u0007"}}"#.to_vec(),
+            br#"{"version":1,"workspace":{"toolsetTab":"0123456789012345678901234567890123456789X"}}"#.to_vec(),
             br#"{"version":1,"workspace":{"historyLines":18446744073709551615}}"#.to_vec(),
         ] {
             fs::write(&path, &bytes).unwrap();
