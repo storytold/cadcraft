@@ -112,6 +112,9 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
         origin,
         background,
         pattern_lines,
+        // A positive pixel size is what lets a derived path (92 bit 4) be written back (#3972).
+        // Zero, negative and non-finite sizes are dropped, so the bit stays off (#3664).
+        pixel_size: t.f(47).filter(|size| size.is_finite() && *size > 0.0),
     }))
 }
 
