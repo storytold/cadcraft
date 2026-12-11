@@ -75,14 +75,21 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
             verts.pop();
         }
         let sources = boundary_sources(tags, &mut i);
-        loops.push(HatchLoop { vertices: verts, outer, boundary_flags: Some(flags), sources });
+        // Stored as the writer writes it: Polyline (2) set (the vertices above are a polyline
+        // whether the path was an edge path or not) and Derived (4) cleared (its pixel size is
+        // not kept, and AutoCAD refuses the bit without one, #3664). Textbox (8) and Outermost
+        // (16) are the file's, External (1) is the loop's `outer`.
+        let stored = 2 | (flags & 1) | (flags & (8 | 16));
+        loops.push(HatchLoop { vertices: verts, outer, boundary_flags: Some(stored), sources });
     }
     curves.left = curves.left.saturating_sub(start_left.saturating_sub(budget.left));
     if budget.cut {
         curves.cut = curves.cut.saturating_add(1);
     }
     let solid = solid || pattern.eq_ignore_ascii_case("SOLID");
-    let (scale, angle) = (t.fd(41, 1.0), t.fd(52, 0.0).to_radians());
+    // A solid fill writes no angle or scale (AutoCAD refuses them there), so defaults are
+    // held here rather than the file's values flipping to them on the first save.
+    let (scale, angle) = if solid { (1.0, 0.0) } else { (t.fd(41, 1.0), t.fd(52, 0.0).to_radians()) };
     // Keep the file's definition lines even for a name the library knows: the library's versions
     // of some patterns (AR-CONC) only approximate AutoCAD's, and drawing them at the file's scale
     // could be hundreds of times denser than the hatch the author saw.
@@ -278,8 +285,14 @@ fn spline_edge(tags: &[Tag], index: &mut usize, vertices: &mut Vec<PolyVertex>, 
             *index += 1;
         }
     }
+    // Fit points are counted by a 97 only when 11-groups follow it (DXF 2010+).
+    // Before that the first 97 after the control points is the boundary-source
+    // count read by [`boundary_sources`]: consuming it here would lose the
+    // loop's sources (and with them, through the DWG bridge, its associativity).
     let mut fit = Vec::new();
-    if get(*index).is_some_and(|tag| tag.code == 97) {
+    let is_fit_count = get(*index).is_some_and(|tag| tag.code == 97)
+        && matches!(get(*index + 1).map(|tag| tag.code), Some(11) | Some(97));
+    if is_fit_count {
         let count = get(*index).map(Tag::i64).unwrap_or(0).clamp(0, 100_000) as usize;
         *index += 1;
         while fit.len() < count && get(*index).is_some_and(|tag| tag.code == 11) {
