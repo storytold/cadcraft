@@ -762,6 +762,13 @@ fn style_label(page: &cadcraft_doc::PageSetup) -> &str {
     if cadcraft_doc::no_plot_style_table(&page.plot_style_table) { "None" } else { page.plot_style_table.as_str() }
 }
 
+/// The plot style table a command stores: an unassigned one is the empty string.
+fn plot_style_param(page: &cadcraft_doc::PageSetup) -> &str {
+    // Why: an unassigned plot style must be serialized as "" to avoid persisting a
+    // literal "None.ctb" table name into the page setup.
+    if cadcraft_doc::no_plot_style_table(&page.plot_style_table) { "" } else { page.plot_style_table.as_str() }
+}
+
 fn area_label(a: &str) -> &str {
     match a {
         "layout" => "Layout",
@@ -1294,7 +1301,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                     "scaleToFit": page.scale_to_fit,
                     "lineweights": page.lineweights,
                     "plotTransparency": page.plot_transparency,
-                    "plotStyleTable": style_label(page),
+                    "plotStyleTable": plot_style_param(page),
                     "plotArea": page.plot_area,
                     "center": page.center,
                 });
@@ -1543,6 +1550,16 @@ mod plot_dialog_tests {
         assert!(page.plot_transparency);
         apply_page_change(&mut st.page, "plotTransparency", &json!(false));
         assert_eq!(plot_params(&st, None)["plotTransparency"], json!(false));
+    }
+
+    #[test]
+    fn an_unassigned_plot_style_is_sent_as_empty() {
+        let mut page = cadcraft_doc::PageSetup::default();
+        assert_eq!(plot_style_param(&page), "", "no table");
+        page.plot_style_table = "None".into();
+        assert_eq!(plot_style_param(&page), "", "the sentinel is no table");
+        page.plot_style_table = "monochrome.ctb".into();
+        assert_eq!(plot_style_param(&page), "monochrome.ctb");
     }
 
     #[test]

@@ -95,6 +95,21 @@ fn a_multi_sheet_plot_resolves_each_sheets_area() {
     assert_eq!(r["pages"], json!(2), "{r}");
 }
 
+/// An explicit window is exactly two corners, or the flat four numbers the DXF stores; any other
+/// length is refused instead of silently using its first two values.
+#[test]
+fn an_explicit_window_needs_exactly_two_corners() {
+    let mut s = session();
+    let dir = TempDir::new("plot-layout-corners");
+    for w in [json!([[0, 0]]), json!([[0, 0], [1, 1], [2, 2]]), json!([0, 0, 1]), json!([0, 0, 1, 1, 2])] {
+        let e = s.execute("plot", &json!({"layout": "Sheet", "plotArea": "window", "window": w})).unwrap_err().to_string();
+        assert!(e.contains("window"), "{w}: {e}");
+    }
+    // Both accepted spellings plot.
+    plot(&mut s, &dir, json!({"layout": "Sheet", "plotArea": "window", "window": [[0, 0], [100, 50]]}));
+    plot(&mut s, &dir, json!({"layout": "Sheet", "plotArea": "window", "window": [0, 0, 100, 50]}));
+}
+
 #[test]
 fn a_layout_never_takes_the_model_limits_area() {
     let mut s = session();

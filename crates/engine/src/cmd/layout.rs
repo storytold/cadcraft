@@ -1171,18 +1171,25 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     Ok(r)
 }
 
-/// A plot window from `window: [[x1, y1], [x2, y2]]`, normalized and validated; `None` when the
-/// request has no window.
+/// A plot window from `window: [[x1, y1], [x2, y2]]` or `[x1, y1, x2, y2]`, normalized and
+/// validated; `None` when the request has no window.
 fn plot_window_param(p: &Value, cmd: &str) -> Result<Option<Bounds2>> {
     let Some(raw) = p.get("window") else { return Ok(None) };
     // Why: an explicit `window` of the wrong type is refused, not read as an omitted one that
     // would fall back to the saved corners.
     let corners = raw.as_array().ok_or_else(|| bad(cmd, "`window` must be [[x1, y1], [x2, y2]]"))?;
-    let [first, second] = corners.as_slice() else {
-        return Err(bad(cmd, "`window` must be [[x1, y1], [x2, y2]]"));
-    };
-    let (Some(a), Some(b)) = (point_value(first), point_value(second)) else {
-        return Err(bad(cmd, "`window` must be [[x1, y1], [x2, y2]]"));
+    // Why: an explicit window needs exactly two diagonal corners to form one unambiguous
+    // bounding box; a flat [x1, y1, x2, y2] is the same rectangle, as the DXF stores it.
+    let (a, b) = match corners.as_slice() {
+        [a, b] => match (point_value(a), point_value(b)) {
+            (Some(a), Some(b)) => (a, b),
+            _ => return Err(bad(cmd, "`window` must be [[x1, y1], [x2, y2]]")),
+        },
+        [x1, y1, x2, y2] => match (x1.as_f64(), y1.as_f64(), x2.as_f64(), y2.as_f64()) {
+            (Some(x1), Some(y1), Some(x2), Some(y2)) => (Vec2::new(x1, y1), Vec2::new(x2, y2)),
+            _ => return Err(bad(cmd, "`window` must be [x1, y1, x2, y2]")),
+        },
+        _ => return Err(bad(cmd, "`window` must have exactly two corners: [[x1, y1], [x2, y2]] or [x1, y1, x2, y2]")),
     };
     cadcraft_render::paper::window_from_corners(a, b).map(Some).map_err(|e| bad(cmd, e))
 }
