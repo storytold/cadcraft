@@ -86,6 +86,49 @@ pub(crate) fn at_elevation(s: &Session, p: Vec2) -> Vec3 {
 /// Apply `edit` to each of `hs` still in the drawing, or to a copy of each when `copy`; an object
 /// on a locked layer is left alone unless it is copied. The handles edited or made.
 fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, edit: impl Fn(&mut Entity)) -> Result<Vec<Handle>> {
+    // A clipped viewport and its boundary transform together (F15): transforming either
+    // carries the other. Partners are gathered before any edit; on a copy, the copied
+    // viewport is repointed at the copied boundary below.
+    let pairs: Vec<(Handle, Handle)> = {
+        let mut pairs = Vec::new();
+        if let Ok(d) = s.doc() {
+            for e in d
+                .model
+                .iter()
+                .chain(d.layouts.iter().flat_map(|l| l.entities.iter()))
+                .chain(d.blocks.values().flat_map(|b| b.entities.iter()))
+            {
+                if let EntityKind::Viewport(v) = &e.kind
+                    && let Some(clip) = v.clip
+                    && (hs.contains(&e.handle) || hs.contains(&clip))
+                {
+                    pairs.push((e.handle, clip));
+                }
+            }
+        }
+        pairs
+    };
+    let mut expanded: Vec<Handle> = hs.to_vec();
+    {
+        let mut seen: std::collections::HashSet<Handle> = expanded.iter().copied().collect();
+        for h in hs {
+            for (vp, clip) in &pairs {
+                let partner = if *vp == *h {
+                    Some(*clip)
+                } else if *clip == *h {
+                    Some(*vp)
+                } else {
+                    None
+                };
+                if let Some(p) = partner
+                    && seen.insert(p)
+                {
+                    expanded.push(p);
+                }
+            }
+        }
+    }
+    let hs: &[Handle] = &expanded;
     let d = s.doc_mut()?;
     let mut out = Vec::new();
     let mut copies = Vec::new();
@@ -111,6 +154,16 @@ fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, edit: impl Fn(&mut 
         }
     }
     if copy && !copies.is_empty() {
+        let map: std::collections::HashMap<Handle, Handle> = copies.iter().copied().collect();
+        for (vp, clip) in &pairs {
+            if let (Some(&new_vp), Some(&new_clip)) = (map.get(vp), map.get(clip)) {
+                d.modify_entity(new_vp, |e| {
+                    if let EntityKind::Viewport(v) = &mut e.kind {
+                        v.clip = Some(new_clip);
+                    }
+                })?;
+            }
+        }
         crate::cmd::groups::replicate_groups_for_copies(d, &copies);
     }
     Ok(out)

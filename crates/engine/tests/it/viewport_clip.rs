@@ -227,6 +227,52 @@ fn hostile_viewport_params_never_panic() {
     }
 }
 
+/// A clipped viewport and its boundary move and scale together (F15): transforming
+/// either one carries the other; copying a clipped viewport copies its boundary and
+/// repoints the copy at the new boundary.
+#[test]
+fn clipped_viewport_and_boundary_transform_together() {
+    let mut s = session();
+    let r = s.execute("mview", &json!({"option": "polygonal", "points": L})).unwrap();
+    let vh = r["viewport"].as_str().unwrap().to_string();
+    let bh = r["boundary"].as_str().unwrap().to_string();
+    let boundary_first = |s: &Session| -> Vec2 {
+        let d = s.doc().unwrap();
+        let h = Handle::parse_hex(&bh).unwrap();
+        match &d.entity(h).unwrap().kind {
+            EntityKind::LwPolyline(p) => p.vertices[0].p,
+            k => panic!("boundary: {k:?}"),
+        }
+    };
+    let before_first = boundary_first(&s);
+    let before_center = viewport(&s, &vh).center.xy();
+
+    // Move the viewport alone: the boundary follows.
+    s.execute("move", &json!({"handles": [vh], "delta": [10, 5]})).unwrap();
+    assert!(boundary_first(&s).near(before_first + Vec2::new(10.0, 5.0), 1e-9), "boundary moved with viewport");
+    assert!(viewport(&s, &vh).center.xy().near(before_center + Vec2::new(10.0, 5.0), 1e-9));
+
+    // Move the boundary alone: the viewport follows.
+    s.execute("move", &json!({"handles": [bh], "delta": [0, 10]})).unwrap();
+    assert!(viewport(&s, &vh).center.xy().near(before_center + Vec2::new(10.0, 15.0), 1e-9), "viewport followed its boundary");
+
+    // Scale the viewport: the boundary scales about the same base.
+    let c0 = viewport(&s, &vh).center.xy();
+    let b0 = boundary_first(&s);
+    s.execute("scale", &json!({"handles": [vh], "base": [0, 0], "factor": 2})).unwrap();
+    assert!(viewport(&s, &vh).center.xy().near(c0 * 2.0, 1e-9));
+    assert!(boundary_first(&s).near(b0 * 2.0, 1e-9), "boundary scaled with viewport");
+
+    // Copy the viewport: the copy gets its own boundary copy, repointed.
+    let r = s.execute("copy", &json!({"handles": [vh], "delta": [500, 0]})).unwrap();
+    let new_vh = r["handles"][0].as_str().unwrap().to_string();
+    let nv = viewport(&s, &new_vh);
+    let nb = nv.clip.expect("copied viewport is clipped");
+    assert_ne!(nb.hex(), bh, "copy has its own boundary");
+    assert!(s.doc().unwrap().entity(nb).is_some(), "copied boundary exists");
+    assert_eq!(viewport(&s, &vh).clip.unwrap().hex(), bh, "original unchanged");
+}
+
 #[test]
 fn polygonal_viewport_menu_item_asks_for_points() {
     let mut s = session();
