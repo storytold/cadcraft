@@ -104,7 +104,9 @@ fn tab(app: &mut CadApp) {
             }
             app.cmd.first_active = Some(app.cmd.buffer.clone());
         }
-    } else if let Some(s) = suggestions_in(&app.session, &app.cmd.buffer).get(app.cmd.suggestion_index().unwrap_or(0)) {
+    } else if !app.session.prompting()
+        && let Some(s) = suggestions_in(&app.session, &app.cmd.buffer).get(app.cmd.suggestion_index().unwrap_or(0))
+    {
         app.cmd.buffer = s.id.clone();
     }
 }
@@ -129,13 +131,12 @@ fn suggestions_in(session: &cadcraft_engine::Session, prefix: &str) -> Vec<Sugge
 /// Matching command names/aliases for AutoComplete. `is_own_command` tells whether a Greek-layout
 /// word is a command of its own rather than the Latin name its keys type.
 fn suggestions(prefix: &str, is_own_command: &dyn Fn(&str) -> bool) -> Vec<Suggestion> {
-    let global = prefix.starts_with('_');
     let prefix = prefix.trim_start_matches('_');
     if prefix.is_empty() || prefix.contains(' ') {
         return Vec::new();
     }
     // A dashed alias such as -LAYER must complete to its command-line spelling.
-    let completion = |id: &str, spelling: &str| (if global && spelling.starts_with('-') { spelling } else { id }).to_ascii_uppercase();
+    let completion = |id: &str, spelling: &str| (if spelling.starts_with('-') { spelling } else { id }).to_ascii_uppercase();
     // Typed with the Greek keyboard layout (ΛΙΝ), it completes as the Latin name (LINE), unless the word
     // as typed already names a command, alias or LISP command: that is what Enter runs.
     let typed = prefix.to_ascii_lowercase();
@@ -1158,14 +1159,30 @@ mod autocomplete_tests {
         app.session.cancel();
 
         let ctx = keyboard_context(&mut app);
-        app.cmd.buffer = "_-lay".into();
-        frame(&mut app, &ctx, vec![key(Key::Tab, M::NONE)]);
-        assert_eq!(app.cmd.buffer, "-LAYER");
+        frame(&mut app, &ctx, vec![egui::Event::Text("_-lay".into())]);
+        let release = egui::Event::Key { key: Key::Tab, physical_key: None, pressed: false, repeat: false, modifiers: M::NONE };
+        for _ in 0..2 {
+            frame(&mut app, &ctx, vec![key(Key::Tab, M::NONE), release.clone()]);
+            assert_eq!(app.cmd.buffer, "-LAYER");
+        }
         frame(&mut app, &ctx, vec![key(Key::Enter, M::NONE)]);
         assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("layer"));
         assert_eq!(app.cmdline("New"), None);
         assert_eq!(app.cmdline("_field_notes"), None);
         assert!(app.session.doc().unwrap().layer("_field_notes").is_some());
+    }
+
+    #[test]
+    fn tab_keeps_a_layer_name_that_matches_a_command_alias() {
+        let mut app = app();
+        assert_eq!(app.cmdline("_-LAYER"), None);
+        assert_eq!(app.cmdline("New"), None);
+        let ctx = keyboard_context(&mut app);
+        frame(&mut app, &ctx, vec![egui::Event::Text("_la".into())]);
+        frame(&mut app, &ctx, vec![key(Key::Tab, egui::Modifiers::NONE)]);
+        assert_eq!(app.cmd.buffer, "_la");
+        frame(&mut app, &ctx, vec![key(Key::Enter, egui::Modifiers::NONE)]);
+        assert!(app.session.doc().unwrap().layer("_la").is_some());
     }
 
     #[test]
@@ -1176,6 +1193,12 @@ mod autocomplete_tests {
             submit(&mut app);
             assert_eq!(app.ui.dialog.as_deref(), Some("layers"));
         }
+        let mut app = app();
+        app.cmd.buffer = "_lay".into();
+        tab(&mut app);
+        assert_eq!(app.cmd.buffer, "LAYER");
+        submit(&mut app);
+        assert_eq!(app.ui.dialog.as_deref(), Some("layers"));
     }
 
     #[test]
