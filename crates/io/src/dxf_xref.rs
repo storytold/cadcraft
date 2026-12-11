@@ -35,10 +35,32 @@ pub(crate) fn saved_view(d: &Drawing) -> Option<Drawing> {
             Arc::make_mut(b).entities = Default::default();
         }
     }
-    // The linetypes of its layers stay too: a LAYER record names one that the file must have
-    // (a DWG keeps the reference by handle, and falls back to Continuous without it).
-    v.linetypes.retain(|t| !dependent(&t.name) || v.layers.iter().any(|l| l.linetype.eq_ignore_ascii_case(&t.name)));
-    v.text_styles.retain(|t| !dependent(&t.name));
+    // The linetypes of its layers and of its entities stay too: a LAYER or entity
+    // record names one that the file must have (a DWG keeps the reference by
+    // handle, and falls back without it).
+    let used_linetypes: std::collections::HashSet<String> = v
+        .layers
+        .iter()
+        .map(|l| l.linetype.to_ascii_uppercase())
+        .chain(
+            std::iter::once(&v.model)
+                .chain(v.layouts.iter().map(|l| &l.entities))
+                .chain(v.blocks.values().map(|b| &b.entities))
+                .flat_map(|s| s.iter())
+                .map(|e| e.common.linetype.to_ascii_uppercase()),
+        )
+        .collect();
+    v.linetypes.retain(|t| !dependent(&t.name) || used_linetypes.contains(&t.name.to_ascii_uppercase()));
+    // Text styles the kept linetypes' embedded text/shape elements reference
+    // stay too, for the same reason (corpus aruba: `...|Standard` shape styles).
+    let used_styles: std::collections::HashSet<String> = v
+        .linetypes
+        .iter()
+        .flat_map(|l| l.pattern.iter())
+        .filter_map(|e| e.style.as_deref())
+        .map(|s| s.trim().to_ascii_uppercase())
+        .collect();
+    v.text_styles.retain(|t| !dependent(&t.name) || used_styles.contains(&t.name.to_ascii_uppercase()));
     v.dim_styles.retain(|t| !dependent(&t.name));
     v.mleader_styles.retain(|t| !dependent(&t.name));
     v.table_styles.retain(|t| !dependent(&t.name));
