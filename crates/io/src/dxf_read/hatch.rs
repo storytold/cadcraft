@@ -55,6 +55,8 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
     let pattern = t.s(2).unwrap_or_else(|| "SOLID".into());
     let solid = t.i(70).unwrap_or(0) == 1;
     let n_loops = t.i(91).unwrap_or(0).clamp(0, 100_000) as usize;
+    // A Derived (4) loop bit is only writable with the hatch's pixel size (group 47).
+    let has_pixel = t.f(47).is_some_and(|size| size.is_finite() && size > 0.0);
     let mut budget = EdgeBudget { left: curves.left.min(MAX_HATCH_CURVE_POINTS), cut: false };
     let start_left = budget.left;
     let mut loops = Vec::new();
@@ -75,14 +77,22 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
             verts.pop();
         }
         let sources = boundary_sources(tags, &mut i);
-        loops.push(HatchLoop { vertices: verts, outer, boundary_flags: Some(flags), sources });
+        // Stored as the writer writes it: Polyline (2) set (the vertices above are a polyline
+        // whether the path was an edge path or not) and Derived (4) kept only when the hatch
+        // brought its pixel size (group 47) with it — without one AutoCAD refuses the bit,
+        // and the writer clears it too (#3664, #3972). Textbox (8) and Outermost (16) are
+        // the file's, External (1) is the loop's `outer`.
+        let stored = 2 | (flags & 1) | (flags & (8 | 16)) | if has_pixel { flags & 4 } else { 0 };
+        loops.push(HatchLoop { vertices: verts, outer, boundary_flags: Some(stored), sources });
     }
     curves.left = curves.left.saturating_sub(start_left.saturating_sub(budget.left));
     if budget.cut {
         curves.cut = curves.cut.saturating_add(1);
     }
     let solid = solid || pattern.eq_ignore_ascii_case("SOLID");
-    let (scale, angle) = (t.fd(41, 1.0), t.fd(52, 0.0).to_radians());
+    // A solid fill writes no angle or scale (AutoCAD refuses them there), so defaults are
+    // held here rather than the file's values flipping to them on the first save.
+    let (scale, angle) = if solid { (1.0, 0.0) } else { (t.fd(41, 1.0), t.fd(52, 0.0).to_radians()) };
     // Keep the file's definition lines even for a name the library knows: the library's versions
     // of some patterns (AR-CONC) only approximate AutoCAD's, and drawing them at the file's scale
     // could be hundreds of times denser than the hatch the author saw.
@@ -281,8 +291,19 @@ fn spline_edge(tags: &[Tag], index: &mut usize, vertices: &mut Vec<PolyVertex>, 
             *index += 1;
         }
     }
+    // Fit points are counted by a 97 only when 11-groups follow it (DXF 2010+).
+    // Before that the first 97 after the control points is the boundary-source
+    // count read by [`boundary_sources`]: consuming it here would lose the
+    // loop's sources (and with them, through the DWG bridge, its associativity).
     let mut fit = Vec::new();
-    if get(*index).is_some_and(|tag| tag.code == 97) {
+    let is_fit_count = get(*index).is_some_and(|tag| tag.code == 97)
+        && (matches!(get(*index + 1).map(|tag| tag.code), Some(11) | Some(97))
+            // An explicit zero fit count followed by the next edge: consuming
+            // it here keeps it from being read as a zero boundary-source
+            // count that truncates the loop.
+            || (get(*index).is_some_and(|tag| tag.i64() == 0)
+                && matches!(get(*index + 1).map(|tag| tag.code), Some(72) | Some(93))));
+    if is_fit_count {
         let count = get(*index).map(Tag::i64).unwrap_or(0).clamp(0, 100_000) as usize;
         *index += 1;
         while fit.len() < count && get(*index).is_some_and(|tag| tag.code == 11) {
