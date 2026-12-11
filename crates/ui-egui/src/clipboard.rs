@@ -45,13 +45,13 @@ pub fn mirror(app: &CadApp, ctx: &egui::Context) {
 pub enum ShortcutAction {
     Command(&'static str),
     PasteTable(String),
-    /// A picture on the system clipboard (a screenshot), as PNG file contents.
+    /// A picture on the system clipboard: a screenshot as PNG file contents, or the enhanced metafile a program copied.
     PasteImage(Vec<u8>),
 }
 
 /// The actions the Cut/Copy/Paste events of this frame ask for. Pasted DXF text that isn't our
 /// own last copy (another CADCraft's) becomes the clipboard first; non-DXF tab-separated table text
-/// starts `pastetable`.
+/// starts `pastetable`, unless the clipboard holds a picture beside it (then the picture is pasted).
 ///
 /// `fired` holds the events a floating panel's window ran as framework commands ([`CadApp::queue_fired_edits`]); they
 /// come before this window's own.
@@ -86,26 +86,25 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                 if held.is_none() && answered.is_some() {
                     continue;
                 }
+                // Text that is not ours (cells copied in a spreadsheet come with text and a picture) while there is nothing
+                // to paste from the drawing: the picture on the clipboard, when it has one. It comes before the table, so
+                // cells keep the look they had in the program they came from; a setting that lets the user pick the table
+                // would go here.
+                if !is_dxf
+                    && !shift
+                    && app.session.clipboard.is_empty()
+                    && held.as_ref().is_none_or(|p| p.id == "pasteclip")
+                    && let Some(picture) = system_picture_data(&text)
+                {
+                    out.push(ShortcutAction::PasteImage(picture));
+                    continue;
+                }
                 if !is_dxf
                     && !shift
                     && cadcraft_engine::cmd::table::is_tsv_table(&text)
                     && (held.is_none() || held.as_ref().is_some_and(|p| p.id == "pasteclip"))
                 {
                     out.push(ShortcutAction::PasteTable(text));
-                    continue;
-                }
-                // Text that is not ours (cells copied in a spreadsheet come with text and a picture) while there is nothing
-                // to paste from the drawing: the picture on the clipboard, when it has one.
-                if !is_dxf
-                    && !shift
-                    && app.session.clipboard.is_empty()
-                    && held.as_ref().is_none_or(|p| p.id == "pasteclip")
-                    // Cells copied in a spreadsheet are several lines or columns of text; the clipboard is not read for
-                    // a picture beside one word.
-                    && text.contains(['\t', '\n'])
-                    && let Some(png) = system_picture().and_then(|i| png_of(&i))
-                {
-                    out.push(ShortcutAction::PasteImage(png));
                     continue;
                 }
                 // A paste asked for from a menu or the command line is the command that was held.
@@ -119,9 +118,26 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                 // Ctrl+V with a picture on the clipboard: not text, so no `Paste` comes with it. It can also answer a held
                 // paste (a menu Paste asked the window for the clipboard): that request is done, so its timeout does not
                 // run `pasteclip` over the picture's prompt.
-                take_answer(app);
-                match png_of(&image) {
-                    Some(png) => out.push(ShortcutAction::PasteImage(png)),
+                let (answered, held) = take_answer(app);
+                // An answer to a request already given up on (Escape) starts nothing, as for text.
+                if held.is_none() && answered.is_some() {
+                    continue;
+                }
+                // A paste asked for by another command (paste as a block, paste at the original place) stays that command,
+                // as when text answers it: the picture is the clipboard's for the ordinary Paste only.
+                match held {
+                    Some(p) if p.id != "pasteclip" => {
+                        match p.line {
+                            Some(_) => run_now(app, p),
+                            None => out.push(ShortcutAction::Command(p.id)),
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+                // A metafile on the clipboard beside the bitmap is the picture, as when text comes with it.
+                match system_metafile().filter(|m| cadcraft_doc::ole_is_metafile(m)).or_else(|| png_of(&image)) {
+                    Some(picture) => out.push(ShortcutAction::PasteImage(picture)),
                     None => app.session.echo("The picture on the clipboard can't be pasted.".to_string()),
                 }
             }
@@ -143,14 +159,54 @@ fn take_answer(app: &mut CadApp) -> (Option<u64>, Option<Pending>) {
     (answered, held)
 }
 
-/// The picture on the system clipboard next to its text, if it has one.
+/// What a paste beside `text` puts in the drawing when the clipboard also holds a picture: the enhanced metafile a program
+/// copied (vector art, kept as it is), else the bitmap of cells copied in a spreadsheet (several lines or columns of
+/// text; the clipboard is not read for a picture beside one word).
+fn system_picture_data(text: &str) -> Option<Vec<u8>> {
+    // The unit tests do not read the real clipboard: the picture is the one a test put there.
+    #[cfg(test)]
+    {
+        let _ = text;
+        tests::PICTURE.with(|p| p.borrow().clone())
+    }
+    #[cfg(not(test))]
+    {
+        system_metafile()
+            .filter(|m| cadcraft_doc::ole_is_metafile(m))
+            .or_else(|| if text.contains(['\t', '\n']) { system_picture().and_then(|i| png_of(&i)) } else { None })
+    }
+}
+
+/// The enhanced metafile on the system clipboard, read through `craft-platform` (Windows holds it as a handle), at most
+/// [`MAX_METAFILE_BYTES`] long.
 #[cfg(not(target_arch = "wasm32"))]
+fn system_metafile() -> Option<Vec<u8>> {
+    use craft_platform::clipboard::{Clipboard, ClipboardLimits, EMF, SystemClipboard};
+    let limits = ClipboardLimits { image_bytes: MAX_METAFILE_BYTES, ..ClipboardLimits::DEFAULT };
+    let mut clipboard = Clipboard::new(SystemClipboard::new()).limits(limits);
+    if !clipboard.has(&[EMF]) {
+        return None;
+    }
+    clipboard.read(&[EMF]).ok().flatten().map(|flavor| flavor.data)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn system_metafile() -> Option<Vec<u8>> {
+    None
+}
+
+/// The most bytes of a metafile read from the clipboard.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_METAFILE_BYTES: u64 = 64 << 20;
+
+/// The picture on the system clipboard next to its text, if it has one.
+#[cfg(all(not(target_arch = "wasm32"), not(test)))]
 fn system_picture() -> Option<egui::ColorImage> {
     let image = arboard::Clipboard::new().ok()?.get_image().ok()?;
     Some(egui::ColorImage::from_rgba_unmultiplied([image.width, image.height], &image.bytes))
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(test)))]
 fn system_picture() -> Option<egui::ColorImage> {
     None
 }
@@ -374,5 +430,41 @@ mod picture_size_tests {
         assert!(!fits([20_000, 20_000]));
         assert!(!fits([usize::MAX, 2]), "the size does not overflow");
         assert!(!fits([0, 5]));
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::cell::RefCell;
+
+    use cadcraft_engine::Session;
+
+    use super::{ShortcutAction, shortcut_actions};
+    use crate::{CadApp, Services};
+
+    thread_local! {
+        /// The picture the clipboard holds beside the text in a test (the real clipboard is not read).
+        pub(crate) static PICTURE: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
+    }
+
+    fn pasted(text: &str, picture: Option<Vec<u8>>) -> Vec<ShortcutAction> {
+        PICTURE.with(|p| *p.borrow_mut() = picture);
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput { events: vec![egui::Event::Paste(text.into())], ..Default::default() });
+        let out = shortcut_actions(&mut app, &ctx, Vec::new());
+        let mut frame = ctx.end_pass();
+        frame.textures_delta.clear();
+        PICTURE.with(|p| *p.borrow_mut() = None);
+        out
+    }
+
+    #[test]
+    fn cells_copied_with_a_picture_paste_the_picture_and_without_one_the_table() {
+        let cells = "A\tB\n1\t2";
+        let with = pasted(cells, Some(vec![1, 2, 3]));
+        assert_eq!(with, vec![ShortcutAction::PasteImage(vec![1, 2, 3])], "the picture comes before the table");
+        let without = pasted(cells, None);
+        assert_eq!(without, vec![ShortcutAction::PasteTable(cells.to_string())]);
     }
 }

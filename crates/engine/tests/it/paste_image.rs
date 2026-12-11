@@ -219,3 +219,44 @@ fn a_one_pixel_high_picture_too_large_for_the_tables_is_stored_smaller_and_a_col
     assert!(e.to_string().contains("too small or too large"), "{e}");
     assert_eq!(frames(&s).len(), 1);
 }
+
+#[test]
+fn a_metafile_from_the_clipboard_is_kept_as_it_is_and_shown_as_a_picture() {
+    hooks();
+    let source = crate::ole_picture::frame(crate::ole_picture::EMF_HEX);
+    let emf = cadcraft_engine::doc::ole_emf_bytes(&cadcraft_engine::doc::ole_data(&source.tags, usize::MAX)).expect("a metafile");
+    let mut s = Session::new();
+    s.start_paste_image(&emf).unwrap();
+    s.input(Input::Point(Vec2::new(3.0, 4.0))).unwrap();
+    let all = frames(&s);
+    assert_eq!(all.len(), 1);
+    assert!(all[0].is_ole_frame());
+    let kept = cadcraft_engine::doc::ole_emf_bytes(&cadcraft_engine::doc::ole_data(&all[0].tags, usize::MAX));
+    assert_eq!(kept.as_deref(), Some(emf.as_slice()), "the object holds the metafile itself, not a bitmap of it");
+    assert!(s.doc().unwrap().rasters.get_ole(key(&s)).is_some(), "it is shown at once");
+}
+
+#[test]
+fn a_metafile_the_drawing_would_not_read_back_is_not_pasted() {
+    hooks();
+    let source = crate::ole_picture::frame(crate::ole_picture::EMF_HEX);
+    let mut emf = cadcraft_engine::doc::ole_emf_bytes(&cadcraft_engine::doc::ole_data(&source.tags, usize::MAX)).expect("a metafile");
+    // A version no metafile has: shown now, it would vanish when the drawing is opened again.
+    emf[44..48].copy_from_slice(&7u32.to_le_bytes());
+    let mut s = Session::new();
+    assert!(s.start_paste_image(&emf).is_err());
+    assert!(frames(&s).is_empty());
+}
+
+#[test]
+fn a_picture_whose_bitmap_the_drawing_could_not_read_back_is_stored_smaller_and_shown() {
+    hooks();
+    let mut s = Session::new();
+    // 7000 x 7000 pixels: its bitmap is over what is read back from an object (128 MB), though it fits the file format.
+    let big = cadcraft_io::raster::encode_png(&Raster::new(7000, 7000, vec![200; 7000 * 7000 * 4]).unwrap()).unwrap();
+    let r = s.execute("pasteimage", &json!({ "data": base64_encode(&big), "at": [0, 0], "width": 10 })).unwrap();
+    assert_eq!(r["pixels"][0].as_f64(), Some(7000.0));
+    assert!(r["stored"][0].as_f64().unwrap() < 7000.0, "stored smaller: {}", r["stored"]);
+    assert_eq!(frames(&s).len(), 1);
+    assert!(s.state().unwrap().doc.rasters.get_ole(key(&s)).is_some(), "the picture is shown");
+}
