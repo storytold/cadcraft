@@ -589,6 +589,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
         lineweights,
         view_height: 0.0,
         plot_style_table,
+        plot_scale: 1.0,
         view: None,
         on_screen: false,
         skip_viewport: None,
@@ -603,9 +604,13 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     let tolerance = if tol.is_finite() && tol > 0.0 { tol } else { ropts.tolerance };
     // Relative point sizes follow the plotted window (else the extents).
     let view_height = window.map(|w| w.height()).unwrap_or(0.0);
-    let list = cadcraft_render::build_plot(d, space, &cadcraft_render::Options { tolerance, view_height, ..ropts });
+    // Fitted to the extents, the scale is only known once the list is built: see `fitted_pens`.
+    let fitted = fit && window.is_none();
+    let opts = cadcraft_render::Options { tolerance, view_height, plot_scale: if fitted { 1.0 } else { est }, ..ropts };
+    let list = cadcraft_render::build_plot(d, space, &opts);
     let b = window.unwrap_or(list.bounds);
     let s = plot_scale(&b, &sheet, fit, o.scale);
+    let list = if fitted { fitted_pens(d, space, &opts, list, s) } else { list };
     // A layout plotted over a window is placed like model space: the window on the printable area.
     let placed = fit || window.is_some() || matches!(space, Space::Model);
     let map = if placed {
@@ -632,6 +637,26 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     }
     let links = links(&list, &map, &clip_pt, links_to);
     Ok(SheetPage { media, list, map, clip_pt, layers, links, label: sheet_name(space) })
+}
+
+/// `list`, a layout fitted to its extents, with its plot style pens drawn for the fitted scale
+/// `s`. A layout's pens become outlines during the build, before its bounds give the scale, so
+/// the layout is built again; the caller keeps the first build's bounds, scale and placement.
+/// Nothing is rebuilt for model space, at 1:1, or when no style of the table shapes a pen.
+pub(crate) fn fitted_pens(
+    d: &Drawing,
+    space: &Space,
+    opts: &cadcraft_render::Options,
+    list: cadcraft_render::DisplayList,
+    s: f64,
+) -> cadcraft_render::DisplayList {
+    let shaped = opts.plot_style_table.as_ref().is_some_and(|t| t.styles.iter().any(|p| !cadcraft_render::pen::Pen::of(p).is_object()));
+    if !space.is_paper() || !shaped || (s - 1.0).abs() <= 1e-9 {
+        return list;
+    }
+    // Two lists of a large layout need not fit in memory together.
+    drop(list);
+    cadcraft_render::build_plot(d, space, &cadcraft_render::Options { plot_scale: s, ..opts.clone() })
 }
 
 /// Source and destination origins for the shared model-space PDF/PNG placement behavior.
@@ -1102,6 +1127,63 @@ mod saved_setup_tests {
         assert!((m.s - want).abs() < 1e-9, "scale {} not {want}", m.s);
         assert!(m.from.dist(Vec2::new(428.0, 297.0)) < 1e-9, "window centre, got {:?}", m.from);
         assert!(m.to.dist(Vec2::new(148.5, 105.0)) < 1e-9, "page centre, got {:?}", m.to);
+    }
+
+    /// A layout fitted to its extents draws its plot style pens for the fitted scale: a square-ended
+    /// 1 mm line on the layout and one through a viewport are outlined, and as thick on the page
+    /// when the fit enlarges the layout twice as much.
+    #[test]
+    fn a_fitted_layouts_pens_are_outlined_at_the_fitted_scale() {
+        use cadcraft_doc::{EndStyle, PlotStyle, PlotStyleTable, Viewport};
+        // Thickness on the page (points) of each red outline, lowest first.
+        let thickness_pt = |size: f64| {
+            let mut d = Drawing::new_metric();
+            let mut l = Layout::new("L1", 3);
+            l.page = PageSetup {
+                width_mm: 297.0,
+                height_mm: 210.0,
+                landscape: true,
+                plot_area: "extents".into(),
+                scale_to_fit: true,
+                plot_style_table: "pens.ctb".into(),
+                lineweights: true,
+                ..PageSetup::default()
+            };
+            d.layouts.push(l);
+            let pens = |i| (i == 1).then(|| PlotStyle { lineweight: Some(100), end: EndStyle::Square, ..PlotStyle::default() });
+            d.plot_style_tables.push(PlotStyleTable::color_dependent("pens.ctb", "", pens));
+            let sp = Space::Paper("L1".into());
+            let red = || Common { color: cadcraft_color::Color::Index(1), ..Default::default() };
+            let line = |y: f64| EntityKind::Line(Line { a: Vec3::new(2.0 * size, y * size, 0.0), b: Vec3::new(6.0 * size, y * size, 0.0) });
+            d.add(&sp, red(), line(1.0)).unwrap();
+            d.add(&Space::Model, red(), line(5.0)).unwrap();
+            // The frame is the layout's extents and shows the model 1:1: both lines are well inside it.
+            let vp = Viewport {
+                center: Vec3::new(4.0 * size, 3.5 * size, 0.0),
+                width: 8.0 * size,
+                height: 7.0 * size,
+                view_center: Vec2::new(4.0 * size, 3.5 * size),
+                view_height: 7.0 * size,
+                id: 2,
+                ..Viewport::default()
+            };
+            d.add(&sp, Common::default(), EntityKind::Viewport(vp)).unwrap();
+            let page = sheet(&d, &sp, &PdfOptions::default(), &[]).unwrap();
+            let outlines = page.list.prims.iter().filter(|p| matches!(p.kind, Kind::Tris) && p.color.0 > 200 && p.color.1 < 80);
+            let mut spans: Vec<(f64, f64)> = outlines
+                .map(|p| {
+                    let ys = page.list.points(p).iter().map(|q| page.map.pt(*q).y);
+                    ys.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), y| (lo.min(y), hi.max(y)))
+                })
+                .collect();
+            spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+            spans.iter().map(|(lo, hi)| hi - lo).collect::<Vec<f64>>()
+        };
+        let (large, small) = (thickness_pt(1.0), thickness_pt(2.0));
+        assert_eq!((large.len(), small.len()), (2, 2), "both lines are outlined: {large:?}, {small:?}");
+        for (a, b) in large.iter().zip(&small) {
+            assert!(*a > 0.0 && (a - b).abs() < 0.05 * a, "{large:?} pt against {small:?} pt at half the scale");
+        }
     }
 
     /// The options still win: `fit: false` is the plain 1:1 plot, and a `scale` is used as given.
