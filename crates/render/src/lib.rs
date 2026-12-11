@@ -9,6 +9,7 @@
 
 pub mod clip;
 mod dim;
+pub mod emf;
 mod fill;
 mod hatch;
 mod linetype;

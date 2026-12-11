@@ -933,6 +933,8 @@ dependencies = [
  "cadcraft-fonts",
  "cadcraft-geom",
  "craft-image-codecs",
+ "craft-metafile",
+ "kurbo",
  "lyon_tessellation",
  "rayon",
  "serde_json",
@@ -1718,6 +1720,17 @@ dependencies = [
  "craft-tiff",
  "quick-xml 0.41.0",
  "serde",
+]
+
+[[package]]
+name = "craft-metafile"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=05c38ceb1cfd1c7ef14b5b625de06e96c4c1f391#05c38ceb1cfd1c7ef14b5b625de06e96c4c1f391"
+dependencies = [
+ "encoding_rs",
+ "image",
+ "kurbo",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

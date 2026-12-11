@@ -12,6 +12,10 @@ const MAX_STREAM: u64 = 128 << 20;
 /// The most directory entries a picture's compound file may have (it holds one stream or so).
 const MAX_ENTRIES: usize = 4096;
 
+fn u32_at(b: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(b.get(at..at.checked_add(4)?)?.try_into().ok()?))
+}
+
 /// The stream `name` of the compound file in `data` (found within the first bytes: the OLE data
 /// has a header of its own before it).
 fn stream(data: &[u8], name: &str) -> Option<Vec<u8>> {
@@ -21,6 +25,25 @@ fn stream(data: &[u8], name: &str) -> Option<Vec<u8>> {
     (0..data.len().min(SEARCH))
         .filter(|&i| data.get(i..i + 8) == Some(&SIGNATURE[..]))
         .find_map(|start| CompoundFile::open_with(data.get(start..)?, limits).ok()?.read_path_capped(name, MAX_STREAM).ok())
+}
+
+/// The Enhanced Metafile of an OLE object whose data is `data`, when it holds one (what office
+/// programs store for a pasted cell range or text); `None` for any other content.
+pub fn emf_bytes(data: &[u8]) -> Option<Vec<u8>> {
+    let contents = stream(data, "CONTENTS")?;
+    // The metafile starts with its header record (type 1) and has " EMF" at offset 40; some
+    // writers put a size field in front of it.
+    let at = (0..contents.len().min(16))
+        .find(|&i| contents.get(i..i + 4) == Some(&[1, 0, 0, 0][..]) && contents.get(i + 40..i + 44) == Some(&b" EMF"[..]))?;
+    let emf = contents.get(at..)?;
+    is_metafile(emf).then(|| emf.to_vec())
+}
+
+/// Whether `emf` is an Enhanced Metafile: its header record (type 1) is there whole, with the signature and the version
+/// every metafile carries. A stream that only has the type and the signature in the right places is not one.
+pub fn is_metafile(emf: &[u8]) -> bool {
+    let header = u32_at(emf, 4).and_then(|h| usize::try_from(h).ok()).is_some_and(|h| h >= 88 && h <= emf.len());
+    u32_at(emf, 0) == Some(1) && emf.get(40..44) == Some(&b" EMF"[..]) && header && u32_at(emf, 44) == Some(0x0001_0000)
 }
 
 /// The picture of an OLE object whose data is `data` (its 310 groups' bytes) as a BMP file, when it
@@ -115,5 +138,32 @@ mod tests {
             assert_eq!(bitmap_file(&full[..n]), None, "cut at {n} of {}", full.len());
         }
         assert_eq!(bitmap_file(&full[..full.len() - 600]), None);
+    }
+    /// A metafile header record of 88 bytes with the signature and version every metafile carries.
+    fn emf_header() -> Vec<u8> {
+        let mut h = vec![0u8; 88];
+        h[0..4].copy_from_slice(&1u32.to_le_bytes());
+        h[4..8].copy_from_slice(&88u32.to_le_bytes());
+        h[40..44].copy_from_slice(&0x464D_4520u32.to_le_bytes());
+        h[44..48].copy_from_slice(&0x0001_0000u32.to_le_bytes());
+        h
+    }
+
+    #[test]
+    fn a_metafile_is_found_with_or_without_the_size_field_some_writers_put_in_front() {
+        let emf = emf_header();
+        assert_eq!(emf_bytes(&ole(&emf)), Some(emf.clone()));
+        let mut sized = (emf.len() as u32).to_le_bytes().to_vec();
+        sized.extend_from_slice(&emf);
+        assert_eq!(emf_bytes(&ole(&sized)), Some(emf));
+    }
+
+    #[test]
+    fn a_stream_that_only_looks_like_a_metafile_is_not_one() {
+        assert_eq!(emf_bytes(&ole(&dib(4, 3))), None);
+        let mut no_version = emf_header();
+        no_version[46] = 0;
+        assert_eq!(emf_bytes(&ole(&no_version)), None);
+        assert_eq!(emf_bytes(&ole(&emf_header()[..60])), None, "the header record is cut short");
     }
 }
