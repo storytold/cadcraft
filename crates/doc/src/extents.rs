@@ -89,8 +89,12 @@ pub fn ole_data(tags: &[crate::RawTag], limit: usize) -> Vec<u8> {
 pub fn ole_key(tags: &[crate::RawTag]) -> Option<crate::OleKey> {
     use std::hash::Hasher;
     let hex = || data_groups(tags).map(|t| t.value.trim().as_bytes());
-    let starts_with_file = hex().flatten().copied().take(16).map(|b| b.to_ascii_uppercase()).eq(b"D0CF11E0A1B11AE1".iter().copied());
-    let mut skip = if starts_with_file { 0 } else { 2 * (OLE_HEADER + OLE_CORNERS * 8) };
+    // The reader finds the compound file wherever its signature is in the first bytes. One that starts inside what
+    // would be the corners has none, and every byte of the data counts.
+    let corners = 2 * (OLE_HEADER + OLE_CORNERS * 8);
+    let head: Vec<u8> = hex().flatten().copied().take(corners + 16).map(|b| b.to_ascii_uppercase()).collect();
+    let starts_with_file = (0..corners.min(head.len())).step_by(2).any(|i| head.get(i..i + 16) == Some(&b"D0CF11E0A1B11AE1"[..]));
+    let mut skip = if starts_with_file { 0 } else { corners };
     let mut hasher = std::hash::DefaultHasher::new();
     let mut length = 0usize;
     for s in hex() {
@@ -1818,6 +1822,9 @@ mod ole_key_tests {
 
     #[test]
     fn data_that_starts_with_a_compound_file_is_hashed_whole() {
+        // Also when the signature is a few bytes in (the reader finds it there): the header is hashed too.
+        let late = |dir: &str| format!("8055D0CF11E0A1B11AE1{}{dir}{}", "00".repeat(40), "11".repeat(200));
+        assert_ne!(ole_picture_key(&tags(&late("01000000"))), ole_picture_key(&tags(&late("02000000"))));
         // The bytes a frame's corners would take are a compound file's header here (the directory start among them).
         let file = |dir: &str| format!("D0CF11E0A1B11AE1{}{dir}{}", "00".repeat(40), "11".repeat(200));
         assert_ne!(ole_picture_key(&tags(&file("01000000"))), ole_picture_key(&tags(&file("02000000"))));
