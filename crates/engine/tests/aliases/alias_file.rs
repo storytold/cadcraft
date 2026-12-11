@@ -1,8 +1,7 @@
 //! The user's command alias file (#552): ALIASEDIT loads a `.pgp`-style file (`ALIAS, *COMMAND`)
 //! whose aliases add to or override the built-in ones; REINIT reads it again. The aliases are
-//! process-wide, so these tests run one at a time.
+//! process-wide, so these tests run one at a time (the binary's one lock, `main.rs`).
 
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use cadcraft_engine::Session;
@@ -10,11 +9,10 @@ use cadcraft_engine::cmd::file::MAX_ALIASES;
 use cadcraft_engine::cmd::resolve_alias;
 use serde_json::json;
 
+use crate::ONE_AT_A_TIME;
 use crate::temp_dir;
 
 use temp_dir::TempDir;
-
-static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 const PGP: &str = "\
 ; my own aliases

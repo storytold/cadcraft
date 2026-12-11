@@ -126,6 +126,7 @@ fn sample() -> Drawing {
             origin: Vec2::ZERO,
             background: None,
             pattern_lines: Vec::new(),
+            pixel_size: None,
         }),
     )
     .unwrap();
@@ -3474,6 +3475,7 @@ fn gradient_sample() -> (Drawing, Vec<Option<Gradient>>) {
             origin: Vec2::ZERO,
             background: None,
             pattern_lines: Vec::new(),
+            pixel_size: None,
         };
         d.add(&Space::Model, Common::default(), EntityKind::Hatch(h)).unwrap();
     }
@@ -5273,8 +5275,8 @@ fn proxies_take_the_layout_of_the_version_written() {
     // R2000: no 161/162 (ODA and BricsCAD refused the file), the data size is 93.
     assert_eq!(own(Version::R2000), "90 91 95 70 93 310 94");
     assert_eq!(own(Version::R2007), "90 91 95 70 96 93 310 94");
-    assert_eq!(own(Version::R2010), "90 91 95 70 162 161 310 94");
-    assert_eq!(own(Version::R2018), "90 91 71 97 70 162 161 310 94");
+    assert_eq!(own(Version::R2010), "90 91 95 70 162 160 161 310 94");
+    assert_eq!(own(Version::R2018), "90 91 71 97 70 162 160 161 310 94");
 }
 
 #[test]
