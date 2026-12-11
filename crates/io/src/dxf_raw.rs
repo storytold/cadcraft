@@ -2277,12 +2277,15 @@ fn plan_unknown(
     let mut stores: Vec<(&cadcraft_doc::EntityStore, Option<String>, bool, Option<usize>, &str)> = Vec::new();
     let model_end = layouts.first().and_then(|l| first_at(&l.entities)).or(ents_end);
     stores.push((&d.model, br("*Model_Space"), false, model_end, "ENTITIES"));
+    // The final allocated names, as the writer's block plan emitted them: a layout read
+    // under a numbered name (`*PAPER_SPACE229`) keeps it, and raw entities follow it there.
+    let names = cadcraft_doc::Layout::block_record_names(&layouts);
     for (i, l) in layouts.iter().enumerate() {
         if i == 0 {
             stores.push((&l.entities, br("*Paper_Space"), true, ents_end, "ENTITIES"));
         } else {
-            let name = format!("*Paper_Space{}", i - 1);
-            stores.push((&l.entities, br(&name), true, endblk(&name), "BLOCKS"));
+            let name = &names[i];
+            stores.push((&l.entities, br(name), true, endblk(name), "BLOCKS"));
         }
     }
     for b in d.blocks.values() {

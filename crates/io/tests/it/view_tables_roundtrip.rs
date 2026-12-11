@@ -3,7 +3,7 @@
 //! configurations (#463).
 
 use cadcraft_doc::geom::Vec2;
-use cadcraft_doc::{Drawing, NamedView, VportConfig, VportTile};
+use cadcraft_doc::{Common, Drawing, EntityKind, NamedView, RawTag, Space, Unknown, VportConfig, VportTile};
 use cadcraft_io::{read_dxf, write_dxf};
 
 fn round_trip(d: &Drawing) -> Drawing {
@@ -158,4 +158,40 @@ fn active_layout_owns_paper_space_when_names_are_stored() {
     let name_of = |n: &str| r.layouts.iter().find(|l| l.name == n).and_then(|l| l.block_name.clone());
     assert_eq!(name_of("Second").as_deref(), Some("*Paper_Space"));
     assert_eq!(name_of(&first_name).as_deref(), Some("*Paper_Space0"));
+}
+
+/// Raw (unmodelled) entities follow their layout's final allocated block name: an
+/// OLE2FRAME in a layout stored as `*PAPER_SPACE229` is written under that name, not
+/// dropped for want of a positional `*Paper_Space0`.
+#[test]
+fn raw_entities_follow_the_stored_layout_name() {
+    let mut d = Drawing::new_imperial();
+    d.layouts.first_mut().unwrap().block_name = Some("*Paper_Space".into());
+    let mut second = cadcraft_doc::Layout::new("Second", 2);
+    second.block_name = Some("*PAPER_SPACE229".into());
+    d.layouts.push(second);
+    d.add(
+        &Space::Paper("Second".into()),
+        Common::default(),
+        EntityKind::Unknown(Unknown {
+            dxf_type: "OLE2FRAME".into(),
+            tags: vec![
+                RawTag { code: 8, value: "0".into() },
+                RawTag { code: 100, value: "AcDbEntity".into() },
+                RawTag { code: 100, value: "AcDbOle2Frame".into() },
+            ],
+            graphics: Vec::new(),
+        }),
+    )
+    .unwrap();
+    let text = write_dxf(&d);
+    assert!(text.contains("*PAPER_SPACE229"), "the stored block name is written");
+    assert!(text.contains("OLE2FRAME"), "the raw entity is written with it");
+    let r = read_dxf(text.as_bytes()).expect("reopen");
+    let layout = r.layouts.iter().find(|l| l.name == "Second").expect("the second layout");
+    assert_eq!(
+        layout.entities.iter().filter(|e| matches!(&e.kind, EntityKind::Unknown(u) if u.dxf_type == "OLE2FRAME")).count(),
+        1,
+        "the OLE2FRAME survives in its layout"
+    );
 }

@@ -952,6 +952,31 @@ impl Layout {
             _ => format!("*Paper_Space{}", index - 1),
         }
     }
+
+    /// The block record names for `layouts` (in [`crate::Drawing::paper_space_layouts`]
+    /// order), unique case-insensitively: each layout's [`Layout::block_record_name`], with
+    /// a collision (a stored name another layout already took, once the active layout owns
+    /// `*Paper_Space`) renumbered to the smallest free numbered name. The one allocation
+    /// both the writer's block plan and raw-entity export must agree on.
+    pub fn block_record_names(layouts: &[&Layout]) -> Vec<String> {
+        let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
+        layouts
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let mut name = l.block_record_name(i);
+                if !taken.insert(name.to_ascii_uppercase()) {
+                    let mut n = 0;
+                    while taken.contains(&format!("*PAPER_SPACE{n}")) {
+                        n += 1;
+                    }
+                    name = format!("*Paper_Space{n}");
+                    taken.insert(name.to_ascii_uppercase());
+                }
+                name
+            })
+            .collect()
+    }
 }
 
 /// A named view (VIEW table): the centre and size of the area shown, in model space or a layout.
