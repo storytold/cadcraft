@@ -311,6 +311,7 @@ pub fn toolsets(app: &mut CadApp, ui: &mut egui::Ui) {
             if let Some(i) = app.ui.collapsed_groups.iter().position(|x| *x == g) {
                 app.ui.collapsed_groups.remove(i);
             } else {
+                crate::user_toolsets::make_room_for_collapsed(app);
                 app.ui.collapsed_groups.push(g);
             }
         }

@@ -123,6 +123,13 @@ fn clip(s: &str, n: usize) -> String {
     s.trim().chars().filter(|c| !c.is_control() || *c == '\n').take(n).collect()
 }
 
+/// A tool's input as written, without control characters other than line breaks and capped at
+/// `n` characters: leading and trailing spaces and empty lines are kept, since an empty line or a
+/// space is Enter at a prompt (`LINE` ends with one).
+fn clip_input(s: &str, n: usize) -> String {
+    s.chars().filter(|c| !c.is_control() || *c == '\n').take(n).collect()
+}
+
 /// Parse one tool set file. Unknown fields are ignored; sizes are capped; a set without a name
 /// or without tools is refused.
 pub fn parse(text: &str) -> Result<ToolSet, String> {
@@ -140,8 +147,8 @@ pub fn parse(text: &str) -> Result<ToolSet, String> {
             .into_iter()
             .take(MAX_TOOLS)
             .filter_map(|t| {
-                let input = clip(&t.input, MAX_INPUT);
-                if input.is_empty() {
+                let input = clip_input(&t.input, MAX_INPUT);
+                if input.trim().is_empty() {
                     return None;
                 }
                 let blocks = match t.block {
@@ -151,7 +158,8 @@ pub fn parse(text: &str) -> Result<ToolSet, String> {
                 };
                 let blocks = blocks.iter().map(|b| clip(b, 255).replace('\n', "")).filter(|b| !b.is_empty()).take(MAX_BLOCKS).collect();
                 let label = clip(&t.label, MAX_NAME).replace('\n', " ");
-                Some(Tool { label: if label.is_empty() { input.lines().next().unwrap_or_default().to_string() } else { label }, input, blocks })
+                let label = if label.is_empty() { clip(input.lines().find(|l| !l.trim().is_empty()).unwrap_or_default(), MAX_NAME) } else { label };
+                Some(Tool { label, input, blocks })
             })
             .collect();
         if !tools.is_empty() {
@@ -179,10 +187,28 @@ pub fn load_dir(dir: &Path) -> (Vec<ToolSet>, Vec<String>) {
             return (sets, errors);
         }
     };
-    let mut files: Vec<PathBuf> = rd
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("json")) && p.is_file())
-        .collect();
+    let mut files: Vec<PathBuf> = Vec::new();
+    for entry in rd {
+        let p = match entry {
+            Ok(e) => e.path(),
+            Err(e) => {
+                errors.push(format!("Tool Sets: {}: {e}", dir.display()));
+                continue;
+            }
+        };
+        if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("json")) {
+            continue;
+        }
+        // Followed like the file read below: a link to a tool set is read, a broken one reported.
+        match std::fs::metadata(&p) {
+            Ok(m) if m.is_file() => files.push(p),
+            Ok(_) => {}
+            Err(e) => {
+                let shown = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                errors.push(format!("Tool Sets: {shown}: {e}"));
+            }
+        }
+    }
     files.sort();
     if files.len() > MAX_FILES {
         errors.push(format!("Tool Sets: only the first {MAX_FILES} files of {} are read", dir.display()));
@@ -287,7 +313,9 @@ pub fn report_errors(app: &mut CadApp) {
 /// echoed and stops the tool, so the lines after it never answer a prompt they were not written for.
 pub fn run_tool(app: &mut CadApp, input: &str) {
     app.cmd.buffer.clear();
-    if app.session.prompting() {
+    // A LISP routine that yielded for a frame is not prompting but still running: stop it too.
+    // When idle, nothing is cancelled, so the selection a tool may act on is kept.
+    if app.session.prompting() || app.session.lisp_running() {
         app.session.cancel();
     }
     for line in input.lines().take(MAX_LINES) {
@@ -315,9 +343,29 @@ fn icon(app: &mut CadApp, tool: &Tool) -> Option<Arc<DisplayList>> {
         return v.clone();
     }
     let built = st.doc.block(name).map(|b| {
-        // What an inserted block shows: no attribute definitions, nothing on layers that are off.
-        let ents: Vec<_> =
-            b.entities.iter().map(|e| e.as_ref()).filter(|e| !matches!(e.kind, EntityKind::AttDef(_)) && st.doc.is_visible(e)).collect();
+        // What an inserted block shows: nothing on layers that are off, and of the attribute
+        // definitions only the visible constant ones, drawn with their value (as the renderer
+        // draws them in a nested insert).
+        let constants: Vec<cadcraft_doc::Entity> = b
+            .entities
+            .iter()
+            .filter(|e| st.doc.is_visible(e))
+            .filter_map(|e| match &e.kind {
+                EntityKind::AttDef(a) if a.constant && !a.invisible => {
+                    let mut c = e.as_ref().clone();
+                    c.kind = a.multiline_text().map(EntityKind::MText).unwrap_or_else(|| EntityKind::Text(a.text.clone()));
+                    Some(c)
+                }
+                _ => None,
+            })
+            .collect();
+        let ents: Vec<&cadcraft_doc::Entity> = b
+            .entities
+            .iter()
+            .map(|e| e.as_ref())
+            .filter(|e| !matches!(e.kind, EntityKind::AttDef(_)) && st.doc.is_visible(e))
+            .chain(constants.iter())
+            .collect();
         let rough = cadcraft_render::build_entities(&st.doc, ents.iter().copied(), &cadcraft_render::Options::default());
         let size = rough.bounds.width().max(rough.bounds.height());
         let opts = cadcraft_render::Options { tolerance: (size / 120.0).max(1e-9), ..Default::default() };
@@ -421,24 +469,33 @@ pub const MAX_COLLAPSED: usize = 64;
 /// refuses to save a longer one).
 pub const MAX_COLLAPSED_KEY_BYTES: usize = 256;
 
-/// The collapsed-group key of a user group, `set/group`, cut at a character boundary to
-/// [`MAX_COLLAPSED_KEY_BYTES`]: names are capped in characters, and 40 four-byte characters in
-/// each would make a longer key.
+/// The collapsed-group key of a user group: `set/group`, with `%` and `/` in the names written
+/// `%25` and `%2F` so that no two pairs share a key (`A/B` + `C` and `A` + `B/C`). A key longer
+/// than [`MAX_COLLAPSED_KEY_BYTES`] (names are capped in characters, and four-byte characters
+/// make long keys) keeps its start, cut at a character boundary, and ends in `#` and a 64-bit
+/// FNV-1a hash of both full names, so long names that share a start still differ. The key always
+/// holds a `/`, which tells it from a built-in group's.
 fn group_key(set: &str, group: &str) -> String {
-    let mut key = format!("{set}/{group}");
-    if key.len() > MAX_COLLAPSED_KEY_BYTES {
-        let mut end = MAX_COLLAPSED_KEY_BYTES;
-        while !key.is_char_boundary(end) {
-            end -= 1;
-        }
-        key.truncate(end);
+    let esc = |s: &str| s.replace('%', "%25").replace('/', "%2F");
+    let key = format!("{}/{}", esc(set), esc(group));
+    if key.len() <= MAX_COLLAPSED_KEY_BYTES {
+        return key;
     }
-    key
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in set.bytes().chain([0]).chain(group.bytes()) {
+        hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    let tail = format!("#{hash:016x}");
+    let mut end = MAX_COLLAPSED_KEY_BYTES - tail.len();
+    while !key.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{tail}", &key[..end])
 }
 
 /// Before a user group is collapsed: forget collapsed user groups whose tool set or group is gone,
 /// then, if the list is still full, the oldest user group. Built-in groups are never dropped.
-fn make_room_for_collapsed(app: &mut CadApp) {
+pub(crate) fn make_room_for_collapsed(app: &mut CadApp) {
     let sets = &app.user_toolsets.sets;
     let alive = |key: &str| sets.iter().any(|s| s.groups.iter().any(|g| key == group_key(&s.name, &g.name)));
     app.ui.collapsed_groups.retain(|k| !k.contains('/') || alive(k));
@@ -609,8 +666,35 @@ mod tests {
     fn a_group_key_of_four_byte_names_fits_the_workspace() {
         let name = "\u{1F527}".repeat(MAX_NAME);
         let key = group_key(&name, &name);
-        assert!(key.len() <= MAX_COLLAPSED_KEY_BYTES && key.starts_with(&name));
+        assert!(key.len() <= MAX_COLLAPSED_KEY_BYTES && key.starts_with(&name) && key.contains('/'));
+        let other = format!("{}x", "\u{1F527}".repeat(MAX_NAME - 1));
+        assert_ne!(key, group_key(&name, &other), "long names sharing a start still differ");
         assert_eq!(group_key("P&ID", "Valves"), "P&ID/Valves");
+    }
+
+    #[test]
+    fn a_slash_in_a_name_does_not_merge_two_groups() {
+        assert_ne!(group_key("A/B", "C"), group_key("A", "B/C"));
+        assert_ne!(group_key("A%2FB", "C"), group_key("A/B", "C"));
+    }
+
+    #[test]
+    fn a_tool_input_keeps_its_trailing_enter() {
+        let s =
+            parse(r#"{"name":"S","groups":[{"name":"G","tools":[{"label":"L","input":"line 0,0 10,0\n\n"},{"label":"blank","input":"  \n "}]}]}"#)
+                .unwrap();
+        let tools = &s.groups[0].tools;
+        assert_eq!(tools.len(), 1, "an input of spaces and line breaks runs nothing");
+        assert_eq!(tools[0].input, "line 0,0 10,0\n\n");
+        assert_eq!(tools[0].input.lines().collect::<Vec<_>>(), ["line 0,0 10,0", ""]);
+    }
+
+    #[test]
+    fn a_refused_ui_command_stops_the_tool() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        run_tool(&mut app, "ui.dock\ncircle 0,0 5");
+        let st = app.session.state().unwrap();
+        assert!(!st.doc.model.iter().any(|e| matches!(e.kind, EntityKind::Circle(_))), "the circle after the refusal is not drawn");
     }
 
     #[test]
