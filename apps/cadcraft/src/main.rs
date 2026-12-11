@@ -1,6 +1,6 @@
 //! CADCraft desktop app.
 //!
-//! Usage: `cadcraft [--control <port>] [--sample] [--new-window] [files…]` (`cadcraft --help` lists the rest; see [`launch_args`])
+//! Usage: `cadcraft [--control <port>] [--defaults <file>] [--sample] [--new-window] [files…]` (`cadcraft --help` lists the rest; see [`launch_args`])
 //!
 //! `--control <port>` (or `CADCRAFT_CONTROL_PORT`) starts a localhost JSON-lines control server:
 //! `{"id":1,"method":"cmdline.input","params":{"text":"circle 0,0 5"}}` → `{"id":1,"ok":true,…}`.
@@ -605,7 +605,7 @@ fn main() -> eframe::Result {
     // standard error and exits 2 before the window opens.
     let launch = launch_args::parse(launch_args::command(), arguments).unwrap_or_else(|e| e.exit());
     let vars = env::Env::read();
-    let (control_port, sample, files) = (launch.control, launch.sample, launch.files);
+    let (control_port, sample, files, defaults) = (launch.control, launch.sample, launch.files, launch.defaults);
     // A nightly launch accepts no control server: the inherited CADCRAFT_CONTROL_PORT and the
     // Launcher's agent link belong to the stable app, and a second unauthenticated surface over
     // the nightly profile is not part of the protocol.
@@ -784,6 +784,22 @@ fn main() -> eframe::Result {
             if let Some(profile) = cc.storage.and_then(|s| s.get_string(cadcraft_ui_egui::options::PROFILE_KEY)) {
                 app.load_profile(&profile);
             }
+            // `--defaults FILE`: the shared shortcut's settings win over the saved profile. A bad
+            // file sets nothing, says why in the status line and the log, and the app still starts.
+            // The status line holds one message, so the first drawing's own problem must not hide this.
+            let mut defaults_error = None;
+            if let Some(path) = &defaults {
+                match cadcraft_engine::launch_defaults::load(&mut app.session, path) {
+                    Ok(names) => log::info!("defaults {}: set {}", path.display(), names.join(", ")),
+                    Err(e) => {
+                        log::warn!("defaults {e}");
+                        app.set_status(e.clone());
+                        // A drawing that fails to open later replaces the status line; the history keeps this.
+                        app.session.echo(e.clone());
+                        defaults_error = Some(e);
+                    }
+                }
+            }
             if let Some(prefs) = cc.storage.and_then(|s| s.get_string(cadcraft_ui_egui::PREFS_KEY)) {
                 app.load_prefs(&prefs);
             }
@@ -833,7 +849,7 @@ fn main() -> eframe::Result {
                 apple_events::poll(&inbox, &mut app, &cc.egui_ctx);
                 inbox
             };
-            first_drawing(&mut app);
+            first_drawing(&mut app, defaults_error.take());
             if let Some(server) = &instance {
                 let ctx = cc.egui_ctx.clone();
                 server.set_wake(move || ctx.request_repaint());
@@ -873,12 +889,16 @@ fn main() -> eframe::Result {
 /// launch line is still being read, no template is read first: a slow template (a network path)
 /// would keep the window from appearing, and the file is the drawing the launch asked for. The
 /// blank drawing in the units the profile asks for (MEASUREINIT) stands in until it arrives.
-fn first_drawing(app: &mut cadcraft_ui_egui::CadApp) {
+fn first_drawing(app: &mut cadcraft_ui_egui::CadApp, defaults_error: Option<String>) {
     if app.session.docs.is_empty()
         && !app.opening.busy()
         && let Err(e) = app.session.execute("new", &serde_json::json!({}))
     {
-        app.set_status(e.to_string());
+        // The status line holds one message: the defaults file's own problem is kept in it.
+        app.set_status(match defaults_error {
+            Some(first) => format!("{first}; {e}"),
+            None => e.to_string(),
+        });
     }
     if app.session.docs.is_empty() {
         let metric = app.session.settings.measureinit;
@@ -1089,7 +1109,7 @@ mod first_drawing_tests {
         let mut app = app_with_a_missing_template();
         app.open_path(std::path::Path::new("no-such-folder/launch.dwg"));
         assert!(app.opening.busy(), "the launch file is being read");
-        first_drawing(&mut app);
+        first_drawing(&mut app, None);
         assert_eq!(app.session.docs.len(), 1, "a blank drawing stands in until the file arrives");
         assert!(app.status.is_none(), "the template was not tried: {:?}", app.status);
     }
@@ -1097,7 +1117,7 @@ mod first_drawing_tests {
     #[test]
     fn a_start_with_no_file_still_begins_from_the_template_and_says_when_it_cannot() {
         let mut app = app_with_a_missing_template();
-        first_drawing(&mut app);
+        first_drawing(&mut app, None);
         assert_eq!(app.session.docs.len(), 1, "a blank drawing when the template cannot be read");
         assert!(app.status.is_some(), "the unreadable template is reported");
     }

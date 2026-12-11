@@ -31,6 +31,9 @@ pub struct Settings {
     /// QNEWTEMPLATE: the template file NEW and QNEW start from when no template is named
     /// ("" = none, a blank drawing). A profile setting: it is kept across restarts.
     pub qnewtemplate: String,
+    /// DIMLAYER: the layer new dimensions go on ("" = the current layer). A profile setting; a
+    /// layer the drawing lacks is made when the first dimension needs it.
+    pub dimlayer: String,
     /// -VIEW sEttings > Layer snapshot: named views save the layer settings with them.
     pub view_layer_snapshot: bool,
     /// -LAYER stAte Save: the properties a new layer state restores (its mask), as the last Save
@@ -176,6 +179,7 @@ impl Default for Settings {
             zoomfactor: 60,
             measureinit: false,
             qnewtemplate: String::new(),
+            dimlayer: String::new(),
             view_layer_snapshot: true,
             layer_state_mask: cadcraft_doc::LayerState::ALL,
             dynmode: true,
