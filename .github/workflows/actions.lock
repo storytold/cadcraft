@@ -4,21 +4,24 @@
 version: 'v0.0.3'
 workflows:
     '.github/workflows/ast-grep.yml': []
+    '.github/workflows/cache-prune.yml':
+        - 'step-security/harden-runner@v2.24.0'
+        - 'storytold/craft-common-actions@fbffb606de3d4809dea44ae6a855c4a65288a533'
     '.github/workflows/ci.yml': []
     '.github/workflows/freebsd.yml': []
     '.github/workflows/house-rules.yml': []
     '.github/workflows/lockfile.yml':
         - 'actions/checkout@v7.0.1'
         - 'step-security/harden-runner@v2.22.4'
-    '.github/workflows/nix.yml':
-        - 'actions/checkout@v7.0.1'
-        - 'step-security/harden-runner@v2.22.4'
+    '.github/workflows/nightly-dispatch.yml': []
+    '.github/workflows/nightly-sign.yml': []
+    '.github/workflows/nightly.yml': []
+    '.github/workflows/nix.yml': []
+    '.github/workflows/notify-services.yml': []
     '.github/workflows/packaging-lint.yml':
         - 'actions/checkout@v7.0.1'
-        - 'step-security/harden-runner@v2.22.4'
-    '.github/workflows/release.yml':
-        - 'actions/checkout@v7.0.1'
-        - 'step-security/harden-runner@v2.22.4'
+        - 'step-security/harden-runner@v2.24.0'
+    '.github/workflows/release.yml': []
     '.github/workflows/sonarcloud.yml': []
     '.github/workflows/windows-arm64.yml': []
 dependencies:
@@ -32,3 +35,13 @@ dependencies:
         commit: 'sha1-1d88384fd173af6ecb012dfd0264a306b711241a'
         owner_id: 88700172
         repo_id: 422287306
+    'step-security/harden-runner@v2.24.0':
+        ref: 'v2.24.0'
+        commit: 'sha1-a0aec960f8e7f7f2a0335a089fb53d28a4bedeab'
+        owner_id: 88700172
+        repo_id: 422287306
+    'storytold/craft-common-actions@fbffb606de3d4809dea44ae6a855c4a65288a533':
+        ref: 'main'
+        commit: 'sha1-fbffb606de3d4809dea44ae6a855c4a65288a533'
+        owner_id: 76897702
+        repo_id: 1414429108
