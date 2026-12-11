@@ -460,6 +460,25 @@ fn printing_many_lines_is_linear() {
 }
 
 #[test]
+fn command_block_runs_the_command_line_form_and_erases_the_selection() {
+    // #2990: `command` runs -BLOCK, which erases the selected objects once the block is defined.
+    for name in ["_.block", "BLOCK", "'BLOCK", "'_.block", "b", "-block"] {
+        let mut s = session();
+        let code =
+            format!("(command \"_.line\" (list 0 0) (list 10 0) \"\") (command \"{name}\" \"B1\" (list 0 0) (ssget \"_L\") \"\") (ssget \"_X\")");
+        assert_eq!(ok(&mut s, &code), "nil", "{name}: the line is erased");
+        assert!(s.doc().unwrap().blocks.contains_key("B1"), "{name}: the block is defined");
+    }
+    // Typed at Command:, BLOCK keeps converting the selection into a reference.
+    let mut s = session();
+    for t in ["line 0,0 10,0", "", "block", "B1", "0,0", "all", ""] {
+        s.cmdline(t).unwrap();
+    }
+    assert_eq!(ok(&mut s, "(sslength (ssget \"_X\"))"), "1");
+    assert_eq!(ok(&mut s, "(sslength (ssget \"_X\" '((0 . \"INSERT\"))))"), "1", "the line became a reference");
+}
+
+#[test]
 fn lisp_pline_keeps_current_elevation() {
     let mut s = session();
     ok(&mut s, r#"(setvar "ELEVATION" 800.0)"#);
@@ -528,6 +547,46 @@ fn entity_lists_round_trip() {
     assert_eq!(ok(&mut s, "(cdr (assoc 0 (entget e)))"), "\"LINE\"");
     assert_eq!(ok(&mut s, "(entmake '((0 . \"NOSUCHTHING\")))"), "nil");
     assert_eq!(ok(&mut s, "(handent \"ZZZZZZ\")"), "nil");
+}
+
+/// `command` passes each argument to the command line before it evaluates the next, so an
+/// `(entlast)` after LINE's closing "" is the new line (#2983). `vl-cmdf` evaluates them all first.
+#[test]
+fn command_evaluates_each_argument_after_the_previous_one_ran() {
+    let mut s = session();
+    let code = "(command \"_.-layer\" \"_m\" \"L1\" \"\") (setvar \"CLAYER\" \"0\") \
+                (command \"_.line\" '(0 0) '(10 0) \"\" \"_.chprop\" (entlast) \"\" \"_la\" \"L1\" \"\") \
+                (cdr (assoc 8 (entget (entlast))))";
+    assert_eq!(ok(&mut s, code), "\"L1\"");
+    assert!(s.running.is_none(), "CHPROP finished");
+    // An argument may also see a variable an earlier command changed.
+    assert_eq!(ok(&mut s, "(command \"_.-layer\" \"_m\" \"L2\" \"\" (setq c (getvar \"CLAYER\"))) c"), "\"L2\"");
+    // `vl-cmdf` evaluates every argument before any runs: its `(entlast)` is the entity that was
+    // last before the call, not the line the call makes.
+    let code = "(setq before (entlast)) (vl-cmdf \"_.line\" '(0 0) '(0 10) \"\" (setq e (entlast))) \
+                (list (eq e before) (eq e (entlast)))";
+    assert_eq!(ok(&mut s, code), "(T nil)");
+}
+
+/// After a `pause` in `command`, the arguments still to come are evaluated once the user answered,
+/// so an `(entlast)` among them is the line the answer finished. The routine resumes with nil,
+/// which `command` drops: the answered point goes in once, from the user, and LINE makes one line.
+#[test]
+fn command_evaluates_the_arguments_after_a_pause_once_it_is_answered() {
+    let mut s = session();
+    let lines = |s: &Session| s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Line(_))).count();
+    ok(&mut s, "(command \"_.-layer\" \"_m\" \"L1\" \"\") (setvar \"CLAYER\" \"0\")");
+    s.cmdline("(command \"_.line\" \"0,0\" pause \"\" \"_.chprop\" (setq e (entlast)) \"\" \"_la\" \"L1\" \"\")").unwrap();
+    assert!(s.lisp_running());
+    assert_eq!(lines(&s), 0);
+    assert!(s.lisp_var("E").is_nil(), "nothing after the pause ran yet");
+    s.input(crate::Input::Point(cadcraft_geom::Vec2::new(7.0, 3.0))).unwrap();
+    assert!(!s.lisp_running(), "{:?}", s.log);
+    assert!(s.running.is_none(), "CHPROP finished");
+    assert_eq!(lines(&s), 1, "{:?}", s.log);
+    assert_eq!(ok(&mut s, "(eq e (entlast))"), "T");
+    assert_eq!(ok(&mut s, "(cdr (assoc 11 (entget e)))"), "(7.0 3.0 0.0)");
+    assert_eq!(ok(&mut s, "(cdr (assoc 8 (entget e)))"), "\"L1\"");
 }
 
 /// entlast, entnext and (ssget "L") see what the routine itself just made, changed or deleted:

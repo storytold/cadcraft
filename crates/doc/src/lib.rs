@@ -54,6 +54,8 @@ pub const HANDLE_LIMIT: u64 = u64::MAX - 0xFFFF_FFFF;
 /// File data CADCraft doesn't model, kept for saving (#528).
 pub mod dynblock;
 pub mod foreign;
+/// The cancel flag and progress a host shares with a file read on another thread (#3830).
+pub mod read_control;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DocError {
@@ -526,7 +528,14 @@ impl Drawing {
         e.common.visible && self.layer(&e.common.layer).is_none_or(|l| !l.frozen) && !self.is_hidden_object(e.handle)
     }
 
-    /// Bounds of the entities in a space that count in its extents ([`Drawing::in_extents`]).
+    /// Whether `e` is a layout's own viewport ([`Viewport::is_sheet`]) in paper space `space`: it
+    /// is left out of that space's extents.
+    pub fn is_sheet_viewport(space: &Space, e: &Entity) -> bool {
+        matches!(space, Space::Paper(_)) && matches!(&e.kind, EntityKind::Viewport(v) if v.is_sheet())
+    }
+
+    /// Bounds of the entities in a space that count in its extents ([`Drawing::in_extents`]); a
+    /// layout's own viewport (id 1) is not one of them.
     pub fn extents(&self, space: &Space) -> cadcraft_geom::Bounds2 {
         let mut b = cadcraft_geom::Bounds2::EMPTY;
         // One block-bounds cache for the whole space: every reference to a block reuses its
@@ -534,7 +543,7 @@ impl Drawing {
         let mut cache = BlockBoundsCache::default();
         if let Some(store) = self.space(space) {
             for e in store.iter() {
-                if self.in_extents(e) {
+                if self.in_extents(e) && !Self::is_sheet_viewport(space, e) {
                     b = b.union(&extent_bounds_cached(self, e, &mut cache));
                 }
             }

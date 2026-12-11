@@ -743,12 +743,15 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         w.i(70, i64::from(h.solid));
         w.i(71, i64::from(h.associative));
         w.i(91, h.loops.len() as i64);
+        // Derived (4) is written only with the pixel size the file gave this hatch. AutoCAD
+        // refuses the bit with no group 47, and a stand-in size draws a pattern fill solid
+        // (#3664). A size that was read is written back with the bit (#3972).
+        let pixel_size = h.pixel_size.filter(|size| size.is_finite() && *size > 0.0);
+        let keep_derived = pixel_size.is_some() && h.loops.iter().any(|l| l.boundary_flags.unwrap_or(0) & 4 != 0);
         for l in &h.loops {
             // Polyline (2), External (1) from `outer`, and Textbox (8) and Outermost (16) as read.
-            // Not Derived (4): a derived path needs the hatch's pixel size (group 47) before its
-            // seed points, and a hatch does not keep one. As reported in #3664, AutoCAD refuses a
-            // file with the bit and no size, and draws pattern fills solid with a stand-in size.
-            w.i(92, 2 | i64::from(l.outer) | (l.boundary_flags.unwrap_or(0) & (8 | 16)));
+            let derived = if keep_derived { l.boundary_flags.unwrap_or(0) & 4 } else { 0 };
+            w.i(92, 2 | i64::from(l.outer) | (l.boundary_flags.unwrap_or(0) & (8 | 16)) | derived);
             let has_bulge = l.vertices.iter().any(|v| v.bulge != 0.0);
             w.i(72, i64::from(has_bulge));
             w.i(73, 1);
@@ -810,6 +813,11 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
                     w.f(49, dsh * k);
                 }
             }
+        }
+        // Group 47 immediately before the seed-point count. Only when a derived path is written:
+        // a size with no derived path is not part of this hatch's boundary.
+        if let Some(size) = pixel_size.filter(|_| keep_derived) {
+            w.f(47, size);
         }
         w.i(98, 0);
         if let Some(g) = &h.gradient {
