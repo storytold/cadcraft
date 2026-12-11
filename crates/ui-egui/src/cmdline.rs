@@ -36,6 +36,10 @@ pub struct CmdLine {
     first_active: Option<String>,
     /// Where the options menu's rows were drawn last frame (screen), for clicks on them.
     pub option_rows: Vec<(Rect, String)>,
+    /// Wheel points the options menu takes this frame (positive: up). Canvas navigation decides
+    /// once whether the wheel is the menu's or the drawing's, and the menu reads this when it is
+    /// drawn, so a wheel turn never both zooms and scrolls, nor does neither.
+    pub menu_wheel: f32,
     /// Where the Dynamic Input tooltip stays while the options menu is open.
     pub options_anchor: Option<Pos2>,
     /// The IME's composition (pre-edit) text: shown after the buffer while composing, never saved.
@@ -308,6 +312,11 @@ impl CmdLine {
     /// Whether `at` (screen) is on the open options menu: a row, its scroll bar or its border.
     pub fn on_options_menu(&self, at: Pos2) -> bool {
         self.options.is_some() && self.option_rows.iter().any(|(r, _)| r.contains(at))
+    }
+    /// The open options menu's whole rectangle as last drawn (screen).
+    pub fn options_menu_rect(&self) -> Option<Rect> {
+        self.options.as_ref()?;
+        self.option_rows.iter().find(|(_, k)| k.is_empty()).map(|(r, _)| *r)
     }
     /// Whether `at` is on the open options menu and the menu scrolls: the wheel there is the menu's.
     pub fn on_scrolling_options_menu(&self, at: Pos2) -> bool {

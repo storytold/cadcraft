@@ -344,8 +344,16 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) ->
         }
     });
     // The wheel over an options menu that scrolls moves the menu, not the view; over a short one,
-    // or the selection cycling list, it zooms as before.
+    // or the selection cycling list, it zooms as before. This is the one decision: the menu takes
+    // the points handed to it here when it is drawn later this frame, and nothing else.
     let on_scrolling_menu = p.hover_pos.is_some_and(|at| app.cmd.on_scrolling_options_menu(at));
+    app.cmd.menu_wheel = if on_scrolling_menu {
+        let opts = ui.ctx().options(|o| o.input_options);
+        let page = app.cmd.options_menu_rect().map_or(nav.rect.height(), |m| m.height());
+        ui.input(|i| wheel_zoom_points(&i.raw.events, &opts, page))
+    } else {
+        0.0
+    };
     handle_scroll_zoom(app, ui, nav, inside && !on_scrolling_menu);
     handle_button_navigation(app, nav, inside);
     if nav.response.dragged_by(egui::PointerButton::Primary) && app.session.realtime_zoom_active() {

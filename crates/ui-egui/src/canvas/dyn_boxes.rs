@@ -172,15 +172,9 @@ fn options_menu(app: &mut CadApp, p: &egui::Painter, r: Rect, hover: Pos2) {
     // (the tooltip sits to the right of the pointer, so near the right edge it would run off).
     let left = r.left().min(area.right() - w).max(area.left());
     let m = Rect::from_min_size(pos2(left, top), vec2(w, h));
-    // The wheel over the menu scrolls it, a row per notch (or per row height of smooth scrolling).
-    if menu.scrolls() && m.contains(hover) {
-        let opts = p.ctx().options(|o| o.input_options);
-        let wheel = p.ctx().input(|i| super::pick::wheel_zoom_points(&i.raw.events, &opts, h));
-        if wheel != 0.0 {
-            let rows = (wheel.abs() / row_h).round().max(1.0) as isize;
-            menu.scroll(if wheel > 0.0 { -rows } else { rows });
-        }
-    }
+    // The wheel scrolls the menu when canvas navigation gave it to the menu this frame: a row per
+    // row height of wheel movement, so a trackpad's small steps add up instead of each moving a row.
+    menu.wheel(std::mem::take(&mut app.cmd.menu_wheel), row_h);
     p.rect_filled(m, 3.0, t.cmd_bg);
     p.rect_stroke(m, 3.0, Stroke::new(1.0, t.cmd_border), egui::StrokeKind::Inside);
     let row_at = |i: usize| Rect::from_min_size(pos2(m.left() + 2.0, m.top() + 2.0 + row_h * i as f32), vec2(w - 4.0 - bar, row_h));

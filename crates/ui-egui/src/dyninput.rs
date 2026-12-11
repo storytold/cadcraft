@@ -300,12 +300,21 @@ pub struct OptionsMenu {
     /// Where the pointer was when the menu was last drawn: the row under it is highlighted only
     /// when it moves, so the arrow keys' choice holds while it rests on a row.
     pub pointer: Option<egui::Pos2>,
+    /// Wheel points not yet worth a whole row (positive: up), kept across frames.
+    pub wheel_rest: f32,
 }
 
 impl OptionsMenu {
     /// The menu for a prompt's keywords, or `None` when it has none.
     pub fn open(keywords: &[String]) -> Option<Self> {
-        (!keywords.is_empty()).then(|| OptionsMenu { keywords: keywords.to_vec(), index: 0, first: 0, fit: keywords.len(), pointer: None })
+        (!keywords.is_empty()).then(|| OptionsMenu {
+            keywords: keywords.to_vec(),
+            index: 0,
+            first: 0,
+            fit: keywords.len(),
+            pointer: None,
+            wheel_rest: 0.0,
+        })
     }
     /// Move the highlight down (`step` = 1) or up (-1), wrapping around, and scroll it into view.
     pub fn step(&mut self, step: isize) {
@@ -335,6 +344,23 @@ impl OptionsMenu {
         let last = self.keywords.len().saturating_sub(self.fit);
         self.first = self.first.saturating_add_signed(rows).min(last);
         self.index = self.index.clamp(self.first, (self.first + self.fit).saturating_sub(1).max(self.first));
+    }
+    /// Scroll by wheel `points` (positive: up), a row for every `row_h` points. Movement short of a
+    /// row is kept for the next call, so a trackpad's small steps add up; it is dropped when the
+    /// wheel turns the other way.
+    pub fn wheel(&mut self, points: f32, row_h: f32) {
+        if points == 0.0 || !points.is_finite() || row_h <= 0.0 {
+            return;
+        }
+        if self.wheel_rest * points < 0.0 {
+            self.wheel_rest = 0.0;
+        }
+        self.wheel_rest += points;
+        let rows = (self.wheel_rest / row_h).trunc();
+        self.wheel_rest -= rows * row_h;
+        if rows != 0.0 {
+            self.scroll(-(rows as isize));
+        }
     }
     /// Whether the list is longer than the window.
     pub fn scrolls(&self) -> bool {
@@ -589,6 +615,33 @@ mod tests {
         assert!(!m.scrolls() && m.fit == 4);
     }
     #[test]
+    fn the_wheel_adds_up_small_steps_and_drops_them_when_it_turns() {
+        let kws: Vec<String> = (0..30).map(|i| format!("K{i}")).collect();
+        let row_h = 19.0;
+        let mut m = OptionsMenu::open(&kws).unwrap();
+        m.set_fit(10);
+        // A trackpad's small steps: many of them make a few rows, not a row each.
+        let steps = 20;
+        for _ in 0..steps {
+            m.wheel(-3.0, row_h);
+        }
+        assert!(m.first > 0 && m.first < steps / 2, "{} rows for {steps} small steps", m.first);
+        // A wheel notch (40 points) still moves about two rows.
+        let mut m = OptionsMenu::open(&kws).unwrap();
+        m.set_fit(10);
+        m.wheel(-40.0, row_h);
+        assert!(m.first >= 2, "a notch moved {} rows", m.first);
+        // Turning the other way drops what was short of a row: a row's worth back is a row back.
+        let mut m = OptionsMenu::open(&kws).unwrap();
+        m.set_fit(10);
+        m.scroll(10);
+        m.wheel(-15.0, row_h);
+        assert_eq!(m.first, 10, "short of a row: no scroll yet");
+        m.wheel(row_h, row_h);
+        assert!(m.first < 10, "a row up once the wheel turns back");
+    }
+
+    #[test]
     fn plain_numbers_and_other_text_go_through_as_typed() {
         let f = second_point(Vec2::ZERO);
         // Direct distance entry.
@@ -830,6 +883,44 @@ mod tests {
         // The highlight was on the first row, which scrolled out: it moved onto a row on show, so
         // Enter cannot send a keyword out of sight.
         assert!((m.first..m.first + m.fit).contains(&m.index), "index {} outside rows {}..{}", m.index, m.first, m.first + m.fit);
+    }
+
+    /// A wheel turn in the frame the menu opens, with the pointer where the menu appears (near the
+    /// right edge, where the menu is moved left over the pointer): the turn zooms the drawing or
+    /// scrolls the menu, never both, and is not lost.
+    #[test]
+    fn a_wheel_turn_as_a_long_menu_opens_zooms_or_scrolls_not_both() {
+        let mut app = crate::CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.system_animations = Some(false);
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        run_frame(&mut app, &ctx, Vec::new());
+        let area = app.canvas.rect.expect("the canvas is laid out");
+        let kws: Vec<String> = (0..80).map(|i| format!("K{i:02}")).collect();
+        app.cmdline(&format!("(defun c:many () (initget \"{}\") (getkword \"Pick [{}]: \"))", kws.join(" "), kws.join("/")));
+        app.cmdline("many");
+        let at = egui::pos2(area.right() - 20.0, area.top() + 40.0);
+        run_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+        let height = |app: &crate::CadApp| app.session.state().map(|s| s.view().height).unwrap();
+        let before = height(&app);
+        let mut events = key(egui::Key::ArrowDown);
+        events.push(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, -1.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        });
+        run_frame(&mut app, &ctx, events);
+        for _ in 0..30 {
+            run_frame(&mut app, &ctx, Vec::new());
+        }
+        let m = app.cmd.options.clone().expect("the menu is open");
+        assert!(m.scrolls() && app.cmd.on_options_menu(at), "a long menu under the pointer");
+        let zoomed = (before / height(&app) - 1.0).abs() > 1e-9;
+        let scrolled = m.first > 0;
+        assert!(!(zoomed && scrolled), "the turn both zoomed and scrolled the menu");
+        assert!(zoomed || scrolled, "the turn was lost");
     }
 
     /// Near the bottom, left of the floating command line (which takes the pointer at the bottom
