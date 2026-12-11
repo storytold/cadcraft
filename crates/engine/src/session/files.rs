@@ -40,6 +40,23 @@ impl Session {
         self.active
     }
 
+    /// Fit the view of drawing `i` to its model extents again when the file stored no view: the extents changed after it
+    /// was opened (the pictures of OLE objects were loaded).
+    pub(crate) fn fit_unsaved_view(&mut self, i: usize) {
+        let (w, h) = self.viewport_px;
+        let Some(st) = self.docs.get_mut(i) else { return };
+        if crate::view::saved_view(&st.doc).is_some() {
+            return;
+        }
+        let ext = st.doc.extents(&Space::Model);
+        if ext.is_empty() {
+            return;
+        }
+        let twist = cadcraft_geom::norm_angle(st.doc.vports.iter().find(|c| c.is_active()).and_then(|c| c.tiles.first()).map_or(0.0, |t| t.twist));
+        let (center, bw, bh) = View::twisted_box(ext, twist);
+        st.set_view_quiet(View { center, height: (bh.max(bw * h / w.max(1.0)) * 1.1).max(1e-6), twist });
+    }
+
     /// Record that which drawing is open or active changed (screenshot binding).
     pub fn bump_doc_epoch(&mut self) {
         self.doc_epoch = self.doc_epoch.wrapping_add(1);
