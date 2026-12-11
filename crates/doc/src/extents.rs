@@ -55,6 +55,56 @@ pub fn ole_frame(tags: &[crate::RawTag]) -> Option<[Vec2; 5]> {
     Some([a, Vec2::new(b.x, a.y), b, Vec2::new(a.x, b.y), a])
 }
 
+/// The groups 310 that hold an OLE object's data: those after the `AcDbOle2Frame` marker when the entity has one (a DXF
+/// file also keeps the 310 groups of the entity's own section, which are not the object), else all outside
+/// application groups.
+fn data_groups(tags: &[crate::RawTag]) -> impl Iterator<Item = &crate::RawTag> {
+    let from = tags.iter().position(|t| t.code == 100 && t.value.trim() == "AcDbOle2Frame").map_or(0, |p| p + 1);
+    outside_app(tags).filter(move |&i| i >= from).filter_map(|i| tags.get(i)).filter(|t| t.code == 310)
+}
+
+/// The OLE data of an OLE2FRAME: its 310 groups' hex, as bytes. Empty when there is none or a group is not
+/// valid hex; at most `limit` bytes are read.
+pub fn ole_data(tags: &[crate::RawTag], limit: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    for t in data_groups(tags) {
+        let s = t.value.trim();
+        if s.len() % 2 != 0 || !s.is_ascii() || out.len() + s.len() / 2 > limit {
+            return Vec::new();
+        }
+        for k in 0..s.len() / 2 {
+            let Some(h) = s.get(2 * k..2 * k + 2).filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit())) else { return Vec::new() };
+            let Ok(b) = u8::from_str_radix(h, 16) else { return Vec::new() };
+            out.push(b);
+        }
+    }
+    out
+}
+
+/// The key under which the picture of an OLE2FRAME is kept in [`crate::Drawing::rasters`]: a hash of its object data
+/// after the frame corners, so a copy of the frame (another handle) and a moved or resized one (other corners) find
+/// the same picture. The corners are left out only where the data has the layout that holds them (a 2-byte marker and
+/// twelve doubles); data that starts with a compound file has no corners, and all of it counts. `None` for an object
+/// whose data is damaged (a group that is not hex): it has no picture to share with an intact one.
+pub fn ole_key(tags: &[crate::RawTag]) -> Option<crate::OleKey> {
+    use std::hash::Hasher;
+    let hex = || data_groups(tags).map(|t| t.value.trim().as_bytes());
+    let starts_with_file = hex().flatten().copied().take(16).map(|b| b.to_ascii_uppercase()).eq(b"D0CF11E0A1B11AE1".iter().copied());
+    let mut skip = if starts_with_file { 0 } else { 2 * (OLE_HEADER + OLE_CORNERS * 8) };
+    let mut hasher = std::hash::DefaultHasher::new();
+    let mut length = 0usize;
+    for s in hex() {
+        if s.len() % 2 != 0 || !s.iter().all(u8::is_ascii_hexdigit) {
+            return None;
+        }
+        let cut = skip.min(s.len());
+        skip -= cut;
+        hasher.write(&s[cut..]);
+        length += s.len() - cut;
+    }
+    Some(crate::OleKey { hash: hasher.finish(), length })
+}
+
 /// The bytes of the OLE data before its corners: a 2-byte marker.
 const OLE_HEADER: usize = 2;
 /// The corners in the OLE data: four of x, y, z as little-endian doubles (upper left, upper right,
@@ -685,8 +735,15 @@ fn unknown_bounds<'a>(
     off_counts: bool,
     frozen: &[String],
 ) -> Bounds2 {
-    if u.graphics.is_empty() {
-        return ole_frame(&u.tags).map_or(Bounds2::EMPTY, Bounds2::from_points);
+    // An OLE object whose picture the drawing holds is drawn as that picture, over its frame, and not as its proxy
+    // graphics (the render crate draws it so).
+    // The frame has to be a valid one (corners), as in the drawing, and the proxy has to exist: with none of it there is
+    // nothing to hash.
+    let frame = ole_frame(&u.tags).filter(|_| u.is_ole_frame());
+    let pictured =
+        frame.is_some() && !u.graphics.is_empty() && !d.rasters.is_empty() && ole_key(&u.tags).is_some_and(|k| d.rasters.get_ole(k).is_some());
+    if u.graphics.is_empty() || pictured {
+        return frame.map_or(Bounds2::EMPTY, Bounds2::from_points);
     }
     if depth >= MAX_BLOCK_DEPTH {
         return Bounds2::EMPTY;
@@ -1071,6 +1128,31 @@ mod tests {
             bounds(EntityKind::Unknown(crate::Unknown { dxf_type: "OTHER".into(), tags: vec![tag(10, "5"), tag(20, "5")], graphics: Vec::new() }))
                 .is_empty()
         );
+    }
+
+    /// An OLE object that has proxy graphics and a loaded picture is measured as its frame, as it is drawn.
+    #[test]
+    fn a_pictured_ole_frame_with_proxy_graphics_is_measured_as_its_frame() {
+        let tag = |code: i32, value: &str| crate::RawTag { code, value: value.into() };
+        let line = Entity::new(crate::Handle(0), EntityKind::Line(crate::Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(5.0, 5.0, 0.0) }));
+        let u = crate::Unknown {
+            dxf_type: "OLE2FRAME".into(),
+            tags: vec![tag(10, "0"), tag(20, "10"), tag(11, "20"), tag(21, "0")],
+            graphics: vec![line],
+        };
+        let mut d = crate::Drawing::new_imperial();
+        let measure = |d: &Drawing, u: crate::Unknown| entity_bounds(d, &Entity::new(crate::Handle(1), EntityKind::Unknown(u)), 0);
+        let with_proxy = measure(&d, u.clone());
+        assert_eq!(with_proxy.max, Vec2::new(5.0, 5.0), "no picture: the proxy graphics");
+        d.rasters.insert_ole(ole_key(&u.tags).unwrap(), std::sync::Arc::new(crate::Raster::new(1, 1, vec![0; 4]).unwrap()));
+        let u2 = u.clone();
+        let pictured = measure(&d, u);
+        assert_eq!(pictured.max, Vec2::new(20.0, 10.0), "a picture: the frame");
+        // Without valid corners the drawing draws the proxy, so the bounds are the proxy's.
+        let mut cut = u2.clone();
+        cut.tags.truncate(3);
+        d.rasters.insert_ole(ole_key(&cut.tags).unwrap(), std::sync::Arc::new(crate::Raster::new(1, 1, vec![0; 4]).unwrap()));
+        assert_eq!(measure(&d, cut).max, Vec2::new(5.0, 5.0), "no frame: the proxy graphics");
     }
 
     /// Groups 10/20 inside an application-defined `102 {...}` group belong to the application, not
@@ -1702,5 +1784,42 @@ mod tests {
         ole_frame_transform(&mut tags, &m.inverse().unwrap());
         let (w, h, c) = size(&tags);
         assert!(close(w, 5.0) && close(h, 6.0) && close(c.x, 4.5) && close(c.y, 6.0), "{w} x {h} at {c:?}");
+    }
+}
+
+#[cfg(test)]
+mod ole_key_tests {
+    use super::ole_key as ole_picture_key;
+    use crate::RawTag;
+
+    fn tags(hex: &str) -> Vec<RawTag> {
+        hex.as_bytes().chunks(254).map(|c| RawTag { code: 310, value: String::from_utf8_lossy(c).into_owned() }).collect()
+    }
+
+    /// The data of a frame: marker, the twelve doubles of the corners (`c` fills them), then `rest`.
+    fn framed(c: u8, rest: &str) -> String {
+        format!("8055{}{rest}", format!("{c:02X}").repeat(96))
+    }
+
+    #[test]
+    fn frames_of_one_object_share_a_key_wherever_their_corners_are_and_other_objects_do_not() {
+        let a = ole_picture_key(&tags(&framed(0x00, "AABBCCDD")));
+        assert_eq!(a, ole_picture_key(&tags(&framed(0x11, "AABBCCDD"))), "moved or copied: the same picture");
+        assert_ne!(a, ole_picture_key(&tags(&framed(0x00, "AABBCCDE"))), "another object");
+        assert!(a.is_some());
+    }
+
+    #[test]
+    fn an_object_with_a_damaged_group_has_no_picture_key_to_share() {
+        let mut damaged = tags(&framed(0x00, "AABBCCDD"));
+        damaged.push(RawTag { code: 310, value: "+A".into() });
+        assert_eq!(ole_picture_key(&damaged), None);
+    }
+
+    #[test]
+    fn data_that_starts_with_a_compound_file_is_hashed_whole() {
+        // The bytes a frame's corners would take are a compound file's header here (the directory start among them).
+        let file = |dir: &str| format!("D0CF11E0A1B11AE1{}{dir}{}", "00".repeat(40), "11".repeat(200));
+        assert_ne!(ole_picture_key(&tags(&file("01000000"))), ole_picture_key(&tags(&file("02000000"))));
     }
 }
