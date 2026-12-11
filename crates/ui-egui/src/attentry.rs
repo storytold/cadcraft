@@ -124,7 +124,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
                 ui.label(RichText::new(crate::tl!("Values typed at the command line work too")).small().color(t.text_dim));
             });
         });
-    if crate::framework::escape_pressed(ctx) {
+    if crate::framework::dialog_escape(app, ctx) {
         done = Done::Cancel;
     }
     if fresh {

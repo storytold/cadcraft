@@ -227,6 +227,12 @@ pub(crate) fn escape_pressed(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.key_pressed(egui::Key::Escape)) || window_cancel_pending(ctx)
 }
 
+/// Whether Escape in this pass cancels an ordinary (non-modal) dialog or editor: pressed, and no modal dialog,
+/// CADCraft's, egui's or the framework's, is up over it to take it ("Save changes?" answers it alone).
+pub(crate) fn dialog_escape(app: &CadApp, ctx: &egui::Context) -> bool {
+    escape_pressed(ctx) && !(crate::docking::native_input_blocked(app, ctx) || overlay::any_open(ctx, OpenFilter::Modal))
+}
+
 /// Whether the window's cancel (an Escape while nothing has framework focus) is there and untaken.
 pub(crate) fn window_cancel_pending(ctx: &egui::Context) -> bool {
     let mut pending = false;
