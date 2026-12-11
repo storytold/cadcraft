@@ -728,6 +728,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cadcraft-collab-server"
+version = "0.21.0"
+dependencies = [
+ "cadcraft-collab",
+ "cadcraft-collab-client",
+ "cadcraft-doc",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "cadcraft-color"
 version = "0.21.0"
 dependencies = [

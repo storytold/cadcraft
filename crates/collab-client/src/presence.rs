@@ -31,6 +31,12 @@ impl Role {
             Role::Viewer => "viewer",
         }
     }
+
+    /// Whether the role may change the drawing. The room checks the same rule before it runs a
+    /// command, so a client that bypasses its own gate is still refused.
+    pub fn may_write(self) -> bool {
+        matches!(self, Role::Editor)
+    }
 }
 
 /// One participant's view of the drawing: a window, not a person.
