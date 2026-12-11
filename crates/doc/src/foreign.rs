@@ -96,6 +96,10 @@ pub struct Foreign {
     /// definition draws its tag, so the tag is part of what places its baseline start, and the
     /// copy in [`Foreign::text_fits`] does not hold it. By entity handle.
     pub text_fit_tags: BTreeMap<Handle, String>,
+    /// The attribute tag of each [`Foreign::text_fits`] record, in the same order. Empty for
+    /// plain text. An attribute is matched to the record with its tag, so a sibling with the
+    /// same span cannot supply its height or width factor.
+    pub text_fit_labels: BTreeMap<Handle, Vec<String>>,
 
     /// CLASS records (groups after `0 CLASS`) of the kept objects' and entities' types.
     pub classes: Vec<Vec<RawTag>>,

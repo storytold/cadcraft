@@ -469,17 +469,19 @@ fn number_unknown_viewport_ids(d: &mut Drawing, sheet_dropped: &std::collections
 fn remember_text_fits(d: &mut Drawing) {
     let mut fits = std::collections::BTreeMap::new();
     let mut tags = std::collections::BTreeMap::new();
+    let mut labels = std::collections::BTreeMap::new();
     let mut styles = std::collections::BTreeMap::<String, std::sync::Arc<cadcraft_doc::TextStyle>>::new();
     for e in d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())).chain(d.blocks.values().flat_map(|b| b.entities.iter())) {
-        let texts: Vec<&Text> = match &e.kind {
-            EntityKind::Text(t) => vec![t],
-            EntityKind::AttDef(a) => vec![&a.text],
-            EntityKind::Insert(i) => i.attribs.iter().map(|a| &a.text).collect(),
+        // The tag tells two attributes of one reference apart when their strings and spans agree.
+        let labelled: Vec<(&Text, String)> = match &e.kind {
+            EntityKind::Text(t) => vec![(t, String::new())],
+            EntityKind::AttDef(a) => vec![(&a.text, a.tag.clone())],
+            EntityKind::Insert(i) => i.attribs.iter().map(|a| (&a.text, a.tag.clone())).collect(),
             _ => continue,
         };
         // Aligned and fit text for their measured size; other justified text for its baseline
         // start (group 10), which the writer keeps only while the text is as it was read.
-        if texts.iter().any(|t| !matches!((t.halign, t.valign), (HAlign::Left, VAlign::Baseline))) {
+        if labelled.iter().any(|(t, _)| !matches!((t.halign, t.valign), (HAlign::Left, VAlign::Baseline))) {
             // A definition with no default value draws its tag.
             if let EntityKind::AttDef(a) = &e.kind
                 && a.text.value.is_empty()
@@ -491,12 +493,14 @@ fn remember_text_fits(d: &mut Drawing) {
                 let copy = styles.entry(name.to_owned()).or_insert_with(|| std::sync::Arc::new(d.text_style(name).cloned().unwrap_or_default()));
                 std::sync::Arc::clone(copy)
             };
-            fits.insert(e.handle, texts.into_iter().map(|t| (t.clone(), style(&t.style))).collect());
+            labels.insert(e.handle, labelled.iter().map(|(_, tag)| tag.clone()).collect());
+            fits.insert(e.handle, labelled.into_iter().map(|(t, _)| (t.clone(), style(&t.style))).collect());
         }
     }
     let foreign = std::sync::Arc::make_mut(&mut d.foreign);
     foreign.text_fits = fits;
     foreign.text_fit_tags = tags;
+    foreign.text_fit_labels = labels;
 }
 
 /// An entity from the groups of a DXF record of type `kind` (without its `0` group), as the
