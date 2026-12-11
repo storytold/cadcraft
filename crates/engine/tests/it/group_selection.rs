@@ -132,6 +132,47 @@ fn dash_group_options_typed() {
     assert_eq!(s.doc().unwrap().groups[0].name, "*A1");
 }
 
+/// PICKSTYLE bit 2: picking an associative hatch or one of its boundary objects selects
+/// the hatch and all its boundary objects together; bit 1 alone does not.
+#[test]
+fn pickstyle_hatch_bit_selects_hatch_and_boundaries() {
+    let mut s = Session::new();
+    let mut ls = Vec::new();
+    for (a, b) in [([0.0, 0.0], [10.0, 0.0]), ([10.0, 0.0], [10.0, 10.0]), ([10.0, 10.0], [0.0, 10.0]), ([0.0, 10.0], [0.0, 0.0])] {
+        ls.push(s.execute("line", &json!({ "points": [a, b] })).unwrap()["handles"][0].as_str().unwrap().to_string());
+    }
+    let hatch = s.execute("hatch", &json!({ "points": [[5, 5]] })).unwrap()["handle"].as_str().unwrap().to_string();
+    let hatch_h = Handle::parse_hex(&hatch).unwrap();
+    let line_hs: Vec<Handle> = ls.iter().map(|h| Handle::parse_hex(h).unwrap()).collect();
+    let sorted = |v: &[Handle]| {
+        let mut x: Vec<String> = v.iter().map(|h| h.hex()).collect();
+        x.sort();
+        x
+    };
+    let mut want: Vec<String> = ls.clone();
+    want.push(hatch.clone());
+    want.sort();
+
+    // Bit 2 alone: clicking a boundary line takes the hatch and every boundary with it.
+    s.execute("pickstyle", &json!({ "value": 2 })).unwrap();
+    s.idle_click(Vec2::new(5.0, 0.0), false).unwrap();
+    assert_eq!(sorted(&s.selection()), want, "boundary pick expands to hatch and boundaries");
+    // Clicking the hatch interior does the same.
+    s.set_selection(Vec::new());
+    s.idle_click(Vec2::new(5.0, 5.0), false).unwrap();
+    assert_eq!(sorted(&s.selection()), want, "hatch pick expands to its boundaries");
+    // Bit 1 alone (groups) does not.
+    s.execute("pickstyle", &json!({ "value": 1 })).unwrap();
+    s.set_selection(Vec::new());
+    s.idle_click(Vec2::new(5.0, 0.0), false).unwrap();
+    assert_eq!(s.selection(), vec![line_hs[0]], "group bit alone picks one boundary");
+    // Off: single picks.
+    s.execute("pickstyle", &json!({ "value": 0 })).unwrap();
+    s.set_selection(Vec::new());
+    s.idle_click(Vec2::new(5.0, 5.0), false).unwrap();
+    assert_eq!(s.selection(), vec![hatch_h]);
+}
+
 #[test]
 fn dash_group_json() {
     let (mut s, hs) = lines();
