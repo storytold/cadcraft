@@ -105,3 +105,35 @@ fn selected_3d_polyline_vertex_moves_in_xy_and_keeps_its_elevation() {
     let EntityKind::Polyline3d(p) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!() };
     assert_eq!(p.points.iter().map(|p| (p.x, p.y, p.z)).collect::<Vec<_>>(), [(0., 0., 1.), (7., 0., 7.), (8., 1., 3.)]);
 }
+
+#[test]
+fn diagonal_vertex_window_selects_the_endpoint_with_ortho_on() {
+    use cadcraft_engine::{Input, geom::Vec2, snap::tracking::CursorQuery};
+    let mut s = Session::new();
+    s.execute("setvar", &json!({"name":"ORTHOMODE","value":1})).unwrap();
+    s.execute("setvar", &json!({"name":"OSMODE","value":0})).unwrap();
+    let h = handle(&s.execute("line", &json!({"points":[[0,0],[10,0]]})).unwrap());
+    s.set_selection(vec![h]);
+    s.start("vertexedit").unwrap();
+    s.input(Input::Point(Vec2::new(9., -1.))).unwrap();
+    let p = s.current_prompt().unwrap();
+    let query = CursorQuery { base: p.base, deferred: p.deferred, corner: p.corner, aperture: 1e-6, tol: 1e-6, now: 0., shift: false };
+    let corner = s.snap_cursor(Vec2::new(11., 1.), &query).point;
+    s.input(Input::Point(corner)).unwrap();
+    assert_eq!(s.running.as_ref().unwrap().machine.vertex_markers(&s), [(Vec2::ZERO, false), (Vec2::new(10., 0.), true)]);
+}
+
+#[test]
+fn tilted_lightweight_polyline_is_refused_before_any_vertex_moves() {
+    use cadcraft_engine::geom::Vec3;
+    let mut s = Session::new();
+    let line = handle(&s.execute("line", &json!({"points":[[0,0],[10,0]]})).unwrap());
+    let poly = handle(&s.execute("pline", &json!({"vertices":[[0,0],[2,3]]})).unwrap());
+    s.doc_mut().unwrap().modify_entity(poly, |e| e.common.extrusion = Vec3::new(0., 0.6, 0.8)).unwrap();
+    s.set_selection(vec![line, poly]);
+    assert!(s.start("vertexedit").is_err());
+    let err = s.execute("vertexedit", &json!({"first":[-1,-1],"second":[12,5],"delta":[3,4]})).unwrap_err();
+    assert!(err.to_string().contains("tilted"));
+    let EntityKind::Line(l) = &s.doc().unwrap().entity(line).unwrap().kind else { panic!() };
+    assert_eq!((l.a.x, l.a.y, l.b.x, l.b.y), (0., 0., 10., 0.));
+}

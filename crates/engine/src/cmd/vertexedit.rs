@@ -37,6 +37,9 @@ fn checked(s: &Session, p: &Value) -> Result<Vec<Handle>> {
         // Bound the handles drawn and hit-tested on every interactive frame.
         vertex_count = vertex_count.saturating_add(match &e.kind {
             EntityKind::Line(_) => 2,
+            EntityKind::LwPolyline(_) if e.common.extrusion.x != 0.0 || e.common.extrusion.y != 0.0 => {
+                return Err(bad("vertexedit", "Cannot edit vertices of a lightweight polyline in a tilted plane"));
+            }
             EntityKind::LwPolyline(p) => p.vertices.len(),
             EntityKind::Polyline3d(p) => p.points.len(),
             _ => 0,
@@ -168,7 +171,7 @@ impl Interactive for Edit {
         match self.phase {
             Phase::Select if self.selected.is_empty() => prompt("Specify first corner of vertex window").kw(&["Toggle"]),
             Phase::Select => prompt("Select more vertices or press Enter to move them").kw(&["Toggle"]),
-            Phase::Window(a) => prompt("Specify opposite corner of vertex window").kw(&["Toggle"]).base_opt(Some(a)),
+            Phase::Window(a) => prompt("Specify opposite corner of vertex window").kw(&["Toggle"]).corner(a),
             Phase::Toggle(_) => prompt("Specify vertex to add or remove"),
             Phase::Base => prompt("Specify displacement base point"),
             Phase::Destination(a) => prompt("Specify displacement destination").base_opt(Some(a)),
