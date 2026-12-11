@@ -195,7 +195,7 @@ fn raw_entities_follow_the_stored_layout_name() {
 fn an_unnamed_block_is_kept_under_the_generated_name() {
     let dxf = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n0\nENDSEC\n\
 0\nSECTION\n2\nTABLES\n\
-0\nBLOCK_RECORD\n5\n5EED\n330\n1\n100\nAcDbSymbolTableRecord\n100\nAcDbBlockTableRecord\n2\n\n340\n0\n\
+0\nBLOCK_RECORD\n5\n5EED\n330\n1\n100\nAcDbSymbolTableRecord\n100\nAcDbBlockTableRecord\n70\n4\n280\n0\n2\n\n340\n0\n\
 0\nENDTAB\n0\nENDSEC\n\
 0\nSECTION\n2\nBLOCKS\n\
 0\nBLOCK\n5\n5F01\n330\n5EED\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockBegin\n2\n\n70\n0\n10\n0\n20\n0\n30\n0\n3\n\n1\n\n\
@@ -205,10 +205,17 @@ fn an_unnamed_block_is_kept_under_the_generated_name() {
     let d = read_dxf(dxf.as_bytes()).expect("read");
     let b = d.block("$TD_AUDIT_GENERATED_(5EED)").expect("unnamed block kept under generated name");
     assert_eq!(b.entities.len(), 1);
+    assert_eq!((b.units, b.explodable), (4, false), "its BLOCK_RECORD properties resolve under the generated name");
     let text = write_dxf(&d);
     assert!(text.contains("$TD_AUDIT_GENERATED_(5EED)"), "written back named");
     let again = read_dxf(text.as_bytes()).expect("reopen");
     assert_eq!(again.block("$TD_AUDIT_GENERATED_(5EED)").expect("kept").entities.len(), 1);
+    // The xref variant: flags 4 with a path — the path resolves under the generated
+    // name too, instead of leaving an empty xref path.
+    let dxf = dxf.replace("AcDbBlockBegin\n2\n\n70\n0\n", "AcDbBlockBegin\n2\n\n70\n4\n1\nref.dxf\n");
+    let d = read_dxf(dxf.as_bytes()).expect("read xref");
+    let b = d.block("$TD_AUDIT_GENERATED_(5EED)").expect("unnamed xref block kept");
+    assert_eq!(b.xref_path.as_deref(), Some("ref.dxf"), "its xref path resolves under the generated name");
 }
 
 /// A numbered paper-space layout keeps its record name when the BLOCK marker spells it

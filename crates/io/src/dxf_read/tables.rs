@@ -323,6 +323,13 @@ fn index_table_handles(recs: &[(String, &[Tag])], rx: &mut Rx) {
                     scale_uniformly: table.i(281).unwrap_or(0) != 0,
                     annotative: annotative(tags),
                 };
+                // An unnamed record is indexed under the generated name its block is
+                // kept under, so its properties and array parameters still resolve.
+                let name = if name.is_empty() {
+                    format!("$TD_AUDIT_GENERATED_({})", handle.trim().to_ascii_uppercase())
+                } else {
+                    name
+                };
                 rx.block_props.insert(name.to_ascii_uppercase(), props);
                 if let Some(array) = crate::dxf_ext::read_array(tags) {
                     rx.block_arrays.insert(name.to_ascii_uppercase(), array);

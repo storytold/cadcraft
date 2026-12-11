@@ -213,6 +213,18 @@ pub(super) fn parse_entities(
     Ok(out)
 }
 
+/// A BLOCK marker's name, resolved: an unnamed block (blank marker, blank BLOCK_RECORD)
+/// takes the generated name indexed for its owner record, so the xref-path pass and the
+/// block pass agree on the name the block is kept under.
+fn resolved_block_name(t: &T, brs: &HashMap<String, String>) -> String {
+    let name = t.s(2).unwrap_or_default();
+    if !name.is_empty() {
+        return name;
+    }
+    let owner = t.s(330).unwrap_or_default().trim().to_ascii_uppercase();
+    brs.get(&owner).cloned().filter(|n| !n.is_empty()).unwrap_or_else(|| format!("$TD_AUDIT_GENERATED_({owner})"))
+}
+
 /// Read the BLOCKS section: the xref paths of external blocks, then each block's entities.
 pub(super) fn read_blocks(
     tags: &[Tag],
@@ -227,7 +239,8 @@ pub(super) fn read_blocks(
     for (k, tg) in &recs {
         let t = T(tg);
         if k == "BLOCK" && t.i(70).unwrap_or(0) & 4 != 0 {
-            rx.xref_paths.insert(t.s(2).unwrap_or_default().to_ascii_uppercase(), t.s(1).unwrap_or_default());
+            let name = resolved_block_name(&t, &rx.brs);
+            rx.xref_paths.insert(name.to_ascii_uppercase(), t.s(1).unwrap_or_default());
         }
     }
     let mut blocks = Vec::new();
@@ -236,15 +249,7 @@ pub(super) fn read_blocks(
     while let Some((k, tg)) = recs.get(i) {
         if k == "BLOCK" {
             let t = T(tg);
-            let name = t.s(2).unwrap_or_default();
-            // An unnamed block (blank BLOCK_RECORD name): take the generated
-            // name indexed for its owner record, else generate it here.
-            let name = if name.is_empty() {
-                let owner = t.s(330).unwrap_or_default().trim().to_ascii_uppercase();
-                rx.brs.get(&owner).cloned().filter(|n| !n.is_empty()).unwrap_or_else(|| format!("$TD_AUDIT_GENERATED_({owner})"))
-            } else {
-                name
-            };
+            let name = resolved_block_name(&t, &rx.brs);
             let base = t.p(10);
             let description = t.s(4).unwrap_or_default();
             // Block flags: 4 xref, 8 overlay.
