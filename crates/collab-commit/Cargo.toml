@@ -9,10 +9,9 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+cadcraft-doc = { workspace = true }
 cadcraft-engine = { workspace = true }
 cadcraft-io = { workspace = true }
 serde = { workspace = true }
+sha2 = { workspace = true }
 thiserror = { workspace = true }
-
-[dev-dependencies]
-cadcraft-doc = { workspace = true }

@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use cadcraft_collab::Change;
 use cadcraft_collab_client::{Incoming, Participant, Transport, TransportError};
 
+use crate::journal::{Entry, Journal, ReplayError};
 use crate::room::{Peer, Refusal, RefusalReason, Room, Snapshot};
 
 /// What happened to another participant's presence since the previous call.
@@ -85,6 +86,32 @@ impl Net {
     /// The room's drawing and version, for a host that checkpoints or hands a newcomer the state.
     pub fn snapshot(&self) -> Snapshot {
         lock(&self.inner).room.snapshot()
+    }
+
+    /// Take the checkpoint and run `write` after the room is unlocked.
+    ///
+    /// The room is locked only while its drawing is cloned; serialising the snapshot as DXF/DWG
+    /// (or posting it to a store) takes as long as it takes and holds nobody else out. A writer
+    /// that calls back into this network — to stamp the checkpoint with the current version or to
+    /// announce it — is safe, which is what the test pins: the lock is already released.
+    pub fn checkpoint<T>(&self, write: impl FnOnce(Snapshot) -> T) -> T {
+        let snapshot = self.snapshot();
+        write(snapshot)
+    }
+
+    /// The journal of committed versions, for a host that persists the tail.
+    pub fn journal(&self) -> Journal {
+        lock(&self.inner).room.journal().clone()
+    }
+
+    /// The change sets committed after `version`, for a replica catching up.
+    pub fn since(&self, version: u64) -> Result<Vec<Change>, ReplayError> {
+        lock(&self.inner).room.since(version)
+    }
+
+    /// The journal entries committed after `version`, for a host that appends them to its store.
+    pub fn entries_since(&self, version: u64) -> Result<Vec<Entry>, ReplayError> {
+        lock(&self.inner).room.entries_since(version)
     }
 
     /// The participants still talking, for a host that renders a panel without an endpoint.

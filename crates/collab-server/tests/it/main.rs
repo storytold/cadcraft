@@ -4,9 +4,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use cadcraft_collab::{Change, diff};
+use cadcraft_collab::{Change, apply, diff};
 use cadcraft_collab_client::{Driver, Event, Outcome, Participant, Role, Session, Status, TransportError};
-use cadcraft_collab_server::{Net, Peer, RetryWindow, Room, Snapshot};
+use cadcraft_collab_server::{Entry, Net, Peer, ReplayError, RetryWindow, Room, Snapshot};
 use cadcraft_doc::geom::Vec3;
 use cadcraft_doc::{Common, Drawing, EntityKind, Point, Space};
 
@@ -282,4 +282,80 @@ fn a_left_link_reports_closed_and_keeps_the_outbox() {
     assert_eq!(session.driver().status(), Status::Offline);
     assert_eq!(session.driver().outbox(), ["a1"]);
     assert_eq!(net.version(), 0);
+}
+
+#[test]
+fn every_committed_version_is_journaled_once() {
+    let mut room = room();
+    let ann = editor("ann");
+    let _ = joined(&mut room, ann.clone());
+    room.submit(&ann, "a1", "1.0").expect("first");
+    assert_eq!((room.journal().head(), room.journal().len()), (1, 1));
+
+    room.submit(&ann, "a1", "1.0").expect("the window replays");
+    assert_eq!(room.journal().len(), 1, "a retry does not add a version");
+
+    room.submit(&ann, "a2", "not a coordinate").expect_err("the command refuses");
+    assert_eq!(room.journal().len(), 1, "a refusal does not add a version");
+
+    room.submit(&ann, "a3", "2.0").expect("a fresh request");
+    assert_eq!((room.journal().head(), room.journal().len()), (2, 2), "the versions stay contiguous");
+}
+
+#[test]
+fn a_replica_catches_up_from_the_journal() {
+    let mut room = room();
+    let ann = editor("ann");
+    let _ = joined(&mut room, ann.clone());
+    let start = room.snapshot();
+    room.submit(&ann, "a1", "1.0").expect("first");
+    room.submit(&ann, "a2", "2.0").expect("second");
+
+    let changes = room.since(start.version).expect("the tail is held");
+    let mut replica = start.drawing;
+    apply(&mut replica, &changes).expect("the same change sets apply");
+    assert_eq!(replica.space(&Space::Model), room.drawing().space(&Space::Model));
+    assert_eq!((room.since(2), room.since(3)), (Ok(Vec::new()), Err(ReplayError::Gap { expected: 2, got: 3 })));
+}
+
+#[test]
+fn a_checkpoint_and_the_journal_restore_the_room() {
+    let mut room = room();
+    let ann = editor("ann");
+    let _ = joined(&mut room, ann.clone());
+    room.submit(&ann, "a1", "1.0").expect("first");
+    let checkpoint = room.snapshot();
+    room.submit(&ann, "a2", "2.0").expect("second");
+    let tail = room.entries_since(checkpoint.version).expect("the tail is held");
+    assert_eq!(tail.len(), 1);
+
+    let restored = Room::restore(checkpoint, &tail, points).expect("the checkpoint and the tail restore the room");
+    assert_eq!(restored.version(), 2);
+    assert_eq!(restored.drawing(), room.drawing());
+    assert_eq!(restored.journal().len(), 1, "the restored journal continues after the checkpoint");
+    assert_eq!(restored.since(1).map(|changes| changes.len()), Ok(1));
+
+    let broken = [Entry { version: 4, changes: Vec::new() }];
+    assert!(matches!(Room::restore(room.snapshot(), &broken, points), Err(ReplayError::Gap { expected: 3, got: 4 })));
+}
+
+#[test]
+fn a_checkpoint_is_written_outside_the_room_lock() {
+    let net = Net::new(room());
+    let ann = net.join(editor("ann"), 0);
+    let start = ann.snapshot();
+    let mut session = Session::new(Driver::new(start.drawing, start.version), ann);
+    session.submit("a1", "1.0").expect("first");
+    assert_eq!(session.poll().len(), 1);
+
+    // The writer runs after the lock is released: calling back into the network would deadlock if
+    // the room were still held, and the snapshot itself must be the version the room reached.
+    let mut written = None;
+    let current = net.checkpoint(|snapshot| {
+        written = Some((snapshot.version, count(&snapshot.drawing)));
+        net.version()
+    });
+    assert_eq!(current, 1);
+    assert_eq!(written, Some((1, 1)));
+    assert_eq!(net.entries_since(0).map(|entries| entries.len()), Ok(1));
 }

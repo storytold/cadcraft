@@ -46,10 +46,12 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+mod journal;
 mod net;
 mod room;
 mod window;
 
+pub use journal::{DEFAULT_JOURNAL, Entry, Journal, ReplayError};
 pub use net::{Endpoint, Net, PresenceEvent};
 pub use room::{Answer, Executor, Peer, Refusal, RefusalReason, Room, Snapshot};
 pub use window::{DEFAULT_RETRY_WINDOW, RetryWindow};

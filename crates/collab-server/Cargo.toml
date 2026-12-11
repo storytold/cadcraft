@@ -12,4 +12,5 @@ workspace = true
 cadcraft-doc = { workspace = true }
 cadcraft-collab = { workspace = true }
 cadcraft-collab-client = { workspace = true }
+serde = { workspace = true }
 thiserror = { workspace = true }

@@ -9,10 +9,11 @@
 
 use std::collections::BTreeMap;
 
-use cadcraft_collab::Change;
+use cadcraft_collab::{Change, apply};
 use cadcraft_collab_client::{Participant, Presence, Role};
 use cadcraft_doc::Drawing;
 
+use crate::journal::{Entry, Journal, ReplayError};
 use crate::window::RetryWindow;
 
 /// Who a connection is: the actor and window the host resolved from the session credential, and
@@ -111,6 +112,7 @@ pub struct Room {
     version: u64,
     executor: Box<dyn Executor>,
     window: RetryWindow,
+    journal: Journal,
     peers: BTreeMap<(String, String), Peer>,
     presence: Presence,
 }
@@ -124,7 +126,15 @@ impl Room {
     /// A room with a chosen retry window, for a deployment that sizes it or a test that has to
     /// watch an old answer leave.
     pub fn with_window(drawing: Drawing, executor: impl Executor + 'static, window: RetryWindow) -> Self {
-        Room { drawing, version: 0, executor: Box::new(executor), window, peers: BTreeMap::new(), presence: Presence::default() }
+        Room {
+            drawing,
+            version: 0,
+            executor: Box::new(executor),
+            window,
+            journal: Journal::default(),
+            peers: BTreeMap::new(),
+            presence: Presence::default(),
+        }
     }
 
     /// A room restored from `snapshot`; its retry window starts empty, as a restart without a
@@ -133,6 +143,28 @@ impl Room {
         let mut room = Room::new(snapshot.drawing, executor);
         room.version = snapshot.version;
         room
+    }
+
+    /// A room restored from `snapshot` and the journal entries committed after it.
+    ///
+    /// This is a restart that kept the checkpoint and the tail: the drawing and the version come
+    /// back without running a command again, because the journal stores the change sets the room
+    /// produced. An entry older than the checkpoint is skipped (the checkpoint already holds it);
+    /// the first one after it must be the next version, or the caller needs a different checkpoint.
+    pub fn restore(snapshot: Snapshot, journal: &[Entry], executor: impl Executor + 'static) -> Result<Self, ReplayError> {
+        let mut room = Room::from_snapshot(snapshot, executor);
+        room.journal.restore(room.version);
+        let checkpoint_version = room.version;
+        for entry in journal.iter().filter(|entry| entry.version > checkpoint_version) {
+            let expected = room.version.saturating_add(1);
+            if entry.version != expected {
+                return Err(ReplayError::Gap { expected, got: entry.version });
+            }
+            apply(&mut room.drawing, &entry.changes).map_err(|error| ReplayError::Apply { version: entry.version, reason: error.to_string() })?;
+            room.version = entry.version;
+            room.journal.record(entry.version, &entry.changes);
+        }
+        Ok(room)
     }
 
     /// The authoritative drawing.
@@ -196,6 +228,9 @@ impl Room {
             Err(reason) => return Err(Refusal { id: id.to_owned(), reason: RefusalReason::Refused(reason) }),
         };
         self.version = self.version.saturating_add(1);
+        // The room's journal is written under the same lock the version moves under: a commit and
+        // its record cannot part. Writing the record to a store is the host's job, outside.
+        self.journal.record(self.version, &changes);
         self.window.remember(&member.actor, id, self.version, &changes);
         Ok(Answer { version: self.version, changes, replayed: false })
     }
@@ -227,5 +262,24 @@ impl Room {
     /// How many answers the retry window still holds.
     pub fn held_answers(&self) -> usize {
         self.window.len()
+    }
+
+    /// The committed versions and the checkpoint they continue from.
+    pub fn journal(&self) -> &Journal {
+        &self.journal
+    }
+
+    /// The change sets committed after `version`, for a replica catching up without a snapshot.
+    ///
+    /// The answer is the same stream the replicas applied, so a driver applies it exactly as it
+    /// applies a live broadcast. A version the journal no longer reaches is
+    /// [`ReplayError::Gap`] and the caller takes a [`Room::snapshot`] instead.
+    pub fn since(&self, version: u64) -> Result<Vec<Change>, ReplayError> {
+        self.journal.since(version)
+    }
+
+    /// The journal entries committed after `version`, for a host's store and for a restart.
+    pub fn entries_since(&self, version: u64) -> Result<Vec<Entry>, ReplayError> {
+        self.journal.entries_since(version)
     }
 }

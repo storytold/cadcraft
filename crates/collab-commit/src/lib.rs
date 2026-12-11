@@ -13,9 +13,15 @@
 //! a committed file is a file CADCraft can reopen, not a second serialization.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+#![forbid(unsafe_code)]
+
+mod cabinet;
+
+pub use cabinet::{Answer, Publication, digest};
 
 use std::collections::BTreeMap;
 
+use cadcraft_doc::Drawing;
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{loss_on_save, not_saved_as};
 use cadcraft_io::{SaveOptions, Version, save_version, write_with};
@@ -92,6 +98,19 @@ pub fn may_publish(plan: &CommitPlan) -> bool {
     plan.not_saved.is_empty()
 }
 
+/// Build the file a room's checkpoint stores from its snapshot drawing.
+///
+/// The host takes the snapshot under the room's lock and this writes it after the lock is
+/// released: the drawing is already a private clone, so a slow writer or a large file delays no
+/// participant. The loss is counted on the same drawing the bytes come from, as in a commit; the
+/// result is a file CADCraft reopens, not a second serialization.
+pub fn plan_checkpoint(drawing: &Drawing, version: u64, format: CommitFormat) -> Result<CommitPlan, CommitError> {
+    let mut session = Session::empty();
+    session.docs.push(cadcraft_engine::DocState::new(drawing.clone(), "checkpoint", None));
+    session.active = 0;
+    plan(&session, version, format)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,6 +145,20 @@ mod tests {
 
         let reopened = cadcraft_io::read(&plan.bytes, "commit.dxf").unwrap();
         assert_eq!(reopened.model, session.doc().unwrap().model);
+    }
+
+    #[test]
+    fn a_checkpoint_writes_the_snapshot_drawing_as_a_reopenable_dxf() {
+        let mut drawing = Drawing::new_metric();
+        a_point(&mut drawing);
+
+        let plan = plan_checkpoint(&drawing, 9, CommitFormat::Dxf).unwrap();
+        assert_eq!(plan.version, 9);
+        assert!(plan.not_saved.is_empty(), "a synthetic DXF keeps everything");
+        assert!(may_publish(&plan));
+
+        let reopened = cadcraft_io::read(&plan.bytes, "checkpoint.dxf").unwrap();
+        assert_eq!(reopened.model, drawing.model, "a checkpoint reopens to the room's drawing");
     }
 
     #[test]
