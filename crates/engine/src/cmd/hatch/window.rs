@@ -197,12 +197,13 @@ pub(super) fn boundary_near(o: &Outlines, p: Vec2, tol: f64, gap: f64, radii: im
         let w = square(r);
         let used = curves_in(&w);
         near_curves |= !used.is_empty();
-        if used.len() == o.polys.len() {
-            break;
-        }
+        // A window holding every curve is the whole space, searched below, unless it is over the
+        // cap: then the fitted window still comes first.
+        let every = used.len() == o.polys.len();
         // The curves only grow with the window: the same number is the same curves and the
         // same search, but the larger window can settle its boundary.
-        if last.as_ref().is_none_or(|(u, ..)| u.len() != used.len()) {
+        let grew = last.as_ref().is_none_or(|(u, ..)| u.len() != used.len());
+        if every || grew {
             // Counted before snapping, which can add vertices here that the whole space doesn't.
             // Over the cap, `snap_ends` leaves the curves as drawn and the search refuses them,
             // so they aren't copied. Every larger window holds these curves too, and so does the
@@ -222,6 +223,9 @@ pub(super) fn boundary_near(o: &Outlines, p: Vec2, tol: f64, gap: f64, radii: im
                     continue;
                 }
                 return Err(too_many());
+            }
+            if every {
+                break;
             }
             let polys = snapped(o, &used, tol);
             let b = region::boundary_at_gap(&polys, p, tol, gap);
@@ -351,6 +355,10 @@ fn bridge_crossers(b: &region::Boundary, polys: &[Vec<Vec2>], near: Bounds2, inn
         .filter(|(_, e)| e.is_none())
         .filter_map(|(i, _)| Some((*b.outer.get(i)?, *b.outer.get((i + 1) % n)?)))
         .collect();
+    // The outer loop's bridges by their ends, either way round. Ends are compared exactly, as
+    // `==` does (`+ 0.0` makes -0.0 the same key as 0.0; the graph's points are finite).
+    let key = |q: Vec2| ((q.x + 0.0).to_bits(), (q.y + 0.0).to_bits());
+    let outer: HashSet<_> = outer.iter().flat_map(|&(c, d)| [(key(c), key(d)), (key(d), key(c))]).collect();
     let groups = region::curve_groups(polys, tol, gap)?;
     // Every bridge: its group, and whether it is one of the outer loop's.
     let all: Vec<(region::GapBridge, usize, bool)> = groups
@@ -359,7 +367,7 @@ fn bridge_crossers(b: &region::Boundary, polys: &[Vec<Vec2>], near: Bounds2, inn
         .flat_map(|(gi, g)| g.bridges.iter().map(move |br| (*br, gi)))
         .map(|(br, gi)| {
             let [u, v] = br.ends;
-            (br, gi, outer.iter().any(|&(c, d)| (c, d) == (u, v) || (c, d) == (v, u)))
+            (br, gi, outer.contains(&(key(u), key(v))))
         })
         .collect();
     // The bridges that meet `near`.
@@ -931,9 +939,30 @@ mod tests {
             vec![v(0.0, 0.0), v(10.0, 0.0), v(10.0, 10.0), v(0.0, 10.0), v(0.0, 0.0)],
             vec![v(-30.0, -4.0), v(9.995, 4.0)],
             vec![v(5.0, 3.007), v(f64::NAN, f64::NAN)],
+            vec![v(5000.0, 5000.0), v(5001.0, 5000.0)],
         ];
         let o = loose(polys, 0.01);
-        agree(&o, v(2.0, 8.0), 1e-9, 0.0, [19.0, 1000.0]);
+        // The far line keeps the first window from holding every curve, so the window search
+        // itself settles (with the end's curve) rather than falling back to the whole space.
+        assert_eq!(agree(&o, v(2.0, 8.0), 1e-9, 0.0, [19.0, 1000.0]), Some(3));
+    }
+
+    #[test]
+    fn a_window_holding_every_curve_over_the_cap_tries_the_fitted_window_first() {
+        // A room found in the first window that doesn't fit in it, and a crowd over the cap 1
+        // unit past it; the doubled window holds every curve. The window that just holds the
+        // room is tried before answering "Too many objects", with no curve beyond the crowd.
+        let crowd = (0..70_000u32).map(|i| {
+            let (x, y) = (11.0 + f64::from(i % 500) * 0.002, f64::from(i / 500) * 0.07);
+            vec![v(x, y), v(x + 0.001, y)]
+        });
+        let polys = room_and(crowd);
+        assert!(raw_segments(&loose(polys.clone(), 1e-9), &(0..polys.len()).collect::<Vec<_>>(), 1e-9) > region::MAX_SEGMENTS);
+        let o = loose(polys, 1e-9);
+        let found = boundary_near(&o, v(4.0, 5.0), 1e-9, 0.0, [5.5, 11.0]).unwrap();
+        assert_eq!(found.used, vec![0]);
+        let b = Bounds2::from_points(found.boundary.outer.iter().copied());
+        assert_eq!((b.min, b.max), (v(0.0, 0.0), v(10.0, 10.0)));
     }
 
     /// The room (0, 0)-(10, 10), and `n` lines that don't touch it.
