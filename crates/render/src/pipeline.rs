@@ -2,8 +2,8 @@ use super::display::{DisplayList, Kind, NO_LAYER, PlotText, VIEWPORT_CONTENT};
 use super::draw::entity;
 use super::viewports::{MAX_VIEWPORTS, viewport};
 use super::{
-    Bounds2, Builder, Color, Ctx, Drawing, Entity, EntityKind, Fade, Handle, Lineweight, MAX_DASH_ELEMENTS, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS,
-    Mat3, Space, Vec2, paper, pen, plotstyle, point,
+    Bounds2, Builder, Color, Ctx, Drawing, Entity, EntityKind, Fade, Handle, LayerIndex, Lineweight, MAX_DASH_ELEMENTS, MAX_DISPLAY_POINTS,
+    MAX_DISPLAY_PRIMS, Mat3, Space, Vec2, paper, pen, plotstyle, point,
 };
 
 /// Build options.
@@ -85,9 +85,17 @@ pub fn build_plot(d: &Drawing, space: &Space, opts: &Options) -> DisplayList {
     build_space(d, space, opts, true)
 }
 
-pub(crate) fn top_ctx<'a>(d: &'a Drawing, xf: Mat3, top: Handle, frozen: &'a [String], vp_colors: &'a [(String, Color)]) -> Ctx<'a> {
+pub(crate) fn top_ctx<'a>(
+    d: &'a Drawing,
+    layers: &'a LayerIndex,
+    xf: Mat3,
+    top: Handle,
+    frozen: &'a [String],
+    vp_colors: &'a [(String, Color)],
+) -> Ctx<'a> {
     Ctx {
         d,
+        layers,
         xf,
         block_color: Color::Index(7),
         block_layer: None,
@@ -135,6 +143,7 @@ pub(crate) fn build_space_within(
 ) -> DisplayList {
     let opts = &with_point_view(d, space, opts);
     let styler = style_table(d, space, opts, plotting).map(|t| plotstyle::Styler::new(d, t));
+    let layers = LayerIndex::new(d);
     let (points, prims, dashes) =
         (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
     let loops = std::sync::OnceLock::new();
@@ -147,6 +156,7 @@ pub(crate) fn build_space_within(
         named: None,
         shared_budget: None,
         transparency: 0,
+        layers: &layers,
         points: &points,
         max_points,
         prims: &prims,
@@ -181,7 +191,7 @@ pub(crate) fn build_space_within(
                 }
                 continue;
             }
-            entity(&mut b, &top_ctx(d, Mat3::IDENTITY, e.handle, &paper_frozen, &[]), e);
+            entity(&mut b, &top_ctx(d, &layers, Mat3::IDENTITY, e.handle, &paper_frozen, &[]), e);
         }
     }
     // A layout is drawn in paper units, so its pens become geometry now.
@@ -205,8 +215,8 @@ fn build_parallel(b: &mut Builder, d: &Drawing, store: &cadcraft_doc::EntityStor
     use rayon::prelude::*;
     let ents: Vec<&std::sync::Arc<Entity>> = store.iter().collect();
     let budget = std::sync::atomic::AtomicUsize::new(0);
-    let (opts, plotting, points, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
-        (b.opts, b.plotting, b.points, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
+    let (opts, plotting, layers, points, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
+        (b.opts, b.plotting, b.layers, b.points, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
     let parts: Vec<DisplayList> = ents
         .par_chunks(PARALLEL_CHUNK)
         .map(|chunk| {
@@ -218,6 +228,7 @@ fn build_parallel(b: &mut Builder, d: &Drawing, store: &cadcraft_doc::EntityStor
                 named: None,
                 shared_budget: Some(&budget),
                 transparency: 0,
+                layers,
                 points,
                 max_points,
                 prims,
@@ -228,7 +239,7 @@ fn build_parallel(b: &mut Builder, d: &Drawing, store: &cadcraft_doc::EntityStor
                 fade,
             };
             for e in chunk {
-                entity(&mut part, &top_ctx(d, Mat3::IDENTITY, e.handle, &[], &[]), e);
+                entity(&mut part, &top_ctx(d, layers, Mat3::IDENTITY, e.handle, &[], &[]), e);
             }
             part.list
         })
@@ -265,6 +276,10 @@ pub(crate) fn with_point_view(d: &Drawing, space: &Space, opts: &Options) -> Opt
     o
 }
 
+/// Loose entity lists shorter than this, with no block reference and no multileader or dimension
+/// drawn from a block (which expands to many objects), look layers up by scanning rather than building an index.
+const SMALL_LIST: usize = 64;
+
 /// Build the display list for a set of loose entities (previews, rubber bands).
 pub fn build_entities<'a, I: IntoIterator<Item = &'a Entity>>(d: &Drawing, ents: I, opts: &Options) -> DisplayList {
     build_entities_in_viewport(d, ents, opts, &[])
@@ -287,6 +302,17 @@ pub fn build_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity>>(d: &Dr
     } else {
         opts
     };
+    let layers = if ents.len() < SMALL_LIST
+        && !ents.iter().any(|e| match &e.kind {
+            EntityKind::Insert(_) => true,
+            EntityKind::MLeader(m) => m.block.is_some(),
+            EntityKind::Dimension(dm) => dm.block.is_some(),
+            _ => false,
+        }) {
+        LayerIndex::linear()
+    } else {
+        LayerIndex::new(d)
+    };
     let (points, prims, dashes) =
         (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
     let loops = std::sync::OnceLock::new();
@@ -299,6 +325,7 @@ pub fn build_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity>>(d: &Dr
         named: None,
         shared_budget: None,
         transparency: 0,
+        layers: &layers,
         points: &points,
         max_points: MAX_DISPLAY_POINTS,
         prims: &prims,
@@ -309,7 +336,7 @@ pub fn build_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity>>(d: &Dr
         fade: fade.as_ref(),
     };
     for e in ents {
-        entity(&mut b, &Ctx { selecting: true, ..top_ctx(d, Mat3::IDENTITY, e.handle, frozen, &[]) }, e);
+        entity(&mut b, &Ctx { selecting: true, ..top_ctx(d, &layers, Mat3::IDENTITY, e.handle, frozen, &[]) }, e);
     }
     b.list
 }
