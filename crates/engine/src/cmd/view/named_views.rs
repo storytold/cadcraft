@@ -171,7 +171,12 @@ fn restore(s: &mut Session, name: &str) -> Result<Value> {
             if s.doc()?.layout(&target).is_none() {
                 return Err(EngineError::Other(format!("View \"{}\" belongs to layout \"{target}\", which does not exist.", v.name)));
             }
-            if s.layout_space() != Space::Paper(target.clone()) {
+            let switches_layout = s.layout_space() != Space::Paper(target.clone());
+            // The outside command holds a routine's prompt. Keep its drawing space until it resumes.
+            if s.lisp_holds_prompt() && (switches_layout || s.state()?.mspace.is_some()) {
+                return Err(EngineError::Busy("view".into()));
+            }
+            if switches_layout {
                 super::run_layout_set(s, &json!({ "name": target }))?;
             }
             let (w, h) = s.viewport_px;
@@ -183,6 +188,9 @@ fn restore(s: &mut Session, name: &str) -> Result<Value> {
         None => {
             // A model space view: into the active MSPACE viewport, else on the Model tab.
             if s.layout_space() != Space::Model && s.state()?.active_viewport().is_none() {
+                if s.lisp_holds_prompt() {
+                    return Err(EngineError::Busy("view".into()));
+                }
                 super::run_layout_set(s, &json!({ "name": "Model" }))?;
             }
             let (w, h) = s.viewport_px;

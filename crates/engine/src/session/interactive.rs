@@ -5,17 +5,97 @@ use super::{
     Vec2, Vec3, assoc, cmd, find_command, guard, pointmod, select, snap, sysvars,
 };
 
+/// What a typed command-line name resolves to, by [`Session::start`]'s lookups.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CommandName {
+    /// A registered command, by its resolved id.
+    Command(String),
+    /// A command defined in LISP (`(defun c:NAME …)`), by its lower-case name.
+    Lisp(String),
+    /// A bare system-variable name (ORTHOMODE, GRIDMODE…), which acts as SETVAR on it.
+    Sysvar(String),
+}
+
 impl Session {
     // ---------------- interactive commands ----------------
 
-    /// Whether `name`, as typed, is a command, an alias or a LISP command: the lookups
-    /// [`Session::start`] dispatches by, so only ASCII is lower-cased and a Greek alias stays as stored.
-    fn names_a_command(&self, name: &str) -> bool {
+    /// The id of the registered command `name` resolves to: the command-line prefixes (`_`, `.`,
+    /// `-`) and aliases are resolved, and a form with an id of its own (`-ATTEDIT`) is not the
+    /// command it prefixes. `None` when no registered command has those keys.
+    fn command_id(&self, name: &str) -> Option<String> {
         let lower = name.trim_start_matches(['_', '.', '-']).to_ascii_lowercase();
-        let dashed = name.trim_start_matches(['_', '.']);
-        find_command(&cmd::resolve_alias(dashed)).is_some()
-            || find_command(&cmd::resolve_alias(&lower)).is_some()
-            || self.lisp_command(&lower).is_some()
+        let dashed = cmd::resolve_alias(&name.trim_start_matches(['_', '.']).to_ascii_lowercase());
+        let id = if find_command(&dashed).is_some() { dashed } else { cmd::resolve_alias(&lower) };
+        find_command(&id).is_some().then_some(id)
+    }
+
+    /// Whether `name`, exactly as typed, is already a registered command, alias or LISP command,
+    /// before its Greek keys are read as Latin ones: a Greek alias, or a Greek `defun`, is its own
+    /// name and stays it.
+    fn names_a_command_directly(&self, name: &str) -> bool {
+        let lower = name.trim_start_matches(['_', '.', '-']).to_ascii_lowercase();
+        self.command_id(name).is_some() || self.lisp_command(&lower).is_some()
+    }
+
+    /// The command, LISP command or system variable a name typed at the command line resolves to,
+    /// and whether a leading `'` asked for a transparent run. These are exactly the lookups
+    /// [`Session::start`] makes, so the routine-input guard asks what the start would do.
+    fn resolve_command_name(&self, name: &str) -> Option<(CommandName, bool)> {
+        let name = name.trim();
+        let transparent = name.starts_with('\'');
+        let name = name.strip_prefix('\'').unwrap_or(name);
+        // A name typed with the Greek keyboard layout active (ΛΙΝΕ for LINE) is the Latin name's
+        // keys, unless it is a command, alias or LISP function of its own, in any case or accent.
+        let latin = crate::keyboard::latin_keys(name)
+            .filter(|_| !self.names_a_command_directly(name))
+            .map(|latin| self.greek_command_name(name).unwrap_or(latin));
+        let name = latin.as_deref().unwrap_or(name);
+        if let Some(id) = self.command_id(name) {
+            return Some((CommandName::Command(id), transparent));
+        }
+        let lower = name.trim_start_matches(['_', '.', '-']).to_ascii_lowercase();
+        if !transparent && self.lisp_command(&lower).is_some() {
+            return Some((CommandName::Lisp(lower), transparent));
+        }
+        // A bare system variable name (ORTHOMODE, GRIDMODE…) acts as SETVAR on that variable.
+        let var = lower.to_ascii_uppercase();
+        if !name.starts_with(['_', '.', '-']) && sysvars::get(self, &var).is_some() {
+            return Some((CommandName::Sysvar(var), transparent));
+        }
+        None
+    }
+
+    /// Whether `name` is a registered command whose line must not answer the prompt the routine
+    /// owns ([`Session::lisp_owns_typed_command`]): a drawing command's undo step would join the
+    /// routine's, U, UNDO, REDO, a viewport's stored view or a block save would change the drawing
+    /// with no step of their own, and ZOOM would take a mode such as Previous from the line. Uses
+    /// [`Session::resolve_command_name`], so a Greek command spelling, a Greek alias or a
+    /// prefixed form is the command [`Session::start`] would run.
+    pub(crate) fn names_a_drawing_command(&self, name: &str) -> bool {
+        self.typed_command_spec(name).is_some_and(|(spec, quoted)| {
+            // A quoted non-transparent command replaces a paused command through start_from.
+            // Its arguments go to the replacement after the cancellation checks.
+            let replaces_paused = quoted && !spec.transparent && self.lisp_paused_in_command();
+            self.lisp_owns_typed_command(spec) && !replaces_paused
+        })
+    }
+
+    /// Whether `name` is a registered command that may start at a clean keyword wait as the
+    /// person's own step ([`Session::lisp_takes_its_own_step`]): the command line starts it with
+    /// the rest of the line as its input instead of answering the routine's prompt.
+    pub(crate) fn names_a_keyword_wait_command(&self, name: &str) -> bool {
+        self.typed_command_spec(name).is_some_and(|(spec, _)| self.lisp_takes_its_own_step(spec))
+    }
+
+    /// The registered command a name typed at the command line starts, and whether it was quoted
+    /// for a transparent run: a bare system variable name starts SETVAR on it, as
+    /// [`Session::start`] runs it. A LISP command is none.
+    fn typed_command_spec(&self, name: &str) -> Option<(&'static cmd::CommandSpec, bool)> {
+        match self.resolve_command_name(name)? {
+            (CommandName::Command(id), quoted) => find_command(&id).map(|spec| (spec, quoted)),
+            (CommandName::Sysvar(_), quoted) => find_command("setvar").map(|spec| (spec, quoted)),
+            (CommandName::Lisp(_), _) => None,
+        }
     }
 
     /// The alias or LISP command that is the Greek word `name` in another case or accent (λινε for
@@ -30,15 +110,32 @@ impl Session {
     /// Whether the Greek word `name` is a command of its own, which [`Session::start`] runs instead
     /// of the Latin name its keys type.
     pub fn greek_word_is_a_command(&self, name: &str) -> bool {
-        self.names_a_command(name) || self.greek_command_name(name).is_some()
+        self.names_a_command_directly(name) || self.greek_command_name(name).is_some()
     }
 
     /// The existing block that is the Greek word `word`: as spelled, else in another case or accent
     /// (μ for Μ).
-    pub(super) fn greek_block_name(&self, word: &str) -> Option<String> {
+    pub(crate) fn greek_block_name(&self, word: &str) -> Option<String> {
         let same = crate::keyboard::same_greek_word_as(word)?;
         let blocks = &self.doc().ok()?.blocks;
         blocks.keys().find(|k| *k == word).or_else(|| blocks.keys().find(|k| same(k))).cloned()
+    }
+
+    /// Give an interactive drawing edit outside the command registry the same ownership checks
+    /// as any command that edits the drawing. A real pause can be cancelled by the person, but a
+    /// handler that takes over can still own the drawing after cancellation.
+    pub(crate) fn prepare_interactive_edit(&mut self, id: &str) -> Result<()> {
+        self.lisp_settle_answer();
+        if self.lisp_owns_drawing() && !self.lisp_paused_in_command() {
+            return Err(EngineError::Busy(id.into()));
+        }
+        if self.running.is_some() {
+            self.cancel();
+        }
+        if self.lisp_owns_drawing() {
+            return Err(EngineError::Busy(id.into()));
+        }
+        Ok(())
     }
 
     /// Launch a non-nested interactive state machine through the standard command-start checks
@@ -51,14 +148,12 @@ impl Session {
         enabled: fn(&Session) -> std::result::Result<(), String>,
         machine: Box<dyn crate::Interactive>,
     ) -> Result<()> {
-        self.lisp_settle_answer();
+        self.prepare_interactive_edit(id)?;
         self.last_polar = None;
         self.pick_hint = None;
-        if self.running.is_some() {
-            self.cancel();
-        }
         self.commands_started = self.commands_started.wrapping_add(1);
         self.command_origin = if self.in_script || self.program_input { Origin::Program } else { Origin::Person };
+        self.command_routine = if self.program_input { self.lisp_routine() } else { None };
         enabled(self).map_err(|m| EngineError::Disabled(id.into(), m))?;
         if let Some(why) = cmd::blocks::bedit::refused_in_editor(self, id) {
             return Err(EngineError::Disabled(id.into(), why));
@@ -68,7 +163,7 @@ impl Session {
         let guarded = guard::Guarded::wrap(machine);
         let st = self.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
-        self.running = Some(Running { id: id.to_string(), machine: guarded, before, selection_before });
+        self.running = Some(Running { id: id.to_string(), machine: guarded, before, selection_before, own_step: false });
         self.pending_window = None;
         self.point_mods.clear();
         self.feed(None)?;
@@ -79,6 +174,12 @@ impl Session {
     /// LISP-started command keeps its origin while it prompts.
     pub fn command_origin(&self) -> Origin {
         self.command_origin
+    }
+
+    /// Whether the routine running now started the command running now with its own input
+    /// ([`Session::lisp_program_input`]), not a script's line, a person or an earlier routine.
+    pub(crate) fn command_started_by_routine(&self) -> bool {
+        self.command_routine.is_some() && self.command_routine == self.lisp_routine()
     }
 
     /// Whether the input now arriving is the person's own, not a script, LISP routine or
@@ -116,24 +217,16 @@ impl Session {
         self.lisp_settle_answer();
         self.last_polar = None;
         self.pick_hint = None;
-        let name = name.trim();
-        let (transparent, name) = match name.strip_prefix('\'') {
-            Some(n) => (true, n),
-            None => (false, name),
+        let typed = name.trim();
+        let unknown = typed.strip_prefix('\'').unwrap_or(typed).to_string();
+        let Some((resolved, transparent)) = self.resolve_command_name(typed) else {
+            return Err(EngineError::UnknownCommand(unknown));
         };
-        // A name typed with the Greek keyboard layout active (ΛΙΝΕ for LINE) is the Latin name's keys,
-        // unless it is a command, alias or LISP function of its own, in any case or accent.
-        let typed = name;
-        let latin =
-            crate::keyboard::latin_keys(name).filter(|_| !self.names_a_command(name)).map(|latin| self.greek_command_name(name).unwrap_or(latin));
-        let name = latin.as_deref().unwrap_or(name);
-        let lower = name.trim_start_matches(['_', '.', '-']).to_ascii_lowercase();
-        // A command-line form with an id of its own (-ATTEDIT) is not the command it prefixes.
-        let dashed = cmd::resolve_alias(&name.trim_start_matches(['_', '.']).to_ascii_lowercase());
-        let id = if find_command(&dashed).is_some() { dashed } else { cmd::resolve_alias(&lower) };
-        let Some(spec) = find_command(&id) else {
+        let id = match resolved {
+            CommandName::Command(id) => id,
             // A command defined in LISP: (defun c:NAME …).
-            if !transparent && let Some(f) = self.lisp_command(&lower) {
+            CommandName::Lisp(lower) => {
+                let Some(f) = self.lisp_command(&lower) else { return Err(EngineError::UnknownCommand(unknown)) };
                 self.commands_started = self.commands_started.wrapping_add(1);
                 if self.running.is_some() {
                     self.cancel();
@@ -142,14 +235,14 @@ impl Session {
                 self.echo(format!("Command: {}", lower.to_ascii_uppercase()));
                 return self.lisp_run_command(&lower, f);
             }
-            // A bare system variable name (ORTHOMODE, GRIDMODE…) acts as SETVAR on that variable.
-            let var = lower.to_ascii_uppercase();
-            if !name.starts_with(['_', '.', '-']) && sysvars::get(self, &var).is_some() {
+            CommandName::Sysvar(var) => {
                 self.start_from(if transparent { "'setvar" } else { "setvar" }, origin)?;
                 return self.input(Input::Text(var));
             }
-            return Err(EngineError::UnknownCommand(typed.to_string()));
         };
+        // `resolve_command_name` found this id, so its spec is here; a start never panics on a
+        // name that stopped resolving between the two reads.
+        let Some(spec) = find_command(&id) else { return Err(EngineError::UnknownCommand(unknown)) };
         if let Some(why) = crate::file_access::commands::refusal(spec.id) {
             return Err(EngineError::Disabled(spec.id.into(), why));
         }
@@ -171,6 +264,27 @@ impl Session {
             self.echo(format!("Command: {}", spec.id.to_ascii_uppercase()));
             return self.input(Input::Keyword("Undo".into()));
         }
+        // A command from outside a routine must not start while the routine owns the drawing: its
+        // undo step would join the routine's, it could take back what the routine holds, and its
+        // prompts could take the routine's input. The exceptions are a person replacing the command
+        // the routine paused in (an actual `Need::Pause` with that command running): that start
+        // cancels the command and records its own origin as before, and a person's own undoable
+        // command at a clean keyword wait ([`Session::lisp_takes_its_own_step`]), which takes the
+        // input with the routine's prompt set aside and records its own step. A command whose own
+        // input decides its effect (ZOOM's mode) is judged by what it would change as it is asked
+        // ([`Session::lisp_owns_change`]); the command line refuses the line that would answer its
+        // prompt instead ([`Session::names_a_drawing_command`]). Scripts sequence their lines
+        // around the routine themselves. This is checked before the previous command is cancelled,
+        // the origin is recorded or the command count changes.
+        let replacing_paused = !nested && self.lisp_paused_in_command();
+        let own_step = self.lisp_takes_its_own_step(spec);
+        let blocked = |s: &Self| {
+            s.lisp_owns_change(spec, &Value::Null)
+                || (!nested && spec.interactive.is_some() && s.lisp_owns_drawing() && (s.lisp_holds_prompt() || s.lisp_prompt().is_some()))
+        };
+        if blocked(self) && !own_step && !replacing_paused {
+            return Err(EngineError::Busy(spec.id.into()));
+        }
         if !nested {
             // The command this one replaces is cancelled first: its cancellation can run a paused
             // LISP routine's `*error*` handler, and a handler that starts a command records that
@@ -179,8 +293,19 @@ impl Session {
             if self.running.is_some() {
                 self.cancel();
             }
+            // The handler can leave the routine owning the drawing: a handler that yields has
+            // frame work left, and one that calls a `get…` function waits for input. Starting this
+            // command then would join the routine's undo step, take back what it holds or take its
+            // input, so refuse it before recording the start or its origin. A handler that ends,
+            // as ordinary ones do, leaves `lisp_running` false and the replacement proceeds. A
+            // clean keyword wait only the handler reaches now is not a place to take the input:
+            // the start was decided before the cancel.
+            if blocked(self) && !own_step {
+                return Err(EngineError::Busy(spec.id.into()));
+            }
             self.commands_started = self.commands_started.wrapping_add(1);
             self.command_origin = origin;
+            self.command_routine = if self.program_input { self.lisp_routine() } else { None };
         }
         (spec.enabled)(self).map_err(|m| EngineError::Disabled(spec.id.into(), m))?;
         if let Some(why) = cmd::blocks::bedit::refused_in_editor(self, spec.id) {
@@ -195,14 +320,27 @@ impl Session {
         }
         match spec.interactive {
             Some(factory) => {
-                let machine = guard::Guarded::create(spec.id, factory, self)?;
                 let st = self.state()?;
                 let before = st.doc.clone();
                 let selection_before = st.selection.clone();
+                // A person's own command at a clean keyword wait takes the input: the routine's
+                // prompt waits untouched until this command ends ([`Self::finish`]).
+                if own_step {
+                    self.lisp_hold_prompt();
+                }
+                let machine = match guard::Guarded::create(spec.id, factory, self) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        if own_step {
+                            self.lisp_release_prompt();
+                        }
+                        return Err(e);
+                    }
+                };
                 if nested {
                     self.suspended = self.running.take();
                 }
-                self.running = Some(Running { id: spec.id.to_string(), machine, before, selection_before });
+                self.running = Some(Running { id: spec.id.to_string(), machine, before, selection_before, own_step });
                 self.pending_window = None;
                 // Some commands complete immediately (e.g. ERASE with a pickfirst selection).
                 self.feed(None)?;
@@ -333,6 +471,15 @@ impl Session {
             }
             None => Ok(()),
         }
+    }
+
+    /// Words the native selection prompt processes as input, even if a word is also a command alias.
+    pub(crate) fn selection_word_takes_input(text: &str, allow_keyword: bool) -> bool {
+        let text = text.strip_prefix('_').unwrap_or(text);
+        let word = crate::keyboard::latin_keys(text).unwrap_or_else(|| text.to_ascii_lowercase());
+        select::SelectMode::from_keyword(&word).is_some()
+            || matches!(word.as_str(), "all" | "l" | "last" | "p" | "previous" | "si" | "single" | "au" | "auto" | "m" | "multiple")
+            || (allow_keyword && matches!(word.as_str(), "u" | "undo"))
     }
 
     fn preprocess_selection(&mut self, input: Input) -> Result<Option<Input>> {
@@ -539,6 +686,9 @@ impl Session {
                 }
                 self.echo(format!("Internal error in {id}: {m}"));
                 self.resume_suspended();
+                if run.own_step {
+                    self.lisp_release_prompt();
+                }
                 Err(EngineError::Internal(id, m))
             }
             Err(e) => {
@@ -555,12 +705,18 @@ impl Session {
     /// the drawing as it was before the command, as a panic in its `input` does.
     fn finish(&mut self, run: Running, cancelled: bool) {
         let (id, before, selection) = (run.id.clone(), run.before.clone(), run.selection_before.clone());
+        let own_step = run.own_step;
         if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.finish_guarded(run, cancelled))) {
             if let Ok(st) = self.state_mut() {
                 st.restore_drawing(before);
                 st.selection = selection;
             }
             self.echo(format!("Internal error in {id}: {}", crate::guard::message(&*p)));
+        }
+        // The command is over: its step is recorded, and the routine waits at its keyword prompt
+        // again ([`Session::lisp_takes_its_own_step`]).
+        if own_step {
+            self.lisp_release_prompt();
         }
     }
 
@@ -658,8 +814,10 @@ impl Session {
     /// transparent command, cancels it and the command it interrupted.
     pub fn cancel(&mut self) {
         self.point_mods.clear();
-        // Esc stops a LISP routine waiting for input, and the command it paused in.
-        if self.lisp_waiting() {
+        // Esc stops a LISP routine waiting for input, and the command it paused in. A person's own
+        // command at a clean keyword wait is not that: its Esc cancels the command, and the routine
+        // waits at the keyword prompt it kept ([`Session::lisp_takes_its_own_step`]).
+        if self.lisp_waiting() && !self.lisp_holds_prompt() {
             if self.running.is_some() {
                 let _ = self.feed(Some(Input::Cancel));
             }

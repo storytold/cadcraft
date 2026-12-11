@@ -345,6 +345,28 @@ impl DocState {
     pub fn zoom_viewport(&self) -> Option<cadcraft_doc::Viewport> {
         self.active_viewport().map(|(_, v)| v).filter(|v| !v.locked && v.width > 1e-12)
     }
+    /// Whether moving the view writes it into the drawing: an unlocked MSPACE viewport keeps its
+    /// model view in its entity ([`DocState::store_view`]), so a pan or zoom there changes the
+    /// drawing. A locked viewport pans its sheet instead, and outside one the view is the
+    /// session's.
+    pub fn view_writes_drawing(&self) -> bool {
+        self.active_viewport().is_some_and(|(_, vp)| !vp.locked)
+    }
+    /// Whether ZOOM Previous would write the view it puts back into the drawing: the Model tab's
+    /// untiled view keeps its twist there ([`Self::keep_untiled_twist`]), so a restored twist that
+    /// differs from the record is written, and the record is dropped when it is zero. A tiled Model
+    /// config keeps no untiled record, and a layout has no untiled Model twist to restore.
+    pub fn previous_view_writes_drawing(&self) -> bool {
+        if self.space != Space::Model {
+            return false;
+        }
+        let active = self.doc.vports.iter().find(|c| c.is_active());
+        if active.is_some_and(|c| c.tiles.len() > 1) {
+            return false;
+        }
+        let Some(v) = self.view_history.last() else { return false };
+        usable_view(v) && cadcraft_geom::norm_angle(v.twist) != active.and_then(|c| c.tiles.first()).map_or(0.0, |t| t.twist)
+    }
     /// The view ZOOM starts from: the model view of the active unlocked viewport, else [`Self::view`].
     pub fn zoom_frame(&self) -> View {
         match self.zoom_viewport() {

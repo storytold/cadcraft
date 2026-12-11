@@ -40,9 +40,19 @@ impl Session {
         self.active
     }
 
-    /// Record that which drawing is open or active changed (screenshot binding).
+    /// Record a change to the open drawings or the active drawing.
     pub fn bump_doc_epoch(&mut self) {
         self.doc_epoch = self.doc_epoch.wrapping_add(1);
+        let uid = self.docs.get(self.active).map(|st| st.uid);
+        if uid != self.active_doc_uid {
+            self.active_doc_uid = uid;
+            self.active_doc_epoch = self.doc_epoch;
+        }
+    }
+
+    /// The document epoch at the last change of active drawing.
+    pub fn active_doc_epoch(&self) -> u64 {
+        self.active_doc_epoch
     }
 
     /// A command still waiting for input belongs to the drawing it started in: end it there

@@ -174,6 +174,49 @@ impl GetRequest {
         }
     }
 
+    /// Whether `t`, as the command line reads one input at this prompt ([`GetRequest::typed`]), is
+    /// an answer it takes: a keyword, typed coordinates at a point prompt, a direct distance, or a
+    /// value of its own kind. A `getpoint` with only INITGET keywords shows `accept.text` on its
+    /// prompt, but its `text` answer is accepted only with INITGET bit 128; this asks the input
+    /// kind itself. No session state changes, so a caller can refuse a command line before it
+    /// answers anything.
+    pub(crate) fn takes(&self, s: &Session, t: &str, allow_keyword: bool) -> bool {
+        let t = t.trim();
+        if t.is_empty() {
+            // Enter is an answer unless INITGET forbids it.
+            return self.initget.bits & 1 == 0;
+        }
+        if allow_keyword && keyword(&self.initget.keywords, t).is_some() {
+            return true;
+        }
+        let prompt = self.prompt(&s.input_ucs());
+        // Coordinates count where the command line reads them as one ([`Session::typed_token`]): at
+        // a point prompt. A `getint` prompt does not take `0,0` as a point, even where `0,0` is a
+        // command alias: admitting it here would let a line name a command and give its next token
+        // to the routine's prompt.
+        if prompt.accept.point && s.parse_typed_point(t, s.last_point).is_some() {
+            return true;
+        }
+        // Direct distance entry at a point prompt: along the cursor's tracking path, or from the
+        // prompt's base point. The command line reads it through the same admission.
+        if s.direct_distance_point(&prompt, t).is_some() {
+            return true;
+        }
+        let any = self.initget.bits & 128 != 0;
+        match self.kind {
+            // Both a string and a file prompt take text as one answer.
+            GetKind::String { .. } | GetKind::File { .. } => true,
+            // The other prompts take any text only with INITGET bit 128. For the numeric kinds
+            // that is the fallback after a value parse, as [`GetRequest::text`] does.
+            GetKind::Kword => any,
+            GetKind::Int => t.parse::<i32>().map_or(any, |i| (-32768..=32767).contains(&i)),
+            GetKind::Real => t.parse::<f64>().is_ok_and(f64::is_finite) || any,
+            GetKind::Dist => crate::units::parse_distance(t).is_some() || any,
+            GetKind::Angle { .. } => s.angle_settings().direction(t).is_some() || any,
+            GetKind::Point | GetKind::Corner | GetKind::EntSel => any,
+        }
+    }
+
     /// What text gives, read as the command line reads it typed at the prompt
     /// (`Session::typed_token`): empty or blank text is Enter, a keyword is that keyword,
     /// coordinates are a point (`1,1`, `@1,1`, `1<45`, `*1,1`: in the current UCS, the relative
@@ -402,7 +445,7 @@ fn keyword(keywords: &[String], t: &str) -> Option<String> {
     }
     let mut p = Prompt::new("", Accept::TEXT);
     p.keywords = keywords.to_vec();
-    p.match_keyword(t).or_else(|| t.strip_prefix('_').and_then(|r| p.match_keyword(r)))
+    p.match_typed_keyword(t)
 }
 
 impl Session {

@@ -589,10 +589,7 @@ impl Session {
     pub fn start_grip_edit(&mut self, hot: &[(Handle, usize)]) -> Result<()> {
         // The value of an expression the frames are working out answers its prompt before the
         // command it was typed in is cancelled for the grips.
-        self.lisp_settle_answer();
-        if self.running.is_some() {
-            self.cancel();
-        }
+        self.prepare_interactive_edit("grip")?;
         if hot.is_empty() {
             return Err(other("no grip"));
         }
@@ -604,7 +601,7 @@ impl Session {
         let machine = crate::guard::Guarded::wrap(Box::new(g));
         let st = self.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
-        self.running = Some(Running { id: "grip".into(), machine, before, selection_before });
+        self.running = Some(Running { id: "grip".into(), machine, before, selection_before, own_step: false });
         self.pending_window = None;
         self.point_mods.clear();
         self.echo(label);

@@ -10,7 +10,7 @@ use cadcraft_doc::{Drawing, EntityKind, Handle};
 use serde_json::{Value, json};
 
 use crate::cmd::curves::{KW, handle_value};
-use crate::cmd::{CommandSpec, bad, bool_or, str_param};
+use crate::cmd::{CommandSpec, NoStep, bad, bool_or, str_param};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 pub(super) fn specs() -> Vec<CommandSpec> {
@@ -20,19 +20,47 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             .alias(&["be", "-bedit"])
             .params("{name? (\"<Current Drawing>\": the drawing itself, a dynamic block's own drawing) | handle? (a block reference: edits its block); default the one selected block reference, create?: bool (a name no block has yet starts a new block; BSAVE creates it), save?: bool (in the Block Editor, switching to another block: save (true) or discard (false) the changes not saved yet; required when there are some), check?: bool (in the Block Editor: only check that the block can be switched to)} → {block, new, saved?}")
             .noundo()
+            // Switching to another block writes the edit into the block it leaves when `save` is
+            // true. Checking, opening, and switching with the edit discarded or no `save` answer
+            // write nothing: those still run under a routine.
+            .no_step_from_params(bedit_no_step)
             .interactive(|_| Ok(Box::new(BeditM::default()))),
-        CommandSpec::new("bsave", "Save Block", run_bsave).params("{} → {block}").enabled(editing).noundo(),
+        // BSAVE composes the editor's partly edited block into the drawing and pushes the host's
+        // history entry, so it changes what the drawing holds and the steps U takes with no undo step
+        // of its own.
+        CommandSpec::new("bsave", "Save Block", run_bsave).params("{} → {block}").enabled(editing).noundo().no_step_drawing(),
+        // BSAVEAS writes the edited block into the drawing under another name, in the same way.
         CommandSpec::new("bsaveas", "Save Block As", run_bsaveas)
             .params("{name, replace?: bool (redefine an existing block of that name)} → {block}")
             .enabled(editing_a_block)
             .noundo()
+            .no_step_drawing()
             .interactive(|_| Ok(Box::new(BsaveasM::default()))),
+        // BCLOSE with `save` true writes the edit into the block before it leaves the editor; with
+        // false it discards it, which changes nothing the drawing holds.
         CommandSpec::new("bclose", "Close Block Editor", run_bclose)
             .params("{save?: bool (default true; false discards the changes not saved into the block)} → {block, saved}")
             .enabled(editing)
             .noundo()
+            .no_step_from_params(bclose_no_step)
             .interactive(|_| Ok(Box::new(BcloseM))),
     ]
+}
+
+/// BEDIT's no-step effect: saving the edit of the block it leaves writes the drawing. Checking
+/// the switch only, opening a block, and switching with the edit discarded (`save: false`) or
+/// with nothing asked for write nothing, so those still run under a routine.
+fn bedit_no_step(_s: &Session, p: &Value) -> NoStep {
+    match (bool_or(p, "check", false), p.get("save").and_then(Value::as_bool)) {
+        (false, Some(true)) => NoStep::Drawing,
+        _ => NoStep::Nothing,
+    }
+}
+
+/// BCLOSE's no-step effect: `save` (true by default) writes the edit into the block as it leaves
+/// the editor; discarding it (`save: false`) writes nothing.
+fn bclose_no_step(_s: &Session, p: &Value) -> NoStep {
+    if bool_or(p, "save", true) { NoStep::Drawing } else { NoStep::Nothing }
 }
 
 fn editing(s: &Session) -> std::result::Result<(), String> {
@@ -123,6 +151,9 @@ fn open(s: &mut Session, name: &str, create: bool, save: Option<bool>) -> Result
             return Ok(json!({ "block": current, "new": false }));
         }
         check_target(s, name, create)?;
+        if s.lisp_holds_prompt() {
+            return Err(crate::EngineError::Busy("bedit".into()));
+        }
         let save = match (s.state()?.block_unsaved(), save) {
             (false, _) => false,
             (true, Some(save)) => save,
@@ -133,6 +164,16 @@ fn open(s: &mut Session, name: &str, create: bool, save: Option<bool>) -> Result
                 ));
             }
         };
+        // Saving writes the edit into the drawing with no undo step of its own. The JSON form is
+        // refused before it runs ([`bedit_no_step`]), but the prompts learn the answer only now: a
+        // BEDIT started while a routine yields asks "Save changes?" after its start was allowed.
+        // The routine's own BEDIT (one it started with its own input), paused for this answer,
+        // saves into the routine's step. A BEDIT a person or a script started stays theirs even
+        // when the routine's `pause` later waits on it.
+        let routines_own = s.command_started_by_routine() && s.lisp_held_by_fed_command();
+        if save && s.lisp_owns_drawing() && !routines_own {
+            return Err(EngineError::Busy("bedit".into()));
+        }
         saved = close(s, save)?.get("saved").cloned();
     }
     let mut r = open_closed(s, name, create)?;
@@ -144,6 +185,12 @@ fn open(s: &mut Session, name: &str, create: bool, save: Option<bool>) -> Result
 
 /// [`open`] with the Block Editor closed.
 fn open_closed(s: &mut Session, name: &str, create: bool) -> Result<Value> {
+    // As in [`close`]: a running command that holds the routine's prompt, or that the routine
+    // paused in or answers, owns a snapshot of the host drawing. Do not swap the workspace in
+    // under it.
+    if s.lisp_holds_prompt() || s.lisp_held_by_command() {
+        return Err(crate::EngineError::Busy("bedit".into()));
+    }
     let new = create && !name.eq_ignore_ascii_case(crate::blockedit::CURRENT_DRAWING) && s.doc()?.block(name).is_none();
     s.state_mut()?.open_block_editor(name, create)?;
     let name = s.state()?.block_editor().unwrap_or(name).to_string();
@@ -233,6 +280,12 @@ fn run_bsaveas(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn close(s: &mut Session, save: bool) -> Result<Value> {
+    // A running command that holds the routine's prompt, or that the routine's answer is
+    // answering, owns an editor snapshot. Do not swap the workspace out from under it, even for
+    // a discard that does not save a block.
+    if s.lisp_holds_prompt() || s.lisp_held_by_command() {
+        return Err(crate::EngineError::Busy("bclose".into()));
+    }
     let st = s.state()?;
     let name = st.block_editor().unwrap_or_default().to_string();
     let saved = save && st.block_unsaved();
@@ -288,6 +341,7 @@ impl Interactive for BeditM {
             return Prompt::new(format!("Save changes to block \"{name}\"?"), KW).kw(&["Yes", "No"]).default("Y");
         }
         Prompt::new("Enter block name or select a block reference [?]", Accept { point: true, number: false, text: true, select: true, enter: true })
+            .takes_block()
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if let Some(name) = self.pending.clone() {

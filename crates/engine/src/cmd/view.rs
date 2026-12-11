@@ -6,9 +6,9 @@ use cadcraft_geom::{Bounds2, Vec2};
 use serde_json::{Value, json};
 
 use super::machines::{SelectRun, number};
-use super::{CommandSpec, bad, bool_or, f64_or, f64_req, ok, point_param, point_req, str_param, targets};
+use super::{CommandSpec, NoStep, bad, bool_or, f64_or, f64_req, ok, point_param, point_req, str_param, targets};
 
-use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step, View};
+use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step, View};
 
 mod dview;
 mod named_views;
@@ -22,36 +22,55 @@ pub fn specs() -> Vec<CommandSpec> {
             .alias(&["z"])
             .params("{mode: extents|all|window|previous|in|out|center|dynamic|scale|realtime|object, p1?, p2?, center?, height?, factor?, xp?: bool (scale relative to paper space: in a viewport, `factor` paper units per model unit), limits?: bool (scale relative to the limits)} (center/dynamic: `center` + `height`, or `factor` with `xp`/`limits`; realtime: `factor` about the view centre; typed: Enter at the first prompt starts Realtime)")
             .noundo()
+            .no_step_viewport_view()
+            .no_step_from_params(zoom_no_step)
             .transparent()
             .interactive(|_| Ok(Box::new(ZoomM::default()))),
         CommandSpec::new("zoom.realtime", "Zoom Realtime", |s, p| zoom(s, &with_mode(p.clone(), "realtime", None)))
             .menu(&["View", "Zoom", "Realtime"])
             .params("{factor} (> 1 zooms in, about the view centre); interactive: drag up to zoom in, down to zoom out, Esc or Enter ends")
             .noundo()
+            .no_step_viewport_view()
             .transparent()
             .interactive(|_| Ok(Box::new(ZoomM { start: ZoomStart::Realtime, ..Default::default() }))),
         CommandSpec::new("zoom.dynamic", "Zoom Dynamic", |s, p| zoom(s, &with_mode(p.clone(), "dynamic", None)))
             .menu(&["View", "Zoom", "Dynamic"])
             .params("{center, height}; interactive: a view box over the drawing extents, a point places it, the next sizes it, Enter accepts")
             .noundo()
+            .no_step_viewport_view()
             .transparent()
             .interactive(|_| Ok(Box::new(ZoomM { start: ZoomStart::Dynamic, ..Default::default() }))),
         CommandSpec::new("zoom.previous", "Zoom Previous", |s, _| zoom(s, &json!({"mode":"previous"})))
             .menu(&["View", "Zoom", "Previous"])
             .noundo()
+            .no_step_from_params(|s, _| previous_zoom_no_step(s))
             .transparent(),
         CommandSpec::new("zoom.window", "Zoom Window", run_zoom)
             .menu(&["View", "Zoom", "Window"])
             .params("{p1, p2}")
             .noundo()
+            .no_step_viewport_view()
             .transparent()
             .interactive(|_| Ok(Box::new(ZoomM { window: true, ..Default::default() }))),
-        CommandSpec::new("zoom.in", "Zoom In", |s, _| zoom(s, &json!({"mode":"in"}))).menu(&["View", "Zoom", "In"]).noundo().transparent(),
-        CommandSpec::new("zoom.out", "Zoom Out", |s, _| zoom(s, &json!({"mode":"out"}))).menu(&["View", "Zoom", "Out"]).noundo().transparent(),
-        CommandSpec::new("zoom.all", "Zoom All", |s, _| zoom(s, &json!({"mode":"all"}))).menu(&["View", "Zoom", "All"]).noundo().transparent(),
+        CommandSpec::new("zoom.in", "Zoom In", |s, _| zoom(s, &json!({"mode":"in"})))
+            .menu(&["View", "Zoom", "In"])
+            .noundo()
+            .no_step_viewport_view()
+            .transparent(),
+        CommandSpec::new("zoom.out", "Zoom Out", |s, _| zoom(s, &json!({"mode":"out"})))
+            .menu(&["View", "Zoom", "Out"])
+            .noundo()
+            .no_step_viewport_view()
+            .transparent(),
+        CommandSpec::new("zoom.all", "Zoom All", |s, _| zoom(s, &json!({"mode":"all"})))
+            .menu(&["View", "Zoom", "All"])
+            .noundo()
+            .no_step_viewport_view()
+            .transparent(),
         CommandSpec::new("zoom.extents", "Zoom Extents", |s, _| zoom(s, &json!({"mode":"extents"})))
             .menu(&["View", "Zoom", "Extents"])
             .noundo()
+            .no_step_viewport_view()
             .transparent(),
         CommandSpec::new("zoom.object", "Zoom Object", |s, p| {
             zoom(s, &json!({"mode":"object", "handles": p.get("handles").cloned().unwrap_or(Value::Null)}))
@@ -59,6 +78,7 @@ pub fn specs() -> Vec<CommandSpec> {
         .menu(&["View", "Zoom", "Object"])
         .params("{handles?}")
         .noundo()
+        .no_step_viewport_view()
         .transparent()
         .interactive(|_| Ok(Box::new(SelectRun::new("zoom.object", "ZOOM")))),
         CommandSpec::new("pan", "Pan", run_pan)
@@ -66,17 +86,35 @@ pub fn specs() -> Vec<CommandSpec> {
             .alias(&["p"])
             .params("{delta: [dx,dy]} | {from, to} | {center}")
             .noundo()
+            .no_step_viewport_view()
             .transparent()
             .interactive(|_| Ok(Box::new(PanM))),
         CommandSpec::new("-pan", "Pan", run_pan)
             .params("{delta: [dx,dy]} | {from, to} | {center}")
             .noundo()
+            .no_step_viewport_view()
             .transparent()
             .interactive(|_| Ok(Box::new(PanPointsM::default()))),
-        CommandSpec::new("pan.left", "Pan Left", |s, _| pan_frac(s, Vec2::new(-0.25, 0.0))).menu(&["View", "Pan", "Left"]).noundo().transparent(),
-        CommandSpec::new("pan.right", "Pan Right", |s, _| pan_frac(s, Vec2::new(0.25, 0.0))).menu(&["View", "Pan", "Right"]).noundo().transparent(),
-        CommandSpec::new("pan.up", "Pan Up", |s, _| pan_frac(s, Vec2::new(0.0, 0.25))).menu(&["View", "Pan", "Up"]).noundo().transparent(),
-        CommandSpec::new("pan.down", "Pan Down", |s, _| pan_frac(s, Vec2::new(0.0, -0.25))).menu(&["View", "Pan", "Down"]).noundo().transparent(),
+        CommandSpec::new("pan.left", "Pan Left", |s, _| pan_frac(s, Vec2::new(-0.25, 0.0)))
+            .menu(&["View", "Pan", "Left"])
+            .noundo()
+            .no_step_viewport_view()
+            .transparent(),
+        CommandSpec::new("pan.right", "Pan Right", |s, _| pan_frac(s, Vec2::new(0.25, 0.0)))
+            .menu(&["View", "Pan", "Right"])
+            .noundo()
+            .no_step_viewport_view()
+            .transparent(),
+        CommandSpec::new("pan.up", "Pan Up", |s, _| pan_frac(s, Vec2::new(0.0, 0.25)))
+            .menu(&["View", "Pan", "Up"])
+            .noundo()
+            .no_step_viewport_view()
+            .transparent(),
+        CommandSpec::new("pan.down", "Pan Down", |s, _| pan_frac(s, Vec2::new(0.0, -0.25)))
+            .menu(&["View", "Pan", "Down"])
+            .noundo()
+            .no_step_viewport_view()
+            .transparent(),
         CommandSpec::new("regen", "Regen", |s, _| {
             // Table formulas are recalculated (as on UPDATEFIELD).
             super::table::recalc(s, None)?;
@@ -85,7 +123,8 @@ pub fn specs() -> Vec<CommandSpec> {
         })
         .menu(&["View", "Regen"])
         .alias(&["re"])
-        .noundo(),
+        .noundo()
+        .no_step_drawing(),
         CommandSpec::new("regenall", "Regen All", |s, _| {
             s.touch();
             Ok(json!({"message": "Regenerating all viewports."}))
@@ -104,7 +143,10 @@ pub fn specs() -> Vec<CommandSpec> {
         dview::spec(),
         CommandSpec::new("view.set", "Set View", run_view_set)
             .params("{center: [x,y], height, twist?: degrees (default: keep the current twist; in a layout viewport it is the viewport's twist, an undoable edit; not in Paper space)}")
-            .noundo(),
+            .noundo()
+            // A twist is persisted without a step of its own: the Model tab's untiled record, or
+            // the active viewport's entity.
+            .no_step_drawing(),
         CommandSpec::new("view.get", "Get View", |s, _| {
             let v = s.state()?.view();
             Ok(json!({"center": [v.center.x, v.center.y], "height": v.height, "twist": v.twist.to_degrees(), "viewportPx": [s.viewport_px.0, s.viewport_px.1]}))
@@ -135,6 +177,23 @@ fn fit(s: &mut Session, b: Bounds2) -> Result<()> {
     let height = bh.max(bw / aspect.max(1e-6)).max(1e-9);
     st.set_zoom_frame(View { center, height, twist });
     Ok(())
+}
+
+/// Whether ZOOM is asked for the previous view, in either documented spelling (`previous`, `p`).
+fn zooms_previous(p: &Value) -> bool {
+    matches!(str_param(p, "mode").unwrap_or("extents").to_ascii_lowercase().as_str(), "previous" | "p")
+}
+
+/// ZOOM's no-step effect depends on the mode it is asked for. Every mode keeps the twist the view
+/// has, so outside an unlocked viewport it writes nothing; Previous puts back a view that was current
+/// before, and a twist the Model tab keeps in the drawing goes with it
+/// ([`crate::DocState::previous_view_writes_drawing`]).
+fn zoom_no_step(s: &Session, p: &Value) -> NoStep {
+    if zooms_previous(p) { previous_zoom_no_step(s) } else { NoStep::ViewportView }
+}
+
+fn previous_zoom_no_step(s: &Session) -> NoStep {
+    if s.view_writes_drawing() || s.state().is_ok_and(|st| st.previous_view_writes_drawing()) { NoStep::Drawing } else { NoStep::Nothing }
 }
 
 /// Fit the objects whose boxes are `boxes` as ZOOM Object does when none of them is in view, and
@@ -202,6 +261,15 @@ pub(crate) fn zoom(s: &mut Session, p: &Value) -> Result<Value> {
             fit(s, Bounds2::new(a, b))?;
         }
         "previous" | "p" => {
+            // Putting the previous view back can write the Model tab's untiled twist record
+            // ([`DocState::keep_untiled_twist`]), which would join the undo step of a routine that
+            // owns the drawing. The dispatch guards ask [`CommandSpec::changes_drawing`] before the
+            // command starts; this is the same question, asked before the pop, for a command that is
+            // already running (a typed `Previous`) and could not know its mode when it started. A
+            // routine's own ZOOM is program input, so it stays free to put its view back.
+            if s.lisp_owns_drawing() && matches!(previous_zoom_no_step(s), NoStep::Drawing) {
+                return Err(EngineError::Busy("zoom".into()));
+            }
             let st = s.state_mut()?;
             if let Some(v) = st.view_history.pop() {
                 st.set_view_quiet(v);

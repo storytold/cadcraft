@@ -92,6 +92,7 @@ pub mod file_providers;
 use std::path::Path;
 use std::sync::mpsc::Receiver;
 
+use cadcraft_doc::{Handle, Space};
 use cadcraft_engine::Session;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -293,6 +294,45 @@ pub type StartPick = Box<dyn Fn(Pick, Box<dyn FnOnce(Option<String>) + Send>)>;
 /// What to do with the path a file dialog chose ([`CadApp::pick_then`]).
 type PickDone = Box<dyn FnOnce(&mut CadApp, String) -> Result<Value, String>>;
 
+/// The target of a held command, independent of edits to objects within its workspace.
+#[derive(PartialEq, Eq)]
+struct DeferredTarget {
+    uid: u64,
+    // A drawing can become active again before the held request is dispatched.
+    active_doc_epoch: u64,
+    space: Space,
+    viewport: Option<Handle>,
+    model_tile: Option<usize>,
+    block: Option<String>,
+    reference: Option<(Handle, Vec<Handle>)>,
+}
+
+impl DeferredTarget {
+    fn current(session: &Session) -> Option<Self> {
+        let state = session.state().ok()?;
+        Some(Self {
+            uid: state.uid,
+            active_doc_epoch: session.active_doc_epoch(),
+            space: state.space.clone(),
+            viewport: state.mspace,
+            model_tile: (state.space == Space::Model).then_some(state.tiles.active),
+            block: state.block_editor().map(str::to_owned),
+            reference: state.doc.refedit.as_ref().map(|r| (r.insert, r.path.clone())),
+        })
+    }
+}
+
+/// A control request that changes the drawing, held while a LISP routine owns it. The request
+/// stays `QUEUED`, so a transport timeout or a dropped pending reply cancels it before
+/// [`ControlRequest::begin`] can let it run. Held requests run in the order they were accepted.
+struct DeferredControl {
+    command: &'static str,
+    request: ControlRequest,
+    target: DeferredTarget,
+    /// What holding its arguments costs, against the queue's byte bound.
+    bytes: usize,
+}
+
 /// A file dialog shown with [`Services::start_pick`] that has not answered yet.
 struct PendingPick {
     answer: Receiver<Option<String>>,
@@ -339,6 +379,11 @@ pub struct CadApp {
     /// Both frames of Use system title bar, where it applies ([`title_bar::TitleBar`]).
     title_bar: Option<title_bar::TitleBar>,
     control_rx: Option<Receiver<ControlRequest>>,
+    /// Drawing commands the control channel (desktop `--control` or the web page API) must run
+    /// after the LISP routine that owned the drawing ends, in acceptance order
+    /// ([`CadApp::drain_deferred`]). Bounded by [`control::MAX_DEFERRED`] and
+    /// [`control::MAX_DEFERRED_BYTES`].
+    deferred: Vec<DeferredControl>,
     /// Agents in the open window through the ArtCraft Launcher's switch ([`agents`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub agents: agents::Agents,
@@ -473,6 +518,7 @@ impl CadApp {
             integrated_titlebar: false,
             title_bar: None,
             control_rx: None,
+            deferred: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             agents: agents::Agents::default(),
             capture_geometry: None,
@@ -1195,6 +1241,9 @@ impl CadApp {
             Some(roots) => cadcraft_engine::file_access::confine(Some(&roots), || self.session.lisp_tick()),
             None => self.session.lisp_tick(),
         }
+        // Commands the control channel (desktop `--control` and the web page API) queued while
+        // the routine yielded run now that its frame work has ended, each as its own undo step.
+        self.drain_deferred(ctx);
         // Time-based and idempotent by its own deadline; keeps autosave alive while hidden.
         self.autosave_tick(ctx);
         #[cfg(not(target_arch = "wasm32"))]
@@ -1437,16 +1486,14 @@ impl CadApp {
         self.frame_ms = now_ms() - t0;
     }
 
-    /// Drain each queued control request at most once (timed-out requests are skipped), dispatch it to `control::handle` or `capture::admit`, note the resulting capture identity and request a repaint.
+    /// Drain each queued control request at most once, dispatch it to `control::handle` or
+    /// `capture::admit`, note the resulting capture identity and request a repaint. A drawing
+    /// command that arrives while a LISP routine yields, or behind one already held, is held.
     fn drain_control(&mut self, ctx: &egui::Context) {
         self.drain_agents(ctx);
         let Some(rx) = self.control_rx.take() else { return };
         while let Ok(req) = rx.try_recv() {
-            // Timed out while queued: the client was told it did not run (#345).
-            if !req.begin() {
-                continue;
-            }
-            self.answer_control(ctx, &req, None);
+            self.answer_control(ctx, req, None);
         }
         self.control_rx = Some(rx);
     }
@@ -1460,23 +1507,136 @@ impl CadApp {
         }
         let roots = self.agents.roots();
         for req in requests {
-            self.answer_control(ctx, &req, Some(&roots));
+            self.answer_control(ctx, req, Some(&roots));
         }
     }
 
     #[cfg(target_arch = "wasm32")]
     fn drain_agents(&mut self, _: &egui::Context) {}
 
-    /// Run one control request, with `roots` in force while it runs, and send its reply (a
-    /// screenshot's once captured).
+    /// Run a control request now, or hold it when it changes the drawing behind an already held
+    /// one or while a LISP routine yields.
     fn answer_control(
         &mut self,
         ctx: &egui::Context,
-        req: &ControlRequest,
+        req: ControlRequest,
         roots: Option<&std::sync::Arc<cadcraft_engine::file_access::AutomationRoots>>,
     ) {
+        // The engine decides what would change the drawing ([`control::drawing_command`]): a
+        // drawing command's undo step, and the commands that change drawing state with no step of
+        // their own (U, UNDO, REDO, MREDO, a viewport's stored view), must not join the routine's.
+        if let Some((spec, own_step)) = control::drawing_command(&self.session, &req) {
+            let command = spec.id;
+            // Cancelled clients leave no work to hold; prune before deciding whether there is room.
+            self.prune_deferred();
+            // Only a request with a `PendingReply` (the desktop `--control` server and the web
+            // page API) can wait: its client can cancel it, and this queue can tell it `not-run`.
+            // Agent-link requests are already claimed by their server, so they get an immediate
+            // `not-run` answer instead of an unobservable late run.
+            //
+            // A routine that is yielding gives the frames its work, so a request can wait. A
+            // routine at real input needs an answer first; say busy rather than feed it the
+            // command's tokens or hold the transport past its timeout. A command accepted while
+            // an earlier one waits keeps its place behind it, even if the routine ended meanwhile:
+            // `drain_deferred` is what releases that order.
+            //
+            // A person's own undoable command at a clean keyword wait takes the input instead
+            // ([`cadcraft_engine::Session::lisp_takes_its_own_step`]): it runs now, in its own undo
+            // step, and the routine's prompt is put back after it. A request already held keeps
+            // its place, so nothing overtakes it.
+            //
+            // A routine that the command holds, paused in it or answering its prompt, is ended
+            // by the undo routes themselves, as `engine.execute` does: they settle the answer or
+            // cancel the command before performing the requested Undo or Redo. A routine yielding
+            // on its own is still held, and one at a prompt of its own is told the request did not
+            // run.
+            let behind = !self.deferred.is_empty();
+            let ends = spec.ends_running_command && self.session.lisp_held_by_command();
+            let waits = self.session.lisp_busy() && !ends;
+            let blocked = self.session.lisp_running() && !ends && !own_step;
+            if roots.is_none() && (waits || !blocked) && (behind || (waits && !own_step)) {
+                if self.deferred.len() >= control::MAX_DEFERRED {
+                    let _ = req.reply.send(control::full_reply(command));
+                    return;
+                }
+                let held_bytes: usize = self.deferred.iter().map(|held| held.bytes).sum();
+                let budget = control::MAX_DEFERRED_BYTES.saturating_sub(held_bytes);
+                let Some(bytes) = control::request_bytes(&req, budget) else {
+                    let _ = req.reply.send(control::full_reply(command));
+                    return;
+                };
+                if let Some(target) = DeferredTarget::current(&self.session) {
+                    self.deferred.push(DeferredControl { command, request: req, target, bytes });
+                } else {
+                    // No drawing to hold it for: do not let it run while the routine owns input.
+                    let _ = req.reply.send(control::busy_reply(command));
+                }
+                return;
+            } else if behind || blocked {
+                // A held command cannot be overtaken, and a routine at its own prompt cannot take
+                // a command's tokens: both are told the request did not run.
+                let _ = req.reply.send(control::busy_reply(command));
+                return;
+            }
+        }
+        self.run_control(ctx, req, roots);
+    }
+
+    /// Drop held requests whose client gave up (a timeout or a dropped reply). The order of the
+    /// rest is unchanged.
+    fn prune_deferred(&mut self) {
+        self.deferred.retain(|held| !held.request.cancelled());
+    }
+
+    /// Run the drawing commands the control channel held while a LISP routine yielded, now that it
+    /// has ended. They run in acceptance order, and each is dispatched through [`Self::run_control`],
+    /// which asks the engine again with the request's parameters: its drawing, its client's timeout
+    /// and its command gates are read at dispatch, not only when the request was accepted.
+    fn drain_deferred(&mut self, ctx: &egui::Context) {
+        self.prune_deferred();
+        if self.deferred.is_empty() {
+            return;
+        }
+        if self.session.lisp_running() {
+            // The routine reached a prompt of its own: nothing queued may answer it, and the
+            // client is told the request did not run, so it may retry after the input.
+            if self.session.lisp_busy() {
+                return;
+            }
+            for held in std::mem::take(&mut self.deferred) {
+                let _ = held.request.reply.send(control::busy_reply(held.command));
+            }
+            return;
+        }
+        for held in std::mem::take(&mut self.deferred) {
+            let target = DeferredTarget::current(&self.session);
+            if target.as_ref() != Some(&held.target) {
+                let reason = match target {
+                    Some(target) if target.uid == held.target.uid && target.block != held.target.block => "the Block Editor changed",
+                    _ => "the drawing changed or the editing context switched",
+                };
+                let message = format!("`{}` did not run: {reason} while the request was waiting", held.command);
+                let _ = held.request.reply.send(control::not_run(message));
+                continue;
+            }
+            self.run_control(ctx, held.request, None);
+        }
+    }
+
+    /// Run one control request, with `roots` in force while it runs, and send its reply (a
+    /// screenshot's once captured). A request whose transport gave up stays unrun.
+    fn run_control(
+        &mut self,
+        ctx: &egui::Context,
+        req: ControlRequest,
+        roots: Option<&std::sync::Arc<cadcraft_engine::file_access::AutomationRoots>>,
+    ) {
+        // Timed out or dropped while held: the client was told it did not run (#345).
+        if !req.begin() {
+            return;
+        }
         let reply = req.reply.clone();
-        match cadcraft_engine::file_access::confine(roots, || control::handle(self, ctx, req)) {
+        match cadcraft_engine::file_access::confine(roots, || control::handle(self, ctx, &req)) {
             control::Outcome::Done(v) => {
                 let _ = reply.send(v);
             }
@@ -1684,6 +1844,855 @@ mod tests {
         assert_eq!(reply["ok"], true, "{reply}");
     }
 
+    /// A drawing command from the desktop control channel waits while a routine yields, then runs
+    /// as its own undo step once the frames finish the routine.
+    #[test]
+    fn control_line_waits_for_a_yielding_routine_and_keeps_its_undo_step() {
+        use std::time::Duration;
+
+        use crate::control::ControlRequest;
+
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.new_drawing(false);
+        app.session.execute("line", &json!({ "points": [[0.0, 0.0], [10.0, 0.0]] })).unwrap();
+        let routine = r#"(progn (command "_.LINE" '(0 10) '(10 10) "")
+            (setq i 0) (while (< i 600000) (setq i (1+ i)))
+            (command "_.LINE" '(0 20) '(10 20) "") (princ))"#;
+        app.session.cmdline(routine).unwrap();
+        assert!(app.session.lisp_busy(), "the routine gave the interface a frame");
+        let (req, reply) = ControlRequest::new("engine.execute", json!({ "command": "line", "params": { "points": [[0.0, 30.0], [10.0, 30.0]] } }));
+        app.answer_control(&egui::Context::default(), req, None);
+        assert_eq!(app.deferred.len(), 1, "the drawing command waited, not started");
+        assert_eq!(reply.try_reply(), None, "the client gets no reply before the routine ends");
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        for _ in 0..100 {
+            app.logic(&ctx);
+            if app.deferred.is_empty() {
+                break;
+            }
+        }
+        assert!(app.deferred.is_empty(), "the request ran once the routine ended");
+        let reply = reply.wait(Duration::from_secs(1));
+        assert_eq!(reply["ok"], true, "{reply}");
+        let lines = |a: &CadApp| a.session.doc().map(cadcraft_doc::Drawing::entity_count).unwrap_or_default();
+        assert_eq!(lines(&app), 4, "the routine's two lines and the queued line");
+        app.session.execute("u", &json!({})).unwrap();
+        assert_eq!(lines(&app), 3, "U takes the queued line, not the routine's");
+        app.session.execute("u", &json!({})).unwrap();
+        assert_eq!(lines(&app), 1, "the routine's two lines are one step");
+    }
+
+    /// A command that arrives while the routine waits for its own point is refused busy, not
+    /// queued or fed to the prompt, so its coordinates cannot become the routine's point.
+    #[test]
+    fn control_line_at_a_routines_point_prompt_is_busy_and_not_queued() {
+        use std::time::Duration;
+
+        use crate::control::ControlRequest;
+
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.new_drawing(false);
+        app.session.cmdline(r#"(progn (setq p (getpoint "Point: ")) (princ))"#).unwrap();
+        assert!(app.session.lisp_running());
+        assert!(!app.session.lisp_busy(), "the routine waits for its own point");
+        let (req, reply) = ControlRequest::new("engine.execute", json!({ "command": "line", "params": { "points": [[0.0, 30.0], [10.0, 30.0]] } }));
+        app.answer_control(&egui::Context::default(), req, None);
+        let reply = reply.wait(Duration::from_secs(1));
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply["error"].as_str().is_some_and(|e| e.contains("busy")), "{reply}");
+        assert_eq!(reply["state"], "not-run", "the transport may retry it");
+        assert!(app.deferred.is_empty(), "the prompt took no queued command");
+        assert_eq!(app.session.doc().map(cadcraft_doc::Drawing::entity_count).unwrap_or_default(), 0);
+        assert!(app.session.lisp_running(), "the routine still waits");
+        assert!(app.session.prompt_text().contains("Point"), "{}", app.session.prompt_text());
+    }
+
+    #[test]
+    fn review_a_new_control_command_at_a_point_wait_does_not_join_the_held_queue() {
+        use std::time::Duration;
+
+        use crate::control::ControlRequest;
+
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.new_drawing(false);
+        app.session.cmdline(r#"(progn (setq i 0) (while (< i 600000) (setq i (1+ i))) (getpoint "Point: "))"#).unwrap();
+        assert!(app.session.lisp_busy());
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let (older, older_reply) = ControlRequest::new("engine.execute", json!({ "command": "line", "params": { "points": [[0, 30], [10, 30]] } }));
+        app.answer_control(&ctx, older, None);
+        assert_eq!(app.deferred.len(), 1);
+        // The routine reaches its prompt between requests, before the app has drained the held queue.
+        app.session.lisp_run_until_input();
+        assert!(app.session.prompt_text().contains("Point"), "{}", app.session.prompt_text());
+        let (later, later_reply) = ControlRequest::new("engine.execute", json!({ "command": "line", "params": { "points": [[0, 40], [10, 40]] } }));
+        app.answer_control(&ctx, later, None);
+        assert_eq!(app.deferred.len(), 1, "the point prompt refuses the later request at admission");
+        let reply = later_reply.try_reply().expect("an immediate refusal");
+        assert_eq!(reply["state"], "not-run", "{reply}");
+        app.session.cmdline("2,3").unwrap();
+        app.drain_deferred(&ctx);
+        assert_eq!(older_reply.wait(Duration::from_secs(1))["ok"], true);
+        assert_eq!(app.session.doc().unwrap().entity_count(), 1, "only the earlier request ran");
+    }
+
+    /// A request's command is the first of `command` and `id` that is a string, as dispatch reads
+    /// it: a `null` in `command` must not hide a string `id`, or admission would let a drawing
+    /// command through that dispatch then runs while a routine owns the drawing.
+    #[test]
+    fn control_admission_reads_the_command_as_dispatch_does() {
+        use std::time::Duration;
+
+        use crate::control::ControlRequest;
+
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.new_drawing(false);
+        app.session.cmdline(r#"(progn (setq p (getpoint "Point: ")) (princ))"#).unwrap();
+        assert!(app.session.lisp_running() && !app.session.lisp_busy(), "the routine waits for its own point");
+        let request = json!({ "command": null, "id": "line", "params": { "points": [[0.0, 30.0], [10.0, 30.0]] } });
+        let (req, reply) = ControlRequest::new("engine.execute", request.clone());
+        app.answer_control(&egui::Context::default(), req, None);
+        let reply = reply.wait(Duration::from_secs(1));
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert_eq!(reply["state"], "not-run", "the transport may retry it");
+        assert_eq!(app.session.doc().map(cadcraft_doc::Drawing::entity_count).unwrap_or_default(), 0, "the line did not run");
+        assert!(app.session.lisp_running(), "the routine still waits");
+        // The same request names LINE by its `id` once the routine has been cancelled.
+        app.session.cancel();
+        let (req, reply) = ControlRequest::new("engine.execute", request);
+        app.answer_control(&egui::Context::default(), req, None);
+        let reply = reply.wait(Duration::from_secs(1));
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(app.session.doc().map(cadcraft_doc::Drawing::entity_count).unwrap_or_default(), 1);
+    }
+
+    /// A drawing command that arrives while the routine waits at a keyword prompt runs at once, in
+    /// its own undo step, with the routine's prompt untouched: no reply is held, and the keyword
+    /// still answers the routine after it.
+    #[test]
+    fn control_move_at_a_clean_keyword_wait_is_its_own_step_and_keeps_the_prompt() {
+        use std::time::Duration;
+
+        use crate::control::ControlRequest;
+
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.new_drawing(false);
+        app.session.execute("line", &json!({ "points": [[0.0, 2.0], [10.0, 2.0]] })).unwrap();
+        let handle = app.session.doc().unwrap().model.iter().next().map(|e| e.handle).unwrap();
+        let undo = app.session.state().unwrap().undo.len();
+        app.session.cmdline(r#"(progn (initget "Forward") (getkword "Direction: ") (princ))"#).unwrap();
+        assert!(app.session.lisp_keyword_wait(), "the routine waits at its keyword");
+        let prompt = app.session.prompt_text();
+        let (req, reply) =
+            ControlRequest::new("engine.execute", json!({ "command": "move", "params": { "handles": [handle.hex()], "delta": [0.0, 3.0] } }));
+        app.answer_control(&egui::Context::default(), req, None);
+        assert!(app.deferred.is_empty(), "the command ran now, not held");
+        let reply = reply.wait(Duration::from_secs(1));
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(app.session.prompt_text(), prompt, "the routine's keyword prompt is untouched");
+        assert_eq!(app.session.state().unwrap().undo.len(), undo + 1, "MOVE is a step of its own");
+        assert!(app.session.lisp_running() && !app.session.lisp_busy(), "the routine still waits");
+        app.session.cmdline("Forward").unwrap();
+        assert!(!app.session.lisp_running(), "the keyword answered the routine");
+        app.session.execute("u", &json!({})).unwrap();
+        assert_eq!(app.session.state().unwrap().undo.len(), undo, "U takes the move back in its own step");
+    }
+
+    /// BSAVEAS writes the edited block into the drawing, so a control request for it is held
+    /// while the routine yields (and runs afterwards), and is told busy at a prompt of the
+    /// routine's own; the routine keeps the editor and the block as they were.
+    #[test]
+    fn control_bsaveas_waits_for_a_yielding_routine_and_is_busy_at_its_prompt() {
+        use std::time::Duration;
+
+        use crate::control::ControlRequest;
+
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.new_drawing(false);
+        app.session.execute("line", &json!({ "points": [[0.0, 0.0], [10.0, 0.0]] })).unwrap();
+        let handle = app.session.doc().unwrap().model.iter().next().map(|e| e.handle).unwrap();
+        app.session.execute("block", &json!({ "name": "K", "base": [0.0, 0.0], "handles": [handle.hex()], "keep": "delete" })).unwrap();
+        app.session.execute("bedit", &json!({ "name": "K" })).unwrap();
+        app.session.execute("line", &json!({ "points": [[0.0, 3.0], [3.0, 3.0]] })).unwrap();
+        assert!(app.session.state().unwrap().block_unsaved(), "the edit is not saved yet");
+        let block_len = |a: &CadApp| a.session.state().unwrap().drawing().block("K").map_or(0, |b| b.entities.len());
+        let saved_len = block_len(&app);
+        let routine = r#"(progn (command "_.LINE" '(0 10) '(10 10) "")
+            (setq i 0) (while (< i 600000) (setq i (1+ i))) (princ))"#;
+        app.session.cmdline(routine).unwrap();
+        assert!(app.session.lisp_busy(), "the routine gave the interface a frame");
+        let (req, reply) = ControlRequest::new("engine.execute", json!({ "command": "bsaveas", "params": { "name": "Second" } }));
+        app.answer_control(&egui::Context::default(), req, None);
+        assert_eq!(app.deferred.len(), 1, "the save waited, not started");
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        for _ in 0..100 {
+            app.logic(&ctx);
+            if app.deferred.is_empty() {
+                break;
+            }
+        }
+        assert!(app.deferred.is_empty(), "the request ran once the routine ended");
+        let reply = reply.wait(Duration::from_secs(1));
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(app.session.state().unwrap().drawing().block("Second").is_some(), "the held save made the block");
+        assert_eq!(block_len(&app), saved_len, "block K keeps what BSAVE saved");
+        // At a prompt of the routine's own the same request is not run or held.
+        app.session.cmdline(r#"(progn (setq p (getpoint "Point: ")) (princ))"#).unwrap();
+        assert!(app.session.lisp_running() && !app.session.lisp_busy(), "the routine waits for its own point");
+        let (req, reply) = ControlRequest::new("engine.execute", json!({ "command": "bsaveas", "params": { "name": "Third" } }));
+        app.answer_control(&egui::Context::default(), req, None);
+        let reply = reply.wait(Duration::from_secs(1));
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply["error"].as_str().is_some_and(|e| e.contains("busy")), "{reply}");
+        assert!(app.deferred.is_empty(), "the prompt took no queued command");
+        assert!(app.session.state().unwrap().drawing().block("Third").is_none(), "the refused save made no block");
+        assert!(app.session.state().unwrap().block_edit.is_some(), "the editor stayed open");
+        assert!(app.session.lisp_running(), "the routine still waits");
+    }
+
+    /// A request held while the routine yields keeps its place: one accepted after it is held
+    /// behind it too, neither answers the routine's keyword prompt, and both are answered
+    /// `not-run` in acceptance order.
+    #[test]
+    fn a_held_control_command_keeps_its_place_at_a_clean_keyword_wait() {
+        use std::time::Duration;
+
+        use crate::control::ControlRequest;
+
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.new_drawing(false);
+        let routine = r#"(progn (setq i 0) (while (< i 600000) (setq i (1+ i)))
+            (initget "Forward") (getkword "Direction: "))"#;
+        app.session.cmdline(routine).unwrap();
+        assert!(app.session.lisp_busy(), "the routine gave the interface a frame");
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let (first, first_reply) =
+            ControlRequest::new("engine.execute", json!({ "command": "line", "params": { "points": [[0.0, 30.0], [10.0, 30.0]] } }));
+        app.answer_control(&ctx, first, None);
+        let (second, second_reply) =
+            ControlRequest::new("engine.execute", json!({ "command": "line", "params": { "points": [[0.0, 40.0], [10.0, 40.0]] } }));
+        app.answer_control(&ctx, second, None);
+        assert_eq!(app.deferred.len(), 2, "the second waits behind the first");
+        assert_eq!(app.session.doc().map(cadcraft_doc::Drawing::entity_count).unwrap_or_default(), 0, "neither ran");
+        for _ in 0..200 {
+            if !app.session.lisp_busy() {
+                break;
+            }
+            app.logic(&ctx);
+        }
+        assert!(app.session.lisp_keyword_wait(), "the routine waits at its keyword: {:?}", app.session.prompt_text());
+        for reply in [first_reply, second_reply] {
+            let reply = reply.wait(Duration::from_secs(1));
+            assert_eq!(reply["ok"], false, "{reply}");
+            assert_eq!(reply["state"], "not-run", "{reply}");
+        }
+        assert_eq!(app.session.doc().map(cadcraft_doc::Drawing::entity_count).unwrap_or_default(), 0, "no queued command answered the prompt");
+        assert!(app.session.lisp_running(), "the routine still waits for its keyword");
+    }
+
+    /// Opening the Block Editor while a command waits refuses it with an explanation of the
+    /// editor change. The command never creates a layout in that scope.
+    #[test]
+    fn a_held_layout_command_is_refused_after_the_routine_opens_the_block_editor() {
+        use std::time::Duration;
+
+        use crate::control::ControlRequest;
+
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.new_drawing(false);
+        app.session.execute("line", &json!({ "points": [[0.0, 0.0], [10.0, 0.0]] })).unwrap();
+        let handle = app.session.doc().unwrap().model.iter().next().map(|e| e.handle).unwrap();
+        app.session.execute("block", &json!({ "name": "K", "base": [0.0, 0.0], "handles": [handle.hex()], "keep": "delete" })).unwrap();
+        let layouts = app.session.doc().unwrap().layouts.len();
+        let routine = r#"(progn (command "_.LINE" '(0 10) '(10 10) "")
+            (setq i 0) (while (< i 600000) (setq i (1+ i)))
+            (command "_.BEDIT" "K") (princ))"#;
+        app.session.cmdline(routine).unwrap();
+        assert!(app.session.lisp_busy());
+        let (req, reply) = ControlRequest::new("engine.execute", json!({ "command": "layout.new", "params": { "name": "During" } }));
+        app.answer_control(&egui::Context::default(), req, None);
+        assert_eq!(app.deferred.len(), 1);
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        for _ in 0..100 {
+            app.logic(&ctx);
+            if app.deferred.is_empty() {
+                break;
+            }
+        }
+        assert!(app.deferred.is_empty(), "the request was dispatched");
+        let reply = reply.wait(Duration::from_secs(1));
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply["error"].as_str().is_some_and(|e| e.contains("Block Editor")), "{reply}");
+        assert_eq!(app.session.doc().unwrap().layouts.len(), layouts, "no layout was created in the editor");
+    }
+
+    /// A held command whose transport timed out is not run late: the routine finishes with only
+    /// its own lines.
+    #[test]
+    fn a_timed_out_held_control_command_does_not_run_late() {
+        use std::time::Duration;
+
+        use crate::control::ControlRequest;
+
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.new_drawing(false);
+        app.session.execute("line", &json!({ "points": [[0.0, 0.0], [10.0, 0.0]] })).unwrap();
+        let routine = r#"(progn (command "_.LINE" '(0 10) '(10 10) "")
+            (setq i 0) (while (< i 600000) (setq i (1+ i)))
+            (command "_.LINE" '(0 20) '(10 20) "") (princ))"#;
+        app.session.cmdline(routine).unwrap();
+        assert!(app.session.lisp_busy());
+        let (req, reply) = ControlRequest::new("engine.execute", json!({ "command": "line", "params": { "points": [[0.0, 30.0], [10.0, 30.0]] } }));
+        app.answer_control(&egui::Context::default(), req, None);
+        let reply = reply.wait(Duration::ZERO);
+        assert_eq!(reply, json!({"ok": false, "error": "timeout", "state": "not-run"}));
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        for _ in 0..100 {
+            app.logic(&ctx);
+            if !app.session.lisp_running() {
+                break;
+            }
+        }
+        assert!(!app.session.lisp_running(), "the routine finished");
+        assert!(app.deferred.is_empty(), "the cancelled request was pruned");
+        assert_eq!(
+            app.session.doc().map(cadcraft_doc::Drawing::entity_count).unwrap_or_default(),
+            3,
+            "the seed and the routine's two lines, not the timed-out line"
+        );
+    }
+
+    /// A control request that writes a layout viewport's stored view waits while a routine yields,
+    /// as a drawing command does: the viewport keeps its twist and the routine its steps, and the
+    /// request runs once the routine ends.
+    #[test]
+    fn control_view_set_waits_for_a_yielding_routine_and_keeps_the_viewport() {
+        use std::time::Duration;
+
+        use crate::control::ControlRequest;
+
+        let twist = |a: &mut CadApp| a.session.execute("view.get", &json!({})).unwrap()["twist"].as_f64().unwrap();
+        let lines = |a: &CadApp| a.session.doc().unwrap().model.handles().len();
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.new_drawing(false);
+        app.session.execute("line", &json!({ "points": [[0.0, 0.0], [10.0, 0.0]] })).unwrap();
+        app.session.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+        let r = app.session.execute("mview", &json!({ "p1": [20, 20], "p2": [220, 120] })).unwrap();
+        app.session.execute("mspace", &json!({ "handle": r["viewports"][0].clone() })).unwrap();
+        let before = twist(&mut app);
+        let undo = app.session.state().unwrap().undo.len();
+        let routine = r#"(progn (command "_.LINE" '(0 10) '(10 10) "")
+            (setq i 0) (while (< i 600000) (setq i (1+ i)))
+            (command "_.LINE" '(0 20) '(10 20) "") (princ))"#;
+        app.session.cmdline(routine).unwrap();
+        assert!(app.session.lisp_busy(), "the routine gave the interface a frame");
+        let (req, reply) =
+            ControlRequest::new("engine.execute", json!({ "command": "view.set", "params": { "center": [0.0, 0.0], "height": 5.0, "twist": 30.0 } }));
+        app.answer_control(&egui::Context::default(), req, None);
+        assert_eq!(app.deferred.len(), 1, "the viewport write waited, not started");
+        assert!((twist(&mut app) - before).abs() < 1e-9, "the viewport kept its twist while the request waited");
+        assert_eq!(app.session.state().unwrap().undo.len(), undo, "no step was recorded");
+        assert_eq!(reply.try_reply(), None, "the client gets no reply before the routine ends");
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        for _ in 0..100 {
+            app.logic(&ctx);
+            if app.deferred.is_empty() {
+                break;
+            }
+        }
+        assert!(app.deferred.is_empty(), "the request ran once the routine ended");
+        let reply = reply.wait(Duration::from_secs(1));
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!((twist(&mut app) - 30.0).abs() < 1e-9, "the viewport took the twist: {reply}");
+        assert_eq!(lines(&app), 3, "the seed and the routine's two lines");
+        app.session.execute("u", &json!({})).unwrap();
+        assert!((twist(&mut app) - before).abs() < 1e-9, "U takes the viewport's step back");
+        app.session.execute("u", &json!({})).unwrap();
+        assert_eq!(lines(&app), 1, "the next U takes the routine's step");
+    }
+
+    /// A control U waits while a routine yields instead of taking back the routine's step; once
+    /// the routine ends it runs and takes that step back.
+    #[test]
+    fn control_undo_waits_for_a_yielding_routine_and_takes_back_its_step() {
+        use std::time::Duration;
+
+        use crate::control::ControlRequest;
+
+        let lines = |a: &CadApp| a.session.doc().map(cadcraft_doc::Drawing::entity_count).unwrap_or_default();
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.new_drawing(false);
+        app.session.execute("line", &json!({ "points": [[0.0, 0.0], [10.0, 0.0]] })).unwrap();
+        let routine = r#"(progn (command "_.LINE" '(0 10) '(10 10) "")
+            (setq i 0) (while (< i 600000) (setq i (1+ i)))
+            (command "_.LINE" '(0 20) '(10 20) "") (princ))"#;
+        app.session.cmdline(routine).unwrap();
+        assert!(app.session.lisp_busy(), "the routine gave the interface a frame");
+        let undo = app.session.state().unwrap().undo.len();
+        let (req, reply) = ControlRequest::new("command", json!({ "command": "u" }));
+        app.answer_control(&egui::Context::default(), req, None);
+        assert_eq!(app.deferred.len(), 1, "U waited for the routine");
+        assert_eq!(lines(&app), 2, "nothing was taken back while the routine owned the drawing");
+        assert_eq!(app.session.state().unwrap().undo.len(), undo, "no step was taken or added");
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        for _ in 0..100 {
+            app.logic(&ctx);
+            if app.deferred.is_empty() {
+                break;
+            }
+        }
+        assert!(app.deferred.is_empty(), "U ran once the routine ended");
+        assert_eq!(reply.wait(Duration::from_secs(1))["ok"], true);
+        assert_eq!(lines(&app), 1, "U took back the routine's step");
+    }
+
+    /// A command a routine pauses in is not an independent routine: a control U runs at once, as
+    /// `engine.execute` does, cancels that command and takes back only the routine's step. It is
+    /// not held, so the queue keeps its order and the client gets its answer.
+    #[test]
+    fn control_undo_ends_a_command_a_routine_paused_in() {
+        use std::time::Duration;
+
+        use crate::control::ControlRequest;
+
+        let lines = |a: &CadApp| a.session.doc().map(cadcraft_doc::Drawing::entity_count).unwrap_or_default();
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.new_drawing(false);
+        app.session.execute("line", &json!({ "points": [[0.0, 0.0], [10.0, 0.0]] })).unwrap();
+        app.session.cmdline(r#"(command "_.LINE" "0,10" "10,10" pause)"#).unwrap();
+        assert!(app.session.lisp_paused_in_command(), "the routine waits in the command: {:?}", app.session.prompt_text());
+        assert_eq!(lines(&app), 2, "the seed and the routine's first segment");
+        let (req, reply) = ControlRequest::new("command", json!({ "command": "undo" }));
+        app.answer_control(&egui::Context::default(), req, None);
+        assert!(app.deferred.is_empty(), "the paused command did not hold the request");
+        let reply = reply.wait(Duration::from_secs(1));
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["result"]["undone"], json!(["LISP"]), "{reply}");
+        assert_eq!(lines(&app), 1, "the routine's step is taken back");
+        assert!(app.session.running.is_none() && !app.session.lisp_running(), "the command and its routine ended");
+    }
+
+    /// A control U requested ahead of later input in the same batch is not deferred when a
+    /// yielding LISP expression answers LINE's prompt: it ends that command first, in order.
+    #[test]
+    fn review_control_undo_ends_a_line_answered_by_lisp_before_later_input() {
+        use std::time::Duration;
+
+        use crate::control::ControlRequest;
+
+        let lines = |a: &CadApp| a.session.doc().map(cadcraft_doc::Drawing::entity_count).unwrap_or_default();
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.new_drawing(false);
+        app.session.execute("line", &json!({ "points": [[0.0, 0.0], [10.0, 0.0]] })).unwrap();
+        app.session.start("line").unwrap();
+        app.session.cmdline("(progn (setq i 0) (while (< i 600000) (setq i (1+ i))) '(10.0 10.0))").unwrap();
+        assert!(app.session.lisp_answers_prompt(), "the expression's value answers LINE's point prompt");
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let (undo, undo_reply) = ControlRequest::new("engine.execute", json!({ "command": "u" }));
+        app.answer_control(&ctx, undo, None);
+        assert!(app.deferred.is_empty(), "U ends the command it is asked to undo, in order");
+        let reply = undo_reply.wait(Duration::from_secs(1));
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(app.session.running.is_none() && !app.session.lisp_running(), "U ended LINE and its answer");
+        let before = lines(&app);
+        let (input, input_reply) = ControlRequest::new("cmdline.input", json!({ "text": "0,0" }));
+        app.answer_control(&ctx, input, None);
+        let input_reply = input_reply.wait(Duration::from_secs(1));
+        assert_eq!(lines(&app), before, "the later input did not answer the ended command: {input_reply}");
+    }
+
+    /// While the routine waits for its own point, a viewport write is told it did not run instead
+    /// of being queued: the prompt takes no command, and the viewport keeps its twist.
+    #[test]
+    fn control_view_set_at_a_routines_point_prompt_is_busy_and_not_queued() {
+        use std::time::Duration;
+
+        use crate::control::ControlRequest;
+
+        let twist = |a: &mut CadApp| a.session.execute("view.get", &json!({})).unwrap()["twist"].as_f64().unwrap();
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.new_drawing(false);
+        app.session.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+        let r = app.session.execute("mview", &json!({ "p1": [20, 20], "p2": [220, 120] })).unwrap();
+        app.session.execute("mspace", &json!({ "handle": r["viewports"][0].clone() })).unwrap();
+        let before = twist(&mut app);
+        app.session.cmdline(r#"(progn (setq p (getpoint "Point: ")) (princ))"#).unwrap();
+        assert!(app.session.lisp_running() && !app.session.lisp_busy(), "the routine waits for its own point");
+        let prompt = app.session.prompt_text();
+        let (req, reply) =
+            ControlRequest::new("engine.execute", json!({ "command": "view.set", "params": { "center": [0.0, 0.0], "height": 5.0, "twist": 30.0 } }));
+        app.answer_control(&egui::Context::default(), req, None);
+        let reply = reply.wait(Duration::from_secs(1));
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply["error"].as_str().is_some_and(|e| e.contains("busy")), "{reply}");
+        assert_eq!(reply["state"], "not-run", "the transport may retry it: {reply}");
+        assert!(app.deferred.is_empty(), "the prompt took no queued request");
+        assert!((twist(&mut app) - before).abs() < 1e-9, "the viewport kept its twist");
+        assert_eq!(app.session.prompt_text(), prompt, "the routine's prompt is untouched");
+        assert!(app.session.lisp_running(), "the routine still waits");
+    }
+
+    /// A control ZOOM Previous is a drawing change on the Model tab, where the view's twist is kept
+    /// in the drawing: while a routine yields the request is held and nothing is put back, and it runs
+    /// only once the routine ends, at dispatch, putting the previous twist back. While the routine
+    /// waits for its own point it is answered `not-run` and runs nothing.
+    #[test]
+    fn control_zoom_previous_waits_for_a_yielding_routine_and_puts_the_twist_back_after() {
+        use std::time::Duration;
+
+        use crate::control::ControlRequest;
+
+        let untiled = |a: &CadApp| {
+            a.session
+                .state()
+                .ok()
+                .and_then(|st| st.doc.vports.iter().find(|c| c.is_active()).and_then(|c| c.tiles.first()).map(|t| t.twist))
+                .unwrap_or(0.0)
+        };
+        let history = |a: &CadApp| a.session.state().map(|st| st.view_history.len()).unwrap_or_default();
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.new_drawing(false);
+        app.session.execute("line", &json!({ "points": [[0.0, 0.0], [10.0, 0.0]] })).unwrap();
+        app.session.execute("view.set", &json!({ "center": [0.0, 0.0], "height": 10.0, "twist": 30.0 })).unwrap();
+        assert!((untiled(&app) - 30.0f64.to_radians()).abs() < 1e-9, "the Model tab keeps its twist in the drawing");
+        let recorded = history(&app);
+        assert!(recorded >= 1, "VIEW SET records the view it replaced");
+        let routine = r#"(progn (setq i 0) (while (< i 600000) (setq i (1+ i)))
+            (command "_.LINE" '(0 10) '(10 10) "") (princ))"#;
+        app.session.cmdline(routine).unwrap();
+        assert!(app.session.lisp_busy(), "the routine gave the interface a frame");
+        let (req, reply) = ControlRequest::new("engine.execute", json!({ "command": "zoom", "params": { "mode": "previous" } }));
+        app.answer_control(&egui::Context::default(), req, None);
+        assert_eq!(app.deferred.len(), 1, "the previous view waited: it writes the untiled twist");
+        assert!((untiled(&app) - 30.0f64.to_radians()).abs() < 1e-9, "nothing was put back while it waited");
+        assert_eq!(history(&app), recorded, "the held request popped no history");
+        assert_eq!(reply.try_reply(), None, "the client gets no reply before the routine ends");
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        for _ in 0..100 {
+            app.logic(&ctx);
+            if app.deferred.is_empty() {
+                break;
+            }
+        }
+        assert!(app.deferred.is_empty(), "the request ran once the routine ended");
+        let reply = reply.wait(Duration::from_secs(1));
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(untiled(&app).abs() < 1e-9, "the previous view's twist is the drawing's now: {reply}");
+        assert_eq!(history(&app), recorded - 1, "the dispatched request popped the recorded view");
+    }
+
+    /// While the routine waits for its own point, the control ZOOM Previous is `not-run`, not held:
+    /// its prompt takes no command, and neither the twist nor the history moves.
+    #[test]
+    fn control_zoom_previous_is_not_run_at_a_routines_point_prompt() {
+        use std::time::Duration;
+
+        use crate::control::ControlRequest;
+
+        let untiled = |a: &CadApp| {
+            a.session
+                .state()
+                .ok()
+                .and_then(|st| st.doc.vports.iter().find(|c| c.is_active()).and_then(|c| c.tiles.first()).map(|t| t.twist))
+                .unwrap_or(0.0)
+        };
+        let history = |a: &CadApp| a.session.state().map(|st| st.view_history.len()).unwrap_or_default();
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.new_drawing(false);
+        app.session.execute("line", &json!({ "points": [[0.0, 0.0], [10.0, 0.0]] })).unwrap();
+        app.session.execute("view.set", &json!({ "center": [0.0, 0.0], "height": 10.0, "twist": 30.0 })).unwrap();
+        let recorded = history(&app);
+        app.session.cmdline(r#"(progn (setq p (getpoint "Point: ")) (princ))"#).unwrap();
+        assert!(app.session.lisp_running() && !app.session.lisp_busy(), "the routine waits for its own point");
+        let prompt = app.session.prompt_text();
+        let (req, reply) = ControlRequest::new("engine.execute", json!({ "command": "zoom", "params": { "mode": "previous" } }));
+        app.answer_control(&egui::Context::default(), req, None);
+        let reply = reply.wait(Duration::from_secs(1));
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert_eq!(reply["state"], "not-run", "the transport may retry it: {reply}");
+        assert!(app.deferred.is_empty(), "the prompt took no queued request");
+        assert!((untiled(&app) - 30.0f64.to_radians()).abs() < 1e-9, "the untiled twist was not written");
+        assert_eq!(history(&app), recorded, "the history was not popped");
+        assert_eq!(app.session.prompt_text(), prompt, "the routine's prompt is untouched");
+        assert!(app.session.lisp_running(), "the routine still waits");
+    }
+
+    /// A held command does not run in a drawing that became active while it waited.
+    #[test]
+    fn a_held_control_command_does_not_run_in_another_drawing() {
+        use std::time::Duration;
+
+        use crate::control::ControlRequest;
+
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.new_drawing(false);
+        app.session.execute("line", &json!({ "points": [[0.0, 0.0], [10.0, 0.0]] })).unwrap();
+        let routine = r#"(progn (setq i 0) (while (< i 600000) (setq i (1+ i)))
+            (command "_.LINE" '(0 10) '(10 10) "") (princ))"#;
+        app.session.cmdline(routine).unwrap();
+        assert!(app.session.lisp_busy());
+        let (req, reply) = ControlRequest::new("engine.execute", json!({ "command": "line", "params": { "points": [[0.0, 30.0], [10.0, 30.0]] } }));
+        app.answer_control(&egui::Context::default(), req, None);
+        app.session.new_drawing(false);
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        for _ in 0..100 {
+            app.logic(&ctx);
+            if app.deferred.is_empty() {
+                break;
+            }
+        }
+        let reply = reply.wait(Duration::from_secs(1));
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply["error"].as_str().is_some_and(|e| e.contains("drawing changed")), "{reply}");
+        assert_eq!(reply["state"], "not-run");
+        assert_eq!(app.session.doc().map(cadcraft_doc::Drawing::entity_count).unwrap_or_default(), 0);
+    }
+
+    #[test]
+    fn review_deferred_line_does_not_run_after_switching_away_and_back() {
+        use std::time::Duration;
+
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let a = app.session.new_drawing(false);
+        let b = app.session.new_drawing(false);
+        app.session.execute("document.switch", &json!({ "index": a })).unwrap();
+        let uid = app.session.state().unwrap().uid;
+        app.session.cmdline(r#"(progn (repeat 600000 (setq i 1)) (princ))"#).unwrap();
+        assert!(app.session.lisp_busy());
+
+        let ctx = egui::Context::default();
+        let (line, reply) = ControlRequest::new("engine.execute", json!({ "command": "line", "params": { "points": [[0, 30], [10, 30]] } }));
+        app.answer_control(&ctx, line, None);
+        assert_eq!(app.deferred.len(), 1);
+        for index in [b, a] {
+            let (request, switched) = ControlRequest::new("engine.execute", json!({ "command": "document.switch", "params": { "index": index } }));
+            app.answer_control(&ctx, request, None);
+            assert_eq!(switched.wait(Duration::from_secs(1))["ok"], true);
+            assert_eq!(app.session.active, index);
+        }
+
+        assert_eq!(app.session.state().unwrap().uid, uid);
+        app.session.lisp_run_until_input();
+        app.drain_deferred(&ctx);
+        let response = reply.wait(Duration::from_secs(1));
+        assert_eq!(response["state"], "not-run", "{response}");
+        assert!(app.session.doc().unwrap().model.is_empty());
+    }
+
+    #[test]
+    fn review_deferred_line_runs_after_closing_an_inactive_drawing() {
+        use std::time::Duration;
+
+        for close_index in [0, 2] {
+            let mut app = CadApp::new(Session::empty(), Services::default());
+            app.session.new_drawing(false);
+            let active = app.session.new_drawing(false);
+            app.session.new_drawing(false);
+            app.session.execute("document.switch", &json!({ "index": active })).unwrap();
+            let uid = app.session.state().unwrap().uid;
+            let doc_epoch = app.session.doc_epoch;
+            app.session.cmdline(r#"(progn (repeat 600000 (setq i 1)) (princ))"#).unwrap();
+            assert!(app.session.lisp_busy());
+
+            let ctx = egui::Context::default();
+            let (line, reply) = ControlRequest::new("engine.execute", json!({ "command": "line", "params": { "points": [[0, 30], [10, 30]] } }));
+            app.answer_control(&ctx, line, None);
+            assert_eq!(app.deferred.len(), 1);
+
+            let (close, closed) = ControlRequest::new("engine.execute", json!({ "command": "close", "params": { "index": close_index } }));
+            app.answer_control(&ctx, close, None);
+            assert_eq!(closed.wait(Duration::from_secs(1))["ok"], true);
+            assert_eq!(app.session.state().unwrap().uid, uid);
+            assert_ne!(app.session.doc_epoch, doc_epoch);
+            assert!(!app.session.lisp_running());
+
+            app.drain_deferred(&ctx);
+            let response = reply.wait(Duration::from_secs(1));
+            assert_eq!(response["ok"], true, "closing tab {close_index}: {response}");
+            assert_eq!(app.session.doc().unwrap().model.len(), 1);
+        }
+    }
+
+    #[test]
+    fn review_deferred_view_does_not_run_in_a_different_model_tile() {
+        use std::time::Duration;
+
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.new_drawing(false);
+        app.session.execute("-vports", &json!({ "option": "2" })).unwrap();
+        assert_eq!(app.session.model_tiles().len(), 2);
+        app.session.cmdline(r#"(progn (repeat 600000 (setq i 1)) (princ))"#).unwrap();
+        assert!(app.session.lisp_busy());
+
+        let ctx = egui::Context::default();
+        let (view, reply) =
+            ControlRequest::new("engine.execute", json!({ "command": "view.set", "params": { "center": [0, 0], "height": 10, "twist": 30 } }));
+        app.answer_control(&ctx, view, None);
+        assert_eq!(app.deferred.len(), 1);
+        let (tile, activated) = ControlRequest::new("engine.execute", json!({ "command": "vports.activate", "params": { "index": 2 } }));
+        app.answer_control(&ctx, tile, None);
+        assert_eq!(activated.wait(Duration::from_secs(1))["ok"], true);
+        assert!(app.session.model_tiles()[1].active);
+        let before = app.session.state().unwrap().view().twist;
+
+        app.session.lisp_run_until_input();
+        app.drain_deferred(&ctx);
+        let response = reply.wait(Duration::from_secs(1));
+        assert_eq!(response["state"], "not-run", "{response}");
+        assert!((app.session.state().unwrap().view().twist - before).abs() < 1e-9, "the active tile did not change");
+    }
+
+    #[test]
+    fn a_held_control_command_does_not_run_in_the_block_editor_opened_by_lisp() {
+        use std::time::Duration;
+
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.new_drawing(false);
+        app.session.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        let handle = app.session.doc().unwrap().model.iter().next().unwrap().handle;
+        app.session.execute("block", &json!({ "name": "K", "base": [0, 0], "handles": [handle.hex()], "keep": "delete" })).unwrap();
+        let uid = app.session.state().unwrap().uid;
+        app.session.cmdline(r#"(progn (repeat 600000 (setq i 1)) (command "_.BEDIT" "K") (princ))"#).unwrap();
+        assert!(app.session.lisp_busy());
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let (request, reply) = ControlRequest::new("engine.execute", json!({ "command": "line", "params": { "points": [[0, 30], [10, 30]] } }));
+        app.answer_control(&ctx, request, None);
+        assert_eq!(app.deferred.len(), 1);
+        app.session.lisp_run_until_input();
+        assert_eq!(app.session.state().unwrap().block_editor(), Some("K"));
+        assert_eq!(app.session.state().unwrap().uid, uid, "the editor shares the host's drawing id");
+        let before = app.session.doc().unwrap().model.len();
+        app.drain_deferred(&ctx);
+        let reply = reply.wait(Duration::from_secs(1));
+        assert_eq!(reply["state"], "not-run", "{reply}");
+        assert_eq!(app.session.doc().unwrap().model.len(), before);
+    }
+
+    /// A drawing command accepted while a routine yields keeps its place: a later command, even
+    /// one that arrives after Escape ended the routine and before the first tick releases the
+    /// queue, does not overtake it. Inspection still runs at once.
+    #[test]
+    fn a_control_command_accepted_before_escape_keeps_its_place() {
+        use std::time::Duration;
+
+        use crate::control::ControlRequest;
+
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.new_drawing(false);
+        app.session.execute("line", &json!({ "points": [[0.0, 0.0], [10.0, 0.0]] })).unwrap();
+        let routine = r#"(progn (setq i 0) (while (< i 600000) (setq i (1+ i))) (princ))"#;
+        app.session.cmdline(routine).unwrap();
+        assert!(app.session.lisp_busy(), "the routine gave the interface a frame");
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let (a, a_reply) = ControlRequest::new("engine.execute", json!({ "command": "line", "params": { "points": [[0.0, 30.0], [10.0, 30.0]] } }));
+        app.answer_control(&ctx, a, None);
+        assert_eq!(app.deferred.len(), 1, "A waits for the routine");
+        // Inspection is not a drawing command: it runs at once, ahead of A, without disturbing it.
+        let (inspect, inspect_reply) = ControlRequest::new("drawing.inspect", json!({}));
+        app.answer_control(&ctx, inspect, None);
+        assert_eq!(inspect_reply.wait(Duration::from_secs(1))["ok"], true);
+        assert_eq!(app.deferred.len(), 1, "inspection did not take A's place");
+        // One tick while the routine still yields leaves A where it is.
+        app.logic(&ctx);
+        assert_eq!(app.deferred.len(), 1, "A still waits after a tick");
+        // Escape ends the routine (or its handler) before A gets its turn.
+        let (escape, escape_reply) = ControlRequest::new("cmdline.key", json!({ "key": "escape" }));
+        app.answer_control(&ctx, escape, None);
+        assert_eq!(escape_reply.wait(Duration::from_secs(1))["ok"], true);
+        assert!(!app.session.lisp_running(), "Escape cancelled the routine");
+        // B arrives before the next tick: it is later than A and waits behind it.
+        let (b, b_reply) = ControlRequest::new("engine.execute", json!({ "command": "line", "params": { "points": [[0.0, 40.0], [10.0, 40.0]] } }));
+        app.answer_control(&ctx, b, None);
+        assert_eq!(app.deferred.len(), 2, "B queues behind the command accepted before it");
+        app.drain_deferred(&ctx);
+        assert!(app.deferred.is_empty(), "both commands ran in order");
+        assert_eq!(a_reply.wait(Duration::from_secs(1))["ok"], true);
+        assert_eq!(b_reply.wait(Duration::from_secs(1))["ok"], true);
+        let ys: Vec<f64> = app
+            .session
+            .doc()
+            .unwrap()
+            .model
+            .iter()
+            .filter_map(|e| match &e.kind {
+                cadcraft_doc::EntityKind::Line(l) => Some(l.a.y),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ys, vec![0.0, 30.0, 40.0], "A drew before B, in acceptance order");
+    }
+
+    /// Held requests whose clients gave up are pruned on admission and progress, and the queue
+    /// is bounded like both transports (count 64, 512 MiB) instead of growing without limit.
+    #[test]
+    fn deferred_control_requests_are_pruned_and_bounded() {
+        use std::time::Duration;
+
+        use crate::control::{ControlRequest, MAX_DEFERRED};
+
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.new_drawing(false);
+        let routine = r#"(progn (setq i 0) (while (< i 600000) (setq i (1+ i))) (princ))"#;
+        app.session.cmdline(routine).unwrap();
+        assert!(app.session.lisp_busy(), "the routine gave the interface a frame");
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        // Two clients give up while their commands wait; admission of a third prunes both before
+        // it decides whether there is room.
+        let (gone1, first) = ControlRequest::new("engine.execute", json!({ "command": "line", "params": { "points": [[0.0, 1.0], [1.0, 1.0]] } }));
+        app.answer_control(&ctx, gone1, None);
+        let (gone2, second) = ControlRequest::new("engine.execute", json!({ "command": "line", "params": { "points": [[0.0, 2.0], [1.0, 2.0]] } }));
+        app.answer_control(&ctx, gone2, None);
+        assert_eq!(app.deferred.len(), 2);
+        drop(first);
+        drop(second);
+        let (live, live_reply) =
+            ControlRequest::new("engine.execute", json!({ "command": "line", "params": { "points": [[0.0, 3.0], [1.0, 3.0]] } }));
+        app.answer_control(&ctx, live, None);
+        assert_eq!(app.deferred.len(), 1, "the cancelled requests were pruned on admission, not kept");
+        // Fill the bounded queue with live clients, then one more is answered `not-run`.
+        let mut replies = Vec::new();
+        while app.deferred.len() < MAX_DEFERRED {
+            let y = 10.0 + app.deferred.len() as f64;
+            let (held, reply) = ControlRequest::new("engine.execute", json!({ "command": "line", "params": { "points": [[0.0, y], [1.0, y]] } }));
+            app.answer_control(&ctx, held, None);
+            replies.push(reply);
+        }
+        let (overflow, overflow_reply) =
+            ControlRequest::new("engine.execute", json!({ "command": "line", "params": { "points": [[0.0, 99.0], [1.0, 99.0]] } }));
+        app.answer_control(&ctx, overflow, None);
+        assert_eq!(app.deferred.len(), MAX_DEFERRED, "the bound held");
+        let reply = overflow_reply.wait(Duration::from_secs(1));
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert_eq!(reply["state"], "not-run", "the client may retry it later: {reply}");
+        // Let the routine finish; every accepted request runs, and the overflow did not.
+        for _ in 0..100 {
+            app.logic(&ctx);
+            if app.deferred.is_empty() {
+                break;
+            }
+        }
+        assert!(app.deferred.is_empty(), "the accepted requests left the queue");
+        assert_eq!(live_reply.wait(Duration::from_secs(1))["ok"], true);
+        for reply in replies {
+            assert_eq!(reply.wait(Duration::from_secs(1))["ok"], true);
+        }
+        let count = app.session.doc().map(cadcraft_doc::Drawing::entity_count).unwrap_or_default();
+        assert_eq!(count, MAX_DEFERRED, "every accepted request ran once; the overflow did not");
+    }
+
     /// A hidden logic-only tick runs no frame-only work: `ui_frames` stays 0 and fonts are not installed; a real `Ui` pass advances both.
     #[test]
     fn hidden_logic_does_not_run_frame_only_work() {
@@ -1760,12 +2769,12 @@ mod tests {
         let ctx = egui::Context::default();
         crate::framework::install_headless(&ctx);
         let (req, _reply) = control::ControlRequest::new("ui.text", json!({"text": "x"}));
-        a.answer_control(&ctx, &req, None);
+        a.answer_control(&ctx, req, None);
         assert!(a.agent_input_roots.is_none(), "--control input is not confined");
         a.synthetic.clear();
         let roots = cadcraft_engine::file_access::AutomationRoots::none();
         let (req, _reply) = control::ControlRequest::new("ui.text", json!({"text": "x"}));
-        a.answer_control(&ctx, &req, Some(&roots));
+        a.answer_control(&ctx, req, Some(&roots));
         assert!(a.agent_input_roots.is_some(), "in force while the text waits");
         let mut raw = egui::RawInput::default();
         a.raw_input_hook(&ctx, &mut raw);
@@ -1780,7 +2789,7 @@ mod tests {
         let outside = std::env::temp_dir().join(format!("cadcraft-control-unconfined-{}.png", std::process::id()));
         let (req, reply) = control::ControlRequest::new("ui.render", json!({"path": outside.to_string_lossy()}));
         a.session.new_drawing(false);
-        cadcraft_engine::file_access::confine(Some(&roots), || a.answer_control(&ctx, &req, None));
+        cadcraft_engine::file_access::confine(Some(&roots), || a.answer_control(&ctx, req, None));
         assert_eq!(reply.wait(std::time::Duration::from_secs(5))["ok"], true);
         assert!(outside.is_file());
         let _ = std::fs::remove_file(outside);
@@ -1837,7 +2846,7 @@ mod tests {
         a.session.new_drawing(false);
         let roots = cadcraft_engine::file_access::AutomationRoots::none();
         let (req, _reply) = control::ControlRequest::new("cmdline.input", json!({"text": "(repeat 300000 (setq x 1))"}));
-        a.answer_control(&ctx, &req, Some(&roots));
+        a.answer_control(&ctx, req, Some(&roots));
         assert!(a.session.lisp_running(), "the routine outlives the request");
         assert!(a.agent_input_roots.is_some(), "and keeps the agent folders");
         for _ in 0..2000 {

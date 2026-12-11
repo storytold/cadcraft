@@ -237,9 +237,10 @@ impl Session {
             }
         };
         let table = build_table(doc, &st, Vec2::ZERO, &data, text_height);
-        self.last_paste_table = Some((tsv.to_string(), text_height));
         let enabled = crate::find_command("pastetable").map_or((|_| Ok(())) as fn(&Session) -> std::result::Result<(), String>, |c| c.enabled);
-        self.launch_interactive("pastetable", enabled, Box::new(PasteTableM { table, rows, cols }))
+        self.launch_interactive("pastetable", enabled, Box::new(PasteTableM { table, rows, cols }))?;
+        self.last_paste_table = Some((tsv.to_string(), text_height));
+        Ok(())
     }
 }
 

@@ -1,4 +1,4 @@
-use super::{EngineError, Input, Result, Session, Value, Vec2, Vec3, cmd, lisp, prompt, snap, units};
+use super::{EngineError, Input, Prompt, Result, Session, Value, Vec2, Vec3, cmd, lisp, prompt, snap, units};
 
 impl Session {
     /// Process one line typed at the command line (Enter pressed). Spaces separate inputs as in a
@@ -8,14 +8,33 @@ impl Session {
         // The line is typed at the prompt that follows the value the frames are working out.
         self.lisp_settle_answer();
         let t = text.trim_end_matches(['\r', '\n']);
-        // The command line types spaces literally at free-text prompts: the line is one input.
-        if self.current_prompt().is_some_and(|p| p.accept.text && !p.accept.point && !p.accept.number) {
+        // A routine owns the next input: its own `get…` prompt, or the command it paused in. A
+        // command line that names a drawing command must not donate its tokens to that prompt. An
+        // answer the prompt takes is still an answer, so a person can give the routine what it asks
+        // for: a point, a numeric alias at an integer prompt, free text or a file name where the
+        // prompt takes text, and a keyword, even one a command is named after. At a clean keyword
+        // wait a person's own undoable drawing command starts instead
+        // ([`Session::lisp_takes_its_own_step`]), and the whole line is that command's input.
+        let (first, rest) = next_token(t.trim_start());
+        let only_word = rest.is_none_or(|tail| tail.trim().is_empty());
+        let own_step = if self.lisp_owns_input() && !first.is_empty() && !self.prompt_takes(first, only_word) {
+            let starts_command = self.names_a_keyword_wait_command(first);
+            if !starts_command && self.names_a_drawing_command(first) {
+                return Err(EngineError::Busy(first.to_string()));
+            }
+            starts_command
+        } else {
+            false
+        };
+        // The command line types spaces literally at free-text prompts: the line is one input. A
+        // line that starts a person's own command at a clean keyword wait is that command's input.
+        if !own_step && self.current_prompt().is_some_and(|p| p.accept.text && !p.accept.point && !p.accept.number) {
             return self.typed(t);
         }
         // At `Command:` leading blanks before a command name are not Enter (`" LINE"` from the
         // control channel starts LINE); a line of only blanks still is.
         let t = if self.running.is_none() && !t.trim().is_empty() { t.trim_start() } else { t };
-        self.input_line(t, false)
+        self.input_line(t, false, own_step)
     }
 
     /// Whether Space with `typed` on the command line types a space instead of submitting: at a
@@ -38,7 +57,7 @@ impl Session {
     /// script, a free-text prompt (TEXT/MTEXT contents) takes the rest of the line, a prompt with
     /// keywords still splits so `I 15` reaches the keyword and the value, and the line goes on
     /// after its command ends; at the command line the rest after the command ends is ignored.
-    fn input_line(&mut self, line: &str, script: bool) -> Result<()> {
+    fn input_line(&mut self, line: &str, script: bool, own_step: bool) -> Result<()> {
         let mut rest = line;
         let mut first = true;
         loop {
@@ -69,9 +88,10 @@ impl Session {
             } else if script && self.current_prompt().is_some_and(|p| p.accept.text && !p.accept.point && !p.accept.number && p.keywords.is_empty()) {
                 return self.typed(rest);
             }
-            first = false;
             let (tok, more) = next_token(rest);
-            if self.running.is_some() || self.lisp_prompt().is_some() {
+            if first && own_step {
+                self.start(tok)?;
+            } else if self.running.is_some() || self.lisp_prompt().is_some() {
                 self.typed(tok)?;
             } else if tok.trim().is_empty() {
                 self.input(Input::Enter)?;
@@ -84,6 +104,7 @@ impl Session {
             } else {
                 self.start(tok)?;
             }
+            first = false;
             match more {
                 Some(more) => rest = more,
                 None => return Ok(()),
@@ -153,7 +174,7 @@ impl Session {
         // language (`_M`, `_Yes`): scripts and LISP routines write them that way. (Snap
         // overrides such as `_cen` were taken above.)
         if !selection_mode
-            && let Some(k) = prompt.match_keyword(tt).or_else(|| tt.strip_prefix('_').and_then(|r| prompt.match_keyword(r)))
+            && let Some(k) = prompt.match_typed_keyword(tt)
             && !(prompt.accept.number && tt.parse::<f64>().is_ok())
         {
             return self.input(Input::Keyword(k));
@@ -167,27 +188,39 @@ impl Session {
                 self.point_z = 0.0;
                 return r;
             }
-            // Direct distance entry along the tracking path the cursor is on, from the point it
-            // comes from (an acquired or temporary tracking point needs no base point).
-            if let Some(dist) = units::parse_distance(tt).filter(|_| !prompt.accept.number)
-                && let Some((from, dir)) = self.tracking.last.as_ref().filter(|t| t.point.near(self.cursor, 1e-9)).and_then(|t| t.along())
-            {
-                return self.input(Input::Point(from + dir * dist));
-            }
-            // Direct distance entry along the rubber band.
-            if let (Some(base), Some(dist)) = (prompt.base, units::parse_distance(tt))
-                && !prompt.accept.number
-            {
-                let mut c = self.cursor;
-                if self.settings.orthomode && !prompt.corner {
-                    c = snap::iso::constrain(&self.drafting_settings(), base, c);
-                }
-                let dir = (c - base).normalized();
-                let dir = if dir == Vec2::ZERO { Vec2::X } else { dir };
-                return self.input(Input::Point(base + dir * dist));
+            // Direct distance entry: along the tracking path the cursor is on, else along the
+            // rubber band from the prompt's base point.
+            if let Some(p) = self.direct_distance_point(&prompt, tt) {
+                return self.input(Input::Point(p));
             }
         }
         self.input(Input::Text(tt.to_string()))
+    }
+
+    /// The point a typed distance gives at a point prompt: along the one tracking path the cursor
+    /// is on (an acquired or temporary tracking point needs no base point), else from the
+    /// prompt's base along the rubber band. `None` when the prompt takes a number itself (a
+    /// distance or angle prompt), or when `text` is no distance.
+    ///
+    /// Reads the session only, so a caller can ask whether the prompt would take `text` before
+    /// giving it anything: the routine-input guard uses this same admission as the command
+    /// line, so the two cannot drift.
+    pub(crate) fn direct_distance_point(&self, prompt: &Prompt, text: &str) -> Option<Vec2> {
+        if !prompt.accept.point || prompt.accept.number {
+            return None;
+        }
+        let dist = units::parse_distance(text)?;
+        if let Some((from, dir)) = self.tracking.last.as_ref().filter(|t| t.point.near(self.cursor, 1e-9)).and_then(|t| t.along()) {
+            return Some(from + dir * dist);
+        }
+        let base = prompt.base?;
+        let mut c = self.cursor;
+        if self.settings.orthomode && !prompt.corner {
+            c = snap::iso::constrain(&self.drafting_settings(), base, c);
+        }
+        let dir = (c - base).normalized();
+        let dir = if dir == Vec2::ZERO { Vec2::X } else { dir };
+        Some(base + dir * dist)
     }
 
     /// Answer the running command's prompt with the value of a LISP expression typed at it.
@@ -247,7 +280,7 @@ impl Session {
             if line.trim_start().starts_with(';') {
                 continue;
             }
-            self.input_line(line, true)?;
+            self.input_line(line, true, false)?;
         }
         Ok(())
     }

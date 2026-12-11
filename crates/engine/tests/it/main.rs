@@ -1,3 +1,5 @@
+#[path = "../support/alias_lock.rs"]
+mod alias_lock;
 #[path = "../support/temp_dir.rs"]
 mod temp_dir;
 
@@ -127,6 +129,7 @@ mod lisp_answer_by_frames;
 mod lisp_corpus;
 mod lisp_findfile;
 mod lisp_getangle_inputs;
+mod lisp_prompt_dispatch;
 mod lisp_textbox;
 mod lisp_undo_in_routine;
 mod loops;

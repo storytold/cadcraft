@@ -249,7 +249,7 @@ impl Session {
         let machine = crate::guard::Guarded::wrap(Box::new(edit));
         let st = self.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
-        self.running = Some(Running { id: "grip".into(), machine, before, selection_before });
+        self.running = Some(Running { id: "grip".into(), machine, before, selection_before, own_step: false });
         self.pending_window = None;
         self.point_mods.clear();
         self.echo(label);

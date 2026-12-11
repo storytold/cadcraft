@@ -372,8 +372,12 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) ->
 
 fn handle_scroll_zoom(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>, inside: bool) {
     let p = nav.pointer;
+    // A trackpad's scroll pans the view without a command: while a routine owns the drawing, an
+    // unlocked viewport's stored view must not change under it ([`Session::lisp_owns_view`]).
+    // Model space, paper space and a locked viewport still pan.
     if inside
         && app.canvas.scroll_pans
+        && !app.session.lisp_owns_view()
         && p.scroll != egui::Vec2::ZERO
         && let Ok(st) = app.session.state_mut()
     {
@@ -415,7 +419,13 @@ fn handle_button_navigation(app: &mut CadApp, nav: &Navigation<'_>, inside: bool
     {
         if let Some(last) = app.canvas.pan_last {
             let delta = at - last;
-            if let Ok(st) = app.session.state_mut() {
+            // The middle-button drag pans without a command: it leaves an unlocked viewport's
+            // stored view alone while a routine owns the drawing ([`Session::lisp_owns_view`]),
+            // and `pan_last` still follows the cursor so the drag goes on from where it is once
+            // the routine ends instead of jumping by the distance it covered.
+            if !app.session.lisp_owns_view()
+                && let Ok(st) = app.session.state_mut()
+            {
                 let view = st.view();
                 st.set_view_quiet(cadcraft_engine::View {
                     center: view.center - nav.xf.screen_delta_to_world(delta),
