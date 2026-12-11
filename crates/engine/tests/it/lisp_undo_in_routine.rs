@@ -1499,6 +1499,26 @@ fn a_routines_pause_on_a_persons_bedit_does_not_let_it_save() {
     finish(&mut s);
 }
 
+/// A BEDIT a script started while a routine waits at its own prompt is the script's, though a
+/// script's command is the program's too: when the routine goes on, gives BEDIT its block and
+/// pauses on it, the person's Yes is refused as it is for a person's BEDIT.
+#[test]
+fn a_routines_pause_on_a_scripts_bedit_does_not_let_it_save() {
+    let (mut s, saved_before) = editing_k_beside_j();
+    s.cmdline(r#"(progn (getstring) (command "J" pause) (princ))"#).unwrap();
+    s.execute("script", &json!({ "text": "'BEDIT" })).unwrap();
+    s.cmdline("continue").unwrap();
+    assert!(s.lisp_paused_in_command(), "the routine's pause waits on BEDIT: {:?}", s.log);
+    assert!(s.prompt_text().contains("Save changes"), "{}", s.prompt_text());
+    s.cmdline("Yes").unwrap();
+    assert!(s.log.last().is_some_and(|l| l.contains("busy")), "the answer was refused: {:?}", s.log);
+    assert_eq!(s.state().unwrap().block_editor(), Some("K"), "the editor stayed on its block");
+    assert!(s.state().unwrap().block_unsaved(), "the edit is still not saved");
+    assert_eq!(block_entities(&s, "K"), saved_before, "the block it would leave was not written");
+    s.cancel();
+    finish(&mut s);
+}
+
 fn review_session_at_held_move() -> (Session, Handle, String) {
     let mut s = Session::new();
     s.execute("line", &json!({"points": [[0, 1], [10, 1]]})).unwrap();

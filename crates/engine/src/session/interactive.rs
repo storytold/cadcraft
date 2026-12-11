@@ -153,6 +153,7 @@ impl Session {
         self.pick_hint = None;
         self.commands_started = self.commands_started.wrapping_add(1);
         self.command_origin = if self.in_script || self.program_input { Origin::Program } else { Origin::Person };
+        self.command_routine = if self.program_input { self.lisp_routine() } else { None };
         enabled(self).map_err(|m| EngineError::Disabled(id.into(), m))?;
         if let Some(why) = cmd::blocks::bedit::refused_in_editor(self, id) {
             return Err(EngineError::Disabled(id.into(), why));
@@ -173,6 +174,12 @@ impl Session {
     /// LISP-started command keeps its origin while it prompts.
     pub fn command_origin(&self) -> Origin {
         self.command_origin
+    }
+
+    /// Whether the routine running now started the command running now with its own input
+    /// ([`Session::lisp_program_input`]), not a script's line, a person or an earlier routine.
+    pub(crate) fn command_started_by_routine(&self) -> bool {
+        self.command_routine.is_some() && self.command_routine == self.lisp_routine()
     }
 
     /// Whether the input now arriving is the person's own, not a script, LISP routine or
@@ -298,6 +305,7 @@ impl Session {
             }
             self.commands_started = self.commands_started.wrapping_add(1);
             self.command_origin = origin;
+            self.command_routine = if self.program_input { self.lisp_routine() } else { None };
         }
         (spec.enabled)(self).map_err(|m| EngineError::Disabled(spec.id.into(), m))?;
         if let Some(why) = cmd::blocks::bedit::refused_in_editor(self, spec.id) {

@@ -136,6 +136,9 @@ pub struct LispState {
     run: Option<Box<Run>>,
     /// A routine runs, from its start to its end (also while its machine is out of `run`).
     active: bool,
+    /// The number of the routine running now, or of the last one: each start takes the next, so
+    /// a command can tell the routine that started it from a later one ([`Session::lisp_routine`]).
+    routine: u64,
     /// A routine's waiting `get…` prompt, set aside while a person's own command takes the input
     /// at a clean keyword wait ([`Session::lisp_takes_its_own_step`]); put back when it ends.
     held: Option<Need>,
@@ -286,6 +289,11 @@ impl Session {
         self.lisp.active
     }
 
+    /// The number of the routine running now, if one runs: a later routine has another number.
+    pub(crate) fn lisp_routine(&self) -> Option<u64> {
+        self.lisp.active.then_some(self.lisp.routine)
+    }
+
     /// A prompt waits for input: a command's, or a LISP routine's `get…` function. Clicks and
     /// typing answer it; with none, the interface is idle (clicks select, Delete erases).
     pub fn prompting(&self) -> bool {
@@ -345,6 +353,7 @@ impl Session {
             return Err(crate::EngineError::Other("a LISP routine is already running".into()));
         }
         self.lisp.active = true;
+        self.lisp.routine = self.lisp.routine.wrapping_add(1);
         let st = self.state()?;
         let before = Some((st.doc.clone(), st.selection.clone()));
         let uid = st.uid;
