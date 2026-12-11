@@ -230,6 +230,8 @@ pub struct DimStyle {
     pub alt_unit: u8,
     /// DIMALTZ zero suppression of alternate units (DIMZIN bits).
     pub alt_zero_suppression: u8,
+    /// DIMALTTZ zero suppression of alternate tolerance values, tight form (DIMZIN bits).
+    pub alt_tol_zero_tight: u8,
     /// DIMAUNIT: 0 decimal degrees, 1 deg/min/sec, 2 grads, 3 radians.
     pub angular_unit: u8,
     /// DIMSE1 / DIMSE2 suppress extension lines.
@@ -257,6 +259,8 @@ pub struct DimStyle {
     /// DIMTOLJ, vertical place of tolerance values next to the measurement: 0 bottom,
     /// 1 middle, 2 top.
     pub tol_just: u8,
+    /// DIMUPT: the dimension text sits at a user-positioned place, not the style's default.
+    pub user_positioned_text: bool,
     /// DIMAZIN zero suppression of angular dimensions: 1 leading, 2 trailing.
     pub angular_zero_suppression: u8,
     /// DIMARCSYM, arc length symbol: 0 before the text, 1 above it, 2 none.
@@ -328,6 +332,7 @@ pub const DIMVARS: &[(&str, &str)] = &[
     ("DIMALTRND", "altRound"),
     ("DIMALTU", "altUnit"),
     ("DIMALTZ", "altZeroSuppression"),
+    ("DIMALTTZ", "altTolZeroTight"),
     ("DIMAUNIT", "angularUnit"),
     ("DIMSE1", "suppressExt1"),
     ("DIMSE2", "suppressExt2"),
@@ -340,6 +345,7 @@ pub const DIMVARS: &[(&str, &str)] = &[
     ("DIMTMOVE", "textMove"),
     ("DIMTVP", "textVerticalPos"),
     ("DIMTOLJ", "tolJust"),
+    ("DIMUPT", "userPositionedText"),
     ("DIMAZIN", "angularZeroSuppression"),
     ("DIMARCSYM", "arcSymbol"),
     ("DIMLDRBLK", "leaderArrowBlock"),
@@ -404,6 +410,7 @@ impl Default for DimStyle {
             alt_round: 0.0,
             alt_unit: 2,
             alt_zero_suppression: 0,
+            alt_tol_zero_tight: 0,
             angular_unit: 0,
             suppress_ext1: false,
             suppress_ext2: false,
@@ -416,6 +423,7 @@ impl Default for DimStyle {
             text_move: 0,
             text_vertical_pos: 0.0,
             tol_just: 1,
+            user_positioned_text: false,
             angular_zero_suppression: 0,
             arc_symbol: 0,
             leader_arrow_block: String::new(),
