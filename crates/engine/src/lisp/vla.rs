@@ -13,7 +13,9 @@
 //! variable, so `boundp` is nil for it unless the routine has set a variable of that name.
 //!
 //! Writes go through the entity path that `entmod` uses (the entity's DXF list is changed and
-//! handed to `entmod`), so they share its validation, its change to the drawing and its undo.
+//! handed to `entmod`), so they share its validation, its change to the drawing and its undo. An
+//! entity whose data its list cannot carry is refused first, and a put the drawing did not keep is
+//! rolled back.
 //! A write to an entity on a locked layer is refused with an error, which `entmod` itself does not
 //! do; `vla-put` raises rather than returning nil, so a refused write is never mistaken for success.
 //!
@@ -28,7 +30,7 @@ use cadcraft_doc::Handle;
 
 use super::Env;
 use super::LispError;
-use super::drawing::{arity, entget, entmod};
+use super::drawing::{arity, entget, entmod, entmod_keeps_all};
 use super::eval::{Ctx, Flow};
 use super::value::{Sym, Value, charge_bytes, charge_work, drain_for_drop, equal, keep_for_drop, to_text};
 
@@ -667,7 +669,9 @@ fn put(ctx: &mut Ctx<'_>, o: &Vla, prop: &str, v: &Value) -> Result<(), LispErro
         }
         // The reader keeps a height of at least 1e-9, so a smaller one would be read back as another value.
         Value::Real(x) if prop == "HEIGHT" && *x < 1e-9 => return Err(LispError::new("Height must be at least 1e-9")),
-        Value::Str(n) if prop == "LAYER" && n.trim().is_empty() => return Err(LispError::new("a layer needs a name")),
+        Value::Str(n) if prop == "LAYER" && !crate::cmd::layer::valid_name(n.as_ref()) => {
+            return Err(LispError::new("a layer needs a name the drawing accepts (not empty, no control or reserved characters)"));
+        }
         Value::Str(n) if prop == "LINETYPE" && !linetype_known(ctx, n.as_ref()) => {
             return Err(LispError::new(format!("linetype {n} is not loaded in the drawing")));
         }
@@ -708,6 +712,11 @@ fn put(ctx: &mut Ctx<'_>, o: &Vla, prop: &str, v: &Value) -> Result<(), LispErro
         return Err(LispError::new(format!("property {prop} is not available for this object")));
     }
     let refused = || LispError::new(format!("the object's {prop} could not be changed"));
+    // An entity that holds data its list cannot (a dimension's overrides, an image's file) would lose it.
+    if !entmod_keeps_all(ctx, h) {
+        return Err(LispError::new("the object holds data an entity list cannot carry, so it cannot be changed here"));
+    }
+    let before = ctx.s.doc().ok().and_then(|d| d.entity(h)).cloned();
     match entmod(ctx, vec![Value::list(items)])? {
         Flow::Value(v) if !v.is_nil() => {}
         _ => return Err(refused()),
@@ -729,7 +738,19 @@ fn put(ctx: &mut Ctx<'_>, o: &Vla, prop: &str, v: &Value) -> Result<(), LispErro
         }
         _ => equal(&new, &back, 1e-9),
     };
-    if kept { Ok(()) } else { Err(refused()) }
+    if kept {
+        return Ok(());
+    }
+    // The drawing stored another value than the one given (a justified text moves its own point):
+    // the entity goes back as it was, so a refused put changes nothing.
+    if let (Some(was), Ok(d)) = (before, ctx.s.doc_mut()) {
+        let _ = d.modify_entity(h, |e| {
+            e.common = was.common.clone();
+            e.kind = was.kind.clone();
+        });
+        ctx.s.touch();
+    }
+    Err(refused())
 }
 
 /// Does the object have the property (`vlax-property-available-p`)?

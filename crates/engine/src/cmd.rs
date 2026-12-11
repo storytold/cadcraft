@@ -23,7 +23,7 @@ pub(crate) mod hatch;
 mod image;
 pub(crate) mod inquiry;
 pub mod interface;
-mod layer;
+pub(crate) mod layer;
 mod layout;
 mod lisp;
 mod merge;

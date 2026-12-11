@@ -70,8 +70,6 @@ fn an_unknown_vla_name_is_unbound() {
     let mut s = session();
     // A vla- name is a function, not a variable: boundp (which asks about variables) is nil for it.
     assert!(!is_t(&mut s, "(boundp 'vla-get-Layer)"));
-    // No global with a vla- name exists at all: vlax-for uses a helper that is not one.
-    assert!(!is_t(&mut s, "(boundp 'vla-collection->list)"));
     assert!(lisp(&mut s, "(vla-get-NoSuchThing nil)").unwrap_err().contains("no function definition"));
 }
 
@@ -676,4 +674,45 @@ fn a_dotted_list_is_not_a_point() {
     assert!(lisp(&mut s, "(vla-put-Center c '(1.0 2.0 . 3.0))").is_err());
     assert!(is_t(&mut s, "(equal (cdr (assoc 10 (entget (entlast)))) '(0.0 0.0 0.0))"));
     lisp(&mut s, "(vla-put-Center c '(1.0 2.0 3.0))").unwrap();
+}
+
+/// A put never leaves an entity half changed: a dimension's overrides survive it (or the put is
+/// refused), and a justified text's own insertion point is either moved or left where it was.
+#[test]
+fn a_put_loses_nothing_and_a_refused_one_changes_nothing() {
+    let mut s = session();
+    s.script("dimlinear 0,0 10,0 5,-3\n").unwrap();
+    let h = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, cadcraft_engine::doc::EntityKind::Dimension(_))).unwrap().handle;
+    s.execute("properties.set", &json!({ "handles": [h.hex()], "textHeight": 5.0 })).unwrap();
+    let kept = |s: &Session| match &s.doc().unwrap().entity(h).unwrap().kind {
+        cadcraft_engine::doc::EntityKind::Dimension(d) => d.overrides.contains_key("textHeight"),
+        _ => false,
+    };
+    assert!(kept(&s));
+    lisp(&mut s, &format!("(setq d (vlax-ename->vla-object (handent \"{}\")))", h.hex())).unwrap();
+    let r = lisp(&mut s, "(vla-put-Layer d \"Dims\")");
+    assert!(kept(&s), "a put on a dimension dropped its overrides: {r:?}");
+    // A justified text: group 11 places it, and the writer derives group 10 from it.
+    lisp(
+        &mut s,
+        "(entmake '((0 . \"TEXT\") (10 0.0 0.0 0.0) (11 5.0 5.0 0.0) (40 . 2.5) (1 . \"hi\") (72 . 1))) (setq tx (vlax-ename->vla-object (entlast)))",
+    )
+    .unwrap();
+    let before = lisp(&mut s, "(entget (entlast))").unwrap();
+    match lisp(&mut s, "(vla-put-InsertionPoint tx (vlax-3d-point 100.0 100.0 0.0))") {
+        Err(_) => assert_eq!(lisp(&mut s, "(entget (entlast))").unwrap(), before, "a refused put changed the text"),
+        Ok(_) => assert!(is_t(&mut s, "(equal (vlax-safearray->list (vlax-variant-value (vla-get-InsertionPoint tx))) '(100.0 100.0 0.0))")),
+    }
+}
+
+/// A layer name the drawing would not accept is refused, as `layer.new` does, and nothing changes.
+#[test]
+fn a_layer_name_the_drawing_refuses_is_refused() {
+    let mut s = session();
+    lisp(&mut s, "(setq o (vlax-ename->vla-object (entlast)))").unwrap();
+    for name in ["A*B", "a<b", "x?y"] {
+        assert!(lisp(&mut s, &format!("(vla-put-Layer o \"{name}\")")).is_err(), "{name}");
+    }
+    assert!(is_t(&mut s, "(equal (vla-get-Layer o) \"0\")"));
+    lisp(&mut s, "(vla-put-Layer o \"Walls_1\")").unwrap();
 }

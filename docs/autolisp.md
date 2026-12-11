@@ -250,7 +250,8 @@ and [`vlax-safearray-fill`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD
   marker is not read back (storytold/cadcraft#3964); the read-back after a put checks that the
   drawing kept the value. A value the drawing would turn into another one is refused before the
   entity is touched: a number that is not finite, a `Radius` or `Height` of zero or less, a
-  `Height` below 1e-9 (the smallest the reader keeps), a `Color` outside 0 to 256. `vla-put-Layer`
+  `Height` below 1e-9 (the smallest the reader keeps), a `Color` outside 0 to 256, a layer name the
+  drawing would refuse (`layer.new` does: empty, over 255 characters, control or reserved characters). `vla-put-Layer`
   with a layer the drawing does not have makes the layer, as `entmod` does (AutoCAD raises an
   error); the new layer is undone with the put. `vlax-property-available-p` takes the optional
   third argument: with it true, the property must also be one that can be changed. An entity in a
@@ -263,8 +264,15 @@ and [`vlax-safearray-fill`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD
   this check is specific to `vla-put`.
 - **Read-back:** after the change, a put reads the property back. If the drawing does not keep
   the value, the put raises "the object's X could not be changed". That is an error, not a
-  success, but the `entmod` change has already been made: it is in the undo history like any
-  `entmod` change, so undo (of the routine or command) takes it back.
+  success, and the entity is put back as it was, so a refused put changes nothing (a justified
+  text keeps its own insertion point in group 11: the drawing moves that one, so a put of its
+  `InsertionPoint` that the drawing would not keep is refused).
+- **What a put cannot carry:** the put goes through the entity's list, so an entity that holds
+  what a list cannot say is refused before it is changed: a dimension with overrides and an image
+  (and an entity with a named plot style) raise "the object holds data an entity list cannot carry".
+  `entmod` keeps an annotative object's scales and the positions kept for them, a block reference's
+  attributes and a leader's style overrides. Attributes stay where they are when a block reference's
+  `InsertionPoint` is put, as for `entmod`; this subset does not move them with the reference.
 - **Errors:** an erased entity raises "the object has been erased" (for a read or a put); a
   released object raises "the object has been released". The Autodesk reference does not state
   these wordings, so the text is CADCraft's.
@@ -309,6 +317,14 @@ and [`vlax-safearray-fill`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD
   and its `Count` and an entity's `OwnerID` follow that (the tab being displayed, also while a
   viewport is active). On the Model tab, it is the drawing's active layout. An entity on another layout has no owner collection here, so `vla-get-OwnerID` raises
   "the object is on a layout that is not the current one". The reference does not state this rule.
+  A paper space ObjectID belongs to its layout (it is keyed by the layout's name): after a switch
+  to another layout it does not resolve to that layout's PaperSpace, and `vla-ObjectIDToObject`
+  raises "the layout of this object is not the current one". Two layouts' PaperSpace objects
+  compare equal but have different ObjectIDs.
+- **References follow handles, as enames do.** A reference or an ObjectID names an entity by its
+  handle. If undo takes an entity back and a later entity is given the same handle (undo restores the
+  handle seed), an old reference, an old ename and an old ObjectID all find the new entity; the
+  object model adds no identity of its own on top of the drawing's.
 - **Not here:** COM to other programs (`vla-GetInterfaceObject`, `vlax-get-or-create-object`)
   and the list-returning `vlax-get`/`vlax-put`/`vlax-invoke`. Text styles, blocks and attributes
   (`vla-GetAttributes`, `vla-Delete`, `vla-Move`, `vla-CopyObjects`, `vla-get-TextStyles`) follow

@@ -1064,6 +1064,38 @@ fn end_block(ctx: &mut Ctx<'_>) -> Value {
     Value::str(&name)
 }
 
+/// What an entity list cannot say stays with the entity on entmod: a block reference's attributes
+/// (entities of their own in AutoCAD, which entmod of the INSERT leaves alone), a leader's style
+/// overrides (read from its `ACAD` DSTYLE xdata with the file's handle tables, which a list has
+/// not; a list that gives a DSTYLE list as raw xdata was refused in `entity_from_list`), and an
+/// annotative object's scales with the positions kept for them.
+fn keep_from_old(common: &mut cadcraft_doc::Common, kind: &mut cadcraft_doc::EntityKind, old: &cadcraft_doc::Entity) {
+    if let (cadcraft_doc::EntityKind::Insert(new), cadcraft_doc::EntityKind::Insert(was)) = (&mut *kind, &old.kind)
+        && new.attribs.is_empty()
+    {
+        new.attribs = was.attribs.clone();
+    }
+    if let (cadcraft_doc::EntityKind::Leader(new), cadcraft_doc::EntityKind::Leader(was)) = (&mut *kind, &old.kind) {
+        new.overrides.clone_from(&was.overrides);
+    }
+    common.anno_scales.clone_from(&old.common.anno_scales);
+    common.anno_moves.clone_from(&old.common.anno_moves);
+}
+
+/// Would an entmod of the entity's own list give back the same entity? It does not for one that
+/// holds data the list cannot (a dimension's overrides, an image's file, a named plot style): a
+/// change made by entmod to it would lose that data.
+pub(crate) fn entmod_keeps_all(ctx: &mut Ctx<'_>, h: cadcraft_doc::Handle) -> bool {
+    let Some(old) = ctx.s.doc().ok().and_then(|d| d.entity(h)).cloned() else { return false };
+    let Ok(Flow::Value(list)) = entget(ctx, vec![Value::Ename(h)]) else { return false };
+    let Ok((_, mut common, mut kind, _)) = entity_from_list(ctx, &list) else { return false };
+    keep_from_old(&mut common, &mut kind, &old);
+    let list_holds_it = !matches!(old.kind, cadcraft_doc::EntityKind::Dimension(_) | cadcraft_doc::EntityKind::Image(_)) || kind == old.kind;
+    // A plot style the entity was given (anything but what a new entity has) is not in its list.
+    let style_kept = common.plot_style == old.common.plot_style || old.common.plot_style == cadcraft_doc::Common::default().plot_style;
+    style_kept && list_holds_it
+}
+
 pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     arity(&a, 1, 1)?;
     let list = &a[0];
@@ -1095,22 +1127,7 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
             return Ok(Flow::Value(Value::Nil));
         }
     }
-    // A block reference's attributes are entities of their own in AutoCAD, which entmod of the
-    // INSERT leaves alone; its list doesn't hold them, so they are kept from the reference.
-    if let (cadcraft_doc::EntityKind::Insert(new), cadcraft_doc::EntityKind::Insert(was)) = (&mut kind, &old.kind)
-        && new.attribs.is_empty()
-    {
-        new.attribs = was.attribs.clone();
-    }
-    // A leader's style overrides are read from its `ACAD` DSTYLE xdata with the file's handle
-    // tables, which a list has not: they are kept from the leader, and a list that gives a
-    // DSTYLE list as raw xdata was refused above (`entity_from_list`).
-    if let (cadcraft_doc::EntityKind::Leader(new), cadcraft_doc::EntityKind::Leader(was)) = (&mut kind, &old.kind) {
-        new.overrides.clone_from(&was.overrides);
-    }
-    // A list has no annotation scales or the positions kept for them: they stay with the entity.
-    common.anno_scales.clone_from(&old.common.anno_scales);
-    common.anno_moves.clone_from(&old.common.anno_moves);
+    keep_from_old(&mut common, &mut kind, &old);
     let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
     d.ensure_layer(&common.layer);
     let ok = d
