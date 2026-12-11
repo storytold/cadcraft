@@ -1242,7 +1242,7 @@ pub(super) fn tags_kept_for(
     let ps_brs: Vec<(String, String, &Layout)> = paper_layouts
         .iter()
         .enumerate()
-        .map(|(i, l)| (if i == 0 { "*Paper_Space".to_string() } else { format!("*Paper_Space{}", i - 1) }, String::new(), *l))
+        .map(|(i, l)| (l.block_record_name(i), String::new(), *l))
         .collect();
     let ps_brs: Vec<(String, String, &Layout)> = ps_brs.into_iter().map(|(n, _, l)| (n, w.h(), l)).collect();
     let dim_plan = dim_block_plan(d);

@@ -7,7 +7,7 @@ use cadcraft_color::Color;
 use cadcraft_geom::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::{Drawing, EntityStore, Lineweight};
+use crate::{EntityStore, Lineweight};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]

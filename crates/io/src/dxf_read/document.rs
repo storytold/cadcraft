@@ -316,10 +316,12 @@ pub(super) fn setup_layouts(d: &mut Drawing, layout_objs: &mut [LayoutDef], rx: 
             d.model_layout_flags = *flags;
             continue;
         }
-        d.layouts.push(Layout { page: page.clone(), limits: *limits, flags: *flags, ..Layout::new(name, *order) });
+        let mut layout = Layout { page: page.clone(), limits: *limits, flags: *flags, ..Layout::new(name, *order) };
         if let Some(bname) = rx.brs.get(br) {
+            layout.block_name = Some(bname.clone());
             paper_block_for.insert(bname.to_ascii_uppercase(), name.clone());
         }
+        d.layouts.push(layout);
     }
     if d.layouts.is_empty() {
         d.layouts.push(Layout::new("Layout1", 1));
