@@ -5,6 +5,7 @@
 /// What a DXF file holds that CADCraft doesn't model, kept and written back (#528).
 mod dxf_raw;
 
+pub mod cups;
 /// Annotative text, MText and dimensions: AutoCAD's annotation scale contexts.
 mod dxf_anno;
 /// XCLIP boundaries as SPATIAL_FILTER objects.
@@ -20,12 +21,17 @@ mod dxf_xref;
 pub mod pdf;
 pub mod pdf_read;
 pub mod plotter;
+/// The system's printers asked about at once, so one that doesn't answer holds up no other.
+#[cfg(not(target_arch = "wasm32"))]
+mod printer_queries;
 /// Raster image files (PNG, JPEG, BMP, TIFF) decoded to pixels.
 pub mod raster;
 /// Open → save → reopen comparison and the real-file corpus harness (gaps FF1, FF5).
 pub mod roundtrip;
+pub mod stamp;
 pub mod svg;
 mod svg_read;
+pub mod winprint;
 
 /// Multilines and their styles (MLINE, MLINESTYLE).
 mod dxf_mline;

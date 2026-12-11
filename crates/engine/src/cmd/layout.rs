@@ -21,6 +21,7 @@ pub(crate) use plotstyle::keep_used_folder_copies;
 mod prompts;
 mod viewports;
 
+/// The layout, page setup, viewport and plot commands.
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::new("layout", "Layout", run_layout)
@@ -85,7 +86,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("pagesetup", "Page Setup Manager...", run_pagesetup)
             .menu(&["File", "Page Setup Manager..."])
             .params(
-                "{layout?: current, device?: plotter name (PLOTTERMANAGER) | \"None\", paper?: the device's paper | \"A4\"|\"A3\"|\"Letter\"|\"ANSI B\"|\"B4 (JIS)\"|\"Japanese Postcard\"|…, width?, height? (mm), landscape?, paperUnits?: \"mm\"|\"inches\" (one paper-space unit on the layout), margins?: [l,b,r,t] mm, lineweights?, plotArea?, scale?, scaleToFit?, center?, plotStyleTable?: \"monochrome.ctb\"|\"grayscale.ctb\"|\"default.ctb\"|\"None\"|…, displayPlotStyles?: bool, plotTransparency?: bool}; layout \"Model\" keeps only plotStyleTable",
+                "{layout?: current | layouts?: [names] | \"all\" (the same changes to each, in one step), device?: plotter name (PLOTTERMANAGER) | \"None\", paper?: the device's paper | \"A4\"|\"A3\"|\"Letter\"|\"ANSI B\"|\"B4 (JIS)\"|\"Japanese Postcard\"|…, width?, height? (mm), landscape?, paperUnits?: \"mm\"|\"inches\" (one paper-space unit on the layout), margins?: [l,b,r,t] mm, lineweights?, plotArea?, scale?, scaleToFit?, center?, plotStyleTable?: \"monochrome.ctb\"|\"grayscale.ctb\"|\"default.ctb\"|\"None\"|…, displayPlotStyles?: bool, plotTransparency?: bool}; layout \"Model\" keeps only plotStyleTable",
             ),
         // PLOT and EXPORTPDF are undoable for what a plot keeps in the drawing (a folder table's
         // copy, Model's table); a plot that changes nothing leaves no undo step.
@@ -93,7 +94,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["File", "Print..."])
             .key("Cmd+P")
             .alias(&["print"])
-            .params("{path? (else returns base64 `data`), layout?: current|\"Model\", device?: \"CADCraft PDF\"|\"CADCraft PNG\"|\"CADCraft SVG\" | a plotter from PLOTTERMANAGER | \"None\" (default: a layout's page setup device; Model, or \"None\": no device, PDF; a device sets the output format and the papers), paper?: the device's paper (default: a layout keeps its page setup's; Model takes the device's default), landscape?, fit?: bool, scale?: number | \"1:50\", center?: bool (Model, default true), offset?: [x,y] mm (Model, when center is false; each within ±100000), lineweights?: bool, plotTransparency?: bool (default: the page setup's; PLOTTRANSPARENCYOVERRIDE 0/2 overrides it), plotArea?: extents|display|limits|window (Model) | layout, window?: [[x1,y1],[x2,y2]]} (typed or from the menu: the Plot dialog)"),
+            .params("{path? (else returns base64 `data`), layout?: current|\"Model\", device?: \"CADCraft PDF\"|\"CADCraft PNG\"|\"CADCraft SVG\" | a plotter from PLOTTERMANAGER | a system printer (then printed: `copies`?: 1..999, and the reply is the `job`; with `path` the PDF is also written there first: plot to file) | \"None\" (default: a layout's page setup device; Model, or \"None\": no device, PDF; a device sets the output format and the papers), paper?: the device's paper (default: a layout keeps its page setup's; Model takes the device's default), landscape?, fit?: bool, scale?: number | \"1:50\", center?: bool (Model, default true), offset?: [x,y] mm (Model, when center is false; each within ±100000), lineweights?: bool, plotTransparency?: bool (default: the page setup's; PLOTTRANSPARENCYOVERRIDE 0/2 overrides it), plotStyleTable?, plotWithStyles?: bool (default true; false plots without a table and leaves the table Model remembers), plotArea?: extents|display|limits|window (Model) | layout, window?: [[x1,y1],[x2,y2]], stamp?: true | text (a plot stamp at the printable area's lower-left corner; `{drawing}`, `{layout}`, `{device}`, `{paper}` and `{scale}` are filled in; true: \"{drawing}, {layout}, {device}, {paper}, {scale}\")} (typed or from the menu: the Plot dialog)"),
         CommandSpec::new("-pagesetup", "Page Setup Manager...", run_pagesetup)
             .params("as PAGESETUP (typed: asks the layout, then each page setup option in turn, and stores the answers)")
             .interactive(|_| Ok(Box::new(plot_prompts::PlotM::page_setup()))),
@@ -716,6 +717,7 @@ fn viewport_json(h: Handle, v: &Viewport) -> Value {
 /// VPLAYER's command-line prompts.
 mod vplayer;
 
+/// VIEWPORT.SET: change the scale, centre, lock or frozen layers of the given viewports, or of the active one inside a viewport.
 fn run_viewport_set(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "viewport.set";
     let d = s.doc()?;
@@ -812,7 +814,64 @@ fn run_viewport_set(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ---------- page setup ----------
 
+/// PAGESETUP. With `layouts` (a list of layout names, or "all") the same changes are applied to
+/// each of those layouts, as one step: if any of them refuses a change, none is changed.
 fn run_pagesetup(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "pagesetup";
+    let Some(list) = p.get("layouts").filter(|v| !v.is_null()) else { return pagesetup_one(s, p) };
+    if p.get("layout").is_some() {
+        return Err(bad(cmd, "pass `layout` or `layouts`, not both"));
+    }
+    let names: Vec<String> = match list {
+        Value::String(a) if a.eq_ignore_ascii_case("all") => {
+            let mut ls: Vec<&Layout> = s.doc()?.layouts.iter().collect();
+            ls.sort_by_key(|l| l.tab_order);
+            ls.iter().map(|l| l.name.clone()).collect()
+        }
+        Value::Array(a) => {
+            let mut names = Vec::new();
+            for n in a {
+                let n = n.as_str().ok_or_else(|| bad(cmd, "`layouts` must be a list of layout names or \"all\""))?;
+                let n = layout_name(cmd, s.doc()?, n)?;
+                if !names.contains(&n) {
+                    names.push(n);
+                    if names.len() > MAX_PLOT_SHEETS {
+                        return Err(bad(cmd, format!("at most {MAX_PLOT_SHEETS} layouts can be selected")));
+                    }
+                }
+            }
+            names
+        }
+        _ => return Err(bad(cmd, "`layouts` must be a list of layout names or \"all\"")),
+    };
+    if names.is_empty() || names.len() > MAX_PLOT_SHEETS {
+        return Err(bad(cmd, format!("`layouts` needs between 1 and {MAX_PLOT_SHEETS} layouts")));
+    }
+    let before = s.state()?.doc.clone();
+    let mut done = Vec::new();
+    // The options for one layout, without the selection (which may be long), copied per layout.
+    let mut base = p.clone();
+    if let Some(o) = base.as_object_mut() {
+        o.remove("layouts");
+    }
+    for n in &names {
+        let mut one = base.clone();
+        if let Some(o) = one.as_object_mut() {
+            o.insert("layout".into(), json!(n));
+        }
+        match pagesetup_one(s, &one) {
+            Ok(r) => done.push(r),
+            Err(e) => {
+                s.state_mut()?.doc = before;
+                return Err(e);
+            }
+        }
+    }
+    Ok(json!({ "layouts": done }))
+}
+
+/// PAGESETUP for one layout: the changes the options ask for, reported with the resulting page setup.
+fn pagesetup_one(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "pagesetup";
     let keys = [
         "device",
@@ -1028,14 +1087,20 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     {
         return Err(bad(cmd, "`layout` and `layouts` name different sheets; give only one of them"));
     }
-    let is_image = p.get("output").and_then(Value::as_str).is_some_and(|o| o.eq_ignore_ascii_case("png") || o.eq_ignore_ascii_case("svg"));
+    let printer = str_param(p, "printer").map(str::trim).filter(|n| !n.is_empty());
+    if printer.is_some() && sheets.as_ref().is_some_and(|names| names.len() > 1) {
+        return Err(bad(cmd, "several sheets require PDF file output; print one sheet at a time"));
+    }
+    // A printer takes the PDF, whatever `output` says.
+    let is_image =
+        printer.is_none() && p.get("output").and_then(Value::as_str).is_some_and(|o| o.eq_ignore_ascii_case("png") || o.eq_ignore_ascii_case("svg"));
     let space = match str_param(p, "layout") {
         Some(n) if n.eq_ignore_ascii_case("model") => Space::Model,
         Some(n) => Space::Paper(layout_name(cmd, s.doc()?, n)?),
-        // A PNG or SVG holds one render: a single `layouts` entry names the sheet to draw (the PDF
-        // path resolves `layouts` itself), not whatever space the session happens to show.
+        // A single `layouts` entry names the sheet plotted, whatever the output: its plot area
+        // and window are checked against it, not against whatever space the session shows.
         None => match sheets.as_deref() {
-            Some([only]) if is_image => {
+            Some([only]) => {
                 if only.eq_ignore_ascii_case("model") {
                     Space::Model
                 } else {
@@ -1046,6 +1111,11 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         },
     };
     let mut opts = if p.is_object() { p.clone() } else { json!({}) };
+    // Without plot styles the plot uses no table, and nothing is remembered from it below.
+    let with_styles = p.get("plotWithStyles").and_then(Value::as_bool) != Some(false);
+    if !with_styles && let Some(o) = opts.as_object_mut() {
+        o.insert("plotStyleTable".into(), json!("None"));
+    }
     if let Some(raw) = p.get("offset") {
         let values = raw
             .as_array()
@@ -1061,6 +1131,14 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         }) {
             return Err(bad(cmd, "`offset` must contain exactly two finite millimetre values within ±100000"));
         }
+    }
+    // A printer takes the PDF (before the output's own checks: an SVG asked for is not what prints).
+    if printer.is_some()
+        && let Some(o) = opts.as_object_mut()
+    {
+        o.insert("output".into(), json!("pdf"));
+        // Printers feed portrait sheets: a landscape plot comes already turned.
+        o.insert("portraitMedia".into(), json!(true));
     }
     if matches!(space, Space::Model)
         && opts.get("output").and_then(Value::as_str).is_some_and(|output| output.eq_ignore_ascii_case("svg"))
@@ -1086,12 +1164,53 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     if is_image && sheets.as_ref().is_some_and(|names| names.len() > 1) {
         return Err(bad(cmd, "`layouts` with several sheets needs PDF output; PNG and SVG hold one sheet, so plot each layout separately"));
     }
+    if printer.is_some() {
+        let d = s.doc()?;
+        let page = space.layout().and_then(|name| d.layout(name)).map(|l| l.page.clone()).unwrap_or_else(|| cadcraft_render::paper::model_page(d));
+        let (w, h) = match (opts.get("width").and_then(Value::as_f64), opts.get("height").and_then(Value::as_f64)) {
+            (Some(w), Some(h)) if w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 => (w, h),
+            _ => (page.width_mm, page.height_mm),
+        };
+        opts["printerSheetSize"] = json!([w.clamp(1.0, cadcraft_doc::MAX_PAPER_MM), h.clamp(1.0, cadcraft_doc::MAX_PAPER_MM)]);
+    }
     let (bytes, notes) = super::file::plot_noted(hook, s.doc()?, &space, &opts).map_err(|e| bad(cmd, e))?;
     let layout = match &sheets {
         Some(names) => names.first().cloned().unwrap_or_default(),
         None => space.tab_name().to_string(),
     };
     let pages = sheets.as_ref().map_or(1, Vec::len);
+    if let Some(printer) = printer {
+        // "Plot to file" too: the PDF is written first, so a file that can't be written stops
+        // the plot before anything is printed (and a retry doesn't print it twice).
+        let mut folder = None;
+        let saved: Option<&str> = match str_param(p, "path") {
+            #[cfg(not(target_arch = "wasm32"))]
+            Some(path) => {
+                crate::file_access::check_write(path).map_err(|e| bad(cmd, e))?;
+                folder = super::file::new_folder(path);
+                crate::atomic_write::write_atomic_making_folders(std::path::Path::new(path), &bytes).map_err(|e| bad(cmd, format!("{path}: {e}")))?;
+                Some(path)
+            }
+            _ => None,
+        };
+        let copies = p.get("copies").and_then(Value::as_u64).unwrap_or(1);
+        let title = format!("{} - {layout}", s.state()?.title);
+        let paper = str_param(p, "printerPaper").or_else(|| str_param(p, "paper")).unwrap_or_default();
+        // The PDF is already on disk when the printer refuses the job: say so, with its path.
+        let job = super::plotters::print_pdf(cmd, printer, paper, copies, &title, &bytes, &opts).map_err(|e| match (saved, e) {
+            (Some(path), crate::EngineError::BadParams { cmd, msg }) => {
+                crate::EngineError::BadParams { msg: format!("the PDF was saved to {path}, but printing failed: {msg}"), cmd }
+            }
+            (_, e) => e,
+        })?;
+        let mut r = json!({ "printer": printer, "job": job, "copies": copies.clamp(1, super::plotters::MAX_COPIES), "bytes": bytes.len(), "layout": layout, "pages": pages });
+        if let (Some(path), Some(o)) = (saved, r.as_object_mut()) {
+            o.insert("path".into(), json!(path));
+        }
+        super::file::report_new_folder(s, &mut r, folder);
+        super::file::report_notes(s, &mut r, notes);
+        return Ok(r);
+    }
     let format = opts.get("output").and_then(Value::as_str).map(str::to_ascii_lowercase).unwrap_or_else(|| "pdf".into());
     let r = match str_param(p, "path") {
         Some(_path) => {
@@ -1122,28 +1241,33 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             r
         }
     };
-    // A table from the user's plot style folder that a plot used travels with the drawing, as
-    // one chosen in a page setup does, and Model, which has no page setup dialog of its own,
-    // remembers the table it last plotted with. A preview (an image with no file) changes nothing,
-    // and so does a plot whose output was refused or failed: this runs only once it is written.
-    if let Some(table) = str_param(p, "plotStyleTable")
-        && (str_param(p, "path").is_some() || !is_image)
-    {
-        // Model is the sheet plotted when `layouts` names it alone, whatever tab is showing.
-        let model = match sheets.as_deref() {
-            Some(names) => matches!(names, [only] if only.eq_ignore_ascii_case("model")),
-            None => matches!(space, Space::Model),
-        };
-        // Checked first: `doc_mut` copies the drawing, which records an undo step even for no change.
-        if plotstyle::table_choice_changes(s.doc()?, table, model) {
-            let d = s.doc_mut()?;
-            let changed = if model { plotstyle::set_model_table(d, table) } else { plotstyle::keep_folder_copy(d, table) };
-            if changed {
-                s.touch();
-            }
-        }
+    // Only once the output is written: a preview (an image with no file) changes nothing, and
+    // neither does a plot whose output was refused or failed.
+    if with_styles && (str_param(p, "path").is_some() || !is_image) {
+        keep_plotted_table(s, p, sheets.as_deref(), &space)?;
     }
     Ok(r)
+}
+
+/// A table from the user's plot style folder that a plot used travels with the drawing, as one
+/// chosen in a page setup does, and Model, which has no page setup dialog of its own, remembers
+/// the table it last plotted with.
+fn keep_plotted_table(s: &mut Session, p: &Value, sheets: Option<&[String]>, space: &Space) -> Result<()> {
+    let Some(table) = str_param(p, "plotStyleTable") else { return Ok(()) };
+    // Model is the sheet plotted when `layouts` names it alone, whatever tab is showing.
+    let model = match sheets {
+        Some(names) => matches!(names, [only] if only.eq_ignore_ascii_case("model")),
+        None => matches!(space, Space::Model),
+    };
+    // Checked first: `doc_mut` copies the drawing, which records an undo step even for no change.
+    if plotstyle::table_choice_changes(s.doc()?, table, model) {
+        let d = s.doc_mut()?;
+        let changed = if model { plotstyle::set_model_table(d, table) } else { plotstyle::keep_folder_copy(d, table) };
+        if changed {
+            s.touch();
+        }
+    }
+    Ok(())
 }
 
 /// The model-space rectangle a plot of `plotArea` covers: `extents` (default) plots everything,

@@ -48,7 +48,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("preview", "Plot Preview", run_preview)
             .menu(&["File", "Plot Preview"])
             .alias(&["pre"])
-            .params("{layout?: current|\"Model\", paper?, landscape?, fit?, scale?, lineweights?, plotTransparency?, width?: pixels (default 1200)} → {data: base64 PNG, width, height, layout, paper}")
+            .params("{layout?: current|\"Model\", paper?, landscape?, fit?, scale?, lineweights?, plotTransparency?, width?: pixels (default 1200)} → {data: base64 PNG, width, height, layout, paper} (no plot stamp)")
             .noundo(),
         CommandSpec::new("publish", "Batch Publish...", run_publish)
             .menu(&["File", "Batch Publish..."])
@@ -439,6 +439,9 @@ fn plot_scale(b: &Bounds2, sheet: &Sheet, fit: bool, scale: Option<f64>) -> f64 
     if s.is_finite() && s > 0.0 { s } else { 1.0 }
 }
 
+/// PREVIEW: a PNG of the sheet the parameters (or the layout's page setup) describe: the drawing
+/// as it plots, without a plot stamp (PREVIEW takes none; the Plot dialog's preview of a stamped
+/// PDF or PNG plot is a PLOT and shows it).
 fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
     let space = plot_space("preview", s, p)?;
     let d = s.doc()?;
@@ -478,6 +481,10 @@ fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
     // Curves are flattened to about half a pixel.
     let est = plot_scale(&saved.window.unwrap_or_else(|| d.extents(&space)), &sheet, fit, scale);
     let tol = 0.5 / (px_per_paper_unit * est);
+    // The plot style table the sheet plots with (the `plotStyleTable` option, else its page setup's),
+    // so the preview shows the printed colours, screening and lineweights.
+    let style_name = str_param(p, "plotStyleTable").map_or_else(|| page.plot_style_table.clone(), str::to_string);
+    let plot_style_table = cadcraft_doc::plot_style_table(d, &style_name).map(std::sync::Arc::new);
     let ropts = cadcraft_render::Options {
         tolerance: if tol.is_finite() && tol > 0.0 { tol } else { 0.01 },
         min_dash: 0.0,
@@ -485,9 +492,10 @@ fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
         fill: true,
         lineweights,
         transparency,
+        plot_style_table,
         ..Default::default()
     };
-    let list = cadcraft_render::build_plot(d, &space, &ropts);
+    let mut list = cadcraft_render::build_plot(d, &space, &ropts);
     let b = saved.window.unwrap_or(list.bounds);
     // Paper point q shows drawing point (q - to) / k + from.
     let (from, k, to) = if saved.window.is_some() {
@@ -499,6 +507,12 @@ fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         (Vec2::ZERO, plot_scale(&b, &sheet, fit, scale), Vec2::ZERO)
     };
+    // A saved window shows only what is inside it, as the plotters plot it.
+    if let Some(w) = saved.window.filter(|w| !w.is_empty()) {
+        list.retain_within(&cadcraft_render::pen::plot_window_reach(&w, sheet.unit_mm * k));
+    }
+    // The table's line ends, joins and fill patterns at the plot scale, as the plotters draw them.
+    cadcraft_render::pen::apply(&mut list, k * sheet.unit_mm);
     let world = Bounds2::new((Vec2::ZERO - to) / k + from, (sheet.size - to) / k + from);
     if ![world.min.x, world.min.y, world.max.x, world.max.y].iter().all(|v| v.is_finite()) {
         return Err(bad("preview", "the drawing is too large to preview at this scale"));
@@ -522,7 +536,17 @@ fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
             (f64::from(x), f64::from(y))
         };
         let (min, max) = (sheet.printable.min, sheet.printable.max);
-        let (a, b) = (screen(Vec2::new(min.x, max.y)), screen(Vec2::new(max.x, min.y)));
+        let (mut a, mut b) = (screen(Vec2::new(min.x, max.y)), screen(Vec2::new(max.x, min.y)));
+        // A saved window also cuts the plot at its own edges.
+        if let Some(w) = saved.window.filter(|w| !w.is_empty()) {
+            let (x0, y1) = view.to_screen(w.min);
+            let (x1, y0) = view.to_screen(w.max);
+            a = (a.0.max(f64::from(x0)), a.1.max(f64::from(y0)));
+            b = (b.0.min(f64::from(x1)), b.1.min(f64::from(y1)));
+            if a.0 >= b.0 || a.1 >= b.1 {
+                (a, b) = ((0.0, 0.0), (0.0, 0.0));
+            }
+        }
         cadcraft_render::raster::blank_outside_pixels(&mut pm, a, b);
     }
     let png = cadcraft_render::raster::encode_png(&pm).ok_or_else(|| bad("preview", "rendering the preview failed"))?;
@@ -1129,6 +1153,35 @@ mod tests {
             s.execute("preview", &json!({ "layout": "Layout1", "width": 600 })).unwrap()["data"].as_str().unwrap_or_default().to_string()
         };
         assert_eq!(build(true), build(false), "a line in the margin is clipped away");
+    }
+
+    /// Review of #2171: a line crossing a saved window's edge shows only inside the window, fitted
+    /// or plotted at a scale, as the PDF clips it: ink reaches no further sideways than for a line
+    /// that stops at the window.
+    #[test]
+    fn preview_clips_geometry_crossing_a_saved_window() {
+        let ink_span = |from: f64, to: f64, fit: bool| {
+            let mut s = Session::new();
+            s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+            s.execute("line", &json!({ "points": [[from, 30.0], [to, 30.0]] })).unwrap();
+            s.execute("pagesetup", &json!({ "layout": "Layout1", "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10] })).unwrap();
+            let page = &mut s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+            // A tall window: fitted, it leaves the sheet's sides free.
+            page.plot_area = "window".into();
+            page.plot_window = [0.0, 0.0, 60.0, 100.0];
+            page.scale_to_fit = fit;
+            page.scale = 1.0;
+            page.center = true;
+            let data = s.execute("preview", &json!({ "layout": "Layout1", "width": 600 })).unwrap()["data"].as_str().unwrap_or_default().to_string();
+            let pm = tiny_skia::Pixmap::decode_png(&base64_decode(&data).unwrap()).unwrap();
+            let inked = |x: u32| (0..pm.height()).any(|y| pm.pixel(x, y).is_some_and(|c| c.red() < 128));
+            let xs: Vec<u32> = (0..pm.width()).filter(|x| inked(*x)).collect();
+            (xs.first().copied().unwrap_or(0), xs.last().copied().unwrap_or(0))
+        };
+        for fit in [true, false] {
+            let (inside, crossing) = (ink_span(0.0, 60.0, fit), ink_span(-500.0, 500.0, fit));
+            assert!(crossing.0 + 2 >= inside.0 && crossing.1 <= inside.1 + 2, "fit {fit}: {crossing:?} reaches past {inside:?}");
+        }
     }
 
     /// On a tall sheet the height cap makes the view scale and centre the sheet in the image; the

@@ -221,6 +221,18 @@ fn plotting_with_a_folder_table_takes_it_into_the_drawing() {
     assert_eq!(model_table(&s), "");
 }
 
+/// A plot without plot styles (the Plot dialog's "Plot with plot styles" off) names the table it
+/// leaves out: Model keeps the one it remembers, and a folder table is not copied.
+#[test]
+fn a_plot_without_plot_styles_changes_no_table() {
+    let mut s = with_io();
+    s.execute("pagesetup", &json!({"layout": "Model", "plotStyleTable": "monochrome.ctb"})).unwrap();
+    s.execute("stylesmanager", &json!({"action": "new", "name": "unused.ctb", "where": "folder"})).unwrap();
+    s.execute("plot", &json!({"layout": "Model", "plotStyleTable": "unused.ctb", "plotWithStyles": false})).unwrap();
+    assert_eq!(model_table(&s), "monochrome.ctb");
+    assert_eq!(source(&mut s, "unused.ctb").as_deref(), Some("folder"));
+}
+
 fn model_table(s: &Session) -> String {
     s.doc().unwrap().model_page.as_ref().map(|m| m.plot_style_table.clone()).unwrap_or_default()
 }

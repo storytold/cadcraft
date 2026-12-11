@@ -5566,6 +5566,73 @@ fn a_layer_state_saved_before_masks_restores_everything() {
     assert_eq!(got, [("S", LayerState::ALL, "", "")]);
 }
 
+#[test]
+fn window_pages_keep_the_plot_stamp_on_every_sheet() {
+    let d = sample();
+    let mut options = serde_json::json!({ "pages": [
+        { "window": [[0, 0], [10, 10]], "paper": "A4" },
+        { "window": [[10, 0], [20, 10]], "paper": "A3" }
+    ], "text": "geometry", "compress": false });
+    let plain = pdf_read::read(&crate::pdf::plot(&d, &Space::Model, &options).unwrap());
+    options["stamp"] = serde_json::json!("CADCRAFT STAMP");
+    let stamped = pdf_read::read(&crate::pdf::plot(&d, &Space::Model, &options).unwrap());
+    assert_eq!(stamped.pages.len(), 2);
+    for (before, after) in plain.pages.iter().zip(&stamped.pages) {
+        assert!(after.content_bytes.len() > before.content_bytes.len(), "each sheet must draw the stamp");
+    }
+    // The stamp's ink is outside the window: each page restores the window's clip, then paints
+    // the stamp under the wider printable-area clip (#2171 review).
+    for page in &stamped.pages {
+        let ops = pdf_read::ops(&page.content);
+        let (mut depth, mut path, mut clips) = (0i32, Vec::<Vec2>::new(), Vec::new());
+        for (i, o) in ops.iter().enumerate() {
+            match o.op.as_str() {
+                "q" => depth += 1,
+                "Q" => depth -= 1,
+                "m" | "l" | "c" | "v" | "y" => path.extend(o.nums.as_chunks::<2>().0.iter().map(|[x, y]| Vec2::new(*x, *y))),
+                "re" if o.nums.len() == 4 => {
+                    let (x, y, w, h) = (o.nums[0], o.nums[1], o.nums[2], o.nums[3]);
+                    path.extend([Vec2::new(x, y), Vec2::new(x + w, y + h)]);
+                }
+                "W" | "W*" => clips.push((i, depth, cadcraft_geom::Bounds2::from_points(path.iter().copied()))),
+                "n" | "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => path.clear(),
+                _ => {}
+            }
+        }
+        let [(window_at, window_depth, window), (stamp_at, stamp_depth, printable)] = clips[..] else {
+            panic!("a clip for the drawing and one for the stamp: {clips:?}");
+        };
+        let area = |b: &cadcraft_geom::Bounds2| b.width() * b.height();
+        assert!(printable.expand(0.01).contains_box(&window) && area(&printable) > area(&window) + 1.0, "{printable:?} vs {window:?}");
+        assert!(stamp_depth <= window_depth && ops[window_at..stamp_at].iter().any(|o| o.op == "Q"), "the window's clip is restored first");
+        let ink: Vec<Vec2> = ops[stamp_at + 1..]
+            .iter()
+            .filter(|o| matches!(o.op.as_str(), "m" | "l" | "c"))
+            .flat_map(|o| o.nums.as_chunks::<2>().0.iter().map(|[x, y]| Vec2::new(*x, *y)).collect::<Vec<_>>())
+            .collect();
+        assert!(
+            ink.iter().any(|q| !window.contains(*q) && printable.contains(*q)),
+            "the stamp is painted outside the window, inside the printable area"
+        );
+    }
+}
+
+/// Review of #2171: a model-space window plot to PNG shows a line crossing the window only
+/// inside it, as PDF clips it, not running on to the edges of the sheet.
+#[test]
+fn png_window_plot_clips_geometry_crossing_the_window() {
+    let mut d = Drawing::new_metric();
+    let line = |a: [f64; 2], b: [f64; 2]| EntityKind::Line(Line { a: Vec3::new(a[0], a[1], 0.0), b: Vec3::new(b[0], b[1], 0.0) });
+    d.add(&Space::Model, Common::default(), line([-1000.0, 5.0], [1000.0, 5.0])).unwrap();
+    d.add(&Space::Model, Common::default(), line([0.0, 0.0], [10.0, 10.0])).unwrap();
+    let o = serde_json::json!({"output": "png", "resolution": 50, "width": 210, "height": 297, "landscape": true, "window": [[0, 0], [10, 10]]});
+    let pm = tiny_skia::Pixmap::decode_png(&plotter::plot(&d, &Space::Model, &o).unwrap()).unwrap();
+    let inked = |x: u32| (0..pm.height()).any(|y| pm.pixel(x, y).is_some_and(|c| c.red() < 200 || c.green() < 200 || c.blue() < 200));
+    let (w, edge) = (pm.width(), pm.width() / 10);
+    assert!((w / 2 - 5..w / 2 + 5).any(inked), "the window's content is drawn");
+    assert!(!(0..edge).chain(w - edge..w).any(inked), "nothing beyond the window, at either side of the sheet");
+}
+
 /// The value of group `code` in `tags`.
 fn tag_text(tags: &[craft_dxf::Tag], code: i32) -> Option<String> {
     tags.iter().find(|t| t.code == code).map(craft_dxf::Tag::str)

@@ -67,3 +67,19 @@ fn a_device_that_disagrees_with_the_extension_is_refused() {
     assert_eq!(magic(&none), b"<svg ");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// The Plot dialog's payload for several sheets (`layouts` with no device) writes one PDF with a
+/// page per sheet; without `device`, the shown layout's device (here a PNG one) is not used either.
+#[test]
+fn several_sheets_write_one_pdf_page_each_whatever_the_shown_layouts_device() {
+    let mut s = session();
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "device": "CADCraft PNG" })).unwrap();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    for p in [json!({ "layouts": ["Layout1", "Layout2"], "device": "None" }), json!({ "layouts": ["Layout1", "Layout2"] })] {
+        let r = s.execute("plot", &p).unwrap();
+        assert_eq!(r["pages"], 2, "{p}");
+        let pdf = cadcraft_engine::cmd::file::base64_decode(r["data"].as_str().unwrap()).unwrap();
+        let (_, pages) = cadcraft_io::pdf_read::read(&pdf, &cadcraft_io::pdf_read::PdfImportOptions::default()).unwrap();
+        assert_eq!(pages, 2, "{p}: one PDF page per sheet");
+    }
+}
