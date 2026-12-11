@@ -16,7 +16,9 @@ use super::other;
 use crate::cmd::curves::KW;
 use crate::cmd::helpers::line;
 use crate::cmd::machines::{SelOutcome, SelectPhase, number};
-use crate::cmd::modify::{refuse_ole_frames, transform_entities};
+use crate::cmd::modify::{
+    extents_size, refuse_ole_frames, scale_drag_factor, scale_point_unit, scale_preview_factor, selection_extents, transform_entities,
+};
 use crate::cmd::{bad, point_req, point_value, targets};
 use crate::prompt::Drag;
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
@@ -152,6 +154,13 @@ pub(super) struct MocoroM {
     mode: Mode,
     /// The drawing and base point before each option that changed either, for Undo.
     history: Vec<(Arc<Drawing>, Vec2)>,
+    /// Scale: the extents of the objects the scale changes (those not on a locked layer), measured
+    /// each time the option is chosen.
+    extents: Option<cadcraft_geom::Bounds2>,
+    /// Scale reLative, for that one Scale only (it is off again the next time Scale is chosen): a
+    /// point's factor is measured against `extents` ([`scale_point_unit`]) instead of being its
+    /// distance from the base point.
+    relative: bool,
 }
 
 impl MocoroM {
@@ -178,9 +187,10 @@ impl MocoroM {
     fn undo(&mut self, s: &mut Session) -> Result<Step> {
         match self.history.pop() {
             Some((doc, base)) => {
-                // Settings changed meanwhile (a transparent command) stay.
+                // Settings changed meanwhile (a transparent command) stay. The drawing put
+                // back is an earlier one: names of INSERT records end with it.
                 let header = s.doc()?.header.clone();
-                s.state_mut()?.doc = doc;
+                s.state_mut()?.restore_drawing(doc);
                 if s.doc()?.header != header {
                     s.doc_mut()?.header = header;
                 }
@@ -191,13 +201,19 @@ impl MocoroM {
         Ok(Step::Continue)
     }
 
+    /// Scale: the distance from the base point that gives a point a factor of 1, after reLative
+    /// only ([`scale_point_unit`]).
+    fn point_unit(&self) -> Option<f64> {
+        scale_point_unit(self.relative, self.extents, self.base)
+    }
+
     /// The transform under the cursor in an option that drags the objects.
     fn matrix(&self, c: Vec2) -> Option<Mat3> {
         let b = self.base;
         match self.mode {
             Mode::Move | Mode::Copy => Some(Mat3::translate(c - b)),
             Mode::Rotate => Some(Mat3::rotate_about(b, b.angle_to(c))),
-            Mode::Scale => positive_factor(b.dist(c)).map(|f| Mat3::scale_about(b, f)),
+            Mode::Scale => Some(Mat3::scale_about(b, scale_preview_factor(self.point_unit(), b, c))),
             _ => None,
         }
     }
@@ -223,7 +239,11 @@ impl Interactive for MocoroM {
             Mode::Options => Prompt::new("Enter an option", KW).kw(&["Move", "Copy", "Rotate", "Scale", "Base", "Undo", "eXit"]).default("eXit"),
             Mode::Move | Mode::Copy => Prompt::new("Specify second point", Accept::POINT).base(b),
             Mode::Rotate => Prompt::new("Specify rotation angle", Accept::POINT_OR_NUMBER).base(b),
-            Mode::Scale => Prompt::new("Specify scale factor", Accept::POINT_OR_NUMBER).base(b),
+            Mode::Scale => Prompt::new("Specify scale factor", Accept::POINT_OR_NUMBER)
+                .kw(&["reLative"])
+                .base(b)
+                .factor(extents_size(self.extents))
+                .factor_unit(self.point_unit()),
             Mode::Base => Prompt::new("Specify base point", Accept::POINT).base(b),
         }
     }
@@ -252,7 +272,12 @@ impl Interactive for MocoroM {
                     "Move" => Mode::Move,
                     "Copy" => Mode::Copy,
                     "Rotate" => Mode::Rotate,
-                    "Scale" => Mode::Scale,
+                    "Scale" => {
+                        // In place, so objects on a locked layer are left alone and left out.
+                        self.extents = s.try_doc().and_then(|d| selection_extents(d, &self.objs, false));
+                        self.relative = false;
+                        Mode::Scale
+                    }
                     "Base" => Mode::Base,
                     "Undo" => return self.undo(s),
                     _ => {
@@ -280,8 +305,17 @@ impl Interactive for MocoroM {
                 let a = s.angle_settings().rotation(&t).filter(|a| a.is_finite()).ok_or_else(|| other("Requires an angle or point."))?;
                 self.run(s, Op::Rotate(a))
             }
+            (Mode::Scale, Input::Keyword(k)) if k == "reLative" => {
+                self.relative = true;
+                if self.point_unit().is_some() {
+                    s.echo("A point's factor is now measured against the objects: the farthest corner of their extents gives 1.");
+                } else {
+                    s.echo("The objects have no size to measure against: a point's factor stays its distance from the base point.");
+                }
+                Ok(Step::Continue)
+            }
             (Mode::Scale, Input::Point(p)) => {
-                let f = positive_factor(self.base.dist(p)).ok_or_else(|| other("Requires a positive number."))?;
+                let f = positive_factor(scale_drag_factor(self.point_unit(), self.base, p)).ok_or_else(|| other("Requires a positive number."))?;
                 self.run(s, Op::Scale(f))
             }
             (Mode::Scale, Input::Text(t)) => {
@@ -310,5 +344,14 @@ impl Interactive for MocoroM {
     fn drag(&self, _s: &Session, c: Vec2) -> Option<Drag> {
         let matrix = self.matrix(c)?;
         Some(Drag { handles: self.objs.clone(), matrix, extra: vec![line(self.base, c)], clipboard: false })
+    }
+    /// Scale: the factor a pick at the cursor would apply, which is the factor the preview is drawn
+    /// at. Where a pick would be refused there is none, and the preview is drawn at
+    /// [`scale_preview_factor`]'s fallback.
+    fn live_factor(&self, _s: &Session, c: Vec2) -> Option<f64> {
+        if self.mode != Mode::Scale {
+            return None;
+        }
+        positive_factor(scale_drag_factor(self.point_unit(), self.base, c))
     }
 }

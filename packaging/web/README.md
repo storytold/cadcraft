@@ -98,7 +98,7 @@ page over `postMessage`, with plain window messages that carry a `type`:
 | `cadcraft:open` | page → app | `name`, `bytes` (an `ArrayBuffer` or `Uint8Array`): open like File › Open |
 | `cadcraft:save` | app → page | `name`, `bytes` (a transferred `ArrayBuffer`): every file the app would otherwise download (SAVE, SAVEAS, exports). The page stores it and reports failures itself. |
 | `cadcraft:dirty` | app → page | `dirty`: unsaved changes appeared or went away |
-| `cadcraft:failed` | app → page | `error`: the app couldn't start |
+| `cadcraft:failed` | app → page | `error`: the app couldn't start, or a file couldn't be opened that the page sent with `cadcraft:open` or that was picked or dropped in the app: a drawing (DXF, DWG or SVG), a PDF, an SHX font, or a file of any other type. One message per failure, except that the files past the picker's 64-file limit share one. Not posted, with the error on the command line only: a LISP file (`.lsp`) that fails to load, because it is loaded rather than opened (one too large or that couldn't be read is still posted), and `OPEN` in JSON form (`open {...}`). Typing `OPEN` shows the picker and ignores a file name typed after it |
 
 In host mode the app starts on the Start tab instead of an empty Drawing1, so the page should
 guard leaving it while changes are unsaved (that is what `cadcraft:dirty` reports).

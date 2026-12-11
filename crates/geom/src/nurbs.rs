@@ -44,8 +44,9 @@ const GAUSS: [(f64, f64); 5] = [
     (0.906_179_845_938_664, 0.236_926_885_056_189_1),
 ];
 
+#[expect(clippy::many_single_char_names, reason = "Gauss–Legendre quadrature uses conventional a/b/f/m/h/x/w notation.")]
 fn gauss(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
-    let (m, h) = ((a + b) / 2.0, (b - a) / 2.0);
+    let (m, h) = (f64::midpoint(a, b), (b - a) / 2.0);
     GAUSS.iter().map(|(x, w)| w * f(m + h * x)).sum::<f64>() * h
 }
 
@@ -54,14 +55,20 @@ fn gauss(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
 const MAX_GAUSS_DEPTH: usize = 10;
 
 /// `gauss` over [a, b], halving until the two halves agree with the whole: a fixed panel count
-/// is far off on a tight bend, and the arc-length inverse must agree with the measure.
-fn adaptive_gauss(a: f64, b: f64, whole: f64, f: &impl Fn(f64) -> f64, depth: usize) -> f64 {
-    let m = (a + b) / 2.0;
+/// is far off on a tight bend, and the arc-length inverse must agree with the measure. `floor`
+/// is the smallest size the agreement is measured against, for an integrand that may sum to
+/// about zero (a signed area); 0 for one that can't (a length).
+#[expect(
+    clippy::many_single_char_names,
+    reason = "Adaptive quadrature keeps the panel endpoints, midpoint and left/right integrals in mathematical notation."
+)]
+fn adaptive_gauss(a: f64, b: f64, whole: f64, f: &impl Fn(f64) -> f64, depth: usize, floor: f64) -> f64 {
+    let m = f64::midpoint(a, b);
     let (l, r) = (gauss(a, m, f), gauss(m, b, f));
-    if depth == 0 || !(l + r).is_finite() || (l + r - whole).abs() <= 1e-10 * (l + r).abs() {
+    if depth == 0 || !(l + r).is_finite() || (l + r - whole).abs() <= 1e-10 * (l + r).abs().max(floor) {
         return l + r;
     }
-    adaptive_gauss(a, m, l, f, depth - 1) + adaptive_gauss(m, b, r, f, depth - 1)
+    adaptive_gauss(a, m, l, f, depth - 1, floor) + adaptive_gauss(m, b, r, f, depth - 1, floor)
 }
 
 /// Clamped knots over Bézier pieces meeting at `breaks`, for degree `p`.
@@ -76,6 +83,7 @@ fn bezier_knots(breaks: &[f64], p: usize) -> Vec<f64> {
 }
 
 /// One degree elevation of a homogeneous Bézier piece.
+#[expect(clippy::cast_precision_loss, reason = "Bézier pieces are bounded by MAX_EDIT_DEGREE, so their control indices are exact as f64.")]
 fn elevate_bezier(p: &[H]) -> Vec<H> {
     let n = p.len();
     let zero = (Vec2::ZERO, 0.0);
@@ -86,6 +94,21 @@ fn elevate_bezier(p: &[H]) -> Vec<H> {
             hlerp(cur, prev, i as f64 / n as f64)
         })
         .collect()
+}
+
+/// A closed spline's fit points in the other direction, still from the seam: the first point
+/// (with its repeats, a kink) stays first and the rest turn round, as AutoCAD 2024's REVERSE
+/// leaves them; a repeated closing point stays last.
+fn reversed_loop(fit: &[Vec2]) -> Vec<Vec2> {
+    let Some(seam) = fit.first().copied() else { return Vec::new() };
+    let at_seam = |q: &&Vec2| q.near(seam, 1e-12);
+    let lead = fit.iter().take_while(at_seam).count();
+    let trail = fit.iter().skip(lead).rev().take_while(at_seam).count();
+    let middle = fit.get(lead..fit.len() - trail).unwrap_or(&[]);
+    let mut out = fit.get(..lead).unwrap_or(&[]).to_vec();
+    out.extend(middle.iter().rev());
+    out.extend(fit.get(fit.len() - trail..).unwrap_or(&[]));
+    out
 }
 
 /// Basis functions of degree `p` in `n[..=p]` and of degree `p - 1` in `lower[..p]` for `p >= 1`,
@@ -166,6 +189,11 @@ impl Spline {
     }
 
     /// [`Spline::derivative_unchecked`] before a value past f64's range is read as zero.
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::many_single_char_names,
+        reason = "The NURBS derivative keeps its standard equation notation, and MAX_DEGREE makes p exact as f64."
+    )]
     fn velocity(&self, t: f64) -> Vec2 {
         let p = self.degree;
         let Some(n) = self.control.len().checked_sub(1) else { return Vec2::ZERO };
@@ -220,6 +248,7 @@ impl Spline {
 
     /// Insert knot `t` once (Boehm's algorithm, in homogeneous coordinates). The result has no
     /// fit data and is open.
+    #[expect(clippy::many_single_char_names, reason = "Boehm knot insertion keeps the standard p/n/k/i/h/a equation notation.")]
     pub fn insert_knot(&self, t: f64) -> Option<Spline> {
         if !self.is_valid() || !t.is_finite() || self.control.len() >= MAX_EDIT_CONTROL {
             return None;
@@ -321,7 +350,7 @@ impl Spline {
         let (lo, hi) = self.domain();
         let mut s = self.clone();
         s.fit.clear();
-        s.fit_opts = Default::default();
+        s.fit_opts = crate::FitOptions::default();
         if !s.knots.get(..=p).is_some_and(|k| k.iter().all(|x| (*x - lo).abs() < 1e-12)) {
             s = s.split_raw(lo)?.1;
         }
@@ -334,7 +363,7 @@ impl Spline {
     }
 
     /// Reversed direction: control points, weights, fit points and knots (and the fit end
-    /// tangents swap ends and turn round).
+    /// tangents swap ends and turn round). A closed spline still starts at its first fit point.
     pub fn reversed(&self) -> Spline {
         let (lo, hi) = (self.knots.first().copied().unwrap_or(0.0), self.knots.last().copied().unwrap_or(1.0));
         Spline {
@@ -342,7 +371,7 @@ impl Spline {
             knots: self.knots.iter().rev().map(|k| lo + hi - k).collect(),
             control: self.control.iter().rev().copied().collect(),
             weights: self.weights.iter().rev().copied().collect(),
-            fit: self.fit.iter().rev().copied().collect(),
+            fit: if self.closed { reversed_loop(&self.fit) } else { self.fit.iter().rev().copied().collect() },
             closed: self.closed,
             fit_opts: crate::FitOptions {
                 start_tangent: self.fit_opts.end_tangent.map(|t| -t),
@@ -412,6 +441,10 @@ impl Spline {
     /// point becomes their midpoint). Degrees are matched by elevation, weights rescaled so the
     /// junction carries one weight, and `other`'s parameters follow on at a similar speed. The
     /// junction is a knot of multiplicity `degree`, so the curve passes through it exactly.
+    #[expect(
+        clippy::many_single_char_names,
+        reason = "Spline joining keeps the two curves, homogeneous points and knot spans in standard short notation."
+    )]
     pub fn joined(&self, other: &Spline) -> Option<Spline> {
         let deg = self.degree.max(other.degree);
         let a = self.elevated(deg)?;
@@ -440,6 +473,7 @@ impl Spline {
 
     /// A straight line from `a` to `b` as a clamped spline of `degree` (evenly spaced control
     /// points, parameter = distance).
+    #[expect(clippy::cast_precision_loss, reason = "The degree is clamped by MAX_EDIT_DEGREE (25), so every control index is exact as f64.")]
     pub fn from_line(a: Vec2, b: Vec2, degree: usize) -> Spline {
         let p = degree.clamp(1, MAX_EDIT_DEGREE);
         let control = (0..=p).map(|i| a.lerp(b, i as f64 / p as f64)).collect();
@@ -453,6 +487,13 @@ impl Spline {
     /// The elliptical arc `center + u·cos θ + v·sin θ` for θ from `start` over `sweep` (negative
     /// runs clockwise) as an exact rational quadratic spline, in pieces of at most a quarter
     /// turn. Circular arcs are the case `|u| = |v|`, `u ⟂ v`.
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::many_single_char_names,
+        reason = "Conic decomposition uses one to four pieces and standard parametric notation, so all piece indices are exact as f64."
+    )]
     pub fn from_conic_arc(center: Vec2, u: Vec2, v: Vec2, start: f64, sweep: f64) -> Option<Spline> {
         if !(start.is_finite() && sweep.is_finite() && center.is_finite() && u.is_finite() && v.is_finite())
             || sweep.abs() < 1e-12
@@ -515,19 +556,43 @@ impl Spline {
         for w in cuts.windows(2) {
             let (Some(&x0), Some(&x1)) = (w.first(), w.get(1)) else { continue };
             for i in 0..4 {
-                out.push((x0 + (x1 - x0) * i as f64 / 4.0, x0 + (x1 - x0) * (i + 1) as f64 / 4.0));
+                out.push((x0 + (x1 - x0) * f64::from(i) / 4.0, x0 + (x1 - x0) * f64::from(i + 1) / 4.0));
             }
         }
         out
     }
 
-    /// Arc length of one integration panel, at the speed of `derivative`. The spline is validated
-    /// once by the callers ([`Spline::integrated_length`]/[`Spline::param_at_length`]) before any
-    /// panel is measured, so the derivative is an unchecked one, to avoid re-scanning the knots per
-    /// sample.
-    fn panel_length(&self, a: f64, b: f64, derivative: fn(&Spline, f64) -> Vec2) -> f64 {
-        let speed = |t: f64| derivative(self, t).len();
-        adaptive_gauss(a, b, gauss(a, b, speed), &speed, MAX_GAUSS_DEPTH)
+    /// Arc length of one integration panel, at [`Spline::velocity`] (so an overflowing speed shows
+    /// as a non-finite length, not as 0). The spline is validated once by the callers
+    /// ([`Spline::integrated_length`]/[`Spline::param_at_length`]) before any panel is measured,
+    /// to avoid re-scanning the knots per sample.
+    fn panel_length(&self, a: f64, b: f64) -> f64 {
+        let speed = |t: f64| self.velocity(t).len();
+        adaptive_gauss(a, b, gauss(a, b, speed), &speed, MAX_GAUSS_DEPTH, 0.0)
+    }
+
+    /// ∫ ((x − o.x) dy − (y − o.y) dx) / 2 from parameter `a` to `b`, `o` being `origin`: the
+    /// signed area the curve sweeps as seen from `origin` (adaptive Gauss–Legendre over each knot
+    /// span, as for the arc length). From the start point, a whole spline's term is the area it
+    /// encloses with the chord back from its end.
+    pub fn area_term_between(&self, a: f64, b: f64, origin: Vec2) -> f64 {
+        if !self.is_valid() || !(a.is_finite() && b.is_finite() && origin.x.is_finite() && origin.y.is_finite()) {
+            return 0.0;
+        }
+        let (lo, hi) = self.domain();
+        let (a, b, sign) = if a <= b { (a, b, 1.0) } else { (b, a, -1.0) };
+        let (a, b) = (a.clamp(lo, hi), b.clamp(lo, hi));
+        let f = |t: f64| {
+            // Validated once above: no per-sample validity scan (it walks the knots).
+            let (p, d) = (self.eval_valid(t, lo, hi) - origin, self.derivative_unchecked(t));
+            (p.x * d.y - p.y * d.x) / 2.0
+        };
+        // A panel sweeping next to no area is judged against the size of the whole curve.
+        let size = self.control.iter().map(|c| c.dist(origin)).fold(0.0, f64::max);
+        let spans = self.length_intervals(lo, hi).len().max(1);
+        let floor = 1e-3 * size * size / spans as f64;
+        let s: f64 = self.length_intervals(a, b).into_iter().map(|(x, y)| adaptive_gauss(x, y, gauss(x, y, f), &f, MAX_GAUSS_DEPTH, floor)).sum();
+        if s.is_finite() { sign * s } else { 0.0 }
     }
 
     /// Arc length between parameters `a` and `b` (adaptive Gauss–Legendre over each knot span).
@@ -558,20 +623,21 @@ impl Spline {
         }
         let (lo, hi) = self.domain();
         let (a, b) = (a.min(b).clamp(lo, hi), a.max(b).clamp(lo, hi));
-        self.length_intervals(a, b).into_iter().map(|(x, y)| self.panel_length(x, y, Spline::velocity)).sum()
+        self.length_intervals(a, b).into_iter().map(|(x, y)| self.panel_length(x, y)).sum()
     }
 
     /// The parameter `len` along the curve from parameter `from` (forward for positive `len`,
-    /// backward for negative), clamped to the domain.
-    pub fn param_at_length(&self, from: f64, len: f64) -> f64 {
+    /// backward for negative), clamped to the domain. `None` when the length along the way
+    /// overflows (where [`Spline::checked_length`] is `None`).
+    pub fn param_at_length(&self, from: f64, len: f64) -> Option<f64> {
         let (lo, hi) = self.domain();
         if !self.is_valid() {
             // Checked before `clamp`: an invalid spline's bounds may be reversed or NaN.
-            return if from.is_finite() { from } else { lo };
+            return Some(if from.is_finite() { from } else { lo });
         }
         let from = if from.is_finite() { from.clamp(lo, hi) } else { lo };
         if !len.is_finite() || len == 0.0 {
-            return from;
+            return Some(from);
         }
         let (a, b, target) = if len > 0.0 { (from, hi, len) } else { (lo, from, -len) };
         let mut ivs = self.length_intervals(a, b);
@@ -580,26 +646,29 @@ impl Spline {
         }
         let mut acc = 0.0;
         for (x0, x1) in ivs {
-            let l = self.panel_length(x0, x1, Spline::derivative_unchecked);
+            let l = self.panel_length(x0, x1);
+            if !(acc + l).is_finite() {
+                return None;
+            }
             if acc + l >= target && l > 0.0 {
                 // Bisect inside this interval, measuring from its near end.
                 let rest = target - acc;
                 let (near, far) = if len > 0.0 { (x0, x1) } else { (x1, x0) };
                 let (mut s0, mut s1) = (near, far);
                 for _ in 0..60 {
-                    let m = (s0 + s1) / 2.0;
-                    let lm = self.panel_length(near.min(m), near.max(m), Spline::derivative_unchecked);
+                    let m = f64::midpoint(s0, s1);
+                    let lm = self.panel_length(near.min(m), near.max(m));
                     if lm < rest {
                         s0 = m;
                     } else {
                         s1 = m;
                     }
                 }
-                return (s0 + s1) / 2.0;
+                return Some(f64::midpoint(s0, s1));
             }
             acc += l;
         }
-        if len > 0.0 { hi } else { lo }
+        Some(if len > 0.0 { hi } else { lo })
     }
 }
 
@@ -610,6 +679,12 @@ impl Ellipse {
     }
 
     /// Arc length from parameter `t0` counter-clockwise over `sweep` (radians, >= 0).
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "The quadrature panel count is clamped to 1..=512, so panel indices are nonnegative and exact as f64."
+    )]
     pub fn arc_length_from(&self, t0: f64, sweep: f64) -> f64 {
         if !(t0.is_finite() && sweep.is_finite()) || sweep <= 0.0 {
             return 0.0;
@@ -621,7 +696,7 @@ impl Ellipse {
         let l: f64 = (0..n)
             .map(|i| {
                 let (a, b) = (t0 + h * i as f64, t0 + h * (i + 1) as f64);
-                adaptive_gauss(a, b, gauss(a, b, speed), &speed, MAX_GAUSS_DEPTH)
+                adaptive_gauss(a, b, gauss(a, b, speed), &speed, MAX_GAUSS_DEPTH, 0.0)
             })
             .sum();
         if l.is_finite() { l } else { 0.0 }
@@ -643,14 +718,14 @@ impl Ellipse {
         let along = |s: f64| if len >= 0.0 { self.arc_length_from(t0, s) } else { self.arc_length_from(t0 - s, s) };
         let (mut a, mut b) = (0.0, TAU);
         for _ in 0..80 {
-            let m = (a + b) / 2.0;
+            let m = f64::midpoint(a, b);
             if along(m) < target {
                 a = m;
             } else {
                 b = m;
             }
         }
-        let s = (a + b) / 2.0;
+        let s = f64::midpoint(a, b);
         Some(if len >= 0.0 { t0 + s } else { t0 - s })
     }
 }
@@ -795,7 +870,7 @@ mod tests {
         s.weights = vec![1.0, 2.0, 0.5, 1.0, 1.5];
         let (lo, hi) = s.domain();
         for i in 1..20 {
-            let t = lo + (hi - lo) * i as f64 / 20.0;
+            let t = lo + (hi - lo) * f64::from(i) / 20.0;
             let h = 1e-6;
             let fd = (s.eval(t + h) - s.eval(t - h)) / (2.0 * h);
             assert!(s.derivative(t).near(fd, 1e-4), "{t}: {:?} vs {fd:?}", s.derivative(t));
@@ -817,15 +892,27 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_fit_list_reverses_from_its_seam() {
+        let (a, b, c, d) = (Vec2::ZERO, Vec2::new(4.0, 0.0), Vec2::new(6.0, 3.0), Vec2::new(1.0, 4.0));
+        assert_eq!(reversed_loop(&[a, b, c, d]), [a, d, c, b]);
+        // A kink at the seam stays first, a repeated closing point last.
+        assert_eq!(reversed_loop(&[a, a, b, c, d]), [a, a, d, c, b]);
+        assert_eq!(reversed_loop(&[a, b, c, d, a]), [a, d, c, b, a]);
+        assert_eq!(reversed_loop(&[a, a]), [a, a]);
+        assert!(reversed_loop(&[]).is_empty());
+    }
+
+    #[test]
     fn periodic_spline_clamps_to_the_same_curve() {
         let fit = [Vec2::new(0.0, 0.0), Vec2::new(4.0, 1.0), Vec2::new(5.0, 4.0), Vec2::new(1.0, 5.0)];
-        let p = Spline::from_fit(&fit, true);
-        assert!(p.is_periodic());
+        // Uniform parameters: the control points wrap round (a chord-length fit is clamped).
+        let p = Spline::fit_with(&fit, true, crate::FitOptions { knots: crate::KnotParam::Uniform, ..Default::default() });
+        assert!(p.wraps() && p.is_periodic());
         let c = p.clamped().unwrap();
-        assert!(!c.is_periodic());
+        assert!(!c.wraps() && c.is_periodic(), "the same smooth closed curve");
         let ((plo, phi), (clo, chi)) = (p.domain(), c.domain());
         for i in 0..=20 {
-            let f = i as f64 / 20.0;
+            let f = f64::from(i) / 20.0;
             assert!(p.eval(plo + (phi - plo) * f).near(c.eval(clo + (chi - clo) * f), 1e-9));
         }
         assert!(c.control.first().unwrap().near(p.eval(plo), 1e-9));
@@ -837,7 +924,7 @@ mod tests {
         let e = s.elevated(5).unwrap();
         assert_eq!(e.degree, 5);
         for i in 0..=20 {
-            let t = i as f64 / 20.0;
+            let t = f64::from(i) / 20.0;
             assert!(e.eval(t).near(s.eval(t), 1e-9), "{t}");
         }
         // A rational quarter circle elevated to a cubic stays on the circle.
@@ -845,12 +932,13 @@ mod tests {
         let q3 = q.elevated(3).unwrap();
         let (lo, hi) = q3.domain();
         for i in 0..=20 {
-            assert!((q3.eval(lo + (hi - lo) * i as f64 / 20.0).len() - 2.0).abs() < 1e-9);
+            assert!((q3.eval(lo + (hi - lo) * f64::from(i) / 20.0).len() - 2.0).abs() < 1e-9);
         }
         assert!(s.elevated(2).is_none() && s.elevated(1000).is_none());
     }
 
     #[test]
+    #[expect(clippy::many_single_char_names, reason = "The ellipse equation check keeps conventional center/axis/point notation.")]
     fn conic_arcs_are_exact() {
         let e = Ellipse { center: Vec2::new(1.0, 2.0), major: Vec2::new(4.0, 3.0), ratio: 0.5, start: 0.3, end: 5.5 };
         let s = Spline::from_ellipse(&e).unwrap();
@@ -860,7 +948,7 @@ mod tests {
         let (a, b) = (e.major.len(), e.major.len() * e.ratio);
         let ux = e.major.normalized();
         for i in 0..=40 {
-            let p = s.eval(lo + (hi - lo) * i as f64 / 40.0) - e.center;
+            let p = s.eval(lo + (hi - lo) * f64::from(i) / 40.0) - e.center;
             let (x, y) = (p.dot(ux), p.dot(ux.perp()));
             assert!(((x / a).powi(2) + (y / b).powi(2) - 1.0).abs() < 1e-9);
         }
@@ -881,8 +969,8 @@ mod tests {
         assert!(j.eval(lo).near(Vec2::new(-5.0, 0.0), 1e-12) && j.eval(hi).near(Vec2::new(12.0, 2.0), 1e-12));
         // The line part is straight (parameter = distance), the spline part unchanged.
         for i in 0..=10 {
-            assert!(j.eval(lo + 0.5 * i as f64).near(Vec2::new(-5.0 + 0.5 * i as f64, 0.0), 1e-12));
-            let f = i as f64 / 10.0;
+            assert!(j.eval(lo + 0.5 * f64::from(i)).near(Vec2::new(-5.0 + 0.5 * f64::from(i), 0.0), 1e-12));
+            let f = f64::from(i) / 10.0;
             assert!(j.eval(5.0 + (hi - 5.0) * f).near(s.eval(f), 1e-9));
         }
         assert!((j.length() - (5.0 + s.length())).abs() < 1e-6);
@@ -913,11 +1001,11 @@ mod tests {
         let q = Spline::from_conic_arc(Vec2::ZERO, Vec2::X * 2.0, Vec2::Y * 2.0, 0.0, std::f64::consts::PI).unwrap();
         assert!((q.length() - 2.0 * std::f64::consts::PI).abs() < 1e-6);
         let (lo, hi) = q.domain();
-        let t = q.param_at_length(lo, std::f64::consts::PI);
+        let t = q.param_at_length(lo, std::f64::consts::PI).unwrap();
         assert!(q.eval(t).near(Vec2::new(0.0, 2.0), 1e-6));
-        let t = q.param_at_length(hi, -std::f64::consts::PI / 2.0);
+        let t = q.param_at_length(hi, -std::f64::consts::PI / 2.0).unwrap();
         assert!(q.eval(t).near(Vec2::new(-2f64.sqrt(), 2f64.sqrt()), 1e-6));
-        assert_eq!(q.param_at_length(lo, 1e9), hi);
+        assert_eq!(q.param_at_length(lo, 1e9), Some(hi));
     }
 
     #[test]
@@ -948,11 +1036,62 @@ mod tests {
         assert!((s.length() - 26.708_124_545_291_4).abs() < 1e-6, "{}", s.length());
         for frac in [0.25, 0.5, 0.9] {
             let want = s.length() * frac;
-            let t = s.param_at_length(lo, want);
+            let t = s.param_at_length(lo, want).unwrap();
             assert!((s.length_between(lo, t) - want).abs() < 1e-6, "{frac}: {}", s.length_between(lo, t));
-            let t = s.param_at_length(hi, -want);
+            let t = s.param_at_length(hi, -want).unwrap();
             assert!((s.length_between(t, hi) - want).abs() < 1e-6, "{frac}: {}", s.length_between(t, hi));
         }
+    }
+
+    #[test]
+    fn param_at_length_inverts_length_between() {
+        let pts = [(0.0, 0.0), (3.0, 5.0), (7.0, -4.0), (10.0, 1.0)];
+        let s = Spline::from_control(pts.iter().map(|&(x, y)| Vec2::new(x, y)).collect(), 3);
+        let (lo, _) = s.domain();
+        let total = s.length();
+        for frac in [0.25, 0.5, 0.75] {
+            let d = total * frac;
+            let t = s.param_at_length(lo, d).unwrap();
+            assert!((s.length_between(lo, t) - d).abs() < 1e-6 * total, "{frac}");
+        }
+    }
+
+    #[test]
+    fn param_at_length_is_none_when_the_speed_overflows() {
+        let ends = vec![Vec2::new(-1e308, 0.0), Vec2::new(1e308, 0.0)];
+        let huge = Spline { degree: 1, knots: vec![0.0, 0.0, 1.0, 1.0], control: ends, ..Spline::default() };
+        assert_eq!(huge.param_at_length(0.0, 1.0), None);
+        assert_eq!(huge.param_at_length(1.0, -1.0), None);
+    }
+
+    #[test]
+    fn spline_area_term() {
+        let pi = std::f64::consts::PI;
+        // A rational half circle of radius 2 closed by its diameter: half the disc.
+        let q = Spline::from_conic_arc(Vec2::ZERO, Vec2::X * 2.0, Vec2::Y * 2.0, 0.0, pi).unwrap();
+        let (lo, hi) = q.domain();
+        assert!((q.area_term_between(lo, hi, q.eval(lo)) - 2.0 * pi).abs() < 1e-10);
+        // Backwards is the same area turning the other way.
+        assert!((q.area_term_between(hi, lo, q.eval(lo)) + 2.0 * pi).abs() < 1e-10);
+        // The whole circle, seen from its centre or from a point on it.
+        let c = Spline::from_conic_arc(Vec2::new(5.0, -1.0), Vec2::X * 2.0, Vec2::Y * 2.0, 0.0, TAU).unwrap();
+        let (lo, hi) = c.domain();
+        assert!((c.area_term_between(lo, hi, Vec2::new(5.0, -1.0)) - 4.0 * pi).abs() < 1e-10);
+        assert!((c.area_term_between(lo, hi, c.eval(lo)) - 4.0 * pi).abs() < 1e-10);
+        // A cubic and its chord, against a polygon through 200 000 points on it.
+        let s = cubic();
+        let (lo, hi) = s.domain();
+        let pts: Vec<Vec2> = (0..=200_000).map(|i| s.eval(lo + (hi - lo) * i as f64 / 200_000.0)).collect();
+        let want = crate::shoelace(&pts);
+        let got = s.area_term_between(lo, hi, s.eval(lo));
+        assert!((got - want).abs() < 1e-8 * want.abs().max(1.0), "{got} vs {want}");
+        // Split anywhere, the parts add up.
+        let m = lo + (hi - lo) * 0.37;
+        let o = Vec2::new(-3.0, 7.0);
+        assert!((s.area_term_between(lo, m, o) + s.area_term_between(m, hi, o) - s.area_term_between(lo, hi, o)).abs() < 1e-10);
+        // Nothing to measure: zero, not NaN.
+        assert_eq!(s.area_term_between(f64::NAN, hi, o), 0.0);
+        assert_eq!(s.area_term_between(lo, hi, Vec2::new(f64::INFINITY, 0.0)), 0.0);
     }
 
     #[test]
@@ -966,12 +1105,13 @@ mod tests {
         nan.knots[nan.degree] = f64::NAN;
         assert!(!nan.is_valid() && nan.domain().0.is_nan());
         for s in [reversed, nan] {
-            assert_eq!(s.param_at_length(0.5, 1.0), 0.5);
-            assert_eq!(s.param_at_length(0.5, -1.0), 0.5);
+            assert_eq!(s.param_at_length(0.5, 1.0), Some(0.5));
+            assert_eq!(s.param_at_length(0.5, -1.0), Some(0.5));
         }
     }
 
     #[test]
+    #[expect(clippy::many_single_char_names, reason = "The ellipse arc-length reference uses conventional a/b/h/t notation.")]
     fn ellipse_arc_length() {
         let c = Ellipse::full(Vec2::ZERO, Vec2::new(3.0, 0.0), 1.0);
         assert!((c.length() - TAU * 3.0).abs() < 1e-9);
