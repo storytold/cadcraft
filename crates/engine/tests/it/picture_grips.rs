@@ -154,3 +154,83 @@ fn the_z_of_a_picture_grip_follows_the_picture_not_the_insertion_point_alone() {
     let EntityKind::Line(l) = &s.doc().unwrap().entity(line).unwrap().kind else { panic!("a line") };
     assert_eq!((l.a.z, l.b.z), (4.0, 4.0));
 }
+
+fn line_ending_at(d: &mut Drawing, b: Vec2) -> cadcraft_engine::doc::Handle {
+    d.add(&Space::Model, Common::default(), EntityKind::Line(cadcraft_engine::doc::Line { a: Vec3::new(0.0, 0.0, 0.0), b: b.to3(0.0) })).unwrap()
+}
+
+#[test]
+fn a_dragged_set_of_grips_takes_the_connected_line_to_where_the_corner_lands() {
+    let mut d = Drawing::new_imperial();
+    let pic = d.add(&Space::Model, Common::default(), ole()).unwrap();
+    let line = line_ending_at(&mut d, Vec2::new(18.0, 24.0));
+    let mut s = Session::empty();
+    s.open_drawing(d, "p.dxf", None);
+    // The pointer is off the diagonal, so the picture's corner is not under it.
+    s.execute("grip.stretch", &json!({ "grips": [[pic.hex(), 2]], "delta": [8, -4], "handles": [pic.hex(), line.hex()] })).unwrap();
+    let doc = s.doc().unwrap();
+    let corner = corners(&doc.entity(pic).unwrap().kind)[2];
+    let EntityKind::Line(l) = &doc.entity(line).unwrap().kind else { panic!("a line") };
+    assert!((l.b.xy() - corner).len() < 1e-9, "the line still ends on the corner: {:?} / {corner:?}", l.b);
+}
+
+#[test]
+fn a_connected_picture_that_cannot_follow_the_corner_stops_the_whole_drag() {
+    let tag = |code: i32, v: &str| RawTag { code, value: v.into() };
+    let mut d = Drawing::new_imperial();
+    let pic = d.add(&Space::Model, Common::default(), ole()).unwrap();
+    // A second frame from (18, 32) to (22, 24): its lower left corner is the first one's upper right.
+    let other = d
+        .add(
+            &Space::Model,
+            Common::default(),
+            EntityKind::Unknown(Unknown {
+                dxf_type: "OLE2FRAME".into(),
+                tags: vec![tag(10, "18"), tag(20, "32"), tag(11, "22"), tag(21, "24")],
+                graphics: Vec::new(),
+            }),
+        )
+        .unwrap();
+    let mut s = Session::empty();
+    s.open_drawing(d, "p.dxf", None);
+    let before: Vec<_> = [pic, other].iter().map(|h| corners(&s.doc().unwrap().entity(*h).unwrap().kind)).collect();
+    let both = [pic.hex(), other.hex()];
+    assert!(s.execute("grip.stretch", &json!({ "grips": [[pic.hex(), 2]], "delta": [8, -4], "handles": both })).is_err());
+    assert!(s.execute("grip.stretch", &json!({ "handle": pic.hex(), "index": 2, "to": [26, 20], "handles": both })).is_err());
+    let after: Vec<_> = [pic, other].iter().map(|h| corners(&s.doc().unwrap().entity(*h).unwrap().kind)).collect();
+    assert_eq!(before, after, "nothing moved");
+}
+
+#[test]
+fn the_z_of_an_ole_frame_is_read_outside_application_groups() {
+    let tag = |code: i32, v: &str| RawTag { code, value: v.into() };
+    let mut d = Drawing::new_imperial();
+    let frame = EntityKind::Unknown(Unknown {
+        dxf_type: "OLE2FRAME".into(),
+        tags: vec![
+            tag(102, "{APP"),
+            tag(30, "99"),
+            tag(102, "}"),
+            tag(10, "10"),
+            tag(20, "24"),
+            tag(30, "4"),
+            tag(11, "18"),
+            tag(21, "20"),
+            tag(31, "4"),
+        ],
+        graphics: Vec::new(),
+    });
+    let pic = d.add(&Space::Model, Common::default(), frame).unwrap();
+    let line = d
+        .add(
+            &Space::Model,
+            Common::default(),
+            EntityKind::Line(cadcraft_engine::doc::Line { a: Vec3::new(20.0, 0.0, 4.0), b: Vec3::new(21.0, 1.0, 4.0) }),
+        )
+        .unwrap();
+    let mut s = Session::empty();
+    s.open_drawing(d, "p.dxf", None);
+    s.execute("grip.scale", &json!({ "handles": [line.hex()], "baseHandle": pic.hex(), "index": 1, "factor": 2 })).unwrap();
+    let EntityKind::Line(l) = &s.doc().unwrap().entity(line).unwrap().kind else { panic!("a line") };
+    assert_eq!((l.a.z, l.b.z), (4.0, 4.0), "scaled about a grip at the frame's own Z");
+}
