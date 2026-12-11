@@ -961,7 +961,7 @@ mod tests {
     fn the_stencil_buffer_follows_cadcraft_stencil() {
         let stencils = |value: Option<&str>| {
             let vars = crate::env::Env::from_vars(|k| (k == "CADCRAFT_STENCIL").then_some(value).flatten().map(Into::into));
-            let attempts = crate::renderer::attempts(eframe::wgpu::Backends::DX12, false, vars.stencil);
+            let attempts = crate::renderer::attempts(eframe::wgpu::Backends::DX12, eframe::wgpu::Backends::all(), false, vars.stencil);
             attempts.iter().map(|a| a.stencil).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>()
         };
         for off in ["0", "no", "NO", "false", "False", " 0 "] {
@@ -973,7 +973,10 @@ mod tests {
         for unset in [None, Some(""), Some("8"), Some("maybe")] {
             assert_eq!(stencils(unset), [false, true], "{unset:?}");
             let vars = crate::env::Env::from_vars(|k| (k == "CADCRAFT_STENCIL").then_some(unset).flatten().map(Into::into));
-            assert!(crate::renderer::attempts(eframe::wgpu::Backends::DX12, false, vars.stencil)[0].stencil, "{unset:?}: the first has one");
+            assert!(
+                crate::renderer::attempts(eframe::wgpu::Backends::DX12, eframe::wgpu::Backends::all(), false, vars.stencil)[0].stencil,
+                "{unset:?}: the first has one"
+            );
         }
     }
 

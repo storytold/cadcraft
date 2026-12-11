@@ -23,10 +23,18 @@
 //! The attempts, in order ([`attempts`]): the start as it always was (DirectX 12 alone on Windows,
 //! see `graphics.rs`; eframe's backends elsewhere); OpenGL alone, where those backends have it
 //! beside another; then those backends with a software adapter only (WARP, llvmpipe). Each is tried
-//! with a stencil buffer, then without. No attempt creates a backend the first one did not, so no
-//! driver code runs that the start did not run before: on Windows, where OpenGL is left out because
-//! an AMD driver crashes inside it (#31), the fallback is WARP. A start that works today makes only
-//! the first attempt, and the check.
+//! with a stencil buffer, then without. A start that works today makes only the first attempt, and
+//! the check.
+//!
+//! A start can also work on the wrong adapter: wgpu takes a software adapter only when the backends
+//! have no other (wgpu-core's `request_adapter` sorts them last), and then the window draws on the
+//! CPU. On Windows, where OpenGL is left out of the start because an AMD driver crashes inside it
+//! (#31), that is a GPU wgpu's DirectX 12 backend doesn't list: one without DirectX 12 (#4021), an
+//! Intel Haswell GPU or one at resource binding tier 1 (wgpu-hal leaves both out). DirectX 12 then
+//! gives WARP while the GPU's OpenGL driver could draw. There the software adapter is refused
+//! ([`refuse_software`]) and OpenGL alone is tried, before DirectX 12's software adapter. That
+//! attempt is made only after such a refusal ([`Attempt::after_software`]): where DirectX 12 lists a
+//! GPU, or fails for another reason, no attempt creates a backend the first one did not.
 //!
 //! `WGPU_BACKEND` limits every attempt to its backends, and `CADCRAFT_STENCIL` fixes the stencil
 //! buffer. Nothing is remembered between starts: a failed attempt costs a fraction of a second, and
@@ -73,6 +81,9 @@ pub(crate) struct Attempt {
     pub(crate) software: bool,
     /// The window has a stencil buffer, which clips the contents of clipped layout viewports.
     pub(crate) stencil: bool,
+    /// Made only after an earlier attempt's software adapter was refused for it
+    /// ([`Failure::Software`]): its backends are ones the start leaves out (OpenGL on Windows).
+    pub(crate) after_software: bool,
 }
 
 impl Attempt {
@@ -82,10 +93,15 @@ impl Attempt {
     }
 }
 
+/// `backends` by name ("DirectX 12", "Vulkan or OpenGL").
+fn backend_names(backends: Backends) -> String {
+    let names: Vec<&str> = NAMES.iter().filter(|n| backends.contains(n.0)).map(|n| n.1).collect();
+    if names.is_empty() { format!("{backends:?}") } else { names.join(" or ") }
+}
+
 impl std::fmt::Display for Attempt {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let backends: Vec<&str> = NAMES.iter().filter(|n| self.backends.contains(n.0)).map(|n| n.1).collect();
-        f.write_str(&if backends.is_empty() { format!("{:?}", self.backends) } else { backends.join(" or ") })?;
+        f.write_str(&backend_names(self.backends))?;
         if self.software {
             f.write_str(" on a software adapter")?;
         }
@@ -94,19 +110,26 @@ impl std::fmt::Display for Attempt {
 }
 
 /// The attempts in order (see the module docs). `first`: the backends the start is configured with;
-/// `requested`: they are `WGPU_BACKEND`'s, which every attempt keeps; `stencil`: `CADCRAFT_STENCIL`.
-pub(crate) fn attempts(first: Backends, requested: bool, stencil: Switch) -> Vec<Attempt> {
-    let mut adapters = vec![(first, false)];
+/// `built`: the backends this build has; `requested`: `first` are `WGPU_BACKEND`'s, which every
+/// attempt keeps; `stencil`: `CADCRAFT_STENCIL`.
+pub(crate) fn attempts(first: Backends, built: Backends, requested: bool, stencil: Switch) -> Vec<Attempt> {
+    // Backends, software adapter, after a software adapter was refused.
+    let mut adapters = vec![(first, false, false)];
     if !requested && first.contains(Backends::GL) && first != Backends::GL {
-        adapters.push((Backends::GL, false));
+        adapters.push((Backends::GL, false, false));
+    } else if !requested && !first.contains(Backends::GL) && built.contains(Backends::GL) {
+        adapters.push((Backends::GL, false, true));
     }
-    adapters.push((first, true));
+    adapters.push((first, true, false));
     let stencils: &[bool] = match stencil {
         Switch::On => &[true],
         Switch::Off => &[false],
         Switch::Default => &[true, false],
     };
-    adapters.into_iter().flat_map(|(backends, software)| stencils.iter().map(move |&stencil| Attempt { backends, software, stencil })).collect()
+    adapters
+        .into_iter()
+        .flat_map(|(backends, software, after_software)| stencils.iter().map(move |&stencil| Attempt { backends, software, stencil, after_software }))
+        .collect()
 }
 
 /// What a failed attempt says about the attempts after it.
@@ -117,13 +140,70 @@ pub(crate) enum Failure {
     Adapter,
     /// Something the stencil buffer is part of failed: the same adapter without one may work.
     Stencil,
+    /// The adapter works but is a software one, refused while a later attempt may have a GPU
+    /// ([`refuse_software`]).
+    Software,
 }
 
 /// The attempt to try after the one at `at` failed with `failure`: the next one after a stencil
-/// failure, else the next on another adapter.
+/// failure, else the next on another adapter. Only a refused software adapter leads to an attempt
+/// made [`Attempt::after_software`], or a stencil failure of that attempt to its twin.
 pub(crate) fn next(attempts: &[Attempt], at: usize, failure: Failure) -> Option<usize> {
     let failed = *attempts.get(at)?;
-    attempts.iter().enumerate().skip(at + 1).find(|(_, a)| failure == Failure::Stencil || !a.same_adapter(failed)).map(|(i, _)| i)
+    let fits = |a: &Attempt| {
+        let same = a.same_adapter(failed);
+        match failure {
+            Failure::Stencil => same || !a.after_software,
+            Failure::Adapter => !same && !a.after_software,
+            Failure::Software => !same,
+        }
+    };
+    attempts.iter().enumerate().skip(at + 1).find(|(_, a)| fits(a)).map(|(i, _)| i)
+}
+
+/// What the choice of renderer reads of the adapter an attempt was given (`wgpu::AdapterInfo`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AdapterSummary {
+    pub(crate) name: String,
+    pub(crate) device_type: DeviceType,
+}
+
+impl From<&wgpu::AdapterInfo> for AdapterSummary {
+    fn from(info: &wgpu::AdapterInfo) -> Self {
+        AdapterSummary { name: info.name.trim().to_owned(), device_type: info.device_type }
+    }
+}
+
+/// Why the attempt at `at` refuses `adapter`, given `available`, every adapter its backends have; or
+/// `None` when it takes it. Only a software adapter that the attempt didn't ask for is refused, only
+/// when its backends have no other adapter at all, and only where a later attempt may do better:
+/// - one that doesn't ask for a software adapter either and has a backend this one lacks. wgpu
+///   gives a software adapter only when the backends have no other it can use, so only another
+///   backend can have the GPU: Linux's OpenGL attempt, whose backend the first attempt already had,
+///   takes llvmpipe as before;
+/// - for an attempt made [`Attempt::after_software`], which is there for a GPU only, the software
+///   attempt after it (WARP rather than another backend's software adapter).
+///
+/// A GPU the backends list but wgpu didn't give (one that can't show the window) keeps the
+/// software adapter: its driver is installed, and on Windows that is where OpenGL can crash (#31).
+pub(crate) fn refuse_software(attempts: &[Attempt], at: usize, adapter: &AdapterSummary, available: &[AdapterSummary]) -> Option<String> {
+    let attempt = attempts.get(at)?;
+    if attempt.software || adapter.device_type != DeviceType::Cpu || available.iter().any(|a| a.device_type != DeviceType::Cpu) {
+        return None;
+    }
+    let later = attempts.get(at + 1..)?;
+    let refused = format!("{} has only a software adapter, {}, which draws on the CPU", backend_names(attempt.backends), adapter.name);
+    if attempt.after_software {
+        return later.iter().any(|a| a.software).then_some(refused);
+    }
+    let other = later.iter().find(|a| !a.software && !attempt.backends.contains(a.backends))?;
+    Some(format!("{refused}; {} may have the GPU", backend_names(other.backends)))
+}
+
+/// The reason of a software adapter refused by [`refuse_software`], when `error` is that refusal.
+fn software_refusal(error: &eframe::Error) -> Option<String> {
+    let eframe::Error::AppCreation(error) = error else { return None };
+    error.downcast_ref::<CheckFailed>().filter(|c| c.failure == Failure::Software).map(|c| c.message.clone())
 }
 
 /// What `error` from `eframe::run_native` says about the attempt: `None` when it isn't the graphics
@@ -318,7 +398,8 @@ fn software_adapter(adapters: &[wgpu::Adapter], surface: Option<&wgpu::Surface<'
 /// `create`. `options` are as configured (their backends are `WGPU_BACKEND`'s or the platform's),
 /// `stencil` is `CADCRAFT_STENCIL`. A failed attempt is dropped with its window before any app
 /// exists; an error once the app was created ends the start, as before. When every attempt failed,
-/// the first one's error is returned: it is the one the start as it always was would have given.
+/// the first error is returned: without a refused software adapter (which is no error) it is the one
+/// the start as it always was would have given.
 pub(crate) fn run_native(name: &str, options: eframe::NativeOptions, stencil: Switch, create: Creator<'_>) -> eframe::Result {
     let requested = Backends::from_env().is_some();
     let configured = match &options.wgpu_options.wgpu_setup {
@@ -326,14 +407,16 @@ pub(crate) fn run_native(name: &str, options: eframe::NativeOptions, stencil: Sw
         WgpuSetup::Existing(_) => Backends::all(),
     };
     // Only what this build has, so no attempt asks for a backend that can't be there.
-    let first = if requested { configured } else { configured & wgpu::Instance::enabled_backend_features() };
-    let attempts = attempts(first, requested, stencil);
+    let built = wgpu::Instance::enabled_backend_features();
+    let first = if requested { configured } else { configured & built };
+    let attempts = attempts(first, built, requested, stencil);
     // Later attempts reuse eframe's event loop, so the hooks a clone drops aren't needed again.
     let template = options.clone();
     let mut options = Some(options);
     let mut create = Some(create);
     let mut first_failure = None;
     let mut why = None;
+    let mut after_refusal = false;
     let mut at = 0;
     while let Some(&attempt) = attempts.get(at) {
         let mut attempt_options = options.take().unwrap_or_else(|| template.clone());
@@ -342,11 +425,22 @@ pub(crate) fn run_native(name: &str, options: eframe::NativeOptions, stencil: Sw
         log::info!("graphics: starting with {attempt} (attempt {} of {})", at + 1, attempts.len());
         let started = Started { attempt, index: at, why: why.clone() };
         let slot = &mut create;
+        let list = &attempts;
         let result = eframe::run_native(
             name,
             attempt_options,
             Box::new(|cc| {
                 if let Some(rs) = &cc.wgpu_render_state {
+                    let mut adapter = AdapterSummary::from(&rs.adapter.get_info());
+                    let mut available: Vec<AdapterSummary> = rs.available_adapters.iter().map(|a| AdapterSummary::from(&a.get_info())).collect();
+                    if fault::software(started.index) {
+                        for a in std::iter::once(&mut adapter).chain(&mut available) {
+                            a.device_type = DeviceType::Cpu;
+                        }
+                    }
+                    if let Some(message) = refuse_software(list, started.index, &adapter, &available) {
+                        return Err(Box::new(CheckFailed { failure: Failure::Software, message }));
+                    }
                     fault::check(started.index, started.stencil_format())?;
                     let checking = std::time::Instant::now();
                     check(&rs.device, &rs.queue, started.stencil_format())?;
@@ -364,10 +458,29 @@ pub(crate) fn run_native(name: &str, options: eframe::NativeOptions, stencil: Sw
             log::error!("graphics: {attempt} failed: {error}; no other renderer is left to try");
             return Err(first_failure.unwrap_or(error));
         };
-        log::warn!("graphics: {attempt} failed: {error}; trying the next renderer");
-        // The first failure says why the first choice isn't drawing; the log has the others.
-        why.get_or_insert_with(|| format!("{attempt} failed: {}", error.to_string().lines().next().unwrap_or_default()));
-        first_failure.get_or_insert(error);
+        let refused = software_refusal(&error);
+        let reason = match &refused {
+            Some(refused) => {
+                log::warn!("graphics: {refused}; refused it, trying {}", attempts[after]);
+                refused.clone()
+            }
+            None => {
+                log::warn!("graphics: {attempt} failed: {error}; trying the next renderer");
+                format!("{attempt} failed: {}", error.to_string().lines().next().unwrap_or_default())
+            }
+        };
+        // The first failure says why the first choice isn't drawing; the log has the others. A
+        // refused software adapter also says what came of the renderer tried in its place.
+        why = Some(match why.take() {
+            None => reason,
+            Some(earlier) if after_refusal => format!("{earlier}; {reason}"),
+            Some(earlier) => earlier,
+        });
+        after_refusal = refused.is_some();
+        // A refused adapter worked, so its refusal is no error to return if nothing else starts.
+        if refused.is_none() {
+            first_failure.get_or_insert(error);
+        }
         at = after;
     }
     Err(first_failure.unwrap_or_else(|| eframe::Error::AppCreation("no renderer to start the window with".into())))
@@ -434,8 +547,9 @@ impl Started {
 
 /// A test switch read only by debug builds: `CADCRAFT_GRAPHICS_FAULT=<attempt>:<step>[,...]` fails
 /// the attempt at that position in [`attempts`] (from 0) at `adapter` (its adapter is refused),
-/// `draw` or `stencil` ([`check`]'s pass without or with the stencil buffer), or `canvas` (the
-/// canvas's pipelines), so each fallback can be run on a machine whose graphics work.
+/// `software` (its adapters count as software ones, see [`refuse_software`]), `draw` or `stencil`
+/// ([`check`]'s pass without or with the stencil buffer), or `canvas` (the canvas's pipelines), so
+/// each fallback can be run on a machine whose graphics work.
 mod fault {
     use super::{Arc, CheckFailed, Failure, NativeAdapterSelectorMethod, WgpuSetup, wgpu};
 
@@ -464,6 +578,10 @@ mod fault {
         }
     }
 
+    pub(super) fn software(index: usize) -> bool {
+        asked(index, "software")
+    }
+
     pub(super) fn check(index: usize, stencil: Option<wgpu::TextureFormat>) -> Result<(), CheckFailed> {
         let fail = |failure, step| CheckFailed { failure, message: format!("the {step} check failed (CADCRAFT_GRAPHICS_FAULT)") };
         if asked(index, "draw") {
@@ -485,6 +603,8 @@ mod tests {
     use super::*;
 
     const ANY: Backends = Backends::VULKAN.union(Backends::GL);
+    /// The backends of a build that has them all, as the Windows and Linux builds have OpenGL.
+    const BUILT: Backends = Backends::all();
 
     /// A short name of `attempt`, to read the order in the asserts.
     fn key(attempt: &Attempt) -> String {
@@ -492,6 +612,9 @@ mod tests {
         let mut key = short.iter().filter(|(b, _)| attempt.backends.contains(*b)).map(|(_, n)| *n).collect::<Vec<_>>().join("+");
         if attempt.software {
             key.push_str(" software");
+        }
+        if attempt.after_software {
+            key.push_str(" after-software");
         }
         if !attempt.stencil {
             key.push_str(" no-stencil");
@@ -570,30 +693,37 @@ mod tests {
         }
     }
 
-    /// The first attempt is the start as it always was; OpenGL alone comes only where it was one of
-    /// several, then the same backends on a software adapter, each with and then without a stencil
-    /// buffer. `WGPU_BACKEND` keeps its backends on every attempt, and `CADCRAFT_STENCIL` its choice.
+    /// The first attempt is the start as it always was; OpenGL alone comes where it was one of
+    /// several, or on Windows, where the start leaves it out, after a refused software adapter;
+    /// then the same backends on a software adapter, each with and then without a stencil buffer.
+    /// `WGPU_BACKEND` keeps its backends on every attempt, and `CADCRAFT_STENCIL` its choice.
     #[test]
     fn the_attempts_begin_with_the_start_as_it_was_and_keep_explicit_choices() {
-        let linux = attempts(ANY, false, Switch::Default);
+        let linux = attempts(ANY, BUILT, false, Switch::Default);
         assert_eq!(keys(&linux), ["vulkan+gl", "vulkan+gl no-stencil", "gl", "gl no-stencil", "vulkan+gl software", "vulkan+gl software no-stencil"]);
-        // Windows: DirectX 12 alone (graphics.rs), so the fallback never creates OpenGL there.
-        let windows = attempts(Backends::DX12, false, Switch::Default);
-        assert_eq!(keys(&windows), ["dx12", "dx12 no-stencil", "dx12 software", "dx12 software no-stencil"]);
-        // WGPU_BACKEND=vulkan,gl: no attempt leaves its backends.
-        assert!(attempts(ANY, true, Switch::Default).iter().all(|a| a.backends == ANY));
-        assert_eq!(attempts(Backends::GL, false, Switch::Default).len(), 4, "OpenGL alone is already the first");
+        // Windows: DirectX 12 alone (graphics.rs); OpenGL only in place of its software adapter.
+        let windows = attempts(Backends::DX12, BUILT, false, Switch::Default);
+        assert_eq!(
+            keys(&windows),
+            ["dx12", "dx12 no-stencil", "gl after-software", "gl after-software no-stencil", "dx12 software", "dx12 software no-stencil"]
+        );
+        let without_gl = attempts(Backends::DX12, BUILT.difference(Backends::GL), false, Switch::Default);
+        assert_eq!(keys(&without_gl), ["dx12", "dx12 no-stencil", "dx12 software", "dx12 software no-stencil"], "a build without OpenGL");
+        // WGPU_BACKEND=vulkan,gl or dx12: no attempt leaves its backends.
+        assert!(attempts(ANY, BUILT, true, Switch::Default).iter().all(|a| a.backends == ANY));
+        assert!(attempts(Backends::DX12, BUILT, true, Switch::Default).iter().all(|a| a.backends == Backends::DX12));
+        assert_eq!(attempts(Backends::GL, BUILT, false, Switch::Default).len(), 4, "OpenGL alone is already the first");
         // CADCRAFT_STENCIL: off is never on, on is never dropped.
-        assert!(attempts(ANY, false, Switch::Off).iter().all(|a| !a.stencil));
-        assert!(attempts(ANY, false, Switch::On).iter().all(|a| a.stencil));
-        assert_eq!(attempts(ANY, false, Switch::On).len() * 2, linux.len());
+        assert!(attempts(ANY, BUILT, false, Switch::Off).iter().all(|a| !a.stencil));
+        assert!(attempts(ANY, BUILT, false, Switch::On).iter().all(|a| a.stencil));
+        assert_eq!(attempts(ANY, BUILT, false, Switch::On).len() * 2, linux.len());
     }
 
     /// A stencil failure tries the same adapter without the stencil buffer; any other failure skips
     /// that twin and tries the next adapter; past the last there is nothing.
     #[test]
     fn a_failure_picks_the_next_attempt_by_what_failed() {
-        let list = attempts(ANY, false, Switch::Default);
+        let list = attempts(ANY, BUILT, false, Switch::Default);
         let at = |k: &str| list.iter().position(|a| key(a) == k).unwrap();
         let next_key = |from: &str, failure| next(&list, at(from), failure).map(|i| key(&list[i]));
         assert_eq!(next_key("vulkan+gl", Failure::Stencil).as_deref(), Some("vulkan+gl no-stencil"));
@@ -604,9 +734,115 @@ mod tests {
         assert_eq!(next_key("vulkan+gl software no-stencil", Failure::Stencil), None);
         assert_eq!(next(&list, list.len(), Failure::Stencil), None);
         // CADCRAFT_STENCIL=1: a stencil failure has no twin to fall back to, so the next adapter.
-        let on = attempts(Backends::DX12, false, Switch::On);
-        assert_eq!(next(&on, 0, Failure::Stencil), Some(1));
-        assert!(on[1].software);
+        let on = attempts(Backends::DX12, BUILT, false, Switch::On);
+        let after = next(&on, 0, Failure::Stencil).unwrap();
+        assert!(on[after].software, "{}", key(&on[after]));
+    }
+
+    /// On Windows, OpenGL is tried only in place of a refused software adapter: DirectX 12 failing
+    /// for any other reason goes on to its software adapter as before, without creating OpenGL.
+    #[test]
+    fn opengl_follows_only_a_refused_software_adapter() {
+        let list = attempts(Backends::DX12, BUILT, false, Switch::Default);
+        let at = |k: &str| list.iter().position(|a| key(a) == k).unwrap();
+        let next_key = |from: &str, failure| next(&list, at(from), failure).map(|i| key(&list[i]));
+        for from in ["dx12", "dx12 no-stencil"] {
+            assert_eq!(next_key(from, Failure::Software).as_deref(), Some("gl after-software"), "{from}");
+            assert_eq!(next_key(from, Failure::Adapter).as_deref(), Some("dx12 software"), "{from}");
+        }
+        assert_eq!(next_key("dx12 no-stencil", Failure::Stencil).as_deref(), Some("dx12 software"));
+        // Once made, OpenGL falls back to its own twin, then to WARP.
+        assert_eq!(next_key("gl after-software", Failure::Stencil).as_deref(), Some("gl after-software no-stencil"));
+        assert_eq!(next_key("gl after-software", Failure::Adapter).as_deref(), Some("dx12 software"));
+        assert_eq!(next_key("gl after-software", Failure::Software).as_deref(), Some("dx12 software"));
+        assert_eq!(next_key("gl after-software no-stencil", Failure::Stencil).as_deref(), Some("dx12 software"));
+    }
+
+    /// An adapter a machine has: its backend, and what the choice reads of it.
+    type Offer = (wgpu::Backend, AdapterSummary);
+
+    fn adapter(backend: wgpu::Backend, device_type: DeviceType, name: &str) -> Offer {
+        (backend, AdapterSummary { name: name.into(), device_type })
+    }
+
+    fn warp() -> Offer {
+        adapter(wgpu::Backend::Dx12, DeviceType::Cpu, "Microsoft Basic Render Driver")
+    }
+
+    /// A software adapter is refused only where its backends have no GPU and a later attempt may,
+    /// with a reason that names the adapter and what is tried for the GPU.
+    #[test]
+    fn a_software_adapter_is_refused_only_where_another_backend_may_have_the_gpu() {
+        let (_, warp) = warp();
+        let alone = std::slice::from_ref(&warp);
+        let windows = attempts(Backends::DX12, BUILT, false, Switch::Default);
+        let refused = refuse_software(&windows, 0, &warp, alone).expect("WARP alone is refused");
+        assert!(refused.contains(&warp.name) && refused.contains("OpenGL"), "{refused}");
+        assert!(refuse_software(&windows, 1, &warp, alone).is_some(), "without a stencil buffer too");
+        let (_, gpu) = adapter(wgpu::Backend::Dx12, DeviceType::DiscreteGpu, "GeForce");
+        assert_eq!(refuse_software(&windows, 0, &gpu, &[warp.clone(), gpu.clone()]), None);
+        // A GPU that DirectX 12 lists but wgpu didn't give (it can't show the window): its driver
+        // is there, so OpenGL is not created beside it (#31).
+        assert_eq!(refuse_software(&windows, 0, &warp, &[warp.clone(), gpu.clone()]), None);
+        let warp_attempt = windows.iter().position(|a| a.software).unwrap();
+        assert_eq!(refuse_software(&windows, warp_attempt, &warp, alone), None, "the software attempt asked for it");
+        // OpenGL's own software adapter gives way to WARP.
+        let gl_attempt = windows.iter().position(|a| a.after_software).unwrap();
+        let (_, llvmpipe) = adapter(wgpu::Backend::Gl, DeviceType::Cpu, "llvmpipe");
+        assert!(refuse_software(&windows, gl_attempt, &llvmpipe, std::slice::from_ref(&llvmpipe)).is_some());
+        // No later attempt with another backend: WGPU_BACKEND=dx12, a build without OpenGL, Linux.
+        assert_eq!(refuse_software(&attempts(Backends::DX12, BUILT, true, Switch::Default), 0, &warp, alone), None);
+        assert_eq!(refuse_software(&attempts(Backends::DX12, Backends::DX12, false, Switch::Default), 0, &warp, alone), None);
+        let linux = attempts(ANY, BUILT, false, Switch::Default);
+        assert!((0..linux.len()).all(|at| refuse_software(&linux, at, &llvmpipe, std::slice::from_ref(&llvmpipe)).is_none()));
+    }
+
+    /// What a start ends on, run through [`attempts`], [`refuse_software`] and [`next`] as
+    /// [`run_native`] runs them, where the machine has `adapters`. Each attempt gets the adapter
+    /// wgpu would give it: a software one only when it asks for that or its backends have no other.
+    fn start_on(list: &[Attempt], adapters: &[Offer]) -> Option<(String, AdapterSummary)> {
+        let mut at = 0;
+        loop {
+            let attempt = list.get(at)?;
+            let offered: Vec<AdapterSummary> =
+                adapters.iter().filter(|(b, _)| attempt.backends.contains(Backends::from(*b))).map(|(_, a)| a.clone()).collect();
+            let given = if attempt.software {
+                offered.iter().find(|a| a.device_type == DeviceType::Cpu)
+            } else {
+                offered.iter().min_by_key(|a| a.device_type == DeviceType::Cpu)
+            };
+            let failure = match given {
+                None => Failure::Adapter,
+                Some(given) if refuse_software(list, at, given, &offered).is_some() => Failure::Software,
+                Some(given) => return Some((key(attempt), given.clone())),
+            };
+            at = next(list, at, failure)?;
+        }
+    }
+
+    /// #4021: a GPU without DirectX 12 gets WARP from DirectX 12, but its OpenGL driver draws.
+    #[test]
+    fn a_gpu_without_directx_12_draws_with_opengl_rather_than_warp() {
+        let windows = attempts(Backends::DX12, BUILT, false, Switch::Default);
+        // wgpu's OpenGL backend calls an NVIDIA renderer `Other`: only a few vendors and renderer
+        // names say integrated or software (wgpu-hal's `gles/adapter.rs`).
+        let geforce_gl = adapter(wgpu::Backend::Gl, DeviceType::Other, "GeForce 210/PCIe/SSE2");
+        assert_eq!(start_on(&windows, &[warp(), geforce_gl.clone()]), Some(("gl after-software".into(), geforce_gl.1.clone())));
+        // A GPU with DirectX 12 keeps it, OpenGL or not.
+        let geforce_dx12 = adapter(wgpu::Backend::Dx12, DeviceType::DiscreteGpu, "GeForce GTX 1660");
+        assert_eq!(start_on(&windows, &[warp(), geforce_dx12.clone(), geforce_gl.clone()]), Some(("dx12".into(), geforce_dx12.1)));
+        // No GPU at all, or OpenGL on the CPU too: WARP, as the last choice.
+        assert_eq!(start_on(&windows, &[warp()]), Some(("dx12 software".into(), warp().1)));
+        let llvmpipe = adapter(wgpu::Backend::Gl, DeviceType::Cpu, "llvmpipe");
+        assert_eq!(start_on(&windows, &[warp(), llvmpipe]), Some(("dx12 software".into(), warp().1)));
+        // WGPU_BACKEND=dx12 is kept, WARP and all.
+        let requested = attempts(Backends::DX12, BUILT, true, Switch::Default);
+        assert_eq!(start_on(&requested, &[warp(), geforce_gl.clone()]), Some(("dx12".into(), warp().1)));
+        // CADCRAFT_STENCIL=0 or 1: the same choice.
+        for stencil in [Switch::Off, Switch::On] {
+            let list = attempts(Backends::DX12, BUILT, false, stencil);
+            assert_eq!(start_on(&list, &[warp(), geforce_gl.clone()]).map(|(_, a)| a), Some(geforce_gl.1.clone()), "{stencil:?}");
+        }
     }
 
     /// Errors before the app exists are graphics failures; which kind decides the next attempt. The
@@ -630,12 +866,17 @@ mod tests {
     /// ends the start (the app can't be built twice), as does an error that isn't the graphics'.
     #[test]
     fn only_a_start_failure_before_the_app_exists_is_retried() {
-        let list = attempts(Backends::DX12, false, Switch::Default);
+        let list = attempts(Backends::DX12, BUILT, false, Switch::Default);
         let gpu = eframe::Error::Wgpu(WgpuError::NoSurfaceFormatsAvailable);
-        assert_eq!(retry(&list, 0, false, &gpu), Some(2));
+        assert_eq!(retry(&list, 0, false, &gpu).map(|i| key(&list[i])).as_deref(), Some("dx12 software"));
         assert_eq!(retry(&list, 0, true, &gpu), None);
         let black = eframe::Error::AppCreation(Box::new(CheckFailed { failure: Failure::Stencil, message: "black".into() }));
         assert_eq!(retry(&list, 0, false, &black), Some(1));
+        assert_eq!(software_refusal(&black), None);
+        let warp = eframe::Error::AppCreation(Box::new(CheckFailed { failure: Failure::Software, message: "WARP".into() }));
+        assert_eq!(retry(&list, 0, false, &warp).map(|i| key(&list[i])).as_deref(), Some("gl after-software"));
+        assert_eq!(software_refusal(&warp).as_deref(), Some("WARP"));
+        assert_eq!(software_refusal(&gpu), None);
         assert_eq!(retry(&list, 0, false, &eframe::Error::AppCreation("the app's own start".into())), None);
     }
 
@@ -643,7 +884,7 @@ mod tests {
     #[test]
     fn an_attempt_sets_its_backends_adapter_and_stencil_buffer() {
         let mut options = eframe::NativeOptions::default();
-        for attempt in attempts(Backends::VULKAN | Backends::GL, false, Switch::Default) {
+        for attempt in attempts(Backends::VULKAN | Backends::GL, BUILT, false, Switch::Default) {
             apply(&mut options, attempt);
             let WgpuSetup::CreateNew(create) = &options.wgpu_options.wgpu_setup else { panic!("eframe creates its own wgpu setup") };
             assert_eq!(create.instance_descriptor.backends, attempt.backends);
@@ -738,7 +979,7 @@ mod tests {
     /// The log and the status bar tell the attempts apart.
     #[test]
     fn an_attempt_names_what_it_tries() {
-        let list = attempts(ANY, false, Switch::Default);
+        let list = attempts(ANY, BUILT, false, Switch::Default);
         let names: std::collections::BTreeSet<String> = list.iter().map(ToString::to_string).collect();
         assert_eq!(names.len(), list.len());
     }
