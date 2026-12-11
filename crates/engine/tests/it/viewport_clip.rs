@@ -271,6 +271,18 @@ fn clipped_viewport_and_boundary_transform_together() {
     assert_ne!(nb.hex(), bh, "copy has its own boundary");
     assert!(s.doc().unwrap().entity(nb).is_some(), "copied boundary exists");
     assert_eq!(viewport(&s, &vh).clip.unwrap().hex(), bh, "original unchanged");
+
+    // A repeated handle is edited once: moved once, and copied once (its copy repointed
+    // at the copied boundary, not left pointing at the original).
+    let c1 = viewport(&s, &vh).center.xy();
+    s.execute("move", &json!({"handles": [vh, vh], "delta": [1, 0]})).unwrap();
+    assert!(viewport(&s, &vh).center.xy().near(c1 + Vec2::new(1.0, 0.0), 1e-9), "repeated handle moved once");
+    let r = s.execute("copy", &json!({"handles": [vh, vh], "delta": [0, 500]})).unwrap();
+    let copied: Vec<&str> = r["handles"].as_array().unwrap().iter().map(|h| h.as_str().unwrap()).collect();
+    assert_eq!(copied.len(), 2, "one viewport copy and one boundary copy: {copied:?}");
+    let nv = viewport(&s, copied[0]);
+    assert_ne!(nv.clip.unwrap().hex(), bh, "the single copy is repointed");
+    assert!(s.doc().unwrap().entity(nv.clip.unwrap()).is_some(), "its boundary copy exists");
 }
 
 #[test]

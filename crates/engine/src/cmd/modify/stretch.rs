@@ -27,7 +27,7 @@ impl StretchArea {
 /// crossing selection tests the drawn element lines, which sit away from the control vertices by
 /// the multiline's scale, so a small area around a vertex alone would miss them.
 fn add_mline_vertex_hits(s: &Session, area: &StretchArea, hs: &mut Vec<Handle>) {
-    let Ok(d) = s.doc() else { return };
+    let Some(d) = s.try_doc() else { return };
     let Some(store) = d.space(&s.space()) else { return };
     let frozen = s.viewport_frozen();
     for e in store.iter() {

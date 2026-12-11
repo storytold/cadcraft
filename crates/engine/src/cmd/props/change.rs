@@ -289,7 +289,7 @@ fn answer(s: &mut Session, h: Handle, ask: Ask, i: Input) -> Result<bool> {
 
 /// The question `ask` about `h`.
 fn ask_prompt(s: &Session, h: Handle, ask: Ask) -> Prompt {
-    let d = s.doc().ok();
+    let d = s.try_doc();
     let kind = d.and_then(|d| d.entity(h)).map(|e| &e.kind);
     let at = kind.and_then(anchor);
     let text = kind.and_then(text_of);
