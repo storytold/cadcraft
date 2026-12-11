@@ -409,7 +409,9 @@ fn ole_picture<'a>(b: &mut Builder, ctx: &Ctx<'a>, u: &cadcraft_doc::Unknown) ->
     if ctx.d.rasters.is_empty() {
         return None;
     }
-    let at = u.tags.as_ptr() as usize;
+    // Where the tags and their last group live, and how many there are: a temporary copy of an object that took the
+    // address of an earlier one would have to match all three.
+    let at = (u.tags.as_ptr() as usize, u.tags.len(), u.tags.last().map_or(0, |t| t.value.as_ptr() as usize));
     let cached = b.ole_keys.borrow().get(&at).copied();
     let key = cached.unwrap_or_else(|| {
         let key = cadcraft_doc::ole_key(&u.tags);

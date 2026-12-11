@@ -97,6 +97,26 @@ fn clipboard_events_run_the_clipboard_commands() {
     assert!(app.session.prompt_text().contains("insertion point"));
 }
 
+/// Ctrl+V with a picture on the clipboard (a screenshot) is no `Paste` text event: it asks for an
+/// insertion point, in a drawing saved or not (the picture goes inside the drawing).
+#[test]
+fn a_clipboard_picture_asks_for_a_point_in_any_drawing() {
+    // The app sets this at start; the tests of this crate don't start it.
+    cadcraft_engine::cmd::file::set_image_decoder(|b| cadcraft_io::raster::decode(b).map_err(|e| e.to_string()));
+    let ctx = egui::Context::default();
+    let picture = || egui::Event::PasteImage(std::sync::Arc::new(egui::ColorImage::filled([4, 2], egui::Color32::RED)));
+    let frame = |app: &mut CadApp| {
+        ctx.begin_pass(egui::RawInput { events: vec![picture()], ..Default::default() });
+        cadcraft_ui_egui::menus::shortcuts(app, &ctx);
+        ctx.end_pass().textures_delta.clear();
+    };
+
+    let mut app = CadApp::new(Session::new(), Services::default());
+    frame(&mut app);
+    assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("pasteimage"));
+    assert!(app.session.prompt_text().contains("insertion point"));
+}
+
 /// (label, id, enabled) of the object snap menu's items (#393).
 fn snap_items(app: &CadApp) -> Vec<(String, String, bool)> {
     let mut out = Vec::new();
@@ -585,4 +605,35 @@ fn input_to_the_running_command_drops_a_held_paste() {
     frame(&mut app, vec![], 0.01);
     frame(&mut app, paste(), 0.01);
     assert_eq!(running(&app).as_deref(), Some("pasteclip"));
+}
+
+/// A menu Paste asks the window for the clipboard and holds. When the answer is a picture, it ends that wait: the wait's
+/// timeout must not run `pasteclip` over the picture's prompt.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_picture_that_answers_a_held_paste_is_not_pasted_over_when_the_wait_runs_out() {
+    cadcraft_engine::cmd::file::set_image_decoder(|b| cadcraft_io::raster::decode(b).map_err(|e| e.to_string()));
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let h = app.session.doc().unwrap().model.handles();
+    app.session.set_selection(h);
+    app.run("copyclip", json!({})).unwrap();
+    app.session.state_mut().unwrap().path = Some(std::env::temp_dir().join("cadcraft-paste-held.dwg").to_string_lossy().into_owned());
+    let ctx = egui::Context::default();
+    let mut now = 0.0;
+    let mut frame = |app: &mut CadApp, events: Vec<egui::Event>, dt: f64| {
+        now += dt;
+        ctx.begin_pass(egui::RawInput { events, time: Some(now), ..Default::default() });
+        cadcraft_ui_egui::menus::shortcuts(app, &ctx);
+        ctx.end_pass().textures_delta.clear();
+    };
+    let running = |app: &CadApp| app.session.running.as_ref().map(|r| r.id.clone());
+
+    app.start("pasteclip");
+    frame(&mut app, vec![], 0.01);
+    let picture = egui::Event::PasteImage(std::sync::Arc::new(egui::ColorImage::filled([4, 2], egui::Color32::RED)));
+    frame(&mut app, vec![picture], 0.01);
+    assert_eq!(running(&app).as_deref(), Some("pasteimage"));
+    frame(&mut app, vec![], 5.0);
+    assert_eq!(running(&app).as_deref(), Some("pasteimage"), "the picture's prompt is still there");
 }
