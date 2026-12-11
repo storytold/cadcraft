@@ -33,6 +33,7 @@ const RADIM: (&str, &str) = ("ACDB_RADIMOBJECTCONTEXTDATA_CLASS", "AcDbRadialDim
 const DMDIM: (&str, &str) = ("ACDB_DMDIMOBJECTCONTEXTDATA_CLASS", "AcDbDiametricDimensionObjectContextData");
 const ORDDIM: (&str, &str) = ("ACDB_ORDDIMOBJECTCONTEXTDATA_CLASS", "AcDbOrdinateDimensionObjectContextData");
 const MLEADER: (&str, &str) = ("ACDB_MLEADEROBJECTCONTEXTDATA_CLASS", "AcDbMLeaderObjectContextData");
+const LEADER: (&str, &str) = ("ACDB_LEADEROBJECTCONTEXTDATA_CLASS", "AcDbLeaderObjectContextData");
 
 /// The extension dictionary entry and the dictionary of contexts.
 const MANAGER_KEY: &str = "AcDbContextDataManager";
@@ -44,11 +45,12 @@ const MAX_CONTEXTS: usize = cadcraft_doc::MAX_SCALES;
 /// Whether `e` (in model space or a layout) is written with annotation scale contexts: annotative
 /// text, MText, dimensions and multileaders.
 pub(crate) fn has_contexts(e: &Entity) -> bool {
-    cadcraft_doc::is_annotative(e) && matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::Dimension(_) | EntityKind::MLeader(_))
+    cadcraft_doc::is_annotative(e)
+        && matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::Dimension(_) | EntityKind::MLeader(_) | EntityKind::Leader(_))
 }
 
 /// The scales `e` is written at (valid, each name once) and which of them is the default: the
-/// current annotation scale when `e` supports it, else its first.
+/// scale `e` marks default, else the current annotation scale when `e` supports it, else its first.
 pub(crate) fn scales(d: &Drawing, e: &Entity) -> (Vec<AnnoScale>, usize) {
     let mut out: Vec<AnnoScale> = Vec::new();
     for s in e.common.anno_scales.iter().filter(|s| s.is_valid() && !s.name.trim().is_empty()) {
@@ -57,7 +59,11 @@ pub(crate) fn scales(d: &Drawing, e: &Entity) -> (Vec<AnnoScale>, usize) {
         }
     }
     let current = d.current_anno_scale();
-    let default = out.iter().position(|s| s.name.eq_ignore_ascii_case(&current.name)).unwrap_or(0);
+    let default = out
+        .iter()
+        .position(|s| s.default)
+        .or_else(|| out.iter().position(|s| s.name.eq_ignore_ascii_case(&current.name)))
+        .unwrap_or(0);
     (out, default)
 }
 
@@ -174,6 +180,7 @@ fn class_of(e: &Entity) -> Option<(&'static str, &'static str)> {
         EntityKind::Text(_) => TEXT,
         EntityKind::MText(_) => MTEXT,
         EntityKind::MLeader(_) => MLEADER,
+        EntityKind::Leader(_) => LEADER,
         EntityKind::Dimension(dm) => match dm.kind {
             DimKind::Linear { .. } | DimKind::Aligned | DimKind::ArcLength => ALDIM,
             DimKind::Angular | DimKind::Angular3P => ANGDIM,
@@ -197,20 +204,18 @@ pub(crate) fn plan_one(
     blocks: Option<&[String]>,
     mut next: impl FnMut() -> String,
 ) -> Option<Obj> {
-    let (scales, default) = scales(d, e);
+    // The 290 flags are the contexts' own: an object with no default
+    // representation (no context marked) keeps none — forcing one would
+    // make it draw at unsupported scales where AutoCAD hides it.
+    let (scales, _default) = scales(d, e);
     let mut contexts = Vec::new();
     for (i, s) in scales.iter().enumerate() {
         let Some(scale) = scale_handle(&s.name) else { continue };
         let block = blocks.and_then(|b| b.get(i)).cloned();
-        contexts.push(Context { handle: String::new(), scale, factor: s.factor(), default: i == default, block });
+        contexts.push(Context { handle: String::new(), scale, factor: s.factor(), default: s.default, block });
     }
     if contexts.is_empty() {
         return None;
-    }
-    if !contexts.iter().any(|c| c.default)
-        && let Some(c) = contexts.first_mut()
-    {
-        c.default = true;
     }
     let own_xdict = xdict.is_none();
     let xdict = xdict.unwrap_or_else(&mut next);
@@ -221,9 +226,11 @@ pub(crate) fn plan_one(
     Some(Obj { xdict, own_xdict, manager, dict, contexts })
 }
 
-/// The factor `e` is written at (its default context's).
+/// The factor `e` is written at (its default context's; with no default
+/// representation, its first context's — the scale its groups are stored at,
+/// as the reader assumes).
 pub(crate) fn default_factor(o: &Obj) -> f64 {
-    o.contexts.iter().find(|c| c.default).map_or(1.0, |c| c.factor)
+    o.contexts.iter().find(|c| c.default).or_else(|| o.contexts.first()).map_or(1.0, |c| c.factor)
 }
 
 /// `AcadAnnotative` xdata marking an annotative object.
@@ -371,6 +378,27 @@ fn context_groups(out: &mut Vec<Tag>, d: &Drawing, e: &Entity, c: &Context, mlea
                 p(out, *code, *v, true);
             }
         }
+        EntityKind::Leader(ld) => {
+            // No AcDbLeaderObjectContextData marker: AutoCAD refuses it
+            // ("Missing DXF group code: 1"). Point count, points, x-direction,
+            // annotation-enabled, insertion offset, endpoint projection.
+            out.push(Tag::i(70, ld.vertices.len() as i64));
+            for v in &ld.vertices {
+                p(out, 10, *v, true);
+            }
+            let dir = ld
+                .vertices
+                .first()
+                .zip(ld.vertices.get(1))
+                .map(|(a, b)| *b - *a)
+                .filter(|d| d.len() > 1e-12)
+                .unwrap_or(cadcraft_geom::Vec3::new(1.0, 0.0, 0.0));
+            let dir = dir * (1.0 / dir.len().max(1e-12));
+            p(out, 11, dir, true);
+            out.push(Tag::i(290, 1));
+            p(out, 12, cadcraft_geom::Vec3::ZERO, true);
+            p(out, 13, cadcraft_geom::Vec3::ZERO, true);
+        }
         _ => {}
     }
 }
@@ -460,7 +488,7 @@ pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
     let mut found: Vec<(Handle, Handle)> = Vec::new();
     for s in secs.iter().filter(|s| s.name == "ENTITIES" || s.name == "BLOCKS") {
         each_record(s.tags, |kind, tags| {
-            if !matches!(kind, "TEXT" | "MTEXT" | "DIMENSION" | "ARC_DIMENSION" | "LARGE_RADIAL_DIMENSION" | "MULTILEADER") {
+            if !matches!(kind, "TEXT" | "MTEXT" | "DIMENSION" | "ARC_DIMENSION" | "LARGE_RADIAL_DIMENSION" | "MULTILEADER" | "LEADER") {
                 return;
             }
             let h = own(tags).iter().find(|t| t.code == 5).and_then(|t| key(&t.str()));
@@ -471,7 +499,7 @@ pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
     }
     for (h, xdict) in found {
         let Some(e) = d.entity(h) else { continue };
-        if !matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::Dimension(_) | EntityKind::MLeader(_)) {
+        if !matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::Dimension(_) | EntityKind::MLeader(_) | EntityKind::Leader(_)) {
             continue;
         }
         let dict = objs
@@ -488,13 +516,18 @@ pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
             let g = own(t);
             let scale = g.iter().find(|t| t.code == 340).and_then(|t| key(&t.str())).and_then(|s| scales.get(&s));
             let default = g.iter().find(|t| t.code == 290).is_some_and(|t| t.i64() != 0);
-            if let Some(s) = scale
-                && !list.iter().any(|(x, _)| x.name.eq_ignore_ascii_case(&s.name))
-            {
-                list.push((s.clone(), default));
-                let after = g.iter().position(|t| t.code == 340).map_or(&[][..], |i| g.get(i + 1..).unwrap_or(&[]));
-                if let Some(at) = context_anchor(e, after) {
-                    placed.push((s.name.clone(), s.factor(), at));
+            if let Some(s) = scale {
+                if let Some((_, flag)) = list.iter_mut().find(|(x, _)| x.name.eq_ignore_ascii_case(&s.name)) {
+                    *flag |= default;
+                } else {
+                    let mut s = s.clone();
+                    s.default = default;
+                    let (name, factor) = (s.name.clone(), s.factor());
+                    list.push((s, default));
+                    let after = g.iter().position(|t| t.code == 340).map_or(&[][..], |i| g.get(i + 1..).unwrap_or(&[]));
+                    if let Some(at) = context_anchor(e, after) {
+                        placed.push((name, factor, at));
+                    }
                 }
             }
         }

@@ -512,7 +512,7 @@ fn a_saved_drawing_reads_back_the_same() {
 fn made() -> Drawing {
     let mut d = Drawing::default();
     d.header.set_str("CANNOSCALE", "1:50");
-    let scales = vec![AnnoScale::new("1:1", 1.0, 1.0), AnnoScale::new("1:50", 1.0, 50.0)];
+    let scales = vec![AnnoScale::new("1:1", 1.0, 1.0), AnnoScale { default: true, ..AnnoScale::new("1:50", 1.0, 50.0) }];
     let common = Common { anno_scales: scales.clone(), ..Common::default() };
     let t = Text {
         insert: Vec3::ZERO,
@@ -649,10 +649,9 @@ fn hostile_contexts_do_not_panic() {
     }
 }
 
-/// A DWG keeps the objects' scales in CADCraft's own record, not in AutoCAD's contexts: the DWG
-/// bridge doesn't convert those yet (storytold/craft-libs#2005). The scales, the paper sizes and
-/// a turned text's rotation come back; the contexts' round trip through DWG follows with the
-/// bridge.
+/// A DWG keeps the objects' scales with their contexts: the bridge carries annotation
+/// scale contexts through to a DWG now (craft-libs#2005). The scales, the paper sizes and
+/// a turned text's rotation come back with the contexts in the DWG itself.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn text_mtext_and_dimensions_keep_their_scales_through_dwg() {
@@ -679,7 +678,7 @@ fn text_mtext_and_dimensions_keep_their_scales_through_dwg() {
     }
     let dxf = craft_dwg::dwg_to_dxf(&dwg).unwrap();
     let recs = records(&String::from_utf8_lossy(&dxf));
-    assert!(!recs.iter().any(|(k, _)| k.ends_with("OBJECTCONTEXTDATA_CLASS")), "no contexts in the DWG");
+    assert!(recs.iter().any(|(k, _)| k.ends_with("OBJECTCONTEXTDATA_CLASS")), "contexts in the DWG");
 }
 
 /// A drawing made in CADCraft with an annotative multileader (text 2.5 on paper, 1:1 and 1:10,
@@ -687,7 +686,7 @@ fn text_mtext_and_dimensions_keep_their_scales_through_dwg() {
 fn with_mleader() -> (Drawing, Handle) {
     let mut d = Drawing::default();
     d.header.set_str("CANNOSCALE", "1:10");
-    let common = Common { anno_scales: vec![AnnoScale::new("1:1", 1.0, 1.0), AnnoScale::new("1:10", 1.0, 10.0)], ..Common::default() };
+    let common = Common { anno_scales: vec![AnnoScale::new("1:1", 1.0, 1.0), AnnoScale { default: true, ..AnnoScale::new("1:10", 1.0, 10.0) }], ..Common::default() };
     let text = cadcraft_doc::MText {
         insert: Vec3::new(10.5, 10.1, 0.0),
         height: 2.5,
@@ -749,9 +748,8 @@ fn a_multileader_gets_its_context_data_at_each_scale() {
     assert!((x.arrow_size - y.arrow_size).abs() < 1e-9 && (x.dogleg - y.dogleg).abs() < 1e-9, "{y:?}");
 }
 
-/// A multileader's scales come back through DWG from CADCraft's own record (the DWG bridge
-/// doesn't convert contexts yet, storytold/craft-libs#2005), at its paper size; the DWG holds no
-/// multileader contexts.
+/// A multileader's scales come back through DWG with its contexts (the bridge carries
+/// annotation scale contexts now, craft-libs#2005), at its paper size.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_multileader_keeps_its_scales_through_dwg() {
@@ -765,7 +763,7 @@ fn a_multileader_keeps_its_scales_through_dwg() {
     let EntityKind::MLeader(m) = &e.kind else { panic!("multileader") };
     assert!((m.text.as_ref().unwrap().height - 2.5).abs() < 1e-9, "{m:?}");
     let text = String::from_utf8_lossy(&craft_dwg::dwg_to_dxf(&dwg).unwrap()).into_owned();
-    assert!(!records(&text).iter().any(|(k, _)| k == "ACDB_MLEADEROBJECTCONTEXTDATA_CLASS"), "no contexts in the DWG");
+    assert!(records(&text).iter().any(|(k, _)| k == "ACDB_MLEADEROBJECTCONTEXTDATA_CLASS"), "contexts in the DWG");
 }
 
 /// The fixture with AutoCAD's variable dictionary naming 1:10 as the current annotation scale.
@@ -782,10 +780,11 @@ fn with_current_scale() -> String {
 fn the_current_scale_is_autocad_s_and_saving_keeps_it_current() {
     let mut d = cadcraft_io::read_dxf(with_current_scale().as_bytes()).unwrap();
     assert_eq!(d.header.str("CANNOSCALE", ""), "1:10");
-    // Written at the current scale: the 1:10 context is the default one.
+    // Written at the object's own default representation (the file's 1:2 context): changing
+    // the current scale does not move an object's default.
     let text = save(&d);
     let got: Vec<(String, bool)> = contexts_of(&text, "30").into_iter().map(|c| (c.scale, c.default)).collect();
-    assert_eq!(got, [("1:2".to_string(), false), ("1:10".to_string(), true)]);
+    assert_eq!(got, [("1:2".to_string(), true), ("1:10".to_string(), false)]);
     // Changed in CADCraft, AutoCAD's variable says so too.
     d.header.set_str("CANNOSCALE", "1:2");
     let recs = records(&save(&d));
@@ -866,8 +865,8 @@ fn a_multileader_moved_at_one_scale_keeps_it_through_dxf() {
     }
 }
 
-/// A multileader moved at one scale alone is there again after a DWG round trip, carried by
-/// CADCraft's own record (the DWG bridge doesn't convert contexts yet, storytold/craft-libs#2005).
+/// A multileader moved at one scale alone is there again after a DWG round trip, carried
+/// by its contexts (the bridge carries annotation scale contexts now, craft-libs#2005).
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_multileader_moved_at_one_scale_keeps_it_through_dwg() {

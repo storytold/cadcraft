@@ -5,7 +5,8 @@
 //! object (text, MText, dimension, multileader, hatch, block reference) stores its size as it
 //! should measure on paper and the set of scales it supports ([`Common::anno_scales`]); in a view
 //! it draws at paper size × that view's annotation scale, and only in views whose scale it
-//! supports unless `ANNOALLVISIBLE` is 1. Model space is seen at `CANNOSCALE`, a layout viewport
+//! supports unless it has a default representation ([`AnnoScale::default`], drawn at its own
+//! scale) or `ANNOALLVISIBLE` is 1. Model space is seen at `CANNOSCALE`, a layout viewport
 //! at its viewport scale, and paper space itself at 1:1.
 //!
 //! An object supporting several scales can sit somewhere else at one of them ([`AnnoMove`]): its
@@ -25,6 +26,11 @@ pub struct AnnoScale {
     pub name: String,
     pub paper_units: f64,
     pub drawing_units: f64,
+    /// This entry is the object's default representation (the context leaf AutoCAD marks
+    /// default, DXF 290): the view it draws at when the view's scale is not among its scales.
+    /// Meaningless in a drawing's scale list, where it is always false.
+    #[serde(default)]
+    pub default: bool,
 }
 
 /// The most scales a drawing's list or one object holds (hostile files and parameters).
@@ -32,7 +38,7 @@ pub const MAX_SCALES: usize = 1000;
 
 impl AnnoScale {
     pub fn new(name: &str, paper_units: f64, drawing_units: f64) -> Self {
-        AnnoScale { name: name.to_string(), paper_units, drawing_units }
+        AnnoScale { name: name.to_string(), paper_units, drawing_units, default: false }
     }
     /// The 1:1 scale.
     pub fn unit() -> Self {
@@ -104,7 +110,13 @@ pub struct AnnoMove {
 pub fn can_be_annotative(k: &EntityKind) -> bool {
     matches!(
         k,
-        EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::Dimension(_) | EntityKind::MLeader(_) | EntityKind::Hatch(_) | EntityKind::Insert(_)
+        EntityKind::Text(_)
+            | EntityKind::MText(_)
+            | EntityKind::Dimension(_)
+            | EntityKind::MLeader(_)
+            | EntityKind::Leader(_)
+            | EntityKind::Hatch(_)
+            | EntityKind::Insert(_)
     )
 }
 
@@ -114,13 +126,15 @@ pub fn is_annotative(e: &Entity) -> bool {
 }
 
 /// Make `e` annotative (supporting `current` when it supports no scale yet) or not. Kinds that
-/// can't be annotative are left alone.
+/// can't be annotative are left alone. The scale given is the object's default representation.
 pub fn set_annotative(e: &mut Entity, on: bool, current: &AnnoScale) {
     if !on {
         e.common.anno_scales.clear();
         e.common.anno_moves.clear();
     } else if can_be_annotative(&e.kind) && e.common.anno_scales.is_empty() {
-        e.common.anno_scales.push(current.clone());
+        let mut scale = current.clone();
+        scale.default = true;
+        e.common.anno_scales.push(scale);
     }
 }
 
@@ -144,6 +158,10 @@ impl Common {
     /// Whether these properties list the scale named `name`.
     pub fn supports_scale(&self, name: &str) -> bool {
         self.anno_scales.iter().any(|s| s.name.eq_ignore_ascii_case(name))
+    }
+    /// The object's default representation scale (the first scale marked default), if any.
+    pub fn default_scale(&self) -> Option<&AnnoScale> {
+        self.anno_scales.iter().find(|s| s.default)
     }
     /// How far the object sits from its shared position at the scale named `name`.
     pub fn moved_at(&self, name: &str) -> Vec2 {
@@ -218,7 +236,8 @@ pub fn is_position_grip(k: &EntityKind, index: usize) -> bool {
 }
 
 /// How `e` draws in a view whose annotation scale is `view` (drawing units per paper unit). An
-/// object that doesn't support the view's scale shows at its first scale when `all_visible`.
+/// object that doesn't support the view's scale shows at its default representation (the scale
+/// marked [`AnnoScale::default`]) when it has one, else at its first scale when `all_visible`.
 pub fn anno_draw(e: &Entity, view: f64, all_visible: bool) -> AnnoDraw {
     if !is_annotative(e) {
         return AnnoDraw::Plain;
@@ -226,6 +245,9 @@ pub fn anno_draw(e: &Entity, view: f64, all_visible: bool) -> AnnoDraw {
     if e.common.supports_factor(view) {
         let factor = if view.is_finite() && view > 0.0 { view } else { 1.0 };
         return AnnoDraw::Scaled { factor, by: e.common.moved_at_factor(view) };
+    }
+    if let Some(s) = e.common.default_scale() {
+        return AnnoDraw::Scaled { factor: s.factor(), by: e.common.moved_at(&s.name) };
     }
     match e.common.anno_scales.first() {
         Some(s) if all_visible => AnnoDraw::Scaled { factor: s.factor(), by: e.common.moved_at(&s.name) },
@@ -412,5 +434,64 @@ impl Drawing {
             EntityKind::Insert(ins) => self.block(&ins.block).is_some_and(|b| b.annotative),
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{EntityKind, HAlign, Handle, Text, VAlign};
+
+    fn text(scales: Vec<AnnoScale>) -> Entity {
+        let mut e = Entity::new(
+            Handle(1),
+            EntityKind::Text(Text {
+                insert: cadcraft_geom::Vec3::ZERO,
+                align_pt: None,
+                height: 1.0,
+                value: "x".into(),
+                rotation: 0.0,
+                width_factor: 1.0,
+                oblique: 0.0,
+                style: "Standard".into(),
+                halign: HAlign::Left,
+                valign: VAlign::Baseline,
+                backwards: false,
+                upside_down: false,
+            }),
+        );
+        e.common.anno_scales = scales;
+        e
+    }
+
+    fn scale(name: &str, drawing_units: f64, default: bool) -> AnnoScale {
+        AnnoScale { name: name.into(), paper_units: 1.0, drawing_units, default }
+    }
+
+    /// An annotative object whose only scale is not the view's and which carries no default
+    /// representation is hidden when ANNOALLVISIBLE is 0, and shows at its first scale when 1.
+    #[test]
+    fn an_object_without_a_default_representation_hides_at_another_scale() {
+        let e = text(vec![scale("1:48", 48.0, false)]);
+        assert_eq!(anno_draw(&e, 1.0, false), AnnoDraw::Hidden);
+        assert_eq!(anno_draw(&e, 1.0, true), AnnoDraw::Scaled { factor: 48.0, by: Vec2::ZERO });
+        assert_eq!(anno_draw(&e, 48.0, false), AnnoDraw::Scaled { factor: 48.0, by: Vec2::ZERO });
+    }
+
+    /// With a default representation the object draws at that scale in a view of another
+    /// scale, even with ANNOALLVISIBLE 0; a view at a supported scale still wins.
+    #[test]
+    fn a_default_representation_draws_at_another_scale() {
+        let e = text(vec![scale("1:96", 96.0, false), scale("1:48", 48.0, true)]);
+        assert_eq!(anno_draw(&e, 1.0, false), AnnoDraw::Scaled { factor: 48.0, by: Vec2::ZERO });
+        assert_eq!(anno_draw(&e, 96.0, false), AnnoDraw::Scaled { factor: 96.0, by: Vec2::ZERO });
+    }
+
+    /// Making an object annotative marks the current scale its default representation.
+    #[test]
+    fn set_annotative_marks_the_current_scale_default() {
+        let mut e = text(vec![]);
+        set_annotative(&mut e, true, &scale("1:50", 50.0, false));
+        assert!(e.common.default_scale().is_some_and(|s| s.name == "1:50" && s.factor() == 50.0));
     }
 }

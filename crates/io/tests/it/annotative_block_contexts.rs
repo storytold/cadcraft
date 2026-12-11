@@ -418,13 +418,14 @@ fn kept_contexts(d: &Drawing) -> Vec<(f64, f64)> {
     d.foreign.objects.iter().filter(|o| o.kind == "ACDB_BLKREFOBJECTCONTEXTDATA_CLASS").map(|o| (num(o, 50), num(o, 41))).collect()
 }
 
-/// A DWG save leaves the reference's contexts out, and the block's annotative flag with them:
-/// the DWG bridge doesn't convert block reference contexts yet (storytold/craft-libs#2005), and
-/// the flag without them would have AutoCAD scale the reference by the annotation scale once
-/// more. The reference comes back at its own scale; DXF keeps both.
+/// A DWG save keeps the reference's contexts and the block's annotative flag with them:
+/// the bridge carries annotation scale contexts through to a DWG now (craft-libs#2005 was
+/// the DWG reader reading them back as zeros), so neither is left out any more. (It was:
+/// the flag without its contexts would have AutoCAD scale the reference by the annotation
+/// scale once more.)
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn a_dwg_save_leaves_the_reference_s_contexts_out() {
+fn a_dwg_save_keeps_the_reference_s_contexts() {
     cadcraft_io::dwg_worker::allow_in_process();
     let d = read();
     let r = Handle::parse_hex("40").unwrap();
@@ -433,9 +434,13 @@ fn a_dwg_save_leaves_the_reference_s_contexts_out() {
         _ => f64::NAN,
     };
     let back = cadcraft_io::read(&cadcraft_io::write(&d, "x.dwg").unwrap(), "x.dwg").unwrap();
-    assert!(kept_contexts(&back).is_empty(), "{:?}", kept_contexts(&back));
+    let (mut want, mut got) = (kept_contexts(&d), kept_contexts(&back));
+    want.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    got.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    assert_eq!(got, want, "contexts kept with their rotations and scales");
     assert!((scale(&back) - scale(&d)).abs() < 1e-9, "{} vs {}", scale(&back), scale(&d));
-    assert!(!kept_contexts(&read_dxf(write_dxf(&d).as_bytes()).unwrap()).is_empty(), "DXF keeps them");
+    assert!(back.block("SIGN").is_some_and(|b| b.annotative), "the block keeps its annotative flag");
+    assert_eq!(kept_contexts(&read_dxf(write_dxf(&d).as_bytes()).unwrap()), kept_contexts(&d), "DXF keeps them too");
 }
 
 /// Every written ACDB_ANNOTATIONSCALES dictionary entry names a written context, and every
@@ -779,4 +784,80 @@ fn a_reference_moved_only_in_elevation_takes_its_contexts_along_at_their_own_hei
     let again = write_dxf(&read_dxf(written.as_bytes()).unwrap());
     let h = context_heights(&again);
     assert!(near(&h, "1:5", 3.0) && near(&h, "1:1", 5.0), "{h:?}");
+}
+
+/// A pre-2007 block record carries its insertion units only in the ACAD
+/// `DesignCenter Data` xdata `{1070 1, 1070 <units>}`. Reading it (even
+/// beside a zero group 70) keeps the units through a save: left at 0, each
+/// save regenerates the list's second 1070 as 0 (corpus toh_CIV-05095:
+/// {1, 1} -> {1, 0}).
+#[test]
+fn pre2007_block_units_come_from_designcenter_xdata_and_survive_a_save() {
+    const SRC: &str = "
+0 SECTION
+2 HEADER
+9 $ACADVER
+1 AC1018
+0 ENDSEC
+0 SECTION
+2 TABLES
+0 TABLE
+2 BLOCK_RECORD
+5 1
+330 0
+100 AcDbSymbolTable
+70 1
+0 BLOCK_RECORD
+5 1F
+330 1
+100 AcDbSymbolTableRecord
+100 AcDbBlockTableRecord
+2 MILLIM
+340 0
+70 0
+1001 ACAD
+1000 DesignCenter Data
+1002 {
+1070 1
+1070 4
+1002 }
+0 ENDTAB
+0 ENDSEC
+0 SECTION
+2 BLOCKS
+0 BLOCK
+5 20
+330 1F
+100 AcDbEntity
+8 0
+100 AcDbBlockBegin
+2 MILLIM
+70 0
+10 0
+20 0
+30 0
+3 MILLIM
+1
+0 ENDBLK
+5 22
+330 1F
+100 AcDbEntity
+8 0
+100 AcDbBlockEnd
+0 ENDSEC
+0 EOF
+";
+    let d = read_dxf(dxf(SRC).as_bytes()).unwrap();
+    assert_eq!(d.block("MILLIM").unwrap().units, 4, "units decoded from DesignCenter xdata");
+    let text = write_dxf(&d);
+    let recs = records(&text);
+    let (_, rec) = recs.iter().find(|(k, t)| k == "BLOCK_RECORD" && get(t, 2) == Some("MILLIM")).unwrap();
+    let dc: Vec<&str> = rec
+        .iter()
+        .filter(|(c, _)| *c == 1070)
+        .map(|(_, v)| v.as_str())
+        .collect();
+    assert_eq!(dc, ["1", "4"], "the written DesignCenter list keeps the units: {rec:?}");
+    let again = read_dxf(text.as_bytes()).unwrap();
+    assert_eq!(again.block("MILLIM").unwrap().units, 4, "and stays decoded after the save");
 }

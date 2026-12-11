@@ -25,8 +25,8 @@ mod tables;
 mod text;
 
 use document::{
-    HandlePolicy, append, apply_sortents, count_skipped, drop_followed_attrib_layers, dropped_paper_views, out_of_memory, outside_sections,
-    parse_entities, place_blocks, place_entities, read_blocks, read_objects, setup_layouts,
+    HandlePolicy, append, apply_sortents, count_skipped, drop_followed_attrib_layers, dropped_paper_views, out_of_memory,
+    outside_sections, parse_entities, place_blocks, place_entities, read_blocks, read_objects, setup_layouts,
 };
 #[cfg(test)]
 use entities::acad_table;
@@ -328,6 +328,20 @@ fn read_budgeted(
     // Annotation scale contexts, after CADCraft's own record (they are newer when AutoCAD edited
     // the file since).
     crate::dxf_anno::resolve(&secs, &mut d);
+    // A DWG carries ANNOALLVISIBLE per space in its binary layout records, which the bridge DXF
+    // cannot express: drawings AutoCAD saved with it off (the usual case for plotted drawings)
+    // hide annotative objects that neither support CANNOSCALE nor carry a default
+    // representation, where the template default above would show them. When the bridge DXF
+    // carried the variable (or CADCraft's own annotation record), it has been applied already.
+    if from_dwg {
+        let carried = secs.iter().any(|s| {
+            (s.name == "HEADER" && s.tags.iter().any(|t| t.code == 9 && t.str().trim_start_matches('$').eq_ignore_ascii_case("ANNOALLVISIBLE")))
+                || (s.name == "OBJECTS" && s.tags.iter().any(|t| t.code == 3 && t.str().trim().eq_ignore_ascii_case(crate::dxf_ext::ANNOTATION_KEY)))
+        });
+        if !carried {
+            d.header.set_i64("ANNOALLVISIBLE", 0);
+        }
+    }
     // Keep handles unique against the header's seed.
     let seed = d.header.str("HANDSEED", "");
     if let Some(h) = own_seed.or_else(|| Handle::parse_hex(&seed)) {
@@ -401,7 +415,7 @@ fn remember_text_fits(d: &mut Drawing) {
             EntityKind::Insert(i) => i.attribs.iter().map(|a| &a.text).collect(),
             _ => continue,
         };
-        if texts.iter().any(|t| matches!(t.halign, HAlign::Aligned | HAlign::Fit)) {
+        if texts.iter().any(|t| t.align_pt.is_some()) {
             fits.insert(e.handle, texts.into_iter().map(|t| (t.clone(), d.text_style(&t.style).cloned().unwrap_or_default())).collect());
         }
     }
