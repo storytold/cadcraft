@@ -63,6 +63,88 @@ way. Nothing can stop such a routine by hand, so one that takes more than 500 mi
 with an error, as a programmatic call does. In the window, a script holds the window until it
 ends, its routines included.
 
+### DCL dialogs
+
+`(load_dialog "name")` loads a DCL file under the same file-access rules as `load`. A rejected
+file returns a negative integer; exhausting the run's text budget raises a Lisp error. Neither
+adds a handle. `new_dialog`
+prepares one definition, `start_dialog` shows it, and `action_tile`, `get_tile`, `set_tile` and
+`mode_tile` run its actions and read or change its tiles: mode 0 enables a tile, 1 disables it,
+and 2, 3 and 4 focus, select or highlight it. A tile the file declares `is_enabled = false;`
+starts disabled, as do its children, until `mode_tile` enables it.
+
+While a form is showing it owns the drawing input. Other app windows are drawn disabled, so
+they change neither the drawing, the selection nor the session settings, and they work again
+when the form ends. `ssget` still reads a selection a mode or a preselection gives it, but one
+that would ask the user to select objects fails with a catchable error — "ssget cannot ask for a
+selection while a DCL dialog is active" — instead of waiting for a selection the form cannot
+deliver.
+
+A form needs the desktop window. A headless session (the CLI, a headless MCP server, or a Lisp
+library caller) refuses `start_dialog` with the catchable error "a dialog needs the CADCraft
+desktop window", so a typed line cannot leave an invisible form waiting for input. The script and
+blocking-call refusals keep their own messages.
+
+Radio buttons that share one direct parent tile form a group: a radio row or column, or a plain
+row or column, boxed or not. One button is on at a time. A button starts on only with the value
+`1`; if a file starts more than one on, the last in source order stays on. A keyed parent holds
+the selected button's key. `set_tile` on a button with `1` (or `true`) selects it, `0` (or
+`false`) clears it, and on the parent's key selects the button that key names. A disabled button
+or group takes no change. The desktop draws and operates the buttons; a button's own action runs,
+otherwise its group's action runs with `$key` set to the group's key and `$value` to the chosen
+button's key.
+
+An image button is drawn like an image tile and can receive a slide through `start_image`,
+`slide_image` and `end_image`. A click or a double-click, or Space while it has keyboard focus,
+runs its action with `$key`, `$value`, `$x`, `$y` (its position in the tile's picture units, zero
+based) and `$reason` (1 for a click or Space, 4 for a double-click). `mode_tile` and a disabled
+parent stop it taking input.
+
+The form's default button is the tile with `is_default = true`; without one, it is the standard OK
+button (`ok_button`, including the OK inside `ok_only` and the `ok_cancel` family). Enter presses a
+focused button, and otherwise presses the default button. Enter on a focused list row selects that
+row as a click does, with the same multi-select handling; with `allow_accept = true` it then
+presses the default button. In an `edit_box` Enter commits the field; with `allow_accept = true` it
+then presses the default button. A `popup_list` or `image_button` with `allow_accept = true` does
+the same. A double-click on a list box or image button commits it and presses the default button
+only when the tile has `allow_accept = true`, and never in a `multiple_select` list box; without
+that it only runs the tile's own action. If the form has no default button, or it is disabled,
+Enter does nothing. Escape presses
+the tile with `is_cancel = true`, otherwise the
+standard cancel button (including the Cancel inside `ok_cancel`), otherwise `ok_only`'s OK; without
+a cancel button, or with it disabled, Escape stops the routine as before. An open drop-down takes
+its own Enter and Escape first. When a cancel button's action does not close the form, the form
+closes with status 0 after the whole action, including any prompt inside it. A status the action
+sets itself wins.
+
+A label's `&` marks a keyboard shortcut letter and is not shown: `&Next` shows `Next`, and `&&`
+shows one `&`. A lone or trailing `&` before a space stays as written. The marker is hidden for
+compatibility only; it installs no keyboard shortcut yet. The stored tile value that Lisp reads
+or writes keeps the marker.
+
+An omitted `is_default` or `is_cancel` keeps the standard OK or cancel fallback. An explicit
+`is_default = false` or `is_cancel = false` on that standard button opts it out; a file prototype
+may inherit the explicit false.
+
+A definition built on others (`name : base { }`) that lists no tiles of its own takes the child
+tiles of the first base that has any. When the file lists those tiles, `name` is a cluster like
+that base, so `: name { }` cannot refer to it.
+
+A script cannot run while a form waits for a tile: it returns an error that a dialog is waiting
+instead of silently discarding its input. A script still answers a callback's own prompts: a
+space ends each answer, and only `(getstring T)` takes the rest of the line. Outside a string
+answer, a parenthesized form stays one answer, as elsewhere in a script. Scripts run normally
+after the form closes. Point modifiers (`from`, `m2p`, point filters, snap overrides, `<angle`)
+don't apply while a callback asks for input.
+
+A form sizes to its content, up to the main window less a small margin, and scrolls inside when
+the content is bigger. The title bar and frame stay inside the main window, so every control,
+including a tall form's exit buttons after scrolling, remains reachable.
+
+A DCL file may end with a DOS end byte (`0x1A`) followed only by spaces, tabs, line ends, NULs or
+more end bytes, in an included file too. A backslash before a character that is not one of the
+known escapes is kept as written inside a quoted string.
+
 ## The language
 
 Integers are 32-bit and wrap as AutoLISP's do; any real makes arithmetic real. A whole number

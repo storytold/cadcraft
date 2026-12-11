@@ -58,6 +58,8 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         return;
     };
     let t = Tokens::get();
+    // A DCL dialog owns the input: read no click or key, submit nothing, keep the draft.
+    let modal = app.session.dialog_active();
     let mt = &ed.mtext;
     let drawing = app.session.state().ok().map(|st| st.uid);
     let kept = ctx.data_mut(|d| d.get_temp::<State>(state_id())).filter(|st| st.key == ed.key && st.drawing == drawing);
@@ -105,6 +107,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         .order(egui::Order::Foreground)
         .fixed_pos(pos2(x, y))
         .show(ctx, |ui| {
+            crate::dialogs::disable_while_dialog(app, ui);
             egui::Frame::NONE
                 .fill(t.panel)
                 .stroke(Stroke::new(1.0, t.accent))
@@ -134,7 +137,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
                         s.store(ui.ctx(), edit_id());
                         st.focused = true;
                     }
-                    if out.response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    if !modal && out.response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                         done = Done::Ok;
                     }
                     if let EditorKind::Dimension { measured } = &ed.kind {
@@ -142,10 +145,10 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
                     }
                 });
         });
-    let outside = ctx.input(|i| i.pointer.primary_pressed() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p)));
-    if crate::framework::escape_pressed(ctx) {
+    let outside = !modal && ctx.input(|i| i.pointer.primary_pressed() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p)));
+    if !modal && crate::framework::escape_pressed(ctx) {
         done = Done::Cancel;
-    } else if armed && outside {
+    } else if !modal && armed && outside {
         done = Done::Ok;
     }
     match done {

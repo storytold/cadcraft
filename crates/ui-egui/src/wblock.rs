@@ -171,6 +171,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         .default_pos(ctx.content_rect().center())
         .min_width(420.0)
         .show(ctx, |ui| {
+            crate::dialogs::disable_while_dialog(app, ui);
             ui.set_max_width(480.0);
 
             // ── Source ──────────────────────────────────────────────────────

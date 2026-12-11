@@ -203,6 +203,10 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     if app.recovery.items.is_empty() {
         return;
     }
+    // A DCL form that opened while this was up owns the input: this waits behind it, unanswered.
+    if app.session.dialog_active() {
+        return;
+    }
     let t = Tokens::get();
     let mut open = None;
     let mut discard = None;

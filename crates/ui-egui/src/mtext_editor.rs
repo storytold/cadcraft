@@ -108,6 +108,8 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         return;
     };
     let t = Tokens::get();
+    // A DCL dialog owns the input: read no key, submit nothing, keep the draft.
+    let modal = app.session.dialog_active();
     let (rect, scale) = app.canvas.xf.map_or((ctx.content_rect(), 20.0), |x| (x.rect, x.scale.max(1e-6)));
     let target = (mt.insert, mt.contents.clone());
     let kept = ctx.data_mut(|d| d.get_temp::<State>(state_id())).filter(|st| st.target.as_ref() == Some(&target));
@@ -139,6 +141,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     let mut done = Done::No;
     let top_start = pos.y - st.top;
     egui::Area::new(egui::Id::unique("mtext_editor_area")).order(egui::Order::Foreground).fixed_pos(pos2(pos.x, top_start)).show(ctx, |ui| {
+        crate::dialogs::disable_while_dialog(app, ui);
         egui::Frame::NONE.fill(t.panel).stroke(Stroke::new(1.0, t.accent)).inner_margin(egui::Margin::same(0)).show(ui, |ui| {
             ui.set_width(width);
             let y0 = ui.cursor().top();
@@ -159,10 +162,13 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
             });
         });
     });
-    if crate::framework::escape_pressed(ctx) {
-        done = Done::Cancel;
-    } else if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter)) {
-        done = Done::Ok;
+    // The form keeps the draft; its own Escape or Enter belongs to the dialog.
+    if !modal {
+        if crate::framework::escape_pressed(ctx) {
+            done = Done::Cancel;
+        } else if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter)) {
+            done = Done::Ok;
+        }
     }
     match done {
         Done::No => {
@@ -420,10 +426,16 @@ fn formatting_button(ui: &mut egui::Ui, icon: FormattingIcon, label: &str, selec
 /// The MTEXT toolbar's height field. It has no visible caption, so the AccessKit label carries
 /// the meaning of its hover tooltip; a tooltip alone leaves an unnamed spin button.
 fn height_field(ui: &mut egui::Ui, height: &mut f64, base_h: f64) -> bool {
-    ui.add(egui::DragValue::new(height).speed(base_h * 0.02).range(base_h * 0.05..=base_h * 50.0).max_decimals(4))
-        .on_hover_text(crate::tl!("Text height"))
-        .accessible_name(crate::tl!("Text height"))
-        .changed()
+    ui.add(
+        egui::DragValue::new(height)
+            .speed(base_h * 0.02)
+            .range(base_h * 0.05..=base_h * 50.0)
+            .clamp_existing_to_range(ui.is_enabled())
+            .max_decimals(4),
+    )
+    .on_hover_text(crate::tl!("Text height"))
+    .accessible_name(crate::tl!("Text height"))
+    .changed()
 }
 
 /// The MTEXT Diameter button. U+2300 is absent from every bundled face (including the

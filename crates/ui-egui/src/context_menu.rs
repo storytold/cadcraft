@@ -264,7 +264,11 @@ pub fn command_entries(app: &CadApp) -> Option<Vec<Vec<Entry>>> {
     let recent: Vec<Entry> = app.cmd.recent_input.iter().rev().take(RECENT).map(|t| typed(t, format!("{TYPE}{t}"))).collect();
     push(&mut groups, sub("Recent Input", recent).into_iter().collect());
     push(&mut groups, prompt.keywords.iter().map(|k| typed(k, format!("{KEYWORD}{k}"))).collect());
-    if cadcraft_engine::pointmod::accepts(&prompt) {
+    // A form's callback takes no object snap override and no view command: ZOOM and PAN are
+    // refused, point modifiers do not apply, and the text of an item is typed as the callback's
+    // answer (Pan and Zoom clear the half-typed answer first).
+    let modal = app.session.dialog_active();
+    if cadcraft_engine::pointmod::accepts(&prompt) && !modal {
         let mut snaps = Vec::new();
         for g in snap_entries(app) {
             for e in g {
@@ -280,7 +284,9 @@ pub fn command_entries(app: &CadApp) -> Option<Vec<Vec<Entry>>> {
     };
     let pan = view("Pan", &["pan.left", "pan.right", "pan.up", "pan.down"]);
     let zoom = view("Zoom", &["zoom.extents", "zoom.all", "zoom.previous", "zoom.in", "zoom.out"]);
-    push(&mut groups, pan.into_iter().chain(zoom).collect());
+    if !modal {
+        push(&mut groups, pan.into_iter().chain(zoom).collect());
+    }
     Some(groups)
 }
 
@@ -352,7 +358,10 @@ const OSNAP_SETTINGS: &str = "dsettings";
 /// Points, Point Filters, the snap modes, None and Osnap Settings. An item's id is the text it
 /// types; the modifiers are only available at a point prompt.
 pub fn snap_entries(app: &CadApp) -> Vec<Vec<Entry>> {
-    let on = app.session.current_prompt().is_some_and(|p| cadcraft_engine::pointmod::accepts(&p));
+    // Nothing is enabled while a form is open: a form's callback takes no point modifier, and the
+    // text of an item would be typed as the callback's answer.
+    let modal = app.session.dialog_active();
+    let on = !modal && app.session.current_prompt().is_some_and(|p| cadcraft_engine::pointmod::accepts(&p));
     let typed = |label: &str, id: &str| Entry::Item { label: label.into(), id: id.into(), shortcut: None, enabled: on };
     let name = |m: u32| mode::ALL.iter().find(|(b, _)| *b == m).map_or("", |(_, n)| *n);
     let mut groups = vec![vec![
@@ -363,7 +372,7 @@ pub fn snap_entries(app: &CadApp) -> Vec<Vec<Entry>> {
     ]];
     groups.extend(SNAP_GROUPS.iter().map(|g| g.iter().map(|(m, id)| typed(name(*m), id)).collect()));
     groups.push(vec![typed("None", "_non")]);
-    groups.push(vec![Entry::Item { label: "Osnap Settings...".into(), id: OSNAP_SETTINGS.into(), shortcut: None, enabled: true }]);
+    groups.push(vec![Entry::Item { label: "Osnap Settings...".into(), id: OSNAP_SETTINGS.into(), shortcut: None, enabled: !modal }]);
     groups
 }
 

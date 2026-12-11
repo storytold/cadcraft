@@ -224,10 +224,15 @@ fn run_now(app: &mut CadApp, p: Pending) {
     app.paste.running = true;
     match p.line {
         Some(line) => {
-            app.cmdline(&line);
+            // A paste typed before a form opened is not the form's answer.
+            if app.session.dialog_active() {
+                app.session.echo("Paste cancelled: a DCL dialog is open.");
+            } else {
+                app.cmdline(&line);
+            }
         }
         None => {
-            app.cmd.buffer.clear();
+            crate::menus::clear_typed_before(app, p.id);
             app.start(p.id);
         }
     }

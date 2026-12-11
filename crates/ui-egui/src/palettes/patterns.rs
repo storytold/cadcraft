@@ -166,6 +166,11 @@ pub fn menu(ui: &mut egui::Ui, current: &str, d: &cadcraft_doc::Drawing) -> Opti
 /// HATCHEDIT's pattern prompt): a click enters the pattern's name at the prompt.
 pub fn prompt_picker(app: &mut CadApp, ctx: &egui::Context) {
     let Some(Picker::HatchPattern(current)) = app.session.current_prompt().and_then(|p| p.picker) else { return };
+    // A routine can leave HATCH at its prompt and open a DCL form: the form owns the input, and
+    // the picker waits behind it.
+    if app.session.dialog_active() {
+        return;
+    }
     let filter_id = egui::Id::unique("hatch_pattern_filter");
     let mut filter: String = ctx.data_mut(|d| d.get_temp(filter_id)).unwrap_or_default();
     let mut chosen = None;
@@ -192,5 +197,34 @@ pub fn prompt_picker(app: &mut CadApp, ctx: &egui::Context) {
         if let Err(e) = app.session.input(Input::Text(name)) {
             app.session.echo(e.to_string());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{CadApp, Services};
+    use cadcraft_engine::Session;
+    use serde_json::json;
+
+    /// HATCH's pattern picker is a window of its own. A routine can leave HATCH waiting at its
+    /// prompt and open a DCL form. While the form is open, the picker is not drawn, so neither its
+    /// search box nor a swatch reaches HATCH or the form.
+    #[test]
+    fn the_pattern_picker_waits_behind_a_form() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.execute("rectang", &json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap();
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
+        let shown = |app: &mut CadApp| {
+            for _ in 0..2 {
+                let raw = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+                let mut out = ctx.run_ui(raw, |ui| super::prompt_picker(app, ui.ctx()));
+                out.textures_delta.clear();
+            }
+            ctx.memory(|m| m.areas().visible_layer_ids().iter().any(|l| l.id == egui::Id::unique("Hatch Pattern")))
+        };
+        let _form = crate::test_form::open_after(&mut app, "(command \"_.HATCH\")");
+        assert!(app.session.current_prompt().and_then(|p| p.picker).is_some(), "HATCH waits at its prompt");
+        assert!(!shown(&mut app), "not drawn while the form is open");
     }
 }

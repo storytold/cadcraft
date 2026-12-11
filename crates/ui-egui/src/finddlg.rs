@@ -179,6 +179,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         .default_width(480.0)
         .default_height(400.0)
         .show(ctx, |ui| {
+            crate::dialogs::disable_while_dialog(app, ui);
             egui::Grid::new("find_fields").num_columns(2).spacing(egui::vec2(10.0, 6.0)).show(ui, |ui| {
                 ui.label(crate::tl!("Find what:"));
                 let r = ui.add(egui::TextEdit::singleline(&mut st.find).desired_width(f32::INFINITY).hint_text(crate::tl!("Text to find")));

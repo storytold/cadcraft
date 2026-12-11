@@ -8,7 +8,7 @@ use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, set_io, set_write_as};
 use cadcraft_engine::doc::{Common, EntityKind, RawTag, Space, Unknown};
 use cadcraft_ui_egui::save_changed::Choice;
-use cadcraft_ui_egui::{CadApp, Services, closing, menus, save_loss};
+use cadcraft_ui_egui::{CadApp, Services, autosave, closing, menus, save_changed, save_loss};
 use serde_json::json;
 
 /// The same hooks the other modules of this binary install, so whichever runs first, reading and
@@ -203,4 +203,173 @@ fn overwrite_never_writes_to_a_file_the_question_did_not_name() {
     assert_eq!(on_disk(&other), elsewhere, "the drawing's new file was not named in the question");
     assert_eq!(on_disk(&path), THEIRS, "the file it named is no longer the drawing's");
     assert!(dirty(&app), "the drawing keeps its changes");
+}
+
+/// A DCL form owns the input: the engine refuses a save then, and a question about the file
+/// would open above the form and take its clicks. File ▸ Save (Ctrl+S) and Save As onto the same
+/// file ask nothing and change nothing on disk.
+#[test]
+fn a_save_during_a_dcl_form_asks_nothing() {
+    let dir = Folder::new("disk-form");
+    let target = dir.path_str("plan.dxf");
+    let services = Services { pick_save: Some(Box::new(move |_| Some(target.clone()))), ..Services::default() };
+    let (mut app, path) = opened(&dir, "plan.dxf", services);
+    std::fs::write(&path, THEIRS).expect("another program saves");
+    open_form(&mut app, &dir);
+    for id in ["qsave", "ui.saveas"] {
+        menus::activate(&mut app, id);
+        assert!(app.save_changed.is_none() && app.save_loss.is_none(), "{id}: no question above the form");
+        assert!(app.session.dialog_active(), "{id}: the form stays open");
+    }
+    assert_eq!(on_disk(&path), THEIRS);
+}
+
+/// Open a DCL form with OK and Cancel, as a routine does.
+fn open_form(app: &mut CadApp, dir: &Folder) {
+    let dcl = dir.file("probe.dcl", b"probe : dialog {\n  label = \"Probe\";\n  ok_cancel;\n}\n");
+    let quoted = dcl.replace('\\', "\\\\").replace('"', "\\\"");
+    assert!(app.cmdline(&format!("(progn (setq id (load_dialog \"{quoted}\")) (new_dialog \"probe\" id) (start_dialog))")).is_none());
+    assert!(app.session.dialog_active(), "{:?}", app.session.log);
+}
+
+/// The host can show Save As without waiting for it (macOS), and a form can open before it
+/// answers (a control request can open one). The answer then asks nothing above the form and
+/// saves nothing.
+#[test]
+fn a_late_save_as_answer_asks_nothing_above_a_form() {
+    type Done = Box<dyn FnOnce(Option<String>) + Send>;
+    let dir = Folder::new("disk-form-late");
+    let slot: std::rc::Rc<std::cell::RefCell<Option<Done>>> = std::rc::Rc::default();
+    let s = slot.clone();
+    let services = Services {
+        pick_save: Some(Box::new(|_: &str| None)),
+        start_pick: Some(Box::new(move |_, done| *s.borrow_mut() = Some(done))),
+        ..Services::default()
+    };
+    let (mut app, path) = opened(&dir, "plan.dxf", services);
+    menus::activate(&mut app, "ui.saveas");
+    let answer = slot.borrow_mut().take().expect("the Save dialog is open");
+    std::fs::write(&path, THEIRS).expect("another program saves");
+    open_form(&mut app, &dir);
+
+    answer(Some(path.clone()));
+    app.logic(&egui::Context::default());
+    assert!(app.save_changed.is_none() && app.save_loss.is_none(), "no question above the form");
+    assert!(app.session.dialog_active(), "the form stays open");
+    assert_eq!(on_disk(&path), THEIRS);
+}
+
+/// Whether one of the app's own questions (Drawing Recovery, the close prompt, the lossy-save
+/// warning or the changed-file question) was drawn, as the modal on top.
+fn question_drawn(app: &mut CadApp, ctx: &egui::Context) -> bool {
+    let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0))), ..Default::default() };
+    let mut out = ctx.run_ui(raw, |ui| {
+        autosave::show(app, ui.ctx());
+        closing::prompt(app, ui.ctx());
+        save_loss::prompt(app, ui.ctx());
+        save_changed::prompt(app, ui.ctx());
+    });
+    out.textures_delta.clear();
+    // A modal shown in a pass is the top modal layer once that pass ends.
+    ctx.memory(|memory| memory.top_modal_layer().is_some())
+}
+
+/// A question that is up when a form opens (a control request can open one) is a modal of its
+/// own and would take the pointer from the form. It is not drawn while the form is open, keeps
+/// waiting for its answer, and comes back when the form closes.
+#[test]
+fn a_question_up_when_a_form_opens_waits_behind_it() {
+    let dir = Folder::new("disk-form-wait");
+    let (mut app, path) = opened(&dir, "plan.dwg", Services::default());
+    let mline = EntityKind::Unknown(Unknown { dxf_type: "MLINE".into(), tags: vec![RawTag { code: 8, value: "0".into() }], graphics: Vec::new() });
+    app.session.doc_mut().unwrap().add(&Space::Model, Common::default(), mline).unwrap();
+    std::fs::write(&path, THEIRS).unwrap();
+    let ctx = egui::Context::default();
+    let behind_a_form = |app: &mut CadApp, question: &str| {
+        assert!(question_drawn(app, &ctx), "{question}: shown with no form open");
+        open_form(app, &dir);
+        assert!(!question_drawn(app, &ctx), "{question}: not drawn above the form");
+        assert!(app.shows_modal(), "{question}: still waiting");
+        app.session.cancel();
+        assert!(!app.session.dialog_active());
+        assert!(question_drawn(app, &ctx), "{question}: back after the form");
+    };
+
+    app.recovery.items.push(cadcraft_engine::autosave::Recoverable { path: dir.path_str("gone.sv$"), drawing: "Gone".into(), modified: 0, bytes: 1 });
+    behind_a_form(&mut app, "Drawing Recovery");
+    assert_eq!(app.recovery.items.len(), 1);
+    app.recovery.items.clear();
+
+    app.request_close_all();
+    assert!(app.close_prompt().is_some());
+    behind_a_form(&mut app, "the close prompt");
+    assert!(app.close_prompt().is_some());
+    app.answer_close(closing::Choice::Cancel);
+
+    menus::activate(&mut app, "qsave");
+    assert!(app.save_loss.is_some());
+    behind_a_form(&mut app, "the lossy-save warning");
+    app.answer_save_loss(save_loss::Choice::SaveAnyway);
+
+    assert!(app.save_changed.as_ref().is_some_and(|q| q.path() == path));
+    behind_a_form(&mut app, "the changed-file question");
+    assert!(app.save_changed.as_ref().is_some_and(|q| q.path() == path));
+    app.answer_save_changed(Choice::Cancel);
+    assert_eq!(on_disk(&path), THEIRS);
+}
+
+/// A Save As answer is for the drawing that asked. When a form opened on another drawing while
+/// the dialog was up, making the asking drawing active again would end that form: the answer is
+/// refused instead, and the other drawing keeps its form.
+#[test]
+fn a_late_answer_for_another_drawing_leaves_its_form_alone() {
+    type Done = Box<dyn FnOnce(Option<String>) + Send>;
+    let dir = Folder::new("disk-form-other");
+    let slot: std::rc::Rc<std::cell::RefCell<Option<Done>>> = std::rc::Rc::default();
+    let s = slot.clone();
+    let services = Services {
+        pick_save: Some(Box::new(|_: &str| None)),
+        start_pick: Some(Box::new(move |_, done| *s.borrow_mut() = Some(done))),
+        ..Services::default()
+    };
+    let (mut app, path) = opened(&dir, "plan.dxf", services);
+    menus::activate(&mut app, "ui.saveas");
+    let answer = slot.borrow_mut().take().expect("the Save dialog is open");
+    app.session.new_drawing(true);
+    let other = app.session.state().map(|st| st.uid).expect("the other drawing");
+    open_form(&mut app, &dir);
+
+    answer(Some(path.clone()));
+    app.logic(&egui::Context::default());
+    assert!(app.session.dialog_active(), "the other drawing keeps its form: {:?}", app.session.log);
+    assert_eq!(app.session.state().map(|st| st.uid).ok(), Some(other), "the other drawing stays active");
+    assert!(app.save_changed.is_none() && app.save_loss.is_none());
+    assert_eq!(on_disk(&path), MINE, "nothing was saved");
+    let status = app.status.as_ref().map(|(s, _)| s.as_str()).unwrap_or_default();
+    assert!(status.contains("nothing was done"), "{status}");
+}
+
+/// A close that waits for a form (it was asked for before the form opened) does nothing while
+/// the form is open, even when the drawing it asked about was closed meanwhile: going on would
+/// end the form and close its drawing. It goes on once the form closes.
+#[test]
+fn a_waiting_close_leaves_a_form_alone() {
+    let dir = Folder::new("disk-form-close");
+    let (mut app, _path) = opened(&dir, "plan.dxf", Services::default());
+    app.session.new_drawing(true);
+    app.request_close_all();
+    assert!(app.close_prompt().is_some(), "Close All asks about the edited drawing");
+    let asked = app.session.active;
+    // A control request closes the drawing asked about and opens a form on the other one.
+    app.session.execute("close", &json!({ "index": asked })).expect("close without asking");
+    open_form(&mut app, &dir);
+    let ctx = egui::Context::default();
+
+    assert!(!question_drawn(&mut app, &ctx));
+    assert!(app.session.dialog_active(), "the form stays open: {:?}", app.session.log);
+    assert_eq!(app.session.docs.len(), 1, "its drawing stays open");
+
+    app.session.cancel();
+    let _ = question_drawn(&mut app, &ctx);
+    assert!(app.session.docs.is_empty(), "Close All goes on after the form");
 }

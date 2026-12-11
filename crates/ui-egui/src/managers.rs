@@ -108,8 +108,9 @@ fn set_temp<T: Clone + Send + Sync + 'static>(ctx: &egui::Context, id: &str, v: 
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique(id), v));
 }
 
-fn no_drawing(ctx: &egui::Context, title: &str, open: &mut bool) {
+fn no_drawing(app: &CadApp, ctx: &egui::Context, title: &str, open: &mut bool) {
     egui::Window::new(title).open(open).collapsible(false).resizable(false).show(ctx, |ui| {
+        crate::dialogs::disable_while_dialog(app, ui);
         ui.label("Open a drawing first.");
     });
 }
@@ -120,7 +121,7 @@ fn no_drawing(ctx: &egui::Context, title: &str, open: &mut bool) {
 fn linetype(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let t = Tokens::get();
     let Ok(d) = app.session.doc() else {
-        no_drawing(ctx, "Linetype Manager", open);
+        no_drawing(app, ctx, "Linetype Manager", open);
         return None;
     };
     let current = d.header.str("CELTYPE", "ByLayer");
@@ -138,6 +139,7 @@ fn linetype(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let mut action = None;
     let mut pick_lin = false;
     egui::Window::new("Linetype Manager").open(open).default_size(vec2(520.0, 360.0)).resizable(true).show(ctx, |ui| {
+        crate::dialogs::disable_while_dialog(app, ui);
         ui.horizontal(|ui| {
             egui::ComboBox::from_id_salt("ltmgr_load").selected_text("Load...").width(110.0).show_ui(ui, |ui| {
                 if library.is_empty() {
@@ -270,7 +272,7 @@ fn draw_point(p: &egui::Painter, c: egui::Pos2, r: f32, mode: i64, stroke: Strok
 fn point_style(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let t = Tokens::get();
     let Ok(d) = app.session.doc() else {
-        no_drawing(ctx, "Point Style", open);
+        no_drawing(app, ctx, "Point Style", open);
         return None;
     };
     let (mode, pdsize) = (d.header.i64("PDMODE", 0), d.header.f64("PDSIZE", 0.0));
@@ -280,6 +282,7 @@ fn point_style(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action
     let set = |m: i64, size: f64, rel: bool| Some(("ddptype", json!({ "pdmode": m, "pdsize": if rel { -size } else { size } })));
     let mut action = None;
     egui::Window::new("Point Style").open(open).collapsible(false).resizable(false).show(ctx, |ui| {
+        crate::dialogs::disable_while_dialog(app, ui);
         egui::Grid::new("ptype_grid").spacing(vec2(6.0, 6.0)).show(ui, |ui| {
             for (i, v) in PDMODES.iter().enumerate() {
                 let (rect, r) = ui.allocate_exact_size(vec2(44.0, 36.0), Sense::click());
@@ -353,7 +356,7 @@ struct Style {
 
 fn text_style(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let Ok(d) = app.session.doc() else {
-        no_drawing(ctx, "Text Style", open);
+        no_drawing(app, ctx, "Text Style", open);
         return None;
     };
     let mut styles: Vec<Style> = d
@@ -374,12 +377,12 @@ fn text_style(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
         styles.push(Style { name: s.name, fields: Vec::new() });
     }
     let current = d.header.str("TEXTSTYLE", "Standard");
-    style_manager(ctx, open, "Text Style", "style", &current, &styles)
+    style_manager(app, ctx, open, "Text Style", "style", &current, &styles)
 }
 
 fn table_style(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let Ok(d) = app.session.doc() else {
-        no_drawing(ctx, "Table Style", open);
+        no_drawing(app, ctx, "Table Style", open);
         return None;
     };
     let mut styles: Vec<Style> = d
@@ -400,12 +403,12 @@ fn table_style(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action
         styles.push(Style { name: s.name, fields: Vec::new() });
     }
     let current = d.header.str("CTABLESTYLE", "Standard");
-    style_manager(ctx, open, "Table Style", "tablestyle", &current, &styles)
+    style_manager(app, ctx, open, "Table Style", "tablestyle", &current, &styles)
 }
 
 fn mleader_style(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let Ok(d) = app.session.doc() else {
-        no_drawing(ctx, "Multileader Style", open);
+        no_drawing(app, ctx, "Multileader Style", open);
         return None;
     };
     // One list shared by every row: a copy per style multiplied the two counts.
@@ -429,12 +432,12 @@ fn mleader_style(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Acti
         styles.push(Style { name: s.name, fields: Vec::new() });
     }
     let current = d.header.str("CMLEADERSTYLE", "Standard");
-    style_manager(ctx, open, "Multileader Style", "mleaderstyle", &current, &styles)
+    style_manager(app, ctx, open, "Multileader Style", "mleaderstyle", &current, &styles)
 }
 
 /// A style list (set current, new) beside the selected style's properties. `cmd` takes
 /// `{name, <field>: value, current?}`.
-fn style_manager(ctx: &egui::Context, open: &mut bool, title: &str, cmd: &'static str, current: &str, styles: &[Style]) -> Action {
+fn style_manager(app: &CadApp, ctx: &egui::Context, open: &mut bool, title: &str, cmd: &'static str, current: &str, styles: &[Style]) -> Action {
     let t = Tokens::get();
     let sel_key = format!("{cmd}_sel");
     let new_key = format!("{cmd}_new");
@@ -444,6 +447,7 @@ fn style_manager(ctx: &egui::Context, open: &mut bool, title: &str, cmd: &'stati
     let mut err_msg = temp::<Option<String>>(ctx, &err_key).flatten().or_else(|| temp::<String>(ctx, &err_key));
     let mut action = None;
     egui::Window::new(title).open(open).default_size(vec2(540.0, 320.0)).resizable(true).show(ctx, |ui| {
+        crate::dialogs::disable_while_dialog(app, ui);
         ui.label(RichText::new(format!("Current style: {current}")).color(t.text_dim));
         ui.separator();
         ui.columns(2, |cols| {
@@ -553,7 +557,7 @@ fn style_manager(ctx: &egui::Context, open: &mut bool, title: &str, cmd: &'stati
 fn page_setup(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let t = Tokens::get();
     let Ok(d) = app.session.doc() else {
-        no_drawing(ctx, "Page Setup Manager", open);
+        no_drawing(app, ctx, "Page Setup Manager", open);
         return None;
     };
     let mut layouts: Vec<(u32, String, cadcraft_doc::PageSetup)> = d.layouts.iter().map(|l| (l.tab_order, l.name.clone(), l.page.clone())).collect();
@@ -568,6 +572,7 @@ fn page_setup(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
     let mut menu = None;
     let choices = PageChoices::new(ctx, d);
     egui::Window::new("Page Setup Manager").open(open).default_size(vec2(560.0, 300.0)).resizable(true).show(ctx, |ui| {
+        crate::dialogs::disable_while_dialog(app, ui);
         if layouts.is_empty() {
             ui.label("This drawing has no layouts.");
             return;
@@ -1069,8 +1074,15 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
 /// (where the host has a file dialog) and runs `plot` with those settings.
 fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let t = Tokens::get();
+    // Print... in the preview asks for the file here, a pass later. A DCL form that opened since (a
+    // control request can open one) owns the input: the print asks for no file above it and is
+    // dropped, not kept for after the form.
+    if app.session.dialog_active() && temp::<bool>(ctx, PLOT_NOW) == Some(true) {
+        set_temp(ctx, PLOT_NOW, false);
+        app.session.echo("Print cancelled: a DCL dialog is open.");
+    }
     let Ok(d) = app.session.doc() else {
-        no_drawing(ctx, "Plot", open);
+        no_drawing(app, ctx, "Plot", open);
         return None;
     };
     let mut targets = vec!["Model".to_string()];
@@ -1104,6 +1116,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let mut menu = None;
     let center = ctx.content_rect().center();
     egui::Window::new("Plot").open(open).collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).default_pos(center).show(ctx, |ui| {
+        crate::dialogs::disable_while_dialog(app, ui);
         egui::Grid::new("plot_target").num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
             ui.label("Layout");
             egui::ComboBox::from_id_salt("plot_layout").selected_text(st.target.as_str()).width(190.0).show_ui(ui, |ui| {
@@ -1277,7 +1290,7 @@ fn sheet_sketch(ui: &mut egui::Ui, page: &cadcraft_doc::PageSetup, t: &Tokens) {
 fn constraint_settings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let t = Tokens::get();
     let Ok(d) = app.session.doc() else {
-        no_drawing(ctx, "Constraint Settings", open);
+        no_drawing(app, ctx, "Constraint Settings", open);
         return None;
     };
     let s = d.parametric.settings.clone();
@@ -1285,6 +1298,7 @@ fn constraint_settings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -
     let mut action = None;
     let set = |k: &str, v: Value| Some(("constraintsettings", json!({ k: v })));
     egui::Window::new("Constraint Settings").open(open).collapsible(false).resizable(false).show(ctx, |ui| {
+        crate::dialogs::disable_while_dialog(app, ui);
         ui.heading("Geometric");
         let mut infer = s.infer;
         if ui.checkbox(&mut infer, "Infer geometric constraints").changed() {
@@ -1342,6 +1356,59 @@ fn constraint_settings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -
 mod plot_dialog_tests {
     use super::*;
     use cadcraft_engine::Session;
+
+    /// Print... in a preview opened from the Plot dialog asks for the file in the Plot dialog's
+    /// next pass. A DCL form that opened in between (a control request can open one) owns the
+    /// input: no file dialog opens above it, and the print is dropped with a message.
+    #[test]
+    fn a_print_from_the_preview_asks_nothing_above_a_form() {
+        struct Remove(std::path::PathBuf);
+        impl Drop for Remove {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let made = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
+        let dir = std::env::temp_dir().join(format!("cadcraft-plot-form-{}-{made}", std::process::id()));
+        // `create_dir` fails on a folder that is already there, so only one made here is removed.
+        std::fs::create_dir(&dir).unwrap();
+        let _remove = Remove(dir.clone());
+        let path = dir.join("probe.dcl");
+        std::fs::write(&path, "probe : dialog {\n  label = \"Probe\";\n  ok_cancel;\n}\n").unwrap();
+        let quoted = path.display().to_string().replace('\\', "\\\\").replace('"', "\\\"");
+
+        let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = asked.clone();
+        let services = crate::Services {
+            pick_save: Some(Box::new(move |_: &str| {
+                count.set(count.get() + 1);
+                None
+            })),
+            ..crate::Services::default()
+        };
+        let mut app = CadApp::new(Session::new(), services);
+        let ctx = egui::Context::default();
+        let print = |app: &mut CadApp, ctx: &egui::Context| {
+            set_flag(ctx, PLOT_NOW, true);
+            let raw =
+                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0))), ..Default::default() };
+            let mut open = true;
+            let mut out = ctx.run_ui(raw, |ui| {
+                let _ = plot(app, ui.ctx(), &mut open);
+            });
+            out.textures_delta.clear();
+        };
+        print(&mut app, &ctx);
+        assert_eq!(asked.get(), 1, "with no form, Print asks where to save");
+
+        assert!(app.cmdline(&format!("(progn (setq id (load_dialog \"{quoted}\")) (new_dialog \"probe\" id) (start_dialog))")).is_none());
+        assert!(app.session.dialog_active(), "{:?}", app.session.log);
+        print(&mut app, &ctx);
+        assert_eq!(asked.get(), 1, "no file dialog above the form");
+        assert_eq!(temp::<bool>(&ctx, PLOT_NOW), Some(false), "the print is dropped, not kept for later");
+        assert!(app.session.log.iter().any(|l| l == "Print cancelled: a DCL dialog is open."), "{:?}", app.session.log);
+        assert!(app.session.dialog_active(), "the form stays open");
+    }
 
     fn state(target: &str) -> PlotState {
         let d = cadcraft_doc::Drawing::new_metric();
