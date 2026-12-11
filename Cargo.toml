@@ -49,6 +49,8 @@ craft-pdf = { version = "=0.1.0", git = "https://github.com/storytold/craft-libs
 craft-font-catalog = { git = "https://github.com/storytold/craft-libs", rev = "05c38ceb1cfd1c7ef14b5b625de06e96c4c1f391", default-features = false }
 # Delimited text (CSV/TSV) parsing (shared Craft library).
 craft-csv = { git = "https://github.com/storytold/craft-libs", rev = "05c38ceb1cfd1c7ef14b5b625de06e96c4c1f391" }
+# Compound files (OLE structured storage): the container of an OLE2FRAME's picture.
+craft-cfb = { git = "https://github.com/storytold/craft-libs", rev = "05c38ceb1cfd1c7ef14b5b625de06e96c4c1f391" }
 clap = { version = "4", features = ["derive", "env"] }
 clap_complete = "4.6.11"
 clap_mangen = { version = "0.3.3", features = ["env"] }

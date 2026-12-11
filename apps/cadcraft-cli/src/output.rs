@@ -175,7 +175,10 @@ pub(crate) fn undrawn_message(d: &cadcraft_engine::doc::Drawing, path: &str) -> 
         // not, which gets a note of its own.
         if let cadcraft_engine::doc::EntityKind::Unknown(u) = &e.kind {
             if u.is_ole_frame() && cadcraft_engine::doc::ole_frame(&u.tags).is_some() {
-                ole = ole.saturating_add(1);
+                // A bitmap is drawn inside the frame: nothing is left out.
+                if cadcraft_engine::doc::ole_key(&u.tags).and_then(|k| d.rasters.get_ole(k)).is_none() {
+                    ole = ole.saturating_add(1);
+                }
                 continue;
             }
             // One with proxy graphics draws them (#2697, #3438).
