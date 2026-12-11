@@ -317,3 +317,17 @@ fn keys_go_to_a_framework_dialog_over_the_dialog() {
         assert!(!app.session.last_used.qleader.underline, "{k:?}");
     }
 }
+
+#[test]
+fn the_drawing_takes_no_click_while_the_dialog_is_up() {
+    // Leader Settings is modal: a click on empty drawing area beside it is no point for QLEADER (which
+    // would start the leader and drop the draft), and a right-click is no Enter.
+    for button in [egui::PointerButton::Primary, egui::PointerButton::Secondary] {
+        let mut app = opened();
+        app.qleader_dlg.as_mut().unwrap().draft.underline = true;
+        crate::canvas::tests::click_drawing(&mut app, button);
+        assert!(app.qleader_dlg.as_ref().is_some_and(|st| st.draft.underline), "{button:?}");
+        assert_eq!(app.session.settings_dialog(), Some("qleader"), "{button:?}");
+        assert!(!app.session.last_used.qleader.underline, "{button:?}");
+    }
+}

@@ -1059,6 +1059,10 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     });
     let navigation = Navigation { rect, tiles: &tiles, response: &resp, xf, pointer };
     let Some((inside, on_menu)) = navigate_canvas(app, ui, &navigation) else { return };
+    // A dialog the running command waits on (QLEADER's Leader Settings, INSERT's Edit Attributes) is
+    // modal: the drawing beside it takes no press, click, double-click or right-click while it is up.
+    // Wheel zoom and middle-button pan above still work.
+    let inside = inside && !command_dialog_up(app);
     let PointerInput { hover_pos, mods, middle_down, pressed_primary, pressed_secondary, dbl_primary, .. } = pointer;
     // Re-read the view after navigation.
     let view = app.session.state().map(|s| s.view()).unwrap_or(view);
@@ -1291,6 +1295,12 @@ fn press_takes(app: &mut CadApp, xf: &Xf, pos: Pos2) -> bool {
         return true;
     }
     crate::dyngrips::at(app, xf, Some(pos)).is_none() && grip_at(app, xf, Some(pos)).is_none()
+}
+
+/// Whether the running command waits on a dialog of its own (QLEADER's Leader Settings, INSERT's
+/// Edit Attributes with ATTDIA 1). A script, LISP routine or JSON call gets no such dialog.
+pub(crate) fn command_dialog_up(app: &CadApp) -> bool {
+    app.session.settings_dialog().is_some() || app.session.attribute_entry().is_some()
 }
 
 /// Act on a press at `pos`: at a prompt the point goes in (snapped as the cursor would be there);
