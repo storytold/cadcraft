@@ -424,6 +424,9 @@ impl EntityKind {
                     l.iter_mut().for_each(t3);
                 }
                 t3(&mut ml.landing);
+                // Scaled whole, as AutoCAD scales it: the arrowhead and dogleg with the text.
+                ml.arrow_size *= s;
+                ml.dogleg *= s;
                 if let Some(t) = &mut ml.text {
                     t3(&mut t.insert);
                     t.height *= s;
@@ -516,6 +519,12 @@ impl EntityKind {
             EntityKind::Unknown(u) if u.is_ole_frame() => crate::ole_frame_transform(&mut u.tags, m),
             EntityKind::Unknown(_) => {}
         }
+    }
+
+    /// Whether [`EntityKind::transform`] moves this object. A proxy or other object kept only as
+    /// its file tags (`Unknown`) is left as it is, except an OLE frame.
+    pub fn transforms(&self) -> bool {
+        !matches!(self, EntityKind::Unknown(u) if !u.is_ole_frame())
     }
 
     /// Scale every height of the object by `f` about the height `base_z`: the Z of its points,

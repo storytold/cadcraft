@@ -35,11 +35,11 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("import", "Import...", run_import)
             .menu(&["File", "Import..."])
             .alias(&["imp"])
-            .params("{path | data: base64, name?: \"x.dwg\"} (DXF or DWG; PDF pages can be imported too), at?: [x,y] (default 0,0), scale?: (default 1) → {imported, handles, layers, styles, blocks}"),
+            .params("{path | data: base64, name?: \"x.dwg\"} (DXF or DWG; PDF pages can be imported too), at?: [x,y] (default 0,0), scale?: (default 1) → {imported, handles, layers, styles, blocks, zoomed: whether the view moved to the imported objects, which it does only when none of their boxes is in view}"),
         CommandSpec::new("pdfimport", "Import PDF...", run_pdfimport)
             .menu(&["File", "Import PDF..."])
             .alias(&["pdfi"])
-            .params("{path | data: base64, name?: \"x.pdf\", page?: 1.. (default 1), password?, at?: [x,y] (default 0,0), scale?: (default 1), text?: true, fills?: true, lineweights?: true} → {imported, handles, layers, pages, page, warnings?}: vector paths, fills and supported text become editable objects; raster images and other unsupported content are reported. A scanned PDF has no editable vector content"),
+            .params("{path | data: base64, name?: \"x.pdf\", page?: 1.. (default 1), password?, at?: [x,y] (default 0,0), scale?: (default 1), text?: true, fills?: true, lineweights?: true} → {imported, handles, layers, pages, page, warnings?, zoomed}: vector paths, fills and supported text become editable objects; raster images and other unsupported content are reported. A scanned PDF has no editable vector content"),
         CommandSpec::new("export", "Export...", run_export)
             .menu(&["File", "Export..."])
             .alias(&["exp"])
@@ -346,8 +346,19 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
         }
     }
     s.set_selection(handles.clone());
+    // The objects as ZOOM Extents counts them: none on a frozen layer.
+    let d = s.doc()?;
+    let mut cache = cadcraft_doc::BlockBoundsCache::default();
+    let boxes: Vec<Bounds2> = handles
+        .iter()
+        .filter_map(|h| d.entity(*h))
+        .filter(|e| d.in_extents(e))
+        .map(|e| cadcraft_doc::extent_bounds_cached(d, e, &mut cache))
+        .collect();
+    let zoomed = super::view::bring_into_view(s, &boxes)?;
     Ok(json!({
         "imported": handles.len(),
+        "zoomed": zoomed,
         "handles": handles.iter().map(|h| h.hex()).collect::<Vec<_>>(),
         "layers": layers,
         "styles": styles,
@@ -510,7 +521,14 @@ fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
             let (x, y) = view.to_screen((q - to) / k + from);
             (f64::from(x), f64::from(y))
         };
-        let (min, max) = (sheet.printable.min, sheet.printable.max);
+        // A saved window shows only what lies inside it (#3087): cut the printable area to the
+        // window on paper (drawing point w lands on paper point (w - from) * k + to).
+        let (mut min, mut max) = (sheet.printable.min, sheet.printable.max);
+        if let Some(w) = saved.window {
+            let (p, q) = ((w.min - from) * k + to, (w.max - from) * k + to);
+            min = p.min(q).max(min);
+            max = p.max(q).min(max).max(min);
+        }
         let (a, b) = (screen(Vec2::new(min.x, max.y)), screen(Vec2::new(max.x, min.y)));
         cadcraft_render::raster::blank_outside_pixels(&mut pm, a, b);
     }
@@ -885,6 +903,156 @@ mod tests {
         }
     }
 
+    /// IMPORT keeps the source's coordinates, so a drawing far from the view landed off screen
+    /// and left the canvas blank, with no sign of what was added (#2174). The view now moves to
+    /// the imported objects when none of them is in view, and stays when some of them are.
+    #[test]
+    fn import_brings_its_objects_into_view_when_none_of_them_is_in_it() {
+        let from = |a: (f64, f64), b: (f64, f64)| {
+            let mut src = Drawing::new_imperial();
+            src.add(&Space::Model, Common::default(), line(a, b)).unwrap();
+            src
+        };
+        let start = |twist: f64| {
+            let mut s = session();
+            s.viewport_px = (1500.0, 1000.0);
+            s.state_mut().unwrap().set_view_quiet(crate::View { center: Vec2::new(50.0, 25.0), height: 60.0, twist });
+            s
+        };
+        // Whether the view shows all of box `b`: both as they sit on the screen, turned by the
+        // view's twist, the view over the 3:2 drawing area above.
+        let shows = |s: &Session, b: Bounds2| {
+            let v = s.state().unwrap().view();
+            let c = v.center.rotate(v.twist);
+            let half = Vec2::new(v.height * 1.5, v.height) * 0.5;
+            Bounds2::new(c - half, c + half).contains_box(&Bounds2::from_points(b.corners().map(|p| p.rotate(v.twist))))
+        };
+
+        // Far from the view: the view moves to show all of it.
+        let mut s = start(0.0);
+        let far = Bounds2::new(Vec2::new(-3280.0, 6950.0), Vec2::new(-3215.0, 6963.0));
+        let r = import_drawing(&mut s, &from((-3280.0, 6950.0), (-3215.0, 6963.0)), Vec2::ZERO, 1.0, "far.dxf").unwrap();
+        assert_eq!(r["zoomed"], true);
+        assert!(shows(&s, far), "the view {:?} shows {far:?}", s.state().unwrap().view());
+
+        // Partly in view already: the view stays.
+        let mut s = start(0.0);
+        let before = s.state().unwrap().view();
+        let r = import_drawing(&mut s, &from((90.0, 0.0), (900.0, 0.0)), Vec2::ZERO, 1.0, "near.dxf").unwrap();
+        assert_eq!((r["zoomed"].as_bool(), s.state().unwrap().view()), (Some(false), before));
+
+        // In view only as a turned view sees it: 35 above the centre is past the top of the
+        // plain view (30 up), but a quarter turn lays it across, within 45 of the centre.
+        let mut s = start(std::f64::consts::FRAC_PI_2);
+        let before = s.state().unwrap().view();
+        let r = import_drawing(&mut s, &from((50.0, 60.0), (50.0, 62.0)), Vec2::ZERO, 1.0, "turned.dxf").unwrap();
+        assert_eq!((r["zoomed"].as_bool(), s.state().unwrap().view()), (Some(false), before));
+
+        // Out of view as a turned view sees it: a line across, 75 below the centre, which the
+        // quarter turn stands upright 75 to the side, past the 45 the view reaches. Taken
+        // unturned, its length of 100 would reach into the view.
+        let mut s = start(std::f64::consts::FRAC_PI_2);
+        let r = import_drawing(&mut s, &from((0.0, -50.0), (100.0, -50.0)), Vec2::ZERO, 1.0, "across.dxf").unwrap();
+        let across = Bounds2::new(Vec2::new(0.0, -50.0), Vec2::new(100.0, -50.0));
+        assert_eq!(r["zoomed"], true);
+        assert!(shows(&s, across), "the view {:?} shows {across:?}", s.state().unwrap().view());
+
+        // One object on each side of the view: together their box covers it, but neither is in
+        // it, so the view moves to show both.
+        let mut s = start(0.0);
+        let mut src = from((-1000.0, -1000.0), (-990.0, -990.0));
+        src.add(&Space::Model, Common::default(), line((1000.0, 1000.0), (1010.0, 1010.0))).unwrap();
+        let r = import_drawing(&mut s, &src, Vec2::ZERO, 1.0, "apart.dxf").unwrap();
+        let both = Bounds2::new(Vec2::new(-1000.0, -1000.0), Vec2::new(1010.0, 1010.0));
+        assert_eq!(r["zoomed"], true);
+        assert!(shows(&s, both), "the view {:?} shows {both:?}", s.state().unwrap().view());
+
+        // A lone point far away, which has no size to fit, is centred at the same zoom.
+        let mut s = start(0.0);
+        let before = s.state().unwrap().view();
+        let mut src = Drawing::new_imperial();
+        let at = Vec2::new(-3000.0, 7000.0);
+        let point = cadcraft_doc::Point { p: Vec3::new(at.x, at.y, 0.0), angle: 0.0 };
+        src.add(&Space::Model, Common::default(), EntityKind::Point(point)).unwrap();
+        let r = import_drawing(&mut s, &src, Vec2::ZERO, 1.0, "point.dxf").unwrap();
+        let v = s.state().unwrap().view();
+        assert_eq!((r["zoomed"].as_bool(), v.center, v.height), (Some(true), at, before.height));
+
+        // Objects on a frozen layer are not drawn, and ZOOM Extents leaves them out: the view
+        // does not move to them.
+        let mut s = start(0.0);
+        let before = s.state().unwrap().view();
+        let mut src = Drawing::new_imperial();
+        let mut frozen = cadcraft_doc::Layer::new("FROZEN");
+        frozen.frozen = true;
+        src.layers.push(frozen);
+        let on_frozen = Common { layer: "FROZEN".into(), ..Common::default() };
+        src.add(&Space::Model, on_frozen, line((-3280.0, 6950.0), (-3215.0, 6963.0))).unwrap();
+        let r = import_drawing(&mut s, &src, Vec2::ZERO, 1.0, "frozen.dxf").unwrap();
+        assert_eq!((r["imported"].as_u64(), r["zoomed"].as_bool(), s.state().unwrap().view()), (Some(1), Some(false), before));
+
+        // Objects out to the limits of a number, which no view can hold with a margin around
+        // them, leave the view where it was, and the result says so.
+        let mut s = start(0.0);
+        let before = s.state().unwrap().view();
+        let r = import_drawing(&mut s, &from((-f64::MAX, 1e300), (f64::MAX, 1e300)), Vec2::ZERO, 1.0, "huge.dxf").unwrap();
+        assert_eq!((r["zoomed"].as_bool(), s.state().unwrap().view()), (Some(false), before));
+        // The same in a view turned an eighth of a turn, and objects whose box with its margin
+        // still fits in a number but whose corners, turned, don't: turning loses corners to the
+        // overflow, and what is left is not the objects' box (review of #3792).
+        let turned = [((-f64::MAX, 1e300), (f64::MAX, 1e300)), ((1.2e308, 1.3e308), (1.3e308, 1.3e308))].map(|(a, b)| {
+            let mut s = start(std::f64::consts::FRAC_PI_4);
+            let before = s.state().unwrap().view();
+            let r = import_drawing(&mut s, &from(a, b), Vec2::ZERO, 1.0, "huge.dxf").unwrap();
+            (r["zoomed"].as_bool(), s.state().unwrap().view() == before)
+        });
+        assert_eq!(turned, [(Some(false), true); 2]);
+        // Objects whose box fits, on a canvas so narrow (1 pixel wide, 1000 high) that the view
+        // holding their width would be taller than any number: the view is refused, stays, and
+        // the result says so.
+        let mut s = start(0.0);
+        s.viewport_px = (1.0, 1000.0);
+        let before = s.state().unwrap().view();
+        let r = import_drawing(&mut s, &from((1e306, 0.0), (2e306, 0.0)), Vec2::ZERO, 1.0, "wide.dxf").unwrap();
+        assert_eq!((r["zoomed"].as_bool(), s.state().unwrap().view()), (Some(false), before));
+
+        // Through a layout viewport the view is the viewport's, which is part of the drawing.
+        let mut s = start(0.0);
+        s.execute("layout.new", &json!({ "name": "L" })).unwrap();
+        s.execute("layout.set", &json!({ "name": "L" })).unwrap();
+        s.execute("mspace", &json!({})).unwrap();
+        let before = s.state().unwrap().view();
+        let r = import_drawing(&mut s, &from((-3280.0, 6950.0), (-3215.0, 6963.0)), Vec2::ZERO, 1.0, "far.dxf").unwrap();
+        assert_eq!((r["zoomed"].as_bool(), s.state().unwrap().view()), (Some(false), before));
+    }
+
+    /// A view turned an eighth of a turn covers a diamond of the world. A box beside the diamond
+    /// can still overlap the square that encloses the diamond, so judging by that square left such
+    /// an import off screen (review of #3792).
+    #[test]
+    fn import_beside_a_turned_view_is_brought_into_view() {
+        // A square view of height 2 centred on (10, 5); the line's ends are given from that centre.
+        let import = |a: (f64, f64), b: (f64, f64)| {
+            let mut s = session();
+            s.viewport_px = (1000.0, 1000.0);
+            let v = crate::View { center: Vec2::new(10.0, 5.0), height: 2.0, twist: std::f64::consts::FRAC_PI_4 };
+            s.state_mut().unwrap().set_view_quiet(v);
+            let mut src = Drawing::new_imperial();
+            src.add(&Space::Model, Common::default(), line((a.0 + 10.0, a.1 + 5.0), (b.0 + 10.0, b.1 + 5.0))).unwrap();
+            let r = import_drawing(&mut s, &src, Vec2::ZERO, 1.0, "turned.dxf").unwrap();
+            (r["zoomed"].as_bool(), s.state().unwrap().view() != v)
+        };
+        // From its centre the view shows |x| + |y| <= 1.41 of the world, so it reaches x = 1.41
+        // at most. A box from x = 1.6 is beside it, though the turned box's own enclosure on the
+        // screen overlaps the view.
+        assert_eq!(import((1.6, -1.0), (3.0, 1.0)), (Some(true), true));
+        // A box from x = 1.2 holds (1.2, 0), inside the view near its corner: the view stays.
+        assert_eq!(import((1.2, -0.2), (2.5, 0.2)), (Some(false), false));
+        // A line across from (0, 1.2), inside the view: on the screen it runs up at an eighth of
+        // a turn, and only its box turned with it there reaches the view.
+        assert_eq!(import((0.0, 1.2), (3.0, 1.2)), (Some(false), false));
+    }
+
     #[test]
     fn preview_draws_the_sheet_as_it_plots() {
         let mut s = session();
@@ -968,6 +1136,53 @@ mod tests {
             s.execute("preview", &json!({ "layout": "Layout1", "width": 600 })).unwrap()["data"].as_str().unwrap_or_default().to_string()
         };
         assert_eq!(build(true), build(false), "a line in the margin is clipped away");
+    }
+
+    /// A saved window shows only what lies inside it, even where its shape leaves printable paper
+    /// beside it (#3087): the window (0,0)-(60,100) fitted on A4 landscape is 114 mm wide, and a
+    /// line 10 units left of it would land inside the printable area.
+    #[test]
+    fn preview_clips_a_saved_window_to_the_window() {
+        let build = |outside_line: bool| {
+            let mut s = Session::new();
+            s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+            s.execute("line", &json!({ "points": [[0.0, 50.0], [60.0, 50.0]] })).unwrap();
+            if outside_line {
+                s.execute("line", &json!({ "points": [[-10.0, 0.0], [-10.0, 100.0]] })).unwrap();
+            }
+            s.execute("pagesetup", &json!({ "layout": "Layout1", "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10] })).unwrap();
+            let page = &mut s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+            page.plot_area = "window".into();
+            page.plot_window = [0.0, 0.0, 60.0, 100.0];
+            page.scale_to_fit = true;
+            page.center = true;
+            s.execute("preview", &json!({ "layout": "Layout1", "width": 600 })).unwrap()["data"].as_str().unwrap_or_default().to_string()
+        };
+        assert_eq!(build(true), build(false), "a line beside the window is clipped away");
+    }
+
+    /// With fit to paper off the preview of a saved window is cut to the window too (#3858): the
+    /// window (0,0)-(100,20) at 1:2 is 50 x 10 mm in the middle of the sheet, and a line 40 units
+    /// left of it and one 30 units above it would both land on printable paper.
+    #[test]
+    fn preview_clips_a_saved_window_at_a_fixed_scale() {
+        let build = |outside_lines: bool| {
+            let mut s = Session::new();
+            s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+            s.execute("line", &json!({ "points": [[0.0, 10.0], [100.0, 10.0]] })).unwrap();
+            if outside_lines {
+                s.execute("line", &json!({ "points": [[-40.0, 0.0], [-40.0, 60.0]] })).unwrap();
+                s.execute("line", &json!({ "points": [[0.0, 50.0], [100.0, 50.0]] })).unwrap();
+            }
+            s.execute("pagesetup", &json!({ "layout": "Layout1", "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10] })).unwrap();
+            let page = &mut s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+            page.plot_area = "window".into();
+            page.plot_window = [0.0, 0.0, 100.0, 20.0];
+            page.center = true;
+            let call = json!({ "layout": "Layout1", "width": 600, "fit": false, "scale": 0.5 });
+            s.execute("preview", &call).unwrap()["data"].as_str().unwrap_or_default().to_string()
+        };
+        assert_eq!(build(true), build(false), "lines beside and above the window are clipped away");
     }
 
     /// On a tall sheet the height cap makes the view scale and centre the sheet in the image; the

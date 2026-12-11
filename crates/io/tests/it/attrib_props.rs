@@ -126,19 +126,21 @@ fn many_attributes_are_written_without_comparing_every_pair_with_the_definitions
         blk.entities.push(Entity::new(Handle(h), EntityKind::AttDef(attrib(&tag('D', i), 0.0, AttribProps::default()))));
     }
     d.blocks.insert(blk.name.clone(), Arc::new(blk));
+    // The attributes carry a layer of their own, so the extents the writer takes need no lookup of
+    // a definition's layer: each count below is the writer's own matching.
+    let own_layer = AttribProps { layer: Some("0".into()), ..Default::default() };
     let ins = Insert {
         block: "TAGS".into(),
         insert: Vec3::ZERO,
         scale: Vec3::new(1.0, 1.0, 1.0),
         rotation: 0.0,
-        attribs: (0..N).map(|i| attrib(&tag('A', i), 0.0, AttribProps::default())).collect(),
+        attribs: (0..N).map(|i| attrib(&tag('A', i), 0.0, own_layer.clone())).collect(),
         cols: 1,
         rows: 1,
         col_spacing: 0.0,
         row_spacing: 0.0,
         clip: None,
     };
-    d.add(&Space::Model, Common::default(), EntityKind::Insert(ins.clone())).expect("add");
     let m = MLeader {
         leaders: vec![vec![Vec3::ZERO]],
         landing: Vec3::new(10.0, 0.0, 0.0),
@@ -147,15 +149,27 @@ fn many_attributes_are_written_without_comparing_every_pair_with_the_definitions
         style: "Standard".into(),
         arrow_size: 1.0,
         spline: false,
-        block: Some(ins),
+        block: Some(ins.clone()),
     };
-    d.add(&Space::Model, Common::default(), EntityKind::MLeader(m)).expect("add");
     // A version with native multileaders: R2000 writes one as a leader and a block reference.
     let opts = cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2007), binary: false };
-    let t = std::time::Instant::now();
-    let dxf = String::from_utf8(cadcraft_io::write_with(&d, "x.dxf", &opts).expect("write")).expect("text");
-    assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
-    assert!(dxf.contains("MULTILEADER") && dxf.contains("ATTRIB"));
+    // The reference and the multileader each look for the attributes' definitions in code of their
+    // own, so each is written alone and counted alone: a scan in one would hide behind the other's
+    // indexed lookups in a combined count.
+    for (name, kind, written) in [("reference", EntityKind::Insert(ins), "ATTRIB"), ("multileader", EntityKind::MLeader(m), "MULTILEADER")] {
+        let mut d = d.clone();
+        d.add(&Space::Model, Common::default(), kind).expect("add");
+        // Count the tag comparisons between the two sets rather than timing the write: a scan
+        // compares every pair (N x N), the ordered lookup about log N per attribute, and none
+        // means the matching was bypassed.
+        let (dxf, cross_probes) = cadcraft_doc::TagKey::with_cross_probes(150, || cadcraft_io::write_with(&d, "x.dxf", &opts).expect("write"));
+        let probes = cross_probes[0] + cross_probes[1];
+        assert!((N..N * N / 8).contains(&probes), "{name}: expected indexed cross-set work, got {cross_probes:?}");
+        // Building the index once costs about N log N comparisons within a set; rebuilding it for
+        // each item costs N times that.
+        assert!(cross_probes[2] < N * N / 8, "{name}: expected the index to be built once, got {cross_probes:?}");
+        assert!(String::from_utf8(dxf).expect("text").contains(written), "{name}: {written} written");
+    }
 }
 
 #[test]
