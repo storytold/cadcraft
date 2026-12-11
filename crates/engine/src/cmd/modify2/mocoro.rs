@@ -120,8 +120,9 @@ pub(super) fn run_mocoro(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     // Each Copy clones every selected object: the copies together stay within MAXARRAY, as an array's do.
-    // Erased handles are skipped by `apply`, so only live objects count (none: nothing is copied).
-    let live = counts(s, &objs)?.0;
+    // Erased handles are skipped by `apply`, so only live objects count (none: nothing is copied) —
+    // including the clipped-viewport partners a copy carries with it.
+    let live = crate::cmd::modify::coupled_count(s, &objs);
     if live > 0 {
         crate::cmd::array::check_size(s, ops.iter().filter(|o| matches!(o, Op::Copy(_))).count() as u64, live)?;
     }
@@ -166,7 +167,7 @@ pub(super) struct MocoroM {
 impl MocoroM {
     fn run(&mut self, s: &mut Session, op: Op) -> Result<Step> {
         if matches!(op, Op::Copy(_)) {
-            let live = counts(s, &self.objs)?.0;
+            let live = crate::cmd::modify::coupled_count(s, &self.objs);
             if live > 0 {
                 crate::cmd::array::check_size(s, 1, live)?;
             }

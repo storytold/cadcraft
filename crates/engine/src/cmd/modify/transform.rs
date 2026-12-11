@@ -15,10 +15,48 @@ pub(crate) fn transform_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy:
 /// that makes several copies of the same objects and says it once ([`say_skipped`]).
 pub(crate) fn transform_entities_quiet(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
     refuse_ole_frames(s, hs, m, copy)?;
-    edit_entities(s, hs, copy, |e| {
+    edit_entities(s, hs, copy, true, |e| {
         e.kind.transform(m);
         e.common.transform_moves(m);
     })
+}
+
+/// Like [`transform_entities`] but without viewport/boundary coupling: stretch
+/// moves whole objects through here, and a stretch that moves a clipping
+/// boundary whole must not drag its unselected viewport along.
+pub(crate) fn transform_entities_uncoupled(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
+    refuse_ole_frames(s, hs, m, copy)?;
+    edit_entities(s, hs, copy, false, |e| {
+        e.kind.transform(m);
+        e.common.transform_moves(m);
+    })
+}
+
+/// How many objects one coupled copy of `hs` makes: the deduplicated live handles plus
+/// the clipped-viewport partners they carry with them (the expansion `edit_entities`
+/// performs). Array preflight counts with this, so MAXARRAY cannot be exceeded through
+/// an unselected partner.
+pub(crate) fn coupled_count(s: &Session, hs: &[Handle]) -> usize {
+    let Ok(d) = s.doc() else { return hs.len() };
+    let wanted: std::collections::HashSet<Handle> = hs.iter().copied().filter(|h| d.entity(*h).is_some()).collect();
+    let mut seen = wanted.clone();
+    for e in d
+        .model
+        .iter()
+        .chain(d.layouts.iter().flat_map(|l| l.entities.iter()))
+        .chain(d.blocks.values().flat_map(|b| b.entities.iter()))
+    {
+        if let EntityKind::Viewport(v) = &e.kind
+            && let Some(clip) = v.clip
+            && (wanted.contains(&e.handle) || wanted.contains(&clip))
+        {
+            seen.insert(e.handle);
+            if d.entity(clip).is_some() {
+                seen.insert(clip);
+            }
+        }
+    }
+    seen.len()
 }
 
 /// MIRROR's default hatch policy retains the fill direction while reflecting its boundary.
@@ -44,7 +82,7 @@ pub(super) fn mirror_kind(k: &mut EntityKind, m: &Mat3) {
 pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
     refuse_ole_frames(s, hs, m, copy)?;
     say_skipped(s, hs);
-    edit_entities(s, hs, copy, |e| mirror_kind(&mut e.kind, m))
+    edit_entities(s, hs, copy, true, |e| mirror_kind(&mut e.kind, m))
 }
 
 /// Scale `hs` by `f` about `base` in 3D, as AutoCAD 2024's SCALE does: about the base point's XY,
@@ -53,7 +91,7 @@ pub(crate) fn scale_entities(s: &mut Session, hs: &[Handle], base: Vec3, f: f64,
     let m = Mat3::scale_about(base.xy(), f);
     refuse_ole_frames(s, hs, &m, copy)?;
     say_skipped(s, hs);
-    edit_entities(s, hs, copy, |e| {
+    edit_entities(s, hs, copy, true, |e| {
         e.kind.transform(&m);
         e.common.transform_moves(&m);
         e.kind.scale_heights(base.z, f);
@@ -119,7 +157,74 @@ pub(crate) fn at_elevation(s: &Session, p: Vec2) -> Vec3 {
 
 /// Apply `edit` to each of `hs` still in the drawing, or to a copy of each when `copy`; an object
 /// on a locked layer is left alone unless it is copied. The handles edited or made.
-fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, edit: impl Fn(&mut Entity)) -> Result<Vec<Handle>> {
+fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, couple: bool, edit: impl Fn(&mut Entity)) -> Result<Vec<Handle>> {
+    // Each handle once: a repeated target would be edited (or copied) twice, and on a copy
+    // the source-to-copy map could keep only one destination, leaving the other copy
+    // pointing at the original.
+    let mut seen0: std::collections::HashSet<Handle> = std::collections::HashSet::new();
+    let deduped: Vec<Handle> = hs.iter().copied().filter(|h| seen0.insert(*h)).collect();
+    let hs: &[Handle] = &deduped;
+    // A clipped viewport and its boundary transform together (F15): transforming either
+    // carries the other. Partners are gathered before any edit; on a copy, the copied
+    // viewport is repointed at the copied boundary below. Stretch/grip paths pass
+    // `couple: false` and keep their unselected partners where they are.
+    let pairs: Vec<(Handle, Handle)> = {
+        let mut pairs = Vec::new();
+        if couple
+            && let Ok(d) = s.doc()
+        {
+            // Only seeds still in the drawing discover partners (as `coupled_count`
+            // counts): an erased boundary's handle must not drag its live viewport
+            // into an edit. A live viewport seed keeps its pair even when the
+            // boundary it names is missing.
+            let seeds: std::collections::HashSet<Handle> = hs.iter().copied().filter(|h| d.entity(*h).is_some()).collect();
+            for e in d
+                .model
+                .iter()
+                .chain(d.layouts.iter().flat_map(|l| l.entities.iter()))
+                .chain(d.blocks.values().flat_map(|b| b.entities.iter()))
+            {
+                if let EntityKind::Viewport(v) = &e.kind
+                    && let Some(clip) = v.clip
+                    && (seeds.contains(&e.handle) || seeds.contains(&clip))
+                {
+                    pairs.push((e.handle, clip));
+                }
+            }
+        }
+        pairs
+    };
+    let mut expanded: Vec<Handle> = hs.to_vec();
+    {
+        // A partner on a locked layer is not added: an explicit edit of the
+        // unlocked side must not drag a locked partner along.
+        let partner_locked = |p: Handle| -> bool {
+            !copy
+                && s.doc()
+                    .ok()
+                    .and_then(|d| d.entity(p).and_then(|e| d.layer(&e.common.layer)))
+                    .is_some_and(|l| l.locked)
+        };
+        let mut seen: std::collections::HashSet<Handle> = expanded.iter().copied().collect();
+        for h in hs {
+            for (vp, clip) in &pairs {
+                let partner = if *vp == *h {
+                    Some(*clip)
+                } else if *clip == *h {
+                    Some(*vp)
+                } else {
+                    None
+                };
+                if let Some(p) = partner
+                    && !partner_locked(p)
+                    && seen.insert(p)
+                {
+                    expanded.push(p);
+                }
+            }
+        }
+    }
+    let hs: &[Handle] = &expanded;
     let d = s.doc_mut()?;
     let mut out = Vec::new();
     let mut copies = Vec::new();
@@ -148,6 +253,16 @@ fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, edit: impl Fn(&mut 
         }
     }
     if copy && !copies.is_empty() {
+        let map: std::collections::HashMap<Handle, Handle> = copies.iter().copied().collect();
+        for (vp, clip) in &pairs {
+            if let (Some(&new_vp), Some(&new_clip)) = (map.get(vp), map.get(clip)) {
+                d.modify_entity(new_vp, |e| {
+                    if let EntityKind::Viewport(v) = &mut e.kind {
+                        v.clip = Some(new_clip);
+                    }
+                })?;
+            }
+        }
         crate::cmd::groups::replicate_groups_for_copies(d, &copies);
     }
     Ok(out)

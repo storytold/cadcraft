@@ -227,6 +227,96 @@ fn hostile_viewport_params_never_panic() {
     }
 }
 
+/// A clipped viewport and its boundary move and scale together (F15): transforming
+/// either one carries the other; copying a clipped viewport copies its boundary and
+/// repoints the copy at the new boundary.
+#[test]
+fn clipped_viewport_and_boundary_transform_together() {
+    let mut s = session();
+    let r = s.execute("mview", &json!({"option": "polygonal", "points": L})).unwrap();
+    let vh = r["viewport"].as_str().unwrap().to_string();
+    let bh = r["boundary"].as_str().unwrap().to_string();
+    let boundary_first = |s: &Session| -> Vec2 {
+        let d = s.doc().unwrap();
+        let h = Handle::parse_hex(&bh).unwrap();
+        match &d.entity(h).unwrap().kind {
+            EntityKind::LwPolyline(p) => p.vertices[0].p,
+            k => panic!("boundary: {k:?}"),
+        }
+    };
+    let before_first = boundary_first(&s);
+    let before_center = viewport(&s, &vh).center.xy();
+
+    // Move the viewport alone: the boundary follows.
+    s.execute("move", &json!({"handles": [vh], "delta": [10, 5]})).unwrap();
+    assert!(boundary_first(&s).near(before_first + Vec2::new(10.0, 5.0), 1e-9), "boundary moved with viewport");
+    assert!(viewport(&s, &vh).center.xy().near(before_center + Vec2::new(10.0, 5.0), 1e-9));
+
+    // Move the boundary alone: the viewport follows.
+    s.execute("move", &json!({"handles": [bh], "delta": [0, 10]})).unwrap();
+    assert!(viewport(&s, &vh).center.xy().near(before_center + Vec2::new(10.0, 15.0), 1e-9), "viewport followed its boundary");
+
+    // Scale the viewport: the boundary scales about the same base.
+    let c0 = viewport(&s, &vh).center.xy();
+    let b0 = boundary_first(&s);
+    s.execute("scale", &json!({"handles": [vh], "base": [0, 0], "factor": 2})).unwrap();
+    assert!(viewport(&s, &vh).center.xy().near(c0 * 2.0, 1e-9));
+    assert!(boundary_first(&s).near(b0 * 2.0, 1e-9), "boundary scaled with viewport");
+
+    // Copy the viewport: the copy gets its own boundary copy, repointed.
+    let r = s.execute("copy", &json!({"handles": [vh], "delta": [500, 0]})).unwrap();
+    let new_vh = r["handles"][0].as_str().unwrap().to_string();
+    let nv = viewport(&s, &new_vh);
+    let nb = nv.clip.expect("copied viewport is clipped");
+    assert_ne!(nb.hex(), bh, "copy has its own boundary");
+    assert!(s.doc().unwrap().entity(nb).is_some(), "copied boundary exists");
+    assert_eq!(viewport(&s, &vh).clip.unwrap().hex(), bh, "original unchanged");
+
+    // A repeated handle is edited once: moved once, and copied once (its copy repointed
+    // at the copied boundary, not left pointing at the original).
+    let c1 = viewport(&s, &vh).center.xy();
+    s.execute("move", &json!({"handles": [vh, vh], "delta": [1, 0]})).unwrap();
+    assert!(viewport(&s, &vh).center.xy().near(c1 + Vec2::new(1.0, 0.0), 1e-9), "repeated handle moved once");
+    let r = s.execute("copy", &json!({"handles": [vh, vh], "delta": [0, 500]})).unwrap();
+    let copied: Vec<&str> = r["handles"].as_array().unwrap().iter().map(|h| h.as_str().unwrap()).collect();
+    assert_eq!(copied.len(), 2, "one viewport copy and one boundary copy: {copied:?}");
+    let nv = viewport(&s, copied[0]);
+    assert_ne!(nv.clip.unwrap().hex(), bh, "the single copy is repointed");
+    assert!(s.doc().unwrap().entity(nv.clip.unwrap()).is_some(), "its boundary copy exists");
+}
+
+/// Array preflight counts the coupled partner: with MAXARRAY 100, 100 items of a clipped
+/// viewport would create 200 objects (the viewport copy and its boundary copy each time),
+/// so the array is refused whole instead of created; 50 items fit exactly.
+#[test]
+fn arraypath_counts_the_coupled_partner_against_maxarray() {
+    let mut s = session();
+    let r = s.execute("mview", &json!({"option": "polygonal", "points": L})).unwrap();
+    let vh = r["viewport"].as_str().unwrap().to_string();
+    let path = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Line(_))).unwrap().handle;
+    s.execute("setvar", &json!({"name": "MAXARRAY", "value": 100})).unwrap();
+    let err = s.execute("arraypath", &json!({"handles": [vh], "path": path.hex(), "count": 100})).unwrap_err();
+    assert!(err.to_string().contains("MAXARRAY"), "{err}");
+    s.execute("arraypath", &json!({"handles": [vh], "path": path.hex(), "count": 50})).unwrap();
+}
+
+/// An erased seed handle discovers no partner: moving by the erased boundary's handle
+/// leaves its live viewport where it is, while the live viewport itself still moves
+/// (its clip now dangles).
+#[test]
+fn erased_boundary_handle_does_not_drag_its_viewport() {
+    let mut s = session();
+    let r = s.execute("mview", &json!({"option": "polygonal", "points": L})).unwrap();
+    let vh = r["viewport"].as_str().unwrap().to_string();
+    let bh = r["boundary"].as_str().unwrap().to_string();
+    s.execute("erase", &json!({"handles": [bh]})).unwrap();
+    let c0 = viewport(&s, &vh).center.xy();
+    s.execute("move", &json!({"handles": [bh], "delta": [10, 0]})).unwrap();
+    assert!(viewport(&s, &vh).center.xy().near(c0, 1e-9), "erased seed moved nothing");
+    s.execute("move", &json!({"handles": [vh], "delta": [10, 0]})).unwrap();
+    assert!(viewport(&s, &vh).center.xy().near(c0 + Vec2::new(10.0, 0.0), 1e-9), "live viewport still moves");
+}
+
 #[test]
 fn polygonal_viewport_menu_item_asks_for_points() {
     let mut s = session();
