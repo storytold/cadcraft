@@ -144,6 +144,21 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
         // `b` (the window rotated under a twist, else the window itself).
         let area = pdf::plot_area(&sheet.printable, window.as_ref().map(|_| (&b, from, s, to)));
         raster::blank_outside_printable(&mut pm, &area, k * f64::from(ss));
+        // Under a twist the window on the sheet is a parallelogram, not its bounding box:
+        // blank past its slanted edges too, in device pixels at the supersampled scale.
+        if let (Some((t, c)), Some(w)) = (twist, window) {
+            let kss = k * f64::from(ss);
+            let ph = f64::from(pm.height());
+            let poly: Vec<Vec2> = w
+                .corners()
+                .iter()
+                .map(|p| {
+                    let paper = (c + (*p - c).rotate(t) - from) * s + to;
+                    Vec2::new(paper.x * kss, ph - paper.y * kss)
+                })
+                .collect();
+            raster::blank_outside_polygon(&mut pm, &poly);
+        }
     }
     if ss > 1 {
         pm = raster::downscale_box(&pm, width, height, ss);
@@ -233,6 +248,25 @@ mod tests {
         let twisted = plot(&d, &Space::Model, &a4).unwrap();
         assert!(inked(&twisted, 140.0, 160.0, 60.0), "twisted 90 degrees: vertical line on the centre column");
         assert!(!inked(&twisted, 60.0, 90.0, 105.0), "twisted 90 degrees: nothing on the centre row left of centre");
+    }
+
+    /// A window plot under a 45-degree twist clips to the rotated window, not its bounding
+    /// box: the short line past the window's right edge lands inside the rotated bounds
+    /// but outside the window, so it must not reach the sheet.
+    #[test]
+    fn twisted_window_plot_clips_to_the_rotated_window() {
+        let mut d = Drawing::new_metric();
+        for (a, b) in [((0.0, 0.0), (100.0, 100.0)), ((108.0, 48.0), (112.0, 52.0))] {
+            d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(a.0, a.1, 0.0), b: Vec3::new(b.0, b.1, 0.0) })).unwrap();
+        }
+        d.vports.push(VportConfig {
+            name: VportConfig::ACTIVE.into(),
+            tiles: vec![VportTile { twist: std::f64::consts::FRAC_PI_4, center: Vec2::ZERO, ..VportTile::default() }],
+        });
+        let o = json!({"output": "png", "resolution": 100, "width": 210, "height": 297, "landscape": true, "margins": [5, 5, 5, 5], "window": [[0, 0], [100, 100]]});
+        let png = plot(&d, &Space::Model, &o).unwrap();
+        assert!(inked(&png, 145.0, 152.0, 105.0), "the window's diagonal is drawn");
+        assert!(!inked(&png, 204.0, 213.0, 161.0), "the line past the window's edge is clipped away");
     }
 
     #[test]

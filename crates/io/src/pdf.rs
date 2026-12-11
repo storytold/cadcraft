@@ -632,8 +632,18 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     let media = sheet.size * k;
     let clip_pt = match window {
         // A window plot shows only what lies inside the window (#3087), not the rest of the sheet.
+        // Under a twist the placed bounds are the rotated window's, so the clip rect is taken
+        // from those (the rectangle clip cannot follow the slanted edges; the PNG plot can).
         Some(w) => {
-            let c = plot_area(&sheet.printable, Some((&w, map.from, map.s, map.to)));
+            let rotated;
+            let placed_w = match twist {
+                Some((t, c)) => {
+                    rotated = Bounds2::from_points(w.corners().map(|p| c + (p - c).rotate(t)));
+                    &rotated
+                }
+                None => &w,
+            };
+            let c = plot_area(&sheet.printable, Some((placed_w, map.from, map.s, map.to)));
             Bounds2::new(c.min * k, c.max * k)
         }
         None if placed => Bounds2::new(sheet.printable.min * k, sheet.printable.max * k),
