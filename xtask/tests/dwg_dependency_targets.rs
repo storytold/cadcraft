@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::process::Command;
 
 #[test]
-fn dwg_test_dependency_matches_the_bridge_targets() {
+fn dwg_test_dependency_matches_the_shared_bridge_targets() {
     let output = Command::new(env!("CARGO"))
         .args(["metadata", "--format-version", "1", "--no-deps", "--locked"])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -17,9 +17,14 @@ fn dwg_test_dependency_matches_the_bridge_targets() {
         let package = packages.iter().find(|p| p["name"] == name).expect("workspace crate");
         package["dependencies"].as_array().expect("crate dependencies").iter().find(|d| d["name"] == "acadrust").expect("DWG decoder dependency")
     };
-    let bridge = dependency("cadcraft-dwg");
     let tests = dependency("cadcraft-io");
     assert_eq!(tests["kind"], "dev", "the IO crate only inspects acadrust output in tests");
-    assert_eq!(tests["target"], bridge["target"], "--all-targets must not add acadrust where the native DWG bridge is unavailable");
-    assert_eq!(tests["req"], bridge["req"], "tests must inspect the same decoder version as the bridge");
+    assert_eq!(
+        tests["target"], "cfg(not(any(target_arch = \"wasm32\", all(target_os = \"freebsd\", target_arch = \"aarch64\"))))",
+        "--all-targets must not add acadrust where the shared DWG bridge excludes it"
+    );
+    assert_eq!(
+        tests["source"], "git+https://github.com/storytold/acadrust.git?rev=468b9d8e317755209020d5d3f2f1c8a76210c47f",
+        "tests inspect output from the decoder craft-dwg uses: the storytold/acadrust fork at 0.6.9"
+    );
 }

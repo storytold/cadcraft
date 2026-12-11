@@ -1,6 +1,6 @@
 //! Snaps on dimensions, justified text and hatches; the snap grid's base and angle (#334).
 
-use cadcraft_doc::{Common, EntityKind, HAlign, Space, Text, VAlign};
+use cadcraft_doc::{Common, EntityKind, HAlign, Insert, Space, Text, VAlign};
 use cadcraft_engine::Session;
 use cadcraft_engine::snap::{self, mode};
 use cadcraft_geom::{Vec2, Vec3};
@@ -54,6 +54,8 @@ fn justified_text_snaps_and_grips_at_its_alignment_point() {
         style: "Standard".into(),
         halign: HAlign::Right,
         valign: VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
     };
     s.doc_mut().unwrap().add(&Space::Model, Common::default(), EntityKind::Text(t.clone())).unwrap();
     assert_eq!(snap_at(&s, Vec2::new(10.0, 0.0), mode::INS), Some((Vec2::new(10.0, 0.0), mode::INS)));
@@ -97,4 +99,46 @@ fn grid_snap_follows_snapbase_and_snapang() {
     assert!(p.near(on, 1e-12), "{p:?} vs {on:?}");
     // Unturned, from SNAPBASE.
     assert_eq!(snap::grid_snap(Vec2::new(1.4, 1.1), Vec2::new(1.0, 1.0), origin, 0.0), Vec2::new(1.5, 1.25));
+}
+
+#[test]
+fn nested_imported_dimension_snaps_to_definition_points() {
+    let mut s = Session::new();
+    // Linear dimension from (0, 0) to (10, 0) with dimension line at y = 3, backed by a cached
+    // block holding only a line from (0, 0.4) to (0, 3.6).
+    s.cmdline("dimlinear 0,0 10,0 5,3").unwrap();
+    let cached_line = handle(&mut s, "line", json!({ "points": [[0, 0.4], [0, 3.6]] }));
+    s.execute("block", &json!({ "name": "DIMCACHED", "base": [0, 0], "handles": [cached_line], "keep": "delete" })).unwrap();
+    let dim_handle = {
+        let d = s.doc_mut().unwrap();
+        let h = d.model.iter().find(|e| matches!(e.kind, EntityKind::Dimension(_))).unwrap().handle;
+        d.model.modify(h, |e| {
+            if let EntityKind::Dimension(dm) = &mut e.kind {
+                dm.block = Some("DIMCACHED".into());
+            }
+        });
+        h
+    };
+    // Nest the imported dimension inside a block and insert it with translation, scale and rotation.
+    s.execute("block", &json!({ "name": "HOST", "base": [0, 0], "handles": [dim_handle.hex()], "keep": "delete" })).unwrap();
+    let ins =
+        Insert { block: "HOST".into(), insert: Vec3::new(80.0, 30.0, 0.0), scale: Vec3::new(2.0, 0.5, 1.0), rotation: 0.7, ..Default::default() };
+    let xf = ins.transform(Vec2::ZERO);
+    s.doc_mut().unwrap().add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+
+    // Node snap finds the transformed definition points even when the cached block has only lines.
+    let d = s.doc().unwrap();
+    for def_pt in [Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0)] {
+        let expected = xf.apply(def_pt);
+        let hit = snap::osnap(d, &Space::Model, expected, 0.05, mode::NOD, None, false)
+            .expect("node snap must find nested imported dimension definition point");
+        assert_eq!(hit.mode, mode::NOD);
+        assert!(hit.point.near(expected, 1e-9), "expected {expected:?}, got {:?}", hit.point);
+    }
+    // Cached geometry remains available for other snap modes.
+    let cached_end = xf.apply(Vec2::new(0.0, 3.6));
+    let end_hit =
+        snap::osnap(d, &Space::Model, cached_end, 0.05, mode::END, None, false).expect("endpoint snap must still find cached block geometry");
+    assert_eq!(end_hit.mode, mode::END);
+    assert!(end_hit.point.near(cached_end, 1e-9), "expected {cached_end:?}, got {:?}", end_hit.point);
 }

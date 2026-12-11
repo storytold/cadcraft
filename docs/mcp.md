@@ -4,33 +4,139 @@ CADCraft speaks the [Model Context Protocol](https://modelcontextprotocol.io) ov
 
 ## Start it
 
+The ArtCraft Launcher adds CADCraft to your AI apps: turn on **ArtCraft Launcher › Settings › AI
+agents**. It writes the MCP client entries itself (one `ArtCraft` entry in Claude Desktop, Claude
+Code, Cursor and LM Studio); CADCraft writes no client configuration of its own.
+
 ```sh
-# Headless: an in-process drawing session, no window.
+# What the launcher's entry runs: the open CADCraft window while the launcher lets agents use it,
+# otherwise a headless drawing session.
 cadcraft-cli mcp
 
-# Bridged to the running app (watch the agent draw):
-cadcraft --control 7979 &
-cadcraft-cli mcp --connect 127.0.0.1:7979
+# Never the window: an in-process drawing session.
+cadcraft-cli mcp --headless
 ```
 
-An MCP client usually starts its servers when it starts, often before the app is open. With
-`--lazy` the bridge starts anyway and reaches the app at the first tool call; until the app answers,
-each call fails with a message saying how to open it. `--launch` also opens CADCraft (macOS) with
-that control port at a call that finds nothing, and waits for it:
+### Agents in the open window
 
-```json
-{ "mcpServers": { "cadcraft": { "command": "cadcraft-cli", "args": ["mcp", "--connect", "127.0.0.1:7979", "--launch"] } } }
+While the launcher's switch names CADCraft (the suite's `AI-MCP` flag is on), the open app serves its
+control channel on `127.0.0.1` for agents and publishes where in `agent-connection.json` in its
+settings folder (`CADCRAFT_CONFIG_DIR`, a portable copy's `CADCraftData`, else `%APPDATA%\CADCraft`,
+`~/Library/Application Support/CADCraft` or `~/.config/cadcraft`), with its token in
+`agent-control.token` beside it (owner-only). When the switch turns off the server stops and the file
+goes, without a restart.
+
+Plain `cadcraft-cli mcp` reads that file before every tool call, so the MCP client's configuration
+holds no port and no token, and CADCraft may open, quit or change port while the client stays
+connected:
+
+- **CADCraft open:** the call goes to its window. The client signs in with a challenge handshake:
+  CADCraft first proves it holds the token, and the token itself never crosses the wire, so a
+  program that took the port of a CADCraft that quit gets nothing.
+- **CADCraft closed, agents allowed:** Options › AI Agents › When CADCraft is closed decides, or
+  `--when-closed launch|headless|error`: open CADCraft and wait for it (up to 45 s), work without a
+  window, or an error saying to open it. A session that went headless stays headless, so the drawing
+  doesn't move under the agent.
+- **Agents not allowed** (switch off, or no `AI-MCP` flag): a headless session, as `mcp` always was.
+
+Agent requests in the window are held to the folders of **Options › AI Agents**: files are opened
+only from the read folder (or the write folder) and saved only in the write folder, with the same
+checks as the headless roots below. An empty folder setting is the default agent folder,
+`Documents/ArtCraft/Agents/CADCraft` (made when first used). A folder that can't be used grants no
+access through it (with neither usable, every file is refused, never none); a usable write folder
+still allows reads inside it. What an agent's queued input (`ui.click`, `ui.key`, `ui.text`) or a
+LISP routine it started does in later frames is held to the same folders. A headless session made because CADCraft is closed uses the
+same folders unless `--automation-read-root` / `--automation-write-root` name others. The
+`agent_folders` tool tells the agent which folders it has (`read_folder`, `write_folder`; with several roots of a kind, `read_folders` or `write_folders` lists them all) and whether
+files outside them are refused (`confined`).
+
+Only you change these settings, in the Options dialog: the `options` command has no such keys, and
+the tab refuses changes while an agent's request or input is being handled, so an agent can't widen
+its own folders. The tab also shows whether agents can connect and on which port. With several CADCraft windows on
+the same settings folder, the first one takes the agents; another takes over when it closes.
+`cadcraft --control PORT` keeps its own server for the whole run; the tab then says the launch
+options manage the connection. A Nightly build takes no agents this way.
+
+### `--connect` (deprecated)
+
+`cadcraft-cli mcp --connect HOST:PORT` still bridges to an app started with `--control PORT` for
+one more release, and prints a deprecation line on stderr; plain `mcp` replaces it. `--lazy` reaches
+the app at the first tool call instead of at startup, and `--launch` also opens CADCraft (macOS)
+with that control port at a call that finds nothing. Without an address `cadcraft-cli mcp --connect`
+exits with an error instead of falling back to a headless session. The `--control` server is held
+to no folders (#1585).
+
+## Confining file access
+
+```sh
+cadcraft-cli mcp --automation-read-root /work/project --automation-write-root /work/project/out
 ```
 
-`--connect` needs the app's `HOST:PORT`. Without one (or with an unknown argument) `cadcraft-cli mcp`
-exits with an error instead of falling back to a headless session, so a client meant for the app
-never edits a separate drawing by mistake. If the app can't be reached, startup fails too.
+The two flags, each of which may be repeated to give more folders (PhotoCraft, VectorCraft and the other Craft apps take the same ones, so one client
+configuration works across the suite) keep the agent to the folders you give it:
 
-Example client configuration (Claude Code / Claude Desktop):
+- Every file a command **reads** must lie inside **a read root or a write root**: `open`,
+  `recover`, `compare`, `script`, `import`, `insert`, `xattach` and every xref it loads, `new`
+  templates, `appload` and LISP `load`/`open`, support files (`linetype`, `hatch.patterns`,
+  `aliasedit`, `reinit`), data links, plot style and plotter configuration files named by a path,
+  and the shared plotter settings folder.
+- Every file a command **writes** must lie inside **a write root**: `save`/`qsave`/`saveas`
+  (including the temporary file and `.bak` written beside the destination), `export`, `plot`, `publish`,
+  `pdfbook`, `wblock`, data extraction, table export, plot style and plotter saves, the shared
+  plotter settings folder, and `render {path}`. The write root itself is refused: a save's
+  temporary file would sit beside it, outside the root.
+- Give the same folder twice for both. A root left out grants none of its *own* access: a read
+  root allows no writes, while a write root still allows reads inside it (files the agent wrote it
+  can read back). Without either flag nothing changes.
+- A path is made absolute against the server's working directory, then its links are followed: a
+  file or folder link that leads out of a root is outside it. For a file that doesn't exist yet,
+  its nearest existing folder's links are followed and the rest must be plain names, so `..` below
+  a folder that doesn't exist is refused, as is a link that leads nowhere. The result is compared
+  with the root by whole folder names, exactly: `/work2/x` is not inside `/work`, and on Windows
+  a folder's own case comes from the file system, so a case-sensitive folder's `Root` is not
+  `root`. On Windows a UNC path (`\\server\share`, `\\?\UNC\...`, including `\\host@SSL\...`) is
+  refused before it is opened unless a root is on that same server and share. A device path
+  (`\\.\...`) is refused unless a root uses the same device, and a verbatim path that isn't a
+  disk is refused unless a root uses the same prefix. Device names (`CON`, `NUL`, `COM1`,
+  `LPT¹`…) are refused too.
+- A path you write must also stand under the write root: a link outside it pointing in is refused,
+  because a drawing's `.bak` goes beside the link and a delete removes the link.
+- A refused path in a tool other than `command_line` is an ordinary tool error with `isError: true`
+  that the agent can read and correct, for example `automation path rejected: outside the write root
+  /work/project/out: /etc/x.png`, `automation path rejected: outside the read root (or the write
+  root): /etc/x.png`, `automation path rejected: the write root itself cannot be written:
+  /work/project/out`, `automation path rejected: UNC paths are refused unless a root is on the
+  same server and share: \\203.0.113.5\s\x.dwg`, or `automation filesystem access is not granted:
+  write authority is absent: /work/project/out/x.png`.
+- A refused path in a `command_line` line is not a tool error: the reply is an ordinary result, with
+  the refusal in its `error` field (and echoed in `output`) and without `isError`. A command that
+  reports the refusal at its own prompt and finishes, as `-WBLOCK` does when the file it is about to
+  write is refused, has no `error` field: the refusal is only in `output`. A client that drives
+  `command_line` has to read `error` and `output`.
+- A file a drawing names is held to the roots too: an image or xref saved with a path outside them is
+  not loaded from there, and the answer doesn't say whether the file exists. As without roots, a file
+  of the same name beside the host drawing is tried next, so when one is there and inside the roots
+  it is loaded in its place: check what a reference loaded when it matters.
+- A command runs under the roots only if it is classified (`crates/engine/src/file_access/commands.rs`):
+  one nobody classified is refused, whatever it does. `drawingrecovery` is refused, and SAVEFILEPATH
+  can't be changed, because both work on the server's autosave folder.
+- SHX fonts beside an opened drawing are searched, and each file the search would open there is
+  checked against the roots first, whatever its name: a font that is a link leading out of the
+  roots is skipped, and the rest of the folder is still used.
+- The server itself still reads the system's fonts, from the system font folders and
+  `CADCRAFT_SHXPATH`. Their paths come from the server's setup, never from the agent, but a font file
+  named by a drawing can decide which of them is read.
+- The roots must be existing folders; a missing one stops the server with an error. Each flag
+  takes one folder (`--flag <dir>` or `--flag=<dir>`) and may be given again for another.
 
-```json
-{ "mcpServers": { "cadcraft": { "command": "cadcraft-cli", "args": ["mcp"] } } }
-```
+The flags confine the headless server. `--connect` with them is an error, since the server would
+otherwise talk to an app that isn't confined; the app's `--control` channel does not take them yet
+(#1585). The open window holds agents to its own folders instead (Options › AI Agents, above).
+Headless, the server writes the files itself, so every check happens here.
+
+A path is checked, then opened: another program on the computer that swaps in a link between the two
+can still win that race, and a hard link can't be told from a file. Use the operating system's
+sandbox as well if other programs can change these folders.
 
 ## Tools
 
@@ -41,15 +147,16 @@ Example client configuration (Claude Code / Claude Desktop):
 | `execute {command, params}` | Any command with JSON parameters, never a dialog. `list_commands` shows ids and parameter docs. |
 | `list_commands {filter?}` | The command catalog; `filter` matches part of a command's id, label or an alias. |
 | `inspect_drawing {entities?, limit?}` | Counts, extents, layers, styles, blocks, layouts, selection, undo history and entities. |
-| `query_entities {type?, layer?, window?, crossing?, limit?, offset?}` | Filtered entities with handles and geometry. `window` `[[x0,y0],[x1,y1]]` finds objects whose geometry is inside it or crosses it (`crossing: false`: entirely inside). `count` is every match, `returned` the page (`offset`, `limit`, default 500). |
+| `query_entities {type?, layer?, window?, crossing?, xdata?, limit?, offset?}` | Filtered entities with handles and geometry. `window` `[[x0,y0],[x1,y1]]` finds objects whose geometry is inside it or crosses it (`crossing: false`: entirely inside). `xdata: true` adds each entity's extended data as `{"APP": [[code, value], …]}`; an application name (or a list of names) keeps only the entities carrying that application's data and shows just it. `count` is every match, `returned` the page (`offset`, `limit`, default 500). |
 | `execute {"command": "shapes", "params": {type?, layer?, window?, crossing?, limit?, offset?, tolerance?}}` | Facts about the closed shapes — closed polylines, circles, full ellipses, closed splines: perimeter, area, centroid, winding, the first self-intersection and coincident vertices, exact with arcs and bulges. Other matches are counted under `skipped` with the reason. `selfCheck` says what was found, analysed and skipped, the caps hit with their values (`limit`, `crossingSegments`) and implausible values (perimeter past 10× the bounding-box diagonal, area larger than the drawing extents, each past a 1e-9 relative tolerance for rounding; with no visible objects there are no extents, so no area bound applies). |
 | `execute {"command": "shapes", "params": {type?, layer?, window?, crossing?, limit?, offset?, tolerance?}}` | Facts about the closed shapes — closed polylines, circles, full ellipses, closed splines: perimeter, area, centroid, winding, the first self-intersection and coincident vertices, exact with arcs and bulges. Other matches are counted under `skipped` with the reason. |
 | `execute {"command": "usage", "params": {type?, limit?, offset?}}` | Read-only cross-reference of the layers, blocks, text styles and linetypes: for each, the objects in model space and layouts that use it, the objects in block definitions that use it, whether it is used only inside block definitions, and whether it is empty or unused. `summary` counts each kind and `unused` lists what PURGE would offer, in table order. One scan reads at most 5,000,000 objects; a larger drawing sets `incomplete: true` with an `incompleteReason`, because counts, statuses and summaries then omit the objects past the limit. |
 | `execute {"command": "loops", "params": {tolerance?, maxPairs?, limit?, offset?}}` | Implied closed loops from loose LINE and ARC chains: each closed loop with its member handles, perimeter, area and winding, exact with arcs; each open chain with the endpoint gap, its location (`at`, `ends`) and length; and branch junctions (three or more ends meeting), reported but not resolved. `tolerance` defaults to 1e-9 × the extents diagonal; the quadratic endpoint pairing stops at `maxPairs` (default 1,000,000) and reports `capped` with `pairTestsNeeded` instead of guessing from a partial pairing. |
-| `query_entities {type?, layer?, selected?, window?, crossing?, limit?, offset?}` | Filtered entities with handles and geometry. `selected: true` restricts results to the current selection in the active space; an empty selection returns no entities. Omitted/false queries all entities in that space. Filters combine before paging. `window` `[[x0,y0],[x1,y1]]` finds objects whose geometry is inside it or crosses it (`crossing: false`: entirely inside). `count` is every match, `returned` the page (`offset`, `limit`, default 500). |
+| `query_entities {type?, layer?, selected?, window?, crossing?, xdata?, limit?, offset?}` | Filtered entities with handles and geometry. `selected: true` restricts results to the current selection in the active space; an empty selection returns no entities. Omitted/false queries all entities in that space. Filters combine before paging. `window` `[[x0,y0],[x1,y1]]` finds objects whose geometry is inside it or crosses it (`crossing: false`: entirely inside). `xdata: true` adds each entity's extended data (see [control-protocol.md](control-protocol.md#extended-data-xdata)); an application name keeps only the entities carrying its data. `count` is every match, `returned` the page (`offset`, `limit`, default 500). |
 | `render {width?, height?, fit?, window?, background?, plot_style?}` | A PNG image of the drawing, or of just the area `window` `[[x0,y0],[x1,y1]]` (one sheet or room of a large drawing; 1600 px wide with the window's shape unless sized). `background`: `"dark"` (the canvas; the default without a plot style), `"white"` (the default with one, as a plot prints on paper), `"paper"` or `"#rrggbb"`; colour 7 is drawn white on a dark background and black on a light one, as on a plot. `plot_style`: a plot style table, e.g. `monochrome.ctb` (every colour black) or `grayscale.ctb`; `"none"` (or `""`) draws every object with its own properties, also in a layout that shows its own plot styles (without `plot_style` such a layout draws with its table, as on screen). An unknown value is refused. The result is an image content block (`content[0].type` is `"image"`), not text. |
-| `find_text {contains?, layer?, window?, limit?, offset?}` | The readable texts — TEXT, MTEXT without formatting codes, block attributes, multileaders — with text, insertion point, height, rotation, style, layer and handle; filtered by content (any case), layer and a window around the insertion points. Read-only (the `texts` command). |
+| `find_text {contains?, query?, layer?, window?, limit?, offset?}` | The readable texts — TEXT, MTEXT without formatting codes, block attributes, multileaders — with text, insertion point, height, rotation, style, layer and handle; filtered by content (`contains`, or `query` as an alias; any case), layer and a window around the insertion points. Read-only (the `texts` command). |
 | `new_drawing {metric?}`, `open {path}`, `save {path?}`, `cancel` | Files and Escape. `save` to a `.svg`, `.png` or `.pdf` path exports: the drawing keeps its name and unsaved changes. |
+| `agent_folders` | The folders this session may open from (`read_folder`) and save to (`write_folder`), and whether files outside them are refused (`confined`). A headless session given several roots of a kind names the first there and lists them all in `read_folders` or `write_folders`. |
 | `screenshot`, `ui_inspect`, `ui_click {x, y}` | Only when connected to the app. |
 
 Resources: `cadcraft://drawing` (inspect JSON) and `cadcraft://commands` (catalog).
@@ -66,6 +173,15 @@ point, an unknown command) returns a result with `isError: true` and the message
 3. `command_line {"text": "dimlinear 0,0 100,0 50,-8"}`
 4. `inspect_drawing {}` — verify counts and geometry.
 5. `render {}` — look at it.
+
+To change properties the way the Properties palette does, find the object's handle first, for
+example the dimension from step 3 with `query_entities {"type": "Dimension"}` (say its `handle`
+is `"2F"`). Then `execute {"command": "properties.describe", "params": {"handles": ["2F"]}}`
+lists the palette's rows for those objects: each row's `key` (what `properties.set` takes), its value (or `varies`), the value as
+shown in the drawing's units, and whether it can be edited (with a `note` when not). Then
+`execute {"command": "properties.set", "params": {"handles": ["2F"], "textHeight": 0.25}}`
+changes it; on a dimension, style variables such as `textHeight` (or `DIMTXT`) become overrides of
+that dimension, and the reply's `ignored` lists keys no selected object took.
 
 The end-to-end test in `crates/mcp/src/tests.rs` runs a session like this and checks the result
 only through MCP.
