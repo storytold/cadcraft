@@ -9,8 +9,9 @@ pub struct HatchLoop {
     pub outer: bool,
     /// DXF group 92 bits as written: Textbox (8) and Outermost (16) as read, External (1)
     /// derived from `outer` at write, Polyline (2) set (the loop's vertices are a polyline
-    /// either way). Derived (4) is cleared at read: the pixel size (group 47) it needs is
-    /// not kept, and AutoCAD refuses the bit without one (#3664).
+    /// either way). Derived (4) is kept as read only when the hatch's pixel size (group 47)
+    /// was read with it; without one it is cleared, and AutoCAD refuses the bit (#3664,
+    /// #3972).
     /// None uses the flags of a locally created loop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boundary_flags: Option<i64>,
@@ -48,6 +49,12 @@ pub struct Hatch {
     /// standard library (unit scale and angle, like the library's; empty otherwise).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pattern_lines: Vec<crate::library::PatternLine>,
+    /// Pixel size (DXF group 47) of a boundary derived from seed points. Written, with the
+    /// derived path bit, only when a positive size was read. A missing size leaves the bit off:
+    /// AutoCAD refuses the bit with no size, and a stand-in size draws a pattern fill solid
+    /// (#3664, #3972).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pixel_size: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

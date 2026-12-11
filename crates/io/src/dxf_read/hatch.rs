@@ -55,6 +55,8 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
     let pattern = t.s(2).unwrap_or_else(|| "SOLID".into());
     let solid = t.i(70).unwrap_or(0) == 1;
     let n_loops = t.i(91).unwrap_or(0).clamp(0, 100_000) as usize;
+    // A Derived (4) loop bit is only writable with the hatch's pixel size (group 47).
+    let has_pixel = t.f(47).is_some_and(|size| size.is_finite() && size > 0.0);
     let mut budget = EdgeBudget { left: curves.left.min(MAX_HATCH_CURVE_POINTS), cut: false };
     let start_left = budget.left;
     let mut loops = Vec::new();
@@ -76,10 +78,11 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
         }
         let sources = boundary_sources(tags, &mut i);
         // Stored as the writer writes it: Polyline (2) set (the vertices above are a polyline
-        // whether the path was an edge path or not) and Derived (4) cleared (its pixel size is
-        // not kept, and AutoCAD refuses the bit without one, #3664). Textbox (8) and Outermost
-        // (16) are the file's, External (1) is the loop's `outer`.
-        let stored = 2 | (flags & 1) | (flags & (8 | 16));
+        // whether the path was an edge path or not) and Derived (4) kept only when the hatch
+        // brought its pixel size (group 47) with it — without one AutoCAD refuses the bit,
+        // and the writer clears it too (#3664, #3972). Textbox (8) and Outermost (16) are
+        // the file's, External (1) is the loop's `outer`.
+        let stored = 2 | (flags & 1) | (flags & (8 | 16)) | if has_pixel { flags & 4 } else { 0 };
         loops.push(HatchLoop { vertices: verts, outer, boundary_flags: Some(stored), sources });
     }
     curves.left = curves.left.saturating_sub(start_left.saturating_sub(budget.left));
@@ -119,6 +122,9 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
         origin,
         background,
         pattern_lines,
+        // A positive pixel size is what lets a derived path (92 bit 4) be written back (#3972).
+        // Zero, negative and non-finite sizes are dropped, so the bit stays off (#3664).
+        pixel_size: t.f(47).filter(|size| size.is_finite() && *size > 0.0),
     }))
 }
 

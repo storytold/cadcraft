@@ -359,7 +359,7 @@
 	Isolate Layer	Изолировать слой
 	Isometric Drafting	Изометрическое черчение
 	Join	Объединить
-	Join the ArtCraft Discord…	Присоединяйтесь к Discord ArtCraft…
+	Join the ArtCraft Discord…	Присоединиться к Discord ArtCraft…
 	Join us on Discord	Присоединяйтесь к нам в Discord
 	Language	Язык
 	Last	Последний
@@ -591,7 +591,7 @@
 	Quick Select Properties	Свойства быстрого выбора
 	Quick Select...	Быстрый выбор...
 	QuickCalc	Быстрокалькулятор
-	Quit CADCraft	Выйти из CADCraft
+	Quit CADCraft	Завершить CADCraft
 	Radius	Радиус
 	Raster Image	Растровое изображение
 	Ray	Луч
@@ -965,7 +965,7 @@
 	Viewport Properties	Свойства видового экрана
 	Viewport {id}	Видовой экран {id}
 	Viewports	Видовые экраны
-	Volume	Объём
+	Volume	Объем
 	W	З
 	WCS	МСК
 	White	Белый
@@ -1059,7 +1059,7 @@
 	Nothing found	Nothing found
 	Ctrl+Enter to apply	Ctrl+Enter to apply
 	Edit Text	Edit Text
-	The drawing changed. Close the window and open it again.	Чертёж изменился. Закройте окно и откройте его снова.
+	The drawing changed. Close the window and open it again.	Чертеж изменился. Закройте окно и откройте его снова.
 	Use system title bar	Использовать системный заголовок окна
 	Show a basic title bar for the window buttons above CADCraft's own. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme.	Показывает простой заголовок окна с кнопками над заголовком CADCraft. GNOME не рисует заголовки для приложений, поэтому этот не следует его теме.
 
@@ -1087,7 +1087,7 @@
 	Current:	Текущий:
 	Continuous	Непрерывная
 	Displayed layers	Отображаемые слои
-	Black	Чёрный
+	Black	Черный
 	Gray	Серый
 	Grey	Серый
 	Orange	Оранжевый
@@ -1098,7 +1098,7 @@
 	Select Color	Выбор цвета
 	Line type	Тип линии
 	Line weight	Вес линии
-	Layer filters	Фильтры слоёв
+	Layer filters	Фильтры слоев
 	Dashed	Штриховая
 	Dotted	Пунктирная
 	Dashdot	Штрихпунктирная
@@ -1143,7 +1143,7 @@
 	Open Xref	Открыть xref
 	Load Application...	Загрузить приложение...
 	New UCS	Новая ПСК
-	World	Мир
+	World	Мировая
 	Face	Грань
 	Origin	Начало
 	LwPolyline	2D-полилиния
@@ -1153,12 +1153,12 @@
 	Clear Menu	Очистить меню
 	Attach...	Присоединить...
 	Export Layout to Model...	Экспорт листа в модель...
-	Package Drawing...	Упаковать чертёж...
+	Package Drawing...	Упаковать чертеж...
 	DWG Compare...	Сравнить DWG...
 	Markup Import...	Импорт пометок...
 	Share...	Поделиться...
 	Undo Group of commands	Отменить группу команд
-	Dynamic	Динамическая
+	Dynamic	Динамический
 	Constrained Orbit	Ограниченная орбита
 	Free Orbit	Свободная орбита
 	Camera	Камера
@@ -1188,26 +1188,26 @@
 	Realistic	Реалистичный
 	Conceptual	Концептуальный
 	Shaded	Тонированный
-	Shaded with Edges	Тонированный с кромками
+	Shaded with Edges	Тонированный с ребрами
 	Shades of Gray	Оттенки серого
 	Sketchy	Эскизный
 	X-Ray	Рентген
 	Render	Тонирование
-	New Point Light	Новый точечный свет
+	New Point Light	Новый точечный источник света
 	New Spotlight	Новый прожектор
-	New Distant Light	Новый удалённый свет
+	New Distant Light	Новый удаленный источник света
 	Light Glyphs	Значки источников света
 	Materials Browser	Браузер материалов
 	Lights	Источники света
 	Enter Full Screen	Во весь экран
-	DWG Reference...	Ссылка DWG...
+	DWG Reference...	Ссылка на DWG...
 	PDF Underlay...	Подложка PDF...
-	Raster Image Reference...	Растровое изображение...
+	Raster Image Reference...	Ссылка на растровое изображение...
 	Field...	Поле...
 	Data Link...	Связь с данными...
 	Layout from Template...	Лист из шаблона...
 	ACIS File...	Файл ACIS...
-	Drawing Exchange Binary...	Двоичный обмен чертёжами...
+	Drawing Exchange Binary...	Файл DXB...
 	Reference Manager	Диспетчер ссылок
 	Scale List...	Список масштабов...
 	Spelling	Орфография
@@ -1216,7 +1216,7 @@
 	Color Selector	Выбор цвета
 	Object Properties	Свойства объекта
 	Display	Отображение
-	Selection	Выделение
+	Selection	Выбор
 	Width	Ширина
 	Position	Положение
 	Object Snap Settings	Параметры объектной привязки
@@ -1228,7 +1228,7 @@
 	Properties Palette	Палитра свойств
 	Save Changes	Сохранить изменения
 	Discard Changes	Отменить изменения
-	Unsaved changes	Несохранённые изменения
+	Unsaved changes	Несохраненные изменения
 	Are you sure?	Вы уверены?
 	Create	Создать
 	Open	Открыть
@@ -1253,21 +1253,21 @@
 	Bind	Внедрить
 	Detach	Отсоединить
 	Loaded	Загружена
-	Make it a block of this drawing, keeping its layer names	Сделать блоком этого чертёжа, сохранив имена слоёв
-	Make it a block of this drawing; its layers become NAME$0$LAYER	Сделать блоком этого чертёжа; слои получат имена NAME$0$LAYER
+	Make it a block of this drawing, keeping its layer names	Сделать блоком этого чертежа, сохранив имена слоев
+	Make it a block of this drawing; its layers become NAME$0$LAYER	Сделать блоком этого чертежа; слои получат имена NAME$0$LAYER
 	No external references are attached.	Внешние ссылки не присоединены.
 	Not Found	Не найдена
 	Not loaded	Не загружена
 	Overlay	Наложение
 	Reference Name	Имя ссылки
-	References: {n}	Ссылки: {n}
+	References: {n}	Ссылок: {n}
 	Reload	Обновить
 	Reload All	Обновить все
-	Saved Path	Сохранённый путь
+	Saved Path	Сохраненный путь
 	Unload	Выгрузить
 	Unloaded	Выгружена
 	Unreferenced	Без ссылок
-	Unresolved	Не разрешена
+	Unresolved	Ошибка загрузки
 	A variable name starts with a letter and has only letters, digits and _	Имя переменной начинается с буквы и содержит только буквы, цифры и _
 	Additional angles	Дополнительные углы
 	Bind...	Внедрить...
@@ -1276,25 +1276,25 @@
 	Clear History	Очистить журнал
 	Clip	Подрезать
 	Clip Viewport	Подрезать видовой экран
-	Close All Other Drawings	Закрыть все другие чертёжи
+	Close All Other Drawings	Закрыть все другие чертежи
 	Close Comparison	Закрыть сравнение
 	Collapse Palettes	Свернуть палитры
 	Command Aliases	Псевдонимы команд
 	Clear Command History	Очистить журнал команд
-	Compare Drawings...	Сравнить чертёжи...
+	Compare Drawings...	Сравнить чертежи...
 	Convert	Преобразовать
 	Copy Full File Path	Копировать полный путь к файлу
 	Copy History	Копировать журнал
-	Count List	Список подсчёта
-	Count Table	Таблица подсчёта
+	Count List	Список подсчета
+	Count Table	Таблица подсчета
 	Data Extraction...	Извлечение данных...
 	Default Save Version	Версия сохранения по умолчанию
 	Degrees of Freedom	Степени свободы
-	Degrees of freedom: {n}	Степени свободы: {n}
+	Degrees of freedom: {n}	Степеней свободы: {n}
 	Dimension Break	Разрыв размера
 	Dimension Edit	Редактировать размер
-	Drawing Template (DWT)	Шаблон чертёжа (DWT)
-	SVG drawings (SVG, SVGZ)	Чертёжи SVG (SVG, SVGZ)
+	Drawing Template (DWT)	Шаблон чертежа (DWT)
+	SVG drawings (SVG, SVGZ)	Чертежи SVG (SVG, SVGZ)
 	Edit Attributes...	Редактировать атрибуты...
 	Edit Table Cell	Редактировать ячейку таблицы
 	Enter	Ввод
@@ -1304,8 +1304,8 @@
 	External Reference	Внешняя ссылка
 	External References	Внешние ссылки
 	From Template...	Из шаблона...
-	Get from the Drawing	Взять из чертёжа
-	Grid snap	Шаговая привязка к сетке
+	Get from the Drawing	Взять из чертежа
+	Grid snap	Привязка к сетке
 	Grip Edit	Редактирование ручками
 	Grip Option	Параметр ручки
 	Group Options	Параметры группы
@@ -1325,20 +1325,20 @@
 	Isometric Plane	Изометрическая плоскость
 	Isometric snap	Изометрическая привязка
 	Hide Palette	Скрыть палитру
-	Lines of Command History	Строки журнала команд
-	Lock viewport	Блокировать видовой экран
+	Lines of Command History	Число строк журнала команд
+	Lock viewport	Заблокировать видовой экран
 	Named Views...	Именованные виды...
 	New from Template...	Создать из шаблона...
 	Next Change	Следующее изменение
 	Numbered list	Нумерованный список
 	Object Snap Tracking Settings	Параметры отслеживания объектной привязки
 	Oblique	Наклон
-	Only in this drawing: {n}	Только в этом чертёже: {n}
+	Only in this drawing: {n}	Только в этом чертеже: {n}
 	Only in {name}: {n}	Только в {name}: {n}
 	Clear Recent Files	Очистить список недавних файлов
 	Over-constrained	Избыточные ограничения
 	Paste to Command Line	Вставить в командную строку
-	Plot Window	Печать рамки
+	Plot Window	Рамка печати
 	Plotter Manager	Диспетчер плоттеров
 	Plotter Manager...	Диспетчер плоттеров...
 	Polar angle measurement	Измерение полярного угла
@@ -1359,11 +1359,11 @@
 	Show and hide the tools of this category	Показать и скрыть инструменты этой категории
 	Show in Tool Sets	Показать в наборах инструментов
 	Show command prompting near the crosshairs	Показывать подсказки команд у перекрестья
-	Snap Overrides	Переопределения привязки
+	Snap Overrides	Временная привязка
 	Snap type	Тип привязки
-	A drawing opened from a file keeps that file's format.	Чертёж, открытый из файла, сохраняет формат этого файла.
+	A drawing opened from a file keeps that file's format.	Чертеж, открытый из файла, сохраняет формат этого файла.
 	An array that would create more objects than this is refused.	Массив, который создал бы больше объектов, чем это значение, отклоняется.
-	CADCraft keeps these preferences, object snap modes and drafting toggles for your user account and restores them when it starts.	CADCraft сохраняет эти настройки, режимы объектной привязки и переключатели черчения в вашей учётной записи и восстанавливает их при запуске.
+	CADCraft keeps these preferences, object snap modes and drafting toggles for your user account and restores them when it starts.	CADCraft сохраняет эти настройки, режимы объектной привязки и переключатели черчения в вашей учетной записи и восстанавливает их при запуске.
 	Changes apply at once and are kept for next time.	Изменения применяются сразу и сохраняются на следующий раз.
 	Command line history	Журнал командной строки
 	Copy as JSON	Копировать как JSON
@@ -1378,7 +1378,7 @@
 	Indicate selection area	Показывать область выбора
 	Interface language	Язык интерфейса
 	Interface theme	Тема интерфейса
-	Keep the system cursor visible over the drawing area	Оставлять системный курсор видимым над областью чертёжа
+	Keep the system cursor visible over the drawing area	Оставлять системный курсор видимым над областью чертежа
 	Largest array	Наибольший массив
 	Layout paper	Бумага листа
 	Model background	Фон модели
@@ -1394,7 +1394,7 @@
 	Profiles	Профили
 	Reset keeps the interface language.	Сброс сохраняет язык интерфейса.
 	Reset to Defaults	Сбросить к значениям по умолчанию
-	Save new drawings as	Сохранять новые чертёжи как
+	Save new drawings as	Сохранять новые чертежи как
 	Screen magnifiers, screen readers and recorders follow the system cursor.	Экранные лупы, программы чтения с экрана и средства записи следуют за системным курсором.
 	Select objects first, then choose a command	Сначала выберите объекты, затем команду
 	Selection Area Effect	Эффект области выбора
@@ -1403,12 +1403,12 @@
 	Selection effect color	Цвет эффекта выбора
 	Selection modes	Режимы выбора
 	Selection preview	Предварительный просмотр выбора
-	Settings...	Параметры...
+	Settings...	Настройки...
 	Show Quick Properties for selected objects	Показывать быстрые свойства выбранных объектов
 	Show grips	Показывать ручки
 	Snap, grid, polar tracking and Dynamic Input:	Привязка, сетка, полярное отслеживание и динамический ввод:
 	Tables	Таблицы
-	The aperture is how near the cursor must come to a point for an object snap to find it.	Прицел — это расстояние, на котором курсор должен подойти к точке, чтобы сработала объектная привязка.
+	The aperture is how near the cursor must come to a point for an object snap to find it.	Прицел определяет, насколько близко к точке должен подойти курсор, чтобы объектная привязка ее нашла.
 	User Preferences	Пользовательские настройки
 	Visual Effect Settings	Параметры визуальных эффектов
 	Visual Effect Settings...	Параметры визуальных эффектов...
@@ -1418,7 +1418,7 @@
 	Xrefs	Внешние ссылки
 	objects	объектов
 	Spline Edit	Редактировать сплайн
-	To	До
+	To	В
 	Table Breaks	Разрывы таблицы
 	Table Cell Style	Стиль ячейки таблицы
 	Temporary track point	Временная точка отслеживания
@@ -1446,7 +1446,7 @@
 	Add/Delete Scales...	Добавить/удалить масштабы...
 	Synchronize Multiple-scale Positions	Синхронизировать положения при нескольких масштабах
 	Annotative Update	Обновить аннотативные объекты
-	Drawing Recovery Manager...	Диспетчер восстановления чертёжей...
+	Drawing Recovery Manager...	Диспетчер восстановления чертежей...
 	Tolerance...	Допуск...
 	Add Vertex	Добавить вершину
 	Remove Vertex	Удалить вершину
@@ -1471,18 +1471,18 @@
 	3D mouse input could not be started	Не удалось запустить ввод с 3D-мыши
 	Enable 3D mouse navigation	Включить навигацию 3D-мышью
 	Pan sensitivity	Чувствительность панорамирования
-	Zoom sensitivity	Чувствительность показа
-	Reverse zoom direction	Обратить направление показа
+	Zoom sensitivity	Чувствительность масштабирования
+	Reverse zoom direction	Обратное направление масштабирования
 	Calibrate	Калибровать
-	Move sideways to pan; push/pull or twist to zoom.	Двигайте в стороны для панорамирования; толкайте, тяните или поворачивайте для показа.
+	Move sideways to pan; push/pull or twist to zoom.	Двигайте в стороны для панорамирования; толкайте, тяните или поворачивайте для масштабирования.
 	Left device button: zoom extents. Right device button: calibrate.	Левая кнопка устройства: показать границы. Правая кнопка: калибровка.
 	More toolbar commands	Другие команды панели
 	Default save version	Версия сохранения по умолчанию
 	Automatic save every	Автосохранение каждые
 	min	мин
 	Automatic save file location	Расположение файлов автосохранения
-	Drawings with no file yet are saved in the default version. 0 minutes turns automatic save off.	Чертёжи без файла сохраняются в версии по умолчанию. 0 минут отключает автосохранение.
-	Time-sensitive right-click: a quick click is Enter, holding opens the menu	Правый щелчок с учётом времени: короткий щелчок — Enter, удержание открывает меню
+	Drawings with no file yet are saved in the default version. 0 minutes turns automatic save off.	Чертежи без файла сохраняются в версии по умолчанию. 0 минут отключает автосохранение.
+	Time-sensitive right-click: a quick click is Enter, holding opens the menu	Правый щелчок с учетом времени: короткий щелчок — Enter, удержание открывает меню
 	Turned off, a right-click while a command runs always opens the shortcut menu.	Если выключено, правый щелчок во время команды всегда открывает контекстное меню.
 	Run Script...	Выполнить скрипт...
 	Hatch Pick	Указать для штриховки
@@ -1493,12 +1493,12 @@
 	Curved	Криволинейная
 	Spherical	Сферическая
 	Hemispherical	Полусферическая
-	Inverted	Инвертированная
+	Inverted	Инвертировать
 	Centered	По центру
 	Hatch origin	Начало штриховки
 	Use current origin	Использовать текущее начало
 	Specified origin	Указанное начало
-	Click to set new origin	Щёлкните, чтобы задать новое начало
+	Click to set new origin	Щелкните, чтобы задать новое начало
 	Default to boundary extents	По умолчанию по границам контура
 	Bottom left	Снизу слева
 	Bottom right	Снизу справа
@@ -1526,15 +1526,15 @@
 	Edit Block Definition	Редактировать описание блока
 	Block to create or edit	Блок для создания или редактирования
 	Open in Block Editor	Открыть в редакторе блоков
-	This drawing	Этот чертёж
+	This drawing	Этот чертеж
 	contains authoring elements. Open in Block Editor?	содержит элементы разработки блока. Открыть в редакторе блоков?
 	New block	Новый блок
 	Italic	Курсив
-	Underline	Подчёркивание
-	Overline	Надчёркивание
+	Underline	Подчеркивание
+	Overline	Надчеркивание
 	Justify	Выравнивание
 	Text color	Цвет текста
-	Click the ruler to add a tab stop, right-click to remove one	Щёлкните линейку, чтобы добавить табуляцию; щёлкните правой кнопкой, чтобы удалить
+	Click the ruler to add a tab stop, right-click to remove one	Щелкните линейку, чтобы добавить позицию табуляции; щелкните правой кнопкой, чтобы удалить ее
 menu	Dimension	Размеры
 	(1, 2, 4, 8, 16, 32, 64, 128, or 256)	(1, 2, 4, 8, 16, 32, 64, 128 или 256)
 	<Offset>	<Смещение>
@@ -1548,7 +1548,7 @@ menu	Dimension	Размеры
 	Associate the hatch with the new boundary?	Связать штриховку с новым контуром?
 	Associative dimension priority	Приоритет ассоциативных размеров
 	Back to CADCraft's shortcut	Вернуть сочетание клавиш CADCraft
-	Backup copies are off, so the current file will be replaced.	Резервные копии выключены, поэтому текущий файл будет заменён.
+	Backup copies are off, so the current file will be replaced.	Резервные копии выключены, поэтому текущий файл будет заменен.
 	Backup copy	Резервная копия
 	Break-line Symbol	Символ линии обрыва
 	Breakline extension distance	Выступ линии обрыва
@@ -1558,13 +1558,13 @@ menu	Dimension	Размеры
 	Change Properties	Изменить свойства
 	Choose mode for selected object conversion	Выберите режим преобразования выбранных объектов
 	Choose the command the alias starts.	Выберите команду, которую запускает псевдоним.
-	Clip Xref	Обрезать xref
+	Clip Xref	Подрезать xref
 	Combine collinear objects that meet end to end	Объединять коллинеарные объекты, стыкующиеся концами
 	Combine collinear objects that partially overlap	Объединять коллинеарные объекты с частичным наложением
 	Combine identical rows?	Объединить одинаковые строки?
-	Combine layer property changes into one undo step?	Объединять изменения свойств слоёв в один шаг отмены?
+	Combine layer property changes into one undo step?	Объединять изменения свойств слоев в один шаг отмены?
 	Combine text into a single MTEXT?	Объединить текст в один многострочный текст?
-	Combine zooms and pans into one undo step?	Объединять операции показа и панорамирования в один шаг отмены?
+	Combine zooms and pans into one undo step?	Объединять операции масштабирования и панорамирования в один шаг отмены?
 	Command	Команда
 	Command Mode	Режим команды
 	Constant?	Постоянный?
@@ -1572,10 +1572,10 @@ menu	Dimension	Размеры
 	Convert Text to Mtext	Преобразовать текст в многострочный
 	Create associative array	Создать ассоциативный массив
 	Create backup copy with each save	Создавать резервную копию при каждом сохранении
-	Customize	Адаптация
+	Customize	Настройка
 	DView	DView
-	DXF 2010 and earlier keep them. Use Save As to keep them in the drawing.	DXF 2010 и более ранние их сохраняют. Используйте «Сохранить как», чтобы оставить их в чертёже.
-	DXF keeps them. Use Save As to keep them in the drawing.	DXF их сохраняет. Используйте «Сохранить как», чтобы оставить их в чертёже.
+	DXF 2010 and earlier keep them. Use Save As to keep them in the drawing.	DXF 2010 и более ранние их сохраняют. Используйте «Сохранить как», чтобы оставить их в чертеже.
+	DXF keeps them. Use Save As to keep them in the drawing.	DXF их сохраняет. Используйте «Сохранить как», чтобы оставить их в чертеже.
 	Default Mode	Режим по умолчанию
 	Define each corner of the selection window with a separate click.	Задавайте каждый угол рамки выбора отдельным щелчком.
 	Delete old boundary(s)?	Удалить старые контуры?
@@ -1587,7 +1587,7 @@ menu	Dimension	Размеры
 	Edit Mode	Режим правки
 	Edit attributes one at a time?	Редактировать атрибуты по одному?
 	Edit only attributes visible on screen?	Редактировать только атрибуты, видимые на экране?
-	Edit path for which xref(s)	Изменить путь для каких xref
+	Edit path for which xref(s)	Для каких xref изменить путь
 	Edit…	Изменить…
 	Enter Trim mode option	Введите параметр режима обрезки
 	Enter UNDO Auto mode	Введите режим UNDO Auto
@@ -1616,15 +1616,15 @@ menu	Dimension	Размеры
 	Enter an option to change	Введите параметр для изменения
 	Enter array type	Введите тип массива
 	Enter attribute tag	Введите тег атрибута
-	Enter attribute tag specification	Введите спецификацию тега атрибута
-	Enter attribute value specification	Введите спецификацию значения атрибута
+	Enter attribute tag specification	Введите шаблон тега атрибута
+	Enter attribute value specification	Введите шаблон значения атрибута
 	Enter attribute visibility setting	Введите настройку видимости атрибута
 	Enter block name or select a block reference	Введите имя блока или выберите вхождение блока
 	Enter block name or select a block reference [?]	Введите имя блока или выберите вхождение блока [?]
-	Enter block name specification	Введите спецификацию имени блока
+	Enter block name specification	Введите шаблон имени блока
 	Enter block names to extract	Введите имена блоков для извлечения
-	Enter block(s) to list	Введите блоки для списка
-	Enter choice, 1 to 5	Введите выбор, от 1 до 5
+	Enter block(s) to list	Введите блоки для вывода списка
+	Enter choice, 1 to 5	Введите номер варианта от 1 до 5
 	Enter clipping option	Введите параметр подрезки
 	Enter color name or number (1-255)	Введите имя или номер цвета (1-255)
 	Enter column type	Введите тип столбца
@@ -1639,7 +1639,7 @@ menu	Dimension	Размеры
 	Enter geometric characteristic	Введите геометрическую характеристику
 	Enter group description	Введите описание группы
 	Enter group name	Введите имя группы
-	Enter group name(s) to list	Введите имя (имена) групп для списка
+	Enter group name(s) to list	Введите имя (имена) групп для вывода списка
 	Enter inspection rate	Введите частоту контроля
 	Enter inspection shape	Введите форму контроля
 	Enter justification	Введите выравнивание
@@ -1647,14 +1647,14 @@ menu	Dimension	Размеры
 	Enter label (press ENTER for none)	Введите метку (ENTER — без метки)
 	Enter layer description	Введите описание слоя
 	Enter layer name	Введите имя слоя
-	Enter layer name to make current	Введите имя слоя, который сделать текущим
-	Enter layer name(s) to change default viewport visibility	Введите имя (имена) слоёв для изменения видимости в видовых экранах по умолчанию
-	Enter layer name(s) to list	Введите имя (имена) слоёв для списка
+	Enter layer name to make current	Введите имя слоя, чтобы сделать его текущим
+	Enter layer name(s) to change default viewport visibility	Введите имя (имена) слоев для изменения видимости в видовых экранах по умолчанию
+	Enter layer name(s) to list	Введите имя (имена) слоев для вывода списка
 	Enter layer option for offset objects	Введите параметр слоя для объектов смещения
 	Enter layout name for copy	Введите имя листа для копии
-	Enter layout name(s) to list	Введите имя (имена) листов для списка
+	Enter layout name(s) to list	Введите имя (имена) листов для вывода списка
 	Enter layout option	Введите параметр листа
-	Enter layout to make current	Введите лист, который сделать текущим
+	Enter layout to make current	Введите лист, чтобы сделать его текущим
 	Enter layout to rename	Введите лист для переименования
 	Enter layout to save to template	Введите лист для сохранения в шаблон
 	Enter leader format option	Введите параметр формата выноски
@@ -1663,18 +1663,18 @@ menu	Dimension	Размеры
 	Enter linetype(s) to load	Введите тип (типы) линий для загрузки
 	Enter lineweight (0.0mm - 2.11mm)	Введите вес линии (0.0mm - 2.11mm)
 	Enter magnification or height	Введите увеличение или высоту
-	Enter maximum part height	Введите максимальную высоту детали
+	Enter maximum part height	Введите максимальную высоту части таблицы
 	Enter mline editing option	Введите параметр редактирования мультилинии
 	Enter mline style name or [?]	Введите имя стиля мультилинии или [?]
 	Enter name for new layer (becomes the current layer)	Введите имя нового слоя (он станет текущим)
 	Enter name for new scale	Введите имя нового масштаба
 	Enter name for new viewport configuration	Введите имя новой конфигурации видовых экранов
-	Enter name list for new layer(s)	Введите список имен новых слоёв
+	Enter name list for new layer(s)	Введите список имен новых слоев
 	Enter name of LISP file to load	Введите имя загружаемого файла LISP
 	Enter name of block to manage	Введите имя блока для управления
 	Enter name of block to sync	Введите имя блока для синхронизации
 	Enter name of breakline symbol block (. for the built-in symbol)	Введите имя блока символа линии обрыва (. — встроенный символ)
-	Enter name of drawing file to recover	Введите имя файла чертёжа для восстановления
+	Enter name of drawing file to recover	Введите имя файла чертежа для восстановления
 	Enter name of existing block	Введите имя существующего блока
 	Enter name of layout to copy	Введите имя копируемого листа
 	Enter name of layout to delete	Введите имя удаляемого листа
@@ -1684,9 +1684,9 @@ menu	Dimension	Размеры
 	Enter name of scale to delete	Введите имя удаляемого масштаба
 	Enter name of script file	Введите имя файла скрипта
 	Enter name of viewport configuration to restore	Введите имя восстанавливаемой конфигурации видовых экранов
-	Enter name(s) of new layers frozen in all viewports	Введите имя (имена) новых слоёв, замороженных во всех видовых экранах
+	Enter name(s) of new layers frozen in all viewports	Введите имя (имена) новых слоев, замороженных во всех видовых экранах
 	Enter name(s) of viewport configurations to delete	Введите имя (имена) удаляемых конфигураций видовых экранов
-	Enter name(s) of viewport configurations to list	Введите имя (имена) конфигураций видовых экранов для списка
+	Enter name(s) of viewport configurations to list	Введите имя (имена) конфигураций видовых экранов для вывода списка
 	Enter name(s) to purge	Введите имя (имена) для очистки
 	Enter named scale to add	Введите именованный масштаб для добавления
 	Enter named scale to delete	Введите именованный масштаб для удаления
@@ -1724,9 +1724,9 @@ menu	Dimension	Размеры
 	Enter old layer name	Введите старое имя слоя
 	Enter option	Введите параметр
 	Enter option [Save/Discard reference changes] <Save>	Введите параметр [Save/Discard reference changes] <Save>
-	Enter properties to match (SELECTSIMILARMODE bit code)	Введите совпадающие свойства (битовый код SELECTSIMILARMODE)
+	Enter properties to match (SELECTSIMILARMODE bit code)	Введите свойства для сопоставления (битовый код SELECTSIMILARMODE)
 	Enter property to change	Введите свойство для изменения
-	Enter scale ratio (paper units:drawing units)	Введите масштабное отношение (единицы листа:единицы чертёжа)
+	Enter scale ratio (paper units:drawing units)	Введите масштабное отношение (единицы листа:единицы чертежа)
 	Enter second angle constraint	Введите второе угловое ограничение
 	Enter second tolerance value	Введите второе значение допуска
 	Enter spline creation method	Введите способ создания сплайна
@@ -1736,7 +1736,7 @@ menu	Dimension	Размеры
 	Enter target layer name	Введите имя целевого слоя
 	Enter template file name	Введите имя файла шаблона
 	Enter the distance between rows or specify unit cell (---)	Введите расстояние между рядами или укажите ячейку (---)
-	Enter the drawing to compare with (an open drawing's name or a file path)	Введите чертёж для сравнения (имя открытого чертёжа или путь к файлу)
+	Enter the drawing to compare with (an open drawing's name or a file path)	Введите чертеж для сравнения (имя открытого чертежа или путь к файлу)
 	Enter the maximum points for leader line	Введите максимальное число точек линии выноски
 	Enter the name of the block to replace	Введите имя заменяемого блока
 	Enter the number of columns	Введите количество столбцов
@@ -1746,7 +1746,7 @@ menu	Dimension	Размеры
 	Enter the number of operations to undo	Введите количество отменяемых операций
 	Enter the number of rows	Введите количество рядов
 	Enter the number of rows (---)	Введите количество рядов (---)
-	Enter the output	Введите вывод
+	Enter the output	Введите формат вывода
 	Enter the paper name	Введите имя формата бумаги
 	Enter the paper width,height in mm	Введите ширину и высоту бумаги в мм
 	Enter the plotter to add a paper size to	Введите плоттер, к которому добавить формат бумаги
@@ -1764,11 +1764,11 @@ menu	Dimension	Размеры
 	Enter view name to restore	Введите имя восстанавливаемого вида
 	Enter view name to save	Введите имя сохраняемого вида
 	Enter view name(s) to delete	Введите имя (имена) удаляемых видов
-	Enter view name(s) to list	Введите имя (имена) видов для списка
+	Enter view name(s) to list	Введите имя (имена) видов для вывода списка
 	Enter viewport arrangement	Введите компоновку видовых экранов
 	Enter viewport configuration name	Введите имя конфигурации видовых экранов
 	Enter what to pick	Введите, что указывать
-	Enter xref(s) to list	Введите xref для списка
+	Enter xref(s) to list	Введите xref для вывода списка
 	Erase source object after offsetting?	Стереть исходный объект после смещения?
 	Explode Attributes to Text	Расчленить атрибуты в текст
 	Export Comparison	Экспорт сравнения
@@ -1777,12 +1777,12 @@ menu	Dimension	Размеры
 	First tracking point	Первая точка отслеживания
 	Fix any errors detected?	Исправить обнаруженные ошибки?
 	Font	Шрифт
-	Get from the drawing or [Point/Distance/Angle/Intersection]	Взять из чертёжа или [Point/Distance/Angle/Intersection]
+	Get from the drawing or [Point/Distance/Angle/Intersection]	Взять из чертежа или [Point/Distance/Angle/Intersection]
 	Imperial (inches)	Британские (дюймы)
 	Implied Loops	Подразумеваемые контуры
 	Import and replace	Импортировать и заменить
 	Import: there is no file dialog here; run ALIASEDIT with the file's contents using its text parameter.	Импорт: здесь нет диалога файла; выполните ALIASEDIT с содержимым файла в текстовом параметре.
-	Importing a file replaces your {n} aliases, and any changes not applied yet.	Импорт файла заменяет ваши псевдонимы ({n}) и все ещё не примененные изменения.
+	Importing a file replaces your {n} aliases, and any changes not applied yet.	Импорт файла заменяет ваши псевдонимы ({n}) и все еще не примененные изменения.
 	Import…	Импорт…
 	Indicate dimension point to add	Укажите добавляемую размерную точку
 	Indicate dimension point to remove	Укажите удаляемую размерную точку
@@ -1804,7 +1804,7 @@ menu	Dimension	Размеры
 	Move/Copy/Rotate	Переместить/копировать/повернуть
 	Multiple Insert	Множественная вставка
 	Needs Ctrl, Alt or a function key	Нужны Ctrl, Alt или функциональная клавиша
-	New and the first drawing at startup use these units unless a default template is set (QNEWTEMPLATE).	Команда «Создать» и первый чертёж при запуске используют эти единицы, если не задан шаблон по умолчанию (QNEWTEMPLATE).
+	New and the first drawing at startup use these units unless a default template is set (QNEWTEMPLATE).	Команда «Создать» и первый чертеж при запуске используют эти единицы, если не задан шаблон по умолчанию (QNEWTEMPLATE).
 	New color	Новый цвет
 	Next point (Press ENTER to end tracking)	Следующая точка (ENTER — закончить отслеживание)
 	No alias file loaded. REINIT replaces these aliases with a file's.	Файл псевдонимов не загружен. REINIT заменяет эти псевдонимы псевдонимами из файла.
@@ -1817,24 +1817,24 @@ menu	Dimension	Размеры
 	Pick an internal point for the new boundary	Укажите внутреннюю точку для нового контура
 	Press the keys	Нажмите клавиши
 	Raster Images	Растровые изображения
-	Red, Green, Blue	Красный, зелёный, синий
-	Red,Green,Blue	Красный,зелёный,синий
+	Red, Green, Blue	Красный, зеленый, синий
+	Red,Green,Blue	Красный,зеленый,синий
 	Repeat last command	Повторить последнюю команду
 	Replaces the shortcut of {commands}	Заменяет сочетание клавиш для {commands}
 	Reset the scale list to the defaults?	Сбросить список масштабов к значениям по умолчанию?
-	Right-Click Customization	Адаптация правого щелчка
-	Right-Click Customization...	Адаптация правого щелчка...
+	Right-Click Customization	Настройка правой кнопки мыши
+	Right-Click Customization...	Настройка правой кнопки мыши...
 	Rotate arrayed items?	Поворачивать элементы массива?
 	Rotate arrayed objects?	Поворачивать объекты массива?
 	Run ALIASEDIT with the file's contents using its text parameter.	Выполните ALIASEDIT с содержимым файла в текстовом параметре.
 	Save Anyway	Все равно сохранить
 	Save Layout as Template	Сохранить лист как шаблон
 	Save alias	Сохранить псевдоним
-	Save cancelled: {path} was not changed.	Сохранение отменено: {path} не изменён.
+	Save cancelled: {path} was not changed.	Сохранение отменено: {path} не изменен.
 	Save changes to array?	Сохранить изменения массива?
 	Save changes to block "{name}"?	Сохранить изменения блока «{name}»?
 	Save changes to {name}?	Сохранить изменения в {name}?
-	Save layer settings with views?	Сохранять настройки слоёв вместе с видами?
+	Save layer settings with views?	Сохранять настройки слоев вместе с видами?
 	Saving {name} will remove content	Сохранение {name} удалит содержимое
 	Second point of mid	Вторая точка середины
 	Select a block	Выберите блок
@@ -1872,12 +1872,12 @@ menu	Dimension	Размеры
 	Select object on target layer	Выберите объект на целевом слое
 	Select object to break dimension	Выберите объект для разрыва размера
 	Select object to clip viewport	Выберите объект для подрезки видового экрана
-	Select object to count or [List/Spaces]	Выберите объект для подсчёта или [List/Spaces]
+	Select object to count or [List/Spaces]	Выберите объект для подсчета или [List/Spaces]
 	Select objects or	Выберите объекты или
 	Select objects to add to the group	Выберите объекты для добавления в группу
 	Select objects to erase or	Выберите объекты для стирания или
 	Select objects to remove from the group	Выберите объекты для удаления из группы
-	Select reference objects	Выберите объекты ссылки
+	Select reference objects	Выберите опорные объекты
 	Select replacement objects	Выберите заменяющие объекты
 	Select second mline	Выберите вторую мультилинию
 	Select source object	Выберите исходный объект
@@ -1925,7 +1925,7 @@ menu	Dimension	Размеры
 	Specify first point for arc length dimension	Укажите первую точку размера длины дуги
 	Specify first point for breakline	Укажите первую точку линии обрыва
 	Specify first point or [Options]	Укажите первую точку или [Options]
-	Specify fourth point or	Укажите четвёртую точку или
+	Specify fourth point or	Укажите четвертую точку или
 	Specify gutter width	Укажите ширину промежутка
 	Specify included angle for arc	Укажите центральный угол дуги
 	Specify insertion point of the table	Укажите точку вставки таблицы
@@ -1983,16 +1983,16 @@ menu	Dimension	Размеры
 	Specify tolerance	Укажите допуск
 	Specify view twist angle	Укажите угол поворота вида
 	Specify width	Укажите ширину
-	Specify zoom scale factor	Укажите масштабный коэффициент показа
-	The current file doesn't look whole, so {name} stays as it is and the current file will be replaced.	Текущий файл выглядит неполным, поэтому {name} остаётся без изменений, а текущий файл будет заменён.
+	Specify zoom scale factor	Укажите коэффициент масштабирования
+	The current file doesn't look whole, so {name} stays as it is and the current file will be replaced.	Текущий файл выглядит неполным, поэтому {name} остается без изменений, а текущий файл будет заменен.
 	The current file is kept as {name} until the next save.	Текущий файл сохраняется как {name} до следующего сохранения.
 	This format can't keep these objects yet: {objects}.	Этот формат пока не может сохранить такие объекты: {objects}.
-	Turn on time-sensitive right-click	Включить правый щелчок с учётом времени
-	Turned off, a right-click while a command runs does what Right-Click Customization sets for Command mode.	Если выключено, правый щелчок во время команды выполняет то, что задано в адаптации правого щелчка для режима команды.
+	Turn on time-sensitive right-click	Включить правый щелчок с учетом времени
+	Turned off, a right-click while a command runs does what Right-Click Customization sets for Command mode.	Если выключено, правый щелчок во время команды выполняет то, что задано в настройке правой кнопки мыши для режима команды.
 	Type an alias name.	Введите имя псевдонима.
 	Type of boundary object	Тип объекта контура
 	Type something to find	Введите текст для поиска
-	Units of new drawings	Единицы новых чертёжей
+	Units of new drawings	Единицы новых чертежей
 	Use landing	Использовать полку
 	Verify each name to be purged?	Подтверждать каждое очищаемое имя?
 	Where should the data go?	Куда поместить данные?
@@ -2005,10 +2005,10 @@ menu	Dimension	Размеры
 	built-in	встроенный
 	milliseconds	мс
 	overrides built-in	переопределяет встроенный
-	{alias} is already defined; select it and use Edit.	{alias} уже определён; выберите его и используйте «Изменить».
+	{alias} is already defined; select it and use Edit.	{alias} уже определен; выберите его и используйте «Изменить».
 	{command} is an unknown command.	{command} — неизвестная команда.
-	{count} more types	Ещё типов: {count}
-	{n} more warnings; see the command line.	Ещё предупреждений: {n}; см. командную строку.
+	{count} more types	Еще типов: {count}
+	{n} more warnings; see the command line.	Еще предупреждений: {n}; см. командную строку.
 	Remove objects	Удалить объекты
 	Select geometry to dimension	Выберите геометрию для нанесения размера
 	Select annotative objects	Выберите аннотативные объекты
@@ -2024,11 +2024,11 @@ menu	Dimension	Размеры
 	Menu Bar	Строка меню
 	3 Point	3 точки
 	UCS	ПСК
-	UCS Icon at Origin	Значок ПСК в начале
+	UCS Icon at Origin	Значок ПСК в начале координат
 	Z	Z
-	Unnamed	Безымянный
+	Unnamed	Безымянная
 	Alias files (PGP)	Файлы псевдонимов (PGP)
-	Overrides the dimension style. Right-click to use the style's value.	Переопределяет размерный стиль. Щёлкните правой кнопкой, чтобы взять значение стиля.
+	Overrides the dimension style. Right-click to use the style's value.	Переопределяет размерный стиль. Щелкните правой кнопкой, чтобы взять значение стиля.
 	Use the style's value	Использовать значение стиля
 	Set by text style "{style}", which has a fixed height. Give the style a height of 0 to use the dimension text height.	Задается текстовым стилем «{style}» с фиксированной высотой. Задайте высоту стиля 0, чтобы использовать высоту размерного текста.
 	Some of these dimensions take their text height from a fixed-height text style.	У части этих размеров высота текста берется из текстового стиля с фиксированной высотой.
@@ -2093,17 +2093,17 @@ menu	Dimension	Размеры
 	At Ext Line 2	У выносной линии 2
 	Over Ext Line 1	Над выносной линией 1
 	Over Ext Line 2	Над выносной линией 2
-	Above	Над
-	Below	Под
+	Above	Над линией
+	Below	Под линией
 	Outside	Снаружи
 	JIS	JIS
 	Dim line forced	Принудительная размерная линия
-	Suppress arrows	Подавить стрелки
+	Suppress arrows	Подавление стрелок
 	Text inside	Текст внутри
 	Text movement	Перемещение текста
 	Text and arrows	Текст и стрелки
 	Arrows	Стрелки
-	Best fit	По размеру
+	Best fit	Оптимально
 	Keep dim line with text	Оставлять размерную линию с текстом
 	Move text, add leader	Переместить текст, добавить выноску
 	Move text, no leader	Переместить текст, без выноски
@@ -2122,11 +2122,11 @@ menu	Dimension	Размеры
 	Architectural	Архитектурные
 	Fractional	Дробные
 	Windows desktop	Рабочий стол Windows
-	Architectural stacked	Архитектурные многоярусные
-	Fractional stacked	Дробные многоярусные
+	Architectural stacked	Архитектурные (дробь в столбик)
+	Fractional stacked	Дробные (дробь в столбик)
 	Fraction format	Формат дроби
-	Horizontal stacking	Горизонтальное многоярусное
-	Diagonal stacking	Диагональное многоярусное
+	Horizontal stacking	С горизонтальной чертой
+	Diagonal stacking	С диагональной чертой
 	Not stacked	В строку
 	Angle format	Формат угла
 	Decimal degrees	Десятичные градусы
@@ -2134,7 +2134,7 @@ menu	Dimension	Размеры
 	Gradians	Грады
 	Radians	Радианы
 	Angle precision	Точность угла
-	Alt enabled	Альтернативные включены
+	Alt enabled	Альтернативные единицы включены
 	Alt format	Альтернативный формат
 	Alt precision	Альтернативная точность
 	Alt scale factor	Альтернативный масштабный коэффициент
@@ -2182,7 +2182,7 @@ menu	Dimension	Размеры
 	Compare...	Сравнить...
 	Create New Dimension Style	Создать новый размерный стиль
 	New style name	Имя нового стиля
-	Start with	Начать с
+	Start with	На основе
 	A dimension style with this name already exists.	Размерный стиль с таким именем уже существует.
 	Modify Dimension Style: {style}	Изменить размерный стиль: {style}
 	Override Current Style: {style}	Переопределить текущий стиль: {style}
@@ -2200,7 +2200,7 @@ menu	Dimension	Размеры
 	Dimension Style Overrides	Переопределения размерного стиля
 	Arrowheads	Наконечники стрелок
 	Leader arrow	Стрелка выноски
-	Baseline spacing	Интервал базовой линии
+	Baseline spacing	Шаг базовых размеров
 	Text vertical position	Положение текста по вертикали
 	Prefix and suffix	Префикс и суффикс
 	Zero suppression	Подавление нулей
@@ -2216,7 +2216,7 @@ menu	Dimension	Размеры
 	Landscape	Альбомная
 	Plot area	Область печати
 	Fit to paper	Вписать в лист
-	Center the plot	Центрировать печать
+	Center the plot	Центрировать на листе
 	Plot object lineweights	Печатать веса линий объектов
 	Plot transparency	Печатать прозрачность
 	Apply to Layout	Применить к листу
@@ -2228,14 +2228,14 @@ menu	Dimension	Размеры
 	Window <	Рамка <
 	CADCraft	CADCraft
 	Associate	Связать
-	Drawing Units	Единицы чертёжа
+	Drawing Units	Единицы чертежа
 	Insertion scale	Масштаб вставки
 	Units to scale inserted content	Единицы для масштабирования вставляемого содержимого
 	Sample output	Образец вывода
 	Decimal Degrees	Десятичные градусы
 	Deg/Min/Sec	Град/мин/сек
 	Grads	Грады
-	Surveyor's Units	Топографические единицы
+	Surveyor's Units	Геодезические единицы
 	Unitless	Без единиц
 	Inches	Дюймы
 	Feet	Футы
@@ -2267,6 +2267,7 @@ menu	Dimension	Размеры
 menu	Draw	Рисование
 menu	Modify	Модификация
 menu	View	Вид
+menu	Edit	Правка
 	Rows	Ряды
 	Levels	Уровни
 	Row spacing	Расстояние между рядами
@@ -2281,4 +2282,4 @@ menu	View	Вид
 	Select objects first	Сначала выберите объекты
 	Check for updates when CADCraft starts	Проверять обновления при запуске CADCraft
 	Turned off, CADCraft never offers an update on its own; Help ▸ Check for Updates… still looks.	Если выключено, CADCraft сам никогда не предлагает обновление; Справка ▸ Проверить обновления… по-прежнему проверяет.
-	With no command running, a quick click repeats the last command or runs what was typed.	Если команда не выполняется, короткий щелчок повторяет последнюю команду или запускает введённый текст.
+	With no command running, a quick click repeats the last command or runs what was typed.	Если команда не выполняется, короткий щелчок повторяет последнюю команду или запускает введенный текст.
