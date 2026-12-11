@@ -217,7 +217,7 @@ struct Run {
     steps: u64,
     /// The `*error*` handler is the one running.
     handler: bool,
-    /// The machine the handler replaced, stopped (Esc, a step cap, a panic) with its calls' bindings in
+    /// The machine the handler replaced, stopped (Esc, a step cap) with its calls' bindings in
     /// place: `*error*` runs in their scope, and they are given back when the run ends
     /// ([`Session::lisp_end`]). An error raised inside the machine has none left to give back:
     /// the machine unwound them before `lisp_error` ran.
