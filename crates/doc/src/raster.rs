@@ -54,29 +54,54 @@ impl std::fmt::Debug for Raster {
     }
 }
 
-/// The loaded pixels of a drawing's raster images, by image file path ([`crate::Image::path`]).
+/// Identifies the picture of an OLE object among a drawing's rasters: a hash of the object's data after its corners,
+/// and that data's length. It is a type of its own, never a file path, so a picture of an object and an image file
+/// cannot be taken for one another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct OleKey {
+    pub(crate) hash: u64,
+    pub(crate) length: usize,
+}
+
+/// The loaded pixels of a drawing's raster images, by image file path ([`crate::Image::path`]), and the pictures of
+/// its OLE objects, by [`OleKey`].
 /// Session data: two drawings are equal whatever images they have loaded, and copying a drawing
 /// (undo) shares the pixels.
 #[derive(Clone, Default)]
-pub struct Rasters(Arc<BTreeMap<String, Arc<Raster>>>);
+pub struct Rasters {
+    files: Arc<BTreeMap<String, Arc<Raster>>>,
+    ole: Arc<BTreeMap<OleKey, Arc<Raster>>>,
+}
 
 impl Rasters {
     pub fn get(&self, path: &str) -> Option<&Arc<Raster>> {
-        self.0.get(path)
+        self.files.get(path)
     }
     pub fn insert(&mut self, path: &str, raster: Arc<Raster>) {
-        Arc::make_mut(&mut self.0).insert(path.to_string(), raster);
+        Arc::make_mut(&mut self.files).insert(path.to_string(), raster);
     }
     pub fn remove(&mut self, path: &str) {
-        if self.0.contains_key(path) {
-            Arc::make_mut(&mut self.0).remove(path);
+        if self.files.contains_key(path) {
+            Arc::make_mut(&mut self.files).remove(path);
         }
     }
+    /// The picture of the OLE object with `key`.
+    pub fn get_ole(&self, key: OleKey) -> Option<&Arc<Raster>> {
+        self.ole.get(&key)
+    }
+    pub fn insert_ole(&mut self, key: OleKey, raster: Arc<Raster>) {
+        Arc::make_mut(&mut self.ole).insert(key, raster);
+    }
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.files.len() + self.ole.len()
     }
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.files.is_empty() && self.ole.is_empty()
+    }
+    /// The bytes of pixels held, of files and of OLE pictures.
+    pub fn bytes(&self) -> u64 {
+        let size = |r: &Arc<Raster>| u64::try_from(r.rgba().len()).unwrap_or(u64::MAX);
+        self.files.values().chain(self.ole.values()).map(size).fold(0, u64::saturating_add)
     }
 }
 
@@ -88,6 +113,6 @@ impl PartialEq for Rasters {
 
 impl std::fmt::Debug for Rasters {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Rasters({})", self.0.len())
+        write!(f, "Rasters({})", self.len())
     }
 }

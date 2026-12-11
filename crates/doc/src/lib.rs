@@ -15,6 +15,7 @@ mod gdt;
 mod header;
 pub mod library;
 mod names;
+mod ole;
 mod plotstyle;
 mod plotter;
 mod raster;
@@ -31,16 +32,17 @@ pub use cadcraft_geom as geom;
 pub use constraint::*;
 pub use entity::*;
 pub use extents::{
-    BlockBoundsCache, MAX_BLOCK_DEPTH, ViewportBounds, entity_bounds, entity_bounds_cached, extent_bounds, extent_bounds_cached, ole_frame,
-    ole_frame_accepts, ole_frame_transform, point_on_defpoints,
+    BlockBoundsCache, MAX_BLOCK_DEPTH, ViewportBounds, entity_bounds, entity_bounds_cached, extent_bounds, extent_bounds_cached, ole_data, ole_frame,
+    ole_frame_accepts, ole_frame_transform, ole_key, point_on_defpoints,
 };
 pub use format::Format;
 pub use gdt::*;
 pub use header::{HVal, Header};
 pub use names::{Named, NamedList, NamedMap};
+pub use ole::{bitmap_file as ole_bitmap_file, emf_bytes as ole_emf_bytes, is_metafile as ole_is_metafile};
 pub use plotstyle::*;
 pub use plotter::*;
-pub use raster::{Raster, Rasters};
+pub use raster::{OleKey, Raster, Rasters};
 pub use refedit::{RefEdit, WorkItem, XrefSource};
 pub use store::EntityStore;
 pub use tables::*;
