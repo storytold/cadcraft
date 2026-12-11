@@ -350,7 +350,11 @@ fn list_to_groups(list: &Value) -> Result<(String, Vec<Tag>), LispError> {
                 let p = v.as_point().ok_or_else(|| LispError::bad_arg("2D/3D point", &v))?;
                 tags.push(Tag::f(code, p[0]));
                 tags.push(Tag::f(code + 10, p[1]));
-                tags.push(Tag::f(code + 20, p[2]));
+                // A hatch's boundary vertex is two numbers: a third tag would end the boundary.
+                let flat = kind.as_deref() == Some("HATCH") && code == 10 && v.iter().count() == 2;
+                if !flat {
+                    tags.push(Tag::f(code + 20, p[2]));
+                }
             }
             _ => tags.push(match &v {
                 Value::Int(i) => Tag::i(code, i64::from(*i)),
@@ -1078,6 +1082,24 @@ fn keep_from_old(common: &mut cadcraft_doc::Common, kind: &mut cadcraft_doc::Ent
     if let (cadcraft_doc::EntityKind::Leader(new), cadcraft_doc::EntityKind::Leader(was)) = (&mut *kind, &old.kind) {
         new.overrides.clone_from(&was.overrides);
     }
+    // A hatch's list has neither the links to the objects its loops were made from nor the loop
+    // flags a file gave, and it spells a library pattern out as lines: a loop the edit left as it
+    // was keeps its links and flags, and a pattern left as it was keeps its own lines (none).
+    if let (cadcraft_doc::EntityKind::Hatch(new), cadcraft_doc::EntityKind::Hatch(was)) = (&mut *kind, &old.kind) {
+        if new.loops.len() == was.loops.len() {
+            for (n, w) in new.loops.iter_mut().zip(&was.loops) {
+                if n.vertices == w.vertices {
+                    if n.sources.is_empty() {
+                        n.sources.clone_from(&w.sources);
+                    }
+                    n.boundary_flags = w.boundary_flags;
+                }
+            }
+        }
+        if new.pattern == was.pattern && was.pattern_lines.is_empty() {
+            new.pattern_lines.clear();
+        }
+    }
     common.anno_scales.clone_from(&old.common.anno_scales);
     common.anno_moves.clone_from(&old.common.anno_moves);
 }
@@ -1102,7 +1124,11 @@ fn json_close(a: &serde_json::Value, b: &serde_json::Value) -> bool {
 pub(crate) fn entmod_keeps_all(ctx: &mut Ctx<'_>, h: cadcraft_doc::Handle) -> bool {
     let Some(old) = ctx.s.doc().ok().and_then(|d| d.entity(h)).cloned() else { return false };
     let Ok(Flow::Value(list)) = entget(ctx, vec![Value::Ename(h)]) else { return false };
-    let Ok((_, mut common, mut kind, _)) = entity_from_list(ctx, &list) else { return false };
+    let Ok((name, mut common, mut kind, _)) = entity_from_list(ctx, &list) else { return false };
+    // entmod changes an entity, never its type: a region's list is its outline's, so it is refused.
+    if !name.eq_ignore_ascii_case(old.kind.dxf_name()) {
+        return false;
+    }
     keep_from_old(&mut common, &mut kind, &old);
     // The kind as the list rebuilds it is the kind it has (to rounding): data the list lacks (a
     // dimension's overrides, an image's file, a hatch's links to its boundary) would be lost.

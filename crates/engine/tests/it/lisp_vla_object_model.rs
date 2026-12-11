@@ -733,10 +733,12 @@ fn a_put_on_an_associative_hatch_keeps_its_boundary_links() {
     let before = links(&s);
     assert!(before.0 && before.1 >= 4, "{before:?}");
     lisp(&mut s, &format!("(setq ho (vlax-ename->vla-object (handent \"{h}\")))")).unwrap();
-    let r = lisp(&mut s, "(vla-put-Layer ho \"Fill\")");
-    assert_eq!(links(&s), before, "a put on a hatch dropped its boundary links: {r:?}");
-    // The change flag says what a put would do: not for an entity a put refuses.
-    assert_eq!(is_t(&mut s, "(vlax-property-available-p ho 'Layer T)"), r.is_ok());
+    // An everyday edit: accepted, and the hatch is still linked to its boundary.
+    assert_eq!(lisp(&mut s, "(vla-put-Layer ho \"Fill\")"), Ok("nil".to_string()));
+    assert_eq!(lisp(&mut s, "(vla-get-Layer ho)"), Ok("\"Fill\"".to_string()));
+    assert_eq!(links(&s), before, "a put on a hatch dropped its boundary links");
+    // The change flag agrees: a hatch can be changed.
+    assert!(is_t(&mut s, "(vlax-property-available-p ho 'Layer T)"));
 }
 
 /// The availability of a change follows the put: nil where the put would be refused for the data
@@ -754,20 +756,90 @@ fn availability_of_a_change_follows_the_lossless_check() {
     assert!(is_t(&mut s, "(vlax-property-available-p l 'Layer T)"));
 }
 
-/// The everyday kinds are not refused: a put reaches them all.
+/// The kinds a user changes most are not refused: a put reaches every one. The exception is the
+/// 3D polyline and the region, whose lists cannot make them again (`entmod` refuses both too): they are
+/// refused, and left as they were.
 #[test]
 fn a_put_reaches_the_everyday_kinds() {
     let mut s = session();
     lisp(
         &mut s,
-        "(entmake '((0 . \"ARC\") (10 1.0 2.0 0.0) (40 . 3.0) (50 . 0.3) (51 . 2.1)))
+        "(entmake '((0 . \"CIRCLE\") (10 20.0 20.0 0.0) (40 . 3.0)))
+         (entmake '((0 . \"ARC\") (10 1.0 2.0 0.0) (40 . 3.0) (50 . 0.3) (51 . 2.1)))
          (entmake '((0 . \"TEXT\") (10 0.0 0.0 0.0) (40 . 2.5) (1 . \"hi\") (50 . 0.7)))
+         (entmake '((0 . \"MTEXT\") (10 0.0 30.0 0.0) (40 . 2.5) (41 . 20.0) (1 . \"hello world\") (71 . 1)))
          (entmake '((0 . \"LWPOLYLINE\") (100 . \"AcDbEntity\") (100 . \"AcDbPolyline\") (90 . 3) (70 . 0) (10 0.0 0.0) (10 5.0 0.0) (10 5.0 4.0)))
          (entmake '((0 . \"POINT\") (10 3.0 3.0 0.0)))
          (entmake '((0 . \"ELLIPSE\") (10 0.0 0.0 0.0) (11 4.0 0.0 0.0) (40 . 0.5) (41 . 0.0) (42 . 6.283185307179586)))
-         (setq n 0 e (entnext nil))
-         (while e (vla-put-Layer (vlax-ename->vla-object e) \"Z\") (setq n (1+ n) e (entnext e)))",
+         (entmake '((0 . \"SPLINE\") (100 . \"AcDbEntity\") (100 . \"AcDbSpline\") (70 . 8) (71 . 3) (72 . 8) (73 . 4) (74 . 0) (40 . 0.0) (40 . 0.0) (40 . 0.0) (40 . 0.0) (40 . 1.0) (40 . 1.0) (40 . 1.0) (40 . 1.0) (10 0.0 40.0 0.0) (10 3.0 45.0 0.0) (10 6.0 35.0 0.0) (10 9.0 40.0 0.0)))
+         (entmake '((0 . \"SOLID\") (10 0.0 50.0 0.0) (11 5.0 50.0 0.0) (12 0.0 55.0 0.0) (13 5.0 55.0 0.0)))
+         (entmake '((0 . \"BLOCK\") (2 . \"AB\") (70 . 2) (10 0.0 0.0 0.0)))
+         (entmake '((0 . \"ATTDEF\") (10 0.0 0.0 0.0) (40 . 1.0) (1 . \"def\") (3 . \"Tag\") (2 . \"TAG\") (70 . 0)))
+         (entmake '((0 . \"ENDBLK\")))",
     )
     .unwrap();
-    assert!(is_t(&mut s, "(>= n 7)"));
+    s.script("3DPOLY 0,60,0 5,60,2 5,65,4\n\n").unwrap();
+    s.script("LINE 80,0 90,0\n\nBLOCK B 0,0 L\n\n").unwrap();
+    s.script("-INSERT B 100,0 1 1 0\n").unwrap(); // a block reference without attributes
+    s.script("-INSERT AB 120,0 1 1 0\nvalue\n").unwrap(); // and with one
+    let with_attribs =
+        s.doc().unwrap().model.iter().filter(|e| matches!(&e.kind, cadcraft_engine::doc::EntityKind::Insert(i) if !i.attribs.is_empty())).count();
+    assert_eq!(with_attribs, 1, "one block reference carries an attribute");
+    s.script("dimlinear 0,100 10,100 5,95\n").unwrap(); // a plain dimension
+    s.execute("leader", &json!({ "points": [[0, 70], [5, 75], [9, 75]], "text": "note" })).unwrap();
+    // A closed polyline made a region.
+    s.script("RECTANG 60,0 70,10\n").unwrap();
+    let pl = s.doc().unwrap().model.iter().last().unwrap().handle.hex();
+    s.execute("region", &json!({ "handles": [pl] })).unwrap();
+    // A hatch without links, and one with.
+    s.execute("circle", &json!({ "center": [90, 30], "radius": 5 })).unwrap();
+    s.execute("hatch", &json!({ "points": [[90, 30]], "associative": false })).unwrap();
+    for pts in [[[20, 0], [30, 0]], [[30, 0], [30, 10]], [[30, 10], [20, 10]], [[20, 10], [20, 0]]] {
+        s.execute("line", &json!({ "points": pts })).unwrap();
+    }
+    s.execute("hatch", &json!({ "points": [[25, 5]] })).unwrap();
+
+    let handles: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+    // The kind as the drawing holds it (a region's list reads as its outline, a polyline).
+    let name_of = |s: &mut Session, h: &str| {
+        format!("\"{}\"", s.doc().unwrap().entity(cadcraft_engine::doc::Handle::parse_hex(h).unwrap()).unwrap().kind.dxf_name())
+    };
+    let (mut accepted, mut refused) = (std::collections::BTreeMap::<String, usize>::new(), Vec::new());
+    for h in &handles {
+        let kind = name_of(&mut s, h);
+        let before = lisp(&mut s, &format!("(entget (handent \"{h}\"))")).unwrap();
+        let r = lisp(&mut s, &format!("(vla-put-Layer (vlax-ename->vla-object (handent \"{h}\")) \"Z\")"));
+        let layer = lisp(&mut s, &format!("(vla-get-Layer (vlax-ename->vla-object (handent \"{h}\")))")).unwrap();
+        assert_eq!(kind, name_of(&mut s, h), "a put changed the kind");
+        if r.is_ok() {
+            assert_eq!(layer, "\"Z\"", "{kind}: the put reported success but the layer is {layer}");
+            *accepted.entry(kind).or_default() += 1;
+        } else {
+            assert_eq!(lisp(&mut s, &format!("(entget (handent \"{h}\"))")).unwrap(), before, "{kind}: a refused put changed the entity");
+            refused.push(kind);
+        }
+    }
+    let kinds: Vec<&str> = accepted.keys().map(String::as_str).collect();
+    assert_eq!(
+        kinds,
+        [
+            "\"ARC\"",
+            "\"CIRCLE\"",
+            "\"DIMENSION\"",
+            "\"ELLIPSE\"",
+            "\"HATCH\"",
+            "\"INSERT\"",
+            "\"LEADER\"",
+            "\"LINE\"",
+            "\"LWPOLYLINE\"",
+            "\"MTEXT\"",
+            "\"POINT\"",
+            "\"SOLID\"",
+            "\"SPLINE\"",
+            "\"TEXT\""
+        ]
+    );
+    assert_eq!(accepted["\"HATCH\""], 2, "a hatch with links and one without");
+    assert_eq!(refused, ["\"POLYLINE\"", "\"REGION\""]);
+    assert_eq!(accepted.values().sum::<usize>(), handles.len() - 2);
 }

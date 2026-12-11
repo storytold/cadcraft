@@ -269,8 +269,9 @@ and [`vlax-safearray-fill`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD
   `InsertionPoint` that the drawing would not keep is refused).
 - **What a put cannot carry:** the put goes through the entity's list, so an entity that holds
   what a list cannot say is refused before it is changed: a dimension with overrides, an image,
-  a hatch with links to its boundary (any kind whose rebuilt list differs from the entity) and an entity with
-  a named plot style raise "the object holds data an entity list cannot carry".
+  a named plot style, and any kind whose list does not rebuild the entity (a 3D polyline, a
+  region: `entmod` cannot change them either) raise "the object holds data an entity list cannot
+  carry". A hatch is not refused: a put keeps its links to its boundary, as `entmod` does.
   `entmod` keeps an annotative object's scales and the positions kept for them, a block reference's
   attributes and a leader's style overrides. Attributes stay where they are when a block reference's
   `InsertionPoint` is put, as for `entmod`; this subset does not move them with the reference.
