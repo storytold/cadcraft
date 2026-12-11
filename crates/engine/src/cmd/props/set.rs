@@ -566,7 +566,13 @@ fn arc(a: &mut Arc, c: &Call<'_>, used: &mut Used<'_>) {
 fn text(t: &mut Text, c: &Call<'_>, h: Handle, used: &mut Used<'_>) {
     let p = c.p;
     if let Some(v) = str_param(p, "text") {
+        // set_value spends a centered text's insertion point to its alignment
+        // point so the writer recomputes the baseline; keep the baseline point
+        // itself for UCS Object (which origins at the insertion point). The
+        // writer still recomputes on save because the value changed.
+        let baseline = t.insert;
         crate::cmd::blocks::attedit::set_value(t, v.to_string());
+        t.insert = baseline;
         used.insert("text");
     }
     if let Some(st) = &c.text_style {

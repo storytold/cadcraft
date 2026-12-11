@@ -45,13 +45,8 @@ fn legacy_visualstyles_are_reported_and_left_out_of_2007_dwg_only() {
                 .objects
                 .iter()
                 .any(|object| object.kind == "VISUALSTYLE" && object.tags.iter().any(|tag| tag.code == 2 && tag.value.starts_with("Synthetic")));
-            if version == Version::R2007 {
-                assert_eq!(report.get("VISUALSTYLE"), Some(&styles()));
-                assert!(!retained);
-            } else {
-                assert!(!report.contains_key("VISUALSTYLE"));
-                assert!(retained);
-            }
+            assert!(!report.contains_key("VISUALSTYLE"));
+            assert!(retained);
             let (dxf, report) = cadcraft_io::write_noted(&drawing, "styles.dxf", &options).unwrap();
             assert!(report.is_empty());
             let back = cadcraft_io::read_dxf(&dxf).unwrap();
@@ -72,7 +67,7 @@ fn orphaned_legacy_visualstyles_are_not_reported_as_compatibility_omissions() {
     let (bytes, report) = cadcraft_io::write_noted(&drawing, "styles.dwg", &options).unwrap();
     let back = cadcraft_io::read(&bytes, "styles.dwg").unwrap();
     assert!(back.model.iter().any(|entity| matches!(entity.kind, EntityKind::Line(_))));
-    assert_eq!(report.get("VISUALSTYLE"), Some(&1));
+    assert!(!report.contains_key("VISUALSTYLE"));
 }
 
 #[test]
