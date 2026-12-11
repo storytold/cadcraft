@@ -106,3 +106,44 @@ fn list_shows_the_z_values_objects_have() {
     assert!(text.contains("Delta Z = 50.0000"), "{text}");
     assert!(text.contains("elevation   1880.0000") && text.contains("Z=1880.0000"), "{text}");
 }
+
+/// LIST and TEXTS report a centred text's baseline start, not the alignment point its
+/// insertion point was spent to by a value edit (the writer's recompute signal): after
+/// editing A→AA the start sits left of the alignment point at 0, and the TEXTS window
+/// filter sees it there.
+#[test]
+fn list_and_texts_report_the_baseline_of_an_edited_centred_text() {
+    let mut s = Session::new();
+    let h = add(
+        &mut s,
+        EntityKind::Text(cadcraft_engine::doc::Text {
+            insert: Vec3::new(-0.3, 0.0, 0.0),
+            align_pt: Some(Vec3::new(0.0, 0.0, 0.0)),
+            height: 1.0,
+            value: "A".into(),
+            rotation: 0.0,
+            width_factor: 1.0,
+            oblique: 0.0,
+            style: "Standard".into(),
+            halign: cadcraft_engine::doc::HAlign::Center,
+            valign: cadcraft_engine::doc::VAlign::Baseline,
+            backwards: false,
+            upside_down: false,
+        }),
+    );
+    s.execute("properties.set", &json!({"handles": [h.hex()], "text": "AA"})).unwrap();
+    let msg = s.execute("list", &json!({ "handles": [h.hex()] })).unwrap()["message"].as_str().unwrap_or_default().to_string();
+    let msg = if msg.is_empty() { s.log.join("\n") } else { msg };
+    let x: f64 = msg
+        .split("start point, X=")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0.0);
+    assert!(x < -0.5, "LIST start point is the recomputed baseline, left of the alignment point: {msg}");
+    let texts = s.execute("texts", &json!({ "window": [[-0.5, -1], [0.5, 1]] })).unwrap();
+    assert_eq!(texts["count"], 0, "the alignment-point window no longer holds it: {texts}");
+    let texts = s.execute("texts", &json!({ "window": [[-2, -1], [0, 1]] })).unwrap();
+    assert_eq!(texts["count"], 1, "the baseline window holds it: {texts}");
+    assert!(texts["texts"][0]["at"][0].as_f64().unwrap() < -0.5, "{texts}");
+}

@@ -219,7 +219,7 @@ fn along(o: Vec3, dir: Vec2) -> Result<UcsFrame> {
 /// The insertion point a TEXT or ATTDEF puts the UCS origin at: its stored baseline start,
 /// or — when a value edit spent it to the alignment point (the writer's signal to recompute
 /// the baseline on save) — the baseline start recomputed for the text as it now stands.
-fn text_origin(d: &Drawing, t: &cadcraft_doc::Text) -> Vec3 {
+pub(crate) fn text_origin(d: &Drawing, t: &cadcraft_doc::Text) -> Vec3 {
     use cadcraft_doc::{HAlign, VAlign};
     let justified = !matches!((t.halign, t.valign), (HAlign::Left, VAlign::Baseline) | (HAlign::Aligned | HAlign::Fit, _));
     let Some(a) = t.align_pt.filter(|_| justified) else { return t.insert };

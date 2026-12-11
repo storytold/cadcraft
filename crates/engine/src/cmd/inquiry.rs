@@ -406,12 +406,16 @@ fn list_text(s: &Session, h: Handle) -> String {
             }
         }
         EntityKind::Text(tx) => {
+            // The baseline start: for a justified text edited since, the stored insertion
+            // point is spent to the alignment point (the writer's recompute signal), so
+            // the start is the recomputed baseline, as UCS Object reports it.
+            let start = crate::cmd::ucs::text_origin(&d, tx);
             t.push_str(&format!(
                 "\n            Style = \"{}\"\n       start point, X={}  Y={}  Z={}\n          height {}\n           text {}\n        rotation angle {}",
                 tx.style,
-                fmt_d(s, tx.insert.x),
-                fmt_d(s, tx.insert.y),
-                fmt_d(s, tx.insert.z),
+                fmt_d(s, start.x),
+                fmt_d(s, start.y),
+                fmt_d(s, start.z),
                 fmt_d(s, tx.height),
                 tx.value,
                 fmt_a(s, tx.rotation)
@@ -748,11 +752,11 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
             found.push(v);
         };
         match &e.kind {
-            EntityKind::Text(t) => push("Text", t.value.clone(), t.insert, t.height, t.rotation, &t.style, None),
+            EntityKind::Text(t) => push("Text", t.value.clone(), crate::cmd::ucs::text_origin(&st.doc, t), t.height, t.rotation, &t.style, None),
             EntityKind::MText(t) => push("MText", cadcraft_fonts::plain_mtext(&t.contents), t.insert, t.height, t.rotation, &t.style, None),
             EntityKind::Insert(i) => {
                 for a in i.attribs.iter().filter(|a| !a.invisible) {
-                    push("Attribute", a.text.value.clone(), a.text.insert, a.text.height, a.text.rotation, &a.text.style, Some(&a.tag));
+                    push("Attribute", a.text.value.clone(), crate::cmd::ucs::text_origin(&st.doc, &a.text), a.text.height, a.text.rotation, &a.text.style, Some(&a.tag));
                 }
             }
             EntityKind::MLeader(m) => {
