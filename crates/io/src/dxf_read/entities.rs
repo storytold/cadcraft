@@ -515,7 +515,9 @@ pub(super) fn entity_with_table_budget(
             let mut clip = t.pts(14);
             // A rectangular boundary (type 1) is stored as two opposite corners: the rectangle
             // between them, in pixel space, so that it turns with the image's vectors.
-            if t.i(71) == Some(1)
+            // The boundary type outside application groups, whose codes are the application's.
+            let kind = super::common::outside_app(t.0).find(|(_, g)| g.code == 71).map(|(_, g)| g.i64());
+            if kind == Some(1)
                 && let [a, c] = clip[..]
             {
                 clip = vec![a, Vec2::new(c.x, a.y), c, Vec2::new(a.x, c.y)];

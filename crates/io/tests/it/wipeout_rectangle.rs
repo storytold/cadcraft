@@ -44,3 +44,11 @@ fn a_wipeout_stored_as_two_corners_is_read_as_its_turned_rectangle() {
     // The same region as the same rectangle stored as a polygon.
     assert!((area2(&two).abs() - area2(&four).abs()).abs() < 1e-9 && area2(&four).abs() > 1.0, "{two:?} / {four:?}");
 }
+
+#[test]
+fn an_application_group_71_does_not_hide_a_rectangular_boundary() {
+    // An application's own group 71 (inside a 102 {APP ... 102 } group) is not the boundary type.
+    let (o, u, v) = (Vec2::new(0.0, 0.0), Vec2::new(2.0, 0.0), Vec2::new(0.0, 2.0));
+    let text = dxf(o, u, v, 1, &[(-0.5, -0.5), (0.5, 0.5)]).replacen("100\nAcDbWipeout\n", "102\n{APP\n71\n2\n102\n}\n100\nAcDbWipeout\n", 1);
+    assert_eq!(boundary(&text).len(), 4);
+}
