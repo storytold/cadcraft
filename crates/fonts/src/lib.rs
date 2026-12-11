@@ -809,7 +809,9 @@ mod tests {
             let (w, spec) = stroke::glyph(c).unwrap();
             for st in stroke::strokes(spec) {
                 for (x, y) in st {
-                    assert!(x >= 0.0 && x <= w, "{c:?} x={x} w={w}");
+                    // Ink may run into the gap after the glyph's own width (tails do, in
+                    // AutoCAD's substitute font as measured), but not past the advance.
+                    assert!(x >= 0.0 && x <= w + stroke::GAP, "{c:?} x={x} w={w}");
                     assert!((-2.0..=6.0).contains(&y), "{c:?} y={y}");
                 }
             }

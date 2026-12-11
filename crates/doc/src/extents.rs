@@ -250,6 +250,13 @@ struct Drawn {
     /// Whether any of them is underlined, and whether any is overlined.
     underlined: bool,
     overlined: bool,
+    /// How many of the drawn characters are the wide V/W (advance 5.85, ink to 6.0).
+    wide: usize,
+    /// Whether the last drawn character is one of those wide characters.
+    last_wide: bool,
+    /// How far past its advance the last drawn character's ink runs, in stroke units
+    /// (0 for most glyphs; V/W 0.15, Q/a/&/@ 1.0, `1` 0.9, `l` 0.8, `f` 0.1).
+    last_over: f64,
 }
 
 /// What a single-line text value draws, as the fonts read it: a `%%` code is the one character
@@ -262,6 +269,19 @@ fn drawn_text(value: &str) -> Drawn {
     let (mut i, mut drawn) = (0usize, 0usize);
     // The toggles as they stand, and what the characters drawn so far have had.
     let (mut under, mut over) = (false, false);
+    let (mut wide, mut last_wide, mut last_over) = (0usize, false, 0.0f64);
+    let mut note = |ch: char| {
+        wide += usize::from(matches!(ch, 'V' | 'W'));
+        last_wide = matches!(ch, 'V' | 'W');
+        last_over = match ch {
+            'V' | 'W' => 0.15,
+            'Q' | 'a' | '\u{00E0}'..='\u{00E5}' | '&' | '@' => 1.0,
+            '1' => 0.9,
+            'l' => 0.8,
+            'f' => 0.1,
+            _ => 0.0,
+        };
+    };
     let mut out = Drawn::default();
     while let Some(&c) = chars.get(i) {
         let before = drawn;
@@ -272,21 +292,39 @@ fn drawn_text(value: &str) -> Drawn {
             .and_then(|hex| u32::from_str_radix(&hex.iter().collect::<String>(), 16).ok())
             .and_then(char::from_u32);
         if let Some(u) = escaped {
+            if !invisible(u) {
+                note(u);
+            }
             drawn += usize::from(!invisible(u));
             i += 7;
         } else if c == '%' && chars.get(i + 1) == Some(&'%') {
             match chars.get(i + 2).map_or(' ', char::to_ascii_lowercase) {
                 'u' => (under, i) = (!under, i + 3),
                 'o' => (over, i) = (!over, i + 3),
-                'd' | 'p' | 'c' | '%' => (drawn, i) = (drawn + 1, i + 3),
+                'd' | 'p' | 'c' | '%' => {
+                    note('\0');
+                    (drawn, i) = (drawn + 1, i + 3)
+                }
                 digit if digit.is_ascii_digit() => {
                     let digits = chars.iter().skip(i + 2).take(3).take_while(|d| d.is_ascii_digit()).count();
+                    // Decimal, as the fonts read the code (`%%086` is `V` there too).
+                    let ch = u32::from_str_radix(&chars[i + 2..i + 2 + digits].iter().collect::<String>(), 10)
+                        .ok()
+                        .and_then(char::from_u32)
+                        .unwrap_or('\0');
+                    note(ch);
                     (drawn, i) = (drawn + 1, i + 2 + digits);
                 }
                 // Not a code: the percent sign is drawn, and the next one is read again.
-                _ => (drawn, i) = (drawn + 1, i + 1),
+                _ => {
+                    note(c);
+                    (drawn, i) = (drawn + 1, i + 1)
+                }
             }
         } else {
+            if !invisible(c) {
+                note(c);
+            }
             drawn += usize::from(!invisible(c));
             i += 1;
         }
@@ -294,7 +332,7 @@ fn drawn_text(value: &str) -> Drawn {
             (out.underlined, out.overlined) = (out.underlined || under, out.overlined || over);
         }
     }
-    Drawn { chars: drawn, ..out }
+    Drawn { chars: drawn, wide, last_wide, last_over, ..out }
 }
 
 /// Bounds of a single-line TEXT / ATTDEF / ATTRIB that draws `drawn`, following its
@@ -346,22 +384,50 @@ fn text_box(d: &Drawing, t: &crate::Text, drawn: Drawn) -> Bounds2 {
     // cutoff as theirs, with no margin, since a box scaled for text that is left alone is
     // enormous.
     let no_width = shaped <= 1e-12;
+    // The line's advance in stroke units (cap height 6, 1.6 between characters): at most
+    // 4.0 a character (5.85 for the wide V/W, counted in `drawn`), at least 1.0.
+    let len_u = drawn.chars as f64;
+    let adv_hi = 4.0 * (len_u - drawn.wide as f64) + 5.85 * drawn.wide as f64 + 1.6 * (len_u - 1.0).max(0.0);
+    let adv_lo = (len_u - drawn.wide as f64) + 5.85 * drawn.wide as f64 + 1.6 * (len_u - 1.0).max(0.0);
     // Aligned text is scaled by span / shaped width, so the narrower the line, the taller it is
-    // drawn. The least width the stroke font gives a line: its narrowest characters are 1 unit
-    // wide on a cap height of 6, with 1.6 units between characters. The height from that width
-    // holds whatever the line is made of, also shrunk into a span shorter than its width.
-    let narrowest = height * wf * (2.6 * len as f64 - 1.6) / 6.0;
-    // The most width it gives one (its widest characters are 4 units wide), for the least height
-    // the line can be drawn at.
-    let widest = height * wf * (5.6 * len as f64 - 1.6) / 6.0;
-    // Width, the most and the least height the line is drawn at, and its direction.
-    let (w, h, low, rotation) = match (span, second) {
-        (Some(_), Some(p)) if no_width => (shaped, height, height, origin.angle_to(p)),
+    // drawn. The least and most width the stroke font gives this line (its wide characters
+    // counted at their own 5.85): the heights from those hold whatever the line is made of,
+    // also shrunk into a span shorter than its width.
+    let narrowest = height * wf * adv_lo / 6.0;
+    let widest = height * wf * adv_hi / 6.0;
+    // Justification places by the advance; the box must reach the ink, which can run past
+    // it (a V's right stroke ends 0.15 past its advance), so the placement width and the
+    // box's right edge are kept apart.
+    let ink_hi = adv_hi + drawn.last_over;
+    // past the span: the last glyph's ink over its advance, at the span's scale (the least
+    // advance gives the largest scale).
+    let past_span = |d: f64| d * (1.0 + drawn.last_over / adv_lo.max(1e-12));
+    // Width (placement), the ink's right edge from the line's start, the most and least
+    // height the line is drawn at, and its direction.
+    let (w, right, h, low, rotation) = match (span, second) {
+        (Some(_), Some(p)) if no_width => (shaped, shaped.max(height * wf * ink_hi / 6.0), height, height, origin.angle_to(p)),
         // Unstretched is the larger outcome: a span this near the cutoff is far shorter than the text.
-        (Some(d), Some(p)) if t.halign == HAlign::Fit && !fits(d) => (unstretched, height, height, origin.angle_to(p)),
-        (Some(d), Some(p)) if t.halign == HAlign::Fit => (d, height, height, origin.angle_to(p)),
-        (Some(d), Some(p)) => (d, height * d / narrowest, height * d / widest, origin.angle_to(p)),
-        _ => (natural, t.height, t.height, t.rotation),
+        (Some(d), Some(p)) if t.halign == HAlign::Fit && !fits(d) => (unstretched, unstretched.max(height * ink_hi / 6.0), height, height, origin.angle_to(p)),
+        (Some(d), Some(p)) if t.halign == HAlign::Fit => (d, past_span(d), height, height, origin.angle_to(p)),
+        (Some(d), Some(p)) => (d, past_span(d), height * d / narrowest, height * d / widest, origin.angle_to(p)),
+        // Unspanned: placement by the larger of the 0.9-per-character estimate and the
+        // advance bound; the box reaches the ink's right edge. The renderer justifies by
+        // the actual advance, which the placement estimate can overshoot, so the ink's
+        // right edge sits further past the alignment point by that overshoot.
+        _ => {
+            let hi = height * wf * adv_hi / 6.0;
+            let place = natural.max(hi);
+            let ink = height * wf * ink_hi / 6.0;
+            // Past the alignment point the ink can reach its last glyph's overhang past
+            // its advance; the placement overshoot over the advance bound is added back
+            // so the box ends there, not at the alignment point.
+            let right = match t.halign {
+                HAlign::Left | HAlign::Aligned | HAlign::Fit => place.max(ink),
+                HAlign::Center | HAlign::Middle => place.max(ink + (place - hi) / 2.0),
+                HAlign::Right => place.max(ink + (place - hi)),
+            };
+            (place, right, t.height, t.height, t.rotation)
+        }
     };
     let dx = match t.halign {
         HAlign::Left | HAlign::Aligned | HAlign::Fit => 0.0,
@@ -384,7 +450,7 @@ fn text_box(d: &Drawing, t: &crate::Text, drawn: Drawn) -> Bounds2 {
     // tallest possible line would and ends where the highest of the two would.
     let [(b0, t0), (b1, t1)] = [low, h].map(|drawn_h| (baseline(drawn_h) - below * drawn_h, baseline(drawn_h) + above * drawn_h));
     let (y0, y1) = (b0.min(b1), t0.max(t1));
-    let local = [Vec2::new(dx, y0), Vec2::new(dx + w, y0), Vec2::new(dx + w, y1), Vec2::new(dx, y1)];
+    let local = [Vec2::new(dx, y0), Vec2::new(dx + right, y0), Vec2::new(dx + right, y1), Vec2::new(dx, y1)];
     // Backwards and upside-down text is mirrored about the point it is placed by.
     let (mx, my) = (if t.backwards { -1.0 } else { 1.0 }, if t.upside_down { -1.0 } else { 1.0 });
     Bounds2::from_points(local.map(|p| origin + Vec2::new(p.x * mx, p.y * my).rotate(rotation)))
@@ -1702,5 +1768,37 @@ mod tests {
         ole_frame_transform(&mut tags, &m.inverse().unwrap());
         let (w, h, c) = size(&tags);
         assert!(close(w, 5.0) && close(h, 6.0) && close(c.x, 4.5) && close(c.y, 6.0), "{w} x {h} at {c:?}");
+    }
+
+    /// A wide V (advance 5.85, ink to 6.0) places by its advance and reaches its ink:
+    /// right-justified it overhangs past the alignment point, fitted to a span it runs
+    /// past the span's end, and `%%086` is the same V the fonts draw.
+    #[test]
+    fn wide_glyph_boxes_cover_the_ink_past_the_advance() {
+        let mut right = text(HAlign::Right, VAlign::Baseline);
+        right.value = "V".into();
+        let rb = text_box(&right, drawn_text(&right.value));
+        assert!(rb.min.x < -0.9 && rb.max.x > 0.0, "right-justified V: {rb:?}");
+        let mut centre = text(HAlign::Center, VAlign::Baseline);
+        centre.value = "V".into();
+        let b = text_box(&centre, drawn_text(&centre.value));
+        assert!(b.max.x > 0.5, "centred V reaches past centre + advance/2: {b:?}");
+        let coded = text_box(&right, drawn_text("%%086"));
+        assert!((coded.min.x - rb.min.x).abs() < 1e-9 && (coded.max.x - rb.max.x).abs() < 1e-9, "%%086 is V: {coded:?} vs {rb:?}");
+        // Fitted from (0,0) to (10,0): the ink ends past 10 by the 6.0/5.85 overhang.
+        let mut fit = text(HAlign::Fit, VAlign::Baseline);
+        fit.value = "V".into();
+        fit.align_pt = Some(Vec3::new(10.0, 0.0, 0.0));
+        let b = text_box(&fit, drawn_text(&fit.value));
+        assert!(b.max.x > 10.2 && b.max.x < 10.3, "fitted V ink past the span: {b:?}");
+        // A right-justified `a` (advance 4/6, tail to 5/6): the placement estimate (0.9)
+        // must not absorb the tail — the box reaches past the alignment point; the
+        // accented à tails the same way.
+        for value in ["a", "\u{00E0}"] {
+            let mut r = text(HAlign::Right, VAlign::Baseline);
+            r.value = value.into();
+            let b = text_box(&r, drawn_text(value));
+            assert!(b.max.x > 0.1, "right-justified {value:?} tail past the alignment point: {b:?}");
+        }
     }
 }
