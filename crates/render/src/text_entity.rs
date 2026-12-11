@@ -11,9 +11,12 @@ pub fn style_font(ts: &cadcraft_doc::TextStyle) -> cadcraft_fonts::TextFont {
     cadcraft_fonts::TextFont::resolve_style(&ts.font, &ts.big_font, ts.vertical)
 }
 
-/// Shape a TEXT / ATTRIB / ATTDEF with its style's font and generation flags.
+/// Shape a TEXT / ATTRIB / ATTDEF with its style's font and generation flags, at the height it is
+/// drawn at ([`Drawing::text_height`]: a text stored without a height takes its style's or the
+/// drawing's text size).
 pub fn place_text_entity(d: &Drawing, t: &cadcraft_doc::Text, value: &str) -> (cadcraft_fonts::Shaped, Bounds2) {
-    let (font, params) = text_params(d, t);
+    let (font, mut params) = text_params(d, t);
+    params.height = d.text_height(t);
     cadcraft_fonts::place(&font, value, &params)
 }
 
@@ -43,12 +46,13 @@ fn text_params(d: &Drawing, t: &cadcraft_doc::Text) -> (cadcraft_fonts::TextFont
     (font, p)
 }
 
-/// Lay out an MTEXT with its style's font.
+/// Lay out an MTEXT with its style's font, at the height it is laid out at
+/// ([`Drawing::mtext_height`]).
 pub fn layout_mtext_entity(d: &Drawing, t: &cadcraft_doc::MText) -> cadcraft_fonts::MTextLayout {
     let ts = text_style(d, &t.style);
     let params = cadcraft_fonts::MTextParams {
         insert: t.insert.xy(),
-        height: t.height,
+        height: d.mtext_height(t),
         width: t.width,
         attach: t.attach,
         rotation: t.rotation,
@@ -155,7 +159,9 @@ fn mtext_bg_tris(d: &Drawing, t: &cadcraft_doc::MText, l: &cadcraft_fonts::MText
             from = Some(nearest);
         }
     }
-    let gap = (scale - 1.0).clamp(0.0, 4.0) * t.height.max(0.0);
+    // The border is a factor of the height the text is laid out at, not of the stored one (a text
+    // stored without a height is laid out at its style's or the drawing's text size).
+    let gap = (scale - 1.0).clamp(0.0, 4.0) * d.mtext_height(t);
     let at = t.insert.xy();
     let (x, y) = (cadcraft_geom::Vec2::from_angle(rot), cadcraft_geom::Vec2::from_angle(rot).perp());
     let turn = |p: cadcraft_geom::Vec2| at + x * (p.x - at.x) + y * (p.y - at.y);

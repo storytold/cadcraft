@@ -63,15 +63,32 @@ pub fn folders_reply(folders: &AgentFolders, confined: bool) -> Value {
     answer
 }
 
+/// [`folders_reply`] for a session held to `roots`. The answer names one folder each way
+/// (`read_folder`, `write_folder`); where the session has several of a kind, `read_folders` or
+/// `write_folders` lists them all, in the order given, so the agent knows of every one.
+pub fn roots_reply(folders: &AgentFolders, roots: Option<&AutomationRoots>, confined: bool) -> Value {
+    let mut answer = folders_reply(folders, confined);
+    let all = |list: &[PathBuf]| json!(list.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>());
+    if let Some(roots) = roots {
+        if roots.read_roots().len() > 1 {
+            answer["read_folders"] = all(roots.read_roots());
+        }
+        if roots.write_roots().len() > 1 {
+            answer["write_folders"] = all(roots.write_roots());
+        }
+    }
+    answer
+}
+
 /// What [`Live`] needs from the CLI.
 pub struct LiveConfig {
     /// The app's settings folder: its connection file, token file and agent settings.
     pub config_dir: PathBuf,
     /// Overrides the app's closed-app choice (`--when-closed`).
     pub when_closed: Option<WhenAppClosed>,
-    /// The CLI's `--automation-read-root` and `--automation-write-root`.
-    pub read_root: Option<PathBuf>,
-    pub write_root: Option<PathBuf>,
+    /// The CLI's `--automation-read-root` and `--automation-write-root`, each in the order given.
+    pub read_roots: Vec<PathBuf>,
+    pub write_roots: Vec<PathBuf>,
     /// Starts the app; `None` when this install can't (no app beside the CLI).
     pub launch: Option<LaunchFn>,
     pub launch_timeout: Duration,
@@ -87,8 +104,8 @@ impl LiveConfig {
         LiveConfig {
             config_dir,
             when_closed: None,
-            read_root: None,
-            write_root: None,
+            read_roots: Vec::new(),
+            write_roots: Vec::new(),
             launch: None,
             launch_timeout: LAUNCH_TIMEOUT,
             allowed: agents_allowed_now,
@@ -101,6 +118,8 @@ impl LiveConfig {
 struct HeadlessSession {
     backend: Headless,
     folders: AgentFolders,
+    /// Every folder it is held to; `None` when it is held to none.
+    roots: Option<Arc<AutomationRoots>>,
     confined: bool,
 }
 
@@ -118,14 +137,22 @@ pub struct Live {
 impl Live {
     /// The lookup with `cfg`; nothing is looked up until the first call.
     pub fn new(cfg: LiveConfig) -> Self {
-        let LiveConfig { config_dir, when_closed, read_root, write_root, launch, launch_timeout, allowed, default_folder } = cfg;
+        let LiveConfig { config_dir, when_closed, read_roots, write_roots, launch, launch_timeout, allowed, default_folder } = cfg;
         let consent = move |dir: &Path| Consent::new(allowed(), agent_settings::load(dir));
         let connect = |w: &Window| Remote::signed_in(&w.addr(), w.token.clone()).map(|r| Arc::new(Mutex::new(r))).map_err(|e| e.to_string());
-        let headless = move |folders: &HeadlessFolders| headless_session(folders, allowed()).map(|h| Arc::new(Mutex::new(h)));
+        // The framework's lookup takes every read root and one write root. The first write root
+        // goes through it, and the session adds the others where the lookup chose that one.
+        let mut write_roots = write_roots.into_iter();
+        let first_write = write_roots.next();
+        let more_write: Vec<PathBuf> = write_roots.collect();
+        let command_write = first_write.clone();
+        let headless = move |folders: &HeadlessFolders| {
+            headless_session(folders, command_write.as_deref(), &more_write, allowed()).map(|h| Arc::new(Mutex::new(h)))
+        };
         let mut shared = agents::LiveConfig::new(APP_NAME, config_dir.clone(), consent, connect, headless);
         shared.when_closed = when_closed;
-        shared.read_roots = read_root.into_iter().collect();
-        shared.write_root = write_root;
+        shared.read_roots = read_roots;
+        shared.write_root = first_write;
         shared.launch = launch;
         shared.launch_timeout = launch_timeout;
         shared.default_folder = default_folder.clone();
@@ -136,19 +163,30 @@ impl Live {
 /// The headless session for `folders`. Without folders it is held to none, as `mcp` always was,
 /// unless agents are `allowed`: then the folders are the app's agent folders, and having none
 /// (the default folder couldn't be made) refuses every file rather than none.
-fn headless_session(folders: &HeadlessFolders, allowed: bool) -> Result<HeadlessSession, String> {
-    // The CLI takes one read root, and the agent settings name one read folder.
-    let read = folders.read.first().map(PathBuf::as_path);
-    let write = folders.write.as_deref();
-    let roots = match AutomationRoots::new(read, write)? {
+///
+/// `folders` holds every read folder and one write folder. Where that write folder is the
+/// command's first write root (`command_write`), the command's further write roots (`more_write`)
+/// come with it; the app's own write folder stands alone.
+fn headless_session(
+    folders: &HeadlessFolders,
+    command_write: Option<&Path>,
+    more_write: &[PathBuf],
+    allowed: bool,
+) -> Result<HeadlessSession, String> {
+    let mut write: Vec<&Path> = folders.write.as_deref().into_iter().collect();
+    if folders.write.is_some() && folders.write.as_deref() == command_write {
+        write.extend(more_write.iter().map(PathBuf::as_path));
+    }
+    let roots = match AutomationRoots::with_roots(&folders.read, &write)? {
         Some(roots) => Some(roots),
         None if allowed => Some(AutomationRoots::none()),
         None => None,
     };
+    // The answer names one folder each way, the first; `roots` holds them all.
     let mut shown = AgentFolders::default();
-    shown.read = read.map(Path::to_path_buf);
-    shown.write = write.map(Path::to_path_buf);
-    Ok(HeadlessSession { confined: roots.is_some(), backend: Headless::default().with_automation_roots(roots), folders: shown })
+    shown.read = folders.read.first().cloned();
+    shown.write = folders.write.clone();
+    Ok(HeadlessSession { confined: roots.is_some(), backend: Headless::default().with_automation_roots(roots.clone()), folders: shown, roots })
 }
 
 impl Backend for Live {
@@ -181,7 +219,7 @@ impl Backend for Live {
             }
             Route::Headless(session) => {
                 let session = session.lock().unwrap_or_else(PoisonError::into_inner);
-                Ok(folders_reply(&session.folders, session.confined))
+                Ok(roots_reply(&session.folders, session.roots.as_deref(), session.confined))
             }
         }
     }
@@ -326,6 +364,72 @@ mod tests {
         assert!(err.contains("outside the write root"), "a file outside the agent folder is refused: {err}");
         let inside = dir.join("Agents").join("plan.png");
         assert!(headless.call("ui.render", json!({"path": inside.to_string_lossy()})).is_ok(), "one inside it is written");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The command may give several roots of each kind. A session without a window is held to
+    /// all of them: it opens from every read root and saves into every write root, and nowhere
+    /// else; `agent_folders` names the first of each and lists them all.
+    #[test]
+    fn live_headless_session_is_held_to_every_root_the_command_gave() {
+        let dir = temp("several-roots");
+        let folder = |name: &str| {
+            let path = dir.join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            path
+        };
+        let (in1, in2, out1, out2, outside) = (folder("in1"), folder("in2"), folder("out1"), folder("out2"), folder("outside"));
+        let path = |folder: &Path, name: &str| json!({"path": folder.join(name).to_string_lossy()});
+        let mut cfg = LiveConfig::new(dir.clone());
+        cfg.allowed = || false;
+        cfg.default_folder = Some(dir.join("Agents"));
+        cfg.read_roots = vec![in1.clone(), in2.clone()];
+        cfg.write_roots = vec![out1.clone(), out2.clone()];
+        let mut live = Live::new(cfg);
+
+        // A picture written into each write root, and nowhere else.
+        for out in [&out1, &out2] {
+            let written = live.call("ui.render", path(out, "plan.png"));
+            assert!(written.is_ok(), "{out:?} is a write root: {written:?}");
+        }
+        for refused in [&in2, &outside] {
+            let err = live.call("ui.render", path(refused, "plan.png")).unwrap_err();
+            assert!(err.contains("outside the write root"), "{refused:?}: {err}");
+        }
+        // The session's roots let it read from each read root and each write root, not from outside
+        // (this build has no file formats to open a drawing with).
+        let Some(Route::Headless(session)) = live.shared.current() else { panic!("a session without a window") };
+        let roots = session.lock().unwrap().roots.clone().expect("held to roots");
+        let reads = |folder: &Path| roots.check(folder.join("plan.dxf"), cadcraft_engine::file_access::Access::Read);
+        for from in [&in1, &in2, &out1, &out2] {
+            assert_eq!(reads(from), Ok(()), "{from:?}");
+        }
+        assert!(reads(&outside).is_err());
+
+        let folders = live.agent_folders().unwrap();
+        assert_eq!(folders["confined"], json!(true));
+        let listed = |key: &str| folders[key].as_array().map_or(0, Vec::len);
+        assert_eq!((listed("read_folders"), listed("write_folders")), (2, 2), "{folders}");
+        assert_eq!(folders["write_folder"], json!(out1.to_string_lossy()), "the first is the one named");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The app's own write folder stands alone: the command's further write roots come only with
+    /// the command's first one, never with a folder the lookup chose from the person's settings.
+    #[test]
+    fn further_write_roots_come_only_with_the_commands_first() {
+        let dir = temp("own-folder");
+        let (own, first, second) = (dir.join("own"), dir.join("first"), dir.join("second"));
+        for folder in [&own, &first, &second] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let chosen = |write: &Path| {
+            let mut folders = HeadlessFolders::default();
+            folders.write = Some(write.to_path_buf());
+            headless_session(&folders, Some(&first), std::slice::from_ref(&second), true).unwrap().roots.unwrap()
+        };
+        assert_eq!(chosen(&first).write_roots().len(), 2, "the command's first write root brings the second");
+        assert_eq!(chosen(&own).write_roots().len(), 1, "another folder does not");
         let _ = std::fs::remove_dir_all(dir);
     }
 

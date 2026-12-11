@@ -274,7 +274,13 @@ fn object_frame(d: &Drawing, cur: &UcsFrame, kind: &EntityKind, at: Option<Vec2>
         EntityKind::Point(p) => along(p.p, cur.x.xy()),
         // The insertion point; X along the object's rotation.
         EntityKind::Text(t) => along(text_origin(d, t), Vec2::from_angle(t.rotation)),
-        EntityKind::AttDef(a) => along(text_origin(d, &a.text), Vec2::from_angle(a.text.rotation)),
+        // An ATTDEF displays its tag, so a spent centred definition's baseline is
+        // measured from the tag the renderer draws, not its default value.
+        EntityKind::AttDef(a) => {
+            let mut t = a.text.clone();
+            t.value = a.tag.clone();
+            along(text_origin(d, &t), Vec2::from_angle(a.text.rotation))
+        }
         EntityKind::Insert(i) => along(i.insert, Vec2::from_angle(i.rotation)),
         // The first corner; X toward the second.
         EntityKind::Solid(so) | EntityKind::Trace(so) => {
