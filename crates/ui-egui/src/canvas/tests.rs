@@ -809,3 +809,48 @@ fn the_drawing_takes_no_right_click_while_edit_attributes_is_up() {
     click_drawing(&mut app, egui::PointerButton::Secondary);
     assert!(app.session.attribute_entry().is_some());
 }
+
+/// A press on a line's grip with no command running, held while QLEADER and its Settings are typed:
+/// releasing it beside Leader Settings is no grip click, which would cancel QLEADER for a grip edit
+/// and lose the dialog's draft.
+#[test]
+fn a_press_held_from_before_a_command_dialog_is_no_click_on_release() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    app.run("line", serde_json::json!({ "points": [[0, 0], [100, 0]] })).unwrap();
+    let line = app.session.doc().unwrap().model.handles()[0];
+    // The grip at (0, 0) well left of the dialog, which is centred on the window.
+    app.session.state_mut().unwrap().set_view_quiet(cadcraft_engine::View { center: Vec2::new(100.0, 0.0), height: 200.0, twist: 0.0 });
+    app.session.set_selection(vec![line]);
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let screen = Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0)));
+    let frame = |app: &mut CadApp, events: Vec<egui::Event>| {
+        let mut output = ctx.run_ui(egui::RawInput { screen_rect: screen, events, ..Default::default() }, |ui| app.ui(ui));
+        output.textures_delta.clear();
+    };
+    for _ in 0..3 {
+        frame(&mut app, vec![]);
+    }
+    let grip = app.canvas.xf.unwrap().to_screen(Vec2::new(0.0, 0.0));
+    let m = egui::Modifiers::NONE;
+    // The pointer comes from beside the grip and goes down on it in one frame.
+    frame(&mut app, vec![egui::Event::PointerMoved(grip + vec2(40.0, 40.0))]);
+    frame(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(grip),
+            egui::Event::PointerButton { pos: grip, button: egui::PointerButton::Primary, pressed: true, modifiers: m },
+        ],
+    );
+    assert!(app.canvas.press.as_ref().is_some_and(press::Press::is_on_grip), "the press is on the grip");
+    app.cmdline("qleader");
+    app.cmdline("s");
+    for _ in 0..3 {
+        frame(&mut app, vec![]);
+    }
+    app.qleader_dlg.as_mut().unwrap().draft.underline = true;
+    frame(&mut app, vec![egui::Event::PointerButton { pos: grip, button: egui::PointerButton::Primary, pressed: false, modifiers: m }]);
+    frame(&mut app, vec![]);
+    assert!(app.qleader_dlg.as_ref().is_some_and(|st| st.draft.underline));
+    assert_eq!(app.session.settings_dialog(), Some("qleader"));
+}

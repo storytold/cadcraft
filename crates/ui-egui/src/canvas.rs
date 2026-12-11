@@ -1061,8 +1061,13 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let Some((inside, on_menu)) = navigate_canvas(app, ui, &navigation) else { return };
     // A dialog the running command waits on (QLEADER's Leader Settings, INSERT's Edit Attributes) is
     // modal: the drawing beside it takes no press, click, double-click or right-click while it is up.
-    // Wheel zoom and middle-button pan above still work.
-    let inside = inside && !command_dialog_up(app);
+    // Wheel zoom and middle-button pan above still work. A press that went down before the dialog
+    // came up is dropped too, so its release is no grip click or selection window corner.
+    let dialog = command_dialog_up(app);
+    if dialog {
+        app.canvas.press = None;
+    }
+    let inside = inside && !dialog;
     let PointerInput { hover_pos, mods, middle_down, pressed_primary, pressed_secondary, dbl_primary, .. } = pointer;
     // Re-read the view after navigation.
     let view = app.session.state().map(|s| s.view()).unwrap_or(view);
