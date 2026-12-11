@@ -291,3 +291,23 @@ fn a_connected_picture_that_has_no_result_stops_the_drag() {
     let EntityKind::Line(l) = &s.doc().unwrap().entity(line).unwrap().kind else { panic!("a line") };
     assert_eq!(l.b.xy(), Vec2::new(18.0, 24.0), "the line stayed");
 }
+
+#[test]
+fn a_later_edit_of_a_connected_picture_that_moves_a_corner_off_its_line_stops_the_drag() {
+    let mut d = Drawing::new_imperial();
+    let pic = d.add(&Space::Model, Common::default(), ole()).unwrap();
+    // Two lines end on the picture's lower left corner and on its centre.
+    let corner = line_ending_at(&mut d, Vec2::new(10.0, 20.0));
+    let centre = line_ending_at(&mut d, Vec2::new(14.0, 22.0));
+    let mut s = Session::empty();
+    s.open_drawing(d, "p.dxf", None);
+    let before = corners(&s.doc().unwrap().entity(pic).unwrap().kind);
+    let all = [corner.hex(), centre.hex(), pic.hex()];
+    // Both line ends move; the picture follows at the corner and then at the centre, which shifts the corner again.
+    let moved = s.execute("grip.stretch", &json!({ "grips": [[corner.hex(), 2], [centre.hex(), 2]], "delta": [1, 0.5], "handles": all }));
+    assert!(moved.is_err(), "the corner would end off its line: the drag is refused");
+    let doc = s.doc().unwrap();
+    assert_eq!(before, corners(&doc.entity(pic).unwrap().kind), "nothing moved");
+    let EntityKind::Line(l) = &doc.entity(corner).unwrap().kind else { panic!("a line") };
+    assert_eq!(l.b.xy(), Vec2::new(10.0, 20.0));
+}

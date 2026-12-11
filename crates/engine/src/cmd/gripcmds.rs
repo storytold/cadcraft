@@ -330,6 +330,8 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
     // The grips of connected objects and the point each must end on: where the hot grip really is once the hot
     // objects are edited (a picture's corner lands where its proportion puts it).
     let mut connected: Vec<(Handle, usize, Vec2)> = Vec::new();
+    // The grips already moving or sent to a point: each is recorded once, the first target found.
+    let mut taken: std::collections::HashSet<(Handle, usize)> = hot.iter().copied().collect();
     for &(h, i) in hot {
         let Some(e) = d.entity(h) else { continue };
         let Some(from) = shown_grips(d, e, view).get(i).copied() else { continue };
@@ -343,14 +345,13 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
                 continue;
             }
             let Some(j) = d.entity(o).and_then(|e| shown_grips(d, e, view).iter().position(|g| g.near(from, tol))) else { continue };
-            let taken = hot.contains(&(o, j)) || connected.iter().any(|&(x, k, _)| x == o && k == j);
-            if !taken {
+            if taken.insert((o, j)) {
                 connected.push((o, j, to));
             }
         }
     }
     // Second pass: the connected objects go to those points.
-    for (o, j, to) in connected {
+    for &(o, j, to) in &connected {
         if curves::is_locked(s, o) {
             continue;
         }
@@ -369,6 +370,14 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
             }
             None if cur.kind.is_picture() => return Vec::new(),
             None => {}
+        }
+    }
+    // A later edit of a picture (its centre after its corner) can move a corner off the point sent to it: every
+    // connected picture is checked against its final geometry, and the drag fails when one is off.
+    for &(o, j, to) in &connected {
+        let Some((_, fin)) = out.iter().find(|(x, _)| *x == o) else { continue };
+        if fin.kind.is_picture() && !shown_grips(d, fin, view).get(j).is_some_and(|g| g.near(to, 1e-9 * (1.0 + to.len()))) {
+            return Vec::new();
         }
     }
     out
