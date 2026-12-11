@@ -116,7 +116,13 @@ pub fn template(session: &Session) -> String {
             Value::Bool(b) => i32::from(b).to_string(),
             other => other.to_string(),
         };
-        out.push_str(&format!("{name}={text}\n"));
+        // The reader trims an unquoted value and takes a quote at either end as a delimiter, so those are quoted.
+        let plain = text == text.trim() && !text.starts_with('"') && !text.ends_with('"');
+        if plain {
+            out.push_str(&format!("{name}={text}\n"));
+        } else {
+            out.push_str(&format!("{name}=\"{text}\"\n"));
+        }
     }
     out
 }

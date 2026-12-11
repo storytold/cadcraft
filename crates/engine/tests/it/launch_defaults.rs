@@ -129,6 +129,9 @@ fn a_text_variable_stays_text_when_its_value_looks_like_a_number() {
 fn the_template_file_holds_every_name_and_gives_the_same_settings_back() {
     let mut s = Session::new();
     launch_defaults::apply(&mut s, "OSMODE=33\nPICKBOX=7\nGRIDMODE=1\nPOLARADDANG=15;30\nQNEWTEMPLATE=office.dwt\nDIMLAYER=QUOTE\n").unwrap();
+    // A layer name with spaces at its ends is a different layer from the trimmed one.
+    s.execute("layer.new", &json!({ "name": " Dims " })).unwrap();
+    s.execute("setvar", &json!({ "name": "DIMLAYER", "value": " Dims " })).unwrap();
     let text = launch_defaults::template(&s);
     // Every name the file accepts is in it, and none that it refuses.
     let names: Vec<String> = launch_defaults::parse(&text).unwrap().iter().map(|e| e.name.to_string()).collect();
