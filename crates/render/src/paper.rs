@@ -5,7 +5,7 @@
 //! Model-space plots have no stored page setup, so they take their units from the paper itself
 //! ([`model_page`], [`model_unit_mm`]).
 
-use cadcraft_doc::{Drawing, PageSetup};
+use cadcraft_doc::{Drawing, PageSetup, Space};
 use cadcraft_geom::{Bounds2, Vec2};
 
 /// Maximum model-space plot offset accepted by the PLOT command, in millimetres.
@@ -438,13 +438,165 @@ pub struct SavedPlot {
 /// The saved plot settings of `page`. A layout plotted over its whole sheet ("layout" plot area)
 /// has nothing to fit, so scale to fit only counts for a window or the extents.
 pub fn saved_plot(page: &PageSetup) -> SavedPlot {
-    let [x1, y1, x2, y2] = page.plot_window;
-    let window = (page.plot_area.eq_ignore_ascii_case("window") && [x1, y1, x2, y2].iter().all(|v| v.is_finite()))
-        .then(|| Bounds2::new(Vec2::new(x1, y1), Vec2::new(x2, y2)))
-        .filter(|w| w.width() > 0.0 && w.height() > 0.0);
-    let fit = page.scale_to_fit && (window.is_some() || page.plot_area.eq_ignore_ascii_case("extents"));
+    let window = page.plot_area.eq_ignore_ascii_case("window").then(|| window_from_array(page.plot_window).ok()).flatten();
+    let framed = window.is_some() || page.plot_area.eq_ignore_ascii_case("extents") || page.plot_area.eq_ignore_ascii_case("display");
+    let (fit, scale, center) = saved_placement(page, framed);
+    SavedPlot { window, fit, scale, center }
+}
+
+/// The placement a page setup asks for a `framed` plot (a window, the extents or the display).
+/// A whole layout sheet is not framed: its stored scale applies, and "scale to fit" does not.
+fn saved_placement(page: &PageSetup, framed: bool) -> (bool, Option<f64>, bool) {
+    let fit = page.scale_to_fit && framed;
     let scale = Some(page.scale).filter(|s| !page.scale_to_fit && s.is_finite() && *s > 0.0 && (*s - 1.0).abs() > 1e-9);
-    SavedPlot { window, fit, scale, center: page.center }
+    (fit, scale, page.center)
+}
+
+/// Which part of a space a plot covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlotArea {
+    /// The whole sheet of a layout.
+    Layout,
+    /// Everything the space draws.
+    Extents,
+    /// A rectangle the user picked.
+    Window,
+    /// The current view of the space.
+    Display,
+    /// The drawing limits (model space only).
+    Limits,
+}
+
+impl PlotArea {
+    /// Parse a `plotArea` value (case-insensitive). `"view"` is the DXF name for a display view.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "layout" => Some(Self::Layout),
+            "extents" => Some(Self::Extents),
+            "window" => Some(Self::Window),
+            "display" | "view" => Some(Self::Display),
+            "limits" => Some(Self::Limits),
+            _ => None,
+        }
+    }
+
+    /// The command and page-setup spelling of this area.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Layout => "layout",
+            Self::Extents => "extents",
+            Self::Window => "window",
+            Self::Display => "display",
+            Self::Limits => "limits",
+        }
+    }
+}
+
+/// A resolved plot: the rectangle to plot, and the page setup's placement for it.
+///
+/// Why: the GUI, preview, PDF, PNG, SVG and the CLI must agree on what "Extents", "Window" and
+/// "Display" mean; keeping this in one function stops a second formula in the engine or a dialog.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlotFrame {
+    pub area: PlotArea,
+    /// The rectangle in the space's units; `None` means the whole sheet (a layout) or the
+    /// caller's drawn bounds (the extents, which a plotter measures after building the list).
+    pub window: Option<Bounds2>,
+    /// Fit the frame to the printable area. A whole layout sheet keeps its stored scale.
+    pub fit: bool,
+    /// Paper units per drawing unit when not fitting.
+    pub scale: Option<f64>,
+    /// Centre the plot on the printable area.
+    pub center: bool,
+}
+
+/// A plot window from two corners, whichever order they were picked in: finite, ordered and
+/// non-empty. `Err` says what is wrong, so a plot never prints a blank page silently.
+pub fn window_from_corners(a: Vec2, b: Vec2) -> Result<Bounds2, String> {
+    if !a.is_finite() || !b.is_finite() {
+        return Err("the plot window needs four finite coordinates".into());
+    }
+    let min = Vec2::new(a.x.min(b.x), a.y.min(b.y));
+    let max = Vec2::new(a.x.max(b.x), a.y.max(b.y));
+    // Why: finite corners can still span past f64::MAX to infinity; a saturating width would then
+    // fit a smaller window than the one asked for.
+    if !(max.x - min.x).is_finite() || !(max.y - min.y).is_finite() {
+        return Err("the plot window is too large: its width and height must be finite".into());
+    }
+    if max.x - min.x <= 1e-9 || max.y - min.y <= 1e-9 {
+        return Err("the plot window needs a width and a height greater than 1e-9".into());
+    }
+    Ok(Bounds2::new(min, max))
+}
+
+/// [`window_from_corners`] for a page setup's `[x1, y1, x2, y2]` corners.
+pub fn window_from_array(window: [f64; 4]) -> Result<Bounds2, String> {
+    window_from_corners(Vec2::new(window[0], window[1]), Vec2::new(window[2], window[3]))
+}
+
+/// A page setup's plot window, validated; `Err` when the file stored none or a degenerate one.
+pub fn page_window(page: &PageSetup) -> Result<Bounds2, String> {
+    window_from_array(page.plot_window)
+}
+
+/// Resolve what a plot of `space` covers: `asked` (or the page setup's area), an explicit
+/// `window` for a window plot, and `display` for the live view the engine has. Model space has no
+/// stored page setup, so its default is the extents; a layout defaults to its whole sheet.
+pub fn resolve_plot_frame(
+    d: &Drawing,
+    space: &Space,
+    page: &PageSetup,
+    asked: Option<PlotArea>,
+    window: Option<Bounds2>,
+    display: Option<Bounds2>,
+) -> Result<PlotFrame, String> {
+    let model = matches!(space, Space::Model);
+    // Why: model space has no stored page setup; its default is the drawn extents, never the
+    // layout-only "layout" in the page object the caller passes.
+    let area = match asked {
+        Some(a) => a,
+        // Why: an explicit rectangle is a window plot even when the caller named no area (EXPORT
+        // --window, write_framed), as it was before areas were resolved here.
+        None if window.is_some() => PlotArea::Window,
+        None if model => PlotArea::Extents,
+        // Why: a legacy or cloned paper setup may store "limits"; it plots the whole sheet as
+        // it always did, while an explicit limits request on paper space is still refused below.
+        None => PlotArea::parse(&page.plot_area).map(|a| if a == PlotArea::Limits { PlotArea::Layout } else { a }).unwrap_or(PlotArea::Layout),
+    };
+    let framed = matches!(area, PlotArea::Extents | PlotArea::Window | PlotArea::Display);
+    // Why: model space has no stored page setup; its placement is the caller's (fit on, centred),
+    // not the layout defaults in `page`.
+    let (fit, scale, center) = if model { (true, None, true) } else { saved_placement(page, framed) };
+    let window = match area {
+        PlotArea::Layout => {
+            if model {
+                return Err("a model-space plot has no layout sheet; use extents, display, limits or window".into());
+            }
+            None
+        }
+        // Why: the extents are measured after the display list is built (off layers and viewport
+        // clips change them), so the caller uses its drawn bounds rather than a document box.
+        PlotArea::Extents => None,
+        PlotArea::Window => {
+            let w = window.map_or_else(|| page_window(page), Ok)?;
+            Some(window_from_corners(w.min, w.max)?)
+        }
+        PlotArea::Display => match display {
+            Some(w) => Some(window_from_corners(w.min, w.max)?),
+            // Why: a saved "display" page setup has no view in the file; the extents are the stable
+            // fallback for a headless plot, while the engine passes the live view when it has one.
+            None => None,
+        },
+        PlotArea::Limits => {
+            if !model {
+                return Err("limits is a model-space plot area, not a layout one".into());
+            }
+            let lo = d.header.point("LIMMIN").map(|p| p.xy()).unwrap_or(Vec2::ZERO);
+            let hi = d.header.point("LIMMAX").map(|p| p.xy()).unwrap_or(Vec2::new(12.0, 9.0));
+            Some(window_from_corners(lo, hi)?)
+        }
+    };
+    Ok(PlotFrame { area, window, fit, scale, center })
 }
 
 #[cfg(test)]
@@ -463,5 +615,102 @@ mod wide_name_tests {
         // The Japanese spellings still work, and the ideographic space is a separator.
         assert_eq!(paper_size("はがき").map(|p| p.name), paper_size("Japanese Postcard").map(|p| p.name));
         assert_eq!(paper_size("　Ｂ５　").map(|p| p.name), Some(paper_size("B5").unwrap().name));
+    }
+}
+
+#[cfg(test)]
+mod plot_frame_tests {
+    use super::*;
+    use cadcraft_doc::{Drawing, HVal};
+    use cadcraft_geom::Vec3;
+
+    fn paper(d: &Drawing) -> Space {
+        Space::Paper(d.layouts[0].name.clone())
+    }
+
+    #[test]
+    fn a_model_plot_defaults_to_its_drawn_extents_and_has_no_layout_sheet() {
+        let d = Drawing::new_metric();
+        let frame = resolve_plot_frame(&d, &Space::Model, &model_page(&d), None, None, None).unwrap();
+        assert_eq!(frame.area, PlotArea::Extents);
+        assert_eq!(frame.window, None);
+        assert!(frame.fit && frame.center, "model space fits and centres by default");
+        assert!(resolve_plot_frame(&d, &Space::Model, &model_page(&d), Some(PlotArea::Layout), None, None).is_err());
+    }
+
+    #[test]
+    fn a_whole_layout_keeps_its_saved_scale_instead_of_being_forced_to_one_to_one() {
+        let d = Drawing::new_metric();
+        let mut page = d.layouts[0].page.clone();
+        (page.plot_area, page.scale_to_fit, page.scale) = ("layout".into(), false, 0.02);
+        let frame = resolve_plot_frame(&d, &paper(&d), &page, None, None, None).unwrap();
+        assert_eq!((frame.area, frame.window, frame.fit, frame.scale), (PlotArea::Layout, None, false, Some(0.02)));
+    }
+
+    #[test]
+    fn layout_extents_fit_only_when_the_page_setup_asks() {
+        let d = Drawing::new_metric();
+        let mut page = d.layouts[0].page.clone();
+        (page.plot_area, page.scale_to_fit) = ("extents".into(), true);
+        let frame = resolve_plot_frame(&d, &paper(&d), &page, None, None, None).unwrap();
+        assert_eq!((frame.area, frame.window, frame.fit), (PlotArea::Extents, None, true));
+    }
+
+    #[test]
+    fn a_window_is_ordered_and_never_blank() {
+        let d = Drawing::new_metric();
+        let mut page = d.layouts[0].page.clone();
+        page.plot_area = "window".into();
+        page.plot_window = [100.0, 50.0, 0.0, 0.0]; // picked bottom-right to top-left
+        let frame = resolve_plot_frame(&d, &paper(&d), &page, None, None, None).unwrap();
+        let w = frame.window.expect("the saved window");
+        assert_eq!((w.min, w.max), (Vec2::ZERO, Vec2::new(100.0, 50.0)));
+        // An explicit window replaces the saved one, in either corner order.
+        let explicit =
+            resolve_plot_frame(&d, &paper(&d), &page, Some(PlotArea::Window), Some(Bounds2::new(Vec2::new(5.0, 7.0), Vec2::new(1.0, 2.0))), None)
+                .unwrap();
+        assert_eq!(explicit.window.unwrap().min, Vec2::new(1.0, 2.0));
+        // A degenerate or non-finite window is an error, not a blank page.
+        page.plot_window = [0.0, 0.0, 0.0, 0.0];
+        assert!(resolve_plot_frame(&d, &paper(&d), &page, None, None, None).is_err());
+        page.plot_window = [0.0, 0.0, f64::NAN, 1.0];
+        assert!(resolve_plot_frame(&d, &paper(&d), &page, None, None, None).is_err());
+        assert!(window_from_corners(Vec2::ZERO, Vec2::new(1e-10, 1.0)).is_err());
+        // Finite corners whose span overflows to infinity are refused, not fitted as a narrower box.
+        assert!(window_from_corners(Vec2::new(-1e308, 0.0), Vec2::new(1e308, 10.0)).is_err());
+        assert!(window_from_corners(Vec2::new(-8e307, 0.0), Vec2::new(8e307, 10.0)).is_ok(), "a finite span is still a window");
+    }
+
+    #[test]
+    fn display_uses_the_live_view_and_falls_back_to_extents() {
+        let d = Drawing::new_metric();
+        let mut page = d.layouts[0].page.clone();
+        page.plot_area = "display".into();
+        let view = Bounds2::new(Vec2::new(10.0, 20.0), Vec2::new(30.0, 60.0));
+        let frame = resolve_plot_frame(&d, &paper(&d), &page, None, None, Some(view)).unwrap();
+        assert_eq!(frame.window, Some(view));
+        // A headless caller with no view falls back to the drawn extents, not a guess.
+        assert_eq!(resolve_plot_frame(&d, &paper(&d), &page, None, None, None).unwrap().window, None);
+    }
+
+    #[test]
+    fn a_stored_limits_area_on_a_layout_falls_back_to_its_sheet() {
+        let d = Drawing::new_metric();
+        let mut page = d.layouts[0].page.clone();
+        page.plot_area = "limits".into();
+        let frame = resolve_plot_frame(&d, &paper(&d), &page, None, None, None).unwrap();
+        assert_eq!((frame.area, frame.window), (PlotArea::Layout, None), "a legacy area prints the sheet");
+        // An explicit limits request on paper space is still refused.
+        assert!(resolve_plot_frame(&d, &paper(&d), &page, Some(PlotArea::Limits), None, None).is_err());
+    }
+
+    #[test]
+    fn limits_are_model_only() {
+        let mut d = Drawing::new_metric();
+        d.header.set("LIMMIN", HVal::Point(Vec3::new(-1.0, -2.0, 0.0)));
+        d.header.set("LIMMAX", HVal::Point(Vec3::new(11.0, 8.0, 0.0)));
+        let frame = resolve_plot_frame(&d, &Space::Model, &model_page(&d), Some(PlotArea::Limits), None, None).unwrap();
+        assert_eq!(frame.window.unwrap().min, Vec2::new(-1.0, -2.0));
+        assert!(resolve_plot_frame(&d, &paper(&d), &d.layouts[0].page, Some(PlotArea::Limits), None, None).is_err());
     }
 }

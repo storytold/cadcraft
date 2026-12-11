@@ -356,10 +356,17 @@ fn pagesetup_paper_table() {
     assert!(s.execute("pagesetup", &json!({"layout": "Layout1", "margins": [1, 2]})).is_err());
     assert!(s.execute("pagesetup", &json!({"layout": "Layout1", "width": 1e308, "height": 5})).is_err());
     assert!(s.execute("pagesetup", &json!({"paper": "A4"})).is_err(), "model tab needs a layout");
-    for area in ["extents", "display", "window", "limits"] {
-        let e = s.execute("pagesetup", &json!({"layout": "Layout1", "plotArea": area})).unwrap_err();
-        assert!(e.to_string().contains("not available yet"), "{area}: {e}");
+    for area in ["extents", "display"] {
+        let r = s.execute("pagesetup", &json!({"layout": "Layout1", "plotArea": area})).unwrap();
+        assert_eq!(r["page"]["plotArea"], area);
     }
+    let e = s.execute("pagesetup", &json!({"layout": "Layout1", "plotArea": "window"})).unwrap_err();
+    assert!(e.to_string().contains("window"), "a window needs two corners: {e}");
+    s.execute("pagesetup", &json!({"layout": "Layout1", "plotArea": "window", "window": [[100, 50], [0, 0]]})).unwrap();
+    let p = &s.doc().unwrap().layout("Layout1").unwrap().page;
+    assert_eq!((p.plot_area.as_str(), p.plot_window), ("window", [0.0, 0.0, 100.0, 50.0]));
+    let e = s.execute("pagesetup", &json!({"layout": "Layout1", "plotArea": "limits"})).unwrap_err();
+    assert!(e.to_string().contains("layout"), "limits is model-only: {e}");
     let r = s.execute("pagesetup", &json!({"layout": "Layout1", "plotArea": "Layout"})).unwrap();
     assert_eq!(r["page"]["plotArea"], "layout");
     let report = s.execute("pagesetup", &Value::Null).unwrap();
@@ -457,8 +464,16 @@ fn plot_goes_through_the_hook() {
     }
     assert!(s.execute("plot", &json!({"layout": "Model", "output": "svg", "center": false, "offset": [0, 0]})).is_err());
     assert!(opts(s.execute("plot", &json!({"layout": "Model", "plotArea": "limits"})).unwrap()).contains(r#""window":[[0.0,0.0],"#));
+    // A rectangle alone is a window plot, and a malformed one is refused rather than ignored.
+    let text = opts(s.execute("plot", &json!({"layout": "Model", "window": [[10, 0], [0, 5]]})).unwrap());
+    assert!(text.contains(r#""plotArea":"window""#) && text.contains(r#""window":[[0.0,0.0],[10.0,5.0]]"#), "{text}");
+    for wrong in [json!({}), json!([]), json!([[0, 0]]), json!([[0, 0], [1, 1], [2, 2]]), json!([[0, 0], [0, 0]])] {
+        let e = s.execute("plot", &json!({"layout": "Model", "window": wrong})).unwrap_err().to_string();
+        assert!(e.contains("window"), "{wrong}: {e}");
+    }
     assert!(s.execute("plot", &json!({"layout": "Model", "plotArea": "window"})).is_err(), "window needs corners");
-    assert!(s.execute("plot", &json!({"layout": "Layout1", "plotArea": "display"})).is_err(), "layouts plot their sheet");
+    assert!(s.execute("plot", &json!({"layout": "Layout1", "plotArea": "display"})).is_ok(), "a layout plots its live view or extents");
+    assert!(s.execute("plot", &json!({"layout": "Layout1", "plotArea": "limits"})).is_err(), "limits is model-only");
     assert!(s.execute("plot", &json!({"layout": "Model", "scale": -1})).is_err());
     // Image output holds one sheet: several `layouts` would report pages:N but write one render.
     for out in ["x.png", "x.svg"] {
@@ -487,6 +502,49 @@ fn plot_goes_through_the_hook() {
         assert!(std::fs::read(&path).unwrap().starts_with(b"%PDF"));
         let _ = std::fs::remove_file(&path);
     }
+}
+
+/// Several sheets share one option set: without a caller's area override, the current tab's area
+/// (and window) is not copied onto every sheet; an explicit override still is.
+#[test]
+fn a_multi_sheet_plot_leaves_each_sheets_area_alone() {
+    super::super::file::set_io(super::super::file::IoHooks {
+        read: |_, _| Err("no reader in tests".into()),
+        write: |_, _| Err("no writer in tests".into()),
+        plot: Some(fake_plot),
+    });
+    if io().and_then(|h| h.plot).is_none() {
+        return; // another test installed hooks without a plotter first
+    }
+    let mut s = session_with_model();
+    s.execute("pagesetup", &json!({"layout": "Layout1", "plotArea": "window", "window": [[0, 0], [50, 25]]})).unwrap();
+    let opts = |r: Value| String::from_utf8(super::super::file::base64_decode(r["data"].as_str().unwrap()).unwrap()).unwrap();
+    let text = opts(s.execute("plot", &json!({"layouts": ["Layout1"]})).unwrap());
+    assert!(!text.contains("\"plotArea\"") && !text.contains("\"window\""), "each sheet keeps its own setup: {text}");
+    let text = opts(s.execute("plot", &json!({"layouts": ["Layout1"], "plotArea": "extents"})).unwrap());
+    assert!(text.contains(r#""plotArea":"extents""#), "an explicit override is kept: {text}");
+    // A shared display is forwarded (each sheet falls back to its extents), not turned into the
+    // current tab's window.
+    let text = opts(s.execute("plot", &json!({"layouts": ["Layout1"], "plotArea": "display"})).unwrap());
+    assert!(text.contains(r#""plotArea":"display""#) && !text.contains("\"window\""), "{text}");
+}
+
+#[test]
+fn a_plot_area_resolves_per_sheet_and_a_dead_view_is_none() {
+    let mut s = session_with_model();
+    s.execute("pagesetup", &json!({"layout": "Layout1", "plotArea": "window", "window": [[0, 0], [50, 25]]})).unwrap();
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    let space = Space::Paper("Layout1".into());
+    // Several sheets: the saved window is left to the sheet, not repeated as an override.
+    let (area, w) = plot_area(&s, &json!({"plotArea": "window"}), "plot", &space, false, true).unwrap();
+    assert_eq!((area.as_str(), w), ("window", None));
+    // One sheet: its saved window resolves.
+    let (area, w) = plot_area(&s, &json!({"plotArea": "window"}), "plot", &space, false, false).unwrap();
+    assert_eq!(area, "window");
+    assert_eq!(w, Some(Bounds2::new(Vec2::ZERO, Vec2::new(50.0, 25.0))));
+    // A space never shown has no live view: the renderer's extents fallback, not a fake rectangle.
+    s.execute("layout.new", &json!({"name": "Never"})).unwrap();
+    assert_eq!(current_view(&s, &Space::Paper("Never".into())), None);
 }
 
 #[test]
