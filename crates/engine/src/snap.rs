@@ -692,7 +692,7 @@ pub(crate) fn gather_in(
         // the block it draws through a reference in them (#3438).
         if let EntityKind::Unknown(u) = &e.kind {
             let f = &mut |be: &Entity, m: &Mat3, z| leaf_with_source(be, m, z, e.handle, &mut sink, &mut src);
-            graphics_leaves(d, u, &Mat3::IDENTITY, Some((0.0, 1.0)), 0, &mut budget, frozen, f);
+            graphics_leaves(d, u, &Mat3::IDENTITY, Some((0.0, 1.0)), 0, &mut budget, Inside::snapped(frozen), f);
         }
         src.cands.resize(cands.len(), own);
         src.prims.resize(near_prims.len(), own);
@@ -713,7 +713,7 @@ fn leaves_with_sources(
     sink: &mut Sink<'_>,
     src: &mut Sources,
 ) {
-    block_leaves(d, ins, &Mat3::IDENTITY, z, 0, budget, Inside::drawn(frozen), &mut |be, m, z| leaf_with_source(be, m, z, handle, sink, src));
+    block_leaves(d, ins, &Mat3::IDENTITY, z, 0, budget, Inside::snapped(frozen), &mut |be, m, z| leaf_with_source(be, m, z, handle, sink, src));
 }
 
 /// The snaps on `be`, an object drawn inside the drawing's object `handle` and placed by `m` and
@@ -1041,6 +1041,11 @@ impl Sink<'_> {
         {
             self.cands.extend(s.corners.iter().map(|c| (mode::END, at(c.xy()))));
         }
+        if osmode & mode::NOD != 0
+            && let EntityKind::Dimension(dm) = kind
+        {
+            self.cands.extend(dim_def_points(dm).into_iter().map(|p| (mode::NOD, at(p))));
+        }
         for p in kind.prims() {
             let p = match xf {
                 Some(m) => {
@@ -1167,7 +1172,7 @@ impl Sink<'_> {
     fn dimension(&mut self, d: &Drawing, dm: &cadcraft_doc::Dimension, budget: &mut usize, frozen: &[String]) {
         match dm.block.as_ref().and_then(|n| d.block(n)) {
             Some(blk) => {
-                block_leaves(d, &dimension_reference(blk, dm), &Mat3::IDENTITY, None, 0, budget, Inside::drawn(frozen), &mut |be, m, _| {
+                block_leaves(d, &dimension_reference(blk, dm), &Mat3::IDENTITY, None, 0, budget, Inside::snapped(frozen), &mut |be, m, _| {
                     self.object(&be.kind, Some(m))
                 });
             }
@@ -1191,9 +1196,6 @@ impl Sink<'_> {
                     }
                 }
             }
-        }
-        if self.osmode & mode::NOD != 0 {
-            self.cands.extend(dim_def_points(dm).into_iter().map(|p| (mode::NOD, p)));
         }
     }
 }
@@ -1220,12 +1222,21 @@ pub(crate) struct Inside<'a> {
     /// Whether a dimension and a record kept as read give the objects they draw (a snap finds
     /// those) or come as they are, like the same object outside a block.
     expand: bool,
+    /// Whether an expanded dimension is also visited itself (so snaps can pick up its definition
+    /// points even when its cached block holds only drawn geometry).
+    visit_expanded_dim: bool,
 }
 
 impl<'a> Inside<'a> {
     /// Everything the reference draws, down to the objects a dimension or a kept record draws.
     pub(crate) fn drawn(frozen: &'a [String]) -> Self {
-        Inside { frozen, expand: true }
+        Inside { frozen, expand: true, visit_expanded_dim: false }
+    }
+
+    /// Everything [`Inside::drawn`] visits, plus expanded dimensions themselves so their
+    /// definition points are available to Node snaps.
+    fn snapped(frozen: &'a [String]) -> Self {
+        Inside { frozen, expand: true, visit_expanded_dim: true }
     }
 }
 
@@ -1237,7 +1248,9 @@ impl<'a> Inside<'a> {
 /// what an object gives inside a reference is what the same object gives outside one. TRIM and
 /// EXTEND take their edges inside a reference from here.
 pub(crate) fn reference_leaves(d: &Drawing, ins: &Insert, budget: &mut usize, f: &mut dyn FnMut(&EntityKind, &Mat3)) {
-    block_leaves(d, ins, &Mat3::IDENTITY, None, 0, budget, Inside { frozen: &[], expand: false }, &mut |be, m, _| f(&be.kind, m));
+    block_leaves(d, ins, &Mat3::IDENTITY, None, 0, budget, Inside { frozen: &[], expand: false, visit_expanded_dim: false }, &mut |be, m, _| {
+        f(&be.kind, m)
+    });
 }
 
 /// Calls `f` with each object drawn by a block reference and the transform placing it, nested
@@ -1291,11 +1304,14 @@ pub(crate) fn block_leaves(
                     }
                     // A dimension draws its block, as at the top level.
                     EntityKind::Dimension(dm) if let Some(blk) = dm.block.as_ref().filter(|_| inside.expand).and_then(|n| d.block(n)) => {
+                        if inside.visit_expanded_dim {
+                            f(be, &mm, z);
+                        }
                         let r = dimension_reference(blk, dm);
                         let zz = z.and_then(|z| plan_z(&be.common, &r, z));
                         block_leaves(d, &r, &mm, zz, depth + 1, budget, inside, f);
                     }
-                    EntityKind::Unknown(u) if inside.expand => graphics_leaves(d, u, &mm, z, depth + 1, budget, inside.frozen, f),
+                    EntityKind::Unknown(u) if inside.expand => graphics_leaves(d, u, &mm, z, depth + 1, budget, inside, f),
                     // A record kept as read that comes as it is spends one count for each graphic
                     // it holds as well, drawn or not: whoever takes it goes through them all to
                     // find the drawn ones, in every reference.
@@ -1349,14 +1365,14 @@ fn graphics_leaves(
     z: Option<(f64, f64)>,
     depth: usize,
     budget: &mut usize,
-    frozen: &[String],
+    inside: Inside<'_>,
     f: &mut dyn FnMut(&Entity, &Mat3, Option<(f64, f64)>),
 ) {
-    for g in drawn_graphics(d, u, frozen) {
+    for g in drawn_graphics(d, u, inside.frozen) {
         match &g.kind {
             EntityKind::Insert(inner) => {
                 let zz = z.and_then(|z| plan_z(&g.common, inner, z));
-                block_leaves(d, inner, m, zz, depth, budget, Inside::drawn(frozen), f);
+                block_leaves(d, inner, m, zz, depth, budget, inside, f);
             }
             _ => f(g, m, None),
         }

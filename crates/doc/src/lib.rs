@@ -54,6 +54,8 @@ pub const HANDLE_LIMIT: u64 = u64::MAX - 0xFFFF_FFFF;
 /// File data CADCraft doesn't model, kept for saving (#528).
 pub mod dynblock;
 pub mod foreign;
+/// The cancel flag and progress a host shares with a file read on another thread (#3830).
+pub mod read_control;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DocError {
