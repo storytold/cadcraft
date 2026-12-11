@@ -5,6 +5,7 @@
 use std::f64::consts::FRAC_PI_2;
 
 use cadcraft_engine::Session;
+use serde_json::json;
 
 /// LUNITS, LUPREC, AUNITS, AUPREC, ANGBASE (radians; AutoCAD's 1.570796326794896 is pi/2), ANGDIR.
 type Units = (i64, i64, i64, i64, f64, i64);
@@ -173,4 +174,18 @@ fn each_answer_is_kept_as_it_is_given() {
     s.script("-units\n3\n2\n3\n5\n90\n").unwrap();
     s.cancel();
     assert!(same(units(&s), (3, 2, 2, 5, 1.413716694115407, 0)), "{:?}", units(&s));
+}
+
+#[test]
+fn answers_that_keep_the_units_keep_the_previous_undo() {
+    // Enter at each prompt, then the same units typed: U still takes back the line drawn before.
+    for script in ["-units\n\n\n\n\n\n\n", "-units\n2\n4\n1\n0\n0\nN\n"] {
+        let mut s = session(DEFAULT);
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.script(script).unwrap();
+        assert!(s.running.is_none(), "{script:?}: {}", s.prompt_text());
+        assert!(same(units(&s), DEFAULT), "{script:?}: {:?}", units(&s));
+        s.execute("u", &json!({})).unwrap();
+        assert!(s.doc().unwrap().model.is_empty(), "{script:?}: U should take back the line");
+    }
 }

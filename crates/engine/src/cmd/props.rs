@@ -534,9 +534,8 @@ fn run_style_list(s: &mut Session, _p: &Value) -> Result<Value> {
 
 fn run_style_current(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("style.current", "`name` is required"))?;
-    let d = s.doc_mut()?;
-    let n = d.text_style(name).map(|t| t.name.clone()).ok_or_else(|| bad("style.current", format!("no text style `{name}`")))?;
-    d.header.set_str("TEXTSTYLE", &n);
+    let n = s.doc()?.text_style(name).map(|t| t.name.clone()).ok_or_else(|| bad("style.current", format!("no text style `{name}`")))?;
+    crate::sysvars::set_header_if_changed(s, "TEXTSTYLE", cadcraft_doc::HVal::Str(n))?;
     ok()
 }
 

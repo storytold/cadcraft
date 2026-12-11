@@ -213,6 +213,7 @@ fn a_property_command_given_the_current_value_keeps_the_previous_undo() {
         ("thickness", json!({ "thickness": 3 })),
         ("units", json!({ "luprec": 2, "aunits": 1 })),
         ("limits", json!({ "min": [1, 2], "max": [30, 40] })),
+        ("style.current", json!({ "name": "Standard" })),
     ];
     for (command, params) in commands {
         let mut s = Session::new();
