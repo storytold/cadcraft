@@ -39,7 +39,9 @@ pub(crate) fn arraypath(
         }
         _ => (6, if c.closed { l / 6.0 } else { l / 5.0 }),
     };
-    crate::cmd::array::check_size(s, n as u64, objs.len())?;
+    // Each copy also carries a clipped viewport's partner boundary (or vice versa):
+    // count the coupled expansion, not just the selected objects.
+    crate::cmd::array::check_size(s, n as u64, crate::cmd::modify::coupled_count(s, &objs))?;
     // Segment end lengths once: each sample is then a binary search, not a scan from the start.
     let ends = c.end_lengths();
     let Some((p0, t0)) = c.at_length_in(&ends, 0.0) else { return Ok(Vec::new()) };

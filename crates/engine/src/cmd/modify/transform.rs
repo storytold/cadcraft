@@ -32,6 +32,33 @@ pub(crate) fn transform_entities_uncoupled(s: &mut Session, hs: &[Handle], m: &M
     })
 }
 
+/// How many objects one coupled copy of `hs` makes: the deduplicated live handles plus
+/// the clipped-viewport partners they carry with them (the expansion `edit_entities`
+/// performs). Array preflight counts with this, so MAXARRAY cannot be exceeded through
+/// an unselected partner.
+pub(crate) fn coupled_count(s: &Session, hs: &[Handle]) -> usize {
+    let Ok(d) = s.doc() else { return hs.len() };
+    let wanted: std::collections::HashSet<Handle> = hs.iter().copied().filter(|h| d.entity(*h).is_some()).collect();
+    let mut seen = wanted.clone();
+    for e in d
+        .model
+        .iter()
+        .chain(d.layouts.iter().flat_map(|l| l.entities.iter()))
+        .chain(d.blocks.values().flat_map(|b| b.entities.iter()))
+    {
+        if let EntityKind::Viewport(v) = &e.kind
+            && let Some(clip) = v.clip
+            && (wanted.contains(&e.handle) || wanted.contains(&clip))
+        {
+            seen.insert(e.handle);
+            if d.entity(clip).is_some() {
+                seen.insert(clip);
+            }
+        }
+    }
+    seen.len()
+}
+
 /// MIRROR's default hatch policy retains the fill direction while reflecting its boundary.
 /// Keep this in the command layer: a reflection of an entire inserted block still transforms
 /// all of its contents, rather than applying the policy for individually selected hatches.

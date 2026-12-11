@@ -285,6 +285,21 @@ fn clipped_viewport_and_boundary_transform_together() {
     assert!(s.doc().unwrap().entity(nv.clip.unwrap()).is_some(), "its boundary copy exists");
 }
 
+/// Array preflight counts the coupled partner: with MAXARRAY 100, 100 items of a clipped
+/// viewport would create 200 objects (the viewport copy and its boundary copy each time),
+/// so the array is refused whole instead of created; 50 items fit exactly.
+#[test]
+fn arraypath_counts_the_coupled_partner_against_maxarray() {
+    let mut s = session();
+    let r = s.execute("mview", &json!({"option": "polygonal", "points": L})).unwrap();
+    let vh = r["viewport"].as_str().unwrap().to_string();
+    let path = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Line(_))).unwrap().handle;
+    s.execute("setvar", &json!({"name": "MAXARRAY", "value": 100})).unwrap();
+    let err = s.execute("arraypath", &json!({"handles": [vh], "path": path.hex(), "count": 100})).unwrap_err();
+    assert!(err.to_string().contains("MAXARRAY"), "{err}");
+    s.execute("arraypath", &json!({"handles": [vh], "path": path.hex(), "count": 50})).unwrap();
+}
+
 #[test]
 fn polygonal_viewport_menu_item_asks_for_points() {
     let mut s = session();
