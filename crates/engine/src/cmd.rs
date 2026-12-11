@@ -31,6 +31,7 @@ mod mleader_content;
 mod mleader_edit;
 mod modify;
 pub(crate) use modify::Erased;
+pub use modify::applied_scale_factor;
 mod modify2;
 mod mtext_opts;
 mod overkill;
@@ -49,6 +50,7 @@ mod selecttools;
 mod settings;
 mod spline_opts;
 pub mod table;
+mod text_justify;
 mod tolerance;
 mod trimextend;
 pub use trimextend::PREVIEW_MAX_PICKS as TRIM_PREVIEW_MAX_PICKS;
@@ -222,6 +224,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(table::specs());
         v.extend(tolerance::specs());
         v.extend(txt2mtxt::specs());
+        v.extend(text_justify::specs());
         v.extend(constraints::specs());
         v.extend(lisp::specs());
         v
@@ -312,18 +315,27 @@ pub(crate) fn points_param(p: &Value, key: &str) -> Option<Vec<Vec2>> {
 }
 /// Handles from `handles` (hex strings or numbers), `handle`, or else the current selection. A
 /// `handle`/`handles` that can't be read is an error, never a silent fall back to the selection.
+/// A handle listed more than once in `handles` is one object (see [`distinct`]).
 pub(crate) fn targets(s: &Session, p: &Value) -> Result<Vec<Handle>> {
     let handle = |v: &Value| v.as_str().and_then(Handle::parse_hex).or_else(|| v.as_u64().map(Handle));
     let not_handle = |key: &str, v: &Value| EngineError::Other(format!("`{key}`: {v} is not an object handle (a hex string such as \"1A2\")"));
     match p.get("handles") {
         None | Some(Value::Null) => {}
-        Some(Value::Array(a)) => return a.iter().map(|v| handle(v).ok_or_else(|| not_handle("handles", v))).collect(),
+        Some(Value::Array(a)) => {
+            return a.iter().map(|v| handle(v).ok_or_else(|| not_handle("handles", v))).collect::<Result<Vec<_>>>().map(distinct);
+        }
         Some(v) => return Err(EngineError::Other(format!("`handles` must be an array of object handles, got {v}"))),
     }
     match p.get("handle") {
         None | Some(Value::Null) => Ok(s.selection()),
         Some(v) => Ok(vec![handle(v).ok_or_else(|| not_handle("handle", v))?]),
     }
+}
+/// `hs` with each handle kept once, where it first appears. A handle listed twice in a JSON
+/// handle list is one object, as in a selection set, so a command never edits or copies it twice.
+pub(crate) fn distinct(hs: impl IntoIterator<Item = Handle>) -> Vec<Handle> {
+    let mut seen = std::collections::HashSet::new();
+    hs.into_iter().filter(|h| seen.insert(*h)).collect()
 }
 pub(crate) fn ok() -> Result<Value> {
     Ok(Value::Null)

@@ -501,7 +501,7 @@ mod tests {
         let tags = craft_dxf::parse(DXF.as_bytes()).unwrap();
         let section = craft_dxf::section_slices(&tags).into_iter().find(|s| s.name == "OBJECTS").unwrap();
         let mut objs = Objects::default();
-        crate::dxf_read::document::read_objects(section.tags, &mut objs, &mut Vec::new());
+        crate::dxf_read::document::read_objects(section.tags, &mut objs, &mut Vec::new(), &mut crate::dxf_read::Rx::default()).unwrap();
         let list = tags.as_ptr_range();
         let kept: [(&str, &[Tag]); 5] = [
             ("XRECORD", objs.xrecords["A1"]),
