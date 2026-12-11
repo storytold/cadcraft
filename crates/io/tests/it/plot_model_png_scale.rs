@@ -66,7 +66,8 @@ fn plotted_mm(opts: Value) -> f64 {
         o.extend(e.clone());
     }
     let (w, rows) = decode_rgba(&cadcraft_io::plotter::plot(&d, &Space::Model, &o).unwrap());
-    let inked: Vec<usize> = (0..w).filter(|x| rows.iter().any(|r| r[x * 4] < 128)).collect();
+    // Supersampled hairlines land as half-pixel grey, so the ink test is < 200, not a dark core.
+    let inked: Vec<usize> = (0..w).filter(|x| rows.iter().any(|r| r[x * 4] < 200)).collect();
     let (first, last) = (inked.first().unwrap(), inked.last().unwrap());
     (last - first) as f64 * 25.4 / 100.0
 }

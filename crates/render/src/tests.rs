@@ -31,6 +31,48 @@ fn builds_lines_and_circles() {
 }
 
 #[test]
+fn unresolved_xref_insert_draws_its_path_as_text() {
+    // AutoCAD shows the stored path at the insertion point of an xref block it
+    // cannot find; an ordinary empty block draws nothing.
+    let mut d = Drawing::new_metric();
+    let mut blk = cadcraft_doc::Block::new("MYXREF");
+    blk.xref_path = Some("..\\xsections\\myxref.dwg".into());
+    blk.xref_status = cadcraft_doc::XrefStatus::NotFound;
+    d.blocks.insert("MYXREF".into(), std::sync::Arc::new(blk));
+    d.blocks.insert("EMPTY".into(), std::sync::Arc::new(cadcraft_doc::Block::new("EMPTY")));
+    d.add(
+        &Space::Model,
+        Common::default(),
+        EntityKind::Insert(cadcraft_doc::Insert { block: "MYXREF".into(), insert: Vec3::new(10.0, 20.0, 0.0), ..Default::default() }),
+    )
+    .unwrap();
+    d.add(
+        &Space::Model,
+        Common::default(),
+        EntityKind::Insert(cadcraft_doc::Insert { block: "EMPTY".into(), insert: Vec3::new(10.0, 60.0, 0.0), ..Default::default() }),
+    )
+    .unwrap();
+    let l = build(&d, &Space::Model, &Options::default());
+    assert!(l.prims.len() > 5, "placeholder text drawn: {} prims", l.prims.len());
+    assert!((l.bounds.min.x - 10.0).abs() < 1.0 && (l.bounds.min.y - 20.0).abs() < 1.0, "placeholder at the insert point: {:?}", l.bounds);
+    assert!(l.bounds.max.y < 40.0, "the empty block at y=60 drew nothing: {:?}", l.bounds);
+    // With a nonzero block base the label still lands on the insertion point.
+    {
+        let blk = std::sync::Arc::make_mut(d.blocks.get_mut("MYXREF").unwrap());
+        blk.base = Vec3::new(5.0, 5.0, 0.0);
+    }
+    let l = build(&d, &Space::Model, &Options::default());
+    assert!((l.bounds.min.x - 10.0).abs() < 1.0 && (l.bounds.min.y - 20.0).abs() < 1.0, "label at the insert point with a nonzero base: {:?}", l.bounds);
+    // Unloaded: kept, but no label (and nothing else to draw).
+    {
+        let blk = std::sync::Arc::make_mut(d.blocks.get_mut("MYXREF").unwrap());
+        blk.xref_status = cadcraft_doc::XrefStatus::Unloaded;
+    }
+    let l = build(&d, &Space::Model, &Options::default());
+    assert!(l.prims.is_empty(), "unloaded xref draws no label: {} prims", l.prims.len());
+}
+
+#[test]
 fn linetype_dashes_line() {
     let mut d = sample();
     d.linetypes.extend(cadcraft_doc::library::standard_linetypes());
@@ -312,6 +354,9 @@ fn aligned_text_extents_hold_narrow_letters_stretched_over_a_long_span() {
         let (drawn, extents) = drawn_and_extents(cadcraft_doc::HAlign::Aligned, value, 1.0, 1.0, 20.0);
         assert!(drawn.height() > 1.0, "{value:?}: stretched taller than its own height: {drawn:?}");
         assert!(extents.max.y >= drawn.max.y - 1e-6, "{value:?}: drawn {drawn:?} above extents {extents:?}");
+        // The box spans from the tallest (narrowest-glyph) to the shortest (widest-glyph)
+        // fitted height: for a single wide letter that ratio is the font's own extreme
+        // (advances 2.6..7.45 grid units), about 2.9x, so the proportion bound is 5x.
         assert!(extents.height() < drawn.height() * 5.0, "{value:?}: drawn {drawn:?}, extents {extents:?}");
     }
 }

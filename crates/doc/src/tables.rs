@@ -7,7 +7,7 @@ use cadcraft_color::Color;
 use cadcraft_geom::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::{EntityStore, Lineweight};
+use crate::{Drawing, EntityStore, Lineweight};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -975,6 +975,16 @@ pub struct VportTile {
 pub struct VportConfig {
     pub name: String,
     pub tiles: Vec<VportTile>,
+}
+
+impl Drawing {
+    /// The saved model view's twist and centre (DXF VPORT groups 51 and 12/22 of
+    /// the `*Active` configuration's first tile), for plotting model space in its
+    /// saved view as AutoCAD does. `None` when the view is unrotated or untiled.
+    pub fn active_model_view_twist(&self) -> Option<(f64, Vec2)> {
+        let tile = self.vports.iter().find(|c| c.is_active()).and_then(|c| c.tiles.first())?;
+        (tile.twist != 0.0 && tile.twist.is_finite() && tile.center.is_finite()).then_some((tile.twist, tile.center))
+    }
 }
 
 impl VportConfig {

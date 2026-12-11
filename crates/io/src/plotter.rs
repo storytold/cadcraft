@@ -100,10 +100,22 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     // Chord tolerance: a fifth of a pixel.
     let tolerance = (0.2 / (k * est)).max(1e-9);
     let transparency = o.plot_transparency.unwrap_or(page.plot_transparency);
-    let ropts = cadcraft_render::Options { tolerance, lineweights, plot_style_table: table, transparency, ..cadcraft_render::Options::default() };
+    let mut ropts = cadcraft_render::Options { tolerance, lineweights, plot_style_table: table, transparency, ..cadcraft_render::Options::default() };
+    // A model plot shows the saved view, twist included, as AutoCAD plots it.
+    let twist = if matches!(space, Space::Model) { d.active_model_view_twist() } else { None };
+    if let Some((t, c)) = twist {
+        ropts.view_twist = t;
+        ropts.view_center = c;
+    }
     let mut list = cadcraft_render::build_plot(d, space, &ropts);
     let half = Vec2::new(f64::from(width), f64::from(height)) / (2.0 * k);
-    let b = window.unwrap_or(list.bounds);
+    // With a view twist the fitted bounds are the rotated view's, not the window's —
+    // unless the caller gave an explicit window, which rotates with the view.
+    let b = match (twist, window) {
+        (Some((t, c)), Some(w)) => Bounds2::from_points(w.corners().map(|p| c + (p - c).rotate(t))),
+        (_, Some(w)) => w,
+        _ => list.bounds,
+    };
     let s = if fit { fit_scale(&b, &sheet, &o) } else { est };
     // Plot style ends, joins and fill patterns at the plot scale, as PDF draws them (a layout's
     // are already drawn).
@@ -116,15 +128,40 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     };
     // The world point at the image centre, mapped through the same paper origin as PDF.
     let center = from + (half - to) / s;
-    let view = raster::View { center, scale: k * s, width, height };
-    let px_per_mm = if lineweights { (k / sheet.unit_mm) as f32 } else { 0.0 };
-    let ro = raster::RasterOptions { background: Rgb(255, 255, 255), hairline: 1.0, px_per_mm, antialias: true };
+    // Render at twice the resolution and box-downscale: direct tiny-skia coverage
+    // at final size differs measurably from a PDF rasteriser's analytic coverage
+    // (same-content PDF-vs-PNG IoU 0.93); supersampling closes most of that gap.
+    let ss: u32 = if u64::from(width) * u64::from(height) <= 10_000_000 && width <= 8192 && height <= 8192 { 2 } else { 1 };
+    let view = raster::View { center, scale: k * s * f64::from(ss), width: width * ss, height: height * ss };
+    let px_per_mm = if lineweights { (k * f64::from(ss) / sheet.unit_mm) as f32 } else { 0.0 };
+    // Hairlines are a device-pixel width: at 2x they must be 2 supersampled pixels to
+    // land at one final pixel after the box downscale.
+    let ro = raster::RasterOptions { background: Rgb(255, 255, 255), hairline: ss as f32, px_per_mm, antialias: true };
     let mut pm = raster::render(&list, &view, &ro).ok_or_else(|| IoError::Format("render failed".into()))?;
     if placed {
         // PDF clips a placed plot to the printable area, and a window plot to the window (#3087):
-        // blank the rest of the sheet.
-        let area = pdf::plot_area(&sheet.printable, window.as_ref().map(|w| (w, from, s, to)));
-        raster::blank_outside_printable(&mut pm, &area, k);
+        // blank the rest of the sheet at the supersampled resolution. The bounds placed are
+        // `b` (the window rotated under a twist, else the window itself).
+        let area = pdf::plot_area(&sheet.printable, window.as_ref().map(|_| (&b, from, s, to)));
+        raster::blank_outside_printable(&mut pm, &area, k * f64::from(ss));
+        // Under a twist the window on the sheet is a parallelogram, not its bounding box:
+        // blank past its slanted edges too, in device pixels at the supersampled scale.
+        if let (Some((t, c)), Some(w)) = (twist, window) {
+            let kss = k * f64::from(ss);
+            let ph = f64::from(pm.height());
+            let poly: Vec<Vec2> = w
+                .corners()
+                .iter()
+                .map(|p| {
+                    let paper = (c + (*p - c).rotate(t) - from) * s + to;
+                    Vec2::new(paper.x * kss, ph - paper.y * kss)
+                })
+                .collect();
+            raster::blank_outside_polygon(&mut pm, &poly);
+        }
+    }
+    if ss > 1 {
+        pm = raster::downscale_box(&pm, width, height, ss);
     }
     let png = raster::encode_png(&pm).ok_or_else(|| IoError::Format("render failed".into()))?;
     Ok((png, list.undashed))
@@ -160,7 +197,7 @@ fn svg(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cadcraft_doc::{Common, EntityKind, Line};
+    use cadcraft_doc::{Common, EntityKind, Line, VportConfig, VportTile};
     use cadcraft_geom::{Bounds2, Vec2, Vec3};
     use serde_json::json;
 
@@ -192,6 +229,44 @@ mod tests {
         assert!(plot(&d, &layout, &json!({"output": "png", "resolution": f64::NAN, "margins": [1, 2, 3]})).is_ok());
         assert!(plot(&d, &Space::Model, &json!({"output": "dwf"})).is_err());
         assert!(plot(&d, &Space::Model, &json!({})).unwrap().starts_with(b"%PDF"));
+    }
+
+    #[test]
+    fn model_plot_shows_the_saved_view_twist() {
+        // AutoCAD plots model space in its current view: a 90-degree twist turns a
+        // horizontal line vertical on the sheet.
+        let mut d = Drawing::new_metric();
+        d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(100.0, 0.0, 0.0) })).unwrap();
+        let a4 = json!({"output": "png", "resolution": 100, "width": 210, "height": 297, "landscape": true, "margins": [5, 5, 5, 5]});
+        let plain = plot(&d, &Space::Model, &a4).unwrap();
+        assert!(inked(&plain, 60.0, 240.0, 105.0), "unrotated: horizontal line through the centre row");
+        assert!(!inked(&plain, 140.0, 160.0, 60.0), "unrotated: nothing on the centre column above");
+        d.vports.push(VportConfig {
+            name: VportConfig::ACTIVE.into(),
+            tiles: vec![VportTile { twist: std::f64::consts::FRAC_PI_2, center: Vec2::ZERO, ..VportTile::default() }],
+        });
+        let twisted = plot(&d, &Space::Model, &a4).unwrap();
+        assert!(inked(&twisted, 140.0, 160.0, 60.0), "twisted 90 degrees: vertical line on the centre column");
+        assert!(!inked(&twisted, 60.0, 90.0, 105.0), "twisted 90 degrees: nothing on the centre row left of centre");
+    }
+
+    /// A window plot under a 45-degree twist clips to the rotated window, not its bounding
+    /// box: the short line past the window's right edge lands inside the rotated bounds
+    /// but outside the window, so it must not reach the sheet.
+    #[test]
+    fn twisted_window_plot_clips_to_the_rotated_window() {
+        let mut d = Drawing::new_metric();
+        for (a, b) in [((0.0, 0.0), (100.0, 100.0)), ((108.0, 48.0), (112.0, 52.0))] {
+            d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(a.0, a.1, 0.0), b: Vec3::new(b.0, b.1, 0.0) })).unwrap();
+        }
+        d.vports.push(VportConfig {
+            name: VportConfig::ACTIVE.into(),
+            tiles: vec![VportTile { twist: std::f64::consts::FRAC_PI_4, center: Vec2::ZERO, ..VportTile::default() }],
+        });
+        let o = json!({"output": "png", "resolution": 100, "width": 210, "height": 297, "landscape": true, "margins": [5, 5, 5, 5], "window": [[0, 0], [100, 100]]});
+        let png = plot(&d, &Space::Model, &o).unwrap();
+        assert!(inked(&png, 145.0, 152.0, 105.0), "the window's diagonal is drawn");
+        assert!(!inked(&png, 204.0, 213.0, 161.0), "the line past the window's edge is clipped away");
     }
 
     #[test]
