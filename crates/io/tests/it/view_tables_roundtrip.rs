@@ -218,6 +218,30 @@ fn an_unnamed_block_is_kept_under_the_generated_name() {
     assert_eq!(b.xref_path.as_deref(), Some("ref.dxf"), "its xref path resolves under the generated name");
 }
 
+/// A layout whose record was unnamed (kept under the generated name) still owns its
+/// block: the entities land in the layout on reopen, not in a user block of the same
+/// generated name (which the writer would then emit twice).
+#[test]
+fn generated_layout_name_keeps_its_block_in_the_layout() {
+    let mut d = Drawing::new_imperial();
+    d.layouts.first_mut().unwrap().block_name = Some("*Paper_Space".into());
+    let mut second = cadcraft_doc::Layout::new("Second", 2);
+    second.block_name = Some("$TD_AUDIT_GENERATED_(5EED)".into());
+    d.layouts.push(second);
+    d.add(
+        &Space::Paper("Second".into()),
+        Common::default(),
+        EntityKind::Line(cadcraft_doc::Line { a: cadcraft_doc::geom::Vec3::new(0.0, 0.0, 0.0), b: cadcraft_doc::geom::Vec3::new(3.0, 4.0, 0.0) }),
+    )
+    .unwrap();
+    let text = write_dxf(&d);
+    let r = read_dxf(text.as_bytes()).expect("reopen");
+    let layout = r.layouts.iter().find(|l| l.name == "Second").expect("the second layout");
+    assert_eq!(layout.block_name.as_deref(), Some("$TD_AUDIT_GENERATED_(5EED)"));
+    assert_eq!(layout.entities.iter().count(), 1, "its block's entities stayed in the layout");
+    assert!(r.block("$TD_AUDIT_GENERATED_(5EED)").is_none(), "no duplicate user block under the generated name");
+}
+
 /// A numbered paper-space layout keeps its record name when the BLOCK marker spells it
 /// in different case: the block's entities still land in that layout, and a save writes
 /// the record name back.

@@ -221,7 +221,7 @@ fn resolved_block_name(t: &T, brs: &HashMap<String, String>) -> String {
     if !name.is_empty() {
         return name;
     }
-    let owner = t.s(330).unwrap_or_default().trim().to_ascii_uppercase();
+    let owner = crate::dxf_ext::owner(t.0).unwrap_or_default().trim().to_ascii_uppercase();
     brs.get(&owner).cloned().filter(|n| !n.is_empty()).unwrap_or_else(|| format!("$TD_AUDIT_GENERATED_({owner})"))
 }
 
@@ -408,7 +408,10 @@ pub(super) fn place_blocks(
             }
             continue;
         }
-        if up.starts_with("*PAPER_SPACE") {
+        // A layout's own block record routes to that layout whatever its name
+        // (a blank record's generated name included); ordinary unnamed blocks
+        // keep their generated names in the block table.
+        if up.starts_with("*PAPER_SPACE") || paper_block_for.contains_key(&up) {
             let lname = paper_block_for.get(&up).map_or(first_layout, String::as_str);
             if let Some(l) = layout_at.get(lname).and_then(|&i| d.layouts.get_mut(i)) {
                 room_to_place(ents.len(), rx.entities_refused_past)?;
