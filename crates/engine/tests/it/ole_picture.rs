@@ -64,7 +64,7 @@ const OLE_HEX: &str = concat!(
     "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
 );
 
-fn frame(data: &str) -> Unknown {
+pub(crate) fn frame(data: &str) -> Unknown {
     let tag = |code: i32, v: &str| RawTag { code, value: v.into() };
     let mut tags = vec![tag(10, "0"), tag(20, "10"), tag(11, "20"), tag(21, "0")];
     for chunk in data.split_whitespace().collect::<String>().as_bytes().chunks(254) {
@@ -168,7 +168,7 @@ fn key_of(u: &Unknown) -> Option<OleKey> {
 }
 
 /// The OLE data of a metafile 40 x 20 pixels with a red rectangle in the middle, as the hex of the 310 groups.
-const EMF_HEX: &str = concat!(
+pub(crate) const EMF_HEX: &str = concat!(
     "8055000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
     "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
     "00000000000000000000000000000000000000000000000000000000D0CF11E0A1B11AE10000000000000000000000000000",

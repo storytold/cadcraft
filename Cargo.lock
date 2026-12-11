@@ -960,6 +960,7 @@ dependencies = [
  "craft-host",
  "craft-image-codecs",
  "craft-keymap",
+ "craft-platform",
  "craft-theme",
  "craft-ui",
  "craft-update",
@@ -1781,22 +1782,30 @@ name = "craft-platform"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=05c38ceb1cfd1c7ef14b5b625de06e96c4c1f391#05c38ceb1cfd1c7ef14b5b625de06e96c4c1f391"
 dependencies = [
+ "arboard",
  "async-channel",
  "async-io",
  "async-process",
+ "clipboard-win",
  "craft-appkit",
  "craft-atomic",
  "craft-docpath",
  "craft-host",
  "craft-i18n",
+ "craft-png",
  "craft-theme",
+ "craft-wayland",
+ "craft-win32",
  "futures-lite",
+ "image",
  "js-sys",
  "log",
  "notify",
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
  "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
+ "raw-window-handle",
  "rfd 0.17.2",
  "serde",
  "serde_json",
@@ -1807,9 +1816,19 @@ dependencies = [
  "web-sys",
  "web-time",
  "windows 0.62.2",
+ "wl-clipboard-rs",
  "x11rb",
  "xcap",
  "zbus",
+]
+
+[[package]]
+name = "craft-png"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=05c38ceb1cfd1c7ef14b5b625de06e96c4c1f391#05c38ceb1cfd1c7ef14b5b625de06e96c4c1f391"
+dependencies = [
+ "png 0.18.1",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2084,6 +2103,18 @@ dependencies = [
  "winreg",
  "winsafe",
  "zip",
+]
+
+[[package]]
+name = "craft-wayland"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=05c38ceb1cfd1c7ef14b5b625de06e96c4c1f391#05c38ceb1cfd1c7ef14b5b625de06e96c4c1f391"
+dependencies = [
+ "raw-window-handle",
+ "rustix 1.1.6",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
 ]
 
 [[package]]

@@ -1,6 +1,8 @@
 //! PASTEIMAGE: a picture from the system clipboard (a screenshot, an image copied in another
 //! program) put in the drawing as an embedded OLE object holding the bitmap, the way a picture
-//! pasted in other CAD programs is kept. The picture is inside the drawing file, so a DWG sent to
+//! pasted in other CAD programs is kept. A vector picture (the enhanced metafile an office program copies) is kept in
+//! the object as it came, so a program that draws metafiles shows it sharp at any size; here it is shown as a bitmap of
+//! it. The picture is inside the drawing file, so a DWG sent to
 //! someone else still shows it, and the drawing need not be saved first.
 
 use cadcraft_geom::Vec2;
@@ -19,6 +21,18 @@ const ID: &str = "pasteimage";
 /// The first eight bytes of every PNG file.
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
+/// What a pasted picture is made of: its pixels, and the enhanced metafile they were drawn from when it came as one.
+struct Pasted {
+    raster: Raster,
+    emf: Option<Vec<u8>>,
+}
+
+/// Whether `bytes` are an enhanced metafile, by the test the drawing applies when it reads the object back: what is shown
+/// after the paste is then what is shown after reopening.
+fn is_emf(bytes: &[u8]) -> bool {
+    cadcraft_doc::ole_is_metafile(bytes)
+}
+
 /// How much of the visible height a pasted picture takes when no width is given.
 const SHARE_OF_VIEW: f64 = 0.5;
 
@@ -27,22 +41,27 @@ const CHUNK_BYTES: usize = 127;
 
 pub(super) fn spec() -> crate::CommandSpec {
     crate::CommandSpec::new(ID, "Paste Image", run_pasteimage).params(
-        "{data: the PNG picture as base64, at?: [x,y] lower-left corner (default 0,0), width?: width in drawing units (default: half the \
-         visible height)} → {handle, pixels: [w, h], size: [w, h]}: the picture is an embedded OLE object (OLE2FRAME) in the drawing",
+        "{data: the PNG picture, or an enhanced metafile, as base64, at?: [x,y] lower-left corner (default 0,0), width?: width in drawing units (default: half the \
+         visible height)} → {handle, pixels: [w, h], size: [w, h]}: the picture (a metafile is kept as it is, and shown as a bitmap of it) is an embedded OLE object (OLE2FRAME) in the drawing",
     )
 }
 
-/// The picture `p` carries, checked: base64 text of a PNG file that decodes.
-fn picture(p: &Value) -> Result<Raster> {
+/// The picture `p` carries, checked: base64 text of a PNG file that decodes, or of an enhanced metafile that draws something.
+fn picture(p: &Value) -> Result<Pasted> {
     let text = str_param(p, "data").ok_or_else(|| bad(ID, "`data` is required: the PNG file as base64"))?;
     if u64::try_from(text.len()).unwrap_or(u64::MAX) > MAX_IMAGE_TEXT {
         return Err(bad(ID, format!("`data` is larger than {} MB", MAX_IMAGE_BYTES >> 20)));
     }
     let bytes = base64_decode(text).ok_or_else(|| bad(ID, "`data` is not valid base64"))?;
-    if !bytes.starts_with(PNG_SIGNATURE) {
-        return Err(bad(ID, "`data` must be a PNG file"));
+    if is_emf(&bytes) {
+        let raster = cadcraft_render::emf::rasterize(&bytes).ok_or_else(|| bad(ID, "the metafile has nothing that can be drawn"))?;
+        return Ok(Pasted { raster, emf: Some(bytes) });
     }
-    decode(&bytes).map_err(|e| bad(ID, format!("the picture can't be read: {e}")))
+    if !bytes.starts_with(PNG_SIGNATURE) {
+        return Err(bad(ID, "`data` must be a PNG file or an enhanced metafile"));
+    }
+    let raster = decode(&bytes).map_err(|e| bad(ID, format!("the picture can't be read: {e}")))?;
+    Ok(Pasted { raster, emf: None })
 }
 
 /// The picture's size in drawing units when no width is given: half the visible height.
@@ -76,8 +95,12 @@ fn halved(r: &Raster) -> Option<Raster> {
 
 /// The OLE object's data for `r` in the frame with corners `ul`, `ur`, `lr`, `ll`; the picture is made
 /// smaller when it would not fit the file format's tables.
-fn frame_data(r: &Raster, corners: [(f64, f64); 4]) -> Result<Vec<u8>> {
-    let mut r = r.clone();
+fn frame_data(pasted: &Pasted, corners: [(f64, f64); 4]) -> Result<Vec<u8>> {
+    // A metafile is kept as it came: it is what stays sharp however large the frame is drawn.
+    if let Some(emf) = &pasted.emf {
+        return cadcraft_doc::ole_frame_data(corners, emf).ok_or_else(|| bad(ID, "the metafile is too large to store"));
+    }
+    let mut r = pasted.raster.clone();
     loop {
         let dib = cadcraft_doc::dib_of_rgba(r.width(), r.height(), r.rgba()).ok_or_else(|| bad(ID, "the picture can't be stored"))?;
         if let Some(data) = cadcraft_doc::ole_frame_data(corners, &dib) {
@@ -88,7 +111,7 @@ fn frame_data(r: &Raster, corners: [(f64, f64); 4]) -> Result<Vec<u8>> {
 }
 
 /// The tags of an OLE2FRAME of `data` in the frame from `ul` to `lr`.
-fn frame_tags(ul: Vec2, lr: Vec2, data: &[u8]) -> Vec<RawTag> {
+fn frame_tags(ul: Vec2, lr: Vec2, data: &[u8], what: &str) -> Vec<RawTag> {
     let tag = |code: i32, value: String| RawTag { code, value };
     // The subclass markers a reader of the DXF file looks for come first, with the layer that the writer fills in.
     let mut tags = vec![
@@ -96,7 +119,7 @@ fn frame_tags(ul: Vec2, lr: Vec2, data: &[u8]) -> Vec<RawTag> {
         tag(8, "0".into()),
         tag(100, "AcDbOle2Frame".into()),
         tag(70, "2".into()),
-        tag(3, "Picture (Device Independent Bitmap)".into()),
+        tag(3, what.into()),
         tag(10, ul.x.to_string()),
         tag(20, ul.y.to_string()),
         tag(30, "0".into()),
@@ -117,7 +140,8 @@ fn frame_tags(ul: Vec2, lr: Vec2, data: &[u8]) -> Vec<RawTag> {
 }
 
 fn run_pasteimage(s: &mut Session, p: &Value) -> Result<Value> {
-    let r = picture(p)?;
+    let pasted = picture(p)?;
+    let r = &pasted.raster;
     let (w, h) = (f64::from(r.width()), f64::from(r.height()));
     let at = match p.get("at") {
         None | Some(Value::Null) => Vec2::ZERO,
@@ -137,21 +161,28 @@ fn run_pasteimage(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(ID, "the picture would be too small or too large to draw"));
     }
     let corners = [(ul.x, ul.y), (lr.x, ul.y), (lr.x, lr.y), (ul.x, lr.y)];
-    let data = frame_data(&r, corners)?;
-    let tags = frame_tags(ul, lr, &data);
+    let data = frame_data(&pasted, corners)?;
+    let what = if pasted.emf.is_some() { "Picture (Metafile)" } else { "Picture (Device Independent Bitmap)" };
+    let tags = frame_tags(ul, lr, &data, what);
     let key = cadcraft_doc::ole_key(&tags);
     let handle = s.add_entity(EntityKind::Unknown(Unknown { dxf_type: "OLE2FRAME".into(), tags, graphics: Vec::new() }))?;
     // Shown at once, as the object stores it (made smaller, laid over white): the picture a drawing opened later
     // reads from the object, so what is shown does not change on reopening.
-    if let (Some(key), Some(stored)) = (key, cadcraft_doc::ole_bitmap_file(&data).and_then(|f| decode(&f).ok())) {
+    let stored = if pasted.emf.is_some() { Some(pasted.raster.clone()) } else { cadcraft_doc::ole_bitmap_file(&data).and_then(|f| decode(&f).ok()) };
+    // A bitmap the file format's tables cannot hold is stored smaller: the result and the command line say so.
+    let kept = stored.as_ref().map_or((w, h), |k| (f64::from(k.width()), f64::from(k.height())));
+    if pasted.emf.is_none() && kept != (w, h) {
+        s.echo(format!("The picture is stored at {} x {} pixels: the file format cannot hold more.", kept.0, kept.1));
+    }
+    if let (Some(key), Some(stored)) = (key, stored) {
         s.doc_mut()?.rasters.insert_ole(key, Arc::new(stored));
     }
-    Ok(json!({ "handle": handle.hex(), "pixels": [w, h], "size": [width, height] }))
+    Ok(json!({ "handle": handle.hex(), "pixels": [w, h], "stored": [kept.0, kept.1], "size": [width, height] }))
 }
 
 /// The prompts of PASTEIMAGE: the insertion point, with the picture's frame following the cursor.
 struct PasteImageM {
-    /// The PNG file as base64, handed to the command at the point.
+    /// The PNG file or metafile as base64, handed to the command at the point.
     data: String,
     /// Its size in pixels.
     pixels: (f64, f64),
@@ -190,12 +221,12 @@ impl Interactive for PasteImageM {
 }
 
 impl Session {
-    /// Start PASTEIMAGE for a picture from the system clipboard, as PNG file contents: it asks for
+    /// Start PASTEIMAGE for a picture from the system clipboard, as PNG file contents or an enhanced metafile: it asks for
     /// an insertion point, and the picture goes there. A picture that can't be used (not a PNG that
-    /// reads) is refused here, before any point is asked for.
+    /// reads, nor a metafile that draws) is refused here, before any point is asked for.
     pub fn start_paste_image(&mut self, png: &[u8]) -> Result<()> {
         let data = base64_encode(png);
-        let r = picture(&json!({ "data": data }))?;
+        let r = picture(&json!({ "data": data }))?.raster;
         // Kept for repeating the command only once the picture is known to read: a refused one leaves the last good one.
         self.last_paste_image = Some(png.to_vec());
         let enabled = crate::find_command(ID).map_or((|_| Ok(())) as fn(&Session) -> std::result::Result<(), String>, |c| c.enabled);
