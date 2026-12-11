@@ -381,6 +381,9 @@ fn annoallvisible_is_a_settable_variable() {
     assert_eq!(getvar(&mut s, "ANNOALLVISIBLE"), json!(1));
     assert!(!setvar(&mut s, "ANNOALLVISIBLE", json!(2)), "only 0 or 1");
     assert!(!setvar(&mut s, "ANNOALLVISIBLE", json!("x")), "not text");
+    assert!(!setvar(&mut s, "$ANNOALLVISIBLE", json!(2)), "the $-form is validated too");
+    assert!(setvar(&mut s, "$ANNOALLVISIBLE", json!(0)), "the $-form sets the same variable");
+    assert_eq!(getvar(&mut s, "ANNOALLVISIBLE"), json!(0));
 }
 
 #[test]

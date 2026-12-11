@@ -105,7 +105,7 @@ fn is_internal(n: &str) -> bool {
 
 /// The names this session also answers with DXF's `$` in front: the header writes them that way
 /// (`$DIMASO`, `$TEXTEVAL`, `$REGENMODE`, `$POPUPS`), so a routine may type either form.
-const DOLLAR_VARS: &[&str] = &["DIMASO", "TEXTEVAL", "REGENMODE", "POPUPS"];
+const DOLLAR_VARS: &[&str] = &["DIMASO", "TEXTEVAL", "REGENMODE", "POPUPS", "ANNOALLVISIBLE"];
 
 /// [`set`] takes only a number for these: a program's or a routine's text is refused. A value
 /// typed at the command line arrives as text and goes through [`typed_value`] first.
