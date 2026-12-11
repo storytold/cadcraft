@@ -1046,8 +1046,8 @@ fn marks(
         if raw.iter().any(|q| !q.is_finite()) {
             continue;
         }
-        // A wipeout's mask always hides what is under it.
-        let t = if prim.kind == Kind::Mask { 0 } else { prim.transparency.min(cadcraft_render::MAX_TRANSPARENCY) };
+        // A wipeout's mask hides what is under it, or fades it when the wipeout is transparent.
+        let t = prim.transparency.min(cadcraft_render::MAX_TRANSPARENCY);
         let w = f64::from(prim.lw) * PT_PER_MM;
         let w = if w.is_finite() && w > 0.0 { w.min(100.0) } else { 0.0 };
         let m = Mark { rgb, t, w };
