@@ -531,6 +531,24 @@ fn layout_viewport_frozen_layer_and_id1() {
     assert!(!build(&d, &Space::Model, &Options::default()).prims.is_empty());
 }
 
+/// AutoCAD keeps dynamic dimensional constraints on its internal layer
+/// `*LayerNameForDynamicConstraint`: they are drawn on screen and left out of a plot, as the
+/// objects beside them on other layers are not.
+#[test]
+fn dynamic_constraints_are_drawn_on_screen_and_not_plotted() {
+    let mut d = Drawing::new_imperial();
+    d.ensure_layer("*LayerNameForDynamicConstraint");
+    let line = |a: f64| EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(0.0, a, 0.0), b: Vec3::new(10.0, a, 0.0) });
+    d.add(&Space::Model, Common::default(), line(0.0)).unwrap();
+    let on = Common { layer: "*LayerNameForDynamicConstraint".into(), ..Default::default() };
+    let c = d.add(&Space::Model, on, line(5.0)).unwrap();
+    let screen = build(&d, &Space::Model, &Options::default());
+    let plot = build_plot(&d, &Space::Model, &Options::default());
+    assert!(screen.prims.iter().any(|p| p.handle == c), "drawn on screen");
+    assert!(plot.prims.iter().all(|p| p.handle != c), "left out of the plot");
+    assert!(!plot.prims.is_empty(), "the other objects still plot");
+}
+
 #[test]
 fn a_layouts_main_viewport_freezes_its_paper_space_layers() {
     let mut d = sample();
