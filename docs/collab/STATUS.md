@@ -369,6 +369,30 @@
   (`629fd104`): `git merge-tree --write-tree origin/main HEAD` — 0 конфликтов.
   `docs/collab/adapters.md` — тринадцатый инкремент.
 
+## 5.14 — 2026-12-11 — истина `collab/integration` сведена с `main`
+
+- Ветка-истина поднята fast-forward с `4ff15573` до головы PR `c67691e8`
+  (8 коммитов инкрементов 12–13) и затем слита с `origin/main` `629fd104`;
+  `git merge-tree --write-tree origin/main HEAD` до и после слияния — 0
+  конфликтов. Код истины — дерево полного merge (`04212e36` на хосте гейта).
+- Дрейф `main` в модели документа снят в collab-крейтах: `Text::{backwards,
+  upside_down}`, `Leader::overrides` и `Unknown::graphics` в тестовых
+  конструкторах `collab` и `collab-commit`; DWG-тест commit теперь зовёт
+  `dwg_worker::allow_in_process()` — main требует настроенный воркер и без
+  него отказывает `Io { format: Dwg }`.
+- Гейт на хосте `agents`: `cargo xtask ci` на `04212e36` — `all 8 steps
+  passed` (fmt, clippy, test, collab, i18n, assets, layers, wasm); пины
+  `craft-libs`/`egui` не двигались, `Cargo.lock` — только добавка инкремента 12.
+- Пуш в форк ограничен платформой: deploy key и OAuth-токен `copoka` без
+  `workflow` scope не дают **создавать** файлы `.github/workflows`. Поэтому
+  в запушенном `fork/collab/integration` `.github` оставлен в состоянии до
+  merge `main` (новые `cache-prune`/`nightly-*` не создаются, правки
+  `release`/`sonarcloud` не переносятся); код, тесты и доки — из `main`.
+  Пункт очереди `fork-workflow-scope-cadcraft`: снять после появления
+  токена/приложения с `workflow` scope (или переноса форка интегратором).
+- PR #3937 остаётся артефактом «под клик» от `c67691e8`. Кандидат `d9ec30db`
+  (`collab/integration-main-candidate`) устарел и не используется.
+
 ## Next session
 
 1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
