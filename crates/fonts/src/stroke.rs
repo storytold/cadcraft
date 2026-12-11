@@ -44,7 +44,7 @@ pub(crate) fn glyph(c: char) -> Option<(f64, &'static str)> {
         '1' => (2.1, "1h2i2c 1c3c"),
         '2' => (4.0, "0h1i3i4h4g3f1f0e0c4c"),
         '3' => (4.0, "0h1i3i4h4g3f2f 3f4e4d3c1c0d"),
-        '4' => (4.0, "3a3i0c4c"),
+        '4' => (4.0, "3c3i0c4c"),
         '5' => (4.0, "4i0i0f3f4e4d3c1c0d"),
         '6' => (4.0, "0d0g2i3i 0f3f 0d1c3c4d4e3f"),
         '7' => (4.0, "0i4i1c"),

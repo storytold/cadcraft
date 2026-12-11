@@ -250,6 +250,10 @@ struct Drawn {
     /// Whether any of them is underlined, and whether any is overlined.
     underlined: bool,
     overlined: bool,
+    /// How many of the drawn characters are the wide V/W (advance 5.85, ink to 6.0).
+    wide: usize,
+    /// Whether the last drawn character is one of those wide characters.
+    last_wide: bool,
 }
 
 /// What a single-line text value draws, as the fonts read it: a `%%` code is the one character
@@ -262,6 +266,11 @@ fn drawn_text(value: &str) -> Drawn {
     let (mut i, mut drawn) = (0usize, 0usize);
     // The toggles as they stand, and what the characters drawn so far have had.
     let (mut under, mut over) = (false, false);
+    let (mut wide, mut last_wide) = (0usize, false);
+    let mut note = |ch: char| {
+        wide += usize::from(matches!(ch, 'V' | 'W'));
+        last_wide = matches!(ch, 'V' | 'W');
+    };
     let mut out = Drawn::default();
     while let Some(&c) = chars.get(i) {
         let before = drawn;
@@ -272,21 +281,38 @@ fn drawn_text(value: &str) -> Drawn {
             .and_then(|hex| u32::from_str_radix(&hex.iter().collect::<String>(), 16).ok())
             .and_then(char::from_u32);
         if let Some(u) = escaped {
+            if !invisible(u) {
+                note(u);
+            }
             drawn += usize::from(!invisible(u));
             i += 7;
         } else if c == '%' && chars.get(i + 1) == Some(&'%') {
             match chars.get(i + 2).map_or(' ', char::to_ascii_lowercase) {
                 'u' => (under, i) = (!under, i + 3),
                 'o' => (over, i) = (!over, i + 3),
-                'd' | 'p' | 'c' | '%' => (drawn, i) = (drawn + 1, i + 3),
+                'd' | 'p' | 'c' | '%' => {
+                    note('\0');
+                    (drawn, i) = (drawn + 1, i + 3)
+                }
                 digit if digit.is_ascii_digit() => {
                     let digits = chars.iter().skip(i + 2).take(3).take_while(|d| d.is_ascii_digit()).count();
+                    let ch = u32::from_str_radix(&chars[i + 2..i + 2 + digits].iter().collect::<String>(), 8)
+                        .ok()
+                        .and_then(char::from_u32)
+                        .unwrap_or('\0');
+                    note(ch);
                     (drawn, i) = (drawn + 1, i + 2 + digits);
                 }
                 // Not a code: the percent sign is drawn, and the next one is read again.
-                _ => (drawn, i) = (drawn + 1, i + 1),
+                _ => {
+                    note(c);
+                    (drawn, i) = (drawn + 1, i + 1)
+                }
             }
         } else {
+            if !invisible(c) {
+                note(c);
+            }
             drawn += usize::from(!invisible(c));
             i += 1;
         }
@@ -294,7 +320,7 @@ fn drawn_text(value: &str) -> Drawn {
             (out.underlined, out.overlined) = (out.underlined || under, out.overlined || over);
         }
     }
-    Drawn { chars: drawn, ..out }
+    Drawn { chars: drawn, wide, last_wide, ..out }
 }
 
 /// Bounds of a single-line TEXT / ATTDEF / ATTRIB that draws `drawn`, following its
@@ -352,7 +378,18 @@ fn text_box(t: &crate::Text, drawn: Drawn) -> Bounds2 {
         (Some(d), Some(p)) if t.halign == HAlign::Fit && !fits(d) => (unstretched, height, height, origin.angle_to(p)),
         (Some(d), Some(p)) if t.halign == HAlign::Fit => (d, height, height, origin.angle_to(p)),
         (Some(d), Some(p)) => (d, height * d / narrowest, height * d / widest, origin.angle_to(p)),
-        _ => (natural, t.height, t.height, t.rotation),
+        // Unspanned: the box must reach the ink. V/W advances (5.85, ink to 6.0)
+        // outrun the 0.9-per-char estimate, so the width is the larger of the
+        // estimate and the ink's right edge (other glyphs: advance at most 4.0,
+        // ink to 5.0 — an upper bound that keeps the box covering the ink).
+        _ => {
+            let len_u = drawn.chars as f64;
+            let adv_last = if drawn.last_wide { 5.85 } else { 4.0 };
+            let ink_last = if drawn.last_wide { 6.0 } else { 5.0 };
+            let ink_units = 4.0 * (len_u - drawn.wide as f64) + 5.85 * drawn.wide as f64 + 1.6 * (len_u - 1.0).max(0.0) - adv_last + ink_last;
+            let ink = height * wf * ink_units / 6.0;
+            (natural.max(ink), t.height, t.height, t.rotation)
+        }
     };
     let dx = match t.halign {
         HAlign::Left | HAlign::Aligned | HAlign::Fit => 0.0,
