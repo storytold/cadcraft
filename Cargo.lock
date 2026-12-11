@@ -824,7 +824,9 @@ version = "0.22.0"
 dependencies = [
  "cadcraft-color",
  "cadcraft-geom",
+ "craft-cfb",
  "craft-dxf",
+ "craft-image-codecs",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -931,6 +933,8 @@ dependencies = [
  "cadcraft-fonts",
  "cadcraft-geom",
  "craft-image-codecs",
+ "craft-metafile",
+ "kurbo",
  "lyon_tessellation",
  "rayon",
  "serde_json",
@@ -941,6 +945,7 @@ dependencies = [
 name = "cadcraft-ui-egui"
 version = "0.22.0"
 dependencies = [
+ "arboard",
  "cadcraft-color",
  "cadcraft-doc",
  "cadcraft-engine",
@@ -955,6 +960,7 @@ dependencies = [
  "craft-host",
  "craft-image-codecs",
  "craft-keymap",
+ "craft-platform",
  "craft-theme",
  "craft-ui",
  "craft-update",
@@ -1455,6 +1461,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-cfb"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=05c38ceb1cfd1c7ef14b5b625de06e96c4c1f391#05c38ceb1cfd1c7ef14b5b625de06e96c4c1f391"
+
+[[package]]
 name = "craft-cloud-ui"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=05c38ceb1cfd1c7ef14b5b625de06e96c4c1f391#05c38ceb1cfd1c7ef14b5b625de06e96c4c1f391"
@@ -1714,6 +1725,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-metafile"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=05c38ceb1cfd1c7ef14b5b625de06e96c4c1f391#05c38ceb1cfd1c7ef14b5b625de06e96c4c1f391"
+dependencies = [
+ "encoding_rs",
+ "image",
+ "kurbo",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-mime"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=05c38ceb1cfd1c7ef14b5b625de06e96c4c1f391#05c38ceb1cfd1c7ef14b5b625de06e96c4c1f391"
@@ -1760,22 +1782,30 @@ name = "craft-platform"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=05c38ceb1cfd1c7ef14b5b625de06e96c4c1f391#05c38ceb1cfd1c7ef14b5b625de06e96c4c1f391"
 dependencies = [
+ "arboard",
  "async-channel",
  "async-io",
  "async-process",
+ "clipboard-win",
  "craft-appkit",
  "craft-atomic",
  "craft-docpath",
  "craft-host",
  "craft-i18n",
+ "craft-png",
  "craft-theme",
+ "craft-wayland",
+ "craft-win32",
  "futures-lite",
+ "image",
  "js-sys",
  "log",
  "notify",
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
  "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
+ "raw-window-handle",
  "rfd 0.17.2",
  "serde",
  "serde_json",
@@ -1786,9 +1816,19 @@ dependencies = [
  "web-sys",
  "web-time",
  "windows 0.62.2",
+ "wl-clipboard-rs",
  "x11rb",
  "xcap",
  "zbus",
+]
+
+[[package]]
+name = "craft-png"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=05c38ceb1cfd1c7ef14b5b625de06e96c4c1f391#05c38ceb1cfd1c7ef14b5b625de06e96c4c1f391"
+dependencies = [
+ "png 0.18.1",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2063,6 +2103,18 @@ dependencies = [
  "winreg",
  "winsafe",
  "zip",
+]
+
+[[package]]
+name = "craft-wayland"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=05c38ceb1cfd1c7ef14b5b625de06e96c4c1f391#05c38ceb1cfd1c7ef14b5b625de06e96c4c1f391"
+dependencies = [
+ "raw-window-handle",
+ "rustix 1.1.6",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
 ]
 
 [[package]]

@@ -303,6 +303,11 @@ impl Session {
                 {
                     return self.start_paste_table(&tsv, th);
                 }
+                if last == "pasteimage"
+                    && let Some(png) = self.last_paste_image.clone()
+                {
+                    return self.start_paste_image(&png);
+                }
                 return self.start(&last);
             }
             return Ok(());

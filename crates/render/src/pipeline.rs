@@ -155,6 +155,7 @@ pub(crate) fn build_space_within(
         max_dashes,
         loops: &loops,
         fade: fade.as_ref(),
+        ole_keys: Default::default(),
     };
     if let Space::Paper(name) = space {
         b.list.sheet = paper::sheet(d, name);
@@ -226,6 +227,7 @@ fn build_parallel(b: &mut Builder, d: &Drawing, store: &cadcraft_doc::EntityStor
                 max_dashes,
                 loops,
                 fade,
+                ole_keys: Default::default(),
             };
             for e in chunk {
                 entity(&mut part, &top_ctx(d, Mat3::IDENTITY, e.handle, &[], &[]), e);
@@ -307,6 +309,7 @@ pub fn build_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity>>(d: &Dr
         max_dashes: MAX_DASH_ELEMENTS,
         loops: &loops,
         fade: fade.as_ref(),
+        ole_keys: Default::default(),
     };
     for e in ents {
         entity(&mut b, &Ctx { selecting: true, ..top_ctx(d, Mat3::IDENTITY, e.handle, frozen, &[]) }, e);

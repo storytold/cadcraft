@@ -402,13 +402,59 @@ fn draw_mleader(b: &mut Builder, ctx: &Ctx, e: &Entity, m: &cadcraft_doc::MLeade
     }
 }
 
+/// The picture of the OLE object `u`, when the drawing holds one. The key is a hash of the whole object, so it is made once
+/// per object and kept in the builder (the entities of a block are the same ones in every copy of it); a drawing without
+/// pictures hashes nothing.
+fn ole_picture<'a>(b: &mut Builder, ctx: &Ctx<'a>, u: &cadcraft_doc::Unknown) -> Option<&'a std::sync::Arc<cadcraft_doc::Raster>> {
+    if ctx.d.rasters.is_empty() {
+        return None;
+    }
+    // Where the tags and their last group live, and how many there are: a temporary copy of an object that took the
+    // address of an earlier one would have to match all three.
+    let at = (u.tags.as_ptr() as usize, u.tags.len(), u.tags.last().map_or(0, |t| t.value.as_ptr() as usize));
+    let cached = b.ole_keys.borrow().get(&at).copied();
+    let key = cached.unwrap_or_else(|| {
+        let key = cadcraft_doc::ole_key(&u.tags);
+        b.ole_keys.borrow_mut().insert(at, key);
+        key
+    });
+    ctx.d.rasters.get_ole(key?)
+}
+
 /// A record kept as read that draws something: a proxy its proxy graphics, and an OLE object its
 /// frame, from its two corner points (its content is not drawn). `own`: the proxy's transparency
 /// without its locked-layer fade, for its graphics.
 fn draw_unknown(b: &mut Builder, ctx: &Ctx, e: &Entity, u: &cadcraft_doc::Unknown, rgb: Ink, lw: f32, own: u8) {
-    if !u.graphics.is_empty() {
+    // A picture the drawing was opened with is drawn inside the frame, and comes before proxy graphics: when the
+    // proxy draws only part of the object, the picture is the whole of it.
+    let q = if u.is_ole_frame() { cadcraft_doc::ole_frame(&u.tags) } else { None };
+    let picture = q.and_then(|_| ole_picture(b, ctx, u));
+    if !u.graphics.is_empty() && picture.is_none() {
         proxy(b, ctx, e, u, own);
-    } else if let Some(q) = cadcraft_doc::ole_frame(&u.tags) {
+    } else if let Some(q) = q {
+        if let Some(r) = picture {
+            let (w, h) = (f64::from(r.width()), f64::from(r.height()));
+            // The frame's corners can come in any order: the picture stands upright in the rectangle they span.
+            let (lo, hi) = (Vec2::new(q[0].x.min(q[2].x), q[0].y.min(q[2].y)), Vec2::new(q[0].x.max(q[2].x), q[0].y.max(q[2].y)));
+            let (ll, lr, ul) = (lo, Vec2::new(hi.x, lo.y), Vec2::new(lo.x, hi.y));
+            let image = cadcraft_doc::Image {
+                insert: cadcraft_geom::Vec3::new(ll.x, ll.y, 0.0),
+                u: cadcraft_geom::Vec3::new((lr.x - ll.x) / w, (lr.y - ll.y) / w, 0.0),
+                v: cadcraft_geom::Vec3::new((ul.x - ll.x) / h, (ul.y - ll.y) / h, 0.0),
+                size: Vec2::new(w, h),
+                path: String::new(),
+                name: String::new(),
+                clip: Vec::new(),
+                clipping: false,
+                display: 7,
+                brightness: 50,
+                contrast: 50,
+                fade: 0,
+                pixel_size: Vec2::new(1.0, 1.0),
+                resolution_units: 0,
+            };
+            b.image(ctx, rgb, &image, r);
+        }
         b.polyline(ctx, rgb, lw, &q);
     }
 }

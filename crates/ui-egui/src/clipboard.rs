@@ -45,6 +45,8 @@ pub fn mirror(app: &CadApp, ctx: &egui::Context) {
 pub enum ShortcutAction {
     Command(&'static str),
     PasteTable(String),
+    /// A picture on the system clipboard: a screenshot as PNG file contents, or the enhanced metafile a program copied.
+    PasteImage(Vec<u8>),
 }
 
 /// The actions the Cut/Copy/Paste events of this frame ask for. Pasted DXF text that isn't our
@@ -56,7 +58,7 @@ pub enum ShortcutAction {
 pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::Event>) -> Vec<ShortcutAction> {
     // Each event with its Shift: the fired chords have none, whatever is held by the time this window reads them.
     let events: Vec<(egui::Event, bool)> = ctx.input(|i| {
-        let own = i.events.iter().filter(|e| matches!(e, egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_)));
+        let own = i.events.iter().filter(|e| matches!(e, egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) | egui::Event::PasteImage(_)));
         fired.into_iter().map(|e| (e, false)).chain(own.map(|e| (e.clone(), i.modifiers.shift))).collect()
     });
     let mut out = Vec::new();
@@ -70,12 +72,7 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                 // `Paste`. It completes the held command only if the command asked for that
                 // request; otherwise it answers one whose command is gone and pastes nothing. With
                 // no such request it is an ordinary Ctrl+V.
-                let answered = app.paste.sent.first().filter(|r| r.frame < app.paste.frame).map(|r| r.id);
-                if answered.is_some() {
-                    app.paste.sent.remove(0);
-                }
-                let mine = app.paste.wait.as_ref().is_some_and(|(_, id, _)| answered == Some(*id));
-                let held = if mine { app.paste.wait.take().map(|(p, _, _)| p) } else { None };
+                let (answered, held) = take_answer(app);
                 // The text is the system clipboard's either way, so a stale answer still counts.
                 let h = hash(&text);
                 let is_dxf = if ctx.data(|d| d.get_temp::<u64>(text_id())) == Some(h) {
@@ -97,6 +94,17 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                     out.push(ShortcutAction::PasteTable(text));
                     continue;
                 }
+                // Text that is not ours (cells copied in a spreadsheet come with text and a picture) while there is nothing
+                // to paste from the drawing: the picture on the clipboard, when it has one.
+                if !is_dxf
+                    && !shift
+                    && app.session.clipboard.is_empty()
+                    && held.as_ref().is_none_or(|p| p.id == "pasteclip")
+                    && let Some(picture) = system_picture_data(&text)
+                {
+                    out.push(ShortcutAction::PasteImage(picture));
+                    continue;
+                }
                 // A paste asked for from a menu or the command line is the command that was held.
                 match held {
                     Some(p) if p.line.is_some() => run_now(app, p),
@@ -104,10 +112,87 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                     None => out.push(ShortcutAction::Command(paste_cmd())),
                 }
             }
+            egui::Event::PasteImage(image) => {
+                // Ctrl+V with a picture on the clipboard: not text, so no `Paste` comes with it. It can also answer a held
+                // paste (a menu Paste asked the window for the clipboard): that request is done, so its timeout does not
+                // run `pasteclip` over the picture's prompt.
+                take_answer(app);
+                match png_of(&image) {
+                    Some(png) => out.push(ShortcutAction::PasteImage(png)),
+                    None => app.session.echo("The picture on the clipboard can't be pasted.".to_string()),
+                }
+            }
             _ => {}
         }
     }
     out
+}
+
+/// The request a `Paste` or `PasteImage` event answers: the oldest one sent in an earlier frame and still unanswered, and
+/// the held paste command that asked for it, when it did (it is no longer waiting).
+fn take_answer(app: &mut CadApp) -> (Option<u64>, Option<Pending>) {
+    let answered = app.paste.sent.first().filter(|r| r.frame < app.paste.frame).map(|r| r.id);
+    if answered.is_some() {
+        app.paste.sent.remove(0);
+    }
+    let mine = app.paste.wait.as_ref().is_some_and(|(_, id, _)| answered == Some(*id));
+    let held = if mine { app.paste.wait.take().map(|(p, _, _)| p) } else { None };
+    (answered, held)
+}
+
+/// What a paste beside `text` puts in the drawing when the clipboard also holds a picture: the enhanced metafile a program
+/// copied (vector art, kept as it is), else the bitmap of cells copied in a spreadsheet (several lines or columns of
+/// text; the clipboard is not read for a picture beside one word).
+fn system_picture_data(text: &str) -> Option<Vec<u8>> {
+    system_metafile()
+        .filter(|m| cadcraft_doc::ole_is_metafile(m))
+        .or_else(|| if text.contains(['\t', '\n']) { system_picture().and_then(|i| png_of(&i)) } else { None })
+}
+
+/// The enhanced metafile on the system clipboard, read through `craft-platform` (Windows holds it as a handle), at most
+/// [`MAX_METAFILE_BYTES`] long.
+#[cfg(not(target_arch = "wasm32"))]
+fn system_metafile() -> Option<Vec<u8>> {
+    use craft_platform::clipboard::{Clipboard, ClipboardLimits, EMF, SystemClipboard};
+    let limits = ClipboardLimits { image_bytes: MAX_METAFILE_BYTES, ..ClipboardLimits::DEFAULT };
+    let mut clipboard = Clipboard::new(SystemClipboard::new()).limits(limits);
+    if !clipboard.has(&[EMF]) {
+        return None;
+    }
+    clipboard.read(&[EMF]).ok().flatten().map(|flavor| flavor.data)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn system_metafile() -> Option<Vec<u8>> {
+    None
+}
+
+/// The most bytes of a metafile read from the clipboard.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_METAFILE_BYTES: u64 = 64 << 20;
+
+/// The picture on the system clipboard next to its text, if it has one.
+#[cfg(not(target_arch = "wasm32"))]
+fn system_picture() -> Option<egui::ColorImage> {
+    let image = arboard::Clipboard::new().ok()?.get_image().ok()?;
+    Some(egui::ColorImage::from_rgba_unmultiplied([image.width, image.height], &image.bytes))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn system_picture() -> Option<egui::ColorImage> {
+    None
+}
+
+/// The PNG file contents of a clipboard picture, or `None` when it has no pixels or is too large to encode.
+fn png_of(image: &egui::ColorImage) -> Option<Vec<u8>> {
+    use image::ImageEncoder;
+    let [w, h] = image.size;
+    let rgba: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(&rgba, u32::try_from(w).ok()?, u32::try_from(h).ok()?, image::ExtendedColorType::Rgba8)
+        .ok()?;
+    Some(png)
 }
 
 /// How long a menu, context menu or typed paste waits for the window to deliver the system
@@ -247,7 +332,7 @@ pub fn run_read(app: &mut CadApp, id: &'static str) {
 /// Once per frame: ask the window for the system clipboard for a newly held paste, and give up on
 /// one it never delivered. The text arrives as a `Paste` event ([`shortcut_actions`]).
 pub fn pump(app: &mut CadApp, ctx: &egui::Context) {
-    let (now, pasted) = ctx.input(|i| (i.time, i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)))));
+    let (now, pasted) = ctx.input(|i| (i.time, i.events.iter().any(|e| matches!(e, egui::Event::Paste(_) | egui::Event::PasteImage(_)))));
     if ctx.current_pass_index() == 0 {
         app.paste.frame += 1;
     }
