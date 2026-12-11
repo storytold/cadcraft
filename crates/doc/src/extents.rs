@@ -342,9 +342,9 @@ fn text_box(t: &crate::Text, drawn: Drawn) -> Bounds2 {
     // wide on a cap height of 6, with 1.6 units between characters. The height from that width
     // holds whatever the line is made of, also shrunk into a span shorter than its width.
     let narrowest = height * wf * (2.6 * len as f64 - 1.6) / 6.0;
-    // The most width it gives one (its widest characters are 4 units wide), for the least height
-    // the line can be drawn at.
-    let widest = height * wf * (5.6 * len as f64 - 1.6) / 6.0;
+    // The most width it gives one (its widest characters are the 5.85-wide V and W), for the
+    // least height the line can be drawn at.
+    let widest = height * wf * (7.45 * len as f64 - 1.6) / 6.0;
     // Width, the most and the least height the line is drawn at, and its direction.
     let (w, h, low, rotation) = match (span, second) {
         (Some(_), Some(p)) if no_width => (shaped, height, height, origin.angle_to(p)),
