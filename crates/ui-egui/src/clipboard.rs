@@ -45,7 +45,7 @@ pub fn mirror(app: &CadApp, ctx: &egui::Context) {
 pub enum ShortcutAction {
     Command(&'static str),
     PasteTable(String),
-    /// A picture on the system clipboard (a screenshot), as PNG file contents.
+    /// A picture on the system clipboard: a screenshot as PNG file contents, or the enhanced metafile a program copied.
     PasteImage(Vec<u8>),
 }
 
@@ -100,12 +100,9 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                     && !shift
                     && app.session.clipboard.is_empty()
                     && held.as_ref().is_none_or(|p| p.id == "pasteclip")
-                    // Cells copied in a spreadsheet are several lines or columns of text; the clipboard is not read for
-                    // a picture beside one word.
-                    && text.contains(['\t', '\n'])
-                    && let Some(png) = system_picture().and_then(|i| png_of(&i))
+                    && let Some(picture) = system_picture_data(&text)
                 {
-                    out.push(ShortcutAction::PasteImage(png));
+                    out.push(ShortcutAction::PasteImage(picture));
                     continue;
                 }
                 // A paste asked for from a menu or the command line is the command that was held.
@@ -119,9 +116,26 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                 // Ctrl+V with a picture on the clipboard: not text, so no `Paste` comes with it. It can also answer a held
                 // paste (a menu Paste asked the window for the clipboard): that request is done, so its timeout does not
                 // run `pasteclip` over the picture's prompt.
-                take_answer(app);
-                match png_of(&image) {
-                    Some(png) => out.push(ShortcutAction::PasteImage(png)),
+                let (answered, held) = take_answer(app);
+                // An answer to a request already given up on (Escape) starts nothing, as for text.
+                if held.is_none() && answered.is_some() {
+                    continue;
+                }
+                // A paste asked for by another command (paste as a block, paste at the original place) stays that command,
+                // as when text answers it: the picture is the clipboard's for the ordinary Paste only.
+                match held {
+                    Some(p) if p.id != "pasteclip" => {
+                        match p.line {
+                            Some(_) => run_now(app, p),
+                            None => out.push(ShortcutAction::Command(p.id)),
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+                // A metafile on the clipboard beside the bitmap is the picture, as when text comes with it.
+                match system_metafile().filter(|m| cadcraft_doc::ole_is_metafile(m)).or_else(|| png_of(&image)) {
+                    Some(picture) => out.push(ShortcutAction::PasteImage(picture)),
                     None => app.session.echo("The picture on the clipboard can't be pasted.".to_string()),
                 }
             }
@@ -142,6 +156,37 @@ fn take_answer(app: &mut CadApp) -> (Option<u64>, Option<Pending>) {
     let held = if mine { app.paste.wait.take().map(|(p, _, _)| p) } else { None };
     (answered, held)
 }
+
+/// What a paste beside `text` puts in the drawing when the clipboard also holds a picture: the enhanced metafile a program
+/// copied (vector art, kept as it is), else the bitmap of cells copied in a spreadsheet (several lines or columns of
+/// text; the clipboard is not read for a picture beside one word).
+fn system_picture_data(text: &str) -> Option<Vec<u8>> {
+    system_metafile()
+        .filter(|m| cadcraft_doc::ole_is_metafile(m))
+        .or_else(|| if text.contains(['\t', '\n']) { system_picture().and_then(|i| png_of(&i)) } else { None })
+}
+
+/// The enhanced metafile on the system clipboard, read through `craft-platform` (Windows holds it as a handle), at most
+/// [`MAX_METAFILE_BYTES`] long.
+#[cfg(not(target_arch = "wasm32"))]
+fn system_metafile() -> Option<Vec<u8>> {
+    use craft_platform::clipboard::{Clipboard, ClipboardLimits, EMF, SystemClipboard};
+    let limits = ClipboardLimits { image_bytes: MAX_METAFILE_BYTES, ..ClipboardLimits::DEFAULT };
+    let mut clipboard = Clipboard::new(SystemClipboard::new()).limits(limits);
+    if !clipboard.has(&[EMF]) {
+        return None;
+    }
+    clipboard.read(&[EMF]).ok().flatten().map(|flavor| flavor.data)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn system_metafile() -> Option<Vec<u8>> {
+    None
+}
+
+/// The most bytes of a metafile read from the clipboard.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_METAFILE_BYTES: u64 = 64 << 20;
 
 /// The picture on the system clipboard next to its text, if it has one.
 #[cfg(not(target_arch = "wasm32"))]

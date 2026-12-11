@@ -637,3 +637,50 @@ fn a_picture_that_answers_a_held_paste_is_not_pasted_over_when_the_wait_runs_out
     frame(&mut app, vec![], 5.0);
     assert_eq!(running(&app).as_deref(), Some("pasteimage"), "the picture's prompt is still there");
 }
+
+/// A picture that answers a paste already given up on (Escape) starts nothing; a later Ctrl+V with a picture does.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_picture_answering_an_escaped_paste_starts_nothing() {
+    cadcraft_engine::cmd::file::set_image_decoder(|b| cadcraft_io::raster::decode(b).map_err(|e| e.to_string()));
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let ctx = egui::Context::default();
+    let mut now = 0.0;
+    let mut frame = |app: &mut CadApp, events: Vec<egui::Event>, dt: f64| {
+        now += dt;
+        ctx.begin_pass(egui::RawInput { events, time: Some(now), ..Default::default() });
+        cadcraft_ui_egui::menus::shortcuts(app, &ctx);
+        ctx.end_pass().textures_delta.clear();
+    };
+    let running = |app: &CadApp| app.session.running.as_ref().map(|r| r.id.clone());
+    let picture = || vec![egui::Event::PasteImage(std::sync::Arc::new(egui::ColorImage::filled([4, 2], egui::Color32::RED)))];
+
+    app.start("pasteclip");
+    frame(&mut app, vec![], 0.01);
+    cadcraft_ui_egui::cmdline::escape(&mut app);
+    frame(&mut app, picture(), 0.01);
+    assert_eq!(running(&app), None, "an escaped paste does not start the picture when it arrives");
+    frame(&mut app, picture(), 0.01);
+    assert_eq!(running(&app).as_deref(), Some("pasteimage"), "a Ctrl+V with a picture does");
+}
+
+/// A picture that answers a paste asked for as a block is that paste, not the picture's prompt.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_picture_answering_a_paste_as_block_keeps_that_command() {
+    cadcraft_engine::cmd::file::set_image_decoder(|b| cadcraft_io::raster::decode(b).map_err(|e| e.to_string()));
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let ctx = egui::Context::default();
+    let mut now = 0.0;
+    let mut frame = |app: &mut CadApp, events: Vec<egui::Event>, dt: f64| {
+        now += dt;
+        ctx.begin_pass(egui::RawInput { events, time: Some(now), ..Default::default() });
+        cadcraft_ui_egui::menus::shortcuts(app, &ctx);
+        ctx.end_pass().textures_delta.clear();
+    };
+    app.start("pasteblock");
+    frame(&mut app, vec![], 0.01);
+    let picture = egui::Event::PasteImage(std::sync::Arc::new(egui::ColorImage::filled([4, 2], egui::Color32::RED)));
+    frame(&mut app, vec![picture], 0.01);
+    assert_ne!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("pasteimage"), "the paste as a block is not turned into a picture's prompt");
+}
