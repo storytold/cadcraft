@@ -917,10 +917,11 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                 if !inside || !rect.contains(pos) || middle_down {
                     continue;
                 }
-                // A press on the Dynamic Input options menu is the menu's (picked on release);
-                // elsewhere it closes the menu and counts as usual.
+                // A press on the Dynamic Input options menu is the menu's (a row is picked on
+                // release; the scroll bar and border do nothing); elsewhere it closes the menu and
+                // counts as usual.
                 if app.cmd.options.is_some() {
-                    if app.cmd.option_at(pos).is_some() {
+                    if app.cmd.on_options_menu(pos) {
                         continue;
                     }
                     app.cmd.options = None;
