@@ -237,6 +237,14 @@ pub(super) fn read_blocks(
         if k == "BLOCK" {
             let t = T(tg);
             let name = t.s(2).unwrap_or_default();
+            // An unnamed block (blank BLOCK_RECORD name): take the generated
+            // name indexed for its owner record, else generate it here.
+            let name = if name.is_empty() {
+                let owner = t.s(330).unwrap_or_default().trim().to_ascii_uppercase();
+                rx.brs.get(&owner).cloned().filter(|n| !n.is_empty()).unwrap_or_else(|| format!("$TD_AUDIT_GENERATED_({owner})"))
+            } else {
+                name
+            };
             let base = t.p(10);
             let description = t.s(4).unwrap_or_default();
             // Block flags: 4 xref, 8 overlay.

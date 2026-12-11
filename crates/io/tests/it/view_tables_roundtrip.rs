@@ -195,3 +195,55 @@ fn raw_entities_follow_the_stored_layout_name() {
         "the OLE2FRAME survives in its layout"
     );
 }
+
+/// An unnamed block (blank BLOCK_RECORD name) is kept under the generated name indexed
+/// by its record's handle, entities included, and written back under that name.
+#[test]
+fn an_unnamed_block_is_kept_under_the_generated_name() {
+    let dxf = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n0\nENDSEC\n\
+0\nSECTION\n2\nTABLES\n\
+0\nBLOCK_RECORD\n5\n5EED\n330\n1\n100\nAcDbSymbolTableRecord\n100\nAcDbBlockTableRecord\n2\n\n340\n0\n\
+0\nENDTAB\n0\nENDSEC\n\
+0\nSECTION\n2\nBLOCKS\n\
+0\nBLOCK\n5\n5F01\n330\n5EED\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockBegin\n2\n\n70\n0\n10\n0\n20\n0\n30\n0\n3\n\n1\n\n\
+0\nLINE\n5\n5F02\n330\n5EED\n100\nAcDbEntity\n8\n0\n100\nAcDbLine\n10\n0\n20\n0\n30\n0\n11\n1\n21\n0\n31\n0\n\
+0\nENDBLK\n5\n5F03\n330\n5EED\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockEnd\n\
+0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF\n";
+    let d = read_dxf(dxf.as_bytes()).expect("read");
+    let b = d.block("$TD_AUDIT_GENERATED_(5EED)").expect("unnamed block kept under generated name");
+    assert_eq!(b.entities.len(), 1);
+    let text = write_dxf(&d);
+    assert!(text.contains("$TD_AUDIT_GENERATED_(5EED)"), "written back named");
+    let again = read_dxf(text.as_bytes()).expect("reopen");
+    assert_eq!(again.block("$TD_AUDIT_GENERATED_(5EED)").expect("kept").entities.len(), 1);
+}
+
+/// A numbered paper-space layout keeps its record name when the BLOCK marker spells it
+/// in different case: the block's entities still land in that layout, and a save writes
+/// the record name back.
+#[test]
+fn numbered_layout_name_survives_a_differently_cased_block_marker() {
+    let mut d = Drawing::new_imperial();
+    d.layouts.first_mut().unwrap().block_name = Some("*Paper_Space".into());
+    let mut second = cadcraft_doc::Layout::new("Second", 2);
+    second.block_name = Some("*PAPER_SPACE229".into());
+    d.layouts.push(second);
+    d.add(
+        &Space::Paper("Second".into()),
+        Common::default(),
+        EntityKind::Line(cadcraft_doc::Line { a: cadcraft_doc::geom::Vec3::new(0.0, 0.0, 0.0), b: cadcraft_doc::geom::Vec3::new(3.0, 4.0, 0.0) }),
+    )
+    .unwrap();
+    let text = write_dxf(&d);
+    let blocks_at = text.find("\nBLOCKS").expect("BLOCKS section");
+    let marker_at = blocks_at + text[blocks_at..].find("*PAPER_SPACE229").expect("the numbered marker");
+    let mixed = format!("{}*Paper_Space229{}", &text[..marker_at], &text[marker_at + "*PAPER_SPACE229".len()..]);
+    let r = read_dxf(mixed.as_bytes()).expect("reopen");
+    let layout = r.layouts.iter().find(|l| l.name == "Second").expect("the second layout");
+    assert!(layout.block_name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case("*PAPER_SPACE229")), "record name kept: {:?}", layout.block_name);
+    assert_eq!(layout.entities.iter().count(), 1, "the marker-case block's entities landed in Second");
+    let again = read_dxf(write_dxf(&r).as_bytes()).expect("reopen again");
+    let layout = again.layouts.iter().find(|l| l.name == "Second").expect("the second layout again");
+    assert!(layout.block_name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case("*PAPER_SPACE229")), "still kept after a save: {:?}", layout.block_name);
+    assert_eq!(layout.entities.iter().count(), 1);
+}
