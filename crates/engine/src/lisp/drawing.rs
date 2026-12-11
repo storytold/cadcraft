@@ -1977,7 +1977,10 @@ pub fn trans(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
 /// What `(load name)` reads: a file loaded through APPLOAD (the web), or one on disk, with
 /// `.lsp` added when the name has no extension.
 pub fn load_source(s: &Session, name: &str) -> Option<String> {
-    if let Some(t) = s.lisp_file(name) {
+    // An absolute path names a file first: an APPLOAD entry sharing its base name is only the
+    // fallback when no such file is on disk (a file registered where there is no file system).
+    let absolute = std::path::Path::new(name).is_absolute();
+    if !absolute && let Some(t) = s.lisp_file(name) {
         return Some(t);
     }
     let candidates =
@@ -1988,8 +1991,16 @@ pub fn load_source(s: &Session, name: &str) -> Option<String> {
     // `(load "tools")` (#1927). Without a support folder (the command-line tool, which has no
     // startup files) a relative name is read as given.
     let dir = match s.lisp_support_dir() {
-        Some(d) if !std::path::Path::new(name).is_absolute() => d,
-        _ => return read_module(candidates.iter().map(std::path::PathBuf::from)),
+        Some(d) if !absolute => d,
+        // A path in the support folder (an autoload target, see [`support_file`]) names that file
+        // only: an APPLOAD entry of the same base name from another folder is not it.
+        _ => {
+            let in_support = s
+                .lisp_support_dir()
+                .is_some_and(|d| std::path::Path::new(name).starts_with(std::path::absolute(d).unwrap_or_else(|_| d.to_path_buf())));
+            return read_module(candidates.iter().map(std::path::PathBuf::from))
+                .or_else(|| if absolute && !in_support { s.lisp_file(name) } else { None });
+        }
     };
     // A relative name stays inside the support folder: plain folder and file names only. `..` would
     // climb out of it, and on Windows a rooted name (`\tools`) or a drive-relative one (`C:tools`,
@@ -1999,6 +2010,27 @@ pub fn load_source(s: &Session, name: &str) -> Option<String> {
         return None;
     }
     read_module(candidates.iter().map(|c| dir.join(c)))
+}
+
+/// The file `name` names in the support folder, when it is there: what an autoload registration
+/// loads, so a same-named file in the working folder cannot take its place. `None` for an absolute
+/// path, no support folder or no such file there (the general search then applies, as before).
+pub fn support_file(s: &Session, name: &str) -> Option<String> {
+    // Plain folder and file names only, as `load_source` takes: `..` would climb out of the folder,
+    // and an absolute or rooted name would replace it.
+    use std::path::Component;
+    if !std::path::Path::new(name).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) {
+        return None;
+    }
+    let dir = s.lisp_support_dir()?;
+    let candidates =
+        if std::path::Path::new(name).extension().is_none() { vec![format!("{name}.lsp"), name.to_string()] } else { vec![name.to_string()] };
+    // Stating a candidate on a network path contacts its host: ask first, as `resolve_name_ignoring_case` does.
+    candidates
+        .iter()
+        .map(|c| dir.join(c))
+        .find(|p| crate::file_access::check_read(p).is_ok() && p.is_file())
+        .map(|p| std::path::absolute(&p).unwrap_or(p).to_string_lossy().into_owned())
 }
 
 /// Read the first candidate that exists, trying each exact name first. A module written on Windows
@@ -2095,6 +2127,25 @@ mod case_lookup_tests {
 #[cfg(test)]
 mod budget_tests {
     use super::*;
+
+    #[test]
+    fn autoload_prefers_the_support_folder_file() {
+        let dir = std::env::temp_dir().join(format!("cadcraft-lisp-support-file-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("lazy.lsp"), "").unwrap();
+        let mut s = Session::new();
+        assert_eq!(support_file(&s, "lazy"), None);
+        s.set_lisp_support_dir(Some(dir.clone()));
+        assert_eq!(support_file(&s, "lazy"), Some(dir.join("lazy.lsp").to_string_lossy().into_owned()));
+        assert_eq!(support_file(&s, "other"), None);
+        assert_eq!(support_file(&s, dir.join("lazy.lsp").to_str().unwrap()), None);
+        // A name climbing out of the folder is refused, even when the file it names exists.
+        let outside = dir.with_extension("lsp");
+        std::fs::write(&outside, "").unwrap();
+        assert_eq!(support_file(&s, &format!("../{}", dir.file_name().unwrap().to_string_lossy())), None);
+        let _ = std::fs::remove_file(&outside);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// One 64 KB string occurring many times is charged by its length each time.
     #[test]
