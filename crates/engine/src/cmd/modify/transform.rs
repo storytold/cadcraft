@@ -130,8 +130,7 @@ fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, couple: bool, edit:
             !copy
                 && s.doc()
                     .ok()
-                    .and_then(|d| d.entity(p))
-                    .and_then(|e| d.layer(&e.common.layer))
+                    .and_then(|d| d.entity(p).and_then(|e| d.layer(&e.common.layer)))
                     .is_some_and(|l| l.locked)
         };
         let mut seen: std::collections::HashSet<Handle> = expanded.iter().copied().collect();
