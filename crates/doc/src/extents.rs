@@ -254,6 +254,9 @@ struct Drawn {
     wide: usize,
     /// Whether the last drawn character is one of those wide characters.
     last_wide: bool,
+    /// How far past its advance the last drawn character's ink runs, in stroke units
+    /// (0 for most glyphs; V/W 0.15, Q/a/&/@ 1.0, `1` 0.9, `l` 0.8, `f` 0.1).
+    last_over: f64,
 }
 
 /// What a single-line text value draws, as the fonts read it: a `%%` code is the one character
@@ -266,10 +269,18 @@ fn drawn_text(value: &str) -> Drawn {
     let (mut i, mut drawn) = (0usize, 0usize);
     // The toggles as they stand, and what the characters drawn so far have had.
     let (mut under, mut over) = (false, false);
-    let (mut wide, mut last_wide) = (0usize, false);
+    let (mut wide, mut last_wide, mut last_over) = (0usize, false, 0.0f64);
     let mut note = |ch: char| {
         wide += usize::from(matches!(ch, 'V' | 'W'));
         last_wide = matches!(ch, 'V' | 'W');
+        last_over = match ch {
+            'V' | 'W' => 0.15,
+            'Q' | 'a' | '&' | '@' => 1.0,
+            '1' => 0.9,
+            'l' => 0.8,
+            'f' => 0.1,
+            _ => 0.0,
+        };
     };
     let mut out = Drawn::default();
     while let Some(&c) = chars.get(i) {
@@ -321,7 +332,7 @@ fn drawn_text(value: &str) -> Drawn {
             (out.underlined, out.overlined) = (out.underlined || under, out.overlined || over);
         }
     }
-    Drawn { chars: drawn, wide, last_wide, ..out }
+    Drawn { chars: drawn, wide, last_wide, last_over, ..out }
 }
 
 /// Bounds of a single-line TEXT / ATTDEF / ATTRIB that draws `drawn`, following its
@@ -364,28 +375,24 @@ fn text_box(t: &crate::Text, drawn: Drawn) -> Bounds2 {
     // cutoff as theirs, with no margin, since a box scaled for text that is left alone is
     // enormous.
     let no_width = shaped <= 1e-12;
-    // Aligned text is scaled by span / shaped width, so the narrower the line, the taller it is
-    // drawn. The least width the stroke font gives a line: its narrowest characters are 1 unit
-    // wide on a cap height of 6, with 1.6 units between characters. The height from that width
-    // holds whatever the line is made of, also shrunk into a span shorter than its width.
-    let narrowest = height * wf * (2.6 * len as f64 - 1.6) / 6.0;
-    // The most width it gives one (its widest characters are the 5.85-wide V and W), for the
-    // least height the line can be drawn at.
-    let widest = height * wf * (7.45 * len as f64 - 1.6) / 6.0;
-    // The line's advance and ink's right edge in stroke units (cap height 6, 1.6 between
-    // characters): advances are at most 4.0 a character (5.85 for V/W, ink to 6.0; other
-    // glyphs' ink to 5.0) and at least 1.0. Justification places by the advance; the box
-    // must reach the ink, which can run past it (a V's right stroke ends 0.15 past its
-    // advance), so the placement width and the box's right edge are kept apart.
+    // The line's advance in stroke units (cap height 6, 1.6 between characters): at most
+    // 4.0 a character (5.85 for the wide V/W, counted in `drawn`), at least 1.0.
     let len_u = drawn.chars as f64;
-    let adv_last = if drawn.last_wide { 5.85 } else { 4.0 };
-    let ink_last = if drawn.last_wide { 6.0 } else { 5.0 };
     let adv_hi = 4.0 * (len_u - drawn.wide as f64) + 5.85 * drawn.wide as f64 + 1.6 * (len_u - 1.0).max(0.0);
     let adv_lo = (len_u - drawn.wide as f64) + 5.85 * drawn.wide as f64 + 1.6 * (len_u - 1.0).max(0.0);
-    let ink_hi = adv_hi - adv_last + ink_last;
+    // Aligned text is scaled by span / shaped width, so the narrower the line, the taller it is
+    // drawn. The least and most width the stroke font gives this line (its wide characters
+    // counted at their own 5.85): the heights from those hold whatever the line is made of,
+    // also shrunk into a span shorter than its width.
+    let narrowest = height * wf * adv_lo / 6.0;
+    let widest = height * wf * adv_hi / 6.0;
+    // Justification places by the advance; the box must reach the ink, which can run past
+    // it (a V's right stroke ends 0.15 past its advance), so the placement width and the
+    // box's right edge are kept apart.
+    let ink_hi = adv_hi + drawn.last_over;
     // past the span: the last glyph's ink over its advance, at the span's scale (the least
     // advance gives the largest scale).
-    let past_span = |d: f64| d * (1.0 + (ink_last - adv_last) / adv_lo.max(1e-12));
+    let past_span = |d: f64| d * (1.0 + drawn.last_over / adv_lo.max(1e-12));
     // Width (placement), the ink's right edge from the line's start, the most and least
     // height the line is drawn at, and its direction.
     let (w, right, h, low, rotation) = match (span, second) {
