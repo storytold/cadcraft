@@ -18,7 +18,7 @@ use crate::dxf_ext::{self, DimVal, K};
 
 mod assoc;
 mod blocks;
-mod common;
+pub(crate) mod common;
 #[cfg(test)]
 pub(crate) use common::{attdef_definition_visits, reset_attdef_definition_visits};
 mod ctx;
@@ -38,7 +38,6 @@ pub(crate) use blocks::table_block_entities;
 use ctx::Ctx;
 use entity::entity;
 pub(crate) use header::code_page;
-use sections::tags_for;
 
 struct W {
     t: Vec<Tag>,
@@ -229,19 +228,9 @@ pub const DWG_MAX_LINETYPE_ELEMENTS: usize = 255;
 /// version's (MULTILEADER from 2007), and its linetypes have at most
 /// [`DWG_MAX_LINETYPE_ELEMENTS`] elements.
 pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwritten) {
-    let (mut tags, kept, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true);
-    let mut unwritten = craft_dwg::Unwritten::new();
-    if dwg == Version::R2007 {
-        let omitted = legacy_visualstyles_kept(d, &kept);
-        if omitted != 0 {
-            let mut source = d.clone();
-            std::sync::Arc::make_mut(&mut source.foreign).objects.retain(|object| !legacy_visual_style(object));
-            tags = tags_for(&source, Version::R2000, dwg, false);
-            unwritten.insert("VISUALSTYLE".into(), omitted);
-        }
-    }
+    let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true);
     bridge_markers(&mut tags);
-    (craft_dxf::write_ascii(&tags), unwritten)
+    (craft_dxf::write_ascii(&tags), craft_dwg::Unwritten::new())
 }
 
 /// Version-specific DWG compatibility omissions, counted from the actual saved view.
@@ -258,25 +247,7 @@ pub fn dwg_compat_lost(d: &Drawing, version: Version) -> craft_dwg::Unwritten {
     lost
 }
 
-/// What a DWG keeps of `d` only in part, as notes for the user: one counting the linetypes with
-/// more dash elements than a DWG counts, which it saves with their first
-/// [`DWG_MAX_LINETYPE_ELEMENTS`]. Empty when the DWG keeps every linetype whole.
-pub fn dwg_notes(d: &Drawing) -> Vec<String> {
-    let max = DWG_MAX_LINETYPE_ELEMENTS;
-    if d.linetypes.iter().all(|l| l.pattern.len() <= max) {
-        return Vec::new();
-    }
-    // The writer decides which linetypes the file holds (an xref's own only when a layer uses
-    // them), so it does the counting; the LTYPE table is the same in every DWG version.
-    let (_, _, cut) = sections::tags_kept_for(d, Version::R2000, Version::R2004, false, true);
-    match cut {
-        0 => Vec::new(),
-        1 => vec![format!("DWG: 1 linetype has more than {max} dash elements; only its first {max} were saved.")],
-        n => vec![format!("DWG: {n} linetypes have more than {max} dash elements; only the first {max} of each were saved.")],
-    }
-}
-
-fn legacy_visualstyles_kept(d: &Drawing, kept: &HashSet<cadcraft_doc::Handle>) -> usize {
+fn legacy_visualstyles_kept(d: &Drawing, kept: &std::collections::HashSet<cadcraft_doc::Handle>) -> usize {
     d.foreign.objects.iter().filter(|object| kept.contains(&object.handle) && legacy_visual_style(object)).count()
 }
 
@@ -296,6 +267,24 @@ fn legacy_visual_style(object: &cadcraft_doc::foreign::ForeignObject) -> bool {
         fixed |= matches!(tag.code, 40 | 71);
     }
     fixed
+}
+
+/// What a DWG keeps of `d` only in part, as notes for the user: one counting the linetypes with
+/// more dash elements than a DWG counts, which it saves with their first
+/// [`DWG_MAX_LINETYPE_ELEMENTS`]. Empty when the DWG keeps every linetype whole.
+pub fn dwg_notes(d: &Drawing) -> Vec<String> {
+    let max = DWG_MAX_LINETYPE_ELEMENTS;
+    if d.linetypes.iter().all(|l| l.pattern.len() <= max) {
+        return Vec::new();
+    }
+    // The writer decides which linetypes the file holds (an xref's own only when a layer uses
+    // them), so it does the counting; the LTYPE table is the same in every DWG version.
+    let (_, _, cut) = sections::tags_kept_for(d, Version::R2000, Version::R2004, false, true);
+    match cut {
+        0 => Vec::new(),
+        1 => vec![format!("DWG: 1 linetype has more than {max} dash elements; only its first {max} were saved.")],
+        n => vec![format!("DWG: {n} linetypes have more than {max} dash elements; only the first {max} of each were saved.")],
+    }
 }
 
 /// Proxy type names and lookup-parameter subclass names must match the bridge reader's spelling.

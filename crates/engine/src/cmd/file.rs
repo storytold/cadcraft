@@ -1238,9 +1238,9 @@ const DWG_WRITES: [&str; 1] = ["OLE2FRAME"];
 
 /// [`not_saved`] for a file saved as `version`. From 2013 on, a 3D solid, region or body the data
 /// store has a record for keeps its geometry and is not counted; neither are [`DWG_WRITES`], nor
-/// another program's proxy entity whose class the file names: the DWG writes it with that class.
-/// Before 2013, or when its group 91 names no class of the file, the DWG leaves the proxy out and
-/// it is counted.
+/// another program's proxy entity whose class the file names, from 2013 on: the DWG writes it
+/// with that class. Before 2013 the pinned bridge leaves it out, so it is counted then; when
+/// its group 91 names no class of the file, the DWG leaves the proxy out at every version.
 pub fn not_saved_as(d: &Drawing, version: Version) -> std::collections::BTreeMap<String, usize> {
     let mut out: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     let stored = if version >= Version::R2013 { d.foreign.data_store_entities() } else { Default::default() };
@@ -1267,7 +1267,8 @@ pub fn not_saved_as(d: &Drawing, version: Version) -> std::collections::BTreeMap
         }
     }
     // Another program's proxy objects (in the OBJECTS section) follow the same rule as its proxy
-    // entities: the DWG writer leaves them out before 2013, or when their class can't be named.
+    // entities: kept with a nameable class from 2013, left out (and counted) when their class
+    // can't be named, and counted before 2013 while the pinned bridge still drops them there.
     for o in d.foreign.objects.iter().filter(|o| o.kind.eq_ignore_ascii_case("ACAD_PROXY_OBJECT")) {
         if version < Version::R2013 || d.foreign.proxy_class(&o.tags).is_none() {
             let n = out.entry("ACAD_PROXY_OBJECT".to_string()).or_insert(0);
