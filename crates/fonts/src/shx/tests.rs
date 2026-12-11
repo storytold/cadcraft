@@ -357,15 +357,55 @@ fn text_metrics_follow_the_font() {
         let sh = crate::shape_line(&f, s, h, 0.8, 0.2);
         assert!((sh.width - crate::text_width(&f, s, h, 0.8)).abs() < 1e-9, "{s}");
     }
-    // Placement: centred text sits on the alignment point by the font's own width.
+    // Placement: centred text has its ink centred on the alignment point. AutoCAD justifies SHX
+    // text to the right edge of its ink, not to the last pen advance: "AB" spans 0..5 (B's ink
+    // ends 4 units, 2 world units, into its advance of 3), so it starts at 7.5, not at 7.
     let p = TextParams { h: crate::Align::Center, align_pt: Some(Vec2::new(10.0, 0.0)), ..TextParams::new(Vec2::ZERO, h) };
-    let (_, bb) = crate::place(&f, "AB", &p);
-    assert!((bb.center().x - 10.0).abs() < 1e-9 && (bb.width() - 6.0).abs() < 1e-9);
+    let (sh, _) = crate::place(&f, "AB", &p);
+    let (lo, hi) = sh.strokes.iter().flatten().fold((f64::MAX, f64::MIN), |(a, b), q| (a.min(q.x), b.max(q.x)));
+    assert!((f64::midpoint(lo, hi) - 10.0).abs() < 1e-9 && (hi - lo - 5.0).abs() < 1e-9, "{lo} {hi}");
+    let start = crate::baseline_start(&f, "AB", &p);
+    assert!((start.x - 7.5).abs() < 1e-9, "{start:?}");
+    // Right-justified: the ink ends on the alignment point.
+    let pr = TextParams { h: crate::Align::Right, ..p };
+    assert!((crate::baseline_start(&f, "AB", &pr).x - 5.0).abs() < 1e-9);
     // MTEXT with the style's SHX font, and its \U+ escape.
     let mp = crate::MTextParams { font: f.clone(), ..crate::MTextParams::new(Vec2::ZERO, h) };
     let m = crate::layout_mtext_with("\\U+0041B", &mp);
     assert_eq!(m.lines, vec!["AB".to_string()]);
     assert_eq!(crate::space_width(&f, h, 1.0), 3.0);
+}
+
+/// A font whose glyphs keep a left bearing, as AutoCAD's romans.shx does: "1" draws its ink 6..11
+/// of a 20-unit advance, "7" 3..17 (Hershey Roman Simplex, cap 21).
+const LEFT_BEARING_FONT: &str = "\
+;; CADCraft test font with left bearings (written for the tests)
+*0,4,cadcraft bearing test
+21,7,0,0
+*49,16,c49
+2,8,(6,0),1,8,(0,21),8,(5,0),2,8,(9,-21),0
+*55,16,c55
+2,8,(3,21),1,8,(14,0),8,(-10,-21),2,8,(13,0),0
+";
+
+#[test]
+fn centred_shx_text_centres_its_ink_when_glyphs_keep_a_left_bearing() {
+    // AutoCAD's romans.shx: a centred "1" stores its alignment point 8.5 units (of a 21-unit cap)
+    // from its start, the middle of its ink 6..11; right-justified, 11 (the ink's right edge).
+    reg("cadcraft-test-bearing.shx", LEFT_BEARING_FONT);
+    let f = TextFont::resolve_style("CADCRAFT-TEST-BEARING", "", false);
+    assert!(f.is_shx());
+    let h = 21.0;
+    let at = Vec2::new(100.0, 0.0);
+    for (s, middle, right) in [("1", 8.5, 11.0), ("7", 10.0, 17.0), ("71", 17.0, 31.0)] {
+        for a in [crate::Align::Center, crate::Align::Middle] {
+            let p = TextParams { h: a, align_pt: Some(at), ..TextParams::new(Vec2::ZERO, h) };
+            let start = crate::baseline_start(&f, s, &p);
+            assert!((at.x - start.x - middle).abs() < 1e-9, "{s} {a:?}: {start:?}");
+        }
+        let p = TextParams { h: crate::Align::Right, align_pt: Some(at), ..TextParams::new(Vec2::ZERO, h) };
+        assert!((at.x - crate::baseline_start(&f, s, &p).x - right).abs() < 1e-9, "{s} right");
+    }
 }
 
 #[test]

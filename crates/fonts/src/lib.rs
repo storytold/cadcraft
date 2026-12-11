@@ -625,12 +625,62 @@ fn ink_middle(sh: &Shaped) -> Option<f64> {
     (lo <= hi).then_some(f64::midpoint(lo, hi))
 }
 
+/// The width a justified (or fitted) line spans: for SHX fonts, from its start to the right edge
+/// of its ink, as AutoCAD justifies SHX text (the last character's trailing space, part of its
+/// pen advance, is not counted: in AutoCAD-made drawings a right-justified txt or simplex text
+/// stores its alignment point at its ink's right edge); for other fonts the shaped width, which
+/// already ends there.
+fn justify_width(font: &TextFont, sh: &Shaped) -> f64 {
+    if let TextFont::Shx(t) = font
+        && !t.vertical
+    {
+        let right = sh
+            .strokes
+            .iter()
+            .flatten()
+            .chain(sh.glyphs.iter().flatten().flatten())
+            .map(|q| q.x)
+            .filter(|x| x.is_finite())
+            .fold(f64::NEG_INFINITY, f64::max);
+        if right.is_finite() && right > 0.0 {
+            return right;
+        }
+    }
+    sh.width
+}
+
+/// Where a centred line's middle is, from its start: for SHX fonts the middle of its ink, as
+/// AutoCAD centres SHX text. That is half of [`justify_width`] when the ink starts at the pen
+/// origin (txt, simplex), but not with a font whose glyphs keep a left bearing: AutoCAD's
+/// romans.shx centres "1" (ink 6..11 of a 20-unit advance) on 8.5 units from its start, the
+/// middle of its ink, where half the start-to-ink-right width would be 5.5 (as the justified
+/// romans texts in Autodesk's sample drawings store them). Other fonts: half the shaped width.
+fn justify_middle(font: &TextFont, sh: &Shaped) -> f64 {
+    let right = justify_width(font, sh);
+    if let TextFont::Shx(t) = font
+        && !t.vertical
+    {
+        let left = sh
+            .strokes
+            .iter()
+            .flatten()
+            .chain(sh.glyphs.iter().flatten().flatten())
+            .map(|q| q.x)
+            .filter(|x| x.is_finite())
+            .fold(f64::INFINITY, f64::min);
+        if left.is_finite() && left >= 0.0 && left < right {
+            return f64::midpoint(left, right);
+        }
+    }
+    right / 2.0
+}
+
 /// The offset of a line's baseline start from its alignment point, for justification `h`/`v`.
 fn justify_offset(font: &TextFont, sh: &Shaped, height: f64, h: Align, v: VAlign) -> Vec2 {
     let dx = match h {
         Align::Left | Align::Aligned | Align::Fit => 0.0,
-        Align::Center | Align::Middle => -sh.width / 2.0,
-        Align::Right => -sh.width,
+        Align::Center | Align::Middle => -justify_middle(font, sh),
+        Align::Right => -justify_width(font, sh),
     };
     let dy = match (h, v) {
         (Align::Middle, _) => -ink_middle(sh).unwrap_or(height / 2.0),
@@ -675,7 +725,7 @@ pub fn fit_params(font: &TextFont, s: &str, p: &TextParams) -> TextParams {
     }
     fitted.rotation = p.insert.angle_to(second);
     let height = if p.height > 0.0 && p.height.is_finite() { p.height } else { 1.0 };
-    let width = shape_line_dir(font, s, height, p.width_factor, p.oblique, TEXT_BASE_RTL).width;
+    let width = justify_width(font, &shape_line_dir(font, s, height, p.width_factor, p.oblique, TEXT_BASE_RTL));
     if width.is_finite() && width > 1e-12 {
         let scale = distance / width;
         if p.h == Align::Aligned {
