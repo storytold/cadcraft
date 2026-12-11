@@ -1140,6 +1140,20 @@ fn insert_built(
     max_prims: usize,
     on_reach: Option<Box<dyn Fn(&Entity)>>,
 ) -> (usize, usize, bool) {
+    insert_built_within(d, e, ins, opts, max_prims, on_reach, None)
+}
+
+/// [`insert_built`] with `shared`, if given, as the build's shared block-expansion count (the
+/// build stops once it reaches [`MAX_BLOCK_EXPANSION`]).
+fn insert_built_within(
+    d: &Drawing,
+    e: &Entity,
+    ins: &cadcraft_doc::Insert,
+    opts: &Options,
+    max_prims: usize,
+    on_reach: Option<Box<dyn Fn(&Entity)>>,
+    shared: Option<&std::sync::atomic::AtomicUsize>,
+) -> (usize, usize, bool) {
     let (points, prims, dashes) =
         (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
     let loops = std::sync::OnceLock::new();
@@ -1149,7 +1163,7 @@ fn insert_built(
         plotting: false,
         styles: None,
         named: None,
-        shared_budget: None,
+        shared_budget: shared,
         transparency: 0,
         points: &points,
         max_points: MAX_DISPLAY_POINTS,
@@ -1207,8 +1221,8 @@ fn a_cancelled_build_stops_visiting_a_block_before_it_culls() {
     }
 }
 
-/// A build cancelled while a copy is being built stops at the next object, or at the next copy,
-/// without setting it up; and the stop skips what an expansion-budget stop finishes: the clip of
+/// A build cancelled while a copy is being built stops at the next object, or at the end of the
+/// copy, without finishing it; and the stop skips what an expansion-budget stop finishes: the clip of
 /// the copy, its frame and the reference's attributes.
 #[test]
 fn a_build_cancelled_inside_a_copy_stops_there() {
@@ -1233,22 +1247,79 @@ fn a_build_cancelled_inside_a_copy_stops_there() {
     // Cancelled at the last object of the first copy: the copy is whole (11 charges); the next
     // copy is not charged or set up.
     assert_eq!(built(10, false, false), (11, 0, false), "a build cancelled at the last object goes on to the next copy");
-    let (visits, drawn, _) = built(10, true, false);
-    assert!(drawn > 0, "the copy whole before the cancel keeps its frame");
-    assert_eq!(visits, 11, "a clipped build cancelled at the last object goes on to the next copy");
+    // A clipped copy cancelled at its last object is not finished either: no clip, frame or
+    // attribute, and its part's charges are left out.
+    assert_eq!(built(10, true, true), (1, 0, false), "a clipped build cancelled at the last object finishes no copy");
 }
 
-/// A budget stop (here the primitive budget, through `expand`) inside a clipped copy still finishes
-/// it: what the copy drew before the budget ran out is kept (clipped and appended), with the frame and the reference's attributes,
-/// and the list is truncated. Unlike a cancel, which discards the list (#3898).
+/// A budget stop inside a clipped copy still finishes it, unlike a cancel, which discards the
+/// list (#3898). Here the primitive budget runs out: what the copy drew before is clipped and
+/// kept, and no further copy is visited.
 #[test]
 fn a_budget_stop_inside_a_clipped_copy_keeps_what_it_drew() {
     // Ten lines inside the window, XCLIP boundary around it, room for 3 primitives.
     let (d, e, ins) = fifty_copies(10, 5.0, true, false);
     let (expanded, drawn, truncated) = insert_built(&d, &e, &ins, &cancel_flag(false), 3, None);
     assert!(truncated, "the budget is spent");
-    assert!(drawn >= 3, "what the copy drew before the budget ran out is kept: {drawn} drawn");
-    assert!(expanded < 50 * 11, "the stop ends the copies: {expanded} visits");
+    // The same objects with room for one line: what one clipped line is worth in `drawn`.
+    let (one, one_drawn, _) = insert_built(&d, &e, &ins, &cancel_flag(false), 1, None);
+    assert!(one_drawn > 0 && one < expanded, "one line is kept: {one_drawn} drawn in {one} visits");
+    assert_eq!(drawn, 3 * one_drawn, "all three lines survive the clip, not one of them");
+    // The copy, three drawn objects and the object the budget refused: the stop ends the copy
+    // loop, so no sixth visit is charged for a second copy.
+    assert_eq!(expanded, 5, "the stop ends the copies");
+}
+
+/// A stop on the block-expansion limit, with the primitive budget unspent, still finishes a
+/// clipped copy: its XCLIP frame and the reference's attributes are drawn (#3898).
+#[test]
+fn an_expansion_stop_inside_a_clipped_copy_keeps_its_frame_and_attribute() {
+    let built = |clipped, attribute| {
+        let (d, e, ins) = fifty_copies(10, 5.0, clipped, attribute);
+        // Five charges are left: the copy, four objects, and the fifth is refused.
+        let shared = std::sync::atomic::AtomicUsize::new(MAX_BLOCK_EXPANSION - 5);
+        insert_built_within(&d, &e, &ins, &cancel_flag(false), MAX_DISPLAY_PRIMS, None, Some(&shared))
+    };
+    let (_, lines, truncated) = built(false, false);
+    assert!(truncated && lines > 0, "the limit is spent after some lines: {lines} drawn");
+    let (_, framed, _) = built(true, false);
+    assert!(framed > lines, "the clipped copy draws its frame: {framed} drawn, {lines} without it");
+    let (_, attributed, _) = built(true, true);
+    assert!(attributed > framed, "the reference's attribute is drawn: {attributed} drawn, {framed} without it");
+}
+
+/// A build cancelled during the last object of a copy, a nested reference that ends at its own
+/// check, finishes no copy either: nothing of the clip, the frame or the attributes is drawn
+/// (#3898).
+#[test]
+fn a_build_cancelled_inside_a_last_nested_reference_finishes_no_copy() {
+    let built = |at: u64, clipped: bool, attribute: bool| {
+        let (mut d, e, ins) = fifty_copies(3, 5.0, clipped, attribute);
+        let mut outer = (*d.blocks["B"]).clone();
+        outer.entities.push(block_entity(4, Common::default(), insert_of("N")));
+        d.blocks.insert("B".into(), std::sync::Arc::new(outer));
+        let mut inner = cadcraft_doc::Block::new("N");
+        inner.entities.push(block_line(100, Vec2::new(2.0, 5.0), Vec2::new(2.5, 5.0)));
+        d.blocks.insert("N".into(), std::sync::Arc::new(inner));
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let opts = Options { cancel: Some(flag.clone()), ..Default::default() };
+        let hook: Box<dyn Fn(&Entity)> = Box::new(move |e| {
+            if e.handle.0 == at {
+                flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+        insert_built(&d, &e, &ins, &opts, MAX_DISPLAY_PRIMS, Some(hook))
+    };
+    // Uncancelled (no object has handle 0): the copies draw lines, frames and attributes.
+    let (whole, drawn, _) = built(0, true, true);
+    assert!(drawn > 0 && whole > 7, "a build that goes on draws: {drawn} drawn in {whole} visits");
+    // Cancelled at the nested line, the last thing the first copy visits. Unclipped, the copy, three
+    // lines, the nested reference, its copy and its line are charged, and the next copy is not. A
+    // clipped copy is not finished: its part's charges and drawing are left out.
+    assert_eq!(built(100, false, false).0, 7, "the next copy is not visited");
+    for attribute in [true, false] {
+        assert_eq!(built(100, true, attribute), (1, 0, false), "the cancelled clipped copy is not clipped or framed (attribute {attribute})");
+    }
 }
 
 /// Linetype text that the build does not draw (text or linetypes off in the options) keeps nothing

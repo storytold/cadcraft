@@ -162,6 +162,11 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
                     }
                     entity(target, &sub, be);
                 }
+                // A cancel that came during the last object (a nested reference ends at its own
+                // check and returns here) finishes no copy either: no clip, frame or attributes.
+                if target.opts.cancelled() {
+                    return;
+                }
                 if let (Some(part), Some((region, inverted))) = (part, &clip) {
                     b.list.expanded = part.list.expanded;
                     b.list.truncated |= part.list.truncated;
