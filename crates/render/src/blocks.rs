@@ -101,6 +101,11 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
     if ctx.depth >= cadcraft_doc::MAX_BLOCK_DEPTH {
         return;
     }
+    // A cancelled build draws nothing more, not even the reference's attributes (its list is
+    // discarded).
+    if b.opts.cancelled() {
+        return;
+    }
     if let Some(blk) = ctx.d.block(&ins.block) {
         // ATTMODE (ATTDISP) for the block's constant attributes, as for its other attributes.
         let attmode = ctx.d.header.i64("ATTMODE", 1);
@@ -111,6 +116,11 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
         let rows = ins.rows.clamp(1, 10_000);
         'copies: for r in 0..rows {
             for c in 0..cols {
+                // Before the copy is set up (its transform, XCLIP region and part): a block with
+                // no objects never reaches the check on its objects below.
+                if b.opts.cancelled() {
+                    return;
+                }
                 if !b.expand() {
                     break 'copies;
                 }
@@ -123,15 +133,15 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
                 let target = part.as_mut().unwrap_or(&mut *b);
                 let mut stop = false;
                 for be in blk.entities.iter() {
+                    // A cancelled build ends the reference here, before the cull reads geometry
+                    // (a spline's control points) and without the clip, the frame and the
+                    // attributes below, unlike an expansion-budget stop, which finishes them.
+                    if target.opts.cancelled() {
+                        return;
+                    }
                     // Every visit is charged, drawn or not, so a block of definitions can't make
                     // the copies loop free.
                     if !target.expand() {
-                        stop = true;
-                        break;
-                    }
-                    // A cancelled build draws nothing more: stop before the cull reads geometry
-                    // (a spline's control points) for each of the copies and objects left.
-                    if target.opts.cancelled() {
                         stop = true;
                         break;
                     }

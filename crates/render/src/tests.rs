@@ -1105,52 +1105,150 @@ fn spline_stroke_points(with_spline: bool, knots: &[f64]) -> usize {
     viewport_point_count(&d, &paper, &Options::default(), false)
 }
 
-/// Once the build is cancelled, a block's remaining copies and objects are not visited: each
-/// would read its geometry for the cull (a spline's control points) for a list the caller
-/// discards. Calls `insert` directly, since `entity` stops a cancelled build before it.
-#[test]
-fn a_cancelled_build_stops_visiting_a_block_before_it_culls() {
+/// A reference to a block of `objects` lines, 50 copies of it, for the cancellation tests: the
+/// lines lie at `y` (100: outside the 0..10 window the cull uses, 5: inside it), `clipped` gives
+/// the reference an XCLIP boundary (so each copy has a clip region and a frame) and `attribute`
+/// an attribute.
+fn fifty_copies(objects: u64, y: f64, clipped: bool, attribute: bool) -> (Drawing, Entity, cadcraft_doc::Insert) {
     let mut d = Drawing::new_imperial();
     let mut blk = cadcraft_doc::Block::new("B");
-    for i in 0..10u64 {
-        blk.entities.push(block_line(i + 1, Vec2::new(100.0 + i as f64, 100.0), Vec2::new(101.0 + i as f64, 100.0)));
+    for i in 0..objects {
+        blk.entities.push(block_line(i + 1, Vec2::new(1.0 + i as f64 * 0.1, y), Vec2::new(1.05 + i as f64 * 0.1, y)));
     }
     d.blocks.insert("B".into(), std::sync::Arc::new(blk));
     let EntityKind::Insert(mut ins) = insert_of("B") else { panic!("an insert") };
     (ins.cols, ins.col_spacing) = (50, 1.0);
+    if attribute {
+        ins.attribs.push(attrib("TAG"));
+    }
+    if clipped {
+        ins.clip = Some(cadcraft_doc::ClipBoundary::new(vec![Vec2::new(-1.0, -1.0), Vec2::new(10.0, 10.0)]));
+    }
     let e = block_entity(99, Common::default(), EntityKind::Insert(ins.clone()));
-    let visits = |opts: &Options| {
-        let (points, prims, dashes) =
-            (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
-        let loops = std::sync::OnceLock::new();
-        let mut b = Builder {
-            list: DisplayList::default(),
-            opts,
-            plotting: false,
-            styles: None,
-            named: None,
-            shared_budget: None,
-            transparency: 0,
-            points: &points,
-            max_points: MAX_DISPLAY_POINTS,
-            prims: &prims,
-            max_prims: MAX_DISPLAY_PRIMS,
-            dashes: &dashes,
-            max_dashes: MAX_DASH_ELEMENTS,
-            loops: &loops,
-            fade: None,
-        };
-        let window = Bounds2::from_points([Vec2::new(0.0, 0.0), Vec2::new(10.0, 10.0)]);
-        let cull = Cull::new(&d, window, &Mat3::IDENTITY);
-        let ctx = Ctx { cull: Some(&cull), ..crate::pipeline::top_ctx(&d, Mat3::IDENTITY, cadcraft_doc::Handle(99), &[], &[]) };
-        let ink = Ink { rgb: cadcraft_color::Rgb(255, 255, 255), aci7: true, aci: 7 };
-        crate::blocks::insert(&mut b, &ctx, &e, &ins, ink, 0);
-        b.list.expanded
+    (d, e, ins)
+}
+
+/// What `insert` of `ins` builds in a build with `opts`, room for `max_prims` primitives and
+/// culling to the window 0..10, with `on_reach` called for each object the cull is asked about.
+/// Calls `insert` directly, since `entity` stops a cancelled build before it. Returns the visits
+/// charged, what was drawn (primitives, vertices and texts) and whether the list is truncated.
+fn insert_built(
+    d: &Drawing,
+    e: &Entity,
+    ins: &cadcraft_doc::Insert,
+    opts: &Options,
+    max_prims: usize,
+    on_reach: Option<Box<dyn Fn(&Entity)>>,
+) -> (usize, usize, bool) {
+    let (points, prims, dashes) =
+        (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+    let loops = std::sync::OnceLock::new();
+    let mut b = Builder {
+        list: DisplayList::default(),
+        opts,
+        plotting: false,
+        styles: None,
+        named: None,
+        shared_budget: None,
+        transparency: 0,
+        points: &points,
+        max_points: MAX_DISPLAY_POINTS,
+        prims: &prims,
+        max_prims,
+        dashes: &dashes,
+        max_dashes: MAX_DASH_ELEMENTS,
+        loops: &loops,
+        fade: None,
     };
-    let whole = visits(&Options::default());
-    assert_eq!(whole, 50 * 11, "every copy and object is visited when the build goes on");
-    let cancelled = Options { cancel: Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true))), ..Default::default() };
-    assert!(visits(&cancelled) < whole, "a cancelled build goes on visiting the block");
+    let window = Bounds2::from_points([Vec2::new(0.0, 0.0), Vec2::new(10.0, 10.0)]);
+    let mut cull = Cull::new(d, window, &Mat3::IDENTITY);
+    cull.reach_hook = on_reach;
+    let ctx = Ctx { cull: Some(&cull), ..crate::pipeline::top_ctx(d, Mat3::IDENTITY, cadcraft_doc::Handle(99), &[], &[]) };
+    let ink = Ink { rgb: cadcraft_color::Rgb(255, 255, 255), aci7: true, aci: 7 };
+    crate::blocks::insert(&mut b, &ctx, e, ins, ink, 0);
+    (b.list.expanded, b.list.prims.len() + b.list.verts.len() + b.list.texts.len(), b.list.truncated)
+}
+
+fn cancel_flag(set: bool) -> Options {
+    Options { cancel: set.then(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true))), ..Default::default() }
+}
+
+/// A build that is already cancelled does no work for a block reference (#3898): it does not
+/// visit the first copy, set up a copy (its XCLIP region and frame) or ask the cull about an
+/// object, whether the block holds objects or none (an empty block never reaches a check made on
+/// its objects), and it draws no attribute of the reference.
+#[test]
+fn a_cancelled_build_stops_visiting_a_block_before_it_culls() {
+    let built =
+        |d: &Drawing, e: &Entity, ins: &cadcraft_doc::Insert, cancelled| insert_built(d, e, ins, &cancel_flag(cancelled), MAX_DISPLAY_PRIMS, None);
+    // A build that goes on charges every copy and object, and draws each copy's XCLIP frame and
+    // the attribute.
+    let (d, e, ins) = fifty_copies(10, 100.0, false, false);
+    assert_eq!(built(&d, &e, &ins, false), (50 * 11, 0, false), "every copy and object is visited when the build goes on");
+    let (d, e, ins) = fifty_copies(0, 100.0, false, false);
+    assert_eq!(built(&d, &e, &ins, false), (50, 0, false), "every copy of an empty block is visited when the build goes on");
+    let (d, e, ins) = fifty_copies(0, 100.0, true, false);
+    assert!(built(&d, &e, &ins, false).1 > 0, "a clipped copy draws its frame when the build goes on");
+    let (d, e, ins) = fifty_copies(0, 100.0, false, true);
+    assert!(built(&d, &e, &ins, false).1 > 0, "the attribute of a reference is drawn when the build goes on");
+    // A reference whose block is not defined has no copies, only its attribute.
+    let (d, e, mut undefined) = fifty_copies(0, 100.0, false, true);
+    undefined.block = "NO_SUCH_BLOCK".into();
+    assert!(built(&d, &e, &undefined, false).1 > 0, "the attribute of a reference to no block is drawn when the build goes on");
+    // A cancelled one stops before the first copy: there is no second copy or second object.
+    assert_eq!(built(&d, &e, &undefined, true), (0, 0, false), "a cancelled build draws the attribute of a reference to no block");
+    for (objects, clipped, attribute) in [(10, false, false), (10, true, true), (0, false, false), (0, true, false), (0, false, true)] {
+        let (d, e, ins) = fifty_copies(objects, 100.0, clipped, attribute);
+        assert_eq!(
+            built(&d, &e, &ins, true),
+            (0, 0, false),
+            "a cancelled build of {objects} objects (clipped: {clipped}, attribute: {attribute}) goes on"
+        );
+    }
+}
+
+/// A build cancelled while a copy is being built stops at the next object, or at the next copy,
+/// without setting it up; and the stop skips what an expansion-budget stop finishes: the clip of
+/// the copy, its frame and the reference's attributes.
+#[test]
+fn a_build_cancelled_inside_a_copy_stops_there() {
+    // Cancelled when the cull is asked about the object of handle `at` (the lines have handles 1
+    // to 10): the visits are the 50 copies' and objects' charges up to the stop.
+    let built = |at: u64, clipped: bool, attribute: bool| {
+        let (d, e, ins) = fifty_copies(10, 100.0, clipped, attribute);
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let opts = Options { cancel: Some(flag.clone()), ..Default::default() };
+        let hook: Box<dyn Fn(&Entity)> = Box::new(move |e| {
+            if e.handle.0 == at {
+                flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+        insert_built(&d, &e, &ins, &opts, MAX_DISPLAY_PRIMS, Some(hook))
+    };
+    // Cancelled at the first object of the first copy: the copy's charge and that object's, then
+    // the next object's check ends the reference. A clipped copy's objects are charged to its own
+    // part, which the stop leaves out with the XCLIP frame and the attribute.
+    assert_eq!(built(1, true, true), (1, 0, false), "a build cancelled at an object goes on to the next object, or finishes the clip");
+    assert_eq!(built(1, false, false), (2, 0, false), "a build cancelled at an object goes on to the next object");
+    // Cancelled at the last object of the first copy: the copy is whole (11 charges); the next
+    // copy is not charged or set up.
+    assert_eq!(built(10, false, false), (11, 0, false), "a build cancelled at the last object goes on to the next copy");
+    let (visits, drawn, _) = built(10, true, false);
+    assert!(drawn > 0, "the copy whole before the cancel keeps its frame");
+    assert_eq!(visits, 11, "a clipped build cancelled at the last object goes on to the next copy");
+}
+
+/// A budget stop (here the primitive budget, through `expand`) inside a clipped copy still finishes
+/// it: what the copy drew before the budget ran out is kept (clipped and appended), with the frame and the reference's attributes,
+/// and the list is truncated. Unlike a cancel, which discards the list (#3898).
+#[test]
+fn a_budget_stop_inside_a_clipped_copy_keeps_what_it_drew() {
+    // Ten lines inside the window, XCLIP boundary around it, room for 3 primitives.
+    let (d, e, ins) = fifty_copies(10, 5.0, true, false);
+    let (expanded, drawn, truncated) = insert_built(&d, &e, &ins, &cancel_flag(false), 3, None);
+    assert!(truncated, "the budget is spent");
+    assert!(drawn >= 3, "what the copy drew before the budget ran out is kept: {drawn} drawn");
+    assert!(expanded < 50 * 11, "the stop ends the copies: {expanded} visits");
 }
 
 /// Linetype text that the build does not draw (text or linetypes off in the options) keeps nothing

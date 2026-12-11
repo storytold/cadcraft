@@ -185,6 +185,9 @@ impl Fade {
 /// drawn as before, a nested reference having its own shapes culled in turn; an object it can't
 /// measure is built.
 struct Cull<'a> {
+    /// Called with each object [`Cull::reaches`] is asked about: a test cancels the build from it.
+    #[cfg(test)]
+    reach_hook: Option<Box<dyn Fn(&Entity)>>,
     d: &'a Drawing,
     /// `None` culls nothing: an empty window, or one whose corners overflow in the target space.
     win: Option<Bounds2>,
@@ -240,7 +243,14 @@ impl<'a> Cull<'a> {
     fn with(d: &'a Drawing, win: Bounds2, xf: &Mat3, decorated_linetypes: bool) -> Self {
         let corners = win.corners().map(|c| xf.apply(c));
         let win = (!win.is_empty() && corners.iter().all(|c| c.is_finite())).then(|| Bounds2::from_points(corners));
-        Cull { d, win, blocks: std::cell::RefCell::new(Default::default()), decorated_linetypes }
+        Cull {
+            #[cfg(test)]
+            reach_hook: None,
+            d,
+            win,
+            blocks: std::cell::RefCell::new(Default::default()),
+            decorated_linetypes,
+        }
     }
 
     /// The box of what `e` draws at nesting depth `depth` ([`cadcraft_doc::entity_bounds`]).
@@ -252,6 +262,10 @@ impl<'a> Cull<'a> {
     /// for a plain shape (or a spline, by its control points) whose box is known and, mapped whole
     /// through `xf`, misses it.
     fn reaches(&self, e: &Entity, xf: &Mat3, depth: usize) -> bool {
+        #[cfg(test)]
+        if let Some(hook) = &self.reach_hook {
+            hook(e);
+        }
         let Some(win) = self.win else { return true };
         let eb = match &e.kind {
             // Its control points' box, which holds the curve of a spline without weights whose knots
