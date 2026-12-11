@@ -163,6 +163,7 @@ mod options_profile;
 mod osnap_opened_drawings;
 mod overkill;
 mod parallel_display_list;
+mod paste_image;
 mod pedit_heights;
 mod pedit_multiple;
 mod pedit_splinedit;

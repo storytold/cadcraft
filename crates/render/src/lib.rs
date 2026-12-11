@@ -158,7 +158,7 @@ struct Builder<'a> {
     fade: Option<&'a Fade>,
     /// The picture key of each OLE object met so far by this builder, by the address of its tags: a key hashes the whole
     /// object, and the entities of a block are the same ones in every copy of it.
-    ole_keys: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<usize, Option<cadcraft_doc::OleKey>>>>,
+    ole_keys: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<(usize, usize, usize), Option<cadcraft_doc::OleKey>>>>,
 }
 
 /// While a reference is edited in place (REFEDIT), everything outside the working set is drawn
