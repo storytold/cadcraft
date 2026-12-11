@@ -13,7 +13,7 @@ fn written_fit(drawing: &Drawing, tag: &str) -> (f64, f64) {
     for pair in lines.chunks(2) {
         let (code, value) = (&pair[0], &pair[1]);
         if code == "0" {
-            attrib = value == "ATTRIB";
+            attrib = value == "ATTRIB" || value == "ATTDEF";
             if attrib {
                 records.push(Vec::new());
             }
@@ -48,4 +48,23 @@ fn editing_a_fit_string_to_a_siblings_text_remeasures() {
     assert!((changed - 0.6).abs() > 0.05, "editing OLD to the sibling's text kept width factor {changed}");
     let (_, sibling) = written_fit(&drawing, "NEW");
     assert!((sibling - 0.6).abs() < 1e-9, "the untouched sibling width factor became {sibling}");
+}
+
+/// `CHANGE` can rename a definition from `OLD` to `old` without editing its text. Those tags are
+/// the same attribute, so a Fit definition keeps the width factor it was read with.
+#[test]
+fn a_case_only_tag_edit_keeps_the_fit_width_factor() {
+    let dxf = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n\
+         0\nATTDEF\n5\n11\n8\n0\n10\n100\n20\n15\n30\n0\n40\n2.5\n1\nFITTED\n41\n0.6\n3\nPrompt\n2\nOLD\n70\n0\n72\n5\n11\n130\n21\n15\n31\n0\n\
+         0\nENDSEC\n0\nEOF\n";
+    let mut drawing = read_dxf(dxf.as_bytes()).unwrap();
+    let handle = drawing.model.iter().find(|e| matches!(e.kind, EntityKind::AttDef(_))).unwrap().handle;
+    drawing
+        .modify_entity(handle, |entity| {
+            let EntityKind::AttDef(def) = &mut entity.kind else { panic!("attdef") };
+            def.tag = "old".into();
+        })
+        .unwrap();
+    let (_, width) = written_fit(&drawing, "old");
+    assert!((width - 0.6).abs() < 1e-9, "a case-only tag edit remeasured the width factor to {width}");
 }

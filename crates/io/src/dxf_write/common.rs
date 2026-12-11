@@ -515,10 +515,14 @@ fn endpoint_gap(original: &Text, current: &Text) -> f64 {
 /// `Some(None)` when this tag has no record, or its nearest record is this attribute with a new
 /// string. The text is measured again, and a sibling that now reads the same is not used.
 /// `Some(Some(height))` when a record of this tag still fits, scaled with the endpoint distance.
+/// A nonempty text matches its tag ignoring ASCII case, as [`cadcraft_doc::TagKey`] does: changing
+/// `OLD` to `old` is not a new attribute. An empty definition is drawn as its tag, so that match
+/// stays case-sensitive.
 fn tagged_fit_height(d: &Drawing, t: &Text, tag: &str, source: (cadcraft_doc::Handle, usize)) -> Option<Option<f64>> {
     let texts = d.foreign.text_fits.get(&source.0)?;
     let labels = d.foreign.text_fit_labels.get(&source.0).filter(|labels| labels.len() == texts.len())?;
-    let mut hits: Vec<usize> = labels.iter().enumerate().filter(|(_, label)| label.as_str() == tag).map(|(i, _)| i).collect();
+    let same_tag = |label: &str| if t.value.is_empty() { label == tag } else { label.eq_ignore_ascii_case(tag) };
+    let mut hits: Vec<usize> = labels.iter().enumerate().filter(|(_, label)| same_tag(label)).map(|(i, _)| i).collect();
     if hits.is_empty() {
         return Some(None);
     }
