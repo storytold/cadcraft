@@ -56,6 +56,7 @@ pub const PROFILE_VARS: &[&str] = &[
     "MAXARRAY",
     "MEASUREINIT",
     "QNEWTEMPLATE",
+    "DIMLAYER",
 ];
 
 /// The most profile entries [`restore`] reads (a saved profile is untrusted input).
@@ -180,6 +181,7 @@ pub fn reset(s: &mut Session) {
     st.pickstyle = d.pickstyle;
     st.measureinit = d.measureinit;
     st.qnewtemplate = d.qnewtemplate;
+    st.dimlayer = d.dimlayer;
 }
 
 fn run_options(s: &mut Session, p: &Value) -> Result<Value> {
