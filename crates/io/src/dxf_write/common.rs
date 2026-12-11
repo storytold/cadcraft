@@ -499,6 +499,46 @@ fn imported_fit_height(d: &Drawing, t: &Text, original: &Text, style: &cadcraft_
     same.then_some(original.height * scale)
 }
 
+/// How far `current`'s endpoints have moved from `original`'s. A missing endpoint sorts last.
+fn endpoint_gap(original: &Text, current: &Text) -> f64 {
+    let (Some(first), Some(second)) = (original.align_pt, current.align_pt) else {
+        return f64::MAX;
+    };
+    let insert = (original.insert.xy() - current.insert.xy()).len();
+    let align = (first.xy() - second.xy()).len();
+    if insert.is_finite() && align.is_finite() { insert + align } else { f64::MAX }
+}
+
+/// The height from the read-time record stored with attribute tag `tag`.
+///
+/// `None` when no tags were stored with the records: the caller looks them up by position.
+/// `Some(None)` when this tag has no record, or its nearest record is this attribute with a new
+/// string. The text is measured again, and a sibling that now reads the same is not used.
+/// `Some(Some(height))` when a record of this tag still fits, scaled with the endpoint distance.
+fn tagged_fit_height(d: &Drawing, t: &Text, tag: &str, source: (cadcraft_doc::Handle, usize)) -> Option<Option<f64>> {
+    let texts = d.foreign.text_fits.get(&source.0)?;
+    let labels = d.foreign.text_fit_labels.get(&source.0).filter(|labels| labels.len() == texts.len())?;
+    let mut hits: Vec<usize> = labels.iter().enumerate().filter(|(_, label)| label.as_str() == tag).map(|(i, _)| i).collect();
+    if hits.is_empty() {
+        return Some(None);
+    }
+    hits.sort_by(|&a, &b| {
+        let gap = |i: usize| texts.get(i).map(|(original, _)| endpoint_gap(original, t)).unwrap_or(f64::MAX);
+        gap(a).partial_cmp(&gap(b)).unwrap_or(std::cmp::Ordering::Equal).then(a.abs_diff(source.1).cmp(&b.abs_diff(source.1)))
+    });
+    // The nearest record of this tag is this attribute. A different string is an edit of it.
+    if let Some((original, style)) = texts.get(hits[0])
+        && original.value != t.value
+    {
+        let mut as_read = t.clone();
+        as_read.value.clone_from(&original.value);
+        if imported_fit_height(d, &as_read, original, style).is_some() {
+            return Some(None);
+        }
+    }
+    Some(hits.into_iter().find_map(|i| texts.get(i).and_then(|(original, style)| imported_fit_height(d, t, original, style))))
+}
+
 /// `attdef_prompt` is `Some` for an ATTDEF (its prompt, which may be empty) and `None` for an ATTRIB.
 pub(super) fn text_tags(
     w: &mut W,
@@ -513,19 +553,23 @@ pub(super) fn text_tags(
         let mut resolved = t.clone();
         // Imported dimensions use the originating font's measurements. A substituted font
         // must not replace them while the fitting inputs still match the read-time snapshot.
-        // The record at the text's own position is its own while no attribute before it was
-        // removed or added, so one that fits it gives the height, scaled where the two points
-        // were moved. Only when that record is another text's are those around it looked at
-        // ([`records_near`]): first for one this text is exactly as, with its two points as far
-        // apart and at the same height, then for one that fits it at another distance.
+        // An attribute is the record stored with its tag. Editing its string to a sibling's text,
+        // the two sharing a span, measures it again (#3927). Plain text has no tag: the record at
+        // its own position comes first, then those around it ([`records_near`]), first one this
+        // text is exactly as and then one that fits at another distance.
         type Record = (Text, std::sync::Arc<cadcraft_doc::TextStyle>);
         let height_from = |(original, style): &Record| imported_fit_height(d, t, original, style);
         let as_now = |(original, _): &&Record| {
             relative_match(original.height, t.height) && imported_fit_scale(original, t).is_some_and(|scale| relative_match(scale, 1.0))
         };
-        let own = d.foreign.text_fits.get(&source.0).and_then(|texts| texts.get(source.1)).and_then(height_from);
-        let around = |unchanged: bool| records_near(d, source)?.filter(|record| !unchanged || as_now(record)).find_map(height_from);
-        let read_height = own.or_else(|| around(true)).or_else(|| around(false));
+        let by_tag = attrib.and_then(|(a, _)| tagged_fit_height(d, t, a.tag.as_str(), source));
+        let read_height = if let Some(height) = by_tag {
+            height
+        } else {
+            let own = d.foreign.text_fits.get(&source.0).and_then(|texts| texts.get(source.1)).and_then(height_from);
+            let around = |unchanged: bool| records_near(d, source)?.filter(|record| !unchanged || as_now(record)).find_map(height_from);
+            own.or_else(|| around(true)).or_else(|| around(false))
+        };
         if let Some(height) = read_height {
             if t.halign == HAlign::Aligned && !t.value.is_empty() {
                 resolved.height = height;
