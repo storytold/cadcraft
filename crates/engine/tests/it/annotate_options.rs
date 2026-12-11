@@ -131,6 +131,14 @@ fn mleader_options_take_effect() {
     let r = Vec2::new(10.0, 8.0).len();
     assert!(near(m.landing.xy(), Vec2::new(r, r) / 2f64.sqrt()), "{:?}", m.landing);
 
+    // A constrained point is the base of the next relative one: `@10,0` from (0,5), where the
+    // second point went, not from (3,4), where it was typed.
+    let mut t = Session::new();
+    t.script("mleader o m 3 f 90 x 0,0 3,4 @10,0 note\n").unwrap();
+    let m = last_mleader(&t);
+    assert!(near(m.leaders[0][1].xy(), Vec2::new(0.0, 5.0)), "{m:?}");
+    assert!(near(m.landing.xy(), Vec2::new(10.0, 5.0)), "{:?}", m.landing);
+
     // Leader type sPline keeps the following input and draws a spline leader.
     s.script("mleader o l p x 0,0 4,4 hi\n").unwrap();
     let m = last_mleader(&s);

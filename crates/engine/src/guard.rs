@@ -173,6 +173,15 @@ impl Interactive for Guarded {
             None
         })
     }
+    fn settings_dialog(&self) -> Option<&'static str> {
+        if self.broken.get().is_some() {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.settings_dialog())).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in prompt"));
+            None
+        })
+    }
     fn array_live(&self) -> Option<crate::ArrayLive> {
         if self.broken.get().is_some() {
             return None;

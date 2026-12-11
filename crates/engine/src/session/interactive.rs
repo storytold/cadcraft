@@ -693,6 +693,12 @@ impl Session {
         self.running.as_ref().and_then(|r| r.machine.text_editor())
     }
 
+    /// The settings dialog the running command waits on ([`Interactive::settings_dialog`]): the
+    /// UI shows it, and answers Enter when it closes.
+    pub fn settings_dialog(&self) -> Option<&'static str> {
+        self.running.as_ref().and_then(|r| r.machine.settings_dialog())
+    }
+
     /// The attribute values the running command asks for in the Edit Attributes dialog
     /// ([`Interactive::attribute_entry`]), stamped with the drawing it runs in and its number in
     /// [`Session::commands_started`]: a dialog draft kept for a cancelled command never belongs

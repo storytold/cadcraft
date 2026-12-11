@@ -389,7 +389,9 @@ fn enable_ime(app: &mut CadApp, ctx: &egui::Context) {
 /// Handle keyboard input destined for the command line (with nothing or the drawing focused).
 /// While Tools ▸ Shortcuts records a key, every key is the recorder's, drawn later in the pass.
 pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
-    if crate::framework::widget_has_keyboard(ctx) || crate::keys::recording(ctx) {
+    // A dialog the running command waits on (QLEADER's Leader Settings) is modal: Enter and Escape
+    // are its OK and Cancel, not the command's Enter and cancel.
+    if crate::framework::widget_has_keyboard(ctx) || crate::keys::recording(ctx) || app.session.settings_dialog().is_some() {
         app.cmd.preedit.clear();
         app.cmd.ime_on = false;
         return;
@@ -412,6 +414,11 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
     }
     options_still_fit(app);
     for ev in events {
+        // An earlier key opened a dialog the command waits on: the rest of the frame's keys are
+        // the dialog's (a second Enter would close it before it is drawn).
+        if app.session.settings_dialog().is_some() {
+            break;
+        }
         app.cmd.forget_stale_first(dyn_frame(app).is_some());
         let space_is_text = app.session.space_is_text(&app.cmd.buffer);
         // The options menu takes the arrows, Enter and Escape; typing closes it.

@@ -186,6 +186,7 @@ mod purge_prompts;
 mod qdim;
 mod qdim_modes;
 mod qleader;
+mod qleader_settings;
 mod query_entities;
 mod quickcalc;
 mod rays_xlines_trim_fillet;

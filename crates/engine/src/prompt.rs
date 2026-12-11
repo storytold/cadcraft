@@ -425,6 +425,11 @@ pub trait Interactive: Send {
     fn attribute_entry(&self) -> Option<AttribEntry> {
         None
     }
+    /// The settings dialog the command waits on, by name (QLEADER's Settings: "qleader"): the UI
+    /// shows it and answers Enter when it closes. Typed answers still work.
+    fn settings_dialog(&self) -> Option<&'static str> {
+        None
+    }
     /// The live parameters of the running array (ARRAYRECT / ARRAYPOLAR), for the array window.
     fn array_live(&self) -> Option<crate::ArrayLive> {
         None
