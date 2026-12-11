@@ -73,30 +73,38 @@ pub(crate) fn expand(s: &Session, hs: Vec<Handle>) -> Vec<Handle> {
                 if !hatch.associative {
                     continue;
                 }
+                let mut seen_src: HashSet<Handle> = HashSet::new();
                 for l in &hatch.loops {
                     for src in &l.sources {
                         hatch_of.entry(*src).or_default().push(e.handle);
-                        let entry = sources_of.entry(e.handle).or_default();
-                        if !entry.contains(src) {
-                            entry.push(*src);
+                        if seen_src.insert(*src) {
+                            sources_of.entry(e.handle).or_default().push(*src);
                         }
                     }
                 }
             }
         }
         if !hatch_of.is_empty() {
+            // Expand each distinct hatch family once, however many of its
+            // boundary objects were picked.
+            let mut families: Vec<Handle> = Vec::new();
+            let mut fam_seen: HashSet<Handle> = HashSet::new();
             for h in &hs {
-                let mut related: Vec<Handle> = Vec::new();
-                if let Some(srcs) = sources_of.get(h) {
-                    related.extend(srcs.iter().copied());
+                if sources_of.contains_key(h) && fam_seen.insert(*h) {
+                    families.push(*h);
                 }
                 if let Some(hatches) = hatch_of.get(h) {
                     for hh in hatches {
-                        related.push(*hh);
-                        if let Some(srcs) = sources_of.get(hh) {
-                            related.extend(srcs.iter().copied());
+                        if fam_seen.insert(*hh) {
+                            families.push(*hh);
                         }
                     }
+                }
+            }
+            for hh in families {
+                let mut related = vec![hh];
+                if let Some(srcs) = sources_of.get(&hh) {
+                    related.extend(srcs.iter().copied());
                 }
                 for m in related {
                     if store.get(m).is_some_and(|e| crate::select::selectable(d, e, frozen)) && seen.insert(m) {
