@@ -55,6 +55,7 @@ pub const PROFILE_VARS: &[&str] = &[
     "PICKDRAG",
     "MAXARRAY",
     "MEASUREINIT",
+    "PROXYOBJECTSIMPORT",
     "QNEWTEMPLATE",
 ];
 
@@ -179,6 +180,7 @@ pub fn reset(s: &mut Session) {
     st.selectionareaopacity = d.selectionareaopacity;
     st.pickstyle = d.pickstyle;
     st.measureinit = d.measureinit;
+    st.proxy_objects_import = d.proxy_objects_import;
     st.qnewtemplate = d.qnewtemplate;
 }
 
