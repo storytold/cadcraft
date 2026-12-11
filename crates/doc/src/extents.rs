@@ -275,7 +275,7 @@ fn drawn_text(value: &str) -> Drawn {
         last_wide = matches!(ch, 'V' | 'W');
         last_over = match ch {
             'V' | 'W' => 0.15,
-            'Q' | 'a' | '&' | '@' => 1.0,
+            'Q' | 'a' | '\u{00E0}'..='\u{00E5}' | '&' | '@' => 1.0,
             '1' => 0.9,
             'l' => 0.8,
             'f' => 0.1,
@@ -402,10 +402,22 @@ fn text_box(t: &crate::Text, drawn: Drawn) -> Bounds2 {
         (Some(d), Some(p)) if t.halign == HAlign::Fit => (d, past_span(d), height, height, origin.angle_to(p)),
         (Some(d), Some(p)) => (d, past_span(d), height * d / narrowest, height * d / widest, origin.angle_to(p)),
         // Unspanned: placement by the larger of the 0.9-per-character estimate and the
-        // advance bound; the box reaches the ink's right edge.
+        // advance bound; the box reaches the ink's right edge. The renderer justifies by
+        // the actual advance, which the placement estimate can overshoot, so the ink's
+        // right edge sits further past the alignment point by that overshoot.
         _ => {
-            let place = natural.max(height * wf * adv_hi / 6.0);
-            (place, place.max(height * wf * ink_hi / 6.0), t.height, t.height, t.rotation)
+            let hi = height * wf * adv_hi / 6.0;
+            let place = natural.max(hi);
+            let ink = height * wf * ink_hi / 6.0;
+            // Past the alignment point the ink can reach its last glyph's overhang past
+            // its advance; the placement overshoot over the advance bound is added back
+            // so the box ends there, not at the alignment point.
+            let right = match t.halign {
+                HAlign::Left | HAlign::Aligned | HAlign::Fit => place.max(ink),
+                HAlign::Center | HAlign::Middle => place.max(ink + (place - hi) / 2.0),
+                HAlign::Right => place.max(ink + (place - hi)),
+            };
+            (place, right, t.height, t.height, t.rotation)
         }
     };
     let dx = match t.halign {
@@ -1759,5 +1771,14 @@ mod tests {
         fit.align_pt = Some(Vec3::new(10.0, 0.0, 0.0));
         let b = text_box(&fit, drawn_text(&fit.value));
         assert!(b.max.x > 10.2 && b.max.x < 10.3, "fitted V ink past the span: {b:?}");
+        // A right-justified `a` (advance 4/6, tail to 5/6): the placement estimate (0.9)
+        // must not absorb the tail — the box reaches past the alignment point; the
+        // accented à tails the same way.
+        for value in ["a", "\u{00E0}"] {
+            let mut r = text(HAlign::Right, VAlign::Baseline);
+            r.value = value.into();
+            let b = text_box(&r, drawn_text(value));
+            assert!(b.max.x > 0.1, "right-justified {value:?} tail past the alignment point: {b:?}");
+        }
     }
 }
