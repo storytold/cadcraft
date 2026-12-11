@@ -113,7 +113,9 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
                 }
                 // An unresolved xref block (no entities of its own) draws its path as
                 // text at the insertion point, as AutoCAD shows it: "Xref <path>".
+                // An unloaded xref is kept but not drawn, label included.
                 if !stop
+                    && blk.xref_status != cadcraft_doc::XrefStatus::Unloaded
                     && blk.entities.is_empty()
                     && let Some(path) = blk.xref_path.as_deref().filter(|p| !p.is_empty())
                     && target.expand()
@@ -121,7 +123,7 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
                     let mut ent = Entity::new(
                         e.handle,
                         EntityKind::Text(cadcraft_doc::Text {
-                            insert: cadcraft_geom::Vec3::ZERO,
+                            insert: blk.base,
                             align_pt: None,
                             height: ctx.d.header.f64("TEXTSIZE", 2.5),
                             value: format!("Xref {path}"),

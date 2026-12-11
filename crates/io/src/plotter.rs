@@ -109,8 +109,13 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     }
     let mut list = cadcraft_render::build_plot(d, space, &ropts);
     let half = Vec2::new(f64::from(width), f64::from(height)) / (2.0 * k);
-    // With a view twist the fitted bounds are the rotated view's, not the window's.
-    let b = if twist.is_some() { list.bounds } else { window.unwrap_or(list.bounds) };
+    // With a view twist the fitted bounds are the rotated view's, not the window's —
+    // unless the caller gave an explicit window, which rotates with the view.
+    let b = match (twist, window) {
+        (Some((t, c)), Some(w)) => Bounds2::from_points(w.corners().map(|p| c + (p - c).rotate(t))),
+        (_, Some(w)) => w,
+        _ => list.bounds,
+    };
     let s = if fit { fit_scale(&b, &sheet, &o) } else { est };
     // Plot style ends, joins and fill patterns at the plot scale, as PDF draws them (a layout's
     // are already drawn).
@@ -126,10 +131,12 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     // Render at twice the resolution and box-downscale: direct tiny-skia coverage
     // at final size differs measurably from a PDF rasteriser's analytic coverage
     // (same-content PDF-vs-PNG IoU 0.93); supersampling closes most of that gap.
-    let ss: u32 = if u64::from(width) * u64::from(height) <= 10_000_000 { 2 } else { 1 };
+    let ss: u32 = if u64::from(width) * u64::from(height) <= 10_000_000 && width <= 8192 && height <= 8192 { 2 } else { 1 };
     let view = raster::View { center, scale: k * s * f64::from(ss), width: width * ss, height: height * ss };
     let px_per_mm = if lineweights { (k * f64::from(ss) / sheet.unit_mm) as f32 } else { 0.0 };
-    let ro = raster::RasterOptions { background: Rgb(255, 255, 255), hairline: 1.0, px_per_mm, antialias: true };
+    // Hairlines are a device-pixel width: at 2x they must be 2 supersampled pixels to
+    // land at one final pixel after the box downscale.
+    let ro = raster::RasterOptions { background: Rgb(255, 255, 255), hairline: ss as f32, px_per_mm, antialias: true };
     let mut pm = raster::render(&list, &view, &ro).ok_or_else(|| IoError::Format("render failed".into()))?;
     if placed {
         // PDF clips a placed plot to the printable area: blank the rest of the sheet.

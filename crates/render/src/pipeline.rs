@@ -197,6 +197,22 @@ fn twist_view(list: &mut DisplayList, opts: &Options) {
     for p in list.verts.iter_mut().chain(list.tris.iter_mut()) {
         *p = c + (*p - c).rotate(t);
     }
+    for img in &mut list.images {
+        img.origin = c + (img.origin - c).rotate(t);
+        img.right = img.right.rotate(t);
+        img.down = img.down.rotate(t);
+        for clip in &mut img.clips {
+            for p in clip.iter_mut() {
+                *p = c + (*p - c).rotate(t);
+            }
+        }
+    }
+    for text in &mut list.texts {
+        text.glyph.origin = c + (text.glyph.origin - c).rotate(t);
+        text.glyph.x = text.glyph.x.rotate(t);
+        text.glyph.y = text.glyph.y.rotate(t);
+        text.bounds = Bounds2::from_points(text.bounds.corners().map(|p| c + (p - c).rotate(t)));
+    }
     list.bounds = Bounds2::from_points(list.verts.iter().copied().chain(list.tris.iter().copied()));
 }
 
