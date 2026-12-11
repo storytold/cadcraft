@@ -188,9 +188,11 @@ pub(crate) struct Plan {
     /// IMAGE entity → (IMAGEDEF handle, IMAGEDEF_REACTOR handle).
     pub by_entity: HashMap<Handle, (String, String)>,
     defs: Vec<PlannedDef>,
-    /// The `ACAD_IMAGE_DICT` dictionary and the `ACAD_IMAGE_VARS` RASTERVARIABLES object.
+    /// The `ACAD_IMAGE_DICT` dictionary, written only when the drawing has images.
     pub dict: String,
-    pub vars: String,
+    /// The `ACAD_IMAGE_VARS` object handle and IMAGEFRAME mode, when needed by an image or an
+    /// explicit drawing setting.
+    pub vars: Option<(String, i64)>,
 }
 
 impl Plan {
@@ -210,8 +212,9 @@ fn def_name(i: &Image) -> String {
     if stem.is_empty() { "Image".to_string() } else { stem.to_string() }
 }
 
-/// Allocate the IMAGEDEF, IMAGEDEF_REACTOR and dictionary handles for every image entity.
-pub(crate) fn plan<'a>(entities: impl Iterator<Item = &'a cadcraft_doc::Entity>, mut next: impl FnMut() -> String) -> Plan {
+/// Allocate the IMAGEDEF, IMAGEDEF_REACTOR and dictionary handles. The RASTERVARIABLES object
+/// is needed when there are images or when an explicit IMAGEFRAME must survive in an empty drawing.
+pub(crate) fn plan<'a>(entities: impl Iterator<Item = &'a cadcraft_doc::Entity>, frame: Option<i64>, mut next: impl FnMut() -> String) -> Plan {
     let mut p = Plan::default();
     let mut index: HashMap<(String, String), usize> = HashMap::new();
     let mut used: HashSet<String> = HashSet::new();
@@ -259,8 +262,9 @@ pub(crate) fn plan<'a>(entities: impl Iterator<Item = &'a cadcraft_doc::Entity>,
     }
     if !p.defs.is_empty() {
         p.dict = next();
-        p.vars = next();
     }
+    let frame = frame.or_else(|| (!p.is_empty()).then_some(1));
+    p.vars = frame.map(|mode| (next(), if (0..=2).contains(&mode) { mode } else { 1 }));
     p
 }
 
@@ -297,27 +301,28 @@ pub(crate) fn entity_tags(i: &Image, def: &str, reactor: &str) -> Vec<Tag> {
 /// the named object dictionary, which lists `ACAD_IMAGE_DICT` and `ACAD_IMAGE_VARS`.
 pub(crate) fn objects(p: &Plan, root: &str) -> Vec<Tag> {
     let mut t = Vec::new();
-    if p.is_empty() {
-        return t;
-    }
-    t.extend([Tag::s(0, "DICTIONARY"), Tag::s(5, &p.dict), Tag::s(330, root), Tag::s(100, "AcDbDictionary"), Tag::i(281, 1)]);
-    for d in &p.defs {
-        t.extend([Tag::s(3, &d.name), Tag::s(350, &d.handle)]);
-    }
-    for d in &p.defs {
-        t.extend([Tag::s(0, "IMAGEDEF"), Tag::s(5, &d.handle), Tag::s(102, "{ACAD_REACTORS"), Tag::s(330, &p.dict)]);
-        t.extend(d.reactors.iter().map(|(r, _)| Tag::s(330, r)));
-        t.extend([Tag::s(102, "}"), Tag::s(330, &p.dict), Tag::s(100, "AcDbRasterImageDef"), Tag::i(90, 0), Tag::s(1, &d.path)]);
-        t.extend([Tag::f(10, d.size.x), Tag::f(20, d.size.y), Tag::f(11, d.pixel_size.x), Tag::f(21, d.pixel_size.y)]);
-        t.extend([Tag::i(280, 1), Tag::i(281, i64::from(d.units))]);
-        for (r, img) in &d.reactors {
-            let ih = img.hex();
-            t.extend([Tag::s(0, "IMAGEDEF_REACTOR"), Tag::s(5, r), Tag::s(330, &ih), Tag::s(100, "AcDbRasterImageDefReactor")]);
-            t.extend([Tag::i(90, 2), Tag::s(330, ih)]);
+    if !p.defs.is_empty() {
+        t.extend([Tag::s(0, "DICTIONARY"), Tag::s(5, &p.dict), Tag::s(330, root), Tag::s(100, "AcDbDictionary"), Tag::i(281, 1)]);
+        for d in &p.defs {
+            t.extend([Tag::s(3, &d.name), Tag::s(350, &d.handle)]);
+        }
+        for d in &p.defs {
+            t.extend([Tag::s(0, "IMAGEDEF"), Tag::s(5, &d.handle), Tag::s(102, "{ACAD_REACTORS"), Tag::s(330, &p.dict)]);
+            t.extend(d.reactors.iter().map(|(r, _)| Tag::s(330, r)));
+            t.extend([Tag::s(102, "}"), Tag::s(330, &p.dict), Tag::s(100, "AcDbRasterImageDef"), Tag::i(90, 0), Tag::s(1, &d.path)]);
+            t.extend([Tag::f(10, d.size.x), Tag::f(20, d.size.y), Tag::f(11, d.pixel_size.x), Tag::f(21, d.pixel_size.y)]);
+            t.extend([Tag::i(280, 1), Tag::i(281, i64::from(d.units))]);
+            for (r, img) in &d.reactors {
+                let ih = img.hex();
+                t.extend([Tag::s(0, "IMAGEDEF_REACTOR"), Tag::s(5, r), Tag::s(330, &ih), Tag::s(100, "AcDbRasterImageDefReactor")]);
+                t.extend([Tag::i(90, 2), Tag::s(330, ih)]);
+            }
         }
     }
-    // Image frame shown, high display quality, no insertion units.
-    t.extend([Tag::s(0, "RASTERVARIABLES"), Tag::s(5, &p.vars), Tag::s(102, "{ACAD_REACTORS"), Tag::s(330, root), Tag::s(102, "}")]);
-    t.extend([Tag::s(330, root), Tag::s(100, "AcDbRasterVariables"), Tag::i(90, 0), Tag::i(70, 1), Tag::i(71, 1), Tag::i(72, 0)]);
+    if let Some((handle, mode)) = &p.vars {
+        // The image frame setting (group 70), high display quality, no insertion units.
+        t.extend([Tag::s(0, "RASTERVARIABLES"), Tag::s(5, handle), Tag::s(102, "{ACAD_REACTORS"), Tag::s(330, root), Tag::s(102, "}")]);
+        t.extend([Tag::s(330, root), Tag::s(100, "AcDbRasterVariables"), Tag::i(90, 0), Tag::i(70, *mode), Tag::i(71, 1), Tag::i(72, 0)]);
+    }
     t
 }
