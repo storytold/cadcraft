@@ -19,22 +19,96 @@ fn tooltip_angles_are_measured_from_the_ucs_x_axis() {
 }
 
 /// The circle marking a factor of 1 at SCALE's factor prompt (after reLative) lies at the unit
-/// radius about the base point on screen, and is left out when it would be too small to see or too
-/// large to draw.
+/// radius about the base point on screen, and is left out when it would be too small to see or
+/// would miss the view.
 #[test]
 fn the_unit_circle_is_drawn_at_the_unit_radius() {
     let rect = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
     let xf = Xf { rect, center: Vec2::new(5.0, 0.0), scale: 10.0, twist: 0.3 };
     let base = Vec2::new(2.0, 1.0);
-    let pts = unit_circle(&xf, base, 7.0).expect("a circle 70 points across");
+    let arc = unit_circle(&xf, base, 7.0).expect("a circle of radius 70 points");
     let c = xf.to_screen(base);
-    assert!(pts.iter().all(|p| (p.distance(c) - 70.0).abs() < 0.01), "{pts:?}");
-    // Each chord stays close to the circle at a large radius too: its midpoint within a point.
-    let big = unit_circle(&xf, base, 50_000.0).expect("a circle 500 000 points across");
-    let mid = big[0].lerp(big[1], 0.5);
-    assert!((mid.distance(c) - 500_000.0).abs() < 1.0, "{}", mid.distance(c));
-    assert_eq!(unit_circle(&xf, base, 0.1), None, "1 point across");
-    assert_eq!(unit_circle(&xf, base, 1.0e6), None, "10 million points across");
+    assert!(arc.pts.iter().all(|p| (p.distance(c) - 70.0).abs() < 0.01), "{:?}", arc.pts);
+    assert_eq!(arc.pts.first(), arc.pts.last(), "a ring closes on itself");
+    assert!(unit_circle(&xf, base, 0.1).is_none(), "a radius of 1 point is too small to see");
+    // Centred in the 400 x 300 view, a circle of radius 10 million points lies wholly outside it.
+    assert!(unit_circle(&xf, base, 1.0e6).is_none(), "a radius of 10 million points misses the view");
+}
+
+/// A circle drawn as many short chords is dashed all round, not solid: the dash pattern runs on
+/// from one chord to the next (#3788). A radius of 20 points has chords of 2 points, shorter
+/// than a dash; a pattern of 5 drawn and 3 not leaves 5/8 of the circle drawn.
+#[test]
+fn a_small_unit_circle_is_dashed_not_solid() {
+    let rect = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
+    let xf = Xf { rect, center: Vec2::ZERO, scale: 10.0, twist: 0.0 };
+    let shapes = unit_circle_shapes(&xf, rect, Vec2::ZERO, 2.0, Stroke::new(1.0, Color32::WHITE));
+    let drawn: f64 =
+        shapes.iter().map(|s| if let Shape::LineSegment { points, .. } = s { f64::from(points[0].distance(points[1])) } else { 0.0 }).sum();
+    let share = drawn / (std::f64::consts::TAU * 20.0);
+    assert!((share - 5.0 / 8.0).abs() < 0.05, "{share} of the circle is drawn");
+}
+
+/// Zoomed in on the circle's far corner the circle is still drawn, as the arc the view shows,
+/// where it used to disappear once its radius passed a million points (#3788).
+#[test]
+fn a_unit_circle_zoomed_in_on_its_far_corner_is_still_drawn() {
+    let rect = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
+    // A unit radius of 1 at 5 million points to the unit, the far corner (1,0) in the view's middle.
+    let xf = Xf { rect, center: Vec2::new(1.0, 0.0), scale: 5.0e6, twist: 0.0 };
+    let arc = unit_circle(&xf, Vec2::ZERO, 1.0).expect("the arc through the view's middle");
+    let (cx, cy) = (f64::from(rect.center().x) - 5.0e6, f64::from(rect.center().y));
+    assert!(arc.pts.iter().all(|p| ((f64::from(p.x) - cx).hypot(f64::from(p.y) - cy) - 5.0e6).abs() < 0.01), "{:?}", arc.pts);
+    assert!(arc.pts.iter().any(|p| rect.contains(*p)), "the arc crosses the view: {:?}", arc.pts);
+    // Each chord stays within half a point of the circle: its midpoint is at most that far inside.
+    for (a, b) in arc.pts.iter().zip(arc.pts.iter().skip(1)) {
+        let mid = a.lerp(*b, 0.5);
+        let d = (f64::from(mid.x) - cx).hypot(f64::from(mid.y) - cy);
+        assert!((5.0e6 - 0.5..=5.0e6 + 0.01).contains(&d), "{d}");
+    }
+    let shapes = unit_circle_shapes(&xf, rect, Vec2::ZERO, 1.0, Stroke::new(1.0, Color32::WHITE));
+    assert!(!shapes.is_empty() && shapes.len() < 200, "{} dashes for the arc in view", shapes.len());
+    // The view moved off the circle altogether: nothing to draw.
+    let away = Xf { center: Vec2::new(1.5, 0.0), ..xf };
+    assert!(unit_circle(&away, Vec2::ZERO, 1.0).is_none());
+}
+
+/// The dash pattern of the unit circle is anchored to the circle itself: an arc starts as far into
+/// the pattern as it is along the circle from its angle 0, so the dashes don't crawl as the view
+/// pans (at one zoom and twist: the pattern is a fixed number of screen points, so zooming moves
+/// the dashes along the circle) (#3788).
+#[test]
+fn the_unit_circle_dashes_are_anchored_to_the_circle() {
+    let rect = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
+    // A circle of 300 points, the view cutting an arc of it, the centre 400 points to the left of the
+    // view's middle (outside it).
+    let xf = Xf { rect, center: Vec2::new(4.0, 0.5), scale: 100.0, twist: 0.0 };
+    let arc = unit_circle(&xf, Vec2::ZERO, 3.0).expect("an arc in view");
+    // The first point's angle round the centre, which is at screen (200 - 400, 150 + 50).
+    let (cx, cy) = (f64::from(rect.center().x) - 400.0, f64::from(rect.center().y) + 50.0);
+    assert!(!rect.contains(pos2(cx as f32, cy as f32)), "the centre is outside the view");
+    let p = arc.pts[0];
+    let angle = (-(f64::from(p.y) - cy)).atan2(f64::from(p.x) - cx);
+    let round = std::f64::consts::TAU * 300.0;
+    let gap = (300.0 * angle - arc.along).rem_euclid(round);
+    assert!(gap.min(round - gap) < 0.1, "the arc starts {} points along the circle but {} is anchored", 300.0 * angle, arc.along);
+}
+
+/// The anchor is within one turn of the circle whichever way the view lies from its centre: it
+/// would jump by a whole circumference (and shift the dashes) where the angle wraps otherwise.
+#[test]
+fn the_unit_circle_anchor_stays_within_one_turn_all_round_the_circle() {
+    let rect = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
+    let (radius, mut seen) = (300.0, 0);
+    for i in 0..16 {
+        let a = std::f64::consts::TAU * f64::from(i) / 16.0;
+        // The circle's centre 400 points from the view's middle, in direction `a`.
+        let xf = Xf { rect, center: Vec2::new(-4.0 * a.cos(), -4.0 * a.sin()), scale: 100.0, twist: 0.0 };
+        let Some(arc) = unit_circle(&xf, Vec2::ZERO, 3.0) else { continue };
+        seen += 1;
+        assert!((0.0..std::f64::consts::TAU * radius).contains(&arc.along), "direction {i}: along {}", arc.along);
+    }
+    assert!(seen >= 8, "{seen} of 16 directions show an arc");
 }
 
 fn list(handles: &[u64]) -> DisplayList {

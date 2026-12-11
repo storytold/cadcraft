@@ -411,16 +411,24 @@ fn computed_text_insert(d: &Drawing, t: &Text) -> Vec3 {
 /// `None` for a text of an entity with no read-time record (made here, or copied): nothing is
 /// known of it.
 ///
-/// The records of an INSERT are in the order its attributes were read in, and removing an
-/// attribute moves the later ones up. So an attribute is looked for at its own position first and
-/// then at those around it, nearest first: it is unchanged when it is as one of them was read.
-/// That is sound whichever record it is: a record that agrees in all of this describes a text
-/// whose stored start is right for this one.
+/// An attribute is looked for among the records [`records_near`] gives: it is unchanged when it
+/// is as one of them was read. That is sound whichever record it is: a record that agrees in all
+/// of this describes a text whose stored start is right for this one.
 fn changed_since_read(d: &Drawing, t: &Text, source: (cadcraft_doc::Handle, usize)) -> Option<bool> {
+    Some(!records_near(d, source)?.any(|(original, style)| as_read(d, t, original, style)))
+}
+
+/// The read-time records that may be the one of text `source.1` of entity `source.0`; `None`
+/// for an entity with no record. The records of an INSERT are in the order its attributes were
+/// read in, and removing an attribute moves the later ones up. So the record at the text's own
+/// position comes first and then those around it, nearest first.
+fn records_near(
+    d: &Drawing,
+    source: (cadcraft_doc::Handle, usize),
+) -> Option<impl Iterator<Item = &(Text, std::sync::Arc<cadcraft_doc::TextStyle>)>> {
     let texts = d.foreign.text_fits.get(&source.0)?;
-    let around = (1..=MAX_MOVED_ATTRIBS).flat_map(|k| [source.1.checked_sub(k), source.1.checked_add(k)]).flatten();
-    let unchanged = std::iter::once(source.1).chain(around).filter_map(|i| texts.get(i)).any(|(original, style)| as_read(d, t, original, style));
-    Some(!unchanged)
+    let around = (1..=MAX_MOVED_ATTRIBS).flat_map(move |k| [source.1.checked_sub(k), source.1.checked_add(k)]).flatten();
+    Some(std::iter::once(source.1).chain(around).filter_map(|i| texts.get(i)))
 }
 
 /// How far from its position an attribute's read-time record is looked for: the attributes
@@ -474,6 +482,23 @@ fn imported_fit_scale(original: &Text, current: &Text) -> Option<f64> {
     (scale.is_finite() && scale > 0.0).then_some(scale)
 }
 
+/// The height Aligned or Fit text `t` has by the measurements of the file it was read from, if
+/// it is as `original` was read, with the text style `style` it had then, in what the fitting
+/// depends on: its string, style, justification, obliquing and width factor, and for Fit its
+/// height. The distance between its two points may differ; the height goes with it.
+fn imported_fit_height(d: &Drawing, t: &Text, original: &Text, style: &cadcraft_doc::TextStyle) -> Option<f64> {
+    let scale = imported_fit_scale(original, t)?;
+    let same = original.value == t.value
+        && original.style == t.style
+        && d.text_style(&t.style).map_or_else(|| *style == cadcraft_doc::TextStyle::default(), |now| now == style)
+        && original.halign == t.halign
+        && original.valign == t.valign
+        && original.oblique == t.oblique
+        && original.width_factor == t.width_factor
+        && (t.halign != HAlign::Fit || relative_match(t.height, original.height * scale));
+    same.then_some(original.height * scale)
+}
+
 /// `attdef_prompt` is `Some` for an ATTDEF (its prompt, which may be empty) and `None` for an ATTRIB.
 pub(super) fn text_tags(
     w: &mut W,
@@ -488,19 +513,22 @@ pub(super) fn text_tags(
         let mut resolved = t.clone();
         // Imported dimensions use the originating font's measurements. A substituted font
         // must not replace them while the fitting inputs still match the read-time snapshot.
-        if let Some((original, style)) = d.foreign.text_fits.get(&source.0).and_then(|texts| texts.get(source.1))
-            && original.value == t.value
-            && let Some(scale) = imported_fit_scale(original, t)
-            && original.style == t.style
-            && **style == d.text_style(&t.style).cloned().unwrap_or_default()
-            && original.halign == t.halign
-            && original.valign == t.valign
-            && original.oblique == t.oblique
-            && original.width_factor == t.width_factor
-            && (t.halign != HAlign::Fit || relative_match(t.height, original.height * scale))
-        {
+        // The record at the text's own position is its own while no attribute before it was
+        // removed or added, so one that fits it gives the height, scaled where the two points
+        // were moved. Only when that record is another text's are those around it looked at
+        // ([`records_near`]): first for one this text is exactly as, with its two points as far
+        // apart and at the same height, then for one that fits it at another distance.
+        type Record = (Text, std::sync::Arc<cadcraft_doc::TextStyle>);
+        let height_from = |(original, style): &Record| imported_fit_height(d, t, original, style);
+        let as_now = |(original, _): &&Record| {
+            relative_match(original.height, t.height) && imported_fit_scale(original, t).is_some_and(|scale| relative_match(scale, 1.0))
+        };
+        let own = d.foreign.text_fits.get(&source.0).and_then(|texts| texts.get(source.1)).and_then(height_from);
+        let around = |unchanged: bool| records_near(d, source)?.filter(|record| !unchanged || as_now(record)).find_map(height_from);
+        let read_height = own.or_else(|| around(true)).or_else(|| around(false));
+        if let Some(height) = read_height {
             if t.halign == HAlign::Aligned && !t.value.is_empty() {
-                resolved.height = original.height * scale;
+                resolved.height = height;
             }
             if let Some(second) = t.align_pt {
                 let distance = t.insert.xy().dist(second.xy());
