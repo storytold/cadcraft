@@ -3045,3 +3045,52 @@ fn the_session_caps_object_ids_and_released_references() {
     ok(&mut s, "(vlax-release-object a) T");
     assert_eq!(ok(&mut s, "(vlax-object-released-p c)"), "nil");
 }
+
+/// A point put that runs out of memory leaves the entity as it was: the read-back after the change
+/// must not make a charged value that can fail once the entity is already changed.
+#[test]
+fn a_failed_point_put_leaves_the_entity_unchanged() {
+    let mut s = session();
+    eval(&mut s, "(entmake '((0 . \"CIRCLE\") (10 0.0 0.0 0.0) (40 . 1.0))) (setq c (vlax-ename->vla-object (entlast)))").unwrap();
+    let original = ok(&mut s, "(cdr (assoc 10 (entget (entlast))))");
+    let (mut failed, mut passed) = (0, 0);
+    for budget in (0..4000).step_by(3) {
+        s.lisp.limits.string_bytes = budget;
+        let r = eval(&mut s, "(vla-put-Center c (vlax-3d-point 7.0 8.0 9.0))");
+        s.lisp.limits.string_bytes = 1_000_000;
+        let now = ok(&mut s, "(cdr (assoc 10 (entget (entlast))))");
+        match r {
+            Err(_) => {
+                failed += 1;
+                assert_eq!(now, original, "a refused put changed the entity at budget {budget}");
+            }
+            Ok(_) => {
+                passed += 1;
+                assert_ne!(now, original, "a put that succeeded changed nothing at budget {budget}");
+                ok(&mut s, "(vla-put-Center c (list 0.0 0.0 0.0)) T");
+            }
+        }
+    }
+    assert!(failed > 0 && passed > 0, "the sweep did not cross the budget: {failed} {passed}");
+}
+
+/// Looking through variants wrapped in variants is work in proportion to the depth, which the step
+/// limit counts: a deep chain does not pass in one slice.
+#[test]
+fn unwrapping_nested_variants_is_charged_as_work() {
+    use super::eval::{Ctx, Machine, Need, Outcome};
+    let mut s = session();
+    let mut env = super::Env::default();
+    let mut ctx = Ctx { s: &mut s, env: &mut env, depth: 0 };
+    let mut build = Machine::forms(
+        super::read::read_all(
+            "(entmake '((0 . \"CIRCLE\") (10 0.0 0.0 0.0) (40 . 1.0))) (setq c (vlax-ename->vla-object (entlast)))
+             (setq v (vlax-make-variant (list 1.0 2.0 3.0))) (repeat 30000 (setq v (vlax-make-variant v)))",
+        )
+        .unwrap(),
+    );
+    assert!(matches!(build.run(&mut ctx, u64::MAX), Outcome::Done(_)));
+    let _ = super::value::take_work();
+    let mut put = Machine::forms(super::read::read_all("(vla-put-Center c v)").unwrap());
+    assert!(matches!(put.run(&mut ctx, 10_000), Outcome::Wait(Need::Yield)), "unwrapping 30000 variants was free");
+}

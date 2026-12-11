@@ -9,8 +9,8 @@
 //! it, and `vla-X` calls method X. The name is looked up where a function name is resolved (see
 //! [`function_value`]), so `(mapcar 'vla-get-Layer …)`, `(apply …)`, `(function …)` and callbacks
 //! all reach the same code. An unknown `vla-` name is not a function here: calling it is "no
-//! function definition", as for any other undefined name. `boundp` is nil for every `vla-` name,
-//! since `boundp` asks only about variables.
+//! function definition", as for any other undefined name. Resolving a `vla-` name binds no
+//! variable, so `boundp` is nil for it unless the routine has set a variable of that name.
 //!
 //! Writes go through the entity path that `entmod` uses (the entity's DXF list is changed and
 //! handed to `entmod`), so they share its validation, its change to the drawing and its undo.
@@ -293,10 +293,13 @@ pub fn function_value(name: &str) -> Value {
 // ---------------- object identity ----------------
 
 /// What an ObjectID stands for: a drawing entity, or a collection (the owner of an entity).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Key {
     Entity(Handle),
-    Space(Coll),
+    /// Model space.
+    Model,
+    /// The paper space of the layout with this name: an ID given for one layout is not another's.
+    Layout(Arc<str>),
 }
 
 /// The session's ObjectIDs, and the object references released with `vlax-release-object`. IDs
@@ -330,7 +333,7 @@ impl Ids {
     }
 
     fn id(&mut self, uid: u64, k: Key) -> Result<i32, LispError> {
-        if let Some(i) = self.by_key.get(&(uid, k)) {
+        if let Some(i) = self.by_key.get(&(uid, k.clone())) {
             return Ok(*i);
         }
         if self.next == i32::MAX || self.by_key.len() >= self.cap {
@@ -341,7 +344,7 @@ impl Ids {
         charge_bytes(2 * (std::mem::size_of::<(u64, Key)>() + std::mem::size_of::<i32>()))?;
         let i = self.next;
         self.next += 1;
-        self.by_key.insert((uid, k), i);
+        self.by_key.insert((uid, k.clone()), i);
         self.by_id.insert(i, (uid, k));
         Ok(i)
     }
@@ -421,6 +424,14 @@ fn current_layout(ctx: &Ctx<'_>) -> Option<String> {
     }
 }
 
+/// The key of a collection's ObjectID: model space, or the layout the paper space is now.
+fn coll_key(ctx: &Ctx<'_>, c: Coll) -> Result<Key, LispError> {
+    match c {
+        Coll::Model => Ok(Key::Model),
+        Coll::Paper => current_layout(ctx).map(|n| Key::Layout(n.into())).ok_or_else(|| LispError::new("the drawing has no layout")),
+    }
+}
+
 /// The collection that owns an entity. A paper space entity on a layout other than the current one
 /// has no collection here (PaperSpace is the current layout's), so its owner is an error.
 fn space_coll(ctx: &Ctx<'_>, h: Handle) -> Result<Coll, LispError> {
@@ -444,6 +455,7 @@ fn point_of(v: &Value) -> Option<Vec<f64>> {
     let mut v = v;
     while let Value::Vla(o) = v {
         let Vla::Variant { value, .. } = &**o else { break };
+        charge_work(1);
         v = value;
     }
     let items: Vec<Value> = match v {
@@ -458,7 +470,7 @@ fn point_of(v: &Value) -> Option<Vec<f64>> {
             }
             _ => return None,
         },
-        Value::Cons(_) => v.to_vec(),
+        Value::Cons(_) => return v.as_point().map(|p| p.to_vec()),
         _ => return None,
     };
     let nums: Vec<f64> = items.iter().map(Value::as_number).collect::<Option<_>>()?;
@@ -571,7 +583,10 @@ fn get(ctx: &mut Ctx<'_>, o: &Vla, prop: &str) -> Result<Value, LispError> {
         },
         Vla::Collection(c) => match prop {
             "COUNT" => Ok(Value::Int(i32::try_from(coll_handles(ctx, *c).len()).unwrap_or(i32::MAX))),
-            "OBJECTID" => Ok(Value::Int(object_id(ctx, Key::Space(*c))?)),
+            "OBJECTID" => {
+                let k = coll_key(ctx, *c)?;
+                Ok(Value::Int(object_id(ctx, k)?))
+            }
             _ => Err(invalid(prop)),
         },
         Vla::Entity { h, r } => {
@@ -582,7 +597,8 @@ fn get(ctx: &mut Ctx<'_>, o: &Vla, prop: &str) -> Result<Value, LispError> {
                 "OBJECTID" => Ok(Value::Int(object_id(ctx, Key::Entity(h))?)),
                 "OWNERID" => {
                     let c = space_coll(ctx, h)?;
-                    Ok(Value::Int(object_id(ctx, Key::Space(c))?))
+                    let k = coll_key(ctx, c)?;
+                    Ok(Value::Int(object_id(ctx, k)?))
                 }
                 _ => {
                     let Some((code, kind)) = group_of(prop) else { return Err(invalid(prop)) };
@@ -697,7 +713,14 @@ fn put(ctx: &mut Ctx<'_>, o: &Vla, prop: &str, v: &Value) -> Result<(), LispErro
         _ => return Err(refused()),
     }
     // Read it back: a write the drawing did not keep is an error, not a success.
-    let back = get(ctx, &Vla::Entity { h, r }, prop)?;
+    let back = if matches!(kind, Kind::Point) {
+        // The stored point itself: no point variant is made (that is charged, and could fail after the change).
+        let list = dxf_list(ctx, h)?;
+        let items: Vec<Value> = list.iter().collect();
+        locate(&items, code).map_or(Value::Nil, |i| items[i].cdr())
+    } else {
+        get(ctx, &Vla::Entity { h, r }, prop)?
+    };
     let kept = match kind {
         Kind::Point => point_of(&new).zip(point_of(&back)).is_some_and(|(a, b)| a.iter().zip(&b).all(|(x, y)| (x - y).abs() <= 1e-9)),
         // Layer and linetype names are not case-sensitive, and a ByLayer linetype is read back as BYLAYER.
@@ -723,7 +746,8 @@ fn available(ctx: &mut Ctx<'_>, o: &Vla, prop: &str) -> bool {
                 return false;
             }
             match prop {
-                "HANDLE" | "OBJECTID" | "OWNERID" => true,
+                "HANDLE" | "OBJECTID" => true,
+                "OWNERID" => space_coll(ctx, *h).is_ok(),
                 // Layer is on every entity, and the others only where the entity's list has them.
                 _ if prop == "LAYER" => true,
                 _ if matches!(prop, "COLOR" | "LINETYPE") => true,
@@ -758,9 +782,14 @@ fn invoke(ctx: &mut Ctx<'_>, o: &Vla, method: &str, args: &[Value]) -> Result<Va
             let Value::Int(id) = args[0] else { return Err(LispError::bad_arg("fixp", &args[0])) };
             let uid = drawing_uid(ctx)?;
             // An ID counts only in the drawing whose object it was given for.
-            match ctx.s.lisp.vla.by_id.get(&id).copied() {
+            match ctx.s.lisp.vla.by_id.get(&id).cloned() {
                 Some((u, Key::Entity(h))) if u == uid && exists(ctx, h) => Ok(entity_object(ctx, h)),
-                Some((u, Key::Space(c))) if u == uid => Ok(Value::Vla(Arc::new(Vla::Collection(c)))),
+                Some((u, Key::Model)) if u == uid => Ok(Value::Vla(Arc::new(Vla::Collection(Coll::Model)))),
+                // A layout's ID names that layout: it is the PaperSpace object only while it is the current one.
+                Some((u, Key::Layout(n))) if u == uid && current_layout(ctx).is_some_and(|c| *c == *n) => {
+                    Ok(Value::Vla(Arc::new(Vla::Collection(Coll::Paper))))
+                }
+                Some((u, Key::Layout(_))) if u == uid => Err(LispError::new("the layout of this object is not the current one")),
                 _ => Err(LispError::new(format!("no object has ObjectID {id}"))),
             }
         }
@@ -905,7 +934,12 @@ pub fn property_available_p(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, Li
     let prop = member_name(&a[1])?;
     // The optional third argument asks for a property that can also be changed (`vla-put-` has it).
     let writable = a.get(2).is_some_and(|v| !v.is_nil());
-    let can_change = !writable || (matches!(&*o, Vla::Entity { .. }) && WRITABLE.contains(&prop.as_str()));
+    let can_change = !writable
+        || match &*o {
+            // A put reaches model space and layouts, not the entities of a block definition.
+            Vla::Entity { h, .. } => WRITABLE.contains(&prop.as_str()) && ctx.s.doc().is_ok_and(|d| d.entity(*h).is_some()),
+            _ => false,
+        };
     Ok(Flow::Value(Value::bool(can_change && available(ctx, &o, &prop))))
 }
 
@@ -961,7 +995,10 @@ fn safearray(v: &Value) -> Result<(Vec<(i32, i32)>, Elements), LispError> {
     while let Value::Vla(o) = cur {
         match &**o {
             Vla::SafeArray { bounds, data, .. } => return Ok((bounds.clone(), data.clone())),
-            Vla::Variant { value, .. } => cur = value,
+            Vla::Variant { value, .. } => {
+                charge_work(1);
+                cur = value;
+            }
             _ => break,
         }
     }
@@ -1164,7 +1201,7 @@ pub fn install_constants(env: &mut Env) {
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use super::{Coll, Elements, HOLD_NODES, Ids, Key, Value, Vla, doubles, holds_array, point_of, safearray};
+    use super::{Elements, HOLD_NODES, Ids, Key, Value, Vla, doubles, holds_array, point_of, safearray};
     use crate::lisp::value::take_work;
 
     /// An array of one element, which holds `inner`.
@@ -1276,13 +1313,13 @@ mod tests {
     #[test]
     fn the_session_runs_out_of_object_ids_instead_of_repeating_one() {
         let mut ids = Ids::default();
-        let first = ids.id(1, Key::Space(Coll::Model)).unwrap();
-        assert_eq!(ids.id(1, Key::Space(Coll::Model)).unwrap(), first, "the same object keeps its number");
+        let first = ids.id(1, Key::Model).unwrap();
+        assert_eq!(ids.id(1, Key::Model).unwrap(), first, "the same object keeps its number");
         ids.next = i32::MAX;
-        assert!(ids.id(1, Key::Space(Coll::Paper)).is_err(), "a new object gets no repeated number");
-        assert_eq!(ids.id(1, Key::Space(Coll::Model)).unwrap(), first, "numbers already given stay valid");
+        assert!(ids.id(1, Key::Layout("Layout1".into())).is_err(), "a new object gets no repeated number");
+        assert_eq!(ids.id(1, Key::Model).unwrap(), first, "numbers already given stay valid");
         // The same object in another drawing is another object with its own number.
         let mut ids = Ids::default();
-        assert_ne!(ids.id(1, Key::Space(Coll::Model)).unwrap(), ids.id(2, Key::Space(Coll::Model)).unwrap());
+        assert_ne!(ids.id(1, Key::Model).unwrap(), ids.id(2, Key::Model).unwrap());
     }
 }

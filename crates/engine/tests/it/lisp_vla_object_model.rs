@@ -26,7 +26,7 @@ fn lisp(s: &mut Session, code: &str) -> Result<String, String> {
 
 /// `code` is true in LISP (`(T)` or `T`).
 fn is_t(s: &mut Session, code: &str) -> bool {
-    lisp(s, &format!("(if {code} T nil)")).is_ok_and(|v| v == "T")
+    lisp(s, &format!("(if {code} T nil)")).unwrap_or_else(|e| panic!("{code} raised: {e}")) == "T"
 }
 
 /// The first line's entity name, bound to `e`, and the active document bound to `doc`.
@@ -589,4 +589,91 @@ fn a_linetype_the_drawing_lacks_and_an_empty_layer_name_are_refused() {
     lisp(&mut s, "(vla-put-Linetype o \"BYLAYER\")").unwrap();
     assert!(is_t(&mut s, "(equal (vla-get-Layer o) \"0\")"));
     assert!(is_t(&mut s, "(equal (vla-get-Linetype o) \"BYLAYER\")"));
+}
+
+/// An annotative text keeps its scales and the positions it has at them when a layer is put through
+/// the object model (the entity list cannot express them), and when it goes through entmod.
+#[test]
+fn a_put_keeps_the_annotation_scales_and_positions() {
+    let mut s = session();
+    s.execute("style", &json!({ "name": "Notes", "annotative": true, "current": true })).unwrap();
+    let r = s.execute("text", &json!({ "at": [0, 0], "text": "NOTE", "height": 0.25 })).unwrap();
+    let h = cadcraft_engine::doc::Handle::parse_hex(r["handle"].as_str().or_else(|| r["handles"][0].as_str()).unwrap()).unwrap();
+    s.execute("setvar", &json!({ "name": "CANNOSCALE", "value": "1:50" })).unwrap();
+    s.execute("objectscale", &json!({ "handles": [h.hex()], "add": "1:50" })).unwrap();
+    s.execute("grip.move", &json!({ "handle": h.hex(), "index": 0, "to": [5, 5] })).unwrap();
+    let (scales, moves) = {
+        let e = s.doc().unwrap().entity(h).unwrap().clone();
+        (e.common.anno_scales.len(), e.common.anno_moves.len())
+    };
+    assert!(scales >= 2 && moves >= 1, "{scales} {moves}");
+    lisp(&mut s, "(setq o (vlax-ename->vla-object (entlast))) (vla-put-Layer o \"Notes\")").unwrap();
+    let e = s.doc().unwrap().entity(h).unwrap().clone();
+    assert_eq!(e.common.layer, "Notes");
+    assert_eq!((e.common.anno_scales.len(), e.common.anno_moves.len()), (scales, moves), "the put dropped the scales");
+    lisp(&mut s, "(entmod (subst (cons 8 \"Other\") (assoc 8 (entget (entlast))) (entget (entlast))))").unwrap();
+    let e = s.doc().unwrap().entity(h).unwrap().clone();
+    assert_eq!(e.common.layer, "Other");
+    assert_eq!((e.common.anno_scales.len(), e.common.anno_moves.len()), (scales, moves), "entmod dropped the scales");
+}
+
+/// A paper space ObjectID saved for one layout is that layout's: after a switch it does not resolve
+/// to the PaperSpace of another layout, and the other layout's OwnerID is a different number.
+#[test]
+fn a_saved_paper_space_id_belongs_to_its_layout() {
+    let mut s = session();
+    s.execute("layout.new", &json!({ "name": "Sheet1", "viewport": false })).unwrap();
+    s.execute("layout.set", &json!({ "name": "Sheet1" })).unwrap();
+    s.execute("line", &json!({ "points": [[0, 0], [5, 0]] })).unwrap();
+    lisp(&mut s, "(setq doc (vla-get-ActiveDocument (vlax-get-acad-object))) (setq owner1 (vla-get-OwnerID (vlax-ename->vla-object (entlast))))")
+        .unwrap();
+    s.execute("layout.new", &json!({ "name": "Sheet2", "viewport": false })).unwrap();
+    s.execute("layout.set", &json!({ "name": "Sheet2" })).unwrap();
+    s.execute("line", &json!({ "points": [[0, 7], [5, 7]] })).unwrap();
+    lisp(&mut s, "(setq owner2 (vla-get-OwnerID (vlax-ename->vla-object (entlast))))").unwrap();
+    assert!(!is_t(&mut s, "(= owner1 owner2)"), "two layouts share one ObjectID");
+    // Sheet2 is current: its ID is the PaperSpace, Sheet1's is not.
+    assert!(is_t(&mut s, "(equal (vla-ObjectIDToObject doc owner2) (vla-get-PaperSpace doc))"));
+    assert!(lisp(&mut s, "(vla-ObjectIDToObject doc owner1)").unwrap_err().contains("not the current one"));
+    s.execute("layout.set", &json!({ "name": "Sheet1" })).unwrap();
+    assert!(is_t(&mut s, "(equal (vla-ObjectIDToObject doc owner1) (vla-get-PaperSpace doc))"));
+    assert!(lisp(&mut s, "(vla-ObjectIDToObject doc owner2)").unwrap_err().contains("not the current one"));
+}
+
+/// A property reported available can be read, and one reported changeable can be put.
+#[test]
+fn availability_matches_what_a_read_and_a_put_do() {
+    let mut s = session();
+    lisp(
+        &mut s,
+        "(entmake '((0 . \"BLOCK\") (2 . \"B\") (70 . 0) (10 0.0 0.0 0.0))) (entmake '((0 . \"LINE\") (10 0.0 0.0 0.0) (11 1.0 0.0 0.0))) (entmake '((0 . \"ENDBLK\"))) \
+         (setq bo (vlax-ename->vla-object (cdr (assoc -2 (tblsearch \"BLOCK\" \"B\")))))",
+    )
+    .unwrap();
+    // OwnerID of a block definition's entity cannot be read, so it is not available.
+    assert!(lisp(&mut s, "(vla-get-OwnerID bo)").is_err());
+    assert!(!is_t(&mut s, "(vlax-property-available-p bo 'OwnerID)"));
+    // Nor can it be changed: Layer reads, but is not changeable.
+    assert!(is_t(&mut s, "(vlax-property-available-p bo 'Layer)"));
+    assert!(!is_t(&mut s, "(vlax-property-available-p bo 'Layer T)"));
+    assert!(lisp(&mut s, "(vla-put-Layer bo \"X\")").is_err());
+    // An entity of a layout that is not current has no readable OwnerID either.
+    s.execute("layout.new", &json!({ "name": "Sheet1", "viewport": false })).unwrap();
+    s.execute("layout.set", &json!({ "name": "Sheet1" })).unwrap();
+    s.execute("line", &json!({ "points": [[0, 0], [5, 0]] })).unwrap();
+    lisp(&mut s, "(setq po (vlax-ename->vla-object (entlast)))").unwrap();
+    assert!(is_t(&mut s, "(vlax-property-available-p po 'OwnerID)"));
+    s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
+    assert!(lisp(&mut s, "(vla-get-OwnerID po)").is_err());
+    assert!(!is_t(&mut s, "(vlax-property-available-p po 'OwnerID)"));
+}
+
+/// An improper list is not a point, however its last cell reads.
+#[test]
+fn a_dotted_list_is_not_a_point() {
+    let mut s = session();
+    lisp(&mut s, "(entmake '((0 . \"CIRCLE\") (10 0 0 0) (40 . 1.0))) (setq c (vlax-ename->vla-object (entlast)))").unwrap();
+    assert!(lisp(&mut s, "(vla-put-Center c '(1.0 2.0 . 3.0))").is_err());
+    assert!(is_t(&mut s, "(equal (cdr (assoc 10 (entget (entlast)))) '(0.0 0.0 0.0))"));
+    lisp(&mut s, "(vla-put-Center c '(1.0 2.0 3.0))").unwrap();
 }

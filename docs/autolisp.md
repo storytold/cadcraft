@@ -233,8 +233,8 @@ and [`vlax-safearray-fill`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD
   `vla-put-X` name this subset has works directly, also through `mapcar`, `apply`, `function` and
   callbacks. The methods are `vla-Regen`, `vla-ObjectIDToObject` and `vla-Item`; a bare property
   name such as `vla-Layer` is not a function (read it with `vla-get-Layer`). An unknown `vla-`
-  name is not a function here: calling it is "no function definition". `boundp` is nil for every `vla-` name, because it asks only about
-  variables (the vla names are functions, not variables). This subset has no `fboundp`.
+  name is not a function here: calling it is "no function definition". Resolving a `vla-` name binds no variable, so `boundp` is nil for it unless the routine has set
+  a variable of that name (`boundp` asks only about variables). This subset has no `fboundp`.
 - **Properties:** `Handle`, `ObjectID`, `OwnerID`, `Layer`, `Linetype`, `Color`, `Center`,
   `InsertionPoint`, `StartPoint`, `EndPoint`, `Radius`, `Height` and `TextString` (of a TEXT).
   Point properties are WCS (as `entget` gives them) and return a variant of a three-double
@@ -301,7 +301,7 @@ and [`vlax-safearray-fill`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD
   safearray or a point, are done without recursion; printing cuts a deep value at a fixed depth.
 - **ObjectIDs are local to the session and the drawing.** AutoCAD's ObjectIDs are its own
   numbers; CADCraft counts from 1 as each object is first asked for, and never reuses a number
-  (after 2^31 - 2 of them the next ask is refused). `vla-ObjectIDToObject` takes such a number
+  (a session keeps at most 1,048,576 of them, and after that a new object is refused with "no more ObjectIDs are available in this session"; the "out of memory" error is the run's own memory budget). `vla-ObjectIDToObject` takes such a number
   back to the object, in the drawing the number was given for; in another drawing it raises "no
   object has ObjectID".
 - **PaperSpace is the current layout's paper space, not every layout's.** This is CADCraft's

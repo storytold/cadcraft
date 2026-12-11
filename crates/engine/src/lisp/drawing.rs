@@ -1108,6 +1108,9 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     if let (cadcraft_doc::EntityKind::Leader(new), cadcraft_doc::EntityKind::Leader(was)) = (&mut kind, &old.kind) {
         new.overrides.clone_from(&was.overrides);
     }
+    // A list has no annotation scales or the positions kept for them: they stay with the entity.
+    common.anno_scales.clone_from(&old.common.anno_scales);
+    common.anno_moves.clone_from(&old.common.anno_moves);
     let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
     d.ensure_layer(&common.layer);
     let ok = d
