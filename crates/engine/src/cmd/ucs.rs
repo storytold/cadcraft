@@ -240,7 +240,7 @@ fn text_origin(d: &Drawing, t: &cadcraft_doc::Text) -> Vec3 {
         backwards: t.backwards,
         upside_down: t.upside_down,
     };
-    let q = cadcraft_fonts::baseline_start(&cadcraft_fonts::TextFont::resolve(&ts.font), &t.value, &p);
+    let q = cadcraft_fonts::baseline_start(&cadcraft_render::style_font(&ts), &t.value, &p);
     if q.is_finite() { Vec3::new(q.x, q.y, t.insert.z) } else { t.insert }
 }
 
