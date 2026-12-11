@@ -143,7 +143,7 @@ pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f6
     };
     // Two ends meet: in plan within the fuzz distance, and for PEDIT's own Join at the same height.
     let at = |p: Vec2, ph: f64, q: Vec2, qh: f64| p.near(q, tol) && (!same_height || (ph - qh).abs() < 1e-6);
-    let picked: Vec<(Handle, Entity)> = others.iter().filter(|o| **o != h).filter_map(|o| Some((*o, curves::entity(s, *o).ok()?))).collect();
+    let picked: Vec<(Handle, Entity)> = others.iter().filter(|o| **o != h).filter_map(|o| Some((*o, (**s.try_doc()?.entity(*o)?).clone()))).collect();
     // The plane PEDIT's own Join works in (AutoCAD 2024, measured): the polyline's points, with a
     // point off the chord of an arc segment, which lies flat, and the ends of every line picked.
     let z0 = heights(&e).0;
@@ -273,7 +273,7 @@ pub(super) fn pedit_apply(s: &mut Session, h: Handle, opt: &str, p: &Value) -> R
                 .get("handles2")
                 .or_else(|| p.get("join"))
                 .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(curves::handle_value).collect())
+                .map(|a| crate::cmd::distinct(a.iter().filter_map(curves::handle_value)))
                 .unwrap_or_default();
             let n = pedit_join(s, h, &others, f64_or(p, "fuzz", 0.0), true)?;
             return Ok(json!({ "handle": h.hex(), "joined": n }));
@@ -415,7 +415,7 @@ pub(super) fn clear_widths(vs: &mut [PolyVertex]) {
 
 impl PeditM {
     pub(super) fn poly(&self, s: &Session) -> Option<LwPolyline> {
-        let e = s.doc().ok()?.entity(self.h?)?.clone();
+        let e = s.try_doc()?.entity(self.h?)?.clone();
         match &e.kind {
             EntityKind::LwPolyline(p) => Some(p.clone()),
             _ => None,

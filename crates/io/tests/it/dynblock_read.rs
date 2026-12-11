@@ -87,6 +87,18 @@ fn a_saved_drawing_keeps_the_dynamic_block_as_read() {
     assert_eq!(by_node(dynamic_block(&back, "Door").unwrap()), by_node(before));
 }
 
+/// A lookup parameter whose object-record subclass marker is spelled `AcDbBlockLookupParameter`,
+/// as the DWG bridge (acadrust) gives it, is written back with the spelling AutoCAD requires. The
+/// input is the DXF fixture with that marker swapped in to stand for a drawing read from a DWG; it
+/// goes through the DXF writer, so removing the fix from `tags_kept` fails it (#3820 review).
+#[test]
+fn a_lower_case_lookup_marker_is_written_the_way_autocad_spells_it() {
+    let lower = fixture().replace("AcDbBlockLookUpParameter", "AcDbBlockLookupParameter");
+    let d = read_dxf(dxf(&lower).as_bytes()).unwrap();
+    let out = write_dxf(&d).replace("\r\n", "\n");
+    assert!(out.contains("100\nAcDbBlockLookUpParameter\n"), "the object record keeps AutoCAD's spelling");
+}
+
 /// The Door fixture with a scale action on the Width parameter: graph node 6, object 68.
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 fn with_scale_action() -> String {

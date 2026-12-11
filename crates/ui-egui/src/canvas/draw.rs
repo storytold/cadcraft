@@ -21,7 +21,7 @@ pub(super) fn clip_infinite(xf: &Xf, base: Vec2, dir: Vec2, ray: bool) -> Option
 
 /// Points past the view's edge that a dashed outline is still drawn to: more than one dash
 /// period, so a dash cut at the clip edge never shows.
-const CLIP_MARGIN: f32 = 16.0;
+pub(super) const CLIP_MARGIN: f32 = 16.0;
 
 /// The parts of a world-space polyline within `xf`'s view, as screen points, each with how far
 /// along the whole polyline it starts (in points). Clipped in world coordinates, so an outline far
@@ -50,10 +50,30 @@ fn visible_runs(xf: &Xf, pts: &[Vec2]) -> Vec<(Vec<Pos2>, f64)> {
 }
 
 /// Dashes along a screen polyline that starts `along` points into the outline it is part of, so
-/// they sit where they would on the whole outline.
+/// they sit where they would on the whole outline. A run that starts inside a dash begins with
+/// that dash's remainder (egui's offset is the distance to the next dash's start, so it would
+/// drop it: a circle drawn as short chords lost most of every dash).
 fn dashes(run: &[Pos2], along: f64, stroke: Stroke, dash: f32, gap: f32, out: &mut Vec<Shape>) {
     let period = f64::from(dash + gap);
-    let offset = (period - along.rem_euclid(period)) % period;
+    let phase = along.rem_euclid(period);
+    let offset = (period - phase) % period;
+    let Some(&first) = run.first() else { return };
+    let mut left = f64::from(dash) - phase;
+    if phase > 0.0 && left > 0.0 {
+        let mut lead = vec![first];
+        for w in run.windows(2) {
+            let len = f64::from(w[0].distance(w[1]));
+            if len >= left {
+                lead.push(w[0] + (w[1] - w[0]) * (left / len) as f32);
+                break;
+            }
+            lead.push(w[1]);
+            left -= len;
+        }
+        if lead.len() > 1 {
+            out.push(if lead.len() == 2 { Shape::line_segment([lead[0], lead[1]], stroke) } else { Shape::line(lead, stroke) });
+        }
+    }
     out.extend(Shape::dashed_line_with_offset(run, stroke, &[dash], &[gap], offset as f32));
 }
 
@@ -78,6 +98,27 @@ pub(super) fn dashed_polygon(clip: Rect, corners: &[Pos2], stroke: Stroke, dash:
             let pos = |w: Vec2| Pos2::new(w.x as f32, w.y as f32);
             dashes(&[pos(p), pos(q)], v(a).dist(p), stroke, dash, gap, &mut out);
         }
+    }
+    out
+}
+
+/// A dashed polyline of screen points whose dash pattern runs on unbroken from one segment to the
+/// next, `along` points into it at `pts[0]` (a circle drawn as many short chords: each chord
+/// starting its own pattern would draw it solid). Each segment is clipped to `clip` first, as
+/// [`dashed_polygon`] does, so a path far larger than the screen costs only what can show.
+pub(super) fn dashed_path(clip: Rect, pts: &[Pos2], along: f64, stroke: Stroke, dash: f32, gap: f32) -> Vec<Shape> {
+    let v = |p: Pos2| Vec2::new(f64::from(p.x), f64::from(p.y));
+    let c = clip.expand(CLIP_MARGIN);
+    let c = Bounds2::new(v(c.min), v(c.max));
+    let mut out = Vec::new();
+    let mut travelled = along;
+    for (a, b) in pts.iter().copied().zip(pts.iter().copied().skip(1)) {
+        let (a, b) = (v(a), v(b));
+        if let Some((p, q)) = cadcraft_render::clip::clip_segment(a, b, &c) {
+            let pos = |w: Vec2| Pos2::new(w.x as f32, w.y as f32);
+            dashes(&[pos(p), pos(q)], travelled + a.dist(p), stroke, dash, gap, &mut out);
+        }
+        travelled += a.dist(b);
     }
     out
 }
@@ -553,6 +594,54 @@ mod zoomed_highlight_tests {
         }
     }
 
+    /// A run that starts inside a dash begins with that dash's remainder: the pieces of an outline
+    /// drawn as separate runs (a clipped edge, a circle's chords) show the same dashes the whole
+    /// outline would.
+    #[test]
+    fn a_run_starting_inside_a_dash_draws_the_rest_of_it() {
+        let stroke = Stroke::new(1.0, Color32::WHITE);
+        let whole = Shape::dashed_line(&[pos2(0.0, 0.0), pos2(40.0, 0.0)], stroke, 5.0, 3.0);
+        let xs = |shapes: &[Shape]| -> Vec<(f32, f32)> {
+            shapes.iter().filter_map(|s| if let Shape::LineSegment { points, .. } = s { Some((points[0].x, points[1].x)) } else { None }).collect()
+        };
+        // Cut the same line into pieces at 2 (inside a dash), 6 (in a gap) and 11 (inside a dash).
+        let cuts = [0.0_f32, 2.0, 6.0, 11.0, 40.0];
+        let mut pieces = Vec::new();
+        for w in cuts.windows(2) {
+            dashes(&[pos2(w[0], 0.0), pos2(w[1], 0.0)], f64::from(w[0]), stroke, 5.0, 3.0, &mut pieces);
+        }
+        // Joined where one piece ends and the next starts, the dashes are the whole line's.
+        let mut got: Vec<(f32, f32)> = Vec::new();
+        for (a, b) in xs(&pieces) {
+            match got.last_mut() {
+                Some(last) if (last.1 - a).abs() < 1e-4 => last.1 = b,
+                _ => got.push((a, b)),
+            }
+        }
+        let want = xs(&whole);
+        assert_eq!(got.len(), want.len(), "{got:?} vs {want:?}");
+        for (g, w) in got.iter().zip(&want) {
+            assert!((g.0 - w.0).abs() < 1e-4 && (g.1 - w.1).abs() < 1e-4, "{got:?} vs {want:?}");
+        }
+    }
+
+    /// The rest of a dash can run past a vertex of the run: it is one bent dash, not cut at the
+    /// vertex or at the run's end.
+    #[test]
+    fn the_rest_of_a_dash_follows_the_run_round_a_vertex() {
+        let stroke = Stroke::new(1.0, Color32::WHITE);
+        let mut out = Vec::new();
+        // Starting 2 into a dash of 5: 3 left, 1 along the first piece and 2 into the second.
+        dashes(&[pos2(2.0, 0.0), pos2(3.0, 0.0), pos2(6.0, 0.0)], 2.0, stroke, 5.0, 3.0, &mut out);
+        let Some(Shape::Path(path)) = out.first() else { panic!("a bent dash first: {out:?}") };
+        let pts: Vec<Pos2> = path.points.clone();
+        assert_eq!(pts.len(), 3, "{pts:?}");
+        assert!(
+            pts[0].distance(pos2(2.0, 0.0)) < 1e-4 && pts[1].distance(pos2(3.0, 0.0)) < 1e-4 && pts[2].distance(pos2(5.0, 0.0)) < 1e-4,
+            "{pts:?}"
+        );
+    }
+
     /// A line running off screen keeps its dashes where they are on the whole line, so they don't
     /// crawl along it when the view pans.
     #[test]
@@ -581,6 +670,44 @@ mod zoomed_highlight_tests {
                 assert!(g.iter().zip(e).all(|(a, b)| a.distance(*b) < 1e-3), "centre {x}: {g:?} vs {e:?}");
             }
         }
+    }
+
+    /// A rectangle edge clipped to the view (a window or a layout's printable area, not SCALE's
+    /// circle) draws the dash the clip cuts as the whole edge would: from the clip's edge, 16
+    /// points beyond the view, on to the dash's end. Starting the pattern afresh there dropped it.
+    #[test]
+    fn a_clipped_rectangle_edge_draws_the_dash_the_clip_cuts() {
+        let stroke = Stroke::new(1.0, Color32::GRAY);
+        let top = |shapes: Vec<Shape>| -> Vec<[Pos2; 2]> {
+            shapes
+                .into_iter()
+                .filter_map(|s| match s {
+                    Shape::LineSegment { points, .. } if points[0].y == 100.0 && points[1].y == 100.0 => Some(points),
+                    _ => None,
+                })
+                .collect()
+        };
+        let cut = -CLIP_MARGIN;
+        let mut cuts_a_dash = 0;
+        // The clip's edge, 16 points beyond the view, falls 1, 2 and 3.5 points into a dash, at
+        // the start of a gap, and at the start of a dash (the pattern's period is 8).
+        for left in [-497.0, -498.0, -499.5, -500.0, -1200.0] {
+            let r = Rect::from_min_max(pos2(left, 100.0), pos2(400.0, 300.0));
+            // The whole edge's dashes, each cut at the clip.
+            let expected: Vec<[Pos2; 2]> = top(Shape::dashed_line(&[r.left_top(), r.right_top()], stroke, 4.0, 4.0))
+                .into_iter()
+                .filter(|s| s[1].x > cut + 1e-3)
+                .map(|s| [pos2(s[0].x.max(cut), s[0].y), s[1]])
+                .collect();
+            let got = top(dashed_rect(SCREEN, r, stroke, 4.0, 4.0));
+            assert_eq!(got.len(), expected.len(), "left edge at {left}");
+            for (g, e) in got.iter().zip(&expected) {
+                assert!(g.iter().zip(e).all(|(a, b)| a.distance(*b) < 1e-3), "left edge at {left}: {g:?} vs {e:?}");
+            }
+            cuts_a_dash +=
+                usize::from(got.first().is_some_and(|s| (s[0].x - cut).abs() < 1e-3 && s[1].x - s[0].x > 1e-3 && s[1].x - s[0].x < 4.0 - 1e-3));
+        }
+        assert!(cuts_a_dash > 0, "no case has the clip cutting a dash");
     }
 
     /// A rectangle edge running off screen keeps its dashes where they are on the whole edge.
