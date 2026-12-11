@@ -100,10 +100,17 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     // Chord tolerance: a fifth of a pixel.
     let tolerance = (0.2 / (k * est)).max(1e-9);
     let transparency = o.plot_transparency.unwrap_or(page.plot_transparency);
-    let ropts = cadcraft_render::Options { tolerance, lineweights, plot_style_table: table, transparency, ..cadcraft_render::Options::default() };
+    let mut ropts = cadcraft_render::Options { tolerance, lineweights, plot_style_table: table, transparency, ..cadcraft_render::Options::default() };
+    // A model plot shows the saved view, twist included, as AutoCAD plots it.
+    let twist = if matches!(space, Space::Model) { d.active_model_view_twist() } else { None };
+    if let Some((t, c)) = twist {
+        ropts.view_twist = t;
+        ropts.view_center = c;
+    }
     let mut list = cadcraft_render::build_plot(d, space, &ropts);
     let half = Vec2::new(f64::from(width), f64::from(height)) / (2.0 * k);
-    let b = window.unwrap_or(list.bounds);
+    // With a view twist the fitted bounds are the rotated view's, not the window's.
+    let b = if twist.is_some() { list.bounds } else { window.unwrap_or(list.bounds) };
     let s = if fit { fit_scale(&b, &sheet, &o) } else { est };
     // Plot style ends, joins and fill patterns at the plot scale, as PDF draws them (a layout's
     // are already drawn).
@@ -116,13 +123,20 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     };
     // The world point at the image centre, mapped through the same paper origin as PDF.
     let center = from + (half - to) / s;
-    let view = raster::View { center, scale: k * s, width, height };
-    let px_per_mm = if lineweights { (k / sheet.unit_mm) as f32 } else { 0.0 };
+    // Render at twice the resolution and box-downscale: direct tiny-skia coverage
+    // at final size differs measurably from a PDF rasteriser's analytic coverage
+    // (same-content PDF-vs-PNG IoU 0.93); supersampling closes most of that gap.
+    let ss: u32 = if u64::from(width) * u64::from(height) <= 10_000_000 { 2 } else { 1 };
+    let view = raster::View { center, scale: k * s * f64::from(ss), width: width * ss, height: height * ss };
+    let px_per_mm = if lineweights { (k * f64::from(ss) / sheet.unit_mm) as f32 } else { 0.0 };
     let ro = raster::RasterOptions { background: Rgb(255, 255, 255), hairline: 1.0, px_per_mm, antialias: true };
     let mut pm = raster::render(&list, &view, &ro).ok_or_else(|| IoError::Format("render failed".into()))?;
     if placed {
         // PDF clips a placed plot to the printable area: blank the rest of the sheet.
-        raster::blank_outside_printable(&mut pm, &sheet.printable, k);
+        raster::blank_outside_printable(&mut pm, &sheet.printable, k * f64::from(ss));
+    }
+    if ss > 1 {
+        pm = raster::downscale_box(&pm, width, height, ss);
     }
     let png = raster::encode_png(&pm).ok_or_else(|| IoError::Format("render failed".into()))?;
     Ok((png, list.undashed))
@@ -158,7 +172,7 @@ fn svg(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cadcraft_doc::{Common, EntityKind, Line};
+    use cadcraft_doc::{Common, EntityKind, Line, VportConfig, VportTile};
     use cadcraft_geom::{Bounds2, Vec2, Vec3};
     use serde_json::json;
 
@@ -190,6 +204,25 @@ mod tests {
         assert!(plot(&d, &layout, &json!({"output": "png", "resolution": f64::NAN, "margins": [1, 2, 3]})).is_ok());
         assert!(plot(&d, &Space::Model, &json!({"output": "dwf"})).is_err());
         assert!(plot(&d, &Space::Model, &json!({})).unwrap().starts_with(b"%PDF"));
+    }
+
+    #[test]
+    fn model_plot_shows_the_saved_view_twist() {
+        // AutoCAD plots model space in its current view: a 90-degree twist turns a
+        // horizontal line vertical on the sheet.
+        let mut d = Drawing::new_metric();
+        d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(100.0, 0.0, 0.0) })).unwrap();
+        let a4 = json!({"output": "png", "resolution": 100, "width": 210, "height": 297, "landscape": true, "margins": [5, 5, 5, 5]});
+        let plain = plot(&d, &Space::Model, &a4).unwrap();
+        assert!(inked(&plain, 60.0, 240.0, 105.0), "unrotated: horizontal line through the centre row");
+        assert!(!inked(&plain, 140.0, 160.0, 60.0), "unrotated: nothing on the centre column above");
+        d.vports.push(VportConfig {
+            name: VportConfig::ACTIVE.into(),
+            tiles: vec![VportTile { twist: std::f64::consts::FRAC_PI_2, center: Vec2::ZERO, ..VportTile::default() }],
+        });
+        let twisted = plot(&d, &Space::Model, &a4).unwrap();
+        assert!(inked(&twisted, 140.0, 160.0, 60.0), "twisted 90 degrees: vertical line on the centre column");
+        assert!(!inked(&twisted, 60.0, 90.0, 105.0), "twisted 90 degrees: nothing on the centre row left of centre");
     }
 
     #[test]

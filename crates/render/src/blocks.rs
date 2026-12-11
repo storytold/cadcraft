@@ -111,6 +111,35 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
                     }
                     entity(target, &sub, be);
                 }
+                // An unresolved xref block (no entities of its own) draws its path as
+                // text at the insertion point, as AutoCAD shows it: "Xref <path>".
+                if !stop
+                    && blk.entities.is_empty()
+                    && let Some(path) = blk.xref_path.as_deref().filter(|p| !p.is_empty())
+                    && target.expand()
+                {
+                    let mut ent = Entity::new(
+                        e.handle,
+                        EntityKind::Text(cadcraft_doc::Text {
+                            insert: cadcraft_geom::Vec3::ZERO,
+                            align_pt: None,
+                            height: ctx.d.header.f64("TEXTSIZE", 2.5),
+                            value: format!("Xref {path}"),
+                            rotation: 0.0,
+                            width_factor: 1.0,
+                            oblique: 15f64.to_radians(),
+                            style: "Standard".into(),
+                            halign: Default::default(),
+                            valign: Default::default(),
+                            backwards: false,
+                            upside_down: false,
+                        }),
+                    );
+                    ent.common = e.common.clone();
+                    ent.common.anno_scales.clear();
+                    ent.common.anno_moves.clear();
+                    entity(target, &sub, &ent);
+                }
                 if let (Some(part), Some((region, inverted))) = (part, &clip) {
                     b.list.expanded = part.list.expanded;
                     b.list.truncated |= part.list.truncated;

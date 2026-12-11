@@ -403,3 +403,30 @@ pub fn encode_png(pixmap: &Pixmap) -> Option<Vec<u8>> {
 pub fn render_png(list: &DisplayList, view: &View, o: &RasterOptions) -> Option<Vec<u8>> {
     encode_png(&render(list, view, o)?)
 }
+
+/// Box-downscale `pm` (rendered at `ss` times `w` x `h`) to `w` x `h`, averaging
+/// each `ss` x `ss` block (premultiplied channels). Returns `pm` cloned when the
+/// output pixmap cannot be allocated.
+pub fn downscale_box(pm: &Pixmap, w: u32, h: u32, ss: u32) -> Pixmap {
+    let Some(mut out) = Pixmap::new(w, h) else { return pm.clone() };
+    let (sw, n) = (pm.width(), f64::from(ss * ss));
+    let (src, dst) = (pm.data(), out.data_mut());
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = [0u32; 4];
+            for dy in 0..ss {
+                for dx in 0..ss {
+                    let i = (((y * ss + dy) * sw + (x * ss + dx)) * 4) as usize;
+                    for (c, a) in acc.iter_mut().enumerate() {
+                        *a += u32::from(src[i + c]);
+                    }
+                }
+            }
+            let o = ((y * w + x) * 4) as usize;
+            for (c, a) in acc.iter().enumerate() {
+                dst[o + c] = ((*a as f64 + n / 2.0) / n) as u8;
+            }
+        }
+    }
+    out
+}
