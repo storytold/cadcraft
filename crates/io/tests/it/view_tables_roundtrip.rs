@@ -103,6 +103,13 @@ fn tiled_viewports_and_saved_configurations_round_trip() {
     let mut single = Drawing::new_imperial();
     single.vports = vec![VportConfig { name: VportConfig::ACTIVE.into(), tiles: vec![tile((0.0, 0.0), (1.0, 1.0), (0.0, 0.0), 1.0)] }];
     assert!(round_trip(&single).vports.is_empty());
+    // But the record written for it keeps the stored tile's display aspect
+    // (group 41) instead of the synthesized fit aspect.
+    let text = write_dxf(&single);
+    let pairs: Vec<&str> = text.lines().collect();
+    let from = pairs.iter().position(|l| l.trim() == "*Active").expect("*Active record");
+    let at = from + pairs[from..].iter().position(|l| l.trim() == "41").expect("aspect group");
+    assert_eq!(pairs[at + 1].trim(), "0.75", "the single tile's aspect survives: {:?}", &pairs[at.saturating_sub(6)..at + 2]);
 }
 
 /// VPORT records with corners outside 0..1, no area (or turned around), or an unusable view
