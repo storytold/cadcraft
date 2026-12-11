@@ -265,6 +265,25 @@ impl Machine {
         }
     }
 
+    /// Drop everything but what [`Machine::unbind_all`] needs: the frames that hold hidden
+    /// values. A stopped routine is kept while its `*error*` handler runs, and the lists its other
+    /// frames and its last result hold would count against the handler's cell limit (the machine
+    /// used to be dropped whole).
+    pub(crate) fn keep_bindings(&mut self) {
+        let frames = std::mem::take(&mut self.stack);
+        self.stack = frames
+            .into_iter()
+            .filter_map(|f| match f {
+                Frame::Unbind { saved } => Some(Frame::Unbind { saved }),
+                Frame::Foreach { var, saved, .. } => Some(Frame::Unbind { saved: vec![(var, saved)] }),
+                _ => None,
+            })
+            .collect();
+        self.state = State::Ret(Value::Nil);
+        self.need = None;
+        self.walks = 0;
+    }
+
     /// An error: pop frames back to a `vl-catch-all-apply` (its value becomes the error), or out
     /// of the run. Bindings are restored on the way.
     fn unwind(&mut self, ctx: &mut Ctx<'_>, e: LispError) -> Option<Outcome> {

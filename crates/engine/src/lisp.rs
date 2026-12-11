@@ -659,7 +659,9 @@ impl Session {
             run.handler = true;
             run.waiting = None;
             run.print = false;
-            run.stopped = Some(std::mem::replace(&mut run.machine, Machine::calling(handler, vec![Value::str(&e.msg)])));
+            let mut stopped = std::mem::replace(&mut run.machine, Machine::calling(handler, vec![Value::str(&e.msg)]));
+            stopped.keep_bindings();
+            run.stopped = Some(stopped);
             self.lisp.run = Some(run);
             self.lisp_drive();
             // The routine failed whatever its handler returned.

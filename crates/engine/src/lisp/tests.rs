@@ -464,6 +464,40 @@ fn a_local_error_handler_runs_on_esc_then_goes_with_its_locals() {
     assert!(s.lisp_var("*ERROR*").is_nil() && s.lisp_var("SEEN").is_nil(), "the local handler did not run");
 }
 
+/// The routine `*error*` replaces is kept for the bindings it gives back, not for what it holds:
+/// the lists in its frames and the result of its last step would count against the handler's cell
+/// limit (on main the machine was dropped whole). Here: a step makes a copy of a list that goes
+/// past the limit, and its result is what the stopped machine would still hold.
+#[test]
+fn error_handler_does_not_pay_for_the_result_of_the_step_that_broke_the_limit() {
+    let _heavy = super::value::HEAVY_CELLS.lock().unwrap_or_else(|e| e.into_inner());
+    // A step makes a copy that goes past the limit (20,000 cells held, 20,000 more made).
+    let mut s = session();
+    s.lisp.limits.cells = 30_000;
+    ok(&mut s, "(defun *error* (m) (setq seen m))");
+    let e = eval(&mut s, "(setq l nil) (repeat 20000 (setq l (cons 1 l))) (reverse l)").unwrap_err();
+    assert!(e.contains("too many list cells"), "{e}");
+    let seen = to_text(&s.lisp_var("SEEN"), true);
+    assert!(seen.contains("too many list cells"), "the handler did not run: SEEN = {seen}");
+    ok(&mut s, "(setq l nil seen nil)");
+}
+
+/// Esc while a `foreach` holds its own copy of a list: the handler makes one more copy, which
+/// fits only when the stopped routine's copy is not counted.
+#[test]
+fn error_handler_does_not_pay_for_the_list_a_foreach_held_at_esc() {
+    let _heavy = super::value::HEAVY_CELLS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = session();
+    s.lisp.limits.cells = 50_000;
+    ok(&mut s, "(setq l nil) (repeat 20000 (setq l (cons 1 l))) (defun *error* (m) (setq seen (length (reverse l))))");
+    let r = s.lisp_eval("(foreach x (reverse l) (getint \"n: \"))", false, false, Vec::new()).unwrap();
+    assert!(r.is_none() && s.lisp_running(), "the routine does not wait for input");
+    s.cancel();
+    assert!(!s.lisp_running());
+    assert_eq!(to_text(&s.lisp_var("SEEN"), true), "20000", "the handler did not run");
+    ok(&mut s, "(setq l nil seen nil)");
+}
+
 /// Carried on over frames, these functions give what they give run in one go, with the same
 /// calls: `vl-sort` keeps its merge (equal items keep their order), the others their place in
 /// their lists. Each call takes about a slice.
