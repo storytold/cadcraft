@@ -460,7 +460,14 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
     // Block references and their attributes (their extension dictionaries keep annotation scale
     // contexts).
     let inserts = insert_handles(d);
-    let memo = retained_objects(&objects, &ents, &ids, &by_handle, (root.as_deref(), &root_entries), &xdict_of, &inserts);
+    let suns: HashSet<String> = all_entities(d)
+        .filter_map(|e| match &e.kind {
+            EntityKind::Viewport(v) => Some(v),
+            _ => None,
+        })
+        .flat_map(|v| v.extra.iter().filter(|t| t.code == 361).map(|t| t.value.trim().to_ascii_uppercase()))
+        .collect();
+    let memo = retained_objects(&objects, &ents, &ids, &by_handle, (root.as_deref(), &root_entries), &xdict_of, &inserts, &suns);
     let mut f = Foreign::default();
     let mut kept: HashSet<String> = HashSet::new();
     for (i, (kind, _, t)) in objects.iter().enumerate() {
@@ -507,6 +514,44 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
             f.records.entry(key).or_insert(x);
         }
     }
+    // A numbered paper-space block record (`*PAPER_SPACE7`) is written back under its
+    // layout-order name (`*Paper_Space0`, `dxf_write::sections`), so its kept extra is
+    // aliased to that name for the name-keyed lookup at write; the file's own name stays
+    // the primary key. The layout's block record is the LAYOUT object's last 330.
+    // `paper_rename` (original name -> written name) also retargets `f.targets` below:
+    // references to the record by its old handle (a kept dictionary's 330 owner) resolve
+    // through targets to the written record by role, and the original name never matches.
+    let mut paper_rename: HashMap<String, String> = HashMap::new();
+    {
+        let mut original_of: HashMap<String, String> = HashMap::new();
+        for (kind, _, t) in &objects {
+            if *kind != "LAYOUT" {
+                continue;
+            }
+            let start = t.iter().position(|x| x.code == 100 && x.str() == "AcDbLayout").unwrap_or(0);
+            let name = t.get(start..).and_then(|tail| tail.iter().find(|x| x.code == 1)).map(|x| up(&x.str()));
+            let br = t.iter().rfind(|x| x.code == 330).map(|x| x.str().trim().to_ascii_uppercase());
+            if let (Some(name), Some(br)) = (name, br)
+                && let Some((_, original)) = ids.get(&br)
+            {
+                original_of.entry(name).or_insert_with(|| original.clone());
+            }
+        }
+        for (i, l) in d.paper_space_layouts().iter().enumerate() {
+            if i == 0 {
+                continue;
+            }
+            // The written name (the file's own when the layout kept it, else the
+            // layout-order name): alias keys and target roles are upper-case.
+            let generated = up(&l.block_record_name(i));
+            if let Some(original) = original_of.get(&up(&l.name)) {
+                paper_rename.insert(original.clone(), generated.clone());
+                if let Some(extra) = f.records.get(&("BLOCK_RECORD".to_string(), original.clone())).cloned() {
+                    f.records.entry(("BLOCK_RECORD".to_string(), generated)).or_insert(extra);
+                }
+            }
+        }
+    }
     keep_placements(&mut f, d);
     // The classes of kept objects and of entities of types CADCraft doesn't model.
     let mut types: HashSet<String> = f.objects.iter().map(|o| up(&o.kind)).collect();
@@ -530,7 +575,12 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
             types.insert(name.clone());
         }
     }
-    if proxies {
+    if proxies || !f.objects.is_empty() || !f.entities.is_empty() || !f.records.is_empty() || !classes.is_empty() {
+        // The whole table, not only the classes of kept objects: a class whose instances the
+        // reader dropped (an AEC application class, say) is still the file's registration for
+        // that application, and a DWG save that omits it loses the record AutoCAD wrote.
+        // Keeping the table also keeps proxy class numbers meaningful on re-save. A drawing
+        // with no foreign data at all keeps none of it (the writer's own classes suffice).
         f.complete_class_table = classes.iter().filter(|(k, _, _)| *k == "CLASS").count() <= MAX_OBJECTS;
         f.class_order = class_order;
     }
@@ -565,11 +615,28 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
             f.targets.insert(h, k.clone());
         }
     }
+    for role in f.targets.values_mut() {
+        if role.0 == "BLOCK_RECORD"
+            && let Some(generated) = paper_rename.get(&role.1)
+        {
+            role.1.clone_from(generated);
+        }
+    }
     // The data store (ACDSDATA): the ACIS geometry of solids, regions and bodies from 2013 on.
     if let Some(ds) = secs.iter().find(|s| s.name.eq_ignore_ascii_case("ACDSDATA")) {
         f.data_store = ds.tags.iter().take(MAX_DATA_STORE_GROUPS).map(raw).collect();
     }
-    if !f.is_empty() {
+    // The version is noted for the DWG writer to read carried groups as the file's version.
+    // A class table kept alone carries no such groups (its records are restored as text), so
+    // it notes none, as registered applications alone do (added after, below).
+    if !f.objects.is_empty()
+        || !f.entities.is_empty()
+        || !f.records.is_empty()
+        || !f.dictionary.is_empty()
+        || !f.targets.is_empty()
+        || !f.data_store.is_empty()
+        || !f.placements.is_empty()
+    {
         f.version = file_version(secs);
     }
     // Added after the version: registered applications alone are no kept objects whose groups
@@ -677,6 +744,7 @@ fn retained_objects(
     (root, root_entries): (Option<&str>, &[(String, String)]),
     xdict_of: &HashMap<String, String>,
     inserts: &HashSet<String>,
+    suns: &HashSet<String>,
 ) -> HashMap<usize, bool> {
     let root_keys = root_key_index(root_entries);
     let root_key = |handle: &str| root_keys.get(handle).copied();
@@ -717,6 +785,12 @@ fn retained_objects(
                 let Some((_, _, tags)) = objects.get(current) else { break false };
                 let header = head(tags);
                 let Some(handle) = header.handle else { break false };
+                // A viewport's sun (group 361 in its extra groups) is kept with
+                // the viewport: its owner chain ends at the modelled viewport
+                // entity, which the walk below would not credit.
+                if suns.contains(&handle.to_ascii_uppercase()) {
+                    break true;
+                }
                 let Some(owner) = owner_of(header.owner, &handle, &hard, kept) else { break false };
                 if by_handle.get(&handle) != Some(&current) {
                     break false;
@@ -732,7 +806,11 @@ fn retained_objects(
                     continue;
                 }
                 if is_xdict(current) {
-                    break entries(tags).iter().any(|(key, _)| !modelled_xdict_key(key, of_insert(tags, inserts, records)));
+                    // An empty extension dictionary is kept with its link: AutoCAD writes
+                    // them (proxy entities in title blocks), and the link itself is data.
+                    let dict_entries = entries(tags);
+                    break dict_entries.is_empty()
+                        || dict_entries.iter().any(|(key, _)| !modelled_xdict_key(key, of_insert(tags, inserts, records)));
                 }
                 break self::handle(&owner).and_then(|owner| entities.get(&owner)) == Some(&true);
             };
@@ -1409,38 +1487,6 @@ fn current_scale(f: &Foreign, d: &Drawing) -> Option<(String, ForeignObject)> {
     Some((o.handle.hex(), o))
 }
 
-/// The kept annotation scale context objects (each `AcDbContextDataManager` an extension
-/// dictionary lists, and everything owned below it), by handle: what a DWG save leaves out. The
-/// dictionaries that list them drop the entry when the manager isn't written.
-fn kept_context_objects(f: &Foreign, own: &HashMap<String, Option<String>>) -> HashSet<String> {
-    let mut managers: HashSet<String> = HashSet::new();
-    for o in f.objects.iter().filter(|o| is_dictionary(&o.kind)) {
-        for w in o.tags.windows(2) {
-            if let [k, v] = w
-                && k.code == 3
-                && up(&k.value) == CONTEXTS_KEY
-                && matches!(v.code, 350 | 360)
-            {
-                managers.insert(norm(&v.value));
-            }
-        }
-    }
-    let under = |h: &str| {
-        let mut cur = h.to_string();
-        for _ in 0..MAX_DEPTH {
-            if managers.contains(&cur) {
-                return true;
-            }
-            match own.get(&cur).cloned().flatten() {
-                Some(o) => cur = o,
-                None => return false,
-            }
-        }
-        false
-    };
-    f.objects.iter().map(|o| o.handle.hex()).filter(|h| under(h)).collect()
-}
-
 /// Drop an extension dictionary's modelled entries (key and handle) from its groups (`of_insert`:
 /// it is a block reference's).
 fn strip_entries(tags: &mut Vec<RawTag>, of_insert: bool) {
@@ -1548,19 +1594,15 @@ fn refreshed_contexts(
 }
 
 /// The kept annotation scale contexts as [`finish`] writes them: brought up to date
-/// ([`refreshed_contexts`]), or for the DWG bridge, which doesn't carry them into a DWG yet
-/// (storytold/craft-libs#2005), all of them dropped, as before they were kept.
+/// ([`refreshed_contexts`]). The DWG bridge carries them into a DWG now (the reader used
+/// to read them back as zeros, craft-libs#2005), so they are not left out there either.
 fn contexts_for(
     f: &Foreign,
     d: &Drawing,
-    (owners, own): (&mut HashMap<String, String>, &HashMap<String, Option<String>>),
+    owners: &mut HashMap<String, String>,
     roles: &HashMap<ForeignKey, String>,
     tags: &[Tag],
-    bridge: bool,
 ) -> (HashMap<String, ForeignObject>, Reconciled) {
-    if bridge {
-        return (HashMap::new(), Reconciled { dropped: kept_context_objects(f, own), ..Reconciled::default() });
-    }
     refreshed_contexts(f, d, owners, roles, tags)
 }
 
@@ -1898,7 +1940,6 @@ pub(crate) fn finish(
     modern: bool,
     target_modern: bool,
     strings: bool,
-    bridge: bool,
 ) -> HashSet<Handle> {
     let f = d.foreign.as_ref();
     let unknown = unknown_handles(d);
@@ -1977,7 +2018,7 @@ pub(crate) fn finish(
     // Annotation scale contexts brought up to date follow owner chains by group 330, and give the
     // records they add an owner.
     let mut owners: HashMap<String, String> = own.iter().filter_map(|(h, o)| Some((h.clone(), o.clone()?))).collect();
-    let (contexts, rec) = contexts_for(f, d, (&mut owners, &own), &roles, tags, bridge);
+    let (contexts, rec) = contexts_for(f, d, &mut owners, &roles, tags);
     for o in &rec.added {
         own.insert(o.handle.hex(), owners.get(&o.handle.hex()).cloned());
     }
@@ -2026,6 +2067,17 @@ pub(crate) fn finish(
         alive_memo
     });
     alive_memo.extend(rec.dropped.iter().map(|h| (h.clone(), false)));
+    // A viewport's SUN object goes with the viewport: its owner chain ends at
+    // the modelled viewport entity, which the walk above credits only for
+    // unknown entities. Seed it alive when its owner viewport is written, so
+    // the object and the viewport's 361 pointer (in its extra groups) survive.
+    for o in f.objects.iter().filter(|o| o.kind.eq_ignore_ascii_case("SUN")) {
+        let h = o.handle.hex();
+        let owner = owner_of(own.get(&h).cloned().flatten(), &h, &hard, |x| alive_memo.get(x) == Some(&true));
+        if owner.is_some_and(|o| written.contains(&o)) {
+            alive_memo.insert(h, true);
+        }
+    }
     // Drop kept AcDbAssocDependency objects whose dependentOnObject is no longer written. Also drop
     // the kept objects whose owner, as [`owner_of`] finds it, is a dropped dependency. Leaving an
     // active dependency with its group 330 remapped to "0" breaks the associative reactor invariant.
@@ -2279,9 +2331,9 @@ fn plan_unknown(
     stores.push((&d.model, br("*Model_Space"), false, model_end, "ENTITIES"));
     for (i, l) in layouts.iter().enumerate() {
         if i == 0 {
-            stores.push((&l.entities, br("*Paper_Space"), true, ents_end, "ENTITIES"));
+            stores.push((&l.entities, br(&l.block_record_name(0)), true, ents_end, "ENTITIES"));
         } else {
-            let name = format!("*Paper_Space{}", i - 1);
+            let name = l.block_record_name(i);
             stores.push((&l.entities, br(&name), true, endblk(&name), "BLOCKS"));
         }
     }
@@ -2354,12 +2406,37 @@ fn record(map: &Map, r: &Rec, b: &[Tag], x: Option<&ForeignExtra>, unknown: Opti
     let rgb = b.iter().take(xdata_at).find(|t| t.code == 420).map(Tag::str);
     let has_book = b.iter().take(xdata_at).any(|t| t.code == 430);
     let handle_at = b.iter().position(|t| matches!(t.code, 5 | 105));
-    // A kept extension dictionary follows the reactors group, as the DXF reference orders them.
+    // A kept extension dictionary follows the reactors group and the owner group, as the
+    // DXF reference orders them (handle, owner, reactors, extension dictionary).
     let reactors_end = b.iter().position(|t| t.code == 102 && t.str().trim() == "{ACAD_REACTORS").and_then(|s| {
         let rest = b.get(s + 1..)?;
         rest.iter().position(|t| t.code == 102 && t.str().trim() == "}").map(|e| s + 1 + e)
     });
-    let xdict_at = if h.has_reactors { reactors_end.or(handle_at) } else { handle_at };
+    let mut depth = 0i32;
+    let mut owner_at = None;
+    for (i, t) in b.iter().enumerate() {
+        if t.code == 102 {
+            if t.str().trim() == "}" {
+                depth -= 1;
+            } else {
+                depth += 1;
+            }
+        } else if t.code == 330 && depth == 0 {
+            owner_at = Some(i);
+            break;
+        }
+    }
+    // A kept extension dictionary follows the reactors group and the owner, as the DXF
+    // reference orders them (handle, owner, reactors, extension dictionary). A modelled
+    // record's preamble is handle, reactors, extension dictionary, owner instead, as
+    // `common_x` writes it.
+    let xdict_at = if unknown.is_some() {
+        [reactors_end, owner_at].into_iter().flatten().max().or(handle_at)
+    } else if h.has_reactors {
+        reactors_end.or(handle_at)
+    } else {
+        handle_at
+    };
     // A leader's kept `ACAD` groups go at the end of the `ACAD` run written for its overrides.
     let joined = x.filter(|_| r.kind == "LEADER" && own_apps.contains("ACAD")).map(|x| kept_acad_rest(map, x)).filter(|g| !g.is_empty());
     let join_at = joined.as_ref().map(|_| acad_run_end(b));
@@ -2404,7 +2481,10 @@ fn record(map: &Map, r: &Rec, b: &[Tag], x: Option<&ForeignExtra>, unknown: Opti
             }
         }
         out.push(t);
-        if Some(i) == handle_at && !h.has_reactors && !adds.is_empty() {
+        // A new reactors group goes after the handle on a modelled record (the writer's
+        // preamble order) and after the owner on a kept unknown one (its source order).
+        let reactors_at = if unknown.is_some() { owner_at.or(handle_at) } else { handle_at };
+        if Some(i) == reactors_at && !h.has_reactors && !adds.is_empty() {
             out.push(Tag::s(102, "{ACAD_REACTORS"));
             out.extend(adds.iter().map(|a| Tag::s(330, a.clone())));
             out.push(Tag::s(102, "}"));

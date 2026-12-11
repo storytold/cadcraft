@@ -28,8 +28,12 @@ fn source(version: &str) -> String {
     text
 }
 
+/// A legacy-layout (fixed-property) VISUALSTYLE reaches a 2007 DWG too: the bridge writes
+/// it as read and acadrust writes and re-reads it (measured on a corpus AC1021 file, whose
+/// 26 styles' tags came back identical, and read back by LibreDWG). It was left out and
+/// reported unwritten; nothing refuses it there now.
 #[test]
-fn legacy_visualstyles_are_reported_and_left_out_of_2007_dwg_only() {
+fn visualstyles_survive_a_2007_dwg_too() {
     cadcraft_io::dwg_worker::allow_in_process();
     for from in ["AC1021", "AC1024"] {
         let drawing = cadcraft_io::read_dxf(source(from).as_bytes()).unwrap();
@@ -45,13 +49,8 @@ fn legacy_visualstyles_are_reported_and_left_out_of_2007_dwg_only() {
                 .objects
                 .iter()
                 .any(|object| object.kind == "VISUALSTYLE" && object.tags.iter().any(|tag| tag.code == 2 && tag.value.starts_with("Synthetic")));
-            if version == Version::R2007 {
-                assert_eq!(report.get("VISUALSTYLE"), Some(&styles()));
-                assert!(!retained);
-            } else {
-                assert!(!report.contains_key("VISUALSTYLE"));
-                assert!(retained);
-            }
+            assert!(!report.contains_key("VISUALSTYLE"), "{version:?}: {report:?}");
+            assert!(retained, "{version:?}");
             let (dxf, report) = cadcraft_io::write_noted(&drawing, "styles.dxf", &options).unwrap();
             assert!(report.is_empty());
             let back = cadcraft_io::read_dxf(&dxf).unwrap();
@@ -62,7 +61,7 @@ fn legacy_visualstyles_are_reported_and_left_out_of_2007_dwg_only() {
 }
 
 #[test]
-fn orphaned_legacy_visualstyles_are_not_reported_as_compatibility_omissions() {
+fn an_orphaned_visualstyle_is_left_out_without_a_report() {
     cadcraft_io::dwg_worker::allow_in_process();
     let mut drawing = cadcraft_io::read_dxf(source("AC1021").as_bytes()).unwrap();
     let foreign = std::sync::Arc::make_mut(&mut drawing.foreign);
@@ -72,7 +71,8 @@ fn orphaned_legacy_visualstyles_are_not_reported_as_compatibility_omissions() {
     let (bytes, report) = cadcraft_io::write_noted(&drawing, "styles.dwg", &options).unwrap();
     let back = cadcraft_io::read(&bytes, "styles.dwg").unwrap();
     assert!(back.model.iter().any(|entity| matches!(entity.kind, EntityKind::Line(_))));
-    assert_eq!(report.get("VISUALSTYLE"), Some(&1));
+    assert!(!report.contains_key("VISUALSTYLE"), "{report:?}");
+    assert_eq!(back.foreign.objects.iter().filter(|object| object.kind == "VISUALSTYLE").count(), 1);
 }
 
 #[test]

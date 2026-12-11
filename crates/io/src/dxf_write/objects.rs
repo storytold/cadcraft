@@ -12,7 +12,9 @@ pub(super) fn table_style_obj(w: &mut W, d: &Drawing, s: &TableStyle, h: &str, d
     w.i(70, 0);
     w.i(71, 0);
     w.f(40, s.margin);
-    w.f(41, s.margin);
+    // Group 41 is the vertical margin, distinct from the horizontal one (40):
+    // the cell styles' common margin_v, as the reader applies it to each.
+    w.f(41, s.cell_style(crate::dxf_table::CELL_TYPES[0]).margin_v);
     w.i(280, i64::from(!s.title));
     w.i(281, i64::from(!s.header));
     // Data, column header and title cell styles; CADCraft's complete cell styles in xdata.

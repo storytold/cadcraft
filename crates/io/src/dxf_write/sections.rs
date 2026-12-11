@@ -132,13 +132,14 @@ fn write_tables(w: &mut W, plan: TableWritePlan<'_>) -> (HashMap<String, String>
         w.s(4, "");
     }
     w.s(0, "ENDTAB");
-    // Linetype text and shapes without a known style use Standard (else the first style).
+    // Linetype text and shapes without a known style use Standard (else the first style);
+    // one with no style at all keeps none (handle 0), as read.
     let fallback_style = cx.style("Standard").or_else(|| d.text_styles.first().and_then(|s| cx.style(&s.name))).unwrap_or_else(|| "0".into());
     for (pos, style, shape) in ltype_style_refs {
         let name = style.as_deref().map(str::trim).unwrap_or_default();
         let h = shape.then(|| shape_handles.get(&name.to_ascii_uppercase()).cloned()).flatten().or_else(|| cx.style(name));
         if let Some(t) = w.t.get_mut(pos) {
-            *t = Tag::s(340, h.unwrap_or_else(|| fallback_style.clone()));
+            *t = Tag::s(340, h.unwrap_or_else(|| if style.is_none() { "0".into() } else { fallback_style.clone() }));
         }
     }
     // VIEW: named views (DXF Reference, VIEW). A view's layer state is CADCraft xdata.
@@ -193,9 +194,23 @@ fn write_tables(w: &mut W, plan: TableWritePlan<'_>) -> (HashMap<String, String>
             *t = Tag::s(345, h);
         }
     }
-    let apps = ["ACAD", dxf_ext::APP, "AcadAnnotative", dxf_ext::LAYER_TRANSPARENCY_APP, dxf_ext::LAYER_DESCRIPTION_APP];
+    // The fixed applications, then every one the file read carried (in file order): a
+    // record written here gets its kept xdata attached by `dxf_raw::finish`, which bare
+    // records added afterwards cannot. Applications only named by new xdata are added
+    // there as before.
+    let mut apps: Vec<String> = ["ACAD", dxf_ext::APP, "AcadAnnotative", dxf_ext::LAYER_TRANSPARENCY_APP, dxf_ext::LAYER_DESCRIPTION_APP]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let mut seen: std::collections::HashSet<String> = apps.iter().map(|a| a.to_ascii_uppercase()).collect();
+    for app in &d.foreign.appids {
+        let name = app.trim();
+        if !name.is_empty() && seen.insert(name.to_ascii_uppercase()) {
+            apps.push(name.to_string());
+        }
+    }
     let th = table_head(w, "APPID", apps.len());
-    for app in apps {
+    for app in &apps {
         record_head(w, "APPID", &th, "AcDbRegAppTableRecord");
         w.s(2, app);
         w.i(70, 0);
@@ -333,8 +348,19 @@ fn write_header(w: &mut W, d: &Drawing, version: Version) -> usize {
     w.s(1, version.code());
     w.s(9, "$DWGCODEPAGE");
     w.s(3, code_page(d, version));
+    // The file's own extents, as read, when both are finite (AutoCAD's bounds include
+    // things CADCraft's do not, and it recomputes on load either way); else the model's.
+    let stored = match (d.header.point("EXTMIN"), d.header.point("EXTMAX")) {
+        (Some(min), Some(max)) if min.is_finite() && max.is_finite() => Some((min, max)),
+        _ => None,
+    };
     let ext = d.extents(&Space::Model);
-    if !ext.is_empty() {
+    if let Some((min, max)) = stored {
+        w.s(9, "$EXTMIN");
+        w.p(10, min);
+        w.s(9, "$EXTMAX");
+        w.p(10, max);
+    } else if !ext.is_empty() {
         w.s(9, "$EXTMIN");
         w.p(10, ext.min.to3(0.0));
         w.s(9, "$EXTMAX");
@@ -1196,13 +1222,6 @@ fn plan_dimension_associations(d: &Drawing, all_spaces: &[&EntityStore], w: &mut
     }
 }
 
-/// The DWG bridge's DXF tags, declaring `version` in `$ACADVER`, with what `target` (the DWG
-/// version the bridge writes) has.
-/// `frozen_341`: see [`Ctx::frozen_341`].
-pub(super) fn tags_for(d: &Drawing, version: Version, target: Version, frozen_341: bool) -> Vec<Tag> {
-    tags_kept_for(d, version, target, frozen_341, true).0
-}
-
 /// The drawing's DXF tags, declaring `version` in `$ACADVER`, with what `target` (the version the
 /// file ends up in) has, and the foreign objects the file keeps, by their handles in the drawing.
 /// `bridge`: the text is for the DWG bridge, not a DXF file. The versions alone can't say so: an
@@ -1242,14 +1261,16 @@ pub(super) fn tags_kept_for(
     let ps_brs: Vec<(String, String, &Layout)> = paper_layouts
         .iter()
         .enumerate()
-        .map(|(i, l)| (if i == 0 { "*Paper_Space".to_string() } else { format!("*Paper_Space{}", i - 1) }, String::new(), *l))
+        .map(|(i, l)| (l.block_record_name(i), String::new(), *l))
         .collect();
     let ps_brs: Vec<(String, String, &Layout)> = ps_brs.into_iter().map(|(n, _, l)| (n, w.h(), l)).collect();
     let dim_plan = dim_block_plan(d);
     let mut user_blocks: Vec<(String, String, &Block)> = d
         .blocks
         .values()
-        .filter(|b| !dim_plan.skip.contains(&b.name.to_ascii_uppercase()))
+        // An empty name (an orphan BLOCK_RECORD some DWGs carry) cannot be written:
+        // AutoCAD rejects the DXF ("Invalid symbol table record name").
+        .filter(|b| !b.name.is_empty() && !dim_plan.skip.contains(&b.name.to_ascii_uppercase()))
         .map(|b| (b.name.clone(), String::new(), b.as_ref()))
         .collect();
     user_blocks.iter_mut().for_each(|b| b.1 = format!("{:X}", 0));
@@ -1257,10 +1278,9 @@ pub(super) fn tags_kept_for(
     let mut cx = Ctx { paper_views: paper_views(d), target, frozen_341, modern_table_values: !bridge && version >= Version::R2007, ..Ctx::default() };
     cx.block_records = user_blocks.iter().map(|(n, h, _)| (n.to_ascii_uppercase(), h.clone())).collect();
     let all_spaces: Vec<&EntityStore> = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).collect();
-    // Annotation scale contexts (from AutoCAD 2008, the 2007 format). Not through the DWG bridge
-    // yet, which doesn't convert them (storytold/craft-libs#2005): a DWG keeps CADCraft's own
-    // record of the scales instead, as an older format does.
-    let contexts = target >= Version::R2007 && !bridge;
+    // Annotation scale contexts (from AutoCAD 2008, the 2007 format), through the DWG
+    // bridge as well: it carries them into a DWG now (craft-libs#2005).
+    let contexts = target >= Version::R2007;
     let (mut dim_defs, anno_dim_blocks) = dimension_block_definitions(d, &all_spaces, (&dim_plan, contexts), &mut w, &mut cx);
     // Every entity, including block contents (for arrows, tables and overrides).
     let every: Vec<&Entity> = all_spaces
@@ -1384,14 +1404,12 @@ pub(super) fn tags_kept_for(
         w.s(340, layout.unwrap_or("0"));
         // User blocks: insertion units (70), explodability (280), uniform scaling (281) and
         // whether references are annotative (`AcadAnnotative` xdata: without it AutoCAD scales
-        // the references by their units instead of the annotation scale). Not in a DWG yet: the
-        // bridge drops the references' contexts, and the flag alone would have AutoCAD scale them
-        // by the annotation scale once more (storytold/craft-libs#2005).
+        // the references by their units instead of the annotation scale).
         if let Some(b) = blk {
             w.i(70, i64::from(b.units));
             w.i(280, i64::from(b.explodable));
             w.i(281, i64::from(b.scale_uniformly));
-            if b.annotative && !bridge {
+            if b.annotative {
                 annotative_xdata(w);
             }
             if let Some(a) = &b.array {
@@ -1528,7 +1546,7 @@ pub(super) fn tags_kept_for(
     // no data store, so a solid whose geometry is only there is left out of it.
     // The DWG bridge keeps proxies in the DWG's own layout.
     let strings = bridge || version >= Version::R2007;
-    let kept = crate::dxf_raw::finish(&mut w.t, d, &w.reactors, version >= Version::R2013, target >= Version::R2013, strings, bridge);
+    let kept = crate::dxf_raw::finish(&mut w.t, d, &w.reactors, version >= Version::R2013, target >= Version::R2013, strings);
     // Kept constraint groups go in the order their reader expects: a DXF's own version. The
     // bridge's R2000 text is read as the version its kept groups came from when that is newer
     // (craft-dwg's `encode_kept_noted` declares it), so there they stay as read.

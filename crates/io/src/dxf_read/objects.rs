@@ -121,7 +121,17 @@ impl<'a> Objects<'a> {
         }
         let layer_of =
             |h: &str| rx.layers.get(&h.trim().to_ascii_uppercase()).and_then(|n| by_name.get(&n.to_ascii_lowercase())).map(|l| (*l).clone());
-        let ltype_of = |h: &str| rx.ltypes.get(&h.trim().to_ascii_uppercase()).cloned();
+        // A linetype by the drawing's own spelling of its name: the file's record may be
+        // spelled CONTINUOUS where the drawing's linetype (the seeded Continuous, whose
+        // record won) is not, and the state is written back by handle either way.
+        let mut lt_by_name: HashMap<String, &str> = HashMap::with_capacity(d.linetypes.len());
+        for l in &d.linetypes {
+            lt_by_name.entry(l.name.to_ascii_lowercase()).or_insert(l.name.as_str());
+        }
+        let ltype_of = |h: &str| {
+            let raw = rx.ltypes.get(&h.trim().to_ascii_uppercase())?;
+            Some(lt_by_name.get(&raw.to_ascii_lowercase()).map(|s| (*s).to_string()).unwrap_or_else(|| raw.clone()))
+        };
         let pstyle_of = |h: &str| rx.pstyles.get(&h.trim().to_ascii_uppercase()).cloned();
         let lookup = crate::dxf_layer_states::Lookup {
             layer: &layer_of,

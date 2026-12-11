@@ -137,6 +137,31 @@ fn dictionaries(p: &[(String, String)], x: &str, y: &str, states: &[(&str, &str)
     v
 }
 
+/// A layer state's linetype is the drawing's linetype by that name (case-insensitively):
+/// a file whose Continuous record is spelled CONTINUOUS (the DWG rendition's spelling)
+/// reads its states with that spelling, as the drawing holds it, instead of flipping
+/// spelling on the first save. The drawing's own entry takes the file's spelling too.
+#[test]
+fn layer_state_linetypes_take_the_drawings_spelling() {
+    let base = write_dxf(&drawing());
+    let mut p = pairs(&base);
+    // Rename the Continuous LTYPE record's name to CONTINUOUS, as a DWG rendition does.
+    let ltype = p.iter().position(|(c, v)| c == "0" && v == "LTYPE").unwrap();
+    let name = p[ltype..].iter().position(|(c, v)| c == "2" && v == "Continuous").unwrap() + ltype;
+    p[name].1 = "CONTINUOUS".into();
+    let base = join(&p);
+    let h = |k| fresh(&p, k);
+    let (x, y, r2) = (h(1), h(2), h(3));
+    let mut objects = dictionaries(&p, &x, &y, &[("S2", &r2)], &[]);
+    objects.extend(s2(&p, &r2, &y));
+    let text = inject(&base, &x, objects);
+    let d = read(text.as_bytes(), "x.dxf").unwrap();
+    assert!(d.linetypes.iter().any(|l| l.name == "CONTINUOUS"), "drawing linetypes: {:?}", d.linetypes.iter().map(|l| &l.name).collect::<Vec<_>>());
+    let st = d.layer_states.iter().find(|s| s.name == "S2").expect("state S2");
+    let b = st.layers.iter().find(|l| l.name == "B").expect("layer B in S2");
+    assert_eq!(b.linetype, "CONTINUOUS");
+}
+
 fn autocad_file() -> String {
     let base = write_dxf(&drawing());
     let p = pairs(&base);
