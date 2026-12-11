@@ -843,6 +843,8 @@ fn renaming_a_text_style_carries_every_reference() {
         style: "Notes".into(),
         halign: Default::default(),
         valign: Default::default(),
+        backwards: false,
+        upside_down: false,
     });
     let handle = before.add(&Space::Model, Common::default(), text).unwrap();
     let mut renamed = before.clone();
@@ -891,6 +893,8 @@ fn a_text_style_rename_in_a_block_definition_follows() {
         style: "Label".into(),
         halign: Default::default(),
         valign: Default::default(),
+        backwards: false,
+        upside_down: false,
     });
     let mut block = cadcraft_doc::Block::new("TAG");
     block.entities.push(Entity::new(Handle(900), text));
@@ -1037,6 +1041,7 @@ fn leader_using(style: &str) -> EntityKind {
         arrow: true,
         spline: false,
         style: style.into(),
+        overrides: Default::default(),
     })
 }
 
@@ -1858,6 +1863,8 @@ fn a_renamed_scale_travels_as_a_delete_and_a_create() {
         style: "Standard".into(),
         halign: Default::default(),
         valign: Default::default(),
+        backwards: false,
+        upside_down: false,
     });
     let handle = before.add(&Space::Model, common, text).unwrap();
 
