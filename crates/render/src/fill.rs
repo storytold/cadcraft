@@ -1,7 +1,7 @@
 //! Polygon filling: even-odd regions to triangles (slab decomposition), wide polylines.
 
 use cadcraft_doc::LwPolyline;
-use cadcraft_geom::{MAX_TESSELLATED_POINTS, Polyline, Segment, Vec2};
+use cadcraft_geom::{Bounds2, MAX_TESSELLATED_POINTS, Polyline, Segment, Vec2};
 
 use crate::pen::MITER_LIMIT;
 
@@ -55,43 +55,123 @@ fn triangulate_evenodd_within(loops: &[Vec<Vec2>], max: usize) -> (Vec<Vec2>, bo
     triangulate_within(loops, max, Rule::EvenOdd)
 }
 
+/// An edge ordered bottom to top with its winding direction (+1 up, -1 down).
+type Edge = ((Vec2, Vec2), i32);
+
+type Item = (usize, Bounds2, Vec<Edge>);
+
+/// Shared slab-decomposition state across disjoint loop groups of one region.
+struct SlabState {
+    /// Slabs created by cutting at crossings, over the whole region; past this the remaining
+    /// crossings are left unsplit rather than letting a hostile input run away.
+    cuts_left: usize,
+    /// Active-edge visits across all slabs.
+    visits: usize,
+    max: usize,
+    rule: Rule,
+    close: f64,
+}
+
 /// The region of `loops` by `rule`, with the triangles stopping once they pass `max` points.
+/// Groups of loops whose bounding boxes are separated (by a vertical or a horizontal gap,
+/// recursively) cannot affect each other's parity or winding, so each group is cut on its own:
+/// disjoint outlines do not multiply each other's slabs.
 fn triangulate_within(loops: &[Vec<Vec2>], max: usize, rule: Rule) -> (Vec<Vec2>, bool) {
-    // Each edge bottom to top, with +1 when its loop runs up it and -1 when down.
-    let mut edges: Vec<(Vec2, Vec2)> = Vec::new();
-    let mut winds: Vec<i32> = Vec::new();
-    for l in loops {
+    // (original index, bounds, edges) per loop.
+    let mut items: Vec<Item> = Vec::new();
+    let mut total = 0usize;
+    let mut far = 0.0f64;
+    for (k, l) in loops.iter().enumerate() {
         let n = l.len();
         if n < 3 {
             continue;
         }
+        let mut edges: Vec<Edge> = Vec::new();
         for i in 0..n {
             let (Some(&a), Some(&b)) = (l.get(i), l.get((i + 1) % n)) else { continue };
             if (a.y - b.y).abs() > 1e-15 && a.is_finite() && b.is_finite() {
-                edges.push(if a.y < b.y { (a, b) } else { (b, a) });
-                winds.push(if a.y < b.y { 1 } else { -1 });
+                far = far.max(a.x.abs()).max(a.y.abs()).max(b.x.abs()).max(b.y.abs());
+                edges.push(if a.y < b.y { ((a, b), 1) } else { ((b, a), -1) });
+            }
+        }
+        total += edges.len();
+        if total > MAX_FILL_EDGES {
+            return (Vec::new(), false);
+        }
+        if !edges.is_empty() {
+            let bounds = Bounds2::from_points(edges.iter().flat_map(|((a, b), _)| [*a, *b]));
+            items.push((k, bounds, edges));
+        }
+    }
+    if items.is_empty() {
+        return (Vec::new(), true);
+    }
+    let close = if rule == Rule::NonZero { nonzero_close(loops, far) } else { 0.0 };
+    let mut out = Vec::new();
+    let mut state = SlabState { cuts_left: MAX_CROSSING_CUTS, visits: 0, max, rule, close };
+    // Loop visits all the partitioning may make: an input that peels one loop off a big group at a
+    // time would rescan the rest each time, so past this a group is cut as it stands (as before partitioning existed).
+    let mut split_work = 64 * items.len() + 4_000_000;
+    let mut stack = vec![items];
+    while let Some(mut group) = stack.pop() {
+        if group.is_empty() {
+            continue;
+        }
+        let parts = match split_work.checked_sub(2 * group.len()) {
+            Some(rest) => {
+                split_work = rest;
+                let parts = split_groups(&mut group, true);
+                if parts.len() > 1 { parts } else { split_groups(&mut group, false) }
+            }
+            None => Vec::new(),
+        };
+        if parts.len() > 1 {
+            // Lowest-first when popped.
+            stack.extend(parts.into_iter().rev());
+            continue;
+        }
+        group.sort_by_key(|g| g.0);
+        let edges: Vec<Edge> = group.into_iter().flat_map(|g| g.2).collect();
+        if slabs(edges, &mut out, &mut state) {
+            return (out, false);
+        }
+    }
+    (out, true)
+}
+
+/// `group` cut into the chains of loops whose extents along x (or y) overlap, in order along it;
+/// one chain when nothing separates them (then `group` is left as it was, but for its order).
+fn split_groups(group: &mut Vec<Item>, along_x: bool) -> Vec<Vec<Item>> {
+    let span = |b: &Bounds2| if along_x { (b.min.x, b.max.x) } else { (b.min.y, b.max.y) };
+    group.sort_by(|a, b| span(&a.1).0.total_cmp(&span(&b.1).0));
+    let mut parts: Vec<Vec<Item>> = Vec::new();
+    let mut reach = f64::NEG_INFINITY;
+    for item in std::mem::take(group) {
+        match parts.last_mut() {
+            Some(part) if span(&item.1).0 <= reach => {
+                reach = reach.max(span(&item.1).1);
+                part.push(item);
+            }
+            _ => {
+                reach = span(&item.1).1;
+                parts.push(vec![item]);
             }
         }
     }
-    if edges.is_empty() {
-        return (Vec::new(), true);
+    if parts.len() == 1 {
+        *group = parts.pop().unwrap_or_default();
     }
-    if edges.len() > MAX_FILL_EDGES {
-        return (Vec::new(), false);
-    }
-    let close = nonzero_close(loops, &edges);
-    let mut ys: Vec<f64> = edges.iter().flat_map(|(a, b)| [a.y, b.y]).collect();
+    parts
+}
+
+/// The slab decomposition of `edges` appended to `out`; true when it stopped at a budget cap.
+fn slabs(mut edges: Vec<Edge>, out: &mut Vec<Vec2>, state: &mut SlabState) -> bool {
+    let mut ys: Vec<f64> = edges.iter().flat_map(|((a, b), _)| [a.y, b.y]).collect();
     ys.sort_by(f64::total_cmp);
     ys.dedup_by(|a, b| (*a - *b).abs() < 1e-12);
-    let mut edges: Vec<((Vec2, Vec2), i32)> = edges.into_iter().zip(winds).collect();
     edges.sort_by(|a, b| a.0.0.y.total_cmp(&b.0.0.y));
-    let mut out = Vec::new();
-    let mut active: Vec<((Vec2, Vec2), i32)> = Vec::new();
+    let mut active: Vec<Edge> = Vec::new();
     let mut next = 0usize;
-    // Slabs created by cutting at crossings, over the whole region; past this the remaining
-    // crossings are left unsplit rather than letting a hostile input run away.
-    let mut cuts_left = MAX_CROSSING_CUTS;
-    let mut visits = 0usize;
     let mut pending: Vec<(f64, f64)> = Vec::new();
     for w in ys.windows(2) {
         let (Some(&y0), Some(&y1)) = (w.first(), w.get(1)) else { continue };
@@ -108,14 +188,14 @@ fn triangulate_within(loops: &[Vec<Vec2>], max: usize, rule: Rule) -> (Vec<Vec2>
         pending.clear();
         pending.push((y0, y1));
         while let Some((ya, yb)) = pending.pop() {
-            visits = visits.saturating_add(active.len().max(1));
-            if visits > MAX_FILL_VISITS {
-                return (out, false);
+            state.visits = state.visits.saturating_add(active.len().max(1));
+            if state.visits > MAX_FILL_VISITS {
+                return true;
             }
             let ymid = (ya + yb) / 2.0;
             let mut xs: Vec<(f64, f64, f64, i32)> = active.iter().map(|(e, w)| (x_at(e, ymid), x_at(e, ya), x_at(e, yb), *w)).collect();
             xs.sort_by(|a, b| a.0.total_cmp(&b.0));
-            if cuts_left > 0 {
+            if state.cuts_left > 0 {
                 let mut cuts: Vec<f64> = Vec::new();
                 for pair in xs.windows(2) {
                     let (Some(l), Some(r)) = (pair.first(), pair.get(1)) else { continue };
@@ -126,8 +206,8 @@ fn triangulate_within(loops: &[Vec<Vec2>], max: usize, rule: Rule) -> (Vec<Vec2>
                 if !cuts.is_empty() {
                     cuts.sort_by(f64::total_cmp);
                     cuts.dedup_by(|a, b| (*a - *b).abs() < 1e-12);
-                    cuts.truncate(cuts_left);
-                    cuts_left -= cuts.len();
+                    cuts.truncate(state.cuts_left);
+                    state.cuts_left -= cuts.len();
                     // Push the parts top-down so the lowest is processed first.
                     let mut top = yb;
                     for &c in cuts.iter().rev() {
@@ -141,14 +221,14 @@ fn triangulate_within(loops: &[Vec<Vec2>], max: usize, rule: Rule) -> (Vec<Vec2>
             // Past the cap the slabs from this one up are left out. It is checked before a slab
             // that adds triangles rather than after the one that passed it, so the triangles are
             // the same and a region whose last slab passes it is whole.
-            if xs.len() >= 2 && out.len() > max {
-                return (out, false);
+            if xs.len() >= 2 && out.len() > state.max {
+                return true;
             }
             let mut trapezoid = |l: &(f64, f64, f64, i32), r: &(f64, f64, f64, i32)| {
                 let (a, b, c, d) = (Vec2::new(l.1, ya), Vec2::new(r.1, ya), Vec2::new(r.2, yb), Vec2::new(l.2, yb));
                 out.extend_from_slice(&[a, b, c, a, c, d]);
             };
-            match rule {
+            match state.rule {
                 Rule::EvenOdd => {
                     for pair in xs.chunks(2) {
                         if let [l, r] = pair {
@@ -168,7 +248,7 @@ fn triangulate_within(loops: &[Vec<Vec2>], max: usize, rule: Rule) -> (Vec<Vec2>
                         let mut last = first;
                         let before = wind;
                         while let Some(x) = xs.get(i) {
-                            if (x.1 - first.1).abs() > close || (x.2 - first.2).abs() > close {
+                            if (x.1 - first.1).abs() > state.close || (x.2 - first.2).abs() > state.close {
                                 break;
                             }
                             wind += x.3;
@@ -188,14 +268,14 @@ fn triangulate_within(loops: &[Vec<Vec2>], max: usize, rule: Rule) -> (Vec<Vec2>
             }
         }
     }
-    (out, true)
+    false
 }
 
 /// How near two edges' ends at a slab's bottom and top are for the non-zero rule to take them as
 /// one: a billionth of the thickest loop's local width (`4 * area / perimeter`, which stays near a
 /// band's width however long or rotated it is, unlike the region's largest extent), plus 64 ULPs
 /// of the largest coordinate magnitude so touching pieces far from the origin still meet.
-fn nonzero_close(loops: &[Vec<Vec2>], edges: &[(Vec2, Vec2)]) -> f64 {
+fn nonzero_close(loops: &[Vec<Vec2>], far: f64) -> f64 {
     let mut local = 0.0f64;
     for l in loops {
         let Some(&origin) = l.first().filter(|p| p.is_finite()) else { continue };
@@ -216,7 +296,6 @@ fn nonzero_close(loops: &[Vec<Vec2>], edges: &[(Vec2, Vec2)]) -> f64 {
             local = local.max(2.0 * area2.abs() / perim);
         }
     }
-    let far = edges.iter().flat_map(|(a, b)| [a.x, a.y, b.x, b.y]).fold(0.0f64, |m, v| m.max(v.abs()));
     local * 1e-9 + far * 64.0 * f64::EPSILON
 }
 
@@ -395,6 +474,38 @@ pub(crate) mod tests {
             .collect();
         let (_, whole) = triangulate_nonzero_whole(&loops);
         assert!(!whole, "work cap stops overlapping bands and reports incomplete");
+    }
+
+    #[test]
+    fn disjoint_outlines_do_not_multiply_each_others_slabs() {
+        let n = 1_000;
+        let loops: Vec<Vec<Vec2>> = (0..n)
+            .map(|i| {
+                let (x, jitter) = (i as f64 * 3.0, i as f64 * 0.001);
+                vec![Vec2::new(x, jitter), Vec2::new(x + 2.0, jitter), Vec2::new(x + 2.0, 2.0 + jitter), Vec2::new(x, 2.0 + jitter)]
+            })
+            .collect();
+        let t = triangulate_evenodd(&loops);
+        assert!((area(&t) - 4.0 * n as f64).abs() < 1e-6);
+        // Two triangles per square: no slab was cut at another square's height.
+        assert_eq!(t.len(), 6 * n);
+    }
+
+    /// Rectangles that peel off one at a time along alternating axes (each split isolates a single loop
+    /// from a large group) still triangulate correctly, with the partition work bounded.
+    #[test]
+    fn alternating_peeling_is_bounded_and_correct() {
+        let m = 1_000;
+        let (mf, mut loops) = (m as f64, Vec::new());
+        let rect = |x0: f64, x1: f64, y0: f64, y1: f64| vec![Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1)];
+        for i in 0..m {
+            let i = i as f64;
+            loops.push(rect(2.0 * i, 2.0 * i + 1.0, 2.0 * i, 2.0 * mf));
+            loops.push(rect(2.0 * i + 2.0, 2.0 * mf + 1.0, 2.0 * i, 2.0 * i + 1.0));
+        }
+        let expected: f64 = (0..m).map(|i| (2.0 * mf - 2.0 * i as f64) + (2.0 * mf - 2.0 * i as f64 - 1.0)).sum();
+        let t = triangulate_evenodd(&loops);
+        assert!((area(&t) - expected).abs() < 1e-6 * expected, "{} vs {expected}", area(&t));
     }
 
     #[test]
