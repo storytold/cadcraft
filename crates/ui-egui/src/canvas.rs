@@ -983,6 +983,21 @@ pub(crate) fn right_click_cancels_placing(app: &CadApp) -> bool {
         && app.session.current_prompt().is_some_and(|p| p.message == "Specify insertion point")
 }
 
+/// Right-clicking an unselected object while idle selects it (expanding selectable groups) so the
+/// shortcut menu offers its object-specific commands (Block Editor, Edit Text, Hatch Edit,
+/// Properties…), unless Default or Edit mode repeats the last command.
+fn select_for_context_menu(app: &mut CadApp, raw_world: Option<Vec2>, scale: f64) {
+    let o = &app.options;
+    let repeat_mode = o.right_click_default == crate::options::IdleClick::Repeat || o.right_click_edit == crate::options::IdleClick::Repeat;
+    let will_repeat = !o.time_sensitive_right_click && app.session.last_command.is_some() && repeat_mode;
+    if will_repeat || !app.session.selection().is_empty() {
+        return;
+    }
+    let Some(w) = raw_world else { return };
+    let aperture = app.session.settings.pickbox.max(1.0) * 1.5 / scale.max(1e-12);
+    app.session.select_at(w, aperture);
+}
+
 /// A press in the drawing gives it the keyboard focus, so Tab reaches the command line. Real presses only: with the
 /// drawing focused, egui makes Enter and Space clicks of it.
 fn focus_on_press(resp: &egui::Response) {
@@ -1168,10 +1183,10 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
             app.session.echo(e.to_string());
         }
     }
-    // A quick right-click is Enter (the classic CAD default): it enters what was typed, ends the
-    // input of a running command, and between commands repeats the last one. Held, it opens the
-    // command menu or the shortcut menu (Repeat, Clipboard, …). Shift/Ctrl+right-click opens the
-    // object snap menu.
+    // Right-click opens the shortcut/command menu by default (Options ▸ Right-Click
+    // Customization). With time-sensitive right-click enabled, a quick right-click is Enter
+    // (submits typed input, ends a running command, or repeats the last command) and holding
+    // opens the menu. Shift/Ctrl+right-click opens the object snap menu.
     let idle = !app.session.prompting();
     if inside && pressed_secondary {
         app.canvas.snap_menu = mods.shift || mods.ctrl;
@@ -1193,6 +1208,9 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     if idle && !app.canvas.snap_menu && app.canvas.grip_menu.is_some() {
         grip_menu(app, &resp);
     } else if (idle && !enter) || app.canvas.snap_menu {
+        if inside && pressed_secondary && !app.canvas.snap_menu {
+            select_for_context_menu(app, raw_world, scale);
+        }
         crate::context_menu::show(app, &resp);
     }
 

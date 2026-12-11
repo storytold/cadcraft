@@ -1,18 +1,17 @@
 //! The canvas's right-click menus, after AutoCAD's shortcut menus:
 //!
-//! - **No command running** ([`entries`], opened by holding the button: a quick right-click is
-//!   Enter, which repeats the last command): Repeat the last command, Recent Commands, the
+//! - **No command running** ([`entries`], opened by right-clicking by default; with
+//!   time-sensitive right-click enabled, holding opens it while a quick right-click is Enter,
+//!   repeating the last command): Repeat the last command, Recent Commands, the
 //!   Clipboard and Isolate; with a selection the editing commands, Draw Order, Group, the edit
 //!   commands of the selected object type, Select Similar and Deselect All; then Undo/Redo,
 //!   Pan/Zoom, Quick Select, Find, Properties and Options.
-//! - **While a command runs** ([`command_entries`]): a quick right-click is Enter; holding the
-//!   button for [`HOLD_SECS`] opens Enter, Cancel, Recent Input, the prompt's options, Snap
-//!   Overrides and Pan/Zoom instead (AutoCAD's time-sensitive right-click; Options ▸ User
-//!   Preferences ▸ Right-Click Customization sets how long, `rightClickDuration`). With that turned
-//!   off (`timeSensitiveRightClick`), Command mode says what a right-click does
-//!   (`rightClickCommand`: the menu, Enter, or the menu only when the prompt has options).
-//!   With it off, `rightClickDefault` and `rightClickEdit` can make a right-click with no command
-//!   running repeat the last command instead of opening the menu.
+//! - **While a command runs** ([`command_entries`]): with `timeSensitiveRightClick` off
+//!   (default), `rightClickCommand` says what a right-click does (`"menu"` by default, `"enter"`,
+//!   or `"menuWithOptions"`), and `rightClickDefault` / `rightClickEdit` decide idle clicks. With
+//!   time-sensitive right-click enabled (Options ▸ User Preferences ▸ Right-Click Customization),
+//!   a quick right-click is Enter and holding for [`HOLD_SECS`] (`rightClickDuration`) opens
+//!   Enter, Cancel, Recent Input, the prompt's options, Snap Overrides and Pan/Zoom instead.
 //! - **Shift/Ctrl+right-click** ([`snap_entries`]): the object snap menu. Its items type the point
 //!   modifiers and snap overrides (`_from`, `_endp`, `_non`…) at the current point prompt.
 //!
@@ -46,9 +45,9 @@ const SETTINGS: &[&str] = &["options"];
 
 /// How many recent commands and inputs the menus list.
 pub const RECENT: usize = 8;
-/// How long the right button must be held while a command runs to open the command menu instead
-/// of acting as Enter, by default (AutoCAD's time-sensitive right-click; 250 ms there by
-/// default). OPTIONS `rightClickDuration` changes it.
+/// How long the right button must be held when time-sensitive right-click is enabled to open the
+/// command menu instead of acting as Enter (250 ms by default; OPTIONS `rightClickDuration`
+/// changes it).
 pub const HOLD_SECS: f64 = 0.25;
 
 /// Item ids that are not commands: keys, typed text and snap menu items.
@@ -95,9 +94,11 @@ fn push(groups: &mut Vec<Vec<Entry>>, group: Vec<Entry>) {
 pub fn entries(app: &CadApp) -> Vec<Vec<Entry>> {
     let mut groups = Vec::new();
     let mut first = Vec::new();
-    if let Some(last) = app.session.last_command.as_deref().and_then(find_command) {
+    if let Some(last) = app.session.last_command.as_deref().and_then(find_command)
+        && crate::clipboard::offered(&app.session, last)
+    {
         let label = crate::tf!("Repeat {command}", command = last.id.to_ascii_uppercase());
-        first.push(Entry::Item { label, id: last.id.to_string(), shortcut: None, enabled: crate::clipboard::offered(&app.session, last) });
+        first.push(Entry::Item { label, id: last.id.to_string(), shortcut: None, enabled: true });
     }
     let recent: Vec<Entry> = app
         .session
@@ -114,8 +115,19 @@ pub fn entries(app: &CadApp) -> Vec<Vec<Entry>> {
     first.extend(sub("Recent Commands", recent));
     push(&mut groups, first);
     // In the Block Editor: save the block or go back to the drawing.
-    if app.session.state().is_ok_and(|st| st.block_edit.is_some()) {
-        push(&mut groups, items(app, &["bsave", "bsaveas", "bclose"]));
+    if let Ok(st) = app.session.state()
+        && st.block_edit.is_some()
+    {
+        let unsaved = st.block_unsaved();
+        let mut be = items(app, &["bsave", "bsaveas", "bclose"]);
+        for e in &mut be {
+            if let Entry::Item { id, enabled, .. } = e
+                && id == "bsave"
+            {
+                *enabled = *enabled && unsaved;
+            }
+        }
+        push(&mut groups, be);
     }
     let mut clip: Vec<Entry> = sub("Clipboard", items(app, CLIPBOARD)).into_iter().collect();
     clip.extend(sub("Isolate", items(app, ISOLATE)));
@@ -156,6 +168,7 @@ fn object_commands(app: &CadApp) -> Vec<(&'static str, Option<&'static str>)> {
             if ents.iter().any(|e| matches!(&e.kind, EntityKind::Insert(i) if i.attribs.iter().any(|a| !a.constant))) {
                 v.push(("attedit", Some("Edit Attributes...")));
             }
+            v.push(("explode", None));
             v
         }
         EntityKind::Hatch(_) => vec![("hatchedit", None), ("hatchgenerateboundary", None)],
