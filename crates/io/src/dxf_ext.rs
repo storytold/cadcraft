@@ -1175,6 +1175,22 @@ mod tests {
         }
     }
 
+    /// 286/288 at the wire level: non-default values encode to the literal DXF
+    /// group codes and decode back, so a renumbered mapping cannot pass.
+    #[test]
+    fn dimvars_286_and_288_encode_to_literal_codes() {
+        let (code, kind) = dim_code("altTolZeroTight").unwrap();
+        assert_eq!(code, 286);
+        assert_eq!(encode(kind, &serde_json::json!(8), &|_| None, &|_| None, &|_| None), Some(DimVal::Int(8)));
+        assert_eq!(dim_field(286).map(|(f, _)| f), Some("altTolZeroTight"));
+        assert_eq!(canonical("altTolZeroTight", &serde_json::json!(8)), Some(serde_json::json!(8)));
+        let (code, kind) = dim_code("userPositionedText").unwrap();
+        assert_eq!(code, 288);
+        assert_eq!(encode(kind, &serde_json::json!(true), &|_| None, &|_| None, &|_| None), Some(DimVal::Int(1)));
+        assert_eq!(dim_field(288).map(|(f, _)| f), Some("userPositionedText"));
+        assert_eq!(canonical("userPositionedText", &serde_json::json!(true)), Some(serde_json::json!(true)));
+    }
+
     #[test]
     fn arrow_names() {
         assert_eq!(arrow_block_name("_DOT").map(|x| x.0).as_deref(), Some("_DOT"));
