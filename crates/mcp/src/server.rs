@@ -50,9 +50,18 @@ impl Server {
             if input.read_until(b'\n', &mut buf)? == 0 {
                 break;
             }
-            // Invalid UTF-8 becomes U+FFFD, which `handle_line` answers with a parse error.
-            let line = String::from_utf8_lossy(&buf);
-            if let Some(reply) = self.handle_line(&line) {
+            // MCP messages are UTF-8: reject anything else instead of passing altered text on.
+            let reply = match std::str::from_utf8(&buf) {
+                Ok(line) => self.handle_line(line),
+                Err(e) => Some(
+                    craft_jsonrpc::error_response(
+                        Value::Null,
+                        craft_jsonrpc::RpcError::new(PARSE_ERROR, format!("parse error: input is not valid UTF-8: {e}")),
+                    )
+                    .to_string(),
+                ),
+            };
+            if let Some(reply) = reply {
                 output.write_all(reply.as_bytes())?;
                 output.write_all(b"\n")?;
                 output.flush()?;

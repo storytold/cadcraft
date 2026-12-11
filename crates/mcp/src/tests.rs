@@ -565,7 +565,9 @@ fn serve_survives_non_utf8_line() {
     let res = server.serve(&input[..], &mut out);
     assert!(res.is_ok(), "serve stopped: {res:?}");
     let text = String::from_utf8_lossy(&out).into_owned();
-    let replies: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    // Every output line must be a reply: no empty lines for blank input.
+    assert!(text.ends_with('\n') && text.lines().all(|l| !l.is_empty()), "empty output line: {text:?}");
+    let replies: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).expect("reply is JSON")).collect();
     assert_eq!(replies.len(), 2, "output: {text}");
     assert_eq!(replies[0]["error"]["code"], -32700);
     assert_eq!(replies[1]["id"], 7);
