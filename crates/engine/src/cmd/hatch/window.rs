@@ -6,7 +6,9 @@
 //! the point, and the window doubles until the boundary found is *settled*: nothing outside the
 //! window can change it. The last try is the whole space, the search as it was. The first
 //! window is a fraction of the space's size; when one far curve makes that window take in more
-//! than the cap, it is halved until it doesn't, and smaller windows go first.
+//! than the cap, it is halved until it doesn't, and smaller windows go first. When a window
+//! finds a boundary that doesn't fit in it and the next one is over the cap, the smallest
+//! window that holds that boundary is tried once before answering "Too many objects".
 //!
 //! Why a settled boundary is the one the whole-space search finds:
 //!
@@ -17,13 +19,28 @@
 //!   tolerance) or be bridged to them (at most `gap`). A curve inside the window is searched
 //!   whole, never clipped. So the face around the point and its islands are the same faces in
 //!   both graphs, and the ray from the point meets the same edges before the boundary's.
+//! - An island is a group of curves not joined to the outer loop, and a curve outside the
+//!   window can join a group anywhere along it: with a gap tolerance a group's curve can
+//!   leave the loop through a bridge, which it crosses without a vertex. So a boundary is
+//!   settled only when every curve of each island lies farther than `reach` inside the window.
+//! - That planar argument needs every crossing to be a vertex, and a bridge (with a gap
+//!   tolerance) crosses curves without one. A group of curves that leaves the outer loop
+//!   through one of its bridges can be joined outside the window to curves that change the
+//!   face traced around the point, directly or through a bridge or a snap to an end of it. The
+//!   same goes for a bridge between other curves that crosses the loop or an island: a face
+//!   traced through it leaves them. A bridge's end has one edge, so any curve but that edge's
+//!   that meets a bridge crosses it. For every crossing of a bridge that comes near the
+//!   boundary, by a segment or another bridge, the groups on both sides (but the outer loop's
+//!   own group on its own bridges) must lie farther than `reach` inside the window, and the end
+//!   and snapping checks below cover them as they cover the boundary.
 //! - `snap_ends` also pulls an open end of a searched curve onto the nearest curve within the
 //!   flattening tolerance, which may be outside the window, and that turns the end's segment.
 //!   Where an end lands, it inserts a vertex, and only the piece past the last vertex inserted
 //!   on an end segment turns with the end. So a boundary is settled only when, for every end
 //!   segment of a searched curve near it (or, with a gap tolerance, near the ends whose bridges
-//!   can reach it, below), no curve outside the window is within twice that reach of the end,
-//!   and, when the end moves, of the segment. Then the end goes to the same
+//!   can reach it, below), no curve outside the window is within twice the flattening
+//!   tolerance plus twice the vertex tolerance of the end, and, when the end moves, of the
+//!   segment. Then the end goes to the same
 //!   place in both searches, no end of a curve outside lands on the segment, and an end of a
 //!   searched curve that could land on it is too far from the curves outside to go elsewhere.
 //! - With a gap tolerance, bridges are chosen greedily: an end takes the nearest free end
@@ -39,17 +56,23 @@
 //! Not covered:
 //!
 //! - The whole-space search's own work limits: `snap_ends` and gap bridging stop after a
-//!   budget of comparisons, the crossing search after its pair budget, and `snap_ends` does
-//!   nothing past 60,000 segments (counting empty ones). A window search stays under them, so
-//!   in a large drawing the window can close a boundary the whole-space search leaves open.
+//!   budget of comparisons, the crossing search after its pair budget, `snap_ends` does
+//!   nothing past 60,000 segments (counting empty ones), and gap bridging takes only the first
+//!   50,000 free ends of its graph (`region::free_ends` has no such cap). A window search has
+//!   the same limits over its own curves and reaches them less often, so in a large drawing
+//!   the two answers can differ.
 //! - Rounding: an end of a curve outside the window can snap onto a searched curve away from
 //!   the boundary, which splits that segment in the whole space only. Crossings on the pieces
 //!   are computed from different points and can differ in the last bits.
 //! - Vertex merging counts tolerance cells from the corner of the searched curves' bounds, so
 //!   two vertices less than the vertex tolerance apart can merge in one search and not the
 //!   other (the whole-space search changes the same way when any unrelated curve is added).
+//! - Other limits both searches share, reached sooner or later depending on what was searched:
+//!   the face trace's step limit (twice the vertex count), the first 64 ray hits tried, the
+//!   islands' edge allowance, and two nearly parallel segments (cross product under 1e-14 of
+//!   their lengths), which cross without a vertex.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use cadcraft_doc::Handle;
 use cadcraft_geom::{Bounds2, Vec2, region};
@@ -57,7 +80,8 @@ use cadcraft_geom::{Bounds2, Vec2, region};
 use super::arcs::Piece;
 use crate::{EngineError, Result};
 
-/// How many times the window around a pick point doubles before the whole space is searched.
+/// How many windows are searched around a pick point before the whole space: each is twice
+/// the one before, so 12 windows are 11 doublings.
 const WINDOW_STEPS: u32 = 12;
 
 /// How many times the first window may halve when its curves are over the search's cap.
@@ -66,10 +90,17 @@ const MAX_HALVINGS: u32 = 64;
 /// Upper bound on the end pairs compared when grouping ends; past it the window grows.
 const MAX_END_PAIRS: usize = 5_000_000;
 
+/// Bound on the grid cell coordinates when grouping ends (2^52), so neighbours are exact.
+const MAX_CELL: f64 = 4_503_599_627_370_496.0;
+
 /// Upper bound on the work for `snap_ends`' reach: an (end, curve outside the window) bounds
 /// test per curve, plus one per point of the curves whose bounds pass; past it the window
 /// grows.
 const MAX_SNAP_CHECKS: usize = 20_000_000;
+
+/// Upper bound on the (segment, bridge) and (bridge, bridge) crossing tests for the bridges
+/// that come near the boundary; past it the window grows.
+const MAX_BRIDGE_CHECKS: usize = 20_000_000;
 
 /// Every boundary candidate in a space: tessellated outlines, the object and exact piece behind
 /// each, and the flattening tolerance.
@@ -118,7 +149,9 @@ pub(super) fn boundary_near(o: &Outlines, p: Vec2, tol: f64, gap: f64, radii: im
         return Err(not_found());
     }
     let bounds: Vec<Bounds2> = o.polys.iter().map(|pl| Bounds2::from_points(pl.iter().copied())).collect();
-    let reach = gap.max(0.0) + 2.0 * o.ftol + 2.0 * tol;
+    // The gap `region::build_gap` bridges: none unless it is finite and over the vertex tolerance.
+    let bridged = if gap.is_finite() && gap > tol { gap } else { 0.0 };
+    let reach = bridged + 2.0 * o.ftol + 2.0 * tol;
     // The last window's search: its curves (indices into `o.polys`), as searched, and the
     // boundary found among them.
     let mut last: Option<(Vec<usize>, Vec<Vec<Vec2>>, Option<region::Boundary>)> = None;
@@ -127,8 +160,8 @@ pub(super) fn boundary_near(o: &Outlines, p: Vec2, tol: f64, gap: f64, radii: im
     // within half the space's size of the point there is none.
     let mut near_curves = false;
     let square = |r: f64| Bounds2::new(p - Vec2::new(r, r), p + Vec2::new(r, r));
-    // The curves with a segment in the window: a long curve's bounds can hold the point while
-    // the curve passes far from it.
+    // The curves with a point or a segment in the window: a long curve's bounds can hold the
+    // point while the curve passes far from it.
     let curves_in = |w: &Bounds2| -> Vec<usize> {
         bounds.iter().zip(&o.polys).enumerate().filter(|(_, (b, pl))| b.intersects(w) && reaches_into(pl, w)).map(|(i, _)| i).collect()
     };
@@ -145,10 +178,22 @@ pub(super) fn boundary_near(o: &Outlines, p: Vec2, tol: f64, gap: f64, radii: im
         }
         if r < first {
             // The windows from that one down, small ones first, as for a space of its size.
-            radii.splice(0..0, self::radii(2.0 * r));
+            radii.splice(0..0, self::radii(2.0 * r).filter(|r| r.is_finite() && *r > 0.0));
         }
     }
-    for r in radii {
+    // The half-size of the smallest window that holds the boundary `b` grown by `reach`
+    // (a little more, so rounding in `square` can't leave it out).
+    let fit = |b: &region::Boundary| {
+        let near = Bounds2::from_points(b.outer.iter().copied()).expand(reach);
+        let f = [p.x - near.min.x, near.max.x - p.x, p.y - near.min.y, near.max.y - p.y].into_iter().fold(0.0, f64::max);
+        f + 4.0 * f64::EPSILON * (f + p.x.abs().max(p.y.abs()))
+    };
+    // Whether the window that fits a boundary was tried, and the last window's half-size.
+    let mut fitted = false;
+    let mut prev = 0.0;
+    let mut i = 0;
+    while let Some(&r) = radii.get(i) {
+        i += 1;
         let w = square(r);
         let used = curves_in(&w);
         near_curves |= !used.is_empty();
@@ -158,15 +203,28 @@ pub(super) fn boundary_near(o: &Outlines, p: Vec2, tol: f64, gap: f64, radii: im
         // The curves only grow with the window: the same number is the same curves and the
         // same search, but the larger window can settle its boundary.
         if last.as_ref().is_none_or(|(u, ..)| u.len() != used.len()) {
-            let polys = snapped(o, &used, tol);
-            let b = region::boundary_at_gap(&polys, p, tol, gap);
             // Counted before snapping, which can add vertices here that the whole space doesn't.
-            // Every larger window holds these curves too, and so does the whole space, whose
-            // curves then have more than the cap's segments: `snap_ends` leaves them as drawn,
-            // and its search refuses them too.
-            if b.is_none() && raw_segments(o, &used, tol) > region::MAX_SEGMENTS {
+            // Over the cap, `snap_ends` leaves the curves as drawn and the search refuses them,
+            // so they aren't copied. Every larger window holds these curves too, and so does the
+            // whole space, whose search refuses them too.
+            if raw_segments(o, &used, tol) > region::MAX_SEGMENTS {
+                // The last window found a boundary that didn't fit in it, and doubling skipped
+                // every size between: try once the smallest window that holds it.
+                if !fitted
+                    && let Some((_, _, Some(b))) = &last
+                    && let f = fit(b)
+                    && f > prev
+                    && f < r
+                {
+                    fitted = true;
+                    radii.insert(i - 1, f);
+                    i -= 1;
+                    continue;
+                }
                 return Err(too_many());
             }
+            let polys = snapped(o, &used, tol);
+            let b = region::boundary_at_gap(&polys, p, tol, gap);
             last = Some((used, polys, b));
         }
         if let Some((used, polys, Some(b))) = &last
@@ -178,6 +236,7 @@ pub(super) fn boundary_near(o: &Outlines, p: Vec2, tol: f64, gap: f64, radii: im
         {
             return Ok(Found { boundary: b, used });
         }
+        prev = r;
     }
     let all: Vec<usize> = (0..o.polys.len()).collect();
     let polys = snapped(o, &all, tol);
@@ -211,15 +270,14 @@ fn raw_segments(o: &Outlines, used: &[usize], tol: f64) -> usize {
     segments(used.iter().filter_map(|&i| o.polys.get(i)), tol)
 }
 
-/// True when a finite segment (or the single point) of `pl` lies in `w` at least in part.
+/// True when a finite point or a finite segment of `pl` lies in `w` at least in part. A finite
+/// end next to an unusable point has no segment, but `snap_ends` still snaps it.
 fn reaches_into(pl: &[Vec2], w: &Bounds2) -> bool {
-    if let [a] = pl {
-        return a.is_finite() && w.contains(*a);
-    }
-    pl.windows(2).any(|s| match s {
-        [a, b] if a.is_finite() && b.is_finite() => segment_meets(*a, *b, w),
-        _ => false,
-    })
+    pl.iter().any(|q| q.is_finite() && w.contains(*q))
+        || pl.windows(2).any(|s| match s {
+            [a, b] if a.is_finite() && b.is_finite() => segment_meets(*a, *b, w),
+            _ => false,
+        })
 }
 
 /// True when the segment `a`-`b` meets the box `w`: its bounds meet the box, and the box's
@@ -245,14 +303,185 @@ fn settled(b: &region::Boundary, polys: &[Vec<Vec2>], w: Bounds2, reach: f64, to
     if !w.contains_box(&near) {
         return None;
     }
+    // An island is a group of curves not joined to the outer loop. A curve outside the window
+    // can join one to it (with a gap tolerance, through a bridge it crosses without a vertex),
+    // unless every curve of the group stays farther than `reach` inside the window.
+    let inner = w.expand(-reach);
+    // A curve split by an unusable point can be in more than one island: check it once.
+    let mut checked = HashSet::new();
+    for island in &b.islands {
+        for k in &island.sources {
+            if !checked.insert(*k) {
+                continue;
+            }
+            let pl = polys.get(*k)?;
+            if !pl.iter().all(|q| inner.contains(*q)) {
+                return None;
+            }
+        }
+    }
     // No bridges: as `region::build_gap` decides.
     if !(gap.is_finite() && gap > tol) {
         return Some(near);
     }
+    // Groups of curves on either side of a bridge crossing near the boundary count as part of
+    // it for the checks below.
+    let zone = near.union(&bridge_crossers(b, polys, near, inner, tol, gap)?.expand(reach));
     // The ends `build_gap` bridges: vertices with one edge in the search's graph.
     let ends = region::free_ends(polys, tol)?;
-    let chained = ends_stay_inside(&ends, near, w.expand(-reach), reach)?;
-    Some(near.union(&chained.expand(reach)))
+    let chained = ends_stay_inside(&ends, zone, inner, reach)?;
+    Some(zone.union(&chained.expand(reach)))
+}
+
+/// The bounds of the groups of curves in `polys` (connected in the search's graph) on either
+/// side of a crossing of a bridge that meets `near`, when each lies inside `inner`; `None` when
+/// one doesn't, or when the tests run out of budget. A bridge crosses curves without a vertex,
+/// so a face traced through it can leave the outer loop or an island, and outside the window
+/// be joined to curves that change the face traced around the point. Both groups count, the
+/// segment's and the bridge's, except the bridge's when it is one of the outer loop's own (its
+/// group is the boundary's, traced the same in the window); for two bridges crossing, each
+/// one's group but the outer loop's. A bridge's end has one edge in the search's graph, so only
+/// that edge's curve can end there.
+fn bridge_crossers(b: &region::Boundary, polys: &[Vec<Vec2>], near: Bounds2, inner: Bounds2, tol: f64, gap: f64) -> Option<Bounds2> {
+    let n = b.outer.len();
+    let outer: Vec<(Vec2, Vec2)> = b
+        .outer_edges
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.is_none())
+        .filter_map(|(i, _)| Some((*b.outer.get(i)?, *b.outer.get((i + 1) % n)?)))
+        .collect();
+    let groups = region::curve_groups(polys, tol, gap)?;
+    // Every bridge: its group, and whether it is one of the outer loop's.
+    let all: Vec<(region::GapBridge, usize, bool)> = groups
+        .iter()
+        .enumerate()
+        .flat_map(|(gi, g)| g.bridges.iter().map(move |br| (*br, gi)))
+        .map(|(br, gi)| {
+            let [u, v] = br.ends;
+            (br, gi, outer.iter().any(|&(c, d)| (c, d) == (u, v) || (c, d) == (v, u)))
+        })
+        .collect();
+    // The bridges that meet `near`.
+    let bridges: Vec<(usize, (region::GapBridge, usize, bool))> =
+        all.iter().copied().enumerate().filter(|(_, (br, _, _))| Bounds2::from_points(br.ends).intersects(&near)).collect();
+    let mut out = Bounds2::EMPTY;
+    if bridges.is_empty() {
+        return Some(out);
+    }
+    // A curve can be in more than one group (`region::curve_groups`).
+    let mut groups_of: Vec<Vec<usize>> = vec![Vec::new(); polys.len()];
+    for (gi, g) in groups.iter().enumerate() {
+        for &k in &g.curves {
+            groups_of.get_mut(k)?.push(gi);
+        }
+    }
+    let mut needed = vec![false; groups.len()];
+    let mut budget = MAX_BRIDGE_CHECKS;
+    for (k, pl) in polys.iter().enumerate() {
+        for s in pl.windows(2) {
+            budget = budget.checked_sub(bridges.len())?;
+            let [a, c] = s else { continue };
+            for &(_, (br, bg, of_loop)) in &bridges {
+                let ([u, v], [ou, ov]) = (br.ends, br.owners);
+                if !crosses_bridge(*a, *c, (u, ou == Some(k)), (v, ov == Some(k)), tol) {
+                    continue;
+                }
+                let gs = groups_of.get(k)?;
+                budget = budget.checked_sub(gs.len())?;
+                for &gi in gs {
+                    *needed.get_mut(gi)? = true;
+                }
+                if !of_loop {
+                    *needed.get_mut(bg)? = true;
+                }
+            }
+        }
+    }
+    // Bridges crossing each other (they have no ends in common): each group but the outer
+    // loop's leaves through the other bridge.
+    for &(i, (br, bg, of_loop)) in &bridges {
+        budget = budget.checked_sub(all.len())?;
+        let [u, v] = br.ends;
+        for (j, &(other, og, other_of_loop)) in all.iter().enumerate() {
+            let [a, c] = other.ends;
+            if j == i || !crosses_bridge(a, c, (u, false), (v, false), tol) {
+                continue;
+            }
+            if !of_loop {
+                *needed.get_mut(bg)? = true;
+            }
+            if !other_of_loop {
+                *needed.get_mut(og)? = true;
+            }
+        }
+    }
+    // A curve can be in more than one group: check it once.
+    let mut checked = HashSet::new();
+    for (g, _) in groups.iter().zip(&needed).filter(|(_, needed)| **needed) {
+        for &k in &g.curves {
+            if !checked.insert(k) {
+                continue;
+            }
+            for q in polys.get(k).into_iter().flatten() {
+                if !inner.contains(*q) {
+                    return None;
+                }
+                out.add(*q);
+            }
+        }
+    }
+    Some(out)
+}
+
+/// True when the segment `a`-`b` meets the bridge from `c.0` to `d.0` other than by ending
+/// within `tol` of one of the bridge's ends where it may (`c.1`, `d.1`: the segment is of the
+/// curve whose edge in the search's graph ends there). Any other contact is a crossing without
+/// a vertex. On one line, they meet unless the part they share lies within `tol` of such an
+/// end; anything not finite counts as meeting.
+fn crosses_bridge(a: Vec2, b: Vec2, c: (Vec2, bool), d: (Vec2, bool), tol: f64) -> bool {
+    let ((c, own_c), (d, own_d)) = (c, d);
+    if !Bounds2::new(a, b).intersects(&Bounds2::new(c, d)) {
+        return false;
+    }
+    let side = |p: Vec2, q: Vec2, r: Vec2| (q - p).cross(r - p);
+    let (s1, s2, s3, s4) = (side(c, d, a), side(c, d, b), side(a, b, c), side(a, b, d));
+    if [s1, s2, s3, s4].iter().any(|x| x.is_nan()) {
+        return true;
+    }
+    // Not NaN here.
+    let zero = |x: f64| x == 0.0;
+    if zero(s1) && zero(s2) {
+        // On one line: the part of `a`-`b` on the bridge, as parameters along it.
+        let dir = d - c;
+        let len2 = dir.dot(dir);
+        if len2.is_nan() || len2 <= 0.0 {
+            return true;
+        }
+        let (ta, tb) = ((a - c).dot(dir) / len2, (b - c).dot(dir) / len2);
+        let (lo, hi) = (ta.min(tb).max(0.0), ta.max(tb).min(1.0));
+        if lo > hi {
+            return false;
+        }
+        let (x, y) = (c + dir * lo, c + dir * hi);
+        let at = |e: Vec2, own: bool| own && x.near(e, tol) && y.near(e, tol) && (a.near(e, tol) || b.near(e, tol));
+        return !(at(c, own_c) || at(d, own_d));
+    }
+    let apart = |x: f64, y: f64| (x > 0.0 && y > 0.0) || (x < 0.0 && y < 0.0);
+    if apart(s1, s2) || apart(s3, s4) {
+        return false;
+    }
+    // Where they meet on `a`-`b`: an end of it on the bridge's line, or the crossing.
+    let t = if zero(s1) {
+        0.0
+    } else if zero(s2) {
+        1.0
+    } else {
+        s1 / (s1 - s2)
+    };
+    let x = a + (b - a) * t;
+    let at = |e: Vec2, own: bool| own && x.near(e, tol) && (a.near(e, tol) || b.near(e, tol));
+    !(at(c, own_c) || at(d, own_d))
 }
 
 /// True when `snap_ends` moves the searched curves in `zone` (from [`settled`]) the same way in
@@ -263,9 +492,10 @@ fn settled(b: &region::Boundary, polys: &[Vec<Vec2>], w: Bounds2, reach: f64, to
 /// bounds and indices into `o.polys`). For every end segment of a searched open curve that
 /// comes near `zone`:
 ///
-/// - no curve outside the window is within twice that reach of the end, so the end goes where
-///   it goes in the window;
-/// - if the end moves, no curve outside the window is within twice that reach of the segment.
+/// - no curve outside the window is within `slack` (twice the flattening tolerance plus twice
+///   the vertex tolerance, twice the distance an end can snap) of the end, so the end goes
+///   where it goes in the window;
+/// - if the end moves, no curve outside the window is within `slack` of the segment.
 ///   An end that lands on the segment is within reach of it, so no end of a curve outside
 ///   lands there, and an end of a searched curve that does is too far from the curves outside
 ///   to go elsewhere: the same vertices are inserted on it and the same piece turns with the
@@ -283,7 +513,6 @@ fn no_snap_from_outside(
 ) -> bool {
     let slack = 2.0 * o.ftol + 2.0 * tol;
     let near = zone.expand(slack);
-    let safe = w.expand(-slack);
     let mut far: Option<Vec<(Bounds2, usize)>> = None;
     let mut budget = MAX_SNAP_CHECKS;
     for (k, pl) in used.iter().filter_map(|&i| o.polys.get(i)).enumerate() {
@@ -303,14 +532,15 @@ fn no_snap_from_outside(
                 continue;
             }
             let moved = moved_to.is_some_and(|q| *q != e);
-            // An end inside `safe` is farther than `slack` from every curve outside the window.
-            if safe.contains(e) && !moved {
+            let reach = if moved { seg.expand(slack) } else { Bounds2::from_points([e]).expand(slack) };
+            // A curve outside the window has no point or segment in it, so none can reach into
+            // a box that lies inside the window.
+            if w.contains_box(&reach) {
                 continue;
             }
             let curves = far.get_or_insert_with(&outside);
             let Some(left) = budget.checked_sub(curves.len()) else { return false };
             budget = left;
-            let reach = if moved { seg.expand(slack) } else { Bounds2::from_points([e]).expand(slack) };
             for &(cb, i) in curves.iter() {
                 if !cb.intersects(&reach) {
                     continue;
@@ -332,19 +562,23 @@ fn no_snap_from_outside(
 /// `near` lies inside `inner` (the window shrunk by `reach`), so no end outside the window is
 /// within bridging distance of any of them: the bounds of those groups' ends. `None` when one
 /// doesn't, or when grouping runs out of budget.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "Rounded cell coordinates intentionally use the saturating f64-to-i64 conversion; a saturated cell only costs comparisons."
-)]
 fn ends_stay_inside(ends: &[Vec2], near: Bounds2, inner: Bounds2, reach: f64) -> Option<Bounds2> {
     if !(reach.is_finite() && reach > 0.0) {
         return None;
     }
     let origin = near.min;
-    let cell = |q: Vec2| (((q.x - origin.x) / reach).floor() as i64, ((q.y - origin.y) / reach).floor() as i64);
-    let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    // Cells are keyed by their rounded-down coordinates as floats, kept below 2^52 so that a
+    // neighbour's coordinate (one more or less) is exact; past that the window grows.
+    // (`+ 0.0` turns -0.0 into 0.0, so equal cells have equal bits.)
+    let cell = |q: Vec2| (((q.x - origin.x) / reach).floor() + 0.0, ((q.y - origin.y) / reach).floor() + 0.0);
+    let key = |x: f64, y: f64| (x.to_bits(), y.to_bits());
+    let mut grid: HashMap<(u64, u64), Vec<usize>> = HashMap::new();
     for (i, q) in ends.iter().enumerate() {
-        grid.entry(cell(*q)).or_default().push(i);
+        let (cx, cy) = cell(*q);
+        if !(cx.abs() < MAX_CELL && cy.abs() < MAX_CELL) {
+            return None;
+        }
+        grid.entry(key(cx, cy)).or_default().push(i);
     }
     let mut parent: Vec<usize> = (0..ends.len()).collect();
     fn root(parent: &mut [usize], mut i: usize) -> usize {
@@ -363,9 +597,9 @@ fn ends_stay_inside(ends: &[Vec2], near: Bounds2, inner: Bounds2, reach: f64) ->
     let mut budget = MAX_END_PAIRS;
     for (i, q) in ends.iter().enumerate() {
         let (cx, cy) = cell(*q);
-        for dx in -1..=1 {
-            for dy in -1..=1 {
-                let Some(list) = grid.get(&(cx.saturating_add(dx), cy.saturating_add(dy))) else { continue };
+        for dx in [-1.0, 0.0, 1.0] {
+            for dy in [-1.0, 0.0, 1.0] {
+                let Some(list) = grid.get(&key(cx + dx, cy + dy)) else { continue };
                 for &j in list {
                     if j <= i {
                         continue;
@@ -688,11 +922,397 @@ mod tests {
         agree(&o, v(2.0, 8.0), 1e-9, 0.0, [19.0, 1000.0]);
     }
 
+    #[test]
+    fn a_finite_end_beside_an_unusable_point_is_searched_in_the_window() {
+        // As above, but the curve that inserts a vertex on the line lies inside the window and
+        // has only one usable point, its end: no segment, yet `snap_ends` snaps it, so the
+        // window must search it too.
+        let polys = vec![
+            vec![v(0.0, 0.0), v(10.0, 0.0), v(10.0, 10.0), v(0.0, 10.0), v(0.0, 0.0)],
+            vec![v(-30.0, -4.0), v(9.995, 4.0)],
+            vec![v(5.0, 3.007), v(f64::NAN, f64::NAN)],
+        ];
+        let o = loose(polys, 0.01);
+        agree(&o, v(2.0, 8.0), 1e-9, 0.0, [19.0, 1000.0]);
+    }
+
     /// The room (0, 0)-(10, 10), and `n` lines that don't touch it.
     fn room_and(lines: impl IntoIterator<Item = Vec<Vec2>>) -> Vec<Vec<Vec2>> {
         let mut polys = vec![vec![v(0.0, 0.0), v(10.0, 0.0), v(10.0, 10.0), v(0.0, 10.0), v(0.0, 0.0)]];
         polys.extend(lines);
         polys
+    }
+
+    #[test]
+    fn a_boundary_that_misses_a_window_settles_in_one_just_large_enough() {
+        // The room is found in the first window but doesn't fit in it, and the doubled window
+        // takes in a crowd over the cap 1 unit past the room. The window that just holds the
+        // room is tried between them and settles it.
+        let crowd = (0..70_000u32).map(|i| {
+            let (x, y) = (11.0 + f64::from(i % 500) * 0.005, -5.0 + f64::from(i / 500) * 0.12);
+            vec![v(x, y), v(x, y + 0.1)]
+        });
+        let mut polys = room_and([]);
+        polys.extend(crowd);
+        // Outside every window, so none of them holds every curve.
+        polys.push(vec![v(500.0, 500.0), v(501.0, 500.0)]);
+        let o = loose(polys, 1e-4);
+        let p = v(4.0, 4.0);
+        assert!(raw_segments(&o, &(0..o.polys.len()).collect::<Vec<_>>(), 1e-9) > region::MAX_SEGMENTS);
+        let f = boundary_near(&o, p, 1e-9, 0.0, [5.0, 10.0, 1000.0]).unwrap();
+        assert_eq!(f.used, vec![0]);
+    }
+
+    #[test]
+    fn an_island_joined_to_the_room_outside_the_window_is_not_settled() {
+        // HPGAPTOL 1. The room's right side has a gap, bridged in both searches. A square inside
+        // has a tail that leaves through the gap (crossing the bridge, which makes no vertex)
+        // and ends on a line far outside the window that touches the room's bottom. In the
+        // window the square is an island; in the whole space the tail joins it to the room.
+        let polys = vec![
+            vec![v(0.0, 0.0), v(1000.0, 0.0)],
+            vec![v(0.0, 0.0), v(0.0, 10.0)],
+            vec![v(0.0, 10.0), v(10.0, 10.0)],
+            vec![v(10.0, 0.0), v(10.0, 4.6)],
+            vec![v(10.0, 10.0), v(10.0, 5.4)],
+            vec![v(4.0, 4.0), v(6.0, 4.0)],
+            vec![v(6.0, 4.0), v(6.0, 6.0)],
+            vec![v(6.0, 6.0), v(4.0, 6.0)],
+            vec![v(4.0, 6.0), v(4.0, 4.0)],
+            vec![v(6.0, 5.0), v(15.0, 5.0), v(15.0, 50.0), v(500.0, 50.0)],
+            vec![v(500.0, 50.0), v(500.0, 0.0)],
+        ];
+        let o = loose(polys, 1e-4);
+        let p = v(2.0, 2.0);
+        let whole = boundary_near(&o, p, 1e-9, 1.0, []).unwrap();
+        assert!(whole.boundary.islands.is_empty(), "the tail joins the square to the room");
+        agree(&o, p, 1e-9, 1.0, radii(1050.0));
+    }
+
+    #[test]
+    fn a_line_through_the_room_s_bridge_joined_outside_the_window_is_not_settled() {
+        // HPGAPTOL 1. The room's right side has a gap, bridged. A line from inside the room
+        // leaves through the gap without touching the room and crosses a large square far
+        // outside the window. In the window the line dangles; in the whole space the face
+        // traced from it runs round the square, which the point lies in.
+        let polys = vec![
+            vec![v(0.0, 0.0), v(10.0, 0.0)],
+            vec![v(0.0, 0.0), v(0.0, 10.0)],
+            vec![v(0.0, 10.0), v(10.0, 10.0)],
+            vec![v(10.0, 0.0), v(10.0, 4.6)],
+            vec![v(10.0, 10.0), v(10.0, 5.4)],
+            vec![v(7.0, 5.3), v(40.0, -1.3)],
+            vec![v(30.0, 20.0), v(-20.0, 20.0), v(-20.0, -20.0), v(30.0, -20.0), v(30.0, 20.0)],
+        ];
+        let o = loose(polys, 1e-4);
+        let p = v(5.0, 5.0);
+        let whole = boundary_near(&o, p, 1e-9, 1.0, []).unwrap();
+        let wb = Bounds2::from_points(whole.boundary.outer.iter().copied());
+        assert!(wb.width() > 10.0, "the whole space's face is not the room: {wb:?}");
+        agree(&o, p, 1e-9, 1.0, radii(100.0));
+    }
+
+    #[test]
+    fn a_bridge_crossing_group_bridged_inside_the_window_is_not_settled() {
+        // HPGAPTOL 1. A line crosses the room's bridge and ends far up, 0.92 from the end of a
+        // line that crosses a loop around everything, whose other end is 0.64 from a third
+        // line's. In the whole space a line outside the window takes that third line's end
+        // first, the two far ends bridge, and the face around the point is the loop.
+        let polys = vec![
+            vec![v(0.0, 0.0), v(10.0, 0.0)],
+            vec![v(0.0, 0.0), v(0.0, 10.0)],
+            vec![v(0.0, 10.0), v(10.0, 10.0)],
+            vec![v(10.0, 0.0), v(10.0, 4.6)],
+            vec![v(10.0, 10.0), v(10.0, 5.4)],
+            vec![v(6.0, 4.8), v(14.0, 5.2), v(14.0, 43.8)],
+            vec![v(-30.0, -30.0), v(30.0, -30.0), v(30.0, 50.0), v(-30.0, 50.0), v(-30.0, -30.0)],
+            vec![v(13.3, 44.4), v(13.3, 51.0)],
+            vec![v(11.5, 44.8), v(12.8, 44.8)],
+            vec![v(12.5, 45.4), v(12.5, 47.0)],
+        ];
+        let o = loose(polys, 1e-4);
+        let p = v(5.0, 4.9);
+        let whole = boundary_near(&o, p, 1e-9, 1.0, []).unwrap();
+        let wb = Bounds2::from_points(whole.boundary.outer.iter().copied());
+        assert!(wb.width() > 10.0, "the whole space's face is not the room: {wb:?}");
+        agree(&o, p, 1e-9, 1.0, [20.0, 40.0]);
+    }
+
+    #[test]
+    fn a_line_passing_a_bridge_s_end_without_a_vertex_is_not_settled() {
+        // HPGAPTOL 1, vertex tolerance 1e-6. A line runs 2e-7 above the end of the gap's lower
+        // wall: within the vertex tolerance of the bridge's end, but past the wall's end, so not
+        // split there. It crosses a large square outside the window, which the point lies in.
+        let polys = vec![
+            vec![v(0.0, 0.0), v(10.0, 0.0)],
+            vec![v(0.0, 0.0), v(0.0, 10.0)],
+            vec![v(0.0, 10.0), v(10.0, 10.0)],
+            vec![v(10.0, 0.0), v(10.0, 4.6)],
+            vec![v(10.0, 10.0), v(10.0, 5.4)],
+            vec![v(7.0, 4.0), v(7.0, 4.600_000_2), v(40.0, 4.600_000_2)],
+            vec![v(30.0, 20.0), v(-20.0, 20.0), v(-20.0, -20.0), v(30.0, -20.0), v(30.0, 20.0)],
+        ];
+        let o = loose(polys, 1e-9);
+        let p = v(5.0, 4.3);
+        let whole = boundary_near(&o, p, 1e-6, 1.0, []).unwrap();
+        let wb = Bounds2::from_points(whole.boundary.outer.iter().copied());
+        assert!(wb.width() > 10.0, "the whole space's face is not the room: {wb:?}");
+        agree(&o, p, 1e-6, 1.0, radii(100.0));
+    }
+
+    #[test]
+    fn a_closed_group_through_the_room_s_bridge_crossed_outside_the_window_is_not_settled() {
+        // HPGAPTOL 1. A line from inside the room leaves through the gap and ends on a long
+        // rectangle beside it, so its group's only free end is inside the room. Outside the
+        // window a loop round everything crosses the rectangle, and in the whole space the face
+        // around the point is not the room.
+        let polys = vec![
+            vec![v(0.0, 0.0), v(10.0, 0.0)],
+            vec![v(0.0, 0.0), v(0.0, 10.0)],
+            vec![v(0.0, 10.0), v(10.0, 10.0)],
+            vec![v(10.0, 0.0), v(10.0, 4.6)],
+            vec![v(10.0, 10.0), v(10.0, 5.4)],
+            vec![v(7.0, 5.3), v(15.0, 4.0)],
+            vec![v(15.0, 0.0), v(200.0, 0.0), v(200.0, 8.0), v(15.0, 8.0), v(15.0, 0.0)],
+            vec![v(150.0, 4.0), v(150.0, 100.0), v(-100.0, 100.0), v(-100.0, -100.0), v(150.0, -100.0), v(150.0, 4.0)],
+        ];
+        let o = loose(polys, 1e-9);
+        let p = v(5.0, 5.0);
+        let whole = boundary_near(&o, p, 1e-9, 1.0, []).unwrap();
+        let wb = Bounds2::from_points(whole.boundary.outer.iter().copied());
+        assert!(wb.width() > 10.0, "the whole space's face is not the room: {wb:?}");
+        agree(&o, p, 1e-9, 1.0, radii(100.0));
+    }
+
+    #[test]
+    fn a_gap_at_a_corner_of_connected_linework_settles() {
+        // HPGAPTOL 1. The gap cuts a corner, so the bridge is diagonal and each wall meets it
+        // only at its end. The left wall runs on out of the window, and a hook hangs from the
+        // floor, partly inside the bridge's bounds, without crossing it: the window settles.
+        let polys = vec![
+            vec![v(0.0, -1000.0), v(0.0, 10.0)],
+            vec![v(0.0, 10.0), v(10.0, 10.0)],
+            vec![v(10.0, 10.0), v(10.0, 0.5)],
+            vec![v(0.0, 0.0), v(9.5, 0.0)],
+            vec![v(9.2, 0.0), v(9.2, -3.0), v(9.9, -3.0), v(9.9, 0.1), v(9.95, 0.1), v(9.95, -3.5)],
+            vec![v(500.0, 500.0), v(501.0, 500.0)],
+        ];
+        let o = loose(polys, 1e-9);
+        let n = agree(&o, v(5.0, 5.0), 1e-9, 1.0, [8.0, 2000.0]);
+        assert!(n.is_some_and(|n| n < o.polys.len()), "{n:?}");
+    }
+
+    #[test]
+    fn many_snapped_ends_inside_the_window_do_not_use_up_the_snap_check() {
+        // 120 ticks inside a room stop 5e-4 short of its floor, so each snaps onto it (the
+        // flattening tolerance is 1e-3), next to the boundary but well inside the window. With
+        // 200,000 curves outside the window, checking each snapped end against every one of
+        // them is past the budget; none can reach a box inside the window, so the window
+        // settles.
+        let mut polys = vec![vec![v(0.0, 0.0), v(10.0, 0.0), v(10.0, 10.0), v(0.0, 10.0), v(0.0, 0.0)]];
+        let ticks = 120;
+        for i in 0..ticks {
+            let x = 0.5 + 0.075 * i as f64;
+            polys.push(vec![v(x, 5e-4), v(x, 0.3)]);
+        }
+        let far = 200_000;
+        for k in 0..far {
+            let (x, y) = (1000.0 + (k % 1000) as f64, 1000.0 + (k / 1000) as f64);
+            polys.push(vec![v(x, y), v(x + 0.5, y)]);
+        }
+        assert!(ticks * far > MAX_SNAP_CHECKS);
+        let o = loose(polys, 1e-3);
+        let found = boundary_near(&o, v(5.0, 5.0), 1e-9, 0.0, [20.0]).unwrap();
+        assert!(found.used.len() <= 1 + ticks, "{}", found.used.len());
+    }
+
+    #[test]
+    fn bridge_tests_past_their_budget_do_not_settle() {
+        // HPGAPTOL 1. A dashed room: 2,000 dashes, so 2,000 bridges on its outer loop. With
+        // over 10,000 more segments in the window, testing every segment against every bridge
+        // is past the budget, so the small window doesn't settle and the search goes on to the
+        // window that holds every curve, which is the whole space.
+        let n = 500;
+        let mut polys = Vec::new();
+        for side in 0..4 {
+            for i in 0..n {
+                let (t0, t1) = (100.0 * i as f64 / n as f64, 100.0 * (i as f64 + 0.8) / n as f64);
+                let (a, b) = match side {
+                    0 => (v(t0, 0.0), v(t1, 0.0)),
+                    1 => (v(100.0, t0), v(100.0, t1)),
+                    2 => (v(100.0 - t0, 100.0), v(100.0 - t1, 100.0)),
+                    _ => (v(0.0, 100.0 - t0), v(0.0, 100.0 - t1)),
+                };
+                polys.push(vec![a, b]);
+            }
+        }
+        // A sparse serpentine beside the room: 101 rows of 101 points, 0.8 apart along a row.
+        let serpentine = (0..101).flat_map(|row| {
+            (0..101).map(move |k| {
+                let col = if row % 2 == 0 { k } else { 100 - k };
+                v(110.0 + 0.8 * col as f64, -100.0 + 2.0 * row as f64)
+            })
+        });
+        polys.push(serpentine.collect());
+        polys.push(vec![v(5000.0, 5000.0), v(5001.0, 5000.0)]);
+        let segs: usize = polys.iter().map(|pl| pl.len() - 1).sum();
+        assert!(4 * n * segs > MAX_BRIDGE_CHECKS, "{segs}");
+        let o = loose(polys, 1e-9);
+        let found = boundary_near(&o, v(50.0, 50.0), 1e-9, 1.0, [200.0, 20_000.0]).unwrap();
+        assert_eq!(found.used.len(), o.polys.len());
+        assert!(found.boundary.outer_edges.iter().filter(|e| e.is_none()).count() >= 4 * n - 1);
+    }
+
+    #[test]
+    fn only_the_loop_s_own_curve_may_end_at_a_bridge_s_end() {
+        // On the bridge's line, a segment that ends within the vertex tolerance of the bridge's
+        // end touches it the same way whoever's it is; only the curve whose edge ends there is
+        // joined to it, so for any other curve it is a crossing. Also across the bridge.
+        let (c, d) = (v(10.0, 4.6), v(10.0, 5.4));
+        let along = (v(10.0, 3.0), v(10.0, 4.600_000_8));
+        let across = (v(7.0, 4.600_000_8), v(10.0, 4.600_000_8));
+        for (a, b) in [along, across] {
+            assert!(!crosses_bridge(a, b, (c, true), (d, false), 1e-6), "{a:?}-{b:?}");
+            assert!(crosses_bridge(a, b, (c, false), (d, false), 1e-6), "{a:?}-{b:?}");
+            assert!(crosses_bridge(a, b, (c, false), (d, true), 1e-6), "{a:?}-{b:?}");
+        }
+    }
+
+    #[test]
+    fn a_bridge_between_other_curves_across_a_closed_room_s_wall_is_not_settled() {
+        // A closed room, a polyline inside it whose ends stop 0.2 short of two of its walls, and
+        // two lines outside whose ends stop 0.2 past them: with HPGAPTOL 1 both gaps are bridged
+        // across the walls, which have no vertex there. In the window the polyline is a tree
+        // and the face around the point is the room. A polyline outside the window joins the
+        // two lines' far ends, so in the whole space the polyline, the bridges and the lines
+        // close a face around the point.
+        let polys = vec![
+            vec![v(0.0, 0.0), v(10.0, 0.0), v(10.0, 10.0), v(0.0, 10.0), v(0.0, 0.0)],
+            vec![v(8.0, 9.8), v(8.0, 3.0), v(0.2, 3.0)],
+            vec![v(8.0, 10.2), v(8.0, 17.0), v(8.0, 30.0)],
+            vec![v(-0.2, 3.0), v(-8.0, 3.0), v(-30.0, 3.0)],
+            vec![v(8.0, 30.0), v(-30.0, 30.0), v(-30.0, 3.0)],
+        ];
+        let o = loose(polys, 1e-4);
+        let p = v(2.0, 5.0);
+        let whole = boundary_near(&o, p, 1e-9, 1.0, []).unwrap();
+        let wb = Bounds2::from_points(whole.boundary.outer.iter().copied());
+        assert!(wb.width() > 10.0, "the whole space's face is not the room: {wb:?}");
+        agree(&o, p, 1e-9, 1.0, [14.0]);
+    }
+
+    #[test]
+    fn a_bridge_across_a_bridged_gap_in_a_room_s_wall_is_not_settled() {
+        // As `a_bridge_between_other_curves_across_a_closed_room_s_wall_is_not_settled`, but
+        // the room has a 0.4 gap in its top and bottom walls, bridged first (its ends come first
+        // in x order and are nearest each other), and the polyline inside leaves through those
+        // gaps: its bridges cross the room's bridges, not a wall.
+        let polys = vec![
+            vec![v(2.2, 0.0), v(10.0, 0.0), v(10.0, 10.0), v(8.2, 10.0)],
+            vec![v(7.8, 10.0), v(0.0, 10.0), v(0.0, 0.0), v(1.8, 0.0)],
+            vec![v(8.0, 9.55), v(8.0, 3.0), v(2.0, 3.0), v(2.0, 0.45)],
+            vec![v(8.0, 10.45), v(8.0, 17.0), v(8.0, 30.0)],
+            vec![v(2.0, -0.45), v(2.0, -7.0), v(2.0, -30.0)],
+            vec![v(8.0, 30.0), v(-30.0, 30.0), v(-30.0, -30.0), v(2.0, -30.0)],
+        ];
+        let o = loose(polys, 1e-4);
+        let p = v(5.0, 5.0);
+        let whole = boundary_near(&o, p, 1e-9, 1.0, []).unwrap();
+        let wb = Bounds2::from_points(whole.boundary.outer.iter().copied());
+        assert!(wb.width() > 10.0, "the whole space's face is not the room: {wb:?}");
+        agree(&o, p, 1e-9, 1.0, [14.0]);
+    }
+
+    #[test]
+    fn an_island_whose_bridge_crosses_the_room_s_bridge_is_not_settled() {
+        // A square inside a room with a 0.9 gap in its right wall. A tail from the square stops
+        // 0.2 short of a line outside, and that bridge crosses the room's. In the window a far
+        // end of the line is bridged to a far end of the room, so the square is joined to the
+        // room; in the whole space a line outside every window takes that end first, and the
+        // square is an island.
+        let polys = vec![
+            vec![v(0.0, 0.0), v(1000.0, 0.0), v(1000.0, 29.5)],
+            vec![v(0.0, 0.0), v(0.0, 10.0)],
+            vec![v(0.0, 10.0), v(10.0, 10.0)],
+            vec![v(10.0, 0.0), v(10.0, 4.1)],
+            vec![v(10.0, 10.0), v(10.0, 5.0)],
+            vec![v(4.0, 4.0), v(6.0, 4.0)],
+            vec![v(6.0, 4.0), v(6.0, 6.0)],
+            vec![v(6.0, 6.0), v(4.0, 6.0)],
+            vec![v(4.0, 6.0), v(4.0, 4.0)],
+            vec![v(6.0, 5.0), v(9.9, 4.4)],
+            vec![v(10.1, 4.4), v(20.0, 4.4), v(20.0, 30.0), v(1000.0, 30.0)],
+            vec![v(999.6, 30.3), v(999.6, 40.0)],
+        ];
+        let o = loose(polys, 1e-4);
+        let p = v(2.0, 2.0);
+        let whole = boundary_near(&o, p, 1e-9, 1.0, []).unwrap();
+        assert_eq!(whole.boundary.islands.len(), 1, "the whole space finds the square as an island");
+        agree(&o, p, 1e-9, 1.0, radii(1050.0));
+    }
+
+    #[test]
+    fn a_line_with_a_vertex_beside_a_bridge_s_end_is_not_settled() {
+        // As `a_line_passing_a_bridge_s_end_without_a_vertex_is_not_settled`, but the line has a
+        // vertex 8e-7 from the bridge's end: within the vertex tolerance, yet in another merge
+        // cell, so the line is not joined there. Only the wall whose edge ends there may end
+        // there; the line crosses.
+        let polys = vec![
+            vec![v(0.0, 0.0), v(10.0, 0.0)],
+            vec![v(0.0, 0.0), v(0.0, 10.0)],
+            vec![v(0.0, 10.0), v(10.0, 10.0)],
+            vec![v(10.0, 0.0), v(10.0, 4.6)],
+            vec![v(10.0, 10.0), v(10.0, 5.4)],
+            vec![v(7.0, 4.0), v(7.0, 4.600_000_8), v(10.0, 4.600_000_8), v(40.0, 4.600_000_8)],
+            vec![v(30.0, 20.0), v(-20.0, 20.0), v(-20.0, -20.0), v(30.0, -20.0), v(30.0, 20.0)],
+        ];
+        let o = loose(polys, 1e-9);
+        let p = v(5.0, 4.3);
+        let whole = boundary_near(&o, p, 1e-6, 1.0, []).unwrap();
+        let wb = Bounds2::from_points(whole.boundary.outer.iter().copied());
+        assert!(wb.width() > 10.0, "the whole space's face is not the room: {wb:?}");
+        agree(&o, p, 1e-6, 1.0, radii(100.0));
+    }
+
+    #[test]
+    fn an_infinite_gap_tolerance_bridges_nothing_and_settles() {
+        // `region::build_gap` bridges nothing when the gap isn't finite, so the window search
+        // doesn't grow its reach by it: a closed room settles.
+        let polys = vec![
+            vec![v(0.0, -1000.0), v(0.0, 10.0)],
+            vec![v(0.0, 10.0), v(10.0, 10.0), v(10.0, 0.0), v(0.0, 0.0)],
+            vec![v(500.0, 500.0), v(501.0, 500.0)],
+        ];
+        let o = loose(polys, 1e-9);
+        let n = agree(&o, v(5.0, 5.0), 1e-9, f64::INFINITY, [8.0, 2000.0]);
+        assert!(n.is_some_and(|n| n < o.polys.len()), "{n:?}");
+    }
+
+    #[test]
+    fn a_gap_in_a_straight_wall_of_connected_linework_settles() {
+        // HPGAPTOL 1. The gap's walls lie on the bridge's line and touch it only at its ends, and
+        // the room's floor runs on out of the window: the window settles.
+        let polys = vec![
+            vec![v(0.0, 0.0), v(1000.0, 0.0)],
+            vec![v(0.0, 0.0), v(0.0, 10.0)],
+            vec![v(0.0, 10.0), v(10.0, 10.0)],
+            vec![v(10.0, 0.0), v(10.0, 4.6)],
+            vec![v(10.0, 10.0), v(10.0, 5.4)],
+            vec![v(500.0, 500.0), v(501.0, 500.0)],
+        ];
+        let o = loose(polys, 1e-4);
+        let n = agree(&o, v(5.0, 5.0), 1e-9, 1.0, [8.0, 2000.0]);
+        assert!(n.is_some_and(|n| n < o.polys.len()), "{n:?}");
+    }
+
+    #[test]
+    fn ends_too_far_apart_for_exact_grid_cells_are_not_grouped() {
+        // Cell coordinates past 2^52 would lose their neighbours; grouping gives up instead,
+        // and the window grows.
+        let near = Bounds2::new(v(-1.0, -1.0), v(1.0, 1.0));
+        let inner = Bounds2::new(v(-1e21, -1e21), v(1e21, 1e21));
+        assert!(ends_stay_inside(&[v(0.0, 0.0), v(5.0, 0.0)], near, inner, 1e-3).is_some());
+        assert_eq!(ends_stay_inside(&[v(0.0, 0.0), v(1e20, 0.0)], near, inner, 1e-3), None);
     }
 
     #[test]
