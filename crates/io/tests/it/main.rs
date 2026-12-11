@@ -114,6 +114,7 @@ mod plot_layout_scale;
 mod plot_model_metric_units;
 mod plot_model_png_scale;
 mod plot_styles;
+mod plot_window_wide_infinite;
 mod polyface_roundtrip;
 mod portable_fonts;
 mod proxy_graphics;
