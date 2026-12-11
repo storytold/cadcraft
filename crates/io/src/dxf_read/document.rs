@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use super::common::T;
 use super::entities::{entity_extras, entity_plot_style, entity_with_table_budget, insert_attribs, polyline_entity, reference_left_tilted};
 use super::objects::{MAX_OBJECTS, Objects, page_setup};
-use super::{Block, BlockDef, Drawing, Entity, EntityKind, Handle, HashMap, Layout, LayoutDef, Rx, Tag, Vec2, record_slices};
+use super::{Block, BlockDef, Common, Drawing, Entity, EntityKind, Handle, HashMap, Layout, LayoutDef, Rx, Tag, Vec2, record_slices};
 use crate::{IoError, Result};
 
 /// Allocate an entity handle that is unique within the DXF, including against handles assigned
@@ -237,6 +237,14 @@ pub(super) fn read_blocks(
         if k == "BLOCK" {
             let t = T(tg);
             let name = t.s(2).unwrap_or_default();
+            // An unnamed block (blank BLOCK_RECORD name): take the generated
+            // name indexed for its owner record, else generate it here.
+            let name = if name.is_empty() {
+                let owner = t.s(330).unwrap_or_default().trim().to_ascii_uppercase();
+                rx.brs.get(&owner).cloned().unwrap_or_else(|| format!("$TD_AUDIT_GENERATED_({owner})"))
+            } else {
+                name
+            };
             let base = t.p(10);
             let description = t.s(4).unwrap_or_default();
             // Block flags: 4 xref, 8 overlay.
@@ -316,7 +324,13 @@ pub(super) fn setup_layouts(d: &mut Drawing, layout_objs: &mut [LayoutDef], rx: 
             d.model_layout_flags = *flags;
             continue;
         }
-        d.layouts.push(Layout { page: page.clone(), limits: *limits, flags: *flags, ..Layout::new(name, *order) });
+        d.layouts.push(Layout {
+            page: page.clone(),
+            limits: *limits,
+            flags: *flags,
+            block_name: rx.brs.get(br).cloned(),
+            ..Layout::new(name, *order)
+        });
         if let Some(bname) = rx.brs.get(br) {
             paper_block_for.insert(bname.to_ascii_uppercase(), name.clone());
         }
@@ -584,12 +598,12 @@ pub(super) fn apply_sortents(
 pub(super) fn drop_followed_attrib_layers(blocks: &mut [BlockDef], entities: &mut [(Option<String>, bool, Entity)]) {
     // The first definition of each tag, by lower-cased block name. Of several BLOCK records of
     // one name the last is the block that is kept ([`place_blocks`]), so it is the one that counts.
-    let mut defs: HashMap<String, HashMap<String, String>> = HashMap::new();
+    let mut defs: HashMap<String, HashMap<String, (String, Common)>> = HashMap::new();
     for (name, _, _, ents, _) in blocks.iter() {
-        let mut by_tag: HashMap<String, String> = HashMap::new();
+        let mut by_tag: HashMap<String, (String, Common)> = HashMap::new();
         for (_, _, e) in ents {
             if let EntityKind::AttDef(a) = &e.kind {
-                by_tag.entry(a.tag.to_ascii_lowercase()).or_insert_with(|| e.common.layer.clone());
+                by_tag.entry(a.tag.to_ascii_lowercase()).or_insert_with(|| (e.common.layer.clone(), e.common.clone()));
             }
         }
         defs.insert(name.to_ascii_lowercase(), by_tag);
@@ -598,10 +612,25 @@ pub(super) fn drop_followed_attrib_layers(blocks: &mut [BlockDef], entities: &mu
         let EntityKind::Insert(ins) = &mut e.kind else { return };
         let of_block = defs.get(&ins.block.to_ascii_lowercase());
         for a in &mut ins.attribs {
-            let def = of_block.and_then(|m| m.get(&a.tag.to_ascii_lowercase())).map_or("0", String::as_str);
-            let follows = |l: &str| l.eq_ignore_ascii_case(&e.common.layer) && (def == "0" || def.eq_ignore_ascii_case(l));
+            let base = of_block.and_then(|m| m.get(&a.tag.to_ascii_lowercase()));
+            let def_layer = base.map_or("0", |(layer, _)| layer.as_str());
+            let follows = |l: &str| l.eq_ignore_ascii_case(&e.common.layer) && (def_layer == "0" || def_layer.eq_ignore_ascii_case(l));
             if a.props.layer.as_deref().is_some_and(follows) {
                 a.props.layer = None;
+            }
+            // Colour, linetype and lineweight follow the definition the same way: the
+            // writer spells the inheritance out, so a property equal to the definition's
+            // is none of the attribute's own again.
+            if let Some((_, base)) = base {
+                if a.props.color == Some(base.color) {
+                    a.props.color = None;
+                }
+                if a.props.linetype.as_ref().is_some_and(|lt| lt.eq_ignore_ascii_case(&base.linetype)) {
+                    a.props.linetype = None;
+                }
+                if a.props.lineweight == Some(base.lineweight) {
+                    a.props.lineweight = None;
+                }
             }
         }
     };
@@ -609,4 +638,76 @@ pub(super) fn drop_followed_attrib_layers(blocks: &mut [BlockDef], entities: &mu
         ents.iter_mut().for_each(|(_, _, e)| drop_in(e));
     }
     entities.iter_mut().for_each(|(_, _, e)| drop_in(e));
+}
+
+/// Canonical spellings held at read, so a save does not flip them: the built-in entity
+/// and layer linetypes take the drawing's own spelling (a DWG rendition spells the
+/// seeded Continuous CONTINUOUS, the writer's records Continuous; custom names keep
+/// theirs), and an ATTDEF read with its insertion at its alignment point holds the
+/// computed baseline start the writer would put there on export (locally made
+/// definitions keep insert == align_pt until written, so they still compute).
+pub(super) fn canonicalize_read_names(d: &mut Drawing) {
+    let mut lt_names: HashMap<String, String> = HashMap::new();
+    lt_names.insert("bylayer".into(), "ByLayer".into());
+    lt_names.insert("byblock".into(), "ByBlock".into());
+    for l in &d.linetypes {
+        if l.name.eq_ignore_ascii_case("continuous") {
+            lt_names.entry("continuous".into()).or_insert_with(|| l.name.clone());
+        }
+    }
+    let canon = |s: &str| lt_names.get(&s.to_ascii_lowercase()).cloned().unwrap_or_else(|| s.to_string());
+    for l in &mut d.layers {
+        l.linetype = canon(&l.linetype);
+    }
+    // The seeded Standard text style, spelled as the drawing holds it: a rendition's
+    // STANDARD record (skipped for the seed) otherwise flips style references to it.
+    let standard = d
+        .text_styles
+        .iter()
+        .find(|s| s.name.eq_ignore_ascii_case("standard"))
+        .map_or_else(|| "Standard".to_string(), |s| s.name.clone());
+    let canon_style = |s: &str| if s.eq_ignore_ascii_case("standard") { standard.clone() } else { s.to_string() };
+    for s in &mut d.dim_styles {
+        s.text_style = canon_style(&s.text_style);
+    }
+    for s in &mut d.mleader_styles {
+        s.text_style = canon_style(&s.text_style);
+    }
+    let styles: HashMap<String, cadcraft_doc::TextStyle> =
+        d.text_styles.iter().map(|s| (s.name.to_ascii_lowercase(), s.clone())).collect();
+    let spend = |styles: &HashMap<String, cadcraft_doc::TextStyle>, t: &mut cadcraft_doc::Text| {
+        if t.align_pt == Some(t.insert) {
+            let ts = styles.get(&t.style.to_ascii_lowercase()).cloned().unwrap_or_default();
+            t.insert = crate::dxf_write::common::computed_insert_with_style(&ts, t);
+        }
+    };
+    let stores: Vec<&mut cadcraft_doc::EntityStore> = std::iter::once(&mut d.model)
+        .chain(d.layouts.iter_mut().map(|l| &mut l.entities))
+        .chain(d.blocks.values_mut().map(|b| &mut std::sync::Arc::make_mut(b).entities))
+        .collect();
+    for store in stores {
+        for h in store.handles() {
+            store.modify(h, |e| {
+                e.common.linetype = canon(&e.common.linetype);
+                match &mut e.kind {
+                    EntityKind::Text(t) => t.style = canon_style(&t.style),
+                    EntityKind::AttDef(a) => {
+                        a.text.style = canon_style(&a.text.style);
+                        let mut t = a.text.clone();
+                        if t.value.is_empty() {
+                            t.value = a.tag.clone();
+                        }
+                        spend(&styles, &mut t);
+                        a.text.insert = t.insert;
+                    }
+                    EntityKind::Insert(ins) => {
+                        for a in &mut ins.attribs {
+                            a.text.style = canon_style(&a.text.style);
+                        }
+                    }
+                    _ => {}
+                }
+            });
+        }
+    }
 }
