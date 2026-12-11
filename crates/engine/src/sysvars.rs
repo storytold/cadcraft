@@ -19,6 +19,7 @@ const SESSION_VARS: &[&str] = &[
     "ATTREQ",
     "OSMODE",
     "OSNAPHATCH",
+    "OSOPTIONS",
     "OSNAPZ",
     "HPSPACE",
     "HPDOUBLE",
@@ -141,6 +142,7 @@ pub fn get(s: &Session, name: &str) -> Option<Value> {
     let v = match n.as_str() {
         "OSMODE" => json!(st.osmode),
         "OSNAPHATCH" => json!(i32::from(st.osnaphatch)),
+        "OSOPTIONS" => json!(st.object_snap_options()),
         "OSNAPZ" => json!(i32::from(st.osnapz)),
         "HPSPACE" => json!(s.last_used.hatch_spacing),
         "HPDOUBLE" => json!(i32::from(s.last_used.hatch_double)),
@@ -420,7 +422,14 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
         }
         // The `color` command's input: ByLayer, ByBlock, a name, an index or a true colour.
         "CECOLOR" => crate::cmd::set_current_color_value(s, v).ok_or_else(bad)?,
-        "OSNAPHATCH" => st.osnaphatch = as_bool(v).ok_or_else(bad)?,
+        "OSNAPHATCH" => {
+            st.osnaphatch = as_bool(v).ok_or_else(bad)?;
+            st.osoptions = st.object_snap_options();
+        }
+        "OSOPTIONS" => {
+            st.osoptions = small(v, 7).ok_or_else(bad)?;
+            st.osnaphatch = st.osoptions & crate::snap::options::IGNORE_HATCH == 0;
+        }
         "OSNAPZ" => st.osnapz = as_bool(v).ok_or_else(bad)?,
         "HPSPACE" => {
             s.last_used.hatch_spacing = as_f64(v).filter(|f| is_supported_hatch_pattern_scale(*f)).ok_or_else(|| EngineError::BadParams {

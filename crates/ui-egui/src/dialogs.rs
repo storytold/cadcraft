@@ -60,10 +60,13 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     }
 }
 
-/// Drafting Settings window: snap/grid modes and spacing, isometric snap, polar tracking and object snaps, editing the session settings directly.
+/// Shows snap and grid settings. The object snap filters use SETVAR, the same path as the
+/// command line and profile settings.
 fn dsettings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let settings = app.session.drafting_settings();
     let (mut snapunit, mut gridunit) = (settings.snapunit, settings.gridunit);
+    let before_osoptions = settings.object_snap_options();
+    let mut osoptions = before_osoptions;
     let window = egui::Window::new(crate::tl!("Drafting Settings")).id(egui::Id::unique("Drafting Settings")).open(open).resizable(false);
     // Taller than a short screen, so the options scroll to keep the window on screen and every one
     // reachable (#2339). Asking for the screen's height every frame (egui caps it to the screen)
@@ -150,6 +153,8 @@ fn dsettings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     }
                 }
             });
+            ui.add_space(8.0);
+            object_snap_filters(ui, &mut osoptions);
             ui.separator();
             ui.checkbox(&mut s.dynmode, crate::tl!("Enable Dynamic Input (F12)"));
             // Pointer input format for second and next points (DYNPIFORMAT, DYNPICOORDS).
@@ -171,10 +176,27 @@ fn dsettings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             ui.checkbox(&mut s.orthomode, crate::tl!("Ortho (F8)"));
         })
     });
+    if osoptions != before_osoptions {
+        let _ = app.run("setvar", json!({"name": "OSOPTIONS", "value": osoptions}));
+    }
     // Drawing edits go through the same command as the CLI, including dirty state and undo.
     for (name, before, after) in [("SNAPUNIT", settings.snapunit, snapunit), ("GRIDUNIT", settings.gridunit, gridunit)] {
         if before != after {
             let _ = app.run("setvar", json!({ "name": name, "value": [after.x, after.y] }));
+        }
+    }
+}
+
+/// Edits the two supported filter bits and preserves the reserved dynamic UCS bit.
+fn object_snap_filters(ui: &mut egui::Ui, osoptions: &mut u8) {
+    use cadcraft_engine::snap::options::{IGNORE_DIM_ENDS, IGNORE_HATCH};
+
+    for (bit, label) in
+        [(IGNORE_HATCH, crate::tl!("Ignore hatch objects")), (IGNORE_DIM_ENDS, crate::tl!("Ignore dimension extension-line endpoints"))]
+    {
+        let mut ignore = *osoptions & bit != 0;
+        if ui.checkbox(&mut ignore, label).changed() {
+            *osoptions ^= bit;
         }
     }
 }

@@ -1257,6 +1257,8 @@
 	Not a number or distance: {text}	No es un número ni una distancia: {text}
 	Query Texts	Consultar textos
 	Who Has	Quién lo tiene abierto
+	Ignore hatch objects	Ignorar objetos de sombreado
+	Ignore dimension extension-line endpoints	Ignorar extremos de las líneas de referencia de cotas
 	Analyze Shapes	Analizar formas
 	Check for Updates…	Buscar actualizaciones…
 	CADCraft is up to date.	CADCraft está actualizado.

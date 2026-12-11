@@ -159,6 +159,7 @@ mod ole_frame_transform;
 mod oops_command;
 mod options_profile;
 mod osnap_opened_drawings;
+mod osoptions;
 mod overkill;
 mod parallel_display_list;
 mod pedit_heights;

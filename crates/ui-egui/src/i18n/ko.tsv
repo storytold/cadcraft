@@ -1292,3 +1292,5 @@ menu	Modify	수정
 
 # ArtCraft feature naming
 	Additional Tools	추가 도구
+	Ignore hatch objects	해치 객체 무시
+	Ignore dimension extension-line endpoints	치수 보조선 끝점 무시

@@ -146,16 +146,10 @@ pub fn snap_candidates_with_frozen(
     frozen: &[String],
 ) -> Vec<SnapHit> {
     // A base that is not a number would give meaningless perpendiculars and tangents.
-    if osmode & !mode::HATCH == 0 || osmode & mode::OFF != 0 || base.is_some_and(|b| !b.is_finite()) {
+    if base.is_some_and(|b| !b.is_finite()) {
         return Vec::new();
     }
-    let mut out: Vec<SnapHit> = crate::snap::osnap_with_frozen(d, space, cursor, aperture, osmode, base, deferred, frozen).into_iter().collect();
-    for h in crate::snap::osnap_all_with_frozen(d, space, cursor, aperture, osmode, base, deferred, frozen) {
-        if !out.iter().any(|o| o.same(&h, aperture)) {
-            out.push(h);
-        }
-    }
-    out
+    crate::snap::osnap_all_with_frozen(d, space, cursor, aperture, osmode, base, deferred, frozen)
 }
 
 /// Strip the international (`_`) and transparent (`'`) prefixes a modifier may be typed with.
@@ -383,10 +377,10 @@ impl Session {
                         (st.doc.clone(), st.edit_space(), st.viewport_frozen().to_vec())
                     };
                     let aperture = self.pixel_size() * self.settings.aperture.max(1.0);
-                    let hatch = if self.settings.osnaphatch { mode::HATCH } else { 0 };
                     let base = prompt.as_ref().and_then(|q| q.base);
                     let deferred = prompt.as_ref().is_some_and(|q| q.deferred);
-                    let hit = crate::snap::osnap_with_frozen(&doc, &space, p, aperture, mode | hatch, base, deferred, &frozen);
+                    let hit =
+                        crate::snap::osnap_with_frozen(&doc, &space, p, aperture, self.settings.object_snap_modes(mode), base, deferred, &frozen);
                     match hit {
                         Some(h) if self.point_mods.is_empty() => return self.input_snapped(h),
                         Some(h) => {
@@ -395,6 +389,7 @@ impl Session {
                             p = h.point;
                         }
                         None => {
+                            self.point_mods.push(Frame::Snap { mode });
                             self.echo(format!("No {} found for specified point.", snap_name(mode)));
                             return Ok(());
                         }

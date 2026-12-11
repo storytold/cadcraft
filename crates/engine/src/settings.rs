@@ -16,6 +16,8 @@ pub struct Settings {
     pub snapunit: Vec2,
     /// OSNAPHATCH: object snaps find hatch objects (off by default, as in AutoCAD).
     pub osnaphatch: bool,
+    /// OSOPTIONS: object snap filters. Bit 1 is the inverse of OSNAPHATCH.
+    pub osoptions: u8,
     /// OSNAPZ: an object snap gives the point the current elevation (on) instead of the Z of the
     /// object it snapped to (off, the default, as in AutoCAD).
     pub osnapz: bool,
@@ -170,6 +172,7 @@ impl Default for Settings {
             snapmode: false,
             snapunit: Vec2::new(0.5, 0.5),
             osnaphatch: false,
+            osoptions: snap::options::DEFAULT,
             osnapz: false,
             gridunit: Vec2::new(0.5, 0.5),
             gridmajor: 5,
@@ -232,5 +235,21 @@ impl Default for Settings {
             attdia: true,
             texteval: false,
         }
+    }
+}
+
+impl Settings {
+    /// Returns OSOPTIONS with bit 1 reflecting the legacy hatch preference, including when
+    /// callers set the public OSNAPHATCH field directly.
+    pub fn object_snap_options(&self) -> u8 {
+        (self.osoptions & !snap::options::IGNORE_HATCH) | if self.osnaphatch { 0 } else { snap::options::IGNORE_HATCH }
+    }
+
+    /// Adds the session's object snap filters to the running or override mode bits for a query.
+    /// The result is a query mask, separate from the stored OSMODE value.
+    pub fn object_snap_modes(&self, modes: u32) -> u32 {
+        modes
+            | if self.osnaphatch { snap::mode::HATCH } else { 0 }
+            | if self.osoptions & snap::options::IGNORE_DIM_ENDS != 0 { snap::mode::IGNORE_DIM_ENDS } else { 0 }
     }
 }

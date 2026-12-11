@@ -1364,6 +1364,8 @@ menu	Modify	Modifikace
 	Customize	Přizpůsobit
 	Edit Command Aliases (PGP)...	Upravit aliasy příkazů (PGP)...
 	Query Texts	Dotaz na texty
+	Ignore hatch objects	Ignorovat objekty šrafování
+	Ignore dimension extension-line endpoints	Ignorovat koncové body vynášecích čar kót
 	Analyze Shapes	Analyzovat tvary
 	Hatch Pick	Výběr pro šrafy
 	Hatch and Gradient	Šrafy a přechod
