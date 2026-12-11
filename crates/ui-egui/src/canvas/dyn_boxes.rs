@@ -1,5 +1,5 @@
 use super::widgets::draw_lock;
-use super::{CadApp, Pos2, Rect, Shape, Stroke, Tokens, Vec2, pos2, vec2};
+use super::{CadApp, Color32, Pos2, Rect, Shape, Stroke, Tokens, Vec2, pos2, vec2};
 
 /// The Dynamic Input tooltip beside the cursor, styled like the command line. At a point prompt
 /// it shows the pair of value boxes, a view of the command-line text (see [`crate::dyninput`]);
@@ -32,7 +32,7 @@ pub(super) fn dynamic_input(app: &mut CadApp, p: &egui::Painter, hover: Pos2, fi
         options_menu(app, p, r, hover);
         return;
     }
-    // A scale factor (SCALE): one number box, and the size of the selection at that factor.
+    // A scale factor (SCALE, grip SCALE, MOCORO's Scale): one number box, and the size of the selection at that factor.
     if !fields
         && crate::cmdline::factor_box(app)
         && let Some(c) = app.canvas.cursor
@@ -174,7 +174,7 @@ fn value_box(p: &egui::Painter, at: Pos2, message: &str, value: &str, typed: boo
     let t = Tokens::get();
     let font = crate::theme::small();
     let msg = p.layout_no_wrap(message.to_owned(), font.clone(), t.text_dim);
-    let note = note.map(|n| p.layout_no_wrap(n.to_owned(), font.clone(), t.text_faint));
+    let note = note.map(|n| p.layout_no_wrap(n.to_owned(), font.clone(), note_color(&t)));
     let val = p.layout_no_wrap(value.to_owned(), font, if typed { t.text } else { t.text_faint });
     let (pad, gap) = (6.0, 6.0);
     let box_h = msg.size().y + 6.0;
@@ -199,9 +199,18 @@ fn value_box(p: &egui::Painter, at: Pos2, message: &str, value: &str, typed: boo
         p.line_segment([pos2(cx, b.top() + 3.0), pos2(cx, b.bottom() - 3.0)], Stroke::new(1.0, t.text));
     }
     if let Some(n) = note {
-        p.galley(pos2(b.right() + gap, cy - n.size().y / 2.0), n, t.text_faint);
+        p.galley(pos2(b.right() + gap, cy - n.size().y / 2.0), n, note_color(&t));
     }
     r
+}
+
+/// The colour of the size note beside a factor box: halfway from the tooltip's message colour
+/// to its typed-value colour. [`Tokens::text_faint`] (the note's colour before) and the message
+/// colour itself are below the 4.5:1 text contrast where a white drawing background (the user's
+/// choice, or a layout's paper) shows through the tooltip's translucent one in the dark theme.
+/// The 4.5:1 is for the tooltip blended in gamma space, as egui paints it on a non-sRGB surface.
+fn note_color(t: &Tokens) -> Color32 {
+    t.text_dim.lerp_to_gamma(t.text, 0.5)
 }
 
 /// The Dynamic Input value boxes: X and Y, or distance and angle. Typed values show in full
@@ -363,5 +372,29 @@ mod tests {
         // No size known (nothing but construction lines): the factor alone.
         let no_size = cadcraft_engine::Prompt { factor_size: None, ..prompt };
         assert_eq!(factor_box_texts(&s, &no_size, "", c).1, None);
+    }
+
+    /// The size note's colour has the 4.5:1 text contrast on the tooltip in both themes, whatever
+    /// canvas colour shows through the tooltip's translucent background: the theme's own, black
+    /// and white (the drawing's background is the user's to choose) (#3788).
+    #[test]
+    fn the_size_note_has_text_contrast_on_the_tooltip() {
+        fn luminance(c: [f64; 3]) -> f64 {
+            let lin = |v: f64| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            0.2126 * lin(c[0] / 255.0) + 0.7152 * lin(c[1] / 255.0) + 0.0722 * lin(c[2] / 255.0)
+        }
+        for t in [Tokens::DARK, Tokens::LIGHT] {
+            // A Color32 holds premultiplied components, so the background over the canvas is
+            // its own colour plus what the canvas shows through.
+            let through = 1.0 - f64::from(t.cmd_bg.a()) / 255.0;
+            for canvas in [t.canvas, Color32::BLACK, Color32::WHITE] {
+                let over = |bg: u8, canvas: u8| f64::from(bg) + f64::from(canvas) * through;
+                let bg = [over(t.cmd_bg.r(), canvas.r()), over(t.cmd_bg.g(), canvas.g()), over(t.cmd_bg.b(), canvas.b())];
+                let n = note_color(&t);
+                let (a, b) = (luminance([f64::from(n.r()), f64::from(n.g()), f64::from(n.b())]), luminance(bg));
+                let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                assert!(ratio >= 4.5, "{ratio:.2}:1 for {n:?} on {bg:?} (canvas {canvas:?})");
+            }
+        }
     }
 }

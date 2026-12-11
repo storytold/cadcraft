@@ -7,6 +7,7 @@ mod template;
 
 use std::sync::OnceLock;
 
+use cadcraft_doc::read_control::{ReadControl, ReadStage};
 use cadcraft_doc::{Drawing, Format};
 pub use craft_dxf::Version;
 use serde_json::{Value, json};
@@ -48,6 +49,22 @@ pub fn set_io(h: IoHooks) {
 pub fn io() -> Option<&'static IoHooks> {
     IO.get()
 }
+
+/// [`IoHooks::read`] that also takes the [`ReadControl`] of a read on another thread: the reader
+/// reports its stages to it and stops, with an error, once it is cancelled (#3830).
+pub type ControlledRead = fn(&[u8], &str, &ReadControl) -> std::result::Result<Drawing, String>;
+
+static CONTROLLED_READ: OnceLock<ControlledRead> = OnceLock::new();
+
+/// Install the [`ControlledRead`] (optional: without it [`read_file_with`] uses
+/// [`IoHooks::read`], which can only be stopped before and after it runs). Only
+/// [`read_file_with`] uses it; [`read_file`] and every other read keep [`IoHooks::read`].
+pub fn set_controlled_read(f: ControlledRead) {
+    let _ = CONTROLLED_READ.set(f);
+}
+
+/// The end of the message of a read stopped by its [`ReadControl`] ([`read_file_with`]).
+pub const OPEN_CANCELLED: &str = "the open was cancelled";
 
 /// [`IoHooks::write`] and [`IoHooks::plot`] that also return what an image (PNG, SVG, PDF) draws
 /// short of the drawing because of a render limit, one note each, such as dashed lines drawn
@@ -492,8 +509,23 @@ pub struct ReadFile {
 
 /// Read and decode `path` (the slow half of `OPEN {path}`). Needs no session; runs anywhere.
 pub fn read_file(path: &std::path::Path) -> std::result::Result<ReadFile, String> {
+    read_file_in(path, None)
+}
+
+/// [`read_file`], reporting its stages to `control` and stopping with an error ending in
+/// [`OPEN_CANCELLED`] once `control` is cancelled. A read cancelled before its last check leaves
+/// nothing behind: the folder searched for the drawing's fonts is added only after that check, so a
+/// Cancel that comes later lets the read finish with the folder already added.
+pub fn read_file_with(path: &std::path::Path, control: &ReadControl) -> std::result::Result<ReadFile, String> {
+    read_file_in(path, Some(control))
+}
+
+/// [`read_file`] (`given` None: [`IoHooks::read`], as before #3830) or [`read_file_with`].
+fn read_file_in(path: &std::path::Path, given: Option<&ReadControl>) -> std::result::Result<ReadFile, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
+        let plain = ReadControl::default();
+        let control = given.unwrap_or(&plain);
         let r = std::panic::catch_unwind(|| {
             let shown = path.display();
             // The session keeps paths as text; a name that isn't Unicode could never be saved back to.
@@ -501,8 +533,11 @@ pub fn read_file(path: &std::path::Path) -> std::result::Result<ReadFile, String
                 return Err(bad("open", format!("{shown}: the file name is not valid Unicode, so CADCraft can't save back to it")));
             };
             crate::file_access::check_read(text_path).map_err(|e| bad("open", e))?;
-            let bytes = crate::capped_read::read_capped(path, MAX_DRAWING_BYTES).map_err(|e| bad("open", format!("{shown}: {e}")))?;
-            read_bytes(&bytes, text_path, Some(text_path.to_string()))
+            let cancelled = || bad("open", format!("{shown}: {OPEN_CANCELLED}"));
+            let bytes = crate::capped_read::read_capped_with(path, MAX_DRAWING_BYTES, control).map_err(|e| {
+                if control.cancelled() && e.kind() == std::io::ErrorKind::Interrupted { cancelled() } else { bad("open", format!("{shown}: {e}")) }
+            })?;
+            read_bytes_with(&bytes, text_path, Some(text_path.to_string()), given).map_err(|e| if control.cancelled() { cancelled() } else { e })
         });
         match r {
             Ok(r) => r.map_err(|e| e.to_string()),
@@ -511,7 +546,7 @@ pub fn read_file(path: &std::path::Path) -> std::result::Result<ReadFile, String
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = path;
+        let _ = (path, given);
         Err(bad("open", "paths are not available on the web; pass `data`").to_string())
     }
 }
@@ -527,13 +562,30 @@ pub fn finish_open(s: &mut Session, f: ReadFile) -> Result<Value> {
 
 /// Parse a drawing's bytes, and search its folder for fonts where the automation roots allow.
 fn read_bytes(bytes: &[u8], name: &str, path: Option<String>) -> Result<ReadFile> {
+    read_bytes_with(bytes, name, path, None)
+}
+
+/// [`read_bytes`] with a [`ReadControl`] (`given`), passed to the [`ControlledRead`] when one is
+/// installed (which checks it before it starts) and checked after the format reader: a cancelled
+/// read returns an error before the drawing's folder is added to the font search. Without a
+/// control the format reader is [`IoHooks::read`], as before #3830.
+fn read_bytes_with(bytes: &[u8], name: &str, path: Option<String>, given: Option<&ReadControl>) -> Result<ReadFile> {
+    let plain = ReadControl::default();
+    let control = given.unwrap_or(&plain);
     let drawing = match super::exchange::open_pdf(bytes) {
         Some(result) => result.map_err(|e| bad("open", e))?,
-        None => {
-            let hooks = io().ok_or_else(|| bad("open", "file formats are not available in this build"))?;
-            (hooks.read)(bytes, name).map_err(|e| bad("open", e))?
-        }
+        None => match given.and(CONTROLLED_READ.get()) {
+            Some(read) => read(bytes, name, control).map_err(|e| bad("open", e))?,
+            None => {
+                let hooks = io().ok_or_else(|| bad("open", "file formats are not available in this build"))?;
+                (hooks.read)(bytes, name).map_err(|e| bad("open", e))?
+            }
+        },
     };
+    if control.cancelled() {
+        return Err(bad("open", OPEN_CANCELLED));
+    }
+    control.stage(ReadStage::Finishing);
     // A file that isn't a drawing (an imported SVG) gives the drawing no file name: QSAVE then
     // asks where to save instead of exporting over the original.
     let path = path.filter(|p| is_drawing_file(p) && !bytes.starts_with(b"%PDF-"));

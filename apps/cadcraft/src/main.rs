@@ -183,6 +183,9 @@ pub fn install_io() {
         write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
         plot: Some(|d, space, opts| cadcraft_io::plotter::plot(d, space, opts).map_err(|e| e.to_string())),
     });
+    // The same reader for a drawing opened in the background, which can be cancelled and shows
+    // how far it has got (#3830).
+    cadcraft_engine::cmd::file::set_controlled_read(|b, name, control| cadcraft_io::read_controlled(b, name, control).map_err(|e| e.to_string()));
     // The same writers, with what an image draws short of the drawing (dashed lines past the
     // dash limit), so EXPORT, SAVEAS and PLOT can say so.
     cadcraft_engine::cmd::file::set_noted_io(cadcraft_engine::cmd::file::NotedIo {
@@ -556,6 +559,23 @@ fn set(v: Option<&std::ffi::OsStr>) -> bool {
     v.is_some_and(|v| !v.is_empty())
 }
 
+/// Leaves wgpu's check of indirect draw and dispatch arguments out of the window's instance, unless
+/// `WGPU_VALIDATION_INDIRECT_CALL` turns it on (any value but `0`, as for wgpu's other flags).
+/// Neither CADCraft nor egui issues indirect draws or dispatches, so the check only adds two compute
+/// pipelines that wgpu builds while it creates the device. The Metal compiler of older Intel Macs
+/// fails on them ("Compiler encountered an internal error") and the device is lost before the
+/// window opens (#2146, #1538). Without the check wgpu also stops capping the adapter's buffer size
+/// at 4 GiB, so the buffer limit asked for in `main` can be larger on Vulkan and Metal; DirectX 12
+/// and OpenGL adapters report just under 2 GiB either way. Code that adds an indirect draw or
+/// dispatch must bring the check back: without it, bad indirect arguments are undefined behaviour.
+fn skip_indirect_call_validation(options: &mut eframe::NativeOptions) {
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup {
+        let flags = &mut create.instance_descriptor.flags;
+        *flags = flags.difference(eframe::wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL).with_env();
+        log::info!("graphics: wgpu instance flags {flags:?}");
+    }
+}
+
 /// Parse CLI options (`--control`, `--sample`, files, `--version`), install logging and I/O hooks, build the services and app, and run eframe.
 fn main() -> eframe::Result {
     // A copy of this program started to read or write a DWG file does only that. It is started
@@ -680,6 +700,10 @@ fn main() -> eframe::Result {
     // Before eframe creates the wgpu instance: default Windows to DirectX 12 with FXC (see graphics.rs).
     #[cfg(target_os = "windows")]
     graphics::configure(&mut options, eframe::wgpu::Backends::from_env(), eframe::wgpu::Dx12Compiler::from_env());
+    skip_indirect_call_validation(&mut options);
+    // Command previews (COPY, MOVE...) of large selections are tessellated by egui, whose index
+    // buffer outgrew wgpu's default 256 MiB cap; the validation error is fatal. Ask for what the
+    // adapter actually supports.
     // Ask the adapter for no limit beyond what it reports, and for its largest buffers (see
     // renderer::device_limits).
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup {
@@ -809,18 +833,7 @@ fn main() -> eframe::Result {
                 apple_events::poll(&inbox, &mut app, &cc.egui_ctx);
                 inbox
             };
-            if app.session.docs.is_empty() {
-                // From the default template when the profile names one (QNEWTEMPLATE, restored
-                // above); a template that cannot be read leaves a blank drawing and says why.
-                if let Err(e) = app.session.execute("new", &serde_json::json!({})) {
-                    app.set_status(e.to_string());
-                }
-            }
-            if app.session.docs.is_empty() {
-                // In the units the profile asks for (MEASUREINIT, restored above).
-                let metric = app.session.settings.measureinit;
-                app.session.new_drawing(metric);
-            }
+            first_drawing(&mut app);
             if let Some(server) = &instance {
                 let ctx = cc.egui_ctx.clone();
                 server.set_wake(move || ctx.request_repaint());
@@ -851,6 +864,26 @@ fn main() -> eframe::Result {
     // shown: pass false and an unclean record survives for the next launch to report.
     nightly_session::finish_once(&nightly_watch, false);
     result
+}
+
+/// The drawing a start with no file of its own opens on.
+///
+/// From the default template when the profile names one (QNEWTEMPLATE, restored before this), and
+/// a template that cannot be read leaves a blank drawing and says why. While a file named on the
+/// launch line is still being read, no template is read first: a slow template (a network path)
+/// would keep the window from appearing, and the file is the drawing the launch asked for. The
+/// blank drawing in the units the profile asks for (MEASUREINIT) stands in until it arrives.
+fn first_drawing(app: &mut cadcraft_ui_egui::CadApp) {
+    if app.session.docs.is_empty()
+        && !app.opening.busy()
+        && let Err(e) = app.session.execute("new", &serde_json::json!({}))
+    {
+        app.set_status(e.to_string());
+    }
+    if app.session.docs.is_empty() {
+        let metric = app.session.settings.measureinit;
+        app.session.new_drawing(metric);
+    }
 }
 
 #[cfg(test)]
@@ -1002,6 +1035,26 @@ mod tests {
         follow_desktop(&mut raw, None);
         assert_eq!(raw.system_theme, None);
     }
+
+    /// The window's wgpu instance leaves out the indirect-call check unless
+    /// `WGPU_VALIDATION_INDIRECT_CALL` turns it on (wgpu's own rule, asked through an empty set),
+    /// and keeps every other flag eframe chose.
+    #[test]
+    fn the_window_skips_indirect_call_validation_unless_asked() {
+        use eframe::egui_wgpu::WgpuSetup;
+        use eframe::wgpu::InstanceFlags;
+        let flags = |options: &eframe::NativeOptions| match &options.wgpu_options.wgpu_setup {
+            WgpuSetup::CreateNew(create) => create.instance_descriptor.flags,
+            WgpuSetup::Existing(_) => panic!("eframe creates its own wgpu setup"),
+        };
+        let mut options = eframe::NativeOptions::default();
+        let before = flags(&options);
+        super::skip_indirect_call_validation(&mut options);
+        let after = flags(&options);
+        let asked = InstanceFlags::empty().with_env().contains(InstanceFlags::VALIDATION_INDIRECT_CALL);
+        assert_eq!(after.contains(InstanceFlags::VALIDATION_INDIRECT_CALL), asked, "{before:?} -> {after:?}");
+        assert_eq!(after - InstanceFlags::VALIDATION_INDIRECT_CALL, before - InstanceFlags::VALIDATION_INDIRECT_CALL);
+    }
 }
 
 #[cfg(test)]
@@ -1015,5 +1068,37 @@ mod refusal_dialog_tests {
         assert!(!refusal_dialog(BuildFlavor::NightlyV1, true, true), "macOS has no run loop yet: the modal would hang");
         assert!(!refusal_dialog(BuildFlavor::NightlyV1, false, false), "a headless session has no box");
         assert!(!refusal_dialog(BuildFlavor::Stable, true, false), "only a nightly refusal explains itself in a box");
+    }
+}
+
+#[cfg(test)]
+mod first_drawing_tests {
+    use super::first_drawing;
+    use cadcraft_engine::Session;
+    use cadcraft_ui_egui::{CadApp, Services};
+
+    /// A template that cannot be read, whichever way it is reached: it says so only if NEW tried it.
+    fn app_with_a_missing_template() -> CadApp {
+        let mut app = CadApp::new(Session::empty(), Services::default());
+        app.session.settings.qnewtemplate = "no-such-folder/missing.dwt".into();
+        app
+    }
+
+    #[test]
+    fn a_start_with_a_file_to_open_does_not_read_the_template_first() {
+        let mut app = app_with_a_missing_template();
+        app.open_path(std::path::Path::new("no-such-folder/launch.dwg"));
+        assert!(app.opening.busy(), "the launch file is being read");
+        first_drawing(&mut app);
+        assert_eq!(app.session.docs.len(), 1, "a blank drawing stands in until the file arrives");
+        assert!(app.status.is_none(), "the template was not tried: {:?}", app.status);
+    }
+
+    #[test]
+    fn a_start_with_no_file_still_begins_from_the_template_and_says_when_it_cannot() {
+        let mut app = app_with_a_missing_template();
+        first_drawing(&mut app);
+        assert_eq!(app.session.docs.len(), 1, "a blank drawing when the template cannot be read");
+        assert!(app.status.is_some(), "the unreadable template is reported");
     }
 }

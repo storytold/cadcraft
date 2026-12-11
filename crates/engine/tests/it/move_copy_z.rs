@@ -222,6 +222,7 @@ fn move_carries_z_to_planar_elevations() {
             origin: Vec2::new(0.0, 0.0),
             background: None,
             pattern_lines: Vec::new(),
+            pixel_size: None,
         })
     };
     let (a, b, c, e) = {

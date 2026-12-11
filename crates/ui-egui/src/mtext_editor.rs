@@ -159,9 +159,11 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
             });
         });
     });
-    if crate::framework::escape_pressed(ctx) {
+    // Esc or Ctrl+Enter while a shortcut is being recorded is the recorder's.
+    let recording = crate::keys::recording(ctx);
+    if !recording && crate::framework::escape_pressed(ctx) {
         done = Done::Cancel;
-    } else if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter)) {
+    } else if !recording && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter)) {
         done = Done::Ok;
     }
     match done {
