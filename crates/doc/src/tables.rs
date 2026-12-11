@@ -939,11 +939,16 @@ impl Layout {
 
     /// The name this layout's block record is written under: the file's own name when read
     /// (numbered paper-space names survive a save), else the layout-order name for its
-    /// index in [`crate::Drawing::paper_space_layouts`] (0 is the active `*Paper_Space`).
+    /// index in [`crate::Drawing::paper_space_layouts`]. The active layout (index 0) always
+    /// owns `*Paper_Space` — a reader takes it as the active layout — so a stored name is
+    /// only kept for a layout that is not active, and a stored `*Paper_Space` on one that
+    /// is not takes the numbered fallback instead.
     pub fn block_record_name(&self, index: usize) -> String {
+        if index == 0 {
+            return "*Paper_Space".to_string();
+        }
         match &self.block_name {
-            Some(name) if !name.is_empty() => name.clone(),
-            _ if index == 0 => "*Paper_Space".to_string(),
+            Some(name) if !name.is_empty() && !name.eq_ignore_ascii_case("*Paper_Space") => name.clone(),
             _ => format!("*Paper_Space{}", index - 1),
         }
     }

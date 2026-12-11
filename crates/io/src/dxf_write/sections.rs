@@ -1239,10 +1239,25 @@ pub(super) fn tags_kept_for(
     // Xrefs are saved as references: without their objects and the symbols that came with them.
     let saved_view = crate::dxf_xref::saved_view(d);
     let d = saved_view.as_ref().unwrap_or(d);
+    // Stored names can collide once the active layout takes `*Paper_Space` (the layout that
+    // held it when read, now inactive, kept a numbered fallback that another layout may
+    // already own as its stored name): keep names unique, numbering the losers in.
+    let mut taken: HashSet<String> = HashSet::new();
     let ps_brs: Vec<(String, String, &Layout)> = paper_layouts
         .iter()
         .enumerate()
-        .map(|(i, l)| (l.block_record_name(i), String::new(), *l))
+        .map(|(i, l)| {
+            let mut name = l.block_record_name(i);
+            if !taken.insert(name.to_ascii_uppercase()) {
+                let mut n = 0;
+                while taken.contains(&format!("*PAPER_SPACE{n}")) {
+                    n += 1;
+                }
+                name = format!("*Paper_Space{n}");
+                taken.insert(name.to_ascii_uppercase());
+            }
+            (name, String::new(), *l)
+        })
         .collect();
     let ps_brs: Vec<(String, String, &Layout)> = ps_brs.into_iter().map(|(n, _, l)| (n, w.h(), l)).collect();
     let dim_plan = dim_block_plan(d);

@@ -139,3 +139,23 @@ fn hostile_vport_records_are_skipped() {
     assert_eq!(active.tiles.iter().map(|t| t.height).collect::<Vec<_>>(), [4.0, 8.0]);
     assert_eq!(round_trip(&d).vports, d.vports);
 }
+
+/// The active layout owns `*Paper_Space` on writing, whatever name it was read under: a
+/// reader takes that record as the active layout, so the layout that held the name when
+/// read (now inactive) is written numbered instead, and names stay unique.
+#[test]
+fn active_layout_owns_paper_space_when_names_are_stored() {
+    let mut d = Drawing::new_imperial();
+    let first = d.layouts.first_mut().expect("a layout");
+    first.block_name = Some("*Paper_Space".into());
+    let first_name = first.name.clone();
+    let mut second = cadcraft_doc::Layout::new("Second", 2);
+    second.block_name = Some("*Paper_Space0".into());
+    d.layouts.push(second);
+    d.active_layout = Some("Second".into());
+    let r = round_trip(&d);
+    assert_eq!(r.active_layout.as_deref(), Some("Second"), "the active layout survives the save");
+    let name_of = |n: &str| r.layouts.iter().find(|l| l.name == n).and_then(|l| l.block_name.clone());
+    assert_eq!(name_of("Second").as_deref(), Some("*Paper_Space"));
+    assert_eq!(name_of(&first_name).as_deref(), Some("*Paper_Space0"));
+}
