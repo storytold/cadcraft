@@ -634,6 +634,17 @@ mod tests {
         sh.glyphs.get(t.outline)?.iter().flatten().map(|p| p.y).reduce(f64::min)
     }
 
+    /// Whether `c` is drawn in one glyph with other characters: a font that composes a letter and
+    /// its marks into a ligature (macOS Thonburi, through its `morx` table) instead of placing them.
+    fn composed(sh: &Shaped, c: char) -> bool {
+        sh.text.iter().find(|t| t.ch == c).is_some_and(|t| sh.text.iter().any(|o| o.ch != c && o.outline == t.outline))
+    }
+
+    /// Highest point of everything drawn.
+    fn top(sh: &Shaped) -> Option<f64> {
+        sh.glyphs.iter().flatten().flatten().map(|p| p.y).reduce(f64::max)
+    }
+
     #[test]
     fn thai_marks_stack_in_an_installed_font() {
         let Some(face) = thai_face() else { return };
@@ -643,7 +654,14 @@ mod tests {
         // the same height, on top of each other.
         let stacked = shape("ดิ์");
         let alone = shape("ด์");
-        let (Some(over_vowel), Some(over_letter)) = (bottom_of(&stacked, '\u{0E4C}'), bottom_of(&alone, '\u{0E4C}')) else {
+        // A font that composes each cluster into one glyph stacks the marks inside it: the
+        // cluster with both marks rises higher. Measuring the thanthakhat alone needs its own glyph.
+        let measure = if composed(&stacked, '\u{0E4C}') || composed(&alone, '\u{0E4C}') {
+            |sh: &Shaped| top(sh)
+        } else {
+            |sh: &Shaped| bottom_of(sh, '\u{0E4C}')
+        };
+        let (Some(over_vowel), Some(over_letter)) = (measure(&stacked), measure(&alone)) else {
             panic!("thanthakhat drawn as text: {:?}", stacked.text.iter().map(|t| t.ch).collect::<String>())
         };
         assert!(over_vowel > over_letter + 0.05, "stacked {over_vowel} vs alone {over_letter}");
