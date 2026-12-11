@@ -288,6 +288,139 @@ fn hostile_text_never_panics() {
     pdf(&d, &Space::Model, json!({"compress": true}));
 }
 
+#[test]
+fn pdf_culls_text_outside_plot_window() {
+    // Why: embedded glyphs completely outside `clip_pt` add redundant font/text operators and bloat PDFs.
+    let mut d = drawing();
+    text(&mut d, &Space::Model, "Real", (5.0, 5.0), "AB", (0.0, 1.0, 0.0));
+    text(&mut d, &Space::Model, "Real", (200.0, 200.0), "AB", (0.0, 1.0, 0.0));
+    let p = pdf(&d, &Space::Model, json!({ "window": [[0.0, 0.0], [30.0, 30.0]] }));
+    assert_eq!(
+        pdf_read::count(p.content(), "Tj"),
+        2,
+        "only in-window AB (2 glyphs) should be emitted, out-of-window AB must be culled: {}",
+        p.content()
+    );
+}
+
+#[test]
+fn pdf_keeps_glyph_when_origin_outside_but_bounds_intersect_clip() {
+    // Why: culling on `g.origin` alone would drop wide or rotated glyphs whose ink reaches inside `clip_pt`.
+    let mut d = drawing();
+    // 'A' origin at x = -15 is outside [0, 30], but width_factor = 3.0 extends its outline into [0, 30].
+    text(&mut d, &Space::Model, "Real", (-15.0, 5.0), "A", (0.0, 3.0, 0.0));
+    text(&mut d, &Space::Model, "Real", (-100.0, 5.0), "B", (0.0, 1.0, 0.0));
+    let p = pdf(&d, &Space::Model, json!({ "window": [[0.0, 0.0], [30.0, 30.0]] }));
+    assert_eq!(pdf_read::count(p.content(), "Tj"), 1, "clipped-in A must be retained and far-outside B must be culled: {}", p.content());
+}
+
+#[test]
+fn pdf_culls_text_in_paper_margin_outside_aspect_mismatched_window() {
+    // Why: when a plot window's aspect ratio differs from the paper's printable area, both the
+    // page clip rectangle (`W n`) and embedded text culling must use `printable ∩ window` so
+    // margin strokes and margin text are clipped identically.
+    let mut d = drawing();
+    text(&mut d, &Space::Model, "Real", (10.0, 10.0), "A", (0.0, 1.0, 0.0));
+    text(&mut d, &Space::Model, "Real", (120.0, 10.0), "B", (0.0, 1.0, 0.0));
+    let p = pdf(&d, &Space::Model, json!({ "width": 200.0, "height": 100.0, "landscape": false, "window": [[0.0, 0.0], [100.0, 100.0]] }));
+    assert_eq!(pdf_read::count(p.content(), "Tj"), 1, "only in-window A must be emitted; paper-margin B must be culled: {}", p.content());
+    let clip = pdf_read::clip_rect(p.content()).expect("page clip rect");
+    assert!(((clip[2] - clip[0]) - (clip[3] - clip[1])).abs() < 1e-2, "vector clip path must also match the square 100x100 window: {clip:?}");
+}
+
+#[test]
+fn pdf_plots_raster_image_xobject() {
+    let mut d = drawing();
+    let rgba = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255];
+    d.rasters.insert("test.png", std::sync::Arc::new(cadcraft_doc::Raster::new(2, 2, rgba.to_vec()).unwrap()));
+    let img = cadcraft_doc::Image {
+        insert: Vec3::new(0.0, 0.0, 0.0),
+        u: Vec3::new(10.0, 0.0, 0.0),
+        v: Vec3::new(0.0, 5.0, 0.0),
+        size: cadcraft_geom::Vec2::new(2.0, 2.0),
+        path: "test.png".into(),
+        name: "test".into(),
+        clip: Vec::new(),
+        clipping: false,
+        display: 1,
+        brightness: 50,
+        contrast: 50,
+        fade: 0,
+        pixel_size: cadcraft_geom::Vec2::ZERO,
+        resolution_units: 0,
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Image(img)).unwrap();
+    let bytes = plot(&d, &Space::Model, &json!({"compress": false})).unwrap();
+    let p = pdf_read::read(&bytes);
+    assert!(pdf_read::count(p.content(), "Do") >= 1, "page stream must invoke Image XObject with Do: {}", p.content());
+}
+
+#[test]
+fn pdf_plots_crossed_frame_when_image_file_is_missing() {
+    let mut d = drawing();
+    let img = cadcraft_doc::Image {
+        insert: Vec3::new(0.0, 0.0, 0.0),
+        u: Vec3::new(10.0, 0.0, 0.0),
+        v: Vec3::new(0.0, 5.0, 0.0),
+        size: cadcraft_geom::Vec2::new(2.0, 2.0),
+        path: "missing.png".into(),
+        name: "missing".into(),
+        clip: Vec::new(),
+        clipping: false,
+        display: 1,
+        brightness: 50,
+        contrast: 50,
+        fade: 0,
+        pixel_size: cadcraft_geom::Vec2::ZERO,
+        resolution_units: 0,
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Image(img)).unwrap();
+    let bytes = plot(&d, &Space::Model, &json!({"compress": false})).unwrap();
+    let p = pdf_read::read(&bytes);
+    assert_eq!(pdf_read::count(p.content(), "Do"), 0, "missing image must not emit Do: {}", p.content());
+    assert!(pdf_read::count(p.content(), "S") >= 1, "missing image must draw crossed placeholder strokes: {}", p.content());
+}
+
+#[test]
+fn pdf_keeps_distinct_xobjects_for_2x1_and_1x2_transparent_rasters() {
+    use craft_pdf::syntax::object::{Dict, Stream};
+    let mut d = drawing();
+    // Same RGBA bytes, different dimensions (2x1 vs 1x2) with alpha < 255.
+    let rgba = vec![255, 0, 0, 128, 0, 0, 255, 128];
+    d.rasters.insert("r2x1.png", std::sync::Arc::new(cadcraft_doc::Raster::new(2, 1, rgba.clone()).unwrap()));
+    d.rasters.insert("r1x2.png", std::sync::Arc::new(cadcraft_doc::Raster::new(1, 2, rgba).unwrap()));
+    let make_img = |path: &str, x: f64| cadcraft_doc::Image {
+        insert: Vec3::new(x, 0.0, 0.0),
+        u: Vec3::new(10.0, 0.0, 0.0),
+        v: Vec3::new(0.0, 10.0, 0.0),
+        size: cadcraft_geom::Vec2::new(1.0, 1.0),
+        path: path.into(),
+        name: path.into(),
+        clip: Vec::new(),
+        clipping: false,
+        display: 1,
+        brightness: 50,
+        contrast: 50,
+        fade: 0,
+        pixel_size: cadcraft_geom::Vec2::ZERO,
+        resolution_units: 0,
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Image(make_img("r2x1.png", 0.0))).unwrap();
+    d.add(&Space::Model, Common::default(), EntityKind::Image(make_img("r1x2.png", 20.0))).unwrap();
+    let bytes = plot(&d, &Space::Model, &json!({"compress": false})).unwrap();
+    let pdf = craft_pdf::open_slice(&bytes, None).expect("valid PDF");
+    let xobjs = pdf.pages()[0].raw().get::<Dict<'_>>(b"Resources").unwrap().get::<Dict<'_>>(b"XObject").unwrap();
+    let mut dims: Vec<(i64, i64)> = xobjs
+        .keys()
+        .filter_map(|k| {
+            let st = xobjs.get::<Stream<'_>>(k.as_ref())?;
+            Some((st.dict().get::<i64>(b"Width")?, st.dict().get::<i64>(b"Height")?))
+        })
+        .collect();
+    dims.sort_unstable();
+    assert_eq!(dims, vec![(1, 2), (2, 1)], "2x1 and 1x2 transparent rasters must not collide");
+}
+
 /// The text layer reads as typed (issue #2899): the shaper splits sara am into nikhahit and
 /// sara aa and draws the nikhahit before the tone mark, so in น้ำ the sara aa carries ำ, after
 /// the tone mark, and the nikhahit is drawn as an outline. Every glyph is still drawn.

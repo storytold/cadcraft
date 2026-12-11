@@ -9,7 +9,10 @@
 //! - 2007: as R2000, with 96 for the size of the separate string stream. A proxy whose string
 //!   stream isn't empty has no earlier form: the raw writer leaves it out of an earlier file and
 //!   the save says so.
-//! - 2010 and 2013: 160 graphics size, 161 data size, 162 string stream size.
+//! - 2010 and 2013: 160 graphics size, 161 data size, 162 string stream size. AutoCAD 2021
+//!   refuses an object that has 161 and no 160 (#3972). A record with no graphics size gets
+//!   one: the bytes of the 310 groups before its data size, which is 0 when those groups are
+//!   the data stream.
 //! - 2018 and later: as 2010, with the drawing format split into 71 (DWG version) and 97
 //!   (maintenance release).
 
@@ -127,6 +130,10 @@ fn convert(body: &[Tag], version: Version, out: &mut Vec<Tag>) {
     out.extend_from_slice(common);
     let format = drawing_format(own);
     let mut format_written = false;
+    // R2010 and later require the graphics size (160) before the data size. A record that never
+    // had one still opens when the size is the graphics stream's own length (#3972).
+    let mut need_graphics = version >= Version::R2010 && !own.iter().any(|t| field(t.code) == Some(Field::Graphics));
+    let graphics_bytes = graphics_stream_bytes(own);
     for t in own {
         if matches!(t.code, 95 | 71 | 97) {
             // The drawing format goes where the first of its groups was, in this version's form.
@@ -141,6 +148,10 @@ fn convert(body: &[Tag], version: Version, out: &mut Vec<Tag>) {
             format_written = true;
             continue;
         }
+        if need_graphics && (t.code == 310 || field(t.code) == Some(Field::Data)) {
+            out.push(Tag::i(160, graphics_bytes));
+            need_graphics = false;
+        }
         match field(t.code) {
             Some(f) => {
                 if let Some(code) = code_for(f, version) {
@@ -150,6 +161,24 @@ fn convert(body: &[Tag], version: Version, out: &mut Vec<Tag>) {
             None => out.push(t.clone()),
         }
     }
+    if need_graphics {
+        out.push(Tag::i(160, graphics_bytes));
+    }
+}
+
+/// Bytes of the 310 groups that precede the data-size field. Those are the graphics stream; the
+/// groups after the data size belong to the object data, so they are not counted.
+fn graphics_stream_bytes(own: &[Tag]) -> i64 {
+    let mut bytes = 0i64;
+    for t in own {
+        if field(t.code) == Some(Field::Data) {
+            break;
+        }
+        if t.code == 310 {
+            bytes = bytes.saturating_add(i64::try_from(t.str().trim().len() / 2).unwrap_or(i64::MAX));
+        }
+    }
+    bytes
 }
 
 /// The proxy's drawing format (DWG version in the low word, maintenance release in the high
@@ -212,18 +241,71 @@ mod tests {
         );
         let mut t = from_2010();
         proxy_layout(&mut t, Version::R2010);
-        assert_eq!(codes(&t), codes(&from_2010()), "already 2010");
+        // No graphics size was stored. The 310 follows the data size, so the graphics stream is
+        // empty and 160 is 0, placed before 161 (#3972).
+        assert_eq!(
+            own(&t),
+            [
+                s(90, "499"),
+                s(91, "521"),
+                s(95, "393245"),
+                s(70, "0"),
+                s(162, "0"),
+                s(160, "0"),
+                s(161, "303"),
+                s(310, "00FF"),
+                s(340, "1F"),
+                s(94, "0")
+            ]
+        );
         let mut t = from_2010();
         proxy_layout(&mut t, Version::R2018);
         assert_eq!(
             own(&t),
-            [s(90, "499"), s(91, "521"), s(71, "29"), s(97, "6"), s(70, "0"), s(162, "0"), s(161, "303"), s(310, "00FF"), s(340, "1F"), s(94, "0")]
+            [
+                s(90, "499"),
+                s(91, "521"),
+                s(71, "29"),
+                s(97, "6"),
+                s(70, "0"),
+                s(162, "0"),
+                s(160, "0"),
+                s(161, "303"),
+                s(310, "00FF"),
+                s(340, "1F"),
+                s(94, "0"),
+            ]
         );
-        // And back from the 2018 form.
+        // And back from the 2018 form. The graphics size that 2010 required stays, as 92.
         proxy_layout(&mut t, Version::R2004);
-        assert_eq!(own(&t), [s(90, "499"), s(91, "521"), s(95, "393245"), s(70, "0"), s(93, "303"), s(310, "00FF"), s(340, "1F"), s(94, "0")]);
+        assert_eq!(
+            own(&t),
+            [s(90, "499"), s(91, "521"), s(95, "393245"), s(70, "0"), s(92, "0"), s(93, "303"), s(310, "00FF"), s(340, "1F"), s(94, "0")]
+        );
         // The ENDSEC after it is untouched.
         assert_eq!(t.last().map(Tag::str).as_deref(), Some("ENDSEC"));
+    }
+
+    #[test]
+    fn a_missing_graphics_size_counts_the_groups_before_the_data() {
+        // Two hex digits are one byte. The 310 after 161 is object data and is not counted.
+        let mut t = record(&[
+            (0, "ACAD_PROXY_OBJECT"),
+            (100, "AcDbProxyObject"),
+            (90, "499"),
+            (310, "00FF"),
+            (310, "ABCD"),
+            (161, "4"),
+            (310, "AABBCCDD"),
+            (94, "0"),
+        ]);
+        proxy_layout(&mut t, Version::R2010);
+        // `own` skips the type, the subclass marker and group 90.
+        assert_eq!(own(&t), [s(160, "4"), s(310, "00FF"), s(310, "ABCD"), s(161, "4"), s(310, "AABBCCDD"), s(94, "0")]);
+        // A size that is already there is kept, not written a second time.
+        let mut t = record(&[(0, "ACAD_PROXY_OBJECT"), (100, "AcDbProxyObject"), (160, "8"), (161, "4"), (310, "00")]);
+        proxy_layout(&mut t, Version::R2010);
+        assert_eq!(codes(&t), [s(0, "ACAD_PROXY_OBJECT"), s(100, "AcDbProxyObject"), s(160, "8"), s(161, "4"), s(310, "00")]);
     }
 
     #[test]
@@ -259,7 +341,7 @@ mod tests {
         // A huge or negative drawing format doesn't overflow.
         let mut t = record(&[(0, "ACAD_PROXY_OBJECT"), (100, "AcDbProxyObject"), (95, "-1"), (71, "99999999999")]);
         proxy_layout(&mut t, Version::R2018);
-        assert_eq!(codes(&t), [s(0, "ACAD_PROXY_OBJECT"), s(100, "AcDbProxyObject"), s(71, "65535"), s(97, "65535")]);
+        assert_eq!(codes(&t), [s(0, "ACAD_PROXY_OBJECT"), s(100, "AcDbProxyObject"), s(71, "65535"), s(97, "65535"), s(160, "0")]);
         // No marker: left as it is.
         let mut t = record(&[(0, "ACAD_PROXY_OBJECT"), (93, "1")]);
         proxy_layout(&mut t, Version::R2018);

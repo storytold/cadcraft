@@ -191,6 +191,11 @@ impl Paste {
         self.request = None;
         self.wait = None;
     }
+
+    /// Whether a paste is held, waiting for the clipboard: what [`Self::cancel`] drops.
+    pub(crate) fn holding(&self) -> bool {
+        self.request.is_some() || self.wait.is_some()
+    }
 }
 
 /// The drawing shown now, as a held paste remembers it.

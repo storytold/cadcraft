@@ -61,7 +61,7 @@ sys-locale = "0.3"
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = { version = "0.22", default-features = false }
 # Quit CADCraft as a close request of the main window, so the unsaved-changes question runs (#2157).
-craft-quit = { git = "https://github.com/storytold/craft-libs", rev = "8678a11602697e0f2e39440dd3df2dc5d7d9a93e", features = ["ui"] }
+craft-quit = { git = "https://github.com/storytold/craft-libs", rev = "05c38ceb1cfd1c7ef14b5b625de06e96c4c1f391", features = ["ui"] }
 # View ▸ Accessibility ▸ Animation Effects ▸ Use System Setting: the system's Reduce motion
 # (system_animations.rs). Already in Cargo.lock through muda.
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSAccessibility"] }
