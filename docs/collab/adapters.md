@@ -432,11 +432,42 @@ RFC-0020; открыт один PR из форка — #3937 (`feat/collab-adapt
    непрочитанный ответ без второй версии; gap лечится снапшотом; presence
    фан-аут и `Left`; ушедшая линия — `Closed` с outbox. `.github` не менялся.
 
+**Четырнадцатый (2026-12-11, в том же PR #3937).** Журнал комнаты,
+checkpoint вне блокировки и save job кабинета:
+
+1. `crates/collab-server/src/journal.rs` — `Entry { version, changes }` (serde)
+   и `Journal` (`DEFAULT_JOURNAL = 10 000`): `record` принимает только
+   следующую версию, поэтому повтор из окна, отказ и старый id ничего не
+   добавляют; `since(version)` отдаёт change set'ы для догона, `entries_since`
+   — те же записи для стора хоста; вытесненный хвост и запрос впереди головы —
+   `ReplayError::Gap { expected, got }`, как пробел версии в драйвере.
+2. `Room` пишет журнал под тем же замком, под которым двигает версию, так что
+   коммит и запись не расходятся: `Room::{journal, since, entries_since}`.
+   `Room::restore(snapshot, &[Entry], executor)` поднимает чертёж и версию из
+   checkpoint и хвоста, применяя сохранённые change set'ы (`apply`), а не
+   команды: рестарт не исполняет их второй раз; пропуск версии — `Gap`,
+   неприменимый change set — `Apply { version, reason }`.
+3. `Net::{journal, since, entries_since}` и `Net::checkpoint(write)`: снапшот
+   клонируется под замком и отдаётся writer'у после снятия, поэтому DXF-запись,
+   стор или кабинет комнату не держат (тест: writer зовёт `net.version()`
+   изнутри и не встаёт).
+4. `crates/collab-commit` — `plan_checkpoint(drawing, version, format)` пишет
+   файл из снапшота без пользовательского `Session` и считает потери тем же
+   `loss_on_save`; `cabinet` — `Publication { fileId, name, bytes, sha256,
+   version, expectedVersion }` (digest считается здесь, `sha2`) и
+   `Answer::{Saved { etag }, Conflict, Refused}` с `published`/`keeps_copy`/
+   `etag`: stale etag не перезаписывает, а оставляет байты для «сохранить
+   копию» (TASK.md §6, ADR-0009). Endpoint кабинета остаётся у хоста.
+5. Тесты: +4 в `collab-server` (журнал раз на версию, догон реплики, restore
+   checkpoint+хвост и gap, checkpoint вне замка) и +3 unit журнала, +4 в
+   `collab-commit` (digest-вектор, публикация, конфликт, DXF-checkpoint
+   реоткрывается). `Cargo.lock` — `sha2` и версии коллаб-крейтов 0.22.0 после
+   merge `main`. `.github` не менялся.
+
 **Вне инкремента.** `Texts` (ждёт общего API и вердикта по #345), scope-locks,
-бамп `craft-ui` до presence-бара, замена пина #716, маппинг кабинета на
-`craft_cloud`, журнал/checkpoint комнаты и DXF-снапшот вне блокировки (host),
-TLS-терминация (`wss://`) — у хоста.
+бамп `craft-ui` до presence-бара, замена пина #716, endpoint кабинета
+(`deployment.md`) и TLS-терминация (`wss://`) — у хоста.
 
 **Дальше.** impl общих session/presence трейтов — когда появится контрактный
-PR RFC-0020; маппинг кабинета на `craft_cloud`; `Texts` — после вердикта по
-`craft-crdt` #345; журнал и checkpoint комнаты — следующим шагом.
+PR RFC-0020; `Texts` — после вердикта по `craft-crdt` #345; endpoint кабинета,
+TLS и журнал в постоянном сторе — у хоста.

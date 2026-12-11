@@ -393,12 +393,43 @@
 - PR #3937 остаётся артефактом «под клик» от `c67691e8`. Кандидат `d9ec30db`
   (`collab/integration-main-candidate`) устарел и не используется.
 
+## 5.15 — 2026-12-11 — журнал комнаты, checkpoint вне блокировки и save job кабинета
+
+- Инкремент 14 (код `29117fc6`): `crates/collab-server/src/journal.rs` —
+  `Entry { version, changes }` и `Journal` (`DEFAULT_JOURNAL = 10 000`):
+  `record` принимает только следующую версию (повтор из окна, отказ и старый
+  id ничего не добавляют), `since`/`entries_since` отдают хвост для догона и
+  стора хоста, вытеснение и запрос впереди головы — `ReplayError::{Gap,
+  Apply}`. `Room` пишет журнал под тем же замком, под которым двигает
+  версию; `Room::restore(snapshot, &[Entry], executor)` поднимает чертёж и
+  версию из checkpoint и хвоста через `apply`, не исполняя команды снова.
+- `Net::{journal, since, entries_since, checkpoint}`: `checkpoint(write)`
+  клонирует снапшот под замком и отдаёт writer'у после снятия, поэтому
+  DXF-запись, стор или кабинет комнату не держат (тест: writer зовёт
+  `net.version()` изнутри и не встаёт). `Session` и драйвер не менялись;
+  `snapshot` + `resync` остаются путём при промахе журнала.
+- `crates/collab-commit`: `plan_checkpoint(drawing, version, format)` пишет
+  DXF из снапшота без пользовательского `Session` тем же `loss_on_save`;
+  `cabinet` — `Publication { fileId, name, bytes, sha256, version,
+  expectedVersion }` (digest считается здесь, `sha2`) и `Answer::{Saved
+  { etag }, Conflict, Refused}` с `published`/`keeps_copy`/`etag`: stale etag
+  не перезаписывает, а оставляет байты для «сохранить копию» (TASK.md §6,
+  ADR-0009). Endpoint кабинета остаётся у хоста.
+- Тесты: +4 интеграционных и +3 unit в `collab-server`, +4 в
+  `collab-commit`. `Cargo.lock` догоняет merge `main`: версии коллаб-крейтов
+  0.22.0 и `sha2` (уже транзитивно в lockfile). `.github` не менялся.
+- Гейт на хосте `agents`: `cargo xtask ci` на `29117fc6` и docs-коммите —
+  `all 8 steps passed` (fmt, clippy, test, collab, i18n, assets, layers, wasm);
+  дрейф `main` (`db5d8474`) — `merge-tree` 0 конфликтов, #3937 `MERGEABLE`.
+  `docs/collab/adapters.md` — четырнадцатый инкремент.
+
 ## Next session
 
 1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
    в ветке.
-2. Журнал и checkpoint комнаты, DXF-снапшот вне блокировки; затем маппинг
-   кабинета на `craft_cloud`; TLS (`wss://`) — у хоста.
+2. Постоянный стор журнала, endpoint кабинета и TLS (`wss://`) — у хоста;
+   журнал и checkpoint адаптера готовы. `Texts` — после вердикта по
+   `craft-crdt` #345.
 3. Остаток: `loss_on_save` в `engine` — отдельный upstream-PR от свежего
    `main`; расширение каскада `RENAME` в `engine` — отдельным upstream-PR;
    `Texts` — после вердикта по `craft-crdt` #345.
