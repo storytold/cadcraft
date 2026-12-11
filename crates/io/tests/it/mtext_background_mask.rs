@@ -99,6 +99,34 @@ fn mtext_background_window_fill_omits_color_tags_and_roundtrips() {
     }
 }
 
+/// A file MTEXT whose window-fill mask (90 = 2) still carries colour groups (421): the
+/// colour is not written back (strict readers refuse it under that mask), so it is dropped
+/// at read instead of flipping to none on the first save (3051 in the round-trip report).
+#[test]
+fn window_fill_colour_groups_are_dropped_at_read() {
+    let dxf = "0\nSECTION\n2\nENTITIES\n0\nMTEXT\n5\n10\n100\nAcDbEntity\n8\n0\n100\nAcDbMText\n10\n0\n20\n0\n30\n0\n40\n2.5\n41\n0\n90\n2\n421\n16711680\n45\n2.25\n71\n1\n72\n5\n1\nHi\n0\nENDSEC\n0\nEOF\n";
+    let d = read_dxf(dxf.as_bytes()).unwrap();
+    let read_mtext = d
+        .model
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::MText(m) => Some(m.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(read_mtext.background, Some(MTextBackground { mask: 2, color: None, scale: 2.25 }), "as read");
+    let back = round_trip(
+        d.model
+            .iter()
+            .find_map(|e| match &e.kind {
+                EntityKind::MText(m) => Some(m.clone()),
+                _ => None,
+            })
+            .unwrap(),
+    );
+    assert_eq!(back.0.background, Some(MTextBackground { mask: 2, color: None, scale: 2.25 }));
+}
+
 #[test]
 fn mtext_background_custom_aci_and_truecolor_before_columns_roundtrips() {
     let cols = MTextColumns { kind: MTextColumnType::Static, count: 2, gutter: 5.0, height: 20.0, ..Default::default() };

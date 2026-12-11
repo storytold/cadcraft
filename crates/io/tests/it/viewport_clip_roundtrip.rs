@@ -115,3 +115,56 @@ fn hostile_clip_handles_do_not_panic() {
     g.remove(at);
     assert_eq!(viewport(&cadcraft_io::read_dxf(text_of(&g).as_bytes()).unwrap(), v).clip, None);
 }
+
+/// A viewport's sun (DXF group 361 → SUN object) survives DXF and DWG saves:
+/// the SUN object is kept with its viewport, and the 361 pointer is written
+/// back pointing at it (corpus fsi viewports lost theirs).
+#[test]
+fn a_viewports_sun_survives_dxf_and_dwg() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let (mut d, v, _) = drawing(false, true);
+    let sun = Handle(0x1F719E);
+    d.modify_entity(v, |e| {
+        if let EntityKind::Viewport(vp) = &mut e.kind {
+            vp.extra.push(cadcraft_doc::RawTag { code: 361, value: sun.hex() });
+        }
+    })
+    .unwrap();
+    let tag = |code: i32, value: &str| cadcraft_doc::RawTag { code, value: value.to_string() };
+    let sun_tags = vec![
+        tag(5, &sun.hex()),
+        tag(330, &v.hex()),
+        tag(100, "AcDbSun"),
+        tag(90, "1"),
+        tag(290, "1"),
+        tag(63, "7"),
+        tag(40, "1.0"),
+        tag(291, "1"),
+        tag(91, "2455826"),
+        tag(92, "54000000"),
+        tag(292, "0"),
+        tag(70, "2"),
+        tag(71, "256"),
+        tag(280, "1"),
+    ];
+    std::sync::Arc::make_mut(&mut d.foreign).objects.push(cadcraft_doc::foreign::ForeignObject {
+        handle: sun,
+        kind: "SUN".into(),
+        tags: sun_tags,
+    });
+    let has_sun = |text: &str| {
+        let gs = groups(text);
+        let sun_rec = gs.windows(2).any(|w| w[0] == ("0".to_string(), "SUN".to_string()));
+        let vp = viewport(&cadcraft_io::read_dxf(text.as_bytes()).unwrap(), v);
+        let has361 = vp.extra.iter().any(|t| t.code == 361);
+        (sun_rec, has361)
+    };
+    let dxf = cadcraft_io::write_dxf(&d);
+    assert_eq!(has_sun(&dxf), (true, true), "DXF save keeps the SUN object and 361");
+    let back = cadcraft_io::read_dxf(dxf.as_bytes()).unwrap();
+    assert!(back.foreign.objects.iter().any(|o| o.kind.eq_ignore_ascii_case("SUN")), "SUN retained on re-read");
+    let dwg = cadcraft_io::write(&d, "x.dwg").unwrap();
+    let back = cadcraft_io::read(&dwg, "x.dwg").unwrap();
+    assert!(back.foreign.objects.iter().any(|o| o.kind.eq_ignore_ascii_case("SUN")), "SUN retained through DWG");
+    assert_eq!(has_sun(&cadcraft_io::write_dxf(&back)), (true, true), "DWG round trip keeps both");
+}

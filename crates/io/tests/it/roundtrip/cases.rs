@@ -248,7 +248,15 @@ pub(super) fn text_styles() -> Vec<Case> {
 }
 
 pub(super) fn annotation_scales() -> Vec<Case> {
-    [vec![], vec![AnnoScale::unit()], vec![AnnoScale::unit(), AnnoScale::new("1:50", 1.0, 50.0)]]
+    // A non-empty scale list carries its default representation (the first scale here), as
+    // AutoCAD writes it: a written annotative object always has one marked default context.
+    let with_default = |mut scales: Vec<AnnoScale>| {
+        if let Some(first) = scales.first_mut() {
+            first.default = true;
+        }
+        scales
+    };
+    [vec![], with_default(vec![AnnoScale::unit()]), with_default(vec![AnnoScale::unit(), AnnoScale::new("1:50", 1.0, 50.0)])]
         .map(|scales| {
             entity_case(&format!("text/anno_scales={scales:?}"), Common { anno_scales: scales, ..Common::default() }, EntityKind::Text(text()))
         })

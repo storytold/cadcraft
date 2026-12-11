@@ -793,6 +793,23 @@ fn compare_entity(container: &str, x: &Entity, y: &Entity, ctx: &Ctx, out: &mut 
                 out.push(Category::Opaque, Change::Changed, place.clone(), d);
             }
         }
+        (EntityKind::Viewport(a), EntityKind::Viewport(b)) => {
+            // The unmodelled groups hold handles the writer renumbers on save: compare them
+            // handle-aware (as opaque tags), the modelled fields field by field.
+            let (mut va, mut vb) = (serde_json::to_value(a).unwrap_or(Value::Null), serde_json::to_value(b).unwrap_or(Value::Null));
+            if let (Value::Object(ma), Value::Object(mb)) = (&mut va, &mut vb) {
+                ma.remove("extra");
+                mb.remove("extra");
+            }
+            let mut p = Paths::new(out.opts.max_paths);
+            diff_values(&va, &vb, &mut String::new(), &out.norm(), &mut p, 0);
+            if !p.is_empty() {
+                out.push(Category::Geometry, Change::Changed, place.clone(), p.text());
+            }
+            if let Some(d) = tags_diff(&a.extra, &b.extra, out.opts) {
+                out.push(Category::Geometry, Change::Changed, place.clone(), format!("extra: {d}"));
+            }
+        }
         _ => {
             let p = diff_ser(&x.kind, &y.kind, &out.norm());
             if !p.is_empty() {
@@ -1083,23 +1100,44 @@ fn compare_foreign(a: &Foreign, b: &Foreign, out: &mut Out) {
             out.push(Category::Dictionary, Change::Added, format!("NOD {k}"), format!("entry for {}", h.hex()));
         }
     }
-    // CLASS records.
-    let cb: HashMap<String, &Vec<RawTag>> = b.classes.iter().map(|c| (class_name(c).to_ascii_uppercase(), c)).collect();
-    let ca: HashSet<String> = a.classes.iter().map(|c| class_name(c).to_ascii_uppercase()).collect();
+    // CLASS records. Two C++ classes may share one DXF name (fsi_FSI-0201
+    // registers AEC_DISP_REP_BDG_SECTIONLINE_PLAN for both ElevLinePlan and
+    // SectionLinePlan): match on the (DXF, C++) pair so variants are not
+    // cross-compared, falling back to any remaining record of the same DXF
+    // name so a genuine rename still reads as one changed record.
+    let cpp_name = |c: &Vec<RawTag>| {
+        c.iter().find(|t| t.code == 2).map(|t| t.value.trim().to_uppercase()).unwrap_or_default()
+    };
+    let mut cb: HashMap<(String, String), Vec<usize>> = HashMap::new();
+    for (i, c) in b.classes.iter().enumerate() {
+        cb.entry((class_name(c).to_ascii_uppercase(), cpp_name(c))).or_default().push(i);
+    }
+    let ca: HashSet<String> = a.classes.iter().flat_map(|c| [class_name(c).to_ascii_uppercase()]).collect();
+    let mut taken = vec![false; b.classes.len()];
     for c in &a.classes {
         let n = class_name(c);
-        match cb.get(&n.to_ascii_uppercase()) {
+        let key = (n.to_ascii_uppercase(), cpp_name(c));
+        let paired = cb.get_mut(&key).and_then(|v| v.pop());
+        if let Some(i) = paired {
+            taken[i] = true;
+        }
+        let partner = paired.or_else(|| {
+            b.classes.iter().enumerate().find(|(i, d)| !taken[*i] && class_name(d).eq_ignore_ascii_case(&n)).map(|(i, _)| i)
+        });
+        match partner {
             None => out.push(Category::Class, Change::Lost, format!("CLASS {n}"), String::new()),
-            Some(d) => {
+            Some(i) => {
+                taken[i] = true;
+                let d = &b.classes[i];
                 if let Some(t) = tags_diff(&class_groups(c), &class_groups(d), o) {
                     out.push(Category::Class, Change::Changed, format!("CLASS {n}"), t);
                 }
             }
         }
     }
-    for c in &b.classes {
+    for (i, c) in b.classes.iter().enumerate() {
         let n = class_name(c);
-        if !ca.contains(&n.to_ascii_uppercase()) {
+        if !taken[i] && !ca.contains(&n.to_ascii_uppercase()) {
             out.push(Category::Class, Change::Added, format!("CLASS {n}"), String::new());
         }
     }
@@ -1132,7 +1170,11 @@ fn compare_foreign(a: &Foreign, b: &Foreign, out: &mut Out) {
 // Header
 
 fn compare_header(a: &Drawing, b: &Drawing, out: &mut Out) {
-    let skip = |k: &str| VOLATILE_HEADER.contains(&k);
+    // An unset extents pair (the 1e20 sentinel in $EXTMIN against zeros in
+    // $EXTMAX) is recomputed on save, as AutoCAD recomputes it; the computed
+    // pair that comes back is not a change.
+    let sentinel_extents = matches!(a.header.point("EXTMIN"), Some(p) if p.x.abs() >= 1e15 || p.y.abs() >= 1e15 || p.z.abs() >= 1e15);
+    let skip = |k: &str| VOLATILE_HEADER.contains(&k) || (sentinel_extents && (k == "EXTMIN" || k == "EXTMAX"));
     for (k, va) in &a.header.vars {
         if skip(k) {
             continue;

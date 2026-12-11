@@ -317,6 +317,38 @@ fn dimension_sources_carry_their_persistent_reactors() {
     }
 }
 
+/// A stored angular measurement is written back as read: group 42 is read-only in DXF
+/// and derived by AutoCAD from the dimension's associative geometry, which the defining
+/// points alone do not always reproduce (a section dimension's points can be collinear
+/// while its measurement is 15 degrees). Recomputing it from the points on save changes
+/// the measurement (to a full turn) though nothing was edited.
+#[test]
+fn a_stored_angular_measurement_is_written_back() {
+    let mut d = Drawing::new_metric();
+    let mut kind = dim(
+        DimKind::Angular,
+        Vec3::new(171.8451742084084, 95.13406645115646, 0.0),
+        Vec3::new(171.1003073498359, 95.06456342678277, 0.0),
+        Vec3::new(171.9457278499422, 95.06456342678277, 0.0),
+        Vec3::new(171.0507510046171, 95.06456342678277, 0.0),
+        Vec3::new(173.2164635312387, 95.644864349329, 0.0),
+        vec![],
+    );
+    if let EntityKind::Dimension(dm) = &mut kind {
+        dm.measurement = 0.261799387799154;
+    }
+    d.add(&Space::Model, Common::default(), kind).unwrap();
+    let text = write_dxf(&d);
+    let all = records(&text);
+    let dim_rec = all.iter().find(|r| string(r, 0) == Some("DIMENSION")).expect("dimension written");
+    let got: f64 = dim_rec
+        .iter()
+        .find(|(code, _)| *code == 42)
+        .map(|(_, v)| v.trim().parse().unwrap())
+        .expect("group 42 written");
+    assert!((got - 0.261799387799154).abs() < 1e-9, "group 42 read back as {got}");
+}
+
 /// Malformed self-links must not duplicate the reactor the dimension already carries.
 #[test]
 fn a_self_referential_dimension_writes_its_reactor_once() {

@@ -232,6 +232,29 @@ fn cell_styles_rows_and_formulas_roundtrip() {
     assert!(std.cell_styles.is_empty());
 }
 
+/// The vertical cell margin (DXF group 41) is its own value, not the
+/// horizontal margin (40): a style with margin 1.0 and margin_v 0.5 keeps
+/// both through a DWG save, whose bridge reader sees only the groups.
+#[test]
+fn vertical_cell_margin_survives_a_dwg_round_trip() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut d = Drawing::new_imperial();
+    let mut st = TableStyle { name: "ISO".into(), text_height: 2.5, margin: 1.0, ..TableStyle::default() };
+    for kind in [CellStyle::DATA, CellStyle::HEADER, CellStyle::TITLE] {
+        let mut cs = st.cell_style(kind);
+        cs.margin_v = 0.5;
+        st.set_cell_style(cs);
+    }
+    d.table_styles.push(st);
+    let bytes = cadcraft_io::write(&d, "t.dwg").unwrap();
+    let back = cadcraft_io::read(&bytes, "t.dwg").unwrap();
+    let st = back.table_styles.iter().find(|s| s.name == "ISO").expect("ISO style");
+    assert_eq!(st.margin, 1.0);
+    for kind in [CellStyle::DATA, CellStyle::HEADER, CellStyle::TITLE] {
+        assert_eq!(st.cell_style(kind).margin_v, 0.5, "{kind}");
+    }
+}
+
 #[test]
 fn documented_groups_carry_the_builtin_styles() {
     let (d, _) = sample();

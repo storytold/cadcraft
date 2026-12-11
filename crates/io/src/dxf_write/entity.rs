@@ -120,37 +120,64 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         EntityKind::Point(p) => {
             w.s(0, "POINT");
             common(w, e, owner, paper, "AcDbPoint");
+            let emit = tilted(e);
             w.p(10, p.p);
-            thickness(w, e);
+            thickness_kept(w, e, emit);
             if p.angle != 0.0 {
                 w.f(50, p.angle.to_degrees());
+            }
+            if emit {
+                extrusion(w, e);
             }
         }
         EntityKind::Circle(c) => {
             w.s(0, "CIRCLE");
             common(w, e, owner, paper, "AcDbCircle");
-            thickness(w, e);
-            w.p(10, c.center);
+            let emit = tilted(e);
+            thickness_kept(w, e, emit);
+            w.p(10, if emit { from_ocs(e.common.extrusion, c.center) } else { c.center });
             w.f(40, c.radius);
+            if emit {
+                extrusion(w, e);
+            }
         }
         EntityKind::Arc(a) => {
             w.s(0, "ARC");
             common(w, e, owner, paper, "AcDbCircle");
-            thickness(w, e);
-            w.p(10, a.center);
+            let emit = tilted(e);
+            thickness_kept(w, e, emit);
+            w.p(10, if emit { from_ocs(e.common.extrusion, a.center) } else { a.center });
             w.f(40, a.radius);
             w.s(100, "AcDbArc");
-            w.f(50, a.start.to_degrees());
-            w.f(51, a.end.to_degrees());
+            // A down-facing plane runs the other way in its OCS: the reader flipped the
+            // angles into plan, so write them back flipped.
+            let (start, end) = if emit && e.common.extrusion.z < 0.0 {
+                (std::f64::consts::PI - a.end, std::f64::consts::PI - a.start)
+            } else {
+                (a.start, a.end)
+            };
+            w.f(50, start.to_degrees());
+            w.f(51, end.to_degrees());
+            if emit {
+                extrusion(w, e);
+            }
         }
         EntityKind::Ellipse(el) => {
             w.s(0, "ELLIPSE");
             common(w, e, owner, paper, "AcDbEllipse");
+            let emit = tilted(e);
             w.p(10, el.center);
             w.p(11, el.major);
             w.f(40, el.ratio);
-            w.f(41, el.start);
-            w.f(42, el.end);
+            // As the arc: a down-facing plane's parameters run the other way, except a
+            // full ellipse, which the reader leaves as it is.
+            let full = (cadcraft_geom::ccw_sweep(el.start, el.end) - std::f64::consts::TAU).abs() <= 1e-9;
+            let (start, end) = if emit && e.common.extrusion.z < 0.0 && !full { (-el.end, -el.start) } else { (el.start, el.end) };
+            w.f(41, start);
+            w.f(42, end);
+            if emit {
+                extrusion(w, e);
+            }
         }
         EntityKind::LwPolyline(p) => {
             w.s(0, "LWPOLYLINE");
@@ -360,8 +387,7 @@ fn write_text_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
             // Drawing direction: 5, by style.
             w.i(72, 5);
             // Long contents go in 250-char 3-chunks, the remainder in 1.
-            let chars: Vec<char> = crate::dxf_read::mtext_dxf::encode_contents(&t.contents).chars().collect();
-            let chunks: Vec<String> = chars.chunks(250).map(|c| c.iter().collect()).collect();
+            let chunks = crate::dxf_read::mtext_dxf::contents_chunks(&crate::dxf_read::mtext_dxf::encode_contents(&t.contents));
             let n = chunks.len();
             for (i, c) in chunks.iter().enumerate() {
                 w.s(if i + 1 == n { 1 } else { 3 }, c.clone());
@@ -401,6 +427,11 @@ fn write_text_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
                 }
             }
             w.t.extend(crate::dxf_read::mtext_dxf::column_tags(t, cx.target >= Version::R2018 && !cx.legacy_columns));
+            // A tilted normal facing up is written back (the reader turns a down-facing
+            // one's rotation and attachment instead, which this cannot undo).
+            if tilted(e) && e.common.extrusion.z >= 0.0 {
+                extrusion(w, e);
+            }
             cx.anno_xdata(w, e);
         }
         _ => {}
@@ -428,6 +459,11 @@ fn write_insert_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: b
             w.i(71, i64::from(i.rows));
             w.f(44, i.col_spacing);
             w.f(45, i.row_spacing);
+        }
+        // A tilted reference kept as read (not the mirrored form spent into the WCS)
+        // carries its normal again; a spent one has +Z and writes none.
+        if tilted(e) {
+            extrusion(w, e);
         }
         if !i.attribs.is_empty() {
             // The block's definitions by tag, gathered once for all the attributes (#1923).
@@ -487,7 +523,11 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
             _ => dm,
         };
         let g = cadcraft_render::dimension_geometry(at, &style, d.header.f64("DIMSCALE", 1.0));
-        w.p(11, if dm.user_text_pos { dm.text_mid } else { g.text_pos.to3(0.0) });
+        // The stored midpoint, as read or as the last edit placed it: AutoCAD recomputes a
+        // non-manual text's position from the definition points on load, and recomputing
+        // it here moved it by the fonts' width difference on every save. An annotative
+        // dimension scaled back to its default scale takes that scale's computed midpoint.
+        w.p(11, if dm.user_text_pos || scaled.is_none() { dm.text_mid } else { g.text_pos.to3(0.0) });
         // Group 12: a block read from a file keeps the dimension's moved-by offset (AutoCAD
         // draws the block translated by it); regenerated geometry already sits where the
         // definition points place it, so it writes no offset.
@@ -509,12 +549,25 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
         // The actual measurement (read-only in DXF): AutoLISP's entget shows it. Linear
         // measurements carry DIMLFAC; angles are radians. A negative factor means 1.0 in model
         // space and its absolute value in paper space (Autodesk's model/paper-space rule).
-        let measurement = match dm.kind {
-            DimKind::Angular | DimKind::Angular3P => g.measurement,
-            _ => {
-                let factor = style.with_overrides(&dm.overrides).linear_factor;
-                let factor = if factor < 0.0 { if paper { factor.abs() } else { 1.0 } } else { factor };
-                g.measurement * factor
+        // An unset measurement reads back as -1 (group 42 absent or zero, canonicalized
+        // on read): written back as-is, since the measurement is read-only and recomputed
+        // on load. A stored measurement is likewise written back as read at every kind:
+        // AutoCAD derives it from the dimension's associative geometry, which the
+        // defining points alone do not always reproduce (a section dimension's points
+        // can be collinear while its measurement is 15 degrees), and readers recompute
+        // it on load after an edit in any case.
+        let measurement = if dm.measurement == -1.0 {
+            -1.0
+        } else if dm.measurement != 0.0 {
+            dm.measurement
+        } else {
+            match dm.kind {
+                DimKind::Angular | DimKind::Angular3P => g.measurement,
+                _ => {
+                    let factor = style.with_overrides(&dm.overrides).linear_factor;
+                    let factor = if factor < 0.0 { if paper { factor.abs() } else { 1.0 } } else { factor };
+                    g.measurement * factor
+                }
             }
         };
         w.f(42, measurement);
@@ -630,8 +683,8 @@ fn write_table_entity(w: &mut W, _d: &Drawing, e: &Entity, owner: &str, paper: b
                     w.i(93, 4);
                     w.i(90, 4);
                 }
-                let chars: Vec<char> = cell.map(|x| x.text.chars().collect()).unwrap_or_default();
-                let chunks: Vec<String> = chars.chunks(250).map(|c| c.iter().collect()).collect();
+                let cell_text: String = cell.map(|x| x.text.chars().collect()).unwrap_or_default();
+                let chunks = crate::dxf_read::mtext_dxf::contents_chunks(&cell_text);
                 let n = chunks.len();
                 for (i, ch) in chunks.iter().enumerate() {
                     w.s(if i + 1 == n { 1 } else { 2 }, ch);
@@ -693,9 +746,13 @@ fn write_annotations_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, pap
             for v in &l.vertices {
                 w.p(10, *v);
             }
+            if tilted(e) {
+                extrusion(w, e);
+            }
             // Its overrides, as a dimension's. Other `ACAD` data kept for the leader joins this
             // run when the file is finished (`dxf_raw`).
             dstyle_xdata(w, &l.overrides, cx);
+            cx.anno_xdata(w, e);
         }
         EntityKind::Image(i) => {
             // Every image has its IMAGEDEF (planned in `write`); the fallback never happens.
@@ -708,11 +765,16 @@ fn write_annotations_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, pap
             let solid = matches!(e.kind, EntityKind::Solid(_));
             w.s(0, if solid { "SOLID" } else { "TRACE" });
             common(w, e, owner, paper, "AcDbTrace");
-            w.p(10, s.corners[0]);
-            w.p(11, s.corners[1]);
-            w.p(12, s.corners[2]);
-            w.p(13, s.corners[3]);
-            thickness(w, e);
+            let emit = tilted(e);
+            let corners = if emit { s.corners.map(|p| from_ocs(e.common.extrusion, p)) } else { s.corners };
+            w.p(10, corners[0]);
+            w.p(11, corners[1]);
+            w.p(12, corners[2]);
+            w.p(13, corners[3]);
+            thickness_kept(w, e, emit);
+            if emit {
+                extrusion(w, e);
+            }
         }
         EntityKind::Face3d(f) => {
             w.s(0, "3DFACE");
@@ -839,8 +901,12 @@ fn write_viewport_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper:
             w.f(51, twist.to_degrees());
         }
         // Status flags: 16384 = display locked, 32768 = always set, 65536 = clipped by the
-        // 340 entity, 131072 = off.
-        let clip = v.clip.filter(|h| *h != e.handle && d.entity(*h).is_some());
+        // 340 entity, 131072 = off. The clip entity may live in the same block definition
+        // as the viewport, which `Drawing::entity` (model and layouts) never finds.
+        let clip = v.clip.filter(|h| {
+            *h != e.handle
+                && (d.entity(*h).is_some() || d.blocks.values().any(|b| b.entities.contains(*h)))
+        });
         let flags = 32768 | if v.locked { 16384 } else { 0 } | if clip.is_some() { 65536 } else { 0 } | if v.on { 0 } else { 131072 };
         // AutoCAD's frozen-layer list, before group 90 as in the DXF Reference: one pointer per
         // layer, to its LAYER record. A name with no record goes in CADCraft's xdata below.
@@ -997,6 +1063,36 @@ fn gradient(w: &mut W, g: &Gradient) {
     w.i(1070, i64::from(g.centered));
     w.s(1000, g.color1.name());
     w.s(1000, g.color2.name());
+}
+
+/// Whether `e`'s normal leaves the Z axis by more than the mirrored readers' noise
+/// tolerance (1e-3 of its length): a tilted plane the reader kept, which the writer writes
+/// back with the entity's points in that plane's OCS. Axis-aligned normals are spent on
+/// read and written with no normal, as before.
+fn tilted(e: &Entity) -> bool {
+    let n = e.common.extrusion;
+    n.is_finite() && n.len() > 1e-12 && n.x.hypot(n.y) > 1e-3 * n.len()
+}
+
+/// A world point in the OCS of `n`: the inverse of the reader's OCS → WCS map. The
+/// arbitrary-axis frame is a rotation (columns X, Y, normal), so its transpose maps back.
+fn from_ocs(n: Vec3, p: Vec3) -> Vec3 {
+    let m = cadcraft_geom::Mat4::ocs(n);
+    let axis = |c: usize| Vec3::new(m.m[0][c], m.m[1][c], m.m[2][c]);
+    Vec3::new(axis(0).dot(p), axis(1).dot(p), axis(2).dot(p))
+}
+
+/// Group 39 for a tilted entity written with its normal (`emit`): the model's thickness
+/// as read, since the normal it extrudes along is written with it. Otherwise the usual
+/// signed-by-a-down-facing-normal form ([`thickness`]).
+fn thickness_kept(w: &mut W, e: &Entity, emit: bool) {
+    if emit {
+        if e.common.thickness != 0.0 {
+            w.f(39, e.common.thickness);
+        }
+    } else {
+        thickness(w, e);
+    }
 }
 
 /// Group 39 (thickness) of the entities whose DXF Reference record has one; only when set. They

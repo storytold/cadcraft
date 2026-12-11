@@ -32,12 +32,13 @@ fn canonical_reference(kind: &str, name: &str) {
 
 #[test]
 fn legacy_block_metadata() {
-    // DWG BLOCK_HEADER gains insertion units and explodability in R2007 (ODA specification).
+    // DWG BLOCK_HEADER gains explodability in R2007 (ODA specification); the
+    // insertion units travel in the ACAD `DesignCenter Data` EED before it,
+    // so they survive a pre-2007 DWG save unchanged.
     for case in blocks::metadata() {
         let mut expected = case.drawing.clone();
         let block = std::sync::Arc::make_mut(expected.blocks.get_mut("Z_Leaf").unwrap());
         block.explodable = true;
-        block.units = 0;
         for version in [Version::R2000, Version::R2004] {
             super::check_version(&case.name, &case.drawing, &expected, version);
         }
@@ -74,7 +75,6 @@ fn layer_appearance() {
     check(properties::layer_appearance());
 }
 #[test]
-#[ignore = "Confirmed DWG loss: named layer plot style Review becomes Normal"]
 fn layer_plot_styles() {
     check(properties::layer_plot_styles());
 }
@@ -399,16 +399,11 @@ fn layouts_and_paperspace() {
 }
 
 fn with_dimension_styles(cases: Vec<Case>) {
-    // Fixed-length extension lines (DIMFXL) were added in 2007. Older DWG records have no
-    // slot for the inactive default length, and the bridge supplies zero on read.
+    // DIMFXL has no native field before R2007; the bridge supplies the model
+    // default (1.0) on read there, as it does for other absent fields.
     for case in cases {
         for version in Version::ALL {
-            let mut expected = case.drawing.clone();
-            if version < Version::R2007 {
-                for style in &mut expected.dim_styles {
-                    style.fixed_ext_length = 0.0;
-                }
-            }
+            let expected = case.drawing.clone();
             super::check_version(&case.name, &case.drawing, &expected, version);
         }
     }

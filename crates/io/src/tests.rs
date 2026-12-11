@@ -3370,6 +3370,36 @@ fn attdef_prompt_survives_dxf_roundtrip() {
     assert_eq!(prompts, vec!["Enter value", ""]);
 }
 
+/// A dimension's stored text midpoint and its unset measurement (-1, as the DWG bridge
+/// rendition carries it) are written back as read: recomputing them moved both on every
+/// save (thousands of `textMid`/`measurement` diffs in the round-trip report). A moved
+/// text (user position) already kept its midpoint; an annotative dimension at another
+/// scale still takes the computed one for that scale.
+#[test]
+fn dimension_text_mid_and_unset_measurement_survive_a_save() {
+    let text = "0\nSECTION\n2\nENTITIES\n0\nDIMENSION\n8\n0\n100\nAcDbEntity\n100\nAcDbDimension\n\
+        10\n0\n20\n0\n30\n0\n11\n50\n21\n5\n31\n3\n70\n32\n42\n-1\n3\nStandard\n\
+        100\nAcDbAlignedDimension\n13\n0\n23\n0\n14\n10\n24\n0\n0\nENDSEC\n0\nEOF\n";
+    let d = read(text.as_bytes(), "d.dxf").unwrap();
+    let dim = |d: &Drawing| match &d.model.iter().next().unwrap().kind {
+        EntityKind::Dimension(dm) => dm.clone(),
+        other => panic!("dimension: {other:?}"),
+    };
+    let before = dim(&d);
+    assert_eq!(before.measurement, -1.0);
+    assert_eq!(before.text_mid, Vec3::new(50.0, 5.0, 3.0));
+    let back = dim(&roundtrip(&d));
+    assert_eq!(back.measurement, -1.0, "unset measurement kept");
+    assert_eq!(back.text_mid, before.text_mid, "stored midpoint kept");
+    // An absent measurement (group 42 missing, read as 0) is the same unset sentinel.
+    let text = "0\nSECTION\n2\nENTITIES\n0\nDIMENSION\n8\n0\n100\nAcDbEntity\n100\nAcDbDimension\n\
+        10\n0\n20\n0\n30\n0\n11\n50\n21\n5\n31\n3\n70\n32\n3\nStandard\n\
+        100\nAcDbAlignedDimension\n13\n0\n23\n0\n14\n10\n24\n0\n0\nENDSEC\n0\nEOF\n";
+    let d = read(text.as_bytes(), "d.dxf").unwrap();
+    assert_eq!(dim(&d).measurement, -1.0, "absent measurement reads as the unset sentinel");
+    assert_eq!(dim(&roundtrip(&d)).measurement, -1.0, "absent measurement kept");
+}
+
 #[test]
 fn dimension_text_rotation_roundtrips() {
     let mut d = Drawing::new_imperial();
@@ -3728,6 +3758,43 @@ fn mirrored_2d_polyline_extrusion_flips_x_and_bulge() {
     assert_eq!(got, vec![(-1.0, 0.0, -1.0), (-3.0, 0.0, 0.0)]);
 }
 
+/// A tilted entity keeps its plane through a save: the writer writes its extrusion with
+/// its points turned back into that plane's OCS (and its angles un-flipped when facing
+/// down), so the file's normal and the model's geometry both survive. (Axis-aligned
+/// normals are spent on read instead — see `spent_extrusions_survive_a_save_unchanged`.)
+#[test]
+fn tilted_extrusions_survive_a_save_unchanged() {
+    let tilted = "210\n0.6\n220\n0\n230\n0.8\n";
+    let down_tilted = "210\n0.9951503340960478\n220\n-0.002524499661188971\n230\n-0.09833330793777571\n";
+    let text = format!(
+        "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nB\n10\n0\n20\n0\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n2\n21\n0\n0\nENDBLK\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n\
+         0\nCIRCLE\n8\n0\n10\n10\n20\n5\n30\n0\n40\n5\n39\n2\n{tilted}\
+         0\nARC\n8\n0\n10\n-30\n20\n5\n30\n0\n40\n5\n50\n180\n51\n270\n39\n2\n{tilted}\
+         0\nARC\n8\n0\n10\n-60\n20\n5\n30\n0\n40\n5\n50\n180\n51\n270\n39\n2\n{down_tilted}\
+         0\nELLIPSE\n8\n0\n10\n0\n20\n0\n11\n2\n21\n0\n40\n0.5\n41\n0\n42\n1.5707963267948966\n{tilted}\
+         0\nELLIPSE\n8\n0\n10\n20\n20\n0\n30\n0\n11\n2\n21\n0\n40\n0.5\n41\n0\n42\n1.5707963267948966\n{down_tilted}\
+         0\nPOINT\n8\n0\n10\n-40\n20\n0\n30\n0\n39\n2\n{tilted}\
+         0\nSOLID\n8\n0\n10\n50\n20\n0\n30\n0\n11\n60\n21\n0\n31\n0\n12\n50\n22\n5\n32\n0\n13\n60\n23\n5\n33\n0\n39\n2\n{tilted}\
+         0\nMTEXT\n8\n0\n10\n0\n20\n-20\n30\n0\n40\n2.5\n41\n0\n71\n1\n72\n5\n1\nHi\n{tilted}\
+         0\nLEADER\n8\n0\n3\nStandard\n71\n1\n72\n0\n76\n2\n10\n0\n20\n-30\n30\n0\n10\n10\n20\n-30\n30\n0\n{tilted}\
+         0\nINSERT\n8\n0\n2\nB\n10\n100\n20\n5\n30\n0\n41\n2\n42\n2\n50\n30\n{tilted}\
+         0\nENDSEC\n0\nEOF\n"
+    );
+    let d = read(text.as_bytes(), "t.dxf").unwrap();
+    assert_eq!(d.model.len(), 10, "every fixture entity read: {:?}", d.model.iter().map(|e| e.kind.dxf_name()).collect::<Vec<_>>());
+    for e in d.model.iter() {
+        assert_ne!(e.common.extrusion, Vec3::Z, "{} was read tilted", e.kind.dxf_name());
+    }
+    let back = roundtrip(&d);
+    for (x, y) in back.model.iter().zip(d.model.iter()) {
+        assert!((x.common.extrusion - y.common.extrusion).len() < 1e-9, "{} extrusion {:?} vs {:?}", x.kind.dxf_name(), x.common.extrusion, y.common.extrusion);
+        assert_eq!(x.common.thickness, y.common.thickness, "{} thickness", x.kind.dxf_name());
+    }
+    let (a, b) = (d.extents(&Space::Model), back.extents(&Space::Model));
+    assert!((a.min - b.min).len() < 1e-6 && (a.max - b.max).len() < 1e-6, "extents {a:?} vs {b:?}");
+}
+
 /// Objects whose normal is 0,0,-1, at OCS height 5 and most of them 2 thick, keep their world height
 /// and the side they extrude to through a save. They are written with no normal (along Z), so an
 /// elevation or a thickness written as read put a polyline or a hatch at Z +5 instead of -5, and
@@ -3804,6 +3871,71 @@ fn mirrored_objects_keep_their_world_height_and_thickness_side() {
     let pairs = dxf_pairs(std::str::from_utf8(&out).unwrap());
     let lines: Vec<_> = dxf_records(&pairs, "LINE").into_iter().map(|l| (group(l, "39"), group(l, "230"))).collect();
     assert_eq!(lines, [(Some("2.0"), Some("-1.0")), (Some("2.0"), None), (Some("2.0"), None)]);
+}
+
+/// An entity read facing down (extrusion (0,0,-1)) or tilted, whose points the reader already
+/// spent into world coordinates (mirrored angles, OCS-mapped centres and vertices), keeps no
+/// extrusion in the model: the writer writes that spent form with no normal, so keeping the
+/// file's normal would flip it to +Z (and the thickness or elevation written from it would
+/// change sign) on every save. After a save the entity is the same entity: same extrusion
+/// (+Z), same signed thickness and elevation, same extents.
+#[test]
+fn spent_extrusions_survive_a_save_unchanged() {
+    let down = "210\n0\n220\n0\n230\n-1\n";
+    let text = format!(
+        "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nB\n10\n0\n20\n0\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n2\n21\n0\n0\nENDBLK\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n\
+         0\nELLIPSE\n8\n0\n10\n0\n20\n0\n11\n2\n21\n0\n40\n0.5\n41\n0\n42\n1.5707963267948966\n{down}\
+         0\nELLIPSE\n8\n0\n10\n20\n20\n0\n11\n2\n21\n0\n40\n0.5\n41\n0\n42\n1.5707963267948966\n210\n0.0001\n220\n0\n230\n-1\n\
+         0\nATTDEF\n8\n0\n10\n30\n20\n0\n40\n2.5\n1\nX\n7\nSTANDARD\n72\n1\n11\n32\n21\n0\n2\nTDOWN\n70\n8\n{down}\
+         0\nARC\n8\n0\n10\n-30\n20\n5\n30\n5\n40\n5\n50\n180\n51\n270\n39\n2\n{down}\
+         0\nCIRCLE\n8\n0\n10\n-10\n20\n5\n30\n5\n40\n5\n39\n2\n{down}\
+         0\nPOINT\n8\n0\n10\n-40\n20\n0\n30\n5\n39\n2\n{down}\
+         0\nLWPOLYLINE\n8\n0\n90\n2\n70\n0\n38\n5\n39\n2\n{down}10\n0\n20\n0\n42\n0.5\n10\n-10\n20\n0\n\
+         0\nSOLID\n8\n0\n10\n50\n20\n0\n30\n5\n11\n60\n21\n0\n31\n5\n12\n50\n22\n5\n32\n5\n13\n60\n23\n5\n33\n5\n39\n2\n{down}\
+         0\nHATCH\n8\n0\n10\n0\n20\n0\n30\n5\n{down}2\nSOLID\n70\n1\n71\n0\n91\n1\n92\n2\n72\n0\n73\n1\n93\n4\n\
+         10\n70\n20\n0\n10\n80\n20\n0\n10\n80\n20\n5\n10\n70\n20\n5\n97\n0\n75\n0\n76\n1\n98\n0\n\
+         0\nTEXT\n8\n0\n10\n-90\n20\n0\n30\n5\n40\n2\n1\nA\n39\n2\n{down}\
+         0\nMTEXT\n8\n0\n10\n0\n20\n-20\n30\n0\n40\n2.5\n41\n0\n71\n1\n72\n5\n1\nHi\n{down}\
+         0\nLEADER\n8\n0\n3\nStandard\n71\n1\n72\n0\n76\n2\n10\n0\n20\n-30\n30\n0\n10\n10\n20\n-30\n30\n0\n{down}\
+         0\nINSERT\n8\n0\n2\nB\n10\n-100\n20\n5\n50\n90\n{down}\
+         0\nENDSEC\n0\nEOF\n"
+    );
+    let d = read(text.as_bytes(), "s.dxf").unwrap();
+    assert_eq!(d.model.len(), 13, "every fixture entity read: {:?}", d.model.iter().map(|e| e.kind.dxf_name()).collect::<Vec<_>>());
+    for e in d.model.iter() {
+        assert_eq!(e.common.extrusion, Vec3::Z, "{} keeps its spent extrusion", e.kind.dxf_name());
+    }
+    let back = roundtrip(&d);
+    assert_eq!(
+        back.model.iter().map(|e| (e.common.extrusion, e.common.thickness)).collect::<Vec<_>>(),
+        d.model.iter().map(|e| (e.common.extrusion, e.common.thickness)).collect::<Vec<_>>(),
+        "extrusion and thickness after a save"
+    );
+    let (a, b) = (d.extents(&Space::Model), back.extents(&Space::Model));
+    assert!((a.min - b.min).len() < 1e-6 && (a.max - b.max).len() < 1e-6, "extents {a:?} vs {b:?}");
+}
+
+#[test]
+fn near_axis_extrusion_noise_is_spent_for_text_and_insert() {
+    // A DWG normal a few micro-units off +Z is the axis within the mirrored
+    // tolerance: spent on read like the other kinds, instead of surviving as
+    // a tilted plane the writer then drops to Z on the first save.
+    // LWPOLYLINE is exempt: dynamic-block evaluation treats any non-Z
+    // extrusion as a tilted plane and keeps the stored vertex list.
+    let noise = "210\n0\n220\n0.0000045\n230\n1\n";
+    let text = format!(
+        "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nB\n10\n0\n20\n0\n0\nENDBLK\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n\
+         0\nTEXT\n8\n0\n10\n0\n20\n5\n40\n2\n1\nA\n{noise}\
+         0\nINSERT\n8\n0\n2\nB\n10\n20\n20\n5\n{noise}\
+         0\nENDSEC\n0\nEOF\n"
+    );
+    let d = read(text.as_bytes(), "s.dxf").unwrap();
+    assert_eq!(d.model.len(), 2, "every fixture entity read: {:?}", d.model.iter().map(|e| e.kind.dxf_name()).collect::<Vec<_>>());
+    for e in d.model.iter() {
+        assert_eq!(e.common.extrusion, Vec3::Z, "{} spends its near-axis extrusion", e.kind.dxf_name());
+    }
 }
 
 #[test]
@@ -4112,7 +4244,8 @@ fn tilted_2d_polyline_is_drawn_as_seen_from_above() {
     let mirrored = read(square("210\n0\n220\n0\n230\n-1\n").as_bytes(), "p.dxf").unwrap();
     let b = mirrored.extents(&Space::Model);
     assert!((b.min.x + 3.0).abs() < 1e-9 && (b.max.x + 1.0).abs() < 1e-9, "extents {b:?}");
-    assert_eq!(mirrored.model.iter().next().unwrap().common.extrusion, Vec3::new(0.0, 0.0, -1.0));
+    // Mirrored into the world like the tilted case above: its normal is spent, not kept.
+    assert_eq!(mirrored.model.iter().next().unwrap().common.extrusion, Vec3::Z);
 }
 
 /// A tilted 2D POLYLINE with an arc keeps its shape as seen from above: the half circle from
@@ -4391,11 +4524,21 @@ fn flat_and_mirrored_attributes_read_as_before() {
         assert_eq!((num("10"), num("20"), num("30"), num("210")), (Some(start.x), Some(start.y), Some(start.z), None));
     }
     // Facing down and tilted: the mirrored reading maps the start point once, to `start`.
+    // A definition mirrored baseline-left becomes right-justified with its alignment at
+    // its insertion, so its insertion holds the computed baseline start (as written).
     let (text, _, _) = tilted_attribute_dxf(Vec3::new(0.6, 0.0, -0.8), start, 30.0);
     let d = read(text.as_bytes(), "down.dxf").unwrap();
     let (defs, refs) = attributes(&d);
-    for a in defs.iter().map(|(a, _)| a).chain(&refs).filter(|a| a.tag == "LEFT") {
-        assert!((a.text.insert - start).len() < 1e-6, "{} insert {:?}, want {start:?}", a.tag, a.text.insert);
+    for a in defs.iter().map(|(a, _)| a).filter(|a| a.tag == "LEFT") {
+        let at = a.text.align_pt.expect("mirrored LEFT keeps its alignment point");
+        assert!((at - start).len() < 1e-6, "ATTDEF alignment {at:?}, want {start:?}");
+        let want = crate::dxf_write::common::computed_insert_with_style(&cadcraft_doc::TextStyle::default(), &a.text);
+        assert!((a.text.insert - want).len() < 1e-9, "ATTDEF insert {:?}, want computed {want:?}", a.text.insert);
+    }
+    for a in &refs {
+        if a.tag == "LEFT" {
+            assert!((a.text.insert - start).len() < 1e-6, "ATTRIB insert {:?}, want {start:?}", a.text.insert);
+        }
     }
 }
 
@@ -5391,12 +5534,13 @@ fn proxies_keep_their_class_when_classes_are_rewritten() {
     assert_eq!(names, ["VISUALSTYLE", "WIDGETX"]);
 }
 
-/// The proxies of [`proxy_file`] keep their classes in a DWG too. A proxy names its class by
-/// number, 500 plus the class's place in the CLASSES the file lists; acadrust numbers the classes
-/// it writes in its own order (its default classes first), so the DXF's numbers named other
-/// classes there: a 2018 drawing's piping proxies came out as LARGE_RADIAL_DIMENSION and
-/// SECTIONOBJECT, and the ODA File Converter refused the file ("AcDbProxyObject can't be cast to
-/// AcDbBlockTableRecord"). A DWG before 2013 leaves them out (acadrust writes no class for them).
+/// The proxies of [`proxy_file`] keep their classes in a DWG too, at every version. A proxy
+/// names its class by number, 500 plus the class's place in the CLASSES the file lists;
+/// acadrust numbers the classes it writes in its own order (its default classes first), so
+/// the DXF's numbers named other classes there: a 2018 drawing's piping proxies came out as
+/// LARGE_RADIAL_DIMENSION and SECTIONOBJECT, and the ODA File Converter refused the file
+/// ("AcDbProxyObject can't be cast to AcDbBlockTableRecord"). A DWG before 2013 keeps them
+/// too: the writer retains every class a proxy names in its legacy class table.
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 #[test]
 fn proxies_keep_their_class_in_dwg() {
@@ -5417,9 +5561,7 @@ fn proxies_keep_their_class_in_dwg() {
             })
             .collect();
         objects.sort();
-        // Before 2013 acadrust writes no class for a proxy, so the DWG leaves the proxies out.
-        let legacy = version < Version::R2013;
-        let expected = if legacy { vec![] } else { vec![Some("VISUALSTYLE".to_string()), Some("WIDGETX".to_string())] };
+        let expected = vec![Some("VISUALSTYLE".to_string()), Some("WIDGETX".to_string())];
         assert_eq!(objects, expected, "{version:?}: proxy objects");
         let entities: Vec<Option<String>> = doc
             .entities()
@@ -5431,7 +5573,7 @@ fn proxies_keep_their_class_in_dwg() {
                 _ => None,
             })
             .collect();
-        let expected = if legacy { vec![] } else { vec![Some("WIDGETX".to_string())] };
+        let expected = vec![Some("WIDGETX".to_string())];
         assert_eq!(entities, expected, "{version:?}: proxy entity");
     }
 }

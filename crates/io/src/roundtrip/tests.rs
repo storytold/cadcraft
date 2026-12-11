@@ -331,6 +331,24 @@ fn unmodelled_objects_dictionary_entries_and_classes_are_compared() {
 }
 
 #[test]
+fn classes_sharing_a_dxf_name_are_matched_by_their_cpp_pair() {
+    // Two C++ classes under one DXF name (fsi_FSI-0201's BDG plan classes):
+    // each variant compares with its own, not with whichever the name
+    // happened to map to last.
+    let mut a = drawing();
+    Arc::make_mut(&mut a.foreign).classes.push(vec![tag(1, "ACME_WIDGET"), tag(2, "AcmeWidgetOther"), tag(3, "Acme")]);
+    let b = a.clone();
+    let c = cmp(&a, &b);
+    assert_eq!(c.tally(Category::Class).total(), 0, "{:#?}", c.differences);
+    // Losing one variant is one lost record, not a rename of the other.
+    let mut b = a.clone();
+    Arc::make_mut(&mut b.foreign).classes.retain(|cl| !(cl.iter().any(|t| t.value == "AcmeWidgetOther")));
+    let c = cmp(&a, &b);
+    assert_eq!(c.tally(Category::Class).lost, 1, "{:#?}", c.differences);
+    assert_eq!(c.tally(Category::Class).changed, 0, "{:#?}", c.differences);
+}
+
+#[test]
 fn header_variables_are_compared_without_volatile_ones() {
     let a = drawing();
     let mut b = a.clone();
@@ -344,6 +362,29 @@ fn header_variables_are_compared_without_volatile_ones() {
     assert!(only(&c, Category::Header, Change::Changed).iter().any(|d| d.place == "$LTSCALE"), "{:#?}", c.differences);
     assert!(only(&c, Category::Header, Change::Lost).iter().any(|d| d.place == "$TEXTSIZE"));
     assert_eq!(c.tally(Category::Header).total(), 2, "{:#?}", c.differences);
+}
+
+#[test]
+fn sentinel_extents_are_not_compared() {
+    // An unset $EXTMIN/$EXTMAX pair (the 1e20 sentinel against zeros) is recomputed
+    // on save, as AutoCAD recomputes it; the recomputed value is not a change.
+    let mut a = drawing();
+    a.header.set("EXTMIN", HVal::Point(Vec3::new(1e20, 1e20, 1e20)));
+    a.header.set("EXTMAX", HVal::Point(Vec3::ZERO));
+    let mut b = a.clone();
+    b.header.set("EXTMIN", HVal::Point(Vec3::new(-10.0, -5.0, 0.0)));
+    b.header.set("EXTMAX", HVal::Point(Vec3::new(10.0, 5.0, 0.0)));
+    let c = cmp(&a, &b);
+    assert_eq!(c.tally(Category::Header).total(), 0, "{:#?}", c.differences);
+    // A real stored extent that moved is still reported.
+    let mut b = a.clone();
+    b.header.set("EXTMIN", HVal::Point(Vec3::new(-100.0, -100.0, 0.0)));
+    b.header.set("EXTMAX", HVal::Point(Vec3::new(100.0, 100.0, 0.0)));
+    let mut a2 = a.clone();
+    a2.header.set("EXTMIN", HVal::Point(Vec3::new(-10.0, -5.0, 0.0)));
+    a2.header.set("EXTMAX", HVal::Point(Vec3::new(10.0, 5.0, 0.0)));
+    let c = cmp(&a2, &b);
+    assert_eq!(c.tally(Category::Header).changed, 2, "{:#?}", c.differences);
 }
 
 #[test]
@@ -572,4 +613,68 @@ fn types_the_dwg_writer_cannot_write_are_reported_lost() {
         CorpusReport { files: vec![FileReport { path: "a.dxf".into(), routes: vec![r], ..FileReport::default() }], ..CorpusReport::default() };
     assert!(report.strict_failures().is_empty());
     assert!(report.to_markdown().contains("- Lost on save (records a writer can't write): none"));
+}
+
+/// A viewport's unmodelled groups (`extra`) hold handles the writer renumbers on every
+/// save (its UCS's, its visual style's…): a renumbered handle is churn, reported with the
+/// other handles, not a geometry change. A changed non-handle group still counts.
+#[test]
+fn viewport_extra_handle_renumbering_is_not_a_geometry_change() {
+    fn with_extra(handle: &str, mode: &str) -> Drawing {
+        let mut d = drawing();
+        let vp = Viewport {
+            center: Vec3::ZERO,
+            width: 10.0,
+            height: 5.0,
+            view_center: Vec2::ZERO,
+            view_height: 5.0,
+            id: 1,
+            locked: false,
+            frozen_layers: Vec::new(),
+            layer_colors: Vec::new(),
+            clip: None,
+            on: true,
+            ucs: None,
+            ucs_per_viewport: false,
+            extra: vec![tag(345, handle), tag(70, mode)],
+            twist: 0.0,
+        };
+        d.add(&Space::Paper("Layout1".into()), Common::default(), EntityKind::Viewport(vp)).unwrap();
+        d
+    }
+    let geometry = |a: &Drawing, b: &Drawing| {
+        compare(a, b, &Options::default())
+            .differences
+            .into_iter()
+            .filter(|diff| diff.category == Category::Geometry)
+            .collect::<Vec<_>>()
+    };
+    let (a, b) = (with_extra("33", "1"), with_extra("24E2A", "1"));
+    assert!(geometry(&a, &b).is_empty(), "renumbered handle: {:?}", geometry(&a, &b));
+    let c = with_extra("33", "2");
+    assert!(!geometry(&a, &c).is_empty(), "changed mode group must count");
+}
+
+/// An unknown entity's kept extension dictionary goes after its owner group, as the
+/// DXF Reference orders them, not straight after its handle: the written record's
+/// group order is compared verbatim for opaque entities.
+#[test]
+fn unknown_entity_keeps_its_xdictionary_after_its_owner() {
+    let src = "0\nSECTION\n2\nBLOCKS\n0\nBLOCK_RECORD\n5\n1F\n330\n0\n100\nAcDbSymbolTableRecord\n100\nAcDbBlockTableRecord\n2\n*Model_Space\n0\nENDSEC\n\
+        0\nSECTION\n2\nENTITIES\n0\nACME_WIDGET\n5\n20\n330\n1F\n100\nAcDbEntity\n8\n0\n102\n{ACAD_XDICTIONARY\n360\n30\n102\n}\n100\nAcmeWidget\n10\n1\n0\nENDSEC\n\
+        0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\n30\n330\n20\n100\nAcDbDictionary\n281\n1\n3\nACME\n350\n31\n0\nXRECORD\n5\n31\n330\n30\n100\nAcDbXrecord\n0\nENDSEC\n0\nEOF\n";
+    let d = crate::read(src.as_bytes(), "x.dxf").unwrap();
+    let text = String::from_utf8(crate::write(&d, "x.dxf").unwrap()).unwrap();
+    let all: Vec<&str> = text.lines().collect();
+    let start = all
+        .windows(2)
+        .position(|w| w[0].trim() == "0" && w[1].trim() == "ACME_WIDGET")
+        .expect("the record")
+        + 1;
+    let rec_lines: Vec<&str> = text.lines().skip(start).take_while(|l| l.trim() != "0").collect();
+    let rec = rec_lines.join("\n");
+    let lines: Vec<&str> = rec.lines().collect();
+    let owner = lines.iter().position(|l| l.trim() == "330").expect("owner group");
+    let xdict = lines.iter().position(|l| l.contains("{ACAD_XDICTIONARY")).expect("xdictionary group");
+    assert!(owner < xdict, "owner before xdictionary:\n{rec}");
 }

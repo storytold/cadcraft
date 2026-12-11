@@ -36,6 +36,21 @@ fn dxf(ltypes: &[String], line_type: &str) -> String {
     s
 }
 
+/// A pattern element with no style keeps none: the writer writes its style handle as 0
+/// instead of substituting the Standard style, so it does not gain one on save (a
+/// named-but-unknown style still falls back to Standard).
+#[test]
+fn styleless_pattern_element_keeps_no_style() {
+    let text = dxf(&[ltype("MINE", 2, "HI")], "MINE");
+    let d = read_dxf(text.as_bytes()).unwrap();
+    let lt = d.linetype("MINE").unwrap();
+    assert_eq!(lt.pattern[1].style, None, "as read");
+    let written = write_dxf(&d);
+    assert_eq!(ltype_group(&written, "MINE", "340"), Some("0"), "written handle:\n{written}");
+    let back = read_dxf(written.as_bytes()).unwrap();
+    assert_eq!(back.linetype("MINE").unwrap().pattern[1].style, None, "kept as DXF");
+}
+
 /// The value of group `code` in the LTYPE record named `name` of a written DXF.
 fn ltype_group<'a>(text: &'a str, name: &str, code: &str) -> Option<&'a str> {
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
