@@ -449,3 +449,86 @@ fn ok_commits_once_a_successful_edit_clears_the_error() {
     assert!(app.array_dlg.is_none());
     assert!(app.session.running.is_none());
 }
+
+// Repeating the last command (empty line + Enter, or Space) must open the Array window, as
+// typing the name does: the repeat goes through the UI dispatch, not the engine's repeat.
+#[test]
+fn repeat_after_arrayrect_opens_the_window_and_starts_the_command() {
+    let (mut app, r) = app_with_rect();
+    app.session.set_selection(vec![r]);
+    app.cmdline("arrayrect");
+    assert_eq!(app.ui.dialog.as_deref(), Some("array"));
+    app.session.cancel();
+    frames(&mut app);
+    assert_eq!(app.ui.dialog, None);
+    // Empty line + Enter repeats ARRAYRECT: the window opens and the command runs again.
+    app.cmdline("");
+    assert_eq!(app.ui.dialog.as_deref(), Some("array"));
+    assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("arrayrect"));
+    assert_eq!(app.session.array_live().unwrap().kind, ArrayLiveKind::Rectangular);
+}
+
+#[test]
+fn repeat_after_arraypolar_opens_the_window_and_starts_the_command() {
+    let (mut app, r) = app_with_rect();
+    app.session.set_selection(vec![r]);
+    app.cmdline("arraypolar");
+    assert_eq!(app.ui.dialog.as_deref(), Some("array"));
+    app.session.cancel();
+    frames(&mut app);
+    assert_eq!(app.ui.dialog, None);
+    app.cmdline("");
+    assert_eq!(app.ui.dialog.as_deref(), Some("array"));
+    assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("arraypolar"));
+    assert_eq!(app.session.array_live().unwrap().kind, ArrayLiveKind::Polar);
+}
+
+#[test]
+fn repeat_of_line_still_starts_line() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.cmdline("line");
+    assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("line"));
+    app.session.cancel();
+    // Repeating LINE starts it again, with no window.
+    app.cmdline("");
+    assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("line"));
+    assert_eq!(app.ui.dialog, None);
+}
+
+fn app_with_selected_line() -> CadApp {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let r = app.session.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let h = cadcraft_doc::Handle::parse_hex(r["handles"][0].as_str().unwrap()).unwrap();
+    app.session.set_selection(vec![h]);
+    app
+}
+
+fn dispatch_events(app: &mut CadApp, events: Vec<egui::Event>) {
+    let ctx = egui::Context::default();
+    ctx.begin_pass(egui::RawInput { events, ..Default::default() });
+    crate::menus::shortcuts(app, &ctx);
+    let mut out = ctx.end_pass();
+    out.textures_delta.clear();
+}
+
+#[test]
+fn repeat_after_paste_table_restores_the_payload() {
+    let mut app = app_with_selected_line();
+    dispatch_events(&mut app, vec![egui::Event::Copy, egui::Event::Paste("A\tB\n1\t2".into())]);
+    assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("pastetable"));
+    // Esc drops the running Paste Table; an empty command line repeats it with the last payload.
+    crate::cmdline::escape(&mut app);
+    assert!(app.session.running.is_none());
+    assert_eq!(app.session.last_command.as_deref(), Some("pastetable"));
+    assert!(app.cmdline("").is_none(), "the repeat succeeds, no error");
+    assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("pastetable"));
+    assert!(!app.session.log.iter().any(|l| l.contains("error")), "{:?}", app.session.log);
+}
+
+// A repeat that fails (LINE with no document) returns the error from cmdline("").
+#[test]
+fn failing_repeat_returns_the_error() {
+    let mut app = CadApp::new(Session::empty(), Services::default());
+    app.session.last_command = Some("line".to_string());
+    assert!(app.cmdline("").is_some(), "LINE with no document fails");
+}

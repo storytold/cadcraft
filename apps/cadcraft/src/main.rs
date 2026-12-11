@@ -183,6 +183,9 @@ pub fn install_io() {
         write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
         plot: Some(|d, space, opts| cadcraft_io::plotter::plot(d, space, opts).map_err(|e| e.to_string())),
     });
+    // The same reader for a drawing opened in the background, which can be cancelled and shows
+    // how far it has got (#3830).
+    cadcraft_engine::cmd::file::set_controlled_read(|b, name, control| cadcraft_io::read_controlled(b, name, control).map_err(|e| e.to_string()));
     // The same writers, with what an image draws short of the drawing (dashed lines past the
     // dash limit), so EXPORT, SAVEAS and PLOT can say so.
     cadcraft_engine::cmd::file::set_noted_io(cadcraft_engine::cmd::file::NotedIo {
@@ -565,6 +568,7 @@ fn main() -> eframe::Result {
     }
     let Some(arguments) = prepare_launch() else { return Ok(()) };
     cadcraft_io::dwg_worker::use_own_worker();
+    cadcraft_ui_egui::dialogs::set_build_version(built_version());
     // First, so every start-up record is captured; see `logging`.
     let logger = logging::install();
     // The update helper relaunches this binary after a self-update; it runs and exits here. A
@@ -679,14 +683,13 @@ fn main() -> eframe::Result {
     // Before eframe creates the wgpu instance: default Windows to DirectX 12 with FXC (see graphics.rs).
     #[cfg(target_os = "windows")]
     graphics::configure(&mut options, eframe::wgpu::Backends::from_env(), eframe::wgpu::Dx12Compiler::from_env());
-    // Command previews (COPY, MOVE...) of large selections are tessellated by egui, whose index
-    // buffer outgrew wgpu's default 256 MiB cap; the validation error is fatal. Ask for what the
-    // adapter actually supports.
+    // Ask the adapter for no limit beyond what it reports, and for its largest buffers (see
+    // renderer::device_limits).
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup {
         let base = std::sync::Arc::clone(&create.device_descriptor);
         create.device_descriptor = std::sync::Arc::new(move |adapter| {
             let mut d = base(adapter);
-            d.required_limits.max_buffer_size = d.required_limits.max_buffer_size.max(adapter.limits().max_buffer_size);
+            d.required_limits = renderer::device_limits(d.required_limits, &adapter.limits());
             d
         });
     }
@@ -809,6 +812,13 @@ fn main() -> eframe::Result {
                 apple_events::poll(&inbox, &mut app, &cc.egui_ctx);
                 inbox
             };
+            if app.session.docs.is_empty() {
+                // From the default template when the profile names one (QNEWTEMPLATE, restored
+                // above); a template that cannot be read leaves a blank drawing and says why.
+                if let Err(e) = app.session.execute("new", &serde_json::json!({})) {
+                    app.set_status(e.to_string());
+                }
+            }
             if app.session.docs.is_empty() {
                 // In the units the profile asks for (MEASUREINIT, restored above).
                 let metric = app.session.settings.measureinit;

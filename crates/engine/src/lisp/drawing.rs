@@ -836,6 +836,9 @@ pub fn regapp(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     Ok(Flow::Value(Value::str(name.trim())))
 }
 
+/// The most bytes of text `textbox` measures.
+const MAX_TEXTBOX_TEXT: usize = 64 << 10;
+
 /// `(textbox elist)`: the smallest box around a TEXT that `elist` describes (an `entget` list, or
 /// a partial one with at least the string, group 1), as its lower-left and upper-right corners
 /// relative to the insertion point, the text unrotated and left-justified. Groups the list
@@ -855,6 +858,13 @@ pub fn textbox(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     let group = |code: i32| list.iter().find(|p| matches!(p.car(), Value::Int(c) if c == code)).map(|p| p.cdr());
     if group(1).is_none() || group(0).is_some_and(|k| !matches!(&k, Value::Str(s) if s.eq_ignore_ascii_case("TEXT"))) {
         return nil();
+    }
+    // Shaping makes many points for each character, which the run's string budget does not
+    // count: a text too long to measure in bounded memory is an error, not a box.
+    if let Some(Value::Str(s)) = group(1)
+        && s.len() > MAX_TEXTBOX_TEXT
+    {
+        return Err(LispError::new(format!("textbox: text longer than {MAX_TEXTBOX_TEXT} bytes")));
     }
     let Ok(d) = ctx.s.doc() else { return nil() };
     let style = match group(7) {
