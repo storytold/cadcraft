@@ -1,10 +1,6 @@
 use super::list::preview_options;
 use super::{Bounds2, CanvasState, Color32, DisplayList, Handle, Kind, ListKey, Mat3, Pos2, Rect, Rgb, Shape, Stroke, Vec2, Xf, vec2};
 
-fn color32(c: Rgb) -> Color32 {
-    Color32::from_rgb(c.0, c.1, c.2)
-}
-
 /// A primitive's colour on `bg`, with its transparency.
 fn prim_color32(prim: &cadcraft_render::DPrim, bg: Rgb) -> Color32 {
     let c = prim.display_rgb(bg);
@@ -154,8 +150,9 @@ pub(crate) fn draw_list(p: &egui::Painter, xf: &Xf, list: &DisplayList, bg: Rgb,
                 }
             }
             Kind::Tris | Kind::Mask => {
-                // A wipeout's mask hides what was drawn before it with the background colour.
-                let col = if prim.kind == Kind::Mask { color32(bg) } else { col };
+                // A wipeout's mask covers what was drawn before it with the background colour,
+                // faded by the wipeout's transparency (a transparent wipeout fades, as in AutoCAD).
+                let col = if prim.kind == Kind::Mask { Color32::from_rgba_unmultiplied(bg.0, bg.1, bg.2, prim.alpha()) } else { col };
                 let mut mesh = egui::Mesh::default();
                 for tri in pts.chunks(3) {
                     if let [a, b, c] = tri {
